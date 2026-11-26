@@ -36,7 +36,8 @@ What has given the largest gains, roughly in order:
   accuracy did not change even with q4_0, so accuracy alone is too blunt to see the loss. Use q8_0, not q4_0,
   unless the context is otherwise far too small.
 - **Speed:** a quantized cache slows tg more the longer the context: rtx3090 Qwen3.8-27B -2 to -5 % up to 16k,
-  -10 % at 36k, -15 % at 60k; rtx3070 -18 % at 70k; t550 -9 % at 30k; t480 -10 %. pp is only 2-3 % slower.
+  -10 % at 36k, -15 % at 60k; rtx3070 -18 % at 70k; t550 -9 % at 30k; t480 -10 %; frame (Vulkan, Adreno) E2B -9 %
+  at 16k, but E4B -1 % and Qwen3.5-9B +3 %. pp is only 2-3 % slower.
   q4_0 is no faster than q8_0.
 - **Only matched types are fast.** The CUDA build of the ggml-org images handles f16/f16, bf16/bf16, q8_0/q8_0 and
   q4_0/q4_0 efficiently. Other types and mixed pairs (q8_0/q4_0) fall back to the CPU for parts of the attention:
@@ -333,8 +334,11 @@ What has given the largest gains, roughly in order:
   native was faster than WSL (+4-11 % tg, 4-6x faster loading).
 - ARM big.LITTLE (frame): do not build with `GGML_NATIVE` (it detects the small core).
 - **Intel iGPU, Vulkan (l14):** b12723 processed 3.5k-token prompts 20-80 % faster than b11176 (Gemma 4 26B-A4B
-  106 -> 125-129 t/s, E4B 155 -> 275-288 t/s) and generated 3-10 % faster, without GPU hangs. There are no build-tagged
-  `server-vulkan` images after b12282, so pin the digest.
+  106 -> 125-129 t/s, E4B 155 -> 275-288 t/s) and generated 3-10 % faster, without GPU hangs.
+- **Build-tagged images exist only for some builds:** e.g. `server-vulkan-b12282` and `server-vulkan-b12723` (amd64
+  and arm64), but not b12283, b12290, b12400, b12500, b12600, b12650, b12700-b12722 or b12724-b12730 (checked
+  2026-11-26 with `podman manifest inspect`). Pin a tag when the wanted build has one, or else the digest; the
+  l14's digest `sha256:4e888900...` is the same image as `server-vulkan-b12723`.
 - **Vulkan int8 dot products on Adreno (Turnip):** Turnip accelerates only the unsigned and mixed-signedness int8
   dot products (signed only in Mesa 27+). llama.cpp b11870 required signed ones and used the scalar shaders;
   newer builds also accept mixed ones (`int dot: 1` in the log). frame b11870 -> b12723: pp 2.7-6.8x faster (E2B

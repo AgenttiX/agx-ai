@@ -12,7 +12,7 @@ settings are in [preset.ini](preset.ini), and the server-wide settings in
 | Model | Context | VRAM = RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
 | Gemma 4 E4B QAT UD-Q4_K_XL (default) | 65536, q8_0 KV, ubatch 128 | 6.4 GiB (model 3.9 GiB, vision/audio encoder, MTP drafter, KV cache) | 14.6 t/s, chat 14.1 t/s with MTP 1 (draft acceptance 65-69 %); 11.4 t/s at 16k, 10.0 t/s at 30k and 7.9 t/s at 64k tokens of context | 216 t/s (2048 tokens); 132 t/s at 16k and 86 t/s at 30k (ubatch 512); 64k tokens in 26 min | Faster than the CPU now (12.6 t/s in short chats); an image (1280x960) takes 15 s |
-| Gemma 4 E2B QAT UD-Q4_K_XL | 65536, q8_0 KV, ubatch 128 | 4.2 GiB | 16.5 t/s | 629 t/s (2048 tokens) | The CPU generates 26 t/s with a short context, but processes prompts 13x slower |
+| Gemma 4 E2B QAT UD-Q4_K_XL | 65536, f16 KV, ubatch 128 | 4.4 GiB | 17.1 t/s | 642 t/s (2048 tokens) | The CPU generates 26 t/s with a short context, but processes prompts 13x slower |
 | Gemma 4 12B QAT UD-Q4_K_XL | 16384, f16 KV, ubatch 128 | 8.0 GiB | 6.6 t/s | 48 t/s (2048 tokens) | q8_0 KV degrades this model on Vulkan; `ubatch-size = 128`; leaves only ~2.4 GiB free |
 | Qwen3.5-9B Q4_0 | 49152, q8_0 KV | 7.4 GiB | 9.0 t/s | 83 t/s (2048 tokens) | |
 
@@ -31,7 +31,8 @@ running) when the model is loaded into a freshly started server. All results are
   9.1 -> 12.5 t/s, 12B 4.3 -> 6.7 t/s in `llama bench`), with the same output quality, so a custom image is used. See
   [Turnip from Mesa main and MMVQ](#turnip-from-mesa-main-and-mmvq).
 - **MTP with 1 draft token** now gives E4B +19 % (chat 14.0 vs 11.8 t/s); 2 tokens gave 13.2 and 3 gave 9.4 t/s.
-- **q8_0 KV cache** (except the 12B, which it degrades) and larger contexts: E4B and E2B 32k -> 64k, Qwen3.5-9B
+- **q8_0 KV cache** for E4B and Qwen3.5-9B (not for the 12B, which it degrades, nor E2B, which it slows down) and larger
+  contexts: E4B and E2B 32k -> 64k, Qwen3.5-9B
   16k -> 48k. The limit is not the memory but GPU hangs: a flash attention dispatch longer than ~1.9 s resets the GPU,
   so ubatch x context is kept at ~1 s per dispatch (ubatch 128 for E2B, E4B and the 12B). See
   [KV cache and context size](#kv-cache-and-context-size).
@@ -219,9 +220,20 @@ with a lossless change (`-ub 256`) as the noise floor:
 | Model (chunk length) | Noise floor | K+V q8_0 | Same top token (noise / q8_0) | Used |
 |---|---|---|---|---|
 | Gemma 4 E4B (4096) | 0.0012 | 0.0014 | 99.1 / 98.9 % | q8_0 |
-| Gemma 4 E2B (4096) | 0.0021 | 0.0026 | 98.6 / 98.4 % | q8_0 |
+| Gemma 4 E2B (4096) | 0.0021 | 0.0026 | 98.6 / 98.4 % | f16 (speed, see below) |
 | Qwen3.5-9B (4096) | 0.0000 | 0.0008 | 100 / 98.8 % | q8_0 |
 | Gemma 4 12B (2048, `-ub 128`) | 0.0000 | **0.167** (K only 0.155, V only 0.179) | 100 / 89.0 % | f16 |
+
+**Generation speed:** `llama bench` tg128, custom image, ubatch 128, f16 / q8_0 KV cache:
+
+| Model | Empty context | 16k tokens of context |
+|---|---|---|
+| Gemma 4 E4B | 12.52 / 12.30 t/s (-1.8 %) | 10.39 / 10.34 t/s (-0.5 %) |
+| Gemma 4 E2B | 17.30 / 16.87 t/s (-2.5 %) | 13.44 / 12.19 t/s (-9.3 %) |
+| Qwen3.5-9B | 9.08 / 9.08 t/s | 7.81 / 8.01 t/s (+2.6 %) |
+
+E2B keeps f16: q8_0 would save only 0.2 GiB at 64k tokens (4.2 vs 4.4 GiB), and memory does not limit its context.
+For E4B, q8_0 costs ~1 % and saves the memory for the larger context.
 
 The 12B degrades badly with any quantized K or V cache, identically with Mesa 26.0.8 and Mesa main, so it is probably
 a bug in llama.cpp's Vulkan path for this model rather than the quantization error.
@@ -245,7 +257,7 @@ with both Mesa versions and with `GGML_VK_MAX_NODES_PER_SUBMIT=10`, while `-ub 1
 | Model | us per (ubatch x context) | Preset | Longest dispatch at full context |
 |---|---|---|---|
 | Gemma 4 E4B | 0.116 | 65536 x ubatch 128 | 0.97 s |
-| Gemma 4 E2B | 0.112 | 65536 x ubatch 128 | 0.94 s |
+| Gemma 4 E2B | 0.108 (f16), 0.112 (q8_0) | 65536 x ubatch 128 | 0.90 s |
 | Qwen3.5-9B | 0.038 | 49152 x ubatch 512 | 0.95 s |
 | Gemma 4 12B | 0.238 | 16384 x ubatch 128 | 0.50 s |
 
@@ -260,13 +272,13 @@ flash attention dispatches (or a longer `hangcheck_period_ms` in debugfs, which 
 recovery from real hangs). Long prompts also occupy the GPU for up to a second at a time, which would make a VR game
 running at the same time stutter.
 
-**Memory:** with ubatch 128 and q8_0, memory is no longer the limit for E2B and E4B. Drop of `MemAvailable` with the new
+**Memory:** with ubatch 128 (and q8_0 for E4B), memory is no longer the limit for E2B and E4B. Drop of `MemAvailable` with the new
 image, a freshly started server and one request (~10.5 GiB without llama.cpp, with SteamVR running):
 
 | Model | KV cache | Context: memory |
 |---|---|---|
 | Gemma 4 E4B | q8_0 | **65536: 6.4 GiB**, 98304: 7.2 GiB, 122880: 7.5 GiB (f16 32768, ubatch 512: 6.6 GiB) |
-| Gemma 4 E2B | q8_0 | **65536: 4.2 GiB**, 131072: 4.7 GiB (f16 32768, ubatch 512: 4.2 GiB) |
+| Gemma 4 E2B | f16 | **65536: 4.4 GiB** (q8_0: 4.2 GiB), q8_0 131072: 4.7 GiB (f16 32768, ubatch 512: 4.2 GiB) |
 | Qwen3.5-9B | q8_0 | 32768: 7.2 GiB, **49152: 7.4 GiB**, 65536: 7.7 GiB, 122880: 8.9 GiB (f16 16384: 7.2 GiB) |
 | Gemma 4 12B | f16 | **16384: 8.0 GiB**, 32768: 8.3 GiB |
 
@@ -277,7 +289,7 @@ The 12B already leaves less than 3 GiB, so its context was not increased.
 | Model | Prompt | Prompt speed (mean over the prompt) | Generation at that depth | GPU resets |
 |---|---|---|---|---|
 | Gemma 4 E4B (65536, ubatch 128, MTP 1) | 64027 tokens | 41.6 t/s (26 min) | 7.9 t/s | 0 |
-| Gemma 4 E2B (65536, ubatch 128) | 64027 tokens | 60.7 t/s (18 min) | 6.8 t/s | 0 |
+| Gemma 4 E2B (65536, ubatch 128, q8_0 KV) | 64027 tokens | 60.7 t/s (18 min) | 6.8 t/s | 0 |
 | Qwen3.5-9B (49152, ubatch 512) | 47520 tokens | 52.2 t/s (15 min) | 6.4 t/s | 0 |
 | Gemma 4 12B (16384, ubatch 128) | 14831 tokens | 29.7 t/s (8 min) | 5.4 t/s | 0 |
 

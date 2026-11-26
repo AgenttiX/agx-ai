@@ -111,7 +111,8 @@ The results vary by ~10 % between runs, and the first benchmark after loading a 
 (26B: tg 5.3 t/s) while the pages that other programs pushed to swap are read back.
 
 ## Update to b12723 (2026-11-26)
-The image is pinned to the digest of build b12723, as there are no build-tagged `server-vulkan` images after b12282.
+The image is pinned to the digest of build b12723, which is the same image as the tag `server-vulkan-b12723`
+(build tags are published only for some builds, see [`../llama-cpp/OPTIMIZATIONS.md`](../llama-cpp/OPTIMIZATIONS.md#backends-images-and-builds)).
 The newer images set `LLAMA_ARG_PORT=8080`, which overrides `port = 9931` of `config.ini`,
 so [docker-compose.yml](docker-compose.yml) sets it back.
 `bench_http.py --tests generation prompt chat depth --prompt-tokens 3500 --depth 3500 --repeat 1`,
