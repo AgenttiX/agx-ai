@@ -19,6 +19,7 @@ The base logits take ``n_vocab * 2`` bytes per scored token (Gemma 4: 262144 tok
 /tmp), and deleted at the end unless ``--keep-base``.
 
 The GPU memory must be free: stop the llama-server container first. Only the Python standard library is needed.
+The container engine is Docker, or Podman if Docker is not installed (``--engine`` or ``LLAMA_BENCH_ENGINE``).
 
 Example (the Radeon VII, V cache q8_0 vs f16 with ub 256 as the noise floor):
     docker compose -f llama-cpp-radeon-vii/docker-compose.yml stop
@@ -76,7 +77,9 @@ def build_text(path: Path, code_chars: int, prose_chars: int) -> None:
 
 def perplexity(args: argparse.Namespace, extra: list[str]) -> str:
     """Run llama-perplexity in a new container; returns its combined output."""
-    cmd = ["docker", "run", "--rm", "--device", "/dev/dri", "--group-add", "video",
+    # Rootless Podman cannot add host groups by name, but it can keep the user's groups (video, render).
+    group = "keep-groups" if args.engine == "podman" else "video"
+    cmd = [args.engine, "run", "--rm", "--device", "/dev/dri", "--group-add", group,
            "-v", f"{args.hf_cache}:/root/.cache/huggingface/hub:ro", "-v", f"{args.work_dir}:/work"]
     if Path("/dev/kfd").exists():  # ROCm
         cmd += ["--device", "/dev/kfd"]
@@ -123,6 +126,9 @@ def main() -> int:
     parser.add_argument("--variant", action="append", default=[], metavar="LABEL=ARGS",
                         help="a variant: label and the arguments added to --base-args (repeatable)")
     parser.add_argument("--docker-arg", action="append", default=[], help="extra argument for docker run (repeatable)")
+    default_engine = os.environ.get("LLAMA_BENCH_ENGINE") or ("docker" if shutil.which("docker") else "podman")
+    parser.add_argument("--engine", choices=["docker", "podman"], default=default_engine,
+                        help="container engine (default: $LLAMA_BENCH_ENGINE, or docker if installed, else podman)")
     parser.add_argument("--keep-base", action="store_true", help="keep the base logits file")
     parser.add_argument("--reuse-base", action="store_true", help="use an existing base logits file in --work-dir")
     parser.add_argument("--label", default="", help="label stored with the results")
