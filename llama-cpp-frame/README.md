@@ -45,7 +45,8 @@ running) when the model is loaded into a freshly started server. All results are
   survives SteamOS upgrades.
 - The Adreno 750 has no matrix cores in Turnip (`VK_KHR_cooperative_matrix` is not implemented, not even in Mesa
   main), Qualcomm's OpenCL and Vulkan drivers cannot run on SteamOS' kernel, and Mesa's Rusticl OpenCL is rejected
-  by llama.cpp. See [Backends and drivers](#backends-and-drivers).
+  by llama.cpp. See [Backends and drivers](#backends-and-drivers). vLLM and SGLang have no backend for this GPU, and
+  no alternative engine is expected to beat llama.cpp here, see [Alternative inference engines](#alternative-inference-engines).
 - Long prompts hung the GPU with ubatch 512 (E4B beyond 32.8k tokens); with the presets, 64k-token prompts work.
 - Under sustained load, the GPU reaches ~90 °C (its first trip point is 95 °C) but did not throttle in the tests.
 
@@ -480,4 +481,50 @@ Other `vulkaninfo` properties (Turnip on the host):
   and SteamVR uses it for eye tracking (`eyetracking -b CDSP`) and for `dsp_service`. That interface is undocumented,
   so the NPU is not usable for LLMs.
 - **KleidiAI and local CPU builds:** no gain, see above.
-- **vLLM:** CPU only, see [../vllm-frame](../vllm-frame).
+- **vLLM, SGLang and other engines:** see [Alternative inference engines](#alternative-inference-engines).
+
+## Alternative inference engines
+
+A survey of 2026-11-26, from the projects' documentation (nothing was installed or tested). llama.cpp is expected to
+remain the best fit: all GPU paths go through the same driver (Turnip) and shader compiler (ir3) without matrix
+cores, and llama.cpp is mature on Turnip and tuned here (Mesa main, MMVQ, MTP, the ubatch and context limits).
+
+**Server engines:**
+
+- **vLLM:** no Vulkan or OpenCL backend, and PyTorch's own Vulkan backend is
+  [no longer maintained](https://docs.pytorch.org/tutorials/unstable/vulkan_workflow.html) (its successor, the
+  ExecuTorch Vulkan delegate, compiles models ahead of time and cannot serve as a PyTorch device); vLLM's Triton
+  kernels have no Vulkan target either. It runs here only on the CPU, see [../vllm-frame](../vllm-frame).
+  The community plugin [vllm-vulkan](https://github.com/ericcurtin/vllm-vulkan) runs vLLM on its CPU device and
+  offloads to Vulkan with its own Rust code and shaders. It is validated only on desktop GPUs (Radeon RX 7900 XTX and
+  6900 XT, NVIDIA GB10), pins vLLM 0.20.1 (the update to 0.29 is a [draft](https://github.com/ericcurtin/vllm-vulkan/pull/18)),
+  runs only the decode attention on Vulkan (fp16 KV cache; prompts use vLLM's CPU attention), and supports GGUF only
+  in its own LFM2 engine. To use it here, it would need at least: selecting an integrated GPU (it picks the first
+  discrete one), splitting tensors for Turnip's 128 MiB `maxStorageBufferRange` (Gemma's embedding alone is ~1.3 GiB
+  in fp16), shaders that fit the Adreno's subgroups (64-128) and 32 KiB of shared memory, avoiding duplicate CPU and
+  GPU copies of the weights in the unified memory, and prompt processing on Vulkan. With PyTorch's overhead and fp16
+  weights, only ~1-3B models would fit. vLLM's strengths (continuous batching, many concurrent users) do not matter
+  on a single-user headset.
+- **SGLang:** supports NVIDIA and AMD GPUs, Ascend NPUs, CPU servers, Jetson Orin, TPUs and Intel XPUs
+  ([platforms](https://docs.sglang.io/docs/hardware-platforms/overview.md)), no Vulkan, and there is no community
+  Vulkan plugin. Since 2026 it runs BF16 models on Arm Neoverse CPUs
+  ([Arm blog](https://developer.arm.com/community/arm-community-blogs/b/ai-blog/posts/bringing-sglang-high-performance-llm-inference-to-arm-neoverse)),
+  so here it would be CPU-only with unquantized weights: worse than llama.cpp on the CPU.
+- **TensorRT-LLM, LMDeploy, TGI, Aphrodite, ExLlama:** CUDA and/or ROCm only.
+
+**llama.cpp front-ends** (Ollama, KoboldCpp, llamafile, LM Studio, Jan): the same engine, so at most as fast as this
+configuration, and they would lose the Mesa main driver and MMVQ unless built on the [custom image](Dockerfile).
+They only add convenience (a UI, model management).
+
+**Engines with a GPU path that could work on Turnip:**
+
+| Engine | GPU path | Status here |
+|---|---|---|
+| MLC-LLM (Apache TVM) | Vulkan or OpenCL, models compiled ahead of time | The most plausible alternative. Qualcomm's Adreno tuning targets OpenCL ([Qualcomm](https://www.qualcomm.com/developer/blog/2025/02/harnessing-qualcomm-adreno-gpu-generative-ai-open-source-approach)), which needs Qualcomm's driver (see [OpenCL](#opencl)); the Vulkan path needs only a working Vulkan driver ([MLC docs](https://llm.mlc.ai/docs/install/gpu.html)), but no report of it on Turnip was found. The 128 MiB buffer limit may apply too. |
+| ExecuTorch Vulkan delegate | Vulkan, made for Android GPUs including Adreno | A fork of PyTorch's old Vulkan backend for ahead-of-time compiled models. Linux builds are possible, but it is not validated on Turnip, and its LLM coverage is limited. |
+| ONNX Runtime, WebGPU execution provider | WebGPU via Dawn, which uses Vulkan on Linux ([ORT docs](https://onnxruntime.ai/docs/execution-providers/WebGPU-ExecutionProvider.html)) | Native Linux WebGPU in onnxruntime-genai (its LLM library) is unclear, and a benchmark reported shader failures on Linux Vulkan ([arXiv 2604.02344](https://arxiv.org/html/2604.02344)). |
+| MNN, mllm | Mobile OpenCL and Vulkan backends | Tuned mostly for Qualcomm's OpenCL driver; Rusticl lacks the features, as for llama.cpp. Not verified. |
+| Qualcomm Genie / QNN, llama.cpp's Hexagon backend | Hexagon NPU | Not possible: no FastRPC devices and no Qualcomm userspace (see [Others](#others)). |
+
+If an independent comparison is wanted, MLC-LLM with Vulkan is the one worth testing (build TVM and MLC-LLM for
+aarch64 with Vulkan, compile Gemma 4 or Qwen3.5, and compare with the numbers above).

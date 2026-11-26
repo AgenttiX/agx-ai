@@ -40,7 +40,9 @@ Python interpreter instead of relying on it.
 ### GPU and NPU
 
 - **GPU:** vLLM supports CUDA, ROCm, Intel XPU, TPU and a few accelerator plugins, but not Vulkan or OpenCL. PyTorch
-  has no usable Vulkan backend for this either. There is no way to use the Adreno 750 with vLLM.
+  has no usable Vulkan backend for this either. The community plugin `vllm-vulkan` would need substantial patches for
+  the Adreno 750 (integrated GPU, 128 MiB storage buffers) and runs only the decode attention on Vulkan, see
+  [Alternative inference engines](../llama-cpp-frame/README.md#alternative-inference-engines).
 - **NPU:** there is no Qualcomm FastRPC interface. Valve's own driver exposes the CDSP as `/dev/cdsp` for SteamVR's
   eye tracking, but that interface is undocumented, and vLLM has no Hexagon backend anyway
   (see [../llama-cpp-frame](../llama-cpp-frame/README.md#backends-that-do-not-work-here)).
