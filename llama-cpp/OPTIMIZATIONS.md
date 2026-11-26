@@ -97,6 +97,10 @@ What has given the largest gains, roughly in order:
 - **Very small GPUs:** `override-tensor = ffn_|token_embd|output=CPU` keeps only the attention projections and the
   KV cache on a 2 GB MX150 (t480): a 5.8k-token document in 145 s instead of 412 s CPU-only.
 - **Do not mix CPU and Vulkan layers on an iGPU** (l14): tg 0.17-0.5 t/s.
+- **Op offload cannot use repacked CPU weights:** with a GPU device present, the CPU weights go into a host buffer
+  of the GPU backend and are not repacked, so the CPU loses its fast kernels (frame E4B tg 12.7 -> 9.1 t/s, the
+  same as its GPU). `no-host` restores the repacking but moves pp back to the CPU. On a UMA SoC whose CPU generates
+  faster than its GPU, no split (layers, attention/FFN, op offload) beat the better device alone (frame).
 - Gemma 4 26B-A4B with offload beat a dense Gemma 12B that fits (rtx3070); on a CPU, the 26B-A4B (4B active)
   out-generates E4B and 12B (t480).
 
@@ -114,7 +118,8 @@ What has given the largest gains, roughly in order:
 - **Gemma vision encodes an image in one ubatch**, so the ubatch caps the image tokens (ub 512: 512 instead of
   1120 tokens per image).
 - **Crashes:** T550 flash attention + MTP at ub 512 crashed on long prompts (CUDA VMM, `cuMemSetAccess`): ub 256;
-  Adreno 750 ub 512 hangs the GPU (`vk::DeviceLostError`): ub 128; radeon-vii Vulkan ub 2048: `DeviceLostError`.
+  Adreno 750 ub 512 hung the GPU with b11870 (`vk::DeviceLostError`; fine with b12723, but not faster): ub 128;
+  radeon-vii Vulkan ub 2048: `DeviceLostError`.
 - `batch-size` stays at the default 2048, except 4096 for embedding servers.
 
 ## Flash attention (`flash-attn`)
@@ -313,6 +318,12 @@ What has given the largest gains, roughly in order:
 - **Intel iGPU, Vulkan (l14):** b12723 processed 3.5k-token prompts 20-80 % faster than b11176 (Gemma 4 26B-A4B
   106 -> 125-129 t/s, E4B 155 -> 275-288 t/s) and generated 3-10 % faster, without GPU hangs. There are no build-tagged
   `server-vulkan` images after b12282, so pin the digest.
+- **Vulkan int8 dot products on Adreno (Turnip):** Turnip accelerates only the unsigned and mixed-signedness int8
+  dot products (signed only in Mesa 27+). llama.cpp b11870 required signed ones and used the scalar shaders;
+  newer builds also accept mixed ones (`int dot: 1` in the log). frame b11870 -> b12723: pp 2.7-6.8x faster (E2B
+  pp512 119 -> 814 t/s, E4B 58 -> 255 t/s), tg unchanged. Check the `int dot` and `matrix cores` fields of the
+  `ggml_vulkan: 0 = ...` log line on new GPUs. The Vulkan driver (Mesa) is in the container, so a newer Mesa can be
+  tested without changing the host (frame: Mesa main = +2.7 % tg, not worth a custom image).
 
 ## Block-diffusion models (DiffusionGemma)
 
