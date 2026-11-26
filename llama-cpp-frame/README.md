@@ -2,41 +2,51 @@
 
 llama.cpp router server for agx-frame, a Valve Steam Frame VR headset
 (Snapdragon 8 Gen 3, Adreno 750 GPU, 16 GB of unified LPDDR5X).
-It runs in rootless Podman from the official `ghcr.io/ggml-org/llama.cpp:server-vulkan-b12723` image (arm64), as a
-Quadlet systemd user unit ([llama-cpp.container](llama-cpp.container)), with the models from the host's Hugging Face
-cache. The models and their settings are in [preset.ini](preset.ini), and the server-wide settings in
+It runs in rootless Podman from a custom image, `ghcr.io/agenttix/agx-ai/llama-cpp-frame` (arm64, [Dockerfile](Dockerfile)):
+the official `ghcr.io/ggml-org/llama.cpp:server-vulkan-b12723` image with Turnip (the Mesa Vulkan driver for Adreno)
+built from Mesa main and `GGML_VK_FORCE_MMVQ=1`. It runs as a Quadlet systemd user unit
+([llama-cpp.container](llama-cpp.container)), with the models from the host's Hugging Face cache. The models and their
+settings are in [preset.ini](preset.ini), and the server-wide settings in
 [`../llama-cpp/config.ini`](../llama-cpp/config.ini). Measured on 2026-11-25/26 with build b12723 (abca69200).
 
 | Model | Context | VRAM = RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT UD-Q4_K_XL (default) | 32768 | 6.6 GiB (model 3.9 GiB, vision/audio encoder, MTP drafter, KV cache) | 9.4 t/s, chat 9.3 t/s with MTP (draft acceptance 56 %); 7.9 t/s at 16k and 7.1 t/s at 30k tokens of context | 228 t/s (2048 tokens); 133 t/s at 16k, 89 t/s at 30k | The CPU generates faster in short chats (12.6 t/s), but processes prompts 9x slower |
-| Gemma 4 E2B QAT UD-Q4_K_XL | 32768 | 4.2 GiB | 13.9 t/s | 674 t/s (2048 tokens) | The CPU generates 26 t/s with a short context |
-| Gemma 4 12B QAT UD-Q4_K_XL | 16384 | 8.0 GiB | 4.2 t/s | 48 t/s (2048 tokens) | `ubatch-size = 128` (512 no longer hangs the GPU, but is not faster); leaves only 2.9 GiB free |
-| Qwen3.5-9B Q4_0 | 16384 | 7.2 GiB | 6.2 t/s | 84 t/s (2048 tokens) | |
+| Gemma 4 E4B QAT UD-Q4_K_XL (default) | 65536, q8_0 KV, ubatch 128 | 6.4 GiB (model 3.9 GiB, vision/audio encoder, MTP drafter, KV cache) | 14.6 t/s, chat 14.1 t/s with MTP 1 (draft acceptance 65-69 %); 11.4 t/s at 16k, 10.0 t/s at 30k and 7.9 t/s at 64k tokens of context | 216 t/s (2048 tokens); 132 t/s at 16k and 86 t/s at 30k (ubatch 512); 64k tokens in 26 min | Faster than the CPU now (12.6 t/s in short chats); an image (1280x960) takes 15 s |
+| Gemma 4 E2B QAT UD-Q4_K_XL | 65536, q8_0 KV, ubatch 128 | 4.2 GiB | 16.5 t/s | 629 t/s (2048 tokens) | The CPU generates 26 t/s with a short context, but processes prompts 13x slower |
+| Gemma 4 12B QAT UD-Q4_K_XL | 16384, f16 KV, ubatch 128 | 8.0 GiB | 6.6 t/s | 48 t/s (2048 tokens) | q8_0 KV degrades this model on Vulkan; `ubatch-size = 128`; leaves only ~2.4 GiB free |
+| Qwen3.5-9B Q4_0 | 49152, q8_0 KV | 7.4 GiB | 9.0 t/s | 83 t/s (2048 tokens) | |
 
 All on the GPU (Vulkan), measured with the server ([../agx_ai/benchmark/bench_http.py](../agx_ai/benchmark/bench_http.py)):
 generation of 256 tokens, a 2048-token prompt, and for E4B also the chat and depth tests (a code context and a question,
-up to 512 tokens generated). The memory use is the drop of `MemAvailable` (~10 GiB without llama.cpp) when the model is
-loaded into a freshly started server. All results are in `../benchmark/results/agx-frame*.jsonl`.
+up to 512 tokens generated). The memory use is the drop of `MemAvailable` (~10.5 GiB without llama.cpp, with SteamVR
+running) when the model is loaded into a freshly started server. All results are in
+`../benchmark/results/agx-frame*.jsonl`.
 
 **Summary:**
 
 - Everything runs on the GPU with Vulkan. **Since 2026-11, llama.cpp uses the Adreno's int8 dot products**
-  (b11870 -> b12723): prompt processing is 2.5-6.8x faster than in October (E4B 52 -> 228 t/s, E2B 106 -> 674 t/s),
-  while generation is unchanged. See [Integer dot products](#integer-dot-products-b11870---b12723).
-- The CPU still generates 5-80 % faster with a short context (4 threads; the smaller the model, the bigger the
-  difference), but it now processes prompts ~9x slower than the GPU, falls behind with a longer context (E4B at 4k
-  tokens: generation 7.6 vs 8.7 t/s), heats up to 95 °C within minutes and competes with the VR runtime for the CPU.
-- Splitting the work between the CPU and the GPU does not beat the better of the two alone, see
-  [CPU + GPU](#cpu--gpu-hybrid-configurations).
-- Podman works without drawbacks: the container (Ubuntu 26.04, Mesa 26.0.8) is as fast as a native build
-  with SteamOS' own Mesa 26.3. Docker is not available on SteamOS, but rootless Podman 5.5 is preinstalled
-  and keeps its images in `/home`, so the setup survives SteamOS upgrades.
+  (b11870 -> b12723): prompt processing is 2.5-6.8x faster than in October (E4B 52 -> 228 t/s, E2B 106 -> 674 t/s).
+  See [Integer dot products](#integer-dot-products-b11870---b12723).
+- **Turnip from Mesa main with `GGML_VK_FORCE_MMVQ=1`** makes generation 24-55 % faster than the official image (E4B
+  9.1 -> 12.5 t/s, 12B 4.3 -> 6.7 t/s in `llama bench`), with the same output quality, so a custom image is used. See
+  [Turnip from Mesa main and MMVQ](#turnip-from-mesa-main-and-mmvq).
+- **MTP with 1 draft token** now gives E4B +19 % (chat 14.0 vs 11.8 t/s); 2 tokens gave 13.2 and 3 gave 9.4 t/s.
+- **q8_0 KV cache** (except the 12B, which it degrades) and larger contexts: E4B and E2B 32k -> 64k, Qwen3.5-9B
+  16k -> 48k. The limit is not the memory but GPU hangs: a flash attention dispatch longer than ~1.9 s resets the GPU,
+  so ubatch x context is kept at ~1 s per dispatch (ubatch 128 for E2B, E4B and the 12B). See
+  [KV cache and context size](#kv-cache-and-context-size).
+- In short chats, the CPU generates faster than the GPU only with E2B (4 threads: 25.6 vs 17.4 t/s), but it processes
+  prompts 9-16x slower than the GPU, falls behind with a longer context, heats up to 95 °C within minutes and
+  competes with the VR runtime for the CPU. Splitting the work between the CPU and the GPU does not beat the better
+  of the two alone, see [CPU + GPU](#cpu--gpu-hybrid-configurations).
+- Podman works without drawbacks: the container is as fast as a native build with SteamOS' own Mesa. Docker is not
+  available on SteamOS, but rootless Podman 5.5 is preinstalled and keeps its images in `/home`, so the setup
+  survives SteamOS upgrades.
 - The Adreno 750 has no matrix cores in Turnip (`VK_KHR_cooperative_matrix` is not implemented, not even in Mesa
   main), Qualcomm's OpenCL and Vulkan drivers cannot run on SteamOS' kernel, and Mesa's Rusticl OpenCL is rejected
   by llama.cpp. See [Backends and drivers](#backends-and-drivers).
-- MTP speculative decoding gives E4B 4-5 % in short chats, but nothing at 16-30k tokens of context.
-- b11870 hung the GPU on a 16k-token E4B prompt; b12723 processed 16k and 30k tokens without problems.
+- Long prompts hung the GPU with ubatch 512 (E4B beyond 32.8k tokens); with the presets, 64k-token prompts work.
+- Under sustained load, the GPU reaches ~90 °C (its first trip point is 95 °C) but did not throttle in the tests.
 
 ## Installation
 
@@ -55,9 +65,11 @@ The unit starts with the user's systemd session (`WantedBy=default.target`); to 
 enable lingering (`sudo loginctl enable-linger steamos`). Installing the unit is the only step that was not done
 during the setup: the server was tested by running the same `podman run` command by hand.
 
-The image is pinned to a build tag. Before updating it, compare the new build with
-`bench_container.py --image` and with the server's depth test (see
-[`../llama-cpp/OPTIMIZATIONS.md`](../llama-cpp/OPTIMIZATIONS.md#backends-images-and-builds)).
+The image is built by [`deploy-docker-llama-cpp-frame.yml`](../.github/workflows/deploy-docker-llama-cpp-frame.yml)
+on each change of the [Dockerfile](Dockerfile), which pins the llama.cpp build and the Mesa commit. Before updating
+either, compare the new image with `bench_container.py --image`, `kld.py` and the server's depth test (see
+[`../llama-cpp/OPTIMIZATIONS.md`](../llama-cpp/OPTIMIZATIONS.md#backends-images-and-builds)). To update the running
+server: `podman pull ghcr.io/agenttix/agx-ai/llama-cpp-frame:latest && systemctl --user restart llama-cpp`.
 
 Use `127.0.0.1` instead of `localhost` on the Frame itself: Podman's port forwarding (pasta) resets connections to
 `[::1]:9931`, and `localhost` resolves to `::1` first. For example:
@@ -154,13 +166,125 @@ Through the server (E4B with MTP, 2048-token prompt): 228 t/s vs 51.6 t/s. A 2k-
 | 30k tokens | 89 t/s | 7.1 t/s (draft acceptance 62 %) | 7.2 t/s |
 
 b11870 could not be compared: on the 16k-token prompt, it hung the GPU (`vk::Device::waitForFences: ErrorDeviceLost`,
-`hangcheck detected gpu lockup` and `a6xx_recover` in the kernel log; SteamVR's compositor survived the reset). The
-int8 shaders of b12723 finish their dispatches before the kernel's hang check, and b12723 caused no GPU hangs in any
-of the tests. At 4k tokens of context, both builds generated 8.7 t/s, so the generation regression at depth seen on the
+`hangcheck detected gpu lockup` and `a6xx_recover` in the kernel log; SteamVR's compositor survived the reset).
+b12723 passed 30k tokens, but hung beyond 32.8k tokens with ubatch 512 too: the faster shaders only moved the limit,
+see [KV cache and context size](#kv-cache-and-context-size). At 4k tokens of context, both builds generated 8.7 t/s, so the generation regression at depth seen on the
 T550 (a build after b12250, 16-29 % slower at 32k) did not show up here.
 
 **Thermals:** the long depth tests keep the GPU at 903 MHz for minutes, and its sensors (`gpuss-*`) reached
 81-83 °C (the October note of ~41 °C was from short runs). It did not throttle during the tests.
+
+## Turnip from Mesa main and MMVQ
+
+Generation uses llama.cpp's matrix-vector shaders. Their int8 variant (MMVQ) needs *signed* int8 dot products
+(`quantize_y = device->integer_dot_signed && ...` in `ggml-vulkan.cpp`), which Turnip accelerates only since Mesa
+27.0-devel (`has_compliant_dp4acc` for `a7xx_gen3`). Even then, llama.cpp does not select MMVQ for single-token
+generation on Qualcomm GPUs (`ggml_vk_should_use_mmvq` has heuristics only for NVIDIA, AMD and Intel), so it has to
+be forced with `GGML_VK_FORCE_MMVQ=1`. The image's own Mesa 26.0.8 ignores the variable (no signed dot products).
+`llama bench`, b12723, `-ngl 99 -fa 1`, t/s:
+
+| Model | Mesa 26.0.8 pp512 | Mesa main + MMVQ pp512 | Mesa 26.0.8 tg128 | Mesa main tg128 | Mesa main + MMVQ tg128 |
+|---|---|---|---|---|---|
+| Gemma 4 E2B QAT UD-Q4_K_XL | 814 | 829 | 14.0 | - | **17.4** (+24 %) |
+| Gemma 4 E4B QAT UD-Q4_K_XL | 255 | 254 | 9.1 | 9.4 | **12.5** (+37 %) |
+| E4B at 4096 tokens of context | 174 | 171 | 8.7 | - | **11.7** (+35 %) |
+| Qwen3.5-9B Q4_0 | 87 | 86 | 6.2 | - | **9.2** (+48 %) |
+| Gemma 4 12B QAT UD-Q4_K_XL (`-ub 128`) | 57 | 57 | 4.3 | - | **6.7** (+55 %) |
+
+The GPU now generates faster than the CPU with every model except E2B in short chats (CPU 25.6 t/s), and MTP gains
+more (see [llama-server](#llama-server)). MMVQ quantizes the activations to q8_1, as on NVIDIA and AMD. KL divergence
+of E4B against the image's own driver ([kld.py](../agx_ai/benchmark/llama_cpp/kld.py), Python source + bash man page;
+`-ub 1` runs every token through the matrix-vector path; results in `../benchmark/results/agx-frame-kld.jsonl`):
+
+| E4B | Mean KLD | Same top token |
+|---|---|---|
+| Noise floor: `-ub 1` vs `-ub 512` (Mesa 26.0.8) | 0.00094 | 98.5 % |
+| Mesa main + MMVQ, `-ub 1` | 0.00112 | 99.0 % |
+| Mesa main, `-ub 512` (prompt path) | 0.00000 | 100 % |
+
+The difference is within the noise, and the answers were the same (17 * 23 = 391, the capital of Finland).
+
+**The image:** [Dockerfile](Dockerfile) builds Turnip from Mesa `66e82ef1` (2026-11-25) on Ubuntu 26.04 and copies it
+into the official `server-vulkan-b12723` image, with `VK_DRIVER_FILES` pointing to it and `GGML_VK_FORCE_MMVQ=1`.
+[`deploy-docker-llama-cpp-frame.yml`](../.github/workflows/deploy-docker-llama-cpp-frame.yml) builds it natively on a
+GitHub arm64 runner and publishes it as `ghcr.io/agenttix/agx-ai/llama-cpp-frame`. To build it locally:
+`podman build -t llama-cpp-frame llama-cpp-frame`. When Ubuntu's Mesa reaches 27.0 and llama.cpp selects MMVQ on
+Qualcomm by itself, the official image can be used again.
+
+## KV cache and context size
+
+**q8_0 KV cache:** KL divergence against the f16 cache with the new image ([kld.py](../agx_ai/benchmark/llama_cpp/kld.py)),
+with a lossless change (`-ub 256`) as the noise floor:
+
+| Model (chunk length) | Noise floor | K+V q8_0 | Same top token (noise / q8_0) | Used |
+|---|---|---|---|---|
+| Gemma 4 E4B (4096) | 0.0012 | 0.0014 | 99.1 / 98.9 % | q8_0 |
+| Gemma 4 E2B (4096) | 0.0021 | 0.0026 | 98.6 / 98.4 % | q8_0 |
+| Qwen3.5-9B (4096) | 0.0000 | 0.0008 | 100 / 98.8 % | q8_0 |
+| Gemma 4 12B (2048, `-ub 128`) | 0.0000 | **0.167** (K only 0.155, V only 0.179) | 100 / 89.0 % | f16 |
+
+The 12B degrades badly with any quantized K or V cache, identically with Mesa 26.0.8 and Mesa main, so it is probably
+a bug in llama.cpp's Vulkan path for this model rather than the quantization error.
+The chunks are short because llama-perplexity keeps all logits of a chunk in RAM (Gemma's 262144-token vocabulary:
+a 16k-token chunk needs 17 GB, and was killed).
+
+**Maximum context:** Turnip's `maxStorageBufferRange` is 128 MiB, and the KV cache of each global attention layer is one
+buffer. E4B's global layers have 2 KV heads of 512 dimensions, 1088 bytes per token with q8_0 and 2048 with f16, so
+its maximum is 122880 tokens with q8_0 and 65536 with f16. At 131072 tokens, E4B and Qwen3.5-9B failed to load (E4B:
+`pre-allocated tensor (cache_k_l5 (view)) in a buffer (Vulkan0) that cannot run the operation (SET_ROWS)`), while E2B
+loaded at its trained maximum of 131072 with q8_0.
+
+**GPU hangs limit the context more than the memory.** The flash attention of a prompt batch is one GPU dispatch per
+layer, and its duration grows with ubatch x context: E4B's global attention layers (head size 512) took 515 ms per
+dispatch at 8.7k tokens with ubatch 512. When a dispatch runs longer than ~1.9 s, the kernel's hang check resets the
+GPU (`hangcheck detected gpu lockup`, `vk::Queue::submit: ErrorDeviceLost`; SteamVR's compositor survived the resets).
+With ubatch 512, E4B hung at 32.8k tokens of context (so the original 32k preset was at the edge) and E2B before 115k,
+with both Mesa versions and with `GGML_VK_MAX_NODES_PER_SUBMIT=10`, while `-ub 128` passed 34k. The time per
+(ubatch token x context token), from `GGML_VK_PERF_LOGGER=1` at 8k tokens of context:
+
+| Model | us per (ubatch x context) | Preset | Longest dispatch at full context |
+|---|---|---|---|
+| Gemma 4 E4B | 0.116 | 65536 x ubatch 128 | 0.97 s |
+| Gemma 4 E2B | 0.112 | 65536 x ubatch 128 | 0.94 s |
+| Qwen3.5-9B | 0.038 | 49152 x ubatch 512 | 0.95 s |
+| Gemma 4 12B | 0.238 | 16384 x ubatch 128 | 0.50 s |
+
+The presets keep the longest dispatch at ~1 s, half of the hang limit, which leaves room for a throttled GPU. A smaller
+ubatch costs little prompt speed (E4B pp512 with ubatch 64/128/256/512: 210/236/245/254 t/s at an empty context,
+70/78/80/81 t/s at 16k). The image tokens are not limited by the ubatch: a 1280x960 image took 565 prompt tokens and
+15 s with both ubatch 128 and 512. But an image is processed as one batch, so by the constant above, an image after
+~29k tokens of E4B context could exceed the hang limit (calculated, not tested). With ubatch 64, E4B 98304 (0.73 s,
+7.2 GiB) and E2B 131072 (0.94 s, 4.7 GiB) would also fit, for ~10 % slower prompts; they were not validated with a
+full-length prompt (~1 hour each), so the presets use 65536. Fixing the hang for good would need llama.cpp to split long
+flash attention dispatches (or a longer `hangcheck_period_ms` in debugfs, which needs root and would also delay the
+recovery from real hangs). Long prompts also occupy the GPU for up to a second at a time, which would make a VR game
+running at the same time stutter.
+
+**Memory:** with ubatch 128 and q8_0, memory is no longer the limit for E2B and E4B. Drop of `MemAvailable` with the new
+image, a freshly started server and one request (~10.5 GiB without llama.cpp, with SteamVR running):
+
+| Model | KV cache | Context: memory |
+|---|---|---|
+| Gemma 4 E4B | q8_0 | **65536: 6.4 GiB**, 98304: 7.2 GiB, 122880: 7.5 GiB (f16 32768, ubatch 512: 6.6 GiB) |
+| Gemma 4 E2B | q8_0 | **65536: 4.2 GiB**, 131072: 4.7 GiB (f16 32768, ubatch 512: 4.2 GiB) |
+| Qwen3.5-9B | q8_0 | 32768: 7.2 GiB, **49152: 7.4 GiB**, 65536: 7.7 GiB, 122880: 8.9 GiB (f16 16384: 7.2 GiB) |
+| Gemma 4 12B | f16 | **16384: 8.0 GiB**, 32768: 8.3 GiB |
+
+The 12B already leaves less than 3 GiB, so its context was not increased.
+
+**Long prompts with the final presets** (one depth test each at ctx-size - ~1500 tokens):
+
+| Model | Prompt | Prompt speed (mean over the prompt) | Generation at that depth | GPU resets |
+|---|---|---|---|---|
+| Gemma 4 E4B (65536, ubatch 128, MTP 1) | 64027 tokens | 41.6 t/s (26 min) | 7.9 t/s | 0 |
+| Gemma 4 E2B (65536, ubatch 128) | 64027 tokens | 60.7 t/s (18 min) | 6.8 t/s | 0 |
+| Qwen3.5-9B (49152, ubatch 512) | 47520 tokens | 52.2 t/s (15 min) | 6.4 t/s | 0 |
+| Gemma 4 12B (16384, ubatch 128) | 14831 tokens | 29.7 t/s (8 min) | 5.4 t/s | 0 |
+
+E2B generates slower than E4B at 64k because E4B has MTP. Prompts this long take a quarter of an hour or more on the
+Frame, so the large contexts are mainly useful for conversations that grow over many turns (the prompt cache keeps
+the processed tokens).
+
 
 ## llama bench
 
@@ -188,9 +312,9 @@ With a longer context (E4B, `-d 4096`), the CPU falls behind:
   The generation speed barely depends on the model size (E4B 9.1, Qwen3.5-4B 9.4 t/s at 3.9 vs 2.4 GiB), so it is
   limited by the GPU's compute or per-kernel overhead rather than by the memory bandwidth.
 - **GPU hang:** with b11870, Gemma 4 12B with the default `ubatch-size` 512 crashed with `vk::DeviceLostError`, and the
-  kernel reset the GPU (`a6xx_recover` in the kernel log). With b12723, `-ub 512` works (pp512 57.4 vs 57.1 t/s
-  with `-ub 128`), probably because the int8 shaders finish before the kernel's hang check. Since it is not faster,
-  the preset keeps `ubatch-size = 128`: a hang may also affect the VR compositor.
+  kernel reset the GPU (`a6xx_recover` in the kernel log). With b12723, `-ub 512` works at an empty context (pp512
+  57.4 vs 57.1 t/s with `-ub 128`), but long contexts hang with large ubatches, see
+  [KV cache and context size](#kv-cache-and-context-size).
 - **CPU threads:** generation is fastest with 4 threads and gets slower with more (the A520 cores and memory
   contention), prompt processing is fastest with all 8. llama-server can use both (`threads = 4`,
   `threads-batch = 8`). Pinning to the big cores (`-C 0xFC --cpu-strict 1`) did not help: E4B tg 13.7 t/s with
@@ -205,22 +329,30 @@ With a longer context (E4B, `-d 4096`), the CPU falls behind:
 ## llama-server
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in
-`../benchmark/results/agx-frame.jsonl`), Gemma 4 E4B, 1 slot, 32k context:
+`../benchmark/results/agx-frame.jsonl`), Gemma 4 E4B, 1 slot:
 
 | Configuration | Generation (256 tokens) | Prompt processing (2048 tokens) | Chat (18 requests, up to 512 tokens) |
 |---|---|---|---|
-| Vulkan b12723, MTP 2 (`spec-type = draft-mtp`, preset.ini) | 9.4 t/s (acceptance 56 %) | **228 t/s** | 9.3 t/s (8.4-11.6, acceptance 56 %) |
-| Vulkan b12723, no MTP | 9.0 t/s | 228 t/s | 8.9 t/s (8.9-9.0) |
-| Vulkan b11870, MTP 2 | 9.6 t/s (acceptance 56 %) | 51.6 t/s | 9.5 t/s (8.7-11.5, 6 requests) |
-| Vulkan b11870, no MTP | 9.0 t/s | 52.7 t/s | 8.9 t/s (6 requests) |
-| CPU b11870, `threads = 4`, `threads-batch = 8` | **12.8 t/s** | 26.1 t/s | **12.6 t/s** (12.5-12.8, 6 requests) |
+| **Custom image, MTP 1, q8_0, 64k, ubatch 128 (preset.ini)** | **14.6 t/s** (acceptance 69 %) | 216 t/s | **14.1 t/s** (13.5-15.6, acceptance 65 %) |
+| Custom image, MTP 1, q8_0, 96k, ubatch 512 | 14.5 t/s (acceptance 69 %) | 229 t/s | 14.0 t/s (13.3-15.6, acceptance 65 %) |
+| Custom image, MTP 2 | 13.5 t/s (acceptance 57 %) | - | 13.2 t/s (12.1-16.0, acceptance 56 %) |
+| Custom image, MTP 3 | 10.0 t/s (acceptance 50 %) | - | 9.4 t/s (8.2-11.8, acceptance 46 %) |
+| Custom image, no MTP | 12.0 t/s | - | 11.8 t/s (11.8-11.9) |
+| Official b12723 image, MTP 2, f16, 32k | 9.4 t/s (acceptance 56 %) | 228 t/s | 9.3 t/s (8.4-11.6, acceptance 56 %) |
+| Official b12723 image, no MTP | 9.0 t/s | 228 t/s | 8.9 t/s (8.9-9.0) |
+| Official b11870 image, MTP 2 | 9.6 t/s (acceptance 56 %) | 51.6 t/s | 9.5 t/s (8.7-11.5, 6 requests) |
+| CPU b11870, `threads = 4`, `threads-batch = 8` | 12.8 t/s | 26.1 t/s | 12.6 t/s (12.5-12.8, 6 requests) |
 
-MTP (Unsloth's 57 MB drafter, 2 draft tokens) makes generation 4-5 % faster in short chats (6-7 % with b11870) for
-~0.3 GiB of memory, and does not slow down prompt processing. With 16k and 30k tokens of context, it gives nothing
-(7.9 vs 7.9 and 7.1 vs 7.2 t/s, although the draft acceptance is ~60 %). It is kept enabled, since most chats are short.
-The CPU is 35 % faster in short chats, but processes the 2048-token prompt ~9x slower than the GPU (78 s instead of
-9 s), and with a longer context it falls behind in generation too (see above).
-For short chats without a system prompt, the CPU configuration in the comment of [preset.ini](preset.ini) is faster.
+With the depth test (custom image, MTP 1, ubatch 512): 16k tokens of context 132 t/s prompt and 11.4 t/s generation (official
+image: 7.9 t/s), 30k tokens 86 t/s and 10.0 t/s (official image: 7.1 t/s).
+
+MTP (Unsloth's 57 MB drafter) is fastest with 1 draft token. With the scalar matrix-vector shaders of the official
+image, MTP 2 gave only 4-5 % in short chats and nothing at 16-30k tokens, as verifying the draft cost almost as much
+as generating it. With MMVQ, the 2-token verification batch costs little more than a single token, so MTP 1 now gives
++19 % in chats and +40 % at depth (11.4 vs 7.9 t/s at 16k, the official image without MTP). Longer drafts lose: the
+acceptance falls, and a 4-token batch (MTP 3) is much slower than a 2-token one.
+The CPU is now slower than the GPU with E4B even in short chats, and it processes the 2048-token prompt ~9x slower
+(78 s instead of 9 s).
 While the CPU configuration was loaded, 2.6 GiB of swap were in use, since the repacked Q4_0 weights take another
 2.5 GiB of RAM.
 
@@ -287,26 +419,11 @@ like its OpenCL driver (see below). Lavapipe (Vulkan on the CPU) is not installe
 
 **The Vulkan driver is in the container, not on the host.** The container brings its own Mesa (userspace), and only
 the kernel driver (`msm`, `/dev/dri/renderD128`) is shared with the host. A newer Turnip can therefore be used without
-changing the host, by building Mesa in a container with [build-turnip.sh](build-turnip.sh) (~10 minutes on the
-Frame) and pointing the Vulkan loader at it:
-
-```sh
-# Build Turnip from Mesa main into ./turnip (in an Ubuntu 26.04 container, the same base as the llama.cpp image)
-podman run --rm -v $PWD/build-turnip.sh:/build.sh:ro -v $PWD/turnip:/out docker.io/library/ubuntu:26.04 /build.sh
-# Use it in the llama.cpp container (the ICD file refers to /out)
-podman run ... -v $PWD/turnip:/out:ro -e VK_ICD_FILENAMES=/out/share/vulkan/icd.d/freedreno_icd.aarch64.json ...
-```
-
-Mesa main (27.0.0-devel, 66e82ef1, 2026-11-25) also accelerates the signed int8 dot products on the A750
-(`has_compliant_dp4acc` for `a7xx_gen3`). With b12723, E4B `llama bench` (3 repetitions):
-
-| E4B UD-Q4_K_XL, b12723 | pp512 | pp2048 | tg128 |
-|---|---|---|---|
-| Mesa 26.0.8 (the image's own) | 254.9 | 233.8 | 9.11 |
-| Mesa main (27.0.0-devel) | 254.1 | 233.5 | 9.36 |
-
-Generation is 2.7 % faster, prompt processing the same. That is not worth a custom image (and its CI workflow), so
-the official image is used; Ubuntu's Mesa will get the change in a later release.
+changing the host: the [Dockerfile](Dockerfile) builds Turnip from a pinned Mesa commit on the same base as the
+llama.cpp image (Ubuntu 26.04) and points the Vulkan loader at it (`VK_DRIVER_FILES`), see
+[Turnip from Mesa main](#turnip-from-mesa-main-and-mmvq). There is no prebuilt Mesa 27 for glibc on arm64 to download
+instead: Ubuntu 26.04 has 26.0.8, and the community Turnip builds are for Android (bionic). Building the driver alone
+takes ~10 minutes on the Frame or on a GitHub arm64 runner.
 
 ### Matrix cores (`VK_KHR_cooperative_matrix`)
 

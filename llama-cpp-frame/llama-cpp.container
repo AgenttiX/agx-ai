@@ -12,10 +12,11 @@
 Description=llama.cpp server (Vulkan and CPU)
 
 [Container]
-# The Vulkan image contains both the Vulkan (Adreno 750 with Mesa Turnip) and the CPU backends.
-# Pinned: b12723 is the first measured build that uses Turnip's int8 dot products (prompts 2.5-6.8x faster than
-# b11870). Benchmark new builds before updating, see README.md.
-Image=ghcr.io/ggml-org/llama.cpp:server-vulkan-b12723
+# The official llama.cpp Vulkan image (b12723, pinned in the Dockerfile) with Turnip from Mesa main and
+# GGML_VK_FORCE_MMVQ=1: generation is 25-55 % faster than with the official image's own Mesa 26.0.8.
+# Built by .github/workflows/deploy-docker-llama-cpp-frame.yml from ./Dockerfile. Benchmark new llama.cpp builds
+# and Mesa commits before updating, see README.md.
+Image=ghcr.io/agenttix/agx-ai/llama-cpp-frame:latest
 ContainerName=llama-cpp
 AddDevice=/dev/dri
 # Rootless Podman cannot add the host's groups by name, but it can keep the user's own (video, render).
