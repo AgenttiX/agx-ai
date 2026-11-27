@@ -494,7 +494,8 @@ cores, and llama.cpp is mature on Turnip and tuned here (Mesa main, MMVQ, MTP, t
 - **vLLM:** no Vulkan or OpenCL backend, and PyTorch's own Vulkan backend is
   [no longer maintained](https://docs.pytorch.org/tutorials/unstable/vulkan_workflow.html) (its successor, the
   ExecuTorch Vulkan delegate, compiles models ahead of time and cannot serve as a PyTorch device); vLLM's Triton
-  kernels have no Vulkan target either. It runs here only on the CPU, see [../vllm-frame](../vllm-frame).
+  kernels have no Vulkan target either. It runs here only on the CPU ([../vllm-frame](../vllm-frame), E4B with
+  KleidiAI's W4A8 kernels and two patches: 10.4 t/s, chat 8.5 t/s, 49k tokens of context in 8.7 GiB).
   The community plugin [vllm-vulkan](https://github.com/ericcurtin/vllm-vulkan) runs vLLM on its CPU device and
   offloads to Vulkan with its own Rust code and shaders. It is validated only on desktop GPUs (Radeon RX 7900 XTX and
   6900 XT, NVIDIA GB10), pins vLLM 0.20.1 (the update to 0.29 is a [draft](https://github.com/ericcurtin/vllm-vulkan/pull/18)),

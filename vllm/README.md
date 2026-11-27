@@ -166,7 +166,11 @@ of [`../vllm-radeon-vii`](../vllm-radeon-vii), with this directory mounted:
   vision tower's linear weights; `--vision-only` adds them to an existing checkpoint. The reasons are in
   [`../vllm-radeon-vii/README.md`](../vllm-radeon-vii/README.md#checkpoints-2026-10-09). Used by the Gemma 4 26B-A4B
   configurations of [`../vllm-radeon-vii`](../vllm-radeon-vii), [`../vllm-rtx-a4000`](../vllm-rtx-a4000),
-  [`../vllm-rtx3070`](../vllm-rtx3070) and [`../vllm-rtx3090`](../vllm-rtx3090).
+  [`../vllm-rtx3070`](../vllm-rtx3070) and [`../vllm-rtx3090`](../vllm-rtx3090). `--model e4b` builds Gemma 4 E4B
+  the same way, with its per-layer input gates and projections bit-exact from the GGUF and its per-layer embeddings
+  (5.6 GB in fp16) quantized like the embedding; used by [`../vllm-frame`](../vllm-frame). The embeddings are
+  downloaded and quantized in row chunks and written to files of their own (`embed_tokens.safetensors`,
+  `embed_tokens_per_layer.safetensors`, `lm_head.safetensors`), so that E4B can be built on a 16 GB machine.
 - [`quantize_gemma4_ct_embedding.py`](quantize_gemma4_ct_embedding.py) quantizes only the embedding and the lm_head
   of an existing compressed-tensors checkpoint (`--repo`: Google's `google/gemma-4-31B-it-qat-w4a16-ct` by default,
   or a directory built by `repack_gemma4_qat.py`), with the functions of `repack_gemma4_qat.py`, and copies all other

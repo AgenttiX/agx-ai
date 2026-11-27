@@ -3,26 +3,30 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import os
 import shutil
 import subprocess
 import time
 
+# The container engine: Docker, or Podman where Docker is not installed (e.g. SteamOS); $LLAMA_BENCH_ENGINE overrides.
+ENGINE: str = os.environ.get("LLAMA_BENCH_ENGINE") or ("docker" if shutil.which("docker") else "podman")
+
 
 def logs(name: str) -> str:
     """The combined stdout and stderr of the container."""
-    out = subprocess.run(["docker", "logs", name], capture_output=True, text=True, check=False)
+    out = subprocess.run([ENGINE, "logs", name], capture_output=True, text=True, check=False)
     return out.stdout + out.stderr
 
 
 def is_running(name: str) -> bool:
     """Whether a container with exactly this name is running."""
-    out = subprocess.run(["docker", "ps", "-q", "-f", f"name=^{name}$"], capture_output=True, text=True, check=False)
+    out = subprocess.run([ENGINE, "ps", "-q", "-f", f"name=^{name}$"], capture_output=True, text=True, check=False)
     return bool(out.stdout.strip())
 
 
 def remove(name: str) -> None:
     """Remove the container if it exists."""
-    subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+    subprocess.run([ENGINE, "rm", "-f", name], capture_output=True, check=False)
 
 
 def matching_lines(log: str, patterns: tuple[str, ...], n: int | None = None) -> list[str]:

@@ -1,0 +1,68 @@
+--- a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py
++++ b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py
+@@ -17,7 +17,7 @@
+     GroupQuantScaleParameter,
+     PackedvLLMParameter,
+ )
+-from vllm.triton_utils import tl, triton
++from vllm.triton_utils import HAS_TRITON, tl, triton
+ 
+ __all__ = ["CompressedTensorsEmbeddingWNA16Int"]
+ 
+@@ -91,6 +91,25 @@
+     return out
+ 
+ 
++def _dequant_gather_torch(
++    ids: torch.Tensor,
++    weight_packed: torch.Tensor,
++    weight_scale: torch.Tensor,
++    hidden: int,
++    num_bits: int,
++) -> torch.Tensor:
++    """The same as _dequant_gather_triton in PyTorch, for the CPU (no Triton)."""
++    n = ids.numel()
++    pack_factor = 32 // num_bits
++    shifts = torch.arange(pack_factor, dtype=torch.int32, device=ids.device) * num_bits
++    # Column c is in int32 c // pack_factor, at bit (c % pack_factor) * num_bits.
++    q = (weight_packed[ids].unsqueeze(-1) >> shifts) & ((1 << num_bits) - 1)
++    q = q.reshape(n, hidden) - (1 << (num_bits - 1))
++    scale = weight_scale[ids].to(torch.float32)
++    out = q.reshape(n, scale.shape[1], -1).to(torch.float32) * scale.unsqueeze(-1)
++    return out.reshape(n, hidden).to(weight_scale.dtype)
++
++
+ class CompressedTensorsEmbeddingWNA16Int(QuantizeMethodBase):
+     def __init__(self, weight_quant: QuantizationArgs):
+         self.num_bits = weight_quant.num_bits
+@@ -159,9 +178,8 @@
+     def embedding(self, layer: torch.nn.Module, input_: torch.Tensor) -> torch.Tensor:
+         ids = input_.reshape(-1).contiguous()
+         hidden = layer.hidden_size
+-        deq = _dequant_gather_triton(
+-            ids, layer.weight_packed, layer.weight_scale, hidden, self.num_bits
+-        )
++        gather = _dequant_gather_triton if HAS_TRITON else _dequant_gather_torch
++        deq = gather(ids, layer.weight_packed, layer.weight_scale, hidden, self.num_bits)
+         return deq.reshape(*input_.shape, hidden)
+ 
+     def apply(self, layer: torch.nn.Module, *args, **kwargs) -> torch.Tensor:
+--- a/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py
++++ b/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py
+@@ -143,6 +143,16 @@
+ 
+     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+         self.kernel.process_weights_after_loading(layer)
++        # replace_parameter copies the repacked weights (~0.56 bytes per weight with KleidiAI) into the storage of
++        # the loaded int8 values (1 byte per weight), which never shrinks, so that the weights can be reloaded. Give
++        # them a storage of their own, and free the retired scales (Gemma 4 E4B on the Arm CPU: 3.9 -> 2.2 GiB).
++        # The weights can then not be reloaded in place.
++        packed = layer.weight_packed
++        if packed.untyped_storage().nbytes() > packed.numel() * packed.element_size():
++            packed.data = packed.data.clone()
++        scale = getattr(layer, "weight_scale", None)
++        if scale is not None and getattr(scale, "retired", False):
++            scale.data = torch.empty(0, dtype=scale.dtype, device=scale.device)
+ 
+     def apply_weights(
+         self, layer: torch.nn.Module, x: torch.Tensor, bias: torch.Tensor | None
