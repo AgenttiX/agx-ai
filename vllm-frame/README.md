@@ -136,7 +136,8 @@ The image preloads tcmalloc, which keeps freed memory without `TCMALLOC_AGGRESSI
   either way (the QAT model's FP16 scales are rounded to BF16 in both cases).
 - **Threads:** only big cores. With the two A520 little cores (all 8), every step waits for them. 5 cores (the X4 and
   four A720s) generated 9 % faster than 6 in two runs each, but processed prompts 5 % slower; generation matters more,
-  and it leaves a core for the VR runtime.
+  and it leaves a core for the VR runtime. Why the little cores cannot simply be given less work: see
+  [Using the little cores too](#using-the-little-cores-too-2026-11-27).
 - **Prefill chunk** (`max-num-batched-tokens`): no speed difference at 2048 tokens, but the sliding-window layers need
   KV cache for a whole chunk. 1024 instead of 512 for long prompts (fewer re-reads of the KV cache, not measured).
 - **Context:** 1 GiB of KV cache held 58434 tokens with `max-model-len` 36864 and 60061 with 49152 (E4B shares the KV
@@ -185,6 +186,45 @@ image, with `bench_http.py` (depth: a code context and a question, up to 512 tok
 The chat and depth generation is slower than the plain generation test: vLLM's CPU attention and the sampling of the
 262144-token vocabulary add more per token as the context grows.
 
+## Using the little cores too (2026-11-27)
+
+Could the work be split by the speed of each core, so that the two A520 little cores help instead of holding back
+every step? An analysis of the code and of the measurements above (no new benchmarks):
+
+**Why all 8 threads were slow (1.8 t/s):** every parallel loop gives each thread an equal share, and a step ends when
+the slowest thread finishes. The A520s run at roughly a third of an A720's speed, so with them a step takes ~3x as
+long, as measured (5.3 -> 1.8 t/s in FP16).
+- The int4 matrix multiplications (KleidiAI, via PyTorch's `_dyn_quant_matmul_4bit`) run in PyTorch's
+  `at::parallel_for`, whose OpenMP implementation (`invoke_parallel` in `ATen/ParallelOpenMP.h`) gives each thread
+  exactly one chunk of `ceil(range / threads)`.
+- vLLM's own CPU kernels (v0.34.0, `csrc/cpu`: attention, norms, activations) use `#pragma omp parallel for` with
+  `schedule(static)`, `schedule(static, 1)` or no clause, which is static in GCC's libgomp too. None uses
+  `schedule(dynamic)`, `guided` or `runtime`.
+- So no setting can change the split: `OMP_SCHEDULE` only applies to `schedule(runtime)` loops, and neither the
+  kernel's scheduler (EAS) nor `VLLM_CPU_OMP_THREADS_BIND` changes how much work a thread gets.
+
+**What it would take:**
+1. PyTorch: `invoke_parallel` would have to split the range into many small chunks that the threads take from an
+   atomic counter (as llama.cpp does for its matrix multiplications), so that faster cores take more chunks. That
+   needs a PyTorch build for aarch64 (hours, but possible on GitHub's arm64 runners).
+2. vLLM: its CPU loops would need `schedule(dynamic)` or `guided`, and its C++ extension rebuilt.
+3. Without rebuilding: several threads per big core and one per little core, so that equal shares become weighted
+   ones. The big cores would then time-share threads, which OpenMP's spinning barriers usually make slower. Not tried.
+
+**Expected gain: small.**
+- Generation is not limited by the compute of the cores: a 6th big core (an A720 at 3.15 GHz) made it slower (10.5 ->
+  9.7 t/s), so it is limited by the memory bandwidth and the synchronization per step, which more threads do not help.
+- llama.cpp, which already splits its matrix multiplications dynamically, shows the likely result on this CPU: with
+  all 8 threads, prompt processing was 15 % faster than with the 6 big cores (46 vs 40 t/s), but generation 20 %
+  slower than with 4 threads (10.5 vs 13.3 t/s); see [../llama-cpp-frame](../llama-cpp-frame/README.md#llama-bench).
+- Prompt processing scaled weakly with the big cores (5 -> 6 cores: +5 %), and the two A520s together add only about
+  0.6 of an A720's compute: a few percent at most.
+- The CPU already reaches 95 °C and throttles during long prompts; more busy cores make more heat.
+- The little cores run the system and SteamVR's background work, which inference on them would slow down.
+
+So the configuration uses the 5 big cores. On this hardware, llama.cpp on the GPU (40-65 % faster than vLLM on the
+CPU) is a better use of the effort.
+
 ## Not tried
 
 - int8 embeddings with a smaller KV cache (`VLLM_CPU_KVCACHE_SPACE` < 1): they did not fit even while loading.
@@ -192,6 +232,8 @@ The chat and depth generation is slower than the plain generation test: vLLM's C
 - Triton for the CPU (`triton-cpu`), which would enable speculative decoding and Triton's attention.
 - Building vLLM's `cpu_gemm_wna16` for Arm (W4A16 without activation quantization).
 - The vision and audio towers (0.9 GiB in FP16), which would not fit next to the model.
+- Dynamic scheduling of the threads (PyTorch and vLLM rebuilt) or several threads per big core, to use the little
+  cores too; see [Using the little cores too](#using-the-little-cores-too-2026-11-27).
 
 ## Methods
 
