@@ -397,30 +397,46 @@ Gemma 4 E2B and E4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) under Docke
   `expandable_segments` (the CUDA virtual memory API) fails at ~3.4 GiB with "CUDA driver error: device not ready".
   Without it, E4B fits; llama.cpp, which uses `cudaMalloc` and never asks for the free memory, used ~3.9 GiB.
   Set the KV cache with `kv-cache-memory-bytes` and `gpu-memory-utilization` below the reported free memory.
-- **Marlin is slow without tensor cores:** 15.5 t/s generation for E2B vs. 43.7 t/s with the exllama (GPTQ) kernel
-  (`VLLM_DISABLED_KERNELS=MarlinLinearKernel`; it needs the column chunking of `vllm.patch` for wide layers).
-- **cuBLAS FP16 GEMM is slow without tensor cores** (~0.4 TFLOPS at the 20 W power limit): exllama switches to it
-  above 50 rows, so prefill splits the input into 50-row chunks (`VLLM_EXLLAMA_ROW_CHUNK=50`): 119 instead of 65 t/s.
+- **Write CUDA-core kernels when the tensor cores are missing or slow.** The TU117's tensor-core instructions
+  (`mma.sync`: cuBLAS FP16, Marlin, Triton's `tl.dot`) run at ~0.4 TFLOPS, its CUDA cores at ~5 TFLOPS in FP16 and
+  ~11 TOPS in int8 (`dp4a`). Two opt-in kernels of `vllm.patch` made E4B faster than llama.cpp (chat 47.1 vs. 39.5
+  t/s, prompt processing 374 vs. 262 t/s, 288 vs. 210 t/s at 16k tokens) with identical retrieval answers:
+  `VLLM_DP4A_W4A8=1` (int4 weights x int8 activations with `dp4a`, llama.cpp's q4_0/q8_1 scheme: prefill 2-2.7 times
+  exllama, decoding at the memory bandwidth) and `VLLM_CUDA_CORE_ATTN=1` (attention over the int8 KV cache: `dp4a` for
+  Q K^T, FP32 for P V, flash decoding with 16 key segments; 4-20 times Triton). Profile first: with the dp4a kernel,
+  attention was ~75 % of the GPU time at 16k tokens. New kernel switches must be registered in `vllm/envs.py`
+  (`vllm.patch` does it), or vLLM reuses a `torch.compile` graph of the other kernel from its cache (`KeyError:
+  'qzeros'` after switching from exllama).
+- Before those: **Marlin is slow without tensor cores** (15.5 t/s generation for E2B vs. 43.7 t/s with the exllama
+  kernel, `VLLM_DISABLED_KERNELS=MarlinLinearKernel`, which needs the column chunking of `vllm.patch` for wide
+  layers), and **exllama calls cuBLAS FP16 above 50 rows**, so its prefill was split into 50-row chunks
+  (`VLLM_EXLLAMA_ROW_CHUNK=50`: 119 instead of 65 t/s).
 - **Triton attention needs smaller tiles** for Gemma 4's head size 512 on sm_75 (64 KiB of shared memory), see
-  `vllm.patch`.
+  `vllm.patch` (unused for Gemma 4 with `VLLM_CUDA_CORE_ATTN=1`).
 - **Embeddings in RAM:** Gemma 4 E2B/E4B's per-layer embedding (PLE) is larger than the int4 decoder (2.2-2.7 GiB in
   int8); with the patched embedding offload it and the token embedding live in pinned RAM (UVA), which needs
   `VLLM_WSL2_ENABLE_PIN_MEMORY=1` under WSL 2. vLLM creates the PLE on the GPU first, so it is quantized to int8
   (`quantize_gemma4_ct_embedding.py --ple-bits 8`) to fit even temporarily.
 - **The lm_head stays on the GPU** (read for every token; in RAM it would take ~50 ms per token over PCIe x4): int8
-  for E2B, int4 for E4B, whose decoder takes 2.05 GiB.
-- **MTP:** 2 draft tokens were best (E2B: chat 58.3 t/s, vs. 40.9 without the drafter).
+  for E2B, int4 for E4B, whose decoder takes 2.05 GiB (the int4 one also runs on the dp4a kernel).
+- **Sliding-window models: small prefill chunks give more context.** Each sliding-window KV cache group reserves its
+  window plus 2 x `max-num-batched-tokens` (async scheduling) per request, in pages of the full-attention layers' size.
+  For E4B (5 such groups), chunks of 512 instead of 2048 tokens raised the context from 53k to 70k tokens at the same
+  speed (prompt processing 403 vs. 380 t/s with the CUDA-core kernels).
+- **MTP:** 2 draft tokens were best (E2B: chat 55.6 t/s, vs. 40.9 without the drafter).
 
 ## vLLM or llama.cpp?
 
-- **vLLM won:** Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
+- **vLLM won:** Gemma 4 E4B on the T550 (4 GB, no usable tensor cores) with the CUDA-core kernels of `vllm.patch`
+  (chat +19 %, prompt processing +43 %, the same context), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
   conversations (CPU KV offloading).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
   long prompts with Qwen on the Radeon VII, CPU-only machines.
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
-  the context on GPUs without tensor cores, page padding of sliding-window models, and the MTP drafter not fitting.
+  the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `vllm.patch`),
+  page padding of sliding-window models, and the MTP drafter not fitting.
   llama.cpp also starts in ~15 s and unloads when idle; vLLM holds its VRAM and starts in 1.5-7 min.
 - **Embeddings on the CPU (Threadripper 3970X):** vLLM was 2x faster than llama.cpp for EmbeddingGemma 2 and 1.5x for
   Qwen3-Embedding-0.6B, but 1.7x slower for Qwen3-Embedding-4B, where llama.cpp's Q6_K kernels beat vLLM's FP32 (no

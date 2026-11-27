@@ -1,5 +1,9 @@
 # vllm serve --config for Gemma 4 E2B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117). Benchmarks: README.md
 #
+# With the CUDA-core kernels of ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 and VLLM_CUDA_CORE_ATTN=1 in docker-compose.yml)
+# at 30 W: chat 72.5 t/s, prompt processing 794 t/s, and 53.7 t/s generation at 16k tokens of context. The int8
+# lm_head runs on the exllama kernel (the dp4a kernel takes only int4), all other linear layers on the dp4a kernel.
+#
 # Google's int4 QAT checkpoint (google/gemma-4-E2B-it-qat-w4a16-ct) with its BF16 embedding, lm_head and per-layer
 # embedding (PLE) quantized to int8 by ../vllm/quantize_gemma4_ct_embedding.py (README.md#checkpoint):
 # 4.85 GiB instead of 7.9 GiB, and the PLE (2.2 GiB in int8, 4.4 GiB in BF16) can be created on the GPU before it
@@ -21,13 +25,14 @@ cpu-offload-params: [embed_tokens, embed_tokens_per_layer]
 # CUDA reports only ~3.2 GiB of the 4 GiB as free (the budget of the Windows driver, also natively; README.md), so
 # vLLM's default gpu-memory-utilization of 0.9 (3.6 GiB) refuses to start. The KV cache is set in bytes instead:
 # 0.52 GB of int8 KV holds 147k tokens (Gemma 4's sliding-window layers need only their window), more than the
-# model's maximum context. Peak 3129 MiB in the benchmarks.
+# model's maximum context. Peak 2893 MiB in the benchmarks with the CUDA-core kernels (3129 MiB before).
 max-model-len: 131072
 kv-cache-memory-bytes: 520000000
 gpu-memory-utilization: 0.78
 kv-cache-dtype: int8_per_token_head
-# The Triton attention with the Turing tile sizes of ../vllm/vllm.patch: the default tiles need 96 KiB of shared
-# memory for the head size 512 of Gemma 4's global layers, Turing has 64 KiB. FlashAttention 2 does not support sm_75.
+# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/vllm.patch
+# (VLLM_CUDA_CORE_ATTN=1); without it, Triton's kernel with the Turing tile sizes of the patch (the default tiles need
+# 96 KiB of shared memory for head size 512, Turing has 64 KiB). FlashAttention 2 does not support sm_75.
 attention-backend: TRITON_ATTN
 max-num-batched-tokens: 2048
 max-num-seqs: 1

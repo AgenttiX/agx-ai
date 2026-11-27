@@ -1,11 +1,14 @@
 # vllm serve --config for Gemma 4 E4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117). Benchmarks: README.md
 #
-# Works, but llama.cpp is better for E4B on this GPU (../llama-cpp-t550: chat 30.6 vs. 25.8 t/s, prompt processing
-# 245 vs. 115 t/s, 69632 vs. 30720 tokens of context, and llama.cpp at 20 W vs. 30 W here). Only loads without
-# PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True (docker-compose.yml, README.md#gpu-memory-under-windows).
+# Faster than llama.cpp on this GPU with the same context (69632 tokens), thanks to the CUDA-core kernels of
+# ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 and VLLM_CUDA_CORE_ATTN=1 in docker-compose.yml): at 30 W, chat 47.1 vs.
+# 39.5 t/s, prompt processing 374 vs. 262 t/s, and at 16k tokens of context 288 vs. 210 t/s (prompt) and 37.4 vs.
+# 32.3 t/s (generation). Only loads without PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+# (README.md#gpu-memory-under-windows).
 #
 # Built by ../vllm/quantize_gemma4_ct_embedding.py with --embed-bits 8 --lm-head-bits 4 --ple-bits 8
-# (README.md#checkpoint): the int4 lm_head leaves 0.32 GiB more for the KV cache than int8.
+# (README.md#checkpoint): the int4 lm_head (group size 32) uses the dp4a kernel too and leaves 0.32 GiB more for the
+# KV cache than int8.
 model: /models/gemma-4-E4B-it-qat-w4a16-ct-embed8-head4-ple8
 served-model-name: google/gemma-4-e4b-qat
 # Turing has no BF16.
@@ -18,16 +21,20 @@ offload-backend: uva
 cpu-offload-gb: 10
 cpu-offload-params: [embed_tokens, embed_tokens_per_layer]
 
-# The model takes 2.96 GiB on the GPU (with the drafter); 0.45 GB of int8 KV hold 31094 tokens (~14 KB per token, 4
-# times as much as E2B). Peak 3859 MiB in the benchmarks, at the limit of what WDDM keeps in VRAM (~3.7 GiB of
-# allocations plus the CUDA context): do not raise the KV cache.
-max-model-len: 30720
-kv-cache-memory-bytes: 450000000
+# The model takes 2.83 GiB on the GPU (with the drafter); 0.65 GB of int8 KV hold 70826 tokens. Peak 3855 MiB in the
+# benchmarks (64k-token context), at the limit of what WDDM keeps in VRAM: do not raise the KV cache.
+# Of the KV cache, only the 4 global layers that own their KV grow with the context (8.3 KB per token); each of the
+# 5 groups of sliding-window layers reserves its window plus the tokens in flight (2 x max-num-batched-tokens with
+# async scheduling) in pages of the global layers' size. Prefill chunks of 512 instead of 2048 tokens therefore leave
+# room for 13k more tokens of context, and prompt processing was not slower (403 vs. 380 t/s at 4096 tokens).
+max-model-len: 69632
+kv-cache-memory-bytes: 650000000
 gpu-memory-utilization: 0.78
 kv-cache-dtype: int8_per_token_head
-# The Triton attention with the Turing tile sizes of ../vllm/vllm.patch, see config-gemma-4-e2b-qat.yaml.
+# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/vllm.patch for this
+# model (VLLM_CUDA_CORE_ATTN=1): Triton's own kernel uses tensor-core instructions, which are slow on the TU117.
 attention-backend: TRITON_ATTN
-max-num-batched-tokens: 2048
+max-num-batched-tokens: 512
 max-num-seqs: 1
 enable-prefix-caching: true
 

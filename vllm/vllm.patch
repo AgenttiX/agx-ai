@@ -37,6 +37,419 @@ diff -ruN a/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py b/di
  
              for group_config, group_state in zip(
                  self.config.kv_group_configs, req_status.group_states
+diff -ruN a/envs.py b/envs.py
+--- a/envs.py
++++ b/envs.py
+@@ -1221,6 +1221,14 @@
+         if "VLLM_DISABLED_KERNELS" not in os.environ
+         else os.environ["VLLM_DISABLED_KERNELS"].split(",")
+     ),
++    # agx-ai patch: the kernel switches of vllm.patch, registered here so that they are part of the torch.compile
++    # cache key (compile_factors()): a graph compiled for one kernel references that kernel's parameters (e.g.
++    # exllama's qzeros), and was otherwise reused after switching to another one ("KeyError: 'qzeros'").
++    "VLLM_DP4A_W4A8": lambda: os.getenv("VLLM_DP4A_W4A8", "0"),
++    "VLLM_CUDA_CORE_ATTN": lambda: os.getenv("VLLM_CUDA_CORE_ATTN", "0"),
++    "VLLM_CUDA_CORE_ATTN_SEGMENTS": lambda: os.getenv("VLLM_CUDA_CORE_ATTN_SEGMENTS", "16"),
++    "VLLM_EXLLAMA_ROW_CHUNK": lambda: os.getenv("VLLM_EXLLAMA_ROW_CHUNK", "0"),
++    "VLLM_EXLLAMA_MAX_SCRATCH_MB": lambda: os.getenv("VLLM_EXLLAMA_MAX_SCRATCH_MB", "512"),
+     # Selects hw-agnostic layers for HF transformer backend
+     "VLLM_USE_HW_AGNOSTIC": lambda: (
+         os.getenv("VLLM_USE_HW_AGNOSTIC", "False").lower() in ("true", "1")
+diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/linear/__init__.py
+--- a/model_executor/kernels/linear/__init__.py
++++ b/model_executor/kernels/linear/__init__.py
+@@ -38,6 +38,9 @@
+ from vllm.model_executor.kernels.linear.mixed_precision.dynamic_4bit import (
+     Dynamic4bitLinearKernel,
+ )
++from vllm.model_executor.kernels.linear.mixed_precision.dp4a_w4a8 import (  # agx-ai patch
++    Dp4aW4A8LinearKernel,
++)
+ from vllm.model_executor.kernels.linear.mixed_precision.exllama import (
+     ExllamaLinearKernel,
+ )
+@@ -538,6 +541,8 @@
+ # in priority/performance order (when available)
+ _POSSIBLE_KERNELS: dict[PlatformEnum, list[type[MPLinearKernel]]] = {
+     PlatformEnum.CUDA: [
++        # agx-ai patch: opt-in (VLLM_DP4A_W4A8=1), for GPUs without usable tensor cores
++        Dp4aW4A8LinearKernel,
+         CutlassW4A8LinearKernel,
+         MacheteLinearKernel,
+         MarlinLinearKernel,
+diff -ruN a/model_executor/kernels/linear/mixed_precision/dp4a_w4a8.cu b/model_executor/kernels/linear/mixed_precision/dp4a_w4a8.cu
+--- a/model_executor/kernels/linear/mixed_precision/dp4a_w4a8.cu
++++ b/model_executor/kernels/linear/mixed_precision/dp4a_w4a8.cu
+@@ -0,0 +1,249 @@
++// W4A8 linear layers with dp4a for GPUs without (usable) tensor cores, e.g. the NVIDIA T550 (TU117, sm_75).
++//
++// Weights: symmetric int4 with a scale per 32 inputs (group size 32, e.g. Google's Gemma 4 QAT checkpoints), repacked
++// once into blocks of 32 values like llama.cpp's q4_0: 16 bytes per block, byte j holding value j in its low nibble
++// and value j + 16 in its high nibble, stored as value + 8. Activations are quantized per row and block of 32 to int8
++// with a scale d and the sum s = d * sum(q) (like llama.cpp's q8_1), so that
++//   sum_i w_i * x_i = dw * (da * sum_i (qw_i + 8 - 8) * qa_i) = dw * (da * dot(qw + 8, qa) - 8 * s).
++#include <cuda_fp16.h>
++#include <torch/extension.h>
++#include <c10/cuda/CUDAStream.h>
++#include <c10/cuda/CUDAGuard.h>
++
++namespace {
++
++constexpr int QK = 32;  // values per block
++
++__device__ __forceinline__ int dp4a(int a, int b, int c) {
++#if __CUDA_ARCH__ >= 610
++  return __dp4a(a, b, c);
++#else
++  const int8_t* va = reinterpret_cast<const int8_t*>(&a);
++  const int8_t* vb = reinterpret_cast<const int8_t*>(&b);
++  return c + va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2] + va[3] * vb[3];
++#endif
++}
++
++// One warp per (row, 4 blocks): x [M, K] fp16 -> qa [M, K] int8, ds [M, K / 32] half2 (d, d * sum(q)).
++__global__ void quantize_q8_kernel(const half* __restrict__ x, int8_t* __restrict__ qa, half2* __restrict__ ds,
++                                   int K) {
++  const int m = blockIdx.y;
++  const int i = blockIdx.x * blockDim.x + threadIdx.x;  // value index
++  if (i >= K) return;
++  const float v = __half2float(x[(size_t)m * K + i]);
++  float amax = fabsf(v);
++  float sum = v;
++#pragma unroll
++  for (int o = 16; o > 0; o >>= 1) {
++    amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, o));
++    sum += __shfl_xor_sync(0xffffffff, sum, o);
++  }
++  const float d = amax / 127.0f;
++  const int q = amax == 0.0f ? 0 : __float2int_rn(v / d);
++  qa[(size_t)m * K + i] = (int8_t)q;
++  int qs = q;
++#pragma unroll
++  for (int o = 16; o > 0; o >>= 1) qs += __shfl_xor_sync(0xffffffff, qs, o);
++  if ((threadIdx.x & 31) == 0) ds[(size_t)m * (K / QK) + i / QK] = __floats2half2_rn(d, d * (float)qs);
++}
++
++// Dot product of one weight block (4 words) with one activation block (8 words).
++__device__ __forceinline__ int block_dot(const int4 w, const int* a) {
++  int s = 0;
++  s = dp4a(w.x & 0x0F0F0F0F, a[0], s);
++  s = dp4a(w.y & 0x0F0F0F0F, a[1], s);
++  s = dp4a(w.z & 0x0F0F0F0F, a[2], s);
++  s = dp4a(w.w & 0x0F0F0F0F, a[3], s);
++  s = dp4a((w.x >> 4) & 0x0F0F0F0F, a[4], s);
++  s = dp4a((w.y >> 4) & 0x0F0F0F0F, a[5], s);
++  s = dp4a((w.z >> 4) & 0x0F0F0F0F, a[6], s);
++  s = dp4a((w.w >> 4) & 0x0F0F0F0F, a[7], s);
++  return s;
++}
++
++// GEMV for few rows: each warp computes R outputs for all M rows; lanes split the blocks of K.
++template <int M, int R>
++__global__ void gemv_kernel(const int4* __restrict__ wq, const half* __restrict__ wd, const int8_t* __restrict__ qa,
++                            const half2* __restrict__ ds, half* __restrict__ y, int N, int K) {
++  const int G = K / QK;
++  const int lane = threadIdx.x & 31;
++  const int n0 = (blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32) * R;
++  if (n0 >= N) return;
++  float acc[M][R];
++#pragma unroll
++  for (int m = 0; m < M; m++)
++#pragma unroll
++    for (int r = 0; r < R; r++) acc[m][r] = 0.0f;
++
++  for (int g = lane; g < G; g += 32) {
++    int a[M][8];
++    float2 dsf[M];
++#pragma unroll
++    for (int m = 0; m < M; m++) {
++      const int4* ap = reinterpret_cast<const int4*>(qa + (size_t)m * K + (size_t)g * QK);
++      const int4 a0 = __ldg(ap), a1 = __ldg(ap + 1);
++      a[m][0] = a0.x; a[m][1] = a0.y; a[m][2] = a0.z; a[m][3] = a0.w;
++      a[m][4] = a1.x; a[m][5] = a1.y; a[m][6] = a1.z; a[m][7] = a1.w;
++      dsf[m] = __half22float2(ds[(size_t)m * G + g]);
++    }
++#pragma unroll
++    for (int r = 0; r < R; r++) {
++      const int n = n0 + r;
++      if (n >= N) break;
++      const int4 w = __ldg(wq + (size_t)n * G + g);
++      const float dw = __half2float(wd[(size_t)n * G + g]);
++#pragma unroll
++      for (int m = 0; m < M; m++) {
++        const int s = block_dot(w, a[m]);
++        acc[m][r] += dw * (dsf[m].x * (float)s - 8.0f * dsf[m].y);
++      }
++    }
++  }
++#pragma unroll
++  for (int m = 0; m < M; m++)
++#pragma unroll
++    for (int r = 0; r < R; r++) {
++      float v = acc[m][r];
++#pragma unroll
++      for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffff, v, o);
++      if (lane == 0 && n0 + r < N) y[(size_t)m * N + n0 + r] = __float2half(v);
++    }
++}
++
++// GEMM: a 64 x 64 output tile per block of 256 threads, 4 x 4 outputs per thread, 4 blocks of K (128) per stage.
++constexpr int BM = 64, BN = 64, BG = 4;  // BG blocks of 32 per stage
++constexpr int AW = BG * 8;               // activation words per row and stage
++constexpr int WW = BG * 4;               // weight words per row and stage
++
++__global__ void __launch_bounds__(256) gemm_kernel(const int4* __restrict__ wq, const half* __restrict__ wd,
++                                                   const int8_t* __restrict__ qa, const half2* __restrict__ ds,
++                                                   half* __restrict__ y, int M, int N, int K) {
++  __shared__ int As[BM][AW + 4];
++  __shared__ float2 Ads[BM][BG];
++  __shared__ int Ws[BN][WW + 4];
++  __shared__ float Wds[BN][BG];
++  const int G = K / QK;
++  const int tid = threadIdx.x;
++  const int tx = tid % 16, ty = tid / 16;
++  const int m_base = blockIdx.y * BM, n_base = blockIdx.x * BN;
++
++  float acc[4][4];
++#pragma unroll
++  for (int i = 0; i < 4; i++)
++#pragma unroll
++    for (int j = 0; j < 4; j++) acc[i][j] = 0.0f;
++
++  for (int g0 = 0; g0 < G; g0 += BG) {
++    // Activations: 64 rows x 32 words; each thread loads 2 x int4 (8 words) of one row.
++    {
++      const int row = tid / 4, part = tid % 4;  // part: 8 words
++      const int m = m_base + row;
++      int4 v0 = make_int4(0, 0, 0, 0), v1 = v0;
++      if (m < M) {
++        const int4* p = reinterpret_cast<const int4*>(qa + (size_t)m * K + (size_t)g0 * QK) + part * 2;
++        v0 = __ldg(p);
++        v1 = __ldg(p + 1);
++      }
++      int* s = &As[row][part * 8];
++      s[0] = v0.x; s[1] = v0.y; s[2] = v0.z; s[3] = v0.w;
++      s[4] = v1.x; s[5] = v1.y; s[6] = v1.z; s[7] = v1.w;
++      if (part == 0) {
++#pragma unroll
++        for (int b = 0; b < BG; b++)
++          Ads[row][b] = m < M ? __half22float2(ds[(size_t)m * G + g0 + b]) : make_float2(0.0f, 0.0f);
++      }
++    }
++    // Weights: 64 rows x 16 words; each thread loads one int4 (one block of one row).
++    {
++      const int row = tid / 4, b = tid % 4;
++      const int n = n_base + row;
++      const int4 v = __ldg(wq + (size_t)n * G + g0 + b);
++      int* s = &Ws[row][b * 4];
++      s[0] = v.x; s[1] = v.y; s[2] = v.z; s[3] = v.w;
++      Wds[row][b] = __half2float(wd[(size_t)n * G + g0 + b]);
++    }
++    __syncthreads();
++#pragma unroll
++    for (int b = 0; b < BG; b++) {
++      int a[4][8];
++      float2 dsa[4];
++#pragma unroll
++      for (int i = 0; i < 4; i++) {
++        const int r = ty + 16 * i;
++        const int4 a0 = *reinterpret_cast<const int4*>(&As[r][b * 8]);
++        const int4 a1 = *reinterpret_cast<const int4*>(&As[r][b * 8 + 4]);
++        a[i][0] = a0.x; a[i][1] = a0.y; a[i][2] = a0.z; a[i][3] = a0.w;
++        a[i][4] = a1.x; a[i][5] = a1.y; a[i][6] = a1.z; a[i][7] = a1.w;
++        dsa[i] = Ads[r][b];
++      }
++#pragma unroll
++      for (int j = 0; j < 4; j++) {
++        const int c = tx + 16 * j;
++        const int4 w = *reinterpret_cast<const int4*>(&Ws[c][b * 4]);
++        const float dw = Wds[c][b];
++#pragma unroll
++        for (int i = 0; i < 4; i++) {
++          const int s = block_dot(w, a[i]);
++          acc[i][j] += dw * (dsa[i].x * (float)s - 8.0f * dsa[i].y);
++        }
++      }
++    }
++    __syncthreads();
++  }
++#pragma unroll
++  for (int i = 0; i < 4; i++) {
++    const int m = m_base + ty + 16 * i;
++    if (m >= M) continue;
++#pragma unroll
++    for (int j = 0; j < 4; j++) y[(size_t)m * N + n_base + tx + 16 * j] = __float2half(acc[i][j]);
++  }
++}
++
++template <int M>
++void launch_gemv(const int4* wq, const half* wd, const int8_t* qa, const half2* ds, half* y, int N, int K,
++                 cudaStream_t st) {
++  constexpr int R = M <= 2 ? 4 : 2;
++  constexpr int warps = 4;
++  const int blocks = (N + warps * R - 1) / (warps * R);
++  gemv_kernel<M, R><<<blocks, warps * 32, 0, st>>>(wq, wd, qa, ds, y, N, K);
++}
++
++}  // namespace
++
++// x [M, K] fp16, wq [N, K / 32, 4] int32, wd [N, K / 32] fp16 -> [M, N] fp16
++torch::Tensor w4a8_linear(torch::Tensor x, torch::Tensor wq, torch::Tensor wd) {
++  TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2);
++  const c10::cuda::OptionalCUDAGuard guard(x.device());
++  x = x.contiguous();
++  const int M = x.size(0), K = x.size(1), N = wq.size(0);
++  TORCH_CHECK(K % 128 == 0 && wq.size(1) == K / QK && wd.size(0) == N && wd.size(1) == K / QK);
++  auto y = torch::empty({M, N}, x.options());
++  if (M == 0) return y;
++  auto qa = torch::empty({M, K}, x.options().dtype(at::kChar));
++  auto ds = torch::empty({M, K / QK, 2}, x.options());
++  cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
++  quantize_q8_kernel<<<dim3(K / 128, M), 128, 0, st>>>(reinterpret_cast<const half*>(x.data_ptr()),
++                                                        qa.data_ptr<int8_t>(),
++                                                        reinterpret_cast<half2*>(ds.data_ptr()), K);
++  const int4* w = reinterpret_cast<const int4*>(wq.data_ptr());
++  const half* d = reinterpret_cast<const half*>(wd.data_ptr());
++  const int8_t* a = qa.data_ptr<int8_t>();
++  const half2* s = reinterpret_cast<const half2*>(ds.data_ptr());
++  half* o = reinterpret_cast<half*>(y.data_ptr());
++  switch (M) {
++    case 1: launch_gemv<1>(w, d, a, s, o, N, K, st); break;
++    case 2: launch_gemv<2>(w, d, a, s, o, N, K, st); break;
++    case 3: launch_gemv<3>(w, d, a, s, o, N, K, st); break;
++    case 4: launch_gemv<4>(w, d, a, s, o, N, K, st); break;
++    case 5: launch_gemv<5>(w, d, a, s, o, N, K, st); break;
++    case 6: launch_gemv<6>(w, d, a, s, o, N, K, st); break;
++    case 7: launch_gemv<7>(w, d, a, s, o, N, K, st); break;
++    case 8: launch_gemv<8>(w, d, a, s, o, N, K, st); break;
++    default:
++      TORCH_CHECK(N % BN == 0, "N must be a multiple of 64");
++      gemm_kernel<<<dim3(N / BN, (M + BM - 1) / BM), 256, 0, st>>>(w, d, a, s, o, M, N, K);
++  }
++  return y;
++}
++
++PYBIND11_MODULE(TORCH_EXTENSION_NAME, mod) { mod.def("w4a8_linear", &w4a8_linear); }
+diff -ruN a/model_executor/kernels/linear/mixed_precision/dp4a_w4a8.py b/model_executor/kernels/linear/mixed_precision/dp4a_w4a8.py
+--- a/model_executor/kernels/linear/mixed_precision/dp4a_w4a8.py
++++ b/model_executor/kernels/linear/mixed_precision/dp4a_w4a8.py
+@@ -0,0 +1,116 @@
++# SPDX-License-Identifier: Apache-2.0
++"""agx-ai patch: W4A8 linear layers with dp4a for NVIDIA GPUs without usable tensor cores (e.g. the T550, TU117).
++
++Opt-in with VLLM_DP4A_W4A8=1. Symmetric int4 weights with a group size of 32 (e.g. Google's Gemma 4 QAT checkpoints
++in compressed-tensors format) are repacked into llama.cpp's q4_0 block layout, and the activations are quantized per
++row and block of 32 values to int8 (like llama.cpp's q8_1), so that the products are int8 dot products (dp4a, four
++multiply-adds per instruction at the FP32 rate). The CUDA kernels (dp4a_w4a8.cu next to this file) are compiled on
++first use with torch's JIT extension loader (cached in TORCH_EXTENSIONS_DIR), as they are only built for the GPUs
++that use them.
++"""
++
++import os
++import threading
++
++import torch
++
++from vllm.logger import init_logger
++from vllm.model_executor.parameter import BasevLLMParameter, permute_param_layout_
++from vllm.platforms import current_platform
++from vllm.scalar_type import scalar_types
++
++from .MPLinearKernel import MPLinearKernel, MPLinearLayerConfig
++
++logger = init_logger(__name__)
++
++_ENABLED = os.environ.get("VLLM_DP4A_W4A8", "0") == "1"
++_ext = None
++_ext_lock = threading.Lock()
++
++
++def _load_ext():
++    global _ext
++    with _ext_lock:
++        if _ext is None:
++            from torch.utils.cpp_extension import load
++
++            major, minor = torch.cuda.get_device_capability()
++            arch = f"{major}{minor}"
++            src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dp4a_w4a8.cu")
++            logger.info("Compiling the dp4a W4A8 kernels for sm_%s (cached in TORCH_EXTENSIONS_DIR)", arch)
++            _ext = load(
++                name=f"agx_dp4a_w4a8_sm{arch}",
++                sources=[src],
++                extra_cuda_cflags=["-O3", "--use_fast_math", f"-gencode=arch=compute_{arch},code=sm_{arch}"],
++            )
++    return _ext
++
++
++@torch.library.custom_op("agx::dp4a_w4a8_linear", mutates_args=())
++def dp4a_w4a8_linear(x: torch.Tensor, wq: torch.Tensor, wd: torch.Tensor) -> torch.Tensor:
++    return _load_ext().w4a8_linear(x, wq, wd)
++
++
++@dp4a_w4a8_linear.register_fake
++def _(x, wq, wd):
++    return x.new_empty((x.shape[0], wq.shape[0]))
++
++
++def repack_q4_0(packed: torch.Tensor, rows_per_chunk: int = 8192) -> torch.Tensor:
++    """compressed-tensors int4 [N, K / 8] int32 (value + 8, eight per word along K) -> [N, K / 32, 4] int32 blocks of
++    32 values like llama.cpp's q4_0 (byte j: value j in the low nibble, value j + 16 in the high nibble). In chunks of
++    rows, as the unpacked values take several bytes per weight (a 262144 x 2560 lm_head would need GiBs at once)."""
++    n, k8 = packed.shape
++    out = torch.empty((n, k8 // 4, 4), dtype=torch.int32, device=packed.device)
++    shifts = torch.arange(0, 32, 4, device=packed.device, dtype=torch.int32)
++    for a in range(0, n, rows_per_chunk):
++        p = packed[a : a + rows_per_chunk]
++        vals = ((p.unsqueeze(-1) >> shifts) & 15).to(torch.uint8).reshape(p.shape[0], k8 // 4, 2, 16)
++        out[a : a + rows_per_chunk] = (vals[:, :, 0] | (vals[:, :, 1] << 4)).contiguous().view(torch.int32)
++    return out
++
++
++class Dp4aW4A8LinearKernel(MPLinearKernel):
++    @classmethod
++    def get_min_capability(cls) -> int:
++        return 61  # dp4a
++
++    @classmethod
++    def can_implement(cls, c: MPLinearLayerConfig) -> tuple[bool, str | None]:
++        if not _ENABLED:
++            return False, "opt-in with VLLM_DP4A_W4A8=1"
++        if not current_platform.is_cuda():
++            return False, "CUDA only"
++        if c.weight_type != scalar_types.uint4b8 or c.zero_points:
++            return False, "only symmetric int4 weights (uint4b8)"
++        if c.group_size != 32:
++            return False, "only a group size of 32"
++        if c.act_type != torch.float16:
++            return False, "only float16 activations"
++        k, n = c.partition_weight_shape
++        if k % 128 != 0 or n % 64 != 0:
++            return False, "the input features must be a multiple of 128 and the output features of 64"
++        return True, None
++
++    def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
++        def transform_w_q(x):
++            assert isinstance(x, BasevLLMParameter)
++            permute_param_layout_(x, input_dim=1, output_dim=0, packed_dim=1)
++            return repack_q4_0(x.data.contiguous())
++
++        def transform_w_s(x):
++            assert isinstance(x, BasevLLMParameter)
++            permute_param_layout_(x, input_dim=1, output_dim=0)
++            return x.data.to(torch.float16).contiguous()
++
++        self._transform_param(layer, self.w_q_name, transform_w_q)
++        self._transform_param(layer, self.w_s_name, transform_w_s)
++        _load_ext()
++
++    def apply_weights(self, layer: torch.nn.Module, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
++        w_q, w_s, _ = self._get_weight_params(layer)
++        x_2d = x.reshape(-1, x.shape[-1])
++        out = dp4a_w4a8_linear(x_2d, w_q, w_s)
++        if bias is not None:
++            out.add_(bias)
++        return out.reshape(x.shape[:-1] + (w_q.shape[0],))
 diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_executor/kernels/linear/mixed_precision/exllama.py
 --- a/model_executor/kernels/linear/mixed_precision/exllama.py
 +++ b/model_executor/kernels/linear/mixed_precision/exllama.py
@@ -358,22 +771,6 @@ diff -ruN a/model_executor/models/gemma4.py b/model_executor/models/gemma4.py
              # Scaled embedding factor (from config, not hardcoded)
              # Register as buffer so it moves to GPU with the model
              # and interacts correctly with torch.compile AOT caching.
-diff -ruN a/model_executor/models/qwen3_5_mtp.py b/model_executor/models/qwen3_5_mtp.py
---- a/model_executor/models/qwen3_5_mtp.py
-+++ b/model_executor/models/qwen3_5_mtp.py
-@@ -81,9 +81,12 @@
-         self.mtp_start_layer_idx = config.num_hidden_layers
-         self.num_mtp_layers = getattr(config, "mtp_num_hidden_layers", 1)
- 
-+        # agx-ai patch: like Qwen3_5Model, so that a quantized embedding (e.g. int4 compressed-tensors) loads.
-         self.embed_tokens = VocabParallelEmbedding(
-             self.vocab_size,
-             config.hidden_size,
-+            quant_config=vllm_config.quant_config,
-+            prefix=maybe_prefix(prefix, "embed_tokens"),
-         )
- 
-         # Workaround: mtp.fc is stored as BF16 in NVFP4 checkpoints but is
 diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
 --- a/model_executor/models/qwen3_5.py
 +++ b/model_executor/models/qwen3_5.py
@@ -449,6 +846,22 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
  
          with self._mark_language_model(vllm_config):
              self.language_model = Qwen3_5MoeForCausalLM(
+diff -ruN a/model_executor/models/qwen3_5_mtp.py b/model_executor/models/qwen3_5_mtp.py
+--- a/model_executor/models/qwen3_5_mtp.py
++++ b/model_executor/models/qwen3_5_mtp.py
+@@ -81,9 +81,12 @@
+         self.mtp_start_layer_idx = config.num_hidden_layers
+         self.num_mtp_layers = getattr(config, "mtp_num_hidden_layers", 1)
+ 
++        # agx-ai patch: like Qwen3_5Model, so that a quantized embedding (e.g. int4 compressed-tensors) loads.
+         self.embed_tokens = VocabParallelEmbedding(
+             self.vocab_size,
+             config.hidden_size,
++            quant_config=vllm_config.quant_config,
++            prefix=maybe_prefix(prefix, "embed_tokens"),
+         )
+ 
+         # Workaround: mtp.fc is stored as BF16 in NVFP4 checkpoints but is
 diff -ruN a/model_executor/offloader/uva.py b/model_executor/offloader/uva.py
 --- a/model_executor/offloader/uva.py
 +++ b/model_executor/offloader/uva.py
@@ -751,10 +1164,490 @@ diff -ruN a/utils/torch_utils.py b/utils/torch_utils.py
  def get_accelerator_view_from_cpu_tensor(cpu_tensor: torch.Tensor) -> torch.Tensor:
      """Get an accelerator view of a CPU tensor via Unified Virtual Addressing."""
      from vllm.platforms import current_platform
+diff -ruN a/v1/attention/ops/attn_i8.cu b/v1/attention/ops/attn_i8.cu
+--- a/v1/attention/ops/attn_i8.cu
++++ b/v1/attention/ops/attn_i8.cu
+@@ -0,0 +1,356 @@
++// Paged attention over vLLM's int8 per-token-head KV cache on CUDA cores, for GPUs whose tensor cores are missing or
++// slow (e.g. the NVIDIA T550, TU117, sm_75), where Triton's tl.dot (mma.sync) runs at a fraction of the FP16 rate.
++//
++// Q is quantized per row to int8, so that Q K^T are int8 dot products (dp4a) with the int8 K cache; the softmax is
++// online (flash attention), and P V is accumulated in FP32 from the dequantized int8 V cache. Each block computes
++// ROWS query rows (BQ tokens x the G query heads of one KV head) over a range of keys. For decoding (few query tokens),
++// the keys are split into NSEG segments whose partial results are combined by a second kernel (flash decoding), so
++// that a single sequence still fills the GPU; the segment count is fixed, so the launch works with CUDA graphs.
++#include <cuda_fp16.h>
++#include <torch/extension.h>
++#include <c10/cuda/CUDAStream.h>
++#include <c10/cuda/CUDAGuard.h>
++
++namespace {
++
++constexpr int BN = 32;        // keys per tile
++constexpr int THREADS = 256;
++
++__device__ __forceinline__ int dp4a(int a, int b, int c) { return __dp4a(a, b, c); }
++
++struct Params {
++  const half* q; int64_t q_st_t, q_st_h;
++  const int8_t* kc; const int8_t* vc; int64_t kc_st_b, kc_st_s, kc_st_h, vc_st_b, vc_st_s, vc_st_h;
++  const float* ksc; const float* vsc; int64_t ks_st_b, ks_st_s, ks_st_h, vs_st_b, vs_st_s, vs_st_h;
++  const int* block_table; int64_t bt_st;
++  const int* cu_q; const int* seqused_k; int num_seqs;
++  half* out; int64_t o_st_t, o_st_h;
++  float* part_o; float* part_ml; int nseg; int num_q_heads;
++  float scale_log2; int window_left; int G; int block_size;
++};
++
++template <int D, int ROWS>
++__global__ void __launch_bounds__(THREADS) attn_kernel(const Params p) {
++  constexpr int DW = D / 4;                 // int32 words per row
++  constexpr int RPT = ROWS * (D / 8) / THREADS;  // PV rows per thread (8 columns each)
++  static_assert(RPT == 8, "8 rows x 8 columns of accumulators per thread");
++  extern __shared__ __align__(16) unsigned char smem[];
++  int* Qs = reinterpret_cast<int*>(smem);                       // [ROWS][DW + 4]
++  int* Ks = Qs + ROWS * (DW + 4);                                // [BN][DW + 4]
++  int8_t* Vs = reinterpret_cast<int8_t*>(Ks + BN * (DW + 4));    // [BN][D]
++  float* S = reinterpret_cast<float*>(Vs + BN * D);              // [ROWS][BN + 1]
++  float* qsc = S + ROWS * (BN + 1);                              // [ROWS][D / 32]
++  float* ksc = qsc + ROWS * (D / 32);                            // [BN]
++  float* vsc = ksc + BN;                                         // [BN]
++  float* row_m = vsc + BN;                                       // [ROWS]
++  float* row_l = row_m + ROWS;                                   // [ROWS]
++  float* row_a = row_l + ROWS;                                   // [ROWS]
++
++  const int tid = threadIdx.x, lane = tid & 31, warp = tid / 32;
++  const int G = p.G, BQ = ROWS / G;
++  const int kvh = blockIdx.y, seg = blockIdx.z;
++
++  // The sequence of this block: the first query tile of sequence s is cu_q[s] / BQ + s (an upper bound).
++  int lo_s = 0, hi_s = p.num_seqs - 1;
++  while (lo_s < hi_s) {
++    const int mid = (lo_s + hi_s + 1) / 2;
++    if (p.cu_q[mid] / BQ + mid <= (int)blockIdx.x) lo_s = mid; else hi_s = mid - 1;
++  }
++  const int s = lo_s;
++  const int q0 = p.cu_q[s], qlen = p.cu_q[s + 1] - q0;
++  const int q_local = ((int)blockIdx.x - (q0 / BQ + s)) * BQ;
++  if (q_local >= qlen) return;
++  const int ctx = p.seqused_k[s];
++  const int pos0 = ctx - qlen + q_local;                 // position of the first query token of the tile
++  const int ntok = min(BQ, qlen - q_local);
++  const int valid_rows = ntok * G;
++  const int pos_last = pos0 + ntok - 1;
++  int k_lo = p.window_left >= 0 ? max(0, pos0 - p.window_left) : 0;
++  int k_hi = pos_last + 1;
++  // This segment's keys, in whole tiles.
++  const int span = k_hi - k_lo;
++  const int seg_len = ((span + p.nseg - 1) / p.nseg + BN - 1) / BN * BN;
++  const int s_lo = k_lo + seg * seg_len, s_hi = min(k_hi, s_lo + seg_len);
++
++  // Q rows -> int8 with a scale per row (one warp per row).
++  for (int r = warp; r < ROWS; r += THREADS / 32) {
++    const int ti = r / G, hq = kvh * G + r % G;
++    // Block i of 32 values is element lane + 32 * i of each lane: one int8 scale per block (like llama.cpp's q8_1).
++    const half* qp = p.q + (int64_t)(q0 + q_local + ti) * p.q_st_t + (int64_t)hq * p.q_st_h;
++    int8_t* qrow = reinterpret_cast<int8_t*>(Qs + r * (DW + 4));
++#pragma unroll
++    for (int i = 0; i < D / 32; i++) {
++      const float v = r < valid_rows ? __half2float(qp[lane + 32 * i]) : 0.0f;
++      float amax = fabsf(v);
++#pragma unroll
++      for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, o));
++      qrow[lane + 32 * i] = (int8_t)__float2int_rn(amax > 0.0f ? v * (127.0f / amax) : 0.0f);
++      if (lane == 0) qsc[r * (D / 32) + i] = amax / 127.0f * p.scale_log2;
++    }
++    if (lane == 0) {
++      row_m[r] = -INFINITY;
++      row_l[r] = 0.0f;
++    }
++  }
++
++  float acc[RPT][8];
++#pragma unroll
++  for (int i = 0; i < RPT; i++)
++#pragma unroll
++    for (int c = 0; c < 8; c++) acc[i][c] = 0.0f;
++  const int dcol = (tid % (D / 8)) * 8;
++  const int rgrp = tid / (D / 8);
++  constexpr int RSTEP = THREADS / (D / 8);
++  const int* bt = p.block_table + (int64_t)s * p.bt_st;
++
++  // K and V tiles: BN rows of D bytes each. vLLM stores each head's scale right after its D values (rows of D + 4
++  // bytes, K and V interleaved), so rows are only 4-byte aligned: 4-byte loads, consecutive threads in one row. The
++  // next tile is loaded into registers while the current one is computed (software pipelining), so that the memory
++  // latency overlaps the computation even with one block per SM.
++  constexpr int LPT = BN * DW / THREADS;  // words per thread and tile
++  int kreg[LPT], vreg[LPT];
++  float ksreg = 0.0f, vsreg = 0.0f;
++  auto load_tile = [&](int t0) {
++#pragma unroll
++    for (int l = 0; l < LPT; l++) {
++      const int i = tid + l * THREADS;
++      const int n = i / DW, w = i % DW;
++      const int j = t0 + n;
++      kreg[l] = 0;
++      vreg[l] = 0;
++      if (j < s_hi) {
++        const int64_t blk = bt[j / p.block_size], off = j % p.block_size;
++        kreg[l] = __ldg(reinterpret_cast<const int*>(p.kc + blk * p.kc_st_b + off * p.kc_st_s + kvh * p.kc_st_h) + w);
++        vreg[l] = __ldg(reinterpret_cast<const int*>(p.vc + blk * p.vc_st_b + off * p.vc_st_s + kvh * p.vc_st_h) + w);
++      }
++    }
++    if (tid < BN) {
++      const int j = t0 + tid;
++      ksreg = 0.0f;
++      vsreg = 0.0f;
++      if (j < s_hi) {
++        const int64_t blk = bt[j / p.block_size], off = j % p.block_size;
++        ksreg = __ldg(p.ksc + blk * p.ks_st_b + off * p.ks_st_s + kvh * p.ks_st_h);
++        vsreg = __ldg(p.vsc + blk * p.vs_st_b + off * p.vs_st_s + kvh * p.vs_st_h);
++      }
++    }
++  };
++  if (s_lo < s_hi) load_tile(s_lo);
++
++  for (int t0 = s_lo; t0 < s_hi; t0 += BN) {
++    __syncthreads();  // the previous tile's K, V and P are no longer used
++#pragma unroll
++    for (int l = 0; l < LPT; l++) {
++      const int i = tid + l * THREADS;
++      const int n = i / DW, w = i % DW;
++      Ks[n * (DW + 4) + w] = kreg[l];
++      reinterpret_cast<int*>(Vs)[n * DW + w] = vreg[l];
++    }
++    if (tid < BN) {
++      ksc[tid] = ksreg;
++      vsc[tid] = vsreg;
++    }
++    __syncthreads();
++    if (t0 + BN < s_hi) load_tile(t0 + BN);  // in flight during this tile's computation
++    // S = Q K^T (log2 domain), masked.
++    {
++      const int n = tid % BN;
++      const int j = t0 + n;
++      const int* krow = Ks + n * (DW + 4);
++      for (int r = tid / BN; r < valid_rows; r += THREADS / BN) {
++        const int* qrow = Qs + r * (DW + 4);
++        const float* qs = qsc + r * (D / 32);
++        float dot = 0.0f;
++#pragma unroll 4
++        for (int w = 0; w < DW; w += 8) {
++          const int4 a0 = *reinterpret_cast<const int4*>(qrow + w), a1 = *reinterpret_cast<const int4*>(qrow + w + 4);
++          const int4 b0 = *reinterpret_cast<const int4*>(krow + w), b1 = *reinterpret_cast<const int4*>(krow + w + 4);
++          int d = dp4a(a0.x, b0.x, 0);
++          d = dp4a(a0.y, b0.y, d); d = dp4a(a0.z, b0.z, d); d = dp4a(a0.w, b0.w, d);
++          d = dp4a(a1.x, b1.x, d); d = dp4a(a1.y, b1.y, d); d = dp4a(a1.z, b1.z, d); d = dp4a(a1.w, b1.w, d);
++          dot = fmaf((float)d, qs[w / 8], dot);
++        }
++        const int pos = pos0 + r / G;
++        const bool ok = j < s_hi && j <= pos && (p.window_left < 0 || j >= pos - p.window_left);
++        S[r * (BN + 1) + n] = ok ? dot * ksc[n] : -INFINITY;
++      }
++    }
++    __syncthreads();
++    // Online softmax: THREADS / ROWS threads per row.
++    {
++      constexpr int TPR = THREADS / ROWS, KPT = BN / TPR;
++      const int r = tid / TPR, sub = tid % TPR;
++      {  // all rows compute (the shuffles need all lanes); only valid rows write their state
++        float* srow = S + r * (BN + 1);
++        float mx = -INFINITY;
++#pragma unroll
++        for (int k = 0; k < KPT; k++) mx = fmaxf(mx, srow[sub * KPT + k]);
++#pragma unroll
++        for (int o = TPR / 2; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, o));
++        const float m_old = row_m[r];
++        const float m_new = fmaxf(m_old, mx);
++        float sum = 0.0f;
++#pragma unroll
++        for (int k = 0; k < KPT; k++) {
++          const float e = m_new == -INFINITY ? 0.0f : exp2f(srow[sub * KPT + k] - m_new);
++          srow[sub * KPT + k] = e;
++          sum += e;
++        }
++#pragma unroll
++        for (int o = TPR / 2; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffff, sum, o);
++        __syncwarp();
++        if (sub == 0 && r < valid_rows) {
++          const float a = m_old == -INFINITY ? 0.0f : exp2f(m_old - m_new);
++          row_a[r] = a;
++          row_l[r] = row_l[r] * a + sum;
++          row_m[r] = m_new;
++        }
++      }
++    }
++    __syncthreads();
++    // O = O * alpha + P V
++#pragma unroll
++    for (int i = 0; i < RPT; i++) {
++      const int r = rgrp + RSTEP * i;
++      if (r >= valid_rows) break;
++      const float a = row_a[r];
++#pragma unroll
++      for (int c = 0; c < 8; c++) acc[i][c] *= a;
++    }
++#pragma unroll 4
++    for (int n = 0; n < BN; n++) {
++      // int8 -> float without I2F (quarter rate on Turing): the byte, offset by 128, as the low mantissa bits of
++      // 2^23 (0x4B0000xx = 8388608 + xx), minus 8388608 + 128.
++      const int2 raw = *reinterpret_cast<const int2*>(Vs + n * D + dcol);
++      const unsigned lo = (unsigned)raw.x ^ 0x80808080u, hi = (unsigned)raw.y ^ 0x80808080u;
++      const float vs = vsc[n];
++      float v[8];
++#pragma unroll
++      for (int c = 0; c < 4; c++) {
++        v[c] = (__uint_as_float(__byte_perm(lo, 0x4B000000u, c | 0x7650)) - 8388736.0f) * vs;
++        v[c + 4] = (__uint_as_float(__byte_perm(hi, 0x4B000000u, c | 0x7650)) - 8388736.0f) * vs;
++      }
++#pragma unroll
++      for (int i = 0; i < RPT; i++) {
++        const int r = rgrp + RSTEP * i;
++        if (r >= valid_rows) break;
++        const float pr = S[r * (BN + 1) + n];
++#pragma unroll
++        for (int c = 0; c < 8; c++) acc[i][c] = fmaf(pr, v[c], acc[i][c]);
++      }
++    }
++  }
++  __syncthreads();
++#pragma unroll
++  for (int i = 0; i < RPT; i++) {
++    const int r = rgrp + RSTEP * i;
++    if (r >= valid_rows) break;
++    const int tok = q0 + q_local + r / G, hq = kvh * G + r % G;
++    if (p.nseg == 1) {
++      const float l = row_l[r];
++      const float inv = l > 0.0f ? 1.0f / l : 0.0f;
++      half* op = p.out + (int64_t)tok * p.o_st_t + (int64_t)hq * p.o_st_h + dcol;
++      half2 h[4];
++#pragma unroll
++      for (int c = 0; c < 4; c++) h[c] = __floats2half2_rn(acc[i][2 * c] * inv, acc[i][2 * c + 1] * inv);
++      *reinterpret_cast<int4*>(op) = *reinterpret_cast<int4*>(h);
++    } else {
++      const int64_t base = (int64_t)tok * p.num_q_heads + hq;  // [T, Hq, nseg, ...]
++      float* dst = p.part_o + (base * p.nseg + seg) * D + dcol;
++#pragma unroll
++      for (int c = 0; c < 8; c++) dst[c] = acc[i][c];
++      if (dcol == 0) {
++        p.part_ml[(base * p.nseg + seg) * 2] = row_m[r];
++        p.part_ml[(base * p.nseg + seg) * 2 + 1] = row_l[r];
++      }
++    }
++  }
++}
++
++// Combines the segments: one block of D / 4 threads per (token, query head).
++template <int D>
++__global__ void reduce_kernel(const float* __restrict__ part_o, const float* __restrict__ part_ml, half* out,
++                              int64_t o_st_t, int64_t o_st_h, int num_q_heads, int nseg) {
++  const int tok = blockIdx.x / num_q_heads, hq = blockIdx.x % num_q_heads;
++  const int64_t base = (int64_t)blockIdx.x * nseg;
++  float M = -INFINITY;
++  for (int sgi = 0; sgi < nseg; sgi++) M = fmaxf(M, part_ml[(base + sgi) * 2]);
++  const int d = threadIdx.x * 4;
++  float o[4] = {0.0f, 0.0f, 0.0f, 0.0f}, L = 0.0f;
++  for (int sgi = 0; sgi < nseg; sgi++) {
++    const float m = part_ml[(base + sgi) * 2];
++    if (m == -INFINITY) continue;
++    const float w = exp2f(m - M);
++    L += w * part_ml[(base + sgi) * 2 + 1];
++    const float4 v = *reinterpret_cast<const float4*>(part_o + (base + sgi) * D + d);
++    o[0] += w * v.x; o[1] += w * v.y; o[2] += w * v.z; o[3] += w * v.w;
++  }
++  const float inv = L > 0.0f ? 1.0f / L : 0.0f;
++  half* op = out + (int64_t)tok * o_st_t + (int64_t)hq * o_st_h + d;
++  op[0] = __float2half(o[0] * inv); op[1] = __float2half(o[1] * inv);
++  op[2] = __float2half(o[2] * inv); op[3] = __float2half(o[3] * inv);
++}
++
++template <int D, int ROWS>
++size_t smem_bytes() {
++  return ROWS * (D / 4 + 4) * 4 + BN * (D / 4 + 4) * 4 + BN * D + ROWS * (BN + 1) * 4 + ROWS * (D / 32) * 4 + 2 * BN * 4 +
++         3 * ROWS * 4;
++}
++
++template <int D, int ROWS>
++void launch(const Params& p, int num_tokens, int num_kv_heads, cudaStream_t st) {
++  const size_t sm = smem_bytes<D, ROWS>();
++  static bool attr = false;
++  if (!attr) {
++    cudaFuncSetAttribute(attn_kernel<D, ROWS>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sm);
++    attr = true;
++  }
++  const int BQ = ROWS / p.G;
++  const int tiles = num_tokens / BQ + p.num_seqs;
++  attn_kernel<D, ROWS><<<dim3(tiles, num_kv_heads, p.nseg), THREADS, sm, st>>>(p);
++}
++
++}  // namespace
++
++// q [T, Hq, D] fp16, k/v caches [blocks, block_size, Hk, D] int8, scales [blocks, block_size, Hk] fp32.
++void attn_i8(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch::Tensor k_scale,
++             torch::Tensor v_scale, torch::Tensor out, torch::Tensor cu_seqlens_q, torch::Tensor seqused_k,
++             torch::Tensor block_table, double softmax_scale, int64_t window_left, int64_t nseg) {
++  const c10::cuda::OptionalCUDAGuard guard(q.device());
++  const int T = q.size(0), Hq = q.size(1), D = q.size(2), Hk = k_cache.size(2);  // the cache rows may be longer than D
++  TORCH_CHECK(q.scalar_type() == at::kHalf && k_cache.scalar_type() == at::kChar && q.stride(2) == 1);
++  TORCH_CHECK(k_cache.stride(3) == 1 && v_cache.stride(3) == 1 && out.stride(2) == 1);
++  TORCH_CHECK((reinterpret_cast<uintptr_t>(k_cache.data_ptr()) | reinterpret_cast<uintptr_t>(v_cache.data_ptr()) | k_cache.stride(0) | k_cache.stride(1) | k_cache.stride(2) | v_cache.stride(0) | v_cache.stride(1) | v_cache.stride(2)) % 4 == 0, "the KV cache rows must be 4-byte aligned");
++  TORCH_CHECK(D == 256 || D == 512, "head size 256 or 512");
++  Params p;
++  p.q = reinterpret_cast<const half*>(q.data_ptr()); p.q_st_t = q.stride(0); p.q_st_h = q.stride(1);
++  p.kc = k_cache.data_ptr<int8_t>(); p.vc = v_cache.data_ptr<int8_t>();
++  p.kc_st_b = k_cache.stride(0); p.kc_st_s = k_cache.stride(1); p.kc_st_h = k_cache.stride(2);
++  p.vc_st_b = v_cache.stride(0); p.vc_st_s = v_cache.stride(1); p.vc_st_h = v_cache.stride(2);
++  p.ksc = k_scale.data_ptr<float>(); p.vsc = v_scale.data_ptr<float>();
++  p.ks_st_b = k_scale.stride(0); p.ks_st_s = k_scale.stride(1); p.ks_st_h = k_scale.stride(2);
++  p.vs_st_b = v_scale.stride(0); p.vs_st_s = v_scale.stride(1); p.vs_st_h = v_scale.stride(2);
++  p.block_table = block_table.data_ptr<int>(); p.bt_st = block_table.stride(0);
++  p.cu_q = cu_seqlens_q.data_ptr<int>(); p.seqused_k = seqused_k.data_ptr<int>(); p.num_seqs = seqused_k.size(0);
++  p.out = reinterpret_cast<half*>(out.data_ptr()); p.o_st_t = out.stride(0); p.o_st_h = out.stride(1);
++  p.num_q_heads = Hq; p.nseg = (int)nseg;
++  p.scale_log2 = (float)(softmax_scale * 1.4426950408889634);
++  p.window_left = (int)window_left; p.G = Hq / Hk; p.block_size = k_cache.size(1);
++  TORCH_CHECK((D == 512 ? 32 : 64) % p.G == 0, "the query heads per KV head must divide the rows per block");
++  torch::Tensor part_o, part_ml;
++  if (nseg > 1) {
++    part_o = torch::empty({T, Hq, nseg, D}, q.options().dtype(at::kFloat));
++    part_ml = torch::empty({T, Hq, nseg, 2}, q.options().dtype(at::kFloat));
++    p.part_o = part_o.data_ptr<float>(); p.part_ml = part_ml.data_ptr<float>();
++  }
++  cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
++  if (D == 512) launch<512, 32>(p, T, Hk, st); else launch<256, 64>(p, T, Hk, st);
++  if (nseg > 1) {
++    if (D == 512)
++      reduce_kernel<512><<<T * Hq, 128, 0, st>>>(p.part_o, p.part_ml, p.out, p.o_st_t, p.o_st_h, Hq, (int)nseg);
++    else
++      reduce_kernel<256><<<T * Hq, 64, 0, st>>>(p.part_o, p.part_ml, p.out, p.o_st_t, p.o_st_h, Hq, (int)nseg);
++  }
++}
++
++PYBIND11_MODULE(TORCH_EXTENSION_NAME, mod) { mod.def("attn_i8", &attn_i8); }
+diff -ruN a/v1/attention/ops/attn_i8.py b/v1/attention/ops/attn_i8.py
+--- a/v1/attention/ops/attn_i8.py
++++ b/v1/attention/ops/attn_i8.py
+@@ -0,0 +1,71 @@
++# SPDX-License-Identifier: Apache-2.0
++"""agx-ai patch: paged attention over the int8 per-token-head KV cache on CUDA cores (attn_i8.cu next to this file).
++
++For NVIDIA GPUs whose tensor cores are missing or slow, e.g. the T550 (TU117, sm_75): Triton's tl.dot compiles to
++mma.sync, which runs there at ~0.4 TFLOPS, while this kernel uses dp4a for Q K^T and FP32 FMAs for P V. Opt-in with
++VLLM_CUDA_CORE_ATTN=1; unified_attention() of the Triton backend calls it for the cases it supports (int8
++per-token-head KV cache, FP16 queries, head size 256 or 512, causal attention with an optional sliding window, no
++softcap, sinks, ALiBi or multimodal prefix) and falls back to the Triton kernel otherwise. Compiled on first use with
++torch's JIT extension loader (cached in TORCH_EXTENSIONS_DIR).
++"""
++
++import os
++import threading
++
++import torch
++
++from vllm.logger import init_logger
++
++logger = init_logger(__name__)
++
++ENABLED = os.environ.get("VLLM_CUDA_CORE_ATTN", "0") == "1"
++# Key segments per query tile for decoding (few query tokens), combined by a second kernel: a single sequence then
++# still fills the GPU. Fixed, so that the launch is the same for every step of a CUDA graph.
++DECODE_SEGMENTS = int(os.environ.get("VLLM_CUDA_CORE_ATTN_SEGMENTS", "16"))
++DECODE_MAX_QUERY_LEN = 8
++
++_ext = None
++_logged = False
++_lock = threading.Lock()
++
++
++def _load():
++    global _ext
++    with _lock:
++        if _ext is None:
++            from torch.utils.cpp_extension import load
++
++            major, minor = torch.cuda.get_device_capability()
++            arch = f"{major}{minor}"
++            logger.info("Compiling the CUDA-core attention kernel for sm_%s (cached in TORCH_EXTENSIONS_DIR)", arch)
++            _ext = load(
++                name=f"agx_attn_i8_sm{arch}",
++                sources=[os.path.join(os.path.dirname(os.path.abspath(__file__)), "attn_i8.cu")],
++                extra_cuda_cflags=["-O3", "--use_fast_math", f"-gencode=arch=compute_{arch},code=sm_{arch}"],
++            )
++    return _ext
++
++
++def supported(q, k, head_size, int8_per_token_head, causal, window_size, softcap, **unsupported) -> bool:
++    if not (ENABLED and int8_per_token_head and causal is True and not softcap):
++        return False
++    if any(v is not None and v is not False for v in unsupported.values()):
++        return False
++    if q.dtype != torch.float16 or head_size not in (256, 512):
++        return False
++    if window_size is not None and window_size[1] not in (0, -1):
++        return False
++    groups = q.shape[1] // k.shape[2]
++    return (32 if head_size == 512 else 64) % groups == 0
++
++
++def attention(q, k, v, out, cu_seqlens_q, max_seqlen_q, seqused_k, block_table, softmax_scale, window_size,
++              k_scale_cache, v_scale_cache) -> None:
++    global _logged
++    if not _logged:
++        logger.info("Using the CUDA-core attention kernel (attn_i8)")
++        _logged = True
++    window_left = window_size[0] if window_size is not None else -1
++    nseg = DECODE_SEGMENTS if max_seqlen_q <= DECODE_MAX_QUERY_LEN else 1
++    _load().attn_i8(q, k, v, k_scale_cache, v_scale_cache, out, cu_seqlens_q, seqused_k, block_table,
++                    float(softmax_scale), int(window_left), int(nseg))
 diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/triton_unified_attention.py
 --- a/v1/attention/ops/triton_unified_attention.py
 +++ b/v1/attention/ops/triton_unified_attention.py
-@@ -979,6 +979,20 @@
+@@ -923,6 +923,44 @@
+     if sinks is not None:
+         assert sinks.shape[0] == q.shape[1], "Sinks must be num_query_heads size"
+ 
++    # agx-ai patch: attention on CUDA cores for GPUs whose tensor cores are missing or slow (opt-in with
++    # VLLM_CUDA_CORE_ATTN=1, see attn_i8.py), for the cases it supports.
++    from vllm.v1.attention.ops import attn_i8 as agx_attn_i8
++
++    if agx_attn_i8.supported(
++        q,
++        k,
++        q.shape[2],
++        kv_quant_mode == KVQuantMode.INT8_PER_TOKEN_HEAD,
++        causal,
++        window_size,
++        softcap,
++        alibi_slopes=alibi_slopes,
++        output_scale=output_scale,
++        qq_bias=qq_bias,
++        sinks=sinks,
++        mm_prefix_range=mm_prefix_range,
++        rswa_prefix_lens=rswa_prefix_lens,
++        q_descale=q_descale,
++        use_td=use_td,
++        chunked=chunk_lookback > -1,
++    ):
++        agx_attn_i8.attention(
++            q,
++            k,
++            v,
++            out,
++            cu_seqlens_q,
++            max_seqlen_q,
++            seqused_k,
++            block_table,
++            softmax_scale,
++            window_size,
++            k_scale_cache,
++            v_scale_cache,
++        )
++        return
++
+     use_per_token_head_scales = kv_quant_mode in (
+         KVQuantMode.INT8_PER_TOKEN_HEAD,
+         KVQuantMode.FP8_PER_TOKEN_HEAD,
+@@ -979,6 +1017,20 @@
          BLOCK_Q = BLOCK_M // num_queries_per_kv
          launch_num_warps = 8
          launch_num_stages = 2
@@ -775,7 +1668,7 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
  
      # Ideally we would launch with kernel with:
      # \sum_i[ceil(query_len[i] / BLOCK_Q)] blocks.
-@@ -1012,6 +1026,16 @@
+@@ -1012,6 +1064,16 @@
      # path (used when max_seqlen_q > 1) reads TILE_SIZE_PREFILL.
      if tuned_large_head:
          TILE_SIZE_PREFILL = 128

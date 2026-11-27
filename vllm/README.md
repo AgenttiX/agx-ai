@@ -111,11 +111,33 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
       any configuration**: it was an attempt to make E4B fit, which failed at the same GPU memory use, as PyTorch
       reuses its cached blocks anyway (the cause was `expandable_segments`, see
       [`../vllm-t550/README.md`](../vllm-t550/README.md#gpu-memory-under-windows)). Kept, as it is harmless.
+    - CUDA-core kernels for GPUs whose tensor cores are missing or slow (the TU117's `mma.sync` runs at ~0.4 TFLOPS),
+      added on 2026-11-27, both compiled with `nvcc` on first use by torch's JIT extension loader (cached in
+      `TORCH_EXTENSIONS_DIR`; the image has `nvcc`) and opt-in. With both, E4B on the T550 is faster than llama.cpp
+      (chat 47.1 vs. 39.5 t/s, prompt processing 374 vs. 262 t/s) with the same context; the retrieval answers are
+      identical to those with vLLM's own kernels (see [`../vllm-t550/README.md`](../vllm-t550/README.md#cuda-core-kernels-2026-11-27)):
+      - `VLLM_DP4A_W4A8=1`: `Dp4aW4A8LinearKernel` (`model_executor/kernels/linear/mixed_precision/dp4a_w4a8.py` and
+        `.cu`, first in the CUDA kernel list of `model_executor/kernels/linear/__init__.py`) for symmetric int4 weights
+        with a group size of 32. The weights are repacked into llama.cpp's q4_0 layout, the activations quantized to
+        int8 per 32 values, and the products computed with `dp4a`: a tiled GEMM for prefill (3.1-3.9 TOPS on the T550,
+        2-2.7 times exllama) and a GEMV for up to 8 rows (at the memory bandwidth).
+      - `VLLM_CUDA_CORE_ATTN=1`: attention over the `int8_per_token_head` KV cache on CUDA cores
+        (`v1/attention/ops/attn_i8.py` and `.cu`), called by `unified_attention()` of the Triton backend for FP16
+        queries, head size 256 or 512 and causal attention with an optional sliding window, and the Triton kernel
+        otherwise: `dp4a` for Q K^T, FP32 for P V, an online softmax, and 16 key segments with a combining kernel for
+        decoding. 4-20 times as fast as the Triton kernel on the T550. The servers run one sequence at a time
+        (`max-num-seqs: 1` in both T550 configurations); batches of several sequences (a block finds its sequence by
+        binary search in `cu_seqlens_q`, as the Triton kernel does) were checked only against a PyTorch reference
+        (mixed decode and prefill lengths, with and without key segments and sliding window).
+      - Both switches, and those of the exllama changes below, are registered in `envs.py`, so that they are part of
+        the `torch.compile` cache key: a graph compiled with exllama references its parameters, and was reused after
+        switching to the dp4a kernel (`KeyError: 'qzeros'`).
     - Triton attention on sm_75 with head size 512 (Gemma 4's global layers) uses KV tiles of 16 tokens and one
       pipeline stage (`triton_unified_attention.py`): the default tiles need 96 KiB of shared memory, Turing has
-      64 KiB (`OutOfResources`).
-    - The exllama (GPTQ) kernel (`model_executor/kernels/linear/mixed_precision/exllama.py`), which the T550 uses
-      instead of Marlin (`VLLM_DISABLED_KERNELS=MarlinLinearKernel`; Marlin relies on tensor cores):
+      64 KiB (`OutOfResources`). With `VLLM_CUDA_CORE_ATTN=1`, Gemma 4 no longer uses the Triton kernel on the T550.
+    - The exllama (GPTQ) kernel (`model_executor/kernels/linear/mixed_precision/exllama.py`), which the T550 used
+      instead of Marlin (`VLLM_DISABLED_KERNELS=MarlinLinearKernel`; Marlin relies on tensor cores) before the dp4a
+      kernel, and still uses for E2B's int8 lm_head:
       - Layers whose K x N FP16 dequantization scratch would exceed `VLLM_EXLLAMA_MAX_SCRATCH_MB` (default 512) are
         split into column chunks (ported from `vllm-gfx906.patch` of [`../vllm-radeon-vii`](../vllm-radeon-vii)).
         Gemma 4's lm_head would need 1.3 GiB.

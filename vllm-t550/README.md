@@ -1,29 +1,35 @@
 # vLLM on the NVIDIA T550 Laptop GPU
 
-vLLM configurations for Gemma 4 E2B and E4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) under Docker
+vLLM configurations for Gemma 4 E4B and E2B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) under Docker
 Desktop with WSL 2 on Windows: [`docker-compose.yml`](docker-compose.yml) with
-[`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml) (the default) or
-[`config-gemma-4-e4b-qat.yaml`](config-gemma-4-e4b-qat.yaml), selected with its volume line. The image is
-[`../vllm`](../vllm/README.md)'s, whose `vllm.patch` has the Turing and Gemma 4 changes these need. The benchmark
-results of this computer are saved with the hostname `t550`.
+[`config-gemma-4-e4b-qat.yaml`](config-gemma-4-e4b-qat.yaml) (the default) or
+[`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml), selected with its volume line. The image is
+[`../vllm`](../vllm/README.md)'s, whose `vllm.patch` has the Turing and Gemma 4 changes these need, including
+[CUDA-core kernels](#cuda-core-kernels-2026-11-27) for the int4 linear layers and the attention, written for this GPU.
+The benchmark results of this computer are saved with the hostname `t550`.
 
 The same port as [`../llama-cpp-t550`](../llama-cpp-t550/README.md) (9931), as only one of them fits on the GPU at a
-time. **llama.cpp is the better choice on this GPU** for E4B (more than twice the context, twice the prompt
-processing speed and faster chat, even at a lower power limit) and for its other models. vLLM's E2B is the fastest
-model on this GPU in chat (66.5 t/s), for when the smaller model is good enough.
+time. **For Gemma 4 E4B, vLLM is now faster than llama.cpp** with the same context (69632 tokens): 19 % faster in chat,
+43 % faster prompt processing, and faster generation up to at least 32k tokens of context (below). llama.cpp remains
+the choice for the other models of [`../llama-cpp-t550`](../llama-cpp-t550/README.md) (Gemma 4 26B-A4B with its experts in RAM,
+Qwen3.5) and for the vision encoder, and it starts in seconds instead of ~3 minutes.
 
 ## Summary (2026-11-27)
 
-vLLM v0.33.0 with [`../vllm/vllm.patch`](../vllm/vllm.patch). tg = generation, pp = prompt processing; "chat" = the
-chat test of [`bench_http.py`](../agx_ai/benchmark/README.md), the realistic generation speed with MTP.
+vLLM v0.33.0 with [`../vllm/vllm.patch`](../vllm/vllm.patch), GPU power limit 30 W ("best performance" power mode).
+tg = generation, pp = prompt processing; "chat" = the chat test of [`bench_http.py`](../agx_ai/benchmark/README.md),
+the realistic generation speed with MTP.
 
 | Model | Context | VRAM (peak) | RAM (pinned) | tg: chat / at 16k / at 32k / at 64k | pp: 4096 tokens / at 16k / at 32k / at 64k | Notes |
 |---|---|---|---|---|---|---|
-| Gemma 4 E2B QAT W4A16, int8 embeddings, MTP 2, 30 W | 131072 | 3129 MiB | 2.6 GiB | 66.5 / 18.4 / 11.1 / 6.5 t/s | 199 / 94 / 56 / 31 t/s | The default. Long contexts are slow (attention) |
-| same, 20 W (with `expandable_segments`, 3279 MiB) | 131072 | 3279 MiB | 2.6 GiB | 58.3 / 16.2 / 10.0 / 5.8 t/s | 158 / 80 / 48 / 27 t/s | |
-| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, 30 W | 30720 | 3859 MiB | 3.3 GiB | 25.8 / 11.5 / 9.0 (28k) / - t/s | 115 / 68 / 50 (28k) / - t/s | **llama.cpp is better** ([`../llama-cpp-t550`](../llama-cpp-t550/README.md), at 20 W: chat 30.6, pp 245 t/s, 69632 tokens) |
+| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 69632 | 3855 MiB | 3.3 GiB | **47.1 / 37.4 / 30.6 / 23.3** t/s | **374 / 288 / 228 / 162** t/s | The default. **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s) |
+| Gemma 4 E2B QAT W4A16, int8 embeddings, int8 lm_head (exllama), MTP 2 | 131072 | 2893 MiB | 2.6 GiB | **72.5 / 53.7 / 42.8 / 34.0** t/s | **794 / 492 / 330 / 208** t/s | 3-4 times the prompt processing and 3-5 times the generation at long contexts of before; not measured with llama.cpp |
+| E4B before the CUDA-core kernels (exllama, Triton attention) | 30720 | 3859 MiB | 3.3 GiB | 25.8 / 11.5 / 9.0 (28k) / - t/s | 115 / 68 / 50 (28k) / - t/s | |
+| E2B before the CUDA-core kernels | 131072 | 3129 MiB | 2.6 GiB | 66.5 / 18.4 / 11.1 / 6.5 t/s | 199 / 94 / 56 / 31 t/s | |
 
-Not measured: the quality of E2B against E4B, and E2B with llama.cpp on this GPU.
+Quality: the CUDA-core kernels give the same answers as vLLM's own kernels (all 88 retrieval answers identical at
+9k and 32k tokens, mean KL divergence 0.00026, no top-token flips; [below](#quality)). Not measured: the quality of
+E2B against E4B, and E2B with llama.cpp on this GPU.
 
 ## Hardware and software
 
@@ -88,9 +94,88 @@ and peaks at 3859 MiB, and E2B peaks at 3129 instead of 3279 MiB. Pinned host me
 any of these limits. The Docker Desktop update of 2026-11-26 changed nothing here: the llama.cpp container still
 loads E4B with 3899 MiB.
 
-## Optimizations
+## CUDA-core kernels (2026-11-27)
 
-Measured with E2B at 20 W (bench_http, single requests):
+The TU117 has no usable tensor cores: its FP16 tensor-core instructions (`mma.sync`, used by cuBLAS, Marlin and
+Triton's `tl.dot`) run at only ~0.4 TFLOPS, while its CUDA cores do ~5 TFLOPS in FP16 and ~11 TOPS in int8 with
+`dp4a` (four int8 multiply-adds per instruction). llama.cpp is fast here because its kernels use exactly these. Two
+kernels of [`../vllm/vllm.patch`](../vllm/vllm.patch) do the same in vLLM, compiled with `nvcc` on the first start
+(~1.5 min, kept in the cache volume) and opt-in with environment variables (set in
+[`docker-compose.yml`](docker-compose.yml)):
+
+- **`VLLM_DP4A_W4A8=1`: int4 x int8 linear layers** (`Dp4aW4A8LinearKernel`, `dp4a_w4a8.cu`). Symmetric int4 weights
+  with a group size of 32 (Google's QAT grid) are repacked at load time into llama.cpp's q4_0 block layout, and the
+  activations are quantized to int8 per row and 32 values (like llama.cpp's q8_1). A tiled GEMM (64 x 64 outputs per
+  block, 4 x 4 per thread) for prefill, and a GEMV for up to 8 rows (decoding and MTP verification). On E4B's shapes,
+  against the exllama kernel used before:
+
+  | | dp4a W4A8 | exllama |
+  |---|---|---|
+  | Prefill (2048 rows) | 3.1-3.9 TOPS | 1.4-1.6 TFLOPS |
+  | Decoding, 1 row | 71-86 GB/s | 66-84 GB/s |
+  | MTP verification, 3 rows | 65-85 GB/s | 52-77 GB/s |
+
+  The relative error of the outputs is 0.54 % instead of 0.08 %, from the int8 activations (as in llama.cpp).
+- **`VLLM_CUDA_CORE_ATTN=1`: attention over the int8 KV cache** (`attn_i8.cu`, called by the Triton backend's
+  `unified_attention()` for the cases it supports). Flash attention with an online softmax: Q is quantized to int8 per
+  32 values, so that Q K^T are `dp4a` dot products with the int8 K cache, and P V is accumulated in FP32 from the
+  dequantized V cache. For decoding, the keys are split into 16 segments that a second kernel combines (flash
+  decoding), so that a single sequence fills the 16 SMs; the segment count is fixed, so it works with CUDA graphs.
+  vLLM keeps each head's scale right after its values (rows of 260/516 bytes, K and V interleaved), so the tiles are
+  loaded with 4-byte loads. Against vLLM's Triton kernel (16k tokens of context unless noted):
+
+  | | CUDA cores | Triton |
+  |---|---|---|
+  | Decoding, global layer (head size 512), 3 query tokens | 0.95 ms | 19.3 ms |
+  | Decoding, sliding-window layer (head size 256) | 0.07 ms | 0.31 ms |
+  | Prefill chunk of 2048 tokens, global layer | 387 ms | 3693 ms |
+  | Prefill chunk of 2048 tokens, sliding-window layer | 6.2 ms | 55.9 ms |
+
+Step by step with E4B at 30 W (chat / pp4096 / at 16k: pp, tg; t/s):
+
+| Configuration | Context | Chat | pp4096 | 16k: pp / tg |
+|---|---|---|---|---|
+| exllama, Triton attention | 30720 | 25.8 | 115 | 68 / 11.5 |
+| + dp4a W4A8 | 30720 | 46.9 (cold GPU) | 202 | 91 / 14.9 |
+| + CUDA-core attention | 30720 | 38.5 | 371 | 272 / 28.8 |
+| + prefill chunks of 1024, 0.55 GB of KV cache | 53248 | 47.6 | 380 | 264 / 33.4 |
+| + prefill chunks of 512, 0.65 GB of KV cache (the configuration) | 69632 | 48.1 | 403 | 296 / 38.4 |
+
+The chat speed varies by ~20 % with the temperature of the laptop (the same server gave 35.0 and 46.9 t/s at
+different times); the attention kernel was +8 % in chat measured back to back. Not done yet: the attention kernel
+runs one 256-thread block per SM (222 registers, 55 KB of shared memory) and is latency-bound (its K and V loads alone
+reach ~100 GB/s, the whole kernel ~34 GB/s in decoding); a decoding variant with smaller tiles and two blocks per SM,
+and register blocking of Q K^T for prefill, could make long contexts faster still.
+
+## Context
+
+Of E4B's 42 layers, the last 18 reuse the KV cache of earlier layers, so only 4 global layers (head size 512) and 20
+sliding-window layers (window 512) have their own. Only the global ones grow with the context: 8.3 KB per token in
+int8. vLLM groups the layers into 6 groups of 4 with pages of the global layers' size, and each of the 5
+sliding-window groups reserves `window - 1 + 2 x max-num-batched-tokens` tokens (the tokens in flight with async
+scheduling) per request: with prefill chunks of 2048 tokens, 289 of 3406 blocks each, 42 % of the KV cache. With
+chunks of 512, the reservation is 97 blocks per group, and 0.65 GB of KV cache hold 70826 tokens, as much context as
+llama.cpp's f16 KV cache. Prompt processing was not slower with the smaller chunks (403 vs. 380 t/s at 4096 tokens
+in back-to-back runs).
+The dp4a kernel needs no dequantization scratch, which left ~100 MB more for the KV cache than exllama.
+
+## Quality
+
+[`quality_http.py`](../agx_ai/benchmark/README.md) (long-context retrieval, greedy, no MTP), E4B, int8 KV cache:
+
+| Configuration | 9k tokens | 32k tokens | 62k tokens |
+|---|---|---|---|
+| vLLM, exllama + Triton attention (reference) | 43/44 | 39/44 | (does not fit) |
+| vLLM, dp4a W4A8 + CUDA-core attention | 43/44 | 39/44 | 39/44 |
+| llama.cpp, f16 KV cache ([`../llama-cpp-t550`](../llama-cpp-t550/README.md), 31k / 61k tokens) | | 41/44 | 41/44 |
+
+All 88 answers of the CUDA-core kernels are identical to the reference's, with a mean KL divergence of 0.00026
+(median 1e-6, max 0.018) over the 621 answer tokens and no top-token flips. The retrieval at 32k tokens took 294 s
+instead of 1472 s.
+
+## Earlier optimizations (2026-11-26)
+
+Before the CUDA-core kernels, measured with E2B at 20 W (bench_http, single requests):
 
 | Change | Generation | Prompt processing (4096) | Chat |
 |---|---|---|---|
@@ -103,12 +188,12 @@ Measured with E2B at 20 W (bench_http, single requests):
   generation; it dequantizes into a K x N FP16 scratch per layer, which `vllm.patch` limits by splitting wide layers
   into column chunks (`VLLM_EXLLAMA_MAX_SCRATCH_MB=128`; Gemma 4's lm_head would need 1.3 GiB).
 - **Prefill:** above 50 rows, exllama dequantizes and calls cuBLAS, whose FP16 GEMM runs at ~0.4 TFLOPS here
-  (`volta_h884gemm`, profiled with Nsight Systems). Row chunks of 50 keep exllama's own kernel.
+  (`volta_h884gemm`, in the PyTorch profiler). Row chunks of 50 keep exllama's own kernel.
 - **MTP 2**: 3 draft tokens are within the noise of 2 (acceptance 40 vs. 50 %), with more variance.
-- **Attention** is ~30 % of prefill and dominates decode at long contexts (Triton, with the Turing tiles of
-  `vllm.patch`; FlashAttention 2 needs sm_80). Not optimized further.
+- **Attention** was ~30 % of prefill and dominated decode at long contexts (Triton, with the Turing tiles of
+  `vllm.patch`; FlashAttention 2 needs sm_80), until the [CUDA-core kernel](#cuda-core-kernels-2026-11-27).
 - **KV cache:** int8 (`int8_per_token_head`). E2B's sliding-window layers need only their window, so 0.52 GB hold
-  147k tokens, more than the model's 131072; E4B needs ~14 KB per token.
+  147k tokens, more than the model's 131072; for E4B see [Context](#context).
 - The 256-token generation test of `bench_http` reports nonsense with MTP on this server (e.g. 1600 t/s with 1.2 %
   draft acceptance), probably as the prompt ends the answer early: use the chat test.
 
