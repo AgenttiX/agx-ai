@@ -129,9 +129,26 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
         (`max-num-seqs: 1` in both T550 configurations); batches of several sequences (a block finds its sequence by
         binary search in `cu_seqlens_q`, as the Triton kernel does) were checked only against a PyTorch reference
         (mixed decode and prefill lengths, with and without key segments and sliding window).
+      - With `VLLM_DP4A_W4A8=1` also int4 MoE experts with a group size of 32 (added on 2026-11-28 for Gemma 4
+        26B-A4B on the T550): a DP4A backend in `model_executor/layers/fused_moe/oracle/int_wna16.py`, selected before
+        Marlin and Triton, repacks the compressed-tensors experts into q4_0 blocks, and `Dp4aWNA16Experts`
+        (`fused_moe/experts/dp4a_moe.py`) runs them with a GEMV (up to 16 tokens) or a GEMM. With the experts in
+        pinned RAM (UVA), the kernels copy them to VRAM with the copy engines instead of reading them over PCIe:
+        decode steps of up to 4 tokens copy the selected experts of each layer (one host sync per layer, so no CUDA
+        graphs; during a capture the zero-copy GEMV is used), prefill copies all experts in double-buffered groups
+        of 8, overlapped with the GEMMs. Zero-copy reads by kernels drop from ~6 to ~3.5-4 GB/s once more than ~8 GiB
+        are pinned, copies do not (see
+        [`../vllm-t550/README.md`](../vllm-t550/README.md#gemma-4-26b-a4b-qat-2026-11-28)). The dense kernel now
+        takes input features that are multiples of 64 instead of 128 (the shared MLP of 26B-A4B has K = 2112).
       - Both switches, and those of the exllama changes below, are registered in `envs.py`, so that they are part of
         the `torch.compile` cache key: a graph compiled with exllama references its parameters, and was reused after
         switching to the dp4a kernel (`KeyError: 'qzeros'`).
+    - KV cache pages of hybrid models whose page sizes are not multiples of each other
+      (`v1/core/kv_cache_planning.py`, 2026-11-28): the smaller pages get a block size scaled by the integer part
+      of the ratio, and only the remainder is padded. Gemma 4 26B-A4B with an int8 KV cache has sliding-window pages
+      2.016 times the size of its full-attention pages, which upstream padded to twice their size: 10.4 instead of
+      20.8 KB per token of context on the T550. Affects only models that were padded before (they get more KV
+      cache; their full-attention layers a larger block size).
     - Triton attention on sm_75 with head size 512 (Gemma 4's global layers) uses KV tiles of 16 tokens and one
       pipeline stage (`triton_unified_attention.py`): the default tiles need 96 KiB of shared memory, Turing has
       64 KiB (`OutOfResources`). With `VLLM_CUDA_CORE_ATTN=1`, Gemma 4 no longer uses the Triton kernel on the T550.
@@ -169,8 +186,9 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
 ## Checkpoint scripts
 
 Gemma 4 QAT checkpoints for vLLM, built locally into `~/.cache/vllm-models` and mounted as `/models` by the Docker
-Compose configurations. The image includes both scripts as commands in `/usr/local/bin` (they run on the CPU, ~30 GB
-of RAM), e.g.:
+Compose configurations. The image includes both scripts as commands in `/usr/local/bin` (they run on the CPU;
+`repack_gemma4_qat.py` writes shards of 2 GiB, `--shard-gib`, and fits in the 15.5 GiB WSL 2 VM of
+[`../vllm-t550`](../vllm-t550/README.md#checkpoint-1); before 2026-11-28 it needed ~30 GB of RAM), e.g.:
 
 ```sh
 docker run --rm --memory 40g -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
@@ -188,7 +206,7 @@ of [`../vllm-radeon-vii`](../vllm-radeon-vii), with this directory mounted:
   vision tower's linear weights; `--vision-only` adds them to an existing checkpoint. The reasons are in
   [`../vllm-radeon-vii/README.md`](../vllm-radeon-vii/README.md#checkpoints-2026-10-09). Used by the Gemma 4 26B-A4B
   configurations of [`../vllm-radeon-vii`](../vllm-radeon-vii), [`../vllm-rtx-a4000`](../vllm-rtx-a4000),
-  [`../vllm-rtx3070`](../vllm-rtx3070) and [`../vllm-rtx3090`](../vllm-rtx3090).
+  [`../vllm-rtx3070`](../vllm-rtx3070), [`../vllm-rtx3090`](../vllm-rtx3090) and [`../vllm-t550`](../vllm-t550).
 - [`quantize_gemma4_ct_embedding.py`](quantize_gemma4_ct_embedding.py) quantizes only the embedding and the lm_head
   of an existing compressed-tensors checkpoint (`--repo`: Google's `google/gemma-4-31B-it-qat-w4a16-ct` by default,
   or a directory built by `repack_gemma4_qat.py`), with the functions of `repack_gemma4_qat.py`, and copies all other

@@ -209,6 +209,9 @@ def main() -> None:
     parser.add_argument("--out", required=True, type=Path, help="output model directory")
     parser.add_argument("--lm-head-bits", type=int, default=4, choices=[4, 8])
     parser.add_argument("--embed-bits", type=int, default=4, choices=[4, 8, 16], help="16 = keep fp16")
+    parser.add_argument("--shard-gib", type=float, default=2.0,
+                        help="write the checkpoint in shards of about this size, so that the RAM holds only one shard "
+                        "(~10 GiB of RAM in total instead of ~30 GiB)")
     parser.add_argument("--vision-only", action="store_true",
                         help=f"only add the vision tower's linear weights to an existing checkpoint ({VISION_FILE})")
     args = parser.parse_args()
@@ -220,7 +223,24 @@ def main() -> None:
         return
 
     gguf = read_gguf(Path(hf_hub_download(GGUF_REPO, GGUF_FILE)))
+    args.out.mkdir(parents=True, exist_ok=True)
     tensors: dict[str, torch.Tensor] = {}
+    weight_map: dict[str, str] = {}
+    shard_files: list[str] = []
+    total_bytes = 0
+
+    def flush(force: bool = False) -> None:
+        """Write the tensors collected so far as the next shard once they reach --shard-gib."""
+        nonlocal tensors, total_bytes
+        nbytes = sum(t.numel() * t.element_size() for t in tensors.values())
+        if not tensors or (not force and nbytes < args.shard_gib * 2**30):
+            return
+        shard = f"model-{len(shard_files) + 1:05d}.safetensors"
+        save_file(tensors, args.out / shard, metadata={"format": "pt"})
+        weight_map.update(dict.fromkeys(tensors, shard))
+        shard_files.append(shard)
+        total_bytes += nbytes
+        tensors = {}
 
     # Linear weights of the language model from the GGUF
     n_layers = 1 + max(int(m.group(1)) for n in gguf if (m := re.match(r"blk\.(\d+)\.", n)))
@@ -248,6 +268,7 @@ def main() -> None:
             r = e * rows
             tensors.update(packed(f"{layer}experts.{e}.down_proj", q[r : r + rows], s[r : r + rows], 4))
         print(f"GGUF layer {i}", flush=True)
+        flush()
 
     # Everything else from the unquantized QAT checkpoint
     for name, t in fetch_tensors(HF_REPO, lambda n: not FROM_GGUF.search(n)).items():
@@ -260,8 +281,9 @@ def main() -> None:
         else:
             tensors[name] = t
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    save_file(tensors, args.out / "model.safetensors", metadata={"format": "pt"})
+    flush(force=True)
+    index = {"metadata": {"total_size": total_bytes}, "weight_map": dict(sorted(weight_map.items()))}
+    (args.out / "model.safetensors.index.json").write_text(json.dumps(index, indent=2) + "\n")
 
     src = Path(snapshot_download(HF_REPO, allow_patterns=["*.json", "*.jinja", "*.model", "*.txt"]))
     for p in src.iterdir():
@@ -285,8 +307,7 @@ def main() -> None:
         "kv_cache_scheme": None,
     }
     (args.out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
-    size = sum(t.numel() * t.element_size() for t in tensors.values()) / 2**30
-    print(f"Wrote {args.out}: {size:.2f} GiB")
+    print(f"Wrote {args.out}: {len(shard_files)} shards, {total_bytes / 2**30:.2f} GiB")
 
 
 if __name__ == "__main__":

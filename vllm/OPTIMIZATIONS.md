@@ -388,8 +388,8 @@ natively supported by vLLM 0.33.0:
 
 ## Turing without tensor cores, 4 GB under Windows (T550)
 
-Gemma 4 E2B and E4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) under Docker Desktop with WSL 2,
-[`../vllm-t550`](../vllm-t550/README.md), 2026-11-26/27:
+Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) under Docker Desktop with WSL 2,
+[`../vllm-t550`](../vllm-t550/README.md), 2026-11-26/28:
 
 - **Do not use `expandable_segments` under Windows (WDDM) near the memory limit.** CUDA reports only ~3.2 GiB of the
   4 GiB as free (natively and in WSL 2, with nothing else on the GPU): the driver's budget, not a limit. `cudaMalloc`
@@ -424,15 +424,31 @@ Gemma 4 E2B and E4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) under Docke
   For E4B (5 such groups), chunks of 512 instead of 2048 tokens raised the context from 53k to 70k tokens at the same
   speed (prompt processing 403 vs. 380 t/s with the CUDA-core kernels).
 - **MTP:** 2 draft tokens were best (E2B: chat 55.6 t/s, vs. 40.9 without the drafter).
+- **MoE experts in RAM over a narrow PCIe link: copy them with the copy engines, do not read them in place.** Kernels
+  reading pinned RAM directly (UVA zero-copy) slowed from ~6 to ~3.5-4 GB/s once more than ~8 GiB were pinned (Gemma 4
+  26B-A4B: 11.6 GiB), while `cudaMemcpyAsync` kept 6.2 GB/s. The dp4a MoE kernels of `vllm.patch` copy the 8 selected
+  experts of each layer for decode (5.7-5.9 instead of 3.6 t/s; one host sync per layer, so `cudagraph_mode: NONE`)
+  and all experts in double-buffered groups for prefill (the MoE of a 2048-token chunk 814 instead of 91 t/s; prompt
+  processing 359 t/s, 4 times llama.cpp's CPU experts). Prefill chunks as large as the VRAM allows, as each chunk
+  copies all 11.2 GiB of experts. Generation stays PCIe-bound (5.2 t/s vs. llama.cpp's 6.2-7.9).
+- **KV pages of hybrid models:** when the page sizes are not multiples of each other (26B-A4B with an int8 cache:
+  2.016), upstream pads the smaller pages to the larger size (twice the memory); `vllm.patch` scales their block size
+  by the integer ratio and pads only the remainder. Disabling async scheduling (`no-async-scheduling: true`; not
+  `async-scheduling: false`, which was ignored) halves the sliding-window reservation (+20k tokens), and costs nothing
+  when decode syncs with the host anyway.
+- **RAM of the WSL 2 VM:** 11.6 GiB of pinned (unswappable) memory of 15.5 GiB left ~0.7 GiB; a second container
+  alongside made the VM run out of memory. The int4 embedding (`--embed-bits 4`) saved 0.37 GB over int8.
 
 ## vLLM or llama.cpp?
 
 - **vLLM won:** Gemma 4 E4B on the T550 (4 GB, no usable tensor cores) with the CUDA-core kernels of `vllm.patch`
-  (chat +19 %, prompt processing +43 %, the same context), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
+  (chat +19 %, prompt processing +43 %, the same context), prompt processing and context of Gemma 4 26B-A4B with its
+  experts in RAM on the T550 (4x, 98k vs. 74k tokens; generation ~20 % slower), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
   conversations (CPU KV offloading).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
+  generation of Gemma 4 26B-A4B on the T550 (CPU experts: 6.2-7.9 vs. 5.2 t/s),
   long prompts with Qwen on the Radeon VII, CPU-only machines.
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `vllm.patch`),

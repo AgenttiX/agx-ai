@@ -1,5 +1,6 @@
 # vLLM on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) under Docker Desktop with WSL 2 on Windows.
-# See README.md for the configurations and results: Gemma 4 E4B QAT (the default) or E2B QAT, selected below.
+# See README.md for the configurations and results: Gemma 4 E4B QAT (the default), E2B QAT or 26B-A4B QAT (experts in
+# RAM; needs nearly all RAM of the WSL 2 VM), selected below.
 # The same port as ../llama-cpp-t550 (9931): only one of the two fits on the GPU at a time.
 # The API key is the one of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with both.
@@ -24,7 +25,8 @@ services:
       # VRAM, which E4B needs (README.md#gpu-memory-under-windows).
       # The int4 layers (group size 32) with int8 activations and dp4a on CUDA cores instead of FP16 (exllama) or
       # tensor cores (Marlin): prompt processing 2-2.7 times as fast as exllama, decoding as fast or faster
-      # (README.md#cuda-core-kernels).
+      # (README.md#cuda-core-kernels). Also the MoE experts of 26B-A4B, copied from RAM over PCIe
+      # (README.md#gemma-4-26b-a4b-qat-2026-11-28).
       VLLM_DP4A_W4A8: "1"
       # Attention over the int8 KV cache on CUDA cores instead of Triton's tensor-core instructions: 4-20 times as fast.
       VLLM_CUDA_CORE_ATTN: "1"
@@ -51,6 +53,7 @@ services:
       # Select the LLM model here
       - ./config-gemma-4-e4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-e2b-qat.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
     deploy:
       resources:
         reservations:

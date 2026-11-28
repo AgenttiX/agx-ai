@@ -1,0 +1,49 @@
+# vllm serve --config for Gemma 4 26B-A4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) with its MoE experts
+# in RAM. Benchmarks: README.md#gemma-4-26b-a4b-qat-2026-11-28
+#
+# The experts (11.2 GiB) do not fit in the 4 GB of VRAM: they are in pinned RAM and reach the GPU over PCIe 4.0 x4
+# (6.2 GB/s), with the dp4a MoE kernels of ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml): prefill copies
+# all experts with the copy engines, overlapped with the GEMMs; decode copies the 8 selected experts of each layer
+# (3.35 MB each, ~27 MB per layer and token). Needs the 15.5 GiB of RAM of the WSL 2 VM almost entirely (README.md):
+# do not run other containers at the same time.
+#
+# Built by ../vllm/repack_gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint): all linear
+# weights bit-exact from Google's QAT Q4_0 GGUF; the embedding (in RAM) and the lm_head in int4 (group size 32,
+# round-to-nearest). The int4 embedding leaves 0.37 GB more RAM than int8.
+model: /models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
+served-model-name: google/gemma-4-26b-a4b-qat
+# Turing has no BF16; the scales of the Q4_0 GGUF are FP16 anyway.
+dtype: float16
+# The vision tower (1.1 GiB) fits neither in the VRAM nor in the RAM of the WSL 2 VM.
+language-model-only: true
+
+# The experts and the embedding in pinned RAM (UVA). cpu-offload-gb is only an upper limit.
+offload-backend: uva
+cpu-offload-gb: 30
+cpu-offload-params: [experts, embed_tokens]
+
+# 1.69 GiB of weights on the GPU. 1.4 GB of int8 KV hold 102419 tokens: the 5 full-attention layers take 10.4 KB per
+# token (with the KV page fix of ../vllm/vllm.patch; 20.8 KB without it), the 25 sliding-window layers their window plus
+# one prefill chunk (321 MB in total).
+max-model-len: 98304
+kv-cache-memory-bytes: 1400000000
+gpu-memory-utilization: 0.78
+kv-cache-dtype: int8_per_token_head
+# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/vllm.patch
+# (VLLM_CUDA_CORE_ATTN=1).
+attention-backend: TRITON_ATTN
+# Every prefill chunk copies all experts over PCIe (11.2 GiB, ~1.9 s), so larger chunks are faster: 2048 tokens.
+max-num-batched-tokens: 2048
+max-num-seqs: 1
+enable-prefix-caching: true
+# Without async scheduling, the sliding-window layers reserve one prefill chunk instead of two (+20k tokens of
+# context); decode waits for the expert ids of every layer anyway (below).
+no-async-scheduling: true
+
+reasoning-parser: gemma4
+enable-auto-tool-choice: true
+tool-call-parser: gemma4
+
+# No CUDA graphs: decode reads the selected expert ids back to the host in every MoE layer, to copy those experts
+# with the copy engines (zero-copy reads by the kernels drop to ~3.5 GB/s once 12 GiB are pinned; README.md).
+compilation-config: {"cudagraph_mode": "NONE"}
