@@ -52,6 +52,9 @@ services:
       - ~/.cache/huggingface/hub:/root/.cache/huggingface/hub
       # Checkpoints built locally, see README.md#checkpoint
       - ~/.cache/vllm-models:/models:ro
+      # 26B-A4B: its checkpoint copied into a Docker volume (ext4 in the WSL 2 VM), which is read 6 times as fast as
+      # the bind mount above (README.md#checkpoint-1).
+      - models:/models-vol:ro
       - vllm-cache:/root/.cache/vllm
       # Select the LLM model here
       - ./config-gemma-4-e4b-qat.yaml:/etc/vllm/config.yaml:ro
@@ -75,3 +78,5 @@ services:
 
 volumes:
   vllm-cache:
+  models:
+    name: vllm-t550-models

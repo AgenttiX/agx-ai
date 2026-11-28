@@ -28,7 +28,7 @@ the realistic generation speed with MTP.
 |---|---|---|---|---|---|---|
 | Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 69632 | 3855 MiB | 3.3 GiB | **47.1 / 37.4 / 30.6 / 23.3** t/s | **374 / 288 / 228 / 162** t/s | The default. **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s) |
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int8 lm_head (exllama), MTP 2 | 131072 | 2893 MiB | 2.6 GiB | **72.5 / 53.7 / 42.8 / 34.0** t/s | **794 / 492 / 330 / 208** t/s | 3-4 times the prompt processing and 3-5 times the generation at long contexts of before; not measured with llama.cpp |
-| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 98304 | 3621 MiB | 11.6 GiB | **13.7 / 12.9 / 12.3 / 11.0** t/s | **369 / 272 / 215 / 149** t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), prefill: copied to the GPU over PCIe; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s) |
+| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 98304 | 3621 MiB | 11.6 GiB | **13.7 / 12.9 / 12.3 / 11.0** t/s | **369 / 272 / 215 / 149** t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), prefill: copied to the GPU over PCIe; up to 4 requests at once (15.6 t/s in total); needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s) |
 | 26B-A4B with the experts copied over PCIe for decode too | 98304 | 3691 MiB | 11.6 GiB | 5.2 / 5.2 / 5.2 / 4.9 t/s | 359 / 270 / 210 / 146 t/s | PCIe-bound |
 | E4B before the CUDA-core kernels (exllama, Triton attention) | 30720 | 3859 MiB | 3.3 GiB | 25.8 / 11.5 / 9.0 (28k) / - t/s | 115 / 68 / 50 (28k) / - t/s | |
 | E2B before the CUDA-core kernels | 131072 | 3129 MiB | 2.6 GiB | 66.5 / 18.4 / 11.1 / 6.5 t/s | 199 / 94 / 56 / 31 t/s | |
@@ -194,8 +194,9 @@ instead of 1472 s.
 | 16k / 32k / 64k tokens of context: generation | **12.9 / 12.3 / 11.0 t/s** | 5.2 / 5.2 / 4.9 t/s |
 | Peak GPU memory | 3621 MiB | 3691 MiB |
 
-Startup ~6.5 min (weights 143 s from the bind mount, their repack ~3 min, profiling, `torch.compile` and the CUDA
-graph ~1 min), plus ~1.5 min for compiling the kernels on the first start.
+Startup ~3 min from `docker run`: the weights 22-30 s from a Docker volume (154 s from the bind mount of Windows,
+[below](#checkpoint-1)), their repack into the dp4a layout ~11 s, profiling, `torch.compile` and the CUDA graphs ~15 s;
+plus ~1.5 min for compiling the kernels and ~30 s for `torch.compile` on the first start.
 
 llama.cpp on the same laptop ([`../llama-cpp-t550`](../llama-cpp-t550/README.md#gemma-4-26b-a4b-qat), natively, 20 W,
 UD-Q4_K_XL, MTP 2, 73728 tokens): chat 6.2-7.9 t/s, prompt processing 87-92 t/s (82 at 16k). Both compute the experts
@@ -212,6 +213,16 @@ which was needed). It now writes the checkpoint in shards of 2 GiB (`--shard-gib
 docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
     --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:latest \
     --embed-bits 4 --lm-head-bits 4 --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
+```
+
+Then copy it into the Docker volume `vllm-t550-models` (~3 min), from which the configuration loads it: Docker Desktop
+serves bind mounts of Windows folders over 9P at ~100 MB/s (the weights took 154 s), while the volume is ext4 in the
+WSL 2 VM (22-30 s, with no RAM to spare for the page cache):
+
+```sh
+docker run --rm -v ~/.cache/vllm-models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4:/src:ro \
+    -v vllm-t550-models:/dst alpine sh -c "mkdir -p /dst/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4 && \
+    cp -r /src/. /dst/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4/"
 ```
 
 On the GPU: attention, the shared MLP, the routers and the lm_head (1.69 GiB). In pinned RAM (UVA,
@@ -272,6 +283,31 @@ thread count matters most under the CPU's sustained power limit (offline, 60 s o
 1.35 / 1.27 ms per layer with 4 / 6 / 8 / 10 threads, 3-4 ms with 16 (the vCPUs are shared with the host and vLLM's
 own threads). 8 leaves room for vLLM's threads. **MTP is slower**: verifying 3 tokens needs the union of their
 experts (~21 per layer) on the CPU, and the drafter takes VRAM from the context.
+
+### Parallel requests
+
+Up to 4 requests at once (`max-num-seqs: 4`), their decode steps captured in CUDA graphs for 1, 2 and 4 sequences
+(`cudagraph_capture_sizes: [1, 2, 4]`; with only `[1]`, larger batches would run without graphs, ~3.5 ms per layer
+of launches). The CPU computes the union of the batch's experts, so the total grows less than the batch
+(`bench_http.py --tests concurrency --concurrency 1 2 4`, 1024-token prompts, 256 generated tokens each, including
+the prefill):
+
+| Requests at once | Generated in total | Per request |
+|---|---|---|
+| 1 | 11.1 t/s | 13.1 t/s |
+| 2 | 12.7 t/s | 6.9-7.6 t/s |
+| 4 | 15.6 t/s | 4.1-4.8 t/s |
+
+Chat (one request) stayed at 13.6 t/s, peak VRAM 3663 MiB, the same 102419 tokens of KV cache shared by the
+requests. With `max-num-seqs: 1` before, a second request waited until the first one had finished.
+
+### GPU power during decode
+
+While the CPU computes the experts, the GPU waits in a kernel, at full clocks: 24 W on average at 1815 MHz during the
+chat test, in the cooling that the CPU shares, whose sustained power limit sets the decode speed. Sleeping 20 µs
+instead of 0.5 µs between the wait kernel's polls changed nothing (26 W, 13.5 t/s): the power comes from the clocks
+while a kernel is resident, not from the polling. A lower power limit or locked clocks (`nvidia-smi -pl` / `-lgc`)
+need administrator rights on Windows (also from the container: "Insufficient Permissions"); not tested yet.
 
 Not done or not helpful:
 

@@ -436,6 +436,11 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     by energy per token. Waiting threads use `umwait` instead of spinning; the kernel loads two q4_0 blocks per
     32 bytes against activations pre-arranged to match. 8-10 threads beat 4 even under the power limit, 16 did not.
   - **MTP was slower** (11.1 t/s with 2 draft tokens): verifying 3 tokens reads the union of their experts.
+  - **Graphs for every batch size served:** with `cudagraph_capture_sizes: [1, 2, 4]` and `max-num-seqs: 4`, 4
+    parallel requests gave 15.6 t/s in total (one: 11.1 with the prefill); without a graph, a batch would pay the
+    host's launches again.
+  - **The waiting GPU draws power:** a resident wait kernel keeps the GPU at full clocks (24 W of a laptop's shared
+    cooling); a longer sleep between its polls did not lower it.
   For prefill, copy the experts with the copy engines rather than reading them in place: kernels reading pinned RAM
   directly slowed from ~6 to ~3.5-4 GB/s once more than ~8 GiB were pinned, `cudaMemcpyAsync` kept 6.2 GB/s. All
   experts in double-buffered groups per prefill chunk (the MoE of a 2048-token chunk 814 instead of 91 t/s; prompt
@@ -446,6 +451,8 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   `async-scheduling: false`, which was ignored) halves the sliding-window reservation (+20k tokens).
 - **RAM of the WSL 2 VM:** 11.6 GiB of pinned (unswappable) memory of 15.5 GiB left ~0.7 GiB; a second container
   alongside made the VM run out of memory. The int4 embedding (`--embed-bits 4`) saved 0.37 GB over int8.
+- **Checkpoints in a Docker volume under Docker Desktop:** bind mounts of Windows folders are served over 9P at
+  ~100 MB/s; a 14.7 GiB checkpoint took 154 s to load, 22-30 s from a named volume (ext4 in the VM).
 
 ## vLLM or llama.cpp?
 

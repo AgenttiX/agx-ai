@@ -8,10 +8,13 @@
 # carries it. Needs the 15.5 GiB of RAM of the WSL 2 VM almost entirely (README.md): do not run other containers at
 # the same time.
 #
-# Built by ../vllm/repack_gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint): all linear
+# Built by ../vllm/repack_gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint-1): all linear
 # weights bit-exact from Google's QAT Q4_0 GGUF; the embedding (in RAM) and the lm_head in int4 (group size 32,
 # round-to-nearest). The int4 embedding leaves 0.37 GB more RAM than int8.
-model: /models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
+
+# From the Docker volume vllm-t550-models (docker-compose.yml, README.md#checkpoint-1): read in ~25 s instead of 154 s
+# from the Windows bind mount (9P, ~100 MB/s).
+model: /models-vol/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
 served-model-name: google/gemma-4-26b-a4b-qat
 # Turing has no BF16; the scales of the Q4_0 GGUF are FP16 anyway.
 dtype: float16
@@ -35,7 +38,9 @@ kv-cache-dtype: int8_per_token_head
 attention-backend: TRITON_ATTN
 # Every prefill chunk copies all experts over PCIe (11.2 GiB, ~1.9 s), so larger chunks are faster: 2048 tokens.
 max-num-batched-tokens: 2048
-max-num-seqs: 1
+# Up to 4 requests at once (README.md#parallel-requests): 15.6 t/s in total with 4, the decode steps in CUDA graphs
+# for 1, 2 and 4 sequences (cudagraph_capture_sizes below; the CPU experts take up to 4 tokens).
+max-num-seqs: 4
 enable-prefix-caching: true
 # Without async scheduling, the sliding-window layers reserve one prefill chunk instead of two (+20k tokens of
 # context).
@@ -48,4 +53,4 @@ tool-call-parser: gemma4
 # Decode steps as a whole in one CUDA graph: the CPU experts are handed over through flags in pinned memory, without
 # host syncs, so they are part of the graph. Without graphs, launching the kernels of a layer took ~3.5 ms on the
 # host, longer than the layer itself. Prefill runs without graphs (its expert copies sync with the host).
-compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1]}
+compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 4]}
