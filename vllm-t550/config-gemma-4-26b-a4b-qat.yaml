@@ -1,11 +1,12 @@
 # vllm serve --config for Gemma 4 26B-A4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) with its MoE experts
 # in RAM. Benchmarks: README.md#gemma-4-26b-a4b-qat-2026-11-28
 #
-# The experts (11.2 GiB) do not fit in the 4 GB of VRAM: they are in pinned RAM and reach the GPU over PCIe 4.0 x4
-# (6.2 GB/s), with the dp4a MoE kernels of ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml): prefill copies
-# all experts with the copy engines, overlapped with the GEMMs; decode copies the 8 selected experts of each layer
-# (3.35 MB each, ~27 MB per layer and token). Needs the 15.5 GiB of RAM of the WSL 2 VM almost entirely (README.md):
-# do not run other containers at the same time.
+# The experts (11.2 GiB) do not fit in the 4 GB of VRAM: they are in pinned RAM, with the dp4a MoE kernels of
+# ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml). Prefill copies all experts to the GPU over PCIe 4.0 x4
+# (6.2 GB/s) with the copy engines, overlapped with the GEMMs; decode computes the 8 selected experts of each layer
+# (~27 MB per layer and token) on the CPU, straight from RAM (VLLM_DP4A_CPU_MOE=1), which reads it faster than PCIe
+# carries it. Needs the 15.5 GiB of RAM of the WSL 2 VM almost entirely (README.md): do not run other containers at
+# the same time.
 #
 # Built by ../vllm/repack_gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint): all linear
 # weights bit-exact from Google's QAT Q4_0 GGUF; the embedding (in RAM) and the lm_head in int4 (group size 32,
@@ -37,13 +38,14 @@ max-num-batched-tokens: 2048
 max-num-seqs: 1
 enable-prefix-caching: true
 # Without async scheduling, the sliding-window layers reserve one prefill chunk instead of two (+20k tokens of
-# context); decode waits for the expert ids of every layer anyway (below).
+# context).
 no-async-scheduling: true
 
 reasoning-parser: gemma4
 enable-auto-tool-choice: true
 tool-call-parser: gemma4
 
-# No CUDA graphs: decode reads the selected expert ids back to the host in every MoE layer, to copy those experts
-# with the copy engines (zero-copy reads by the kernels drop to ~3.5 GB/s once 12 GiB are pinned; README.md).
-compilation-config: {"cudagraph_mode": "NONE"}
+# Decode steps as a whole in one CUDA graph: the CPU experts are handed over through flags in pinned memory, without
+# host syncs, so they are part of the graph. Without graphs, launching the kernels of a layer took ~3.5 ms on the
+# host, longer than the layer itself. Prefill runs without graphs (its expert copies sync with the host).
+compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1]}

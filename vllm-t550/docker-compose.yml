@@ -25,9 +25,12 @@ services:
       # VRAM, which E4B needs (README.md#gpu-memory-under-windows).
       # The int4 layers (group size 32) with int8 activations and dp4a on CUDA cores instead of FP16 (exllama) or
       # tensor cores (Marlin): prompt processing 2-2.7 times as fast as exllama, decoding as fast or faster
-      # (README.md#cuda-core-kernels). Also the MoE experts of 26B-A4B, copied from RAM over PCIe
-      # (README.md#gemma-4-26b-a4b-qat-2026-11-28).
+      # (README.md#cuda-core-kernels). Also the MoE experts of 26B-A4B (README.md#gemma-4-26b-a4b-qat-2026-11-28).
       VLLM_DP4A_W4A8: "1"
+      # 26B-A4B: decode computes the selected experts on the CPU, straight from RAM, instead of copying them over PCIe;
+      # 8 threads (more were faster offline, but vLLM's own threads need cores too). Only for MoE experts in RAM.
+      VLLM_DP4A_CPU_MOE: "1"
+      VLLM_DP4A_CPU_MOE_THREADS: "8"
       # Attention over the int8 KV cache on CUDA cores instead of Triton's tensor-core instructions: 4-20 times as fast.
       VLLM_CUDA_CORE_ATTN: "1"
       # The two kernels are compiled on the first start (~1.5 min) and kept in the cache volume.

@@ -433,11 +433,11 @@ def build(specs: bool) -> str:
                 [(llama, gemma_moe, "6.7", "80")], ["kubuntu.svg"], [(llama, "llama.cpp", "CUDA + CPU")]),
         Machine("laptop", 654, spec("Windows laptop"),
                 [spec("Core i7-1260P, 32 GB RAM"), pub("T550 Laptop GPU (4 GB)")],
-                # llama-cpp-t550/README.md: 26B-A4B natively on Windows with b11262 (chat; the generation test was not
-                # valid); E4B: vllm-t550/README.md with the CUDA-core kernels of vllm/vllm.patch at the 30 W power limit
-                # (2026-11-27; chat, as the generation test is not valid with vLLM's MTP there; llama.cpp at 30 W: chat
-                # 39.5 t/s, 262 t/s); 4096-token prompts
-                [(llama, gemma_moe, "7.9", "92"), (vllm, "Gemma 4 E4B", "47", "374")], ["windows.svg"],
+                # vllm-t550/README.md with the CUDA-core kernels of vllm/vllm.patch at the 30 W power limit: 26B-A4B
+                # with its experts on the CPU for decode (2026-11-28; llama.cpp natively: chat 7.9 t/s, 92 t/s), E4B
+                # (2026-11-27; llama.cpp at 30 W: chat 39.5 t/s, 262 t/s); chat, as the generation test is not valid
+                # with vLLM's MTP there; 4096-token prompts
+                [(vllm, gemma_moe, "13.7", "369"), (vllm, "Gemma 4 E4B", "47", "374")], ["windows.svg"],
                 [(vllm, "vLLM", "CUDA, WSL 2"), (llama, "llama.cpp", "CUDA + CPU")]),
         Machine("desktop", 925, spec("agx-z2e"),
                 [spec("Threadripper 3970X, 128 GB RAM"), pub("RTX 3090 (24 GB)")],

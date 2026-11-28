@@ -140,7 +140,14 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
         are pinned, copies do not (see
         [`../vllm-t550/README.md`](../vllm-t550/README.md#gemma-4-26b-a4b-qat-2026-11-28)). The dense kernel now
         takes input features that are multiples of 64 instead of 128 (the shared MLP of 26B-A4B has K = 2112).
-      - Both switches, and those of the exllama changes below, are registered in `envs.py`, so that they are part of
+      - `VLLM_DP4A_CPU_MOE=1` (2026-11-28): decode steps of up to 4 tokens compute the selected experts in pinned host
+        memory on the CPU instead (`dp4a_w4a8_cpu.cpp`, compiled with `-march=native`: q4_0 x q8_0 with AVX-VNNI or
+        AVX2, a thread pool of `VLLM_DP4A_CPU_MOE_THREADS`, default 4, waiting with `umwait` where available), as
+        llama.cpp does: the CPU of the T550 laptop reads RAM 6 times as fast as its PCIe x4 link carries it. The
+        inputs and the result pass through a mailbox in mapped pinned memory, written and polled by two small
+        kernels, so there are no host syncs and a decode step can be captured in one CUDA graph
+        (`FULL_DECODE_ONLY`). Gemma 4 26B-A4B on the T550: chat 13.7 instead of 5.2 t/s (llama.cpp: 6.2-7.9).
+      - The switches, and those of the exllama changes below, are registered in `envs.py`, so that they are part of
         the `torch.compile` cache key: a graph compiled with exllama references its parameters, and was reused after
         switching to the dp4a kernel (`KeyError: 'qzeros'`).
     - KV cache pages of hybrid models whose page sizes are not multiples of each other
