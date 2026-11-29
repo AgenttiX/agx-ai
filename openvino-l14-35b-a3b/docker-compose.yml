@@ -1,0 +1,61 @@
+# Qwen3.6-35B-A3B on the ThinkPad L14 Gen 5 with OpenVINO Model Server (OVMS), on the CPU.
+# It uses ~23 GB of RAM, which leaves only ~5 GB next to a desktop session: see README.md before starting it, and do not
+# run it at the same time as the other LLM servers.
+services:
+  # Downloads the model from Hugging Face on the first start (19 GB) and writes its graph.pbtxt with the serving
+  # options below, then exits. Later starts only rewrite graph.pbtxt.
+  pull-qwen36-35b:
+    # 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0), the same as in ../openvino-l14.
+    image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
+    container_name: pull-qwen36-35b
+    command: [
+      "--pull",
+      "--model_repository_path", "/models",
+      # The official INT4 model (asymmetric, group size 64), with its vision encoder and MTP head.
+      "--source_model", "OpenVINO/Qwen3.6-35B-A3B-int4-ov",
+      "--task", "text_generation",
+      # The iGPU crashed while compiling the model, or used over 20 GB of RAM while loading it (see README.md).
+      "--target_device", "CPU",
+      # The KV cache is allocated at the start (GB). Only 10 of the 40 layers have a KV cache (2 KV heads of 256
+      # dimensions, ~10 KiB per token at 8 bits); the rest is linear attention with a state of a fixed size.
+      # Tested only up to a 3.7k-token prompt.
+      "--cache_size", "2",
+      "--reasoning_parser", "qwen3",
+      "--tool_parser", "qwen3coder",
+    ]
+    user: "1000:1000"
+    volumes:
+      - /home/mika/.cache/ovms:/models
+
+  ovms-qwen36-35b:
+    image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
+    container_name: ovms-qwen36-35b
+    # The model is compiled at every start (~1 min) into an emptied cache directory, as in ../openvino-l14, where
+    # loading a compiled model from the cache gave wrong answers. This was not tested on the CPU.
+    entrypoint: [ "/bin/sh", "-c", "rm -rf /models/.ov_cache_qwen36_35b && exec /ovms/bin/ovms \"$$@\"", "--" ]
+    command: [
+      "--rest_port", "8000",
+      # The other serving options are in the graph.pbtxt written by pull-qwen36-35b.
+      "--model_path", "/models/OpenVINO/Qwen3.6-35B-A3B-int4-ov",
+      "--model_name", "qwen/qwen3.6-35b-a3b",
+      "--cache_dir", "/models/.ov_cache_qwen36_35b",
+    ]
+    depends_on:
+      pull-qwen36-35b:
+        condition: service_completed_successfully
+        # Restart the server when the pull service is recreated (its options changed), to load the new graph.pbtxt.
+        restart: true
+    restart: unless-stopped
+    ports:
+      - "9937:8000"
+    # Run as the host user, so that the downloaded models are not owned by root.
+    user: "1000:1000"
+    volumes:
+      - /home/mika/.cache/ovms:/models
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/v2/health/ready" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # The first start downloads the model (19 GB).
+      start_period: 1800s

@@ -423,10 +423,13 @@ def build(specs: bool) -> str:
                 # openvino-l14/README.md: Qwen3.5-9B on the iGPU with OVMS, 3.9k-token prompt;
                 # openvino-l14-26b-a4b/README.md: 26B A4B (not QAT) on the CPU with OVMS, chat test and a 3.7k-token
                 # prompt;
+                # openvino-l14-35b-a3b/README.md: Qwen3.6-35B-A3B on the CPU with OVMS, short prompts and a 3.7k-token
+                # prompt;
                 # openvino-l14-embeddinggemma2/README.md: EmbeddingGemma 2 on the NPU (no speeds, as for the other
                 # embedding models)
                 [(llama, gemma_moe, "8.5–9.2", "125"), (llama, "Gemma 4 E4B", "7.5–7.9", "288"),
                  ("openvino.svg", "Gemma 4 26B A4B", "8.0", "35"),
+                 ("openvino.svg", "Qwen3.6-35B-A3B", "9.4–9.8", "28"),
                  ("openvino.svg", "Gemma 4 E4B", "14.1–14.4", "122"),
                  ("openvino.svg", "Qwen3.5-9B", "12.2–12.7", "149"),
                  ("openvino.svg", "EmbeddingGemma 2", "", "")], ["kubuntu.svg"],

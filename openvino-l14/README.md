@@ -194,15 +194,9 @@ at the same time: the LLM on the iGPU and the embeddings on the NPU.
 - Embeddings on the NPU and the iGPU behind one endpoint (round robin over two servers) were not faster than the
   iGPU alone, as the NPU is 5x slower for short texts (see
   [../openvino-l14-embeddinggemma2](../openvino-l14-embeddinggemma2)).
-- **Qwen3.6-35B-A3B** ([OpenVINO/Qwen3.6-35B-A3B-int4-ov](https://huggingface.co/OpenVINO/Qwen3.6-35B-A3B-int4-ov),
-  INT4 asymmetric, group size 64, 19 GB; tested on 2026-11-29 with the OVMS build of 2026-11-25) has the same problem
-  on the iGPU as Gemma 4 26B A4B: the compilation crashed ("stack smashing detected") with 22.8 GB of RAM still
-  free, and with `GPU_ENABLE_LARGE_ALLOCATIONS` or without a cache directory it got further but used over 20 GB of
-  RAM while loading and was stopped by the watchdog. On the CPU it works: 9.4–9.8 t/s for short prompts and
-  9.4–9.6 t/s after 780 tokens, 29 s to the first token for 780 tokens and 28 t/s at 3.7k tokens, images in 16–17 s,
-  80/80 arithmetic. But it used 22.75 GB of RAM (container) after a 3.7k-token prompt, which left only 4.8 GB with a
-  desktop session, so no configuration was made: it generates only ~20 % faster than the 26B A4B on the CPU, and
-  processes prompts slower.
+- **Qwen3.6-35B-A3B** (tested on 2026-11-29) fails on the iGPU like Gemma 4 26B A4B (a crash while compiling, or over
+  20 GB of RAM while loading), and works on the CPU (9.4–9.8 t/s, 28 t/s prompt processing at 3.7k tokens), but with
+  ~23 GB of RAM, see [../openvino-l14-35b-a3b](../openvino-l14-35b-a3b).
 - Gemma 4 26B A4B: only the official INT4 model on the CPU works, see [../openvino-l14-26b-a4b](../openvino-l14-26b-a4b)
   (tested again on 2026-11-29). The QAT version cannot run with OpenVINO on this laptop:
   - Google's QAT GGUFs can be loaded with the GGUF frontend of OpenVINO GenAI (preview, `GGUF_READER` `FRONTEND`),
