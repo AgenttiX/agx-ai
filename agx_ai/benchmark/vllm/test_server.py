@@ -76,7 +76,7 @@ def docker_run_args(
     """
     home = Path.home()
     args = [
-        "docker", "run", "-d", "--name", name, "-p", f"{port}:{CONTAINER_PORT}", "--ipc", "host",
+        docker.ENGINE, "run", "-d", "--name", name, "-p", f"{port}:{CONTAINER_PORT}", "--ipc", "host",
         "-v", f"{home / '.cache' / 'huggingface' / 'hub'}:/root/.cache/huggingface/hub",
         "-v", f"{home / '.cache' / 'vllm-models'}:/models:ro",
         "-v", f"{cache_volume}:/root/.cache/vllm",
@@ -98,7 +98,8 @@ def docker_run_args(
 def is_healthy(port: int) -> bool:
     """Whether the server answers its health check."""
     try:
-        with urllib.request.urlopen(f"http://localhost:{port}/health", timeout=5) as resp:
+        # 127.0.0.1, not localhost: Podman's port forwarding (pasta) resets connections to ::1.
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
             return resp.status == 200
     except (urllib.error.URLError, OSError):
         return False

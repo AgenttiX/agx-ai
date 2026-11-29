@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -57,3 +58,7 @@ def test_hostname_module() -> None:
     out = subprocess.run([sys.executable, "-m", "agx_ai.hostname"], capture_output=True, text=True, check=True,
                          cwd=hostname.REPO_DIR).stdout.strip()
     assert out == (hostname.repo_hostname() or "censored")
+
+
+def test_engine_is_docker_or_podman() -> None:
+    assert docker.ENGINE in ("docker", "podman") or os.environ.get("LLAMA_BENCH_ENGINE") == docker.ENGINE

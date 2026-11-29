@@ -29,12 +29,15 @@ What has given the largest gains, roughly in order:
 ## KV cache type (`cache-type-k`, `cache-type-v`)
 
 - **Quality:** q8_0 for K, V or both is within the noise floor (no larger than a change of the ubatch size) for
-  every model tested (Qwen3.8-27B, Gemma 4 26B-A4B, Gemma 4 31B, E4B), on CUDA and ROCm. q4_0 is clearly above it:
+  every model tested (Qwen3.8-27B, Gemma 4 26B-A4B, Gemma 4 31B, E4B), on CUDA and ROCm, and on Vulkan (Adreno 750:
+  E2B, E4B, Qwen3.5-9B). **Exception:** Gemma 4 12B on Vulkan (frame) degrades with q8_0 K, V or both (KLD 0.16-0.18,
+  89 % the same top token), with two Mesa versions, probably a bug; it keeps f16. q4_0 is clearly above it:
   2-17x the noise KLD for Qwen, 4-30x for Gemma, and the first answer token is affected the most. Retrieval
   accuracy did not change even with q4_0, so accuracy alone is too blunt to see the loss. Use q8_0, not q4_0,
   unless the context is otherwise far too small.
 - **Speed:** a quantized cache slows tg more the longer the context: rtx3090 Qwen3.8-27B -2 to -5 % up to 16k,
-  -10 % at 36k, -15 % at 60k; rtx3070 -18 % at 70k; t550 -9 % at 30k; t480 -10 %. pp is only 2-3 % slower.
+  -10 % at 36k, -15 % at 60k; rtx3070 -18 % at 70k; t550 -9 % at 30k; t480 -10 %; frame (Vulkan, Adreno) E2B -9 %
+  at 16k, but E4B -1 % and Qwen3.5-9B +3 %. pp is only 2-3 % slower.
   q4_0 is no faster than q8_0.
 - **Only matched types are fast.** The CUDA build of the ggml-org images handles f16/f16, bf16/bf16, q8_0/q8_0 and
   q4_0/q4_0 efficiently. Other types and mixed pairs (q8_0/q4_0) fall back to the CPU for parts of the attention:
@@ -53,6 +56,10 @@ What has given the largest gains, roughly in order:
   layers fit), Gemma 4 26B-A4B on radeon-vii and t550, Qwen3.8-Flash-Next. **f16 kept:** Gemma 4 26B-A4B on the
   RTX 3090 and 3070 (little saving, 14 % slower), t480 (slower).
 - `cache-type-k-draft`/`cache-type-v-draft` for the MTP drafter made no difference (radeon-vii).
+- **Vulkan's `maxStorageBufferRange` caps the context:** each layer's KV cache is one storage buffer, and Turnip
+  (Adreno) allows only 128 MiB: Gemma 4 E4B (2 KV heads x 512) and Qwen3.5-9B fail to load at 131072 tokens with
+  q8_0 (`cannot run the operation (SET_ROWS)`) but work at 122880 (E4B: 65536 with f16). Check `vulkaninfo` for
+  `maxStorageBufferRange` on mobile GPUs.
 - The memory per token depends on the architecture: Qwen3.8 has a KV cache in only 16 of 64 layers (the rest are
   Gated DeltaNet with a fixed state of ~450 MiB per slot), Gemma 4 only in the global-attention layers (the others
   have a 1024-token sliding window, which grows with the ubatch size). Read the per-token cost from two loads
@@ -64,9 +71,16 @@ What has given the largest gains, roughly in order:
   Step the context in multiples of 1024-4096 tokens, extrapolate by the measured cost per token, and confirm the
   final value with the full benchmark, a concurrent or mixed load, and, for routers, unload/reload cycles
   (`POST /models/unload`). On the rtx3070, 10-20 consecutive near-full prompts were also run.
+- **Mobile GPUs: long dispatches hit the kernel's hang check.** On the Adreno 750 (frame, Turnip), a flash attention
+  dispatch of a prompt batch takes ubatch x context x a per-model constant (E4B 0.116 us, 12B 0.238 us, Qwen3.5-9B
+  0.038 us; measure with `GGML_VK_PERF_LOGGER=1`), and the msm kernel resets the GPU beyond ~1.9 s (E4B ub 512 at
+  32.8k tokens). Size ubatch x ctx-size for <= ~1 s; `GGML_VK_MAX_NODES_PER_SUBMIT` does not help, as one dispatch
+  is the problem. A smaller ubatch costs ~5 % pp (128 vs 512); Gemma's image tokens were not limited by it (565
+  tokens with ub 128 and 512), but an image is one large batch, so it can still hang deep in a long context.
 - **Loading is not enough:** several contexts loaded but died on the first long prompt (radeon-vii 75000 at 20k
   tokens; rtx-a4000 106496 in `cudaGraphInstantiate`; 67584 on the A4000 died under load).
-- **Headroom targets:** radeon-vii peak ≤ ~16300 of 16368 MiB (16331 crashed later; within ~50 MiB of the total is
+- **Headroom targets:** frame (unified memory, VR headset) keeps >= 3 GiB of `MemAvailable` with SteamVR running;
+  radeon-vii peak ≤ ~16300 of 16368 MiB (16331 crashed later; within ~50 MiB of the total is
   too close); rtx3070 ~7650-7720 of 7839 MiB (7751+ too tight); rtx3090 ~21.5 GiB for llama-server so that ≥1 GiB
   stays free next to the desktop; T550 (Windows WDDM) ~3940 of 4096 MiB.
 - **Windows spills silently:** beyond the dedicated VRAM, WDDM moves memory to shared memory and tg drops (18 vs
@@ -97,6 +111,10 @@ What has given the largest gains, roughly in order:
 - **Very small GPUs:** `override-tensor = ffn_|token_embd|output=CPU` keeps only the attention projections and the
   KV cache on a 2 GB MX150 (t480): a 5.8k-token document in 145 s instead of 412 s CPU-only.
 - **Do not mix CPU and Vulkan layers on an iGPU** (l14): tg 0.17-0.5 t/s.
+- **Op offload cannot use repacked CPU weights:** with a GPU device present, the CPU weights go into a host buffer
+  of the GPU backend and are not repacked, so the CPU loses its fast kernels (frame E4B tg 12.7 -> 9.1 t/s, the
+  same as its GPU). `no-host` restores the repacking but moves pp back to the CPU. On a UMA SoC whose CPU generates
+  faster than its GPU, no split (layers, attention/FFN, op offload) beat the better device alone (frame).
 - Gemma 4 26B-A4B with offload beat a dense Gemma 12B that fits (rtx3070); on a CPU, the 26B-A4B (4B active)
   out-generates E4B and 12B (t480).
 
@@ -112,9 +130,11 @@ What has given the largest gains, roughly in order:
   of logits per ubatch token (4B: 128 / 256 / 512 = 128 / 257 / 509 MiB). On the T550, ub 128 freed 130 MiB
   (~4k tokens of context) and was even faster for prompts than 256 (147-151 vs 135 t/s).
 - **Gemma vision encodes an image in one ubatch**, so the ubatch caps the image tokens (ub 512: 512 instead of
-  1120 tokens per image).
+  1120 tokens per image). Not seen on the frame (b12723, Vulkan): a 1280x960 image took the same 565 prompt tokens
+  with ub 128 and ub 512.
 - **Crashes:** T550 flash attention + MTP at ub 512 crashed on long prompts (CUDA VMM, `cuMemSetAccess`): ub 256;
-  Adreno 750 ub 512 hangs the GPU (`vk::DeviceLostError`): ub 128; radeon-vii Vulkan ub 2048: `DeviceLostError`.
+  Adreno 750: long flash attention dispatches hang the GPU (see the context section): ub 128 for long contexts;
+  radeon-vii Vulkan ub 2048: `DeviceLostError`.
 - `batch-size` stays at the default 2048, except 4096 for embedding servers.
 
 ## Flash attention (`flash-attn`)
@@ -130,6 +150,9 @@ What has given the largest gains, roughly in order:
 - `spec-type = draft-mtp` with the model's MTP drafter. **`spec-draft-n-max = 2` is the usual optimum**
   (radeon-vii, rtx3090 Qwen and Gemma 26B-A4B); Gemma 4 31B accepts more and is fastest with 4 (3 for the
   uncensored one). Measure 1-4 (or 5) with the realistic `chat` and `depth` tests, two alternating runs each.
+  The frame's E4B is fastest with 1 (chat 14.0 vs 13.2 t/s with 2 and 9.4 with 3; no MTP 11.8).
+- **Re-tune after the matrix-vector path changes:** on the frame, MTP gave E4B +4 % with the scalar shaders but +19 %
+  with MMVQ (Mesa main + `GGML_VK_FORCE_MMVQ=1`), where verifying a 2-token batch costs little more than 1 token.
 - **Finetunes can accept longer drafts than their base model:** Terminal-RSI-27B (a Qwen3.8-27B terminal-agent
   finetune, rtx3090) is fastest with 4 (+8-27 % at depth, +31 % in edits over 2), while the base model is fastest
   with 2. Measure the draft length again for each finetune.
@@ -311,8 +334,21 @@ What has given the largest gains, roughly in order:
   native was faster than WSL (+4-11 % tg, 4-6x faster loading).
 - ARM big.LITTLE (frame): do not build with `GGML_NATIVE` (it detects the small core).
 - **Intel iGPU, Vulkan (l14):** b12723 processed 3.5k-token prompts 20-80 % faster than b11176 (Gemma 4 26B-A4B
-  106 -> 125-129 t/s, E4B 155 -> 275-288 t/s) and generated 3-10 % faster, without GPU hangs. There are no build-tagged
-  `server-vulkan` images after b12282, so pin the digest.
+  106 -> 125-129 t/s, E4B 155 -> 275-288 t/s) and generated 3-10 % faster, without GPU hangs.
+- **Build-tagged images exist only for some builds:** e.g. `server-vulkan-b12282` and `server-vulkan-b12723` (amd64
+  and arm64), but not b12283, b12290, b12400, b12500, b12600, b12650, b12700-b12722 or b12724-b12730 (checked
+  2026-11-26 with `podman manifest inspect`). Pin a tag when the wanted build has one, or else the digest; the
+  l14's digest `sha256:4e888900...` is the same image as `server-vulkan-b12723`.
+- **Vulkan int8 dot products on Adreno (Turnip):** Turnip accelerates only the unsigned and mixed-signedness int8
+  dot products (signed only in Mesa 27+). llama.cpp b11870 required signed ones and used the scalar shaders;
+  newer builds also accept mixed ones (`int dot: 1` in the log). frame b11870 -> b12723: pp 2.7-6.8x faster (E2B
+  pp512 119 -> 814 t/s, E4B 58 -> 255 t/s), tg unchanged. Check the `int dot` and `matrix cores` fields of the
+  `ggml_vulkan: 0 = ...` log line on new GPUs. The Vulkan driver (Mesa) is in the container, so a newer Mesa can be
+  tested and used without changing the host.
+- **MMVQ (int8 matrix-vector shaders) on Vulkan** needs *signed* int8 dot products, which Turnip accelerates only
+  since Mesa 27.0-devel, and llama.cpp selects it for single-token generation only on NVIDIA, AMD and Intel.
+  frame: Turnip from Mesa main + `GGML_VK_FORCE_MMVQ=1` = tg +24-55 % (E4B 9.1 -> 12.5 t/s, 12B 4.3 -> 6.7 t/s),
+  pp unchanged, KLD within the noise. Built into a custom image (`llama-cpp-frame/Dockerfile`).
 
 ## Block-diffusion models (DiffusionGemma)
 

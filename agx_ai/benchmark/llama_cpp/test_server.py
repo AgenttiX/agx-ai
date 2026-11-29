@@ -47,7 +47,7 @@ def docker_run_args(
 ) -> list[str]:
     """The ``docker run`` command line of the test server. ``dev`` is the device directory (for testing)."""
     args = [
-        "docker", "run", "-d", "--name", name, "-p", f"{port}:{CONTAINER_PORT}",
+        docker.ENGINE, "run", "-d", "--name", name, "-p", f"{port}:{CONTAINER_PORT}",
         # Newer images set LLAMA_ARG_PORT=8080, which would override the port of config.ini.
         "-e", f"LLAMA_ARG_PORT={CONTAINER_PORT}",
         "-v", f"{Path.home() / '.cache' / 'huggingface' / 'hub'}:{HF_CACHE}",

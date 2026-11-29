@@ -9,6 +9,7 @@ import sys
 
 import pytest
 
+from agx_ai.benchmark import docker
 from agx_ai.benchmark.llama_cpp import bench_container, kld, test_server
 
 PERPLEXITY_OUTPUT = """\
@@ -115,7 +116,7 @@ def test_test_server_docker_args(tmp_path: Path) -> None:
     (dev / "dri").mkdir(parents=True)
     preset, config, env = (tmp_path / name for name in ("preset.ini", "config.ini", "test.env"))
     cmd = test_server.docker_run_args("img:tag", preset, config, env, 9940, "llama-x", ["--gpus", "all"], dev)
-    assert cmd[:4] == ["docker", "run", "-d", "--name"]
+    assert cmd[:4] == [docker.ENGINE, "run", "-d", "--name"]
     assert cmd[cmd.index("-p"):cmd.index("-p") + 2] == ["-p", "9940:9931"]
     assert f"{preset}:/etc/llama.cpp/preset.ini:ro" in cmd
     assert f"{config}:/etc/llama.cpp/config.ini:ro" in cmd

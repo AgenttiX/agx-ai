@@ -339,6 +339,33 @@ What has given the largest gains, roughly in order:
   the fix or the `EncoderOnlyAttention` wrapper. Matryoshka `dimensions` need
   `hf-overrides: {"matryoshka_dimensions": [...]}`. On the Threadripper 3970X: 4300-4700 t/s, 2x llama.cpp.
 
+## Arm CPUs (frame)
+
+vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (v0.34.0, `vllm/vllm-openai-cpu` arm64), with
+Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
+- **int4 weights need W4A8 on Arm:** the arm64 build has no `cpu_gemm_wna16` (W4A16 is x86/RISC-V/POWER only), so
+  compressed-tensors W4A16 checkpoints fail at the first forward pass. The only int4 kernel is
+  `Dynamic4bitLinearKernel` (PyTorch's `_dyn_quant_matmul_4bit`, KleidiAI i8mm, int8 activations per token), selected
+  by compressed-tensors' W4A8 int scheme, which stores the int4 values unpacked as int8 under `weight`
+  ([`../vllm-frame/convert_w4a8.py`](../vllm-frame/convert_w4a8.py) converts a W4A16 checkpoint bit-exactly). An int8
+  lm_head (W8A16) has no kernel either.
+- **Two bugs patched** ([`../vllm-frame/vllm-cpu.patch`](../vllm-frame/vllm-cpu.patch)): quantized embeddings
+  (`CompressedTensorsEmbeddingWNA16Int`) are looked up only with a Triton kernel, which the CPU image lacks (a PyTorch
+  gather added); and `replace_parameter` copies the repacked KleidiAI weights into the never-shrinking storage of the
+  loaded int8 values, keeping 1 byte per weight instead of ~0.56 (3.9 -> 2.2 GiB for E4B; the patch gives them a
+  storage of their own).
+- **BF16, not FP16:** generation 9.7 vs 5.2 t/s (KleidiAI's grouped int4 kernel needs BF16 scales anyway).
+- **Threads:** only the big cores (`VLLM_CPU_OMP_THREADS_BIND`): 5 cores 10.6 t/s, 6 cores 9.7, 4 cores 4.7 (FP16),
+  all 8 including the 2 little cores 1.8 t/s (every step waits for the slowest thread).
+- **Memory:** each of the three processes (API server, engine core, worker) holds ~0.7-1.2 GiB besides the model.
+  `TCMALLOC_AGGRESSIVE_DECOMMIT=true` (the image preloads tcmalloc) saved 0.7 GiB; one process
+  (`VLLM_ENABLE_V1_MULTIPROCESSING=0`, `distributed-executor-backend: uni`) 0.5 GiB more but cost 25 % of the
+  generation speed. `max-num-batched-tokens` sizes the sliding-window KV cache: 1 GiB held 47k/42k/35k/26k tokens
+  with 512/1024/2048/4096 at equal speed. The KV tokens also grow with `max-model-len` (58k at 36864, 60k at 49152).
+- **No speculative decoding** without Triton (the arm64 CPU image has none). `enforce-eager` was 25 % slower.
+- KleidiAI's int8 GEMMs made prompt processing 2.6x faster than llama.cpp's CPU backend (68.6 vs 26 t/s for 2048
+  tokens), but generation is slower than llama.cpp's (10.6 vs 12.8 t/s on the CPU, 14.6 t/s on the GPU).
+
 ## Images and patches
 
 - Prefer the generic image [`./Dockerfile`](Dockerfile) (stock vLLM + [`vllm.patch`](vllm.patch) + pth-flash-attn),
@@ -463,7 +490,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   conversations (CPU KV offloading).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
-  long prompts with Qwen on the Radeon VII, CPU-only machines.
+  long prompts with Qwen on the Radeon VII, CPU-only machines (also Gemma 4 E4B on the Frame's Arm CPU: llama.cpp on the GPU chats at 14.1 vs 8.5 t/s, with 64k instead of 49k tokens of context in 6.4 instead of 8.7 GiB).
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `vllm.patch`),
   page padding of sliding-window models, and the MTP drafter not fitting.

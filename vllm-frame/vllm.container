@@ -1,0 +1,45 @@
+# Podman Quadlet unit of vLLM on the CPU of the Steam Frame (agx-frame), serving Gemma 4 E4B QAT. See README.md.
+# llama.cpp on the GPU (../llama-cpp-frame) is faster and needs less memory; run only one of the two, as both together
+# do not fit in the memory. This unit is therefore not started at login (no [Install] section).
+#
+# Install (the files stay in /home, so this survives SteamOS upgrades):
+#   mkdir -p ~/.config/containers/systemd
+#   ln -s ~/Git/agx-ai/vllm-frame/vllm.container ~/.config/containers/systemd/
+#   systemctl --user daemon-reload
+#   systemctl --user stop llama-cpp; systemctl --user start vllm
+# Logs: journalctl --user -u vllm -f
+[Unit]
+Description=vLLM server (CPU)
+
+[Container]
+# vLLM's official arm64 CPU image (v0.34.0) with vllm-cpu.patch, built from ./Dockerfile.
+Image=ghcr.io/agenttix/agx-ai/vllm-frame:latest
+ContainerName=vllm
+# LLAMA_API_KEY=... (llama-cpp.env is not in Git), the same key as the llama.cpp servers
+EnvironmentFile=%h/Git/agx-ai/llama-cpp/llama-cpp.env
+Environment=HF_HUB_OFFLINE=1
+# 1 GiB of KV cache: ~60k tokens (Gemma 4 E4B shares the KV cache of its last 18 layers, and 35 of its 42 layers
+# have a 512-token sliding window).
+Environment=VLLM_CPU_KVCACHE_SPACE=1
+# The X4 and the A720 cores 3-6: generation 10.6 t/s vs 9.7 with 6 cores (2-7), 4.7 with 4 cores and 1.8 with all
+# 8 (the A520 little cores hold back every step). It also leaves a big core for the VR runtime.
+Environment=VLLM_CPU_OMP_THREADS_BIND=3-7
+# The image preloads tcmalloc, which otherwise keeps freed memory: -0.7 GiB.
+Environment=TCMALLOC_AGGRESSIVE_DECOMMIT=true
+# Not "localhost" for clients on the Frame itself: Podman's port forwarding (pasta) resets connections to ::1.
+PublishPort=9933:8000
+Volume=%h/.cache/huggingface/hub:/root/.cache/huggingface/hub
+Volume=%h/.cache/vllm-models:/models:ro
+Volume=vllm-frame-cache:/root/.cache/vllm
+Volume=%h/Git/agx-ai/vllm-frame/config.yaml:/etc/vllm/config.yaml:ro
+Entrypoint=/bin/sh
+Exec=-c 'exec vllm serve --config /etc/vllm/config.yaml --api-key "$LLAMA_API_KEY"'
+HealthCmd=curl -f http://localhost:8000/health
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+
+[Service]
+Restart=on-failure
+# Pulling the image and compiling the model on the first start take a while (~3.5 min after that).
+TimeoutStartSec=1800
