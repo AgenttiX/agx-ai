@@ -362,7 +362,7 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   compressed-tensors W4A16 checkpoints fail at the first forward pass. The only int4 kernel is
   `Dynamic4bitLinearKernel` (PyTorch's `_dyn_quant_matmul_4bit`, KleidiAI i8mm, int8 activations per token), selected
   by compressed-tensors' W4A8 int scheme, which stores the int4 values unpacked as int8 under `weight`
-  ([`../vllm-frame/convert_w4a8.py`](../vllm-frame/convert_w4a8.py) converts a W4A16 checkpoint bit-exactly). An int8
+  ([`convert_w4a8.py`](../agx_ai/vllm/frame/convert_w4a8.py) converts a W4A16 checkpoint bit-exactly). An int8
   lm_head (W8A16) has no kernel either.
 - **Two bugs patched** ([`../vllm-frame/vllm-cpu.patch`](../vllm-frame/vllm-cpu.patch)): quantized embeddings
   (`CompressedTensorsEmbeddingWNA16Int`) are looked up only with a Triton kernel, which the CPU image lacks (a PyTorch

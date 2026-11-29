@@ -44,7 +44,7 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 The checkpoint is built from Google's QAT repositories with [../agx_ai/vllm/repack_gemma4_qat.py](../agx_ai/vllm/repack_gemma4_qat.py)
 (~13 min, downloads 4.8 GB of GGUF and ~3.5 GB of embeddings) and converted to W4A8 with
-[convert_w4a8.py](convert_w4a8.py) (~1 min), both in the image (which has `convert_w4a8.py` in `/usr/local/bin`):
+[../agx_ai/vllm/frame/convert_w4a8.py](../agx_ai/vllm/frame/convert_w4a8.py) (~1 min), both in the image (which has `convert_w4a8.py` in `/usr/local/bin`):
 
 ```sh
 mkdir -p ~/.cache/vllm-models
@@ -95,7 +95,7 @@ in row chunks so that the build fits in 16 GB.
 compiled for x86, RISC-V and POWER): a W4A16 checkpoint loads and then fails with `no attribute 'cpu_gemm_wna16'`.
 The only int4 kernel on Arm is `Dynamic4bitLinearKernel`, which calls PyTorch's `_dyn_quant_matmul_4bit` (KleidiAI's
 i8mm kernels, activations quantized to int8 per token on the fly). vLLM selects it for compressed-tensors' W4A8 int
-scheme, which stores the int4 values unpacked (one per int8, as `weight`). [`convert_w4a8.py`](convert_w4a8.py)
+scheme, which stores the int4 values unpacked (one per int8, as `weight`). [`convert_w4a8.py`](../agx_ai/vllm/frame/convert_w4a8.py)
 converts the W4A16 checkpoint without changing any value or scale. An int8 lm_head (W8A16) has no kernel on Arm
 (`uint8b128` is not supported), so the lm_head is int4.
 
@@ -414,7 +414,7 @@ GPUS=none CACHE_VOLUME=vllm-frame-cache DOCKER_ARGS="-v $PWD/patched/vllm:/opt/v
     uv run -m agx_ai.benchmark.vllm.test_server docker.io/vllm/vllm-openai-cpu:v0.34.0 config.yaml llama-cpp/llama-cpp.env 9933
 ```
 
-or with the built image (`podman build -t vllm-frame vllm-frame`) and without the mount. A watchdog script removed
+or with the built image (`podman build -t vllm-frame -f vllm-frame/Dockerfile .` in the root of the repository) and without the mount. A watchdog script removed
 the test container when `MemAvailable` fell below 1.5 GiB. The same variants were compared one after another, with
 the CPU below 60 °C before each start. `VLLM_CPU_KVCACHE_SPACE` must be left out, not set empty, for
 `kv-cache-memory-bytes` to apply (vLLM parses it as an integer whenever it is set).

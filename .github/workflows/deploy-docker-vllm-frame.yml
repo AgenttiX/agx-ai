@@ -5,8 +5,9 @@ on:
     paths:
       - "vllm-frame/Dockerfile"
       - "vllm-frame/vllm-cpu.patch"
-      - "vllm-frame/convert_w4a8.py"
+      - "vllm-frame/Dockerfile.dockerignore"
       - "vllm-frame/cpu_attn_fp8/**"
+      - "agx_ai/vllm/frame/convert_w4a8.py"
       - ".github/workflows/deploy-docker-vllm-frame.yml"
   workflow_dispatch:
 jobs:
@@ -44,8 +45,9 @@ jobs:
         with:
           cache-from: type=gha,scope=vllm-frame
           cache-to: type=gha,mode=max,scope=vllm-frame
-          # The Dockerfile is in a subdirectory of the repository.
-          context: "{{defaultContext}}:vllm-frame"
+          # The build context is the root of the repository, as convert_w4a8.py is in agx_ai/vllm/frame.
+          context: "{{defaultContext}}"
+          file: vllm-frame/Dockerfile
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/arm64
           provenance: mode=max

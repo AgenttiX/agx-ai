@@ -2,12 +2,12 @@
 # vLLM has no backend for the Adreno 750 GPU, so this runs on the CPU, in the image of ./Dockerfile (vLLM v0.34.0 CPU,
 # arm64, with vllm-cpu.patch). The environment (threads, KV cache size, allocator) is in vllm.container.
 #
-# Built with ../agx_ai/vllm/repack_gemma4_qat.py --model e4b --embed-bits 4 --lm-head-bits 4 (all linear weights bit-exact
-# from Google's QAT Q4_0 GGUF, int4 with group size 32; the embedding, the per-layer embeddings and the lm_head int4
-# with round-to-nearest) and converted to W4A8 with ./convert_w4a8.py: on the Arm CPU, vLLM's only int4 kernel is
-# KleidiAI's (dynamic int8 activations per token, like llama.cpp's Q4_0 CPU kernels). int8 embeddings (closer to the
-# GGUF's Q6_K) need 1.7 GiB more, which leaves too little memory (the server was stopped at 1.1 GiB available while
-# loading). An int8 lm_head has no CPU kernel on Arm at all.
+# Built with ../agx_ai/vllm/repack_gemma4_qat.py --model e4b --embed-bits 4 --lm-head-bits 4 (all linear weights
+# bit-exact from Google's QAT Q4_0 GGUF, int4 with group size 32; the embedding, the per-layer embeddings and the
+# lm_head int4 with round-to-nearest) and converted to W4A8 with ../agx_ai/vllm/frame/convert_w4a8.py: on the Arm CPU,
+# vLLM's only int4 kernel is KleidiAI's (dynamic int8 activations per token, like llama.cpp's Q4_0 CPU kernels). int8
+# embeddings (closer to the GGUF's Q6_K) need 1.7 GiB more, which leaves too little memory (the server was stopped at
+# 1.1 GiB available while loading). An int8 lm_head has no CPU kernel on Arm at all.
 model: /models/gemma-4-E4B-it-qat-q4_0-ct-w4a8-embed4
 # Not better (2026-11-29): only the embedding int8 (+0.3 GiB; the per-layer embeddings and the lm_head int4), all
 # three with the scales of the smallest squared error instead of absmax (--embed-bits 8 --per-layer-embed-bits 4

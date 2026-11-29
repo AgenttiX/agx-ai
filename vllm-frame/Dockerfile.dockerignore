@@ -1,0 +1,5 @@
+# The build context is the root of the repository (see Dockerfile), of which only these files are needed.
+*
+!agx_ai/vllm/frame/convert_w4a8.py
+!vllm-frame/cpu_attn_fp8
+!vllm-frame/vllm-cpu.patch

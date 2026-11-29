@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Convert a Gemma 4 checkpoint of ../agx_ai/vllm/repack_gemma4_qat.py from W4A16 to W4A8 for vLLM's CPU on Arm.
+r"""Convert a Gemma 4 checkpoint of ../repack_gemma4_qat.py from W4A16 to W4A8 for vLLM's CPU backend on Arm.
 
 vLLM's arm64 CPU build has no kernel for int4 weights with 16-bit activations (`cpu_gemm_wna16` is compiled only
 for x86, RISC-V and POWER). Its only int4 kernel on Arm is Dynamic4bitLinearKernel: PyTorch's
@@ -9,10 +9,11 @@ the int4 weights unpacked, one value per int8.
 
 This keeps the int4 values and the fp16 scales (bit-exact from Google's QAT Q4_0 GGUF), only unpacking them, and
 marks the linear layers and the lm_head as W4A8 (dynamic int8 activations per token). The embeddings stay
-pack-quantized (they are only looked up, see vllm-cpu.patch). The other files are symlinked. The lm_head can come
-from another checkpoint (--lm-head-from), as int8 lm_heads cannot run on the CPU either.
+pack-quantized (they are only looked up, see ../../../vllm-frame/vllm-cpu.patch). The other files are symlinked. The
+lm_head can come from another checkpoint (--lm-head-from), as int8 lm_heads cannot run on the CPU either.
 
-Run it in the vLLM CPU image (torch, safetensors):
+Included as a command in the image of ../../../vllm-frame; or run it in the vLLM CPU image (torch, safetensors) from
+this directory:
     podman run --rm -v ~/.cache/vllm-models:/models -v "$PWD":/src:ro --entrypoint python3 \
         docker.io/vllm/vllm-openai-cpu:v0.34.0 /src/convert_w4a8.py \
         --src /models/gemma-4-E4B-it-qat-q4_0-ct-embed8-head8 \
