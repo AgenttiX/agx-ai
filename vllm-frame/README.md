@@ -386,6 +386,46 @@ The only offload with a real gain would be prefill on the GPU, which amounts to 
 already has one. The overhead of a step (60 % of the time) would be the place for the next CPU optimization, after a
 profile ([TODO.md](TODO.md)).
 
+## The vllm-vulkan plugin (2026-11-29)
+
+Could the community plugin [vllm-vulkan](https://github.com/ericcurtin/vllm-vulkan) (commit `7585de3`,
+2026-10-16; ~140k lines of Rust, Python and shaders) run E4B on the Adreno 750? It has grown since the survey in
+[../llama-cpp-frame](../llama-cpp-frame/README.md#alternative-inference-engines): quantized matrix-vector shaders, a
+Gemma 4 path (E2B, 12B and 31B) and a native Gemma engine. Read from the source and checked against the Adreno's
+limits (`vulkaninfo` of the host's Turnip); not built, because the source alone rules it out:
+
+- **It has two separate parts.** Inside vLLM, it runs vLLM's CPU model runner and replaces the `forward` of each
+  RMSNorm and linear layer with a Vulkan dispatch. Its fused Gemma engine (`VulkanModel` in `src/lib.rs`) is "not
+  wired into vLLM's scheduler/paged-KV-cache"; it runs one sequence at a time from Python scripts, without vLLM's
+  server.
+- **Inside vLLM, nothing of this checkpoint would run on the GPU.** The linear hooks fall back to the CPU unless the
+  weight is FP32, FP16 or BF16, and the W4A8 layers of this checkpoint store int8 values: only the norms would be
+  offloaded. With BF16 weights instead, E4B takes ~16 GB (the per-layer embeddings alone 5.6 GB), more than the
+  Frame's RAM. Each offloaded operation is also a queue submission and a fence wait from PyTorch, ~7 linear layers
+  and ~5 norms in each of the 42 layers per token: hundreds of hand-offs of ~0.1-0.5 ms each, more than a whole
+  token takes now (~96 ms).
+- **It pins vLLM 0.20.1** (`.vllm-version`), built from source for the CPU, so the patches of this configuration
+  (written for v0.34.0: the KleidiAI path, the quantized embeddings, the sampler, the FP8 attention) would have to
+  be ported back.
+- **The native engine does not know E4B.** Its Gemma 4 configurations are hard-coded (E2B, 12B and 31B). E4B's
+  `config.json` has `model_type: gemma4`, which the loader takes as the 31B NVFP4+FP8 checkpoint; anything else falls
+  back to the E2B constants. E4B (hidden size 2560, 42 layers, 2 KV heads on the sliding layers, 18 KV-shared
+  layers) would need a configuration read from `config.json`, and the E2B path assumes one KV head (MQA) in places.
+  Its weights would be requantized to its own formats (Q4_0 with round-to-nearest from the unquantized QAT
+  checkpoint, close to but not bit-exact with Google's GGUF).
+- **The Adreno's limits:** every storage buffer is bound with `VK_WHOLE_SIZE`, and only the LFM2 engine splits
+  tensors for `maxStorageBufferRange`, which is 128 MiB on Turnip. E4B's lm_head is 1.25 GiB in FP16 and ~0.35 GiB
+  in Q4_0. The subgroup attention shaders need a subgroup size of 64 and are skipped on Turnip's default of 128 (the
+  scalar attention remains), and the host's Turnip does not accelerate int8 dot products (only Mesa main does, see
+  [../llama-cpp-frame](../llama-cpp-frame/README.md#turnip-from-mesa-main-and-mmvq)).
+
+**Conclusion:** not feasible with reasonable effort. Using it through vLLM would gain nothing for this checkpoint
+and could not fit an unquantized one. Its native engine could perhaps be extended to E4B (a configuration from
+`config.json`, the GQA and KV sharing of E4B, splitting buffers above 128 MiB, shaders for 128-wide subgroups), but
+that is a separate single-user engine without vLLM's server, scheduler or paged KV cache, and llama.cpp's Vulkan
+backend already runs E4B on this GPU at 14.6 t/s with Google's bit-exact Q4_0 weights
+([../llama-cpp-frame](../llama-cpp-frame)).
+
 ## Not tried
 
 The open work, including what was not tried, is in [TODO.md](TODO.md).

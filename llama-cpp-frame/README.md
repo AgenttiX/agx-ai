@@ -505,7 +505,9 @@ cores, and llama.cpp is mature on Turnip and tuned here (Mesa main, MMVQ, MTP, t
   in fp16), shaders that fit the Adreno's subgroups (64-128) and 32 KiB of shared memory, avoiding duplicate CPU and
   GPU copies of the weights in the unified memory, and prompt processing on Vulkan. With PyTorch's overhead and fp16
   weights, only ~1-3B models would fit. vLLM's strengths (continuous batching, many concurrent users) do not matter
-  on a single-user headset.
+  on a single-user headset. Rechecked on 2026-11-29 (commit `7585de3`, which added a Gemma 4 path for E2B, 12B and
+  31B): still not usable for E4B here, see
+  [../vllm-frame](../vllm-frame/README.md#the-vllm-vulkan-plugin-2026-11-29).
 - **SGLang:** supports NVIDIA and AMD GPUs, Ascend NPUs, CPU servers, Jetson Orin, TPUs and Intel XPUs
   ([platforms](https://docs.sglang.io/docs/hardware-platforms/overview.md)), no Vulkan, and there is no community
   Vulkan plugin. Since 2026 it runs BF16 models on Arm Neoverse CPUs

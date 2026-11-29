@@ -53,3 +53,6 @@ choice on the Frame.
   cores too: at most a few percent on prompts, nothing on generation (see
   [Using the little cores too](README.md#using-the-little-cores-too-2026-11-27) and
   [Offloading](README.md#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)).
+- The [vllm-vulkan](https://github.com/ericcurtin/vllm-vulkan) plugin: through vLLM it would offload only unquantized
+  layers, one operation at a time, and its native engine does not support E4B or the Adreno's 128 MiB buffer limit
+  (see [The vllm-vulkan plugin](README.md#the-vllm-vulkan-plugin-2026-11-29)).
