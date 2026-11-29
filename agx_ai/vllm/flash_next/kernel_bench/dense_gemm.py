@@ -1,7 +1,7 @@
 r"""Compare the GEMMs of Qwen3.8-Flash-Next's dense projections on the RTX 3090, in CUDA graphs.
 
 For the int8 (W8A16, group 128) projections of the Gated DeltaNet and attention layers: vLLM's Marlin kernel against
-the runtime's int8 skinny Triton kernel (``triton_skinny.skinny_mm_i8``, the int8 lm_head's kernel) with several
+the runtime's int8 skinny Triton kernel (``int8_skinny.skinny_mm_i8``, the int8 lm_head's kernel) with several
 configurations, at 4 tokens (decode with MTP) and in prefill (``linear_i8``'s dequantizing path against Marlin).
 The error column is relative to the exact product with the int8 weights; Marlin's is not meaningful (this script's
 packing for Marlin gives the right timing but not the right values). For the BF16 projections of the
@@ -9,7 +9,7 @@ hyper-connections: the BF16 skinny kernel with several configurations.
 
 Run it in the image (it needs ~2 GB of free VRAM; the production server may keep running):
 
-    docker run --rm --gpus all -v "$PWD/kernel_bench":/kb --entrypoint python3 \\
+    docker run --rm --gpus all -v "$PWD/agx_ai/vllm/flash_next/kernel_bench":/kb --entrypoint python3 \\
         ghcr.io/agenttix/agx-ai/vllm-flash-next:latest /kb/dense_gemm.py
 """
 
@@ -19,11 +19,16 @@ from typing import Any
 
 import torch  # pyrefly: ignore[missing-import]
 import triton  # pyrefly: ignore[missing-import]
-from vllm.model_executor.layers.quantization.utils import marlin_utils  # pyrefly: ignore[missing-import]
+from vllm.model_executor.layers.quantization.utils import marlin_utils as _marlin_utils  # pyrefly: ignore[missing-import]
+from vllm.models.qwen3_8_flash_next.nvidia import int8_skinny as i8  # pyrefly: ignore[missing-import]
 from vllm.models.qwen3_8_flash_next.nvidia import triton_skinny as ts  # pyrefly: ignore[missing-import]
 from vllm.scalar_type import scalar_types  # pyrefly: ignore[missing-import]
 
-from vllm import _custom_ops as ops  # pyrefly: ignore[missing-module-attribute]
+from vllm import _custom_ops as _ops  # pyrefly: ignore[missing-module-attribute]
+
+# The image's vLLM (the runtime's build) has another Marlin API than the vLLM releases of the vllm extra.
+ops: Any = _ops
+marlin_utils: Any = _marlin_utils
 
 # (N, K, calls per decode step): the GDN in_proj_qkvz and out_proj (36 layers), the attention qkv(+gate) and o_proj
 # (12 layers).
@@ -102,8 +107,8 @@ def bench_int8(n: int, k: int, calls: int, prefill: int) -> float:
     default = ts.config_for(n, k)
     for bn, split, stages in [(default[0], default[2], default[3]), *I8_CONFIGS]:
         set_config(n, k, (bn, 128, split, stages))
-        res[f"i8 {(bn, split, stages)}"] = (graph_time(lambda: ts.skinny_mm_i8(x, wi8, si8)),
-                                            ts.skinny_mm_i8(x, wi8, si8))
+        res[f"i8 {(bn, split, stages)}"] = (graph_time(lambda: i8.skinny_mm_i8(x, wi8, si8)),
+                                            i8.skinny_mm_i8(x, wi8, si8))
     set_config(n, k, default)
     print(f"{n} x {k} int8 ({mb:.1f} MB), {calls} per step (BLOCK_N, SPLIT_K, STAGES; the first is the default):")
     for name, (us, out) in res.items():
@@ -112,7 +117,7 @@ def bench_int8(n: int, k: int, calls: int, prefill: int) -> float:
     if prefill:
         xp = torch.randn(prefill, k, device="cuda").to(torch.bfloat16)
         t_m = graph_time(lambda: marlin(xp), reps=3, iters=5)
-        t_d = graph_time(lambda: ts.linear_i8(xp, wi8, si8), reps=3, iters=5)
+        t_d = graph_time(lambda: i8.linear_i8(xp, wi8, si8), reps=3, iters=5)
         t_b = graph_time(lambda: torch.nn.functional.linear(xp, w), reps=3, iters=5)
         print(f"  prefill {prefill} tokens: Marlin {t_m:.0f} us, dequantize + BF16 GEMM {t_d:.0f} us, "
               f"BF16 GEMM alone {t_b:.0f} us")

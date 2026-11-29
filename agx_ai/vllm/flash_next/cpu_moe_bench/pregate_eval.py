@@ -12,7 +12,8 @@ per layer (``--budget``, the idle pool threads: 7), which of a layer's CPU exper
 
 Also checks that each layer's own router reproduces its routing (the dump's x is the routers' input).
 
-    python3 pregate_eval.py DUMP --model ~/.cache/vllm-models/Qwen3.8-Flash-Next-W4A16-FP8PLE-dense8-view
+    python3 -m agx_ai.vllm.flash_next.cpu_moe_bench.pregate_eval DUMP \
+        --model ~/.cache/vllm-models/Qwen3.8-Flash-Next-W4A16-FP8PLE-dense8-view
 
 Needs numpy.
 """
@@ -24,8 +25,10 @@ from pathlib import Path
 import struct
 import sys
 
-from analyze_trace import CPU, EXPERTS, HERE, LAYERS, placement
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from analyze_trace import CPU, EXPERTS, LAYERS, RVII_DATA, placement
 
 H: int = 2560
 TOPK: int = 10
@@ -103,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", type=Path, required=True, help="the checkpoint directory (with the index)")
     parser.add_argument("--hub", type=Path, default=Path.home() / ".cache" / "huggingface" / "hub",
                         help=f"the Hugging Face cache that the view's links to {CONTAINER_HUB} mean")
-    parser.add_argument("--rankings", type=Path, default=HERE.parent / "rvii_experts" / "rankings-measured.json")
+    parser.add_argument("--rankings", type=Path, default=RVII_DATA / "rankings-measured.json")
     parser.add_argument("--hot", type=int, default=24)
     parser.add_argument("--rvii", type=int, default=135)
     parser.add_argument("--budget", type=int, nargs="+", default=[7, 14], help="experts prefetched per layer")

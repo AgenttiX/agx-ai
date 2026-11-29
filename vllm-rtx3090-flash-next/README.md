@@ -5,10 +5,11 @@
 [v0.1.0 release image](https://github.com/DominikBucko/qwen38-flash-next-3090/releases/tag/v0.1.0), pinned by digest),
 with image and video input added. Built by
 [`../.github/workflows/deploy-docker-vllm-rtx3090-flash-next.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-flash-next.yml);
-locally:
+locally, from the root of the repository (the build context, as the Python modules are in
+[`../agx_ai/vllm/flash_next`](../agx_ai/vllm/flash_next)):
 
 ```sh
-docker build -t ghcr.io/agenttix/agx-ai/vllm-flash-next:latest .
+docker build -f vllm-rtx3090-flash-next/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-flash-next:latest .
 ```
 
 [`docker-compose.yml`](docker-compose.yml) runs it on the RTX 3090 of agx-z2e (`docker compose up -d`, after stopping
@@ -20,7 +21,7 @@ stock vLLM, with the same `cpu_vision.py` and encoder runner change in [`../vllm
 (`--language-model-only`), although its model code supports images and videos. This image adds image and video
 input and a faster CPU expert kernel:
 
-- [`cpu_vision.py`](cpu_vision.py): the vision tower (Qwen3-VL architecture, 27 layers, 0.84 GiB in BF16) on the CPU,
+- [`cpu_vision.py`](../agx_ai/vllm/flash_next/cpu_vision.py): the vision tower (Qwen3-VL architecture, 27 layers, 0.84 GiB in BF16) on the CPU,
   with transformers' `Qwen3VLVisionModel` in FP32. The vision tower takes no VRAM, and the text-only speed is
   unchanged. Selected with `QWEN38_VISION_DEVICE=cpu`, which the serve script sets; with `QWEN38_VISION_DEVICE=gpu`,
   vLLM's own vision transformer is used.
@@ -63,50 +64,73 @@ input and a faster CPU expert kernel:
     `QWEN38_CPU_EXPERTS_FIFO`, the serve script starts all serving processes off the CPUs of the pool's and the
     loaders' real-time threads (`taskset`). See
     [GPU kernels, the Radeon VII and CPU isolation](#gpu-kernels-the-radeon-vii-and-cpu-isolation-2026-11-24).
-- [`cpu-moe-opt.patch`](cpu-moe-opt.patch) (2026-11-24, after `rvii-moe.patch`): a faster int8 kernel, a prefetch of
-  the next layer's likely experts into the L3 cache (`QWEN38_CPU_EXPERTS_PREFETCH`), the kernel compiled with
-  `-mtune=znver2`, and a decode trace for [`cpu_moe_bench`](#offline-benchmark-of-the-cpu-expert-kernel)
-  (`QWEN38_DECODE_TRACE`); see [CPU kernel and prefetch](#cpu-kernel-and-prefetch-2026-11-24). Also the scheduling
-  priority of the pool's and the loaders' threads (`QWEN38_CPU_EXPERTS_FIFO` or `QWEN38_CPU_EXPERTS_NICE`), and the
-  idle request server polls every 1 ms after 1 s without requests instead of every 50 µs, see
-  [GPU kernels, the Radeon VII and CPU isolation](#gpu-kernels-the-radeon-vii-and-cpu-isolation-2026-11-24). And the
-  prefetch predicted by the next layer's router (`QWEN38_CPU_EXPERTS_PREGATE`, the routers registered by
-  `flash-next.patch`), see [Pre-gating prefetch](#pre-gating-prefetch-2026-11-24).
-- [`abliteration.py`](abliteration.py), [`abliteration/`](abliteration) and hooks in `flash-next.patch` (2026-11-24):
+  - and (2026-11-29) the serve script takes up to 8 tokens per decode step in all (`MAX_NUM_SEQS` x (`MTP_DEPTH` + 1);
+    one request before), `QWEN38_TORCH_COMPILE=1` compiles the model with `torch.compile` (off) and
+    `QWEN38_COMPILATION_CONFIG` replaces the compilation configuration, and `QWEN38_GDN_MTP_TRITON=1` runs the Gated
+    DeltaNet's MTP decode step with the Triton kernel of [`gdn_mtp_triton.py`](../agx_ai/vllm/flash_next/gdn_mtp_triton.py)
+    (off), see [Restructured code, 2 parallel requests and other measurements](#restructured-code-2-parallel-requests-and-other-measurements-2026-11-29).
+- [`abliteration.py`](../agx_ai/vllm/flash_next/abliteration.py), [`abliteration/`](abliteration) and hooks in `flash-next.patch` (2026-11-24):
   the optional removal of the refusal direction (`QWEN38_ABLITERATION`), see [Abliteration](#abliteration-2026-11-24).
-- [`rvii-moe.patch`](rvii-moe.patch) and [`rvii_experts/`](rvii_experts/README.md): cold experts on the Radeon VII
-  (2026-11-23), see [Radeon VII experts](#radeon-vii-experts-2026-11-23).
-- [`rvii_prefill.py`](rvii_prefill.py) and [`rvii-prefill.patch`](rvii-prefill.patch) (2026-11-25, after
-  `cpu-moe-opt.patch`): the Radeon VII computes some of its experts in prefill chunks (`QWEN38_RVII_PREFILL`; the
-  bridge kernels and the hooks in `stream_v2.py`), the runtime publishes its hot experts and counts the decode
-  requests for the worker's automatic re-ranking, and starts with the worker's ranking (`QWEN38_RANKINGS_AUTO`), see
-  [Radeon VII in prefill and automatic re-ranking](#radeon-vii-in-prefill-and-automatic-re-ranking-2026-11-25).
-- [`mtp-adaptive.patch`](mtp-adaptive.patch) (2026-11-26, after `expert-store-hugetlb.patch`): the decode requests
-  in BF16, up to 8 tokens per decode step in the CPU's and the Radeon VII's decode path, and the optional adaptive MTP
-  depth (`QWEN38_MTP_ADAPTIVE`, `BLOCK_SIZE`; off), see
-  [BF16 decode requests and the adaptive MTP depth](#bf16-decode-requests-and-the-adaptive-mtp-depth-2026-11-26).
-- [`expert-store-hugetlb.patch`](expert-store-hugetlb.patch) (2026-11-26, the runtime's `expert_store.py`): with
-  `QWEN38_EXPERT_STORE_HUGETLB=1G`, the expert arena is taken from reserved 1 GiB huge pages (off by default; it
-  falls back to transparent huge pages if there are not enough), see [`HOST_TUNING.md`](HOST_TUNING.md).
-- Tools: [`test_server.sh`](test_server.sh) starts a test server as in the compose file with another image or
-  settings, [`kernel_bench/`](kernel_bench/README.md) has microbenchmarks of the RTX 3090's kernels, and
-  [`isolate_cpus.py`](isolate_cpus.py) is a prototype (for review, not installed) that reserves the pool's cores
-  during requests from the host.
-- [`cpu-moe.patch`](cpu-moe.patch) (the runtime's `cpu_moe.cpp`, which computes the cold experts on the CPU during
-  decode; compiled at startup), added on 2026-10-26:
-  - integer activations, selected at startup (the default stays FP32): `QWEN38_CPU_EXPERTS_INT8=1` quantizes each
-    token's activations to int8 with one scale per 32 values (like llama.cpp's Q8_0 activations) and sums the
-    products with the int4 weights exactly in int32 with AVX2's `vpmaddubsw`/`vpmaddwd`, instead of converting every
-    weight to FP32 for an FMA. A thread computes an expert 2.3 times as fast (in the cache: 25.8 instead of
-    11.0 GB/s of weights), so 8 threads reach the memory bandwidth that the FP32 kernel needs 16 or more for, and
-    with faster RAM, the kernel has more headroom. The relative error of an expert's output is ~1 % (FP32: 1e-7);
-    in the quality test it was not measurable (see
+- [`int8_skinny.py`](../agx_ai/vllm/flash_next/int8_skinny.py) and hooks in `flash-next.patch` (2026-11-24): the int8
+  lm_head (`QWEN38_INT8_SKINNY`) above.
+- [`cpu-moe.patch`](cpu-moe.patch) and [`cpu_moe/`](cpu_moe) (the runtime's `cpu_moe.cpp`, which computes the cold
+  experts on the CPU during decode, and `bridge_cuda.cu`, the GPU's side of its requests; compiled at startup). The
+  patch has the hooks, and the larger additions are in headers that the Dockerfile copies next to `cpu_moe.cpp` and
+  that it includes at the same places:
+  - (2026-10-26, [`cpu_moe_int.h`](cpu_moe/cpu_moe_int.h)) integer activations, selected at startup (the default
+    stays FP32): `QWEN38_CPU_EXPERTS_INT8=1` quantizes each token's activations to int8 with one scale per 32 values
+    (like llama.cpp's Q8_0 activations) and sums the products with the int4 weights exactly in int32 with AVX2's
+    `vpmaddubsw`/`vpmaddwd`, instead of converting every weight to FP32 for an FMA. A thread computes an expert 2.3
+    times as fast (in the cache: 25.8 instead of 11.0 GB/s of weights), so 8 threads reach the memory bandwidth that
+    the FP32 kernel needs 16 or more for, and with faster RAM, the kernel has more headroom. The relative error of an
+    expert's output is ~1 % (FP32: 1e-7); in the quality test it was not measurable (see
     [`../vllm-rtx3090/README.md`](../vllm-rtx3090/README.md#cpu-expert-kernel-2026-10-26)).
     `QWEN38_CPU_EXPERTS_INT16=1` uses int16 activations with `vpmaddwd` instead: practically exact (6e-5), 1.3 times
     as fast as FP32 per thread,
-  - less per-layer overhead: each thread zeroes its own output buffer, and only the threads that computed an expert
-    are summed, in parallel (before, one thread zeroed and summed the buffers of all threads in every layer, ~7 ms
-    per decode step of 16 threads), and the experts with more tokens are computed first.
+  - (2026-10-26) less per-layer overhead: each thread zeroes its own output buffer, and only the threads that
+    computed an expert are summed, in parallel (before, one thread zeroed and summed the buffers of all threads in
+    every layer, ~7 ms per decode step of 16 threads), and the experts with more tokens are computed first,
+  - (2026-11-23, [`cpu_moe_rvii.h`](cpu_moe/cpu_moe_rvii.h)) cold experts on the Radeon VII, with the worker of
+    [`rvii_experts/`](rvii_experts/README.md), see [Radeon VII experts](#radeon-vii-experts-2026-11-23), and the
+    decode requests of each expert counted (`QWEN38_EXPERT_USAGE`),
+  - (2026-11-24) a faster int8 kernel, a prefetch of the next layer's likely experts into the L3 cache
+    (`QWEN38_CPU_EXPERTS_PREFETCH`) and loader threads ([`cpu_moe_loaders.h`](cpu_moe/cpu_moe_loaders.h)), the kernel
+    compiled with `-mtune=znver2`, and a decode trace for [`cpu_moe_bench`](#offline-benchmark-of-the-cpu-expert-kernel)
+    (`QWEN38_DECODE_TRACE`); see [CPU kernel and prefetch](#cpu-kernel-and-prefetch-2026-11-24). Also the scheduling
+    priority of the pool's and the loaders' threads (`QWEN38_CPU_EXPERTS_FIFO` or `QWEN38_CPU_EXPERTS_NICE`,
+    [`cpu_moe_priority.h`](cpu_moe/cpu_moe_priority.h)), and the idle request server polls every 1 ms after 1 s
+    without requests instead of every 50 µs, see
+    [GPU kernels, the Radeon VII and CPU isolation](#gpu-kernels-the-radeon-vii-and-cpu-isolation-2026-11-24). And the
+    prefetch predicted by the next layer's router (`QWEN38_CPU_EXPERTS_PREGATE`, the routers registered by
+    `flash-next.patch`, the hint kernel in [`bridge_agx_kernels.cuh`](cpu_moe/bridge_agx_kernels.cuh)), see
+    [Pre-gating prefetch](#pre-gating-prefetch-2026-11-24),
+  - (2026-11-25) the bridge kernels of the Radeon VII in prefill ([`bridge_agx_kernels.cuh`](cpu_moe/bridge_agx_kernels.cuh),
+    [`bridge_agx_host.cuh`](cpu_moe/bridge_agx_host.cuh)), see below,
+  - (2026-11-26) the decode requests in BF16 and up to 8 tokens per decode step in the CPU's and the Radeon VII's
+    decode path, see [BF16 decode requests and the adaptive MTP depth](#bf16-decode-requests-and-the-adaptive-mtp-depth-2026-11-26).
+- [`cpu-experts.patch`](cpu-experts.patch) (the runtime's Python side of the CPU experts: `cpu_experts.py`,
+  `expert_store.py`, `stream_v2.py`, `gpu_share.py`, `compressed_tensors_moe_wna16.py`): the Python side of the
+  above (the pre-gating hints, the 8-token BF16 request layout), and
+  - (2026-11-25) with [`rvii_prefill.py`](../agx_ai/vllm/flash_next/rvii_prefill.py): the Radeon VII computes some of
+    its experts in prefill chunks (`QWEN38_RVII_PREFILL`; the hooks in `stream_v2.py`), and the runtime publishes its
+    hot experts for the worker's automatic re-ranking and starts with the worker's ranking (`QWEN38_RANKINGS_AUTO`,
+    in the serve script of `flash-next.patch`), see
+    [Radeon VII in prefill and automatic re-ranking](#radeon-vii-in-prefill-and-automatic-re-ranking-2026-11-25),
+  - (2026-11-26) with `QWEN38_EXPERT_STORE_HUGETLB=1G`, the expert arena is taken from reserved 1 GiB huge pages (off
+    by default; it falls back to transparent huge pages if there are not enough), see [`HOST_TUNING.md`](HOST_TUNING.md).
+- [`mtp-adaptive.patch`](mtp-adaptive.patch) and [`mtp_adaptive.py`](../agx_ai/vllm/flash_next/mtp_adaptive.py)
+  (2026-11-26; vLLM's scheduler and the V2 model runner's CUDA graphs): the optional adaptive MTP depth
+  (`QWEN38_MTP_ADAPTIVE`, `BLOCK_SIZE`, `MTP_DEPTH` up to 7 in the serve script; off), see
+  [BF16 decode requests and the adaptive MTP depth](#bf16-decode-requests-and-the-adaptive-mtp-depth-2026-11-26).
+- Tools: [`test_server.sh`](test_server.sh) starts a test server as in the compose file with another image or
+  settings, [`kernel_bench/`](kernel_bench/README.md) has microbenchmarks of the RTX 3090's kernels, and
+  [`isolate_cpus.py`](../agx_ai/vllm/flash_next/isolate_cpus.py) is a prototype (for review, not installed) that reserves the pool's cores
+  during requests from the host.
+
+The Python modules and scripts are in [`../agx_ai/vllm/flash_next`](../agx_ai/vllm/flash_next) (linted with the
+repository; `uv sync --extra vllm` installs vLLM and Triton for them). Until 2026-11-29, the patches were split by
+feature (`cpu-moe.patch`, `rvii-moe.patch`, `cpu-moe-opt.patch`, `rvii-prefill.patch`, `expert-store-hugetlb.patch`
+and `mtp-adaptive.patch` with all of their code); the dated sections below refer to those.
 
 The CPU vision tower takes 1.7 GiB of RAM, and a video up to ~1.5 GiB more while it is encoded, so the container
 needs a few GiB more than the expert arena (see the `mem_limit` in [`docker-compose.yml`](docker-compose.yml)). transformers logs once at startup that
@@ -122,7 +146,7 @@ configuration, so it now computes a share of the cold experts:
 - [`rvii_experts/`](rvii_experts/README.md): a worker in a ROCm container that keeps 135 experts per layer (6480,
   15.3 GiB) in the Radeon VII's VRAM and computes them on request (HIP kernel for gfx906, ~70 µs for 4 tokens and 8
   experts, relative error ~1e-5 against FP64).
-- [`rvii-moe.patch`](rvii-moe.patch) (the runtime's `cpu_moe.cpp`, with `QWEN38_RVII=1`): for each decode request of
+- `rvii-moe.patch` (the runtime's `cpu_moe.cpp`, with `QWEN38_RVII=1`): for each decode request of
   a layer, the CPU pool sends the experts that the worker holds to it over `/dev/shm` ([`rvii_experts/rvii_protocol.h`](rvii_experts/rvii_protocol.h),
   both containers with `ipc: host`), computes the others, and adds the worker's partial sum before it answers the RTX
   3090. The worker needs ~0.1 ms per layer and the CPU ~1 ms, so it never delays the answer. If the worker is not
@@ -142,7 +166,7 @@ configuration, so it now computes a share of the cold experts:
   A ranking measured on a first, smaller collection put 60.5 % of the second collection on the Radeon VII, so the
   counts carry over between these workloads. The CPU still computed ~1080 distinct experts per step, as the rarely
   used experts make up most of the distinct ones; the gain was in the code tests (see below).
-  [`rvii_experts/rank_experts.py`](rvii_experts/rank_experts.py) builds rankings from usage counts, e.g. weighted
+  [`rvii_experts/rank_experts.py`](../agx_ai/vllm/flash_next/rvii_experts/rank_experts.py) builds rankings from usage counts, e.g. weighted
   toward a topic, and [`docker-compose.usage.yml`](docker-compose.usage.yml) collects them (see
   [Choosing the experts](rvii_experts/README.md#choosing-the-experts)).
 
@@ -209,7 +233,7 @@ The runtime itself has no newer release than v0.1.0 (2026-09-30).
 ## CPU kernel and prefetch (2026-11-24)
 
 Where the time of a decode step went with the configuration of 2026-11-23, from a decode trace of the chat, depth and
-edit tests (`QWEN38_DECODE_TRACE`, [`cpu_moe_bench/analyze_trace.py`](cpu_moe_bench/analyze_trace.py); 5973 steps of 4
+edit tests (`QWEN38_DECODE_TRACE`, [`cpu_moe_bench/analyze_trace.py`](../agx_ai/vllm/flash_next/cpu_moe_bench/analyze_trace.py); 5973 steps of 4
 tokens):
 
 | Part of a step | Time | |
@@ -220,7 +244,7 @@ tokens):
 | RTX 3090 at the end of the step | 6.8 ms | lm_head 1.45 ms (BF16), 3 MTP drafts ~2 ms (each a 0.38 ms reduced-vocabulary head), sampling 0.9 ms |
 
 So the CPU's RAM was idle ~40 % of a step, and the CPU kernel itself reached ~55 GB/s of the 71 GB/s that the RAM
-delivers. Changes ([`cpu-moe-opt.patch`](cpu-moe-opt.patch), [`flash-next.patch`](flash-next.patch)):
+delivers. Changes (`cpu-moe-opt.patch`, [`flash-next.patch`](flash-next.patch)):
 
 - **Prefetch of the next layer's likely experts** (`QWEN38_CPU_EXPERTS_PREFETCH=1`): after answering a layer, each
   idle pool thread reads one expert that the CPU computed for the next layer in the previous step (the ones with the
@@ -346,7 +370,7 @@ These would change the host's configuration, so they are not implemented:
    `powersave` / `balance_performance`: the pool threads alternate between spinning and short bursts of work every
    ~0.2 ms, and each layer waits for the slowest of 8 threads.
 4. **Isolating the pool CPUs** from the scheduler and interrupts: done inside the containers with SCHED_FIFO since
-   then, and a prototype for reserving the cores from the host only during requests ([`isolate_cpus.py`](isolate_cpus.py)),
+   then, and a prototype for reserving the cores from the host only during requests ([`isolate_cpus.py`](../agx_ai/vllm/flash_next/isolate_cpus.py)),
    see [Isolating the CPU pool's cores](#isolating-the-cpu-pools-cores).
 5. **Huge pages for the expert arena** at boot (`hugepagesz=1G hugepages=58`): transparent huge pages covered all of
    it now (57.9 GB of `AnonHugePages`), but on 2026-10-14 only 23.6 of 56 GiB after days of uptime, as the RAM was
@@ -469,7 +493,7 @@ instead. With it, the final configuration ran 4 benchmarks (3 with the load, ~25
 
 Not done (outside the containers, for review):
 
-- **Reserving the cores during requests from the host**: [`isolate_cpus.py`](isolate_cpus.py) is a prototype of a
+- **Reserving the cores during requests from the host**: [`isolate_cpus.py`](../agx_ai/vllm/flash_next/isolate_cpus.py) is a prototype of a
   root service that polls vLLM's `vllm:num_requests_running` and, while requests run, moves the desktop's programs
   (`systemctl set-property --runtime user.slice AllowedCPUs=...`) and the movable interrupts (`/proc/irq/*/smp_affinity_list`)
   off the pool's and the loaders' 16 cores (32 hardware threads), and gives them back after 5 s without requests
@@ -563,12 +587,12 @@ l's experts to the CPU, while it would otherwise only wait, it applies layer l+1
 slot of layer l+1, with the sequence number that layer l+1's request will have. When the CPU has answered layer l,
 it prefetches the hinted CPU experts of layer l+1 (not the GPU's or the Radeon VII's), most tokens first, and falls
 back to the previous step's if no hint is there (layer 0, after the previous step's last layer).
-`QWEN38_CPU_EXPERTS_PREGATE=1` ([`cpu-moe-opt.patch`](cpu-moe-opt.patch): `cpu_experts.py`, `bridge_cuda.cu`,
+`QWEN38_CPU_EXPERTS_PREGATE=1` (`cpu-moe-opt.patch`: `cpu_experts.py`, `bridge_cuda.cu`,
 `cpu_moe.cpp`; the model registers its routers in [`flash-next.patch`](flash-next.patch)). Which experts are loaded
 into the cache does not change the result.
 
 Measured first, offline: with `QWEN38_DECODE_XDUMP`, the CPU side dumps each decode request's MoE input and
-routing; [`cpu_moe_bench/pregate_eval.py`](cpu_moe_bench/pregate_eval.py) reads the routers from the checkpoint and
+routing; [`cpu_moe_bench/pregate_eval.py`](../agx_ai/vllm/flash_next/cpu_moe_bench/pregate_eval.py) reads the routers from the checkpoint and
 compares the choices (1000 decode steps of chat and code edits; each layer's own router reproduces 98.5 % of its
 routes from the dumped input, i.e. the dump is right):
 
@@ -619,7 +643,7 @@ projected out of every write to the residual stream at runtime. This removes the
 
 It is the implementation of the 2x RTX 3090 runtime
 ([DominikBucko/qwen38-flash-next-2x3090](https://github.com/DominikBucko/qwen38-flash-next-2x3090/blob/main/docs/abliteration.md),
-Apache-2.0): [`abliteration.py`](abliteration.py) (copied, with a docstring and lint comments added) and the
+Apache-2.0): [`abliteration.py`](../agx_ai/vllm/flash_next/abliteration.py) (copied, with a docstring and lint comments added) and the
 direction [`abliteration/orcarouter.json`](abliteration/orcarouter.json) (2560 values, recovered there from the
 release's weights; `/opt/qwen38/abliteration` in the image), and the same hooks in `flash-next.patch` for this
 runtime's `model.py`, `mtp.py` and `ple_layer.py`. With a unit direction r, the release edits every residual-writing
@@ -658,7 +682,7 @@ bottleneck: 3.53 s per chunk, of which the copy engine is busy 2.37 s (~24 GB/s)
 the other layers between the MoE layers 1.5 s, the cold GEMMs 0.84 s, the conversion 0.42 s, and waits for the copies
 0.65 s.
 
-With `QWEN38_RVII_PREFILL=N` ([`rvii_prefill.py`](rvii_prefill.py), [`rvii-prefill.patch`](rvii-prefill.patch)), the
+With `QWEN38_RVII_PREFILL=N` ([`rvii_prefill.py`](../agx_ai/vllm/flash_next/rvii_prefill.py), `rvii-prefill.patch`), the
 Radeon VII computes the N least used of its experts of each layer, and the RTX 3090 does not stream them. Per MoE
 layer, the RTX 3090 copies x and the routing into the worker's second shared-memory segment (DMA on a side stream,
 while it computes its hot experts), streams and computes the other cold experts, and before the layer's reduction
@@ -722,7 +746,7 @@ The experts of the RTX 3090 (24 per layer) and of the Radeon VII (135) were chos
 - the runtime counts the decode requests of each expert all the time (`QWEN38_EXPERT_USAGE=/dev/shm/qwen38-usage.bin`,
   the counter that [`docker-compose.usage.yml`](docker-compose.usage.yml) enabled for collections; no measurable
   cost) and publishes its hot experts (`/dev/shm/qwen38-hot.bin`);
-- [`rvii_experts/rerank.py`](rvii_experts/rerank.py), which now runs the worker, accumulates the counts with a
+- [`rvii_experts/rerank.py`](../agx_ai/vllm/flash_next/rvii_experts/rerank.py), which now runs the worker, accumulates the counts with a
   72-hour half-life and every 10 min ranks the experts by their recent use (mixed with the general collection at
   20 %). When another set of 135 experts per layer would serve at least 2 % more of the decode requests, it packs
   them in the background and restarts the worker on them once the runtime has been idle for 2 min (2-20 s, while
@@ -822,7 +846,7 @@ and decode kernel (`RVII_MAXT`), CUDA graphs for 5-8 tokens per step, and the se
 The L3 cache allocation for the pool's cores, 1 GiB huge pages for the expert arena and the CPU's
 energy-performance preference need root and are described, with commands to apply, revert and measure them, in
 [`HOST_TUNING.md`](HOST_TUNING.md). For the huge pages, the image has a new option
-(`QWEN38_EXPERT_STORE_HUGETLB=1G`, [`expert-store-hugetlb.patch`](expert-store-hugetlb.patch)): it maps the arena with
+(`QWEN38_EXPERT_STORE_HUGETLB=1G`, `expert-store-hugetlb.patch`): it maps the arena with
 `MAP_HUGETLB | MAP_HUGE_1GB` and falls back to transparent huge pages with a warning if the host has not reserved
 enough (tested: without reserved pages, the server starts as before; with reserved pages, not yet tested).
 
@@ -887,6 +911,124 @@ step differ between the server starts of this day (the final image with MTP 3 an
 6.4k / 32k 73.1 / 72.8, edit 94.7 t/s with 830 instead of 680 CPU experts per step in the edit test). The table
 above compares runs with the same placement, and the BF16 change is judged by the RTX 3090's time between the
 layers, which the placement does not change.
+
+## Restructured code, 2 parallel requests and other measurements (2026-11-29)
+
+**The RAM ran at its stock settings** (DDR4-2666) for all of these, so the decode speeds are lower than those with
+DDR4-3466 above and not comparable with them. All runs were on test servers (`test_server.sh`) with
+`QWEN38_EXPERT_USAGE=` (so that the benchmarks did not change the automatic re-ranking's counts) and the same expert
+placement.
+
+### The restructured code
+
+The Python modules and scripts moved to [`../agx_ai/vllm/flash_next`](../agx_ai/vllm/flash_next), and the larger
+additions of the patches to separate files: the C++ ones to [`cpu_moe/`](cpu_moe) (headers that `cpu_moe.cpp` and
+`bridge_cuda.cu` include where the code was), the Python ones to modules (`int8_skinny.py`, `mtp_adaptive.py`). The
+patches went from 2650 to ~1350 lines (with today's additions), and are now split by the files that they change instead
+of by feature (see the list at the start). The images are built from the root of the repository
+(`Dockerfile.dockerignore`). The preprocessed `cpu_moe.cpp` of the new image is byte-identical to that of the old one,
+and the patched Python files are the same except for the moved code. Speed, on a quiet computer:
+
+| Image | Chat | Generation at 6.4k / 32k | Code edits |
+|---|---|---|---|
+| Before (`:latest` of 2026-11-26) | 60.0 | 66.1 / 66.2 | 83.2 |
+| Restructured, three runs | 59.2-60.1 | 65.0-65.9 / 63.4-67.1 | 83.0-83.2 |
+
+A first run of the old image gave 53.0 / 58.0 / 61.6 / 74.5 t/s and 10 % slower prompt processing, while uv installed
+vLLM and PyTorch and Docker built images on the same computer: the CPU experts are sensitive to anything else that uses
+the CPU or the RAM.
+
+### 2 parallel requests (`MAX_NUM_SEQS=2`)
+
+The runtime served one request at a time (the serve script required `MAX_NUM_SEQS=1`); since the CPU's and the Radeon
+VII's decode path takes 8 tokens per step (2026-11-26), it takes `MAX_NUM_SEQS` requests of `MTP_DEPTH + 1` tokens up to
+8, i.e. 2 requests with MTP 3. vLLM captures a CUDA graph for each batch size (4 and 8 tokens). Two clients that each
+generate 1024 tokens after a 256-token prompt (`--tests concurrency --concurrency 1 2 --concurrent-prompt-tokens 256
+--n-predict 1024 --repeat 3`):
+
+| `MAX_NUM_SEQS` | 1 client | 2 clients, in total | Per decode step with 2 requests |
+|---|---|---|---|
+| 1 (before) | 54.4 t/s | 60.4 t/s (one after the other) | - |
+| 2 | 56.5-60.2 t/s | **68.3-72.7 t/s** (+13-20 %) | CPU 33.6-36.4 ms, between the layers 17.7 ms (one request: 19-22 + 13.4-14.8 ms) |
+
+A step with both requests takes ~1.5 times as long as one with one request and makes twice the tokens, so the steady
+state gains ~+35 %; the total gains less, as the requests do not finish at the same time and their prompts are processed
+one chunk at a time. The CPU's time grows nearly with the tokens, as two requests share few experts (the drafts of one
+request share more). One request alone is as fast as before (chat 59.4 t/s, code edits 82.8 t/s; the default in
+`docker-compose.yml` since then), the idle VRAM grows by 1.0 GiB (CUDA graphs and the recurrent state of the second
+request; 18.9 instead of 17.9 GiB), and the peak with a 260000-token prompt is 19966 MiB (19902 MiB with one request).
+The KV cache is shared: two requests have 287594 tokens together, and vLLM preempts one if they need more. The greedy
+outputs of a request alone and next to another are not always identical, as the batch of 8 tokens is computed by other
+GPU kernels (the outputs with one request also differ between runs at near-ties, see above).
+
+### The Gated DeltaNet's decode kernel with more blocks (not adopted)
+
+The runtime's CUDA op for the MTP decode step of the Gated DeltaNet layers (`fused_gdn_decode_post_conv_mtp`) runs one
+program per request and value head, 48 for one request on the RTX 3090's 82 SMs. vLLM 0.34 has a Triton port of it that
+tiles the value dimension (32-128 rows per program) and applies the gated RMSNorm in a second kernel;
+[`gdn_mtp_triton.py`](../agx_ai/vllm/flash_next/gdn_mtp_triton.py) vendors it, with `QWEN38_GDN_MTP_TRITON=1` (and
+`QWEN38_GDN_MTP_BV`). In CUDA graphs
+([`kernel_bench/gdn_decode.py`](../agx_ai/vllm/flash_next/kernel_bench/gdn_decode.py); both match an FP32 reference
+equally):
+
+| Recurrent state | Requests x tokens | CUDA op | Triton, 32 / 64 / 128 rows |
+|---|---|---|---|
+| FP32 (this model's `mamba_ssm_dtype`) | 1 x 4 | 25.3 µs | 26.0 / 27.3 / 33.9 µs |
+| FP32 | 2 x 4 | 48.4 µs | 49.0 / 45.6 / 47.5 µs |
+| BF16 | 1 x 4 | 14.4-16.2 µs | 12.5-14.5 / 14.1-14.8 / 16.8-18.5 µs |
+
+With the model's FP32 state, the CUDA op is as fast for one request, and the Triton port saves ~3 µs per layer with two
+(0.1 ms per step, 0.2 %); in the server with 2 requests, the time between the layers was the same (17.7 ms). Off.
+
+### Loader threads prefetching a second expert (not adopted)
+
+The pool threads prefetch one predicted expert each between two layers; with `QWEN38_CPU_EXPERTS_LOADER_PF` (tried,
+removed again), the loader threads prefetched one more each, for their pool thread:
+
+| Variant | Chat | 6.4k / 32k | Code edits | Prefetched / used per step |
+|---|---|---|---|---|
+| Without (three runs) | 59.2-60.1 | 65.0-65.9 / 63.4-67.1 | 83.0-83.2 | 335 / 170 |
+| The pool thread does not post its prefetched experts to its loader (two runs) | 56.2-58.3 | 62.6-66.3 / 62.6-63.0 | 78.1-78.6 | 659 / 294 |
+| It does (the loader's prefetch is interrupted) | 56.4 | 62.8 / 63.0 | 79.6 | 659 / 300 |
+
+The second expert is used half as often as the first, and reading it competes with the other threads' reads of RAM: −5 %
+in code edits.
+
+### Prefill chunks of 16384 tokens (not the default)
+
+`MAX_NUM_BATCHED_TOKENS=16384` (8192 before) halves the streaming of the cold experts per token in prefill. It needed
+chunks of 16384 tokens in the Radeon VII's prefill protocol (`rvii_protocol.h` version 2, with a new magic, so that a
+runtime of version 1 does not use a worker of version 2; the runtime reads the worker's chunk size from the segment and
+does not use the worker for chunks that do not fit it): +264 MiB of the Radeon VII's VRAM, 16119 of its 16368 MiB.
+
+| Chunk | Context | Prompt of 120000 tokens | Of 32000 tokens | Peak VRAM of the server |
+|---|---|---|---|---|
+| 8192 | 262144 (`KV_CACHE_MEMORY_BYTES` 5.15 GB) | 2721 t/s | 2427 t/s | 19962 MiB |
+| 16384 | 262144 | out of memory at the first long prompt | | (idle 19382 instead of 17862 MiB) |
+| 16384 | 139264 (3.0 GB) | **2925 t/s** (+7.5 %) | 2610 t/s (+7.5 %) | 21202 MiB |
+
++7.5 % prompt processing for half of the context: not the default. For long prompts at a shorter context, set
+`MAX_NUM_BATCHED_TOKENS=16384`, `KV_CACHE_MEMORY_BYTES=3000000000` and `MAX_MODEL_LEN=139264`.
+
+### `torch.compile` (works, off by default)
+
+Mode 3 failed with "auto_functionalized was not removed" (see [above](#torchcompile)). Which op: the PLE offload's host
+copy (`vllm::ple_offload_host_copy`, which writes the hidden states to pinned host memory and passes device pointers as
+integers); the other ops that write into their inputs are among vLLM's default splitting ops already.
+`QWEN38_TORCH_COMPILE=1` (`flash-next.patch`) compiles with vLLM's default splitting ops and this one; the decode steps
+stay full CUDA graphs, and the startup takes ~25 s longer (`QWEN38_COMPILATION_CONFIG` replaces the whole
+configuration).
+
+| | Chat | 6.4k / 32k | Code edits | Prompt of 6.4k / 32k tokens | Between the layers |
+|---|---|---|---|---|---|
+| Without (three runs) | 59.2-60.1 | 65.0-65.9 / 63.4-67.1 | 83.0-83.2 | 2026-2216 / 2380-2505 t/s | 13.6-13.8 ms |
+| `QWEN38_TORCH_COMPILE=1` (two runs) | 60.7-61.8 | 67.4-68.8 / 67.4-67.5 | 83.9-84.0 | 1823-1952 / 2501-2569 t/s | 13.0-13.6 ms |
+
+The retrieval test (176 questions at 8k-75k tokens) against the reference of 2026-11-26 (MTP 3): with
+`QWEN38_TORCH_COMPILE=1`, 165/176 correct, 169/176 answers identical, mean KLD 0.0031 (99 %: 0.081), 7 top-token flips;
+the image without it (the noise floor, which includes the changed expert placement since then): 165/176, 169/176, 0.0032
+(0.095), 7. The quality is unchanged, and decode is ~1.5 % faster, but prompt processing at 6.4k tokens is ~10 % slower
+(2 % for the edit test's 2.3k): not the default.
 
 ## Measurements (2026-10-13, agx-z2e)
 
@@ -974,8 +1116,10 @@ the server's real routing. Record a decode trace with the server (`QWEN38_DECODE
 environment and the directory mounted; 184 bytes per layer request, ~55 MB for the chat, depth and edit tests), then:
 
 ```sh
-python3 cpu_moe_bench/analyze_trace.py trace.bin --skip-out skip.bin   # time per step, tokens per expert, reuse
-# the kernel of the image (as in run.sh) and its decode path on the real routing of 24 layers (31 GB of RAM):
+# time per step, tokens per expert, reuse (the analysis scripts are in ../agx_ai/vllm/flash_next/cpu_moe_bench):
+python3 ../agx_ai/vllm/flash_next/cpu_moe_bench/analyze_trace.py trace.bin --skip-out skip.bin
+# the kernel of the image with its headers (as in run.sh) and its decode path on the real routing of 24 layers
+# (31 GB of RAM):
 g++ -std=c++20 -O3 -mavx2 -mfma -mf16c -mtune=znver2 -pthread -DPF_ROWS=6 -Icpu_moe_bench/stub \
   -DKERNEL='"/path/cpu_moe.cpp"' cpu_moe_bench/bench.cpp -o bench
 QWEN38_CPU_EXPERTS_INT8=1 QWEN38_CPU_EXPERTS_PREFETCH=1 BENCH_E=512 BENCH_L=24 BENCH_SKIP=skip.bin \

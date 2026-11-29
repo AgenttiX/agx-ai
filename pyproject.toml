@@ -70,6 +70,13 @@ openvino = [
     "torch >= 2.15.0",
     "transformers >= 5.24.1",
 ]
+# The dependencies of the vLLM runtime code in agx_ai/vllm (e.g. the Flash-Next modules that the images copy into
+# their vLLM), for linting and type checks: "uv sync --extra vllm". The images have their own builds of vLLM.
+# vLLM pins an older PyTorch than the openvino extra, so the two extras cannot be installed together.
+vllm = [
+    "triton >= 3.9.0",
+    "vllm >= 0.34.0",
+]
 
 [project.scripts]
 claude2pdf = "agx_ai.claude2pdf.cli:main"
@@ -110,6 +117,13 @@ torch = { index = "pytorch-cpu" }
 # "uv sync" installs the full development environment, including the tools for building the documentation.
 # Use "uv sync --no-group docs" to skip the documentation dependencies.
 default-groups = ["dev"]
+# vLLM pins torch == 2.14.0 and the openvino extra needs torch >= 2.15.0.
+conflicts = [
+    [
+        { extra = "openvino" },
+        { extra = "vllm" },
+    ],
+]
 
 # The package name "pttools-gw" differs from the module name, and the module is in the repository root
 # instead of the default "src" directory.
@@ -161,8 +175,8 @@ project-includes = [
 search-path = [
     ".",
     "vllm",
-    "vllm-rtx3090-flash-next/rvii_experts",
-    "vllm-rtx3090-flash-next/cpu_moe_bench"
+    "agx_ai/vllm/flash_next/rvii_experts",
+    "agx_ai/vllm/flash_next/cpu_moe_bench"
 ]
 project-excludes = [
     "**/_build*",
@@ -178,6 +192,14 @@ project-excludes = [
 [[tool.pyrefly.sub-config]]
 matches = "vllm*/**"
 replace-imports-with-any = ["torch", "torch.*", "transformers", "transformers.*"]
+
+# The same for the code of agx_ai/vllm, which runs in the images. vLLM and Triton are checked when the vllm extra is
+# installed ("uv sync --extra vllm"); the runtime's own modules (e.g. vllm.models.qwen3_8_flash_next) are only in the
+# images.
+[[tool.pyrefly.sub-config]]
+matches = "agx_ai/vllm/**"
+replace-imports-with-any = ["torch", "torch.*", "transformers", "transformers.*"]
+ignore-missing-imports = ["vllm", "vllm.*", "triton", "triton.*"]
 
 [tool.pytest.ini_options]
 # On clusters "--numprocesses=auto" creates processes according to the total number of CPU cores
@@ -286,6 +308,12 @@ force-sort-within-sections = true
 ]
 "agx_ai/owui2pdf/**" = [
     "UP031"  # printf-string-formatting
+]
+# Vendored from vLLM, kept close to upstream.
+"agx_ai/vllm/flash_next/gdn_mtp_triton.py" = [
+    "PT018",   # pytest-composite-assertion
+    "SIM108",  # if-else-block-instead-of-if-exp
+    "SIM300"   # yoda-conditions
 ]
 "tests/**" = [
     # The test functions are documented by their names.

@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Start a test server of Qwen3.8-Flash-Next as in docker-compose.yml, with another image and/or settings, on port 9933
 # (container fn-test), and wait until it answers. Stop the production container first (the VRAM is needed):
 #
@@ -28,7 +28,8 @@ trap 'rm -f "$OVERRIDE"' EXIT
   echo "      - \"9933:8000\""
   if [ $# -gt 0 ]; then
     echo "    environment:"
-    for kv in "$@"; do echo "      ${kv%%=*}: \"${kv#*=}\""; done
+    # (quotes and backslashes escaped for YAML, e.g. QWEN38_COMPILATION_CONFIG={"mode":3})
+    for kv in "$@"; do v=${kv#*=}; v=${v//\\/\\\\}; v=${v//\"/\\\"}; echo "      ${kv%%=*}: \"$v\""; done
   fi
   if [ -n "${FN_VOLUMES:-}" ]; then
     echo "    volumes:"

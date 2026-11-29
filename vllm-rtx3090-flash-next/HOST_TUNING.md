@@ -117,7 +117,7 @@ uptime the RAM is fragmented: on 2026-10-14 only 23.6 of 56 GiB were on huge pag
 independent of the uptime. Gain over a fully covered arena: probably none; after long uptimes, an estimated 0-3 %.
 
 The image (since 2026-11-26) takes the arena from 1 GiB pages with `QWEN38_EXPERT_STORE_HUGETLB=1G`
-([`expert-store-hugetlb.patch`](expert-store-hugetlb.patch)). If there are not enough free 1 GiB pages, it logs
+(`cpu-experts.patch`). If there are not enough free 1 GiB pages, it logs
 a warning and uses transparent huge pages as before. The arena needs 56 pages (55.3 GiB, rounded up); the
 startup log shows the size (`Expert store: ... GiB`). With `QWEN38_HOT_ONLY` or the memory limit changed, check it.
 

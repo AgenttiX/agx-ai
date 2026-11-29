@@ -460,7 +460,7 @@ __global__ void __launch_bounds__(256) k_req(const Args a) {
 #endif
 constexpr int PF_TT = PF_TT_GU;           // tokens per wave of gate/up
 constexpr int PF_TD = PF_TT_DN;           // tokens per wave of down
-constexpr int PF_PAIRS = 32768;           // pairs per batch: act[PF_PAIRS][I] FP16 = 40 MiB = the BF16 y of 8192 tokens
+constexpr int PF_PAIRS = 65536;           // pairs per batch: act[PF_PAIRS][I] FP16 = 80 MiB = the BF16 y of 16384 tokens
 typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
 
 // The 8 int4 weights of a packed int32 (k = 0..7, low nibble first) as FP16 pairs (k, k + 4) of (q - 8).

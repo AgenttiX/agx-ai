@@ -1,0 +1,9 @@
+# The build context is the root of the repository (see Dockerfile), of which only these files are needed.
+*
+!agx_ai/vllm/flash_next/rvii_experts/*.py
+!vllm-rtx3090-flash-next/rvii_experts/rvii_protocol.h
+!vllm-rtx3090-flash-next/rvii_experts/rvii_worker.hip
+!vllm-rtx3090-flash-next/rvii_experts/rankings.json
+!vllm-rtx3090-flash-next/rvii_experts/rankings-measured.json
+!vllm-rtx3090-flash-next/rvii_experts/entrypoint.sh
+!vllm-rtx3090-flash-next/rvii_experts/usage/general.bin

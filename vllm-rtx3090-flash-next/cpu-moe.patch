@@ -1,224 +1,182 @@
 --- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/cpu_moe.cpp
 +++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/cpu_moe.cpp
-@@ -125,6 +125,217 @@
+@@ -1,4 +1,4 @@
+-// CPU compute for "cold" MoE experts of Qwen3.8-Flash-Next (decode, 1..4 tokens).
++// CPU compute for "cold" MoE experts of Qwen3.8-Flash-Next (decode, 1..8 tokens; agx-ai: 8 since 2026-11-26).
+ // Weights are the checkpoint's AutoRound GPTQ INT4 tensors, symmetric (zero = 8), group 128:
+ //   qweight int32 [K/8, N] (8 consecutive k per int32, low nibble first), scales fp16 [K/128, N].
+ //   gate/up: K = 2560 -> N = 640;  down: K = 640 -> N = 2560.
+@@ -13,22 +13,26 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
++#include <string>
+ #include <functional>
+ #include <thread>
+ #include <pthread.h>
+ #include <sched.h>
+ #include <sys/mman.h>
++#include <sys/resource.h>  // agx-ai: setpriority
++#include <sys/syscall.h>
+ #include <cerrno>
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <vector>
++#include "rvii_protocol.h"  // agx-ai: cold experts on the Radeon VII
+ 
+ namespace {
+ 
+ constexpr int H = 2560;   // hidden
+ constexpr int I = 640;    // expert intermediate
+ constexpr int GS = 128;   // quant group
+-constexpr int MAXT = 4;   // tokens per decode verify step handled here
++constexpr int MAXT = 8;   // tokens per decode verify step handled here (agx-ai: 8 for MTP depths up to 7)
+ 
+ static inline __m256 load_h8(const uint16_t* p) {
+   return _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
+@@ -104,6 +108,12 @@
+ 
+ static void gemv_cols(const int32_t* qw, const uint16_t* sc, int K, int N, int n0, int n1, int Tn,
+                       const float* x, const float* xg, float* y, int ldy) {
++  if (Tn > 4) {  // agx-ai: 4 tokens per pass (the second pass reads the weights from the cache)
++    for (int t0 = 0; t0 < Tn; t0 += 4)
++      gemv_cols(qw, sc, K, N, n0, n1, std::min(4, Tn - t0), x + static_cast<size_t>(t0) * K,
++                xg + static_cast<size_t>(t0) * (K / GS), y + static_cast<size_t>(t0) * ldy, ldy);
++    return;
++  }
+   for (int a = n0; a < n1; a += MAXC) {
+     const int b = std::min(n1, a + MAXC);
+     switch (Tn) {
+@@ -125,7 +135,11 @@
      }
  }
  
-+// agx-ai: integer activations for the CPU experts, selected at startup (the default stays FP32).
-+// INT8 (QWEN38_CPU_EXPERTS_INT8=1): each token's activations are quantized to int8 with one scale per group of QG
-+// (32, like llama.cpp's Q8_0 activations; the weights' groups are 128), and the products with the int4 weights
-+// (0..15) are summed exactly in int32 with vpmaddubsw/vpmaddwd: 64 weights per ~8 instructions instead of 8 per 4
-+// with FP32 activations. A thread computes an expert ~2.3 times as fast (in cache), so 8 threads reach the memory
-+// bandwidth. Relative error of an expert's output ~1 % (FP32: 1e-7, the GPU's BF16 activations: ~0.3 %). The zero
-+// point 8 is subtracted with the group sums of the quantized activations:
-+//   y[n] = sum over weight groups g of s[g][n] * sum over activation groups a in g of xs[a] (sum_k xq[k] q[k][n] - 8 sum_k xq[k]).
-+#ifndef QG
-+#define QG 32
-+#endif
-+bool g_int8 = [] { const char* v = std::getenv("QWEN38_CPU_EXPERTS_INT8"); return v && v[0] == '1'; }();
-+bool g_int16 = [] { const char* v = std::getenv("QWEN38_CPU_EXPERTS_INT16"); return v && v[0] == '1'; }();
-+
-+// INT16 (QWEN38_CPU_EXPERTS_INT16=1): one scale per group of 128, practically exact (relative error ~6e-5), and the
-+// products with the int4 weights summed in int32 with vpmaddwd: 64 weights per ~16 instructions, ~1.3 times as fast
-+// as FP32 per thread. x fp32 [T][K] -> xq int16 [T][K], xs fp32 [T][K/128], xz int32 [T][K/128] (8 * sum of xq).
-+static void quantize_q16(const float* x, int T, int K, int16_t* xq, float* xs, int32_t* xz) {
-+  const int groups = K / GS;
-+  for (int t = 0; t < T; ++t)
-+    for (int g = 0; g < groups; ++g) {
-+      const float* xp = x + static_cast<size_t>(t) * K + g * GS;
-+      float amax = 0.f;
-+      for (int k = 0; k < GS; ++k) amax = std::max(amax, std::fabs(xp[k]));
-+      const float inv = amax > 0.f ? 32767.f / amax : 0.f;
-+      int16_t* q = xq + static_cast<size_t>(t) * K + g * GS;
-+      int32_t sum = 0;
-+      for (int k = 0; k < GS; ++k) {
-+        const int v = static_cast<int>(std::nearbyint(xp[k] * inv));
-+        q[k] = static_cast<int16_t>(v);
-+        sum += v;
-+      }
-+      xs[t * groups + g] = amax / 32767.f;
-+      xz[t * groups + g] = 8 * sum;
-+    }
-+}
-+
-+// The int16 GEMV: in each int32 of the weights, the nibble pairs (j, j + 4) are 16-bit lanes after a shift by 4j
-+// and a mask, multiplied with the activation pairs (k = 8r + j, 8r + j + 4) by vpmaddwd.
-+template <int T>
-+static void gemv_q16(const int32_t* __restrict qw, const uint16_t* __restrict sc, int K, int N, int n0, int n1,
-+                     const int16_t* __restrict xq, const float* __restrict xs, const int32_t* __restrict xz,
-+                     float* __restrict y, int ldy) {
-+  alignas(32) float tot[T][MAXC];
-+  const int W = n1 - n0;
-+  for (int t = 0; t < T; ++t) std::memset(tot[t], 0, sizeof(float) * W);
-+  const __m256i mask = _mm256_set1_epi32(0x000F000F);
-+  const int groups = K / GS;
-+  for (int g = 0; g < groups; ++g) {
-+    const int r0 = g * (GS / 8);
-+    if (g + 1 < groups) {
-+      const char* nxt = reinterpret_cast<const char*>(qw + static_cast<size_t>(r0 + GS / 8) * N + n0);
-+      for (int r = 0; r < GS / 8; ++r)
-+        for (int b = 0; b < W * 4; b += 64) _mm_prefetch(nxt + static_cast<size_t>(r) * N * 4 + b, _MM_HINT_T1);
-+    }
-+    const uint16_t* srow = sc + static_cast<size_t>(g) * N + n0;
-+    for (int c = 0; c < W; c += 16) {
-+      __m256i acc[T][2];
-+      for (int t = 0; t < T; ++t) acc[t][0] = acc[t][1] = _mm256_setzero_si256();
-+      for (int r = 0; r < GS / 8; ++r) {
-+        const int32_t* row = qw + static_cast<size_t>(r0 + r) * N + n0 + c;
-+        __m256i xp[T][4];
-+        for (int t = 0; t < T; ++t) {
-+          const uint16_t* xr = reinterpret_cast<const uint16_t*>(xq + static_cast<size_t>(t) * K + (r0 + r) * 8);
-+          for (int j = 0; j < 4; ++j) xp[t][j] = _mm256_set1_epi32(static_cast<int32_t>(xr[j] | (xr[j + 4] << 16)));
-+        }
-+        for (int u = 0; u < 2; ++u) {
-+          const __m256i q = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + 8 * u));
-+          const __m256i w0 = _mm256_and_si256(q, mask), w1 = _mm256_and_si256(_mm256_srli_epi32(q, 4), mask);
-+          const __m256i w2 = _mm256_and_si256(_mm256_srli_epi32(q, 8), mask);
-+          const __m256i w3 = _mm256_and_si256(_mm256_srli_epi32(q, 12), mask);
-+          for (int t = 0; t < T; ++t) {
-+            const __m256i s01 = _mm256_add_epi32(_mm256_madd_epi16(w0, xp[t][0]), _mm256_madd_epi16(w1, xp[t][1]));
-+            const __m256i s23 = _mm256_add_epi32(_mm256_madd_epi16(w2, xp[t][2]), _mm256_madd_epi16(w3, xp[t][3]));
-+            acc[t][u] = _mm256_add_epi32(acc[t][u], _mm256_add_epi32(s01, s23));
-+          }
-+        }
-+      }
-+      for (int u = 0; u < 2; ++u) {
-+        const __m256 sv = load_h8(srow + c + 8 * u);
-+        for (int t = 0; t < T; ++t) {
-+          const __m256i d = _mm256_sub_epi32(acc[t][u], _mm256_set1_epi32(xz[t * groups + g]));
-+          const __m256 f = _mm256_mul_ps(sv, _mm256_set1_ps(xs[t * groups + g]));
-+          _mm256_store_ps(&tot[t][c + 8 * u],
-+                          _mm256_fmadd_ps(f, _mm256_cvtepi32_ps(d), _mm256_load_ps(&tot[t][c + 8 * u])));
-+        }
-+      }
-+    }
-+  }
-+  for (int t = 0; t < T; ++t) std::memcpy(y + static_cast<size_t>(t) * ldy, tot[t], sizeof(float) * W);
-+}
-+
-+static void gemv_q16_cols(const int32_t* qw, const uint16_t* sc, int K, int N, int n0, int n1, int Tn,
-+                          const int16_t* xq, const float* xs, const int32_t* xz, float* y, int ldy) {
-+  for (int a = n0; a < n1; a += MAXC) {
-+    const int b = std::min(n1, a + MAXC);
-+    switch (Tn) {
-+      case 1: gemv_q16<1>(qw, sc, K, N, a, b, xq, xs, xz, y + (a - n0), ldy); break;
-+      case 2: gemv_q16<2>(qw, sc, K, N, a, b, xq, xs, xz, y + (a - n0), ldy); break;
-+      case 3: gemv_q16<3>(qw, sc, K, N, a, b, xq, xs, xz, y + (a - n0), ldy); break;
-+      default: gemv_q16<4>(qw, sc, K, N, a, b, xq, xs, xz, y + (a - n0), ldy); break;
-+    }
-+  }
-+}
-+
-+// x fp32 [T][K] -> xq int8 [T][K], xs fp32 [T][K/QG] (scale), xz int32 [T][K/QG] (8 * sum of xq in the group)
-+static void quantize_q8(const float* x, int T, int K, int8_t* xq, float* xs, int32_t* xz) {
-+  const int groups = K / QG;
-+  const __m256 sign = _mm256_set1_ps(-0.0f);
-+  for (int t = 0; t < T; ++t)
-+    for (int g = 0; g < groups; ++g) {
-+      const float* xp = x + static_cast<size_t>(t) * K + g * QG;
-+      __m256 m = _mm256_setzero_ps();
-+      for (int k = 0; k < QG; k += 8) m = _mm256_max_ps(m, _mm256_andnot_ps(sign, _mm256_loadu_ps(xp + k)));
-+      __m128 m4 = _mm_max_ps(_mm256_castps256_ps128(m), _mm256_extractf128_ps(m, 1));
-+      m4 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
-+      m4 = _mm_max_ss(m4, _mm_shuffle_ps(m4, m4, 1));
-+      const float amax = _mm_cvtss_f32(m4);
-+      const float scale = amax / 127.f, inv = amax > 0.f ? 127.f / amax : 0.f;
-+      int8_t* q = xq + static_cast<size_t>(t) * K + g * QG;
-+      int32_t sum = 0;
-+      for (int k = 0; k < QG; ++k) {
-+        const int v = static_cast<int>(std::nearbyint(xp[k] * inv));
-+        q[k] = static_cast<int8_t>(v);
-+        sum += v;
-+      }
-+      xs[t * groups + g] = scale;
-+      xz[t * groups + g] = 8 * sum;
-+    }
-+}
-+
-+// y[t][n] = sum_k xq[t][k] (q[k][n] - 8) s[k / 128][n] xs[t][k / QG] for the columns [n0, n1) (multiple of 16).
-+// Within a group (16 packed rows, contiguous in memory), each block of 16 columns keeps its int32 sums in registers.
-+template <int T>
-+static void gemv_q8(const int32_t* __restrict qw, const uint16_t* __restrict sc, int K, int N, int n0, int n1,
-+                    const int8_t* __restrict xq, const float* __restrict xs, const int32_t* __restrict xz,
-+                    float* __restrict y, int ldy) {
-+  alignas(32) float tot[T][MAXC];
-+  const int W = n1 - n0;
-+  for (int t = 0; t < T; ++t) std::memset(tot[t], 0, sizeof(float) * W);
-+  const __m256i mask = _mm256_set1_epi32(0x0F0F0F0F);
-+  const __m256i ones = _mm256_set1_epi16(1);
-+  const int groups = K / GS;
-+  constexpr int SUB = GS / QG, SR = QG / 8;  // activation groups per weight group, packed rows per activation group
-+  const int qgroups = K / QG;
-+  for (int g = 0; g < groups; ++g) {
-+    const int r0 = g * (GS / 8);
-+    if (g + 1 < groups) {  // the next group's rows: 16 * N * 4 bytes, contiguous
-+      const char* nxt = reinterpret_cast<const char*>(qw + static_cast<size_t>(r0 + GS / 8) * N + n0);
-+      for (int r = 0; r < GS / 8; ++r)
-+        for (int b = 0; b < W * 4; b += 64) _mm_prefetch(nxt + static_cast<size_t>(r) * N * 4 + b, _MM_HINT_T1);
-+    }
-+    // Per row and token: the int8 activations of the row's 8 k as two broadcast 4-byte patterns (even, odd k).
-+    __m256i xe[GS / 8][T], xo[GS / 8][T];
-+    for (int r = 0; r < GS / 8; ++r)
-+      for (int t = 0; t < T; ++t) {
-+        const int8_t* xr = xq + static_cast<size_t>(t) * K + (r0 + r) * 8;
-+        const int32_t e = (xr[0] & 0xFF) | (xr[2] & 0xFF) << 8 | (xr[4] & 0xFF) << 16 | (xr[6] & 0xFF) << 24;
-+        const int32_t o = (xr[1] & 0xFF) | (xr[3] & 0xFF) << 8 | (xr[5] & 0xFF) << 16 | (xr[7] & 0xFF) << 24;
-+        xe[r][t] = _mm256_set1_epi32(e);
-+        xo[r][t] = _mm256_set1_epi32(o);
-+      }
-+    const uint16_t* srow = sc + static_cast<size_t>(g) * N + n0;
-+    for (int c = 0; c < W; c += 16) {
-+      __m256 fa[T][2];
-+      for (int t = 0; t < T; ++t) fa[t][0] = fa[t][1] = _mm256_setzero_ps();
-+      for (int sg = 0; sg < SUB; ++sg) {
-+        __m256i acc[T][2];
-+        for (int t = 0; t < T; ++t) acc[t][0] = acc[t][1] = _mm256_setzero_si256();
-+        for (int rr = 0; rr < SR; ++rr) {
-+          const int r = sg * SR + rr;
-+          const int32_t* row = qw + static_cast<size_t>(r0 + r) * N + n0 + c;
-+          for (int u = 0; u < 2; ++u) {
-+            const __m256i q = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + 8 * u));
-+            const __m256i lo = _mm256_and_si256(q, mask), hi = _mm256_and_si256(_mm256_srli_epi32(q, 4), mask);
-+            for (int t = 0; t < T; ++t) {
-+              const __m256i pp = _mm256_add_epi16(_mm256_maddubs_epi16(lo, xe[r][t]), _mm256_maddubs_epi16(hi, xo[r][t]));
-+              acc[t][u] = _mm256_add_epi32(acc[t][u], _mm256_madd_epi16(pp, ones));
-+            }
-+          }
-+        }
-+        const int qg = g * SUB + sg;
-+        for (int t = 0; t < T; ++t)
-+          for (int u = 0; u < 2; ++u) {
-+            const __m256i d = _mm256_sub_epi32(acc[t][u], _mm256_set1_epi32(xz[t * qgroups + qg]));
-+            fa[t][u] = _mm256_fmadd_ps(_mm256_set1_ps(xs[t * qgroups + qg]), _mm256_cvtepi32_ps(d), fa[t][u]);
-+          }
-+      }
-+      for (int u = 0; u < 2; ++u) {
-+        const __m256 sv = load_h8(srow + c + 8 * u);
-+        for (int t = 0; t < T; ++t)
-+          _mm256_store_ps(&tot[t][c + 8 * u], _mm256_fmadd_ps(sv, fa[t][u], _mm256_load_ps(&tot[t][c + 8 * u])));
-+      }
-+    }
-+  }
-+  for (int t = 0; t < T; ++t) std::memcpy(y + static_cast<size_t>(t) * ldy, tot[t], sizeof(float) * W);
-+}
-+
-+static void gemv_q8_cols(const int32_t* qw, const uint16_t* sc, int K, int N, int n0, int n1, int Tn,
-+                         const int8_t* xq, const float* xs, const int32_t* xz, float* y, int ldy) {
-+  for (int a = n0; a < n1; a += MAXC) {
-+    const int b = std::min(n1, a + MAXC);
-+    switch (Tn) {
-+      case 1: gemv_q8<1>(qw, sc, K, N, a, b, xq, xs, xz, y + (a - n0), ldy); break;
-+      case 2: gemv_q8<2>(qw, sc, K, N, a, b, xq, xs, xz, y + (a - n0), ldy); break;
-+      case 3: gemv_q8<3>(qw, sc, K, N, a, b, xq, xs, xz, y + (a - n0), ldy); break;
-+      default: gemv_q8<4>(qw, sc, K, N, a, b, xq, xs, xz, y + (a - n0), ldy); break;
-+    }
-+  }
-+}
++#include "cpu_moe_int.h"  // agx-ai
 +
  // ---------------------------------------------------------------- thread pool
++#include "cpu_moe_priority.h"  // agx-ai
++
  class Pool {
   public:
-@@ -258,17 +469,35 @@
+   // ~1 ms of pause-spinning covers the GPU work between two layers of one decode step.
+@@ -136,12 +150,14 @@
+         cpu_set_t set; CPU_ZERO(&set); CPU_SET(cpus[i], &set);
+         pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+       }
++      set_thread_priority("pool");
+       loop(i);
+     });
+     if (!cpus.empty()) {
+       cpu_set_t set; CPU_ZERO(&set); CPU_SET(cpus[0], &set);
+       pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+     }
++    set_thread_priority("pool");  // the caller (the request server's thread) is worker 0
+   }
+   int id_of_caller() const { return 0; }
+   ~Pool() {
+@@ -153,33 +169,79 @@
+   int size() const { return n_; }
+   // Run fn(item) for item in [0, count) on all threads; returns when done.
+   template <class F>
+-  void run(int count, F&& fn) {
++  void run(int count, F&& fn, const int8_t* owner = nullptr) {
+     fn_ = [&fn](int i, int w) { fn(i, w); };
+     count_ = count;
++    owner_ = owner;
++    if (owner) for (int i = 0; i < count; ++i) taken_[i].store(0, std::memory_order_relaxed);
+     next_.store(0, std::memory_order_relaxed);
+     done_.store(0, std::memory_order_relaxed);
+     epoch_.fetch_add(1, std::memory_order_acq_rel);
+     epoch_.notify_all();
+     work();
+     while (done_.load(std::memory_order_acquire) != n_ - 1) _mm_pause();
++    owner_ = nullptr;
+   }
++  // agx-ai: prefetch ranges into the caches of the workers (1..n-1) while they wait for the next run(): worker w
++  // reads its ranges pf_[w] line by line (into its L2, whose evictions fill its CCX's L3) and stops as soon as a
++  // run() is posted.
++  struct Range { const char* p; size_t n; };
++  static constexpr int kMaxPf = 24;  // 6 ranges per expert, up to 4 experts per worker
++  void prefetch(const std::vector<std::vector<Range>>& per_worker) {
++    for (int w = 1; w < n_ && w < static_cast<int>(per_worker.size()); ++w) {
++      const int k = std::min<int>(kMaxPf, static_cast<int>(per_worker[w].size()));
++      for (int i = 0; i < k; ++i) pf_[w].r[i] = per_worker[w][i];
++      pf_[w].k = k;
++    }
++    pf_epoch_.fetch_add(1, std::memory_order_acq_rel);
++  }
++  static constexpr int kMaxItems = 1024;
+ 
+  private:
+   void work(int w = 0) {
++    if (owner_) {  // the items prefetched by this worker first, then any free one
++      for (int i = 0; i < count_; ++i)
++        if (owner_[i] == w && !taken_[i].exchange(1, std::memory_order_relaxed)) fn_(i, w);
++      for (;;) {
++        const int i = next_.fetch_add(1, std::memory_order_relaxed);
++        if (i >= count_) break;
++        if (!taken_[i].exchange(1, std::memory_order_relaxed)) fn_(i, w);
++      }
++      return;
++    }
+     for (;;) {
+       const int i = next_.fetch_add(1, std::memory_order_relaxed);
+       if (i >= count_) break;
+       fn_(i, w);
+     }
+   }
++  void do_prefetch(int id, uint64_t run_epoch) {
++    const int k = pf_[id].k;
++    for (int i = 0; i < k; ++i) {
++      const char* p = pf_[id].r[i].p;
++      const size_t n = pf_[id].r[i].n;
++      for (size_t off = 0; off < n; off += 4096) {
++        if (epoch_.load(std::memory_order_relaxed) != run_epoch) return;
++        // Real loads: on Zen 2, lines brought in by prefetch instructions are not kept in the L3 cache when L2
++        // evicts them (a 2.4 MB read after prefetcht0/t2/nta: ~30 GB/s as from RAM; after loads: ~114 GB/s).
++        const size_t end = std::min(n, off + 4096);
++        __m256i a = _mm256_setzero_si256();
++        for (size_t b = off; b + 64 <= end; b += 64)
++          a = _mm256_or_si256(a, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + b)));
++        asm volatile("" : : "x"(a));
++      }
++    }
++  }
+   void loop(int id) {
+     // Start from the construction epoch (0), not the current one: a worker that starts
+     // late must still serve a run() posted before it began spinning.
+-    uint64_t seen = 0;
++    uint64_t seen = 0, pf_seen = 0;
+     for (;;) {
+       uint64_t e;
+       int spins = 0;
+       while ((e = epoch_.load(std::memory_order_acquire)) == seen) {
++        const uint64_t pe = pf_epoch_.load(std::memory_order_acquire);
++        if (pe != pf_seen) { pf_seen = pe; do_prefetch(id, seen); spins = 0; continue; }
+         if (++spins < kSpin) { _mm_pause(); continue; }
+         epoch_.wait(seen, std::memory_order_acquire);  // idle: sleep instead of burning a core
+       }
+@@ -197,6 +259,11 @@
+   alignas(64) std::atomic<bool> stop_{false};
+   int count_ = 0;
+   std::function<void(int, int)> fn_;
++  const int8_t* owner_ = nullptr;
++  std::atomic<uint8_t> taken_[kMaxItems];
++  alignas(64) std::atomic<uint64_t> pf_epoch_{0};
++  struct alignas(64) Pf { Range r[kMaxPf]; int k = 0; };
++  Pf pf_[256];
+ };
+ 
+ Pool* g_pool = nullptr;
+@@ -222,6 +289,7 @@
+ 
+ // Raw-pointer core: out[T][H] = sum over non-skipped (t, k) of w[t,k] * expert(ids[t,k], x[t]).
+ struct Job { int e, n; int tok[MAXT]; float wt[MAXT]; };
++#include "cpu_moe_loaders.h"  // agx-ai
+ // One work item per expert by default (fastest in the trace-driven bench); set_slices() splits further.
+ int g_slices[I / GS + 1] = {0, 640};
+ int g_nslices = 1;
+@@ -258,18 +326,54 @@
      g_tail_jobs.fetch_add(tail, std::memory_order_relaxed);
      std::stable_partition(jobs, jobs + J, [&](const Job& jb) { return !tm[jb.e]; });
    }
@@ -226,6 +184,12 @@
 +    int nres = J;
 +    if (tm) nres = static_cast<int>(std::find_if(jobs, jobs + J, [&](const Job& jb) { return tm[jb.e]; }) - jobs);
 +    std::stable_sort(jobs, jobs + nres, [](const Job& a, const Job& b) { return a.n > b.n; });
++  }
++  const int cl = g_cur_layer;
++  if (cl >= 0 && cl < 64) {
++    PrevJobs& pj = g_prev[cl];
++    pj.n = J;
++    for (int j = 0; j < J; ++j) { pj.e[j] = jobs[j].e; pj.cnt[j] = jobs[j].n; }
 +  }
    const int nw = g_pool->size();
    const size_t per_job = MAXT * H + MAXT * (H / GS);
@@ -258,9 +222,22 @@
 +  uint8_t used[256] = {};
 +  TORCH_CHECK(nw <= 256, "too many workers");
    const int SL = g_nslices;
++  int8_t owner[Pool::kMaxItems];
++  const int8_t* own = nullptr;
++  if (cl >= 0 && cl < 64 && g_pf_per_worker > 0 && J * SL <= Pool::kMaxItems) {
++    int hits = 0;
++    for (int it = 0; it < J * SL; ++it) {
++      const int o = g_pf_owner[cl][jobs[it / SL].e];
++      owner[it] = static_cast<int8_t>(o);
++      hits += o >= 0 && it % SL == 0;
++    }
++    own = owner;
++    g_pf_hits.fetch_add(hits, std::memory_order_relaxed);
++  }
    g_pool->run(J * SL, [&](int item, int w) {
      const Job& jb = jobs[item / SL];
-@@ -280,12 +509,41 @@
+     const int c0 = g_slices[item % SL], c1 = g_slices[item % SL + 1], cw = c1 - c0;
+@@ -280,12 +384,42 @@
      float* act = wb + 2 * MAXT * I;
      float* yacc = wb + 3 * MAXT * I;
      float* ag = yacc + MAXT * H;
@@ -270,6 +247,7 @@
 -              xs, xg, gu, cw);
 -    gemv_cols(reinterpret_cast<const int32_t*>(e[2]), reinterpret_cast<const uint16_t*>(e[3]), H, I, c0, c1, jb.n,
 -              xs, xg, gu + MAXT * I, cw);
++    if (g_loaders.n) g_loaders.post(w, e);
      const int ng = cw / GS;
 +    alignas(32) int8_t xq[MAXT * H];
 +    float xsq[MAXT * (H / QG)];
@@ -306,7 +284,7 @@
      for (int t = 0; t < jb.n; ++t)
        for (int g = 0; g < ng; ++g) {
          float sum = 0.f;
-@@ -300,8 +558,18 @@
+@@ -300,13 +434,18 @@
      const int32_t* qd = reinterpret_cast<const int32_t*>(e[4]) + static_cast<size_t>(c0 / 8) * H;
      const uint16_t* sd = reinterpret_cast<const uint16_t*>(e[5]) + static_cast<size_t>(c0 / GS) * H;
      alignas(32) float y[MAXT * 320];
@@ -320,21 +298,22 @@
 +    else if (g_int16) quantize_q16(act, jb.n, cw, aw, aws, awz);
      for (int a0 = 0; a0 < H; a0 += 320) {
 -      switch (jb.n) {
+-        case 1: gemv_rows<1>(qd, sd, cw, H, a0, a0 + 320, act, ag, y, 320); break;
+-        case 2: gemv_rows<2>(qd, sd, cw, H, a0, a0 + 320, act, ag, y, 320); break;
+-        case 3: gemv_rows<3>(qd, sd, cw, H, a0, a0 + 320, act, ag, y, 320); break;
+-        default: gemv_rows<4>(qd, sd, cw, H, a0, a0 + 320, act, ag, y, 320); break;
+-      }
 +      if (g_int8) gemv_q8_cols(qd, sd, cw, H, a0, a0 + 320, jb.n, aq, as, az, y, 320);
 +      else if (g_int16) gemv_q16_cols(qd, sd, cw, H, a0, a0 + 320, jb.n, aw, aws, awz, y, 320);
-+      else switch (jb.n) {
-         case 1: gemv_rows<1>(qd, sd, cw, H, a0, a0 + 320, act, ag, y, 320); break;
-         case 2: gemv_rows<2>(qd, sd, cw, H, a0, a0 + 320, act, ag, y, 320); break;
-         case 3: gemv_rows<3>(qd, sd, cw, H, a0, a0 + 320, act, ag, y, 320); break;
-@@ -315,11 +583,17 @@
++      else gemv_cols(qd, sd, cw, H, a0, a0 + 320, jb.n, act, ag, y, 320);  // (gemv_rows<n>, 4 tokens per pass)
+       for (int t = 0; t < jb.n; ++t) {
+         float* o = yacc + static_cast<size_t>(jb.tok[t]) * H + a0;
+         const __m256 wv = _mm256_set1_ps(jb.wt[t]);
+@@ -314,12 +453,18 @@
+           _mm256_storeu_ps(o + n, _mm256_fmadd_ps(wv, _mm256_loadu_ps(y + t * 320 + n), _mm256_loadu_ps(o + n)));
        }
      }
-   });
--  for (int w = 0; w < nw; ++w) {
--    const float* yacc = wbase + per_worker * w + 3 * MAXT * I;
--    for (int i = 0; i < T * H; i += 8)
--      _mm256_storeu_ps(op + i, _mm256_add_ps(_mm256_loadu_ps(op + i), _mm256_loadu_ps(yacc + i)));
--  }
++  }, own);
 +  int ws[256], nu = 0;
 +  for (int w = 0; w < nw; ++w) if (used[w]) ws[nu++] = w;
 +  constexpr int CH = 640;  // floats per reduction item
@@ -345,7 +324,239 @@
 +      for (int i = 0; i < CH; i += 8)
 +        _mm256_storeu_ps(o + i, _mm256_add_ps(_mm256_loadu_ps(o + i), _mm256_loadu_ps(yacc + i)));
 +    }
-+  });
+   });
+-  for (int w = 0; w < nw; ++w) {
+-    const float* yacc = wbase + per_worker * w + 3 * MAXT * I;
+-    for (int i = 0; i < T * H; i += 8)
+-      _mm256_storeu_ps(op + i, _mm256_add_ps(_mm256_loadu_ps(op + i), _mm256_loadu_ps(yacc + i)));
+-  }
  }
  
  // Prefill chunks (T up to MAXT_BIG): one work item per cold expert, largest first, each processing its tokens
+@@ -453,7 +598,7 @@
+                    torch::Tensor skip, torch::Tensor out, torch::Tensor scratch) {
+   TORCH_CHECK(g_pool, "call init(threads) first");
+   const int T = x.size(0), topk = ids.size(1), E = table.size(1);
+-  TORCH_CHECK(T >= 1 && T <= MAXT, "1..4 tokens");
++  TORCH_CHECK(T >= 1 && T <= MAXT, "1..8 tokens");
+   compute_layer(table.data_ptr<int64_t>() + layer * E * 6, E, skip.data_ptr<uint8_t>(), T, topk,
+                 ids.data_ptr<int32_t>(), w.data_ptr<float>(), x.data_ptr<float>(), out.data_ptr<float>(),
+                 scratch.data_ptr<float>(), scratch.numel());
+@@ -645,11 +790,21 @@
+   g_promoting.store(0, std::memory_order_seq_cst);
+ }
+ 
++#include "cpu_moe_rvii.h"  // agx-ai
++
+ // ---------------------------------------------------------------- GPU request server
+-// Request slot (bytes): seq int64 @0, T int32 @8, layer int32 @12, ids int32[40] @64, w f32[40] @224, x f32[4*H] @448.
+-// Response slot: seq int64 @0, y f32[4*H] @64. The GPU publishes req.seq last (st.release.sys) and waits for
++// Request slot (bytes): seq int64 @0, T int32 @8, layer int32 @12, ids int32[80] @64, w f32[80] @384, x bf16[8*H] @768.
++// Response slot: seq int64 @0, y f32[8*H] @64. The GPU publishes req.seq last (st.release.sys) and waits for
+ // resp.seq == req.seq (ld.acquire.sys).
+-constexpr size_t REQ_BYTES = 41472, RESP_BYTES = 41088;
++// agx-ai (2026-11-26): up to 8 tokens, and x in BF16 as the GPU has it (it wrote FP32: the same values in twice the
++// bytes, and the GPU writes host memory at only ~4 GB/s); the CPU widens it to FP32 (exact). Before: ids[40] @64,
++// w[40] @224, x f32[4*H] @448, 41472 and 41088 bytes.
++constexpr size_t REQ_IDS = 64, REQ_W = 384, REQ_X = 768;
++constexpr size_t REQ_BYTES = REQ_X + 2ull * MAXT * H, RESP_BYTES = 64 + 4ull * MAXT * H;
++static_assert(REQ_W >= REQ_IDS + 4 * MAXT * 10 && REQ_X >= REQ_W + 4 * MAXT * 10, "request layout");
++std::vector<int64_t> decode_layout() {
++  return {static_cast<int64_t>(REQ_BYTES), static_cast<int64_t>(RESP_BYTES), MAXT, HINT_BYTES};
++}
+ namespace {
+ std::thread g_server;
+ std::atomic<bool> g_server_stop{false};
+@@ -660,6 +815,7 @@
+ // last layer's response to the next step's first request (lm_head, drafts, sampling, scheduling).
+ struct StepStats {
+   int64_t steps = 0, compute_ns = 0, layer_gap_ns = 0, step_gap_ns = 0, requests = 0;
++  int64_t rv_jobs0 = 0;  // agx-ai: Radeon VII jobs before this window
+ };
+ StepStats g_stats;
+ std::atomic<int64_t> g_stats_every{0};
+@@ -687,6 +843,7 @@
+     delete g_pool;
+     g_pool = new Pool(static_cast<int>(threads), c);   // server thread becomes worker 0
+     std::vector<float> scratch(4 << 20);
++    alignas(32) static float xf[MAXT * H];  // agx-ai: the request's BF16 x widened to FP32
+     std::vector<float> scratch_big(req_big_addr ? big_scratch_floats(static_cast<int>(threads)) : 0);
+     std::vector<int64_t> seen(nslots, 0);
+     int64_t seen_big = 0;
+@@ -715,15 +872,39 @@
+           else if (layer == 0 && gap < 1000000000LL) { window.step_gap_ns += gap; window.steps += 1; }
+         }
+         if (T >= 1 && T <= MAXT && layer >= 0) {
+-          compute_layer(tab + static_cast<int64_t>(layer) * E * 6, E, sk + static_cast<int64_t>(layer) * E, T, 10,
+-                        reinterpret_cast<int32_t*>(rq + 64), reinterpret_cast<float*>(rq + 224),
+-                        reinterpret_cast<float*>(rq + 448), reinterpret_cast<float*>(rs + 64), scratch.data(),
++          g_cur_layer = layer;
++          const uint16_t* xb = reinterpret_cast<const uint16_t*>(rq + REQ_X);
++          for (int i = 0; i < T * H; i += 8) {  // BF16 -> FP32: the 16 bits shifted to the top
++            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xb + i));
++            _mm256_store_ps(xf + i, _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(v), 16)));
++          }
++          compute_layer_rv(layer, tab + static_cast<int64_t>(layer) * E * 6, E, sk + static_cast<int64_t>(layer) * E, T, 10,
++                        reinterpret_cast<int32_t*>(rq + REQ_IDS), reinterpret_cast<float*>(rq + REQ_W),
++                        xf, reinterpret_cast<float*>(rs + 64), scratch.data(),
+                         scratch.size(), g_tail_mask ? g_tail_mask + static_cast<int64_t>(layer) * E : nullptr);
+         } else {
+           std::memset(rs + 64, 0, sizeof(float) * MAXT * H);
+         }
++        if (g_xdump.f && T >= 1 && T <= MAXT && layer >= 0)
++          g_xdump.add(layer, T, reinterpret_cast<int32_t*>(rq + REQ_IDS), xf);  // before the answer: the GPU reuses the slot after it
+         __atomic_store_n(reinterpret_cast<int64_t*>(rs), q, __ATOMIC_RELEASE);
++        if (g_cur_layer >= 0) {
++          const int nl = layer + 1 < 48 ? layer + 1 : 0;
++          post_prefetch(tab + static_cast<int64_t>(nl) * E * 6, E, nl, sk + static_cast<int64_t>(nl) * E,
++                        layer + 1 < 48 ? q + 1 : -1);
++        }
++        g_cur_layer = -1;
+         last_done = clk::now();
++        if (g_trace.f && T >= 1 && T <= MAXT && layer >= 0) {
++          TraceRec r{};
++          r.t_req = std::chrono::duration_cast<std::chrono::nanoseconds>(tc0.time_since_epoch()).count();
++          r.t_done = std::chrono::duration_cast<std::chrono::nanoseconds>(last_done.time_since_epoch()).count();
++          r.t_cpu = g_trace.t_cpu ? g_trace.t_cpu : r.t_done; g_trace.t_cpu = 0;
++          r.layer = layer; r.T = T;
++          std::memcpy(r.ids, rq + REQ_IDS, sizeof(int32_t) * T * 10);
++          for (int i = T * 10; i < MAXT * 10; ++i) r.ids[i] = -1;
++          g_trace.add(r);
++        }
+         const int64_t cns = std::chrono::duration_cast<std::chrono::nanoseconds>(last_done - tc0).count();
+         g_compute_ns.fetch_add(cns, std::memory_order_relaxed);
+         g_served.fetch_add(1, std::memory_order_relaxed);
+@@ -731,7 +912,7 @@
+         window.requests += 1;
+         last_layer = layer;
+         if (g_dyn.on && T >= 1 && T <= MAXT && layer >= 0) {
+-          dyn_note(layer, q / 64, T, reinterpret_cast<int32_t*>(rq + 64), sk + static_cast<int64_t>(layer) * E);
++          dyn_note(layer, q / 64, T, reinterpret_cast<int32_t*>(rq + REQ_IDS), sk + static_cast<int64_t>(layer) * E);
+           if (layer == g_dyn.last_layer) dyn_promote();
+         }
+         const int64_t every = g_stats_every.load(std::memory_order_relaxed);
+@@ -740,12 +921,16 @@
+           const int64_t tj = g_tail_jobs.exchange(0), cj = g_cold_jobs.exchange(0);
+           std::fprintf(stderr, "cpu_moe decode steps=%lld: per step cpu %.2f ms, between layers %.2f ms, "
+                        "step tail %.2f ms (%.1f requests/step), cold experts %.0f/step of which tail %.1f; "
+-                       "promoted %lld, skipped %lld (total)\n",
++                       "promoted %lld, skipped %lld (total); Radeon VII experts %.0f/step, %lld timeouts; prefetched %.1f/step, hits %.1f/step; "
++                       "pre-gating hints for %.1f layers/step (%.1f missing)\n",
+                        static_cast<long long>(window.steps), window.compute_ns / n / 1e6,
+                        window.layer_gap_ns / n / 1e6, window.step_gap_ns / n / 1e6, window.requests / n,
+                        cj / n, tj / n, static_cast<long long>(g_dyn.promoted),
+-                       static_cast<long long>(g_dyn.skipped));
++                       static_cast<long long>(g_dyn.skipped), (g_rv.jobs - window.rv_jobs0) / n,
++                       static_cast<long long>(g_rv.timeouts), g_pf_jobs.exchange(0) / n, g_pf_hits.exchange(0) / n,
++                       g_hint_layers.exchange(0) / n, g_hint_missing.exchange(0) / n);
+           window = StepStats{};
++          window.rv_jobs0 = g_rv.jobs;
+         }
+       }
+       if (req_big_addr) {
+@@ -770,6 +955,13 @@
+       }
+       if (any) { idle = 0; continue; }
+       if (++idle < (1 << 16)) { _mm_pause(); continue; }
++      // agx-ai: after ~1 s without requests (20000 polls), poll every 1 ms instead of every 50 us, which woke the
++      // CPU ~10000 times per second while the server was idle. The first request after a pause waits up to 1 ms.
++      if (idle > (1 << 16) + 20000) {
++        idle = (1 << 16) + 20001;
++        std::this_thread::sleep_for(std::chrono::milliseconds(1));
++        continue;
++      }
+       std::this_thread::sleep_for(std::chrono::microseconds(50));
+     }
+     delete g_pool;
+@@ -792,6 +984,10 @@
+ void bridge_submit_big(torch::Tensor x, torch::Tensor ids, torch::Tensor w, int64_t req_addr, torch::Tensor counter,
+                        int64_t layer, bool bump);
+ void bridge_wait_add_f32(torch::Tensor acc, int64_t resp_addr, torch::Tensor counter, int64_t layer);
++void bridge_hint(torch::Tensor ids, int64_t hint_addr, torch::Tensor counter, int64_t layer);  // agx-ai
++void rvii_pf_publish(int64_t req_addr, int64_t seq, int64_t T, int64_t layer);  // agx-ai: Radeon VII prefill
++void rvii_pf_wait_add(torch::Tensor acc, int64_t resp_addr, int64_t y_addr, int64_t seq, int64_t timeout_ns,
++                      torch::Tensor ok, int64_t timeouts_addr);
+ #endif
+ 
+ double bench_expert(torch::Tensor table, int64_t layer, int64_t expert, int64_t T, int64_t reps) {
+@@ -872,11 +1068,25 @@
+   m.def("dyn_stats", &dyn_stats);
+   m.def("usage_ready", &usage_ready);
+   m.def("big_layout", &big_layout);
++  m.def("decode_layout", &decode_layout);
++  m.def("rvii_stats", &rvii_stats);
++  m.def("set_hints", &set_hints);
++  m.def("hint_stats", [] { return std::vector<int64_t>{g_hint_layers.load(), g_hint_missing.load()}; });
+   m.def("tail_read", &tail_read, py::call_guard<py::gil_scoped_release>());
+ #ifdef WITH_BRIDGE
+   m.def("bridge_submit", &bridge_submit);
+   m.def("bridge_wait_add", &bridge_wait_add);
+   m.def("bridge_submit_big", &bridge_submit_big);
++  m.def("bridge_hint", &bridge_hint);
++  m.def("rvii_pf_publish", &rvii_pf_publish);
++  m.def("rvii_pf_wait_add", &rvii_pf_wait_add);
+   m.def("bridge_wait_add_f32", &bridge_wait_add_f32);
+ #endif
+ }
++
++// agx-ai: hooks for the replay mode of the offline benchmark (cpu_moe_bench/bench.cpp)
++#define SET_LAYER(l) (g_cur_layer = (l))
++#define AFTER_LAYER(tab, E, l, L) do { g_cur_layer = -1; const int nl_ = (l) + 1 < (L) ? (l) + 1 : 0; \
++    post_prefetch((tab) + static_cast<int64_t>(nl_) * (E) * 6, (E), nl_); } while (0)
++#define PF_REPORT() std::printf("prefetched %lld experts, %lld of them used\n", \
++    static_cast<long long>(g_pf_jobs.load()), static_cast<long long>(g_pf_hits.load()))
+--- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/bridge_cuda.cu
++++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/bridge_cuda.cu
+@@ -4,7 +4,9 @@
+ #include <cuda_bf16.h>
+ 
+ namespace {
+-constexpr int H = 2560, TOPK = 10, MAXT = 4;
++constexpr int H = 2560, TOPK = 10, MAXT = 8;  // agx-ai: 8 tokens (MTP depths up to 7), was 4
++// agx-ai: the decode request slot (cpu_moe.cpp): ids int32[80] @64, w f32[80] @384, x bf16[8 * H] @768.
++constexpr int REQ_IDS = 64, REQ_W = 384, REQ_X = 768;
+ 
+ template <typename IdT>
+ __global__ void submit_kernel(const __nv_bfloat16* __restrict__ x, const IdT* __restrict__ ids,
+@@ -18,15 +20,17 @@
+     *reinterpret_cast<int*>(req + 8) = T;
+     *reinterpret_cast<int*>(req + 12) = layer;
+   }
+-  int* ido = reinterpret_cast<int*>(req + 64);
+-  float* wo = reinterpret_cast<float*>(req + 224);
++  int* ido = reinterpret_cast<int*>(req + REQ_IDS);
++  float* wo = reinterpret_cast<float*>(req + REQ_W);
+   for (int i = threadIdx.x; i < MAXT * TOPK; i += blockDim.x) {
+     const bool v = i < T * TOPK && !(mask && mask[i]);
+     ido[i] = v ? static_cast<int>(ids[i]) : -1;
+     wo[i] = v ? w[i] : 0.f;
+   }
+-  float* xo = reinterpret_cast<float*>(req + 448);
+-  for (int i = threadIdx.x; i < T * H; i += blockDim.x) xo[i] = __bfloat162float(x[i]);
++  // agx-ai: x as BF16, as it is (16-byte copies; it was widened to FP32, twice the bytes over PCIe)
++  uint4* xo = reinterpret_cast<uint4*>(req + REQ_X);
++  const uint4* xi = reinterpret_cast<const uint4*>(x);
++  for (int i = threadIdx.x; i < T * H / 8; i += blockDim.x) xo[i] = xi[i];
+   __threadfence_system();
+   __syncthreads();
+   if (threadIdx.x == 0)
+@@ -115,8 +119,10 @@
+     reinterpret_cast<float4*>(acc)[i] = a;
+   }
+ }
++#include "bridge_agx_kernels.cuh"  // agx-ai
+ }  // namespace
+ 
++#include "bridge_agx_host.cuh"  // agx-ai
+ bool event_done(int64_t event) {
+   return cudaEventQuery(reinterpret_cast<cudaEvent_t>(event)) == cudaSuccess;
+ }
+@@ -156,6 +162,8 @@
+   const signed char* mask = reinterpret_cast<const signed char*>(mask_addr);
+   TORCH_CHECK(x.dtype() == torch::kBFloat16 && x.is_contiguous() && ids.is_contiguous() && w.is_contiguous());
+   const int T = x.size(0);
++  TORCH_CHECK(T >= 1 && T <= MAXT && x.size(1) == H && reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0,
++              "submit: 1..8 tokens of 2560, 16-byte aligned");
+   auto stream = c10::cuda::getCurrentCUDAStream();
+   char* req = reinterpret_cast<char*>(req_addr);
+   auto* xp = reinterpret_cast<const __nv_bfloat16*>(x.data_ptr());

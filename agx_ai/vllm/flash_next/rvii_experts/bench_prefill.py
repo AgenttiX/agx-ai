@@ -26,8 +26,8 @@ import prepare
 
 # rvii_protocol.h
 PF_SHM: str = "/dev/shm/qwen38-rvii-pf"
-PF_MAGIC: int = 0x4650494956523351
-MAXT: int = 8192
+PF_MAGIC: int = 0x3246504956523351  # RVII_PF_MAGIC of protocol version 2
+MAXT: int = 16384  # RVII_PF_MAXT (protocol version 2; 8192 before 2026-11-29)
 TOPK: int = 10
 HIDDEN: int = 2560
 N_LAYERS: int = 48
@@ -108,7 +108,7 @@ def main() -> None:
     """Checks and benchmarks the prefill path."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model-dir", type=Path, default=None)
-    p.add_argument("--usage", type=Path, default=Path(__file__).resolve().parent / "usage" / "general.bin")
+    p.add_argument("--usage", type=Path, default=prepare.DATA / "usage" / "general.bin")
     p.add_argument("--check", type=int, default=3, help="chunks checked against the reference (8 tokens each)")
     p.add_argument("--tokens", type=int, default=8192, help="tokens per chunk")
     p.add_argument("--per-layer", default="135,96,64,32", help="masked experts per layer to measure")

@@ -1,7 +1,7 @@
 # ruff: noqa: PTH118, PTH123, PLC0415, SLF001  (vendored from the 2x3090 runtime; kept close to the original)
 # agx-ai: copied from https://github.com/DominikBucko/qwen38-flash-next-2x3090 (Apache-2.0, commit 939905b,
 # runtime/vllm-overlay/models/qwen3_8_flash_next/nvidia/abliteration.py), with a docstring and lint comments added.
-# See README.md (Abliteration).
+# See vllm-rtx3090-flash-next/README.md (Abliteration).
 # SPDX-License-Identifier: Apache-2.0
 """Optional refusal-direction removal ("abliteration") applied at runtime.
 

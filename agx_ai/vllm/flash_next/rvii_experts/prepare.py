@@ -23,6 +23,11 @@ import time
 
 import numpy as np
 
+HERE: Path = Path(__file__).resolve().parent
+# The rankings and usage data: next to this script in the worker's image (/opt/rvii), and in
+# vllm-rtx3090-flash-next/rvii_experts of the repository.
+DATA: Path = HERE if (HERE / "rankings.json").exists() else HERE.parents[3] / "vllm-rtx3090-flash-next" / "rvii_experts"
+
 N_LAYERS: int = 48
 HIDDEN: int = 2560
 INTER: int = 640
@@ -107,7 +112,7 @@ def main() -> None:
     """Packs the experts (if the cache does not exist yet)."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model-dir", type=Path, default=os.environ.get("RVII_MODEL_DIR") or None)
-    rankings = os.environ.get("RVII_RANKINGS", Path(__file__).parent / "rankings.json")
+    rankings = os.environ.get("RVII_RANKINGS", DATA / "rankings.json")
     p.add_argument("--rankings", type=Path, default=rankings)
     p.add_argument("--hot", type=int, default=int(os.environ.get("RVII_HOT", "24")))
     p.add_argument("--per-layer", type=int, required=True, help="N: experts per layer")

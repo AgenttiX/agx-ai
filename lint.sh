@@ -14,12 +14,14 @@ MULTIPLE_FAILED=100
 
 usage() {
   cat <<EOF
-Usage: $0 [-f|--fast] [-h|--help]
+Usage: $0 [-f|--fast] [--vllm] [-h|--help]
 
 Run pyrefly check, pyrefly coverage check, ruff check and the documentation lint (pttools.docs.lint).
 
 Options:
   -f, --fast  Skip the documentation lint, which is significantly slower than the other checks.
+  --vllm      Also type-check agx_ai/vllm against vLLM and Triton (the vllm extra), in the separate environment
+              .venv-vllm, as the vllm extra conflicts with the openvino extra (several GB at the first run).
   -h, --help  Show this help.
 
 Exit code: 0 if all checks pass, the exit code of the failed check if exactly one check fails,
@@ -30,9 +32,11 @@ EOF
 # This project does not have Sphinx configured, so fast lint is always enabled.
 FAST=true
 # FAST=false
+VLLM=false
 for arg in "$@"; do
   case "${arg}" in
     -f|--fast) FAST=true ;;
+    --vllm) VLLM=true ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: ${arg}" >&2; usage >&2; exit 64 ;;
   esac
@@ -59,6 +63,10 @@ run() {
 run uv run --extra openvino pyrefly check
 run uv run --extra openvino pyrefly coverage check
 run uv run --extra openvino ruff check
+# The code that runs in the vLLM images, against vLLM and Triton (the vllm extra conflicts with the openvino extra).
+if [ "${VLLM}" = true ]; then
+  run env UV_PROJECT_ENVIRONMENT=.venv-vllm uv run --extra vllm pyrefly check agx_ai/vllm
+fi
 if [ "${FAST}" = false ]; then
   run uv run python -m pttools.docs.lint
 fi

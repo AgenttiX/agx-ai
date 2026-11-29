@@ -49,6 +49,11 @@ services:
       # context. Peak 20238 MiB with a 260000-token prompt.
       MAX_MODEL_LEN: "262144"
       KV_CACHE_MEMORY_BYTES: "5150000000"
+      # Up to 2 requests at a time (the runtime's default: 1), with MTP 3 the 8 tokens per decode step that the CPU's and
+      # the Radeon VII's decode path take: two clients get 68-73 instead of 60 t/s in total, one alone is as fast as
+      # before, +1 GiB of idle VRAM (README.md, 2 parallel requests; peak 19966 MiB with a 260000-token prompt). The two
+      # share the KV cache. Prefill chunks of 16384 tokens would leave room for only 139264 tokens of context.
+      MAX_NUM_SEQS: "2"
       # Uncensored mode: removes the model's refusal direction at runtime, as orcarouter/Qwen3.8-Flash-Next-Uncensored
       # (abliteration.py, from the 2x RTX 3090 runtime; README.md, Abliteration). This removes the model's safety
       # refusals; remove the line (or set it to "0") for the original behaviour. Speed unchanged.
@@ -68,8 +73,8 @@ services:
       # experts of each layer, including those of the Radeon VII, and with the Radeon VII, 0 is 23-35 % faster
       # (README.md). Without the Radeon VII, 0.15-0.45 made no difference.
       QWEN38_GPU_SHARE_FRAC: "0"
-      # Cold experts on the Radeon VII (rvii-moe.patch): the experts that the rvii-experts service holds are sent to it
-      # over /dev/shm (ipc: host) and computed there while the CPU computes the others. If the service is not running
+      # Cold experts on the Radeon VII (cpu_moe/cpu_moe_rvii.h): the experts that the rvii-experts service holds are
+      # sent to it over /dev/shm (ipc: host) and computed there while the CPU computes the others. If the service is not running
       # or does not answer, the CPU computes them.
       QWEN38_RVII: "1"
       # The CPU experts with int8 activations (cpu-moe.patch, README.md): ~2.3 times as fast per thread as the
@@ -81,24 +86,24 @@ services:
       QWEN38_CPU_EXPERTS_CPUS: "1,5,9,13,17,21,25,29"
       # While the GPU computes between two layers (~0.2 ms), the idle pool threads load the experts of the next layer
       # that the CPU computed in the previous step (1 per thread, most tokens first) into their L3 cache, and then
-      # compute those experts first (cpu-moe-opt.patch): ~45 % of them are used again, 9 % less CPU time per step
-      # (README.md, CPU kernel and prefetch). 2 per thread were not faster.
+      # compute those experts first (cpu_moe/cpu_moe_loaders.h): ~45 % of them are used again, 9 % less CPU time per
+      # step (README.md, CPU kernel and prefetch). 2 per thread were not faster.
       QWEN38_CPU_EXPERTS_PREFETCH: "1"
       # The experts to prefetch predicted by the next layer's router from this layer's MoE input ("pre-gating",
-      # computed by the RTX 3090 while it waits for the CPU, cpu-moe-opt.patch): ~61 % of the prefetched experts are
+      # computed by the RTX 3090 while it waits for the CPU, cpu-moe.patch): ~61 % of the prefetched experts are
       # used instead of ~42 %, -3.5 % CPU time per step, +2.4 % in code edits (README.md, Pre-gating prefetch).
       QWEN38_CPU_EXPERTS_PREGATE: "1"
       # A loader thread on another core of each pool thread's CCX (core 2 of 0-3): it reads the expert that its pool
-      # thread is computing with plain loads, ahead of it, into the CCX's L3 (cpu-moe-opt.patch): -5 % CPU time per
-      # step, +2.5 % in code edits, +4-6 % with code context (README.md, CPU kernel and prefetch). On the SMT siblings
+      # thread is computing with plain loads, ahead of it, into the CCX's L3 (cpu_moe/cpu_moe_loaders.h): -5 % CPU time
+      # per step, +2.5 % in code edits, +4-6 % with code context (README.md, CPU kernel and prefetch). On the SMT siblings
       # of the pool's cores (which the runtime keeps idle) only -1 %.
       QWEN38_CPU_EXPERTS_LOADER_CPUS: "2,6,10,14,18,22,26,30"
       # The serving processes on cores 0 and 3 of each CCX and their SMT siblings, i.e. without the pool's and the
       # loaders' cores (the runtime's default: all CPUs except the SMT siblings of the pool's cores).
       QWEN38_MAIN_CPUS: "0,3-4,7-8,11-12,15-16,19-20,23-24,27-28,31-32,35-36,39-40,43-44,47-48,51-52,55-56,59-60,63"
       # The pool's and the loaders' threads with the real-time policy SCHED_FIFO (priority 10) while they compute
-      # (cpu-moe-opt.patch; needs cap_add SYS_NICE below), and all other threads of the serving processes off their
-      # CPUs: other programs on the pool's cores give way to it. The threads sleep between requests, so the cores are
+      # (cpu_moe/cpu_moe_priority.h; needs cap_add SYS_NICE below), and all other threads of the serving processes off
+      # their CPUs: other programs on the pool's cores give way to it. The threads sleep between requests, so the cores are
       # free for other programs then. With 64 busy threads of other programs: 46 instead of 20 t/s in chats, 63-65
       # instead of 27 in code edits; without other programs the same as before (README.md, CPU isolation).
       QWEN38_CPU_EXPERTS_FIFO: "10"
@@ -110,7 +115,7 @@ services:
       # processing at 32k tokens (README.md, Radeon VII in prefill). 96 and 135 were slower (the Radeon VII and the
       # RTX 3090 are balanced at ~112).
       QWEN38_RVII_PREFILL: "112"
-      # The decode requests of each expert, for the Radeon VII worker's automatic re-ranking (rvii_experts/rerank.py,
+      # The decode requests of each expert, for the Radeon VII worker's automatic re-ranking (../agx_ai/vllm/flash_next/rvii_experts/rerank.py,
       # in the rvii-experts service below), and its ranking for the hot experts of the next start, once it exists.
       QWEN38_EXPERT_USAGE: /dev/shm/qwen38-usage.bin
       QWEN38_RANKINGS_AUTO: /models/flash-next-rvii-measured/hot24-n135-auto/rankings.json
@@ -162,7 +167,8 @@ services:
   # rvii_experts/rankings-measured.json, 15.3 GiB) in the Radeon VII's VRAM. The first start packs them from the
   # checkpoint into ~/.cache/vllm-models/flash-next-rvii-measured (15 GB, ~15 s); later starts load them in ~8-18 s.
   rvii-experts:
-    # Built by ../.github/workflows/deploy-docker-flash-next-rvii-experts.yml. Locally: docker build -t <the image> rvii_experts
+    # Built by ../.github/workflows/deploy-docker-flash-next-rvii-experts.yml. Locally, from the root of the
+    # repository: docker build -f vllm-rtx3090-flash-next/rvii_experts/Dockerfile -t <the image> .
     image: ghcr.io/agenttix/agx-ai/flash-next-rvii-experts:latest
     container_name: rvii-experts
     environment:

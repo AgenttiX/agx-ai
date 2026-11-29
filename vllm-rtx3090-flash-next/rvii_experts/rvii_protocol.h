@@ -72,9 +72,11 @@ struct RviiReqHead {
 // RTX 3090 waits for it on the GPU and adds y to its FP32 accumulator. The worker is ready when the main segment's
 // header says so (ready, heartbeat).
 #define RVII_PF_SHM_NAME "/qwen38-rvii-pf"
-#define RVII_PF_MAGIC 0x4650494956523351ULL  // "Q3RVIIPF" in little endian
-#define RVII_PF_VERSION 1
-#define RVII_PF_MAXT 8192    // tokens per prefill chunk (the runtime's max_num_batched_tokens)
+// "Q3RVIPF2" in little endian (version 2; version 1 had 0x4650494956523351, "Q3RVIIPF"), so that a runtime of
+// version 1, which checked only the magic, does not use a segment of another layout
+#define RVII_PF_MAGIC 0x3246504956523351ULL
+#define RVII_PF_VERSION 2    // 2 since 2026-11-29: chunks of up to 16384 tokens (1: 8192)
+#define RVII_PF_MAXT 16384   // tokens per prefill chunk (at least the runtime's max_num_batched_tokens)
 #define RVII_PF_TOPK 10
 struct RviiPfHeader {      // at offset 0
   uint64_t magic;          // RVII_PF_MAGIC, written by the worker when it creates the segment

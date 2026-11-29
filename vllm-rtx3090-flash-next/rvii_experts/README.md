@@ -9,28 +9,30 @@ request of the CPU pool, in parallel with the CPU computing the rest, over the s
 | | |
 |---|---|
 | Experts | ranks 24..158 of each layer: 135 per layer, 6480 in total, 15.30 GiB (2.42 MiB each). The compose file of the runtime uses the ranking measured on decode ([`rankings-measured.json`](rankings-measured.json), `RVII_RANKINGS`; see [the runtime's README](../README.md#radeon-vii-experts-2026-11-23)), which the runtime uses for its 24 hot experts too; the default is its static ranking ([`rankings.json`](rankings.json), from `/opt/qwen38-3090/configs/static_hot_cache_rankings.json` of the runtime image) |
-| VRAM | 15.4 GiB used, ~600 MiB free (`RVII_RESERVE_MIB`, default 640 MiB, is left for the HIP runtime and the buffers) |
+| VRAM | 15.4 GiB used (15.7 GiB with the prefill buffers of 16384 tokens since 2026-11-29), ~250 MiB free with the 135 experts per layer of the compose file (without `RVII_PER_LAYER`, the worker takes as many as leave `RVII_RESERVE_MIB`, default 640 MiB, free for the HIP runtime and the buffers) |
 | Latency, 4 tokens and 8 experts | 71 µs median, 91 µs p99 (from the request's seq to the response's seq, see below) |
 | Tokens per request (2026-11-26) | 1-8 (protocol version 2; 1-4 before), for MTP depths up to 7; a job has at most 4 tokens, and the CPU pool sends an expert with more as two jobs, so that the kernels keep one wave per job token. 8 tokens and 8 jobs: 86 µs median, 116 µs p99; 30 jobs: 256 / 296 µs; error 1e-5 as with 1 and 4 tokens (`bench_rvii.py`) |
 | Error | max \|y - ref\| / max \|ref\| ≈ 1e-5 against an FP64 reference (the CPU pool: 1e-7 in FP32, 1e-2 with int8 activations) |
 | CPU | one core spins while requests come; when idle for 100 ms, a poll every 100 µs (~3 % of a core), and after 2 s every 1 ms |
 | Prefill (2026-11-25) | in prefill chunks, the RTX 3090 sends the routing and x of each layer, and the worker computes the masked ones of its experts (the runtime's `QWEN38_RVII_PREFILL`: the 112 least used of each layer): 42 ms for all 135 experts and 8192 tokens with routing drawn from decode (41k token-expert pairs), 30 ms in a real prompt; see [Prefill](#prefill) |
-| Re-ranking (2026-11-25) | with `RVII_AUTO_RERANK=1`, [`rerank.py`](rerank.py) runs the worker and re-ranks its experts from their measured use; see [Automatic re-ranking](#automatic-re-ranking) |
+| Prefill chunks (2026-11-29) | up to 16384 tokens (prefill protocol version 2, with a new magic; 8192 before), for the runtime's `MAX_NUM_BATCHED_TOKENS=16384`: +264 MiB of VRAM (16119 of 16368 MiB with 135 experts per layer). 135 experts and 16384 tokens: 72 ms (74k pairs), error 3.4e-3 as with 8192 (`bench_prefill.py --tokens 16384`). The runtime reads the chunk size from the segment, uses a worker of version 1 for chunks of up to 8192 tokens, and a runtime of version 1 does not use a worker of version 2 |
+| Re-ranking (2026-11-25) | with `RVII_AUTO_RERANK=1`, [`rerank.py`](../../agx_ai/vllm/flash_next/rvii_experts/rerank.py) runs the worker and re-ranks its experts from their measured use; see [Automatic re-ranking](#automatic-re-ranking) |
 
-Files:
+Files (the Python scripts are in [`../../agx_ai/vllm/flash_next/rvii_experts`](../../agx_ai/vllm/flash_next/rvii_experts);
+the image copies them into `/opt/rvii` next to the rankings and usage data of this directory):
 
 - [`rvii_protocol.h`](rvii_protocol.h): the protocol (shared with the CPU pool in the runtime's `cpu_moe.cpp`).
-- [`prepare.py`](prepare.py): packs the selected experts from the checkpoint into a cache directory, in the layout
+- [`prepare.py`](../../agx_ai/vllm/flash_next/rvii_experts/prepare.py): packs the selected experts from the checkpoint into a cache directory, in the layout
   of the kernel (`~/.cache/vllm-models/flash-next-rvii/hot{HOT}-n{N}-{hash of the ranking file}/`: `experts.bin`,
   `slots.bin`, `meta.json`).
   Reads the safetensors shards through mmap with 8 processes: 15 s for 15 GB from the page cache. Checks that the
   zero points are 8 (the checkpoint stores them as `qzeros` = `0x77777777`, i.e. 7 + 1 in the GPTQ v1 format).
 - [`rvii_worker.hip`](rvii_worker.hip): the worker (HIP, gfx906).
-- [`bench_rvii.py`](bench_rvii.py): a test and benchmark client that plays the CPU side.
-- [`bench_prefill.py`](bench_prefill.py): a test and benchmark client of the prefill path that plays the RTX 3090's
+- [`bench_rvii.py`](../../agx_ai/vllm/flash_next/rvii_experts/bench_rvii.py): a test and benchmark client that plays the CPU side.
+- [`bench_prefill.py`](../../agx_ai/vllm/flash_next/rvii_experts/bench_prefill.py): a test and benchmark client of the prefill path that plays the RTX 3090's
   side (routing drawn from [`usage/general.bin`](usage/general.bin)).
-- [`rerank.py`](rerank.py): the automatic re-ranking (`RVII_AUTO_RERANK=1`), which runs the worker.
-- [`rank_experts.py`](rank_experts.py): builds a ranking from measured expert usage, e.g. for particular topics
+- [`rerank.py`](../../agx_ai/vllm/flash_next/rvii_experts/rerank.py): the automatic re-ranking (`RVII_AUTO_RERANK=1`), which runs the worker.
+- [`rank_experts.py`](../../agx_ai/vllm/flash_next/rvii_experts/rank_experts.py): builds a ranking from measured expert usage, e.g. for particular topics
   (see [Choosing the experts](#choosing-the-experts)); [`usage/general.bin`](usage/general.bin) holds the counts
   of `rankings-measured.json`.
 - [`Dockerfile`](Dockerfile), [`entrypoint.sh`](entrypoint.sh): the image `ghcr.io/agenttix/agx-ai/flash-next-rvii-experts`
@@ -40,7 +42,8 @@ Files:
 ## Build and run
 
 ```sh
-docker build -t ghcr.io/agenttix/agx-ai/flash-next-rvii-experts:latest .
+cd ../..  # the root of the repository, the build context
+docker build -f vllm-rtx3090-flash-next/rvii_experts/Dockerfile -t ghcr.io/agenttix/agx-ai/flash-next-rvii-experts:latest .
 docker stop llama-cpp-radeon-vii  # the Radeon VII is needed whole
 docker run -d --name rvii-experts --device /dev/kfd --device /dev/dri --group-add video --ipc host \
   -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub:ro -v ~/.cache/vllm-models:/root/.cache/vllm-models \
@@ -85,7 +88,7 @@ the RTX 3090 (`QWEN38_HOT_ONLY`), this worker ranks 24-158, and the CPU computes
 
 [`rankings-measured.json`](rankings-measured.json) is [`usage/general.bin`](usage/general.bin) (4.9 M decode
 requests on chat, raw generation, 16k and 64k tokens of code and retrieval questions, 2026-11-23) ranked by
-[`rank_experts.py`](rank_experts.py), with the runtime's static ranking for ties. To favor a topic, collect its usage
+[`rank_experts.py`](../../agx_ai/vllm/flash_next/rvii_experts/rank_experts.py), with the runtime's static ranking for ties. To favor a topic, collect its usage
 and mix it with the general counts (a ranking from one topic only would slow down the others):
 
 ```sh
@@ -93,7 +96,7 @@ cd ..  # vllm-rtx3090-flash-next
 docker compose -f docker-compose.yml -f docker-compose.usage.yml up -d
 # ... send prompts of the topic: a few hundred thousand generated tokens ...
 cp rvii_experts/usage/collect.bin rvii_experts/usage/my-topic.bin
-python3 rvii_experts/rank_experts.py rvii_experts/rankings-my-topic.json \
+python3 ../agx_ai/vllm/flash_next/rvii_experts/rank_experts.py rvii_experts/rankings-my-topic.json \
   rvii_experts/usage/general.bin:0.3 rvii_experts/usage/my-topic.bin:0.7
 ```
 
@@ -112,7 +115,7 @@ which were in neither.
 ## Automatic re-ranking
 
 With `RVII_AUTO_RERANK=1` (2026-11-25, set in [`../docker-compose.yml`](../docker-compose.yml)), the entrypoint runs
-[`rerank.py`](rerank.py), which runs the worker as its child process on a cache of its own, `hot{HOT}-n{N}-auto/` in
+[`rerank.py`](../../agx_ai/vllm/flash_next/rvii_experts/rerank.py), which runs the worker as its child process on a cache of its own, `hot{HOT}-n{N}-auto/` in
 `RVII_CACHE` (packed from `RVII_RANKINGS` at the first start), and:
 
 - reads the runtime's decode usage counts every 10 min (`QWEN38_EXPERT_USAGE=/dev/shm/qwen38-usage.bin` in the
@@ -130,7 +133,7 @@ With `RVII_AUTO_RERANK=1` (2026-11-25, set in [`../docker-compose.yml`](../docke
   ~10-20 s from the disk; meanwhile the CPU computes the worker's experts, and prefill streams them).
 
 The runtime uses `rankings.json` for its own 24 hot experts at its next start (`QWEN38_RANKINGS_AUTO`, see
-[`../rvii-prefill.patch`](../rvii-prefill.patch)); the worker then re-ranks for the new hot set. The cache keeps the
+`cpu-experts.patch`); the worker then re-ranks for the new hot set. The cache keeps the
 worker's experts in rank order within each layer, as `prepare.py` packs them, so the runtime's prefill still gives the
 least used of them to the worker (see [Prefill](#prefill)).
 
@@ -201,7 +204,7 @@ Tried and dropped:
 
 In a prefill chunk of more than 384 tokens (`QWEN38_CPU_PREFILL_MAX`), the runtime streams the cold experts of every
 layer from RAM to the RTX 3090 (`stream_v2.py`), and the PCIe copy is its bottleneck (2.37 of 3.5 s per chunk of 8192
-tokens, 2026-11-25). With `QWEN38_RVII_PREFILL=N` (the runtime's [`../rvii_prefill.py`](../rvii_prefill.py)), the
+tokens, 2026-11-25). With `QWEN38_RVII_PREFILL=N` (the runtime's [`../rvii_prefill.py`](../../agx_ai/vllm/flash_next/rvii_prefill.py)), the
 worker computes the N least used of its experts of each layer (its highest slots, minus any hot ones) instead, and the
 runtime does not stream them. Per MoE layer, over the second segment of [`rvii_protocol.h`](rvii_protocol.h)
 (`/dev/shm/qwen38-rvii-pf`, 85 MB):
@@ -221,7 +224,7 @@ SiLU(gate) * up to FP16; down in one launch per expert (its tokens are distinct,
 a wave per (64 hidden columns, 8 tokens). Error against the FP64 reference: 3e-3 of the output's range (the BF16 y;
 4e-4 before the rounding).
 
-Measured with [`bench_prefill.py`](bench_prefill.py) (8192 tokens, routing drawn from the decode usage; the time from
+Measured with [`bench_prefill.py`](../../agx_ai/vllm/flash_next/rvii_experts/bench_prefill.py) (8192 tokens, routing drawn from the decode usage; the time from
 the request's seq to the response's seq):
 
 | Version | 135 experts (41k pairs) | 96 (24k) | 64 (14k) |

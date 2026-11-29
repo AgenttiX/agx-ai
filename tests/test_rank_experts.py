@@ -1,22 +1,17 @@
-"""Tests of vllm-rtx3090-flash-next/rvii_experts/rank_experts.py."""
+"""Tests of agx_ai/vllm/flash_next/rvii_experts/rank_experts.py."""
 
 from __future__ import annotations
 
 import array
-import importlib.util
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 
 from agx_ai.hostname import REPO_DIR
+from agx_ai.vllm.flash_next.rvii_experts import rank_experts
 
+# The rankings and usage data (the script finds them there too, as its DATA)
 DIR = REPO_DIR / "vllm-rtx3090-flash-next" / "rvii_experts"
-_spec = importlib.util.spec_from_file_location("rank_experts", DIR / "rank_experts.py")
-assert _spec is not None
-assert _spec.loader is not None
-rank_experts: ModuleType = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(rank_experts)
 
 L: int = rank_experts.LAYERS
 E: int = rank_experts.EXPERTS

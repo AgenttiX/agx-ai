@@ -4,10 +4,12 @@ Shows where a decode step's time goes, how many tokens the CPU's experts get, an
 were CPU experts of the same layer in the previous step (what the expert prefetch, QWEN38_CPU_EXPERTS_PREFETCH, can
 hit).
 
-    python3 analyze_trace.py TRACE [--rankings ../rvii_experts/rankings-measured.json] [--hot 24] [--rvii 135]
-    python3 analyze_trace.py TRACE --skip-out skip.bin   # also write the skip mask of bench.cpp's replay mode
+    python3 -m agx_ai.vllm.flash_next.cpu_moe_bench.analyze_trace TRACE \
+        [--rankings vllm-rtx3090-flash-next/rvii_experts/rankings-measured.json] [--hot 24] [--rvii 135]
+    # also write the skip mask of bench.cpp's replay mode:
+    python3 -m agx_ai.vllm.flash_next.cpu_moe_bench.analyze_trace TRACE --skip-out skip.bin
 
-Only uses the Python standard library. See README.md.
+Only uses the Python standard library. See vllm-rtx3090-flash-next/README.md.
 """
 
 import argparse
@@ -23,6 +25,8 @@ REC: struct.Struct = struct.Struct("<qqqii80i")
 LAYERS: int = 48
 EXPERTS: int = 512
 HERE: Path = Path(__file__).resolve().parent
+# The rankings of the Radeon VII expert worker, in vllm-rtx3090-flash-next/rvii_experts of the repository.
+RVII_DATA: Path = HERE.parents[3] / "vllm-rtx3090-flash-next" / "rvii_experts"
 GPU: int = 0
 RVII: int = 1
 CPU: int = 2
@@ -69,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     """Command line interface."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("trace", type=Path)
-    parser.add_argument("--rankings", type=Path, default=HERE.parent / "rvii_experts" / "rankings-measured.json")
+    parser.add_argument("--rankings", type=Path, default=RVII_DATA / "rankings-measured.json")
     parser.add_argument("--hot", type=int, default=24, help="experts per layer on the RTX 3090 (QWEN38_HOT_ONLY)")
     parser.add_argument("--rvii", type=int, default=135, help="experts per layer on the Radeon VII (0: none)")
     parser.add_argument("--skip-out", type=Path, help="write uint8 [48][512], 1 = not a CPU expert")

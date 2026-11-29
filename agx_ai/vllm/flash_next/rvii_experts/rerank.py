@@ -18,7 +18,7 @@ from RVII_RANKINGS at the first start), and:
   start for its own hot experts if QWEN38_RANKINGS_AUTO points to it.
 
 At least RVII_RERANK_MIN_REQUESTS (default 2e7, ~10000 decode steps) counted requests are needed before a re-ranking.
-Only numpy and the standard library are used. See README.md (Automatic re-ranking).
+Only numpy and the standard library are used. See vllm-rtx3090-flash-next/rvii_experts/README.md (Automatic re-ranking).
 """
 
 import argparse
@@ -36,6 +36,9 @@ import time
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
+# The rankings and usage data: next to this script in the worker's image (/opt/rvii), and in
+# vllm-rtx3090-flash-next/rvii_experts of the repository.
+DATA: Path = HERE if (HERE / "rankings.json").exists() else HERE.parents[3] / "vllm-rtx3090-flash-next" / "rvii_experts"
 L: int = 48
 E: int = 512
 MAIN_SHM: str = "/dev/shm/qwen38-rvii"
@@ -135,7 +138,7 @@ class Manager:
         self.auto: Path = a.cache / f"hot{a.hot}-n{a.per_layer}-auto"
         self.new: Path = self.auto.with_name(self.auto.name + ".new")
         self.base: list[list[int]] = load_ranking(a.rankings)
-        prior = np.fromfile(HERE / "usage" / "general.bin", np.uint32).reshape(L, E).astype(np.float64)
+        prior = np.fromfile(DATA / "usage" / "general.bin", np.uint32).reshape(L, E).astype(np.float64)
         self.prior: np.ndarray = prior / np.maximum(prior.sum(axis=1, keepdims=True), 1)
         self.usage_file: Path = Path(os.environ.get("RVII_RERANK_USAGE", "/dev/shm/qwen38-usage.bin"))
         self.hot_file: Path = Path(os.environ.get("RVII_RERANK_HOT", "/dev/shm/qwen38-hot.bin"))

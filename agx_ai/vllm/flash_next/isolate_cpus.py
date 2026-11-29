@@ -8,9 +8,9 @@ other threads give way on the pool's CPUs, and this moves them (and the interrup
 
 It has to run as root on the host (``systemctl set-property`` and ``/proc/irq``), e.g. as a systemd service:
 
-    sudo python3 isolate_cpus.py --url http://localhost:9932 --cpus 1-2,5-6,9-10,13-14,17-18,21-22,25-26,29-30,\
-33-34,37-38,41-42,45-46,49-50,53-54,57-58,61-62
-    python3 isolate_cpus.py --dry-run ...   # without root: print what it would do
+    sudo python3 agx_ai/vllm/flash_next/isolate_cpus.py --url http://localhost:9932 \
+        --cpus 1-2,5-6,9-10,13-14,17-18,21-22,25-26,29-30,33-34,37-38,41-42,45-46,49-50,53-54,57-58,61-62
+    python3 agx_ai/vllm/flash_next/isolate_cpus.py --dry-run ...   # without root: print what it would do
 
 The default CPUs are the pool's and the loaders' cores (16 cores with their SMT siblings) of docker-compose.yml.
 Kernel threads that are bound to a CPU (per-CPU workers, ksoftirqd) and the timer tick stay; only the kernel

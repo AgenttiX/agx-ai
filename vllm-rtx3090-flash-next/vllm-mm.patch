@@ -1,6 +1,5 @@
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/models/qwen3_vl.py b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/models/qwen3_vl.py
---- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/models/qwen3_vl.py	2026-08-26 12:13:42.000000000 +0300
-+++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/models/qwen3_vl.py	2026-10-13 18:05:52.083943376 +0300
+--- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/models/qwen3_vl.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/models/qwen3_vl.py
 @@ -939,6 +939,9 @@
              size = size | {"shortest_edge": override_min_pixels}
          if (override_max_pixels := mm_kwargs.get("max_pixels")) is not None:
@@ -63,9 +62,8 @@ diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/models/qwe
          }
          processed_outputs = super()._call_hf_processor(
              prompt=prompt,
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/mm/encoder_runner.py b/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/mm/encoder_runner.py
---- a/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/mm/encoder_runner.py	2026-08-26 12:13:42.000000000 +0300
-+++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/mm/encoder_runner.py	2026-10-13 18:05:52.084101566 +0300
+--- a/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/mm/encoder_runner.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/mm/encoder_runner.py
 @@ -140,8 +140,12 @@
          self, mm_kwargs: list[tuple[str, MultiModalKwargsItem]]
      ) -> list[torch.Tensor]:

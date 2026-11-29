@@ -11,6 +11,10 @@ trap 'rm -rf "$build"' EXIT
 src=/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/cpu_moe.cpp
 id=$(docker create "$image")
 docker cp -q "$id:$src" "$build/cpu_moe.cpp"
+# and the headers that it includes (../cpu_moe/ and rvii_protocol.h, copied next to it by the Dockerfile)
+for h in rvii_protocol.h cpu_moe_int.h cpu_moe_priority.h cpu_moe_loaders.h cpu_moe_rvii.h; do
+  docker cp -q "$id:$(dirname "$src")/$h" "$build/$h"
+done
 docker rm "$id" >/dev/null
 flags=(-std=c++20 -O3 -mavx2 -mfma -mf16c -mtune=znver2 -pthread)
 g++ "${flags[@]}" bw.cpp -o "$build/bw"

@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - "vllm-rtx3090-flash-next/rvii_experts/**"
+      - "agx_ai/vllm/flash_next/rvii_experts/*.py"
       - ".github/workflows/deploy-docker-flash-next-rvii-experts.yml"
   workflow_dispatch:
 jobs:
@@ -50,7 +51,10 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha
           # The Dockerfile is in a subdirectory of the repository.
-          context: "{{defaultContext}}:vllm-rtx3090-flash-next/rvii_experts"
+          # The build context is the root of the repository, as the Python scripts are in
+          # agx_ai/vllm/flash_next/rvii_experts.
+          context: "{{defaultContext}}"
+          file: vllm-rtx3090-flash-next/rvii_experts/Dockerfile
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
           provenance: mode=max

@@ -143,11 +143,16 @@ What has given the largest gains, roughly in order:
   batch sizes that occur: `max-num-seqs` x (1 + drafted tokens). [1] for one sequence without speculative decoding,
   [1, 2, 3] for MTP 2, [1, 2, 3, 4, 6, 8, 9, 12] for 4 sequences with MTP 2. Eager mode is ~2x slower (7.4 vs
   15.3 t/s).
-- The Flash-Next runtime does not compile (`mode: 3` fails at startup with "auto_functionalized was not removed",
-  from its custom ops that write into their inputs), so it runs with `mode: 0`; its GPU part per layer is mostly
-  weight reads near the bandwidth (W8A16 Marlin at 590-770 GB/s, the skinny Triton GEMVs) anyway. The elementwise
-  kernels that compiling could fuse take ~1.8 ms of a ~55 ms decode step (2026-11-24, see
-  [its README](../vllm-rtx3090-flash-next/README.md#torchcompile)).
+- **"auto_functionalized was not removed" in `mode: 3`:** a custom op that writes into an input and that Inductor
+  cannot turn back into an in-place call. Find it by printing the node in the assertion of
+  `torch/_inductor/fx_passes/post_grad.py` (`decompose_auto_functionalized`), then add it to `splitting_ops` together
+  with vLLM's defaults (`CompilationConfig._attention_ops` and the KV cache updates; an explicit list replaces them).
+  The Flash-Next runtime (flash-next, 2026-11-29): `vllm::ple_offload_host_copy`, whose device pointers are integer
+  arguments; with it split off (`QWEN38_TORCH_COMPILE=1`), the decode steps stay full CUDA graphs and are ~1.5 %
+  faster (0.4 ms of the RTX 3090's ~13.6 ms per step, the KL divergence at the noise floor), but prompt processing
+  of 6.4k tokens was ~10 % slower, so it stays off. Its GPU part per layer is mostly weight reads near the bandwidth
+  (W8A16 Marlin at 590-770 GB/s, the skinny Triton GEMVs) anyway (see
+  [its README](../vllm-rtx3090-flash-next/README.md#torchcompile-works-off-by-default)).
 - Measure kernels in CUDA graphs (`torch.cuda.CUDAGraph` with 10-20 calls, replayed), not with launches: small
   decode GEMVs are 3-15 µs, of the order of a launch. A torch profile of a served model (`--profiler-config`)
   shows the kernels inside the graphs with their grids, which identifies them.
@@ -240,6 +245,16 @@ What has given the largest gains, roughly in order:
   RTX 3070 for +10k tokens of KV at -3 % prompt processing; prefill chunks of 4096 did not fit in 8 GB even then;
   `expandable_segments` had no effect). Decoding is bound by the CPU memory bandwidth; 1.6x stock UVA. The offline
   `cpu_moe_bench` reproduces the server within 7 %.
+- **Parallel requests with the experts on the CPU** (flash-next, 2026-11-29): 2 requests with MTP 3 (8 tokens per
+  step, `MAX_NUM_SEQS=2`) gave +13-20 % in total for two clients (68.3-72.7 vs 60.4 t/s; a step with both ~1.5 times as long),
+  with one request as fast as before and +1 GiB of idle VRAM. The CPU's time grows nearly with the tokens of different
+  requests (they share few experts), more slowly with the drafts of one.
+- **Larger prefill chunks with the experts streamed** (flash-next, 2026-11-29): 16384 instead of 8192 tokens per chunk
+  halve the streaming per token, +7.5 % prompt processing at 32k-120k, but take ~1.3 GiB more VRAM at the peak: the
+  context fell from 262144 to 139264 tokens. Not worth it at full context.
+- **A second prefetch per CCX between the layers does not pay off** (flash-next, 2026-11-29): the loader threads
+  prefetching one more predicted expert each doubled the prefetched experts, but the second ones were used half as
+  often, and their reads slowed the others: −5 % in code edits.
 - **A second GPU for the cold experts** (flash-next, 2026-11-23): a worker in a ROCm container keeps 135 experts per
   layer in the Radeon VII's 16 GB and computes them on request of the CPU pool over `/dev/shm`
   (`rvii-moe.patch`, `rvii_experts/`, `QWEN38_RVII=1`; ~70 µs per layer, run in parallel with the CPU's ~1 ms):
@@ -256,7 +271,7 @@ What has given the largest gains, roughly in order:
     stream), and write the kernels for the hardware: rocBLAS reached only ~7 TFLOPS on gfx906 at expert sizes, an
     own kernel (int4 weights converted to FP16 in registers, `v_dot2_f32_f16`, activations as scalar loads, 8 tokens
     per wave for occupancy) 10-13.
-  - **Re-rank the placement automatically** (2026-11-25, `RVII_AUTO_RERANK=1`, `rvii_experts/rerank.py`): the
+  - **Re-rank the placement automatically** (2026-11-25, `RVII_AUTO_RERANK=1`, `agx_ai/vllm/flash_next/rvii_experts/rerank.py`): the
     runtime counts the decode requests per expert all the time (`QWEN38_EXPERT_USAGE` in `/dev/shm`, negligible cost);
     the worker's supervisor decays them (72-hour half-life), and when another set would serve 2 % more of the
     requests, repacks the second GPU's experts in the background and restarts its worker while the server is idle

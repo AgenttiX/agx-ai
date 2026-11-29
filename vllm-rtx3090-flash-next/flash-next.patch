@@ -1,8 +1,15 @@
-diff -ru a/usr/local/bin/qwen38-serve b/usr/local/bin/qwen38-serve
---- a/usr/local/bin/qwen38-serve	2026-10-26 19:55:26.627351851 +0000
-+++ b/usr/local/bin/qwen38-serve	2026-10-26 19:55:26.639974534 +0000
-@@ -13,7 +13,9 @@
+--- a/usr/local/bin/qwen38-serve
++++ b/usr/local/bin/qwen38-serve
+@@ -11,15 +11,49 @@
+ model=${1:-/model}
+ mtp_model=${2:-"$model/runtime/mtp-int4-g32"}
  rankings=/opt/qwen38-3090/configs/static_hot_cache_rankings.json
++# agx-ai: the ranking of the Radeon VII worker's automatic re-ranking (rvii_experts/rerank.py), once it exists: the
++# hot experts of this start follow the measured use.
++if [[ -n "${QWEN38_RANKINGS_AUTO:-}" && -s "$QWEN38_RANKINGS_AUTO" ]]; then
++  rankings=$QWEN38_RANKINGS_AUTO
++  echo "expert rankings: $rankings" >&2
++fi
  
  [[ -f "$model/model.safetensors.index.json" ]] || { echo "model checkpoint not found at $model" >&2; exit 2; }
 -[[ -f "$mtp_model/model.safetensors.index.json" ]] || { echo "MTP draft not found at $mtp_model" >&2; exit 2; }
@@ -11,11 +18,48 @@ diff -ru a/usr/local/bin/qwen38-serve b/usr/local/bin/qwen38-serve
 +  echo "MTP draft not found at $mtp_model" >&2; exit 2; }
  [[ -f "$rankings" ]] || { echo "missing expert rankings: $rankings" >&2; exit 2; }
  
- # The CPU decode path takes one request with up to 4 tokens per step (MTP depth <= 3).
-@@ -51,14 +53,33 @@
+-# The CPU decode path takes one request with up to 4 tokens per step (MTP depth <= 3).
+-[[ "$MAX_NUM_SEQS" == 1 ]] || { echo "MAX_NUM_SEQS must be 1 on the single-GPU runtime" >&2; exit 2; }
+-[[ "$MTP_DEPTH" =~ ^[0-3]$ ]] || { echo "MTP_DEPTH must be 0-3 on the single-GPU runtime" >&2; exit 2; }
+-if [[ "$KV_CACHE_DTYPE" == int8_per_token_head || "$KV_CACHE_DTYPE" == fp8_per_token_head ]]; then
++# The CPU decode path takes up to 8 tokens per step: MAX_NUM_SEQS requests of MTP_DEPTH + 1 tokens each (agx-ai:
++# 4 tokens of one request before 2026-11-26, and one request before 2026-11-29). With QWEN38_MTP_ADAPTIVE=1,
++# MTP_DEPTH is the largest depth, and the scheduler chooses the depth of each step from the drafts' recent acceptance
++# (mtp-adaptive.patch).
++[[ "$MAX_NUM_SEQS" =~ ^[1-8]$ ]] || { echo "MAX_NUM_SEQS must be 1-8 on the single-GPU runtime" >&2; exit 2; }
++[[ "$MTP_DEPTH" =~ ^[0-7]$ ]] || { echo "MTP_DEPTH must be 0-7 on the single-GPU runtime" >&2; exit 2; }
++(( MAX_NUM_SEQS * (MTP_DEPTH + 1) <= 8 )) || {
++  echo "MAX_NUM_SEQS x (MTP_DEPTH + 1) must be at most 8 on the single-GPU runtime" >&2; exit 2; }
++# agx-ai: QWEN38_TORCH_COMPILE=1 compiles the model with torch.compile (vLLM's mode 3, with Inductor) between the ops
++# that vLLM splits off by default and the PLE offload's host copy, which Inductor cannot defunctionalize
++# ("auto_functionalized was not removed"); the decode steps stay full CUDA graphs. QWEN38_COMPILATION_CONFIG (optional) replaces vLLM's
++# --compilation-config below altogether (the runtime's: mode 0, i.e. no torch.compile).
++if [[ -n "${QWEN38_COMPILATION_CONFIG:-}" ]]; then
++  compilation_config=$QWEN38_COMPILATION_CONFIG
++elif [[ "${QWEN38_TORCH_COMPILE:-0}" == 1 ]]; then
++  splitting_ops=$(python3 -c 'import json
++from vllm.config.compilation import CompilationConfig
++ops = list(CompilationConfig._attention_ops)
++ops += ["vllm::unified_kv_cache_update", "vllm::unified_mla_kv_cache_update", "vllm::ple_offload_host_copy"]
++print(json.dumps(ops))' | tail -n 1)  # (vLLM's import logs go to stdout first)
++  compilation_config="{\"mode\":3,\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"splitting_ops\":$splitting_ops}"
++else
++  compilation_config='{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY"}'
++fi
++# agx-ai: BLOCK_SIZE (optional) is vLLM's --block-size: the attention block is rounded up to a multiple of it. MTP
++# depths 5-8 need a block that 12 divides (the QSA ring of the indexer; at depth 7 the block would be 3280 tokens):
++# BLOCK_SIZE=192 gives 3456, and VLLM_PREFIX_CACHE_RETENTION_INTERVAL must then be a multiple of 3456 (vLLM checks it).
++block_args=()
++[[ -z "${BLOCK_SIZE:-}" ]] || block_args=(--block-size "$BLOCK_SIZE")
++if [[ -z "${BLOCK_SIZE:-}" && ( "$KV_CACHE_DTYPE" == int8_per_token_head || "$KV_CACHE_DTYPE" == fp8_per_token_head ) ]]; then
+   (( VLLM_PREFIX_CACHE_RETENTION_INTERVAL % 3200 == 0 )) || {
+     echo "VLLM_PREFIX_CACHE_RETENTION_INTERVAL must be a multiple of 3200 with $KV_CACHE_DTYPE" >&2; exit 2; }
+ fi
+@@ -51,14 +85,49 @@
  done < <(python3 "$host_py" --env)
  python3 "$host_py" | sed 's/^/[qwen38-3090] /'
  
+-exec vllm serve "$model" \
 +# agx-ai: images and videos with the vision tower on the CPU (QWEN38_VISION=1, the default), or text only
 +# (QWEN38_VISION=0). The CPU needs ~1.4 ms per 16x16 patch, so the sizes are limited: each image to
 +# QWEN38_VISION_MAX_PIXELS, and each video to QWEN38_VISION_VIDEO_MAX_FRAMES frames (sampled at 2 per second, only
@@ -34,7 +78,23 @@ diff -ru a/usr/local/bin/qwen38-serve b/usr/local/bin/qwen38-serve
 +  mm_args=(--language-model-only)
 +fi
 +
- exec vllm serve "$model" \
++# agx-ai: with real-time CPU pool threads (QWEN38_CPU_EXPERTS_FIFO), no other thread of the serving processes may run
++# on the CPUs of the pool's and the loaders' threads, where a spinning real-time thread would starve it: all start on
++# the other CPUs (the pool's and the loaders' threads set their own). Not only on QWEN38_MAIN_CPUS: the CPU vision
++# tower's threads use the SMT siblings of the pool's cores too (an image took 12.3 instead of 8.2 s on 16 cores).
++launch=()
++if [[ -n "${QWEN38_CPU_EXPERTS_FIFO:-}" ]]; then
++  others=$(python3 -c 'import os
++from vllm.qwen38_host import format_cpus, parse_cpus
++cpus = set(os.sched_getaffinity(0))
++for name in ("QWEN38_CPU_EXPERTS_CPUS", "QWEN38_CPU_EXPERTS_LOADER_CPUS"):
++    spec = os.environ.get(name, "").strip()
++    if spec and spec != "auto":
++        cpus -= set(parse_cpus(spec))
++print(format_cpus(sorted(cpus)))')
++  launch=(taskset -c "$others")
++fi
++exec "${launch[@]}" vllm serve "$model" \
    --served-model-name "$SERVED_MODEL_NAME" \
    --host 0.0.0.0 --port "$PORT" \
    --tensor-parallel-size 1 \
@@ -47,10 +107,27 @@ diff -ru a/usr/local/bin/qwen38-serve b/usr/local/bin/qwen38-serve
    --load-format safetensors \
    --safetensors-load-strategy lazy \
    --max-parallel-loading-workers "$MAX_PARALLEL_LOADING_WORKERS" \
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py
---- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py	2026-10-26 19:55:26.627587255 +0000
-+++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py	2026-10-26 19:55:26.639852092 +0000
-@@ -80,6 +80,7 @@
+@@ -69,10 +138,11 @@
+   --kv-cache-memory-bytes "$KV_CACHE_MEMORY_BYTES" \
+   --enable-chunked-prefill \
+   --enable-prefix-caching \
++  ${block_args[@]+"${block_args[@]}"} \
+   --mamba-cache-mode align \
+   "$async_scheduling_arg" \
+   --disable-custom-all-reduce \
+-  --compilation-config '{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY"}' \
++  --compilation-config "$compilation_config" \
+   --trust-remote-code \
+   --enable-auto-tool-choice \
+   --tool-call-parser qwen3_coder \
+--- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py
+@@ -76,10 +76,12 @@
+ from vllm.v1.kv_cache_interface import MambaSpec
+ 
+ from ..config import Qwen3_8FlashNextConfig
++from . import abliteration  # agx-ai: QWEN38_ABLITERATION
+ from .hyperconnection import GatedResidual, HyperConnectionConfig
  from .low_latency_gemm import enable_qwen38next_low_latency_gemm
  from .ple_layer import Qwen3_8FlashNextPLELayer
  from .qsa import Qwen3_8FlashNextQSAAttention
@@ -58,7 +135,60 @@ diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next
  
  
  def without_modelopt_fp4(
-@@ -679,6 +680,10 @@
+@@ -168,6 +170,11 @@
+         super().__init__(vllm_config=vllm_config, prefix=prefix)
+         config = vllm_config.model_config.hf_text_config
+         self.n_shared_experts = int(config.shared_expert_intermediate_size > 0)
++        # agx-ai: the router for the pre-gating hints of the CPU experts (cpu_experts.py, QWEN38_CPU_EXPERTS_PREGATE);
++        # not the MTP layer's, whose prefix also gives layer index 0.
++        if "mtp" not in prefix:
++            from vllm.model_executor.layers.quantization.compressed_tensors.compressed_tensors_moe import cpu_experts
++            cpu_experts.register_gate(extract_layer_index(prefix), self.gate)
+ 
+ 
+ class Qwen3_8FlashNextDecoderLayer(nn.Module):
+@@ -279,6 +286,7 @@
+             hc_config,
+             prefix=maybe_prefix(prefix, "mlp_hyper_connection"),
+         )
++        abliteration.register(self, config.hidden_size, model_config.dtype)
+ 
+     def forward(
+         self,
+@@ -327,12 +335,15 @@
+             )
+         else:
+             raise ValueError("Invalid layer_type")
++        abliteration.project_(attn_out, self._abliteration_r)
+ 
+         mlp_hc = self.mlp_hyper_connection
+         hidden_states, block_input, injection = mlp_hc.combine_and_mix(
+             hidden_states, attn_out, injection
+         )
+         mlp_out = self.mlp(block_input)
++        # agx-ai: after the CPU's and the Radeon VII's experts have been added to the MoE output
++        abliteration.project_(mlp_out, self._abliteration_r)
+         return hidden_states, mlp_out, injection
+ 
+ 
+@@ -436,6 +447,7 @@
+             )
+         else:
+             self.embed_tokens = PPMissingLayer()
++        abliteration.register(self, config.hidden_size, vllm_config.model_config.dtype)
+ 
+         def get_layer(prefix: str) -> Qwen3_8FlashNextDecoderLayer:
+             layer_idx = extract_layer_index(prefix)
+@@ -493,7 +505,7 @@
+             self._mtp_hidden_buffer = None
+ 
+     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
+-        return self.embed_tokens(input_ids)
++        return abliteration.project_(self.embed_tokens(input_ids), self._abliteration_r)
+ 
+     def forward(
+         self,
+@@ -679,6 +691,10 @@
              self.lm_head = ParallelLMHead(
                  config.vocab_size,
                  config.hidden_size,
@@ -69,7 +199,7 @@ diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next
                  prefix=maybe_prefix(prefix, "lm_head"),
              )
          else:
-@@ -928,12 +933,18 @@
+@@ -928,12 +944,18 @@
              self._tokenizer = cached_tokenizer_from_config(vllm_config.model_config)
  
              with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -94,369 +224,6 @@ diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next
  
          self.use_deepstack = (
              not self.language_model_only
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/v1/sample/ops/topk_topp_sampler.py b/usr/local/lib/python3.12/dist-packages/vllm/v1/sample/ops/topk_topp_sampler.py
---- a/usr/local/lib/python3.12/dist-packages/vllm/v1/sample/ops/topk_topp_sampler.py
-+++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/sample/ops/topk_topp_sampler.py
-@@ -357,7 +357,10 @@
-             return apply_top_k_top_p_triton(logits, k, p)
-         return apply_top_k_top_p_pytorch(logits, k, p, allow_cpu_sync=True)
- 
--    if HAS_TRITON and logits.shape[0] >= 8:
-+    # agx-ai: the Triton kernel from 2 rows on (was 8): the rejection sampler of MTP 3 filters the target's 4 rows of
-+    # 248320 logits in every decode step, which took 919 us with the full sort and 248 us with Triton on an RTX 3090
-+    # (top_k 20, top_p 0.95; the same tokens kept).
-+    if HAS_TRITON and logits.shape[0] >= 2:
-         return apply_top_k_top_p_triton(logits, k, p)
- 
-     # Use pytorch sort implementation for small batch sizes.
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/draft_vocab.py b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/draft_vocab.py
---- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/draft_vocab.py
-+++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/draft_vocab.py
-@@ -31,7 +31,7 @@
- 
- 
- def local_top_pair(hidden_states, weight, shard_start, shard_end, ranges,
--                   *, scale=1.0, soft_cap=None):
-+                   *, scale=1.0, soft_cap=None, wscale=None):
-     """Return (logit, global token ID) per row; exclude shard padding."""
-     if scale <= 0:
-         raise ValueError("greedy draft reduction requires a positive scale")
-@@ -42,7 +42,10 @@
-             continue
-         # A view, never index_select/contiguous: no duplicate head allocation.
-         selected_weight = weight[start - shard_start:end - shard_start]
--        if (hidden_states.shape[0] <= 8 and hidden_states.dtype == torch.bfloat16
-+        if wscale is not None:  # agx-ai: int8 lm_head (QWEN38_INT8_SKINNY)
-+            from .triton_skinny import linear_i8
-+            logits = linear_i8(hidden_states, selected_weight, wscale[start - shard_start:end - shard_start])
-+        elif (hidden_states.shape[0] <= 8 and hidden_states.dtype == torch.bfloat16
-                 and selected_weight.is_contiguous() and hidden_states.is_contiguous()):
-             from .triton_skinny import skinny_mm
-             logits = skinny_mm(hidden_states, selected_weight)
-@@ -89,6 +92,7 @@
-         hidden_states, lm_head.weight, shard.org_vocab_start_index,
-         min(shard.org_vocab_end_index, processor.org_vocab_size), ranges,
-         scale=processor.scale, soft_cap=processor.soft_cap,
-+        wscale=getattr(lm_head.weight, "qscale", None),
-     )
-     if lm_head.tp_size > 1:
-         pair = all_gather(pair, dim=-1)
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/low_latency_gemm.py b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/low_latency_gemm.py
---- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/low_latency_gemm.py
-+++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/low_latency_gemm.py
-@@ -101,6 +101,38 @@
-     )
- 
- 
-+import os as _os
-+# agx-ai: QWEN38_INT8_SKINNY=1 stores the weights of the skinny-GEMM modules whose names contain one of
-+# QWEN38_INT8_SKINNY_MODULES (comma-separated, default "lm_head") in int8 with one scale per row and 128 inputs.
-+# Only the heads gain: in CUDA graphs on the RTX 3090, the lm_head takes 791 instead of 1483 us per decode step and
-+# each of MTP's 3 drafts 211 instead of 399 us (its reduced vocabulary is a view of the same weight), while the small
-+# projections of the layers are bound by latency, not by their weight reads, and were not faster (some slower).
-+_INT8_SKINNY = _os.environ.get("QWEN38_INT8_SKINNY", "0") == "1"
-+_INT8_MODULES = [p for p in _os.environ.get("QWEN38_INT8_SKINNY_MODULES", "lm_head").split(",") if p]
-+
-+
-+def _quantize_layer_i8(layer: nn.Module) -> None:
-+    """agx-ai: replace the BF16 weight of a skinny-GEMM module by int8 with one scale per row and 128 inputs (the
-+    attribute `qscale` of the new parameter), which apply() and the reduced draft head (draft_vocab.py) use."""
-+    weight = getattr(layer, "weight", None)
-+    if weight is None or weight.dtype != torch.bfloat16 or not weight.is_cuda or weight.dim() != 2:
-+        return
-+    name = getattr(layer, "_qwen38_name", "") or getattr(layer, "prefix", "")
-+    if not any(p in name for p in _INT8_MODULES):
-+        return
-+    from .triton_skinny import quantize_rows_i8
-+    q, scale = quantize_rows_i8(weight.data)
-+    param = nn.Parameter(q, requires_grad=False)
-+    param.qscale = scale
-+    for attr in ("weight_loader", "output_dim", "input_dim"):
-+        if hasattr(weight, attr):
-+            setattr(param, attr, getattr(weight, attr))
-+    del layer.weight
-+    layer.weight = param
-+    del weight
-+    torch.cuda.empty_cache()
-+
-+
- class _Qwen38NextLowLatencyApply:
-     def apply(
-         self,
-@@ -108,10 +140,19 @@
-         x: torch.Tensor,
-         bias: torch.Tensor | None = None,
-     ) -> torch.Tensor:
-+        scale = getattr(layer.weight, "qscale", None)
-+        if scale is not None:
-+            out = torch.ops.vllm.qwen3_8_flash_next_low_latency_gemm_i8(x, layer.weight, scale)
-+            return out if bias is None else out + bias
-         if bias is None and not envs.VLLM_BATCH_INVARIANT:
-             return torch.ops.vllm.qwen3_8_flash_next_low_latency_gemm(x, layer.weight)
-         return super().apply(layer, x, bias)  # type: ignore[misc]
- 
-+    def process_weights_after_loading(self, layer: nn.Module) -> None:
-+        super().process_weights_after_loading(layer)  # type: ignore[misc]
-+        if _INT8_SKINNY:
-+            _quantize_layer_i8(layer)
-+
- 
- class Qwen38NextLowLatencyLinearMethod(
-     _Qwen38NextLowLatencyApply, UnquantizedLinearMethod
-@@ -159,6 +200,24 @@
- )
- 
- 
-+def _qwen38next_low_latency_gemm_i8(x: torch.Tensor, weight: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-+    from .triton_skinny import linear_i8
-+    return linear_i8(x, weight, scale)
-+
-+
-+def _qwen38next_low_latency_gemm_i8_fake(
-+    x: torch.Tensor, weight: torch.Tensor, scale: torch.Tensor
-+) -> torch.Tensor:
-+    return x.new_empty((*x.shape[:-1], weight.shape[0]))
-+
-+
-+direct_register_custom_op(
-+    op_name="qwen3_8_flash_next_low_latency_gemm_i8",
-+    op_func=_qwen38next_low_latency_gemm_i8,
-+    fake_impl=_qwen38next_low_latency_gemm_i8_fake,
-+)
-+
-+
- def enable_qwen38next_low_latency_gemm(
-     module: nn.Module,
-     dtype: torch.dtype,
-@@ -179,10 +238,12 @@
-                 continue
-             child.quant_method = (Qwen38NextLowLatencyLinearMethod() if is_linear
-                                   else Qwen38NextLowLatencyEmbeddingMethod())
-+            child._qwen38_name = next((n for n, m in module.named_modules() if m is child), "")
-             shapes.append(tuple(weight.shape))
-         from collections import Counter
--        log.warning("Triton skinny GEMM enabled for %d modules: %s", len(shapes),
--                    sorted(Counter(shapes).items()))
-+        log.warning("Triton skinny GEMM enabled for %d modules: %s%s", len(shapes),
-+                    sorted(Counter(shapes).items()),
-+                    " (int8 weights after loading, QWEN38_INT8_SKINNY=1)" if _INT8_SKINNY else "")
-         return
-     if dtype != torch.bfloat16 or not _is_sm103():
-         return
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/triton_skinny.py b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/triton_skinny.py
---- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/triton_skinny.py
-+++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/triton_skinny.py
-@@ -106,3 +106,99 @@
-         _reduce_kernel[(triton.cdiv(n, 128),)](part, out, m, n, out.stride(0), BLOCK_M=16,
-                                                 BLOCK_N=128, SPLIT_K=split, num_warps=4)
-     return out
-+
-+
-+# agx-ai: int8 weights with one FP32 scale per output row and group of GROUP_K (128) inputs (QWEN38_INT8_SKINNY=1,
-+# low_latency_gemm.py). The lm_head is bound by its weight reads, and int8 halves them; int8 -> BF16 is exact, and
-+# each group's scale is applied to the group's FP32 dot product (per-row scales alone: KL divergence 1.5 times the
-+# noise floor in the retrieval test).
-+GROUP_K = 128
-+@triton.jit
-+def _skinny_dot_i8_kernel(x_ptr, w_ptr, s_ptr, out_ptr, part_ptr, M, N, K,
-+                          stride_xm, stride_wn, stride_om, stride_sn,
-+                          K_PER_SPLIT: tl.constexpr, BLOCK_N: tl.constexpr,
-+                          BLOCK_K: tl.constexpr, SPLIT_K: tl.constexpr, STAGES: tl.constexpr):
-+    pid_n = tl.program_id(0)
-+    pid_k = tl.program_id(1)
-+    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-+    offs_m = tl.arange(0, 16)
-+    n_mask = offs_n < N
-+    m_mask = offs_m < M
-+    acc = tl.zeros((16, BLOCK_N), dtype=tl.float32)
-+    k_start = pid_k * K_PER_SPLIT
-+    for k0 in tl.range(0, K_PER_SPLIT, BLOCK_K, num_stages=STAGES):
-+        offs_k = k_start + k0 + tl.arange(0, BLOCK_K)
-+        k_mask = offs_k < K
-+        w = tl.load(w_ptr + offs_n[:, None] * stride_wn + offs_k[None, :],
-+                    mask=n_mask[:, None] & k_mask[None, :], other=0,
-+                    eviction_policy='evict_first').to(tl.bfloat16)
-+        x = tl.load(x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :],
-+                    mask=m_mask[:, None] & k_mask[None, :], other=0.0)
-+        # One FP32 scale per row and group of BLOCK_K inputs, applied to the group's FP32 dot product.
-+        scale = tl.load(s_ptr + offs_n * stride_sn + (k_start + k0) // BLOCK_K, mask=n_mask, other=0.0)
-+        acc += tl.dot(x, tl.trans(w)) * scale[None, :]
-+    if SPLIT_K == 1:
-+        tl.store(out_ptr + offs_m[:, None] * stride_om + offs_n[None, :],
-+                 acc.to(out_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
-+    else:
-+        base = part_ptr + pid_k * (16 * N)
-+        tl.store(base + offs_m[:, None] * N + offs_n[None, :], acc,
-+                 mask=m_mask[:, None] & n_mask[None, :])
-+
-+
-+def skinny_mm_i8(x, w, scale):
-+    """x [M <= 8, K] BF16, w [N, K] int8, scale [N, K / GROUP_K] FP32 -> [M, N] BF16."""
-+    m, k = x.shape
-+    n = w.shape[0]
-+    bn, _, split, stages = config_for(n, k)
-+    bk = GROUP_K
-+    assert k % GROUP_K == 0 and scale.shape == (n, k // GROUP_K)
-+    out = torch.empty((m, n), dtype=x.dtype, device=x.device)
-+    k_per_split = triton.cdiv(triton.cdiv(k, split), bk) * bk
-+    part = out
-+    if split > 1:
-+        key = (x.device, split * 16 * n)
-+        part = _workspace.get(key)
-+        if part is None:
-+            part = torch.empty(split * 16 * n, dtype=torch.float32, device=x.device)
-+            _workspace[key] = part
-+    _skinny_dot_i8_kernel[(triton.cdiv(n, bn), split)](
-+        x, w, scale, out, part, m, n, k, x.stride(0), w.stride(0), out.stride(0), scale.stride(0),
-+        K_PER_SPLIT=k_per_split, BLOCK_N=bn, BLOCK_K=bk, SPLIT_K=split,
-+        STAGES=stages, num_warps=4)
-+    if split > 1:
-+        _reduce_kernel[(triton.cdiv(n, 128),)](part, out, m, n, out.stride(0), BLOCK_M=16,
-+                                                BLOCK_N=128, SPLIT_K=split, num_warps=4)
-+    return out
-+
-+
-+def linear_i8(x, w, scale, chunk_rows=32768):
-+    """F.linear with an int8 weight and per-row scales: the skinny kernel for up to 8 rows, else the weight
-+    dequantized in chunks of rows (the lm_head would be 1.27 GB in BF16)."""
-+    lead = x.shape[:-1]
-+    x2 = x.reshape(-1, x.shape[-1])
-+    if x2.shape[0] <= MAX_M and x2.dtype == torch.bfloat16 and x2.is_contiguous():
-+        return skinny_mm_i8(x2, w, scale).reshape(*lead, w.shape[0])
-+    parts = []
-+    for r0 in range(0, w.shape[0], chunk_rows):
-+        wc = w[r0:r0 + chunk_rows]
-+        sc = scale[r0:r0 + chunk_rows]
-+        wd = (wc.view(wc.shape[0], -1, GROUP_K).float() * sc[:, :, None]).reshape(wc.shape).to(x2.dtype)
-+        parts.append(torch.nn.functional.linear(x2, wd))
-+    out = parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
-+    return out.reshape(*lead, w.shape[0])
-+
-+
-+def quantize_rows_i8(w, chunk_rows=16384):
-+    """Symmetric int8 per output row and group of GROUP_K inputs: (int8 [N, K], FP32 scale [N, K / GROUP_K]), in
-+    chunks of rows to bound the temporaries."""
-+    n, k = w.shape
-+    assert k % GROUP_K == 0
-+    q = torch.empty(w.shape, dtype=torch.int8, device=w.device)
-+    s = torch.empty((n, k // GROUP_K), dtype=torch.float32, device=w.device)
-+    for r0 in range(0, n, chunk_rows):
-+        wf = w[r0:r0 + chunk_rows].float().view(-1, k // GROUP_K, GROUP_K)
-+        sc = wf.abs().amax(dim=2).clamp(min=1e-30) / 127.0
-+        q[r0:r0 + chunk_rows] = torch.round(wf / sc[:, :, None]).clamp(-127, 127).to(torch.int8).view(-1, k)
-+        s[r0:r0 + chunk_rows] = sc
-+    return q, s
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/v1/ple_offload/connector.py b/usr/local/lib/python3.12/dist-packages/vllm/v1/ple_offload/connector.py
---- a/usr/local/lib/python3.12/dist-packages/vllm/v1/ple_offload/connector.py
-+++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/ple_offload/connector.py
-@@ -455,7 +455,10 @@
-             num_reqs=num_reqs,
-         )
-         if self.tp_rank == 0:
--            self._request_queue.put_nowait(request)
-+            # agx-ai: wait for the request thread to take the previous step's request instead of failing (put_nowait on
-+            # the queue of 1 raised queue.Full and killed the engine when other programs loaded the serving processes'
-+            # CPUs and the request thread fell one decode step behind).
-+            self._request_queue.put(request, timeout=60)
- 
-         if not getattr(self, "_qwen38_stale_ready_possible", True):
-             return
-diff -ru a/usr/local/bin/qwen38-serve b/usr/local/bin/qwen38-serve
---- a/usr/local/bin/qwen38-serve
-+++ b/usr/local/bin/qwen38-serve
-@@ -71,7 +71,23 @@
-   mm_args=(--language-model-only)
- fi
- 
--exec vllm serve "$model" \
-+# agx-ai: with real-time CPU pool threads (QWEN38_CPU_EXPERTS_FIFO), no other thread of the serving processes may run
-+# on the CPUs of the pool's and the loaders' threads, where a spinning real-time thread would starve it: all start on
-+# the other CPUs (the pool's and the loaders' threads set their own). Not only on QWEN38_MAIN_CPUS: the CPU vision
-+# tower's threads use the SMT siblings of the pool's cores too (an image took 12.3 instead of 8.2 s on 16 cores).
-+launch=()
-+if [[ -n "${QWEN38_CPU_EXPERTS_FIFO:-}" ]]; then
-+  others=$(python3 -c 'import os
-+from vllm.qwen38_host import format_cpus, parse_cpus
-+cpus = set(os.sched_getaffinity(0))
-+for name in ("QWEN38_CPU_EXPERTS_CPUS", "QWEN38_CPU_EXPERTS_LOADER_CPUS"):
-+    spec = os.environ.get(name, "").strip()
-+    if spec and spec != "auto":
-+        cpus -= set(parse_cpus(spec))
-+print(format_cpus(sorted(cpus)))')
-+  launch=(taskset -c "$others")
-+fi
-+exec "${launch[@]}" vllm serve "$model" \
-   --served-model-name "$SERVED_MODEL_NAME" \
-   --host 0.0.0.0 --port "$PORT" \
-   --tensor-parallel-size 1 \
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py
---- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py
-+++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py
-@@ -169,6 +169,11 @@
-         super().__init__(vllm_config=vllm_config, prefix=prefix)
-         config = vllm_config.model_config.hf_text_config
-         self.n_shared_experts = int(config.shared_expert_intermediate_size > 0)
-+        # agx-ai: the router for the pre-gating hints of the CPU experts (cpu_experts.py, QWEN38_CPU_EXPERTS_PREGATE);
-+        # not the MTP layer's, whose prefix also gives layer index 0.
-+        if "mtp" not in prefix:
-+            from vllm.model_executor.layers.quantization.compressed_tensors.compressed_tensors_moe import cpu_experts
-+            cpu_experts.register_gate(extract_layer_index(prefix), self.gate)
- 
- 
- class Qwen3_8FlashNextDecoderLayer(nn.Module):
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py
---- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py
-+++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/model.py
-@@ -76,6 +76,7 @@
- from vllm.v1.kv_cache_interface import MambaSpec
- 
- from ..config import Qwen3_8FlashNextConfig
-+from . import abliteration  # agx-ai: QWEN38_ABLITERATION
- from .hyperconnection import GatedResidual, HyperConnectionConfig
- from .low_latency_gemm import enable_qwen38next_low_latency_gemm
- from .ple_layer import Qwen3_8FlashNextPLELayer
-@@ -285,6 +286,7 @@
-             hc_config,
-             prefix=maybe_prefix(prefix, "mlp_hyper_connection"),
-         )
-+        abliteration.register(self, config.hidden_size, model_config.dtype)
- 
-     def forward(
-         self,
-@@ -333,12 +335,15 @@
-             )
-         else:
-             raise ValueError("Invalid layer_type")
-+        abliteration.project_(attn_out, self._abliteration_r)
- 
-         mlp_hc = self.mlp_hyper_connection
-         hidden_states, block_input, injection = mlp_hc.combine_and_mix(
-             hidden_states, attn_out, injection
-         )
-         mlp_out = self.mlp(block_input)
-+        # agx-ai: after the CPU's and the Radeon VII's experts have been added to the MoE output
-+        abliteration.project_(mlp_out, self._abliteration_r)
-         return hidden_states, mlp_out, injection
- 
- 
-@@ -442,6 +447,7 @@
-             )
-         else:
-             self.embed_tokens = PPMissingLayer()
-+        abliteration.register(self, config.hidden_size, vllm_config.model_config.dtype)
- 
-         def get_layer(prefix: str) -> Qwen3_8FlashNextDecoderLayer:
-             layer_idx = extract_layer_index(prefix)
-@@ -499,7 +505,7 @@
-             self._mtp_hidden_buffer = None
- 
-     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
--        return self.embed_tokens(input_ids)
-+        return abliteration.project_(self.embed_tokens(input_ids), self._abliteration_r)
- 
-     def forward(
-         self,
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/mtp.py b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/mtp.py
 --- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/mtp.py
 +++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/mtp.py
 @@ -46,6 +46,7 @@
@@ -484,7 +251,83 @@ diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next
  
      def forward(
          self,
-diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/ple_layer.py b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/ple_layer.py
+--- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/draft_vocab.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/draft_vocab.py
+@@ -31,7 +31,7 @@
+ 
+ 
+ def local_top_pair(hidden_states, weight, shard_start, shard_end, ranges,
+-                   *, scale=1.0, soft_cap=None):
++                   *, scale=1.0, soft_cap=None, wscale=None):
+     """Return (logit, global token ID) per row; exclude shard padding."""
+     if scale <= 0:
+         raise ValueError("greedy draft reduction requires a positive scale")
+@@ -42,7 +42,10 @@
+             continue
+         # A view, never index_select/contiguous: no duplicate head allocation.
+         selected_weight = weight[start - shard_start:end - shard_start]
+-        if (hidden_states.shape[0] <= 8 and hidden_states.dtype == torch.bfloat16
++        if wscale is not None:  # agx-ai: int8 lm_head (QWEN38_INT8_SKINNY)
++            from .int8_skinny import linear_i8
++            logits = linear_i8(hidden_states, selected_weight, wscale[start - shard_start:end - shard_start])
++        elif (hidden_states.shape[0] <= 8 and hidden_states.dtype == torch.bfloat16
+                 and selected_weight.is_contiguous() and hidden_states.is_contiguous()):
+             from .triton_skinny import skinny_mm
+             logits = skinny_mm(hidden_states, selected_weight)
+@@ -89,6 +92,7 @@
+         hidden_states, lm_head.weight, shard.org_vocab_start_index,
+         min(shard.org_vocab_end_index, processor.org_vocab_size), ranges,
+         scale=processor.scale, soft_cap=processor.soft_cap,
++        wscale=getattr(lm_head.weight, "qscale", None),
+     )
+     if lm_head.tp_size > 1:
+         pair = all_gather(pair, dim=-1)
+--- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/low_latency_gemm.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/low_latency_gemm.py
+@@ -23,6 +23,8 @@
+ from vllm.platforms import current_platform
+ from vllm.utils.torch_utils import direct_register_custom_op
+ 
++from .int8_skinny import INT8_SKINNY, quantize_layer_i8  # agx-ai: also registers its custom op
++
+ QWEN38NEXT_GEMM_PLANS: dict[tuple[int, int], dict[int, SkinnyGemmConfig]] = {
+     # GDN fused QKVZ projection, TP=4.
+     (4096, 2560): {
+@@ -108,10 +110,19 @@
+         x: torch.Tensor,
+         bias: torch.Tensor | None = None,
+     ) -> torch.Tensor:
++        scale = getattr(layer.weight, "qscale", None)
++        if scale is not None:
++            out = torch.ops.vllm.qwen3_8_flash_next_low_latency_gemm_i8(x, layer.weight, scale)
++            return out if bias is None else out + bias
+         if bias is None and not envs.VLLM_BATCH_INVARIANT:
+             return torch.ops.vllm.qwen3_8_flash_next_low_latency_gemm(x, layer.weight)
+         return super().apply(layer, x, bias)  # type: ignore[misc]
+ 
++    def process_weights_after_loading(self, layer: nn.Module) -> None:
++        super().process_weights_after_loading(layer)  # type: ignore[misc]
++        if INT8_SKINNY:
++            quantize_layer_i8(layer)
++
+ 
+ class Qwen38NextLowLatencyLinearMethod(
+     _Qwen38NextLowLatencyApply, UnquantizedLinearMethod
+@@ -179,10 +190,12 @@
+                 continue
+             child.quant_method = (Qwen38NextLowLatencyLinearMethod() if is_linear
+                                   else Qwen38NextLowLatencyEmbeddingMethod())
++            child._qwen38_name = next((n for n, m in module.named_modules() if m is child), "")
+             shapes.append(tuple(weight.shape))
+         from collections import Counter
+-        log.warning("Triton skinny GEMM enabled for %d modules: %s", len(shapes),
+-                    sorted(Counter(shapes).items()))
++        log.warning("Triton skinny GEMM enabled for %d modules: %s%s", len(shapes),
++                    sorted(Counter(shapes).items()),
++                    " (int8 weights after loading, QWEN38_INT8_SKINNY=1)" if INT8_SKINNY else "")
+         return
+     if dtype != torch.bfloat16 or not _is_sm103():
+         return
 --- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/ple_layer.py
 +++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/ple_layer.py
 @@ -56,6 +56,7 @@
@@ -511,3 +354,58 @@ diff -ru a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next
          token_count = hidden_states.shape[0]
          key = key.reshape(token_count, self.hc_count, self.hidden_size)
          query = hidden_states.reshape(token_count, self.hc_count, self.hidden_size)
+--- a/usr/local/lib/python3.12/dist-packages/vllm/v1/ple_offload/connector.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/ple_offload/connector.py
+@@ -455,7 +455,10 @@
+             num_reqs=num_reqs,
+         )
+         if self.tp_rank == 0:
+-            self._request_queue.put_nowait(request)
++            # agx-ai: wait for the request thread to take the previous step's request instead of failing (put_nowait on
++            # the queue of 1 raised queue.Full and killed the engine when other programs loaded the serving processes'
++            # CPUs and the request thread fell one decode step behind).
++            self._request_queue.put(request, timeout=60)
+ 
+         if not getattr(self, "_qwen38_stale_ready_possible", True):
+             return
+--- a/usr/local/lib/python3.12/dist-packages/vllm/v1/sample/ops/topk_topp_sampler.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/sample/ops/topk_topp_sampler.py
+@@ -357,7 +357,10 @@
+             return apply_top_k_top_p_triton(logits, k, p)
+         return apply_top_k_top_p_pytorch(logits, k, p, allow_cpu_sync=True)
+ 
+-    if HAS_TRITON and logits.shape[0] >= 8:
++    # agx-ai: the Triton kernel from 2 rows on (was 8): the rejection sampler of MTP 3 filters the target's 4 rows of
++    # 248320 logits in every decode step, which took 919 us with the full sort and 248 us with Triton on an RTX 3090
++    # (top_k 20, top_p 0.95; the same tokens kept).
++    if HAS_TRITON and logits.shape[0] >= 2:
+         return apply_top_k_top_p_triton(logits, k, p)
+ 
+     # Use pytorch sort implementation for small batch sizes.
+--- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
+@@ -10,6 +10,15 @@
+ from torch import nn
+ 
+ from vllm import _custom_ops as ops
++
++# agx-ai: QWEN38_GDN_MTP_TRITON=1 runs the MTP decode step of the Gated DeltaNet layers with the Triton port of
++# vLLM 0.34 (agx_gdn_mtp_triton.py, more programs per layer) instead of the CUDA op.
++if os.environ.get("QWEN38_GDN_MTP_TRITON", "0") == "1":
++    from vllm.model_executor.layers.mamba.gdn.agx_gdn_mtp_triton import (
++        fused_gdn_decode_post_conv_mtp_triton as _agx_gdn_mtp,
++    )
++else:
++    _agx_gdn_mtp = None
+ from vllm import envs
+ from vllm._aiter_ops import rocm_aiter_ops
+ from vllm.config import (
+@@ -1768,7 +1777,7 @@
+         assert num_accepted_tokens is not None
+ 
+         num_requests = attn_metadata.num_spec_decodes
+-        ops.fused_gdn_decode_post_conv_mtp(
++        (_agx_gdn_mtp or ops.fused_gdn_decode_post_conv_mtp)(  # agx-ai
+             mixed_qkv=mixed_qkv,
+             a=a,
+             b=b,

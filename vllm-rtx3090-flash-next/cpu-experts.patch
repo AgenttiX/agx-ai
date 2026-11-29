@@ -1,0 +1,213 @@
+--- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/cpu_experts.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/cpu_experts.py
+@@ -19,7 +19,9 @@
+ 
+ logger = init_logger(__name__)
+ L, E = 48, 512
+-REQ_BYTES, RESP_BYTES = 41472, 41088
++# agx-ai (2026-11-26): up to 8 tokens per decode step and x in BF16 (cpu_moe.cpp, decode_layout); was 41472, 41088.
++MAXT = 8
++REQ_BYTES, RESP_BYTES = 768 + 2 * MAXT * 2560, 64 + 4 * MAXT * 2560
+ _PARTS = (("gate_proj", "qweight"), ("gate_proj", "scales"), ("up_proj", "qweight"),
+           ("up_proj", "scales"), ("down_proj", "qweight"), ("down_proj", "scales"))
+ _HOT: dict[int, list[int]] = {}
+@@ -31,6 +33,19 @@
+     return os.environ.get("QWEN38_CPU_EXPERTS") == "1"
+ 
+ 
++# agx-ai: pre-gating hints (QWEN38_CPU_EXPERTS_PREGATE=1): after submitting layer l, the GPU applies layer l+1's router
++# to layer l's MoE input and sends the top 10 experts of each token to the CPU, which prefetches the predicted CPU
++# experts of layer l+1 into its L3 cache instead of those of the previous step (cpu_moe.cpp, post_prefetch).
++_PREGATE = os.environ.get("QWEN38_CPU_EXPERTS_PREGATE", "0") == "1"
++_GATES: dict[int, torch.nn.Module] = {}
++HINT_BYTES = 512  # agx-ai: ids int32[80] (8 tokens)
++
++
++def register_gate(layer: int, gate: torch.nn.Module) -> None:
++    """The router of a decoder layer (the model's MoE blocks register theirs; the first one per layer counts)."""
++    _GATES.setdefault(int(layer), gate)
++
++
+ def register_hot_set(layer: int, global_ids) -> None:
+     _HOT[int(layer)] = [int(g) for g in global_ids]
+ 
+@@ -48,7 +63,7 @@
+     build = os.environ.get("QWEN38_CPU_EXPERTS_BUILD", "/root/.cache/qwen38/cpu_experts")
+     os.makedirs(build, exist_ok=True)
+     return load("qwen38_cpu_experts", [os.path.join(here, "cpu_moe.cpp"), os.path.join(here, "bridge_cuda.cu")],
+-                extra_cflags=["-O3", "-mavx2", "-mfma", "-mf16c", "-DPF_ROWS=6", "-DWITH_BRIDGE"],
++                extra_cflags=["-O3", "-mavx2", "-mfma", "-mf16c", "-mtune=znver2", "-DPF_ROWS=6", "-DWITH_BRIDGE"],
+                 extra_cuda_cflags=["-O3", "-gencode=arch=compute_86,code=sm_86",
+                                    "-gencode=arch=compute_86,code=compute_86"],
+                 build_directory=build, verbose=verbose)
+@@ -103,6 +118,15 @@
+         self.skip = torch.zeros(L, E, dtype=torch.uint8)
+         for l, ids in _HOT.items():
+             self.skip[l, ids] = 1
++        # agx-ai: the hot experts, for the Radeon VII worker's automatic re-ranking (rvii_experts/rerank.py)
++        try:
++            self.skip.numpy().tofile("/dev/shm/qwen38-hot.bin.tmp")
++            os.replace("/dev/shm/qwen38-hot.bin.tmp", "/dev/shm/qwen38-hot.bin")
++        except OSError as e:
++            logger.warning("CPU experts: cannot write /dev/shm/qwen38-hot.bin: %s", e)
++        layout = list(self.ext.decode_layout())
++        if layout != [REQ_BYTES, RESP_BYTES, MAXT, HINT_BYTES]:
++            raise RuntimeError(f"CPU experts: the kernel's decode layout {layout} differs from cpu_experts.py's")
+         self.req = torch.zeros(L * REQ_BYTES, dtype=torch.uint8).pin_memory()
+         self.resp = torch.zeros(L * RESP_BYTES, dtype=torch.uint8).pin_memory()
+         self.req_addr, self.resp_addr = self.req.data_ptr(), self.resp.data_ptr()
+@@ -111,6 +135,12 @@
+         self.req_big = torch.zeros(req_big, dtype=torch.uint8).pin_memory()
+         self.resp_big = torch.zeros(resp_big, dtype=torch.uint8).pin_memory()
+         self.counter = torch.zeros(1, dtype=torch.int64, device=torch.cuda.current_device())
++        self.hints = None
++        if _PREGATE:
++            self.hints = torch.zeros(L * HINT_BYTES, dtype=torch.uint8).pin_memory()
++            self.hint_addr = self.hints.data_ptr()
++            self.ext.set_hints(self.hint_addr)
++            logger.info("CPU experts: pre-gating hints for the prefetch, routers of %d layers", len(_GATES))
+         # Pool and serving-process CPUs: QWEN38_CPU_EXPERTS_CPUS / QWEN38_MAIN_CPUS, or derived from the host
+         # topology (qwen38_host.py: the pool spans every L3 domain, since bandwidth scales with CCDs, not cores).
+         cpus = qwen38_host.pool_cpus()
+@@ -146,6 +176,13 @@
+         self.ext.bridge_submit(x.contiguous(), topk_ids.contiguous(), w.contiguous(),
+                                self.req_addr + REQ_BYTES * layer, self.counter, layer, layer == 0,
+                                0 if mask is None else mask.data_ptr())
++        if self.hints is not None and layer + 1 < L and x.dim() == 2 and x.shape[0] <= MAXT:
++            gate = _GATES.get(layer + 1)
++            weight = getattr(gate, "weight", None)
++            if weight is not None and weight.dtype == x.dtype and weight.shape[1] == x.shape[1]:
++                ids = torch.topk(torch.nn.functional.linear(x, weight), 10, dim=-1).indices
++                self.ext.bridge_hint(ids.contiguous(), self.hint_addr + HINT_BYTES * (layer + 1), self.counter,
++                                     layer + 1)
+ 
+     def wait_add(self, out, layer: int, extra=None):
+         """extra: optional FP32 [T, H] on the GPU, added together with the CPU result."""
+--- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/expert_store.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/expert_store.py
+@@ -93,11 +93,25 @@
+             slots += len(self.cold[l])
+         self.num_slots = slots
+         self.nbytes = slots * SLOT
+-        # MAP_PRIVATE anonymous: eligible for transparent huge pages (a shared anonymous map is shmem).
+-        self.arena = mmap.mmap(-1, self.nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,
+-                               prot=mmap.PROT_READ | mmap.PROT_WRITE)
++        # agx-ai: QWEN38_EXPERT_STORE_HUGETLB=1G takes the arena from the host's reserved 1 GiB huge pages
++        # (hugepagesz=1G hugepages=N at boot, or nr_hugepages of hugepages-1048576kB), so that its huge pages do not
++        # depend on how fragmented the RAM is; if there are not enough free, it falls back to transparent huge pages.
++        self.hugetlb = False
++        if os.environ.get("QWEN38_EXPERT_STORE_HUGETLB", "0").upper() in ("1G", "1"):
++            size_1g = -(-self.nbytes // 2**30) * 2**30
++            try:
++                self.arena = mmap.mmap(-1, size_1g, prot=mmap.PROT_READ | mmap.PROT_WRITE,
++                                       flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | 0x40000 | (30 << 26))
++                self.hugetlb = True  # MAP_HUGETLB | MAP_HUGE_1GB: the pages are reserved by the mapping
++            except OSError as e:
++                logger.warning("Expert store: no %d free 1 GiB huge pages (%s); using transparent huge pages",
++                               size_1g // 2**30, e)
++        if not self.hugetlb:
++            # MAP_PRIVATE anonymous: eligible for transparent huge pages (a shared anonymous map is shmem).
++            self.arena = mmap.mmap(-1, self.nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,
++                                   prot=mmap.PROT_READ | mmap.PROT_WRITE)
+         for advice in ("MADV_HUGEPAGE", "MADV_DONTFORK"):
+-            if hasattr(mmap, advice):
++            if hasattr(mmap, advice) and not (self.hugetlb and advice == "MADV_HUGEPAGE"):
+                 self.arena.madvise(getattr(mmap, advice))
+         self.base = torch.frombuffer(self.arena, dtype=torch.uint8).data_ptr()
+         # Fault the whole arena in first (huge-page faults compact memory as needed), before the page cache
+@@ -142,7 +156,7 @@
+         t1 = time.perf_counter()
+         # Whatever still sits on 4K pages: collapse into huge pages now (MADV_COLLAPSE copies into freshly
+         # compacted 2 MB pages), before cudaHostRegister pins the physical pages.
+-        if os.environ.get("QWEN38_EXPERT_STORE_COLLAPSE", "1") == "1":
++        if os.environ.get("QWEN38_EXPERT_STORE_COLLAPSE", "1") == "1" and not self.hugetlb:
+             _madvise_chunks(self.base, self.nbytes, _MADV_COLLAPSE)
+         t_col = time.perf_counter() - t1
+         t1 = time.perf_counter()
+@@ -211,6 +225,9 @@
+                     self.gpu_addr[l, e] = self.base + sl * SLOT
+         tail_n = sum(map(len, self.tail))
+         huge = _anon_huge_kib()
++        if self.hugetlb:
++            huge_pop = huge = self.nbytes // 1024
++            logger.info("Expert store: the arena is on %d reserved 1 GiB huge pages", len(self.arena) // 2**30)
+         logger.info("Expert store: %d cold experts in the arena (%d-%d per layer), %.2f GiB; huge pages %.1f GiB "
+                     "after prefault (%.1f s), %.1f GiB after fill + collapse (%.1f s); filled %.2f GiB in %.1f s, "
+                     "pinned in %.1f s; %d tail experts (%.2f GiB) on NVMe",
+--- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/stream_v2.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/stream_v2.py
+@@ -325,11 +325,16 @@
+         host.fill(-1)
+         slot_of = self.store.slot_of.numpy().copy()
+         counts = _usage.keep_sets() if _usage is not None else None
++        # agx-ai: the Radeon VII worker's experts for this step (not streamed), if it is used (rvii_prefill.py)
++        from . import rvii_prefill
++        rvii = rvii_prefill.plan()
+         self.items = []
+         row = 0
+         for index in self.order:
+             entry = _layers[index]
+             cold = self.store.cold_all[index]
++            if rvii is not None:
++                cold = [e for e in cold if e not in rvii[index]]
+             so = slot_of[index]
+             arena = sorted((int(so[e]), e) for e in cold if so[e] >= 0)
+             tail = [e for e in cold if so[e] < 0]
+@@ -613,9 +618,15 @@
+         svc = cpu_experts.service() if cpu_experts.enabled() else None
+         if svc is not None and getattr(svc, "dynamic", False):
+             svc.ext.arena_begin_prefill()
++        from . import rvii_prefill
++        rvii_prefill.chunk_tokens(x.shape[0])  # agx-ai: the worker is used only for chunks that fit it
+         state.plan()
+     groups = entry.groups
+     prof = _prof
++    from . import rvii_prefill
++    rvii = rvii_prefill.active()
++    if rvii:
++        rvii_prefill.submit(index, x, topk_ids, topk_weights)  # agx-ai: the Radeon VII's share of this layer
+     # Start this layer's first DMAs before the hot GEMM so they overlap it.
+     state.issue(groups[0].pos)
+     state.issue(groups[0].pos + 1)
+@@ -668,6 +679,10 @@
+             prof.mark("cold")
+         _run_experts(staged, x, topk_ids, topk_weights, w13h, w2h, state.emap_dev[entry.tail_row], acc,
+                      activation)
++    if rvii:
++        if prof:
++            prof.mark("rvii")
++        rvii_prefill.wait_add(acc)
+     if prof:
+         prof.mark("reduce")
+     out = acc.to(x.dtype)
+--- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/gpu_share.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/gpu_share.py
+@@ -17,7 +17,7 @@
+ 
+ FRAC = float(os.environ.get("QWEN38_GPU_SHARE_FRAC", "0"))
+ K_MAX = int(os.environ.get("QWEN38_GPU_SHARE_KMAX", "8"))
+-H, I, TOPK, MAXT = 2560, 640, 10, 4
++H, I, TOPK, MAXT = 2560, 640, 10, 8  # agx-ai: 8 tokens per decode step (was 4)
+ # slot layout (expert_store.PARTS): gate q, up q, down q, gate s, up s, down s
+ OFF_GQ, OFF_UQ, OFF_DQ, OFF_GS, OFF_US, OFF_DS = 0, 819200, 1638400, 2457600, 2483200, 2508800
+ 
+--- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_wna16.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_wna16.py
+@@ -1833,7 +1833,7 @@
+         hot_only_layer = getattr(self, "_hot_only_layer", None)
+         if hot_only_layer is not None:
+             from . import cpu_experts, stream_v2
+-            if x.shape[0] <= 4 and cpu_experts.enabled():
++            if x.shape[0] <= cpu_experts.MAXT and cpu_experts.enabled():
+                 # Decode: hot experts on the GPU (the layer's own weights), cold experts on the CPU in parallel;
+                 # optionally the GPU also takes a share of the cold experts over PCIe (gpu_share.py).
+                 from . import gpu_share
+@@ -1865,7 +1865,7 @@
+             return stream_v2.forward(hot_only_layer, x, topk_ids, topk_weights, layer.activation)
+         cache = self._static_hot_cache
+         cpu_layer = getattr(self, "_cpu_experts_layer", None)
+-        if cache is not None and cpu_layer is not None and x.shape[0] <= 4:
++        if cache is not None and cpu_layer is not None and x.shape[0] <= 8:  # agx-ai: 8 (cpu_experts.MAXT)
+             # Hot experts on the GPU (hot_map sends the rest to -1), cold experts on the CPU in parallel.
+             # The hot set is fixed: this path never runs the LRU update.
+             from .cpu_experts import service

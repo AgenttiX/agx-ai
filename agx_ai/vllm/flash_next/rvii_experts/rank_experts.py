@@ -2,7 +2,8 @@
 
 The ranking file lists the 512 experts of each of the 48 layers, most used first. The runtime keeps the first
 `QWEN38_HOT_ONLY` (24) of each layer on the RTX 3090, the Radeon VII worker the next ones (`RVII_HOT`,
-`RVII_PER_LAYER`: 135), and the CPU computes the rest. See README.md and ../README.md (Radeon VII experts).
+`RVII_PER_LAYER`: 135), and the CPU computes the rest. See vllm-rtx3090-flash-next/rvii_experts/README.md and
+vllm-rtx3090-flash-next/README.md (Radeon VII experts).
 
 Usage counts come from the runtime with `QWEN38_EXPERT_USAGE=<file>`: uint32 little-endian [48][512], the decode
 requests of each routed expert, rewritten every 256 decode steps (so stop the collection only after the last write).
@@ -10,8 +11,11 @@ Each collection is normalized per layer to the fraction of that layer's requests
 different sizes mix by their weights. Ties (e.g. experts never seen) keep the order of the fallback ranking (the
 runtime's static ranking, rankings.json), and the experts that it does not list follow by index.
 
-    python3 rank_experts.py rankings-code.json usage/general.bin:0.3 my-code.bin:0.7
-    python3 rank_experts.py --report rankings-measured.json usage/general.bin my-code.bin
+    cd vllm-rtx3090-flash-next/rvii_experts
+    python3 ../../agx_ai/vllm/flash_next/rvii_experts/rank_experts.py rankings-code.json usage/general.bin:0.3 \
+        my-code.bin:0.7
+    python3 ../../agx_ai/vllm/flash_next/rvii_experts/rank_experts.py --report rankings-measured.json \
+        usage/general.bin my-code.bin
 
 The first command writes a ranking that mixes 30 % of the general collection with 70 % of a code collection; the second
 shows how the requests of each collection would be split between the RTX 3090, the Radeon VII and the CPU with a given
@@ -30,6 +34,9 @@ import sys
 LAYERS = 48
 EXPERTS = 512
 HERE = Path(__file__).resolve().parent
+# The rankings and usage data: next to this script in the worker's image (/opt/rvii), and in
+# vllm-rtx3090-flash-next/rvii_experts of the repository.
+DATA: Path = HERE if (HERE / "rankings.json").exists() else HERE.parents[3] / "vllm-rtx3090-flash-next" / "rvii_experts"
 
 Counts = list[list[int]]
 Ranking = list[list[int]]
@@ -108,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("output", type=Path,
                         help="the ranking file to write (or, with --report, an existing ranking to evaluate)")
     parser.add_argument("usage", nargs="+", help="usage files of QWEN38_EXPERT_USAGE, as FILE or FILE:WEIGHT")
-    parser.add_argument("--fallback", type=Path, default=HERE / "rankings.json",
+    parser.add_argument("--fallback", type=Path, default=DATA / "rankings.json",
                         help="ranking for ties and unseen experts (default: the runtime's static ranking)")
     parser.add_argument("--report", action="store_true",
                         help="do not write; show the split of each usage file with the ranking OUTPUT and the fallback")

@@ -1,25 +1,29 @@
 # The single-RTX-3090 runtime of Qwen3.8-Flash-Next (https://github.com/DominikBucko/qwen38-flash-next-3090, v0.1.0
-# release image) with image and video input: the vision tower runs on the CPU (cpu_vision.py), its inputs stay on the
-# CPU and videos get their own pixel budget (vllm-mm.patch), and the serve script enables image and video input and
-# sets gpu-memory-utilization (flash-next.patch), and the CPU expert kernel has integer activation modes and less
-# per-layer overhead (cpu-moe.patch), and can hand some of the cold experts to a Radeon VII worker (rvii-moe.patch,
-# rvii_experts/), and has a faster int8 kernel and a prefetch of the next layer's likely experts (cpu-moe-opt.patch);
-# the sampler filters MTP's 4 rows with vLLM's Triton top-k/top-p and the lm_head can be int8 (flash-next.patch), and
-# the Radeon VII worker can compute some of its experts in prefill (rvii_prefill.py) and re-rank its experts from
-# their use (rvii-prefill.patch: publishes the hot experts and starts with the worker's ranking).
-# See README.md.
+# release image) with image and video input and agx-ai's changes, see README.md:
+# - flash-next.patch: the model (vision on the CPU, int8 lm_head: int8_skinny.py, the optional Triton kernel of the
+#   Gated DeltaNet's MTP decode: gdn_mtp_triton.py) and the serve script,
+# - vllm-mm.patch: image and video inputs that stay on the CPU, and a pixel budget of their own for videos,
+# - cpu-moe.patch: the hooks of the CPU expert kernel and the GPU bridge for the code in cpu_moe/ (integer activation
+#   modes, thread priority, prefetch and loader threads, the Radeon VII worker of rvii_experts/, pre-gating hints,
+#   8-token decode requests in BF16),
+# - cpu-experts.patch: the Python side of those (cpu_experts.py), the Radeon VII in prefill (rvii_prefill.py), 1 GiB
+#   huge pages for the expert arena (expert_store.py),
+# - mtp-adaptive.patch: the optional adaptive MTP depth in the scheduler (mtp_adaptive.py).
+# The build context is the root of the repository (Dockerfile.dockerignore), as the Python modules are in
+# agx_ai/vllm/flash_next.
 FROM ghcr.io/dominikbucko/qwen38-flash-next-3090@sha256:7f176605b59c462af21b1b62fd854f9f3cca96e3d11a295581297483d45490a3
 
-COPY cpu_vision.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/cpu_vision.py
-# Optional refusal-direction removal (QWEN38_ABLITERATION, README.md): the module and the shipped directions
-COPY abliteration.py /usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/abliteration.py
-COPY abliteration /opt/qwen38/abliteration
-COPY rvii_experts/rvii_protocol.h rvii_prefill.py /usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/
-COPY flash-next.patch vllm-mm.patch cpu-moe.patch rvii-moe.patch cpu-moe-opt.patch rvii-prefill.patch \
-     expert-store-hugetlb.patch mtp-adaptive.patch /tmp/
-RUN patch -p1 -d / < /tmp/flash-next.patch && patch -p1 -d / < /tmp/vllm-mm.patch \
-    && patch -p1 -d / < /tmp/cpu-moe.patch && patch -p1 -d / < /tmp/rvii-moe.patch \
-    && patch -p1 -d / < /tmp/cpu-moe-opt.patch && patch -p1 -d / < /tmp/rvii-prefill.patch && patch -p1 -d / < /tmp/expert-store-hugetlb.patch \
-    && patch -p1 -d / < /tmp/mtp-adaptive.patch \
-    && rm /tmp/flash-next.patch /tmp/vllm-mm.patch /tmp/cpu-moe.patch /tmp/rvii-moe.patch /tmp/cpu-moe-opt.patch \
-       /tmp/rvii-prefill.patch /tmp/expert-store-hugetlb.patch /tmp/mtp-adaptive.patch
+ARG VLLM=/usr/local/lib/python3.12/dist-packages/vllm
+ARG SRC=agx_ai/vllm/flash_next
+COPY ${SRC}/cpu_vision.py ${SRC}/abliteration.py ${SRC}/int8_skinny.py ${VLLM}/models/qwen3_8_flash_next/nvidia/
+# Optional refusal-direction removal (QWEN38_ABLITERATION, README.md): the shipped directions
+COPY vllm-rtx3090-flash-next/abliteration /opt/qwen38/abliteration
+COPY ${SRC}/mtp_adaptive.py ${VLLM}/v1/core/sched/agx_mtp_adaptive.py
+COPY ${SRC}/gdn_mtp_triton.py ${VLLM}/model_executor/layers/mamba/gdn/agx_gdn_mtp_triton.py
+COPY vllm-rtx3090-flash-next/rvii_experts/rvii_protocol.h vllm-rtx3090-flash-next/cpu_moe/ ${SRC}/rvii_prefill.py \
+     ${VLLM}/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/
+COPY vllm-rtx3090-flash-next/flash-next.patch vllm-rtx3090-flash-next/vllm-mm.patch \
+     vllm-rtx3090-flash-next/cpu-moe.patch vllm-rtx3090-flash-next/cpu-experts.patch \
+     vllm-rtx3090-flash-next/mtp-adaptive.patch /tmp/patches/
+RUN for p in flash-next vllm-mm cpu-moe cpu-experts mtp-adaptive; do patch -p1 -d / < /tmp/patches/$p.patch || exit 1; done \
+    && rm -r /tmp/patches
