@@ -1,23 +1,15 @@
-"""Tests of vllm/graft_mtp.py."""
+"""Tests of agx_ai/vllm/graft_mtp.py."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from pathlib import Path
 import struct
-from types import ModuleType
 
 import pytest
 
-from agx_ai.hostname import REPO_DIR
+from agx_ai.vllm import graft_mtp
 from tests.conftest import requires_symlinks
-
-_spec = importlib.util.spec_from_file_location("graft_mtp", REPO_DIR / "vllm" / "graft_mtp.py")
-assert _spec is not None
-assert _spec.loader is not None
-graft_mtp: ModuleType = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(graft_mtp)
 
 
 def write_safetensors(path: Path, tensors: dict[str, bytes]) -> None:

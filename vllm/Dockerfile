@@ -12,9 +12,11 @@
 #   VLLM_EXLLAMA_ROW_CHUNK), and CUDA-core kernels for int4 x int8 linear layers (VLLM_DP4A_W4A8=1) and attention over
 #   the int8 KV cache (VLLM_CUDA_CORE_ATTN=1), compiled with the image's nvcc on first use (nvdisasm is added for
 #   reading their machine code).
-# It also includes the Gemma 4 checkpoint scripts (repack_gemma4_qat.py, quantize_gemma4_ct_embedding.py) as commands,
-# and on x86-64 the pth-flash-attn kernel (an attention backend plugin, --attention-backend CUSTOM) for int8 KV caches
-# on sm_80/86/89.
+# The new modules of these are separate files: the Python ones in agx_ai/vllm/patches, the CUDA and C++ kernels in
+# patches/. It also includes the Gemma 4 checkpoint scripts of agx_ai/vllm (repack_gemma4_qat.py,
+# quantize_gemma4_ct_embedding.py) as commands, and on x86-64 the pth-flash-attn kernel (an attention backend plugin,
+# --attention-backend CUSTOM) for int8 KV caches on sm_80/86/89.
+# The build context is the root of the repository (Dockerfile.dockerignore), as the Python modules are in agx_ai/vllm.
 FROM vllm/vllm-openai:v0.33.0
 
 # nvdisasm (4.9 MB), which the image lacks: cuobjdump -sass needs it, for reading the machine code of the kernels of
@@ -23,8 +25,18 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends cuda-nvdisasm-13-0 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY vllm.patch /tmp/vllm.patch
-RUN patch -p1 -d /usr/local/lib/python3.12/dist-packages/vllm < /tmp/vllm.patch \
+ARG VLLM=/usr/local/lib/python3.12/dist-packages/vllm
+ARG SRC=agx_ai/vllm/patches
+# The dp4a kernels (VLLM_DP4A_W4A8, VLLM_DP4A_CPU_MOE) and the CUDA-core attention (VLLM_CUDA_CORE_ATTN), whose
+# Python modules compile the .cu and .cpp files next to them on first use, and the CPU vision tower of
+# Qwen3.8-Flash-Next and Qwen3.5/3.6/3.8 (QWEN38_VISION_DEVICE=cpu).
+COPY ${SRC}/dp4a_w4a8.py vllm/patches/dp4a_w4a8.cu vllm/patches/dp4a_w4a8_cpu.cpp \
+     ${VLLM}/model_executor/kernels/linear/mixed_precision/
+COPY ${SRC}/dp4a_moe.py ${VLLM}/model_executor/layers/fused_moe/experts/
+COPY ${SRC}/attn_i8.py vllm/patches/attn_i8.cu ${VLLM}/v1/attention/ops/
+COPY ${SRC}/cpu_vision.py ${VLLM}/models/qwen4_exp/nvidia/
+COPY vllm/vllm.patch /tmp/vllm.patch
+RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \
     && rm /tmp/vllm.patch
 # pth-flash-attn v0.1.0 (https://github.com/noon-at-cgn/pth-flash-attn), the commit vendored by HyperQwen. The CUDA
 # build takes ~1 min with 4 jobs. Not on ARM64: it would be compiled under QEMU, and it has no kernels for the
@@ -37,4 +49,4 @@ RUN if [ "$TARGETARCH" = amd64 ]; then \
         && python3 -c "import pth_flash_attn.ops"; \
     fi
 # quantize_gemma4_ct_embedding.py imports repack_gemma4_qat from its own directory.
-COPY --chmod=755 repack_gemma4_qat.py quantize_gemma4_ct_embedding.py /usr/local/bin/
+COPY --chmod=755 agx_ai/vllm/repack_gemma4_qat.py agx_ai/vllm/quantize_gemma4_ct_embedding.py /usr/local/bin/

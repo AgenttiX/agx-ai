@@ -556,7 +556,7 @@ parameters; 40 layers, of which 10 have a KV cache and 30 a fixed-size Gated Del
 and on the Radeon VII in [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii/README.md#phai-a1-35b-1m-2026-11-21).
 
 **The GGUF is built locally.** The published checkpoint declares an MTP layer in its config but has no MTP weights,
-and none of the published GGUFs has both an MTP layer and an imatrix. [`../vllm/graft_mtp.py`](../vllm/graft_mtp.py)
+and none of the published GGUFs has both an MTP layer and an imatrix. [`../agx_ai/vllm/graft_mtp.py`](../agx_ai/vllm/graft_mtp.py)
 copies the MTP head of the base model Qwen3.6-35B-A3B into a checkpoint directory whose other files are symlinks to
 the Phai checkpoint (1.7 GB of new data), which `convert_hf_to_gguf.py` converts (to Q8_0, as the disk had no room for
 the 70 GB BF16 GGUF), and `llama-quantize` quantizes with mradermacher's imatrix of the model to `IQ4_XS` (17.85 GiB,
@@ -836,7 +836,7 @@ uv run -m agx_ai.benchmark.llama_cpp.bench_container --image ghcr.io/ggml-org/ll
 hf download PhaiModelLab/Phai-A1-35B-1M
 hf download Qwen/Qwen3.6-35B-A3B model-00025-of-00026.safetensors model-00026-of-00026.safetensors model.safetensors.index.json
 hf download mradermacher/Phai-A1-35B-1M-i1-GGUF Phai-A1-35B-1M.imatrix.gguf
-uv run ../vllm/graft_mtp.py PhaiModelLab/Phai-A1-35B-1M Qwen/Qwen3.6-35B-A3B ~/.cache/vllm-models/Phai-A1-35B-1M-mtp
+uv run ../agx_ai/vllm/graft_mtp.py PhaiModelLab/Phai-A1-35B-1M Qwen/Qwen3.6-35B-A3B ~/.cache/vllm-models/Phai-A1-35B-1M-mtp
 D=~/.cache/huggingface/hub/local-gguf/Phai-A1-35B-1M-MTP && mkdir -p $D
 IMAGE=ghcr.io/ggml-org/llama.cpp:full-cuda13-b12242
 docker run --rm --user 1000:1000 -v ~/.cache:$HOME/.cache --entrypoint python3 $IMAGE /app/convert_hf_to_gguf.py \

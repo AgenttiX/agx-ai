@@ -262,7 +262,7 @@ What has given the largest gains, roughly in order:
   radeon-vii). Both new files have a mean KLD 10-30x the noise floor against the old ones (0.0037 and 0.0048), i.e.
   they are different weights, but without a BF16 reference it is unknown which is closer to the original model.
 - **Fine-tunes without an MTP head** (Phai-A1-35B-1M): graft the base model's head with
-  [`../vllm/graft_mtp.py`](../vllm/graft_mtp.py), convert and quantize with a published imatrix (it has no entries for
+  [`../agx_ai/vllm/graft_mtp.py`](../agx_ai/vllm/graft_mtp.py), convert and quantize with a published imatrix (it has no entries for
   the MTP layer: fine for IQ4_XS, IQ3_XXS needs `--tensor-type 'blk\.40\.=iq4_xs'`). MTP then gave +14-36 % on the
   RTX 3090. IQ3_XXS was clearly lossy for this MoE model (KLD 0.068 vs IQ4_XS, 19x the noise floor, 148 vs 154/176):
   on the Radeon VII, IQ4_XS with 12 expert layers on the CPU was preferred over IQ3_XXS entirely on the GPU, although

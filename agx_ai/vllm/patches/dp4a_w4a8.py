@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: PLC0415, PLW0603  (runs inside vLLM: a lazy import of the JIT loader, module state)
+"""agx-ai patch: W4A8 linear layers with dp4a for NVIDIA GPUs without usable tensor cores (e.g. the T550, TU117).
+
+Opt-in with VLLM_DP4A_W4A8=1. Symmetric int4 weights with a group size of 32 (e.g. Google's Gemma 4 QAT checkpoints
+in compressed-tensors format) are repacked into llama.cpp's q4_0 block layout, and the activations are quantized per
+row and block of 32 values to int8 (like llama.cpp's q8_1), so that the products are int8 dot products (dp4a, four
+multiply-adds per instruction at the FP32 rate). The CUDA kernels (dp4a_w4a8.cu next to this file) are compiled on
+first use with torch's JIT extension loader (cached in TORCH_EXTENSIONS_DIR), as they are only built for the GPUs
+that use them.
+
+The same kernels serve the int4 MoE experts (dp4a_w4a8_moe, used by the DP4A backend of
+model_executor/layers/fused_moe/oracle/int_wna16.py): one GEMV/GEMM per expert block of vLLM's moe_align_block_size(),
+reading each expert's weights once. With the experts in pinned host memory (UVA offloading), prefill copies them to
+the GPU in groups with the copy engines (see dp4a_w4a8.cu), and decode either copies the selected experts or, with
+VLLM_DP4A_CPU_MOE=1, computes them on the CPU (dp4a_w4a8_cpu.cpp).
+"""
+
+import logging
+import os
+from pathlib import Path
+import threading
+
+import torch
+from vllm.logger import init_logger
+from vllm.model_executor.kernels.linear.mixed_precision.MPLinearKernel import MPLinearKernel, MPLinearLayerConfig
+from vllm.model_executor.parameter import BasevLLMParameter, permute_param_layout_
+from vllm.platforms import current_platform
+from vllm.scalar_type import scalar_types
+
+logger: logging.Logger = init_logger(__name__)
+
+_ENABLED = os.environ.get("VLLM_DP4A_W4A8", "0") == "1"
+# Decode steps of MoE experts in pinned host memory on the CPU instead of copying them to the GPU
+# (dp4a_w4a8_cpu.cpp); threads: VLLM_DP4A_CPU_MOE_THREADS (default 4) or VLLM_DP4A_CPU_MOE_CPUS (a list to pin to).
+CPU_MOE = os.environ.get("VLLM_DP4A_CPU_MOE", "0") == "1"
+_ext = None
+_ext_lock = threading.Lock()
+
+
+def _load_ext():
+    """The compiled CUDA and CPU kernels (compiled on the first call)."""
+    global _ext
+    with _ext_lock:
+        if _ext is None:
+            from torch.utils.cpp_extension import load
+
+            major, minor = torch.cuda.get_device_capability()
+            arch = f"{major}{minor}"
+            here = Path(__file__).resolve().parent
+            logger.info("Compiling the dp4a W4A8 kernels for sm_%s (cached in TORCH_EXTENSIONS_DIR)", arch)
+            # The CPU MoE kernels (dp4a_w4a8_cpu.cpp) for this machine's CPU (AVX2 / AVX-VNNI), as they run where
+            # they are compiled.
+            _ext = load(
+                name=f"agx_dp4a_w4a8_sm{arch}",
+                sources=[str(here / "dp4a_w4a8.cu"), str(here / "dp4a_w4a8_cpu.cpp")],
+                extra_cflags=["-O3", "-march=native"],
+                extra_cuda_cflags=["-O3", "--use_fast_math", f"-gencode=arch=compute_{arch},code=sm_{arch}"],
+            )
+    return _ext
+
+
+@torch.library.custom_op("agx::dp4a_w4a8_linear", mutates_args=())
+def dp4a_w4a8_linear(x: torch.Tensor, wq: torch.Tensor, wd: torch.Tensor) -> torch.Tensor:
+    """The activations x [M, K] fp16 times the q4_0 weights [N, K / 32, 4] and scales [N, K / 32]: [M, N] fp16."""
+    return _load_ext().w4a8_linear(x, wq, wd)
+
+
+@dp4a_w4a8_linear.register_fake
+def _(x, wq, wd):
+    return x.new_empty((x.shape[0], wq.shape[0]))
+
+
+@torch.library.custom_op("agx::dp4a_w4a8_moe", mutates_args=("y",))
+def dp4a_w4a8_moe(
+    x: torch.Tensor,
+    wq: torch.Tensor,
+    wd: torch.Tensor,
+    y: torch.Tensor,
+    sorted_ids: torch.Tensor,
+    expert_ids: torch.Tensor,
+    num_post: torch.Tensor,
+    tw: torch.Tensor | None,
+    a_div: int,
+    block_size: int,
+) -> None:
+    """The int4 experts of the blocks of moe_align_block_size() into y (GEMV or GEMM by block_size)."""
+    _load_ext().w4a8_moe(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size)
+
+
+@dp4a_w4a8_moe.register_fake
+def _(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size):
+    return None
+
+
+@torch.library.custom_op("agx::dp4a_w4a8_moe_cpu", mutates_args=("out",))
+def dp4a_w4a8_moe_cpu(
+    x: torch.Tensor,
+    w13q: torch.Tensor,
+    w13d: torch.Tensor,
+    w2q: torch.Tensor,
+    w2d: torch.Tensor,
+    topk_ids: torch.Tensor,
+    topk_weights: torch.Tensor,
+    out: torch.Tensor,
+    act: int,
+) -> None:
+    """Both layers of the selected experts on the CPU, from pinned host memory, into out."""
+    _load_ext().w4a8_moe_cpu(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, out, act)
+
+
+@dp4a_w4a8_moe_cpu.register_fake
+def _(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, out, act):
+    return None
+
+
+@torch.library.custom_op("agx::dp4a_w4a8_moe_dma", mutates_args=("out",))
+def dp4a_w4a8_moe_dma(
+    x: torch.Tensor,
+    w13q: torch.Tensor,
+    w13d: torch.Tensor,
+    w2q: torch.Tensor,
+    w2d: torch.Tensor,
+    out: torch.Tensor,
+    sorted_ids: torch.Tensor,
+    expert_ids: torch.Tensor,
+    num_post: torch.Tensor,
+    tw: torch.Tensor,
+    top_k: int,
+    block_size: int,
+    act: int,
+) -> None:
+    """Both layers of the selected experts, copied from host memory to the GPU by the copy engines, into out."""
+    _load_ext().w4a8_moe_dma(x, w13q, w13d, w2q, w2d, out, sorted_ids, expert_ids, num_post, tw, top_k, block_size, act)
+
+
+@dp4a_w4a8_moe_dma.register_fake
+def _(x, w13q, w13d, w2q, w2d, out, sorted_ids, expert_ids, num_post, tw, top_k, block_size, act):
+    return None
+
+
+def is_host_memory(t: torch.Tensor) -> bool:
+    """Whether a CUDA tensor is a UVA view of pinned host memory (UVA weight offloading)."""
+    return bool(_load_ext().is_host_memory(t))
+
+
+def moe_block_size(num_tokens: int, top_k: int, num_experts: int) -> int:
+    """Rows per block of dp4a_w4a8_moe: the GEMV for decode (up to 16 tokens), else the GEMM with 64 or 128 rows."""
+    if num_tokens <= 4:
+        return 1 << (num_tokens - 1).bit_length() if num_tokens > 1 else 1
+    if num_tokens <= 16:
+        return 8
+    return 64 if num_tokens * top_k <= 48 * num_experts else 128
+
+
+def repack_q4_0(packed: torch.Tensor, rows_per_chunk: int = 8192) -> torch.Tensor:
+    """Repack compressed-tensors int4 weights into llama.cpp's q4_0 blocks.
+
+    compressed-tensors int4 [N, K / 8] int32 (value + 8, eight per word along K) -> [N, K / 32, 4] int32 blocks of
+    32 values like llama.cpp's q4_0 (byte j: value j in the low nibble, value j + 16 in the high nibble). In chunks of
+    rows, as the unpacked values take several bytes per weight (a 262144 x 2560 lm_head would need GiBs at once).
+    """
+    n, k8 = packed.shape
+    out = torch.empty((n, k8 // 4, 4), dtype=torch.int32, device=packed.device)
+    shifts = torch.arange(0, 32, 4, device=packed.device, dtype=torch.int32)
+    for a in range(0, n, rows_per_chunk):
+        p = packed[a : a + rows_per_chunk]
+        vals = ((p.unsqueeze(-1) >> shifts) & 15).to(torch.uint8).reshape(p.shape[0], k8 // 4, 2, 16)
+        out[a : a + rows_per_chunk] = (vals[:, :, 0] | (vals[:, :, 1] << 4)).contiguous().view(torch.int32)
+    return out
+
+
+class Dp4aW4A8LinearKernel(MPLinearKernel):
+    """Linear layers with symmetric int4 weights (group size 32) on the dp4a kernels (VLLM_DP4A_W4A8=1)."""
+
+    @classmethod
+    def get_min_capability(cls) -> int:
+        """dp4a needs sm_61."""
+        return 61  # dp4a
+
+    @classmethod
+    def can_implement(cls, c: MPLinearLayerConfig) -> tuple[bool, str | None]:  # noqa: PLR0911
+        """Whether the layer is supported, and why not."""
+        if not _ENABLED:
+            return False, "opt-in with VLLM_DP4A_W4A8=1"
+        if not current_platform.is_cuda():
+            return False, "CUDA only"
+        if c.weight_type != scalar_types.uint4b8 or c.zero_points:
+            return False, "only symmetric int4 weights (uint4b8)"
+        if c.group_size != 32:
+            return False, "only a group size of 32"
+        if c.act_type != torch.float16:
+            return False, "only float16 activations"
+        k, n = c.partition_weight_shape
+        if k % 64 != 0 or n % 64 != 0:
+            return False, "the input and output features must be multiples of 64"
+        return True, None
+
+    def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+        """Repack the weights into q4_0 blocks and the scales to fp16."""
+        def transform_w_q(x):
+            assert isinstance(x, BasevLLMParameter)
+            permute_param_layout_(x, input_dim=1, output_dim=0, packed_dim=1)
+            return repack_q4_0(x.data.contiguous())
+
+        def transform_w_s(x):
+            assert isinstance(x, BasevLLMParameter)
+            permute_param_layout_(x, input_dim=1, output_dim=0)
+            return x.data.to(torch.float16).contiguous()
+
+        self._transform_param(layer, self.w_q_name, transform_w_q)
+        self._transform_param(layer, self.w_s_name, transform_w_s)
+        _load_ext()
+
+    def apply_weights(self, layer: torch.nn.Module, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
+        """The layer's output for x."""
+        w_q, w_s, _ = self._get_weight_params(layer)
+        x_2d = x.reshape(-1, x.shape[-1])
+        out = dp4a_w4a8_linear(x_2d, w_q, w_s)
+        if bias is not None:
+            out.add_(bias)
+        return out.reshape((*x.shape[:-1], w_q.shape[0]))

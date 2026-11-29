@@ -55,7 +55,7 @@ same as with the GPU kernels, and those of vLLM and llama.cpp agree within the n
 
 Google's int4 QAT checkpoints in compressed-tensors format (`google/gemma-4-E2B-it-qat-w4a16-ct`, 7.9 GB, and
 `google/gemma-4-E4B-it-qat-w4a16-ct`, 11 GB) have the linear layers in int4 (group size 32), but the token embedding,
-the lm_head and the per-layer embedding (PLE) in BF16. [`../vllm/quantize_gemma4_ct_embedding.py`](../vllm/quantize_gemma4_ct_embedding.py)
+the lm_head and the per-layer embedding (PLE) in BF16. [`../agx_ai/vllm/quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py)
 quantizes them (round-to-nearest) and copies everything else, in the image (a few minutes per model, the PLE in chunks so
 that it fits the RAM of the WSL 2 VM; `--ple-bits` is in the image from its next build after 2026-11-27):
 
@@ -225,7 +225,7 @@ of decode steps on the CPU from RAM; vLLM's kernel and CUDA graphs make it ~2 ti
 
 ### Checkpoint
 
-Built by [`../vllm/repack_gemma4_qat.py`](../vllm/repack_gemma4_qat.py) (14.7 GiB with the unused vision tower): all linear weights bit-exact from
+Built by [`../agx_ai/vllm/repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) (14.7 GiB with the unused vision tower): all linear weights bit-exact from
 Google's QAT Q4_0 GGUF, the embedding and the lm_head in int4 (the int4 embedding leaves 0.37 GB more RAM than int8,
 which was needed). It now writes the checkpoint in shards of 2 GiB (`--shard-gib`), so that it runs in the WSL 2 VM:
 

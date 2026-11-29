@@ -2,7 +2,7 @@
 # vLLM has no backend for the Adreno 750 GPU, so this runs on the CPU, in the image of ./Dockerfile (vLLM v0.34.0 CPU,
 # arm64, with vllm-cpu.patch). The environment (threads, KV cache size, allocator) is in vllm.container.
 #
-# Built with ../vllm/repack_gemma4_qat.py --model e4b --embed-bits 4 --lm-head-bits 4 (all linear weights bit-exact
+# Built with ../agx_ai/vllm/repack_gemma4_qat.py --model e4b --embed-bits 4 --lm-head-bits 4 (all linear weights bit-exact
 # from Google's QAT Q4_0 GGUF, int4 with group size 32; the embedding, the per-layer embeddings and the lm_head int4
 # with round-to-nearest) and converted to W4A8 with ./convert_w4a8.py: on the Arm CPU, vLLM's only int4 kernel is
 # KleidiAI's (dynamic int8 activations per token, like llama.cpp's Q4_0 CPU kernels). int8 embeddings (closer to the

@@ -10,7 +10,7 @@ when the output is used in a container.
 
 Only the Python standard library is needed: the tensors are copied byte for byte from the safetensors files.
 
-    uv run vllm/graft_mtp.py PhaiModelLab/Phai-A1-35B-1M Qwen/Qwen3.6-35B-A3B \
+    uv run agx_ai/vllm/graft_mtp.py PhaiModelLab/Phai-A1-35B-1M Qwen/Qwen3.6-35B-A3B \
         ~/.cache/vllm-models/Phai-A1-35B-1M-mtp
 """
 

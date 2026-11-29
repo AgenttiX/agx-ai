@@ -13,7 +13,7 @@ quantized (e.g. the int8 lm_head of a checkpoint built by repack_gemma4_qat.py, 
 copied unchanged too.
 
 Included as a command in the vLLM image of this directory, which has torch, safetensors, huggingface_hub and
-compressed-tensors (see README.md). repack_gemma4_qat.py must be in the same directory.
+compressed-tensors (see ../../vllm/README.md). repack_gemma4_qat.py must be in the same directory.
 """
 
 import argparse

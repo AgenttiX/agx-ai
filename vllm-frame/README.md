@@ -42,14 +42,14 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 ## Installation
 
-The checkpoint is built from Google's QAT repositories with [../vllm/repack_gemma4_qat.py](../vllm/repack_gemma4_qat.py)
+The checkpoint is built from Google's QAT repositories with [../agx_ai/vllm/repack_gemma4_qat.py](../agx_ai/vllm/repack_gemma4_qat.py)
 (~13 min, downloads 4.8 GB of GGUF and ~3.5 GB of embeddings) and converted to W4A8 with
 [convert_w4a8.py](convert_w4a8.py) (~1 min), both in the image (which has `convert_w4a8.py` in `/usr/local/bin`):
 
 ```sh
 mkdir -p ~/.cache/vllm-models
 podman run --rm -v ~/.cache/huggingface:/root/.cache/huggingface -v ~/.cache/vllm-models:/models \
-    -v ~/Git/agx-ai/vllm:/src:ro --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-frame:latest \
+    -v ~/Git/agx-ai/agx_ai/vllm:/src:ro --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-frame:latest \
     /src/repack_gemma4_qat.py --model e4b --embed-bits 4 --lm-head-bits 4 \
     --out /models/gemma-4-E4B-it-qat-q4_0-ct-embed4-head4
 podman run --rm -v ~/.cache/vllm-models:/models --entrypoint convert_w4a8.py ghcr.io/agenttix/agx-ai/vllm-frame:latest \
@@ -86,7 +86,7 @@ Adreno 750 (not usable by vLLM), Hexagon NPU (not usable). vLLM runs on the CPU 
 **Checkpoint.** Gemma 4 E4B has per-layer embeddings (262144 x 10752, 2.8B parameters) besides its embedding (0.67B)
 and 3.9B parameters in its layers. Google's ready-made checkpoints do not fit: `google/gemma-4-E4B-it-qat-w4a16-ct`
 keeps both embeddings in BF16 (11.5 GB), and `google/gemma-4-E4B-it-qat-mobile-ct` quantizes the embeddings to
-2 bits and all activations to int8 (a phone format). [`../vllm/repack_gemma4_qat.py`](../vllm/repack_gemma4_qat.py)
+2 bits and all activations to int8 (a phone format). [`../agx_ai/vllm/repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py)
 got `--model e4b`: all linear layers (including the per-layer input gates and projections) bit-exact from Google's Q4_0
 GGUF, both embeddings and the untied lm_head with round-to-nearest (the GGUF has them in Q6_K), streamed and quantized
 in row chunks so that the build fits in 16 GB.
@@ -229,7 +229,7 @@ in [config.yaml](config.yaml) as a commented-out option. Notes for an int8 cache
 
 ### Embeddings
 
-[../vllm/repack_gemma4_qat.py](../vllm/repack_gemma4_qat.py) got `--per-layer-embed-bits` and `--rounding mse` (for
+[../agx_ai/vllm/repack_gemma4_qat.py](../agx_ai/vllm/repack_gemma4_qat.py) got `--per-layer-embed-bits` and `--rounding mse` (for
 each group, the scale with the smallest squared error among absmax / d for d from 7 to 10, then a least-squares refit;
 -21 % squared error for int4 on Gaussian weights, unchanged for int8). The checkpoint with the embedding in int8
 (group size 128, +0.3 GiB) and the per-layer embeddings and the lm_head in int4 with MSE rounding (`--embed-bits 8

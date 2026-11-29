@@ -5,7 +5,7 @@
 # lm_head runs on the exllama kernel (the dp4a kernel takes only int4), all other linear layers on the dp4a kernel.
 #
 # Google's int4 QAT checkpoint (google/gemma-4-E2B-it-qat-w4a16-ct) with its BF16 embedding, lm_head and per-layer
-# embedding (PLE) quantized to int8 by ../vllm/quantize_gemma4_ct_embedding.py (README.md#checkpoint):
+# embedding (PLE) quantized to int8 by ../agx_ai/vllm/quantize_gemma4_ct_embedding.py (README.md#checkpoint):
 # 4.85 GiB instead of 7.9 GiB, and the PLE (2.2 GiB in int8, 4.4 GiB in BF16) can be created on the GPU before it
 # is offloaded to RAM.
 model: /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head8-ple8

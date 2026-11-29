@@ -5,10 +5,10 @@ The vLLM optimizations tried in this repository are collected in [`OPTIMIZATIONS
 `ghcr.io/agenttix/agx-ai/vllm`: the official vLLM image for NVIDIA GPUs with a few fixes, not specific to any
 machine, for x86-64 and ARM64 (the patch applied to both variants of the v0.31.0 base image, checked on 2026-10-11; for v0.33.0, only x86-64
 was checked). Built by [`../.github/workflows/deploy-docker-vllm.yml`](../.github/workflows/deploy-docker-vllm.yml);
-locally:
+locally, from the root of the repository:
 
 ```sh
-docker build -t ghcr.io/agenttix/agx-ai/vllm:latest .
+docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:latest .
 ```
 
 Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rtx3090),
@@ -18,7 +18,13 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
 - The base image is `vllm/vllm-openai:v0.33.0` (CUDA 13.0), pinned in the [`Dockerfile`](Dockerfile) (v0.31.0 until
   2026-11-11; the `-cu129` tags are the CUDA 12.9 builds). For v0.33.0, `vllm.patch` was ported with a three-way merge
   of each file; the parts that v0.33.0 does upstream were dropped (marked below).
-- [`vllm.patch`](vllm.patch), applied by the [`Dockerfile`](Dockerfile):
+- [`vllm.patch`](vllm.patch), applied by the [`Dockerfile`](Dockerfile). The new modules are separate files that the
+  Dockerfile copies into vLLM (since 2026-11-29): the Python ones in [`../agx_ai/vllm/patches`](../agx_ai/vllm/patches)
+  (`dp4a_w4a8.py`, `dp4a_moe.py`, `attn_i8.py`, `cpu_vision.py`, linted and type-checked with the rest of `agx_ai`)
+  and the CUDA and C++ kernels in [`patches`](patches) (`dp4a_w4a8.cu`, `dp4a_w4a8_cpu.cpp`, `attn_i8.cu`); the
+  patch itself has only the changes to vLLM's own files. The scripts are in [`../agx_ai/vllm`](../agx_ai/vllm), so
+  the build context of the image is the root of the repository ([`Dockerfile.dockerignore`](Dockerfile.dockerignore)).
+  The weight processing of the DP4A MoE backend moved from `int_wna16.py` to `dp4a_moe.py` on the way.
   - Qwen3.5/3.8 passes its quantization config to the token embedding (main model and MTP module), so that
     checkpoints with a quantized embedding load. Without it, e.g. JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB fails with
     `There is no module or parameter named 'embed_tokens.weight_packed' in Qwen3_5Model`. The same fix as in
@@ -79,7 +85,7 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
     98k-token prompts came back in 2.2 s instead of 29 s (381 MB loaded), with the same greedy answer as before.
   - Image and video input for Qwen3.8-Flash-Next (Qwen4Exp) with the vision tower on the CPU, added on 2026-10-13 for
     [`../vllm-rtx3070`](../vllm-rtx3070), ported from [`../vllm-rtx3090-flash-next`](../vllm-rtx3090-flash-next/README.md):
-    `models/qwen4_exp/nvidia/cpu_vision.py` (a new file, the same module as there) runs transformers' Qwen3-VL vision
+    `models/qwen4_exp/nvidia/cpu_vision.py` ([`../agx_ai/vllm/patches/cpu_vision.py`](../agx_ai/vllm/patches/cpu_vision.py), a variant of the module there) runs transformers' Qwen3-VL vision
     model in FP32 on the CPU when `QWEN38_VISION_DEVICE=cpu` (threads: `QWEN38_VISION_THREADS`), the model then
     creates it instead of vLLM's vision transformer and sets `mm_encoder_inputs_on_cpu`, and the encoder runner
     (`v1/worker/gpu/mm/encoder_runner.py`) leaves the pixel values of such a model on the CPU, so that they never take
@@ -207,10 +213,10 @@ docker run --rm --memory 40g -v ~/.cache/huggingface/hub:/root/.cache/huggingfac
 ```
 
 They also run in another image with torch, safetensors, huggingface_hub and compressed-tensors, such as `vllm-gfx906`
-of [`../vllm-radeon-vii`](../vllm-radeon-vii), with this directory mounted:
-`-v "$PWD":/src:ro --entrypoint python3 <image> /src/repack_gemma4_qat.py`.
+of [`../vllm-radeon-vii`](../vllm-radeon-vii), with [`../agx_ai/vllm`](../agx_ai/vllm) mounted (from this directory):
+`-v "$PWD/../agx_ai/vllm":/src:ro --entrypoint python3 <image> /src/repack_gemma4_qat.py`.
 
-- [`repack_gemma4_qat.py`](repack_gemma4_qat.py) builds Gemma 4 26B-A4B with all linear weights bit-exact from
+- [`repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) builds Gemma 4 26B-A4B with all linear weights bit-exact from
   Google's QAT Q4_0 GGUF (int4, group size 32), and the other tensors from Google's unquantized QAT checkpoint
   (~2.5 GB of it, downloaded with HTTP range requests). The embedding and the lm_head are untied and quantized with
   round-to-nearest (`--embed-bits` 4/8/16, `--lm-head-bits` 4/8). Checkpoints built before 2026-10-29 lack the
@@ -225,12 +231,12 @@ of [`../vllm-radeon-vii`](../vllm-radeon-vii), with this directory mounted:
   for E4B on the Frame, see [`../vllm-frame/README.md`](../vllm-frame/README.md#embeddings)). The embeddings are downloaded and quantized in row chunks and written to files of
   their own (`embed_tokens.safetensors`, `embed_tokens_per_layer.safetensors`, `lm_head.safetensors`, listed in the
   index with the 2 GiB shards of the rest), so that E4B can be built on a 16 GB machine.
-- [`quantize_gemma4_ct_embedding.py`](quantize_gemma4_ct_embedding.py) quantizes only the embedding and the lm_head
+- [`quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py) quantizes only the embedding and the lm_head
   of an existing compressed-tensors checkpoint (`--repo`: Google's `google/gemma-4-31B-it-qat-w4a16-ct` by default,
   or a directory built by `repack_gemma4_qat.py`), with the functions of `repack_gemma4_qat.py`, and copies all other
   tensors unchanged. Used by the Gemma 4 26B-A4B (int8 embedding) and 31B (int4 embedding and lm_head)
   configurations of [`../vllm-rtx3090`](../vllm-rtx3090) (see its README for the commands).
-- [`quantize_qwen35_dense_w4a16.py`](quantize_qwen35_dense_w4a16.py) quantizes a dense Qwen3.5 text model to int4
+- [`quantize_qwen35_dense_w4a16.py`](../agx_ai/vllm/quantize_qwen35_dense_w4a16.py) quantizes a dense Qwen3.5 text model to int4
   (round-to-nearest, BF16 tied embedding), e.g. nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft to 3.1 GB. That draft model does
   not work with vLLM v0.33.0 yet, see
   [`../vllm-rtx3090`](../vllm-rtx3090/README.md#external-draft-model-qwen35-4b-qwen38-27b-draft-2026-11-23).

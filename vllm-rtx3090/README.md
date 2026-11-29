@@ -199,7 +199,7 @@ Checked on 2026-10-26 with the current settings:
 4.2B Qwen3.5 model (`Qwen3_5ForCausalLM`, 24 Gated DeltaNet and 8 attention layers, 8.4 GB in BF16) trained to
 propose tokens for Qwen3.8-27B; NVIDIA reports 5.58 accepted tokens per step at 16 drafts vs 3.81 for the MTP head.
 **It does not work with vLLM v0.33.0, so there is no configuration for it here.** Tried with an int4 version of the
-draft ([`../vllm/quantize_qwen35_dense_w4a16.py`](../vllm/quantize_qwen35_dense_w4a16.py): round-to-nearest int4
+draft ([`../agx_ai/vllm/quantize_qwen35_dense_w4a16.py`](../agx_ai/vllm/quantize_qwen35_dense_w4a16.py): round-to-nearest int4
 projections, BF16 tied embedding, 3.1 GB) next to the int4 target of
 [`config-qwen3.8-27b.yaml`](config-qwen3.8-27b.yaml), `speculative-config: {"method": "draft_model", "model":
 "/models/Qwen3.5-4B-Qwen3.8-27B-Draft-W4A16", "num_speculative_tokens": 4}`, 32768 tokens of context:
@@ -233,7 +233,7 @@ on the 16 GB GPUs:
 | **int8 / int8 (current)** | 15.41 GiB | 4.2 GB, 173323 tokens | 163840 | 255.0 | 130.2 | 84.0 |
 
 The int8 embedding (round-to-nearest, group size 128) of
-[`../vllm/quantize_gemma4_ct_embedding.py`](../vllm/quantize_gemma4_ct_embedding.py) is practically lossless and gives
+[`../agx_ai/vllm/quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py) is practically lossless and gives
 ~55k more tokens of context. With the int4 embedding and lm_head of the 16 GB GPUs, the context could be ~12k tokens
 larger. At 150k tokens of context: 69.9 t/s (1004 t/s prompt processing); llama.cpp at 163k: 103.5 t/s (2008 t/s). With
 the CPU KV offloading of the configuration (16 GiB, as for Qwen), the peak with a 16k-token context was 20938 MiB (31B:
@@ -243,7 +243,7 @@ the CPU KV offloading of the configuration (16 GiB, as for Qwen), the peak with 
 
 [`google/gemma-4-31B-it-qat-w4a16-ct`](https://huggingface.co/google/gemma-4-31B-it-qat-w4a16-ct) has the linear weights
 in int4 (group size 32) but the embedding and the lm_head in BF16 (2.6 GiB each), 20.6 GiB on the GPU.
-[`../vllm/quantize_gemma4_ct_embedding.py`](../vllm/quantize_gemma4_ct_embedding.py) quantizes both to int4 (with an
+[`../agx_ai/vllm/quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py) quantizes both to int4 (with an
 int8 lm_head, the model ran out of memory while loading): 16.9 GiB on the GPU. That leaves ~3 GB for everything else,
 and vLLM needs much more KV cache for this model than llama.cpp: it reserves the sliding window and a prefill chunk for
 each of the 50 sliding-window layers, and pads the KV cache of the 10 global layers (4 KV heads of 512) to the page size
@@ -572,11 +572,11 @@ fine-tune of Qwen3.6-35B-A3B, has no published checkpoint that fits on this GPU 
 with a mean KLD of 0.147 according to its model card), and the published checkpoint has no MTP weights. The checkpoint
 of [`config-phai-a1-35b-1m.yaml`](config-phai-a1-35b-1m.yaml) is built locally (commands below) in two steps:
 
-1. [`../vllm/graft_mtp.py`](../vllm/graft_mtp.py) adds the MTP head of the base model Qwen3.6-35B-A3B to a checkpoint
+1. [`../agx_ai/vllm/graft_mtp.py`](../agx_ai/vllm/graft_mtp.py) adds the MTP head of the base model Qwen3.6-35B-A3B to a checkpoint
    directory whose other files are symlinks to the Phai checkpoint. The head drafts well for the fine-tune: 43-65 % of
    3 drafts are accepted in chats and at depth, 99 % in code edits (as in
    [prestonlogan's NVFP4 graft](https://huggingface.co/prestonlogan/Phai-A1-35B-1M-NVFP4): 74 %).
-2. [`../vllm/quantize_qwen35_moe_w4a16.py`](../vllm/quantize_qwen35_moe_w4a16.py) quantizes it with llm-compressor's
+2. [`../agx_ai/vllm/quantize_qwen35_moe_w4a16.py`](../agx_ai/vllm/quantize_qwen35_moe_w4a16.py) quantizes it with llm-compressor's
    `model_free_ptq` (round-to-nearest, 1.5 min on the GPU, no calibration): int4 routed experts (also those of the MTP
    layer, which llm-compressor's `oneshot` would leave in BF16, 1.6 GB), int8 attention, Gated DeltaNet and
    shared-expert projections, MTP fc and lm_head, int4 embedding, group size 128. 18.1 GiB on the GPU with the MTP
@@ -666,8 +666,8 @@ uv run -m agx_ai.benchmark.quality_http --url http://localhost:9933 --env-file .
     --tests retrieval --depth 16000 60000 --logprobs 0 --label "..."
 docker rm -f vllm-test && docker compose -f ../vllm-rtx3090/docker-compose.yml start
 # Phai-A1-35B-1M: graft the MTP head of the base model and quantize (the downloads as in ../llama-cpp-rtx3090/README.md)
-uv run ../vllm/graft_mtp.py PhaiModelLab/Phai-A1-35B-1M Qwen/Qwen3.6-35B-A3B ~/.cache/vllm-models/Phai-A1-35B-1M-mtp
-docker run --rm --gpus all -v ~/.cache:$HOME/.cache -v ~/.cache/vllm-models:/models -v $PWD/../vllm:/work -w /work \
+uv run ../agx_ai/vllm/graft_mtp.py PhaiModelLab/Phai-A1-35B-1M Qwen/Qwen3.6-35B-A3B ~/.cache/vllm-models/Phai-A1-35B-1M-mtp
+docker run --rm --gpus all -v ~/.cache:$HOME/.cache -v ~/.cache/vllm-models:/models -v $PWD/../agx_ai/vllm:/work -w /work \
     --entrypoint sh ghcr.io/agenttix/agx-ai/vllm:latest -c "pip install -q llmcompressor==0.15.0 && \
     python3 quantize_qwen35_moe_w4a16.py $HOME/.cache/vllm-models/Phai-A1-35B-1M-mtp /models/Phai-A1-35B-1M-W4A16-mtp && \
     chown -R $(id -u):$(id -g) /models/Phai-A1-35B-1M-W4A16-mtp"

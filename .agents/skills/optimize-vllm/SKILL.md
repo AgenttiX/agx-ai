@@ -58,7 +58,7 @@ candidates from the catalog, measure, and keep the winner.
    something is missing, extend it there, keeping it compatible with the other configurations (AGENTS.md); a separate
    image (with a workflow in `.github/workflows/`) only for another base image.
 2. **Checkpoint.** Int4 weights (Marlin on Ampere, exllama on gfx906) with a quantized embedding and lm_head (BF16
-   ones cost ~2.4 GiB for Qwen3.8-27B); for Gemma 4 QAT, the bit-exact repack of `vllm/repack_gemma4_qat.py` with
+   ones cost ~2.4 GiB for Qwen3.8-27B); for Gemma 4 QAT, the bit-exact repack of `agx_ai/vllm/repack_gemma4_qat.py` with
    `dtype: float16`.
 3. **Memory baseline.** `kv-cache-memory-bytes` set explicitly, `gpu-memory-utilization` just below what other GPU
    users leave, `hf-overrides` for `max_position_embeddings`, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`,

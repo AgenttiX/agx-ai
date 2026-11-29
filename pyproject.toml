@@ -165,7 +165,6 @@ project-includes = [
     "agx_ai",
     "structure",
     "tests",
-    "vllm",
     "vllm-rtx3070",
     "vllm-radeon-vii",
     "vllm-rtx3090-flash-next",
@@ -174,7 +173,7 @@ project-includes = [
 # The scripts are not installed as packages, so their directories have to be added as import roots.
 search-path = [
     ".",
-    "vllm",
+    "agx_ai/vllm",
     "agx_ai/vllm/flash_next/rvii_experts",
     "agx_ai/vllm/flash_next/cpu_moe_bench"
 ]

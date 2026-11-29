@@ -66,11 +66,11 @@ are at the end.
 # Gemma: build the checkpoint (downloads Google's 14.4 GB Q4_0 GGUF and ~2.5 GB of the unquantized QAT checkpoint;
 # ~10 min on the CPU and ~30 GB of RAM). The script is a command in the NVIDIA image of ../vllm; this image runs it
 # from ../vllm instead.
-docker run --rm -v "$PWD/../vllm":/src:ro -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub \
+docker run --rm -v "$PWD/../agx_ai/vllm":/src:ro -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub \
     -v ~/.cache/vllm-models:/out --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-gfx906:latest \
     /src/repack_gemma4_qat.py --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct
 # A checkpoint built before 2026-10-29 lacks the vision tower's linear weights: add them (1.1 GB, vision.safetensors)
-docker run --rm -v "$PWD/../vllm":/src:ro -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub \
+docker run --rm -v "$PWD/../agx_ai/vllm":/src:ro -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub \
     -v ~/.cache/vllm-models:/out --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-gfx906:latest \
     /src/repack_gemma4_qat.py --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct --vision-only
 # Qwen: download the checkpoint (14.8 GB) into the Hugging Face cache
@@ -113,7 +113,7 @@ ggml's Q4_0 rounding (`d = max / -8`, `q = trunc(x / d + 8.5)`) applied to it re
 the GGUF is the exact QAT target. Besides, that checkpoint is 17.2 GB, with the dense MLP, the embedding and the vision
 tower in fp16, and does not fit.
 
-[`../vllm/repack_gemma4_qat.py`](../vllm/repack_gemma4_qat.py) therefore builds the checkpoint from Google's two QAT
+[`../agx_ai/vllm/repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) therefore builds the checkpoint from Google's two QAT
 repositories: every linear weight of the language model (attention, dense MLP, experts) from the Q4_0 GGUF, and the
 norms, routers, embedding and vision tower from the unquantized QAT checkpoint (downloaded with HTTP range requests,
 ~2.5 GB of 52 GB). The embedding and the lm_head are untied, because vLLM cannot use a quantized embedding as the
@@ -235,7 +235,7 @@ activations would cost ~1-2 GiB of the 0.9-1.3 GiB of the KV cache, so the confi
   vLLM's encoder profiling, which would take minutes on the CPU.
 
 **The Gemma checkpoint lacked the vision tower's linear weights.** The pattern of
-[`../vllm/repack_gemma4_qat.py`](../vllm/repack_gemma4_qat.py) for the linear weights that come from the GGUF
+[`../agx_ai/vllm/repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) for the linear weights that come from the GGUF
 (`.layers.N.self_attn.q_proj.` etc.) also matched those of the vision tower, which therefore were neither fetched
 nor written, and with `language-model-only` no one noticed. vLLM loaded the tower with uninitialized weights: Gemma
 answered that it saw no image. The script now matches only the language model, and `--vision-only` adds the 189

@@ -4,9 +4,12 @@ on:
     branches: [main]
     paths:
       - "vllm/Dockerfile"
+      - "vllm/Dockerfile.dockerignore"
       - "vllm/vllm.patch"
-      - "vllm/repack_gemma4_qat.py"
-      - "vllm/quantize_gemma4_ct_embedding.py"
+      - "vllm/patches/**"
+      - "agx_ai/vllm/patches/*.py"
+      - "agx_ai/vllm/repack_gemma4_qat.py"
+      - "agx_ai/vllm/quantize_gemma4_ct_embedding.py"
       - ".github/workflows/deploy-docker-vllm.yml"
   workflow_dispatch:
 jobs:
@@ -52,8 +55,9 @@ jobs:
         with:
           cache-from: type=gha
           cache-to: type=gha
-          # The Dockerfile is in a subdirectory of the repository.
-          context: "{{defaultContext}}:vllm"
+          # The build context is the root of the repository, as the Python modules are in agx_ai/vllm.
+          context: "{{defaultContext}}"
+          file: vllm/Dockerfile
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64,linux/arm64
           provenance: mode=max

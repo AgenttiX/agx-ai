@@ -6,7 +6,7 @@
 # 32.3 t/s (generation). Only loads without PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 # (README.md#gpu-memory-under-windows).
 #
-# Built by ../vllm/quantize_gemma4_ct_embedding.py with --embed-bits 8 --lm-head-bits 4 --ple-bits 8
+# Built by ../agx_ai/vllm/quantize_gemma4_ct_embedding.py with --embed-bits 8 --lm-head-bits 4 --ple-bits 8
 # (README.md#checkpoint): the int4 lm_head (group size 32) uses the dp4a kernel too and leaves 0.32 GiB more for the
 # KV cache than int8.
 model: /models/gemma-4-E4B-it-qat-w4a16-ct-embed8-head4-ple8

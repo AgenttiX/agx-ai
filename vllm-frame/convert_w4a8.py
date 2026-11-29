@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Convert a Gemma 4 checkpoint of ../vllm/repack_gemma4_qat.py from W4A16 to W4A8 for vLLM's CPU backend on Arm.
+r"""Convert a Gemma 4 checkpoint of ../agx_ai/vllm/repack_gemma4_qat.py from W4A16 to W4A8 for vLLM's CPU on Arm.
 
 vLLM's arm64 CPU build has no kernel for int4 weights with 16-bit activations (`cpu_gemm_wna16` is compiled only
 for x86, RISC-V and POWER). Its only int4 kernel on Arm is Dynamic4bitLinearKernel: PyTorch's
