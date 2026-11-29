@@ -3,7 +3,8 @@
 The prompt is Python standard library source of about --tokens tokens (the code corpus of bench_http ends at ~212k
 tokens); the peak comes from nvidia-smi every 0.5 s. Standard library only.
 
-  python peak_probe.py --url http://localhost:9935 --env-file ../../llama-cpp/llama-cpp.env --tokens 258000
+  python agx_ai/vllm/hyperqwen/pthfa_int4/peak_probe.py --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
+      --tokens 258000
 """
 
 import argparse

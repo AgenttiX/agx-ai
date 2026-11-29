@@ -14,7 +14,7 @@ name (`Qwen/Qwen3.8-27B`) and API key, and is faster for one to three agents at 
 |---|---|---|---|---|---|---|
 | Qwen3.8-27B W4A16 (AutoRound, int4 lm_head), DFlash2 drafter (W4A16) + lookup drafting, int8 KV cache, pth-flash-attn | 139264 | 21478 MiB | 38 GiB: 32 GiB CPU KV cache, ~2 GiB embedding, ~4 GiB processes | chat 136 t/s; 128 / 110 / 80 / 71 t/s at 6.4k / 32k / 100k / 136k tokens of context; **290 t/s when copying code** (edits) | 1710 t/s at 6.4k, 1250 t/s at 100k, 1140 t/s at 128k with the [GPU unlock](#gpu-unlock) (without: 1220 / 820 / 750 t/s) | up to 4 sequences; an agent's evicted conversation comes back from RAM (25k tokens: 1.8 s instead of 21 s); images and videos with the [vision tower on the Radeon VII](#vision-tower-on-the-radeon-vii-2026-11-23) (1 megapixel: ~1.7 s instead of ~7 s on the CPU, which remains the fallback), no VRAM of the RTX 3090 |
 | The same with the **[int4 KV cache](#int4-kv-cache-2026-11-23)** on pth-flash-attn ([`docker-compose.int4.yml`](docker-compose.int4.yml), opt-in) | **262128** | 21406 MiB with a 260k-token prompt | as above | chat 129 t/s; 119 / 113 / 80 / 69 t/s at 6.4k / 32k / 100k / 200k (the same as int8 per verify step); edits 307 / 279 t/s | 1854 / 1640 / 1251 / 929 t/s at 6.4k / 32k / 100k / 200k, 803 t/s for a 260k-token prompt | 1.95 times the KV pool in the same VRAM; output measurably less exact than int8 (mean KL divergence 12 times the noise floor, retrieval 121/132 vs 123/132), so not the default |
-| [Terminal-RSI-27B](#terminal-rsi-27b) W4A16 (GPTQ by [`quantize_w4a16.py`](quantize_w4a16.py), int8 lm_head), same drafters and settings ([`docker-compose.terminal-rsi.yml`](docker-compose.terminal-rsi.yml)) | 124928 | 21448 MiB | as above | chat 126 t/s; 133 / 130 / 105 t/s at 6.4k / 32k / 100k; edits 243 / 227 t/s | 1830 t/s at 6.4k, 1216 t/s at 100k, 1176 t/s at 123k | the terminal-agent finetune of Qwen3.8-27B; 1.8x as fast as llama.cpp on the same GPU ([`../llama-cpp-rtx3090`](../llama-cpp-rtx3090/README.md)) |
+| [Terminal-RSI-27B](#terminal-rsi-27b) W4A16 (GPTQ by [`quantize_w4a16.py`](../agx_ai/vllm/hyperqwen/quantize_w4a16.py), int8 lm_head), same drafters and settings ([`docker-compose.terminal-rsi.yml`](docker-compose.terminal-rsi.yml)) | 124928 | 21448 MiB | as above | chat 126 t/s; 133 / 130 / 105 t/s at 6.4k / 32k / 100k; edits 243 / 227 t/s | 1830 t/s at 6.4k, 1216 t/s at 100k, 1176 t/s at 123k | the terminal-agent finetune of Qwen3.8-27B; 1.8x as fast as llama.cpp on the same GPU ([`../llama-cpp-rtx3090`](../llama-cpp-rtx3090/README.md)) |
 
 Compared with the Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090) as it was before (stock vLLM 0.31
 with [`../vllm/vllm.patch`](../vllm/vllm.patch), GPTQ int4, MTP 2, Triton attention), measured on the same day with the
@@ -53,7 +53,7 @@ docker compose up -d
 The image `ghcr.io/agenttix/agx-ai/vllm-hyperqwen` is HyperQwen's image with the vision tower on the CPU, built from
 the [`Dockerfile`](Dockerfile) of this directory by
 [`../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml);
-locally: `docker build -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen:latest .`
+locally, from the root of the repository (the Python modules are in [`../agx_ai/vllm/hyperqwen`](../agx_ai/vllm/hyperqwen)): `docker build -f vllm-rtx3090-hyperqwen/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen:latest .`
 
 `prepare` runs HyperQwen's `docker/prepare.sh` into `~/.cache/vllm-models/hyperqwen`: it downloads
 [`dbirks/Qwen3.8-27B-W4A16-AutoRound`](https://huggingface.co/dbirks/Qwen3.8-27B-W4A16-AutoRound) (19.5 GB),
@@ -218,7 +218,7 @@ copies them to the GPU and runs it there, allows one image per request and no vi
 less context. This image runs the tower on the CPU instead, like [`../vllm-rtx3090-flash-next`](../vllm-rtx3090-flash-next)
 and [`../vllm`](../vllm/README.md), so the KV cache and the context stay the same (146461 tokens, 139264 of context):
 
-- [`cpu_vision.py`](cpu_vision.py): transformers' `Qwen3VLVisionModel` in FP32 on the CPU (the same module as in
+- [`cpu_vision.py`](../agx_ai/vllm/hyperqwen/cpu_vision.py): transformers' `Qwen3VLVisionModel` in FP32 on the CPU (the same module as in
   [`../vllm-rtx3090-flash-next`](../vllm-rtx3090-flash-next); Qwen3.8 has no deepstack features), installed as
   `vllm/model_executor/models/qwen3_vl_cpu_vision.py`, with `QWEN38_VISION_DEVICE=cpu` and 32 threads
   (`QWEN38_VISION_THREADS`). With tensor parallelism ([`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md)), the workers
@@ -296,7 +296,7 @@ int4 ([`docker-compose.int4.yml`](docker-compose.int4.yml)). The DFlash2 drafter
   int8 (`--tests chat depth edit image --repeat 2`): chat 129.3 vs 138.3 t/s, 119.3 / 112.9 / 80.1 / 68.7 vs 117.5 /
   116.4 / - / - t/s at 6.4k / 32k / 100k / 200k, edits 307 vs 320 t/s, the same prompt processing; peak 21420 vs
   21428 MiB. The draft acceptance differed by a few points between the runs, as the generated text did.
-- The kernel's correctness test ([`pthfa-int4/test_int4_attn.py`](pthfa-int4/test_int4_attn.py)) passes 20/20 cases
+- The kernel's correctness test ([`test_int4_attn.py`](../agx_ai/vllm/hyperqwen/pthfa_int4/test_int4_attn.py)) passes 20/20 cases
   against an FP64 reference (relative RMS error 3-6e-3, Triton int4 4-19e-3), also in the final image; a CUDA-graph
   replay is bit-identical to the eager launch. Details, kernel timings and commands: [`pthfa-int4/README.md`](pthfa-int4/README.md).
 
@@ -306,13 +306,13 @@ The Radeon VII in the same computer is idle in this configuration (a draft model
 [`../llama-cpp-rtx3090`](../llama-cpp-rtx3090/README.md#draft-model-on-the-cpu-or-the-radeon-vii)), so the vision
 tower now runs there:
 
-- [`rvii_vision/server.py`](rvii_vision/server.py): transformers' `Qwen3VLVisionModel` in FP16 on the Radeon VII
+- [`rvii_vision/server.py`](../agx_ai/vllm/hyperqwen/rvii_vision/server.py): transformers' `Qwen3VLVisionModel` in FP16 on the Radeon VII
   (gfx906 has fast FP16, but no fast BF16), served over a Unix socket in a shared volume. It runs in the ROCm image of
   [`../vllm-radeon-vii`](../vllm-radeon-vii) with the script mounted (the `rvii-vision` service of
   [`docker-compose.yml`](docker-compose.yml)), so no image of its own is needed. The patch embedding (a `Conv3d` whose
   kernel equals its stride) is computed as the equivalent GEMM: MIOpen ran the `Conv3d` with a naive kernel, 2.0 of
   3.1 s for a 1-megapixel image. A warm-up at startup compiles the kernels (the first image took 2.8 instead of 1.1 s).
-- [`cpu_vision.py`](cpu_vision.py) with `QWEN38_VISION_DEVICE=rvii`: the normalized pixels go to the service in FP16
+- [`cpu_vision.py`](../agx_ai/vllm/hyperqwen/cpu_vision.py) with `QWEN38_VISION_DEVICE=rvii`: the normalized pixels go to the service in FP16
   and the embeddings come back in BF16. If the service is not running or fails, the CPU computes the tower as before
   (tested: the request takes the CPU's time, and the log says why).
 - It needs ~1.5 GiB of the Radeon VII at rest and up to ~4.4 GiB while encoding a 1-megapixel image, so
@@ -356,7 +356,7 @@ image and settings, measured once with the same tests (`--tests chat depth edit 
 ## Base image of 2026-11-03 (vLLM 0.32.0)
 
 On 2026-11-11, the base image was updated from HyperQwen's commit `ce9615c` (vLLM 0.31.0) to `6ab9bd0` (vLLM 0.32.0),
-and [`hyperqwen-vision.patch`](hyperqwen-vision.patch) and [`cpu_vision.py`](cpu_vision.py) were ported (see
+and [`hyperqwen-vision.patch`](hyperqwen-vision.patch) and [`cpu_vision.py`](../agx_ai/vllm/hyperqwen/cpu_vision.py) were ported (see
 [Images and videos](#images-and-videos)). Both images measured back to back with the GPU unlock, the same settings and
 the same tests as above (`--tests chat depth edit --repeat 2 --depth 6400 32000 100000 128000 --edit-depth 0 32000`):
 
@@ -398,7 +398,7 @@ settings, measured with the GPU unlock and the same tests as above (`--tests cha
 spelled so) is a terminal-agent finetune of Qwen3.8-27B with the same architecture, including the vision tower and the
 MTP head. Its published quantizations (2026-11-11) are GGUFs (bartowski, mradermacher, SolsticeAI) and an MLX NVFP4 for
 Apple Silicon; there is no vLLM checkpoint, and HyperQwen's `prepare/` extends only a compressed-tensors W4A16 one.
-[`quantize_w4a16.py`](quantize_w4a16.py) therefore makes one from the BF16 checkpoint with llm-compressor's GPTQ, in the
+[`quantize_w4a16.py`](../agx_ai/vllm/hyperqwen/quantize_w4a16.py) therefore makes one from the BF16 checkpoint with llm-compressor's GPTQ, in the
 format of HyperQwen's base checkpoint: int4, symmetric, group size 128, static activation ordering, on every Linear
 layer of the language model except `in_proj_a`/`in_proj_b`, calibrated on 256 chat and code samples of 2048 tokens
 (UltraChat and Magicoder). It took 40 min on the RTX 3090 with the model in RAM (19 GB output, the vision tower, lm_head,

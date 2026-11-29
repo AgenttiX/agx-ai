@@ -67,7 +67,7 @@ services:
       # launcher). The default of 0.93 would fail next to the desktop.
       GPU_UTIL: "0.85"
       # Image and video input with the vision tower on the Radeon VII (the rvii-vision service below, FP16, no VRAM of
-      # the RTX 3090; cpu_vision.py, rvii_vision/server.py, README.md) instead of the launcher's VISION=1 default,
+      # the RTX 3090; ../agx_ai/vllm/hyperqwen: cpu_vision.py, rvii_vision/server.py; README.md) instead of the launcher's VISION=1 default,
       # which keeps its weights in RAM but runs it on the RTX 3090. If the service is not running, the CPU computes the
       # tower (FP32, 32 threads as for ../vllm-rtx3090-flash-next). vLLM's Qwen3-VL video loader decodes only the
       # sampled frames.
@@ -110,7 +110,7 @@ services:
 
   # The vision tower of Qwen3.8-27B on the Radeon VII (FP16, ~1.1 s per 1-megapixel image instead of ~6 s on the CPU),
   # served over a Unix socket in the qwen-vision volume. It uses the ROCm image of ../vllm-radeon-vii with
-  # rvii_vision/server.py mounted, and needs ~1.5 GiB of the Radeon VII (with llama-cpp-radeon-vii stopped, or a
+  # ../agx_ai/vllm/hyperqwen/rvii_vision/server.py mounted, and needs ~1.5 GiB of the Radeon VII (with llama-cpp-radeon-vii stopped, or a
   # smaller model there). See README.md.
   rvii-vision:
     image: ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
@@ -126,7 +126,7 @@ services:
       - video
     volumes:
       - /home/mika/.cache/vllm-models/hyperqwen:/models:ro
-      - ./rvii_vision/server.py:/opt/rvii-vision/server.py:ro
+      - ../agx_ai/vllm/hyperqwen/rvii_vision/server.py:/opt/rvii-vision/server.py:ro
       - qwen-vision:/run/qwen-vision
     restart: unless-stopped
 

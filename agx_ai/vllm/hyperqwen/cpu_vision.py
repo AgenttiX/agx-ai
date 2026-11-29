@@ -1,21 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The vision tower of Qwen3.8-27B on the CPU (agx-ai addition to the HyperQwen image, see README.md).
+"""The vision tower of Qwen3.8-27B on the CPU (an agx-ai addition to the HyperQwen image).
 
-The configuration keeps every MiB of VRAM for the language model, the DFlash2 drafter and the KV cache: on the GPU,
-the vision tower would need 0.84 GiB for its weights (HyperQwen's VISION=1 keeps them in RAM, but runs them on the
-GPU) and ~1 GiB of activations for a large image, which would cost ~25k tokens of context. Here it runs with
-transformers' Qwen3-VL vision model (the same architecture and weight names; Qwen3.8 has no deepstack features) in
-FP32 on the CPU, outside vLLM's memory accounting, CUDA graphs and torch.compile. The model sets
-mm_encoder_inputs_on_cpu, so that the encoder runner (hyperqwen-vision.patch) leaves the pixel values on the CPU, and
-only the embeddings (5120 values per token in BF16) are copied to the GPU. Zen 2 has no fast BF16, so FP32 is 3.5
-times as fast as BF16 there. With mm_device_do_normalize (the default since vLLM v0.32), the processor sends raw uint8
-pixels, and the model's input normalization (input_norm) is applied here on the CPU too. Selected with
-QWEN38_VISION_DEVICE=cpu, with QWEN38_VISION_THREADS threads (default: PyTorch's). With QWEN38_VISION_DEVICE=rvii,
-the normalized pixels are sent to the Radeon VII service of rvii_vision/server.py over the Unix socket
-QWEN38_VISION_SOCKET (FP16 there, a fraction of a second per image), and the CPU computes only if the service fails.
-The same module as in
-../vllm-rtx3090-flash-next, plus tensor parallelism (../vllm-rtx-a4000): the ranks split the frames of the videos
-and the images between them and exchange the embeddings.
+See ../../../vllm-rtx3090-hyperqwen/README.md.
+
+The configuration keeps every MiB of VRAM for the language model, the DFlash2 drafter and the KV cache: on the GPU, the
+vision tower would need 0.84 GiB for its weights (HyperQwen's VISION=1 keeps them in RAM, but runs them on the GPU) and
+~1 GiB of activations for a large image, which would cost ~25k tokens of context. Here it runs with transformers'
+Qwen3-VL vision model (the same architecture and weight names; Qwen3.8 has no deepstack features) in FP32 on the CPU,
+outside vLLM's memory accounting, CUDA graphs and torch.compile. The model sets mm_encoder_inputs_on_cpu, so that the
+encoder runner (../../../vllm-rtx3090-hyperqwen/hyperqwen-vision.patch) leaves the pixel values on the CPU, and only the
+embeddings (5120 values per token in BF16) are copied to the GPU. Zen 2 has no fast BF16, so FP32 is 3.5 times as fast
+as BF16 there. With mm_device_do_normalize (the default since vLLM v0.32), the processor sends raw uint8 pixels, and the
+model's input normalization (input_norm) is applied here on the CPU too. Selected with QWEN38_VISION_DEVICE=cpu, with
+QWEN38_VISION_THREADS threads (default: PyTorch's). With QWEN38_VISION_DEVICE=rvii, the normalized pixels are sent to
+the Radeon VII service of rvii_vision/server.py over the Unix socket QWEN38_VISION_SOCKET (FP16 there, a fraction of a
+second per image), and the CPU computes only if the service fails. The same module as in ../flash_next, plus tensor
+parallelism (../../../vllm-rtx-a4000): the ranks split the frames of the videos and the images between them and exchange
+the embeddings.
 """
 
 from collections.abc import Iterable

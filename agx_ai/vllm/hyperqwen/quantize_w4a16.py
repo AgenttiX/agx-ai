@@ -4,15 +4,16 @@ The output has the format of the base checkpoint that HyperQwen's prepare/ scrip
 (dbirks/Qwen3.8-27B-W4A16-AutoRound, a compressed-tensors re-export): compressed-tensors pack-quantized, int4,
 symmetric, group size 128, on every Linear layer of the language model except the small in_proj_a/in_proj_b of the
 Gated DeltaNet layers. The vision tower, lm_head, embedding and MTP module stay in BF16; HyperQwen's prepare/ then
-quantizes the lm_head, the embedding and the MTP module to int8 and builds the drafter vocabulary (see README.md).
+quantizes the lm_head, the embedding and the MTP module to int8 and builds the drafter vocabulary (see
+../../../vllm-rtx3090-hyperqwen/README.md).
 transformers does not load the MTP module; llm-compressor 0.15 copies its BF16 tensors unchanged
 (model_mtp.safetensors), and otherwise this script copies them from the source checkpoint into
 model_extra_tensors.safetensors.
 
 GPTQ with static activation ordering (no runtime cost; the columns are permuted only during the quantization) on
 chat and code calibration samples, layer by layer on the GPU with the model in RAM (llm-compressor's sequential
-pipeline; 40 min for Terminal-RSI-27B on the RTX 3090). Runs in a container from the image of ../vllm (PyTorch with
-CUDA, transformers >= 5.8), with llm-compressor installed into it:
+pipeline; 40 min for Terminal-RSI-27B on the RTX 3090). Runs in a container from the image of ../../../vllm (PyTorch
+with CUDA, transformers >= 5.8), with llm-compressor installed into it, from this directory:
 
     docker run --rm --gpus all --shm-size 16g -v ~/.cache/huggingface:/root/.cache/huggingface \
         -v ~/.cache/vllm-models:/models -v $PWD:/work -w /work --entrypoint sh ghcr.io/agenttix/agx-ai/vllm:latest \

@@ -1,0 +1,5 @@
+# The build context is the root of the repository (see Dockerfile), of which only these files are needed.
+*
+!agx_ai/vllm/hyperqwen/cpu_vision.py
+!vllm-rtx3090-hyperqwen/hyperqwen-vision.patch
+!vllm-rtx3090-hyperqwen/pthfa-int4/pthfa-int4.patch

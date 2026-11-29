@@ -271,7 +271,7 @@ the vision tower of Qwen3.8-27B in FP32 on the CPU (transformers' Qwen3-VL visio
 only the embeddings copied to the GPUs. It takes no VRAM, so the KV cache is unchanged. The limits are the same as
 there: up to 64 images per request, scaled down to 1 megapixel each, and 1 video, sampled at 2 frames per second, at
 most 64 frames and 12.6 megapixels over all frames (~6000 tokens). With tensor parallelism, every worker runs the
-encoder with the same inputs. [`cpu_vision.py`](../vllm-rtx3090-hyperqwen/cpu_vision.py) therefore splits the frames
+encoder with the same inputs. [`cpu_vision.py`](../agx_ai/vllm/hyperqwen/cpu_vision.py) therefore splits the frames
 of the videos and the images between the two workers, each computes its share, and they exchange the embeddings over
 NCCL. The tower attends within each frame, and its position embeddings depend only on the height and width of a frame,
 so the result is bit-identical to computing all frames at once (tested with a small random model: videos, several

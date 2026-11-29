@@ -117,7 +117,7 @@ What has given the largest gains, roughly in order:
 - **Embedding models:** `quantization: fp8` (weight-only) halves Qwen3-Embedding-4B without a retrieval loss.
 - W4A8 (hyperqwen `INT8_ACT=int8`): pp +23-63 % but chat 136 -> 40 t/s with DFlash2; rejected for generation-bound use.
 - **No vLLM checkpoint of a finetune:** quantize the BF16 checkpoint with llm-compressor's GPTQ into the format of the
-  checkpoint the configuration expects (`../vllm-rtx3090-hyperqwen/quantize_w4a16.py`: compressed-tensors W4A16,
+  checkpoint the configuration expects (`../agx_ai/vllm/hyperqwen/quantize_w4a16.py`: compressed-tensors W4A16,
   int4 symmetric group 128, static act order; Terminal-RSI-27B in 40 min on the RTX 3090 with the model in RAM,
   164/176 retrieval answers vs 166 for the base model's quant). llm-compressor 0.15 keeps the MTP module (BF16).
 - An int8 lm_head (HyperQwen's `prepare`) costs 526 MiB at the peak more than the GPTQ int4 one of its "fast"

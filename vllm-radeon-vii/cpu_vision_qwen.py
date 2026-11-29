@@ -7,7 +7,7 @@ and weight names; Qwen3.8 has no deepstack features) in FP32 on the CPU, outside
 and torch.compile. The model sets mm_encoder_inputs_on_cpu, so that the model runner (cpu-vision.patch) leaves the
 pixel values on the CPU, and only the embeddings (5120 values per token in the model's dtype, FP16 on gfx906) are
 copied to the GPU. Selected with QWEN38_VISION_DEVICE=cpu, with QWEN38_VISION_THREADS threads (default: PyTorch's).
-The same module as ../vllm-rtx3090-hyperqwen/cpu_vision.py, except for the output dtype and the linear layers and
+The same module as ../agx_ai/vllm/hyperqwen/cpu_vision.py, except for the output dtype and the linear layers and
 the attention with oneDNN (cpu_onednn.py).
 """
 

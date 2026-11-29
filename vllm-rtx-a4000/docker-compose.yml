@@ -117,7 +117,7 @@ services:
       # vLLM checks at startup that this share of the GPU is free (the embedding server may have started first); the
       # KV cache has a fixed size (KV_MEM).
       GPU_UTIL: "0.80"
-      # Image and video input with the vision tower on the CPU (FP32, no VRAM; ../vllm-rtx3090-hyperqwen/cpu_vision.py)
+      # Image and video input with the vision tower on the CPU (FP32, no VRAM; ../agx_ai/vllm/hyperqwen/cpu_vision.py)
       # instead of the launcher's VISION=1 default, which runs it on the GPU. With tensor parallelism, the two workers
       # split the frames and the images between them and exchange the embeddings; 8 threads each (16 in total, as the
       # machine is shared), or 16 for the one that computes alone (a single image). vLLM's Qwen3-VL video loader

@@ -9,7 +9,8 @@ PthFlashAttnImpl (the CUSTOM backend: q rotated with the RHT, the kernel, the ou
 covers the same code as the server. The FP64 reference dequantises the cache ((u - zp) * scale), computes the
 attention in the RHT basis and rotates back, so it is the exact attention over what the cache holds.
 
-Run in the HyperQwen image with the patched pthfa on PYTHONPATH (see README.md), under the GPU lock:
+Run in the HyperQwen image with the patched pthfa on PYTHONPATH (see
+../../../../vllm-rtx3090-hyperqwen/pthfa-int4/README.md), under the GPU lock:
   python test_int4_attn.py [--quick] [--no-timing] [--no-correctness] [--no-triton]
 """
 
@@ -114,8 +115,8 @@ def dequant_rot(packed: Tensor, scales: Tensor) -> Tensor:
 
 def rht_mats(d: int) -> tuple[Tensor, Tensor]:
     """FP64 (M_q, M_o): q' = q @ M_q into the RHT basis, o = o' @ M_o back."""
-    h = _get_hadamard_matrix(d, torch.float64, DEV).double()
-    s = _get_rht_signs(d, 0, DEV).double()
+    h = _get_hadamard_matrix(d, torch.float64, torch.device(DEV)).double()
+    s = _get_rht_signs(d, 0, torch.device(DEV)).double()
     return (s[:, None] * h) / d, (h * s[None, :]) / d
 
 

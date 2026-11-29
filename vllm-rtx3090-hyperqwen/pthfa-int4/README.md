@@ -35,9 +35,9 @@ with int8. With the production settings (CPU KV cache 32 GiB, vision tower on th
   PTH_FA=1 KV_MEM=5950000000 EMBED_UVA=1`, 4 sequences), without the CPU KV cache and the vision tower:
   `KV=int4 MAX_LEN=262128 sh serve.sh` (options: `IMAGE`, `KV_OFFLOAD_GB`, `VISION=1`, `MORE_ARGS`). For production:
   `docker compose -f docker-compose.yml -f docker-compose.int4.yml up -d` in `..`.
-- [`peak_probe.py`](peak_probe.py): one request with a prompt of a given length (Python source) and the peak VRAM of
+- [`peak_probe.py`](../../agx_ai/vllm/hyperqwen/pthfa_int4/peak_probe.py): one request with a prompt of a given length (Python source) and the peak VRAM of
   the server processes (the code corpus of `bench_http` ends at ~212k tokens).
-- [`test_int4_attn.py`](test_int4_attn.py): correctness against an FP64 reference and vLLM's Triton int4 kernel, and
+- [`test_int4_attn.py`](../../agx_ai/vllm/hyperqwen/pthfa_int4/test_int4_attn.py): correctness against an FP64 reference and vLLM's Triton int4 kernel, and
   kernel timings. In the image (or with the patched package on `PYTHONPATH`):
   `VLLM_INT4_MQ_3D=1 python test_int4_attn.py [--quick] [--no-timing] [--no-correctness]`.
 

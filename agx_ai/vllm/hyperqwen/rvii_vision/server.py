@@ -4,7 +4,8 @@ The vLLM container on the RTX 3090 runs the vision tower outside its GPU (cpu_vi
 it normalizes the pixel values and sends them here over a Unix socket, and gets the embeddings back, so that the
 tower takes no VRAM of the RTX 3090 and an image takes a fraction of a second instead of ~7 s on the CPU. The tower
 runs in FP16 (gfx906 has fast FP16 but no fast BF16) with transformers' Qwen3VLVisionModel, in the ROCm image of
-../../vllm-radeon-vii (ghcr.io/agenttix/agx-ai/vllm-gfx906), with this file bind-mounted. See ../README.md.
+../../../../vllm-radeon-vii (ghcr.io/agenttix/agx-ai/vllm-gfx906), with this file bind-mounted. See
+../../../../vllm-rtx3090-hyperqwen/README.md.
 
 Protocol (one request at a time per connection, any number of requests per connection):
   request:  uint32 little-endian header length, header JSON {"rows": N, "cols": D, "grid": [[t, h, w], ...]},
