@@ -14,11 +14,11 @@ The same port as [`../llama-cpp-t550`](../llama-cpp-t550/README.md) (9931), as o
 time. **For Gemma 4 E4B, vLLM is now faster than llama.cpp** with the same context (69632 tokens): 19 % faster in chat,
 43 % faster prompt processing, and faster generation up to at least 32k tokens of context (below). **For Gemma 4
 26B-A4B, vLLM is now faster too**: with the experts computed on the CPU for decode, it generates 13.7 t/s in chat
-(llama.cpp: 6.2-7.9), processes prompts 4 times as fast (369 vs. 87-92 t/s) and holds 98k instead of 74k tokens of
+(llama.cpp: 6.2-7.9), processes prompts 4 times as fast (361 vs. 87-92 t/s) and holds 98k instead of 74k tokens of
 context ([below](#gemma-4-26b-a4b-qat-2026-11-28)). llama.cpp remains the choice for Qwen3.5 and for the
 vision encoder, and it starts in seconds instead of 3-6 minutes.
 
-## Summary (2026-11-28)
+## Summary (2026-11-29)
 
 vLLM v0.33.0 with [`../vllm/vllm.patch`](../vllm/vllm.patch), GPU power limit 30 W ("best performance" power mode).
 tg = generation, pp = prompt processing; "chat" = the chat test of [`bench_http.py`](../agx_ai/benchmark/README.md),
@@ -28,7 +28,7 @@ the realistic generation speed with MTP.
 |---|---|---|---|---|---|---|
 | Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 69632 | 3855 MiB | 3.3 GiB | **47.1 / 37.4 / 30.6 / 23.3** t/s | **374 / 288 / 228 / 162** t/s | The default. **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s) |
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int8 lm_head (exllama), MTP 2 | 131072 | 2893 MiB | 2.6 GiB | **72.5 / 53.7 / 42.8 / 34.0** t/s | **794 / 492 / 330 / 208** t/s | 3-4 times the prompt processing and 3-5 times the generation at long contexts of before; not measured with llama.cpp |
-| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 98304 | 3621 MiB | 11.6 GiB | **13.7 / 12.9 / 12.3 / 11.0** t/s | **369 / 272 / 215 / 149** t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), prefill: copied to the GPU over PCIe; up to 4 requests at once (15.6 t/s in total); needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s) |
+| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 98304 | 3651 MiB | 11.6 GiB | **13.7 / 13.0 / 12.9 / 12.2** t/s | **361 / 266 / 210 / 145** t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), prefill: copied to the GPU over PCIe; up to 4 requests at once (15.6 t/s in total); needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s) |
 | 26B-A4B with the experts copied over PCIe for decode too | 98304 | 3691 MiB | 11.6 GiB | 5.2 / 5.2 / 5.2 / 4.9 t/s | 359 / 270 / 210 / 146 t/s | PCIe-bound |
 | E4B before the CUDA-core kernels (exllama, Triton attention) | 30720 | 3859 MiB | 3.3 GiB | 25.8 / 11.5 / 9.0 (28k) / - t/s | 115 / 68 / 50 (28k) / - t/s | |
 | E2B before the CUDA-core kernels | 131072 | 3129 MiB | 2.6 GiB | 66.5 / 18.4 / 11.1 / 6.5 t/s | 199 / 94 / 56 / 31 t/s | |
@@ -150,10 +150,26 @@ Step by step with E4B at 30 W (chat / pp4096 / at 16k: pp, tg; t/s):
 | + prefill chunks of 512, 0.65 GB of KV cache (the configuration) | 69632 | 48.1 | 403 | 296 / 38.4 |
 
 The chat speed varies by ~20 % with the temperature of the laptop (the same server gave 35.0 and 46.9 t/s at
-different times); the attention kernel was +8 % in chat measured back to back. Not done yet: the attention kernel
-runs one 256-thread block per SM (222 registers, 55 KB of shared memory) and is latency-bound (its K and V loads alone
-reach ~100 GB/s, the whole kernel ~34 GB/s in decoding); a decoding variant with smaller tiles and two blocks per SM,
-and register blocking of Q K^T for prefill, could make long contexts faster still.
+different times); the attention kernel was +8 % in chat measured back to back.
+
+**Decoding variant (2026-11-29).** The general kernel runs one 256-thread block per SM (222 registers, 55 KB of
+shared memory) and is latency-bound in decoding. For key segments with at most 8 query rows per block (one decode
+token per sequence: `max_q x heads per KV head <= 8`), a second instantiation uses tiles of 8 query rows x 16 keys,
+splits P V over the keys instead of the head dimension (each V value is dequantized once, not once per query row),
+reads K and V with `__ldcg` (L2 only) and is limited to 128 registers, so two blocks fit an SM. The outputs are
+identical to the general kernel's. On 26B-A4B's shapes (one decode token, 16 key segments):
+
+| | Decoding variant | General kernel |
+|---|---|---|
+| Global layer (head size 512, 8 query heads per KV head), 2k / 16k / 64k tokens | 0.095 / 0.606 / 2.463 ms | 0.167 / 0.889 / 3.254 ms |
+| Sliding-window layer (head size 256, window 1024) | 0.09 ms | 0.23 ms |
+
+Prefill and multi-token steps with more than 8 query rows per KV head (e.g. MTP verification of 3 tokens in a
+global layer with 4 query heads per KV head) keep the general kernel, which was faster for them; MTP steps in a
+sliding-window layer with 2 query heads per KV head (6 rows) got 2.2 times as fast. Tried and dropped: Q K^T per warp with Q in registers (register spills, slower), and the block-table
+lookups hoisted out of the key loop (~10 % slower). At 64k tokens the loads alone take 1.55 ms and the arithmetic
+alone 1.24 ms; they only partly overlap. Register blocking of Q K^T for prefill could make long prompts faster still:
+a 2048-token chunk at 16k tokens takes 0.82 s per global layer.
 
 ## Context
 
@@ -186,13 +202,17 @@ instead of 1472 s.
 [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml), GPU power limit 30 W, measured with
 `bench_http.py` (`--tests prompt chat depth --depth 16000 32000 64000`, no MTP):
 
-| Test | CPU experts for decode | Experts copied over PCIe for decode (before) |
-|---|---|---|
-| Prompt processing, 4096 tokens | 368.8 t/s | 358.9 t/s |
-| Chat, 18 requests, up to 512 tokens | **13.7 t/s** (13.2-14.1) | 5.2 t/s (4.9-5.4) |
-| 16k / 32k / 64k tokens of context: prompt processing | 272.4 / 215.1 / 149.3 t/s | 269.5 / 210.0 / 145.5 t/s |
-| 16k / 32k / 64k tokens of context: generation | **12.9 / 12.3 / 11.0 t/s** | 5.2 / 5.2 / 4.9 t/s |
-| Peak GPU memory | 3621 MiB | 3691 MiB |
+| Test | + decoding attention, 4 requests (2026-11-29) | CPU experts for decode | Experts copied over PCIe for decode (before) |
+|---|---|---|---|
+| Prompt processing, 4096 tokens | 360.6 t/s | 368.8 t/s | 358.9 t/s |
+| Chat, 18 requests, up to 512 tokens | **13.7 t/s** (12.2-14.2) | **13.7 t/s** (13.2-14.1) | 5.2 t/s (4.9-5.4) |
+| 16k / 32k / 64k tokens of context: prompt processing | 266.2 / 209.5 / 145.4 t/s | 272.4 / 215.1 / 149.3 t/s | 269.5 / 210.0 / 145.5 t/s |
+| 16k / 32k / 64k tokens of context: generation | **13.0 / 12.9 / 12.2 t/s** | 12.9 / 12.3 / 11.0 t/s | 5.2 / 5.2 / 4.9 t/s |
+| Peak GPU memory | 3651 MiB | 3621 MiB | 3691 MiB |
+
+The [decoding variant of the attention kernel](#cuda-core-kernels-2026-11-27) made generation at long contexts
+faster (+11 % at 64k tokens); the prompt processing differs within the variation between runs (348-361 t/s for the
+same configuration on the same day).
 
 Startup ~3 min from `docker run`: the weights 22-30 s from a Docker volume (154 s from the bind mount of Windows,
 [below](#checkpoint-1)), their repack into the dp4a layout ~11 s, profiling, `torch.compile` and the CUDA graphs ~15 s;
@@ -311,6 +331,12 @@ need administrator rights on Windows (also from the container: "Insufficient Per
 
 Not done or not helpful:
 
+- A VRAM cache of the most used experts, computed on the GPU instead of the CPU. The routing is skewed, but not
+  enough: over 3408 decode tokens of the chat test (`VLLM_DP4A_CPU_MOE_STATS=FILE` of `dp4a_w4a8_cpu.cpp` counts the
+  selections per layer and expert), the 8 most frequent experts of each layer took 22.4 % of the selections (uniform:
+  6.3 %), the 64 most frequent overall 8.3 %. The most frequent expert of a layer served 20-48 % of the tokens. With
+  ~0.2 GiB of VRAM (64 experts), decode would gain ~4 %; the same VRAM holds ~20k tokens of context, and there is
+  none to spare (above).
 - Huge pages for the experts (`mmap` + `MADV_HUGEPAGE` + `cudaHostRegister`): no difference offline; the VM did not
   back the registered memory with huge pages anyway.
 - The dense MLP on the GPU while the CPU computes the experts (it does not depend on them): ~0.15 ms per layer (~6 %),
@@ -330,6 +356,23 @@ its size (20.8 KB per token). `vllm.patch` doubles their block size to 32 tokens
 (`v1/core/kv_cache_planning.py`). Without async scheduling, the sliding-window layers reserve one prefill chunk
 instead of two (`no-async-scheduling: true`, +20k tokens; not measured with async scheduling). 1.4 GB of
 KV cache hold 102419 tokens, so 98304 tokens of context, more than llama.cpp's 73728 with a q8_0 KV cache.
+
+There is no VRAM left for more. A larger KV cache started and ran, with the same peak in `nvidia-smi`, but prompt
+processing fell steeply, probably because the per-call prefill buffers (activations of 2048 tokens and the staging
+buffers of the experts) then go past the VRAM budget of the Windows driver, which pages them to system RAM
+([above](#gpu-memory-under-windows)):
+
+| KV cache | Context | pp4096 | Chat | Notes |
+|---|---|---|---|---|
+| 1.4 GB (the configuration) | 98304 | 348-361 t/s | 13.7-14.1 t/s | |
+| 1.5 GB | 110592 | 211 t/s | 14.2 t/s | |
+| 1.6 GB | 122880 | 176 t/s | 13.5 t/s | pp at 16k / 64k / 110k: 133 / 94 / 69 t/s, tg 12.0 / 10.9 / 9.3 t/s |
+| 1.4 GB, prefill chunks of 4096 | 81920 | 238 t/s | 12.9 t/s | |
+| 1.1 GB, prefill chunks of 4096 | 49152 | 250 t/s | 13.8 t/s | at 16k: pp 205 t/s, tg 13.7 t/s |
+
+Chunks of 4096 tokens would halve the expert copies per prompt token, but their activations take more VRAM and the
+sliding-window layers reserve the larger chunk: slower even with 0.3 GB less KV cache. They are in the configuration
+as commented-out lines.
 
 The experts and the embedding take 11.6 GiB of the VM's 15.5 GiB as pinned memory, which cannot be swapped: with the
 server running, 0.7 GiB were available and 2.5 GiB of the 4 GiB swap were used. Running another container alongside

@@ -465,6 +465,14 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   attention was ~75 % of the GPU time at 16k tokens. New kernel switches must be registered in `vllm/envs.py`
   (`vllm.patch` does it), or vLLM reuses a `torch.compile` graph of the other kernel from its cache (`KeyError:
   'qzeros'` after switching from exllama).
+- **A separate decoding instantiation of the attention kernel** (2026-11-29): with one query token per sequence, the
+  prefill-sized tiles left most threads idle and one block per SM latency-bound. Tiles of 8 query rows x 16 keys,
+  P V split over the keys (each V value dequantized once), `__ldcg` for the KV cache and `__launch_bounds__(256, 2)`
+  (128 registers, two blocks per SM) made a global layer's decode attention 1.3-1.8 times as fast (2.46 instead of
+  3.25 ms at 64k tokens) and a sliding-window layer's 2.5 times, with identical outputs; generation at 64k tokens
+  rose from 11.0 to 12.2 t/s for 26B-A4B. Select it by the query rows per block, not just "decode": for multi-token
+  tiles (MTP verification with 4 query heads per KV head) it was slower. Q in registers per warp spilled, and
+  hoisting the block-table lookups out of the key loop was ~10 % slower.
 - Before those: **Marlin is slow without tensor cores** (15.5 t/s generation for E2B vs. 43.7 t/s with the exllama
   kernel, `VLLM_DISABLED_KERNELS=MarlinLinearKernel`, which needs the column chunking of `vllm.patch` for wide
   layers), and **exllama calls cuBLAS FP16 above 50 rows**, so its prefill was split into 50-row chunks
@@ -509,6 +517,13 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   `async-scheduling: false`, which was ignored) halves the sliding-window reservation (+20k tokens).
 - **RAM of the WSL 2 VM:** 11.6 GiB of pinned (unswappable) memory of 15.5 GiB left ~0.7 GiB; a second container
   alongside made the VM run out of memory. The int4 embedding (`--embed-bits 4`) saved 0.37 GB over int8.
+- **Near the VRAM budget of WDDM, measure prompt processing after every KV cache increase.** For 26B-A4B, 1.5 or
+  1.6 GB of KV cache instead of 1.4 GB (110592 or 122880 tokens of context) started and ran with the same
+  `nvidia-smi` peak, but prompt processing fell from ~355 to 211 / 176 t/s (probably the per-call prefill buffers
+  paged to system RAM); chat was unchanged. Prefill chunks of 4096 instead of 2048 tokens were slower for the same
+  reason (250 t/s even with 0.3 GB less KV cache), although they halve the expert copies per token.
+- **A VRAM cache of hot experts did not pay off for 26B-A4B decode:** the 8 most used experts per layer took 22 % of
+  the selections (64 overall: 8 %), so ~0.2 GiB of cached experts would gain ~4 %, against ~20k tokens of context.
 - **Checkpoints in a Docker volume under Docker Desktop:** bind mounts of Windows folders are served over 9P at
   ~100 MB/s; a 14.7 GiB checkpoint took 154 s to load, 22-30 s from a named volume (ext4 in the VM).
 

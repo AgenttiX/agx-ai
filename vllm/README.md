@@ -125,10 +125,12 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
         (`v1/attention/ops/attn_i8.py` and `.cu`), called by `unified_attention()` of the Triton backend for FP16
         queries, head size 256 or 512 and causal attention with an optional sliding window, and the Triton kernel
         otherwise: `dp4a` for Q K^T, FP32 for P V, an online softmax, and 16 key segments with a combining kernel for
-        decoding. 4-20 times as fast as the Triton kernel on the T550. The servers run one sequence at a time
-        (`max-num-seqs: 1` in both T550 configurations); batches of several sequences (a block finds its sequence by
-        binary search in `cu_seqlens_q`, as the Triton kernel does) were checked only against a PyTorch reference
-        (mixed decode and prefill lengths, with and without key segments and sliding window).
+        decoding. 4-20 times as fast as the Triton kernel on the T550. Single-token decode steps use a variant with
+        8-row tiles, P V split over the keys and two blocks per SM (1.3-2.6 times as fast as the general kernel,
+        identical outputs). Batches of several sequences (a block finds its sequence by binary search in
+        `cu_seqlens_q`, as the Triton kernel does) were checked against a PyTorch reference (mixed decode and prefill
+        lengths, with and without key segments and sliding window), and run in the 26B-A4B configuration
+        (`max-num-seqs: 4`).
       - With `VLLM_DP4A_W4A8=1` also int4 MoE experts with a group size of 32 (added on 2026-11-28 for Gemma 4
         26B-A4B on the T550): a DP4A backend in `model_executor/layers/fused_moe/oracle/int_wna16.py`, selected before
         Marlin and Triton, repacks the compressed-tensors experts into q4_0 blocks, and `Dp4aWNA16Experts`
@@ -147,6 +149,8 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
         inputs and the result pass through a mailbox in mapped pinned memory, written and polled by two small
         kernels, so there are no host syncs and a decode step can be captured in one CUDA graph
         (`FULL_DECODE_ONLY`). Gemma 4 26B-A4B on the T550: chat 13.7 instead of 5.2 t/s (llama.cpp: 6.2-7.9).
+        For measurements: `VLLM_DP4A_CPU_MOE_STATS=FILE` writes how often each expert of each layer was selected
+        (one line per layer, every 3000 calls).
       - The switches, and those of the exllama changes below, are registered in `envs.py`, so that they are part of
         the `torch.compile` cache key: a graph compiled with exllama references its parameters, and was reused after
         switching to the dp4a kernel (`KeyError: 'qzeros'`).

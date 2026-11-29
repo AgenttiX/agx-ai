@@ -28,7 +28,9 @@ cpu-offload-params: [experts, embed_tokens]
 
 # 1.69 GiB of weights on the GPU. 1.4 GB of int8 KV hold 102419 tokens: the 5 full-attention layers take 10.4 KB per
 # token (with the KV page fix of ../vllm/vllm.patch; 20.8 KB without it), the 25 sliding-window layers their window plus
-# one prefill chunk (321 MB in total).
+# one prefill chunk (321 MB in total). This is the limit: with 1.5 or 1.6 GB (110592 or 122880 tokens of context),
+# prefill probably goes past the VRAM budget of the Windows driver, and prompt processing fell to 211 / 176 t/s
+# (README.md#context-and-ram).
 max-model-len: 98304
 kv-cache-memory-bytes: 1400000000
 gpu-memory-utilization: 0.78
@@ -38,6 +40,13 @@ kv-cache-dtype: int8_per_token_head
 attention-backend: TRITON_ATTN
 # Every prefill chunk copies all experts over PCIe (11.2 GiB, ~1.9 s), so larger chunks are faster: 2048 tokens.
 max-num-batched-tokens: 2048
+# Prefill chunks of 4096 tokens halve the expert copies per token, but their activations need more VRAM and the
+# sliding-window layers reserve the larger chunk. Measured slower on this GPU (README.md#context-and-ram), even with
+# 0.3 GB less KV cache: pp4096 250 vs. 361 t/s, at 16k 205 vs. 266 t/s, and 49152 tokens of context. To try them,
+# replace max-model-len, kv-cache-memory-bytes and max-num-batched-tokens above with:
+# max-model-len: 49152
+# kv-cache-memory-bytes: 1100000000
+# max-num-batched-tokens: 4096
 # Up to 4 requests at once (README.md#parallel-requests): 15.6 t/s in total with 4, the decode steps in CUDA graphs
 # for 1, 2 and 4 sequences (cudagraph_capture_sizes below; the CPU experts take up to 4 tokens).
 max-num-seqs: 4

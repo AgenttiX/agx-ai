@@ -10,11 +10,18 @@
 # - and Gemma 4 E2B/E4B run on a 4 GB Turing GPU (the T550): embedding offloading, Triton attention tiles for head
 #   size 512 on sm_75, a faster exllama kernel without tensor cores (VLLM_EXLLAMA_MAX_SCRATCH_MB,
 #   VLLM_EXLLAMA_ROW_CHUNK), and CUDA-core kernels for int4 x int8 linear layers (VLLM_DP4A_W4A8=1) and attention over
-#   the int8 KV cache (VLLM_CUDA_CORE_ATTN=1), compiled with the image's nvcc on first use.
+#   the int8 KV cache (VLLM_CUDA_CORE_ATTN=1), compiled with the image's nvcc on first use (nvdisasm is added for
+#   reading their machine code).
 # It also includes the Gemma 4 checkpoint scripts (repack_gemma4_qat.py, quantize_gemma4_ct_embedding.py) as commands,
 # and on x86-64 the pth-flash-attn kernel (an attention backend plugin, --attention-backend CUSTOM) for int8 KV caches
 # on sm_80/86/89.
 FROM vllm/vllm-openai:v0.33.0
+
+# nvdisasm (4.9 MB), which the image lacks: cuobjdump -sass needs it, for reading the machine code of the kernels of
+# vllm.patch that are compiled on first use.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends cuda-nvdisasm-13-0 \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY vllm.patch /tmp/vllm.patch
 RUN patch -p1 -d /usr/local/lib/python3.12/dist-packages/vllm < /tmp/vllm.patch \
