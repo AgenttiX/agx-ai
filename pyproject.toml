@@ -79,6 +79,7 @@ vllm = [
 ]
 
 [project.scripts]
+agx-ai = "agx_ai.__main__:main"
 claude2pdf = "agx_ai.claude2pdf.cli:main"
 owui2pdf = "agx_ai.owui2pdf.cli:main"
 

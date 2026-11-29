@@ -12,8 +12,10 @@ locally, from the root of the repository (the build context, as the Python modul
 docker build -f vllm-rtx3090-flash-next/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-flash-next:latest .
 ```
 
-[`docker-compose.yml`](docker-compose.yml) runs it on the RTX 3090 of agx-z2e (`docker compose up -d`, after stopping
-[`../vllm-rtx3090`](../vllm-rtx3090) or [`../llama-cpp-rtx3090`](../llama-cpp-rtx3090) on the same GPU and port);
+[`docker-compose.yml`](docker-compose.yml) runs it on the RTX 3090 of agx-z2e (`uv run agx-ai start`, which pulls the
+latest images, stops [`../vllm-rtx3090`](../vllm-rtx3090), [`../llama-cpp-rtx3090`](../llama-cpp-rtx3090) and the other
+configurations of the RTX 3090 and the Radeon VII, and reserves the 1 GiB huge pages of the expert arena, see
+[`HOST_TUNING.md`](HOST_TUNING.md#1-gib-huge-pages-for-the-expert-arena); `uv run agx-ai stop` releases them);
 its settings and the measurements behind them are in
 [`../vllm-rtx3090/README.md`](../vllm-rtx3090/README.md#qwen38-flash-next). [`../vllm-rtx3070`](../vllm-rtx3070) runs this image
 on an 8 GB RTX 3070 too (without MTP, with an int4 lm_head and one hot expert per layer), and also the model with

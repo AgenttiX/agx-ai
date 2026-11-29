@@ -137,6 +137,12 @@ cat /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages   # 56
 
 ### Option B: reserve them before starting the server
 
+`uv run agx-ai start` (from the root of the repository, [`../agx_ai/__main__.py`](../agx_ai/__main__.py)) does this
+and the step below: it reserves the pages with sudo before `docker compose up -d`, sets
+`QWEN38_EXPERT_STORE_HUGETLB=1G` (otherwise `0`; `--no-hugepages` skips them), and if fewer than 56 pages are
+available, releases them and starts with transparent huge pages. `uv run agx-ai stop` gives them back
+(`--keep-hugepages` keeps them, e.g. with option A). By hand:
+
 ```sh
 sync && echo 3 | sudo tee /proc/sys/vm/drop_caches && echo 1 | sudo tee /proc/sys/vm/compact_memory
 echo 56 | sudo tee /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages
@@ -147,13 +153,8 @@ Give them back after stopping the server: `echo 0 | sudo tee /sys/kernel/mm/huge
 
 ### Use them
 
-In [docker-compose.yml](docker-compose.yml), add to the environment of `vllm-flash-next`:
-
-```yaml
-      QWEN38_EXPERT_STORE_HUGETLB: "1G"
-```
-
-and restart it (`docker compose up -d vllm-flash-next`). The log should show `Expert store: the arena is on 56
+[docker-compose.yml](docker-compose.yml) takes `QWEN38_EXPERT_STORE_HUGETLB` from the shell's environment
+(default `0`); `uv run agx-ai start` sets it. By hand: `QWEN38_EXPERT_STORE_HUGETLB=1G docker compose up -d`. The log should show `Expert store: the arena is on 56
 reserved 1 GiB huge pages`, and `HugePages_Free` in `/proc/meminfo` drops to 0. No volume or capability is needed:
 the arena is an anonymous mapping, and the container's `memlock` limit is already unlimited. The pages are not
 counted in the container's memory limit (`mem_limit`); the runtime sizes its arena from that limit, so leave it as is.

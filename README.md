@@ -86,6 +86,13 @@ To be a bit poetic, these are both aliens, intricate clockwork, and children we 
 
 
 ## Notes
+- Start, stop and check a configuration with `uv run agx-ai {start,stop,status} [DIRECTORY]`
+  ([`agx_ai/__main__.py`](agx_ai/__main__.py)), e.g. `uv run agx-ai start vllm-rtx3090-hyperqwen`.
+  The default directory depends on the computer (agx-z2e: [`vllm-rtx3090-flash-next`](vllm-rtx3090-flash-next)).
+  `start` pulls the latest images, stops the running containers of other configurations on the same host ports
+  (for Flash-Next, also all other RTX 3090 and Radeon VII configurations), and starts the configuration with
+  `--remove-orphans` (`--no-pull` and `--keep-orphans` turn these off).
+  For Flash-Next, it also reserves the 1 GiB huge pages of the expert arena (with sudo), which `stop` releases.
 - [Don't oversaturate the CPU with too many threads](https://github.com/ggml-org/llama.cpp/blob/master/docs/development/token_generation_performance_tips.md#verifying-that-the-cpu-is-not-oversaturated)
 
 
