@@ -16,6 +16,7 @@ abbreviated as `agx` in the hostnames.
   if the change in the size of the Docker image is not over 30 %.
 - Keep the Docker image versions up to date.
   If there is a performance regression, report it, and use the latest version before the regression.
+- If a command is denied by your permission settings, give the user the exact command so that they can run it manually.
 
 ## Creating a new LLM backend configuration
 - Use the directory naming convention of `BACKEND-ACCELERATOR`, e.g. `vllm-radeon-vii` by default.
