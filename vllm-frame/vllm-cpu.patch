@@ -1,3 +1,76 @@
+diff -ruN -x __pycache__ -x '*.so' a/vllm/_cpu_ops.py b/vllm/_cpu_ops.py
+--- a/vllm/_cpu_ops.py
++++ b/vllm/_cpu_ops.py
+@@ -7,7 +7,7 @@
+ 
+ import torch
+ 
+-from vllm.platforms import current_platform
++from vllm.platforms import CpuArchEnum, current_platform
+ 
+ current_platform.import_kernels()
+ 
+@@ -910,6 +910,32 @@
+     return output
+ 
+ 
++def _cpu_attn_ops(kv_cache_dtype: str):
++    """The CPU attention ops for a KV cache dtype.
++
++    vLLM's own extension has no FP8 KV cache on Arm; the image of vllm-frame
++    adds one built from the same source with FP8 enabled for Arm.
++    """
++    if (
++        kv_cache_dtype.startswith("fp8")
++        and current_platform.get_cpu_architecture() == CpuArchEnum.ARM
++    ):
++        return _load_cpu_attn_fp8()
++    return torch.ops._C
++
++
++@cache
++def _load_cpu_attn_fp8():
++    import os
++
++    import vllm
++
++    torch.ops.load_library(
++        os.path.join(os.path.dirname(vllm.__file__), "_C_cpu_attn_fp8.abi3.so")
++    )
++    return torch.ops._C_cpu_attn_fp8
++
++
+ def cpu_attn_get_scheduler_metadata(
+     num_reqs: int,
+     num_heads: int,
+@@ -925,7 +951,7 @@
+     dynamic_causal: torch.Tensor | None = None,
+     kv_cache_dtype: str = "auto",
+ ) -> torch.Tensor:
+-    scheduler_metadata = torch.ops._C.get_scheduler_metadata(
++    scheduler_metadata = _cpu_attn_ops(kv_cache_dtype).get_scheduler_metadata(
+         num_reqs,
+         num_heads,
+         num_kv_heads,
+@@ -954,7 +980,7 @@
+     v_scale: float = 1.0,
+     kv_cache_dtype: str = "auto",
+ ) -> None:
+-    torch.ops._C.cpu_attn_reshape_and_cache(
++    _cpu_attn_ops(kv_cache_dtype).cpu_attn_reshape_and_cache(
+         key,
+         value,
+         key_cache,
+@@ -987,7 +1013,7 @@
+     v_scale: float = 1.0,
+     kv_cache_dtype: str = "auto",
+ ) -> None:
+-    torch.ops._C.cpu_attention_with_kv_cache(
++    _cpu_attn_ops(kv_cache_dtype).cpu_attention_with_kv_cache(
+         query,
+         key_cache,
+         value_cache,
+diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py
 --- a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py
 +++ b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py
 @@ -17,7 +17,7 @@
@@ -47,6 +120,7 @@
          return deq.reshape(*input_.shape, hidden)
  
      def apply(self, layer: torch.nn.Module, *args, **kwargs) -> torch.Tensor:
+diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py b/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py
 --- a/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py
 +++ b/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py
 @@ -143,6 +143,16 @@
@@ -66,3 +140,213 @@
  
      def apply_weights(
          self, layer: torch.nn.Module, x: torch.Tensor, bias: torch.Tensor | None
+diff -ruN -x __pycache__ -x '*.so' a/vllm/utils/cpu_resource_utils.py b/vllm/utils/cpu_resource_utils.py
+--- a/vllm/utils/cpu_resource_utils.py
++++ b/vllm/utils/cpu_resource_utils.py
+@@ -196,6 +196,26 @@
+     return sorted(list(set(result)))
+ 
+ 
++def pin_frontend_process(name: str) -> None:
++    """Pin every thread of this process to VLLM_CPU_FRONTEND_CPUS, if set.
++
++    For the API server and the engine core process, so that they do not take
++    time from the OpenMP threads of the CPU worker (VLLM_CPU_OMP_THREADS_BIND)
++    with a separate worker process. The threads that they start later inherit
++    the affinity.
++    """
++    cpus = os.environ.get("VLLM_CPU_FRONTEND_CPUS")
++    if not cpus:
++        return
++    ids = set(parse_id_list(cpus))
++    for tid in os.listdir("/proc/self/task"):
++        try:
++            os.sched_setaffinity(int(tid), ids)
++        except OSError:  # the thread ended
++            pass
++    logger.info("Pinned the %s process to CPUs %s", name, cpus)
++
++
+ def get_memory_node_info(node_id: int = 0) -> MemoryNodeInfo:
+     if sys.platform == "darwin":
+         # MacOS has no memory node
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/attention/backends/cpu_attn.py b/vllm/v1/attention/backends/cpu_attn.py
+--- a/vllm/v1/attention/backends/cpu_attn.py
++++ b/vllm/v1/attention/backends/cpu_attn.py
+@@ -71,7 +71,11 @@
+         if kv_cache_dtype not in cls.supported_kv_cache_dtypes:
+             return False
+         # Mirrors the FP8 ISA requirement enforced in _get_attn_isa.
+-        return torch.cpu._is_amx_tile_supported() or torch.cpu._is_avx512_supported()
++        return (
++            torch.cpu._is_amx_tile_supported()
++            or torch.cpu._is_avx512_supported()
++            or current_platform.get_cpu_architecture() == CpuArchEnum.ARM
++        )
+ 
+     @classmethod
+     def get_supported_head_sizes(cls) -> list[int]:
+@@ -548,6 +552,10 @@
+     supports_riscv = arch == CpuArchEnum.RISCV
+     supports_vsx = arch == CpuArchEnum.POWERPC
+     supports_avx512 = torch.cpu._is_avx512_supported()
++    if fp8_kv and supports_arm:
++        # The NEON FMLA kernels with an FP8 decode, from the separate
++        # extension of vllm-frame (see _cpu_ops._cpu_attn_ops).
++        return "neon"
+     if fp8_kv and not supports_amx and not supports_avx512:
+         raise NotImplementedError(
+             "FP8 KV cache on CPU requires x86 with AVX-512 or AMX."
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/engine/async_llm.py b/vllm/v1/engine/async_llm.py
+--- a/vllm/v1/engine/async_llm.py
++++ b/vllm/v1/engine/async_llm.py
+@@ -52,6 +52,7 @@
+ from vllm.tracing import init_tracer, log_tracing_disabled_warning
+ from vllm.transformers_utils.config import maybe_register_config_serialize_by_value
+ from vllm.usage.usage_lib import UsageContext
++from vllm.utils import cpu_resource_utils
+ from vllm.utils.async_utils import cancel_task_threadsafe
+ from vllm.utils.collection_utils import as_list
+ from vllm.v1.engine import CheckpointState, EngineCoreRequest, PauseMode
+@@ -200,6 +201,7 @@
+             client_index=client_index,
+             renderer=renderer,
+         )
++        cpu_resource_utils.pin_frontend_process("API server")
+ 
+         # Loggers.
+         self.logger_manager: StatLoggerManager | None = None
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
+--- a/vllm/v1/engine/core.py
++++ b/vllm/v1/engine/core.py
+@@ -46,7 +46,7 @@
+ from vllm.tasks import POOLING_TASKS, SupportedTask
+ from vllm.tracing import instrument, maybe_init_worker_tracer
+ from vllm.transformers_utils.config import maybe_register_config_serialize_by_value
+-from vllm.utils import numa_utils
++from vllm.utils import cpu_resource_utils, numa_utils
+ from vllm.utils.gc_utils import (
+     freeze_gc_heap,
+     maybe_attach_gc_debug_callback,
+@@ -1403,6 +1403,9 @@
+                 executor_fail_callback,
+                 internal_dp_balancing,
+             )
++            if vllm_config.parallel_config.distributed_executor_backend != "uni":
++                # Not with the worker in this process
++                cpu_resource_utils.pin_frontend_process("engine core")
+ 
+             # Initialize fault tolerance settings.
+             self.enable_fault_tolerance = (
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/sample/ops/topk_topp_sampler.py b/vllm/v1/sample/ops/topk_topp_sampler.py
+--- a/vllm/v1/sample/ops/topk_topp_sampler.py
++++ b/vllm/v1/sample/ops/topk_topp_sampler.py
+@@ -239,6 +239,12 @@
+             # Avoid sorting vocab for top-k only case.
+             return apply_top_k_only(logits, k)
+ 
++    if allow_cpu_sync and k is not None:
++        max_k = int(k.max())
++        if max_k < logits.shape[1]:
++            # Avoid sorting vocab when every row has a top-k.
++            return apply_top_k_then_top_p(logits, k, p, max_k)
++
+     logits_sort, logits_idx = logits.sort(dim=-1, descending=False)
+ 
+     if k is not None:
+@@ -262,6 +268,34 @@
+     return logits.scatter_(dim=-1, index=logits_idx, src=logits_sort)
+ 
+ 
++def apply_top_k_then_top_p(
++    logits: torch.Tensor, k: torch.Tensor, p: torch.Tensor | None, max_k: int
++) -> torch.Tensor:
++    """Apply top-k and top-p masks to the logits, sorting only the top max_k.
++
++    The same as the full sort of apply_top_k_top_p_pytorch when every row has
++    a top-k below the vocab size (except that ties with the k-th logit are not
++    kept): top-p only ever removes tokens that top-k kept. On the CPU, sorting
++    a vocab of 262k logits takes ~24 ms per token, topk ~0.7 ms.
++
++    The logits tensor may be updated in-place.
++    """
++    values, indices = logits.topk(max_k, dim=-1)  # descending
++    positions = torch.arange(max_k, device=logits.device).unsqueeze(0)
++    values.masked_fill_(positions >= k.to(torch.long).unsqueeze(1), -float("inf"))
++    if p is not None:
++        probs = values.softmax(dim=-1)
++        # Keep a token while the probability of the tokens above it is < p,
++        # like the ascending cumulative sum > 1 - p of the full sort.
++        top_p_mask = (probs.cumsum(dim=-1).sub_(probs) >= p.unsqueeze(1)) & (
++            p.unsqueeze(1) < 1.0
++        )
++        # at least one
++        top_p_mask[:, 0] = False
++        values.masked_fill_(top_p_mask, -float("inf"))
++    return logits.fill_(-float("inf")).scatter_(dim=-1, index=indices, src=values)
++
++
+ def apply_top_k_only(logits: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
+     """Apply top-k mask to the logits.
+ 
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu_worker.py b/vllm/v1/worker/cpu_worker.py
+--- a/vllm/v1/worker/cpu_worker.py
++++ b/vllm/v1/worker/cpu_worker.py
+@@ -274,6 +274,14 @@
+                 self.execute_model,
+                 self.sample_tokens,
+             )
++        if os.environ.get("VLLM_CPU_HUGE_PAGES") == "1":
++            _collapse_into_huge_pages(
++                [
++                    *self.model_runner.get_model().parameters(),
++                    *self.model_runner.get_model().buffers(),
++                    *self.model_runner.kv_caches,
++                ]
++            )
+         # Reset the seed to ensure that the random state is not affected by
+         # the model initialization and profiling.
+         set_random_seed(
+@@ -283,3 +291,42 @@
+             language_model=self.compilation_config.compilation_time,
+             encoder=self.compilation_config.encoder_compilation_time,
+         )
++
++
++def _collapse_into_huge_pages(tensors: list[torch.Tensor]) -> None:
++    """Back the weights and the KV cache with transparent huge pages.
++
++    madvise(MADV_COLLAPSE) (Linux 6.1+) collapses each 2 MiB-aligned range of
++    their memory into a huge page now, whatever the THP setting of the host
++    (e.g. "madvise"), and MADV_HUGEPAGE keeps khugepaged from splitting them.
++    Only the ranges within each storage are collapsed, so that no memory is
++    added. Fewer TLB misses when the weights are streamed for every token.
++    """
++    import ctypes
++
++    madv_hugepage, madv_collapse, huge = 14, 25, 2 << 20
++    libc = ctypes.CDLL(None, use_errno=True)
++    libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
++    seen: set[int] = set()
++    collapsed = failed = 0
++    for t in tensors:
++        storage = t.untyped_storage()
++        ptr = storage.data_ptr()
++        if t.device.type != "cpu" or ptr in seen:
++            continue
++        seen.add(ptr)
++        start = (ptr + huge - 1) & ~(huge - 1)
++        end = (ptr + storage.nbytes()) & ~(huge - 1)
++        if end <= start:
++            continue
++        libc.madvise(start, end - start, madv_hugepage)
++        for addr in range(start, end, huge):
++            if libc.madvise(addr, huge, madv_collapse) == 0:
++                collapsed += huge
++            else:
++                failed += huge
++    logger.info(
++        "Collapsed %s GiB into huge pages (%s GiB failed)",
++        format_gib(collapsed),
++        format_gib(failed),
++    )

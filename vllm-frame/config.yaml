@@ -9,6 +9,11 @@
 # GGUF's Q6_K) need 1.7 GiB more, which leaves too little memory (the server was stopped at 1.1 GiB available while
 # loading). An int8 lm_head has no CPU kernel on Arm at all.
 model: /models/gemma-4-E4B-it-qat-q4_0-ct-w4a8-embed4
+# Not better (2026-11-29): only the embedding int8 (+0.3 GiB; the per-layer embeddings and the lm_head int4), all
+# three with the scales of the smallest squared error instead of absmax (--embed-bits 8 --per-layer-embed-bits 4
+# --rounding mse): KL divergence to this checkpoint 0.0021, the same as the noise floor, 79 vs 80/88 retrieval answers.
+# The int4 embeddings are not why llama.cpp answers more of them.
+# model: /models/gemma-4-E4B-it-qat-q4_0-ct-w4a8-embed8-pl4-mse
 served-model-name: google/gemma-4-e4b-qat
 # BF16: generation 9.7 vs 5.2 t/s with FP16 and prompts 72 vs 66 t/s. KleidiAI's grouped int4 kernel needs BF16
 # scales either way, so the QAT model's FP16 scales are rounded to BF16 in both cases.
@@ -20,6 +25,12 @@ mm-processor-cache-gb: 0
 # 1 GiB of KV cache (VLLM_CPU_KVCACHE_SPACE) holds 60061 tokens with this setting (1.22 times it). A prompt of
 # 47520 tokens worked (51.5 t/s, then 6.3 t/s generation; the CPU reached 95 °C).
 max-model-len: 49152
+# FP8 (E4M3) KV cache, which vllm-cpu.patch and cpu_attn_fp8/ add for Arm (2026-11-29): the same 60061 tokens in 0.5 GiB
+# (VLLM_CPU_KVCACHE_SPACE takes whole GiB, so remove it from vllm.container), or ~120k in 1 GiB. Not used: generation
+# as fast, but prompts 4-16 % slower (-16 % at 16k tokens), and a KL divergence of 0.0030 to the BF16 cache (noise floor
+# 0.0021, 4 vs 2 flipped top tokens of ~620).
+# kv-cache-dtype: fp8
+# kv-cache-memory-bytes: 536870912
 # One request at a time, like parallel = 1 of the llama.cpp preset.
 max-num-seqs: 1
 # The prefill chunk. 512, 1024, 2048 and 4096 processed a 2048-token prompt equally fast (68-72 t/s), but the
@@ -34,3 +45,5 @@ tool-call-parser: gemma4
 # speculative decoding"). Rejected: enforce-eager (generation -25 %, prompts -16 %, no memory saved),
 # distributed-executor-backend uni with VLLM_ENABLE_V1_MULTIPROCESSING=0 (-0.5 GiB, but generation -25 %).
 # Sampling: generation_config.json of the model (temperature 1.0, top-k 64, top-p 0.95), as recommended by Google.
+# vllm-cpu.patch applies the top-k before the top-p instead of sorting the 262144 logits (24 -> 0.7 ms per token): chat
+# 9.7 instead of 8.1-8.5 t/s.

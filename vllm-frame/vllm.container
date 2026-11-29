@@ -26,6 +26,11 @@ Environment=VLLM_CPU_KVCACHE_SPACE=1
 Environment=VLLM_CPU_OMP_THREADS_BIND=3-7
 # The image preloads tcmalloc, which otherwise keeps freed memory: -0.7 GiB.
 Environment=TCMALLOC_AGGRESSIVE_DECOMMIT=true
+# Options of vllm-cpu.patch that did not help (2026-11-29; see README.md):
+# The API server and the engine core process (which polls ~80 % of a core) off the cores of the worker: no faster.
+# Environment=VLLM_CPU_FRONTEND_CPUS=0-2
+# The weights and the KV cache in transparent huge pages (madvise MADV_COLLAPSE): 1.9 of 5 GiB collapsed, no faster.
+# Environment=VLLM_CPU_HUGE_PAGES=1
 # Not "localhost" for clients on the Frame itself: Podman's port forwarding (pasta) resets connections to ::1.
 PublishPort=9933:8000
 Volume=%h/.cache/huggingface/hub:/root/.cache/huggingface/hub

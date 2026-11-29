@@ -3,10 +3,20 @@
 # See README.md. Built for arm64 by .github/workflows/deploy-docker-vllm-frame.yml.
 #
 # Local build: podman build -t vllm-frame vllm-frame
-FROM docker.io/vllm/vllm-openai-cpu:v0.34.0
+ARG VLLM_VERSION=v0.34.0
+FROM docker.io/vllm/vllm-openai-cpu:${VLLM_VERSION}
+ARG VLLM_VERSION
 
 COPY vllm-cpu.patch /tmp/vllm-cpu.patch
 RUN cd /opt/venv/lib/python3.12/site-packages \
     && git apply --verbose /tmp/vllm-cpu.patch \
     && rm /tmp/vllm-cpu.patch
+# vLLM's CPU attention ops with FP8 KV cache support on Arm, as a separate extension (cpu_attn_fp8/README.md), built
+# from the source of the same vLLM version against the image's PyTorch.
+COPY cpu_attn_fp8 /tmp/cpu_attn_fp8
+RUN git clone --quiet --depth 1 --branch ${VLLM_VERSION} --filter=blob:none --sparse \
+        https://github.com/vllm-project/vllm.git /tmp/vllm-src \
+    && git -C /tmp/vllm-src sparse-checkout set csrc/cpu \
+    && sh /tmp/cpu_attn_fp8/build.sh /tmp/vllm-src /opt/venv/lib/python3.12/site-packages/vllm/_C_cpu_attn_fp8.abi3.so \
+    && rm -rf /tmp/vllm-src /tmp/cpu_attn_fp8
 COPY convert_w4a8.py /usr/local/bin/convert_w4a8.py

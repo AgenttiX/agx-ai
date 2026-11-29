@@ -14,9 +14,10 @@ fp16 versions (1.4 GiB each) do not fit. The vision tower stays fp16. Checkpoint
 linear weights; --vision-only adds them to such a checkpoint as a separate file, which vLLM loads with the others.
 
 E4B (--model e4b) also has per-layer embeddings (262144 x 10752, 5.6 GB in fp16), which are quantized like the
-embedding, and the per-layer input gates and projections, which are Q4_0 in the GGUF. Its audio tower and its
-per-layer model projection stay fp16. The embeddings are downloaded and quantized in row chunks, so that the
-per-layer embeddings fit in the RAM of a 16 GB machine.
+embedding (or with --per-layer-embed-bits), and the per-layer input gates and projections, which are Q4_0 in the GGUF.
+--rounding mse chooses the scale of each group of the embeddings and the lm_head by the smallest squared error.
+Its audio tower and its per-layer model projection stay fp16. The embeddings are downloaded and quantized in row
+chunks, so that the per-layer embeddings fit in the RAM of a 16 GB machine.
 
 The ready-made int4 checkpoints of this model on Hugging Face (e.g. cyankiwi/gemma-4-26B-A4B-it-qat-AWQ-INT4) are not
 on Google's grid: their quantizer chose other scales, so only 60-70 % of the int4 values are the same (see
@@ -184,7 +185,9 @@ def fetch_tensors(remote: RemoteSafetensors, keep: Callable[[str], bool]) -> dic
     return out
 
 
-def fetch_quantized(remote: RemoteSafetensors, name: str, module: str, bits: int) -> dict[str, torch.Tensor]:
+def fetch_quantized(
+    remote: RemoteSafetensors, name: str, module: str, bits: int, rounding: str = "rtn"
+) -> dict[str, torch.Tensor]:
     """A 2D tensor quantized in row chunks (bits 16 = fp16), as the tensors of the module."""
     n_rows = remote.shape(name)[0]
     out: dict[str, torch.Tensor] = {}
@@ -192,7 +195,7 @@ def fetch_quantized(remote: RemoteSafetensors, name: str, module: str, bits: int
         b = min(a + CHUNK_ROWS, n_rows)
         t = remote.tensor(name, (a, b))
         # The groups are within rows, so quantizing and packing by rows gives the same tensors as at once.
-        chunk = {f"{module}.weight": t} if bits == 16 else packed(module, *quant_sym(t, bits), bits)
+        chunk = {f"{module}.weight": t} if bits == 16 else packed(module, *quant_sym(t, bits, rounding), bits)
         for k, v in chunk.items():
             if k.endswith("weight_shape"):
                 out[k] = torch.tensor(remote.shape(name), dtype=torch.int64)
@@ -219,15 +222,37 @@ def group_size(bits: int) -> int:
     return 32 if bits == 4 else 128
 
 
-def quant_sym(w: torch.Tensor, bits: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Round-to-nearest symmetric quantization with absmax scales (for the embedding and the lm_head)."""
+def quant_sym(w: torch.Tensor, bits: int, rounding: str = "rtn") -> tuple[torch.Tensor, torch.Tensor]:
+    """Symmetric quantization of the embedding and the lm_head.
+
+    rtn: round-to-nearest with absmax scales. mse: the scale of each group that minimizes its squared error, from
+    absmax / d for d between qmax and 1.25 (qmax + 1) (clipping the outliers, and using -2^(bits-1) for a negative
+    absmax, like ggml's Q4_0), followed by a least-squares refit of the scale to the chosen integers.
+    """
     group = group_size(bits)
     out_f, in_f = w.shape
     qmax = 2 ** (bits - 1) - 1
     b = w.float().reshape(out_f, in_f // group, group)
-    s = b.abs().amax(dim=-1, keepdim=True) / qmax
-    s = torch.where(s == 0, torch.ones_like(s), s).half().float()
-    q = torch.clamp(torch.round(b / s), -qmax - 1, qmax)
+    amax = b.abs().amax(dim=-1, keepdim=True)
+    amax = torch.where(amax == 0, torch.ones_like(amax), amax)
+
+    def fit(s: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        s = s.half().float()
+        q = torch.clamp(torch.round(b / s), -qmax - 1, qmax)
+        return s, q, (b - q * s).square().sum(dim=-1, keepdim=True)
+
+    s, q, err = fit(amax / qmax)
+    if rounding == "mse":
+        for d in torch.linspace(qmax, 1.25 * (qmax + 1), 24)[1:].tolist():
+            s2, q2, err2 = fit(amax / d)
+            better = err2 < err
+            s, q, err = torch.where(better, s2, s), torch.where(better, q2, q), torch.where(better, err2, err)
+        # The least-squares scale for the chosen integers, and the integers for that scale
+        qq = q.square().sum(dim=-1, keepdim=True)
+        ls = torch.where(qq > 0, (b * q).sum(dim=-1, keepdim=True) / qq.clamp(min=1), s)
+        s2, q2, err2 = fit(torch.where(ls > 0, ls, s))
+        better = err2 < err
+        s, q = torch.where(better, s2, s), torch.where(better, q2, q)
     return q.reshape(out_f, in_f).to(torch.int8), s.squeeze(-1).to(torch.float16)
 
 
@@ -272,6 +297,11 @@ def main() -> None:
     parser.add_argument("--shard-gib", type=float, default=2.0,
                         help="write the checkpoint in shards of about this size, so that the RAM holds only one shard "
                         "(~10 GiB of RAM in total instead of ~30 GiB)")
+    parser.add_argument("--per-layer-embed-bits", type=int, choices=[4, 8, 16],
+                        help="E4B's per-layer embeddings (default: --embed-bits)")
+    parser.add_argument("--rounding", default="rtn", choices=["rtn", "mse"],
+                        help="of the embeddings and the lm_head: round-to-nearest with absmax scales, or the scales "
+                             "with the smallest squared error")
     parser.add_argument("--vision-only", action="store_true",
                         help=f"only add the vision tower's linear weights to an existing checkpoint ({VISION_FILE})")
     args = parser.parse_args()
@@ -340,9 +370,11 @@ def main() -> None:
     flush(force=True)
     # The embeddings and the lm_head in files of their own, so that only one of them is in memory at a time. They are
     # listed in the index too: with an index, vLLM loads only the files that it lists.
-    embeds = [(n, n.removesuffix(".weight"), args.embed_bits) for n in EMBEDDINGS if n in remote.shard_of]
+    per_layer_bits = args.per_layer_embed_bits or args.embed_bits
+    embeds = [(n, n.removesuffix(".weight"), bits)
+              for n, bits in zip(EMBEDDINGS, (args.embed_bits, per_layer_bits), strict=True) if n in remote.shard_of]
     for name, module, bits in [*embeds, (EMBEDDINGS[0], "lm_head", args.lm_head_bits)]:
-        part = fetch_quantized(remote, name, module, bits)
+        part = fetch_quantized(remote, name, module, bits, args.rounding)
         file = f"{module.rsplit('.', 1)[-1]}.safetensors"
         save_file(part, args.out / file, metadata={"format": "pt"})
         weight_map.update(dict.fromkeys(part, file))
@@ -362,9 +394,15 @@ def main() -> None:
         "group_0": group_args(4, 32, ["Linear"]),
         "group_lm_head": group_args(args.lm_head_bits, group_size(args.lm_head_bits), ["re:.*lm_head$"]),
     }
-    if args.embed_bits != 16:
+    if args.embed_bits == per_layer_bits != 16:
         groups["group_embed"] = group_args(args.embed_bits, group_size(args.embed_bits),
                                            ["re:.*embed_tokens$", "re:.*embed_tokens_per_layer$"])
+    else:
+        if args.embed_bits != 16:
+            groups["group_embed"] = group_args(args.embed_bits, group_size(args.embed_bits), ["re:.*embed_tokens$"])
+        if per_layer_bits != 16:
+            groups["group_embed_per_layer"] = group_args(per_layer_bits, group_size(per_layer_bits),
+                                                         ["re:.*embed_tokens_per_layer$"])
     config["quantization_config"] = {
         "quant_method": "compressed-tensors",
         "format": "pack-quantized",

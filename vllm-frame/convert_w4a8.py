@@ -45,8 +45,8 @@ def unpack_int4(packed: torch.Tensor) -> torch.Tensor:
     return (q.reshape(packed.shape[0], -1) - 8).to(torch.int8)
 
 
-def convert_file(src: Path, out: Path, prefix: str, linear_modules: set[str]) -> int:
-    """Convert the quantized linear layers of a safetensors file into shards; returns the number of shards."""
+def convert_files(srcs: list[Path], out: Path, prefix: str, linear_modules: set[str]) -> int:
+    """Convert the quantized linear layers of safetensors files into shards; returns the number of shards."""
     shard: dict[str, torch.Tensor] = {}
     size = n_shards = 0
 
@@ -57,19 +57,20 @@ def convert_file(src: Path, out: Path, prefix: str, linear_modules: set[str]) ->
             n_shards += 1
             shard, size = {}, 0
 
-    with safe_open(str(src), framework="pt") as f:
-        for src_name in f.keys():  # noqa: SIM118 - safe_open has no __iter__
-            module, _, param = src_name.rpartition(".")
-            name, t = src_name, f.get_tensor(src_name)
-            if module in linear_modules:
-                if param == "weight_shape":
-                    continue  # the W4A8 scheme has no such parameter
-                if param == "weight_packed":  # the W4A8 scheme loads the unpacked values as "weight"
-                    t, name = unpack_int4(t), f"{module}.weight"
-            shard[name] = t
-            size += t.numel() * t.element_size()
-            if size >= SHARD_BYTES:
-                flush()
+    for src in srcs:
+        with safe_open(str(src), framework="pt") as f:
+            for src_name in f.keys():  # noqa: SIM118 - safe_open has no __iter__
+                module, _, param = src_name.rpartition(".")
+                name, t = src_name, f.get_tensor(src_name)
+                if module in linear_modules:
+                    if param == "weight_shape":
+                        continue  # the W4A8 scheme has no such parameter
+                    if param == "weight_packed":  # the W4A8 scheme loads the unpacked values as "weight"
+                        t, name = unpack_int4(t), f"{module}.weight"
+                shard[name] = t
+                size += t.numel() * t.element_size()
+                if size >= SHARD_BYTES:
+                    flush()
     flush()
     return n_shards
 
@@ -91,14 +92,20 @@ def main() -> None:
     head_src = args.lm_head_from or args.src
     args.out.mkdir(parents=True, exist_ok=True)
 
-    with safe_open(str(args.src / "model.safetensors"), framework="pt") as f:
-        linear = {n.rpartition(".")[0] for n in f.keys() if n.endswith(".weight_packed")}  # noqa: SIM118
+    # model.safetensors, or the shards model-00001.safetensors, ... of repack_gemma4_qat.py since 2026-11-28
+    model_files = sorted(args.src.glob("model*.safetensors"))
+    linear: set[str] = set()
+    for p in model_files:
+        with safe_open(str(p), framework="pt") as f:
+            linear |= {n.rpartition(".")[0] for n in f.keys() if n.endswith(".weight_packed")}  # noqa: SIM118
     print(f"{len(linear)} quantized linear layers", flush=True)
-    convert_file(args.src / "model.safetensors", args.out, "model", linear)
-    convert_file(head_src / "lm_head.safetensors", args.out, "lm_head", {"lm_head"})
+    convert_files(model_files, args.out, "model", linear)
+    convert_files([head_src / "lm_head.safetensors"], args.out, "lm_head", {"lm_head"})
 
+    # Not the index of the source: vLLM would load only the files that it lists. Without one, it loads all files.
+    skip = {*(p.name for p in model_files), "model.safetensors.index.json", "lm_head.safetensors", "config.json"}
     for p in args.src.iterdir():
-        if p.name not in ("model.safetensors", "lm_head.safetensors", "config.json"):
+        if p.name not in skip:
             target = args.out / p.name
             target.unlink(missing_ok=True)
             target.symlink_to(Path("..") / p.resolve().parent.name / p.name)

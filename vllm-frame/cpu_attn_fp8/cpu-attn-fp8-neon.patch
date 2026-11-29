@@ -1,0 +1,609 @@
+diff --git a/csrc/cpu/cpu_attn.cpp b/csrc/cpu/cpu_attn.cpp
+index afdc0e0..e441457 100644
+--- a/csrc/cpu/cpu_attn.cpp
++++ b/csrc/cpu/cpu_attn.cpp
+@@ -168,8 +168,9 @@ void cpu_attn_reshape_and_cache(
+   if (is_fp8) {
+     TORCH_CHECK(isa_tag == cpu_attention::ISA::AMX ||
+                     isa_tag == cpu_attention::ISA::AMX_FP8 ||
+-                    isa_tag == cpu_attention::ISA::VEC,
+-                "FP8 KV cache is only supported on x86 (AMX_FP8/AMX/VEC) ISA");
++                    isa_tag == cpu_attention::ISA::VEC ||
++                    isa_tag == cpu_attention::ISA::NEON,
++                "FP8 KV cache is only supported on the AMX_FP8/AMX/VEC/NEON ISAs");
+   }
+ 
+   VLLM_DISPATCH_FLOATING_TYPES(
+@@ -270,8 +271,9 @@ void cpu_attention_with_kv_cache(
+     input.v_scale_fp8 = static_cast<float>(v_scale);
+     TORCH_CHECK(input.metadata->isa == cpu_attention::ISA::AMX ||
+                     input.metadata->isa == cpu_attention::ISA::AMX_FP8 ||
+-                    input.metadata->isa == cpu_attention::ISA::VEC,
+-                "FP8 KV cache is only supported on x86 (AMX_FP8/AMX/VEC) ISA");
++                    input.metadata->isa == cpu_attention::ISA::VEC ||
++                    input.metadata->isa == cpu_attention::ISA::NEON,
++                "FP8 KV cache is only supported on the AMX_FP8/AMX/VEC/NEON ISAs");
+   }
+ 
+   VLLM_DISPATCH_FLOATING_TYPES(
+diff --git a/csrc/cpu/cpu_attn_neon.hpp b/csrc/cpu/cpu_attn_neon.hpp
+index eed7499..9dd0ea7 100644
+--- a/csrc/cpu/cpu_attn_neon.hpp
++++ b/csrc/cpu/cpu_attn_neon.hpp
+@@ -1,6 +1,7 @@
+ #ifndef CPU_ATTN_NEON_HPP
+ #define CPU_ATTN_NEON_HPP
+ 
++#include "cpu_attn_fp8.hpp"
+ #include "cpu_attn_impl.hpp"
+ #include <arm_neon.h>
+ #include <type_traits>
+@@ -60,6 +61,31 @@ FORCE_INLINE void load_row8_B_as_f32<c10::BFloat16>(const c10::BFloat16* p,
+ #endif
+ }
+ 
++// FP8: 8 bytes to FP16 bits, then to FP32. E5M2 shares the exponent bias of
++// FP16 (15), so byte b is FP16 bits b << 8. E4M3 becomes sign << 8 |
++// payload << 7, the value * 2^-8 (also for subnormals), which the scales of
++// AttentionImpl correct.
++template <>
++FORCE_INLINE void load_row8_B_as_f32<c10::Float8_e5m2>(
++    const c10::Float8_e5m2* p, float32x4_t& b0, float32x4_t& b1) {
++  const uint8x8_t x = vld1_u8(reinterpret_cast<const uint8_t*>(p));
++  const float16x8_t h = vreinterpretq_f16_u16(vshll_n_u8(x, 8));
++  b0 = vcvt_f32_f16(vget_low_f16(h));
++  b1 = vcvt_high_f32_f16(h);
++}
++
++template <>
++FORCE_INLINE void load_row8_B_as_f32<c10::Float8_e4m3fn>(
++    const c10::Float8_e4m3fn* p, float32x4_t& b0, float32x4_t& b1) {
++  const uint16x8_t x = vmovl_u8(vld1_u8(reinterpret_cast<const uint8_t*>(p)));
++  const uint16x8_t bits =
++      vorrq_u16(vshlq_n_u16(vandq_u16(x, vdupq_n_u16(0x80)), 8),
++                vshlq_n_u16(vandq_u16(x, vdupq_n_u16(0x7F)), 7));
++  const float16x8_t h = vreinterpretq_f16_u16(bits);
++  b0 = vcvt_f32_f16(vget_low_f16(h));
++  b1 = vcvt_high_f32_f16(h);
++}
++
+ // Mx8, with 1 <= M <= 8 , K streamed, unroll-by-4 with ASIMD FMLAs
+ // #Loads = (K // 4) * (M + 4 * sizeof(kv_cache_t) / 2)
+ // #FMLAs = (K // 4) * (4 * 2 * M)
+@@ -250,10 +276,17 @@ class TileGemmNeonFMLA {
+ // this is similar to "ISA::VEC" at the moment
+ template <typename scalar_t, int64_t head_dim, typename kv_cache_scalar_t>
+ class AttentionImpl<ISA::NEON, scalar_t, head_dim, kv_cache_scalar_t> {
++  static constexpr bool fp8_kv =
++      std::is_same_v<kv_cache_scalar_t, c10::Float8_e4m3fn> ||
++      std::is_same_v<kv_cache_scalar_t, c10::Float8_e5m2>;
++  // E4M3 is decoded as the value * 2^-8 (see load_row8_B_as_f32)
++  static constexpr float fp8_decode_scale =
++      std::is_same_v<kv_cache_scalar_t, c10::Float8_e4m3fn> ? 0x1p8f : 1.0f;
++
+  public:
+   using query_t = scalar_t;
+   using q_buffer_t = float;
+-  using kv_cache_t = scalar_t;
++  using kv_cache_t = std::conditional_t<fp8_kv, kv_cache_scalar_t, scalar_t>;
+   using logits_buffer_t = float;
+   using partial_output_buffer_t = float;
+   using prob_buffer_t = float;
+@@ -272,7 +305,21 @@ class AttentionImpl<ISA::NEON, scalar_t, head_dim, kv_cache_scalar_t> {
+   static_assert(HeadDimAlignment % 8 == 0);
+   static_assert(BlockSizeAlignment % 8 == 0);
+ 
++  float k_scale = 1.0f;
++  float v_scale = 1.0f;
++
+  public:
++  void init_from_input(const AttentionInput* input) {
++    if constexpr (fp8_kv) {
++      k_scale = input->k_scale_fp8;
++      v_scale = input->v_scale_fp8;
++    }
++  }
++
++  float get_output_v_scale() const noexcept {
++    return fp8_kv ? v_scale * fp8_decode_scale : 1.0f;
++  }
++
+   template <template <typename tile_gemm_t> typename attention>
+   FORCE_INLINE void execute_attention(DEFINE_CPU_ATTENTION_PARAMS) {
+     attention<TileGemmNeonFMLA<kv_cache_t>> attention_iteration;
+@@ -302,13 +349,16 @@ class AttentionImpl<ISA::NEON, scalar_t, head_dim, kv_cache_scalar_t> {
+                               // row-major
+   }
+ 
+-  // Copy q to q_buffer and cast it to fp32
+-  static void copy_q_heads_tile(
++  // Copy q to q_buffer and cast it to fp32. FP8: with the K scale.
++  void copy_q_heads_tile(
+       scalar_t* __restrict__ src,  // [q_num, q_heads_per_kv, head_size]
+       float* __restrict__ q_buffer, const int32_t q_num,
+       const int32_t q_heads_per_kv, const int64_t q_num_stride,
+-      const int64_t q_head_stride, float scale) {
++      const int64_t q_head_stride, float scale) const {
+     static_assert(head_dim % 16 == 0);
++    if constexpr (fp8_kv) {
++      scale *= k_scale * fp8_decode_scale;
++    }
+     constexpr int32_t unroll_size = head_dim / 16;
+     using load_vec_t = typename VecTypeTrait<scalar_t>::vec_t;
+ 
+@@ -337,14 +387,43 @@ class AttentionImpl<ISA::NEON, scalar_t, head_dim, kv_cache_scalar_t> {
+   // reshape K as column-major and V as row-major
+   static void reshape_and_cache(
+       const scalar_t* __restrict__ key, const scalar_t* __restrict__ value,
+-      scalar_t* __restrict__ key_cache, scalar_t* __restrict__ value_cache,
++      kv_cache_t* __restrict__ key_cache, kv_cache_t* __restrict__ value_cache,
+       const int64_t* __restrict__ slot_mapping, const int64_t token_num,
+       const int64_t key_token_num_stride, const int64_t value_token_num_stride,
+       const int64_t head_num, const int64_t key_head_num_stride,
+       const int64_t value_head_num_stride, const int64_t num_blocks,
+       const int64_t num_blocks_stride, const int64_t cache_head_num_stride,
+       const int64_t block_size, const int64_t block_size_stride,
+-      const float /*k_inv*/ = 0.0f, const float /*v_inv*/ = 0.0f) {
++      const float k_inv = 0.0f, const float v_inv = 0.0f) {
++    if constexpr (fp8_kv) {
++      // The same layout as ISA::VEC: K column-major, V row-major
++      constexpr auto qfn = select_fp8_quant_fn<kv_cache_t>();
++      reshape_and_cache_fp8_vec_impl<scalar_t, qfn>(
++          key, value, reinterpret_cast<uint8_t*>(key_cache),
++          reinterpret_cast<uint8_t*>(value_cache), slot_mapping, token_num,
++          head_num, head_dim, block_size, key_token_num_stride,
++          key_head_num_stride, value_token_num_stride, value_head_num_stride,
++          num_blocks_stride, cache_head_num_stride, num_blocks_stride,
++          cache_head_num_stride, k_inv, v_inv);
++      return;
++    } else {
++      reshape_and_cache_impl(
++          key, value, key_cache, value_cache, slot_mapping, token_num,
++          key_token_num_stride, value_token_num_stride, head_num,
++          key_head_num_stride, value_head_num_stride, num_blocks_stride,
++          cache_head_num_stride, block_size);
++    }
++  }
++
++ private:
++  static void reshape_and_cache_impl(
++      const scalar_t* __restrict__ key, const scalar_t* __restrict__ value,
++      scalar_t* __restrict__ key_cache, scalar_t* __restrict__ value_cache,
++      const int64_t* __restrict__ slot_mapping, const int64_t token_num,
++      const int64_t key_token_num_stride, const int64_t value_token_num_stride,
++      const int64_t head_num, const int64_t key_head_num_stride,
++      const int64_t value_head_num_stride, const int64_t num_blocks_stride,
++      const int64_t cache_head_num_stride, const int64_t block_size) {
+ #pragma omp parallel for collapse(2)
+     for (int64_t token_idx = 0; token_idx < token_num; ++token_idx) {
+       for (int64_t head_idx = 0; head_idx < head_num; ++head_idx) {
+@@ -392,6 +471,15 @@ template <int64_t head_dim>
+ class AttentionImpl<ISA::NEON, c10::BFloat16, head_dim, c10::BFloat16>
+     : public AttentionImplNEONBFMMLA<BLOCK_SIZE_ALIGNMENT, ISA::NEON,
+                                      head_dim> {};
++// The same with an FP8 KV cache, decoded to BF16 as it is loaded.
++template <int64_t head_dim>
++class AttentionImpl<ISA::NEON, c10::BFloat16, head_dim, c10::Float8_e4m3fn>
++    : public AttentionImplNEONBFMMLA<BLOCK_SIZE_ALIGNMENT, ISA::NEON, head_dim,
++                                     c10::Float8_e4m3fn> {};
++template <int64_t head_dim>
++class AttentionImpl<ISA::NEON, c10::BFloat16, head_dim, c10::Float8_e5m2>
++    : public AttentionImplNEONBFMMLA<BLOCK_SIZE_ALIGNMENT, ISA::NEON, head_dim,
++                                     c10::Float8_e5m2> {};
+ #endif
+ }  // namespace cpu_attention
+ 
+diff --git a/csrc/cpu/cpu_attn_neon_bfmmla.hpp b/csrc/cpu/cpu_attn_neon_bfmmla.hpp
+index 33bc0d5..6bf176c 100644
+--- a/csrc/cpu/cpu_attn_neon_bfmmla.hpp
++++ b/csrc/cpu/cpu_attn_neon_bfmmla.hpp
+@@ -8,6 +8,10 @@
+ #include <arm_bf16.h>
+ #include <arm_neon.h>
+ #include <c10/util/BFloat16.h>
++#include <c10/util/Float8_e4m3fn.h>
++#include <c10/util/Float8_e5m2.h>
++
++#include "cpu_attn_fp8.hpp"
+ 
+ #include <algorithm>
+ #include <cstdint>
+@@ -20,16 +24,20 @@ class BfmmlaGemm {
+   static constexpr int32_t NTile = 8;
+   static constexpr int32_t MaxRows = 8;
+ 
++  // b: BF16, or FP8 (E4M3/E5M2) decoded to BF16 as it is loaded (load_b)
++  template <typename kv_t>
+   FORCE_INLINE static void gemm(const c10::BFloat16* __restrict__ a,
+-                                const c10::BFloat16* __restrict__ b,
++                                const kv_t* __restrict__ b,
+                                 float* __restrict__ c, const int32_t m,
+                                 const int32_t n, const int32_t k,
+                                 const int64_t a_pair_stride,
+                                 const int64_t b_n_group_stride,
+                                 const int64_t b_k_group_stride,
+                                 const int64_t ldc, const bool accumulate) {
++    using b_t = std::conditional_t<std::is_same_v<kv_t, c10::BFloat16>,
++                                   bfloat16_t, kv_t>;
+     const auto* a_ptr = reinterpret_cast<const bfloat16_t*>(a);
+-    const auto* b_ptr = reinterpret_cast<const bfloat16_t*>(b);
++    const auto* b_ptr = reinterpret_cast<const b_t*>(b);
+ 
+     for (int32_t n_idx = 0; n_idx < n; n_idx += 16) {
+       const auto* b_panel = b_ptr + (n_idx / NTile) * b_n_group_stride;
+@@ -114,8 +122,37 @@ class BfmmlaGemm {
+     return vld1q_bf16(a);
+   }
+ 
++  FORCE_INLINE static bfloat16x8_t load_b(const bfloat16_t* __restrict__ p) {
++    return vld1q_bf16(p);
++  }
++
++  // FP8 to BF16 with the exponent rebiased (E4M3: +120, E5M2: +112), so that
++  // the values are exact. The FP8 subnormals become zero (as in the
++  // fp8_bf16_*_tag decoders of cpu_types_x86.hpp); the cache writer saturates
++  // NaN and Inf to finite values.
++  FORCE_INLINE static bfloat16x8_t load_b(
++      const c10::Float8_e4m3fn* __restrict__ p) {
++    const uint16x8_t x = vmovl_u8(vld1_u8(reinterpret_cast<const uint8_t*>(p)));
++    const uint16x8_t mag = vandq_u16(x, vdupq_n_u16(0x7F));
++    uint16x8_t bits = vaddq_u16(vshlq_n_u16(mag, 4), vdupq_n_u16(120 << 7));
++    bits = vandq_u16(bits, vcgtq_u16(mag, vdupq_n_u16(0x07)));
++    bits = vorrq_u16(bits, vshlq_n_u16(vandq_u16(x, vdupq_n_u16(0x80)), 8));
++    return vreinterpretq_bf16_u16(bits);
++  }
++
++  FORCE_INLINE static bfloat16x8_t load_b(
++      const c10::Float8_e5m2* __restrict__ p) {
++    const uint16x8_t x = vmovl_u8(vld1_u8(reinterpret_cast<const uint8_t*>(p)));
++    const uint16x8_t mag = vandq_u16(x, vdupq_n_u16(0x7F));
++    uint16x8_t bits = vaddq_u16(vshlq_n_u16(mag, 5), vdupq_n_u16(112 << 7));
++    bits = vandq_u16(bits, vcgtq_u16(mag, vdupq_n_u16(0x03)));
++    bits = vorrq_u16(bits, vshlq_n_u16(vandq_u16(x, vdupq_n_u16(0x80)), 8));
++    return vreinterpretq_bf16_u16(bits);
++  }
++
++  template <typename b_t>
+   FORCE_INLINE static void gemm_4x16(const bfloat16_t* __restrict__ a,
+-                                     const bfloat16_t* __restrict__ b,
++                                     const b_t* __restrict__ b,
+                                      float* __restrict__ c, const int32_t m,
+                                      const int32_t k,
+                                      const int64_t a_pair_stride,
+@@ -139,21 +176,21 @@ class BfmmlaGemm {
+ 
+     const bfloat16_t* a01 = a;
+     const bfloat16_t* a23 = a + a_pair_stride;
+-    const bfloat16_t* b0 = b;
+-    const bfloat16_t* b1 = b + b_n_group_stride;
++    const b_t* b0 = b;
++    const b_t* b1 = b + b_n_group_stride;
+ 
+ #pragma GCC unroll 4
+     for (int32_t k_idx = 0; k_idx < k; k_idx += KTile) {
+       const bfloat16x8_t av01 = load_a_pair(a01, rows01);
+       const bfloat16x8_t av23 = load_a_pair(a23, rows23);
+-      const bfloat16x8_t b01 = vld1q_bf16(b0);
+-      const bfloat16x8_t b23 = vld1q_bf16(b0 + NTile);
+-      const bfloat16x8_t b45 = vld1q_bf16(b0 + 2 * NTile);
+-      const bfloat16x8_t b67 = vld1q_bf16(b0 + 3 * NTile);
+-      const bfloat16x8_t b89 = vld1q_bf16(b1);
+-      const bfloat16x8_t b1011 = vld1q_bf16(b1 + NTile);
+-      const bfloat16x8_t b1213 = vld1q_bf16(b1 + 2 * NTile);
+-      const bfloat16x8_t b1415 = vld1q_bf16(b1 + 3 * NTile);
++      const bfloat16x8_t b01 = load_b(b0);
++      const bfloat16x8_t b23 = load_b(b0 + NTile);
++      const bfloat16x8_t b45 = load_b(b0 + 2 * NTile);
++      const bfloat16x8_t b67 = load_b(b0 + 3 * NTile);
++      const bfloat16x8_t b89 = load_b(b1);
++      const bfloat16x8_t b1011 = load_b(b1 + NTile);
++      const bfloat16x8_t b1213 = load_b(b1 + 2 * NTile);
++      const bfloat16x8_t b1415 = load_b(b1 + 3 * NTile);
+ 
+       acc0101 = vbfmmlaq_f32(acc0101, av01, b01);
+       acc2301 = vbfmmlaq_f32(acc2301, av23, b01);
+@@ -187,8 +224,9 @@ class BfmmlaGemm {
+                        c + 2 * ldc + 8, ldc, rows23);
+   }
+ 
++  template <typename b_t>
+   FORCE_INLINE static void gemm_8x8(const bfloat16_t* __restrict__ a,
+-                                    const bfloat16_t* __restrict__ b,
++                                    const b_t* __restrict__ b,
+                                     float* __restrict__ c, const int32_t m,
+                                     const int32_t k,
+                                     const int64_t a_pair_stride,
+@@ -215,7 +253,7 @@ class BfmmlaGemm {
+     const bfloat16_t* a23 = a + a_pair_stride;
+     const bfloat16_t* a45 = a + 2 * a_pair_stride;
+     const bfloat16_t* a67 = a + 3 * a_pair_stride;
+-    const bfloat16_t* b_ptr = b;
++    const b_t* b_ptr = b;
+ 
+ #pragma GCC unroll 4
+     for (int32_t k_idx = 0; k_idx < k; k_idx += KTile) {
+@@ -223,10 +261,10 @@ class BfmmlaGemm {
+       const bfloat16x8_t av23 = load_a_pair(a23, rows23);
+       const bfloat16x8_t av45 = load_a_pair(a45, rows45);
+       const bfloat16x8_t av67 = load_a_pair(a67, rows67);
+-      const bfloat16x8_t b01 = vld1q_bf16(b_ptr);
+-      const bfloat16x8_t b23 = vld1q_bf16(b_ptr + NTile);
+-      const bfloat16x8_t b45 = vld1q_bf16(b_ptr + 2 * NTile);
+-      const bfloat16x8_t b67 = vld1q_bf16(b_ptr + 3 * NTile);
++      const bfloat16x8_t b01 = load_b(b_ptr);
++      const bfloat16x8_t b23 = load_b(b_ptr + NTile);
++      const bfloat16x8_t b45 = load_b(b_ptr + 2 * NTile);
++      const bfloat16x8_t b67 = load_b(b_ptr + 3 * NTile);
+ 
+       acc0101 = vbfmmlaq_f32(acc0101, av01, b01);
+       acc2301 = vbfmmlaq_f32(acc2301, av23, b01);
+@@ -316,15 +354,20 @@ class TileGemmNEONBFMMLA {
+   }
+ };
+ 
+-// Shared ASIMD BFMMLA implementation (BF16 only). The block size alignment and
+-// ISA tag are template parameters so we can reuse the same kernels for
+-// different NEON configurations.
+-template <int64_t block_size_alignment, ISA isa_type, int64_t head_dim>
++// Shared ASIMD BFMMLA implementation (BF16 queries; BF16 or FP8 KV cache). The
++// block size alignment and ISA tag are template parameters so we can reuse the
++// same kernels for different NEON configurations.
++template <int64_t block_size_alignment, ISA isa_type, int64_t head_dim,
++          typename kv_cache_scalar_t = c10::BFloat16>
+ class AttentionImplNEONBFMMLA {
++  static constexpr bool fp8_kv =
++      std::is_same_v<kv_cache_scalar_t, c10::Float8_e4m3fn> ||
++      std::is_same_v<kv_cache_scalar_t, c10::Float8_e5m2>;
++
+  public:
+   using query_t = c10::BFloat16;
+   using q_buffer_t = c10::BFloat16;
+-  using kv_cache_t = c10::BFloat16;
++  using kv_cache_t = kv_cache_scalar_t;
+   using logits_buffer_t = float;
+   using partial_output_buffer_t = float;
+   using prob_buffer_t = c10::BFloat16;
+@@ -344,7 +387,22 @@ class AttentionImplNEONBFMMLA {
+   static_assert(BlockSizeAlignment % K_TOKENS_PER_GROUP == 0);
+   static_assert(HeadDim % TILE_K == 0, "HeadDim must be a multiple of TILE_K");
+ 
++ private:
++  float k_scale = 1.0f;
++  float v_scale = 1.0f;
++
+  public:
++  // FP8: the per-tensor K scale goes into the queries (copy_q_heads_tile) and
++  // the V scale into the output. load_b decodes the values exactly.
++  void init_from_input(const AttentionInput* input) {
++    if constexpr (fp8_kv) {
++      k_scale = input->k_scale_fp8;
++      v_scale = input->v_scale_fp8;
++    }
++  }
++
++  float get_output_v_scale() const noexcept { return fp8_kv ? v_scale : 1.0f; }
++
+   template <template <typename tile_gemm_t> typename attention>
+   FORCE_INLINE void execute_attention(DEFINE_CPU_ATTENTION_PARAMS) {
+     attention<
+@@ -395,12 +453,14 @@ class AttentionImplNEONBFMMLA {
+   }
+ 
+   // Scale Q and write row pairs in BFMMLA reduction order.
+-  static void copy_q_heads_tile(c10::BFloat16* __restrict__ src,
+-                                c10::BFloat16* __restrict__ q_buffer,
+-                                const int32_t q_num,
+-                                const int32_t q_heads_per_kv,
+-                                const int64_t q_num_stride,
+-                                const int64_t q_head_stride, float scale) {
++  void copy_q_heads_tile(c10::BFloat16* __restrict__ src,
++                         c10::BFloat16* __restrict__ q_buffer,
++                         const int32_t q_num, const int32_t q_heads_per_kv,
++                         const int64_t q_num_stride,
++                         const int64_t q_head_stride, float scale) const {
++    if constexpr (fp8_kv) {
++      scale *= k_scale;
++    }
+     constexpr int32_t dim = static_cast<int32_t>(head_dim);
+     const float32x4_t scale_vec = vdupq_n_f32(scale);
+     const bfloat16x4_t zero = vdup_n_bf16(bfloat16_t{});
+@@ -455,8 +515,7 @@ class AttentionImplNEONBFMMLA {
+   static void reshape_and_cache(
+       const c10::BFloat16* __restrict__ key,
+       const c10::BFloat16* __restrict__ value,
+-      c10::BFloat16* __restrict__ key_cache,
+-      c10::BFloat16* __restrict__ value_cache,
++      kv_cache_t* __restrict__ key_cache, kv_cache_t* __restrict__ value_cache,
+       const int64_t* __restrict__ slot_mapping, const int64_t token_num,
+       const int64_t key_token_num_stride, const int64_t value_token_num_stride,
+       const int64_t head_num, const int64_t key_head_num_stride,
+@@ -465,7 +524,99 @@ class AttentionImplNEONBFMMLA {
+       const int64_t num_blocks_stride, const int64_t cache_head_num_stride,
+       const int64_t block_size,
+       [[maybe_unused]] const int64_t block_size_stride,
+-      const float /*k_inv*/ = 0.0f, const float /*v_inv*/ = 0.0f) {
++      const float k_inv = 0.0f, const float v_inv = 0.0f) {
++    if constexpr (fp8_kv) {
++      reshape_and_cache_fp8(
++          key, value, reinterpret_cast<uint8_t*>(key_cache),
++          reinterpret_cast<uint8_t*>(value_cache), slot_mapping, token_num,
++          key_token_num_stride, value_token_num_stride, head_num,
++          key_head_num_stride, value_head_num_stride, num_blocks_stride,
++          cache_head_num_stride, block_size, k_inv, v_inv);
++    } else {
++      reshape_and_cache_bf16(
++          key, value, key_cache, value_cache, slot_mapping, token_num,
++          key_token_num_stride, value_token_num_stride, head_num,
++          key_head_num_stride, value_head_num_stride, num_blocks_stride,
++          cache_head_num_stride, block_size);
++    }
++  }
++
++ private:
++  // The layouts of reshape_and_cache_bf16 with FP8 values, one byte each.
++  static void reshape_and_cache_fp8(
++      const c10::BFloat16* __restrict__ key,
++      const c10::BFloat16* __restrict__ value, uint8_t* __restrict__ key_cache,
++      uint8_t* __restrict__ value_cache,
++      const int64_t* __restrict__ slot_mapping, const int64_t token_num,
++      const int64_t key_token_num_stride, const int64_t value_token_num_stride,
++      const int64_t head_num, const int64_t key_head_num_stride,
++      const int64_t value_head_num_stride, const int64_t num_blocks_stride,
++      const int64_t cache_head_num_stride, const int64_t block_size,
++      const float k_inv, const float v_inv) {
++    constexpr auto quant = select_fp8_quant_fn<kv_cache_t>();
++    const int64_t k_block_stride = (head_dim / TILE_K) * K_CACHE_K_GROUP_STRIDE;
++    const int64_t v_n_group_stride =
++        (block_size / V_TOKENS_PER_ROW_BLOCK) * VCacheKGroupStride;
++
++#pragma omp parallel for collapse(2)
++    for (int64_t token_idx = 0; token_idx < token_num; ++token_idx) {
++      for (int64_t head_idx = 0; head_idx < head_num; ++head_idx) {
++        const int64_t pos = slot_mapping[token_idx];
++        if (pos < 0) continue;
++
++        const int64_t block_idx = pos / block_size;
++        const int64_t block_offset = pos % block_size;
++
++        // Key cache: TokenColumn QK
++        const c10::BFloat16* key_src = key + token_idx * key_token_num_stride +
++                                       head_idx * key_head_num_stride;
++        uint8_t* block_base =
++            key_cache + block_idx * num_blocks_stride +
++            head_idx * cache_head_num_stride +
++            (block_offset / K_TOKENS_PER_GROUP) * k_block_stride +
++            ((block_offset % K_TOKENS_PER_GROUP) / TILE_COLS) *
++                B_COL_PAIR_STRIDE +
++            ((block_offset & 1) ? TILE_K : 0);
++        for (int64_t hd4 = 0; hd4 < head_dim / TILE_K; ++hd4) {
++          uint8_t* dst = block_base + hd4 * K_CACHE_K_GROUP_STRIDE;
++          for (int64_t i = 0; i < TILE_K; ++i) {
++            dst[i] = quant(static_cast<float>(key_src[hd4 * TILE_K + i]), k_inv);
++          }
++        }
++
++        // Value cache: TokenRow PV
++        const c10::BFloat16* value_src = value +
++                                         token_idx * value_token_num_stride +
++                                         head_idx * value_head_num_stride;
++        uint8_t* value_base = value_cache + block_idx * num_blocks_stride +
++                              head_idx * cache_head_num_stride +
++                              (block_offset / V_TOKENS_PER_ROW_BLOCK) *
++                                  VCacheKGroupStride +
++                              (block_offset & (V_TOKENS_PER_ROW_BLOCK - 1));
++        for (int64_t hd8 = 0; hd8 < head_dim / OUTPUT_COLS_PER_BLOCK; ++hd8) {
++          uint8_t* group = value_base + hd8 * v_n_group_stride;
++          for (int64_t j = 0; j < OUTPUT_COLS_PER_BLOCK; ++j) {
++            group[(j / 2) * B_COL_PAIR_STRIDE +
++                  (j % 2) * V_TOKENS_PER_ROW_BLOCK] =
++                quant(static_cast<float>(
++                          value_src[hd8 * OUTPUT_COLS_PER_BLOCK + j]),
++                      v_inv);
++          }
++        }
++      }
++    }
++  }
++
++  static void reshape_and_cache_bf16(
++      const c10::BFloat16* __restrict__ key,
++      const c10::BFloat16* __restrict__ value,
++      c10::BFloat16* __restrict__ key_cache,
++      c10::BFloat16* __restrict__ value_cache,
++      const int64_t* __restrict__ slot_mapping, const int64_t token_num,
++      const int64_t key_token_num_stride, const int64_t value_token_num_stride,
++      const int64_t head_num, const int64_t key_head_num_stride,
++      const int64_t value_head_num_stride, const int64_t num_blocks_stride,
++      const int64_t cache_head_num_stride, const int64_t block_size) {
+     const int64_t k_block_stride = (head_dim / TILE_K) * K_CACHE_K_GROUP_STRIDE;
+     const int64_t v_n_group_stride =
+         (block_size / V_TOKENS_PER_ROW_BLOCK) * VCacheKGroupStride;
+diff --git a/csrc/cpu/cpu_types_arm.hpp b/csrc/cpu/cpu_types_arm.hpp
+index 46999e3..c7bcb3f 100644
+--- a/csrc/cpu/cpu_types_arm.hpp
++++ b/csrc/cpu/cpu_types_arm.hpp
+@@ -328,8 +328,37 @@ struct BF16Vec32 : public VectorizedRegWrapper<BF16Vec32, 4, c10::BFloat16> {
+     reg.val[3] = vec8_data.reg.val[0];
+   };
+ 
+-  explicit BF16Vec32(const uint8_t*, fp8_e4m3_tag) : Base() {}
+-  explicit BF16Vec32(const uint8_t*, fp8_e5m2_tag) : Base() {}
++  // Decode 32 FP8-E4M3 bytes to a pseudo-FP16 layout (stored in the BF16
++  // register, like cpu_types_x86.hpp): sign << 8 | payload << 7, i.e.
++  // true_E4M3 * 2^-8; the caller applies scale * 2^8. FP32Vec16(BF16Vec32,
++  // int) reads it as FP16.
++  explicit BF16Vec32(const uint8_t* ptr, fp8_e4m3_tag) : Base(uninit) {
++    uint8x16x2_t b8 = vld1q_u8_x2(ptr);
++    alignas(16) uint16_t out[32];
++    for (int i = 0; i < 2; ++i) {
++      uint16x8_t lo = vmovl_u8(vget_low_u8(b8.val[i]));
++      uint16x8_t hi = vmovl_high_u8(b8.val[i]);
++      lo = vorrq_u16(vshlq_n_u16(vandq_u16(lo, vdupq_n_u16(0x80)), 8),
++                     vshlq_n_u16(vandq_u16(lo, vdupq_n_u16(0x7F)), 7));
++      hi = vorrq_u16(vshlq_n_u16(vandq_u16(hi, vdupq_n_u16(0x80)), 8),
++                     vshlq_n_u16(vandq_u16(hi, vdupq_n_u16(0x7F)), 7));
++      vst1q_u16(out + 16 * i, lo);
++      vst1q_u16(out + 16 * i + 8, hi);
++    }
++    *this = BF16Vec32(static_cast<const void*>(out));
++  }
++
++  // Decode 32 FP8-E5M2 bytes to FP16 layout: E5M2 and FP16 share the exponent
++  // bias (15), so byte b is FP16 bits b << 8.
++  explicit BF16Vec32(const uint8_t* ptr, fp8_e5m2_tag) : Base(uninit) {
++    uint8x16x2_t b8 = vld1q_u8_x2(ptr);
++    alignas(16) uint16_t out[32];
++    for (int i = 0; i < 2; ++i) {
++      vst1q_u16(out + 16 * i, vshll_n_u8(vget_low_u8(b8.val[i]), 8));
++      vst1q_u16(out + 16 * i + 8, vshll_high_n_u8(b8.val[i], 8));
++    }
++    *this = BF16Vec32(static_cast<const void*>(out));
++  }
+ };
+ 
+ struct FP32Vec4 : public VectorizedRegWrapper<FP32Vec4, 1, float> {
+@@ -499,9 +528,19 @@ struct FP32Vec16 : public VectorizedRegWrapper<FP32Vec16, 4, float> {
+ 
+   explicit FP32Vec16(const BF16Vec8& v) : FP32Vec16(FP32Vec8(v)) {};
+ 
+-  // FP8 stub: dead code on ARM (fp8 KV cache is x86-only), needed for
+-  // load_b_pair_vec template to compile on all platforms.
+-  explicit FP32Vec16(const BF16Vec32&, int) : Base() {}
++  // The FP8 decode of BF16Vec32 holds FP16 bits: convert the lower or upper
++  // 16 of them as FP16.
++  explicit FP32Vec16(const BF16Vec32& v, int upper) : Base(uninit) {
++    alignas(16) uint16_t bits[32];
++    v.save(bits);
++    const float16x8_t h0 = vreinterpretq_f16_u16(vld1q_u16(bits + 16 * upper));
++    const float16x8_t h1 =
++        vreinterpretq_f16_u16(vld1q_u16(bits + 16 * upper + 8));
++    *this = FP32Vec16(float32x4x4_t{vcvt_f32_f16(vget_low_f16(h0)),
++                                    vcvt_high_f32_f16(h0),
++                                    vcvt_f32_f16(vget_low_f16(h1)),
++                                    vcvt_high_f32_f16(h1)});
++  }
+ 
+   explicit FP32Vec16(const FP16Vec16& v) {
+     reg.val[0] = Vectorized<float>(vcvt_f32_f16(vget_low_f16(v.reg.val[0])));
+diff --git a/csrc/cpu/generate_cpu_attn_dispatch.py b/csrc/cpu/generate_cpu_attn_dispatch.py
+index 12a14ef..7efdab1 100644
+--- a/csrc/cpu/generate_cpu_attn_dispatch.py
++++ b/csrc/cpu/generate_cpu_attn_dispatch.py
+@@ -44,7 +44,7 @@ ISA_FOR_32 = ["AMX", "AMX_FP8", "NEON", "VEC", "VEC16", "VXE", "RVV", "VSX"]
+ ISA_FOR_16 = ["VEC16"]
+ 
+ # ISAs that support FP8 KV cache (x86 AVX2/AVX-512 required)
+-ISA_FOR_FP8 = ["AMX_FP8", "AMX", "VEC"]
++ISA_FOR_FP8 = ["AMX_FP8", "AMX", "NEON", "VEC"]
+ 
+ 
+ def encode_params(head_dim: int, isa_type: str, kv_cache: str = "auto") -> int:
+@@ -232,7 +232,7 @@ def generate_header_file() -> str:
+     header += _macro_block(
+         "#elif defined(__aarch64__)",
+         ["NEON", "VEC", "VEC16"],
+-        fp8=False,
++        fp8=True,
+     )
+     header += _macro_block(
+         "#elif defined(__s390x__)",

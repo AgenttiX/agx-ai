@@ -365,6 +365,22 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
 - **No speculative decoding** without Triton (the arm64 CPU image has none). `enforce-eager` was 25 % slower.
 - KleidiAI's int8 GEMMs made prompt processing 2.6x faster than llama.cpp's CPU backend (68.6 vs 26 t/s for 2048
   tokens), but generation is slower than llama.cpp's (10.6 vs 12.8 t/s on the CPU, 14.6 t/s on the GPU).
+- **Top-k before top-p on the CPU (2026-11-29):** without Triton, vLLM's sampler sorts the whole vocabulary when
+  top-p is set (`apply_top_k_top_p_pytorch`): 24 ms per token for Gemma 4's 262144 logits, a quarter of a token at
+  10 t/s. With a top-k (Gemma 4: 64), `topk` first and the top-p over those is the same distribution (0.7 ms):
+  `vllm-cpu.patch`, chat 9.7 instead of 8.1 t/s. The `generation` test of `bench_http.py` is greedy and does not
+  show it; judge by `chat`. Any CPU or non-Triton platform with a large vocabulary pays this.
+- **FP8 KV cache on Arm** ([`../vllm-frame/cpu_attn_fp8`](../vllm-frame/cpu_attn_fp8/README.md)): upstream only on
+  x86 with AVX-512/AMX. Ported to the NEON BFMMLA attention kernel (FP8 decoded to BF16 as it is loaded) as a separate
+  extension: half the KV memory, generation as fast, prompts 4-16 % slower, KL divergence 0.0030 (noise floor 0.0021).
+  The CPU attention is compute-bound: FP8 decoded to FP32 for the portable VEC kernel was 3-4x slower than BF16.
+- **Not better on this CPU (2026-11-29):** int8 instead of int4 for E4B's embedding, with MSE-optimal scales for the
+  embeddings and the lm_head (KL divergence at the noise floor); the API server and engine core pinned off the worker's
+  cores (`VLLM_CPU_FRONTEND_CPUS` of the patch); the weights and the KV cache in transparent huge pages
+  (`VLLM_CPU_HUGE_PAGES`, `MADV_COLLAPSE`). 6 threads (cores 2-7) instead of 5 again: generation -25 %, prompts +8 %.
+- **The int4 GEMVs are bandwidth-bound with 5 cores:** KleidiAI read ~68 GB/s of int4 weights (LPDDR5X peak ~77 GB/s),
+  so the little cores or the GPU (the same memory) cannot speed them up; ~60 % of a decode step is spent elsewhere
+  (attention, per-op overhead).
 
 ## Images and patches
 

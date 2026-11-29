@@ -5,20 +5,20 @@ LPDDR5X). vLLM has no backend for the Adreno 750 GPU (see
 [Alternative inference engines](../llama-cpp-frame/README.md#alternative-inference-engines)), so this runs on the
 CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container](vllm.container)) from the image of
 [Dockerfile](Dockerfile): vLLM's official arm64 CPU image (v0.34.0) with [vllm-cpu.patch](vllm-cpu.patch).
-The settings are in [config.yaml](config.yaml). Measured on 2026-11-27.
+The settings are in [config.yaml](config.yaml). Measured on 2026-11-27 and 2026-11-29.
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8) | 49152 (1 GiB KV cache, 60061 tokens) | 8.7 GiB | 10.4 t/s, chat 8.5 t/s; 7.9 t/s at 6.4k, 7.3 t/s at 16k and 6.3 t/s at 47.5k tokens of context | 68.8 t/s (2048 tokens); 51.5 t/s for a 47.5k-token prompt | **llama.cpp is better on this hardware:** on the GPU 14.6 t/s, chat 14.1 t/s, 64k context in 6.4 GiB ([../llama-cpp-frame](../llama-cpp-frame)) |
+| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8) | 49152 (1 GiB KV cache, 60061 tokens) | 8.5-8.7 GiB | 10.4 t/s, chat 9.6 t/s; 8.8 t/s at 6.4k, 8.3 t/s at 16k and 6.3 t/s at 47.5k tokens of context | 68.2 t/s (2048 tokens); 51.5 t/s for a 47.5k-token prompt | **llama.cpp is better on this hardware:** on the GPU 14.6 t/s, chat 14.1 t/s, 64k context in 6.4 GiB ([../llama-cpp-frame](../llama-cpp-frame)) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
 
 **Summary:**
 
-- vLLM runs E4B on the Frame's CPU at 10.4 t/s (chat 8.5 t/s), but llama.cpp on the GPU generates 40-65 % faster
+- vLLM runs E4B on the Frame's CPU at 10.4 t/s (chat 9.6 t/s), but llama.cpp on the GPU generates 40-47 % faster
   (14.6 t/s, chat 14.1 t/s), processes short prompts 3x faster (216 t/s), answers more retrieval questions correctly
-  (85 vs 80 of 88), and needs 2.3 GiB less memory for a larger context. Use
+  (85 vs 80 of 88), and needs 2.1-2.3 GiB less memory for a larger context. Use
   [../llama-cpp-frame](../llama-cpp-frame); this configuration is a measured alternative. Run only one of the two.
 - It needed a checkpoint and two patches: vLLM's arm64 CPU build runs int4 weights only with KleidiAI's W4A8 kernel
   (int8 activations per token), quantized embeddings have no CPU lookup, and the repacked weights kept the memory of
@@ -29,8 +29,16 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 - Memory is the limit: three processes with ~1 GiB of runtime each, plus the weights (~4.6 GiB) and the KV cache,
   leave ~1.8 GiB (with a ~10.5 GiB baseline; 3.4 GiB of a 12 GiB one) of `MemAvailable` with SteamVR running, less than the 3 GiB that the llama.cpp presets keep free.
   Do not run it with a VR game.
+- 2026-11-29 ([Improvements](#improvements-2026-11-29)): vLLM's CPU sampler sorted all 262144 logits for every
+  token (24 ms); applying the top-k first made chat 13 % faster (9.6 vs 8.5 t/s). An FP8 KV cache, ported to Arm
+  ([cpu_attn_fp8](cpu_attn_fp8/README.md)), halves the KV memory at the same generation speed, but prompts were up to
+  16 % slower and the quality slightly worse, so it is off. An int8 embedding, better rounding of the int4 ones,
+  pinning the front end and huge pages changed nothing measurable.
+- The little cores and the GPU cannot make decoding faster, even with custom code: the int4 weights are already read
+  at ~68 GB/s, near the memory's peak, which the GPU shares; see
+  [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29).
 - Not possible: the GPU and the NPU, speculative decoding (MTP needs Triton, which the CPU image lacks), int8
-  embeddings (not enough memory) and an int8 lm_head (no Arm kernel).
+  per-layer embeddings (not enough memory) and an int8 lm_head (no Arm kernel).
 
 ## Installation
 
@@ -160,31 +168,121 @@ two-step lookups each, greedy, 20 log-probabilities per answer token; results in
 | llama.cpp on the GPU (preset without MTP) | **85/88** (11/12, 10/12) | 81/88 | 2.09 (median 0.00002) | 88 of 611 positions |
 
 All single lookups were correct in all runs. llama.cpp answered more two-step lookups at 30k tokens correctly (10 vs
-5-6 of 12; few questions, so the difference is uncertain). The cause was not isolated: the likeliest one is the int4
-embeddings and per-layer embeddings (llama.cpp has the GGUF's Q6_K), which int8 ones would show but do not fit in the
-memory; both engines quantize the activations to 8 bits for the int4 weights. The KL divergence between the engines
+5-6 of 12; few questions, so the difference is uncertain). The cause was not isolated. It is not the int4 embeddings
+(llama.cpp has the GGUF's Q6_K): an int8 embedding with better-rounded int4 per-layer embeddings changed nothing
+measurable ([Embeddings](#embeddings), 2026-11-29); both engines quantize the activations to 8 bits for the int4
+weights. The KL divergence between the engines
 is not comparable with the noise floor: the median is tiny, and a few positions disagree completely (formatting
 tokens rather than the answers: the first answer tokens differ by only 0.027 on average). BF16 instead of FP16 was not
 checked for quality (Gemma 4 is trained in BF16).
 
-## Final benchmark (2026-11-27)
+## Improvements (2026-11-29)
 
-The final configuration ([config.yaml](config.yaml), [vllm.container](vllm.container)'s environment) in the built
-image, with `bench_http.py` (depth: a code context and a question, up to 512 tokens generated):
+Five changes were tried, each against the same baseline in test servers; the ones that did not help are commented
+out in [config.yaml](config.yaml) and [vllm.container](vllm.container), with their measurements. `bench_http.py`
+(chat: 18 requests with the model's sampling settings; generation: 256 tokens, greedy):
+
+| Variant | Generation | Prompt (2048) | Chat | 6.4k / 16k context: prompt, generation | Memory | Kept |
+|---|---|---|---|---|---|---|
+| Patch of 2026-11-27 | 9.9 t/s | - | 8.1 t/s (7.9-8.3) | - | 8.1 GiB | |
+| **Top-k before top-p sampler** | 9.9-10.2 t/s | 68.6 t/s | **9.6-9.7 t/s** | 65.6 / 61.8 t/s, **8.9 / 8.1 t/s** | 8.7 GiB | **yes** |
+| + FP8 (E4M3) KV cache, 0.5 GiB | 10.2 t/s | 65.0 t/s | 9.4 t/s | 59.5 / 52.0 t/s, 8.9 / 8.0 t/s | 8.3 GiB | no |
+| + int8 embedding, MSE rounding | 10.0 t/s | 68.5 t/s | 9.7 t/s | - | 8.3 GiB (+0.3 GiB of weights) | no |
+| + front end on CPUs 0-2 | 9.9 t/s | 68.0 t/s | 9.7 t/s | - | 8.3 GiB | no |
+| + huge pages | 10.2 t/s | 68.0 t/s | 9.6 t/s | 65.2 / 61.6 t/s, 8.7 / 8.1 t/s | 8.2 GiB | no |
+| + 6 threads (CPUs 2-7), front end on 0-1 | 7.6 t/s | 72.7 t/s | 7.0 t/s | - | 8.5 GiB | no |
+
+The memory (the drop of `MemAvailable`) varies by ±0.4 GiB between runs of the same configuration; only the KV cache
+and the embedding differences are certain.
+
+### Sampler
+
+The model's sampling settings (`generation_config.json`: temperature 1.0, top-k 64, top-p 0.95) made vLLM sort all
+262144 logits for every token: without Triton, `apply_top_k_top_p_pytorch` sorts the whole vocabulary whenever a
+top-p is set, 24 ms per token on the 5 big cores, a quarter of a token at 10 t/s. Applying the top-k first (`topk`,
+0.7 ms) and the top-p to those 64 logits is the same distribution, as top-p only removes tokens that top-k kept
+(identical masks in 300 random cases with up to 262144 logits; ties with the 64th logit are no longer kept).
+[vllm-cpu.patch](vllm-cpu.patch) does that when every request has a top-k: chat 9.7 instead of 8.1 t/s (+18 %), and
+generation at 6.4k and 16k tokens of context 8.9 and 8.1 instead of 7.9 and 7.3 t/s. The `generation` test is
+greedy, which never sorts, so it is unchanged.
+
+### FP8 KV cache (2026-11-29)
+
+vLLM v0.34.0 has an FP8 KV cache on the CPU only on x86 with AVX-512 or AMX. [cpu_attn_fp8](cpu_attn_fp8/README.md)
+ports it to Arm as a separate extension built in the image, and [vllm-cpu.patch](vllm-cpu.patch) routes the
+attention ops of an FP8 cache to it. The first port (FP8 decoded to FP32 for the portable `VEC` kernel) was correct
+but 3-4x slower than BF16 at long contexts; the final one decodes FP8 to BF16 in the BFMMLA kernel that vLLM uses for
+BF16 on Arm, which made it as fast as BF16 (5.9 vs 6.2 ms per decode call at 47k tokens): the attention is limited by
+the computation, not by reading the KV cache.
+
+- **Memory:** the same 60061 tokens in 0.5 GiB instead of 1 GiB (or ~120k tokens in 1 GiB, more than the context
+  that is affordable to process on this CPU: a 47.5k-token prompt takes 15 min).
+- **Speed:** generation as fast; prompt processing 4 % slower at 2048 tokens, 9 % at 6.4k and 16 % at 16k (the
+  prefill decodes the FP8 tiles again for every chunk of queries).
+- **Quality:** retrieval 81/88 (reference 80/88), but a KL divergence of 0.0030 to the BF16 reference and 4 flipped
+  top tokens, above the noise floor (0.0021 and 2).
+
+Not kept: memory is the limit on the Frame, but 0.5 GiB does not change what fits (the context is limited by the
+prompt speed, and the system keeps ~1.8-3.4 GiB free either way), and prompts and quality got slightly worse. It is
+in [config.yaml](config.yaml) as a commented-out option. Notes for an int8 cache with a scale per token and head
+(llama.cpp's `q8_0`, closer to lossless): [INT8_ATTENTION.md](INT8_ATTENTION.md).
+
+### Embeddings
+
+[../vllm/repack_gemma4_qat.py](../vllm/repack_gemma4_qat.py) got `--per-layer-embed-bits` and `--rounding mse` (for
+each group, the scale with the smallest squared error among absmax / d for d from 7 to 10, then a least-squares refit;
+-21 % squared error for int4 on Gaussian weights, unchanged for int8). The checkpoint with the embedding in int8
+(group size 128, +0.3 GiB) and the per-layer embeddings and the lm_head in int4 with MSE rounding (`--embed-bits 8
+--per-layer-embed-bits 4 --lm-head-bits 4 --rounding mse`) answered 79/88 retrieval questions, with a KL divergence
+of 0.0021 and 2 flipped top tokens to the reference: exactly the noise floor. So the int4 embeddings, the suspected
+cause, are not why llama.cpp answers more of them (85/88; see [Quality](#quality-2026-11-27)); the remaining
+differences are the int8 activations of KleidiAI's kernels (llama.cpp's GPU kernels use int8 activations too), the
+BF16 attention and the order of the operations. Not kept (+0.3 GiB for nothing).
+
+### Front end off the compute cores
+
+The engine core process polls the worker at ~80 % of a core and, like the API server, could run on any core,
+including the worker's 3-7. [vllm-cpu.patch](vllm-cpu.patch) pins both processes, with all their threads, to
+`VLLM_CPU_FRONTEND_CPUS` once the worker has started (with the worker in its own process; `taskset` on `vllm serve`
+cannot be used, as libgomp drops the CPUs outside the inherited mask from `VLLM_CPU_OMP_THREADS_BIND`). With CPUs
+0-2: no faster (generation 9.9, chat 9.7 t/s). Not kept: the kernel's scheduler evidently keeps them out of the way of the worker's threads already.
+
+### Huge pages
+
+The 4.6 GiB of weights are read for every token through 4 KiB pages (the host's THP setting is `madvise`).
+[vllm-cpu.patch](vllm-cpu.patch) collapses the weights and the KV cache into 2 MiB pages after the warm-up with
+`madvise(MADV_HUGEPAGE)` and `MADV_COLLAPSE` (Linux 6.1+, independent of the THP setting), when
+`VLLM_CPU_HUGE_PAGES=1`: 1.9 GiB collapsed (2.2 GiB of `AnonHugePages`), 3.1 GiB not, and no speed difference
+(10.2 / 9.6 t/s, 8.7 / 8.1 t/s at depth). Not kept: the GEMVs stream the weights in order, which the TLB handles
+well. The ranges that failed were not investigated.
+
+### Threads, again
+
+The core speed measurement below showed 6 threads as fast as 5 for an isolated int4 GEMV, so 6 threads (CPUs 2-7)
+with the front end on 0-1 were tried again: generation 7.6 instead of 10.1 t/s (repeat of the baseline), prompts
+72.7 instead of 67.5 t/s. CPU 2 also runs the system and SteamVR's work (e.g. `gamescope-xwm`, which was seen using a
+whole core on CPUs 0-4 on 2026-11-28), and every decode step waits for its slowest thread. Still 5 threads.
+
+## Final benchmark (2026-11-29)
+
+The final configuration ([config.yaml](config.yaml), [vllm.container](vllm.container)'s environment) in the image
+built from the [Dockerfile](Dockerfile), with `bench_http.py` (depth: a code context and a question, up to 512 tokens
+generated); in parentheses the final benchmark of 2026-11-27, before the sampler fix:
 
 | Test | vLLM on the CPU | llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame)) |
 |---|---|---|
-| Generation (256 tokens) | 10.4 t/s | **14.6 t/s** (MTP 1) |
-| Prompt processing (2048 tokens) | 68.8 t/s | **216 t/s** |
-| Chat (18 requests, up to 512 tokens) | 8.5 t/s (8.4-8.6) | **14.1 t/s** |
-| 6.4k tokens of context | prompt 66.2 t/s, generation 7.9 t/s | - |
-| 16k tokens of context | prompt 62.0 t/s, generation 7.3 t/s | prompt **132 t/s**, generation **11.4 t/s** (ubatch 512) |
-| Long prompt | 47.5k tokens: 51.5 t/s, then 6.3 t/s | 64k tokens: 41.6 t/s, then 7.9 t/s |
-| Context, memory | 49152 tokens, 8.7 GiB | **65536 tokens, 6.4 GiB** |
+| Generation (256 tokens, greedy) | 10.4 t/s (10.4) | **14.6 t/s** (MTP 1) |
+| Prompt processing (2048 tokens) | 68.2 t/s (68.8) | **216 t/s** |
+| Chat (18 requests, up to 512 tokens) | 9.6 t/s (9.3-9.8; was 8.5) | **14.1 t/s** |
+| 6.4k tokens of context | prompt 65.3 t/s, generation 8.8 t/s (66.2, 7.9) | - |
+| 16k tokens of context | prompt 61.6 t/s, generation 8.3 t/s (62.0, 7.3) | prompt **132 t/s**, generation **11.4 t/s** (ubatch 512) |
+| Long prompt | 47.5k tokens: 51.5 t/s, then 6.3 t/s (2026-11-27) | 64k tokens: 41.6 t/s, then 7.9 t/s |
+| Context, memory | 49152 tokens, 8.5-8.7 GiB | **65536 tokens, 6.4 GiB** |
 | Retrieval (88 questions) | 80/88 | **85/88** |
 
-The chat and depth generation is slower than the plain generation test: vLLM's CPU attention and the sampling of the
-262144-token vocabulary add more per token as the context grows.
+The long prompt was not repeated (it exceeded `bench_http.py`'s 900 s request timeout; the prefill is unchanged by
+the sampler fix). Generation at depth is slower than the plain generation test because vLLM's CPU attention adds more
+per token as the context grows.
 
 ## Using the little cores too (2026-11-27)
 
@@ -225,10 +323,78 @@ long, as measured (5.3 -> 1.8 t/s in FP16).
 So the configuration uses the 5 big cores. On this hardware, llama.cpp on the GPU (40-65 % faster than vLLM on the
 CPU) is a better use of the effort.
 
+## Offloading to the little cores or the GPU with custom code (2026-11-29)
+
+Could custom code give part of the work to the A520 little cores or to the Adreno 750? First, how fast each core
+type is and what limits a decode step. KleidiAI's int4 GEMV (`_dyn_quant_matmul_4bit`, vLLM's W4A8 linear layers),
+one 10240 x 2560 FFN projection of E4B with one token, without a server running:
+
+| Cores (threads) | Time per GEMV | int4 weights read |
+|---|---|---|
+| X4 (CPU 7) | 495 µs | 26.5 GB/s |
+| One A720 (CPU 3 or 5) | 837-839 µs | 15.7 GB/s |
+| One A520 (CPU 0) | 2104 µs | 6.2 GB/s |
+| X4 + 4 A720 (CPUs 3-7, as configured) | 193-256 µs | 51-68 GB/s |
+| X4 + 5 A720 (CPUs 2-7) | 191-244 µs | 54-69 GB/s |
+| CPUs 0, 1, 3-7 (7 threads) | 649 µs | 20 GB/s |
+| All 8 | 1713 µs | 7.7 GB/s |
+
+- **Relative speeds:** A720 0.59 of the X4, A520 0.24. The two A520s together are worth 0.8 of an A720, 14 % of the
+  5 big cores' compute.
+- **The GEMVs are bandwidth-bound already:** 5 big cores read ~68 GB/s of weights at best, close to the LPDDR5X's
+  peak (~77 GB/s), and a 6th core adds nothing. More cores, of any kind, cannot make them faster, and neither can the
+  GPU: it reads the same memory. With a static split, the little cores make it 3-7x slower (every thread gets an
+  equal share).
+- **Where the time goes:** ~2.6 GB of int4 weights per token (2.2 GiB in KleidiAI's layout, the 0.37 GiB lm_head) at
+  ~67 GB/s is ~39 ms, but a token takes ~98 ms at 10.2 t/s. The other ~60 % is the attention (40 % of a token at
+  47.5k tokens of context, less at short ones) and the per-operation overhead of a step: ~15 operations per layer and
+  42 layers, each an OpenMP parallel region with a barrier across 5 threads, the norms and activations, the Python
+  and `torch.compile` code of the step, and the engine core's scheduling.
+
+**Little cores with custom code:**
+- A dynamic split (llama.cpp's scheme) of the GEMVs could at best reach the memory bandwidth that the big cores already
+  reach: ~0 %. For the compute-bound prompts, the A520s could add at most ~14 %, minus the cost of finer chunks; the
+  llama.cpp measurement above (+15 % prompts with all 8 threads, slower generation) matches that.
+- Separate work for them: the front end (API server, engine core), measured above without effect; the sampler, now
+  0.7 ms; detokenization, which is small. There is no other independent work in a decode step: each operation needs
+  the previous one's result.
+- So at most a few percent on prompts, for a PyTorch and vLLM rebuild ([Using the little cores
+  too](#using-the-little-cores-too-2026-11-27)). Not worth it.
+
+**The GPU with custom code:**
+- The Adreno 750 is reachable from a container only through Vulkan (Turnip, see
+  [../llama-cpp-frame](../llama-cpp-frame/README.md#backends-and-drivers)), so custom code would be Vulkan compute
+  shaders called from a PyTorch extension, or ggml's Vulkan backend as a library, with a copy of the offloaded weights
+  in Vulkan buffers (the host's Turnip, Mesa 26.3-devel, does not expose `VK_EXT_external_memory_host` to import
+  vLLM's memory), which costs memory on a device where memory is the limit.
+- **Decode:** offloading the bandwidth-bound GEMVs gains nothing (the same memory), and each hand-off between the CPU
+  and the GPU costs a queue submission and a fence wait (~0.1-0.5 ms). With the GPU and the CPU each doing half of
+  every matrix, there would be two hand-offs per layer, ~84 per token, ~10-40 ms: more than a parallel split could save.
+  llama.cpp's hybrid configurations show this ([../llama-cpp-frame](../llama-cpp-frame/README.md#cpu--gpu-hybrid-configurations):
+  the splits averaged the speeds and added a synchronization each). Offloading whole layers runs them one after
+  another, so that is equivalent to running more of the model in llama.cpp on the GPU, which generates 14.6 t/s.
+- **Prefill** is where the GPU is faster (llama.cpp: 216 vs vLLM's 68.6 t/s for 2048 tokens, with Turnip's int8 dot
+  products): offloading the linear layers of a prompt chunk (1024 tokens, one hand-off per layer) to Vulkan GEMMs could
+  make prompts ~2-3x faster. That is most of a Vulkan backend for vLLM (int4 GEMMs, the per-layer embeddings, and
+  ideally the attention), the work that the vllm-vulkan plugin
+  ([Alternative inference engines](../llama-cpp-frame/README.md#alternative-inference-engines)) has not finished, and
+  the GPU hang limit of the Turnip/msm driver (~1.9 s per dispatch) would apply to it too.
+
+**Conclusion:** neither the little cores nor the GPU can make vLLM's decoding on the Frame faster: the weights are
+already read at the memory's speed, and the remaining time is per-step overhead that does not split across devices.
+The only offload with a real gain would be prefill on the GPU, which amounts to writing a Vulkan backend; llama.cpp
+already has one. The overhead of a step (60 % of the time) would be the place for the next CPU optimization, after a
+profile (not done).
+
 ## Not tried
 
-- int8 embeddings with a smaller KV cache (`VLLM_CPU_KVCACHE_SPACE` < 1): they did not fit even while loading.
+- int8 per-layer embeddings with a smaller KV cache (FP8, 0.5 GiB): they did not fit even while loading with a 1 GiB
+  BF16 cache, and the int8 embedding alone made no difference.
 - Prompt speed at depth with a 512 vs 1024 chunk.
+- A profile of a decode step (~60 % of it is not reading weights; see
+  [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)).
+- An int8 KV cache with a scale per token and head: [INT8_ATTENTION.md](INT8_ATTENTION.md).
+- Why `MADV_COLLAPSE` failed for 3.1 GiB of the 5 GiB.
 - Triton for the CPU (`triton-cpu`), which would enable speculative decoding and Triton's attention.
 - Building vLLM's `cpu_gemm_wna16` for Arm (W4A16 without activation quantization).
 - The vision and audio towers (0.9 GiB in FP16), which would not fit next to the model.
@@ -238,15 +404,20 @@ CPU) is a better use of the effort.
 ## Methods
 
 Test servers with [`../agx_ai/benchmark/vllm/test_server.py`](../agx_ai/benchmark/vllm/test_server.py), which uses
-Podman when Docker is not installed, with the stock image and the patched files mounted (the same as the Dockerfile):
+Podman when Docker is not installed, with the stock image and a patched copy of its `vllm` package mounted (copied
+out of the image, [vllm-cpu.patch](vllm-cpu.patch) applied, and `_C_cpu_attn_fp8.abi3.so` from
+[cpu_attn_fp8/build.sh](cpu_attn_fp8/build.sh) added):
 
 ```sh
-D=/opt/venv/lib/python3.12/site-packages/vllm/model_executor/layers/quantization/compressed_tensors
-GPUS=none CACHE_VOLUME=vllm-frame-cache DOCKER_ARGS="-v $PWD/compressed_tensors_embedding.py:$D/compressed_tensors_embedding.py:ro \
-    -v $PWD/compressed_tensors_w4a8_int.py:$D/schemes/compressed_tensors_w4a8_int.py:ro -e VLLM_CPU_KVCACHE_SPACE=1 \
-    -e VLLM_CPU_OMP_THREADS_BIND=3-7 -e TCMALLOC_AGGRESSIVE_DECOMMIT=true" \
+GPUS=none CACHE_VOLUME=vllm-frame-cache DOCKER_ARGS="-v $PWD/patched/vllm:/opt/venv/lib/python3.12/site-packages/vllm:ro \
+    -e VLLM_CPU_KVCACHE_SPACE=1 -e VLLM_CPU_OMP_THREADS_BIND=3-7 -e TCMALLOC_AGGRESSIVE_DECOMMIT=true" \
     uv run -m agx_ai.benchmark.vllm.test_server docker.io/vllm/vllm-openai-cpu:v0.34.0 config.yaml llama-cpp/llama-cpp.env 9933
 ```
 
-or with the built image (`podman build -t vllm-frame vllm-frame`) and without the mounts. A watchdog script removed
-the test container when `MemAvailable` fell below 1.5 GiB.
+or with the built image (`podman build -t vllm-frame vllm-frame`) and without the mount. A watchdog script removed
+the test container when `MemAvailable` fell below 1.5 GiB. The same variants were compared one after another, with
+the CPU below 60 °C before each start. `VLLM_CPU_KVCACHE_SPACE` must be left out, not set empty, for
+`kv-cache-memory-bytes` to apply (vLLM parses it as an integer whenever it is set).
+
+The core speeds: `_dyn_quant_matmul_4bit` of a 10240 x 2560 int4 matrix (group size 32, BF16 scales) with one FP32
+token, 300 calls, in the image with `taskset`, `OMP_NUM_THREADS` and `GOMP_CPU_AFFINITY`.
