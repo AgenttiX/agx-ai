@@ -12,6 +12,10 @@ abbreviated as `agx` in the hostnames.
 - Committing directly to main is OK in this project.
 - This is a public repository.
   Do not write sensitive information such as security configuration (e.g. Secure Boot status) in this repository.
+- You may install additional tools in the Docker images as needed,
+  if the change in the size of the Docker image is not over 30 %.
+- Keep the Docker image versions up to date.
+  If there is a performance regression, report it, and use the latest version before the regression.
 
 ## Creating a new LLM backend configuration
 - Use the directory naming convention of `BACKEND-ACCELERATOR`, e.g. `vllm-radeon-vii` by default.
