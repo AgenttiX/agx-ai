@@ -384,22 +384,11 @@ one 10240 x 2560 FFN projection of E4B with one token, without a server running:
 already read at the memory's speed, and the remaining time is per-step overhead that does not split across devices.
 The only offload with a real gain would be prefill on the GPU, which amounts to writing a Vulkan backend; llama.cpp
 already has one. The overhead of a step (60 % of the time) would be the place for the next CPU optimization, after a
-profile (not done).
+profile ([TODO.md](TODO.md)).
 
 ## Not tried
 
-- int8 per-layer embeddings with a smaller KV cache (FP8, 0.5 GiB): they did not fit even while loading with a 1 GiB
-  BF16 cache, and the int8 embedding alone made no difference.
-- Prompt speed at depth with a 512 vs 1024 chunk.
-- A profile of a decode step (~60 % of it is not reading weights; see
-  [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)).
-- An int8 KV cache with a scale per token and head: [INT8_ATTENTION.md](INT8_ATTENTION.md).
-- Why `MADV_COLLAPSE` failed for 3.1 GiB of the 5 GiB.
-- Triton for the CPU (`triton-cpu`), which would enable speculative decoding and Triton's attention.
-- Building vLLM's `cpu_gemm_wna16` for Arm (W4A16 without activation quantization).
-- The vision and audio towers (0.9 GiB in FP16), which would not fit next to the model.
-- Dynamic scheduling of the threads (PyTorch and vLLM rebuilt) or several threads per big core, to use the little
-  cores too; see [Using the little cores too](#using-the-little-cores-too-2026-11-27).
+The open work, including what was not tried, is in [TODO.md](TODO.md).
 
 ## Methods
 
