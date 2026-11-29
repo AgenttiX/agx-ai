@@ -32,7 +32,7 @@ The vision and audio encoders are not exported.
 - NPU: Intel AI Boost (Meteor Lake NPU 3720), kernel driver intel_vpu, user-mode driver 1.38.0 in the OVMS image
 - GPU: Intel Graphics (Meteor Lake iGPU, Xe-LPG architecture, 4 Xe cores), no dedicated VRAM (uses the shared RAM),
   kernel driver i915
-- OVMS 2026.5.0 (weekly build of 2026-11-19, the same as in [../openvino-l14-e4b](../openvino-l14-e4b)),
+- OVMS 2026.5.0 (weekly build of 2026-11-25, updated from the build of 2026-11-19 on 2026-11-29 without a change in speed; the same as in [../openvino-l14-e4b](../openvino-l14-e4b)),
   OpenVINO 2026.4.1 and transformers 5.24.1 in the converter
 
 ## Usage

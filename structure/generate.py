@@ -421,13 +421,16 @@ def build(specs: bool) -> str:
                 # openvino-l14-e4b/README.md: E4B on the iGPU with OVMS, 4.1k-token prompt
                 # (embeddings on the NPU);
                 # openvino-l14/README.md: Qwen3.5-9B on the iGPU with OVMS, 3.9k-token prompt;
+                # openvino-l14-26b-a4b/README.md: 26B A4B (not QAT) on the CPU with OVMS, chat test and a 3.7k-token
+                # prompt;
                 # openvino-l14-embeddinggemma2/README.md: EmbeddingGemma 2 on the NPU (no speeds, as for the other
                 # embedding models)
                 [(llama, gemma_moe, "8.5–9.2", "125"), (llama, "Gemma 4 E4B", "7.5–7.9", "288"),
+                 ("openvino.svg", "Gemma 4 26B A4B", "8.0", "35"),
                  ("openvino.svg", "Gemma 4 E4B", "14.1–14.4", "122"),
                  ("openvino.svg", "Qwen3.5-9B", "12.2–12.7", "149"),
                  ("openvino.svg", "EmbeddingGemma 2", "", "")], ["kubuntu.svg"],
-                [(llama, "llama.cpp", "Vulkan, iGPU"), ("openvino.svg", "OpenVINO", "iGPU, NPU")]),
+                [(llama, "llama.cpp", "Vulkan, iGPU"), ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
         Machine("laptop", 402, pub("ThinkPad T480"), [spec("Core i7-8550U, 32 GB RAM"), pub("GeForce MX150 (2 GB)")],
                 # llama-cpp-t480/README.md: 4096-token prompt
                 [(llama, gemma_moe, "6.7", "80")], ["kubuntu.svg"], [(llama, "llama.cpp", "CUDA + CPU")]),

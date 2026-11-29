@@ -1,0 +1,61 @@
+# Gemma 4 26B A4B on the ThinkPad L14 Gen 5 with OpenVINO Model Server (OVMS), on the CPU.
+# Not the QAT version, and slower than ../llama-cpp-l14, which is the recommended server for this model:
+# see README.md for why. Do not run it at the same time as the other LLM servers (19-20 GB of RAM).
+services:
+  # Downloads the model from Hugging Face on the first start (15 GB) and writes its graph.pbtxt with the serving
+  # options below, then exits. Later starts only rewrite graph.pbtxt.
+  pull-gemma4-26b:
+    # 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0), the same as in ../openvino-l14.
+    image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
+    container_name: pull-gemma4-26b
+    command: [
+      "--pull",
+      "--model_repository_path", "/models",
+      # The official INT4 model (asymmetric, group size 128), not QAT: there is no QAT model for OpenVINO,
+      # and Google's QAT GGUF ran out of memory in OpenVINO's GGUF reader (see README.md).
+      "--source_model", "OpenVINO/gemma-4-26b-a4b-it-int4-ov",
+      "--task", "text_generation",
+      # The iGPU used over 20 GB of RAM while loading the model and was stopped (see README.md).
+      "--target_device", "CPU",
+      # The KV cache is allocated at the start (GB). 1 GB was full at a 7.7k-token prompt (an empty answer).
+      "--cache_size", "4",
+      "--tool_parser", "gemma4",
+      "--reasoning_parser", "gemma4",
+      # Not changed: INFERENCE_NUM_THREADS 8 or 10 (in --plugin_config) was not faster than the default.
+    ]
+    user: "1000:1000"
+    volumes:
+      - /home/mika/.cache/ovms:/models
+
+  ovms-gemma4-26b:
+    image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
+    container_name: ovms-gemma4-26b
+    # The model is compiled at every start (~1 min) into an emptied cache directory, as in ../openvino-l14, where
+    # loading a compiled model from the cache gave wrong answers. This was not tested on the CPU.
+    entrypoint: [ "/bin/sh", "-c", "rm -rf /models/.ov_cache_gemma4_26b && exec /ovms/bin/ovms \"$$@\"", "--" ]
+    command: [
+      "--rest_port", "8000",
+      # The other serving options are in the graph.pbtxt written by pull-gemma4-26b.
+      "--model_path", "/models/OpenVINO/gemma-4-26b-a4b-it-int4-ov",
+      "--model_name", "google/gemma-4-26b-a4b-it",
+      "--cache_dir", "/models/.ov_cache_gemma4_26b",
+    ]
+    depends_on:
+      pull-gemma4-26b:
+        condition: service_completed_successfully
+        # Restart the server when the pull service is recreated (its options changed), to load the new graph.pbtxt.
+        restart: true
+    restart: unless-stopped
+    ports:
+      - "9936:8000"
+    # Run as the host user, so that the downloaded models are not owned by root.
+    user: "1000:1000"
+    volumes:
+      - /home/mika/.cache/ovms:/models
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/v2/health/ready" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # The first start downloads the model (15 GB).
+      start_period: 1800s

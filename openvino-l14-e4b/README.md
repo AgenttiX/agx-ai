@@ -21,6 +21,11 @@ to symmetric INT4 in a container ([../openvino-npu-convert](../openvino-npu-conv
   [../openvino-l14/README.md](../openvino-l14/README.md#using-the-cpu-the-igpu-and-the-npu-together).
 - The symmetric INT4 model for the NPU gives wrong answers on the iGPU (28/80 arithmetic questions correct,
   77/80 on the CPU), probably due to a bug of the GPU plugin, so the iGPU uses the official model (74–76/80).
+  On 2026-11-29, compiled at the start without the cache, the symmetric model gave 42/80 on the iGPU, so this is not
+  the compiled-model cache bug that made Qwen3.5-9B give wrong answers ([../openvino-l14](../openvino-l14#igpu-settings)).
+  The official model gave 76/80 in all of 4 starts, with and without the cache, so it keeps its cache.
+- With the OVMS build of 2026-11-25 (2026-11-29), the iGPU generated 15.0–15.4 t/s for short prompts and 14.6 t/s in
+  the chat test (14.5 with the build of 2026-11-19 in the same session), 129 t/s at 3.7k and 96 t/s at 7.7k tokens.
 - Compared to the previous configuration on the NPU (the third-party server
   [ryugyosoft/gemma-4-E4B-it-npu](https://huggingface.co/ryugyosoft/gemma-4-E4B-it-npu), see the Git history),
   the NPU variant generates 10 % faster, processes long prompts faster and uses a third of the RAM,
@@ -38,7 +43,7 @@ to symmetric INT4 in a container ([../openvino-npu-convert](../openvino-npu-conv
 - NPU: Intel AI Boost (Meteor Lake NPU 3720), kernel driver intel_vpu, user-mode driver 1.38.0 in the OVMS image
 - GPU: Intel Graphics (Meteor Lake iGPU, Xe-LPG architecture, 4 Xe cores), no dedicated VRAM (uses the shared RAM),
   kernel driver i915
-- OVMS 2026.5.0 (weekly build of 2026-11-19, OpenVINO 2026.5.0), NNCF 3.4.0 and OpenVINO 2026.4.1 in the converter
+- OVMS 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0; updated from the build of 2026-11-19 on 2026-11-29 without a change in speed), NNCF 3.4.0 and OpenVINO 2026.4.1 in the converter
 
 ## Usage
 ```sh

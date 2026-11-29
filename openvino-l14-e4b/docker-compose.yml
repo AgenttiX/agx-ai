@@ -25,8 +25,8 @@ services:
       - models:/models
 
   ovms-gemma4:
-    # 2026.5.0 (weekly build of 2026-11-19), the same as in ../openvino-l14-embeddinggemma2.
-    image: openvino/model_server@sha256:6c496c2e4c0110d4544c5f09139625637fd34dde5ba8064553443e6321ab1da4
+    # 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0), the same as in ../openvino-l14-embeddinggemma2.
+    image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
     container_name: ovms-gemma4
     command: [
       "--rest_port", "8000",
@@ -69,8 +69,8 @@ services:
   # The NPU variant. Start it instead of ovms-gemma4 (it uses the same port).
   ovms-gemma4-npu:
     profiles: [ "npu" ]
-    # 2026.5.0 (weekly build of 2026-11-19). Its prefill is 1.7x faster than in 2026.4.1 (see README.md).
-    image: openvino/model_server@sha256:6c496c2e4c0110d4544c5f09139625637fd34dde5ba8064553443e6321ab1da4
+    # 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0). Its prefill is 1.7x faster than in 2026.4.1 (see README.md).
+    image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
     container_name: ovms-gemma4-npu
     command: [
       "--rest_port", "8000",

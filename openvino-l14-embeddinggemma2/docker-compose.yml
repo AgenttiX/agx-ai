@@ -23,9 +23,9 @@ services:
       - models:/models
 
   ovms-embeddinggemma2:
-    # 2026.5.0 (weekly build of 2026-11-19), the same as in ../openvino-l14-e4b.
+    # 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0), the same as in ../openvino-l14-e4b.
     # The embeddings are as fast as with 2026.4.1 (see README.md).
-    image: openvino/model_server@sha256:6c496c2e4c0110d4544c5f09139625637fd34dde5ba8064553443e6321ab1da4
+    image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
     container_name: ovms-embeddinggemma2
     command: [
       "--rest_port", "8000",
@@ -66,7 +66,7 @@ services:
   # The iGPU variant. Start it instead of ovms-embeddinggemma2 (it uses the same port).
   ovms-embeddinggemma2-gpu:
     profiles: [ "gpu" ]
-    image: openvino/model_server@sha256:6c496c2e4c0110d4544c5f09139625637fd34dde5ba8064553443e6321ab1da4
+    image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
     container_name: ovms-embeddinggemma2-gpu
     command: [
       "--rest_port", "8000",

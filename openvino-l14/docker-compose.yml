@@ -3,21 +3,21 @@
 # Qwen3.5 does not run on this NPU (3720). The NPU variant (profile "npu") leaves the iGPU and the CPU free:
 # docker compose up -d ovms-qwen3-npu
 services:
-  ovms-qwen35:
-    # 2026.5.0 (weekly build of 2026-11-19), the same as in ../openvino-l14-e4b.
-    image: openvino/model_server@sha256:6c496c2e4c0110d4544c5f09139625637fd34dde5ba8064553443e6321ab1da4
-    container_name: ovms-qwen35
+  # Downloads the model from Hugging Face on the first start (6.3 GB, with the vision encoder) and writes its
+  # graph.pbtxt with the serving options below, then exits. Later starts only rewrite graph.pbtxt.
+  # This is a separate step so that ovms-qwen35 can mount generation_config.json over the downloaded one:
+  # OVMS skips the download if the model directory already exists, so the mount alone would break the first start.
+  pull-qwen35:
+    # 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0), the same as in ../openvino-l14-e4b.
+    image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
+    container_name: pull-qwen35
     command: [
-      "--rest_port", "8000",
+      "--pull",
       "--model_repository_path", "/models",
-      # Downloaded from Hugging Face on the first start (6.3 GB, with the vision encoder).
       # The NF4 version (OpenVINO/Qwen3.5-9B-nf4-ov) ran out of memory on the iGPU and does not compile on this NPU.
       "--source_model", "OpenVINO/Qwen3.5-9B-int4-ov",
-      "--model_name", "qwen/qwen3.5-9b",
-      "--target_device", "GPU",
       "--task", "text_generation",
-      # Compiled GPU kernels, so that later starts are faster.
-      "--cache_dir", "/models/.ov_cache",
+      "--target_device", "GPU",
       # The KV cache is allocated at the start. Only 8 of the 32 layers have a KV cache (the others are linear
       # attention), so 2 GB is enough for a 30k-token prompt, and it also holds the linear-attention states.
       # With the default dynamic allocation, prompts of a few thousand tokens stalled (tested with Qwen3-8B).
@@ -27,8 +27,35 @@ services:
       "--max_num_batched_tokens", "256",
       "--reasoning_parser", "qwen3",
       "--tool_parser", "qwen3coder",
+      # Not changed (see README.md): --cache_interval_multiplier 16 reuses repeated prompts fully (1 s instead of
+      # 10 s at 16k tokens), but the 2 GB cache then fills at ~20k tokens and the answers are silently empty.
+      # --max_num_seqs 1-4 neither saved memory nor was faster than the default 256.
       # Not used: the model's MTP head (--draft_model_path to the model directory) gave wrong answers, see README.md.
     ]
+    user: "1000:1000"
+    volumes:
+      - /home/mika/.cache/ovms:/models
+
+  ovms-qwen35:
+    image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
+    container_name: ovms-qwen35
+    # The model is compiled at every start into an emptied cache directory (24 s), see README.md:
+    # loading the compiled model from the cache gave wrong answers that differed between starts (37-79/80 arithmetic
+    # questions), and without a cache directory the model was compiled differently (78/80, 10% slower generation).
+    # The entrypoint empties the directory also when Docker restarts the container (which skips pull-qwen35).
+    entrypoint: [ "/bin/sh", "-c", "rm -rf /models/.ov_cache_qwen35 && exec /ovms/bin/ovms \"$$@\"", "--" ]
+    command: [
+      "--rest_port", "8000",
+      # The other serving options are in the graph.pbtxt written by pull-qwen35.
+      "--model_path", "/models/OpenVINO/Qwen3.5-9B-int4-ov",
+      "--model_name", "qwen/qwen3.5-9b",
+      "--cache_dir", "/models/.ov_cache_qwen35",
+    ]
+    depends_on:
+      pull-qwen35:
+        condition: service_completed_successfully
+        # Restart the server when the pull service is recreated (its options changed), to load the new graph.pbtxt.
+        restart: true
     devices:
       - /dev/dri:/dev/dri
     # /dev/dri/renderD128 belongs to the host's render group, whose name does not exist in the image (getent group render).
@@ -41,6 +68,11 @@ services:
     user: "1000:1000"
     volumes:
       - /home/mika/.cache/ovms:/models
+      # The default sampling parameters for requests that do not set them: Qwen's recommendation for thinking mode
+      # (https://huggingface.co/Qwen/Qwen3.5-9B#best-practices), except presence_penalty 1.5, which OVMS then
+      # applies also to greedy requests (temperature 0) and which a request cannot turn off with 0: 77/80
+      # arithmetic questions instead of 80/80. The downloaded file has none.
+      - ./generation_config.json:/models/OpenVINO/Qwen3.5-9B-int4-ov/generation_config.json:ro
     healthcheck:
       test: [ "CMD", "curl", "-f", "http://localhost:8000/v2/health/ready" ]
       interval: 30s
@@ -51,7 +83,7 @@ services:
   # Qwen3-8B on the NPU, the previous configuration. Start it instead of ovms-qwen35 (it uses the same port).
   ovms-qwen3-npu:
     profiles: [ "npu" ]
-    image: openvino/model_server@sha256:6c496c2e4c0110d4544c5f09139625637fd34dde5ba8064553443e6321ab1da4
+    image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
     container_name: ovms-qwen3-npu
     command: [
       "--rest_port", "8000",

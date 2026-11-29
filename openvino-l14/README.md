@@ -29,16 +29,24 @@ How the CPU, the iGPU and the NPU can be used together is investigated [below](#
 - GPU: Intel Graphics (Meteor Lake iGPU, Xe-LPG architecture, 4 Xe cores), no dedicated VRAM (uses the shared RAM),
   kernel driver i915
 - NPU: Intel AI Boost (Meteor Lake NPU 3720), kernel driver intel_vpu, user-mode driver 1.38.0 in the OVMS image
-- OVMS 2026.5.0 (weekly build of 2026-11-19, OpenVINO 2026.5.0), the same image as in
-  [../openvino-l14-e4b](../openvino-l14-e4b)
+- OVMS 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0), the same image as in
+  [../openvino-l14-e4b](../openvino-l14-e4b). Updated from the build of 2026-11-19 on 2026-11-29, which has the same
+  OpenVINO and OpenVINO GenAI versions: the speeds of Qwen3.5-9B, Gemma 4 E4B and EmbeddingGemma 2 did not change.
 
 ## Usage
 ```sh
 docker compose up -d
 ```
-- The model is downloaded from Hugging Face to `/home/mika/.cache/ovms` on the first start (6.3 GB).
-  The first start compiles it for the iGPU in ~20 s (cached in `/home/mika/.cache/ovms/.ov_cache`, 5.8 GB),
-  later starts take 4 s.
+- The `pull-qwen35` service downloads the model from Hugging Face to `/home/mika/.cache/ovms` on the first start
+  (6.3 GB) and writes its `graph.pbtxt` with the serving options, then exits; `ovms-qwen35` waits for it, and is
+  restarted by `docker compose up -d` when the options of `pull-qwen35` have changed (`depends_on` with `restart: true`;
+  otherwise the running server would keep the old options).
+- Every start compiles the model for the iGPU (24 s) into an emptied cache directory
+  (`/home/mika/.cache/ovms/.ov_cache_qwen35`, 5.8 GB), as the compiled model loaded from the cache gives wrong
+  answers (see [below](#igpu-settings)). The old `.ov_cache` directory is only used by the NPU variant.
+- The default sampling parameters (for requests that do not set them) are in
+  [generation_config.json](generation_config.json), which is mounted over the downloaded file: Qwen's recommendation for thinking mode (temperature 1.0, top_p 0.95,
+  top_k 20) without its `presence_penalty` 1.5 (see below). The downloaded file has no sampling parameters.
 - The API is OpenAI-compatible at http://localhost:9933/v3 (also `/v1`, e.g. `/v1/chat/completions`).
   The model id is `qwen/qwen3.5-9b` (`qwen/qwen3-8b-npu` on the NPU).
 - The NPU variant is started instead with `docker compose up -d ovms-qwen3-npu` (stop the other one first, as they use
@@ -74,8 +82,31 @@ a repeated text, found in all of the tests), and 80 arithmetic questions with gr
   was not faster with either model. Gemma 4 E4B also hung once at a 16k-token prompt with 256-token chunks;
   Qwen3.5 processed a 30k-token prompt without problems.
 - Prefix caching is on by default. With Qwen3.5, the linear-attention states can be reused only from checkpoints:
-  the same 4.1k-token text with another question reused 2592 tokens, and the first token came after 11.9 s instead
-  of 28.7 s.
+  the same 4.1k-token text with another question reused 2592 tokens, and the first token came after 11.9-12.3 s
+  instead of 28.7-29.6 s; at 16k tokens it reused 15552 of 16149 tokens (10.3 s instead of 174 s).
+  `--cache_interval_multiplier` (tested on 2026-11-29) sets how often the states are saved: with 4-16, a repeated
+  4.1k-token prompt reused 4096 tokens (0.9 s) and a 16k-token prompt 16128 tokens (0.9 s instead of 10.3 s), but the
+  saved states fill the cache: with multiplier 1-4 at 6.5k tokens, 8 at 16k tokens and 16 at 21k tokens (2 GB) or
+  30k tokens (3 GB), the answers were empty without an error (`finish_reason` `stop`, 0 tokens), and with a 4 GB cache
+  the container used over 16 GB of RAM. So the default is kept: the last ~1k tokens are recomputed (~10 s), but the
+  2 GB cache holds a 30k-token prompt.
+- `--max_num_seqs` 1 and 4 (default 256) did not change the speed, the RAM use or the prefix reuse.
+- **No compiled-model cache** (found on 2026-11-29): when the compiled model was loaded from `--cache_dir`, the answers
+  to the 80 arithmetic questions were wrong in a way that differed between starts (37, 57, 62, 67, 72, 78 and 79/80,
+  e.g. "877 * 29" = 25423 or 26313), but stayed the same within a start. Compiled at the start into an empty cache
+  directory, it answered 80/80 in all of 14 starts. Without any cache directory, the GPU plugin compiles the model
+  differently: 78/80 in 6 of 6 starts and ~10 % slower generation in an A/B test. The weightless cache
+  (`"CACHE_MODE":"OPTIMIZE_SIZE"`) gave 53-76/80 even when compiled. The compose file therefore empties the cache
+  directory at every start. Gemma 4 E4B ([../openvino-l14-e4b](../openvino-l14-e4b)) is not affected (76/80 with and
+  without the cache), so it keeps its cache. The wrong answers of the MTP head on 2026-11-26 (see
+  [below](#qwen35-9b)) were measured with the cache and may have had the same cause; MTP was not tested again.
+- Sampling defaults: OVMS takes the defaults from the model's `generation_config.json` (with `top_k` 1 in it, all
+  answers to an unset request were identical). With Qwen's `presence_penalty` 1.5 and `do_sample` in it, the
+  penalty also applied to greedy requests (temperature 0), and `"presence_penalty": 0` in the request did not turn it
+  off: 77-78/80 arithmetic answers instead of 80/80 (repeated digits are penalized). It is left out of the defaults;
+  set it in the request for long thinking.
+- After hours of benchmarks (the CPU package at 81 °C), the generation was ~10 % slower (10.7-10.9 t/s) than in the
+  table above, in all configurations.
 - The prompt processing slows down with the length of the context: with Qwen3-8B from 185 t/s at 1.4k tokens to
   57 t/s at 8.5k tokens, with Qwen3.5 from 149 t/s at 3.9k tokens to 65 t/s at 30k tokens.
 
@@ -115,6 +146,16 @@ Tested on 2026-11-26 with the OVMS 2026.5 weekly build.
   and the number of correct answers to 80 arithmetic questions varied between server starts (5, 67 and 78/80,
   compared to 80/80 without MTP). Also, the memory grew with long prompts until the container was killed at its
   16 GB limit at an 8k-token prompt. So the MTP head is not used, and the chat test results with it were discarded.
+- **MTP again on 2026-11-29**, with the model compiled at every start (see [iGPU settings](#igpu-settings)): the answers
+  were right (80/80 in both starts), so the wrong answers above were probably caused by the compiled-model cache.
+  With 2 draft tokens (`"num_assistant_tokens": 2` in `generation_config.json`), it generated 14.3 t/s in the chat
+  test (12.7-15.4) and 16.5 t/s for long answers, compared to 10.7 t/s without MTP in the same (warm) state of the
+  laptop, i.e. +33 %. But the memory still grows with the longest prompt so far and is not released: the container
+  used 10.1 GB after loading, 14.4 GB after a 2k-token prompt, 15.3 GB after 4k and 16.8 GB after 6.7k tokens (~0.5 GB
+  per 1k tokens), and was killed at its 16 GB limit at 8k tokens. A 30k-token prompt would exhaust the RAM of the
+  laptop, and OVMS has no prompt length limit for the iGPU, so MTP is still not used. It could be used with a memory
+  limit (`mem_limit`) for short prompts only, with `--draft_model_path` set to the model directory,
+  `--enable_prefix_caching false` and `--max_num_seqs 4`.
 ## Using the CPU, the iGPU and the NPU together
 Investigated on 2026-11-25 with the OVMS 2026.5 weekly build and Qwen3-8B (for Qwen3.5-9B, see [above](#qwen35-9b)). In short: no way of splitting one model between the
 devices made it faster, as all of them share the same memory bandwidth, and the speculative decoding with the NPU
@@ -153,7 +194,8 @@ at the same time: the LLM on the iGPU and the embeddings on the NPU.
 - Embeddings on the NPU and the iGPU behind one endpoint (round robin over two servers) were not faster than the
   iGPU alone, as the NPU is 5x slower for short texts (see
   [../openvino-l14-embeddinggemma2](../openvino-l14-embeddinggemma2)).
-- Gemma 4 26B A4B (QAT) cannot run with OpenVINO on this laptop:
+- Gemma 4 26B A4B: only the official INT4 model on the CPU works, see [../openvino-l14-26b-a4b](../openvino-l14-26b-a4b)
+  (tested again on 2026-11-29). The QAT version cannot run with OpenVINO on this laptop:
   - Google's QAT GGUFs can be loaded with the GGUF frontend of OpenVINO GenAI (preview, `GGUF_READER` `FRONTEND`),
     which supports Gemma 4 and MoE models, but the iGPU failed to compile the MoE layers of
     [unsloth/gemma-4-26B-A4B-it-qat-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF) UD-Q4_K_XL
@@ -162,9 +204,15 @@ at the same time: the LLM on the iGPU and the embeddings on the NPU.
     it ran out of memory (over 22 GB of RAM + 8 GB of swap, limited with `docker run --memory`), as did the CPU with
     the UD-Q4_K_XL. The converted model uses a `GatherMatmul` operation of the GGUF frontend, so it cannot be saved
     as an IR for OVMS either.
+    OVMS 2026.5 can serve GGUF files directly (`--gguf_filename`), but its default GGUF reader failed to load the
+    Google QAT Q4_0 ("The default legacy GGUF reader failed to load this model"), and with the frontend
+    (`--plugin_config '{"GGUF_READER":"FRONTEND"}'`; the environment variable has no effect in OVMS) the CPU ran out of
+    its 22 GB container limit while loading (2026-11-29).
   - The official INT4 model ([OpenVINO/gemma-4-26b-a4b-it-int4-ov](https://huggingface.co/OpenVINO/gemma-4-26b-a4b-it-int4-ov),
     not QAT, 15 GB) crashed the GPU runtime while loading ("Abort was called at 90 line in file:
-    .../linear_stream.h"), and with `GPU_ENABLE_LARGE_ALLOCATIONS` it used over 30 GB of RAM.
+    .../linear_stream.h"), and with `GPU_ENABLE_LARGE_ALLOCATIONS` it used over 30 GB of RAM. With the OVMS build of
+    2026-11-25, it used over 20 GB of RAM while loading on the iGPU and was stopped at 4.3 GB of free RAM.
+    It works on the CPU ([../openvino-l14-26b-a4b](../openvino-l14-26b-a4b)).
     Converting the QAT weights ([google/gemma-4-26B-A4B-it-qat-q4_0-unquantized](https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-unquantized))
     would need over 52 GB of RAM for the BF16 weights.
   - A draft model on the NPU would need to be much faster than the 26B A4B on the iGPU or the CPU (9–13 t/s with
