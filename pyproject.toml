@@ -94,8 +94,7 @@ repository = "https://github.com/AgenttiX/agx-ai"
 dev = [
     "colorama >= 0.4.6",
     "pandas-stubs >= 3.0.5.260914",
-    # Git hooks, configured in .pre-commit-config.yaml
-    # "prek >= 0.5.7",
+    "prek >= 0.5.10",
     "pyrefly >= 1.4.0",
     "pytest >= 9.1.1",
     "pytest-cov >= 7.1.0",
