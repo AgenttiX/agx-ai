@@ -593,6 +593,12 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   The remaining 4.8 ms per step were host work between the steps (sampling, scheduling): **async scheduling** hides
   it, chat 16.3 instead of 14.9 t/s and 16.0 instead of 14.5 t/s at 16k, but costs 20k tokens of context (two prefill
   chunks reserved per sliding-window layer). The T550 configuration uses it (86016 tokens of context).
+- **Prompt lookup with CPU experts does not pay off** (2026-12-01, measured, Gemma 4 26B-A4B): the CPU kernel took
+  1.0 / 2.9 ms per layer for 1 / 4 tokens, so even a 2.3k-token verbatim copy (79 % of 3 drafts accepted) gained
+  only 20 % (16.8 -> 20.1 t/s), while chat fell from 17.3 to 6.5-7.2 t/s: vLLM 0.34's V2 model runner implements
+  `ngram` and `ngram_gpu` with one Triton kernel that always proposes all drafts (unmatched slots repeat the last
+  token), so every step verifies 1 + k tokens. FULL graphs for 1-token steps without async scheduling did not help.
+  Details: [`vllm-t550/README.md`](../vllm-t550/README.md#speculative-decoding-not-used).
 - **Checkpoints in a Docker volume under Docker Desktop:** bind mounts of Windows folders are served over 9P at
   ~100 MB/s; a 14.7 GiB checkpoint took 154 s to load, 22-30 s from a named volume (ext4 in the VM).
 

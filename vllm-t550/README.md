@@ -488,7 +488,35 @@ thread count matters most under the CPU's sustained power limit (offline, 60 s o
 1.35 / 1.27 ms per layer with 4 / 6 / 8 / 10 threads, 3-4 ms with 16 (the vCPUs are shared with the host and vLLM's
 own threads). 8 leaves room for vLLM's threads; with async scheduling (2026-11-30), 6 threads gave chat 14.6 instead
 of 16.3-17.0 t/s. **MTP is slower**: verifying 3 tokens needs the union of their
-experts (~21 per layer) on the CPU, and the drafter takes VRAM from the context.
+experts (~21 per layer) on the CPU, and the drafter takes VRAM from the context
+([below](#speculative-decoding-not-used)).
+
+### Speculative decoding (not used)
+
+Verifying drafted tokens is cheap on a GPU that reads the same weights for all of them, but here the experts of
+different tokens rarely overlap, so the CPU's work grows almost with the number of tokens: offline, the decode kernel
+took 1.0 / 1.8 / 2.3 / 2.9 ms per layer for 1 / 2 / 3 / 4 tokens (random routing). MTP 2 was therefore slower
+(above). Prompt lookup (`ngram`, `ngram_gpu`; no drafter, no VRAM) was tested with `bench_http.py`'s chat and edit
+tests (the edit test copies a 2.3k-token file with one change, the best case for prompt lookup), 3 draft tokens:
+
+| Configuration | Chat | Edit: generation (draft acceptance) |
+|---|---|---|
+| No speculation (async scheduling, the configuration) | **17.3 t/s** | 16.8 t/s |
+| `ngram`, matches of 2-4 tokens | 7.2 t/s (5 %) | 19.7 t/s (77 %) |
+| `ngram_gpu`, matches of 2-4 tokens | 7.0 t/s (4 %) | 19.8 t/s (76 %) |
+| `ngram`, matches of 6-10 tokens | 6.5 t/s (1 %) | **20.1 t/s** (79 %) |
+| `ngram`, matches of 6-10 tokens, no async scheduling, FULL graphs also for 1-token steps | 6.3 t/s (1 %) | 19.8 t/s (82 %) |
+| No speculation, no async scheduling | 15.8 t/s | 15.2 t/s |
+
+Even with 3.9 tokens accepted per step, the edit gained only 20 %: a step of 4 tokens took ~195 ms instead of ~58 ms.
+Chat lost 60 % even where nothing matched, because vLLM 0.34's GPU model runner implements both methods with one
+Triton kernel that always proposes all 3 drafts (slots without a match repeat the last token) and keeps them on the
+GPU. Each step therefore verifies 4 tokens, and the scheduler, which reserves the drafts' slots in advance, never
+learns that there was no match. Proposing only the matched drafts would need the draft counts on the host before the
+next step (a sync, which async scheduling avoids) and variable widths in the scheduler. At best that would keep chat
+at the speed without async scheduling (15.8 t/s, against 17.3) and gain ~20 % only for verbatim copies, so it was not
+built. Suffix decoding needs Arctic Inference (only a source package for vLLM 0.26 on PyPI), and a draft model or
+EAGLE head would take VRAM from the context and have the same verification cost.
 
 ### Parallel requests
 
