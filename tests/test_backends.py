@@ -79,10 +79,20 @@ def test_vllm_prefix_cache(vllm_backend: Backend) -> None:
     assert isinstance(server, bench_http.VllmServer)
     content = bench_http.build_code_context(server, vllm_backend.model, 1000) + "\n\nWhat is the first module?"
     salt = os.urandom(8).hex()
+    hits = server.prefix_cache_hits()
     _, n, cold = prefix_return.ask(server, vllm_backend.model, content, salt, 8)
+    cold_hits = server.prefix_cache_hits() - hits
     _, _, warm = prefix_return.ask(server, vllm_backend.model, content, salt, 8)
+    warm_hits = server.prefix_cache_hits() - hits - cold_hits
     assert n > 1000
-    assert warm == cold
+    # The salt keeps the first request cold; the second one reuses its prefix (in whole cache blocks, e.g. 128 tokens).
+    assert cold_hits == 0
+    assert warm_hits >= n / 2
+    # Not necessarily the same text: the warm request computes only the uncached tail, with kernels for fewer tokens
+    # (e.g. other MoE paths), whose rounding differs. In Gemma 4 26B-A4B, such rounding differences moved the top
+    # log-probabilities by ~0.2 and flipped a near-tie in the 6th token
+    # (vllm-t550/README.md#prefix-caching-and-rounding).
+    assert warm.split()[:1] == cold.split()[:1]
 
 
 def test_llama_cpp_server_args(llama_backend: Backend) -> None:

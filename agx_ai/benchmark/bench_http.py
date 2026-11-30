@@ -375,6 +375,11 @@ class VllmServer(StreamingServer):
                 accepted += float(line.rsplit(" ", 1)[1])
         return draft, accepted
 
+    def prefix_cache_hits(self) -> float:
+        """Return the cumulative number of prompt tokens served from the prefix cache, from ``/metrics``."""
+        return sum(float(line.rsplit(" ", 1)[1]) for line in self.text("/metrics").splitlines()
+                   if line.startswith("vllm:prefix_cache_hits_total"))
+
 
 class OvmsServer(StreamingServer):
     """The interface for OpenVINO Model Server (OVMS).

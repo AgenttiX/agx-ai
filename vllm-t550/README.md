@@ -296,6 +296,29 @@ the port to Windows; a first run at 32k generated 12.1 t/s (9.0-15.3), a rerun 1
 longer outputs (the chat test) is slower than in a short profile (21 t/s): the CPU's turbo budget runs out
 ([below](#decode-the-experts-on-the-cpu)).
 
+### Prefix caching and rounding
+
+With 26B-A4B, a greedy request answered "the first module provided in the text is", and the same request again,
+with its prefix from the cache, "... in your text is" (`test_vllm_prefix_cache` of `../tests/test_backends.py`
+expected the same text). The prefix cache hits whole blocks of 128 tokens here (`effective_attention_block_size`), so
+the warm request recomputes the last 123 of its 1019 tokens, with kernels for fewer tokens: the MoE GEMM with 64
+instead of 128 rows, and the dense MLP overlapped with the experts (`VLLM_GEMMA4_SHARED_MLP`, up to 256 tokens). The
+answers differ by rounding, not by a bug:
+
+- Given the same inputs, the kernels compute the same values for a whole prompt and for its last tokens alone: the
+  dp4a linear layers and the attention bit-exactly, the MoE with FP32 accumulation within 1e-7 (the order of its
+  atomic adds), all within 5e-4-7e-4 of an FP32 reference (their FP16 outputs). cuBLAS's FP16 GEMM of the router
+  differs by one FP16 ulp between 1019 and 11 rows.
+- Greedy answers to 5 questions about ~1k tokens of code: the 8 generated tokens were the same cold and warm, and the
+  top-5 log-probabilities of the first token differed by up to 0.26 on average (0.17 without the shared-MLP
+  overlap). The difference is deterministic: the same request gave the same answers every time.
+- A change that is no less exact, the router GEMM in FP32 instead of FP16 inputs, moved these log-probabilities by
+  0.40 on average, more than the prefix cache: the MoE routing amplifies rounding differences (a near-tie of two
+  experts goes either way), and the text of the test had near-ties at its 5th and 6th tokens (log-probabilities
+  0.69 / 0.69 and 0.63 / 0.77).
+
+The test now checks the prefix cache hits in `/metrics` and the first word of the answers.
+
 ## Gemma 4 26B-A4B QAT (2026-11-28)
 
 [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml), GPU power limit 30 W, measured with
