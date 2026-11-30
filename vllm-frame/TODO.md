@@ -1,34 +1,31 @@
 # TODO: vLLM on the Steam Frame
 
-Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-11-29). The
-measurements behind the estimates are in the [README](README.md). Even with the first two items, llama.cpp on the GPU
+Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-11-30). The
+measurements behind the estimates are in the [README](README.md). Even with the first item, llama.cpp on the GPU
 ([../llama-cpp-frame](../llama-cpp-frame), 14.6 t/s, 64k tokens of context in 6.4 GiB) will probably stay the better
 choice on the Frame.
 
 ## Optimizations
 
-1. **Profile a decode step** (a few hours). At 10.4 t/s a token takes ~96 ms, but reading the ~2.6 GB of int4
-   weights at the measured ~67 GB/s takes only ~39 ms. The rest is the attention, the operations between the matrix
-   multiplications and the engine's per-step work (see
-   [Offloading](README.md#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)). A torch profile
-   (`--profiler-config`) would show which. Small operations repeated in each of the 42 layers (the norms, the gating
-   of the per-layer embeddings, the int8 quantization of the activations, each an OpenMP region with a barrier
-   across 5 threads) may be fusable. The cheapest way to find a real gain, and it decides whether the next items are
-   worth doing.
-2. **Speculative decoding without Triton** (days, uncertain). The CPU model runner refuses MTP ("The CPU model runner
-   without Triton does not yet support: speculative decoding") because its helper kernels (the input preparation of
-   the drafter and the rejection sampler) are written in Triton. With PyTorch versions of them, Google's 0.16 GB
-   drafter `google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant` could run, as in llama.cpp, which generates
-   14.6 t/s on the GPU with MTP 1. Decoding is bound by the memory and the per-step overhead, so verifying 2 tokens
-   should cost little more than generating 1: maybe +30-50 % in generation, the largest potential gain, and the most
-   work. Alternatively Triton for the CPU (`triton-cpu`), which would also enable Triton's attention.
+The [profile](README.md#profile-of-a-decoding-step-2026-11-30) of 2026-11-30 showed that ~76 % of a decoding step is
+reading the int4 weights at the speed the CPU cluster gets from DRAM, and the rest is spread over small items.
+
+1. **Speculative decoding** (days, uncertain). Verifying 2-3 drafted tokens costs KleidiAI's GEMVs no more than one
+   token (395-402 µs vs 395 µs per 10240 x 2560 matrix from DRAM), so Google's MTP drafter could give a gain like
+   llama.cpp's (+22 % on the GPU with MTP 1). vLLM supports it on Arm only with Triton: with `triton-cpu`'s aarch64
+   wheel, vLLM switches to its regular model runner, but `triton-cpu` could not compile its vocabulary-wide sampling
+   kernels (`_bias_kernel`, `_temperature_kernel`) in reasonable time and memory
+   ([Speculative decoding](README.md#speculative-decoding-with-triton-cpu-2026-11-30)). Next steps: PyTorch versions
+   of those kernels on the CPU (vLLM's `v1/worker/gpu/sample/`), a `CC` wrapper for GCC's missing CPU detection, the
+   Triton compile cache in the image (~45 s per kernel at the first start), and the memory with the drafter (the
+   regular runner takes ~0.6 GiB more). Or port the speculative decoding into the standalone runner.
+2. **A GEMV kernel closer to the CPU's bandwidth** (days, uncertain): KleidiAI's kernel reads 33 GB/s from DRAM, plain
+   reads reach 44 GB/s, so at most ~25 % of the GEMVs (~17 ms of ~90 ms per step), e.g. with software prefetching
+   and a split of the rows that gives the X4 a larger share than the A720s.
 3. **An int8 KV cache with a scale per token and head** (several days): the design is in
    [INT8_ATTENTION.md](INT8_ATTENTION.md). It would help only at long contexts (the attention is ~40 % of a token at
    47.5k tokens) and halve the KV memory, like FP8 but with less quality loss.
-4. **Building vLLM's `cpu_gemm_wna16` for Arm** (a day or two): int4 weights with 16-bit activations instead of
-   quantizing the activations to int8. Probably a small speed gain, perhaps slightly better quality, and one more
-   kernel to maintain.
-5. **Prompt processing** (68 t/s vs llama.cpp's 132 t/s on the GPU at 16k tokens): without a GPU backend for vLLM
+4. **Prompt processing** (68 t/s vs llama.cpp's 132 t/s on the GPU at 16k tokens): without a GPU backend for vLLM
    there is no large gain left; the prefill chunk is already tuned. Offloading the linear layers of a prompt chunk to
    Vulkan GEMMs could make prompts ~2-3x faster, but that is most of a Vulkan backend for vLLM.
 
@@ -47,6 +44,11 @@ choice on the Frame.
 
 ## Not planned
 
+- Building vLLM's `cpu_gemm_wna16` for Arm (W4A16 instead of W4A8): it reads the same int4 weights, and decoding is
+  bound by reading them ([Profile](README.md#profile-of-a-decoding-step-2026-11-30)).
+- The small items of the profile (the attention's custom-op wrappers, the BF16 per-layer model projection, the norms):
+  the gated GELU, the largest of them in the profile, gained nothing when split across the threads
+  ([Gated GELU](README.md#gated-gelu-split-across-the-threads-2026-11-30)); the profiler inflates small kernels.
 - int8 per-layer embeddings with a smaller KV cache (FP8, 0.5 GiB): they did not fit even while loading with a 1 GiB
   BF16 cache, and the int8 embedding alone made no measurable difference ([Embeddings](README.md#embeddings)).
 - Dynamic scheduling of the threads (PyTorch and vLLM rebuilt) or several threads per big core, to use the little

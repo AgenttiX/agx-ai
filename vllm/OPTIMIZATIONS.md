@@ -407,9 +407,24 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   embeddings and the lm_head (KL divergence at the noise floor); the API server and engine core pinned off the worker's
   cores (`VLLM_CPU_FRONTEND_CPUS` of the patch); the weights and the KV cache in transparent huge pages
   (`VLLM_CPU_HUGE_PAGES`, `MADV_COLLAPSE`). 6 threads (cores 2-7) instead of 5 again: generation -25 %, prompts +8 %.
-- **The int4 GEMVs are bandwidth-bound with 5 cores:** KleidiAI read ~68 GB/s of int4 weights (LPDDR5X peak ~77 GB/s),
-  so the little cores or the GPU (the same memory) cannot speed them up; ~60 % of a decode step is spent elsewhere
-  (attention, per-op overhead).
+- **The int4 GEMVs are bandwidth-bound with 5 cores** (corrected 2026-11-30): ~76 % of a decoding step (torch profiler
+  and `perf`) is KleidiAI's GEMV at ~33 GB/s from DRAM; plain reads reach 44 GB/s with the big cores (39 GB/s with all
+  8), well below the LPDDR5X's ~77 GB/s peak. An earlier ~68 GB/s came from repeating one 13 MB matrix, which stayed
+  in the 12 MB L3 and the system cache: **benchmark GEMVs over a working set larger than the caches.** The little
+  cores cannot help, nor the GPU much (llama.cpp's GPU decode without MTP is only ~12 % faster).
+- **Profiling vLLM on the CPU:** `profiler-config: {"profiler": "torch", "torch_profiler_dir": ...}` with
+  `TORCHINDUCTOR_CPP_ENABLE_KERNEL_PROFILE=1` shows Inductor's C++ kernels, but the profiler inflates small kernels
+  (generation 10.7 -> 9.4 t/s; a 110 µs GELU kernel was mostly overhead). `perf record -e cycles:u -p <worker>` on the
+  host resolves the container's symbols with `podman unshare` + `podman image mount` and `perf report --symfs`.
+  Inductor parallelizes its fused elementwise kernels only over the (dynamic) token dimension, so one decoding token
+  runs them on one thread; a custom op splitting the gated GELU across the threads (2.5x as fast in isolation) gained
+  nothing in the server and cost 8.5 % in prefill (lost fusion).
+- **Speculative decoding needs Triton:** on Arm vLLM v0.34.0 uses its standalone CPU model runner (no Triton), which
+  has no speculative decoding. `triton-cpu`'s aarch64 wheel (v3.8.0) switches vLLM to the regular runner, but needs a
+  `CC` wrapper (GCC's `-mcpu=native` does not know the Snapdragon's cores and rejects LLVM's SVE code), compiles each
+  Triton kernel on the CPU at the first start (~45 s each), and could not compile the vocabulary-wide sampling kernels
+  (`_bias_kernel`, `_temperature_kernel`: LLVM grew past several GB, also with smaller blocks). KleidiAI's GEMV from
+  DRAM costs the same for 1-3 tokens, so MTP would pay off if it ran.
 
 ## Images and patches
 

@@ -5,7 +5,7 @@ LPDDR5X). vLLM has no backend for the Adreno 750 GPU (see
 [Alternative inference engines](../llama-cpp-frame/README.md#alternative-inference-engines)), so this runs on the
 CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container](vllm.container)) from the image of
 [Dockerfile](Dockerfile): vLLM's official arm64 CPU image (v0.34.0) with [vllm-cpu.patch](vllm-cpu.patch).
-The settings are in [config.yaml](config.yaml). Measured on 2026-11-27 and 2026-11-29.
+The settings are in [config.yaml](config.yaml). Measured on 2026-11-27, 2026-11-29 and 2026-11-30.
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
@@ -35,10 +35,15 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   16 % slower and the quality slightly worse, so it is off. An int8 embedding, better rounding of the int4 ones,
   pinning the front end and huge pages changed nothing measurable.
 - The little cores and the GPU cannot make decoding faster, even with custom code: the int4 weights are already read
-  at ~68 GB/s, near the memory's peak, which the GPU shares; see
-  [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29).
-- Not possible: the GPU and the NPU, speculative decoding (MTP needs Triton, which the CPU image lacks), int8
-  per-layer embeddings (not enough memory) and an int8 lm_head (no Arm kernel).
+  at the speed the CPU cluster gets from DRAM (~33 GB/s in the GEMVs, 44 GB/s for plain reads), and the GPU reads
+  them only slightly faster; see [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29).
+- 2026-11-30 ([Profile](#profile-of-a-decoding-step-2026-11-30)): ~76 % of a decoding step is the int4 GEMVs at the
+  DRAM speed. Speculative decoding would be the one large gain (verifying 2-3 tokens costs the GEMVs no more than
+  one), but it needs Triton on Arm: with `triton-cpu`'s aarch64 wheel vLLM switches to its regular runner, whose
+  sampling kernels did not compile ([Speculative decoding](#speculative-decoding-with-triton-cpu-2026-11-30)). A gated
+  GELU split across the threads did not help.
+- Not possible: the GPU and the NPU, speculative decoding (MTP needs Triton, and `triton-cpu` could not compile
+  vLLM's sampling kernels), int8 per-layer embeddings (not enough memory) and an int8 lm_head (no Arm kernel).
 
 ## Installation
 
@@ -327,7 +332,8 @@ CPU) is a better use of the effort.
 
 Could custom code give part of the work to the A520 little cores or to the Adreno 750? First, how fast each core
 type is and what limits a decode step. KleidiAI's int4 GEMV (`_dyn_quant_matmul_4bit`, vLLM's W4A8 linear layers),
-one 10240 x 2560 FFN projection of E4B with one token, without a server running:
+one 10240 x 2560 FFN projection of E4B with one token, without a server running. These times repeat the same 13 MB
+matrix, which is partly read from the caches (12 MB L3 and the system cache); see the correction below:
 
 | Cores (threads) | Time per GEMV | int4 weights read |
 |---|---|---|
@@ -338,18 +344,20 @@ one 10240 x 2560 FFN projection of E4B with one token, without a server running:
 | X4 + 5 A720 (CPUs 2-7) | 191-244 µs | 54-69 GB/s |
 | CPUs 0, 1, 3-7 (7 threads) | 649 µs | 20 GB/s |
 | All 8 | 1713 µs | 7.7 GB/s |
+| X4 + 4 A720, 48 different matrices (from DRAM, 2026-11-30) | 395 µs | 33.2 GB/s |
+| X4 alone, 48 different matrices (from DRAM, 2026-11-30) | 457 µs | 28.7 GB/s |
 
 - **Relative speeds:** A720 0.59 of the X4, A520 0.24. The two A520s together are worth 0.8 of an A720, 14 % of the
   5 big cores' compute.
-- **The GEMVs are bandwidth-bound already:** 5 big cores read ~68 GB/s of weights at best, close to the LPDDR5X's
-  peak (~77 GB/s), and a 6th core adds nothing. More cores, of any kind, cannot make them faster, and neither can the
-  GPU: it reads the same memory. With a static split, the little cores make it 3-7x slower (every thread gets an
-  equal share).
-- **Where the time goes:** ~2.6 GB of int4 weights per token (2.2 GiB in KleidiAI's layout, the 0.37 GiB lm_head) at
-  ~67 GB/s is ~39 ms, but a token takes ~98 ms at 10.2 t/s. The other ~60 % is the attention (40 % of a token at
-  47.5k tokens of context, less at short ones) and the per-operation overhead of a step: ~15 operations per layer and
-  42 layers, each an OpenMP parallel region with a barrier across 5 threads, the norms and activations, the Python
-  and `torch.compile` code of the step, and the engine core's scheduling.
+- **The GEMVs are bandwidth-bound already** (corrected on 2026-11-30): from DRAM, the 5 big cores read the weights at
+  ~33 GB/s, the X4 alone at ~29 GB/s; the ~68 GB/s above came from the caches. A plain read (a sum over 1 GiB) reaches
+  44 GB/s with the 5 big cores (36 GB/s on the X4 alone, 39 GB/s with all 8), far below the LPDDR5X's ~77 GB/s peak:
+  the CPU cluster cannot pull more. More cores cannot make the GEMVs faster; a better kernel could gain at most
+  ~25 % (33 -> 44 GB/s). With a static split, the little cores make it 3-7x slower (every thread gets an equal share).
+- **Where the time goes** (corrected on 2026-11-30 by the [profile](#profile-of-a-decoding-step-2026-11-30)): the
+  matrix multiplications take ~76 % of a decoding step, at the DRAM speed above; the rest is the attention, the
+  norms and activations, and the Python and `torch.compile` code of the step. The earlier estimate here (~60 % not
+  reading weights) assumed the cached ~67 GB/s.
 
 **Little cores with custom code:**
 - A dynamic split (llama.cpp's scheme) of the GEMVs could at best reach the memory bandwidth that the big cores already
@@ -367,8 +375,9 @@ one 10240 x 2560 FFN projection of E4B with one token, without a server running:
   shaders called from a PyTorch extension, or ggml's Vulkan backend as a library, with a copy of the offloaded weights
   in Vulkan buffers (the host's Turnip, Mesa 26.3-devel, does not expose `VK_EXT_external_memory_host` to import
   vLLM's memory), which costs memory on a device where memory is the limit.
-- **Decode:** offloading the bandwidth-bound GEMVs gains nothing (the same memory), and each hand-off between the CPU
-  and the GPU costs a queue submission and a fence wait (~0.1-0.5 ms). With the GPU and the CPU each doing half of
+- **Decode:** offloading the bandwidth-bound GEMVs gains little: llama.cpp on the GPU generates 12.0 t/s without MTP
+  (vs vLLM's 10.7 t/s on the CPU), so the GPU reads the same memory only ~10-20 % faster than the CPU cluster. Each
+  hand-off between the CPU and the GPU costs a queue submission and a fence wait (~0.1-0.5 ms). With the GPU and the CPU each doing half of
   every matrix, there would be two hand-offs per layer, ~84 per token, ~10-40 ms: more than a parallel split could save.
   llama.cpp's hybrid configurations show this ([../llama-cpp-frame](../llama-cpp-frame/README.md#cpu--gpu-hybrid-configurations):
   the splits averaged the speeds and added a synchronization each). Offloading whole layers runs them one after
@@ -381,10 +390,10 @@ one 10240 x 2560 FFN projection of E4B with one token, without a server running:
   the GPU hang limit of the Turnip/msm driver (~1.9 s per dispatch) would apply to it too.
 
 **Conclusion:** neither the little cores nor the GPU can make vLLM's decoding on the Frame faster: the weights are
-already read at the memory's speed, and the remaining time is per-step overhead that does not split across devices.
-The only offload with a real gain would be prefill on the GPU, which amounts to writing a Vulkan backend; llama.cpp
-already has one. The overhead of a step (60 % of the time) would be the place for the next CPU optimization, after a
-profile ([TODO.md](TODO.md)).
+already read at the speed the CPU cluster can reach (and the GPU only slightly faster), and the rest of a step does not
+split across devices. The only offload with a real gain would be prefill on the GPU, which amounts to writing a Vulkan
+backend; llama.cpp already has one. The [profile](#profile-of-a-decoding-step-2026-11-30) of 2026-11-30 confirmed that
+decoding is limited by reading the weights.
 
 ## The vllm-vulkan plugin (2026-11-29)
 
@@ -425,6 +434,87 @@ and could not fit an unquantized one. Its native engine could perhaps be extende
 that is a separate single-user engine without vLLM's server, scheduler or paged KV cache, and llama.cpp's Vulkan
 backend already runs E4B on this GPU at 14.6 t/s with Google's bit-exact Q4_0 weights
 ([../llama-cpp-frame](../llama-cpp-frame)).
+
+## Profile of a decoding step (2026-11-30)
+
+The built image with the final configuration, profiled in two ways during greedy generation at a short context:
+vLLM's torch profiler (`profiler-config: {"profiler": "torch", ...}`, `POST /start_profile` and `/stop_profile` around
+64 generated tokens, with `TORCHINDUCTOR_CPP_ENABLE_KERNEL_PROFILE=1` so that Inductor's C++ kernels appear in it), and
+`perf record -e cycles:u -g -p <worker>` on the host for 15 s of generation, with the symbols from the image mounted
+(`podman unshare` + `podman image mount`, `perf report --symfs`). The profiler slowed generation from 10.7 to 9.4 t/s
+and inflates small kernels (see the [gated GELU](#gated-gelu-split-across-the-threads-2026-11-30)).
+
+| Per decoding step (torch profiler, ~96 ms) | Time |
+|---|---|
+| KleidiAI int4 GEMVs (`_dyn_quant_matmul_4bit`): gate/up 30.7 ms, down 16.2 ms, lm_head 9.4 ms, attention projections ~8.5 ms, per-layer gates ~2 ms | **67.7 ms** |
+| The compiled graph's own Python code (`Call CompiledFxGraph`, self) | 8.6 ms |
+| Attention: the custom-op wrappers (KV cache views, metadata) 6.2 ms, the kernels 1.9 ms, the KV cache writes 0.5 ms | 8.6 ms |
+| Gated GELU (Inductor's fused kernel, on one thread) | 4.7 ms |
+| Per-layer model projection (BF16, oneDNN, 10752 x 2560) | 1.7 ms |
+| Norms and other fused kernels | 1.8 ms |
+| Step bookkeeping (`execute_context`, guards) | 2.1 ms |
+| Sampling (softcap `tanh` over 262144 logits, copy, Gumbel sampling) | 0.9 ms |
+
+`perf` agrees: 67 % of the worker's CPU cycles are in KleidiAI's GEMV kernel
+(`kai_kernel_matmul_clamp_f32_qai8dxp1x8_qsi4c32p8x8_1x8x32_neon_dotprod`), 23.5 % in OpenMP's barriers (threads
+waiting for the next parallel region while the main thread runs Python, or for the slowest thread), ~2 % in Python and
+0.3 % in the attention kernels.
+
+**The GEMVs run at the speed of DRAM.** The isolated benchmark of [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)
+had repeated one matrix, which stayed partly in the caches. Cycling through 48 different 10240 x 2560 matrices
+(630 MB), the 5 big cores take 395 µs per GEMV (33 GB/s), the same as in the server (down projection: 388 µs), and a
+plain read of 1 GiB reaches 44 GB/s. So decoding is bound by the memory as far as the CPU can read it: a perfect
+GEMV kernel could gain at most ~25 % of the 68 ms, and `cpu_gemm_wna16` (W4A16) would read the same bytes. The
+rest of a step (~28 ms with the profiler) is spread over many small items.
+
+## Speculative decoding with triton-cpu (2026-11-30)
+
+The profile makes speculative decoding the one large lever: from DRAM, KleidiAI's GEMV costs the same for 1-3 tokens
+(5 big cores, 10240 x 2560, 48 matrices):
+
+| Tokens | 1 | 2 | 3 | 4 | 8 |
+|---|---|---|---|---|---|
+| Time per GEMV | 395 µs | 398 µs | 402 µs | 465 µs | 832 µs |
+
+So verifying 2 drafted tokens would cost the linear layers almost nothing. llama.cpp's MTP 1 on the GPU gives +22 %
+(14.6 vs 12.0 t/s, 65-69 % acceptance).
+
+vLLM's CPU backend on Arm uses a standalone model runner because there is no Triton for it, and that runner does not
+support speculative decoding. `triton-cpu` publishes an aarch64 wheel of the version that vLLM v0.34.0 pins for x86
+(v3.8.0, `triton-3.8.0+cpu-cp312-abi3-manylinux_2_27_aarch64...whl`). With it installed (a test image on top of this
+one), vLLM uses its regular model runner on Arm, with its Triton kernels for the input preparation and the sampling,
+and the MTP drafter (`google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant`) loads. It did not get to serve:
+
+- `triton-cpu` assembles LLVM's output with `gcc -mcpu=native`, and GCC does not recognize the Snapdragon's cores: it
+  falls back to a baseline without SVE, which LLVM's code uses (`addvl` "not supported"). A `CC` wrapper that passes
+  `-march=armv9.2-a+i8mm+bf16+dotprod+fp16` instead fixed that.
+- The Triton kernels are compiled at the first start, on one core: ~45 s each for the simple ones. The
+  vocabulary-wide sampling kernels did not compile: LLVM's code generation for `_bias_kernel` (logit bias, allowed
+  tokens and minimum tokens) grew past several GB within minutes with its 8192-element blocks, took 10 min with 1024,
+  and grew again with 256; `_temperature_kernel` (a division) had not finished after 14 min with 8192. Each attempt
+  was stopped by the memory watchdog after loading (the regular runner also takes ~0.6 GiB more than the standalone
+  one).
+- What remains to make it work: PyTorch versions of the sampler's vocabulary-wide Triton kernels on the CPU (or a
+  `triton-cpu` that compiles them), then the compile cache of the other kernels, and a check of the memory with the
+  drafter: with the 1 GiB KV cache, the free memory already fell below 1 GiB at the start. Kept in [TODO.md](TODO.md).
+
+## Gated GELU split across the threads (2026-11-30)
+
+The profile showed Gemma's gated GELU, `GELU_tanh(x[:d]) * x[d:]`, at 110 µs per layer: Inductor's kernel (like vLLM's
+`_C.gelu_tanh_and_mul`) parallelizes only over the tokens, so in decoding one thread computes all 10240 values while
+the others wait. [cpu_ops/frame_ops.cpp](cpu_ops/frame_ops.cpp) splits each token's values into chunks of 1024
+across the threads (NEON with Sleef's `tanh`); in isolation it took 24 instead of 61 µs for one token and was faster
+for 3 and 28 tokens too ([cpu_ops/test_frame_ops.py](cpu_ops/test_frame_ops.py), float32 error ~1e-8). In the server
+(`GeluAndMul.forward_native` calling it, built image vs the same with the op, B-A-B):
+
+| Variant | Generation | Prompt (2048) | Chat | 6.4k / 16k: prompt, generation |
+|---|---|---|---|---|
+| Built image | 10.7 t/s | 67.6 t/s | 10.1 t/s | 65.0 / 61.5 t/s, 9.4 / 8.6 t/s |
+| Gated GELU of `_C_frame` | 10.6, 10.7 t/s | 61.8, 61.9 t/s | 10.1, 10.1 t/s | 58.6 / 55.5 t/s, 9.4 / 8.6 t/s |
+
+No gain in generation, and prompts 8.5 % slower (Inductor can no longer fuse the GELU with its neighbours in prefill).
+The 110 µs were mostly the profiler's overhead on a small kernel. Not used; the other small items of the profile
+(the attention wrappers, the BF16 per-layer projection) would be within the noise as well.
 
 ## Not tried
 
