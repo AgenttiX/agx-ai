@@ -59,12 +59,14 @@ and two NPU settings work around compiler bugs (see below).
 ```sh
 docker compose up -d
 ```
-- On the first start, the `convert-qat` container downloads 48 GB to the Hugging Face cache of the host
+- On the first start, the `convert-qat` container downloads 32 GB to the Hugging Face cache of the host
   (`~/.cache/huggingface/hub`): the FP16 IR of the original model
-  ([OpenVINO/gemma-4-E4B-it-fp16-ov](https://huggingface.co/OpenVINO/gemma-4-E4B-it-fp16-ov), 16.6 GB), the QAT
+  ([OpenVINO/gemma-4-E4B-it-fp16-ov](https://huggingface.co/OpenVINO/gemma-4-E4B-it-fp16-ov), 16.6 GB) and the QAT
   weights ([google/gemma-4-E4B-it-qat-q4_0-unquantized](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-unquantized),
-  15.9 GB) and the original weights ([google/gemma-4-E4B-it](https://huggingface.co/google/gemma-4-E4B-it), 16 GB,
-  only for checking that the FP16 IR is what the converter expects). It then converts the model to the Docker volume
+  15.9 GB). It checks the replaced weights against the original weights
+  ([google/gemma-4-E4B-it](https://huggingface.co/google/gemma-4-E4B-it)), of which it reads only the small tensors
+  and 8 rows of each large one with HTTP range requests (240 MB, ~30 s; `--verify` downloads all 16 GB and checks
+  every value, which gave the same result). It then converts the model to the Docker volume
   `openvino-l14-e4b_models` (6.5 GB) in ~2 min and exits, and OVMS compiles the model for the iGPU (~40 s).
   With the files already downloaded, the first start took 3.3 min. The downloads can be deleted after the conversion,
   but are needed again when the converter or its revisions change.
@@ -165,7 +167,10 @@ so the converter puts them into the FP16 IR of the original model and compresses
 - The linear layers and the embeddings of the IR are named after the PyTorch weights, and the norms and layer
   scalars are unnamed constants that are found by the names of the operations that use them
   ([weight_names.py](../agx_ai/openvino/weight_names.py)). Every replaced constant is checked against the original
-  checkpoint, and all 599 tensors changed by the QAT were replaced (875 in total).
+  checkpoint (by default only its small tensors and 8 rows of each large one, see Usage), and all 599 tensors changed
+  by the QAT were replaced (875 in total). The checks are needed because the matching relies on how optimum-intel
+  names the constants and operations: with another export, a QAT weight could otherwise end up in the wrong place
+  and give a model that runs but answers worse.
 - The embedding tables (2.8 billion values in the per-layer one) are compressed to INT8 per row by the converter in
   chunks, as NNCF would need over 20 GB of RAM for them. Each model of the IR is converted in its own process.
   The conversion takes ~2 min and ~15 GB of RAM.
