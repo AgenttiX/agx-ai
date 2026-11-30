@@ -34,6 +34,32 @@ to symmetric INT4 in a container ([../openvino-npu-convert](../openvino-npu-conv
   1024-token prompt, and the third-party server also reused the KV cache of the previous turn.
 - OpenVINO on the CPU ran the channel-wise INT4 version at 13.4–14.6 t/s (OpenVINO GenAI), and llama.cpp runs E4B on
   the iGPU at 7.8 t/s ([../llama-cpp-l14](../llama-cpp-l14)).
+- **The QAT version (tested on 2026-11-30) is not used.** There is no OpenVINO version of it on Hugging Face.
+  OVMS can serve Google's QAT GGUF
+  ([google/gemma-4-E4B-it-qat-q4_0-gguf](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf), 5.2 GB)
+  with the GGUF frontend (`--source_model google/gemma-4-E4B-it-qat-q4_0-gguf --gguf_filename gemma-4-E4B_q4_0-it.gguf
+  --plugin_config '{"GGUF_READER":"FRONTEND"}'`), and it answered better (79/80 arithmetic questions on the CPU and the
+  iGPU, vs 74–76/80), but on the iGPU:
+  - `--max_num_batched_tokens` 128 and 256 hung the GPU (i915 "context reset due to GPU hang") already with a
+    24-token prompt, and 64 failed the requests. 16 ignored the prompt (12/80, "Please provide the text..."). Only 32
+    worked: 13.0–13.3 t/s, 0.75–0.85 s to the first token for short prompts, 10.6 s for 777 tokens (3.9 s with the
+    official model) and 83–89 t/s at 1–3.8k tokens (122 t/s); the password hidden in the middle of a 3.8k-token
+    prompt was found.
+  - With thinking on, the answers did not stop (600 of 600 tokens, repeated answers; the official model: 183 tokens),
+    also with the `generation_config.json` of the official model (end-of-turn token 106) in the model directory.
+  - No images (OVMS does not load a GGUF vision encoder), and 14.7 GB of RAM (container) vs 9.2 GB.
+  - On the CPU: 7.2–7.5 t/s and 15 s for 777 tokens.
+
+  Converting the QAT weights ([google/gemma-4-E4B-it-qat-q4_0-unquantized](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-unquantized),
+  15.9 GB BF16) to an IR like the official one would be possible without a full export, by replacing the weights of
+  the FP16 IR ([OpenVINO/gemma-4-E4B-it-fp16-ov](https://huggingface.co/OpenVINO/gemma-4-E4B-it-fp16-ov)) and
+  compressing them to INT4 with a group size of 32 (that of Q4_0). QAT changed all the weights, also the norms, the
+  layer scalars, both embedding tables and probably the vision encoder (the "unquantized" weights are not on a Q4_0
+  grid). The linear layers of the IR are named after the PyTorch weights, but the norms are unnamed constants, which
+  would have to be matched by value with the original weights
+  ([google/gemma-4-E4B-it](https://huggingface.co/google/gemma-4-E4B-it), another 16 GB). This was not done.
+  Whether the iGPU then gives correct answers is open: symmetric INT4 (Q4_0 is symmetric) gave wrong answers with
+  the IR (see above), but not with the GGUF.
 
 ## Hardware and software
 - Computer: Lenovo ThinkPad L14 Gen 5 (Intel)
