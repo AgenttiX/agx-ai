@@ -153,7 +153,7 @@
 <text x="654" y="635" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">Windows laptop</text>
 <text x="654" y="653" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Core i7-1260P, 32 GB RAM</text>
 <text x="654" y="671" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">T550 Laptop GPU (4 GB)</text>
-<text x="654" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (16.3 | 385)</tspan></text>
+<text x="654" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (16.3–17.0 | 374–385)</tspan></text>
 <text x="654" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B<tspan font-weight="normal"> (47 | 438)</tspan></text>
 <rect x="564.011" y="799" width="179.978" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="570.011" y="803" width="22" height="22"/>
