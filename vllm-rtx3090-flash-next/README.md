@@ -1124,6 +1124,77 @@ its own, mostly the CPU's additional experts (47-52 ms per step with ~1250-1360 
 20504 MiB (+0.6 GiB). Not the default: it needs `MAX_NUM_SEQS=1`, i.e. it gives up the +13-20 % of 2 parallel
 requests, for +5-9 % for one client.
 
+## The NaN, the fitted pre-gating hints and combinations (2026-11-30)
+
+The same test servers and benchmark as in the previous section.
+
+### The NaN at a skip threshold of 0.10
+
+The failed retrieval run with `QWEN38_CPU_EXPERTS_SKIP_BELOW=0.10` (a NaN log-probability at 60k tokens) did not
+recur: neither in a run with only the 60k context (42/44, mean KLD 0.011) nor in a repeat of the 8k/32k/60k contexts
+with `QWEN38_CPU_MOE_NANCHECK=1` (new: the CPU expert server prints the first decode requests whose input or output is
+not finite or above 10^4 in magnitude), which reported nothing (130/132, mean KLD 0.0062, 99 % 0.20). The CPU's
+experts stay finite, so the NaN came from elsewhere and is rare. Over those runs, the threshold of 0.10 has 2.4 times
+the noise floor's mean KLD and 3.4 times its 99th percentile: not usable, as concluded above.
+
+### Fitted pre-gating hints (`QWEN38_CPU_EXPERTS_PREGATE_FIT`, not the default)
+
+The pre-gating hints apply the next layer's router to this layer's MoE input, although the router will see the input
+after another attention block and hyper-connection mix. [`pregate_fit.py`](../agx_ai/vllm/flash_next/cpu_moe_bench/pregate_fit.py)
+fits, per layer, a scale per hidden dimension and a bias per expert so that the corrected logits approximate the
+router's actual ones (least squares, regularized towards no correction), from a dump of the decode requests
+(`QWEN38_DECODE_XDUMP`, 1250 decode steps of the benchmark). With `QWEN38_CPU_EXPERTS_PREGATE_FIT=<file>`, the GPU
+multiplies the 4 x 2560 input by the scale and adds the bias to the logits before the top 10. Offline, on the half of
+the steps that the fit did not see, with 7 prefetched experts per layer:
+
+| Hints | CPU experts per layer prefetched and used | Share of the prefetched used |
+|---|---|---|
+| Pre-gating (the default; ranked by the tokens choosing an expert) | 3.99 of 9.56 | 62.0 % |
+| Fitted (`--lam 0.1`, ranked the same) | 4.36 | 69.1 % |
+| Pre-gating, ranked by the summed probability (+ 0.1 for the previous step's experts) | 4.01 (4.08) | 62.3 (63.4) % |
+| Fitted, ranked by the summed probability (+ 0.1 for the previous step's experts) | 4.38 (4.39) | 69.4 (69.6) % |
+| Fitted, ranked by the probability summed over all tokens, also outside their top 10 | 3.81 | 54.4 % |
+
+In the server, the prefetch hits rose from 164-181 to 184-196 per step (edit test). Five pairs of runs in alternating
+order (mean, and the range of the five):
+
+| | Chat | Gen. 6.4k / 32k | Edit | Prompt 6.4k / 32k | Prompt of the edit test |
+|---|---|---|---|---|---|
+| Pre-gating | 60.3 (59.2-61.4) | 67.1 / 67.1 | 83.0 (82.7-83.4) | 2245 (2177-2338) / 2636 | 1051-1068 |
+| Fitted | 60.6 (59.6-62.9) | 67.2 / 67.3 | 83.9 (83.6-84.2) | 2101 (2062-2165) / 2530 | 1047-1066 |
+
++1 % in code edits, the rest of the decode within the noise, but the code-context prompts were 4-6 % slower in all
+five pairs. The correction runs only for decode batches (at most 8 tokens) and the prompt of the edit test (2.3k
+tokens) was not slower, so the cause is not clear. Not the default. To regenerate the corrections (~15 min with
+numpy):
+
+```sh
+# a dump of the decode requests (QWEN38_DECODE_XDUMP=/path in a test server, then the benchmark), and:
+python3 -m agx_ai.vllm.flash_next.cpu_moe_bench.pregate_fit DUMP \
+    --model ~/.cache/vllm-models/Qwen3.8-Flash-Next-W4A16-FP8PLE-dense8-view \
+    --lam 0.1 --out ~/.cache/vllm-models/flash-next-rvii-measured/pregate_fit.bin
+```
+
+### Decode-only `torch.compile` with the vLLM kernels in prefill (reverted)
+
+With `torch.compile`, vLLM sets the priority of its IR ops (RMSNorm, fused add + RMSNorm) to their PyTorch
+implementations (`["native"]`), for Inductor to fuse them; with `QWEN38_TORCH_COMPILE=decode`, the eager prefill
+chunks then run them unfused. Setting them to the `vllm_c` kernels around the eager `forward` did not help: the
+6.4k-token prompts were at 1870 and 1706 t/s (32k: 2488 and 2261) against 2246 (2653) of a baseline run in between,
+so the change was reverted, and the cause of the prefill loss is still open.
+
+### Combinations and the adaptive MTP depth
+
+- Decode-only `torch.compile` with the adaptive MTP depth (7 drafts, `MAX_NUM_SEQS=1`) does not start: the capture
+  of the drafter's prefill CUDA graph fails (`expected size 8==1 ... incorrect fake (aka meta) kernel`).
+- The adaptive MTP depth with up to 5 drafts (`MTP_DEPTH=5`, `VLLM_PREFIX_CACHE_RETENTION_INTERVAL=3264`, as the
+  interval must be a multiple of the scheduler's block size, 3264 with 5 drafts) is worse than with 7: chat 59.0,
+  6.4k / 32k 62.0 / 63.4, edits 87.3 t/s (93.6 % acceptance), 18390 MiB.
+- With 7 drafts and the fitted hints: chat 64.6, 6.4k / 32k 67.7 / 67.0, edits 90.5 t/s, prompts 2050 / 2497 t/s,
+  i.e. the same as without the fitted hints (62.3, 65.2 / 65.4, 90.2) within the noise of the chat test.
+
+The configuration stays as it was: none of the options gains enough without a loss elsewhere.
+
 ## Measurements (2026-10-13, agx-z2e)
 
 RTX 3090 and Threadripper 3970X (32 cores, Zen 2), with the settings of [`docker-compose.yml`](docker-compose.yml)

@@ -157,7 +157,10 @@ What has given the largest gains, roughly in order:
   `support_torch_compile` wrapper calls the eager `forward` for batches of more than `QWEN38_COMPILE_MAX_TOKENS`
   tokens, so that only the decode steps use the compiled model. The decode gain stays (+1-3 %), and 32k-token prompts
   are as fast as without it, but 6.4k-token prompts are still 5-8 % slower (with all compiled: -12 %); keeping vLLM's
-  custom ops (`custom_ops: ["all"]`) did not change that. Not the default ([details](../vllm-rtx3090-flash-next/README.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
+  custom ops (`custom_ops: ["all"]`) did not change that, nor did running the IR ops of the eager prefill (RMSNorm,
+  fused add + RMSNorm, whose priority vLLM sets to `["native"]` when Inductor compiles) on their `vllm_c` kernels
+  (1706-1870 vs 2246 t/s, reverted). With the adaptive MTP depth (7 drafts, `MAX_NUM_SEQS=1`), the capture of the
+  drafter's prefill CUDA graph fails (`expected size 8==1`). Not the default ([details](../vllm-rtx3090-flash-next/README.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
 - Measure kernels in CUDA graphs (`torch.cuda.CUDAGraph` with 10-20 calls, replayed), not with launches: small
   decode GEMVs are 3-15 µs, of the order of a launch. A torch profile of a served model (`--profiler-config`)
   shows the kernels inside the graphs with their grids, which identifies them.
@@ -313,7 +316,12 @@ What has given the largest gains, roughly in order:
     applies the next layer's router to this layer's MoE input and sends the predicted experts; prefetching those
     instead of the previous step's: 61 instead of 42 % of the prefetched experts used, -3.5 % CPU time, +2.4 % t/s
     in code edits. Measure the prediction offline first (`QWEN38_DECODE_XDUMP`, `cpu_moe_bench/pregate_eval.py`:
-    70 vs 50 % with 7 experts per layer).
+    70 vs 50 % with 7 experts per layer). A fitted correction of the prediction (2026-11-30,
+    `QWEN38_CPU_EXPERTS_PREGATE_FIT`, `cpu_moe_bench/pregate_fit.py`: a scale per hidden dimension and a bias per
+    expert, least squares against the next layer's router logits) raised the used share to 69 % offline and the
+    prefetch hits by 11 % in the server, but gained only +0.5-1 % in code edits, while 6.4k-token prompts were 4-6 %
+    slower in all 5 pairs of runs (not explained; the correction only runs in decode). Not the default
+    ([details](../vllm-rtx3090-flash-next/README.md#the-nan-the-fitted-pre-gating-hints-and-combinations-2026-11-30)).
   - **Send what the GPU has:** the decode requests were widened from BF16 to FP32 on the GPU, doubling what it
     writes to host memory (~4 GB/s here); BF16 and the widening on the CPU: −0.3 ms per step, bit-identical input.
   - Not better: column slices of an expert for load balance (strided rows halve the RAM bandwidth with 8 threads,

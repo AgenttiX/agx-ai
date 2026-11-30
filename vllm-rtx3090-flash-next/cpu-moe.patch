@@ -176,7 +176,7 @@
  // One work item per expert by default (fastest in the trace-driven bench); set_slices() splits further.
  int g_slices[I / GS + 1] = {0, 640};
  int g_nslices = 1;
-@@ -234,21 +302,38 @@
+@@ -234,21 +302,64 @@
    g_nslices = static_cast<int>(b.size()) - 1;
  }
  
@@ -189,6 +189,32 @@
 +  return v ? static_cast<float>(std::atof(v)) : 0.0f;
 +}();
 +std::atomic<int64_t> g_skip_pairs{0}, g_skip_weight_ppm{0};  // skipped pairs and their summed weight (x 1e6)
++
++// agx-ai: QWEN38_CPU_MOE_NANCHECK=1 reports decode requests whose input or output has a non-finite value or an
++// output above 1e4 in magnitude (the first 20).
++const bool g_nancheck = [] { const char* v = std::getenv("QWEN38_CPU_MOE_NANCHECK"); return v && v[0] == '1'; }();
++static void nan_check(int layer, int T, const float* x, const float* y, const int32_t* ids, const float* w) {
++  static int reported = 0;
++  if (reported >= 20) return;
++  for (int t = 0; t < T; ++t) {
++    int bad_x = 0, bad_y = 0;
++    float max_x = 0.f, max_y = 0.f;
++    for (int i = 0; i < H; ++i) {
++      const float a = x[t * H + i], b = y[t * H + i];
++      if (!std::isfinite(a)) ++bad_x; else max_x = std::max(max_x, std::fabs(a));
++      if (!std::isfinite(b)) ++bad_y; else max_y = std::max(max_y, std::fabs(b));
++    }
++    if (bad_x || bad_y || max_y > 1e4f) {
++      float ws = 0.f;
++      for (int k = 0; k < 10; ++k) ws += w[t * 10 + k];
++      std::fprintf(stderr, "cpu_moe NANCHECK layer %d T %d token %d: input %d non-finite (max %.3g), output %d "
++                   "non-finite (max %.3g); ids %d %d %d ... weights sum %.4f first %.4f last %.4f\n", layer, T, t,
++                   bad_x, max_x, bad_y, max_y, ids[t * 10], ids[t * 10 + 1], ids[t * 10 + 2], ws, w[t * 10],
++                   w[t * 10 + 9]);
++      if (++reported >= 20) return;
++    }
++  }
++}
 +
  static void compute_layer(const int64_t* tab, int E, const uint8_t* sk, int T, int topk, const int32_t* idp,
                            const float* wp, const float* xp, float* op, float* sp, size_t scratch_floats,
@@ -215,7 +241,7 @@
    if (J == 0) return;
    g_cold_jobs.fetch_add(J, std::memory_order_relaxed);
    if (tm) {
-@@ -258,18 +343,54 @@
+@@ -258,18 +369,54 @@
      g_tail_jobs.fetch_add(tail, std::memory_order_relaxed);
      std::stable_partition(jobs, jobs + J, [&](const Job& jb) { return !tm[jb.e]; });
    }
@@ -276,7 +302,7 @@
    g_pool->run(J * SL, [&](int item, int w) {
      const Job& jb = jobs[item / SL];
      const int c0 = g_slices[item % SL], c1 = g_slices[item % SL + 1], cw = c1 - c0;
-@@ -280,12 +401,42 @@
+@@ -280,12 +427,42 @@
      float* act = wb + 2 * MAXT * I;
      float* yacc = wb + 3 * MAXT * I;
      float* ag = yacc + MAXT * H;
@@ -323,7 +349,7 @@
      for (int t = 0; t < jb.n; ++t)
        for (int g = 0; g < ng; ++g) {
          float sum = 0.f;
-@@ -300,13 +451,18 @@
+@@ -300,13 +477,18 @@
      const int32_t* qd = reinterpret_cast<const int32_t*>(e[4]) + static_cast<size_t>(c0 / 8) * H;
      const uint16_t* sd = reinterpret_cast<const uint16_t*>(e[5]) + static_cast<size_t>(c0 / GS) * H;
      alignas(32) float y[MAXT * 320];
@@ -348,7 +374,7 @@
        for (int t = 0; t < jb.n; ++t) {
          float* o = yacc + static_cast<size_t>(jb.tok[t]) * H + a0;
          const __m256 wv = _mm256_set1_ps(jb.wt[t]);
-@@ -314,12 +470,18 @@
+@@ -314,12 +496,18 @@
            _mm256_storeu_ps(o + n, _mm256_fmadd_ps(wv, _mm256_loadu_ps(y + t * 320 + n), _mm256_loadu_ps(o + n)));
        }
      }
@@ -372,7 +398,7 @@
  }
  
  // Prefill chunks (T up to MAXT_BIG): one work item per cold expert, largest first, each processing its tokens
-@@ -453,7 +615,7 @@
+@@ -453,7 +641,7 @@
                     torch::Tensor skip, torch::Tensor out, torch::Tensor scratch) {
    TORCH_CHECK(g_pool, "call init(threads) first");
    const int T = x.size(0), topk = ids.size(1), E = table.size(1);
@@ -381,7 +407,7 @@
    compute_layer(table.data_ptr<int64_t>() + layer * E * 6, E, skip.data_ptr<uint8_t>(), T, topk,
                  ids.data_ptr<int32_t>(), w.data_ptr<float>(), x.data_ptr<float>(), out.data_ptr<float>(),
                  scratch.data_ptr<float>(), scratch.numel());
-@@ -645,11 +807,21 @@
+@@ -645,11 +833,21 @@
    g_promoting.store(0, std::memory_order_seq_cst);
  }
  
@@ -406,7 +432,7 @@
  namespace {
  std::thread g_server;
  std::atomic<bool> g_server_stop{false};
-@@ -660,6 +832,7 @@
+@@ -660,6 +858,7 @@
  // last layer's response to the next step's first request (lm_head, drafts, sampling, scheduling).
  struct StepStats {
    int64_t steps = 0, compute_ns = 0, layer_gap_ns = 0, step_gap_ns = 0, requests = 0;
@@ -414,7 +440,7 @@
  };
  StepStats g_stats;
  std::atomic<int64_t> g_stats_every{0};
-@@ -687,6 +860,7 @@
+@@ -687,6 +886,7 @@
      delete g_pool;
      g_pool = new Pool(static_cast<int>(threads), c);   // server thread becomes worker 0
      std::vector<float> scratch(4 << 20);
@@ -422,7 +448,7 @@
      std::vector<float> scratch_big(req_big_addr ? big_scratch_floats(static_cast<int>(threads)) : 0);
      std::vector<int64_t> seen(nslots, 0);
      int64_t seen_big = 0;
-@@ -715,15 +889,39 @@
+@@ -715,15 +915,42 @@
            else if (layer == 0 && gap < 1000000000LL) { window.step_gap_ns += gap; window.steps += 1; }
          }
          if (T >= 1 && T <= MAXT && layer >= 0) {
@@ -442,6 +468,9 @@
          } else {
            std::memset(rs + 64, 0, sizeof(float) * MAXT * H);
          }
++        if (g_nancheck && T >= 1 && T <= MAXT && layer >= 0)  // agx-ai: QWEN38_CPU_MOE_NANCHECK=1 (debugging)
++          nan_check(layer, T, xf, reinterpret_cast<const float*>(rs + 64), reinterpret_cast<int32_t*>(rq + REQ_IDS),
++                    reinterpret_cast<float*>(rq + REQ_W));
 +        if (g_xdump.f && T >= 1 && T <= MAXT && layer >= 0)
 +          g_xdump.add(layer, T, reinterpret_cast<int32_t*>(rq + REQ_IDS), xf);  // before the answer: the GPU reuses the slot after it
          __atomic_store_n(reinterpret_cast<int64_t*>(rs), q, __ATOMIC_RELEASE);
@@ -465,7 +494,7 @@
          const int64_t cns = std::chrono::duration_cast<std::chrono::nanoseconds>(last_done - tc0).count();
          g_compute_ns.fetch_add(cns, std::memory_order_relaxed);
          g_served.fetch_add(1, std::memory_order_relaxed);
-@@ -731,21 +929,29 @@
+@@ -731,21 +958,29 @@
          window.requests += 1;
          last_layer = layer;
          if (g_dyn.on && T >= 1 && T <= MAXT && layer >= 0) {
@@ -498,7 +527,7 @@
          }
        }
        if (req_big_addr) {
-@@ -770,6 +976,13 @@
+@@ -770,6 +1005,13 @@
        }
        if (any) { idle = 0; continue; }
        if (++idle < (1 << 16)) { _mm_pause(); continue; }
@@ -512,7 +541,7 @@
        std::this_thread::sleep_for(std::chrono::microseconds(50));
      }
      delete g_pool;
-@@ -792,6 +1005,10 @@
+@@ -792,6 +1034,10 @@
  void bridge_submit_big(torch::Tensor x, torch::Tensor ids, torch::Tensor w, int64_t req_addr, torch::Tensor counter,
                         int64_t layer, bool bump);
  void bridge_wait_add_f32(torch::Tensor acc, int64_t resp_addr, torch::Tensor counter, int64_t layer);
@@ -523,7 +552,7 @@
  #endif
  
  double bench_expert(torch::Tensor table, int64_t layer, int64_t expert, int64_t T, int64_t reps) {
-@@ -872,11 +1089,25 @@
+@@ -872,11 +1118,25 @@
    m.def("dyn_stats", &dyn_stats);
    m.def("usage_ready", &usage_ready);
    m.def("big_layout", &big_layout);

@@ -56,7 +56,7 @@
          self.req = torch.zeros(L * REQ_BYTES, dtype=torch.uint8).pin_memory()
          self.resp = torch.zeros(L * RESP_BYTES, dtype=torch.uint8).pin_memory()
          self.req_addr, self.resp_addr = self.req.data_ptr(), self.resp.data_ptr()
-@@ -111,6 +135,12 @@
+@@ -111,6 +135,31 @@
          self.req_big = torch.zeros(req_big, dtype=torch.uint8).pin_memory()
          self.resp_big = torch.zeros(resp_big, dtype=torch.uint8).pin_memory()
          self.counter = torch.zeros(1, dtype=torch.int64, device=torch.cuda.current_device())
@@ -66,10 +66,29 @@
 +            self.hint_addr = self.hints.data_ptr()
 +            self.ext.set_hints(self.hint_addr)
 +            logger.info("CPU experts: pre-gating hints for the prefetch, routers of %d layers", len(_GATES))
++            # agx-ai: QWEN38_CPU_EXPERTS_PREGATE_FIT=file: per layer l+1 a scale of the hidden dimensions and a bias of
++            # the logits, fitted so that the router of l+1 on layer l's input predicts l+1's routing better
++            # (cpu_moe_bench/pregate_fit.py; FP32 [L-1, H + E], rows for layers 1..L-1).
++            self.pregate_scale = self.pregate_bias = None
++            fit = os.environ.get("QWEN38_CPU_EXPERTS_PREGATE_FIT")
++            if fit:
++                arr = torch.from_numpy(np.fromfile(fit, dtype=np.float32))
++                h = next(iter(_GATES.values())).weight.shape[1] if _GATES else 0
++                e = next(iter(_GATES.values())).weight.shape[0] if _GATES else 0
++                if h and arr.numel() == (L - 1) * (h + e):
++                    arr = arr.view(L - 1, h + e)
++                    dev = torch.cuda.current_device()
++                    dtype = next(iter(_GATES.values())).weight.dtype
++                    self.pregate_scale = arr[:, :h].to(device=dev, dtype=dtype).contiguous()
++                    self.pregate_bias = arr[:, h:].to(device=dev, dtype=torch.float32).contiguous()
++                    logger.info("CPU experts: fitted pre-gating corrections from %s", fit)
++                else:
++                    logger.warning("CPU experts: %s has %d values, expected %d; not used", fit, arr.numel(),
++                                   (L - 1) * (h + e))
          # Pool and serving-process CPUs: QWEN38_CPU_EXPERTS_CPUS / QWEN38_MAIN_CPUS, or derived from the host
          # topology (qwen38_host.py: the pool spans every L3 domain, since bandwidth scales with CCDs, not cores).
          cpus = qwen38_host.pool_cpus()
-@@ -146,6 +176,13 @@
+@@ -146,6 +195,18 @@
          self.ext.bridge_submit(x.contiguous(), topk_ids.contiguous(), w.contiguous(),
                                 self.req_addr + REQ_BYTES * layer, self.counter, layer, layer == 0,
                                 0 if mask is None else mask.data_ptr())
@@ -77,7 +96,12 @@
 +            gate = _GATES.get(layer + 1)
 +            weight = getattr(gate, "weight", None)
 +            if weight is not None and weight.dtype == x.dtype and weight.shape[1] == x.shape[1]:
-+                ids = torch.topk(torch.nn.functional.linear(x, weight), 10, dim=-1).indices
++                if self.pregate_scale is not None:  # agx-ai: the fitted correction (QWEN38_CPU_EXPERTS_PREGATE_FIT)
++                    logits = torch.nn.functional.linear(x * self.pregate_scale[layer], weight).float()
++                    logits += self.pregate_bias[layer]
++                else:
++                    logits = torch.nn.functional.linear(x, weight)
++                ids = torch.topk(logits, 10, dim=-1).indices
 +                self.ext.bridge_hint(ids.contiguous(), self.hint_addr + HINT_BYTES * (layer + 1), self.counter,
 +                                     layer + 1)
  
