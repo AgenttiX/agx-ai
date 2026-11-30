@@ -522,4 +522,3 @@ Before the CUDA-core kernels, measured with E2B at 20 W (bench_http, single requ
   147k tokens, more than the model's 131072; for E4B see [Context](#context).
 - The 256-token generation test of `bench_http` reports nonsense with MTP on this server (e.g. 1600 t/s with 1.2 %
   draft acceptance), probably as the prompt ends the answer early: use the chat test.
-

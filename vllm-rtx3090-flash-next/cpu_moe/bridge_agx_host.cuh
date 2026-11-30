@@ -34,4 +34,3 @@ void bridge_hint(torch::Tensor ids, int64_t hint_addr, torch::Tensor counter, in
   else
     hint_kernel<int><<<1, 128, 0, stream>>>(ids.data_ptr<int32_t>(), T, h, cp, static_cast<int>(layer));
 }
-
