@@ -1,5 +1,6 @@
 # vllm serve --config for Gemma 4 26B-A4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) with its MoE experts
-# in RAM. Benchmarks: README.md#gemma-4-26b-a4b-qat-2026-11-28
+# in RAM. Benchmarks: README.md#gemma-4-26b-a4b-qat-2026-11-28 and
+# README.md#vllm-v0340-and-the-prefill-optimizations-2026-11-30
 #
 # The experts (11.2 GiB) do not fit in the 4 GB of VRAM: they are in pinned RAM, with the dp4a MoE kernels of
 # ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml). Prefill copies all experts to the GPU over PCIe 4.0 x4
@@ -26,13 +27,13 @@ offload-backend: uva
 cpu-offload-gb: 30
 cpu-offload-params: [experts, embed_tokens]
 
-# 1.69 GiB of weights on the GPU. 1.4 GB of int8 KV hold 102419 tokens: the 5 full-attention layers take 10.4 KB per
-# token (with the KV page fix of ../vllm/vllm.patch; 20.8 KB without it), the 25 sliding-window layers their window plus
-# one prefill chunk (321 MB in total). This is the limit: with 1.5 or 1.6 GB (110592 or 122880 tokens of context),
-# prefill probably goes past the VRAM budget of the Windows driver, and prompt processing fell to 211 / 176 t/s
-# (README.md#context-and-ram).
-max-model-len: 98304
-kv-cache-memory-bytes: 1400000000
+# 1.69 GiB of weights on the GPU. The 5 full-attention layers take 10.4 KB of int8 KV per token (with the KV page fix
+# of ../vllm/vllm.patch; 20.8 KB without it), the 25 sliding-window layers their window plus one prefill chunk, or two
+# with async scheduling (below). 1.45 GB is the limit: with 1.5 GB, prefill goes past the VRAM budget of the Windows
+# driver, and prompt processing fell to 141 t/s (README.md#prefill-memory). 1.45 GB fit once the MoE workspaces and the
+# norms of the MoE layer took less memory during prefill (1.4 GB before).
+max-model-len: 86016
+kv-cache-memory-bytes: 1450000000
 gpu-memory-utilization: 0.78
 kv-cache-dtype: int8_per_token_head
 # The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/vllm.patch
@@ -48,12 +49,16 @@ max-num-batched-tokens: 2048
 # kv-cache-memory-bytes: 1100000000
 # max-num-batched-tokens: 4096
 # Up to 4 requests at once (README.md#parallel-requests): 15.6 t/s in total with 4, the decode steps in CUDA graphs
-# for 1, 2 and 4 sequences (cudagraph_capture_sizes below; the CPU experts take up to 4 tokens).
+# for 1, 2 and 4 sequences (decode_cudagraph_capture_request_sizes below; the CPU experts take up to 4 tokens).
 max-num-seqs: 4
 enable-prefix-caching: true
-# Without async scheduling, the sliding-window layers reserve one prefill chunk instead of two (+20k tokens of
-# context).
-no-async-scheduling: true
+# Async scheduling: the host prepares the next decode step while the GPU computes the current one (the GPU waited
+# ~4.8 ms per step): chat 16.3 instead of 14.9 t/s, at 16k 16.0 instead of 14.5 t/s (README.md#async-scheduling). The
+# sliding-window layers then reserve two prefill chunks instead of one. For 106496 tokens of context (1.45 GB of KV hold
+# 107682 tokens without async scheduling), replace max-model-len above and the line below with:
+# max-model-len: 106496
+# no-async-scheduling: true
+async-scheduling: true
 
 reasoning-parser: gemma4
 enable-auto-tool-choice: true
@@ -62,4 +67,4 @@ tool-call-parser: gemma4
 # Decode steps as a whole in one CUDA graph: the CPU experts are handed over through flags in pinned memory, without
 # host syncs, so they are part of the graph. Without graphs, launching the kernels of a layer took ~3.5 ms on the
 # host, longer than the layer itself. Prefill runs without graphs (its expert copies sync with the host).
-compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 4]}
+compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "decode_cudagraph_capture_request_sizes": [1, 2, 4]}

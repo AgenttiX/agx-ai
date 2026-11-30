@@ -476,7 +476,7 @@ natively supported by vLLM 0.33.0:
 ## Turing without tensor cores, 4 GB under Windows (T550)
 
 Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) under Docker Desktop with WSL 2,
-[`../vllm-t550`](../vllm-t550/README.md), 2026-11-26/28:
+[`../vllm-t550`](../vllm-t550/README.md), 2026-11-26/30:
 
 - **Do not use `expandable_segments` under Windows (WDDM) near the memory limit.** CUDA reports only ~3.2 GiB of the
   4 GiB as free (natively and in WSL 2, with nothing else on the GPU): the driver's budget, not a limit. `cudaMalloc`
@@ -502,6 +502,14 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   rose from 11.0 to 12.2 t/s for 26B-A4B. Select it by the query rows per block, not just "decode": for multi-token
   tiles (MTP verification with 4 query heads per KV head) it was slower. Q in registers per warp spilled, and
   hoisting the block-table lookups out of the key loop was ~10 % slower.
+- **Prefill attention: half2 FMAs and register blocking** (2026-11-29). Timing the kernel with parts disabled showed
+  P V as the largest part (FP32 FMAs plus an int8-to-float conversion per V value and query row group). P V with
+  half2 FMAs (twice the FP32 rate on Turing) on V converted to exact FP16 integers with a byte permute, the V scale
+  folded into P, summed in FP16 within a tile of 32 keys and in FP32 across tiles; K words held in registers for all
+  of a thread's query rows; and 8-byte loads of K and V made a 2048-token chunk of 26B-A4B's full-attention layers
+  1.4 times as fast at the same error against an FP32 reference. Prompt processing of 26B-A4B at 64k tokens: 176-182
+  instead of 145 t/s; E4B: 217 instead of 162 t/s at 64k (with vLLM v0.34.0). Use in-process A/B runs for such
+  kernel changes: the laptop GPU's clocks follow its temperature, so separate runs differed by ~10 %.
 - Before those: **Marlin is slow without tensor cores** (15.5 t/s generation for E2B vs. 43.7 t/s with the exllama
   kernel, `VLLM_DISABLED_KERNELS=MarlinLinearKernel`, which needs the column chunking of `vllm.patch` for wide
   layers), and **exllama calls cuBLAS FP16 above 50 rows**, so its prefill was split into 50-row chunks
@@ -548,19 +556,43 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   alongside made the VM run out of memory. The int4 embedding (`--embed-bits 4`) saved 0.37 GB over int8.
 - **Near the VRAM budget of WDDM, measure prompt processing after every KV cache increase.** For 26B-A4B, 1.5 or
   1.6 GB of KV cache instead of 1.4 GB (110592 or 122880 tokens of context) started and ran with the same
-  `nvidia-smi` peak, but prompt processing fell from ~355 to 211 / 176 t/s (probably the per-call prefill buffers
-  paged to system RAM); chat was unchanged. Prefill chunks of 4096 instead of 2048 tokens were slower for the same
-  reason (250 t/s even with 0.3 GB less KV cache), although they halve the expert copies per token.
+  `nvidia-smi` peak, but prompt processing fell from ~355 to 211 / 176 t/s (the prefill buffers paged to system
+  RAM); chat was unchanged. Prefill chunks of 4096 instead of 2048 tokens were slower for the same reason (250 t/s
+  even with 0.3 GB less KV cache), although they halve the expert copies per token. `nvidia-smi` does not show the
+  demand: CUDA reported 0 MiB free already at 1.4 GB.
+- **Find the prefill memory with PyTorch's allocator, not `nvidia-smi`** (2026-11-29). `torch.cuda.memory_stats()`
+  and a snapshot (`torch.cuda.memory._record_memory_history()`, `_dump_snapshot()`) during a long prefill of
+  26B-A4B showed weights + KV cache 3055 MiB, at most 255 MiB of prefill activations, and ~200 MiB of cached free
+  blocks, which WDDM counts too. The largest avoidable allocations: the FP32 temporaries of the native RMSNorm
+  (3 x 22 + 2 x 11 MB per call) in code that runs outside `torch.compile` (inside the MoE layer's opaque custom
+  op, where Inductor cannot fuse them; vLLM's CUDA kernel instead), and MoE workspaces of `M x top_k x max(N, K)`
+  each (2 x 92 MB) of which 23 and 46 MB were used (FP32 atomic accumulation of the top-k results instead of a
+  buffer for `moe_sum`; 69 MB in all). With 115 + 54 MB less, 1.45 GB of KV cache (106496 tokens of context, +8k)
+  kept full prefill speed; 1.5 GB still fell to 141 t/s. `expandable_segments`, which would avoid the cached free
+  blocks, fails under WSL 2 (above).
 - **A VRAM cache of hot experts did not pay off for 26B-A4B decode:** the 8 most used experts per layer took 22 % of
   the selections (64 overall: 8 %), so ~0.2 GiB of cached experts would gain ~4 %, against ~20k tokens of context.
+- **Overlap the dense layers with the CPU experts** (2026-11-29): Gemma 4's MoE layers also have a dense MLP, which
+  vLLM's MoE runner computes on a second stream when it is passed as the layer's shared experts (up to
+  `VLLM_SHARED_EXPERTS_STREAM_TOKEN_THRESHOLD`, 256 tokens; in CUDA graphs too). Chat 14.9 instead of 14.2 t/s for
+  26B-A4B (`VLLM_GEMMA4_SHARED_MLP` of `vllm.patch`). Code moved into the MoE layer's custom op runs eagerly: its
+  norms needed vLLM's CUDA kernel (above).
+- **The GPU's share of a decode step is bandwidth-bound** (torch profiler, 26B-A4B, 2026-11-30): of a 47.6 ms step
+  at a short context, the GPU computed for ~19 ms, 16 ms of which the dense GEMVs at ~105 of 112 GB/s (1.7 GB of
+  weights incl. the 0.4 GB int4 lm_head), and waited ~20 ms for the CPU experts; the ~600 small kernels (norms,
+  quantization, routing, attention) took ~3 ms, so fusing them could gain at most a few %. Computing some of the
+  selected experts on the GPU instead would read them over PCIe at <= 6 GB/s, while the CPU reads them at ~33 GB/s.
+  The remaining 4.8 ms per step were host work between the steps (sampling, scheduling): **async scheduling** hides
+  it, chat 16.3 instead of 14.9 t/s and 16.0 instead of 14.5 t/s at 16k, but costs 20k tokens of context (two prefill
+  chunks reserved per sliding-window layer). The T550 configuration uses it (86016 tokens of context).
 - **Checkpoints in a Docker volume under Docker Desktop:** bind mounts of Windows folders are served over 9P at
   ~100 MB/s; a 14.7 GiB checkpoint took 154 s to load, 22-30 s from a named volume (ext4 in the VM).
 
 ## vLLM or llama.cpp?
 
 - **vLLM won:** Gemma 4 E4B on the T550 (4 GB, no usable tensor cores) with the CUDA-core kernels of `vllm.patch`
-  (chat +19 %, prompt processing +43 %, the same context), Gemma 4 26B-A4B with its experts in RAM on the T550 (CPU
-  experts for decode: chat 13.7 vs. 6.2-7.9 t/s; prompt processing 4x; 98k vs. 74k tokens), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
+  (chat +20 %, prompt processing +67 %, the same context), Gemma 4 26B-A4B with its experts in RAM on the T550 (CPU
+  experts for decode: chat 15.1 vs. 6.2-7.9 t/s; prompt processing 4x; 104k vs. 74k tokens), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
   conversations (CPU KV offloading).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert

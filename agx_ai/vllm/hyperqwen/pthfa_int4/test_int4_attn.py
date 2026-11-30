@@ -190,9 +190,13 @@ def pth_forward(su: Setup, q_lens: list[int], ws_ts: int, window: int = 0, causa
         ws = (torch.empty(plan.ws_o_shape, dtype=torch.float32, device=DEV),
               torch.empty(plan.ws_lse_shape, dtype=torch.float32, device=DEV))
     impl._no_workspace = torch.empty(0, dtype=torch.float32, device=DEV)
-    # forward asks the workspace manager for the partials; give it ours.
+    # forward asks the workspace manager for the partials; give it ours (a stand-in, not a WorkspaceManager).
     manager = _Workspace(ws)
-    vb.current_workspace_manager = lambda: manager
+
+    def workspace_manager() -> Any:
+        return manager
+
+    vb.current_workspace_manager = workspace_manager
     out = torch.full_like(q, float("nan")) if out is None else out
     impl.forward(None, q, None, None, su.kv, md, out)
     return out, plan

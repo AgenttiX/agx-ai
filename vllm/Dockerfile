@@ -1,4 +1,4 @@
-# vLLM v0.33.0 (CUDA 13.0) with the fixes of vllm.patch (see README.md):
+# vLLM v0.34.0 (CUDA 13.0) with the fixes of vllm.patch (see README.md):
 # - Qwen3.5/3.8 passes its quantization config to the token embedding, so that checkpoints with a quantized embedding
 #   load, e.g. JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB for a single 16 GB GPU,
 # - the native CPU KV offloading is allowed with PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True,
@@ -17,7 +17,7 @@
 # quantize_gemma4_ct_embedding.py) as commands, and on x86-64 the pth-flash-attn kernel (an attention backend plugin,
 # --attention-backend CUSTOM) for int8 KV caches on sm_80/86/89.
 # The build context is the root of the repository (Dockerfile.dockerignore), as the Python modules are in agx_ai/vllm.
-FROM vllm/vllm-openai:v0.33.0
+FROM vllm/vllm-openai:v0.34.0
 
 # nvdisasm (4.9 MB), which the image lacks: cuobjdump -sass needs it, for reading the machine code of the kernels of
 # vllm.patch that are compiled on first use.

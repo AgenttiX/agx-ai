@@ -3,8 +3,8 @@
 The vLLM optimizations tried in this repository are collected in [`OPTIMIZATIONS.md`](OPTIMIZATIONS.md).
 
 `ghcr.io/agenttix/agx-ai/vllm`: the official vLLM image for NVIDIA GPUs with a few fixes, not specific to any
-machine, for x86-64 and ARM64 (the patch applied to both variants of the v0.31.0 base image, checked on 2026-10-11; for v0.33.0, only x86-64
-was checked). Built by [`../.github/workflows/deploy-docker-vllm.yml`](../.github/workflows/deploy-docker-vllm.yml);
+machine, for x86-64 and ARM64 (the patch applied to both variants of the v0.31.0 base image, checked on 2026-10-11; for v0.33.0 and
+v0.34.0, only x86-64 was checked). Built by [`../.github/workflows/deploy-docker-vllm.yml`](../.github/workflows/deploy-docker-vllm.yml);
 locally, from the root of the repository:
 
 ```sh
@@ -15,9 +15,17 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
 [`../vllm-rtx3070`](../vllm-rtx3070) and [`../vllm-t550`](../vllm-t550). For gfx906 (Radeon VII), see
 [`../vllm-radeon-vii`](../vllm-radeon-vii) instead.
 
-- The base image is `vllm/vllm-openai:v0.33.0` (CUDA 13.0), pinned in the [`Dockerfile`](Dockerfile) (v0.31.0 until
-  2026-11-11; the `-cu129` tags are the CUDA 12.9 builds). For v0.33.0, `vllm.patch` was ported with a three-way merge
-  of each file; the parts that v0.33.0 does upstream were dropped (marked below).
+- The base image is `vllm/vllm-openai:v0.34.0` (CUDA 13.0), pinned in the [`Dockerfile`](Dockerfile) (v0.33.0 until
+  2026-11-29, v0.31.0 until 2026-11-11; the `-cu129` tags are the CUDA 12.9 builds). For v0.33.0 and v0.34.0,
+  `vllm.patch` was ported with a three-way merge of each file; the parts that v0.33.0 does upstream were dropped
+  (marked below). v0.34.0 was tested only with the configurations of [`../vllm-t550`](../vllm-t550) (2026-11-30:
+  all three faster than with v0.33.0, see its README), not yet with those of the other GPUs. Changes of v0.34.0 that
+  matter here: `kv-cache-memory-bytes` now skips the memory profiling, so that buffers of the first prefill are
+  allocated on first use; `cudagraph_capture_sizes` is deprecated (a warning; it still works) in favour of
+  `decode_cudagraph_capture_request_sizes` and `prefill_cudagraph_capture_token_sizes`; the weight conversion of the
+  int4 MoE backends returns 8 instead of 10 values; and the new torch invalidates the JIT-compiled kernels in
+  `TORCH_EXTENSIONS_DIR`, which are therefore now compiled when the model is created, before its weights fill the RAM
+  (with the 26B-A4B experts in pinned RAM on the T550, nvcc ran out of memory afterwards).
 - [`vllm.patch`](vllm.patch), applied by the [`Dockerfile`](Dockerfile). The new modules are separate files that the
   Dockerfile copies into vLLM (since 2026-11-29): the Python ones in [`../agx_ai/vllm/patches`](../agx_ai/vllm/patches)
   (`dp4a_w4a8.py`, `dp4a_moe.py`, `attn_i8.py`, `cpu_vision.py`, linted and type-checked with the rest of `agx_ai`)
@@ -131,7 +139,10 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
         (`v1/attention/ops/attn_i8.py` and `.cu`), called by `unified_attention()` of the Triton backend for FP16
         queries, head size 256 or 512 and causal attention with an optional sliding window, and the Triton kernel
         otherwise: `dp4a` for Q K^T, FP32 for P V, an online softmax, and 16 key segments with a combining kernel for
-        decoding. 4-20 times as fast as the Triton kernel on the T550. Single-token decode steps use a variant with
+        decoding. Prefill (2026-11-29): the K words in registers for all query rows of a thread, P V with half2 FMAs
+        (twice the FP32 rate on Turing) on V as exact FP16 integers, summed in FP16 within a tile of 32 keys and in
+        FP32 across tiles, and 8-byte loads of K and V: 1.4 times as fast for a 2048-token chunk of Gemma 4 26B-A4B's
+        full-attention layers, with the same error against an FP32 reference (~1 %, from the int8 Q). 4-20 times as fast as the Triton kernel on the T550. Single-token decode steps use a variant with
         8-row tiles, P V split over the keys and two blocks per SM (1.3-2.6 times as fast as the general kernel,
         identical outputs). Batches of several sequences (a block finds its sequence by binary search in
         `cu_seqlens_q`, as the Triton kernel does) were checked against a PyTorch reference (mixed decode and prefill
@@ -148,6 +159,9 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
         are pinned, copies do not (see
         [`../vllm-t550/README.md`](../vllm-t550/README.md#gemma-4-26b-a4b-qat-2026-11-28)). The dense kernel now
         takes input features that are multiples of 64 instead of 128 (the shared MLP of 26B-A4B has K = 2112).
+        Since 2026-11-29, the second GEMM adds the top-k results of each token atomically in FP32, instead of writing
+        them for `moe_sum`, and `workspace_shapes` reserves only what the kernels use: 69 instead of 184 MB for a
+        2048-token prefill chunk of 26B-A4B (same results within the FP16 rounding of the old path).
       - `VLLM_DP4A_CPU_MOE=1` (2026-11-28): decode steps of up to 4 tokens compute the selected experts in pinned host
         memory on the CPU instead (`dp4a_w4a8_cpu.cpp`, compiled with `-march=native`: q4_0 x q8_0 with AVX-VNNI or
         AVX2, a thread pool of `VLLM_DP4A_CPU_MOE_THREADS`, default 4, waiting with `umwait` where available), as
@@ -157,6 +171,12 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
         (`FULL_DECODE_ONLY`). Gemma 4 26B-A4B on the T550: chat 13.7 instead of 5.2 t/s (llama.cpp: 6.2-7.9).
         For measurements: `VLLM_DP4A_CPU_MOE_STATS=FILE` writes how often each expert of each layer was selected
         (one line per layer, every 3000 calls).
+      - Gemma 4's dense MLP as the shared experts of its MoE layer (`model_executor/models/gemma4.py`, 2026-11-29),
+        so that vLLM's MoE runner computes it on its auxiliary stream while the routed experts run, e.g. on the CPU:
+        `VLLM_GEMMA4_SHARED_MLP=1/0`, by default on with `VLLM_DP4A_CPU_MOE=1`, not with tensor parallelism. Its
+        norms then run inside the MoE layer's opaque custom op, outside `torch.compile`, so they use vLLM's CUDA
+        RMSNorm kernel instead of the native implementation, whose FP32 temporaries took 110 MB more VRAM during
+        prefill. 26B-A4B on the T550: chat 14.9 instead of 14.2 t/s, at 16k 14.5 instead of 14.1 t/s.
       - The switches, and those of the exllama changes below, are registered in `envs.py`, so that they are part of
         the `torch.compile` cache key: a graph compiled with exllama references its parameters, and was reused after
         switching to the dp4a kernel (`KeyError: 'qzeros'`).

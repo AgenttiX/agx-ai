@@ -57,6 +57,26 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
             self._host_experts[ptr] = is_host_memory(w)
         return self._host_experts[ptr]
 
+    def workspace_shapes(
+        self,
+        M: int,
+        N: int,
+        K: int,
+        topk: int,
+        global_num_experts: int,
+        local_num_experts: int,
+        expert_tokens_meta: mk.ExpertTokensMetadata | None,
+        activation: MoEActivation,
+    ) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
+        """Smaller than TritonExperts' [M, topk, max(N, K)] each (2 x 92 MB for 2048 tokens of Gemma 4 26B-A4B).
+
+        workspace13 holds only the activation output, workspace2 the first GEMM's output and then the FP32 sum of the
+        second, or for the copy-engine decode path (up to 4 tokens) its [M * topk, K] output.
+        """
+        act_n = self.adjust_N_for_activation(N, activation)
+        ws2 = topk * max(N, K) if M <= 4 else max(topk * N, 2 * K)
+        return (M, topk, act_n), (M, ws2), (M, K)
+
     @staticmethod
     def _supports_current_device() -> bool:
         if not _ENABLED or not current_platform.is_cuda():
@@ -125,18 +145,19 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
             self.moe_sum(cache3.view(M, top_k, K), output)
             return
 
-        # As in TritonWNA16Experts: cache1 and cache3 share workspace2, cache1 is consumed by the activation first.
+        # The second GEMM adds the top_k slots of each token to acc in FP32 (no [M * top_k, K] buffer for moe_sum).
+        # cache1 and acc share workspace2, cache1 is consumed by the activation first.
         cache1 = _resize_cache(workspace2, (M * top_k, N))
         act_n = self.adjust_N_for_activation(N, activation)
         cache2 = _resize_cache(workspace13, (M * top_k, act_n))
-        cache3 = _resize_cache(workspace2, (M * top_k, K))
 
         dp4a_w4a8_moe(hidden_states, w1, self.w1_scale, cache1, sorted_ids, expert_ids, num_post, None, top_k,
                       block_size)
         self.activation(activation, cache2, cache1)
+        acc = workspace2.view(-1)[: 2 * M * K].view(torch.float32).view(M, K).zero_()
         tw = None if apply_router_weight_on_input else topk_weights.reshape(-1).float().contiguous()
-        dp4a_w4a8_moe(cache2, w2, self.w2_scale, cache3, sorted_ids, expert_ids, num_post, tw, 1, block_size)
-        self.moe_sum(cache3.view(M, top_k, K), output)
+        dp4a_w4a8_moe(cache2, w2, self.w2_scale, acc, sorted_ids, expert_ids, num_post, tw, 1, block_size, top_k)
+        output.copy_(acc)
 
 
 def process_weights_dp4a(
@@ -149,8 +170,6 @@ def process_weights_dp4a(
     torch.Tensor,
     torch.Tensor,
     torch.Tensor,
-    None,
-    None,
     None,
     None,
     None,
@@ -172,8 +191,6 @@ def process_weights_dp4a(
         repack(w2),
         w13_scale.to(torch.float16).contiguous(),
         w2_scale.to(torch.float16).contiguous(),
-        None,
-        None,
         None,
         None,
         None,

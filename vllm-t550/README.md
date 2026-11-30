@@ -11,24 +11,26 @@ line. The image is
 The benchmark results of this computer are saved with the hostname `t550`.
 
 The same port as [`../llama-cpp-t550`](../llama-cpp-t550/README.md) (9931), as only one of them fits on the GPU at a
-time. **For Gemma 4 E4B, vLLM is now faster than llama.cpp** with the same context (69632 tokens): 19 % faster in chat,
-43 % faster prompt processing, and faster generation up to at least 32k tokens of context (below). **For Gemma 4
-26B-A4B, vLLM is now faster too**: with the experts computed on the CPU for decode, it generates 13.7 t/s in chat
-(llama.cpp: 6.2-7.9), processes prompts 4 times as fast (361 vs. 87-92 t/s) and holds 98k instead of 74k tokens of
-context ([below](#gemma-4-26b-a4b-qat-2026-11-28)). llama.cpp remains the choice for Qwen3.5 and for the
+time. **For Gemma 4 E4B, vLLM is now faster than llama.cpp** with the same context (69632 tokens): 20 % faster in chat,
+67 % faster prompt processing, and faster generation up to at least 32k tokens of context (below). **For Gemma 4
+26B-A4B, vLLM is now faster too**: with the experts computed on the CPU for decode, it generates 15.1 t/s in chat
+(llama.cpp: 6.2-7.9), processes prompts 4 times as fast (361-386 vs. 87-92 t/s) and holds 104k instead of 74k tokens
+of context ([below](#gemma-4-26b-a4b-qat-2026-11-28)). llama.cpp remains the choice for Qwen3.5 and for the
 vision encoder, and it starts in seconds instead of 3-6 minutes.
 
-## Summary (2026-11-29)
+## Summary (2026-11-30)
 
-vLLM v0.33.0 with [`../vllm/vllm.patch`](../vllm/vllm.patch), GPU power limit 30 W ("best performance" power mode).
+vLLM v0.34.0 with [`../vllm/vllm.patch`](../vllm/vllm.patch), GPU power limit 30 W ("best performance" power mode).
+See [below](#vllm-v0340-and-the-prefill-optimizations-2026-11-30) for what changed since v0.33.0.
 tg = generation, pp = prompt processing; "chat" = the chat test of [`bench_http.py`](../agx_ai/benchmark/README.md),
 the realistic generation speed with MTP.
 
 | Model | Context | VRAM (peak) | RAM (pinned) | tg: chat / at 16k / at 32k / at 64k | pp: 4096 tokens / at 16k / at 32k / at 64k | Notes |
 |---|---|---|---|---|---|---|
-| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 69632 | 3855 MiB | 3.3 GiB | **47.1 / 37.4 / 30.6 / 23.3** t/s | **374 / 288 / 228 / 162** t/s | The default. **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s) |
-| Gemma 4 E2B QAT W4A16, int8 embeddings, int8 lm_head (exllama), MTP 2 | 131072 | 2893 MiB | 2.6 GiB | **72.5 / 53.7 / 42.8 / 34.0** t/s | **794 / 492 / 330 / 208** t/s | 3-4 times the prompt processing and 3-5 times the generation at long contexts of before; not measured with llama.cpp |
-| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 98304 | 3651 MiB | 11.6 GiB | **13.7 / 13.0 / 12.9 / 12.2** t/s | **361 / 266 / 210 / 145** t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), prefill: copied to the GPU over PCIe; up to 4 requests at once (15.6 t/s in total); needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s) |
+| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 69632 | 3860 MiB | 3.3 GiB | **47.4 / 38.7 / 34.0 / 27.4** t/s | **438 / 345 / 288 / 217** t/s | The default. **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
+| Gemma 4 E2B QAT W4A16, int8 embeddings, int8 lm_head (exllama), MTP 2 | 131072 | 2849 MiB | 2.6 GiB | **73.1 / 57.7 / 49.4 / 38.4** t/s | **831 / 585 / 437 / 293** t/s | 3-4 times the prompt processing and 3-5 times the generation at long contexts of before; not measured with llama.cpp. v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
+| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling | 86016 | 3905 MiB | 11.6 GiB | **16.3 / 16.0** / - / - t/s | **385 / 297** / - / - t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe; up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
+| 26B-A4B without async scheduling | 106496 | 3905 MiB | 11.6 GiB | 15.1 / 14.5 / 14.0 / 13.1 t/s | 361-386 / 277-299 / 229 / 168-182 t/s | 20k tokens more context for ~10 % slower generation ([below](#async-scheduling)); commented-out lines in the configuration |
 | 26B-A4B with the experts copied over PCIe for decode too | 98304 | 3691 MiB | 11.6 GiB | 5.2 / 5.2 / 5.2 / 4.9 t/s | 359 / 270 / 210 / 146 t/s | PCIe-bound |
 | E4B before the CUDA-core kernels (exllama, Triton attention) | 30720 | 3859 MiB | 3.3 GiB | 25.8 / 11.5 / 9.0 (28k) / - t/s | 115 / 68 / 50 (28k) / - t/s | |
 | E2B before the CUDA-core kernels | 131072 | 3129 MiB | 2.6 GiB | 66.5 / 18.4 / 11.1 / 6.5 t/s | 199 / 94 / 56 / 31 t/s | |
@@ -197,6 +199,95 @@ All 88 answers of the CUDA-core kernels are identical to the reference's, with a
 (median 1e-6, max 0.018) over the 621 answer tokens and no top-token flips. The retrieval at 32k tokens took 294 s
 instead of 1472 s.
 
+## vLLM v0.34.0 and the prefill optimizations (2026-11-30)
+
+The image moved from vLLM v0.33.0 to v0.34.0 ([`../vllm/README.md`](../vllm/README.md)), together with four changes
+of [`../vllm/vllm.patch`](../vllm/vllm.patch) and its kernels for 26B-A4B. All three configurations got faster;
+26B-A4B with [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) (`bench_http.py --tests prompt chat
+depth --depth 16000 32000 64000`, 30 W):
+
+| Test | v0.34.0, all changes, 1.45 GB KV cache (106496 tokens) | v0.34.0, all changes, 1.4 GB (98304) | v0.33.0, 1.4 GB (2026-11-29) |
+|---|---|---|---|
+| Prompt processing, 4096 tokens | 360.5 t/s (385.7 in another run) | 368.4 t/s | 360.6 t/s |
+| Chat, 18 requests, up to 512 tokens | **15.1 t/s** (14.0-15.4) | 14.6 t/s (11.5-15.6) | 13.7 t/s (12.2-14.2) |
+| 16k / 32k / 64k tokens of context: prompt processing | **277.1 / 228.9 / 168.4 t/s** (298.8 / - / 182.1 in another run) | 285.4 / - / 175.8 t/s | 266.2 / 209.5 / 145.4 t/s |
+| 16k / 32k / 64k tokens of context: generation | **14.5 / 14.0 / 13.1 t/s** | 14.2 / - / 13.1 t/s | 13.0 / 12.9 / 12.2 t/s |
+
+The 1.4 GB column was measured before the RMSNorm fix of the shared MLP (below). Prompt processing varies by up to
+~7 % between runs of the same configuration (the GPU's clocks follow its temperature).
+
+- **Prefill attention 1.4 times as fast** ([CUDA-core kernels](#cuda-core-kernels-2026-11-27), `attn_i8.cu`): a
+  2048-token chunk at 16k tokens of context took ~0.82 s in each of the 5 full-attention layers, more than copying
+  all experts (~1.9 s per chunk in total). Disabling parts of the kernel showed P V as the largest part (FP32 FMAs
+  and an int8-to-float conversion per V value and row group); it now uses half2 FMAs (twice the FP32 rate on Turing)
+  on V as exact FP16 integers, summed in FP16 within a tile of 32 keys and in FP32 across tiles, with the K words in
+  registers for all query rows of a thread and 8-byte loads. The same error against an FP32 reference (~1 %, from the
+  int8 Q). Prompt processing at 64k tokens: 168-182 instead of 145 t/s; E4B: 217 instead of 162 t/s at 64k.
+- **The dense MLP on the GPU while the CPU computes the experts** ([below](#shared-mlp-overlap)).
+- **Less VRAM during prefill**, so that 1.45 GB of KV cache fit ([below](#prefill-memory)).
+- **v0.34.0** itself: the torch update invalidated the cached kernels, and recompiling them after the experts filled
+  the RAM ran out of memory (nvcc killed after 5 hours of swapping). The kernels are now compiled when the model is
+  created, before its weights are loaded (~1 min on the first start). `decode_cudagraph_capture_request_sizes`
+  replaces the deprecated `cudagraph_capture_sizes`.
+
+### Shared-MLP overlap
+
+Each MoE layer of Gemma 4 also has a dense MLP on the same input. `vllm.patch` passes it to vLLM's MoE layer as its
+shared experts (`VLLM_GEMMA4_SHARED_MLP`, on by default with `VLLM_DP4A_CPU_MOE=1`), and the MoE runner computes it
+on a second CUDA stream while the routed experts run (up to 256 tokens, so for decode; also in the CUDA graphs).
+During decode, that is while the GPU waits for the CPU. With 1.4 GB of KV cache, back to back:
+
+| Test | Overlap on | Overlap off |
+|---|---|---|
+| Chat | **14.9 t/s** (13.8-15.4) | 14.2 t/s (12.4-14.8) |
+| At 16k: prompt processing / generation | 285.6 / **14.5** t/s | 291.5 / 14.1 t/s |
+| Prompt processing, 4096 tokens | 365.7 t/s | 379.2 t/s |
+| PyTorch: reserved after a 59k-token prompt | 3514 MiB | |
+
+The dense MLP's norms then run inside the MoE layer's custom op, which `torch.compile` does not see: vLLM's native
+RMSNorm, which it selects for compiled models, allocated FP32 temporaries there (110 MB per 2048-token chunk) and was
+slower. With vLLM's CUDA RMSNorm kernel for these norms, 54 MiB less was reserved and chat ran at 15.2 t/s.
+
+### Prefill memory
+
+Near the VRAM budget of the Windows driver, a larger KV cache makes prompt processing collapse
+([below](#context-and-ram)), and `nvidia-smi` does not show why. PyTorch's allocator statistics during a long
+prefill did (`torch.cuda.memory_stats()` and a snapshot of its allocations): the weights (1.68 GiB) and the KV cache
+(1.3 GiB) take 3055 MiB, the prefill's tensors at most 255 MiB more, and ~200 MiB were cached free blocks; CUDA
+reported 0 MiB free. The largest avoidable allocations, found in the snapshot:
+
+- the MoE workspaces, `M x top_k x max(N, K)` each (92 MB for 2048 tokens) of which 23 and 46 MB were used: the
+  second GEMM now adds the 8 expert results of each token atomically in FP32 (an `[M, K]` buffer instead of
+  `[M x 8, K]` for `moe_sum`), and `Dp4aWNA16Experts.workspace_shapes` reserves only that: 69 instead of 184 MB;
+- the FP32 temporaries of the native RMSNorm in the MoE layer's custom op (above).
+
+| KV cache | Context | pp4096 | At 16k: pp / tg | Chat |
+|---|---|---|---|---|
+| 1.4 GB | 98304 | 361-368 t/s | 285 / 14.2 t/s | 14.6-15.2 t/s |
+| **1.45 GB** | **106496** | 361-386 t/s | 277-299 / 13.9-14.5 t/s | 14.9-15.1 t/s |
+| 1.5 GB | 110592 | 141 t/s | 126 / 14.7 t/s | 15.1 t/s |
+
+1.5 GB still pages. `expandable_segments`, which would avoid the cached free blocks, fails under WSL 2
+([above](#gpu-memory-under-windows)).
+
+### Async scheduling
+
+The torch profiler (`profiler-config`) of a decode step at a short context: 47.6 ms per step, of which the GPU
+computed ~19 ms (16 ms the dense GEMVs at ~105 of the 112 GB/s, 1.7 GB of weights including the 0.4 GB int4 lm_head;
+~3 ms ~600 small kernels: norms, quantization, routing, attention) and waited ~20 ms for the CPU experts; for the
+remaining ~4.8 ms between two steps the host sampled and scheduled the next one. The GPU's own part is bound by the
+memory bandwidth, so fusing the small kernels could gain at most a few %, and computing some experts on the GPU would
+read them over PCIe (<= 6 GB/s, the CPU reads them at ~33 GB/s). Async scheduling hides the host's part, but each
+sliding-window layer then reserves two prefill chunks instead of one:
+
+| Configuration | Context | Chat | At 16k: pp / tg | pp4096 |
+|---|---|---|---|---|
+| `no-async-scheduling: true` | 106496 | 15.1 t/s (14.0-15.4) | 277-299 / 14.5 t/s | 361-386 t/s |
+| `async-scheduling: true` (the configuration) | 86016 | **16.3 t/s** (15.6-16.7) | 297 / **16.0** t/s | 385 t/s |
+
+The configuration uses async scheduling since 2026-11-30, with the 106496 tokens as commented-out lines. Generation
+over longer outputs (the chat test) is slower than in a short profile (21 t/s): the CPU's turbo budget runs out ([below](#decode-the-experts-on-the-cpu)).
+
 ## Gemma 4 26B-A4B QAT (2026-11-28)
 
 [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml), GPU power limit 30 W, measured with
@@ -354,17 +445,19 @@ The 5 full-attention layers (2 KV heads x 512, K = V) take 10.4 KB per token in 
 size, which is 2.016 times that of the full-attention pages: unpatched, it padded each full-attention page to twice
 its size (20.8 KB per token). `vllm.patch` doubles their block size to 32 tokens instead and pads only the remainder
 (`v1/core/kv_cache_planning.py`). Without async scheduling, the sliding-window layers reserve one prefill chunk
-instead of two (`no-async-scheduling: true`, +20k tokens; not measured with async scheduling). 1.4 GB of
-KV cache hold 102419 tokens, so 98304 tokens of context, more than llama.cpp's 73728 with a q8_0 KV cache.
+instead of two (`no-async-scheduling: true`, +20k tokens; with async scheduling, generation is 10 % faster:
+[above](#async-scheduling)). 1.4 GB of KV cache held 102419 tokens, so 98304 tokens of context, more than llama.cpp's
+73728 with a q8_0 KV cache; since 2026-11-30, 1.45 GB hold 107682 tokens, so 106496 tokens of context without async
+scheduling or 86016 with it (the configuration; [above](#prefill-memory)).
 
 There is no VRAM left for more. A larger KV cache started and ran, with the same peak in `nvidia-smi`, but prompt
-processing fell steeply, probably because the per-call prefill buffers (activations of 2048 tokens and the staging
-buffers of the experts) then go past the VRAM budget of the Windows driver, which pages them to system RAM
-([above](#gpu-memory-under-windows)):
+processing fell steeply, because the prefill buffers (activations of 2048 tokens and the staging buffers of the
+experts) then go past the VRAM budget of the Windows driver, which pages them to system RAM
+([above](#gpu-memory-under-windows)). With vLLM v0.33.0, before the prefill memory was reduced:
 
 | KV cache | Context | pp4096 | Chat | Notes |
 |---|---|---|---|---|
-| 1.4 GB (the configuration) | 98304 | 348-361 t/s | 13.7-14.1 t/s | |
+| 1.4 GB (the configuration until 2026-11-30) | 98304 | 348-361 t/s | 13.7-14.1 t/s | |
 | 1.5 GB | 110592 | 211 t/s | 14.2 t/s | |
 | 1.6 GB | 122880 | 176 t/s | 13.5 t/s | pp at 16k / 64k / 110k: 133 / 94 / 69 t/s, tg 12.0 / 10.9 / 9.3 t/s |
 | 1.4 GB, prefill chunks of 4096 | 81920 | 238 t/s | 12.9 t/s | |
@@ -387,6 +480,7 @@ two-step lookups of 32 + 12):
 
 | Configuration | 9k tokens | 41k tokens | 91k tokens |
 |---|---|---|---|
+| vLLM v0.34.0 with the changes of 2026-11-30 ([above](#vllm-v0340-and-the-prefill-optimizations-2026-11-30)) | 32 + 5 | 31 + 1 | |
 | vLLM, int8 KV cache, CPU experts for decode | 32 + 3 | 32 + 2 | 31 + 3 |
 | vLLM, int8 KV cache, experts on the GPU | 32 + 3 | 32 + 2 | 31 + 3 |
 | llama.cpp, f16 KV cache ([`../llama-cpp-t550`](../llama-cpp-t550/README.md#gemma-4-26b-a4b-qat)) | 32 + 3 | 32 + 0 | |
@@ -394,7 +488,8 @@ two-step lookups of 32 + 12):
 | llama.cpp, q8_0 KV cache | 32 + 4 | 32 + 4 | (70k, MTP: 32 + 7) |
 
 The same within the noise of the two-step lookups, which this model mostly fails at any context (llama.cpp
-changes by up to 4 of 12 with a lossless setting). The retrieval at 41k tokens took 603 s instead of 851 s.
+changes by up to 4 of 12 with a lossless setting, and a single lookup by 1). The retrieval at 41k tokens took 603 s
+instead of 851 s; with v0.34.0 and the faster prefill attention, 544 s.
 
 ## Earlier optimizations (2026-11-26)
 

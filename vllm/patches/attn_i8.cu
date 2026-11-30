@@ -2,7 +2,8 @@
 // slow (e.g. the NVIDIA T550, TU117, sm_75), where Triton's tl.dot (mma.sync) runs at a fraction of the FP16 rate.
 //
 // Q is quantized per row to int8, so that Q K^T are int8 dot products (dp4a) with the int8 K cache; the softmax is
-// online (flash attention), and P V is accumulated in FP32 from the dequantized int8 V cache. Each block computes
+// online (flash attention), and P V is accumulated in FP32 from the dequantized int8 V cache (in the general variant,
+// in FP16 per tile of keys, see below). Each block computes
 // ROWS query rows (BQ tokens x the G query heads of one KV head) over a range of keys. For decoding (few query tokens),
 // the keys are split into NSEG segments whose partial results are combined by a second kernel (flash decoding), so
 // that a single sequence still fills the GPU; the segment count is fixed, so the launch works with CUDA graphs.
@@ -14,6 +15,13 @@
 // value is dequantized once, not once per row group: 1.3-1.8 times as fast for Gemma 4 26B-A4B's full-attention
 // layers (2k-64k tokens) and 2.5 times for its sliding-window layers on the T550. The K and V rows are loaded past L1
 // (__ldcg), as each is read once.
+//
+// The general variant (prefill) holds each thread's K words in registers for all of its query rows, so that each K
+// word is read from shared memory once per tile, computes P V with half2 FMAs (twice the FP32 rate on Turing) on V as
+// exact FP16 integers with the V scale folded into P, summed in FP16 within a tile of 32 keys and in FP32 across
+// tiles, and loads K and V with 8-byte loads in vLLM's row layout: 1.4 times as fast for a 2048-token prefill chunk
+// of Gemma 4 26B-A4B's full-attention layers on the T550, with the same error against an FP32 reference (~1 %, from
+// the int8 Q).
 #include <cuda_fp16.h>
 #include <torch/extension.h>
 #include <c10/cuda/CUDAStream.h>
@@ -40,7 +48,7 @@ __host__ __device__ constexpr int cmin(int a, int b) { return a < b ? a : b; }
 
 // KS (key split, the decode variant): each thread accumulates all ROWS rows for its 8 columns over every RSTEP-th key
 // of a tile, and the RSTEP partial sums are added at the end. Otherwise each thread takes every RSTEP-th row.
-template <int D, int ROWS, int BN, bool KS>
+template <int D, int ROWS, int BN, bool KS, bool WIDE>
 __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params p) {
   constexpr int DW = D / 4;                     // int32 words per row
   constexpr int CG = D / 8;                     // column groups of 8
@@ -124,8 +132,35 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
   constexpr int LPT = BN * DW / THREADS;  // words per thread and tile
   static_assert(LPT * THREADS == BN * DW, "whole words per thread");
   int kreg[LPT], vreg[LPT];
+  // WIDE: 8-byte loads, in vLLM's layout of a head's row (K values, K scale, V values, V scale, each 4-byte aligned)
+  // with 8-byte aligned K rows: K as int2 pairs, V as the int2 pairs from one word before it (the K scale) to its
+  // scale, so that every load is aligned and stays within the row (checked on the host).
+  constexpr int PK = DW / 2, PVR = DW / 2 + 1;
+  constexpr int LK = WIDE ? BN * PK / THREADS : 1, LV = WIDE ? (BN * PVR + THREADS - 1) / THREADS : 1;
+  static_assert(!WIDE || LK * THREADS == BN * PK, "whole K pairs per thread");
+  int2 kw[LK], vw[LV];
   float ksreg = 0.0f, vsreg = 0.0f;
   auto load_tile = [&](int t0) {
+    if constexpr (WIDE) {
+#pragma unroll
+      for (int l = 0; l < LK; l++) {
+        const int i = tid + l * THREADS, n = i / PK, pw = i % PK, j = t0 + n;
+        kw[l] = make_int2(0, 0);
+        if (j < s_hi) {
+          const int64_t blk = bt[j / p.block_size], off = j % p.block_size;
+          kw[l] = __ldcg(reinterpret_cast<const int2*>(p.kc + blk * p.kc_st_b + off * p.kc_st_s + kvh * p.kc_st_h) + pw);
+        }
+      }
+#pragma unroll
+      for (int l = 0; l < LV; l++) {
+        const int i = tid + l * THREADS, n = i / PVR, pv = i % PVR, j = t0 + n;
+        vw[l] = make_int2(0, 0);
+        if (n < BN && j < s_hi) {
+          const int64_t blk = bt[j / p.block_size], off = j % p.block_size;
+          vw[l] = __ldcg(reinterpret_cast<const int2*>(p.vc + blk * p.vc_st_b + off * p.vc_st_s + kvh * p.vc_st_h - 4) + pv);
+        }
+      }
+    } else {
 #pragma unroll
     for (int l = 0; l < LPT; l++) {
       const int i = tid + l * THREADS;
@@ -138,6 +173,7 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
         kreg[l] = __ldcg(reinterpret_cast<const int*>(p.kc + blk * p.kc_st_b + off * p.kc_st_s + kvh * p.kc_st_h) + w);
         vreg[l] = __ldcg(reinterpret_cast<const int*>(p.vc + blk * p.vc_st_b + off * p.vc_st_s + kvh * p.vc_st_h) + w);
       }
+    }
     }
     if (tid < BN) {
       const int j = t0 + tid;
@@ -166,12 +202,29 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
 
   for (int t0 = s_lo; t0 < s_hi; t0 += BN) {
     __syncthreads();  // the previous tile's K, V and P are no longer used
+    if constexpr (WIDE) {
 #pragma unroll
-    for (int l = 0; l < LPT; l++) {
-      const int i = tid + l * THREADS;
-      const int n = i / DW, w = i % DW;
-      Ks[n * (DW + 4) + w] = kreg[l];
-      reinterpret_cast<int*>(Vs)[n * DW + w] = vreg[l];
+      for (int l = 0; l < LK; l++) {
+        const int i = tid + l * THREADS, n = i / PK, pw = i % PK;
+        *reinterpret_cast<int2*>(Ks + n * (DW + 4) + 2 * pw) = kw[l];
+      }
+#pragma unroll
+      for (int l = 0; l < LV; l++) {
+        const int i = tid + l * THREADS, n = i / PVR, pv = i % PVR;
+        int* vrow = reinterpret_cast<int*>(Vs) + n * DW;
+        if (n < BN) {
+          if (pv > 0) vrow[2 * pv - 1] = vw[l].x;
+          if (pv < PVR - 1) vrow[2 * pv] = vw[l].y;
+        }
+      }
+    } else {
+#pragma unroll
+      for (int l = 0; l < LPT; l++) {
+        const int i = tid + l * THREADS;
+        const int n = i / DW, w = i % DW;
+        Ks[n * (DW + 4) + w] = kreg[l];
+        reinterpret_cast<int*>(Vs)[n * DW + w] = vreg[l];
+      }
     }
     if (tid < BN) {
       ksc[tid] = ksreg;
@@ -179,8 +232,39 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
     }
     __syncthreads();
     if (t0 + BN < s_hi) load_tile(t0 + BN);  // in flight during this tile's computation
-    // S = Q K^T (log2 domain), masked.
-    {
+    // S = Q K^T (log2 domain), masked. General variant: each thread holds a K row chunk in registers for all RPT of
+    // its rows (the Q rows are broadcast within a warp), so each K word is read from shared memory once, not RPT times.
+    if constexpr (!KS) {
+      constexpr int RPT = ROWS / (THREADS / BN);
+      const int n = tid % BN, r0 = tid / BN;
+      const int j = t0 + n;
+      const int* krow = Ks + n * (DW + 4);
+      float dot[RPT];
+#pragma unroll
+      for (int i = 0; i < RPT; i++) dot[i] = 0.0f;
+#pragma unroll 2
+      for (int w = 0; w < DW; w += 8) {
+        const int4 b0 = *reinterpret_cast<const int4*>(krow + w), b1 = *reinterpret_cast<const int4*>(krow + w + 4);
+#pragma unroll
+        for (int i = 0; i < RPT; i++) {
+          const int r = r0 + (THREADS / BN) * i;
+          const int* qrow = Qs + r * (DW + 4);
+          const int4 a0 = *reinterpret_cast<const int4*>(qrow + w), a1 = *reinterpret_cast<const int4*>(qrow + w + 4);
+          int d = dp4a(a0.x, b0.x, 0);
+          d = dp4a(a0.y, b0.y, d); d = dp4a(a0.z, b0.z, d); d = dp4a(a0.w, b0.w, d);
+          d = dp4a(a1.x, b1.x, d); d = dp4a(a1.y, b1.y, d); d = dp4a(a1.z, b1.z, d); d = dp4a(a1.w, b1.w, d);
+          dot[i] = fmaf((float)d, qsc[r * (D / 32) + w / 8], dot[i]);
+        }
+      }
+#pragma unroll
+      for (int i = 0; i < RPT; i++) {
+        const int r = r0 + (THREADS / BN) * i;
+        if (r >= valid_rows) break;
+        const int pos = pos0 + r / G;
+        const bool ok = j < s_hi && j <= pos && (p.window_left < 0 || j >= pos - p.window_left);
+        S[r * (BN + 1) + n] = ok ? dot[i] * ksc[n] : -INFINITY;
+      }
+    } else {
       const int n = tid % BN;
       const int j = t0 + n;
       const int* krow = Ks + n * (DW + 4);
@@ -230,7 +314,15 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
       __syncwarp();
       if (active) {
 #pragma unroll
-        for (int k = 0; k < KPT; k++) srow[sub * KPT + k] = e[k];
+        for (int k = 0; k < KPT; k++) {
+          if constexpr (KS) {
+            srow[sub * KPT + k] = e[k];
+          } else {
+            // P with the V scale folded in, as a broadcast half2 for the FP16 P V below.
+            const half2 h = __float2half2_rn(e[k] * vsc[sub * KPT + k]);
+            srow[sub * KPT + k] = *reinterpret_cast<const float*>(&h);
+          }
+        }
         if (sub == 0 && r < valid_rows) {
           const float a = m_old == -INFINITY ? 0.0f : exp2f(m_old - m_new);
           row_a[r] = a;
@@ -249,17 +341,56 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
 #pragma unroll
       for (int c = 0; c < 8; c++) acc[i][c] *= a;
     }
-#pragma unroll(KS ? 2 : 4)
-    for (int n = KS ? rgrp : 0; n < BN; n += KS ? RSTEP : 1) {
-      float v[8];
-      load_v(n, v);
+    if constexpr (!KS) {
+      // P V with half2 FMAs (twice the FP32 rate on Turing), from V as exact FP16 integers (the scale is in P),
+      // summed per tile in FP16 and added to the FP32 accumulators after the tile.
+      half2 acch[NR][4];
+#pragma unroll
+      for (int i = 0; i < NR; i++)
+#pragma unroll
+        for (int c = 0; c < 4; c++) acch[i][c] = __float2half2_rn(0.0f);
+      const half2 off = __float2half2_rn(1152.0f);  // 1024 + 128
+#pragma unroll 4
+      for (int n = 0; n < BN; n++) {
+        // int8 -> FP16: the byte, offset by 128, as the mantissa of 1024 (0x64xx = 1024 + xx), minus 1152.
+        const int2 raw = *reinterpret_cast<const int2*>(Vs + n * D + dcol);
+        const unsigned lo = (unsigned)raw.x ^ 0x80808080u, hi = (unsigned)raw.y ^ 0x80808080u;
+        unsigned u[4] = {__byte_perm(lo, 0x64646464u, 0x4140), __byte_perm(lo, 0x64646464u, 0x4342),
+                         __byte_perm(hi, 0x64646464u, 0x4140), __byte_perm(hi, 0x64646464u, 0x4342)};
+        half2 v2[4];
+#pragma unroll
+        for (int c = 0; c < 4; c++) v2[c] = __hsub2(*reinterpret_cast<const half2*>(&u[c]), off);
+#pragma unroll
+        for (int i = 0; i < NR; i++) {
+          const int r = row_of(i);
+          if (r >= valid_rows) break;
+          const half2 p2 = *reinterpret_cast<const half2*>(&S[r * (BN + 1) + n]);
+#pragma unroll
+          for (int c = 0; c < 4; c++) acch[i][c] = __hfma2(p2, v2[c], acch[i][c]);
+        }
+      }
 #pragma unroll
       for (int i = 0; i < NR; i++) {
-        const int r = row_of(i);
-        if (r >= valid_rows) break;
-        const float pr = S[r * (BN + 1) + n];
 #pragma unroll
-        for (int c = 0; c < 8; c++) acc[i][c] = fmaf(pr, v[c], acc[i][c]);
+        for (int c = 0; c < 4; c++) {
+          const float2 f = __half22float2(acch[i][c]);
+          acc[i][2 * c] += f.x;
+          acc[i][2 * c + 1] += f.y;
+        }
+      }
+    } else {
+#pragma unroll 2
+      for (int n = rgrp; n < BN; n += RSTEP) {
+        float v[8];
+        load_v(n, v);
+#pragma unroll
+        for (int i = 0; i < NR; i++) {
+          const int r = row_of(i);
+          if (r >= valid_rows) break;
+          const float pr = S[r * (BN + 1) + n];
+#pragma unroll
+          for (int c = 0; c < 8; c++) acc[i][c] = fmaf(pr, v[c], acc[i][c]);
+        }
       }
     }
   }
@@ -345,17 +476,17 @@ size_t smem_bytes() {
          3 * ROWS * 4;
 }
 
-template <int D, int ROWS, int BN, bool KS>
+template <int D, int ROWS, int BN, bool KS, bool WIDE = false>
 void launch(const Params& p, int num_tokens, int num_kv_heads, cudaStream_t st) {
   const size_t sm = smem_bytes<D, ROWS, BN>();
   static bool attr = false;
   if (!attr) {
-    cudaFuncSetAttribute(attn_kernel<D, ROWS, BN, KS>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sm);
+    cudaFuncSetAttribute(attn_kernel<D, ROWS, BN, KS, WIDE>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sm);
     attr = true;
   }
   const int BQ = ROWS / p.G;
   const int tiles = num_tokens / BQ + p.num_seqs;
-  attn_kernel<D, ROWS, BN, KS><<<dim3(tiles, num_kv_heads, p.nseg), THREADS, sm, st>>>(p);
+  attn_kernel<D, ROWS, BN, KS, WIDE><<<dim3(tiles, num_kv_heads, p.nseg), THREADS, sm, st>>>(p);
 }
 
 }  // namespace
@@ -392,12 +523,22 @@ void attn_i8(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torc
     p.part_o = part_o.data_ptr<float>(); p.part_ml = part_ml.data_ptr<float>();
   }
   cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
+  // 8-byte loads (see attn_kernel) when the K rows are 8-byte aligned and each head's row holds K, 4 bytes (its
+  // scale in vLLM's layout), V and 4 more bytes.
+  const int64_t ks[3] = {k_cache.stride(0), k_cache.stride(1), k_cache.stride(2)};
+  const bool wide = reinterpret_cast<uintptr_t>(p.kc) % 8 == 0 && (ks[0] | ks[1] | ks[2]) % 8 == 0 &&
+                    p.vc == p.kc + D + 4 && v_cache.stride(0) == ks[0] && v_cache.stride(1) == ks[1] &&
+                    v_cache.stride(2) == ks[2] && (Hk == 1 ? ks[1] : ks[2]) >= 2 * D + 8;
   // Decoding (split into segments) with all query rows of a sequence (max_q tokens x G heads) in 8 rows.
   const bool decode = nseg > 1 && 8 % p.G == 0 && max_q * p.G <= 8;
   if (D == 512) {
-    if (decode) launch<512, 8, 16, true>(p, T, Hk, st); else launch<512, 32, 32, false>(p, T, Hk, st);
+    if (decode) launch<512, 8, 16, true>(p, T, Hk, st);
+    else if (wide) launch<512, 32, 32, false, true>(p, T, Hk, st);
+    else launch<512, 32, 32, false>(p, T, Hk, st);
   } else {
-    if (decode) launch<256, 8, 16, true>(p, T, Hk, st); else launch<256, 64, 32, false>(p, T, Hk, st);
+    if (decode) launch<256, 8, 16, true>(p, T, Hk, st);
+    else if (wide) launch<256, 64, 32, false, true>(p, T, Hk, st);
+    else launch<256, 64, 32, false>(p, T, Hk, st);
   }
   if (nseg > 1) {
     if (D == 512)

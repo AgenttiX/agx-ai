@@ -217,12 +217,22 @@ void launch_gemv(const int4* wq, const half* wd, const int8_t* qa, const half2* 
 // Activation row of slot id: id / a_div (a_div = top_k for the first GEMM, whose input is per token, 1 for the second).
 // Output row: id, scaled by tw[id] if tw is given (the router weights in the second GEMM).
 
+// Output value v of slot id and column n: y[id, n] in fp16, or with out_div > 0 added atomically to the fp32 row
+// id / out_div of y (out_div = top_k: the sum over a token's experts, without the [numel, N] buffer of moe_sum).
+__device__ __forceinline__ void moe_store(half* y, int out_div, int id, int N, int n, float v) {
+  if (out_div)
+    atomicAdd(reinterpret_cast<float*>(y) + (size_t)(id / out_div) * N + n, v);
+  else
+    y[(size_t)id * N + n] = __float2half(v);
+}
+
 // Few rows per expert (decode): each warp computes R outputs for the up to MR rows of its block.
 template <int MR, int R>
 __global__ void moe_gemv_kernel(const int4* __restrict__ wq, const half* __restrict__ wd, const int8_t* __restrict__ qa,
                                 const half2* __restrict__ ds, half* __restrict__ y, const int* __restrict__ sorted_ids,
                                 const int* __restrict__ expert_ids, const int* __restrict__ num_post,
-                                const float* __restrict__ tw, int numel, int a_div, int N, int K, bool slots) {
+                                const float* __restrict__ tw, int numel, int a_div, int out_div, int N, int K,
+                                bool slots) {
   const int mb = blockIdx.y;
   if (mb * MR >= *num_post) return;
   const int e = expert_ids[mb];
@@ -277,7 +287,7 @@ __global__ void moe_gemv_kernel(const int4* __restrict__ wq, const half* __restr
       float v = acc[m][r];
 #pragma unroll
       for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffff, v, o);
-      if (lane == 0 && n0 + r < N) y[(size_t)ids[m] * N + n0 + r] = __float2half(v * scale);
+      if (lane == 0 && n0 + r < N) moe_store(y, out_div, ids[m], N, n0 + r, v * scale);
     }
   }
 }
@@ -290,7 +300,8 @@ __global__ void __launch_bounds__(256) moe_gemm_kernel(const int4* __restrict__ 
                                                        half* __restrict__ y, const int* __restrict__ sorted_ids,
                                                        const int* __restrict__ expert_ids,
                                                        const int* __restrict__ num_post, const float* __restrict__ tw,
-                                                       int numel, int a_div, int N, int K, int e_lo, int e_hi) {
+                                                       int numel, int a_div, int out_div, int N, int K, int e_lo,
+                                                       int e_hi) {
   constexpr int BMT = 16 * TM;
   constexpr int AWT = BGT * 8, WWT = BGT * 4;
   __shared__ int As[BMT][AWT + 4];
@@ -377,13 +388,13 @@ __global__ void __launch_bounds__(256) moe_gemm_kernel(const int4* __restrict__ 
     if (id < 0) continue;
     const float scale = tw ? tw[id] : 1.0f;
 #pragma unroll
-    for (int j = 0; j < 4; j++) y[(size_t)id * N + n_base + tx + 16 * j] = __float2half(acc[i][j] * scale);
+    for (int j = 0; j < 4; j++) moe_store(y, out_div, id, N, n_base + tx + 16 * j, acc[i][j] * scale);
   }
 }
 
 template <int MR>
 void launch_moe_gemv(const int4* wq, const half* wd, const int8_t* qa, const half2* ds, half* y, const int* sorted,
-                     const int* eids, const int* npost, const float* tw, int numel, int a_div, int N, int K,
+                     const int* eids, const int* npost, const float* tw, int numel, int a_div, int out_div, int N, int K,
                      int nblocks, cudaStream_t st, bool slots = false) {
   // Zero-copy reads from pinned host memory: 5.9-6.0 GB/s over PCIe 4.0 x4 on the T550, the link rate, with up to
   // ~8 GiB pinned (2 or 4 times as many rows per warp, or 8 warps per block, were 5-15 % slower); see w4a8_moe_dma
@@ -391,20 +402,20 @@ void launch_moe_gemv(const int4* wq, const half* wd, const int8_t* qa, const hal
   constexpr int R = MR <= 2 ? 4 : 2;
   constexpr int warps = 4;
   const dim3 grid((N + warps * R - 1) / (warps * R), nblocks);
-  moe_gemv_kernel<MR, R><<<grid, warps * 32, 0, st>>>(wq, wd, qa, ds, y, sorted, eids, npost, tw, numel, a_div, N, K,
+  moe_gemv_kernel<MR, R><<<grid, warps * 32, 0, st>>>(wq, wd, qa, ds, y, sorted, eids, npost, tw, numel, a_div, out_div, N, K,
                                                                slots);
 }
 
 template <int TM>
 void launch_moe_gemm(const int4* wq, const half* wd, const int8_t* qa, const half2* ds, half* y, const int* sorted,
-                     const int* eids, const int* npost, const float* tw, int numel, int a_div, int N, int K,
+                     const int* eids, const int* npost, const float* tw, int numel, int a_div, int out_div, int N, int K,
                      int nblocks, cudaStream_t st, int e_lo = 0, int e_hi = 1 << 30) {
   const dim3 grid(N / BN, nblocks);
   if ((K / QK) % 4 == 0)
-    moe_gemm_kernel<TM, 4><<<grid, 256, 0, st>>>(wq, wd, qa, ds, y, sorted, eids, npost, tw, numel, a_div, N, K,
+    moe_gemm_kernel<TM, 4><<<grid, 256, 0, st>>>(wq, wd, qa, ds, y, sorted, eids, npost, tw, numel, a_div, out_div, N, K,
                                                  e_lo, e_hi);
   else
-    moe_gemm_kernel<TM, 2><<<grid, 256, 0, st>>>(wq, wd, qa, ds, y, sorted, eids, npost, tw, numel, a_div, N, K,
+    moe_gemm_kernel<TM, 2><<<grid, 256, 0, st>>>(wq, wd, qa, ds, y, sorted, eids, npost, tw, numel, a_div, out_div, N, K,
                                                  e_lo, e_hi);
 }
 
@@ -424,7 +435,7 @@ constexpr int kStageExperts = 8;
 
 template <int TM>
 void moe_gemm_staged(const int4* wq, const half* wd, const int8_t* qa, const half2* ds, half* y, const int* sorted,
-                     const int* eids, const int* npost, const float* tw, int numel, int a_div, int N, int K,
+                     const int* eids, const int* npost, const float* tw, int numel, int a_div, int out_div, int N, int K,
                      int nblocks, int E, const torch::Tensor& like, cudaStream_t st) {
   const size_t wbytes = (size_t)N * (K / QK) * 16, dbytes = (size_t)N * (K / QK) * 2;
   const size_t stage_bytes = kStageExperts * (wbytes + dbytes);
@@ -452,7 +463,7 @@ void moe_gemm_staged(const int4* wq, const half* wd, const int8_t* qa, const hal
     cudaEventRecord(ready[b], copy.stream());
     cudaStreamWaitEvent(st, ready[b], 0);
     launch_moe_gemm<TM>(reinterpret_cast<const int4*>(sw), reinterpret_cast<const half*>(sd), qa, ds, y, sorted, eids,
-                        npost, tw, numel, a_div, N, K, nblocks, st, e0, e0 + ne);
+                        npost, tw, numel, a_div, out_div, N, K, nblocks, st, e0, e0 + ne);
     cudaEventRecord(done[b], st);
   }
   // Destroying recorded events is allowed: their resources are released once they complete.
@@ -507,14 +518,18 @@ torch::Tensor w4a8_linear(torch::Tensor x, torch::Tensor wq, torch::Tensor wd) {
 // Fused MoE GEMM: x [Mx, K] fp16, wq [E, N, K / 8] int32 (q4_0 blocks), wd [E, N, K / 32] fp16, y [numel, N] fp16
 // (written for the valid slots only), sorted_ids / expert_ids / num_post from moe_align_block_size(block_size),
 // tw: optional float [numel] router weights. block_size: 1-8 = GEMV with that many rows per block, 64 or 128 = GEMM.
+// out_div > 0: y is float [numel / out_div, N] instead, to which each slot's row is added (atomically, y must be
+// zeroed first): the sum over the top_k = out_div experts of each token.
 void w4a8_moe(torch::Tensor x, torch::Tensor wq, torch::Tensor wd, torch::Tensor y, torch::Tensor sorted_ids,
               torch::Tensor expert_ids, torch::Tensor num_post, c10::optional<torch::Tensor> tw, int64_t a_div,
-              int64_t block_size) {
+              int64_t block_size, int64_t out_div) {
   TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2);
   const c10::cuda::OptionalCUDAGuard guard(x.device());
   x = x.contiguous();
-  const int Mx = x.size(0), K = x.size(1), N = wq.size(1), numel = y.size(0);
+  const int Mx = x.size(0), K = x.size(1), N = wq.size(1), od = (int)out_div;
+  const int numel = od > 0 ? y.size(0) * od : y.size(0);
   TORCH_CHECK(K % 64 == 0 && wq.dim() == 3 && wq.size(2) == K / 8 && wd.size(1) == N && wd.size(2) == K / QK);
+  TORCH_CHECK(y.scalar_type() == (od > 0 ? at::kFloat : at::kHalf), "y must be float32 with out_div, else float16");
   TORCH_CHECK(y.size(1) == N && y.is_contiguous() && sorted_ids.scalar_type() == at::kInt &&
               expert_ids.scalar_type() == at::kInt);
   if (Mx == 0) return;
@@ -539,8 +554,8 @@ void w4a8_moe(torch::Tensor x, torch::Tensor wq, torch::Tensor wd, torch::Tensor
     t = tw->data_ptr<float>();
   }
   const int ad = (int)a_div;
-#define AGX_MOE_ARGS w, d, a, s, o, si, ei, np, t, numel, ad, N, K, nblocks, st
-#define AGX_MOE_ARGS_STAGED w, d, a, s, o, si, ei, np, t, numel, ad, N, K, nblocks, (int)wq.size(0), x, st
+#define AGX_MOE_ARGS w, d, a, s, o, si, ei, np, t, numel, ad, od, N, K, nblocks, st
+#define AGX_MOE_ARGS_STAGED w, d, a, s, o, si, ei, np, t, numel, ad, od, N, K, nblocks, (int)wq.size(0), x, st
   switch (block_size) {
     case 1: launch_moe_gemv<1>(AGX_MOE_ARGS); break;
     case 2: launch_moe_gemv<2>(AGX_MOE_ARGS); break;
@@ -680,7 +695,7 @@ void w4a8_moe_dma(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch
   half* y1p = reinterpret_cast<half*>(y1.data_ptr());
 #define AGX_GEMV(MR, W, D, Y, T, AD, NN, KK) \
   launch_moe_gemv<MR>(reinterpret_cast<const int4*>(W), reinterpret_cast<const half*>(D), qp, dp, Y, si, ei, np, T, \
-                      numel, AD, NN, KK, nblocks, st, true)
+                      numel, AD, 0, NN, KK, nblocks, st, true)
   switch (block_size) {
     case 1: AGX_GEMV(1, sw13, sd13, y1p, nullptr, (int)top_k, N13, K); break;
     case 2: AGX_GEMV(2, sw13, sd13, y1p, nullptr, (int)top_k, N13, K); break;

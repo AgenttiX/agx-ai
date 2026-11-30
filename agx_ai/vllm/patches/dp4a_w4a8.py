@@ -83,13 +83,17 @@ def dp4a_w4a8_moe(
     tw: torch.Tensor | None,
     a_div: int,
     block_size: int,
+    out_div: int = 0,
 ) -> None:
-    """The int4 experts of the blocks of moe_align_block_size() into y (GEMV or GEMM by block_size)."""
-    _load_ext().w4a8_moe(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size)
+    """The int4 experts of the blocks of moe_align_block_size() into y (GEMV or GEMM by block_size).
+
+    With out_div > 0, y is float32 [numel / out_div, N], zeroed, and each slot's row is added to its row id / out_div.
+    """
+    _load_ext().w4a8_moe(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div)
 
 
 @dp4a_w4a8_moe.register_fake
-def _(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size):
+def _(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div=0):
     return None
 
 
@@ -195,6 +199,19 @@ class Dp4aW4A8LinearKernel(MPLinearKernel):
         if k % 64 != 0 or n % 64 != 0:
             return False, "the input and output features must be multiples of 64"
         return True, None
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        """Compile the JIT kernels already when the model is created, before its weights fill the RAM.
+
+        With the experts in pinned host memory, nvcc can otherwise run out of memory (e.g. after an update of torch,
+        which invalidates the cache in TORCH_EXTENSIONS_DIR).
+        """
+        super().__init__(*args, **kwargs)  # pyrefly: ignore[bad-argument-type]
+        _load_ext()
+        if os.environ.get("VLLM_CUDA_CORE_ATTN", "0") == "1":
+            from vllm.v1.attention.ops import attn_i8  # pyrefly: ignore[missing-import]
+
+            attn_i8._load()  # noqa: SLF001
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
         """Repack the weights into q4_0 blocks and the scales to fp16."""

@@ -3,8 +3,8 @@
 """agx-ai patch: paged attention over the int8 per-token-head KV cache on CUDA cores (attn_i8.cu next to this file).
 
 For NVIDIA GPUs whose tensor cores are missing or slow, e.g. the T550 (TU117, sm_75): Triton's tl.dot compiles to
-mma.sync, which runs there at ~0.4 TFLOPS, while this kernel uses dp4a for Q K^T and FP32 FMAs for P V. Opt-in with
-VLLM_CUDA_CORE_ATTN=1; unified_attention() of the Triton backend calls it for the cases it supports (int8
+mma.sync, which runs there at ~0.4 TFLOPS, while this kernel uses dp4a for Q K^T and FP32 or FP16 FMAs for P V.
+Opt-in with VLLM_CUDA_CORE_ATTN=1; unified_attention() of the Triton backend calls it for the cases it supports (int8
 per-token-head KV cache, FP16 queries, head size 256 or 512, causal attention with an optional sliding window, no
 softcap, sinks, ALiBi or multimodal prefix) and falls back to the Triton kernel otherwise. Compiled on first use with
 torch's JIT extension loader (cached in TORCH_EXTENSIONS_DIR).

@@ -1,7 +1,7 @@
 diff -ruN a/config/vllm.py b/config/vllm.py
 --- a/config/vllm.py
 +++ b/config/vllm.py
-@@ -1287,6 +1287,10 @@
+@@ -1245,6 +1245,10 @@
              return
          if self.model_config is not None and (self.model_config.enable_cumem_allocator):
              return
@@ -15,7 +15,7 @@ diff -ruN a/config/vllm.py b/config/vllm.py
 diff -ruN a/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py b/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py
 --- a/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py
 +++ b/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py
-@@ -1855,6 +1855,21 @@
+@@ -2021,6 +2021,21 @@
                  reachable_boundaries = (req.num_prompt_tokens - 1,)
                  if req.shared_prefix_boundary:
                      reachable_boundaries += (req.shared_prefix_boundary,)
@@ -40,7 +40,7 @@ diff -ruN a/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py b/di
 diff -ruN a/envs.py b/envs.py
 --- a/envs.py
 +++ b/envs.py
-@@ -1221,6 +1221,15 @@
+@@ -1283,6 +1283,16 @@
          if "VLLM_DISABLED_KERNELS" not in os.environ
          else os.environ["VLLM_DISABLED_KERNELS"].split(",")
      ),
@@ -49,6 +49,7 @@ diff -ruN a/envs.py b/envs.py
 +    # exllama's qzeros), and was otherwise reused after switching to another one ("KeyError: 'qzeros'").
 +    "VLLM_DP4A_W4A8": lambda: os.getenv("VLLM_DP4A_W4A8", "0"),
 +    "VLLM_DP4A_CPU_MOE": lambda: os.getenv("VLLM_DP4A_CPU_MOE", "0"),
++    "VLLM_GEMMA4_SHARED_MLP": lambda: os.getenv("VLLM_GEMMA4_SHARED_MLP", ""),
 +    "VLLM_CUDA_CORE_ATTN": lambda: os.getenv("VLLM_CUDA_CORE_ATTN", "0"),
 +    "VLLM_CUDA_CORE_ATTN_SEGMENTS": lambda: os.getenv("VLLM_CUDA_CORE_ATTN_SEGMENTS", "16"),
 +    "VLLM_EXLLAMA_ROW_CHUNK": lambda: os.getenv("VLLM_EXLLAMA_ROW_CHUNK", "0"),
@@ -69,7 +70,7 @@ diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/l
  from vllm.model_executor.kernels.linear.mixed_precision.exllama import (
      ExllamaLinearKernel,
  )
-@@ -538,6 +541,8 @@
+@@ -539,6 +542,8 @@
  # in priority/performance order (when available)
  _POSSIBLE_KERNELS: dict[PlatformEnum, list[type[MPLinearKernel]]] = {
      PlatformEnum.CUDA: [
@@ -124,7 +125,7 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
  class ExllamaLinearKernel(MPLinearKernel):
      SUPPORTED_QUANT_TYPES = [scalar_types.uint4b8, scalar_types.uint8b128]
      # In theory supports `scalar_types.uint2b2, scalar_types.uint3b4` too but
-@@ -118,6 +147,30 @@
+@@ -126,6 +155,30 @@
          # Repack weights and scales for Machete
          self._transform_param(layer, self.w_q_name, transform_w_q)
          self._transform_param(layer, self.w_s_name, transform_w_s)
@@ -155,7 +156,7 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
  
      def apply_weights(
          self,
-@@ -137,9 +190,25 @@
+@@ -145,9 +198,25 @@
          use_v2_format = False
  
          assert w_zp is not None, "Zero points are required by Exllama"
@@ -187,7 +188,7 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
 diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor/layers/fused_moe/oracle/int_wna16.py
 --- a/model_executor/layers/fused_moe/oracle/int_wna16.py
 +++ b/model_executor/layers/fused_moe/oracle/int_wna16.py
-@@ -63,6 +63,8 @@
+@@ -67,6 +67,8 @@
      XPU = "XPU"
      EMULATION = "EMULATION"
      RDNA3 = "RDNA3"
@@ -196,7 +197,7 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
  
  
  def backend_to_kernel_cls(
-@@ -119,6 +121,12 @@
+@@ -123,6 +125,12 @@
          )
  
          return [Rdna3WNA16Experts]
@@ -209,7 +210,7 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
      else:
          raise ValueError(f"Unknown WNA16 MoE backend: {backend.value}")
  
-@@ -131,6 +139,9 @@
+@@ -135,6 +143,9 @@
          return [WNA16MoEBackend.XPU]
  
      backends = [
@@ -219,7 +220,7 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
          # Native HIP kernel, gated on gfx1100 by _supports_current_device().
          WNA16MoEBackend.RDNA3,
          WNA16MoEBackend.FLASHINFER_TRTLLM,
-@@ -154,6 +165,20 @@
+@@ -178,6 +189,20 @@
      if backend == WNA16MoEBackend.FLASHINFER_TRTLLM and (may_have_zp or may_have_bias):
          return "zero points and bias are not supported"
  
@@ -240,7 +241,7 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
      if backend == WNA16MoEBackend.RDNA3:
          if not isinstance(quant_config, QuantizationArgs):
              return "only compressed-tensors checkpoints are supported"
-@@ -453,6 +478,8 @@
+@@ -442,6 +467,8 @@
          Int4EmulationTritonExperts,
          Rdna3WNA16Experts,
      )
@@ -249,9 +250,9 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
      if backend == WNA16MoEBackend.HUMMING:
          allowed_experts += tuple(backend_to_kernel_cls(WNA16MoEBackend.HUMMING))
      assert experts_cls in allowed_experts
-@@ -613,9 +640,9 @@
-     4. Permute scales (and optionally extract INT8 global scales).
-     5. Permute bias tensors.
+@@ -570,9 +597,9 @@
+     3. Permute scales.
+     4. Permute bias tensors.
      """
 -    # Canonical N-first → K-first for Marlin.
 -    w13_qweight = w13_qweight.transpose(1, 2).contiguous()
@@ -262,25 +263,7 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
      w13_scales = w13_scales.transpose(1, 2).contiguous()
      w2_scales = w2_scales.transpose(1, 2).contiguous()
      if w13_qzeros is not None:
-@@ -634,16 +661,12 @@
-     w13_bias_out: torch.Tensor | None = None
-     w2_bias_out: torch.Tensor | None = None
- 
--    # --- FP8 weight / scale adjustment ---
-+    # --- FP8 scale adjustment ---
-     if input_dtype == torch.float8_e4m3fn:
-         # NOTE: for non-zp quantization format only
--        marlin_w13_qweight = ops.marlin_int4_fp8_preprocess(w13_qweight, inplace=False)
--        marlin_w2_qweight = ops.marlin_int4_fp8_preprocess(w2_qweight, inplace=False)
-         marlin_w13_scales = w13_scales.data * 512
-         marlin_w2_scales = w2_scales.data * 512
-     else:
--        marlin_w13_qweight = w13_qweight
--        marlin_w2_qweight = w2_qweight
-         marlin_w13_scales = w13_scales
-         marlin_w2_scales = w2_scales
- 
-@@ -652,8 +675,6 @@
+@@ -592,8 +619,6 @@
      N = layer.intermediate_size_per_partition
      padded_N = marlin_moe_padded_intermediate(N, group_size)
      if padded_N != N:
@@ -289,7 +272,7 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
          marlin_w13_scales = _pad_w13_shard_cols(marlin_w13_scales, N, padded_N)
          if group_size > 0:
              marlin_w2_scales = _pad_rows(marlin_w2_scales, padded_N // group_size)
-@@ -666,21 +687,26 @@
+@@ -606,19 +631,23 @@
          if w13_bias is not None:
              w13_bias = _pad_w13_bias(w13_bias, N, padded_N)
  
@@ -299,20 +282,16 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
 -        marlin_w13_qweight.shape[1] * pack_factor,
 -        marlin_w13_qweight.shape[2],
 -        num_bits,
--        is_a_8bit=is_a_8bit,
 -    )
 -    marlin_w2_qweight = ops.gptq_marlin_moe_repack(
 -        marlin_w2_qweight,
 -        marlin_w2_qweight.shape[1] * pack_factor,
 -        marlin_w2_qweight.shape[2],
 -        num_bits,
--        is_a_8bit=is_a_8bit,
 -    )
-+    # --- Transpose, FP8-preprocess, pad and repack the weights ---
++    # --- Transpose, pad and repack the weights ---
 +    def repack(qweight: torch.Tensor, is_w13: bool) -> torch.Tensor:
 +        qweight = qweight.transpose(1, 2).contiguous()
-+        if input_dtype == torch.float8_e4m3fn:
-+            qweight = ops.marlin_int4_fp8_preprocess(qweight, inplace=False)
 +        if padded_N != N:
 +            if is_w13:
 +                qweight = _pad_w13_shard_cols(qweight, N, padded_N)
@@ -323,7 +302,6 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
 +            qweight.shape[1] * pack_factor,
 +            qweight.shape[2],
 +            num_bits,
-+            is_a_8bit=is_a_8bit,
 +        )
 +
 +    marlin_w13_qweight = repack(w13_qweight, is_w13=True)
@@ -331,7 +309,7 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
  
      # --- Permute scales ---
      marlin_w13_scales = marlin_moe_permute_scales(
-@@ -1660,6 +1686,13 @@
+@@ -1531,6 +1560,13 @@
                  w13_bias,
                  w2_bias,
              )
@@ -348,7 +326,7 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
 diff -ruN a/model_executor/layers/quantization/auto_gptq.py b/model_executor/layers/quantization/auto_gptq.py
 --- a/model_executor/layers/quantization/auto_gptq.py
 +++ b/model_executor/layers/quantization/auto_gptq.py
-@@ -626,17 +626,28 @@
+@@ -664,17 +664,28 @@
              layer.register_parameter("w2_bias", None)
              w2_bias = None
  
@@ -399,7 +377,7 @@ diff -ruN a/model_executor/model_loader/utils.py b/model_executor/model_loader/u
  
  logger = init_logger(__name__)
  
-@@ -223,7 +226,12 @@
+@@ -224,7 +227,12 @@
          return
  
      cpu_params: set[str] = set()
@@ -413,7 +391,7 @@ diff -ruN a/model_executor/model_loader/utils.py b/model_executor/model_loader/u
  
      # Store which parameters are on CPU and move them to the GPU
      for name, p in module.named_parameters():
-@@ -231,7 +239,7 @@
+@@ -232,7 +240,7 @@
              cpu_params.add(name)
              p.data = p.data.to(target_device)
          if getattr(p, "_vllm_is_uva_offloaded", False):
@@ -422,7 +400,7 @@ diff -ruN a/model_executor/model_loader/utils.py b/model_executor/model_loader/u
          # Parameters already on target device are not touched
  
      try:
-@@ -251,12 +259,15 @@
+@@ -252,12 +260,15 @@
  
              # parameter is UVA offloaded, but was replaced with a new device tensor
              # re-offload it to CPU using UVA
@@ -446,7 +424,195 @@ diff -ruN a/model_executor/model_loader/utils.py b/model_executor/model_loader/u
 diff -ruN a/model_executor/models/gemma4.py b/model_executor/models/gemma4.py
 --- a/model_executor/models/gemma4.py
 +++ b/model_executor/models/gemma4.py
-@@ -1010,6 +1010,13 @@
+@@ -579,6 +579,62 @@
+         return output
+ 
+ 
++def _gemma4_shared_mlp() -> bool:
++    """agx-ai patch: whether the dense MLP runs as the MoE layer's shared experts."""
++    import os
++
++    value = os.environ.get("VLLM_GEMMA4_SHARED_MLP", "")
++    if value:
++        return value == "1"
++    return os.environ.get("VLLM_DP4A_CPU_MOE", "0") == "1"
++
++
++def _eager_rms_norm(norm: RMSNorm, x: torch.Tensor) -> torch.Tensor:
++    """agx-ai patch: norm(x) with vLLM's CUDA kernel where possible.
++
++    For the norms that run inside the MoE layer's opaque custom op, i.e. eagerly: the native implementation, which
++    vLLM selects when it compiles the model with Inductor, then allocates FP32 temporaries (5 x 2 bytes per input
++    element, 110 MB for a prefill chunk of 2048 tokens of Gemma 4 26B-A4B) and is slower.
++    """
++    if (
++        x.is_cuda
++        and norm.has_weight
++        and norm.variance_size_override is None
++        and x.dtype == norm.weight.dtype
++    ):
++        x = x.contiguous()
++        out = torch.empty_like(x)
++        torch.ops._C.rms_norm(out, x, norm.weight, norm.variance_epsilon)
++        return out
++    return norm(x)
++
++
++class _Gemma4EagerRMSNorm(nn.Module):
++    """agx-ai patch: a decoder layer's RMSNorm with _eager_rms_norm (routed_output_transform of the MoE layer)."""
++
++    def __init__(self, norm: RMSNorm):
++        super().__init__()
++        self._norm_ref = (norm,)
++
++    def forward(self, x: torch.Tensor) -> torch.Tensor:
++        return _eager_rms_norm(self._norm_ref[0], x)
++
++
++class _Gemma4SharedMLP(nn.Module):
++    """agx-ai patch: post_ff_norm_1(mlp(pre_ff_norm(x))) as the shared experts of the MoE layer.
++
++    The modules are the decoder layer's own, held in a tuple so that they are not registered (and named) twice.
++    """
++
++    def __init__(self, pre_norm: RMSNorm, mlp: nn.Module, post_norm: RMSNorm):
++        super().__init__()
++        self._modules_ref = (pre_norm, mlp, post_norm)
++
++    def forward(self, x: torch.Tensor) -> torch.Tensor:
++        pre_norm, mlp, post_norm = self._modules_ref
++        return _eager_rms_norm(post_norm, mlp(_eager_rms_norm(pre_norm, x)))
++
++
+ class Gemma4DecoderLayer(nn.Module):
+     def __init__(
+         self,
+@@ -655,6 +711,7 @@
+         self.post_feedforward_layernorm_1: RMSNorm | None
+         self.post_feedforward_layernorm_2: RMSNorm | None
+         self.pre_feedforward_layernorm_2: RMSNorm | None
++        self.shared_mlp_in_moe = False
+         if self.enable_moe_block:
+             self.router = Gemma4Router(
+                 config,
+@@ -665,6 +722,34 @@
+             intermediate_size = getattr_iter(config, names)
+             if intermediate_size is None:
+                 raise ValueError("Gemma4 MoE requires an expert intermediate size")
++            # Created before the experts, so that their parameters keep these
++            # names when the experts reference them (see below).
++            self.post_feedforward_layernorm_1 = RMSNorm(
++                config.hidden_size, eps=config.rms_norm_eps
++            )
++            self.post_feedforward_layernorm_2 = RMSNorm(
++                config.hidden_size, eps=config.rms_norm_eps
++            )
++            self.pre_feedforward_layernorm_2 = RMSNorm(
++                config.hidden_size, eps=config.rms_norm_eps
++            )
++            # agx-ai patch: the dense MLP as the shared experts of the MoE
++            # layer, so that the MoE runner overlaps it with the routed
++            # experts on its auxiliary stream (up to
++            # VLLM_SHARED_EXPERTS_STREAM_TOKEN_THRESHOLD tokens), e.g. with
++            # the experts computed on the CPU (VLLM_DP4A_CPU_MOE=1). The
++            # runner adds post_ff_norm_1(mlp(pre_ff_norm(x))) and
++            # post_ff_norm_2(experts(...)). VLLM_GEMMA4_SHARED_MLP=1/0; by
++            # default on with VLLM_DP4A_CPU_MOE=1. Not with tensor parallelism
++            # (the dense MLP reduces its own output).
++            shared_mlp = None
++            if _gemma4_shared_mlp() and get_tensor_model_parallel_world_size() == 1:
++                self.shared_mlp_in_moe = True
++                shared_mlp = _Gemma4SharedMLP(
++                    self.pre_feedforward_layernorm,
++                    self.mlp,
++                    self.post_feedforward_layernorm_1,
++                )
+             self.experts = FusedMoEFactory(
+                 num_experts=config.num_experts,
+                 top_k=config.top_k_experts,
+@@ -675,15 +760,12 @@
+                 prefix=f"{prefix}.experts",
+                 custom_routing_function=self.router.routing_function,
+                 activation="gelu_tanh",
+-            )
+-            self.post_feedforward_layernorm_1 = RMSNorm(
+-                config.hidden_size, eps=config.rms_norm_eps
+-            )
+-            self.post_feedforward_layernorm_2 = RMSNorm(
+-                config.hidden_size, eps=config.rms_norm_eps
+-            )
+-            self.pre_feedforward_layernorm_2 = RMSNorm(
+-                config.hidden_size, eps=config.rms_norm_eps
++                shared_experts=shared_mlp,
++                routed_output_transform=(
++                    _Gemma4EagerRMSNorm(self.post_feedforward_layernorm_2)
++                    if shared_mlp is not None
++                    else None
++                ),
+             )
+         else:
+             self.router = None
+@@ -755,28 +837,41 @@
+         hidden_states = hidden_states + residual
+         residual = hidden_states
+ 
+-        # MLP runs unconditionally (same inputs for MoE and non-MoE)
+-        hidden_states = self.pre_feedforward_layernorm(hidden_states)
+-        hidden_states = self.mlp(hidden_states)
+-
+-        if self.enable_moe_block:
+-            assert self.post_feedforward_layernorm_1 is not None
++        if self.shared_mlp_in_moe:
++            # agx-ai patch: the dense MLP inside the MoE layer (see __init__).
++            assert self.experts is not None and self.router is not None
+             assert self.pre_feedforward_layernorm_2 is not None
+-            assert self.router is not None
+-            assert self.experts is not None
+-            assert self.post_feedforward_layernorm_2 is not None
+-            hidden_states_1 = self.post_feedforward_layernorm_1(hidden_states)
+-
+-            hidden_states_2 = self.pre_feedforward_layernorm_2(residual)
+             router_logits = self.router(residual)
+-            hidden_states_2 = self.experts(hidden_states_2, router_logits)
+-            hidden_states_2 = self.post_feedforward_layernorm_2(hidden_states_2)
++            hidden_states = self.experts(
++                self.pre_feedforward_layernorm_2(residual),
++                router_logits,
++                shared_experts_input=residual,
++            )
++            hidden_states = self.post_feedforward_layernorm(hidden_states)
++            hidden_states = hidden_states + residual
++        else:
++            # MLP runs unconditionally (same inputs for MoE and non-MoE)
++            hidden_states = self.pre_feedforward_layernorm(hidden_states)
++            hidden_states = self.mlp(hidden_states)
++
++            if self.enable_moe_block:
++                assert self.post_feedforward_layernorm_1 is not None
++                assert self.pre_feedforward_layernorm_2 is not None
++                assert self.router is not None
++                assert self.experts is not None
++                assert self.post_feedforward_layernorm_2 is not None
++                hidden_states_1 = self.post_feedforward_layernorm_1(hidden_states)
++
++                hidden_states_2 = self.pre_feedforward_layernorm_2(residual)
++                router_logits = self.router(residual)
++                hidden_states_2 = self.experts(hidden_states_2, router_logits)
++                hidden_states_2 = self.post_feedforward_layernorm_2(hidden_states_2)
+ 
+-            # Combine MLP and MoE outputs
+-            hidden_states = hidden_states_1 + hidden_states_2
++                # Combine MLP and MoE outputs
++                hidden_states = hidden_states_1 + hidden_states_2
+ 
+-        hidden_states = self.post_feedforward_layernorm(hidden_states)
+-        hidden_states = hidden_states + residual
++            hidden_states = self.post_feedforward_layernorm(hidden_states)
++            hidden_states = hidden_states + residual
+ 
+         # Apply PLE (Per-Layer Embedding) if configured
+         if per_layer_input is not None and self.per_layer_input_gate is not None:
+@@ -1032,6 +1127,13 @@
              quant_config=quant_config,
              prefix=f"{prefix}.embed_tokens",
          )
@@ -460,7 +626,7 @@ diff -ruN a/model_executor/models/gemma4.py b/model_executor/models/gemma4.py
  
          # Per-Layer Embedding (PLE) components
          self.embed_tokens_per_layer: VocabParallelEmbedding | None
-@@ -1026,6 +1033,14 @@
+@@ -1048,6 +1150,14 @@
                  quant_config=quant_config,
                  prefix=f"{prefix}.embed_tokens_per_layer",
              )
@@ -478,7 +644,7 @@ diff -ruN a/model_executor/models/gemma4.py b/model_executor/models/gemma4.py
 diff -ruN a/model_executor/models/qwen3_5_mtp.py b/model_executor/models/qwen3_5_mtp.py
 --- a/model_executor/models/qwen3_5_mtp.py
 +++ b/model_executor/models/qwen3_5_mtp.py
-@@ -81,9 +81,12 @@
+@@ -83,9 +83,12 @@
          self.mtp_start_layer_idx = config.num_hidden_layers
          self.num_mtp_layers = getattr(config, "mtp_num_hidden_layers", 1)
  
@@ -494,7 +660,7 @@ diff -ruN a/model_executor/models/qwen3_5_mtp.py b/model_executor/models/qwen3_5
 diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
 --- a/model_executor/models/qwen3_5.py
 +++ b/model_executor/models/qwen3_5.py
-@@ -108,6 +108,28 @@
+@@ -106,6 +106,28 @@
  logger = init_logger(__name__)
  
  
@@ -523,7 +689,7 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
  class Qwen3_5ProcessingInfo(Qwen3VLProcessingInfo):
      def get_hf_config(self):
          return self.ctx.get_hf_config(Qwen3_5Config)
-@@ -248,9 +270,12 @@
+@@ -246,9 +268,12 @@
  
          self.vocab_size = config.vocab_size
  
@@ -536,7 +702,7 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
          )
  
          def get_layer(prefix: str):
-@@ -511,13 +536,7 @@
+@@ -509,13 +534,7 @@
          self.multiscale_dim = self.visual_dim * self.deepstack_num_level
  
          with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -551,7 +717,7 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
  
          with self._mark_language_model(vllm_config):
              self.language_model = Qwen3_5ForCausalLM(
-@@ -734,13 +753,7 @@
+@@ -732,13 +751,7 @@
          self.multiscale_dim = self.visual_dim * self.deepstack_num_level
  
          with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -629,7 +795,7 @@ diff -ruN a/models/qwen4_exp/common/ngram_embedding.py b/models/qwen4_exp/common
  
  from .ple import PLEVocabParallelEmbedding
  
-@@ -671,13 +674,7 @@
+@@ -701,13 +704,7 @@
          dtype: torch.dtype,
      ) -> torch.Tensor:
          """Allocate the complete PLE weight directly in pinned CPU memory."""
@@ -647,7 +813,7 @@ diff -ruN a/models/qwen4_exp/common/ngram_embedding.py b/models/qwen4_exp/common
 diff -ruN a/models/qwen4_exp/nvidia/model.py b/models/qwen4_exp/nvidia/model.py
 --- a/models/qwen4_exp/nvidia/model.py
 +++ b/models/qwen4_exp/nvidia/model.py
-@@ -88,6 +88,7 @@
+@@ -87,6 +87,7 @@
  from .ops.cute_dsl.hc_down_silu import request_hc_down_silu_warmup
  from .ple_layer import Qwen4ExpPLELayer
  from .qsa import Qwen4ExpQSAAttention
@@ -655,27 +821,27 @@ diff -ruN a/models/qwen4_exp/nvidia/model.py b/models/qwen4_exp/nvidia/model.py
  
  # Transformers v5.18 renamed `qwen_sparse_attention` to `indexed_attention`
  # TODO: Delete qwen_... once Transformers 5.18.0 is the minimum required version.
-@@ -427,6 +428,11 @@
-             and getattr(config, "indexer_n_heads", None) is not None
-         )
-         self.embed_tokens = VocabParallelEmbedding(self.vocab_size, config.hidden_size)
-+        # make_layers() offloads only the decoder layers; the embedding is only
-+        # looked up, so it can be offloaded too (cpu_offload_params: embed_tokens).
-+        from vllm.model_executor.offloader import get_offloader
+@@ -450,6 +451,11 @@
+             self.embed_tokens = VocabParallelEmbedding(
+                 self.vocab_size, config.hidden_size
+             )
++            # make_layers() offloads only the decoder layers; the embedding is only
++            # looked up, so it can be offloaded too (cpu_offload_params: embed_tokens).
++            from vllm.model_executor.offloader import get_offloader
 +
-+        get_offloader().wrap_modules(iter([self.embed_tokens]), f"{prefix}.embed_tokens")
++            get_offloader().wrap_modules(iter([self.embed_tokens]), f"{prefix}.embed_tokens")
+         else:
+             self.embed_tokens = PPMissingLayer()
  
-         def get_layer(prefix: str) -> Qwen4ExpDecoderLayer:
-             layer_idx = extract_layer_index(prefix)
-@@ -730,6 +736,7 @@
-         self.lm_head = ParallelLMHead(
-             config.vocab_size,
-             config.hidden_size,
-+            quant_config=vllm_config.quant_config,
-             prefix=maybe_prefix(prefix, "lm_head"),
-         )
-         self.logits_processor = LogitsProcessor(config.vocab_size)
-@@ -994,13 +1001,22 @@
+@@ -755,6 +761,7 @@
+             self.lm_head = ParallelLMHead(
+                 config.vocab_size,
+                 config.hidden_size,
++                quant_config=vllm_config.quant_config,
+                 prefix=maybe_prefix(prefix, "lm_head"),
+             )
+         else:
+@@ -1015,13 +1022,22 @@
              self._tokenizer = cached_tokenizer_from_config(vllm_config.model_config)
  
              with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -708,9 +874,9 @@ diff -ruN a/models/qwen4_exp/nvidia/model.py b/models/qwen4_exp/nvidia/model.py
 diff -ruN a/utils/torch_utils.py b/utils/torch_utils.py
 --- a/utils/torch_utils.py
 +++ b/utils/torch_utils.py
-@@ -1,11 +1,14 @@
- # SPDX-License-Identifier: Apache-2.0
+@@ -2,10 +2,13 @@
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import array
  import contextlib
 +import math
 +import mmap
@@ -718,14 +884,12 @@ diff -ruN a/utils/torch_utils.py b/utils/torch_utils.py
  import random
  import sys
  import threading
--from collections.abc import Callable, Collection
 +import weakref
-+from collections.abc import Callable, Collection, Sequence
+ from collections.abc import Callable, Collection, Sequence
  from typing import TYPE_CHECKING, Any, TypeVar
  
- import numpy as np
-@@ -901,6 +904,37 @@
-     raise ValueError("Invalid type for tensors")
+@@ -900,6 +903,37 @@
+     raise ValueError(f"Invalid type for tensors: {type(tensors)}")
  
  
 +def empty_pinned(shape: Sequence[int], dtype: torch.dtype) -> torch.Tensor:
@@ -765,7 +929,7 @@ diff -ruN a/utils/torch_utils.py b/utils/torch_utils.py
 diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/triton_unified_attention.py
 --- a/v1/attention/ops/triton_unified_attention.py
 +++ b/v1/attention/ops/triton_unified_attention.py
-@@ -923,6 +923,44 @@
+@@ -1037,6 +1037,46 @@
      if sinks is not None:
          assert sinks.shape[0] == q.shape[1], "Sinks must be num_query_heads size"
  
@@ -787,6 +951,8 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
 +        sinks=sinks,
 +        mm_prefix_range=mm_prefix_range,
 +        rswa_prefix_lens=rswa_prefix_lens,
++        rswa_window=rswa_window,
++        use_alibi_sqrt=use_alibi_sqrt,
 +        q_descale=q_descale,
 +        use_td=use_td,
 +        chunked=chunk_lookback > -1,
@@ -810,7 +976,7 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
      use_per_token_head_scales = kv_quant_mode in (
          KVQuantMode.INT8_PER_TOKEN_HEAD,
          KVQuantMode.FP8_PER_TOKEN_HEAD,
-@@ -979,6 +1017,20 @@
+@@ -1094,6 +1134,20 @@
          BLOCK_Q = BLOCK_M // num_queries_per_kv
          launch_num_warps = 8
          launch_num_stages = 2
@@ -829,12 +995,12 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
 +        launch_num_warps = 4
 +        launch_num_stages = 2
  
-     # Ideally we would launch with kernel with:
-     # \sum_i[ceil(query_len[i] / BLOCK_Q)] blocks.
-@@ -1012,6 +1064,16 @@
-     # path (used when max_seqlen_q > 1) reads TILE_SIZE_PREFILL.
-     if tuned_large_head:
+     # gfx1201: prefill / chunked-prefill / mixed launch. It sets BLOCK_Q, so it comes
+     # before the grid size and the 2D/3D choice. The default launch is kept for
+@@ -1152,6 +1206,16 @@
          TILE_SIZE_PREFILL = 128
+     elif rdna_prefill_tile is not None:
+         TILE_SIZE_PREFILL = rdna_prefill_tile
 +    if ampere_large_head:
 +        TILE_SIZE_PREFILL = 16
 +    # agx-ai patch: Turing (sm_75, e.g. the T550) has only 64 KiB of shared memory per block, and the default tiles
@@ -851,7 +1017,7 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
 diff -ruN a/v1/core/kv_cache_planning.py b/v1/core/kv_cache_planning.py
 --- a/v1/core/kv_cache_planning.py
 +++ b/v1/core/kv_cache_planning.py
-@@ -396,7 +396,17 @@
+@@ -442,7 +442,17 @@
              elif isinstance(layer_spec, AttentionSpec) and not isinstance(
                  layer_spec, MLAAttentionSpec
              ):
