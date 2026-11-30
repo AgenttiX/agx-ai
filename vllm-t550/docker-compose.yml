@@ -29,7 +29,8 @@ services:
       VLLM_DP4A_W4A8: "1"
       # 26B-A4B: decode computes the selected experts on the CPU, straight from RAM, instead of copying them over PCIe;
       # 8 threads (more were faster offline, but vLLM's own threads need cores too). Only for MoE experts in RAM. Also
-      # prefills of up to VLLM_DP4A_CPU_MOE_MAX_TOKENS tokens (default 96, README.md#small-prefills-on-the-cpu).
+      # prefills of up to VLLM_DP4A_CPU_MOE_MAX_TOKENS tokens (default 512), split between the GPU and the CPU
+      # (README.md#prefills-split-between-the-gpu-and-the-cpu).
       VLLM_DP4A_CPU_MOE: "1"
       VLLM_DP4A_CPU_MOE_THREADS: "8"
       # Attention over the int8 KV cache on CUDA cores instead of Triton's tensor-core instructions: 4-20 times as fast.

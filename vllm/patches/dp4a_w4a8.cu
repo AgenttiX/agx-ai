@@ -437,6 +437,7 @@ template <int TM>
 void moe_gemm_staged(const int4* wq, const half* wd, const int8_t* qa, const half2* ds, half* y, const int* sorted,
                      const int* eids, const int* npost, const float* tw, int numel, int a_div, int out_div, int N, int K,
                      int nblocks, int E, const torch::Tensor& like, cudaStream_t st) {
+  // E: only the experts below it (the rest are computed on the CPU at the same time, see dp4a_w4a8_cpu.cpp)
   const size_t wbytes = (size_t)N * (K / QK) * 16, dbytes = (size_t)N * (K / QK) * 2;
   const size_t stage_bytes = kStageExperts * (wbytes + dbytes);
   auto stage = torch::empty({(int64_t)(2 * stage_bytes)}, like.options().dtype(at::kByte));
@@ -519,10 +520,11 @@ torch::Tensor w4a8_linear(torch::Tensor x, torch::Tensor wq, torch::Tensor wd) {
 // (written for the valid slots only), sorted_ids / expert_ids / num_post from moe_align_block_size(block_size),
 // tw: optional float [numel] router weights. block_size: 1-8 = GEMV with that many rows per block, 64 or 128 = GEMM.
 // out_div > 0: y is float [numel / out_div, N] instead, to which each slot's row is added (atomically, y must be
-// zeroed first): the sum over the top_k = out_div experts of each token.
+// zeroed first): the sum over the top_k = out_div experts of each token. e_hi >= 0 (GEMM only): only the experts below
+// e_hi, the slots of the others are left as they are.
 void w4a8_moe(torch::Tensor x, torch::Tensor wq, torch::Tensor wd, torch::Tensor y, torch::Tensor sorted_ids,
               torch::Tensor expert_ids, torch::Tensor num_post, c10::optional<torch::Tensor> tw, int64_t a_div,
-              int64_t block_size, int64_t out_div) {
+              int64_t block_size, int64_t out_div, int64_t e_hi) {
   TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2);
   const c10::cuda::OptionalCUDAGuard guard(x.device());
   x = x.contiguous();
@@ -554,8 +556,10 @@ void w4a8_moe(torch::Tensor x, torch::Tensor wq, torch::Tensor wd, torch::Tensor
     t = tw->data_ptr<float>();
   }
   const int ad = (int)a_div;
+  const int eh = e_hi < 0 ? (int)wq.size(0) : (int)std::min<int64_t>(e_hi, wq.size(0));
+  TORCH_CHECK(e_hi < 0 || block_size >= 64, "e_hi needs the GEMM (block_size 64 or 128)");
 #define AGX_MOE_ARGS w, d, a, s, o, si, ei, np, t, numel, ad, od, N, K, nblocks, st
-#define AGX_MOE_ARGS_STAGED w, d, a, s, o, si, ei, np, t, numel, ad, od, N, K, nblocks, (int)wq.size(0), x, st
+#define AGX_MOE_ARGS_STAGED w, d, a, s, o, si, ei, np, t, numel, ad, od, N, K, nblocks, eh, x, st
   switch (block_size) {
     case 1: launch_moe_gemv<1>(AGX_MOE_ARGS); break;
     case 2: launch_moe_gemv<2>(AGX_MOE_ARGS); break;
@@ -569,9 +573,9 @@ void w4a8_moe(torch::Tensor x, torch::Tensor wq, torch::Tensor wd, torch::Tensor
       cudaStreamIsCapturing(st, &capture);
       const bool staged = capture == cudaStreamCaptureStatusNone && is_host_memory(w);
       if (block_size == 64)
-        staged ? moe_gemm_staged<4>(AGX_MOE_ARGS_STAGED) : launch_moe_gemm<4>(AGX_MOE_ARGS);
+        staged ? moe_gemm_staged<4>(AGX_MOE_ARGS_STAGED) : launch_moe_gemm<4>(AGX_MOE_ARGS, 0, eh);
       else
-        staged ? moe_gemm_staged<8>(AGX_MOE_ARGS_STAGED) : launch_moe_gemm<8>(AGX_MOE_ARGS);
+        staged ? moe_gemm_staged<8>(AGX_MOE_ARGS_STAGED) : launch_moe_gemm<8>(AGX_MOE_ARGS, 0, eh);
       break;
     }
     default: TORCH_CHECK(false, "block_size must be 1, 2, 4, 8, 64 or 128");
@@ -722,10 +726,15 @@ bool w4a8_is_host_memory(torch::Tensor t) { return is_host_memory(t.data_ptr());
 // spinning on it computes the experts and raises `done`, and the wait kernel spins until then and reads the result.
 // Plain kernels, so they can be captured in CUDA graphs, and a few microseconds of latency (cudaLaunchHostFunc
 // takes ~0.5 ms per call under WSL 2).
+// With `report` (the GPU/CPU split of prefills), the wait kernel also raises `gpu_ready` when it starts (the GPU's
+// share is done) and then `gpu_fin` with the time it waited for the CPU in `spin_ns`, for balancing the split.
 struct CpuMoeMailbox {
   unsigned int posted;
   unsigned int done;
   unsigned long long call;
+  unsigned int gpu_ready;
+  unsigned int gpu_fin;
+  unsigned long long spin_ns;
 };
 
 namespace {
@@ -746,16 +755,33 @@ __global__ void cpu_moe_post_kernel(const int4* __restrict__ x, const int* __res
   }
 }
 
+__device__ inline unsigned long long globaltimer() {
+  unsigned long long t;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+  return t;
+}
+
 __global__ void cpu_moe_wait_kernel(int4* __restrict__ out, const int4* hout, int nx16, CpuMoeMailbox* mb,
-                                    const unsigned int* seq) {
+                                    const unsigned int* seq, int report) {
   if (threadIdx.x == 0) {
     const unsigned int s = *seq;
+    unsigned long long t0 = 0;
+    if (report) {
+      t0 = globaltimer();
+      *reinterpret_cast<volatile unsigned int*>(&mb->gpu_ready) = s;
+      __threadfence_system();
+    }
     while (*reinterpret_cast<volatile unsigned int*>(&mb->done) != s) {
 #if __CUDA_ARCH__ >= 700
       __nanosleep(500);
 #endif
     }
     __threadfence_system();
+    if (report) {
+      *reinterpret_cast<volatile unsigned long long*>(&mb->spin_ns) = globaltimer() - t0;
+      __threadfence_system();
+      *reinterpret_cast<volatile unsigned int*>(&mb->gpu_fin) = s;
+    }
   }
   __syncthreads();
   const volatile int4* src = hout;
@@ -776,14 +802,20 @@ void cpu_moe_post(const void* x, const void* ids, const void* tw, void* hx, void
                                          nids, call, reinterpret_cast<CpuMoeMailbox*>(mb), seq);
 }
 
-void cpu_moe_wait(void* out, const void* hout, int nx_bytes, void* mb, const unsigned int* seq, cudaStream_t st) {
+void cpu_moe_wait(void* out, const void* hout, int nx_bytes, void* mb, const unsigned int* seq, cudaStream_t st,
+                  int report) {
   cpu_moe_wait_kernel<<<1, 256, 0, st>>>(reinterpret_cast<int4*>(out), reinterpret_cast<const int4*>(hout),
-                                         nx_bytes / 16, reinterpret_cast<CpuMoeMailbox*>(mb), seq);
+                                         nx_bytes / 16, reinterpret_cast<CpuMoeMailbox*>(mb), seq, report);
 }
 
 // dp4a_w4a8_cpu.cpp
 void w4a8_moe_cpu(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch::Tensor w2q, torch::Tensor w2d,
                   torch::Tensor topk_ids, torch::Tensor topk_weights, torch::Tensor out, int64_t act);
+void w4a8_moe_cpu_split_post(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch::Tensor w2q,
+                             torch::Tensor w2d, torch::Tensor topk_ids, torch::Tensor topk_weights, int64_t act,
+                             int64_t e_lo);
+void w4a8_moe_cpu_split_wait(torch::Tensor out);
+int64_t w4a8_cpu_moe_split(int64_t M, int64_t E, int64_t layer);
 int64_t w4a8_cpu_moe_threads();
 int64_t w4a8_cpu_moe_max_tokens();
 
@@ -793,6 +825,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, mod) {
   mod.def("w4a8_moe_dma", &w4a8_moe_dma);
   mod.def("is_host_memory", &w4a8_is_host_memory);
   mod.def("w4a8_moe_cpu", &w4a8_moe_cpu);
+  mod.def("w4a8_moe_cpu_split_post", &w4a8_moe_cpu_split_post);
+  mod.def("w4a8_moe_cpu_split_wait", &w4a8_moe_cpu_split_wait);
+  mod.def("cpu_moe_split", &w4a8_cpu_moe_split);
   mod.def("cpu_moe_threads", &w4a8_cpu_moe_threads);
   mod.def("cpu_moe_max_tokens", &w4a8_cpu_moe_max_tokens);
 }

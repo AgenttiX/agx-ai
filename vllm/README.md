@@ -169,9 +169,13 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
         inputs and the result pass through a mailbox in mapped pinned memory, written and polled by two small
         kernels, so there are no host syncs and a decode step can be captured in one CUDA graph
         (`FULL_DECODE_ONLY`). Gemma 4 26B-A4B on the T550: chat 13.7 instead of 5.2 t/s (llama.cpp: 6.2-7.9).
-        Since 2026-11-30, also prefills of up to `VLLM_DP4A_CPU_MOE_MAX_TOKENS` tokens (default 96), with a batched
-        variant of the kernel, instead of copying all experts over PCIe: on the T550, the first token of a short
-        prompt after 0.4-1.5 instead of 0.9-2.2 s (`../agx_ai/vllm/bench_dp4a_cpu_moe.py` compares the paths offline).
+        Since 2026-11-30, prefills of up to `VLLM_DP4A_CPU_MOE_MAX_TOKENS` tokens (default 512) split each layer's
+        experts instead of copying all of them over PCIe: the GPU copies and computes experts `[0, n_g)` (the staged
+        GEMM's `e_hi`) while the CPU computes the rest with a batched variant of the kernel, and the extension picks
+        `n_g` per layer from the measured speeds of both sides and the recent load of the layer's experts
+        (`VLLM_DP4A_CPU_MOE_SPLIT=0`: prefills of up to 96 tokens wholly on the CPU instead). On the T550, the first
+        token of a 15-488-token prompt after 0.2-2.4 instead of 0.5-2.6 s (`../agx_ai/vllm/bench_dp4a_cpu_moe.py`
+        compares the paths offline).
         For measurements: `VLLM_DP4A_CPU_MOE_STATS=FILE` writes how often each expert of each layer was selected
         (one line per layer, every 3000 calls), `VLLM_DP4A_CPU_MOE_PROFILE=N` the time of the phases.
       - Gemma 4's dense MLP as the shared experts of its MoE layer (`model_executor/models/gemma4.py`, 2026-11-29),

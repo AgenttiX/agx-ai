@@ -3,12 +3,13 @@
 One MoE layer of synthetic int4 experts in pinned RAM (UVA, as with the offloading of vLLM), by default with the
 shapes of Gemma 4 26B-A4B (128 experts, top 8, hidden 2816, expert intermediate 704; 0.43 GB, more than the CPU's
 caches). For each batch size: the relative error of the batched CPU kernel (compute_batched of dp4a_w4a8_cpu.cpp, for
-more than 4 tokens) against the decode kernel (4 tokens at a time) and of the GPU path against it, and the time per
-layer of each. The GPU path copies all experts over PCIe for batches of more than 16 tokens; where the CPU is faster,
-raise VLLM_DP4A_CPU_MOE_MAX_TOKENS (vllm-t550/README.md#small-prefills-on-the-cpu).
+more than 4 tokens), of the GPU path and of the GPU/CPU split against the decode kernel (4 tokens at a time), and the
+time per layer of each. The GPU path copies all experts over PCIe for batches of more than 16 tokens; the split
+computes some experts on the CPU meanwhile, as many as the extension's balance chooses (the GPU's experts are shown),
+or with --gpu-experts, each of the given numbers (vllm-t550/README.md#prefills-split-between-the-gpu-and-the-cpu).
 
     docker run --rm --gpus all --ipc host -e VLLM_WSL2_ENABLE_PIN_MEMORY=1 -e VLLM_DP4A_W4A8=1 -e VLLM_DP4A_CPU_MOE=1 \
-        -e VLLM_DP4A_CPU_MOE_THREADS=8 -e VLLM_DP4A_CPU_MOE_MAX_TOKENS=512 -v ./agx_ai/vllm:/bench:ro \
+        -e VLLM_DP4A_CPU_MOE_THREADS=8 -v ./agx_ai/vllm:/bench:ro \
         --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm:latest /bench/bench_dp4a_cpu_moe.py 16 64 128 256
 
 --sustain S also runs the batched kernel for S seconds per size, as a prefill does on a laptop CPU past its turbo
@@ -78,21 +79,40 @@ class Layer:
         return torch.cat([self.cpu(x[i:i + 4].contiguous(), ids[i:i + 4].contiguous(), tw[i:i + 4].contiguous())
                           for i in range(0, x.shape[0], 4)])
 
-    def gpu(self, x: torch.Tensor, ids: torch.Tensor, tw: torch.Tensor) -> torch.Tensor:
-        """The GPU path of Dp4aWNA16Experts for batches (the experts copied over PCIe beyond 16 tokens)."""
+    def gpu(self, x: torch.Tensor, ids: torch.Tensor, tw: torch.Tensor, e_hi: int = -1) -> torch.Tensor:
+        """The GPU path of Dp4aWNA16Experts for batches (the experts copied over PCIe beyond 16 tokens).
+
+        With e_hi >= 0, only the experts below it, with the GEMM, in FP32.
+        """
         m = x.shape[0]
         bs = dp4a.moe_block_size(m, self.top_k, self.E)
+        if e_hi >= 0:
+            bs = max(bs, 64)
         sorted_ids, expert_ids, num_post = moe_align_block_size(ids, bs, self.E, None)
         c1 = torch.empty(m * self.top_k, 2 * self.I, dtype=torch.float16, device="cuda")
-        dp4a.dp4a_w4a8_moe(x, self.w13, self.w13d, c1, sorted_ids, expert_ids, num_post, None, self.top_k, bs)
+        dp4a.dp4a_w4a8_moe(x, self.w13, self.w13d, c1, sorted_ids, expert_ids, num_post, None, self.top_k, bs, 0, e_hi)
         a = (F.gelu(c1[:, :self.I].float(), approximate="tanh") * c1[:, self.I:].float()).half()
         acc = torch.zeros(m, self.K, dtype=torch.float32, device="cuda")
         dp4a.dp4a_w4a8_moe(a, self.w2, self.w2d, acc, sorted_ids, expert_ids, num_post, tw.reshape(-1), 1, bs,
-                           self.top_k)
-        return acc.half()
+                           self.top_k, e_hi)
+        return acc if e_hi >= 0 else acc.half()
+
+    def split(self, x: torch.Tensor, ids: torch.Tensor, tw: torch.Tensor, n_gpu: int | None = None) -> torch.Tensor:
+        """Experts [0, n_gpu) on the GPU and the rest on the CPU at the same time (default: the balance's choice)."""
+        if n_gpu is None:
+            n_gpu = dp4a.cpu_moe_split(x.shape[0], self.E, self.w13)
+        if n_gpu <= 0:
+            return self.cpu(x, ids, tw)
+        if n_gpu >= self.E:
+            return self.gpu(x, ids, tw)
+        out = torch.empty_like(x)
+        dp4a.dp4a_w4a8_moe_cpu_split_post(x, self.w13, self.w13d, self.w2, self.w2d, ids, tw, GELU_TANH, n_gpu)
+        acc = self.gpu(x, ids, tw, n_gpu)
+        dp4a.dp4a_w4a8_moe_cpu_split_wait(out)
+        return out.add_(acc)
 
 
-def timed(f: Callable[..., torch.Tensor], *args: torch.Tensor, repeat: int = 5) -> float:
+def timed(f: Callable[..., torch.Tensor], *args: object, repeat: int = 5) -> float:
     """The fastest of repeat calls after a warm-up, in ms."""
     f(*args)
     torch.cuda.synchronize()
@@ -114,15 +134,17 @@ def main() -> None:
     parser.add_argument("--hidden", type=int, default=2816)
     parser.add_argument("--inter", type=int, default=704, help="intermediate size of an expert")
     parser.add_argument("--sustain", type=float, default=0, help="seconds of batched calls per size")
+    parser.add_argument("--gpu-experts", type=int, nargs="*", default=[], help="also time these fixed splits")
     args = parser.parse_args()
     torch.manual_seed(0)
     layer = Layer(args.experts, args.top_k, args.hidden, args.inter)
     limit = dp4a.cpu_moe_max_tokens()
     threads = dp4a._load_ext().cpu_moe_threads()  # noqa: SLF001
     print(f"CPU threads: {threads}, VLLM_DP4A_CPU_MOE_MAX_TOKENS: {limit}")
-    print("| Tokens | Batched vs. decode kernel | GPU vs. decode kernel | CPU batched | CPU decode kernel | GPU |"
-          + (" CPU sustained |" if args.sustain else ""))
-    print("|---|---|---|---|---|---|" + ("---|" if args.sustain else ""))
+    fixed = "".join(f" Split {n} |" for n in args.gpu_experts)
+    print("| Tokens | Batched vs. decode kernel | GPU vs. decode kernel | Split vs. decode kernel | CPU batched "
+          "| CPU decode kernel | GPU | Split (GPU's experts) |" + fixed + (" CPU sustained |" if args.sustain else ""))
+    print("|---|---|---|---|---|---|---|---|" + "---|" * len(args.gpu_experts) + ("---|" if args.sustain else ""))
     for m in args.tokens:
         if m > limit:
             print(f"| {m} | (more than VLLM_DP4A_CPU_MOE_MAX_TOKENS) |")
@@ -133,9 +155,13 @@ def main() -> None:
         def rel(out: torch.Tensor, ref: torch.Tensor = ref) -> str:
             return f"{((out.float() - ref).norm() / ref.norm()).item():.1e}"
 
-        row = [str(m), rel(layer.cpu(x, ids, tw)), rel(layer.gpu(x, ids, tw)), f"{timed(layer.cpu, x, ids, tw):.1f} ms",
+        row = [str(m), rel(layer.cpu(x, ids, tw)), rel(layer.gpu(x, ids, tw)),
+               rel(layer.split(x, ids, tw, layer.E // 2)), f"{timed(layer.cpu, x, ids, tw):.1f} ms",
                f"{timed(layer.cpu_decode, x, ids, tw, repeat=1):.1f} ms" if m <= 64 else "",
                f"{timed(layer.gpu, x, ids, tw):.1f} ms"]
+        t_split = timed(layer.split, x, ids, tw, repeat=10)  # the balance learns meanwhile
+        row.append(f"{t_split:.1f} ms ({dp4a.cpu_moe_split(m, layer.E, layer.w13)})")
+        row += [f"{timed(layer.split, x, ids, tw, n):.1f} ms" for n in args.gpu_experts]
         if args.sustain:
             ts = []
             end = time.perf_counter() + args.sustain

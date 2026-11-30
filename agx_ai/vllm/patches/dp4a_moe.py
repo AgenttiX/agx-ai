@@ -17,8 +17,11 @@ from vllm.model_executor.kernels.linear.mixed_precision.dp4a_w4a8 import (
     CPU_MOE,
     _load_ext,
     cpu_moe_max_tokens,
+    cpu_moe_split,
     dp4a_w4a8_moe,
     dp4a_w4a8_moe_cpu,
+    dp4a_w4a8_moe_cpu_split_post,
+    dp4a_w4a8_moe_cpu_split_wait,
     dp4a_w4a8_moe_dma,
     is_host_memory,
     moe_block_size,
@@ -46,9 +49,10 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
     steps cannot be captured in CUDA graphs (cudagraph_mode NONE); during a capture, the zero-copy GEMV is used.
     With VLLM_DP4A_CPU_MOE=1, such steps compute the selected experts on the CPU instead (dp4a_w4a8_moe_cpu), straight
     from the pinned host memory, which the CPU reads faster than PCIe carries it on e.g. a laptop's x4 link. That op
-    is asynchronous (a CUDA host function between two copies), so it needs no host sync and can be captured in CUDA
-    graphs. So are small prefills of up to VLLM_DP4A_CPU_MOE_MAX_TOKENS tokens (default 96), e.g. a chat's next turn,
-    for which the GPU path would copy all experts over PCIe.
+    is asynchronous (a mailbox hand-off between two kernels), so it needs no host sync and can be captured in CUDA
+    graphs. Prefills (up to VLLM_DP4A_CPU_MOE_MAX_TOKENS tokens) are split by expert: the CPU computes some experts
+    while the GPU copies and computes the others, balanced by the extension (cpu_moe_split), instead of the GPU copying
+    all experts over PCIe.
     """
 
     _host_experts: ClassVar[dict[int, bool]] = {}
@@ -125,9 +129,15 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
             and expert_map is None
             and not apply_router_weight_on_input
         ):
-            dp4a_w4a8_moe_cpu(hidden_states.contiguous(), w1, self.w1_scale, w2, self.w2_scale,
-                              topk_ids.to(torch.int32), topk_weights.float().contiguous(), output, _ACT[activation])
-            return
+            n_gpu = 0 if torch.cuda.is_current_stream_capturing() else cpu_moe_split(M, E, w1)
+            if n_gpu <= 0:
+                dp4a_w4a8_moe_cpu(hidden_states.contiguous(), w1, self.w1_scale, w2, self.w2_scale,
+                                  topk_ids.to(torch.int32), topk_weights.float().contiguous(), output, _ACT[activation])
+                return
+            if n_gpu < E:
+                self._apply_split(output, hidden_states, w1, w2, topk_weights, topk_ids, activation, workspace13,
+                                  workspace2, n_gpu)
+                return
 
         block_size = moe_block_size(M, top_k, E)
         num_align_experts = E if expert_map is None else global_num_experts
@@ -160,6 +170,38 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
         tw = None if apply_router_weight_on_input else topk_weights.reshape(-1).float().contiguous()
         dp4a_w4a8_moe(cache2, w2, self.w2_scale, acc, sorted_ids, expert_ids, num_post, tw, 1, block_size, top_k)
         output.copy_(acc)
+
+
+    def _apply_split(
+        self,
+        output: torch.Tensor,
+        hidden_states: torch.Tensor,
+        w1: torch.Tensor,
+        w2: torch.Tensor,
+        topk_weights: torch.Tensor,
+        topk_ids: torch.Tensor,
+        activation: MoEActivation,
+        workspace13: torch.Tensor,
+        workspace2: torch.Tensor,
+        n_gpu: int,
+    ) -> None:
+        """Experts [n_gpu, E) on the CPU while the GPU copies and computes experts [0, n_gpu) (the staged GEMM)."""
+        E, M, N, K, top_k = self.moe_problem_size(hidden_states, w1, w2, topk_ids)
+        tw = topk_weights.float().contiguous()
+        dp4a_w4a8_moe_cpu_split_post(hidden_states.contiguous(), w1, self.w1_scale, w2, self.w2_scale,
+                                     topk_ids.to(torch.int32), tw, _ACT[activation], n_gpu)
+        block_size = max(64, moe_block_size(M, top_k, E))  # the GEMM, which can skip experts
+        sorted_ids, expert_ids, num_post = moe_align_block_size(topk_ids, block_size, E, None)
+        cache1 = _resize_cache(workspace2, (M * top_k, N))
+        cache2 = _resize_cache(workspace13, (M * top_k, self.adjust_N_for_activation(N, activation)))
+        dp4a_w4a8_moe(hidden_states, w1, self.w1_scale, cache1, sorted_ids, expert_ids, num_post, None, top_k,
+                      block_size, 0, n_gpu)
+        self.activation(activation, cache2, cache1)  # also of the CPU's slots (not read)
+        acc = workspace2.view(-1)[: 2 * M * K].view(torch.float32).view(M, K).zero_()
+        dp4a_w4a8_moe(cache2, w2, self.w2_scale, acc, sorted_ids, expert_ids, num_post, tw.reshape(-1), 1, block_size,
+                      top_k, n_gpu)
+        dp4a_w4a8_moe_cpu_split_wait(output)
+        output.add_(acc)
 
 
 def process_weights_dp4a(

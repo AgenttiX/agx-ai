@@ -387,20 +387,81 @@ inline float act_fn(float g, int act) {
 // launches the following layers meanwhile, and a decode step can be captured in a CUDA graph as a whole.
 
 constexpr int kMaxTokens = 4;  // decode steps up to this size: the kernel of compute()
-// Larger batches (small prefills, e.g. a chat's follow-up turn or the uncached tail of a cached prompt) up to
-// VLLM_DP4A_CPU_MOE_MAX_TOKENS: compute_batched(). The GPU path copies all experts over PCIe for any batch of more
-// than 16 tokens (11.2 GiB, ~1.9 s for Gemma 4 26B-A4B on the T550), while the CPU reads them from RAM several times as
-// fast; from some batch size on, the CPU's compute is slower than the copy. The pinned buffers are sized for this.
+// Larger batches (prefills, e.g. a chat's follow-up turn or the uncached tail of a cached prompt): compute_batched().
+// The GPU path copies all experts over PCIe for any batch of more than 16 tokens (11.2 GiB, ~1.9 s for Gemma 4 26B-A4B
+// on the T550), at a fixed time per expert; the CPU reads them from RAM several times as fast, but its compute grows
+// with the batch. So the experts are split (VLLM_DP4A_CPU_MOE_SPLIT=1, the default): the GPU copies and computes
+// experts [0, n_g) while the CPU computes [n_g, E) at the same time, and n_g balances the two (Balance below).
+// Without the split, batches of up to VLLM_DP4A_CPU_MOE_MAX_TOKENS run wholly on the CPU (default 96, the batch size up
+// to which the T550's CPU is faster than the copy); with it, this is the largest batch with a CPU share (default 512:
+// on the T550, larger split batches had faster MoE layers but slower steps, ~3-5 % for 1000-2048 tokens, as the CPU's
+// load slowed the rest of the step). The pinned buffers are sized for it.
+const bool g_split = [] { const char* v = std::getenv("VLLM_DP4A_CPU_MOE_SPLIT"); return !(v && v[0] == '0'); }();
 const int g_max_tokens = [] {
   const char* v = std::getenv("VLLM_DP4A_CPU_MOE_MAX_TOKENS");
-  return std::max(kMaxTokens, v ? std::atoi(v) : 96);
+  return std::max(kMaxTokens, v ? std::atoi(v) : g_split ? 512 : 96);
 }();
+
+// The split's balance: models of the time of each share, scaled by rates learned from the measured times (the CPU's
+// speed varies 2x with its power and thermal state). CPU: rate_c per unit, a unit being one slot (token x expert) plus
+// half a slot per expert used (reading its weights). GPU: a fixed part (the copies of the inputs and outputs, the
+// launches) plus rate_g per expert (mostly the copy of its weights), times 1 + the expert's slots / 512 (its GEMM,
+// mostly hidden behind the copies: on the T550 0.57, 0.62 and 0.69 ms per expert for 8, 64 and 128 slots).
+struct Balance {
+  std::atomic<double> rate_c{0.065}, rate_g{0.56};  // ms, the T550 at its sustained power
+  static constexpr double kAlpha = 0.1, kGemmSlots = 512;
+  static void learn(std::atomic<double>& r, double sample) {
+    const double old = r.load(std::memory_order_relaxed);
+    r.store(old + kAlpha * (std::min(std::max(sample, 0.2 * old), 5.0 * old) - old), std::memory_order_relaxed);
+  }
+  static double gpu_fixed(int M) { return 0.5 + 0.002 * M; }
+  static double gpu_scale(double slots_per_expert) { return 1.0 + slots_per_expert / kGemmSlots; }
+};
+Balance g_balance;
+
+// The load of each layer's experts: the share of its slots that each expert got in the recent batches, an EMA over the
+// batches of more than kMaxTokens tokens (written by the CPU thread, read by the split's choice). Routing is far from
+// uniform, and the CPU's share is a range of expert ids: its time follows the slots in that range.
+struct Loads {
+  std::mutex m;
+  std::unordered_map<const void*, std::vector<double>> share;  // by the layer's w13 (its GPU address)
+  static constexpr double kBeta = 0.3;
+  void add(const void* key, const int32_t* ids, int slots, int E) {
+    std::vector<double> cnt(E, 0.0);
+    int n = 0;
+    for (int i = 0; i < slots; ++i) {
+      if (ids[i] >= 0 && ids[i] < E) cnt[ids[i]] += 1, ++n;
+    }
+    if (n == 0) return;
+    std::lock_guard<std::mutex> lk(m);
+    auto it = share.find(key);
+    if (it == share.end()) {
+      for (double& v : cnt) v /= n;
+      share.emplace(key, std::move(cnt));
+      return;
+    }
+    for (int e = 0; e < E; ++e) it->second[e] += kBeta * (cnt[e] / n - it->second[e]);
+  }
+  // suffix[n] = the share of the experts from n on (uniform for a layer not seen yet).
+  void suffix(const void* key, int E, std::vector<double>& out) {
+    out.assign(E + 1, 0.0);
+    std::lock_guard<std::mutex> lk(m);
+    auto it = share.find(key);
+    for (int e = E - 1; e >= 0; --e) {
+      out[e] = out[e + 1] + (it != share.end() && (int)it->second.size() == E ? it->second[e] : 1.0 / E);
+    }
+  }
+};
+Loads g_loads;
 
 // Pinned buffers and work arrays, shared by all layers: the layers run one after another in stream order.
 struct Mailbox {  // as CpuMoeMailbox in dp4a_w4a8.cu
   volatile unsigned int posted;
   volatile unsigned int done;
   volatile unsigned long long call;
+  volatile unsigned int gpu_ready;
+  volatile unsigned int gpu_fin;
+  volatile unsigned long long spin_ns;
 };
 
 struct Buffers {
@@ -424,6 +485,9 @@ struct Call {
   Buffers* b;
   const uint8_t *w13, *d13, *w2, *d2;  // host pointers
   int M, K, N13, I, top_k, E, act;
+  int e_lo = 0;        // the CPU computes the experts from e_lo on (the GPU the others)
+  bool split = false;  // the GPU computes experts [0, e_lo) meanwhile: both are timed for the balance
+  const void* key = nullptr;  // the layer (w13's GPU address), for Loads
 };
 
 std::mutex g_mutex;
@@ -521,6 +585,7 @@ void waiter(Buffers* b) {
       continue;
     }
     std::atomic_thread_fence(std::memory_order_acquire);
+    const auto t_post = std::chrono::steady_clock::now();
     const Call* c = reinterpret_cast<const Call*>(b->mb->call);
     if (g_fake) {
       const auto now = std::chrono::steady_clock::now();
@@ -532,9 +597,28 @@ void waiter(Buffers* b) {
     } else {
       compute(*c);
     }
+    const auto t_cpu = std::chrono::steady_clock::now();
     std::atomic_thread_fence(std::memory_order_release);
     b->mb->done = s;
     seen = s;
+    if (c->split && !g_fake) {
+      // The GPU's share took t_gpu - t_post (its end, if after the CPU's) - spin_ns (its wait for the CPU).
+      unsigned int v;
+      while ((v = b->mb->gpu_ready) != s) wait_while_equal(&b->mb->gpu_ready, v);
+      const auto t_gpu = std::chrono::steady_clock::now();
+      while ((v = b->mb->gpu_fin) != s) wait_while_equal(&b->mb->gpu_fin, v);
+      std::atomic_thread_fence(std::memory_order_acquire);
+      const double ms = std::chrono::duration<double, std::milli>(t_gpu - t_post).count() - b->mb->spin_ns * 1e-6;
+      if (c->e_lo > 0) {
+        const double spe = (double)c->M * c->top_k / c->E;
+        Balance::learn(g_balance.rate_g, (ms - Balance::gpu_fixed(c->M)) / (c->e_lo * Balance::gpu_scale(spe)));
+      }
+      if (g_prof.every) {
+        std::fprintf(stderr, "[dp4a cpu moe] split of %d tokens: GPU %d experts %.3f ms, CPU %d experts %.3f ms\n",
+                     c->M, c->e_lo, ms, c->E - c->e_lo,
+                     std::chrono::duration<double, std::milli>(t_cpu - t_post).count());
+      }
+    }
     idle_since = std::chrono::steady_clock::now();
   }
 }
@@ -589,9 +673,10 @@ void compute_batched(const Call& c) {
 
   // The slots of each expert (slot = token * top_k + k), in token order.
   s.slot_off.assign(E + 1, 0);
+  const int e_lo = std::max(0, c.e_lo);
   for (int sl = 0; sl < slots; ++sl) {
     const int e = s.ids[sl];
-    if (e >= 0 && e < E) ++s.slot_off[e + 1];
+    if (e >= e_lo && e < E) ++s.slot_off[e + 1];
   }
   s.used.clear();
   for (int e = 0; e < E; ++e) {
@@ -603,10 +688,11 @@ void compute_batched(const Call& c) {
     std::vector<int> pos(s.slot_off.begin(), s.slot_off.end() - 1);
     for (int sl = 0; sl < slots; ++sl) {
       const int e = s.ids[sl];
-      if (e >= 0 && e < E) s.slot_list[pos[e]++] = sl;
+      if (e >= e_lo && e < E) s.slot_list[pos[e]++] = sl;
     }
   }
   const int U = (int)s.used.size();
+  if (c.key) g_loads.add(c.key, s.ids, slots, E);
 
   p.run(M, [&](int t) {
     float xf[8192];
@@ -695,8 +781,12 @@ void compute_batched(const Call& c) {
       for (int r = r0; r < r1; ++r) s.out[(size_t)t * K + r] = __float2half(s.acc[(size_t)t * K + r]);
     }
   });
+  const auto c3 = clk::now();
+  if (U > 0) {
+    Balance::learn(g_balance.rate_c,
+                   std::chrono::duration<double, std::milli>(c3 - c0).count() / (s.slot_off[E] + 0.5 * U));
+  }
   if (g_prof.every) {
-    const auto c3 = clk::now();
     std::fprintf(stderr, "[dp4a cpu moe] batch of %d tokens, %d experts (ms): quantize %.3f, gate_up+act %.3f, "
                  "down %.3f, total %.3f\n", M, U, std::chrono::duration<double, std::milli>(c1 - c0).count(),
                  std::chrono::duration<double, std::milli>(c2 - c1).count(),
@@ -706,7 +796,7 @@ void compute_batched(const Call& c) {
 }
 
 void compute(const Call& c) {
-  if (c.M > kMaxTokens) {
+  if (c.M > kMaxTokens || c.split) {
     compute_batched(c);
     return;
   }
@@ -809,36 +899,49 @@ void compute(const Call& c) {
 // dp4a_w4a8.cu
 void cpu_moe_post(const void* x, const void* ids, const void* tw, void* hx, void* hids, void* htw, int nx_bytes,
                   int nids, unsigned long long call, void* mb, unsigned int* seq, cudaStream_t st);
-void cpu_moe_wait(void* out, const void* hout, int nx_bytes, void* mb, const unsigned int* seq, cudaStream_t st);
+void cpu_moe_wait(void* out, const void* hout, int nx_bytes, void* mb, const unsigned int* seq, cudaStream_t st,
+                  int report = 0);
+
+namespace {
+
+// The checks and the parameter block of a call.
+Call* make_call(const torch::Tensor& x, const torch::Tensor& w13q, const torch::Tensor& w13d, const torch::Tensor& w2q,
+                const torch::Tensor& w2d, const torch::Tensor& topk_ids, const torch::Tensor& topk_weights,
+                const torch::Tensor& out, int64_t act, bool captured) {
+  TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.is_contiguous());
+  TORCH_CHECK(topk_ids.scalar_type() == at::kInt && topk_ids.is_contiguous());
+  TORCH_CHECK(topk_weights.scalar_type() == at::kFloat && topk_weights.is_contiguous());
+  const int M = x.size(0), K = x.size(1), N13 = w13q.size(1), I = N13 / 2, top_k = topk_ids.size(1);
+  TORCH_CHECK(w13q.size(2) == K / 8 && w2q.size(1) == K && w2q.size(2) == I / 8 && K % 64 == 0 && I % 64 == 0);  // even block counts
+  TORCH_CHECK(M <= g_max_tokens && I <= 4096 && K <= 8192 && top_k <= 64);
+  TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 &&
+                  (!out.defined() || reinterpret_cast<uintptr_t>(out.data_ptr()) % 16 == 0),
+              "dp4a CPU MoE: x and out must be 16-byte aligned");
+  std::lock_guard<std::mutex> lk(g_mutex);
+  Buffers* b = buffers(K, top_k);
+  Call* c = captured ? new Call : &g_ring[g_ring_pos++ % kRing];
+  *c = Call{b, host_pointer(w13q), host_pointer(w13d), host_pointer(w2q), host_pointer(w2d),
+            M, K, N13, I, top_k, (int)w13q.size(0), (int)act};
+  c->key = w13q.data_ptr();
+  return c;
+}
+
+}  // namespace
 
 // x [M, K] fp16 (GPU); w13q [E, 2 I, K / 8], w13d [E, 2 I, K / 32]; w2q [E, K, I / 8], w2d [E, K, I / 32] (pinned host
 // memory, UVA views); topk_ids [M, top_k] int32, topk_weights [M, top_k] fp32 (GPU); out [M, K] fp16 (GPU) =
 // sum_k topk_weights * expert_k(x), written asynchronously on the current stream. act: 0 silu, 1 gelu, 2 gelu_tanh.
 void w4a8_moe_cpu(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch::Tensor w2q, torch::Tensor w2d,
                   torch::Tensor topk_ids, torch::Tensor topk_weights, torch::Tensor out, int64_t act) {
-  TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.is_contiguous());
-  TORCH_CHECK(topk_ids.scalar_type() == at::kInt && topk_ids.is_contiguous());
-  TORCH_CHECK(topk_weights.scalar_type() == at::kFloat && topk_weights.is_contiguous());
   TORCH_CHECK(out.is_contiguous() && out.scalar_type() == at::kHalf);
   const c10::cuda::OptionalCUDAGuard guard(x.device());
-  const int M = x.size(0), K = x.size(1), N13 = w13q.size(1), I = N13 / 2, top_k = topk_ids.size(1);
-  TORCH_CHECK(w13q.size(2) == K / 8 && w2q.size(1) == K && w2q.size(2) == I / 8 && K % 64 == 0 && I % 64 == 0);  // even block counts
-  TORCH_CHECK(M <= g_max_tokens && I <= 4096 && K <= 8192 && top_k <= 64);
+  const int M = x.size(0), K = x.size(1), top_k = topk_ids.size(1);
   if (M == 0) return;
-  TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 && reinterpret_cast<uintptr_t>(out.data_ptr()) % 16 == 0,
-              "dp4a CPU MoE: x and out must be 16-byte aligned");
   cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
   cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
   cudaStreamIsCapturing(st, &capture);
-
-  Call* c;
-  {
-    std::lock_guard<std::mutex> lk(g_mutex);
-    Buffers* b = buffers(K, top_k);
-    c = capture != cudaStreamCaptureStatusNone ? new Call : &g_ring[g_ring_pos++ % kRing];
-    *c = Call{b, host_pointer(w13q), host_pointer(w13d), host_pointer(w2q), host_pointer(w2d),
-              M, K, N13, I, top_k, (int)w13q.size(0), (int)act};
-  }
+  Call* c = make_call(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, out, act,
+                      capture != cudaStreamCaptureStatusNone);
   Buffers* b = c->b;
   const int nx = M * K * (int)sizeof(half);
   if (M > kMaxTokens && capture == cudaStreamCaptureStatusNone) {
@@ -856,6 +959,66 @@ void w4a8_moe_cpu(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch
   cpu_moe_post(x.data_ptr(), topk_ids.data_ptr(), topk_weights.data_ptr(), b->x, b->ids, b->tw, nx, M * top_k,
                reinterpret_cast<unsigned long long>(c), b->mb, b->seq, st);
   cpu_moe_wait(out.data_ptr(), b->out, nx, b->mb, b->seq, st);
+}
+
+// The GPU/CPU split of a prefill (eager only): w4a8_moe_cpu_split_post starts the CPU's share, the experts from e_lo
+// on, and returns at once; the caller then launches the GPU's share (the experts below e_lo, w4a8_moe's e_hi), and
+// w4a8_moe_cpu_split_wait(out) waits for the CPU and writes its share into out [M, K] fp16, both on the current stream.
+void w4a8_moe_cpu_split_post(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch::Tensor w2q,
+                             torch::Tensor w2d, torch::Tensor topk_ids, torch::Tensor topk_weights, int64_t act,
+                             int64_t e_lo) {
+  const c10::cuda::OptionalCUDAGuard guard(x.device());
+  const int M = x.size(0), K = x.size(1), top_k = topk_ids.size(1);
+  TORCH_CHECK(M > 0 && e_lo >= 0 && e_lo < w13q.size(0));
+  cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
+  cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+  cudaStreamIsCapturing(st, &capture);
+  TORCH_CHECK(capture == cudaStreamCaptureStatusNone, "dp4a CPU MoE: the split cannot be captured in a CUDA graph");
+  Call* c = make_call(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, torch::Tensor(), act, false);
+  c->e_lo = (int)e_lo, c->split = true;
+  Buffers* b = c->b;
+  TORCH_CHECK(cudaMemcpyAsync(b->x, x.data_ptr(), (size_t)M * K * sizeof(half), cudaMemcpyDeviceToHost, st) ==
+              cudaSuccess);
+  TORCH_CHECK(cudaMemcpyAsync(b->ids, topk_ids.data_ptr(), M * top_k * 4, cudaMemcpyDeviceToHost, st) == cudaSuccess);
+  TORCH_CHECK(cudaMemcpyAsync(b->tw, topk_weights.data_ptr(), M * top_k * 4, cudaMemcpyDeviceToHost, st) == cudaSuccess);
+  cpu_moe_post(nullptr, nullptr, nullptr, b->x, b->ids, b->tw, 0, 0, reinterpret_cast<unsigned long long>(c), b->mb,
+               b->seq, st);
+}
+
+void w4a8_moe_cpu_split_wait(torch::Tensor out) {
+  TORCH_CHECK(out.is_cuda() && out.is_contiguous() && out.scalar_type() == at::kHalf && g_buffers != nullptr);
+  const c10::cuda::OptionalCUDAGuard guard(out.device());
+  cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
+  Buffers* b = g_buffers;
+  cpu_moe_wait(nullptr, b->out, 0, b->mb, b->seq, st, 1);
+  TORCH_CHECK(cudaMemcpyAsync(out.data_ptr(), b->out, out.numel() * sizeof(half), cudaMemcpyHostToDevice, st) ==
+              cudaSuccess);
+}
+
+// The number of experts n_g (from expert 0) of the GPU's share of a batch of M tokens and E experts (top_k 8), so that
+// both shares take about as long by the models of Balance: 0 = all on the CPU, E = all on the GPU.
+int64_t w4a8_cpu_moe_split(int64_t M, int64_t E, int64_t layer) {
+  if (M > g_max_tokens) return E;
+  if (M <= kMaxTokens || !g_split) return 0;
+  const int top_k = g_buffers ? g_buffers->top_k : 8;
+  const double slots = (double)M * top_k;
+  const double rc = g_balance.rate_c.load(std::memory_order_relaxed), rg = g_balance.rate_g.load(std::memory_order_relaxed);
+  thread_local std::vector<double> suf;
+  g_loads.suffix(reinterpret_cast<const void*>(layer), (int)E, suf);
+  // The time of the slower share for each n_g (the GPU's experts below n_g); a split must beat the GPU alone by 5 %.
+  auto cost = [&](int n) {
+    const double cpu_slots = slots * suf[n];
+    const double cpu = n < E ? rc * (cpu_slots + 0.5 * std::min<double>(E - n, cpu_slots)) : 0.0;
+    const double gpu = n > 0 ? Balance::gpu_fixed((int)M) + n * rg * Balance::gpu_scale((slots - cpu_slots) / n) : 0.0;
+    return std::max(cpu, gpu);
+  };
+  int best = 0;
+  double best_cost = cost(0);
+  for (int n = 4; n <= E - 4; ++n) {
+    const double t = cost(n);
+    if (t < best_cost) best = n, best_cost = t;
+  }
+  return best_cost < 0.95 * cost((int)E) ? best : E;
 }
 
 int64_t w4a8_cpu_moe_threads() { return pool().threads(); }

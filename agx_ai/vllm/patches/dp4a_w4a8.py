@@ -31,19 +31,28 @@ from vllm.scalar_type import scalar_types
 logger: logging.Logger = init_logger(__name__)
 
 _ENABLED = os.environ.get("VLLM_DP4A_W4A8", "0") == "1"
-# Decode steps and small prefills (up to VLLM_DP4A_CPU_MOE_MAX_TOKENS tokens, default 96) of MoE experts in pinned
-# host memory on the CPU instead of copying them to the GPU (dp4a_w4a8_cpu.cpp); threads: VLLM_DP4A_CPU_MOE_THREADS
-# (default 4) or VLLM_DP4A_CPU_MOE_CPUS (a list to pin to).
+# Decode steps of MoE experts in pinned host memory on the CPU instead of copying them to the GPU, and prefills split
+# between the CPU and the GPU (VLLM_DP4A_CPU_MOE_SPLIT, default 1; batches of up to VLLM_DP4A_CPU_MOE_MAX_TOKENS, see
+# dp4a_w4a8_cpu.cpp); threads: VLLM_DP4A_CPU_MOE_THREADS (default 4) or VLLM_DP4A_CPU_MOE_CPUS (a list to pin to).
 CPU_MOE = os.environ.get("VLLM_DP4A_CPU_MOE", "0") == "1"
 _cpu_moe_max_tokens: int | None = None
 
 
 def cpu_moe_max_tokens() -> int:
-    """The largest batch that dp4a_w4a8_moe_cpu takes (VLLM_DP4A_CPU_MOE_MAX_TOKENS, read by the extension)."""
+    """The largest batch with a CPU share (VLLM_DP4A_CPU_MOE_MAX_TOKENS, read by the extension)."""
     global _cpu_moe_max_tokens
     if _cpu_moe_max_tokens is None:
         _cpu_moe_max_tokens = int(_load_ext().cpu_moe_max_tokens())
     return _cpu_moe_max_tokens
+
+
+def cpu_moe_split(num_tokens: int, num_experts: int, w13: torch.Tensor) -> int:
+    """The GPU's share of a batch, experts [0, n_g), the CPU's being the rest (0: all on the CPU, E: all on the GPU).
+
+    Balanced by the extension from the measured speeds of both and the recent load of the layer's experts (w13 is the
+    layer's gate/up weights, dp4a_w4a8_cpu.cpp).
+    """
+    return int(_load_ext().cpu_moe_split(num_tokens, num_experts, w13.data_ptr()))
 
 
 _ext = None
@@ -96,16 +105,18 @@ def dp4a_w4a8_moe(
     a_div: int,
     block_size: int,
     out_div: int = 0,
+    e_hi: int = -1,
 ) -> None:
     """The int4 experts of the blocks of moe_align_block_size() into y (GEMV or GEMM by block_size).
 
     With out_div > 0, y is float32 [numel / out_div, N], zeroed, and each slot's row is added to its row id / out_div.
+    With e_hi >= 0 (GEMM only), only the experts below e_hi.
     """
-    _load_ext().w4a8_moe(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div)
+    _load_ext().w4a8_moe(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div, e_hi)
 
 
 @dp4a_w4a8_moe.register_fake
-def _(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div=0):
+def _(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div=0, e_hi=-1):
     return None
 
 
@@ -128,6 +139,26 @@ def dp4a_w4a8_moe_cpu(
 @dp4a_w4a8_moe_cpu.register_fake
 def _(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, out, act):
     return None
+
+
+def dp4a_w4a8_moe_cpu_split_post(
+    x: torch.Tensor,
+    w13q: torch.Tensor,
+    w13d: torch.Tensor,
+    w2q: torch.Tensor,
+    w2d: torch.Tensor,
+    topk_ids: torch.Tensor,
+    topk_weights: torch.Tensor,
+    act: int,
+    e_lo: int,
+) -> None:
+    """Start the CPU's share of a split batch, the experts from e_lo on (eager only, on the current stream)."""
+    _load_ext().w4a8_moe_cpu_split_post(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, act, e_lo)
+
+
+def dp4a_w4a8_moe_cpu_split_wait(out: torch.Tensor) -> None:
+    """The CPU's share of the split batch into out [M, K] fp16, once ready (on the current stream)."""
+    _load_ext().w4a8_moe_cpu_split_wait(out)
 
 
 @torch.library.custom_op("agx::dp4a_w4a8_moe_dma", mutates_args=("out",))

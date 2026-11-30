@@ -6,8 +6,9 @@
 # ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml). Prefill copies all experts to the GPU over PCIe 4.0 x4
 # (6.2 GB/s) with the copy engines, overlapped with the GEMMs; decode computes the 8 selected experts of each layer
 # (~27 MB per layer and token) on the CPU, straight from RAM (VLLM_DP4A_CPU_MOE=1), which reads it faster than PCIe
-# carries it, and so do prefills of up to 96 tokens, e.g. a chat's next turn (VLLM_DP4A_CPU_MOE_MAX_TOKENS,
-# README.md#small-prefills-on-the-cpu). Needs the 15.5 GiB of RAM of the WSL 2 VM almost entirely (README.md): do not
+# carries it. Prefills of up to 512 tokens, e.g. a chat's next turn, split each layer's experts between the GPU (copied)
+# and the CPU, computed at the same time (VLLM_DP4A_CPU_MOE_SPLIT, README.md#prefills-split-between-the-gpu-and-the-cpu).
+# Needs the 15.5 GiB of RAM of the WSL 2 VM almost entirely (README.md): do not
 # run other containers at the same time.
 #
 # Built by ../agx_ai/vllm/repack_gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint-1): all linear

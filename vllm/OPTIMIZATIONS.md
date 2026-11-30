@@ -547,12 +547,15 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   For prefill, copy the experts with the copy engines rather than reading them in place: kernels reading pinned RAM
   directly slowed from ~6 to ~3.5-4 GB/s once more than ~8 GiB were pinned, `cudaMemcpyAsync` kept 6.2 GB/s. All
   experts in double-buffered groups per prefill chunk (the MoE of a 2048-token chunk 814 instead of 91 t/s; prompt
-  processing 359 t/s, 4 times llama.cpp's), with chunks as large as the VRAM allows. But **short prefills on the
-  CPU too** (2026-11-30): a copy of all experts costs ~1.9 s however few tokens need them, while a batched CPU kernel
-  (each used expert read once per layer, unpacked once for 4 tokens) needs ~16 ms per token for the 30 layers under
-  the laptop's sustained power limit; up to 96 tokens (`VLLM_DP4A_CPU_MOE_MAX_TOKENS`), e.g. a chat's next turn, the
-  first token came after 0.4-1.5 instead of 0.9-2.2 s. Offline, a cool CPU was twice as fast as in the server, so set
-  the limit from measurements in the server.
+  processing 359 t/s, 4 times llama.cpp's), with chunks as large as the VRAM allows. But **split short prefills
+  between the GPU and the CPU** (2026-11-30): a copy of all experts costs ~1.9 s however few tokens need them, while
+  a batched CPU kernel (each used expert read once per layer, unpacked once for 4 tokens) needs ~16 ms per token for
+  the 30 layers under the laptop's sustained power limit. Computing a range of experts on the CPU while the GPU copies
+  and computes the others, balanced so that both finish together, beat both for 32-512 tokens (e.g. 124 tokens:
+  first token after 0.8 instead of 2.2 s). Balance per layer: routing is uneven, so a fixed range of experts got 15-60
+  ms of CPU work per layer within one prompt; learn each layer's expert loads and both sides' speeds (the CPU's
+  varies 2x with its temperature). Beyond ~500 tokens the MoE layers were still faster split, but the steps slower
+  (3-5 %): the busy CPU slowed the rest of the step, so leave long batches to the GPU.
 - **KV pages of hybrid models:** when the page sizes are not multiples of each other (26B-A4B with an int8 cache:
   2.016), upstream pads the smaller pages to the larger size (twice the memory); `vllm.patch` scales their block size
   by the integer ratio and pads only the remainder. Disabling async scheduling (`no-async-scheduling: true`; not
