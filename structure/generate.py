@@ -53,7 +53,7 @@ def machines() -> list[Machine]:
                 # prompt;
                 # openvino-l14-embeddinggemma2/README.md: EmbeddingGemma 2 on the NPU (no speeds, as for the other
                 # embedding models)
-                [(llama, gemma_moe, "8.5–9.2", "125"), (llama, "Gemma 4 E4B", "7.5–7.9", "288"),
+                [(llama, gemma_moe, "8.5–9.2", "125"), (llama, "Gemma 4 E4B QAT", "7.5–7.9", "288"),
                  ("openvino.svg", "Gemma 4 26B A4B", "8.0", "35"),
                  ("openvino.svg", "Qwen3.6-35B-A3B", "9.4–9.8", "28"),
                  ("openvino.svg", "Gemma 4 E4B", "14.1–14.4", "122"),
