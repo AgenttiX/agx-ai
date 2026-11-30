@@ -27,6 +27,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -293,6 +294,85 @@ inline float row_dot(const uint8_t* w, const uint16_t* wd, const int8_t* q, cons
 #endif
 }
 
+// Dot products of one weight row with T quantized activation rows (prefill-sized batches: the weights are unpacked once
+// for all T rows). Rows in the layout above; q[t] must be readable 64 bytes past the row's last pair of blocks.
+template <int T>
+inline void rows_dot(const uint8_t* w, const uint16_t* wd, const int8_t* const* q, const float* const* d,
+                     const int32_t* const* s, int nb, float* out) {
+#if AGX_CPU_MOE_SIMD
+  const __m256i order = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
+  const __m256i m4 = _mm256_set1_epi8(0x0f);
+  auto unpack = [&](const uint8_t* p, bool present, __m256i& lo, __m256i& hi) {
+    if (!present) {  // past the row: zero weights (the activations there are then irrelevant)
+      lo = hi = _mm256_setzero_si256();
+      return;
+    }
+    const __m256i raw = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    lo = _mm256_and_si256(raw, m4);
+    hi = _mm256_and_si256(_mm256_srli_epi16(raw, 4), m4);
+  };
+  auto dot = [](__m256i lo, __m256i hi, const int8_t* x) {
+    const __m256i x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x));
+    const __m256i x1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x + 32));
+#if defined(__AVXVNNI__)
+    return _mm256_dpbusd_avx_epi32(_mm256_dpbusd_avx_epi32(_mm256_setzero_si256(), lo, x0), hi, x1);
+#else
+    const __m256i one = _mm256_set1_epi16(1);
+    return _mm256_add_epi32(_mm256_madd_epi16(_mm256_maddubs_epi16(lo, x0), one),
+                            _mm256_madd_epi16(_mm256_maddubs_epi16(hi, x1), one));
+#endif
+  };
+  __m256 acc[T];
+  for (int t = 0; t < T; ++t) acc[t] = _mm256_setzero_ps();
+  for (int b = 0; b < nb; b += 8) {
+    const int m = std::min(8, nb - b);
+    __m128i wdv;
+    if (m == 8) {
+      wdv = _mm_loadu_si128(reinterpret_cast<const __m128i*>(wd + b));
+    } else {
+      alignas(16) uint16_t tmp[8] = {};
+      std::memcpy(tmp, wd + b, m * sizeof(uint16_t));
+      wdv = _mm_load_si128(reinterpret_cast<const __m128i*>(tmp));
+    }
+    const __m256 wsc = _mm256_permutevar8x32_ps(_mm256_cvtph_ps(wdv), order);
+    // Pairs 0 and 1 of the 8 blocks, then pairs 2 and 3 (fewer live registers than all four at once).
+    __m256i h01[T];
+    {
+      __m256i lo0, hi0, lo1, hi1;
+      unpack(w + b * 16, true, lo0, hi0);
+      unpack(w + (b + 2) * 16, m > 2, lo1, hi1);
+      for (int t = 0; t < T; ++t) {
+        const int8_t* x = q[t] + (b / 2) * 64;
+        h01[t] = _mm256_hadd_epi32(dot(lo0, hi0, x), dot(lo1, hi1, x + 64));
+      }
+    }
+    __m256i lo2, hi2, lo3, hi3;
+    unpack(w + (b + 4) * 16, m > 4, lo2, hi2);
+    unpack(w + (b + 6) * 16, m > 6, lo3, hi3);
+    for (int t = 0; t < T; ++t) {
+      const int8_t* x = q[t] + (b / 2) * 64;
+      __m256i sum = _mm256_hadd_epi32(h01[t], _mm256_hadd_epi32(dot(lo2, hi2, x + 128), dot(lo3, hi3, x + 192)));
+      sum = _mm256_sub_epi32(sum, _mm256_slli_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(s[t] + b)), 3));
+      acc[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(sum), _mm256_mul_ps(wsc, _mm256_loadu_ps(d[t] + b)), acc[t]);
+    }
+  }
+  for (int t = 0; t < T; ++t) out[t] = hsum_ps(acc[t]);
+#else
+  for (int t = 0; t < T; ++t) out[t] = row_dot(w, wd, q[t], d[t], s[t], nb);
+#endif
+}
+
+// Calls f(std::integral_constant<int, n>) for 1 <= n <= 4.
+template <typename F>
+inline void with_tile(int n, F&& f) {
+  switch (n) {
+    case 4: f(std::integral_constant<int, 4>{}); break;
+    case 3: f(std::integral_constant<int, 3>{}); break;
+    case 2: f(std::integral_constant<int, 2>{}); break;
+    default: f(std::integral_constant<int, 1>{}); break;
+  }
+}
+
 inline float act_fn(float g, int act) {
   if (act == 0) return g / (1.0f + std::exp(-g));
   if (act == 1) return 0.5f * g * (1.0f + std::erf(g * 0.70710678f));
@@ -306,7 +386,15 @@ inline float act_fn(float g, int act) {
 // raises another flag, and a second kernel waits for it and copies the result to the GPU. vLLM's Python thread
 // launches the following layers meanwhile, and a decode step can be captured in a CUDA graph as a whole.
 
-constexpr int kMaxTokens = 4;  // decode steps up to this size (the buffers are fixed, as graphs capture them)
+constexpr int kMaxTokens = 4;  // decode steps up to this size: the kernel of compute()
+// Larger batches (small prefills, e.g. a chat's follow-up turn or the uncached tail of a cached prompt) up to
+// VLLM_DP4A_CPU_MOE_MAX_TOKENS: compute_batched(). The GPU path copies all experts over PCIe for any batch of more
+// than 16 tokens (11.2 GiB, ~1.9 s for Gemma 4 26B-A4B on the T550), while the CPU reads them from RAM several times as
+// fast; from some batch size on, the CPU's compute is slower than the copy. The pinned buffers are sized for this.
+const int g_max_tokens = [] {
+  const char* v = std::getenv("VLLM_DP4A_CPU_MOE_MAX_TOKENS");
+  return std::max(kMaxTokens, v ? std::atoi(v) : 96);
+}();
 
 // Pinned buffers and work arrays, shared by all layers: the layers run one after another in stream order.
 struct Mailbox {  // as CpuMoeMailbox in dp4a_w4a8.cu
@@ -318,14 +406,17 @@ struct Mailbox {  // as CpuMoeMailbox in dp4a_w4a8.cu
 struct Buffers {
   Mailbox* mb = nullptr;              // mapped pinned memory
   unsigned int* seq = nullptr;        // GPU: the sequence number of the last post
-  half* x = nullptr;       // [kMaxTokens, K]
-  int32_t* ids = nullptr;  // [kMaxTokens, top_k]
-  float* tw = nullptr;     // [kMaxTokens, top_k]
-  half* out = nullptr;     // [kMaxTokens, K]
+  half* x = nullptr;       // [g_max_tokens, K]
+  int32_t* ids = nullptr;  // [g_max_tokens, top_k]
+  float* tw = nullptr;     // [g_max_tokens, top_k]
+  half* out = nullptr;     // [g_max_tokens, K]
   int K = 0, top_k = 0;
   std::vector<int8_t> xq, aq;
   std::vector<float> xd, ad;
   std::vector<int32_t> xs, as;
+  // compute_batched(): the slots of each expert (offsets into slot_list), the used experts, the FP32 output sums
+  std::vector<int> slot_off, slot_list, used;
+  std::vector<float> acc;
 };
 
 // One call's parameters, read by the host function.
@@ -455,7 +546,7 @@ Buffers* buffers(int K, int top_k) {
   }
   Buffers* b = new Buffers;
   b->K = K, b->top_k = top_k;
-  const size_t nx = (size_t)kMaxTokens * K * sizeof(half), nids = (size_t)kMaxTokens * top_k;
+  const size_t nx = (size_t)g_max_tokens * K * sizeof(half), nids = (size_t)g_max_tokens * top_k;
   auto up = [](size_t n) { return (n + 63) / 64 * 64; };
   const size_t off_x = 64, off_ids = off_x + up(nx), off_tw = off_ids + up(nids * 4), off_out = off_tw + up(nids * 4);
   uint8_t* base = nullptr;
@@ -473,7 +564,152 @@ Buffers* buffers(int K, int top_k) {
   return b;
 }
 
+// Batches of more than kMaxTokens tokens (prefill, not in CUDA graphs). Unlike compute(), each expert's weights are
+// read from RAM once per call and used for all of its slots, T = 4 slots at a time in registers (rows_dot), and the
+// down projection accumulates in FP32 per token.
+void compute_batched(const Call& c) {
+  using clk = std::chrono::steady_clock;
+  const auto c0 = clk::now();
+  Buffers& s = *c.b;
+  Pool& p = pool();
+  const int M = c.M, K = c.K, N13 = c.N13, I = c.I, top_k = c.top_k, E = c.E;
+  const int G13 = K / QK, G2 = I / QK, G13p = (G13 + 7) / 8 * 8, G2p = (G2 + 7) / 8 * 8;
+  const size_t w13_row = (size_t)G13 * 16, w2_row = (size_t)G2 * 16;
+  const size_t w13_exp = (size_t)N13 * w13_row, w2_exp = (size_t)K * w2_row;
+  const size_t d13_exp = (size_t)N13 * G13, d2_exp = (size_t)K * G2;  // in fp16 elements
+  const int slots = M * top_k;
+  constexpr int kPad = 256;  // rows_dot reads up to 64 bytes past an activation row
+  s.xq.resize((size_t)M * K + kPad);
+  s.xd.resize((size_t)M * G13p);
+  s.xs.resize((size_t)M * G13p);
+  s.aq.resize((size_t)slots * I + kPad);
+  s.ad.resize((size_t)slots * G2p);
+  s.as.resize((size_t)slots * G2p);
+  s.acc.resize((size_t)M * K);
+
+  // The slots of each expert (slot = token * top_k + k), in token order.
+  s.slot_off.assign(E + 1, 0);
+  for (int sl = 0; sl < slots; ++sl) {
+    const int e = s.ids[sl];
+    if (e >= 0 && e < E) ++s.slot_off[e + 1];
+  }
+  s.used.clear();
+  for (int e = 0; e < E; ++e) {
+    if (s.slot_off[e + 1]) s.used.push_back(e);
+    s.slot_off[e + 1] += s.slot_off[e];
+  }
+  s.slot_list.resize(slots);
+  {
+    std::vector<int> pos(s.slot_off.begin(), s.slot_off.end() - 1);
+    for (int sl = 0; sl < slots; ++sl) {
+      const int e = s.ids[sl];
+      if (e >= 0 && e < E) s.slot_list[pos[e]++] = sl;
+    }
+  }
+  const int U = (int)s.used.size();
+
+  p.run(M, [&](int t) {
+    float xf[8192];
+    for (int k = 0; k < K; ++k) xf[k] = __half2float(s.x[(size_t)t * K + k]);
+    quantize_row(xf, K, &s.xq[(size_t)t * K], &s.xd[(size_t)t * G13p], &s.xs[(size_t)t * G13p]);
+    for (int k = 0; k < top_k; ++k) {  // the padding of the activation scales of the down projection
+      const size_t sl = (size_t)t * top_k + k;
+      for (int b = G2; b < G2p; ++b) s.ad[sl * G2p + b] = 0.f, s.as[sl * G2p + b] = 0;
+    }
+  });
+  const auto c1 = clk::now();
+
+  // 1. gate_up and act(gate) * up: items of 32 gate rows and the 32 matching up rows of one expert, for all of its
+  // slots; their 32 outputs per slot are one block of the down projection's input, quantized right away. Row by row,
+  // so that the row stays in L1 while it meets the slots' activations (L1 or L2).
+  const int chunks1 = I / QK;
+  p.run(U * chunks1, [&](int item) {
+    const int e = s.used[item / chunks1], blk = item % chunks1, r0 = blk * QK;
+    const int* sl = &s.slot_list[s.slot_off[e]];
+    const int n = s.slot_off[e + 1] - s.slot_off[e];
+    const uint8_t* we = c.w13 + (size_t)e * w13_exp;
+    const uint16_t* de = reinterpret_cast<const uint16_t*>(c.d13) + (size_t)e * d13_exp;
+    std::vector<float> a((size_t)n * QK);  // [slot of the expert, row]
+    for (int j0 = 0; j0 < n; j0 += 4) {
+      const int nt = std::min(4, n - j0);
+      const int8_t* q[4];
+      const float* d[4];
+      const int32_t* sm[4];
+      for (int j = 0; j < nt; ++j) {
+        const int t = sl[j0 + j] / top_k;
+        q[j] = &s.xq[(size_t)t * K], d[j] = &s.xd[(size_t)t * G13p], sm[j] = &s.xs[(size_t)t * G13p];
+      }
+      with_tile(nt, [&](auto T) {
+        for (int r = 0; r < QK; ++r) {
+          const int g = r0 + r, up = I + r0 + r;
+          float gv[4], uv[4];
+          rows_dot<T>(we + g * w13_row, de + (size_t)g * G13, q, d, sm, G13, gv);
+          rows_dot<T>(we + up * w13_row, de + (size_t)up * G13, q, d, sm, G13, uv);
+          for (int j = 0; j < T; ++j) a[(size_t)(j0 + j) * QK + r] = act_fn(gv[j], c.act) * uv[j];
+        }
+      });
+    }
+    for (int j = 0; j < n; ++j) {
+      const size_t slot = sl[j];
+      quantize_block(&a[(size_t)j * QK], blk, &s.aq[slot * I], &s.ad[slot * G2p], &s.as[slot * G2p]);
+    }
+  });
+  const auto c2 = clk::now();
+
+  // 2. down: items of 32 output rows, each over all experts (each expert's rows read once) and their slots, summed
+  // with the router weights in FP32 per token.
+  constexpr int R2 = 32;
+  const int chunks2 = (K + R2 - 1) / R2;
+  p.run(chunks2, [&](int item) {
+    const int r0 = item * R2, r1 = std::min(K, r0 + R2);
+    for (int t = 0; t < M; ++t) std::fill(&s.acc[(size_t)t * K + r0], &s.acc[(size_t)t * K + r1], 0.f);
+    for (int u = 0; u < U; ++u) {
+      const int e = s.used[u];
+      const int* sl = &s.slot_list[s.slot_off[e]];
+      const int n = s.slot_off[e + 1] - s.slot_off[e];
+      const uint8_t* we = c.w2 + (size_t)e * w2_exp;
+      const uint16_t* de = reinterpret_cast<const uint16_t*>(c.d2) + (size_t)e * d2_exp;
+      for (int j0 = 0; j0 < n; j0 += 4) {
+        const int nt = std::min(4, n - j0);
+        const int8_t* q[4];
+        const float* d[4];
+        const int32_t* sm[4];
+        float wgt[4];
+        float* dst[4];
+        for (int j = 0; j < nt; ++j) {
+          const size_t slot = sl[j0 + j];
+          q[j] = &s.aq[slot * I], d[j] = &s.ad[slot * G2p], sm[j] = &s.as[slot * G2p];
+          wgt[j] = s.tw[slot];
+          dst[j] = &s.acc[(slot / top_k) * K];
+        }
+        with_tile(nt, [&](auto T) {
+          for (int r = r0; r < r1; ++r) {
+            float v[4];
+            rows_dot<T>(we + r * w2_row, de + (size_t)r * G2, q, d, sm, G2, v);
+            for (int j = 0; j < T; ++j) dst[j][r] += wgt[j] * v[j];
+          }
+        });
+      }
+    }
+    for (int t = 0; t < M; ++t) {
+      for (int r = r0; r < r1; ++r) s.out[(size_t)t * K + r] = __float2half(s.acc[(size_t)t * K + r]);
+    }
+  });
+  if (g_prof.every) {
+    const auto c3 = clk::now();
+    std::fprintf(stderr, "[dp4a cpu moe] batch of %d tokens, %d experts (ms): quantize %.3f, gate_up+act %.3f, "
+                 "down %.3f, total %.3f\n", M, U, std::chrono::duration<double, std::milli>(c1 - c0).count(),
+                 std::chrono::duration<double, std::milli>(c2 - c1).count(),
+                 std::chrono::duration<double, std::milli>(c3 - c2).count(),
+                 std::chrono::duration<double, std::milli>(c3 - c0).count());
+  }
+}
+
 void compute(const Call& c) {
+  if (c.M > kMaxTokens) {
+    compute_batched(c);
+    return;
+  }
   using clk = std::chrono::steady_clock;
   const auto c0 = clk::now();
   Buffers& s = *c.b;
@@ -587,7 +823,7 @@ void w4a8_moe_cpu(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch
   const c10::cuda::OptionalCUDAGuard guard(x.device());
   const int M = x.size(0), K = x.size(1), N13 = w13q.size(1), I = N13 / 2, top_k = topk_ids.size(1);
   TORCH_CHECK(w13q.size(2) == K / 8 && w2q.size(1) == K && w2q.size(2) == I / 8 && K % 64 == 0 && I % 64 == 0);  // even block counts
-  TORCH_CHECK(M <= kMaxTokens && I <= 4096 && K <= 8192 && top_k <= 64);
+  TORCH_CHECK(M <= g_max_tokens && I <= 4096 && K <= 8192 && top_k <= 64);
   if (M == 0) return;
   TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 && reinterpret_cast<uintptr_t>(out.data_ptr()) % 16 == 0,
               "dp4a CPU MoE: x and out must be 16-byte aligned");
@@ -604,9 +840,24 @@ void w4a8_moe_cpu(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch
               M, K, N13, I, top_k, (int)w13q.size(0), (int)act};
   }
   Buffers* b = c->b;
-  cpu_moe_post(x.data_ptr(), topk_ids.data_ptr(), topk_weights.data_ptr(), b->x, b->ids, b->tw,
-               M * K * (int)sizeof(half), M * top_k, reinterpret_cast<unsigned long long>(c), b->mb, b->seq, st);
-  cpu_moe_wait(out.data_ptr(), b->out, M * K * (int)sizeof(half), b->mb, b->seq, st);
+  const int nx = M * K * (int)sizeof(half);
+  if (M > kMaxTokens && capture == cudaStreamCaptureStatusNone) {
+    // Batches: the inputs and the result copied by the copy engines (6 GB/s) instead of the single-block kernels.
+    TORCH_CHECK(cudaMemcpyAsync(b->x, x.data_ptr(), nx, cudaMemcpyDeviceToHost, st) == cudaSuccess);
+    TORCH_CHECK(cudaMemcpyAsync(b->ids, topk_ids.data_ptr(), M * top_k * 4, cudaMemcpyDeviceToHost, st) == cudaSuccess);
+    TORCH_CHECK(cudaMemcpyAsync(b->tw, topk_weights.data_ptr(), M * top_k * 4, cudaMemcpyDeviceToHost, st) ==
+                cudaSuccess);
+    cpu_moe_post(nullptr, nullptr, nullptr, b->x, b->ids, b->tw, 0, 0, reinterpret_cast<unsigned long long>(c), b->mb,
+                 b->seq, st);
+    cpu_moe_wait(nullptr, b->out, 0, b->mb, b->seq, st);
+    TORCH_CHECK(cudaMemcpyAsync(out.data_ptr(), b->out, nx, cudaMemcpyHostToDevice, st) == cudaSuccess);
+    return;
+  }
+  cpu_moe_post(x.data_ptr(), topk_ids.data_ptr(), topk_weights.data_ptr(), b->x, b->ids, b->tw, nx, M * top_k,
+               reinterpret_cast<unsigned long long>(c), b->mb, b->seq, st);
+  cpu_moe_wait(out.data_ptr(), b->out, nx, b->mb, b->seq, st);
 }
 
 int64_t w4a8_cpu_moe_threads() { return pool().threads(); }
+
+int64_t w4a8_cpu_moe_max_tokens() { return g_max_tokens; }

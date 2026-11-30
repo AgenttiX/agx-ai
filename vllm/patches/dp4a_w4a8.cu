@@ -785,6 +785,7 @@ void cpu_moe_wait(void* out, const void* hout, int nx_bytes, void* mb, const uns
 void w4a8_moe_cpu(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch::Tensor w2q, torch::Tensor w2d,
                   torch::Tensor topk_ids, torch::Tensor topk_weights, torch::Tensor out, int64_t act);
 int64_t w4a8_cpu_moe_threads();
+int64_t w4a8_cpu_moe_max_tokens();
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, mod) {
   mod.def("w4a8_linear", &w4a8_linear);
@@ -793,4 +794,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, mod) {
   mod.def("is_host_memory", &w4a8_is_host_memory);
   mod.def("w4a8_moe_cpu", &w4a8_moe_cpu);
   mod.def("cpu_moe_threads", &w4a8_cpu_moe_threads);
+  mod.def("cpu_moe_max_tokens", &w4a8_cpu_moe_max_tokens);
 }

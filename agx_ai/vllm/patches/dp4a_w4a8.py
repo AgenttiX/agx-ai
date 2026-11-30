@@ -31,9 +31,21 @@ from vllm.scalar_type import scalar_types
 logger: logging.Logger = init_logger(__name__)
 
 _ENABLED = os.environ.get("VLLM_DP4A_W4A8", "0") == "1"
-# Decode steps of MoE experts in pinned host memory on the CPU instead of copying them to the GPU
-# (dp4a_w4a8_cpu.cpp); threads: VLLM_DP4A_CPU_MOE_THREADS (default 4) or VLLM_DP4A_CPU_MOE_CPUS (a list to pin to).
+# Decode steps and small prefills (up to VLLM_DP4A_CPU_MOE_MAX_TOKENS tokens, default 96) of MoE experts in pinned
+# host memory on the CPU instead of copying them to the GPU (dp4a_w4a8_cpu.cpp); threads: VLLM_DP4A_CPU_MOE_THREADS
+# (default 4) or VLLM_DP4A_CPU_MOE_CPUS (a list to pin to).
 CPU_MOE = os.environ.get("VLLM_DP4A_CPU_MOE", "0") == "1"
+_cpu_moe_max_tokens: int | None = None
+
+
+def cpu_moe_max_tokens() -> int:
+    """The largest batch that dp4a_w4a8_moe_cpu takes (VLLM_DP4A_CPU_MOE_MAX_TOKENS, read by the extension)."""
+    global _cpu_moe_max_tokens
+    if _cpu_moe_max_tokens is None:
+        _cpu_moe_max_tokens = int(_load_ext().cpu_moe_max_tokens())
+    return _cpu_moe_max_tokens
+
+
 _ext = None
 _ext_lock = threading.Lock()
 

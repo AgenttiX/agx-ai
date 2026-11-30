@@ -16,6 +16,7 @@ from vllm.model_executor.kernels.linear.mixed_precision.dp4a_w4a8 import (
     _ENABLED,
     CPU_MOE,
     _load_ext,
+    cpu_moe_max_tokens,
     dp4a_w4a8_moe,
     dp4a_w4a8_moe_cpu,
     dp4a_w4a8_moe_dma,
@@ -46,7 +47,8 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
     With VLLM_DP4A_CPU_MOE=1, such steps compute the selected experts on the CPU instead (dp4a_w4a8_moe_cpu), straight
     from the pinned host memory, which the CPU reads faster than PCIe carries it on e.g. a laptop's x4 link. That op
     is asynchronous (a CUDA host function between two copies), so it needs no host sync and can be captured in CUDA
-    graphs.
+    graphs. So are small prefills of up to VLLM_DP4A_CPU_MOE_MAX_TOKENS tokens (default 96), e.g. a chat's next turn,
+    for which the GPU path would copy all experts over PCIe.
     """
 
     _host_experts: ClassVar[dict[int, bool]] = {}
@@ -118,7 +120,7 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
         if (
             CPU_MOE
             and host
-            and M <= 4
+            and cpu_moe_max_tokens() >= M
             and activation in _ACT
             and expert_map is None
             and not apply_router_weight_on_input

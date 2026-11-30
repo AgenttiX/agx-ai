@@ -33,7 +33,7 @@ the realistic generation speed with MTP.
 |---|---|---|---|---|---|---|
 | Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 69632 | 3860 MiB | 3.3 GiB | **47.4 / 38.7 / 34.0 / 27.4** t/s | **438 / 345 / 288 / 217** t/s | The default. **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int8 lm_head (exllama), MTP 2 | 131072 | 2849 MiB | 2.6 GiB | **73.1 / 57.7 / 49.4 / 38.4** t/s | **831 / 585 / 437 / 293** t/s | 3-4 times the prompt processing and 3-5 times the generation at long contexts of before; not measured with llama.cpp. v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
-| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling | 86016 | 3905 MiB | 11.6 GiB | **16.3-17.0 / 15.9-16.0 / 15.5 / 13.7** t/s | **374-385 / 289-297 / 235 / 172** t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe; up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
+| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling | 86016 | 3905 MiB | 11.6 GiB | **16.3-17.0 / 15.9-16.0 / 15.5 / 13.7** t/s | **374-385 / 289-297 / 235 / 172** t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe, prefills of up to 96 tokens on the CPU too (first token after 0.4-1.5 instead of 0.9-2.2 s, [below](#small-prefills-on-the-cpu)); up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
 | 26B-A4B without async scheduling | 106496 | 3905 MiB | 11.6 GiB | 15.1 / 14.5 / 14.0 / 13.1 t/s | 361-386 / 277-299 / 229 / 168-182 t/s | 20k tokens more context for ~10 % slower generation ([below](#async-scheduling)); commented-out lines in the configuration |
 | 26B-A4B with the experts copied over PCIe for decode too | 98304 | 3691 MiB | 11.6 GiB | 5.2 / 5.2 / 5.2 / 4.9 t/s | 359 / 270 / 210 / 146 t/s | PCIe-bound |
 | E4B before the CUDA-core kernels (exllama, Triton attention) | 30720 | 3859 MiB | 3.3 GiB | 25.8 / 11.5 / 9.0 (28k) / - t/s | 115 / 68 / 50 (28k) / - t/s | |
@@ -318,6 +318,52 @@ answers differ by rounding, not by a bug:
   0.69 / 0.69 and 0.63 / 0.77).
 
 The test now checks the prefix cache hits in `/metrics` and the first word of the answers.
+
+### Small prefills on the CPU
+
+Every prefill of more than 16 tokens copied all experts over PCIe (11.2 GiB, ~1.9 s), however short: a chat's next
+turn, or the uncached tail of a cached prompt, waited ~2.2 s for its first token, and prefills of 5-16 tokens read the
+selected experts over PCIe in place (zero-copy GEMV, ~0.9 s). Now prefills of up to `VLLM_DP4A_CPU_MOE_MAX_TOKENS`
+tokens (default 96) compute the experts on the CPU too, with a batched variant of the decode kernel
+(`compute_batched` of `dp4a_w4a8_cpu.cpp`): each used expert's weights are read from RAM once per layer and unpacked
+once for 4 tokens at a time, the gate/up and down rows meet the tokens' activations while they are in L1, and the down
+projection sums the top-8 results per token in FP32. The inputs and the result are copied by the copy engines; the
+results match the decode kernel within 1e-5 (relative).
+
+Time to the first token of uncached prompts (`max_tokens` 1, median of 3):
+
+| Prompt | GPU path (before) | CPU up to 512 tokens | CPU up to 96 tokens (the default) |
+|---|---|---|---|
+| 15 tokens | 938 ms | 389 ms | 496 ms |
+| 29 tokens | 2167 ms | 686 ms | 650 ms |
+| 60 tokens | 2172 ms | 1177 ms | 1249 ms |
+| 88-123 tokens | 2212 ms (116) | 2095 ms (123) | 1667 ms (88) |
+| 186 tokens | 2258 ms | 3034 ms | 2253 ms |
+| 247 tokens | 2298 ms | 3947 ms | |
+| 372 tokens | 2454 ms | 5922 ms | |
+
+The CPU's speed per layer depends on its power budget: one layer of synthetic experts
+([`bench_dp4a_cpu_moe.py`](../agx_ai/vllm/bench_dp4a_cpu_moe.py)) took 30 ms for 128 tokens when the CPU was cool,
+64-76 ms after a few seconds of load, against a fixed 72 ms for the copy. In the server, prefills are long enough to be
+in the second regime (16-17 ms per token for the 30 layers, 50-90 ms per layer for 118 tokens), so the CPU wins up to
+~120 tokens; the default of 96 keeps a margin. Chat (16.2-17.0 t/s) and prompt processing of long prompts
+(363-370 t/s; 2048-token chunks on the GPU) were unchanged within the noise.
+
+Offline, per layer (`bench_dp4a_cpu_moe.py --sustain 5`, Gemma 4 26B-A4B's shapes, random routing):
+
+| Tokens | CPU, batched | CPU, the decode kernel 4 tokens at a time | CPU, batched, sustained | GPU (experts over PCIe) |
+|---|---|---|---|---|
+| 16 | 8.5 ms | 11.2 ms | 14.6 ms | 51.5 ms (zero-copy GEMV) |
+| 32 | 20.1 ms | 38.9 ms | 23.3 ms | 71.0 ms |
+| 64 | 35.9 ms | 65.3 ms | 38.2 ms | 71.4 ms |
+| 96 | 49.7 ms | | 60.6 ms | 71.5 ms |
+| 128 | 69.3 ms | | 75.5 ms | 72.1 ms |
+| 256 | 137.1 ms | | 139.0 ms | 72.0 ms |
+
+The kernel issues ~3 instructions per `vpdpbusd` (the q4_0 x q8_0 products), fewer than llama.cpp's AVX2 kernel, and
+reaches 100-200 GMAC/s on the 8 threads: under the power limit, the CPU's arithmetic, not RAM, limits it. For longer
+prefills, splitting the experts of a layer between the GPU (the most used ones, copied) and the CPU (the rarely used
+ones) could overlap the two; not done.
 
 ## Gemma 4 26B-A4B QAT (2026-11-28)
 
