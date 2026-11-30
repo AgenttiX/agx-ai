@@ -71,6 +71,8 @@ for the current numbers.
     with `--no-host` 2.2 t/s and pp 15 t/s.
   - 26B-A4B with the experts on the CPU (`n-cpu-moe 30`): tg 0.5 t/s, with `--no-host` tg 5.8 t/s and pp 27 t/s.
   - The server with CPU weights and op offload took 552 s for 193 tokens.
+  - b12723 with `--no-host --no-repack` and all weights on the CPU: still 1.2 t/s
+    ([below](#prompts-on-the-igpu-generation-on-the-cpu-2026-11-30)).
 - With flash attention off, the context checkpoints that llama-server saves for the sliding-window attention layers
   of Gemma 4 took ~10 s per request (12B: a 5-token prompt took 10.9 s, and 0.5 s with `ctx-checkpoints = 0`;
   `cache-ram = 0` did not help). Without checkpoints, follow-up turns of a chat still reuse the cached prompt
@@ -167,6 +169,54 @@ DOCKER_ARGS="--group-add 992" uv run -m agx_ai.benchmark.llama_cpp.test_server \
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
   --model qwen/qwen3.5-9b --no-embedding --repeat 1 --tests generation prompt chat depth image \
   --prompt-tokens 3500 --depth 3500 16000 --label "L14 b12723: Qwen3.5-9B final (UD-Q4_K_XL, MTP 2)"
+```
+
+## Prompts on the iGPU, generation on the CPU (2026-11-30)
+The aim: the iGPU's prompt processing (3-4x the CPU's) together with the CPU's token generation (~20 % faster than
+the iGPU's for the 26B-A4B). llama.cpp has no setting that switches devices between the two phases. The closest is
+to keep all weights on the CPU (`n-gpu-layers = 0`) with the Vulkan device present, so that prompts are processed
+on the iGPU by op offload (the CPU weights are copied to the iGPU for each ubatch). Earlier tests of this
+(b11176, see [above](#llama-server-over-http)) were slow because the CPU weights were in a Vulkan host buffer;
+b12723 has `--no-host` and `--no-repack`, which keep them in plain CPU memory.
+
+Gemma 4 26B-A4B QAT UD-Q4_K_XL, b12723, ctx 16384, `threads = 8`, `bench_http.py --tests generation prompt
+--prompt-tokens 3500 --repeat 1` with test servers (`fa` off on Vulkan, on for the CPU):
+
+| Configuration                                                         | Generation | pp 3.5k | RAM (container) |
+|-----------------------------------------------------------------------|------------|---------|-----------------|
+| Vulkan, all layers on the iGPU (the current configuration)            | 9.1        | 128     | 17.8 GB         |
+| CPU only (`device = none`)                                            | 10.8       | 31      | 14.0 GB         |
+| CPU only, `no-repack`                                                 | 11.1       | 23      | 2.7 GB (mmap)   |
+| `n-gpu-layers 0`, `no-host`, `no-repack`, ubatch 2048 (op offload)    | 1.2        | 79      | 19.5 GB         |
+| `n-gpu-layers 0`, ubatch 2048 (host buffer)                           | stalled    | -       | 19.5 GB         |
+| `n-gpu-layers 0`, `no-host`, ubatch 2048                              | stalled    | -       | 19.9 GB         |
+
+`llama bench` (`-dev Vulkan0 -ngl 0 --no-host 1 --repack 0 -ub 2048 -t 8 -fa 0`) found the cause:
+generation was 1.3 t/s at depth 0 and 0.33 t/s at depth 2048 also with `-nopo 1` (no op offload) and `-nkvo 1`
+(the KV cache on the CPU), while the CPU alone generated 10 t/s at depth 2048. So it is not the op offload: with a
+Vulkan device present, the scheduler runs the operations that have no weights (attention, norms) on the iGPU and
+copies the activations and the KV cache between the devices for every token, which gets slower with the context.
+The two variants without `no-repack` did not finish the generation test within the benchmark's timeout.
+
+**Result: not possible with llama.cpp b12723.** The weights cannot be on the CPU for generation and on the iGPU for
+prompts without copying them for every prompt, and the split itself makes generation 7-30x slower. On the CPU alone,
+`no-repack` generated as fast and processed prompts 26 % slower (23 vs 31 t/s); without the repacked copy of the
+weights (CPU_REPACK), the container used 2.7 instead of 14.0 GB, as the memory-mapped model file is page cache
+(still RAM, but reclaimable).
+
+Also tested: a larger ubatch for the 26B-A4B on the iGPU (`llama bench -ngl 99 -fa 0 -p 2048`): 137 t/s with 512
+(the default, kept), 144 with 1024 and 137 with 2048. The 5 % gain is within the variation of this laptop and
+would make each GPU job longer, which risks the i915 GPU-hang resets described above.
+
+```sh
+# Test server, as in the Qwen3.5-9B section, with a preset of the configurations above:
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+  --model <section> --no-embedding --repeat 1 --tests generation prompt --prompt-tokens 3500
+# llama bench in a new container:
+docker run --rm --device /dev/dri --group-add 992 -v ~/.cache/huggingface/hub:/hub:ro --entrypoint /app/llama \
+  ghcr.io/ggml-org/llama.cpp@sha256:4e88890069ad09665bf3b8f430f49b308198b5326329693022fef8abc25d2930 \
+  bench -m /hub/models--unsloth--gemma-4-26B-A4B-it-qat-GGUF/snapshots/<hash>/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf \
+  -dev Vulkan0 -ngl 0 -fa 0 -t 8 -ub 2048 -b 2048 -p 0 -n 32 -d 0,2048 -r 1 --no-host 1 --repack 0 -nopo 1
 ```
 
 ## NPU with llama.cpp

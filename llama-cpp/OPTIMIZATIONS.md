@@ -115,6 +115,11 @@ What has given the largest gains, roughly in order:
   of the GPU backend and are not repacked, so the CPU loses its fast kernels (frame E4B tg 12.7 -> 9.1 t/s, the
   same as its GPU). `no-host` restores the repacking but moves pp back to the CPU. On a UMA SoC whose CPU generates
   faster than its GPU, no split (layers, attention/FFN, op offload) beat the better device alone (frame).
+- **Prompts on the GPU and generation on the CPU is not possible** (l14, b12723, Vulkan iGPU): with all weights on
+  the CPU (`n-gpu-layers = 0`, `no-host`, `no-repack`, ubatch 2048), op offload processed 3.5k-token prompts at
+  79 t/s (iGPU alone 128, CPU 31), but generation fell to 1.2 t/s (CPU alone 10.8), and to 0.33 t/s at depth 2048,
+  also with `no-op-offload` and `no-kv-offload`: with a GPU device present, the weightless ops (attention, norms)
+  run on the GPU, with copies between the devices for every token. Without `no-repack`, it stalled.
 - Gemma 4 26B-A4B with offload beat a dense Gemma 12B that fits (rtx3070); on a CPU, the 26B-A4B (4B active)
   out-generates E4B and 12B (t480).
 
