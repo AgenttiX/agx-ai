@@ -423,7 +423,8 @@ Step by step (chat test of `bench_http.py`, 30 W; time per layer from the op's p
 With the CPU computation skipped (`VLLM_DP4A_CPU_MOE_FAKE=1`, wrong outputs), a layer took 0.82 ms: the GPU part. The
 thread count matters most under the CPU's sustained power limit (offline, 60 s of decode-like calls): 2.1 / 1.6 /
 1.35 / 1.27 ms per layer with 4 / 6 / 8 / 10 threads, 3-4 ms with 16 (the vCPUs are shared with the host and vLLM's
-own threads). 8 leaves room for vLLM's threads. **MTP is slower**: verifying 3 tokens needs the union of their
+own threads). 8 leaves room for vLLM's threads; with async scheduling (2026-11-30), 6 threads gave chat 14.6 instead
+of 16.3-17.0 t/s. **MTP is slower**: verifying 3 tokens needs the union of their
 experts (~21 per layer) on the CPU, and the drafter takes VRAM from the context.
 
 ### Parallel requests
@@ -496,7 +497,9 @@ experts) then go past the VRAM budget of the Windows driver, which pages them to
 
 Chunks of 4096 tokens would halve the expert copies per prompt token, but their activations take more VRAM and the
 sliding-window layers reserve the larger chunk: slower even with 0.3 GB less KV cache. They are in the configuration
-as commented-out lines.
+as commented-out lines. With v0.34.0, its smaller prefill buffers and async scheduling (2026-11-30), chunks of 3072
+tokens with 1.3 GB of KV cache gave pp4096 366 t/s, at 16k / 32k 301 / 248 t/s (chunks of 2048: 374-385, 289-297 /
+235 t/s), but the two reserved chunks per sliding-window layer leave only 49152 tokens of context instead of 86016.
 
 The experts and the embedding take 11.6 GiB of the VM's 15.5 GiB as pinned memory, which cannot be swapped: with the
 server running, 0.7 GiB were available and 2.5 GiB of the 4 GiB swap were used. Running another container alongside
