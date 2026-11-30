@@ -176,7 +176,46 @@
  // One work item per expert by default (fastest in the trace-driven bench); set_slices() splits further.
  int g_slices[I / GS + 1] = {0, 640};
  int g_nslices = 1;
-@@ -258,18 +326,54 @@
+@@ -234,21 +302,38 @@
+   g_nslices = static_cast<int>(b.size()) - 1;
+ }
+ 
++// agx-ai: QWEN38_CPU_EXPERTS_SKIP_BELOW=w (default 0: off) skips, in decode, each (token, expert) pair of the CPU
++// whose routing weight (normalized over the token's 10 experts) is below w: its share of the MoE output is left out
++// (not renormalized, as the GPU applies the other experts' weights). The experts of the GPU and the Radeon VII are
++// always computed. Fewer pairs mean fewer distinct experts to read from RAM.
++const float g_skip_below = [] {
++  const char* v = std::getenv("QWEN38_CPU_EXPERTS_SKIP_BELOW");
++  return v ? static_cast<float>(std::atof(v)) : 0.0f;
++}();
++std::atomic<int64_t> g_skip_pairs{0}, g_skip_weight_ppm{0};  // skipped pairs and their summed weight (x 1e6)
++
+ static void compute_layer(const int64_t* tab, int E, const uint8_t* sk, int T, int topk, const int32_t* idp,
+                           const float* wp, const float* xp, float* op, float* sp, size_t scratch_floats,
+                           const uint8_t* tm = nullptr) {
+   Job jobs[MAXT * 16];
+   int J = 0;
++  int skipped = 0;
++  float skipped_w = 0.0f;
+   for (int t = 0; t < T; ++t)
+     for (int k = 0; k < topk; ++k) {
+       const int e = idp[t * topk + k];
+       if (e < 0 || e >= E || sk[e]) continue;
++      if (wp[t * topk + k] < g_skip_below) { ++skipped; skipped_w += wp[t * topk + k]; continue; }  // agx-ai
+       int j = 0;
+       while (j < J && jobs[j].e != e) ++j;
+       if (j == J) { jobs[J].e = e; jobs[J].n = 0; ++J; }
+       jobs[j].tok[jobs[j].n] = t; jobs[j].wt[jobs[j].n] = wp[t * topk + k]; jobs[j].n++;
+     }
+   std::memset(op, 0, sizeof(float) * T * H);
++  if (skipped) {
++    g_skip_pairs.fetch_add(skipped, std::memory_order_relaxed);
++    g_skip_weight_ppm.fetch_add(static_cast<int64_t>(skipped_w * 1e6f), std::memory_order_relaxed);
++  }
+   if (J == 0) return;
+   g_cold_jobs.fetch_add(J, std::memory_order_relaxed);
+   if (tm) {
+@@ -258,18 +343,54 @@
      g_tail_jobs.fetch_add(tail, std::memory_order_relaxed);
      std::stable_partition(jobs, jobs + J, [&](const Job& jb) { return !tm[jb.e]; });
    }
@@ -237,7 +276,7 @@
    g_pool->run(J * SL, [&](int item, int w) {
      const Job& jb = jobs[item / SL];
      const int c0 = g_slices[item % SL], c1 = g_slices[item % SL + 1], cw = c1 - c0;
-@@ -280,12 +384,42 @@
+@@ -280,12 +401,42 @@
      float* act = wb + 2 * MAXT * I;
      float* yacc = wb + 3 * MAXT * I;
      float* ag = yacc + MAXT * H;
@@ -284,7 +323,7 @@
      for (int t = 0; t < jb.n; ++t)
        for (int g = 0; g < ng; ++g) {
          float sum = 0.f;
-@@ -300,13 +434,18 @@
+@@ -300,13 +451,18 @@
      const int32_t* qd = reinterpret_cast<const int32_t*>(e[4]) + static_cast<size_t>(c0 / 8) * H;
      const uint16_t* sd = reinterpret_cast<const uint16_t*>(e[5]) + static_cast<size_t>(c0 / GS) * H;
      alignas(32) float y[MAXT * 320];
@@ -309,7 +348,7 @@
        for (int t = 0; t < jb.n; ++t) {
          float* o = yacc + static_cast<size_t>(jb.tok[t]) * H + a0;
          const __m256 wv = _mm256_set1_ps(jb.wt[t]);
-@@ -314,12 +453,18 @@
+@@ -314,12 +470,18 @@
            _mm256_storeu_ps(o + n, _mm256_fmadd_ps(wv, _mm256_loadu_ps(y + t * 320 + n), _mm256_loadu_ps(o + n)));
        }
      }
@@ -333,7 +372,7 @@
  }
  
  // Prefill chunks (T up to MAXT_BIG): one work item per cold expert, largest first, each processing its tokens
-@@ -453,7 +598,7 @@
+@@ -453,7 +615,7 @@
                     torch::Tensor skip, torch::Tensor out, torch::Tensor scratch) {
    TORCH_CHECK(g_pool, "call init(threads) first");
    const int T = x.size(0), topk = ids.size(1), E = table.size(1);
@@ -342,7 +381,7 @@
    compute_layer(table.data_ptr<int64_t>() + layer * E * 6, E, skip.data_ptr<uint8_t>(), T, topk,
                  ids.data_ptr<int32_t>(), w.data_ptr<float>(), x.data_ptr<float>(), out.data_ptr<float>(),
                  scratch.data_ptr<float>(), scratch.numel());
-@@ -645,11 +790,21 @@
+@@ -645,11 +807,21 @@
    g_promoting.store(0, std::memory_order_seq_cst);
  }
  
@@ -367,7 +406,7 @@
  namespace {
  std::thread g_server;
  std::atomic<bool> g_server_stop{false};
-@@ -660,6 +815,7 @@
+@@ -660,6 +832,7 @@
  // last layer's response to the next step's first request (lm_head, drafts, sampling, scheduling).
  struct StepStats {
    int64_t steps = 0, compute_ns = 0, layer_gap_ns = 0, step_gap_ns = 0, requests = 0;
@@ -375,7 +414,7 @@
  };
  StepStats g_stats;
  std::atomic<int64_t> g_stats_every{0};
-@@ -687,6 +843,7 @@
+@@ -687,6 +860,7 @@
      delete g_pool;
      g_pool = new Pool(static_cast<int>(threads), c);   // server thread becomes worker 0
      std::vector<float> scratch(4 << 20);
@@ -383,7 +422,7 @@
      std::vector<float> scratch_big(req_big_addr ? big_scratch_floats(static_cast<int>(threads)) : 0);
      std::vector<int64_t> seen(nslots, 0);
      int64_t seen_big = 0;
-@@ -715,15 +872,39 @@
+@@ -715,15 +889,39 @@
            else if (layer == 0 && gap < 1000000000LL) { window.step_gap_ns += gap; window.steps += 1; }
          }
          if (T >= 1 && T <= MAXT && layer >= 0) {
@@ -426,7 +465,7 @@
          const int64_t cns = std::chrono::duration_cast<std::chrono::nanoseconds>(last_done - tc0).count();
          g_compute_ns.fetch_add(cns, std::memory_order_relaxed);
          g_served.fetch_add(1, std::memory_order_relaxed);
-@@ -731,7 +912,7 @@
+@@ -731,21 +929,29 @@
          window.requests += 1;
          last_layer = layer;
          if (g_dyn.on && T >= 1 && T <= MAXT && layer >= 0) {
@@ -435,26 +474,31 @@
            if (layer == g_dyn.last_layer) dyn_promote();
          }
          const int64_t every = g_stats_every.load(std::memory_order_relaxed);
-@@ -740,12 +921,16 @@
+         if (every > 0 && window.steps >= every) {
+           const double n = static_cast<double>(window.steps);
            const int64_t tj = g_tail_jobs.exchange(0), cj = g_cold_jobs.exchange(0);
++          const double sp_n = static_cast<double>(g_skip_pairs.exchange(0));  // agx-ai
++          const double sp_w = g_skip_weight_ppm.exchange(0) / 1e6;
            std::fprintf(stderr, "cpu_moe decode steps=%lld: per step cpu %.2f ms, between layers %.2f ms, "
                         "step tail %.2f ms (%.1f requests/step), cold experts %.0f/step of which tail %.1f; "
 -                       "promoted %lld, skipped %lld (total)\n",
 +                       "promoted %lld, skipped %lld (total); Radeon VII experts %.0f/step, %lld timeouts; prefetched %.1f/step, hits %.1f/step; "
-+                       "pre-gating hints for %.1f layers/step (%.1f missing)\n",
++                       "pre-gating hints for %.1f layers/step (%.1f missing); "
++                       "skipped by weight %.1f pairs/step (mean weight %.4f)\n",
                         static_cast<long long>(window.steps), window.compute_ns / n / 1e6,
                         window.layer_gap_ns / n / 1e6, window.step_gap_ns / n / 1e6, window.requests / n,
                         cj / n, tj / n, static_cast<long long>(g_dyn.promoted),
 -                       static_cast<long long>(g_dyn.skipped));
 +                       static_cast<long long>(g_dyn.skipped), (g_rv.jobs - window.rv_jobs0) / n,
 +                       static_cast<long long>(g_rv.timeouts), g_pf_jobs.exchange(0) / n, g_pf_hits.exchange(0) / n,
-+                       g_hint_layers.exchange(0) / n, g_hint_missing.exchange(0) / n);
++                       g_hint_layers.exchange(0) / n, g_hint_missing.exchange(0) / n, sp_n / n,
++                       sp_n > 0 ? sp_w / sp_n : 0.0);
            window = StepStats{};
 +          window.rv_jobs0 = g_rv.jobs;
          }
        }
        if (req_big_addr) {
-@@ -770,6 +955,13 @@
+@@ -770,6 +976,13 @@
        }
        if (any) { idle = 0; continue; }
        if (++idle < (1 << 16)) { _mm_pause(); continue; }
@@ -468,7 +512,7 @@
        std::this_thread::sleep_for(std::chrono::microseconds(50));
      }
      delete g_pool;
-@@ -792,6 +984,10 @@
+@@ -792,6 +1005,10 @@
  void bridge_submit_big(torch::Tensor x, torch::Tensor ids, torch::Tensor w, int64_t req_addr, torch::Tensor counter,
                         int64_t layer, bool bump);
  void bridge_wait_add_f32(torch::Tensor acc, int64_t resp_addr, torch::Tensor counter, int64_t layer);
@@ -479,7 +523,7 @@
  #endif
  
  double bench_expert(torch::Tensor table, int64_t layer, int64_t expert, int64_t T, int64_t reps) {
-@@ -872,11 +1068,25 @@
+@@ -872,11 +1089,25 @@
    m.def("dyn_stats", &dyn_stats);
    m.def("usage_ready", &usage_ready);
    m.def("big_layout", &big_layout);

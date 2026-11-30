@@ -1,14 +1,15 @@
 # The single-RTX-3090 runtime of Qwen3.8-Flash-Next (https://github.com/DominikBucko/qwen38-flash-next-3090, v0.1.0
 # release image) with image and video input and agx-ai's changes, see README.md:
 # - flash-next.patch: the model (vision on the CPU, int8 lm_head: int8_skinny.py, the optional Triton kernel of the
-#   Gated DeltaNet's MTP decode: gdn_mtp_triton.py) and the serve script,
+#   Gated DeltaNet's MTP decode: gdn_mtp_triton.py), the serve script and the optional decode-only torch.compile,
 # - vllm-mm.patch: image and video inputs that stay on the CPU, and a pixel budget of their own for videos,
 # - cpu-moe.patch: the hooks of the CPU expert kernel and the GPU bridge for the code in cpu_moe/ (integer activation
 #   modes, thread priority, prefetch and loader threads, the Radeon VII worker of rvii_experts/, pre-gating hints,
-#   8-token decode requests in BF16),
+#   8-token decode requests in BF16, the optional skipping of experts with a small routing weight),
 # - cpu-experts.patch: the Python side of those (cpu_experts.py), the Radeon VII in prefill (rvii_prefill.py), 1 GiB
 #   huge pages for the expert arena (expert_store.py),
-# - mtp-adaptive.patch: the optional adaptive MTP depth in the scheduler (mtp_adaptive.py).
+# - mtp-adaptive.patch: the optional adaptive MTP depth in the scheduler (mtp_adaptive.py), the model runner and the
+#   drafter.
 # The build context is the root of the repository (Dockerfile.dockerignore), as the Python modules are in
 # agx_ai/vllm/flash_next.
 FROM ghcr.io/dominikbucko/qwen38-flash-next-3090@sha256:7f176605b59c462af21b1b62fd854f9f3cca96e3d11a295581297483d45490a3

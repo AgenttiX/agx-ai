@@ -71,6 +71,10 @@ input and a faster CPU expert kernel:
     `QWEN38_COMPILATION_CONFIG` replaces the compilation configuration, and `QWEN38_GDN_MTP_TRITON=1` runs the Gated
     DeltaNet's MTP decode step with the Triton kernel of [`gdn_mtp_triton.py`](../agx_ai/vllm/flash_next/gdn_mtp_triton.py)
     (off), see [Restructured code, 2 parallel requests and other measurements](#restructured-code-2-parallel-requests-and-other-measurements-2026-11-29).
+  - and (2026-11-30) `QWEN38_TORCH_COMPILE=decode` compiles only the decode steps (batches of up to
+    `QWEN38_COMPILE_MAX_TOKENS`, default 64, tokens; the larger ones run eagerly, in `vllm/compilation/decorators.py`),
+    and `QWEN38_COMPILE_CUSTOM_OPS` sets vLLM's `custom_ops` with `torch.compile`; both off, see
+    [Decode-only `torch.compile`, skipped CPU experts and the adaptive MTP depth](#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30).
 - [`abliteration.py`](../agx_ai/vllm/flash_next/abliteration.py), [`abliteration/`](abliteration) and hooks in `flash-next.patch` (2026-11-24):
   the optional removal of the refusal direction (`QWEN38_ABLITERATION`), see [Abliteration](#abliteration-2026-11-24).
 - [`int8_skinny.py`](../agx_ai/vllm/flash_next/int8_skinny.py) and hooks in `flash-next.patch` (2026-11-24): the int8
@@ -109,7 +113,9 @@ input and a faster CPU expert kernel:
   - (2026-11-25) the bridge kernels of the Radeon VII in prefill ([`bridge_agx_kernels.cuh`](cpu_moe/bridge_agx_kernels.cuh),
     [`bridge_agx_host.cuh`](cpu_moe/bridge_agx_host.cuh)), see below,
   - (2026-11-26) the decode requests in BF16 and up to 8 tokens per decode step in the CPU's and the Radeon VII's
-    decode path, see [BF16 decode requests and the adaptive MTP depth](#bf16-decode-requests-and-the-adaptive-mtp-depth-2026-11-26).
+    decode path, see [BF16 decode requests and the adaptive MTP depth](#bf16-decode-requests-and-the-adaptive-mtp-depth-2026-11-26),
+  - (2026-11-30) `QWEN38_CPU_EXPERTS_SKIP_BELOW=w` (off): in decode, the CPU skips the (token, expert) pairs with a
+    routing weight below `w`, see [Decode-only `torch.compile`, skipped CPU experts and the adaptive MTP depth](#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30).
 - [`cpu-experts.patch`](cpu-experts.patch) (the runtime's Python side of the CPU experts: `cpu_experts.py`,
   `expert_store.py`, `stream_v2.py`, `gpu_share.py`, `compressed_tensors_moe_wna16.py`): the Python side of the
   above (the pre-gating hints, the 8-token BF16 request layout), and
@@ -123,7 +129,10 @@ input and a faster CPU expert kernel:
 - [`mtp-adaptive.patch`](mtp-adaptive.patch) and [`mtp_adaptive.py`](../agx_ai/vllm/flash_next/mtp_adaptive.py)
   (2026-11-26; vLLM's scheduler and the V2 model runner's CUDA graphs): the optional adaptive MTP depth
   (`QWEN38_MTP_ADAPTIVE`, `BLOCK_SIZE`, `MTP_DEPTH` up to 7 in the serve script; off), see
-  [BF16 decode requests and the adaptive MTP depth](#bf16-decode-requests-and-the-adaptive-mtp-depth-2026-11-26).
+  [BF16 decode requests and the adaptive MTP depth](#bf16-decode-requests-and-the-adaptive-mtp-depth-2026-11-26);
+  since 2026-11-30 the drafter drafts only the chosen number of tokens (the V2 model runner and the speculator's
+  decode loop, with a CUDA graph for each number; `QWEN38_MTP_ADAPTIVE_DRAFT_ALL=1` drafts all as before), see
+  [Decode-only `torch.compile`, skipped CPU experts and the adaptive MTP depth](#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30).
 - Tools: [`test_server.sh`](test_server.sh) starts a test server as in the compose file with another image or
   settings, [`kernel_bench/`](kernel_bench/README.md) has microbenchmarks of the RTX 3090's kernels, and
   [`isolate_cpus.py`](../agx_ai/vllm/flash_next/isolate_cpus.py) is a prototype (for review, not installed) that reserves the pool's cores
@@ -1031,6 +1040,89 @@ The retrieval test (176 questions at 8k-75k tokens) against the reference of 202
 the image without it (the noise floor, which includes the changed expert placement since then): 165/176, 169/176, 0.0032
 (0.095), 7. The quality is unchanged, and decode is ~1.5 % faster, but prompt processing at 6.4k tokens is ~10 % slower
 (2 % for the edit test's 2.3k): not the default.
+
+## Decode-only `torch.compile`, skipped CPU experts and the adaptive MTP depth (2026-11-30)
+
+Three optional settings of the image, all off by default. All runs on test servers (`test_server.sh`, with
+`QWEN38_EXPERT_USAGE=` and `QWEN38_CPU_EXPERTS_STATS=200`), with the RAM at the same settings as on 2026-11-29, and the
+same expert placement; `--tests chat depth edit --repeat 2 --depth 6400 32000 --edit-depth 0`, generation in t/s,
+prompt processing of the 6.4k / 32k-token code contexts in t/s, and the CPU's and the RTX 3090's time per decode step
+in the edit test:
+
+| Configuration | Chat | Gen. 6.4k / 32k | Edit | Prompt 6.4k / 32k | CPU / between layers / tail ms |
+|---|---|---|---|---|---|
+| The image with all three off (the same as 2026-11-29) | 59.3 | 66.2 / 63.2 | 82.5 | 2093 / 2512 | 29.5-30.8 / 13.8-14.2 / 3.69 |
+| `QWEN38_TORCH_COMPILE=decode` (second run) | 61.0 | 66.4 / 68.4 | 83.7 | 1941 / 2488 | 29.4-31.5 / 13.3-13.7 / 3.52 |
+| `QWEN38_TORCH_COMPILE=decode`, `QWEN38_COMPILE_CUSTOM_OPS=["all"]` | 61.3 | 68.7 / 68.2 | 84.1 | 1929 / 2496 | 29.4-31.2 / 13.1-13.5 / 3.53 |
+| `QWEN38_TORCH_COMPILE=1` (all batches compiled) | 60.2 | 65.3 / 65.2 | 83.6 | 1831 / 2470 | 29.4-30.8 / 13.3-13.4 / 3.54 |
+| `QWEN38_CPU_EXPERTS_SKIP_BELOW=0.03` | 61.0 | 68.7 / 64.5 | 83.4 | 2103 / 2529 | 29.3-31.4 / 13.5-13.8 / 3.68 |
+| `QWEN38_CPU_EXPERTS_SKIP_BELOW=0.06` | 63.0 | 69.4 / 70.9 | 84.9 | 2070 / 2508 | 28.0-30.3 / 13.6-13.9 / 3.69 |
+| `QWEN38_CPU_EXPERTS_SKIP_BELOW=0.10` (breaks the output, see below) | 74.8 | 78.3 / 75.4 | 128.5 | 2162 / 2596 | 12.5-13.4 / 13.8-14.1 / 3.69 |
+| `QWEN38_MTP_ADAPTIVE=1`, `MTP_DEPTH=7`, `MAX_NUM_SEQS=1` (drafting the chosen number) | 62.3 | 65.2 / 65.4 | 90.2 | 2062 / 2498 | 47-52 / 16.2-16.9 / 5.9-6.6 |
+
+### Decode-only `torch.compile` (`QWEN38_TORCH_COMPILE=decode`, not the default)
+
+On 2026-11-29, compiling the model made decode ~1.5 % faster but prompt processing at 6.4k tokens ~10 % slower. With
+`QWEN38_TORCH_COMPILE=decode`, vLLM compiles as with `=1`, but the patched `support_torch_compile` wrapper
+(`vllm/compilation/decorators.py`) calls the model's eager `forward` for batches of more than
+`QWEN38_COMPILE_MAX_TOKENS` tokens (default 64): the prefill chunks run as without `torch.compile`, and only the decode
+steps (whose full CUDA graphs are captured from the compiled model) use it.
+
+- **Decode:** the RTX 3090's part of a step is ~0.5-0.7 ms shorter (between the layers 13.1-13.7 instead of 13.8-14.2
+  ms, the step's tail 3.52 instead of 3.69 ms), which is +1-3 % in decode, the same as with all batches compiled.
+- **Prefill:** prompts of 32k tokens are as fast as without it, but those of 6.4k tokens are still 5-8 % slower in all
+  three runs (1929-1988 vs 2093 t/s; with all batches compiled 1831 t/s). vLLM's custom ops (which it replaces by
+  their PyTorch implementations with Inductor, also in the eager prefill) are not the cause:
+  `QWEN38_COMPILE_CUSTOM_OPS=["all"]` (new, vLLM's `custom_ops`) gave the same. The cause was not found.
+- The first run with `=decode` had ~3000 timeouts of the Radeon VII worker (2 ms; the CPU then computes the worker's
+  experts), throughout the run; the second run and all others had 2-3, so this was something else on the computer.
+
++1-3 % decode against −5-8 % for prompts of a few thousand tokens: not the default.
+
+### Skipping CPU experts with a small routing weight (`QWEN38_CPU_EXPERTS_SKIP_BELOW`, not the default)
+
+In decode, the CPU skips each (token, expert) pair of its experts whose routing weight is below the threshold
+(`cpu_moe.cpp`, `compute_layer`). The weights of a token's 10 experts sum to 1 (`norm_topk_prob`); the skipped share
+is left out, not renormalized, as the GPU has applied the other experts' weights already. The experts of the RTX 3090
+and the Radeon VII are always computed, so only the experts that are rarely used anyway are affected. The decode
+statistics show the skipped pairs per step and their mean weight:
+
+| Threshold | Pairs skipped per step (of ~800 CPU experts) | Their mean weight | CPU ms per step (edit test) |
+|---|---|---|---|
+| 0.03 | 1.4-2.5 | 0.024 | 29.3-31.4 |
+| 0.06 | 36-125 | 0.050 | 28.0-30.3 (chat: 12.9-18.2) |
+| 0.10 | 476-689 | 0.076-0.085 | 12.5-13.4 |
+
+The CPU's experts have larger weights than expected: below 0.03 there are hardly any, and most are between 0.06 and
+0.10. The retrieval test (176 questions at 8k-75k tokens, MTP 3) against the reference of 2026-11-26:
+
+| | Correct | Identical answers | Mean KLD | 99 % KLD | Top-token flips |
+|---|---|---|---|---|---|
+| The image without skipping (noise floor) | 167/176 | 171/176 | 0.0026 | 0.059 | 5 |
+| 0.06 | 163/176 | 172/176 | 0.0035 | 0.113 | 4 |
+| 0.10 | failed at 60k tokens: a NaN log-probability (HTTP 400) | | | | |
+
+At 0.06, the KL divergence is 38 % above the noise floor (twice at the 99th percentile) and 4 more two-step lookups were
+wrong: a small but measurable loss for +3-12 % in decode. At 0.10, ~650 pairs per step (about a quarter of the routed
+experts' weight of each token) are left out: +26 % in chats and +56 % in code edits, but the model's output broke down
+at long contexts. Not the default; 0.06 is the largest measured threshold with a small loss, for speed over accuracy.
+
+### The adaptive MTP depth drafts only the chosen number (`QWEN38_MTP_ADAPTIVE=1`, not the default)
+
+On 2026-11-26, the adaptive depth verified the chosen number of drafts, but the drafter drafted all 7 in every step
+(its decode loop is one fused CUDA graph), which cost chats 8-14 %. The model runner (`mtp-adaptive.patch`) now passes
+the scheduler's choice for the next step (`num_spec_tokens_to_schedule`) to the speculator, which runs only that many
+draft steps, with a CUDA graph of the fused decode loop for each number (2 to `MTP_DEPTH` drafts; one draft needs no
+loop). `QWEN38_MTP_ADAPTIVE_DRAFT_ALL=1` restores the old behaviour. Depths above 3 need `MAX_NUM_SEQS=1` (8 tokens per
+step in all) and, as before, `BLOCK_SIZE=192`, `VLLM_PREFIX_CACHE_RETENTION_INTERVAL=3456` and
+`KV_CACHE_MEMORY_BYTES=5550000000`.
+
+Now it gains: chats +5 % (62.3 vs 59.3 t/s, ~1.6-1.9 drafts per step), code edits +9 % (90.2 vs 82.5 t/s, ~3.9
+drafts), the depth tests within the noise. The measured time of a step by number of drafts (from the scheduler's log,
+edit test): 27 / 39 / 49 / 58 / 66 / 75 / 76 ms for 1-7 drafts, i.e. ~8-9 ms per draft, nearly the cost of a token of
+its own, mostly the CPU's additional experts (47-52 ms per step with ~1250-1360 CPU experts). The peak VRAM is
+20504 MiB (+0.6 GiB). Not the default: it needs `MAX_NUM_SEQS=1`, i.e. it gives up the +13-20 % of 2 parallel
+requests, for +5-9 % for one client.
 
 ## Measurements (2026-10-13, agx-z2e)
 

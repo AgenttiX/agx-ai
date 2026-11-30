@@ -153,6 +153,11 @@ What has given the largest gains, roughly in order:
   of 6.4k tokens was ~10 % slower, so it stays off. Its GPU part per layer is mostly weight reads near the bandwidth
   (W8A16 Marlin at 590-770 GB/s, the skinny Triton GEMVs) anyway (see
   [its README](../vllm-rtx3090-flash-next/README.md#torchcompile-works-off-by-default)).
+  **Decode-only compilation** (flash-next, 2026-11-30, `QWEN38_TORCH_COMPILE=decode`): a patch of the
+  `support_torch_compile` wrapper calls the eager `forward` for batches of more than `QWEN38_COMPILE_MAX_TOKENS`
+  tokens, so that only the decode steps use the compiled model. The decode gain stays (+1-3 %), and 32k-token prompts
+  are as fast as without it, but 6.4k-token prompts are still 5-8 % slower (with all compiled: -12 %); keeping vLLM's
+  custom ops (`custom_ops: ["all"]`) did not change that. Not the default ([details](../vllm-rtx3090-flash-next/README.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
 - Measure kernels in CUDA graphs (`torch.cuda.CUDAGraph` with 10-20 calls, replayed), not with launches: small
   decode GEMVs are 3-15 µs, of the order of a launch. A torch profile of a served model (`--profiler-config`)
   shows the kernels inside the graphs with their grids, which identifies them.
@@ -218,7 +223,16 @@ What has given the largest gains, roughly in order:
   and chats lost 8-14 %, as the drafter drafts all 7 tokens in one fused graph anyway. A trace-based estimate
   (+21-34 % in edits) was far off: measure the step time at the real depth. It pays off only when the experts of an
   extra token are cheap (on the GPU). Depths 5-8 need `--block-size` 192 there (the QSA indexer's ring of 12).
-  Read the per-position acceptance from vLLM's `SpecDecoding metrics` log lines.
+  Read the per-position acceptance from vLLM's `SpecDecoding metrics` log lines. With the drafter drafting only the
+  chosen number (2026-11-30: the V2 model runner passes `num_spec_tokens_to_schedule` to the speculator, one CUDA
+  graph of the fused draft loop per number), it gains +5 % in chats and +9 % in code edits for one request, but needs
+  `MAX_NUM_SEQS=1` there, so it stays off ([details](../vllm-rtx3090-flash-next/README.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
+- **Skipping experts with a small routing weight** (flash-next, 2026-11-30, `QWEN38_CPU_EXPERTS_SKIP_BELOW`): the CPU
+  leaves out its (token, expert) pairs below a weight threshold (not renormalized). The CPU's experts mostly have
+  weights of 0.06-0.10 (of 1 over a token's 10 experts): 0.03 skipped ~2 pairs per step (no effect), 0.06 skipped
+  ~40-125 for +3-12 % in decode at a KL divergence 38 % above the noise floor, and 0.10 skipped ~650 of ~900 for
+  +26-56 %, but the output broke down at 60k tokens (a NaN log-probability). Off by default
+  ([details](../vllm-rtx3090-flash-next/README.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
 - Measure with the `chat`, `depth` and `edit` tests of `bench_http.py`; the raw generation test with
   repeated text gives ~98 % acceptance.
 

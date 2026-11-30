@@ -84,3 +84,174 @@
  
          capture_varlen_decode = (
              separate_decode_routine and bool(decode_mode) and self.varlen_decode
+--- a/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/model_runner.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/model_runner.py
+@@ -1478,6 +1478,10 @@
+             self.add_requests(scheduler_output)
+             self.update_requests(scheduler_output)
+             self.block_tables.apply_staged_writes()
++            if getattr(self.speculator, "agx_adaptive", False):
++                # agx-ai: the adaptive MTP depth (mtp-adaptive.patch): the number of drafts that this step's
++                # propose() makes, i.e. that the scheduler verifies in the next step.
++                self.speculator.agx_num_drafts = scheduler_output.num_spec_tokens_to_schedule  # type: ignore[union-attr]
+             if scheduler_output.total_num_scheduled_tokens == 0:
+                 # No need to run the model.
+                 empty_output = self.kv_connector.no_forward(scheduler_output)
+--- a/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/spec_decode/autoregressive/speculator.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/spec_decode/autoregressive/speculator.py
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++import os
+ from typing import Any
+ 
+ import torch
+@@ -44,6 +45,19 @@
+         self.decode_cudagraph_manager: SpeculatorCudaGraphManager | None = None
+         self.use_fused_multi_step_decode = False
+ 
++        # agx-ai: the adaptive MTP depth (QWEN38_MTP_ADAPTIVE=1, mtp-adaptive.patch). The scheduler chooses the
++        # number of drafts of each step, and the model runner passes it here (agx_num_drafts) before propose(), which
++        # then runs only that many draft steps instead of all num_speculative_steps: draft step 0 (the prefill of
++        # the drafter) and _agx_steps - 1 decode steps, with a CUDA graph of the decode loop for each number.
++        self.agx_adaptive = (
++            os.environ.get("QWEN38_MTP_ADAPTIVE", "0") == "1"
++            and os.environ.get("QWEN38_MTP_ADAPTIVE_DRAFT_ALL", "0") != "1"
++            and self.num_speculative_steps > 1
++        )
++        self.agx_num_drafts: int | None = None
++        self._agx_steps = self.num_speculative_steps
++        self._agx_decode_managers: dict[int, SpeculatorCudaGraphManager] = {}
++
+     def load_model(self, target_model: nn.Module) -> None:
+         super().load_model(target_model)
+         if not self.supports_mm_inputs:
+@@ -143,6 +157,17 @@
+             cudagraph_mode,
+             decode_query_len=1,
+         )
++        # agx-ai: one more for each shorter decode loop of the adaptive MTP depth (2 to num_speculative_steps - 1
++        # draft tokens; one draft needs no decode loop). They share the global CUDA graph pool.
++        self._agx_decode_managers = {self.num_speculative_steps: self.decode_cudagraph_manager}
++        if self.agx_adaptive:
++            for n in range(2, self.num_speculative_steps):
++                self._agx_decode_managers[n] = SpeculatorCudaGraphManager(
++                    self.vllm_config,
++                    self.device,
++                    cudagraph_mode,
++                    decode_query_len=1,
++                )
+ 
+     def capture(self) -> None:
+         logger.info("Capturing model for speculator...")
+@@ -186,15 +211,24 @@
+             if self.use_fused_multi_step_decode
+             else self._generate_draft
+         )
+-        self.decode_cudagraph_manager.capture(
+-            decode_fn,
+-            self.model_state,
+-            self.input_buffers,
+-            self.block_tables,
+-            self.attn_groups,
+-            self.kv_cache_config,
+-            progress_bar_desc="Capturing decode CUDA graphs",
+-        )
++        # agx-ai: the fused loop of each number of drafts (only num_speculative_steps without the adaptive depth);
++        # a single decode step per graph is the same for all of them.
++        for n, manager in sorted(self._agx_decode_managers.items(), reverse=True):
++            if n != self.num_speculative_steps and not self.use_fused_multi_step_decode:
++                continue
++            self._agx_steps = n
++            try:
++                manager.capture(
++                    decode_fn,
++                    self.model_state,
++                    self.input_buffers,
++                    self.block_tables,
++                    self.attn_groups,
++                    self.kv_cache_config,
++                    progress_bar_desc=f"Capturing decode CUDA graphs ({n} drafts)",
++                )
++            finally:
++                self._agx_steps = self.num_speculative_steps
+         self.on_multi_step_decode_end(self.max_num_reqs)
+ 
+     @torch.inference_mode()
+@@ -315,6 +349,40 @@
+             # Early exit.
+             return self.draft_tokens[:num_reqs, :1]
+ 
++        # agx-ai: the adaptive MTP depth: only the drafts that the next step verifies (the others keep stale
++        # values, which the scheduler does not schedule).
++        num_steps = self.num_speculative_steps
++        if self.agx_adaptive and not dummy_run and not is_profile and self.agx_num_drafts is not None:
++            num_steps = max(1, min(self.num_speculative_steps, self.agx_num_drafts))
++        if num_steps == 1:
++            return self.draft_tokens[:num_reqs]
++        decode_manager = self.decode_cudagraph_manager
++        if num_steps != self.num_speculative_steps:
++            self.decode_cudagraph_manager = self._agx_decode_managers.get(
++                num_steps if self.use_fused_multi_step_decode else self.num_speculative_steps,
++                decode_manager,
++            )
++        self._agx_steps = num_steps
++        try:
++            self._agx_propose_decode(
++                input_batch, num_reqs, num_rejected, dummy_run, skip_attn_for_dummy_run, is_profile
++            )
++        finally:
++            self.decode_cudagraph_manager = decode_manager
++            self._agx_steps = self.num_speculative_steps
++        return self.draft_tokens[:num_reqs]
++
++    def _agx_propose_decode(
++        self,
++        input_batch: InputBatch,
++        num_reqs: int,
++        num_rejected: torch.Tensor,
++        dummy_run: bool,
++        skip_attn_for_dummy_run: bool,
++        is_profile: bool,
++    ) -> None:
++        """The draft decode steps of propose() (agx-ai: a method of its own, see above)."""
++
+         # Prepare the inputs for the decode steps.
+         prepare_decode_inputs(
+             self.draft_tokens[:num_reqs, 0],
+@@ -354,8 +422,6 @@
+         )
+         self.on_multi_step_decode_end(num_reqs)
+ 
+-        return self.draft_tokens[:num_reqs]
+-
+     @torch.inference_mode()
+     def _run_model(
+         self,
+@@ -469,7 +535,7 @@
+ 
+         attn_metadata = None
+         slot_mappings_by_layer = None
+-        for step in range(1, self.num_speculative_steps):
++        for step in range(1, self._agx_steps):  # agx-ai: num_speculative_steps without the adaptive depth
+             # Rebuild every step when positions advance, or just once
+             # on the first step when positions are constant (Gemma4 MTP).
+             if not skip_attn and (self.advance_draft_positions or step == 1):
+@@ -570,7 +636,7 @@
+             else []
+         )
+ 
+-        for step in range(1, self.num_speculative_steps):
++        for step in range(1, self._agx_steps):  # agx-ai: num_speculative_steps without the adaptive depth
+             self.current_draft_step.fill_(step)
+             self._generate_draft(
+                 num_reqs,
+@@ -581,7 +647,7 @@
+                 cudagraph_runtime_mode,
+             )
+             if (
+-                step < self.num_speculative_steps - 1
++                step < self._agx_steps - 1
+                 and attn_metadata is not None
+                 and self.advance_draft_positions
+             ):

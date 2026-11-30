@@ -1,6 +1,6 @@
 --- a/usr/local/bin/qwen38-serve
 +++ b/usr/local/bin/qwen38-serve
-@@ -11,15 +11,49 @@
+@@ -11,15 +11,58 @@
  model=${1:-/model}
  mtp_model=${2:-"$model/runtime/mtp-int4-g32"}
  rankings=/opt/qwen38-3090/configs/static_hot_cache_rankings.json
@@ -32,17 +32,26 @@
 +  echo "MAX_NUM_SEQS x (MTP_DEPTH + 1) must be at most 8 on the single-GPU runtime" >&2; exit 2; }
 +# agx-ai: QWEN38_TORCH_COMPILE=1 compiles the model with torch.compile (vLLM's mode 3, with Inductor) between the ops
 +# that vLLM splits off by default and the PLE offload's host copy, which Inductor cannot defunctionalize
-+# ("auto_functionalized was not removed"); the decode steps stay full CUDA graphs. QWEN38_COMPILATION_CONFIG (optional) replaces vLLM's
++# ("auto_functionalized was not removed"); the decode steps stay full CUDA graphs. QWEN38_TORCH_COMPILE=decode compiles
++# the same way, but runs the batches of more than QWEN38_COMPILE_MAX_TOKENS tokens (default 64, i.e. the prefill
++# chunks) eagerly, as with mode 0 (the patch of vllm/compilation/decorators.py). QWEN38_COMPILATION_CONFIG (optional) replaces vLLM's
 +# --compilation-config below altogether (the runtime's: mode 0, i.e. no torch.compile).
++[[ "${QWEN38_TORCH_COMPILE:-0}" =~ ^(0|1|decode)$ ]] || { echo "QWEN38_TORCH_COMPILE must be 0, 1 or decode" >&2; exit 2; }
++if [[ "${QWEN38_TORCH_COMPILE:-0}" == decode ]]; then
++  export QWEN38_COMPILE_MAX_TOKENS=${QWEN38_COMPILE_MAX_TOKENS:-64}
++fi
 +if [[ -n "${QWEN38_COMPILATION_CONFIG:-}" ]]; then
 +  compilation_config=$QWEN38_COMPILATION_CONFIG
-+elif [[ "${QWEN38_TORCH_COMPILE:-0}" == 1 ]]; then
++elif [[ "${QWEN38_TORCH_COMPILE:-0}" != 0 ]]; then
 +  splitting_ops=$(python3 -c 'import json
 +from vllm.config.compilation import CompilationConfig
 +ops = list(CompilationConfig._attention_ops)
 +ops += ["vllm::unified_kv_cache_update", "vllm::unified_mla_kv_cache_update", "vllm::ple_offload_host_copy"]
 +print(json.dumps(ops))' | tail -n 1)  # (vLLM's import logs go to stdout first)
-+  compilation_config="{\"mode\":3,\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"splitting_ops\":$splitting_ops}"
++  # QWEN38_COMPILE_CUSTOM_OPS (optional, a JSON list, e.g. ["all"]) is vLLM's custom_ops: with Inductor, vLLM
++  # otherwise uses the PyTorch implementations of its custom ops (e.g. RMSNorm) everywhere, also in eager prefill.
++  custom_ops=${QWEN38_COMPILE_CUSTOM_OPS:+,\"custom_ops\":$QWEN38_COMPILE_CUSTOM_OPS}
++  compilation_config="{\"mode\":3,\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"splitting_ops\":$splitting_ops$custom_ops}"
 +else
 +  compilation_config='{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY"}'
 +fi
@@ -55,7 +64,7 @@
    (( VLLM_PREFIX_CACHE_RETENTION_INTERVAL % 3200 == 0 )) || {
      echo "VLLM_PREFIX_CACHE_RETENTION_INTERVAL must be a multiple of 3200 with $KV_CACHE_DTYPE" >&2; exit 2; }
  fi
-@@ -51,14 +85,49 @@
+@@ -51,14 +94,49 @@
  done < <(python3 "$host_py" --env)
  python3 "$host_py" | sed 's/^/[qwen38-3090] /'
  
@@ -107,7 +116,7 @@
    --load-format safetensors \
    --safetensors-load-strategy lazy \
    --max-parallel-loading-workers "$MAX_PARALLEL_LOADING_WORKERS" \
-@@ -69,10 +138,11 @@
+@@ -69,10 +147,11 @@
    --kv-cache-memory-bytes "$KV_CACHE_MEMORY_BYTES" \
    --enable-chunked-prefill \
    --enable-prefix-caching \
@@ -409,3 +418,39 @@
              mixed_qkv=mixed_qkv,
              a=a,
              b=b,
+--- a/usr/local/lib/python3.12/dist-packages/vllm/compilation/decorators.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/compilation/decorators.py
+@@ -49,6 +49,22 @@
+ 
+ _T = TypeVar("_T", bound=nn.Module)
+ 
++# agx-ai: QWEN38_COMPILE_MAX_TOKENS=n (with torch.compile, flash-next.patch) runs the batches of more than n tokens,
++# i.e. the prefill chunks, through the model's eager forward: only the decode steps (and the CUDA graphs captured
++# from them) use the compiled model, whose Inductor kernels were slower for long prefill chunks.
++_AGX_COMPILE_MAX_TOKENS = int(os.environ.get("QWEN38_COMPILE_MAX_TOKENS", "0") or 0)
++
++
++def _agx_num_tokens(args: tuple[Any, ...], kwargs: dict[str, Any]) -> int:
++    """The number of tokens of a forward call (input_ids, positions or inputs_embeds), 0 if unknown."""
++    for name, index, dim in (("input_ids", 0, 0), ("positions", 1, -1), ("inputs_embeds", -1, 0)):
++        arg = kwargs.get(name)
++        if arg is None and 0 <= index < len(args):
++            arg = args[index]
++        if isinstance(arg, torch.Tensor) and arg.dim() > 0:
++            return int(arg.shape[dim])
++    return 0
++
+ 
+ def should_torch_compile_mm_encoder(vllm_config: VllmConfig) -> bool:
+     """Callable to be passed to `@support_torch_compile`'s `enable_if` argument."""
+@@ -506,6 +522,10 @@
+         if self.do_not_compile or torch.compiler.is_compiling():
+             return self.forward(*args, **kwargs)
+ 
++        # agx-ai: decode-only torch.compile (QWEN38_COMPILE_MAX_TOKENS, see above)
++        if _AGX_COMPILE_MAX_TOKENS and _agx_num_tokens(args, kwargs) > _AGX_COMPILE_MAX_TOKENS:
++            return self.forward(*args, **kwargs)
++
+         # If skip_compiled is set, bypass compiled model call. This is used e.g. for
+         # enc-dec models where tensor shapes/types vary across invocations, preventing
+         # the capture of a single computational graph.
