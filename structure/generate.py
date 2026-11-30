@@ -441,7 +441,7 @@ def build(specs: bool) -> str:
                 # for decode, E2B with MTP 2 (chat, as the generation test is not valid with MTP), llama.cpp b12843
                 # with E2B (UD-Q4_K_XL, MTP 2, chat) for comparison there; 4096-token prompts
                 [(llama, gemma_moe, "7.4", "83"), (vllm, gemma_moe, "11.1", "75"),
-                 (llama, "Gemma 4 E2B", "27", "658"), (vllm, "Gemma 4 E2B", "34", "262")], ["kubuntu.svg"],
+                 (llama, "Gemma 4 E2B QAT", "27", "658"), (vllm, "Gemma 4 E2B QAT", "34", "262")], ["kubuntu.svg"],
                 [(llama, "llama.cpp", "CUDA + CPU"), (vllm, "vLLM", "CUDA + CPU")]),
         Machine("laptop", 654, spec("Windows laptop"),
                 [spec("Core i7-1260P, 32 GB RAM"), pub("T550 Laptop GPU (4 GB)")],
