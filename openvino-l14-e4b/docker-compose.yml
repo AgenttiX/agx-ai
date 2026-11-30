@@ -1,4 +1,5 @@
 # Gemma 4 E4B on the ThinkPad L14 Gen 5 with OpenVINO Model Server (OVMS), on the iGPU (default) or on the NPU.
+# The iGPU runs the QAT version, converted on the first start by convert-qat.
 # See README.md for the notes. The iGPU generates 1.5x as fast as the NPU and has no prompt limit.
 # The NPU variant (profile "npu") leaves the iGPU and the CPU free: docker compose up -d ovms-gemma4-npu
 services:
@@ -24,16 +25,41 @@ services:
       - /home/mika/.cache/huggingface/hub:/hf-hub
       - models:/models
 
+  # For the iGPU: converts the QAT version to INT4 on the first start (and after updates of the converter), then exits.
+  # There is no OpenVINO version of it on Hugging Face. See agx_ai/openvino/convert_gemma4_qat.py and README.md.
+  convert-qat:
+    image: ghcr.io/agenttix/agx-ai/openvino-npu-convert:latest
+    container_name: gemma4-convert-qat
+    # The converted commits of OpenVINO/gemma-4-E4B-it-fp16-ov, google/gemma-4-E4B-it-qat-q4_0-unquantized and
+    # google/gemma-4-E4B-it (only for checking the weights of the FP16 IR). Symmetric INT4 (as the Q4_0 of the QAT)
+    # with a group size of 64 (the default): 32 (that of Q4_0) generated 8 % slower, asymmetric INT4 20 % slower.
+    command: [
+      "python", "-m", "agx_ai.openvino.convert_gemma4_qat", "/models/gemma-4-E4B-it-qat-int4-sym-g64-ov",
+      "--fp16-revision", "2331737b18db63cb3c7141b8996139834fcde055",
+      "--qat-revision", "476025a01dbf99361c062bbeca3d6a76bb4c4566",
+      "--base-revision", "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c",
+    ]
+    environment:
+      HF_HUB_CACHE: /hf-hub
+    # The conversion takes ~2 min and up to ~15 GB of RAM (the rest of the limit is page cache of the model files).
+    mem_limit: 22g
+    memswap_limit: 22g
+    user: "1000:1000"
+    volumes:
+      - /home/mika/.cache/huggingface/hub:/hf-hub
+      - models:/models
+
   ovms-gemma4:
     # 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0), the same as in ../openvino-l14-embeddinggemma2.
     image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
     container_name: ovms-gemma4
+    # The model is compiled at every start (~40 s) into an emptied cache directory, see README.md: loaded from the
+    # cache, the converted model sometimes gave much worse answers (37-79/80 arithmetic questions), as Qwen3.5-9B in
+    # ../openvino-l14. The entrypoint empties the directory also when Docker restarts the container.
+    entrypoint: [ "/bin/sh", "-c", "rm -rf /models/.ov_cache_gemma4_qat && exec /ovms/bin/ovms \"$$@\"", "--" ]
     command: [
       "--rest_port", "8000",
-      "--model_repository_path", "/models",
-      # The official INT4 model (asymmetric, AWQ), downloaded from Hugging Face on the first start.
-      # The symmetric INT4 conversion for the NPU gives wrong answers on the iGPU (see README.md).
-      "--source_model", "OpenVINO/gemma-4-E4B-it-int4-ov",
+      "--model_path", "/models/gemma-4-E4B-it-qat-int4-sym-g64-ov",
       "--model_name", "google/gemma-4-e4b-it",
       "--task", "text_generation",
       "--target_device", "GPU",
@@ -44,9 +70,13 @@ services:
       "--max_num_batched_tokens", "256",
       "--tool_parser", "gemma4",
       "--reasoning_parser", "gemma4",
-      # Compiled GPU kernels, so that later starts are faster.
-      "--cache_dir", "/models/ov_cache",
+      "--cache_dir", "/models/.ov_cache_gemma4_qat",
     ]
+    depends_on:
+      convert-qat:
+        condition: service_completed_successfully
+        # Restart the server when the converter is recreated (a new conversion).
+        restart: true
     devices:
       - /dev/dri:/dev/dri
     # /dev/dri/renderD128 belongs to the host's render group, whose name does not exist in the image (getent group render).
@@ -63,7 +93,7 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      # The first start downloads the model (4.4 GB).
+      # The first start waits for the conversion and compiles the model.
       start_period: 900s
 
   # The NPU variant. Start it instead of ovms-gemma4 (it uses the same port).
@@ -114,6 +144,6 @@ services:
       start_period: 600s
 
 volumes:
-  # The official INT4 model for the iGPU (4.4 GB), the converted model for the NPU (6.1 GB)
+  # The converted QAT model for the iGPU (6.5 GB), the converted model for the NPU (6.1 GB)
   # and the compilation caches of the NPU (4.3 GB) and the iGPU.
   models:

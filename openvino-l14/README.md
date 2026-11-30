@@ -97,8 +97,9 @@ a repeated text, found in all of the tests), and 80 arithmetic questions with gr
   directory, it answered 80/80 in all of 14 starts. Without any cache directory, the GPU plugin compiles the model
   differently: 78/80 in 6 of 6 starts and ~10 % slower generation in an A/B test. The weightless cache
   (`"CACHE_MODE":"OPTIMIZE_SIZE"`) gave 53-76/80 even when compiled. The compose file therefore empties the cache
-  directory at every start. Gemma 4 E4B ([../openvino-l14-e4b](../openvino-l14-e4b)) is not affected (76/80 with and
-  without the cache), so it keeps its cache. The wrong answers of the MTP head on 2026-11-26 (see
+  directory at every start. Gemma 4 E4B ([../openvino-l14-e4b](../openvino-l14-e4b)) seemed unaffected at first
+  (76/80 with and without the cache in 4 starts), but on 2026-11-30 the official model gave 40/80 and the converted
+  QAT models 37-79/80 when loaded from the cache, so it is compiled at every start too. The wrong answers of the MTP head on 2026-11-26 (see
   [below](#qwen35-9b)) were measured with the cache and may have had the same cause; MTP was not tested again.
 - Sampling defaults: OVMS takes the defaults from the model's `generation_config.json` (with `top_k` 1 in it, all
   answers to an unset request were identical). With Qwen's `presence_penalty` 1.5 and `do_sample` in it, the

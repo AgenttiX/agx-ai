@@ -44,8 +44,8 @@ def machines() -> list[Machine]:
                 # llama-cpp-l14/README.md: b12723, 26B-A4B and E4B without MTP and checkpoints, chat and the
                 # 3.5k-token depth test (Qwen3.5-9B is not shown for llama.cpp, as OVMS generates it over twice
                 # as fast);
-                # openvino-l14-e4b/README.md: E4B on the iGPU with OVMS, 4.1k-token prompt
-                # (embeddings on the NPU);
+                # openvino-l14-e4b/README.md: E4B QAT (converted) on the iGPU with OVMS, short prompts and a
+                # 4.1k-token prompt;
                 # openvino-l14/README.md: Qwen3.5-9B on the iGPU with OVMS, 3.9k-token prompt;
                 # openvino-l14-26b-a4b/README.md: 26B A4B (not QAT) on the CPU with OVMS, chat test and a 3.7k-token
                 # prompt;
@@ -56,7 +56,7 @@ def machines() -> list[Machine]:
                 [(llama, gemma_moe, "8.5–9.2", "125"), (llama, "Gemma 4 E4B QAT", "7.5–7.9", "288"),
                  ("openvino.svg", "Gemma 4 26B A4B", "8.0", "35"),
                  ("openvino.svg", "Qwen3.6-35B-A3B", "9.4–9.8", "28"),
-                 ("openvino.svg", "Gemma 4 E4B", "14.1–14.4", "122"),
+                 ("openvino.svg", "Gemma 4 E4B QAT", "13.5–14.4", "149"),
                  ("openvino.svg", "Qwen3.5-9B", "12.2–12.7", "149"),
                  ("openvino.svg", "EmbeddingGemma 2", "", "")], ["kubuntu.svg"],
                 [(llama, "llama.cpp", "Vulkan, iGPU"), ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
