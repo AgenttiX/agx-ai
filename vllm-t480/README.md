@@ -1,0 +1,272 @@
+# vLLM on the ThinkPad T480 (GeForce MX150, Pascal)
+
+vLLM v0.34.0 built for the NVIDIA GeForce MX150 (2 GB, Pascal GP108, sm_61) of the ThinkPad T480, with the patches
+of the generic image ([`../vllm`](../vllm/README.md)), for Gemma 4 26B-A4B QAT
+([`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml), the default) and E2B QAT
+([`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml)).
+
+| Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
+|---|---|---|---|---|---|---|
+| `google/gemma-4-26b-a4b-qat`: Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 16384 | 1933 MiB peak | 16.1 GiB (12.4 GiB of it the pinned experts and embedding) | **11.1 t/s** (generation test), chat **10.1 t/s**, 8.6 t/s at 6.4k tokens | 74.6 t/s (4k-token prompt), 68 t/s (6.4k), 61.5 t/s (14.8k) | Decode: the experts on the CPU (4 threads); prefill: the experts copied to the GPU over PCIe. **Generates 1.5-1.9 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md): 7.4 t/s, chat 5.4 t/s), which processes 4k-token prompts ~10 % faster (83 t/s) and holds 26624 tokens |
+| `google/gemma-4-e2b-qat`: Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 65536 | 1917 MiB peak | 6.0 GiB (2.7 GiB of it the pinned embeddings) | chat **33.6-33.8 t/s**, **26.3 / 20.1 / 15.2 t/s** at 6.4k / 16k / 32k tokens | 262 t/s (4k), 217 t/s (6.4k), 148 t/s (16k), 60 t/s (64k) | **llama.cpp processes prompts 2.3-2.5 times as fast** on this GPU (658 t/s at 4k, 344 at 16k), vLLM generates 15-30 % faster (llama.cpp with MTP: chat 26.6 t/s, 22.7 / 19.0 t/s at 6.4k / 16k), [below](#vllm-or-llamacpp) |
+
+The production configuration of this laptop is still [`../llama-cpp-t480`](../llama-cpp-t480/README.md) (26B-A4B
+with 26624 tokens of context); vLLM and llama.cpp use the same port (9931), so only one of them runs at a time.
+
+- [Dockerfile](Dockerfile): vLLM built from source for Pascal, with [pascal.patch](pascal.patch),
+  [triton-pascal.patch](triton-pascal.patch) and the patches of the generic image. Published as
+  `ghcr.io/agenttix/agx-ai/vllm-pascal` by [`../.github/workflows/deploy-docker-vllm-pascal.yml`](../.github/workflows/deploy-docker-vllm-pascal.yml).
+- [docker-compose.yml](docker-compose.yml): the container, and the selection of the configuration
+- [config-gemma-4-26b-a4b-qat.yaml](config-gemma-4-26b-a4b-qat.yaml), [config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml):
+  the models and their settings
+
+## Hardware
+
+- ThinkPad T480, Kubuntu 26.04.1 LTS
+- CPU: Intel Core i7-8550U (4 cores, 8 threads, Kaby Lake R; AVX2 and F16C, no AVX-512 or AVX-VNNI), no NPU
+- RAM: 32 GB DDR4-2400, dual channel
+- iGPU: Intel UHD Graphics 620 (Gen 9.5), which drives the display
+- dGPU: NVIDIA GeForce MX150, Pascal GP108 (compute capability 6.1), 384 CUDA cores at up to 1911 MHz, 2 GB GDDR5
+  (64-bit, 48 GB/s), PCIe 3.0 x4, driver 580.196.11 (CUDA 13.0, the last driver branch with Pascal support). The
+  driver reports no power limit. No display is connected to it, so all of its memory is available: CUDA reports
+  1.95 GiB in total and 1.88 GiB free at startup.
+
+## Setup
+
+```sh
+docker compose -f ../llama-cpp-t480/docker-compose.yml stop
+docker compose up -d
+```
+
+The first start compiles the CUDA-core kernels of `vllm.patch` for sm_61 (~3 min) and keeps them in the `vllm-cache`
+volume; later starts take ~1.5 min (E2B) or ~3.5 min (26B-A4B, which reads 14.7 GiB). The checkpoints must be built
+first ([E2B](#checkpoint), [26B-A4B](#checkpoint-1)). For E2B, the MTP drafter
+`google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant` is loaded from the Hugging Face cache (`HF_HUB_OFFLINE=1`), so
+download it once with `hf download google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant`.
+
+### Checkpoint
+
+Google's int4 QAT checkpoint in compressed-tensors format with the BF16 embedding and per-layer embedding (PLE)
+quantized to int8 and the lm_head to int4 by
+[`../agx_ai/vllm/quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py) (4.68 GiB, ~1.5 min):
+
+```sh
+hf download google/gemma-4-E2B-it-qat-w4a16-ct
+docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/models \
+    -e HF_HUB_OFFLINE=1 --entrypoint quantize_gemma4_ct_embedding.py ghcr.io/agenttix/agx-ai/vllm-pascal:latest \
+    --repo google/gemma-4-E2B-it-qat-w4a16-ct --embed-bits 8 --lm-head-bits 4 --ple-bits 8 \
+    --out /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
+```
+
+On the GPU (1.19 GiB): the linear layers (0.96 GiB) and the lm_head (0.21 GiB). In pinned RAM (UVA): the embedding
+(0.38 GiB), the PLE (2.22 GiB) and the lm_head of the MTP drafter (0.13 GiB). The vision and audio encoders are not
+loaded (`language-model-only`).
+
+## vLLM on Pascal (2026-11-30)
+
+The latest official release (v0.34.0) cannot run on Pascal: its wheels and images are built with CUDA 13
+(`libcudart.so.13`), which can no longer compile for Pascal, and its PyTorch (2.14.0+cu130) has kernels only for
+sm_75 and newer (`no kernel image is available for execution on the device` on the MX150). The
+[installation guide](https://docs.vllm.ai/en/stable/getting_started/installation/gpu/) offers no CUDA 12 wheels for
+v0.34.0 either. So the [Dockerfile](Dockerfile) builds it:
+
+- **PyTorch 2.14.0 (the version that vLLM v0.34.0 requires) from the CUDA 12.6 index**, whose kernels include sm_60
+  (which runs on sm_61). cuBLAS FP16 GEMMs compute in FP32 on Pascal (1.06 TFLOPS for 2048 x 2048 x 2048, FP32
+  0.95), so PyTorch's own FP16 operations are not slowed down by Pascal's FP16 rate.
+- **vLLM v0.34.0 from its release source with CUDA 12.6 for sm_61**: its CMakeLists.txt accepts only 7.0 and newer
+  with CUDA < 12.8, so 6.0 and 6.1 are added; the kernels for newer GPUs (Marlin, CUTLASS, FlashAttention, FP8, ...)
+  are left out by vLLM's own per-kernel checks. Two kernel files use sm_70+ instructions unconditionally
+  ([pascal.patch](pascal.patch)): the acquire/release accesses of decode context parallelism (multi-GPU, never used
+  here) and the 16-bit `atomicAdd` of the `moe_wna16` GEMM. The CUDA 12 variants of `nvidia-cutlass-dsl` and
+  `humming-kernels` replace the CUDA 13 ones. The build takes ~1.8 h on this laptop (4 jobs), most of it for
+  FlashAttention 3 kernels that only Hopper GPUs use.
+- **Triton 3.8 works on sm_61, but its atomics did not compile**: Triton puts a memory-order qualifier (`acq_rel` by
+  default) on every atomic, which PTX supports only from sm_70 on (`Feature '.acq_rel' requires .target sm_70 or
+  higher`), so any vLLM Triton kernel with atomics failed (e.g. the penalties of the sampler).
+  [triton-pascal.patch](triton-pascal.patch) rewrites them in the PTX for sm_6x: plain atomics (and volatile loads and
+  stores) with `membar` fences before (release) and after (acquire) them. Checked with `atomic_add`, `or`, `max`,
+  `cas` and `xchg`.
+- **No `torch.compile`**: PyTorch's compiler (Inductor) does not support GPUs older than sm_70. The configuration
+  uses `"mode": 0` (no compilation) with CUDA graphs for the decode steps (`FULL_DECODE_ONLY`).
+- **vLLM refused the compressed-tensors checkpoints** (minimum capability 7.0, and 7.5 for the W4A16 scheme, which
+  only Marlin needs). `vllm.patch` lowers both to 6.0, as the kernel is chosen by vLLM's kernel selection, which
+  checks each kernel's own minimum (dp4a sm_61, exllama sm_60, Marlin sm_75).
+
+The smoke test with Qwen3-0.6B in FP16 (no patches needed): 28.0 t/s generation (the memory bandwidth for its 1.2 GB
+of weights), prompt processing 486 t/s.
+
+### The kernels of the generic image on Pascal
+
+The CUDA-core kernels of `vllm.patch` (written for the T550, Turing without tensor cores) compile for the detected GPU
+and use `dp4a`, which Pascal (sm_61) has. Two changes for Pascal, both in
+[`../vllm/patches/attn_i8.cu`](../vllm/patches/attn_i8.cu) and inactive on newer GPUs:
+
+- **P V in FP32 instead of half2**: the GeForce Pascal GPUs run FP16 arithmetic at 1/64 of the FP32 rate. The
+  prefill attention of a head-size-512 layer (512 queries over 2048 keys, 8 query heads per KV head): 54.7 instead of
+  435.8 ms; head size 256 with a 512-token window: 6.2 instead of 66.3 ms.
+- **Tiles of 16 keys for head size 512** when the GPU has less shared memory per block than the 55.75 KiB of the
+  32-key tiles (Pascal: 48 KiB): 37.4 KiB.
+
+Both were checked against an FP32 reference (relative error 0.7-0.8 %, from the int8 Q, as before). The dp4a GEMM
+only stores half2 and computes in FP32, so it needed no change.
+
+### Memory: what had to move off the GPU
+
+E2B's weights are 1.19 GiB on the GPU, but loading needed more than the 1.88 GiB free at first:
+
+1. **The PLE was created on the GPU** (2.2 GiB in int8) and only then offloaded. `vllm.patch` now creates the
+   embeddings that `cpu-offload-params` lists directly in pinned host memory when the UVA backend is used
+   (`creates_on_host` of the offloader), so they never touch the GPU.
+2. **The int8 lm_head (exllama)** needs 2-3 times its 384 MiB on the GPU while its weights are repacked and split
+   into column chunks, and its kernel computes in FP16. The int4 lm_head runs on the dp4a kernel instead and takes
+   half the memory ([below](#lm_head)).
+3. **The RoPE tables** had one row per position for all 131072 positions of Gemma 4 (140 MiB), and the MTP drafter
+   computed its own in FP32 (256 MiB at once), which ran out of memory; `hf-overrides` does not reach the drafter.
+   `vllm.patch` now caps the tables of the plain RoPE types (and Gemma 4's proportional one) at `max-model-len`.
+4. **The drafter's lm_head** (262144 x 256, 128 MiB) is in pinned RAM (`lm_head` in `cpu-offload-params`, which only
+   the drafter passes to the offloader): it uses only the rows of the 32 selected token clusters (~4096 rows) per
+   draft step, so this cost ~3 % of the generation speed (chat 33.9 vs. 35.1 t/s, 26.4 vs. 27.4 t/s at 6.4k tokens,
+   within the noise) for 140 MiB less peak memory, ~35k tokens of context.
+
+### lm_head
+
+Retrieval at 4k and 12k tokens (`quality_http --tests retrieval --depth 4000 12000`, no MTP), the int4 lm_head against
+the int8 one (the reference, which ran with the MLPs in pinned RAM to load at all):
+
+| lm_head | Retrieval | Mean KLD | 99 % KLD | Changed top tokens |
+|---|---|---|---|---|
+| int8 (reference) | 78/88 | - | - | - |
+| int4 | 79/88 | 0.00015 | 0.0027 | 1 of 599 |
+| int4, prefill chunks of 512 instead of 1024 (noise floor) | 79/88 | 0.0 | 0.0 | 0 |
+
+The noise floor is exactly zero (the prefill chunk size does not change the numerics here), so the int4 lm_head is a
+measurable but very small change; the retrieval answers differ in 1 of 88.
+
+### Settings
+
+Measured with `bench_http` (single requests, chat = 6 requests of up to 512 tokens):
+
+| Variant | Chat | Gen. 6.4k | Prompt processing | Peak VRAM | Context |
+|---|---|---|---|---|---|
+| No MTP, prefill chunks of 1024, 150 MB of KV | 25.6 t/s | 22.0 t/s | 232 t/s (8k), 111 t/s (30k) | 1859 MiB (1699 with the RoPE cap) | 32768 |
+| MTP 2 (drafter on the GPU) | 35.1 t/s | 27.4 t/s | 106 t/s (30k) | 1937 MiB | 32768 |
+| MTP 2, drafter lm_head in RAM | 33.9 t/s | 26.4 t/s | 106 t/s (30k) | 1797 MiB | 32768 |
+| ... prefill chunks of 512 | 33.8 t/s | - | 104 t/s (30k) | 1737 MiB | 32768 (40.5k tokens in 150 MB) |
+| ... prefill chunks of 2048 | - | - | - | - | did not fit in 150 MB of KV |
+| **... 300 MB of KV (final)** | **33.8 t/s** | **26.3 t/s** | 217 t/s (6.4k), 60 t/s (64k) | 1917 MiB | **65536** (88k tokens in 300 MB) |
+
+- **MTP 2** pays off on Pascal too: +32 % chat, +20 % at 6.4k tokens (acceptance ~47 %).
+- **Prefill chunks of 512 tokens**: as fast as 1024, 60 MiB less peak memory, and the sliding-window layers reserve
+  less KV cache.
+- **Context**: the final configuration peaks at 1917 MiB with a 64000-token prompt, 80 MiB below the 1997 MiB of the
+  GPU, which drives no display. The RoPE tables grow with `max-model-len` too (~1.6 MiB per 1k tokens).
+- **CUDA graphs** for 1-3 tokens (one token plus up to two drafts).
+
+### Where the prefill time goes
+
+The torch profiler over a 6080-token prompt (12 chunks of 512 tokens, 24.8 s of GPU time):
+
+| Kernel | Time | Share |
+|---|---|---|
+| dp4a GEMM (linear layers) | 11.5 s | 46 % |
+| CUDA-core attention, head size 512 (7 full-attention layers, 16-key tiles) | 7.95 s | 32 % |
+| CUDA-core attention, head size 256 (sliding window) | 2.26 s | 9 % |
+| Quantization of the activations to int8 | 0.75 s | 3 % |
+| Embedding and PLE lookups in pinned RAM (dequantizing gather) | 0.72 s | 3 % |
+| Everything else (norms, activations, RoPE, sampling) | ~1.6 s | 7 % |
+
+The dp4a GEMM reaches 1.7-2.2 TOPS for E2B's shapes with 512 rows, of the ~5.9 TOPS of `dp4a` on the MX150; the
+head-size-512 attention ~0.3 TFLOPS. llama.cpp's kernels do better on this GPU ([below](#vllm-or-llamacpp)).
+Replacing the GEMM's int-to-float conversion (a quarter-rate instruction on Pascal) by an exact integer add and float
+subtraction made it ~4 % slower, so it is not the bottleneck.
+
+## vLLM or llama.cpp?
+
+Gemma 4 E2B QAT on the same GPU with llama.cpp b12843 (`server-cuda-b12843`, Unsloth's UD-Q4_K_XL, the per-layer
+embedding on the CPU, all other weights on the GPU, flash attention, ubatch 512, 32768 tokens of context):
+
+| | vLLM (this configuration) | llama.cpp, MTP 2 | llama.cpp, no MTP |
+|---|---|---|---|
+| Chat | **33.8 t/s** | 26.8 t/s | 22.1 t/s |
+| Generation at 6.4k / 16k tokens of context | **26.3 / 20.1 t/s** | 22.7 / 19.0 t/s | 19.4 / 17.2 t/s |
+| Edit (copying a file with a change) | **43.6 t/s** | 33.3 t/s | 20.4 t/s |
+| Prompt processing at 2.4k / 6.4k / 16k / 30k tokens | 277 / 217 / 148 / ~104 t/s | **658 / 511 / 344 / 230 t/s** | 659 / 517 / 344 / 237 t/s |
+| Peak VRAM / context | 1917 MiB / 65536 | 1691 MiB / 32768 | 1595 MiB / 32768 |
+
+vLLM generates 15-30 % faster (its MTP drafter and CUDA graphs), llama.cpp processes prompts 2.3 times as fast (its
+MMQ and flash-attention kernels on Pascal). For chats with short prompts, vLLM is faster; for long documents and agentic
+use with large new prompts, llama.cpp.
+
+## Gemma 4 26B-A4B QAT
+
+The configuration of the T550 ([`../vllm-t550`](../vllm-t550/README.md#gemma-4-26b-a4b-qat-2026-11-28)) on 2 GB:
+the experts (11.2 GiB) and the embedding in pinned RAM; decode computes the 8 selected experts of each layer on the
+CPU straight from RAM (`VLLM_DP4A_CPU_MOE=1`, AVX2), prefill copies the experts of each layer to the GPU over PCIe
+3.0 x4 for the dp4a MoE GEMM.
+
+### Checkpoint
+
+Built by [`../agx_ai/vllm/repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) (14.69 GiB, ~23 min with the
+download of Google's 14.4 GB GGUF, which can be deleted afterwards): all linear weights bit-exact from Google's QAT
+Q4_0 GGUF, the embedding and the lm_head in int4:
+
+```sh
+docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
+    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm-pascal:latest \
+    --embed-bits 4 --lm-head-bits 4 --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
+```
+
+On the GPU: attention (0.58 GiB), the dense MLP and the routers (0.29 GiB) and the lm_head (0.39 GiB), 1.3 GiB in
+total. The int4 lm_head (262144 x 2816) did not fit on the GPU twice while it was repacked into the dp4a layout, so
+`vllm.patch` repacks matrices larger than 64 MiB in host memory after freeing their GPU copy.
+
+### Settings (2026-11-30)
+
+| Variant | Generation | Chat | Gen. 6.4k | Prompt processing | Peak VRAM |
+|---|---|---|---|---|---|
+| 4 CPU expert threads (the configuration) | 10.6-11.2 t/s | **10.1-10.2 t/s** | 8.6 t/s | 74.6 t/s (4k), 68-69 t/s (6.4k), 61.5 t/s (14.8k) | 1933 MiB |
+| 6 threads | 10.7 t/s | 9.8 t/s | 8.7 t/s | 68 t/s (6.4k) | |
+| 8 threads (all hardware threads) | 10.4 t/s | 9.3 t/s | 8.1 t/s | 68 t/s (6.4k) | |
+
+- **4 CPU threads**, one per core, generate fastest; vLLM's own threads need the rest.
+- **Context**: 350 MB of int8 KV cache hold 16966 tokens: the 25 sliding-window layers reserve their window and one
+  prefill chunk (~165 MB), the 5 full-attention layers take ~8 KB per token. 330 MB held 15488 tokens. The peak is
+  1933 MiB with a 14800-token prompt, 64 MiB below the 1997 MiB of the GPU.
+- **Prefill chunks of 512 tokens and no async scheduling**: each prefill chunk copies all experts over PCIe (11.2 GiB,
+  ~3.5 s), so larger chunks would process prompts faster, but each sliding-window layer reserves one chunk (two with
+  async scheduling) of KV cache, which costs context: ~55 MB, ~6.5k tokens, per 512 tokens.
+- RAM: 16.1 GiB for the container, of which 12.4 GiB are the pinned experts and embedding.
+
+## Not tried
+
+- Faster prefill kernels for Pascal: a larger output tile per thread or weights unpacked to int8 in shared memory once
+  per tile for the dp4a GEMM, and fewer shared-memory loads per `dp4a` in the head-size-512 attention (its 16-key
+  tiles hold only 2 query rows per thread).
+- The vision encoder on the CPU (`cpu_vision.py` of the generic image), as it does not fit on the GPU.
+- More than one sequence at a time (`max-num-seqs`): the KV cache would hold ~1.35 full-context requests (E2B).
+- 26B-A4B: MTP (its drafter's VRAM would come from the 16k tokens of context, and each draft token to verify adds its
+  experts' work on the CPU), async scheduling or larger prefill chunks with a smaller context.
+
+## Commands
+
+Test server and benchmarks (stop the production container first):
+
+```sh
+CACHE_VOLUME=vllm-t480_vllm-cache DOCKER_ARGS="-e HF_HUB_OFFLINE=1 -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+    -e TRITON_CACHE_DIR=/root/.cache/vllm/triton -e TORCH_EXTENSIONS_DIR=/root/.cache/vllm/torch_extensions \
+    -e VLLM_DP4A_W4A8=1 -e VLLM_CUDA_CORE_ATTN=1 -e VLLM_DISABLED_KERNELS=MarlinLinearKernel \
+    -e VLLM_EXLLAMA_MAX_SCRATCH_MB=128 -e VLLM_EXLLAMA_ROW_CHUNK=50" \
+    uv run -m agx_ai.benchmark.vllm.test_server ghcr.io/agenttix/agx-ai/vllm-pascal:latest \
+    vllm-t480/config-gemma-4-e2b-qat.yaml llama-cpp/llama-cpp.env
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
+    --tests generation prompt chat depth edit --depth 6400 16000 32000 --prompt-tokens 64000 --timeout 3600 \
+    --server-config vllm-t480/config-gemma-4-e2b-qat.yaml
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+    --tests retrieval --depth 4000 12000 --label "..."
+```
+
+Building the image locally (from the root of the repository, ~1.8 h):
+
+```sh
+docker build -f vllm-t480/Dockerfile -t agx-ai/vllm-pascal:test .
+```

@@ -31,6 +31,14 @@ namespace {
 
 constexpr int THREADS = 256;
 
+// Pascal (sm_6x) runs FP16 arithmetic at a fraction of the FP32 rate (1/64 on the GeForce GP10x GPUs, e.g. the MX150),
+// so the general variant computes P V in FP32 there instead of with half2 FMAs.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
+constexpr bool HALF2_PV = false;
+#else
+constexpr bool HALF2_PV = true;
+#endif
+
 __device__ __forceinline__ int dp4a(int a, int b, int c) { return __dp4a(a, b, c); }
 
 struct Params {
@@ -317,6 +325,8 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
         for (int k = 0; k < KPT; k++) {
           if constexpr (KS) {
             srow[sub * KPT + k] = e[k];
+          } else if constexpr (!HALF2_PV) {
+            srow[sub * KPT + k] = e[k] * vsc[sub * KPT + k];  // P with the V scale folded in, for the FP32 P V
           } else {
             // P with the V scale folded in, as a broadcast half2 for the FP16 P V below.
             const half2 h = __float2half2_rn(e[k] * vsc[sub * KPT + k]);
@@ -341,7 +351,7 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
 #pragma unroll
       for (int c = 0; c < 8; c++) acc[i][c] *= a;
     }
-    if constexpr (!KS) {
+    if constexpr (!KS && HALF2_PV) {
       // P V with half2 FMAs (twice the FP32 rate on Turing), from V as exact FP16 integers (the scale is in P),
       // summed per tile in FP16 and added to the FP32 accumulators after the tile.
       half2 acch[NR][4];
@@ -376,6 +386,27 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
           const float2 f = __half22float2(acch[i][c]);
           acc[i][2 * c] += f.x;
           acc[i][2 * c + 1] += f.y;
+        }
+      }
+    } else if constexpr (!KS) {
+      // Pascal: P V in FP32, from V as exact integers (the scale is in P), as in load_v.
+#pragma unroll 4
+      for (int n = 0; n < BN; n++) {
+        const int2 raw = *reinterpret_cast<const int2*>(Vs + n * D + dcol);
+        const unsigned lo = (unsigned)raw.x ^ 0x80808080u, hi = (unsigned)raw.y ^ 0x80808080u;
+        float v[8];
+#pragma unroll
+        for (int c = 0; c < 4; c++) {
+          v[c] = __uint_as_float(__byte_perm(lo, 0x4B000000u, c | 0x7650)) - 8388736.0f;
+          v[c + 4] = __uint_as_float(__byte_perm(hi, 0x4B000000u, c | 0x7650)) - 8388736.0f;
+        }
+#pragma unroll
+        for (int i = 0; i < NR; i++) {
+          const int r = row_of(i);
+          if (r >= valid_rows) break;
+          const float pr = S[r * (BN + 1) + n];
+#pragma unroll
+          for (int c = 0; c < 8; c++) acc[i][c] = fmaf(pr, v[c], acc[i][c]);
         }
       }
     } else {
@@ -531,8 +562,18 @@ void attn_i8(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torc
                     v_cache.stride(2) == ks[2] && (Hk == 1 ? ks[1] : ks[2]) >= 2 * D + 8;
   // Decoding (split into segments) with all query rows of a sequence (max_q tokens x G heads) in 8 rows.
   const bool decode = nseg > 1 && 8 % p.G == 0 && max_q * p.G <= 8;
+  // GPUs with less shared memory per block than the general variant needs for D = 512 (55.75 KiB), e.g. Pascal
+  // (48 KiB): tiles of 16 keys (37.4 KiB).
+  static const bool small_smem = [] {
+    int dev = 0, optin = 0;
+    cudaGetDevice(&dev);
+    cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
+    return optin < (int)smem_bytes<512, 32, 32>();
+  }();
   if (D == 512) {
     if (decode) launch<512, 8, 16, true>(p, T, Hk, st);
+    else if (small_smem && wide) launch<512, 32, 16, false, true>(p, T, Hk, st);
+    else if (small_smem) launch<512, 32, 16, false>(p, T, Hk, st);
     else if (wide) launch<512, 32, 32, false, true>(p, T, Hk, st);
     else launch<512, 32, 32, false>(p, T, Hk, st);
   } else {

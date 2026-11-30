@@ -1,0 +1,83 @@
+--- a/csrc/attention/dcp_utils/dcp_direct_common.cuh
++++ b/csrc/attention/dcp_utils/dcp_direct_common.cuh
+@@ -55,20 +55,32 @@
+ 
+ __device__ __forceinline__ void store_release_system(uint32_t* ptr,
+                                                      uint32_t value) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
++  // Pascal has no release stores: a system fence before a volatile store.
++  __threadfence_system();
++  *reinterpret_cast<volatile uint32_t*>(ptr) = value;
++#else
+   uint64_t address = reinterpret_cast<uint64_t>(ptr);
+   asm volatile("st.global.release.sys.u32 [%0], %1;"
+                :
+                : "l"(address), "r"(value)
+                : "memory");
++#endif
+ }
+ 
+ __device__ __forceinline__ uint32_t load_acquire_system(const uint32_t* ptr) {
+   uint32_t value;
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
++  // Pascal has no acquire loads: a volatile load followed by a system fence.
++  value = *reinterpret_cast<const volatile uint32_t*>(ptr);
++  __threadfence_system();
++#else
+   uint64_t address = reinterpret_cast<uint64_t>(ptr);
+   asm volatile("ld.global.acquire.sys.u32 %0, [%1];"
+                : "=r"(value)
+                : "l"(address)
+                : "memory");
++#endif
+   return value;
+ }
+ 
+--- a/csrc/moe/moe_wna16.cu
++++ b/csrc/moe/moe_wna16.cu
+@@ -13,6 +13,34 @@
+ 
+ #define DIVIDE(x, size) (((x) + (size) - 1) / (size))
+ 
++// atomicAdd of one 16-bit value. Pascal (sm_6x) has no 16-bit atomicAdd, so it
++// uses a compare-and-swap loop on the aligned 32-bit word (only half reaches
++// this on Pascal, as the bf16 kernel returns early before sm_80).
++template <typename scalar_t>
++__device__ __forceinline__ void moe_wna16_atomic_add(scalar_t* addr,
++                                                     scalar_t val) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
++  static_assert(std::is_same<scalar_t, half>::value,
++                "only half needs the Pascal fallback");
++  const uintptr_t address = reinterpret_cast<uintptr_t>(addr);
++  unsigned int* word = reinterpret_cast<unsigned int*>(address & ~uintptr_t(3));
++  const unsigned int shift = (address & 2) ? 16 : 0;
++  unsigned int old = *word, assumed;
++  do {
++    assumed = old;
++    const half cur = __ushort_as_half(
++        static_cast<unsigned short>((assumed >> shift) & 0xffffu));
++    const unsigned short sum =
++        __half_as_ushort(__float2half(__half2float(cur) + __half2float(val)));
++    const unsigned int updated = (assumed & ~(0xffffu << shift)) |
++                                 (static_cast<unsigned int>(sum) << shift);
++    old = atomicCAS(word, assumed, updated);
++  } while (old != assumed);
++#else
++  atomicAdd(addr, val);
++#endif
++}
++
+ template <typename scalar_t, int bit, int GROUPS>
+ __global__ void moe_wna16_gemm_kernel(
+     const scalar_t* __restrict__ input, scalar_t* __restrict__ output,
+@@ -216,8 +244,8 @@
+       if (mul_topk_weight) {
+         res[m] *= topk_weights[token_index];
+       }
+-      atomicAdd(&output[token_index * size_n + offset_n],
+-                Dtype::float2num(res[m]));
++      moe_wna16_atomic_add(&output[token_index * size_n + offset_n],
++                           Dtype::float2num(res[m]));
+     }
+ 
+ #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ < 800

@@ -13,7 +13,8 @@ docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:latest .
 
 Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rtx3090),
 [`../vllm-rtx3070`](../vllm-rtx3070) and [`../vllm-t550`](../vllm-t550). For gfx906 (Radeon VII), see
-[`../vllm-radeon-vii`](../vllm-radeon-vii) instead.
+[`../vllm-radeon-vii`](../vllm-radeon-vii) instead. [`../vllm-t480`](../vllm-t480) (Pascal) applies the same patches
+to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run on Pascal.
 
 - The base image is `vllm/vllm-openai:v0.34.0` (CUDA 13.0), pinned in the [`Dockerfile`](Dockerfile) (v0.33.0 until
   2026-11-29, v0.31.0 until 2026-11-11; the `-cu129` tags are the CUDA 12.9 builds). For v0.33.0 and v0.34.0,
@@ -201,6 +202,28 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
         `torch.library.custom_op`, as a Python split fails under `torch.compile`. Column-chunked layers are not
         split into rows: on the T550, that is only the lm_head, which gets one row per sequence (plus the drafts)
         even during prefill, as vLLM computes only the logits it samples.
+  - Gemma 4 E2B and 26B-A4B QAT on the 2 GB NVIDIA GeForce MX150 (Pascal GP108, sm_61) of
+    [`../vllm-t480`](../vllm-t480), added on 2026-11-30, in the image built there. Inactive on the other GPUs unless
+    noted:
+    - The compressed-tensors checkpoints are accepted from compute capability 6.0 (`compressed_tensors.py` and the
+      W4A16 scheme, before 7.0 and 7.5): vLLM's kernel selection checks each kernel's own minimum (dp4a sm_61,
+      exllama sm_60, Marlin sm_75).
+    - The embeddings listed in `cpu-offload-params` are created directly in pinned host memory with the UVA backend
+      (`creates_on_host` of `offloader/uva.py`, used by `gemma4.py`), instead of on the GPU and then offloaded: E2B's
+      per-layer embedding (2.2 GiB in int8) did not fit on the 2 GB GPU even for that moment. Also on the T550, where
+      the embeddings no longer pass through the GPU.
+    - The RoPE tables of the plain RoPE types (`default` without mrope, and Gemma 4's `proportional`) have
+      `max-model-len` rows instead of one per trained position (`rotary_embedding/__init__.py`, for all models):
+      131072 for Gemma 4, 140 MiB for E2B, and the MTP drafter computed its own in FP32 (256 MiB at once), which
+      `hf-overrides` does not reach.
+    - Gemma 4's MTP drafter passes its lm_head to the offloader (`gemma4_mtp.py`), so that `lm_head` in
+      `cpu-offload-params` puts it in pinned RAM: it uses only the ~4096 rows of the selected token clusters per draft
+      step, so E2B's (128 MiB) costs ~3 % of the generation speed there.
+    - The dp4a kernel repacks weight matrices larger than 64 MiB in host memory after freeing their GPU copy
+      (`dp4a_w4a8.py`, for all GPUs): 26B-A4B's int4 lm_head (0.35 GiB) did not fit on the GPU twice.
+    - The CUDA-core attention computes P V in FP32 instead of half2 when compiled for sm < 70 (the GeForce Pascal
+      GPUs run FP16 arithmetic at 1/64 of the FP32 rate: 8-11 times as fast there), and uses tiles of 16 keys for head
+      size 512 when the GPU has less shared memory per block than the 55.75 KiB of the 32-key tiles (Pascal: 48 KiB).
 - v0.33.0 against v0.31.0, both images with the Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090)
   measured back to back on 2026-11-11 with the GPU unlock (`--tests generation prompt chat depth --prompt-tokens 145000
   --depth 6400 32000 100000`): the same speed within the noise (prompt processing 1063 vs 1061 t/s at 145k, 1715 vs

@@ -157,6 +157,10 @@ def moe_block_size(num_tokens: int, top_k: int, num_experts: int) -> int:
     return 64 if num_tokens * top_k <= 48 * num_experts else 128
 
 
+# Weight matrices larger than this are repacked in host memory (Dp4aW4A8LinearKernel.process_weights_after_loading).
+_REPACK_ON_GPU_MAX_BYTES = 64 << 20
+
+
 def repack_q4_0(packed: torch.Tensor, rows_per_chunk: int = 8192) -> torch.Tensor:
     """Repack compressed-tensors int4 weights into llama.cpp's q4_0 blocks.
 
@@ -218,7 +222,19 @@ class Dp4aW4A8LinearKernel(MPLinearKernel):
         def transform_w_q(x):
             assert isinstance(x, BasevLLMParameter)
             permute_param_layout_(x, input_dim=1, output_dim=0, packed_dim=1)
-            return repack_q4_0(x.data.contiguous())
+            w = x.data
+            if not w.is_cuda or w.numel() * w.element_size() <= _REPACK_ON_GPU_MAX_BYTES:
+                return repack_q4_0(w.contiguous())
+            # A large matrix (e.g. an lm_head with 262144 rows) is repacked in host memory after its GPU copy is
+            # freed: on the GPU, both layouts would have to fit at once (2 x 0.35 GiB for Gemma 4 26B-A4B's int4
+            # lm_head, more than the 2 GB MX150 of ../vllm-t480 had left).
+            device = w.device
+            host = w.cpu().contiguous()
+            del w
+            # x is a shallow copy of the layer's parameter: free the storage of both.
+            for param in (x, getattr(layer, self.w_q_name)):
+                param.data = param.data.new_empty(0)
+            return repack_q4_0(host).to(device)
 
         def transform_w_s(x):
             assert isinstance(x, BasevLLMParameter)

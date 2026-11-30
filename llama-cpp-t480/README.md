@@ -9,7 +9,9 @@ The model runs on the CPU, and the MX150 is used for the attention and for promp
 |---|---|---|---|---|---|---|
 | `google/gemma-4-26b-a4b-qat`: [unsloth/gemma-4-26B-A4B-it-qat-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF) UD-Q4_K_XL, no MTP | 26624 | 1879 MiB peak | ~15.6 GB (14 GB of it page cache) | chat 5.4 t/s, 4.8 t/s at 16k tokens of context | 83 t/s (4k-token prompt), 52 t/s (25k) | Vision encoder on the CPU: ~100 s for a 1280x960 image, ~22 s for a small one. For short prompts, `no-host` generates faster, see [below](#when-this-configuration-is-faster) |
 
-Build b12843 (`server-cuda-b12843`, 2026-11-29). vLLM is not an option: it does not support Pascal GPUs.
+Build b12843 (`server-cuda-b12843`, 2026-11-29). vLLM, built for Pascal in [`../vllm-t480`](../vllm-t480/README.md),
+generates 26B-A4B 1.5-1.9 times as fast (11.1 t/s, chat 10.1 t/s, with the experts on the CPU for decode) but holds
+only 16384 tokens of context, and processes 4k-token prompts ~10 % slower (74.6 t/s).
 
 - [docker-compose.yml](docker-compose.yml): the container
 - [`../llama-cpp/config.ini`](../llama-cpp/config.ini): server-wide settings
