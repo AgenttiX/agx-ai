@@ -1195,6 +1195,30 @@ so the change was reverted, and the cause of the prefill loss is still open.
 
 The configuration stays as it was: none of the options gains enough without a loss elsewhere.
 
+### 3-bit cold experts (not adopted; `QWEN38_CPU_EXPERTS_FAKE_Q3` for measurements)
+
+With 3 bits instead of 4, the CPU would read 1.92 instead of 2.53 MB per expert (-24 %). Before writing a kernel, the
+quality was measured with `QWEN38_CPU_EXPERTS_FAKE_Q3=135` (new): at startup, the expert store requantizes the
+experts from cold rank 135 on (those that only the CPU computes in decode, 16944 experts, on the GPU in 80 s) to 8
+levels per group of 128 within the INT4 layout (levels 4..11 of the 16, the group's scale multiplied by the factor
+of ±1.0-2.6 with the least squared error, from the histogram of its values), so that the INT4 kernels compute exactly
+what a 3-bit kernel would. The relative RMS error of these weights against the INT4 ones is 0.18; the uniform levels
+were better than odd symmetric ones (±1, 3, 5, 7: 0.189) or the best subset of the 16 INT4 values (0.192), and
+close to the limit of an 8-level quantizer (~0.19 for a normal distribution), so other codebooks or smaller groups
+would not help much. The retrieval test against the same reference:
+
+| | Correct | Identical answers | Mean KLD | 99 % KLD | First token | Top-token flips |
+|---|---|---|---|---|---|---|
+| The image (noise floor) | 167/176 | 171/176 | 0.0026 | 0.059 | 0.012 | 5 |
+| 3-bit CPU experts | 168/176 | 170/176 | 0.0135 | 0.414 | 0.080 | 6 |
+
+5 times the noise floor's mean KL divergence and 7 times its 99th percentile, more than skipping the experts below a
+weight of 0.06 (0.0035). The speed would also gain less than the bytes: unpacking 3-bit values (a 2-bit and a 1-bit
+plane) takes ~15 instructions per 64 weights more than INT4's ~3, which the 8 pool threads, already at 61-63 of the
+71 GB/s, would mostly spend the saved time on (estimated -10 % CPU time at best). Limiting it to the coldest experts
+reduces the loss and the gain alike. Not pursued further.
+
+
 ## Measurements (2026-10-13, agx-z2e)
 
 RTX 3090 and Threadripper 3970X (32 cores, Zen 2), with the settings of [`docker-compose.yml`](docker-compose.yml)

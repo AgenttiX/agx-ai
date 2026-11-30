@@ -236,6 +236,12 @@ What has given the largest gains, roughly in order:
   ~40-125 for +3-12 % in decode at a KL divergence 38 % above the noise floor, and 0.10 skipped ~650 of ~900 for
   +26-56 %, but the output broke down at 60k tokens (a NaN log-probability). Off by default
   ([details](../vllm-rtx3090-flash-next/README.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
+- **3-bit cold experts** (flash-next, 2026-11-30, not adopted): requantizing the CPU's INT4 experts (group 128) to
+  8 levels (simulated in the INT4 layout, `QWEN38_CPU_EXPERTS_FAKE_Q3`) has a relative weight error of 0.18 and 5x
+  the noise floor's KL divergence (7x at the 99th percentile), more than skipping experts below a weight of 0.06.
+  Other 8-level codebooks were not better. The 24 % fewer bytes would also mostly go into unpacking, as the INT4
+  kernel is already near the memory bandwidth with 8 threads
+  ([details](../vllm-rtx3090-flash-next/README.md#3-bit-cold-experts-not-adopted-qwen38_cpu_experts_fake_q3-for-measurements)).
 - Measure with the `chat`, `depth` and `edit` tests of `bench_http.py`; the raw generation test with
   repeated text gives ~98 % acceptance.
 

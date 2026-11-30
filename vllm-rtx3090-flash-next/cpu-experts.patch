@@ -139,7 +139,15 @@
                  self.arena.madvise(getattr(mmap, advice))
          self.base = torch.frombuffer(self.arena, dtype=torch.uint8).data_ptr()
          # Fault the whole arena in first (huge-page faults compact memory as needed), before the page cache
-@@ -142,7 +156,7 @@
+@@ -139,10 +153,15 @@
+         threads = int(os.environ.get("QWEN38_EXPERT_STORE_THREADS", "16"))
+         with ThreadPoolExecutor(max_workers=threads) as pool:
+             filled = sum(pool.map(fill, sorted(jobs)))
++        # agx-ai: QWEN38_CPU_EXPERTS_FAKE_Q3=N: the experts from cold rank N on (N = 135: those that only the CPU
++        # computes in decode, after the Radeon VII's) requantized to 3 bits (8 levels) in the INT4 layout, for
++        # measuring the quality of 3-bit cold experts with the INT4 kernels.
++        if os.environ.get("QWEN38_CPU_EXPERTS_FAKE_Q3"):
++            _fake_q3(self, cold_all, int(os.environ["QWEN38_CPU_EXPERTS_FAKE_Q3"]))
          t1 = time.perf_counter()
          # Whatever still sits on 4K pages: collapse into huge pages now (MADV_COLLAPSE copies into freshly
          # compacted 2 MB pages), before cudaHostRegister pins the physical pages.
@@ -148,7 +156,7 @@
              _madvise_chunks(self.base, self.nbytes, _MADV_COLLAPSE)
          t_col = time.perf_counter() - t1
          t1 = time.perf_counter()
-@@ -211,6 +225,9 @@
+@@ -211,6 +230,9 @@
                      self.gpu_addr[l, e] = self.base + sl * SLOT
          tail_n = sum(map(len, self.tail))
          huge = _anon_huge_kib()
@@ -158,6 +166,80 @@
          logger.info("Expert store: %d cold experts in the arena (%d-%d per layer), %.2f GiB; huge pages %.1f GiB "
                      "after prefault (%.1f s), %.1f GiB after fill + collapse (%.1f s); filled %.2f GiB in %.1f s, "
                      "pinned in %.1f s; %d tail experts (%.2f GiB) on NVMe",
+@@ -241,6 +263,73 @@
+     return out
+ 
+ 
++# agx-ai: the multipliers of a group's scale that the 3-bit requantization chooses from; a negative one gives the
++# extra level (-4 of -4..3) to the group's positive side.
++_Q3_MULTS = [sign * (1.0 + 0.05 * i) for sign in (1.0, -1.0) for i in range(33)]
++_Q3_SHAPES = (("gate_proj", 2560, 640), ("up_proj", 2560, 640), ("down_proj", 640, 2560))
++
++
++def _q3_tables(device):
++    """Per multiplier m: the 3-bit level of each INT4 value v (as v + 8) and its squared error in units of the scale."""
++    m = torch.tensor(_Q3_MULTS, dtype=torch.float32, device=device)
++    v = torch.arange(16, dtype=torch.float32, device=device) - 8
++    q = torch.clamp(torch.round(v[None, :] / m[:, None]), -4, 3)
++    return m, (q + 8).to(torch.int64), (v[None, :] - m[:, None] * q) ** 2
++
++
++def _requant_q3(qw, sc, k: int, n: int, tables):
++    """INT4 qweight [B, k/8, n] (int32) and scales [B, k/128, n] (fp16) requantized to 8 levels per group of 128.
++
++    Each group takes the multiplier of its scale with the least squared error, found from the histogram of its 16
++    possible values. Returns the new qweight and scales and the squared error and squared norm of the weights.
++    """
++    m, qmap, cost = tables
++    b, g = qw.shape[0], k // 128
++    shifts = torch.arange(0, 32, 4, dtype=torch.int32, device=qw.device)[None, None, :, None]
++    u = ((qw.unsqueeze(2) >> shifts) & 15).reshape(b, g, 128, n).to(torch.int64)
++    hist = torch.stack([(u == i).sum(2) for i in range(16)], dim=-1).float()  # [b, g, n, 16]
++    best = (hist @ cost.T).argmin(-1)  # [b, g, n]
++    new = qmap.view(-1)[(best * 16).unsqueeze(2) + u]  # [b, g, 128, n]
++    s_old = sc.float()
++    s_new = (s_old * m[best]).half()
++    w_old = (u - 8).float() * s_old.unsqueeze(2)
++    w_new = (new - 8).float() * s_new.float().unsqueeze(2)
++    err, ref = float(((w_new - w_old) ** 2).sum()), float((w_old ** 2).sum())
++    packed = (new.reshape(b, k // 8, 8, n) << shifts.long()).sum(2)
++    packed = ((packed + 2**31) % 2**32 - 2**31).to(torch.int32)
++    return packed, s_new, err, ref
++
++
++def _fake_q3(store, cold_all, first: int, batch: int = 8) -> None:
++    """Requantize the arena's experts from cold rank `first` on to 3 bits in place (on the GPU, `batch` at a time)."""
++    t0 = time.perf_counter()
++    dev = torch.device("cuda")
++    tables = _q3_tables(dev)
++    arena = torch.frombuffer(store.arena, dtype=torch.uint8)
++    slots = [int(store.slot_of[l, e]) for l in range(L) for e in cold_all[l][first:] if int(store.slot_of[l, e]) >= 0]
++    err = ref = 0.0
++    for i in range(0, len(slots), batch):
++        chunk = slots[i:i + batch]
++        for proj, k, n in _Q3_SHAPES:
++            qo, so = OFFSETS[(proj, "qweight")], OFFSETS[(proj, "scales")]
++            qb, sb = k * n // 2, k // 128 * n * 2
++            qw = torch.stack([arena[s * SLOT + qo:s * SLOT + qo + qb] for s in chunk]).to(dev)
++            sc = torch.stack([arena[s * SLOT + so:s * SLOT + so + sb] for s in chunk]).to(dev)
++            qw = qw.view(torch.int32).view(len(chunk), k // 8, n)
++            sc = sc.view(torch.float16).view(len(chunk), k // 128, n)
++            packed, s_new, e2, r2 = _requant_q3(qw, sc, k, n, tables)
++            err += e2
++            ref += r2
++            packed = packed.view(len(chunk), -1).view(torch.uint8).cpu()
++            s_new = s_new.contiguous().view(len(chunk), -1).view(torch.uint8).cpu()
++            for j, s in enumerate(chunk):
++                arena[s * SLOT + qo:s * SLOT + qo + qb].copy_(packed[j])
++                arena[s * SLOT + so:s * SLOT + so + sb].copy_(s_new[j])
++    torch.cuda.empty_cache()
++    logger.info("Expert store: %d experts (cold ranks %d+) requantized to 3 bits in %.1f s, relative RMS error of "
++                "their weights %.4f", len(slots), first, time.perf_counter() - t0, (err / max(ref, 1e-30)) ** 0.5)
++
++
+ _MADV_POPULATE_WRITE, _MADV_COLLAPSE = 23, 25
+ _libc = None
+ 
 --- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/stream_v2.py
 +++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/stream_v2.py
 @@ -325,11 +325,16 @@
