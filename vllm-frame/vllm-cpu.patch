@@ -17,27 +17,27 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/_cpu_ops.py b/vllm/_cpu_ops.py
 +def _cpu_attn_ops(kv_cache_dtype: str):
 +    """The CPU attention ops for a KV cache dtype.
 +
-+    vLLM's own extension has no FP8 KV cache on Arm; the image of vllm-frame
-+    adds one built from the same source with FP8 enabled for Arm.
++    vLLM's own extension has no FP8 or int8 KV cache on Arm; the image of
++    vllm-frame adds one built from the same source with FP8 enabled for Arm
++    and an int8 KV cache with a scale per token and head.
 +    """
 +    if (
-+        kv_cache_dtype.startswith("fp8")
-+        and current_platform.get_cpu_architecture() == CpuArchEnum.ARM
-+    ):
-+        return _load_cpu_attn_fp8()
++        kv_cache_dtype.startswith("fp8") or kv_cache_dtype == "int8_per_token_head"
++    ) and current_platform.get_cpu_architecture() == CpuArchEnum.ARM:
++        return _load_cpu_attn_quant()
 +    return torch.ops._C
 +
 +
 +@cache
-+def _load_cpu_attn_fp8():
++def _load_cpu_attn_quant():
 +    import os
 +
 +    import vllm
 +
 +    torch.ops.load_library(
-+        os.path.join(os.path.dirname(vllm.__file__), "_C_cpu_attn_fp8.abi3.so")
++        os.path.join(os.path.dirname(vllm.__file__), "_C_cpu_attn_quant.abi3.so")
 +    )
-+    return torch.ops._C_cpu_attn_fp8
++    return torch.ops._C_cpu_attn_quant
 +
 +
  def cpu_attn_get_scheduler_metadata(
@@ -173,9 +173,53 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/utils/cpu_resource_utils.py b/vllm/uti
 diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/attention/backends/cpu_attn.py b/vllm/v1/attention/backends/cpu_attn.py
 --- a/vllm/v1/attention/backends/cpu_attn.py
 +++ b/vllm/v1/attention/backends/cpu_attn.py
-@@ -71,7 +71,11 @@
+@@ -1,7 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import functools
+-from dataclasses import dataclass
++from dataclasses import dataclass, replace
+ from typing import TYPE_CHECKING, ClassVar
+ 
+ if TYPE_CHECKING:
+@@ -39,6 +39,7 @@
+     AttentionSpec,
+     CrossAttentionSpec,
+     KVCacheLayout,
++    KVQuantMode,
+     is_quantized_kv_cache,
+ )
+ 
+@@ -58,8 +59,22 @@
+         "fp8",
+         "fp8_e4m3",
+         "fp8_e5m2",
++        "int8_per_token_head",
+     ]
+ 
++    @classmethod
++    def customize_spec(cls, spec: AttentionSpec) -> AttentionSpec:
++        """int8_per_token_head: an fp32 scale per token, head and K/V next to
++        the int8 values, as in the Triton backend (the order within a block is
++        the kernel's, see vllm-frame's cpu_attn_quant)."""
++        if (
++            spec.state_content_bytes is not None
++            or spec.kv_quant_mode != KVQuantMode.INT8_PER_TOKEN_HEAD
++        ):
++            return spec
++        content = spec.head_size + spec.head_size_v + 2 * 4
++        return replace(spec, state_content_bytes=content)
++
+     @staticmethod
+     def get_supported_kernel_block_sizes(kv_cache_spec=None) -> list[int | MultipleOf]:
+         return [MultipleOf(32)]
+@@ -70,8 +85,15 @@
+             return True
          if kv_cache_dtype not in cls.supported_kv_cache_dtypes:
              return False
++        if kv_cache_dtype == "int8_per_token_head":
++            # The NEON kernel with SMMLA of vllm-frame's extension
++            return current_platform.get_cpu_architecture() == CpuArchEnum.ARM
          # Mirrors the FP8 ISA requirement enforced in _get_attn_isa.
 -        return torch.cpu._is_amx_tile_supported() or torch.cpu._is_avx512_supported()
 +        return (
@@ -186,10 +230,14 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/attention/backends/cpu_attn.py b/vl
  
      @classmethod
      def get_supported_head_sizes(cls) -> list[int]:
-@@ -548,6 +552,10 @@
+@@ -548,6 +570,14 @@
      supports_riscv = arch == CpuArchEnum.RISCV
      supports_vsx = arch == CpuArchEnum.POWERPC
      supports_avx512 = torch.cpu._is_avx512_supported()
++    if kv_cache_dtype == "int8_per_token_head":
++        if not supports_arm:
++            raise NotImplementedError("The int8 KV cache on CPU requires Arm.")
++        return "neon"
 +    if fp8_kv and supports_arm:
 +        # The NEON FMLA kernels with an FP8 decode, from the separate
 +        # extension of vllm-frame (see _cpu_ops._cpu_attn_ops).

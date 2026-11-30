@@ -2,8 +2,14 @@
 
 Notes for implementing an int8 KV cache with a scale per token and head (like llama.cpp's `q8_0` KV cache) in vLLM's
 CPU attention, for the Steam Frame (Snapdragon 8 Gen 3, Armv9.2-A with NEON, dot products, I8MM and BF16) and other
-Arm CPUs. Not implemented; written on 2026-11-29 after the FP8 port of [cpu_attn_fp8](cpu_attn_fp8) (see the
-[README](README.md#fp8-kv-cache-2026-11-29)).
+Arm CPUs. Written on 2026-11-29 after the FP8 port (see the [README](README.md#fp8-kv-cache-2026-11-29)), before the
+implementation.
+
+**Implemented on 2026-11-30** in [cpu_attn_quant](cpu_attn_quant/README.md) (results:
+[int8 KV cache](README.md#int8-kv-cache-2026-11-30)), with these choices among the options below: int8 queries and
+`SMMLA` for Q@K^T; uint8 probabilities (times the V scales, per row and KV block) and `USMMLA` for P@V; groups of 16
+tokens with their scales after them; the extension renamed from `_C_cpu_attn_fp8` to `_C_cpu_attn_quant`. The rest of
+this file is the design as written before.
 
 ## Why
 
@@ -61,13 +67,13 @@ Arm CPUs. Not implemented; written on 2026-11-29 after the FP8 port of [cpu_attn
 6. **Python.** In `cpu_attn.py`: `supported_kv_cache_dtypes` += `int8_per_token_head`, `customize_spec()` as in
    the Triton backend, `get_kv_cache_shape()` for the layout above, the ISA selection, and the views of the K and V
    caches in `forward()` and `do_kv_cache_update()`.
-7. **Packaging.** Like [cpu_attn_fp8](cpu_attn_fp8): build the patched `cpu_attn.cpp` as a separate extension
+7. **Packaging.** Like [cpu_attn_quant](cpu_attn_quant): build the patched `cpu_attn.cpp` as a separate extension
    against the image's PyTorch and route the int8 dtype to it in `_cpu_ops.py`, so that vLLM itself need not be
    rebuilt. Upstream, it would be a pull request to vLLM's `csrc/cpu`.
 
 ## Testing
 
-- A kernel test like [cpu_attn_fp8/test_cpu_attn_fp8.py](cpu_attn_fp8/test_cpu_attn_fp8.py): against FP32 attention
+- A kernel test like [test_cpu_attn_fp8.py](cpu_attn_quant/test_cpu_attn_fp8.py): against FP32 attention
   of the dequantized cache (decode and prefill chunks, sliding windows, GQA, blocks out of order, head sizes 256 and
   512), and the error against the BF16 kernel.
 - The speed of the kernel at 6k, 16k and 47k tokens of context against the BF16 NEON kernel (`bench_http.py`

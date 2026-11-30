@@ -18,9 +18,9 @@ ContainerName=vllm
 # LLAMA_API_KEY=... (llama-cpp.env is not in Git), the same key as the llama.cpp servers
 EnvironmentFile=%h/Git/agx-ai/llama-cpp/llama-cpp.env
 Environment=HF_HUB_OFFLINE=1
-# 1 GiB of KV cache: ~60k tokens (Gemma 4 E4B shares the KV cache of its last 18 layers, and 35 of its 42 layers
-# have a 512-token sliding window).
-Environment=VLLM_CPU_KVCACHE_SPACE=1
+# The KV cache size is kv-cache-memory-bytes of config.yaml (0.5 GiB of int8: ~55k tokens; Gemma 4 E4B shares the KV
+# cache of its last 18 layers, and 35 of its 42 layers have a 512-token sliding window). VLLM_CPU_KVCACHE_SPACE must
+# not be set, or it overrides kv-cache-memory-bytes.
 # The X4 and the A720 cores 3-6: generation 10.6 t/s vs 9.7 with 6 cores (2-7), 4.7 with 4 cores and 1.8 with all
 # 8 (the A520 little cores hold back every step). It also leaves a big core for the VR runtime.
 Environment=VLLM_CPU_OMP_THREADS_BIND=3-7

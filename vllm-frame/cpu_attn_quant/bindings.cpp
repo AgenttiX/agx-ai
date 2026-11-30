@@ -1,6 +1,6 @@
-// Registers vLLM's CPU attention ops, built from vLLM's csrc/cpu/cpu_attn.cpp with cpu-attn-fp8-neon.patch, as
-// torch.ops._C_cpu_attn_fp8.*, next to the ops of vLLM's own extension (torch.ops._C.*), which has no FP8 KV cache
-// on Arm. The schemas are those of vLLM's csrc/cpu/torch_bindings.cpp (v0.34.0). See README.md.
+// Registers vLLM's CPU attention ops, built from vLLM's csrc/cpu/cpu_attn.cpp with cpu-attn-fp8-neon.patch and
+// cpu-attn-int8-neon.patch, as torch.ops._C_cpu_attn_quant.*, next to the ops of vLLM's own extension
+// (torch.ops._C.*), which has no FP8 or int8 KV cache on Arm. The schemas are those of vLLM's csrc/cpu/torch_bindings.cpp (v0.34.0). See README.md.
 #include <torch/all.h>
 #include <torch/library.h>
 
@@ -41,7 +41,7 @@ void cpu_attention_with_kv_cache(
     const std::optional<torch::Tensor>& dynamic_causal, const double k_scale,
     const double v_scale, const std::string& kv_cache_dtype);
 
-TORCH_LIBRARY(_C_cpu_attn_fp8, ops) {
+TORCH_LIBRARY(_C_cpu_attn_quant, ops) {
   ops.def(
       "get_scheduler_metadata(int num_req, int num_heads_q, int num_heads_kv, "
       "int head_dim, Tensor seq_lens, ScalarType dtype, Tensor "

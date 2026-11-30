@@ -22,15 +22,18 @@ dtype: bfloat16
 language-model-only: true
 # The multimodal processor cache of the API server is not needed without the towers.
 mm-processor-cache-gb: 0
-# 1 GiB of KV cache (VLLM_CPU_KVCACHE_SPACE) holds 60061 tokens with this setting (1.22 times it). A prompt of
-# 47520 tokens worked (51.5 t/s, then 6.3 t/s generation; the CPU reached 95 °C).
+# int8 KV cache with a scale per token and head (like llama.cpp's q8_0), which vllm-cpu.patch and cpu_attn_quant/ add
+# for Arm (2026-11-30): 0.5 GiB hold 55610 tokens (1.13 times max-model-len). Against the BF16 cache (1 GiB, 60061
+# tokens): 0.6 GiB less memory, generation 14 % faster at 40k tokens of context (8.0 vs 7.0 t/s) and 7 % at 16k, prompts
+# 3-8 % faster (its SMMLA attention kernel reads half the bytes), KL divergence 0.0024 to the BF16 reference (noise floor
+# 0.0021; 1 flipped top token, noise 2). vLLM sizes the KV cache from kv-cache-memory-bytes only when
+# VLLM_CPU_KVCACHE_SPACE is not set (vllm.container leaves it out).
+kv-cache-dtype: int8_per_token_head
+kv-cache-memory-bytes: 536870912
+# A prompt of 47520 tokens worked with the BF16 cache (51.5 t/s, then 6.3 t/s generation; the CPU reached 95 °C).
 max-model-len: 49152
-# FP8 (E4M3) KV cache, which vllm-cpu.patch and cpu_attn_fp8/ add for Arm (2026-11-29): the same 60061 tokens in 0.5 GiB
-# (VLLM_CPU_KVCACHE_SPACE takes whole GiB, so remove it from vllm.container), or ~120k in 1 GiB. Not used: generation
-# as fast, but prompts 4-16 % slower (-16 % at 16k tokens), and a KL divergence of 0.0030 to the BF16 cache (noise floor
-# 0.0021, 4 vs 2 flipped top tokens of ~620).
-# kv-cache-dtype: fp8
-# kv-cache-memory-bytes: 536870912
+# Rejected: FP8 (E4M3) KV cache (2026-11-29; kv-cache-dtype: fp8): the same memory as int8, generation as fast as BF16,
+# but prompts 4-16 % slower, and a KL divergence of 0.0030 (4 flipped top tokens of ~620).
 # One request at a time, like parallel = 1 of the llama.cpp preset.
 max-num-seqs: 1
 # The prefill chunk. 512, 1024, 2048 and 4096 processed a 2048-token prompt equally fast (68-72 t/s), but the

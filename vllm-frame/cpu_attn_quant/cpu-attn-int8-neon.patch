@@ -1,0 +1,668 @@
+diff --git a/csrc/cpu/cpu_attn.cpp b/csrc/cpu/cpu_attn.cpp
+index e441457..144eab6 100644
+--- a/csrc/cpu/cpu_attn.cpp
++++ b/csrc/cpu/cpu_attn.cpp
+@@ -14,6 +14,24 @@ static inline cpu_attention::Fp8KVCacheDataType parse_fp8_kv_dtype(
+   return cpu_attention::Fp8KVCacheDataType::kAuto;
+ }
+ 
++// The kv_cache_idx of CPU_ATTN_DISPATCH: that of parse_fp8_kv_dtype, or 3 for
++// the int8 KV cache with a scale per token and head (cpu_attn_neon_int8.hpp).
++constexpr int64_t kInt8PerTokenHeadIdx = 3;
++static inline int64_t parse_kv_cache_idx(const std::string& kv_cache_dtype) {
++  if (kv_cache_dtype == "int8_per_token_head") return kInt8PerTokenHeadIdx;
++  return static_cast<int64_t>(parse_fp8_kv_dtype(kv_cache_dtype));
++}
++
++static inline void check_int8_kv_cache(const torch::Tensor& key_cache,
++                                       const torch::Tensor& value_cache,
++                                       const cpu_attention::ISA isa) {
++  TORCH_CHECK(key_cache.scalar_type() == at::ScalarType::Char &&
++                  value_cache.scalar_type() == at::ScalarType::Char,
++              "The int8 KV cache must be int8");
++  TORCH_CHECK(isa == cpu_attention::ISA::NEON,
++              "The int8 KV cache is only supported on the NEON ISA");
++}
++
+ bool cpu_attn_has_isa(const std::string& isa) {
+   if (isa == "rvv") {
+ #if defined(__riscv) && defined(__riscv_v_min_vlen) && \
+@@ -82,8 +100,11 @@ torch::Tensor get_scheduler_metadata(
+                              ? dynamic_causal->data_ptr<int32_t>()
+                              : nullptr;
+ 
+-  const int64_t kv_cache_idx =
+-      static_cast<int64_t>(parse_fp8_kv_dtype(kv_cache_dtype));
++  const int64_t kv_cache_idx = parse_kv_cache_idx(kv_cache_dtype);
++  if (kv_cache_idx == kInt8PerTokenHeadIdx) {
++    TORCH_CHECK(isa == cpu_attention::ISA::NEON && dtype == at::kBFloat16,
++                "The int8 KV cache needs the NEON ISA and a BF16 model");
++  }
+   VLLM_DISPATCH_FLOATING_TYPES(dtype, "get_scheduler_metadata", [&]() {
+     CPU_ATTN_DISPATCH(head_dim, isa, kv_cache_idx, [&]() {
+       input.elem_size = sizeof(attn_impl::kv_cache_t);
+@@ -118,9 +139,9 @@ void cpu_attn_reshape_and_cache(
+   TORCH_CHECK_EQ(key.stride(2), 1);
+   TORCH_CHECK_EQ(value.stride(2), 1);
+ 
+-  const int64_t kv_cache_idx =
+-      static_cast<int64_t>(parse_fp8_kv_dtype(kv_cache_dtype));
+-  const bool is_fp8 = (kv_cache_idx != 0);
++  const int64_t kv_cache_idx = parse_kv_cache_idx(kv_cache_dtype);
++  const bool is_int8 = (kv_cache_idx == kInt8PerTokenHeadIdx);
++  const bool is_fp8 = (kv_cache_idx != 0) && !is_int8;
+ 
+   if (is_fp8) {
+     TORCH_CHECK(key_cache.scalar_type() == at::ScalarType::Byte,
+@@ -165,6 +186,9 @@ void cpu_attn_reshape_and_cache(
+     }
+   }();
+ 
++  if (is_int8) {
++    check_int8_kv_cache(key_cache, value_cache, isa_tag);
++  }
+   if (is_fp8) {
+     TORCH_CHECK(isa_tag == cpu_attention::ISA::AMX ||
+                     isa_tag == cpu_attention::ISA::AMX_FP8 ||
+@@ -212,9 +236,15 @@ void cpu_attention_with_kv_cache(
+   TORCH_CHECK_EQ(key_cache.dim(), 4);
+   TORCH_CHECK_EQ(value_cache.dim(), 4);
+ 
+-  const int64_t kv_cache_idx =
+-      static_cast<int64_t>(parse_fp8_kv_dtype(kv_cache_dtype));
+-  const bool is_fp8 = (kv_cache_idx != 0);
++  const int64_t kv_cache_idx = parse_kv_cache_idx(kv_cache_dtype);
++  const bool is_int8 = (kv_cache_idx == kInt8PerTokenHeadIdx);
++  const bool is_fp8 = (kv_cache_idx != 0) && !is_int8;
++  if (is_int8) {
++    check_int8_kv_cache(key_cache, value_cache,
++                        reinterpret_cast<cpu_attention::AttentionMetadata*>(
++                            scheduler_metadata.data_ptr())
++                            ->isa);
++  }
+   if (is_fp8) {
+     TORCH_CHECK(key_cache.scalar_type() == at::ScalarType::Byte,
+                 "key_cache must be uint8 for FP8 path");
+diff --git a/csrc/cpu/cpu_attn_neon.hpp b/csrc/cpu/cpu_attn_neon.hpp
+index 9dd0ea7..747f21e 100644
+--- a/csrc/cpu/cpu_attn_neon.hpp
++++ b/csrc/cpu/cpu_attn_neon.hpp
+@@ -8,6 +8,9 @@
+ #ifdef ARM_BF16_SUPPORT
+   #include "cpu_attn_neon_bfmmla.hpp"
+ #endif
++#if defined(ARM_BF16_SUPPORT) && defined(__ARM_FEATURE_MATMUL_INT8)
++  #include "cpu_attn_neon_int8.hpp"
++#endif
+ namespace cpu_attention {
+ 
+ namespace {
+@@ -481,6 +484,12 @@ class AttentionImpl<ISA::NEON, c10::BFloat16, head_dim, c10::Float8_e5m2>
+     : public AttentionImplNEONBFMMLA<BLOCK_SIZE_ALIGNMENT, ISA::NEON, head_dim,
+                                      c10::Float8_e5m2> {};
+ #endif
++#if defined(ARM_BF16_SUPPORT) && defined(__ARM_FEATURE_MATMUL_INT8)
++// int8 KV cache with a scale per token and head, with SMMLA and USMMLA.
++template <int64_t head_dim>
++class AttentionImpl<ISA::NEON, c10::BFloat16, head_dim, int8_t>
++    : public AttentionImplNEONInt8<head_dim> {};
++#endif
+ }  // namespace cpu_attention
+ 
+ #undef BLOCK_SIZE_ALIGNMENT
+diff --git a/csrc/cpu/cpu_attn_neon_int8.hpp b/csrc/cpu/cpu_attn_neon_int8.hpp
+new file mode 100644
+index 0000000..52adfb9
+--- /dev/null
++++ b/csrc/cpu/cpu_attn_neon_int8.hpp
+@@ -0,0 +1,452 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++//
++// CPU attention with an int8 KV cache with a scale per token and head
++// (kv_cache_dtype "int8_per_token_head") for Arm CPUs with the int8 matrix
++// multiply-accumulate (I8MM: SMMLA, USMMLA), e.g. the Snapdragon 8 Gen 3.
++//
++// - Q@K^T: the queries are quantized to int8 per row (query token and head,
++//   scale absmax / 127, with the softmax scale folded in), and the logits are
++//   int32 SMMLA products times the scales of the row and of the token.
++// - P@V: the probabilities times the V scales of their tokens are quantized to
++//   uint8 per row and KV block (scale max / 255) and multiplied with the int8
++//   values by USMMLA. The normalizer of the softmax is computed from the
++//   unquantized probabilities by the main loop.
++//
++// Layout of the K or V cache of a block and KV head: groups of
++// BlockSizeAlignment (16) tokens, each with its int8 values followed by the
++// 16 fp32 scales of its tokens, so block_size * (head_dim + 4) bytes, as in the
++// page of vLLM's int8_per_token_head (head_size int8 values and an fp32 scale
++// per token, head and K/V).
++// - K group: [head_dim / 8][8 token pairs][2 tokens][8 dims]: one SMMLA
++//   operand (2 tokens x 8 dims) per 16 bytes.
++// - V group: [2 token octets][head_dim / 2 dim pairs][2 dims][8 tokens]: one
++//   USMMLA operand (2 dims x 8 tokens) per 16 bytes.
++#ifndef CPU_ATTN_NEON_INT8_HPP
++#define CPU_ATTN_NEON_INT8_HPP
++
++#include "cpu_attn_impl.hpp"
++
++#include <arm_neon.h>
++#include <c10/util/BFloat16.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++
++namespace cpu_attention {
++
++namespace int8_attn {
++
++constexpr int32_t GroupTokens = 16;
++constexpr int32_t MaxRows = 16;
++// The largest number of tokens of a P@V call (a KV block).
++constexpr int32_t MaxPVTokens = 1024;
++
++FORCE_INLINE int64_t group_bytes(const int64_t head_dim) {
++  return GroupTokens * (head_dim + static_cast<int64_t>(sizeof(float)));
++}
++
++// Q@K^T for one 16-token group and up to 4 rows (NPairs row pairs).
++// q: [pairs][head_dim / 8][2 rows][8 dims], k: one K group.
++template <int32_t NPairs, int32_t HeadDim>
++FORCE_INLINE void qk_rows(const int8_t* __restrict__ q,
++                          const float* __restrict__ q_scales,
++                          const int8_t* __restrict__ k, float* __restrict__ c,
++                          const int64_t ldc, const int32_t rows) {
++  int32x4_t acc[NPairs][8];
++  for (int32_t i = 0; i < NPairs; ++i) {
++    for (int32_t j = 0; j < 8; ++j) {
++      acc[i][j] = vdupq_n_s32(0);
++    }
++  }
++#pragma GCC unroll 2
++  for (int32_t d8 = 0; d8 < HeadDim / 8; ++d8) {
++    int8x16_t a[NPairs];
++    for (int32_t i = 0; i < NPairs; ++i) {
++      a[i] = vld1q_s8(q + i * 2 * HeadDim + d8 * 16);
++    }
++    const int8_t* kp = k + d8 * 128;
++    for (int32_t j = 0; j < 8; ++j) {
++      const int8x16_t b = vld1q_s8(kp + j * 16);
++      for (int32_t i = 0; i < NPairs; ++i) {
++        acc[i][j] = vmmlaq_s32(acc[i][j], a[i], b);
++      }
++    }
++  }
++  const float* k_scales =
++      reinterpret_cast<const float*>(k + GroupTokens * HeadDim);
++  for (int32_t i = 0; i < NPairs; ++i) {
++    const int32_t r0 = 2 * i;
++    const float s0 = q_scales[r0];
++    const float s1 = r0 + 1 < rows ? q_scales[r0 + 1] : 0.0f;
++    const float32x4_t qs = {s0, s0, s1, s1};
++    for (int32_t j = 0; j < 8; ++j) {
++      const float32x2_t ks2 = vld1_f32(k_scales + 2 * j);
++      const float32x4_t ks = vcombine_f32(ks2, ks2);
++      const float32x4_t v =
++          vmulq_f32(vcvtq_f32_s32(acc[i][j]), vmulq_f32(qs, ks));
++      vst1_f32(c + r0 * ldc + 2 * j, vget_low_f32(v));
++      if (r0 + 1 < rows) {
++        vst1_f32(c + (r0 + 1) * ldc + 2 * j, vget_high_f32(v));
++      }
++    }
++  }
++}
++
++// P@V for up to 4 rows (NPairs row pairs) and 16 output dims over the tokens
++// of a block. p: [pairs][tokens / 8][2 rows][8 tokens] (uint8), v: the first
++// V group of the block, groups contiguous.
++template <int32_t NPairs, int32_t HeadDim>
++FORCE_INLINE void pv_rows(const uint8_t* __restrict__ p,
++                          const float* __restrict__ p_scales,
++                          const int8_t* __restrict__ v, float* __restrict__ c,
++                          const int64_t ldc, const int32_t rows,
++                          const int32_t tokens, const bool accumulate) {
++  constexpr int64_t gbytes = GroupTokens * (HeadDim + 4);
++  constexpr int64_t octet_bytes = HeadDim * 8;
++  const int32_t octets = tokens / 8;
++  for (int32_t d16 = 0; d16 < HeadDim / 16; ++d16) {
++    int32x4_t acc[NPairs][8];
++    for (int32_t i = 0; i < NPairs; ++i) {
++      for (int32_t j = 0; j < 8; ++j) {
++        acc[i][j] = vdupq_n_s32(0);
++      }
++    }
++    const int8_t* vd = v + d16 * 128;
++#pragma GCC unroll 2
++    for (int32_t o = 0; o < octets; ++o) {
++      uint8x16_t a[NPairs];
++      for (int32_t i = 0; i < NPairs; ++i) {
++        a[i] = vld1q_u8(p + i * 2 * tokens + o * 16);
++      }
++      const int8_t* vp = vd + (o / 2) * gbytes + (o % 2) * octet_bytes;
++      for (int32_t j = 0; j < 8; ++j) {
++        const int8x16_t b = vld1q_s8(vp + j * 16);
++        for (int32_t i = 0; i < NPairs; ++i) {
++          acc[i][j] = vusmmlaq_s32(acc[i][j], a[i], b);
++        }
++      }
++    }
++    for (int32_t i = 0; i < NPairs; ++i) {
++      const int32_t r0 = 2 * i;
++      const float s0 = p_scales[r0];
++      const float s1 = r0 + 1 < rows ? p_scales[r0 + 1] : 0.0f;
++      const float32x4_t ps = {s0, s0, s1, s1};
++      float* c0 = c + r0 * ldc + d16 * 16;
++      float* c1 = c0 + ldc;
++      for (int32_t j = 0; j < 8; ++j) {
++        const float32x4_t res = vmulq_f32(vcvtq_f32_s32(acc[i][j]), ps);
++        float32x2_t lo = vget_low_f32(res);
++        if (accumulate) lo = vadd_f32(lo, vld1_f32(c0 + 2 * j));
++        vst1_f32(c0 + 2 * j, lo);
++        if (r0 + 1 < rows) {
++          float32x2_t hi = vget_high_f32(res);
++          if (accumulate) hi = vadd_f32(hi, vld1_f32(c1 + 2 * j));
++          vst1_f32(c1 + 2 * j, hi);
++        }
++      }
++    }
++  }
++}
++
++}  // namespace int8_attn
++
++template <int32_t HeadDim>
++class TileGemmNEONInt8 {
++ public:
++  template <AttentionGemmPhase phase, int32_t head_dim_ct>
++  FORCE_INLINE static void gemm(const int32_t m_size, void* __restrict__ a_tile,
++                                int8_t* __restrict__ b_tile,
++                                float* __restrict__ c_tile, const int64_t lda,
++                                [[maybe_unused]] const int64_t ldb,
++                                const int64_t ldc,
++                                [[maybe_unused]] const int32_t block_size,
++                                const int32_t dynamic_k_size,
++                                const bool accum_c) {
++    using namespace int8_attn;
++    if constexpr (phase == AttentionGemmPhase::QK) {
++      // a_tile: the Q chunk of copy_q_heads_tile; accum_c is always false.
++      const auto* q = reinterpret_cast<const int8_t*>(a_tile);
++      const float* q_scales = reinterpret_cast<const float*>(
++          q + ((m_size + 1) & ~1) * static_cast<int64_t>(HeadDim));
++      for (int32_t row = 0; row < m_size; row += 4) {
++        const int32_t rows = std::min(4, m_size - row);
++        const int8_t* qr = q + row * static_cast<int64_t>(HeadDim);
++        if (rows > 2) {
++          qk_rows<2, HeadDim>(qr, q_scales + row, b_tile, c_tile + row * ldc,
++                              ldc, rows);
++        } else {
++          qk_rows<1, HeadDim>(qr, q_scales + row, b_tile, c_tile + row * ldc,
++                              ldc, rows);
++        }
++      }
++    } else {
++      // a_tile: fp32 probabilities [m_size][lda]; b_tile: the V groups of
++      // dynamic_k_size tokens of a block.
++      const auto* prob = reinterpret_cast<const float*>(a_tile);
++      const int32_t tokens = dynamic_k_size;
++      TORCH_CHECK(tokens <= MaxPVTokens && m_size <= MaxRows,
++                  "int8 KV cache: KV block too large");
++      constexpr int64_t gbytes = GroupTokens * (HeadDim + 4);
++      alignas(64) float v_scales[MaxPVTokens];
++      for (int32_t g = 0; g < tokens / GroupTokens; ++g) {
++        std::memcpy(v_scales + g * GroupTokens,
++                    b_tile + g * gbytes + GroupTokens * HeadDim,
++                    GroupTokens * sizeof(float));
++      }
++      alignas(64) uint8_t p8[MaxRows * MaxPVTokens];
++      alignas(64) float p_scales[MaxRows];
++      const int32_t padded_rows = (m_size + 1) & ~1;
++      for (int32_t r = 0; r < padded_rows; ++r) {
++        uint8_t* dst = p8 + (r / 2) * 2 * tokens + (r % 2) * 8;
++        if (r >= m_size) {
++          for (int32_t o = 0; o < tokens / 8; ++o) {
++            vst1_u8(dst + o * 16, vdup_n_u8(0));
++          }
++          p_scales[r] = 0.0f;
++          continue;
++        }
++        const float* src = prob + r * lda;
++        float32x4_t mx = vdupq_n_f32(0.0f);
++        for (int32_t t = 0; t < tokens; t += 4) {
++          // vmaxnm: the masked tokens (probability 0) may have the garbage
++          // scales of unwritten slots
++          mx = vmaxnmq_f32(
++              mx, vmulq_f32(vld1q_f32(src + t), vld1q_f32(v_scales + t)));
++        }
++        const float max_val = vmaxvq_f32(mx);
++        const float inv = max_val > 0.0f ? 255.0f / max_val : 0.0f;
++        p_scales[r] = max_val / 255.0f;
++        const float32x4_t inv_v = vdupq_n_f32(inv);
++        for (int32_t o = 0; o < tokens / 8; ++o) {
++          const int32_t t = o * 8;
++          const float32x4_t x0 = vmulq_f32(
++              vmulq_f32(vld1q_f32(src + t), vld1q_f32(v_scales + t)), inv_v);
++          const float32x4_t x1 = vmulq_f32(
++              vmulq_f32(vld1q_f32(src + t + 4), vld1q_f32(v_scales + t + 4)),
++              inv_v);
++          const uint16x8_t u16 =
++              vcombine_u16(vqmovn_u32(vcvtnq_u32_f32(x0)),
++                           vqmovn_u32(vcvtnq_u32_f32(x1)));
++          vst1_u8(dst + o * 16, vqmovn_u16(u16));
++        }
++      }
++      for (int32_t row = 0; row < m_size; row += 4) {
++        const int32_t rows = std::min(4, m_size - row);
++        const uint8_t* pr = p8 + (row / 2) * 2 * tokens;
++        if (rows > 2) {
++          pv_rows<2, HeadDim>(pr, p_scales + row, b_tile, c_tile + row * ldc,
++                              ldc, rows, tokens, accum_c);
++        } else {
++          pv_rows<1, HeadDim>(pr, p_scales + row, b_tile, c_tile + row * ldc,
++                              ldc, rows, tokens, accum_c);
++        }
++      }
++    }
++  }
++};
++
++template <int64_t head_dim>
++class AttentionImplNEONInt8 {
++ public:
++  using query_t = c10::BFloat16;
++  // fp32-sized, so that a Q chunk of copy_q_heads_tile (int8 rows and fp32
++  // scales) fits in the space the main loop reserves for its rows.
++  using q_buffer_t = float;
++  using kv_cache_t = int8_t;
++  using logits_buffer_t = float;
++  using partial_output_buffer_t = float;
++  using prob_buffer_t = float;
++
++  static constexpr int64_t BlockSizeAlignment = int8_attn::GroupTokens;
++  static constexpr int64_t HeadDimAlignment = head_dim;
++  static constexpr int64_t MaxQHeadNumPerIteration = int8_attn::MaxRows;
++  static constexpr int64_t HeadDim = head_dim;
++  static constexpr ISA ISAType = ISA::NEON;
++  static constexpr bool scale_on_logits = false;
++
++  static_assert(head_dim % 16 == 0);
++
++  void init_from_input(const AttentionInput*) {}
++  float get_output_v_scale() const noexcept { return 1.0f; }
++
++  template <template <typename tile_gemm_t> typename attention>
++  FORCE_INLINE void execute_attention(DEFINE_CPU_ATTENTION_PARAMS) {
++    attention<TileGemmNEONInt8<static_cast<int32_t>(head_dim)>>
++        attention_iteration;
++    attention_iteration(CPU_ATTENTION_PARAMS);
++  }
++
++  static constexpr int64_t k_cache_token_group_stride(
++      [[maybe_unused]] const int32_t block_size) {
++    return int8_attn::GroupTokens * (head_dim + 4);
++  }
++
++  static constexpr int64_t v_cache_token_group_stride(
++      [[maybe_unused]] const int32_t block_size) {
++    return int8_attn::GroupTokens * (head_dim + 4);
++  }
++
++  static constexpr int64_t v_cache_head_group_stride(
++      [[maybe_unused]] const int32_t block_size) {
++    return head_dim * block_size;
++  }
++
++  // Quantizes the rows (query token, head) of the Q tile to int8 with the
++  // softmax scale folded into the row scales. The main loop passes the rows of
++  // each iteration (MaxQHeadNumPerIteration / q_heads_per_kv tokens) to the
++  // QK gemm at q_buffer + first_row * head_dim, so each iteration's rows form
++  // a chunk there: [row pairs][head_dim / 8][2 rows][8 dims] int8, then one
++  // fp32 scale per row.
++  void copy_q_heads_tile(c10::BFloat16* __restrict__ src,
++                         float* __restrict__ q_buffer, const int32_t q_num,
++                         const int32_t q_heads_per_kv,
++                         const int64_t q_num_stride,
++                         const int64_t q_head_stride,
++                         const float scale) const {
++    constexpr int32_t dim = static_cast<int32_t>(head_dim);
++    const int32_t row_num = q_num * q_heads_per_kv;
++    const int32_t rows_per_iter =
++        (int8_attn::MaxRows / q_heads_per_kv) * q_heads_per_kv;
++    for (int32_t chunk_start = 0; chunk_start < row_num;
++         chunk_start += rows_per_iter) {
++      const int32_t rows = std::min(rows_per_iter, row_num - chunk_start);
++      auto* chunk =
++          reinterpret_cast<int8_t*>(q_buffer + chunk_start * head_dim);
++      auto* scales =
++          reinterpret_cast<float*>(chunk + ((rows + 1) & ~1) * head_dim);
++      for (int32_t r = 0; r < ((rows + 1) & ~1); ++r) {
++        int8_t* dst = chunk + (r / 2) * 2 * dim + (r % 2) * 8;
++        if (r >= rows) {
++          for (int32_t d8 = 0; d8 < dim / 8; ++d8) {
++            vst1_s8(dst + d8 * 16, vdup_n_s8(0));
++          }
++          continue;
++        }
++        const int32_t row = chunk_start + r;
++        const auto* x = reinterpret_cast<const bfloat16_t*>(
++            src + (row / q_heads_per_kv) * q_num_stride +
++            (row % q_heads_per_kv) * q_head_stride);
++        float32x4_t mx = vdupq_n_f32(0.0f);
++        for (int32_t d = 0; d < dim; d += 8) {
++          const bfloat16x8_t v = vld1q_bf16(x + d);
++          mx = vmaxq_f32(mx, vabsq_f32(vcvtq_low_f32_bf16(v)));
++          mx = vmaxq_f32(mx, vabsq_f32(vcvtq_high_f32_bf16(v)));
++        }
++        const float absmax = vmaxvq_f32(mx);
++        const float inv = absmax > 0.0f ? 127.0f / absmax : 0.0f;
++        scales[r] = absmax / 127.0f * scale;
++        const float32x4_t inv_v = vdupq_n_f32(inv);
++        for (int32_t d8 = 0; d8 < dim / 8; ++d8) {
++          const bfloat16x8_t v = vld1q_bf16(x + d8 * 8);
++          const int32x4_t i0 =
++              vcvtnq_s32_f32(vmulq_f32(vcvtq_low_f32_bf16(v), inv_v));
++          const int32x4_t i1 =
++              vcvtnq_s32_f32(vmulq_f32(vcvtq_high_f32_bf16(v), inv_v));
++          vst1_s8(dst + d8 * 16,
++                  vqmovn_s16(vcombine_s16(vqmovn_s32(i0), vqmovn_s32(i1))));
++        }
++      }
++    }
++  }
++
++  // Quantizes the keys and values of the new tokens to int8 with a scale per
++  // token and head (absmax / 127) into the layouts described at the top.
++  template <typename scalar_t>
++  static void reshape_and_cache(
++      const scalar_t* __restrict__ key, const scalar_t* __restrict__ value,
++      int8_t* __restrict__ key_cache, int8_t* __restrict__ value_cache,
++      const int64_t* __restrict__ slot_mapping, const int64_t token_num,
++      const int64_t key_token_num_stride, const int64_t value_token_num_stride,
++      const int64_t head_num, const int64_t key_head_num_stride,
++      const int64_t value_head_num_stride,
++      [[maybe_unused]] const int64_t num_blocks,
++      const int64_t num_blocks_stride, const int64_t cache_head_num_stride,
++      const int64_t block_size,
++      [[maybe_unused]] const int64_t block_size_stride,
++      [[maybe_unused]] const float k_inv = 0.0f,
++      [[maybe_unused]] const float v_inv = 0.0f) {
++    if constexpr (!std::is_same_v<scalar_t, c10::BFloat16>) {
++      TORCH_CHECK(false, "The int8 KV cache on Arm needs a BF16 model");
++    } else {
++      constexpr int64_t dim = head_dim;
++      const int64_t gbytes = int8_attn::group_bytes(dim);
++#pragma omp parallel for collapse(2)
++      for (int64_t token_idx = 0; token_idx < token_num; ++token_idx) {
++        for (int64_t head_idx = 0; head_idx < head_num; ++head_idx) {
++          const int64_t pos = slot_mapping[token_idx];
++          if (pos < 0) continue;
++          const int64_t block_idx = pos / block_size;
++          const int64_t block_offset = pos % block_size;
++          const int64_t group = block_offset / int8_attn::GroupTokens;
++          const int64_t t = block_offset % int8_attn::GroupTokens;
++          const int64_t head_base =
++              block_idx * num_blocks_stride + head_idx * cache_head_num_stride +
++              group * gbytes;
++
++          int8_t q[dim];
++          // Key: [head_dim / 8][token pair][2 tokens][8 dims]
++          {
++            const float s = quantize_row(
++                key + token_idx * key_token_num_stride +
++                    head_idx * key_head_num_stride,
++                q);
++            int8_t* g = key_cache + head_base;
++            for (int64_t d8 = 0; d8 < dim / 8; ++d8) {
++              std::memcpy(g + d8 * 128 + (t / 2) * 16 + (t % 2) * 8,
++                          q + d8 * 8, 8);
++            }
++            std::memcpy(g + int8_attn::GroupTokens * dim + t * sizeof(float),
++                        &s, sizeof(float));
++          }
++          // Value: [token octet][head_dim / 2 dim pairs][2 dims][8 tokens]
++          {
++            const float s = quantize_row(
++                value + token_idx * value_token_num_stride +
++                    head_idx * value_head_num_stride,
++                q);
++            int8_t* g = value_cache + head_base;
++            int8_t* o = g + (t / 8) * dim * 8 + (t % 8);
++            for (int64_t d = 0; d < dim; ++d) {
++              o[(d / 2) * 16 + (d % 2) * 8] = q[d];
++            }
++            std::memcpy(g + int8_attn::GroupTokens * dim + t * sizeof(float),
++                        &s, sizeof(float));
++          }
++        }
++      }
++    }
++  }
++
++ private:
++  // x (head_dim values) to int8 with round to nearest; returns the scale.
++  static float quantize_row(const c10::BFloat16* __restrict__ x,
++                            int8_t* __restrict__ q) {
++    constexpr int32_t dim = static_cast<int32_t>(head_dim);
++    const auto* xb = reinterpret_cast<const bfloat16_t*>(x);
++    float32x4_t mx = vdupq_n_f32(0.0f);
++    for (int32_t d = 0; d < dim; d += 8) {
++      const bfloat16x8_t v = vld1q_bf16(xb + d);
++      mx = vmaxq_f32(mx, vabsq_f32(vcvtq_low_f32_bf16(v)));
++      mx = vmaxq_f32(mx, vabsq_f32(vcvtq_high_f32_bf16(v)));
++    }
++    const float absmax = vmaxvq_f32(mx);
++    const float32x4_t inv_v =
++        vdupq_n_f32(absmax > 0.0f ? 127.0f / absmax : 0.0f);
++    for (int32_t d = 0; d < dim; d += 8) {
++      const bfloat16x8_t v = vld1q_bf16(xb + d);
++      const int32x4_t i0 =
++          vcvtnq_s32_f32(vmulq_f32(vcvtq_low_f32_bf16(v), inv_v));
++      const int32x4_t i1 =
++          vcvtnq_s32_f32(vmulq_f32(vcvtq_high_f32_bf16(v), inv_v));
++      vst1_s8(q + d, vqmovn_s16(vcombine_s16(vqmovn_s32(i0), vqmovn_s32(i1))));
++    }
++    return absmax / 127.0f;
++  }
++};
++
++}  // namespace cpu_attention
++
++#endif  // CPU_ATTN_NEON_INT8_HPP
+diff --git a/csrc/cpu/generate_cpu_attn_dispatch.py b/csrc/cpu/generate_cpu_attn_dispatch.py
+index 7efdab1..32fe0f1 100644
+--- a/csrc/cpu/generate_cpu_attn_dispatch.py
++++ b/csrc/cpu/generate_cpu_attn_dispatch.py
+@@ -23,11 +23,13 @@ ISA_TYPES = {
+     "AMX_FP8": 7,
+ }
+ 
+-# KV cache index: 0 = auto (same as scalar_t), 1 = fp8_e4m3, 2 = fp8_e5m2
++# KV cache index: 0 = auto (same as scalar_t), 1 = fp8_e4m3, 2 = fp8_e5m2,
++# 3 = int8_per_token_head
+ KV_CACHE_IDX = {
+     "auto": 0,
+     "fp8_e4m3": 1,
+     "fp8_e5m2": 2,
++    "int8_per_token_head": 3,
+ }
+ 
+ # C++ type for each kv_cache index
+@@ -35,6 +37,7 @@ KV_CACHE_CPP_TYPES = {
+     "auto": "scalar_t",
+     "fp8_e4m3": "c10::Float8_e4m3fn",
+     "fp8_e5m2": "c10::Float8_e5m2",
++    "int8_per_token_head": "int8_t",
+ }
+ 
+ # ISAs supported for head_dims divisible by 32
+@@ -63,9 +66,12 @@ def _make_case(
+     encoded = encode_params(head_dim, isa, kv_cache)
+     actual_isa = isa_override if isa_override else isa
+     cpp_type = KV_CACHE_CPP_TYPES[kv_cache]
++    # The int8 KV cache has only a BF16 implementation (cpu_attn_neon_int8.hpp),
++    # whose cache writer rejects other dtypes at run time.
++    query_type = "c10::BFloat16" if kv_cache == "int8_per_token_head" else "scalar_t"
+     native_impl = (
+         f"cpu_attention::AttentionImpl<cpu_attention::ISA::{actual_isa}, "
+-        f"scalar_t, head_dim, {cpp_type}>"
++        f"{query_type}, head_dim, {cpp_type}>"
+     )
+     if actual_isa == "AMX_FP8":
+         fallback_impl = (
+@@ -97,7 +103,9 @@ def _make_case(
+     )
+ 
+ 
+-def generate_cases_for_isa_group(isa_list: list[str], include_fp8: bool = False) -> str:
++def generate_cases_for_isa_group(
++    isa_list: list[str], include_fp8: bool = False, include_int8: bool = False
++) -> str:
+     """Generate switch cases for a specific ISA group."""
+     cases = []
+ 
+@@ -124,6 +132,11 @@ def generate_cases_for_isa_group(isa_list: list[str], include_fp8: bool = False)
+                     isa_override = "AMX" if isa == "AMX_FP8" and head_dim % 64 else None
+                     cases.append(_make_case(head_dim, isa, fp8_type, isa_override))
+ 
++    # int8 KV cache with a scale per token and head: NEON with I8MM only
++    if include_int8:
++        for head_dim in HEAD_DIMS_32:
++            cases.append(_make_case(head_dim, "NEON", "int8_per_token_head"))
++
+     return "\n".join(cases)
+ 
+ 
+@@ -188,13 +201,17 @@ def generate_header_file() -> str:
+ // in cpu_types_x86.hpp. Non-x86 platforms (#else fallback) have fp8=False.
+ """
+ 
+-    def _macro_block(guard: str, isa_list: list[str], fp8: bool) -> str:
++    def _macro_block(
++        guard: str, isa_list: list[str], fp8: bool, int8: bool = False
++    ) -> str:
+         """Return one CPU_ATTN_DISPATCH macro block for a given guard."""
+         enc = (
+             "    int64_t encoded_params = encode_cpu_attn_params("
+             "HEAD_DIM, ISA_TYPE, KV_CACHE_IDX); \\"
+         )
+-        cases = generate_cases_for_isa_group(isa_list, include_fp8=fp8)
++        cases = generate_cases_for_isa_group(
++            isa_list, include_fp8=fp8, include_int8=int8
++        )
+         tail = (
+             "\n"
+             "      default: { \\\n"
+@@ -229,6 +246,13 @@ def generate_header_file() -> str:
+         ["AMX", "VEC", "VEC16"],
+         fp8=True,
+     )
++    header += _macro_block(
++        "#elif defined(__aarch64__) && defined(ARM_BF16_SUPPORT) && "
++        "defined(__ARM_FEATURE_MATMUL_INT8)",
++        ["NEON", "VEC", "VEC16"],
++        fp8=True,
++        int8=True,
++    )
+     header += _macro_block(
+         "#elif defined(__aarch64__)",
+         ["NEON", "VEC", "VEC16"],

@@ -399,18 +399,28 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   10 t/s. With a top-k (Gemma 4: 64), `topk` first and the top-p over those is the same distribution (0.7 ms):
   `vllm-cpu.patch`, chat 9.7 instead of 8.1 t/s. The `generation` test of `bench_http.py` is greedy and does not
   show it; judge by `chat`. Any CPU or non-Triton platform with a large vocabulary pays this.
-- **FP8 KV cache on Arm** ([`../vllm-frame/cpu_attn_fp8`](../vllm-frame/cpu_attn_fp8/README.md)): upstream only on
+- **FP8 KV cache on Arm** ([`../vllm-frame/cpu_attn_quant`](../vllm-frame/cpu_attn_quant/README.md)): upstream only on
   x86 with AVX-512/AMX. Ported to the NEON BFMMLA attention kernel (FP8 decoded to BF16 as it is loaded) as a separate
   extension: half the KV memory, generation as fast, prompts 4-16 % slower, KL divergence 0.0030 (noise floor 0.0021).
-  The CPU attention is compute-bound: FP8 decoded to FP32 for the portable VEC kernel was 3-4x slower than BF16.
+  FP8 is limited by its decoding to BF16: FP8 decoded to FP32 for the portable VEC kernel was 3-4x slower than BF16.
+- **int8 KV cache on Arm (2026-11-30)** ([`../vllm-frame/cpu_attn_quant`](../vllm-frame/cpu_attn_quant/README.md)):
+  `kv-cache-dtype: int8_per_token_head` for the CPU backend, with a new NEON kernel using the int8 matrix
+  multiply-accumulate (I8MM): int8 queries and `SMMLA` for Q@K^T, uint8 probabilities (times the V scales) and
+  `USMMLA` for P@V, same page size as the Triton backend's format. Decode attention 2x as fast as BF16 (3.2 vs 6.1 ms
+  per call at 47k tokens, at the DRAM bandwidth with half the bytes), prefill 1.3-1.5x. On Gemma 4 E4B: half the KV
+  memory, generation +14 % at 40k tokens of context (8.0 vs 7.0 t/s), prompts +3-8 %, KL divergence 0.0024 (noise
+  floor 0.0021, FP8 0.0030). Quantizing the queries is most of the kernel's own error; 16-bit probabilities (two
+  `USMMLA`s) barely helped and made prefill slower. With BF16 at ~31 GB/s of KV cache, the CPU attention's decode is
+  bandwidth-bound, not compute-bound as first assumed for FP8.
 - **Not better on this CPU (2026-11-29):** int8 instead of int4 for E4B's embedding, with MSE-optimal scales for the
   embeddings and the lm_head (KL divergence at the noise floor); the API server and engine core pinned off the worker's
   cores (`VLLM_CPU_FRONTEND_CPUS` of the patch); the weights and the KV cache in transparent huge pages
   (`VLLM_CPU_HUGE_PAGES`, `MADV_COLLAPSE`). 6 threads (cores 2-7) instead of 5 again: generation -25 %, prompts +8 %.
 - **The int4 GEMVs are bandwidth-bound with 5 cores** (corrected 2026-11-30): ~76 % of a decoding step (torch profiler
-  and `perf`) is KleidiAI's GEMV at ~33 GB/s from DRAM; plain reads reach 44 GB/s with the big cores (39 GB/s with all
-  8), well below the LPDDR5X's ~77 GB/s peak. An earlier ~68 GB/s came from repeating one 13 MB matrix, which stayed
-  in the 12 MB L3 and the system cache: **benchmark GEMVs over a working set larger than the caches.** The little
+  and `perf`) is KleidiAI's GEMV at ~37 GB/s of packed weights (int4 values and BF16 scales) from DRAM; a prototype
+  GEMV with software prefetching and an uneven split of the rows between the X4 and the A720s did not beat it; plain
+  reads reach 44 GB/s with the big cores (39 GB/s with all 8), well below the LPDDR5X's ~77 GB/s peak. An earlier
+  ~68 GB/s came from repeating one 13 MB matrix, which stayed in the 12 MB L3 and the system cache: **benchmark GEMVs over a working set larger than the caches.** The little
   cores cannot help, nor the GPU much (llama.cpp's GPU decode without MTP is only ~12 % faster).
 - **Profiling vLLM on the CPU:** `profiler-config: {"profiler": "torch", "torch_profiler_dir": ...}` with
   `TORCHINDUCTOR_CPP_ENABLE_KERNEL_PROFILE=1` shows Inductor's C++ kernels, but the profiler inflates small kernels
