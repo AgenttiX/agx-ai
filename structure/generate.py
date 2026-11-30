@@ -435,8 +435,8 @@ def build(specs: bool) -> str:
                  ("openvino.svg", "EmbeddingGemma 2", "", "")], ["kubuntu.svg"],
                 [(llama, "llama.cpp", "Vulkan, iGPU"), ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
         Machine("laptop", 402, pub("ThinkPad T480"), [spec("Core i7-8550U, 32 GB RAM"), pub("GeForce MX150 (2 GB)")],
-                # llama-cpp-t480/README.md: 4096-token prompt
-                [(llama, gemma_moe, "6.7", "80")], ["kubuntu.svg"], [(llama, "llama.cpp", "CUDA + CPU")]),
+                # llama-cpp-t480/README.md (b12843, 2026-11-30): 4096-token prompt
+                [(llama, gemma_moe, "7.4", "83")], ["kubuntu.svg"], [(llama, "llama.cpp", "CUDA + CPU")]),
         Machine("laptop", 654, spec("Windows laptop"),
                 [spec("Core i7-1260P, 32 GB RAM"), pub("T550 Laptop GPU (4 GB)")],
                 # vllm-t550/README.md with the CUDA-core kernels of vllm/vllm.patch at the 30 W power limit, vLLM

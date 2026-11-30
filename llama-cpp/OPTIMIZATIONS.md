@@ -220,6 +220,8 @@ What has given the largest gains, roughly in order:
 - On WSL with memory-mapped experts, the CPU encoder evicted experts from the page cache (tg 9.3 vs 19.7 t/s), so
   t550 Docker uses `no-mmproj = true`.
 - Qwen-VL warns that grounding needs `image-min-tokens = 1024` (left as a comment).
+- **On a CPU without BF16 instructions** (AVX2 only), the F16 encoder was only ~5-10 % faster than the BF16 one that
+  `hf` picks (t480, Gemma 4 26B-A4B, 1280x960 image: 84-95 s vs. 99-102 s; F32 93 s), so the BF16 file stays.
 - Test images with the `image` test of `bench_http.py`; the media peaks should stay below the text
   stress peaks.
 - **Check the text answers after an image** when changing the encoder file: on the l14 (Vulkan, b12723), Qwen3.5-9B's
@@ -232,6 +234,9 @@ What has given the largest gains, roughly in order:
   radeon-vii.
 - `none` (pinned RAM) for hybrid CPU+GPU models, to avoid the "tensor overrides to CPU are used with mmap enabled"
   warning. On Windows, it counts against the commit limit, so the t550 does not use it.
+  **Measure it:** on the t480 (b12843, everything but the attention in RAM, op offload over PCIe 3.0 x4), it was no
+  faster (chat 5.4 vs. 5.3 t/s, pp4096 82.0 vs. 82.8 t/s), but pinned 14 GB that the page cache could otherwise
+  free, so the t480 keeps `mmap`.
 - `mmap` where models are unloaded when idle (rtx-a4000): reloading from the page cache takes seconds instead of
   ~50 s.
 - `mmap` + `mlock` for CPU-only models; in LXC this needs `lxc.prlimit.memlock: unlimited` and compose `ulimits`.
@@ -340,6 +345,10 @@ What has given the largest gains, roughly in order:
 - ARM big.LITTLE (frame): do not build with `GGML_NATIVE` (it detects the small core).
 - **Intel iGPU, Vulkan (l14):** b12723 processed 3.5k-token prompts 20-80 % faster than b11176 (Gemma 4 26B-A4B
   106 -> 125-129 t/s, E4B 155 -> 275-288 t/s) and generated 3-10 % faster, without GPU hangs.
+- **Pascal (MX150, CUDA 12.8 image), Gemma 4 26B-A4B with only the attention on the GPU (t480):** b12843 was 9-13 %
+  faster than b11176 in chat and with a 6.4k-token context (chat tg 4.7 -> 5.3 t/s, pp 60.9 -> 68.6 t/s), and
+  processed a 23k-token prompt at 52.7 instead of 47.5 t/s; the compute buffers grew by 38 MiB. The CUDA 12 images
+  are still `server-cuda-bNNNNN`; the build-tagged images of the newest releases appear some hours after the release.
 - **Build-tagged images exist only for some builds:** e.g. `server-vulkan-b12282` and `server-vulkan-b12723` (amd64
   and arm64), but not b12283, b12290, b12400, b12500, b12600, b12650, b12700-b12722 or b12724-b12730 (checked
   2026-11-26 with `podman manifest inspect`). Pin a tag when the wanted build has one, or else the digest; the

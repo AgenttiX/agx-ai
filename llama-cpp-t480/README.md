@@ -1,9 +1,15 @@
 # llama.cpp on the ThinkPad T480
 
-Runs Gemma 4 26B-A4B QAT with llama.cpp on the ThinkPad T480:
+Runs Gemma 4 26B-A4B QAT with llama.cpp on the ThinkPad T480 (Kubuntu 26.04.1 LTS):
 Intel Core i7-8550U (4 cores, 8 threads, Kaby Lake R), Intel UHD Graphics 620, 32 GB DDR4-2400 (dual channel),
 NVIDIA GeForce MX150 (2 GB GDDR5, Pascal GP108, PCIe 3.0 x4, driver 580 / CUDA 13.0).
 The model runs on the CPU, and the MX150 is used for the attention and for prompt processing.
+
+| Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
+|---|---|---|---|---|---|---|
+| `google/gemma-4-26b-a4b-qat`: [unsloth/gemma-4-26B-A4B-it-qat-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF) UD-Q4_K_XL, no MTP | 26624 | 1879 MiB peak | ~15.6 GB (14 GB of it page cache) | chat 5.4 t/s, 4.8 t/s at 16k tokens of context | 83 t/s (4k-token prompt), 52 t/s (25k) | Vision encoder on the CPU: ~100 s for a 1280x960 image, ~22 s for a small one. For short prompts, `no-host` generates faster, see [below](#when-this-configuration-is-faster) |
+
+Build b12843 (`server-cuda-b12843`, 2026-11-29). vLLM is not an option: it does not support Pascal GPUs.
 
 - [docker-compose.yml](docker-compose.yml): the container
 - [`../llama-cpp/config.ini`](../llama-cpp/config.ini): server-wide settings
@@ -14,7 +20,7 @@ The model runs on the CPU, and the MX150 is used for the attention and for promp
 docker compose up -d
 ```
 - The model is downloaded from Hugging Face on the first start (~15 GB with the vision encoder).
-- The image is `server-cuda` (CUDA 12.8), not `server-cuda13`: CUDA 13 dropped Pascal, and the NVIDIA 580 driver,
+- The image is `server-cuda-bNNNNN` (CUDA 12.8), not `server-cuda13`: CUDA 13 dropped Pascal, and the NVIDIA 580 driver,
   the last one that supports the MX150, provides only CUDA 13.0.
 - The image has no native kernels for the MX150 (sm_61), so the CUDA driver JIT-compiles them from PTX on first use.
   They are cached in the `cuda-cache` volume (~50 MB), so only the first start after an image update is slow.
@@ -79,7 +85,37 @@ The 26B-A4B weights (13.3 GiB) do not fit in the 2 GB of the MX150, so they are 
   58-71 %): CPU only 7.3 vs. 8.3 t/s, all weights in RAM (host buffer) 4.9 vs. 4.7 t/s with a short prompt,
   but 3.0 vs. 3.4 t/s after a long one.
 
-## Performance
+## Update to b12843 (2026-11-30)
+The image was pinned to `server-cuda-b12843`, the newest CUDA 12 image (the `server-cuda-b12844` to `b12847` images
+had not been published yet). It still uses CUDA 12.8, so it works with the 580 driver.
+`bench_http.py` through a test server with the same preset (ctx 24576), in t/s:
+
+| Build | Generation (synthetic) | pp 4096 | Chat tg | 6.4k code context: pp / tg | 23k-token prompt | Peak VRAM |
+|---|---|---|---|---|---|---|
+| b11176 | 6.4 | 80.4 | 4.7 | 60.9 / 4.6 | 47.5 (2026-09-27) | 1797 MiB |
+| b12843 | 5.5 | 82.8 | 5.3 | 68.6 / 5.0 | 52.7 | 1835 MiB |
+
+The realistic tests (chat, code context) are 9-13 % faster; the synthetic generation test (repeated text) varies the
+most between runs on this laptop (7.4 t/s in the final run below). The compute buffers grew by 38 MiB.
+
+Other settings measured with b12843:
+
+| Change | Result | Decision |
+|---|---|---|
+| `load-mode = none` (llama.cpp suggests it for tensor overrides with mmap) | chat 5.4 t/s, pp4096 82.0, 6.4k context 69.7 / 5.0: no faster, but pins 14 GB of RAM instead of the page cache (available RAM 28 -> 13 GB) | Rejected |
+| ub 1536 | Out of VRAM at ctx 24576; at ctx 16384 pp4096 80.1 t/s (ub 1024: 82.8), pp 58.9 t/s for 14.9k tokens | Rejected |
+| ctx 26624 (+2048) | Peak 1879 MiB with a 25.1k-token prompt (pp 51.1 t/s), as extrapolated from ~22 MiB per 1024 tokens; ~79 MiB below the ~1958 MiB usable | Adopted |
+| Vision encoder F16 or F32 instead of BF16 (the CPU has no BF16 instructions) | 1280x960 image (565 tokens): BF16 100 / 102 / 99 s, F16 84 / 95 s, F32 93 s; 8/8 text answers correct after the images with each | Not adopted: ~5-10 % for a file outside the automatic download |
+
+Final configuration (production container, `--tests generation prompt chat depth image --repeat 2 --depth 6400 16000
+--prompt-tokens 25124`): generation 7.4 t/s, pp 51.6 t/s (25124 tokens), chat 5.4 t/s,
+6.4k code context pp 68.4 / tg 4.8 t/s, 16k code context pp 56.6 / tg 4.8 t/s,
+a 1280x960 image 100 s, peak VRAM 1879 MiB, no errors in the log.
+The unload/reload cycles through the router were not repeated with this build.
+
+The new images set `LLAMA_ARG_PORT=8080`, which overrides the port of `config.ini`, so the compose file sets it to 9931.
+
+## Performance (2026-09-27)
 Measured on 2026-09-27, build b11176 (tg = token generation, pp = prompt processing, in t/s).
 
 ### Chat requests through the server

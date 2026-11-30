@@ -5,12 +5,14 @@ services:
     # The MX150 is a Pascal GPU (GP108, compute capability 6.1). CUDA 13 dropped Pascal, and the NVIDIA 580 driver,
     # the last one that supports it, provides only CUDA 13.0, so the server-cuda13 image cannot be used.
     # This image uses CUDA 12.8, which the 580 driver runs natively.
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b12843
     container_name: llama-cpp
     env_file:
       - path: ../llama-cpp/llama-cpp.env
         # required: false
     environment:
+      # The image sets LLAMA_ARG_PORT=8080, which would override the port of config.ini.
+      LLAMA_ARG_PORT: "9931"
       # The image has no native kernels for the MX150 (sm_61), so the CUDA driver JIT-compiles them from PTX
       # on first use. Keep the compiled kernels (~50 MB) in a volume, so that only the first start after an image update is slow.
       CUDA_CACHE_MAXSIZE: "4294967296"
