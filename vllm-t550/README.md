@@ -1,5 +1,9 @@
 # vLLM on the NVIDIA T550 Laptop GPU
 
+> [!IMPORTANT]
+> In Windows, set **Settings -> System -> Power mode** to **Best performance**. It raises the GPU power limit from
+> 20 W to 30 W, and lets the CPU raise its frequencies and fan speed properly.
+
 vLLM configurations for Gemma 4 E4B, E2B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) under
 Docker Desktop with WSL 2 on Windows: [`docker-compose.yml`](docker-compose.yml) with
 [`config-gemma-4-e4b-qat.yaml`](config-gemma-4-e4b-qat.yaml) (the default),

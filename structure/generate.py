@@ -70,7 +70,7 @@ def machines() -> list[Machine]:
                 # 7.9 t/s, 92 t/s), E4B (llama.cpp at 30 W: chat 39.5 t/s, 262 t/s); chat, as the generation test is
                 # not valid with vLLM's MTP there; 4096-token prompts
                 [(vllm, gemma_moe, "16.3", "385"), (vllm, "Gemma 4 E4B", "47", "438")], ["windows.svg"],
-                [(vllm, "vLLM", "CUDA, WSL 2"), (llama, "llama.cpp", "CUDA + CPU")]),
+                [(vllm, "vLLM", "CUDA, WSL 2")]),
         Machine("desktop", 925, spec("agx-z2e"),
                 [spec("Threadripper 3970X, 128 GB RAM"), pub("RTX 3090 (24 GB)")],
                 # RTX 3090: vllm-rtx3090-hyperqwen/README.md (Qwen3.8-27B, Terminal-RSI-27B), vllm-rtx3090/README.md
