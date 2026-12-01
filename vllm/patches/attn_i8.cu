@@ -22,6 +22,13 @@
 // tiles, and loads K and V with 8-byte loads in vLLM's row layout: 1.4 times as fast for a 2048-token prefill chunk
 // of Gemma 4 26B-A4B's full-attention layers on the T550, with the same error against an FP32 reference (~1 %, from
 // the int8 Q).
+//
+// On Pascal (48 KiB of shared memory per block, 96 KiB per SM), the general variant is compiled for two blocks per SM
+// (at most 128 registers per thread, no spills): with one block of 8 warps per SM, the three barriers per tile left
+// the SM idle. 1.3 times as fast on the MX150 for Gemma 4 E2B's prefill chunks of 512 tokens, at 4k-32k tokens of
+// context (head size 512) and for the sliding-window layers (head size 256). P V with dp4a on uint8 P (with the V
+// scale folded in, a scale per row and tile) was not faster: the kernel is limited by the shared-memory loads of Q K^T
+// and the K/V tile loads (each block of 4 tokens reads all keys), not by the FP32 FMAs of P V.
 #include <cuda_fp16.h>
 #include <torch/extension.h>
 #include <c10/cuda/CUDAStream.h>
@@ -56,8 +63,8 @@ __host__ __device__ constexpr int cmin(int a, int b) { return a < b ? a : b; }
 
 // KS (key split, the decode variant): each thread accumulates all ROWS rows for its 8 columns over every RSTEP-th key
 // of a tile, and the RSTEP partial sums are added at the end. Otherwise each thread takes every RSTEP-th row.
-template <int D, int ROWS, int BN, bool KS, bool WIDE>
-__global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params p) {
+template <int D, int ROWS, int BN, bool KS, bool WIDE, int MINB>
+__global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
   constexpr int DW = D / 4;                     // int32 words per row
   constexpr int CG = D / 8;                     // column groups of 8
   constexpr int RSTEP = THREADS / CG;           // key groups (KS) or row groups
@@ -507,17 +514,20 @@ size_t smem_bytes() {
          3 * ROWS * 4;
 }
 
-template <int D, int ROWS, int BN, bool KS, bool WIDE = false>
+// MINB: blocks per SM for the register allocation (2 for the decode variant, and for the general one on GPUs with 48
+// KiB of shared memory per block, e.g. Pascal, whose 96 KiB per SM hold two of its blocks).
+template <int D, int ROWS, int BN, bool KS, bool WIDE = false, int MINB = KS ? 2 : 1>
 void launch(const Params& p, int num_tokens, int num_kv_heads, cudaStream_t st) {
   const size_t sm = smem_bytes<D, ROWS, BN>();
   static bool attr = false;
   if (!attr) {
-    cudaFuncSetAttribute(attn_kernel<D, ROWS, BN, KS, WIDE>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sm);
+    cudaFuncSetAttribute(attn_kernel<D, ROWS, BN, KS, WIDE, MINB>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                         (int)sm);
     attr = true;
   }
   const int BQ = ROWS / p.G;
   const int tiles = num_tokens / BQ + p.num_seqs;
-  attn_kernel<D, ROWS, BN, KS, WIDE><<<dim3(tiles, num_kv_heads, p.nseg), THREADS, sm, st>>>(p);
+  attn_kernel<D, ROWS, BN, KS, WIDE, MINB><<<dim3(tiles, num_kv_heads, p.nseg), THREADS, sm, st>>>(p);
 }
 
 }  // namespace
@@ -572,12 +582,14 @@ void attn_i8(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torc
   }();
   if (D == 512) {
     if (decode) launch<512, 8, 16, true>(p, T, Hk, st);
-    else if (small_smem && wide) launch<512, 32, 16, false, true>(p, T, Hk, st);
-    else if (small_smem) launch<512, 32, 16, false>(p, T, Hk, st);
+    else if (small_smem && wide) launch<512, 32, 16, false, true, 2>(p, T, Hk, st);
+    else if (small_smem) launch<512, 32, 16, false, false, 2>(p, T, Hk, st);
     else if (wide) launch<512, 32, 32, false, true>(p, T, Hk, st);
     else launch<512, 32, 32, false>(p, T, Hk, st);
   } else {
     if (decode) launch<256, 8, 16, true>(p, T, Hk, st);
+    else if (small_smem && wide) launch<256, 64, 32, false, true, 2>(p, T, Hk, st);
+    else if (small_smem) launch<256, 64, 32, false, false, 2>(p, T, Hk, st);
     else if (wide) launch<256, 64, 32, false, true>(p, T, Hk, st);
     else launch<256, 64, 32, false>(p, T, Hk, st);
   }

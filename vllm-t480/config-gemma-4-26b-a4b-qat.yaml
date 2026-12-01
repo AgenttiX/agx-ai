@@ -36,6 +36,11 @@ attention-backend: TRITON_ATTN
 max-num-batched-tokens: 512
 max-num-seqs: 1
 enable-prefix-caching: true
+# Prefix cache blocks evicted from the GPU are kept in 4 GiB of pinned RAM (~28 KB per token, ~150k tokens): a
+# 6031-token conversation that two 12k-token prompts had evicted came back in 2.4 s instead of 84 s, with the same
+# greedy answer (README.md#cpu-kv-cache-offloading-2026-11-30). No measurable cost in VRAM or prefill speed.
+kv-offloading-size: 4
+kv-offloading-backend: native
 # Without async scheduling, the sliding-window layers reserve one prefill chunk instead of two (~55 MB, ~6.5k tokens
 # of context here). On the T550, async scheduling made generation ~8 % faster (../vllm-t550/README.md#async-scheduling).
 no-async-scheduling: true

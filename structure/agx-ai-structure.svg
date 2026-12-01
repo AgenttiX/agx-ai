@@ -140,9 +140,9 @@
 <text x="402" y="653" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">ThinkPad T480</text>
 <text x="402" y="671" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">GeForce MX150 (2 GB)</text>
 <text x="402" y="689" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (7.4 | 83)</tspan></text>
-<text x="402" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (11.1 | 75)</tspan></text>
+<text x="402" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (11.1 | 78)</tspan></text>
 <text x="402" y="725" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (27 | 658)</tspan></text>
-<text x="402" y="743" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (34 | 262)</tspan></text>
+<text x="402" y="743" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (34 | 300)</tspan></text>
 <rect x="300.416" y="799" width="203.167" height="30" rx="15" fill="#ffffff" stroke="#ff8236" stroke-width="1.5"/>
 <use href="#logo-llama-cpp" x="306.416" y="803" width="22" height="22"/>
 <text x="334.416" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">llama.cpp</tspan> <tspan fill="#52606d">CUDA + CPU</tspan></text>

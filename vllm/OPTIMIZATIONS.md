@@ -195,6 +195,9 @@ What has given the largest gains, roughly in order:
   1-GPU A4000; the second TP rank fails `cudaHostRegister`; pointless when the GPU cache is as large as the CPU cache;
   incompatible with the Flash-Next runtime. Use `docker compose stop` instead of `docker rm -f` (unpinning takes a
   while), and give hyperqwen its own `shm_size` instead of `ipc: host`.
+- **Slow prefill makes it worth more** (MX150, 2026-11-30): E2B 12k tokens back in 0.67 s instead of 62 s (3.3 KB per
+  token in RAM), 26B-A4B 6k tokens in 2.4 s instead of 84 s (28 KB per token), the same greedy answers, no GPU memory
+  or speed cost even on 2 GB. The region is a `/dev/shm` file (4.29 GB for 4 GiB).
 
 ## Speculative decoding
 
@@ -617,9 +620,21 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
 - **MTP 2 pays off** (E2B: chat 33.8 vs. 25.4 t/s); prefill chunks of 512 are as fast as 1024 and leave more KV.
 - **26B-A4B with its experts in RAM fits in 2 GB** (1.3 GiB on the GPU, 16k tokens of context): decode on the CPU with
   4 threads on the 4-core i7-8550U (AVX2; 6 and 8 threads were slower), chat 10.1 t/s, 1.9 times llama.cpp.
-- **Prefill is the weakness**: the dp4a GEMM reaches only 1.7-2.2 of the ~5.9 dp4a TOPS (46 % of a prefill), and
-  the head-size-512 attention ~0.3 TFLOPS (32 %); llama.cpp processes E2B prompts 2.3-2.5 times as fast. Replacing
-  the GEMM's quarter-rate int-to-float conversion by an exact integer add and float subtraction was ~4 % slower.
+- **Prefill is the weakness**: the dp4a GEMM reaches only 1.7-2.2 of the ~5.4 dp4a TOPS (46 % of a prefill; the
+  MX150 runs at 1.67-1.80 GHz under load), and the head-size-512 attention ~0.3 TFLOPS (32 %); llama.cpp processes
+  E2B prompts 2.3-2.5 times as fast. Replacing the GEMM's quarter-rate int-to-float conversion by an exact integer
+  add and float subtraction was ~4 % slower.
+- **Two attention blocks per SM** (2026-12-01): the prefill variant of the CUDA-core attention ran one block of 8
+  warps per SM, idle at its three barriers per tile; Pascal's 96 KiB of shared memory per SM hold two (at most 128
+  registers per thread, no spills). 1.3 times as fast, bit-identical; E2B prompt processing +8-18 % at 6.4k-32k tokens
+  and generation at depth +5-12 % (the MTP verification uses it), 26B-A4B prompt processing +3-7 %.
+- **Rejected on Pascal** (2026-12-01, microbenchmarks): dp4a GEMMs with the int4 weights unpacked to int8 in shared
+  memory once per tile, larger thread tiles (4 x 8, 8 x 4, 16 x 2), warp-broadcast activation loads, register
+  prefetch of the next stage, or the integer sum started at the bits of 2^23 + 2^22 instead of an I2F: 1.29-2.04 vs.
+  2.00-2.04 TOPS. Without global loads the GEMM reaches only 2.46 TOPS: per 8 dp4a, each output needs a float
+  conversion and two FP32 operations for the scales of the block of 32. P V of the attention with dp4a on uint8 P was
+  6 % slower with a larger error: Q K^T's shared-memory loads and the K/V tile loads (4 tokens per block) are the
+  limit, not P V's FP32 FMAs. The MoE GEMM with unpacked weights: ~1 % overall.
 
 ## vLLM or llama.cpp?
 
@@ -632,8 +647,8 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   conversations (CPU KV offloading).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
-  long prompts with Qwen on the Radeon VII, prompt processing on the MX150 (Pascal; E2B 658 vs. 262 t/s, 26B-A4B 83
-  vs. 75 t/s at 4k tokens) and 26B-A4B's context there (26624 vs. 16384 tokens), CPU-only machines (also Gemma 4 E4B on the Frame's Arm CPU: llama.cpp on the GPU chats at 14.1 vs 8.5 t/s, with 64k instead of 49k tokens of context in 6.4 instead of 8.7 GiB).
+  long prompts with Qwen on the Radeon VII, prompt processing on the MX150 (Pascal; E2B 658 vs. 286-315 t/s, 26B-A4B 83
+  vs. 78 t/s at 4k tokens) and 26B-A4B's context there (26624 vs. 16384 tokens), CPU-only machines (also Gemma 4 E4B on the Frame's Arm CPU: llama.cpp on the GPU chats at 14.1 vs 8.5 t/s, with 64k instead of 49k tokens of context in 6.4 instead of 8.7 GiB).
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `vllm.patch`),
   page padding of sliding-window models, and the MTP drafter not fitting.

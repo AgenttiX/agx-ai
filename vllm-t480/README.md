@@ -7,8 +7,8 @@ of the generic image ([`../vllm`](../vllm/README.md)), for Gemma 4 26B-A4B QAT
 
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| `google/gemma-4-26b-a4b-qat`: Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 16384 | 1933 MiB peak | 16.1 GiB (12.4 GiB of it the pinned experts and embedding) | **11.1 t/s** (generation test), chat **10.1 t/s**, 8.6 t/s at 6.4k tokens | 74.6 t/s (4k-token prompt), 68 t/s (6.4k), 61.5 t/s (14.8k) | Decode: the experts on the CPU (4 threads); prefill: the experts copied to the GPU over PCIe. **Generates 1.5-1.9 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md): 7.4 t/s, chat 5.4 t/s), which processes 4k-token prompts ~10 % faster (83 t/s) and holds 26624 tokens |
-| `google/gemma-4-e2b-qat`: Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 65536 | 1917 MiB peak | 6.0 GiB (2.7 GiB of it the pinned embeddings) | chat **33.6-33.8 t/s**, **26.3 / 20.1 / 15.2 t/s** at 6.4k / 16k / 32k tokens | 262 t/s (4k), 217 t/s (6.4k), 148 t/s (16k), 60 t/s (64k) | **llama.cpp processes prompts 2.3-2.5 times as fast** on this GPU (658 t/s at 4k, 344 at 16k), vLLM generates 15-30 % faster (llama.cpp with MTP: chat 26.6 t/s, 22.7 / 19.0 t/s at 6.4k / 16k), [below](#vllm-or-llamacpp) |
+| `google/gemma-4-26b-a4b-qat`: Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 16384 | 1941 MiB peak (whole GPU) | 16.1 GiB (12.4 GiB of it the pinned experts and embedding) + 4 GiB of CPU KV cache | **11.1 t/s** (generation test), chat **10.1 t/s**, 8.6-8.8 t/s at 6.4k tokens | 78.3 t/s (4k-token prompt), 72.2 t/s (6.4k), 64.8 t/s (14.8k) | Decode: the experts on the CPU (4 threads); prefill: the experts copied to the GPU over PCIe. A conversation evicted from the GPU comes back from RAM in 2.4 s instead of 84 s (6k tokens). **Generates 1.5-1.9 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md): 7.4 t/s, chat 5.4 t/s), which processes 4k-token prompts ~6 % faster (83 t/s) and holds 26624 tokens |
+| `google/gemma-4-e2b-qat`: Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 65536 | 1919 MiB peak | 6.0 GiB (2.7 GiB of it the pinned embeddings) + 2 GiB of CPU KV cache | chat **34.0 t/s**, **27.3 / 21.4 / 16.6 t/s** at 6.4k / 16k / 32k tokens | 286-315 t/s (4k), 231-251 t/s (6.4k), 164-171 t/s (16k), 112-115 t/s (32k), 70 t/s (64k) | A conversation evicted from the GPU comes back from RAM in 0.7 s instead of 62 s (12k tokens). **llama.cpp processes prompts ~2.1 times as fast** on this GPU (658 t/s at 4k, 344 at 16k), vLLM generates 15-30 % faster (llama.cpp with MTP: chat 26.6 t/s, 22.7 / 19.0 t/s at 6.4k / 16k), [below](#vllm-or-llamacpp) |
 
 The production configuration of this laptop is still [`../llama-cpp-t480`](../llama-cpp-t480/README.md) (26B-A4B
 with 26624 tokens of context); vLLM and llama.cpp use the same port (9931), so only one of them runs at a time.
@@ -175,10 +175,11 @@ The torch profiler over a 6080-token prompt (12 chunks of 512 tokens, 24.8 s of 
 | Embedding and PLE lookups in pinned RAM (dequantizing gather) | 0.72 s | 3 % |
 | Everything else (norms, activations, RoPE, sampling) | ~1.6 s | 7 % |
 
-The dp4a GEMM reaches 1.7-2.2 TOPS for E2B's shapes with 512 rows, of the ~5.9 TOPS of `dp4a` on the MX150; the
-head-size-512 attention ~0.3 TFLOPS. llama.cpp's kernels do better on this GPU ([below](#vllm-or-llamacpp)).
-Replacing the GEMM's int-to-float conversion (a quarter-rate instruction on Pascal) by an exact integer add and float
-subtraction made it ~4 % slower, so it is not the bottleneck.
+The dp4a GEMM reaches 1.7-2.2 TOPS for E2B's shapes with 512 rows, of the ~5.4 TOPS of `dp4a` on the MX150 (384
+cores at the 1.67-1.80 GHz it runs at under load); the head-size-512 attention ~0.3 TFLOPS. llama.cpp's kernels do
+better on this GPU ([below](#vllm-or-llamacpp)). Replacing the GEMM's int-to-float conversion (a quarter-rate
+instruction on Pascal) by an exact integer add and float subtraction made it ~4 % slower, so it is not the
+bottleneck. The attention became 1.3 times as fast since ([below](#prefill-kernels-2026-12-01)).
 
 ## vLLM or llama.cpp?
 
@@ -187,15 +188,17 @@ embedding on the CPU, all other weights on the GPU, flash attention, ubatch 512,
 
 | | vLLM (this configuration) | llama.cpp, MTP 2 | llama.cpp, no MTP |
 |---|---|---|---|
-| Chat | **33.8 t/s** | 26.8 t/s | 22.1 t/s |
-| Generation at 6.4k / 16k tokens of context | **26.3 / 20.1 t/s** | 22.7 / 19.0 t/s | 19.4 / 17.2 t/s |
-| Edit (copying a file with a change) | **43.6 t/s** | 33.3 t/s | 20.4 t/s |
-| Prompt processing at 2.4k / 6.4k / 16k / 30k tokens | 277 / 217 / 148 / ~104 t/s | **658 / 511 / 344 / 230 t/s** | 659 / 517 / 344 / 237 t/s |
-| Peak VRAM / context | 1917 MiB / 65536 | 1691 MiB / 32768 | 1595 MiB / 32768 |
+| Chat | **34.0 t/s** | 26.8 t/s | 22.1 t/s |
+| Generation at 6.4k / 16k tokens of context | **27.3 / 21.4 t/s** | 22.7 / 19.0 t/s | 19.4 / 17.2 t/s |
+| Edit (copying a file with a change) | **44.7 t/s** | 33.3 t/s | 20.4 t/s |
+| Prompt processing at 2.4k / 6.4k / 16k / 30k tokens | 287 / 231 / 164 / ~115 t/s | **658 / 511 / 344 / 230 t/s** | 659 / 517 / 344 / 237 t/s |
+| Peak VRAM / context | 1919 MiB / 65536 | 1691 MiB / 32768 | 1595 MiB / 32768 |
 
-vLLM generates 15-30 % faster (its MTP drafter and CUDA graphs), llama.cpp processes prompts 2.3 times as fast (its
-MMQ and flash-attention kernels on Pascal). For chats with short prompts, vLLM is faster; for long documents and agentic
-use with large new prompts, llama.cpp.
+vLLM generates 15-30 % faster (its MTP drafter and CUDA graphs), llama.cpp processes prompts 2.1-2.3 times as fast
+(its MMQ and flash-attention kernels on Pascal; vLLM's numbers are from 2026-12-01, with the faster attention of
+[below](#prefill-kernels-2026-12-01)). For chats with short prompts, vLLM is faster; for long documents and agentic
+use with large new prompts, llama.cpp. Conversations that come back after other long prompts are fast with vLLM's CPU
+KV cache ([below](#cpu-kv-cache-offloading-2026-11-30)).
 
 ## Gemma 4 26B-A4B QAT
 
@@ -237,11 +240,100 @@ total. The int4 lm_head (262144 x 2816) did not fit on the GPU twice while it wa
   async scheduling) of KV cache, which costs context: ~55 MB, ~6.5k tokens, per 512 tokens.
 - RAM: 16.1 GiB for the container, of which 12.4 GiB are the pinned experts and embedding.
 
+## CPU KV-cache offloading (2026-11-30)
+
+Prompt processing is slow on this GPU, so a conversation that other prompts have pushed out of the GPU's KV cache
+(an agent resumed after others have worked on the server) took a minute or more to process again. With
+`kv-offloading-size` and `kv-offloading-backend: native`, vLLM keeps the evicted prefix-cache blocks in pinned RAM
+and loads them back ([`../agx_ai/benchmark/vllm/prefix_return.py`](../agx_ai/benchmark/vllm/prefix_return.py): the
+conversation, the same again, other prompts that evict it, the conversation again; greedy answers compared with the
+first):
+
+| Model | Conversation | Evicted by | Cold | Again (GPU cache) | After eviction (CPU cache) | Same answer | Loaded |
+|---|---|---|---|---|---|---|---|
+| E2B | 12027 tokens | 2 x 50000 tokens | 62.3 s | 0.56 s | **0.67 s** | yes | 40 MB (3.3 KB per token) |
+| 26B-A4B | 6031 tokens | 2 x 12000 tokens | 83.9 s | 2.37 s | **2.42 s** | yes | 169 MB (28 KB per token) |
+
+- **No cost on the GPU or in prefill speed**: the startup memory and the KV cache size were unchanged (88275 and
+  16966 tokens), and the cold prompts ran at the usual speed (E2B 193 t/s for 12k tokens, 26B-A4B 72 t/s for 6k).
+  The Gemma 4 offloading fix of `vllm.patch` (MTP drafter and sliding-window groups) works here too.
+- **Size**: 2 GiB for E2B (~650k tokens) and 4 GiB for 26B-A4B (~150k tokens), a few full-context conversations each.
+  The region is a shared-memory file (`/dev/shm`, 4.29 GB for 4 GiB), on top of the RAM in the summary table.
+- 26B-A4B returns in 2.4 s rather than 0.7 s because the last, partial block of the prompt and the first token run
+  through all experts (copied over PCIe), like the GPU-cache hit.
+
+## Prefill kernels (2026-12-01)
+
+The head-size-512 attention and the dp4a GEMM took 32 % and 46 % of E2B's prefill
+([above](#where-the-prefill-time-goes)). Microbenchmarks in a container on the idle GPU (`torch.utils.cpp_extension`,
+the kernels against an FP32 reference; synthetic int8 K/V in vLLM's row layout, scattered pages, 8 query heads per KV
+head).
+
+**Attention: two blocks per SM.** The general (prefill) variant of
+[`../vllm/patches/attn_i8.cu`](../vllm/patches/attn_i8.cu) ran one block of 8 warps per SM, whose three barriers per
+16-key tile left the SM idle. Pascal's 96 KiB of shared memory per SM hold two of its blocks (37.4 KiB for head size
+512, 45.8 KiB for 256), so it is now compiled for two (at most 128 registers per thread, no spills); GPUs with more
+shared memory per block (the T550) keep their variant. The outputs are bit-identical:
+
+| Prefill chunk of 512 tokens | Before | Two blocks per SM |
+|---|---|---|
+| Head size 512, 4k / 8k / 16k / 32k tokens of context | 111 / 200 / 407 / 818 ms | **88 / 155 / 313 / 630 ms** |
+| Head size 256, 512-token window (E2B) | 5.93 ms | **4.56 ms** |
+| Head size 256, 1024-token window, 16 query / 8 KV heads (26B-A4B) | 22.2 ms | **17.2 ms** |
+| Head size 512, 16 query / 2 KV heads (26B-A4B), 8k | 402 ms | **302 ms** |
+
+In the server (the E2B configuration with CPU KV offloading, `bench_http --tests prompt depth`; two runs with the new
+kernel):
+
+| E2B | Before | Two blocks per SM |
+|---|---|---|
+| Prompt of 4096 tokens | 279 t/s | 286-315 t/s |
+| Prompt processing at 6.4k / 16k / 32k tokens | 220 / 150 / 98 t/s | **237-251 / 168-171 / 114-115 t/s** (+8-14 / +12-14 / +16-18 %) |
+| Generation at 6.4k / 16k / 32k tokens | 26.5 / 20.2 / 15.1 t/s | **27.7-28.5 / 21.7-22.0 / 16.8-16.9 t/s** |
+
+Generation gains too: the verification of the MTP drafts (3 tokens x 8 heads) runs on the general variant.
+
+| 26B-A4B (with CPU KV offloading) | Before | Two blocks per SM |
+|---|---|---|
+| Prompt of 4096 tokens | 76.1 t/s | **78.3 t/s** |
+| Prompt processing at 6.4k / 14.8k tokens | 69.5 / 60.7 t/s | **72.2 / 64.8 t/s** (+4 / +7 %) |
+| Generation at 6.4k / 14.8k tokens | 8.8 / 8.0 t/s | 8.7 / 7.9 t/s (decode is unchanged) |
+
+26B-A4B's prefill is dominated by copying its experts over PCIe, so it gains less. Both models: the same peak memory
+(E2B 1908 MiB, 26B-A4B 1906 MiB for the server process), and the outputs of the old and new kernel are bit-identical
+(prefill and MTP verification shapes of both models).
+
+Where the time of the head-size-512 kernel goes (8k tokens of context, 155 ms): without P V it took 88 ms, without
+Q K^T 115 ms, so P V ~65 ms, Q K^T ~38 ms, and ~50 ms for the K/V tile loads, the softmax and the barriers. Each block
+holds only 4 tokens (32 query rows), so it reads all keys of the context for 4 tokens.
+
+Rejected:
+
+- **P V with dp4a** (P with the V scale folded in, as uint8 with a scale per row and tile; V transposed to 4 keys per
+  word with byte permutes): 164 instead of 155 ms at 8k, and a larger error (0.95 instead of 0.87 %). The FP32 FMAs of
+  P V are not the limit.
+- **dp4a GEMM variants** (`bench_gemm`: E2B's and 26B-A4B's shapes with 512 rows; all with the same error):
+
+  | GEMM kernel | TOPS (all shapes) |
+  |---|---|
+  | The current one: 64 x 64 tile, 4 x 4 outputs per thread, int4 weights unpacked in the inner loop | **2.00-2.04** |
+  | Weights unpacked to int8 in shared memory once per tile (no nibble masks or -8 correction in the loop), 4 x 8 outputs per thread | 1.95 |
+  | The same, 4 x 4 | 1.76 |
+  | Warps over the rows and lanes over the columns (each activation load is a broadcast to the warp), 8 x 4 | 2.04 |
+  | The same, 16 x 2 / 8 x 2 / 4 x 2 / 8 x 1 | 1.74 / 2.00 / 1.50 / 1.29 |
+  | 8 x 4 with the next stage's loads in flight, 32-bit offsets and a 3-operation int4-to-int8 conversion | 1.86 (spills at 128 registers), 1.80 with one block per SM |
+  | 8 x 4 with the integer sum started at the bits of 2^23 + 2^22 (one FADD instead of a quarter-rate I2F) | 1.93 |
+  | 8 x 4 without global loads after the first stage (compute only, wrong results) | 2.46 |
+
+  The compute-only ceiling is 2.46 TOPS: per 8 dp4a, each output needs a float conversion and two FP32 operations for
+  the scales of the block of 32 (weights and activations), and the global loads cost another ~20 %. The MoE GEMM with
+  the weights unpacked in shared memory: w13 6 % slower, w2 15 % faster, ~1 % overall (26B-A4B's shapes, 32 rows per
+  expert).
+
 ## Not tried
 
-- Faster prefill kernels for Pascal: a larger output tile per thread or weights unpacked to int8 in shared memory once
-  per tile for the dp4a GEMM, and fewer shared-memory loads per `dp4a` in the head-size-512 attention (its 16-key
-  tiles hold only 2 query rows per thread).
+- Prefill attention with Q in registers and 8 tokens per block (64 query rows; Q no longer needs shared memory), which
+  would halve the K/V traffic per token and remove the shared-memory loads of Q in Q K^T.
 - The vision encoder on the CPU (`cpu_vision.py` of the generic image), as it does not fit on the GPU.
 - More than one sequence at a time (`max-num-seqs`): the KV cache would hold ~1.35 full-context requests (E2B).
 - 26B-A4B: MTP (its drafter's VRAM would come from the 16k tokens of context, and each draft token to verify adds its

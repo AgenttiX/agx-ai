@@ -11,7 +11,7 @@ The model runs on the CPU, and the MX150 is used for the attention and for promp
 
 Build b12843 (`server-cuda-b12843`, 2026-11-29). vLLM, built for Pascal in [`../vllm-t480`](../vllm-t480/README.md),
 generates 26B-A4B 1.5-1.9 times as fast (11.1 t/s, chat 10.1 t/s, with the experts on the CPU for decode) but holds
-only 16384 tokens of context, and processes 4k-token prompts ~10 % slower (74.6 t/s).
+only 16384 tokens of context, and processes 4k-token prompts ~6 % slower (78.3 t/s, 2026-12-01).
 
 - [docker-compose.yml](docker-compose.yml): the container
 - [`../llama-cpp/config.ini`](../llama-cpp/config.ini): server-wide settings

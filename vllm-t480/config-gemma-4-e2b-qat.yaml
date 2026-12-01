@@ -46,6 +46,11 @@ attention-backend: TRITON_ATTN
 max-num-batched-tokens: 512
 max-num-seqs: 1
 enable-prefix-caching: true
+# Prefix cache blocks evicted from the GPU are kept in 2 GiB of pinned RAM (~3.3 KB per token, ~650k tokens): a
+# 12027-token conversation that two 50k-token prompts had evicted came back in 0.67 s instead of 62 s, with the same
+# greedy answer (README.md#cpu-kv-cache-offloading-2026-11-30). No measurable cost in VRAM or prefill speed.
+kv-offloading-size: 2
+kv-offloading-backend: native
 
 reasoning-parser: gemma4
 enable-auto-tool-choice: true

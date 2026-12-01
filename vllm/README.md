@@ -224,6 +224,9 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     - The CUDA-core attention computes P V in FP32 instead of half2 when compiled for sm < 70 (the GeForce Pascal
       GPUs run FP16 arithmetic at 1/64 of the FP32 rate: 8-11 times as fast there), and uses tiles of 16 keys for head
       size 512 when the GPU has less shared memory per block than the 55.75 KiB of the 32-key tiles (Pascal: 48 KiB).
+      On such GPUs (2026-12-01), its prefill variant is compiled for two blocks per SM instead of one (the 96 KiB of
+      shared memory per SM hold two): 1.3 times as fast, bit-identical outputs; E2B's prompt processing +8-18 % at
+      6.4k-32k tokens, generation at depth +5-12 % (the MTP verification), 26B-A4B's prompt processing +3-7 %.
 - v0.33.0 against v0.31.0, both images with the Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090)
   measured back to back on 2026-11-11 with the GPU unlock (`--tests generation prompt chat depth --prompt-tokens 145000
   --depth 6400 32000 100000`): the same speed within the noise (prompt processing 1063 vs 1061 t/s at 145k, 1715 vs

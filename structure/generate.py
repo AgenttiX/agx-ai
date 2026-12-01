@@ -437,11 +437,12 @@ def build(specs: bool) -> str:
         Machine("laptop", 402, pub("ThinkPad T480"), [spec("Core i7-8550U, 32 GB RAM"), pub("GeForce MX150 (2 GB)")],
                 # Both backends for both models: vLLM generates faster, llama.cpp processes prompts faster.
                 # llama-cpp-t480/README.md (b12843, 2026-11-30): 4096-token prompt;
-                # vllm-t480/README.md (vLLM v0.34.0 built for Pascal, 2026-11-30): 26B-A4B with its experts on the CPU
-                # for decode, E2B with MTP 2 (chat, as the generation test is not valid with MTP), llama.cpp b12843
-                # with E2B (UD-Q4_K_XL, MTP 2, chat) for comparison there; 4096-token prompts
-                [(llama, gemma_moe, "7.4", "83"), (vllm, gemma_moe, "11.1", "75"),
-                 (llama, "Gemma 4 E2B QAT", "27", "658"), (vllm, "Gemma 4 E2B QAT", "34", "262")], ["kubuntu.svg"],
+                # vllm-t480/README.md (vLLM v0.34.0 built for Pascal, 2026-12-01): 26B-A4B with its experts on the CPU
+                # for decode, E2B with MTP 2 (chat, as the generation test is not valid with MTP; 4096-token prompts:
+                # 286 and 315 t/s in two runs), llama.cpp b12843 with E2B (UD-Q4_K_XL, MTP 2, chat) for comparison
+                # there; 4096-token prompts
+                [(llama, gemma_moe, "7.4", "83"), (vllm, gemma_moe, "11.1", "78"),
+                 (llama, "Gemma 4 E2B QAT", "27", "658"), (vllm, "Gemma 4 E2B QAT", "34", "300")], ["kubuntu.svg"],
                 [(llama, "llama.cpp", "CUDA + CPU"), (vllm, "vLLM", "CUDA + CPU")]),
         Machine("laptop", 654, spec("Windows laptop"),
                 [spec("Core i7-1260P, 32 GB RAM"), pub("T550 Laptop GPU (4 GB)")],
