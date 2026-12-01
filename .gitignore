@@ -9,6 +9,8 @@ __pycache__/
 # Skills synced from claude.ai
 agents/skills/synced/
 .idea/
+.venv/
+.venv-*/
 dev/
 dist/
 gpt-researcher/gpt-researcher.env

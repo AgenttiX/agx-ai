@@ -1,5 +1,9 @@
 # llama.cpp on the NVIDIA T550 Laptop GPU
 
+> [!IMPORTANT]
+> In Windows, set **Settings -> System -> Power mode** to **Best performance**. It raises the GPU power limit from
+> 20 W to 30 W, and lets the CPU raise its frequencies and fan speed properly.
+
 Configuration for the NVIDIA T550 Laptop GPU (4 GB, Turing TU117, 30 W) under Docker Desktop with WSL 2 on Windows.
 The model and its settings are in [`preset.ini`](preset.ini), server-wide settings in [`../llama-cpp/config.ini`](../llama-cpp/config.ini)
 and the CUDA/WSL workarounds in [`docker-compose.yml`](docker-compose.yml).

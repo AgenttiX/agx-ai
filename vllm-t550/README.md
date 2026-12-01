@@ -1,5 +1,9 @@
 # vLLM on the NVIDIA T550 Laptop GPU
 
+> [!IMPORTANT]
+> In Windows, set **Settings -> System -> Power mode** to **Best performance**. It raises the GPU power limit from
+> 20 W to 30 W, and lets the CPU raise its frequencies and fan speed properly.
+
 vLLM configurations for Gemma 4 E4B, E2B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) under
 Docker Desktop with WSL 2 on Windows: [`docker-compose.yml`](docker-compose.yml) with
 [`config-gemma-4-e4b-qat.yaml`](config-gemma-4-e4b-qat.yaml) (the default),
@@ -13,9 +17,9 @@ The benchmark results of this computer are saved with the hostname `t550`.
 The same port as [`../llama-cpp-t550`](../llama-cpp-t550/README.md) (9931), as only one of them fits on the GPU at a
 time. **For Gemma 4 E4B, vLLM is now faster than llama.cpp** with the same context (69632 tokens): 20 % faster in chat,
 67 % faster prompt processing, and faster generation up to at least 32k tokens of context (below). **For Gemma 4
-26B-A4B, vLLM is now faster too**: with the experts computed on the CPU for decode, it generates 15.1 t/s in chat
-(llama.cpp: 6.2-7.9), processes prompts 4 times as fast (361-386 vs. 87-92 t/s) and holds 104k instead of 74k tokens
-of context ([below](#gemma-4-26b-a4b-qat-2026-11-28)). llama.cpp remains the choice for Qwen3.5 and for the
+26B-A4B, vLLM is now faster too**: with the experts computed on the CPU for decode, it generates 16.3-17.0 t/s in chat
+(llama.cpp: 6.2-7.9), processes prompts 4 times as fast (374-385 vs. 87-92 t/s) and holds 86k (or 104k without
+async scheduling) instead of 74k tokens of context ([below](#gemma-4-26b-a4b-qat-2026-11-28)). llama.cpp remains the choice for Qwen3.5 and for the
 vision encoder, and it starts in seconds instead of 3-6 minutes.
 
 ## Summary (2026-11-30)
@@ -29,7 +33,7 @@ the realistic generation speed with MTP.
 |---|---|---|---|---|---|---|
 | Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 69632 | 3860 MiB | 3.3 GiB | **47.4 / 38.7 / 34.0 / 27.4** t/s | **438 / 345 / 288 / 217** t/s | The default. **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int8 lm_head (exllama), MTP 2 | 131072 | 2849 MiB | 2.6 GiB | **73.1 / 57.7 / 49.4 / 38.4** t/s | **831 / 585 / 437 / 293** t/s | 3-4 times the prompt processing and 3-5 times the generation at long contexts of before; not measured with llama.cpp. v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
-| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling | 86016 | 3905 MiB | 11.6 GiB | **16.3 / 16.0** / - / - t/s | **385 / 297** / - / - t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe; up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
+| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling | 86016 | 3905 MiB | 11.6 GiB | **16.3-17.0 / 15.9-16.0 / 15.5 / 13.7** t/s | **374-385 / 289-297 / 235 / 172** t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe; up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
 | 26B-A4B without async scheduling | 106496 | 3905 MiB | 11.6 GiB | 15.1 / 14.5 / 14.0 / 13.1 t/s | 361-386 / 277-299 / 229 / 168-182 t/s | 20k tokens more context for ~10 % slower generation ([below](#async-scheduling)); commented-out lines in the configuration |
 | 26B-A4B with the experts copied over PCIe for decode too | 98304 | 3691 MiB | 11.6 GiB | 5.2 / 5.2 / 5.2 / 4.9 t/s | 359 / 270 / 210 / 146 t/s | PCIe-bound |
 | E4B before the CUDA-core kernels (exllama, Triton attention) | 30720 | 3859 MiB | 3.3 GiB | 25.8 / 11.5 / 9.0 (28k) / - t/s | 115 / 68 / 50 (28k) / - t/s | |
@@ -283,10 +287,14 @@ sliding-window layer then reserves two prefill chunks instead of one:
 | Configuration | Context | Chat | At 16k: pp / tg | pp4096 |
 |---|---|---|---|---|
 | `no-async-scheduling: true` | 106496 | 15.1 t/s (14.0-15.4) | 277-299 / 14.5 t/s | 361-386 t/s |
-| `async-scheduling: true` (the configuration) | 86016 | **16.3 t/s** (15.6-16.7) | 297 / **16.0** t/s | 385 t/s |
+| `async-scheduling: true` (the configuration) | 86016 | **16.3-17.0 t/s** (14.0-18.0) | 289-297 / **15.9-16.0** t/s | 374-385 t/s |
 
-The configuration uses async scheduling since 2026-11-30, with the 106496 tokens as commented-out lines. Generation
-over longer outputs (the chat test) is slower than in a short profile (21 t/s): the CPU's turbo budget runs out ([below](#decode-the-experts-on-the-cpu)).
+The configuration uses async scheduling since 2026-11-30, with the 106496 tokens as commented-out lines. With it, at
+32k / 64k tokens of context: prompt processing 235 / 172 t/s, generation 15.5 / 13.7 t/s (without: 229 / 168-182 and
+14.0 / 13.1 t/s). That run had `bench_http.py` inside the server's container, as Docker Desktop had stopped forwarding
+the port to Windows; a first run at 32k generated 12.1 t/s (9.0-15.3), a rerun 15.5 t/s (15.2-15.9). Generation over
+longer outputs (the chat test) is slower than in a short profile (21 t/s): the CPU's turbo budget runs out
+([below](#decode-the-experts-on-the-cpu)).
 
 ## Gemma 4 26B-A4B QAT (2026-11-28)
 
@@ -514,4 +522,3 @@ Before the CUDA-core kernels, measured with E2B at 20 W (bench_http, single requ
   147k tokens, more than the model's 131072; for E4B see [Context](#context).
 - The 256-token generation test of `bench_http` reports nonsense with MTP on this server (e.g. 1600 t/s with 1.2 %
   draft acceptance), probably as the prompt ends the answer early: use the chat test.
-

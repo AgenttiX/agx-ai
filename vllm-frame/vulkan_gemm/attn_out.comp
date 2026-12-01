@@ -1,0 +1,26 @@
+#version 450
+// Attention of a prompt chunk, pass 4 of 4 (see attn_qk.comp): the sum of the KS partial outputs of pass 3 times the
+// softmax normalizer, as bf16 (round to nearest even) in vLLM's layout [token][query head][dim], two values per
+// thread. Row r of KV head h is token r / G and query head h * G + r % G.
+
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer Ob { vec2 o2[]; };     // [KS][Hkv][R][D]
+layout(binding = 1) readonly buffer Lb { float invl[]; };  // [Hkv][R]
+layout(binding = 2) writeonly buffer Yb { uint y[]; };     // [T][Hkv * G][D] bf16
+layout(push_constant) uniform PC { uint R, r0, D, KS, Hkv, G; } pc;
+
+uint bf16(float f) {
+  const uint u = floatBitsToUint(f);
+  return (u + 0x7fffu + ((u >> 16) & 1u)) >> 16;
+}
+
+void main() {
+  const uint i = gl_GlobalInvocationID.x, h = gl_WorkGroupID.y, d2 = pc.D / 2;
+  if (i >= pc.R * d2) return;
+  const uint m = i / d2, d = i % d2;
+  vec2 v = vec2(0.0);
+  for (uint ks = 0; ks < pc.KS; ++ks) v += o2[((ks * pc.Hkv + h) * pc.R + m) * d2 + d];
+  v *= invl[h * pc.R + m];
+  const uint row = pc.r0 + m;
+  y[((row / pc.G) * pc.Hkv * pc.G + h * pc.G + row % pc.G) * d2 + d] = bf16(v.x) | (bf16(v.y) << 16);
+}

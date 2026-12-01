@@ -1,3 +1,21 @@
+diff -ruN -x __pycache__ -x '*.so' a/vllm/config/vllm.py b/vllm/config/vllm.py
+--- a/vllm/config/vllm.py
++++ b/vllm/config/vllm.py
+@@ -3143,8 +3143,12 @@
+         if self.is_mm_encoder_only:
+             unsupported.append("multimodal encoder-only instances")
+ 
+-        if self.speculative_config is not None:
+-            unsupported.append("speculative decoding")
++        # agx-frame: Gemma 4's MTP drafter (vllm/v1/worker/cpu/frame_mtp.py).
++        if (
++            self.speculative_config is not None
++            and not self.speculative_config.use_gemma4_mtp()
++        ):
++            unsupported.append("speculative decoding other than Gemma 4 MTP")
+ 
+         if self.model_config is not None:
+             if self.model_config.enable_prompt_embeds:
 diff -ruN -x __pycache__ -x '*.so' a/vllm/_cpu_ops.py b/vllm/_cpu_ops.py
 --- a/vllm/_cpu_ops.py
 +++ b/vllm/_cpu_ops.py
@@ -17,27 +35,27 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/_cpu_ops.py b/vllm/_cpu_ops.py
 +def _cpu_attn_ops(kv_cache_dtype: str):
 +    """The CPU attention ops for a KV cache dtype.
 +
-+    vLLM's own extension has no FP8 KV cache on Arm; the image of vllm-frame
-+    adds one built from the same source with FP8 enabled for Arm.
++    vLLM's own extension has no FP8 or int8 KV cache on Arm; the image of
++    vllm-frame adds one built from the same source with FP8 enabled for Arm
++    and an int8 KV cache with a scale per token and head.
 +    """
 +    if (
-+        kv_cache_dtype.startswith("fp8")
-+        and current_platform.get_cpu_architecture() == CpuArchEnum.ARM
-+    ):
-+        return _load_cpu_attn_fp8()
++        kv_cache_dtype.startswith("fp8") or kv_cache_dtype == "int8_per_token_head"
++    ) and current_platform.get_cpu_architecture() == CpuArchEnum.ARM:
++        return _load_cpu_attn_quant()
 +    return torch.ops._C
 +
 +
 +@cache
-+def _load_cpu_attn_fp8():
++def _load_cpu_attn_quant():
 +    import os
 +
 +    import vllm
 +
 +    torch.ops.load_library(
-+        os.path.join(os.path.dirname(vllm.__file__), "_C_cpu_attn_fp8.abi3.so")
++        os.path.join(os.path.dirname(vllm.__file__), "_C_cpu_attn_quant.abi3.so")
 +    )
-+    return torch.ops._C_cpu_attn_fp8
++    return torch.ops._C_cpu_attn_quant
 +
 +
  def cpu_attn_get_scheduler_metadata(
@@ -70,6 +88,69 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/_cpu_ops.py b/vllm/_cpu_ops.py
          query,
          key_cache,
          value_cache,
+diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/kernels/linear/mixed_precision/dynamic_4bit.py b/vllm/model_executor/kernels/linear/mixed_precision/dynamic_4bit.py
+--- a/vllm/model_executor/kernels/linear/mixed_precision/dynamic_4bit.py
++++ b/vllm/model_executor/kernels/linear/mixed_precision/dynamic_4bit.py
+@@ -1,6 +1,8 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++import os
++from functools import cache
+ 
+ import torch
+ 
+@@ -11,6 +13,29 @@
+ 
+ from .MPLinearKernel import MPLinearKernel, MPLinearLayerConfig
+ 
++# The Vulkan GEMMs of the prompt processing on the Steam Frame's GPU
++# (vllm-frame/vulkan_gemm), loaded with the weights, before torch.compile.
++_FRAME_VK = os.environ.get("VLLM_FRAME_VK", "0") == "1"
++
++
++@cache
++def _frame_vk():
++    """torch.ops.frame_vk, or None. Its adopt() moves a packed weight into
++    Vulkan memory (see compressed_tensors_w4a8_int.py)."""
++    if not _FRAME_VK:
++        return None
++    import vllm
++
++    torch.ops.load_library(
++        os.path.join(os.path.dirname(vllm.__file__), "_C_frame_vk.abi3.so")
++    )
++
++    @torch.library.register_fake("frame_vk::linear")
++    def _(x, w, group_size, in_features, out_features):
++        return x.new_empty((x.shape[0], out_features))
++
++    return torch.ops.frame_vk
++
+ 
+ # This implementation is for the KleidiAI-accelerated w4a8int quantization
+ # scheme on Arm CPUs:
+@@ -138,6 +163,20 @@
+         # Note: these activations will be dynamically quantized to int8 by the kernel.
+ 
+         c = self.config
++        if _FRAME_VK:
++            # Prompts on the GPU, smaller batches (decoding) with KleidiAI. In
++            # float32, so that torch.compile fuses the conversions.
++            return (
++                torch.ops.frame_vk.linear(
++                    x.reshape(-1, x.shape[-1]).to(torch.float32),
++                    getattr(layer, self.w_q_name),
++                    c.group_size,
++                    c.partition_weight_shape[0],
++                    c.partition_weight_shape[1],
++                )
++                .reshape(x.shape[:-1] + (c.partition_weight_shape[1],))
++                .to(x.dtype)
++            )
+         is_groupwise = c.group_size != c.partition_weight_shape[0]
+         # dtype of activations before they get dynamically quantized to int8
+         original_pre_quant_act_dtype = x.dtype
 diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py
 --- a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py
 +++ b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py
@@ -123,7 +204,15 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/com
 diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py b/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py
 --- a/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py
 +++ b/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py
-@@ -143,6 +143,16 @@
+@@ -11,6 +11,7 @@
+     MPLinearLayerConfig,
+     choose_mp_linear_kernel,
+ )
++from vllm.model_executor.kernels.linear.mixed_precision.dynamic_4bit import _frame_vk
+ from vllm.model_executor.layers.quantization.compressed_tensors.schemes import (
+     CompressedTensorsScheme,
+ )
+@@ -143,6 +144,21 @@
  
      def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
          self.kernel.process_weights_after_loading(layer)
@@ -131,8 +220,13 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/com
 +        # the loaded int8 values (1 byte per weight), which never shrinks, so that the weights can be reloaded. Give
 +        # them a storage of their own, and free the retired scales (Gemma 4 E4B on the Arm CPU: 3.9 -> 2.2 GiB).
 +        # The weights can then not be reloaded in place.
++        # With VLLM_FRAME_VK=1, that storage is Vulkan memory, which the GPU reads for prompts and the CPU for
++        # decoding (vllm-frame/vulkan_gemm).
 +        packed = layer.weight_packed
-+        if packed.untyped_storage().nbytes() > packed.numel() * packed.element_size():
++        frame_vk = _frame_vk()
++        if frame_vk is not None:
++            packed.data = frame_vk.adopt(packed.data.contiguous())
++        elif packed.untyped_storage().nbytes() > packed.numel() * packed.element_size():
 +            packed.data = packed.data.clone()
 +        scale = getattr(layer, "weight_scale", None)
 +        if scale is not None and getattr(scale, "retired", False):
@@ -173,9 +267,67 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/utils/cpu_resource_utils.py b/vllm/uti
 diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/attention/backends/cpu_attn.py b/vllm/v1/attention/backends/cpu_attn.py
 --- a/vllm/v1/attention/backends/cpu_attn.py
 +++ b/vllm/v1/attention/backends/cpu_attn.py
-@@ -71,7 +71,11 @@
+@@ -1,7 +1,8 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import functools
+-from dataclasses import dataclass
++import os
++from dataclasses import dataclass, replace
+ from typing import TYPE_CHECKING, ClassVar
+ 
+ if TYPE_CHECKING:
+@@ -39,11 +40,20 @@
+     AttentionSpec,
+     CrossAttentionSpec,
+     KVCacheLayout,
++    KVQuantMode,
+     is_quantized_kv_cache,
+ )
+ 
+ logger = init_logger(__name__)
+ 
++# vllm-frame: the attention of prompt chunks on the Steam Frame's GPU over the
++# int8 KV cache in Vulkan memory (vulkan_gemm), for the layers without a sliding
++# window and chunks of at least FRAME_VK_ATTN_MIN_TOKENS tokens, with the last
++# FRAME_VK_ATTN_CPU_SHARE percent of the tokens on the CPU meanwhile.
++_FRAME_VK = os.environ.get("VLLM_FRAME_VK", "0") == "1"
++_FRAME_VK_ATTN_MIN_TOKENS = int(os.environ.get("FRAME_VK_ATTN_MIN_TOKENS", "128"))
++_FRAME_VK_ATTN_CPU_SHARE = int(os.environ.get("FRAME_VK_ATTN_CPU_SHARE", "30"))
++
+ 
+ class CPUAttentionBackend(AttentionBackend):
+     forward_includes_kv_cache_update: bool = False
+@@ -58,8 +68,22 @@
+         "fp8",
+         "fp8_e4m3",
+         "fp8_e5m2",
++        "int8_per_token_head",
+     ]
+ 
++    @classmethod
++    def customize_spec(cls, spec: AttentionSpec) -> AttentionSpec:
++        """int8_per_token_head: an fp32 scale per token, head and K/V next to
++        the int8 values, as in the Triton backend (the order within a block is
++        the kernel's, see vllm-frame's cpu_attn_quant)."""
++        if (
++            spec.state_content_bytes is not None
++            or spec.kv_quant_mode != KVQuantMode.INT8_PER_TOKEN_HEAD
++        ):
++            return spec
++        content = spec.head_size + spec.head_size_v + 2 * 4
++        return replace(spec, state_content_bytes=content)
++
+     @staticmethod
+     def get_supported_kernel_block_sizes(kv_cache_spec=None) -> list[int | MultipleOf]:
+         return [MultipleOf(32)]
+@@ -70,8 +94,15 @@
+             return True
          if kv_cache_dtype not in cls.supported_kv_cache_dtypes:
              return False
++        if kv_cache_dtype == "int8_per_token_head":
++            # The NEON kernel with SMMLA of vllm-frame's extension
++            return current_platform.get_cpu_architecture() == CpuArchEnum.ARM
          # Mirrors the FP8 ISA requirement enforced in _get_attn_isa.
 -        return torch.cpu._is_amx_tile_supported() or torch.cpu._is_avx512_supported()
 +        return (
@@ -186,10 +338,124 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/attention/backends/cpu_attn.py b/vl
  
      @classmethod
      def get_supported_head_sizes(cls) -> list[int]:
-@@ -548,6 +552,10 @@
+@@ -448,6 +479,14 @@
+             torch.float32,
+         ]:
+             self.sinks = self.sinks.to(torch.float32)
++        if (
++            _FRAME_VK
++            and not is_encoder_attention
++            and self._frame_vk_attention(
++                layer, query, key_cache, value_cache, output, attn_metadata
++            )
++        ):
++            return output
+         ops.cpu_attention_with_kv_cache(
+             query=query[:num_actual_tokens],
+             key_cache=key_cache,
+@@ -471,6 +510,94 @@
+ 
+         return output
+ 
++    def _frame_vk_attention(
++        self,
++        layer: AttentionLayer,
++        query: torch.Tensor,
++        key_cache: torch.Tensor,
++        value_cache: torch.Tensor,
++        output: torch.Tensor,
++        attn_metadata: CPUAttentionMetadata,
++    ) -> bool:
++        """The attention of a prompt chunk on the GPU (vllm-frame), or False.
++
++        The sliding-window layers attend to few keys, for which the CPU is as
++        fast. With one sequence, the CPU computes its last tokens meanwhile.
++        """
++        n = attn_metadata.num_actual_tokens
++        if (
++            n < _FRAME_VK_ATTN_MIN_TOKENS
++            or self.sliding_window != -1
++            or self.kv_cache_dtype != "int8_per_token_head"
++            or self.alibi_slopes is not None
++            or self.sinks is not None
++            or attn_metadata.dynamic_causal is not None
++            or attn_metadata.causal is not True
++        ):
++            return False
++        n_cpu = 0
++        if attn_metadata.query_start_loc.numel() == 2:
++            n_cpu = n * _FRAME_VK_ATTN_CPU_SHARE // 100
++        n_gpu = n - n_cpu
++        query_start_loc = attn_metadata.query_start_loc
++        seq_lens = attn_metadata.seq_lens
++        if n_cpu:
++            query_start_loc = torch.tensor([0, n_gpu], dtype=torch.int32)
++            seq_lens = seq_lens - n_cpu
++        if not torch.ops.frame_vk.attention(
++            query[:n_gpu],
++            key_cache,
++            value_cache,
++            output[:n_gpu],
++            query_start_loc,
++            seq_lens,
++            attn_metadata.block_table,
++            self.scale,
++            self.sliding_window,
++            self.logits_soft_cap,
++            True,
++        ):
++            return False
++        try:
++            if n_cpu:
++                query_start_loc = torch.tensor([0, n_cpu], dtype=torch.int32)
++                scheduler_metadata = ops.cpu_attn_get_scheduler_metadata(
++                    num_reqs=1,
++                    num_heads=self.num_heads,
++                    num_kv_heads=self.num_kv_heads,
++                    head_dim=self.head_size,
++                    seq_lens=attn_metadata.seq_lens,
++                    dtype=query.dtype,
++                    query_start_loc=query_start_loc,
++                    causal=True,
++                    sliding_window_size=self.sliding_window,
++                    isa=layer.isa,  # type: ignore
++                    enable_kv_split=envs.VLLM_CPU_ATTN_SPLIT_KV,
++                    kv_cache_dtype=self.kv_cache_dtype,
++                )
++                ops.cpu_attention_with_kv_cache(
++                    query=query[n_gpu:n],
++                    key_cache=key_cache,
++                    value_cache=value_cache,
++                    output=output[n_gpu:n],  # type: ignore
++                    query_start_loc=query_start_loc,
++                    seq_lens=attn_metadata.seq_lens,
++                    scale=self.scale,
++                    causal=True,
++                    alibi_slopes=None,
++                    sliding_window=self.sliding_window,
++                    block_table=attn_metadata.block_table,
++                    softcap=self.logits_soft_cap,
++                    scheduler_metadata=scheduler_metadata,
++                    s_aux=None,
++                    k_scale=layer._k_scale_float,
++                    v_scale=layer._v_scale_float,
++                    kv_cache_dtype=self.kv_cache_dtype,
++                )
++        finally:
++            torch.ops.frame_vk.attention_wait()
++        return True
++
+     def do_kv_cache_update(
+         self,
+         layer: torch.nn.Module,
+@@ -548,6 +675,14 @@
      supports_riscv = arch == CpuArchEnum.RISCV
      supports_vsx = arch == CpuArchEnum.POWERPC
      supports_avx512 = torch.cpu._is_avx512_supported()
++    if kv_cache_dtype == "int8_per_token_head":
++        if not supports_arm:
++            raise NotImplementedError("The int8 KV cache on CPU requires Arm.")
++        return "neon"
 +    if fp8_kv and supports_arm:
 +        # The NEON FMLA kernels with an FP8 decode, from the separate
 +        # extension of vllm-frame (see _cpu_ops._cpu_attn_ops).
@@ -289,6 +555,208 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/sample/ops/topk_topp_sampler.py b/v
  def apply_top_k_only(logits: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
      """Apply top-k mask to the logits.
  
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.py b/vllm/v1/worker/cpu/standalone_model_runner.py
+--- a/vllm/v1/worker/cpu/standalone_model_runner.py
++++ b/vllm/v1/worker/cpu/standalone_model_runner.py
+@@ -43,7 +43,7 @@
+     UniformTypeKVCacheSpecs,
+     get_block_table_width,
+ )
+-from vllm.v1.outputs import ECConnectorOutput, ModelRunnerOutput
++from vllm.v1.outputs import DraftTokenIds, ECConnectorOutput, ModelRunnerOutput
+ from vllm.v1.watermarking import create_watermarker
+ from vllm.v1.worker.cpu.attn_utils import (
+     FastPrefillHelper,
+@@ -208,6 +208,18 @@
+         self.kv_connector: KVConnector = NO_OP_KV_CONNECTOR
+         self.execute_model_state: ExecuteModelState | None = None
+ 
++        # Speculative decoding with Gemma 4's MTP drafter (agx-frame, frame_mtp.py).
++        self.speculator = None
++        self.num_speculative_steps = vllm_config.num_speculative_tokens or 0
++        self.draft_tokens = torch.full(
++            (self.max_num_reqs, max(1, self.num_speculative_steps)), -1, dtype=torch.int64
++        )
++        # Requests with logprobs or structured output get no drafts.
++        self.no_draft = np.zeros(self.max_num_reqs, dtype=bool)
++        self.batch_num_drafts: np.ndarray | None = None
++        self.batch_block_tables: tuple[torch.Tensor, ...] | None = None
++        self.draft_token_ids: DraftTokenIds | None = None
++
+         set_offloader(create_offloader(self.vllm_config.offload_config))
+ 
+     def update_max_model_len(self, max_model_len: int) -> None:
+@@ -247,6 +259,11 @@
+                 self.model = self.load_lora_model(
+                     self.model, self.vllm_config, self.device
+                 )
++            if self.vllm_config.speculative_config is not None:
++                from vllm.v1.worker.cpu.frame_mtp import CPUGemma4MTP
++
++                self.speculator = CPUGemma4MTP(self.vllm_config, self.device)
++                self.speculator.load_model(self.model)
+         time_after_load = time.perf_counter()
+ 
+         self.model_memory_usage = m.consumed_memory
+@@ -330,7 +347,11 @@
+         return self.model
+ 
+     def get_draft_model(self) -> torch.nn.Module | None:
+-        return None
++        return None if self.speculator is None else self.speculator.model
++
++    def take_draft_token_ids(self) -> DraftTokenIds | None:
++        draft_token_ids, self.draft_token_ids = self.draft_token_ids, None
++        return draft_token_ids
+ 
+     def reload_weights(
+         self,
+@@ -404,6 +425,8 @@
+                 self.vllm_config,
+                 self.device,
+             )
++        if self.speculator is not None:
++            self.speculator.init_attn_groups(self.attn_groups)
+ 
+         self.block_tables = CPUBlockTables(
+             block_sizes=block_sizes,
+@@ -580,6 +603,10 @@
+     def warming_up_model(self) -> None:
+         logger.info("Warming up model for the compilation...")
+         self.profile_run()
++        if self.speculator is not None:
++            self.speculator.dummy_run(
++                1, self.model_config.get_hidden_size(), self.model_config.dtype
++            )
+         logger.info("Warming up done.")
+ 
+     def reset_mm_cache(self) -> None:
+@@ -678,6 +705,11 @@
+             if self.is_last_pp_rank and new_req_data.sampling_params is not None:
+                 assert self.sampler is not None
+                 self.sampler.add_request(req_index, new_req_data.sampling_params)
++                params = new_req_data.sampling_params
++                self.no_draft[req_index] = (
++                    params.logprobs is not None
++                    or params.structured_outputs is not None
++                )
+                 assert self.prompt_logprobs_worker is not None
+                 self.prompt_logprobs_worker.add_request(
+                     req_id, req_index, new_req_data.sampling_params
+@@ -809,6 +841,28 @@
+             num_reqs + 1, dtype=torch.int32, device=self.device
+         )
+         cu_num_logits_np = cu_num_logits.numpy()
++        num_logits = num_reqs
++        self.batch_num_drafts = None
++        draft_tokens = scheduler_output.scheduled_spec_decode_tokens
++        if draft_tokens:
++            num_drafts = np.zeros(num_reqs, dtype=np.int32)
++            for i, req_id in enumerate(req_ids):
++                drafts = draft_tokens.get(req_id)
++                if drafts:
++                    num_drafts[i] = len(drafts)
++                    self.draft_tokens[idx_mapping_np[i], : len(drafts)] = torch.tensor(
++                        drafts
++                    )
++            if num_drafts.any():
++                from vllm.v1.worker.cpu.frame_mtp import expand_for_drafts
++
++                self.batch_num_drafts = num_drafts
++                expanded = expand_for_drafts(idx_mapping, num_drafts)
++                cu_num_logits = expanded["cu_num_logits"]
++                cu_num_logits_np = expanded["cu_num_logits_np"]
++                expanded_idx_mapping = expanded["expanded_idx_mapping"]
++                expanded_local_pos = expanded["expanded_local_pos"]
++                num_logits = int(cu_num_logits_np[-1])
+ 
+         query_start_loc = self.input_buffers.query_start_loc[: num_reqs + 1]
+         query_start_loc_np = query_start_loc.numpy()
+@@ -841,9 +895,11 @@
+             query_start_loc,
+             seq_lens,
+             self.req_states.prefill_len,
+-            self.req_states.last_sampled_tokens[:, :0],
++            self.draft_tokens
++            if self.batch_num_drafts is not None
++            else self.req_states.last_sampled_tokens[:, :0],
+             cu_num_logits,
+-            num_reqs,
++            num_logits,
+             self.model_state.num_new_sampled_tokens_per_step,
+         )
+ 
+@@ -912,6 +968,7 @@
+             input_batch.positions,
+             num_tokens_padded=input_batch.num_tokens_after_padding,
+         )
++        self.batch_block_tables = block_tables
+         return block_tables, slot_mappings
+ 
+     def prepare_dummy_attn(
+@@ -948,7 +1005,29 @@
+             )
+ 
+         assert self.sampler is not None
+-        sampler_output = self.sampler(logits, input_batch)
++        num_drafts = self.batch_num_drafts
++        if num_drafts is None:
++            sampler_output = self.sampler(logits, input_batch)
++        else:
++            from vllm.v1.worker.cpu import frame_mtp
++
++            if grammar_output is not None or self.sampler.get_logprobs_dims(
++                input_batch.idx_mapping_np
++            ):
++                # Sample from the first row of each request, as without drafts.
++                first = torch.from_numpy(input_batch.cu_num_logits_np[:-1]).long()
++                sampler_output = self.sampler(
++                    logits[first], frame_mtp.first_rows_batch(input_batch)
++                )
++                sampler_output.num_rejected = torch.where(
++                    sampler_output.num_sampled > 0,
++                    torch.from_numpy(num_drafts),
++                    sampler_output.num_rejected,
++                )
++            else:
++                sampler_output = frame_mtp.rejection_sample(
++                    self.sampler, logits, input_batch, num_drafts
++                )
+         return sampler_output, sampler_output.num_sampled, sampler_output.num_rejected
+ 
+     def postprocess_sampled(
+@@ -1031,6 +1110,7 @@
+         )
+         num_active_loras = 0
+         if dummy_run:
++            self.batch_num_drafts = None
+             input_batch = InputBatch.make_dummy(
+                 num_reqs,
+                 num_tokens,
+@@ -1262,6 +1342,23 @@
+             input_batch.query_start_loc,
+         )
+ 
++        if self.speculator is not None:
++            assert self.batch_block_tables is not None
++            drafts = self.speculator.propose(
++                input_batch,
++                hidden_states,
++                num_sampled,
++                num_rejected,
++                self.req_states.last_sampled_tokens,
++                self.batch_block_tables,
++                self.kv_cache_config,
++            )
++            drafts[torch.from_numpy(self.no_draft[input_batch.idx_mapping_np])] = -1
++            self.draft_token_ids = DraftTokenIds(
++                input_batch.req_ids,
++                [[t for t in row if t >= 0] for row in drafts.tolist()],
++            )
++
+         model_runner_output.ec_connector_output = ec_connector_output
+         if (
+             envs.VLLM_RAISE_ON_LOGIT_NANS
 diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu_worker.py b/vllm/v1/worker/cpu_worker.py
 --- a/vllm/v1/worker/cpu_worker.py
 +++ b/vllm/v1/worker/cpu_worker.py
@@ -350,3 +818,23 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu_worker.py b/vllm/v1/work
 +        format_gib(collapsed),
 +        format_gib(failed),
 +    )
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/utils.py b/vllm/v1/worker/utils.py
+--- a/vllm/v1/worker/utils.py
++++ b/vllm/v1/worker/utils.py
+@@ -627,6 +627,16 @@
+ 
+ 
+ def _allocate_kv_cache_buffer(raw_size: int, device: torch.device) -> torch.Tensor:
++    if device.type == "cpu":
++        # vllm-frame: with VLLM_FRAME_VK=1, the KV cache in Vulkan memory, which
++        # the Steam Frame's GPU reads for the attention of prompts (vulkan_gemm).
++        from vllm.model_executor.kernels.linear.mixed_precision.dynamic_4bit import (
++            _frame_vk,
++        )
++
++        frame_vk = _frame_vk()
++        if frame_vk is not None:
++            return frame_vk.kv_buffer(raw_size)
+     # wvSplitKrc's process-lifetime static workspaces
+     # (csrc/rocm/skinny_gemms_wvsplitkrc.cu) are created lazily on the first
+     # qualifying GEMM. Force that now, before

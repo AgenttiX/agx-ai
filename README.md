@@ -50,7 +50,7 @@ These are the configurations that run the local LLMs.
 - [vLLM](https://vllm.ai/)
   - [Optimizations tried in this repository](vllm/OPTIMIZATIONS.md) (Claude Code skill: `/optimize-vllm`)
   - [AMD Radeon VII (16 GB): custom ROCm container](vllm-radeon-vii/README.md)
-  - [NVIDIA RTX 3070 (8 GB)](vllm-rtx3070/README.md)  
+  - [NVIDIA RTX 3070 (8 GB)](vllm-rtx3070/README.md)
   - [NVIDIA RTX 3090 (24 GB)](vllm-rtx3090/README.md)
   - [NVIDIA RTX 3090 (24 GB): HyperQwen (Qwen3.8-27B)](vllm-rtx3090-hyperqwen/README.md)
   - [NVIDIA RTX 3090 (24 GB): Qwen3.8-Flash-Next with custom container](vllm-rtx3090-flash-next)
