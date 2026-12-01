@@ -492,6 +492,49 @@ tokens long, so the chunks are 2112 instead of 3264 tokens, and 16384 tokens of 
 - RAM: 21.3 GB for the container, of which 17.4 GiB are the pinned experts and embedding, plus the 2 GiB of CPU KV
   cache.
 
+## The Intel iGPU (not used)
+
+Measured on 2026-12-01 with the probe of [`../vllm-t550/igpu`](../vllm-t550/igpu/README.md), to see whether the UHD
+620 could help any of the three models. Under Linux, none of the T550's obstacles apply: there is no cap on the pinned
+memory, a kernel launch takes 37 µs, and the iGPU does not fall asleep between the layers. The limit here is the
+package's power budget (25 W sustained, 29 W short term), which the iGPU shares with the CPU cores.
+
+- **Runtime:** Intel's current OpenCL runtime (`intel-opencl-icd` 26.05) no longer supports Gen 9. The last one that
+  does, `intel-opencl-icd-legacy` 24.35.30872.45 (Ubuntu 26.04's package; also the newest tag of Intel's legacy
+  branch), works on the host and in the probe's container.
+- **The iGPU** (`clpeak`): 419 GFLOPS FP32, 801 GFLOPS FP16, 123 GIOPS int32, 367 GIOPS int16, 138 GIOPS int8, and
+  25-30 GB/s of the 38.4 GB/s of the DDR4-2400. Gen 9 has no DP4A, so the probe's kernel uses 16-bit multiply-adds
+  (`-DNO_DP4A`), which give the CPU reference's results within 3e-7.
+
+**Decode.** One MoE layer of Gemma 4 26B-A4B for one token (8 experts, 26.8 MB of q4_0 weights read from RAM), on the
+CPU (the dp4a CPU kernel of the server, 4 threads, `agx_ai/vllm/bench_dp4a_cpu_moe.py`) and on the iGPU (zero-copy
+from host memory):
+
+| Per layer | Alone | With the other one running |
+|---|---|---|
+| CPU, 8 experts | 1.3-1.5 ms (1.8-1.9 ms sustained over 20 s) | 3.2-3.4 ms (4.5 ms sustained), the iGPU computing back to back |
+| iGPU, 8 experts | 1.27-1.43 ms of kernels; 1.6 ms per call back to back, 1.8 ms with 1.7 ms pauses (the GPU's part of a decode layer), ~2.0 ms sustained | 2.2-2.5 ms |
+| Split, CPU's 5 experts | 0.9-1.0 ms (1.2 ms sustained) | **1.5-1.7 ms (2.2 ms sustained)** |
+| Split, iGPU's 3 experts (1.7 ms pauses) | 0.88-0.99 ms | 1.03-1.17 ms |
+
+A layer split between the two thus takes 1.5-2.2 ms, more than the CPU alone (1.3-1.9 ms): while the iGPU computes,
+it runs at 700-900 of its 1150 MHz, and the CPU cores fall from 2.1-3.4 to 1.5-1.6 GHz. Both together read only ~17
+GB/s sustained, less than the RAM gives, so the power budget sets the limit, not the RAM. The iGPU also has a fixed
+cost of ~0.35 ms per call (its 3 experts took half the time of all 8), which would weigh more in Qwen3.6-35B-A3B's
+smaller layers (0.7-0.8 ms on the CPU, 40 layers).
+
+**Prefill** (not measured, estimated): the GPU copies the experts over PCIe, so the iGPU could only take a share of
+them, computed in place. Without DP4A, its peak of ~180 G 16-bit multiply-adds per second (at 1150 MHz; 700-900 MHz
+under load) would give each 512-token chunk of 26B-A4B a share like the CPU's, which already takes one in these chunks
+and would lose its power to the iGPU. Each of Qwen's 3264-token chunks uses every weight ~100 times, so even an
+iGPU at half of its peak would take ~10 % of the experts, ~5 % of the prefill, at the cost of a batched OpenCL MoE
+GEMM, a third share in the balance of `dp4a_w4a8_cpu.cpp`, and the OpenCL runtime and `/dev/dri` in the container.
+
+**E2B** runs entirely on the MX150, which beats the iGPU in compute and in memory bandwidth (48 GB/s), and a handoff
+between them in every layer would cost more than the iGPU could give.
+
+So the iGPU is not used. It still helps by driving the display, which leaves all of the MX150's memory to vLLM.
+
 ## Not tried
 
 - Qwen3.6-35B-A3B: the vision tower on the CPU (`QWEN38_VISION_DEVICE=cpu`, ~1.8 GB of RAM in FP32, which is

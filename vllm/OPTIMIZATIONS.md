@@ -687,7 +687,12 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   caps the pinned memory of all devices together at half the RAM (the experts pinned for CUDA count again: 5 of 30
   layers fit), the iGPU took ~60-70 ms to wake up after the idle rest of each step (chat 17.5 -> 11.5-13.1 t/s), and
   the CPU computes a layer in ~1.0 ms in the server anyway. Details:
-  [`vllm-t550/README.md`](../vllm-t550/README.md#the-intel-igpu-not-used).
+  [`vllm-t550/README.md`](../vllm-t550/README.md#the-intel-igpu-not-used). On the T480 (UHD 620, Gen 9.5, Linux;
+  2026-12-01, measured), neither problem appeared, but the iGPU shares the package's 25 W with the CPU: a layer
+  split between them (5 experts on the CPU, 3 on the iGPU) took 1.5-2.2 ms, more than the CPU alone (1.3-1.9 ms),
+  as the cores fell to 1.5-1.6 GHz while the iGPU computed. Gen 9 has no DP4A (16-bit multiply-adds instead), and
+  needs `intel-opencl-icd-legacy` (24.35). Details:
+  [`vllm-t480/README.md`](../vllm-t480/README.md#the-intel-igpu-not-used).
 - **Prompt lookup with CPU experts does not pay off** (2026-12-01, measured, Gemma 4 26B-A4B): the CPU kernel took
   1.0 / 2.9 ms per layer for 1 / 4 tokens, so even a 2.3k-token verbatim copy (79 % of 3 drafts accepted) gained
   only 20 % (16.8 -> 20.1 t/s), while chat fell from 17.3 to 6.5-7.2 t/s: vLLM 0.34's V2 model runner implements
