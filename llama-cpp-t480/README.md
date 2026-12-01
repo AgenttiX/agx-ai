@@ -1,6 +1,6 @@
 # llama.cpp on the ThinkPad T480
 
-Runs Gemma 4 26B-A4B QAT (the default) and Qwen3.6-35B-A3B with llama.cpp on the ThinkPad T480 (Kubuntu 26.04.1 LTS):
+Runs Gemma 4 26B-A4B QAT (the default of this preset) and Qwen3.6-35B-A3B with llama.cpp on the ThinkPad T480 (Kubuntu 26.04.1 LTS):
 Intel Core i7-8550U (4 cores, 8 threads, Kaby Lake R), Intel UHD Graphics 620, 32 GB DDR4-2400 (dual channel),
 NVIDIA GeForce MX150 (2 GB GDDR5, Pascal GP108, PCIe 3.0 x4, driver 580 / CUDA 13.0).
 The model runs on the CPU, and the MX150 is used for the attention and for prompt processing.
@@ -10,7 +10,8 @@ The model runs on the CPU, and the MX150 is used for the attention and for promp
 | `google/gemma-4-26b-a4b-qat`: [unsloth/gemma-4-26B-A4B-it-qat-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF) UD-Q4_K_XL, no MTP | 26624 | 1879 MiB peak | ~15.6 GB (14 GB of it page cache) | chat 5.4 t/s, 4.8 t/s at 16k tokens of context | 83 t/s (4k-token prompt), 52 t/s (25k) | Vision encoder on the CPU: ~100 s for a 1280x960 image, ~22 s for a small one. For short prompts, `no-host` generates faster, see [below](#when-this-configuration-is-faster) |
 | `qwen/qwen3.6-35b-a3b`: [bartowski/Qwen_Qwen3.6-35B-A3B-GGUF](https://huggingface.co/bartowski/Qwen_Qwen3.6-35B-A3B-GGUF) IQ4_XS, no MTP, loaded on request | 24576 | 1864 MiB peak | ~20 GB (the memory-mapped GGUF) | chat 7.2 t/s, 6.8 / 6.6 t/s at 6.4k / 14k tokens | 94 t/s (2.3k), 98 t/s (6.4k), 87 t/s (14k), 86 t/s (23k) | **vLLM generates 1.6-1.7 times as fast** ([`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b): chat 11.5-12.2 t/s) and processes prompts 1.15-1.25 times as fast, with 16384 tokens of context; [below](#qwen36-35b-a3b-2026-12-01) |
 
-Build b12843 (`server-cuda-b12843`, 2026-11-29). vLLM, built for Pascal in [`../vllm-t480`](../vllm-t480/README.md),
+Since 2026-12-01, the laptop runs [`../vllm-t480`](../vllm-t480/README.md) instead (Qwen3.6-35B-A3B by default),
+and this configuration is the alternative for more context or images. Build b12843 (`server-cuda-b12843`, 2026-11-29). vLLM, built for Pascal in [`../vllm-t480`](../vllm-t480/README.md),
 generates 26B-A4B 1.5-1.9 times as fast (11.1 t/s, chat 10.1 t/s, with the experts on the CPU for decode) but holds
 only 16384 tokens of context, and processes 4k-token prompts ~6 % slower (78.3 t/s, 2026-12-01).
 

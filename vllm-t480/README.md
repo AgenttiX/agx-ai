@@ -1,10 +1,10 @@
 # vLLM on the ThinkPad T480 (GeForce MX150, Pascal)
 
 vLLM v0.34.0 built for the NVIDIA GeForce MX150 (2 GB, Pascal GP108, sm_61) of the ThinkPad T480, with the patches
-of the generic image ([`../vllm`](../vllm/README.md)), for Gemma 4 26B-A4B QAT
-([`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml), the default), E2B QAT
-([`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml)) and Qwen3.6-35B-A3B
-([`config-qwen3.6-35b-a3b.yaml`](config-qwen3.6-35b-a3b.yaml)).
+of the generic image ([`../vllm`](../vllm/README.md)), for Qwen3.6-35B-A3B
+([`config-qwen3.6-35b-a3b.yaml`](config-qwen3.6-35b-a3b.yaml), the default), Gemma 4 26B-A4B QAT
+([`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml)) and E2B QAT
+([`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml)).
 
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
@@ -12,8 +12,10 @@ of the generic image ([`../vllm`](../vllm/README.md)), for Gemma 4 26B-A4B QAT
 | `google/gemma-4-e2b-qat`: Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 65536 | 1919 MiB peak | 6.0 GiB (2.7 GiB of it the pinned embeddings) + 2 GiB of CPU KV cache | chat **34.0 t/s**, **27.3 / 21.4 / 16.6 t/s** at 6.4k / 16k / 32k tokens | 286-315 t/s (4k), 231-251 t/s (6.4k), 164-171 t/s (16k), 112-115 t/s (32k), 70 t/s (64k) | A conversation evicted from the GPU comes back from RAM in 0.7 s instead of 62 s (12k tokens). **llama.cpp processes prompts ~2.1 times as fast** on this GPU (658 t/s at 4k, 344 at 16k), vLLM generates 15-30 % faster (llama.cpp with MTP: chat 26.6 t/s, 22.7 / 19.0 t/s at 6.4k / 16k), [below](#vllm-or-llamacpp) |
 | `qwen/qwen3.6-35b-a3b`: Qwen3.6-35B-A3B, int4 (group 32) from BF16 for the dp4a kernels, experts in RAM, no MTP | 16384 | 1943 MiB peak | 21.3 GB (17.4 GiB of it the pinned experts and embedding) + 2 GiB of CPU KV cache | chat **11.5-12.2 t/s** (13.7 without the CPU KV cache), 11.0 / 9.9 t/s at 6.4k / 14k tokens | 98 t/s (2.3k), 121 t/s (6.4k), 109-111 t/s (14k) | Decode: the experts on the CPU; prefill: the experts copied over PCIe, the Gated DeltaNet layers with the recurrent kernel of `vllm.patch`. A conversation evicted from the GPU comes back from RAM in 8.7 s instead of 68 s (8k tokens). **Generates 1.6-1.7 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen36-35b-a3b-2026-12-01): chat 7.2 t/s), and processes prompts 1.15-1.25 times as fast; llama.cpp holds 24576 tokens |
 
-The production configuration of this laptop is still [`../llama-cpp-t480`](../llama-cpp-t480/README.md) (26B-A4B
-with 26624 tokens of context); vLLM and llama.cpp use the same port (9931), so only one of them runs at a time.
+This is the production configuration of this laptop since 2026-12-01 (Qwen3.6-35B-A3B by default, Gemma 4 26B-A4B
+as the alternative), as it generates both 1.5-1.9 times as fast as [`../llama-cpp-t480`](../llama-cpp-t480/README.md),
+which holds more context (24576 and 26624 tokens) and takes images. vLLM and llama.cpp use the same port (9931), so
+only one of them runs at a time.
 
 - [Dockerfile](Dockerfile): vLLM built from source for Pascal, with [pascal.patch](pascal.patch),
   [triton-pascal.patch](triton-pascal.patch) and the patches of the generic image. Published as
