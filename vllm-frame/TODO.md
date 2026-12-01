@@ -1,48 +1,57 @@
 # TODO: vLLM on the Steam Frame
 
-Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-11-30). The
-measurements behind the estimates are in the [README](README.md). Even with the first item, llama.cpp on the GPU
-([../llama-cpp-frame](../llama-cpp-frame), 14.6 t/s, 64k tokens of context in 6.4 GiB) will probably stay the better
-choice on the Frame.
+Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-12-01). The
+measurements behind the estimates are in the [README](README.md). With MTP, vLLM generates faster than llama.cpp on the
+GPU ([../llama-cpp-frame](../llama-cpp-frame), chat 14.1 t/s), but llama.cpp needs ~3 GiB less memory for a larger
+context (64k tokens in 6.4 GiB).
 
 ## Optimizations
 
 The [profile](README.md#profile-of-a-decoding-step-2026-11-30) of 2026-11-30 showed that ~76 % of a decoding step is
-reading the int4 weights at the speed the CPU cluster gets from DRAM, and the rest is spread over small items.
+reading the int4 weights at the speed the CPU cluster gets from DRAM. Done since: the int8 KV cache, the GEMMs and
+attention of prompts on the GPU, and speculative decoding with the MTP drafter
+([MTP](README.md#speculative-decoding-with-the-mtp-drafter-2026-12-01)), which made chat 66 % faster.
 
-1. **Speculative decoding** (days, uncertain). Verifying 2-3 drafted tokens costs KleidiAI's GEMVs no more than one
-   token (395-402 µs vs 395 µs per 10240 x 2560 matrix from DRAM), so Google's MTP drafter could give a gain like
-   llama.cpp's (+22 % on the GPU with MTP 1). vLLM supports it on Arm only with Triton: with `triton-cpu`'s aarch64
-   wheel, vLLM switches to its regular model runner, but `triton-cpu` could not compile its vocabulary-wide sampling
-   kernels (`_bias_kernel`, `_temperature_kernel`) in reasonable time and memory
-   ([Speculative decoding](README.md#speculative-decoding-with-triton-cpu-2026-11-30)). Next steps: PyTorch versions
-   of those kernels on the CPU (vLLM's `v1/worker/gpu/sample/`), a `CC` wrapper for GCC's missing CPU detection, the
-   Triton compile cache in the image (~45 s per kernel at the first start), and the memory with the drafter (the
-   regular runner takes ~0.6 GiB more). Or port the speculative decoding into the standalone runner.
-2. **A GEMV kernel closer to the CPU's bandwidth** (days, uncertain): KleidiAI's kernel reads 33 GB/s from DRAM, plain
-   reads reach 44 GB/s, so at most ~25 % of the GEMVs (~17 ms of ~90 ms per step), e.g. with software prefetching
-   and a split of the rows that gives the X4 a larger share than the A720s.
-3. **An int8 KV cache with a scale per token and head** (several days): the design is in
-   [INT8_ATTENTION.md](INT8_ATTENTION.md). It would help only at long contexts (the attention is ~40 % of a token at
-   47.5k tokens) and halve the KV memory, like FP8 but with less quality loss.
-4. **Prompt processing** (68 t/s vs llama.cpp's 132 t/s on the GPU at 16k tokens): without a GPU backend for vLLM
-   there is no large gain left; the prefill chunk is already tuned. Offloading the linear layers of a prompt chunk to
-   Vulkan GEMMs could make prompts ~2-3x faster, but that is most of a Vulkan backend for vLLM.
+1. **Memory for MTP** (hours). MTP costs ~0.65 GiB, of which the drafter's weights are only 0.16 GB; the API server
+   process alone grew by ~0.4 GiB with the speculative configuration, for an unknown reason. Finding it would give
+   back headroom next to SteamVR, and perhaps room for 3 drafted tokens (edits +20 %).
+2. **The rest of a speculative step** (hours, ~10 %): of 124.5 ms per step with 2 drafted tokens, the lm_head over
+   3 rows and the sampling take 16.4 ms and the two draft steps 8.3 ms, ~3.5 ms of it in the drafter's centroid
+   top-k and Python overhead.
+3. **Prompt processing** (days, uncertain): 191-195 t/s for 2048 tokens (llama.cpp on the GPU: 216-228). The GEMMs
+   reach 2.0-2.3 TOPS; the remaining ~35 % of a chunk on the CPU could only overlap with the GPU through a pipelined
+   forward pass over two halves of the chunk. See [vulkan_gemm](vulkan_gemm/README.md#not-tried).
 
 ## Smaller open questions
 
-- Prompt speed at depth with a prefill chunk of 512 vs 1024 tokens.
-- Why `MADV_COLLAPSE` failed for 3.1 GiB of the 5 GiB of weights and KV cache ([Huge pages](README.md#huge-pages)).
-- The vision and audio towers (0.9 GiB in FP16), which would not fit next to the model as the memory is now.
-- Propose the FP8 KV cache port of [cpu_attn_fp8](cpu_attn_fp8/README.md) to vLLM: it only removes the x86-only
-  restriction, and the separate extension would then be unnecessary.
+- Why the API server process is ~0.4 GiB larger with the speculative configuration (see item 1 above).
+- The vision and audio towers (0.9 GiB in BF16): the server did not start with them even without MTP (`MemAvailable`
+  0.61 GiB while loading); they would need the towers quantized or loaded on demand.
+- A larger context with the int8 cache (1 GiB: ~110k tokens): ~0.85 GiB of `MemAvailable` would be left with MTP.
+- Propose the FP8 and int8 KV caches of [cpu_attn_quant](cpu_attn_quant/README.md) to vLLM: the FP8 port only
+  removes the x86-only restriction, the int8 one adds a kernel; the separate extension would then be unnecessary.
+  Likewise the MTP support of the standalone CPU runner.
 
 ## Maintenance
 
 - Check the first GitHub Actions run of the image after the FP8 extension and the build from the repository root
-  (2026-11-29): both were only built locally.
+  (2026-11-29), the int8 KV cache (2026-11-30, `+i8mm`) and the GPU prompts and attention (2026-12-01, the Turnip,
+  glslang and libdrm builds, ~15 min more) and MTP (2026-12-01): they were only built locally. Until the new image is
+  pulled, [config.yaml](config.yaml)'s `int8_per_token_head` and `speculative-config` fail with the old one (which
+  ignores `VLLM_FRAME_VK=1`). The drafter must be downloaded to `~/.cache/vllm-models` (see config.yaml).
 
 ## Not planned
+
+- A GEMV kernel closer to the CPU's bandwidth: KleidiAI reads its packed weights (with the scales) at ~37 GB/s, not
+  33 GB/s as first counted, and a prototype with software prefetching and a larger share of the rows for the X4 was
+  not faster ([A faster GEMV](README.md#a-faster-gemv-2026-11-30)); at most ~15 % of the GEMVs are left to plain
+  reads (44 GB/s).
+- Signed int8 x int8 dot products in the shaders: slower with this Turnip (2026-12-01).
+- The small per-layer GEMMs on the CPU, prefill chunks of 512 or 2048 tokens: slower (2026-12-01).
+- Huge pages: `MADV_COLLAPSE` fails with `ENOMEM` for fragmented memory, does not apply to the Vulkan memory of the
+  GPU path, and gave no speed when it worked (2026-12-01).
+- 16-bit probabilities in the int8 attention (two `USMMLA`s): the kernel's error comes mostly from the int8 queries,
+  and prefill was 10-30 % slower ([cpu_attn_quant](cpu_attn_quant/README.md#kernel-measurements)).
 
 - Building vLLM's `cpu_gemm_wna16` for Arm (W4A16 instead of W4A8): it reads the same int4 weights, and decoding is
   bound by reading them ([Profile](README.md#profile-of-a-decoding-step-2026-11-30)).

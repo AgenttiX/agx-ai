@@ -37,6 +37,7 @@ These are the configurations that run the local LLMs.
   - [NVIDIA T550 Laptop GPU (4 GB) with for Docker Desktop on Windows](llama-cpp-t550/README.md)
   - [ThinkPad L14 Gen 5 (Intel Core Ultra 5 125U) iGPU](llama-cpp-l14/README.md)
   - [ThinkPad T480 (Intel Core i7-8550U, NVIDIA GeForce MX150 2 GB) CPU + dGPU config](llama-cpp-t480/README.md)
+    (the alternative to the default [vLLM config](vllm-t480/README.md))
 - [LM Studio](https://lmstudio.ai/)
   - Much easier to set up than llama.cpp or vLLM, but not as optimized.
     Depending on the hardware, you may get multiple times the performance (tokens/s)
@@ -54,6 +55,7 @@ These are the configurations that run the local LLMs.
   - [NVIDIA RTX 3090 (24 GB): HyperQwen (Qwen3.8-27B)](vllm-rtx3090-hyperqwen/README.md)
   - [NVIDIA RTX 3090 (24 GB): Qwen3.8-Flash-Next with custom container](vllm-rtx3090-flash-next)
   - [NVIDIA RTX A4000 (2x 16 GB): PaperQA2 RAG](vllm-rtx-a4000/README.md)
+  - [ThinkPad T480 (NVIDIA GeForce MX150 2 GB, Pascal): custom container, MoE experts in RAM](vllm-t480/README.md)
 
 
 ## Cloud providers
@@ -88,7 +90,8 @@ To be a bit poetic, these are both aliens, intricate clockwork, and children we 
 ## Notes
 - Start, stop and check a configuration with `uv run agx-ai {start,stop,status} [DIRECTORY]`
   ([`agx_ai/__main__.py`](agx_ai/__main__.py)), e.g. `uv run agx-ai start vllm-rtx3090-hyperqwen`.
-  The default directory depends on the computer (agx-z2e: [`vllm-rtx3090-flash-next`](vllm-rtx3090-flash-next)).
+  The default directory depends on the computer (agx-z2e: [`vllm-rtx3090-flash-next`](vllm-rtx3090-flash-next),
+  agx-t480: [`vllm-t480`](vllm-t480)).
   `start` pulls the latest images, stops the running containers of other configurations on the same host ports
   (for Flash-Next, also all other RTX 3090 and Radeon VII configurations), and starts the configuration with
   `--remove-orphans` (`--no-pull` and `--keep-orphans` turn these off).

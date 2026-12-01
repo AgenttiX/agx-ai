@@ -1,0 +1,53 @@
+--- a/triton/backends/nvidia/compiler.py
++++ b/triton/backends/nvidia/compiler.py
+@@ -100,6 +100,41 @@
+         return hashlib.sha256(f.read()).hexdigest()
+ 
+ 
++# agx-ai patch (vllm-t480/triton-pascal.patch): PTX for sm_6x (Pascal) has no memory-order qualifiers (.relaxed,
++# .acquire, .release, .acq_rel need sm_70), which Triton puts on every atomic (acq_rel by default), so ptxas rejects
++# them. They are replaced by the pre-Volta equivalents: plain atomics (and volatile loads and stores) with membar
++# fences before (release) and after (acquire) them, at the instruction's scope.
++_PASCAL_SEM = re.compile(r"\.(acq_rel|acquire|release|relaxed)\b")
++_PASCAL_SCOPE = re.compile(r"\.(gpu|sys|cta|cluster)\b")
++_PASCAL_OP = re.compile(r"^(\s*)((?:@!?%p\d+\s+)?)(atom|red|ld|st|fence)\b(\S*)(.*)$")
++_PASCAL_MEMBAR = {"gpu": "membar.gl;", "sys": "membar.sys;", "cta": "membar.cta;", "cluster": "membar.gl;"}
++
++
++def pascal_ptx(ptx: str) -> str:
++    out = []
++    for line in ptx.split("\n"):
++        m = _PASCAL_OP.match(line)
++        if m is None or not _PASCAL_SEM.search(m.group(4)):
++            out.append(line)
++            continue
++        indent, pred, op, quals, rest = m.groups()
++        sem = _PASCAL_SEM.search(quals).group(1)
++        scope_m = _PASCAL_SCOPE.search(quals)
++        membar = _PASCAL_MEMBAR[scope_m.group(1) if scope_m else "gpu"]
++        if op == "fence":
++            out.append(indent + membar)
++            continue
++        quals = _PASCAL_SEM.sub("", quals)
++        if op in ("ld", "st"):
++            quals = ".volatile" + _PASCAL_SCOPE.sub("", quals)
++        if sem in ("release", "acq_rel"):
++            out.append(indent + membar)
++        out.append(indent + pred + op + quals + rest)
++        if sem in ("acquire", "acq_rel"):
++            out.append(indent + membar)
++    return "\n".join(out)
++
++
+ def sm_arch_from_capability(capability: int):
+     # TODO: Handle non-"a" sms
+     suffix = "a" if capability >= 90 else ""
+@@ -500,6 +535,8 @@
+         ptx_version = f'{ptx_version//10}.{ptx_version%10}'
+         ret = re.sub(r'\.version \d+\.\d+', f'.version {ptx_version}', ret, flags=re.MULTILINE)
+         ret = re.sub(r'\.target sm_\d+', f'.target sm_{capability}', ret, flags=re.MULTILINE)
++        if capability < 70:
++            ret = pascal_ptx(ret)
+         if not knobs.compilation.dump_ir_extract_di_local_variables:
+             # Remove the debug flag that prevents ptxas from optimizing the code
+             # Note: if this flag is removed, the source var name and type info will be lost when ptx was compiled into cubin

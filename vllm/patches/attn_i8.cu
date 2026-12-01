@@ -22,6 +22,13 @@
 // tiles, and loads K and V with 8-byte loads in vLLM's row layout: 1.4 times as fast for a 2048-token prefill chunk
 // of Gemma 4 26B-A4B's full-attention layers on the T550, with the same error against an FP32 reference (~1 %, from
 // the int8 Q).
+//
+// On Pascal (48 KiB of shared memory per block, 96 KiB per SM), the general variant is compiled for two blocks per SM
+// (at most 128 registers per thread, no spills): with one block of 8 warps per SM, the three barriers per tile left
+// the SM idle. 1.3 times as fast on the MX150 for Gemma 4 E2B's prefill chunks of 512 tokens, at 4k-32k tokens of
+// context (head size 512) and for the sliding-window layers (head size 256). P V with dp4a on uint8 P (with the V
+// scale folded in, a scale per row and tile) was not faster: the kernel is limited by the shared-memory loads of Q K^T
+// and the K/V tile loads (each block of 4 tokens reads all keys), not by the FP32 FMAs of P V.
 #include <cuda_fp16.h>
 #include <torch/extension.h>
 #include <c10/cuda/CUDAStream.h>
@@ -30,6 +37,14 @@
 namespace {
 
 constexpr int THREADS = 256;
+
+// Pascal (sm_6x) runs FP16 arithmetic at a fraction of the FP32 rate (1/64 on the GeForce GP10x GPUs, e.g. the MX150),
+// so the general variant computes P V in FP32 there instead of with half2 FMAs.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
+constexpr bool HALF2_PV = false;
+#else
+constexpr bool HALF2_PV = true;
+#endif
 
 __device__ __forceinline__ int dp4a(int a, int b, int c) { return __dp4a(a, b, c); }
 
@@ -48,8 +63,8 @@ __host__ __device__ constexpr int cmin(int a, int b) { return a < b ? a : b; }
 
 // KS (key split, the decode variant): each thread accumulates all ROWS rows for its 8 columns over every RSTEP-th key
 // of a tile, and the RSTEP partial sums are added at the end. Otherwise each thread takes every RSTEP-th row.
-template <int D, int ROWS, int BN, bool KS, bool WIDE>
-__global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params p) {
+template <int D, int ROWS, int BN, bool KS, bool WIDE, int MINB>
+__global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
   constexpr int DW = D / 4;                     // int32 words per row
   constexpr int CG = D / 8;                     // column groups of 8
   constexpr int RSTEP = THREADS / CG;           // key groups (KS) or row groups
@@ -317,6 +332,8 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
         for (int k = 0; k < KPT; k++) {
           if constexpr (KS) {
             srow[sub * KPT + k] = e[k];
+          } else if constexpr (!HALF2_PV) {
+            srow[sub * KPT + k] = e[k] * vsc[sub * KPT + k];  // P with the V scale folded in, for the FP32 P V
           } else {
             // P with the V scale folded in, as a broadcast half2 for the FP16 P V below.
             const half2 h = __float2half2_rn(e[k] * vsc[sub * KPT + k]);
@@ -341,7 +358,7 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
 #pragma unroll
       for (int c = 0; c < 8; c++) acc[i][c] *= a;
     }
-    if constexpr (!KS) {
+    if constexpr (!KS && HALF2_PV) {
       // P V with half2 FMAs (twice the FP32 rate on Turing), from V as exact FP16 integers (the scale is in P),
       // summed per tile in FP16 and added to the FP32 accumulators after the tile.
       half2 acch[NR][4];
@@ -376,6 +393,27 @@ __global__ void __launch_bounds__(THREADS, KS ? 2 : 1) attn_kernel(const Params 
           const float2 f = __half22float2(acch[i][c]);
           acc[i][2 * c] += f.x;
           acc[i][2 * c + 1] += f.y;
+        }
+      }
+    } else if constexpr (!KS) {
+      // Pascal: P V in FP32, from V as exact integers (the scale is in P), as in load_v.
+#pragma unroll 4
+      for (int n = 0; n < BN; n++) {
+        const int2 raw = *reinterpret_cast<const int2*>(Vs + n * D + dcol);
+        const unsigned lo = (unsigned)raw.x ^ 0x80808080u, hi = (unsigned)raw.y ^ 0x80808080u;
+        float v[8];
+#pragma unroll
+        for (int c = 0; c < 4; c++) {
+          v[c] = __uint_as_float(__byte_perm(lo, 0x4B000000u, c | 0x7650)) - 8388736.0f;
+          v[c + 4] = __uint_as_float(__byte_perm(hi, 0x4B000000u, c | 0x7650)) - 8388736.0f;
+        }
+#pragma unroll
+        for (int i = 0; i < NR; i++) {
+          const int r = row_of(i);
+          if (r >= valid_rows) break;
+          const float pr = S[r * (BN + 1) + n];
+#pragma unroll
+          for (int c = 0; c < 8; c++) acc[i][c] = fmaf(pr, v[c], acc[i][c]);
         }
       }
     } else {
@@ -476,17 +514,20 @@ size_t smem_bytes() {
          3 * ROWS * 4;
 }
 
-template <int D, int ROWS, int BN, bool KS, bool WIDE = false>
+// MINB: blocks per SM for the register allocation (2 for the decode variant, and for the general one on GPUs with 48
+// KiB of shared memory per block, e.g. Pascal, whose 96 KiB per SM hold two of its blocks).
+template <int D, int ROWS, int BN, bool KS, bool WIDE = false, int MINB = KS ? 2 : 1>
 void launch(const Params& p, int num_tokens, int num_kv_heads, cudaStream_t st) {
   const size_t sm = smem_bytes<D, ROWS, BN>();
   static bool attr = false;
   if (!attr) {
-    cudaFuncSetAttribute(attn_kernel<D, ROWS, BN, KS, WIDE>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sm);
+    cudaFuncSetAttribute(attn_kernel<D, ROWS, BN, KS, WIDE, MINB>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                         (int)sm);
     attr = true;
   }
   const int BQ = ROWS / p.G;
   const int tiles = num_tokens / BQ + p.num_seqs;
-  attn_kernel<D, ROWS, BN, KS, WIDE><<<dim3(tiles, num_kv_heads, p.nseg), THREADS, sm, st>>>(p);
+  attn_kernel<D, ROWS, BN, KS, WIDE, MINB><<<dim3(tiles, num_kv_heads, p.nseg), THREADS, sm, st>>>(p);
 }
 
 }  // namespace
@@ -531,12 +572,24 @@ void attn_i8(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torc
                     v_cache.stride(2) == ks[2] && (Hk == 1 ? ks[1] : ks[2]) >= 2 * D + 8;
   // Decoding (split into segments) with all query rows of a sequence (max_q tokens x G heads) in 8 rows.
   const bool decode = nseg > 1 && 8 % p.G == 0 && max_q * p.G <= 8;
+  // GPUs with less shared memory per block than the general variant needs for D = 512 (55.75 KiB), e.g. Pascal
+  // (48 KiB): tiles of 16 keys (37.4 KiB).
+  static const bool small_smem = [] {
+    int dev = 0, optin = 0;
+    cudaGetDevice(&dev);
+    cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
+    return optin < (int)smem_bytes<512, 32, 32>();
+  }();
   if (D == 512) {
     if (decode) launch<512, 8, 16, true>(p, T, Hk, st);
+    else if (small_smem && wide) launch<512, 32, 16, false, true, 2>(p, T, Hk, st);
+    else if (small_smem) launch<512, 32, 16, false, false, 2>(p, T, Hk, st);
     else if (wide) launch<512, 32, 32, false, true>(p, T, Hk, st);
     else launch<512, 32, 32, false>(p, T, Hk, st);
   } else {
     if (decode) launch<256, 8, 16, true>(p, T, Hk, st);
+    else if (small_smem && wide) launch<256, 64, 32, false, true, 2>(p, T, Hk, st);
+    else if (small_smem) launch<256, 64, 32, false, false, 2>(p, T, Hk, st);
     else if (wide) launch<256, 64, 32, false, true>(p, T, Hk, st);
     else launch<256, 64, 32, false>(p, T, Hk, st);
   }

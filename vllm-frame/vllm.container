@@ -1,6 +1,7 @@
 # Podman Quadlet unit of vLLM on the CPU of the Steam Frame (agx-frame), serving Gemma 4 E4B QAT. See README.md.
-# llama.cpp on the GPU (../llama-cpp-frame) is faster and needs less memory; run only one of the two, as both together
-# do not fit in the memory. This unit is therefore not started at login (no [Install] section).
+# With MTP (config.yaml), it chats faster than llama.cpp on the GPU (../llama-cpp-frame), which needs ~3 GiB less
+# memory; run only one of the two, as both together do not fit in the memory. This unit is therefore not started at
+# login (no [Install] section). The MTP drafter is read from ~/.cache/vllm-models (see config.yaml).
 #
 # Install (the files stay in /home, so this survives SteamOS upgrades):
 #   mkdir -p ~/.config/containers/systemd
@@ -18,12 +19,19 @@ ContainerName=vllm
 # LLAMA_API_KEY=... (llama-cpp.env is not in Git), the same key as the llama.cpp servers
 EnvironmentFile=%h/Git/agx-ai/llama-cpp/llama-cpp.env
 Environment=HF_HUB_OFFLINE=1
-# 1 GiB of KV cache: ~60k tokens (Gemma 4 E4B shares the KV cache of its last 18 layers, and 35 of its 42 layers
-# have a 512-token sliding window).
-Environment=VLLM_CPU_KVCACHE_SPACE=1
+# The KV cache size is kv-cache-memory-bytes of config.yaml (0.5 GiB of int8: ~55k tokens; Gemma 4 E4B shares the KV
+# cache of its last 18 layers, and 35 of its 42 layers have a 512-token sliding window). VLLM_CPU_KVCACHE_SPACE must
+# not be set, or it overrides kv-cache-memory-bytes.
 # The X4 and the A720 cores 3-6: generation 10.6 t/s vs 9.7 with 6 cores (2-7), 4.7 with 4 cores and 1.8 with all
 # 8 (the A520 little cores hold back every step). It also leaves a big core for the VR runtime.
 Environment=VLLM_CPU_OMP_THREADS_BIND=3-7
+# Prompt processing on the GPU (vulkan_gemm/README.md): the int4 linear layers of prompt chunks run as Vulkan GEMMs on
+# the Adreno 750, and so does their attention in the layers without a sliding window; decoding stays on the CPU. The
+# GPU and the CPU use the same copy of the weights and of the KV cache.
+Environment=VLLM_FRAME_VK=1
+AddDevice=/dev/dri
+# Rootless Podman cannot add the host's groups by name, but it can keep the user's own (video, render).
+GroupAdd=keep-groups
 # The image preloads tcmalloc, which otherwise keeps freed memory: -0.7 GiB.
 Environment=TCMALLOC_AGGRESSIVE_DECOMMIT=true
 # Options of vllm-cpu.patch that did not help (2026-11-29; see README.md):

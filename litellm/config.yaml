@@ -53,16 +53,6 @@ model_list:
       # ../llama-cpp-rtx3070/preset.ini
       max_input_tokens: 131072
 
-  - model_name: agx-t480/google/gemma-4-26b-a4b-qat/laptop
-    litellm_params:
-      model: openai/google/gemma-4-26b-a4b-qat
-      litellm_credential_name: agx-t480-llama-cpp
-    model_info:
-      <<: *llama-cpp
-      # ../llama-cpp-t480/preset.ini
-      max_input_tokens: 24576
-      max_output_tokens: 8192
-
   - model_name: agx-l14/google/gemma-4-26b-a4b-qat/laptop
     litellm_params:
       model: openai/google/gemma-4-26b-a4b-qat
@@ -176,6 +166,26 @@ model_list:
       max_output_tokens: 16384
       supports_vision: true
       supports_video_input: true
+
+  # ../vllm-t480: Qwen3.6-35B-A3B (the default) or Gemma 4 26B-A4B QAT, selected in its docker-compose.yml, both
+  # text only with 16384 tokens of context. ../llama-cpp-t480 serves the same model names on the same port, with
+  # more context (24576 and 26624 tokens) and images, but generates them 1.5-1.9 times slower.
+  - model_name: agx-t480/qwen/qwen3.6-35b-a3b/laptop
+    litellm_params:
+      model: hosted_vllm/qwen/qwen3.6-35b-a3b
+      litellm_credential_name: agx-t480-llama-cpp
+    model_info:
+      <<: *vllm-qwen
+      max_output_tokens: 8192
+
+  - model_name: agx-t480/google/gemma-4-26b-a4b-qat/laptop
+    litellm_params:
+      model: hosted_vllm/google/gemma-4-26b-a4b-qat
+      litellm_credential_name: agx-t480-llama-cpp
+    model_info:
+      <<: *llama-cpp
+      max_output_tokens: 8192
+      supports_vision: false
 
   # Claude via the litellm-claude container, which is a LiteLLM proxy itself (./litellm-claude.yaml).
   # Its Claude Agent SDK provider runs the model with allowed_tools=[], so function calling is not enabled here.

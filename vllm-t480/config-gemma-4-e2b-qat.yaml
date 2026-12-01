@@ -1,0 +1,64 @@
+# vllm serve --config for Gemma 4 E2B QAT on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480.
+# Benchmarks: README.md
+#
+# With the CUDA-core kernels of ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 and VLLM_CUDA_CORE_ATTN=1 in docker-compose.yml):
+# all linear layers, including the lm_head, on the dp4a kernel (int4 weights x int8 activations), the attention over
+# the int8 KV cache on the CUDA-core kernel (with FP32 instead of FP16 arithmetic on Pascal, README.md).
+#
+# Google's int4 QAT checkpoint (google/gemma-4-E2B-it-qat-w4a16-ct) with its BF16 embedding and per-layer embedding
+# (PLE) quantized to int8 and its lm_head to int4 by ../agx_ai/vllm/quantize_gemma4_ct_embedding.py
+# (README.md#checkpoint). The int4 lm_head instead of int8 (as on the T550): an int8 one runs on the exllama kernel,
+# whose repacking needs 2-3 times its 384 MiB on the GPU while loading (out of memory), and which computes in FP16,
+# slow on Pascal. Against the int8 lm_head: mean KL divergence 0.00015 of the answer tokens, 1 changed top token of
+# 599, retrieval 79/88 vs. 78/88 (README.md#lm_head).
+model: /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
+served-model-name: google/gemma-4-e2b-qat
+# Pascal has no BF16 (and FP16 arithmetic at 1/64 of the FP32 rate, which the CUDA-core kernels avoid).
+dtype: float16
+# The vision and audio encoders (0.9 GiB) do not fit.
+language-model-only: true
+
+# In pinned RAM (UVA), looked up over PCIe: the embedding and the PLE (2.6 GiB, a few rows per token), created there
+# directly (../vllm/vllm.patch), as the PLE does not fit on the GPU even for a moment, and the lm_head of the MTP
+# drafter (128 MiB, of which each draft step gathers the ~4096 rows of the selected token clusters): 140 MiB more for
+# the KV cache, i.e. ~35k tokens of context, for ~3 % slower generation (within the noise). Not the lm_head of E2B
+# itself, which only the drafter's modules pass to the offloader. 10 GiB is only an upper limit.
+offload-backend: uva
+cpu-offload-gb: 10
+cpu-offload-params: [embed_tokens, embed_tokens_per_layer, lm_head]
+
+# CUDA reports 1.88 GiB of the 1.95 GiB as free at startup, and vLLM refuses a gpu-memory-utilization above that; the
+# KV cache is set in bytes instead (the utilization is then only checked at startup). 300 MB of int8 KV hold 88k
+# tokens (Gemma 4's sliding-window layers need only their window, and the last 20 layers share the KV of earlier ones).
+# Peak 1917 MiB of the 1997 MiB with a full-context prompt (README.md#context). The RoPE tables grow with
+# max-model-len too (~1.6 MiB per 1k tokens, capped there by ../vllm/vllm.patch instead of Gemma 4's 131072 positions,
+# which took 140 MiB more).
+max-model-len: 65536
+kv-cache-memory-bytes: 300000000
+gpu-memory-utilization: 0.96
+kv-cache-dtype: int8_per_token_head
+# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/vllm.patch
+# (VLLM_CUDA_CORE_ATTN=1). FlashAttention needs sm_80.
+attention-backend: TRITON_ATTN
+# Prefill chunks of 512 tokens: prompt processing as fast as with 1024 (104 vs. 106 t/s for 30k tokens), 60 MiB less
+# peak memory, and the sliding-window layers reserve a smaller chunk (40.5k instead of 36.7k tokens in 150 MB of KV).
+# 2048 did not fit.
+max-num-batched-tokens: 512
+max-num-seqs: 1
+enable-prefix-caching: true
+# Prefix cache blocks evicted from the GPU are kept in 2 GiB of pinned RAM (~3.3 KB per token, ~650k tokens): a
+# 12027-token conversation that two 50k-token prompts had evicted came back in 0.67 s instead of 62 s, with the same
+# greedy answer (README.md#cpu-kv-cache-offloading-2026-11-30). No measurable cost in VRAM or prefill speed.
+kv-offloading-size: 2
+kv-offloading-backend: native
+
+reasoning-parser: gemma4
+enable-auto-tool-choice: true
+tool-call-parser: gemma4
+
+# MTP with 2 draft tokens (acceptance ~47 %): chat 33.9 instead of 25.4 t/s, 26.4 instead of 22.0 t/s at 6.4k tokens
+# of context. It costs ~100 MiB of VRAM with the drafter's lm_head in RAM (above).
+speculative-config: {"method": "mtp", "model": "google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 2}
+# No torch.compile: PyTorch's compiler (Inductor) does not support GPUs older than sm_70. CUDA graphs only for decode
+# (1 token + up to 2 drafts).
+compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3]}

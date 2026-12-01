@@ -1,0 +1,162 @@
+#version 450
+// Attention of a prompt chunk on the Adreno 750 (frame_vk.cpp, attention()), pass 1 of 4: the logits
+// s = sq[r] * sk[n] * (Q[r] . K[n]) of R query rows (token x query head of KV head h) and the keys n = 0 .. Lkpad - 1
+// (positions k0 + n), with int8 dot products, and their softmax within each tile of BN keys, so that the logits never
+// leave the GPU's registers: with the tile maximum mt, p = exp(s - mt), and as in the CPU's int8 kernel (vllm-frame's
+// cpu_attn_quant), the probabilities times the V scales of their keys are quantized to uint8 per row and 32 keys (scale
+// max / 255) for the int8 dot products of P @ V (attn_pv.comp). Per row and tile, mt and the sum of the unquantized p
+// go to attn_norm.comp, which rescales the tiles to the row maximum. Masked keys (causal, sliding window, past the
+// sequence) have p = 0.
+//
+// Q is quantized per row by frame_vk.cpp to uint8 with an offset of 128 (sq includes the softmax scale), for Turnip's
+// accelerated dot products of mixed signedness: sum(k * (q + 128)) = sum(k * q) + 128 * sum(k), and the key sums
+// come from the same dot products with 0x01010101. K is read from vLLM's int8 KV cache (vllm-frame's
+// cpu_attn_quant), through buffer device addresses: groups of 16 tokens per block and KV head, each with the int8 keys
+// as [head_dim / 8][8 token pairs][2 tokens][8 dims] and then the 16 fp32 scales; V likewise at voff after K. kaddr
+// holds the address of each group of 16 keys of KV head 0.
+//
+// The tiles are those of gemm_q4.comp: BM x BN per workgroup, TM x TN per thread, 32 dims per shared-memory stage
+// while the next stage is loaded into registers, two stages in shared memory (one barrier per stage: 2-3 % faster). This pass reaches ~1.5 TOPS, P @ V ~2: not faster were 4 x 16 per
+// thread (reductions by shuffles), 4 key tiles per workgroup, the grid ordered by key tiles, the KV cache bound as a
+// storage buffer instead of read by address, or the reductions in shared memory instead of clustered subgroup
+// operations.
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_clustered : require
+
+#define BM 128
+#define BN 64
+#define TM 16
+#define TN 4
+#define NT ((BM / TM) * (BN / TN))
+#define TX (BN / TN)
+// uvec4 loads per thread and stage: of Q (BM rows x 32 bytes) and of K (BN keys x 32 bytes)
+#define XL ((BM * 2 + NT - 1) / NT)
+#define KL ((BN * 2 + NT - 1) / NT)
+
+layout(local_size_x = NT) in;
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer U4 { uvec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer F1 { float v[]; };
+layout(binding = 0) readonly buffer Qb { uvec4 q4[]; };    // [Hkv][Rtot][D] uint8
+layout(binding = 1) readonly buffer SQb { float sq[]; };   // [Hkv][Rtot]
+layout(binding = 2) readonly buffer KAb { uint64_t kaddr[]; };
+layout(binding = 3) writeonly buffer Pb { uint p[]; };    // [Hkv][R][Lkpad] uint8
+layout(binding = 4) writeonly buffer MTb { float mt[]; };  // [Hkv][R][Lkpad / BN]: the tile maxima
+layout(binding = 5) writeonly buffer LTb { float lt[]; };  // [Hkv][R][Lkpad / BN]: the sums of p
+layout(binding = 6) writeonly buffer PSb { float ps[]; };  // [Hkv][R][Lkpad / 32]: the scales of the uint8 p
+layout(push_constant) uniform PC {
+  uint R, r0, Rtot, D, Lk, Lkpad, k0, qpos0, W, G, hstride, voff;
+} pc;
+
+shared uvec4 Xs[2][8][BM / 4];  // [stage][dim / 4][row]: 4 uint8 of consecutive dims
+shared ivec4 Ks[2][8][BN / 4];  // [stage][dim / 4][key]: 4 int8
+
+
+void main() {
+  const uint tid = gl_LocalInvocationID.x;
+  const uint n0 = gl_WorkGroupID.x * BN, m0 = gl_WorkGroupID.y * BM, h = gl_WorkGroupID.z;
+  const uint tn = tid % TX, tm = tid / TX;
+  const uint nstages = pc.D / 32, d16 = pc.D / 16;
+  const uint64_t hoff = uint64_t(h) * pc.hstride;
+
+  int acc[TM][TN];
+  for (int i = 0; i < TM; ++i)
+    for (int j = 0; j < TN; ++j) acc[i][j] = 0;
+  int ksum[TN];
+  for (int j = 0; j < TN; ++j) ksum[j] = 0;
+
+  uvec4 xv[XL], kv[KL];
+  for (uint st = 0; st <= nstages; ++st) {
+    const uint b = st & 1u;
+    if (st > 0) {
+      for (uint l = 0; l < XL; ++l) {
+        const uint i = tid + l * NT, m = i / 2, hf = i % 2;
+        if (i < BM * 2) {
+          Xs[b][hf * 4 + 0][m / 4][m % 4] = xv[l].x;
+          Xs[b][hf * 4 + 1][m / 4][m % 4] = xv[l].y;
+          Xs[b][hf * 4 + 2][m / 4][m % 4] = xv[l].z;
+          Xs[b][hf * 4 + 3][m / 4][m % 4] = xv[l].w;
+        }
+      }
+      for (uint l = 0; l < KL; ++l) {
+        // a token pair x 8 dims: (t0 d0-3, t0 d4-7, t1 d0-3, t1 d4-7)
+        const uint i = tid + l * NT, g = i / 32, d8 = (i % 32) / 8, pair = i % 8;
+        if (i < BN * 2) {
+          const uint n = g * 16 + pair * 2;
+          Ks[b][d8 * 2][n / 4][n % 4] = int(kv[l].x);
+          Ks[b][d8 * 2 + 1][n / 4][n % 4] = int(kv[l].y);
+          Ks[b][d8 * 2][(n + 1) / 4][(n + 1) % 4] = int(kv[l].z);
+          Ks[b][d8 * 2 + 1][(n + 1) / 4][(n + 1) % 4] = int(kv[l].w);
+        }
+      }
+      barrier();
+    }
+    if (st < nstages) {
+      for (uint l = 0; l < XL; ++l) {
+        const uint i = tid + l * NT;
+        if (i < BM * 2) xv[l] = q4[(h * pc.Rtot + pc.r0 + min(m0 + i / 2, pc.R - 1)) * d16 + st * 2 + i % 2];
+      }
+      for (uint l = 0; l < KL; ++l) {
+        const uint i = tid + l * NT, g = i / 32, d8 = (i % 32) / 8, pair = i % 8;
+        if (i < BN * 2) kv[l] = U4(kaddr[n0 / 16 + g] + hoff).v[(st * 4 + d8) * 8 + pair];
+      }
+    }
+    if (st > 0) {
+      for (uint k4 = 0; k4 < 8; ++k4) {
+        uvec4 xa[TM / 4];
+        for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[b][k4][tm * (TM / 4) + i];
+        const ivec4 kb = Ks[b][k4][tn];
+        for (int j = 0; j < TN; ++j) ksum[j] += dotPacked4x8EXT(kb[j], 0x01010101u);
+        for (int i = 0; i < TM; ++i)
+          for (int j = 0; j < TN; ++j) acc[i][j] += dotPacked4x8EXT(kb[j], xa[i / 4][i % 4]);
+      }
+    }
+  }
+
+  float sk[TN], vs[TN];
+  bool kvalid[TN];
+  for (int j = 0; j < TN; ++j) {
+    const uint n = n0 + tn * TN + j;
+    kvalid[j] = n < pc.Lk;
+    sk[j] = kvalid[j] ? F1(kaddr[n / 16] + hoff).v[4 * pc.D + n % 16] : 0.0;
+    vs[j] = kvalid[j] ? F1(kaddr[n / 16] + hoff + pc.voff).v[4 * pc.D + n % 16] : 0.0;
+  }
+  // The TX threads of a row are consecutive invocations, so the reductions over the tile are clustered subgroup
+  // operations: the row maximum mt over the TX threads, the sum of p = exp(s - mt), and the maximum of
+  // u = p * the V scale over each TX / 2 threads (32 keys).
+  for (int i = 0; i < TM; ++i) {
+    const uint m = m0 + tm * TM + i, row = pc.r0 + min(m, pc.R - 1);
+    const uint pos = pc.qpos0 + row / pc.G;
+    const float sr = sq[h * pc.Rtot + row];
+    float sv[TN], mx = -1.0 / 0.0;
+    for (int j = 0; j < TN; ++j) {
+      const uint key = pc.k0 + n0 + tn * TN + j;
+      const bool ok = kvalid[j] && key <= pos && (pc.W == 0 || key + pc.W > pos);
+      sv[j] = ok ? sr * sk[j] * float(acc[i][j] - 128 * ksum[j]) : -1.0 / 0.0;
+      mx = max(mx, sv[j]);
+    }
+    mx = subgroupClusteredMax(mx, TX);
+    float l = 0.0, um = 0.0;
+    vec4 u;
+    for (int j = 0; j < TN; ++j) {
+      // 0 for masked keys, whose scales may be garbage
+      const float pr = sv[j] == -1.0 / 0.0 ? 0.0 : exp(sv[j] - mx);
+      l += pr;
+      u[j] = pr > 0.0 ? pr * vs[j] : 0.0;
+      um = max(um, u[j]);
+    }
+    l = subgroupClusteredAdd(l, TX);
+    um = subgroupClusteredMax(um, TX / 2);
+    const uvec4 b = uvec4(round(u * (um > 0.0 ? 255.0 / um : 0.0)));
+    if (m < pc.R) {
+      p[((h * pc.R + m) * pc.Lkpad + n0 + tn * TN) / 4] = b.x | (b.y << 8) | (b.z << 16) | (b.w << 24);
+      const uint idx = (h * pc.R + m) * (pc.Lkpad / BN) + gl_WorkGroupID.x;
+      if (tn == 0) {
+        mt[idx] = mx;
+        lt[idx] = l;
+      }
+      if (tn % (TX / 2) == 0) ps[idx * 2 + tn / (TX / 2)] = um / 255.0;
+    }
+  }
+}

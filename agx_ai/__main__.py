@@ -2,7 +2,7 @@
 
 Run with ``uv run agx-ai {status,start,stop} [DIRECTORY]`` (or ``python -m agx_ai``). DIRECTORY is a configuration
 directory of the repository, e.g. ``vllm-rtx3090-hyperqwen``; the default depends on the computer (agx-z2e:
-``vllm-rtx3090-flash-next``).
+``vllm-rtx3090-flash-next``, agx-t480: ``vllm-t480``).
 
 ``start`` pulls the latest images, stops the running containers of other configurations that publish the same
 host ports (only one model fits on a GPU at a time) and those that the configuration lists as conflicts (e.g. the
@@ -54,6 +54,7 @@ SETUPS: dict[str, Setup] = {
 }
 #: The default configuration directory of each computer (by its hostname)
 DEFAULT_DIRS: dict[str, str] = {
+    "agx-t480-kubuntu": "vllm-t480",
     "agx-z2e-kubuntu": "vllm-rtx3090-flash-next",
 }
 

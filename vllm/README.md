@@ -13,7 +13,8 @@ docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:latest .
 
 Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rtx3090),
 [`../vllm-rtx3070`](../vllm-rtx3070) and [`../vllm-t550`](../vllm-t550). For gfx906 (Radeon VII), see
-[`../vllm-radeon-vii`](../vllm-radeon-vii) instead.
+[`../vllm-radeon-vii`](../vllm-radeon-vii) instead. [`../vllm-t480`](../vllm-t480) (Pascal) applies the same patches
+to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run on Pascal.
 
 - The base image is `vllm/vllm-openai:v0.34.0` (CUDA 13.0), pinned in the [`Dockerfile`](Dockerfile) (v0.33.0 until
   2026-11-29, v0.31.0 until 2026-11-11; the `-cu129` tags are the CUDA 12.9 builds). For v0.33.0 and v0.34.0,
@@ -36,7 +37,10 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
   - Qwen3.5/3.8 passes its quantization config to the token embedding (main model and MTP module), so that
     checkpoints with a quantized embedding load. Without it, e.g. JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB fails with
     `There is no module or parameter named 'embed_tokens.weight_packed' in Qwen3_5Model`. The same fix as in
-    [`../vllm-radeon-vii`](../vllm-radeon-vii) and the checkpoint's model card.
+    [`../vllm-radeon-vii`](../vllm-radeon-vii) and the checkpoint's model card. Since v0.34.0, NVIDIA GPUs use a new
+    implementation of Qwen3.5/3.6 (`models/qwen3_5/nvidia/model.py` and `mtp.py`), which the patch did not reach
+    until 2026-12-01 (it then created an unquantized embedding, 1 GiB for Qwen3.6-35B-A3B, and the int4 embeddings of
+    `quantize_qwen35_moe_w4a16.py` could not load); both implementations now have the fix and the CPU vision tower.
   - The native CPU KV offloading is allowed with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, which vLLM
     rejects for all KV connectors, because RDMA connectors register GPU memory that the VMM allocator could remap.
     The native offloading copies with device pointers, and the KV cache is allocated once and never freed. The
@@ -209,6 +213,48 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
         `torch.library.custom_op`, as a Python split fails under `torch.compile`. Column-chunked layers are not
         split into rows: on the T550, that is only the lm_head, which gets one row per sequence (plus the drafts)
         even during prefill, as vLLM computes only the logits it samples.
+  - Gemma 4 E2B and 26B-A4B QAT on the 2 GB NVIDIA GeForce MX150 (Pascal GP108, sm_61) of
+    [`../vllm-t480`](../vllm-t480), added on 2026-11-30, in the image built there. Inactive on the other GPUs unless
+    noted:
+    - The compressed-tensors checkpoints are accepted from compute capability 6.0 (`compressed_tensors.py` and the
+      W4A16 scheme, before 7.0 and 7.5): vLLM's kernel selection checks each kernel's own minimum (dp4a sm_61,
+      exllama sm_60, Marlin sm_75).
+    - The embeddings listed in `cpu-offload-params` are created directly in pinned host memory with the UVA backend
+      (`creates_on_host` of `offloader/uva.py`, used by `gemma4.py`), instead of on the GPU and then offloaded: E2B's
+      per-layer embedding (2.2 GiB in int8) did not fit on the 2 GB GPU even for that moment. Also on the T550, where
+      the embeddings no longer pass through the GPU.
+    - The RoPE tables of the plain RoPE types (`default` without mrope, and Gemma 4's `proportional`) have
+      `max-model-len` rows instead of one per trained position (`rotary_embedding/__init__.py`, for all models):
+      131072 for Gemma 4, 140 MiB for E2B, and the MTP drafter computed its own in FP32 (256 MiB at once), which
+      `hf-overrides` does not reach.
+    - Gemma 4's MTP drafter passes its lm_head to the offloader (`gemma4_mtp.py`), so that `lm_head` in
+      `cpu-offload-params` puts it in pinned RAM: it uses only the ~4096 rows of the selected token clusters per draft
+      step, so E2B's (128 MiB) costs ~3 % of the generation speed there.
+    - The dp4a kernel repacks weight matrices larger than 64 MiB in host memory after freeing their GPU copy
+      (`dp4a_w4a8.py`, for all GPUs): 26B-A4B's int4 lm_head (0.35 GiB) did not fit on the GPU twice.
+    - The CUDA-core attention computes P V in FP32 instead of half2 when compiled for sm < 70 (the GeForce Pascal
+      GPUs run FP16 arithmetic at 1/64 of the FP32 rate: 8-11 times as fast there), and uses tiles of 16 keys for head
+      size 512 when the GPU has less shared memory per block than the 55.75 KiB of the 32-key tiles (Pascal: 48 KiB).
+      On such GPUs (2026-12-01), its prefill variant is compiled for two blocks per SM instead of one (the 96 KiB of
+      shared memory per SM hold two): 1.3 times as fast, bit-identical outputs; E2B's prompt processing +8-18 % at
+      6.4k-32k tokens, generation at depth +5-12 % (the MTP verification), 26B-A4B's prompt processing +3-7 %.
+  - Qwen3.6-35B-A3B on the same GPU (2026-12-01), see [`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b):
+    - `models/qwen3_5/__init__.py` gives GPUs older than sm_75 the previous implementation of Qwen3.5/3.6
+      (`model_executor/models/qwen3_5.py`), as the new NVIDIA one calls FlashInfer kernels (`gemma_rmsnorm`) that need
+      sm_75.
+    - Both implementations create the token embedding in pinned host memory with UVA offloading and
+      `cpu-offload-params: [embed_tokens]` (as Gemma 4 does), instead of on the GPU.
+    - `VLLM_GDN_RECURRENT_PREFILL=1`: the prefill of the Gated DeltaNet layers as a recurrence on CUDA cores
+      (`model_executor/layers/mamba/ops/gdn_rec.py` and `.cu`, [`../agx_ai/vllm/patches/gdn_rec.py`](../agx_ai/vllm/patches/gdn_rec.py)),
+      called by the FLA backend of `ChunkGatedDeltaRule` (`qwen_gdn_linear_attn.py`) for FP16, head sizes 128 and
+      normalized q and k, writing into the layer's output buffer. FLA's chunked Triton kernels are built from
+      `tl.dot`, which runs as FMA loops on GPUs without tensor cores (~18 GFLOPS on the MX150, ~200 tokens/s for the
+      30 layers, and ~12 min of autotuning on the first start); the recurrence keeps each head's state in FP32
+      registers (a value column per 4 threads, the decay applied lazily): 3130 tokens/s in the server, and a final
+      state ~2000 times as exact as FLA's against an FP32 reference.
+    - The dp4a MoE GEMM takes 64-row tiles up to 256 rows per expert on GPUs older than sm_70 (`moe_block_size` in
+      `dp4a_w4a8.py`; 48 elsewhere): with 256 experts, the 128-row tiles were half padding, and per padded row the
+      64-row ones are faster on Pascal (1.17 vs. 0.85 TOPS). Prompt processing +17 % for Qwen3.6-35B-A3B.
 - v0.33.0 against v0.31.0, both images with the Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090)
   measured back to back on 2026-11-11 with the GPU unlock (`--tests generation prompt chat depth --prompt-tokens 145000
   --depth 6400 32000 100000`): the same speed within the noise (prompt processing 1063 vs 1061 t/s at 145k, 1715 vs
