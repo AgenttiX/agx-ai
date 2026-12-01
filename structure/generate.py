@@ -81,7 +81,7 @@ def machines() -> list[Machine]:
                 # 7.9 t/s, 92 t/s), E4B (llama.cpp at 30 W: chat 39.5 t/s, 262 t/s); chat, as the generation test is
                 # not valid with vLLM's MTP there; 4096-token prompts
                 [(vllm, gemma_moe, "18", "385"), (vllm, "Gemma 4 E4B QAT", "47", "438")], ["windows.svg"],
-                [(vllm, "vLLM", "CUDA, WSL 2")]),
+                [(vllm, "vLLM", "CUDA + CPU, WSL 2")]),
         Machine("desktop", 925, spec("agx-z2e"),
                 [spec("Threadripper 3970X, 128 GB RAM"), pub("RTX 3090 (24 GB)")],
                 # RTX 3090: vllm-rtx3090-hyperqwen/README.md (Qwen3.8-27B, Terminal-RSI-27B), vllm-rtx3090/README.md
@@ -97,7 +97,7 @@ def machines() -> list[Machine]:
                  (vllm, "Qwen3.8-Flash-Next", "74", "2105"),
                  (llama, "Gemma 4 31B QAT", "77", "1060"), pub("Radeon VII (16 GB)"),
                  (llama, gemma_moe, "142", "1280")], ["kubuntu.svg"],
-                [(vllm, "vLLM", "CUDA, RTX 3090"), (llama, "llama.cpp", "ROCm, Radeon VII")]),
+                [(vllm, "vLLM", "CUDA + CPU + 2x GPU"), (llama, "llama.cpp", "ROCm, Radeon VII")]),
         Machine("server", 1210, spec("agx-ai (agx-h12)"), [spec("EPYC 7302, 256 GB RAM"), pub("RTX 3070 (8 GB)")],
                 # Gemma 4 26B-A4B with llama-cpp-rtx3070/README.md, which is 1.7 times as fast as vLLM for it:
                 # 36.5k-token prompt (depth test); Qwen3.8-Flash-Next: vllm-rtx3070/README.md (the flash-next service

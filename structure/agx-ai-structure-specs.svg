@@ -163,9 +163,9 @@
 <text x="654" y="671" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">T550 Laptop GPU (4 GB)</text>
 <text x="654" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (18 | 385)</tspan></text>
 <text x="654" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (47 | 438)</tspan></text>
-<rect x="564.011" y="799" width="179.978" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
-<use href="#logo-vllm" x="570.011" y="803" width="22" height="22"/>
-<text x="598.011" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA, WSL 2</tspan></text>
+<rect x="541.254" y="799" width="225.492" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
+<use href="#logo-vllm" x="547.254" y="803" width="22" height="22"/>
+<text x="575.254" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA + CPU, WSL 2</tspan></text>
 <rect x="813" y="501" width="144" height="94" rx="7" fill="#3e4c59" stroke="#1f2933" stroke-width="2"/>
 <rect x="821" y="509" width="128" height="76" rx="2" fill="#dbe7f3" stroke="none" stroke-width="0"/>
 <path d="M875,595 L895,595 L899,609 L871,609 Z" fill="#9aa5b1" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
@@ -185,9 +185,9 @@
 <text x="925" y="743" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 31B QAT<tspan font-weight="normal"> (77 | 1060)</tspan></text>
 <text x="925" y="761" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Radeon VII (16 GB)</text>
 <text x="925" y="779" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (142 | 1280)</tspan></text>
-<rect x="824.504" y="799" width="200.992" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
-<use href="#logo-vllm" x="830.504" y="803" width="22" height="22"/>
-<text x="858.504" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA, RTX 3090</tspan></text>
+<rect x="804.666" y="799" width="240.668" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
+<use href="#logo-vllm" x="810.666" y="803" width="22" height="22"/>
+<text x="838.666" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA + CPU + 2x GPU</tspan></text>
 <rect x="805.706" y="834" width="238.587" height="30" rx="15" fill="#ffffff" stroke="#ff8236" stroke-width="1.5"/>
 <use href="#logo-llama-cpp" x="811.706" y="838" width="22" height="22"/>
 <text x="839.706" y="854" font-size="14" fill="#1f2933"><tspan font-weight="bold">llama.cpp</tspan> <tspan fill="#52606d">ROCm, Radeon VII</tspan></text>
