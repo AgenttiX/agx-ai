@@ -16,7 +16,7 @@
 // holds the address of each group of 16 keys of KV head 0.
 //
 // The tiles are those of gemm_q4.comp: BM x BN per workgroup, TM x TN per thread, 32 dims per shared-memory stage
-// while the next stage is loaded into registers. This pass reaches ~1.5 TOPS, P @ V ~2: not faster were 4 x 16 per
+// while the next stage is loaded into registers, two stages in shared memory (one barrier per stage: 2-3 % faster). This pass reaches ~1.5 TOPS, P @ V ~2: not faster were 4 x 16 per
 // thread (reductions by shuffles), 4 key tiles per workgroup, the grid ordered by key tiles, the KV cache bound as a
 // storage buffer instead of read by address, or the reductions in shared memory instead of clustered subgroup
 // operations.
@@ -49,8 +49,8 @@ layout(push_constant) uniform PC {
   uint R, r0, Rtot, D, Lk, Lkpad, k0, qpos0, W, G, hstride, voff;
 } pc;
 
-shared uvec4 Xs[8][BM / 4];  // [dim / 4][row]: 4 uint8 of consecutive dims
-shared ivec4 Ks[8][BN / 4];  // [dim / 4][key]: 4 int8
+shared uvec4 Xs[2][8][BM / 4];  // [stage][dim / 4][row]: 4 uint8 of consecutive dims
+shared ivec4 Ks[2][8][BN / 4];  // [stage][dim / 4][key]: 4 int8
 
 
 void main() {
@@ -68,14 +68,15 @@ void main() {
 
   uvec4 xv[XL], kv[KL];
   for (uint st = 0; st <= nstages; ++st) {
+    const uint b = st & 1u;
     if (st > 0) {
       for (uint l = 0; l < XL; ++l) {
         const uint i = tid + l * NT, m = i / 2, hf = i % 2;
         if (i < BM * 2) {
-          Xs[hf * 4 + 0][m / 4][m % 4] = xv[l].x;
-          Xs[hf * 4 + 1][m / 4][m % 4] = xv[l].y;
-          Xs[hf * 4 + 2][m / 4][m % 4] = xv[l].z;
-          Xs[hf * 4 + 3][m / 4][m % 4] = xv[l].w;
+          Xs[b][hf * 4 + 0][m / 4][m % 4] = xv[l].x;
+          Xs[b][hf * 4 + 1][m / 4][m % 4] = xv[l].y;
+          Xs[b][hf * 4 + 2][m / 4][m % 4] = xv[l].z;
+          Xs[b][hf * 4 + 3][m / 4][m % 4] = xv[l].w;
         }
       }
       for (uint l = 0; l < KL; ++l) {
@@ -83,10 +84,10 @@ void main() {
         const uint i = tid + l * NT, g = i / 32, d8 = (i % 32) / 8, pair = i % 8;
         if (i < BN * 2) {
           const uint n = g * 16 + pair * 2;
-          Ks[d8 * 2][n / 4][n % 4] = int(kv[l].x);
-          Ks[d8 * 2 + 1][n / 4][n % 4] = int(kv[l].y);
-          Ks[d8 * 2][(n + 1) / 4][(n + 1) % 4] = int(kv[l].z);
-          Ks[d8 * 2 + 1][(n + 1) / 4][(n + 1) % 4] = int(kv[l].w);
+          Ks[b][d8 * 2][n / 4][n % 4] = int(kv[l].x);
+          Ks[b][d8 * 2 + 1][n / 4][n % 4] = int(kv[l].y);
+          Ks[b][d8 * 2][(n + 1) / 4][(n + 1) % 4] = int(kv[l].z);
+          Ks[b][d8 * 2 + 1][(n + 1) / 4][(n + 1) % 4] = int(kv[l].w);
         }
       }
       barrier();
@@ -104,13 +105,12 @@ void main() {
     if (st > 0) {
       for (uint k4 = 0; k4 < 8; ++k4) {
         uvec4 xa[TM / 4];
-        for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[k4][tm * (TM / 4) + i];
-        const ivec4 kb = Ks[k4][tn];
+        for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[b][k4][tm * (TM / 4) + i];
+        const ivec4 kb = Ks[b][k4][tn];
         for (int j = 0; j < TN; ++j) ksum[j] += dotPacked4x8EXT(kb[j], 0x01010101u);
         for (int i = 0; i < TM; ++i)
           for (int j = 0; j < TN; ++j) acc[i][j] += dotPacked4x8EXT(kb[j], xa[i / 4][i % 4]);
       }
-      barrier();
     }
   }
 

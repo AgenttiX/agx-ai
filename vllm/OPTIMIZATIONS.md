@@ -391,7 +391,15 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   (`VLLM_ENABLE_V1_MULTIPROCESSING=0`, `distributed-executor-backend: uni`) 0.5 GiB more but cost 25 % of the
   generation speed. `max-num-batched-tokens` sizes the sliding-window KV cache: 1 GiB held 47k/42k/35k/26k tokens
   with 512/1024/2048/4096 at equal speed. The KV tokens also grow with `max-model-len` (58k at 36864, 60k at 49152).
-- **No speculative decoding** without Triton (the arm64 CPU image has none). `enforce-eager` was 25 % slower.
+- **Speculative decoding without Triton (2026-12-01):** the standalone CPU model runner (Arm) has none upstream, and
+  `triton-cpu` could not compile the regular runner's sampling kernels. [`cpu_mtp.py`](../agx_ai/vllm/frame/cpu_mtp.py)
+  with `vllm-cpu.patch` adds Gemma 4's MTP drafter to the standalone runner in PyTorch: the Q-only drafter runs on
+  the last accepted token only (it reads the target's KV cache and writes none), and rejection sampling for greedy
+  drafts keeps the target's distribution. E4B with 2 drafted tokens: chat 15.9 vs 9.6 t/s, generation 23.9 vs 9.9,
+  edits 21.6 vs 9.1, 11.2 vs 7.2 t/s at 47k tokens of context; ~0.65 GiB more memory (the drafter is 0.16 GB). On a
+  bandwidth-bound CPU, verifying 2-3 tokens costs the int4 GEMVs about as much as one. vLLM's centroid top-token in
+  BF16 (`einsum`) took 1.8 ms per draft step on the CPU, 0.4 ms in float32 with `index_select`; the drafter needs
+  `torch.compile` (2.6 vs 7 ms per step eager). `enforce-eager` was 25 % slower.
 - KleidiAI's int8 GEMMs made prompt processing 2.6x faster than llama.cpp's CPU backend (68.6 vs 26 t/s for 2048
   tokens), but generation is slower than llama.cpp's (10.6 vs 12.8 t/s on the CPU, 14.6 t/s on the GPU).
 - **Top-k before top-p on the CPU (2026-11-29):** without Triton, vLLM's sampler sorts the whole vocabulary when
@@ -429,7 +437,8 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   the CPU computing the last 30 % of the tokens meanwhile. Fusing the softmax of each key tile into Q @ K^T (the
   probabilities relative to the tile maximum, rescaled per row afterwards) instead of storing fp32 logits: 492 vs
   612 ms at 47k. E4B prompts at 47k: 149 vs 109 t/s, at 16k 170 vs 149 t/s; sliding-window layers stay on the CPU (as
-  fast at ~1.5k keys).
+  fast at ~1.5k keys). Two shared-memory stages (one barrier per stage) made the GEMMs up to 10 % and the attention
+  2-3 % faster. Signed int8 x int8 dot products (Mesa main of 2026-11-25) were slower than the mixed-signedness ones.
 - **Not better on this CPU (2026-11-29):** int8 instead of int4 for E4B's embedding, with MSE-optimal scales for the
   embeddings and the lm_head (KL divergence at the noise floor); the API server and engine core pinned off the worker's
   cores (`VLLM_CPU_FRONTEND_CPUS` of the patch); the weights and the KV cache in transparent huge pages
@@ -625,9 +634,10 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   conversations (CPU KV offloading).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
-  long prompts with Qwen on the Radeon VII, CPU-only machines (also Gemma 4 E4B on the Frame's Arm CPU: llama.cpp on the GPU chats at 14.1 vs 9.5-9.9 t/s, with
-  64k instead of 49k tokens of context in 6.4 instead of 7.9-8.6 GiB; vLLM with its prompt GEMMs on the GPU processes
-  long prompts faster, 170 vs 133 t/s at 16k tokens).
+  long prompts with Qwen on the Radeon VII, CPU-only machines (on the Frame's Arm CPU, llama.cpp on the GPU fits
+  64k instead of 49k tokens of context of Gemma 4 E4B in 6.4 instead of ~8.7 GiB; but since 2026-12-01 vLLM with MTP
+  and its prompts on the GPU chats faster, 15.9 vs 14.1 t/s, and processes long prompts faster, 173 vs 133 t/s at 16k
+  tokens).
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `vllm.patch`),
   page padding of sliding-window models, and the MTP drafter not fitting.

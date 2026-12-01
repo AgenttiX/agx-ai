@@ -22,7 +22,7 @@ Enabled with `VLLM_FRAME_VK=1` and the GPU in the container (`AddDevice=/dev/dri
 - **int8 dot products.** The activations are quantized per token to int8 (absmax / 127, as KleidiAI quantizes them
   per token) and stored as uint8 with an offset of 128. The GEMM multiplies them with the sign-extended int4 weights by
   `dotPacked4x8EXT(int, uint)` (SPIR-V `OpSUDot`): Turnip accelerates the *mixed-signedness* 4x8-bit dot product on
-  the A750 (the signed one only since Mesa 27), and llama.cpp's int8 shaders were 2.4x faster than its fp16 ones on
+  the A750 (the signed one was slower, see below), and llama.cpp's int8 shaders were 2.4x faster than its fp16 ones on
   this GPU ([../../llama-cpp-frame](../../llama-cpp-frame/README.md)). The offset is removed exactly with KleidiAI's
   row sums: `y = sx * (sum_g scale_g * dot_g - 128 * rowsum)`.
 - **Per call** ([frame_vk.cpp](frame_vk.cpp), `torch.ops.frame_vk.linear`, called by vLLM's
@@ -136,15 +136,26 @@ the GPU timestamps, at 47k tokens Q @ K^T takes 290 ms (~1.4 TOPS) and P @ V 193
   clustered subgroup operations (all ~290 ms). Without its softmax, the loop alone takes 255 ms, although its
   instructions are as dense as those of P @ V.
 
+## Double-buffered shared memory, and what did not help (2026-12-01)
+
+- **Two shared-memory stages** in [gemm_q4.comp](gemm_q4.comp), [attn_qk.comp](attn_qk.comp) and
+  [attn_pv.comp](attn_pv.comp): each group (or stage of 32 dims or keys) is written into the other half of the shared
+  memory, so one barrier per stage suffices instead of two. The down projection (2560 x 10240, 1024 tokens) 31.5-33.8
+  instead of 36.7-37.2 ms, the other GEMMs the same or slightly faster; the attention at 47k tokens of context 334
+  instead of 343 ms (with the CPU share). In the server, prompts 2-4 % faster (see
+  [../README.md](../README.md#prompt-processing-and-smaller-questions-again-2026-12-01)).
+- **Signed int8 x int8 dot products** in Q @ K^T (`dotPacked4x8EXT(int, int)`, as a test with the offset still in
+  place): 2-25 % slower than the mixed-signedness ones with this Turnip (Mesa main of 2026-11-25), so removing the
+  offset and the key sums would not pay.
+- **The small layers on the CPU** (`N x K` below 2^20): in [test_frame_vk.py](test_frame_vk.py) the GPU and KleidiAI
+  were within the noise of each other for the per-layer input gate and projection (2.3-3.4 vs 2.3-2.9 ms and 1.4-2.8 vs
+  2.1-2.7 ms for 1024 tokens), and in the server the GPU was faster (195 vs 191-192 t/s). They stay on the GPU.
+- **Prefill chunks of 512 or 2048 tokens:** both slower than 1024 in the server (see
+  [../config.yaml](../config.yaml)).
+
 ## Not tried
 
 - Overlapping more CPU work with the GPU: the GEMMs and the attention wait for the GPU, and only the CPU share runs
-  meanwhile.
-- The int8 x int8 dot products for Q @ K^T (without the offset and the key sums): Turnip accelerates them only from
-  Mesa 27 on.
+  meanwhile. The rest of a chunk (norms, activations, the sliding-window attention) depends on the GEMM before it;
+  overlapping it would need the chunk split into two halves pipelined through each layer.
 - A faster Q @ K^T: why its loop reaches only ~1.5 TOPS is open (its tiles have only head_dim / 32 = 16 stages).
-- Keeping the small layers on the CPU: with the CPU share, the per-layer input gate and projection (256 x 2560 and
-  2560 x 256) took 3.4 and 2.2 ms for 1024 tokens in [test_frame_vk.py](test_frame_vk.py), vs 2.6 and 2.0 ms with
-  KleidiAI alone (~1 % of a chunk).
-- Larger prefill chunks (`max-num-batched-tokens` 2048) for fewer submissions: they cost KV cache memory for the
-  sliding-window layers (see [../config.yaml](../config.yaml)).

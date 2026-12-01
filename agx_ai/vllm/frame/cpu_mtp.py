@@ -1,0 +1,323 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Speculative decoding with Gemma 4's MTP drafter in vLLM's standalone CPU model runner (agx-frame).
+
+See ../../../vllm-frame/README.md.
+On Arm, vLLM has no Triton and uses its standalone CPU model runner, which supports neither speculative decoding nor the
+Triton kernels of the GPU runner's speculators and rejection sampler. This module is the CPU counterpart for Google's
+Gemma 4 MTP drafter ("assistant" checkpoint): vllm-cpu.patch loads it in StandaloneCPUModelRunner.load_model and calls
+it after each step. The Dockerfile installs it as vllm/v1/worker/cpu/frame_mtp.py.
+
+The drafter is Q-only: its 4 layers read the K and V of the target's last sliding-window and full-attention layers
+from the target's KV cache and write none of their own. Unlike the GPU speculator, which runs it over the whole target
+batch (to keep the batch shape for CUDA graphs), it runs here only on the last accepted token of each request: the
+target's hidden state there, the token sampled after it, and the same position and sequence length in all draft steps.
+Each step takes the drafter's greedy token (its centroid-masked top token) and its backbone hidden state for the next
+step.
+
+The drafted tokens are verified by standard rejection sampling for a greedy (one-hot) draft distribution: a drafted
+token d is accepted with the probability p(d) of the target's processed distribution (temperature, top-k, top-p), and
+at the first rejection, the token is sampled from p without d, so the output has exactly the target's distribution.
+With temperature 0, a draft is accepted if it is the target's argmax. Requests that ask for logprobs or structured
+output get no drafts, and a batch that needs either is sampled from the first logits row of each request (all drafts
+rejected), which is the same as sampling without drafts.
+"""
+
+from collections import defaultdict
+import dataclasses
+from typing import Any
+
+# The module runs in the vLLM image, which has these packages; the development environment does not have them.
+import numpy as np  # pyrefly: ignore[missing-import]
+import torch  # pyrefly: ignore[missing-import]
+from torch import nn  # pyrefly: ignore[missing-import]
+from vllm.compilation.backends import set_model_tag  # pyrefly: ignore[missing-import]
+from vllm.config import VllmConfig, get_layers_from_vllm_config, replace  # pyrefly: ignore[missing-import]
+from vllm.forward_context import BatchDescriptor, set_forward_context  # pyrefly: ignore[missing-import]
+from vllm.logger import init_logger  # pyrefly: ignore[missing-import]
+from vllm.model_executor.layers.attention_layer_base import (  # pyrefly: ignore[missing-import]
+    AttentionLayerBase,
+)
+from vllm.model_executor.model_loader import get_model  # pyrefly: ignore[missing-import]
+from vllm.model_executor.model_loader.utils import get_draft_load_config  # pyrefly: ignore[missing-import]
+from vllm.v1.worker.cpu.attn_utils import build_attn_metadata  # pyrefly: ignore[missing-import]
+from vllm.v1.worker.cpu.gumbel import gumbel_sample  # pyrefly: ignore[missing-import]
+from vllm.v1.worker.cpu.input_batch import get_num_sampled_and_rejected  # pyrefly: ignore[missing-import]
+from vllm.v1.worker.cpu.sampler import SamplerOutput  # pyrefly: ignore[missing-import]
+
+logger: Any = init_logger(__name__)
+
+
+class CPUGemma4MTP:
+    """Loads the Gemma 4 MTP drafter next to the target model and proposes draft tokens."""
+
+    def __init__(self, vllm_config: VllmConfig, device: torch.device) -> None:
+        self.vllm_config: Any = vllm_config
+        self.device: Any = device
+        spec_config = vllm_config.speculative_config
+        assert spec_config is not None
+        if not spec_config.use_gemma4_mtp():
+            raise NotImplementedError(
+                "The standalone CPU model runner supports speculative decoding only with Gemma 4's MTP drafter "
+                "(agx_ai frame_mtp)."
+            )
+        self.speculative_config: Any = spec_config
+        self.num_speculative_steps: int = spec_config.num_speculative_tokens
+        self.model: nn.Module
+        self.draft_attn_layer_names: set[str] = set()
+        self.draft_attn_groups: list[list[Any]] = []
+        self.centroids: torch.Tensor | None = None
+
+    def load_model(self, target_model: nn.Module) -> None:
+        """Load the drafter, share the target's KV cache and embedding with it."""
+        target_layers = set(get_layers_from_vllm_config(self.vllm_config, AttentionLayerBase))  # type: ignore[type-abstract]
+        draft_config = self.speculative_config.draft_model_config
+        draft_vllm_config = replace(self.vllm_config, model_config=draft_config)
+        with set_model_tag("eagle_head"):
+            self.model = get_model(
+                vllm_config=draft_vllm_config,
+                model_config=draft_config,
+                load_config=get_draft_load_config(draft_vllm_config),
+            )
+        self._share_kv_cache(target_layers)
+        language_model = (
+            target_model.get_language_model() if hasattr(target_model, "get_language_model") else target_model
+        )
+        target_embed = getattr(language_model.model, "embed_tokens", None)
+        if target_embed is not None:
+            del self.model.model.embed_tokens
+            self.model.model.embed_tokens = target_embed
+        masked = self.model.masked_embedding
+        if masked is not None:
+            self.centroids = masked.centroids.weight.float()
+            self.clusters = masked.token_ordering.view(masked.num_centroids, -1)
+            self.num_top_centroids = masked.centroid_intermediate_top_k
+        all_layers = get_layers_from_vllm_config(self.vllm_config, AttentionLayerBase)  # type: ignore[type-abstract]
+        self.draft_attn_layer_names = set(all_layers) - target_layers
+        for name in self.draft_attn_layer_names:
+            all_layers[name].is_draft_layer = True
+
+    def _share_kv_cache(self, target_layers: set[str]) -> None:
+        """Map each draft layer to the last target layer of its type that has its own KV cache.
+
+        As Gemma4Speculator._setup_gemma4_kv_sharing.
+        """
+        draft_text_config = self.speculative_config.draft_model_config.hf_config.get_text_config()
+        target_text_config = self.vllm_config.model_config.hf_config.get_text_config()
+        target_types = getattr(target_text_config, "layer_types", [])
+        num_layers = getattr(target_text_config, "num_hidden_layers", len(target_types))
+        num_own = num_layers - getattr(target_text_config, "num_kv_shared_layers", 0)
+        indices: dict[str, list[int]] = defaultdict(list)
+        for idx, layer_type in enumerate(target_types[:num_own]):
+            indices[layer_type].append(idx)
+        prefix = "model.layers"
+        for name in target_layers:
+            if ".layers." in name:
+                prefix = name.split(".layers.")[0] + ".layers"
+                break
+        context = self.vllm_config.compilation_config.static_forward_context
+        draft_types = getattr(draft_text_config, "layer_types", [])
+        for idx, layer in enumerate(self.model.model.layers):
+            attn = layer.self_attn.attn
+            layer_type = draft_types[idx] if idx < len(draft_types) else "full_attention"
+            target_name = f"{prefix}.{indices[layer_type][-1]}.self_attn.attn"
+            attn.kv_sharing_target_layer_name = target_name
+            target_attn = context[target_name]
+            for scale in ("_k_scale", "_v_scale"):
+                value = getattr(target_attn, scale).detach().clone()
+                if isinstance(getattr(attn, scale), nn.Parameter):
+                    value = nn.Parameter(value, requires_grad=False)
+                setattr(attn, scale, value)
+            for scale in ("_k_scale_float", "_v_scale_float"):
+                setattr(attn, scale, getattr(target_attn, scale))
+            logger.info("Gemma 4 MTP on the CPU: draft layer %d (%s) -> %s", idx, layer_type, target_name)
+
+    def init_attn_groups(self, attn_groups: list[list[Any]]) -> None:
+        """Keep only the attention groups of the draft layers (per KV cache group), for their metadata."""
+        self.draft_attn_groups = [
+            [g for g in groups if set(g.layer_names) & self.draft_attn_layer_names] for groups in attn_groups
+        ]
+
+    def top_tokens(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """The drafter's greedy tokens, as Gemma4MTP.get_top_tokens: the argmax over the tokens of the top centroids.
+
+        In float32 and with index_select: 0.4 instead of 1.8 ms per token on the X4 and A720 cores.
+        """
+        if self.centroids is None:
+            return self.model.get_top_tokens(hidden_states)
+        hidden = hidden_states.float()
+        top = torch.topk(hidden @ self.centroids.t(), k=self.num_top_centroids, dim=-1).indices
+        selected = self.clusters[top].reshape(hidden.shape[0], -1)
+        rows = self.model._get_full_lm_head_weight().index_select(0, selected.reshape(-1))  # noqa: SLF001
+        logits = torch.bmm(rows.view(hidden.shape[0], -1, hidden.shape[1]).float(), hidden.unsqueeze(-1))
+        return selected.gather(1, logits.squeeze(-1).argmax(dim=1, keepdim=True)).squeeze(1)
+
+    def _forward(self, input_ids: torch.Tensor, positions: torch.Tensor, hidden_states: torch.Tensor,
+                 attn_metadata: dict[str, Any] | None) -> tuple[torch.Tensor, torch.Tensor]:
+        num_tokens = input_ids.shape[0]
+        with set_forward_context(
+            attn_metadata, self.vllm_config, num_tokens=num_tokens,
+            batch_descriptor=BatchDescriptor(num_tokens=num_tokens),
+        ):
+            return self.model(input_ids=input_ids, positions=positions, hidden_states=hidden_states)
+
+    @torch.inference_mode()
+    def dummy_run(self, num_reqs: int, hidden_size: int, dtype: torch.dtype) -> None:
+        """Run the drafter without attention, for torch.compile's warm-up."""
+        ids = torch.zeros(num_reqs, dtype=torch.int32, device=self.device)
+        pos = torch.zeros(num_reqs, dtype=torch.int64, device=self.device)
+        hidden = torch.zeros(num_reqs, hidden_size, dtype=dtype, device=self.device)
+        draft_hidden, _ = self._forward(ids, pos, hidden, None)
+        self.top_tokens(draft_hidden)
+
+    @torch.inference_mode()
+    def propose(
+        self,
+        input_batch: Any,
+        hidden_states: torch.Tensor,
+        num_sampled: torch.Tensor,
+        num_rejected: torch.Tensor,
+        last_sampled_tokens: torch.Tensor,
+        block_tables: tuple[torch.Tensor, ...],
+        kv_cache_config: Any,
+    ) -> torch.Tensor:
+        """Draft tokens [num_reqs, num_speculative_steps], -1 for requests without a sampled token."""
+        num_reqs = input_batch.num_reqs
+        query_end = input_batch.query_start_loc[1 : num_reqs + 1].long()
+        last = query_end - 1 - num_rejected.long()
+        hidden = hidden_states[last]
+        positions = input_batch.positions[last]
+        input_ids = last_sampled_tokens[input_batch.idx_mapping, 0].to(torch.int32)
+        seq_lens = (positions + 1).to(torch.int32)
+        num_groups = len(kv_cache_config.kv_cache_groups)
+        attn_metadata = build_attn_metadata(
+            attn_groups=self.draft_attn_groups,
+            num_reqs=num_reqs,
+            num_tokens=num_reqs,
+            query_start_loc=torch.arange(num_reqs + 1, dtype=torch.int32, device=self.device),
+            max_query_len=1,
+            seq_lens=seq_lens,
+            max_seq_len=int(seq_lens.max()),
+            block_tables=block_tables,
+            slot_mappings=torch.full((num_groups, num_reqs), -1, dtype=torch.int64, device=self.device),
+            kv_cache_config=kv_cache_config,
+            seq_lens_cpu_upper_bound=seq_lens,
+            positions=positions,
+            is_prefilling=torch.zeros(num_reqs, dtype=torch.bool),
+            req_idx=input_batch.idx_mapping_np,
+        )
+        drafts = torch.empty(num_reqs, self.num_speculative_steps, dtype=torch.int64, device=self.device)
+        for step in range(self.num_speculative_steps):
+            draft_hidden, hidden = self._forward(input_ids, positions, hidden, attn_metadata)
+            tokens = self.top_tokens(draft_hidden)
+            drafts[:, step] = tokens
+            input_ids = tokens.to(torch.int32)
+        drafts[num_sampled == 0] = -1
+        return drafts
+
+
+def expand_for_drafts(idx_mapping: torch.Tensor, num_drafts: np.ndarray) -> dict[str, Any]:
+    """The per-logit fields of InputBatch for num_drafts + 1 logits per request."""
+    num_logits = num_drafts + 1
+    cu_num_logits_np = np.zeros(len(num_logits) + 1, dtype=np.int32)
+    np.cumsum(num_logits, out=cu_num_logits_np[1:])
+    counts = torch.from_numpy(num_logits.astype(np.int64))
+    expanded_idx_mapping = torch.repeat_interleave(idx_mapping, counts)
+    starts = torch.from_numpy(cu_num_logits_np[:-1].astype(np.int64))
+    expanded_local_pos = (
+        torch.arange(int(cu_num_logits_np[-1]), dtype=torch.int64) - torch.repeat_interleave(starts, counts)
+    ).to(torch.int32)
+    return {
+        "cu_num_logits": torch.from_numpy(cu_num_logits_np),
+        "cu_num_logits_np": cu_num_logits_np,
+        "expanded_idx_mapping": expanded_idx_mapping,
+        "expanded_local_pos": expanded_local_pos,
+    }
+
+
+def first_rows_batch(input_batch: Any) -> Any:
+    """input_batch with only the first logits row of each request (all drafts rejected)."""
+    first = torch.from_numpy(input_batch.cu_num_logits_np[:-1].astype(np.int64))
+    num_reqs = input_batch.num_reqs
+    return dataclasses.replace(
+        input_batch,
+        logits_indices=input_batch.logits_indices[first],
+        expanded_idx_mapping=input_batch.idx_mapping,
+        expanded_local_pos=torch.zeros(num_reqs, dtype=torch.int32),
+        cu_num_logits=torch.arange(num_reqs + 1, dtype=torch.int32),
+        cu_num_logits_np=np.arange(num_reqs + 1, dtype=np.int32),
+    )
+
+
+def rejection_sample(sampler: Any, logits: torch.Tensor, input_batch: Any, num_drafts: np.ndarray) -> Any:
+    """Verify the drafted tokens (see the module docstring). Returns the CPU sampler's SamplerOutput."""
+    states = sampler.sampling_states
+    idx_mapping_np = input_batch.idx_mapping_np
+    expanded = input_batch.expanded_idx_mapping
+    logits_indices = input_batch.logits_indices
+    pos = input_batch.positions[logits_indices]
+    input_ids = input_batch.input_ids[logits_indices]
+    cu = input_batch.cu_num_logits_np
+    num_reqs = input_batch.num_reqs
+    num_rows = int(cu[-1])
+
+    processed = sampler.apply_sampling_params(
+        logits, expanded, input_batch.idx_mapping, idx_mapping_np, pos, input_ids, input_batch.expanded_local_pos,
+        input_batch.seq_lens_cpu_upper_bound.numpy(),
+    )
+    if processed.dtype != torch.float32:
+        processed = processed.float()
+    elif processed is logits:
+        processed = processed.clone()
+
+    # The drafted token that row r verifies is the input token of row r + 1; the last row of a request is the bonus.
+    is_draft_row = np.ones(num_rows, dtype=bool)
+    is_draft_row[cu[1:] - 1] = False
+    draft_rows = torch.from_numpy(np.flatnonzero(is_draft_row))
+    drafted = input_ids[draft_rows + 1].long()
+    accept = torch.zeros(num_rows, dtype=torch.bool)
+    if draft_rows.numel():
+        rows = processed[draft_rows]
+        greedy = states.temperature[expanded[draft_rows]] == 0.0
+        p_draft = (rows.gather(1, drafted.unsqueeze(1)).squeeze(1) - torch.logsumexp(rows, dim=1)).exp()
+        p_draft = torch.where(greedy, (rows.argmax(dim=1) == drafted).float(), p_draft)
+        accept[draft_rows] = torch.rand(len(draft_rows)) < p_draft
+
+    # The number of leading accepted drafts of each request, and the row sampled after them.
+    accept_np = accept.numpy()
+    num_accepted = np.zeros(num_reqs, dtype=np.int64)
+    for i in range(num_reqs):
+        n = 0
+        while n < num_drafts[i] and accept_np[cu[i] + n]:
+            n += 1
+        num_accepted[i] = n
+    sample_rows = torch.from_numpy(cu[:-1].astype(np.int64) + num_accepted)
+    rejected = num_accepted < num_drafts
+    if rejected.any():
+        # The residual distribution of a one-hot draft: the target's without the rejected token.
+        rows = sample_rows[torch.from_numpy(rejected)]
+        processed[rows, input_ids[rows + 1].long()] = float("-inf")
+    final = gumbel_sample(
+        processed[sample_rows], expanded[sample_rows], states.temperature, states.seeds, pos[sample_rows],
+        apply_temperature=False, is_drafting=False,
+    )
+
+    max_tokens = int(num_drafts.max()) + 1
+    sampled = torch.zeros(num_reqs, max_tokens, dtype=torch.int64)
+    for i in range(num_reqs):
+        n = int(num_accepted[i])
+        if n:
+            sampled[i, :n] = input_ids[cu[i] + 1 : cu[i] + 1 + n]
+        sampled[i, n] = final[i]
+    num_sampled = torch.from_numpy((num_accepted + 1).astype(np.int32))
+    num_sampled, num_rejected = get_num_sampled_and_rejected(
+        num_sampled, input_batch.seq_lens, input_batch.cu_num_logits, input_batch.idx_mapping,
+        sampler.req_states.prefill_len,
+    )
+    return SamplerOutput(
+        sampled_token_ids=sampled,
+        logprobs_tensors=None,
+        num_nans=None,
+        num_sampled=num_sampled,
+        num_rejected=num_rejected,
+        sampling_mask_tensors=None,
+    )

@@ -9,8 +9,9 @@
 // y = sx * (sum over the groups of scale * dot - 128 * row sum). Y is float32.
 //
 // Each workgroup computes BM x BN outputs, each thread TM x TN of them, one group (32 k) at a time through shared
-// memory, while the next group is loaded into registers. 128 x 64 x 16 x 4 measured fastest of the tiles tried
-// (README.md).
+// memory, while the next group is loaded into registers. The shared memory has two stages, so that one barrier per
+// group suffices (the down projection 10 % faster than with one stage and two barriers). 128 x 64 x 16 x 4 measured
+// fastest of the tiles tried (README.md).
 #extension GL_EXT_integer_dot_product : require
 
 #ifndef BM
@@ -40,9 +41,9 @@ layout(binding = 2) readonly buffer Sb { float sx[]; };
 layout(binding = 3) writeonly buffer Yb { float y[]; };
 layout(push_constant) uniform PC { uint M, N, K, wstride; } pc;  // wstride: bytes per block of 8 rows
 
-shared uvec4 Xs[8][BM / 4];  // [k / 4][m]: 4 uint8 of consecutive k
-shared ivec4 Ws[8][BN / 4];  // [k / 4][n]: 4 sign-extended int8
-shared float Ss[BN];
+shared uvec4 Xs[2][8][BM / 4];  // [stage][k / 4][m]: 4 uint8 of consecutive k
+shared ivec4 Ws[2][8][BN / 4];  // [stage][k / 4][n]: 4 sign-extended int8
+shared float Ss[2][BN];
 
 // 4 two's-complement nibbles (one per byte, in bits 0-3) to 4 int8
 int sext4(uint n) { return int(n | ((n & 0x08080808u) * 0x1eu)); }
@@ -60,15 +61,16 @@ void main() {
   uvec4 xv[XL], wv[WL];
   uint sv[SL];
   for (uint g = 0; g <= ngroups; ++g) {
+    const uint b = g & 1u;
     if (g > 0) {
       // group g - 1 from the registers into shared memory
       for (uint l = 0; l < XL; ++l) {
         const uint i = tid + l * NT, m = i / 2, q = i % 2;
         if (i < BM * 2) {
-          Xs[q * 4 + 0][m / 4][m % 4] = xv[l].x;
-          Xs[q * 4 + 1][m / 4][m % 4] = xv[l].y;
-          Xs[q * 4 + 2][m / 4][m % 4] = xv[l].z;
-          Xs[q * 4 + 3][m / 4][m % 4] = xv[l].w;
+          Xs[b][q * 4 + 0][m / 4][m % 4] = xv[l].x;
+          Xs[b][q * 4 + 1][m / 4][m % 4] = xv[l].y;
+          Xs[b][q * 4 + 2][m / 4][m % 4] = xv[l].z;
+          Xs[b][q * 4 + 3][m / 4][m % 4] = xv[l].w;
         }
       }
       for (uint l = 0; l < WL; ++l) {
@@ -78,16 +80,16 @@ void main() {
             const uint wi = wq * 4 + t;  // uint of the block's 128 bytes
             const uint seg = wi / 16, r = (wi % 16) / 2;
             const uint n = blk * 8 + r, k4 = seg * 2 + (wi % 2);
-            Ws[k4][n / 4][n % 4] = sext4(wv[l][t] & 0x0f0f0f0fu);
-            Ws[k4 + 4][n / 4][n % 4] = sext4((wv[l][t] >> 4) & 0x0f0f0f0fu);
+            Ws[b][k4][n / 4][n % 4] = sext4(wv[l][t] & 0x0f0f0f0fu);
+            Ws[b][k4 + 4][n / 4][n % 4] = sext4((wv[l][t] >> 4) & 0x0f0f0f0fu);
           }
         }
       }
       for (uint l = 0; l < SL; ++l) {
         const uint i = tid + l * NT, blk = i / 4, wi = i % 4;
         if (i < BN / 2) {
-          Ss[blk * 8 + wi * 2] = uintBitsToFloat(sv[l] << 16);
-          Ss[blk * 8 + wi * 2 + 1] = uintBitsToFloat(sv[l] & 0xffff0000u);
+          Ss[b][blk * 8 + wi * 2] = uintBitsToFloat(sv[l] << 16);
+          Ss[b][blk * 8 + wi * 2 + 1] = uintBitsToFloat(sv[l] & 0xffff0000u);
         }
       }
       barrier();
@@ -113,17 +115,16 @@ void main() {
         for (int j = 0; j < TN; ++j) ai[i][j] = 0;
       for (uint k4 = 0; k4 < 8; ++k4) {
         uvec4 xa[TM / 4];
-        for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[k4][tm * (TM / 4) + i];
+        for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[b][k4][tm * (TM / 4) + i];
         ivec4 wb[TN / 4];
-        for (int j = 0; j < TN / 4; ++j) wb[j] = Ws[k4][tn * (TN / 4) + j];
+        for (int j = 0; j < TN / 4; ++j) wb[j] = Ws[b][k4][tn * (TN / 4) + j];
         for (int i = 0; i < TM; ++i)
           for (int j = 0; j < TN; ++j) ai[i][j] += dotPacked4x8EXT(wb[j / 4][j % 4], xa[i / 4][i % 4]);
       }
       for (int j = 0; j < TN; ++j) {
-        const float s = Ss[tn * TN + j];
+        const float s = Ss[b][tn * TN + j];
         for (int i = 0; i < TM; ++i) acc[i][j] += float(ai[i][j]) * s;
       }
-      barrier();
     }
   }
 

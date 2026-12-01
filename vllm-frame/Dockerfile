@@ -64,6 +64,8 @@ RUN git clone --quiet --depth 1 --branch ${VLLM_VERSION} --filter=blob:none --sp
     && sh /tmp/cpu_attn_quant/build.sh /tmp/vllm-src /opt/venv/lib/python3.12/site-packages/vllm/_C_cpu_attn_quant.abi3.so \
     && rm -rf /tmp/vllm-src /tmp/cpu_attn_quant
 COPY --chmod=755 agx_ai/vllm/frame/convert_w4a8.py /usr/local/bin/convert_w4a8.py
+# Speculative decoding with Gemma 4's MTP drafter in the standalone CPU model runner (vllm-cpu.patch loads it).
+COPY agx_ai/vllm/frame/cpu_mtp.py /opt/venv/lib/python3.12/site-packages/vllm/v1/worker/cpu/frame_mtp.py
 # The prompt processing on the GPU (VLLM_FRAME_VK=1, vulkan_gemm/README.md): the Vulkan loader, Turnip and the
 # extension.
 RUN apt-get update \

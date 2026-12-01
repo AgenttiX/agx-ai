@@ -8,32 +8,36 @@ CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container]
 The settings are in [config.yaml](config.yaml). Measured on 2026-11-27, 2026-11-29, 2026-11-30 and 2026-12-01.
 Since 2026-12-01, the matrix multiplications of prompts and the attention of their layers without a sliding window run
 on the GPU through Vulkan shaders of this repository ([vulkan_gemm](vulkan_gemm/README.md)); decoding stays on the
-CPU. The int8 KV cache and the GPU prompts need the
-image built from this repository after 2026-12-01 (`ghcr.io/agenttix/agx-ai/vllm-frame` or a local build).
+CPU, with speculative decoding by Google's MTP drafter ([MTP](#speculative-decoding-with-the-mtp-drafter-2026-12-01)).
+The int8 KV cache, the GPU prompts and MTP need the image built from this repository after 2026-12-01
+(`ghcr.io/agenttix/agx-ai/vllm-frame` or a local build) and the drafter in `~/.cache/vllm-models` (see
+[config.yaml](config.yaml)).
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 7.9-8.6 GiB (the GPU shares the weights) | 10.1-10.4 t/s, chat 9.5-9.9 t/s; 8.9-9.5 t/s at 6.4k, 8.4-8.9 t/s at 16k and 7.7-8.0 t/s at 40k tokens of context | 186-188 t/s (2048 tokens, GPU); 170 t/s at 16k, 152 t/s for a 40k-token prompt, 149 t/s for 47k | **llama.cpp is better on this hardware for generation:** on the GPU 14.6 t/s, chat 14.1 t/s, 64k context in 6.4 GiB ([../llama-cpp-frame](../llama-cpp-frame)); vLLM processes long prompts faster (16k: 170 vs 133 t/s) |
+| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with 2 tokens | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.6-8.8 GiB (the GPU shares the weights; ~1.1-1.4 GiB `MemAvailable` left during a 47k-token prompt) | 21.9-23.9 t/s (greedy), chat 15.3-15.9 t/s, edits 20.4-21.6 t/s; 13.4-14.3 t/s at 6.4k, 12.5 t/s at 16k, 11.1 t/s at 40k and 10.7-11.2 t/s at 47k tokens of context | 191-195 t/s (2048 tokens, GPU); 175 t/s at 16k, 155 t/s for a 40k-token prompt, 150 t/s for 47k | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k), but **llama.cpp needs ~3 GiB less memory** (64k context in 6.4 GiB) and answered more retrieval questions correctly |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
 
 **Summary:**
 
-- vLLM runs E4B on the Frame's CPU at 10.4 t/s (chat 9.6 t/s), but llama.cpp on the GPU generates 40-47 % faster
-  (14.6 t/s, chat 14.1 t/s), answers more retrieval questions correctly (85 vs 79-81 of 88), and needs 2.1-2.3 GiB
-  less memory for a larger context. Use [../llama-cpp-frame](../llama-cpp-frame); this configuration is a measured
-  alternative. Run only one of the two. With its prompts on the GPU (2026-12-01), vLLM is 15-20 % slower than
-  llama.cpp on short prompts (186 vs 216-228 t/s) and faster on long ones (16k tokens: 170 vs 133 t/s).
+- Since 2026-12-01 (MTP and the prompts on the GPU), vLLM chats faster than llama.cpp on the GPU (15.3-15.9 vs
+  14.1 t/s) and processes long prompts faster (16k tokens: 175 vs 133 t/s; short prompts 191-195 vs 216-228 t/s),
+  but needs ~3 GiB more memory for a smaller context (49k vs 64k tokens) and answers fewer retrieval questions
+  correctly (81-83 vs 85 of 88). [../llama-cpp-frame](../llama-cpp-frame) remains the choice next to VR games and
+  for long contexts; this configuration is the faster one when the memory is free. Run only one of the two. Before
+  MTP, vLLM generated 10.4 t/s (chat 9.6 t/s).
 - It needed a checkpoint and two patches: vLLM's arm64 CPU build runs int4 weights only with KleidiAI's W4A8 kernel
   (int8 activations per token), quantized embeddings have no CPU lookup, and the repacked weights kept the memory of
   the unpacked ones. See [Getting it to run](#getting-it-to-run-2026-11-27).
 - vLLM's prompt processing on the CPU (KleidiAI's int8 GEMMs) is 2.6x faster than llama.cpp's CPU backend (68.6 vs
   26 t/s), and for very long prompts on par with llama.cpp on the GPU, whose ubatch is limited to 128 to avoid GPU
   hangs (47.5k tokens at 51.5 t/s vs 64k at 41.6 t/s). With the GPU (2026-12-01), 47k tokens take 149 t/s.
-- Memory is the limit: three processes with ~1 GiB of runtime each, plus the weights (~4.6 GiB) and the KV cache,
-  leave ~1.8 GiB (with a ~10.5 GiB baseline; 3.4 GiB of a 12 GiB one) of `MemAvailable` with SteamVR running, less than the 3 GiB that the llama.cpp presets keep free.
-  Do not run it with a VR game.
+- Memory is the limit: three processes with ~1 GiB of runtime each, plus the weights (~4.6 GiB), the KV cache and
+  the MTP drafter (~0.65 GiB in all), leave ~1.1-1.4 GiB of `MemAvailable` during a 47k-token prompt with SteamVR
+  running (~1.8 GiB without MTP), less than the 3 GiB that the llama.cpp presets keep free. Do not run it with a VR
+  game.
 - 2026-11-29 ([Improvements](#improvements-2026-11-29)): vLLM's CPU sampler sorted all 262144 logits for every
   token (24 ms); applying the top-k first made chat 13 % faster (9.6 vs 8.5 t/s). An FP8 KV cache, ported to Arm
   ([cpu_attn_quant](cpu_attn_quant/README.md)), halves the KV memory at the same generation speed, but prompts were up to
@@ -62,10 +66,16 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   7 layers without a sliding window also runs on the GPU, over the int8 KV cache, which is now in Vulkan memory, with
   30 % of the tokens on the CPU at the same time: long prompts 14-36 % faster (16k: 170 vs 149 t/s, 47k: 149 vs
   109 t/s), generation and memory unchanged.
+- 2026-12-01 ([MTP](#speculative-decoding-with-the-mtp-drafter-2026-12-01)): speculative decoding with Google's
+  MTP drafter, added to vLLM's standalone CPU model runner in PyTorch (no Triton needed): chat 66 % faster (15.9 vs
+  9.6 t/s), generation 2.4x (23.9 vs 9.9 t/s), 1.6x at 47k tokens of context, with exact rejection sampling;
+  ~0.65 GiB more memory. Double-buffered shaders made prompts 2-4 % faster
+  ([again](#prompt-processing-and-smaller-questions-again-2026-12-01)); signed dot products, the small layers on the
+  CPU and other prefill chunks did not help, the vision and audio towers still do not fit, and huge pages fail for
+  fragmented memory.
 - Not possible: decoding on the GPU (not faster, see
-  [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)), the NPU, speculative decoding
-  (MTP needs Triton, and `triton-cpu` could not compile vLLM's sampling kernels), int8 per-layer embeddings (not
-  enough memory) and an int8 lm_head (no Arm kernel).
+  [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)), the NPU, int8 per-layer
+  embeddings and the vision and audio towers (not enough memory), and an int8 lm_head (no Arm kernel).
 
 ## Installation
 
@@ -697,6 +707,94 @@ context 343 ms with 30 % on the CPU vs 933 ms on the CPU alone (the GPU alone: 4
   CPU's int8 cache 0.0024, the noise floor 0.0021): the attention adds no divergence of its own. Correct answers:
   83/88 (the GEMMs alone 81/88, the CPU 79/88).
 - Decoding reads the KV cache from Vulkan memory as fast as before (generation within the noise).
+
+## Speculative decoding with the MTP drafter (2026-12-01)
+
+The [profile](#profile-of-a-decoding-step-2026-11-30) made speculative decoding the one large lever for generation,
+and vLLM's standalone CPU model runner (used on Arm, where there is no Triton) did not support it. Instead of making
+`triton-cpu` work for the regular runner ([the attempt](#speculative-decoding-with-triton-cpu-2026-11-30)),
+[vllm-cpu.patch](vllm-cpu.patch) and [cpu_mtp.py](../agx_ai/vllm/frame/cpu_mtp.py) (installed as
+`vllm/v1/worker/cpu/frame_mtp.py`) add Google's Gemma 4 MTP drafter
+([`google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant`](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant),
+4 layers with a hidden size of 256, 0.16 GB in BF16) to the standalone runner, in PyTorch:
+
+- **Drafting.** The drafter is Q-only: its layers read the K and V of the target's last sliding-window and
+  full-attention layers from the target's KV cache and write none. It runs on the last accepted token of each request
+  only (the target's hidden state there and the token sampled after it), once per drafted token, with greedy drafts
+  from its centroid-masked output layer (the top 32 of 2048 token clusters). Its argmax over the 4096 tokens of those
+  clusters, in float32 with `index_select`, takes 0.4 ms instead of 1.8 ms with vLLM's `einsum` in BF16.
+- **Verification.** The scheduler gives the target the last token and the drafts, the runner computes the logits of
+  all of them, and rejection sampling for a one-hot draft distribution keeps the output distribution exactly that of
+  the target: a draft is accepted with its probability under the target's temperature, top-k and top-p, and at the
+  first rejection, the token is sampled from the target's distribution without the rejected token (greedy requests:
+  accepted if it is the argmax). A statistical test with 40000 samples matched the target distributions within the
+  sampling noise (total variation distance 0.008, after an accepted draft 0.008-0.023). Requests with logprobs or
+  structured output get no drafts.
+- **The cost of a step** with 2 drafted tokens (with 94 % acceptance, 2.9 tokens per step): the target's forward
+  pass with 3 tokens 97.8 ms (with one token ~95 ms), the logits (the int4 lm_head) and the rejection sampling
+  16.4 ms (of which 2.9 ms the sampling), the 2 draft steps 8.3 ms (2.6 ms each in the compiled drafter, 1.4 ms each
+  for the top token; the drafter without `torch.compile` 13.9 ms for both). In all 124.5 ms instead of ~99 ms for one
+  token.
+
+**In the server** (2048-token prompts, the same day; 1-3 drafted tokens with `num_speculative_tokens`):
+
+| Test | Without MTP | 1 drafted token | 2 drafted tokens (kept) | 3 drafted tokens |
+|---|---|---|---|---|
+| Generation (256 tokens) | 9.9 t/s | 16.2 t/s (98 % accepted) | **23.9 t/s** (94 %) | 28.8 t/s (93 %) |
+| Chat (18 requests, up to 512 tokens) | 9.6 t/s | 13.1 t/s (65 %) | **15.9 t/s** (53 %) | 16.8 t/s (45 %) |
+| 6.4k tokens of context | generation 8.9 t/s | 12.1 t/s (61 %) | **14.3 t/s** (49 %) | 14.1 t/s (36 %) |
+| Edit (a 2359-token file copied with a change) | 9.1 t/s | 15.3 t/s (97 %) | **21.6 t/s** (97 %) | 26.3 t/s (94 %) |
+| 47k tokens of context | generation 7.2 t/s | | **11.2 t/s** (50 %) | 10.9 t/s (38 %) |
+| Minimum `MemAvailable` during a 47k-token prompt | 2005 MiB | | 1360 MiB | 1126 MiB |
+
+- Prompt processing is unchanged (178-180 t/s at 2048 and 6.4k tokens).
+- **Memory:** ~0.65 GiB more with 2 drafted tokens, ~0.9 GiB with 3. The drafter's weights are 0.16 GB; in the same
+  state (after a generation test), the worker process had 0.45 GiB more anonymous memory (4.20 vs 3.75 GiB) and the
+  API server ~0.4 GiB more (1.18-1.29 vs 0.73-0.76 GiB), which building the engine configuration does not explain
+  (the same 1.19 GiB in a bare process with and without the speculative configuration); not investigated further.
+- **Kept: 2 drafted tokens.** 3 are 20 % faster when the output repeats the input (edits) and as fast in chat and at
+  depth, but cost another 0.23 GiB, and the headroom next to SteamVR is already small.
+- Greedy outputs with and without MTP (10 prompts, 300 tokens): 1 identical, 9 diverged after 48-333 characters,
+  each at a near-tie: re-processing the text as a prompt, the target's top two tokens were 0.125-0.375 nats apart
+  (the resolution of BF16 logits near the softcap of 30), and its argmax was the token chosen with MTP each time.
+  Verifying 3 tokens at once runs other kernels than decoding one (KleidiAI's GEMM instead of its GEMV, the attention's
+  prefill path), which round differently.
+
+**Final benchmark** (the built image and [config.yaml](config.yaml), 2 drafted tokens): generation 21.9 t/s (94 %
+accepted), chat 15.3 t/s (53 %), edits 20.4 t/s (97 %), prompts 193.6 t/s at 2048 tokens; 6.4k tokens of context:
+prompt 183.6 t/s, generation 13.4 t/s; 16k: 174.7 / 12.5 t/s; 40k: 155.0 / 11.1 t/s; 47k: 150.5 / 10.7 t/s. The
+minimum `MemAvailable` during the run was 1143 MiB (1360 MiB in the earlier run with the same settings).
+
+## Prompt processing and smaller questions, again (2026-12-01)
+
+- **Double-buffered shared memory** in the GEMM and attention shaders (two stages, one barrier per stage instead of
+  two): the down projection 10 % faster (31.5-33.8 vs 36.7-37.2 ms for 1024 tokens), the attention at 47k tokens 2-3 %
+  (334 vs 343 ms), the server's prompts 2-4 % (2048 tokens 191-195 vs 188 t/s, 16k 173-176 vs 171-172 t/s). Kept.
+- **The int8 x int8 dot products** (signed queries, no offset and key sums) in Q @ K^T: 2-25 % slower than the
+  mixed-signedness ones with this Turnip (Mesa main of 2026-11-25, 27.0.0-devel), so the signed dot product is still not
+  accelerated (or not faster) on the A750. Not kept.
+- **The small layers on the CPU** (weights below 2^20 values: E4B's per-layer input gate and projection, 256 x 2560
+  and 2560 x 256) instead of the GPU: slower in the server (191-192 vs 195 t/s at 2048 tokens), although KleidiAI was
+  as fast in the isolated test. Not kept.
+- **Prefill chunks** (`max-num-batched-tokens`) with the GEMMs and attention on the GPU: 512 tokens 176.6 / 160.5 t/s
+  (2048-token prompt / 16k tokens of context), 1024 191-195 / 173-176 t/s, 2048 168.8 / 156.4 t/s and 0.5 GiB more
+  memory. 1024 stays.
+- **More CPU work during the GPU's:** the CPU already computes 20 % of the rows of each GEMM and 30 % of the attention
+  tokens at the same time. The rest (norms, activations, the sliding-window attention, ~35 % of a chunk) depends on
+  the GEMM before it; overlapping it would need the chunk split into two halves pipelined through every layer, a
+  rewrite of the model's forward pass. Not done.
+- **Huge pages** (`VLLM_CPU_HUGE_PAGES=1`, why `MADV_COLLAPSE` failed for 3.1 of 5 GiB): a test in the image
+  (1.3 GiB of tensors) collapsed 1054-1212 MiB, and the rest failed with `ENOMEM` (and 2 MiB with `EAGAIN`): the kernel
+  found no free 2 MiB block (`/proc/buddyinfo` had none of order 9 or 10) and compaction did not make one. The memory is
+  fragmented, which tcmalloc does not change. With the GPU path, the weights and the KV cache are in Vulkan memory
+  (Turnip's GEM buffers, shmem), to which `MADV_COLLAPSE` does not apply, and the huge pages gave no speed when they
+  worked, so the option stays off.
+- **The vision and audio towers** (0.9 GiB in BF16): the server did not start with them, even without MTP: the
+  watchdog stopped it when `MemAvailable` fell to 0.61 GiB while loading. Still off (`language-model-only`).
+- **A 1 GiB int8 KV cache** (~110k tokens): with MTP, the minimum `MemAvailable` during a 47k-token prompt is already
+  1.36 GiB, and another 0.5 GiB would leave ~0.85 GiB next to SteamVR. Not done; without MTP it would be ~1.5 GiB.
+- **Proposing the FP8 and int8 KV caches of [cpu_attn_quant](cpu_attn_quant/README.md) to vLLM:** an upstream pull
+  request is a decision for the owner of this repository, not done here.
 
 ## Not tried
 

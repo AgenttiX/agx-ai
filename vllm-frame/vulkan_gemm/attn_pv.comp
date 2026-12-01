@@ -5,7 +5,8 @@
 // the 16 fp32 scales, at the address of its K group plus voff. The keys are split into KS parts (gl_WorkGroupID.z),
 // whose partial outputs pass 4 adds up, so that long contexts with few rows still fill the GPU.
 //
-// The tiles are those of gemm_q4.comp: BM rows x BN dims per workgroup, TM x TN per thread, 32 keys per stage.
+// The tiles are those of gemm_q4.comp: BM rows x BN dims per workgroup, TM x TN per thread, 32 keys per stage, two
+// stages in shared memory.
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
@@ -28,9 +29,9 @@ layout(binding = 2) readonly buffer KAb { uint64_t kaddr[]; };
 layout(binding = 3) writeonly buffer Ob { float o[]; };    // [KS][Hkv][R][D]
 layout(push_constant) uniform PC { uint R, Lkpad, D, hstride, voff, KS, Hkv; } pc;
 
-shared uvec4 Xs[8][BM / 4];  // [key / 4][row]: 4 uint8 of consecutive keys
-shared ivec4 Vs[8][BN / 4];  // [key / 4][dim]: 4 int8
-shared float Ss[BM];
+shared uvec4 Xs[2][8][BM / 4];  // [stage][key / 4][row]: 4 uint8 of consecutive keys
+shared ivec4 Vs[2][8][BN / 4];  // [stage][key / 4][dim]: 4 int8
+shared float Ss[2][BM];
 
 void main() {
   const uint tid = gl_LocalInvocationID.x;
@@ -48,14 +49,15 @@ void main() {
   uvec4 xv[XL], vv[VL];
   float sv[SL];
   for (uint t = t0; t <= t1; ++t) {
+    const uint b = t & 1u;
     if (t > t0) {
       for (uint l = 0; l < XL; ++l) {
         const uint i = tid + l * NT, m = i / 2, hf = i % 2;
         if (i < BM * 2) {
-          Xs[hf * 4 + 0][m / 4][m % 4] = xv[l].x;
-          Xs[hf * 4 + 1][m / 4][m % 4] = xv[l].y;
-          Xs[hf * 4 + 2][m / 4][m % 4] = xv[l].z;
-          Xs[hf * 4 + 3][m / 4][m % 4] = xv[l].w;
+          Xs[b][hf * 4 + 0][m / 4][m % 4] = xv[l].x;
+          Xs[b][hf * 4 + 1][m / 4][m % 4] = xv[l].y;
+          Xs[b][hf * 4 + 2][m / 4][m % 4] = xv[l].z;
+          Xs[b][hf * 4 + 3][m / 4][m % 4] = xv[l].w;
         }
       }
       for (uint l = 0; l < VL; ++l) {
@@ -63,15 +65,15 @@ void main() {
         const uint i = tid + l * NT, g = i / 64, oct = (i / 32) % 2, n = (i % 32) * 2;
         if (i < BN * 2) {
           const uint k4 = g * 4 + oct * 2;
-          Vs[k4][n / 4][n % 4] = int(vv[l].x);
-          Vs[k4 + 1][n / 4][n % 4] = int(vv[l].y);
-          Vs[k4][(n + 1) / 4][(n + 1) % 4] = int(vv[l].z);
-          Vs[k4 + 1][(n + 1) / 4][(n + 1) % 4] = int(vv[l].w);
+          Vs[b][k4][n / 4][n % 4] = int(vv[l].x);
+          Vs[b][k4 + 1][n / 4][n % 4] = int(vv[l].y);
+          Vs[b][k4][(n + 1) / 4][(n + 1) % 4] = int(vv[l].z);
+          Vs[b][k4 + 1][(n + 1) / 4][(n + 1) % 4] = int(vv[l].w);
         }
       }
       for (uint l = 0; l < SL; ++l) {
         const uint i = tid + l * NT;
-        if (i < BM) Ss[i] = sv[l];
+        if (i < BM) Ss[b][i] = sv[l];
       }
       barrier();
     }
@@ -95,16 +97,15 @@ void main() {
         for (int j = 0; j < TN; ++j) ai[i][j] = 0;
       for (uint k4 = 0; k4 < 8; ++k4) {
         uvec4 xa[TM / 4];
-        for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[k4][tm * (TM / 4) + i];
-        const ivec4 vb = Vs[k4][tn];
+        for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[b][k4][tm * (TM / 4) + i];
+        const ivec4 vb = Vs[b][k4][tn];
         for (int i = 0; i < TM; ++i)
           for (int j = 0; j < TN; ++j) ai[i][j] += dotPacked4x8EXT(vb[j], xa[i / 4][i % 4]);
       }
       for (int i = 0; i < TM; ++i) {
-        const float s = Ss[tm * TM + i];
+        const float s = Ss[b][tm * TM + i];
         for (int j = 0; j < TN; ++j) acc[i][j] += float(ai[i][j]) * s;
       }
-      barrier();
     }
   }
 
