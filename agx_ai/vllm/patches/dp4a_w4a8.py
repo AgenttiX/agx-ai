@@ -149,12 +149,29 @@ def is_host_memory(t: torch.Tensor) -> bool:
 
 
 def moe_block_size(num_tokens: int, top_k: int, num_experts: int) -> int:
-    """Rows per block of dp4a_w4a8_moe: the GEMV for decode (up to 16 tokens), else the GEMM with 64 or 128 rows."""
+    """Rows per block of dp4a_w4a8_moe: the GEMV for decode (up to 16 tokens), else the GEMM with 64 or 128 rows.
+
+    Pascal takes 64 rows up to 256 rows per expert: there, the 128-row tiles ran at ~0.85 TOPS of padded work and the
+    64-row tiles at ~1.17 (MX150, Qwen3.6-35B-A3B, whose 256 experts get only ~68 rows each from a 2176-token chunk),
+    and each expert pads half a tile on average.
+    """
     if num_tokens <= 4:
         return 1 << (num_tokens - 1).bit_length() if num_tokens > 1 else 1
     if num_tokens <= 16:
         return 8
-    return 64 if num_tokens * top_k <= 48 * num_experts else 128
+    rows_64 = 256 if _pascal() else 48
+    return 64 if num_tokens * top_k <= rows_64 * num_experts else 128
+
+
+_is_pascal: bool | None = None
+
+
+def _pascal() -> bool:
+    """Whether the current GPU is older than Volta (compute capability < 7.0)."""
+    global _is_pascal
+    if _is_pascal is None:
+        _is_pascal = torch.cuda.is_available() and torch.cuda.get_device_capability() < (7, 0)
+    return _is_pascal
 
 
 # Weight matrices larger than this are repacked in host memory (Dp4aW4A8LinearKernel.process_weights_after_loading).

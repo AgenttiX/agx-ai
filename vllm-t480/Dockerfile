@@ -103,6 +103,7 @@ COPY ${SRC}/dp4a_w4a8.py vllm/patches/dp4a_w4a8.cu vllm/patches/dp4a_w4a8_cpu.cp
      ${VLLM}/model_executor/kernels/linear/mixed_precision/
 COPY ${SRC}/dp4a_moe.py ${VLLM}/model_executor/layers/fused_moe/experts/
 COPY ${SRC}/attn_i8.py vllm/patches/attn_i8.cu ${VLLM}/v1/attention/ops/
+COPY ${SRC}/gdn_rec.py vllm/patches/gdn_rec.cu ${VLLM}/model_executor/layers/mamba/ops/
 COPY ${SRC}/cpu_vision.py ${VLLM}/models/qwen4_exp/nvidia/
 COPY vllm/vllm.patch /tmp/vllm.patch
 RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \

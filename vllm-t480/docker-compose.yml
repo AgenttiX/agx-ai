@@ -1,5 +1,6 @@
 # vLLM on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480. See README.md for the configurations
-# and results: Gemma 4 26B-A4B QAT (the default, experts in RAM) or E2B QAT, selected below.
+# and results: Gemma 4 26B-A4B QAT (the default, experts in RAM), E2B QAT or Qwen3.6-35B-A3B (experts in RAM),
+# selected below.
 # The same port as ../llama-cpp-t480 (9931): only one of the two fits on the GPU at a time.
 # The API key is the one of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with both.
@@ -20,12 +21,16 @@ services:
       # The int4 layers (group size 32) with int8 activations and dp4a (sm_61+) on CUDA cores, as Pascal has no tensor
       # cores for Marlin (see ../vllm/OPTIMIZATIONS.md).
       VLLM_DP4A_W4A8: "1"
-      # 26B-A4B: decode computes the selected experts on the CPU, straight from RAM, instead of copying them over PCIe;
-      # 4 threads, one per core (chat 10.2 t/s, 9.8 with 6 threads, 9.3 with 8). Only for MoE experts in RAM.
+      # 26B-A4B and Qwen3.6-35B-A3B: decode computes the selected experts on the CPU, straight from RAM, instead of
+      # copying them over PCIe; 4 threads, one per core (26B-A4B: chat 10.2 t/s, 9.8 with 6 threads, 9.3 with 8).
+      # Only for MoE experts in RAM.
       VLLM_DP4A_CPU_MOE: "1"
       VLLM_DP4A_CPU_MOE_THREADS: "4"
       # Attention over the int8 KV cache on CUDA cores instead of Triton (in FP32 instead of FP16 on Pascal).
       VLLM_CUDA_CORE_ATTN: "1"
+      # Qwen3.6-35B-A3B: the prefill of the Gated DeltaNet layers as a recurrence on CUDA cores instead of FLA's chunked
+      # Triton kernels, whose tl.dot runs as slow FMA loops on Pascal (README.md#gated-deltanet-prefill).
+      VLLM_GDN_RECURRENT_PREFILL: "1"
       # The two kernels are compiled on the first start and kept in the cache volume.
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
       # For layers that the dp4a kernel does not take (none in these configurations, whose lm_heads are int4): Marlin
@@ -47,6 +52,7 @@ services:
       # Select the LLM model here
       - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-e2b-qat.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-qwen3.6-35b-a3b.yaml:/etc/vllm/config.yaml:ro
     deploy:
       resources:
         reservations:

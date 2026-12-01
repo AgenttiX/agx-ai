@@ -27,13 +27,15 @@ RUN apt-get update \
 
 ARG VLLM=/usr/local/lib/python3.12/dist-packages/vllm
 ARG SRC=agx_ai/vllm/patches
-# The dp4a kernels (VLLM_DP4A_W4A8, VLLM_DP4A_CPU_MOE) and the CUDA-core attention (VLLM_CUDA_CORE_ATTN), whose
-# Python modules compile the .cu and .cpp files next to them on first use, and the CPU vision tower of
-# Qwen3.8-Flash-Next and Qwen3.5/3.6/3.8 (QWEN38_VISION_DEVICE=cpu).
+# The dp4a kernels (VLLM_DP4A_W4A8, VLLM_DP4A_CPU_MOE), the CUDA-core attention (VLLM_CUDA_CORE_ATTN) and the
+# recurrent Gated DeltaNet prefill (VLLM_GDN_RECURRENT_PREFILL), whose Python modules compile the .cu and .cpp files
+# next to them on first use, and the CPU vision tower of Qwen3.8-Flash-Next and Qwen3.5/3.6/3.8
+# (QWEN38_VISION_DEVICE=cpu).
 COPY ${SRC}/dp4a_w4a8.py vllm/patches/dp4a_w4a8.cu vllm/patches/dp4a_w4a8_cpu.cpp \
      ${VLLM}/model_executor/kernels/linear/mixed_precision/
 COPY ${SRC}/dp4a_moe.py ${VLLM}/model_executor/layers/fused_moe/experts/
 COPY ${SRC}/attn_i8.py vllm/patches/attn_i8.cu ${VLLM}/v1/attention/ops/
+COPY ${SRC}/gdn_rec.py vllm/patches/gdn_rec.cu ${VLLM}/model_executor/layers/mamba/ops/
 COPY ${SRC}/cpu_vision.py ${VLLM}/models/qwen4_exp/nvidia/
 COPY vllm/vllm.patch /tmp/vllm.patch
 RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \

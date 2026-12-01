@@ -440,9 +440,13 @@ def build(specs: bool) -> str:
                 # vllm-t480/README.md (vLLM v0.34.0 built for Pascal, 2026-12-01): 26B-A4B with its experts on the CPU
                 # for decode, E2B with MTP 2 (chat, as the generation test is not valid with MTP; 4096-token prompts:
                 # 286 and 315 t/s in two runs), llama.cpp b12843 with E2B (UD-Q4_K_XL, MTP 2, chat) for comparison
-                # there; 4096-token prompts
+                # there; 4096-token prompts. Qwen3.6-35B-A3B (2026-12-01) with its experts on the CPU for decode in
+                # both: chat (vLLM 11.5 in the full run and 12.2 in the same session as without CPU KV offloading,
+                # llama.cpp bartowski IQ4_XS) and a 6.4k-token code context
                 [(llama, gemma_moe, "7.4", "83"), (vllm, gemma_moe, "11.1", "78"),
-                 (llama, "Gemma 4 E2B QAT", "27", "658"), (vllm, "Gemma 4 E2B QAT", "34", "300")], ["kubuntu.svg"],
+                 (llama, "Gemma 4 E2B QAT", "27", "658"), (vllm, "Gemma 4 E2B QAT", "34", "300"),
+                 (llama, "Qwen3.6-35B-A3B", "7.2", "98"), (vllm, "Qwen3.6-35B-A3B", "11.5–12.2", "121")],
+                ["kubuntu.svg"],
                 [(llama, "llama.cpp", "CUDA + CPU"), (vllm, "vLLM", "CUDA + CPU")]),
         Machine("laptop", 654, spec("Windows laptop"),
                 [spec("Core i7-1260P, 32 GB RAM"), pub("T550 Laptop GPU (4 GB)")],

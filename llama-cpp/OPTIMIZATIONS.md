@@ -149,6 +149,9 @@ What has given the largest gains, roughly in order:
   85-89 t/s, T550 52 vs 84 t/s pp and +230 MiB.
 - **Exception:** Intel iGPU (l14, Vulkan): flash attention is slow and hangs the GPU, so it is off. Adreno: no
   difference.
+- **Not available for Qwen3.6-35B-A3B on Pascal** (MX150, b12843: "Flash Attention over K/V rows not supported,
+  set to disabled"): the KV cache stays F16 and the compute buffers grow with the context (32768 tokens did not fit
+  with ub 2048 on 2 GB, 24576 did).
 
 ## Speculative decoding (MTP)
 
@@ -285,6 +288,12 @@ What has given the largest gains, roughly in order:
   quant that would fit the 9B entirely on the GPU is too lossy; UD-Q4_K_XL with 12 of 32 layers on the CPU was used
   instead. Q4_0 and IQ4_NL generate a little faster on Turing (the MMVQ Turing table gives the K-quants 2 warps
   instead of 4), but not enough for 2-2.5x the KLD of UD-Q4_K_XL.
+- **Check the types of the non-expert tensors for MoE models on small GPUs** (t480, Qwen3.6-35B-A3B, 2026-12-01):
+  Unsloth's UD quants (UD-Q4_K_XL, UD-Q4_K_S, UD-IQ4_XS) and ggml-org's Q4_K_M keep the attention and Gated DeltaNet
+  projections in Q8_0 (~1.2 GB), which left only ub 512 on 2 GB; bartowski's IQ4_XS quantizes them to 4 bits
+  (~0.8 GB), which allowed ub 2048 with experts in RAM: chat 7.2 vs. 6.5 t/s, prompts 98 vs. 51 t/s, 24576 instead of
+  16384 tokens, retrieval 41/44. The tensor types can be read from the GGUF header with HTTP range requests, without
+  downloading the file.
 - On the CPU, the IQ types are decode-bound with AVX2; Q2_0 without an AVX2 kernel was 2.5x slower. Q4_0 is
   repacked on the CPU at load (more RAM).
 - **CPU (Zen 2, AVX2), compute-bound embedding models:** the speed does not follow the bits per weight. Qwen3-Embedding-4B:

@@ -635,6 +635,29 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   conversion and two FP32 operations for the scales of the block of 32. P V of the attention with dp4a on uint8 P was
   6 % slower with a larger error: Q K^T's shared-memory loads and the K/V tile loads (4 tokens per block) are the
   limit, not P V's FP32 FMAs. The MoE GEMM with unpacked weights: ~1 % overall.
+- **Qwen3.6-35B-A3B with its experts in RAM fits in 2 GB too** (2026-12-01; 1.05 GiB on the GPU, 16k tokens): chat
+  13.7 t/s (12.2 with CPU KV offloading), prompts ~110-120 t/s. It needed:
+  - **The previous Qwen3.5 implementation**: v0.34.0's new NVIDIA-only one calls FlashInfer kernels that need sm_75.
+  - **The Gated DeltaNet prefill as a recurrence** (`VLLM_GDN_RECURRENT_PREFILL=1`): FLA's chunked algorithm is built
+    from `tl.dot`, which Triton compiles to FMA loops without tensor cores (~18 GFLOPS, ~200 t/s for the 30 layers,
+    12 min of autotuning on the first start). A CUDA kernel with the state in FP32 registers, a value column per 4
+    threads: 3130 t/s in the server, and more exact. Check the other Triton `tl.dot` kernels the same way on GPUs
+    without tensor cores.
+  - **A checkpoint in the dp4a format** (int4, group 32, symmetric), from BF16 with
+    `quantize_qwen35_moe_dp4a.py` (streams the shards, splits the fused 3D experts).
+- **Hybrid models chunk their prefill at the prefix cache's blocks** (`mamba-cache-mode: align`, 1088 tokens for
+  Qwen3.6-35B-A3B with FP16 states): `max-num-batched-tokens` should be a multiple of the block size (2048 gave chunks
+  of 1088). With the experts copied over PCIe per chunk, 3264 instead of 1088 made prompts 1.1 times as fast, 1.3
+  times with the 64-row MoE tiles below.
+- **MoE tiles for many experts**: the dp4a MoE GEMM pads each expert to a tile, so with 256 experts and a few thousand
+  tokens per chunk (~68 rows per expert), 128-row tiles were half padding; 64-row tiles are also faster per row on
+  Pascal (1.17 vs. 0.85 TOPS), and now used there up to 256 rows per expert (+17 % prompt processing).
+- **CPU KV offloading can cost decode speed when the RAM is nearly all pinned** (Qwen3.6-35B-A3B: 17.4 GiB of pinned
+  weights plus 2 GiB on 32 GB): chat 12.2 vs. 13.7 t/s, with a wide spread, while Gemma 4 26B-A4B (12.4 GiB) showed no
+  cost. A returning 8k-token conversation still came back in 8.7 s instead of 68 s.
+- **FP16 Gated DeltaNet states** (`mamba-ssm-cache-dtype: float16`): 29 % more context and 1.5 times the prefill
+  chunk (the hybrid blocks halve), retrieval 39/44 vs. 40/44 with FP32 at 13k tokens, mean KLD 1.4 times the noise
+  floor (0.0046 vs. 0.0032).
 
 ## vLLM or llama.cpp?
 
@@ -642,7 +665,8 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   (chat +20 %, prompt processing +67 %, the same context), Gemma 4 26B-A4B with its experts in RAM on the T550 (CPU
   experts for decode: chat 15.1 vs. 6.2-7.9 t/s; prompt processing 4x; 104k vs. 74k tokens), generation on the
   2 GB MX150 (Pascal; 26B-A4B with CPU experts: 11.1 vs. 7.4 t/s, chat 10.1 vs. 5.4; E2B with MTP: chat 33.6 vs.
-  26.6 t/s), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
+  26.6 t/s; Qwen3.6-35B-A3B with CPU experts: chat 11.5-12.2 vs. 7.2 t/s and prompts 1.15-1.25x, but 16384 vs. 24576
+  tokens), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
   conversations (CPU KV offloading).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert

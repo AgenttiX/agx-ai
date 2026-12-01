@@ -1,6 +1,6 @@
 # llama.cpp on the ThinkPad T480
 
-Runs Gemma 4 26B-A4B QAT with llama.cpp on the ThinkPad T480 (Kubuntu 26.04.1 LTS):
+Runs Gemma 4 26B-A4B QAT (the default) and Qwen3.6-35B-A3B with llama.cpp on the ThinkPad T480 (Kubuntu 26.04.1 LTS):
 Intel Core i7-8550U (4 cores, 8 threads, Kaby Lake R), Intel UHD Graphics 620, 32 GB DDR4-2400 (dual channel),
 NVIDIA GeForce MX150 (2 GB GDDR5, Pascal GP108, PCIe 3.0 x4, driver 580 / CUDA 13.0).
 The model runs on the CPU, and the MX150 is used for the attention and for prompt processing.
@@ -8,6 +8,7 @@ The model runs on the CPU, and the MX150 is used for the attention and for promp
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
 | `google/gemma-4-26b-a4b-qat`: [unsloth/gemma-4-26B-A4B-it-qat-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF) UD-Q4_K_XL, no MTP | 26624 | 1879 MiB peak | ~15.6 GB (14 GB of it page cache) | chat 5.4 t/s, 4.8 t/s at 16k tokens of context | 83 t/s (4k-token prompt), 52 t/s (25k) | Vision encoder on the CPU: ~100 s for a 1280x960 image, ~22 s for a small one. For short prompts, `no-host` generates faster, see [below](#when-this-configuration-is-faster) |
+| `qwen/qwen3.6-35b-a3b`: [bartowski/Qwen_Qwen3.6-35B-A3B-GGUF](https://huggingface.co/bartowski/Qwen_Qwen3.6-35B-A3B-GGUF) IQ4_XS, no MTP, loaded on request | 24576 | 1864 MiB peak | ~20 GB (the memory-mapped GGUF) | chat 7.2 t/s, 6.8 / 6.6 t/s at 6.4k / 14k tokens | 94 t/s (2.3k), 98 t/s (6.4k), 87 t/s (14k), 86 t/s (23k) | **vLLM generates 1.6-1.7 times as fast** ([`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b): chat 11.5-12.2 t/s) and processes prompts 1.15-1.25 times as fast, with 16384 tokens of context; [below](#qwen36-35b-a3b-2026-12-01) |
 
 Build b12843 (`server-cuda-b12843`, 2026-11-29). vLLM, built for Pascal in [`../vllm-t480`](../vllm-t480/README.md),
 generates 26B-A4B 1.5-1.9 times as fast (11.1 t/s, chat 10.1 t/s, with the experts on the CPU for decode) but holds
@@ -15,7 +16,8 @@ only 16384 tokens of context, and processes 4k-token prompts ~6 % slower (78.3 t
 
 - [docker-compose.yml](docker-compose.yml): the container
 - [`../llama-cpp/config.ini`](../llama-cpp/config.ini): server-wide settings
-- [preset.ini](preset.ini): the model and its settings
+- [preset.ini](preset.ini): the models and their settings (Gemma 4 26B-A4B is loaded on startup, Qwen3.6-35B-A3B
+  when a request names it; only one fits at a time)
 
 ## Setup
 ```sh
@@ -161,3 +163,35 @@ A q8_0 KV cache would allow more context, but made generation ~10 % slower (ctx 
   but left no VRAM for the context.
 - Speeds vary by ~10 % between runs, and the i7-8550U runs at ~1.4-2.4 GHz and 70 °C under sustained load
   (power profile "balanced").
+
+## Qwen3.6-35B-A3B (2026-12-01)
+
+Measured for the comparison with [`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b), with the same layout as
+Gemma 4 26B-A4B: the FFNs (routed and shared experts, routers), the embedding and the output matrices in RAM (host
+buffer, copied to the MX150 for prompt processing), the attention, the Gated DeltaNet projections and the caches on the
+GPU; 4 threads for generation, 8 for prompts. `bench_http.py` through a test server (b12843; prompt processing of the
+6.4k-token code context, generation in chats and after it):
+
+| GGUF | Placement | ubatch | Context | Generation | Chat | Code 6.4k: pp / tg | Long prompt | Peak VRAM |
+|---|---|---|---|---|---|---|---|---|
+| Unsloth UD-Q4_K_XL (non-expert weights Q8_0, ~1.2 GB on the GPU) | output in RAM | 512 (1024 did not fit) | 16384 | 7.3 t/s | 6.5 t/s | 51.4 / 6.2 t/s | 54.4 t/s (14.8k) | 1972 MiB |
+| bartowski IQ4_XS (imatrix, non-expert weights 4-bit, ~0.8 GB) | output in RAM | 1024 | 16384 | 9.2 t/s | | 77.2 / 7.1 t/s | 79.4 t/s (14.8k) | 1476 MiB |
+| IQ4_XS | lm_head (Q6_K, 398 MiB) on the GPU | 512 | 16384 | 8.0 t/s | | 56.5 / 7.3 t/s | 58.8 t/s (14.8k) | 1834 MiB |
+| IQ4_XS | output in RAM | 2048 | 16384 | 8.6 t/s | | 97.2 / 7.0 t/s | 95.9 t/s (14.8k) | 1656 MiB |
+| IQ4_XS | output in RAM | 4096 | 16384 | out of VRAM (1 GiB of compute buffers) | | | | |
+| IQ4_XS | output in RAM | 2048 | 32768 | out of VRAM | | | | |
+| **IQ4_XS (the preset)** | output in RAM | **2048** | **24576** | 10.0 t/s | **7.2 t/s** | 97.6 / 6.8 t/s | 86.6 t/s (23k) | **1864 MiB** |
+
+- **The GGUF matters more than the settings**: Unsloth's UD quants (also UD-Q4_K_S and UD-IQ4_XS) and ggml-org's
+  Q4_K_M keep the attention and Gated DeltaNet projections in Q8_0, which fill the 2 GB with ~1.2 GB of weights;
+  bartowski's quants of the same size quantize them like the experts. The headroom made ubatch 2048 possible, which
+  is what makes prompts fast here, as each ubatch copies all experts over PCIe.
+- **Flash attention is disabled** for this model on Pascal ("Flash Attention over K/V rows not supported"), so the
+  KV cache is F16 and the compute buffers grow with the context: 32768 tokens did not fit with ubatch 2048.
+- The lm_head on the GPU did not make generation faster, but cost the ubatch.
+- Final run (the preset, `--tests generation prompt chat depth edit --depth 6400 14000 --prompt-tokens 23000`):
+  generation 10.0 t/s, chat 7.2 t/s (7.0-7.4), 6.4k code context pp 97.6 / tg 6.8 t/s, 14k code context pp 87.3 /
+  tg 6.6 t/s, 23k-token prompt 85.6 t/s, edit pp 94.2 / tg 6.9 t/s, peak VRAM 1864 MiB.
+- Quality (`quality_http.py --tests retrieval --depth 12000`): 41/44 (31/32 single, 10/12 two-step lookups); vLLM's
+  round-to-nearest int4 checkpoint had 39/44 on the same questions.
+- The vision encoder runs on the CPU (`no-mmproj-offload`); image input was not measured.
