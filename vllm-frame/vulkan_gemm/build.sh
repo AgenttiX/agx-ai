@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+# Builds the Vulkan GEMMs of the prompt processing (frame_vk.cpp and its shaders) as a PyTorch extension,
+# vllm/_C_frame_vk.abi3.so, against the PyTorch of the image. Needs glslangValidator >= 15 (GL_EXT_integer_dot_product)
+# and the Vulkan headers and loader. Run in the image (see ../Dockerfile); takes ~1 min.
+# usage: build.sh OUTPUT_SO
+OUT=$1
+DIR=$(cd "$(dirname "$0")" && pwd)
+TMP=$(mktemp -d)
+for s in gemm_q4; do
+    glslangValidator -V --target-env vulkan1.3 "$DIR/$s.comp" -o "$TMP/$s.spv"
+done
+# The SPIR-V as C arrays, like `xxd -i`.
+python3 - "$TMP" > "$TMP/frame_vk_shaders.h" <<'EOF'
+import sys
+for name in ("gemm_q4",):
+    data = open(f"{sys.argv[1]}/{name}.spv", "rb").read()
+    print(f"static const unsigned char {name}_spv[] = {{{','.join(str(b) for b in data)}}};")
+    print(f"static const unsigned int {name}_spv_len = {len(data)};")
+EOF
+TORCH=$(python3 -c 'import os, torch; print(os.path.dirname(torch.__file__))')
+g++ -shared -fPIC -O2 -std=c++20 -D_GLIBCXX_USE_CXX11_ABI=1 -DTORCH_EXTENSION_NAME=_C_frame_vk \
+    -I "$TMP" -I "$TORCH/include" -I "$TORCH/include/torch/csrc/api/include" "$DIR/frame_vk.cpp" \
+    -L "$TORCH/lib" -lc10 -ltorch_cpu -ltorch -lvulkan -o "$OUT"
+rm -rf "$TMP"

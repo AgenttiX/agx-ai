@@ -1,6 +1,6 @@
 # TODO: vLLM on the Steam Frame
 
-Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-11-30). The
+Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-12-01). The
 measurements behind the estimates are in the [README](README.md). Even with the first item, llama.cpp on the GPU
 ([../llama-cpp-frame](../llama-cpp-frame), 14.6 t/s, 64k tokens of context in 6.4 GiB) will probably stay the better
 choice on the Frame.
@@ -9,7 +9,8 @@ choice on the Frame.
 
 The [profile](README.md#profile-of-a-decoding-step-2026-11-30) of 2026-11-30 showed that ~76 % of a decoding step is
 reading the int4 weights at the speed the CPU cluster gets from DRAM, and the rest is spread over small items. Done
-since: the int8 KV cache ([int8 KV cache](README.md#int8-kv-cache-2026-11-30)).
+since: the int8 KV cache ([int8 KV cache](README.md#int8-kv-cache-2026-11-30)) and the GEMMs of prompts on the GPU
+([Prompt processing on the GPU](README.md#prompt-processing-on-the-gpu-2026-12-01)).
 
 1. **Speculative decoding** (days, uncertain). Verifying 2-3 drafted tokens costs KleidiAI's GEMVs no more than one
    token (395-402 µs vs 395 µs per 10240 x 2560 matrix from DRAM), so Google's MTP drafter could give a gain like
@@ -20,9 +21,9 @@ since: the int8 KV cache ([int8 KV cache](README.md#int8-kv-cache-2026-11-30)).
    of those kernels on the CPU (vLLM's `v1/worker/gpu/sample/`), a `CC` wrapper for GCC's missing CPU detection, the
    Triton compile cache in the image (~45 s per kernel at the first start), and the memory with the drafter (the
    regular runner takes ~0.6 GiB more). Or port the speculative decoding into the standalone runner.
-2. **Prompt processing** (68 t/s vs llama.cpp's 132 t/s on the GPU at 16k tokens): without a GPU backend for vLLM
-   there is no large gain left; the prefill chunk is already tuned. Offloading the linear layers of a prompt chunk to
-   Vulkan GEMMs could make prompts ~2-3x faster, but that is most of a Vulkan backend for vLLM.
+2. **Prompt processing** is now on the GPU for its GEMMs ([vulkan_gemm](vulkan_gemm/README.md), 2026-12-01): 185 t/s
+   for 2048 tokens (llama.cpp on the GPU: 216-228), 149 t/s at 16k (llama.cpp: 133). What is left on the CPU, mainly
+   the attention at long contexts, could follow: see [vulkan_gemm](vulkan_gemm/README.md#not-tried).
 
 ## Smaller open questions
 
@@ -36,8 +37,9 @@ since: the int8 KV cache ([int8 KV cache](README.md#int8-kv-cache-2026-11-30)).
 ## Maintenance
 
 - Check the first GitHub Actions run of the image after the FP8 extension and the build from the repository root
-  (2026-11-29) and the int8 KV cache (2026-11-30, `+i8mm`): they were only built locally. Until the new image is
-  pulled, [config.yaml](config.yaml)'s `int8_per_token_head` fails with the old one.
+  (2026-11-29), the int8 KV cache (2026-11-30, `+i8mm`) and the GPU prompts (2026-12-01, the Turnip, glslang and
+  libdrm builds, ~15 min more): they were only built locally. Until the new image is pulled,
+  [config.yaml](config.yaml)'s `int8_per_token_head` fails with the old one (which ignores `VLLM_FRAME_VK=1`).
 
 ## Not planned
 

@@ -3,3 +3,6 @@
 !agx_ai/vllm/frame/convert_w4a8.py
 !vllm-frame/cpu_attn_quant
 !vllm-frame/vllm-cpu.patch
+!vllm-frame/vulkan_gemm
+vllm-frame/vulkan_gemm/*.md
+vllm-frame/vulkan_gemm/*.py

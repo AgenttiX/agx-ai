@@ -24,6 +24,12 @@ Environment=HF_HUB_OFFLINE=1
 # The X4 and the A720 cores 3-6: generation 10.6 t/s vs 9.7 with 6 cores (2-7), 4.7 with 4 cores and 1.8 with all
 # 8 (the A520 little cores hold back every step). It also leaves a big core for the VR runtime.
 Environment=VLLM_CPU_OMP_THREADS_BIND=3-7
+# Prompt processing on the GPU (vulkan_gemm/README.md): the int4 linear layers of prompt chunks run as Vulkan GEMMs on
+# the Adreno 750, decoding stays on the CPU. The GPU and the CPU use the same copy of the weights.
+Environment=VLLM_FRAME_VK=1
+AddDevice=/dev/dri
+# Rootless Podman cannot add the host's groups by name, but it can keep the user's own (video, render).
+GroupAdd=keep-groups
 # The image preloads tcmalloc, which otherwise keeps freed memory: -0.7 GiB.
 Environment=TCMALLOC_AGGRESSIVE_DECOMMIT=true
 # Options of vllm-cpu.patch that did not help (2026-11-29; see README.md):

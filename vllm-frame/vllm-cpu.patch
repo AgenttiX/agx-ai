@@ -70,6 +70,69 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/_cpu_ops.py b/vllm/_cpu_ops.py
          query,
          key_cache,
          value_cache,
+diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/kernels/linear/mixed_precision/dynamic_4bit.py b/vllm/model_executor/kernels/linear/mixed_precision/dynamic_4bit.py
+--- a/vllm/model_executor/kernels/linear/mixed_precision/dynamic_4bit.py
++++ b/vllm/model_executor/kernels/linear/mixed_precision/dynamic_4bit.py
+@@ -1,6 +1,8 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++import os
++from functools import cache
+ 
+ import torch
+ 
+@@ -11,6 +13,29 @@
+ 
+ from .MPLinearKernel import MPLinearKernel, MPLinearLayerConfig
+ 
++# The Vulkan GEMMs of the prompt processing on the Steam Frame's GPU
++# (vllm-frame/vulkan_gemm), loaded with the weights, before torch.compile.
++_FRAME_VK = os.environ.get("VLLM_FRAME_VK", "0") == "1"
++
++
++@cache
++def _frame_vk():
++    """torch.ops.frame_vk, or None. Its adopt() moves a packed weight into
++    Vulkan memory (see compressed_tensors_w4a8_int.py)."""
++    if not _FRAME_VK:
++        return None
++    import vllm
++
++    torch.ops.load_library(
++        os.path.join(os.path.dirname(vllm.__file__), "_C_frame_vk.abi3.so")
++    )
++
++    @torch.library.register_fake("frame_vk::linear")
++    def _(x, w, group_size, in_features, out_features):
++        return x.new_empty((x.shape[0], out_features))
++
++    return torch.ops.frame_vk
++
+ 
+ # This implementation is for the KleidiAI-accelerated w4a8int quantization
+ # scheme on Arm CPUs:
+@@ -138,6 +163,20 @@
+         # Note: these activations will be dynamically quantized to int8 by the kernel.
+ 
+         c = self.config
++        if _FRAME_VK:
++            # Prompts on the GPU, smaller batches (decoding) with KleidiAI. In
++            # float32, so that torch.compile fuses the conversions.
++            return (
++                torch.ops.frame_vk.linear(
++                    x.reshape(-1, x.shape[-1]).to(torch.float32),
++                    getattr(layer, self.w_q_name),
++                    c.group_size,
++                    c.partition_weight_shape[0],
++                    c.partition_weight_shape[1],
++                )
++                .reshape(x.shape[:-1] + (c.partition_weight_shape[1],))
++                .to(x.dtype)
++            )
+         is_groupwise = c.group_size != c.partition_weight_shape[0]
+         # dtype of activations before they get dynamically quantized to int8
+         original_pre_quant_act_dtype = x.dtype
 diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py
 --- a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py
 +++ b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_embedding.py
@@ -123,7 +186,15 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/com
 diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py b/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py
 --- a/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py
 +++ b/vllm/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a8_int.py
-@@ -143,6 +143,16 @@
+@@ -11,6 +11,7 @@
+     MPLinearLayerConfig,
+     choose_mp_linear_kernel,
+ )
++from vllm.model_executor.kernels.linear.mixed_precision.dynamic_4bit import _frame_vk
+ from vllm.model_executor.layers.quantization.compressed_tensors.schemes import (
+     CompressedTensorsScheme,
+ )
+@@ -143,6 +144,21 @@
  
      def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
          self.kernel.process_weights_after_loading(layer)
@@ -131,8 +202,13 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/com
 +        # the loaded int8 values (1 byte per weight), which never shrinks, so that the weights can be reloaded. Give
 +        # them a storage of their own, and free the retired scales (Gemma 4 E4B on the Arm CPU: 3.9 -> 2.2 GiB).
 +        # The weights can then not be reloaded in place.
++        # With VLLM_FRAME_VK=1, that storage is Vulkan memory, which the GPU reads for prompts and the CPU for
++        # decoding (vllm-frame/vulkan_gemm).
 +        packed = layer.weight_packed
-+        if packed.untyped_storage().nbytes() > packed.numel() * packed.element_size():
++        frame_vk = _frame_vk()
++        if frame_vk is not None:
++            packed.data = frame_vk.adopt(packed.data.contiguous())
++        elif packed.untyped_storage().nbytes() > packed.numel() * packed.element_size():
 +            packed.data = packed.data.clone()
 +        scale = getattr(layer, "weight_scale", None)
 +        if scale is not None and getattr(scale, "retired", False):

@@ -412,6 +412,16 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   floor 0.0021, FP8 0.0030). Quantizing the queries is most of the kernel's own error; 16-bit probabilities (two
   `USMMLA`s) barely helped and made prefill slower. With BF16 at ~31 GB/s of KV cache, the CPU attention's decode is
   bandwidth-bound, not compute-bound as first assumed for FP8.
+- **Prompts on the Adreno GPU without a vLLM backend (2026-12-01)**
+  ([`../vllm-frame/vulkan_gemm`](../vllm-frame/vulkan_gemm/README.md)): only the int4 GEMMs of prompt chunks
+  (>= 128 tokens) run as Vulkan compute shaders, called from `Dynamic4bitLinearKernel` through a custom op that is
+  opaque to `torch.compile`; everything else stays on vLLM's CPU backend. The shader reads KleidiAI's packed weights
+  from host-visible, cached Vulkan memory that the CPU uses for decoding too (unified memory: no second copy, the GEMVs
+  as fast), with the mixed-signedness int8 dot products (`OpSUDot`) that Turnip accelerates; KleidiAI computes 20 % of
+  the rows meanwhile. Prompts 2.0-2.7x as fast (E4B, 2048 tokens: 185 vs 69 t/s; 40k: 116 vs 57 t/s), generation
+  unchanged, KL divergence 0.0027 (noise floor 0.0021). fp16 shader arithmetic was slower than the CPU. Gotchas:
+  `replace_parameter` copies a smaller tensor back into the parameter's old storage (adopt the weights afterwards), and
+  converting bf16 inside a custom op costs ~15 us per call (pass float32 so that `torch.compile` fuses the casts).
 - **Not better on this CPU (2026-11-29):** int8 instead of int4 for E4B's embedding, with MSE-optimal scales for the
   embeddings and the lm_head (KL divergence at the noise floor); the API server and engine core pinned off the worker's
   cores (`VLLM_CPU_FRONTEND_CPUS` of the patch); the weights and the KV cache in transparent huge pages
@@ -607,7 +617,9 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   conversations (CPU KV offloading).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
-  long prompts with Qwen on the Radeon VII, CPU-only machines (also Gemma 4 E4B on the Frame's Arm CPU: llama.cpp on the GPU chats at 14.1 vs 8.5 t/s, with 64k instead of 49k tokens of context in 6.4 instead of 8.7 GiB).
+  long prompts with Qwen on the Radeon VII, CPU-only machines (also Gemma 4 E4B on the Frame's Arm CPU: llama.cpp on the GPU chats at 14.1 vs 9.5-9.9 t/s, with
+  64k instead of 49k tokens of context in 6.4 instead of 7.9-8.6 GiB; vLLM with its prompt GEMMs on the GPU processes
+  long prompts faster, 149 vs 133 t/s at 16k tokens).
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `vllm.patch`),
   page padding of sliding-window models, and the MTP drafter not fitting.

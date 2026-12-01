@@ -1,0 +1,139 @@
+#version 450
+// Y[M, N] = X[M, K] * W[N, K]^T with int8 dot products, for the prompt processing on the Adreno 750 (frame_vk.cpp).
+// W is in KleidiAI's qsi4c32p8x8 layout (torch.ops.aten._dyn_quant_pack_4bit_weight): signed int4 with a bf16 scale
+// per group of 32 values, in blocks of 8 rows; per group 2 segments x 8 rows x 8 bytes, byte j of segment s holding
+// k = s * 8 + j (low nibble) and k + 16 (high nibble), then the 8 scales; after all groups 8 float row sums
+// (sum over the groups of scale * sum of the values) and 8 float biases (ignored). X is quantized per row by
+// quantize_rows of frame_vk.cpp to uint8 with an offset of 128, for Turnip's accelerated dot products of mixed
+// signedness (signed weights x unsigned activations): sum(w * (xq + 128)) = sum(w * xq) + 128 * sum(w), so
+// y = sx * (sum over the groups of scale * dot - 128 * row sum). Y is float32.
+//
+// Each workgroup computes BM x BN outputs, each thread TM x TN of them, one group (32 k) at a time through shared
+// memory, while the next group is loaded into registers. 128 x 64 x 16 x 4 measured fastest of the tiles tried
+// (README.md).
+#extension GL_EXT_integer_dot_product : require
+
+#ifndef BM
+#define BM 128
+#endif
+#ifndef BN
+#define BN 64
+#endif
+#ifndef TM
+#define TM 16
+#endif
+#ifndef TN
+#define TN 4
+#endif
+#define NT ((BM / TM) * (BN / TN))
+#define TX (BN / TN)
+// uvec4 loads per thread and group: of X (BM rows x 32 bytes), of W (BN / 8 blocks x 128 bytes), and scale words
+#define XL ((BM * 2 + NT - 1) / NT)
+#define WL ((BN + NT - 1) / NT)
+#define SL ((BN / 2 + NT - 1) / NT)
+
+layout(local_size_x = NT) in;
+layout(binding = 0) readonly buffer Wb { uint w[]; };
+layout(binding = 0) readonly buffer Wb4 { uvec4 w4[]; };
+layout(binding = 1) readonly buffer Xb4 { uvec4 xq4[]; };
+layout(binding = 2) readonly buffer Sb { float sx[]; };
+layout(binding = 3) writeonly buffer Yb { float y[]; };
+layout(push_constant) uniform PC { uint M, N, K, wstride; } pc;  // wstride: bytes per block of 8 rows
+
+shared uvec4 Xs[8][BM / 4];  // [k / 4][m]: 4 uint8 of consecutive k
+shared ivec4 Ws[8][BN / 4];  // [k / 4][n]: 4 sign-extended int8
+shared float Ss[BN];
+
+// 4 two's-complement nibbles (one per byte, in bits 0-3) to 4 int8
+int sext4(uint n) { return int(n | ((n & 0x08080808u) * 0x1eu)); }
+
+void main() {
+  const uint tid = gl_LocalInvocationID.x;
+  const uint n0 = gl_WorkGroupID.x * BN, m0 = gl_WorkGroupID.y * BM;
+  const uint tn = tid % TX, tm = tid / TX;
+  const uint ngroups = pc.K / 32, k4row = pc.K / 4;
+
+  float acc[TM][TN];
+  for (int i = 0; i < TM; ++i)
+    for (int j = 0; j < TN; ++j) acc[i][j] = 0.0;
+
+  uvec4 xv[XL], wv[WL];
+  uint sv[SL];
+  for (uint g = 0; g <= ngroups; ++g) {
+    if (g > 0) {
+      // group g - 1 from the registers into shared memory
+      for (uint l = 0; l < XL; ++l) {
+        const uint i = tid + l * NT, m = i / 2, q = i % 2;
+        if (i < BM * 2) {
+          Xs[q * 4 + 0][m / 4][m % 4] = xv[l].x;
+          Xs[q * 4 + 1][m / 4][m % 4] = xv[l].y;
+          Xs[q * 4 + 2][m / 4][m % 4] = xv[l].z;
+          Xs[q * 4 + 3][m / 4][m % 4] = xv[l].w;
+        }
+      }
+      for (uint l = 0; l < WL; ++l) {
+        const uint i = tid + l * NT, blk = i / 8, wq = i % 8;
+        if (i < BN) {
+          for (uint t = 0; t < 4; ++t) {
+            const uint wi = wq * 4 + t;  // uint of the block's 128 bytes
+            const uint seg = wi / 16, r = (wi % 16) / 2;
+            const uint n = blk * 8 + r, k4 = seg * 2 + (wi % 2);
+            Ws[k4][n / 4][n % 4] = sext4(wv[l][t] & 0x0f0f0f0fu);
+            Ws[k4 + 4][n / 4][n % 4] = sext4((wv[l][t] >> 4) & 0x0f0f0f0fu);
+          }
+        }
+      }
+      for (uint l = 0; l < SL; ++l) {
+        const uint i = tid + l * NT, blk = i / 4, wi = i % 4;
+        if (i < BN / 2) {
+          Ss[blk * 8 + wi * 2] = uintBitsToFloat(sv[l] << 16);
+          Ss[blk * 8 + wi * 2 + 1] = uintBitsToFloat(sv[l] & 0xffff0000u);
+        }
+      }
+      barrier();
+    }
+    if (g < ngroups) {
+      // group g from global memory into the registers
+      for (uint l = 0; l < XL; ++l) {
+        const uint i = tid + l * NT;
+        if (i < BM * 2) xv[l] = xq4[(min(m0 + i / 2, pc.M - 1) * k4row + g * 8) / 4 + i % 2];
+      }
+      for (uint l = 0; l < WL; ++l) {
+        const uint i = tid + l * NT;
+        if (i < BN) wv[l] = w4[((n0 / 8 + i / 8) * pc.wstride + g * 144) / 16 + i % 8];
+      }
+      for (uint l = 0; l < SL; ++l) {
+        const uint i = tid + l * NT;
+        if (i < BN / 2) sv[l] = w[((n0 / 8 + i / 4) * pc.wstride + g * 144 + 128) / 4 + i % 4];
+      }
+    }
+    if (g > 0) {
+      int ai[TM][TN];
+      for (int i = 0; i < TM; ++i)
+        for (int j = 0; j < TN; ++j) ai[i][j] = 0;
+      for (uint k4 = 0; k4 < 8; ++k4) {
+        uvec4 xa[TM / 4];
+        for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[k4][tm * (TM / 4) + i];
+        ivec4 wb[TN / 4];
+        for (int j = 0; j < TN / 4; ++j) wb[j] = Ws[k4][tn * (TN / 4) + j];
+        for (int i = 0; i < TM; ++i)
+          for (int j = 0; j < TN; ++j) ai[i][j] += dotPacked4x8EXT(wb[j / 4][j % 4], xa[i / 4][i % 4]);
+      }
+      for (int j = 0; j < TN; ++j) {
+        const float s = Ss[tn * TN + j];
+        for (int i = 0; i < TM; ++i) acc[i][j] += float(ai[i][j]) * s;
+      }
+      barrier();
+    }
+  }
+
+  for (int j = 0; j < TN; ++j) {
+    const uint n = n0 + tn * TN + j;
+    if (n >= pc.N) continue;
+    const float rowsum = uintBitsToFloat(w[((n / 8) * pc.wstride + ngroups * 144) / 4 + n % 8]);
+    for (int i = 0; i < TM; ++i) {
+      const uint m = m0 + tm * TM + i;
+      if (m < pc.M) y[m * pc.N + n] = sx[m] * (acc[i][j] - 128.0 * rowsum);
+    }
+  }
+}
