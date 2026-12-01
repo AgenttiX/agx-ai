@@ -7,10 +7,11 @@ The context size is the sum of its ``input_tokens``, ``cache_read_input_tokens``
 ``cache_creation_input_tokens``. The transcript is written after each message, so the result lags by the
 message that is being generated.
 
-The session is found from, in this order: the ``--session`` argument, ``CLAUDE_CODE_SESSION_ID``,
-the process file ``~/.claude/sessions/<CLAUDE_PID>.json`` (both are set in the shells of Claude Code),
-and the most recently modified transcript of the project of the working directory.
+The session is given by the ``--session`` argument, or by ``CLAUDE_CODE_SESSION_ID``, which Claude Code sets
+in its shells. Without either, the script prints "unknown" with the reason and exits with code 1.
 The transcript is searched in all projects, as the working directory of a session may have changed.
+``--latest`` (or ``--session latest``) uses the most recently modified transcript of the project of the working
+directory instead, e.g. outside Claude Code. It may be that of another session in the same project.
 
 The transcript does not record the size of the context window, so a percentage is printed only with
 ``--window``. The transcript format is not documented, so the field names may change.
@@ -32,8 +33,8 @@ import sys
 import typing as tp
 
 CONFIG_DIR: Path = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
+LATEST: str = "latest"
 PROJECTS_DIR: Path = CONFIG_DIR / "projects"
-SESSIONS_DIR: Path = CONFIG_DIR / "sessions"
 SESSION_ID_RE: re.Pattern[str] = re.compile(r"[\w-]+")
 USAGE_KEYS: tuple[str, ...] = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
@@ -83,47 +84,40 @@ def context_usage(transcript: Path) -> ContextUsage | None:
     )
 
 
-def project_dir_name(cwd: Path) -> str:
-    """Return the name of the project directory of a working directory, e.g. ``-home-user-git-repo``."""
-    return re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+def find_transcript(session_id: str, projects_dir: Path | None = None) -> Path | None:
+    """Return the transcript of a session in any project, or None if it is not found."""
+    if projects_dir is None:
+        projects_dir = PROJECTS_DIR
+    if not SESSION_ID_RE.fullmatch(session_id):
+        raise ValueError(f"Invalid session ID: {session_id!r}")
+    matches = sorted(projects_dir.glob(f"*/{session_id}.jsonl"), key=lambda path: path.stat().st_mtime)
+    return matches[-1] if matches else None
 
 
-def session_id_from_env(sessions_dir: Path = SESSIONS_DIR) -> str | None:
-    """Return the ID of the current session from the environment variables of Claude Code, or None."""
-    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if session_id:
-        return session_id
-    pid = os.environ.get("CLAUDE_PID")
-    if not pid or not pid.isdigit():
-        return None
-    try:
-        data = json.loads((sessions_dir / f"{pid}.json").read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    session_id = data.get("sessionId") if isinstance(data, dict) else None
-    return session_id if isinstance(session_id, str) else None
-
-
-def find_transcript(
-    session_id: str | None = None,
-    cwd: Path | None = None,
-    projects_dir: Path = PROJECTS_DIR,
-) -> Path | None:
-    """Return the transcript of a session, or the latest transcript of the project of ``cwd`` without an ID."""
-    if session_id is not None:
-        if not SESSION_ID_RE.fullmatch(session_id):
-            raise ValueError(f"Invalid session ID: {session_id!r}")
-        matches = sorted(projects_dir.glob(f"*/{session_id}.jsonl"), key=lambda path: path.stat().st_mtime)
-        return matches[-1] if matches else None
+def latest_transcript(cwd: Path | None = None, projects_dir: Path | None = None) -> Path | None:
+    """Return the most recently modified transcript of the project of a working directory, or None."""
+    if projects_dir is None:
+        projects_dir = PROJECTS_DIR
     project = projects_dir / project_dir_name(Path.cwd() if cwd is None else cwd)
     transcripts = sorted(project.glob("*.jsonl"), key=lambda path: path.stat().st_mtime)
     return transcripts[-1] if transcripts else None
 
 
+def project_dir_name(cwd: Path) -> str:
+    """Return the name of the project directory of a working directory, e.g. ``-home-user-git-repo``."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+
+
 def main(argv: list[str] | None = None) -> int:
     """Print the context usage of the current or given session. Return the exit code."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
-    parser.add_argument("-s", "--session", help="session ID (default: the current session)")
+    parser.add_argument(
+        "-s", "--session", help=f"session ID, or {LATEST!r} for --latest (default: the current session)"
+    )
+    parser.add_argument(
+        "-l", "--latest", action="store_const", const=LATEST, dest="session",
+        help="use the latest transcript of the project of the working directory",
+    )
     parser.add_argument("-t", "--transcript", type=Path, help="path of the transcript (overrides --session)")
     parser.add_argument("-w", "--window", type=int, help="context window size: print the usage in percent")
     parser.add_argument("-v", "--verbose", action="store_true", help="print the details as JSON")
@@ -131,11 +125,20 @@ def main(argv: list[str] | None = None) -> int:
 
     transcript: Path | None = args.transcript
     if transcript is None:
-        try:
-            transcript = find_transcript(args.session or session_id_from_env())
-        except ValueError as error:
-            print(error, file=sys.stderr)
-            return 2
+        session_id = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+        if not session_id:
+            print(
+                "unknown (CLAUDE_CODE_SESSION_ID is not set. This command is for Claude Code only.)"
+            )
+            return 1
+        if session_id == LATEST:
+            transcript = latest_transcript()
+        else:
+            try:
+                transcript = find_transcript(session_id)
+            except ValueError as error:
+                print(error, file=sys.stderr)
+                return 2
     if transcript is None or not transcript.is_file():
         print("Transcript not found", file=sys.stderr)
         return 1
