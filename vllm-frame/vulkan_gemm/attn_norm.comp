@@ -1,0 +1,49 @@
+#version 450
+// Attention of a prompt chunk, pass 2 of 4 (see attn_qk.comp): the softmax of each row from the maxima mt and the sums
+// lt of its tiles of 64 keys, whose probabilities pass 1 computed relative to mt: with the row maximum m, the scales
+// of the uint8 probabilities of each 32 keys are multiplied by exp(mt - m), and the normalizer is
+// 1 / sum(lt * exp(mt - m)). One workgroup per row.
+
+#define NT 128
+
+layout(local_size_x = NT) in;
+layout(binding = 0) readonly buffer MTb { float mt[]; };  // [Hkv][R][Lkpad / 64]
+layout(binding = 1) readonly buffer LTb { float lt[]; };  // [Hkv][R][Lkpad / 64]
+layout(binding = 2) buffer PSb { float ps[]; };           // [Hkv][R][Lkpad / 32]
+layout(binding = 3) writeonly buffer Lb { float invl[]; }; // [Hkv][R]
+layout(push_constant) uniform PC { uint R, Lkpad; } pc;
+
+shared float red[NT];
+
+void main() {
+  const uint tid = gl_LocalInvocationID.x, row = gl_WorkGroupID.y * pc.R + gl_WorkGroupID.x;
+  const uint ntiles = pc.Lkpad / 64;
+  const uint base = row * ntiles;
+
+  float m = -1.0 / 0.0;
+  for (uint t = tid; t < ntiles; t += NT) m = max(m, mt[base + t]);
+  red[tid] = m;
+  barrier();
+  for (uint w = NT / 2; w > 0; w /= 2) {
+    if (tid < w) red[tid] = max(red[tid], red[tid + w]);
+    barrier();
+  }
+  m = red[0];
+  barrier();
+
+  float l = 0.0;
+  for (uint t = tid; t < ntiles; t += NT) {
+    // exp(-inf) = 0 for tiles without a key in the window of the row
+    const float f = exp(mt[base + t] - m);
+    l += lt[base + t] * f;
+    ps[row * ntiles * 2 + t * 2] *= f;
+    ps[row * ntiles * 2 + t * 2 + 1] *= f;
+  }
+  red[tid] = l;
+  barrier();
+  for (uint w = NT / 2; w > 0; w /= 2) {
+    if (tid < w) red[tid] += red[tid + w];
+    barrier();
+  }
+  if (tid == 0) invl[row] = 1.0 / red[0];
+}

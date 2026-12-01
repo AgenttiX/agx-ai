@@ -1,9 +1,11 @@
-# Prompt processing on the GPU (Vulkan GEMMs)
+# Prompt processing on the GPU (Vulkan GEMMs and attention)
 
 vLLM has no backend for the Adreno 750, so [../](../README.md) runs Gemma 4 E4B on the CPU. Prompt processing on the
 CPU is compute-bound: KleidiAI's int4 x int8 GEMMs (`_dyn_quant_matmul_4bit`) run at ~0.74 TOPS with the 5 big cores
-and take ~70 % of a prompt chunk. This extension runs those GEMMs on the GPU through Vulkan instead, and leaves
-everything else (attention, norms, activations, the per-layer embeddings, sampling and all of decoding) on the CPU.
+and take ~70 % of a prompt chunk. This extension runs those GEMMs on the GPU through Vulkan instead, and since
+2026-12-01 also the attention of prompt chunks in the layers without a sliding window
+([Attention](#attention-2026-12-01)). Everything else (the sliding-window attention, norms, activations, the
+per-layer embeddings, sampling and all of decoding) stays on the CPU.
 Enabled with `VLLM_FRAME_VK=1` and the GPU in the container (`AddDevice=/dev/dri`, `GroupAdd=keep-groups`, see
 [../vllm.container](../vllm.container)).
 
@@ -81,11 +83,66 @@ See [../README.md](../README.md#prompt-processing-on-the-gpu-2026-12-01): with 2
 (`FRAME_VK_CPU_SHARE`, default 20), prompts of 2048 tokens 185 vs 69 t/s on the CPU, 16k tokens 149 vs 63 t/s, 40k
 tokens 116 vs 57 t/s; generation and memory unchanged; KL divergence 0.0027 against the CPU path (noise floor 0.0021).
 
-### Not tried
+## Attention (2026-12-01)
 
-- The attention of prompts on the GPU: at 40k tokens of context, the CPU's int8 attention is a larger part of a chunk
-  than at 2k (prompts 116 vs 185 t/s).
-- Overlapping more CPU work with the GPU: the GEMMs wait for the GPU, and only the CPU share runs meanwhile.
+At long contexts, the attention of a prompt chunk takes a large part of it on the CPU: 0.9 s per layer without a
+sliding window for 1024 tokens at 47k tokens of context with vLLM's int8 kernel ([../cpu_attn_quant](../cpu_attn_quant/README.md)),
+7 such layers per chunk. `torch.ops.frame_vk.attention` computes it on the GPU, over the same int8 KV cache:
+
+- **The KV cache in Vulkan memory.** vllm-cpu.patch allocates vLLM's KV cache (`_allocate_kv_cache_buffer`, one
+  buffer for all layers, 0.5 GiB) with `torch.ops.frame_vk.kv_buffer`: host-visible, cached memory as for the
+  weights, so the CPU writes and decodes as before (the same speed), and the GPU reads it. It is larger than
+  `maxStorageBufferRange` (128 MiB), so the shaders read it through buffer device addresses: the CPU passes the
+  address of each group of 16 keys (from the block table) of the sequence.
+- **Int8 dot products, as on the CPU.** The queries are quantized per row (token and head) to int8 by the CPU, stored
+  with an offset of 128 for the dot products of mixed signedness; the int8 keys and values are read in the layout of
+  the CPU kernel (groups of 16 tokens with their scales). Four passes per part of the query tokens:
+  1. [attn_qk.comp](attn_qk.comp): Q @ K^T, with the softmax of each tile of 64 keys in the registers: the
+     probabilities relative to the tile maximum, times the V scales, quantized to uint8 per 32 keys like the CPU
+     kernel's, and the tile maximum and sum. The fp32 logits never go to memory.
+  2. [attn_norm.comp](attn_norm.comp): the row maximum from the tile maxima, the scales of the tiles rescaled to it,
+     and the normalizer.
+  3. [attn_pv.comp](attn_pv.comp): P @ V with uint8 x int8 dot products, the keys split into parts at long contexts so
+     that the GPU has enough workgroups.
+  4. [attn_out.comp](attn_out.comp): the parts summed, normalized and written as bf16 in vLLM's layout.
+
+  The query tokens of a chunk are processed in parts whose uint8 probabilities fit in 96 MiB
+  (`FRAME_VK_ATTN_SCRATCH_MB`): all 1024 at 2k tokens of context, 224 at 47k.
+- **The CPU at the same time.** The CPU kernel computes the last `FRAME_VK_ATTN_CPU_SHARE` (default 30) percent of
+  the tokens of the chunk while the GPU computes the others (`attention(..., async=True)`, then `attention_wait()`).
+- **Which layers:** the 7 layers without a sliding window, for chunks of at least 128 tokens
+  (`FRAME_VK_ATTN_MIN_TOKENS`). The 35 sliding-window layers (512 tokens) attend to at most ~1.5k keys, where the
+  CPU is as fast (1024 tokens: 6.9 ms on the CPU, 13.5 ms on the GPU, 7.6 ms with 30 % on the CPU).
+
+[test_frame_vk_attn.py](test_frame_vk_attn.py) in the image, a chunk of 1024 tokens of E4B (8 query heads, 2 KV heads,
+head size 512, no window), the CPU kernel with 5 threads on CPUs 3-7:
+
+| Context | CPU (int8 kernel) | GPU | GPU, 20 % on the CPU | GPU, 30 % on the CPU | GPU, 40 % on the CPU |
+|---|---|---|---|---|---|
+| 2048 tokens | 25.1 ms | 27.5 ms | 17.6 ms | 15.3 ms | 13.5 ms |
+| 16384 tokens | 291 ms | 189 ms | 137 ms | 118 ms | 121 ms |
+| 47104 tokens | 933 ms | 492 ms | 391 ms | 343 ms | 397 ms |
+
+The relative RMS error against fp32 attention of the int8-rounded keys and values: 1.3-1.5 % on the GPU, 1.3-1.7 % on
+the CPU (head sizes 256 and 512, 130-1024 query tokens, 700-8000 tokens of context, with and without a window). With
+the GPU timestamps, at 47k tokens Q @ K^T takes 290 ms (~1.4 TOPS) and P @ V 193 ms (~2 TOPS); the GEMMs reach 2.0-2.3.
+
+**On the way:**
+- The first version wrote the fp32 logits to memory and computed the softmax in a separate pass: 612 ms at 47k
+  tokens (with the uint8 probabilities in memory instead: 492 ms). Its logits limited the query tokens per pass, too.
+- Q @ K^T stayed at ~1.4 TOPS. Not faster: 4 x 16 outputs per thread with the reductions by subgroup shuffles
+  (305 ms), 4 key tiles per workgroup with the loads running ahead across them (325 ms), the grid ordered by key
+  tiles, the KV cache bound as a storage buffer instead of read by address, the reductions in shared memory or by
+  clustered subgroup operations (all ~290 ms). Without its softmax, the loop alone takes 255 ms, although its
+  instructions are as dense as those of P @ V.
+
+## Not tried
+
+- Overlapping more CPU work with the GPU: the GEMMs and the attention wait for the GPU, and only the CPU share runs
+  meanwhile.
+- The int8 x int8 dot products for Q @ K^T (without the offset and the key sums): Turnip accelerates them only from
+  Mesa 27 on.
+- A faster Q @ K^T: why its loop reaches only ~1.5 TOPS is open (its tiles have only head_dim / 32 = 16 stages).
 - Keeping the small layers on the CPU: with the CPU share, the per-layer input gate and projection (256 x 2560 and
   2560 x 256) took 3.4 and 2.2 ms for 1024 tokens in [test_frame_vk.py](test_frame_vk.py), vs 2.6 and 2.0 ms with
   KleidiAI alone (~1 % of a chunk).

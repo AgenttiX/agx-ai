@@ -1,0 +1,116 @@
+#version 450
+// Attention of a prompt chunk, pass 3 of 4 (see attn_qk.comp): O = P @ V with the uint8 probabilities of pass 2
+// (times the V scales, a scale per row and tile of 32 keys) and the int8 values of the KV cache, as dot products of
+// mixed signedness. The V group of 16 tokens is [2 token octets][head_dim / 2 dim pairs][2 dims][8 tokens] and then
+// the 16 fp32 scales, at the address of its K group plus voff. The keys are split into KS parts (gl_WorkGroupID.z),
+// whose partial outputs pass 4 adds up, so that long contexts with few rows still fill the GPU.
+//
+// The tiles are those of gemm_q4.comp: BM rows x BN dims per workgroup, TM x TN per thread, 32 keys per stage.
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+#define BM 128
+#define BN 64
+#define TM 16
+#define TN 4
+#define NT ((BM / TM) * (BN / TN))
+#define TX (BN / TN)
+#define XL ((BM * 2 + NT - 1) / NT)
+#define VL ((BN * 2 + NT - 1) / NT)
+#define SL ((BM + NT - 1) / NT)
+
+layout(local_size_x = NT) in;
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer U4 { uvec4 v[]; };
+layout(binding = 0) readonly buffer Pb { uvec4 p4[]; };    // [Hkv][R][Lkpad] uint8
+layout(binding = 1) readonly buffer PSb { float ps[]; };   // [Hkv][R][Lkpad / 32]
+layout(binding = 2) readonly buffer KAb { uint64_t kaddr[]; };
+layout(binding = 3) writeonly buffer Ob { float o[]; };    // [KS][Hkv][R][D]
+layout(push_constant) uniform PC { uint R, Lkpad, D, hstride, voff, KS, Hkv; } pc;
+
+shared uvec4 Xs[8][BM / 4];  // [key / 4][row]: 4 uint8 of consecutive keys
+shared ivec4 Vs[8][BN / 4];  // [key / 4][dim]: 4 int8
+shared float Ss[BM];
+
+void main() {
+  const uint tid = gl_LocalInvocationID.x;
+  const uint n0 = gl_WorkGroupID.x * BN, m0 = gl_WorkGroupID.y * BM;
+  const uint h = gl_WorkGroupID.z % pc.Hkv, ks = gl_WorkGroupID.z / pc.Hkv;
+  const uint tn = tid % TX, tm = tid / TX;
+  const uint ntiles = pc.Lkpad / 32, kq = pc.Lkpad / 16;
+  const uint t0 = ks * ntiles / pc.KS, t1 = (ks + 1) * ntiles / pc.KS;
+  const uint64_t hvoff = uint64_t(h) * pc.hstride + pc.voff;
+
+  float acc[TM][TN];
+  for (int i = 0; i < TM; ++i)
+    for (int j = 0; j < TN; ++j) acc[i][j] = 0.0;
+
+  uvec4 xv[XL], vv[VL];
+  float sv[SL];
+  for (uint t = t0; t <= t1; ++t) {
+    if (t > t0) {
+      for (uint l = 0; l < XL; ++l) {
+        const uint i = tid + l * NT, m = i / 2, hf = i % 2;
+        if (i < BM * 2) {
+          Xs[hf * 4 + 0][m / 4][m % 4] = xv[l].x;
+          Xs[hf * 4 + 1][m / 4][m % 4] = xv[l].y;
+          Xs[hf * 4 + 2][m / 4][m % 4] = xv[l].z;
+          Xs[hf * 4 + 3][m / 4][m % 4] = xv[l].w;
+        }
+      }
+      for (uint l = 0; l < VL; ++l) {
+        // a dim pair x 8 tokens: (d0 t0-3, d0 t4-7, d1 t0-3, d1 t4-7)
+        const uint i = tid + l * NT, g = i / 64, oct = (i / 32) % 2, n = (i % 32) * 2;
+        if (i < BN * 2) {
+          const uint k4 = g * 4 + oct * 2;
+          Vs[k4][n / 4][n % 4] = int(vv[l].x);
+          Vs[k4 + 1][n / 4][n % 4] = int(vv[l].y);
+          Vs[k4][(n + 1) / 4][(n + 1) % 4] = int(vv[l].z);
+          Vs[k4 + 1][(n + 1) / 4][(n + 1) % 4] = int(vv[l].w);
+        }
+      }
+      for (uint l = 0; l < SL; ++l) {
+        const uint i = tid + l * NT;
+        if (i < BM) Ss[i] = sv[l];
+      }
+      barrier();
+    }
+    if (t < t1) {
+      for (uint l = 0; l < XL; ++l) {
+        const uint i = tid + l * NT;
+        if (i < BM * 2) xv[l] = p4[(h * pc.R + min(m0 + i / 2, pc.R - 1)) * kq + t * 2 + i % 2];
+      }
+      for (uint l = 0; l < VL; ++l) {
+        const uint i = tid + l * NT, g = i / 64, oct = (i / 32) % 2, pr = i % 32;
+        if (i < BN * 2) vv[l] = U4(kaddr[t * 2 + g] + hvoff).v[oct * pc.D / 2 + n0 / 2 + pr];
+      }
+      for (uint l = 0; l < SL; ++l) {
+        const uint i = tid + l * NT;
+        if (i < BM) sv[l] = ps[(h * pc.R + min(m0 + i, pc.R - 1)) * ntiles + t];
+      }
+    }
+    if (t > t0) {
+      int ai[TM][TN];
+      for (int i = 0; i < TM; ++i)
+        for (int j = 0; j < TN; ++j) ai[i][j] = 0;
+      for (uint k4 = 0; k4 < 8; ++k4) {
+        uvec4 xa[TM / 4];
+        for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[k4][tm * (TM / 4) + i];
+        const ivec4 vb = Vs[k4][tn];
+        for (int i = 0; i < TM; ++i)
+          for (int j = 0; j < TN; ++j) ai[i][j] += dotPacked4x8EXT(vb[j], xa[i / 4][i % 4]);
+      }
+      for (int i = 0; i < TM; ++i) {
+        const float s = Ss[tm * TM + i];
+        for (int j = 0; j < TN; ++j) acc[i][j] += float(ai[i][j]) * s;
+      }
+      barrier();
+    }
+  }
+
+  for (int i = 0; i < TM; ++i) {
+    const uint m = m0 + tm * TM + i;
+    if (m >= pc.R) continue;
+    for (int j = 0; j < TN; ++j) o[((ks * pc.Hkv + h) * pc.R + m) * pc.D + n0 + tn * TN + j] = acc[i][j];
+  }
+}

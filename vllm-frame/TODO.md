@@ -21,9 +21,10 @@ since: the int8 KV cache ([int8 KV cache](README.md#int8-kv-cache-2026-11-30)) a
    of those kernels on the CPU (vLLM's `v1/worker/gpu/sample/`), a `CC` wrapper for GCC's missing CPU detection, the
    Triton compile cache in the image (~45 s per kernel at the first start), and the memory with the drafter (the
    regular runner takes ~0.6 GiB more). Or port the speculative decoding into the standalone runner.
-2. **Prompt processing** is now on the GPU for its GEMMs ([vulkan_gemm](vulkan_gemm/README.md), 2026-12-01): 185 t/s
-   for 2048 tokens (llama.cpp on the GPU: 216-228), 149 t/s at 16k (llama.cpp: 133). What is left on the CPU, mainly
-   the attention at long contexts, could follow: see [vulkan_gemm](vulkan_gemm/README.md#not-tried).
+2. **Prompt processing** is now on the GPU for its GEMMs and the attention of the layers without a sliding window
+   ([vulkan_gemm](vulkan_gemm/README.md), 2026-12-01): 186-188 t/s for 2048 tokens (llama.cpp on the GPU: 216-228),
+   170 t/s at 16k (llama.cpp: 133), 149 t/s at 47k. Left: a faster Q @ K^T shader (~1.4 TOPS vs 2 for the GEMMs), and
+   more CPU work during the GPU's: see [vulkan_gemm](vulkan_gemm/README.md#not-tried).
 
 ## Smaller open questions
 
@@ -37,8 +38,8 @@ since: the int8 KV cache ([int8 KV cache](README.md#int8-kv-cache-2026-11-30)) a
 ## Maintenance
 
 - Check the first GitHub Actions run of the image after the FP8 extension and the build from the repository root
-  (2026-11-29), the int8 KV cache (2026-11-30, `+i8mm`) and the GPU prompts (2026-12-01, the Turnip, glslang and
-  libdrm builds, ~15 min more): they were only built locally. Until the new image is pulled,
+  (2026-11-29), the int8 KV cache (2026-11-30, `+i8mm`) and the GPU prompts and attention (2026-12-01, the Turnip,
+  glslang and libdrm builds, ~15 min more): they were only built locally. Until the new image is pulled,
   [config.yaml](config.yaml)'s `int8_per_token_head` fails with the old one (which ignores `VLLM_FRAME_VK=1`).
 
 ## Not planned

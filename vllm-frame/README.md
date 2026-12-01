@@ -6,13 +6,14 @@ LPDDR5X). vLLM has no backend for the Adreno 750 GPU (see
 CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container](vllm.container)) from the image of
 [Dockerfile](Dockerfile): vLLM's official arm64 CPU image (v0.34.0) with [vllm-cpu.patch](vllm-cpu.patch).
 The settings are in [config.yaml](config.yaml). Measured on 2026-11-27, 2026-11-29, 2026-11-30 and 2026-12-01.
-Since 2026-12-01, the matrix multiplications of prompts run on the GPU through Vulkan shaders of this repository
-([vulkan_gemm](vulkan_gemm/README.md)); decoding stays on the CPU. The int8 KV cache and the GPU prompts need the
+Since 2026-12-01, the matrix multiplications of prompts and the attention of their layers without a sliding window run
+on the GPU through Vulkan shaders of this repository ([vulkan_gemm](vulkan_gemm/README.md)); decoding stays on the
+CPU. The int8 KV cache and the GPU prompts need the
 image built from this repository after 2026-12-01 (`ghcr.io/agenttix/agx-ai/vllm-frame` or a local build).
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 7.9-8.6 GiB (the GPU shares the weights) | 10.1-10.4 t/s, chat 9.5-9.9 t/s; 8.9-9.5 t/s at 6.4k, 8.4-8.9 t/s at 16k and 7.7-8.0 t/s at 40k tokens of context | 185 t/s (2048 tokens, GPU); 149 t/s at 16k, 116 t/s for a 40k-token prompt | **llama.cpp is better on this hardware for generation:** on the GPU 14.6 t/s, chat 14.1 t/s, 64k context in 6.4 GiB ([../llama-cpp-frame](../llama-cpp-frame)); vLLM processes long prompts faster (16k: 149 vs 133 t/s) |
+| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 7.9-8.6 GiB (the GPU shares the weights) | 10.1-10.4 t/s, chat 9.5-9.9 t/s; 8.9-9.5 t/s at 6.4k, 8.4-8.9 t/s at 16k and 7.7-8.0 t/s at 40k tokens of context | 186-188 t/s (2048 tokens, GPU); 170 t/s at 16k, 152 t/s for a 40k-token prompt, 149 t/s for 47k | **llama.cpp is better on this hardware for generation:** on the GPU 14.6 t/s, chat 14.1 t/s, 64k context in 6.4 GiB ([../llama-cpp-frame](../llama-cpp-frame)); vLLM processes long prompts faster (16k: 170 vs 133 t/s) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
@@ -23,13 +24,13 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   (14.6 t/s, chat 14.1 t/s), answers more retrieval questions correctly (85 vs 79-81 of 88), and needs 2.1-2.3 GiB
   less memory for a larger context. Use [../llama-cpp-frame](../llama-cpp-frame); this configuration is a measured
   alternative. Run only one of the two. With its prompts on the GPU (2026-12-01), vLLM is 15-20 % slower than
-  llama.cpp on short prompts (185 vs 216-228 t/s) and faster on long ones (16k tokens: 149 vs 133 t/s).
+  llama.cpp on short prompts (186 vs 216-228 t/s) and faster on long ones (16k tokens: 170 vs 133 t/s).
 - It needed a checkpoint and two patches: vLLM's arm64 CPU build runs int4 weights only with KleidiAI's W4A8 kernel
   (int8 activations per token), quantized embeddings have no CPU lookup, and the repacked weights kept the memory of
   the unpacked ones. See [Getting it to run](#getting-it-to-run-2026-11-27).
 - vLLM's prompt processing on the CPU (KleidiAI's int8 GEMMs) is 2.6x faster than llama.cpp's CPU backend (68.6 vs
   26 t/s), and for very long prompts on par with llama.cpp on the GPU, whose ubatch is limited to 128 to avoid GPU
-  hangs (47.5k tokens at 51.5 t/s vs 64k at 41.6 t/s). With the GPU (2026-12-01), 47k tokens take 109 t/s.
+  hangs (47.5k tokens at 51.5 t/s vs 64k at 41.6 t/s). With the GPU (2026-12-01), 47k tokens take 149 t/s.
 - Memory is the limit: three processes with ~1 GiB of runtime each, plus the weights (~4.6 GiB) and the KV cache,
   leave ~1.8 GiB (with a ~10.5 GiB baseline; 3.4 GiB of a 12 GiB one) of `MemAvailable` with SteamVR running, less than the 3 GiB that the llama.cpp presets keep free.
   Do not run it with a VR game.
@@ -57,6 +58,10 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   products, reading the same copy of the weights as the CPU (unified memory), while KleidiAI computes a fifth of the
   rows on the CPU: prompts 2.0-2.7x as fast (2048 tokens: 185 vs 69 t/s; 40k tokens: 116 vs 57 t/s), generation and
   memory unchanged, KL divergence 0.0027 against the CPU (noise floor 0.0021).
+- 2026-12-01 ([Attention of prompts on the GPU](#attention-of-prompts-on-the-gpu-2026-12-01)): the attention of the
+  7 layers without a sliding window also runs on the GPU, over the int8 KV cache, which is now in Vulkan memory, with
+  30 % of the tokens on the CPU at the same time: long prompts 14-36 % faster (16k: 170 vs 149 t/s, 47k: 149 vs
+  109 t/s), generation and memory unchanged.
 - Not possible: decoding on the GPU (not faster, see
   [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)), the NPU, speculative decoding
   (MTP needs Triton, and `triton-cpu` could not compile vLLM's sampling kernels), int8 per-layer embeddings (not
@@ -648,8 +653,50 @@ Below ~128 tokens, the GPU's ~1 ms per call makes the CPU as fast. A first shade
   llama.cpp's attention on the GPU (limited to ubatch 128 at long contexts to avoid GPU hangs) slows down more than
   vLLM's int8 attention on the CPU. Generation remains llama.cpp's strength (14.6 vs 10.1-10.4 t/s).
 
-The context stays at 49152 tokens: a 47k-token prompt now takes ~7 min instead of ~15, but a larger KV cache (1 GiB:
+The context stays at 49152 tokens: a 47k-token prompt now takes ~7 min instead of ~15 (since the
+[attention on the GPU](#attention-of-prompts-on-the-gpu-2026-12-01): ~5.3 min), but a larger KV cache (1 GiB:
 ~110k tokens) would leave ~1.3 GiB of `MemAvailable` next to SteamVR.
+
+## Attention of prompts on the GPU (2026-12-01)
+
+With the GEMMs on the GPU, the attention became the part of long prompts that grows: the 7 layers without a sliding
+window attend to all earlier tokens, and the CPU's int8 kernel takes 0.9 s per such layer for a chunk of 1024 tokens at
+47k tokens of context. [vulkan_gemm](vulkan_gemm/README.md#attention-2026-12-01) computes it on the GPU as well:
+
+- [vllm-cpu.patch](vllm-cpu.patch) allocates vLLM's KV cache (0.5 GiB) in Vulkan memory (`frame_vk.kv_buffer`), which
+  the CPU uses as before and the GPU reads through buffer device addresses.
+- Shaders with int8 dot products like the CPU kernel (int8 queries and keys, uint8 probabilities times the V scales
+  per 32 keys): Q @ K^T with the softmax of each tile of 64 keys in the registers, so that no logits go to memory, then
+  the normalization, P @ V and the output in bf16.
+- The CPU kernel computes the last 30 % of the tokens of the chunk meanwhile (`FRAME_VK_ATTN_CPU_SHARE`).
+- Only for the layers without a sliding window and chunks of at least 128 tokens: the 35 sliding-window layers attend
+  to at most ~1.5k keys, for which the CPU is as fast.
+
+**The kernel alone** (1024 tokens, [test_frame_vk_attn.py](vulkan_gemm/test_frame_vk_attn.py)): at 47k tokens of
+context 343 ms with 30 % on the CPU vs 933 ms on the CPU alone (the GPU alone: 492 ms), at 16k 118 vs 291 ms, at 2k
+15 vs 25 ms, with the same error against an exact reference (1.3-1.5 % vs 1.3-1.7 %).
+
+**In the server** (the previous column is the [GEMMs on the GPU](#prompt-processing-on-the-gpu-2026-12-01)):
+
+| Test | GEMMs on the GPU | GEMMs and attention on the GPU (kept) |
+|---|---|---|
+| Generation (256 tokens, greedy) | 10.1 t/s | 10.1 t/s |
+| Prompt processing (2048 tokens) | 185.0 t/s | 186.4-188.4 t/s |
+| Chat (18 requests, up to 512 tokens) | 9.5 t/s | 9.4 t/s |
+| 6.4k tokens of context | prompt 168.1 t/s, generation 8.9 t/s | prompt **178.8 t/s**, generation 9.1 t/s |
+| 16k tokens of context | prompt 149.1 t/s, generation 8.4 t/s | prompt **170.2-170.5 t/s**, generation 8.3 t/s |
+| 40k tokens of context | prompt 115.9 t/s, generation 7.7 t/s | prompt **152.1 t/s**, generation 7.6 t/s |
+| 47k tokens of context | prompt 109.4 t/s, generation 7.4 t/s | prompt **148.9 t/s**, generation 7.2 t/s |
+| Memory (`MemAvailable` drop) | 8.2-8.6 GiB | 8.0-8.2 GiB; at least 1.69 GiB available during a 47k-token prompt |
+
+- **The CPU share** of the attention at 40k tokens: 20 % 150.9 t/s, 30 % 152.1 t/s, 40 % 146.8 t/s. Kept: 30 %.
+- **Quality:** the retrieval test at 9k and 31k tokens, against the CPU with the same int8 KV cache: KL divergence
+  0.0045, 6 flipped top tokens, 82/88 identical answers (the GEMMs alone on the GPU: 0.0027, 2 flips, 86/88). The two
+  int8 attentions err differently, so both were also compared with the BF16 KV cache on the CPU (offline, from the
+  stored log probabilities): KL divergence 0.0041 with the attention on the GPU vs 0.0042 with only the GEMMs (the
+  CPU's int8 cache 0.0024, the noise floor 0.0021): the attention adds no divergence of its own. Correct answers:
+  83/88 (the GEMMs alone 81/88, the CPU 79/88).
+- Decoding reads the KV cache from Vulkan memory as fast as before (generation within the noise).
 
 ## Not tried
 

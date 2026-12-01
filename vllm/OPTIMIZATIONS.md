@@ -422,6 +422,14 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   unchanged, KL divergence 0.0027 (noise floor 0.0021). fp16 shader arithmetic was slower than the CPU. Gotchas:
   `replace_parameter` copies a smaller tensor back into the parameter's old storage (adopt the weights afterwards), and
   converting bf16 inside a custom op costs ~15 us per call (pass float32 so that `torch.compile` fuses the casts).
+- **Attention of prompts on the Adreno GPU (2026-12-01)** (same extension): vLLM's KV cache is allocated in Vulkan
+  memory (`_allocate_kv_cache_buffer`; the shaders read it by buffer device address, as it exceeds
+  `maxStorageBufferRange`), and the CPU backend's `forward()` (eager: attention is an opaque op on the CPU) sends
+  prompt chunks of the layers without a sliding window to int8 shaders with the CPU kernel's layout and quantization,
+  the CPU computing the last 30 % of the tokens meanwhile. Fusing the softmax of each key tile into Q @ K^T (the
+  probabilities relative to the tile maximum, rescaled per row afterwards) instead of storing fp32 logits: 492 vs
+  612 ms at 47k. E4B prompts at 47k: 149 vs 109 t/s, at 16k 170 vs 149 t/s; sliding-window layers stay on the CPU (as
+  fast at ~1.5k keys).
 - **Not better on this CPU (2026-11-29):** int8 instead of int4 for E4B's embedding, with MSE-optimal scales for the
   embeddings and the lm_head (KL divergence at the noise floor); the API server and engine core pinned off the worker's
   cores (`VLLM_CPU_FRONTEND_CPUS` of the patch); the weights and the KV cache in transparent huge pages
@@ -619,7 +627,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
   long prompts with Qwen on the Radeon VII, CPU-only machines (also Gemma 4 E4B on the Frame's Arm CPU: llama.cpp on the GPU chats at 14.1 vs 9.5-9.9 t/s, with
   64k instead of 49k tokens of context in 6.4 instead of 7.9-8.6 GiB; vLLM with its prompt GEMMs on the GPU processes
-  long prompts faster, 149 vs 133 t/s at 16k tokens).
+  long prompts faster, 170 vs 133 t/s at 16k tokens).
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `vllm.patch`),
   page padding of sliding-window models, and the MTP drafter not fitting.

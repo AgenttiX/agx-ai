@@ -25,7 +25,8 @@ Environment=HF_HUB_OFFLINE=1
 # 8 (the A520 little cores hold back every step). It also leaves a big core for the VR runtime.
 Environment=VLLM_CPU_OMP_THREADS_BIND=3-7
 # Prompt processing on the GPU (vulkan_gemm/README.md): the int4 linear layers of prompt chunks run as Vulkan GEMMs on
-# the Adreno 750, decoding stays on the CPU. The GPU and the CPU use the same copy of the weights.
+# the Adreno 750, and so does their attention in the layers without a sliding window; decoding stays on the CPU. The
+# GPU and the CPU use the same copy of the weights and of the KV cache.
 Environment=VLLM_FRAME_VK=1
 AddDevice=/dev/dri
 # Rootless Podman cannot add the host's groups by name, but it can keep the user's own (video, render).
