@@ -60,7 +60,8 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
   - UVA weight offloading (`offload-backend: uva` with `cpu-offload-params`), added on 2026-10-13 for
     Qwen3.8-Flash-Next with its experts in RAM on the 8 GB RTX 3070 of [`../vllm-rtx3070`](../vllm-rtx3070):
     - Pinned host memory is allocated with exactly its size (`empty_pinned` and `pin_memory_exact` in
-      `utils/torch_utils.py`: an anonymous memory mapping registered with `cudaHostRegister`, unregistered when it
+      `utils/torch_utils.py`: a private anonymous memory mapping with transparent huge pages (`MADV_HUGEPAGE`, since
+      2026-12-01; a shared mapping is shmem, which got none), registered with `cudaHostRegister`, unregistered when it
       is freed). `pin_memory=True` uses PyTorch's caching host allocator, which rounds every block up to the next
       power of two: the 47.6 GiB n-gram table of Qwen3.8-Flash-Next took 64 GiB and its 838 MB expert tensors 1 GiB
       each, which exceeded the 128 GiB of RAM. Used by the UVA offloader, by the re-offloading of weights after

@@ -19,7 +19,10 @@ sustained).
 
 import argparse
 from collections.abc import Callable
+import mmap
+from pathlib import Path
 import time
+import weakref
 
 import torch
 import torch.nn.functional as F  # noqa: N812
@@ -32,19 +35,33 @@ GELU_TANH = 2  # the activation code of the op (Gemma 4)
 class Layer:
     """Synthetic int4 experts in pinned host memory and their UVA views."""
 
-    def __init__(self, experts: int, top_k: int, hidden: int, inter: int) -> None:
+    def __init__(self, experts: int, top_k: int, hidden: int, inter: int, huge_pages: bool = True) -> None:
         self.E: int = experts
         self.top_k: int = top_k
         self.K: int = hidden
         self.I: int = inter
 
+        def pinned(shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+            # As vLLM's empty_pinned (vllm.patch): an anonymous mapping, with transparent huge pages if asked,
+            # registered with CUDA.
+            nbytes = int(torch.Size(shape).numel()) * dtype.itemsize
+            buf = mmap.mmap(-1, nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+            if huge_pages:
+                buf.madvise(mmap.MADV_HUGEPAGE)
+            host = torch.frombuffer(buf, dtype=torch.uint8)
+            cudart = torch.cuda.cudart()
+            ptr = host.data_ptr()
+            assert cudart.cudaHostRegister(ptr, nbytes, 0) == cudart.cudaError.success
+            weakref.finalize(buf, cudart.cudaHostUnregister, ptr)
+            return host.view(dtype).view(shape)
+
         def pinned_ints(shape: tuple[int, ...]) -> torch.Tensor:
-            t = torch.empty(shape, dtype=torch.int32, pin_memory=True)
+            t = pinned(shape, torch.int32)
             t.copy_(torch.randint(-(2**31), 2**31 - 1, shape, dtype=torch.int64).to(torch.int32))
             return t
 
         def pinned_scales(shape: tuple[int, ...]) -> torch.Tensor:
-            t = torch.empty(shape, dtype=torch.float16, pin_memory=True)
+            t = pinned(shape, torch.float16)
             t.copy_((torch.randn(shape) * 0.004).half())
             return t
 
@@ -134,10 +151,13 @@ def main() -> None:
     parser.add_argument("--hidden", type=int, default=2816)
     parser.add_argument("--inter", type=int, default=704, help="intermediate size of an expert")
     parser.add_argument("--sustain", type=float, default=0, help="seconds of batched calls per size")
+    parser.add_argument("--no-huge-pages", action="store_true", help="the experts on 4 KiB pages")
     parser.add_argument("--gpu-experts", type=int, nargs="*", default=[], help="also time these fixed splits")
     args = parser.parse_args()
     torch.manual_seed(0)
-    layer = Layer(args.experts, args.top_k, args.hidden, args.inter)
+    layer = Layer(args.experts, args.top_k, args.hidden, args.inter, huge_pages=not args.no_huge_pages)
+    meminfo = Path("/proc/meminfo").read_text().splitlines()
+    print(next(line for line in meminfo if line.startswith("AnonHugePages")))  # the experts' huge pages
     limit = dp4a.cpu_moe_max_tokens()
     threads = dp4a._load_ext().cpu_moe_threads()  # noqa: SLF001
     print(f"CPU threads: {threads}, VLLM_DP4A_CPU_MOE_MAX_TOKENS: {limit}")

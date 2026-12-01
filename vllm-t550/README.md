@@ -203,6 +203,72 @@ All 88 answers of the CUDA-core kernels are identical to the reference's, with a
 (median 1e-6, max 0.018) over the 621 answer tokens and no top-token flips. The retrieval at 32k tokens took 294 s
 instead of 1472 s.
 
+## Huge pages, the GEMV and the iGPU (2026-12-01)
+
+Three attempts at the remaining time of Gemma 4 26B-A4B's decode step (~58 ms in chat: ~25 ms on the GPU, the rest
+waiting for the CPU experts at ~1.0 ms per layer). None changed the speed measurably; the first two are kept, as they
+cost nothing.
+
+| Configuration (chat + prompt processing, `bench_http.py` in the container) | Chat | pp4096 |
+|---|---|---|
+| Before | 17.4 t/s (17.2-17.6) | 373.1 t/s |
+| Huge pages (two runs) | 17.0-17.4 t/s (15.4-18.2) | 363.3-375.6 t/s |
+| Huge pages + the faster GEMV | 17.0 t/s (16.2-17.4) | 381.2 t/s |
+| The same, then the image with Intel's OpenCL runtime (the iGPU failed to start, so the CPU ran) | 17.4-17.5 t/s | 380.7-384.4 t/s |
+| 5 of the 30 MoE layers on the iGPU | 11.5-13.1 t/s | 365.7-384.2 t/s |
+
+### Huge pages
+
+The experts (11.2 GiB) are read by the CPU from 4 KiB pages: vLLM's `empty_pinned` (`vllm.patch`) mapped them as a
+shared anonymous mapping, i.e. shmem, which gets no transparent huge pages (`shmem_enabled` is `never` in WSL 2's
+kernel, `enabled` is `madvise`). It now maps them privately and asks for huge pages (`madvise(MADV_HUGEPAGE)`, before
+`cudaHostRegister` faults them in): 8.9-9.5 GiB of the experts are then on 2 MiB pages (`AnonHugePages`). Offline
+(`bench_dp4a_cpu_moe.py`, which now allocates the same way, `--no-huge-pages` for 4 KiB pages) and in the server, the
+times stayed within the noise: the CPU kernel is bound by its arithmetic under the power limit, not by address
+translation.
+
+### The GEMV
+
+In a profile of a decode step, the GPU's work between two MoE layers was ~315 us per layer, of which ~230 us the
+q4_0 GEMVs of the attention (qkv 154 us, o 75 us at ~85 GB/s, under the ~105 GB/s of the larger ones) and ~50 us 14
+small kernels with their gaps (norms, quantization of the activations, RoPE and the cache, routing). Of the GEMV
+variants (`gemv_kernel` of `dp4a_w4a8.cu`, rows per warp R, blocks of K per lane and iteration U, warps per block),
+R = 2, U = 2 (the weights of 2 blocks loaded before either is used) was the fastest for one row: qkv 155 -> 150 us,
+the dense down projection 49.5 -> 43.7 us, the lm_head 4.87 -> 4.66 ms, the others equal; the same sums in the same
+order, bit-identical outputs. ~0.35 ms per step (0.6 %), too little for the benchmarks to resolve. Fusing the
+activations' quantization into the GEMV (each block quantizing them into shared memory) was 20-40 % slower than the
+separate kernel, so the small kernels stay as they are: all of them together are ~5 % of the step.
+
+### The Intel iGPU (not used)
+
+The i7-1260P's Iris Xe (96 EUs) can be used from Docker Desktop's containers through `/dev/dxg` with `/usr/lib/wsl`
+mounted and Intel's OpenCL runtime (`intel-opencl-icd` 23.43 of Ubuntu 24.04, 0.3 GB more in the image). An OpenCL
+version of a decode step's MoE layer (DP4A, the experts read zero-copy from vLLM's pinned memory; [`igpu/`](igpu/))
+gave the same results as the CPU kernel within 8.6e-4 (the GPU path: 3.7e-3), and was promising offline:
+
+| One MoE layer, 1 token (8 experts, 26.8 MB) | Time |
+|---|---|
+| iGPU, kernels | 0.63-0.72 ms (41-43 GB/s, of the 51.2 GB/s of the DDR4-3200) |
+| iGPU, the call (submission and `clFinish`, 1 ms apart) | median 0.83-0.92 ms |
+| CPU (8 threads), sustained offline | 1.5 ms |
+| Both at once (the iGPU and the CPU share the package's power and the RAM) | iGPU 1.1-1.6 ms, CPU 2.1 ms |
+
+But in the server, it did not pay off:
+
+- **The pinned memory:** Windows (WDDM) caps the pinned memory of all devices together at about half the RAM (16 of
+  32 GB). The experts are pinned for CUDA already (12.5 GB with the embedding), and wrapping them for the iGPU counts
+  again: with 11.7 GB registered with CUDA, the iGPU's kernels failed beyond 4.6 GB, after which its context was lost.
+  In the server, 3.5 GB was already too much; 5 of the 30 layers (2.1 GB) fit.
+- **Waking up:** the iGPU computed 5 layers per step and idled for the rest (~75 ms), and its first call after such a
+  pause took ~60-70 ms (the mean of the calls rose from 0.9 to 13-15 ms). In the server, a call took 4-8 ms: chat
+  fell from 17.5 to 11.5-13.1 t/s. An empty kernel every 2 ms during the pause kept it at ~1.0 ms.
+- **The CPU is faster than it looked:** in the server, the CPU computes a layer in ~1.0 ms (gate_up+act 0.6, down
+  0.4 ms; it idles while the GPU computes the rest of each layer), not the 1.5 ms of the sustained offline test. The
+  awake iGPU took 0.9-1.2 ms per call in the same pattern, and reading 26.8 MB at its 41-43 GB/s alone takes ~0.6 ms.
+
+So even for the 5 layers that fit, the gain would be at most ~2 ms per step (~3 %), and the integration (an OpenCL
+path in the CPU MoE extension, `VLLM_DP4A_CPU_MOE_IGPU=1`) was not kept.
+
 ## vLLM v0.34.0 and the prefill optimizations (2026-11-30)
 
 The image moved from vLLM v0.33.0 to v0.34.0 ([`../vllm/README.md`](../vllm/README.md)), together with four changes

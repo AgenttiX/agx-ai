@@ -61,8 +61,10 @@ __device__ __forceinline__ int block_dot(const int4 w, const int* a) {
   return s;
 }
 
-// GEMV for few rows: each warp computes R outputs for all M rows; lanes split the blocks of K.
-template <int M, int R>
+// GEMV for few rows: each warp computes R outputs for all M rows; lanes split the blocks of K, U blocks per lane at a
+// time (their weights loaded before any is used, for more loads in flight). The blocks of each lane are summed in the
+// same order for any R and U.
+template <int M, int R, int U>
 __global__ void gemv_kernel(const int4* __restrict__ wq, const half* __restrict__ wd, const int8_t* __restrict__ qa,
                             const half2* __restrict__ ds, half* __restrict__ y, int N, int K) {
   const int G = K / QK;
@@ -75,27 +77,36 @@ __global__ void gemv_kernel(const int4* __restrict__ wq, const half* __restrict_
 #pragma unroll
     for (int r = 0; r < R; r++) acc[m][r] = 0.0f;
 
-  for (int g = lane; g < G; g += 32) {
-    int a[M][8];
-    float2 dsf[M];
+  for (int g0 = lane; g0 < G; g0 += 32 * U) {
+    int4 w[U][R];
+    float dw[U][R];
 #pragma unroll
-    for (int m = 0; m < M; m++) {
-      const int4* ap = reinterpret_cast<const int4*>(qa + (size_t)m * K + (size_t)g * QK);
-      const int4 a0 = __ldg(ap), a1 = __ldg(ap + 1);
-      a[m][0] = a0.x; a[m][1] = a0.y; a[m][2] = a0.z; a[m][3] = a0.w;
-      a[m][4] = a1.x; a[m][5] = a1.y; a[m][6] = a1.z; a[m][7] = a1.w;
-      dsf[m] = __half22float2(ds[(size_t)m * G + g]);
+    for (int u = 0; u < U; u++) {
+      const int g = g0 + u * 32;
+#pragma unroll
+      for (int r = 0; r < R; r++) {
+        const int n = min(n0 + r, N - 1);  // rows past N are computed but not stored
+        if (g < G) {
+          w[u][r] = __ldg(wq + (size_t)n * G + g);
+          dw[u][r] = __half2float(wd[(size_t)n * G + g]);
+        }
+      }
     }
 #pragma unroll
-    for (int r = 0; r < R; r++) {
-      const int n = n0 + r;
-      if (n >= N) break;
-      const int4 w = __ldg(wq + (size_t)n * G + g);
-      const float dw = __half2float(wd[(size_t)n * G + g]);
+    for (int u = 0; u < U; u++) {
+      const int g = g0 + u * 32;
+      if (g >= G) break;
 #pragma unroll
       for (int m = 0; m < M; m++) {
-        const int s = block_dot(w, a[m]);
-        acc[m][r] += dw * (dsf[m].x * (float)s - 8.0f * dsf[m].y);
+        const int4* ap = reinterpret_cast<const int4*>(qa + (size_t)m * K + (size_t)g * QK);
+        const int4 a0 = __ldg(ap), a1 = __ldg(ap + 1);
+        const int a[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w};
+        const float2 dsf = __half22float2(ds[(size_t)m * G + g]);
+#pragma unroll
+        for (int r = 0; r < R; r++) {
+          const int s = block_dot(w[u][r], a);
+          acc[m][r] += dw[u][r] * (dsf.x * (float)s - 8.0f * dsf.y);
+        }
       }
     }
   }
@@ -202,10 +213,13 @@ __global__ void __launch_bounds__(256) gemm_kernel(const int4* __restrict__ wq, 
 template <int M>
 void launch_gemv(const int4* wq, const half* wd, const int8_t* qa, const half2* ds, half* y, int N, int K,
                  cudaStream_t st) {
-  constexpr int R = M <= 2 ? 4 : 2;
+  // One row (decoding): 2 outputs per warp and 2 blocks per lane at a time, 3-10 % faster on the T550 than 4 and 1
+  // (e.g. Gemma 4 26B-A4B's lm_head 4.87 -> 4.66 ms, qkv 155 -> 150 us).
+  constexpr int R = M == 1 ? 2 : M <= 2 ? 4 : 2;
+  constexpr int U = M == 1 ? 2 : 1;
   constexpr int warps = 4;
   const int blocks = (N + warps * R - 1) / (warps * R);
-  gemv_kernel<M, R><<<blocks, warps * 32, 0, st>>>(wq, wd, qa, ds, y, N, K);
+  gemv_kernel<M, R, U><<<blocks, warps * 32, 0, st>>>(wq, wd, qa, ds, y, N, K);
 }
 
 

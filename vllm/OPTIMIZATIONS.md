@@ -593,6 +593,19 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   The remaining 4.8 ms per step were host work between the steps (sampling, scheduling): **async scheduling** hides
   it, chat 16.3 instead of 14.9 t/s and 16.0 instead of 14.5 t/s at 16k, but costs 20k tokens of context (two prefill
   chunks reserved per sliding-window layer). The T550 configuration uses it (86016 tokens of context).
+- **Huge pages for the experts in RAM** (2026-12-01, `vllm.patch`): `empty_pinned` mapped the UVA-offloaded weights
+  as a shared mapping (shmem: no transparent huge pages with `shmem_enabled=never`); now private with
+  `madvise(MADV_HUGEPAGE)` before `cudaHostRegister`. 9 of the 11.2 GiB of experts on 2 MiB pages, no measurable
+  change (the CPU kernel is arithmetic-bound), kept as it costs nothing.
+- **dp4a GEMV for one row** (2026-12-01): 2 output rows per warp and the weights of 2 blocks loaded per lane before
+  use: 3-10 % faster (lm_head 4.87 -> 4.66 ms, qkv 155 -> 150 us on the T550), bit-identical. Fusing the activations'
+  quantization into the GEMV (per block, into shared memory) was 20-40 % slower than the separate kernel.
+- **The Intel iGPU for the CPU experts does not pay off** (2026-12-01, measured, T550): an OpenCL MoE layer on the
+  Iris Xe (zero-copy from the pinned experts, DP4A) took 0.63-0.72 ms of kernels and ~0.9 ms per call, but Windows
+  caps the pinned memory of all devices together at half the RAM (the experts pinned for CUDA count again: 5 of 30
+  layers fit), the iGPU took ~60-70 ms to wake up after the idle rest of each step (chat 17.5 -> 11.5-13.1 t/s), and
+  the CPU computes a layer in ~1.0 ms in the server anyway. Details:
+  [`vllm-t550/README.md`](../vllm-t550/README.md#the-intel-igpu-not-used).
 - **Prompt lookup with CPU experts does not pay off** (2026-12-01, measured, Gemma 4 26B-A4B): the CPU kernel took
   1.0 / 2.9 ms per layer for 1 / 4 tokens, so even a 2.3k-token verbatim copy (79 % of 3 drafts accepted) gained
   only 20 % (16.8 -> 20.1 t/s), while chat fell from 17.3 to 6.5-7.2 t/s: vLLM 0.34's V2 model runner implements
