@@ -6,12 +6,12 @@ It is used by these configurations, whose `docker-compose.yml` runs it as a `con
 
 | Configuration | Converter | What it does |
 |---|---|---|
-| [`../openvino-l14-e4b`](../openvino-l14-e4b) | [`convert_gemma4.py`](../agx_ai/openvino/convert_gemma4.py) | Gemma 4 E4B with the language model recompressed to symmetric INT4 for NPU 3720 |
-| [`../openvino-l14-e4b`](../openvino-l14-e4b) (`convert-qat`) | [`convert_gemma4_qat.py`](../agx_ai/openvino/convert_gemma4_qat.py) | The QAT version of Gemma 4 E4B for the iGPU: the QAT weights in the FP16 IR of the original model, compressed to symmetric INT4 (~2 min, ~15 GB of RAM, 32 GB of downloads) |
+| [`../openvino-l14-e4b`](../openvino-l14-e4b) (`convert-qat` and `convert`) | [`convert_gemma4_qat.py`](../agx_ai/openvino/convert_gemma4_qat.py) | The QAT version of Gemma 4 E4B for the iGPU and the NPU: the QAT weights in the FP16 IR of the original model, compressed to symmetric INT4 with a group size of 64 or 128 (~2-4 min, up to ~19 GB of RAM, 32 GB of downloads) |
+| (not used; tested in [`../openvino-l14`](../openvino-l14/README.md#symmetric-int4-2026-12-01)) | [`convert_int4_sym.py`](../agx_ai/openvino/convert_int4_sym.py) | The language model of an OpenVINO INT4 model recompressed to symmetric INT4 from its FP16 version |
 | [`../openvino-l14-embeddinggemma2`](../openvino-l14-embeddinggemma2) | [`convert_embeddinggemma2.py`](../agx_ai/openvino/convert_embeddinggemma2.py) | Export of the text model of EmbeddingGemma 2 to OpenVINO IR |
 
 - The converter and its arguments (e.g. the model revisions) are given as the `command` in the `docker-compose.yml`
-  of the configuration, e.g. `python -m agx_ai.openvino.convert_gemma4 /models/... --int4-revision ...`.
+  of the configuration, e.g. `python -m agx_ai.openvino.convert_gemma4_qat /models/... --fp16-revision ...`.
 - The models are downloaded to the Hugging Face cache of the host, and the result is written to a Docker volume
   that OVMS reads. The conversion is skipped if the volume already contains a conversion of the same revisions with
   the same settings and library versions (`export.json`, see [`export.py`](../agx_ai/openvino/export.py)).

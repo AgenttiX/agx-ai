@@ -16,6 +16,9 @@ How the CPU, the iGPU and the NPU can be used together is investigated [below](#
   test), but it is a newer and larger model that also reads images, uses less RAM (7.6 vs 10 GB), and processes long
   prompts about twice as fast (26.5 vs 45 s at 4k tokens, 65 vs 150 s at 8k tokens): only 8 of its 32 layers use
   full attention, the others linear attention (Gated DeltaNet) with a state of a fixed size.
+- Symmetric INT4 ([convert_int4_sym.py](../agx_ai/openvino/convert_int4_sym.py)) processes long prompts 10–35 % faster
+  and generates as fast, but answered slightly worse and less reliably, so the official model is kept
+  ([see below](#symmetric-int4-2026-12-01)).
 - The iGPU generates 1.7x as fast as the NPU, and short prompts get the first token 10x sooner.
   The NPU leaves the iGPU free, e.g. for [../llama-cpp-l14](../llama-cpp-l14).
 - The CPU generates Qwen3-8B at 8.5–8.9 t/s with OpenVINO, but takes 28 s for a 780-token prompt.
@@ -157,6 +160,38 @@ Tested on 2026-11-26 with the OVMS 2026.5 weekly build.
   laptop, and OVMS has no prompt length limit for the iGPU, so MTP is still not used. It could be used with a memory
   limit (`mem_limit`) for short prompts only, with `--draft_model_path` set to the model directory,
   `--enable_prefix_caching false` and `--max_num_seqs 4`.
+## Symmetric INT4 (2026-12-01)
+With Gemma 4 E4B, symmetric INT4 was as fast as or faster than asymmetric INT4 on this iGPU
+([../openvino-l14-e4b](../openvino-l14-e4b/README.md#qat-version-on-the-igpu-2026-11-30)), so the language model of
+[OpenVINO/Qwen3.5-9B-fp16-ov](https://huggingface.co/OpenVINO/Qwen3.5-9B-fp16-ov) was compressed to symmetric INT4
+with [convert_int4_sym.py](../agx_ai/openvino/convert_int4_sym.py) (data-free, ~40 s and up to 20 GB of RAM, 16 GB
+download), with the other files of the official INT4 model. Measured with fresh compiles in alternating rounds with
+the official model, with [`chat_stream.py`](../agx_ai/benchmark/chat_stream.py) `--no-thinking`, the chat test of
+[`bench_http.py`](../agx_ai/benchmark/bench_http.py) (in `../benchmark/results/agx-l14-kubuntu.jsonl`), an ad-hoc
+long-prompt test (a password hidden in the middle, always found) and 80 arithmetic questions with greedy decoding
+(seed 1234; seeds 77 and 99 once). The laptop was warm (CPU at ~86 °C), so all generation speeds are ~10 % lower than
+in the summary table:
+
+| Model on the iGPU | Arithmetic | Chat test | Short prompts | 3.7k / 7.7k / 15k / 28.6k tokens | RAM (container) |
+|---|---|---|---|---|---|
+| **Official INT4, asymmetric, group 128 (this)** | 80/80 in 4 starts (14 of 14 earlier); seeds 77 and 99: 76, 78 | 10.7–11.8 t/s | 10.7–12.1 t/s | 142–146 / 123–126 / 96 t/s / 65 t/s (2026-11-26) | 7.6 GB |
+| INT4_SYM group 128 | 79/80 in 7 starts, 78/80 in 1, 68/80 in 1; seeds 77 and 99: 77, 75 | 10.6–10.7 t/s | 10.5–11.4 t/s | 159 / 168–169 / 115 / 85 t/s | 7.4 GB |
+| INT4_SYM group 64 | 79/80 in 2 starts | 10.4–10.6 t/s | 10.5–11.6 t/s | 156–160 / 167–170 t/s | 7.4–7.5 GB |
+
+- The symmetric INT4 processes long prompts faster (by 10 % at 3.7k tokens and 35 % at 7.7k tokens), and generates as
+  fast with a group size of 128 (4 % slower with 64).
+- But it answered slightly worse in every start (231/240 vs 234/240 over three seeds), once much worse (68/80 in the
+  first start of the production configuration; compiled fresh, as always), and the first 28.6k-token prompt in that
+  start made the i915 driver reset the GPU ("GPU hang", `CL_OUT_OF_RESOURCES`), after which Docker restarted OVMS; the
+  same prompt worked after the restart (335 s instead of 470 s with the official model). The official model gave
+  80/80 in all fresh starts, and the symmetric INT4 with the same group size gave wrong answers with Gemma 4 E4B on
+  this iGPU ([../openvino-l14-e4b](../openvino-l14-e4b)), so the official model is kept. Worth testing again with newer
+  OVMS builds; the converter is kept for that:
+  `python -m agx_ai.openvino.convert_int4_sym OUTPUT --int4-repo OpenVINO/Qwen3.5-9B-int4-ov --int4-revision
+  ee5a3761d4524966dd6c1f1037694ebc581cb196 --fp16-repo OpenVINO/Qwen3.5-9B-fp16-ov --fp16-revision
+  c974e33b853f0a14a117184cfbc976bdffe19ec6` in the converter container (see
+  [../openvino-npu-convert](../openvino-npu-convert)).
+
 ## Using the CPU, the iGPU and the NPU together
 Investigated on 2026-11-25 with the OVMS 2026.5 weekly build and Qwen3-8B (for Qwen3.5-9B, see [above](#qwen35-9b)). In short: no way of splitting one model between the
 devices made it faster, as all of them share the same memory bandwidth, and the speculative decoding with the NPU

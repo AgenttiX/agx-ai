@@ -2,18 +2,17 @@
 
 Runs Gemma 4 E4B on the ThinkPad L14 Gen 5 (Intel Core Ultra 5 125U) with the stock OpenVINO Model Server (OVMS),
 on the iGPU (default) or on the NPU (Meteor Lake NPU 3720).
-On the iGPU, it runs the QAT version (quantization-aware trained by Google for 4-bit weights), which
-[convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py) converts to INT4 on the first start, as there is no
-OpenVINO version of it ([see below](#qat-version-on-the-igpu-2026-11-30)).
-The official model does not compile for this NPU,
-so for the NPU [convert_gemma4.py](../agx_ai/openvino/convert_gemma4.py) recompresses its language model
-to symmetric INT4. Both converters run in a container ([../openvino-npu-convert](../openvino-npu-convert)),
+Both run the QAT version (quantization-aware trained by Google for 4-bit weights), which
+[convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py) converts to symmetric INT4 on the first start, as
+there is no OpenVINO version of it ([see below](#qat-version-on-the-igpu-2026-11-30)): with a group size of 64 for the
+iGPU and 128 for the NPU ([see below](#qat-version-on-the-npu-2026-12-01)), which cannot run the official model.
+The converter runs in a container ([../openvino-npu-convert](../openvino-npu-convert)),
 and two NPU settings work around compiler bugs (see below).
 
 | Model | Device | Context | GPU/NPU memory | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
 | Gemma 4 E4B QAT ([google/gemma-4-E4B-it-qat-q4_0-unquantized](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-unquantized)), INT4_SYM group 64 ([convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py)) | **iGPU (default)** | 8.3k tokens tested (2 GB KV cache) | shared RAM | 12 GB | 13.5–14.4 t/s (chat test 12.9) | 0.5 s for short prompts, 3.6 s for 778 tokens, 149 t/s at 4.1k and 117 t/s at 8.3k tokens | image: 3.0 s to the first token; 79/80 arithmetic (official INT4: 76/80) |
-| Gemma 4 E4B, INT4_SYM group 128 ([convert_gemma4.py](../agx_ai/openvino/convert_gemma4.py)) | NPU (`ovms-gemma4-npu`) | prompt 1024 + answer | shared RAM | 6 GB RSS | 9.0–9.6 t/s | 3.3 s for any prompt up to 1024 tokens (235 t/s at 778 tokens) | image: 6.0–6.4 s to the first token; leaves the iGPU and the CPU free |
+| Gemma 4 E4B QAT, INT4_SYM group 128 ([convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py)) | NPU (`ovms-gemma4-npu`) | prompt 1024 + answer | shared RAM | 6 GB RSS | 9.2–9.8 t/s (chat test 9.1) | 3.3 s for any prompt up to 1024 tokens (235 t/s at 778 tokens) | image: 6.0–6.3 s to the first token; 228/240 arithmetic (the previous non-QAT model: 215/240); leaves the iGPU and the CPU free |
 
 - The iGPU generates 1.5x as fast as the NPU, gets the first token 7x sooner for short prompts and 2.5x sooner for
   images, and has no 1024-token prompt limit. The NPU leaves the iGPU and the CPU free, e.g. for
@@ -23,7 +22,7 @@ and two NPU settings work around compiler bugs (see below).
   down by 10–20 %, but by half with the embeddings on the iGPU. Splitting the model itself between the devices or
   speculative decoding with the NPU did not help, see
   [../openvino-l14/README.md](../openvino-l14/README.md#using-the-cpu-the-igpu-and-the-npu-together).
-- The symmetric INT4 model for the NPU gives wrong answers on the iGPU (28/80 arithmetic questions correct,
+- The previous symmetric INT4 model for the NPU (not QAT) gave wrong answers on the iGPU (28/80 arithmetic questions correct,
   77/80 on the CPU), probably due to a bug of the GPU plugin with its group size of 128.
   On 2026-11-29, compiled at the start without the cache, the symmetric model gave 42/80 on the iGPU, so this is not
   the compiled-model cache bug that made Qwen3.5-9B give wrong answers ([../openvino-l14](../openvino-l14#igpu-settings)).
@@ -74,15 +73,11 @@ docker compose up -d
   `docker compose up -d` restarts OVMS when the converter has run again (`depends_on` with `restart: true`).
   Update the converter image with `docker compose pull`.
 - The NPU variant is started instead with `docker compose pull` and `docker compose up -d ovms-gemma4-npu`
-  (stop the other one first, as they use the same port). It starts the `convert` container first, which downloads the
-  model files (13 GB: the language model of
-  [OpenVINO/gemma-4-E4B-it-fp16-ov](https://huggingface.co/OpenVINO/gemma-4-E4B-it-fp16-ov) and the rest of
-  [OpenVINO/gemma-4-E4B-it-int4-ov](https://huggingface.co/OpenVINO/gemma-4-E4B-it-int4-ov))
-  to the Hugging Face cache of the host (`~/.cache/huggingface/hub`, of which only the `hub` directory is mounted),
-  converts the model to the same Docker volume (6.1 GB) and exits
-  (12 min in total with the download at ~20 MB/s; the compression itself takes ~30 s and 12 GB of RAM).
-  OVMS starts after it and compiles the model for the NPU in ~3 min (cached in the same volume, 4.3 GB),
-  and later starts take 6-8 s.
+  (stop the other one first, as they use the same port). It starts the `convert` container first, which converts the
+  QAT version as `convert-qat` does (the same downloads), but with a group size of 128, to the same Docker volume
+  (6.0 GB; ~4 min and up to 19 GB of RAM) and exits.
+  OVMS starts after it and compiles the model for the NPU in ~3.5 min (cached in the same volume, 4.4 GB),
+  and later starts take 6-8 s; the answers from the cached model were the same (unlike on the iGPU).
   Later starts skip the conversion, as long as the revisions, the settings and the library versions are the same
   (`export.json`).
 - The API is OpenAI-compatible at http://localhost:9934/v3 (also `/v1`, e.g. `/v1/chat/completions`).
@@ -120,7 +115,7 @@ on the iGPU only the latter, with other seeds than on the NPU):
 |---|---|---|---|---|---|---|
 | iGPU: official INT4, 256-token chunks (the default until 2026-11-30) | 14.1–14.4 t/s | 0.5 s / 3.9 s | 2.5–2.6 s | 13 GB (`free`) | | 74-76/80 |
 | iGPU: INT4_SYM group 128 (the NPU model), 512-token chunks | 13.7–14.2 t/s | 0.5 s / 3.3 s | 2.3–2.7 s | | | 28/80 (CPU: 77/80) |
-| **NPU: INT4_SYM group 128, OVMS 2026.5 (`ovms-gemma4-npu`)** | 9.0–9.6 t/s | 3.3 s / 3.3 s | 6.0–6.4 s | 6 GB | 39-40/40 | 74-76/80 |
+| NPU: INT4_SYM group 128, OVMS 2026.5 (until 2026-12-01, then the QAT version) | 9.0–9.6 t/s | 3.3 s / 3.3 s | 6.0–6.4 s | 6 GB | 39-40/40 | 74-76/80 |
 | INT4_SYM group 128, OVMS 2026.4.1 | 9.0–9.7 t/s | 5.7 s / 5.7 s | 8.3–8.6 s | 8 GB | | |
 | INT4_SYM channel-wise, OVMS 2026.5 | 11.2–11.5 t/s | 2.1 s / 2.1 s | 4.8–5.1 s | 5 GB | 34/40 | |
 | INT4_SYM channel-wise with AWQ and scale estimation | 11.1–11.9 t/s | 2.1 s / 2.1 s | 4.8–5.1 s | 10 GB | 38/40 | 67/80 |
@@ -195,14 +190,37 @@ rounds; the chat test numbers are from alternating rounds:
 - The group size of Q4_0 (32) did not answer better and generated 8 % slower; asymmetric INT4 generated 20 % slower.
 - Loaded from the compiled-model cache, the QAT models gave 62–79/80 (symmetric) and 37–77/80 (asymmetric).
 
+## QAT version on the NPU (2026-12-01)
+The QAT weights converted by [convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py) with different group
+sizes, compared to the previous NPU model (the FP16 IR of the original model compressed to symmetric INT4 with a group
+size of 128), each compiled fresh with the production settings, with
+[`chat_stream.py`](../agx_ai/benchmark/chat_stream.py) `--no-thinking`, the chat test of
+[`bench_http.py`](../agx_ai/benchmark/bench_http.py) (in `../benchmark/results/agx-l14-kubuntu.jsonl`) and 3 x 80
+arithmetic questions with greedy decoding (seeds 1234, 77 and 99; not in the repository):
+
+| Model on the NPU | Arithmetic | Chat test | Short prompts | Image | Compile |
+|---|---|---|---|---|---|
+| **QAT, INT4_SYM group 128 (this)** | 228/240 (78, 74, 76), the same in production and from the cache | 9.1 t/s | 9.2–9.3 t/s, 3.3 s | 6.0–6.3 s | 3.6 min |
+| QAT, INT4_SYM channel-wise | 216/240 (77, 69, 70) | 10.5 t/s | 10.5–10.7 t/s, 2.1 s | 4.9–5.1 s | 1.5 min |
+| QAT, INT4_SYM group 64 (the iGPU model) | 228/240 (79, 74, 75) | 7.1 t/s | 7.2 t/s, 16.7 s | 19.5 s | 6 min |
+| Previous: original weights, INT4_SYM group 128 | 215/240 (76, 69, 70) | 9.3 t/s | 9.5 t/s, 3.3 s | 6.1–6.4 s | 3.7 min |
+
+- With the group size of 128, the QAT model answers clearly better than the previous model at the same speed.
+  Thinking (stops after the answer) and tool calls work.
+- Channel-wise INT4 is still 13 % faster and gets the first token 1.2 s sooner, and with the QAT weights it answers as
+  well as the previous model, but worse than the QAT model with groups (as without QAT, see
+  [Performance](#performance)). To use it, set `--group-size=-1` in the `convert` service.
+- The group size of 64 compiles but runs slowly on this NPU, especially the prefill.
+
 ## Notes on the NPU settings
 These were found by testing on 2026-11-25. The official model and the default OVMS settings fail in several ways
 on NPU 3720 (Meteor Lake). The NPU plugin of OpenVINO (NPUW) has Gemma 4 support, which seems to target newer NPUs.
 - [OpenVINO/gemma-4-E4B-it-int4-ov](https://huggingface.co/OpenVINO/gemma-4-E4B-it-int4-ov) has asymmetric INT4
   weights (group size 64, AWQ), and the NPU compiler rejects them ("Unsupported DequantizeOp configuration ... u4").
   OVMS 2026.4.1 (NPU driver 1.35) compiled it for over 30 min without finishing, and the 2026.5 weekly failed in 1 min.
-  Hence [convert_gemma4.py](../agx_ai/openvino/convert_gemma4.py) compresses the FP16 language model to symmetric INT4 (OpenVINO does not
-  publish an NPU-specific `-cw-ov` version of E4B, only of E2B).
+  Hence the language model is compressed to symmetric INT4 (OpenVINO does not publish an NPU-specific `-cw-ov`
+  version of E4B, only of E2B): until 2026-12-01 from the FP16 IR of the original model, now from the QAT weights
+  ([see below](#qat-version-on-the-npu-2026-12-01)).
 - With the default `NPUW_LLM_GENERATE_HINT` (`FAST_COMPILE`), NPUW compiles the generation model as folded,
   repeated layer subgraphs (`NPUW_UNFOLD_IREQS`), which output garbage on this NPU.
   The same happens with Intel's NPU model of E2B

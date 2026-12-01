@@ -79,7 +79,7 @@ ENV PYTHONUNBUFFERED=1
 ENV PYTHONUTF8=1
 # The container is run as the host user, which has no home directory in the image.
 ENV HOME=/tmp
-# The converters are run as modules of agx_ai, e.g. "python -m agx_ai.openvino.convert_gemma4".
+# The converters are run as modules of agx_ai, e.g. "python -m agx_ai.openvino.convert_int4_sym".
 ENV PYTHONPATH=/app
 
 # Python has to be installed, as the virtual environment links to the system interpreter.
@@ -100,4 +100,4 @@ COPY agx_ai/openvino/*.py /app/agx_ai/openvino/
 RUN mkdir -m 1777 /models
 
 # The converter and its arguments are given as the command in the docker-compose.yml files.
-CMD ["python", "-m", "agx_ai.openvino.convert_gemma4", "--help"]
+CMD ["python", "-m", "agx_ai.openvino.convert_int4_sym", "--help"]

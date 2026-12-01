@@ -36,6 +36,7 @@ from pathlib import Path
 import random
 import shutil
 import struct
+import time
 from typing import Any, Protocol
 import urllib.request
 
@@ -69,6 +70,8 @@ CHUNK = 1 << 26
 # the first, middle and last row and this many other rows (chosen by a random generator seeded with the tensor name).
 SMALL_TENSOR = 1 << 20
 SAMPLED_ROWS = 5
+# The number of attempts of each range request.
+READ_ATTEMPTS = 4
 SAFETENSORS_DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
 
 # A part of a tensor: the index of its first row (0 for a scalar), and the values of whole rows.
@@ -120,10 +123,19 @@ class SampledReference:
         # The download URL is resolved once, as HfFileSystem took ~0.5 s per request and did not run them in parallel.
         url = get_hf_file_metadata(hf_hub_url(repo, CHECKPOINT, revision=revision)).location
 
-        def read(start: int, end: int) -> bytes:
-            request = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end - 1}"})
+        def fetch(request: urllib.request.Request) -> bytes:
+            # A failed name lookup among the thousands of requests once failed the conversion, so they are retried.
+            for attempt in range(READ_ATTEMPTS - 1):
+                try:
+                    with urllib.request.urlopen(request, timeout=60) as response:
+                        return response.read()
+                except OSError:
+                    time.sleep(2 ** attempt)
             with urllib.request.urlopen(request, timeout=60) as response:
-                data = response.read()
+                return response.read()
+
+        def read(start: int, end: int) -> bytes:
+            data = fetch(urllib.request.Request(url, headers={"Range": f"bytes={start}-{end - 1}"}))
             if len(data) != end - start:
                 raise ValueError(f"Expected {end - start} bytes from {repo}, got {len(data)}")
             return data

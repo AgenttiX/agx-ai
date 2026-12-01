@@ -3,22 +3,27 @@
 # See README.md for the notes. The iGPU generates 1.5x as fast as the NPU and has no prompt limit.
 # The NPU variant (profile "npu") leaves the iGPU and the CPU free: docker compose up -d ovms-gemma4-npu
 services:
-  # For the NPU: converts the model to symmetric INT4 on the first start (and after updates of the converter), then exits.
+  # For the NPU: converts the QAT version to symmetric INT4 with a group size of 128 on the first start (and after
+  # updates of the converter), then exits. The same converter as convert-qat, see README.md: the group size of 64 of the
+  # iGPU model made the NPU 5x slower to the first token, and channel-wise INT4 (--group-size=-1) was 13 % faster but
+  # answered worse (216 vs 228 of 240 arithmetic questions).
   convert:
     profiles: [ "npu" ]
     image: ghcr.io/agenttix/agx-ai/openvino-npu-convert:latest
     container_name: gemma4-convert
-    # The converted commits of OpenVINO/gemma-4-E4B-it-int4-ov and OpenVINO/gemma-4-E4B-it-fp16-ov.
-    # See agx_ai/openvino/convert_gemma4.py.
     command: [
-      "python", "-m", "agx_ai.openvino.convert_gemma4", "/models/gemma-4-E4B-it-int4-sym-ov",
-      "--int4-revision", "c157bc8d31bae5041874d4378667bc19ae0ee5c6",
+      "python", "-m", "agx_ai.openvino.convert_gemma4_qat", "/models/gemma-4-E4B-it-qat-int4-sym-g128-ov",
       "--fp16-revision", "2331737b18db63cb3c7141b8996139834fcde055",
+      "--qat-revision", "476025a01dbf99361c062bbeca3d6a76bb4c4566",
+      "--base-revision", "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c",
+      "--group-size", "128",
     ]
     environment:
       # The model files are downloaded to the Hugging Face cache of the host.
       # Only the hub directory is mounted, so that e.g. a token in ~/.cache/huggingface is not visible.
       HF_HUB_CACHE: /hf-hub
+    mem_limit: 22g
+    memswap_limit: 22g
     # Run as the host user, so that the files in the Hugging Face cache are not owned by root.
     user: "1000:1000"
     volumes:
@@ -105,7 +110,7 @@ services:
     container_name: ovms-gemma4-npu
     command: [
       "--rest_port", "8000",
-      "--model_path", "/models/gemma-4-E4B-it-int4-sym-ov",
+      "--model_path", "/models/gemma-4-E4B-it-qat-int4-sym-g128-ov",
       "--model_name", "google/gemma-4-e4b-it-npu",
       "--task", "text_generation",
       "--target_device", "NPU",
@@ -124,6 +129,8 @@ services:
     depends_on:
       convert:
         condition: service_completed_successfully
+        # Restart the server when the converter is recreated (a new conversion).
+        restart: true
     devices:
       - /dev/accel:/dev/accel
     # /dev/accel/accel0 belongs to the host's render group, whose name does not exist in the image (getent group render).
@@ -145,6 +152,6 @@ services:
       start_period: 600s
 
 volumes:
-  # The converted QAT model for the iGPU (6.5 GB), the converted model for the NPU (6.1 GB)
+  # The converted QAT model for the iGPU (6.5 GB), the converted QAT model for the NPU (6.1 GB)
   # and the compilation caches of the NPU (4.3 GB) and the iGPU.
   models:
