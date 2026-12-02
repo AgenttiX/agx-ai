@@ -403,7 +403,7 @@ What has given the largest gains, roughly in order:
 ## Arm CPUs (frame)
 
 vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (v0.34.0, `vllm/vllm-openai-cpu` arm64), with
-Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
+Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
 - **int4 weights need W4A8 on Arm:** the arm64 build has no `cpu_gemm_wna16` (W4A16 is x86/RISC-V/POWER only), so
   compressed-tensors W4A16 checkpoints fail at the first forward pass. The only int4 kernel is
   `Dynamic4bitLinearKernel` (PyTorch's `_dyn_quant_matmul_4bit`, KleidiAI i8mm, int8 activations per token), selected
@@ -446,6 +446,19 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   bandwidth-bound CPU, verifying 2-3 tokens costs the int4 GEMVs about as much as one. vLLM's centroid top-token in
   BF16 (`einsum`) took 1.8 ms per draft step on the CPU, 0.4 ms in float32 with `index_select`; the drafter needs
   `torch.compile` (2.6 vs 7 ms per step eager). `enforce-eager` was 25 % slower.
+- **`kv-sharing-fast-prefill` on the CPU (2026-12-02):** vLLM's standalone CPU runner supports it, and
+  `vllm-cpu.patch` allows it with the MTP drafter of `cpu_mtp.py` (which reads only the hidden states of the sampled
+  positions), as `vllm.patch` does on the GPU. E4B (18 of 42 layers skipped for the prompt tokens) with the GEMMs on
+  the GPU: 2048-token prompts 321 instead of 191-195 t/s, 16k 293 instead of 161-175 t/s, 47k 252 instead of
+  137-150 t/s; generation and draft acceptance unchanged, mean KLD 0.00053 against the regular prefill (noise floor
+  0.0021). E2B (20 of 35 skipped): ~940 t/s for 2048 tokens, 400 t/s for 129k.
+- **Gemma 4 E2B on the Frame (2026-12-02):** Google's compressed-tensors QAT checkpoint
+  (`google/gemma-4-E2B-it-qat-w4a16-ct`) converts to W4A8 with `convert_w4a8.py` (after
+  `quantize_gemma4_ct_embedding.py`; its per-layer model projection is int4 too). The int4 lm_head against a BF16 one:
+  88/88 identical retrieval answers, mean KLD 0.00026 (noise floor 0.0082), and the BF16 one made chat 17 % slower
+  (19.5 vs 23.4 t/s); int4 is also the only quantized lm_head on Arm. 3 drafted tokens: edits +19 %, chat the same,
+  generation at 16k -8 %; 2048-token prefill chunks: prompts +6-7 %. The `generation` test of `bench_http.py`
+  (raw prompt with `ignore_eos`) is meaningless for E2B: it emits only end tokens, so the drafts are rejected.
 - KleidiAI's int8 GEMMs made prompt processing 2.6x faster than llama.cpp's CPU backend (68.6 vs 26 t/s for 2048
   tokens), but generation is slower than llama.cpp's (10.6 vs 12.8 t/s on the CPU, 14.6 t/s on the GPU).
 - **Top-k before top-p on the CPU (2026-11-29):** without Triton, vLLM's sampler sorts the whole vocabulary when

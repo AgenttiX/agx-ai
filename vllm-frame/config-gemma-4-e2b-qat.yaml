@@ -1,0 +1,48 @@
+# vllm serve --config for Gemma 4 E2B QAT on the CPU of the Steam Frame (agx-frame, Snapdragon 8 Gen 3). See
+# README.md#gemma-4-e2b-qat-2026-12-02. The same image, environment and GPU prompts as config.yaml (E4B); to serve this
+# model, mount this file instead of config.yaml in vllm.container. E2B answers fewer retrieval questions than E4B
+# (74-75 vs 85-86 of 88) but chats 1.5 times as fast (23.9 vs 15.6 t/s), processes prompts 3 times as fast and serves
+# the model's whole context (131072 tokens) in the same memory (8.6 GiB of MemAvailable; ~1.3 GiB were left during a
+# 129k-token prompt).
+#
+# Google's int4 QAT checkpoint in compressed-tensors format (google/gemma-4-E2B-it-qat-w4a16-ct, group size 32), with
+# its BF16 embedding and per-layer embedding quantized to int8 and its lm_head to int4 by
+# ../agx_ai/vllm/quantize_gemma4_ct_embedding.py, then converted to W4A8 (KleidiAI's kernel, as for E4B) by
+# ../agx_ai/vllm/frame/convert_w4a8.py (README.md). The per-layer embedding is int8 (2.2 GiB). int4 (--ple-bits 4)
+# leaves 1.1-1.4 GiB more MemAvailable (3.1 instead of 1.5 GiB with the server idle) with the same retrieval answers
+# (74 vs 75/88 correct), but a KL divergence of 0.016 to the int8 one, twice the noise floor (0.0082): the choice
+# next to a VR game (README.md#gemma-4-e2b-qat-2026-12-02).
+# The int4 lm_head (2026-12-02): against a BF16 one (0.75 instead of 0.19 GiB), 88/88 identical retrieval answers,
+# mean KL divergence 0.00026 (noise floor 0.0082), no flipped top token; the BF16 one made chat 17 % slower (19.5 vs
+# 23.4 t/s) and edits 15 % (27.5 vs 32.2 t/s). An int8 lm_head has no CPU kernel on Arm.
+model: /models/gemma-4-E2B-it-qat-ct-w4a8-embed8-ple8
+# model: /models/gemma-4-E2B-it-qat-ct-w4a8-embed8-ple4
+served-model-name: google/gemma-4-e2b-qat
+dtype: bfloat16
+# The vision and audio towers on the CPU, as for E4B (config.yaml).
+mm-processor-cache-gb: 0
+# int8 KV cache with a scale per token and head (vllm-cpu.patch, cpu_attn_quant/). E2B has 15 layers with a KV cache
+# (3 of them without a sliding window; the other 20 share theirs): 0.43 GiB hold 137696 tokens (with 2048-token
+# chunks), a little more than the model's maximum context.
+kv-cache-dtype: int8_per_token_head
+kv-cache-memory-bytes: 461373440
+max-model-len: 131072
+max-num-seqs: 1
+# 2048-token prefill chunks: prompts 6-7 % faster than with 1024 (2048 tokens 998 vs 938 t/s, 16k 873 vs 819 t/s),
+# generation unchanged; the sliding-window layers need KV cache for a whole chunk (160k instead of 165k tokens in
+# 0.5 GiB).
+max-num-batched-tokens: 2048
+enable-prefix-caching: true
+# The last 20 of the 35 layers share the KV cache of earlier layers: fast prefill skips them for the prompt tokens
+# that are not sampled (as llama.cpp does), see config.yaml. vllm-cpu.patch allows it with MTP.
+kv-sharing-fast-prefill: true
+reasoning-parser: gemma4
+enable-auto-tool-choice: true
+tool-call-parser: gemma4
+# Google's MTP drafter for E2B (2026-12-02): 3 drafted tokens made edits 19 % faster (39.7 vs 33.3 t/s) and chat the
+# same, but generation at 16k tokens of context 8 % slower (17.5 vs 19.0 t/s; draft acceptance 33 vs 43 %). The
+# drafter (0.17 GB): hf download google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant \
+#   --local-dir ~/.cache/vllm-models/gemma-4-E2B-it-qat-q4_0-assistant
+speculative-config: {"method": "mtp", "model": "/models/gemma-4-E2B-it-qat-q4_0-assistant", "num_speculative_tokens": 2}
+# The worker in the engine core process (VLLM_CPU_WORKER_IN_ENGINE_CORE=1 of vllm.container), as in config.yaml.
+distributed-executor-backend: uni

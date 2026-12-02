@@ -1,12 +1,12 @@
 # vLLM on the Steam Frame
 
-vLLM for Gemma 4 E4B QAT on agx-frame, a Valve Steam Frame VR headset (Snapdragon 8 Gen 3, 16 GB of unified
+vLLM for Gemma 4 E4B QAT (and E2B QAT) on agx-frame, a Valve Steam Frame VR headset (Snapdragon 8 Gen 3, 16 GB of unified
 LPDDR5X). vLLM has no backend for the Adreno 750 GPU (see
 [Alternative inference engines](../llama-cpp-frame/README.md#alternative-inference-engines)), so this runs on the
 CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container](vllm.container)) from the image of
 [Dockerfile](Dockerfile): vLLM's official arm64 CPU image (v0.34.0) with [vllm-cpu.patch](vllm-cpu.patch).
-The settings are in [config.yaml](config.yaml). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01 and
-2026-12-02.
+The settings are in [config.yaml](config.yaml) (E4B) and [config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)
+(E2B). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01 and 2026-12-02.
 Since 2026-12-01, the matrix multiplications of prompts and the attention of their layers without a sliding window run
 on the GPU through Vulkan shaders of this repository ([vulkan_gemm](vulkan_gemm/README.md)); decoding stays on the
 CPU, with speculative decoding by Google's MTP drafter ([MTP](#speculative-decoding-with-the-mtp-drafter-2026-12-01)).
@@ -16,7 +16,8 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with 2 tokens, vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 21.9-23.9 t/s (greedy), chat 15.1-15.9 t/s, edits 20.3-21.6 t/s; 13.2-14.3 t/s at 6.4k, 11.9-12.5 t/s at 16k, 10.9-11.1 t/s at 40k and 10.3-11.2 t/s at 47k tokens of context | 191-195 t/s (2048 tokens, GPU); 161-175 t/s at 16k, 141-155 t/s for a 40k-token prompt, 137-150 t/s for 47k; an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB) and answered more retrieval questions correctly |
+| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with 2 tokens, vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 21.9-23.9 t/s (greedy), chat 15.1-15.9 t/s, edits 20.3-21.6 t/s; 13.2-14.3 t/s at 6.4k, 11.9-12.8 t/s at 16k, 10.9-11.2 t/s at 40k and 10.3-11.2 t/s at 47k tokens of context | 321 t/s (2048 tokens, GPU, fast prefill); 293 t/s at 16k, 259 t/s for a 40k-token prompt, 252 t/s for 47k; an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 85-86/88 (llama.cpp 85) |
+| Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with 2 tokens, vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 23.9 t/s, edits 33.1 t/s; 21.5 t/s at 6.4k, 19.4 t/s at 16k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 998 t/s (2048 tokens); 873 t/s at 16k, 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
@@ -24,10 +25,10 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 **Summary:**
 
 - Since 2026-12-01 (MTP and the prompts on the GPU), vLLM chats faster than llama.cpp on the GPU (15.3-15.9 vs
-  14.1 t/s) and processes long prompts faster (16k tokens: 175 vs 133 t/s; short prompts 191-195 vs 216-228 t/s),
-  but needs ~2 GiB more memory with the vision and audio towers (~1 GiB without them; ~3 GiB before 2026-12-02)
-  for a smaller context (49k vs 64k tokens) and answers
-  fewer retrieval questions correctly (81-83 vs 85 of 88). [../llama-cpp-frame](../llama-cpp-frame) remains the
+  14.1 t/s) and, since the fast prefill of 2026-12-02, processes prompts faster (16k tokens: 293 vs 133 t/s; 2048
+  tokens 321 vs 216-228 t/s), but needs ~2 GiB more memory with the vision and audio towers (~1 GiB without them;
+  ~3 GiB before 2026-12-02) for a smaller context (49k vs 64k tokens); it answers as many retrieval questions
+  correctly (85-86 vs 85 of 88; 81-83 in earlier runs). [../llama-cpp-frame](../llama-cpp-frame) remains the
   choice next to VR games and for long contexts; this configuration is the faster one when the memory is free. Run
   only one of the two. Before MTP, vLLM generated 10.4 t/s (chat 9.6 t/s).
 - It needed a checkpoint and two patches: vLLM's arm64 CPU build runs int4 weights only with KleidiAI's W4A8 kernel
@@ -46,6 +47,15 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   in Python, ~1.3 -> 0.7 GiB), the engine core one more that only structured outputs need, and the worker now runs in
   the engine core process (two processes instead of three, -0.5 GiB). Python 3.14 and free-threaded 3.14t would use
   more memory, not less. Structured outputs with MTP crashed the engine core; fixed.
+- 2026-12-02 ([Fast prefill](#fast-prefill-of-the-kv-shared-layers-2026-12-02)): the 18 KV-shared layers of E4B
+  skip the prompt tokens that are not sampled, as in llama.cpp (vLLM's `kv-sharing-fast-prefill`, allowed with MTP
+  by vllm-cpu.patch): prompts 1.7-1.8x as fast (2048 tokens: 321 vs 191-195 t/s, 47k: 252 vs 137-150 t/s), now
+  faster than llama.cpp on the GPU at all lengths; generation and memory unchanged, KL divergence well below the noise
+  floor.
+- 2026-12-02 ([E2B](#gemma-4-e2b-qat-2026-12-02)): a configuration for Gemma 4 E2B QAT with the whole 131k context:
+  chat 23.9 t/s, prompts 998 t/s, in the same memory as E4B (its int8 per-layer embeddings; int4 ones save
+  1.1-1.4 GiB at a small, measurable KL divergence). The int4 lm_head matches a BF16 one (88/88 identical answers)
+  and is 17 % faster.
 - 2026-12-02 ([Vision, audio and video](#vision-audio-and-video-2026-12-02)): the vision and audio towers are on, and
   video works through the vision tower (up to 32 frames of 70 tokens). PyTorch's BF16 attention made an image take
   6 minutes on this CPU; in FP32 it takes 6.4 s for 1280x960 (llama.cpp: 15 s). Audio requests crashed the engine
@@ -978,6 +988,112 @@ concurrent requests still work, with no errors in the log. The towers cost ~0.9 
 processor and media packages another ~0.2 GiB: with ~1.1 GiB left during a 47k-token prompt (SteamVR running, no
 game), this is the limit of what fits; llama.cpp ([../llama-cpp-frame](../llama-cpp-frame)) serves a 64k context with
 its vision and audio encoder in 6.4 GiB.
+
+## Fast prefill of the KV-shared layers (2026-12-02)
+
+The last 18 of E4B's 42 layers read the KV cache of earlier layers and write none, so a prefill needs them only for
+the tokens that are sampled. vLLM's `kv-sharing-fast-prefill` runs them only for those tokens (llama.cpp does the
+same, `prune_shared`), ~43 % of the linear work of a prompt. vLLM's standalone CPU runner supports it, but vLLM
+refuses it with MTP; [vllm-cpu.patch](vllm-cpu.patch) allows it for Gemma 4's drafter, which reads only the hidden
+states of the sampled positions (as [../vllm/vllm.patch](../vllm/vllm.patch) does on the GPU, see
+[../vllm-t480](../vllm-t480/README.md)). The prompt GEMMs of the skipped layers ran on the GPU, so the gain comes
+from both.
+
+| `bench_http.py` (one run each) | Without (vision and audio towers, above) | With fast prefill |
+|---|---|---|
+| Prompt, 2048 tokens | 191.5 t/s | **321.0 t/s** |
+| 6.4k context (prompt / generation) | 173.7 / 13.1 t/s | **308.5** / 13.4 t/s |
+| 16k context | 161.4 / 12.2 t/s | **293.2** / 12.8 t/s |
+| 40k context | 140.7 / 11.2 t/s | **258.6** / 11.2 t/s |
+| 47k context | 136.7 / 9.9 t/s | **252.2** / 11.2 t/s |
+| Generation (256 tokens) | 22.9 t/s | 22.9 t/s |
+| Chat | 14.8 t/s | 15.6 t/s |
+| Edits | 20.1 t/s | 20.8 t/s |
+
+Quality, [`quality_http.py`](../agx_ai/benchmark/quality_http.py) retrieval without MTP (8k and 30k tokens): with
+fast prefill 86/88 correct, without it 85/88 (the current image); 87/88 identical answers, mean KL divergence 0.00053,
+1 flipped top token of 661 positions (noise floor 0.0021). The draft acceptance is unchanged, and the minimum
+`MemAvailable` while loading was the same (1.1-1.3 GiB); two earlier starts were stopped by the watchdog while loading
+(0.4 and 0.6 GiB left, once during a download), so the loading peak is close to the limit either way.
+
+## Gemma 4 E2B QAT (2026-12-02)
+
+[config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml) serves E2B with the same image, environment, GPU prompts,
+MTP, fast prefill and vision and audio towers as E4B. The checkpoint is Google's int4 QAT one in compressed-tensors
+format (`google/gemma-4-E2B-it-qat-w4a16-ct`, group size 32; `repack_gemma4_qat.py` knows only E4B and 26B-A4B),
+with the BF16 embedding and per-layer embedding quantized to int8 and the lm_head to int4 by
+[`quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py), then converted to W4A8 by
+[`convert_w4a8.py`](../agx_ai/vllm/frame/convert_w4a8.py), which now also takes such checkpoints (the embeddings and
+the lm_head in `model.safetensors`; Google also quantized the per-layer model projection, which E4B's repack keeps in
+FP16):
+
+```sh
+hf download google/gemma-4-E2B-it-qat-w4a16-ct
+hf download google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant --local-dir ~/.cache/vllm-models/gemma-4-E2B-it-qat-q4_0-assistant
+podman run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/models \
+    -v ~/Git/agx-ai/agx_ai/vllm:/src:ro -e HF_HUB_OFFLINE=1 --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-frame:latest \
+    /src/quantize_gemma4_ct_embedding.py --repo google/gemma-4-E2B-it-qat-w4a16-ct --embed-bits 8 --lm-head-bits 4 \
+    --ple-bits 8 --out /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
+podman run --rm -v ~/.cache/vllm-models:/models --entrypoint convert_w4a8.py ghcr.io/agenttix/agx-ai/vllm-frame:latest \
+    --src /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8 --out /models/gemma-4-E2B-it-qat-ct-w4a8-embed8-ple8
+```
+
+(~10 min; the quantization holds the whole checkpoint in RAM, so stop the server first.) To serve it, mount
+`config-gemma-4-e2b-qat.yaml` instead of `config.yaml` in [vllm.container](vllm.container).
+
+**Final configuration** (`bench_http.py`, one run; the same tests as for E4B, with a prompt of 129k tokens instead of
+47k):
+
+| Test | E2B | E4B (fast prefill, above) |
+|---|---|---|
+| Prompt, 2048 tokens | 997.9 t/s | 321.0 t/s |
+| Chat | 23.9 t/s | 15.6 t/s |
+| Edits | 33.1 t/s | 20.8 t/s |
+| 6.4k context (prompt / generation) | 944.4 / 21.5 t/s | 308.5 / 13.4 t/s |
+| 16k context | 872.7 / 19.4 t/s | 293.2 / 12.8 t/s |
+| 40k context | 711.0 / 15.3 t/s | 258.6 / 11.2 t/s |
+| 129k context (E4B: 47k) | 399.7 / 10.0 t/s | 252.2 / 11.2 t/s |
+| Context | 131072 (0.43 GiB of int8 KV, 137696 tokens) | 49152 (0.5 GiB, 55610 tokens) |
+| `MemAvailable` drop at startup / left during the benchmark | 8.6 GiB / 1.31 GiB | 8.4-8.7 GiB / 1.11 GiB |
+| Retrieval (8k and 30k tokens, without MTP) | 74-75/88 | 85-86/88 |
+
+The `generation` test (a raw prompt with `ignore_eos`) gives 14.8 t/s with 5.7 % draft acceptance: E2B emits only
+end tokens there, which the drafter does not predict; judge by chat, depth and edits. The weights take as much
+memory as E4B's (5.18 vs 5.27 GiB loaded, with the towers): the int8 per-layer embedding is 2.2 GiB. Images, audio
+and video (temperature 0): the two-rectangle image in 5.2 s (correct), the speech clip in 0.6 s ("front center"), and
+the 16-frame video of the moving square in 13.0 s, which E2B, unlike E4B, described correctly as moving from left to
+right.
+
+**Measured choices** (A/B in the same thermal state, one run each):
+
+| Variant | Prompt 2048 | Chat | 6.4k gen | 16k gen | Edits | Notes |
+|---|---|---|---|---|---|---|
+| 2 drafted tokens, 1024-token chunks | 937.8 | 25.7 | 21.5 | 19.0 | 33.3 | |
+| 3 drafted tokens | 934.1 | 25.4 | 21.8 | 17.5 | **39.7** | draft acceptance at 16k 33 vs 43 % |
+| 2048-token chunks (chosen) | **997.6** | 25.3 | 20.6 | 18.4 | 33.4 | prompts +6-7 % at all lengths; 160k instead of 165k KV tokens in 0.5 GiB |
+| BF16 lm_head (1024-token chunks, an earlier run) | 727.5 | 19.5 | 18.4 | 16.1 | 27.5 | 0.56 GiB more |
+
+Quality ([`quality_http.py`](../agx_ai/benchmark/quality_http.py) retrieval at 8k and 30k tokens, without MTP, 20
+log-probabilities per answer token; results in `../benchmark/results/agx-frame-quality.jsonl`):
+
+| Run | Correct | Same answers as the reference | Mean KL divergence | Top token differs |
+|---|---|---|---|---|
+| int8 per-layer embeddings, int4 lm_head, 1024-token chunks (reference) | 74/88 | - | - | - |
+| `max-num-batched-tokens: 512` (noise floor) | 73/88 | 80/88 | 0.0082 | 8 of 560 |
+| BF16 lm_head | 74/88 | 88/88 | 0.00026 | 0 of 599 |
+| int4 per-layer embeddings (2048-token chunks) | 74/88 | 82/88 | 0.0129 | 6 of 572 |
+| int8 per-layer embeddings, 2048-token chunks, against the int4 ones | 75/88 | 82/88 | 0.0158 | 6 of 574 |
+
+- **The int4 lm_head is lossless in practice** (the same answers, a KL divergence 30 times below the noise floor) and
+  makes chat 17 % faster than a BF16 one; an int8 lm_head has no kernel on Arm. E4B has had an int4 lm_head since
+  2026-11-27.
+- **3 drafted tokens** made edits 19 % faster, but generation at 16k tokens of context 8 % slower; 2 stay, as for
+  E4B.
+- **int4 per-layer embeddings** (`--ple-bits 4`, `gemma-4-E2B-it-qat-ct-w4a8-embed8-ple4`) leave 1.1-1.4 GiB more
+  memory (3.1 instead of 1.5 GiB of `MemAvailable` with the server idle) with the same accuracy, but their KL
+  divergence is about twice the noise floor, so int8 is the default; int4 is the choice next to a VR game.
+- E2B answers fewer two-step retrieval questions than E4B (10 vs 21-22 of 24), and the KL divergences of E2B are
+  higher than E4B's for the same kinds of change (noise floor 0.0082 vs 0.0021).
 
 ## Not tried
 

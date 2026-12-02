@@ -24,6 +24,7 @@ this directory:
 import argparse
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 # The script runs in the vLLM image, which has these packages; the development environment does not have them.
@@ -32,6 +33,7 @@ from safetensors.torch import save_file  # pyrefly: ignore[missing-import]
 import torch  # pyrefly: ignore[missing-import]
 
 SHARD_BYTES = 1 << 30
+EMBEDDING: re.Pattern[str] = re.compile(r"embed_tokens(_per_layer)?$")
 # Dynamic int8 activations per token, as compressed-tensors' W4A8 int scheme expects
 INPUT_ACTIVATIONS = {
     "actorder": None, "block_structure": None, "dynamic": True, "group_size": None, "num_bits": 8,
@@ -86,7 +88,8 @@ def w4a8_group(group: dict[str, Any]) -> dict[str, Any]:
 def main() -> None:
     """Convert the checkpoint."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--src", required=True, type=Path, help="checkpoint of repack_gemma4_qat.py")
+    parser.add_argument("--src", required=True, type=Path,
+                        help="checkpoint of repack_gemma4_qat.py or quantize_gemma4_ct_embedding.py")
     parser.add_argument("--lm-head-from", type=Path, help="checkpoint whose int4 lm_head to use (default --src)")
     parser.add_argument("--out", required=True, type=Path, help="output model directory")
     args = parser.parse_args()
@@ -99,9 +102,13 @@ def main() -> None:
     for p in model_files:
         with safe_open(str(p), framework="pt") as f:
             linear |= {n.rpartition(".")[0] for n in f.keys() if n.endswith(".weight_packed")}  # noqa: SIM118
+    # The embeddings stay pack-quantized. quantize_gemma4_ct_embedding.py writes them and the lm_head into
+    # model.safetensors, repack_gemma4_qat.py into files of their own.
+    linear = {m for m in linear if not EMBEDDING.search(m)}
     print(f"{len(linear)} quantized linear layers", flush=True)
     convert_files(model_files, args.out, "model", linear)
-    convert_files([head_src / "lm_head.safetensors"], args.out, "lm_head", {"lm_head"})
+    if (head_src / "lm_head.safetensors").exists():
+        convert_files([head_src / "lm_head.safetensors"], args.out, "lm_head", {"lm_head"})
 
     # Not the index of the source: vLLM would load only the files that it lists. Without one, it loads all files.
     skip = {*(p.name for p in model_files), "model.safetensors.index.json", "lm_head.safetensors", "config.json"}

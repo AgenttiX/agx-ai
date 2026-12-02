@@ -48,6 +48,14 @@ max-num-seqs: 1
 # 176.6 / 160.5 t/s (2048-token prompt / 16k tokens of context), 1024 191-195 / 173-176 t/s, 2048 168.8 / 156.4 t/s.
 max-num-batched-tokens: 1024
 enable-prefix-caching: true
+# The last 18 of the 42 layers read the KV cache of earlier layers and write none, so a prefill needs them only for
+# the tokens that are sampled: with fast prefill they skip the other prompt tokens (~43 % of the linear work), as
+# llama.cpp does (2026-12-02): 2048-token prompts 321 instead of 191-195 t/s, 16k 293 instead of 161-175 t/s, 47k 252
+# instead of 137-150 t/s; generation, chat and draft acceptance unchanged. Against the regular prefill (without MTP):
+# mean KL divergence 0.00053 (noise floor 0.0021), 1 flipped top token, 87/88 identical retrieval answers. vLLM
+# refuses it with MTP; vllm-cpu.patch allows it for Gemma 4's drafter, which reads only the hidden states of the
+# sampled positions (as ../vllm/vllm.patch does on the GPU).
+kv-sharing-fast-prefill: true
 reasoning-parser: gemma4
 enable-auto-tool-choice: true
 tool-call-parser: gemma4
