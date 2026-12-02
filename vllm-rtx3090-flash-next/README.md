@@ -115,7 +115,10 @@ input and a faster CPU expert kernel:
   - (2026-11-26) the decode requests in BF16 and up to 8 tokens per decode step in the CPU's and the Radeon VII's
     decode path, see [BF16 decode requests and the adaptive MTP depth](#bf16-decode-requests-and-the-adaptive-mtp-depth-2026-11-26),
   - (2026-11-30) `QWEN38_CPU_EXPERTS_SKIP_BELOW=w` (off): in decode, the CPU skips the (token, expert) pairs with a
-    routing weight below `w`, see [Decode-only `torch.compile`, skipped CPU experts and the adaptive MTP depth](#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30).
+    routing weight below `w`, see [Decode-only `torch.compile`, skipped CPU experts and the adaptive MTP depth](#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30),
+  - (2026-12-02) the CPU's prefill requests take up to 4096 instead of 512 tokens (in batches of experts), with int8
+    activations as in decode, and report their CPU time per layer (`big_stats`) for the split prefill below, see
+    [Split prefill and int8 CPU prefill](#split-prefill-and-int8-cpu-prefill-2026-12-02).
 - [`cpu-experts.patch`](cpu-experts.patch) (the runtime's Python side of the CPU experts: `cpu_experts.py`,
   `expert_store.py`, `stream_v2.py`, `gpu_share.py`, `compressed_tensors_moe_wna16.py`): the Python side of the
   above (the pre-gating hints, the 8-token BF16 request layout), and
@@ -125,7 +128,10 @@ input and a faster CPU expert kernel:
     in the serve script of `flash-next.patch`), see
     [Radeon VII in prefill and automatic re-ranking](#radeon-vii-in-prefill-and-automatic-re-ranking-2026-11-25),
   - (2026-11-26) with `QWEN38_EXPERT_STORE_HUGETLB=1G`, the expert arena is taken from reserved 1 GiB huge pages (off
-    by default; it falls back to transparent huge pages if there are not enough), see [`HOST_TUNING.md`](HOST_TUNING.md).
+    by default; it falls back to transparent huge pages if there are not enough), see [`HOST_TUNING.md`](HOST_TUNING.md),
+  - (2026-12-02) the split prefill (`QWEN38_CPU_PREFILL_SPLIT=1` in the compose file): in prefill chunks of
+    `QWEN38_CPU_PREFILL_MAX`+1 to 4096 tokens, the CPU computes the least used of the streamed experts of each layer
+    while the RTX 3090 streams the others, see [Split prefill and int8 CPU prefill](#split-prefill-and-int8-cpu-prefill-2026-12-02).
 - [`mtp-adaptive.patch`](mtp-adaptive.patch) and [`mtp_adaptive.py`](../agx_ai/vllm/flash_next/mtp_adaptive.py)
   (2026-11-26; vLLM's scheduler and the V2 model runner's CUDA graphs): the optional adaptive MTP depth
   (`QWEN38_MTP_ADAPTIVE`, `BLOCK_SIZE`, `MTP_DEPTH` up to 7 in the serve script; off), see
@@ -1218,6 +1224,85 @@ plane) takes ~15 instructions per 64 weights more than INT4's ~3, which the 8 po
 71 GB/s, would mostly spend the saved time on (estimated -10 % CPU time at best). Limiting it to the coldest experts
 reduces the loss and the gain alike. Not pursued further.
 
+
+
+## Split prefill and int8 CPU prefill (2026-12-02)
+
+With the RAM at its stock DDR4-2666 (the measurements of the previous sections were at DDR4-3466). Test servers as
+before. The time to the first token: for each size, 3 chat requests of random words and numbers that start with a
+random number (so that nothing is cached), 1 output token, thinking off; the median time until the response.
+
+### Short and medium prompts paid ~2.1 s
+
+A prefill chunk of more than `QWEN38_CPU_PREFILL_MAX` (384) tokens streams every cold expert that the Radeon VII does
+not compute (376 per layer, 45 GB per chunk) from RAM to the RTX 3090, ~2.1 s however short the chunk; up to 384
+tokens, the CPU computed all 488 cold experts with its FP32 kernel, 4 tokens per pass over an expert. Both were slow
+for everyday requests (a chat's next turn, a tool result, a code edit's instructions):
+
+| Prompt tokens | 192 | 343 | 498 | 966 | 1887 | 2524 | 3653 | 5013 | 7761 |
+|---|---|---|---|---|---|---|---|---|---|
+| First token after (s) | 2.12 (CPU) | 3.55 (CPU) | 2.10 | 2.11 | 2.15 | 2.13 | 2.20 | 2.42 | 2.93 |
+
+### int8 activations in the CPU's prefill path
+
+The CPU's prefill kernel (`compute_layer_big` in `cpu_moe.cpp`) now uses the decode path's int8 activations
+(`gemv_q8_cols`, with `QWEN38_CPU_EXPERTS_INT8=1` as configured) and 8 tokens per pass: 192 tokens 1.12 instead of
+2.12 s, 340 tokens 1.72 instead of 3.55 s. Streaming was still faster from ~420 tokens on.
+
+### The split prefill (`QWEN38_CPU_PREFILL_SPLIT=1`)
+
+As on the T550 ([`../vllm-t550/README.md`](../vllm-t550/README.md), `vllm/OPTIMIZATIONS.md`): in chunks of
+`QWEN38_CPU_PREFILL_MAX`+1 to `QWEN38_CPU_PREFILL_SPLIT_MAX` (4096) tokens, the RTX 3090 streams the cold experts as
+before, except for some of each layer that the CPU computes meanwhile (`stream_v2.py`; the CPU's request slot now
+takes up to 4096 tokens, computed in batches of experts whose (token, expert) pairs fit a 32768-row buffer). The CPU
+takes the least used of the streamed experts (from the routing counts of the previous prefill steps): the GPU's cost
+of an expert is its copy, the same for every expert, while the CPU's grows with the expert's tokens. How many: the
+CPU's time is modelled as b per expert plus a per pair (least squares over its measured requests, `big_stats` of
+`cpu_moe.cpp`), the GPU's as a fixed part plus 0.105 ms per streamed expert, and since the copies run ahead across
+layers, the CPU's budget is scaled per step by the measured ratio of the GPU's time (from the CPU request to its wait,
+CUDA events) to the CPU's (damped). After a few steps, both took ~350 ms of a 650-token chunk. The CPU's result
+returns as FP32 over PCIe and is added to the GPU's accumulator before the Radeon VII's share.
+
+| Prompt tokens | ~54 | ~95 | ~154 | ~265 | ~500 | ~960 | ~1270 | ~1890 | ~2510 | ~3640 | ~4980 | ~7800 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Before (s) | | | | 2.1-3.6 (CPU) | 2.10 | 2.11 | 2.11 | 2.15 | 2.13 | 2.20 | 2.42 | 2.93 |
+| int8 CPU path alone (s) | 0.53 | 0.67 | 0.94 | 1.12-1.72 | 2.39 | 4.36 | | | | | | |
+| **Split (s)** | **0.46** | **0.53** | **0.56** | **0.62** | **0.70** | **0.87** | **0.97** | **1.21** | **1.51** | **1.99** | 2.37 | 2.95 |
+
+Up to ~54 tokens the CPU alone is as fast, so `QWEN38_CPU_PREFILL_MAX=64`. The chunk limit of 4096: with all
+chunks split (up to 8192 tokens), sending x to the CPU and its FP32 result back (T x 2560 x 4 bytes each way per
+layer) cost more than the split saved: 5002 tokens 2.57 instead of 2.42 s, 7748 tokens 3.86 instead of 2.93 s, long
+prompts ~1910-1940 instead of ~2730 t/s.
+
+The benchmark, alternating test servers (the prompts of the depth test's contexts are partly cached, their remainders
+are split; generation is unchanged within the noise):
+
+| | Code context 6.4k: prompt | 32k: prompt | Code edit: prompt | Chat | Prompt of 32000 tokens |
+|---|---|---|---|---|---|
+| Before (2 runs) | 2116 / 2196 t/s | 2569 / 2635 t/s | 1067 / 1063 t/s | 58.5 t/s | 2729 t/s |
+| Split (2 runs, `QWEN38_CPU_PREFILL_MAX` 384) | 2245 / 2357 t/s | 2676 / 2675 t/s | 1208 / 1206 t/s | 58.2 t/s | 2724 t/s |
+| **Split, `QWEN38_CPU_PREFILL_MAX` 64 (the configuration, 2 runs)** | 2102 / 2262 t/s | 2513 / 2519 t/s | 1233 / 1226 t/s | 58.3 / 56.5 t/s | 2732 t/s |
+
+Peak VRAM unchanged (19966 MiB); the CPU's prefill buffers take ~0.4 GiB more RAM (pinned request and response
+slots of 42 MB each, 335 MB of scratch). Quality (the retrieval test; the int8 CPU prefill is in it too, e.g. the
+questions after a cached context, and the split in the last chunk of each context):
+
+| | Correct | Identical answers | Mean KLD | 99 % KLD | First token | Top-token flips |
+|---|---|---|---|---|---|---|
+| The image (noise floor, 2026-11-30) | 167/176 | 171/176 | 0.0026 | 0.059 | 0.012 | 5 |
+| Split, `QWEN38_CPU_PREFILL_MAX` 384 | 165/176 | 170/176 | 0.0027 | 0.053 | 0.015 | 6 |
+| Split, `QWEN38_CPU_PREFILL_MAX` 64 (the configuration) | 165/176 | | 0.0027 | 0.073 | 0.015 | 5 |
+
+Within the noise (earlier noise floors had a 99 % KLD of up to 0.077). Two bugs found on the way: a layer whose
+streamed experts all went to the CPU had no stream groups (fixed), and the CPU-only steps of up to 64 tokens (each
+request ends with one) had blocked the balance feedback.
+
+### Prefill chunks of 9600 tokens (not adopted)
+
+Prefill chunks are 8192 tokens (`MAX_NUM_BATCHED_TOKENS`; the stream profile's chunks were 8192, not cut to vLLM's
+3200-token block of `--mamba-cache-mode align`, as the scheduler's code had suggested). `MAX_NUM_BATCHED_TOKENS=9600`:
+prompts of 120000 tokens 2761 instead of 2706 t/s, of 32000 tokens 2620 instead of 2728 t/s, +820 MiB peak VRAM: not
+worth it.
 
 ## Measurements (2026-10-13, agx-z2e)
 

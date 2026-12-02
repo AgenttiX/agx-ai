@@ -7,7 +7,7 @@ OpenVINO Model Server (OVMS) for the ThinkPad L14 Gen 5 (Intel Core Ultra 5 125U
 
 | Model | Device | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| Qwen3.6-35B-A3B, INT4 asymmetric, group size 64 ([OpenVINO/Qwen3.6-35B-A3B-int4-ov](https://huggingface.co/OpenVINO/Qwen3.6-35B-A3B-int4-ov)) | CPU | 3.7k tokens tested (2 GB KV cache) | 22.75 GB (container) after a 3.7k-token prompt; 4.8 GB of RAM left | 9.4–9.8 t/s for short prompts, 9.4–9.6 t/s after 780 tokens | 1.8–1.9 s for short prompts, 29 s for 780 tokens, 28 t/s at 3.7k tokens | images too (16–17 s to the first token); 80/80 arithmetic |
+| Qwen3.6-35B-A3B, INT4 asymmetric, group size 64 ([OpenVINO/Qwen3.6-35B-A3B-int4-ov](https://huggingface.co/OpenVINO/Qwen3.6-35B-A3B-int4-ov)) | CPU | 7.7k tokens tested (2 GB KV cache) | 22.75 GB (container) after a 3.7k-token prompt; 4.8 GB of RAM left | 9.4–9.8 t/s for short prompts, 9.4–9.6 t/s after 780 tokens | 1.8–1.9 s for short prompts, 29 s for 780 tokens, 28 t/s at 3.7k tokens | images too (16–17 s to the first token); 80/80 arithmetic |
 | For comparison: Gemma 4 26B A4B, INT4, OVMS on the CPU ([../openvino-l14-26b-a4b](../openvino-l14-26b-a4b)) | CPU | 28.6k tokens tested (4 GB) | 21.5 GB | 8.3–8.6 t/s, chat test 8.0 | 35 t/s at 3.7k tokens | |
 
 ## Hardware and software
@@ -68,6 +68,33 @@ The laptop was warm from earlier benchmarks, which made Qwen3.5-9B on the iGPU ~
 - Not tested: the model's MTP head (`openvino_mtp_model.xml`, `--draft_model_path` to the model directory). With
   Qwen3.5-9B on the iGPU, MTP gave +33 %, but its memory grew with the prompt length
   ([../openvino-l14](../openvino-l14/README.md#qwen35-9b)), for which there is no room here.
+
+## KV cache precision (2026-12-02)
+The CPU keeps the KV cache in u8 by default (`KV_CACHE_PRECISION: u8` of "LLM with Paged Attention" with
+`--log_level DEBUG`), as the model does not set a precision in its `runtime_options`. Measured with the production
+options and `--plugin_config '{"KV_CACHE_PRECISION":"..."}'` written into `graph.pbtxt`, compiled fresh for each run
+in a container limited to 25 GB, with the tests above, the chat test of
+[`bench_http.py`](../agx_ai/benchmark/bench_http.py), 2 x 80 arithmetic questions (seeds 1234 and 77) and the
+retrieval test of [`quality_http.py`](../agx_ai/benchmark/quality_http.py) (`--tests retrieval --depth 2000
+--lookups 8 --pairs 2 --logprobs 0`, ~26 min per run, as every question processed the whole prompt again; results in
+`../benchmark/results/agx-l14-kubuntu-quality.jsonl`). The laptop had been under load for hours and the CPU was
+throttling at 96–98 °C, so all speeds are lower than above, and each setting was measured twice:
+
+| KV cache | Generation, short / after 780 tokens | Chat test | 780 / 3.7k / 7.7k tokens | Arithmetic | Retrieval at 2.3k tokens | Container |
+|---|---|---|---|---|---|---|
+| **u8 (default, this)** | 7.2–8.8 / 3.8–4.4 t/s | 6.0 t/s (median 6.0); crashed in the second run | 53–55 s / 16 / 16 t/s | 159/160 | 10/10 | 23.0 GB |
+| f16 | 6.9–9.5 / 3.2–3.9 t/s | 7.3 and 8.9 t/s (medians 8.3 and 9.0) | 54–56 s / 16 / 16 t/s | 159/160 | 10/10 | 23.7–24.2 GB |
+| u4 | 6.7–9.6 / 3.7–4.5 t/s | 8.6 and 8.6 t/s (medians 8.4 and 8.4) | 52–55 s / 16 / 16 t/s | 160/160 | 10/10 | 22.5–23.2 GB |
+| Alternating u8 and u4 (12 requests each) | | 4.0 vs 4.7 t/s (medians 3.8 vs 3.7) | | | | |
+
+- The default stays: the prompts were processed equally fast with every setting and the answers were the same. The
+  chat test looked faster with f16 and u4, but the speed of single requests jumped between ~3.5 and ~9 t/s with the
+  state of the throttled laptop, and when u8 and u4 were run one after the other in the same state, they were
+  equally fast. f16 also used the most RAM, of which there is little left.
+- In the second run with the default, OVMS crashed (SIGSEGV in `libopenvino_intel_cpu_plugin.so`) during the chat
+  test after the 7.7k-token prompt; it was the only crash in 9 starts of this model on that day, so it is not clear whether it
+  depends on the setting.
+- Prompts of 7.7k tokens worked with every setting (the container at 22.5–24.2 GB, 5.2–6 GB of RAM left).
 
 ## Why not the iGPU
 Tested on 2026-11-29 with the same OVMS build, under a watchdog that stops the server below ~5 GB of free RAM

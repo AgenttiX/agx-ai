@@ -11,7 +11,7 @@ and two NPU settings work around compiler bugs (see below).
 
 | Model | Device | Context | GPU/NPU memory | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
-| Gemma 4 E4B QAT ([google/gemma-4-E4B-it-qat-q4_0-unquantized](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-unquantized)), INT4_SYM group 64 ([convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py)) | **iGPU (default)** | 8.3k tokens tested (2 GB KV cache) | shared RAM | 12 GB | 13.5–14.4 t/s (chat test 12.9) | 0.5 s for short prompts, 3.6 s for 778 tokens, 149 t/s at 4.1k and 117 t/s at 8.3k tokens | image: 3.0 s to the first token; 79/80 arithmetic (official INT4: 76/80) |
+| Gemma 4 E4B QAT ([google/gemma-4-E4B-it-qat-q4_0-unquantized](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-unquantized)), INT4_SYM group 64 ([convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py)) | **iGPU (default)** | 30k tokens tested (2 GB KV cache, ~37k tokens computed) | shared RAM | 12 GB | 13.5–14.4 t/s (chat test 12.9) | 0.5 s for short prompts, 3.6 s for 778 tokens, 149 t/s at 4.1k, 117 t/s at 8.3k, 68 t/s at 16k and 50 t/s at 30k tokens (10 min) | image: 3.0 s to the first token; 79/80 arithmetic (official INT4: 76/80) |
 | Gemma 4 E4B QAT, INT4_SYM group 128 ([convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py)) | NPU (`ovms-gemma4-npu`) | prompt 1024 + answer | shared RAM | 6 GB RSS | 9.2–9.8 t/s (chat test 9.1) | 3.3 s for any prompt up to 1024 tokens (235 t/s at 778 tokens) | image: 6.0–6.3 s to the first token; 228/240 arithmetic (the previous non-QAT model: 215/240); leaves the iGPU and the CPU free |
 
 - The iGPU generates 1.5x as fast as the NPU, gets the first token 7x sooner for short prompts and 2.5x sooner for
@@ -87,9 +87,10 @@ docker compose up -d
   With a tool call, `content` is `"<eos>"`.
 - Images are given as base64 data URLs (image URLs would need `--allowed_media_domains`).
   Two images in one request worked too (on the NPU).
-- On the iGPU, prompts of 8.5k tokens worked. A 16k-token prompt (with the symmetric INT4 model) made the i915 driver
-  reset the GPU ("GPU hang", see [../openvino-l14/README.md](../openvino-l14/README.md#igpu-settings)), after which
-  OVMS failed every request until it was restarted, although it still reported itself as healthy.
+- On the iGPU, prompts of up to 30k tokens work ([see below](#long-contexts-on-the-igpu-2026-12-02)). Earlier, a
+  16k-token prompt with the previous (symmetric INT4, not QAT) model made the i915 driver reset the GPU ("GPU hang",
+  see [../openvino-l14/README.md](../openvino-l14/README.md#igpu-settings)), after which OVMS failed every request
+  until it was restarted, although it still reported itself as healthy.
   On the NPU, prompts are limited to 1024 tokens, and the answer can continue for at least 128 tokens after that.
 - On the iGPU, the server uses 12 GB of RAM (`free` before and after; 13 GB with the official model). On the NPU, it uses 6 GB (RSS, 10 GB at the
   peak of the first start).
@@ -190,6 +191,52 @@ rounds; the chat test numbers are from alternating rounds:
 - The group size of Q4_0 (32) did not answer better and generated 8 % slower; asymmetric INT4 generated 20 % slower.
 - Loaded from the compiled-model cache, the QAT models gave 62–79/80 (symmetric) and 37–77/80 (asymmetric).
 
+## Long contexts on the iGPU (2026-12-02)
+The production settings (`--cache_size 2`, 256-token chunks), compiled fresh, with an ad-hoc long-prompt test (a
+password hidden in the middle of repeated text) and the retrieval test of
+[`quality_http.py`](../agx_ai/benchmark/quality_http.py) (`--tests retrieval --depth 16000 24000 --lookups 12
+--pairs 4 --logprobs 0`):
+
+| Prompt | Time to the first token | Answer | Memory of the container after it |
+|---|---|---|---|
+| 16.0k tokens | 235 s (68 t/s) | correct | 1.9 GB anonymous, 12.1 GB GPU buffers |
+| 24.0k tokens | 419 s (57 t/s) | correct | 2.3 GB, 12.4 GB |
+| 30.0k tokens | 596 s (50 t/s) | correct | 2.6 GB, 12.5 GB |
+| Retrieval at 16.5k and 24.5k tokens | 285 s and 556 s for 16 questions each | single lookups 24/24, two-step 3/8 | 5.7 GB, 12.5 GB |
+
+- No GPU resets, and 79/80 arithmetic questions afterwards. The two-step questions (two facts far apart) were
+  answered worse than at 5-9k tokens (21/24), while the single lookups stayed perfect.
+- The 2 GB KV cache should hold ~37k tokens (computed, not tested): 56 KiB per token in f16, as 24 of the 42 layers have a cache (the other 18
+  share it), 20 sliding-window layers with 2 KV heads of 256 dimensions and 4 full-attention layers with 2 of 512,
+  and the sliding-window layers also keep every token.
+- The anonymous memory of the server grew with the long prompts (from 1 to 5.7 GB), so with the GPU buffers it
+  used up to 18 GB, besides the page cache of the model files. Do not run other large servers at the same time.
+
+## 8-bit KV cache on the iGPU (2026-12-02)
+The KV cache of the language model is kept in f16 (`KV_CACHE_PRECISION: f16` of "LLM with Paged Attention" with
+`--log_level DEBUG`), as the official OpenVINO export, whose language model the converter starts from, sets it in the
+model's `runtime_options` (`openvino_language_model.xml`). Without it, the iGPU would use a 4-bit cache, as for
+Qwen3.5-9B ([../openvino-l14](../openvino-l14/README.md#kv-cache-precision-2026-12-02)). With
+`--plugin_config '{"KV_CACHE_PRECISION":"u8"}'` (or `"i8"`, which gives the same) it is compiled with an 8-bit cache
+(reported as i8). Measured with the production settings, compiled fresh for each run, with the same tests as above,
+an ad-hoc long-prompt test (a password hidden in the middle of repeated text, found with both) and the retrieval test
+of [`quality_http.py`](../agx_ai/benchmark/quality_http.py)
+(`--tests retrieval agreement --depth 4000 8000 --agreement-depth 4000 --agreement-n-predict 256 --logprobs 0`,
+results in `../benchmark/results/agx-l14-kubuntu-quality.jsonl`; OVMS returns no top log-probabilities):
+
+| KV cache | Generation | Chat test | 3.7k / 7.7k-token prompt | Arithmetic | Retrieval at 5.4k and 9.4k tokens |
+|---|---|---|---|---|---|
+| **f16 (default)** | 14.0–14.8 t/s | 14.0 t/s | 23.4 s / 60.4 s (160 / 128 t/s) | 219/240 and 228/240 (two starts) | 85/88 (twice) |
+| 8-bit | 14.0–14.7 t/s | 13.9 t/s | 27.7 s / 77.8 s (135 / 99 t/s) | 228/240 | **10/88**, answers identical 9/88 |
+
+- The 8-bit cache breaks long contexts: it answered the arithmetic questions (short prompts) as well, but the
+  numbers hidden in 5-9k tokens of code came back wrong or cut ("762034" for 762025, "72" for 729895), and the greedy
+  outputs of the agreement test differed from the first tokens. It also processed long prompts 15-22 % slower and
+  generated no faster. So the cache stays in f16.
+- It saved no memory either, as `--cache_size 2` allocates 2 GB in both cases (8-bit would fit twice as many tokens):
+  the GPU buffers (`shmem` in the container's `memory.stat`) grew from 7.5 GB after the start to 12.0 GB after the
+  long prompts in both runs.
+
 ## QAT version on the NPU (2026-12-01)
 The QAT weights converted by [convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py) with different group
 sizes, compared to the previous NPU model (the FP16 IR of the original model compressed to symmetric INT4 with a group
@@ -210,6 +257,10 @@ arithmetic questions with greedy decoding (seeds 1234, 77 and 99; not in the rep
 - Channel-wise INT4 is still 13 % faster and gets the first token 1.2 s sooner, and with the QAT weights it answers as
   well as the previous model, but worse than the QAT model with groups (as without QAT, see
   [Performance](#performance)). To use it, set `--group-size=-1` in the `convert` service.
+- Retested on 2026-12-02 with 5 more seeds (1-5), as the difference of the first 3 seeds was small: the NPU is
+  deterministic (the channel-wise model gave exactly the same 77, 69 and 70 and 10.4 t/s in the chat test again), and
+  the group size of 128 answered better with every seed: 376/400 (70, 74, 77, 78, 77) vs 360/400 (69, 69, 72, 77, 73).
+  Over all 8 seeds, 604/640 (94 %) vs 576/640 (90 %), so the group size of 128 stays.
 - The group size of 64 compiles but runs slowly on this NPU, especially the prefill.
 
 ## Notes on the NPU settings

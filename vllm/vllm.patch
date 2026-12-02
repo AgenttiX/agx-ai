@@ -12,6 +12,21 @@ diff -ruN a/config/vllm.py b/config/vllm.py
  
          raise ValueError(
              f"KV connector {self.kv_transfer_config.kv_connector} is "
+@@ -1928,9 +1932,14 @@
+             self.compilation_config.cudagraph_mode = CUDAGraphMode.NONE
+
+         if self.cache_config.kv_sharing_fast_prefill:
++            # agx-ai patch: Gemma 4's MTP drafter is Q-only (it reads the target's KV
++            # cache and writes none), and after a prefill it uses only the hidden
++            # state of each request's last token, a logits position, which fast
++            # prefill computes exactly. So it works with fast prefill.
+             if (
+                 self.speculative_config is not None
+                 and self.speculative_config.uses_target_hidden_states
++                and not self.speculative_config.use_gemma4_mtp()
+             ):
+                 raise ValueError(
+                     "Fast prefill optimization for KV sharing is not "
 diff -ruN a/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py b/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py
 --- a/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py
 +++ b/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py

@@ -68,6 +68,28 @@ For comparison, llama.cpp on the CPU of this laptop generates this model at 12.6
 and processes prompts at 34 t/s, and on the iGPU at 8.5–9.2 t/s and 125–129 t/s
 ([../llama-cpp-l14](../llama-cpp-l14/README.md)).
 
+## KV cache precision (2026-12-02)
+The CPU keeps the KV cache in u8 by default (`KV_CACHE_PRECISION: u8` of "LLM with Paged Attention" with
+`--log_level DEBUG`), as the model does not set a precision in its `runtime_options` (unlike the Gemma 4 E4B export,
+which sets f16). Measured with the production options and `--plugin_config '{"KV_CACHE_PRECISION":"..."}'` written
+into `graph.pbtxt`, compiled fresh for each run, with the tests above, 2 x 80 arithmetic questions (seeds 1234 and
+77) and the retrieval test of [`quality_http.py`](../agx_ai/benchmark/quality_http.py) (`--tests retrieval
+--depth 4000 --lookups 12 --pairs 4 --logprobs 0`, results in `../benchmark/results/agx-l14-kubuntu-quality.jsonl`).
+The laptop had been under load for hours and the CPU was throttling at 96–98 °C, so all speeds are lower than above
+(and only comparable with each other); the default was measured again at the end:
+
+| KV cache | Generation, short / after 780 tokens | Chat test | 780 / 3.7k / 7.7k tokens | Arithmetic | Retrieval at 4.5k tokens |
+|---|---|---|---|---|---|
+| **u8 (default, this)** | 8.2–8.4 / 7.4–8.1 t/s | 6.5 t/s (median 7.0) | 27–32 s / 20 / 23 t/s | 159/160 | 15/16 |
+| u8 again at the end | 7.5–8.3 / 3.6–3.8 t/s | 7.8 t/s (median 7.8) | 38–39 s / 21 / 24 t/s | | |
+| f16 | 6.4–8.0 / 3.8–4.1 t/s | 4.4 t/s (median 3.2) | 39–40 s / 20 / 23 t/s | 159/160 | 16/16 |
+| u4 | 6.7–7.9 / 2.9–3.1 t/s | 3.9 t/s (median 3.4) | 41–43 s / 19 / 22 t/s | 156/160 | 16/16 |
+
+- The default stays: neither f16 nor u4 was faster (the prompts were processed equally fast, and the generation
+  after a long prompt slowed down as much with the default at the end, so that was the throttling), the chat test
+  was slower with both, and the answers did not differ beyond one two-step retrieval question.
+- The 4 GB cache would hold half as many tokens in f16 and twice as many in u4.
+
 ## Why not QAT or the iGPU
 Tested on 2026-11-25 and 2026-11-29 (details in [../openvino-l14](../openvino-l14/README.md#using-the-cpu-the-igpu-and-the-npu-together)):
 - There is no OpenVINO version of the QAT model on Hugging Face.

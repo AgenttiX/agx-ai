@@ -1,9 +1,9 @@
 # TODO: vLLM on the Steam Frame
 
-Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-12-01). The
+Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-12-02). The
 measurements behind the estimates are in the [README](README.md). With MTP, vLLM generates faster than llama.cpp on the
-GPU ([../llama-cpp-frame](../llama-cpp-frame), chat 14.1 t/s), but llama.cpp needs ~3 GiB less memory for a larger
-context (64k tokens in 6.4 GiB).
+GPU ([../llama-cpp-frame](../llama-cpp-frame), chat 14.1 t/s), but llama.cpp needs ~2 GiB less memory for a larger
+context (64k tokens and the vision and audio encoder in 6.4 GiB).
 
 ## Optimizations
 
@@ -12,9 +12,9 @@ reading the int4 weights at the speed the CPU cluster gets from DRAM. Done since
 attention of prompts on the GPU, and speculative decoding with the MTP drafter
 ([MTP](README.md#speculative-decoding-with-the-mtp-drafter-2026-12-01)), which made chat 66 % faster.
 
-1. **Memory for MTP** (hours). MTP costs ~0.65 GiB, of which the drafter's weights are only 0.16 GB; the API server
-   process alone grew by ~0.4 GiB with the speculative configuration, for an unknown reason. Finding it would give
-   back headroom next to SteamVR, and perhaps room for 3 drafted tokens (edits +20 %).
+1. **3 drafted tokens** (minutes): edits 20 % faster, chat the same, ~0.23 GiB more memory. The Python processes
+   use 1.3 GiB less since 2026-12-02 ([Memory](README.md#memory-of-the-python-processes-2026-12-02)), so this may
+   now fit next to SteamVR.
 2. **The rest of a speculative step** (hours, ~10 %): of 124.5 ms per step with 2 drafted tokens, the lm_head over
    3 rows and the sampling take 16.4 ms and the two draft steps 8.3 ms, ~3.5 ms of it in the drafter's centroid
    top-k and Python overhead.
@@ -24,10 +24,20 @@ attention of prompts on the GPU, and speculative decoding with the MTP drafter
 
 ## Smaller open questions
 
-- Why the API server process is ~0.4 GiB larger with the speculative configuration (see item 1 above).
-- The vision and audio towers (0.9 GiB in BF16): the server did not start with them even without MTP (`MemAvailable`
-  0.61 GiB while loading); they would need the towers quantized or loaded on demand.
-- A larger context with the int8 cache (1 GiB: ~110k tokens): ~0.85 GiB of `MemAvailable` would be left with MTP.
+- The towers in less memory (on since 2026-12-02, 0.9 GiB in BF16; ~1.1 GiB of `MemAvailable` left during a
+  47k-token prompt): vLLM has no int8 linear kernel for the Arm CPU (as for the lm_head), and W4A8 like the language
+  model would need a quality check of the towers; a server without the audio tower (0.58 GiB) would need `limit-mm-per-prompt` with
+  `audio: 0` (not tested whether vLLM then skips loading it).
+- Video: a small moving object (120 px of 640) was not tracked at 70 tokens per frame; more tokens per frame would
+  need a change to vLLM's Gemma 4 processor (`_VIDEO_MAX_SOFT_TOKENS`).
+- Long prompts were 5-7 % slower with the towers in one hot run (86-93 °C, 1.9 GiB of the engine core in swap); not
+  repeated.
+- A larger context with the int8 cache (1 GiB: ~110k tokens): does not fit with the towers; without them, ~1.5 GiB
+  of `MemAvailable` would be left with MTP.
+- The API server in the engine core process too (one process, ~0.3-0.4 GiB less): it made generation 25 % slower on
+  2026-11-27, presumably through the GIL; free-threaded Python uses more memory than that would save.
+- Why the API server was ~0.4 GiB larger with MTP on 2026-12-01: in a stub API server, the speculative configuration
+  made no difference at startup, and those numbers left out the swapped memory, so probably a measurement artifact.
 - Propose the FP8 and int8 KV caches of [cpu_attn_quant](cpu_attn_quant/README.md) to vLLM: the FP8 port only
   removes the x86-only restriction, the int8 one adds a kernel; the separate extension would then be unnecessary.
   Likewise the MTP support of the standalone CPU runner.
@@ -36,7 +46,8 @@ attention of prompts on the GPU, and speculative decoding with the MTP drafter
 
 - Check the first GitHub Actions run of the image after the FP8 extension and the build from the repository root
   (2026-11-29), the int8 KV cache (2026-11-30, `+i8mm`) and the GPU prompts and attention (2026-12-01, the Turnip,
-  glslang and libdrm builds, ~15 min more) and MTP (2026-12-01): they were only built locally. Until the new image is
+  glslang and libdrm builds, ~15 min more), MTP (2026-12-01) and the memory changes (2026-12-02): they were only
+  built locally. Until the new image is
   pulled, [config.yaml](config.yaml)'s `int8_per_token_head` and `speculative-config` fail with the old one (which
   ignores `VLLM_FRAME_VK=1`). The drafter must be downloaded to `~/.cache/vllm-models` (see config.yaml).
 

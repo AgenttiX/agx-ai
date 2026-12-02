@@ -83,7 +83,9 @@ int main(int argc, char **argv) {
   fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);
   char *src = malloc(len + 1); fread(src, 1, len, f); src[len] = 0; fclose(f);
   cl_program prog = clCreateProgramWithSource(ctx, 1, (const char **)&src, NULL, &err); CK(err);
-  if (clBuildProgram(prog, 1, &dev, "-cl-std=CL3.0", NULL, NULL) != CL_SUCCESS) {
+  char opts[256];  // CLOPTS: extra build options, e.g. -DNO_DP4A for Gen 9
+  snprintf(opts, sizeof opts, "-cl-std=CL3.0 %s", getenv("CLOPTS") ? getenv("CLOPTS") : "");
+  if (clBuildProgram(prog, 1, &dev, opts, NULL, NULL) != CL_SUCCESS) {
     char log[16384]; clGetProgramBuildInfo(prog, dev, CL_PROGRAM_BUILD_LOG, sizeof log, log, NULL);
     printf("%s\n", log); return 1;
   }
@@ -149,6 +151,31 @@ int main(int argc, char **argv) {
     CK(clSetKernelArg(kd, 8, 4, &Ii)); CK(clSetKernelArg(kd, 9, 4, &topk));
     CK(setptr(ke, 0, hy));
     const size_t lg = 64, gg = (size_t)TOPK * N13 * 16, ga = TOPK * GI, gd = (size_t)K * 16, one = 64;
+
+    if (getenv("SUSTAIN") && mode == 0) {  // SUSTAIN=s: the layer back to back (GAP=us between the calls), each second
+      const double gap = getenv("GAP") ? atof(getenv("GAP")) * 1e-6 : 0;
+      int ntop = getenv("TOPK") ? atoi(getenv("TOPK")) : TOPK;  // TOPK=n: only n of the 8 experts (a split's share)
+      const size_t ggs = (size_t)ntop * N13 * 16, gas = (size_t)ntop * GI;
+      CK(clSetKernelArg(kd, 9, 4, &ntop));
+      const double t0s = now();
+      int calls = 0; double busy = 0, sec = t0s;
+      while (now() - t0s < atof(getenv("SUSTAIN"))) {
+        for (int e = 0; e < TOPK; e++) { hids[e] = (rand() % (E / TOPK)) * TOPK + e; htw[e] = 1.0f / TOPK; }
+        double a = now();
+        CK(clEnqueueNDRangeKernel(q, kg, 1, NULL, &ggs, &lg, 0, NULL, NULL));
+        CK(clEnqueueNDRangeKernel(q, ka, 1, NULL, &gas, NULL, 0, NULL, NULL));
+        CK(clEnqueueNDRangeKernel(q, kd, 1, NULL, &gd, &lg, 0, NULL, NULL));
+        CK(clFinish(q));
+        const double b = now();
+        busy += b - a; calls++;
+        while (now() - b < gap) {}
+        if (now() - sec >= 1.0) {
+          printf("%5.1f s: %d calls, %.0f us per call\n", now() - t0s, calls, busy / calls * 1e6);
+          fflush(stdout); calls = 0; busy = 0; sec = now();
+        }
+      }
+      return 0;
+    }
 
     // Round trip of an empty kernel.
     double best = 1e9, sum = 0;

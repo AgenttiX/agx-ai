@@ -46,6 +46,13 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     The native offloading copies with device pointers, and the KV cache is allocated once and never freed. The
     alternative, `enable-cumem-allocator`, works on CUDA but needs more memory: the single-GPU Gemma 4 26B-A4B of
     [`../vllm-rtx-a4000`](../vllm-rtx-a4000) ran out of it.
+  - `kv-sharing-fast-prefill` is allowed with Gemma 4's MTP drafter (2026-12-02, `config/vllm.py`), which vLLM
+    rejects like EAGLE because it uses the target's hidden states. The drafter is Q-only (it reads the target's KV
+    cache and writes none), and after a prefill it uses only the hidden state of each request's last token, a logits
+    position that fast prefill computes exactly. With it, the KV-shared layers of Gemma 4 E2B/E4B skip the prompt
+    tokens as in llama.cpp: E2B's prompt processing 2.4-2.6 times as fast on the MX150 of
+    [`../vllm-t480`](../vllm-t480/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), with the same draft
+    acceptance and generation speed.
   - Triton attention (`triton_unified_attention.py`), added on 2026-10-12 and measured on the RTX 3090 of
     [`../vllm-rtx3090`](../vllm-rtx3090) with Qwen3.8-27B, an int8 KV cache and MTP:
     - The split-KV ("3D") kernel is also used for the verification batches of speculative decoding (up to 8 query

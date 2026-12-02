@@ -446,7 +446,7 @@ def build_prompt(server: Server, model: str, n_tokens: int, salt: str = "") -> t
 
 
 def head_tokens(server: Server, model: str, text: str, n_tokens: int, what: str = "text") -> str:
-    """The first n_tokens tokens of the text, detokenized.
+    """The first n_tokens tokens of the text, detokenized (for OVMS, cut at the last word boundary within them).
 
     Only a prefix of the text that is a little longer than needed is tokenized, as vLLM's ``/tokenize`` rejects texts
     of more than twice ``max-model-len`` tokens. Tokens far from the cut are the same as those of the whole text.
@@ -468,6 +468,9 @@ def head_tokens(server: Server, model: str, text: str, n_tokens: int, what: str 
         chars *= 2
     if len(tokens) < n_tokens:
         raise SystemExit(f"Could not build a {n_tokens}-token {what} (got {len(tokens)})")
+    if isinstance(server, OvmsServer):
+        # OVMS has no /detokenize, so the prefix is cut at a word boundary instead (at most n_tokens tokens).
+        return server.truncate(model, text[:chars], n_tokens)
     return server.detokenize(model, tokens[:n_tokens])
 
 

@@ -31,6 +31,10 @@ services:
       # 10 s at 16k tokens), but the 2 GB cache then fills at ~20k tokens and the answers are silently empty.
       # --max_num_seqs 1-4 neither saved memory nor was faster than the default 256.
       # Not used: the model's MTP head (--draft_model_path to the model directory) gave wrong answers, see README.md.
+      # The KV cache in f16: the model sets no precision, so the iGPU would keep it in 4 bits (u4), which processed
+      # long prompts 25-30 % slower (no difference in the answers or the generation speed); 8 bits (u8) changed
+      # more long-context answers. See README.md. With --cache_size 2, f16 holds ~60k tokens (32 KiB per token).
+      "--plugin_config", '{"KV_CACHE_PRECISION":"f16"}',
     ]
     user: "1000:1000"
     volumes:

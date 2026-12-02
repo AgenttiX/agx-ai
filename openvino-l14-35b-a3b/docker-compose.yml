@@ -18,10 +18,12 @@ services:
       "--target_device", "CPU",
       # The KV cache is allocated at the start (GB). Only 10 of the 40 layers have a KV cache (2 KV heads of 256
       # dimensions, ~10 KiB per token at 8 bits); the rest is linear attention with a state of a fixed size.
-      # Tested only up to a 3.7k-token prompt.
+      # Tested up to a 7.7k-token prompt.
       "--cache_size", "2",
       "--reasoning_parser", "qwen3",
       "--tool_parser", "qwen3coder",
+      # Not changed: the KV cache is u8 by default on the CPU; f16 and u4 (KV_CACHE_PRECISION) answered the same and
+      # were not measurably faster (see README.md).
     ]
     user: "1000:1000"
     volumes:

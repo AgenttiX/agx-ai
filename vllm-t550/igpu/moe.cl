@@ -5,6 +5,18 @@
 
 #define SG 16
 
+#ifdef NO_DP4A
+// Gen 9 (e.g. the UHD 620) has no DP4A: 16-bit multiply-adds, which it runs natively. |w * a| <= 15 * 128, so the
+// sums of up to 8 products per lane fit in 16 bits.
+inline int block_dot(uint4 w, const __global int* a) {
+  const uchar16 wb = as_uchar16(w);
+  const short16 p = convert_short16(wb & (uchar16)15) * convert_short16(as_char16(vload4(0, a))) +
+                    convert_short16(wb >> (uchar16)4) * convert_short16(as_char16(vload4(1, a)));
+  const short8 s8 = p.lo + p.hi;
+  const int4 s4 = convert_int4(s8.lo) + convert_int4(s8.hi);
+  return s4.x + s4.y + s4.z + s4.w;
+}
+#else
 inline int block_dot(uint4 w, const __global int* a) {
   int s = 0;
   s = dot_acc_sat_4x8packed_us_int(w.x & 0x0F0F0F0Fu, a[0], s);
@@ -17,6 +29,7 @@ inline int block_dot(uint4 w, const __global int* a) {
   s = dot_acc_sat_4x8packed_us_int((w.w >> 4) & 0x0F0F0F0Fu, a[7], s);
   return s;
 }
+#endif
 
 // h [top_k, N] = W13[ids[e]] x for the token: one subgroup per output row.
 __attribute__((intel_reqd_sub_group_size(SG)))

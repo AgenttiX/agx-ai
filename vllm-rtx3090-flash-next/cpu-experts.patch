@@ -88,7 +88,7 @@
          # Pool and serving-process CPUs: QWEN38_CPU_EXPERTS_CPUS / QWEN38_MAIN_CPUS, or derived from the host
          # topology (qwen38_host.py: the pool spans every L3 domain, since bandwidth scales with CCDs, not cores).
          cpus = qwen38_host.pool_cpus()
-@@ -146,6 +195,18 @@
+@@ -146,17 +195,30 @@
          self.ext.bridge_submit(x.contiguous(), topk_ids.contiguous(), w.contiguous(),
                                 self.req_addr + REQ_BYTES * layer, self.counter, layer, layer == 0,
                                 0 if mask is None else mask.data_ptr())
@@ -107,6 +107,21 @@
  
      def wait_add(self, out, layer: int, extra=None):
          """extra: optional FP32 [T, H] on the GPU, added together with the CPU result."""
+         self.ext.bridge_wait_add(out, self.resp_addr + RESP_BYTES * layer, self.counter, layer,
+                                  0 if extra is None else extra.data_ptr())
+ 
+-    def submit_big(self, x, topk_ids, topk_weights, layer: int):
+-        """Prefill chunk of up to big_max tokens; pair with wait_add_f32 (FP32 accumulator)."""
++    def submit_big(self, x, topk_ids, topk_weights, layer: int, bump=None):
++        """Prefill chunk of up to big_max tokens; pair with wait_add_f32 (FP32 accumulator). bump (agx-ai): whether
++        this request starts a step (advances the request counter); by default, layer 0's does."""
+         w = topk_weights if topk_weights.dtype == torch.float32 else topk_weights.float()
+         self.ext.bridge_submit_big(x.contiguous(), topk_ids.contiguous(), w.contiguous(), self.req_big.data_ptr(),
+-                                   self.counter, layer, layer == 0)
++                                   self.counter, layer, layer == 0 if bump is None else bool(bump))
+ 
+     def wait_add_f32(self, acc, layer: int):
+         self.ext.bridge_wait_add_f32(acc, self.resp_big.data_ptr(), self.counter, layer)
 --- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/expert_store.py
 +++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/expert_store.py
 @@ -93,11 +93,25 @@
@@ -242,7 +257,26 @@
  
 --- a/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/stream_v2.py
 +++ b/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/stream_v2.py
-@@ -325,11 +325,16 @@
+@@ -288,6 +288,9 @@
+         # Per-layer arena and tail sizes never change (the dynamic arena replaces within a layer), so the number
+         # of groups per step is fixed; their members come from a snapshot of the mapping taken at step start.
+         rows = sum((len(self.store.cold[i]) + S - 1) // S + 1 for i in self.order)
++        # agx-ai: one more row per layer for the split prefill's CPU experts (>= 0: computed by the CPU)
++        self.cpu_row0 = rows
++        rows += len(self.order)
+         self.emap_host = [torch.full((rows, 512), -1, dtype=torch.int32).pin_memory() for _ in range(2)]
+         self.emap_host_np = [t.numpy() for t in self.emap_host]
+         self.emap_copied = [None, None]
+@@ -306,6 +309,8 @@
+             self.tail_issued = None
+         self.prefill_event = None
+         self.staged_calls = 0
++        self.tokens = 0  # agx-ai: the tokens of the current prefill step (for the split)
++        self.split = False
+         self.plan()
+         mib = (sum(t.numel() for t in self.raw) + self.convert.nbytes()
+                + (self.raw_tail.numel() if self.tail is not None else 0)) / 2**20
+@@ -325,12 +330,32 @@
          host.fill(-1)
          slot_of = self.store.slot_of.numpy().copy()
          counts = _usage.keep_sets() if _usage is not None else None
@@ -251,34 +285,215 @@
 +        rvii = rvii_prefill.plan()
          self.items = []
          row = 0
-         for index in self.order:
+-        for index in self.order:
++        # agx-ai: the split prefill (QWEN38_CPU_PREFILL_SPLIT): the CPU takes some streamed experts of each layer
++        split = _split_for(self.tokens) if self.tokens else None
++        self.split = split is not None
++        if split is not None:
++            split.update()
++        for n, index in enumerate(self.order):
              entry = _layers[index]
              cold = self.store.cold_all[index]
 +            if rvii is not None:
 +                cold = [e for e in cold if e not in rvii[index]]
              so = slot_of[index]
++            entry.cpu_row = None
++            if split is not None:
++                cpu = split.choose(index, self.tokens, [e for e in cold if so[e] >= 0],
++                                   counts[index] if counts is not None else None)
++                entry.cpu_count = len(cpu)
++                if cpu:
++                    cpu_set = set(cpu)
++                    cold = [e for e in cold if e not in cpu_set]
++                    entry.cpu_row = self.cpu_row0 + n
++                    host[entry.cpu_row, cpu] = 0
              arena = sorted((int(so[e]), e) for e in cold if so[e] >= 0)
              tail = [e for e in cold if so[e] < 0]
-@@ -613,9 +618,15 @@
+             entry.groups = []
+@@ -351,7 +376,7 @@
+                 host[row, tail] = np.arange(len(tail), dtype=np.int32)
+                 entry.tail_row = row
+                 row += 1
+-        self.emap_dev[:row].copy_(self.emap_host[hb][:row], non_blocking=True)
++        self.emap_dev.copy_(self.emap_host[hb], non_blocking=True)  # agx-ai: all rows (the CPU rows at the end)
+         ev = torch.cuda.Event()
+         ev.record()
+         self.emap_copied[hb] = ev
+@@ -572,6 +597,121 @@
+ 
+ 
+ 
++# agx-ai (2026-12-02): the split prefill. Chunks of QWEN38_CPU_PREFILL_MAX+1 to QWEN38_CPU_PREFILL_SPLIT_MAX tokens
++# (default 4096: beyond it, copying x to the CPU and its FP32 result back cost more than the split saves) stream the cold experts as before, except for some of each
++# layer, which the CPU computes meanwhile (the least used ones: the GPU's cost of an expert is its copy, the same for
++# all, the CPU's grows with its tokens). Their number is planned per layer and step so that both finish together:
++# the CPU's time = b * experts + a * (token, expert) pairs (least squares over its measured requests, cpu_moe.cpp
++# big_stats), the GPU's time from the CPU request to its wait = g0 + c * streamed experts (c =
++# QWEN38_CPU_PREFILL_SPLIT_COPY_MS, g0 learned from the measured spans); the experts' pairs are estimated from the
++# routing counts of the previous prefill steps.
++SPLIT = os.environ.get("QWEN38_CPU_PREFILL_SPLIT", "0") == "1"
++SPLIT_MAX = int(os.environ.get("QWEN38_CPU_PREFILL_SPLIT_MAX", "4096"))
++SPLIT_COPY_S = float(os.environ.get("QWEN38_CPU_PREFILL_SPLIT_COPY_MS", "0.105")) * 1e-3
++SPLIT_MARGIN = float(os.environ.get("QWEN38_CPU_PREFILL_SPLIT_MARGIN", "1.0"))  # the feedback's initial value
++SPLIT_LOG = os.environ.get("QWEN38_CPU_PREFILL_SPLIT_LOG", "0") == "1"
++
++
++class _Split:
++    def __init__(self):
++        import numpy as np
++        self.np = np
++        self.gram = np.zeros((2, 2))   # decayed normal equations of [experts, pairs] -> CPU seconds
++        self.rhs = np.zeros(2)
++        self.b, self.a = 60e-6, 3e-6   # priors: s per expert, s per pair (replaced by the fit)
++        self.g0 = 4e-3                 # the GPU's time per layer besides the copies
++        self.scale = SPLIT_MARGIN      # the CPU's budget relative to the model's GPU time, corrected per step
++        self.marks = []                # (start event, end event, streamed experts) of the last split step
++        self.steps = 0
++        self.prev_split = False        # whether the last prefill step that used the CPU was a split step
++        self.split_stats = None        # the CPU's per-layer [ns, pairs, experts] of the last split step
++
++    def collect(self, split_step: bool) -> None:
++        """At the start of every prefill step that uses the CPU: the CPU's requests since the last call (those of the
++        previous such step) go into the fit, and if that was a split step, they are kept for its feedback."""
++        np = self.np
++        from . import cpu_experts
++        st = np.array(cpu_experts.service().ext.big_stats(), dtype=np.float64).reshape(64, 3)
++        st = st[st[:, 1] > 0]
++        if len(st):
++            x = st[:, [2, 1]]
++            self.gram = 0.8 * self.gram + x.T @ x
++            self.rhs = 0.8 * self.rhs + x.T @ (st[:, 0] * 1e-9)
++            if self.gram[0, 0] > 0 and np.linalg.det(self.gram) > 1e-9 * self.gram[0, 0] * self.gram[1, 1]:
++                b, a = np.linalg.solve(self.gram, self.rhs)
++                if b > 0 and a > 0:
++                    self.b, self.a = float(b), float(a)
++        if self.prev_split:
++            self.split_stats = st
++        self.prev_split = split_step
++
++    def update(self) -> None:
++        """At the start of a split step: fold in the CPU's requests and the GPU spans of the previous split step."""
++        np = self.np
++        self.collect(True)
++        st = self.split_stats
++        done = [(s, e, n) for s, e, n in self.marks if e.query()]
++        if done and st is not None:
++            g0 = [s.elapsed_time(e) * 1e-3 - SPLIT_COPY_S * n for s, e, n in done]
++            self.g0 = 0.5 * self.g0 + 0.5 * max(0.0, float(np.median(g0)))
++            # Feedback: the copies run ahead across layers, so the model's GPU time is only a guess; scale the CPU's
++            # budget by the ratio of the measured GPU spans to the CPU's time of the same step (square root: damped).
++            cpu = float(st[:, 0].sum()) * 1e-9 if len(st) else 0.0
++            gpu = sum(s.elapsed_time(e) for s, e, _ in done) * 1e-3
++            if cpu > 0 and gpu > 0 and len(done) == len(self.marks):
++                self.scale = min(20.0, max(0.05, self.scale * min(2.0, max(0.5, (gpu / cpu) ** 0.5))))
++            if SPLIT_LOG:
++                logger.info("Split prefill: last step CPU %.0f ms, GPU spans %.0f ms (%d layers); model a %.2f us/pair, "
++                            "b %.0f us/expert, g0 %.2f ms, scale %.2f", cpu * 1e3, gpu * 1e3, len(done), self.a * 1e6,
++                            self.b * 1e6, self.g0 * 1e3, self.scale)
++        self.marks = []
++        self.split_stats = None
++
++    def choose(self, index: int, tokens: int, candidates: list[int], counts) -> list[int]:
++        """The CPU's experts of a layer: the least used streamed ones, as many as finish within the GPU's time."""
++        np = self.np
++        if not candidates:
++            return []
++        if counts is not None and float(counts.sum()) > 0:
++            share = np.asarray(counts, dtype=np.float64)[candidates] / float(counts.sum())
++        else:
++            share = np.full(len(candidates), 1.0 / 512)
++        pairs = tokens * 10 * share
++        cost = self.b * (1.0 - np.exp(-pairs)) + self.a * pairs
++        order = np.argsort(pairs, kind="stable")
++        total, n_stream = 0.0, len(candidates)
++        chosen = []
++        for i in order:
++            if total + cost[i] > self.scale * (self.g0 + SPLIT_COPY_S * (n_stream - 1)):
++                break
++            total += cost[i]
++            n_stream -= 1
++            chosen.append(candidates[i])
++        return chosen
++
++    def mark(self, index: int, entry, start: bool) -> None:
++        ev = torch.cuda.Event(enable_timing=True)
++        ev.record()
++        if start:
++            self._start = ev
++        else:
++            streamed = sum(g.count for g in entry.groups) + len(entry.tail_list)
++            self.marks.append((self._start, ev, streamed))
++
++
++_split = _Split() if SPLIT else None
++
++
++def _split_for(tokens: int):
++    """The split's planner for a prefill step of this many tokens, or None."""
++    if _split is None or not CPU_PREFILL_MAX < tokens <= SPLIT_MAX:
++        return None
++    from . import cpu_experts
++    if not cpu_experts.enabled() or tokens > cpu_experts.service().big_max:
++        return None
++    return _split
++
++
+ def forward(index: int, x, topk_ids, topk_weights, activation) -> torch.Tensor:
+     """Routed-expert output of a hot-only layer for a prefill batch (hot + all cold experts).
+ 
+@@ -592,6 +732,8 @@
+         if cpu_experts.enabled():
+             svc = cpu_experts.service()
+             if x.shape[0] <= svc.big_max:
++                if first and _split is not None:
++                    _split.collect(False)  # agx-ai: not a split step (its CPU time stays out of the split's feedback)
+                 if last:
+                     usage.step_end(svc)
+                 svc.submit_big(x, topk_ids, topk_weights, index)
+@@ -613,12 +755,32 @@
          svc = cpu_experts.service() if cpu_experts.enabled() else None
          if svc is not None and getattr(svc, "dynamic", False):
              svc.ext.arena_begin_prefill()
 +        from . import rvii_prefill
 +        rvii_prefill.chunk_tokens(x.shape[0])  # agx-ai: the worker is used only for chunks that fit it
++        state.tokens = x.shape[0]
          state.plan()
      groups = entry.groups
      prof = _prof
 +    from . import rvii_prefill
 +    rvii = rvii_prefill.active()
++    # agx-ai: the split prefill: the CPU computes this layer's CPU experts (entry.cpu_row) while the GPU streams the
++    # others. The first layer always submits, as it advances the request counter of the step.
++    split_svc = None
++    if state.split and (entry.cpu_row is not None or at == 0):
++        from . import cpu_experts
++        split_svc = cpu_experts.service()
++        if entry.cpu_row is not None:
++            ids_cpu = torch.where(state.emap_dev[entry.cpu_row][topk_ids.clamp(0, 511).long()] >= 0, topk_ids, -1)
++        else:
++            ids_cpu = torch.full_like(topk_ids, -1)
++        _split.mark(index, entry, start=True)
++        split_svc.submit_big(x, ids_cpu, topk_weights, index, bump=at == 0)
 +    if rvii:
 +        rvii_prefill.submit(index, x, topk_ids, topk_weights)  # agx-ai: the Radeon VII's share of this layer
      # Start this layer's first DMAs before the hot GEMM so they overlap it.
-     state.issue(groups[0].pos)
-     state.issue(groups[0].pos + 1)
-@@ -668,6 +679,10 @@
+-    state.issue(groups[0].pos)
+-    state.issue(groups[0].pos + 1)
++    if groups:  # agx-ai: with the split, the CPU may take all of a layer's streamed experts
++        state.issue(groups[0].pos)
++        state.issue(groups[0].pos + 1)
+     if state.tail is not None:
+         for ahead in range(TAIL_BUFFERS):
+             if at + ahead < len(order):
+@@ -668,6 +830,15 @@
              prof.mark("cold")
          _run_experts(staged, x, topk_ids, topk_weights, w13h, w2h, state.emap_dev[entry.tail_row], acc,
                       activation)
++    if split_svc is not None:
++        if prof:
++            prof.mark("cpu")
++        _split.mark(index, entry, start=False)
++        split_svc.wait_add_f32(acc, index)
 +    if rvii:
 +        if prof:
 +            prof.mark("rvii")

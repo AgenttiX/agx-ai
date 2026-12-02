@@ -61,16 +61,17 @@ def machines() -> list[Machine]:
                  ("openvino.svg", "EmbeddingGemma 2", "", "")], ["kubuntu.svg"],
                 [(llama, "llama.cpp", "Vulkan, iGPU"), ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
         Machine("laptop", 402, pub("ThinkPad T480"), [spec("Core i7-8550U, 32 GB RAM"), pub("GeForce MX150 (2 GB)")],
-                # Both backends for both models: vLLM generates faster, llama.cpp processes prompts faster.
+                # Both backends for all models: vLLM generates faster; llama.cpp processes 26B-A4B prompts a bit faster.
                 # llama-cpp-t480/README.md (b12843, 2026-11-30): 4096-token prompt;
                 # vllm-t480/README.md (vLLM v0.34.0 built for Pascal, 2026-12-01): 26B-A4B with its experts on the CPU
-                # for decode, E2B with MTP 2 (chat, as the generation test is not valid with MTP; 4096-token prompts:
-                # 286 and 315 t/s in two runs), llama.cpp b12843 with E2B (UD-Q4_K_XL, MTP 2, chat) for comparison
+                # for decode, E2B with MTP 2 (chat, as the generation test is not valid with MTP; 4096-token prompts
+                # with the fast prefill of the KV-shared layers, 2026-12-02: 642-677 t/s in three runs), llama.cpp
+                # b12843 with E2B (UD-Q4_K_XL, MTP 2, chat) for comparison
                 # there; 4096-token prompts. Qwen3.6-35B-A3B (2026-12-01) with its experts on the CPU for decode in
                 # both: chat (vLLM 11.5 in the full run and 12.2 in the same session as without CPU KV offloading,
                 # llama.cpp bartowski IQ4_XS) and a 6.4k-token code context
                 [(llama, gemma_moe, "7.4", "83"), (vllm, gemma_moe, "11.1", "78"),
-                 (llama, "Gemma 4 E2B QAT", "27", "658"), (vllm, "Gemma 4 E2B QAT", "34", "300"),
+                 (llama, "Gemma 4 E2B QAT", "27", "658"), (vllm, "Gemma 4 E2B QAT", "34", "642–677"),
                  (llama, "Qwen3.6-35B-A3B", "7.2", "98"), (vllm, "Qwen3.6-35B-A3B", "11.5–12.2", "121")],
                 ["kubuntu.svg"],
                 [(llama, "llama.cpp", "CUDA + CPU"), (vllm, "vLLM", "CUDA + CPU")]),
@@ -86,8 +87,9 @@ def machines() -> list[Machine]:
         Machine("desktop", 925, spec("agx-z2e"),
                 [spec("Threadripper 3970X, 128 GB RAM"), pub("RTX 3090 (24 GB)")],
                 # RTX 3090: vllm-rtx3090-hyperqwen/README.md (Qwen3.8-27B, Terminal-RSI-27B), vllm-rtx3090/README.md
-                # (Qwen3.8-Flash-Next with vllm-rtx3090-flash-next, its Radeon VII experts in decode and prefill, RAM at
-                # DDR4-3466, 2026-11-25);
+                # (Qwen3.8-Flash-Next with vllm-rtx3090-flash-next, its Radeon VII experts in decode and prefill:
+                # generation with the RAM at DDR4-3466, 2026-11-25; prompt processing with the split prefill at the
+                # stock DDR4-2666, 2026-12-02);
                 # Gemma 4 31B with llama-cpp-rtx3090/README.md, which is twice as fast as vLLM for it.
                 # Radeon VII: llama-cpp-radeon-vii/README.md (image b12230-rocm-10.1, 2026-11-12), which is faster
                 # than vllm-radeon-vii.
@@ -95,7 +97,7 @@ def machines() -> list[Machine]:
                 # processing with the GPU unlock (2026-10-31), generation from 2026-10-26 (the unlock did not change
                 # it); Terminal-RSI-27B: the final DFlash2 configuration of 2026-11-11
                 [(vllm, "Qwen3.8-27B", "128", "1713"), (vllm, "Terminal-RSI-27B", "133", "1830"),
-                 (vllm, "Qwen3.8-Flash-Next", "74", "2105"),
+                 (vllm, "Qwen3.8-Flash-Next", "74", "2262"),
                  (llama, "Gemma 4 31B QAT", "77", "1060"), pub("Radeon VII (16 GB)"),
                  (llama, gemma_moe, "142", "1280")], ["kubuntu.svg"],
                 [(vllm, "vLLM", "CUDA + CPU + 2x GPU"), (llama, "llama.cpp", "ROCm, Radeon VII")]),
