@@ -15,7 +15,7 @@ jobs:
   push_to_registry:
     name: Push Docker image to GitHub Container registry
     # Native arm64: the image is arm64-only (the Steam Frame), and QEMU would be slow.
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     permissions:
       artifact-metadata: write
       attestations: write
