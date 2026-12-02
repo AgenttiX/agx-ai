@@ -157,6 +157,14 @@ def test_head_tokens_tokenizes_only_a_prefix(fake_vllm: FakeServer) -> None:
     assert max(calls) < len(text) // 10
 
 
+
+def test_head_tokens_without_detokenize(fake_ovms: FakeServer) -> None:
+    server = bench_http.connect(fake_ovms.url, None, 5)
+    head = bench_http.head_tokens(server, CHAT_MODEL, "word " * 10_000, 300)
+    # OVMS has no /detokenize, so the text is cut at a word boundary to at most the given number of tokens.
+    assert 290 <= len(server.tokenize(CHAT_MODEL, head)) <= 300
+    assert head.startswith("word word")
+
 def test_vllm_stream(fake_vllm: FakeServer) -> None:
     server = bench_http.connect(fake_vllm.url, None, 5)
     assert isinstance(server, bench_http.VllmServer)
