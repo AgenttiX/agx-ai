@@ -66,6 +66,10 @@ RUN git clone --quiet --depth 1 --branch ${VLLM_VERSION} --filter=blob:none --sp
 COPY --chmod=755 agx_ai/vllm/frame/convert_w4a8.py /usr/local/bin/convert_w4a8.py
 # Speculative decoding with Gemma 4's MTP drafter in the standalone CPU model runner (vllm-cpu.patch loads it).
 COPY agx_ai/vllm/frame/cpu_mtp.py /opt/venv/lib/python3.12/site-packages/vllm/v1/worker/cpu/frame_mtp.py
+# Not needed without the vision and audio towers (language-model-only in config.yaml), but imported by vLLM and
+# transformers when installed: ~30 MiB less memory in each process (2026-12-02). The chat template then comes from the
+# tokenizer instead of the processor (both read chat_template.jinja; the same tokens).
+RUN uv pip uninstall --python /opt/venv/bin/python torchvision torchaudio torchcodec av opencv-python-headless
 # The prompt processing on the GPU (VLLM_FRAME_VK=1, vulkan_gemm/README.md): the Vulkan loader, Turnip and the
 # extension.
 RUN apt-get update \

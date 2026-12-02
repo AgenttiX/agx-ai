@@ -234,6 +234,121 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/com
  
      def apply_weights(
          self, layer: torch.nn.Module, x: torch.Tensor, bias: torch.Tensor | None
+diff -ruN -x __pycache__ -x '*.so' a/vllm/platforms/cpu.py b/vllm/platforms/cpu.py
+--- a/vllm/platforms/cpu.py
++++ b/vllm/platforms/cpu.py
+@@ -350,6 +350,10 @@
+         if (
+             os.environ.get("VLLM_ENABLE_V1_MULTIPROCESSING", "1") == "1"
+             and parallel_config.distributed_executor_backend == "uni"
++            and not (
++                os.environ.get("VLLM_CPU_WORKER_IN_ENGINE_CORE", "0") == "1"
++                and parallel_config.world_size == 1
++            )
+         ):
+             # OMP requires the MP executor to function correctly, UniProc
+             # is not supported as it is not possible to set the OMP
+diff -ruN -x __pycache__ -x '*.so' a/vllm/renderers/hf.py b/vllm/renderers/hf.py
+--- a/vllm/renderers/hf.py
++++ b/vllm/renderers/hf.py
+@@ -50,7 +50,7 @@
+ )
+ from vllm.tokenizers.hf import HfTokenizer, maybe_make_thread_pool
+ from vllm.transformers_utils.chat_templates import get_chat_template_fallback_path
+-from vllm.transformers_utils.processor import cached_get_processor
++from vllm.transformers_utils.processor import get_processor
+ from vllm.utils.async_utils import make_async
+ from vllm.utils.func_utils import supports_kw
+ 
+@@ -252,10 +252,11 @@
+ 
+ _PROCESSOR_CHAT_TEMPLATES = dict[tuple[str, str | None, str | None, bool], str | None]()
+ """
+-Used in `_try_get_processor_chat_template` to avoid calling
+-`cached_get_processor` again if the processor fails to be loaded.
++Used in `_try_get_processor_chat_template` to avoid loading the processor
++again, also if the processor fails to be loaded.
+ 
+-This is needed because `lru_cache` does not cache when an exception happens.
++The processor itself is not cached: only its chat template is needed, and it
++holds a tokenizer of its own (several hundred MiB for a large vocab).
+ """
+ 
+ 
+@@ -278,7 +279,7 @@
+     from transformers import ProcessorMixin, PythonBackend, TokenizersBackend
+ 
+     try:
+-        processor = cached_get_processor(
++        processor = get_processor(
+             tokenizer.name_or_path,
+             processor_cls=(PythonBackend, TokenizersBackend, ProcessorMixin),
+             revision=revision,
+@@ -1062,8 +1063,10 @@
+         )
+ 
+         if self.tokenizer is not None:
++            # A copy for each render worker; the pool makes another one if the
++            # event loop needs one at the same time (~50 MiB each for 262k tokens).
+             maybe_make_thread_pool(
+-                self.tokenizer, config.model_config.renderer_num_workers + 1
++                self.tokenizer, config.model_config.renderer_num_workers
+             )
+ 
+     def _replace_executor(self) -> None:
+diff -ruN -x __pycache__ -x '*.so' a/vllm/tokenizers/hf.py b/vllm/tokenizers/hf.py
+--- a/vllm/tokenizers/hf.py
++++ b/vllm/tokenizers/hf.py
+@@ -105,7 +105,17 @@
+     return tokenizer
+ 
+ 
+-def get_cached_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
++class _SharedVocab(dict[str, int]):
++    """The cached vocab of a tokenizer, shared by its copies instead of
++    being recomputed or deep-copied for each (~35 MiB for 262k tokens)."""
++
++    def __deepcopy__(self, memo: dict) -> "_SharedVocab":
++        return self
++
++
++def get_cached_tokenizer(
++    tokenizer: HfTokenizer, vocab: _SharedVocab | None = None
++) -> HfTokenizer:
+     """By default, transformers will recompute multiple tokenizer properties
+     each time they are called, leading to a significant slowdown.
+     This proxy caches these properties for faster access.
+@@ -114,7 +124,7 @@
+ 
+     tokenizer_all_special_ids = tokenizer.all_special_ids
+     tokenizer_all_special_tokens = tokenizer.all_special_tokens
+-    tokenizer_vocab = tokenizer.get_vocab()
++    tokenizer_vocab = _SharedVocab(tokenizer.get_vocab()) if vocab is None else vocab
+     tokenizer_len = len(tokenizer)
+     # The underlying tokenizer class could be a specific backend,
+     # which does not always implement is_fast in Transformers
+@@ -160,7 +170,7 @@
+             return tokenizer_len
+ 
+         def __reduce__(self):
+-            return get_cached_tokenizer, (tokenizer,)
++            return get_cached_tokenizer, (tokenizer, tokenizer_vocab)
+ 
+     CachedTokenizer.__name__ = f"Cached{tokenizer.__class__.__name__}"
+ 
+@@ -223,4 +233,12 @@
+             }
+             tokenizer.add_special_tokens(special_tokens_map)
+ 
++        if isinstance(tokenizer, TokenizersBackend):
++            # The BPE tokenizers of transformers (e.g. GemmaTokenizer) keep the
++            # vocab and merges of tokenizer.json in Python after building the
++            # Rust tokenizer from them: ~150 MiB for a vocab of 262k tokens.
++            for attr in ("_vocab", "_merges"):
++                if hasattr(tokenizer, attr):
++                    setattr(tokenizer, attr, None)
++
+         return get_cached_tokenizer(tokenizer)
 diff -ruN -x __pycache__ -x '*.so' a/vllm/utils/cpu_resource_utils.py b/vllm/utils/cpu_resource_utils.py
 --- a/vllm/utils/cpu_resource_utils.py
 +++ b/vllm/utils/cpu_resource_utils.py
@@ -504,6 +619,38 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/engine/core.py b/vllm/v1/engine/cor
  
              # Initialize fault tolerance settings.
              self.enable_fault_tolerance = (
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/engine/utils.py b/vllm/v1/engine/utils.py
+--- a/vllm/v1/engine/utils.py
++++ b/vllm/v1/engine/utils.py
+@@ -302,6 +302,14 @@
+         # the config before each proc.start() works because the spawn method
+         # pickles process args at start() time, sequentially per rank.
+         user_assigned_gpu_ids = vllm_config.parallel_config.assigned_physical_gpu_ids
++        # The engine core process runs the CPU worker itself with the UniProc
++        # executor (VLLM_CPU_WORKER_IN_ENGINE_CORE): give it the OpenMP thread
++        # binding that the MP executor gives to its worker processes.
++        cpu_omp_manager = None
++        if current_platform.is_cpu() and issubclass(executor_class, UniProcExecutor):
++            from vllm.utils.ompmultiprocessing import OMPProcessManager
++
++            cpu_omp_manager = OMPProcessManager(vllm_config)
+         try:
+             with _configure_uniproc_startup_threads(executor_class, local_engine_count):
+                 for proc, local_dp_rank in zip(self.processes, local_dp_ranks):
+@@ -319,7 +327,12 @@
+                             vllm_config, local_dp_rank, user_assigned_gpu_ids
+                         )
+ 
+-                    with numa_utils.configure_subprocess(
++                    cpu_omp_envs = (
++                        cpu_omp_manager.configure_omp_envs(0, 0)
++                        if cpu_omp_manager is not None
++                        else contextlib.nullcontext()
++                    )
++                    with cpu_omp_envs, numa_utils.configure_subprocess(
+                         # EngineCore itself does not have a TP/PP-local rank.
+                         # set_assigned_physical_gpu_ids_for_dp_rank() populates
+                         # the logical-to-physical mapping for this DP
 diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/sample/ops/topk_topp_sampler.py b/vllm/v1/sample/ops/topk_topp_sampler.py
 --- a/vllm/v1/sample/ops/topk_topp_sampler.py
 +++ b/vllm/v1/sample/ops/topk_topp_sampler.py
@@ -555,6 +702,47 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/sample/ops/topk_topp_sampler.py b/v
  def apply_top_k_only(logits: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
      """Apply top-k mask to the logits.
  
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/structured_output/__init__.py b/vllm/v1/structured_output/__init__.py
+--- a/vllm/v1/structured_output/__init__.py
++++ b/vllm/v1/structured_output/__init__.py
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++import functools
+ import multiprocessing
+ from collections.abc import Iterable, Sequence
+ from concurrent.futures import Future, ThreadPoolExecutor
+@@ -28,6 +29,7 @@
+     import torch
+ 
+     from vllm.reasoning import ReasoningParser
++    from vllm.tokenizers import TokenizerLike
+     from vllm.v1.request import Request
+ else:
+     torch = LazyLoader("torch", globals(), "torch")
+@@ -95,9 +97,6 @@
+             # of CPUs.
+             max_workers = max(1, (multiprocessing.cpu_count() + 1) // 2)
+             self.executor = ThreadPoolExecutor(max_workers=max_workers)
+-            self.tokenizer = cached_tokenizer_from_config(
+-                model_config=self.vllm_config.model_config
+-            )
+             reasoning_parser_plugin = (
+                 self.vllm_config.structured_outputs_config.reasoning_parser_plugin
+             )
+@@ -116,6 +115,12 @@
+             self.vllm_config.structured_outputs_config.enable_in_reasoning
+         )
+ 
++    @functools.cached_property
++    def tokenizer(self) -> "TokenizerLike":
++        # Loaded on the first structured output request instead of at startup:
++        # a tokenizer of a 262k vocab takes ~0.3 GiB of memory.
++        return cached_tokenizer_from_config(model_config=self.vllm_config.model_config)
++
+     def _get_reasoner(self, request: "Request") -> "ReasoningParser | None":
+         structured_req = request.structured_output_request
+         if structured_req is None or self.reasoner_cls is None:
 diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.py b/vllm/v1/worker/cpu/standalone_model_runner.py
 --- a/vllm/v1/worker/cpu/standalone_model_runner.py
 +++ b/vllm/v1/worker/cpu/standalone_model_runner.py
@@ -598,7 +786,23 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
          time_after_load = time.perf_counter()
  
          self.model_memory_usage = m.consumed_memory
-@@ -330,7 +347,11 @@
+@@ -296,11 +313,13 @@
+                 self.device,
+                 logprobs_mode=self.model_config.logprobs_mode,
+             )
++            # The scheduler's bitmask has a row for each drafted token too
++            mask_stride = self.decode_query_len + self.num_speculative_steps
+             self.structured_outputs_worker = CPUStructuredOutputsWorker(
+-                max_num_logits=self.max_num_reqs * self.decode_query_len,
++                max_num_logits=self.max_num_reqs * mask_stride,
+                 vocab_size=self.vocab_size,
+                 device=self.device,
+-                mask_stride=self.decode_query_len,
++                mask_stride=mask_stride,
+             )
+ 
+         if self.is_pooling_model and self.is_last_pp_rank:
+@@ -330,7 +349,11 @@
          return self.model
  
      def get_draft_model(self) -> torch.nn.Module | None:
@@ -611,7 +815,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
  
      def reload_weights(
          self,
-@@ -404,6 +425,8 @@
+@@ -404,6 +427,8 @@
                  self.vllm_config,
                  self.device,
              )
@@ -620,7 +824,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
  
          self.block_tables = CPUBlockTables(
              block_sizes=block_sizes,
-@@ -580,6 +603,10 @@
+@@ -580,6 +605,10 @@
      def warming_up_model(self) -> None:
          logger.info("Warming up model for the compilation...")
          self.profile_run()
@@ -631,7 +835,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
          logger.info("Warming up done.")
  
      def reset_mm_cache(self) -> None:
-@@ -678,6 +705,11 @@
+@@ -678,6 +707,11 @@
              if self.is_last_pp_rank and new_req_data.sampling_params is not None:
                  assert self.sampler is not None
                  self.sampler.add_request(req_index, new_req_data.sampling_params)
@@ -643,7 +847,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
                  assert self.prompt_logprobs_worker is not None
                  self.prompt_logprobs_worker.add_request(
                      req_id, req_index, new_req_data.sampling_params
-@@ -809,6 +841,28 @@
+@@ -809,6 +843,28 @@
              num_reqs + 1, dtype=torch.int32, device=self.device
          )
          cu_num_logits_np = cu_num_logits.numpy()
@@ -672,7 +876,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
  
          query_start_loc = self.input_buffers.query_start_loc[: num_reqs + 1]
          query_start_loc_np = query_start_loc.numpy()
-@@ -841,9 +895,11 @@
+@@ -841,9 +897,11 @@
              query_start_loc,
              seq_lens,
              self.req_states.prefill_len,
@@ -686,7 +890,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
              self.model_state.num_new_sampled_tokens_per_step,
          )
  
-@@ -912,6 +968,7 @@
+@@ -912,6 +970,7 @@
              input_batch.positions,
              num_tokens_padded=input_batch.num_tokens_after_padding,
          )
@@ -694,7 +898,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
          return block_tables, slot_mappings
  
      def prepare_dummy_attn(
-@@ -948,7 +1005,29 @@
+@@ -948,7 +1007,29 @@
              )
  
          assert self.sampler is not None
@@ -725,7 +929,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
          return sampler_output, sampler_output.num_sampled, sampler_output.num_rejected
  
      def postprocess_sampled(
-@@ -1031,6 +1110,7 @@
+@@ -1031,6 +1112,7 @@
          )
          num_active_loras = 0
          if dummy_run:
@@ -733,7 +937,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
              input_batch = InputBatch.make_dummy(
                  num_reqs,
                  num_tokens,
-@@ -1262,6 +1342,23 @@
+@@ -1262,6 +1344,23 @@
              input_batch.query_start_loc,
          )
  
@@ -757,6 +961,22 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
          model_runner_output.ec_connector_output = ec_connector_output
          if (
              envs.VLLM_RAISE_ON_LOGIT_NANS
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/warmup.py b/vllm/v1/worker/cpu/warmup.py
+--- a/vllm/v1/worker/cpu/warmup.py
++++ b/vllm/v1/worker/cpu/warmup.py
+@@ -170,7 +170,11 @@
+                 grammar_output = GrammarOutput(
+                     structured_output_request_ids=req_ids,
+                     grammar_bitmask=np.full(
+-                        (len(req_ids) * decode_query_len, bitmask_width),
++                        (
++                            len(req_ids)
++                            * (decode_query_len + model_runner.num_speculative_steps),
++                            bitmask_width,
++                        ),
+                         fill_value=-1,
+                         dtype=np.int32,
+                     ),
 diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu_worker.py b/vllm/v1/worker/cpu_worker.py
 --- a/vllm/v1/worker/cpu_worker.py
 +++ b/vllm/v1/worker/cpu_worker.py

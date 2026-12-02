@@ -5,7 +5,8 @@ LPDDR5X). vLLM has no backend for the Adreno 750 GPU (see
 [Alternative inference engines](../llama-cpp-frame/README.md#alternative-inference-engines)), so this runs on the
 CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container](vllm.container)) from the image of
 [Dockerfile](Dockerfile): vLLM's official arm64 CPU image (v0.34.0) with [vllm-cpu.patch](vllm-cpu.patch).
-The settings are in [config.yaml](config.yaml). Measured on 2026-11-27, 2026-11-29, 2026-11-30 and 2026-12-01.
+The settings are in [config.yaml](config.yaml). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01 and
+2026-12-02.
 Since 2026-12-01, the matrix multiplications of prompts and the attention of their layers without a sliding window run
 on the GPU through Vulkan shaders of this repository ([vulkan_gemm](vulkan_gemm/README.md)); decoding stays on the
 CPU, with speculative decoding by Google's MTP drafter ([MTP](#speculative-decoding-with-the-mtp-drafter-2026-12-01)).
@@ -15,7 +16,7 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with 2 tokens | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.6-8.8 GiB (the GPU shares the weights; ~1.1-1.4 GiB `MemAvailable` left during a 47k-token prompt) | 21.9-23.9 t/s (greedy), chat 15.3-15.9 t/s, edits 20.4-21.6 t/s; 13.4-14.3 t/s at 6.4k, 12.5 t/s at 16k, 11.1 t/s at 40k and 10.7-11.2 t/s at 47k tokens of context | 191-195 t/s (2048 tokens, GPU); 175 t/s at 16k, 155 t/s for a 40k-token prompt, 150 t/s for 47k | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k), but **llama.cpp needs ~3 GiB less memory** (64k context in 6.4 GiB) and answered more retrieval questions correctly |
+| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with 2 tokens | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 7.5 GiB (two Python processes; the GPU shares the weights; ~2.2-2.3 GiB `MemAvailable` left during a 47k-token prompt) | 21.9-23.9 t/s (greedy), chat 15.1-15.9 t/s, edits 20.3-21.6 t/s; 13.2-14.3 t/s at 6.4k, 11.9-12.5 t/s at 16k, 10.9-11.1 t/s at 40k and 10.3-11.2 t/s at 47k tokens of context | 191-195 t/s (2048 tokens, GPU); 171-175 t/s at 16k, 150-155 t/s for a 40k-token prompt, 141-150 t/s for 47k | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k), but **llama.cpp needs ~1 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB) and answered more retrieval questions correctly |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
@@ -24,20 +25,25 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 - Since 2026-12-01 (MTP and the prompts on the GPU), vLLM chats faster than llama.cpp on the GPU (15.3-15.9 vs
   14.1 t/s) and processes long prompts faster (16k tokens: 175 vs 133 t/s; short prompts 191-195 vs 216-228 t/s),
-  but needs ~3 GiB more memory for a smaller context (49k vs 64k tokens) and answers fewer retrieval questions
-  correctly (81-83 vs 85 of 88). [../llama-cpp-frame](../llama-cpp-frame) remains the choice next to VR games and
-  for long contexts; this configuration is the faster one when the memory is free. Run only one of the two. Before
-  MTP, vLLM generated 10.4 t/s (chat 9.6 t/s).
+  but needs ~1 GiB more memory (~3 GiB before 2026-12-02) for a smaller context (49k vs 64k tokens) and answers
+  fewer retrieval questions correctly (81-83 vs 85 of 88). [../llama-cpp-frame](../llama-cpp-frame) remains the
+  choice next to VR games and for long contexts; this configuration is the faster one when the memory is free. Run
+  only one of the two. Before MTP, vLLM generated 10.4 t/s (chat 9.6 t/s).
 - It needed a checkpoint and two patches: vLLM's arm64 CPU build runs int4 weights only with KleidiAI's W4A8 kernel
   (int8 activations per token), quantized embeddings have no CPU lookup, and the repacked weights kept the memory of
   the unpacked ones. See [Getting it to run](#getting-it-to-run-2026-11-27).
 - vLLM's prompt processing on the CPU (KleidiAI's int8 GEMMs) is 2.6x faster than llama.cpp's CPU backend (68.6 vs
   26 t/s), and for very long prompts on par with llama.cpp on the GPU, whose ubatch is limited to 128 to avoid GPU
   hangs (47.5k tokens at 51.5 t/s vs 64k at 41.6 t/s). With the GPU (2026-12-01), 47k tokens take 149 t/s.
-- Memory is the limit: three processes with ~1 GiB of runtime each, plus the weights (~4.6 GiB), the KV cache and
-  the MTP drafter (~0.65 GiB in all), leave ~1.1-1.4 GiB of `MemAvailable` during a 47k-token prompt with SteamVR
-  running (~1.8 GiB without MTP), less than the 3 GiB that the llama.cpp presets keep free. Do not run it with a VR
-  game.
+- Memory is the limit: besides the weights (~4.6 GiB), the KV cache and the MTP drafter, the Python processes take
+  ~1.5 GiB (two since 2026-12-02: the API server ~0.7 GiB, and the runtime of the engine core with the worker), while
+  llama-server is a single C++ process. ~2.2 GiB of `MemAvailable` are left during a 47k-token prompt with SteamVR
+  running, less than the 3 GiB that the llama.cpp presets keep free. Do not run it with a VR game.
+- 2026-12-02 ([Memory](#memory-of-the-python-processes-2026-12-02)): the processes use 1.3 GiB less (4.8 vs
+  6.1 GiB) at the same speed: the API server held four copies of the 262k-token tokenizer (with its vocab and merges
+  in Python, ~1.3 -> 0.7 GiB), the engine core one more that only structured outputs need, and the worker now runs in
+  the engine core process (two processes instead of three, -0.5 GiB). Python 3.14 and free-threaded 3.14t would use
+  more memory, not less. Structured outputs with MTP crashed the engine core; fixed.
 - 2026-11-29 ([Improvements](#improvements-2026-11-29)): vLLM's CPU sampler sorted all 262144 logits for every
   token (24 ms); applying the top-k first made chat 13 % faster (9.6 vs 8.5 t/s). An FP8 KV cache, ported to Arm
   ([cpu_attn_quant](cpu_attn_quant/README.md)), halves the KV memory at the same generation speed, but prompts were up to
@@ -796,6 +802,105 @@ minimum `MemAvailable` during the run was 1143 MiB (1360 MiB in the earlier run 
 - **Proposing the FP8 and int8 KV caches of [cpu_attn_quant](cpu_attn_quant/README.md) to vLLM:** an upstream pull
   request is a decision for the owner of this repository, not done here.
 
+## Memory of the Python processes (2026-12-02)
+
+Why did vLLM need ~3 GiB more than llama.cpp (8.6-8.8 vs 6.4 GiB)? With MTP, the server ran three processes: the API server (HTTP,
+chat template, tokenization, detokenization), the engine core (scheduler) and the worker (the model). After a
+benchmark, their anonymous memory and swap (`/proc/PID/smaps_rollup`; `MemAvailable` alone misleads, as the system
+swaps part of the server out):
+
+| Process | Before | After |
+|---|---|---|
+| API server | 1286 MiB | 711-768 MiB |
+| Engine core | 739 MiB | - (the worker is in the same process) |
+| Worker | 4097 MiB | 4085-4203 MiB (engine core and worker) |
+| Total | 6122-6147 MiB | 4807-4848 MiB |
+
+Besides these, Turnip's GEM buffers (shmem) hold the int4 linear weights and the KV cache in Vulkan memory (~2.9 GB),
+shared by the GPU and the CPU, the same as before.
+
+**What the API server held.** A `tracemalloc` snapshot of the real API server (with a stub engine core, so that
+the snapshot fits in the memory) and a search of its large objects found four copies of Gemma 4's tokenizer (262144
+tokens, 514906 merges):
+
+- `ModelConfig` loads the tokenizer (`cached_tokenizer_from_config`) for a multimodal check; the renderer copies it,
+  makes its thread pool of `renderer_num_workers + 1` deep copies, and loads the whole HF processor (`AutoProcessor`:
+  another tokenizer, the image and audio processors) only to read the chat template, and caches the processor.
+- Each of transformers' `GemmaTokenizer`s keeps the vocab and merges parsed from `tokenizer.json` in Python
+  (`_vocab`, `_merges`: ~155 MiB) after building the Rust tokenizer from them, which never uses them again.
+- Every copy of vLLM's `CachedTokenizer` recomputed `get_vocab()` (`__reduce__` calls `get_cached_tokenizer` again):
+  five dicts of 262144 tokens, ~35 MiB each.
+- The Rust tokenizer itself is ~54 MiB per copy. Loading one tokenizer in a bare process takes ~375 MiB.
+
+vllm-cpu.patch frees `_vocab` and `_merges` after loading (`tokenizers/hf.py`), shares the cached vocab between the
+copies, keeps only the chat template of the processor (not the processor), and starts the renderer's pool with one
+copy per render worker (it makes another one when the event loop needs one at the same time). The engine core loaded
+a tokenizer too, only for structured outputs: it is now loaded with the first such request. In a stub API server
+(the same configuration, idle): 1317 MiB -> 928 (`_vocab`/`_merges`, no cached processor) -> 782 (shared vocab) ->
+728 MiB (one pool copy).
+
+**Two processes instead of three.** vLLM's CPU platform forces a separate worker process, because the OpenMP
+binding (`VLLM_CPU_OMP_THREADS_BIND`) is set in the environment of the worker process when it is started.
+vllm-cpu.patch lets `distributed-executor-backend: uni` stand with `VLLM_CPU_WORKER_IN_ENGINE_CORE=1` and gives the
+engine core process that environment instead, so the worker runs in the engine core (its OpenMP threads on CPUs 3-7
+as before). -0.5 GiB (the engine core's own copy of the runtime), and the engine core no longer polls the worker. The
+API server stays separate: in one process (`VLLM_ENABLE_V1_MULTIPROCESSING=0`), generation was 25 % slower
+(2026-11-27).
+
+**Fewer packages.** The vision, audio and video packages (torchvision, torchaudio, torchcodec, PyAV, OpenCV) are not
+used without the towers, but vLLM and transformers import them when installed: the Dockerfile uninstalls them,
+~30 MiB less in each process (API server 736 vs 768 MiB, engine core 4177 vs 4203 MiB after the same requests). The
+chat template then comes from the tokenizer instead of the processor; both read `chat_template.jinja`, and three
+test prompts gave the same tokens.
+
+**The same speed** (in the same conditions, one after the other; `bench_http.py` with depth 6400 and 47000):
+
+| Test | Three processes (before) | Two processes, tokenizer fixes |
+|---|---|---|
+| Generation (256 tokens) | 22.8 t/s | 22.7 t/s |
+| Chat | 15.1 t/s | 15.1 t/s |
+| 6.4k tokens of context | prompt 174.8 t/s, generation 13.4 t/s | prompt 178.4 t/s, generation 13.2 t/s |
+| 47k tokens of context | prompt 140.4 t/s, generation 10.4 t/s | prompt 141.0 t/s, generation 10.3 t/s |
+| Edit | 20.7 t/s | 20.3 t/s |
+| Minimum `MemAvailable` (whole run) | 1521 MiB | 2165 MiB |
+| Peak memory of the container | 5369 MiB | 4889 MiB |
+
+**Final benchmark** of the image built from this repository with [config.yaml](config.yaml) and the environment
+of [vllm.container](vllm.container): the server took 7.5 GiB of `MemAvailable` (8.6-8.8 GiB on 2026-12-01), and the
+minimum during the whole run, with the 40k- and 47k-token prompts, was 2.29 GiB (1.14-1.36 GiB on 2026-12-01).
+Generation 23.0 t/s, prompts 193.2 t/s (2048 tokens), chat 15.3 t/s, edits 20.6 t/s; 6.4k tokens of context:
+prompt 181.1 t/s, generation 13.2 t/s; 16k: 170.8 / 11.9 t/s; 40k: 149.9 / 10.9 t/s; 47k: 146.8 / 10.6 t/s. Chat,
+tool calls, a JSON schema and three concurrent requests worked, with no errors in the log.
+
+**A bug found on the way:** with MTP, a request with structured outputs (a JSON schema, `tool_choice: required`)
+crashed the engine core (`assert grammar_bitmask.shape[0] == len(mapping)`): the scheduler sends a bitmask row for
+each drafted token too, and the standalone runner expected one per request. Fixed in vllm-cpu.patch (the runner and
+its warm-up). `tool_choice: required` still allows an answer without a tool call with Gemma 4's parser, with or
+without MTP.
+
+**Not done:**
+
+- **Python 3.14 or free-threaded 3.14t** (the image has 3.12.16): PyTorch 2.14 has aarch64 CPU wheels for both,
+  and all the other packages have 3.14 wheels; for 3.14t, seven have none (safetensors, outlines-core, OpenCV, grpcio,
+  orjson, google-crc32c, oss-harmony), and vLLM's `_C` and this image's extensions are `abi3` builds, which a
+  free-threaded Python cannot load. Neither uses less memory. In bare processes (`import torch`, transformers and
+  Gemma 4's tokenizer):
+
+  | Python | `import torch` | + transformers | + the tokenizer |
+  |---|---|---|---|
+  | 3.12.3 | 144-156 MiB | 169-186 MiB | 545-562 MiB |
+  | 3.14.10 | 154-169 MiB | 182-203 MiB | 566-589 MiB |
+  | 3.14.10 free-threaded | 177-199 MiB | 211-236 MiB | 888-908 MiB |
+
+  Without the GIL, the API server could share a process with the engine core without slowing down the generation,
+  which would save another ~0.3-0.4 GiB (the API server's copy of the runtime). But free-threaded Python takes more
+  memory per process than that saves, and it would need vLLM and its dependencies rebuilt.
+- **Importing less:** of the API server's ~7000 modules, PyTorch takes 143 MiB, `torch._dynamo` and
+  `torch._inductor` (with sympy and networkx, imported by `vllm.config.compilation`) 67 MiB, `vllm.config` 71 MiB and
+  the API server's modules 129 MiB. The engine core needs the compiler for the worker, and making vLLM's imports lazy
+  in the API server would be a large patch for ~67 MiB. boto3 (8 MiB, through `runai_model_streamer`) and
+  OpenTelemetry with gRPC (7 MiB) are small.
+
 ## Not tried
 
 The open work, including what was not tried, is in [TODO.md](TODO.md).
@@ -814,8 +919,13 @@ GPUS=none CACHE_VOLUME=vllm-frame-cache DOCKER_ARGS="-v $PWD/patched/vllm:/opt/v
 ```
 
 or with the built image (`podman build -t vllm-frame -f vllm-frame/Dockerfile .` in the root of the repository) and without the mount
-(with the GPU: `--device /dev/dri --group-add keep-groups -e VLLM_FRAME_VK=1` in `DOCKER_ARGS`). A watchdog script removed
-the test container when `MemAvailable` fell below 1.5 GiB. The same variants were compared one after another, with
+(with the GPU: `--device /dev/dri --group-add keep-groups -e VLLM_FRAME_VK=1` in `DOCKER_ARGS`; since 2026-12-02 also
+`-e VLLM_CPU_WORKER_IN_ENGINE_CORE=1`, as in [vllm.container](vllm.container)). A watchdog script removed
+the test container when `MemAvailable` fell below 1.5 GiB (0.7 GiB in the later tests).
+The memory of each process (2026-12-02): `Anonymous` and `Swap` of `/proc/PID/smaps_rollup` for the processes of
+`podman top vllm-test hpid`; the API server's Python objects with `tracemalloc` and `gc` (after `gc.unfreeze()`, as
+vLLM freezes its heap after startup) through a `sitecustomize.py` mounted into the image, with a stub
+`EngineCoreClient` so that no model is loaded. The same variants were compared one after another, with
 the CPU below 60 °C before each start. `VLLM_CPU_KVCACHE_SPACE` must be left out, not set empty, for
 `kv-cache-memory-bytes` to apply (vLLM parses it as an integer whenever it is set).
 

@@ -406,10 +406,16 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
 - **BF16, not FP16:** generation 9.7 vs 5.2 t/s (KleidiAI's grouped int4 kernel needs BF16 scales anyway).
 - **Threads:** only the big cores (`VLLM_CPU_OMP_THREADS_BIND`): 5 cores 10.6 t/s, 6 cores 9.7, 4 cores 4.7 (FP16),
   all 8 including the 2 little cores 1.8 t/s (every step waits for the slowest thread).
-- **Memory:** each of the three processes (API server, engine core, worker) holds ~0.7-1.2 GiB besides the model.
+- **Memory:** each of the three processes (API server, engine core, worker) holds ~0.7-1.3 GiB besides the model.
   `TCMALLOC_AGGRESSIVE_DECOMMIT=true` (the image preloads tcmalloc) saved 0.7 GiB; one process
   (`VLLM_ENABLE_V1_MULTIPROCESSING=0`, `distributed-executor-backend: uni`) 0.5 GiB more but cost 25 % of the
-  generation speed. `max-num-batched-tokens` sizes the sliding-window KV cache: 1 GiB held 47k/42k/35k/26k tokens
+  generation speed. Two processes (2026-12-02: the worker in the engine core process, which vLLM's CPU platform
+  forbids because the OpenMP binding is set in the worker process's environment; `vllm-cpu.patch` gives it to the
+  engine core with `VLLM_CPU_WORKER_IN_ENGINE_CORE=1`): -0.5 GiB at the same speed. Most of the API server's memory
+  was tokenizers (see Images and patches); with the fixes, the processes of the Frame use 4.8 instead of 6.1 GiB.
+  Python 3.14 used 10-25 MiB more than 3.12 per process, free-threaded 3.14t ~340 MiB more with Gemma 4's tokenizer
+  (and vLLM's `abi3` extensions cannot load in it). Uninstalling torchvision, torchaudio, torchcodec, PyAV and OpenCV
+  (unused without vision and audio towers, but imported when present) saves ~30 MiB per process. `max-num-batched-tokens` sizes the sliding-window KV cache: 1 GiB held 47k/42k/35k/26k tokens
   with 512/1024/2048/4096 at equal speed. The KV tokens also grow with `max-model-len` (58k at 36864, 60k at 49152).
 - **Speculative decoding without Triton (2026-12-01):** the standalone CPU model runner (Arm) has none upstream, and
   `triton-cpu` could not compile the regular runner's sampling kernels. [`cpu_mtp.py`](../agx_ai/vllm/frame/cpu_mtp.py)
@@ -492,6 +498,15 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
 - gfx906 (`vllm-gfx906.patch`): exllama `gptq_gemm` allocated a K x N scratch buffer on every call (2.4 GiB for the
   Qwen lm_head); the patch chunks only matrices with scratch above 512 MiB (chunking everything above 64 MiB cost
   40 % tg).
+- **Host RAM of the API server (v0.34, 2026-12-02):** it holds four copies of the tokenizer, ~1.3 GiB for Gemma 4's
+  262k-token vocabulary: the renderer's thread pool deep-copies it `renderer_num_workers + 1` times, the chat
+  template is read by loading the whole HF processor (with its own tokenizer) and caching it, transformers'
+  `GemmaTokenizer` keeps the vocab and merges of `tokenizer.json` in Python (~155 MiB) after building the Rust
+  tokenizer, and every copy of `CachedTokenizer` recomputes `get_vocab()` (~35 MiB). The engine core loads one more,
+  only for structured outputs. Fixed only in
+  [`../vllm-frame/vllm-cpu.patch`](../vllm-frame/vllm-cpu.patch) (API server 1.3 -> 0.7 GiB, see
+  [Memory](../vllm-frame/README.md#memory-of-the-python-processes-2026-12-02)); the GPU servers have RAM to spare,
+  but the same changes would apply to `vllm.patch`.
 
 ## Power and the host
 
@@ -751,7 +766,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
   long prompts with Qwen on the Radeon VII, prompt processing on the MX150 (Pascal; E2B 658 vs. 286-315 t/s, 26B-A4B 83
   vs. 78 t/s at 4k tokens) and 26B-A4B's context there (26624 vs. 16384 tokens), CPU-only machines (on the Frame's Arm
-  CPU, llama.cpp on the GPU fits 64k instead of 49k tokens of context of Gemma 4 E4B in 6.4 instead of ~8.7 GiB; but
+  CPU, llama.cpp on the GPU fits 64k instead of 49k tokens of context of Gemma 4 E4B in 6.4 instead of 7.5 GiB; but
   since 2026-12-01 vLLM with MTP and its prompts on the GPU chats faster, 15.9 vs 14.1 t/s, and processes long prompts
   faster, 173 vs 133 t/s at 16k tokens).
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with

@@ -1,5 +1,5 @@
 # Podman Quadlet unit of vLLM on the CPU of the Steam Frame (agx-frame), serving Gemma 4 E4B QAT. See README.md.
-# With MTP (config.yaml), it chats faster than llama.cpp on the GPU (../llama-cpp-frame), which needs ~3 GiB less
+# With MTP (config.yaml), it chats faster than llama.cpp on the GPU (../llama-cpp-frame), which needs ~1 GiB less
 # memory; run only one of the two, as both together do not fit in the memory. This unit is therefore not started at
 # login (no [Install] section). The MTP drafter is read from ~/.cache/vllm-models (see config.yaml).
 #
@@ -34,8 +34,13 @@ AddDevice=/dev/dri
 GroupAdd=keep-groups
 # The image preloads tcmalloc, which otherwise keeps freed memory: -0.7 GiB.
 Environment=TCMALLOC_AGGRESSIVE_DECOMMIT=true
+# The worker in the engine core process (distributed-executor-backend: uni in config.yaml), two processes instead of
+# three: ~0.5 GiB less memory at the same speed (vllm-cpu.patch; without it, vLLM forces a separate worker process on
+# the CPU).
+Environment=VLLM_CPU_WORKER_IN_ENGINE_CORE=1
 # Options of vllm-cpu.patch that did not help (2026-11-29; see README.md):
 # The API server and the engine core process (which polls ~80 % of a core) off the cores of the worker: no faster.
+# With the worker in the engine core (VLLM_CPU_WORKER_IN_ENGINE_CORE), this pins only the API server.
 # Environment=VLLM_CPU_FRONTEND_CPUS=0-2
 # The weights and the KV cache in transparent huge pages (madvise MADV_COLLAPSE): 1.9 of 5 GiB collapsed, no faster.
 # Environment=VLLM_CPU_HUGE_PAGES=1
