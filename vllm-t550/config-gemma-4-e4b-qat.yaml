@@ -1,6 +1,6 @@
 # vllm serve --config for Gemma 4 E4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117). Benchmarks: README.md
 #
-# Faster than llama.cpp on this GPU (text only, with the same context of 69632 tokens), thanks to the CUDA-core kernels of
+# Faster than llama.cpp on this GPU with the same context (69632 tokens), thanks to the CUDA-core kernels of
 # ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 and VLLM_CUDA_CORE_ATTN=1 in docker-compose.yml): at 30 W, chat 48.6 vs.
 # 39.5 t/s, prompt processing 706 vs. 262 t/s (with the fast prefill below), and at 16k tokens of context 557 vs.
 # 210 t/s (prompt) and 37.8 vs. 32.3 t/s (generation). Only loads without PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
@@ -15,10 +15,10 @@ served-model-name: google/gemma-4-e4b-qat
 dtype: float16
 # Images, video and audio (2026-12-02): the vision and audio towers (0.9 GiB in FP16) do not fit in the VRAM, so
 # their weights are in pinned RAM (cpu-offload-params below) and the GPU reads them over PCIe: an image of 1280x960
-# in 3.4-3.5 s, 6 s of speech in 1.8-2.5 s, a 4-second video (16 frames) in 12-14 s. Needs ../vllm/vllm.patch
-# (gemma4_mm.py: the towers in FP16 and offloadable) and VLLM_ENCODER_EMPTY_CACHE=1 (docker-compose.yml)
-# (README.md#images-video-and-audio-2026-12-02). For text only, with 12k more tokens of context:
-# language-model-only: true, and max-model-len 69632 with kv-cache-memory-bytes 650000000 below.
+# in 3.4-3.6 s, 6 s of speech in 1.8-2.5 s, a 4-second video (16 frames) in 12-14 s; chat 43-45 instead of 48-49 t/s
+# (partly a lower draft acceptance), prompts ~5 % slower. Needs ../vllm/vllm.patch (gemma4_mm.py: the towers in FP16
+# and offloadable) and VLLM_ENCODER_EMPTY_CACHE=1 (docker-compose.yml), without which Windows froze
+# (README.md#images-video-and-audio-2026-12-02). language-model-only: true leaves the towers out.
 limit-mm-per-prompt: {"image": 4, "video": 1, "audio": 1}
 # No cache of processed images in the API server (it would take RAM; the prefix cache still skips the towers for an
 # image that is already in the context).
@@ -30,16 +30,15 @@ offload-backend: uva
 cpu-offload-gb: 10
 cpu-offload-params: [embed_tokens, embed_tokens_per_layer, vision_tower, audio_tower]
 
-# The model takes 2.83 GiB on the GPU (with the drafter); 0.55 GB of int8 KV hold 58411 tokens. Without the towers,
-# 0.65 GB (70826 tokens, max-model-len 69632) peaked at 3805-3855 MiB, at the limit of what WDDM keeps in VRAM. The
-# towers add ~0.1 GiB of VRAM that stays after their first use (kernels and workspaces outside PyTorch's allocator),
-# and the full KV cache with them froze Windows during a 32k-token prompt (2026-12-02): do not raise the KV cache.
+# The model takes 2.83 GiB on the GPU (with the drafter); 0.65 GB of int8 KV hold 70826 tokens. Peak 3849-3853 MiB in
+# the benchmarks with the towers (3805-3855 MiB without them), at the limit of what WDDM keeps in VRAM: do not raise
+# the KV cache. 0.55 GB (max-model-len 57344) peaked at 3717-3741 MiB, with chat 47-48 t/s.
 # Of the KV cache, only the 4 global layers that own their KV grow with the context (8.3 KB per token); each of the
 # 5 groups of sliding-window layers reserves its window plus the tokens in flight (2 x max-num-batched-tokens with
 # async scheduling) in pages of the global layers' size. Prefill chunks of 512 instead of 2048 tokens therefore leave
 # room for 13k more tokens of context, and prompt processing was not slower (403 vs. 380 t/s at 4096 tokens).
-max-model-len: 57344
-kv-cache-memory-bytes: 550000000
+max-model-len: 69632
+kv-cache-memory-bytes: 650000000
 gpu-memory-utilization: 0.78
 kv-cache-dtype: int8_per_token_head
 # The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/vllm.patch for this

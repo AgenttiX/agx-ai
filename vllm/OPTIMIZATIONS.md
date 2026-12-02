@@ -64,7 +64,8 @@ What has given the largest gains, roughly in order:
 - **The vision tower**: `language-model-only: true` (Qwen 0.9 GiB ≈ 25k tokens, Gemma 1.1 GiB ≈ 45k), or better, the
   CPU vision towers below, or for Gemma 4 E2B/E4B the towers' weights in pinned RAM (`cpu-offload-params:
   [vision_tower, audio_tower]`, UVA, `vllm.patch`): computed on the GPU, an image 1280x960 in 3.4-3.5 s with E4B
-  on the T550 (E2B with the towers in VRAM 3.0-3.2 s). The towers' first use still leaves ~0.1 GiB more in use (kernels and workspaces), so leave a margin.
+  on the T550 (E2B with the towers in VRAM 3.0-3.2 s). Return the encoder's cached memory to the driver (`VLLM_ENCODER_EMPTY_CACHE=1`):
+  without it, its activations stayed reserved on top of a long prompt, and Windows froze at the VRAM limit.
 - **Smaller embeddings and lm_head:** quantized (int4/int8, see Quantization) or in pinned RAM
   (`cpu-offload-params: [embed_tokens]` with UVA; hyperqwen `EMBED_UVA=1`, flash-next `QWEN38_EMBED_UVA=1`: -1.18 GiB
   without a measurable speed cost). The usual int4 checkpoints of Qwen3.8-27B keep 2.4 GiB of BF16 embedding and

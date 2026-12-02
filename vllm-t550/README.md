@@ -35,7 +35,7 @@ the realistic generation speed with MTP.
 
 | Model | Context | VRAM (peak) | RAM (pinned) | tg: chat / at 16k / at 32k / at 64k | pp: 4096 tokens / at 16k / at 32k / at 64k | Notes |
 |---|---|---|---|---|---|---|
-| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill, vision and audio towers in RAM (2026-12-02) | 57344 | 3741 MiB | 4.2 GiB | **47.4 / 39.4 / 30.8 / 28.4 (54k)** t/s | **694 / 554 / 458 / 371 (54k)** t/s | The default. Images (1280x960 in 3.5 s), audio and video, with 12k tokens less context than text only, as the towers leave less VRAM ([below](#images-video-and-audio-2026-12-02)). Text only (`language-model-only`, 69632 tokens): 48.6 / 37.8 / 32.3 / 25.4 and 706 / 557 / 463 / 349 t/s, 3805 MiB. The fast prefill of the KV-shared layers: prompts 1.6-1.7 times as fast, generation within the noise ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); the earlier run without it: 47.4 / 38.7 / 34.0 / 27.4 and 438 / 345 / 288 / 217 t/s, 3860 MiB). **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
+| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill, vision and audio towers in RAM (2026-12-02) | 69632 | 3853 MiB | 4.2 GiB | **43.4-45.1 / 36.3 / 33.3 / 25.9** t/s | **683 / 548 / 458 / 338** t/s | The default. Images (1280x960 in 3.6 s), audio and video with the same context ([below](#images-video-and-audio-2026-12-02)); with 0.1 GB less KV cache (57344 tokens): 47.4 / 39.4 / 30.8 / 28.4 at 54k and 694 / 554 / 458 / 371 at 54k t/s, 3741 MiB. Text only (`language-model-only`): 48.6 / 37.8 / 32.3 / 25.4 and 706 / 557 / 463 / 349 t/s, 3805 MiB. The fast prefill of the KV-shared layers: prompts 1.6-1.7 times as fast, generation within the noise ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); the earlier run without it: 47.4 / 38.7 / 34.0 / 27.4 and 438 / 345 / 288 / 217 t/s, 3860 MiB). **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill, vision and audio towers on the GPU (2026-12-02) | 131072 (the model's maximum) | 3537-3625 MiB | 2.6 GiB | **75.6-81.1 / 58.5 / 52.8 / 39.1** t/s | **2251-2326 / 1449 / 1041 / 661** t/s | Images (1280x960 in 3.2 s, llama.cpp 6.0 s), audio and video with the same context ([below](#images-video-and-audio-2026-12-02)); prompts ~7 % slower than text only (`language-model-only`: 83.0 / 62.1 / 47.4 / 40.0 and 2377 / 1504 / 1064 / 671 t/s, 2571 MiB). The fast prefill of the KV-shared layers: prompts 2.4-2.9 times as fast, generation within the noise, the same quality ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); without it: 77.8 / 62.1 / 49.6 / 38.2 and 781 / 549 / 411 / 275 t/s). The int4 lm_head: ~5 % faster generation at short contexts, 206 MiB less VRAM, the same quality ([below](#int4-lm_head-for-e2b-2026-12-02)). **Faster than llama.cpp** (same context, natively: chat 67.3, 51.5 / 41.5 / 30.5 t/s, pp 835 / 606 / 451 / 294 t/s), and since 2026-12-02 with images, video and audio too ([`../llama-cpp-t550`](../llama-cpp-t550/README.md#gemma-4-e2b-qat-2026-12-02): images only). With the int8 lm_head (exllama) in the same session: 74.2 / 58.9 / 49.9 / 39.0 and 846 / 590 / 443 / 291 t/s; v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling | 86016 | 3905 MiB | 11.6 GiB | **16.3-17.6 / 15.9-16.0 / 15.5 / 13.7** t/s | **374-385 / 289-297 / 235 / 172** t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe, prefills of up to 512 tokens split between the GPU and the CPU (first token after 0.2-2.4 instead of 0.5-2.6 s, [below](#prefills-split-between-the-gpu-and-the-cpu)); up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
 | 26B-A4B without async scheduling | 106496 | 3905 MiB | 11.6 GiB | 15.1 / 14.5 / 14.0 / 13.1 t/s | 361-386 / 277-299 / 229 / 168-182 t/s | 20k tokens more context for ~10 % slower generation ([below](#async-scheduling)); commented-out lines in the configuration |
@@ -281,14 +281,17 @@ images, 1 video and 1 audio clip per request, `mm-processor-cache-gb: 0`):
   with the same context (131072 tokens).
 - **E4B: the towers' weights in pinned RAM** (`cpu-offload-params: [..., vision_tower, audio_tower]`, UVA), read by
   the GPU over PCIe while it computes them, which needs ../vllm/vllm.patch, as vLLM offloads only the decoder layers.
-  An image of 1280x960 takes 3.4-3.5 s (E2B with the towers on the GPU: 3.0-3.2 s). E4B was already
-  at the limit of the VRAM, though. **With the full KV cache (69632 tokens), Windows froze** (screens stuck, a hard
-  reboot) during the 32k-token prompt of the benchmark, after the media tests: the towers' first use leaves ~0.1 GiB
-  more in use for good (the convolution and attention kernels and their workspaces, outside PyTorch's allocator;
-  3757 -> 3837 MiB in a later run), on top of the text-only peak of 3805-3855 MiB, and WDDM pages to system RAM
-  above ~3.7 GiB ([GPU memory under Windows](#gpu-memory-under-windows)). 0.1 GB less KV cache (0.55 GB, 58411 tokens,
-  context 57344) peaked at 3717-3741 MiB through a 54k-token prompt. For text only, the configuration describes how
-  to get the 69632 tokens back.
+  An image of 1280x960 takes 3.4-3.6 s (E2B with the towers on the GPU: 3.0-3.2 s). E4B was already
+  at the limit of the VRAM, though. **Before `VLLM_ENCODER_EMPTY_CACHE`, Windows froze** (screens stuck, a hard
+  reboot) during the 32k-token prompt of the benchmark, after the media tests: PyTorch kept the towers' activations
+  reserved (3713 -> 3811 MiB), and the long prompt's own peak came on top of them, while WDDM pages to system RAM
+  from ~3.7-3.8 GiB on ([GPU memory under Windows](#gpu-memory-under-windows)). With the cache released before and
+  after the encoder, the media tests still leave the VRAM at 3837 MiB (3757 before them; the kernels and workspaces
+  that the towers load stay), but the 16k-64k-token prompts that follow add nothing: the peak was 3849-3853 MiB in
+  three runs with the full KV cache (69632 tokens), the same as the text-only peak of 3805-3855 MiB, monitored by a
+  script that would have stopped the server above 3870 MiB. Chat was 43.4-45.1 t/s in three runs, against 47.4-48.3
+  with 0.1 GB less KV cache (57344 tokens, peak 3717-3741 MiB): partly the lower draft acceptance of these runs (51.5
+  vs. 55.6 %, ~4 %), maybe partly WDDM paging. The smaller KV cache is the choice if Windows becomes unstable.
 
 **Two changes in ../vllm/vllm.patch:**
 
@@ -312,7 +315,7 @@ images, 1 video and 1 audio clip per request, `mm-processor-cache-gb: 0`):
 | Audio | 2.1-2.3 s, transcribed exactly | 1.8-2.5 s, transcribed exactly |
 | Video, red then blue | 10.7-11.0 s (1176 prompt tokens), correct | 12.1-13.7 s, correct |
 | Video, moving square | 12.5-12.6 s, "moving", first on the left (correct) | 12.1-13.7 s, "stationary" (wrong, as on the Frame's CPU) |
-| Image 1280x960 (`bench_http.py --tests image`) | 3.0-3.2 s prompt, 3.5-3.7 s request | 3.4-3.5 s prompt, 4.2-4.3 s request |
+| Image 1280x960 (`bench_http.py --tests image`) | 3.0-3.2 s prompt, 3.5-3.7 s request | 3.4-3.6 s prompt, 4.2-4.5 s request |
 
 E2B answers at length (200 tokens), E4B briefly, hence E2B's longer times for the small image. llama.cpp needs 6.0 s
 for the 1280x960 image with E2B's encoder on the GPU ([`../llama-cpp-t550`](../llama-cpp-t550/README.md#gemma-4-e2b-qat-2026-12-02)).
@@ -322,7 +325,7 @@ for the 1280x960 image with E2B's encoder on the GPU ([`../llama-cpp-t550`](../l
 | Model | Text only | Towers on | With the towers' weights in RAM |
 |---|---|---|---|
 | E2B, chat / pp 4096 | 84.1 / 2483 | 81.1 / 2296 (on the GPU) | 80.7 / 2326 |
-| E4B, chat / pp 4096 | 48.8-48.9 / 706-712 | | 48.1-48.3 / 630-659 (before and after the media tests) |
+| E4B, chat / pp 4096 | 48.8-48.9 / 706-712 | | 48.1-48.3 / 630-659 (before and after the media tests; 57344 tokens) |
 
 Generation is unchanged within the noise; prompts are ~7 % slower with the towers on, for both models, whether the
 towers are on the GPU or not (the multimodal input path of vLLM's model runner). The first E4B benchmark after the
