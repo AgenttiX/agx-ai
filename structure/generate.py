@@ -68,10 +68,10 @@ def machines() -> list[Machine]:
                 # (2026-12-01), 4096-token prompt; E2B with MTP 2 (chat, as the generation test is not valid with
                 # MTP), 4096-token prompts with the fast prefill of the KV-shared layers (2026-12-02: the mean of 677,
                 # 645 and 642 t/s in three runs); Qwen3.6-35B-A3B (2026-12-01) with its experts on the CPU for decode:
-                # chat (the mean of 11.5 in the full run and 12.2 in the same session as without CPU KV offloading)
-                # and a 6.4k-token code context
+                # chat (the mean of 11.5 in the full run and 12.2 in the same session as without CPU KV offloading,
+                # rounded) and a 6.4k-token code context
                 [(vllm, gemma_moe, "11.1", "78"), (vllm, "Gemma 4 E2B QAT", "34", "655"),
-                 (vllm, "Qwen3.6-35B-A3B", "11.9", "121")],
+                 (vllm, "Qwen3.6-35B-A3B", "12", "121")],
                 ["kubuntu.svg"],
                 [(vllm, "vLLM", "CUDA + CPU")]),
         Machine("laptop", 654, spec("Windows laptop"),
