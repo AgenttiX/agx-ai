@@ -45,11 +45,19 @@ The same files as for Docker, see e.g. [`../llama-cpp-t550/windows`](../llama-cp
 
 ## Notes
 
-- **Model cache:** the models are downloaded to `%LOCALAPPDATA%\llama.cpp\models` (`HF_HUB_CACHE`/`LLAMA_CACHE`), not
-  to `%USERPROFILE%\.cache\huggingface\hub`. When Docker containers have used that one, its snapshot entries are Linux
-  symbolic links that Windows programs cannot open. Without administrator rights or Developer Mode, Windows does not
-  allow llama.cpp to create symbolic links either (`finalize_file: failed to create symlink: A required privilege is
-  not held by the client`); llama.cpp then stores the files directly in the snapshot directory, which works.
+- **Model cache:** the native server shares the Hugging Face cache of the Docker containers,
+  `%USERPROFILE%\.cache\huggingface\hub` (or `HF_HUB_CACHE`, or `-ModelCache`; passed to llama-server as
+  `HF_HUB_CACHE` and `LLAMA_CACHE`), so each model is stored only once (since 2026-12-02; before that, the native
+  cache was `%LOCALAPPDATA%\llama.cpp\models`, which can be deleted). When a container downloads a model, the snapshot
+  entries are WSL symbolic links (reparse tag `0xA000001D`) that Windows programs cannot open. `start-llama-server.ps1`
+  therefore replaces them with hard links to the same blobs before starting the server: hard links work both in
+  Windows and in the containers, and take no extra space. Without administrator rights or Developer Mode, Windows does
+  not allow llama.cpp to create symbolic links itself (`finalize_file: failed to create symlink: A required privilege
+  is not held by the client`); llama.cpp then stores the files directly in the snapshot directory, which also works
+  in the containers.
+- **Docker in Git Bash:** Git Bash converts `-v ~/.cache/huggingface/hub:/hub` into a Windows path list, which
+  creates an empty `hub;C` directory and mounts something else. Run `docker run -v` from PowerShell, or set
+  `MSYS_NO_PATHCONV=1`.
 - **CUDA version:** a build for a newer CUDA version than the driver supports ("CUDA Version" in `nvidia-smi`) may
   still start, as CUDA allows newer minor versions, but fail when the GPU needs its kernels compiled from PTX:
   `CUDA error: the provided PTX was compiled with an unsupported toolchain`. The Windows release builds do not include

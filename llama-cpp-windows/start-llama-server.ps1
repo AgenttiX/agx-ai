@@ -11,9 +11,11 @@ The configuration directory contains the same files as the Docker configurations
 - an env file (default llama-cpp.env in the configuration directory) with KEY=VALUE lines, e.g. LLAMA_API_KEY.
   They are set as environment variables of the server and never printed.
 
-The models are downloaded to their own cache (default <InstallDir>\models, via HF_HUB_CACHE and LLAMA_CACHE),
-not to %USERPROFILE%\.cache\huggingface\hub: if Docker containers have used that one, its snapshot entries are
-Linux symbolic links that Windows programs cannot open.
+The models are in the Hugging Face cache that the Docker containers also use (default
+%USERPROFILE%\.cache\huggingface\hub, or HF_HUB_CACHE if set; passed to llama-server as HF_HUB_CACHE and LLAMA_CACHE),
+so each model is stored only once. When a container downloads to that cache, its snapshot entries are WSL symbolic
+links to the blobs, which Windows programs cannot open. Before starting the server, this script replaces them with
+hard links to the same blobs, which work on both sides and take no extra space.
 
 The server runs in the foreground until it is stopped (Ctrl+C), so that the console or the scheduled task
 (register-autostart.ps1) controls it.
@@ -26,6 +28,7 @@ param(
     [string]$EnvFile = "",
     [string]$InstallDir = "$env:LOCALAPPDATA\llama.cpp",
     [string]$Version = "",       # installed version directory, e.g. b11262-cuda-13.4 (default: current.txt)
+    [string]$ModelCache = "",    # Hugging Face hub cache (default: HF_HUB_CACHE, or %USERPROFILE%\.cache\huggingface\hub)
     [string]$LogFile = "",       # llama-server's own log file, in addition to the console
     [string[]]$ExtraArgs = @()   # further llama-server arguments
 )
@@ -48,9 +51,57 @@ if (Test-Path $EnvFile) {
 } else {
     Write-Output "No env file ($EnvFile); the server runs without an API key unless LLAMA_API_KEY is set."
 }
-$models = Join-Path $InstallDir "models"
-if (-not $env:HF_HUB_CACHE) { $env:HF_HUB_CACHE = $models }
-if (-not $env:LLAMA_CACHE) { $env:LLAMA_CACHE = $models }
+if (-not $ModelCache) {
+    $ModelCache = if ($env:HF_HUB_CACHE) { $env:HF_HUB_CACHE } else { Join-Path $env:USERPROFILE ".cache\huggingface\hub" }
+}
+$env:HF_HUB_CACHE = $ModelCache
+$env:LLAMA_CACHE = $ModelCache
+
+function Get-WslSymlinkTarget([string]$path) {
+    # The target of a WSL symbolic link (reparse tag IO_REPARSE_TAG_LX_SYMLINK = 0xA000001D), or $null for anything
+    # else. Its reparse data is a 4-byte version followed by the UTF-8 target; fsutil prints it as a hex dump.
+    $out = & fsutil reparsepoint query $path 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not ($out -match '0xa000001d')) { return $null }
+    $bytes = [Collections.Generic.List[byte]]::new()
+    foreach ($line in $out) {
+        $m = [regex]::Match($line, '^\s*[0-9a-fA-F]{4}:\s+((?:[0-9a-fA-F]{2} {1,2}){1,16})')
+        if ($m.Success) {
+            foreach ($h in ($m.Groups[1].Value -split '\s+' | Where-Object { $_ })) { $bytes.Add([Convert]::ToByte($h, 16)) }
+        }
+    }
+    if ($bytes.Count -le 4) { return $null }
+    return [Text.Encoding]::UTF8.GetString($bytes.ToArray(), 4, $bytes.Count - 4)
+}
+
+function Convert-WslSymlinks([string]$cache) {
+    # Replace the WSL symbolic links in the snapshots of the cache with hard links to the files they point to
+    # (following chains, e.g. to the shared blobs of newer huggingface_hub versions).
+    if (-not (Test-Path $cache)) { return }
+    $links = Get-ChildItem -Path $cache -Directory -Filter "models--*" | ForEach-Object {
+        $snapshots = Join-Path $_.FullName "snapshots"
+        if (Test-Path $snapshots) {
+            Get-ChildItem -Path $snapshots -Recurse -Force -File -Attributes ReparsePoint -ErrorAction SilentlyContinue
+        }
+    }
+    $converted = 0
+    foreach ($link in $links) {
+        $target = $link.FullName
+        for ($i = 0; $i -lt 8; $i++) {
+            $next = Get-WslSymlinkTarget $target
+            if ($null -eq $next) { break }
+            $target = [IO.Path]::GetFullPath((Join-Path (Split-Path $target -Parent) ($next -replace '/', '\')))
+        }
+        if ($target -eq $link.FullName -or -not (Test-Path -LiteralPath $target -PathType Leaf)) {
+            if ($target -ne $link.FullName) { Write-Warning "Cannot convert $($link.FullName): $target is missing" }
+            continue
+        }
+        Remove-Item -LiteralPath $link.FullName -Force
+        New-Item -ItemType HardLink -Path $link.FullName -Target $target | Out-Null
+        $converted++
+    }
+    if ($converted) { Write-Output "Replaced $converted WSL symbolic links in $cache with hard links" }
+}
+Convert-WslSymlinks $ModelCache
 # Keep more JIT-compiled CUDA kernels than the driver's default, for GPUs without native kernels in the build.
 if (-not $env:CUDA_CACHE_MAXSIZE) { $env:CUDA_CACHE_MAXSIZE = "4294967296" }
 
