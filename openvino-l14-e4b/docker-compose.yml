@@ -6,7 +6,7 @@ services:
   # For the NPU: converts the QAT version to symmetric INT4 with a group size of 128 on the first start (and after
   # updates of the converter), then exits. The same converter as convert-qat, see README.md: the group size of 64 of the
   # iGPU model made the NPU 5x slower to the first token, and channel-wise INT4 (--group-size=-1) was 13 % faster but
-  # answered worse (216 vs 228 of 240 arithmetic questions).
+  # answered worse (576 vs 604 of 640 arithmetic questions).
   convert:
     profiles: [ "npu" ]
     image: ghcr.io/agenttix/agx-ai/openvino-npu-convert:latest
@@ -74,6 +74,8 @@ services:
       "--cache_size", "2",
       # The prompt is processed in chunks of this many tokens, to keep the GPU jobs short (see README.md).
       "--max_num_batched_tokens", "256",
+      # Not used: an 8-bit KV cache (--plugin_config '{"KV_CACHE_PRECISION":"u8"}') broke the answers at 5-9k tokens
+      # and was slower, see README.md.
       "--tool_parser", "gemma4",
       "--reasoning_parser", "gemma4",
       "--cache_dir", "/models/.ov_cache_gemma4_qat",

@@ -9,7 +9,7 @@ How the CPU, the iGPU and the NPU can be used together is investigated [below](#
 
 | Model | Device | Context | GPU/NPU memory | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
-| Qwen3.5-9B, INT4 asymmetric, group size 128 ([OpenVINO/Qwen3.5-9B-int4-ov](https://huggingface.co/OpenVINO/Qwen3.5-9B-int4-ov)) | **iGPU (default)** | 30k tokens tested (2 GB cache) | shared RAM | 7.6 GB | 12.2–12.7 t/s (chat test 12.1), 13.1 t/s after a 30k prompt | 0.55 s for short prompts, 4.6–5.0 s for 781 tokens, 149 t/s at 3.9k, 125 t/s at 8.1k and 65 t/s at 30k tokens | images too (3.2–4.3 s to the first token); 80/80 arithmetic |
+| Qwen3.5-9B, INT4 asymmetric, group size 128 ([OpenVINO/Qwen3.5-9B-int4-ov](https://huggingface.co/OpenVINO/Qwen3.5-9B-int4-ov)) | **iGPU (default)** | 30k tokens tested (2 GB cache, ~60k tokens in f16) | shared RAM | 7.6 GB | 12.2–12.7 t/s (chat test 12.1), 13.1 t/s after a 30k prompt | 0.55 s for short prompts, 4.6–5.0 s for 781 tokens, 148–154 t/s at 3.7k, 163–164 t/s at 7.7k, 124–136 t/s at 14k and 100 t/s at 27k tokens (f16 KV cache) | images too (3.2–4.3 s to the first token); 80/80 arithmetic |
 | Qwen3-8B, INT4 channel-wise ([OpenVINO/Qwen3-8B-int4-cw-ov](https://huggingface.co/OpenVINO/Qwen3-8B-int4-cw-ov)) | NPU (`ovms-qwen3-npu`) | prompt 8192 + answer | shared RAM | 13.6 GB | 7.3–8.0 t/s (chat test 7.3), 5.2 t/s after an 8k prompt | 5.4 s for any prompt up to 1k tokens, ~120 t/s at 8k | leaves the iGPU and the CPU free |
 
 - Qwen3.5-9B replaced Qwen3-8B on the iGPU on 2026-11-26. It generates 10 % slower (12.1 vs 13.5 t/s in the chat
@@ -19,6 +19,8 @@ How the CPU, the iGPU and the NPU can be used together is investigated [below](#
 - Symmetric INT4 ([convert_int4_sym.py](../agx_ai/openvino/convert_int4_sym.py)) processes long prompts 10–35 % faster
   and generates as fast, but answered slightly worse and less reliably, so the official model is kept
   ([see below](#symmetric-int4-2026-12-01)).
+- The KV cache is kept in f16 instead of the iGPU's default of 4 bits since 2026-12-02: long prompts are processed
+  25–50 % faster (100 vs 65 t/s at ~30k tokens), with the same answers ([see below](#kv-cache-precision-2026-12-02)).
 - The iGPU generates 1.7x as fast as the NPU, and short prompts get the first token 10x sooner.
   The NPU leaves the iGPU free, e.g. for [../llama-cpp-l14](../llama-cpp-l14).
 - The CPU generates Qwen3-8B at 8.5–8.9 t/s with OpenVINO, but takes 28 s for a 780-token prompt.
@@ -75,8 +77,9 @@ a repeated text, found in all of the tests), and 80 arithmetic questions with gr
 - `--cache_size 2`: with the default dynamic KV cache, prompts of a few thousand tokens stalled with Qwen3-8B: a
   3.4k-token prompt had not finished after 6 minutes, with one CPU thread at 100 % and the iGPU idle, both with
   continuous batching and with the stateful pipeline (`--pipeline_type LM`). OpenVINO GenAI without OVMS processed
-  a 4.5k-token prompt in 27 s on the same iGPU. Qwen3.5 needs only 16 KiB of KV cache per token (8 layers with
-  4 KV heads of 256 dimensions at 8 bits), and the same budget also holds the linear-attention states
+  a 4.5k-token prompt in 27 s on the same iGPU. Qwen3.5 needs only 32 KiB of KV cache per token in f16 (8 layers with
+  4 KV heads of 256 dimensions; 8 KiB in u4, the default of the iGPU, see [below](#kv-cache-precision-2026-12-02)),
+  and the same budget also holds the linear-attention states
   (~50 MB per sequence and per prefix-cache checkpoint), so 2 GB was enough for a 30k-token prompt.
 - `--max_num_batched_tokens 256`: the prompt is processed in chunks of this size. The i915 driver resets GPU jobs that
   do not finish in time (`/sys/class/drm/card1/engine/*/preempt_timeout_ms` 7500 and `heartbeat_interval_ms` 2500),
@@ -191,6 +194,39 @@ in the summary table:
   ee5a3761d4524966dd6c1f1037694ebc581cb196 --fp16-repo OpenVINO/Qwen3.5-9B-fp16-ov --fp16-revision
   c974e33b853f0a14a117184cfbc976bdffe19ec6` in the converter container (see
   [../openvino-npu-convert](../openvino-npu-convert)).
+
+## KV cache precision (2026-12-02)
+The iGPU stores the KV cache of Qwen3.5-9B in 4 bits by default (`KV_CACHE_PRECISION: u4` of "LLM with Paged
+Attention" with `--log_level DEBUG`), as the model does not set a precision in its `runtime_options` (the Gemma 4 E4B
+export sets f16). The precision is set with `--plugin_config '{"KV_CACHE_PRECISION":"f16"}'` (`"u8"` gives an 8-bit
+cache, reported as i8). Measured with the production settings, compiled fresh for each run, with the tests above and
+the retrieval test of [`quality_http.py`](../agx_ai/benchmark/quality_http.py) (`--tests retrieval agreement --depth
+4000 8000 --lookups 12 --pairs 4 --agreement-depth 4000 --agreement-n-predict 256 --logprobs 0`, results in
+`../benchmark/results/agx-l14-kubuntu-quality.jsonl`; OVMS returns no top log-probabilities):
+
+| KV cache | Short prompts | Chat test | 3.7k / 7.7k / 14.3k tokens | Arithmetic (3 seeds) | Retrieval at 4.5k and 8.5k tokens |
+|---|---|---|---|---|---|
+| **f16 (this)** | 11.4–12.5 t/s | 11.2 t/s | 154 / 164 / 136 t/s | 234/240 (80, 76, 78) | 28/32 (answers identical 30/32), 238 s |
+| u4 (default, until 2026-12-02) | 11.8–12.3 t/s | 11.4 t/s | 148 / 125 / 109 t/s | 234/240 (80, 76, 78) | 28/32, 489 s |
+| u8 | 12.0–12.4 t/s | 11.1 t/s | 148 / 146 / 114 t/s | 234/240 (80, 76, 78) | 26/32 (answers identical 28/32), 363 s |
+
+- f16 processes long prompts 25–30 % faster than the default u4 (the quantization of the cache costs time in the
+  prefill) and answers the same, and the generation speed does not change, so it is used (set in `pull-qwen35`).
+  The production check is [below](#production-check-of-the-f16-kv-cache).
+- It needs no more memory, as `--cache_size 2` fixes the size of the cache, which holds ~60k tokens in f16
+  (32 KiB per token: 8 of the 32 layers with 4 KV heads of 256 dimensions) and also the linear-attention states.
+- u8 was not better than u4, and with Gemma 4 E4B it broke long contexts completely
+  ([../openvino-l14-e4b](../openvino-l14-e4b/README.md#8-bit-kv-cache-on-the-igpu-2026-12-02)).
+- The retrieval test was run with fewer questions and contexts than with E4B: with the defaults of 44 questions per
+  context at 4k and 16k tokens, one run with u4 had not finished after 30 minutes.
+
+### Production check of the f16 KV cache
+`docker compose up -d` with the option in `pull-qwen35` (which writes it as `plugin_config` into `graph.pbtxt`):
+short prompts 11.2–11.6 t/s (0.6 s to the first token), the chat test 11.2 t/s, 80, 76 and 78 of 80 arithmetic
+questions, and the password found in prompts of 3.7k (148 t/s), 7.7k (163 t/s), 14.3k (124 t/s) and 27.3k tokens
+(274 s, 100 t/s; u4: 61–65 t/s at 28.6–30k tokens) without a GPU hang. After the 27k-token prompt, the container
+had 0.9 GB of anonymous memory and 11.7 GB of GPU buffers (`shmem` in `memory.stat`; not measured this way with u4),
+plus the page cache of the model files.
 
 ## Using the CPU, the iGPU and the NPU together
 Investigated on 2026-11-25 with the OVMS 2026.5 weekly build and Qwen3-8B (for Qwen3.5-9B, see [above](#qwen35-9b)). In short: no way of splitting one model between the
