@@ -61,20 +61,19 @@ def machines() -> list[Machine]:
                  ("openvino.svg", "EmbeddingGemma 2", "", "")], ["kubuntu.svg"],
                 [(llama, "llama.cpp", "Vulkan, iGPU"), ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
         Machine("laptop", 402, pub("ThinkPad T480"), [spec("Core i7-8550U, 32 GB RAM"), pub("GeForce MX150 (2 GB)")],
-                # Both backends for all models: vLLM generates faster; llama.cpp processes 26B-A4B prompts a bit faster.
-                # llama-cpp-t480/README.md (b12843, 2026-11-30): 4096-token prompt;
-                # vllm-t480/README.md (vLLM v0.34.0 built for Pascal, 2026-12-01): 26B-A4B with its experts on the CPU
-                # for decode, E2B with MTP 2 (chat, as the generation test is not valid with MTP; 4096-token prompts
-                # with the fast prefill of the KV-shared layers, 2026-12-02: 642-677 t/s in three runs), llama.cpp
-                # b12843 with E2B (UD-Q4_K_XL, MTP 2, chat) for comparison
-                # there; 4096-token prompts. Qwen3.6-35B-A3B (2026-12-01) with its experts on the CPU for decode in
-                # both: chat (vLLM 11.5 in the full run and 12.2 in the same session as without CPU KV offloading,
-                # llama.cpp bartowski IQ4_XS) and a 6.4k-token code context
-                [(llama, gemma_moe, "7.4", "83"), (vllm, gemma_moe, "11.1", "78"),
-                 (llama, "Gemma 4 E2B QAT", "27", "658"), (vllm, "Gemma 4 E2B QAT", "34", "642–677"),
-                 (llama, "Qwen3.6-35B-A3B", "7.2", "98"), (vllm, "Qwen3.6-35B-A3B", "11.5–12.2", "121")],
+                # vLLM only: it generates faster than llama.cpp for all three models and processes E2B prompts as
+                # fast (llama-cpp-t480/README.md, b12843: 26B-A4B 7.4 t/s and 83 t/s, E2B with MTP 2 chat 27 t/s and
+                # 658 t/s, Qwen3.6-35B-A3B chat 7.2 t/s and 98 t/s).
+                # vllm-t480/README.md (vLLM v0.34.0 built for Pascal): 26B-A4B with its experts on the CPU for decode
+                # (2026-12-01), 4096-token prompt; E2B with MTP 2 (chat, as the generation test is not valid with
+                # MTP), 4096-token prompts with the fast prefill of the KV-shared layers (2026-12-02: the mean of 677,
+                # 645 and 642 t/s in three runs); Qwen3.6-35B-A3B (2026-12-01) with its experts on the CPU for decode:
+                # chat (the mean of 11.5 in the full run and 12.2 in the same session as without CPU KV offloading)
+                # and a 6.4k-token code context
+                [(vllm, gemma_moe, "11.1", "78"), (vllm, "Gemma 4 E2B QAT", "34", "655"),
+                 (vllm, "Qwen3.6-35B-A3B", "11.9", "121")],
                 ["kubuntu.svg"],
-                [(llama, "llama.cpp", "CUDA + CPU"), (vllm, "vLLM", "CUDA + CPU")]),
+                [(vllm, "vLLM", "CUDA + CPU")]),
         Machine("laptop", 654, spec("Windows laptop"),
                 [spec("Core i7-1260P, 32 GB RAM"), pub("T550 Laptop GPU (4 GB)")],
                 # vllm-t550/README.md with the CUDA-core kernels of vllm/vllm.patch at the 30 W power limit, vLLM
