@@ -751,7 +751,10 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   (`prune_shared`); vLLM's fast prefill does the same but is off by default and refused with MTP, which `vllm.patch`
   now allows for Gemma 4's Q-only drafter. E2B with MTP 2: prompts 2.4-2.6 times as fast (4096 tokens 642-677
   instead of 240-250 t/s, as fast as llama.cpp), generation, draft acceptance and peak memory unchanged; without MTP,
-  retrieval answers identical and mean KLD 2.5e-5. Worth trying wherever vLLM serves E2B or E4B (e.g. the T550).
+  retrieval answers identical and mean KLD 2.5e-5. On the T550 (Turing, 2026-12-02): E2B prompts 2.4-2.9 times as
+  fast (4096 tokens 2189-2377 instead of 834 t/s, 671 instead of 275 t/s at 64k; llama.cpp 835 and 294 t/s), E4B
+  1.6-1.7 times (706 instead of 426 t/s), generation within the noise, E2B retrieval answers identical (mean KLD
+  6.4e-5).
 - **Two attention blocks per SM** (2026-12-01): the prefill variant of the CUDA-core attention ran one block of 8
   warps per SM, idle at its three barriers per tile; Pascal's 96 KiB of shared memory per SM hold two (at most 128
   registers per thread, no spills). 1.3 times as fast, bit-identical; E2B prompt processing +8-18 % at 6.4k-32k tokens
@@ -790,7 +793,8 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
 ## vLLM or llama.cpp?
 
 - **vLLM won:** Gemma 4 E4B on the T550 (4 GB, no usable tensor cores) with the CUDA-core kernels of `vllm.patch`
-  (chat +20 %, prompt processing +67 %, the same context), Gemma 4 26B-A4B with its experts in RAM on the T550 (CPU
+  (chat +23 %, prompt processing 2.7x with the fast prefill of the KV-shared layers, the same context), Gemma 4 E2B
+  there (chat +23 %, prompt processing 2.3-2.8x, the same context), Gemma 4 26B-A4B with its experts in RAM on the T550 (CPU
   experts for decode, async scheduling: chat 16.3-17.0 vs. 6.2-7.9 t/s; prompt processing 4x; 86k vs. 74k tokens),
   generation on the 2 GB MX150 (Pascal; 26B-A4B with CPU experts: 11.1 vs. 7.4 t/s, chat 10.1 vs. 5.4; E2B with MTP:
   chat 33.6 vs. 26.6 t/s, twice the context and, with fast prefill, as fast prompts; Qwen3.6-35B-A3B with CPU

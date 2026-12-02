@@ -1,9 +1,9 @@
 # vllm serve --config for Gemma 4 E4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117). Benchmarks: README.md
 #
 # Faster than llama.cpp on this GPU with the same context (69632 tokens), thanks to the CUDA-core kernels of
-# ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 and VLLM_CUDA_CORE_ATTN=1 in docker-compose.yml): at 30 W, chat 47.1 vs.
-# 39.5 t/s, prompt processing 374 vs. 262 t/s, and at 16k tokens of context 288 vs. 210 t/s (prompt) and 37.4 vs.
-# 32.3 t/s (generation). Only loads without PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+# ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 and VLLM_CUDA_CORE_ATTN=1 in docker-compose.yml): at 30 W, chat 48.6 vs.
+# 39.5 t/s, prompt processing 706 vs. 262 t/s (with the fast prefill below), and at 16k tokens of context 557 vs.
+# 210 t/s (prompt) and 37.8 vs. 32.3 t/s (generation). Only loads without PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 # (README.md#gpu-memory-under-windows).
 #
 # Built by ../agx_ai/vllm/quantize_gemma4_ct_embedding.py with --embed-bits 8 --lm-head-bits 4 --ple-bits 8
@@ -37,6 +37,11 @@ attention-backend: TRITON_ATTN
 max-num-batched-tokens: 512
 max-num-seqs: 1
 enable-prefix-caching: true
+# The last 18 of the 42 layers read the KV cache of earlier layers and write none, so a prefill needs them only for
+# the sampled token: with fast prefill they skip the other prompt tokens, as llama.cpp does (prune_shared). Allowed
+# with Gemma 4's MTP drafter by ../vllm/vllm.patch (README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02).
+# Prompts 1.66 times as fast (706 vs. 426 t/s at 4096 tokens), generation unchanged.
+kv-sharing-fast-prefill: true
 
 reasoning-parser: gemma4
 enable-auto-tool-choice: true

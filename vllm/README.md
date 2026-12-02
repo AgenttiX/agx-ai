@@ -52,7 +52,9 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     position that fast prefill computes exactly. With it, the KV-shared layers of Gemma 4 E2B/E4B skip the prompt
     tokens as in llama.cpp: E2B's prompt processing 2.4-2.6 times as fast on the MX150 of
     [`../vllm-t480`](../vllm-t480/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), with the same draft
-    acceptance and generation speed.
+    acceptance and generation speed; on the T550 of
+    [`../vllm-t550`](../vllm-t550/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), E2B's 2.4-2.9 times
+    and E4B's 1.6-1.7 times as fast.
   - Triton attention (`triton_unified_attention.py`), added on 2026-10-12 and measured on the RTX 3090 of
     [`../vllm-rtx3090`](../vllm-rtx3090) with Qwen3.8-27B, an int8 KV cache and MTP:
     - The split-KV ("3D") kernel is also used for the verification batches of speculative decoding (up to 8 query

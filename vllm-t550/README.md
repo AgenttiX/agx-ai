@@ -15,9 +15,10 @@ line. The image is
 The benchmark results of this computer are saved with the hostname `t550`.
 
 The same port as [`../llama-cpp-t550`](../llama-cpp-t550/README.md) (9931), as only one of them fits on the GPU at a
-time. **For Gemma 4 E4B, vLLM is now faster than llama.cpp** with the same context (69632 tokens): 20 % faster in chat,
-67 % faster prompt processing, and faster generation up to at least 32k tokens of context (below). **For Gemma 4 E2B**, vLLM
-generates 16-25 % faster with the same context (131072 tokens), and processes prompts about as fast. **For Gemma 4
+time. **For Gemma 4 E4B, vLLM is now faster than llama.cpp** with the same context (69632 tokens): 23 % faster in chat,
+2.7 times as fast prompt processing, and faster generation up to at least 32k tokens of context (below). **For Gemma 4
+E2B**, vLLM generates 14-31 % faster with the same context (131072 tokens), and processes prompts 2.3-2.8 times as fast
+since the [fast prefill of the KV-shared layers](#fast-prefill-of-the-kv-shared-layers-2026-12-02). **For Gemma 4
 26B-A4B, vLLM is now faster too**: with the experts computed on the CPU for decode, it generates 16.3-17.6 t/s in chat
 (llama.cpp: 6.2-7.9), processes prompts 4 times as fast (374-385 vs. 87-92 t/s) and holds 86k (or 104k without
 async scheduling) instead of 74k tokens of context ([below](#gemma-4-26b-a4b-qat-2026-11-28)). llama.cpp remains the choice for Qwen3.5 and for the
@@ -32,8 +33,8 @@ the realistic generation speed with MTP.
 
 | Model | Context | VRAM (peak) | RAM (pinned) | tg: chat / at 16k / at 32k / at 64k | pp: 4096 tokens / at 16k / at 32k / at 64k | Notes |
 |---|---|---|---|---|---|---|
-| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 69632 | 3860 MiB | 3.3 GiB | **47.4 / 38.7 / 34.0 / 27.4** t/s | **438 / 345 / 288 / 217** t/s | The default. **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
-| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 (2026-12-02) | 131072 (the model's maximum) | 2605 MiB | 2.6 GiB | **77.8 / 62.1 / 49.6 / 38.2** t/s | **781 / 549 / 411 / 275** t/s | The int4 lm_head: ~5 % faster generation at short contexts, 206 MiB less VRAM, the same quality ([below](#int4-lm_head-for-e2b-2026-12-02)); prompt processing varied by ±7 % between runs. **Generates faster than llama.cpp** (same context, natively: chat 67.3, 51.5 / 41.5 / 30.5 t/s), with about the same prompt processing (835 / 606 / 451 / 294 t/s), but llama.cpp has the vision encoder ([`../llama-cpp-t550`](../llama-cpp-t550/README.md#gemma-4-e2b-qat-2026-12-02)). With the int8 lm_head (exllama) in the same session: 74.2 / 58.9 / 49.9 / 39.0 and 846 / 590 / 443 / 291 t/s; v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
+| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill (2026-12-02) | 69632 | 3805 MiB | 3.3 GiB | **48.6 / 37.8 / 32.3 / 25.4** t/s | **706 / 557 / 463 / 349** t/s | The default. The fast prefill of the KV-shared layers: prompts 1.6-1.7 times as fast, generation within the noise ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); the earlier run without it: 47.4 / 38.7 / 34.0 / 27.4 and 438 / 345 / 288 / 217 t/s, 3860 MiB). **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
+| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill (2026-12-02) | 131072 (the model's maximum) | 2571 MiB | 2.6 GiB | **83.0 / 62.1 / 47.4 / 40.0** t/s | **2377 / 1504 / 1064 / 671** t/s | The fast prefill of the KV-shared layers: prompts 2.4-2.9 times as fast, generation within the noise, the same quality ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); without it: 77.8 / 62.1 / 49.6 / 38.2 and 781 / 549 / 411 / 275 t/s). The int4 lm_head: ~5 % faster generation at short contexts, 206 MiB less VRAM, the same quality ([below](#int4-lm_head-for-e2b-2026-12-02)). **Faster than llama.cpp** (same context, natively: chat 67.3, 51.5 / 41.5 / 30.5 t/s, pp 835 / 606 / 451 / 294 t/s), but llama.cpp has the vision encoder ([`../llama-cpp-t550`](../llama-cpp-t550/README.md#gemma-4-e2b-qat-2026-12-02)). With the int8 lm_head (exllama) in the same session: 74.2 / 58.9 / 49.9 / 39.0 and 846 / 590 / 443 / 291 t/s; v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling | 86016 | 3905 MiB | 11.6 GiB | **16.3-17.6 / 15.9-16.0 / 15.5 / 13.7** t/s | **374-385 / 289-297 / 235 / 172** t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe, prefills of up to 512 tokens split between the GPU and the CPU (first token after 0.2-2.4 instead of 0.5-2.6 s, [below](#prefills-split-between-the-gpu-and-the-cpu)); up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
 | 26B-A4B without async scheduling | 106496 | 3905 MiB | 11.6 GiB | 15.1 / 14.5 / 14.0 / 13.1 t/s | 361-386 / 277-299 / 229 / 168-182 t/s | 20k tokens more context for ~10 % slower generation ([below](#async-scheduling)); commented-out lines in the configuration |
 | 26B-A4B with the experts copied over PCIe for decode too | 98304 | 3691 MiB | 11.6 GiB | 5.2 / 5.2 / 5.2 / 4.9 t/s | 359 / 270 / 210 / 146 t/s | PCIe-bound |
@@ -237,6 +238,35 @@ t/s with int8.
 **Context:** the int8 KV cache of 0.52 GB already held 147k tokens, more than the model's maximum context of 131072
 (`max_position_embeddings`), so the context stays at 131072. The freed 0.2 GiB remains free: going beyond the trained
 maximum (`VLLM_ALLOW_LONG_MAX_MODEL_LEN`) would degrade the model.
+
+## Fast prefill of the KV-shared layers (2026-12-02)
+
+Of Gemma 4 E2B's 35 layers, the last 20 (E4B: 18 of 42) read the KV cache of earlier layers and write none, so a
+prefill needs them only for the sampled token. llama.cpp skips their other rows (`prune_shared`); vLLM's
+`kv-sharing-fast-prefill` does the same, but is off by default and refused with MTP, which
+[`../vllm/vllm.patch`](../vllm/README.md) allows for Gemma 4's Q-only drafter (first measured on the MX150 of
+[`../vllm-t480`](../vllm-t480/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02)). Both E2B and E4B have it on.
+
+**Speed** with [`bench_http.py`](../agx_ai/benchmark/README.md), MTP 2, 30 W, all in one session (t/s):
+
+| Model | Prefill | Chat | tg at 16k | pp 4096 | pp at 16k | pp at 32k / 64k | Peak VRAM |
+|---|---|---|---|---|---|---|---|
+| E2B | regular | 73.5 | 63.9 | 834 | 581 | (411 / 275 before) | 2605 MiB |
+| E2B | **fast** (two runs) | 80.6-83.0 | 59.2-62.1 | **2189-2377** | **1378-1504** | **1064 / 671** | 2567-2571 MiB |
+| E4B | regular | 47.5 | 38.6 | 426 | 339 | (288 / 217 before) | 3791 MiB |
+| E4B | **fast** | 48.6 | 37.8 | **706** | **557** | **463 / 349** | 3805 MiB |
+
+E2B processes prompts 2.6-2.9 times as fast at 4096 tokens and 2.4-2.6 times as fast at 16k-64k tokens; E4B 1.6-1.7
+times, as its KV-shared layers are a smaller part of the model. Generation and draft acceptance are within the noise of
+this laptop (±7-10 %): during decode with MTP, every verified position is sampled, so the KV-shared layers compute
+the same rows as before. The KV cache (146,979 and 70,607 tokens) and the peak VRAM are unchanged.
+
+**Quality** with [`quality_http.py`](../agx_ai/benchmark/README.md) (greedy retrieval, MTP off), E2B with the int4
+lm_head, regular prefill as the reference: the same 145/176 retrieval score, 176/176 identical answers, mean KLD
+6.4e-5 (99 %: 0.0016, max 0.0092) over 1194 answer tokens and no top-token flips, a quarter of the int4 lm_head's
+difference from int8 (0.00023, [above](#int4-lm_head-for-e2b-2026-12-02)). As with the int4 lm_head, the long
+free-running greedy outputs of the agreement test diverge somewhere (0/12 identical, common prefix 31 % of their
+length on average).
 
 ## Huge pages, the GEMV and the iGPU (2026-12-01)
 
