@@ -142,7 +142,7 @@
 <text x="402" y="689" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (7.4 | 83)</tspan></text>
 <text x="402" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (11.1 | 78)</tspan></text>
 <text x="402" y="725" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (27 | 658)</tspan></text>
-<text x="402" y="743" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (34 | 300)</tspan></text>
+<text x="402" y="743" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (34 | 642–677)</tspan></text>
 <text x="402" y="761" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Qwen3.6-35B-A3B<tspan font-weight="normal"> (7.2 | 98)</tspan></text>
 <text x="402" y="779" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.6-35B-A3B<tspan font-weight="normal"> (11.5–12.2 | 121)</tspan></text>
 <rect x="300.416" y="799" width="203.167" height="30" rx="15" fill="#ffffff" stroke="#ff8236" stroke-width="1.5"/>

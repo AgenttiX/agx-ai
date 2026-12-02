@@ -46,6 +46,14 @@ attention-backend: TRITON_ATTN
 max-num-batched-tokens: 512
 max-num-seqs: 1
 enable-prefix-caching: true
+# The last 20 of the 35 layers read the KV cache of earlier layers and write none, so a prefill needs them only for
+# the token that is sampled: with fast prefill they skip the other prompt tokens (~68 % of the linear layers' work and
+# 4 of the 7 full-attention layers), as llama.cpp does. Prompt processing 2.4-2.6 times as fast (4096 tokens: 642-677
+# instead of 240-250 t/s; 64000 tokens: 144 instead of 70 t/s), generation and peak memory unchanged; against the
+# regular prefill (without MTP): retrieval answers identical, mean KLD 2.5e-5, no changed top tokens (README.md).
+# vLLM refuses it with MTP drafters that use the target's hidden states; ../vllm/vllm.patch allows it for Gemma 4's,
+# which reads only the last token's hidden state after a prefill (needs an image built with that patch).
+kv-sharing-fast-prefill: true
 # Prefix cache blocks evicted from the GPU are kept in 2 GiB of pinned RAM (~3.3 KB per token, ~650k tokens): a
 # 12027-token conversation that two 50k-token prompts had evicted came back in 0.67 s instead of 62 s, with the same
 # greedy answer (README.md#cpu-kv-cache-offloading-2026-11-30). No measurable cost in VRAM or prefill speed.
