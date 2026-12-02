@@ -83,10 +83,12 @@ ENV VIRTUAL_ENV=/opt/venv PATH=/opt/venv/bin:$PATH UV_LINK_MODE=copy
 RUN uv venv --python /usr/bin/python3 /opt/venv
 
 # The wheel's requirements have no torch pin (use_existing_torch.py), so PyTorch stays the CUDA 12.6 build.
+# The audio extra (av, scipy, soundfile, soxr), as in the official image: Gemma 4's audio input (E2B's audio tower on
+# the CPU, GEMMA4_VISION_DEVICE=cpu).
 RUN --mount=type=bind,from=build,source=/dist,target=/dist \
     --mount=type=cache,target=/root/.cache/uv \
     uv pip install torch==2.14.0 torchvision==0.29.0 torchaudio==2.11.0 --index-url ${TORCH_INDEX} \
-    && uv pip install /dist/vllm-*.whl --extra-index-url ${TORCH_INDEX} --index-strategy unsafe-best-match \
+    && uv pip install "$(echo /dist/vllm-*.whl)[audio]" --extra-index-url ${TORCH_INDEX} --index-strategy unsafe-best-match \
     && python3 -c "import torch; assert torch.version.cuda.startswith('12.'), torch.__version__"
 
 # Triton puts memory-order qualifiers (acq_rel by default) on every atomic, which PTX supports only from sm_70 on, so
@@ -105,6 +107,7 @@ COPY ${SRC}/dp4a_moe.py ${VLLM}/model_executor/layers/fused_moe/experts/
 COPY ${SRC}/attn_i8.py vllm/patches/attn_i8.cu ${VLLM}/v1/attention/ops/
 COPY ${SRC}/gdn_rec.py vllm/patches/gdn_rec.cu ${VLLM}/model_executor/layers/mamba/ops/
 COPY ${SRC}/cpu_vision.py ${VLLM}/models/qwen4_exp/nvidia/
+COPY ${SRC}/cpu_vision_gemma4.py ${VLLM}/model_executor/models/gemma4_cpu_vision.py
 COPY vllm/vllm.patch /tmp/vllm.patch
 RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \
     && rm /tmp/vllm.patch

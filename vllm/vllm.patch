@@ -811,6 +811,210 @@ diff -ruN a/model_executor/models/gemma4.py b/model_executor/models/gemma4.py
              )
              # Scaled embedding factor (from config, not hardcoded)
              # Register as buffer so it moves to GPU with the model
+diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm.py
+--- a/model_executor/models/gemma4_mm.py
++++ b/model_executor/models/gemma4_mm.py
+@@ -79,6 +79,8 @@
+ from vllm.utils.tensor_schema import TensorSchema, TensorShape
+ from vllm.utils.torch_utils import async_tensor_h2d
+ 
++# agx-ai patch: the vision and audio towers on the CPU (GEMMA4_VISION_DEVICE=cpu), see gemma4_cpu_vision.py
++from . import gemma4_cpu_vision
+ from .interfaces import (
+     MultiModalEmbeddings,
+     SupportsEagle3,
+@@ -1117,19 +1119,32 @@
+ 
+         # ---- Vision tower (shared by image and video) ----
+         with self._mark_tower_model(vllm_config, {"image", "video"}):
+-            self.vision_tower = AutoModel.from_config(config=config.vision_config)
+-            self.vision_input_norm = build_mm_input_norm(vllm_config.model_config)
++            # agx-ai patch: no VRAM for the towers on a small GPU; their inputs then stay on the CPU too
++            # (gpu_model_runner.py), and only their outputs go to the GPU, to the embedders.
++            self.towers_on_cpu = gemma4_cpu_vision.cpu_towers_enabled()
++            if self.towers_on_cpu:
++                self.mm_encoder_inputs_on_cpu = True
++                self.vision_tower = gemma4_cpu_vision.build_cpu_tower(
++                    config.vision_config
++                )
++                self.vision_input_norm = gemma4_cpu_vision.build_cpu_input_norm(
++                    build_mm_input_norm, vllm_config.model_config
++                )
++            else:
++                self.vision_tower = AutoModel.from_config(config=config.vision_config)
++                self.vision_input_norm = build_mm_input_norm(vllm_config.model_config)
+             self.embed_vision = Gemma4MultimodalEmbedder(
+                 config.vision_config,
+                 config.text_config,
+                 quant_config=vision_tower_quant,
+                 prefix=maybe_prefix(prefix, "embed_vision"),
+             )
+-            recursive_replace_linear(
+-                self.vision_tower,
+-                vision_tower_quant,
+-                prefix=maybe_prefix(prefix, "vision_tower"),
+-            )
++            if not self.towers_on_cpu:
++                recursive_replace_linear(
++                    self.vision_tower,
++                    vision_tower_quant,
++                    prefix=maybe_prefix(prefix, "vision_tower"),
++                )
+ 
+         # ---- Audio tower (variants with audio_config) ----
+         self.embed_audio: Gemma4MultimodalEmbedder | None
+@@ -1138,23 +1153,29 @@
+                 config.audio_config, quant_config
+             )
+             with self._mark_tower_model(vllm_config, "audio"):
+-                self.audio_tower = AutoModel.from_config(config=config.audio_config)
+-                # AutoModel.from_config does NOT call post_init(),
+-                # which is needed to initialize buffers that are absent
+-                # from the checkpoint (e.g. inv_timescales for relative
+-                # position embeddings, softcap, gradient_clipping).
+-                self.audio_tower.post_init()
++                if self.towers_on_cpu:
++                    self.audio_tower = gemma4_cpu_vision.build_cpu_tower(
++                        config.audio_config, post_init=True
++                    )
++                else:
++                    self.audio_tower = AutoModel.from_config(config=config.audio_config)
++                    # AutoModel.from_config does NOT call post_init(),
++                    # which is needed to initialize buffers that are absent
++                    # from the checkpoint (e.g. inv_timescales for relative
++                    # position embeddings, softcap, gradient_clipping).
++                    self.audio_tower.post_init()
+                 self.embed_audio = Gemma4MultimodalEmbedder(
+                     config.audio_config,
+                     config.text_config,
+                     quant_config=audio_tower_quant,
+                     prefix=maybe_prefix(prefix, "embed_audio"),
+                 )
+-                recursive_replace_linear(
+-                    self.audio_tower,
+-                    audio_tower_quant,
+-                    prefix=maybe_prefix(prefix, "audio_tower"),
+-                )
++                if not self.towers_on_cpu:
++                    recursive_replace_linear(
++                        self.audio_tower,
++                        audio_tower_quant,
++                        prefix=maybe_prefix(prefix, "audio_tower"),
++                    )
+         else:
+             self.audio_tower = None
+             self.embed_audio = None
+@@ -1328,19 +1349,26 @@
+         # pixel_values hold raw uint8 patches; the patch embedder expects
+         # [0, 1] floats. Patches are channel-last, so normalize per pixel.
+         num_channels = getattr(self.vision_tower.config, "num_channels", 3)
+-        pixel_values = self.vision_input_norm(
+-            pixel_values.reshape(-1, num_channels), self.model_dtype
+-        ).view(pixel_values.shape)
++        # agx-ai patch: FP32 and the native normalization on the CPU.
++        dtype = torch.float32 if self.towers_on_cpu else self.model_dtype
++        if self.towers_on_cpu:
++            pixel_values = gemma4_cpu_vision.normalize(
++                self.vision_input_norm, pixel_values.reshape(-1, num_channels), dtype
++            ).view(pixel_values.shape)
++        else:
++            pixel_values = self.vision_input_norm(
++                pixel_values.reshape(-1, num_channels), dtype
++            ).view(pixel_values.shape)
+         # Inline `Gemma4VisionPatchEmbedder.forward` with the pixel values in
+         # the model dtype. Transformers casts them to `input_proj.weight.dtype`,
+         # which is the storage dtype (e.g. FP8) once `input_proj` is quantized.
+         embedder = self.vision_tower.patch_embedder
+-        pixel_values = (2 * (pixel_values - 0.5)).to(self.model_dtype)
++        pixel_values = (2 * (pixel_values - 0.5)).to(dtype)
+         hidden_states = embedder.input_proj(pixel_values)
+         position_embeddings = embedder._position_embeddings(
+             pixel_position_ids, padding_positions
+         )
+-        return (hidden_states + position_embeddings).to(self.model_dtype)
++        return (hidden_states + position_embeddings).to(dtype)
+ 
+     # ------------------------------------------------------------------ #
+     # Data-parallel ViT execution
+@@ -1489,7 +1517,9 @@
+                     )
+                 ),
+             )
+-        return self._process_image_input_local(image_input)
++        # agx-ai patch: GEMMA4_VISION_THREADS threads for the towers on the CPU.
++        with gemma4_cpu_vision.cpu_threads(self.towers_on_cpu):
++            return self._process_image_input_local(image_input)
+ 
+     def _process_image_input_local(
+         self,
+@@ -1626,7 +1656,10 @@
+             valid_lens[orig_idx] = valid_states.shape[0]
+ 
+         # Project all images in a single batched call.
+-        flat_valid_states = torch.cat(all_valid_states, dim=0).to(self.model_dtype)
++        # agx-ai patch: on the GPU, also with the vision tower on the CPU.
++        flat_valid_states = torch.cat(all_valid_states, dim=0).to(
++            self._embedder_device(), self.model_dtype
++        )
+         flat_proj_embs = self.embed_vision(
+             inputs_embeds=flat_valid_states.unsqueeze(0)
+         ).squeeze(0)
+@@ -1640,6 +1673,10 @@
+ 
+         return per_image_embeddings
+ 
++    def _embedder_device(self) -> torch.device:
++        """agx-ai patch: the device of the embedders (the GPU, also with the towers on the CPU)."""
++        return next(self.embed_vision.parameters()).device
++
+     # ------------------------------------------------------------------ #
+     # Video processing (frames through vision tower)
+     # ------------------------------------------------------------------ #
+@@ -1664,7 +1701,9 @@
+                     )
+                 ),
+             )
+-        return self._process_video_input_local(video_input)
++        # agx-ai patch: GEMMA4_VISION_THREADS threads for the towers on the CPU.
++        with gemma4_cpu_vision.cpu_threads(self.towers_on_cpu):
++            return self._process_video_input_local(video_input)
+ 
+     def _process_video_input_local(
+         self,
+@@ -1759,7 +1798,7 @@
+ 
+         # Project all frames in a single batched call.
+         flat_valid_states = torch.cat(all_frame_valid_states, dim=0).to(
+-            self.model_dtype
++            self._embedder_device(), self.model_dtype
+         )
+         flat_proj_embs = self.embed_vision(
+             inputs_embeds=flat_valid_states.unsqueeze(0)
+@@ -1792,13 +1831,23 @@
+ 
+         assert self.audio_tower is not None
+         assert self.embed_audio is not None
++        # agx-ai patch: the audio tower on the CPU in FP32, its output to the GPU.
++        if self.towers_on_cpu:
++            input_features = input_features.to("cpu", torch.float32)
++            input_features_mask = input_features_mask.to("cpu")
+         # Run audio tower — mask convention: True=valid, False=padding.
+-        audio_outputs = self.audio_tower(input_features, input_features_mask)
++        with gemma4_cpu_vision.cpu_threads(self.towers_on_cpu):
++            audio_outputs = self.audio_tower(input_features, input_features_mask)
+         if isinstance(audio_outputs, tuple):
+             audio_encodings, audio_mask = audio_outputs
+         else:
+             audio_encodings = audio_outputs.last_hidden_state
+             audio_mask = audio_outputs.attention_mask
++        if self.towers_on_cpu:
++            audio_encodings = audio_encodings.to(
++                self._embedder_device(), self.model_dtype
++            )
++            audio_mask = audio_mask.to(self._embedder_device())
+ 
+         # Project into LM embedding space.
+         audio_features = self.embed_audio(inputs_embeds=audio_encodings)
 diff -ruN a/model_executor/models/gemma4_mtp.py b/model_executor/models/gemma4_mtp.py
 --- a/model_executor/models/gemma4_mtp.py
 +++ b/model_executor/models/gemma4_mtp.py

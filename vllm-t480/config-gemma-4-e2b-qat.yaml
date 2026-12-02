@@ -15,8 +15,16 @@ model: /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
 served-model-name: google/gemma-4-e2b-qat
 # Pascal has no BF16 (and FP16 arithmetic at 1/64 of the FP32 rate, which the CUDA-core kernels avoid).
 dtype: float16
-# The vision and audio encoders (0.9 GiB) do not fit.
-language-model-only: true
+# Images, audio and video with the vision and audio towers on the CPU (GEMMA4_VISION_DEVICE=cpu in docker-compose.yml,
+# ../agx_ai/vllm/patches/cpu_vision_gemma4.py, 2026-12-02), as they (0.9 GiB) do not fit on the GPU: no VRAM, the same
+# context and generation speed (~0.4 s more per long text request), 3.5 GiB more RAM (the container's anonymous memory
+# 10.1 instead of 6.4 GB: the towers in FP32 and the image, audio and video processing). A 1280x960 image takes 10.6 s
+# (4 threads; 8: 11.4 s, 2: 15.5 s), 30 s of audio 6.4 s, a 4-s video at 6 frames 13 s (README.md). Up to 16 images per
+# request and one video of at most 6 frames (Gemma 4 needs a video in one prefill chunk, ~78 tokens per frame, see
+# max-num-batched-tokens). No encoder profiling, which would take minutes on the CPU.
+limit-mm-per-prompt: {"image": 16, "audio": 1, "video": {"count": 1, "num_frames": 6}}
+media-io-kwargs: {"video": {"num_frames": 6}}
+skip-mm-profiling: true
 
 # In pinned RAM (UVA), looked up over PCIe: the embedding and the PLE (2.6 GiB, a few rows per token), created there
 # directly (../vllm/vllm.patch), as the PLE does not fit on the GPU even for a moment, and the lm_head of the MTP
@@ -42,7 +50,7 @@ kv-cache-dtype: int8_per_token_head
 attention-backend: TRITON_ATTN
 # Prefill chunks of 512 tokens: prompt processing as fast as with 1024 (104 vs. 106 t/s for 30k tokens), 60 MiB less
 # peak memory, and the sliding-window layers reserve a smaller chunk (40.5k instead of 36.7k tokens in 150 MB of KV).
-# 2048 did not fit.
+# 2048 did not fit. An image (~284 tokens) fits in a chunk; 30 s of audio (768 tokens) also worked.
 max-num-batched-tokens: 512
 max-num-seqs: 1
 enable-prefix-caching: true
