@@ -110,11 +110,18 @@ services:
       # The Radeon VII answers within ~16 us after the CPU has computed its own experts (99th percentile): if it has
       # not answered 2 ms after that (default 20 ms), the CPU computes its experts for that layer.
       QWEN38_RVII_TIMEOUT_US: "2000"
-      # In prefill chunks (more than 384 tokens), the Radeon VII computes the 112 least used of its experts of each
+      # In prefill chunks (more than 384 tokens; since 2026-12-02 more than 64), the Radeon VII computes the 112 least used of its experts of each
       # layer, and the RTX 3090 streams only the other cold experts from RAM (rvii_prefill.py): +12.5 % prompt
       # processing at 32k tokens (README.md, Radeon VII in prefill). 96 and 135 were slower (the Radeon VII and the
       # RTX 3090 are balanced at ~112).
       QWEN38_RVII_PREFILL: "112"
+      # Prefill chunks of 65-4096 tokens: the CPU computes the least used of the streamed experts of each layer (as
+      # many as it finishes while the RTX 3090 streams and computes the others, balanced per step) instead of the
+      # RTX 3090 streaming all of them (~2.1 s per chunk however short): the first token of 0.15-2.5k-token prompts
+      # after 0.6-1.4 instead of 0.9-2.1 s, code edits' prompts +13 % (README.md, Split prefill). Up to 64 tokens,
+      # the CPU computes all cold experts (the runtime's default: up to 384, slower than the split from ~60 tokens on).
+      QWEN38_CPU_PREFILL_SPLIT: "1"
+      QWEN38_CPU_PREFILL_MAX: "64"
       # The decode requests of each expert, for the Radeon VII worker's automatic re-ranking (../agx_ai/vllm/flash_next/rvii_experts/rerank.py,
       # in the rvii-experts service below), and its ranking for the hot experts of the next start, once it exists.
       QWEN38_EXPERT_USAGE: /dev/shm/qwen38-usage.bin
@@ -142,8 +149,8 @@ services:
       stack: 67108864
     # The runtime sizes its RAM arena for the cold experts from this limit (limit - 10 GiB, at most all 23904 cold
     # experts, 56.4 GiB). The vision tower on the CPU takes 1.7 GiB and the pinned token embedding 1.2 GiB, and a video
-    # up to ~1.5 GiB more while it is encoded, so the limit has ~4.4 GiB of headroom over the 66.6 GiB in use. The rest
-    # of the RAM is left for the desktop.
+    # up to ~1.5 GiB more while it is encoded, and the CPU's prefill buffers ~0.4 GiB (since 2026-12-02), so the limit has
+    # ~4 GiB of headroom over the ~67 GiB in use. The rest of the RAM is left for the desktop.
     mem_limit: 71g
     memswap_limit: 71g
     ports:

@@ -91,7 +91,7 @@
      work();
      while (done_.load(std::memory_order_acquire) != n_ - 1) _mm_pause();
 +    owner_ = nullptr;
-   }
++  }
 +  // agx-ai: prefetch ranges into the caches of the workers (1..n-1) while they wait for the next run(): worker w
 +  // reads its ranges pf_[w] line by line (into its L2, whose evictions fill its CCX's L3) and stops as soon as a
 +  // run() is posted.
@@ -104,7 +104,7 @@
 +      pf_[w].k = k;
 +    }
 +    pf_epoch_.fetch_add(1, std::memory_order_acq_rel);
-+  }
+   }
 +  static constexpr int kMaxItems = 1024;
  
   private:
@@ -374,7 +374,7 @@
        for (int t = 0; t < jb.n; ++t) {
          float* o = yacc + static_cast<size_t>(jb.tok[t]) * H + a0;
          const __m256 wv = _mm256_set1_ps(jb.wt[t]);
-@@ -314,12 +496,18 @@
+@@ -314,27 +496,40 @@
            _mm256_storeu_ps(o + n, _mm256_fmadd_ps(wv, _mm256_loadu_ps(y + t * 320 + n), _mm256_loadu_ps(o + n)));
        }
      }
@@ -398,7 +398,151 @@
  }
  
  // Prefill chunks (T up to MAXT_BIG): one work item per cold expert, largest first, each processing its tokens
-@@ -453,7 +641,7 @@
+ // 4 at a time so the expert's 2.5 MB stay in L2/L3 between passes. Every (token, k) pair's unweighted output
+ // gets its own row of a pair buffer; the per-token reduction then runs in (t, k) order, so the result does not
+ // depend on thread scheduling.
+-constexpr int MAXT_BIG = 512;
++// agx-ai (2026-12-02): chunks of up to 4096 instead of 512 tokens, for the split prefill (stream_v2.py,
++// QWEN38_CPU_PREFILL_SPLIT: the CPU computes some experts of a chunk while the GPU streams the others; beyond ~4096
++// tokens, sending x to the CPU and its FP32 result back cost more than the split saves), and a pair buffer of
++// MAXP_BIG rows (~335 MB) instead of 10 per token: larger requests are computed in batches of experts.
++constexpr int MAXT_BIG = 4096;
++constexpr int MAXP_BIG = 32768;
++// agx-ai: per layer, the prefill requests' CPU time (ns), (token, expert) pairs and experts, for the split's balance
++std::atomic<int64_t> g_big_stat[64 * 3];
+ size_t big_scratch_floats(int nw) {
+-  return static_cast<size_t>(MAXT_BIG) * (H / GS) + static_cast<size_t>(MAXT_BIG) * 10 * H +
++  return static_cast<size_t>(MAXT_BIG) * (H / GS) + static_cast<size_t>(MAXP_BIG) * H +
+          static_cast<size_t>(nw) * (4 * H + 4 * (H / GS) + 3 * 4 * I + 4 * (I / GS) + 4 * 320);
+ }
+ 
+ static void compute_layer_big(const int64_t* tab, int E, const uint8_t* sk, int T, int topk, const int32_t* idp,
+                               const float* wp, const float* xp, float* op, float* sp, size_t scratch_floats,
+-                              const uint8_t* tm = nullptr) {
++                              const uint8_t* tm = nullptr, int64_t* stat = nullptr) {
+   const int P = T * topk;
+   std::vector<int> cnt(E + 1, 0);
+   for (int p = 0; p < P; ++p) {
+@@ -357,6 +552,10 @@
+   std::vector<int> ex;
+   for (int e = 0; e < E; ++e)
+     if (cnt[e + 1]) ex.push_back(e);
++  if (stat) {  // agx-ai
++    stat[0] = NP;
++    stat[1] = static_cast<int64_t>(ex.size());
++  }
+   std::stable_sort(ex.begin(), ex.end(), [&](int a, int b) { return cnt[a + 1] > cnt[b + 1]; });
+   if (tm) {
+     for (int e : ex)
+@@ -367,15 +566,24 @@
+   const size_t per_worker = 4 * H + 4 * (H / GS) + 3 * 4 * I + 4 * (I / GS) + 4 * 320;
+   float* xg_all = sp;
+   float* ypair = xg_all + static_cast<size_t>(T) * (H / GS);
+-  float* wbase = ypair + static_cast<size_t>(NP) * H;
++  float* wbase = ypair + static_cast<size_t>(MAXP_BIG) * H;
+   TORCH_CHECK(static_cast<size_t>(wbase - sp) + per_worker * nw <= scratch_floats, "big scratch too small");
+   g_pool->run((T + 15) / 16, [&](int item, int) {
+     const int t0 = item * 16, n = std::min(16, T - t0);
+     group_sums(xp + static_cast<size_t>(t0) * H, n, H, xg_all + static_cast<size_t>(t0) * (H / GS));
+   });
+-  g_pool->run(static_cast<int>(ex.size()), [&](int item, int w) {
+-    const int e = ex[item];
+-    const int base = off[e], n = cnt[e + 1];
++  // agx-ai: the experts in batches whose pairs fit the pair buffer (each expert has at most T <= MAXP_BIG pairs)
++  std::vector<int> lb(E, 0), bid(E, -1);
++  for (size_t b0 = 0, batch = 0; b0 < ex.size(); ++batch) {
++  size_t b1 = b0;
++  for (int rows = 0; b1 < ex.size() && rows + cnt[ex[b1] + 1] <= MAXP_BIG; ++b1) {
++    lb[ex[b1]] = rows;
++    bid[ex[b1]] = static_cast<int>(batch);
++    rows += cnt[ex[b1] + 1];
++  }
++  g_pool->run(static_cast<int>(b1 - b0), [&](int item, int w) {
++    const int e = ex[b0 + item];
++    const int base = off[e], lbase = lb[e], n = cnt[e + 1];
+     float* wb = wbase + per_worker * w;
+     float* xs = wb;
+     float* xg = xs + 4 * H;
+@@ -386,6 +594,41 @@
+     const int64_t* ep = tab + static_cast<int64_t>(e) * 6;
+     const int32_t* qd = reinterpret_cast<const int32_t*>(ep[4]);
+     const uint16_t* sd = reinterpret_cast<const uint16_t*>(ep[5]);
++    if (g_int8) {
++      // agx-ai (2026-12-02): with QWEN38_CPU_EXPERTS_INT8, int8 activations as in decode (gemv_q8_cols), MAXT (8)
++      // tokens per pass over the expert; before, the FP32 kernel computed prefill chunks 4 tokens at a time.
++      alignas(32) float xs8[MAXT * H];
++      alignas(32) float gu8[2 * MAXT * I];
++      alignas(32) float act8[MAXT * I];
++      alignas(32) float y8[MAXT * 320];
++      alignas(32) int8_t xq[MAXT * H];
++      float xsq[MAXT * (H / QG)];
++      int32_t xz[MAXT * (H / QG)];
++      alignas(32) int8_t aq[MAXT * I];
++      float as[MAXT * (I / QG)];
++      int32_t az[MAXT * (I / QG)];
++      for (int c = 0; c < n; c += MAXT) {
++        const int m = std::min(MAXT, n - c);
++        for (int i = 0; i < m; ++i)
++          std::memcpy(xs8 + i * H, xp + static_cast<size_t>(tok[base + c + i]) * H, sizeof(float) * H);
++        quantize_q8(xs8, m, H, xq, xsq, xz);
++        gemv_q8_cols(reinterpret_cast<const int32_t*>(ep[0]), reinterpret_cast<const uint16_t*>(ep[1]), H, I, 0, I, m,
++                     xq, xsq, xz, gu8, I);
++        gemv_q8_cols(reinterpret_cast<const int32_t*>(ep[2]), reinterpret_cast<const uint16_t*>(ep[3]), H, I, 0, I, m,
++                     xq, xsq, xz, gu8 + MAXT * I, I);
++        for (int t = 0; t < m * I; ++t) {
++          const float gv = gu8[t], u = gu8[MAXT * I + t];
++          act8[t] = gv / (1.0f + std::exp(-gv)) * u;
++        }
++        quantize_q8(act8, m, I, aq, as, az);
++        for (int a0 = 0; a0 < H; a0 += 320) {
++          gemv_q8_cols(qd, sd, I, H, a0, a0 + 320, m, aq, as, az, y8, 320);
++          for (int i = 0; i < m; ++i)
++            std::memcpy(ypair + static_cast<size_t>(lbase + c + i) * H + a0, y8 + i * 320, sizeof(float) * 320);
++        }
++      }
++      return;
++    }
+     for (int c = 0; c < n; c += 4) {
+       const int m = std::min(4, n - c);
+       for (int i = 0; i < m; ++i) {
+@@ -416,7 +659,7 @@
+           default: gemv_rows<4>(qd, sd, I, H, a0, a0 + 320, act, ag, y, 320); break;
+         }
+         for (int i = 0; i < m; ++i)
+-          std::memcpy(ypair + static_cast<size_t>(base + c + i) * H + a0, y + i * 320, sizeof(float) * 320);
++          std::memcpy(ypair + static_cast<size_t>(lbase + c + i) * H + a0, y + i * 320, sizeof(float) * 320);
+       }
+     }
+   });
+@@ -426,13 +669,17 @@
+       for (int k = 0; k < topk; ++k) {
+         const int slot = pair_of[t * topk + k];
+         if (slot < 0) continue;
++        const int e = idp[t * topk + k];
++        if (bid[e] != static_cast<int>(batch)) continue;
+         const __m256 wv = _mm256_set1_ps(wp[t * topk + k]);
+-        const float* yr = ypair + static_cast<size_t>(slot) * H;
++        const float* yr = ypair + static_cast<size_t>(lb[e] + slot - off[e]) * H;
+         for (int nn = 0; nn < H; nn += 8)
+           _mm256_storeu_ps(o + nn, _mm256_fmadd_ps(wv, _mm256_loadu_ps(yr + nn), _mm256_loadu_ps(o + nn)));
+       }
+     }
+   });
++  b0 = b1;
++  }
+ }
+ 
+ // Big version of layer_forward for tests: T up to MAXT_BIG.
+@@ -440,7 +687,7 @@
+                        torch::Tensor skip, torch::Tensor out) {
+   TORCH_CHECK(g_pool, "call init(threads) first");
+   const int T = x.size(0), topk = ids.size(1), E = table.size(1);
+-  TORCH_CHECK(T >= 1 && T <= MAXT_BIG && topk <= 10, "1..512 tokens, topk <= 10");
++  TORCH_CHECK(T >= 1 && T <= MAXT_BIG && topk <= 10, "1..MAXT_BIG tokens, topk <= 10");
+   static std::vector<float> scratch;  // allocated (and zeroed) once, not per call
+   if (scratch.size() < big_scratch_floats(g_pool->size())) scratch.resize(big_scratch_floats(g_pool->size()));
+   compute_layer_big(table.data_ptr<int64_t>() + layer * E * 6, E, skip.data_ptr<uint8_t>(), T, topk,
+@@ -453,7 +700,7 @@
                     torch::Tensor skip, torch::Tensor out, torch::Tensor scratch) {
    TORCH_CHECK(g_pool, "call init(threads) first");
    const int T = x.size(0), topk = ids.size(1), E = table.size(1);
@@ -407,7 +551,7 @@
    compute_layer(table.data_ptr<int64_t>() + layer * E * 6, E, skip.data_ptr<uint8_t>(), T, topk,
                  ids.data_ptr<int32_t>(), w.data_ptr<float>(), x.data_ptr<float>(), out.data_ptr<float>(),
                  scratch.data_ptr<float>(), scratch.numel());
-@@ -645,11 +833,21 @@
+@@ -645,11 +892,21 @@
    g_promoting.store(0, std::memory_order_seq_cst);
  }
  
@@ -432,7 +576,7 @@
  namespace {
  std::thread g_server;
  std::atomic<bool> g_server_stop{false};
-@@ -660,6 +858,7 @@
+@@ -660,6 +917,7 @@
  // last layer's response to the next step's first request (lm_head, drafts, sampling, scheduling).
  struct StepStats {
    int64_t steps = 0, compute_ns = 0, layer_gap_ns = 0, step_gap_ns = 0, requests = 0;
@@ -440,7 +584,26 @@
  };
  StepStats g_stats;
  std::atomic<int64_t> g_stats_every{0};
-@@ -687,6 +886,7 @@
+@@ -667,10 +925,16 @@
+ 
+ void set_stats_every(int64_t steps) { g_stats_every.store(steps); }
+ 
+-// Big slot (prefill chunks, eager only): seq @0, T @8, layer @12, ids int32[512*10] @64, w f32[512*10] @20544,
+-// x f32[512*H] @41024; response seq @0, y f32[512*H] @64. Same seq protocol, one slot shared by all layers.
++// Big slot (prefill chunks, eager only): seq @0, T @8, layer @12, ids int32[MAXT_BIG*10] @64, w f32[MAXT_BIG*10],
++// x f32[MAXT_BIG*H]; response seq @0, y f32[MAXT_BIG*H] @64. Same seq protocol, one slot shared by all layers.
+ constexpr size_t BIG_IDS = 64, BIG_W = 64 + 4 * MAXT_BIG * 10, BIG_X = 64 + 8 * MAXT_BIG * 10;
+ constexpr size_t REQ_BIG_BYTES = BIG_X + 4ull * MAXT_BIG * H, RESP_BIG_BYTES = 64 + 4ull * MAXT_BIG * H;
++// agx-ai: per layer [CPU ns, pairs, experts] of the prefill requests since the last call (and reset)
++std::vector<int64_t> big_stats() {
++  std::vector<int64_t> r(64 * 3);
++  for (int i = 0; i < 64 * 3; ++i) r[i] = g_big_stat[i].exchange(0, std::memory_order_relaxed);
++  return r;
++}
+ std::vector<int64_t> big_layout() {
+   return {static_cast<int64_t>(REQ_BIG_BYTES), static_cast<int64_t>(RESP_BIG_BYTES), MAXT_BIG};
+ }
+@@ -687,6 +951,7 @@
      delete g_pool;
      g_pool = new Pool(static_cast<int>(threads), c);   // server thread becomes worker 0
      std::vector<float> scratch(4 << 20);
@@ -448,7 +611,7 @@
      std::vector<float> scratch_big(req_big_addr ? big_scratch_floats(static_cast<int>(threads)) : 0);
      std::vector<int64_t> seen(nslots, 0);
      int64_t seen_big = 0;
-@@ -715,15 +915,42 @@
+@@ -715,15 +980,42 @@
            else if (layer == 0 && gap < 1000000000LL) { window.step_gap_ns += gap; window.steps += 1; }
          }
          if (T >= 1 && T <= MAXT && layer >= 0) {
@@ -494,7 +657,7 @@
          const int64_t cns = std::chrono::duration_cast<std::chrono::nanoseconds>(last_done - tc0).count();
          g_compute_ns.fetch_add(cns, std::memory_order_relaxed);
          g_served.fetch_add(1, std::memory_order_relaxed);
-@@ -731,21 +958,29 @@
+@@ -731,21 +1023,29 @@
          window.requests += 1;
          last_layer = layer;
          if (g_dyn.on && T >= 1 && T <= MAXT && layer >= 0) {
@@ -527,7 +690,28 @@
          }
        }
        if (req_big_addr) {
-@@ -770,6 +1005,13 @@
+@@ -758,11 +1058,19 @@
+           const int layer = *reinterpret_cast<int32_t*>(rq + 12);
+           char* rs = reinterpret_cast<char*>(resp_big_addr);
+           if (T >= 1 && T <= MAXT_BIG && layer >= 0) {
++            int64_t st[2] = {0, 0};
++            const auto tb0 = clk::now();
+             compute_layer_big(tab + static_cast<int64_t>(layer) * E * 6, E, sk + static_cast<int64_t>(layer) * E, T,
+                               10, reinterpret_cast<int32_t*>(rq + BIG_IDS), reinterpret_cast<float*>(rq + BIG_W),
+                               reinterpret_cast<float*>(rq + BIG_X), reinterpret_cast<float*>(rs + 64),
+                               scratch_big.data(), scratch_big.size(),
+-                              g_tail_mask ? g_tail_mask + static_cast<int64_t>(layer) * E : nullptr);
++                              g_tail_mask ? g_tail_mask + static_cast<int64_t>(layer) * E : nullptr, st);
++            if (layer < 64) {  // agx-ai: for big_stats()
++              const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now() - tb0).count();
++              g_big_stat[layer * 3].fetch_add(ns, std::memory_order_relaxed);
++              g_big_stat[layer * 3 + 1].fetch_add(st[0], std::memory_order_relaxed);
++              g_big_stat[layer * 3 + 2].fetch_add(st[1], std::memory_order_relaxed);
++            }
+           }
+           __atomic_store_n(reinterpret_cast<int64_t*>(rs), q, __ATOMIC_RELEASE);
+           last_layer = -1;  // prefill requests are not part of the decode-step breakdown
+@@ -770,6 +1078,13 @@
        }
        if (any) { idle = 0; continue; }
        if (++idle < (1 << 16)) { _mm_pause(); continue; }
@@ -541,7 +725,7 @@
        std::this_thread::sleep_for(std::chrono::microseconds(50));
      }
      delete g_pool;
-@@ -792,6 +1034,10 @@
+@@ -792,6 +1107,10 @@
  void bridge_submit_big(torch::Tensor x, torch::Tensor ids, torch::Tensor w, int64_t req_addr, torch::Tensor counter,
                         int64_t layer, bool bump);
  void bridge_wait_add_f32(torch::Tensor acc, int64_t resp_addr, torch::Tensor counter, int64_t layer);
@@ -552,10 +736,11 @@
  #endif
  
  double bench_expert(torch::Tensor table, int64_t layer, int64_t expert, int64_t T, int64_t reps) {
-@@ -872,11 +1118,25 @@
+@@ -872,11 +1191,26 @@
    m.def("dyn_stats", &dyn_stats);
    m.def("usage_ready", &usage_ready);
    m.def("big_layout", &big_layout);
++  m.def("big_stats", &big_stats);  // agx-ai
 +  m.def("decode_layout", &decode_layout);
 +  m.def("rvii_stats", &rvii_stats);
 +  m.def("set_hints", &set_hints);
@@ -613,6 +798,15 @@
    __threadfence_system();
    __syncthreads();
    if (threadIdx.x == 0)
+@@ -62,7 +66,7 @@
+   }
+ }
+ // ---- big slot (prefill chunks, eager): many blocks copy, one thread publishes; one thread waits, many add.
+-constexpr int MAXT_BIG = 512;
++constexpr int MAXT_BIG = 4096;  // agx-ai: 512 before, as in cpu_moe.cpp
+ constexpr size_t BIG_IDS = 64, BIG_W = 64 + 4 * MAXT_BIG * TOPK, BIG_X = 64 + 8 * MAXT_BIG * TOPK;
+ 
+ template <typename IdT>
 @@ -115,8 +119,10 @@
      reinterpret_cast<float4*>(acc)[i] = a;
    }
@@ -624,6 +818,15 @@
  bool event_done(int64_t event) {
    return cudaEventQuery(reinterpret_cast<cudaEvent_t>(event)) == cudaSuccess;
  }
+@@ -126,7 +132,7 @@
+   TORCH_CHECK(x.dtype() == torch::kBFloat16 && x.is_contiguous() && ids.is_contiguous() && w.is_contiguous());
+   TORCH_CHECK(ids.size(1) == TOPK && x.size(1) == H, "big submit: topk 10, hidden 2560");
+   const int T = x.size(0);
+-  TORCH_CHECK(T >= 1 && T <= MAXT_BIG, "big submit: 1..512 tokens");
++  TORCH_CHECK(T >= 1 && T <= MAXT_BIG, "big submit: 1..4096 tokens");
+   auto stream = c10::cuda::getCurrentCUDAStream();
+   char* req = reinterpret_cast<char*>(req_addr);
+   auto* xp = reinterpret_cast<const __nv_bfloat16*>(x.data_ptr());
 @@ -156,6 +162,8 @@
    const signed char* mask = reinterpret_cast<const signed char*>(mask_addr);
    TORCH_CHECK(x.dtype() == torch::kBFloat16 && x.is_contiguous() && ids.is_contiguous() && w.is_contiguous());

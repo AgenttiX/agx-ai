@@ -248,6 +248,18 @@ What has given the largest gains, roughly in order:
   Other 8-level codebooks were not better. The 24 % fewer bytes would also mostly go into unpacking, as the INT4
   kernel is already near the memory bandwidth with 8 threads
   ([details](../vllm-rtx3090-flash-next/README.md#3-bit-cold-experts-not-adopted-qwen38_cpu_experts_fake_q3-for-measurements)).
+- **Split short and medium prefills between the CPU and the streamed experts** (flash-next, 2026-12-02,
+  `QWEN38_CPU_PREFILL_SPLIT=1`): streaming the cold experts to the GPU costs ~2.1 s per prefill chunk however short,
+  so prompts of 0.4-4k tokens all waited ~2.1 s. In chunks of 65-4096 tokens the CPU now computes the least used of
+  the streamed experts of each layer (the GPU's cost per expert is a fixed copy, the CPU's grows with the tokens),
+  as many as it finishes meanwhile: modelled from the CPU's measured requests and scaled per step by the measured
+  ratio of the GPU's to the CPU's time (CUDA events), since the copies run ahead across layers. First token after
+  0.46-0.70 s for 54-500 tokens and 0.97 s for 1270 tokens instead of 2.1 s, code-edit prompts +13 %, quality within
+  the noise floor. Above ~4096 tokens, sending x to the CPU and its FP32 result back (T x H x 4 bytes each way per
+  layer) cost more than it saved (all chunks split: long prompts -30 %). The same idea as the T550's split prefill
+  below, with the GPU streaming instead of copying all experts. Also, the CPU's prefill kernel with int8
+  activations as in decode: 1.9-2.1x as fast
+  ([details](../vllm-rtx3090-flash-next/README.md#split-prefill-and-int8-cpu-prefill-2026-12-02)).
 - Measure with the `chat`, `depth` and `edit` tests of `bench_http.py`; the raw generation test with
   repeated text gives ~98 % acceptance.
 
