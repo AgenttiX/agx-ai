@@ -357,6 +357,33 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
          return fla_chunk_gated_delta_rule(
              q=q,
              k=k,
+@@ -2052,6 +2060,15 @@
+                 initial_state = gather_initial_states(
+                     ssm_state, prefill_state_indices, prefill_has_initial_state
+                 )
++                # agx-ai patch: the recurrent kernel (VLLM_GDN_RECURRENT_PREFILL=1,
++                # gdn_rec.py) writes the prefill rows straight into core_attn_out,
++                # like FlashInfer above, instead of a buffer of their own (8 KB per
++                # token for Qwen3.6-35B-A3B, which limits the prefill chunk on 2 GB).
++                from vllm.model_executor.layers.mamba.ops import gdn_rec as agx_gdn_rec
++
++                prefill_out = None
++                if agx_gdn_rec.ENABLED and spec_sequence_masks is None:
++                    prefill_out = core_attn_out[num_decode_tokens:num_actual_tokens]
+                 (
+                     core_attn_out_non_spec,
+                     last_recurrent_state,
+@@ -2067,8 +2084,10 @@
+                     chunk_indices=attn_metadata.chunk_indices,
+                     chunk_offsets=attn_metadata.chunk_offsets,
+                     use_qk_l2norm_in_kernel=False,
++                    core_attn_out=prefill_out,
+                     aiter_prefill_metadata=attn_metadata.aiter_prefill_metadata,
+                 )
++                prefill_in_place = prefill_out is not None
+             # Init cache
+             scatter_states(ssm_state, last_recurrent_state, prefill_state_indices)
+ 
 diff -ruN a/model_executor/layers/quantization/auto_gptq.py b/model_executor/layers/quantization/auto_gptq.py
 --- a/model_executor/layers/quantization/auto_gptq.py
 +++ b/model_executor/layers/quantization/auto_gptq.py
@@ -852,20 +879,39 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
  class Qwen3_5ProcessingInfo(Qwen3VLProcessingInfo):
      def get_hf_config(self):
          return self.ctx.get_hf_config(Qwen3_5Config)
-@@ -246,9 +268,12 @@
+@@ -246,10 +268,27 @@
  
          self.vocab_size = config.vocab_size
  
-+        # agx-ai patch: pass the quantization config, so that a quantized embedding (e.g. int4 compressed-tensors) loads.
-         self.embed_tokens = VocabParallelEmbedding(
-             self.vocab_size,
-             config.hidden_size,
-+            quant_config=self.quant_config,
-+            prefix=maybe_prefix(prefix, "embed_tokens"),
-         )
+-        self.embed_tokens = VocabParallelEmbedding(
+-            self.vocab_size,
+-            config.hidden_size,
+-        )
++        # agx-ai patch: pass the quantization config, so that a quantized embedding (e.g. int4 compressed-tensors) loads,
++        # and with UVA offloading (cpu-offload-params: embed_tokens) create it in host memory, so that it never has to
++        # fit on the GPU (as in gemma4.py).
++        from contextlib import nullcontext
++
++        from vllm.model_executor.offloader import get_offloader
++
++        offloader = get_offloader()
++        creates_on_host = getattr(offloader, "creates_on_host", None)
++        embed_on_host = creates_on_host is not None and creates_on_host(
++            maybe_prefix(prefix, "embed_tokens")
++        )
++        with torch.device("cpu") if embed_on_host else nullcontext():
++            self.embed_tokens = VocabParallelEmbedding(
++                self.vocab_size,
++                config.hidden_size,
++                quant_config=self.quant_config,
++                prefix=maybe_prefix(prefix, "embed_tokens"),
++            )
++        self.embed_tokens._vllm_created_on_host = embed_on_host
++        offloader.wrap_modules(iter([self.embed_tokens]), maybe_prefix(prefix, "embed_tokens"))
  
          def get_layer(prefix: str):
-@@ -509,13 +534,7 @@
+             return Qwen3_5DecoderLayer(
+@@ -509,13 +548,7 @@
          self.multiscale_dim = self.visual_dim * self.deepstack_num_level
  
          with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -880,7 +926,7 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
  
          with self._mark_language_model(vllm_config):
              self.language_model = Qwen3_5ForCausalLM(
-@@ -732,13 +751,7 @@
+@@ -732,13 +765,7 @@
          self.multiscale_dim = self.visual_dim * self.deepstack_num_level
  
          with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -986,6 +1032,22 @@ diff -ruN a/model_executor/offloader/uva.py b/model_executor/offloader/uva.py
  
              if not self.uva_offloading:
                  p.data = cpu_data
+diff -ruN a/models/qwen3_5/__init__.py b/models/qwen3_5/__init__.py
+--- a/models/qwen3_5/__init__.py
++++ b/models/qwen3_5/__init__.py
+@@ -12,7 +12,11 @@
+ 
+ from vllm.platforms import current_platform
+ 
+-if TYPE_CHECKING or current_platform.is_cuda():
++# agx-ai patch: GPUs older than sm_75 (e.g. Pascal) keep the previous implementation too, as the NVIDIA variant calls
++# FlashInfer kernels (e.g. gemma_rmsnorm), which need sm_75.
++if TYPE_CHECKING or (
++    current_platform.is_cuda() and current_platform.has_device_capability(75)
++):
+     from .nvidia.model import (
+         Qwen3_5ForCausalLM,
+         Qwen3_5ForCausalLMBase,
 diff -ruN a/models/qwen3_5/nvidia/model.py b/models/qwen3_5/nvidia/model.py
 --- a/models/qwen3_5/nvidia/model.py
 +++ b/models/qwen3_5/nvidia/model.py
