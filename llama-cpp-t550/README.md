@@ -385,7 +385,8 @@ Against vLLM with the same context
 faster in chat (83.0 t/s) and 14-31 % faster at 16k-64k tokens (62.1 / 47.4 / 40.0 t/s), and since the fast prefill
 of its KV-shared layers (2026-12-02; before that, about as fast as llama.cpp) processes prompts 2.3-2.8 times as fast
 (2377 t/s at 4096 tokens, 671 t/s at 64k). llama.cpp starts
-in ~1 minute instead of 2-4, and has the vision encoder, which vLLM does not load on this GPU.
+in ~1 minute instead of 2-4. Since 2026-12-02, vLLM takes images (1280x960 in 3.0-3.2 s instead of 6.0 s), audio
+and video too, with its towers on the GPU.
 
 ## Gemma 4 26B-A4B QAT
 

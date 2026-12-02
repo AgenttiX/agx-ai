@@ -55,6 +55,16 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     acceptance and generation speed; on the T550 of
     [`../vllm-t550`](../vllm-t550/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), E2B's 2.4-2.9 times
     and E4B's 1.6-1.7 times as fast.
+  - The vision and audio towers of Gemma 4 in the model's dtype, and offloadable (2026-12-02,
+    `model_executor/models/gemma4_mm.py`): transformers creates them in the checkpoint's BF16 and vLLM replaces only
+    their linear layers, so with `dtype: float16` (Turing) the BF16 subsampling convolution of the audio tower fed an
+    FP16 linear layer and every audio request crashed the engine. Their other parameters and BF16 buffers are now cast
+    too, and a tower named in `cpu-offload-params` (`vision_tower`, `audio_tower`) is offloaded like the embeddings
+    (UVA: computed on the GPU, weights in pinned RAM), which gives Gemma 4 E4B images, video and audio on the 4 GB GPU
+    of [`../vllm-t550`](../vllm-t550/README.md#images-video-and-audio-2026-12-02).
+  - `VLLM_ENCODER_EMPTY_CACHE=1` (2026-12-02, `v1/worker/gpu/mm/encoder_runner.py`): returns the memory that
+    PyTorch's allocator caches to the driver before and after each run of the multimodal encoders, so that their
+    activations do not stay reserved on top of a later long prompt (a GPU at the VRAM limit under WDDM).
   - Triton attention (`triton_unified_attention.py`), added on 2026-10-12 and measured on the RTX 3090 of
     [`../vllm-rtx3090`](../vllm-rtx3090) with Qwen3.8-27B, an int8 KV cache and MTP:
     - The split-KV ("3D") kernel is also used for the verification batches of speculative decoding (up to 8 query
