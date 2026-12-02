@@ -579,8 +579,10 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   (`quantize_gemma4_ct_embedding.py --ple-bits 8`) to fit even temporarily; since 2026-11-30, `vllm.patch` creates the
   embeddings listed in `cpu-offload-params` directly in pinned host memory with the UVA backend (needed on the 2 GB
   MX150), and int8 still halves their RAM.
-- **The lm_head stays on the GPU** (read for every token; in RAM it would take ~50 ms per token over PCIe x4): int8
-  for E2B, int4 for E4B, whose decoder takes 2.05 GiB (the int4 one also runs on the dp4a kernel).
+- **The lm_head stays on the GPU** (read for every token; in RAM it would take ~50 ms per token over PCIe x4), in
+  int4 on the dp4a kernel. For E4B, whose decoder takes 2.05 GiB, int8 would not fit with its context; for E2B, the
+  int4 lm_head (0.19 instead of 0.38 GiB of int8 on exllama) generates ~5 % faster at short contexts (chat 77.8 vs.
+  74.2 t/s) with the same retrieval answers (174/176 identical, mean KLD 0.00023).
 - **Sliding-window models: small prefill chunks give more context.** Each sliding-window KV cache group reserves its
   window plus 2 x `max-num-batched-tokens` (async scheduling) per request, in pages of the full-attention layers' size.
   For E4B (5 such groups), chunks of 512 instead of 2048 tokens raised the context from 53k to 70k tokens at the same

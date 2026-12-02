@@ -203,7 +203,7 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
       64 KiB (`OutOfResources`). With `VLLM_CUDA_CORE_ATTN=1`, Gemma 4 no longer uses the Triton kernel on the T550.
     - The exllama (GPTQ) kernel (`model_executor/kernels/linear/mixed_precision/exllama.py`), which the T550 used
       instead of Marlin (`VLLM_DISABLED_KERNELS=MarlinLinearKernel`; Marlin relies on tensor cores) before the dp4a
-      kernel, and still uses for E2B's int8 lm_head:
+      kernel, and used for E2B's int8 lm_head until 2026-12-02 (now int4, on the dp4a kernel):
       - Layers whose K x N FP16 dequantization scratch would exceed `VLLM_EXLLAMA_MAX_SCRATCH_MB` (default 512) are
         split into column chunks (ported from `vllm-gfx906.patch` of [`../vllm-radeon-vii`](../vllm-radeon-vii)).
         Gemma 4's lm_head would need 1.3 GiB.

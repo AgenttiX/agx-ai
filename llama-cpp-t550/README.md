@@ -10,7 +10,7 @@ and the CUDA/WSL workarounds in [`docker-compose.yml`](docker-compose.yml).
 The benchmark results of this computer are saved with the hostname `t550` (`--hostname t550` for the scripts in
 [`../agx_ai/benchmark`](../agx_ai/benchmark/README.md)).
 
-Five models, one loaded at a time (`models-max = 1` in [`../llama-cpp/config.ini`](../llama-cpp/config.ini); requesting the other model unloads
+Six models, one loaded at a time (`models-max = 1` in [`../llama-cpp/config.ini`](../llama-cpp/config.ini); requesting the other model unloads
 the loaded one):
 
 - `google/gemma-4-e4b-qat`, the default model, loaded at startup: Gemma 4 E4B QAT (`unsloth/gemma-4-E4B-it-qat-GGUF:UD-Q4_K_XL`),
@@ -19,6 +19,10 @@ the loaded one):
 - `google/gemma-4-e4b-qat-long`, loaded on request: the same model for long documents, with q8_0 K and V caches and
   no MTP, `ctx-size = 98304`. Generation is 35-50 % slower (see
   [KV cache quantization](#gemma-4-e4b-qat-kv-cache-quantization-and-context-2026-11-26)).
+- `google/gemma-4-e2b-qat`, loaded on request: Gemma 4 E2B QAT (`unsloth/gemma-4-E2B-it-qat-GGUF:UD-Q4_K_XL`),
+  entirely on the GPU with the vision/audio encoder, MTP with 1 draft token, an f16 KV cache and the model's whole
+  context, `ctx-size = 131072` (98304 in Docker, see [Gemma 4 E2B QAT](#gemma-4-e2b-qat-2026-12-02)). Weaker than
+  the E4B, but twice as fast.
 - `google/gemma-4-26b-a4b-qat`, loaded on request: Gemma 4 26B-A4B QAT
   (`unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL`), with the MoE experts in RAM and everything else on the GPU, MTP,
   q8_0 K and V caches, `ctx-size = 73728`, a single slot and the vision encoder on the CPU (see
@@ -43,6 +47,7 @@ Natively on Windows with llama.cpp b12250 (CUDA 12.4 build), GPU power limit 20 
 |---|---|---|---|---|---|---|
 | Gemma 4 E4B QAT UD-Q4_K_XL, MTP 2 | 69632 | 3883 MiB | ~4.2 GB | 30.6 (native, after a reboot), 32.9 (Docker) / 25.1 (native), 26.9 (Docker) / 19.3 t/s | 245 (native), 253 (Docker) / 212 (native), 215 (Docker) / 180 t/s | Docker is as fast as native; builds after b12250 generate up to 29 % slower at long contexts (see [below](#llamacpp-update-2026-11-25)). **vLLM is faster** with the same context ([`../vllm-t550`](../vllm-t550/README.md), at 30 W: chat 47.1 vs. 39.5 t/s, pp 374 vs. 262 t/s) |
 | Gemma 4 E4B QAT UD-Q4_K_XL, q8_0 K+V, no MTP (`-long`, 2026-11-26) | 98304 | 3897 MiB | ~4.2 GB | 19.9 / 14.5 / 11.9 t/s (8.1 at 64k, 6.1 at 94k) | 228 / 201 / 173 t/s (133 at 64k, 110 at 94k) | 41 % more context, generation 35-50 % slower; quality as f16 (see [below](#gemma-4-e4b-qat-kv-cache-quantization-and-context-2026-11-26)) |
+| Gemma 4 E2B QAT UD-Q4_K_XL, MTP 1, vision encoder on the GPU (native, 30 W, 2026-12-02) | 131072 | 3639 MiB | ~2.0 GB | 67.3 / 51.5 / 41.5 t/s (30.5 at 64k, 21.1 at 120k) | 835 / 606 / 451 t/s (294 at 64k, 183 at 120k) | Image (1280x960) in 6.0 s; see [below](#gemma-4-e2b-qat-2026-12-02). **vLLM generates faster** ([`../vllm-t550`](../vllm-t550/README.md), same context: chat 77.8, 38.2 t/s at 64k), with about the same prompt processing |
 | Gemma 4 26B-A4B QAT UD-Q4_K_XL, MTP 2, experts in RAM | 73728 | 3867 MiB | ~16.2 GB | 6.2 (7.9 with b11262 and more free RAM on 2026-09-30) / 6.0 / - t/s | 87 / 82 / - t/s | RAM-bound: keep ~2 GB free for the page cache (see [below](#gemma-4-26b-a4b-qat-with-b12250-natively-2026-11-25)); 4-5 times slower than the E4B, but much stronger; in Docker only without the vision encoder (RAM of the WSL 2 VM). [vLLM](../vllm-t550/README.md#gemma-4-26b-a4b-qat-2026-11-28) is faster with its own CPU kernel for the experts: chat 13.7 t/s, prompts 369 t/s, 98k tokens of context |
 | Qwen3.5-4B UD-Q4_K_XL (2026-11-26) | 28672 | 3835 MiB | ~4 GB | 13.3 / 12.6 (22k) / - t/s | 141 / 108 (22k) / - t/s | No MTP; slower than the E4B (see [Qwen3.5-4B and 9B](#qwen35-4b-and-9b-2026-11-26)) |
 | Qwen3.5-9B UD-Q4_K_XL, 20 of 32 layers on the GPU (2026-11-26) | 16384 | 3833 MiB | ~6.5 GB | 3.5 / 3.0 (14k) / - t/s | 66 / 61 (14k) / - t/s | CPU-bound; the 26B-A4B is faster and stronger here |
@@ -320,6 +325,66 @@ With MTP, the q8_0 cache is 9 % slower at 30k tokens of context and not faster o
 the draft acceptance). The only way to use its saving, turning MTP off for a ~95k context, would make generation
 at 30k tokens of context a third slower (12.4 vs 18.7 t/s).
 
+## Gemma 4 E2B QAT (2026-12-02)
+
+`unsloth/gemma-4-E2B-it-qat-GGUF:UD-Q4_K_XL` (2.5 GB) with its MTP drafter (`mtp-gemma-4-E2B-it.gguf`, 56 MB).
+Only 3 of the 35 layers have a global-attention KV cache of their own (the last 20 layers reuse the cache of
+earlier ones), so the f16 cache costs only ~7 KiB per token: the model's whole context of 131072 tokens fits
+with ~1.6 GB of the VRAM to spare (2299 MiB after loading with the vision encoder on the CPU). That leaves room
+for the vision/audio encoder (mmproj, 1.2 GiB in BF16) on the GPU, which the E4B cannot have.
+
+Settings tested in Docker (`server-cuda13-b12242`, 30 W, [`bench_http.py`](../agx_ai/benchmark/README.md),
+ctx 131072, f16 KV cache). The GPU's speed drifts by ~10 % within a session on this laptop
+([Measurement noise](#measurement-noise-on-this-laptop)), so the draft counts were compared in alternating
+order, twice:
+
+| Setting | Chat | 16k context: pp / tg | pp 4096 | VRAM after loading |
+|---|---|---|---|---|
+| MTP 2, `ubatch-size = 256` (as the E4B) | 59.4-68.6 t/s (acceptance 54 %) | 595-611 / 44.7-49.1 t/s | 830-852 t/s | 2299 MiB |
+| **MTP 1** | **65.4-67.7 t/s** (acceptance 66 %) | 597-608 / **49.5-51.7** t/s | 842-852 t/s | 2299 MiB |
+| MTP 3 | 58.1 t/s (46 %) | 607 / 44.2 t/s | 852 t/s | 2299 MiB |
+| No MTP | 48.3-49.9 t/s | 600-607 / 41.5-42.3 t/s | 834-849 t/s | 2181 MiB |
+| MTP 2, `ubatch-size = 512` | 59.3 t/s | 612 / 48.0 t/s | 834 t/s | 2479 MiB |
+| MTP 2, `ubatch-size = 1024` | 67.9 t/s | 585 / 49.5 t/s | 830 t/s | 2839 MiB |
+| MTP 2, Google's `gemma-4-E2B_q4_0-it.gguf` (3.2 GB) with Unsloth's drafter | 60.8 t/s | 591 / 44.9 t/s | 810 t/s | 2417 MiB |
+
+- **1 draft token** is ~10 % faster than 2 for the E2B (for the E4B, 2 were best): the E2B's step is short, so a
+  rejected draft costs relatively more.
+- **`ubatch-size`:** 512 and 1024 did not process prompts faster (unlike for the 26B-A4B), so 256 stays, which the
+  E4B needs with flash attention and MTP anyway.
+- **Google's Q4_0 GGUF** (the QAT grid without requantization) was not faster and takes more VRAM; its quality was
+  not compared.
+- **A quantized KV cache** was not tried: the whole context already fits in f16, and q8_0 makes the global layers
+  (head size 512) slower ([E4B](#gemma-4-e4b-qat-kv-cache-quantization-and-context-2026-11-26)).
+
+**The vision encoder on the GPU:** an image of 1280x960 (565 tokens) took 30.6 s with the encoder on the CPU
+(Docker) and 6.0 s on the GPU (natively, with the kernels compiled; 10.2 s for the first image). In Docker, the
+encoder failed on the GPU with ctx 131072 (3491 MiB after loading): `CUDA error: device not ready` when the CUDA
+memory pool grew during the encoding, the WSL 2 failure near ~3.5 GiB of the
+[E4B](#other-findings). With ctx 98304 (3267 MiB after loading) it worked, peak 3425 MiB, 5.8 s per image; the
+preset has that as a Docker/WSL 2 comment. Natively, ctx 131072 with the encoder on the GPU loaded at 3487 MiB and
+peaked at 3639 MiB (nvidia-smi) or 3643 MiB (Windows dedicated GPU memory, sampled every 5 s) over the whole
+benchmark below, including a 120k-token prompt and the images, below the ~3940 MiB limit. The shared GPU memory of
+the process stayed at its normal ~235 MiB, except for one sample of 949 MiB at 3508 MiB dedicated (not at the
+peak), i.e. a transient host buffer, not memory moved out of the VRAM.
+
+**Result** natively (b12250, CUDA 12.4 build), the preset as committed, 30 W:
+
+| Test | Result |
+|---|---|
+| Chat | 67.3 t/s (acceptance 68 %) |
+| Prompt, 4096 tokens | 835 t/s |
+| 16k / 32k / 64k / 120k context: pp | 606 / 451 / 294 / 183 t/s |
+| 16k / 32k / 64k / 120k context: tg | 51.5 / 41.5 / 30.5 / 21.1 t/s |
+| Image 1280x960 | 6.0 s (prompt), 8.5 s (request) |
+| Peak VRAM | 3639 MiB |
+| RAM (llama-server) | 2.0 GB working set |
+
+Against vLLM with the same context ([`../vllm-t550`](../vllm-t550/README.md#int4-lm_head-for-e2b-2026-12-02)):
+vLLM generates 16 % faster in chat (77.8 t/s) and 21-25 % faster at 16k-64k tokens (62.1 / 49.6 / 38.2 t/s), and
+llama.cpp processes prompts about as fast (vLLM 781-846 t/s at 4096 tokens, 275-291 t/s at 64k). llama.cpp starts
+in ~1 minute instead of 2-4, and has the vision encoder, which vLLM does not load on this GPU.
+
 ## Gemma 4 26B-A4B QAT
 
 Measured on 2026-09-28 and -29 with the GPU power limit at 20 W, build b11151. "Chat" = the chat prompts of
@@ -587,8 +652,8 @@ are mainly useful as a second opinion from another model family.
 
 ## Other findings
 
-- Gemma 4 E4B was chosen over E2B, as it fits with a large context. E2B UD-Q4_K_XL takes only 1482 MiB of VRAM for
-  the weights and would allow a larger context, but it is a much weaker model.
+- Gemma 4 E4B was chosen over E2B as the default, as it fits with a large context and is much stronger. E2B is a
+  second model since 2026-12-02 ([Gemma 4 E2B QAT](#gemma-4-e2b-qat-2026-12-02)).
 - `flash-attn = on` with MTP and the default `ubatch-size` of 512 crashes on prompts longer than a few thousand tokens,
   as the CUDA memory pool cannot grow: `CUDA error: device not ready` in `cuMemSetAccess`
   (`ggml_cuda_pool_vmm::alloc`). `ubatch-size = 256` fixes this. `flash-attn = off` also works, but needs ~230 MiB

@@ -16,13 +16,14 @@ The benchmark results of this computer are saved with the hostname `t550`.
 
 The same port as [`../llama-cpp-t550`](../llama-cpp-t550/README.md) (9931), as only one of them fits on the GPU at a
 time. **For Gemma 4 E4B, vLLM is now faster than llama.cpp** with the same context (69632 tokens): 20 % faster in chat,
-67 % faster prompt processing, and faster generation up to at least 32k tokens of context (below). **For Gemma 4
+67 % faster prompt processing, and faster generation up to at least 32k tokens of context (below). **For Gemma 4 E2B**, vLLM
+generates 16-25 % faster with the same context (131072 tokens), and processes prompts about as fast. **For Gemma 4
 26B-A4B, vLLM is now faster too**: with the experts computed on the CPU for decode, it generates 16.3-17.6 t/s in chat
 (llama.cpp: 6.2-7.9), processes prompts 4 times as fast (374-385 vs. 87-92 t/s) and holds 86k (or 104k without
 async scheduling) instead of 74k tokens of context ([below](#gemma-4-26b-a4b-qat-2026-11-28)). llama.cpp remains the choice for Qwen3.5 and for the
 vision encoder, and it starts in seconds instead of 3-6 minutes.
 
-## Summary (2026-11-30)
+## Summary (2026-12-02)
 
 vLLM v0.34.0 with [`../vllm/vllm.patch`](../vllm/vllm.patch), GPU power limit 30 W ("best performance" power mode).
 See [below](#vllm-v0340-and-the-prefill-optimizations-2026-11-30) for what changed since v0.33.0.
@@ -32,7 +33,7 @@ the realistic generation speed with MTP.
 | Model | Context | VRAM (peak) | RAM (pinned) | tg: chat / at 16k / at 32k / at 64k | pp: 4096 tokens / at 16k / at 32k / at 64k | Notes |
 |---|---|---|---|---|---|---|
 | Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 69632 | 3860 MiB | 3.3 GiB | **47.4 / 38.7 / 34.0 / 27.4** t/s | **438 / 345 / 288 / 217** t/s | The default. **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
-| Gemma 4 E2B QAT W4A16, int8 embeddings, int8 lm_head (exllama), MTP 2 | 131072 | 2849 MiB | 2.6 GiB | **73.1 / 57.7 / 49.4 / 38.4** t/s | **831 / 585 / 437 / 293** t/s | 3-4 times the prompt processing and 3-5 times the generation at long contexts of before; not measured with llama.cpp. v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
+| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 (2026-12-02) | 131072 (the model's maximum) | 2605 MiB | 2.6 GiB | **77.8 / 62.1 / 49.6 / 38.2** t/s | **781 / 549 / 411 / 275** t/s | The int4 lm_head: ~5 % faster generation at short contexts, 206 MiB less VRAM, the same quality ([below](#int4-lm_head-for-e2b-2026-12-02)); prompt processing varied by ±7 % between runs. **Generates faster than llama.cpp** (same context, natively: chat 67.3, 51.5 / 41.5 / 30.5 t/s), with about the same prompt processing (835 / 606 / 451 / 294 t/s), but llama.cpp has the vision encoder ([`../llama-cpp-t550`](../llama-cpp-t550/README.md#gemma-4-e2b-qat-2026-12-02)). With the int8 lm_head (exllama) in the same session: 74.2 / 58.9 / 49.9 / 39.0 and 846 / 590 / 443 / 291 t/s; v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling | 86016 | 3905 MiB | 11.6 GiB | **16.3-17.6 / 15.9-16.0 / 15.5 / 13.7** t/s | **374-385 / 289-297 / 235 / 172** t/s | Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe, prefills of up to 512 tokens split between the GPU and the CPU (first token after 0.2-2.4 instead of 0.5-2.6 s, [below](#prefills-split-between-the-gpu-and-the-cpu)); up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
 | 26B-A4B without async scheduling | 106496 | 3905 MiB | 11.6 GiB | 15.1 / 14.5 / 14.0 / 13.1 t/s | 361-386 / 277-299 / 229 / 168-182 t/s | 20k tokens more context for ~10 % slower generation ([below](#async-scheduling)); commented-out lines in the configuration |
 | 26B-A4B with the experts copied over PCIe for decode too | 98304 | 3691 MiB | 11.6 GiB | 5.2 / 5.2 / 5.2 / 4.9 t/s | 359 / 270 / 210 / 146 t/s | PCIe-bound |
@@ -68,15 +69,15 @@ that it fits the RAM of the WSL 2 VM; `--ple-bits` is in the image from its next
 ```sh
 docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/models \
     -e HF_HUB_OFFLINE=1 --entrypoint quantize_gemma4_ct_embedding.py ghcr.io/agenttix/agx-ai/vllm:latest \
-    --repo google/gemma-4-E2B-it-qat-w4a16-ct --embed-bits 8 --lm-head-bits 8 --ple-bits 8 \
-    --out /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head8-ple8
+    --repo google/gemma-4-E2B-it-qat-w4a16-ct --embed-bits 8 --lm-head-bits 4 --ple-bits 8 \
+    --out /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
 docker run ... --repo google/gemma-4-E4B-it-qat-w4a16-ct --embed-bits 8 --lm-head-bits 4 --ple-bits 8 \
     --out /models/gemma-4-E4B-it-qat-w4a16-ct-embed8-head4-ple8
 ```
 
 | Model | Checkpoint | On the GPU | In pinned RAM (UVA) |
 |---|---|---|---|
-| E2B | 4.85 GiB | linear 0.97 GiB, lm_head int8 0.38 GiB | embedding 0.38 GiB, PLE 2.22 GiB |
+| E2B | 4.68 GiB | linear 0.97 GiB, lm_head int4 0.19 GiB (int8 before 2026-12-02: 0.38 GiB, 4.85 GiB in total) | embedding 0.38 GiB, PLE 2.22 GiB |
 | E4B | 6.63 GiB | linear 2.05 GiB, lm_head int4 0.32 GiB | embedding 0.63 GiB, PLE 2.67 GiB |
 
 The vision and audio encoders (0.9 GiB) stay in the checkpoint but are not loaded (`language-model-only`). The MTP
@@ -202,6 +203,40 @@ The dp4a kernel needs no dequantization scratch, which left ~100 MB more for the
 All 88 answers of the CUDA-core kernels are identical to the reference's, with a mean KL divergence of 0.00026
 (median 1e-6, max 0.018) over the 621 answer tokens and no top-token flips. The retrieval at 32k tokens took 294 s
 instead of 1472 s.
+
+## int4 lm_head for E2B (2026-12-02)
+
+E2B had an int8 lm_head (0.38 GiB, on the exllama kernel, as the dp4a kernel takes only int4), as it had VRAM to
+spare. The lm_head is read for every token, though: with 0.97 GiB of int4 linear layers, it was 28 % of the weights
+read per step. An int4 one (group size 32, round-to-nearest like the int8 one, `--lm-head-bits 4`) runs on the dp4a
+kernel like E4B's and 26B-A4B's.
+
+**Quality** with [`quality_http.py`](../agx_ai/benchmark/README.md) (greedy retrieval, MTP off), int8 lm_head as the
+reference:
+
+| lm_head | 9k tokens: single / two-step | 33k tokens | 61k tokens | 121k tokens | All | Same answer as int8 | Mean KLD | 99 % KLD | Top token changed |
+|---|---|---|---|---|---|---|---|---|---|
+| int8 | 32/32, 6/12 | 32/32, 4/12 | 31/32, 6/12 | 31/32, 3/12 | 145/176 | | | | |
+| int4 | 32/32, 7/12 | 32/32, 4/12 | 31/32, 6/12 | 30/32, 3/12 | 145/176 | 174/176 | 0.00023 | 0.0049 | 2/1183 |
+
+The mean KLD is as small as that of the CUDA-core kernels against vLLM's own ([Quality](#quality), 0.00026) and below
+llama.cpp's noise floor for another ubatch size on E4B (0.00056), so the int4 lm_head is the default.
+
+**Speed** with [`bench_http.py`](../agx_ai/benchmark/README.md), MTP 2, 30 W, both in the same session:
+
+| lm_head | Chat | at 16k / 32k / 64k | pp 4096 / at 16k / 32k / 64k | Peak VRAM |
+|---|---|---|---|---|
+| int8 (exllama) | 74.2 t/s | 58.9 / 49.9 / 39.0 t/s | 846 / 590 / 443 / 291 t/s | 2811 MiB |
+| **int4 (dp4a)** | **77.8 t/s** | **62.1** / 49.6 / 38.2 t/s | 781 / 549 / 411 / 275 t/s | **2605 MiB** |
+
+Generation is ~5 % faster where the weights dominate the step; at 32k tokens and more, the attention does, and the
+two are equal. The lower prompt speed of the int4 run is noise: the lm_head computes only the sampled rows during a
+prefill, and four alternating runs of 5 x 4096 tokens gave 799-857 and 812-831 t/s with int4 and 755-781 and 845-870
+t/s with int8.
+
+**Context:** the int8 KV cache of 0.52 GB already held 147k tokens, more than the model's maximum context of 131072
+(`max_position_embeddings`), so the context stays at 131072. The freed 0.2 GiB remains free: going beyond the trained
+maximum (`VLLM_ALLOW_LONG_MAX_MODEL_LEN`) would degrade the model.
 
 ## Huge pages, the GEMV and the iGPU (2026-12-01)
 

@@ -78,9 +78,10 @@ def machines() -> list[Machine]:
                 [spec("Core i7-1260P, 32 GB RAM"), pub("T550 Laptop GPU (4 GB)")],
                 # vllm-t550/README.md with the CUDA-core kernels of vllm/vllm.patch at the 30 W power limit, vLLM
                 # v0.34.0 (2026-11-30): 26B-A4B with its experts on the CPU for decode (llama.cpp natively: chat
-                # 7.9 t/s, 92 t/s), E4B (llama.cpp at 30 W: chat 39.5 t/s, 262 t/s); chat, as the generation test is
-                # not valid with vLLM's MTP there; 4096-token prompts
-                [(vllm, gemma_moe, "18", "385"), (vllm, "Gemma 4 E4B QAT", "47", "438")], ["windows.svg"],
+                # 7.9 t/s, 92 t/s), E4B (llama.cpp at 30 W: chat 39.5 t/s, 262 t/s), E2B with the int4 lm_head
+                # (2026-12-02); chat, as the generation test is not valid with vLLM's MTP there; 4096-token prompts
+                [(vllm, gemma_moe, "18", "385"), (vllm, "Gemma 4 E4B QAT", "47", "438"),
+                 (vllm, "Gemma 4 E2B QAT", "78", "781")], ["windows.svg"],
                 [(vllm, "vLLM", "CUDA + CPU, WSL 2")]),
         Machine("desktop", 925, spec("agx-z2e"),
                 [spec("Threadripper 3970X, 128 GB RAM"), pub("RTX 3090 (24 GB)")],

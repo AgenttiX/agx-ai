@@ -37,7 +37,8 @@ services:
       VLLM_CUDA_CORE_ATTN: "1"
       # The two kernels are compiled on the first start (~1.5 min) and kept in the cache volume.
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
-      # For the layers that the dp4a kernel does not take (E2B's int8 lm_head): Marlin relies on tensor cores, which
+      # For the layers that the dp4a kernel does not take (only int8 ones, such as the int8 lm_head of E2B's older
+      # checkpoint; all default checkpoints are int4 since 2026-12-02): Marlin relies on tensor cores, which
       # the TU117 lacks, so the exllama (GPTQ) kernel, which vLLM selects next, with its dequantization scratch (K x N
       # FP16, 1.4 GiB for the int8 lm_head) limited to 128 MiB by the column chunking of ../vllm/vllm.patch, and the
       # prefill in chunks of 50 rows, as exllama calls cuBLAS above that, whose FP16 GEMM is slow without tensor cores.

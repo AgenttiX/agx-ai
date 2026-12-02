@@ -158,7 +158,9 @@ What has given the largest gains, roughly in order:
 - `spec-type = draft-mtp` with the model's MTP drafter. **`spec-draft-n-max = 2` is the usual optimum**
   (radeon-vii, rtx3090 Qwen and Gemma 26B-A4B); Gemma 4 31B accepts more and is fastest with 4 (3 for the
   uncensored one). Measure 1-4 (or 5) with the realistic `chat` and `depth` tests, two alternating runs each.
-  The frame's E4B is fastest with 1 (chat 14.0 vs 13.2 t/s with 2 and 9.4 with 3; no MTP 11.8).
+  The frame's E4B is fastest with 1 (chat 14.0 vs 13.2 t/s with 2 and 9.4 with 3; no MTP 11.8), and so is the
+  t550's E2B (chat 65-68 vs 59-62 t/s with 2 and 58 with 3; no MTP 48-50): the shorter the target's step, the more a
+  rejected draft costs.
 - **Re-tune after the matrix-vector path changes:** on the frame, MTP gave E4B +4 % with the scalar shaders but +19 %
   with MMVQ (Mesa main + `GGML_VK_FORCE_MMVQ=1`), where verifying a 2-token batch costs little more than 1 token.
 - **Finetunes can accept longer drafts than their base model:** Terminal-RSI-27B (a Qwen3.8-27B terminal-agent
@@ -219,7 +221,11 @@ What has given the largest gains, roughly in order:
   context (rtx3090: +22-28 % for Qwen and Gemma 4 26B-A4B, +58 % and +138 % for the Gemma 4 31B models), and each
   image takes 3-5 s longer (a 20-s video ~80-90 s on radeon-vii).
 - Keep the encoder on the GPU when the context is already large, and move it when the context is otherwise too
-  small. Put the other choice's `ctx-size` in the preset as a comment.
+  small. Put the other choice's `ctx-size` in the preset as a comment. The t550's E2B has its whole context (131k,
+  ~7 KiB per token) and the encoder on the GPU natively: an image in 6 s instead of 30 s on the CPU.
+- **WSL 2: leave ~0.4 GiB for the encoder's buffers.** In Docker on the t550, the E2B's encoder failed on the GPU
+  with `CUDA error: device not ready` at 3491 MiB after loading (the CUDA memory pool cannot grow near ~3.5 GiB
+  under WSL 2), and worked at 3267 MiB (ctx 98304); natively, it peaked at 3639 MiB.
 - On WSL with memory-mapped experts, the CPU encoder evicted experts from the page cache (tg 9.3 vs 19.7 t/s), so
   t550 Docker uses `no-mmproj = true`.
 - Qwen-VL warns that grounding needs `image-min-tokens = 1024` (left as a comment).
