@@ -22,6 +22,8 @@ services:
       "--tool_parser", "gemma4",
       "--reasoning_parser", "gemma4",
       # Not changed: INFERENCE_NUM_THREADS 8 or 10 (in --plugin_config) was not faster than the default.
+      # Not changed: the KV cache is u8 by default on the CPU; f16 and u4 (KV_CACHE_PRECISION) were not faster and
+      # answered the same (see README.md).
     ]
     user: "1000:1000"
     volumes:

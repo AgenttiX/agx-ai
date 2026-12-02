@@ -70,7 +70,7 @@ services:
       "--task", "text_generation",
       "--target_device", "GPU",
       # The KV cache is allocated at the start. With the default dynamic allocation,
-      # prompts of a few thousand tokens stalled (tested with Qwen3-8B).
+      # prompts of a few thousand tokens stalled (tested with Qwen3-8B). 2 GB holds ~37k tokens (30k tested).
       "--cache_size", "2",
       # The prompt is processed in chunks of this many tokens, to keep the GPU jobs short (see README.md).
       "--max_num_batched_tokens", "256",

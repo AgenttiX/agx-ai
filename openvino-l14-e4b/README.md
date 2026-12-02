@@ -11,7 +11,7 @@ and two NPU settings work around compiler bugs (see below).
 
 | Model | Device | Context | GPU/NPU memory | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
-| Gemma 4 E4B QAT ([google/gemma-4-E4B-it-qat-q4_0-unquantized](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-unquantized)), INT4_SYM group 64 ([convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py)) | **iGPU (default)** | 9.4k tokens tested (2 GB KV cache) | shared RAM | 12 GB | 13.5–14.4 t/s (chat test 12.9) | 0.5 s for short prompts, 3.6 s for 778 tokens, 149 t/s at 4.1k and 117 t/s at 8.3k tokens | image: 3.0 s to the first token; 79/80 arithmetic (official INT4: 76/80) |
+| Gemma 4 E4B QAT ([google/gemma-4-E4B-it-qat-q4_0-unquantized](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-unquantized)), INT4_SYM group 64 ([convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py)) | **iGPU (default)** | 30k tokens tested (2 GB KV cache, ~37k tokens computed) | shared RAM | 12 GB | 13.5–14.4 t/s (chat test 12.9) | 0.5 s for short prompts, 3.6 s for 778 tokens, 149 t/s at 4.1k, 117 t/s at 8.3k, 68 t/s at 16k and 50 t/s at 30k tokens (10 min) | image: 3.0 s to the first token; 79/80 arithmetic (official INT4: 76/80) |
 | Gemma 4 E4B QAT, INT4_SYM group 128 ([convert_gemma4_qat.py](../agx_ai/openvino/convert_gemma4_qat.py)) | NPU (`ovms-gemma4-npu`) | prompt 1024 + answer | shared RAM | 6 GB RSS | 9.2–9.8 t/s (chat test 9.1) | 3.3 s for any prompt up to 1024 tokens (235 t/s at 778 tokens) | image: 6.0–6.3 s to the first token; 228/240 arithmetic (the previous non-QAT model: 215/240); leaves the iGPU and the CPU free |
 
 - The iGPU generates 1.5x as fast as the NPU, gets the first token 7x sooner for short prompts and 2.5x sooner for
@@ -87,9 +87,10 @@ docker compose up -d
   With a tool call, `content` is `"<eos>"`.
 - Images are given as base64 data URLs (image URLs would need `--allowed_media_domains`).
   Two images in one request worked too (on the NPU).
-- On the iGPU, prompts of 8.5k tokens worked, and 9.4k tokens in the retrieval test of 2026-12-02. A 16k-token prompt (with the symmetric INT4 model) made the i915 driver
-  reset the GPU ("GPU hang", see [../openvino-l14/README.md](../openvino-l14/README.md#igpu-settings)), after which
-  OVMS failed every request until it was restarted, although it still reported itself as healthy.
+- On the iGPU, prompts of up to 30k tokens work ([see below](#long-contexts-on-the-igpu-2026-12-02)). Earlier, a
+  16k-token prompt with the previous (symmetric INT4, not QAT) model made the i915 driver reset the GPU ("GPU hang",
+  see [../openvino-l14/README.md](../openvino-l14/README.md#igpu-settings)), after which OVMS failed every request
+  until it was restarted, although it still reported itself as healthy.
   On the NPU, prompts are limited to 1024 tokens, and the answer can continue for at least 128 tokens after that.
 - On the iGPU, the server uses 12 GB of RAM (`free` before and after; 13 GB with the official model). On the NPU, it uses 6 GB (RSS, 10 GB at the
   peak of the first start).
@@ -189,6 +190,27 @@ rounds; the chat test numbers are from alternating rounds:
   answer) and tool calls work.
 - The group size of Q4_0 (32) did not answer better and generated 8 % slower; asymmetric INT4 generated 20 % slower.
 - Loaded from the compiled-model cache, the QAT models gave 62–79/80 (symmetric) and 37–77/80 (asymmetric).
+
+## Long contexts on the iGPU (2026-12-02)
+The production settings (`--cache_size 2`, 256-token chunks), compiled fresh, with an ad-hoc long-prompt test (a
+password hidden in the middle of repeated text) and the retrieval test of
+[`quality_http.py`](../agx_ai/benchmark/quality_http.py) (`--tests retrieval --depth 16000 24000 --lookups 12
+--pairs 4 --logprobs 0`):
+
+| Prompt | Time to the first token | Answer | Memory of the container after it |
+|---|---|---|---|
+| 16.0k tokens | 235 s (68 t/s) | correct | 1.9 GB anonymous, 12.1 GB GPU buffers |
+| 24.0k tokens | 419 s (57 t/s) | correct | 2.3 GB, 12.4 GB |
+| 30.0k tokens | 596 s (50 t/s) | correct | 2.6 GB, 12.5 GB |
+| Retrieval at 16.5k and 24.5k tokens | 285 s and 556 s for 16 questions each | single lookups 24/24, two-step 3/8 | 5.7 GB, 12.5 GB |
+
+- No GPU resets, and 79/80 arithmetic questions afterwards. The two-step questions (two facts far apart) were
+  answered worse than at 5-9k tokens (21/24), while the single lookups stayed perfect.
+- The 2 GB KV cache should hold ~37k tokens (computed, not tested): 56 KiB per token in f16, as 24 of the 42 layers have a cache (the other 18
+  share it), 20 sliding-window layers with 2 KV heads of 256 dimensions and 4 full-attention layers with 2 of 512,
+  and the sliding-window layers also keep every token.
+- The anonymous memory of the server grew with the long prompts (from 1 to 5.7 GB), so with the GPU buffers it
+  used up to 18 GB, besides the page cache of the model files. Do not run other large servers at the same time.
 
 ## 8-bit KV cache on the iGPU (2026-12-02)
 The KV cache of the language model is kept in f16 (`KV_CACHE_PRECISION: f16` of "LLM with Paged Attention" with
