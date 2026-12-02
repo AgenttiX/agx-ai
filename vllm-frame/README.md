@@ -16,7 +16,7 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with 2 tokens | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 7.5 GiB (two Python processes; the GPU shares the weights; ~2.2-2.3 GiB `MemAvailable` left during a 47k-token prompt) | 21.9-23.9 t/s (greedy), chat 15.1-15.9 t/s, edits 20.3-21.6 t/s; 13.2-14.3 t/s at 6.4k, 11.9-12.5 t/s at 16k, 10.9-11.1 t/s at 40k and 10.3-11.2 t/s at 47k tokens of context | 191-195 t/s (2048 tokens, GPU); 171-175 t/s at 16k, 150-155 t/s for a 40k-token prompt, 141-150 t/s for 47k | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k), but **llama.cpp needs ~1 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB) and answered more retrieval questions correctly |
+| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with 2 tokens, vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 21.9-23.9 t/s (greedy), chat 15.1-15.9 t/s, edits 20.3-21.6 t/s; 13.2-14.3 t/s at 6.4k, 11.9-12.5 t/s at 16k, 10.9-11.1 t/s at 40k and 10.3-11.2 t/s at 47k tokens of context | 191-195 t/s (2048 tokens, GPU); 161-175 t/s at 16k, 141-155 t/s for a 40k-token prompt, 137-150 t/s for 47k; an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB) and answered more retrieval questions correctly |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
@@ -25,7 +25,8 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 - Since 2026-12-01 (MTP and the prompts on the GPU), vLLM chats faster than llama.cpp on the GPU (15.3-15.9 vs
   14.1 t/s) and processes long prompts faster (16k tokens: 175 vs 133 t/s; short prompts 191-195 vs 216-228 t/s),
-  but needs ~1 GiB more memory (~3 GiB before 2026-12-02) for a smaller context (49k vs 64k tokens) and answers
+  but needs ~2 GiB more memory with the vision and audio towers (~1 GiB without them; ~3 GiB before 2026-12-02)
+  for a smaller context (49k vs 64k tokens) and answers
   fewer retrieval questions correctly (81-83 vs 85 of 88). [../llama-cpp-frame](../llama-cpp-frame) remains the
   choice next to VR games and for long contexts; this configuration is the faster one when the memory is free. Run
   only one of the two. Before MTP, vLLM generated 10.4 t/s (chat 9.6 t/s).
@@ -37,13 +38,19 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   hangs (47.5k tokens at 51.5 t/s vs 64k at 41.6 t/s). With the GPU (2026-12-01), 47k tokens take 149 t/s.
 - Memory is the limit: besides the weights (~4.6 GiB), the KV cache and the MTP drafter, the Python processes take
   ~1.5 GiB (two since 2026-12-02: the API server ~0.7 GiB, and the runtime of the engine core with the worker), while
-  llama-server is a single C++ process. ~2.2 GiB of `MemAvailable` are left during a 47k-token prompt with SteamVR
-  running, less than the 3 GiB that the llama.cpp presets keep free. Do not run it with a VR game.
+  llama-server is a single C++ process. ~1.1 GiB of `MemAvailable` are left during a 47k-token prompt with SteamVR
+  running and the vision and audio towers loaded (~2.2 GiB without them), less than the 3 GiB that the llama.cpp
+  presets keep free. Do not run it with a VR game.
 - 2026-12-02 ([Memory](#memory-of-the-python-processes-2026-12-02)): the processes use 1.3 GiB less (4.8 vs
   6.1 GiB) at the same speed: the API server held four copies of the 262k-token tokenizer (with its vocab and merges
   in Python, ~1.3 -> 0.7 GiB), the engine core one more that only structured outputs need, and the worker now runs in
   the engine core process (two processes instead of three, -0.5 GiB). Python 3.14 and free-threaded 3.14t would use
   more memory, not less. Structured outputs with MTP crashed the engine core; fixed.
+- 2026-12-02 ([Vision, audio and video](#vision-audio-and-video-2026-12-02)): the vision and audio towers are on, and
+  video works through the vision tower (up to 32 frames of 70 tokens). PyTorch's BF16 attention made an image take
+  6 minutes on this CPU; in FP32 it takes 6.4 s for 1280x960 (llama.cpp: 15 s). Audio requests crashed the engine
+  core (a non-contiguous input to oneDNN); fixed. ~0.9 GiB more memory: ~1.1 GiB of `MemAvailable` are left during a
+  47k-token prompt, the text speed is unchanged.
 - 2026-11-29 ([Improvements](#improvements-2026-11-29)): vLLM's CPU sampler sorted all 262144 logits for every
   token (24 ms); applying the top-k first made chat 13 % faster (9.6 vs 8.5 t/s). An FP8 KV cache, ported to Arm
   ([cpu_attn_quant](cpu_attn_quant/README.md)), halves the KV memory at the same generation speed, but prompts were up to
@@ -77,11 +84,11 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   9.6 t/s), generation 2.4x (23.9 vs 9.9 t/s), 1.6x at 47k tokens of context, with exact rejection sampling;
   ~0.65 GiB more memory. Double-buffered shaders made prompts 2-4 % faster
   ([again](#prompt-processing-and-smaller-questions-again-2026-12-01)); signed dot products, the small layers on the
-  CPU and other prefill chunks did not help, the vision and audio towers still do not fit, and huge pages fail for
-  fragmented memory.
+  CPU and other prefill chunks did not help, the vision and audio towers did not fit yet (they do since 2026-12-02),
+  and huge pages fail for fragmented memory.
 - Not possible: decoding on the GPU (not faster, see
   [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)), the NPU, int8 per-layer
-  embeddings and the vision and audio towers (not enough memory), and an int8 lm_head (no Arm kernel).
+  embeddings (not enough memory), and an int8 lm_head (no Arm kernel).
 
 ## Installation
 
@@ -796,7 +803,8 @@ minimum `MemAvailable` during the run was 1143 MiB (1360 MiB in the earlier run 
   (Turnip's GEM buffers, shmem), to which `MADV_COLLAPSE` does not apply, and the huge pages gave no speed when they
   worked, so the option stays off.
 - **The vision and audio towers** (0.9 GiB in BF16): the server did not start with them, even without MTP: the
-  watchdog stopped it when `MemAvailable` fell to 0.61 GiB while loading. Still off (`language-model-only`).
+  watchdog stopped it when `MemAvailable` fell to 0.61 GiB while loading. On since 2026-12-02
+  ([Vision, audio and video](#vision-audio-and-video-2026-12-02)).
 - **A 1 GiB int8 KV cache** (~110k tokens): with MTP, the minimum `MemAvailable` during a 47k-token prompt is already
   1.36 GiB, and another 0.5 GiB would leave ~0.85 GiB next to SteamVR. Not done; without MTP it would be ~1.5 GiB.
 - **Proposing the FP8 and int8 KV caches of [cpu_attn_quant](cpu_attn_quant/README.md) to vLLM:** an upstream pull
@@ -900,6 +908,76 @@ without MTP.
   the API server's modules 129 MiB. The engine core needs the compiler for the worker, and making vLLM's imports lazy
   in the API server would be a large patch for ~67 MiB. boto3 (8 MiB, through `runai_model_streamer`) and
   OpenTelemetry with gRPC (7 MiB) are small.
+
+## Vision, audio and video (2026-12-02)
+
+With the 1.3 GiB of [the memory fixes](#memory-of-the-python-processes-2026-12-02), the vision and audio towers of
+Gemma 4 (0.47B parameters, 0.9 GiB in BF16; the checkpoint keeps them unquantized in FP16) fit, and they are on
+(`language-model-only` removed from [config.yaml](config.yaml)). Video has no tower of its own in Gemma 4: vLLM
+samples up to 32 frames, and each frame goes through the vision tower at 70 tokens (instead of 280 for an image),
+with a timestamp in the prompt.
+
+**Two bugs had to be fixed** ([vllm-cpu.patch](vllm-cpu.patch)):
+
+- **The vision tower took 6 minutes for one image.** The towers are transformers modules, whose attention defaults to
+  PyTorch's `scaled_dot_product_attention`, and its BF16 version is extremely slow on this CPU. For one image (2520
+  patches, 12 heads of 64, 5 threads):
+
+  | Operation | FP32 | BF16 | FP16 |
+  |---|---|---|---|
+  | `linear` 2520 x 768 x 3072 | 54.0 ms | 16.6 ms | 54.3 ms |
+  | `scaled_dot_product_attention` | 121.5 ms | 21782 ms | 1370 ms |
+
+  The patch registers an attention function that runs SDPA in FP32 (the linear layers stay BF16) and gives it to the
+  vision tower on the CPU: the vision tower then takes 3.9 s for an image instead of ~6 min (eager attention: 5.1 s),
+  and the server starts in 3.4 instead of 14 min (vLLM profiles the encoder with a 32-frame video at startup).
+- **Any audio request crashed the engine core:** the audio tower's light convolution passes a transposed tensor to a
+  linear layer, and vLLM's oneDNN matrix multiplication requires a contiguous last dimension
+  (`RuntimeError: Expected a.stride(-1) == 1`). The patch makes such inputs contiguous. The audio tower takes 1.2 s
+  for 30 s of audio (the maximum).
+
+The image needs torchvision (the image and video processors of Gemma 4), torchaudio (vLLM's default audio resampler),
+PyAV and OpenCV (video decoding) again; the [Dockerfile](Dockerfile) now uninstalls only torchcodec.
+
+**Tests** (temperature 0):
+
+| Input | Time | Prompt tokens | Answer |
+|---|---|---|---|
+| Image (640x480, two coloured rectangles) | 6.9-7.2 s | 287 | Correct shapes, colours and positions |
+| Image 1280x960 (`bench_http.py --tests image`) | 6.4 s prompt, 8.3 s in all | 284 | (llama.cpp on the GPU: 15 s) |
+| Audio (1.4 s of speech, "Front center") | 1.3 s | 52 | "Front, center." |
+| Video, 4 s at 4 fps: red background, then blue | 18.7 s | 1183 | Red at 00:00, blue at 00:03 (correct) |
+| Video, 4 s: a static image | 21.6 s | 1168 | Correct shapes and colours |
+| Video, 4 s: a red square (120 px of 640) moving from left to right | 18.1-19.0 s | 1172 | "does not move" (wrong) |
+
+vLLM decodes all 16 frames correctly (the square at x = 20 ... 470), and as two separate images (280 tokens each),
+the first and last frames are described correctly (left, then right). At 70 tokens per frame, E4B does not resolve
+the small square's position. A repeated video in the same conversation takes 3.5 s (the prefix cache skips the
+tower).
+
+**Memory and speed** (`bench_http.py`, one run each; the CPU was at 86-93 °C during the long prompts):
+
+| | Without the towers (final run above) | With the towers |
+|---|---|---|
+| `MemAvailable` drop at startup | 7.7 GiB | 8.4-8.7 GiB |
+| Minimum `MemAvailable` while loading | | 0.86-1.26 GiB |
+| Minimum `MemAvailable` during the benchmark (47k-token prompt) | 2.29 GiB | 1.11 GiB |
+| Processes (anonymous memory and swap) | 4.8 GiB | 6.4 GiB (API server 1.0, engine core 5.4) |
+| Generation (256 tokens) | 23.0 t/s | 22.9 t/s |
+| Prompt, 2048 tokens | 193.2 t/s | 191.5 t/s |
+| Chat | 15.3 t/s | 14.8 t/s |
+| 6.4k context (prompt / generation) | 181.1 / 13.2 t/s | 173.7 / 13.1 t/s |
+| 16k context | 170.8 / 11.9 t/s | 161.4 / 12.2 t/s |
+| 40k context | 149.9 / 10.9 t/s | 140.7 / 11.2 t/s |
+| 47k context | 146.8 / 10.6 t/s | 136.7 / 9.9 t/s |
+| Edits | 20.6 t/s | 20.1 t/s |
+
+The text speed is unchanged within the noise, except for long prompts, 5-7 % slower; that run was hotter and swapped
+more (the engine core had 1.9 GiB in swap afterwards), and it was not repeated. Chat, tool calls, a JSON schema and
+concurrent requests still work, with no errors in the log. The towers cost ~0.9 GiB of `MemAvailable` and the
+processor and media packages another ~0.2 GiB: with ~1.1 GiB left during a 47k-token prompt (SteamVR running, no
+game), this is the limit of what fits; llama.cpp ([../llama-cpp-frame](../llama-cpp-frame)) serves a 64k context with
+its vision and audio encoder in 6.4 GiB.
 
 ## Not tried
 

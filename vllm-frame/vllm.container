@@ -1,6 +1,6 @@
 # Podman Quadlet unit of vLLM on the CPU of the Steam Frame (agx-frame), serving Gemma 4 E4B QAT. See README.md.
-# With MTP (config.yaml), it chats faster than llama.cpp on the GPU (../llama-cpp-frame), which needs ~1 GiB less
-# memory; run only one of the two, as both together do not fit in the memory. This unit is therefore not started at
+# With MTP (config.yaml), it chats faster than llama.cpp on the GPU (../llama-cpp-frame), which needs ~2 GiB less
+# memory (both with the vision and audio towers); run only one of the two, as both together do not fit in the memory. This unit is therefore not started at
 # login (no [Install] section). The MTP drafter is read from ~/.cache/vllm-models (see config.yaml).
 #
 # Install (the files stay in /home, so this survives SteamOS upgrades):

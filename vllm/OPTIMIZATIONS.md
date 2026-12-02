@@ -415,7 +415,15 @@ Gemma 4 E4B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   was tokenizers (see Images and patches); with the fixes, the processes of the Frame use 4.8 instead of 6.1 GiB.
   Python 3.14 used 10-25 MiB more than 3.12 per process, free-threaded 3.14t ~340 MiB more with Gemma 4's tokenizer
   (and vLLM's `abi3` extensions cannot load in it). Uninstalling torchvision, torchaudio, torchcodec, PyAV and OpenCV
-  (unused without vision and audio towers, but imported when present) saves ~30 MiB per process. `max-num-batched-tokens` sizes the sliding-window KV cache: 1 GiB held 47k/42k/35k/26k tokens
+  (unused without vision and audio towers, but imported when present) saves ~30 MiB per process; the towers need all
+  of them but torchcodec.
+- **Vision and audio towers on the Arm CPU (Gemma 4, 2026-12-02):** PyTorch's BF16 `scaled_dot_product_attention` is
+  ~180x slower than FP32 on the Snapdragon 8 Gen 3 (21.8 s vs 0.12 s for 12 heads x 2520 patches; BF16 linear layers
+  are 3x faster than FP32), so an image took 6 min in the transformers vision tower and vLLM's startup profiling of a
+  32-frame video 14 min. `vllm-frame/vllm-cpu.patch` registers an FP32 SDPA attention function for the vision tower
+  on the CPU: 3.9 s per image. vLLM's oneDNN linear also needs a contiguous last dimension, which Gemma 4's audio
+  tower does not give (the engine core crashed on every audio request). The towers cost ~0.9 GiB (BF16) plus
+  ~0.2 GiB of processor and media packages; text speed unchanged. `max-num-batched-tokens` sizes the sliding-window KV cache: 1 GiB held 47k/42k/35k/26k tokens
   with 512/1024/2048/4096 at equal speed. The KV tokens also grow with `max-model-len` (58k at 36864, 60k at 49152).
 - **Speculative decoding without Triton (2026-12-01):** the standalone CPU model runner (Arm) has none upstream, and
   `triton-cpu` could not compile the regular runner's sampling kernels. [`cpu_mtp.py`](../agx_ai/vllm/frame/cpu_mtp.py)
@@ -766,9 +774,9 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
   long prompts with Qwen on the Radeon VII, prompt processing on the MX150 (Pascal; E2B 658 vs. 286-315 t/s, 26B-A4B 83
   vs. 78 t/s at 4k tokens) and 26B-A4B's context there (26624 vs. 16384 tokens), CPU-only machines (on the Frame's Arm
-  CPU, llama.cpp on the GPU fits 64k instead of 49k tokens of context of Gemma 4 E4B in 6.4 instead of 7.5 GiB; but
-  since 2026-12-01 vLLM with MTP and its prompts on the GPU chats faster, 15.9 vs 14.1 t/s, and processes long prompts
-  faster, 173 vs 133 t/s at 16k tokens).
+  CPU, llama.cpp on the GPU fits 64k instead of 49k tokens of context of Gemma 4 E4B in 6.4 instead of 8.4-8.7 GiB, both
+  with the vision and audio towers; but since 2026-12-01 vLLM with MTP and its prompts on the GPU chats faster, 15.9
+  vs 14.1 t/s, and processes long prompts faster, 173 vs 133 t/s at 16k tokens).
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `vllm.patch`),
   page padding of sliding-window models, and the MTP drafter not fitting.

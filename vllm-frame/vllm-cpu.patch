@@ -234,6 +234,69 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/quantization/com
  
      def apply_weights(
          self, layer: torch.nn.Module, x: torch.Tensor, bias: torch.Tensor | None
+diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/utils.py b/vllm/model_executor/layers/utils.py
+--- a/vllm/model_executor/layers/utils.py
++++ b/vllm/model_executor/layers/utils.py
+@@ -824,8 +824,10 @@
+         try:
+             origin_weight = layer.weight
+             handler = cpu_ops.create_onednn_mm(origin_weight.t(), 32)
++            # oneDNN needs a contiguous last dimension (the audio tower of
++            # Gemma 4 passes a transposed tensor).
+             layer.cpu_linear = lambda x, weight, bias: cpu_ops.onednn_mm(
+-                handler, x, bias
++                handler, x if x.stride(-1) == 1 else x.contiguous(), bias
+             )
+             if remove_weight:
+                 layer.weight = torch.nn.Parameter(
+diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/models/gemma4_mm.py b/vllm/model_executor/models/gemma4_mm.py
+--- a/vllm/model_executor/models/gemma4_mm.py
++++ b/vllm/model_executor/models/gemma4_mm.py
+@@ -54,6 +54,7 @@
+ from vllm.model_executor.models.module_mapping import MultiModelKeys
+ from vllm.model_executor.models.transformers.utils import recursive_replace_linear
+ from vllm.multimodal import MULTIMODAL_REGISTRY
++from vllm.platforms import current_platform
+ from vllm.multimodal.inputs import (
+     MultiModalFieldConfig,
+     MultiModalKwargsItem,
+@@ -132,6 +133,22 @@
+     return quant_config if quantizable else None
+ 
+ 
++def _register_cpu_sdpa_fp32() -> str:
++    """Registers a transformers attention function that runs SDPA in FP32."""
++    from transformers import AttentionInterface
++    from transformers.integrations.sdpa_attention import sdpa_attention_forward
++
++    def sdpa_fp32(module, query, key, value, attention_mask, **kwargs):
++        out, weights = sdpa_attention_forward(
++            module, query.float(), key.float(), value.float(), attention_mask,
++            **kwargs,
++        )
++        return out.to(query.dtype), weights
++
++    AttentionInterface.register("cpu_sdpa_fp32", sdpa_fp32)
++    return "cpu_sdpa_fp32"
++
++
+ # Video constants — match transformers Gemma4VideoProcessor defaults.
+ _SUPPORTED_SOFT_TOKENS = (70, 140, 280, 560, 1120)
+ _VIDEO_MAX_SOFT_TOKENS = 70  # soft tokens per video frame (vs 280 for images)
+@@ -1130,6 +1147,13 @@
+                 vision_tower_quant,
+                 prefix=maybe_prefix(prefix, "vision_tower"),
+             )
++            if current_platform.is_cpu():
++                # PyTorch's BF16 scaled_dot_product_attention is very slow on
++                # Arm CPUs (21.8 vs 0.12 s in FP32 for the 2520 patches of an
++                # image on a Snapdragon 8 Gen 3): one image took 6 minutes.
++                self.vision_tower.config._attn_implementation = (
++                    _register_cpu_sdpa_fp32()
++                )
+ 
+         # ---- Audio tower (variants with audio_config) ----
+         self.embed_audio: Gemma4MultimodalEmbedder | None
 diff -ruN -x __pycache__ -x '*.so' a/vllm/platforms/cpu.py b/vllm/platforms/cpu.py
 --- a/vllm/platforms/cpu.py
 +++ b/vllm/platforms/cpu.py

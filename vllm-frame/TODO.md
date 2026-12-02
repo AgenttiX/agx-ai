@@ -2,8 +2,8 @@
 
 Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-12-02). The
 measurements behind the estimates are in the [README](README.md). With MTP, vLLM generates faster than llama.cpp on the
-GPU ([../llama-cpp-frame](../llama-cpp-frame), chat 14.1 t/s), but llama.cpp needs ~1 GiB less memory for a larger
-context (64k tokens in 6.4 GiB).
+GPU ([../llama-cpp-frame](../llama-cpp-frame), chat 14.1 t/s), but llama.cpp needs ~2 GiB less memory for a larger
+context (64k tokens and the vision and audio encoder in 6.4 GiB).
 
 ## Optimizations
 
@@ -24,11 +24,16 @@ attention of prompts on the GPU, and speculative decoding with the MTP drafter
 
 ## Smaller open questions
 
-- The vision and audio towers (0.9 GiB in BF16): the server did not start with them even without MTP (`MemAvailable`
-  0.61 GiB while loading, 2026-12-01). With the 1.3 GiB saved on 2026-12-02 they may fit; they also need
-  torchvision and torchaudio back in the image (the Dockerfile removes them).
-- A larger context with the int8 cache (1 GiB: ~110k tokens): ~1.5 GiB of `MemAvailable` would be left with MTP
-  since 2026-12-02.
+- The towers in less memory (on since 2026-12-02, 0.9 GiB in BF16; ~1.1 GiB of `MemAvailable` left during a
+  47k-token prompt): vLLM has no int8 linear kernel for the Arm CPU (as for the lm_head), and W4A8 like the language
+  model would need a quality check of the towers; a server without the audio tower (0.58 GiB) would need `limit-mm-per-prompt` with
+  `audio: 0` (not tested whether vLLM then skips loading it).
+- Video: a small moving object (120 px of 640) was not tracked at 70 tokens per frame; more tokens per frame would
+  need a change to vLLM's Gemma 4 processor (`_VIDEO_MAX_SOFT_TOKENS`).
+- Long prompts were 5-7 % slower with the towers in one hot run (86-93 °C, 1.9 GiB of the engine core in swap); not
+  repeated.
+- A larger context with the int8 cache (1 GiB: ~110k tokens): does not fit with the towers; without them, ~1.5 GiB
+  of `MemAvailable` would be left with MTP.
 - The API server in the engine core process too (one process, ~0.3-0.4 GiB less): it made generation 25 % slower on
   2026-11-27, presumably through the GIL; free-threaded Python uses more memory than that would save.
 - Why the API server was ~0.4 GiB larger with MTP on 2026-12-01: in a stub API server, the speculative configuration

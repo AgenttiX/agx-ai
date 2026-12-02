@@ -20,9 +20,13 @@ served-model-name: google/gemma-4-e4b-qat
 # BF16: generation 9.7 vs 5.2 t/s with FP16 and prompts 72 vs 66 t/s. KleidiAI's grouped int4 kernel needs BF16
 # scales either way, so the QAT model's FP16 scales are rounded to BF16 in both cases.
 dtype: bfloat16
-# Do not load the vision and audio towers (0.47B parameters, 0.9 GiB in FP16).
-language-model-only: true
-# The multimodal processor cache of the API server is not needed without the towers.
+# The vision and audio towers (2026-12-02; 0.47B parameters, 0.9 GiB in BF16) run on the CPU: images (280 tokens,
+# ~4 s in the vision tower), audio (up to 30 s, ~1.2 s) and video (up to 32 frames of 70 tokens through the vision
+# tower, ~20-35 s). They need vllm-cpu.patch (FP32 attention in the vision tower: PyTorch's BF16 attention took 6 min
+# for one image on this CPU; a contiguous input for oneDNN, or the audio tower crashed the engine core) and leave
+# ~0.9 GiB less MemAvailable. language-model-only: true leaves them out.
+# No cache of processed images in the API server (it would take memory; prefix caching still skips the towers for an
+# image already in the context).
 mm-processor-cache-gb: 0
 # int8 KV cache with a scale per token and head (like llama.cpp's q8_0), which vllm-cpu.patch and cpu_attn_quant/ add
 # for Arm (2026-11-30): 0.5 GiB hold 55610 tokens (1.13 times max-model-len). Against the BF16 cache (1 GiB, 60061
