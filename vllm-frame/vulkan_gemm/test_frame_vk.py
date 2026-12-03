@@ -36,6 +36,11 @@ def timed(fn: Callable[[], object], reps: int = 5) -> float:
     return (time.perf_counter() - t) / reps
 
 
+def submitted(x: torch.Tensor, w: torch.Tensor, k: int, n: int, bf16: bool) -> torch.Tensor:
+    """The product x * w^T through linear_submit and linear_result (all rows on the GPU), as in the prefill."""
+    return torch.ops.frame_vk.linear_result(torch.ops.frame_vk.linear_submit(x, w, G, k, n, 0, bf16))
+
+
 def main() -> None:
     """Compare the GPU and the CPU for E4B's shapes and a few token counts."""
     for n, k in SHAPES:
@@ -65,6 +70,15 @@ def main() -> None:
                 f"N={n:5} K={k:5} M={m:4}: GPU {t_gpu * 1e3:7.2f} ms (error {err:.4f}), "
                 f"CPU {t_cpu * 1e3:7.2f} ms (error {err_cpu:.4f})"
             )
+        # The bf16 outputs of the pipelined prefill: the float32 ones rounded to nearest even
+        x = torch.randn(512, k)
+        y32 = submitted(x, w, k, n, bf16=False)
+        y16 = submitted(x, w, k, n, bf16=True)
+        assert y16.dtype == torch.bfloat16
+        assert torch.equal(y16, y32.bfloat16()), "bf16 output differs"
+        t32 = timed(lambda x=x, w=w, k=k, n=n: submitted(x, w, k, n, bf16=False))
+        t16 = timed(lambda x=x, w=w, k=k, n=n: submitted(x, w, k, n, bf16=True))
+        print(f"N={n:5} K={k:5} M= 512: float32 output {t32 * 1e3:7.2f} ms, bf16 output {t16 * 1e3:7.2f} ms (equal)")
 
 
 if __name__ == "__main__":

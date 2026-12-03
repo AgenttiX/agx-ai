@@ -11,10 +11,18 @@
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
+#ifndef BM
 #define BM 128
+#endif
+#ifndef BN
 #define BN 64
+#endif
+#ifndef TM
 #define TM 16
+#endif
+#ifndef TN
 #define TN 4
+#endif
 #define NT ((BM / TM) * (BN / TN))
 #define TX (BN / TN)
 #define XL ((BM * 2 + NT - 1) / NT)
@@ -62,7 +70,7 @@ void main() {
       }
       for (uint l = 0; l < VL; ++l) {
         // a dim pair x 8 tokens: (d0 t0-3, d0 t4-7, d1 t0-3, d1 t4-7)
-        const uint i = tid + l * NT, g = i / 64, oct = (i / 32) % 2, n = (i % 32) * 2;
+        const uint i = tid + l * NT, g = i / BN, oct = (i / (BN / 2)) % 2, n = (i % (BN / 2)) * 2;
         if (i < BN * 2) {
           const uint k4 = g * 4 + oct * 2;
           Vs[b][k4][n / 4][n % 4] = int(vv[l].x);
@@ -83,7 +91,7 @@ void main() {
         if (i < BM * 2) xv[l] = p4[(h * pc.R + min(m0 + i / 2, pc.R - 1)) * kq + t * 2 + i % 2];
       }
       for (uint l = 0; l < VL; ++l) {
-        const uint i = tid + l * NT, g = i / 64, oct = (i / 32) % 2, pr = i % 32;
+        const uint i = tid + l * NT, g = i / BN, oct = (i / (BN / 2)) % 2, pr = i % (BN / 2);
         if (i < BN * 2) vv[l] = U4(kaddr[t * 2 + g] + hvoff).v[oct * pc.D / 2 + n0 / 2 + pr];
       }
       for (uint l = 0; l < SL; ++l) {
@@ -98,9 +106,10 @@ void main() {
       for (uint k4 = 0; k4 < 8; ++k4) {
         uvec4 xa[TM / 4];
         for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[b][k4][tm * (TM / 4) + i];
-        const ivec4 vb = Vs[b][k4][tn];
+        ivec4 vb[TN / 4];
+        for (int j = 0; j < TN / 4; ++j) vb[j] = Vs[b][k4][tn * (TN / 4) + j];
         for (int i = 0; i < TM; ++i)
-          for (int j = 0; j < TN; ++j) ai[i][j] += dotPacked4x8EXT(vb[j], xa[i / 4][i % 4]);
+          for (int j = 0; j < TN; ++j) ai[i][j] += dotPacked4x8EXT(vb[j / 4][j % 4], xa[i / 4][i % 4]);
       }
       for (int i = 0; i < TM; ++i) {
         const float s = Ss[b][tm * TM + i];

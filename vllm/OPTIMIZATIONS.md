@@ -530,6 +530,14 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   top token as a BF16 matrix-vector product (0.5 -> 0.2 ms). The lm_head on the Adreno GPU was faster alone (7.2 vs
   9.5 ms for 3 rows) but slower in the server (21 vs 12 ms): between decoding steps the GPU idles at its lowest
   clock. 3 drafted tokens on E4B: chat +7-10 %, edits +25 %, as fast at depth, 0.11 GiB more memory.
+- **Memory of coroutines and GPU outputs (2026-12-03):** a Python generator keeps its locals while it is suspended,
+  so the pipelined prefill's two halves held every intermediate tensor of a layer while they waited for the GPU;
+  passing them on as temporaries or deleting them before each `yield`, and writing the GEMM outputs as bf16 in the
+  shader (round to nearest even, the same values as the float32 ones converted afterwards; every consumer converted
+  them anyway), left ~0.1-0.3 GiB more headroom during long prompts and made E4B prompts 4-6 % faster. That made room
+  for 3 drafted tokens (the default since). Applying the temperature to the top-k logits instead of all 262144: 0.7 ms
+  less per step alone, nothing measurable in the server. The lm_head GEMV on the Adreno needs the GPU's runtime PM and
+  clock changed as root (it suspends 66 ms after its last job and resumes at 231 MHz): `vllm-frame/gpu_power.sh`.
 - **Not better on this CPU (2026-11-29):** int8 instead of int4 for E4B's embedding, with MSE-optimal scales for the
   embeddings and the lm_head (KL divergence at the noise floor); the API server and engine core pinned off the worker's
   cores (`VLLM_CPU_FRONTEND_CPUS` of the patch); the weights and the KV cache in transparent huge pages

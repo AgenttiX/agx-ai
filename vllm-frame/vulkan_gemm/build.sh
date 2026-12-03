@@ -10,10 +10,11 @@ TMP=$(mktemp -d)
 for s in gemm_q4 gemv_q4 attn_qk attn_norm attn_pv attn_out; do
     glslangValidator -V --target-env vulkan1.3 "$DIR/$s.comp" -o "$TMP/$s.spv"
 done
+glslangValidator -V --target-env vulkan1.3 -DOUT_BF16 "$DIR/gemm_q4.comp" -o "$TMP/gemm_q4_bf16.spv"
 # The SPIR-V as C arrays, like `xxd -i`.
 python3 - "$TMP" > "$TMP/frame_vk_shaders.h" <<'EOF'
 import sys
-for name in ("gemm_q4", "gemv_q4", "attn_qk", "attn_norm", "attn_pv", "attn_out"):
+for name in ("gemm_q4", "gemm_q4_bf16", "gemv_q4", "attn_qk", "attn_norm", "attn_pv", "attn_out"):
     data = open(f"{sys.argv[1]}/{name}.spv", "rb").read()
     print(f"static const unsigned char {name}_spv[] = {{{','.join(str(b) for b in data)}}};")
     print(f"static const unsigned int {name}_spv_len = {len(data)};")

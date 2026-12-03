@@ -16,7 +16,7 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with 2 tokens, vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~0.9 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 22.7-23.9 t/s (greedy), chat 15.6-16.0 t/s, edits 20.8-21.6 t/s; 13.4-14.3 t/s at 6.4k, 12.8-13.2 t/s at 16k, 11.2-11.6 t/s at 40k and 10.9-11.2 t/s at 47k tokens of context; with 3 drafted tokens chat 17.1 t/s, edits 26.7 t/s, 0.1 GiB less memory | 380-386 t/s (2048 tokens, GPU, fast prefill, pipelined); 343 t/s at 16k, 300 t/s for a 40k-token prompt, 291 t/s for 47k; an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
+| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with 3 tokens, vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 28.7-31.2 t/s (256 tokens), chat 17.1-19.2 t/s, edits 26.7-30.4 t/s; 17.6 t/s at 6.4k, 15.6-16.2 t/s at 16k, 13.9 t/s at 40k and 12.4-13.3 t/s at 47k tokens of context (the higher numbers of 2026-12-03's evening; with 2 drafted tokens chat 7-10 % and edits 25 % slower, ~0.1 GiB more memory) | 407-414 t/s (2048 tokens, GPU, fast prefill, pipelined); 371-375 t/s at 16k, 323 t/s for a 40k-token prompt, 312 t/s for 47k; an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
 | Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with 2 tokens, vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 23.9 t/s, edits 33.1 t/s; 21.5 t/s at 6.4k, 19.4 t/s at 16k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 1029 t/s (2048 tokens, pipelined since 2026-12-03); 920 t/s at 16k; before the pipelining 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
@@ -24,9 +24,9 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 **Summary:**
 
-- Since 2026-12-01 (MTP and the prompts on the GPU), vLLM chats faster than llama.cpp on the GPU (15.6-16.0 vs
-  14.1 t/s) and, since the fast prefill of 2026-12-02, processes prompts faster (16k tokens: 343 vs 133 t/s; 2048
-  tokens 380 vs 216-228 t/s), but needs ~2 GiB more memory with the vision and audio towers (~1 GiB without them;
+- Since 2026-12-01 (MTP and the prompts on the GPU), vLLM chats faster than llama.cpp on the GPU (17.1-19.2 t/s with
+  3 drafted tokens vs 14.1 t/s) and, since the fast prefill of 2026-12-02, processes prompts faster (16k tokens: 371
+  vs 133 t/s; 2048 tokens 407 vs 216-228 t/s), but needs ~2 GiB more memory with the vision and audio towers (~1 GiB without them;
   ~3 GiB before 2026-12-02) for a smaller context (49k vs 64k tokens); it answers as many retrieval questions
   correctly (85-86 vs 85 of 88; 81-83 in earlier runs). [../llama-cpp-frame](../llama-cpp-frame) remains the
   choice next to VR games and for long contexts; this configuration is the faster one when the memory is free. Run
@@ -62,6 +62,13 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   prompt): kept at 2, 3 as a commented-out setting. Rejection sampling on the top-k logits and a BF16 top token for
   the drafter save ~3 ms of ~130 ms per step; the lm_head on the GPU was slower in the server (the GPU idles at its
   lowest clock between the steps).
+- 2026-12-03 ([Memory of the pipelined prompts](#memory-of-the-pipelined-prompts-2026-12-03)): the pipelined
+  prompts' GEMMs write bf16 (the same values) and their intermediate tensors are released early: ~0.1-0.3 GiB more
+  headroom during long prompts and prompts 4-6 % faster (16k: 371 vs 350 t/s). With that, **3 drafted tokens are the
+  default** (1052-1112 MiB of `MemAvailable` left during a 47k-token prompt, more than 2 left before). The
+  temperature on the top-k logits only and other tile sizes of P @ V on the GPU made no measurable difference. The
+  lm_head on the GPU ([gpu_power.sh](#the-lm_head-on-the-gpu-2026-12-03)) needs the GPU's clock raised as root; an
+  option, not measured in the server yet.
 - 2026-12-02 ([E2B](#gemma-4-e2b-qat-2026-12-02)): a configuration for Gemma 4 E2B QAT with the whole 131k context:
   chat 23.9 t/s, prompts 998 t/s, in the same memory as E4B (its int8 per-layer embeddings; int4 ones save
   1.1-1.4 GiB at a small, measurable KL divergence). The int4 lm_head matches a BF16 one (88/88 identical answers)
@@ -1195,8 +1202,9 @@ than with 1024 (2048 tokens: 288.6 vs 321.0 t/s, 6.4k 273.4 vs 308.5 t/s, 16k 26
 | Minimum `MemAvailable` during a 47k-token prompt (final image) | 0.92 GiB | 0.80 GiB |
 
 3 are faster in chat (7-10 %) and edits (25 %), as fast at depth (draft acceptance 36-41 % instead of 46-49 %), and
-cost 0.11 GiB. **Kept: 2**, as the pipelined prompts already took 0.2 GiB of the headroom; the line for 3 is in
-[config.yaml](config.yaml).
+cost 0.11 GiB. Kept at 2 at first, as the pipelined prompts already took 0.2 GiB of the headroom; **3 since the
+[memory of the pipelined prompts](#memory-of-the-pipelined-prompts-2026-12-03) was reduced** (the line for 2 is in
+[config.yaml](config.yaml)).
 
 **The rest of a speculative step** (2 drafted tokens, timed in the model runner during chat; the target's forward
 pass with 3 tokens varies with the temperature of the CPU between 96 and 106 ms):
@@ -1222,6 +1230,71 @@ pass with 3 tokens varies with the temperature of the CPU between 96 and 106 ms)
 - Not worth it: a top-k over 8 slices per row (0.4 instead of 0.7 ms alone).
 
 Together ~3 ms of ~130 ms per step (2 %): chat 15.8-16.0 t/s.
+
+## Memory of the pipelined prompts (2026-12-03)
+
+The pipelined prompts ([above](#pipelined-prompt-chunks-2026-12-03)) took ~0.2 GiB more memory during long prompts,
+and so left too little for 3 drafted tokens. The two halves' coroutines kept every intermediate tensor of a layer
+while they waited for the GPU (a Python frame keeps its locals): the float32 output of the gate and up projections
+alone was 2 x 42 MB, and the Vulkan buffers of the outputs are reused through a cache of up to 8 free ones, which grew
+with them. Now:
+
+- The GEMMs of the pipelined prefill write **bf16** instead of float32 (`gemm_q4.comp` with `OUT_BF16`, see
+  [vulkan_gemm](vulkan_gemm/README.md#bf16-outputs-p--v-and-the-lm_head-again-2026-12-03)), rounded as the float32
+  outputs were converted afterwards, so the values are the same, in half the memory (2 x 21 MB for gate and up).
+- [frame_prefill.py](../agx_ai/vllm/frame/frame_prefill.py) passes the intermediate tensors on as temporaries or
+  deletes them before it yields, and `_linear` drops its input once it is quantized into Vulkan memory.
+- `FRAME_VK_PIPELINE_STATS=1` also logs the peak of the Vulkan work buffers of each chunk: 230 MiB at 47k tokens of
+  context (of which 96 MB the attention's scratch, `FRAME_VK_ATTN_SCRATCH_MB`).
+
+With 3 drafted tokens, in the same session (one run each):
+
+| | Before | After |
+|---|---|---|
+| Minimum `MemAvailable` during a 47k-token prompt | 957 MiB | 1052 and 1112 MiB (two runs) |
+| Drop from the idle server to the minimum | 519 MiB | 221 MiB (427 MiB in the full benchmark) |
+| A chunk of 1024 tokens at 47k tokens of context | 4.10-4.15 s | 3.89-3.96 s |
+| Prompt of 16k / 47k tokens | 350 / 300 t/s | 371 / 312 t/s |
+| Chat | 19.0 t/s | 19.1 t/s |
+
+The prompts are 4-6 % faster too, as the CPU converts and copies less. **3 drafted tokens are now the default**: they
+leave more memory than 2 did before (916 MiB), and 2 leave ~0.1 GiB more. The chat speeds of this session
+(19.0-19.2 t/s with 3 tokens, for the old and the new code alike) were higher than in the morning's
+(17.1 t/s), probably from the temperature of the room and the CPU; the comparisons above are within one session.
+
+Quality: the bf16 outputs are equal to the rounded float32 outputs ([test_frame_vk.py](vulkan_gemm/test_frame_vk.py)),
+but the compiled stages before may have fused the conversion away, so the retrieval test was run again: KL divergence 0.0027 to the reference (noise floor 0.0035), 5 flipped top tokens
+(noise floor 6), 82/88 correct.
+
+**The temperature on the top-k logits.** In a speculative step, the sampler copied all 262144 logits of each row to
+float32 and divided them by the temperature before the top-k. When a request uses nothing else (no min-p, penalties,
+logit bias, bad words or thinking budget), [cpu_mtp.py](../agx_ai/vllm/frame/cpu_mtp.py) now divides only the top-k
+logits (the order is the same for a positive temperature): the same tokens and probabilities, 1.6-1.7 instead of
+2.4 ms for 4 rows alone, but no measurable difference in the server (chat 19.0-19.1 t/s either way, 16k 16.0-16.1 t/s;
+`FRAME_MTP_PLAIN_SAMPLING=0` turns it off).
+
+**P @ V on the GPU**: none of the tile sizes, nor accumulating dot products, nor a larger scratch made it faster by
+more than the noise, except the scratch at the cost of memory (192 MB: the attention 5 % faster at 47k tokens); see
+[vulkan_gemm](vulkan_gemm/README.md#bf16-outputs-p--v-and-the-lm_head-again-2026-12-03).
+
+## The lm_head on the GPU (2026-12-03)
+
+The lm_head's products in a speculative step can run on the GPU and the CPU together (`FRAME_VK_GEMV_MIN_MB=64`, a
+commented-out line in [vllm.container](vllm.container)): 7.1 instead of 9.7 ms for 3 rows back to back, but after 60 ms
+or more of idle (as between the steps of the server) 17 ms, as the GPU suspends 66 ms after its last job and resumes
+at 231 MHz. KleidiAI alone also slows down after idle gaps (13-17 ms; the memory bus scales its clock too).
+[gpu_power.sh](gpu_power.sh), as root, raises the GPU's minimum clock (default 578 MHz) and its autosuspend delay
+(default 500 ms); `--restore` sets them back (also a reboot), `--show` prints them:
+
+```sh
+sudo ~/Git/agx-ai/vllm-frame/gpu_power.sh            # or: gpu_power.sh 903 1000
+# uncomment Environment=FRAME_VK_GEMV_MIN_MB=64 in vllm.container, then
+systemctl --user daemon-reload && systemctl --user restart vllm
+sudo ~/Git/agx-ai/vllm-frame/gpu_power.sh --restore
+```
+
+It is a trade-off: ~2-3 ms of ~130 ms per step at best (~2 %), for more power while the GPU is awake. Not measured in
+the server yet: setting the clock needs root, which the benchmarks here did not have.
 
 ## Not tried
 

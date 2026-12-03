@@ -7,7 +7,8 @@
 // quantize_rows of frame_vk.cpp to uint8 with a zero point z (asymmetric, like KleidiAI's activations: x = sx *
 // (xq - z)), for Turnip's accelerated dot products of mixed signedness (signed weights x unsigned activations):
 // sum(w * x) = sx * (sum(w * xq) - z * sum(w)), so y = sx * (sum over the groups of scale * dot - z * row sum).
-// Y is float32.
+// Y is float32, or bf16 (rounded to nearest even, as PyTorch converts) with OUT_BF16, which halves the outputs'
+// memory where the caller converts them to bf16 anyway (the pipelined prefill, frame_prefill.py).
 //
 // Each workgroup computes BM x BN outputs, each thread TM x TN of them, one group (32 k) at a time through shared
 // memory, while the next group is loaded into registers. The shared memory has two stages, so that one barrier per
@@ -39,7 +40,11 @@ layout(binding = 0) readonly buffer Wb { uint w[]; };
 layout(binding = 0) readonly buffer Wb4 { uvec4 w4[]; };
 layout(binding = 1) readonly buffer Xb4 { uvec4 xq4[]; };
 layout(binding = 2) readonly buffer Sb { float sx[]; };  // per row: the scale and the zero point
+#ifdef OUT_BF16
+layout(binding = 3) writeonly buffer Yb { uint y2[]; };  // 2 bf16 of consecutive n
+#else
 layout(binding = 3) writeonly buffer Yb { float y[]; };
+#endif
 layout(push_constant) uniform PC { uint M, N, K, wstride; } pc;  // wstride: bytes per block of 8 rows
 
 shared uvec4 Xs[2][8][BM / 4];  // [stage][k / 4][m]: 4 uint8 of consecutive k
@@ -129,13 +134,29 @@ void main() {
     }
   }
 
+  float rowsum[TN];
   for (int j = 0; j < TN; ++j) {
     const uint n = n0 + tn * TN + j;
-    if (n >= pc.N) continue;
-    const float rowsum = uintBitsToFloat(w[((n / 8) * pc.wstride + ngroups * 144) / 4 + n % 8]);
-    for (int i = 0; i < TM; ++i) {
-      const uint m = m0 + tm * TM + i;
-      if (m < pc.M) y[m * pc.N + n] = sx[2 * m] * (acc[i][j] - sx[2 * m + 1] * rowsum);
+    rowsum[j] = n < pc.N ? uintBitsToFloat(w[((n / 8) * pc.wstride + ngroups * 144) / 4 + n % 8]) : 0.0;
+  }
+  for (int i = 0; i < TM; ++i) {
+    const uint m = m0 + tm * TM + i;
+    if (m >= pc.M) continue;
+    const float s = sx[2 * m], z = sx[2 * m + 1];
+#ifdef OUT_BF16
+    // N is a multiple of BN, TN even
+    for (int j = 0; j < TN; j += 2) {
+      const uint n = n0 + tn * TN + j;
+      const uint a = floatBitsToUint(s * (acc[i][j] - z * rowsum[j]));
+      const uint b = floatBitsToUint(s * (acc[i][j + 1] - z * rowsum[j + 1]));
+      const uint ra = (a + 0x7fffu + ((a >> 16) & 1u)) >> 16, rb = (b + 0x7fffu + ((b >> 16) & 1u)) & 0xffff0000u;
+      y2[(m * pc.N + n) / 2] = ra | rb;
     }
+#else
+    for (int j = 0; j < TN; ++j) {
+      const uint n = n0 + tn * TN + j;
+      if (n < pc.N) y[m * pc.N + n] = s * (acc[i][j] - z * rowsum[j]);
+    }
+#endif
   }
 }

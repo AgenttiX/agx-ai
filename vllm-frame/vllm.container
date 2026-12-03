@@ -39,6 +39,13 @@ Environment=TCMALLOC_AGGRESSIVE_DECOMMIT=true
 # three: ~0.5 GiB less memory at the same speed (vllm-cpu.patch; without it, vLLM forces a separate worker process on
 # the CPU).
 Environment=VLLM_CPU_WORKER_IN_ENGINE_CORE=1
+# The lm_head's products in decoding and speculative steps shared between the GPU and the CPU (a trade-off, off by
+# default; README.md#the-lm_head-on-the-gpu-2026-12-03): 7.1 vs 9.7 ms per step when the GPU is awake at a high clock,
+# but 17 ms when it is idle between the steps (it suspends after 66 ms and resumes at 231 MHz), so it needs
+# `sudo ./gpu_power.sh` first (a higher minimum clock and a longer autosuspend delay: more power on the battery while
+# the GPU is busy; `sudo ./gpu_power.sh --restore` undoes it, and a reboot too). The lm_head is then also in Vulkan
+# memory (0.38 GB, not more in all).
+# Environment=FRAME_VK_GEMV_MIN_MB=64
 # Options of vllm-cpu.patch that did not help (2026-11-29; see README.md):
 # The API server and the engine core process (which polls ~80 % of a core) off the cores of the worker: no faster.
 # With the worker in the engine core (VLLM_CPU_WORKER_IN_ENGINE_CORE), this pins only the API server.

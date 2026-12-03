@@ -17,18 +17,20 @@ faster Q @ K^T on the GPU, and ~3 ms less per speculative step
 ([Pipelined prompt chunks](README.md#pipelined-prompt-chunks-2026-12-03),
 [3 drafted tokens](README.md#3-drafted-tokens-and-the-rest-of-a-speculative-step-2026-12-03)).
 
-1. **Memory for 3 drafted tokens** (hours): they make chat 7-10 % and edits 25 % faster, but leave 0.80 GiB of
-   `MemAvailable` during a 47k-token prompt (2 tokens: 0.92 GiB). The pipelined prefill costs ~0.2 GiB of transient
-   memory during long prompts (two halves' intermediate tensors and the compiled stages); finding and reducing it
-   would make room.
-2. **Prompt processing** (days): the pipelined prefill is now bound by the GPU (the CPU waits ~0.95 of 2.6 s per
-   chunk). The GEMMs reach 2.0-2.3 TOPS; P @ V of the attention (~2 TOPS) is now the larger half of the attention at
-   long contexts. More work on the GPU (the activations or norms between the GEMMs) would not help while the GPU is
-   the bottleneck.
-3. **The lm_head on the GPU** (minutes, needs root): faster alone (7.2 vs 9.5 ms per speculative step), slower in the
-   server because the GPU idles at 231 MHz between the steps. With the GPU's `min_freq` raised (as root, in
-   `/sys/class/devfreq/3d00000.gpu/`) and `FRAME_VK_GEMV_MIN_MB=64`, it may save ~2-3 ms per step; the power cost on
-   the headset's battery is unknown.
+Since 2026-12-03's evening: the pipelined prompts in less memory (bf16 GEMM outputs, intermediates released early),
+so **3 drafted tokens are the default**, and the temperature on the top-k logits only
+([Memory of the pipelined prompts](README.md#memory-of-the-pipelined-prompts-2026-12-03)).
+
+1. **The lm_head on the GPU** (minutes, needs root): implemented as an option (`FRAME_VK_GEMV_MIN_MB=64` in
+   [vllm.container](vllm.container)) with [gpu_power.sh](gpu_power.sh), which raises the GPU's minimum clock and its
+   autosuspend delay (`--restore` undoes it). Back to back 7.1 vs 9.7 ms for 3 rows, after 60+ ms of idle 17 ms
+   without the script. To do as root: measure chat with `sudo ./gpu_power.sh` and the option against without, and
+   whether a lower minimum clock (e.g. 422 or 500 MHz) is enough; the power cost on the battery is unknown.
+2. **Prompt processing** (days): the pipelined prefill is bound by the GPU at long contexts (the CPU waits ~2.4 of
+   3.9 s per chunk at 47k tokens, ~1 of 2.5 s at 2k). The attention at 47k: Q @ K^T ~110 ms and P @ V ~93 ms per
+   half chunk, both at ~2 TOPS like the GEMMs; tile sizes, accumulating dot products and a larger scratch did not
+   help (README.md). A fused attention that keeps the probabilities in shared memory instead of writing them as
+   uint8 and reading them 8 times would be the next step.
 
 ## Smaller open questions
 
@@ -49,9 +51,6 @@ faster Q @ K^T on the GPU, and ~3 ms less per speculative step
 - Propose the FP8 and int8 KV caches of [cpu_attn_quant](cpu_attn_quant/README.md) to vLLM: the FP8 port only
   removes the x86-only restriction, the int8 one adds a kernel; the separate extension would then be unnecessary.
   Likewise the MTP support of the standalone CPU runner.
-- In a speculative step, the sampling parameters (3.7 ms per step) still apply the temperature
-  and the processors to all 262144 logits before the top-k; with only a top-k, top-p and temperature, they could work
-  on the top-k too (~2 ms).
 - E2B ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)): int4 per-layer embeddings leave 1.1-1.4 GiB more
   memory at a KL divergence of twice the noise floor (one comparison); a second noise-floor run and a few more
   retrieval depths would tell whether that loss matters. 3 drafted tokens: edits +19 %, generation at 16k -8 %
@@ -63,7 +62,7 @@ faster Q @ K^T on the GPU, and ~3 ms less per speculative step
   (2026-11-29), the int8 KV cache (2026-11-30, `+i8mm`) and the GPU prompts and attention (2026-12-01, the Turnip,
   glslang and libdrm builds, ~15 min more), MTP (2026-12-01) and the memory changes (2026-12-02): they were only
   built locally (the image of 2026-12-03 with the pipelined prefill too; its last fix of `frame_prefill.py`'s warm-up
-  was tested mounted into it). Until the new image is pulled, [config.yaml](config.yaml)'s `int8_per_token_head`,
+  and the evening's changes (bf16 GEMM outputs, `cpu_mtp.py`) were tested mounted into it). Until the new image is pulled, [config.yaml](config.yaml)'s `int8_per_token_head`,
   `speculative-config` and `kv-sharing-fast-prefill` fail with the old one (which ignores `VLLM_FRAME_VK=1`). The
   drafters must be downloaded to `~/.cache/vllm-models` (see the config files).
 

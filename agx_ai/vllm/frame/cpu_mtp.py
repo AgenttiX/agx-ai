@@ -24,6 +24,7 @@ rejected), which is the same as sampling without drafts.
 
 from collections import defaultdict
 import dataclasses
+import os
 from typing import Any
 
 # The module runs in the vLLM image, which has these packages; the development environment does not have them.
@@ -253,15 +254,53 @@ def first_rows_batch(input_batch: Any) -> Any:
 
 # The largest top-k for which rejection_sample works on the top-k logits only.
 MAX_SUBSET_K = 1024
+# FRAME_MTP_PLAIN_SAMPLING=0: apply the temperature to all logits, as vLLM's sampler, also when nothing else does.
+PLAIN_SAMPLING: bool = os.environ.get("FRAME_MTP_PLAIN_SAMPLING", "1") != "0"
 
 
-def _top_k_then_top_p(logits: torch.Tensor, k: torch.Tensor, p: torch.Tensor, max_k: int
-                      ) -> tuple[torch.Tensor, torch.Tensor]:
-    """The top max_k logits of each row and their token ids, with -inf where top-k and top-p remove them.
+def _processor_active(proc: Any, idx_mapping_np: np.ndarray) -> bool:
+    """Whether a logits processor of vLLM v0.34's CPU sampler changes the logits of these requests (unknown: True)."""
+    name = type(proc).__name__
+    if name == "CPULogitBiasState":
+        return bool(np.any(proc.use_logit_bias[idx_mapping_np]))
+    if name == "CPUPenalties":
+        idx = torch.from_numpy(idx_mapping_np.astype(np.int64))
+        return (bool((proc.repetition_penalty[idx] != 1.0).any()) or bool(proc.frequency_penalty[idx].any())
+                or bool(proc.presence_penalty[idx].any()))
+    if name == "CPUBadWords":
+        return any(proc.bad_words[i] for i in idx_mapping_np)
+    return True
 
-    As vLLM's apply_top_k_then_top_p (vllm-cpu.patch) masks the logits.
+
+def _plain_sampling(sampler: Any, idx_mapping_np: np.ndarray) -> bool:
+    """Whether only the temperature, top-k and top-p of the CPU sampler apply to these requests' logits.
+
+    The other processing (min-p, logit bias and allowed tokens, min_tokens, penalties, bad words, the thinking budget)
+    is read from the sampler's states of vLLM v0.34; any other processor, or a missing attribute, counts as not plain.
+    """
+    try:
+        budget = sampler.thinking_budget_state
+        return not (
+            np.any(sampler.sampling_states.min_p_np[idx_mapping_np] != 0.0)
+            or any(_processor_active(proc, idx_mapping_np) for proc in sampler.logits_processors)
+            or (budget.enabled and np.any(budget.use_thinking_budget[idx_mapping_np]))
+        )
+    except AttributeError:
+        return False
+
+
+def _top_k_then_top_p(logits: torch.Tensor, k: torch.Tensor, p: torch.Tensor, max_k: int,
+                      temperature: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    """The top max_k logits of each row (float32) and their token ids, with -inf where top-k and top-p remove them.
+
+    As vLLM's apply_top_k_then_top_p (vllm-cpu.patch) masks the logits. With temperature (per row), the logits are
+    divided by it after the top-k (a positive temperature keeps their order; 0 means greedy, not divided), as the
+    sampler's apply_temperature does before it.
     """
     values, indices = logits.topk(max_k, dim=-1)  # descending
+    values = values.float()
+    if temperature is not None:
+        values.div_(torch.where(temperature == 0.0, 1.0, temperature).unsqueeze(1))
     positions = torch.arange(max_k).unsqueeze(0)
     values.masked_fill_(positions >= k.to(torch.long).unsqueeze(1), -float("inf"))
     probs = values.softmax(dim=-1)
@@ -289,12 +328,18 @@ def rejection_sample(sampler: Any, logits: torch.Tensor, input_batch: Any, num_d
     top_k_np = states.top_k_np[idx_mapping_np]
     vocab: torch.Tensor | None = None
     if np.all(top_k_np < logits.shape[-1]) and np.all(top_k_np <= MAX_SUBSET_K):
-        processed = sampler.apply_sampling_params(
-            logits, expanded, input_batch.idx_mapping, idx_mapping_np, pos, input_ids,
-            input_batch.expanded_local_pos, input_batch.seq_lens_cpu_upper_bound.numpy(), skip_top_k_top_p=True,
-        )
-        processed, vocab = _top_k_then_top_p(processed.float(), states.top_k[expanded], states.top_p[expanded],
-                                             int(top_k_np.max()))
+        max_k = int(top_k_np.max())
+        if PLAIN_SAMPLING and _plain_sampling(sampler, idx_mapping_np):
+            # Only the temperature before the top-k: applied to the top-k logits instead of copying all of them to
+            # float32 and dividing them (2026-12-03).
+            processed, vocab = _top_k_then_top_p(logits, states.top_k[expanded], states.top_p[expanded], max_k,
+                                                 states.temperature[expanded])
+        else:
+            processed = sampler.apply_sampling_params(
+                logits, expanded, input_batch.idx_mapping, idx_mapping_np, pos, input_ids,
+                input_batch.expanded_local_pos, input_batch.seq_lens_cpu_upper_bound.numpy(), skip_top_k_top_p=True,
+            )
+            processed, vocab = _top_k_then_top_p(processed, states.top_k[expanded], states.top_p[expanded], max_k)
     else:
         processed = sampler.apply_sampling_params(
             logits, expanded, input_batch.idx_mapping, idx_mapping_np, pos, input_ids,

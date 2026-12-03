@@ -64,24 +64,29 @@ def enabled(num_tokens: int) -> bool:
     return True
 
 
-def _linear(layer: torch.nn.Module, x: torch.Tensor) -> Step:
-    """Multiply float32 rows by a W4A8 linear layer, to float32: on the GPU (yielding meanwhile) if it can."""
+def _linear(layer: torch.nn.Module, x: torch.Tensor, dtype: torch.dtype) -> Step:
+    """Multiply float32 rows by a W4A8 linear layer, to dtype (bf16): on the GPU (yielding meanwhile) if it can.
+
+    The GPU writes bf16, rounded as vLLM's kernel output is converted: half the memory of float32 (2026-12-03).
+    """
     kernel = getattr(getattr(layer, "scheme", None), "kernel", None)
     w = getattr(layer, getattr(kernel, "w_q_name", ""), None)
     if kernel is None or w is None:
         out = layer(x.to(next(layer.parameters()).dtype))
-        return (out[0] if isinstance(out, tuple) else out).float()
+        return (out[0] if isinstance(out, tuple) else out).to(dtype)
     c = kernel.config
     k, n = c.partition_weight_shape
-    ticket = torch.ops.frame_vk.linear_submit(x, w, c.group_size, k, n, CPU_SHARE)
+    ticket = torch.ops.frame_vk.linear_submit(x, w, c.group_size, k, n, CPU_SHARE, dtype == torch.bfloat16)
     if ticket:
+        # The GPU's copy of x is quantized; this frame's reference would keep it while the GPU works.
+        del x
         return (yield ("linear", ticket))
-    return torch.ops.frame_vk.linear(x, w, c.group_size, k, n)
+    return torch.ops.frame_vk.linear(x, w, c.group_size, k, n).to(dtype)
 
 
-# The CPU's work between the GEMMs, compiled like vLLM's forward pass: each stage takes the float32 output of a GEMM
-# (rounded to bf16 first, as vLLM's kernel returns it) and returns the next GEMM's float32 input, so that Inductor fuses
-# the conversions, norms and activations (eager PyTorch took 2.2 instead of 1.3 s per chunk of 1024 tokens).
+# The CPU's work between the GEMMs, compiled like vLLM's forward pass: each stage takes the bf16 output of a GEMM
+# (as vLLM's kernel returns it) and returns the next GEMM's float32 input, so that Inductor fuses the conversions, norms
+# and activations (eager PyTorch took 2.2 instead of 1.3 s per chunk of 1024 tokens).
 def _rms(x: torch.Tensor, w: torch.Tensor | None, eps: float) -> torch.Tensor:
     """RMSNorm as vLLM's rms_norm (vllm/ir/ops/layernorm.py)."""
     dtype = x.dtype
@@ -196,19 +201,19 @@ def warmup(decoder: torch.nn.Module, num_tokens: int) -> None:
             hidden = torch.zeros(n, layer.hidden_size, dtype=layer.input_layernorm.weight.dtype)
             dtype = hidden.dtype
             _stage_in(hidden, layer.input_layernorm.weight, eps)
-            qkv = torch.zeros(n, attn.q_size + 2 * attn.kv_size)
+            qkv = torch.zeros(n, attn.q_size + 2 * attn.kv_size, dtype=dtype)
             _stage_qkv(qkv, attn.q_norm.weight, attn.k_norm.weight, eps, attn.num_heads, attn.num_kv_heads,
                        attn.head_dim, dtype)
-            o = torch.zeros(n, layer.hidden_size)
+            o = torch.zeros(n, layer.hidden_size, dtype=dtype)
             _stage_post_attn(o, hidden, layer.post_attention_layernorm.weight, layer.pre_feedforward_layernorm.weight,
                              eps)
-            _stage_act(torch.zeros(n, 2 * layer.mlp.down_proj.input_size), dtype)
+            _stage_act(torch.zeros(n, 2 * layer.mlp.down_proj.input_size, dtype=dtype), dtype)
             _stage_post_mlp(o, hidden, layer.post_feedforward_layernorm.weight, eps)
             if layer.per_layer_input_gate is not None:
                 # a layer's slice of the per-layer inputs of all layers, as in _self_decoder
                 d = layer.hidden_size_per_layer_input
                 per_layer = torch.zeros(n, len(decoder.decoder_layers) + 1, d, dtype=dtype)[:, 0, :]
-                _stage_ple(torch.zeros(n, d), per_layer)
+                _stage_ple(torch.zeros(n, d, dtype=dtype), per_layer)
                 _stage_post_ple(o, hidden, layer.post_per_layer_input_norm.weight, eps, layer.layer_scalar)
 
 
@@ -280,21 +285,29 @@ def _layer(layer: torch.nn.Module, positions: torch.Tensor, hidden: torch.Tensor
     attn = layer.self_attn
     eps = layer.input_layernorm.variance_epsilon
     dtype = hidden.dtype
-    x = _stage_in(hidden, layer.input_layernorm.weight, eps)
-    qkv = yield from _linear(attn.qkv_proj, x)
+    # The intermediate tensors are passed on as temporaries or deleted, so that this frame does not keep them while it
+    # waits for the GPU (the two halves' gate_up projections alone are 2 x 21 MB).
+    qkv = yield from _linear(attn.qkv_proj, _stage_in(hidden, layer.input_layernorm.weight, eps), dtype)
     q, k, v = _stage_qkv(qkv, attn.q_norm.weight, attn.k_norm.weight, eps, attn.num_heads, attn.num_kv_heads,
                          attn.head_dim, dtype)
+    del qkv
     q, k = attn.rotary_emb(positions, q, k)
     out = yield from _attention(attn, q, k, v, half)
-    o = yield from _linear(attn.o_proj, out.float())
+    del q, k, v
+    o = yield from _linear(attn.o_proj, out.float(), dtype)
+    del out
     hidden, x = _stage_post_attn(o, hidden, layer.post_attention_layernorm.weight,
                                  layer.pre_feedforward_layernorm.weight, eps)
-    gate_up = yield from _linear(layer.mlp.gate_up_proj, x)
-    down = yield from _linear(layer.mlp.down_proj, _stage_act(gate_up, dtype))
+    del o
+    gate_up = [(yield from _linear(layer.mlp.gate_up_proj, x, dtype))]
+    del x
+    down = yield from _linear(layer.mlp.down_proj, _stage_act(gate_up.pop(), dtype), dtype)
     hidden, x = _stage_post_mlp(down, hidden, layer.post_feedforward_layernorm.weight, eps)
+    del down
     if per_layer_input is not None and layer.per_layer_input_gate is not None:
-        gate = yield from _linear(layer.per_layer_input_gate, x)
-        contribution = yield from _linear(layer.per_layer_projection, _stage_ple(gate, per_layer_input))
+        gate = [(yield from _linear(layer.per_layer_input_gate, x, dtype))]
+        del x
+        contribution = yield from _linear(layer.per_layer_projection, _stage_ple(gate.pop(), per_layer_input), dtype)
         return _stage_post_ple(contribution, hidden, layer.post_per_layer_input_norm.weight, eps, layer.layer_scalar)
     return hidden * layer.layer_scalar
 
@@ -392,5 +405,6 @@ def _run(decoder: torch.nn.Module, input_ids: torch.Tensor | None, positions: to
     per_layer = None if results[0][1] is None else torch.cat([results[0][1], results[1][1]])
     if STATS:
         print(f"frame_prefill: {n} tokens in {time.perf_counter() - t_start:.3f} s, waiting for the GPU "
-              f"{_waited[0]:.3f} s", flush=True)
+              f"{_waited[0]:.3f} s, Vulkan work memory at most "
+              f"{torch.ops.frame_vk.peak_scratch_bytes() / 2**20:.0f} MiB", flush=True)
     return hidden, per_layer

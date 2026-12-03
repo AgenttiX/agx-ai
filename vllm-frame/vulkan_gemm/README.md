@@ -202,8 +202,37 @@ together not much faster than the GPU). In the server, the logits of a speculati
 with KleidiAI alone: between the decoding steps the GPU idles at its lowest clock (231 of 903 MHz; the devfreq
 governor is `simple_ondemand`, and its settings need root).
 
+## bf16 outputs, P @ V and the lm_head again (2026-12-03)
+
+**bf16 outputs.** `gemm_q4.comp` built with `-DOUT_BF16` (`linear_submit(..., out_bf16=True)`) writes its outputs as
+bf16, rounded to nearest even as PyTorch converts the float32 ones, so the pipelined prefill gets the same values
+([test_frame_vk.py](test_frame_vk.py) checks that they are equal) in half the memory; every stage of
+[frame_prefill.py](../../agx_ai/vllm/frame/frame_prefill.py) converted them to bf16 anyway. The GEMMs are as fast or
+slightly faster (512 rows: the qkv projection 5.6 vs 6.1 ms, the rest within 0.1 ms). With the intermediate tensors
+released as soon as they are used (see [../README.md](../README.md#memory-of-the-pipelined-prompts-2026-12-03)), the
+Vulkan buffers of a chunk's work (the outputs, the quantized activations of the 4 slots and the attention's scratch)
+peak at 230 MiB at 47k tokens of context (`FRAME_VK_PIPELINE_STATS=1` logs it).
+
+**P @ V** (47k tokens of context, 512 query tokens as in a half chunk, GPU only): of the attention's 213 ms, P @ V
+takes ~93 ms (~2.1 TOPS, as the GEMMs) and Q @ K^T ~110 ms (timed with the other pass skipped). The tile of
+`attn_pv.comp` is now set by `BM`, `BN`, `TM` and `TN` (with `kPvBM` and `kPvBN` in frame_vk.cpp), but none was faster
+than 128 x 64 with 16 x 4 per thread (213 ms): 64 x 64 and 8 x 8 207 ms, 128 x 64 and 8 x 8 211 ms, 64 x 128 and 8 x 8
+216 ms, 128 x 128 and 8 x 8 222 ms, 256 x 64 and 16 x 4 238 ms; 128 accumulators per thread (16 x 8 or 8 x 16) spill
+registers: 650-700 ms. `dotPacked4x8AccSatEXT` instead of a dot product and an addition: as fast. The scratch of the
+probabilities (`FRAME_VK_ATTN_SCRATCH_MB`, which sets how many query tokens a pass holds) is a trade-off: 192 MB
+201 ms, 96 MB (the default) 212 ms, 48 MB 229 ms; kept at 96.
+
+**The lm_head on the GPU, with idle gaps** ([test_frame_vk_gemv.py](test_frame_vk_gemv.py), 3 rows, GPU and CPU
+together vs KleidiAI alone): back to back 7.1 vs 9.7 ms; with 30 ms of idle before each call 10.3 vs 13.4 ms; with 60
+or 120 ms (as between the speculative steps of the server) 17 vs 16-17 ms. The GPU's runtime PM suspends it 66 ms
+after its last job (`autosuspend_delay_ms`), and it resumes at its lowest clock (231 MHz). KleidiAI alone is slower
+after idle gaps too (the memory bus scales its clock as well), which is why the server measured 12 ms per step.
+[../gpu_power.sh](../gpu_power.sh) (as root) raises the GPU's minimum clock (default 578 MHz) and the autosuspend
+delay (500 ms), and `--restore` resets both; with it and `FRAME_VK_GEMV_MIN_MB=64` (a commented-out line in
+[../vllm.container](../vllm.container)), the lm_head may save ~2-3 ms per step. Not measured yet (it needs root).
+
 ## Not tried
 
-- P @ V (~200 ms at 47k tokens, ~2 TOPS) has no reductions; it is now the larger half of the attention.
-- The GPU at a fixed, higher clock during decoding (as root: `min_freq` of `/sys/class/devfreq/3d00000.gpu`), for
-  the lm_head on the GPU. The power cost on a battery-powered headset was not measured.
+- A fused attention that keeps the probabilities in shared memory instead of writing them as uint8 and reading them
+  again in P @ V (each pass writes R x Lk bytes and reads them D / BN = 8 times).
+- The power cost of `gpu_power.sh` on the headset's battery.

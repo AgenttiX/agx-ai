@@ -31,7 +31,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include "frame_vk_shaders.h"  // gemm_q4_spv, gemv_q4_spv, attn_*_spv: SPIR-V from glslangValidator, as `xxd -i` arrays
+// gemm_q4_spv, gemm_q4_bf16_spv, gemv_q4_spv, attn_*_spv: SPIR-V from glslangValidator, as `xxd -i` arrays
+#include "frame_vk_shaders.h"
 
 namespace {
 
@@ -43,6 +44,8 @@ namespace {
 
 // The tile of gemm_q4.comp: BM rows (tokens) x BN columns (output features) per workgroup.
 constexpr int64_t kBM = 128, kBN = 64, kGroup = 32;
+// The tile of attn_pv.comp: BM rows x BN dims per workgroup.
+constexpr int64_t kPvBM = 128, kPvBN = 64;
 
 struct Buf {
   VkBuffer buf = VK_NULL_HANDLE;
@@ -152,6 +155,7 @@ class Ctx {
     VK_CHECK(vkCreateDescriptorPool(dev_, &dpi, nullptr, &dpool_));
 
     gemm_ = pipeline(gemm_q4_spv, gemm_q4_spv_len, 4, 16);
+    gemm_bf16_ = pipeline(gemm_q4_bf16_spv, gemm_q4_bf16_spv_len, 4, 16);
     if (bda_) {
       gemv_ = pipeline(gemv_q4_spv, gemv_q4_spv_len, 3, 8 + 5 * 4);
       attn_qk_ = pipeline(attn_qk_spv, attn_qk_spv_len, 8, 12 * 4);
@@ -162,6 +166,9 @@ class Ctx {
   }
 
   const std::string& name() const { return name_; }
+  // The most Vulkan memory allocated since the last reset_peak().
+  size_t peak() const { return peak_; }
+  void reset_peak() { peak_ = bytes_; }
   size_t max_range() const { return max_range_; }
   bool has_attention() const { return bda_; }
   const Pipe& gemv() const { return gemv_; }
@@ -194,6 +201,8 @@ class Ctx {
     }
     VK_CHECK(vkBindBufferMemory(dev_, b.buf, b.mem, 0));
     VK_CHECK(vkMapMemory(dev_, b.mem, 0, VK_WHOLE_SIZE, 0, &b.ptr));
+    bytes_ += size;
+    peak_ = std::max(peak_, bytes_);
     if (device_address) {
       VkBufferDeviceAddressInfo ai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
       ai.buffer = b.buf;
@@ -204,6 +213,7 @@ class Ctx {
 
   void free(Buf& b) {
     if (b.buf == VK_NULL_HANDLE) return;
+    bytes_ -= b.size;
     vkUnmapMemory(dev_, b.mem);
     vkDestroyBuffer(dev_, b.buf, nullptr);
     vkFreeMemory(dev_, b.mem, nullptr);
@@ -218,16 +228,17 @@ class Ctx {
   }
 
   // Start multiplying the quantized activations (rows x K, see quantize_rows) by the weight w on the GPU, in the
-  // command buffer of slot s: yout = x * w^T (rows x N). wait(s) waits for the result.
+  // command buffer of slot s: yout = x * w^T (rows x N, float32 or bf16). wait(s) waits for the result.
   void submit(int s, const Buf& w, size_t w_size, uint32_t rows, uint32_t N, uint32_t K, uint32_t wstride,
-              const Buf& xq, const Buf& sx, const Buf& yout) {
+              const Buf& xq, const Buf& sx, const Buf& yout, bool bf16 = false) {
     begin(s);
     const uint32_t pcg[4] = {rows, N, K, wstride};
-    const VkDescriptorSet ds = set(s, gemm_, {{w.buf, w_size},
-                                              {xq.buf, size_t(rows) * K},
-                                              {sx.buf, size_t(rows) * 8},
-                                              {yout.buf, size_t(rows) * N * 4}});
-    dispatch(s, gemm_, ds, pcg, uint32_t(N / kBN), uint32_t((rows + kBM - 1) / kBM));
+    const Pipe& p = bf16 ? gemm_bf16_ : gemm_;
+    const VkDescriptorSet ds = set(s, p, {{w.buf, w_size},
+                                          {xq.buf, size_t(rows) * K},
+                                          {sx.buf, size_t(rows) * 8},
+                                          {yout.buf, size_t(rows) * N * (bf16 ? 2 : 4)}});
+    dispatch(s, p, ds, pcg, uint32_t(N / kBN), uint32_t((rows + kBM - 1) / kBM));
     end_submit(s);
   }
 
@@ -365,9 +376,9 @@ class Ctx {
   };
   Cmd cmds_[kSlots];
   VkDescriptorPool dpool_ = VK_NULL_HANDLE;
-  Pipe gemm_, gemv_, attn_qk_, attn_norm_, attn_pv_, attn_out_;
+  Pipe gemm_, gemm_bf16_, gemv_, attn_qk_, attn_norm_, attn_pv_, attn_out_;
   std::string name_;
-  size_t max_range_ = 0;
+  size_t max_range_ = 0, bytes_ = 0, peak_ = 0;
   bool bda_ = false;
 };
 
@@ -550,9 +561,10 @@ void release_out(void* ptr) {
   }
 }
 
-// An output tensor of M x N float32 in a Vulkan buffer (at most maxStorageBufferRange), owned by the tensor.
+// An output tensor of M x N (float32 or bf16, of options) in a Vulkan buffer (at most maxStorageBufferRange), owned
+// by the tensor.
 at::Tensor out_tensor(int64_t M, int64_t N, const at::TensorOptions& options, Buf& buf) {
-  const size_t size = size_t(M) * N * 4;
+  const size_t size = size_t(M) * N * c10::elementSize(options.dtype().toScalarType());
   // The smallest free buffer that is large enough but not more than twice the size.
   size_t best = g_out_free.size();
   for (size_t i = 0; i < g_out_free.size(); ++i)
@@ -706,17 +718,20 @@ Buf gpu_weight(const at::Tensor& x2, const at::Tensor& w, int64_t group_size, in
 }
 
 // Start x2 * w^T on the GPU in a new slot, for the first rows of x2 if the CPU computes the others (cpu_pct percent
-// of them, see linear()); the result goes to sl.y (g_mutex held, the rows fit in one buffer).
-int start_linear(const at::Tensor& xc, const at::Tensor& w, const Buf& wbuf, int64_t K, int64_t N, int64_t mg) {
+// of them, see linear()); the result (float32, or bf16 if bf16) goes to sl.y (g_mutex held, the rows fit in one
+// buffer).
+int start_linear(const at::Tensor& xc, const at::Tensor& w, const Buf& wbuf, int64_t K, int64_t N, int64_t mg,
+                 bool bf16 = false) {
   Ctx& c = *g_ctx;
   const int s = acquire();
   Slot& sl = g_slots[s];
   Buf ybuf;
-  sl.y = out_tensor(xc.size(0), N, xc.options(), ybuf);
+  sl.y = out_tensor(xc.size(0), N, xc.options().dtype(bf16 ? at::kBFloat16 : at::kFloat), ybuf);
   c.reserve(sl.xq, size_t(mg) * K);
   c.reserve(sl.sx, size_t(mg) * 8);
   quantize_rows(xc.data_ptr<float>(), mg, K, static_cast<uint8_t*>(sl.xq.ptr), static_cast<float*>(sl.sx.ptr));
-  c.submit(s, wbuf, w.nbytes(), uint32_t(mg), uint32_t(N), uint32_t(K), uint32_t(block_stride(K)), sl.xq, sl.sx, ybuf);
+  c.submit(s, wbuf, w.nbytes(), uint32_t(mg), uint32_t(N), uint32_t(K), uint32_t(block_stride(K)), sl.xq, sl.sx, ybuf,
+           bf16);
   sl.inflight = true;
   return s;
 }
@@ -802,9 +817,9 @@ at::Tensor linear(const at::Tensor& x, const at::Tensor& w, int64_t group_size, 
 // The asynchronous linear() for the pipelined prefill (frame_prefill.py): returns a ticket for linear_result(), or
 // 0 if the GPU cannot compute it (then the caller computes it on the CPU). The GPU computes the first rows, and
 // linear_result() the last cpu_pct percent of them with KleidiAI before it waits for the GPU: the CPU then does
-// that while it would otherwise wait.
+// that while it would otherwise wait. With out_bf16, the result is bf16 instead of float32 (half the memory).
 int64_t linear_submit(const at::Tensor& x, const at::Tensor& w, int64_t group_size, int64_t in_features,
-                      int64_t out_features, int64_t cpu_pct) {
+                      int64_t out_features, int64_t cpu_pct, bool out_bf16) {
   const int64_t K = in_features, N = out_features;
   const at::Tensor x2 = x.reshape({-1, K});
   const Buf wbuf = gpu_weight(x2, w, group_size, K, N, 1);
@@ -815,7 +830,7 @@ int64_t linear_submit(const at::Tensor& x, const at::Tensor& w, int64_t group_si
   const at::Tensor xc = x2.contiguous();
   int64_t mg = M;
   if (cpu_pct > 0 && M >= 2 * kBM) mg = std::min(M, std::max<int64_t>(kBM, (M - M * cpu_pct / 100 + 31) / 32 * 32));
-  Slot& sl = g_slots[start_linear(xc, w, wbuf, K, N, mg)];
+  Slot& sl = g_slots[start_linear(xc, w, wbuf, K, N, mg, out_bf16)];
   sl.mg = mg;
   if (mg < M) {
     sl.x = xc;
@@ -978,7 +993,7 @@ int start_attention(const at::Tensor& query, const at::Tensor& key_cache, const 
   Tc = std::min(Tc, Ti);
   const int64_t R = Tc * G;
   // Split the keys of P @ V so that it has enough workgroups.
-  const int64_t ntiles = Lkpad / 32, wg = D / 64 * ((R + 127) / 128) * Hkv;
+  const int64_t ntiles = Lkpad / 32, wg = D / kPvBN * ((R + kPvBM - 1) / kPvBM) * Hkv;
   const int64_t KS = std::max<int64_t>(1, std::min<int64_t>((256 + wg - 1) / wg, ntiles / 16));
   reserve_shared(g_p, size_t(Hkv * R * Lkpad));
   reserve_shared(g_mt, size_t(Hkv * R * (Lkpad / 64) * 4));
@@ -1025,7 +1040,8 @@ int start_attention(const at::Tensor& query, const at::Tensor& key_cache, const 
     c.barrier(s);
     const uint32_t pc_pv[7] = {Rs, uint32_t(Lkpad), uint32_t(D), hstride, uint32_t(voff), uint32_t(KS),
                                uint32_t(Hkv)};
-    c.dispatch(s, c.attn_pv(), ds_pv, pc_pv, uint32_t(D / 64), (Rs + 127) / 128, uint32_t(Hkv * KS));
+    c.dispatch(s, c.attn_pv(), ds_pv, pc_pv, uint32_t(D / kPvBN), uint32_t((Rs + kPvBM - 1) / kPvBM),
+               uint32_t(Hkv * KS));
     c.barrier(s);
     const uint32_t pc_out[6] = {Rs, uint32_t(r0), uint32_t(D), uint32_t(KS), uint32_t(Hkv), uint32_t(G)};
     c.dispatch(s, c.attn_out(), ds_out, pc_out, (Rs * uint32_t(D) / 2 + 255) / 256, uint32_t(Hkv));
@@ -1110,19 +1126,33 @@ int64_t weight_bytes() {
   return int64_t(g_weight_bytes);
 }
 
+// The most Vulkan memory of the work buffers (all but the weights and the KV cache) since the last call, for
+// FRAME_VK_PIPELINE_STATS.
+int64_t peak_scratch_bytes() {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  if (!g_ctx) return 0;
+  size_t kv = 0;
+  for (const Buf& b : g_kv) kv += b.size;
+  const int64_t peak = int64_t(g_ctx->peak() - g_weight_bytes - kv);
+  g_ctx->reset_peak();
+  return peak;
+}
+
 }  // namespace
 
 TORCH_LIBRARY(frame_vk, m) {
   m.def("adopt(Tensor w) -> Tensor");
   m.def("linear(Tensor x, Tensor w, int group_size, int in_features, int out_features) -> Tensor");
   m.def("weight_bytes() -> int", &weight_bytes);
+  m.def("peak_scratch_bytes() -> int", &peak_scratch_bytes);
   m.def("kv_buffer(int size) -> Tensor", &kv_buffer);
   m.def(
       "attention(Tensor query, Tensor key_cache, Tensor value_cache, Tensor(a!) output, Tensor query_start_loc, "
       "Tensor seq_lens, Tensor block_table, float scale, int sliding_window, float softcap, bool async) -> bool");
   m.def("attention_wait() -> ()", &attention_wait);
   m.def(
-      "linear_submit(Tensor x, Tensor w, int group_size, int in_features, int out_features, int cpu_pct) -> int");
+      "linear_submit(Tensor x, Tensor w, int group_size, int in_features, int out_features, int cpu_pct, "
+      "bool out_bf16=False) -> int");
   m.def("linear_result(int ticket) -> Tensor", &linear_result);
   m.def(
       "attention_submit(Tensor query, Tensor key_cache, Tensor value_cache, Tensor(a!) output, "

@@ -60,8 +60,9 @@ enable-prefix-caching: true
 # sampled positions (as ../vllm/vllm.patch does on the GPU).
 # Since 2026-12-03, vllm-cpu.patch pipelines the two halves of each prompt chunk over the CPU and the GPU
 # (../agx_ai/vllm/frame/frame_prefill.py; FRAME_VK_PIPELINE_TOKENS=0 turns it off): prompts 15-19 % faster (2048
-# tokens 380-386 vs 323 t/s, 16k 343 vs 294 t/s, 47k 291 vs 255 t/s), KL divergence within the noise floor, but
-# ~0.2 GiB less MemAvailable during long prompts (0.92 GiB left during a 47k-token prompt).
+# tokens 380-386 vs 323 t/s, 16k 343 vs 294 t/s, 47k 291 vs 255 t/s), KL divergence within the noise floor. Its GEMMs
+# write bf16 instead of float32 and its intermediate tensors are released early (2026-12-03): ~0.1-0.3 GiB less memory
+# during long prompts than at first, and prompts another 4-6 % faster (16k 371 vs 350 t/s, 47k 312 vs 300 t/s).
 kv-sharing-fast-prefill: true
 reasoning-parser: gemma4
 enable-auto-tool-choice: true
@@ -74,10 +75,12 @@ tool-call-parser: gemma4
 # (0.16 GB): hf download google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant \
 #   --local-dir ~/.cache/vllm-models/gemma-4-E4B-it-qat-q4_0-assistant
 # 3 drafted tokens (2026-12-03, with the pipelined prompts): chat 17.1 vs 16.0 t/s, edits 26.7 vs 21.2 t/s, generation
-# at 6.4k tokens of context 14.9 vs 13.7 t/s, at 16k-47k within the noise (12.8 vs 13.2, 11.1 vs 10.9 t/s), but the
-# minimum MemAvailable during a 47k-token prompt 0.80 instead of 0.92 GiB: kept at 2 for the headroom next to SteamVR.
-speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-assistant", "num_speculative_tokens": 2}
-# speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-assistant", "num_speculative_tokens": 3}
+# at 6.4k tokens of context 14.9 vs 13.7 t/s, at 16k-47k within the noise (12.8 vs 13.2, 11.1 vs 10.9 t/s). They left
+# 0.80 instead of 0.92 GiB of MemAvailable during a 47k-token prompt, until the pipelined prompts' bf16 GEMM outputs
+# and their intermediate tensors released early (the same day) left 1052-1112 MiB with 3: the default since then.
+# 2 drafted tokens leave ~0.1 GiB more headroom next to SteamVR.
+speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-assistant", "num_speculative_tokens": 3}
+# speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-assistant", "num_speculative_tokens": 2}
 # The worker in the engine core process (2026-12-02; needs VLLM_CPU_WORKER_IN_ENGINE_CORE=1 of vllm.container and
 # vllm-cpu.patch, which gives the engine core the worker's OpenMP thread binding): two processes instead of three,
 # ~0.5 GiB less memory, the same speed. With vllm-cpu.patch's tokenizer fixes, the processes use 1.3 GiB less than on
