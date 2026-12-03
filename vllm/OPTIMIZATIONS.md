@@ -765,7 +765,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   conversion and two FP32 operations for the scales of the block of 32. P V of the attention with dp4a on uint8 P was
   6 % slower with a larger error: Q K^T's shared-memory loads and the K/V tile loads (4 tokens per block) are the
   limit, not P V's FP32 FMAs. The MoE GEMM with unpacked weights: ~1 % overall.
-- **Qwen3.6-35B-A3B with its experts in RAM fits in 2 GB too** (2026-12-01; 1.05 GiB on the GPU, 16k tokens): chat
+- **Qwen3.6-35B-A3B with its experts in RAM fits in 2 GB too** (2026-12-01; 1.05 GiB on the GPU, 24k tokens): chat
   13.0-13.1 t/s (with 2 GiB of CPU KV offloading, which costs nothing), prompts ~110-120 t/s. It needed:
   - **The previous Qwen3.5 implementation**: v0.34.0's new NVIDIA-only one calls FlashInfer kernels that need sm_75.
   - **The Gated DeltaNet prefill as a recurrence** (`VLLM_GDN_RECURRENT_PREFILL=1`): FLA's chunked algorithm is built
@@ -789,6 +789,13 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   right after a server with small pages). Log its CPU time (`/proc/<pid>/stat`) during such runs. The experts' huge
   pages still pay off a little (12.6-12.8 t/s without them). A returning 8k-token conversation comes back in 8.7 s
   instead of 68 s.
+- **Smaller prefill chunks for more context when activations set the peak** (2026-12-03, Qwen3.6-35B-A3B on the
+  MX150): a probe around each layer (`torch.cuda.max_memory_allocated`) and a memory snapshot showed the peak in one
+  chunk's activations, nearly equal in the Gated DeltaNet (+210 MiB at 3264 tokens) and full-attention layers (+188),
+  so patching one layer type gains nothing. 2176- instead of 3264-token chunks: 96 MiB less, 24576 instead of 16384
+  tokens of context, generation unchanged, prompts of several chunks 6-15 % slower (each chunk copies all experts over
+  PCIe). Note that vLLM's startup profiling run happens before the KV cache is allocated, so its layers show a lower
+  base.
 - **FP16 Gated DeltaNet states** (`mamba-ssm-cache-dtype: float16`): 29 % more context and 1.5 times the prefill
   chunk (the hybrid blocks halve), retrieval 39/44 vs. 40/44 with FP32 at 13k tokens, mean KLD 1.4 times the noise
   floor (0.0046 vs. 0.0032).
@@ -800,7 +807,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   experts for decode, async scheduling: chat 16.3-17.0 vs. 6.2-7.9 t/s; prompt processing 4x; 86k vs. 74k tokens),
   generation on the 2 GB MX150 (Pascal; 26B-A4B with CPU experts: 11.1 vs. 7.4 t/s, chat 10.1 vs. 5.4; E2B with MTP:
   chat 33.6 vs. 26.6 t/s, twice the context and, with fast prefill, as fast prompts; Qwen3.6-35B-A3B with CPU
-  experts: chat 13.0-13.1 vs. 7.2 t/s and prompts 1.15-1.25x, but 16384 vs. 24576 tokens), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
+  experts: chat 13.0-13.1 vs. 7.2 t/s, prompts 1.0-1.25x, the same 24576 tokens), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
   conversations (CPU KV offloading).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert
