@@ -26,6 +26,11 @@ services:
       # Only for MoE experts in RAM.
       VLLM_DP4A_CPU_MOE: "1"
       VLLM_DP4A_CPU_MOE_THREADS: "4"
+      # Gemma 4 E2B: the vision and audio towers on the CPU in FP32 (images, audio, video), as they do not fit on the
+      # GPU; 4 threads were the fastest (README.md#images-audio-and-video-2026-12-02). Ignored by the text-only
+      # configurations.
+      GEMMA4_VISION_DEVICE: cpu
+      GEMMA4_VISION_THREADS: "4"
       # Attention over the int8 KV cache on CUDA cores instead of Triton (in FP32 instead of FP16 on Pascal).
       VLLM_CUDA_CORE_ATTN: "1"
       # Qwen3.6-35B-A3B: the prefill of the Gated DeltaNet layers as a recurrence on CUDA cores instead of FLA's chunked

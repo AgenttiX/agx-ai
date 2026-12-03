@@ -61,28 +61,28 @@ def machines() -> list[Machine]:
                  ("openvino.svg", "EmbeddingGemma 2", "", "")], ["kubuntu.svg"],
                 [(llama, "llama.cpp", "Vulkan, iGPU"), ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
         Machine("laptop", 402, pub("ThinkPad T480"), [spec("Core i7-8550U, 32 GB RAM"), pub("GeForce MX150 (2 GB)")],
-                # Both backends for all models: vLLM generates faster; llama.cpp processes 26B-A4B prompts a bit faster.
-                # llama-cpp-t480/README.md (b12843, 2026-11-30): 4096-token prompt;
-                # vllm-t480/README.md (vLLM v0.34.0 built for Pascal, 2026-12-01): 26B-A4B with its experts on the CPU
-                # for decode, E2B with MTP 2 (chat, as the generation test is not valid with MTP; 4096-token prompts
-                # with the fast prefill of the KV-shared layers, 2026-12-02: 642-677 t/s in three runs), llama.cpp
-                # b12843 with E2B (UD-Q4_K_XL, MTP 2, chat) for comparison
-                # there; 4096-token prompts. Qwen3.6-35B-A3B (2026-12-01) with its experts on the CPU for decode in
-                # both: chat (vLLM 11.5 in the full run and 12.2 in the same session as without CPU KV offloading,
-                # llama.cpp bartowski IQ4_XS) and a 6.4k-token code context
-                [(llama, gemma_moe, "7.4", "83"), (vllm, gemma_moe, "11.1", "78"),
-                 (llama, "Gemma 4 E2B QAT", "27", "658"), (vllm, "Gemma 4 E2B QAT", "34", "642–677"),
-                 (llama, "Qwen3.6-35B-A3B", "7.2", "98"), (vllm, "Qwen3.6-35B-A3B", "11.5–12.2", "121")],
+                # vLLM only: it generates faster than llama.cpp for all three models and processes E2B prompts as
+                # fast (llama-cpp-t480/README.md, b12843: 26B-A4B 7.4 t/s and 83 t/s, E2B with MTP 2 chat 27 t/s and
+                # 658 t/s, Qwen3.6-35B-A3B chat 7.2 t/s and 98 t/s).
+                # vllm-t480/README.md (vLLM v0.34.0 built for Pascal): 26B-A4B with its experts on the CPU for decode
+                # (2026-12-01), 4096-token prompt; E2B with MTP 2 (chat, as the generation test is not valid with
+                # MTP), 4096-token prompts with the fast prefill of the KV-shared layers and the drafter's prompt pass
+                # on the last token only (2026-12-03: the mean of 691 and 658 t/s); Qwen3.6-35B-A3B (2026-12-01) with
+                # its experts on the CPU for decode: chat (13.0-13.1 t/s in the A/B of 2026-12-02, rounded) and a
+                # 6.4k-token code context (the mean of 100 and 103 t/s with the 2176-token chunks of 2026-12-03)
+                [(vllm, gemma_moe, "11", "78"), (vllm, "Gemma 4 E2B QAT", "34", "675"),
+                 (vllm, "Qwen3.6-35B-A3B", "13", "101")],
                 ["kubuntu.svg"],
-                [(llama, "llama.cpp", "CUDA + CPU"), (vllm, "vLLM", "CUDA + CPU")]),
+                [(vllm, "vLLM", "CUDA + CPU")]),
         Machine("laptop", 654, spec("Windows laptop"),
                 [spec("Core i7-1260P, 32 GB RAM"), pub("T550 Laptop GPU (4 GB)")],
                 # vllm-t550/README.md with the CUDA-core kernels of vllm/vllm.patch at the 30 W power limit, vLLM
                 # v0.34.0 (2026-11-30): 26B-A4B with its experts on the CPU for decode (llama.cpp natively: chat
-                # 7.9 t/s, 92 t/s), E4B (llama.cpp at 30 W: chat 39.5 t/s, 262 t/s), E2B with the int4 lm_head
-                # (2026-12-02); chat, as the generation test is not valid with vLLM's MTP there; 4096-token prompts
-                [(vllm, gemma_moe, "18", "385"), (vllm, "Gemma 4 E4B QAT", "47", "438"),
-                 (vllm, "Gemma 4 E2B QAT", "78", "781")], ["windows.svg"],
+                # 7.9 t/s, 92 t/s), E4B (llama.cpp at 30 W: chat 39.5 t/s, 262 t/s) and E2B (llama.cpp natively:
+                # chat 67.3 t/s, 835 t/s) with the fast prefill of the KV-shared layers (2026-12-02); chat, as the
+                # generation test is not valid with vLLM's MTP there; 4096-token prompts
+                [(vllm, gemma_moe, "18", "385"), (vllm, "Gemma 4 E4B QAT", "49", "706"),
+                 (vllm, "Gemma 4 E2B QAT", "83", "2377")], ["windows.svg"],
                 [(vllm, "vLLM", "CUDA + CPU, WSL 2")]),
         Machine("desktop", 925, spec("agx-z2e"),
                 [spec("Threadripper 3970X, 128 GB RAM"), pub("RTX 3090 (24 GB)")],

@@ -29,7 +29,7 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
   (with the 26B-A4B experts in pinned RAM on the T550, nvcc ran out of memory afterwards).
 - [`vllm.patch`](vllm.patch), applied by the [`Dockerfile`](Dockerfile). The new modules are separate files that the
   Dockerfile copies into vLLM (since 2026-11-29): the Python ones in [`../agx_ai/vllm/patches`](../agx_ai/vllm/patches)
-  (`dp4a_w4a8.py`, `dp4a_moe.py`, `attn_i8.py`, `cpu_vision.py`, linted and type-checked with the rest of `agx_ai`)
+  (`dp4a_w4a8.py`, `dp4a_moe.py`, `attn_i8.py`, `cpu_vision.py`, `cpu_vision_gemma4.py`, linted and type-checked with the rest of `agx_ai`)
   and the CUDA and C++ kernels in [`patches`](patches) (`dp4a_w4a8.cu`, `dp4a_w4a8_cpu.cpp`, `attn_i8.cu`); the
   patch itself has only the changes to vLLM's own files. The scripts are in [`../agx_ai/vllm`](../agx_ai/vllm), so
   the build context of the image is the root of the repository ([`Dockerfile.dockerignore`](Dockerfile.dockerignore)).
@@ -52,7 +52,20 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     position that fast prefill computes exactly. With it, the KV-shared layers of Gemma 4 E2B/E4B skip the prompt
     tokens as in llama.cpp: E2B's prompt processing 2.4-2.6 times as fast on the MX150 of
     [`../vllm-t480`](../vllm-t480/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), with the same draft
-    acceptance and generation speed.
+    acceptance and generation speed; on the T550 of
+    [`../vllm-t550`](../vllm-t550/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), E2B's 2.4-2.9 times
+    and E4B's 1.6-1.7 times as fast.
+  - The vision and audio towers of Gemma 4 in the model's dtype, and offloadable (2026-12-02,
+    `model_executor/models/gemma4_mm.py`): transformers creates them in the checkpoint's BF16 and vLLM replaces only
+    their linear layers, so with `dtype: float16` (Turing) the BF16 subsampling convolution of the audio tower fed an
+    FP16 linear layer and every audio request crashed the engine. Their other parameters and BF16 buffers are now cast
+    too, and a tower named in `cpu-offload-params` (`vision_tower`, `audio_tower`) is offloaded like the embeddings
+    (UVA: computed on the GPU, weights in pinned RAM), which gives Gemma 4 E4B images, video and audio on the 4 GB GPU
+    of [`../vllm-t550`](../vllm-t550/README.md#images-video-and-audio-2026-12-02). Not for the towers on the CPU
+    (`GEMMA4_VISION_DEVICE=cpu`), which stay in FP32 and outside the offloader.
+  - `VLLM_ENCODER_EMPTY_CACHE=1` (2026-12-02, `v1/worker/gpu/mm/encoder_runner.py`): returns the memory that
+    PyTorch's allocator caches to the driver before and after each run of the multimodal encoders, so that their
+    activations do not stay reserved on top of a later long prompt (a GPU at the VRAM limit under WDDM).
   - Triton attention (`triton_unified_attention.py`), added on 2026-10-12 and measured on the RTX 3090 of
     [`../vllm-rtx3090`](../vllm-rtx3090) with Qwen3.8-27B, an int8 KV cache and MTP:
     - The split-KV ("3D") kernel is also used for the verification batches of speculative decoding (up to 8 query
@@ -116,6 +129,21 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     CPU buffers and the CPU tower applies it before transformers' model.
     The same tower is used by Qwen3.5/3.6/3.8 (`model_executor/models/qwen3_5.py`, dense and MoE, e.g.
     Phai-A1-35B-1M in [`../vllm-rtx3090`](../vllm-rtx3090)) with `QWEN38_VISION_DEVICE=cpu`, added on 2026-11-22.
+  - Gemma 4's MTP drafter runs only where it drafts (2026-12-03, `v1/worker/gpu/spec_decode/gemma4/speculator.py`):
+    vLLM runs the drafter over every prompt chunk, over those that draft nothing only to keep its KV cache in sync, but
+    Gemma 4's drafter is Q-only (no KV cache of its own) and uses only each request's last token. The patch skips the
+    chunks that draft nothing and runs the last one on the last tokens alone, as a decode step over the target's KV
+    cache (`VLLM_GEMMA4_MTP_FULL_PREFILL=1` restores vLLM's behaviour). E2B on the MX150: prompts 4-11 % faster, the
+    same draft acceptance ([`../vllm-t480`](../vllm-t480/README.md#the-drafters-prompt-pass-2026-12-03)).
+  - Gemma 4's vision and audio towers on the CPU (2026-12-02, for E2B on the 2 GB MX150 of
+    [`../vllm-t480`](../vllm-t480/README.md#images-audio-and-video-2026-12-02)): with `GEMMA4_VISION_DEVICE=cpu`
+    (threads: `GEMMA4_VISION_THREADS`), `gemma4_mm.py` builds transformers' vision and audio models in FP32 on the CPU
+    (`model_executor/models/gemma4_cpu_vision.py`, from
+    [`../agx_ai/vllm/patches/cpu_vision_gemma4.py`](../agx_ai/vllm/patches/cpu_vision_gemma4.py)) instead of on the GPU,
+    sets `mm_encoder_inputs_on_cpu`, runs the normalization and patch embedding in FP32 there, and moves only the
+    towers' outputs to the GPU for the embedders. Unlike the Radeon VII's copy
+    ([`../vllm-radeon-vii`](../vllm-radeon-vii)), it goes through vLLM's own encode code, so images, video and audio
+    behave as on the GPU. The audio tower uses transformers' default attention (it has no SDPA).
   - **Upstream since v0.33.0, no longer in the patch** (`_maybe_dequant` in `qsa.py` decodes the e4m3 bytes):
     FP8 KV cache for Qwen3.8-Flash-Next (Qwen4Exp) below sm_89, added on 2026-10-13 for [`../vllm-rtx3070`](../vllm-rtx3070)
     (`models/qwen4_exp/nvidia/ops/qsa.py`): the sparse attention kernel reads the e4m3 cache through Triton's FP8 type,
