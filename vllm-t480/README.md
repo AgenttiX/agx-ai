@@ -713,8 +713,11 @@ So the iGPU is not used. It still helps by driving the display, which leaves all
   activation peak (splitting the Gated DeltaNet and the attention projections, ~50-80 MB, see
   [Context](#context-2026-12-03)), and 32-row MoE tiles for
   the experts that get few rows.
-- Prefill attention with Q in registers and 8 tokens per block (64 query rows; Q no longer needs shared memory), which
-  would halve the K/V traffic per token and remove the shared-memory loads of Q in Q K^T.
+- Prefill attention with 8 tokens per block for head size 512 (64 query rows instead of 32; Gemma 4's full-attention
+  layers), which would halve the K/V traffic per token. Evaluated on 2026-12-03 and left: each thread's FP32 output
+  accumulators would double from 64 to 128 values, more than the 128 registers per thread of the two blocks per SM
+  that made the kernel 1.3 times as fast on Pascal; it would need one block of 512 threads per SM, the configuration
+  that the two blocks replaced. Head size 256 (Qwen3.6-35B-A3B, the sliding-window layers) has 64 rows already.
 - 26B-A4B: the vision tower on the CPU as for E2B (`GEMMA4_VISION_DEVICE=cpu`), ~3.5 GiB more RAM next to its 16 GiB.
 - More than one sequence at a time (`max-num-seqs`): the KV cache would hold ~1.35 full-context requests (E2B).
 - 26B-A4B: MTP (its drafter's VRAM would come from the 16k tokens of context, and each draft token to verify adds its
@@ -728,7 +731,8 @@ Test server and benchmarks (stop the production container first):
 CACHE_VOLUME=vllm-t480_vllm-cache DOCKER_ARGS="-e HF_HUB_OFFLINE=1 -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
     -e TRITON_CACHE_DIR=/root/.cache/vllm/triton -e TORCH_EXTENSIONS_DIR=/root/.cache/vllm/torch_extensions \
     -e VLLM_DP4A_W4A8=1 -e VLLM_CUDA_CORE_ATTN=1 -e VLLM_DISABLED_KERNELS=MarlinLinearKernel \
-    -e VLLM_EXLLAMA_MAX_SCRATCH_MB=128 -e VLLM_EXLLAMA_ROW_CHUNK=50" \
+    -e VLLM_EXLLAMA_MAX_SCRATCH_MB=128 -e VLLM_EXLLAMA_ROW_CHUNK=50 \
+    -e GEMMA4_VISION_DEVICE=cpu -e GEMMA4_VISION_THREADS=4" \
     uv run -m agx_ai.benchmark.vllm.test_server ghcr.io/agenttix/agx-ai/vllm-pascal:latest \
     vllm-t480/config-gemma-4-e2b-qat.yaml llama-cpp/llama-cpp.env
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
@@ -743,7 +747,7 @@ Qwen3.6-35B-A3B needs the CPU experts and the recurrent Gated DeltaNet prefill t
 
 ```sh
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
-    --tests generation prompt chat depth edit --depth 6400 14000 --prompt-tokens 14800 --timeout 3600 \
+    --tests generation prompt chat depth edit --depth 6400 14000 --prompt-tokens 23000 --timeout 3600 \
     --server-config vllm-t480/config-qwen3.6-35b-a3b.yaml
 uv run -m agx_ai.benchmark.vllm.prefix_return --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
     --tokens 8000 --evict 2 --evict-tokens 7000

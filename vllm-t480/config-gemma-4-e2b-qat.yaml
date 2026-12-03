@@ -73,7 +73,8 @@ enable-auto-tool-choice: true
 tool-call-parser: gemma4
 
 # MTP with 2 draft tokens (acceptance ~47 %): chat 33.9 instead of 25.4 t/s, 26.4 instead of 22.0 t/s at 6.4k tokens
-# of context. It costs ~100 MiB of VRAM with the drafter's lm_head in RAM (above).
+# of context. It costs ~100 MiB of VRAM with the drafter's lm_head in RAM (above). With ../vllm/vllm.patch, the drafter
+# runs over a prompt only for its last token (2026-12-03: prompts 4-11 % faster, README.md).
 speculative-config: {"method": "mtp", "model": "google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 2}
 # No torch.compile: PyTorch's compiler (Inductor) does not support GPUs older than sm_70. CUDA graphs only for decode
 # (1 token + up to 2 drafts).
