@@ -823,7 +823,38 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
  from .interfaces import (
      MultiModalEmbeddings,
      SupportsEagle3,
-@@ -1117,19 +1119,32 @@
+@@ -1039,6 +1041,30 @@
+ # ---------------------------------------------------------------------------
+ 
+ 
++def _prepare_tower(tower: nn.Module, vllm_config: VllmConfig, prefix: str) -> None:
++    """agx-ai patch: the vision or audio tower in the model's dtype, optionally offloaded to RAM.
++
++    transformers creates the towers in the checkpoint's dtype (BF16), and only their linear layers are replaced by
++    vLLM's in the model's dtype. With dtype float16 (GPUs without BF16, e.g. Turing), the BF16 convolution of the audio
++    tower then fed BF16 into an FP16 linear layer (RuntimeError: expected mat1 and mat2 to have the same dtype). The
++    other parameters and the BF16 buffers are therefore cast too.
++    With the tower in cpu_offload_params (vision_tower, audio_tower) and the UVA offload backend, its weights stay in
++    pinned RAM and the GPU reads them over PCIe, so that they take no VRAM (Gemma 4 E4B on a 4 GB GPU).
++    """
++    dtype = vllm_config.model_config.dtype
++    for p in tower.parameters():
++        if p.is_floating_point() and p.dtype != dtype:
++            p.data = p.data.to(dtype)
++    for module in tower.modules():
++        for name, buf in module.named_buffers(recurse=False):
++            if buf.dtype == torch.bfloat16 and dtype != torch.bfloat16:
++                setattr(module, name, buf.to(dtype))
++
++    from vllm.model_executor.offloader import get_offloader
++
++    get_offloader().wrap_modules(iter([tower]), prefix)
++
++
+ @MULTIMODAL_REGISTRY.register_processor(
+     Gemma4MultiModalProcessor,
+     info=Gemma4ProcessingInfo,
+@@ -1117,19 +1143,34 @@
  
          # ---- Vision tower (shared by image and video) ----
          with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -860,10 +891,12 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
 +                    vision_tower_quant,
 +                    prefix=maybe_prefix(prefix, "vision_tower"),
 +                )
++                # agx-ai patch: not for the towers on the CPU, which stay in FP32 and outside the offloader.
++                _prepare_tower(self.vision_tower, vllm_config, maybe_prefix(prefix, "vision_tower"))
  
          # ---- Audio tower (variants with audio_config) ----
          self.embed_audio: Gemma4MultimodalEmbedder | None
-@@ -1138,23 +1153,29 @@
+@@ -1138,23 +1179,31 @@
                  config.audio_config, quant_config
              )
              with self._mark_tower_model(vllm_config, "audio"):
@@ -901,10 +934,12 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
 +                        audio_tower_quant,
 +                        prefix=maybe_prefix(prefix, "audio_tower"),
 +                    )
++                    # agx-ai patch: not for the towers on the CPU, which stay in FP32 and outside the offloader.
++                    _prepare_tower(self.audio_tower, vllm_config, maybe_prefix(prefix, "audio_tower"))
          else:
              self.audio_tower = None
              self.embed_audio = None
-@@ -1328,19 +1349,26 @@
+@@ -1328,19 +1377,26 @@
          # pixel_values hold raw uint8 patches; the patch embedder expects
          # [0, 1] floats. Patches are channel-last, so normalize per pixel.
          num_channels = getattr(self.vision_tower.config, "num_channels", 3)
@@ -936,7 +971,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
  
      # ------------------------------------------------------------------ #
      # Data-parallel ViT execution
-@@ -1489,7 +1517,9 @@
+@@ -1489,7 +1545,9 @@
                      )
                  ),
              )
@@ -947,7 +982,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
  
      def _process_image_input_local(
          self,
-@@ -1626,7 +1656,10 @@
+@@ -1626,7 +1684,10 @@
              valid_lens[orig_idx] = valid_states.shape[0]
  
          # Project all images in a single batched call.
@@ -959,7 +994,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
          flat_proj_embs = self.embed_vision(
              inputs_embeds=flat_valid_states.unsqueeze(0)
          ).squeeze(0)
-@@ -1640,6 +1673,10 @@
+@@ -1640,6 +1701,10 @@
  
          return per_image_embeddings
  
@@ -970,7 +1005,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
      # ------------------------------------------------------------------ #
      # Video processing (frames through vision tower)
      # ------------------------------------------------------------------ #
-@@ -1664,7 +1701,9 @@
+@@ -1664,7 +1729,9 @@
                      )
                  ),
              )
@@ -981,7 +1016,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
  
      def _process_video_input_local(
          self,
-@@ -1759,7 +1798,7 @@
+@@ -1759,7 +1826,7 @@
  
          # Project all frames in a single batched call.
          flat_valid_states = torch.cat(all_frame_valid_states, dim=0).to(
@@ -990,7 +1025,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
          )
          flat_proj_embs = self.embed_vision(
              inputs_embeds=flat_valid_states.unsqueeze(0)
-@@ -1792,13 +1831,23 @@
+@@ -1792,13 +1859,23 @@
  
          assert self.audio_tower is not None
          assert self.embed_audio is not None
@@ -1606,13 +1641,32 @@ diff -ruN a/v1/core/kv_cache_planning.py b/v1/core/kv_cache_planning.py
 diff -ruN a/v1/worker/gpu/mm/encoder_runner.py b/v1/worker/gpu/mm/encoder_runner.py
 --- a/v1/worker/gpu/mm/encoder_runner.py
 +++ b/v1/worker/gpu/mm/encoder_runner.py
-@@ -154,8 +154,13 @@
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++import os
+ import threading
+ import time
+ from collections.abc import Collection
+@@ -154,8 +155,25 @@
          # batches as possible. The returned outputs are restored to input order.
          order = sorted(range(len(mm_kwargs)), key=lambda i: mm_kwargs[i][0])
          encoder_outputs: list[torch.Tensor] = []
 +        # A model whose encoder runs on the CPU gets its inputs there, so that they
 +        # never take VRAM.
 +        on_cpu = getattr(self.model, "mm_encoder_inputs_on_cpu", False)
++        # agx-ai patch: with VLLM_ENCODER_EMPTY_CACHE=1, the memory that PyTorch's
++        # allocator caches is returned to the driver before and after the encoder, so
++        # that the encoder's activations neither stay reserved for the following
++        # prefill nor add to what an earlier prefill left reserved (Gemma 4 E4B at the
++        # VRAM limit of a 4 GB GPU under WDDM, where an overcommitted GPU stalls Windows).
++        empty_cache = (
++            os.environ.get("VLLM_ENCODER_EMPTY_CACHE", "0") == "1"
++            and not on_cpu
++            and torch.cuda.is_available()
++        )
++        if empty_cache:
++            torch.cuda.empty_cache()
          for modality, num_items, mm_kwargs_batch in group_and_batch_mm_kwargs(
 -            [mm_kwargs[i] for i in order], device=self.device, pin_memory=PIN_MEMORY
 +            [mm_kwargs[i] for i in order],
@@ -1621,6 +1675,15 @@ diff -ruN a/v1/worker/gpu/mm/encoder_runner.py b/v1/worker/gpu/mm/encoder_runner
          ):
              cg_manager = self.cudagraph_manager
              cudagraph_output = (
+@@ -172,6 +190,8 @@
+             )
+             sanity_check_mm_encoder_outputs(batch_outputs, expected_num_items=num_items)
+             encoder_outputs.extend(batch_outputs)
++        if empty_cache:
++            torch.cuda.empty_cache()
+         return [encoder_outputs[i] for i in np.argsort(order)]
+ 
+     @contextmanager
 diff -ruN a/v1/worker/gpu/spec_decode/gemma4/speculator.py b/v1/worker/gpu/spec_decode/gemma4/speculator.py
 --- a/v1/worker/gpu/spec_decode/gemma4/speculator.py
 +++ b/v1/worker/gpu/spec_decode/gemma4/speculator.py

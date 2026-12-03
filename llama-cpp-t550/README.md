@@ -45,9 +45,9 @@ Natively on Windows with llama.cpp b12250 (CUDA 12.4 build), GPU power limit 20 
 
 | Model | Context | VRAM (peak) | RAM (llama-server) | tg: chat / at 16k / at 32k | pp: 4096 tokens / at 16k / at 32k | Notes |
 |---|---|---|---|---|---|---|
-| Gemma 4 E4B QAT UD-Q4_K_XL, MTP 2 | 69632 | 3883 MiB | ~4.2 GB | 30.6 (native, after a reboot), 32.9 (Docker) / 25.1 (native), 26.9 (Docker) / 19.3 t/s | 245 (native), 253 (Docker) / 212 (native), 215 (Docker) / 180 t/s | Docker is as fast as native; builds after b12250 generate up to 29 % slower at long contexts (see [below](#llamacpp-update-2026-11-25)). **vLLM is faster** with the same context ([`../vllm-t550`](../vllm-t550/README.md), at 30 W: chat 47.1 vs. 39.5 t/s, pp 374 vs. 262 t/s) |
+| Gemma 4 E4B QAT UD-Q4_K_XL, MTP 2 | 69632 | 3883 MiB | ~4.2 GB | 30.6 (native, after a reboot), 32.9 (Docker) / 25.1 (native), 26.9 (Docker) / 19.3 t/s | 245 (native), 253 (Docker) / 212 (native), 215 (Docker) / 180 t/s | Docker is as fast as native; builds after b12250 generate up to 29 % slower at long contexts (see [below](#llamacpp-update-2026-11-25)). **vLLM is faster** with the same context ([`../vllm-t550`](../vllm-t550/README.md), at 30 W: chat 48.6 vs. 39.5 t/s, pp 706 vs. 262 t/s) |
 | Gemma 4 E4B QAT UD-Q4_K_XL, q8_0 K+V, no MTP (`-long`, 2026-11-26) | 98304 | 3897 MiB | ~4.2 GB | 19.9 / 14.5 / 11.9 t/s (8.1 at 64k, 6.1 at 94k) | 228 / 201 / 173 t/s (133 at 64k, 110 at 94k) | 41 % more context, generation 35-50 % slower; quality as f16 (see [below](#gemma-4-e4b-qat-kv-cache-quantization-and-context-2026-11-26)) |
-| Gemma 4 E2B QAT UD-Q4_K_XL, MTP 1, vision encoder on the GPU (native, 30 W, 2026-12-02) | 131072 | 3639 MiB | ~2.0 GB | 67.3 / 51.5 / 41.5 t/s (30.5 at 64k, 21.1 at 120k) | 835 / 606 / 451 t/s (294 at 64k, 183 at 120k) | Image (1280x960) in 6.0 s; see [below](#gemma-4-e2b-qat-2026-12-02). **vLLM generates faster** ([`../vllm-t550`](../vllm-t550/README.md), same context: chat 77.8, 38.2 t/s at 64k), with about the same prompt processing |
+| Gemma 4 E2B QAT UD-Q4_K_XL, MTP 1, vision encoder on the GPU (native, 30 W, 2026-12-02) | 131072 | 3639 MiB | ~2.0 GB | 67.3 / 51.5 / 41.5 t/s (30.5 at 64k, 21.1 at 120k) | 835 / 606 / 451 t/s (294 at 64k, 183 at 120k) | Image (1280x960) in 6.0 s; see [below](#gemma-4-e2b-qat-2026-12-02). **vLLM is faster** ([`../vllm-t550`](../vllm-t550/README.md), same context: chat 83.0, 40.0 t/s at 64k; pp 2377, 671 t/s at 64k) |
 | Gemma 4 26B-A4B QAT UD-Q4_K_XL, MTP 2, experts in RAM | 73728 | 3867 MiB | ~16.2 GB | 6.2 (7.9 with b11262 and more free RAM on 2026-09-30) / 6.0 / - t/s | 87 / 82 / - t/s | RAM-bound: keep ~2 GB free for the page cache (see [below](#gemma-4-26b-a4b-qat-with-b12250-natively-2026-11-25)); 4-5 times slower than the E4B, but much stronger; in Docker only without the vision encoder (RAM of the WSL 2 VM). [vLLM](../vllm-t550/README.md#gemma-4-26b-a4b-qat-2026-11-28) is faster with its own CPU kernel for the experts: chat 13.7 t/s, prompts 369 t/s, 98k tokens of context |
 | Qwen3.5-4B UD-Q4_K_XL (2026-11-26) | 28672 | 3835 MiB | ~4 GB | 13.3 / 12.6 (22k) / - t/s | 141 / 108 (22k) / - t/s | No MTP; slower than the E4B (see [Qwen3.5-4B and 9B](#qwen35-4b-and-9b-2026-11-26)) |
 | Qwen3.5-9B UD-Q4_K_XL, 20 of 32 layers on the GPU (2026-11-26) | 16384 | 3833 MiB | ~6.5 GB | 3.5 / 3.0 (14k) / - t/s | 66 / 61 (14k) / - t/s | CPU-bound; the 26B-A4B is faster and stronger here |
@@ -380,10 +380,13 @@ peak), i.e. a transient host buffer, not memory moved out of the VRAM.
 | Peak VRAM | 3639 MiB |
 | RAM (llama-server) | 2.0 GB working set |
 
-Against vLLM with the same context ([`../vllm-t550`](../vllm-t550/README.md#int4-lm_head-for-e2b-2026-12-02)):
-vLLM generates 16 % faster in chat (77.8 t/s) and 21-25 % faster at 16k-64k tokens (62.1 / 49.6 / 38.2 t/s), and
-llama.cpp processes prompts about as fast (vLLM 781-846 t/s at 4096 tokens, 275-291 t/s at 64k). llama.cpp starts
-in ~1 minute instead of 2-4, and has the vision encoder, which vLLM does not load on this GPU.
+Against vLLM with the same context
+([`../vllm-t550`](../vllm-t550/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02)): vLLM generates 23 %
+faster in chat (83.0 t/s) and 14-31 % faster at 16k-64k tokens (62.1 / 47.4 / 40.0 t/s), and since the fast prefill
+of its KV-shared layers (2026-12-02; before that, about as fast as llama.cpp) processes prompts 2.3-2.8 times as fast
+(2377 t/s at 4096 tokens, 671 t/s at 64k). llama.cpp starts
+in ~1 minute instead of 2-4. Since 2026-12-02, vLLM takes images (1280x960 in 3.0-3.2 s instead of 6.0 s), audio
+and video too, with its towers on the GPU.
 
 ## Gemma 4 26B-A4B QAT
 

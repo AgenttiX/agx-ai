@@ -37,6 +37,10 @@ services:
       VLLM_CUDA_CORE_ATTN: "1"
       # The two kernels are compiled on the first start (~1.5 min) and kept in the cache volume.
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
+      # Gemma 4 E2B/E4B: return the memory that PyTorch caches to the driver before and after the vision and audio
+      # towers, so that their activations do not stay reserved on top of a long prompt
+      # (README.md#images-video-and-audio-2026-12-02).
+      VLLM_ENCODER_EMPTY_CACHE: "1"
       # For the layers that the dp4a kernel does not take (only int8 ones, such as the int8 lm_head of E2B's older
       # checkpoint; all default checkpoints are int4 since 2026-12-02): Marlin relies on tensor cores, which
       # the TU117 lacks, so the exllama (GPTQ) kernel, which vLLM selects next, with its dequantization scratch (K x N

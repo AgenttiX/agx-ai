@@ -62,7 +62,10 @@ What has given the largest gains, roughly in order:
   layer.
 - **`mamba-ssm-cache-dtype: float16`** for the Gated DeltaNet states of Qwen3.8: +6.5 % tokens, no speed change.
 - **The vision tower**: `language-model-only: true` (Qwen 0.9 GiB ≈ 25k tokens, Gemma 1.1 GiB ≈ 45k), or better, the
-  CPU vision towers below.
+  CPU vision towers below, or for Gemma 4 E2B/E4B the towers' weights in pinned RAM (`cpu-offload-params:
+  [vision_tower, audio_tower]`, UVA, `vllm.patch`): computed on the GPU, an image 1280x960 in 3.4-3.5 s with E4B
+  on the T550 (E2B with the towers in VRAM 3.0-3.2 s). Return the encoder's cached memory to the driver (`VLLM_ENCODER_EMPTY_CACHE=1`):
+  without it, its activations stayed reserved on top of a long prompt, and Windows froze at the VRAM limit.
 - **Smaller embeddings and lm_head:** quantized (int4/int8, see Quantization) or in pinned RAM
   (`cpu-offload-params: [embed_tokens]` with UVA; hyperqwen `EMBED_UVA=1`, flash-next `QWEN38_EMBED_UVA=1`: -1.18 GiB
   without a measurable speed cost). The usual int4 checkpoints of Qwen3.8-27B keep 2.4 GiB of BF16 embedding and
@@ -753,7 +756,10 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   (`prune_shared`); vLLM's fast prefill does the same but is off by default and refused with MTP, which `vllm.patch`
   now allows for Gemma 4's Q-only drafter. E2B with MTP 2: prompts 2.4-2.6 times as fast (4096 tokens 642-677
   instead of 240-250 t/s, as fast as llama.cpp), generation, draft acceptance and peak memory unchanged; without MTP,
-  retrieval answers identical and mean KLD 2.5e-5. Worth trying wherever vLLM serves E2B or E4B (e.g. the T550).
+  retrieval answers identical and mean KLD 2.5e-5. On the T550 (Turing, 2026-12-02): E2B prompts 2.4-2.9 times as
+  fast (4096 tokens 2189-2377 instead of 834 t/s, 671 instead of 275 t/s at 64k; llama.cpp 835 and 294 t/s), E4B
+  1.6-1.7 times (706 instead of 426 t/s), generation within the noise, E2B retrieval answers identical (mean KLD
+  6.4e-5).
 - **8 tokens per block for head size 512 does not fit Pascal's two blocks per SM** (2026-12-03, evaluated, not
   built): it would halve the prefill attention's K/V traffic, but each thread's FP32 output accumulators would double
   from 64 to 128 values, beyond the 128 registers per thread of two 256-thread blocks per SM (one block per SM was
@@ -813,7 +819,8 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
 ## vLLM or llama.cpp?
 
 - **vLLM won:** Gemma 4 E4B on the T550 (4 GB, no usable tensor cores) with the CUDA-core kernels of `vllm.patch`
-  (chat +20 %, prompt processing +67 %, the same context), Gemma 4 26B-A4B with its experts in RAM on the T550 (CPU
+  (chat +23 %, prompt processing 2.7x with the fast prefill of the KV-shared layers, the same context), Gemma 4 E2B
+  there (chat +23 %, prompt processing 2.3-2.8x, the same context), Gemma 4 26B-A4B with its experts in RAM on the T550 (CPU
   experts for decode, async scheduling: chat 16.3-17.0 vs. 6.2-7.9 t/s; prompt processing 4x; 86k vs. 74k tokens),
   generation on the 2 GB MX150 (Pascal; 26B-A4B with CPU experts: 11.1 vs. 7.4 t/s, chat 10.1 vs. 5.4; E2B with MTP:
   chat 33.6 vs. 26.6 t/s, twice the context and, with fast prefill, as fast prompts; Qwen3.6-35B-A3B with CPU
