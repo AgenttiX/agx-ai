@@ -55,9 +55,11 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           # mode=max caches the build stages too, so that a change of only the patches of the generic image does not
-          # recompile vLLM.
-          cache-from: type=gha,scope=vllm-pascal
-          cache-to: type=gha,scope=vllm-pascal,mode=max
+          # recompile vLLM. The cache is stored in the image's own repository on ghcr.io instead of the GitHub Actions
+          # cache, whose 10 GB limit (shared by the whole repository) the build stages exceeded, so the cache was
+          # evicted before every build, and exporting it took ~72 min.
+          cache-from: type=registry,ref=ghcr.io/agenttix/agx-ai/vllm-pascal:buildcache
+          cache-to: type=registry,ref=ghcr.io/agenttix/agx-ai/vllm-pascal:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
           # The build context is the root of the repository, as the Python modules are in agx_ai/vllm.
           context: "{{defaultContext}}"
           file: vllm-t480/Dockerfile

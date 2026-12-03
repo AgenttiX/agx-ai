@@ -53,8 +53,12 @@ jobs:
         id: build
         uses: docker/build-push-action@v7
         with:
-          cache-from: type=gha
-          cache-to: type=gha
+          # The build cache is stored in the image's own repository on ghcr.io instead of the GitHub Actions cache: the
+          # base image (~10 GB compressed per platform) exceeded the 10 GB limit of the repository's Actions cache, so
+          # the cache was evicted before every build, and exporting it took ~27 min. The registry already has the base
+          # layers from the image push, so only the new layers are uploaded. (Registry references must be lowercase.)
+          cache-from: type=registry,ref=ghcr.io/agenttix/agx-ai/vllm:buildcache
+          cache-to: type=registry,ref=ghcr.io/agenttix/agx-ai/vllm:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
           # The build context is the root of the repository, as the Python modules are in agx_ai/vllm.
           context: "{{defaultContext}}"
           file: vllm/Dockerfile

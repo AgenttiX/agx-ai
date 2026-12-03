@@ -15,8 +15,8 @@
 #
 # The build context is the root of the repository (Dockerfile.dockerignore), as the Python modules of the generic
 # image's patches are in agx_ai/vllm. Built by ../.github/workflows/deploy-docker-vllm-pascal.yml. Compiling vLLM took
-# 107 min with 4 jobs on the ThinkPad T480 (i7-8550U), most of it for the FlashAttention 3 kernels of vLLM's build,
-# which only Hopper GPUs use.
+# 107 min with 4 jobs on the ThinkPad T480 (i7-8550U) and 85 min on GitHub's runner, of which 64 min were for the
+# FlashAttention 3 kernels, which only Hopper GPUs use; they are therefore left out of the build.
 
 ARG CUDA_VERSION=12.6.3
 
@@ -40,6 +40,14 @@ RUN curl -fsSL "https://github.com/vllm-project/vllm/archive/refs/tags/v${VLLM_V
 RUN grep -q 'set(CUDA_SUPPORTED_ARCHS "7.0;7.5;8.0;8.6;8.7;8.9;9.0")' CMakeLists.txt \
     && sed -i 's/set(CUDA_SUPPORTED_ARCHS "7.0;7.5;8.0;8.6;8.7;8.9;9.0")/set(CUDA_SUPPORTED_ARCHS "6.0;6.1;7.0;7.5;8.0;8.6;8.7;8.9;9.0")/' \
         CMakeLists.txt
+
+# Leave out FlashAttention 3 (_vllm_fa3_C), which only Hopper GPUs (sm_90) use: its CMake target has no architectures
+# for sm_61 (FA3_ARCHS is empty), but its host code still took 64 of the 85 min of vLLM's build on GitHub's runner.
+# vLLM imports it in a try block (vllm_flash_attn/flash_attn_interface.py). FlashAttention 2 (_vllm_fa2_C, sm_80+,
+# 11 min) is kept, as its install component also copies the Python files of vllm-flash-attn.
+RUN grep -q '^        ext_modules.append(CMakeExtension(name="vllm.vllm_flash_attn._vllm_fa3_C"))$' setup.py \
+    && sed -i 's/^        ext_modules.append(CMakeExtension(name="vllm.vllm_flash_attn._vllm_fa3_C"))$/        pass/' setup.py \
+    && ! grep -q '_vllm_fa3_C"))' setup.py
 
 # Pascal fallbacks for the two kernel files that use sm_70+ instructions unconditionally (pascal.patch): the acquire and
 # release accesses of decode context parallelism (multi-GPU; volatile accesses with fences instead) and the 16-bit

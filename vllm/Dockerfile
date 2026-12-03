@@ -25,6 +25,18 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends cuda-nvdisasm-13-0 \
     && rm -rf /var/lib/apt/lists/*
 
+# pth-flash-attn v0.1.0 (https://github.com/noon-at-cgn/pth-flash-attn), the commit vendored by HyperQwen. The CUDA
+# build takes ~1 min with 4 jobs. Not on ARM64: it would be compiled under QEMU, and it has no kernels for the
+# GPUs of the ARM64 machines (sm_90+). Before the patches, as it does not depend on them (pip --no-deps, and its ops
+# module imports only torch), so that a change of the patches does not rebuild it.
+ARG TARGETARCH
+ARG PTH_FLASH_ATTN_COMMIT=b0d4f7ee228448ecc3d85a2015db208ed8d21954
+RUN if [ "$TARGETARCH" = amd64 ]; then \
+        TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9" MAX_JOBS=4 pip install --no-cache-dir --no-deps --no-build-isolation \
+            "https://github.com/noon-at-cgn/pth-flash-attn/archive/${PTH_FLASH_ATTN_COMMIT}.tar.gz" \
+        && python3 -c "import pth_flash_attn.ops"; \
+    fi
+
 ARG VLLM=/usr/local/lib/python3.12/dist-packages/vllm
 ARG SRC=agx_ai/vllm/patches
 # The dp4a kernels (VLLM_DP4A_W4A8, VLLM_DP4A_CPU_MOE), the CUDA-core attention (VLLM_CUDA_CORE_ATTN) and the
@@ -41,15 +53,5 @@ COPY ${SRC}/cpu_vision_gemma4.py ${VLLM}/model_executor/models/gemma4_cpu_vision
 COPY vllm/vllm.patch /tmp/vllm.patch
 RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \
     && rm /tmp/vllm.patch
-# pth-flash-attn v0.1.0 (https://github.com/noon-at-cgn/pth-flash-attn), the commit vendored by HyperQwen. The CUDA
-# build takes ~1 min with 4 jobs. Not on ARM64: it would be compiled under QEMU, and it has no kernels for the
-# GPUs of the ARM64 machines (sm_90+).
-ARG TARGETARCH
-ARG PTH_FLASH_ATTN_COMMIT=b0d4f7ee228448ecc3d85a2015db208ed8d21954
-RUN if [ "$TARGETARCH" = amd64 ]; then \
-        TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9" MAX_JOBS=4 pip install --no-cache-dir --no-deps --no-build-isolation \
-            "https://github.com/noon-at-cgn/pth-flash-attn/archive/${PTH_FLASH_ATTN_COMMIT}.tar.gz" \
-        && python3 -c "import pth_flash_attn.ops"; \
-    fi
 # quantize_gemma4_ct_embedding.py imports repack_gemma4_qat from its own directory.
 COPY --chmod=755 agx_ai/vllm/repack_gemma4_qat.py agx_ai/vllm/quantize_gemma4_ct_embedding.py /usr/local/bin/

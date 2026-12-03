@@ -83,8 +83,9 @@ v0.34.0 either. So the [Dockerfile](Dockerfile) builds it:
   are left out by vLLM's own per-kernel checks. Two kernel files use sm_70+ instructions unconditionally
   ([pascal.patch](pascal.patch)): the acquire/release accesses of decode context parallelism (multi-GPU, never used
   here) and the 16-bit `atomicAdd` of the `moe_wna16` GEMM. The CUDA 12 variants of `nvidia-cutlass-dsl` and
-  `humming-kernels` replace the CUDA 13 ones. The build takes ~1.8 h on this laptop (4 jobs), most of it for
-  FlashAttention 3 kernels that only Hopper GPUs use.
+  `humming-kernels` replace the CUDA 13 ones. The build took ~1.8 h on this laptop (4 jobs) and 85 min on GitHub's
+  runner, 64 min of it for the FlashAttention 3 kernels that only Hopper GPUs use (for sm_61 they have no GPU code at
+  all), so `_vllm_fa3_C` is left out of the build since 2026-12-03 (vLLM imports it in a `try` block).
 - **Triton 3.8 works on sm_61, but its atomics did not compile**: Triton puts a memory-order qualifier (`acq_rel` by
   default) on every atomic, which PTX supports only from sm_70 on (`Feature '.acq_rel' requires .target sm_70 or
   higher`), so any vLLM Triton kernel with atomics failed (e.g. the penalties of the sampler).
