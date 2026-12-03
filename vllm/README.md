@@ -116,6 +116,12 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     CPU buffers and the CPU tower applies it before transformers' model.
     The same tower is used by Qwen3.5/3.6/3.8 (`model_executor/models/qwen3_5.py`, dense and MoE, e.g.
     Phai-A1-35B-1M in [`../vllm-rtx3090`](../vllm-rtx3090)) with `QWEN38_VISION_DEVICE=cpu`, added on 2026-11-22.
+  - Gemma 4's MTP drafter runs only where it drafts (2026-12-03, `v1/worker/gpu/spec_decode/gemma4/speculator.py`):
+    vLLM runs the drafter over every prompt chunk, over those that draft nothing only to keep its KV cache in sync, but
+    Gemma 4's drafter is Q-only (no KV cache of its own) and uses only each request's last token. The patch skips the
+    chunks that draft nothing and runs the last one on the last tokens alone, as a decode step over the target's KV
+    cache (`VLLM_GEMMA4_MTP_FULL_PREFILL=1` restores vLLM's behaviour). E2B on the MX150: prompts 4-11 % faster, the
+    same draft acceptance ([`../vllm-t480`](../vllm-t480/README.md#the-drafters-prompt-pass-2026-12-03)).
   - Gemma 4's vision and audio towers on the CPU (2026-12-02, for E2B on the 2 GB MX150 of
     [`../vllm-t480`](../vllm-t480/README.md#images-audio-and-video-2026-12-02)): with `GEMMA4_VISION_DEVICE=cpu`
     (threads: `GEMMA4_VISION_THREADS`), `gemma4_mm.py` builds transformers' vision and audio models in FP32 on the CPU

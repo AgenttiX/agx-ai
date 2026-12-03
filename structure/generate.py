@@ -66,11 +66,11 @@ def machines() -> list[Machine]:
                 # 658 t/s, Qwen3.6-35B-A3B chat 7.2 t/s and 98 t/s).
                 # vllm-t480/README.md (vLLM v0.34.0 built for Pascal): 26B-A4B with its experts on the CPU for decode
                 # (2026-12-01), 4096-token prompt; E2B with MTP 2 (chat, as the generation test is not valid with
-                # MTP), 4096-token prompts with the fast prefill of the KV-shared layers (2026-12-02: the mean of 677,
-                # 645 and 642 t/s in three runs); Qwen3.6-35B-A3B (2026-12-01) with its experts on the CPU for decode:
-                # chat (13.0-13.1 t/s in the A/B of 2026-12-02, rounded) and a 6.4k-token code context (the mean of 100
-                # and 103 t/s with the 2176-token chunks of 2026-12-03)
-                [(vllm, gemma_moe, "11", "78"), (vllm, "Gemma 4 E2B QAT", "34", "655"),
+                # MTP), 4096-token prompts with the fast prefill of the KV-shared layers and the drafter's prompt pass
+                # on the last token only (2026-12-03: the mean of 691 and 658 t/s); Qwen3.6-35B-A3B (2026-12-01) with
+                # its experts on the CPU for decode: chat (13.0-13.1 t/s in the A/B of 2026-12-02, rounded) and a
+                # 6.4k-token code context (the mean of 100 and 103 t/s with the 2176-token chunks of 2026-12-03)
+                [(vllm, gemma_moe, "11", "78"), (vllm, "Gemma 4 E2B QAT", "34", "675"),
                  (vllm, "Qwen3.6-35B-A3B", "13", "101")],
                 ["kubuntu.svg"],
                 [(vllm, "vLLM", "CUDA + CPU")]),

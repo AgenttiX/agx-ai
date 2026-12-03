@@ -1621,3 +1621,144 @@ diff -ruN a/v1/worker/gpu/mm/encoder_runner.py b/v1/worker/gpu/mm/encoder_runner
          ):
              cg_manager = self.cudagraph_manager
              cudagraph_output = (
+diff -ruN a/v1/worker/gpu/spec_decode/gemma4/speculator.py b/v1/worker/gpu/spec_decode/gemma4/speculator.py
+--- a/v1/worker/gpu/spec_decode/gemma4/speculator.py
++++ b/v1/worker/gpu/spec_decode/gemma4/speculator.py
+@@ -7,22 +7,32 @@
+ with the target model via cross-model KV sharing.
+ """
+ 
++import os
+ from collections import defaultdict
++from typing import Any
+ 
++import torch
+ import torch.nn as nn
+ 
+ from vllm.compilation.backends import set_model_tag
+ from vllm.config import VllmConfig, replace
++from vllm.config.compilation import CUDAGraphMode
+ from vllm.distributed.parallel_state import get_pp_group
+ from vllm.logger import init_logger
+ from vllm.model_executor.model_loader import get_model
+ from vllm.model_executor.model_loader.utils import get_draft_load_config
++from vllm.v1.worker.gpu.attn_utils import build_slot_mappings_by_layer
++from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
+ from vllm.v1.worker.gpu.spec_decode.target_dependent_ar.speculator import (
+     TargetDependentARSpeculator,
+ )
+ 
+ logger = init_logger(__name__)
+ 
++# agx-ai patch: the draft prefill runs only for each request's last token (see
++# Gemma4Speculator._prefill); VLLM_GEMMA4_MTP_FULL_PREFILL=1 restores vLLM's.
++_FULL_PREFILL = os.environ.get("VLLM_GEMMA4_MTP_FULL_PREFILL", "0") == "1"
++
+ 
+ def _copy_target_kv_scales(attn: nn.Module, target_attn: nn.Module) -> None:
+     """Copy target KV scales while preserving their tensor representation.
+@@ -52,6 +62,104 @@
+         # No new KV slots are written, so positions and seq_lens stay fixed.
+         return False
+ 
++    # agx-ai patch: vLLM runs the draft prefill over every token of the
++    # target's batch, as an EAGLE drafter must, to write its own KV cache. The
++    # Gemma 4 drafter is Q-only: it writes no KV, and only the outputs at each
++    # request's last token are used (sampled from and fed to the decode
++    # steps). So a prompt chunk that drafts runs it for those tokens alone, as
++    # one decode step over the target's KV cache, instead of for the whole
++    # chunk, and the other chunks of a prompt do not run it at all.
++    def propose(self, input_batch: Any, *args: Any, **kwargs: Any) -> torch.Tensor:
++        self._agx_input_batch = input_batch
++        try:
++            return super().propose(input_batch, *args, **kwargs)
++        finally:
++            self._agx_input_batch = None
++
++    def _prefill(
++        self,
++        num_reqs: int,
++        num_tokens: int,
++        attn_metadata: dict[str, Any] | None,
++        slot_mappings: dict[str, torch.Tensor] | None,
++        num_tokens_across_dp: torch.Tensor | None,
++        cudagraph_runtime_mode: CUDAGraphMode = CUDAGraphMode.NONE,
++        mm_inputs: tuple[list[torch.Tensor], torch.Tensor] | None = None,
++        skip_sample: bool = False,
++    ) -> None:
++        input_batch = getattr(self, "_agx_input_batch", None)
++        if skip_sample and not _FULL_PREFILL and input_batch is not None:
++            # A prompt chunk that drafts nothing (not the prompt's last): vLLM
++            # runs the drafter over it only to keep the drafter's KV cache in
++            # sync, and this drafter has none.
++            return
++        if (
++            _FULL_PREFILL
++            or input_batch is None
++            or skip_sample
++            or attn_metadata is None
++            or self.pcp_manager is not None
++            or self.dcp_size > 1
++            or num_tokens_across_dp is not None
++            or cudagraph_runtime_mode != CUDAGraphMode.NONE
++            # Verification batches: at most 1 + k tokens per request.
++            or num_tokens <= num_reqs * (self.num_speculative_steps + 1)
++            # Multimodal embeddings are aligned with the whole batch.
++            or (mm_inputs is not None and len(mm_inputs[0]) > 0)
++        ):
++            return super()._prefill(
++                num_reqs,
++                num_tokens,
++                attn_metadata,
++                slot_mappings,
++                num_tokens_across_dp,
++                cudagraph_runtime_mode,
++                mm_inputs,
++                skip_sample,
++            )
++        # Move each request's last token (the next token's id, its position and
++        # the target's hidden state there) to the front of the buffers.
++        last = self.last_token_indices[:num_reqs]
++        positions = self.input_buffers.positions[last]
++        self.input_buffers.input_ids[:num_reqs] = self.input_buffers.input_ids[last]
++        self.input_buffers.positions[:num_reqs] = positions
++        self.hidden_states[:num_reqs] = self.hidden_states[last]
++        self.last_token_indices[:num_reqs] = torch.arange(
++            num_reqs, dtype=self.last_token_indices.dtype, device=self.device
++        )
++        # One query per request, attending to the target's KV up to itself.
++        query_start_loc = self.input_buffers.query_start_loc[: num_reqs + 1]
++        query_start_loc.copy_(
++            torch.arange(num_reqs + 1, dtype=query_start_loc.dtype, device=self.device)
++        )
++        self.input_buffers.seq_lens[:num_reqs] = (positions + 1).to(
++            self.input_buffers.seq_lens.dtype
++        )
++        idx_mapping = self.idx_mapping[:num_reqs]
++        slots = self.block_tables.compute_slot_mappings(
++            idx_mapping, query_start_loc, positions, num_reqs
++        )
++        attn_metadata = self._build_attn_metadata(
++            num_reqs=num_reqs,
++            batch_desc=BatchExecutionDescriptor(
++                cg_mode=CUDAGraphMode.NONE, num_tokens=num_reqs, num_reqs=None
++            ),
++            query_start_loc_np=self.arange_np[: num_reqs + 1],
++            seq_lens_cpu_upper_bound=input_batch.seq_lens_cpu_upper_bound,
++            step=0,
++            slot_mappings=slots,
++        )
++        super()._prefill(
++            num_reqs,
++            num_reqs,
++            attn_metadata,
++            build_slot_mappings_by_layer(slots, self.kv_cache_config),
++            None,
++            CUDAGraphMode.NONE,
++            mm_inputs,
++            skip_sample,
++        )
++
+     def load_draft_model(
+         self,
+         target_model: nn.Module,

@@ -9,7 +9,7 @@ of the generic image ([`../vllm`](../vllm/README.md)), for Qwen3.6-35B-A3B
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
 | `google/gemma-4-26b-a4b-qat`: Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 16384 | 1941 MiB peak (whole GPU) | 16.1 GiB (12.4 GiB of it the pinned experts and embedding) + 4 GiB of CPU KV cache | **11.1 t/s** (generation test), chat **10.1 t/s**, 8.6-8.8 t/s at 6.4k tokens | 78.3 t/s (4k-token prompt), 72.2 t/s (6.4k), 64.8 t/s (14.8k) | Decode: the experts on the CPU (4 threads); prefill: the experts copied to the GPU over PCIe. A conversation evicted from the GPU comes back from RAM in 2.4 s instead of 84 s (6k tokens). **Generates 1.5-1.9 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md): 7.4 t/s, chat 5.4 t/s), which processes 4k-token prompts ~6 % faster (83 t/s) and holds 26624 tokens |
-| `google/gemma-4-e2b-qat`: Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill of the KV-shared layers | 65536 | 1923 MiB peak | 9.4 GiB (2.7 GiB of it the pinned embeddings, 3.5 GiB the vision and audio towers on the CPU) + 2 GiB of CPU KV cache | chat **34.0 t/s**, **27.3 / 21.4 / 16.6 t/s** at 6.4k / 16k / 32k tokens | **641-677 t/s (4k), 471-547 t/s (6.4k), 345-364 t/s (16k), 241 t/s (32k), 142-144 t/s (64k)** | The KV-shared layers skip the prompt tokens ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02)). Images (10.6 s for 1280x960), audio and video with the vision and audio towers on the CPU ([below](#images-audio-and-video-2026-12-02)). A conversation evicted from the GPU comes back from RAM in 0.7 s instead of 62 s (12k tokens). Prompt processing as fast as llama.cpp (658 t/s at 4k, 344 at 16k), which holds 32768 tokens; vLLM generates 15-30 % faster (llama.cpp with MTP: chat 26.6 t/s, 22.7 / 19.0 t/s at 6.4k / 16k), [below](#vllm-or-llamacpp) |
+| `google/gemma-4-e2b-qat`: Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill of the KV-shared layers | 65536 | 1923 MiB peak | 9.4 GiB (2.7 GiB of it the pinned embeddings, 3.5 GiB the vision and audio towers on the CPU) + 2 GiB of CPU KV cache | chat **34.0 t/s**, **27.3 / 21.4 / 16.6 t/s** at 6.4k / 16k / 32k tokens | **658-691 t/s (4k), 578-580 t/s (6.4k), 399-401 t/s (16k); before the drafter change of 2026-12-03: 241 t/s (32k), 142-144 t/s (64k)** | The KV-shared layers skip the prompt tokens ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02)). Images (10.6 s for 1280x960), audio and video with the vision and audio towers on the CPU ([below](#images-audio-and-video-2026-12-02)). A conversation evicted from the GPU comes back from RAM in 0.7 s instead of 62 s (12k tokens). Prompt processing as fast as llama.cpp (658 t/s at 4k, 344 at 16k), which holds 32768 tokens; vLLM generates 15-30 % faster (llama.cpp with MTP: chat 26.6 t/s, 22.7 / 19.0 t/s at 6.4k / 16k), [below](#vllm-or-llamacpp) |
 | `qwen/qwen3.6-35b-a3b`: Qwen3.6-35B-A3B, int4 (group 32) from BF16 for the dp4a kernels, experts in RAM, no MTP | 24576 | 1943 MiB peak | 21.3 GB (17.4 GiB of it the pinned experts and embedding) + 2 GiB of CPU KV cache | chat **13.0-13.1 t/s**, 11.0 / 9.9 t/s at 6.4k / 14k tokens | 117 t/s (2.3k), 100-103 t/s (6.4k), 92-98 t/s (14k), 82 t/s (23k) | Decode: the experts on the CPU; prefill: the experts copied over PCIe, the Gated DeltaNet layers with the recurrent kernel of `vllm.patch`. A conversation evicted from the GPU comes back from RAM in 8.7 s instead of 68 s (8k tokens). **Generates 1.8 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen36-35b-a3b-2026-12-01): chat 7.2 t/s), processes prompts 1.0-1.25 times as fast, and holds as many tokens (24576; 16384 with faster prompts, [below](#context-2026-12-03)) |
 
 This is the production configuration of this laptop since 2026-12-01 (Qwen3.6-35B-A3B by default, Gemma 4 26B-A4B
@@ -196,7 +196,7 @@ embedding on the CPU, all other weights on the GPU, flash attention, ubatch 512,
 | Chat | **34.0 t/s** | 26.8 t/s | 22.1 t/s |
 | Generation at 6.4k / 16k tokens of context | **27.3 / 21.4 t/s** | 22.7 / 19.0 t/s | 19.4 / 17.2 t/s |
 | Edit (copying a file with a change) | **44.7 t/s** | 33.3 t/s | 20.4 t/s |
-| Prompt processing at 4k / 6.4k / 16k / 30-32k tokens | 642-677 / 471-489 / 345-357 / 241 t/s | 658 / 511 / 344 / 230 t/s | 659 / 517 / 344 / 237 t/s |
+| Prompt processing at 4k / 6.4k / 16k / 30-32k tokens | **658-691 / 578-580 / 399-401** / 241 t/s | 658 / 511 / 344 / 230 t/s | 659 / 517 / 344 / 237 t/s |
 | Peak VRAM / context | 1923 MiB / **65536** | 1691 MiB / 32768 | 1595 MiB / 32768 |
 | Images, audio, video | all three, towers on the CPU (a 1280x960 image 10.6 s, [below](#images-audio-and-video-2026-12-02)) | images, encoder on the CPU (not measured) | |
 
@@ -400,13 +400,36 @@ measurements, so both are below the summary table's generation numbers):
   cache (88275 tokens).
 - **Generation and the drafts are unchanged:** the identical draft acceptance shows that the drafter gets the same
   hidden states.
-- **The drafter's pass over the prompt** costs ~15 % of the shorter prefill now (788 vs. 677 t/s for 4096 tokens
-  without and with MTP): the Q-only drafter still runs over all prompt tokens, although only the last one is used.
+- **The drafter's pass over the prompt** cost ~15 % of the shorter prefill (788 vs. 677 t/s for 4096 tokens without
+  and with MTP): the Q-only drafter still ran over all prompt tokens, although only the last one is used. Since
+  2026-12-03 it runs only there ([below](#the-drafters-prompt-pass-2026-12-03)).
 - **Quality** (without MTP, `quality_http --tests retrieval --depth 4000 12000 --logprobs 20`, against the regular
   prefill with the same chunks): retrieval answers identical (88/88, 79/88 correct), mean KLD 2.5e-5 (99 %: 0.00087),
   no changed top tokens. The cross-decoder's attention runs the general kernel for fewer queries, so the results are
   not bit-identical, but the difference is a sixth of the int4 lm_head's (0.00015).
 - **Only E2B** of the three models has KV-shared layers (26B-A4B and Qwen3.6-35B-A3B have none).
+
+### The drafter's prompt pass (2026-12-03)
+
+vLLM ran Gemma 4's MTP drafter over every prompt chunk: over each chunk that drafts nothing (all but the prompt's
+last) only "to keep the drafter KV in sync", and over the whole last chunk to sample from its last token. The Gemma 4
+drafter is Q-only: it writes no KV cache, and of a chunk only the last token's output is used. `vllm.patch`
+(`v1/worker/gpu/spec_decode/gemma4/speculator.py`) now skips the drafter for the chunks that draft nothing and runs
+it for the last chunk on each request's last token alone, as one decode step over the target's KV cache
+(`VLLM_GEMMA4_MTP_FULL_PREFILL=1` restores vLLM's behaviour). A first version only did the latter and gained nothing
+measurable, as the chunks before the last were the cost.
+
+| E2B, MTP 2, towers on the CPU (alternating, 2 runs each) | Drafter over all prompt tokens | Last token only |
+|---|---|---|
+| Prompt of 4096 tokens | 629-633 t/s | **658-691 t/s** |
+| Prompt processing at 6.4k / 16k tokens | 528-536 / 359-361 t/s | **578-580 / 399-401 t/s** |
+| Edit: prompt of 2.4k tokens | 655-668 t/s | **701-713 t/s** |
+| Chat, generation at 6.4k / 16k, edit | 34.3 / 27.0-27.1 / 20.9-21.0 / 44.3-44.9 t/s | 34.3 / 27.1-27.2 / 20.7-21.0 / 44.8 t/s |
+| Draft acceptance (chat, 6.4k, 16k, edit) | 47.5 / 46.1 / 41.9 / 94.3 % | the same |
+| Peak VRAM | 1921 MiB | 1921 MiB |
+
+Prompts 4-11 % faster (the more chunks, the more), generation and drafts unchanged (identical acceptance: the drafter gets the same hidden state
+and sees the same KV cache), images and audio as before.
 
 ## Images, audio and video (2026-12-02)
 
@@ -694,8 +717,6 @@ So the iGPU is not used. It still helps by driving the display, which leaves all
   would halve the K/V traffic per token and remove the shared-memory loads of Q in Q K^T.
 - 26B-A4B: the vision tower on the CPU as for E2B (`GEMMA4_VISION_DEVICE=cpu`), ~3.5 GiB more RAM next to its 16 GiB.
 - More than one sequence at a time (`max-num-seqs`): the KV cache would hold ~1.35 full-context requests (E2B).
-- E2B: the MTP drafter's pass over the prompt only for each request's last token (it writes no KV, so the other
-  positions are discarded), ~15 % of the prefill with fast prefill.
 - 26B-A4B: MTP (its drafter's VRAM would come from the 16k tokens of context, and each draft token to verify adds its
   experts' work on the CPU), async scheduling or larger prefill chunks with a smaller context.
 

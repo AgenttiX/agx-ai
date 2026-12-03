@@ -754,6 +754,12 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   now allows for Gemma 4's Q-only drafter. E2B with MTP 2: prompts 2.4-2.6 times as fast (4096 tokens 642-677
   instead of 240-250 t/s, as fast as llama.cpp), generation, draft acceptance and peak memory unchanged; without MTP,
   retrieval answers identical and mean KLD 2.5e-5. Worth trying wherever vLLM serves E2B or E4B (e.g. the T550).
+- **Gemma 4's MTP drafter only where it drafts** (2026-12-03, `vllm.patch`, E2B on the MX150): vLLM ran the Q-only
+  drafter over every prompt chunk, over the chunks that draft nothing only to keep a drafter KV cache in sync that it
+  does not have. Skipping those and running the last chunk's pass on the last token alone: prompts 4-11 % faster
+  (16k tokens 399-401 vs. 359-361 t/s), identical draft acceptance. Applies wherever vLLM serves Gemma 4 with MTP; the
+  gain is largest where the drafter is a large part of the prefill (small models, fast prefill of the KV-shared
+  layers).
 - **Two attention blocks per SM** (2026-12-01): the prefill variant of the CUDA-core attention ran one block of 8
   warps per SM, idle at its three barriers per tile; Pascal's 96 KiB of shared memory per SM hold two (at most 128
   registers per thread, no spills). 1.3 times as fast, bit-identical; E2B prompt processing +8-18 % at 6.4k-32k tokens
