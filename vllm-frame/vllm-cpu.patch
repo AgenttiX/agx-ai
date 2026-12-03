@@ -312,6 +312,71 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/models/gemma4_mm.py b/v
  
          # ---- Audio tower (variants with audio_config) ----
          self.embed_audio: Gemma4MultimodalEmbedder | None
+diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/models/gemma4.py b/vllm/model_executor/models/gemma4.py
+--- a/vllm/model_executor/models/gemma4.py
++++ b/vllm/model_executor/models/gemma4.py
+@@ -19,6 +19,8 @@
+ """Gemma 4 model implementation for vLLM."""
+ 
+ from collections.abc import Iterable
++import functools
++import os
+ from dataclasses import replace
+ from itertools import islice
+ 
+@@ -798,6 +800,16 @@
+         return hidden_states, None
+ 
+ 
++@functools.cache
++def _frame_prefill():
++    """vllm-frame's pipelined prefill (frame_prefill.py) with VLLM_FRAME_VK=1."""
++    if os.environ.get("VLLM_FRAME_VK", "0") != "1":
++        return None
++    from vllm.model_executor.models import frame_prefill
++
++    return frame_prefill
++
++
+ def _run_decoder_layers(
+     decoder_layers: list[Gemma4DecoderLayer],
+     layer_idx_start: int,
+@@ -1270,13 +1282,28 @@
+ 
+         batch_size = positions.size(0)
+         self.positions[:batch_size].copy_(positions)
+-        self_decoder_hidden_states, per_layer_inputs = self.self_decoder(
+-            input_ids=input_ids,
+-            positions=self.positions[:batch_size],
+-            inputs_embeds=inputs_embeds,
+-            per_layer_inputs=per_layer_inputs,
+-            **kwargs,
+-        )
++        frame_prefill = _frame_prefill()
++        if frame_prefill is not None and frame_prefill.enabled(batch_size):
++            # agx-frame: the chunk's two halves pipelined over the CPU and the
++            # GPU (vllm-frame/vulkan_gemm), in eager mode.
++            self_decoder_hidden_states, per_layer_inputs = frame_prefill.run(
++                self.self_decoder,
++                input_ids,
++                self.positions[:batch_size],
++                inputs_embeds,
++                per_layer_inputs,
++            )
++        else:
++            self_decoder_hidden_states, per_layer_inputs = self.self_decoder(
++                input_ids=input_ids,
++                positions=self.positions[:batch_size],
++                inputs_embeds=inputs_embeds,
++                per_layer_inputs=per_layer_inputs,
++                **kwargs,
++            )
++            if frame_prefill is not None and attn_metadata is None:
++                # vLLM's warm-up: compile the pipelined prefill's stages too.
++                frame_prefill.warmup(self.self_decoder, batch_size)
+ 
+         if logits_indices_padded is None:
+             logits_indices_padded = torch.arange(
 diff -ruN -x __pycache__ -x '*.so' a/vllm/platforms/cpu.py b/vllm/platforms/cpu.py
 --- a/vllm/platforms/cpu.py
 +++ b/vllm/platforms/cpu.py

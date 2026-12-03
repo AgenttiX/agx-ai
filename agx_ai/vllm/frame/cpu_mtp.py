@@ -140,7 +140,7 @@ class CPUGemma4MTP:
     def top_tokens(self, hidden_states: torch.Tensor) -> torch.Tensor:
         """The drafter's greedy tokens, as Gemma4MTP.get_top_tokens: the argmax over the tokens of the top centroids.
 
-        In float32 and with index_select: 0.4 instead of 1.8 ms per token on the X4 and A720 cores.
+        With index_select: 0.4 instead of 1.8 ms per token on the X4 and A720 cores.
         """
         if self.centroids is None:
             return self.model.get_top_tokens(hidden_states)
@@ -148,6 +148,9 @@ class CPUGemma4MTP:
         top = torch.topk(hidden @ self.centroids.t(), k=self.num_top_centroids, dim=-1).indices
         selected = self.clusters[top].reshape(hidden.shape[0], -1)
         rows = self.model._get_full_lm_head_weight().index_select(0, selected.reshape(-1))  # noqa: SLF001
+        if hidden.shape[0] == 1:
+            # A BF16 matrix-vector product: 0.2 instead of 0.5 ms (2026-12-03)
+            return selected[0, (rows @ hidden_states[0].to(rows.dtype)).argmax()].view(1)
         logits = torch.bmm(rows.view(hidden.shape[0], -1, hidden.shape[1]).float(), hidden.unsqueeze(-1))
         return selected.gather(1, logits.squeeze(-1).argmax(dim=1, keepdim=True)).squeeze(1)
 
@@ -248,6 +251,26 @@ def first_rows_batch(input_batch: Any) -> Any:
     )
 
 
+# The largest top-k for which rejection_sample works on the top-k logits only.
+MAX_SUBSET_K = 1024
+
+
+def _top_k_then_top_p(logits: torch.Tensor, k: torch.Tensor, p: torch.Tensor, max_k: int
+                      ) -> tuple[torch.Tensor, torch.Tensor]:
+    """The top max_k logits of each row and their token ids, with -inf where top-k and top-p remove them.
+
+    As vLLM's apply_top_k_then_top_p (vllm-cpu.patch) masks the logits.
+    """
+    values, indices = logits.topk(max_k, dim=-1)  # descending
+    positions = torch.arange(max_k).unsqueeze(0)
+    values.masked_fill_(positions >= k.to(torch.long).unsqueeze(1), -float("inf"))
+    probs = values.softmax(dim=-1)
+    top_p_mask = (probs.cumsum(dim=-1).sub_(probs) >= p.unsqueeze(1)) & (p.unsqueeze(1) < 1.0)
+    top_p_mask[:, 0] = False
+    values.masked_fill_(top_p_mask, -float("inf"))
+    return values, indices
+
+
 def rejection_sample(sampler: Any, logits: torch.Tensor, input_batch: Any, num_drafts: np.ndarray) -> Any:
     """Verify the drafted tokens (see the module docstring). Returns the CPU sampler's SamplerOutput."""
     states = sampler.sampling_states
@@ -260,14 +283,27 @@ def rejection_sample(sampler: Any, logits: torch.Tensor, input_batch: Any, num_d
     num_reqs = input_batch.num_reqs
     num_rows = int(cu[-1])
 
-    processed = sampler.apply_sampling_params(
-        logits, expanded, input_batch.idx_mapping, idx_mapping_np, pos, input_ids, input_batch.expanded_local_pos,
-        input_batch.seq_lens_cpu_upper_bound.numpy(),
-    )
-    if processed.dtype != torch.float32:
-        processed = processed.float()
-    elif processed is logits:
-        processed = processed.clone()
+    # With a top-k in every request, the rest works on the top-k logits of each row (vocab holds their token ids):
+    # over the 262144 logits, the masking, softmax and sampling took ~5 ms per step. A seed still gives the same
+    # Gumbel noise for the same top-k logits; the acceptance draws below are not seeded either way.
+    top_k_np = states.top_k_np[idx_mapping_np]
+    vocab: torch.Tensor | None = None
+    if np.all(top_k_np < logits.shape[-1]) and np.all(top_k_np <= MAX_SUBSET_K):
+        processed = sampler.apply_sampling_params(
+            logits, expanded, input_batch.idx_mapping, idx_mapping_np, pos, input_ids,
+            input_batch.expanded_local_pos, input_batch.seq_lens_cpu_upper_bound.numpy(), skip_top_k_top_p=True,
+        )
+        processed, vocab = _top_k_then_top_p(processed.float(), states.top_k[expanded], states.top_p[expanded],
+                                             int(top_k_np.max()))
+    else:
+        processed = sampler.apply_sampling_params(
+            logits, expanded, input_batch.idx_mapping, idx_mapping_np, pos, input_ids,
+            input_batch.expanded_local_pos, input_batch.seq_lens_cpu_upper_bound.numpy(),
+        )
+        if processed.dtype != torch.float32:
+            processed = processed.float()
+        elif processed is logits:
+            processed = processed.clone()
 
     # The drafted token that row r verifies is the input token of row r + 1; the last row of a request is the bonus.
     is_draft_row = np.ones(num_rows, dtype=bool)
@@ -278,8 +314,14 @@ def rejection_sample(sampler: Any, logits: torch.Tensor, input_batch: Any, num_d
     if draft_rows.numel():
         rows = processed[draft_rows]
         greedy = states.temperature[expanded[draft_rows]] == 0.0
-        p_draft = (rows.gather(1, drafted.unsqueeze(1)).squeeze(1) - torch.logsumexp(rows, dim=1)).exp()
-        p_draft = torch.where(greedy, (rows.argmax(dim=1) == drafted).float(), p_draft)
+        if vocab is None:
+            p_draft = (rows.gather(1, drafted.unsqueeze(1)).squeeze(1) - torch.logsumexp(rows, dim=1)).exp()
+            top = rows.argmax(dim=1)
+        else:
+            row_vocab = vocab[draft_rows]
+            p_draft = (rows.softmax(dim=1) * (row_vocab == drafted.unsqueeze(1))).sum(dim=1)
+            top = row_vocab.gather(1, rows.argmax(dim=1, keepdim=True)).squeeze(1)
+        p_draft = torch.where(greedy, (top == drafted).float(), p_draft)
         accept[draft_rows] = torch.rand(len(draft_rows)) < p_draft
 
     # The number of leading accepted drafts of each request, and the row sampled after them.
@@ -295,11 +337,17 @@ def rejection_sample(sampler: Any, logits: torch.Tensor, input_batch: Any, num_d
     if rejected.any():
         # The residual distribution of a one-hot draft: the target's without the rejected token.
         rows = sample_rows[torch.from_numpy(rejected)]
-        processed[rows, input_ids[rows + 1].long()] = float("-inf")
+        if vocab is None:
+            processed[rows, input_ids[rows + 1].long()] = float("-inf")
+        else:
+            processed[rows] = processed[rows].masked_fill(vocab[rows] == input_ids[rows + 1].long().unsqueeze(1),
+                                                          float("-inf"))
     final = gumbel_sample(
         processed[sample_rows], expanded[sample_rows], states.temperature, states.seeds, pos[sample_rows],
         apply_temperature=False, is_drafting=False,
     )
+    if vocab is not None:
+        final = vocab[sample_rows].gather(1, final.long().view(-1, 1)).view(-1)
 
     max_tokens = int(num_drafts.max()) + 1
     sampled = torch.zeros(num_reqs, max_tokens, dtype=torch.int64)

@@ -4,9 +4,10 @@
 // per group of 32 values, in blocks of 8 rows; per group 2 segments x 8 rows x 8 bytes, byte j of segment s holding
 // k = s * 8 + j (low nibble) and k + 16 (high nibble), then the 8 scales; after all groups 8 float row sums
 // (sum over the groups of scale * sum of the values) and 8 float biases (ignored). X is quantized per row by
-// quantize_rows of frame_vk.cpp to uint8 with an offset of 128, for Turnip's accelerated dot products of mixed
-// signedness (signed weights x unsigned activations): sum(w * (xq + 128)) = sum(w * xq) + 128 * sum(w), so
-// y = sx * (sum over the groups of scale * dot - 128 * row sum). Y is float32.
+// quantize_rows of frame_vk.cpp to uint8 with a zero point z (asymmetric, like KleidiAI's activations: x = sx *
+// (xq - z)), for Turnip's accelerated dot products of mixed signedness (signed weights x unsigned activations):
+// sum(w * x) = sx * (sum(w * xq) - z * sum(w)), so y = sx * (sum over the groups of scale * dot - z * row sum).
+// Y is float32.
 //
 // Each workgroup computes BM x BN outputs, each thread TM x TN of them, one group (32 k) at a time through shared
 // memory, while the next group is loaded into registers. The shared memory has two stages, so that one barrier per
@@ -37,7 +38,7 @@ layout(local_size_x = NT) in;
 layout(binding = 0) readonly buffer Wb { uint w[]; };
 layout(binding = 0) readonly buffer Wb4 { uvec4 w4[]; };
 layout(binding = 1) readonly buffer Xb4 { uvec4 xq4[]; };
-layout(binding = 2) readonly buffer Sb { float sx[]; };
+layout(binding = 2) readonly buffer Sb { float sx[]; };  // per row: the scale and the zero point
 layout(binding = 3) writeonly buffer Yb { float y[]; };
 layout(push_constant) uniform PC { uint M, N, K, wstride; } pc;  // wstride: bytes per block of 8 rows
 
@@ -134,7 +135,7 @@ void main() {
     const float rowsum = uintBitsToFloat(w[((n / 8) * pc.wstride + ngroups * 144) / 4 + n % 8]);
     for (int i = 0; i < TM; ++i) {
       const uint m = m0 + tm * TM + i;
-      if (m < pc.M) y[m * pc.N + n] = sx[m] * (acc[i][j] - 128.0 * rowsum);
+      if (m < pc.M) y[m * pc.N + n] = sx[2 * m] * (acc[i][j] - sx[2 * m + 1] * rowsum);
     }
   }
 }

@@ -35,6 +35,8 @@ max-num-batched-tokens: 2048
 enable-prefix-caching: true
 # The last 20 of the 35 layers share the KV cache of earlier layers: fast prefill skips them for the prompt tokens
 # that are not sampled (as llama.cpp does), see config.yaml. vllm-cpu.patch allows it with MTP.
+# The pipelined prompt chunks of config.yaml (2026-12-03) apply to E2B too: 2048 tokens 1029 vs 935-1001 t/s, 16k 920
+# vs 884 t/s.
 kv-sharing-fast-prefill: true
 reasoning-parser: gemma4
 enable-auto-tool-choice: true

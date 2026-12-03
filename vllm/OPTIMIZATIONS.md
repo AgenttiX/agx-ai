@@ -498,6 +498,26 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   612 ms at 47k. E4B prompts at 47k: 149 vs 109 t/s, at 16k 170 vs 149 t/s; sliding-window layers stay on the CPU (as
   fast at ~1.5k keys). Two shared-memory stages (one barrier per stage) made the GEMMs up to 10 % and the attention
   2-3 % faster. Signed int8 x int8 dot products (Mesa main of 2026-11-25) were slower than the mixed-signedness ones.
+- **CPU and GPU pipelined over a prompt chunk (2026-12-03)**
+  ([`frame_prefill.py`](../agx_ai/vllm/frame/frame_prefill.py)): with only the GEMMs and some attention on the GPU,
+  each waits for the CPU's work between them (norms, activations, RoPE, KV writes, sliding-window attention: 1.3 of
+  3.1 s per chunk with the GPU idle). The self-decoder of Gemma 4's fast prefill runs the chunk as two halves, each a
+  Python coroutine that yields when it has submitted GPU work (several Vulkan command buffers in flight), so that the
+  GPU computes one half while the CPU prepares the other: E4B prompts 15-19 % faster (2048 tokens 380-386 vs 323 t/s,
+  47k 291 vs 255 t/s), KLD within the noise floor, ~0.2 GiB more memory during long prompts. The CPU's work must be
+  compiled (`torch.compile` of the stages between the GEMMs, float32 in and out to fuse the casts): in eager PyTorch,
+  BF16 GELU and the casts made it 2.2 instead of 1.3 s. A CPU share of the GEMM rows no longer helps (the GPU reads
+  memory more slowly by as much). With all rows on the GPU, quantize the activations asymmetrically like KleidiAI
+  (zero point per row): symmetric int8 doubled the KLD.
+- **Softmax reductions in a fused Q @ K^T shader (2026-12-03):** with 16 rows per thread and a row spread over 16
+  threads, per-row clustered subgroup reductions (max, sum, max per 32 keys) took a third of the pass; transposed
+  reductions (each shuffle step halves the rows a thread holds: 15 instead of 64 shuffles) made Q @ K^T 24 % faster
+  (235 vs 310 ms at 47k tokens; the loop alone runs at 2.5 TOPS).
+- **Speculative step on the CPU (2026-12-03):** with a top-k in every request, verify the drafts and sample on the
+  top-k logits instead of the whole vocabulary (3.0 -> 0.9 ms per step for Gemma 4's 262144 logits); the drafter's
+  top token as a BF16 matrix-vector product (0.5 -> 0.2 ms). The lm_head on the Adreno GPU was faster alone (7.2 vs
+  9.5 ms for 3 rows) but slower in the server (21 vs 12 ms): between decoding steps the GPU idles at its lowest
+  clock. 3 drafted tokens on E4B: chat +7-10 %, edits +25 %, as fast at depth, 0.11 GiB more memory.
 - **Not better on this CPU (2026-11-29):** int8 instead of int4 for E4B's embedding, with MSE-optimal scales for the
   embeddings and the lm_head (KL divergence at the noise floor); the API server and engine core pinned off the worker's
   cores (`VLLM_CPU_FRONTEND_CPUS` of the patch); the weights and the KV cache in transparent huge pages

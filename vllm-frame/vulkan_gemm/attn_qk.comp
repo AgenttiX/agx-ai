@@ -8,9 +8,9 @@
 // go to attn_norm.comp, which rescales the tiles to the row maximum. Masked keys (causal, sliding window, past the
 // sequence) have p = 0.
 //
-// Q is quantized per row by frame_vk.cpp to uint8 with an offset of 128 (sq includes the softmax scale), for Turnip's
-// accelerated dot products of mixed signedness: sum(k * (q + 128)) = sum(k * q) + 128 * sum(k), and the key sums
-// come from the same dot products with 0x01010101. K is read from vLLM's int8 KV cache (vllm-frame's
+// Q is quantized per row by frame_vk.cpp to int8 (sq includes the softmax scale, qs is the sum of the row's int8
+// values). For Turnip's accelerated dot products of mixed signedness, the keys get an offset of 128 when they go into
+// shared memory (the sign bit flipped): sum(q * (k + 128)) = sum(q * k) + 128 * qs. K is read from vLLM's int8 KV cache (vllm-frame's
 // cpu_attn_quant), through buffer device addresses: groups of 16 tokens per block and KV head, each with the int8 keys
 // as [head_dim / 8][8 token pairs][2 tokens][8 dims] and then the 16 fp32 scales; V likewise at voff after K. kaddr
 // holds the address of each group of 16 keys of KV head 0.
@@ -23,7 +23,7 @@
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
-#extension GL_KHR_shader_subgroup_clustered : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 
 #define BM 128
 #define BN 64
@@ -45,12 +45,29 @@ layout(binding = 3) writeonly buffer Pb { uint p[]; };    // [Hkv][R][Lkpad] uin
 layout(binding = 4) writeonly buffer MTb { float mt[]; };  // [Hkv][R][Lkpad / BN]: the tile maxima
 layout(binding = 5) writeonly buffer LTb { float lt[]; };  // [Hkv][R][Lkpad / BN]: the sums of p
 layout(binding = 6) writeonly buffer PSb { float ps[]; };  // [Hkv][R][Lkpad / 32]: the scales of the uint8 p
+layout(binding = 7) readonly buffer QSb { int qs[]; };     // [Hkv][Rtot]
 layout(push_constant) uniform PC {
   uint R, r0, Rtot, D, Lk, Lkpad, k0, qpos0, W, G, hstride, voff;
 } pc;
 
-shared uvec4 Xs[2][8][BM / 4];  // [stage][dim / 4][row]: 4 uint8 of consecutive dims
-shared ivec4 Ks[2][8][BN / 4];  // [stage][dim / 4][key]: 4 int8
+shared ivec4 Xs[2][8][BM / 4];  // [stage][dim / 4][row]: 4 int8 of consecutive dims
+shared uvec4 Ks[2][8][BN / 4];  // [stage][dim / 4][key]: 4 uint8 (int8 + 128)
+shared float Rs_[BM];           // the row maxima of the tile
+shared float Us_[BM][2];        // the maxima of u per row and 32 keys
+
+float add(float a, float b) { return a + b; }
+
+// The transposed reduction of v[TM] over the n threads (lanes) of a row: afterwards v[0 .. TM * 2 / ... ] holds, in
+// thread lane, rows (lane % n) * TM / n ... (see the comment in main()).
+#define XREDUCE(OP, v, n)                                                    \
+  for (uint o = (n) / 2, cnt = TM; o >= 1; o /= 2, cnt /= 2) {              \
+    const bool hi = (lane & o) != 0;                                         \
+    for (uint k = 0; k < cnt / 2; ++k) {                                     \
+      const float mine = hi ? v[k + cnt / 2] : v[k];                         \
+      const float other = hi ? v[k] : v[k + cnt / 2];                        \
+      v[k] = OP(mine, subgroupShuffleXor(other, o));                         \
+    }                                                                        \
+  }
 
 
 void main() {
@@ -63,8 +80,6 @@ void main() {
   int acc[TM][TN];
   for (int i = 0; i < TM; ++i)
     for (int j = 0; j < TN; ++j) acc[i][j] = 0;
-  int ksum[TN];
-  for (int j = 0; j < TN; ++j) ksum[j] = 0;
 
   uvec4 xv[XL], kv[KL];
   for (uint st = 0; st <= nstages; ++st) {
@@ -73,10 +88,10 @@ void main() {
       for (uint l = 0; l < XL; ++l) {
         const uint i = tid + l * NT, m = i / 2, hf = i % 2;
         if (i < BM * 2) {
-          Xs[b][hf * 4 + 0][m / 4][m % 4] = xv[l].x;
-          Xs[b][hf * 4 + 1][m / 4][m % 4] = xv[l].y;
-          Xs[b][hf * 4 + 2][m / 4][m % 4] = xv[l].z;
-          Xs[b][hf * 4 + 3][m / 4][m % 4] = xv[l].w;
+          Xs[b][hf * 4 + 0][m / 4][m % 4] = int(xv[l].x);
+          Xs[b][hf * 4 + 1][m / 4][m % 4] = int(xv[l].y);
+          Xs[b][hf * 4 + 2][m / 4][m % 4] = int(xv[l].z);
+          Xs[b][hf * 4 + 3][m / 4][m % 4] = int(xv[l].w);
         }
       }
       for (uint l = 0; l < KL; ++l) {
@@ -84,10 +99,11 @@ void main() {
         const uint i = tid + l * NT, g = i / 32, d8 = (i % 32) / 8, pair = i % 8;
         if (i < BN * 2) {
           const uint n = g * 16 + pair * 2;
-          Ks[b][d8 * 2][n / 4][n % 4] = int(kv[l].x);
-          Ks[b][d8 * 2 + 1][n / 4][n % 4] = int(kv[l].y);
-          Ks[b][d8 * 2][(n + 1) / 4][(n + 1) % 4] = int(kv[l].z);
-          Ks[b][d8 * 2 + 1][(n + 1) / 4][(n + 1) % 4] = int(kv[l].w);
+          const uvec4 ku = kv[l] ^ uvec4(0x80808080u);
+          Ks[b][d8 * 2][n / 4][n % 4] = ku.x;
+          Ks[b][d8 * 2 + 1][n / 4][n % 4] = ku.y;
+          Ks[b][d8 * 2][(n + 1) / 4][(n + 1) % 4] = ku.z;
+          Ks[b][d8 * 2 + 1][(n + 1) / 4][(n + 1) % 4] = ku.w;
         }
       }
       barrier();
@@ -104,12 +120,11 @@ void main() {
     }
     if (st > 0) {
       for (uint k4 = 0; k4 < 8; ++k4) {
-        uvec4 xa[TM / 4];
+        ivec4 xa[TM / 4];
         for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[b][k4][tm * (TM / 4) + i];
-        const ivec4 kb = Ks[b][k4][tn];
-        for (int j = 0; j < TN; ++j) ksum[j] += dotPacked4x8EXT(kb[j], 0x01010101u);
+        const uvec4 kb = Ks[b][k4][tn];
         for (int i = 0; i < TM; ++i)
-          for (int j = 0; j < TN; ++j) acc[i][j] += dotPacked4x8EXT(kb[j], xa[i / 4][i % 4]);
+          for (int j = 0; j < TN; ++j) acc[i][j] += dotPacked4x8EXT(xa[i / 4][i % 4], kb[j]);
       }
     }
   }
@@ -122,41 +137,65 @@ void main() {
     sk[j] = kvalid[j] ? F1(kaddr[n / 16] + hoff).v[4 * pc.D + n % 16] : 0.0;
     vs[j] = kvalid[j] ? F1(kaddr[n / 16] + hoff + pc.voff).v[4 * pc.D + n % 16] : 0.0;
   }
-  // The TX threads of a row are consecutive invocations, so the reductions over the tile are clustered subgroup
-  // operations: the row maximum mt over the TX threads, the sum of p = exp(s - mt), and the maximum of
-  // u = p * the V scale over each TX / 2 threads (32 keys).
+  // The TX threads of a row are consecutive invocations of a subgroup. The reductions over a row of the tile (its
+  // maximum mt, the sum of p = exp(s - mt), and the maximum of u = p * the V scale over each 32 keys) are transposed:
+  // at each shuffle step, a thread keeps half of its rows and takes the partner's values of them, so that after
+  // log2(TX) steps thread tn holds row tn. That takes TM - 1 shuffles per reduction instead of TM * log2(TX) for a
+  // clustered reduction per row (which took a third of this pass). The maxima go back through shared memory.
+  float sv[TM][TN], red[TM];
   for (int i = 0; i < TM; ++i) {
     const uint m = m0 + tm * TM + i, row = pc.r0 + min(m, pc.R - 1);
     const uint pos = pc.qpos0 + row / pc.G;
     const float sr = sq[h * pc.Rtot + row];
-    float sv[TN], mx = -1.0 / 0.0;
+    const int qoff = 128 * qs[h * pc.Rtot + row];
+    red[i] = -1.0 / 0.0;
     for (int j = 0; j < TN; ++j) {
       const uint key = pc.k0 + n0 + tn * TN + j;
       const bool ok = kvalid[j] && key <= pos && (pc.W == 0 || key + pc.W > pos);
-      sv[j] = ok ? sr * sk[j] * float(acc[i][j] - 128 * ksum[j]) : -1.0 / 0.0;
-      mx = max(mx, sv[j]);
+      sv[i][j] = ok ? sr * sk[j] * float(acc[i][j] - qoff) : -1.0 / 0.0;
+      red[i] = max(red[i], sv[i][j]);
     }
-    mx = subgroupClusteredMax(mx, TX);
-    float l = 0.0, um = 0.0;
-    vec4 u;
+  }
+  const uint lane = gl_SubgroupInvocationID;
+  XREDUCE(max, red, TX);
+  Rs_[tm * TM + tn] = red[0];
+  barrier();
+  float l[TM], um[TM];
+  for (int i = 0; i < TM; ++i) {
+    const float mx = Rs_[tm * TM + i];
+    l[i] = 0.0;
+    um[i] = 0.0;
     for (int j = 0; j < TN; ++j) {
       // 0 for masked keys, whose scales may be garbage
-      const float pr = sv[j] == -1.0 / 0.0 ? 0.0 : exp(sv[j] - mx);
-      l += pr;
-      u[j] = pr > 0.0 ? pr * vs[j] : 0.0;
-      um = max(um, u[j]);
+      const float pr = sv[i][j] == -1.0 / 0.0 ? 0.0 : exp(sv[i][j] - mx);
+      l[i] += pr;
+      sv[i][j] = pr > 0.0 ? pr * vs[j] : 0.0;
+      um[i] = max(um[i], sv[i][j]);
     }
-    l = subgroupClusteredAdd(l, TX);
-    um = subgroupClusteredMax(um, TX / 2);
-    const uvec4 b = uvec4(round(u * (um > 0.0 ? 255.0 / um : 0.0)));
+  }
+  XREDUCE(add, l, TX);
+  XREDUCE(max, um, TX / 2);
+  // thread tn holds the maxima of rows 2 * (tn % 8) and 2 * (tn % 8) + 1 for its 32 keys
+  Us_[tm * TM + (tn % (TX / 2)) * 2][tn / (TX / 2)] = um[0];
+  Us_[tm * TM + (tn % (TX / 2)) * 2 + 1][tn / (TX / 2)] = um[1];
+  {
+    const uint m = m0 + tm * TM + tn;
+    if (m < pc.R) {
+      const uint idx = (h * pc.R + m) * (pc.Lkpad / BN) + gl_WorkGroupID.x;
+      mt[idx] = Rs_[tm * TM + tn];
+      lt[idx] = l[0];
+    }
+  }
+  barrier();
+  for (int i = 0; i < TM; ++i) {
+    const uint m = m0 + tm * TM + i;
+    const float umax = Us_[tm * TM + i][tn / (TX / 2)];
+    const vec4 u = vec4(sv[i][0], sv[i][1], sv[i][2], sv[i][3]);
+    const uvec4 b = uvec4(round(u * (umax > 0.0 ? 255.0 / umax : 0.0)));
     if (m < pc.R) {
       p[((h * pc.R + m) * pc.Lkpad + n0 + tn * TN) / 4] = b.x | (b.y << 8) | (b.z << 16) | (b.w << 24);
       const uint idx = (h * pc.R + m) * (pc.Lkpad / BN) + gl_WorkGroupID.x;
-      if (tn == 0) {
-        mt[idx] = mx;
-        lt[idx] = l;
-      }
-      if (tn % (TX / 2) == 0) ps[idx * 2 + tn / (TX / 2)] = um / 255.0;
+      if (tn % (TX / 2) == 0) ps[idx * 2 + tn / (TX / 2)] = umax / 255.0;
     }
   }
 }

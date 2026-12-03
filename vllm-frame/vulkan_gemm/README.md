@@ -19,12 +19,14 @@ Enabled with `VLLM_FRAME_VK=1` and the GPU in the container (`AddDevice=/dev/dri
   `maxStorageBufferRange` and stays CPU-only, which is fine as prompts need it only for the last token).
 - **The shader reads KleidiAI's layout** (`qsi4c32p8x8`: signed int4, a bf16 scale per 32 values, blocks of 8 rows,
   and per row the sum of scale x values), see [gemm_q4.comp](gemm_q4.comp).
-- **int8 dot products.** The activations are quantized per token to int8 (absmax / 127, as KleidiAI quantizes them
-  per token) and stored as uint8 with an offset of 128. The GEMM multiplies them with the sign-extended int4 weights by
-  `dotPacked4x8EXT(int, uint)` (SPIR-V `OpSUDot`): Turnip accelerates the *mixed-signedness* 4x8-bit dot product on
-  the A750 (the signed one was slower, see below), and llama.cpp's int8 shaders were 2.4x faster than its fp16 ones on
-  this GPU ([../../llama-cpp-frame](../../llama-cpp-frame/README.md)). The offset is removed exactly with KleidiAI's
-  row sums: `y = sx * (sum_g scale_g * dot_g - 128 * rowsum)`.
+- **int8 dot products.** The activations are quantized per token to uint8 with a zero point (asymmetric, the range
+  from min(x, 0) to max(x, 0) in 255 steps, as KleidiAI quantizes them; until 2026-12-03 symmetric int8 with an
+  offset of 128, see [below](#pipelined-prompt-chunks-asymmetric-activations-and-faster-attention-2026-12-03)). The
+  GEMM multiplies them with the sign-extended int4 weights by `dotPacked4x8EXT(int, uint)` (SPIR-V `OpSUDot`): Turnip
+  accelerates the *mixed-signedness* 4x8-bit dot product on the A750 (the signed one was slower, see below), and
+  llama.cpp's int8 shaders were 2.4x faster than its fp16 ones on this GPU
+  ([../../llama-cpp-frame](../../llama-cpp-frame/README.md)). The zero point z is removed exactly with KleidiAI's row
+  sums: `y = sx * (sum_g scale_g * dot_g - z * rowsum)`.
 - **Per call** ([frame_vk.cpp](frame_vk.cpp), `torch.ops.frame_vk.linear`, called by vLLM's
   `Dynamic4bitLinearKernel`): with at least `FRAME_VK_MIN_TOKENS` (default 128) rows, the CPU quantizes the
   activations straight into Vulkan memory (a quarter of the bytes of copying them), submits the GEMM, and the GPU
@@ -94,8 +96,8 @@ sliding window for 1024 tokens at 47k tokens of context with vLLM's int8 kernel 
   weights, so the CPU writes and decodes as before (the same speed), and the GPU reads it. It is larger than
   `maxStorageBufferRange` (128 MiB), so the shaders read it through buffer device addresses: the CPU passes the
   address of each group of 16 keys (from the block table) of the sequence.
-- **Int8 dot products, as on the CPU.** The queries are quantized per row (token and head) to int8 by the CPU, stored
-  with an offset of 128 for the dot products of mixed signedness; the int8 keys and values are read in the layout of
+- **Int8 dot products, as on the CPU.** The queries are quantized per row (token and head) to int8 by the CPU (until
+  2026-12-03 stored with an offset of 128, since then signed with the row sum, the keys getting the offset instead); the int8 keys and values are read in the layout of
   the CPU kernel (groups of 16 tokens with their scales). Four passes per part of the query tokens:
   1. [attn_qk.comp](attn_qk.comp): Q @ K^T, with the softmax of each tile of 64 keys in the registers: the
      probabilities relative to the tile maximum, times the V scales, quantized to uint8 per 32 keys like the CPU
@@ -153,9 +155,55 @@ the GPU timestamps, at 47k tokens Q @ K^T takes 290 ms (~1.4 TOPS) and P @ V 193
 - **Prefill chunks of 512 or 2048 tokens:** both slower than 1024 in the server (see
   [../config.yaml](../config.yaml)).
 
+## Pipelined prompt chunks, asymmetric activations and faster attention (2026-12-03)
+
+**Several jobs in flight.** [frame_vk.cpp](frame_vk.cpp) now has 4 command buffers (slots), each with its own fence
+and the buffers that the CPU writes for its job (quantized activations, queries, key addresses); the buffers that only
+the GPU uses are shared, and each command buffer starts with a barrier after the shader writes of the ones before it.
+`linear_submit()` and `attention_submit()` start a job and return a ticket, `linear_result()` and `wait()` collect it.
+[frame_prefill.py](../../agx_ai/vllm/frame/frame_prefill.py) uses them to pipeline the two halves of a prompt chunk
+over the CPU and the GPU (see [../README.md](../README.md#pipelined-prompt-chunks-2026-12-03)). The synchronous
+`linear()` and `attention()` use the same slots.
+
+**Where a chunk's time went** (`FRAME_VK_STATS=150`, 1024 tokens of a 2048-token prompt, before the pipelining): of
+3.14 s, the GEMMs on the GPU with 20 % of the rows on the CPU 1.8 s, quantizing their activations 0.27 s, the rest
+of the CPU's work (norms, activations, RoPE, the sliding-window attention, the KV cache writes) 1.06 s; the GPU was
+idle for ~1.3 s.
+
+**Asymmetric int8 activations.** With the pipelining, all rows of a GEMM run on the GPU (a CPU share of 10 or 20 %
+was not faster: the GPU then reads memory more slowly by as much as the CPU computes). The KL divergence of the
+prompts then doubled (0.0045 against the regular prefill, 6 flipped top tokens; noise floor 0.0021 and 1-2):
+`quantize_rows` quantized the activations symmetrically (absmax / 127), KleidiAI asymmetrically (its `qai8dx`: the
+range from min(x, 0) to max(x, 0) in 255 steps, with a zero point), which loses less of the range of skewed rows
+such as the GELU outputs. Now the GPU does the same: the zero point replaces the offset of 128 in the shader's
+correction with the row sums, at the same speed, and the errors of [test_frame_vk.py](test_frame_vk.py) against an
+exact product are those of KleidiAI to four digits (e.g. gate + up 0.80 % for both, before 0.84 vs 0.80 %).
+
+**Q @ K^T** (47k tokens of context, 1024 query tokens, GPU only; timed with the other passes skipped): 310 ms, of
+which the loop alone (without its softmax epilogue) 157 ms, i.e. 2.5 TOPS, as fast as the GEMMs. The epilogue was the
+slow part, and in it the three clustered subgroup reductions per row (the tile maximum, the sum and the maximum per
+32 keys over the 16 threads of a row): without them (wrong results) 212 ms; without the writes of the probabilities
+or the loads of the K and V scales, no faster. Each thread reduced its 16 rows one by one, 16 x log2(16) shuffles per
+reduction. Now the reductions are transposed: at each shuffle step a thread keeps half of its rows and takes the
+partner's values of them, so that after 4 steps thread `tn` holds row `tn` (15 shuffles per reduction instead of
+64), and the row maxima go back to the threads through shared memory. Q @ K^T 235 instead of 310 ms, the whole
+attention without a CPU share 436 instead of 508 ms at 47k tokens (16k: 167 instead of 190 ms), with the same errors
+in [test_frame_vk_attn.py](test_frame_vk_attn.py).
+
+Not faster: the queries as signed int8 with their row sums and the keys with the offset of 128 (flipping their sign
+bits when they go to shared memory), which removes the key-sum dot products (4 of 68 per step) from the loop: within
+the noise (kept, as it is not slower).
+
+**The lm_head on the GPU** ([gemv_q4.comp](gemv_q4.comp), `FRAME_VK_GEMV_MIN_MB=64`, off by default): the lm_head
+(0.38 GB) is larger than `maxStorageBufferRange`, so it is adopted with a device address, and a GEMV shader for up to
+4 rows computes 70 % of its rows while KleidiAI computes the rest. Alone ([test_frame_vk_gemv.py](test_frame_vk_gemv.py)),
+3 rows took 7.2 instead of 9.5 ms (the GPU alone reads the weights at ~55 GB/s, the CPU cluster at ~40 GB/s, both
+together not much faster than the GPU). In the server, the logits of a speculative step took 21 ms instead of 12 ms
+with KleidiAI alone: between the decoding steps the GPU idles at its lowest clock (231 of 903 MHz; the devfreq
+governor is `simple_ondemand`, and its settings need root).
+
 ## Not tried
 
-- Overlapping more CPU work with the GPU: the GEMMs and the attention wait for the GPU, and only the CPU share runs
-  meanwhile. The rest of a chunk (norms, activations, the sliding-window attention) depends on the GEMM before it;
-  overlapping it would need the chunk split into two halves pipelined through each layer.
-- A faster Q @ K^T: why its loop reaches only ~1.5 TOPS is open (its tiles have only head_dim / 32 = 16 stages).
+- P @ V (~200 ms at 47k tokens, ~2 TOPS) has no reductions; it is now the larger half of the attention.
+- The GPU at a fixed, higher clock during decoding (as root: `min_freq` of `/sys/class/devfreq/3d00000.gpu`), for
+  the lm_head on the GPU. The power cost on a battery-powered headset was not measured.

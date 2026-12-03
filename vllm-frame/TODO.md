@@ -1,6 +1,6 @@
 # TODO: vLLM on the Steam Frame
 
-Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-12-02). The
+Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-12-03). The
 measurements behind the estimates are in the [README](README.md). With MTP, vLLM generates faster than llama.cpp on the
 GPU ([../llama-cpp-frame](../llama-cpp-frame), chat 14.1 t/s), but llama.cpp needs ~2 GiB less memory for a larger
 context (64k tokens and the vision and audio encoder in 6.4 GiB).
@@ -12,17 +12,23 @@ reading the int4 weights at the speed the CPU cluster gets from DRAM. Done since
 attention of prompts on the GPU, and speculative decoding with the MTP drafter
 ([MTP](README.md#speculative-decoding-with-the-mtp-drafter-2026-12-01)), which made chat 66 % faster.
 
-1. **3 drafted tokens** (minutes): edits 20 % faster, chat the same, ~0.23 GiB more memory. The Python processes
-   use 1.3 GiB less since 2026-12-02 ([Memory](README.md#memory-of-the-python-processes-2026-12-02)), so this may
-   now fit next to SteamVR.
-2. **The rest of a speculative step** (hours, ~10 %): of 124.5 ms per step with 2 drafted tokens, the lm_head over
-   3 rows and the sampling take 16.4 ms and the two draft steps 8.3 ms, ~3.5 ms of it in the drafter's centroid
-   top-k and Python overhead.
-3. **Prompt processing** (days, uncertain): 321 t/s for 2048 tokens with fast prefill since 2026-12-02 (llama.cpp on
-   the GPU: 216-228). The GEMMs reach 2.0-2.3 TOPS; the remaining ~35 % of a chunk on the CPU could only overlap with
-   the GPU through a pipelined forward pass over two halves of the chunk. See
-   [vulkan_gemm](vulkan_gemm/README.md#not-tried). 2048-token chunks were 6-7 % faster than 1024 for E2B with fast
-   prefill; for E4B, 2048 was slower before fast prefill, and not retested since (it costs KV tokens).
+Since 2026-12-03 also: the two halves of each prompt chunk pipelined over the CPU and the GPU (prompts +15-19 %), a
+faster Q @ K^T on the GPU, and ~3 ms less per speculative step
+([Pipelined prompt chunks](README.md#pipelined-prompt-chunks-2026-12-03),
+[3 drafted tokens](README.md#3-drafted-tokens-and-the-rest-of-a-speculative-step-2026-12-03)).
+
+1. **Memory for 3 drafted tokens** (hours): they make chat 7-10 % and edits 25 % faster, but leave 0.80 GiB of
+   `MemAvailable` during a 47k-token prompt (2 tokens: 0.92 GiB). The pipelined prefill costs ~0.2 GiB of transient
+   memory during long prompts (two halves' intermediate tensors and the compiled stages); finding and reducing it
+   would make room.
+2. **Prompt processing** (days): the pipelined prefill is now bound by the GPU (the CPU waits ~0.95 of 2.6 s per
+   chunk). The GEMMs reach 2.0-2.3 TOPS; P @ V of the attention (~2 TOPS) is now the larger half of the attention at
+   long contexts. More work on the GPU (the activations or norms between the GEMMs) would not help while the GPU is
+   the bottleneck.
+3. **The lm_head on the GPU** (minutes, needs root): faster alone (7.2 vs 9.5 ms per speculative step), slower in the
+   server because the GPU idles at 231 MHz between the steps. With the GPU's `min_freq` raised (as root, in
+   `/sys/class/devfreq/3d00000.gpu/`) and `FRAME_VK_GEMV_MIN_MB=64`, it may save ~2-3 ms per step; the power cost on
+   the headset's battery is unknown.
 
 ## Smaller open questions
 
@@ -43,6 +49,9 @@ attention of prompts on the GPU, and speculative decoding with the MTP drafter
 - Propose the FP8 and int8 KV caches of [cpu_attn_quant](cpu_attn_quant/README.md) to vLLM: the FP8 port only
   removes the x86-only restriction, the int8 one adds a kernel; the separate extension would then be unnecessary.
   Likewise the MTP support of the standalone CPU runner.
+- In a speculative step, the sampling parameters (3.7 ms per step) still apply the temperature
+  and the processors to all 262144 logits before the top-k; with only a top-k, top-p and temperature, they could work
+  on the top-k too (~2 ms).
 - E2B ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)): int4 per-layer embeddings leave 1.1-1.4 GiB more
   memory at a KL divergence of twice the noise floor (one comparison); a second noise-floor run and a few more
   retrieval depths would tell whether that loss matters. 3 drafted tokens: edits +19 %, generation at 16k -8 %
@@ -53,8 +62,8 @@ attention of prompts on the GPU, and speculative decoding with the MTP drafter
 - Check the first GitHub Actions run of the image after the FP8 extension and the build from the repository root
   (2026-11-29), the int8 KV cache (2026-11-30, `+i8mm`) and the GPU prompts and attention (2026-12-01, the Turnip,
   glslang and libdrm builds, ~15 min more), MTP (2026-12-01) and the memory changes (2026-12-02): they were only
-  built locally, and fast prefill with MTP (2026-12-02) was tested with the patched `config/vllm.py` mounted into the
-  local image. Until the new image is pulled, [config.yaml](config.yaml)'s `int8_per_token_head`,
+  built locally (the image of 2026-12-03 with the pipelined prefill too; its last fix of `frame_prefill.py`'s warm-up
+  was tested mounted into it). Until the new image is pulled, [config.yaml](config.yaml)'s `int8_per_token_head`,
   `speculative-config` and `kv-sharing-fast-prefill` fail with the old one (which ignores `VLLM_FRAME_VK=1`). The
   drafters must be downloaded to `~/.cache/vllm-models` (see the config files).
 

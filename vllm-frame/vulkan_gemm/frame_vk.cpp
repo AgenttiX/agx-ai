@@ -19,6 +19,9 @@
 #include <torch/library.h>
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,7 +31,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "frame_vk_shaders.h"  // gemm_q4_spv, attn_*_spv: SPIR-V from glslangValidator, as `xxd -i` arrays
+#include "frame_vk_shaders.h"  // gemm_q4_spv, gemv_q4_spv, attn_*_spv: SPIR-V from glslangValidator, as `xxd -i` arrays
 
 namespace {
 
@@ -58,6 +61,9 @@ struct Pipe {
 
 class Ctx {
  public:
+  // Command buffers that can be in flight at the same time (see Slot).
+  static constexpr int kSlots = 4;
+
   Ctx() {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "frame_vk";
@@ -128,13 +134,15 @@ class Ctx {
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pci.queueFamilyIndex = qfam_;
     VK_CHECK(vkCreateCommandPool(dev_, &pci, nullptr, &pool_));
-    VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    cai.commandPool = pool_;
-    cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cai.commandBufferCount = 1;
-    VK_CHECK(vkAllocateCommandBuffers(dev_, &cai, &cmd_));
-    VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    VK_CHECK(vkCreateFence(dev_, &fci, nullptr, &fence_));
+    for (Cmd& c : cmds_) {
+      VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+      cai.commandPool = pool_;
+      cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+      cai.commandBufferCount = 1;
+      VK_CHECK(vkAllocateCommandBuffers(dev_, &cai, &c.cmd));
+      VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+      VK_CHECK(vkCreateFence(dev_, &fci, nullptr, &c.fence));
+    }
     VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256};
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -145,7 +153,8 @@ class Ctx {
 
     gemm_ = pipeline(gemm_q4_spv, gemm_q4_spv_len, 4, 16);
     if (bda_) {
-      attn_qk_ = pipeline(attn_qk_spv, attn_qk_spv_len, 7, 12 * 4);
+      gemv_ = pipeline(gemv_q4_spv, gemv_q4_spv_len, 3, 8 + 5 * 4);
+      attn_qk_ = pipeline(attn_qk_spv, attn_qk_spv_len, 8, 12 * 4);
       attn_norm_ = pipeline(attn_norm_spv, attn_norm_spv_len, 4, 2 * 4);
       attn_pv_ = pipeline(attn_pv_spv, attn_pv_spv_len, 4, 7 * 4);
       attn_out_ = pipeline(attn_out_spv, attn_out_spv_len, 3, 6 * 4);
@@ -155,6 +164,7 @@ class Ctx {
   const std::string& name() const { return name_; }
   size_t max_range() const { return max_range_; }
   bool has_attention() const { return bda_; }
+  const Pipe& gemv() const { return gemv_; }
   const Pipe& attn_qk() const { return attn_qk_; }
   const Pipe& attn_norm() const { return attn_norm_; }
   const Pipe& attn_pv() const { return attn_pv_; }
@@ -207,18 +217,18 @@ class Ctx {
     b = alloc(size);
   }
 
-  // Start multiplying the quantized activations (rows x K, see quantize_rows) by the weight w on the GPU:
-  // yout = x * w^T (rows x N). wait() waits for the result.
-  void submit(const Buf& w, size_t w_size, uint32_t rows, uint32_t N, uint32_t K, uint32_t wstride, const Buf& xq,
-            const Buf& sx, const Buf& yout) {
-    begin();
+  // Start multiplying the quantized activations (rows x K, see quantize_rows) by the weight w on the GPU, in the
+  // command buffer of slot s: yout = x * w^T (rows x N). wait(s) waits for the result.
+  void submit(int s, const Buf& w, size_t w_size, uint32_t rows, uint32_t N, uint32_t K, uint32_t wstride,
+              const Buf& xq, const Buf& sx, const Buf& yout) {
+    begin(s);
     const uint32_t pcg[4] = {rows, N, K, wstride};
-    const VkDescriptorSet ds = set(gemm_, {{w.buf, w_size},
-                                           {xq.buf, size_t(rows) * K},
-                                           {sx.buf, size_t(rows) * 4},
-                                           {yout.buf, size_t(rows) * N * 4}});
-    dispatch(gemm_, ds, pcg, uint32_t(N / kBN), uint32_t((rows + kBM - 1) / kBM));
-    end_submit();
+    const VkDescriptorSet ds = set(s, gemm_, {{w.buf, w_size},
+                                              {xq.buf, size_t(rows) * K},
+                                              {sx.buf, size_t(rows) * 8},
+                                              {yout.buf, size_t(rows) * N * 4}});
+    dispatch(s, gemm_, ds, pcg, uint32_t(N / kBN), uint32_t((rows + kBM - 1) / kBM));
+    end_submit(s);
   }
 
   struct Bind {
@@ -226,24 +236,27 @@ class Ctx {
     size_t size;
   };
 
-  // Recording of a command buffer: begin(), set() and dispatch() as needed, barrier() between dependent
-  // dispatches, end_submit(), then wait().
-  void begin() {
-    VK_CHECK(vkResetCommandBuffer(cmd_, 0));
+  // Recording of the command buffer of slot s: begin(s), set() and dispatch() as needed, barrier() between dependent
+  // dispatches, end_submit(s), then wait(s). Each command buffer starts after the shader writes of the ones
+  // submitted before it (they share the GPU's scratch buffers).
+  void begin(int s) {
+    VkCommandBuffer cmd = cmds_[s].cmd;
+    VK_CHECK(vkResetCommandBuffer(cmd, 0));
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    VK_CHECK(vkBeginCommandBuffer(cmd_, &bi));
+    VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
+    barrier(s);
   }
 
-  // A descriptor set of the buffers of p's bindings, freed by wait().
-  VkDescriptorSet set(const Pipe& p, const std::vector<Bind>& binds) {
+  // A descriptor set of the buffers of p's bindings, freed by wait(s).
+  VkDescriptorSet set(int s, const Pipe& p, const std::vector<Bind>& binds) {
     VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     dai.descriptorPool = dpool_;
     dai.descriptorSetCount = 1;
     dai.pSetLayouts = &p.dsl;
     VkDescriptorSet ds;
     VK_CHECK(vkAllocateDescriptorSets(dev_, &dai, &ds));
-    sets_.push_back(ds);
+    cmds_[s].sets.push_back(ds);
     std::vector<VkDescriptorBufferInfo> infos(binds.size());
     std::vector<VkWriteDescriptorSet> writes(binds.size());
     for (size_t i = 0; i < binds.size(); ++i) {
@@ -259,40 +272,43 @@ class Ctx {
     return ds;
   }
 
-  void dispatch(const Pipe& p, VkDescriptorSet ds, const void* pc, uint32_t gx, uint32_t gy, uint32_t gz = 1) {
-    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
-    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &ds, 0, nullptr);
-    vkCmdPushConstants(cmd_, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, p.pc_size, pc);
-    vkCmdDispatch(cmd_, gx, gy, gz);
+  void dispatch(int s, const Pipe& p, VkDescriptorSet ds, const void* pc, uint32_t gx, uint32_t gy, uint32_t gz = 1) {
+    VkCommandBuffer cmd = cmds_[s].cmd;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &ds, 0, nullptr);
+    vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, p.pc_size, pc);
+    vkCmdDispatch(cmd, gx, gy, gz);
   }
 
   // The writes of the previous dispatches visible to the next ones.
-  void barrier() {
+  void barrier(int s) {
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb,
-                         0, nullptr, 0, nullptr);
+    vkCmdPipelineBarrier(cmds_[s].cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                         1, &mb, 0, nullptr, 0, nullptr);
   }
 
-  void end_submit() {
+  void end_submit(int s) {
+    VkCommandBuffer cmd = cmds_[s].cmd;
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr,
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr,
                          0, nullptr);
-    VK_CHECK(vkEndCommandBuffer(cmd_));
+    VK_CHECK(vkEndCommandBuffer(cmd));
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
-    si.pCommandBuffers = &cmd_;
-    VK_CHECK(vkQueueSubmit(queue_, 1, &si, fence_));
+    si.pCommandBuffers = &cmd;
+    VK_CHECK(vkQueueSubmit(queue_, 1, &si, cmds_[s].fence));
   }
 
-  void wait() {
-    const VkResult r = vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX);
-    vkResetFences(dev_, 1, &fence_);
-    vkFreeDescriptorSets(dev_, dpool_, uint32_t(sets_.size()), sets_.data());
-    sets_.clear();
+  void wait(int s) {
+    Cmd& c = cmds_[s];
+    const VkResult r = vkWaitForFences(dev_, 1, &c.fence, VK_TRUE, UINT64_MAX);
+    vkResetFences(dev_, 1, &c.fence);
+    if (!c.sets.empty()) vkFreeDescriptorSets(dev_, dpool_, uint32_t(c.sets.size()), c.sets.data());
+    c.sets.clear();
     VK_CHECK(r);
   }
 
@@ -342,24 +358,26 @@ class Ctx {
   VkQueue queue_ = VK_NULL_HANDLE;
   uint32_t qfam_ = 0, memtype_ = 0;
   VkCommandPool pool_ = VK_NULL_HANDLE;
-  VkCommandBuffer cmd_ = VK_NULL_HANDLE;
-  VkFence fence_ = VK_NULL_HANDLE;
+  struct Cmd {
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> sets;
+  };
+  Cmd cmds_[kSlots];
   VkDescriptorPool dpool_ = VK_NULL_HANDLE;
-  std::vector<VkDescriptorSet> sets_;
-  Pipe gemm_, attn_qk_, attn_norm_, attn_pv_, attn_out_;
+  Pipe gemm_, gemv_, attn_qk_, attn_norm_, attn_pv_, attn_out_;
   std::string name_;
   size_t max_range_ = 0;
   bool bda_ = false;
 };
 
-std::mutex g_mutex;
+// Recursive: releasing a slot can free an output tensor, whose deleter (release_out) locks it too.
+std::recursive_mutex g_mutex;
 Ctx* g_ctx = nullptr;
 bool g_failed = false;
 // The adopted weights by the address of their mapped memory.
 std::unordered_map<const void*, Buf> g_weights;
 size_t g_weight_bytes = 0;
-// Scratch buffers: the activations quantized to int8 and their scales.
-Buf g_xq, g_sx;
 // The outputs: Vulkan buffers that the returned tensors own, reused when the tensors are freed (by the address of
 // their memory), so that the GPU writes the results where PyTorch reads them.
 std::unordered_map<const void*, Buf> g_out_used;
@@ -372,19 +390,75 @@ void parallel_copy(void* dst, const void* src, size_t n) {
   });
 }
 
-// The output of an attention() with async = true, still running on the GPU: attention_wait() copies it there.
-char* g_pending_out = nullptr;
-size_t g_pending_bytes = 0;
-// The staging buffer of the attention output (bf16), see attention().
-Buf g_aout;
+// The work on the GPU, in slots of a command buffer each (Ctx::kSlots), so that several can be in flight: the CPU
+// prepares the next while the GPU computes the previous (prefill pipelined over two halves of a chunk, see
+// frame_prefill.py). Each slot has the buffers that the CPU writes for its work, and a ticket by which the caller
+// collects the result. The buffers that only the GPU uses (the attention's probabilities) are shared: the command
+// buffers run one after another.
+struct Slot {
+  int64_t ticket = 0;  // 0: free
+  bool inflight = false;
+  Buf xq, sx;                // the activations quantized to uint8, and their scales and zero points
+  Buf aq, asq, aqs, ka, aout;  // the attention's quantized queries, their scales and sums, the key addresses, output
+  at::Tensor y;              // the output of a linear layer
+  at::Tensor x, w;           // its input and weight, if the CPU computes its last rows (from row mg, see linear_result)
+  int64_t mg = 0;
+  char* out = nullptr;       // the attention output, copied there from aout when complete
+  size_t out_bytes = 0;
+};
+Slot g_slots[Ctx::kSlots];
+int64_t g_next_ticket = 1;
+// The ticket of an attention() with async = true, completed by attention_wait().
+int64_t g_attn_ticket = 0;
 
-// Wait for the attention() still running on the GPU, if any, and copy its output. Called with g_mutex held, before
-// anything else uses the command buffer.
+// A free slot with a new ticket (g_mutex held).
+int acquire() {
+  for (int s = 0; s < Ctx::kSlots; ++s)
+    if (g_slots[s].ticket == 0) {
+      g_slots[s].ticket = g_next_ticket++;
+      return s;
+    }
+  throw std::runtime_error("frame_vk: all command buffers are in use");
+}
+
+// Wait for the slot's work and copy the attention output, if any.
+void complete(int s) {
+  Slot& sl = g_slots[s];
+  if (!sl.inflight) return;
+  g_ctx->wait(s);
+  sl.inflight = false;
+  if (sl.out) {
+    parallel_copy(sl.out, sl.aout.ptr, sl.out_bytes);
+    sl.out = nullptr;
+  }
+}
+
+void release_slot(int s) {
+  complete(s);
+  g_slots[s].ticket = 0;
+  g_slots[s].y = at::Tensor();
+  g_slots[s].x = at::Tensor();
+  g_slots[s].w = at::Tensor();
+}
+
+int slot_of(int64_t ticket) {
+  for (int s = 0; s < Ctx::kSlots; ++s)
+    if (g_slots[s].ticket == ticket) return s;
+  throw std::runtime_error("frame_vk: unknown ticket " + std::to_string(ticket));
+}
+
+// Grow a buffer that the GPU work in flight may use, after that work.
+void reserve_shared(Buf& b, size_t size) {
+  if (b.size >= size) return;
+  for (int s = 0; s < Ctx::kSlots; ++s) complete(s);
+  g_ctx->reserve(b, size);
+}
+
+// Wait for the attention() still running on the GPU, if any, and copy its output (g_mutex held).
 void finish_attention() {
-  if (!g_pending_out) return;
-  g_ctx->wait();
-  parallel_copy(g_pending_out, g_aout.ptr, g_pending_bytes);
-  g_pending_out = nullptr;
+  if (!g_attn_ticket) return;
+  release_slot(slot_of(g_attn_ticket));
+  g_attn_ticket = 0;
 }
 
 int64_t env_int(const char* name, int64_t dflt) {
@@ -402,6 +476,45 @@ bool debug() {
   static const bool v = env_int("FRAME_VK_DEBUG", 0) != 0;
   return v;
 }
+
+// FRAME_VK_GEMV_MIN_MB > 0: weights of at least this size that are larger than maxStorageBufferRange (the lm_head)
+// are adopted into Vulkan memory with a device address, and their products with a few rows (decoding and speculative
+// steps) are shared between the GPU (gemv_q4.comp) and KleidiAI on the CPU, which then read the weights from memory
+// at the same time. Off by default: alone, the GPU reads the lm_head faster (3 rows: 7.2 vs 9.5 ms), but in the
+// server it idles between the decoding steps at its lowest clock, and the logits took 21 instead of 12 ms (README.md).
+int64_t gemv_min_bytes() {
+  static const int64_t v = env_int("FRAME_VK_GEMV_MIN_MB", 0) << 20;
+  return v;
+}
+
+// Percentage of the rows of such a product that KleidiAI computes on the CPU.
+int64_t gemv_cpu_share() {
+  static const int64_t v = env_int("FRAME_VK_GEMV_CPU_SHARE", 30);
+  return v;
+}
+
+// FRAME_VK_STATS=n: every n GPU calls, log where the time of the prompt chunks went (the GEMMs and attention on the
+// GPU, waiting for them, and the CPU's own work between the calls).
+struct Stats {
+  using Clock = std::chrono::steady_clock;
+  int64_t every = env_int("FRAME_VK_STATS", 0), calls = 0;
+  Clock::time_point first;
+  double linear = 0, wait = 0, quant = 0, cpu = 0, attn = 0, attn_wait = 0;
+  static double since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
+  void call() {
+    if (calls++ == 0) first = Clock::now();
+  }
+  void maybe_log() {
+    if (calls < every) return;
+    const double wall = since(first);
+    fprintf(stderr,
+            "frame_vk stats: %lld calls in %.3f s: GEMMs %.3f s (quantizing %.3f, CPU share %.3f, waiting %.3f), "
+            "attention %.3f s (waiting %.3f), elsewhere %.3f s\n",
+            static_cast<long long>(calls), wall, linear, quant, cpu, wait, attn, attn_wait, wall - linear - attn);
+    *this = Stats();
+  }
+};
+Stats g_stats;
 
 // Percentage of the rows that KleidiAI computes on the CPU while the GPU computes the others. 20 % was fastest
 // (README.md): prompts +16 % at 2k tokens and +8 % at 16k against 0 %, while 25-30 % were slower at 16k.
@@ -425,7 +538,7 @@ Ctx* ctx() {
 }
 
 void release_out(void* ptr) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
   auto it = g_out_used.find(ptr);
   if (it == g_out_used.end()) return;
   g_out_free.push_back(it->second);
@@ -457,7 +570,7 @@ at::Tensor out_tensor(int64_t M, int64_t N, const at::TensorOptions& options, Bu
 }
 
 void release(void* ptr) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
   auto it = g_weights.find(ptr);
   if (it == g_weights.end()) return;
   g_weight_bytes -= it->second.size;
@@ -480,13 +593,16 @@ bool has_bias(const at::Tensor& w) {
 }
 
 at::Tensor adopt(const at::Tensor& w) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
   Ctx* c = ctx();
-  if (!c || !w.is_contiguous() || w.device().type() != at::kCPU || size_t(w.nbytes()) > c->max_range()) return w;
+  if (!c || !w.is_contiguous() || w.device().type() != at::kCPU) return w;
+  // Larger than a binding can be: only for gemv_q4.comp, which reads it by address.
+  const bool big = size_t(w.nbytes()) > c->max_range();
+  if (big && (!c->has_attention() || gemv_min_bytes() <= 0 || int64_t(w.nbytes()) < gemv_min_bytes())) return w;
   if (has_bias(w)) return w;  // gemm_q4.comp does not add the bias (Gemma has none)
   Buf b;
   try {
-    b = c->alloc(w.nbytes());
+    b = c->alloc(w.nbytes(), big);
   } catch (const std::exception& e) {
     fprintf(stderr, "frame_vk: weight stays on the CPU: %s\n", e.what());
     return w;
@@ -494,33 +610,43 @@ at::Tensor adopt(const at::Tensor& w) {
   memcpy(b.ptr, w.data_ptr(), w.nbytes());
   g_weights[b.ptr] = b;
   g_weight_bytes += b.size;
-  if (debug()) fprintf(stderr, "frame_vk: adopted %zu bytes, %zu MiB in all\n", b.size, g_weight_bytes >> 20);
+  if (debug() || big)
+    fprintf(stderr, "frame_vk: adopted %zu bytes%s, %zu MiB in all\n", b.size, big ? " for the GEMV" : "",
+            g_weight_bytes >> 20);
   return at::from_blob(b.ptr, w.sizes(), w.strides(), [](void* p) { release(p); }, w.options());
 }
 
-// Quantize rows x K float32 activations per row to int8 with a scale (absmax / 127) for gemm_q4.comp, stored with an
-// offset of 128 as uint8 for the dot products of mixed signedness: xq = round(x / scale) + 128. Done by the CPU while
-// copying them into Vulkan memory, which moves a quarter of the bytes of the float32 values.
+// Quantize rows x K float32 activations per row to uint8 with a scale and a zero point for gemm_q4.comp (asymmetric,
+// like KleidiAI's qai8dx activations: the range from min(x, 0) to max(x, 0) in 255 steps, x = scale * (xq - zero)),
+// stored in sx as (scale, zero) per row. Done by the CPU while copying them into Vulkan memory, which moves a quarter
+// of the bytes of the float32 values. The symmetric int8 of the first version (absmax / 127) lost a bit of the range
+// of skewed rows such as the GELU outputs: the KL divergence of prompts with all rows on the GPU was twice the noise
+// floor (README.md).
 void quantize_rows(const float* x, int64_t rows, int64_t K, uint8_t* xq, float* sx) {
   at::parallel_for(0, rows, 8, [&](int64_t r0, int64_t r1) {
     for (int64_t r = r0; r < r1; ++r) {
       const float* xr = x + r * K;
-      float32x4_t m = vdupq_n_f32(0.0f);
-      for (int64_t k = 0; k < K; k += 4) m = vmaxq_f32(m, vabsq_f32(vld1q_f32(xr + k)));
-      const float amax = vmaxvq_f32(m);
-      const float scale = amax > 0.0f ? amax / 127.0f : 1.0f;
-      sx[r] = scale;
+      float32x4_t lo4 = vdupq_n_f32(0.0f), hi4 = vdupq_n_f32(0.0f);
+      for (int64_t k = 0; k < K; k += 4) {
+        const float32x4_t v = vld1q_f32(xr + k);
+        lo4 = vminq_f32(lo4, v);
+        hi4 = vmaxq_f32(hi4, v);
+      }
+      const float lo = vminvq_f32(lo4), hi = vmaxvq_f32(hi4);
+      const float scale = hi > lo ? (hi - lo) / 255.0f : 1.0f;
+      const float zero = std::min(255.0f, std::max(0.0f, std::nearbyint(-lo / scale)));
+      sx[2 * r] = scale;
+      sx[2 * r + 1] = zero;
       const float32x4_t inv = vdupq_n_f32(1.0f / scale);
-      const int32x4_t lo = vdupq_n_s32(-127), hi = vdupq_n_s32(127);
+      const int32x4_t z = vdupq_n_s32(int32_t(zero));
       uint8_t* qr = xq + r * K;
       for (int64_t k = 0; k < K; k += 16) {
         int16x8_t h[2];
         for (int t = 0; t < 2; ++t) {
-          // round to nearest, ties to even, like the CPU path's int8 quantization
-          const int32x4_t a = vminq_s32(hi, vmaxq_s32(lo, vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + k + 8 * t), inv))));
-          const int32x4_t b =
-              vminq_s32(hi, vmaxq_s32(lo, vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + k + 8 * t + 4), inv))));
-          h[t] = vaddq_s16(vcombine_s16(vmovn_s32(a), vmovn_s32(b)), vdupq_n_s16(128));
+          // round to nearest, ties to even
+          const int32x4_t a = vaddq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + k + 8 * t), inv)), z);
+          const int32x4_t b = vaddq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + k + 8 * t + 4), inv)), z);
+          h[t] = vcombine_s16(vqmovn_s32(a), vqmovn_s32(b));
         }
         vst1q_u8(qr + k, vcombine_u8(vqmovun_s16(h[0]), vqmovun_s16(h[1])));
       }
@@ -528,17 +654,88 @@ void quantize_rows(const float* x, int64_t rows, int64_t K, uint8_t* xq, float* 
   });
 }
 
+constexpr int64_t kGemvMaxRows = 4, kGemvMaxK = 2560;  // those of gemv_q4.comp
+
+// x (M x K, M <= kGemvMaxRows) times a weight adopted for the GEMV (big): the GPU computes the first blocks of
+// 8 rows of the weight, KleidiAI the last FRAME_VK_GEMV_CPU_SHARE percent of them meanwhile.
+at::Tensor gemv(const at::Tensor& x, const at::Tensor& w, const Buf& big, int64_t K, int64_t N) {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  Ctx& c = *g_ctx;
+  const int64_t M = x.size(0), nb = N / 8, wstride = block_stride(K);
+  const int64_t nb_cpu = std::min(nb, nb * gemv_cpu_share() / 100), nb_gpu = nb - nb_cpu;
+  const at::Tensor xc = x.contiguous();
+  if (nb_gpu == 0) return at::_dyn_quant_matmul_4bit(xc, w, kGroup, K, N);
+  const int s = acquire();
+  Slot& sl = g_slots[s];
+  Buf ybuf;
+  at::Tensor y = out_tensor(M, N, x.options(), ybuf);
+  c.reserve(sl.xq, size_t(kGemvMaxRows) * K);
+  c.reserve(sl.sx, size_t(kGemvMaxRows) * 8);
+  quantize_rows(xc.data_ptr<float>(), M, K, static_cast<uint8_t*>(sl.xq.ptr), static_cast<float*>(sl.sx.ptr));
+  c.begin(s);
+  struct {
+    uint64_t waddr;
+    uint32_t M, N, K, wstride, nblocks;
+  } pc{big.addr, uint32_t(M), uint32_t(N), uint32_t(K), uint32_t(wstride), uint32_t(nb_gpu)};
+  const VkDescriptorSet ds =
+      c.set(s, c.gemv(), {{sl.xq.buf, size_t(M) * K}, {sl.sx.buf, size_t(M) * 8}, {ybuf.buf, size_t(M) * N * 4}});
+  c.dispatch(s, c.gemv(), ds, &pc, uint32_t((nb_gpu + 7) / 8), 1);
+  c.end_submit(s);
+  sl.inflight = true;
+  if (nb_cpu) {
+    // The last blocks of the packed weight are a packed weight of their own.
+    const at::Tensor wb = w.view(at::kByte).reshape({-1});
+    const at::Tensor tail = wb.narrow(0, nb_gpu * wstride, nb_cpu * wstride);
+    y.slice(1, nb_gpu * 8).copy_(at::_dyn_quant_matmul_4bit(xc, tail, kGroup, K, nb_cpu * 8));
+  }
+  release_slot(s);
+  return y;
+}
+
+// The Vulkan buffer of w if the GPU can multiply x (M x K float32) by it: M >= min_rows, KleidiAI's layout with the
+// group size of gemm_q4.comp, and w adopted (not for the GEMV only); else a buffer without a handle.
+Buf gpu_weight(const at::Tensor& x2, const at::Tensor& w, int64_t group_size, int64_t K, int64_t N, int64_t min_rows) {
+  Buf wbuf;
+  if (x2.size(0) >= min_rows && g_ctx && group_size == kGroup && x2.scalar_type() == at::kFloat && N % kBN == 0 &&
+      K % kGroup == 0 && w.nbytes() == size_t(N / 8 * block_stride(K))) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    auto it = g_weights.find(w.data_ptr());
+    if (it != g_weights.end() && it->second.addr == 0) wbuf = it->second;
+  }
+  return wbuf;
+}
+
+// Start x2 * w^T on the GPU in a new slot, for the first rows of x2 if the CPU computes the others (cpu_pct percent
+// of them, see linear()); the result goes to sl.y (g_mutex held, the rows fit in one buffer).
+int start_linear(const at::Tensor& xc, const at::Tensor& w, const Buf& wbuf, int64_t K, int64_t N, int64_t mg) {
+  Ctx& c = *g_ctx;
+  const int s = acquire();
+  Slot& sl = g_slots[s];
+  Buf ybuf;
+  sl.y = out_tensor(xc.size(0), N, xc.options(), ybuf);
+  c.reserve(sl.xq, size_t(mg) * K);
+  c.reserve(sl.sx, size_t(mg) * 8);
+  quantize_rows(xc.data_ptr<float>(), mg, K, static_cast<uint8_t*>(sl.xq.ptr), static_cast<float*>(sl.sx.ptr));
+  c.submit(s, wbuf, w.nbytes(), uint32_t(mg), uint32_t(N), uint32_t(K), uint32_t(block_stride(K)), sl.xq, sl.sx, ybuf);
+  sl.inflight = true;
+  return s;
+}
+
 at::Tensor linear(const at::Tensor& x, const at::Tensor& w, int64_t group_size, int64_t in_features,
                   int64_t out_features) {
   const int64_t K = in_features, N = out_features;
   const at::Tensor x2 = x.reshape({-1, K});
   const int64_t M = x2.size(0);
-  Buf wbuf;
-  if (M >= min_tokens() && g_ctx && group_size == kGroup && x.scalar_type() == at::kFloat && N % kBN == 0 &&
-      K % kGroup == 0 && w.nbytes() == size_t(N / 8 * block_stride(K))) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    auto it = g_weights.find(w.data_ptr());
-    if (it != g_weights.end()) wbuf = it->second;
+  const Buf wbuf = gpu_weight(x2, w, group_size, K, N, min_tokens());
+  if (M <= kGemvMaxRows && g_ctx && group_size == kGroup && x.scalar_type() == at::kFloat && K % kGroup == 0 &&
+      K <= kGemvMaxK && N % 8 == 0 && w.nbytes() == size_t(N / 8 * block_stride(K))) {
+    Buf big;
+    {
+      std::lock_guard<std::recursive_mutex> lock(g_mutex);
+      auto it = g_weights.find(w.data_ptr());
+      if (it != g_weights.end()) big = it->second;
+    }
+    if (big.addr != 0) return gemv(x2, w, big, K, N);
   }
   if (debug()) {
     static int calls = 0;
@@ -552,52 +749,100 @@ at::Tensor linear(const at::Tensor& x, const at::Tensor& w, int64_t group_size, 
     return at::_dyn_quant_matmul_4bit(x2.to(at::kFloat), w, group_size, K, N);
   }
 
-  std::lock_guard<std::mutex> lock(g_mutex);
-  finish_attention();
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  const auto t0 = Stats::Clock::now();
+  g_stats.call();
   Ctx& c = *g_ctx;
   const at::Tensor xc = x2.contiguous();
-  const float* src = xc.data_ptr<float>();
-  const int64_t wstride = block_stride(K);
   if (size_t(M) * std::max(N, K) * 4 <= c.max_range()) {
-    Buf ybuf;
-    at::Tensor y = out_tensor(M, N, x.options(), ybuf);
     // KleidiAI computes the last rows on the CPU (FRAME_VK_CPU_SHARE) while the GPU computes the others.
     int64_t mg = M - M * cpu_share() / 100;
     mg = std::min(M, std::max<int64_t>(kBM, (mg + 31) / 32 * 32));
-    c.reserve(g_xq, size_t(mg) * K);
-    c.reserve(g_sx, size_t(mg) * 4);
-    quantize_rows(src, mg, K, static_cast<uint8_t*>(g_xq.ptr), static_cast<float*>(g_sx.ptr));
-    c.submit(wbuf, w.nbytes(), uint32_t(mg), uint32_t(N), uint32_t(K), uint32_t(wstride), g_xq, g_sx, ybuf);
+    const int s = start_linear(xc, w, wbuf, K, N, mg);
+    const auto t1 = Stats::Clock::now();
+    at::Tensor y = g_slots[s].y;
     if (mg < M) {
       y.slice(0, mg).copy_(at::_dyn_quant_matmul_4bit(xc.slice(0, mg), w, group_size, K, N));
     }
-    c.wait();
+    const auto t2 = Stats::Clock::now();
+    release_slot(s);
+    if (g_stats.every) {
+      g_stats.quant += std::chrono::duration<double>(t1 - t0).count();
+      g_stats.cpu += std::chrono::duration<double>(t2 - t1).count();
+      g_stats.wait += Stats::since(t2);
+      g_stats.linear += Stats::since(t0);
+      g_stats.maybe_log();
+    }
     return y;
   }
   // Too large for one buffer: in chunks of rows, copying the results.
   at::Tensor y = at::empty({M, N}, x.options());
   int64_t chunk = std::min<int64_t>(M, int64_t(c.max_range()) / (std::max(N, K) * 4));
   chunk = std::max<int64_t>(kBM, chunk / kBM * kBM);
-  c.reserve(g_xq, size_t(chunk) * K);
-  c.reserve(g_sx, size_t(chunk) * 4);
-  c.reserve(g_yout, size_t(chunk) * N * 4);
+  const int s = acquire();
+  Slot& sl = g_slots[s];
+  c.reserve(sl.xq, size_t(chunk) * K);
+  c.reserve(sl.sx, size_t(chunk) * 8);
+  reserve_shared(g_yout, size_t(chunk) * N * 4);
+  const float* src = xc.data_ptr<float>();
   char* dst = static_cast<char*>(y.data_ptr());
   for (int64_t m0 = 0; m0 < M; m0 += chunk) {
     const int64_t rows = std::min(chunk, M - m0);
-    quantize_rows(src + m0 * K, rows, K, static_cast<uint8_t*>(g_xq.ptr), static_cast<float*>(g_sx.ptr));
-    c.submit(wbuf, w.nbytes(), uint32_t(rows), uint32_t(N), uint32_t(K), uint32_t(wstride), g_xq, g_sx, g_yout);
-    c.wait();
+    quantize_rows(src + m0 * K, rows, K, static_cast<uint8_t*>(sl.xq.ptr), static_cast<float*>(sl.sx.ptr));
+    c.submit(s, wbuf, w.nbytes(), uint32_t(rows), uint32_t(N), uint32_t(K), uint32_t(block_stride(K)), sl.xq, sl.sx,
+             g_yout);
+    sl.inflight = true;
+    complete(s);
     parallel_copy(dst + m0 * N * 4, g_yout.ptr, size_t(rows) * N * 4);
   }
+  release_slot(s);
+  return y;
+}
+
+// The asynchronous linear() for the pipelined prefill (frame_prefill.py): returns a ticket for linear_result(), or
+// 0 if the GPU cannot compute it (then the caller computes it on the CPU). The GPU computes the first rows, and
+// linear_result() the last cpu_pct percent of them with KleidiAI before it waits for the GPU: the CPU then does
+// that while it would otherwise wait.
+int64_t linear_submit(const at::Tensor& x, const at::Tensor& w, int64_t group_size, int64_t in_features,
+                      int64_t out_features, int64_t cpu_pct) {
+  const int64_t K = in_features, N = out_features;
+  const at::Tensor x2 = x.reshape({-1, K});
+  const Buf wbuf = gpu_weight(x2, w, group_size, K, N, 1);
+  if (wbuf.buf == VK_NULL_HANDLE) return 0;
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  const int64_t M = x2.size(0);
+  if (size_t(M) * std::max(N, K) * 4 > g_ctx->max_range()) return 0;
+  const at::Tensor xc = x2.contiguous();
+  int64_t mg = M;
+  if (cpu_pct > 0 && M >= 2 * kBM) mg = std::min(M, std::max<int64_t>(kBM, (M - M * cpu_pct / 100 + 31) / 32 * 32));
+  Slot& sl = g_slots[start_linear(xc, w, wbuf, K, N, mg)];
+  sl.mg = mg;
+  if (mg < M) {
+    sl.x = xc;
+    sl.w = w;
+  }
+  return sl.ticket;
+}
+
+at::Tensor linear_result(int64_t ticket) {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  const int s = slot_of(ticket);
+  Slot& sl = g_slots[s];
+  at::Tensor y = sl.y;
+  if (sl.x.defined()) {
+    const int64_t K = sl.x.size(1), N = y.size(1);
+    y.slice(0, sl.mg).copy_(at::_dyn_quant_matmul_4bit(sl.x.slice(0, sl.mg), sl.w, kGroup, K, N));
+  }
+  release_slot(s);
   return y;
 }
 
 // The KV cache (frame_vk.kv_buffer) and the scratch buffers of attention().
 std::vector<Buf> g_kv;
-Buf g_aq, g_asq, g_ka, g_p, g_mt, g_lt, g_ps, g_invl, g_opart;
+Buf g_p, g_mt, g_lt, g_ps, g_invl, g_opart;
 
 void release_kv(void* ptr) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
   for (size_t i = 0; i < g_kv.size(); ++i)
     if (g_kv[i].ptr == ptr) {
       g_ctx->free(g_kv[i]);
@@ -608,7 +853,7 @@ void release_kv(void* ptr) {
 
 // vLLM's KV cache (allocate_kv_cache): size bytes of zeroed int8 in Vulkan memory that the GPU reads by address.
 at::Tensor kv_buffer(int64_t size) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
   Ctx* c = ctx();
   if (c && c->has_attention()) {
     try {
@@ -624,11 +869,11 @@ at::Tensor kv_buffer(int64_t size) {
   return at::zeros({size}, at::TensorOptions().dtype(at::kChar));
 }
 
-// Quantize the query rows of KV head h (row r = token r / G, query head h * G + r % G) of T tokens from bf16 to uint8
-// with an offset of 128 and a scale per row (absmax / 127, times the softmax scale) for attn_qk.comp: xq is
-// [Hkv][T * G][D], sq [Hkv][T * G].
+// Quantize the query rows of KV head h (row r = token r / G, query head h * G + r % G) of T tokens from bf16 to int8
+// with a scale per row (absmax / 127, times the softmax scale) for attn_qk.comp: xq is [Hkv][T * G][D], sq and qs (the
+// sum of the row's int8 values) [Hkv][T * G].
 void quantize_query(const at::Tensor& q, int64_t t0, int64_t T, int64_t Hkv, int64_t G, int64_t D, float scale,
-                    uint8_t* xq, float* sq) {
+                    int8_t* xq, float* sq, int32_t* qs) {
   const int64_t rows = T * G, s0 = q.stride(0), s1 = q.stride(1);
   const auto* base = static_cast<const uint16_t*>(q.data_ptr());
   at::parallel_for(0, Hkv * rows, 16, [&](int64_t a, int64_t b) {
@@ -639,17 +884,20 @@ void quantize_query(const at::Tensor& q, int64_t t0, int64_t T, int64_t Hkv, int
       for (int64_t d = 0; d < D; d += 4)
         m = vmaxq_f32(m, vabsq_f32(vreinterpretq_f32_u32(vshll_n_u16(vld1_u16(x + d), 16))));
       const float amax = vmaxvq_f32(m);
-      const float qs = amax > 0.0f ? amax / 127.0f : 1.0f;
-      sq[idx] = qs * scale;
-      const float32x4_t inv = vdupq_n_f32(1.0f / qs);
-      uint8_t* dst = xq + idx * D;
+      const float qscale = amax > 0.0f ? amax / 127.0f : 1.0f;
+      sq[idx] = qscale * scale;
+      const float32x4_t inv = vdupq_n_f32(1.0f / qscale);
+      int8_t* dst = xq + idx * D;
+      int32x4_t sum = vdupq_n_s32(0);
       for (int64_t d = 0; d < D; d += 8) {
         const uint16x8_t v = vld1q_u16(x + d);
         const int32x4_t lo = vcvtnq_s32_f32(vmulq_f32(vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(v), 16)), inv));
         const int32x4_t hi = vcvtnq_s32_f32(vmulq_f32(vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(v), 16)), inv));
-        const int16x8_t h16 = vaddq_s16(vcombine_s16(vqmovn_s32(lo), vqmovn_s32(hi)), vdupq_n_s16(128));
-        vst1_u8(dst + d, vqmovun_s16(h16));
+        const int8x8_t q8 = vqmovn_s16(vcombine_s16(vqmovn_s32(lo), vqmovn_s32(hi)));
+        vst1_s8(dst + d, q8);
+        sum = vpadalq_s16(sum, vmovl_s8(q8));
       }
+      qs[idx] = vaddvq_s32(sum);
     }
   });
 }
@@ -665,135 +913,200 @@ int64_t attn_scratch_bytes() {
   return v;
 }
 
-// Attention of query [T, Hq, D] (bf16) over the int8 KV cache of vllm-frame's cpu_attn_quant (key_cache and
-// value_cache [blocks, Hkv, block_size, D + 4], in a kv_buffer) into output (bf16, T x Hq x D contiguous), for the
-// sequences of query_start_loc, seq_lens and block_table (causal, a sliding window if > 0). Returns false without
-// computing anything if the GPU cannot do it (then vLLM's CPU kernel does): no GPU, too few tokens
-// (FRAME_VK_ATTN_MIN_TOKENS), a softcap, another dtype or layout. With async, the last sequence is still running on
-// the GPU on return, so that the CPU can compute something else meanwhile, and attention_wait() completes it.
+// Whether the GPU can compute the attention of query [T, Hq, D] (bf16) over the int8 KV cache of vllm-frame's
+// cpu_attn_quant (key_cache and value_cache [blocks, Hkv, block_size, D + 4], in a kv_buffer) into output (bf16,
+// T x Hq x D contiguous): a GPU, enough tokens (FRAME_VK_ATTN_MIN_TOKENS), no softcap, these dtypes and layouts.
+bool attention_ok(const at::Tensor& query, const at::Tensor& key_cache, const at::Tensor& value_cache,
+                  const at::Tensor& output, const at::Tensor& query_start_loc, const at::Tensor& seq_lens,
+                  const at::Tensor& block_table, double softcap, int64_t min_tokens) {
+  const int64_t T = query.size(0), Hq = query.size(1), D = query.size(2);
+  const int64_t Hkv = key_cache.size(1), bs = key_cache.size(2);
+  return g_ctx && g_ctx->has_attention() && T >= min_tokens && softcap == 0.0 &&
+         query.scalar_type() == at::kBFloat16 && output.scalar_type() == at::kBFloat16 &&
+         key_cache.scalar_type() == at::kChar && value_cache.scalar_type() == at::kChar && query.stride(2) == 1 &&
+         output.is_contiguous() && output.numel() == T * Hq * D && D % 64 == 0 && key_cache.size(3) == D + 4 &&
+         bs % 16 == 0 && Hq % Hkv == 0 && key_cache.strides() == value_cache.strides() &&
+         query_start_loc.scalar_type() == at::kInt && seq_lens.scalar_type() == at::kInt &&
+         block_table.scalar_type() == at::kInt && block_table.stride(1) == 1;
+}
+
+// The Vulkan buffer of the KV cache that key_cache is in, or nullptr (g_mutex held).
+const Buf* kv_buf(const at::Tensor& key_cache) {
+  const char* kptr = static_cast<const char*>(key_cache.data_ptr());
+  for (const Buf& b : g_kv)
+    if (kptr >= static_cast<const char*>(b.ptr) && kptr < static_cast<const char*>(b.ptr) + b.size) return &b;
+  return nullptr;
+}
+
+// Start the attention of sequence i (see attention()) on the GPU in a new slot, which copies the output when
+// complete (g_mutex held).
+int start_attention(const at::Tensor& query, const at::Tensor& key_cache, const at::Tensor& value_cache,
+                    at::Tensor& output, const at::Tensor& query_start_loc, const at::Tensor& seq_lens,
+                    const at::Tensor& block_table, double scale, int64_t sliding_window, const Buf& kv, int64_t i) {
+  const int64_t Hq = query.size(1), D = query.size(2);
+  const int64_t Hkv = key_cache.size(1), bs = key_cache.size(2);
+  const char* kptr = static_cast<const char*>(key_cache.data_ptr());
+  const int64_t voff = static_cast<const char*>(value_cache.data_ptr()) - kptr;
+  Ctx& c = *g_ctx;
+  const int64_t G = Hq / Hkv, gbytes = 16 * (D + 4);
+  const VkDeviceAddress kbase = kv.addr + uint64_t(kptr - static_cast<const char*>(kv.ptr));
+  const int32_t* qsl = query_start_loc.data_ptr<int32_t>();
+  const int32_t* bt = block_table.data_ptr<int32_t>();
+  const int64_t t0 = qsl[i], Ti = qsl[i + 1] - qsl[i], L = seq_lens.data_ptr<int32_t>()[i], p0 = L - Ti;
+  const int s = acquire();
+  Slot& sl = g_slots[s];
+  // The keys from k0 (the window of the first token, a multiple of 64) to the end of the sequence.
+  const int64_t k0 = sliding_window > 0 ? std::max<int64_t>(0, p0 - sliding_window + 1) / 64 * 64 : 0;
+  const int64_t Lk = L - k0, Lkpad = (Lk + 63) / 64 * 64, ngroups = Lkpad / 16;
+  // The address of each group of 16 keys of KV head 0 (the padding repeats the last one).
+  c.reserve(sl.ka, size_t(ngroups) * 8);
+  auto* ka = static_cast<uint64_t*>(sl.ka.ptr);
+  const int32_t* bti = bt + i * block_table.stride(0);
+  for (int64_t g = 0; g < ngroups; ++g) {
+    const int64_t j = std::min(k0 + g * 16, L - 1);
+    ka[g] = kbase + uint64_t(bti[j / bs]) * key_cache.stride(0) + uint64_t((j % bs) / 16 * gbytes);
+  }
+  const int64_t Rtot = Ti * G;
+  c.reserve(sl.aq, size_t(Hkv * Rtot * D));
+  c.reserve(sl.asq, size_t(Hkv * Rtot * 4));
+  c.reserve(sl.aqs, size_t(Hkv * Rtot * 4));
+  quantize_query(query, t0, Ti, Hkv, G, D, float(scale), static_cast<int8_t*>(sl.aq.ptr),
+                 static_cast<float*>(sl.asq.ptr), static_cast<int32_t*>(sl.aqs.ptr));
+  // Tokens per pass: as many as the scratch of the probabilities holds, in steps of 32.
+  const int64_t per_token = Hkv * G * Lkpad;
+  int64_t Tc = std::max<int64_t>(32, attn_scratch_bytes() / per_token / 32 * 32);
+  Tc = std::min(Tc, Ti);
+  const int64_t R = Tc * G;
+  // Split the keys of P @ V so that it has enough workgroups.
+  const int64_t ntiles = Lkpad / 32, wg = D / 64 * ((R + 127) / 128) * Hkv;
+  const int64_t KS = std::max<int64_t>(1, std::min<int64_t>((256 + wg - 1) / wg, ntiles / 16));
+  reserve_shared(g_p, size_t(Hkv * R * Lkpad));
+  reserve_shared(g_mt, size_t(Hkv * R * (Lkpad / 64) * 4));
+  reserve_shared(g_lt, size_t(Hkv * R * (Lkpad / 64) * 4));
+  reserve_shared(g_ps, size_t(Hkv * R * ntiles * 4));
+  reserve_shared(g_invl, size_t(Hkv * R * 4));
+  reserve_shared(g_opart, size_t(KS * Hkv * R * D * 4));
+  c.reserve(sl.aout, size_t(Ti * Hq * D * 2));
+  if (debug()) {
+    static int calls = 0;
+    if (calls++ < 20)
+      fprintf(stderr, "frame_vk: attention T=%lld L=%lld k0=%lld D=%lld window=%lld: %lld tokens per pass, KS=%lld\n",
+              (long long)Ti, (long long)L, (long long)k0, (long long)D, (long long)sliding_window, (long long)Tc,
+              (long long)KS);
+  }
+
+  c.begin(s);
+  const VkDescriptorSet ds_qk = c.set(s, c.attn_qk(), {{sl.aq.buf, sl.aq.size},
+                                                       {sl.asq.buf, sl.asq.size},
+                                                       {sl.ka.buf, sl.ka.size},
+                                                       {g_p.buf, g_p.size},
+                                                       {g_mt.buf, g_mt.size},
+                                                       {g_lt.buf, g_lt.size},
+                                                       {g_ps.buf, g_ps.size},
+                                                       {sl.aqs.buf, sl.aqs.size}});
+  const VkDescriptorSet ds_norm = c.set(
+      s, c.attn_norm(), {{g_mt.buf, g_mt.size}, {g_lt.buf, g_lt.size}, {g_ps.buf, g_ps.size}, {g_invl.buf, g_invl.size}});
+  const VkDescriptorSet ds_pv = c.set(s, c.attn_pv(), {{g_p.buf, g_p.size},
+                                                       {g_ps.buf, g_ps.size},
+                                                       {sl.ka.buf, sl.ka.size},
+                                                       {g_opart.buf, g_opart.size}});
+  const VkDescriptorSet ds_out =
+      c.set(s, c.attn_out(), {{g_opart.buf, g_opart.size}, {g_invl.buf, g_invl.size}, {sl.aout.buf, sl.aout.size}});
+  const uint32_t hstride = uint32_t(key_cache.stride(1)), W = uint32_t(std::max<int64_t>(0, sliding_window));
+  for (int64_t r0 = 0; r0 < Rtot; r0 += R) {
+    const uint32_t Rs = uint32_t(std::min(R, Rtot - r0));
+    const uint32_t pc_qk[12] = {Rs,           uint32_t(r0), uint32_t(Rtot), uint32_t(D), uint32_t(Lk),
+                                uint32_t(Lkpad), uint32_t(k0), uint32_t(p0), W,           uint32_t(G),
+                                hstride,      uint32_t(voff)};
+    c.dispatch(s, c.attn_qk(), ds_qk, pc_qk, uint32_t(Lkpad / 64), (Rs + 127) / 128, uint32_t(Hkv));
+    c.barrier(s);
+    const uint32_t pc_norm[2] = {Rs, uint32_t(Lkpad)};
+    c.dispatch(s, c.attn_norm(), ds_norm, pc_norm, Rs, uint32_t(Hkv));
+    c.barrier(s);
+    const uint32_t pc_pv[7] = {Rs, uint32_t(Lkpad), uint32_t(D), hstride, uint32_t(voff), uint32_t(KS),
+                               uint32_t(Hkv)};
+    c.dispatch(s, c.attn_pv(), ds_pv, pc_pv, uint32_t(D / 64), (Rs + 127) / 128, uint32_t(Hkv * KS));
+    c.barrier(s);
+    const uint32_t pc_out[6] = {Rs, uint32_t(r0), uint32_t(D), uint32_t(KS), uint32_t(Hkv), uint32_t(G)};
+    c.dispatch(s, c.attn_out(), ds_out, pc_out, (Rs * uint32_t(D) / 2 + 255) / 256, uint32_t(Hkv));
+    c.barrier(s);
+  }
+  c.end_submit(s);
+  sl.inflight = true;
+  sl.out = static_cast<char*>(output.data_ptr()) + t0 * Hq * D * 2;
+  sl.out_bytes = size_t(Ti * Hq * D * 2);
+  return s;
+}
+
+// The attention of the sequences of query_start_loc, seq_lens and block_table (causal, a sliding window if > 0), see
+// attention_ok(). Returns false without computing anything if the GPU cannot do it (then vLLM's CPU kernel does).
+// With async, the last sequence is still running on the GPU on return, so that the CPU can compute something else
+// meanwhile, and attention_wait() completes it.
 bool attention(const at::Tensor& query, const at::Tensor& key_cache, const at::Tensor& value_cache,
                at::Tensor& output, const at::Tensor& query_start_loc, const at::Tensor& seq_lens,
                const at::Tensor& block_table, double scale, int64_t sliding_window, double softcap, bool async) {
-  const int64_t T = query.size(0), Hq = query.size(1), D = query.size(2);
-  const int64_t Hkv = key_cache.size(1), bs = key_cache.size(2);
-  if (!g_ctx || !g_ctx->has_attention() || T < attn_min_tokens() || softcap != 0.0) return false;
-  if (query.scalar_type() != at::kBFloat16 || output.scalar_type() != at::kBFloat16 ||
-      key_cache.scalar_type() != at::kChar || value_cache.scalar_type() != at::kChar || query.stride(2) != 1 ||
-      !output.is_contiguous() || output.numel() != T * Hq * D || D % 64 != 0 || key_cache.size(3) != D + 4 ||
-      bs % 16 != 0 || Hq % Hkv != 0 || key_cache.strides() != value_cache.strides() ||
-      query_start_loc.scalar_type() != at::kInt || seq_lens.scalar_type() != at::kInt ||
-      block_table.scalar_type() != at::kInt || block_table.stride(1) != 1)
+  if (!attention_ok(query, key_cache, value_cache, output, query_start_loc, seq_lens, block_table, softcap,
+                    attn_min_tokens()))
     return false;
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  const auto ta = Stats::Clock::now();
+  g_stats.call();
   finish_attention();
-  const char* kptr = static_cast<const char*>(key_cache.data_ptr());
-  const int64_t voff = static_cast<const char*>(value_cache.data_ptr()) - kptr;
-  const Buf* kv = nullptr;
-  for (const Buf& b : g_kv)
-    if (kptr >= static_cast<const char*>(b.ptr) && kptr < static_cast<const char*>(b.ptr) + b.size) kv = &b;
-  if (!kv || voff < 0) return false;
-  Ctx& c = *g_ctx;
-  const int64_t G = Hq / Hkv, gbytes = 16 * (D + 4);
-  const VkDeviceAddress kbase = kv->addr + uint64_t(kptr - static_cast<const char*>(kv->ptr));
+  const Buf* kv = kv_buf(key_cache);
+  if (!kv || value_cache.data_ptr() < key_cache.data_ptr()) return false;
   const int32_t* qsl = query_start_loc.data_ptr<int32_t>();
-  const int32_t* sl = seq_lens.data_ptr<int32_t>();
-  const int32_t* bt = block_table.data_ptr<int32_t>();
-  char* out = static_cast<char*>(output.data_ptr());
   int64_t last = -1;
   for (int64_t i = 0; i < seq_lens.size(0); ++i)
     if (qsl[i + 1] > qsl[i]) last = i;
   for (int64_t i = 0; i < seq_lens.size(0); ++i) {
-    const int64_t t0 = qsl[i], Ti = qsl[i + 1] - qsl[i], L = sl[i], p0 = L - Ti;
-    if (Ti <= 0) continue;
-    // The keys from k0 (the window of the first token, a multiple of 64) to the end of the sequence.
-    const int64_t k0 = sliding_window > 0 ? std::max<int64_t>(0, p0 - sliding_window + 1) / 64 * 64 : 0;
-    const int64_t Lk = L - k0, Lkpad = (Lk + 63) / 64 * 64, ngroups = Lkpad / 16;
-    // The address of each group of 16 keys of KV head 0 (the padding repeats the last one).
-    c.reserve(g_ka, size_t(ngroups) * 8);
-    auto* ka = static_cast<uint64_t*>(g_ka.ptr);
-    const int32_t* bti = bt + i * block_table.stride(0);
-    for (int64_t g = 0; g < ngroups; ++g) {
-      const int64_t j = std::min(k0 + g * 16, L - 1);
-      ka[g] = kbase + uint64_t(bti[j / bs]) * key_cache.stride(0) + uint64_t((j % bs) / 16 * gbytes);
-    }
-    const int64_t Rtot = Ti * G;
-    c.reserve(g_aq, size_t(Hkv * Rtot * D));
-    c.reserve(g_asq, size_t(Hkv * Rtot * 4));
-    quantize_query(query, t0, Ti, Hkv, G, D, float(scale), static_cast<uint8_t*>(g_aq.ptr),
-                   static_cast<float*>(g_asq.ptr));
-    // Tokens per pass: as many as the scratch of the probabilities holds, in steps of 32.
-    const int64_t per_token = Hkv * G * Lkpad;
-    int64_t Tc = std::max<int64_t>(32, attn_scratch_bytes() / per_token / 32 * 32);
-    Tc = std::min(Tc, Ti);
-    const int64_t R = Tc * G;
-    // Split the keys of P @ V so that it has enough workgroups.
-    const int64_t ntiles = Lkpad / 32, wg = D / 64 * ((R + 127) / 128) * Hkv;
-    const int64_t KS = std::max<int64_t>(1, std::min<int64_t>((256 + wg - 1) / wg, ntiles / 16));
-    c.reserve(g_p, size_t(Hkv * R * Lkpad));
-    c.reserve(g_mt, size_t(Hkv * R * (Lkpad / 64) * 4));
-    c.reserve(g_lt, size_t(Hkv * R * (Lkpad / 64) * 4));
-    c.reserve(g_ps, size_t(Hkv * R * ntiles * 4));
-    c.reserve(g_invl, size_t(Hkv * R * 4));
-    c.reserve(g_opart, size_t(KS * Hkv * R * D * 4));
-    c.reserve(g_aout, size_t(Ti * Hq * D * 2));
-    if (debug()) {
-      static int calls = 0;
-      if (calls++ < 20)
-        fprintf(stderr, "frame_vk: attention T=%lld L=%lld k0=%lld D=%lld window=%lld: %lld tokens per pass, KS=%lld\n",
-                (long long)Ti, (long long)L, (long long)k0, (long long)D, (long long)sliding_window, (long long)Tc,
-                (long long)KS);
-    }
-
-    c.begin();
-    const VkDescriptorSet ds_qk = c.set(c.attn_qk(), {{g_aq.buf, g_aq.size},
-                                                      {g_asq.buf, g_asq.size},
-                                                      {g_ka.buf, g_ka.size},
-                                                      {g_p.buf, g_p.size},
-                                                      {g_mt.buf, g_mt.size},
-                                                      {g_lt.buf, g_lt.size},
-                                                      {g_ps.buf, g_ps.size}});
-    const VkDescriptorSet ds_norm = c.set(
-        c.attn_norm(), {{g_mt.buf, g_mt.size}, {g_lt.buf, g_lt.size}, {g_ps.buf, g_ps.size}, {g_invl.buf, g_invl.size}});
-    const VkDescriptorSet ds_pv = c.set(c.attn_pv(), {{g_p.buf, g_p.size},
-                                                      {g_ps.buf, g_ps.size},
-                                                      {g_ka.buf, g_ka.size},
-                                                      {g_opart.buf, g_opart.size}});
-    const VkDescriptorSet ds_out =
-        c.set(c.attn_out(), {{g_opart.buf, g_opart.size}, {g_invl.buf, g_invl.size}, {g_aout.buf, g_aout.size}});
-    const uint32_t hstride = uint32_t(key_cache.stride(1)), W = uint32_t(std::max<int64_t>(0, sliding_window));
-    for (int64_t r0 = 0; r0 < Rtot; r0 += R) {
-      const uint32_t Rs = uint32_t(std::min(R, Rtot - r0));
-      const uint32_t pc_qk[12] = {Rs,           uint32_t(r0), uint32_t(Rtot), uint32_t(D), uint32_t(Lk),
-                                  uint32_t(Lkpad), uint32_t(k0), uint32_t(p0), W,           uint32_t(G),
-                                  hstride,      uint32_t(voff)};
-      c.dispatch(c.attn_qk(), ds_qk, pc_qk, uint32_t(Lkpad / 64), (Rs + 127) / 128, uint32_t(Hkv));
-      c.barrier();
-      const uint32_t pc_norm[2] = {Rs, uint32_t(Lkpad)};
-      c.dispatch(c.attn_norm(), ds_norm, pc_norm, Rs, uint32_t(Hkv));
-      c.barrier();
-      const uint32_t pc_pv[7] = {Rs, uint32_t(Lkpad), uint32_t(D), hstride, uint32_t(voff), uint32_t(KS),
-                                 uint32_t(Hkv)};
-      c.dispatch(c.attn_pv(), ds_pv, pc_pv, uint32_t(D / 64), (Rs + 127) / 128, uint32_t(Hkv * KS));
-      c.barrier();
-      const uint32_t pc_out[6] = {Rs, uint32_t(r0), uint32_t(D), uint32_t(KS), uint32_t(Hkv), uint32_t(G)};
-      c.dispatch(c.attn_out(), ds_out, pc_out, (Rs * uint32_t(D) / 2 + 255) / 256, uint32_t(Hkv));
-      c.barrier();
-    }
-    c.end_submit();
-    g_pending_out = out + t0 * Hq * D * 2;
-    g_pending_bytes = size_t(Ti * Hq * D * 2);
-    if (!async || i != last) finish_attention();
+    if (qsl[i + 1] <= qsl[i]) continue;
+    const int s = start_attention(query, key_cache, value_cache, output, query_start_loc, seq_lens, block_table, scale,
+                                  sliding_window, *kv, i);
+    if (async && i == last)
+      g_attn_ticket = g_slots[s].ticket;
+    else
+      release_slot(s);
   }
+  if (g_stats.every) g_stats.attn += Stats::since(ta);
   return true;
 }
 
+// The attention of one sequence (query_start_loc [0, T]) on the GPU, for the pipelined prefill (frame_prefill.py):
+// returns a ticket for wait(), or 0 if the GPU cannot compute it.
+int64_t attention_submit(const at::Tensor& query, const at::Tensor& key_cache, const at::Tensor& value_cache,
+                         at::Tensor& output, const at::Tensor& query_start_loc, const at::Tensor& seq_lens,
+                         const at::Tensor& block_table, double scale, int64_t sliding_window, double softcap) {
+  if (seq_lens.size(0) != 1 ||
+      !attention_ok(query, key_cache, value_cache, output, query_start_loc, seq_lens, block_table, softcap, 1))
+    return 0;
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  const Buf* kv = kv_buf(key_cache);
+  if (!kv || value_cache.data_ptr() < key_cache.data_ptr()) return 0;
+  return g_slots[start_attention(query, key_cache, value_cache, output, query_start_loc, seq_lens, block_table, scale,
+                                 sliding_window, *kv, 0)]
+      .ticket;
+}
+
+// Wait for the work of a ticket and release it (an attention_submit(), or a linear_submit() whose result is unused).
+void wait_ticket(int64_t ticket) {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  release_slot(slot_of(ticket));
+}
+
 void attention_wait() {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  const auto t = Stats::Clock::now();
   finish_attention();
+  if (g_stats.every) {
+    const double d = Stats::since(t);
+    g_stats.attn += d;
+    g_stats.attn_wait += d;
+    g_stats.maybe_log();
+  }
 }
 
 int64_t weight_bytes() {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
   return int64_t(g_weight_bytes);
 }
 
@@ -808,10 +1121,20 @@ TORCH_LIBRARY(frame_vk, m) {
       "attention(Tensor query, Tensor key_cache, Tensor value_cache, Tensor(a!) output, Tensor query_start_loc, "
       "Tensor seq_lens, Tensor block_table, float scale, int sliding_window, float softcap, bool async) -> bool");
   m.def("attention_wait() -> ()", &attention_wait);
+  m.def(
+      "linear_submit(Tensor x, Tensor w, int group_size, int in_features, int out_features, int cpu_pct) -> int");
+  m.def("linear_result(int ticket) -> Tensor", &linear_result);
+  m.def(
+      "attention_submit(Tensor query, Tensor key_cache, Tensor value_cache, Tensor(a!) output, "
+      "Tensor query_start_loc, Tensor seq_lens, Tensor block_table, float scale, int sliding_window, float softcap) "
+      "-> int");
+  m.def("wait(int ticket) -> ()", &wait_ticket);
 }
 
 TORCH_LIBRARY_IMPL(frame_vk, CPU, m) {
   m.impl("adopt", &adopt);
   m.impl("linear", &linear);
   m.impl("attention", &attention);
+  m.impl("linear_submit", &linear_submit);
+  m.impl("attention_submit", &attention_submit);
 }

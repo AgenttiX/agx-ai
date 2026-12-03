@@ -66,6 +66,7 @@ RUN git clone --quiet --depth 1 --branch ${VLLM_VERSION} --filter=blob:none --sp
 COPY --chmod=755 agx_ai/vllm/frame/convert_w4a8.py /usr/local/bin/convert_w4a8.py
 # Speculative decoding with Gemma 4's MTP drafter in the standalone CPU model runner (vllm-cpu.patch loads it).
 COPY agx_ai/vllm/frame/cpu_mtp.py /opt/venv/lib/python3.12/site-packages/vllm/v1/worker/cpu/frame_mtp.py
+COPY agx_ai/vllm/frame/frame_prefill.py /opt/venv/lib/python3.12/site-packages/vllm/model_executor/models/frame_prefill.py
 # torchcodec is not needed: vLLM decodes audio with soundfile (or PyAV) and video with OpenCV. torchvision (the image and
 # video processors of Gemma 4), torchaudio (audio resampling), PyAV and OpenCV are needed for the vision and audio towers.
 RUN uv pip uninstall --python /opt/venv/bin/python torchcodec
