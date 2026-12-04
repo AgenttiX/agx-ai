@@ -49,6 +49,14 @@ services:
       # context. Peak 20238 MiB with a 260000-token prompt.
       MAX_MODEL_LEN: "262144"
       KV_CACHE_MEMORY_BYTES: "5150000000"
+      # Up to 1M tokens of context (README.md, Ideas from Millie Runtime): the QSA attention K/V beyond the VRAM in pinned
+      # RAM (host-kv.patch) and YaRN for positions beyond the trained 262144. YaRN costs some quality at all lengths
+      # (retrieval at 8-75k tokens: mean KLD 0.0072, 2.8 times the noise floor), so only for long documents. Needs
+      # mem_limit 92g (13.3 GiB of pinned RAM); a smaller device tier keeps the peak VRAM (staging area, small pages).
+      # MAX_MODEL_LEN: "1000000"
+      # KV_CACHE_MEMORY_BYTES: "3100000000"
+      # QWEN38_HOST_KV_BYTES: "14400000000"
+      # QWEN38_YARN_FACTOR: "4"
       # Up to 2 requests at a time (the runtime's default: 1), with MTP 3 the 8 tokens per decode step that the CPU's and
       # the Radeon VII's decode path take: two clients get 68-73 instead of 60 t/s in total, one alone is as fast as
       # before, +1 GiB of idle VRAM (README.md, 2 parallel requests; peak 19966 MiB with a 260000-token prompt). The two
@@ -121,6 +129,10 @@ services:
       # after 0.6-1.4 instead of 0.9-2.1 s, code edits' prompts +13 % (README.md, Split prefill). Up to 64 tokens,
       # the CPU computes all cold experts (the runtime's default: up to 384, slower than the split from ~60 tokens on).
       QWEN38_CPU_PREFILL_SPLIT: "1"
+      # Optional: in decode, a bias on the router logits of the GPU's and the Radeon VII's experts (route_bias.py), so
+      # that the CPU computes fewer: 0.5 = edits +35 %, 1 = edits +81 % and chat +20 %, at a mean KLD of 1.5 and 2 times
+      # the noise floor with the same retrieval answers (README.md, Routing bias). Changes the model's output, so off.
+      # QWEN38_ROUTE_BIAS: "1"
       QWEN38_CPU_PREFILL_MAX: "64"
       # The decode requests of each expert, for the Radeon VII worker's automatic re-ranking (../agx_ai/vllm/flash_next/rvii_experts/rerank.py,
       # in the rvii-experts service below), and its ranking for the hot experts of the next start, once it exists.

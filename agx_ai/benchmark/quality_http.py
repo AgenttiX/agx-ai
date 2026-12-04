@@ -75,12 +75,24 @@ REGIONS = ["eu-north-1", "eu-north-2", "eu-west-1", "eu-west-3", "eu-central-1",
            "us-west-2", "ap-south-1", "ap-northeast-1", "ap-southeast-2", "sa-east-1", "ca-central-1", "me-south-1"]
 
 
+LONG_CONTEXT = 400_000
+
+
+def long_code_tail(stdlib: Path, used: set[Path]) -> str:
+    """The other Python files of the standard library (for contexts beyond ~470k tokens), in a fixed order."""
+    files = [f for f in sorted(stdlib.rglob("*.py")) if f not in used and "site-packages" not in f.parts]
+    return "".join(f"\n### {f.relative_to(stdlib)}\n" + f.read_text(encoding="utf-8", errors="replace") for f in files)
+
+
 def build_code(server: Server, model: str, n_tokens: int) -> str:
     """About n_tokens tokens of real Python source (more packages than the depth test, for contexts beyond 70k)."""
     stdlib = Path(sysconfig.get_paths()["stdlib"])
     files = [f for pkg in ("asyncio", "email", "http", "logging", "json", "concurrent", "importlib", "xml")
              for f in sorted((stdlib / pkg).rglob("*.py"))]
     text = "".join(f"\n### {f.relative_to(stdlib)}\n" + f.read_text(encoding="utf-8") for f in files)
+    if n_tokens > LONG_CONTEXT:
+        # These packages have ~470k tokens: longer contexts continue with the rest of the standard library.
+        text += long_code_tail(stdlib, set(files))
     return head_tokens(server, model, text, n_tokens, "code context")
 
 

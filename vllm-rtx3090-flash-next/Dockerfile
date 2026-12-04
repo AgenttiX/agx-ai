@@ -20,11 +20,13 @@ COPY ${SRC}/cpu_vision.py ${SRC}/abliteration.py ${SRC}/int8_skinny.py ${VLLM}/m
 # Optional refusal-direction removal (QWEN38_ABLITERATION, README.md): the shipped directions
 COPY vllm-rtx3090-flash-next/abliteration /opt/qwen38/abliteration
 COPY ${SRC}/mtp_adaptive.py ${VLLM}/v1/core/sched/agx_mtp_adaptive.py
+COPY ${SRC}/host_kv.py ${VLLM}/v1/agx_host_kv.py
+COPY ${SRC}/route_bias.py ${VLLM}/models/qwen3_8_flash_next/nvidia/agx_route_bias.py
 COPY ${SRC}/gdn_mtp_triton.py ${VLLM}/model_executor/layers/mamba/gdn/agx_gdn_mtp_triton.py
 COPY vllm-rtx3090-flash-next/rvii_experts/rvii_protocol.h vllm-rtx3090-flash-next/cpu_moe/ ${SRC}/rvii_prefill.py \
      ${VLLM}/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/
 COPY vllm-rtx3090-flash-next/flash-next.patch vllm-rtx3090-flash-next/vllm-mm.patch \
      vllm-rtx3090-flash-next/cpu-moe.patch vllm-rtx3090-flash-next/cpu-experts.patch \
-     vllm-rtx3090-flash-next/mtp-adaptive.patch /tmp/patches/
-RUN for p in flash-next vllm-mm cpu-moe cpu-experts mtp-adaptive; do patch -p1 -d / < /tmp/patches/$p.patch || exit 1; done \
+     vllm-rtx3090-flash-next/mtp-adaptive.patch vllm-rtx3090-flash-next/host-kv.patch /tmp/patches/
+RUN for p in flash-next vllm-mm cpu-moe cpu-experts mtp-adaptive host-kv; do patch -p1 -d / < /tmp/patches/$p.patch || exit 1; done \
     && rm -r /tmp/patches

@@ -10,7 +10,8 @@
 #
 # Optional environment of this script: FN_VOLUMES (space-separated extra volumes, e.g. "/tmp/trace:/trace" for
 # QWEN38_DECODE_TRACE=/trace/x.bin), FN_CAP_ADD (space-separated capabilities, e.g. SYS_NICE), FN_TIMEOUT (seconds to
-# wait, default 2400). The Radeon VII worker (rvii-experts) keeps running from the production compose file.
+# wait, default 2400), FN_MEM_LIMIT (the container's memory limit, e.g. 92g for the pinned host K/V of 1M tokens).
+# The Radeon VII worker (rvii-experts) keeps running from the production compose file.
 set -eu
 [ $# -ge 1 ] || { sed -n '2,15p' "$0"; exit 2; }
 IMG=$1
@@ -34,6 +35,10 @@ trap 'rm -f "$OVERRIDE"' EXIT
   if [ -n "${FN_VOLUMES:-}" ]; then
     echo "    volumes:"
     for v in $FN_VOLUMES; do echo "      - $v"; done
+  fi
+  if [ -n "${FN_MEM_LIMIT:-}" ]; then
+    echo "    mem_limit: $FN_MEM_LIMIT"
+    echo "    memswap_limit: $FN_MEM_LIMIT"
   fi
   if [ -n "${FN_CAP_ADD:-}" ]; then
     echo "    cap_add:"

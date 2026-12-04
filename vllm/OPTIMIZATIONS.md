@@ -204,6 +204,19 @@ What has given the largest gains, roughly in order:
 - **Slow prefill makes it worth more** (MX150, 2026-11-30): E2B 12k tokens back in 0.67 s instead of 62 s (3.3 KB per
   token in RAM), 26B-A4B 6k tokens in 2.4 s instead of 84 s (28 KB per token), the same greedy answers, no GPU memory
   or speed cost even on 2 GB. The region is a `/dev/shm` file (4.29 GB for 4 GiB).
+- **The live K/V of sparse attention in pinned RAM** (flash-next, 2026-12-04, `QWEN38_HOST_KV_BYTES`, after Millie
+  Runtime): not an offload of cached prefixes but the working KV cache. Flash-Next's QSA layers read only the 2048
+  tokens that their indexer selects per query, so the K/V can stay in RAM and be read over PCIe in decode (~22 GB/s
+  for 1 KiB rows). vLLM's block pool gets a second tier of block ids whose pages, in CUDA VMM address ranges
+  shared with the VRAM pages, are pinned RAM (`cuMemCreate` with a host location), so the kernels are unchanged;
+  prefill copies a request's host blocks to a VRAM staging area first (otherwise each of 8192 queries reads its
+  2048 rows over PCIe). All K/V in RAM: -2.8 GiB of VRAM, but decode up to ~17 % slower at short contexts; the
+  attention blocks therefore spill: VRAM first, RAM beyond, as fast as before (KV pool 287k -> 529k tokens for 3.8 GiB
+  of RAM). With YaRN (factor 4) for positions beyond the trained 262144: 1M tokens of context with 13.3 GiB of
+  pinned RAM, retrieval right at 250k-900k tokens (46/48 questions), decode at 500k as fast as at 6.4k (61 t/s,
+  ~85 % of the K/V in RAM), prompts 2066 t/s at 500k; but YaRN moves the output at all lengths (KLD 2.8 times the
+  noise floor at 8-75k tokens), so a separate configuration for long documents
+  ([details](../vllm-rtx3090-flash-next/README.md#ideas-from-millie-runtime-kv-in-ram-yarn-and-a-routing-bias-2026-12-04)).
 
 ## Speculative decoding
 
@@ -263,6 +276,13 @@ What has given the largest gains, roughly in order:
   below, with the GPU streaming instead of copying all experts. Also, the CPU's prefill kernel with int8
   activations as in decode: 1.9-2.1x as fast
   ([details](../vllm-rtx3090-flash-next/README.md#split-prefill-and-int8-cpu-prefill-2026-12-02)).
+- **A routing bias toward the experts outside the CPU** (flash-next, 2026-12-04, `QWEN38_ROUTE_BIAS`, after Millie
+  Runtime's hot experts): in decode, b is added to the router logits of the experts on the GPUs (24 + 135 per layer),
+  and the mixture weights come from the original logits over the selected experts. b = 0.5: edits +35 %, mean KLD
+  0.0038; b = 1: edits +81 %, chat +20 %, mean KLD 0.0056 (noise floor 0.0026), the same retrieval answers; from 2 on,
+  clearly worse (b = 3: 159 instead of ~166/176 retrieval answers, edits no longer verbatim). The MTP head's own
+  routing is unbiased, so its drafts are accepted less often at a large bias. Off by default (it changes the output)
+  ([details](../vllm-rtx3090-flash-next/README.md#routing-bias-toward-the-gpus-and-the-radeon-viis-experts-qwen38_route_bias)).
 - Measure with the `chat`, `depth` and `edit` tests of `bench_http.py`; the raw generation test with
   repeated text gives ~98 % acceptance.
 

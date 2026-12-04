@@ -132,6 +132,13 @@ input and a faster CPU expert kernel:
   - (2026-12-02) the split prefill (`QWEN38_CPU_PREFILL_SPLIT=1` in the compose file): in prefill chunks of
     `QWEN38_CPU_PREFILL_MAX`+1 to 4096 tokens, the CPU computes the least used of the streamed experts of each layer
     while the RTX 3090 streams the others, see [Split prefill and int8 CPU prefill](#split-prefill-and-int8-cpu-prefill-2026-12-02).
+- [`host-kv.patch`](host-kv.patch) and [`host_kv.py`](../agx_ai/vllm/flash_next/host_kv.py) (2026-12-04, off by
+  default): with `QWEN38_HOST_KV_BYTES`, the QSA attention K/V beyond the VRAM tier of the KV cache pool in pinned RAM
+  (two tiers of block ids in vLLM's block pool, CUDA VMM tensors whose host-tier pages are RAM, prefill staging of the
+  host blocks in VRAM); with the serve script's `QWEN38_YARN_FACTOR`, YaRN for up to 1000000 tokens of context; and
+  [`route_bias.py`](../agx_ai/vllm/flash_next/route_bias.py) with a hook in `flash-next.patch`: `QWEN38_ROUTE_BIAS`,
+  a decode-time bias on the router logits of the GPU's and the Radeon VII's experts; see
+  [Ideas from Millie Runtime](#ideas-from-millie-runtime-kv-in-ram-yarn-and-a-routing-bias-2026-12-04).
 - [`mtp-adaptive.patch`](mtp-adaptive.patch) and [`mtp_adaptive.py`](../agx_ai/vllm/flash_next/mtp_adaptive.py)
   (2026-11-26; vLLM's scheduler and the V2 model runner's CUDA graphs): the optional adaptive MTP depth
   (`QWEN38_MTP_ADAPTIVE`, `BLOCK_SIZE`, `MTP_DEPTH` up to 7 in the serve script; off), see
@@ -140,7 +147,7 @@ input and a faster CPU expert kernel:
   decode loop, with a CUDA graph for each number; `QWEN38_MTP_ADAPTIVE_DRAFT_ALL=1` drafts all as before), see
   [Decode-only `torch.compile`, skipped CPU experts and the adaptive MTP depth](#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30).
 - Tools: [`test_server.sh`](test_server.sh) starts a test server as in the compose file with another image or
-  settings, [`kernel_bench/`](kernel_bench/README.md) has microbenchmarks of the RTX 3090's kernels, and
+  settings (and optionally extra volumes, capabilities and memory limit), [`kernel_bench/`](kernel_bench/README.md) has microbenchmarks of the RTX 3090's kernels, and
   [`isolate_cpus.py`](../agx_ai/vllm/flash_next/isolate_cpus.py) is a prototype (for review, not installed) that reserves the pool's cores
   during requests from the host.
 
@@ -1303,6 +1310,114 @@ Prefill chunks are 8192 tokens (`MAX_NUM_BATCHED_TOKENS`; the stream profile's c
 3200-token block of `--mamba-cache-mode align`, as the scheduler's code had suggested). `MAX_NUM_BATCHED_TOKENS=9600`:
 prompts of 120000 tokens 2761 instead of 2706 t/s, of 32000 tokens 2620 instead of 2728 t/s, +820 MiB peak VRAM: not
 worth it.
+
+## Ideas from Millie Runtime: K/V in RAM, YaRN and a routing bias (2026-12-04)
+
+[Millie Runtime](https://github.com/llmsforall/millie-runtime) (a llama.cpp fork with its own Vulkan and Metal engines
+for Millie 2) runs a model of Flash-Next's architecture (48 layers: 36 Gated DeltaNet and 12 QSA attention layers whose
+indexer selects 512 blocks of 4 tokens per query; 512 experts with 10 active; the n-gram embedding,
+hyper-connections and an MTP head) with up to 1M tokens of context on GPUs of 8 GB and on phones. Its methods:
+
+- the attention K/V (int8, ~1 KiB per token and layer) in pinned RAM (or on disk on phones), as a decode step reads
+  only the 2048 selected tokens per layer, with a cache of the selected blocks in VRAM that favours the blocks it
+  already holds;
+- YaRN (factor 2 or 4) for 524288 or 1000000 tokens instead of the trained 262144;
+- a bias on the router logits of the experts in memory, with the mixture weights from the original logits.
+
+Implemented here, all optional and off by default ([`host-kv.patch`](host-kv.patch),
+[`host_kv.py`](../agx_ai/vllm/flash_next/host_kv.py), [`route_bias.py`](../agx_ai/vllm/flash_next/route_bias.py) and
+the serve script). The RAM at DDR4-2666 as on 2026-12-02, but the machine was slower than then (the production image:
+edits 63.4 instead of 79.6 t/s), so all comparisons are with the production image measured the same night. One run
+each; the chat and depth tests vary by up to ~±10 %.
+
+### K/V in RAM (`QWEN38_HOST_KV_BYTES`)
+
+vLLM's hybrid KV cache is one pool of block ids (3200 tokens each) shared by the KV cache groups: an id addresses a
+page in each of the pool's tensors. The QSA group holds both the attention K/V (3.2 MB pages in 13 large tensors, which
+the Gated DeltaNet groups share) and the indexer's compressed keys (0.2 MB pages in 13 small tensors). With
+`QWEN38_HOST_KV_BYTES`:
+
+- **Two tiers**: the ids from the device tier (sized by `KV_CACHE_MEMORY_BYTES` as before) on are a host tier with its
+  own free queue. Each large tensor is a CUDA virtual address range (VMM) whose device-tier pages are VRAM and whose
+  host-tier pages are pinned RAM (`cuMemCreate` with a host location), so all of vLLM's views and kernels work
+  unchanged. The small tensors stay in VRAM (the indexer scores all compressed keys in every step).
+- **Spill**: the QSA group takes device blocks while more than `QWEN38_HOST_KV_RESERVE` (40) are free for the other
+  groups, then host blocks. Contexts that fit into VRAM run as before; RAM only extends them.
+- **Decode** reads the selected rows of host blocks over PCIe directly (~22 GB/s for 1 KiB rows).
+- **Prefill** would read every selected row of 8192 queries over PCIe, so the host blocks of each request with at least
+  16 query tokens are first copied to a staging area in VRAM (one QSA page per block of `--max-model-len`, the same
+  VRAM mapped after each large tensor, as the layers run one after another) and its block-table row redirected there.
+
+| 262144 context | Chat | Gen. 6.4k / 32k / 100k | Edit | Prompt 6.4k / 32k / 250k | Edit prompt | KV cache | Peak VRAM |
+|---|---|---|---|---|---|---|---|
+| Production image (baseline) | 49.8 | 61.5 / 51.6 / 56.9 | 63.4 | 2074 / 2467 / 2623 | 1217 | 287594 tokens | 19986 MiB |
+| All QSA K/V in RAM (1.5 GB device tier, 3.8 GiB host) | 51.6 | 51.0 / 53.1 / 55.4 | 63.9 | 1944 / 2370 / 2534 | 1059 | | 17094 MiB |
+| **Spill** (device tier as in production, 3.8 GiB host) | 49.8 | 58.1 / 56.6 / 58.6 | 65.4 | 1921 / 2424 / 2558 | 1070 | 529378 tokens | 20604 MiB |
+
+- **All K/V in RAM** frees 2.8 GiB of VRAM but costs up to ~17 % in decode at short contexts (the PCIe reads of the
+  2048 selected tokens per layer and token, ~100 MB per MTP step) and ~5-10 % in prompts (the staging copies).
+  Its quality is that of the GPU (the same bytes): retrieval 163/176, mean KLD 0.0026, 99 % 0.062, first token 0.013,
+  5 top-token flips against the reference (noise floor 0.0026 / 0.059 / 0.012 / 5).
+- **Spill** is as fast as the production image within the noise and doubles the KV pool (two requests of 262144 tokens
+  at a time: 2 x 100000-token prompts at once took 85 s), for 3.8 GiB of pinned RAM and ~0.6 GiB more peak VRAM (the
+  host tier's compressed-key pages and the staging area). Not in the compose file, as one long request at a time
+  already fits.
+
+### YaRN and 1M tokens of context (`QWEN38_YARN_FACTOR`)
+
+With `QWEN38_YARN_FACTOR=4`, the serve script serves views of the model and the MTP directories (links to their files)
+whose text config's RoPE is YaRN with factor 4 over the trained 262144 positions; vLLM then allows up to 1048576
+tokens. The 1M configuration (commented out in the compose file): `MAX_MODEL_LEN=1000000`,
+`KV_CACHE_MEMORY_BYTES=3100000000` (64 blocks in VRAM: 205k tokens of QSA K/V before it spills),
+`QWEN38_HOST_KV_BYTES=14400000000` (336 blocks, 13.3 GiB of pinned RAM; `mem_limit: 92g`). The pool holds 1197604
+tokens; the staging area takes 1 GiB of VRAM and the host tier's compressed keys 0.83 GiB, idle 19650 MiB.
+
+| YaRN 4, 1M context | Chat | Gen. 6.4k / 32k / 500k | Edit | Prompt 6.4k / 32k / 500k / 900k | Peak VRAM |
+|---|---|---|---|---|---|
+| Measured | 53.1 | 60.5 / 56.9 / 61.0 | 70.3 | 2301 / 2563 / 2066 / 1974 | 20712 MiB |
+
+| Retrieval | Correct | Mean KLD | 99 % KLD | First token | Flips |
+|---|---|---|---|---|---|
+| 8-75k tokens, against the reference (noise floor 167/176, 0.0026, 0.059, 0.012, 5) | 164/176 | 0.0072 | 0.227 | 0.034 | 9 |
+| 250k tokens (12 lookups, 4 two-step) | 16/16 | | | | |
+| 500k tokens | 15/16 | | | | |
+| 900k tokens | 15/16 | | | | |
+
+- **It works at 900k tokens**: all single lookups and 10 of 12 two-step lookups right (the 900k context took 565 s
+  with its prefill; the questions after it reuse the prefix cache). A 900k-token prompt takes 7.6 min (1974 t/s;
+  the staging copies grow with the context: up to 1 GB per layer and chunk).
+- **But YaRN changes the RoPE at all positions**: at 8-75k tokens, the KLD against the reference is 2.8 times the
+  noise floor (the answers mostly the same). Millie Runtime also enables its factor only for the 1M configuration.
+  So a separate configuration for long documents, not the default.
+- The speed at short contexts is that of the production image within the noise (the K/V of short contexts stays in
+  VRAM), and at 500k tokens too: 61.0 t/s, with ~85 % of the K/V in RAM (the 2048 selected tokens per layer cost
+  little over PCIe next to the CPU's experts, and the GPU attends to as many tokens at any depth).
+
+### Routing bias toward the GPU's and the Radeon VII's experts (`QWEN38_ROUTE_BIAS`)
+
+In decode, the CPU computes the cold experts and takes most of a step. `QWEN38_ROUTE_BIAS=b` adds b to the router
+logits of the experts on the RTX 3090 (24 per layer) and the Radeon VII (135) in decode steps (up to 8 tokens), and
+takes the mixture weights from the original logits, normalized over the selected experts (as Millie Runtime's hot
+experts); prefill keeps the model's routing. For measurements, `QWEN38_ROUTE_BIAS_FILE` names a file whose number
+replaces the bias when it changes (one server for all values; the bias then also applies at 0, in the same kernels):
+
+| Bias (spill server) | Chat | Gen. 6.4k / 32k | Edit | Retrieval | Mean KLD | 99 % KLD | First token | Flips |
+|---|---|---|---|---|---|---|---|---|
+| Production image | 49.8 | 61.5 / 51.6 | 63.4 | 167/176 (noise floor) | 0.0026 | 0.059 | 0.012 | 5 |
+| 0 | 46.5 | 51.7 / 51.9 | 65.4 | | | | | |
+| 0.5 | 54.8 | 68.9 / 57.1 | 85.8 | 165/176 | 0.0038 | 0.096 | 0.018 | 8 |
+| 1 | 59.6 | 64.7 / 62.7 | 114.9 | 166/176 | 0.0056 | 0.160 | 0.028 | 5 |
+| 2 | 62.1 | 64.0 / 54.0 | 132.3 | 165/176 | 0.0108 | 0.234 | 0.036 | 9 |
+| 3 | 57.9 | 64.9 / 73.4 | 128.0 | 159/176 | 0.0169 | 0.315 | 0.053 | 11 |
+
+- Edits gain most (+35 % at 0.5, +81 % at 1): copying code, the MTP drafts are accepted, and the CPU's part of a step
+  shrinks with each expert it no longer computes. In chats and code context the gain is smaller and noisier (the MTP
+  head drafts with its own, unbiased routing: the draft acceptance fell from ~38 % to 28-34 % at a bias of 2-3).
+- From 2 on, the quality drops clearly (at 3 the edit's copy is no longer exact, 2308 instead of 2235 tokens); 0.5-1
+  keeps the retrieval answers and a KLD of 1.5-2 times the noise floor. Not enabled by default, as it changes the
+  model's output.
+- The first run of this test (all K/V in RAM, the Radeon VII's 112 prefill experts instead of its 135 in the mask):
+  bias 1 chat 64.3, 67.1 / 60.9, edit 106.6 t/s; bias 2 63.7, 62.3 / 62.0, 115.3 t/s (KLD 0.0050 and 0.0137).
 
 ## Measurements (2026-10-13, agx-z2e)
 

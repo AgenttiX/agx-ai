@@ -1,0 +1,220 @@
+--- a/usr/local/lib/python3.12/dist-packages/vllm/v1/core/block_pool.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/core/block_pool.py
+@@ -644,7 +644,17 @@
+             # `num_tokens` only applies to the first (primary) insertion.
+             self._insert_block_hash(block_hash, dst_block, num_tokens=num_tokens)
+ 
+-    def get_new_blocks(self, num_blocks: int) -> list[KVCacheBlock]:
++    # agx-ai: with host K/V (agx_host_kv.py), the block ids from agx_device_blocks on are a second tier with its
++    # own free queue (agx_host_queue); free_block_queue holds the device tier.
++    agx_device_blocks: int = 0
++    agx_host_queue: FreeKVCacheBlockQueue | None = None
++
++    def _agx_queue(self, block: KVCacheBlock) -> FreeKVCacheBlockQueue:
++        if self.agx_host_queue is not None and block.block_id >= self.agx_device_blocks:
++            return self.agx_host_queue
++        return self.free_block_queue
++
++    def get_new_blocks(self, num_blocks: int, host: bool = False) -> list[KVCacheBlock]:
+         """Get new blocks from the free block pool.
+ 
+         Note that we do not check block cache in this function.
+@@ -655,10 +665,12 @@
+         Returns:
+             A list of new block.
+         """
+-        if num_blocks > self.get_num_free_blocks():
++        queue = self.agx_host_queue if host else self.free_block_queue
++        assert queue is not None
++        if num_blocks > queue.num_free_blocks:
+             raise ValueError(f"Cannot get {num_blocks} free blocks from the pool")
+ 
+-        ret: list[KVCacheBlock] = self.free_block_queue.popleft_n(num_blocks)
++        ret: list[KVCacheBlock] = queue.popleft_n(num_blocks)
+ 
+         # In order to only iterate the list once, we duplicated code a bit
+         if self.enable_caching:
+@@ -711,7 +723,7 @@
+             # ref_cnt=0 means this block is in the free list (i.e. eviction
+             # candidate), so remove it.
+             if block.ref_cnt == 0 and not block.is_null:
+-                self.free_block_queue.remove(block)
++                self._agx_queue(block).remove(block)
+             block.ref_cnt += 1
+             if self.metrics_collector:
+                 self.metrics_collector.on_block_accessed(block)
+@@ -737,6 +749,13 @@
+                     # FIFO reuse of cached blocks for LRU eviction behavior.
+                     blocks_to_evict_last.append(block)
+ 
++        if self.agx_host_queue is not None:  # agx-ai: host K/V, one queue per tier
++            host_first = [b for b in blocks_to_evict_first if b.block_id >= self.agx_device_blocks]
++            host_last = [b for b in blocks_to_evict_last if b.block_id >= self.agx_device_blocks]
++            blocks_to_evict_first = [b for b in blocks_to_evict_first if b.block_id < self.agx_device_blocks]
++            blocks_to_evict_last = [b for b in blocks_to_evict_last if b.block_id < self.agx_device_blocks]
++            self.agx_host_queue.prepend_n(host_first)
++            self.agx_host_queue.append_n(host_last)
+         # Blocks to reuse first are prepended to the front of the free queue.
+         self.free_block_queue.prepend_n(blocks_to_evict_first)
+         # Blocks to reuse last are appended to the end of the free queue.
+@@ -803,7 +822,8 @@
+         Returns:
+             The number of free blocks.
+         """
+-        return self.free_block_queue.num_free_blocks
++        host = self.agx_host_queue.num_free_blocks if self.agx_host_queue is not None else 0
++        return self.free_block_queue.num_free_blocks + host
+ 
+     def get_usage(self) -> float:
+         """Get the KV cache usage.
+--- a/usr/local/lib/python3.12/dist-packages/vllm/v1/core/kv_cache_coordinator.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/core/kv_cache_coordinator.py
+@@ -101,6 +101,12 @@
+             enable_kv_cache_events=enable_kv_cache_events,
+             metrics_collector=metrics_collector,
+         )
++        # agx-ai: host K/V (agx_host_kv.py): a second free queue for the host tier.
++        self.agx_host_groups: set[int] = set(getattr(kv_cache_config, "agx_host_groups", ()))
++        if self.agx_host_groups:
++            from vllm.v1 import agx_host_kv
++
++            agx_host_kv.split_free_queue(self.block_pool, kv_cache_config.agx_device_blocks)
+ 
+         # KV cache group indices that get the EAGLE last-block drop.
+         self.eagle_group_ids: set[int] = {
+@@ -147,6 +153,9 @@
+             )
+             for i, kv_cache_group in enumerate(self.kv_cache_config.kv_cache_groups)
+         )
++        if self.agx_host_groups:  # agx-ai: the QSA attention group allocates from the host tier
++            for i in self.agx_host_groups:
++                self.single_type_managers[i].block_pool = agx_host_kv.HostTierView(self.block_pool)
+ 
+         # A positive retention interval must be a multiple of the base hit granularity
+         # (``scheduler_block_size``) to land on real cache-hit boundaries.
+@@ -193,7 +202,9 @@
+             The number of blocks to allocate.
+         """
+         num_blocks_to_allocate = 0
++        agx_needs: list[int] = []  # agx-ai: host K/V, the blocks needed per group
+         for i, manager in enumerate(self.single_type_managers):
++            agx_before = num_blocks_to_allocate
+             if isinstance(manager, CrossAttentionManager):
+                 # For cross-attention, we issue a single static allocation
+                 # of blocks based on the number of encoder input tokens.
+@@ -216,6 +227,14 @@
+                     num_tokens_main_model,
+                     apply_admission_cap=apply_admission_cap,
+                 )
++            agx_needs.append(num_blocks_to_allocate - agx_before)
++        if self.agx_host_groups:
++            # The tiers have to fit (agx_host_kv.tiers_fit); the callers compare the sum with all free blocks.
++            from vllm.v1 import agx_host_kv
++
++            host = sum(n for i, n in enumerate(agx_needs) if i in self.agx_host_groups)
++            if not agx_host_kv.tiers_fit(self.block_pool, host, num_blocks_to_allocate):
++                return 1 << 40
+         return num_blocks_to_allocate
+ 
+     def allocate_new_computed_blocks(
+--- a/usr/local/lib/python3.12/dist-packages/vllm/v1/core/kv_cache_utils.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/core/kv_cache_utils.py
+@@ -2581,6 +2581,18 @@
+             adjusted_memory.append(override * bytes_per_block)
+         available_memory = adjusted_memory
+ 
++    # agx-ai: host K/V (agx_host_kv.py): the pool gets QWEN38_HOST_KV_BYTES of host blocks besides the VRAM blocks.
++    from vllm.v1 import agx_host_kv
++
++    agx_tiers = None
++    if agx_host_kv.enabled():
++        agx_device_configs = [
++            get_kv_cache_config_from_groups(vllm_config, groups, avail_mem)
++            for groups, avail_mem in zip(projected_groups_per_worker, available_memory)
++        ]
++        agx_device_blocks, agx_total_blocks, available_memory = agx_host_kv.plan_configs(agx_device_configs)
++        agx_tiers = (agx_device_blocks, agx_total_blocks)
++
+     if vllm_config.model_config.original_max_model_len == -1:
+         _auto_fit_max_model_len(
+             vllm_config, projected_groups_per_worker, available_memory
+@@ -2625,6 +2637,8 @@
+             assert tensor.size % num_blocks_old == 0
+             tensor.size = tensor.size // num_blocks_old * min_num_blocks
+ 
++    if agx_tiers is not None:
++        agx_host_kv.configure_kv_cache_configs(kv_cache_configs, *agx_tiers)
+     return kv_cache_configs
+ 
+ 
+--- a/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/attn_utils.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/v1/worker/gpu/attn_utils.py
+@@ -202,8 +202,15 @@
+ ):
+     kv_cache_raw_tensors: dict[str, torch.Tensor] = {}
+     packed_backing: torch.Tensor | None = None
++    # agx-ai: the QSA attention K/V in pinned RAM (QWEN38_HOST_KV_BYTES, agx_host_kv.py): VMM-backed tensors whose
++    # pages from the tier boundary on are host memory.
++    from vllm.v1 import agx_host_kv
++    host_kv = agx_host_kv.state()
+     for kv_cache_tensor in kv_cache_config.kv_cache_tensors:
+-        if kv_cache_tensor.block_stride > 0:
++        if host_kv is not None:
++            assert kv_cache_tensor.block_stride == 0, "host K/V supports only unpacked KV cache tensors"
++            tensor = host_kv.allocate(kv_cache_tensor.size, kv_cache_tensor.shared_by)
++        elif kv_cache_tensor.block_stride > 0:
+             # Allocate once; all packed tensors alias the same backing.
+             if packed_backing is None:
+                 packed_backing = torch.zeros(
+@@ -578,6 +585,8 @@
+     vllm_config: VllmConfig,
+ ) -> dict[str, Any]:
+     shared_kv_cache_layers = get_shared_kv_cache_layers(vllm_config)
++    from vllm.v1 import agx_host_kv  # agx-ai: host K/V (see _allocate_kv_cache)
++    agx_host_kv.worker_init(kv_cache_config, vllm_config.model_config.max_model_len, device)
+     kv_cache_raw_tensors = _allocate_kv_cache(
+         kv_cache_config, shared_kv_cache_layers, device
+     )
+--- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/qsa.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/qsa.py
+@@ -134,6 +134,11 @@
+         The scales live in separate [blocks, block_size, heads] tensors (16 bytes per token per layer),
+         so the KV page is exactly the quantized data and the hybrid block-size math is unchanged.
+         """
++        # agx-ai: with host K/V (agx_host_kv.py), the views and scales also cover the VRAM staging blocks.
++        from vllm.v1 import agx_host_kv
++        host_kv = agx_host_kv.state()
++        if host_kv is not None and host_kv.lookup(kv_cache) is not None:
++            kv_cache = host_kv.extended(kv_cache)
+         key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
+         if self.kv_cache_dtype == "fp8_per_token_head":
+             key_cache = key_cache.view(torch.float8_e4m3fn)
+@@ -190,8 +195,19 @@
+         logical_indices = topk_buffer[:num_tokens]
+         token_to_req = token_to_req[:num_tokens]
+         k_scale = v_scale = None
++        block_table = attn_metadata.block_table
+         if self._pth:
+             key_cache, value_cache, k_scale, v_scale = self._pth_caches(kv_cache)
++            # agx-ai: host K/V: prefill copies its requests' host blocks to the VRAM staging blocks first.
++            from vllm.v1 import agx_host_kv
++            host_kv = agx_host_kv.state()
++            if (host_kv is not None and num_tokens >= agx_host_kv.STAGE_MIN
++                    and host_kv.lookup(kv_cache) is not None
++                    and not torch.cuda.is_current_stream_capturing()):
++                plan = host_kv.plan(block_table, token_to_req, num_tokens, attn_metadata)
++                if plan is not None:
++                    host_kv.stage(host_kv.extended(kv_cache), [k_scale, v_scale], plan)
++                    block_table = plan[2]
+         else:
+             key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
+         key_cache = canonicalize_singleton_dim_strides(key_cache)
+@@ -206,7 +222,7 @@
+             key_cache,
+             value_cache,
+             logical_indices,
+-            attn_metadata.block_table,
++            block_table,
+             token_to_req,
+             output[:num_tokens],
+             k_scale=k_scale,

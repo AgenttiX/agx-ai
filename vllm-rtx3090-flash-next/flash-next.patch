@@ -1,8 +1,42 @@
 --- a/usr/local/bin/qwen38-serve
 +++ b/usr/local/bin/qwen38-serve
-@@ -11,15 +11,58 @@
+@@ -10,16 +10,92 @@
+ 
  model=${1:-/model}
  mtp_model=${2:-"$model/runtime/mtp-int4-g32"}
++# agx-ai: QWEN38_YARN_FACTOR (e.g. 2 or 4) extends the trained context of 262144 tokens with YaRN (the RoPE
++# frequencies interpolated beyond it, as Millie Runtime does for Millie 2): views of the model and the MTP
++# directories in /tmp with links to all files but config.json, whose text_config.rope_parameters become YaRN.
++# MAX_MODEL_LEN may then be up to the factor times 262144 (with QWEN38_HOST_KV_BYTES for the K/V cache).
++if [[ -n "${QWEN38_YARN_FACTOR:-}" && "${QWEN38_YARN_FACTOR}" != 1 ]]; then
++  yarn_view() {  # yarn_view SRC DST: DST/config.json with YaRN, links to the other files of SRC
++    python3 - "$1" "$2" "$QWEN38_YARN_FACTOR" <<'PY'
++import json, os, sys
++src, dst, factor = sys.argv[1], sys.argv[2], float(sys.argv[3])
++os.makedirs(dst, exist_ok=True)
++for name in os.listdir(src):
++    if name != "config.json" and not os.path.lexists(os.path.join(dst, name)):
++        os.symlink(os.path.join(os.path.realpath(src), name), os.path.join(dst, name))
++with open(os.path.join(src, "config.json")) as f:
++    config = json.load(f)
++text = config.get("text_config", config)
++rope = text["rope_parameters"]
++original = text.get("max_position_embeddings", 262144)
++if text is not config:
++    # The top-level config would take the text config's rope_parameters, and transformers' YaRN check then
++    # reads a max_position_embeddings that it lacks: it keeps the original ones (the model uses the text config's).
++    config["rope_parameters"] = dict(rope)
++rope.update(rope_type="yarn", factor=factor, original_max_position_embeddings=original)
++with open(os.path.join(dst, "config.json"), "w") as f:
++    json.dump(config, f, indent=2)
++PY
++  }
++  yarn_view "$mtp_model" /tmp/qwen38-yarn/mtp
++  yarn_view "$model" /tmp/qwen38-yarn/model
++  model=/tmp/qwen38-yarn/model
++  mtp_model=/tmp/qwen38-yarn/mtp
++  echo "YaRN factor $QWEN38_YARN_FACTOR: $model, $mtp_model" >&2
++fi
  rankings=/opt/qwen38-3090/configs/static_hot_cache_rankings.json
 +# agx-ai: the ranking of the Radeon VII worker's automatic re-ranking (rvii_experts/rerank.py), once it exists: the
 +# hot experts of this start follow the measured use.
@@ -64,7 +98,7 @@
    (( VLLM_PREFIX_CACHE_RETENTION_INTERVAL % 3200 == 0 )) || {
      echo "VLLM_PREFIX_CACHE_RETENTION_INTERVAL must be a multiple of 3200 with $KV_CACHE_DTYPE" >&2; exit 2; }
  fi
-@@ -51,14 +94,49 @@
+@@ -51,14 +127,49 @@
  done < <(python3 "$host_py" --env)
  python3 "$host_py" | sed 's/^/[qwen38-3090] /'
  
@@ -116,7 +150,7 @@
    --load-format safetensors \
    --safetensors-load-strategy lazy \
    --max-parallel-loading-workers "$MAX_PARALLEL_LOADING_WORKERS" \
-@@ -69,10 +147,11 @@
+@@ -69,10 +180,11 @@
    --kv-cache-memory-bytes "$KV_CACHE_MEMORY_BYTES" \
    --enable-chunked-prefill \
    --enable-prefix-caching \
@@ -144,7 +178,7 @@
  
  
  def without_modelopt_fp4(
-@@ -168,6 +170,11 @@
+@@ -168,6 +170,15 @@
          super().__init__(vllm_config=vllm_config, prefix=prefix)
          config = vllm_config.model_config.hf_text_config
          self.n_shared_experts = int(config.shared_expert_intermediate_size > 0)
@@ -153,10 +187,14 @@
 +        if "mtp" not in prefix:
 +            from vllm.model_executor.layers.quantization.compressed_tensors.compressed_tensors_moe import cpu_experts
 +            cpu_experts.register_gate(extract_layer_index(prefix), self.gate)
++            # agx-ai: optional routing bias toward the GPU's and the Radeon VII's experts in decode
++            # (QWEN38_ROUTE_BIAS, agx_route_bias.py)
++            from vllm.models.qwen3_8_flash_next.nvidia import agx_route_bias
++            agx_route_bias.install(self, extract_layer_index(prefix), config.num_hidden_layers, config.num_experts)
  
  
  class Qwen3_8FlashNextDecoderLayer(nn.Module):
-@@ -279,6 +286,7 @@
+@@ -279,6 +290,7 @@
              hc_config,
              prefix=maybe_prefix(prefix, "mlp_hyper_connection"),
          )
@@ -164,7 +202,7 @@
  
      def forward(
          self,
-@@ -327,12 +335,15 @@
+@@ -327,12 +339,15 @@
              )
          else:
              raise ValueError("Invalid layer_type")
@@ -180,7 +218,7 @@
          return hidden_states, mlp_out, injection
  
  
-@@ -436,6 +447,7 @@
+@@ -436,6 +451,7 @@
              )
          else:
              self.embed_tokens = PPMissingLayer()
@@ -188,7 +226,7 @@
  
          def get_layer(prefix: str) -> Qwen3_8FlashNextDecoderLayer:
              layer_idx = extract_layer_index(prefix)
-@@ -493,7 +505,7 @@
+@@ -493,7 +509,7 @@
              self._mtp_hidden_buffer = None
  
      def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
@@ -197,7 +235,7 @@
  
      def forward(
          self,
-@@ -679,6 +691,10 @@
+@@ -679,6 +695,10 @@
              self.lm_head = ParallelLMHead(
                  config.vocab_size,
                  config.hidden_size,
@@ -208,7 +246,7 @@
                  prefix=maybe_prefix(prefix, "lm_head"),
              )
          else:
-@@ -928,12 +944,18 @@
+@@ -928,12 +948,18 @@
              self._tokenizer = cached_tokenizer_from_config(vllm_config.model_config)
  
              with self._mark_tower_model(vllm_config, {"image", "video"}):

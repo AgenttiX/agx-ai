@@ -102,11 +102,13 @@ class _Worker:
         from .expert_store import hot_sets  # pyrefly: ignore[missing-import]
         hot = hot_sets()
         self.sets: list[set[int]] = []
+        self.all_sets: list[set[int]] = []  # all of the worker's experts that it computes in decode (route_bias.py)
         mask = np.zeros((L, E), np.uint8)
         for layer in range(L):
             mine = np.nonzero(wmap[layer] >= 0)[0]
             mine = mine[np.argsort(wmap[layer][mine])]
             mine = np.array([e for e in mine if int(e) not in set(hot.get(layer, ()))], dtype=np.int64)
+            self.all_sets.append({int(e) for e in mine})
             mine = mine[len(mine) - min(N, len(mine)):]
             mask[layer, mine] = 1
             self.sets.append({int(e) for e in mine})

@@ -480,6 +480,11 @@ def build_code_context(server: Server, model: str, n_tokens: int, rotate: int = 
     files = sorted((stdlib / "asyncio").glob("*.py")) + sorted((stdlib / "email").glob("*.py"))
     files = files[rotate:] + files[:rotate]
     text = "".join(f"\n### {f}\n" + f.read_text(encoding="utf-8") for f in files)
+    if n_tokens > 100_000:
+        # These packages have ~110k tokens: longer contexts continue with the rest of the standard library.
+        used = set(files)
+        rest = [f for f in sorted(stdlib.rglob("*.py")) if f not in used and "site-packages" not in f.parts]
+        text += "".join(f"\n### {f}\n" + f.read_text(encoding="utf-8", errors="replace") for f in rest)
     return head_tokens(server, model, text, n_tokens, "code context")
 
 
