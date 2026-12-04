@@ -75,7 +75,18 @@ tool-call-parser: gemma4
 # MTP with 2 draft tokens (acceptance ~47 %): chat 33.9 instead of 25.4 t/s, 26.4 instead of 22.0 t/s at 6.4k tokens
 # of context. It costs ~100 MiB of VRAM with the drafter's lm_head in RAM (above). With ../vllm/vllm.patch, the drafter
 # runs over a prompt only for its last token (2026-12-03: prompts 4-11 % faster, README.md).
+# 2 draft tokens are within 2 % of the best of 1-3 in every test (README.md#draft-tokens-2026-12-03; the same VRAM and
+# context for all three): 1 draft token generates 2-5 % faster in chat and at 16k tokens (chat 35.6-35.8 instead of
+# 34.2-35.2 t/s, 22.4-22.9 instead of 21.2-21.7 t/s at 16k) but edits 17 % slower (38 instead of 45-46 t/s);
+# 3 draft tokens edit 14 % faster (52 t/s: code copied with changes) and are otherwise the same within ~2 %.
+# To switch, replace the two lines below with one of the pairs:
+#   1 draft token:
+# speculative-config: {"method": "mtp", "model": "google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 1}
+# compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2]}
+#   3 draft tokens (for editing code):
+# speculative-config: {"method": "mtp", "model": "google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 3}
+# compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4]}
 speculative-config: {"method": "mtp", "model": "google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 2}
 # No torch.compile: PyTorch's compiler (Inductor) does not support GPUs older than sm_70. CUDA graphs only for decode
-# (1 token + up to 2 drafts).
+# (1 token + up to 2 drafts: one more than num_speculative_tokens).
 compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3]}

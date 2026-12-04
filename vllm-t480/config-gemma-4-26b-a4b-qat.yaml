@@ -12,7 +12,15 @@ model: /models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
 served-model-name: google/gemma-4-26b-a4b-qat
 # Pascal has no BF16; the scales of the Q4_0 GGUF are FP16 anyway.
 dtype: float16
-# The vision tower (1.1 GiB) does not fit.
+# Text only by default. The vision tower (1.1 GiB in 16 bits) does not fit on the GPU, but it can run on the CPU in
+# FP32 (GEMMA4_VISION_DEVICE=cpu in docker-compose.yml, as for E2B; README.md#images-2026-12-03): the same VRAM, context
+# and text speed, ~42 s per image (1280x960), but up to 6.7 GiB more RAM (26.3 instead of 19.6 GiB for the container
+# with the CPU KV cache), which made the laptop swap next to a desktop session. For images, replace the line below
+# with:
+# limit-mm-per-prompt: {"image": 16, "video": 0}
+# skip-mm-profiling: true
+# (No video: Gemma 4 needs a video in one prefill chunk, and vLLM samples 6 frames of 168 tokens for this model, 1008
+# tokens, whatever num_frames the limit gives.)
 language-model-only: true
 # The experts and the embedding in pinned RAM (UVA). cpu-offload-gb is only an upper limit.
 offload-backend: uva
@@ -41,8 +49,11 @@ enable-prefix-caching: true
 # greedy answer (README.md#cpu-kv-cache-offloading-2026-11-30). No measurable cost in VRAM or prefill speed.
 kv-offloading-size: 4
 kv-offloading-backend: native
-# Without async scheduling, the sliding-window layers reserve one prefill chunk instead of two (~55 MB, ~6.5k tokens
-# of context here). On the T550, async scheduling made generation ~8 % faster (../vllm-t550/README.md#async-scheduling).
+# Without async scheduling, the sliding-window layers reserve one prefill chunk instead of two: 350 MB of KV hold 16966
+# instead of 10188 tokens. Async scheduling generates only 2-4 % faster here (10.5 vs. 10.1-10.2 t/s, chat 9.5 vs.
+# 9.2-9.3, 8.2 vs. 7.9-8.0 t/s at 6.4k tokens; ~8 % on the T550; README.md#async-scheduling-2026-12-03), so the
+# context wins. For async scheduling with 9216 tokens of context, delete the line below and set
+# max-model-len: 9216
 no-async-scheduling: true
 reasoning-parser: gemma4
 enable-auto-tool-choice: true

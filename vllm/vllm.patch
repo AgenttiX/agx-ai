@@ -339,10 +339,23 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
      elif backend == WNA16MoEBackend.RDNA3:
          assert isinstance(quant_config, QuantizationArgs)
          return _process_weights_rdna3(
+diff -ruN a/model_executor/layers/fusion/mm_input_norm.py b/model_executor/layers/fusion/mm_input_norm.py
+--- a/model_executor/layers/fusion/mm_input_norm.py
++++ b/model_executor/layers/fusion/mm_input_norm.py
+@@ -361,6 +361,9 @@
+         self, pixel_values: torch.Tensor, visual_dtype: torch.dtype
+     ) -> torch.Tensor:
+         """Triton kernel path for CUDA devices."""
++        if torch.cuda.get_device_capability(pixel_values.device)[0] < 7:
++            # agx-ai patch: the kernel's evict_first loads and stores need sm_70+; Pascal uses the reference.
++            return self.forward_native(pixel_values, visual_dtype)
+         x3, out_shape = self._unpack(pixel_values)
+         y = torch.empty(out_shape, dtype=visual_dtype, device=pixel_values.device)
+         y3 = y.view(x3.shape)
 diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
 --- a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
 +++ b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
-@@ -534,6 +534,14 @@
+@@ -534,6 +534,16 @@
          core_attn_out: torch.Tensor | None = None,
          aiter_prefill_metadata: object | None = None,
      ):
@@ -354,10 +367,42 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
 +            return agx_gdn_rec.chunk_gated_delta_rule(
 +                q, k, v, g, beta, initial_state, cu_seqlens, core_attn_out=core_attn_out
 +            )
++        # (q, k and v may be views of the convolution's output, see _forward_core.)
++        q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
          return fla_chunk_gated_delta_rule(
              q=q,
              k=k,
-@@ -2052,6 +2060,15 @@
+@@ -1934,6 +1944,21 @@
+                 a_prefill = a_non_spec
+                 b_prefill = b_non_spec
+ 
++            # agx-ai patch: with the recurrent kernel (VLLM_GDN_RECURRENT_PREFILL=1,
++            # gdn_rec.py), which takes q, k and v with any token stride, they stay in
++            # the convolution's output (normalized in place) instead of new copies:
++            # 16 KB per token less at the activation peak of the prefill for
++            # Qwen3.6-35B-A3B, which limits the context on 2 GB.
++            from vllm.model_executor.layers.mamba.ops import gdn_rec as agx_gdn_rec
++
++            prep_in_place = (
++                agx_gdn_rec.ENABLED
++                and self.gdn_prefill_backend != "flashinfer"
++                and spec_sequence_masks is None
++                and conv_output_prefill.dtype == torch.float16
++                and conv_output_prefill.stride(-1) == 1
++                and self.head_k_dim == self.head_v_dim == 128
++            )
+             (
+                 query_non_spec,
+                 key_non_spec,
+@@ -1951,6 +1976,7 @@
+                 head_v_dim=self.head_v_dim,
+                 apply_l2norm=True,
+                 output_g_exp=self.gdn_prefill_backend == "flashinfer",
++                in_place=prep_in_place,
+             )
+             query_non_spec = query_non_spec.unsqueeze(0)
+             key_non_spec = key_non_spec.unsqueeze(0)
+@@ -2052,6 +2078,15 @@
                  initial_state = gather_initial_states(
                      ssm_state, prefill_state_indices, prefill_has_initial_state
                  )
@@ -373,7 +418,7 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
                  (
                      core_attn_out_non_spec,
                      last_recurrent_state,
-@@ -2067,8 +2084,10 @@
+@@ -2067,8 +2102,10 @@
                      chunk_indices=attn_metadata.chunk_indices,
                      chunk_offsets=attn_metadata.chunk_offsets,
                      use_qk_l2norm_in_kernel=False,
@@ -1180,6 +1225,25 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
  
          with self._mark_language_model(vllm_config):
              self.language_model = Qwen3_5MoeForCausalLM(
+diff -ruN a/model_executor/models/qwen3_next.py b/model_executor/models/qwen3_next.py
+--- a/model_executor/models/qwen3_next.py
++++ b/model_executor/models/qwen3_next.py
+@@ -474,7 +474,15 @@
+     ) -> torch.Tensor:
+         qkv, _ = self.qkv_proj(hidden_states)
+         q, k, v, gate = self._project_qkv_gate(qkv, positions)
++        if not torch.compiler.is_compiling() and qkv.shape[0] > 256:
++            # agx-ai patch: in an eager prefill, q, k and the gate are new tensors,
++            # and only v (a slice of qkv) kept the whole projection alive during the
++            # attention: (2 * q_size + kv_size) * 2 bytes per token at the activation
++            # peak (17 KB for Qwen3.6-35B-A3B, which limits the context on 2 GB).
++            v = v.contiguous()
++            del qkv
+         attn_output = self.attn(q, k, v)
++        del q, k, v
+         if gate is not None:
+             if not self.use_fused_output_gate:
+                 attn_output = attn_output * torch.sigmoid(gate)
 diff -ruN a/model_executor/offloader/uva.py b/model_executor/offloader/uva.py
 --- a/model_executor/offloader/uva.py
 +++ b/model_executor/offloader/uva.py
@@ -1467,6 +1531,79 @@ diff -ruN a/models/qwen4_exp/nvidia/model.py b/models/qwen4_exp/nvidia/model.py
  
          self.use_deepstack = (
              not self.language_model_only
+diff -ruN a/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py b/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py
+--- a/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py
++++ b/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py
+@@ -51,6 +51,7 @@
+     BLOCK_T: tl.constexpr,
+     BK: tl.constexpr,
+     BV: tl.constexpr,
++    STORE_V: tl.constexpr,
+ ):
+     """Single fused kernel for post-conv1d preparation.
+ 
+@@ -132,9 +133,10 @@
+         )
+         v_vals = tl.load(mixed_qkv_ptr + v_offsets, mask=mask_2d, other=0)
+ 
+-        # Store V
+-        v_out = offs_t[:, None] * stride_v_tok + i_hv * V + offs_v[None, :]
+-        tl.store(v_ptr + v_out, v_vals, mask=mask_2d)
++        # Store V (agx-ai patch: not in place, where v is the input itself)
++        if STORE_V:
++            v_out = offs_t[:, None] * stride_v_tok + i_hv * V + offs_v[None, :]
++            tl.store(v_ptr + v_out, v_vals, mask=mask_2d)
+ 
+         # Gating: one scalar per (token, v-head)
+         A_log_val = tl.load(A_log_ptr + i_hv).to(tl.float32)
+@@ -172,6 +174,7 @@
+     head_v_dim: int,
+     apply_l2norm: bool = True,
+     output_g_exp: bool = False,
++    in_place: bool = False,
+ ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+     """Fused post-conv1d prep: split + l2norm + gating in one kernel.
+ 
+@@ -186,6 +189,10 @@
+         head_v_dim: dimension per V head (V)
+         apply_l2norm: whether to L2-normalize q and k
+         output_g_exp: if True, output exp(g) instead of g (for FlashInfer)
++        in_place: agx-ai patch: q and k are normalized in conv_output itself, and q, k
++            and v are returned as views of it (token stride qkv_dim) instead of new
++            tensors, which saves 2 * (2*H*K + HV*V) bytes per token of the prefill's
++            activation peak. Each program reads and writes only its own tile.
+ 
+     Returns:
+         q: [L, H, K] contiguous, optionally l2-normalized
+@@ -207,10 +214,16 @@
+         f"qkv_dim={qkv_dim} != 2*H*K + HV*V = {2 * H * K + HV * V}"
+     )
+ 
+-    # Allocate outputs in target contiguous layout
+-    q = torch.empty(L, H, K, dtype=dtype, device=device)
+-    k = torch.empty(L, H, K, dtype=dtype, device=device)
+-    v = torch.empty(L, HV, V, dtype=dtype, device=device)
++    if in_place:
++        assert conv_output.stride(-1) == 1
++        q = conv_output[:, : H * K].view(L, H, K)
++        k = conv_output[:, H * K : 2 * H * K].view(L, H, K)
++        v = conv_output[:, 2 * H * K :].view(L, HV, V)
++    else:
++        # Allocate outputs in target contiguous layout
++        q = torch.empty(L, H, K, dtype=dtype, device=device)
++        k = torch.empty(L, H, K, dtype=dtype, device=device)
++        v = torch.empty(L, HV, V, dtype=dtype, device=device)
+     g = torch.empty(L, HV, dtype=torch.float32, device=device)
+     beta = torch.empty(L, HV, dtype=torch.float32, device=device)
+ 
+@@ -253,6 +266,7 @@
+         BLOCK_T=BLOCK_T,
+         BK=BK,
+         BV=BV,
++        STORE_V=not in_place,
+         num_warps=4,
+         num_stages=2,
+     )
 diff -ruN a/utils/torch_utils.py b/utils/torch_utils.py
 --- a/utils/torch_utils.py
 +++ b/utils/torch_utils.py

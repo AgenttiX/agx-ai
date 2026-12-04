@@ -273,6 +273,9 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
       On such GPUs (2026-12-01), its prefill variant is compiled for two blocks per SM instead of one (the 96 KiB of
       shared memory per SM hold two): 1.3 times as fast, bit-identical outputs; E2B's prompt processing +8-18 % at
       6.4k-32k tokens, generation at depth +5-12 % (the MTP verification), 26B-A4B's prompt processing +3-7 %.
+    - The fused input normalization of the multimodal encoders (`layers/fusion/mm_input_norm.py`) uses its PyTorch
+      reference on GPUs older than sm_70 (2026-12-03): its Triton kernel loads and stores with `evict_first`, which
+      ptxas refuses for sm_61, so Gemma 4's towers on the GPU (`GEMMA4_VISION_DEVICE=gpu`) failed at the first image.
   - Qwen3.6-35B-A3B on the same GPU (2026-12-01), see [`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b):
     - `models/qwen3_5/__init__.py` gives GPUs older than sm_75 the previous implementation of Qwen3.5/3.6
       (`model_executor/models/qwen3_5.py`), as the new NVIDIA one calls FlashInfer kernels (`gemma_rmsnorm`) that need
@@ -290,6 +293,14 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     - The dp4a MoE GEMM takes 64-row tiles up to 256 rows per expert on GPUs older than sm_70 (`moe_block_size` in
       `dp4a_w4a8.py`; 48 elsewhere): with 256 experts, the 128-row tiles were half padding, and per padded row the
       64-row ones are faster on Pascal (1.17 vs. 0.85 TOPS). Prompt processing +17 % for Qwen3.6-35B-A3B.
+    - A smaller activation peak of a prefill chunk (2026-12-03), for all GPUs: with `VLLM_GDN_RECURRENT_PREFILL=1`,
+      FP16 and head size 128 (not with FlashInfer or speculative decoding), `fused_post_conv_prep` normalizes q and k
+      in place in the convolution's output and leaves v there, instead of writing copies of all three (16 KB per
+      token for Qwen3.6-35B-A3B; `fused_gdn_prefill_post_conv.py`, `qwen_gdn_linear_attn.py`; the recurrent kernel
+      takes the token strides). `Qwen3NextAttention` copies v out of the q/gate/k/v projection and frees the projection
+      before the attention for chunks of more than 256 tokens (`qwen3_next.py`), where only the v slice had kept all of
+      it alive (17 KB per token). Qwen3.6-35B-A3B on the MX150: peak 1921 instead of 1941 MiB with 2176-token chunks,
+      the same speed, mean KLD 0.001 (a third of the noise floor).
 - v0.33.0 against v0.31.0, both images with the Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090)
   measured back to back on 2026-11-11 with the GPU unlock (`--tests generation prompt chat depth --prompt-tokens 145000
   --depth 6400 32000 100000`): the same speed within the noise (prompt processing 1063 vs 1061 t/s at 145k, 1715 vs

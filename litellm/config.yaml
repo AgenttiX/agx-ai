@@ -167,9 +167,9 @@ model_list:
       supports_vision: true
       supports_video_input: true
 
-  # ../vllm-t480: Qwen3.6-35B-A3B (the default) or Gemma 4 26B-A4B QAT, selected in its docker-compose.yml, both
-  # text only with 16384 tokens of context. ../llama-cpp-t480 serves the same model names on the same port, with
-  # more context (24576 and 26624 tokens) and images, but generates them 1.5-1.9 times slower.
+  # ../vllm-t480: Qwen3.6-35B-A3B (the default, 35840 tokens of context) or Gemma 4 26B-A4B QAT (16384 tokens),
+  # selected in its docker-compose.yml, both text only. ../llama-cpp-t480 serves the same model names on the same
+  # port (24576 and 26624 tokens of context, with images), but generates them 1.5-1.9 times slower.
   - model_name: agx-t480/qwen/qwen3.6-35b-a3b/laptop
     litellm_params:
       model: hosted_vllm/qwen/qwen3.6-35b-a3b

@@ -22,12 +22,16 @@ cpu-offload-gb: 30
 cpu-offload-params: [experts, embed_tokens]
 # 1.05 GiB of weights on the GPU: the attention and Gated DeltaNet projections, the shared experts, the routers and the
 # int4 lm_head. The KV cache: 10 full-attention layers in int8 (~10 KB per token) and the Gated DeltaNet states of
-# the 30 others, checkpointed every 1088 tokens for the prefix cache (mamba-cache-mode align): 0.4 GB hold 29660
-# tokens. Peak 1941 MiB of the 1997 MiB with a 23000-token prompt (README.md#context-2026-12-03). With 3264-token
-# chunks (below): 0.3 GB, 19362 tokens, max-model-len 16384, the same peak.
-max-model-len: 24576
-hf-overrides: {"text_config": {"max_position_embeddings": 24576}}
-kv-cache-memory-bytes: 400000000
+# the 30 others, checkpointed every 1088 tokens for the prefix cache (mamba-cache-mode align): 545 MB hold 44110
+# tokens. Peak 1937 MiB of the 1997 MiB with a 34300-token prompt (README.md#context-2026-12-03), with the smaller
+# activation peak of ../vllm/vllm.patch of 2026-12-03 (needs an image built with it: 20 MiB more without).
+# Alternatives with larger prefill chunks (below), each with the same headroom:
+#   2176-token chunks: max-model-len 26624, kv-cache-memory-bytes 420000000 (31777 tokens, peak 1941 MiB)
+#   3264-token chunks: max-model-len 16384, kv-cache-memory-bytes 300000000 (19362 tokens; measured before the patch)
+# (max_position_embeddings in hf-overrides as max-model-len.)
+max-model-len: 35840
+hf-overrides: {"text_config": {"max_position_embeddings": 35840}}
+kv-cache-memory-bytes: 545000000
 # CUDA reports 1.88 GiB as free at startup, and vLLM refuses a utilization above that.
 gpu-memory-utilization: 0.96
 kv-cache-dtype: int8_per_token_head
@@ -39,14 +43,13 @@ attention-backend: TRITON_ATTN
 # 39/44 vs. 40/44 with FP32 at 13k tokens, mean KLD 1.4 times the noise floor (README.md#quality).
 mamba-ssm-cache-dtype: float16
 # Every prefill chunk copies all experts over PCIe (17.1 GiB, ~5.8 s at 3.1 GB/s), and the chunks are cut at the
-# 1088-token blocks of the hybrid KV cache, so the limit is a multiple of 1088: 3264 tokens (3 blocks) made prompts
-# 1.3 times as fast as 2048 (= 1088-token chunks) with the 64-row MoE tiles of ../vllm/vllm.patch (1.1 times with
-# 128-row tiles); 4352 ran out of memory in a Gated DeltaNet layer. 2176 (2 blocks): the activations of a chunk peak
-# in the Gated DeltaNet and full-attention layers (+210 and +188 MiB at 3264 tokens), and the 96 MiB less at 2176 hold
-# 50 % more context (24576 instead of 16384 tokens, as much as llama.cpp), for prompts 6-15 % slower (14.8k tokens:
-# 97.8 instead of 104 t/s; 6.4k: 103 instead of 121 t/s). For faster prompts with 16384 tokens: 3264 and the values
-# above.
-max-num-batched-tokens: 2176
+# 1088-token blocks of the hybrid KV cache, so the limit is a multiple of 1088. The activations of a chunk set the
+# peak (the Gated DeltaNet, full-attention and MoE layers), so smaller chunks hold more context for slower prompts of
+# several chunks (README.md#context-2026-12-03): 1088 tokens: 35840 tokens of context, 6.4k-token prompts 93 t/s;
+# 2176: 26624 tokens, 101-103 t/s (25k: 80 t/s); 3264: 16384 tokens, 121 t/s. Generation is the same (11.4-11.8 t/s
+# at 6.4k tokens). As the default model is for agents and code, the configuration takes the context; for faster
+# prompts, 2176 or 3264 with the values above. 4352 ran out of memory in a Gated DeltaNet layer.
+max-num-batched-tokens: 1088
 max-num-seqs: 1
 enable-prefix-caching: true
 # Prefix cache blocks evicted from the GPU are kept in 2 GiB of pinned RAM: an 8030-token conversation that two

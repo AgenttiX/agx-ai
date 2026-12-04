@@ -376,6 +376,13 @@ What has given the largest gains, roughly in order:
   (E2B on the MX150: a 1280x960 image 10.6 s with 4 threads of the i7-8550U, 30 s of audio 6.4 s, the same text speed
   and VRAM, 3.5 GiB more RAM; images built from source need vLLM's `audio` extra). On gfx906, route the CPU math through oneDNN
   ([`../vllm-radeon-vii/cpu_onednn.py`](../vllm-radeon-vii/cpu_onednn.py), 100x faster).
+- **Not the GPU in FP16 on Pascal** (2026-12-03, E2B on the MX150): its towers on the GPU with their weights in RAM
+  (UVA) were 2-3 times slower than on four CPU cores in FP32 (an image 28.5-28.9 vs. 9.1-9.5 s, 30 s of audio 8.6 vs.
+  5.4 s), as Pascal computes FP16 at 1/64 rate, and peaked 44 MiB higher. vLLM's fused input normalization
+  (`mm_input_norm.py`) needed sm_70 (`evict_first`); `vllm.patch` uses its PyTorch reference below.
+- **Gemma 4 26B-A4B's vision tower on the CPU** (2026-12-03, i7-8550U): ~42-48 s per image, the same text speed and
+  VRAM, but up to 6.7 GiB more RAM (26.3 GiB for the container), so the T480 config stays text only. No video with
+  512-token chunks: vLLM samples 6 frames of 168 tokens for it, which must fit in one chunk.
 - **Vision tower on a second GPU** (hyperqwen, 2026-11-23): `QWEN38_VISION_DEVICE=rvii` sends the normalized pixels
   to a service on the Radeon VII (FP16, `rvii_vision/server.py`, Unix socket), with the CPU as fallback: 1.1 instead
   of 5.9 s for a 1-megapixel image, no VRAM of the main GPU. On gfx906, compute Qwen3-VL's patch embedding (a
@@ -803,6 +810,12 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   (16k tokens 399-401 vs. 359-361 t/s), identical draft acceptance. Applies wherever vLLM serves Gemma 4 with MTP; the
   gain is largest where the drafter is a large part of the prefill (small models, fast prefill of the KV-shared
   layers).
+- **Draft tokens on Pascal** (2026-12-03, E2B with MTP on the MX150, alternating): 1, 2 and 3 take the same VRAM and
+  context; 1 generates 2-5 % faster in chat and at 16k tokens but edits 17 % slower, 3 edits 14 % faster (52 vs. 45
+  t/s) and is otherwise within ~2 %. 2 is within ~2 % of the best everywhere, the others are alternatives by use.
+- **Async scheduling pays less on the MX150** (2026-12-03, 26B-A4B with CPU experts): +2-4 % generation (T550: ~8 %),
+  for 40 % less context (each sliding-window layer reserves two prefill chunks instead of one: 10188 instead of 16966
+  tokens in 350 MB). Left off.
 - **Two attention blocks per SM** (2026-12-01): the prefill variant of the CUDA-core attention ran one block of 8
   warps per SM, idle at its three barriers per tile; Pascal's 96 KiB of shared memory per SM hold two (at most 128
   registers per thread, no spills). 1.3 times as fast, bit-identical; E2B prompt processing +8-18 % at 6.4k-32k tokens
@@ -845,6 +858,12 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   tokens of context, generation unchanged, prompts of several chunks 6-15 % slower (each chunk copies all experts over
   PCIe). Note that vLLM's startup profiling run happens before the KV cache is allocated, so its layers show a lower
   base.
+- **Free what only a view keeps alive** (2026-12-03, `vllm.patch`, Qwen3.6-35B-A3B on the MX150): in the Gated
+  DeltaNet layers, q and k normalized in place in the convolution's output and v left there (instead of copies, 16 KB
+  per token); in the full-attention layers, v copied out of the q/gate/k/v projection so that the projection (18 KB
+  per token) is freed before the attention. Peak -20 MiB at 2176-token chunks, the same speed, mean KLD a third of the
+  noise floor. With it, **1088-token chunks hold 35840 tokens** (2176: 26624; 24576 before) for prompts ~9 % slower,
+  now the T480's default; on a GPU this small, a chunk's activations are worth more as context than as prompt speed.
 - **FP16 Gated DeltaNet states** (`mamba-ssm-cache-dtype: float16`): 29 % more context and 1.5 times the prefill
   chunk (the hybrid blocks halve), retrieval 39/44 vs. 40/44 with FP32 at 13k tokens, mean KLD 1.4 times the noise
   floor (0.0046 vs. 0.0032).
