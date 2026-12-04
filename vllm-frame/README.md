@@ -67,8 +67,11 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   headroom during long prompts and prompts 4-6 % faster (16k: 371 vs 350 t/s). With that, **3 drafted tokens are the
   default** (1052-1112 MiB of `MemAvailable` left during a 47k-token prompt, more than 2 left before). The
   temperature on the top-k logits only and other tile sizes of P @ V on the GPU made no measurable difference. The
-  lm_head on the GPU ([gpu_power.sh](#the-lm_head-on-the-gpu-2026-12-03)) needs the GPU's clock raised as root; an
-  option, not measured in the server yet.
+  lm_head on the GPU ([gpu_power.sh](#the-lm_head-on-the-gpu-2026-12-03)) needs the GPU's clock raised as root, and
+  even then it was 1-3 % slower in the server with 3 drafted tokens (2026-12-04): off. With the clock raised, the GPU
+  still reads the MLP's matrices more slowly than the CPU, so decoding stays on the CPU. Without the audio tower
+  (`limit-mm-per-prompt: {"audio": 0}`, commented out in [config.yaml](config.yaml)), 0.45 GiB more `MemAvailable`
+  is left during long prompts.
 - 2026-12-02 ([E2B](#gemma-4-e2b-qat-2026-12-02)): a configuration for Gemma 4 E2B QAT with the whole 131k context:
   chat 23.9 t/s, prompts 998 t/s, in the same memory as E4B (its int8 per-layer embeddings; int4 ones save
   1.1-1.4 GiB at a small, measurable KL divergence). The int4 lm_head matches a BF16 one (88/88 identical answers)
@@ -1293,8 +1296,25 @@ systemctl --user daemon-reload && systemctl --user restart vllm
 sudo ~/Git/agx-ai/vllm-frame/gpu_power.sh --restore
 ```
 
-It is a trade-off: ~2-3 ms of ~130 ms per step at best (~2 %), for more power while the GPU is awake. Not measured in
-the server yet: setting the clock needs root, which the benchmarks here did not have.
+It is a trade-off: ~2-3 ms of ~130 ms per step at best (~2 %), for more power while the GPU is awake.
+
+**Measured with `gpu_power.sh` (578 MHz, 500 ms; 2026-12-04).** Alone, 3 rows after 30-120 ms of idle now take
+10.2-10.5 ms on the GPU and the CPU together, against 16-17 ms with KleidiAI alone. But in the server, with 3 drafted
+tokens (4 rows), it was slower, in both of two alternating pairs:
+
+| `FRAME_VK_GEMV_MIN_MB` | Generation (256 tokens) | Chat | Generation at 16k | Edits |
+|---|---|---|---|---|
+| off | 31.1 / 31.5 t/s | 18.9 / 19.0 t/s | 15.8 / 16.0 t/s | 29.9 / 30.1 t/s |
+| 64 | 30.1 / 30.3 t/s | 18.7 / 18.6 t/s | 16.2 / 16.2 t/s | 29.4 / 29.4 t/s |
+
+With 4 rows the GPU path is hardly faster even alone (8.2 vs 8.4 ms back to back), and in the server KleidiAI's
+lm_head follows the forward pass without an idle gap. **Kept off**; it could still help with 1-2 drafted tokens.
+
+**Decoding on the GPU, again.** The [earlier conclusion](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)
+was drawn at the GPU's default clock. With `gpu_power.sh`, a GEMV of the gate and up projections (20480 x 2560, 4 rows,
+24 different matrices from DRAM, each call a submission and a fence wait) took 1.00 ms on the GPU alone (30 GB/s of
+packed weights), 0.75 ms with 30 % of the rows on the CPU and 0.66 ms with 45 %, against 0.63-0.65 ms with KleidiAI
+alone (45-47 GB/s). The CPU cluster reads these matrices faster than the GPU, so decoding stays on the CPU.
 
 ## Not tried
 

@@ -229,7 +229,10 @@ after its last job (`autosuspend_delay_ms`), and it resumes at its lowest clock 
 after idle gaps too (the memory bus scales its clock as well), which is why the server measured 12 ms per step.
 [../gpu_power.sh](../gpu_power.sh) (as root) raises the GPU's minimum clock (default 578 MHz) and the autosuspend
 delay (500 ms), and `--restore` resets both; with it and `FRAME_VK_GEMV_MIN_MB=64` (a commented-out line in
-[../vllm.container](../vllm.container)), the lm_head may save ~2-3 ms per step. Not measured yet (it needs root).
+[../vllm.container](../vllm.container)), the lm_head may save ~2-3 ms per step. Measured on 2026-12-04: alone 10.2-10.5 vs 16-17 ms after idle gaps, but in
+the server with 3 drafted tokens (4 rows) 1-3 % slower ([../README.md](../README.md#the-lm_head-on-the-gpu-2026-12-03)).
+A GEMV of the gate and up projections (4 rows, 24 matrices from DRAM) with the clock raised: GPU alone 1.00 ms
+(30 GB/s), with 30 / 45 % of the rows on the CPU 0.75 / 0.66 ms, KleidiAI alone 0.63-0.65 ms (45-47 GB/s).
 
 ## Not tried
 

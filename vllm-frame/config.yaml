@@ -25,6 +25,9 @@ dtype: bfloat16
 # tower, ~20-35 s). They need vllm-cpu.patch (FP32 attention in the vision tower: PyTorch's BF16 attention took 6 min
 # for one image on this CPU; a contiguous input for oneDNN, or the audio tower crashed the engine core) and leave
 # ~0.9 GiB less MemAvailable. language-model-only: true leaves them out.
+# Without audio (2026-12-04): vLLM does not load the audio tower when no audio is allowed: 1827 instead of 1370 MiB of
+# MemAvailable left during a 47k-token prompt, at the same speed (prompt 315 vs 313 t/s, generation 12.8 t/s).
+# limit-mm-per-prompt: {"audio": 0}
 # No cache of processed images in the API server (it would take memory; prefix caching still skips the towers for an
 # image already in the context).
 mm-processor-cache-gb: 0

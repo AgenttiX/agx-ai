@@ -39,12 +39,11 @@ Environment=TCMALLOC_AGGRESSIVE_DECOMMIT=true
 # three: ~0.5 GiB less memory at the same speed (vllm-cpu.patch; without it, vLLM forces a separate worker process on
 # the CPU).
 Environment=VLLM_CPU_WORKER_IN_ENGINE_CORE=1
-# The lm_head's products in decoding and speculative steps shared between the GPU and the CPU (a trade-off, off by
-# default; README.md#the-lm_head-on-the-gpu-2026-12-03): 7.1 vs 9.7 ms per step when the GPU is awake at a high clock,
-# but 17 ms when it is idle between the steps (it suspends after 66 ms and resumes at 231 MHz), so it needs
-# `sudo ./gpu_power.sh` first (a higher minimum clock and a longer autosuspend delay: more power on the battery while
-# the GPU is busy; `sudo ./gpu_power.sh --restore` undoes it, and a reboot too). The lm_head is then also in Vulkan
-# memory (0.38 GB, not more in all).
+# The lm_head's products in decoding and speculative steps shared between the GPU and the CPU (off; see
+# README.md#the-lm_head-on-the-gpu-2026-12-03). It needs `sudo ./gpu_power.sh` first (a higher minimum clock and a
+# longer autosuspend delay of the GPU; `sudo ./gpu_power.sh --restore` or a reboot undoes it). Even then 1-3 % slower in
+# the server with 3 drafted tokens (2026-12-04: generation 30.1-30.3 vs 31.1-31.5 t/s, edits 29.4 vs 29.9-30.1 t/s):
+# with 4 rows, the GPU is hardly faster than KleidiAI (8.2 vs 8.4 ms alone). It may help with 1-2 drafted tokens.
 # Environment=FRAME_VK_GEMV_MIN_MB=64
 # Options of vllm-cpu.patch that did not help (2026-11-29; see README.md):
 # The API server and the engine core process (which polls ~80 % of a core) off the cores of the worker: no faster.
