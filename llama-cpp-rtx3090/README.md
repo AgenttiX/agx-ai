@@ -3,11 +3,14 @@
 llama-server on the RTX 3090 of agx-z2e, Mika's desktop computer. The Radeon VII in the same computer runs its own
 server, see [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii).
 
-[`docker-compose.yml`](docker-compose.yml) runs `ghcr.io/ggml-org/llama.cpp:server-cuda13-b12242` (pinned; b10689
-until 2026-11-11, see [Build b12242](#build-b12242)) on port 9931 as a router with one of the presets below, which is
+[`docker-compose.yml`](docker-compose.yml) runs `ghcr.io/ggml-org/llama.cpp:server-cuda13-b12973` (pinned; the first
+build with Qwen4 support, see [Qwen4-35B-A3B](#qwen4-35b-a3b); b12242 until 2026-12-05, b10689 until 2026-11-11, see
+[Build b12242](#build-b12242)) on port 9931 as a router with one of the presets below, which is
 selected by commenting the volume lines in or out. It uses the
 shared server-wide settings of [`../llama-cpp/config.ini`](../llama-cpp/config.ini) (one model loaded at a time) and
 the API key of `../llama-cpp/llama-cpp.env` (see [`../llama-cpp`](../llama-cpp/README.md)).
+The presets other than Qwen4 were measured on b12242 (or earlier) and have not been re-checked on b12973: a build
+update can shift the compute buffers, so their tight contexts may need a re-check.
 
 All models except Qwen3.8-Flash-Next and Qwen4-35B-A3B run entirely on the GPU with flash attention and MTP speculative
 decoding. Qwen3.8-Flash-Next has most of its experts in RAM (see [Qwen3.8-Flash-Next](#qwen38-flash-next)), and
@@ -17,7 +20,7 @@ full-context prompts), so that ≥1 GiB of the 24 GiB stays free with the deskto
 
 | Preset | Model | KV cache | Context | Chat generation | Prompt processing |
 |---|---|---|---|---|---|
-| [`preset-qwen3.8-27b.ini`](preset-qwen3.8-27b.ini) (default) | Qwen3.8-27B `UD-Q4_K_M` ([Unsloth Dynamic 3.1](#unsloth-dynamic-31)) | q8_0 | 100352 | 50 t/s, 34 t/s at 60k, 28 t/s at 98k | 1190 t/s at 16k, 890 t/s at 99k |
+| [`preset-qwen3.8-27b.ini`](preset-qwen3.8-27b.ini) | Qwen3.8-27B `UD-Q4_K_M` ([Unsloth Dynamic 3.1](#unsloth-dynamic-31)) | q8_0 | 100352 | 50 t/s, 34 t/s at 60k, 28 t/s at 98k | 1190 t/s at 16k, 890 t/s at 99k |
 | [`preset-qwen3.8-27b-uncensored.ini`](preset-qwen3.8-27b-uncensored.ini) | Qwen3.8-27B Uncensored `IQ4_XS` | q8_0 | 118784 | 55 t/s, 38 t/s at 60k, 26 t/s at 116k | 1190 t/s at 16k, 750 t/s at 116k |
 | [`preset-gemma-4-26b-a4b-qat.ini`](preset-gemma-4-26b-a4b-qat.ini) | Gemma 4 26B-A4B QAT `UD-Q4_K_XL`, 2 slots | f16 | 159744 | 216 t/s, 148 t/s at 70k, 104 t/s at 163k | 4450 t/s at 16k, 2000 t/s at 163k |
 | [`preset-gemma-4-31b-qat.ini`](preset-gemma-4-31b-qat.ini) | Gemma 4 31B QAT `UD-Q4_K_XL` | q8_0 | 60416 | 77 t/s, 48 t/s at 59k | 1020 t/s at 16k, 750 t/s at 59k |
@@ -26,7 +29,7 @@ full-context prompts), so that ≥1 GiB of the 24 GiB stays free with the deskto
 | [`preset-terminal-rsi-27b.ini`](preset-terminal-rsi-27b.ini) | [Terminal-RSI-27B](#terminal-rsi-27b) bartowski `Q4_K_M`, vision encoder on the CPU, MTP 4 | q8_0 | 98304 | 63 t/s, 58 t/s at 60k, 45 t/s at 96k; edits 76-88 t/s | 1310 t/s at 6.4k, 910 t/s at 96k |
 | [`preset-phai-a1-35b-1m.ini`](preset-phai-a1-35b-1m.ini) | [Phai-A1-35B-1M](#phai-a1-35b-1m) (Qwen3.6-35B-A3B fine-tune) `IQ4_XS` built locally with a grafted MTP head, vision encoder on the CPU, MTP 3 | q8_0 | 151552 | 184 t/s, 156 t/s at 36.5k, 111 t/s at 100k; edits 219-263 t/s | 5210 t/s at 6.4k, 2740 t/s at 150k |
 | [`preset-phai-a1-35b-1m-262k.ini`](preset-phai-a1-35b-1m-262k.ini) | [Phai-A1-35B-1M](#262144-tokens-of-context-2026-11-22) with 262144 tokens: the same GGUF, experts of 6 layers on the CPU, MTP 3 | q8_0 | 262144 | 114 t/s, 111 t/s at 36.5k, 81 t/s at 100k, 66 t/s at 200k; edits 184 t/s | 3270 t/s at 6.4k, 1650 t/s at 260k |
-| [`preset-qwen4-35b-a3b.ini`](preset-qwen4-35b-a3b.ini) | [Qwen4-35B-A3B](#qwen4-35b-a3b) `UD-Q4_K_XL` (Unsloth), all experts in RAM with a 9700 MiB MoE cache on the GPU (`moe-cache-mib`), MTP 2; no vLLM configuration yet | q8_0 | 262144 | 103 t/s, 93 t/s at 36.5k, 78 t/s at 100k, 64 t/s at 200k; edits 122 t/s | 1750-1960 t/s at 6.4-100k, 2440 t/s at 260k |
+| [`preset-qwen4-35b-a3b.ini`](preset-qwen4-35b-a3b.ini) (default) | [Qwen4-35B-A3B](#qwen4-35b-a3b) `UD-Q4_K_XL` (Unsloth), all experts in RAM with a 9700 MiB MoE cache on the GPU (`moe-cache-mib`), MTP 2; no vLLM configuration yet | q8_0 | 262144 | 103 t/s, 93 t/s at 36.5k, 78 t/s at 100k, 64 t/s at 200k; edits 122 t/s | 1750-1960 t/s at 6.4-100k, 2440 t/s at 260k |
 | [`preset-qwen4-35b-a3b-512k.ini`](preset-qwen4-35b-a3b-512k.ini) | [Qwen4-35B-A3B](#524288-tokens-of-context) with 524288 tokens: the same GGUF, a 6100 MiB MoE cache, ub 1024, vision encoder on the CPU | q8_0 | 524288 | 86 t/s, 79 t/s at 36.5k, 65 t/s at 100k, 53 t/s at 200k; edits 94 t/s | 1070-1120 t/s, 1480 t/s at 520k |
 | [`preset-qwen3.8-27b-draft-4b.ini`](preset-qwen3.8-27b-draft-4b.ini) (experimental, [`docker-compose-draft.yml`](docker-compose-draft.yml)) | Qwen3.8-27B `UD-Q4_K_M` with NVIDIA's [external 4B draft model](#external-draft-model-2026-11-23) `IQ4_XS` instead of MTP, 6 drafts, vision encoder on the CPU; **slower than the MTP preset with 40 % of its context** | q8_0 | 40960 | 35 t/s, 28 t/s at 16k, 25 t/s at 36.5k; edits 68 t/s | 1040 t/s at 6.4k, 970 t/s at 39k |
 
@@ -965,8 +968,8 @@ generation (23 % in edits) and ~40 % slower in prompts (results above); use it o
 cd ../benchmark
 # Stop the production server, then start a test server on port 9934 with a preset or a variant of it
 docker compose -f ../llama-cpp-rtx3090/docker-compose.yml stop
-NAME=llama-test-cuda DOCKER_ARGS="--gpus all" uv run -m agx_ai.benchmark.llama_cpp.test_server ghcr.io/ggml-org/llama.cpp:server-cuda13-b12242 \
-    ../llama-cpp-rtx3090/preset-qwen3.8-27b.ini ../llama-cpp/config.ini ../llama-cpp/llama-cpp.env 9934
+NAME=llama-test-cuda DOCKER_ARGS="--gpus all" uv run -m agx_ai.benchmark.llama_cpp.test_server ghcr.io/ggml-org/llama.cpp:server-cuda13-b12973 \
+    ../llama-cpp-rtx3090/preset-qwen4-35b-a3b.ini ../llama-cpp/config.ini ../llama-cpp/llama-cpp.env 9934
 # Serving speed with a full-context prompt, chat, depth and an image
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9934 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
     --tests generation prompt chat depth image --prompt-tokens 100900 --repeat 2 --depth 6400 16000 36500 60000 100000 \

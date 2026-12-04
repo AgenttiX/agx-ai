@@ -1,7 +1,8 @@
 services:
   llama-cpp:
-    # Pinned; build b10689 (the floating server-cuda13 tag) until 2026-11-11. See README.md.
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda13-b12242
+    # Pinned; b12242 until 2026-12-05 (Qwen4 needs b12973), b10689 (the floating server-cuda13 tag) until 2026-11-11.
+    # See README.md.
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13-b12973
     container_name: llama-cpp
     env_file:
       - ../llama-cpp/llama-cpp.env
@@ -15,12 +16,12 @@ services:
       # - ./preset-gemma-4-26b-a4b-qat.ini:/etc/llama.cpp/preset.ini:ro
       # - ./preset-gemma-4-31b-qat.ini:/etc/llama.cpp/preset.ini:ro
       # - ./preset-gemma-4-31b-qat-uncensored.ini:/etc/llama.cpp/preset.ini:ro
-      - ./preset-qwen3.8-27b.ini:/etc/llama.cpp/preset.ini:ro
+      # - ./preset-qwen3.8-27b.ini:/etc/llama.cpp/preset.ini:ro
       # - ./preset-qwen3.8-27b-uncensored.ini:/etc/llama.cpp/preset.ini:ro
       # - ./preset-qwen3.8-flash-next.ini:/etc/llama.cpp/preset.ini:ro
       # - ./preset-terminal-rsi-27b.ini:/etc/llama.cpp/preset.ini:ro
-      # Qwen4-35B-A3B needs build b12973 or later: set the image to server-cuda13-b12973 (see README.md).
-      # - ./preset-qwen4-35b-a3b.ini:/etc/llama.cpp/preset.ini:ro
+      # Qwen4-35B-A3B with 262144 (default) or 524288 tokens of context
+      - ./preset-qwen4-35b-a3b.ini:/etc/llama.cpp/preset.ini:ro
       # - ./preset-qwen4-35b-a3b-512k.ini:/etc/llama.cpp/preset.ini:ro
       # Phai-A1-35B-1M. Build the GGUF first, see README.md.
       # - ./preset-phai-a1-35b-1m.ini:/etc/llama.cpp/preset.ini:ro
