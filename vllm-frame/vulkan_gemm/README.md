@@ -234,8 +234,18 @@ the server with 3 drafted tokens (4 rows) 1-3 % slower ([../README.md](../README
 A GEMV of the gate and up projections (4 rows, 24 matrices from DRAM) with the clock raised: GPU alone 1.00 ms
 (30 GB/s), with 30 / 45 % of the rows on the CPU 0.75 / 0.66 ms, KleidiAI alone 0.63-0.65 ms (45-47 GB/s).
 
+## A fused attention? (2026-12-04)
+
+An upper bound of what a fused attention (the probabilities kept on the chip instead of written as uint8 and read
+D / BN = 8 times by P @ V) could save, with [test_frame_vk_attn.py](test_frame_vk_attn.py) (512 query tokens, GPU
+only): P @ V with the probabilities taken from registers instead of memory, 196-201 instead of 208-214 ms at 47k
+tokens of context (16k: 73-74 vs 80 ms); additionally without their writes in Q @ K^T and without the passes 2 and 4
+(wrong results), 201 ms (74 ms). The memory traffic costs only 4-8 %, as both passes already run at ~2 TOPS. With head
+size 512, a fused shader would have to keep the output accumulator (rows x 512 floats) in the registers or the 32 KiB
+of shared memory (Turnip on the Adreno 750 has no cooperative matrices), so far fewer rows per workgroup: more reads
+of K and V and less efficient tiles. Not pursued; instead the CPU computes 25 % of the query tokens in the pipelined
+prefill (see [../README.md](../README.md#attention-of-prompts-again-2026-12-04)).
+
 ## Not tried
 
-- A fused attention that keeps the probabilities in shared memory instead of writing them as uint8 and reading them
-  again in P @ V (each pass writes R x Lk bytes and reads them D / BN = 8 times).
 - The power cost of `gpu_power.sh` on the headset's battery.

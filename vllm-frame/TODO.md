@@ -27,11 +27,11 @@ so **3 drafted tokens are the default**, and the temperature on the top-k logits
    edits and generation faster without slowing chat; the runner already takes fewer drafts per request than the
    maximum. The verification of 6 instead of 4 rows costs the GEMVs little (bandwidth-bound), each draft step
    ~2.7 ms.
-2. **Prompt processing** (days): the pipelined prefill is bound by the GPU at long contexts (the CPU waits ~2.4 of
-   3.9 s per chunk at 47k tokens, ~1 of 2.5 s at 2k). The attention at 47k: Q @ K^T ~110 ms and P @ V ~93 ms per
-   half chunk, both at ~2 TOPS like the GEMMs; tile sizes, accumulating dot products and a larger scratch did not
-   help (README.md). A fused attention that keeps the probabilities in shared memory instead of writing them as
-   uint8 and reading them 8 times would be the next step.
+2. **Prompt processing** (days): the pipelined prefill is bound by the GPU at long contexts. Since 2026-12-04 the CPU
+   computes 25 % of the GPU's attention (47k: +7 %); it still waits ~1 s of a 3.4-s chunk at 47k tokens, at the
+   GEMMs. A fused attention would save at most 4-8 % of the attention
+   ([Attention of prompts, again](README.md#attention-of-prompts-again-2026-12-04)); the attention passes and the
+   GEMMs all run at ~2-2.5 TOPS of int8 dot products, so the GPU's arithmetic is the limit.
 
 ## Smaller open questions
 

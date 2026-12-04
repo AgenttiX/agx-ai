@@ -558,6 +558,15 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   for 3 drafted tokens (the default since). Applying the temperature to the top-k logits instead of all 262144: 0.7 ms
   less per step alone, nothing measurable in the server. The lm_head GEMV on the Adreno needs the GPU's runtime PM and
   clock changed as root (it suspends 66 ms after its last job and resumes at 231 MHz): `vllm-frame/gpu_power.sh`.
+- **Fused (flash) attention on the Adreno: not worth it for head size 512 (2026-12-04).** The unfused int8 attention
+  writes the probabilities as uint8 and reads them back in P @ V, but both passes already run at the GEMMs' ~2 TOPS:
+  without any of that traffic and without the normalization and output passes (wrong results, as an upper bound), the
+  attention at 47k tokens took 201 instead of 208-214 ms (16k: 74 vs 80 ms). A fused shader would also need the output
+  accumulator (rows x 512 floats) in the registers or the 32 KiB of shared memory, i.e. far fewer rows per workgroup
+  and more reads of K and V. **Instead, split the attention between the GPU and the idle CPU:** in the pipelined
+  prefill the CPU waited ~2.4 of 3.9 s per chunk at 47k tokens; with vLLM's CPU kernel on the last 25 % of the query
+  tokens (`FRAME_VK_PIPELINE_ATTN_CPU_SHARE`), prompts at 47k 7 % faster (332 vs 311 t/s), at 16k 3 % (383 vs 372);
+  15-20 % gained less, 40 % nothing: the GPU slows down as the CPU kernel competes for the memory bandwidth.
 - **Not better on this CPU (2026-11-29):** int8 instead of int4 for E4B's embedding, with MSE-optimal scales for the
   embeddings and the lm_head (KL divergence at the noise floor); the API server and engine core pinned off the worker's
   cores (`VLLM_CPU_FRONTEND_CPUS` of the patch); the weights and the KV cache in transparent huge pages

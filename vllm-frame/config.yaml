@@ -66,6 +66,8 @@ enable-prefix-caching: true
 # tokens 380-386 vs 323 t/s, 16k 343 vs 294 t/s, 47k 291 vs 255 t/s), KL divergence within the noise floor. Its GEMMs
 # write bf16 instead of float32 and its intermediate tensors are released early (2026-12-03): ~0.1-0.3 GiB less memory
 # during long prompts than at first, and prompts another 4-6 % faster (16k 371 vs 350 t/s, 47k 312 vs 300 t/s).
+# Since 2026-12-04, vLLM's CPU kernel computes the last 25 % of the query tokens of the GPU's attention while the GPU
+# computes the rest (FRAME_VK_PIPELINE_ATTN_CPU_SHARE, 0 turns it off): 47k 332 vs 311 t/s, 16k 383 vs 372 t/s.
 kv-sharing-fast-prefill: true
 reasoning-parser: gemma4
 enable-auto-tool-choice: true

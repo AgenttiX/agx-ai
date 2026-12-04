@@ -17,8 +17,9 @@ FRAME_VK_PIPELINE_TOKENS tokens (default 256; 0 turns it off). The Dockerfile in
 vllm/model_executor/models/frame_prefill.py. It runs in eager mode, outside torch.compile.
 """
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 import dataclasses
+import functools
 import os
 import time
 from typing import Any
@@ -37,9 +38,15 @@ _waited = [0.0]
 # Percentage of the rows of each GEMM that the CPU computes when it collects the result (see frame_vk.cpp,
 # linear_submit), instead of waiting for the GPU.
 CPU_SHARE: int = int(os.environ.get("FRAME_VK_PIPELINE_CPU_SHARE", "0"))
+# Percentage of the query tokens of the GPU's attention (the layers without a sliding window) that vLLM's CPU kernel
+# computes while the GPU computes the rest: at long contexts the GPU is the bottleneck and the CPU idles. 25: prompts
+# of 47k tokens 7 % faster (2026-12-04; 15, 20 and 40 were slower, see vllm-frame/README.md).
+ATTN_CPU_SHARE: int = int(os.environ.get("FRAME_VK_PIPELINE_ATTN_CPU_SHARE", "25"))
 
-# What a coroutine yields: a ticket of frame_vk's GPU work and how to take its result.
-Pending = tuple[str, int]
+# What a coroutine yields: a ticket of frame_vk's GPU work, how to take its result, and CPU work (or None) to do
+# before waiting for it: when the scheduler collects it, after it has resumed the other half, whose next GPU job is
+# then queued too.
+Pending = tuple[str, int, Callable[[], None] | None]
 Step = Generator[Pending, Any, Any]
 
 
@@ -80,7 +87,7 @@ def _linear(layer: torch.nn.Module, x: torch.Tensor, dtype: torch.dtype) -> Step
     if ticket:
         # The GPU's copy of x is quantized; this frame's reference would keep it while the GPU works.
         del x
-        return (yield ("linear", ticket))
+        return (yield ("linear", ticket, None))
     return torch.ops.frame_vk.linear(x, w, c.group_size, k, n).to(dtype)
 
 
@@ -158,6 +165,8 @@ class _Half:
     start: int
     end: int
     metadata: dict[str, Any]
+    # The metadata of the last tokens of the half (the CPU's share of the attention), per id of its metadata
+    tail: dict[int, Any] = dataclasses.field(default_factory=dict)
 
 
 def _half_metadata(full: dict[str, Any], start: int, end: int) -> dict[str, Any]:
@@ -217,8 +226,66 @@ def warmup(decoder: torch.nn.Module, num_tokens: int) -> None:
                 _stage_post_ple(o, hidden, layer.post_per_layer_input_norm.weight, eps, layer.layer_scalar)
 
 
+def _tail_metadata(half: _Half, meta: Any, n_tail: int) -> Any:
+    """The CPU attention metadata of the last n_tail tokens of the half (whose metadata is meta)."""
+    tail = half.tail.get(id(meta))
+    if tail is None or tail.num_actual_tokens != n_tail:
+        tail = dataclasses.replace(
+            meta,
+            num_actual_tokens=n_tail,
+            max_query_len=n_tail,
+            query_start_loc=torch.tensor([0, n_tail], dtype=torch.int32),
+            scheduler_metadata=None,
+        )
+        half.tail[id(meta)] = tail
+    return tail
+
+
+def _cpu_attention(layer: Any, q: torch.Tensor, key_cache: torch.Tensor, value_cache: torch.Tensor,
+                   output: torch.Tensor, meta: Any) -> None:
+    """Compute the attention of the queries q (the last tokens of meta's sequence) with vLLM's CPU kernel."""
+    impl = layer.impl
+    if meta.scheduler_metadata is None:
+        meta.scheduler_metadata = ops.cpu_attn_get_scheduler_metadata(
+            num_reqs=1,
+            num_heads=impl.num_heads,
+            num_kv_heads=impl.num_kv_heads,
+            head_dim=impl.head_size,
+            seq_lens=meta.seq_lens,
+            dtype=q.dtype,
+            query_start_loc=meta.query_start_loc,
+            causal=True,
+            sliding_window_size=impl.sliding_window,
+            isa=layer.isa,
+            enable_kv_split=envs.VLLM_CPU_ATTN_SPLIT_KV,
+            kv_cache_dtype=impl.kv_cache_dtype,
+        )
+    ops.cpu_attention_with_kv_cache(
+        query=q,
+        key_cache=key_cache,
+        value_cache=value_cache,
+        output=output,
+        query_start_loc=meta.query_start_loc,
+        seq_lens=meta.seq_lens,
+        scale=impl.scale,
+        causal=True,
+        alibi_slopes=None,
+        sliding_window=impl.sliding_window,
+        block_table=meta.block_table,
+        softcap=impl.logits_soft_cap,
+        scheduler_metadata=meta.scheduler_metadata,
+        s_aux=None,
+        k_scale=layer._k_scale_float,  # noqa: SLF001
+        v_scale=layer._v_scale_float,  # noqa: SLF001
+        kv_cache_dtype=impl.kv_cache_dtype,
+    )
+
+
 def _attention(attn_mod: torch.nn.Module, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, half: _Half) -> Step:
-    """The attention of a half: its keys and values into the KV cache, then the GPU (no sliding window) or the CPU."""
+    """The attention of a half: its keys and values into the KV cache, then the GPU (no sliding window) or the CPU.
+
+    With ATTN_CPU_SHARE, the CPU computes the last tokens of the GPU's attention while the GPU computes the others.
+    """
     layer = attn_mod.attn
     impl = layer.impl
     forward_context = get_forward_context()
@@ -233,49 +300,25 @@ def _attention(attn_mod: torch.nn.Module, q: torch.Tensor, k: torch.Tensor, v: t
     output = torch.empty(n, impl.num_heads, impl.head_size, dtype=q.dtype)
     num_blocks, num_kv_heads, block_size, _ = kv_cache.size()
     key_cache, value_cache = kv_cache.view(num_blocks, num_kv_heads, block_size * 2, -1).chunk(2, dim=2)
-    ticket = 0
+    ticket, n_cpu = 0, 0
     if impl.sliding_window == -1 and impl.kv_cache_dtype == "int8_per_token_head":
+        n_cpu = n * ATTN_CPU_SHARE // 100 // 16 * 16
+        query_start_loc, seq_lens = meta.query_start_loc, meta.seq_lens
+        if n_cpu:
+            query_start_loc = torch.tensor([0, n - n_cpu], dtype=torch.int32)
+            seq_lens = seq_lens - n_cpu
         ticket = torch.ops.frame_vk.attention_submit(
-            q, key_cache, value_cache, output, meta.query_start_loc, meta.seq_lens, meta.block_table, impl.scale,
-            impl.sliding_window, impl.logits_soft_cap or 0.0,
+            q[:n - n_cpu], key_cache, value_cache, output[:n - n_cpu], query_start_loc, seq_lens, meta.block_table,
+            impl.scale, impl.sliding_window, impl.logits_soft_cap or 0.0,
         )
     if ticket:
-        yield ("wait", ticket)
+        cpu_work = None
+        if n_cpu:
+            cpu_work = functools.partial(_cpu_attention, layer, q[n - n_cpu:], key_cache, value_cache,
+                                         output[n - n_cpu:], _tail_metadata(half, meta, n_cpu))
+        yield ("wait", ticket, cpu_work)
     else:
-        if meta.scheduler_metadata is None:
-            meta.scheduler_metadata = ops.cpu_attn_get_scheduler_metadata(
-                num_reqs=1,
-                num_heads=impl.num_heads,
-                num_kv_heads=impl.num_kv_heads,
-                head_dim=impl.head_size,
-                seq_lens=meta.seq_lens,
-                dtype=q.dtype,
-                query_start_loc=meta.query_start_loc,
-                causal=True,
-                sliding_window_size=impl.sliding_window,
-                isa=layer.isa,
-                enable_kv_split=envs.VLLM_CPU_ATTN_SPLIT_KV,
-                kv_cache_dtype=impl.kv_cache_dtype,
-            )
-        ops.cpu_attention_with_kv_cache(
-            query=q,
-            key_cache=key_cache,
-            value_cache=value_cache,
-            output=output,
-            query_start_loc=meta.query_start_loc,
-            seq_lens=meta.seq_lens,
-            scale=impl.scale,
-            causal=True,
-            alibi_slopes=None,
-            sliding_window=impl.sliding_window,
-            block_table=meta.block_table,
-            softcap=impl.logits_soft_cap,
-            scheduler_metadata=meta.scheduler_metadata,
-            s_aux=None,
-            k_scale=layer._k_scale_float,  # noqa: SLF001
-            v_scale=layer._v_scale_float,  # noqa: SLF001
-            kv_cache_dtype=impl.kv_cache_dtype,
-        )
+        _cpu_attention(layer, q, key_cache, value_cache, output, meta)
     return output.view(n, -1)
 
 
@@ -335,7 +378,9 @@ def _self_decoder(decoder: torch.nn.Module, input_ids: torch.Tensor | None, posi
 
 
 def _collect(pending: Pending) -> Any:
-    kind, ticket = pending
+    kind, ticket, cpu_work = pending
+    if cpu_work is not None:
+        cpu_work()
     if STATS:
         t = time.perf_counter()
         try:
