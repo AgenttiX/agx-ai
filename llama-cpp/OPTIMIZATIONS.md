@@ -18,7 +18,8 @@ What has given the largest gains, roughly in order:
 1. **All layers on the GPU** (`n-gpu-layers = all`). Dense models lose a lot from partial offload (Gemma 12B with
    48/44/40 layers on the GPU: 53/36/29 t/s; Gemma 4 31B on the RTX 3090: a q8_0 KV cache that let all 60 layers
    fit doubled tg). For MoE models that do not fit, keep `n-gpu-layers = all` and move experts with `n-cpu-moe`
-   instead (rtx3070: +60 % chat speed compared with `ngl 13`).
+   instead (rtx3070: +60 % chat speed compared with `ngl 13`); since b12973, try all experts in RAM with a GPU MoE
+   cache (`moe-cache-mib`) first (rtx3090 Qwen4-35B-A3B: +45-54 % over static `n-cpu-moe` in the same VRAM).
 2. **Flash attention** (`flash-attn = on`): 14-50 % faster almost everywhere, and needed for a quantized V cache.
 3. **MTP speculative decoding** (`spec-type = draft-mtp`) with a short draft (`spec-draft-n-max = 2`): +18-25 %
    on GPUs.
@@ -96,6 +97,19 @@ What has given the largest gains, roughly in order:
   size (Gemma 4 26B-A4B: ~408 MiB ≈ 16-19k tokens) at a cost of ~2-5 % chat speed (rtx3070: ncmoe 25 -> 28 grew
   the context from 77824 to 122880). This was cheaper than a q8_0 KV cache for the same context (-10 % vs -18 % at
   70k).
+- **The MoE cache (`moe-cache-mib`, b12973+) beats static `n-cpu-moe` layers:** with all experts in RAM
+  (`n-cpu-moe` = all layers), the GPU keeps the most used experts in a cache of that size and uploads the misses.
+  Qwen4-35B-A3B on the RTX 3090, the same VRAM: chat 114 vs 74 t/s, edits 136 vs 88 t/s (+45-54 %), prompts 15 %
+  slower at the same ubatch (every layer's experts are uploaded per ubatch). Leave `moe-cache-cpu-share` at 0 (0.5 /
+  1: 5-30 % slower). Beyond ~9 GiB the cache size hardly matters (chat 104-115 t/s for 9.3-12.7 GiB), so spend the
+  rest on ubatch (2048: +32-40 % prompts for -2-6 % generation) or the vision encoder. 10 static GPU layers plus a
+  smaller cache were 6-9 % slower. Threads hardly matter then (8-32 within 2 %). The quality noise floor between two
+  runs is several times higher (mean KLD 0.018) than with static placement.
+- **Qwen4/Flash-Next (`qwen4exp`) compute buffers grow with ubatch x context** (the sparse-attention indexer scores
+  every query against all compressed keys): Qwen4-35B-A3B at 262144 tokens 1.7 / ~2.7 / 4.2 GiB at ub 1024 / 2048 /
+  4096, at 524288 tokens 3.0 / 5.0 GiB at ub 1024 / 2048. The MTP drafter gets its own context with an f16 KV cache
+  and the main ubatch (2.5 GiB at 262144 tokens): `spec-draft-type-k/v = q8_0` and `spec-draft-n-ubatch = 256` halve
+  it. The n-gram embedding table stays in RAM without an `override-tensor` rule.
 - **Expert offload suffers from a busy CPU:** with `stress-ng` on all threads, tg fell 78 % with ncmoe 1 but only
   4-5 % with everything on the GPU (radeon-vii). On a desktop or a shared host, prefer everything on the GPU. On
   the 2-GPU A4000, ncmoe 6 was slower than splitting the model over both GPUs (94 vs 135 t/s).

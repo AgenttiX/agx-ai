@@ -9,8 +9,9 @@ selected by commenting the volume lines in or out. It uses the
 shared server-wide settings of [`../llama-cpp/config.ini`](../llama-cpp/config.ini) (one model loaded at a time) and
 the API key of `../llama-cpp/llama-cpp.env` (see [`../llama-cpp`](../llama-cpp/README.md)).
 
-All models except Qwen3.8-Flash-Next run entirely on the GPU with flash attention and MTP speculative decoding.
-Qwen3.8-Flash-Next has most of its experts in RAM (see [Qwen3.8-Flash-Next](#qwen38-flash-next)). The context of each
+All models except Qwen3.8-Flash-Next and Qwen4-35B-A3B run entirely on the GPU with flash attention and MTP speculative
+decoding. Qwen3.8-Flash-Next has most of its experts in RAM (see [Qwen3.8-Flash-Next](#qwen38-flash-next)), and
+Qwen4-35B-A3B all of them, with the most used ones in a GPU cache (see [Qwen4-35B-A3B](#qwen4-35b-a3b)). The context of each
 one is as large as possible while llama-server stays at ~21 GiB of VRAM (peak 21520-21660 MiB in the benchmarks with
 full-context prompts), so that ≥1 GiB of the 24 GiB stays free with the desktop session using ~1.9 GiB.
 
@@ -25,6 +26,8 @@ full-context prompts), so that ≥1 GiB of the 24 GiB stays free with the deskto
 | [`preset-terminal-rsi-27b.ini`](preset-terminal-rsi-27b.ini) | [Terminal-RSI-27B](#terminal-rsi-27b) bartowski `Q4_K_M`, vision encoder on the CPU, MTP 4 | q8_0 | 98304 | 63 t/s, 58 t/s at 60k, 45 t/s at 96k; edits 76-88 t/s | 1310 t/s at 6.4k, 910 t/s at 96k |
 | [`preset-phai-a1-35b-1m.ini`](preset-phai-a1-35b-1m.ini) | [Phai-A1-35B-1M](#phai-a1-35b-1m) (Qwen3.6-35B-A3B fine-tune) `IQ4_XS` built locally with a grafted MTP head, vision encoder on the CPU, MTP 3 | q8_0 | 151552 | 184 t/s, 156 t/s at 36.5k, 111 t/s at 100k; edits 219-263 t/s | 5210 t/s at 6.4k, 2740 t/s at 150k |
 | [`preset-phai-a1-35b-1m-262k.ini`](preset-phai-a1-35b-1m-262k.ini) | [Phai-A1-35B-1M](#262144-tokens-of-context-2026-11-22) with 262144 tokens: the same GGUF, experts of 6 layers on the CPU, MTP 3 | q8_0 | 262144 | 114 t/s, 111 t/s at 36.5k, 81 t/s at 100k, 66 t/s at 200k; edits 184 t/s | 3270 t/s at 6.4k, 1650 t/s at 260k |
+| [`preset-qwen4-35b-a3b.ini`](preset-qwen4-35b-a3b.ini) | [Qwen4-35B-A3B](#qwen4-35b-a3b) `UD-Q4_K_XL` (Unsloth), all experts in RAM with a 9700 MiB MoE cache on the GPU (`moe-cache-mib`), MTP 2; no vLLM configuration yet | q8_0 | 262144 | 103 t/s, 93 t/s at 36.5k, 78 t/s at 100k, 64 t/s at 200k; edits 122 t/s | 1750-1960 t/s at 6.4-100k, 2440 t/s at 260k |
+| [`preset-qwen4-35b-a3b-512k.ini`](preset-qwen4-35b-a3b-512k.ini) | [Qwen4-35B-A3B](#524288-tokens-of-context) with 524288 tokens: the same GGUF, a 6100 MiB MoE cache, ub 1024, vision encoder on the CPU | q8_0 | 524288 | 86 t/s, 79 t/s at 36.5k, 65 t/s at 100k, 53 t/s at 200k; edits 94 t/s | 1070-1120 t/s, 1480 t/s at 520k |
 | [`preset-qwen3.8-27b-draft-4b.ini`](preset-qwen3.8-27b-draft-4b.ini) (experimental, [`docker-compose-draft.yml`](docker-compose-draft.yml)) | Qwen3.8-27B `UD-Q4_K_M` with NVIDIA's [external 4B draft model](#external-draft-model-2026-11-23) `IQ4_XS` instead of MTP, 6 drafts, vision encoder on the CPU; **slower than the MTP preset with 40 % of its context** | q8_0 | 40960 | 35 t/s, 28 t/s at 16k, 25 t/s at 36.5k; edits 68 t/s | 1040 t/s at 6.4k, 970 t/s at 39k |
 
 [DiffusionGemma](#diffusiongemma) 26B-A4B, Google's block-diffusion model, is not in upstream llama.cpp. It runs with
@@ -812,6 +815,150 @@ head weights) generates 2.5 times as fast with 98304 tokens of context (129 t/s 
 drafter and 57344 tokens) and processes prompts 6-9 times as fast; with experts in RAM, it fits 131072 tokens at 96
 t/s or 262144 tokens at 48 t/s (33 t/s after 259k tokens, prompts ~900-1100 t/s), with a BF16 KV cache.
 
+## Qwen4-35B-A3B
+
+Added on 2026-12-04 with build b12973 (`server-cuda13-b12973`, the first image with Qwen4 support,
+[llama.cpp#33626](https://github.com/ggml-org/llama.cpp/pull/33626)). [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)
+has the architecture of Qwen3.8-Flash-Next at a smaller size (llama.cpp calls both `qwen4exp`):
+
+- 40 layers, 30 Gated DeltaNet and 10 sparse-attention (QSA) layers, whose indexer selects 2048 tokens per query;
+- 256 experts with 8 active (3B active parameters);
+- a 20B-parameter n-gram embedding table, hyper-connections, an MTP head;
+- 1048576 tokens of trained context.
+
+[`preset-qwen4-35b-a3b.ini`](preset-qwen4-35b-a3b.ini) uses Unsloth's `UD-Q4_K_XL`
+([unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)):
+
+- 24.7 GB of weights including the MTP head;
+- the 11.5 GB n-gram table (IQ4_NL) as the second shard, which llama.cpp keeps in RAM like the token embeddings
+  (no `override-tensor` rule is needed);
+- its BF16 vision encoder.
+
+The weights do not fit next to a useful context in the ~21.5 GiB of this GPU: the non-expert weights take 2.8 GiB on
+the GPU, and each layer of experts 545 MiB.
+
+vLLM is not configured for this model: its Qwen4 support is still an open pull request
+([vllm-project/vllm#71659](https://github.com/vllm-project/vllm/pull/71659)), and none of the published 4-bit
+checkpoints fits one 24 GB GPU (~24 GiB of weights besides the n-gram table, which vLLM reads from disk).
+
+### The MoE cache (`moe-cache-mib`)
+
+Build b12973 has `moe-cache-mib`: with all experts in RAM (`n-cpu-moe = 40`), it keeps the most used ones in a GPU
+cache of that size and uploads the misses. The same VRAM spent this way is much faster than keeping the experts of
+fixed layers on the GPU (`n-cpu-moe = 18`). Both use 262144 tokens, q8_0, ubatch 1024 and MTP 2:
+
+| Experts | Chat | Depth 6.4k / 36.5k | Edit | Prompt 6.4k / 36.5k | Peak VRAM |
+|---|---|---|---|---|---|
+| Experts of 18 layers in RAM | 74.2 t/s | 73.0 / 68.4 t/s | 88.2 t/s | 1638 / 1684 t/s | 21718 MiB |
+| **All experts in RAM, 11900 MiB cache** | **113.7 t/s** | **109.2 / 98.9 t/s** | **135.9 t/s** | 1394 / 1436 t/s | 21670 MiB |
+| All in RAM, 11900 MiB cache, `moe-cache-cpu-share = 0.5` | 104.1 t/s | 106.1 / 95.0 t/s | 128.8 t/s | 1390 / 1424 t/s | 21680 MiB |
+| All in RAM, 11900 MiB cache, `moe-cache-cpu-share = 1` | ~85 t/s | 88.0 / 81.5 t/s | 94.2 t/s | 1395 / 1425 t/s | 21680 MiB |
+| 10 layers on the GPU, 5350 MiB cache (ub 2048) | 102.2 t/s | 102.5 / 97.5 t/s | 117.1 t/s | 1926 / 2109 t/s | 21812 MiB |
+
+- The cache gains +45-54 % in chats, at depth and in code edits. Prompts are 15 % slower at the same ubatch: the
+  experts of every layer are uploaded for each ubatch, not only those of 18 layers.
+- `moe-cache-cpu-share` lets the CPU compute a share of the misses instead of uploading them, which was slower.
+  Generation hardly depends on the cache size beyond ~9 GiB (chat 104-115 t/s with 9250-12700 MiB), so the VRAM is
+  better spent on larger ubatches.
+- 10 layers of experts statically on the GPU plus a smaller cache were 6-9 % slower in generation and 5 % faster in
+  prompts than the cache alone (ub 2048, 10800 MiB).
+
+`llama bench` (static `n-cpu-moe`, depth 0, q8_0, pinned RAM), for comparison:
+
+| `n-cpu-moe` | ub 1024: pp2048 / tg64 | ub 2048: pp2048 / tg64 |
+|---|---|---|
+| 10 | 2862 / 81 t/s | 3785 / 85 t/s |
+| 14 | 2619 / 76 t/s | 3528 / 78 t/s |
+| 18 | 2362 / 71 t/s | 3250 / 67 t/s |
+
+### Memory
+
+From the server's log at 262144 tokens with q8_0, one slot:
+
+| Part | VRAM |
+|---|---|
+| Weights on the GPU (all experts in RAM) | 2891 MiB |
+| KV cache: K+V of the 10 attention layers, the indexer's compressed keys | 2720 + 680 MiB (13.3 MiB per 1024 tokens) |
+| Gated DeltaNet states | 68 MiB (272 MiB with the default of 4 slots) |
+| Compute buffer at ub 1024 / 2048 / 4096 | 1691 / ~2700 / 4171 MiB |
+| MTP drafter: KV cache f16 / q8_0, compute buffer at ub 1024 / 256 | 640 / 340 MiB, 1784 / 803 MiB |
+| Vision encoder on the GPU | ~1.1 GiB |
+
+- **The compute buffers grow with ubatch x context**, as the indexer scores each query against all compressed keys.
+  At 524288 tokens, the main compute buffer is 5.0 GiB at ub 2048 (3.0 GiB at 1024); 1048576 tokens do not fit (13.6
+  GiB of KV cache plus an 8 GiB compute buffer).
+- **The MTP drafter has its own context** with an f16 cache and a compute buffer of the main ubatch by default
+  (2.5 GiB at 262144 tokens). `spec-draft-type-k/v = q8_0` and `spec-draft-n-ubatch = 256` halve it to 1.2 GiB.
+- The first variants with static `n-cpu-moe = 18` all showed 22078 MiB in `nvidia-smi` through the router, with or
+  without the drafter; the sizes above are from the log of `llama-server` started directly (`-lv 4`).
+- RAM: llama-server's RSS is ~44 GB, with the experts (21.8 GB pinned), the n-gram table (11 GB) and the prompt cache.
+
+### Settings
+
+Measured with test servers, `bench_http.py --tests chat depth edit --depth 6400 36500`, all experts in RAM with the MoE
+cache filling the remaining VRAM (peak 21.6-21.9 GiB):
+
+| Setting | Chat | Depth 6.4k / 36.5k | Edit | Prompt 6.4k / 36.5k |
+|---|---|---|---|---|
+| MTP 1 (ub 1024, cache 11900) | 113.7 | 104.4 / 98.0 | 119.9 | 1374 / 1428 |
+| **MTP 2** (ub 1024, cache 11900) | 113.7 | 109.2 / 98.9 | 135.9 | 1394 / 1436 |
+| MTP 3 (ub 1024, cache 11900) | 105.6 | 100.8 / 93.6 | 123.5 | 1382 / 1438 |
+| No MTP (ub 1024, cache 13100) | 94.8 | 89.2 / 77.6 | 93.0 | 1540 / 1596 |
+| ub 512 (cache 12700) | 114.7 | 108.0 / 97.5 | 139.4 | 985 / 985 |
+| **ub 2048** (cache 10800) | 109.4 | 106.0 / 96.6 | 128.2 | 1840 / 2015 |
+| ub 4096 (cache 9250) | 104.4 | 100.1 / 89.7 | 118.7 | 2365 / 2594 |
+| f16 KV cache (ub 2048, cache 7400) | 95.2 | 95.0 / 94.1 | | 1603 / 1806 |
+| 8 threads instead of 16 (ub 1024, cache 10800) | 109.3 | 106.3 / 96.2 | 129.5 | 1314 / 1358 |
+| 32 threads (ub 1024, cache 10800) | 111.2 | 103.2 / 96.6 | 129.5 | 1304 / 1355 |
+| **Vision encoder on the GPU** (ub 2048, cache 9700) | 105.0 | - / 94.7 | 123.3 | - / 1933 |
+
+- **MTP 2 drafts**, as for the other Qwen models; without MTP, the 1.2 GiB more MoE cache does not make up for it.
+- **ubatch 2048**: prompts +32-40 % over 1024 for 2-6 % less generation. 4096 is another +28 % in prompts, but
+  -5-7 % in generation.
+- **q8_0 KV cache**: at 100k tokens, f16 generated 80.6 vs 76.0 t/s (+6 %), but at short contexts the 3.4 GiB less
+  MoE cache cost 3-13 %. Quality (`quality_http.py --tests retrieval --logprobs 20`, 176 questions at 8k-75k tokens,
+  MTP off, ctx 81920; reference f16 ub 512):
+
+  | Run | Retrieval | Mean KLD | 99 % KLD | First token | Flips |
+  |---|---|---|---|---|---|
+  | f16 ub 512 (reference) | 161/176 | | | | |
+  | f16 ub 1024 (noise floor) | 163/176 | 0.0179 | 0.457 | 0.088 | 14 |
+  | q8_0 ub 1024 | 164/176 | 0.0130 | 0.321 | 0.062 | 11 |
+
+  The noise floor is several times that of the other models here (Phai-A1-35B-1M: 0.0036), probably because the
+  MoE cache changes which experts are computed from which buffer, and the order of the additions, from run to run.
+- **Threads** hardly matter once the GPU computes all experts (16 kept).
+- **Vision encoder on the GPU**: an image of 1280x960 in 1.1 instead of 10.1 s for 2-5 % less generation (1.1 GiB less
+  MoE cache).
+
+### Results
+
+Each preset as it is (`--tests generation prompt chat depth edit image`, a prompt of `ctx-size - 1500` tokens;
+`--repeat 2` for 262144 tokens):
+
+| Test | 262144 tokens ([`preset-qwen4-35b-a3b.ini`](preset-qwen4-35b-a3b.ini)) | 524288 tokens ([`preset-qwen4-35b-a3b-512k.ini`](preset-qwen4-35b-a3b-512k.ini)) |
+|---|---|---|
+| MoE cache, ubatch, vision encoder | 9700 MiB, 2048, GPU | 6100 MiB, 1024, CPU |
+| Generation, 256 tokens | 122.5 t/s | 100.4 t/s |
+| Chat (draft acceptance) | 102.7 t/s (52 %) | 85.5 t/s (52 %) |
+| Depth 6.4k / 16k / 36.5k / 60k / 100k / 200k | 100.1 / 102.9 / 93.4 / 85.8 / 78.4 / 63.9 t/s | 85.8 / - / 79.3 / - / 64.7 / 52.9 t/s |
+| Prompt processing at these depths | 1752 / 1962 / 1940 / 1924 / 1904 / 1805 t/s | 1071 / - / 1123 / - / 1114 / 1083 t/s |
+| Edit after 2.3k tokens (acceptance) | 122.1 t/s (84 %) | 94.1 t/s (83 %) |
+| Full-context prompt | 2438 t/s (260644 tokens, 1.8 min) | 1476 t/s (522788 tokens, 5.9 min) |
+| Image 1280x960, prompt processing | 1.1 s | 10.4 s |
+| Peak VRAM of llama-server | 21732 MiB | 21566 MiB |
+
+The same preset with the vision encoder on the CPU and a 10800 MiB cache: chat 107.6 t/s, depth 104.0 / 103.0 / 98.1
+/ 88.2 / 78.5 / 66.1 t/s, edit 129.9 t/s, full-context prompt 2459 t/s, image 10.1 s, peak 21668 MiB.
+No errors were logged.
+
+### 524288 tokens of context
+
+[`preset-qwen4-35b-a3b-512k.ini`](preset-qwen4-35b-a3b-512k.ini) fits 524288 tokens: the KV cache and the compute
+buffers take 4.4 GiB more than at 262144 tokens, so the MoE cache is 6100 MiB, the ubatch 1024, the drafter's ubatch
+128 (its compute buffer 1336 instead of 1575 MiB at 256) and the vision encoder on the CPU. It is ~17-20 % slower in
+generation (23 % in edits) and ~40 % slower in prompts (results above); use it only when the extra context is needed.
+
 ## Commands
 
 ```sh
@@ -860,6 +1007,12 @@ uv run -m agx_ai.benchmark.llama_cpp.bench_container --image ghcr.io/ggml-org/ll
 uv run -m agx_ai.benchmark.llama_cpp.bench_container --image ghcr.io/ggml-org/llama.cpp:server-vulkan-b12627 \
     --model /root/.cache/huggingface/hub/models--bartowski--Qwen3.5-4B-Qwen3.8-27B-Draft-GGUF/snapshots/.../Qwen3.5-4B-Qwen3.8-27B-Draft-Q4_K_M.gguf \
     -- -ngl 99 -fa 1 -p 512 -n 64
+# Qwen4-35B-A3B (build b12973): the GGUF and the vision encoder; the VRAM breakdown of a variant from llama-server's log
+hf download unsloth/Qwen4-35B-A3B-GGUF --include "UD-Q4_K_XL/*" --include mmproj-BF16.gguf
+docker run --rm --gpus all -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub:ro --entrypoint /app/llama-server \
+    ghcr.io/ggml-org/llama.cpp:server-cuda13-b12973 -m /root/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/.../UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
+    -ngl 999 -fa on -ctk q8_0 -ctv q8_0 -c 262144 -ub 2048 -ncmoe 40 --moe-cache-mib 9700 -lm none -fit off -np 1 -lv 4 \
+    --spec-type draft-mtp --spec-draft-n-max 2 -ctkd q8_0 -ctvd q8_0 --spec-draft-n-ubatch 256 2>&1 | grep -E "CUDA0 (model|KV|RS|compute)"
 # Inkling 2 Mini: Unsloth's GGUFs for upstream llama.cpp (Mainline_Support/; the Radeon VII uses UD-IQ3_XXS), its
 # DSpark drafter and ggml-org's vision encoder, linked with the names of the presets
 hf download unsloth/Inkling-2-Mini-GGUF --include "Mainline_Support/*UD-Q4_K_XL*" "Mainline_Support/*UD-IQ3_XXS*" \
