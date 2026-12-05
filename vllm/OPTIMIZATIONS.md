@@ -1041,6 +1041,23 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
 - **Repeat an A/B before fixing a small difference** (2026-12-05): E2B's prompts were ~7 % slower with the towers
   loaded than text only on 2026-12-02; the same multimodal configuration then ran as fast as text only in one run and
   6-7 % slower in another, and profiles showed 1.5 % more GPU time. The laptop's run-to-run variation, not the towers.
+- **Compute the KV cache addresses once per tile, not per load** (2026-12-05, `attn_i8.cu`): timing the attention
+  kernel with its parts switched off showed the loads of K and V as the largest part (1.04 of 2.75 ms), mostly the
+  address math of each load (a block-table lookup, an integer division and 64-bit multiplies). A tile of 32 keys spans
+  at most two KV blocks of 16 or more tokens, so the kernel computes both base addresses once and picks per key: the
+  global layers' prefill 1.17-1.22 times and the 3-token decode steps at 64k 1.17-1.19 times as fast. End to end (A/B):
+  E4B's prompts 7 % and its generation at long contexts 4-5 % faster, E2B's prompts 6-14 %, 26B-A4B's 3-7 %. Not
+  faster: a row-offset table in shared memory (1.08-1.10), Q K^T split over the columns with shared-memory atomics
+  (0.84-0.89), two blocks per SM for decode steps (0.5-1.0).
+- **Smaller prefill chunks for more context, where VRAM is the limit** (2026-12-05): the sliding-window layers reserve
+  their window plus 2 x `max-num-batched-tokens`. E4B on the T550: chunks of 256 instead of 512 tokens give 69632
+  instead of 67584 tokens with the same KV bytes and a 14 MiB lower peak, for 2-3 % slower prompts. Larger chunks for
+  E2B (4096 instead of 2048), already at the model's maximum context, peaked 194 MiB higher and made the long contexts
+  2-3 times slower.
+- **Checkpoints in a Docker volume, not a Windows bind mount** (2026-12-05): under Docker Desktop with WSL 2, 9P reads
+  ~100 MB/s; from the volume (ext4 in the VM) E4B's weights load in 25-29 instead of 97 s, E2B's in 17-20 instead of
+  58 s. `torch.compile` reruns after any change of vLLM's source or the configuration, so a start after an update
+  takes ~1 min longer once.
 
 ## Pascal, 2 GB (MX150)
 

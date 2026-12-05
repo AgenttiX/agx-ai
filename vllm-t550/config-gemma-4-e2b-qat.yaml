@@ -10,7 +10,9 @@
 # exllama kernel) generates ~5 % faster at short contexts and peaks 206 MiB lower, with the same retrieval answers
 # (174/176 identical, mean KL divergence 0.00023; README.md#int4-lm_head-for-e2b-2026-12-02). The int8 checkpoint
 # (gemma-4-E2B-it-qat-w4a16-ct-embed8-head8-ple8) still works with this file.
-model: /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
+# From the Docker volume vllm-t550-models (docker-compose.yml, README.md#checkpoint): read in 17-20 s instead of ~58 s
+# from the Windows bind mount.
+model: /models-vol/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
 served-model-name: google/gemma-4-e2b-qat
 # Turing has no BF16.
 dtype: float16
@@ -45,6 +47,8 @@ kv-cache-dtype: int8_per_token_head
 # (VLLM_CUDA_CORE_ATTN=1); without it, Triton's kernel with the Turing tile sizes of the patch (the default tiles need
 # 96 KiB of shared memory for head size 512, Turing has 64 KiB). FlashAttention 2 does not support sm_75.
 attention-backend: TRITON_ATTN
+# Chunks of 4096 tokens fit the context too (136322 tokens of KV) but peaked at 3713 instead of 3519 MiB and were
+# slower at long contexts (prompt 1117 vs. 2064 t/s, generation 33.6 vs. 64.6 t/s at 16k; 2026-12-05).
 max-num-batched-tokens: 2048
 max-num-seqs: 1
 enable-prefix-caching: true

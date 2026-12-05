@@ -40,6 +40,16 @@
 // warps that computed Q K^T (each holds whole rows of a tile, one key per lane), without the round trip of S through
 // shared memory and one barrier per tile: prefill 5-18 % slower.
 //
+// Also since 2026-12-05: the K/V tile loads of the general variant with two block-table lookups per tile (a tile of 32
+// keys spans at most two blocks of 16 tokens or more) and 32-bit row offsets, instead of a lookup, a division and
+// 64-bit products per load: 1.17-1.22 times as fast for the prefill of the full-attention layers (E2B, E4B, 26B-A4B,
+// 4k-64k tokens) and 1.17-1.19 times for E4B's and E2B's multi-token decoding steps at 64k tokens. Timing the kernel
+// with parts disabled had shown the loads, Q K^T and P V adding up without overlap (one block per SM), the loads the
+// largest part. Not faster: a table of the next tile's row offsets in shared memory (1.08-1.10 times), Q K^T of
+// partial tiles split over the columns between the warps (with float atomics on shared memory: 0.84-0.89 times), the
+// general variant at two blocks per SM for decoding steps (0.5-1.0 times), and a one-block fast path for the decode
+// variant's loads (0.8-1.2 times).
+//
 // On Pascal (48 KiB of shared memory per block, 96 KiB per SM), the general variant is compiled for two blocks per SM
 // (at most 128 registers per thread, no spills): with one block of 8 warps per SM, the three barriers per tile left
 // the SM idle. 1.3 times as fast on the MX150 for Gemma 4 E2B's prefill chunks of 512 tokens, at 4k-32k tokens of
@@ -194,7 +204,33 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
   int2 kw[LK], vw[LV];
   float ksreg = 0.0f, vsreg = 0.0f;
   auto load_tile = [&](int t0) {
+    const int tb = t0 / p.block_size, toff = t0 - tb * p.block_size;
+    const bool two_blk = toff + BN <= 2 * p.block_size && t0 + BN <= s_hi;
     if constexpr (WIDE) {
+      if (two_blk) {
+        // A whole tile of valid keys within at most two blocks of the cache (the usual case, with blocks of 16 tokens
+        // or more): two block-table lookups per tile and 32-bit row offsets, instead of a lookup, a division and 64-bit
+        // products per load. Rows below nb are in the first block. 1.2 times as fast for the prefill of the
+        // full-attention layers and their multi-token decoding steps.
+        const int nb = p.block_size - toff;
+        const int64_t blk0 = bt[tb], blk1 = nb < BN ? bt[tb + 1] : blk0;
+        const int64_t hoff = kvh * p.kc_st_h;
+        const int2* kb0 = reinterpret_cast<const int2*>(p.kc + blk0 * p.kc_st_b + toff * p.kc_st_s + hoff);
+        const int2* kb1 = reinterpret_cast<const int2*>(p.kc + blk1 * p.kc_st_b + hoff) - nb * (int)(p.kc_st_s / 8);
+        const int2* vb0 = reinterpret_cast<const int2*>(p.vc + blk0 * p.vc_st_b + toff * p.vc_st_s + hoff - 4);
+        const int2* vb1 = reinterpret_cast<const int2*>(p.vc + blk1 * p.vc_st_b + hoff - 4) - nb * (int)(p.vc_st_s / 8);
+        const int kst = (int)(p.kc_st_s / 8), vst = (int)(p.vc_st_s / 8);
+#pragma unroll
+        for (int l = 0; l < LK; l++) {
+          const int i = tid + l * THREADS, n = i / PK, pw = i % PK;
+          kw[l] = __ldcg((n < nb ? kb0 : kb1) + n * kst + pw);
+        }
+#pragma unroll
+        for (int l = 0; l < LV; l++) {
+          const int i = tid + l * THREADS, n = i / PVR, pv = i % PVR;
+          vw[l] = n < BN ? __ldcg((n < nb ? vb0 : vb1) + n * vst + pv) : make_int2(0, 0);
+        }
+      } else {
 #pragma unroll
       for (int l = 0; l < LK; l++) {
         const int i = tid + l * THREADS, n = i / PK, pw = i % PK, j = t0 + n;
@@ -212,6 +248,7 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
           const int64_t blk = bt[j / p.block_size], off = j % p.block_size;
           vw[l] = __ldcg(reinterpret_cast<const int2*>(p.vc + blk * p.vc_st_b + off * p.vc_st_s + kvh * p.vc_st_h - 4) + pv);
         }
+      }
       }
     } else {
 #pragma unroll

@@ -15,7 +15,7 @@ line. The image is
 The benchmark results of this computer are saved with the hostname `t550`.
 
 The same port as [`../llama-cpp-t550`](../llama-cpp-t550/README.md) (9931), as only one of them fits on the GPU at a
-time. **For Gemma 4 E4B, vLLM is now faster than llama.cpp** with almost the same context (67584 vs. 69632 tokens):
+time. **For Gemma 4 E4B, vLLM is now faster than llama.cpp** with the same context (69632 tokens):
 23 % faster in chat, 2.7 times as fast prompt processing, and faster generation up to at least 32k tokens of context
 (below). **For Gemma 4
 E2B**, vLLM generates 14-31 % faster with the same context (131072 tokens), and processes prompts 2.3-2.8 times as fast
@@ -27,7 +27,7 @@ images too ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)) and since 2026-12-0
 ([`.wslconfig`](.wslconfig)). E2B and E4B take images, video and audio since 2026-12-02 (E2B with its vision and
 audio towers on the GPU, E4B with their weights in RAM; [below](#images-video-and-audio-2026-12-02)), and since
 2026-12-04 with the towers on the CUDA cores, an image of 1280x960 in 1.2-1.6 s to the first token (llama.cpp with
-E2B: 6.0 s). llama.cpp remains the choice for Qwen3.5, and it starts in seconds instead of 3-6 minutes.
+E2B: 6.0 s). llama.cpp remains the choice for Qwen3.5, and it starts in seconds instead of 2.5-3 minutes.
 
 ## Summary (2026-12-05)
 
@@ -38,9 +38,9 @@ the realistic generation speed with MTP.
 
 | Model | Context | VRAM (peak) | RAM (pinned) | tg: chat / at 16k / at 32k / at 64k | pp: 4096 tokens / at 16k / at 32k / at 64k | Notes |
 |---|---|---|---|---|---|---|
-| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill, vision and audio towers in RAM on the CUDA cores (2026-12-05) | 67584 | 3821 MiB | 4.2 GiB | **48.2 / 38.9 / 37.3 / 28.9** t/s | **681-705 / 586-605 / 511-529 / 408-421** t/s | The default. Images (1280x960: 1.6 s to the first token), audio (6 s in 1.2-1.9 s) and video (4 s in 5.6-7.1 s) ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)). 67584 tokens since 2026-12-05 with the towers' outputs in RAM ([below](#vram-after-images-2026-12-05)); 69632 tokens (2026-12-02) peaked at 3867 MiB, too close to the limit of 3870 MiB. On 2026-12-04 (65536 tokens, 3813 MiB): 47.9-48.8 / 39.1 / 34.5 / 27.5 (60k) and 698-727 / 600-611 / 519 / 422 (60k) t/s; generation with drafted tokens at long contexts is faster since 2026-12-05 ([below](#decode-steps-with-drafted-tokens-2026-12-05)), prompts within the run-to-run variation. With the dp4a P V of the prefill attention (2026-12-03): prompts 5-8 % faster (A/B with 69632 tokens: 741 / 623 / 543 / 430 vs. 682-704 / 576-586 / 500-507 / 400-403 t/s). On 2026-12-02 (69632 tokens, towers through cuBLAS): 43.4-45.1 / 36.3 / 33.3 / 25.9 and 683 / 548 / 458 / 338 t/s. Text only (`language-model-only`): 48.6 / 37.8 / 32.3 / 25.4 and 706 / 557 / 463 / 349 t/s, 3805 MiB. The fast prefill of the KV-shared layers: prompts 1.6-1.7 times as fast, generation within the noise ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); the earlier run without it: 47.4 / 38.7 / 34.0 / 27.4 and 438 / 345 / 288 / 217 t/s, 3860 MiB). **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
-| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill, vision and audio towers on the GPU on the CUDA cores (2026-12-05) | 131072 (the model's maximum) | 3519 MiB | 2.6 GiB | **77.2 / 65.6 / 52.8 / 47.8** t/s | **2608 / 1920 / 1041 / 981** t/s | Images (1280x960: 1.2 s to the first token, 3.0-3.2 s through cuBLAS, llama.cpp 6.0 s), audio (0.9-1.1 s) and video (3.7-5.3 s) with the same context ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)); at 32k from 2026-12-02. On 2026-12-04: 76.0 / 64.6-64.7 / - / 46.7 and 2568-2634 / 1886-1952 / - / 964-977 t/s. The vision and audio towers cost no measurable prompt speed ([below](#prompts-with-the-towers-2026-12-05)). The dp4a P V of the prefill attention and the drafter only where it drafts (2026-12-03): prompts 1-3 % and ~7 % faster. On 2026-12-02: 75.6-81.1 / 58.5 / 52.8 / 39.1 and 2251-2326 / 1449 / 1041 / 661 t/s (text only, `language-model-only`: 83.0 / 62.1 / 47.4 / 40.0 and 2377 / 1504 / 1064 / 671 t/s, 2571 MiB). The fast prefill of the KV-shared layers: prompts 2.4-2.9 times as fast, generation within the noise, the same quality ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); without it: 77.8 / 62.1 / 49.6 / 38.2 and 781 / 549 / 411 / 275 t/s). The int4 lm_head: ~5 % faster generation at short contexts, 206 MiB less VRAM, the same quality ([below](#int4-lm_head-for-e2b-2026-12-02)). **Faster than llama.cpp** (same context, natively: chat 67.3, 51.5 / 41.5 / 30.5 t/s, pp 835 / 606 / 451 / 294 t/s), and since 2026-12-02 with images, video and audio too ([`../llama-cpp-t550`](../llama-cpp-t550/README.md#gemma-4-e2b-qat-2026-12-02): images only). With the int8 lm_head (exllama) in the same session: 74.2 / 58.9 / 49.9 / 39.0 and 846 / 590 / 443 / 291 t/s; v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
-| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling, vision tower in RAM on the CUDA cores (2026-12-05) | 86016 | 3369 MiB | 12.6 GiB | **14.3 / 14.0 / 12.7 / 13.3** t/s | **376 / 308 / 265 / 203** t/s | Images (1280x960: 5.8 s to the first token, 6.3-6.5 s on 2026-12-04; [below](#vision-for-gemma-4-26b-a4b-2026-12-04), [below](#tower-attention-and-half2-gemm-2026-12-05)) and videos of up to 24 frames (4 s in 17.5-20.5 s; [below](#video-for-gemma-4-26b-a4b-2026-12-05)) with the same context, in the WSL 2 VM's 18 GB of [`.wslconfig`](.wslconfig). On 2026-12-04: 14.4-14.6 / 13.0-14.4 / 12.7 / 12.9 and 373-392 / 309-312 / 265 / 201-203 t/s, 3409 MiB. Text only in the same session: 14.2 / 13.8 and 370 / 295 t/s; the lower generation than on 2026-11-30 (16.3-17.6 / 15.9-16.0 / 15.5 / 13.7 and 374-385 / 289-297 / 235 / 172 t/s, 3905 MiB) came with the text-only configuration too (the CPU at 82-84 °C). Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe, prefills of up to 512 tokens split between the GPU and the CPU (first token after 0.2-2.4 instead of 0.5-2.6 s, [below](#prefills-split-between-the-gpu-and-the-cpu)); up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
+| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill, vision and audio towers in RAM on the CUDA cores (2026-12-05) | 69632 | 3811 MiB | 4.2 GiB | **49.7 / 42.4 / 38.1 / 31.5** t/s | **751 / 651 / 569 / 463** t/s | The default. Images (1280x960: 1.5-1.7 s to the first token), audio (6 s in 1.4-1.9 s) and video (4 s in 5.3-7.1 s) ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)). 69632 tokens with prefill chunks of 256 tokens and the towers' outputs in RAM ([below](#prefill-chunks-and-startup-2026-12-05), [below](#vram-after-images-2026-12-05)); with chunks of 512 tokens and 67584 tokens, prompts 2-3 % faster: 49.3 / 40.8 / 39.4 / 31.7 and 778 / 670 / 587 / 474 t/s, 3825 MiB. The two-block KV loads of the attention (2026-12-05, [below](#two-block-kv-loads-of-the-attention-2026-12-05)): prompts 7 % and generation at long contexts 4-5 % faster (A/B). Earlier on 2026-12-05 (67584 tokens): 48.2 / 38.9 / 37.3 / 28.9 and 681-705 / 586-605 / 511-529 / 408-421 t/s. On 2026-12-04 (65536 tokens, 3813 MiB): 47.9-48.8 / 39.1 / 34.5 / 27.5 (60k) and 698-727 / 600-611 / 519 / 422 (60k) t/s; generation with drafted tokens at long contexts is faster since 2026-12-05 ([below](#decode-steps-with-drafted-tokens-2026-12-05)), prompts within the run-to-run variation. With the dp4a P V of the prefill attention (2026-12-03): prompts 5-8 % faster (A/B with 69632 tokens: 741 / 623 / 543 / 430 vs. 682-704 / 576-586 / 500-507 / 400-403 t/s). On 2026-12-02 (69632 tokens, towers through cuBLAS): 43.4-45.1 / 36.3 / 33.3 / 25.9 and 683 / 548 / 458 / 338 t/s. Text only (`language-model-only`): 48.6 / 37.8 / 32.3 / 25.4 and 706 / 557 / 463 / 349 t/s, 3805 MiB. The fast prefill of the KV-shared layers: prompts 1.6-1.7 times as fast, generation within the noise ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); the earlier run without it: 47.4 / 38.7 / 34.0 / 27.4 and 438 / 345 / 288 / 217 t/s, 3860 MiB). **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
+| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill, vision and audio towers on the GPU on the CUDA cores (2026-12-05) | 131072 (the model's maximum) | 3519 MiB | 2.6 GiB | **76.8 / 64.6 / 52.8 / 49.9** t/s | **2760 / 2064 / 1041 / 1116** t/s | Images (1280x960: 1.2 s to the first token, 3.0-3.2 s through cuBLAS, llama.cpp 6.0 s), audio (0.9-1.1 s) and video (3.7-5.3 s) with the same context ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)); at 32k from 2026-12-02. The two-block KV loads of the attention (2026-12-05, [below](#two-block-kv-loads-of-the-attention-2026-12-05)): prompts 6-14 % faster. Earlier on 2026-12-05: 77.2 / 65.6 / - / 47.8 and 2608 / 1920 / - / 981 t/s. On 2026-12-04: 76.0 / 64.6-64.7 / - / 46.7 and 2568-2634 / 1886-1952 / - / 964-977 t/s. The vision and audio towers cost no measurable prompt speed ([below](#prompts-with-the-towers-2026-12-05)). The dp4a P V of the prefill attention and the drafter only where it drafts (2026-12-03): prompts 1-3 % and ~7 % faster. On 2026-12-02: 75.6-81.1 / 58.5 / 52.8 / 39.1 and 2251-2326 / 1449 / 1041 / 661 t/s (text only, `language-model-only`: 83.0 / 62.1 / 47.4 / 40.0 and 2377 / 1504 / 1064 / 671 t/s, 2571 MiB). The fast prefill of the KV-shared layers: prompts 2.4-2.9 times as fast, generation within the noise, the same quality ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); without it: 77.8 / 62.1 / 49.6 / 38.2 and 781 / 549 / 411 / 275 t/s). The int4 lm_head: ~5 % faster generation at short contexts, 206 MiB less VRAM, the same quality ([below](#int4-lm_head-for-e2b-2026-12-02)). **Faster than llama.cpp** (same context, natively: chat 67.3, 51.5 / 41.5 / 30.5 t/s, pp 835 / 606 / 451 / 294 t/s), and since 2026-12-02 with images, video and audio too ([`../llama-cpp-t550`](../llama-cpp-t550/README.md#gemma-4-e2b-qat-2026-12-02): images only). With the int8 lm_head (exllama) in the same session: 74.2 / 58.9 / 49.9 / 39.0 and 846 / 590 / 443 / 291 t/s; v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
+| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling, vision tower in RAM on the CUDA cores (2026-12-05) | 86016 | 3395 MiB | 12.6 GiB | **13.5-14.3 / 14.1 / 12.7 / 12.9** t/s | **387 / 323 / 265 / 218** t/s | Images (1280x960: 5.8 s to the first token, 6.3-6.5 s on 2026-12-04; [below](#vision-for-gemma-4-26b-a4b-2026-12-04), [below](#tower-attention-and-half2-gemm-2026-12-05)) and videos of up to 24 frames (4 s in 17.5-20.5 s; [below](#video-for-gemma-4-26b-a4b-2026-12-05)) with the same context, in the WSL 2 VM's 18 GB of [`.wslconfig`](.wslconfig). The two-block KV loads of the attention (2026-12-05, [below](#two-block-kv-loads-of-the-attention-2026-12-05)): prompts 3-7 % faster (chat 13.5-14.3 t/s in two runs of the day, within the variation). On 2026-12-04: 14.4-14.6 / 13.0-14.4 / 12.7 / 12.9 and 373-392 / 309-312 / 265 / 201-203 t/s, 3409 MiB. Text only in the same session: 14.2 / 13.8 and 370 / 295 t/s; the lower generation than on 2026-11-30 (16.3-17.6 / 15.9-16.0 / 15.5 / 13.7 and 374-385 / 289-297 / 235 / 172 t/s, 3905 MiB) came with the text-only configuration too (the CPU at 82-84 °C). Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe, prefills of up to 512 tokens split between the GPU and the CPU (first token after 0.2-2.4 instead of 0.5-2.6 s, [below](#prefills-split-between-the-gpu-and-the-cpu)); up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
 | 26B-A4B without async scheduling | 106496 | 3905 MiB | 11.6 GiB | 15.1 / 14.5 / 14.0 / 13.1 t/s | 361-386 / 277-299 / 229 / 168-182 t/s | 20k tokens more context for ~10 % slower generation ([below](#async-scheduling)); commented-out lines in the configuration |
 | 26B-A4B with the experts copied over PCIe for decode too | 98304 | 3691 MiB | 11.6 GiB | 5.2 / 5.2 / 5.2 / 4.9 t/s | 359 / 270 / 210 / 146 t/s | PCIe-bound |
 | E4B before the CUDA-core kernels (exllama, Triton attention) | 30720 | 3859 MiB | 3.3 GiB | 25.8 / 11.5 / 9.0 (28k) / - t/s | 115 / 68 / 50 (28k) / - t/s | |
@@ -79,6 +79,16 @@ docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.c
     --out /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
 docker run ... --repo google/gemma-4-E4B-it-qat-w4a16-ct --embed-bits 8 --lm-head-bits 4 --ple-bits 8 \
     --out /models/gemma-4-E4B-it-qat-w4a16-ct-embed8-head4-ple8
+```
+
+Then copy them into the Docker volume `vllm-t550-models` (~2 min), from which the configurations load them (since
+2026-12-05; the weights in 17-29 s instead of 58-97 s over the 9P bind mount of Windows,
+[below](#prefill-chunks-and-startup-2026-12-05)):
+
+```sh
+for m in gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8 gemma-4-E4B-it-qat-w4a16-ct-embed8-head4-ple8; do
+    docker run --rm -v ~/.cache/vllm-models/$m:/src:ro -v vllm-t550-models:/dst alpine         sh -c "mkdir -p /dst/$m && cp -r /src/. /dst/$m/"
+done
 ```
 
 | Model | Checkpoint | On the GPU | In pinned RAM (UVA) |
@@ -161,7 +171,7 @@ Step by step with E4B at 30 W (chat / pp4096 / at 16k: pp, tg; t/s):
 | + dp4a W4A8 | 30720 | 46.9 (cold GPU) | 202 | 91 / 14.9 |
 | + CUDA-core attention | 30720 | 38.5 | 371 | 272 / 28.8 |
 | + prefill chunks of 1024, 0.55 GB of KV cache | 53248 | 47.6 | 380 | 264 / 33.4 |
-| + prefill chunks of 512, 0.65 GB of KV cache (the configuration until 2026-12-04, now 0.63 GB and 67584 tokens) | 69632 | 48.1 | 403 | 296 / 38.4 |
+| + prefill chunks of 512, 0.65 GB of KV cache (the configuration until 2026-12-04, now 0.63 GB and chunks of 256) | 69632 | 48.1 | 403 | 296 / 38.4 |
 
 The chat speed varies by ~20 % with the temperature of the laptop (the same server gave 35.0 and 46.9 t/s at
 different times); the attention kernel was +8 % in chat measured back to back.
@@ -211,6 +221,75 @@ All 88 answers of the CUDA-core kernels are identical to the reference's, with a
 (median 1e-6, max 0.018) over the 621 answer tokens and no top-token flips. The retrieval at 32k tokens took 294 s
 instead of 1472 s.
 
+## Two-block KV loads of the attention (2026-12-05)
+
+With the [16-row variant and the skipped empty rows](#decode-steps-with-drafted-tokens-2026-12-05), a timing of the
+general attention kernel with its parts switched off (E4B's global layers, 3-token steps at 64k tokens of context:
+2.75 ms in all) showed the loads of K and V taking 1.04 ms, Q K^T 0.75 ms, P V 0.37 ms and the rest 0.49 ms, with no
+overlap between them. Of the loads, most was not the memory but the address of each load: a lookup in the block
+table, an integer division and 64-bit multiplies per load. A tile of 32 keys spans at most two blocks of the KV cache
+(of 16 or more tokens), so `attn_i8.cu` (../vllm/patches) now computes the two blocks' base addresses once per tile
+and picks between them per key. On the kernel alone, with the same outputs: the prefill of the global layers 1.17-1.22
+times as fast (E2B, E4B and 26B-A4B), the 3-token steps at 64k 1.17-1.19 times; the sliding-window layers unchanged.
+
+| E4B, 67584 tokens, back to back | pp 4096 / at 16k / at 64k | tg at 16k / at 64k |
+|---|---|---|
+| The loads before | 728 / 628 / 441 t/s | 39.3 / 30.1 t/s |
+| **Two-block loads** | **778 / 670 / 474 t/s** | **40.8 / 31.7 t/s** |
+
+With the same draft acceptance (45.0 and 47.5 % in both), prompts 7 % and generation at long contexts 4-5 % faster.
+E2B: 2760 / 2064 / 1116 vs. 2608 / 1920 / 981 t/s (pp 4096 / at 16k / at 64k, the run earlier that day), 26B-A4B 387 /
+323 / 218 vs. 376 / 308 / 203 t/s.
+
+Not faster, so not used: a table of the row offsets in shared memory (1.08-1.10 times, less than the two-block loads),
+Q K^T split over the columns with float atomics in shared memory (0.84-0.89 times), two blocks per SM for the decode
+steps (0.5-1.0 times), more key segments in the decoding variant (only E2B's 1-token steps gained, 1.33 instead of
+1.99 ms at 64k, which are rare with MTP; E4B's did not), and the same fast path for the loads of the decoding variant (0.8-1.2 times).
+
+## Prefill chunks and startup (2026-12-05)
+
+Each group of sliding-window layers reserves its window plus the tokens in flight (2 x `max-num-batched-tokens` with
+async scheduling) in pages of the global layers' size, so smaller prefill chunks leave more of the KV cache for the
+context ([`config-gemma-4-e4b-qat.yaml`](config-gemma-4-e4b-qat.yaml)):
+
+| Same 0.63 / 0.52 GB of KV | KV tokens | Context | pp 4096 / at 16k / at 32k / at 64k | tg chat / at 16k / at 64k | Peak |
+|---|---|---|---|---|---|
+| E4B, chunks of 512 | 68213 | 67584 | 778 / 670 / 587 / 474 t/s | 49.3 / 40.8 / 31.7 t/s | 3825 MiB |
+| **E4B, chunks of 256 (the configuration)** | 70759 | **69632** | 751 / 651 / 569 / 463 t/s | 49.7 / 42.4 / 31.5 t/s | **3811 MiB** |
+| **E2B, chunks of 2048 (the configuration)** | 146979 | 131072 | **2760 / 2064 / - / 1116 t/s** | **76.8 / 64.6 / 49.9 t/s** | **3519 MiB** |
+| E2B, chunks of 4096 | 136322 | 131072 | 2642 / 1117 / - / 440 t/s | 73.7 / 33.6 / 15.5 t/s | 3713 MiB |
+
+- **E4B: chunks of 256 tokens**, for 2048 more tokens of context (69632, as llama.cpp) with prompts 2-3 % slower and a
+  lower peak (the smaller chunk's activations), through the media tests and a 64k-token prompt. The media took the same
+  time (an image of 1280x960 in 1.68 vs. 1.52 s to the first token).
+- **E2B: chunks of 2048 tokens, as before**: E2B is already at its maximum context, and chunks of 4096 tokens peaked
+  194 MiB higher and made the long contexts 2-3 times slower, prompts and generation alike. Probably WDDM paging part of
+  the VRAM out at that peak, although it stayed under the watchdog's limit.
+
+The startup of E4B took 294 s, of which loading the weights took 97 s, read from the bind mount of Windows
+(9P, ~100 MB/s) as for [26B-A4B](#checkpoint-1). With the checkpoints of E2B and E4B copied into the Docker volume
+`vllm-t550-models` too ([above](#checkpoint)):
+
+| Ready to serve after | Loading the weights | `torch.compile` | From `docker compose up` |
+|---|---|---|---|
+| E4B, bind mount (earlier on 2026-12-05) | 97 s | cached | 294 s |
+| **E4B, volume** | **25-29 s** | 3.5 s cached, 50-63 s after a change | **150 s** cached, 199 s |
+| E2B, bind mount | 58 s | cached | 158 s |
+| **E2B, volume** | **17-20 s** | 58-69 s after a change | 193 s |
+| 26B-A4B, volume (since 2026-11-28) | 28 s | 1.3 s | 268 s with the kernels compiled |
+
+`torch.compile` reruns whenever the source of vLLM or the configuration changes (here the changed attention kernel
+and the chunk sizes); then its cache in the volume `vllm-cache` serves the next starts. The first start after a change
+of the CUDA kernels also compiles them (75-89 s more); then they are cached too. So a start is ~2.5 minutes for E4B and
+E2B and ~3 minutes for 26B-A4B, whose extra time goes to repacking and pinning the 11.2 GiB of experts.
+
+## The audio tower (2026-12-05)
+
+Profiled before optimizing: E4B's audio tower takes 95 ms for 5.75 s of speech, of which 74 % are GEMMs at only
+~0.15 TFLOPS (144 rows of audio frames give the CUDA-core GEMM just 16 tiles of 128 x 128, one per SM), and the
+attention with its relative position bias ~2 %, so `cc_attn` (which has no bias) would not help. The tower is under
+10 % of an audio request (0.9-1.9 s to the answer), so it stays as it is.
+
 ## VRAM after images (2026-12-05)
 
 E4B lost 4096 tokens of context on 2026-12-04 ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)): after the media
@@ -226,13 +305,15 @@ before `empty_cache()`, and the prefill copies each one back (non-blocking) when
 |---|---|---|
 | 69632 tokens, outputs in the VRAM (2026-12-04) | | 3871-3889 MiB (stopped by the watchdog) |
 | 69632 tokens, outputs in RAM | 3757 / 3797-3827 MiB | 3867 MiB |
-| **67584 tokens, outputs in RAM (the configuration)** | 3769 / 3801 MiB | **3821 MiB** |
+| **67584 tokens, outputs in RAM** | 3769 / 3801 MiB | **3821 MiB** |
+| **69632 tokens, outputs in RAM, prefill chunks of 256 (the configuration)** | 3763 / 3765 MiB | **3811 MiB** |
 | 65536 tokens, outputs in the VRAM (2026-12-04) | | 3813-3825 MiB |
 
 The rest of what the media leave behind (40-70 MiB) is the allocator's cache of the prefill's own buffers, which
 stayed at the same level over repeated requests (3658 MiB reserved between requests in the allocator's log), not a
-leak. 69632 tokens fit now, but 3 MiB below the watchdog's limit is no margin, so the configuration has 67584 tokens
-(0.63 GB of KV cache). The speed is the same: an image in 1.59 s to the first token, prompts at 705 / 605 / 529 / 421
+leak. 69632 tokens fit now, but 3 MiB below the watchdog's limit is no margin, so the configuration had 67584 tokens
+(0.63 GB of KV cache), and later on 2026-12-05 69632 tokens with prefill chunks of 256 tokens in the same bytes
+([above](#prefill-chunks-and-startup-2026-12-05)). The speed is the same: an image in 1.59 s to the first token, prompts at 705 / 605 / 529 / 421
 t/s at 4096 tokens / 16k / 32k / 64k (69632 tokens, outputs in RAM).
 
 ## Decode steps with drafted tokens (2026-12-05)
@@ -462,7 +543,8 @@ length on average).
 ## Images, video and audio (2026-12-02)
 
 Since 2026-12-04, the towers run on the CUDA cores, 2-3 times as fast ([above](#vision-for-gemma-4-26b-a4b-2026-12-04)), and since
-2026-12-05 E4B has 67584 tokens of context ([above](#vram-after-images-2026-12-05)).
+2026-12-05 E4B has 69632 tokens of context again ([above](#vram-after-images-2026-12-05),
+[above](#prefill-chunks-and-startup-2026-12-05)).
 
 Gemma 4 E2B and E4B have a vision tower (0.31 GiB; video goes through it as up to 32 frames of 70 tokens, with
 timestamps) and an audio tower (0.57 GiB, up to 30 s). Both are on now (`language-model-only` removed, at most 4

@@ -9,7 +9,7 @@
 # carries it. Prefills of up to 512 tokens, e.g. a chat's next turn, split each layer's experts between the GPU (copied)
 # and the CPU, computed at the same time (VLLM_DP4A_CPU_MOE_SPLIT, README.md#prefills-split-between-the-gpu-and-the-cpu).
 # Images through the vision tower (in pinned RAM, copied to the GPU per module, on the CUDA cores with
-# VLLM_CUDA_CORE_TOWER=1): a 1280x960 image in 6.4-6.5 s, with the same context and speed as text only
+# VLLM_CUDA_CORE_TOWER=1): a 1280x960 image in 5.8 s, with the same context and speed as text only
 # (README.md#vision-for-gemma-4-26b-a4b-2026-12-04). Pins 12.6 GiB of RAM: needs the WSL 2 VM's 18 GB of ./.wslconfig
 # (install-wslconfig.ps1; 15.5 GiB by default); for text only within the default, language-model-only: true and
 # vision_tower out of cpu-offload-params. Do not run other containers at the same time.
