@@ -57,16 +57,17 @@ def machines() -> list[Machine]:
         Machine("laptop", 402, pub("ThinkPad T480"), [spec("Core i7-8550U, 32 GB RAM"), pub("GeForce MX150 (2 GB)")],
                 # vLLM only: it generates faster than llama.cpp for all three models and processes E2B prompts as
                 # fast (llama-cpp-t480/README.md, b12843: 26B-A4B 7.4 t/s and 83 t/s, E2B with MTP 2 chat 27 t/s and
-                # 658 t/s, Qwen3.6-35B-A3B chat 7.2 t/s and 98 t/s).
+                # 658 t/s; v1.1.1: Qwen4-35B-A3B chat 5.7-5.9 t/s and 60 t/s, with 41984 instead of 8192 tokens of
+                # context, so llama.cpp is the server of the laptop for it).
                 # vllm-t480/README.md (vLLM v0.34.0 built for Pascal): 26B-A4B with its experts on the CPU for decode
                 # (2026-12-01), 4096-token prompt; E2B with MTP 2 (chat, as the generation test is not valid with
                 # MTP), 4096-token prompts with the fast prefill of the KV-shared layers and the drafter's prompt pass
-                # on the last token only (the image of 2026-12-03: the mean of 720 and 721 t/s); Qwen3.6-35B-A3B with
-                # its experts on the CPU for decode: chat (13.0-13.1 t/s in the A/B of 2026-12-02, rounded) and a
-                # 6.4k-token code context (the mean of 92.8 and 93.8 t/s with the 1088-token chunks of 2026-12-03,
-                # which hold 35840 tokens)
+                # on the last token only (the image of 2026-12-03: the mean of 720 and 721 t/s); Qwen4-35B-A3B with
+                # its experts on the CPU for decode (2026-12-05, 8192 tokens of context): chat (10.9 t/s) and a
+                # 6.4k-token code context (49.4 t/s). Qwen3.6-35B-A3B (chat 13 t/s, 93 t/s), whose checkpoint was
+                # deleted on 2026-12-05, is superseded by Qwen4.
                 [(vllm, gemma_moe, "11", "78"), (vllm, "Gemma 4 E2B QAT", "34", "721"),
-                 (vllm, "Qwen3.6-35B-A3B", "13", "93")],
+                 (vllm, "Qwen4-35B-A3B", "11", "49")],
                 ["kubuntu.svg"],
                 [(vllm, "vLLM", "CUDA + CPU")]),
         Machine("laptop", 654, spec("Windows laptop"),
