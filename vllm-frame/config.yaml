@@ -84,6 +84,9 @@ tool-call-parser: gemma4
 # 0.80 instead of 0.92 GiB of MemAvailable during a 47k-token prompt, until the pipelined prompts' bf16 GEMM outputs
 # and their intermediate tensors released early (the same day) left 1052-1112 MiB with 3: the default since then.
 # 2 drafted tokens leave ~0.1 GiB more headroom next to SteamVR.
+# Since 2026-12-05, num_speculative_tokens is the maximum: cpu_mtp.py stops drafting when the product of the drafter's
+# probabilities of its tokens falls below FRAME_MTP_DRAFT_THRESHOLD (0.3 in vllm.container): chat and generation at
+# 16k 2-3 % faster. More than 3 do not pay: KleidiAI reads the weights again for each 4 rows (README.md).
 speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-assistant", "num_speculative_tokens": 3}
 # speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-assistant", "num_speculative_tokens": 2}
 # The worker in the engine core process (2026-12-02; needs VLLM_CPU_WORKER_IN_ENGINE_CORE=1 of vllm.container and

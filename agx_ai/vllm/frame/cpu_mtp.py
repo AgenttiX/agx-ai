@@ -12,7 +12,9 @@ from the target's KV cache and write none of their own. Unlike the GPU speculato
 batch (to keep the batch shape for CUDA graphs), it runs here only on the last accepted token of each request: the
 target's hidden state there, the token sampled after it, and the same position and sequence length in all draft steps.
 Each step takes the drafter's greedy token (its centroid-masked top token) and its backbone hidden state for the next
-step.
+step. With FRAME_MTP_DRAFT_THRESHOLD, a request stops drafting (after FRAME_MTP_MIN_DRAFTS tokens) once the product of
+the drafter's probabilities of its tokens, an estimate of the chance that all of them are accepted, falls below the
+threshold; num_speculative_tokens is then the maximum.
 
 The drafted tokens are verified by standard rejection sampling for a greedy (one-hot) draft distribution: a drafted
 token d is accepted with the probability p(d) of the target's processed distribution (temperature, top-k, top-p), and
@@ -46,6 +48,12 @@ from vllm.v1.worker.cpu.input_batch import get_num_sampled_and_rejected  # pyref
 from vllm.v1.worker.cpu.sampler import SamplerOutput  # pyrefly: ignore[missing-import]
 
 logger: Any = init_logger(__name__)
+
+# Adaptive drafting (see the module docstring); 0 drafts num_speculative_tokens tokens in every step. 0.3 with 3 tokens
+# at most (vllm.container): E4B chat 2-3 % faster, edits as fast; E2B with 2 tokens 2-5 % slower (2026-12-05). More
+# than 3 drafts do not pay with KleidiAI, whose int4 GEMMs read the weights again for each 4 rows (see the README).
+DRAFT_THRESHOLD: float = float(os.environ.get("FRAME_MTP_DRAFT_THRESHOLD", "0"))
+MIN_DRAFTS: int = int(os.environ.get("FRAME_MTP_MIN_DRAFTS", "1"))
 
 
 class CPUGemma4MTP:
@@ -138,22 +146,35 @@ class CPUGemma4MTP:
             [g for g in groups if set(g.layer_names) & self.draft_attn_layer_names] for groups in attn_groups
         ]
 
-    def top_tokens(self, hidden_states: torch.Tensor) -> torch.Tensor:
+    def top_tokens(self, hidden_states: torch.Tensor, with_probs: bool = False
+                   ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """The drafter's greedy tokens, as Gemma4MTP.get_top_tokens: the argmax over the tokens of the top centroids.
 
-        With index_select: 0.4 instead of 1.8 ms per token on the X4 and A720 cores.
+        With index_select: 0.4 instead of 1.8 ms per token on the X4 and A720 cores. With with_probs, also their
+        probabilities in the softmax over these candidates (the other tokens' logits are not computed).
         """
         if self.centroids is None:
-            return self.model.get_top_tokens(hidden_states)
+            if not with_probs:
+                return self.model.get_top_tokens(hidden_states), None
+            probs = self.model.compute_logits(hidden_states).float().softmax(dim=-1)
+            p, tokens = probs.max(dim=-1)
+            return tokens, p
         hidden = hidden_states.float()
         top = torch.topk(hidden @ self.centroids.t(), k=self.num_top_centroids, dim=-1).indices
         selected = self.clusters[top].reshape(hidden.shape[0], -1)
         rows = self.model._get_full_lm_head_weight().index_select(0, selected.reshape(-1))  # noqa: SLF001
         if hidden.shape[0] == 1:
             # A BF16 matrix-vector product: 0.2 instead of 0.5 ms (2026-12-03)
-            return selected[0, (rows @ hidden_states[0].to(rows.dtype)).argmax()].view(1)
-        logits = torch.bmm(rows.view(hidden.shape[0], -1, hidden.shape[1]).float(), hidden.unsqueeze(-1))
-        return selected.gather(1, logits.squeeze(-1).argmax(dim=1, keepdim=True)).squeeze(1)
+            logits = (rows @ hidden_states[0].to(rows.dtype)).unsqueeze(0)
+        else:
+            logits = torch.bmm(rows.view(hidden.shape[0], -1, hidden.shape[1]).float(), hidden.unsqueeze(-1))
+            logits = logits.squeeze(-1)
+        best = logits.argmax(dim=1, keepdim=True)
+        tokens = selected.gather(1, best).squeeze(1)
+        if not with_probs:
+            return tokens, None
+        logits = logits.float()
+        return tokens, (logits.gather(1, best).squeeze(1) - torch.logsumexp(logits, dim=1)).exp()
 
     def _forward(self, input_ids: torch.Tensor, positions: torch.Tensor, hidden_states: torch.Tensor,
                  attn_metadata: dict[str, Any] | None) -> tuple[torch.Tensor, torch.Tensor]:
@@ -171,7 +192,7 @@ class CPUGemma4MTP:
         pos = torch.zeros(num_reqs, dtype=torch.int64, device=self.device)
         hidden = torch.zeros(num_reqs, hidden_size, dtype=dtype, device=self.device)
         draft_hidden, _ = self._forward(ids, pos, hidden, None)
-        self.top_tokens(draft_hidden)
+        self.top_tokens(draft_hidden, DRAFT_THRESHOLD > 0)
 
     @torch.inference_mode()
     def propose(
@@ -209,13 +230,22 @@ class CPUGemma4MTP:
             is_prefilling=torch.zeros(num_reqs, dtype=torch.bool),
             req_idx=input_batch.idx_mapping_np,
         )
-        drafts = torch.empty(num_reqs, self.num_speculative_steps, dtype=torch.int64, device=self.device)
+        drafts = torch.full((num_reqs, self.num_speculative_steps), -1, dtype=torch.int64, device=self.device)
+        adaptive = DRAFT_THRESHOLD > 0
+        # The estimated probability that all drafts so far are accepted, and which requests still draft
+        confidence = torch.ones(num_reqs)
+        active = num_sampled != 0
         for step in range(self.num_speculative_steps):
             draft_hidden, hidden = self._forward(input_ids, positions, hidden, attn_metadata)
-            tokens = self.top_tokens(draft_hidden)
-            drafts[:, step] = tokens
+            tokens, probs = self.top_tokens(draft_hidden, adaptive)
+            if probs is not None:
+                confidence *= probs.float()
+                if step >= MIN_DRAFTS:
+                    active &= confidence >= DRAFT_THRESHOLD
+            drafts[:, step] = torch.where(active, tokens, -1)
+            if not bool(active.any()):
+                break
             input_ids = tokens.to(torch.int32)
-        drafts[num_sampled == 0] = -1
         return drafts
 
 

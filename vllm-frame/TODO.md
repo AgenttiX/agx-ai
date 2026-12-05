@@ -21,15 +21,16 @@ Since 2026-12-03's evening: the pipelined prompts in less memory (bf16 GEMM outp
 so **3 drafted tokens are the default**, and the temperature on the top-k logits only
 ([Memory of the pipelined prompts](README.md#memory-of-the-pipelined-prompts-2026-12-03)).
 
-1. **An adaptive number of drafted tokens** (hours): the drafts are accepted 91-94 % of the time in edits and greedy
-   generation but ~40 % in chat and at depth. Drafting up to 5-6 tokens while the drafter's top-token probability
-   stays above a threshold (one softmax over its 4096 candidates per draft step) and stopping below it could make
-   edits and generation faster without slowing chat; the runner already takes fewer drafts per request than the
-   maximum. The verification of 6 instead of 4 rows costs the GEMVs little (bandwidth-bound), each draft step
-   ~2.7 ms.
-2. **Prompt processing** (days): the pipelined prefill is bound by the GPU at long contexts. Since 2026-12-04 the CPU
-   computes 25 % of the GPU's attention (47k: +7 %); it still waits ~1 s of a 3.4-s chunk at 47k tokens, at the
-   GEMMs. A fused attention would save at most 4-8 % of the attention
+1. **Verifying 5-8 rows in one pass over the weights** (days): adaptive drafting (2026-12-05,
+   [README](README.md#adaptive-drafted-tokens-and-the-gpu-clock-of-prompts-2026-12-05)) showed that up to 6 drafts
+   raise the tokens per step in edits from ~3.8 to ~6.1, but KleidiAI's int4 GEMMs (PyTorch's
+   `_dyn_quant_matmul_4bit`) read all the weights again for each 4 rows: 2.8 instead of 1.5-1.7 ms per layer for 5-8
+   rows, so a step took ~220 instead of ~133 ms. An operator that calls KleidiAI's micro-kernels with the weight
+   blocks in the outer loop (both 4-row tiles per block) would read them once; then up to 6-7 drafts could make
+   edits and greedy generation up to ~1.5x faster.
+2. **Prompt processing** (days): the pipelined prefill is bound by the GPU, which runs at its top clock (903 MHz)
+   while it works (2026-12-05); since 2026-12-04 the CPU computes 25 % of the GPU's attention (47k: +7 %), and it
+   still waits ~0.9 s of a 3.6-s chunk at 47k tokens. A fused attention would save at most 4-8 % of the attention
    ([Attention of prompts, again](README.md#attention-of-prompts-again-2026-12-04)); the attention passes and the
    GEMMs all run at ~2-2.5 TOPS of int8 dot products, so the GPU's arithmetic is the limit.
 
@@ -61,13 +62,11 @@ so **3 drafted tokens are the default**, and the temperature on the top-k logits
 
 ## Maintenance
 
-- Check the first GitHub Actions run of the image after the FP8 extension and the build from the repository root
-  (2026-11-29), the int8 KV cache (2026-11-30, `+i8mm`) and the GPU prompts and attention (2026-12-01, the Turnip,
-  glslang and libdrm builds, ~15 min more), MTP (2026-12-01) and the memory changes (2026-12-02): they were only
-  built locally (the image of 2026-12-03 with the pipelined prefill too; its last fix of `frame_prefill.py`'s warm-up
-  and the evening's changes (bf16 GEMM outputs, `cpu_mtp.py`) were tested mounted into it). Until the new image is pulled, [config.yaml](config.yaml)'s `int8_per_token_head`,
-  `speculative-config` and `kv-sharing-fast-prefill` fail with the old one (which ignores `VLLM_FRAME_VK=1`). The
-  drafters must be downloaded to `~/.cache/vllm-models` (see the config files).
+- The GitHub Actions builds of the image succeed (checked 2026-12-05: every run since 2026-11-28); the image of
+  b66ef8d (`ghcr.io/agenttix/agx-ai/vllm-frame:latest`) has the pipelined prefill, the Vulkan extension and the MTP
+  runner, and serves [config.yaml](config.yaml) at the speeds of the local builds (generation 30.0 t/s, chat
+  18.3 t/s, 2048-token prompts 406 t/s, 16k 381 t/s). The drafters must be downloaded to `~/.cache/vllm-models` (see
+  the config files).
 
 ## Not planned
 

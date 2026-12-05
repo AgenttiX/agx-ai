@@ -584,6 +584,13 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   prefill the CPU waited ~2.4 of 3.9 s per chunk at 47k tokens; with vLLM's CPU kernel on the last 25 % of the query
   tokens (`FRAME_VK_PIPELINE_ATTN_CPU_SHARE`), prompts at 47k 7 % faster (332 vs 311 t/s), at 16k 3 % (383 vs 372);
   15-20 % gained less, 40 % nothing: the GPU slows down as the CPU kernel competes for the memory bandwidth.
+- **Drafted tokens on the CPU: at most 4 verified rows with KleidiAI (2026-12-05).** PyTorch's
+  `_dyn_quant_matmul_4bit` (KleidiAI's W4A8) reads the int4 weights again for each 4 rows: E4B's GEMMs of a layer
+  1.4-1.7 ms for 1-4 rows, 2.8 ms for 5-8. More than 3 drafted tokens therefore slow a speculative step down far more
+  than they gain (6 drafts in edits: ~6.1 instead of ~3.8 tokens per step, but ~220 instead of ~133 ms per step).
+  Drafting fewer when the drafter is unsure (stop when the product of its top-token probabilities falls below 0.3,
+  `FRAME_MTP_DRAFT_THRESHOLD` of [`cpu_mtp.py`](../agx_ai/vllm/frame/cpu_mtp.py)): chat and generation at 16k 2-3 %
+  faster, edits the same; E2B with 2 drafts 2-5 % slower (off there).
 - **Not better on this CPU (2026-11-29):** int8 instead of int4 for E4B's embedding, with MSE-optimal scales for the
   embeddings and the lm_head (KL divergence at the noise floor); the API server and engine core pinned off the worker's
   cores (`VLLM_CPU_FRONTEND_CPUS` of the patch); the weights and the KV cache in transparent huge pages

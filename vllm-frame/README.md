@@ -6,7 +6,7 @@ LPDDR5X). vLLM has no backend for the Adreno 750 GPU (see
 CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container](vllm.container)) from the image of
 [Dockerfile](Dockerfile): vLLM's official arm64 CPU image (v0.34.0) with [vllm-cpu.patch](vllm-cpu.patch).
 The settings are in [config.yaml](config.yaml) (E4B) and [config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)
-(E2B). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03 and 2026-12-04.
+(E2B). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-04 and 2026-12-05.
 Since 2026-12-01, the matrix multiplications of prompts and the attention of their layers without a sliding window run
 on the GPU through Vulkan shaders of this repository ([vulkan_gemm](vulkan_gemm/README.md)); decoding stays on the
 CPU, with speculative decoding by Google's MTP drafter ([MTP](#speculative-decoding-with-the-mtp-drafter-2026-12-01)).
@@ -16,7 +16,7 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with 3 tokens, vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 28.7-31.2 t/s (256 tokens), chat 17.1-19.2 t/s, edits 26.7-30.4 t/s; 17.6 t/s at 6.4k, 15.6-16.2 t/s at 16k, 13.9 t/s at 40k and 12.4-13.3 t/s at 47k tokens of context (the higher numbers of 2026-12-03's evening; with 2 drafted tokens chat 7-10 % and edits 25 % slower, ~0.1 GiB more memory) | 407-418 t/s (2048 tokens, GPU, fast prefill, pipelined); 382-383 t/s at 16k, 323 t/s for a 40k-token prompt (before 2026-12-04), 332-333 t/s for 47k (25 % of the GPU's attention on the CPU); an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
+| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with up to 3 tokens (fewer when it is unsure, since 2026-12-05), vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 28.7-31.2 t/s (256 tokens), chat 17.1-19.2 t/s, edits 26.7-30.4 t/s; 17.6 t/s at 6.4k, 15.6-16.2 t/s at 16k, 13.9 t/s at 40k and 12.4-13.3 t/s at 47k tokens of context (the higher numbers of 2026-12-03's evening; with 2 drafted tokens chat 7-10 % and edits 25 % slower, ~0.1 GiB more memory) | 407-418 t/s (2048 tokens, GPU, fast prefill, pipelined); 382-383 t/s at 16k, 323 t/s for a 40k-token prompt (before 2026-12-04), 332-333 t/s for 47k (25 % of the GPU's attention on the CPU); an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
 | Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with 2 tokens, vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 23.9 t/s, edits 33.1 t/s; 21.5 t/s at 6.4k, 19.4 t/s at 16k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 1029 t/s (2048 tokens, pipelined since 2026-12-03); 920 t/s at 16k; before the pipelining 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
@@ -1354,6 +1354,52 @@ unchanged. Retrieval quality against the regular prefill (without MTP, 8k and 30
 divergence 0.0036 (without the CPU share 0.0027; noise floor 0.0035), 5 flipped top tokens (5), 81/88 (82/88)
 correct answers: at the noise floor, as the two kernels round differently but equally coarsely
 ([vulkan_gemm](vulkan_gemm/README.md#attention-2026-12-01): 1.3-1.5 vs 1.3-1.7 % relative error).
+
+## Adaptive drafted tokens and the GPU clock of prompts (2026-12-05)
+
+**Adaptive drafting.** With 3 drafted tokens, edits and greedy generation accept 91-94 % of them, chat and long
+contexts ~40 %. [cpu_mtp.py](../agx_ai/vllm/frame/cpu_mtp.py) now computes the drafter's probability of each drafted
+token (a softmax over the candidates of its top centroids, whose logits it computes anyway) and stops drafting for a
+request once the product of these probabilities, an estimate of the chance that all its drafts are accepted, falls
+below `FRAME_MTP_DRAFT_THRESHOLD` (after `FRAME_MTP_MIN_DRAFTS`, default 1); `num_speculative_tokens` is the maximum.
+
+**More than 3 drafts do not pay.** With up to 6 drafts (threshold 0.4, at least 3), a step in the edit test yielded
+~6.1 instead of ~3.8 tokens, but took ~220 instead of ~133 ms: generation 25.3 vs 29.9 t/s, chat 15.2 vs 18.1 t/s,
+edits 27.6 vs 28.7 t/s. KleidiAI's int4 GEMMs (PyTorch's `_dyn_quant_matmul_4bit`, 5 threads, the 4 GEMMs of a layer
+of E4B from DRAM) read all the weights again for each 4 rows:
+
+| Rows | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| ms per layer | 1.38 | 1.55 | 1.49 | 1.67 | 2.82 | 2.80 | 2.80 | 2.84 |
+
+So the verification of 4 rows (3 drafts) is nearly free, and of 5-8 rows costs ~50 ms more per step over 42 layers.
+An operator that reads the weights once for 8 rows is in [TODO.md](TODO.md).
+
+**Fewer than 3 drafts when the drafter is unsure** (at most 3; [config.yaml](config.yaml), the 16k context test and
+edits after 2.4k tokens; fixed 3 three times and threshold 0.3 three times, alternating):
+
+| Drafts | Generation (256 tokens) | Chat | Generation at 16k | Edits | Draft acceptance (chat) |
+|---|---|---|---|---|---|
+| 3 (before) | 29.8-29.9 t/s | 18.0-18.1 t/s | 14.6-14.7 t/s | 28.3-28.7 t/s | 43.7 % |
+| threshold 0.15 | 29.5 t/s | 18.0 t/s | 14.8 t/s | 28.4 t/s | 46.2 % |
+| **threshold 0.3 (vllm.container)** | 29.9 t/s | 18.4-18.6 t/s | 15.1-15.2 t/s | 28.4-28.6 t/s | 52.3 % |
+| threshold 0.5 | 29.8 t/s | 17.7 t/s | 14.9-15.0 t/s | 28.5 t/s | 54.8 % |
+
+Threshold 0.3: chat and generation at 16k 2-3 % faster, the rest the same. The output distribution is unchanged
+(the drafts are verified as before). It is set in [vllm.container](vllm.container) (`FRAME_MTP_DRAFT_THRESHOLD=0.3`;
+the default in the code is 0, off). E2B with its 2 drafted tokens was slower with it, in both of two alternating
+pairs: chat 26.8-26.9 vs 27.4-27.6 t/s, generation at 16k 20.5-20.6 vs 21.5-21.6 t/s, edits 36.8-37.3 vs 36.8-37.0
+t/s; so it stays off for E2B.
+
+**The GPU's clock during prompts.** Its devfreq residency (`/sys/class/devfreq/3d00000.gpu/trans_stat`, readable
+without root) during the 47k-token prompt test: 903 MHz (the maximum) 74.8 %, 231 MHz (the minimum, idle and the
+generation) 21.6 %, all clocks in between 3.6 % (the 2048-token prompt test: 75.6, 17.0 and 7.4 %). The
+`simple_ondemand` governor already holds the top clock while the GPU works, so a higher minimum clock
+([gpu_power.sh](gpu_power.sh)) would not make prompts faster; the CPU's remaining ~0.9 s of waiting per 3.6-s chunk
+at 47k tokens is the GPU's arithmetic.
+
+**The image of GitHub Actions** (b66ef8d, built 2026-12-04) works with [config.yaml](config.yaml): generation 30.0
+t/s, chat 18.3 t/s, 2048-token prompts 406 t/s, 16k 381 t/s, edits 28.8 t/s.
 
 ## Not tried
 
