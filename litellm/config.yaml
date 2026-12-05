@@ -193,13 +193,15 @@ model_list:
       max_input_tokens: 24576
       max_output_tokens: 8192
 
-  - model_name: agx-t480/qwen/qwen3.6-35b-a3b/laptop
-    litellm_params:
-      model: hosted_vllm/qwen/qwen3.6-35b-a3b
-      litellm_credential_name: agx-t480-llama-cpp
-    model_info:
-      <<: *vllm-qwen
-      max_output_tokens: 8192
+  # Qwen3.6-35B-A3B (../vllm-t480, or ../llama-cpp-t480 with its preset section uncommented): its model files were
+  # deleted on 2026-12-05, as Qwen4-35B-A3B supersedes it.
+  # - model_name: agx-t480/qwen/qwen3.6-35b-a3b/laptop
+  #   litellm_params:
+  #     model: hosted_vllm/qwen/qwen3.6-35b-a3b
+  #     litellm_credential_name: agx-t480-llama-cpp
+  #   model_info:
+  #     <<: *vllm-qwen
+  #     max_output_tokens: 8192
 
   - model_name: agx-t480/google/gemma-4-26b-a4b-qat/laptop
     litellm_params:

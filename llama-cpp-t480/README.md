@@ -9,7 +9,7 @@ The model runs on the CPU, and the MX150 is used for the attention and for promp
 |---|---|---|---|---|---|---|
 | `qwen/qwen4-35b-a3b`: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) UD-IQ4_XS, q8_0 KV cache, no MTP | 24576 | 1872 MiB peak | ~6 GB + ~20 GB page cache (the memory-mapped GGUFs, 32 GB with the n-gram table) | chat 5.7 t/s, 5.3 / 4.6 t/s at 6.4k / 16k tokens | 71 t/s (6.4k), 64 t/s (16k), 68 t/s (23k) | Vision encoder on the CPU: ~99 s for a 1280x960 image. vLLM does not support Qwen4 yet. [Below](#qwen4-35b-a3b-2026-12-05) |
 | `google/gemma-4-26b-a4b-qat`: [unsloth/gemma-4-26B-A4B-it-qat-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF) UD-Q4_K_XL, no MTP, loaded on request (measured with b12843) | 26624 | 1879 MiB peak | ~15.6 GB (14 GB of it page cache) | chat 5.4 t/s, 4.8 t/s at 16k tokens of context | 83 t/s (4k-token prompt), 52 t/s (25k) | Vision encoder on the CPU: ~100 s for a 1280x960 image, ~22 s for a small one. For short prompts, `no-host` generates faster, see [below](#when-this-configuration-is-faster) |
-| `qwen/qwen3.6-35b-a3b`: [bartowski/Qwen_Qwen3.6-35B-A3B-GGUF](https://huggingface.co/bartowski/Qwen_Qwen3.6-35B-A3B-GGUF) IQ4_XS, no MTP (b12843) | 24576 | 1864 MiB peak | ~20 GB (the memory-mapped GGUF) | chat 7.2 t/s, 6.8 / 6.6 t/s at 6.4k / 14k tokens | 94 t/s (2.3k), 98 t/s (6.4k), 87 t/s (14k), 86 t/s (23k) | Removed from the preset on 2026-12-05 (superseded by Qwen4). **vLLM generates 1.8 times as fast** ([`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b): chat 13.0-13.1 t/s) and processes prompts 1.0-1.25 times as fast, with as many tokens of context (24576 since 2026-12-03); [below](#qwen36-35b-a3b-2026-12-01) |
+| `qwen/qwen3.6-35b-a3b`: [bartowski/Qwen_Qwen3.6-35B-A3B-GGUF](https://huggingface.co/bartowski/Qwen_Qwen3.6-35B-A3B-GGUF) IQ4_XS, no MTP (b12843) | 24576 | 1864 MiB peak | ~20 GB (the memory-mapped GGUF) | chat 7.2 t/s, 6.8 / 6.6 t/s at 6.4k / 14k tokens | 94 t/s (2.3k), 98 t/s (6.4k), 87 t/s (14k), 86 t/s (23k) | Commented out in the preset on 2026-12-05 (superseded by Qwen4). **vLLM generates 1.8 times as fast** ([`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b): chat 13.0-13.1 t/s) and processes prompts 1.0-1.25 times as fast, with as many tokens of context (24576 since 2026-12-03); [below](#qwen36-35b-a3b-2026-12-01) |
 
 From 2026-12-01 to 2026-12-05, the laptop ran [`../vllm-t480`](../vllm-t480/README.md) instead (Qwen3.6-35B-A3B by
 default). Since 2026-12-05, it runs this configuration with Qwen4-35B-A3B, which vLLM does not support yet
@@ -158,7 +158,7 @@ the code context is 6.4k tokens; the first base run was a fast outlier, so it wa
   tokens) 99 s with the vision encoder on the CPU, peak VRAM 1872 MiB, no errors in the log.
 - Compared with Qwen3.6-35B-A3B on llama.cpp (bartowski IQ4_XS, [below](#qwen36-35b-a3b-2026-12-01)): chat 5.7 vs.
   7.2 t/s and prompts 68-71 vs. 86-98 t/s (probably the additional hyper-connection and indexer work per token and
-  per ubatch), at the same 24576 tokens of context. Qwen3.6 was removed from the preset.
+  per ubatch), at the same 24576 tokens of context. Qwen3.6 is commented out in the preset.
 
 Commands (test server on port 9933 with a copy of the preset; `llama bench` in a fresh container):
 ```sh
