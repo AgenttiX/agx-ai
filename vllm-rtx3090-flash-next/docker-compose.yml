@@ -148,8 +148,8 @@ services:
       # QWEN38_VISION=0 serves text only.
       QWEN38_VISION_THREADS: "32"
       # The expert arena on reserved 1 GiB huge pages ("1G", HOST_TUNING.md) instead of transparent huge pages ("0"):
-      # "uv run agx-ai start" reserves the pages and sets this, and "uv run agx-ai stop" releases them. If the pages
-      # are not reserved, the runtime warns and uses transparent huge pages.
+      # "uv run agx-ai start" can reserve the pages and set this, and "uv run agx-ai stop" release them, but this is
+      # disabled so that it runs without root. If the pages are not reserved, the runtime uses transparent huge pages.
       QWEN38_EXPERT_STORE_HUGETLB: "${QWEN38_EXPERT_STORE_HUGETLB:-0}"
     ipc: host
     cap_add:

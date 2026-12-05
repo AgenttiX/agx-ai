@@ -2,14 +2,15 @@
 
 Run with ``uv run agx-ai {status,start,stop} [DIRECTORY]`` (or ``python -m agx_ai``). DIRECTORY is a configuration
 directory of the repository, e.g. ``vllm-rtx3090-hyperqwen``; the default depends on the computer (agx-z2e:
-``vllm-rtx3090-flash-next``, agx-t480: ``vllm-t480``).
+``vllm-rtx3090-qwen4``, agx-t480: ``vllm-t480``).
 
 ``start`` pulls the latest images, stops the running containers of other configurations that publish the same
 host ports (only one model fits on a GPU at a time) and those that the configuration lists as conflicts (e.g. the
-other RTX 3090 and the Radeon VII configurations for Flash-Next), and then runs ``docker compose up -d
---remove-orphans``. For ``vllm-rtx3090-flash-next``, it first reserves the 1 GiB huge pages for the expert arena (see
-``vllm-rtx3090-flash-next/HOST_TUNING.md``; needs sudo) and tells the runtime to use them, and
-``stop`` gives them back after stopping the containers.
+other RTX 3090 and the Radeon VII configurations for Qwen4 and Flash-Next), and then runs ``docker compose up -d
+--remove-orphans``. A configuration can also reserve 1 GiB huge pages before the start (needs sudo) and tell the
+runtime to use them, and ``stop`` gives them back after stopping the containers; this is disabled for all
+configurations, so that they start without root (Flash-Next's expert arena uses transparent huge pages instead, see
+``vllm-rtx3090-flash-next/HOST_TUNING.md``).
 """
 
 import argparse
@@ -41,21 +42,27 @@ class Setup:
     conflicts: tuple[str, ...] = ()
 
 
+#: The configurations of the RTX 3090 and the Radeon VII of agx-z2e (also those on other ports): the expert workers
+#: of Qwen4 and Flash-Next need the whole Radeon VII.
+_Z2E_GPU_DIRS: tuple[str, ...] = (
+    "llama-cpp-rtx3090", "vllm-rtx3090", "vllm-rtx3090-hyperqwen", "vllm-rtx3090-flash-next", "vllm-rtx3090-qwen4",
+    "llama-cpp-radeon-vii", "vllm-radeon-vii",
+)
+
 SETUPS: dict[str, Setup] = {
-    # The arena of the cold experts: 55.3 GiB, i.e. 56 pages. The other configurations of the RTX 3090 (also those
-    # on other ports), and the Radeon VII's, as its expert worker needs the whole Radeon VII.
+    "vllm-rtx3090-qwen4": Setup(conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-qwen4")),
     "vllm-rtx3090-flash-next": Setup(
-        hugepages_1g=56,
-        hugepages_env="QWEN38_EXPERT_STORE_HUGETLB",
-        conflicts=(
-            "llama-cpp-rtx3090", "vllm-rtx3090", "vllm-rtx3090-hyperqwen", "llama-cpp-radeon-vii", "vllm-radeon-vii",
-        ),
+        # The 1 GiB huge pages of the arena of the cold experts (55.3 GiB, i.e. 56 pages) need root, so they are
+        # disabled: the arena uses transparent huge pages. To reserve them again, uncomment these two lines.
+        # hugepages_1g=56,
+        # hugepages_env="QWEN38_EXPERT_STORE_HUGETLB",
+        conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-flash-next"),
     ),
 }
 #: The default configuration directory of each computer (by its hostname)
 DEFAULT_DIRS: dict[str, str] = {
     "agx-t480-kubuntu": "vllm-t480",
-    "agx-z2e-kubuntu": "vllm-rtx3090-flash-next",
+    "agx-z2e-kubuntu": "vllm-rtx3090-qwen4",
 }
 
 

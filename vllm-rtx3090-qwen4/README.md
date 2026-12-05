@@ -27,6 +27,9 @@ Files:
   as `ghcr.io/agenttix/agx-ai/vllm-qwen4`.
   The generic image of [`../vllm`](../vllm) is based on vLLM v0.33.0, which has no Qwen4 support.
 
+This is the default configuration of agx-z2e for `uv run agx-ai start` (from the root of the repository), which pulls
+the images, stops the other configurations of the RTX 3090 and the Radeon VII and starts this one. By hand:
+
 ```sh
 docker compose -f ../llama-cpp-rtx3090/docker-compose.yml stop
 docker compose -f ../vllm-rtx3090-flash-next/docker-compose.yml stop

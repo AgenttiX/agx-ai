@@ -90,7 +90,7 @@ To be a bit poetic, these are both aliens, intricate clockwork, and children we 
 ## Notes
 - Start, stop and check a configuration with `uv run agx-ai {start,stop,status} [DIRECTORY]`
   ([`agx_ai/__main__.py`](agx_ai/__main__.py)), e.g. `uv run agx-ai start vllm-rtx3090-hyperqwen`.
-  The default directory depends on the computer (agx-z2e: [`vllm-rtx3090-flash-next`](vllm-rtx3090-flash-next),
+  The default directory depends on the computer (agx-z2e: [`vllm-rtx3090-qwen4`](vllm-rtx3090-qwen4),
   agx-t480: [`vllm-t480`](vllm-t480)).
   `start` pulls the latest images, stops the running containers of other configurations on the same host ports
   (for Flash-Next, also all other RTX 3090 and Radeon VII configurations), and starts the configuration with

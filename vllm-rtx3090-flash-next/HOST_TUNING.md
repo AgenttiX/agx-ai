@@ -137,8 +137,8 @@ cat /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages   # 56
 
 ### Option B: reserve them before starting the server
 
-`uv run agx-ai start` (from the root of the repository, [`../agx_ai/__main__.py`](../agx_ai/__main__.py)) does this
-and the step below: it reserves the pages with sudo before `docker compose up -d`, sets
+`uv run agx-ai start` (from the root of the repository, [`../agx_ai/__main__.py`](../agx_ai/__main__.py)) can do this
+and the step below, but this is disabled (commented out in its `SETUPS`), so that it starts without root: it reserves the pages with sudo before `docker compose up -d`, sets
 `QWEN38_EXPERT_STORE_HUGETLB=1G` (otherwise `0`; `--no-hugepages` skips them), and if fewer than 56 pages are
 available, releases them and starts with transparent huge pages. `uv run agx-ai stop` gives them back
 (`--keep-hugepages` keeps them, e.g. with option A). By hand:
@@ -154,7 +154,7 @@ Give them back after stopping the server: `echo 0 | sudo tee /sys/kernel/mm/huge
 ### Use them
 
 [docker-compose.yml](docker-compose.yml) takes `QWEN38_EXPERT_STORE_HUGETLB` from the shell's environment
-(default `0`); `uv run agx-ai start` sets it. By hand: `QWEN38_EXPERT_STORE_HUGETLB=1G docker compose up -d`. The log should show `Expert store: the arena is on 56
+(default `0`); `uv run agx-ai start` sets it if the reservation is enabled. By hand: `QWEN38_EXPERT_STORE_HUGETLB=1G docker compose up -d`. The log should show `Expert store: the arena is on 56
 reserved 1 GiB huge pages`, and `HugePages_Free` in `/proc/meminfo` drops to 0. No volume or capability is needed:
 the arena is an anonymous mapping, and the container's `memlock` limit is already unlimited. The pages are not
 counted in the container's memory limit (`mem_limit`); the runtime sizes its arena from that limit, so leave it as is.

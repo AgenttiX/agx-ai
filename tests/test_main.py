@@ -11,10 +11,11 @@ from agx_ai import __main__ as cli
 
 FLASH_NEXT = cli.REPO_DIR / "vllm-rtx3090-flash-next"
 HYPERQWEN = cli.REPO_DIR / "vllm-rtx3090-hyperqwen"
+QWEN4 = cli.REPO_DIR / "vllm-rtx3090-qwen4"
 
 
 def test_resolve_directory() -> None:
-    assert cli.resolve_directory(None, host="agx-z2e-kubuntu") == FLASH_NEXT
+    assert cli.resolve_directory(None, host="agx-z2e-kubuntu") == QWEN4
     assert cli.resolve_directory("vllm-rtx3090-hyperqwen", host="other") == HYPERQWEN
     assert cli.resolve_directory(str(HYPERQWEN)) == HYPERQWEN
     with pytest.raises(SystemExit):
@@ -44,6 +45,16 @@ def test_conflicting_containers() -> None:
     # Only the port for a configuration without listed conflicts
     names = [c.name for c in cli.conflicting_containers(HYPERQWEN, {**config, "name": "x"}, containers)]
     assert names == ["vllm-flash-next", "llama-cpp-rtx3090"]
+    # Qwen4 stops Flash-Next's containers on other ports too (its Radeon VII worker)
+    worker = cli.Container("rvii-experts", "vllm-rtx3090-flash-next", str(FLASH_NEXT), frozenset())
+    names = [c.name for c in cli.conflicting_containers(QWEN4, {**config, "name": "vllm-rtx3090-qwen4"},
+                                                        [*containers, worker])]
+    assert names == ["vllm-flash-next", "llama-cpp-rtx3090", "radeon", "vllm-rtx3090", "rvii-experts"]
+
+
+def test_no_hugepages_by_default() -> None:
+    """The huge pages are disabled for all configurations, so that they start without root."""
+    assert all(not setup.hugepages_1g for setup in cli.SETUPS.values())
 
 
 class FakeHost:
@@ -79,6 +90,10 @@ class FakeHost:
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> FakeHost:
     fake = FakeHost(available=100)
+    # The huge pages of Flash-Next as they were before they were disabled
+    monkeypatch.setitem(cli.SETUPS, "vllm-rtx3090-flash-next", cli.Setup(
+        hugepages_1g=56, hugepages_env="QWEN38_EXPERT_STORE_HUGETLB",
+        conflicts=cli.SETUPS["vllm-rtx3090-flash-next"].conflicts))
     monkeypatch.setattr(cli, "run", fake.run)
     monkeypatch.setattr(cli, "write_root", fake.write_root)
     monkeypatch.setattr(cli, "hugepages", fake.hugepages)
