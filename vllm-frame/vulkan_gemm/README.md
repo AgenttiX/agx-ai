@@ -32,7 +32,8 @@ Enabled with `VLLM_FRAME_VK=1` and the GPU in the container (`AddDevice=/dev/dri
   activations straight into Vulkan memory (a quarter of the bytes of copying them), submits the GEMM, and the GPU
   writes the result into a pooled Vulkan buffer that becomes the returned tensor (no copy back). Meanwhile, KleidiAI
   computes the last `FRAME_VK_CPU_SHARE` percent of the rows on the CPU. Fewer rows, such as decoding, go to KleidiAI
-  alone. The op is opaque to `torch.compile`, so the choice is made at run time. It takes and returns float32 like
+  alone; since 2026-12-05, batches of 5 or more rows (the verification of 4 or more drafted tokens) with its
+  micro-kernel in blocks of columns ([below](#longer-drafts-on-the-cpu-and-openmp-2026-12-05)). The op is opaque to `torch.compile`, so the choice is made at run time. It takes and returns float32 like
   KleidiAI's groupwise kernel, so that `torch.compile` fuses the conversions from and to bf16 into the neighboring
   kernels.
 - **Build:** [build.sh](build.sh) compiles the shader with glslang >= 15 and embeds the SPIR-V in the extension
@@ -245,6 +246,33 @@ size 512, a fused shader would have to keep the output accumulator (rows x 512 f
 of shared memory (Turnip on the Adreno 750 has no cooperative matrices), so far fewer rows per workgroup: more reads
 of K and V and less efficient tiles. Not pursued; instead the CPU computes 25 % of the query tokens in the pipelined
 prefill (see [../README.md](../README.md#attention-of-prompts-again-2026-12-04)).
+
+## Longer drafts on the CPU, and OpenMP (2026-12-05)
+
+**The verification of 5-8 rows.** `linear()` now multiplies batches of `FRAME_VK_KAI_MIN_ROWS` (default 5; 0 turns
+it off) to `FRAME_VK_MIN_TOKENS` rows on the CPU with KleidiAI's GEMM micro-kernel directly (`kai_rows()`, the same
+`qai8dxp4x8_qsi4c32p8x8_4x8x32_neon_i8mm` that PyTorch's `_dyn_quant_matmul_4bit` uses for more than one row, so the
+results are identical). PyTorch gives each thread an equal share of the columns, and the micro-kernel loops over the
+rows in tiles of 4 outside the columns, so each thread's share of the weight comes from DRAM again for every 4 rows.
+`kai_rows()` hands out blocks of 32 columns (~46 KiB of E4B's weights) from a shared counter: a block stays in the
+cache for all row tiles, and the X4 takes more blocks than the A720s. The 4 GEMMs of a layer of E4B (24 copies, from
+DRAM, 5 threads):
+
+| Rows | 1 | 2 | 3 | 4 | 5 | 6 | 8 |
+|---|---|---|---|---|---|---|---|
+| PyTorch, ms | 1.58-1.61 | 1.54-1.59 | 1.52-1.65 | 1.47-1.73 | 2.88-2.95 | 2.85-2.99 | 3.09-3.12 |
+| `kai_rows()`, ms | 1.38-1.68 | 1.58-1.64 | 1.64-1.74 | 1.42-1.62 | 2.35-2.41 | 2.19-2.29 | 2.20-2.22 |
+
+Beyond that the micro-kernel is bound by its arithmetic, not by the memory: with one weight in the cache (2560 x 2560),
+4 rows take 73 us, 8 rows 153 us, 16 rows 301 us (~350 GMAC/s on the 5 big cores; the A720s have two 128-bit vector
+pipes). So 8 rows can never cost as little as 4; static shares of the columns (`at::parallel_for` over the blocks)
+and blocks of 16-128 columns were 2.5-2.6 ms for 8 rows.
+
+**OpenMP.** [build.sh](build.sh) compiled the extension without `-fopenmp`, and `at::parallel_for` is inlined from
+ATen's headers, so it ran on one thread: `quantize_rows()`, the int8 activations of every GEMM on the GPU (and
+`kai_rows()` was 5x slower than PyTorch in a first build without it). With `-fopenmp` (the GOMP symbols resolved by PyTorch's libgomp, as for
+`_C_cpu_attn_quant`), prompts are 3-4 % faster: 2048 tokens 423 vs 408 t/s, 16k 394 vs 381 t/s, the edit test's
+prompt 412 vs 396 t/s (one run each with 3 drafted tokens; generation unchanged).
 
 ## Not tried
 

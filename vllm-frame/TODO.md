@@ -21,18 +21,21 @@ Since 2026-12-03's evening: the pipelined prompts in less memory (bf16 GEMM outp
 so **3 drafted tokens are the default**, and the temperature on the top-k logits only
 ([Memory of the pipelined prompts](README.md#memory-of-the-pipelined-prompts-2026-12-03)).
 
-1. **Verifying 5-8 rows in one pass over the weights** (days): adaptive drafting (2026-12-05,
-   [README](README.md#adaptive-drafted-tokens-and-the-gpu-clock-of-prompts-2026-12-05)) showed that up to 6 drafts
-   raise the tokens per step in edits from ~3.8 to ~6.1, but KleidiAI's int4 GEMMs (PyTorch's
-   `_dyn_quant_matmul_4bit`) read all the weights again for each 4 rows: 2.8 instead of 1.5-1.7 ms per layer for 5-8
-   rows, so a step took ~220 instead of ~133 ms. An operator that calls KleidiAI's micro-kernels with the weight
-   blocks in the outer loop (both 4-row tiles per block) would read them once; then up to 6-7 drafts could make
-   edits and greedy generation up to ~1.5x faster.
+Since 2026-12-05: up to 7 drafted tokens, with KleidiAI's micro-kernel called on cache-sized blocks of columns
+for 5-8 rows and a second threshold for the 4th to 7th draft (E4B edits +21 %, E2B +40 %), and OpenMP in the Vulkan
+extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-tokens-and-openmp-in-the-vulkan-extension-2026-12-05)).
+
+1. **A GEMM kernel for 8 rows** (days, uncertain): with the weights in the cache, KleidiAI's micro-kernel takes
+   twice as long for 8 rows as for 4 (~350 GMAC/s on the 5 big cores), so 5-8 rows still cost ~0.65 ms more per
+   layer than 1-4 (2026-12-05). An 8x8 tile that unpacks each int4 block once for 8 rows saves only the unpacking,
+   an estimated 10-20 % of the instructions; the per-group scaling of the int32 sums grows with the rows. Chat (2 %
+   slower with up to 7 drafts) and long contexts would gain the most.
 2. **Prompt processing** (days): the pipelined prefill is bound by the GPU, which runs at its top clock (903 MHz)
    while it works (2026-12-05); since 2026-12-04 the CPU computes 25 % of the GPU's attention (47k: +7 %), and it
    still waits ~0.9 s of a 3.6-s chunk at 47k tokens. A fused attention would save at most 4-8 % of the attention
    ([Attention of prompts, again](README.md#attention-of-prompts-again-2026-12-04)); the attention passes and the
-   GEMMs all run at ~2-2.5 TOPS of int8 dot products, so the GPU's arithmetic is the limit.
+   GEMMs all run at ~2-2.5 TOPS of int8 dot products, so the GPU's arithmetic is the limit. A CPU share of the GEMMs
+   (10 %) was slower again with the multithreaded quantization (2026-12-05).
 
 ## Smaller open questions
 
@@ -40,8 +43,8 @@ so **3 drafted tokens are the default**, and the temperature on the top-k logits
   47k-token prompt): vLLM has no int8 linear kernel for the Arm CPU (as for the lm_head), and W4A8 like the language
   model would need a quality check of the towers; without the audio tower (`limit-mm-per-prompt: {"audio": 0}`,
   commented out in config.yaml), vLLM does not load it: 1827 vs 1370 MiB left during a 47k-token prompt (2026-12-04).
-- The lm_head on the GPU with `gpu_power.sh` was 1-3 % slower with 3 drafted tokens (2026-12-04); not tried with 1-2
-  drafted tokens (E2B uses 2) or other clocks. Decoding GEMVs on the GPU: slower than the CPU even at 578 MHz.
+- The lm_head on the GPU with `gpu_power.sh` was 1-3 % slower with 3 drafted tokens (2026-12-04), and 11 % slower for
+  E2B with 2 drafted tokens at the default clocks (2026-12-05); not tried with E2B and `gpu_power.sh`. Decoding GEMVs on the GPU: slower than the CPU even at 578 MHz.
 - Video: a small moving object (120 px of 640) was not tracked at 70 tokens per frame; more tokens per frame would
   need a change to vLLM's Gemma 4 processor (`_VIDEO_MAX_SOFT_TOKENS`).
 - Long prompts were 5-7 % slower with the towers in one hot run (86-93 °C, 1.9 GiB of the engine core in swap); not
@@ -57,8 +60,9 @@ so **3 drafted tokens are the default**, and the temperature on the top-k logits
   Likewise the MTP support of the standalone CPU runner.
 - E2B ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)): int4 per-layer embeddings leave 1.1-1.4 GiB more
   memory at a KL divergence of twice the noise floor (one comparison); a second noise-floor run and a few more
-  retrieval depths would tell whether that loss matters. 3 drafted tokens: edits +19 %, generation at 16k -8 %
-  (one run each).
+  retrieval depths would tell whether that loss matters.
+- The memory with up to 7 drafted tokens was not measured again (the verification of 8 instead of 4 rows needs a few
+  MiB more of activations); the drafter's KV is the target's.
 
 ## Maintenance
 

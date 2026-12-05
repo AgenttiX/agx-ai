@@ -12,6 +12,9 @@
 // torch.ops.frame_vk.kv_buffer(size) allocates vLLM's KV cache in Vulkan memory, and torch.ops.frame_vk.attention()
 // computes the attention of prompt chunks over the int8 KV cache of vllm-frame's cpu_attn_quant on the GPU
 // (attn_*.comp), reading the cache through buffer device addresses (it is larger than maxStorageBufferRange).
+//
+// Batches of FRAME_VK_KAI_MIN_ROWS to FRAME_VK_MIN_TOKENS rows on the CPU (the verification of 4 or more drafted
+// tokens) call KleidiAI's micro-kernel directly (kai_rows()) instead of PyTorch's _dyn_quant_matmul_4bit.
 #include <arm_neon.h>
 
 #include <ATen/Parallel.h>
@@ -19,7 +22,12 @@
 #include <torch/library.h>
 #include <vulkan/vulkan.h>
 
+#include <kai/ukernels/matmul/matmul_clamp_f32_qai8dxp_qsi4c32p/kai_matmul_clamp_f32_qai8dxp4x8_qsi4c32p8x8_4x8x32_neon_i8mm.h>
+#include <kai/ukernels/matmul/pack/kai_lhs_quant_pack_qai8dxp_f32.h>
+
 #include <algorithm>
+#include <atomic>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -666,6 +674,48 @@ void quantize_rows(const float* x, int64_t rows, int64_t K, uint8_t* xq, float* 
   });
 }
 
+// FRAME_VK_KAI_MIN_ROWS (0: off): the smallest batch of rows for kai_rows().
+int64_t kai_min_rows() {
+  static const int64_t v = env_int("FRAME_VK_KAI_MIN_ROWS", 5);
+  return v;
+}
+
+#define KAI_MM(f) kai_##f##_matmul_clamp_f32_qai8dxp4x8_qsi4c32p8x8_4x8x32_neon_i8mm
+
+// x (M x K float32) times a weight packed by _dyn_quant_pack_4bit_weight (group size 32), with the GEMM micro-kernel
+// that PyTorch's _dyn_quant_matmul_4bit uses for M > 1 (the same results). PyTorch gives each thread an equal share of
+// the columns, and the micro-kernel loops over its rows in tiles of 4 outside the columns, so it reads each thread's
+// share of the weight from DRAM again for every 4 rows. Here the threads take blocks of 32 columns (~46 KiB of E4B's
+// weights) from a shared counter, so a block stays in the cache for all the row tiles, and the faster X4 core takes
+// more blocks than the A720s. 5-8 rows: 2.2-2.4 instead of 2.9-3.1 ms per layer of E4B; 1-4 rows: the same as
+// PyTorch's. Beyond that the micro-kernel is bound by its arithmetic (~350 GMAC/s on the 5 big cores with the weights
+// in the cache: 8 rows take twice as long as 4).
+at::Tensor kai_rows(const at::Tensor& x, const at::Tensor& w, int64_t K, int64_t N) {
+  constexpr int64_t kCols = 32;
+  const int64_t M = x.size(0);
+  const size_t mr = KAI_MM(get_mr)(), kr = KAI_MM(get_kr)(), sr = KAI_MM(get_sr)();
+  at::Tensor lhs = at::empty(
+      {int64_t(kai_get_lhs_packed_size_lhs_quant_pack_qai8dxp_f32(M, K, mr, kr, sr))}, x.options().dtype(at::kByte));
+  kai_run_lhs_quant_pack_qai8dxp_f32(M, K, mr, kr, sr, 0, x.const_data_ptr<float>(), K * sizeof(float),
+                                     lhs.data_ptr());
+  at::Tensor y = at::empty({M, N}, x.options());
+  const void* lp = lhs.const_data_ptr();
+  const auto* rhs = static_cast<const uint8_t*>(w.const_data_ptr());
+  float* dst = y.data_ptr<float>();
+  const int64_t blocks = (N + kCols - 1) / kCols;
+  std::atomic<int64_t> next{0};
+  at::parallel_for(0, at::get_num_threads(), 1, [&](int64_t, int64_t) {
+    for (int64_t b; (b = next.fetch_add(1, std::memory_order_relaxed)) < blocks;) {
+      const int64_t n0 = b * kCols;
+      KAI_MM(run)(M, std::min(kCols, N - n0), K, kGroup, lp, rhs + KAI_MM(get_rhs_packed_offset)(n0, K, kGroup),
+                  dst + n0, N * sizeof(float), sizeof(float), -FLT_MAX, FLT_MAX);
+    }
+  });
+  return y;
+}
+
+#undef KAI_MM
+
 constexpr int64_t kGemvMaxRows = 4, kGemvMaxK = 2560;  // those of gemv_q4.comp
 
 // x (M x K, M <= kGemvMaxRows) times a weight adopted for the GEMV (big): the GPU computes the first blocks of
@@ -761,6 +811,9 @@ at::Tensor linear(const at::Tensor& x, const at::Tensor& w, int64_t group_size, 
   }
   if (wbuf.buf == VK_NULL_HANDLE) {
     // KleidiAI on the CPU, as vLLM's Dynamic4bitLinearKernel (its groupwise kernel takes float32 activations).
+    if (kai_min_rows() > 0 && M >= kai_min_rows() && group_size == kGroup && K % kGroup == 0 && N % 8 == 0 &&
+        w.nbytes() == size_t(N / 8 * block_stride(K)))
+      return kai_rows(x2.to(at::kFloat).contiguous(), w, K, N);
     return at::_dyn_quant_matmul_4bit(x2.to(at::kFloat), w, group_size, K, N);
   }
 

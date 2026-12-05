@@ -702,6 +702,18 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   Drafting fewer when the drafter is unsure (stop when the product of its top-token probabilities falls below 0.3,
   `FRAME_MTP_DRAFT_THRESHOLD` of [`cpu_mtp.py`](../agx_ai/vllm/frame/cpu_mtp.py)): chat and generation at 16k 2-3 %
   faster, edits the same; E2B with 2 drafts 2-5 % slower (off there).
+- **Longer drafts on the CPU: a cache-blocked KleidiAI call and a second threshold (2026-12-05).** Calling KleidiAI's
+  GEMM micro-kernel (`kai_matmul_clamp_f32_qai8dxp4x8_qsi4c32p8x8_4x8x32_neon_i8mm`, exported by `libtorch_cpu` with
+  its headers in `torch/include/kai`) on blocks of 32 columns handed out by an atomic counter keeps each block in the
+  cache for all row tiles: 5-8 rows 2.2-2.4 instead of 2.9-3.1 ms per layer, bit-identical
+  ([vulkan_gemm](../vllm-frame/vulkan_gemm/README.md#longer-drafts-on-the-cpu-and-openmp-2026-12-05)). The kernel is
+  then bound by its arithmetic (8 rows twice as long as 4 even in the cache), so drafts past the 3rd must be very
+  likely accepted: continuing only while the drafter's product of probabilities is >= 0.85 (`FRAME_MTP_LONG_THRESHOLD`,
+  0.3 before), up to 7 drafts made E4B's generation 15-20 % and edits 21 % faster, chat 2 % slower; E2B's edits 40 %
+  and chat 4 % faster. With 0.3 for all drafts, chat was 10 % slower.
+- **Build PyTorch extensions that use `at::parallel_for` with `-fopenmp`** (2026-12-05): ATen inlines it from its
+  headers, so without the flag it runs on one thread, silently. vllm-frame's Vulkan extension quantized the GPU's
+  activations on one thread: prompts 3-7 % faster with the flag.
 - **Not better on this CPU (2026-11-29):** int8 instead of int4 for E4B's embedding, with MSE-optimal scales for the
   embeddings and the lm_head (KL divergence at the noise floor); the API server and engine core pinned off the worker's
   cores (`VLLM_CPU_FRONTEND_CPUS` of the patch); the weights and the KV cache in transparent huge pages

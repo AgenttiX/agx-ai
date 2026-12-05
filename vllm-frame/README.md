@@ -16,8 +16,8 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with up to 3 tokens (fewer when it is unsure, since 2026-12-05), vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 28.7-31.2 t/s (256 tokens), chat 17.1-19.2 t/s, edits 26.7-30.4 t/s; 17.6 t/s at 6.4k, 15.6-16.2 t/s at 16k, 13.9 t/s at 40k and 12.4-13.3 t/s at 47k tokens of context (the higher numbers of 2026-12-03's evening; with 2 drafted tokens chat 7-10 % and edits 25 % slower, ~0.1 GiB more memory) | 407-418 t/s (2048 tokens, GPU, fast prefill, pipelined); 382-383 t/s at 16k, 323 t/s for a 40k-token prompt (before 2026-12-04), 332-333 t/s for 47k (25 % of the GPU's attention on the CPU); an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
-| Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with 2 tokens, vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 23.9 t/s, edits 33.1 t/s; 21.5 t/s at 6.4k, 19.4 t/s at 16k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 1029 t/s (2048 tokens, pipelined since 2026-12-03); 920 t/s at 16k; before the pipelining 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
+| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with up to 7 tokens (fewer when it is unsure; since 2026-12-05), vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 33.7-34.9 t/s (256 tokens), chat 17.9-18.1 t/s, edits 34.1-34.5 t/s, 15.1-15.3 t/s at 16k and 11.9-12.0 t/s at 47k tokens of context (2026-12-05); with up to 3 drafted tokens 29.2-29.5 t/s, chat 18.3-18.6 t/s, edits 28.2-28.5 t/s, 14.2-14.3 t/s at 16k (on 2026-12-03's evening up to 31.2, 19.2, 30.4 and 16.2 t/s, and 17.6 t/s at 6.4k, 13.9 t/s at 40k) | 413-428 t/s (2048 tokens, GPU, fast prefill, pipelined); 392-394 t/s at 16k, 323 t/s for a 40k-token prompt (before 2026-12-04), 340-342 t/s for 47k (25 % of the GPU's attention on the CPU); an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
+| Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with up to 7 tokens (2 before 2026-12-05), vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 28.0 t/s, edits 51.5 t/s, 21.7 t/s at 16k (2026-12-05; with 2 drafted tokens 26.8-27.1, 36.6-37.2 and 21.7-22.1 t/s); with 2 drafted tokens on 2026-12-02: 21.5 t/s at 6.4k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 1251-1302 t/s (2048 tokens, pipelined since 2026-12-03); 1105-1118 t/s at 16k; before the pipelining 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
@@ -72,6 +72,12 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   still reads the MLP's matrices more slowly than the CPU, so decoding stays on the CPU. Without the audio tower
   (`limit-mm-per-prompt: {"audio": 0}`, commented out in [config.yaml](config.yaml)), 0.45 GiB more `MemAvailable`
   is left during long prompts.
+- 2026-12-05 ([Up to 7 drafted tokens](#up-to-7-drafted-tokens-and-openmp-in-the-vulkan-extension-2026-12-05)):
+  the verification of 5-8 rows calls KleidiAI's micro-kernel on blocks of columns that stay in the cache (5-8 rows
+  25 % faster), and the drafter continues past 3 tokens only when it is very sure (`FRAME_MTP_LONG_THRESHOLD=0.85`):
+  E4B with up to 7 drafted tokens generates 15-20 % faster, edits 21 %, at 16k 6 %, chat 2 % slower; E2B edits 40 %
+  and chat 4 % faster. The Vulkan extension was built without OpenMP, so the quantization of the GPU's activations ran
+  on one thread: prompts 3-4 % faster with E4B, 4-7 % with E2B. The lm_head on the GPU was 11 % slower with E2B too.
 - 2026-12-02 ([E2B](#gemma-4-e2b-qat-2026-12-02)): a configuration for Gemma 4 E2B QAT with the whole 131k context:
   chat 23.9 t/s, prompts 998 t/s, in the same memory as E4B (its int8 per-layer embeddings; int4 ones save
   1.1-1.4 GiB at a small, measurable KL divergence). The int4 lm_head matches a BF16 one (88/88 identical answers)
@@ -1400,6 +1406,67 @@ at 47k tokens is the GPU's arithmetic.
 
 **The image of GitHub Actions** (b66ef8d, built 2026-12-04) works with [config.yaml](config.yaml): generation 30.0
 t/s, chat 18.3 t/s, 2048-token prompts 406 t/s, 16k 381 t/s, edits 28.8 t/s.
+
+## Up to 7 drafted tokens, and OpenMP in the Vulkan extension (2026-12-05)
+
+**The verification of 5-8 rows.** KleidiAI's GEMM micro-kernel loops over the rows in tiles of 4 outside the
+columns, and PyTorch gives each thread an equal share of the columns, so each 4 rows read the weights from DRAM again.
+[frame_vk.cpp](vulkan_gemm/frame_vk.cpp)'s `linear()` now calls the micro-kernel itself for 5 or more rows on the CPU
+(`kai_rows()`), on blocks of 32 columns that the threads take from a shared counter: the same results, 5-8 rows in
+2.2-2.4 instead of 2.9-3.1 ms per layer of E4B (1-4 rows: 1.4-1.7 ms either way). It cannot get closer to the cost of
+4 rows: with the weights in the cache, 8 rows take twice as long as 4, as the micro-kernel is bound by its arithmetic
+(~350 GMAC/s on the 5 big cores; [vulkan_gemm](vulkan_gemm/README.md#longer-drafts-on-the-cpu-and-openmp-2026-12-05)).
+
+**A second threshold for long drafts.** With `FRAME_MTP_DRAFT_THRESHOLD=0.3` for all drafts, up to 7 made edits 20 %
+and generation 12 % faster, but chat and generation at 16k 10-11 % slower; up to 4 or 5 were slower than 3
+everywhere (4 rows cost about as much as 1, 5 as much as 8). [cpu_mtp.py](../agx_ai/vllm/frame/cpu_mtp.py) now
+continues from the 4th drafted token (`FRAME_MTP_LONG_FROM`) only while the drafter's estimate that all its drafts
+are accepted is at least `FRAME_MTP_LONG_THRESHOLD`. E4B ([config.yaml](config.yaml), the extension with
+`kai_rows()`):
+
+| Drafts (threshold, long threshold) | Generation (256 tokens) | Chat | Generation at 16k | Edits |
+|---|---|---|---|---|
+| at most 3 (0.3) | 29.2-29.5 t/s | 18.3-18.6 t/s | 14.2-14.3 t/s | 28.2-28.5 t/s |
+| at most 4 (0.3) | 26.3 t/s | 16.3 t/s | 13.1 t/s | 25.8 t/s |
+| at most 5 (0.3) | 28.7 t/s | 16.4 t/s | 13.8 t/s | 29.1 t/s |
+| at most 7 (0.3) | 33.1 t/s | 16.7 t/s | 12.6 t/s | 34.3 t/s |
+| at most 7 (0.3, 0.5) | 34.5 t/s | 17.9 t/s | 13.3 t/s | 34.8 t/s |
+| at most 7 (0.3, 0.7) | 33.9 t/s | 18.0 t/s | 14.2 t/s | 34.3 t/s |
+| **at most 7 (0.3, 0.85)** | 33.7-34.9 t/s | 17.9-18.1 t/s | 15.1-15.3 t/s | 34.1-34.5 t/s |
+
+The last row and the first are three and four runs, two of them in alternating pairs. Up to 7 with 0.85: generation
+15-20 % and edits 21 % faster, generation at 16k 6 %, chat 2 % slower (17.9-18.0 vs 18.3 t/s in both pairs). At 47k
+tokens of context 11.9-12.0 t/s (not compared with 3 there). Both thresholds are in [vllm.container](vllm.container),
+and `num_speculative_tokens` is 7 in both configurations. The output distribution is unchanged.
+
+**E2B** ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml), the same extension, alternating):
+
+| Drafts | Chat | Generation at 16k | Edits |
+|---|---|---|---|
+| 2 (before; with the image's extension) | 26.8-27.1 t/s | 21.7-22.1 t/s | 36.6-37.2 t/s |
+| at most 3 (0.3) | 27.7-28.1 t/s | 22.7-23.0 t/s | 43.9-44.3 t/s |
+| **at most 7 (0.3, 0.85)** | 28.0 t/s | 21.7 t/s | 51.5 t/s |
+| 2, the lm_head on the GPU (`FRAME_VK_GEMV_MIN_MB=64`, default clocks) | 23.9 t/s | 19.7 t/s | 33.0 t/s |
+
+Up to 7: edits 40 % faster, chat 4 %, generation at 16k the same as with 2 (up to 3 would be 5 % faster there, but
+edits 14 % slower than with 7). The generation test of `bench_http.py` accepts only ~5 % of E2B's drafts (its output
+is not predictable by the drafter): 15.2-15.5 t/s with 2, 14.3-14.5 with 3, 13.8 with 7, so it is left out. The
+lm_head on the GPU, not tried with E2B before, was 11 % slower in chat without `gpu_power.sh`.
+
+**OpenMP.** [vulkan_gemm/build.sh](vulkan_gemm/build.sh) compiled the extension without `-fopenmp`, so its
+`at::parallel_for` (inlined from ATen's headers) ran on one thread, including the quantization of the activations of
+every GEMM on the GPU. With it (and the same generation speed):
+
+| Model, extension | Prompt, 2048 tokens | Prompt at 16k | Prompt at 47k |
+|---|---|---|---|
+| E4B, the image's (b66ef8d) | 408-412 t/s | 380.5-381.0 t/s | 331.3-331.7 t/s |
+| E4B, with `-fopenmp` | 413-428 t/s | 392-394 t/s | 339.9-341.9 t/s |
+| E2B, the image's | 1197 t/s | 1065 t/s | |
+| E2B, with `-fopenmp` | 1251-1302 t/s | 1105-1118 t/s | |
+
+Prompts 3-4 % faster with E4B, 4-7 % with E2B. A CPU share of the GEMMs in the pipelined prefill (10 % of the rows,
+`FRAME_VK_PIPELINE_CPU_SHARE`), slower on 2026-12-03 with the single-threaded quantization, was still slower: 47k
+tokens 328 vs 340-342 t/s, 2048 tokens 412 vs 421-428 t/s.
 
 ## Not tried
 

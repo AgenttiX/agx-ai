@@ -14,7 +14,8 @@ target's hidden state there, the token sampled after it, and the same position a
 Each step takes the drafter's greedy token (its centroid-masked top token) and its backbone hidden state for the next
 step. With FRAME_MTP_DRAFT_THRESHOLD, a request stops drafting (after FRAME_MTP_MIN_DRAFTS tokens) once the product of
 the drafter's probabilities of its tokens, an estimate of the chance that all of them are accepted, falls below the
-threshold; num_speculative_tokens is then the maximum.
+threshold (from the FRAME_MTP_LONG_FROM-th token on below FRAME_MTP_LONG_THRESHOLD); num_speculative_tokens is then
+the maximum.
 
 The drafted tokens are verified by standard rejection sampling for a greedy (one-hot) draft distribution: a drafted
 token d is accepted with the probability p(d) of the target's processed distribution (temperature, top-k, top-p), and
@@ -50,10 +51,15 @@ from vllm.v1.worker.cpu.sampler import SamplerOutput  # pyrefly: ignore[missing-
 logger: Any = init_logger(__name__)
 
 # Adaptive drafting (see the module docstring); 0 drafts num_speculative_tokens tokens in every step. 0.3 with 3 tokens
-# at most (vllm.container): E4B chat 2-3 % faster, edits as fast; E2B with 2 tokens 2-5 % slower (2026-12-05). More
-# than 3 drafts do not pay with KleidiAI, whose int4 GEMMs read the weights again for each 4 rows (see the README).
+# at most: E4B chat 2-3 % faster, edits as fast; E2B with 2 tokens 2-5 % slower (2026-12-05). With up to 7 tokens and
+# LONG_THRESHOLD 0.85 (vllm.container): E4B edits 21 % faster, chat 2 % slower; E2B edits 40 %, chat 4 % faster.
 DRAFT_THRESHOLD: float = float(os.environ.get("FRAME_MTP_DRAFT_THRESHOLD", "0"))
 MIN_DRAFTS: int = int(os.environ.get("FRAME_MTP_MIN_DRAFTS", "1"))
+# A higher threshold from the LONG_FROM-th drafted token on: the verification of 1 + 3 tokens costs about as much as
+# that of 1, of 5-8 tokens ~0.65 ms more per layer (KleidiAI's tiles of 4 rows), so longer drafts pay only when they
+# are very likely to be accepted, as in edits.
+LONG_THRESHOLD: float = float(os.environ.get("FRAME_MTP_LONG_THRESHOLD", str(DRAFT_THRESHOLD)))
+LONG_FROM: int = int(os.environ.get("FRAME_MTP_LONG_FROM", "4"))
 
 
 class CPUGemma4MTP:
@@ -241,7 +247,7 @@ class CPUGemma4MTP:
             if probs is not None:
                 confidence *= probs.float()
                 if step >= MIN_DRAFTS:
-                    active &= confidence >= DRAFT_THRESHOLD
+                    active &= confidence >= (LONG_THRESHOLD if step + 1 >= LONG_FROM else DRAFT_THRESHOLD)
             drafts[:, step] = torch.where(active, tokens, -1)
             if not bool(active.any()):
                 break
