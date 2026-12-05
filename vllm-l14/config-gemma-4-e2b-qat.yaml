@@ -1,0 +1,47 @@
+# vllm serve --config for Gemma 4 E2B QAT on the Meteor Lake iGPU of the ThinkPad L14 Gen 5. Benchmarks: README.md
+#
+# Built by ../agx_ai/vllm/quantize_gemma4_ct_embedding.py with --embed-bits 8 --lm-head-bits 4 --ple-bits 8, as for
+# ../vllm-t550: the int4 layers (group size 32) and the int4 lm_head run on the DP4A kernels of ../vllm-intel.
+# The local checkpoint (README.md#checkpoints) and the name that clients and LiteLLM use.
+model: /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
+served-model-name: google/gemma-4-e2b-qat
+# The QAT checkpoint is bit-exact in FP16 (../agx_ai/vllm/repack_gemma4_qat.py); the OpenCL C kernels take FP16.
+dtype: float16
+# Images, video and audio: the vision and audio towers run on the iGPU (README.md#images-video-and-audio).
+limit-mm-per-prompt: {"image": 4, "video": 1, "audio": 1}
+# No cache of processed images in the API server (it would take RAM; the prefix cache still skips the towers for an
+# image that is already in the context).
+mm-processor-cache-gb: 0
+
+# The maximum of the model. int8 KV: 1 GB held 276259 tokens (most layers are sliding-window or share the KV of
+# earlier layers), so 0.55 GB holds ~152k tokens, with a margin over one full-length request.
+max-model-len: 131072
+kv-cache-memory-bytes: 550000000
+# The iGPU has no VRAM of its own: vLLM sees the RAM that Level Zero offers. The KV cache is set explicitly above, so
+# this only has to admit the model.
+gpu-memory-utilization: 0.5
+# The int8 KV cache with its fp32 scale per token and head, read by the attention kernel of ../vllm-intel (attn.cl,
+# DP4A for Q K^T): half the memory of FP16, the same retrieval (E2B: mean KLD 0.00045 against FP16,
+# README.md#quality).
+kv-cache-dtype: int8_per_token_head
+# The Triton backend, whose unified_attention() calls attn.cl (vllm-intel.patch): Triton's own kernel needs more
+# shared memory than the 64 KiB of this GPU for the head size of 512, and its tl.dot is slow without XMX.
+attention-backend: TRITON_ATTN
+# No XPU graphs on this GPU (UR_DEVICE_INFO_GRAPH_RECORD_AND_REPLAY_SUPPORT_EXP is not supported), and
+# torch.compile without them was slower (README.md#launch-overhead-and-level-zero).
+enforce-eager: true
+# The prefill chunk: also the largest image or video that fits in one step (a 1280x960 image is ~280 tokens, the
+# 16-frame test video 1178). Not tuned on this GPU (the prefill kernels reach their speed at ~512 rows).
+max-num-batched-tokens: 2048
+# One request at a time: the KV cache holds one full-length request.
+max-num-seqs: 1
+# Returning conversations (and images already in the context) skip their cached prefix.
+enable-prefix-caching: true
+# Not kv-sharing-fast-prefill: it gave garbled text on XPU (README.md#fast-prefill-of-the-kv-shared-layers).
+
+# Thinking and tool calls in Gemma 4's format.
+reasoning-parser: gemma4
+enable-auto-tool-choice: true
+tool-call-parser: gemma4
+# No MTP drafter: with the batched command lists of the image, it hung the engine; with immediate command lists, E2B
+# with MTP generated 17.5 t/s against 22.9 t/s without it with batched command lists (README.md#mtp).

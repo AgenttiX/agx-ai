@@ -1,0 +1,41 @@
+# vLLM v0.34.0 for Intel GPUs without XMX matrix engines, e.g. the Meteor Lake iGPU (Xe-LPG) of the ThinkPad L14
+# Gen 5 (see README.md): vLLM's official XPU image (PyTorch XPU, Level Zero, no CUDA) with
+# - the patches of the generic image (../vllm/vllm.patch and its Python modules: Gemma 4 and Qwen3.5/3.6 fixes,
+#   quantized embeddings, fast prefill of the KV-shared layers, ...), which apply to the same vLLM version,
+# - vllm-intel.patch, which calls the OpenCL C kernels of kernels/ where vLLM's XPU kernels need XMX (DPAS) or
+#   more shared memory than these GPUs have,
+# - the kernels themselves and their Python modules (agx_ai/vllm/intel), installed as the package vllm.agx_intel.
+#   The OpenCL C is compiled at run time for the GPU that is present (by SYCL's kernel compiler with the image's
+#   ocloc), and the small launcher (ocl.cpp, host code only) by g++ on first use.
+# The build context is the root of the repository (Dockerfile.dockerignore).
+# Built by ../.github/workflows/deploy-docker-vllm-intel.yml; local build:
+#   docker build -t ghcr.io/agenttix/agx-ai/vllm-intel:latest -f vllm-intel/Dockerfile .
+FROM vllm/vllm-openai-xpu:v0.34.0
+
+ARG VLLM=/opt/venv/lib/python3.12/site-packages/vllm
+ARG SRC=agx_ai/vllm/patches
+# The new modules of the generic image's patch, as in ../vllm/Dockerfile (the CUDA kernels are not used on XPU, but
+# vllm.patch imports some of the modules).
+COPY ${SRC}/dp4a_w4a8.py vllm/patches/dp4a_w4a8.cu vllm/patches/dp4a_w4a8_cpu.cpp \
+     ${VLLM}/model_executor/kernels/linear/mixed_precision/
+COPY ${SRC}/dp4a_moe.py ${VLLM}/model_executor/layers/fused_moe/experts/
+COPY ${SRC}/attn_i8.py vllm/patches/attn_i8.cu ${VLLM}/v1/attention/ops/
+COPY ${SRC}/gdn_rec.py vllm/patches/gdn_rec.cu ${VLLM}/model_executor/layers/mamba/ops/
+COPY ${SRC}/cpu_vision.py ${VLLM}/models/qwen4_exp/nvidia/
+COPY ${SRC}/cpu_vision_gemma4.py ${VLLM}/model_executor/models/gemma4_cpu_vision.py
+COPY vllm/vllm.patch vllm-intel/vllm-intel.patch /tmp/
+RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \
+    && patch -p1 -d ${VLLM} < /tmp/vllm-intel.patch \
+    && rm /tmp/vllm.patch /tmp/vllm-intel.patch
+COPY agx_ai/vllm/intel/*.py vllm-intel/kernels/ ${VLLM}/agx_intel/
+# quantize_gemma4_ct_embedding.py imports repack_gemma4_qat from its own directory.
+COPY --chmod=755 agx_ai/vllm/repack_gemma4_qat.py agx_ai/vllm/quantize_gemma4_ct_embedding.py /usr/local/bin/
+# Level Zero settings of the Unified Runtime, measured on the Meteor Lake iGPU (README.md of ../vllm-l14):
+# - Batched command lists (not immediate ones): generation 22.9 vs. 14.5 t/s for Gemma 4 E2B and 13.4 vs. 9.6 t/s for
+#   26B-A4B. With them, the MTP drafter of Gemma 4 hung the engine at the second request (and crashed in
+#   executeOpenCommandList at startup before the read-back of copy_weight_ in vllm-intel.patch), so the
+#   configurations do not use MTP; with immediate command lists (UR_L0_USE_IMMEDIATE_COMMANDLISTS=1), E2B with MTP
+#   generated 17.5 t/s.
+# - Relaxed allocation limits: single allocations over 4 GiB (the KV cache, the 26B and 35B models' expert weights).
+ENV UR_L0_USE_IMMEDIATE_COMMANDLISTS=0 \
+    UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1

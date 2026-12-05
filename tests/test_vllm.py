@@ -21,7 +21,8 @@ def test_gpu_args(tmp_path: Path) -> None:
     assert test_server.gpu_args("none", has_nvidia=True) == []
     assert test_server.gpu_args("", has_nvidia=True) == ["--gpus", '"device=all"']
     assert test_server.gpu_args("0,1", has_nvidia=True) == ["--gpus", '"device=0,1"']
-    assert test_server.gpu_args("", has_nvidia=False, dev=tmp_path) == ["--device", "/dev/dri", "--group-add", "video"]
+    assert test_server.gpu_args("", has_nvidia=False, dev=tmp_path, render_gid=992) == [
+        "--device", "/dev/dri", "--group-add", "video", "--group-add", "992"]
     (tmp_path / "kfd").touch()
     assert test_server.gpu_args("amd", has_nvidia=True, dev=tmp_path)[-2:] == ["--device", "/dev/kfd"]
 

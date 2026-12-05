@@ -1,0 +1,40 @@
+# vllm serve --config for Qwen3.6-35B-A3B on the Meteor Lake iGPU of the ThinkPad L14 Gen 5. Benchmarks: README.md
+#
+# Int4 (group size 32, symmetric) with an int4 embedding and lm_head, quantized from the BF16 checkpoint
+# (README.md#checkpoints): the linear layers and the MoE experts run on the DP4A kernels of ../vllm-intel, the
+# Gated DeltaNet layers on gdn.cl. The model takes 18.2 GiB of the 32 GB of RAM: close other large programs.
+# The local checkpoint (README.md#checkpoints) and the name that clients and LiteLLM use.
+model: /models/Qwen3.6-35B-A3B-int4-g32
+served-model-name: qwen/qwen3.6-35b-a3b
+# The OpenCL C kernels take FP16 activations.
+dtype: float16
+# Text only: the RAM left with the model and its KV cache (~3 GB available with a desktop session) is too little
+# for the vision tower and its activations.
+language-model-only: true
+
+# Only the 10 full-attention layers have a KV cache: 0.85 GB of int8 KV holds 71153 tokens (1 GB: 83324). A larger
+# context would take from the ~3.5 GB of RAM that is left during a 64k-token prompt.
+max-model-len: 65536
+kv-cache-memory-bytes: 850000000
+# vLLM only checks at startup that this fraction of the 28.56 GiB that Level Zero offers is free; with the KV cache
+# set explicitly, it does not limit the memory used. 0.68 (19.4 GiB) admits the weights (18.2 GiB).
+gpu-memory-utilization: 0.68
+# int8 KV with attn.cl (DP4A for Q K^T), called by the Triton backend (vllm-intel.patch).
+kv-cache-dtype: int8_per_token_head
+# The recurrent state of the Gated DeltaNet layers in FP16 (the checkpoint asks for FP32), read and written in place
+# by gdn.cl.
+mamba-ssm-cache-dtype: float16
+attention-backend: TRITON_ATTN
+# No XPU graphs on this GPU; torch.compile was slower (README.md#launch-overhead-and-level-zero).
+enforce-eager: true
+# The prefill chunk (not tuned on this GPU), and one request at a time: the RAM holds one full-length request.
+max-num-batched-tokens: 2048
+max-num-seqs: 1
+# The Gated DeltaNet layers' fallback (for the cases gdn.cl does not take): FLA's Triton kernels. The upstream SYCL
+# kernel (the default) needs vllm-xpu-kernels built with it, which this image is not.
+additional-config: {"gdn_prefill_backend": "triton"}
+
+# Thinking and tool calls in Qwen3.6's format.
+reasoning-parser: qwen3
+enable-auto-tool-choice: true
+tool-call-parser: qwen3_coder

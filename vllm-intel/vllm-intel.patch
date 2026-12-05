@@ -1,0 +1,252 @@
+diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/linear/__init__.py
+--- a/model_executor/kernels/linear/__init__.py
++++ b/model_executor/kernels/linear/__init__.py
+@@ -66,6 +66,7 @@
+     XPUW4A8IntLinearKernel,
+     XPUwNa16LinearKernel,
+ )
++from vllm.agx_intel.xpu_w4a8 import XpuW4A8LinearKernel  # agx-ai patch (vllm-intel)
+ from vllm.model_executor.kernels.linear.mixed_precision.zentorch import (
+     ZentorchWNA16LinearKernel,
+ )
+@@ -560,6 +561,8 @@
+         ExllamaLinearKernel,
+     ],
+     PlatformEnum.XPU: [
++        # agx-ai patch (vllm-intel): DP4A kernels for Intel GPUs without XMX (VLLM_XPU_W4A8, the default)
++        XpuW4A8LinearKernel,
+         XPUW4A8IntLinearKernel,
+         XPUwNa16LinearKernel,
+     ],
+diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor/layers/fused_moe/oracle/int_wna16.py
+--- a/model_executor/layers/fused_moe/oracle/int_wna16.py
++++ b/model_executor/layers/fused_moe/oracle/int_wna16.py
+@@ -69,6 +69,8 @@
+     RDNA3 = "RDNA3"
+     # agx-ai patch: dp4a kernels for GPUs without usable tensor cores (opt-in: VLLM_DP4A_W4A8=1)
+     DP4A = "DP4A"
++    # agx-ai patch (vllm-intel): DP4A kernels for Intel GPUs without XMX (VLLM_XPU_W4A8, the default)
++    XPU_W4A8 = "XPU_W4A8"
+ 
+ 
+ def backend_to_kernel_cls(
+@@ -131,6 +133,10 @@
+         )
+ 
+         return [Dp4aWNA16Experts]
++    elif backend == WNA16MoEBackend.XPU_W4A8:
++        from vllm.agx_intel.xpu_moe import XpuW4A8Experts
++
++        return [XpuW4A8Experts]
+     else:
+         raise ValueError(f"Unknown WNA16 MoE backend: {backend.value}")
+ 
+@@ -140,7 +146,8 @@
+     if current_platform.is_cpu():
+         return [WNA16MoEBackend.ZEN_CPU, WNA16MoEBackend.CPU]
+     if current_platform.is_xpu():
+-        return [WNA16MoEBackend.XPU]
++        # agx-ai patch (vllm-intel): first, gated by _supports_current_device() (VLLM_XPU_W4A8).
++        return [WNA16MoEBackend.XPU_W4A8, WNA16MoEBackend.XPU]
+ 
+     backends = [
+         # agx-ai patch: first when opted in (VLLM_DP4A_W4A8=1), gated on CUDA by
+@@ -189,7 +196,7 @@
+     if backend == WNA16MoEBackend.FLASHINFER_TRTLLM and (may_have_zp or may_have_bias):
+         return "zero points and bias are not supported"
+ 
+-    if backend == WNA16MoEBackend.DP4A:
++    if backend in (WNA16MoEBackend.DP4A, WNA16MoEBackend.XPU_W4A8):
+         if not isinstance(quant_config, QuantizationArgs):
+             return "only compressed-tensors checkpoints are supported"
+         if may_have_zp:
+@@ -467,8 +474,8 @@
+         Int4EmulationTritonExperts,
+         Rdna3WNA16Experts,
+     )
+-    if backend == WNA16MoEBackend.DP4A:
+-        allowed_experts += tuple(backend_to_kernel_cls(WNA16MoEBackend.DP4A))
++    if backend in (WNA16MoEBackend.DP4A, WNA16MoEBackend.XPU_W4A8):
++        allowed_experts += tuple(backend_to_kernel_cls(backend))
+     if backend == WNA16MoEBackend.HUMMING:
+         allowed_experts += tuple(backend_to_kernel_cls(WNA16MoEBackend.HUMMING))
+     assert experts_cls in allowed_experts
+@@ -1472,6 +1479,14 @@
+         w2_bias: optional bias for ``w2``.
+ 
+     """
++    if backend == WNA16MoEBackend.XPU_W4A8:
++        # agx-ai patch (vllm-intel): the kernels read the loaded weights; sets the
++        # layer's parameters itself (None: the caller skips replace_parameter()).
++        from vllm.agx_intel.xpu_moe import process_weights_xpu_w4a8
++
++        process_weights_xpu_w4a8(layer)
++        return None
++
+     if backend == WNA16MoEBackend.HUMMING:
+         from vllm.model_executor.layers.quantization.moe_wna16 import MoeWNA16Config
+         from vllm.model_executor.layers.quantization.utils.humming import (
+diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
+--- a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
++++ b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
+@@ -1801,6 +1801,35 @@
+ 
+         assert isinstance(attn_metadata, GDNAttentionMetadata)
+ 
++        # agx-ai patch (vllm-intel): the recurrence as OpenCL C on Intel GPUs
++        # without XMX (VLLM_XPU_OCL_GDN, see agx_intel/xpu_gdn.py), for the cases
++        # it supports (no speculative decoding); prefill and decodes in one call.
++        if current_platform.is_xpu():
++            from vllm.agx_intel import xpu_gdn as agx_xpu_gdn
++
++            ssm_state = self.kv_cache[1]
++            if agx_xpu_gdn.supported(
++                mixed_qkv,
++                ssm_state,
++                self.head_k_dim,
++                self.head_v_dim,
++                attn_metadata.spec_sequence_masks is not None,
++            ):
++                return agx_xpu_gdn.forward_core(
++                    self,
++                    mixed_qkv,
++                    b,
++                    a,
++                    core_attn_out,
++                    attn_metadata,
++                    self.kv_cache[0]
++                    if is_conv_state_dim_first()
++                    else self.kv_cache[0].transpose(-1, -2),
++                    ssm_state,
++                    causal_conv1d_fn,
++                    causal_conv1d_update,
++                )
++
+         if (
+             self.enable_packed_recurrent_decode
+             and attn_metadata.spec_sequence_masks is None
+diff -ruN a/model_executor/utils.py b/model_executor/utils.py
+--- a/model_executor/utils.py
++++ b/model_executor/utils.py
+@@ -100,7 +100,14 @@
+         flat = src.reshape(-1).view(torch.uint8)
+         flat[:: mmap.PAGESIZE].sum()
+         flat[-1:].sum()
+-    return dst.copy_(src)
++    dst.copy_(src)
++    if src.device.type == "cpu" and dst.device.type == "xpu" and dst.numel() > 0:
++        # agx-ai patch: wait for the copy, so that src (often a temporary, e.g. a dtype-converted copy) outlives it.
++        # Without this, loading Gemma 4 E2B with its MTP drafter on Meteor Lake's iGPU segfaulted in Level Zero
++        # (vllm-intel/README.md). With Level Zero's batched command lists, torch.xpu.synchronize() did not always
++        # wait; reading a value of the result back does.
++        dst.reshape(-1)[-1:].cpu()
++    return dst
+ 
+ 
+ def _extent(t: torch.Tensor) -> int:
+@@ -135,6 +142,12 @@
+     ``old``'s storage, so a weight that post-load processing grew keeps its
+     address on a reload too, as do a padded view with gaps (ROCm FP8 padding)
+     and an emptied weight (the checkpoint bytes stay for the next reload)."""
++    # agx-ai patch: not on XPU, where copying a repacked weight into the loaded storage corrupted the host heap and the
++    # weights on Meteor Lake's iGPU (vllm-intel/README.md); the loaded storage is then freed instead of reused.
++    from vllm.platforms import current_platform
++
++    if current_platform.is_xpu():
++        return new
+     storage = old.untyped_storage()
+     offset, size = old.storage_offset() * old.element_size(), new.element_size()
+     span = _extent(new)
+diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_attn.py
+--- a/v1/attention/backends/triton_attn.py
++++ b/v1/attention/backends/triton_attn.py
+@@ -303,6 +303,17 @@
+         pass
+ 
+ 
++def _pth_scale_pad_bytes() -> int:
++    """agx-ai patch: the bytes after each head's data that hold its float32 scale (per-token-head modes).
++
++    16 instead of 4 on XPU, so that every K and V row stays 16-byte aligned for the OpenCL attention kernel of
++    vllm/agx_intel/xpu_attn.py (vector and subgroup block loads); the scale is in the first 4 bytes.
++    """
++    from vllm.platforms import current_platform
++
++    return 16 if current_platform.is_xpu() else 4
++
++
+ class TritonAttentionBackend(AttentionBackend):
+     @classmethod
+     def customize_spec(cls, spec: "AttentionSpec") -> "AttentionSpec":
+@@ -314,7 +325,7 @@
+         hs_k, hs_v = spec.head_size, spec.head_size_v
+         if mode == KVQuantMode.INT4_PER_TOKEN_HEAD:
+             hs_k, hs_v = hs_k // 2, hs_v // 2
+-        scale_bytes = get_dtype_size(torch.float32)
++        scale_bytes = _pth_scale_pad_bytes()
+         content = (hs_k + hs_v) * get_dtype_size(spec.dtype) + 2 * scale_bytes
+         return replace(spec, state_content_bytes=content)
+ 
+@@ -431,7 +442,7 @@
+ 
+         num_blocks, nkv, block_size, content = kv_cache.shape
+         dtype_sz = kv_cache.element_size()
+-        scale_pad = get_dtype_size(torch.float32) // dtype_sz  # e.g. 4
++        scale_pad = _pth_scale_pad_bytes() // dtype_sz  # e.g. 4
+         padded_hs = content // 2
+         hs = padded_hs - scale_pad
+ 
+diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/triton_unified_attention.py
+--- a/v1/attention/ops/triton_unified_attention.py
++++ b/v1/attention/ops/triton_unified_attention.py
+@@ -1077,6 +1077,50 @@
+         )
+         return
+ 
++    # agx-ai patch (vllm-intel): attention for Intel GPUs without XMX, whose tl.dot runs as slow FMA loops
++    # (VLLM_XPU_OCL_ATTN, see agx_intel/xpu_attn.py), for the cases it supports.
++    if q.device.type == "xpu":
++        from vllm.agx_intel import xpu_attn as agx_xpu_attn
++
++        if agx_xpu_attn.supported(
++            q,
++            k,
++            q.shape[2],
++            kv_quant_mode == KVQuantMode.INT8_PER_TOKEN_HEAD,
++            kv_quant_mode != KVQuantMode.NONE,
++            causal,
++            window_size,
++            softcap,
++            alibi_slopes=alibi_slopes,
++            output_scale=output_scale,
++            qq_bias=qq_bias,
++            sinks=sinks,
++            mm_prefix_range=mm_prefix_range,
++            mm_prefix_clamp_sliding_window=mm_prefix_clamp_sliding_window,
++            rswa_prefix_lens=rswa_prefix_lens,
++            rswa_window=rswa_window,
++            use_alibi_sqrt=use_alibi_sqrt,
++            chunked=chunk_lookback > -1,
++        ):
++            agx_xpu_attn.attention(
++                q,
++                k,
++                v,
++                out,
++                cu_seqlens_q,
++                max_seqlen_q,
++                seqused_k,
++                max_seqlen_k,
++                block_table,
++                softmax_scale,
++                window_size,
++                kv_quant_mode == KVQuantMode.INT8_PER_TOKEN_HEAD,
++                k_scale_cache,
++                v_scale_cache,
++                mm_prefix_range,
++            )
++            return
++
+     use_per_token_head_scales = kv_quant_mode in (
+         KVQuantMode.INT8_PER_TOKEN_HEAD,
+         KVQuantMode.FP8_PER_TOKEN_HEAD,

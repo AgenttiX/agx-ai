@@ -905,6 +905,35 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   chunk (the hybrid blocks halve), retrieval 39/44 vs. 40/44 with FP32 at 13k tokens, mean KLD 1.4 times the noise
   floor (0.0046 vs. 0.0032).
 
+## Intel iGPU without XMX (Meteor Lake)
+
+Gemma 4 E2B, E4B and 26B-A4B QAT and Qwen3.6-35B-A3B on the Meteor Lake iGPU (Xe-LPG, 4 Xe cores, no XMX, 32 GB of
+shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) with the image of
+[`../vllm-intel`](../vllm-intel/README.md), 2026-12-03 to 2026-12-05:
+
+- **vLLM's XPU kernels assume XMX:** oneDNN's int4 GEMM read the weights at 14-51 GB/s, vllm-xpu-kernels' MoE does
+  not run on Xe-LPG, and Triton's `tl.dot` (attention, MoE, FLA's Gated DeltaNet) compiles to FMA loops. OpenCL C
+  kernels with DP4A (the q4_0/q8_1 scheme of `dp4a_w4a8.cu`), launched on PyTorch's own SYCL queue by a small
+  host-only extension (no DPC++ compiler in the image, no copies between APIs), replace all of them.
+- **Kernel launches dominate decoding:** ~40 us of GPU time per kernel even without work, ~1000 kernels per decoding
+  step of Qwen3.6. Batched Level Zero command lists (`UR_L0_USE_IMMEDIATE_COMMANDLISTS=0`): E2B 22.9 vs. 14.5 t/s,
+  26B-A4B 13.4 vs. 9.6 t/s. No XPU graphs on Meteor Lake (the driver lacks record and replay); `torch.compile`
+  without them was slower (18.6 vs. 22.9 t/s). Fusing kernels pays: the conv1d update fused into the Gated DeltaNet
+  kernel saves one launch per layer and step.
+- **With batched command lists, `torch.xpu.synchronize()` does not wait** for the kernels launched outside PyTorch:
+  read a value back instead (at load, the last 8192 rows of a 262144-row lm_head were lost without it). Long
+  prompts hung the engine at random after hundreds of kernels without a host wait (any Level Zero mode): a wait after
+  every 64 launches in prefill steps fixes it at no measurable cost (in every step, it cost 30 % of the decode speed).
+- **MTP hangs with batched command lists**, and with immediate ones it is slower than batched without it (E2B 17.5
+  vs. 22.9 t/s). `kv-sharing-fast-prefill` gave garbled text on XPU.
+- **int8 KV cache with DP4A for Q K^T**: half the RAM of FP16, the K/V scales padded to 16 bytes so that the rows stay
+  16-byte aligned. Gemma 4's image ranges (`mm_prefix_range`) must be handled by the attention kernel, or requests
+  with images fall back to Triton (2.5-2.6 vs. 2.2-2.3 s per image for E2B).
+- **`gpu-memory-utilization` only gates the startup** when `kv-cache-memory-bytes` is set: on shared RAM, set it just
+  above the weights, or the server fails to start next to a browser.
+- **Results** (chat t/s / prompt t/s at 8k): E2B 18.0 / 510, E4B 12.3 / 264, 26B-A4B 11.7 / 294, Qwen3.6-35B-A3B
+  8.7 / 357, each with its full context (Qwen3.6: 65536) and E2B/E4B/26B-A4B with images and video.
+
 ## vLLM or llama.cpp?
 
 - **vLLM won:** Gemma 4 E4B on the T550 (4 GB, no usable tensor cores) with the CUDA-core kernels of `vllm.patch`
@@ -924,6 +953,11 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   49k tokens of context of Gemma 4 E4B in 6.4 instead of 8.4-8.7 GiB, both with the vision and audio towers; but since
   2026-12-01 vLLM with MTP and its prompts on the GPU chats faster, 15.9 vs 14.1 t/s, and processes long prompts
   faster, 173 vs 133 t/s at 16k tokens).
+- **The Meteor Lake iGPU (Xe-LPG, no XMX; ThinkPad L14 Gen 5): vLLM won** with the OpenCL C kernels of
+  [`../vllm-intel`](../vllm-intel/README.md): Gemma 4 E4B chat 12.3 vs. 7.9 t/s (llama.cpp Vulkan) and 12.9 t/s
+  (OpenVINO on the iGPU), prompts as fast as llama.cpp; 26B-A4B chat 11.7 vs. 8.1-8.9 t/s (llama.cpp) and 8.0 t/s
+  (OpenVINO on the CPU), prompts 294 vs. 125-129 and 35 t/s; Qwen3.6-35B-A3B prompts 357 vs. 28 t/s (OpenVINO on the
+  CPU), but OpenVINO generates ~10 % faster (9.4-9.8 vs. 8.7 t/s). All with the models' full contexts.
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `vllm.patch`),
   page padding of sliding-window models, and the MTP drafter not fitting.

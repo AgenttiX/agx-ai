@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: PLC0415, PLW0603  (runs inside vLLM: a lazy import of the JIT loader, module state)
+"""agx-ai: OpenCL C kernels on PyTorch's XPU queue (see ../../../vllm-intel/README.md).
+
+The kernels (*.cl next to this file in the image) are compiled at run time by SYCL's kernel compiler for the GPU
+that is present, and launched by a small extension (ocl.cpp) on the SYCL queue of PyTorch's current XPU stream, in
+order with PyTorch's own kernels and on its tensors. The extension is compiled on first use with torch's JIT loader
+(g++, host code only; cached in TORCH_EXTENSIONS_DIR).
+"""
+
+import hashlib
+import logging
+import os
+from pathlib import Path
+import threading
+from typing import Any
+
+from vllm.logger import init_logger
+
+logger: logging.Logger = init_logger(__name__)
+
+HERE = Path(__file__).resolve().parent
+# The OpenCL C files and ocl.cpp: next to this module in the image, in ../../../vllm-intel/kernels in the repository.
+KERNEL_DIR: Path = Path(os.environ.get("AGX_OCL_KERNEL_DIR", str(HERE)))
+if not (KERNEL_DIR / "ocl.cpp").exists():
+    KERNEL_DIR = HERE.parents[2] / "vllm-intel" / "kernels"
+
+_ext: Any = None
+_lock = threading.RLock()
+_kernels: dict[tuple[str, str, str], int] = {}
+
+
+def ext() -> Any:
+    """The launcher extension (compiled on the first call)."""
+    global _ext
+    with _lock:
+        if _ext is None:
+            import torch
+            from torch.utils.cpp_extension import load
+
+            site = Path(torch.__file__).resolve().parents[3]  # .../lib/python3.x/site-packages -> venv root
+            include = [str(p) for p in (site / "include", Path("/opt/venv/include")) if (p / "sycl").is_dir()]
+            libdirs = [str(p) for p in (site / "lib", Path("/opt/venv/lib")) if (p / "libsycl.so").exists()]
+            logger.info("Compiling the OpenCL C launcher (cached in TORCH_EXTENSIONS_DIR)")
+            _ext = load(
+                name="agx_ocl",
+                sources=[str(KERNEL_DIR / "ocl.cpp")],
+                extra_include_paths=include[:1],
+                extra_cflags=["-O2"],
+                extra_ldflags=[f"-L{libdirs[0]}" if libdirs else "", "-lsycl"],
+            )
+    return _ext
+
+
+def kernel(file: str, name: str, options: str = "") -> int:
+    """The id of kernel `name` of the OpenCL C file, compiled with the options (cached per file and options)."""
+    key = (file, name, options)
+    k = _kernels.get(key)
+    if k is None:
+        with _lock:
+            k = _kernels.get(key)
+            if k is None:
+                src = (KERNEL_DIR / file).read_text()
+                opts = f"-cl-std=CL3.0 -cl-mad-enable {options}".strip()
+                pkey = (file, hashlib.sha1(src.encode()).hexdigest(), opts)
+                prog = _programs.get(pkey)
+                if prog is None:
+                    logger.info("Compiling %s (%s)", file, options)
+                    prog = ext().program(src, opts)
+                    _programs[pkey] = prog
+                k = ext().kernel(prog, name)
+                _kernels[key] = k
+    return k
+
+
+_programs: dict[tuple[str, str, str], int] = {}
+# In prefill steps, wait for the queue after every WAIT_EVERY launches: with hundreds of kernels queued without a
+# host wait (a 2048-token prefill step of Gemma 4 E2B launches ~800 of these, for seconds of GPU time), long prompts
+# hung the engine on Meteor Lake's iGPU at random (the GPU idle, the host waiting for the step's output), with
+# batched or immediate command lists and the v2 adapter; waiting after each launch made the same prompts pass
+# (README.md of ../../../vllm-l14), and every 64 launches did too (prompts of 40k-125k tokens). Waiting in decode
+# steps too cost 30 % of the generation speed of E2B (16 vs. 22.9 t/s); in prefill steps only, it costs nothing
+# measurable (E2B: 19.8-20.2 vs. 19.7-19.9 t/s without waits).
+WAIT_EVERY = int(os.environ.get("VLLM_XPU_OCL_WAIT_EVERY", "64"))
+_launches = 0
+# Whether the current step is a prefill: set by the linear layers (xpu_w4a8.linear_impl) from their number of rows.
+prefill = False
+
+
+def launch(k: int, gws: list[int], lws: list[int], args: list[Any]) -> None:
+    """Launches kernel k on the current XPU stream (args: tensors, None, ints as int32, floats as float32)."""
+    ext().launch(k, gws, lws, args)
+    global _launches
+    _launches += 1
+    if prefill and WAIT_EVERY and _launches % WAIT_EVERY == 0:
+        wait()
+
+
+def wait() -> None:
+    """Waits until the current XPU stream has run everything submitted so far, including the kernels of launch().
+
+    With Level Zero's batched command lists, torch.xpu.synchronize() returned before them; a value read back from a
+    tensor computed after them does not.
+    """
+    import torch
+
+    torch.zeros(1, device="xpu").add_(1).item()

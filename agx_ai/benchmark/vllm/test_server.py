@@ -10,6 +10,8 @@ Extra docker arguments come from ``--docker-args`` or ``$DOCKER_ARGS`` (e.g. ``"
 On NVIDIA (nvidia-smi exists), the GPUs are given with ``--gpus "device=GPUS"`` (``--gpus`` or ``$GPUS``,
 default all), e.g. ``GPUS=1``. ``GPUS=none`` gives no GPUs, for the CPU image of vLLM. ``GPUS=amd`` gives the AMD GPUs
 even when nvidia-smi exists (a machine with both, e.g. agx-z2e with the Radeon VII and the RTX 3090).
+Without NVIDIA, ``/dev/dri`` is given with the video group and the host's render group (by its GID, as the image may
+not have the name), e.g. for the Intel iGPU of ``vllm-l14`` with the ``vllm-intel`` image.
 The container name comes from ``--name`` or ``$NAME`` (default ``vllm-test``). Stop the production container first,
 and remove this one afterwards: ``docker rm -f vllm-test``.
 
@@ -45,14 +47,26 @@ STARTUP_PATTERNS = (
 )
 
 
-def gpu_args(gpus: str, has_nvidia: bool, dev: Path = Path("/dev")) -> list[str]:
-    """The docker arguments that give the container its GPUs (see the module documentation for ``gpus``)."""
+def gpu_args(gpus: str, has_nvidia: bool, dev: Path = Path("/dev"), render_gid: int | None = None) -> list[str]:
+    """The docker arguments that give the container its GPUs (see the module documentation for ``gpus``).
+
+    ``render_gid`` is the GID of the host's render group (default: looked up).
+    """
     if gpus == "none":
         # A CPU image: with the GPUs (and libcuda), Triton would select its CUDA driver instead of the CPU one.
         return []
     if gpus != "amd" and has_nvidia:
         return ["--gpus", f'"device={gpus or "all"}"']
     args = ["--device", "/dev/dri", "--group-add", "video"]
+    if render_gid is None:
+        try:
+            import grp  # noqa: PLC0415 (not on Windows)
+
+            render_gid = grp.getgrnam("render").gr_gid
+        except (ImportError, KeyError):
+            pass
+    if render_gid is not None:
+        args += ["--group-add", str(render_gid)]
     if (dev / "kfd").exists():
         args += ["--device", "/dev/kfd"]
     return args

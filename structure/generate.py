@@ -41,25 +41,20 @@ def machines() -> list[Machine]:
     # nearest length that was measured (in the comments).
     return [
         Machine("laptop", 150, pub("ThinkPad L14 Gen 5"), [spec("Core Ultra 5 125U, 32 GB RAM")],
-                # llama-cpp-l14/README.md: b12723, 26B-A4B and E4B without MTP and checkpoints, chat and the
-                # 3.5k-token depth test (Qwen3.5-9B is not shown for llama.cpp, as OVMS generates it over twice
-                # as fast);
-                # openvino-l14-e4b/README.md: E4B QAT (converted) on the iGPU with OVMS, short prompts and a
-                # 4.1k-token prompt;
+                # vllm-l14/README.md (vLLM v0.34.0 with the OpenCL C kernels of vllm-intel on the iGPU, 2026-12-05):
+                # the generation test and the 6.4k-token code context. vLLM replaces llama.cpp (llama-cpp-l14: 26B-A4B
+                # 8.5-9.2 t/s and 125 t/s, E4B 7.5-7.9 t/s and 288 t/s) and OVMS for 26B A4B (CPU: 8.0 t/s and
+                # 35 t/s), E4B (iGPU: 13.5-14.4 t/s and 149 t/s) and Qwen3.6-35B-A3B (CPU: 9.4-9.8 t/s and 28 t/s):
+                # it generates as fast or faster (Qwen3.6: ~10 % slower) and processes prompts 2-12 times as fast.
                 # openvino-l14/README.md: Qwen3.5-9B on the iGPU with OVMS, 3.9k-token prompt;
-                # openvino-l14-26b-a4b/README.md: 26B A4B (not QAT) on the CPU with OVMS, chat test and a 3.7k-token
-                # prompt;
-                # openvino-l14-35b-a3b/README.md: Qwen3.6-35B-A3B on the CPU with OVMS, short prompts and a 3.7k-token
-                # prompt;
                 # openvino-l14-embeddinggemma2/README.md: EmbeddingGemma 2 on the NPU (no speeds, as for the other
                 # embedding models)
-                [(llama, gemma_moe, "8.5–9.2", "125"), (llama, "Gemma 4 E4B QAT", "7.5–7.9", "288"),
-                 ("openvino.svg", "Gemma 4 26B A4B", "8.0", "35"),
-                 ("openvino.svg", "Qwen3.6-35B-A3B", "9.4–9.8", "28"),
-                 ("openvino.svg", "Gemma 4 E4B QAT", "13.5–14.4", "149"),
+                [(vllm, gemma_moe, "12.7", "298"), (vllm, "Gemma 4 E4B QAT", "13.4", "262"),
+                 (vllm, "Gemma 4 E2B QAT", "19.6", "500"), (vllm, "Qwen3.6-35B-A3B", "10.2", "359"),
                  ("openvino.svg", "Qwen3.5-9B", "12.2–12.7", "149"),
                  ("openvino.svg", "EmbeddingGemma 2", "", "")], ["kubuntu.svg"],
-                [(llama, "llama.cpp", "Vulkan, iGPU"), ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
+                [(vllm, "vLLM", "iGPU (OpenCL C)"), (llama, "llama.cpp", "Vulkan, iGPU"),
+                 ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
         Machine("laptop", 402, pub("ThinkPad T480"), [spec("Core i7-8550U, 32 GB RAM"), pub("GeForce MX150 (2 GB)")],
                 # vLLM only: it generates faster than llama.cpp for all three models and processes E2B prompts as
                 # fast (llama-cpp-t480/README.md, b12843: 26B-A4B 7.4 t/s and 83 t/s, E2B with MTP 2 chat 27 t/s and

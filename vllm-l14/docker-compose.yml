@@ -1,0 +1,59 @@
+# vLLM on the ThinkPad L14 Gen 5 (Intel Core Ultra 5 125U, Meteor Lake iGPU (Xe-LPG, no XMX), 32 GB RAM).
+# See README.md for the configurations and results. The model is selected below.
+# The same port as ../llama-cpp-l14 (9931): together, the two (or OpenVINO Model Server of ../openvino-l14*) would
+# exhaust the 32 GB of RAM, which the iGPU shares.
+# The API key is the one of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
+# with both.
+# Start: docker compose -f ../llama-cpp-l14/docker-compose.yml stop && docker compose up -d
+services:
+  vllm:
+    # vLLM's XPU image (PyTorch XPU, Level Zero, no CUDA) with ../vllm/vllm.patch and the OpenCL C kernels of
+    # ../vllm-intel for GPUs without XMX: int4 linear layers and MoE experts with DP4A, and attention over the FP16 or
+    # int8 KV cache. Built by ../.github/workflows/deploy-docker-vllm-intel.yml.
+    image: ghcr.io/agenttix/agx-ai/vllm-intel:latest
+    container_name: vllm-l14
+    entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    env_file:
+      - ../llama-cpp/llama-cpp.env
+    environment:
+      HF_HUB_OFFLINE: "1"
+      # Gemma 4 E2B/E4B: return the memory that PyTorch caches to the driver before and after the vision and audio
+      # towers, so that their activations do not stay reserved on top of a long prompt (shared with the system RAM).
+      VLLM_ENCODER_EMPTY_CACHE: "1"
+      # The launcher of the OpenCL C kernels (ocl.cpp) is compiled on the first start and kept in the cache volume,
+      # as are the compiled kernels.
+      TORCH_EXTENSIONS_DIR: /root/.cache/torch_extensions
+      TRITON_CACHE_DIR: /root/.cache/vllm/triton
+      TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
+    devices:
+      - /dev/dri:/dev/dri
+    # /dev/dri/renderD128 belongs to the host's render group, whose name does not exist in the image (getent group render).
+    group_add:
+      - "992"
+    ipc: host
+    # The iGPU allocates from the system RAM: the limit keeps the desktop alive if a setting is too large.
+    mem_limit: 24g
+    memswap_limit: 24g
+    ports:
+      - "9931:8000"
+    volumes:
+      - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
+      # Checkpoints built locally, see README.md#checkpoints
+      - /home/mika/.cache/vllm-models:/models:ro
+      - vllm-cache:/root/.cache
+      # Select the LLM model here
+      - ./config-gemma-4-e4b-qat.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-gemma-4-e2b-qat.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-qwen3.6-35b-a3b.yaml:/etc/vllm/config.yaml:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # The first start compiles the kernels.
+      start_period: 900s
+
+volumes:
+  vllm-cache:

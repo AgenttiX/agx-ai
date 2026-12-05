@@ -1,0 +1,206 @@
+"""Checks gdn.cl (vllm.agx_intel.xpu_gdn) against a PyTorch FP32 reference and times it.
+
+Run in the vllm-intel image with the GPU: python test_gdn.py [--quick] [--f32-state]
+"""
+
+import importlib
+import sys
+import time
+
+import torch
+
+xpu_gdn = importlib.import_module("vllm.agx_intel.xpu_gdn")
+
+H, HV, K, V = 16, 32, 128, 128  # Qwen3.6-35B-A3B: key heads, value heads, head sizes
+DIM = 2 * H * K + HV * V
+
+
+def reference(x, a, b, A_log, dt_bias, state, cu, idx, has_init, scale):
+    """(o [T, HV, V], the updated state cache) in float32, sequence by sequence and token by token."""
+    state = state.float().clone()
+    o = torch.zeros(x.shape[0], HV, V, device=x.device)
+    for n in range(len(cu) - 1):
+        line = int(idx[n])
+        if line <= 0:
+            continue
+        s = state[line].clone() if has_init is None or bool(has_init[n]) else torch.zeros(HV, V, K, device=x.device)
+        for t in range(int(cu[n]), int(cu[n + 1])):
+            xt = x[t].float()
+            q = xt[: H * K].view(H, K)
+            k = xt[H * K: 2 * H * K].view(H, K)
+            v = xt[2 * H * K:].view(HV, V)
+            q = q / torch.sqrt((q * q).sum(-1, keepdim=True) + 1e-6) * scale
+            k = k / torch.sqrt((k * k).sum(-1, keepdim=True) + 1e-6)
+            q = q.repeat_interleave(HV // H, 0)
+            k = k.repeat_interleave(HV // H, 0)
+            g = -torch.exp(A_log) * torch.nn.functional.softplus(a[t].float() + dt_bias)
+            beta = torch.sigmoid(b[t].float())
+            s = s * torch.exp(g)[:, None, None]
+            u = beta[:, None] * (v - torch.einsum("hvk,hk->hv", s, k))
+            s = s + u[:, :, None] * k[:, None, :]
+            o[t] = torch.einsum("hvk,hk->hv", s, q)
+        state[line] = s
+    return o, state
+
+
+def sync():
+    """Waits for the queue (torch.xpu.synchronize() does not wait with batched command lists)."""
+    torch.zeros(1, device="xpu").add_(1).item()
+
+
+def make(lens, dtype, lines=8):
+    """Random inputs for sequences of the lengths."""
+    t = sum(lens)
+    x = torch.randn(t, DIM, device="xpu").half()
+    a = torch.randn(t, HV, device="xpu").half()
+    b = torch.randn(t, HV, device="xpu").half()
+    A_log = torch.rand(HV, device="xpu") * 2 - 1
+    dt_bias = torch.randn(HV, device="xpu")
+    # Strided lines like vLLM's state cache (the conv state is in the same blocks)
+    state = (torch.randn(lines, HV * V * K + 4096, device="xpu") * 0.1).to(dtype)[:, 64: 64 + HV * V * K]
+    state = state.view(lines, HV, V, K)
+    cu = torch.tensor([0, *torch.tensor(lens).cumsum(0).tolist()], dtype=torch.int32, device="xpu")
+    return x, a, b, A_log, dt_bias, state, cu
+
+
+def run(x, a, b, A_log, dt_bias, state, cu, idx, has_init, scale):
+    """gdn.cl: (o, the updated state cache)."""
+    state = torch.empty_strided(state.shape, state.stride(), dtype=state.dtype, device=state.device).copy_(state)
+    o = torch.empty(x.shape[0], HV, V, device="xpu", dtype=torch.float16)
+    xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o, state, cu, idx, has_init, H, scale, len(cu) - 1)
+    return o, state
+
+
+def rel(y, ref):
+    """The relative error of y."""
+    return ((y.float() - ref).norm() / ref.norm().clamp_min(1e-12)).item()
+
+
+def check(name, lens, idx, has_init, dtype):
+    """One case against the reference."""
+    torch.manual_seed(len(lens) * 100 + sum(lens))
+    x, a, b, A_log, dt_bias, state, cu = make(lens, dtype)
+    idx_t = torch.tensor(idx, dtype=torch.int32, device="xpu")
+    hi = None if has_init is None else torch.tensor(has_init, dtype=torch.bool, device="xpu")
+    scale = K**-0.5
+    o, st = run(x, a, b, A_log, dt_bias, state, cu, idx_t, hi, scale)
+    ro, rst = reference(x, a, b, A_log, dt_bias, state, cu.tolist(), idx, has_init, scale)
+    live = [i for i in idx if i > 0]
+    eo, es = rel(o, ro), rel(st[live], rst[live])
+    untouched = [i for i in range(state.shape[0]) if i not in live]
+    assert torch.equal(st[untouched], state[untouched]), name
+    for n, line in enumerate(idx):
+        if line <= 0:
+            assert o[int(cu[n]):int(cu[n + 1])].abs().max().item() == 0 if lens[n] else True, name
+    tol = 2e-3 if dtype == torch.float32 else 5e-3
+    print(f"{name}: lens {lens}, o rel err {eo:.2e}, state rel err {es:.2e}", flush=True)
+    assert eo < tol, (name, eo)
+    assert es < tol, (name, es)
+    return x, a, b, A_log, dt_bias, state, cu, idx_t, scale, o, st
+
+
+def check_continuation(dtype):
+    """A sequence in two chunks (the state carried in the cache) equals the sequence in one."""
+    torch.manual_seed(1)
+    x, a, b, A_log, dt_bias, state, cu = make([300], dtype)
+    idx = torch.tensor([3], dtype=torch.int32, device="xpu")
+    o_full, st_full = run(x, a, b, A_log, dt_bias, state, cu, idx, None, K**-0.5)
+    cut = 123
+    cu1 = torch.tensor([0, cut], dtype=torch.int32, device="xpu")
+    cu2 = torch.tensor([0, 300 - cut], dtype=torch.int32, device="xpu")
+    hi = torch.tensor([True], device="xpu")
+    o1, st1 = run(x[:cut], a[:cut], b[:cut], A_log, dt_bias, state, cu1, idx, hi, K**-0.5)
+    o2, st2 = run(x[cut:], a[cut:], b[cut:], A_log, dt_bias, st1, cu2, idx, hi, K**-0.5)
+    # Then decode steps of one token each, against the reference of the whole sequence
+    e1 = rel(torch.cat([o1, o2]), o_full.float())
+    e2 = rel(st2[3], st_full[3].float())
+    print(f"continuation 123 + 177: o rel diff {e1:.2e}, state rel diff {e2:.2e}", flush=True)
+    assert e1 < 5e-3, e1
+    assert e2 < 5e-3, e2
+
+
+def check_conv_decode(dtype):
+    """The fused conv1d update (decoding, -DCONV) against vLLM's Triton causal_conv1d_update and the plain kernel."""
+    from vllm.model_executor.layers.mamba.ops.causal_conv1d import causal_conv1d_update  # noqa: PLC0415
+
+    torch.manual_seed(2)
+    lines, n = 8, 3
+    x_in, a, b, A_log, dt_bias, state, _ = make([1] * n, dtype, lines)
+    w = (torch.randn(DIM, 4, device="xpu") * 0.5).half()
+    # The conv state like vLLM's: [lines, dim, 3], a strided view of the blocks
+    cs = (torch.randn(lines, 3, DIM + 64, device="xpu")).half()[:, :, :DIM].transpose(1, 2)
+    idx = torch.tensor([3, 0, 5], dtype=torch.int32, device="xpu")
+    cu = torch.arange(n + 1, dtype=torch.int32, device="xpu")
+    cs_ref = cs.clone()
+    # (causal_conv1d_update writes its output over its input)
+    x = causal_conv1d_update(x_in.clone(), cs_ref, w, None, "silu", conv_state_indices=idx, validate_data=False)
+    o_ref, st_ref = run(x, a, b, A_log, dt_bias, state, cu, idx, None, K**-0.5)
+    st = torch.empty_strided(state.shape, state.stride(), dtype=state.dtype, device=state.device).copy_(state)
+    o = torch.empty(n, HV, V, device="xpu", dtype=torch.float16)
+    xpu_gdn.recurrence(x_in, a, b, A_log, dt_bias, o, st, cu, idx, None, H, K**-0.5, n, (w, None, cs))
+    e1, e2, e3 = rel(o, o_ref.float()), rel(st, st_ref.float()), (cs.float() - cs_ref.float()).abs().max().item()
+    print(f"fused conv decode: o rel diff {e1:.2e}, state rel diff {e2:.2e}, conv state max diff {e3:.1e}", flush=True)
+    assert e1 < 5e-3, e1
+    assert e2 < 5e-3, e2
+    assert e3 == 0, e3
+
+
+def bench(f, n=10):
+    """The best of 3 mean times of f() in seconds."""
+    f()
+    sync()
+    best = float("inf")
+    for _ in range(3):
+        t = time.perf_counter()
+        for _ in range(n):
+            f()
+        sync()
+        best = min(best, (time.perf_counter() - t) / n)
+    return best
+
+
+def timing(dtype):
+    """Times one layer for decoding (1 token, also with the fused conv1d) and prefill."""
+    x, a, b, A_log, dt_bias, state, cu = make([1], dtype)
+    w = (torch.randn(DIM, 4, device="xpu") * 0.5).half()
+    cs = torch.randn(8, DIM, 3, device="xpu").half()
+    idx = torch.tensor([1], dtype=torch.int32, device="xpu")
+    o = torch.empty(1, HV, V, device="xpu", dtype=torch.float16)
+    dt = bench(lambda: xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o, state, cu, idx, None, H, K**-0.5, 1,
+                                          (w, None, cs)), 20)
+    print(f"timing T=1 with the fused conv1d: {dt * 1e3:.3f} ms per layer", flush=True)
+    for lens in ([1], [512], [1516], [2048]):
+        x, a, b, A_log, dt_bias, state, cu = make(lens, dtype)
+        idx = torch.tensor([1], dtype=torch.int32, device="xpu")
+        hi = torch.tensor([True], device="xpu")
+        o = torch.empty(x.shape[0], HV, V, device="xpu", dtype=torch.float16)
+
+        def f(x=x, a=a, b=b, A_log=A_log, dt_bias=dt_bias, state=state, cu=cu, o=o, idx=idx, hi=hi):
+            xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o, state, cu, idx, hi, H, K**-0.5, 1)
+
+        dt = bench(f, 20 if lens[0] < 100 else 3)
+        t = lens[0]
+        flops = 6 * t * HV * K * V
+        print(f"timing T={t}: {dt * 1e3:.3f} ms per layer, x30 layers {30 * dt * 1e3:.1f} ms, "
+              f"{flops / dt / 1e9:.0f} GFLOPS, {t / (30 * dt):.0f} tokens/s for the 30 layers", flush=True)
+
+
+def main():
+    """Check and time."""
+    dtype = torch.float32 if "--f32-state" in sys.argv else torch.float16
+    check("decode", [1], [2], None, dtype)
+    check("decode batch", [1, 1, 1], [5, 0, 1], None, dtype)
+    check("decode 4 tokens", [4], [2], None, dtype)
+    check("prefill no init", [77], [4], [False], dtype)
+    check("prefill prefix", [77], [4], [True], dtype)
+    check("mixed batch", [1, 1, 40, 129], [1, 2, 3, 6], [True, True, False, True], dtype)
+    check("mixed batch with padding", [1, 33, 0], [7, 2, 0], [True, False, False], dtype)
+    if "--quick" not in sys.argv:
+        check("long prefill", [600], [1], [False], dtype)
+    check_continuation(dtype)
+    check_conv_decode(dtype)
+    timing(dtype)
+
+
+if __name__ == "__main__":
+    main()
