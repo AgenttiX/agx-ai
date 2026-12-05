@@ -53,8 +53,7 @@ def machines() -> list[Machine]:
                  (vllm, "Gemma 4 E2B QAT", "19.6", "500"), (vllm, "Qwen3.6-35B-A3B", "10.2", "359"),
                  ("openvino.svg", "Qwen3.5-9B", "12.2–12.7", "149"),
                  ("openvino.svg", "EmbeddingGemma 2", "", "")], ["kubuntu.svg"],
-                [(vllm, "vLLM", "iGPU (OpenCL C)"), (llama, "llama.cpp", "Vulkan, iGPU"),
-                 ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
+                [(vllm, "vLLM", "iGPU (OpenCL C)"), ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
         Machine("laptop", 402, pub("ThinkPad T480"), [spec("Core i7-8550U, 32 GB RAM"), pub("GeForce MX150 (2 GB)")],
                 # vLLM only: it generates faster than llama.cpp for all three models and processes E2B prompts as
                 # fast (llama-cpp-t480/README.md, b12843: 26B-A4B 7.4 t/s and 83 t/s, E2B with MTP 2 chat 27 t/s and
