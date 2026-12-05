@@ -7,7 +7,7 @@ The model runs on the CPU, and the MX150 is used for the attention and for promp
 
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| `qwen/qwen4-35b-a3b`: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) UD-IQ4_XS, q8_0 KV cache, no MTP | 24576 (41984 with ub 1024: prompts 8-16 % slower) | 1872 MiB peak | ~6 GB + ~20 GB page cache (the memory-mapped GGUFs, 32 GB with the n-gram table) | chat 5.7 t/s, 5.3 / 4.6 t/s at 6.4k / 16k tokens | 71 t/s (6.4k), 64 t/s (16k), 68 t/s (23k) | Vision encoder on the CPU: ~99 s for a 1280x960 image. vLLM does not support Qwen4 yet. [Below](#qwen4-35b-a3b-2026-12-05) |
+| `qwen/qwen4-35b-a3b`: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) UD-IQ4_XS, q8_0 KV cache, no MTP | 41984 (ub 1024; 24576 with ub 2048: prompts 9-19 % faster) | 1868 MiB peak | ~6 GB + ~20 GB page cache (the memory-mapped GGUFs, 32 GB with the n-gram table) | chat 5.9 t/s, 5.5 / 4.8 t/s at 6.4k / 16k tokens | 60 t/s (6.4k), 54 t/s (16k), 63 t/s (23k), 51 t/s (40k) | Vision encoder on the CPU: ~99 s for a 1280x960 image. vLLM does not support Qwen4 yet. [Below](#qwen4-35b-a3b-2026-12-05) |
 | `google/gemma-4-26b-a4b-qat`: [unsloth/gemma-4-26B-A4B-it-qat-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF) UD-Q4_K_XL, no MTP, loaded on request (measured with b12843) | 26624 | 1879 MiB peak | ~15.6 GB (14 GB of it page cache) | chat 5.4 t/s, 4.8 t/s at 16k tokens of context | 83 t/s (4k-token prompt), 52 t/s (25k) | Vision encoder on the CPU: ~100 s for a 1280x960 image, ~22 s for a small one. For short prompts, `no-host` generates faster, see [below](#when-this-configuration-is-faster) |
 | `qwen/qwen3.6-35b-a3b`: [bartowski/Qwen_Qwen3.6-35B-A3B-GGUF](https://huggingface.co/bartowski/Qwen_Qwen3.6-35B-A3B-GGUF) IQ4_XS, no MTP (b12843) | 24576 | 1864 MiB peak | ~20 GB (the memory-mapped GGUF) | chat 7.2 t/s, 6.8 / 6.6 t/s at 6.4k / 14k tokens | 94 t/s (2.3k), 98 t/s (6.4k), 87 t/s (14k), 86 t/s (23k) | Commented out in the preset on 2026-12-05 (superseded by Qwen4). **vLLM generates 1.8 times as fast** ([`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b): chat 13.0-13.1 t/s) and processes prompts 1.0-1.25 times as fast, with as many tokens of context (24576 since 2026-12-03); [below](#qwen36-35b-a3b-2026-12-01) |
 
@@ -146,30 +146,30 @@ the code context is 6.4k tokens; the first base run was a fast outlier, so it wa
 |---|---|---|---|---|---|
 | f16 KV, ub 1024 (reference) | 42/44 | | | | |
 | f16 KV, ub 512 (noise floor) | 43/44 | 0.0206 | 0.370 | 0.0125 | 1 of 247 |
-| q8_0 KV, ub 2048 (the preset) | 43/44 | 0.0083 | 0.202 | 0.0078 | 1 of 247 |
+| q8_0 KV, ub 2048 | 43/44 | 0.0083 | 0.202 | 0.0078 | 1 of 247 |
 
-  The q8_0 cache is within the noise floor. Qwen3.6 had 41/44 with the same questions.
-- **Context:** with q8_0 and ub 2048, ctx 24576 loads with 1794 MiB and peaks at 1872 MiB with a 23k-token prompt
-  (68.2 t/s), ~86 MiB below the ~1958 MiB usable, like Gemma's 26624.
-- **ub 1024 for more context** (a commented-out alternative in the preset): the compute buffer is ~300 MiB smaller,
-  but it also grows with the context (ub 1024: 353 MiB at 39936 tokens, 392 MiB at 45056; ~21 MiB per 1024 tokens
-  with the KV cache). Loads / peaks with a prompt of ctx - 1500 tokens: 39936 tokens 1744 / 1820 MiB (54.8 t/s),
-  41984 tokens 1792 / 1868 MiB (51.0 t/s, three runs 48.4-51.0); 45056 tokens loaded with 1850 MiB, too much for the
-  ~80 MiB a long prompt adds. The same benchmark as the final run below, in t/s:
+  The q8_0 cache is within the noise floor (the ubatch size of the preset, 1024, does not change the results beyond
+  that floor either). Qwen3.6 had 41/44 with the same questions.
+- **Context with ub 2048** (the first preset of 2026-12-05, now commented out): ctx 24576 loads with 1794 MiB and
+  peaks at 1872 MiB with a 23k-token prompt (68.2 t/s), ~86 MiB below the ~1958 MiB usable, like Gemma's 26624.
+- **ub 1024 for more context** (the preset since 2026-12-05): the compute buffer is ~300 MiB smaller, but it grows
+  with the context (353 MiB at 39936 tokens, 392 MiB at 45056; ~21 MiB per 1024 tokens with the KV cache). Loads /
+  peaks with a prompt of ctx - 1500 tokens: 39936 tokens 1744 / 1820 MiB (54.8 t/s), 41984 tokens 1792 / 1868 MiB
+  (51.0 t/s, three runs 48.4-51.0); 45056 tokens loaded with 1850 MiB, too much for the ~80 MiB a long prompt adds.
+  The same benchmark (`--tests generation prompt chat depth edit image --repeat 2 --depth 6400 16000 --prompt-tokens
+  23076`; ub 2048 in the production container, ub 1024 in a test server), in t/s:
 
 | ubatch | Context | Generation | Chat | 23k prompt | Code 6.4k: pp / tg | Code 16k: pp / tg | Edit: pp / tg | Image | Peak VRAM |
 |---|---|---|---|---|---|---|---|---|---|
-| **2048 (the preset)** | 24576 | 6.3 | 5.7 | 68.4 | 71.0 / 5.3 | 63.7 / 4.6 | 67.5 / 5.5 | 99 s | 1872 MiB |
-| 1024 | 41984 | 6.1 | 5.9 | 62.7 | 59.8 / 5.5 | 54.2 / 4.8 | 57.2 / 5.5 | 100 s | 1868 MiB |
+| 2048 | 24576 | 6.3 | 5.7 | 68.4 | 71.0 / 5.3 | 63.7 / 4.6 | 67.5 / 5.5 | 99 s | 1872 MiB |
+| **1024 (the preset)** | **41984** | 6.1 | 5.9 | 62.7 | 59.8 / 5.5 | 54.2 / 4.8 | 57.2 / 5.5 | 100 s | 1868 MiB |
 
-  ub 1024 holds 71 % more tokens for 8-16 % slower prompts; generation is the same within the noise.
-- Final run (production container, `--tests generation prompt chat depth edit image --repeat 2 --depth 6400 16000
-  --prompt-tokens 23076`): generation 6.3 t/s, 23k-token prompt 68.4 t/s, chat 5.7 t/s (5.7-5.8), 6.4k code context
-  pp 71.0 / tg 5.3 t/s, 16k code context pp 63.7 / tg 4.6 t/s, edit pp 67.5 / tg 5.5 t/s, a 1280x960 image (1231
-  tokens) 99 s with the vision encoder on the CPU, peak VRAM 1872 MiB, no errors in the log.
-- Compared with Qwen3.6-35B-A3B on llama.cpp (bartowski IQ4_XS, [below](#qwen36-35b-a3b-2026-12-01)): chat 5.7 vs.
-  7.2 t/s and prompts 68-71 vs. 86-98 t/s (probably the additional hyper-connection and indexer work per token and
-  per ubatch), at the same 24576 tokens of context. Qwen3.6 is commented out in the preset.
+  ub 1024 holds 71 % more tokens for 8-16 % slower prompts; generation is the same within the noise. The image
+  (1280x960, 1231 tokens) takes ~100 s with the vision encoder on the CPU. No errors in the logs.
+- Compared with Qwen3.6-35B-A3B on llama.cpp (bartowski IQ4_XS, ub 2048, [below](#qwen36-35b-a3b-2026-12-01)):
+  chat 5.7-5.9 vs. 7.2 t/s and prompts 60-71 vs. 86-98 t/s (probably the additional hyper-connection and indexer
+  work per token and per ubatch), with up to 41984 instead of 24576 tokens of context. Qwen3.6 is commented out in
+  the preset.
 
 Commands (test server on port 9933 with a copy of the preset; `llama bench` in a fresh container):
 ```sh

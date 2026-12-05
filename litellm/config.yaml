@@ -168,7 +168,7 @@ model_list:
       supports_video_input: true
 
   # The T480 runs either ../llama-cpp-t480 or ../vllm-t480 on the same port.
-  # ../llama-cpp-t480 (since 2026-12-05): Qwen4-35B-A3B (the default, 24576 tokens of context) or Gemma 4 26B-A4B QAT
+  # ../llama-cpp-t480 (since 2026-12-05): Qwen4-35B-A3B (the default, 41984 tokens of context) or Gemma 4 26B-A4B QAT
   # (26624 tokens), both with images.
   # ../vllm-t480: Qwen3.6-35B-A3B (the default, 35840 tokens of context), Gemma 4 26B-A4B QAT (16384 tokens) or
   # Gemma 4 E2B QAT (65536 tokens), selected in its docker-compose.yml; Qwen and 26B text only, E2B with images, audio
@@ -180,7 +180,7 @@ model_list:
     model_info:
       <<: *llama-cpp
       # ../llama-cpp-t480/preset.ini
-      max_input_tokens: 24576
+      max_input_tokens: 41984
       max_output_tokens: 8192
 
   # Qwen3.6-35B-A3B (../vllm-t480, or ../llama-cpp-t480 with its preset section uncommented): its model files were
