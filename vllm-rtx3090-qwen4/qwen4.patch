@@ -22,9 +22,20 @@
  
      disable_nccl_for_dp_synchronization: bool | None = None
      """Forces the dp synchronization logic in vllm/v1/worker/dp_utils.py 
---- o/vllm/config/vllm.py	2026-12-05 21:00:33.198080035 +0200
-+++ b/vllm/config/vllm.py	2026-12-05 21:00:45.922670769 +0200
-@@ -2289,9 +2289,10 @@
+--- o/vllm/config/vllm.py	2026-12-06 01:13:30.023308220 +0200
++++ b/vllm/config/vllm.py	2026-12-06 01:13:30.148211953 +0200
+@@ -1380,6 +1380,10 @@
+             return
+         if self.model_config is not None and (self.model_config.enable_cumem_allocator):
+             return
++        # agx-ai patch: the native CPU offloading copies the KV cache with device pointers and registers no GPU memory,
++        # and the KV cache is allocated once and never freed, so a VMM remap cannot affect it.
++        if self.kv_transfer_config.kv_connector == "OffloadingConnector":
++            return
+ 
+         raise ValueError(
+             f"KV connector {self.kv_transfer_config.kv_connector} is "
+@@ -2289,9 +2293,10 @@
                  f"cudagraph_mode={self.compilation_config.cudagraph_mode}"
              )
  
@@ -38,7 +49,7 @@
          ):
              a2a_backend = self.parallel_config.all2all_backend
              if current_platform.is_rocm():
-@@ -3629,12 +3630,21 @@
+@@ -3629,12 +3634,21 @@
              unsupported.append("dual batch overlap with pipeline parallelism")
          if parallel_config.prefill_context_parallel_size > 1:
              unsupported.append("dual batch overlap with prefill context parallelism")

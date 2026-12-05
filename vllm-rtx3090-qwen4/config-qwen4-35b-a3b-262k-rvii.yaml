@@ -1,12 +1,12 @@
 # vllm serve --config for Qwen4-35B-A3B with 262144 tokens of context on the RTX 3090 of agx-z2e, with the routed experts
-# of layers 0-3 on the Radeon VII (rvii_experts/README.md), with the image of this directory (vllm/vllm-openai:qwen4 +
-# qwen4.patch): config-qwen4-35b-a3b.yaml with 1.67 GB more KV cache in the VRAM of the 4 layers' experts. Chat 189 t/s
-# and prompts 6500-6900 t/s, 8 % and 13 % slower than with 129024 tokens, and 26 % and 22 % faster than
+# of layers 0-4 on the Radeon VII (rvii_experts/README.md), with the image of this directory (vllm/vllm-openai:qwen4 +
+# qwen4.patch): config-qwen4-35b-a3b.yaml with more KV cache in the VRAM of the 5 layers' experts. Chat 188 t/s and
+# prompts 7260-8060 t/s, 8 % slower and as fast as with 129024 tokens, and 25 % and 40 % faster than
 # config-qwen4-35b-a3b-262k.yaml (experts in RAM, for when the Radeon VII is not free). Measurements: README.md
 #   QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml docker compose up -d
 # Each layer on the Radeon VII costs ~0.7 % of generation and ~1.5 % of prompt processing.
 # The layers on the Radeon VII, for both services of docker-compose.yml:
-# rvii-layers: 0-3
+# rvii-layers: 0-4
 #
 # processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with its MTP drafter's experts in int4
 # and the lm_head in int8, built locally by ../agx_ai/vllm/quantize_qwen4_mtp_experts.py (README.md, Checkpoint):
@@ -18,8 +18,8 @@ served-model-name: Qwen/Qwen4-35B-A3B
 trust-remote-code: true
 # Text only: the vision tower would take VRAM from the context.
 language-model-only: true
-# The KV cache below holds 275830 tokens (1.05 times the context). Peak 21282 MiB of the server and 23580 MiB in total
-# (with the desktop, ~1 GiB free) with a 260644-token prompt.
+# The KV cache below holds 275830 tokens (1.05 times the context). Peak 21160 MiB of the server with a 260644-token
+# prompt (21282 MiB with 4 layers on the Radeon VII and chunks of 1152; ~1 GiB free with the desktop).
 max-model-len: 262144
 # Set explicitly, so that the context does not depend on what else uses the GPU at startup. vLLM still checks at
 # startup that gpu-memory-utilization of the GPU memory is free.
@@ -31,8 +31,9 @@ gpu-memory-utilization: 0.8
 kv-cache-dtype: fp8
 # Prefill chunks of exactly one prefix-cache block (1152 tokens, see mamba-ssm-cache-dtype): with prefix caching, vLLM
 # ends each chunk at a block boundary, so 1024 gave chunks of 1024 + 128 tokens (5300-5850 t/s); 1152: 7200-7800 t/s
-# for +16 MiB. 2048 (with blocks of 2176) took 220 MiB more than 1024.
-max-num-batched-tokens: 1152
+# for +16 MiB. 2048 (with blocks of 2176) took 220 MiB more than 1024. Now two blocks (2304 tokens) as two
+# micro-batches of 1152 (below), with one more layer of experts on the Radeon VII for their activations.
+max-num-batched-tokens: 2304
 # One request at a time, like llama.cpp: each one more would need its own KV cache.
 max-num-seqs: 1
 # The Gated DeltaNet state in FP16 instead of the checkpoint's FP32 (mamba_ssm_dtype): +20 % of KV tokens in the same
@@ -57,3 +58,11 @@ tool-call-parser: qwen4
 offload-backend: uva
 cpu-offload-gb: 2
 cpu-offload-params: [embed_tokens]
+# Prompts: each chunk in two micro-batches, so that the RTX 3090 computes the attention of one while the Radeon VII
+# computes the experts of the other (dbo-schedule offload-overlap of qwen4.patch, README.md): prompts 7260-8060 instead
+# of 6490-6930 t/s (chunks of 1152 without micro-batches); chunks of 1152 as two micro-batches of 576 were slower
+# (4960-5830 t/s). Never in decode, which has nothing to overlap.
+enable-dbo: true
+dbo-schedule: offload-overlap
+dbo-prefill-token-threshold: 1024
+dbo-decode-token-threshold: 1000000

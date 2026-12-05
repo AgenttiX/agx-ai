@@ -8,8 +8,10 @@ offloading (``kv-offloading-size``), the evicted prefix is loaded from RAM inste
 3. ``--evict`` distinct prompts of ``--evict-tokens`` tokens each, which push the conversation out of the GPU,
 4. the conversation again: a hit in the CPU KV cache, or a cold prompt without one.
 
-The answers are greedy and compared with the first one, which checks that the restored KV cache is correct. Only
-for vLLM (``cache_salt`` keeps the requests of each step apart). Needs only the Python standard library.
+The answers are greedy and compared with the first one and with the hit in the GPU's prefix cache, which checks
+that the restored KV cache is correct (a prefix hit computes only the last tokens, so with some models even the GPU's
+hit differs from the cold answer). Only for vLLM (``cache_salt`` keeps the requests of each step apart). Needs only
+the Python standard library.
 
 Example:
     uv run -m agx_ai.benchmark.vllm.prefix_return --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \\
@@ -58,6 +60,7 @@ def main() -> int:
                         help="tokens per evicting prompt (default %(default)s)")
     parser.add_argument("--max-tokens", type=int, default=64, help="tokens per answer (default %(default)s)")
     parser.add_argument("--timeout", type=float, default=1800.0, help="HTTP timeout per request in seconds")
+    parser.add_argument("--show", action="store_true", help="print the three answers")
     args = parser.parse_args()
 
     api_key = args.api_key or (read_env_key(args.env_file) if args.env_file else None) or os.environ.get(
@@ -81,10 +84,15 @@ def main() -> int:
     print("the conversation again...", file=sys.stderr)
     back, _, text_back = ask(server, model, conversation, salt, args.max_tokens)
 
-    print(f"\n| Conversation of {n} tokens | Time to the first token | Same answer as cold |\n|---|---|---|")
-    print(f"| cold | {cold:.2f} s | |")
-    print(f"| again, from the GPU prefix cache | {gpu:.2f} s | {text_gpu == reference} |")
-    print(f"| after {args.evict} x {args.evict_tokens} other tokens | {back:.2f} s | {text_back == reference} |")
+    print(f"\n| Conversation of {n} tokens | Time to the first token | Same answer as cold | Same answer as the GPU "
+          "prefix cache |\n|---|---|---|---|")
+    print(f"| cold | {cold:.2f} s | | |")
+    print(f"| again, from the GPU prefix cache | {gpu:.2f} s | {text_gpu == reference} | |")
+    print(f"| after {args.evict} x {args.evict_tokens} other tokens | {back:.2f} s | {text_back == reference} | "
+          f"{text_back == text_gpu} |")
+    if args.show:
+        for name, text in (("cold", reference), ("GPU prefix cache", text_gpu), ("return", text_back)):
+            print(f"\n{name}: {text!r}")
     return 0
 
 

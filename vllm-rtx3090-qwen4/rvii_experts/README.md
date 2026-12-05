@@ -11,7 +11,7 @@ Qwen4's sizes (hidden 2048, expert intermediate 512, int4 in groups of 128).
 |---|---|
 | Experts | all 256 of each layer of `Q4R_LAYERS` (the compose file sets it and vLLM's `QWEN4_RVII_LAYERS` from the config's line `# rvii-layers: ...`; vLLM could also use fewer); all 40 layers: 15.47 GiB, 16.9 of 17.2 GB of the Radeon VII used |
 | Decode (1-8 tokens) | 1 token: 48 µs median, 3 tokens: 100 µs, 8 tokens: 234 µs (random routing, 8 different experts per token), error 1e-5 of the output's range against an FP64 reference |
-| Prefill (up to 2304 tokens) | 1152 tokens: 6.4 ms with random routing, 6.0-6.2 ms in real prompts (80-220 experts used per layer); error 2-3e-3 (the BF16 output) |
+| Prefill (up to 2304 tokens per slot, two slots) | 2304 tokens with random routing, from the request to the answer: 7.6-7.8 ms with 8-bit activations (the default, `Q4R_PF_PLANES=2`), 9.6 ms with 12-bit (`3`), 11.6 ms with the FP16 kernels (`0`); RMS error 1.1e-2, 1.8e-3 and 1.7e-3 of the output's range (FP16 and 12-bit: the BF16 output's rounding) |
 | vLLM's own experts vs the worker's | max \|y - ref\| / max \|ref\| = 2e-3 to 1e-2 per layer (Marlin's BF16 rounding vs the worker's), in all 40 layers, prefill and decode (`QWEN4_RVII_CHECK`) |
 
 Files (the Python scripts are in [`../../agx_ai/vllm/qwen4_rvii`](../../agx_ai/vllm/qwen4_rvii); the image copies them
@@ -58,14 +58,19 @@ raises an error. Restart vLLM with the worker.
   of up to 4 tokens and launches one kernel, whose workgroups copy x (zero-copy, from host memory) to 24-bit planes,
   compute gate/up and SiLU, and down with `v_dot8_u32_u4` integer dot products, and write y (FP32) and the response's
   seq into the segment themselves (see Flash-Next's README for the details of the kernel).
-- **Prefill requests** (up to `Q4R_PF_MAXT` = 2304 tokens, at least vLLM's `max-num-batched-tokens`): a counting sort
-  of the (expert, token) pairs on the CPU, x (BF16) copied into VRAM and converted to FP16, gate/up for all pairs in one
-  launch (a wave per 64 columns and 8 pairs of an expert), down for all pairs in one launch (each pair's FP32 output),
-  and a kernel that sums each token's 8 outputs with their weights into BF16 y.
+- **Prefill requests** (up to `Q4R_PF_MAXT` = 2304 tokens per micro-batch): a counting sort of the (expert, token)
+  pairs on the CPU, x (BF16) copied into VRAM and quantized per 64 values to 8-bit integers (`Q4R_PF_PLANES`: 4-bit
+  planes; 3 = 12-bit, 0 = the former FP16 kernels), gate/up for all pairs in one launch (a wave per 64 columns and 8
+  pairs of an expert, `v_dot8_u32_u4` with the int4 weights as they are, SiLU(gate) * up quantized again), down for all
+  pairs in one launch (4 pairs per wave, each pair's FP32 output), and a kernel that sums each token's 8 outputs with
+  their weights into BF16 y. The integer kernels apply the weights' zero point (8) to the sum of the quantized values,
+  not the exact ones (otherwise the rounding errors are weighted by q instead of q - 8: ~5 times the error).
+  The copies of x in and y out run on their own streams, so they overlap with the kernels of the other slot.
 - **Two prefill slots** (protocol version 2), one per micro-batch of vLLM's `dbo-schedule: offload-overlap`: vLLM
   commits the first micro-batch's request of a layer and, while the worker computes it, the RTX 3090 computes the
   attention of the second micro-batch (each with its own response seq to wait for). The worker serves the pending slot
-  with the lowest seq first. Decode requests use the decode slot as before.
+  with the lowest seq first, each slot with its own buffers and events, and answers a slot when its y is copied out
+  (`Q4R_PF_STATS=1` prints the time of each phase). Decode requests use the decode slot as before.
 
 Changes from Flash-Next's worker: Qwen4's sizes; the routing comes from the GPU (the worker builds the jobs); one
 segment for both kinds of requests; down in prefill in one launch for all experts instead of one launch per expert
@@ -76,3 +81,11 @@ Tried and dropped on vLLM's side: polling the response's seq in every program of
 of y: 6.7 ms for the y of 1152 tokens instead of 0.19 ms, and 49 instead of 28 µs for 3 tokens (eager, including the
 launches); prompts at 1780 instead of 3250 t/s with all 40 layers on the Radeon VII. Atomics to host memory are not
 used, as they would need PCIe AtomicOps.
+
+Tried and dropped in the prefill kernels (2026-12-06, `bench.py --prefill 2304`, layers 0-28): 16-bit activations
+(`Q4R_PF_PLANES=4`, 11.1 ms, hardly faster than FP16); 8-bit activations only in down (no faster than 12-bit, as x
+dominates the error); 4, 12 or 16 tokens per wave in gate/up instead of 8 (slower); 8 tokens per wave in down instead of 4
+(0.2 ms slower). The quality of the 8-bit activations in vLLM: retrieval mean KLD 0.0174 vs 0.0182 for the noise
+floor, the same 12 changed top tokens (99 % KLD 0.51 vs 0.46; 12-bit: 0.0118 and 0.35), and the prompt logprobs of a
+5904-token prompt deviate from the FP16 kernels' as much as the 12-bit ones' (mean |Δ| 0.070 vs 0.067; two runs of the
+same worker: 0.035-0.038).

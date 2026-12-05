@@ -137,7 +137,7 @@ def main() -> None:
         w = rng.random((T, TOPK)).astype(np.float32)
         return ids, w / w.sum(1, keepdims=True)
 
-    def check(T: int, prefill: bool) -> float:
+    def check(T: int, prefill: bool) -> tuple[float, float]:
         ids, w = routing(T, pool)
         x = rng.standard_normal((T, H)).astype(np.float32)
         if prefill:  # the BF16 x that the worker gets
@@ -147,10 +147,10 @@ def main() -> None:
         for t in range(T):
             for k in range(TOPK):
                 yr[t] += w[t, k] * ref[int(ids[t, k])](x[t].astype(np.float64))
-        return float(np.abs(y - yr).max() / np.abs(yr).max())
+        return float(np.abs(y - yr).max() / np.abs(yr).max()), float(np.sqrt(((y - yr) ** 2).mean() / (yr**2).mean()))
 
     for T in a.tokens:
-        err = max(check(T, False) for _ in range(3))
+        err = max(check(T, False)[0] for _ in range(3))
         lat = []
         for _ in range(a.requests):
             ids, w = routing(T, np.arange(E))
@@ -159,12 +159,12 @@ def main() -> None:
         print(f"decode T {T}: error {err:.1e}, latency p50 {np.percentile(lat_us, 50):.0f} us, "
               f"p90 {np.percentile(lat_us, 90):.0f}, p99 {np.percentile(lat_us, 99):.0f}")
     for T in a.prefill:
-        err = check(min(T, 64), True)
+        err, rms = check(min(T, 64), True)
         lat = []
         for _ in range(5):
             ids, w = routing(T, np.arange(E))
             lat.append(c.request(rng.choice(layers), ids, w, rng.standard_normal((T, H)), True)[1])
-        print(f"prefill T {T}: error {err:.1e} (64 tokens), latency {np.median(lat) * 1e3:.2f} ms")
+        print(f"prefill T {T}: error {err:.1e}, RMS {rms:.1e} (64 tokens), latency {np.median(lat) * 1e3:.2f} ms")
 
 
 if __name__ == "__main__":

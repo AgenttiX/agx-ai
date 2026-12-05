@@ -3,8 +3,8 @@
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
 | [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with the MTP drafter's experts in int4 and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 2 | 129024 | 21216 MiB peak with a 127524-token prompt (23506 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 205 t/s, 201-207 t/s at 6.4-100k, edits 260 t/s | 7300-7980 t/s at 6.4-128k | Twice as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
-| The same with the routed experts of layers 0-3 on the Radeon VII ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21282 MiB peak with a 260644-token prompt (23580 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker | ~45 GB | chat 189 t/s, 189-195 t/s at 6.4-100k, edits 247 t/s | 6490-6930 t/s at 6.4-260k | Not together with Flash-Next's `rvii-experts`; 1.8 times as fast as llama.cpp with the same context |
-| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21076 MiB peak with a 1047076-token prompt (23381 MiB with the desktop); Radeon VII: 11.2 GiB of experts | ~45 GB | chat 168 t/s, 162-177 t/s at 6.4-100k, edits 218 t/s | 5630-5690 t/s at 6.4-100k, 4490 t/s over the 1M-token prompt (3.9 min) | The model's maximum context, 4 times llama.cpp's, at 1.6 times its generation speed and 2.9 times its prompt speed |
+| The same with the routed experts of layers 0-4 on the Radeon VII and prefill chunks of 2304 tokens as two micro-batches ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21160 MiB peak with a 260644-token prompt (23461 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker | ~45 GB | chat 188 t/s, 187-189 t/s at 6.4-100k, edits 245 t/s | 7260-8060 t/s at 6.4-260k | Not together with Flash-Next's `rvii-experts`; 1.8 times as fast as llama.cpp with the same context |
+| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21076 MiB peak with a 1047076-token prompt (23409 MiB with the desktop); Radeon VII: 11.2 GiB of experts | ~45 GB + 17.2 GB of CPU KV cache | chat 166-171 t/s, 162-172 t/s at 6.4-100k, edits 217 t/s | 7590-8230 t/s at 6.4-100k, 5450 t/s over the 1M-token prompt (3.2 min) | The model's maximum context, 4 times llama.cpp's, at 1.6 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
 | The same with int8 mixing projections of the hyper-connections and the experts of 3 layers in pinned RAM ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml)) | 262144 | 21308 MiB peak with a 260644-token prompt (23604 MiB with the desktop) | ~47 GB | chat 150 t/s, 146-155 t/s at 6.4-100k, edits 192 t/s | 5240-5670 t/s at 6.4-260k | For when the Radeon VII is busy; 1.5 times as fast as llama.cpp with the same context |
 
 Files:
@@ -88,6 +88,8 @@ Problems of the `qwen4` image on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` 
    `qwen4_rvii_moe` in the MoE block): see [`rvii_experts/README.md`](rvii_experts/README.md#how-it-works).
 8. `dbo-schedule: offload-overlap`: micro-batches that keep both GPUs busy in prefill, see
    [Both GPUs at once](#both-gpus-at-once-2026-12-05-late-night).
+9. vLLM refused CPU KV offloading with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (`config/vllm.py`); the
+   native offloading registers no GPU memory, so the patch allows it (as [`../vllm/vllm.patch`](../vllm/vllm.patch)).
 
 ## Checkpoint
 
@@ -325,13 +327,90 @@ tokens, against the same reference):
 Prompts +35-40 % at the same memory and quality; generation is unchanged (decode runs as one batch, as
 `dbo-decode-token-threshold` is never reached).
 
+## Integer prefill on the Radeon VII, 262k with micro-batches, CPU KV offloading (2026-12-06)
+
+With both GPUs busy, the worker's prefill was the longer of the two in each layer. Its phases for a 2304-token
+micro-batch (`Q4R_PF_STATS=1`, FP16 kernels, 11.6 ms): gate/up ~6 ms, down ~3 ms, the copies of x in and y out ~1.5
+ms, the CPU's sort 0.1 ms. Changes (see [`rvii_experts/README.md`](rvii_experts/README.md)):
+
+- **Integer kernels:** the activations (x, and SiLU(gate) * up) quantized per 64 values to 8 bits in two 4-bit
+  planes, multiplied with the int4 weights as they are by `v_dot8_u32_u4` (two instructions per packed int32 instead
+  of four FP16 dot2 plus the conversion of the weights).
+- **Pipelining:** each slot has its own buffers, and the copies of x in and y out run on their own streams, so they
+  overlap with the other slot's kernels.
+
+`bench.py --prefill 2304` (random routing, layers 0-28), from the request to the answer, and the error against an
+FP64 reference (of the output's range):
+
+| Prefill kernels | Time | RMS error |
+|---|---|---|
+| FP16 (before) | 11.6 ms | 1.7e-3 (the BF16 output) |
+| 16-bit integer activations | 11.1 ms | - |
+| 12-bit | 9.6 ms | 1.8e-3 |
+| **8-bit (the default)** | **7.6-7.8 ms** | **1.1e-2** |
+
+Quality in vLLM (1M configuration with the micro-batches, layers 0-28; MTP off, 80000 tokens, against the same
+reference as above):
+
+| Worker | Mean KLD | KLD 99 % | Changed top tokens | Correct |
+|---|---|---|---|---|
+| Noise floor (from above) | 0.0182 | 0.462 | 12 | 159 |
+| 12-bit | 0.0118 | 0.350 | 12 | 159 |
+| 8-bit | 0.0174 | 0.510 | 12 | 163 |
+
+The prompt logprobs of a 5904-token prompt (`prompt_logprobs`), mean / 99 % of \|Δ logprob\|: two runs with the
+same worker differ by 0.035-0.038 / 0.53-0.59, any two kernels by 0.066-0.071 / 0.79-0.86 (FP16 vs 12-bit 0.066-0.068,
+FP16 vs 8-bit 0.069-0.071, 12-bit vs 8-bit 0.071). So a different rounding moves the logprobs, but the 8-bit
+activations hardly more than the 12-bit ones: within the noise of the retrieval test except its 99th percentile.
+
+Speed and memory (prompts: the code contexts of 6.4-100k and the edits; the 1M and 262k runs had a prompt of
+`max-model-len - 1500` tokens too, the others one of 100000):
+
+| Configuration | Layers on the Radeon VII | Chat | Code context 6.4k / 32k / 100k | Edits | Prompts | Peak VRAM of the server |
+|---|---|---|---|---|---|---|
+| 1M, FP16 worker (before) | 0-28 | 168 t/s | 177 / 167 / 162 t/s | 218 t/s | 5630-5690 t/s; 4490 t/s over 1047076 tokens | 21076 MiB |
+| 1M, 12-bit, pipelined | 0-28 | 172 t/s | 167 / 167 / 168 t/s | 219 t/s | 6830-7170 t/s | 21074 MiB |
+| 1M, 8-bit, pipelined | 0-28 | 169 t/s | 178 / 176 / 176 t/s | 219 t/s | 7650-8290 t/s | 21074 MiB |
+| 1M, 8-bit, chunks of 4608 (worker built with `Q4R_PF_MAXT=4608`) | 0-30 | 167 t/s | 169 / 174 / 176 t/s | 214 t/s | 7990-8330 t/s; 5630 t/s over 1047076 tokens | 20716 MiB |
+| **1M final: 8-bit, CPU KV offloading** | **0-28** | **166-171 t/s** | **164-170 / 162-172 / 162-170 t/s** | **217 t/s** | **7590-8230 t/s; 5450 t/s over 1047076 tokens (3.2 min)** | **21076 MiB** |
+| The same without CPU KV offloading (2 runs, alternating with 2 of the above) | 0-28 | 166-170 t/s | 170-178 / 164 / 138-168 t/s | - | 7620-7860 t/s | - |
+| 262k before: chunks of 1152 | 0-3 | 189 t/s | 189 / 195 / 194 t/s | 247 t/s | 6490-6930 t/s | 21282 MiB |
+| 262k, micro-batches of 576 | 0-3 | 187 t/s | 195 / 196 / 197 t/s | 246 t/s | 4960-5830 t/s | 21300 MiB |
+| **262k final: chunks of 2304 as micro-batches of 1152** | **0-4** | **188 t/s** | **188 / 187 / 189 t/s** | **245 t/s** | **7260-8060 t/s** | **21160 MiB** |
+
+- **Prompts with 1M tokens of context:** +35-45 % (7590-8230 instead of 5630-5690 t/s), a 1M-token prompt in 3.2
+  instead of 3.9 min. With 129024 tokens and no Radeon VII: 7300-7980 t/s; the Radeon VII now keeps up.
+- **Chunks of 4608** need two more layers on the Radeon VII for the activations and a worker with larger buffers;
+  prompts +0-5 % (one run), generation -1.4 % for the two layers: not adopted.
+- **The 262k configuration** with micro-batches: chunks of 1152 split into 576 are slower than without the split;
+  chunks of 2304 need one more layer on the Radeon VII and give +13-16 % in prompts.
+- **CPU KV offloading** (`kv-offloading-size: 16`, `kv-offloading-backend: native`): the KV cache of the 1M
+  configuration holds 1.06M tokens, so a conversation is evicted only after more than that of other prompts (several
+  agents); 16 GiB of pinned RAM (a 17.2 GB `/dev/shm` file) hold 1.36M tokens more (~12.4 KB per token with the GDN
+  states). `prefix_return.py --tokens 100000 --evict 2 --evict-tokens 600000`: the conversation back in 0.33 s
+  instead of 13.0 s (1.24 GB loaded). Greedy answers are not reproducible with this model (two hits in the GPU's prefix
+  cache differ from each other in wording), so the comparison of the answers cannot check the restored KV cache; the
+  answers say the same, and in the final run the restored one equalled the cold one. Generation is the same within
+  the noise with and without it (above). vLLM refused the connector
+  with `expandable_segments:True`; `qwen4.patch` lifts that check for the native offloading (as `vllm.patch` does). No
+  VRAM; RAM: ~49 GB left available with all of it.
+
+Investigated and not implemented (by reasoning and measurements of the parts):
+
+- **Hot experts on the RTX 3090** (the most used experts of each Radeon VII layer kept on the RTX 3090, the rest
+  sent to the worker): a decode step (3 tokens with MTP 2, 24 picks per layer) skips the round trip only if all its
+  picks are hot, which is rare unless the hot set covers ~97 % of the picks, i.e. most experts. No VRAM for that at
+  1M tokens.
+- **A layer's experts split between both GPUs:** both would compute in parallel, but each GPU then needs its part of
+  every split layer's experts (~5.6 GB for 29 layers half and half), which the KV cache of 1M tokens has taken.
+- **Int8 hyper-connections** (-0.32 GB, i.e. ~1 more layer's worth of VRAM for the KV cache): they cost 4 % of
+  generation, a layer on the Radeon VII ~0.7 %.
+- **The MTP layer's experts on the Radeon VII** (0.39 GiB): two more round trips per decode step (the drafter runs
+  twice), ~1.4 %, for VRAM that the configurations do not need.
+
 ## Not tried
 
-- Splitting a layer's experts between the RTX 3090 and the Radeon VII, so that both compute in parallel (the
-  round trip alone takes about as long as the RTX 3090's own experts of a layer in decode).
-- The micro-batches with the 262k configuration (4 layers on the Radeon VII, less to overlap), and chunks of 4608
-  tokens as two micro-batches of 2304 (the worker's time per token falls ~10 % again, for ~560 MiB of activations).
-- The MTP layer's experts on the Radeon VII (0.39 GiB like a layer, but two round trips per step).
+- The MTP layer's experts on the Radeon VII (see above).
 - The PLE table on disk (`engram-config: {"disk_offload": true}`) instead of pinned RAM, to free ~41 GB of RAM.
 - More than one request at a time.
 - Image and video input (the vision tower would take VRAM from the context).

@@ -442,7 +442,11 @@ __global__ void __launch_bounds__(256) k_req(const Args a) {
 }
 
 // ---------------------------------------------------------------- prefill (Q4R_PF_* of qwen4_rvii_protocol.h)
-// A chunk of up to Q4R_PF_MAXT tokens; the (expert, token) pairs, grouped by expert. FP16
+// A chunk of up to Q4R_PF_MAXT tokens; the (expert, token) pairs, grouped by expert. Two slots (the two micro-batches
+// of vLLM's DBO), pipelined on three streams: the copy of x in (st_in), the kernels (st) and the copy of y out
+// (st_out), so that one slot's copies overlap with the other's kernels. Two kernel families:
+//  - integer (Q4R_PF_PLANES = 2-4, default 2; see quant64p below): 8-bit activations, 1.5x faster than FP16;
+//  - FP16 (Q4R_PF_PLANES = 0), described here. FP16
 // activations with FP32 accumulation (v_dot2_f32_f16), the int4 weights converted to FP16 in registers (q - 8 is
 // exact in FP16; the group's scale is applied to each group's FP32 sum):
 //   x:   x (BF16, copied into y's memory first) to FP16 x16[T][H] in pair order: in each 8 k, the dwords hold the pairs
@@ -455,12 +459,14 @@ __global__ void __launch_bounds__(256) k_req(const Args a) {
 //   out: y to BF16 (round to nearest even, as the RTX 3090 rounds each expert's output) into the act buffer, which
 //        is copied into the shared memory.
 // (Tried: x and y over PCIe by the kernels instead of copies, 2 ms slower; the chunk in 2-4 parts of tokens, so that
-// the transfers overlap with the computation, 2-11 ms slower per layer, as the experts' tiles get smaller.)
+// the transfers overlap with the computation, 2-11 ms slower per layer, as the experts' tiles get smaller; the
+// overlap now comes from the two slots instead. Integer kernels: PF_TT_GU 4, 12 or 16 slower than 8; PF_TT_DN 4 is
+// 0.2 ms faster than 8; 8-bit instead of 12-bit activations of down give no speed.)
 #ifndef PF_TT_GU
 #define PF_TT_GU 8
 #endif
 #ifndef PF_TT_DN
-#define PF_TT_DN 8
+#define PF_TT_DN 4
 #endif
 #ifndef PF_GU_ROWS
 #define PF_GU_ROWS 4
@@ -635,6 +641,197 @@ __global__ void __launch_bounds__(256) k_pf_out(const float* __restrict__ ypair,
   yb[idx] = make_uint2(bf(v.x) | (bf(v.y) << 16), bf(v.z) | (bf(v.w) << 16));
 }
 
+// Integer prefill kernels (Q4R_PF_PLANES = P > 0): the activations (x, and SiLU(gate) * up) quantized per 64 values
+// to 4P-bit integers in P planes of 4 bits (quant64p, as quant64 of the decode kernels with fewer bits), so that
+// gate/up and down are v_dot8_u32_u4 products with the int4 weights as they are (no conversion of the weights, and P
+// instead of 4 FP16 dot2 instructions per packed int32). A 64-value block's planes are [8 rows][P] dwords (row = 8
+// consecutive values in the weights' nibble order), its info {xs, min, sum X, 0}. The zero point of the weights is
+// applied to the quantized values (sum X), not to the exact ones: with the exact sum, the rounding errors of the
+// values would be weighted by q (0..15) instead of q - 8, ~5 times the error (measured).
+template <int P>
+__device__ __forceinline__ void quant64p(float v, uint32_t* qp, float* info) {
+  const int lane = threadIdx.x & 63;
+  float mn = v, mx = v;
+#define RED_STEP(C) mn = fminf(mn, dpp<C>(mn)); mx = fmaxf(mx, dpp<C>(mx));
+  RED_STEP(QP_1032) RED_STEP(QP_2301) RED_STEP(ROW_HALF_MIRROR) RED_STEP(ROW_MIRROR)
+#undef RED_STEP
+  mn = fminf(fminf(rl(mn, 0), rl(mn, 16)), fminf(rl(mn, 32), rl(mn, 48)));
+  mx = fmaxf(fmaxf(rl(mx, 0), rl(mx, 16)), fmaxf(rl(mx, 32), rl(mx, 48)));
+  constexpr uint32_t QMAX = (1u << (4 * P)) - 1;
+  const float xs = (mx - mn) * (1.f / float(QMAX)), inv = xs > 0.f ? 1.f / xs : 0.f;
+  const uint32_t X = min(uint32_t(rintf((v - mn) * inv)), QMAX);
+  float sx = float(X);  // exact: 64 * (2^16 - 1) < 2^24
+  sx += dpp<QP_1032>(sx); sx += dpp<QP_2301>(sx); sx += dpp<ROW_HALF_MIRROR>(sx); sx += dpp<ROW_MIRROR>(sx);
+  sx = (rl(sx, 0) + rl(sx, 16)) + (rl(sx, 32) + rl(sx, 48));
+#pragma unroll
+  for (int p = 0; p < P; ++p) {
+    uint32_t c = ((X >> (4 * p)) & 15u) << (4 * (lane & 7));
+    c |= dpp<QP_1032>(c);
+    c |= dpp<QP_2301>(c);
+    c |= dpp<ROW_HALF_MIRROR>(c);
+    if ((lane & 7) == p) qp[(lane >> 3) * P + p] = c;
+  }
+  if (lane == 0) { info[0] = xs; info[1] = mn; info[2] = sx; info[3] = 0.f; }
+}
+// sum_k (q_k - 8) v_k = xs (sum_k q_k X_k - 8 sum X) + min (sum_k q_k - 512) of a 64-k block, from the planes' dot
+// products d (combined exactly in 32 bits for P <= 4), the weights' sum qs and the block's info.
+template <int P>
+__device__ __forceinline__ float block_dot_p(const uint32_t* d, uint32_t qs, const float* info) {
+  static_assert(P >= 1 && P <= 4, "64 * 15 * 15 * (16^P - 1) / 15 must fit in 32 bits");
+  uint32_t s = d[P - 1];
+#pragma unroll
+  for (int p = P - 2; p >= 0; --p) s = (s << 4) + d[p];
+  const int qx = int(s) - 8 * int(info[2]);
+  return fmaf(info[0], float(qx), info[1] * float(int(qs) - 512));
+}
+
+// x (BF16 [T][H]) to planes: a wave per (token, 64-k block).
+template <int P>
+__global__ void __launch_bounds__(256) k_pf_xq(const uint16_t* __restrict__ xb, int T, uint32_t* __restrict__ xq,
+                                               float* __restrict__ xi) {
+  const int wv = blockIdx.x * 4 + (threadIdx.x >> 6);  // t * NXB + hb
+  if (wv >= T * NXB) return;
+  const int lane = threadIdx.x & 63;
+  const float v = __uint_as_float(uint32_t(xb[size_t(wv) * 64 + lane]) << 16);
+  quant64p<P>(v, xq + size_t(wv) * 8 * P, xi + size_t(wv) * 4);
+}
+
+// Gate/up of an item (up to TT pairs of an expert, 64 columns of I, a lane per column), then SiLU(gate) * up of each
+// pair quantized with PA planes into aq/ai ([pair][CBI][8][PA], [pair][CBI][4]).
+template <int TT, int P, int PA>
+__global__ void __launch_bounds__(64) k_pf_gu_q(const uint8_t* __restrict__ w, const uint32_t* __restrict__ xq,
+                                                const float* __restrict__ xi, const PfItem* __restrict__ items,
+                                                const int* __restrict__ tok, uint32_t* __restrict__ aq,
+                                                float* __restrict__ ai) {
+  const PfItem it = items[blockIdx.x];
+  const int lane = threadIdx.x;
+  const uint8_t* ew = w + size_t(it.slot) * EXPERT_BYTES;
+  int tt[TT];
+#pragma unroll
+  for (int i = 0; i < TT; ++i) tt[i] = i < it.n ? tok[it.pair + i] : 0;
+  float ag[TT], au[TT];
+#pragma unroll
+  for (int i = 0; i < TT; ++i) ag[i] = au[i] = 0.f;
+  for (int g = 0; g < NGU; ++g) {
+    // rows 16 g + 2 s, + 1 of the group: {gate, up, gate, up}
+    const u32x4* qw = reinterpret_cast<const u32x4*>(ew) + ((it.cb * NGU + g) * 8) * 64 + lane;
+    u32x4 q[8];
+#pragma unroll
+    for (int s = 0; s < 8; ++s) q[s] = __builtin_nontemporal_load(qw + s * 64);
+    const uint32_t sc = reinterpret_cast<const uint32_t*>(ew + GU_W)[(it.cb * NGU + g) * 64 + lane];
+    const float sg = float(__builtin_bit_cast(_Float16, uint16_t(sc)));
+    const float su = float(__builtin_bit_cast(_Float16, uint16_t(sc >> 16)));
+#pragma unroll
+    for (int b = 0; b < 2; ++b) {  // the group's two 64-k blocks of x: rows 2 s, 2 s + 1 of the block from q[4 b + s]
+      uint32_t qsg = 0, qsu = 0;
+#pragma unroll
+      for (int s = 0; s < 4; ++s) {
+        const u32x4 v = q[4 * b + s];
+        qsg = dot8(v.z, ONES, dot8(v.x, ONES, qsg));
+        qsu = dot8(v.w, ONES, dot8(v.y, ONES, qsu));
+      }
+#pragma unroll
+      for (int i = 0; i < TT; ++i) {
+        if (i < it.n) {
+          const size_t blk = size_t(tt[i]) * NXB + 2 * g + b;
+          const uint32_t* xp = xq + blk * 8 * P;
+          uint32_t dg[P], du[P];
+#pragma unroll
+          for (int p = 0; p < P; ++p) dg[p] = du[p] = 0;
+#pragma unroll
+          for (int s = 0; s < 4; ++s) {
+            const u32x4 v = q[4 * b + s];
+#pragma unroll
+            for (int p = 0; p < P; ++p) {
+              const uint32_t x0 = xp[(2 * s) * P + p], x1 = xp[(2 * s + 1) * P + p];
+              dg[p] = dot8(v.z, x1, dot8(v.x, x0, dg[p]));
+              du[p] = dot8(v.w, x1, dot8(v.y, x0, du[p]));
+            }
+          }
+          ag[i] = fmaf(sg, block_dot_p<P>(dg, qsg, xi + blk * 4), ag[i]);
+          au[i] = fmaf(su, block_dot_p<P>(du, qsu, xi + blk * 4), au[i]);
+        }
+      }
+    }
+  }
+#pragma unroll
+  for (int i = 0; i < TT; ++i)
+    if (i < it.n) {
+      const size_t blk = size_t(it.arow + i) * CBI + it.cb;
+      quant64p<PA>(ag[i] / (1.f + __expf(-ag[i])) * au[i], aq + blk * 8 * PA, ai + blk * 4);
+    }
+}
+
+// Down for all pairs in one launch, from the quantized activations: as k_pf_dn.
+template <int TT, int P>
+__global__ void __launch_bounds__(64) k_pf_dn_q(const uint8_t* __restrict__ w, const uint32_t* __restrict__ aq,
+                                                const float* __restrict__ ai, const PfItem* __restrict__ items,
+                                                float* __restrict__ ypair) {
+  const PfItem it = items[blockIdx.x / CBH];
+  const int cb = blockIdx.x % CBH, lane = threadIdx.x, m = it.n;
+  const uint8_t* ew = w + size_t(it.slot) * EXPERT_BYTES;
+  float acc[TT];
+#pragma unroll
+  for (int i = 0; i < TT; ++i) acc[i] = 0.f;
+  for (int g = 0; g < NGD; ++g) {
+    // rows 16 g + 4 s + j (j = x, y, z, w)
+    const u32x4* qw = reinterpret_cast<const u32x4*>(ew + GU_W + GU_S) + ((cb * NGD + g) * 4) * 64 + lane;
+    u32x4 q[4];
+#pragma unroll
+    for (int s = 0; s < 4; ++s) q[s] = __builtin_nontemporal_load(qw + s * 64);
+    const float sd = float(reinterpret_cast<const _Float16*>(ew + GU_W + GU_S + DN_W)[(cb * NGD + g) * 64 + lane]);
+#pragma unroll
+    for (int b = 0; b < 2; ++b) {  // 64-k block 2 g + b of the activations: q[2 b], q[2 b + 1]
+      uint32_t qs = 0;
+#pragma unroll
+      for (int s = 0; s < 2; ++s) {
+        const u32x4 v = q[2 * b + s];
+        qs = dot8(v.w, ONES, dot8(v.z, ONES, dot8(v.y, ONES, dot8(v.x, ONES, qs))));
+      }
+#pragma unroll
+      for (int i = 0; i < TT; ++i) {
+        if (i < m) {
+          const size_t blk = size_t(it.pair + i) * CBI + 2 * g + b;
+          const uint32_t* xp = aq + blk * 8 * P;
+          uint32_t d[P];
+#pragma unroll
+          for (int p = 0; p < P; ++p) d[p] = 0;
+#pragma unroll
+          for (int s = 0; s < 2; ++s) {
+            const u32x4 v = q[2 * b + s];
+#pragma unroll
+            for (int p = 0; p < P; ++p) {
+              d[p] = dot8(v.x, xp[(4 * s) * P + p], d[p]);
+              d[p] = dot8(v.y, xp[(4 * s + 1) * P + p], d[p]);
+              d[p] = dot8(v.z, xp[(4 * s + 2) * P + p], d[p]);
+              d[p] = dot8(v.w, xp[(4 * s + 3) * P + p], d[p]);
+            }
+          }
+          acc[i] = fmaf(sd, block_dot_p<P>(d, qs, ai + blk * 4), acc[i]);
+        }
+      }
+    }
+  }
+  const int c = cb * 64 + lane;
+#pragma unroll
+  for (int i = 0; i < TT; ++i)
+    if (i < m) ypair[size_t(it.pair + i) * H + c] = acc[i];
+}
+
+// P planes for x, PA for the activations of down.
+template <int P, int PA>
+void launch_pf_q(hipStream_t st, int T, int nitems, int ndn, const uint8_t* w, const uint16_t* xb, uint32_t* xq,
+                 float* xi, const PfItem* items, const int* tok, uint32_t* aq, float* ai, float* ypair,
+                 hipEvent_t x_used, hipEvent_t* ev) {
+  k_pf_xq<P><<<(T * NXB + 3) / 4, 256, 0, st>>>(xb, T, xq, xi);
+  CK(hipEventRecord(x_used, st));
+  if (ev) CK(hipEventRecord(ev[0], st));
+  k_pf_gu_q<PF_TT, P, PA><<<nitems, 64, 0, st>>>(w, xq, xi, items, tok, aq, ai);
+  if (ev) CK(hipEventRecord(ev[1], st));
+  k_pf_dn_q<PF_TD, PA><<<ndn * CBH, 64, 0, st>>>(w, aq, ai, items + nitems, ypair);
+  if (ev) CK(hipEventRecord(ev[2], st));
+}
+
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_done{false};  // the heartbeat runs until the requests are drained
 void on_signal(int) { g_stop.store(true); }
@@ -646,31 +843,51 @@ long env_long(const char* name, long def) {
   return v && *v ? strtol(v, nullptr, 10) : def;
 }
 
-// Prefill requests (see the prefill kernels above) and their buffers.
+// Prefill requests (see the prefill kernels above) and their buffers. The requests of the two slots (vLLM's
+// micro-batches) overlap: x of a request is copied in (stream in) while the GPU computes the other's (stream st), and
+// y is copied out (stream out) while the GPU computes the next one; the response's seq is written when y is out. Each
+// slot has its own x and y staging and routing buffers; the kernels' intermediates are shared, as stream st runs one
+// request after the other.
 struct Prefill {
   uint8_t* shm = nullptr;        // the segment (host-registered)
   const int16_t* map = nullptr;  // the segment's map
   const uint8_t* w = nullptr;    // expert slot 0 in VRAM
-  hipStream_t st{};
-  uint32_t* x16 = nullptr;       // [MAXT][H] FP16 in pair order
-  float* ypair = nullptr;        // [PF_PAIRS][H] each pair's output; first the staging of x (BF16)
-  _Float16* act = nullptr;       // [PF_PAIRS][I]; last the staging of y (BF16)
-  int* tok = nullptr;            // [MAXT * TOPK] token of each pair, grouped by expert
-  float* wt = nullptr;           // their routing weights
-  int* pos = nullptr;            // [MAXT][TOPK] the pair of each token's k-th expert
-  PfItem* items = nullptr;       // gate/up work items, then the down items
-  int* tok_h = nullptr;          // pinned staging of tok, wt, pos and items
-  float* wt_h = nullptr;
-  int* pos_h = nullptr;
-  PfItem* items_h = nullptr;
+  hipStream_t st{}, st_in{}, st_out{};
+  uint32_t* x16 = nullptr;       // [MAXT][H] FP16 in pair order (FP16 kernels)
+  float* ypair = nullptr;        // [PF_PAIRS][H] each pair's output
+  _Float16* act = nullptr;       // [PF_PAIRS][I] (FP16 kernels)
   unsigned* clamped = nullptr;   // [1] in VRAM
+  uint32_t* xq = nullptr;        // the integer kernels (planes > 0): x [MAXT][NXB][8][P] in planes, xi their infos
+  float* xi = nullptr;
+  uint32_t* aq = nullptr;        // SiLU(gate) * up [PF_PAIRS][CBI][8][PA], ai their infos
+  float* ai = nullptr;
+  int planes = int(env_long("Q4R_PF_PLANES", 2));  // the activations' bits / 4 in the integer kernels; 0: FP16 kernels
+  int planes_a = int(env_long("Q4R_PF_PLANES_A", planes));  // those of down's activations
+  static constexpr int MAX_ITEMS = CBI * (Q4R_PF_MAXT * TOPK / PF_TT + E) + (Q4R_PF_MAXT * TOPK / PF_TD + E);
+  static constexpr int NEV = 7;  // phases (Q4R_PF_STATS): x in, sort and uploads, x conversion, gate/up, down, out, y out
+  struct Slot {
+    uint16_t* xb = nullptr;      // x (BF16) staging
+    uint16_t* yb = nullptr;      // y (BF16) staging
+    int* tok = nullptr;          // [MAXT * TOPK] token of each pair, grouped by expert
+    float* wt = nullptr;         // their routing weights
+    int* pos = nullptr;          // [MAXT][TOPK] the pair of each token's k-th expert
+    PfItem* items = nullptr;     // gate/up work items, then the down items
+    int* tok_h = nullptr;        // pinned staging of tok, wt, pos and items
+    float* wt_h = nullptr;
+    int* pos_h = nullptr;
+    PfItem* items_h = nullptr;
+    hipEvent_t x_in{}, x_used{}, y_ready{}, y_out{};
+    hipEvent_t ev[NEV + 1] = {};
+    int64_t pending = 0;         // the seq whose y is being copied out (0: none)
+    double t0 = 0, t_sort = 0;
+    int T = 0, pairs = 0, experts = 0;
+  } sl_[Q4R_PF_SLOTS];
   int64_t last[Q4R_PF_SLOTS] = {};  // the last served seq of each slot
   long n_req = 0, n_bad = 0;
   double busy_s = 0, t_stat = 0;
   long stat_pairs = 0, stat_req = 0, stat_experts = 0, stat_tokens = 0;
   int stats_every = int(env_long("Q4R_PF_STATS", 0));  // log the mean time per request every N requests
-  static constexpr int MAX_ITEMS = (CBI + 1) * (Q4R_PF_MAXT * TOPK / PF_TT + E);
-  static_assert(PF_TD == PF_TT, "the down items are the gate/up items of one column block");
+  double t_phase[NEV] = {}, t_sort = 0;
 
   // The offset of slot s's field (the Q4R_PF_* offsets are those of slot 0).
   static size_t at(int s, size_t off) { return off + size_t(s) * Q4R_PF_SLOT_BYTES; }
@@ -682,45 +899,125 @@ struct Prefill {
     w = weights;
     map = m;
     for (int s = 0; s < Q4R_PF_SLOTS; ++s) last[s] = __atomic_load_n(req_seq(s), __ATOMIC_ACQUIRE);
+    if (planes < 0 || planes == 1 || planes > 4 || (planes > 0 && (planes_a < 2 || planes_a > 4))) {
+      fprintf(stderr, "q4rvii: Q4R_PF_PLANES(_A) must be 0 (FP16) or 2-4, not %d (%d)\n", planes, planes_a);
+      exit(1);
+    }
     CK(hipStreamCreateWithFlags(&st, hipStreamNonBlocking));
+    CK(hipStreamCreateWithFlags(&st_in, hipStreamNonBlocking));
+    CK(hipStreamCreateWithFlags(&st_out, hipStreamNonBlocking));
     constexpr size_t P = size_t(Q4R_PF_MAXT) * TOPK;
-    static_assert(size_t(PF_PAIRS) * I >= size_t(Q4R_PF_MAXT) * H, "act holds the BF16 y");
-    CK(hipMalloc(&x16, sizeof(uint16_t) * Q4R_PF_MAXT * H));
     CK(hipMalloc(&ypair, sizeof(float) * PF_PAIRS * H));
-    CK(hipMalloc(&act, sizeof(_Float16) * PF_PAIRS * I));
-    CK(hipMalloc(&tok, sizeof(int) * P));
-    CK(hipMalloc(&wt, sizeof(float) * P));
-    CK(hipMalloc(&pos, sizeof(int) * P));
-    CK(hipMalloc(&items, sizeof(PfItem) * MAX_ITEMS));
-    CK(hipHostMalloc(&tok_h, sizeof(int) * P));
-    CK(hipHostMalloc(&wt_h, sizeof(float) * P));
-    CK(hipHostMalloc(&pos_h, sizeof(int) * P));
-    CK(hipHostMalloc(&items_h, sizeof(PfItem) * MAX_ITEMS));
     CK(hipMalloc(&clamped, sizeof(unsigned)));
     CK(hipMemset(clamped, 0, sizeof(unsigned)));
-  }
-
-  void answer(int sl, int64_t seq) {
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    __atomic_store_n(resp_seq(sl), seq, __ATOMIC_RELEASE);
-  }
-
-  // Serves a request if there is one (the pending slot with the lowest seq); returns whether it did.
-  bool poll() {
-    int sl = -1;
-    int64_t seq = 0;
-    for (int s = 0; s < Q4R_PF_SLOTS; ++s) {
-      const int64_t q = __atomic_load_n(req_seq(s), __ATOMIC_ACQUIRE);
-      if (q != last[s] && q != 0 && (sl < 0 || q < seq)) sl = s, seq = q;
+    if (planes > 0) {
+      CK(hipMalloc(&xq, sizeof(uint32_t) * Q4R_PF_MAXT * NXB * 8 * planes));
+      CK(hipMalloc(&xi, sizeof(float) * Q4R_PF_MAXT * NXB * 4));
+      CK(hipMalloc(&aq, sizeof(uint32_t) * PF_PAIRS * CBI * 8 * planes_a));
+      CK(hipMalloc(&ai, sizeof(float) * PF_PAIRS * CBI * 4));
+    } else {
+      CK(hipMalloc(&x16, sizeof(uint16_t) * Q4R_PF_MAXT * H));
+      CK(hipMalloc(&act, sizeof(_Float16) * PF_PAIRS * I));
     }
-    if (sl < 0) return false;
-    last[sl] = seq;
-    const double t0 = now_s();
-    const int T = *reinterpret_cast<const int32_t*>(shm + at(sl, Q4R_PF) + 8);
-    const int layer = *reinterpret_cast<const int32_t*>(shm + at(sl, Q4R_PF) + 12);
-    const int32_t* ids = reinterpret_cast<const int32_t*>(shm + at(sl, Q4R_PF_IDS));
-    const float* wts = reinterpret_cast<const float*>(shm + at(sl, Q4R_PF_W));
+    for (Slot& b : sl_) {
+      CK(hipMalloc(&b.xb, sizeof(uint16_t) * Q4R_PF_MAXT * H));
+      CK(hipMalloc(&b.yb, sizeof(uint16_t) * Q4R_PF_MAXT * H));
+      CK(hipMalloc(&b.tok, sizeof(int) * P));
+      CK(hipMalloc(&b.wt, sizeof(float) * P));
+      CK(hipMalloc(&b.pos, sizeof(int) * P));
+      CK(hipMalloc(&b.items, sizeof(PfItem) * MAX_ITEMS));
+      CK(hipHostMalloc(&b.tok_h, sizeof(int) * P));
+      CK(hipHostMalloc(&b.wt_h, sizeof(float) * P));
+      CK(hipHostMalloc(&b.pos_h, sizeof(int) * P));
+      CK(hipHostMalloc(&b.items_h, sizeof(PfItem) * MAX_ITEMS));
+      for (hipEvent_t* e : {&b.x_in, &b.x_used, &b.y_ready, &b.y_out}) {
+        CK(hipEventCreateWithFlags(e, hipEventDisableTiming));
+        CK(hipEventRecord(*e, st));
+      }
+      if (stats_every > 0)
+        for (auto& e : b.ev) CK(hipEventCreate(&e));
+    }
+    CK(hipStreamSynchronize(st));
+  }
+
+  void answer(int s, int64_t seq) {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    __atomic_store_n(resp_seq(s), seq, __ATOMIC_RELEASE);
+  }
+
+  // Answers the requests whose y is out; returns whether it answered one.
+  bool complete() {
+    bool any = false;
+    for (int s = 0; s < Q4R_PF_SLOTS; ++s) {
+      Slot& b = sl_[s];
+      if (!b.pending) continue;
+      const hipError_t e = hipEventQuery(b.y_out);
+      if (e == hipErrorNotReady) continue;
+      CK(e);
+      answer(s, b.pending);
+      b.pending = 0;
+      any = true;
+      const double dt = now_s() - b.t0;
+      busy_s += dt;
+      ++n_req;
+      stat_req++; stat_pairs += b.pairs; stat_experts += b.experts; stat_tokens += b.T; t_stat += dt;
+      if (stats_every > 0) {
+        for (int i = 0; i < NEV; ++i) {
+          float ms = 0;
+          CK(hipEventElapsedTime(&ms, b.ev[i], b.ev[i + 1]));
+          t_phase[i] += ms * 1e-3;
+        }
+        t_sort += b.t_sort;
+      }
+      if (stats_every > 0 && stat_req >= stats_every) {
+        unsigned cl = 0;
+        CK(hipMemcpy(&cl, clamped, sizeof(cl), hipMemcpyDeviceToHost));
+        fprintf(stderr, "q4rvii prefill: %ld requests, per request %.0f tokens, %.0f experts, %.0f pairs, %.2f ms "
+                        "(from the request to the answer); %u values clamped to FP16 (total)\n", stat_req,
+                double(stat_tokens) / stat_req, double(stat_experts) / stat_req, double(stat_pairs) / stat_req,
+                t_stat / stat_req * 1e3, cl);
+        fprintf(stderr, "q4rvii prefill phases (ms): x in %.2f, sort and uploads %.2f (CPU %.2f), x conversion %.2f, "
+                        "gate/up %.2f, down %.2f, out %.2f, y out %.2f\n", t_phase[0] / stat_req * 1e3,
+                t_phase[1] / stat_req * 1e3, t_sort / stat_req * 1e3, t_phase[2] / stat_req * 1e3,
+                t_phase[3] / stat_req * 1e3, t_phase[4] / stat_req * 1e3, t_phase[5] / stat_req * 1e3,
+                t_phase[6] / stat_req * 1e3);
+        stat_req = stat_pairs = stat_experts = stat_tokens = 0;
+        t_stat = t_sort = 0;
+        for (double& t : t_phase) t = 0;
+      }
+    }
+    return any;
+  }
+
+  // Starts a request if there is one (the pending slot with the lowest seq, whose previous request is answered);
+  // returns whether it did.
+  bool poll() {
+    int s = -1;
+    int64_t seq = 0;
+    for (int i = 0; i < Q4R_PF_SLOTS; ++i) {
+      if (sl_[i].pending) continue;
+      const int64_t q = __atomic_load_n(req_seq(i), __ATOMIC_ACQUIRE);
+      if (q != last[i] && q != 0 && (s < 0 || q < seq)) s = i, seq = q;
+    }
+    if (s < 0) return false;
+    Slot& b = sl_[s];
+    last[s] = seq;
+    b.t0 = now_s();
+    const int T = *reinterpret_cast<const int32_t*>(shm + at(s, Q4R_PF) + 8);
+    const int layer = *reinterpret_cast<const int32_t*>(shm + at(s, Q4R_PF) + 12);
+    const int32_t* ids = reinterpret_cast<const int32_t*>(shm + at(s, Q4R_PF_IDS));
+    const float* wts = reinterpret_cast<const float*>(shm + at(s, Q4R_PF_W));
     bool bad = T < 1 || T > Q4R_PF_MAXT || layer < 0 || layer >= L;
+    const bool prof = stats_every > 0 && !bad;
+    // x (BF16) in, while the CPU sorts the pairs (after the conversion of this slot's previous x).
+    if (!bad) {
+      CK(hipStreamWaitEvent(st_in, b.x_used, 0));
+      if (prof) CK(hipEventRecord(b.ev[0], st_in));
+      CK(hipMemcpyAsync(b.xb, shm + at(s, Q4R_PF_X), sizeof(uint16_t) * T * H, hipMemcpyHostToDevice, st_in));
+      if (prof) CK(hipEventRecord(b.ev[1], st_in));
+      CK(hipEventRecord(b.x_in, st_in));
+    }
+    const double t_s0 = now_s();
     // The pairs grouped by expert (a counting sort).
     int start[E + 1] = {0};
     const int16_t* lmap = bad ? nullptr : map + layer * E;
@@ -731,9 +1028,10 @@ struct Prefill {
       else start[e + 1]++;
     }
     if (bad) {
+      CK(hipStreamSynchronize(st_in));
       if (n_bad++ < 10) fprintf(stderr, "q4rvii: invalid prefill request seq %lld (T %d layer %d)\n", (long long)seq, T, layer);
-      std::memset(shm + at(sl, Q4R_PF_Y), 0, sizeof(uint16_t) * H * (T >= 1 && T <= Q4R_PF_MAXT ? T : 0));
-      answer(sl, seq);
+      std::memset(shm + at(s, Q4R_PF_Y), 0, sizeof(uint16_t) * H * (T >= 1 && T <= Q4R_PF_MAXT ? T : 0));
+      answer(s, seq);
       return true;
     }
     for (int e = 0; e < E; ++e) start[e + 1] += start[e];
@@ -743,49 +1041,68 @@ struct Prefill {
       std::memcpy(pos, start, sizeof(pos));
       for (int i = 0; i < n; ++i) {
         const int e = ids[i];
-        pos_h[i] = pos[e];
-        tok_h[pos[e]] = i / TOPK;
-        wt_h[pos[e]++] = wts[i];
+        b.pos_h[i] = pos[e];
+        b.tok_h[pos[e]] = i / TOPK;
+        b.wt_h[pos[e]++] = wts[i];
       }
     }
-    // x (BF16) into ypair's memory, then to FP16 in pair order.
-    CK(hipMemcpyAsync(ypair, shm + at(sl, Q4R_PF_X), sizeof(uint16_t) * T * H, hipMemcpyHostToDevice, st));
-    CK(hipMemcpyAsync(tok, tok_h, sizeof(int) * pairs, hipMemcpyHostToDevice, st));
-    CK(hipMemcpyAsync(wt, wt_h, sizeof(float) * pairs, hipMemcpyHostToDevice, st));
-    CK(hipMemcpyAsync(pos, pos_h, sizeof(int) * n, hipMemcpyHostToDevice, st));
-    k_pf_x16<<<(T * (H / 8) + 255) / 256, 256, 0, st>>>(reinterpret_cast<const uint16_t*>(ypair), T, x16);
-    // Items of up to PF_TT pairs of an expert: gate/up for each 64 columns of I, then down (for all of H).
+    // Items of up to PF_TT pairs of an expert: gate/up for each 64 columns of I; then of up to PF_TD pairs: down (for
+    // all of H).
     int experts = 0, nitems = 0;
     for (int e = 0; e < E; ++e) {
       experts += start[e + 1] > start[e];
       for (int p = start[e]; p < start[e + 1]; p += PF_TT)
-        for (int cb = 0; cb < CBI; ++cb) items_h[nitems++] = PfItem{lmap[e], p, std::min(PF_TT, start[e + 1] - p), cb, p};
+        for (int cb = 0; cb < CBI; ++cb) b.items_h[nitems++] = PfItem{lmap[e], p, std::min(PF_TT, start[e + 1] - p), cb, p};
     }
     int ndn = 0;
     for (int e = 0; e < E; ++e)
-      for (int p = start[e]; p < start[e + 1]; p += PF_TT)
-        items_h[nitems + ndn++] = PfItem{lmap[e], p, std::min(PF_TT, start[e + 1] - p), 0, p};
-    CK(hipMemcpyAsync(items, items_h, sizeof(PfItem) * (nitems + ndn), hipMemcpyHostToDevice, st));
-    k_pf_gu<PF_TT><<<nitems, 64, 0, st>>>(w, x16, items, tok, act, clamped);
-    k_pf_dn<PF_TD><<<ndn * CBH, 64, 0, st>>>(w, reinterpret_cast<const uint32_t*>(act), items + nitems, ypair);
-    k_pf_out<<<(T * H / 4 + 255) / 256, 256, 0, st>>>(ypair, pos, wt, T, reinterpret_cast<uint2*>(act));
-    CK(hipMemcpyAsync(shm + at(sl, Q4R_PF_Y), act, sizeof(uint16_t) * T * H, hipMemcpyDeviceToHost, st));
-    CK(hipStreamSynchronize(st));
-    answer(sl, seq);
-    const double dt = now_s() - t0;
-    busy_s += dt;
-    ++n_req;
-    stat_req++; stat_pairs += pairs; stat_experts += experts; stat_tokens += T; t_stat += dt;
-    if (stats_every > 0 && stat_req >= stats_every) {
-      unsigned cl = 0;
-      CK(hipMemcpy(&cl, clamped, sizeof(cl), hipMemcpyDeviceToHost));
-      fprintf(stderr, "q4rvii prefill: %ld requests, per request %.0f tokens, %.0f experts, %.0f pairs, %.2f ms; "
-                      "%u values clamped to FP16 (total)\n", stat_req, double(stat_tokens) / stat_req,
-              double(stat_experts) / stat_req, double(stat_pairs) / stat_req, t_stat / stat_req * 1e3, cl);
-      stat_req = stat_pairs = stat_experts = stat_tokens = 0;
-      t_stat = 0;
+      for (int p = start[e]; p < start[e + 1]; p += PF_TD)
+        b.items_h[nitems + ndn++] = PfItem{lmap[e], p, std::min(PF_TD, start[e + 1] - p), 0, p};
+    CK(hipMemcpyAsync(b.tok, b.tok_h, sizeof(int) * pairs, hipMemcpyHostToDevice, st));
+    CK(hipMemcpyAsync(b.wt, b.wt_h, sizeof(float) * pairs, hipMemcpyHostToDevice, st));
+    CK(hipMemcpyAsync(b.pos, b.pos_h, sizeof(int) * n, hipMemcpyHostToDevice, st));
+    CK(hipMemcpyAsync(b.items, b.items_h, sizeof(PfItem) * (nitems + ndn), hipMemcpyHostToDevice, st));
+    b.t_sort = now_s() - t_s0;
+    CK(hipStreamWaitEvent(st, b.x_in, 0));
+    if (prof) CK(hipEventRecord(b.ev[2], st));
+    if (planes == 0) {
+      k_pf_x16<<<(T * (H / 8) + 255) / 256, 256, 0, st>>>(b.xb, T, x16);
+      CK(hipEventRecord(b.x_used, st));
+      if (prof) CK(hipEventRecord(b.ev[3], st));
+      k_pf_gu<PF_TT><<<nitems, 64, 0, st>>>(w, x16, b.items, b.tok, act, clamped);
+      if (prof) CK(hipEventRecord(b.ev[4], st));
+      k_pf_dn<PF_TD><<<ndn * CBH, 64, 0, st>>>(w, reinterpret_cast<const uint32_t*>(act), b.items + nitems, ypair);
+      if (prof) CK(hipEventRecord(b.ev[5], st));
+    } else {
+#define PFQ(P, PA) launch_pf_q<P, PA>(st, T, nitems, ndn, w, b.xb, xq, xi, b.items, b.tok, aq, ai, ypair, b.x_used, prof ? b.ev + 3 : nullptr)
+      switch (planes) {
+        case 2: if (planes_a == 2) PFQ(2, 2); else if (planes_a == 3) PFQ(2, 3); else PFQ(2, 4); break;
+        case 3: if (planes_a == 2) PFQ(3, 2); else if (planes_a == 3) PFQ(3, 3); else PFQ(3, 4); break;
+        default: if (planes_a == 2) PFQ(4, 2); else if (planes_a == 3) PFQ(4, 3); else PFQ(4, 4); break;
+      }
+#undef PFQ
     }
+    // y (BF16) into this slot's staging (after its previous y is out), then out.
+    CK(hipStreamWaitEvent(st, b.y_out, 0));
+    k_pf_out<<<(T * H / 4 + 255) / 256, 256, 0, st>>>(ypair, b.pos, b.wt, T, reinterpret_cast<uint2*>(b.yb));
+    if (prof) CK(hipEventRecord(b.ev[6], st));
+    CK(hipEventRecord(b.y_ready, st));
+    CK(hipStreamWaitEvent(st_out, b.y_ready, 0));
+    CK(hipMemcpyAsync(shm + at(s, Q4R_PF_Y), b.yb, sizeof(uint16_t) * T * H, hipMemcpyDeviceToHost, st_out));
+    if (prof) CK(hipEventRecord(b.ev[7], st_out));
+    CK(hipEventRecord(b.y_out, st_out));
+    b.pending = seq;
+    b.T = T;
+    b.pairs = pairs;
+    b.experts = experts;
     return true;
+  }
+
+  // Waits for the requests in flight and answers them.
+  void drain() {
+    CK(hipStreamSynchronize(st));
+    CK(hipStreamSynchronize(st_out));
+    complete();
   }
 };
 
@@ -964,6 +1281,7 @@ int main(int argc, char** argv) {
       }
       if (now_s() - t_last > 1.0) break;
     }
+    if (pf.complete()) t_last = now_s();
     if (pf.poll()) { t_last = now_s(); continue; }
     const int64_t seq = req_seq->load(std::memory_order_acquire);
     if (seq == last || seq == 0) {
@@ -1030,7 +1348,7 @@ int main(int argc, char** argv) {
   }
   ready->store(0, std::memory_order_release);
   (void)hipStreamSynchronize(st);
-  (void)hipStreamSynchronize(pf.st);
+  pf.drain();
   g_done.store(true);
   hb.join();
   fprintf(stderr, "q4rvii: exiting after %ld requests (%ld invalid) and %ld prefill requests (%.1f s, %ld invalid)\n",

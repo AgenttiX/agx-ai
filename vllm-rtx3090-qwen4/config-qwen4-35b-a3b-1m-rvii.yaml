@@ -1,8 +1,8 @@
 # vllm serve --config for Qwen4-35B-A3B with 1048576 tokens of context (the model's maximum) on the RTX 3090 of agx-z2e,
 # with the routed experts of layers 0-28 on the Radeon VII (rvii_experts/README.md), with the image of this directory
 # (vllm/vllm-openai:qwen4 + qwen4.patch); the default of docker-compose.yml. config-qwen4-35b-a3b.yaml with 11.3 GB
-# more KV cache in the VRAM of the 29 layers' experts. Chat 168 t/s and prompts 5630-5690 t/s (4490 t/s over a
-# 1M-token prompt, 3.9 min), 18 % and 25 % slower than with 129024 tokens. Measurements: README.md
+# more KV cache in the VRAM of the 29 layers' experts. Chat 166-171 t/s and prompts 7590-8230 t/s (5450 t/s over a
+# 1M-token prompt, 3.2 min), 18 % slower and as fast as with 129024 tokens. Measurements: README.md
 #   docker compose up -d
 # Each layer on the Radeon VII costs ~0.7 % of generation and ~1.5 % of prompt processing.
 # The layers on the Radeon VII, for both services of docker-compose.yml:
@@ -40,7 +40,9 @@ max-num-batched-tokens: 2304
 max-num-seqs: 1
 # Prompts: each chunk in two micro-batches, so that the RTX 3090 computes the attention of one while the Radeon VII
 # computes the experts of the other (dbo-schedule offload-overlap of qwen4.patch, README.md): prompts 5630-5690
-# instead of 4000-4100 t/s, 4490 instead of 3330 t/s over a 1M-token prompt, the same memory and quality. Chunks of at
+# instead of 4000-4100 t/s, 4490 instead of 3330 t/s over a 1M-token prompt, the same memory and quality (with the
+# worker's former FP16 kernels; with its 8-bit integer kernels, 7590-8230 t/s and 5450 t/s). Chunks of 4608 (two
+# micro-batches of 2304) needed two more layers on the Radeon VII for +0-5 %: not adopted. Chunks of at
 # least 1024 tokens; never in decode, which has nothing to overlap.
 enable-dbo: true
 dbo-schedule: offload-overlap
@@ -69,3 +71,9 @@ tool-call-parser: qwen4
 offload-backend: uva
 cpu-offload-gb: 2
 cpu-offload-params: [embed_tokens]
+# Conversations that return after more than the GPU's 1.06M tokens of other prompts (agents): their KV cache and Gated
+# DeltaNet states (~12.4 KB per token) from pinned RAM, 1.36M more tokens in 16 GiB (a /dev/shm file of 17.2 GB): a
+# 100k-token conversation in 0.34 s instead of 13 s after 2 x 600k other tokens (agx_ai/benchmark/vllm/prefix_return.py),
+# no VRAM. Needs qwen4.patch for expandable_segments. Stop with docker compose stop (unpinning takes a while).
+kv-offloading-size: 16
+kv-offloading-backend: native
