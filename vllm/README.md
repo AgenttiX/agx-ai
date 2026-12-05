@@ -325,6 +325,21 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
       before the attention for chunks of more than 256 tokens (`qwen3_next.py`), where only the v slice had kept all of
       it alive (17 KB per token). Qwen3.6-35B-A3B on the MX150: peak 1921 instead of 1941 MiB with 2176-token chunks,
       the same speed, mean KLD 0.001 (a third of the noise floor).
+  - Qwen4-35B-A3B (vLLM's Qwen4Exp, `models/qwen4_exp`) on the same GPU (2026-12-05), see
+    [`../vllm-t480`](../vllm-t480/README.md#qwen4-35b-a3b):
+    - FP16 in the QSA attention and its indexer (`nvidia/qsa.py`, `nvidia/qsa_indexer.py`, `common/qsa_indexer.py`,
+      `nvidia/ops/qsa.py`), which accepted only BF16 activations and a BF16 or FP8 KV cache: the queries, the
+      indexer's activations and its key cache now take the model's dtype. On GPUs older than sm_75, the indexer's
+      RMSNorm is PyTorch's in FP32 instead of FlashInfer's `gemma_rmsnorm`.
+    - Smaller Triton tiles on GPUs older than sm_70 (`nvidia/ops/qsa.py`: `BLOCK_N` at most 32;
+      `nvidia/ops/qsa_indexer.py`: `TILE_R` 8, one stage, 4 warps, `BLOCK_N` 32), whose 48 KiB of shared memory per
+      block held neither kernel's tiles (72-160 KiB).
+    - The hyper-connection projections (`nvidia/hyperconnection.py`, created by `nvidia/model.py`) take the checkpoint's
+      quantization config when it is compressed-tensors (`_ct_quant_config`) and the model's dtype instead of BF16; with
+      it, the low-rank projection (256 + 4 outputs) is padded to 320 instead of 272 columns (a multiple of 64 for the
+      dp4a kernel; else it fell back to exllama, half2 on Pascal), and the optional fused paths (`_use_hc_down_silu`,
+      `_use_hc_up_gate_mix`) check that their unquantized weights exist. The token embedding takes the quantization
+      config too (an int4 embedding in pinned RAM). BF16 checkpoints are unchanged.
 - v0.33.0 against v0.31.0, both images with the Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090)
   measured back to back on 2026-11-11 with the GPU unlock (`--tests generation prompt chat depth --prompt-tokens 145000
   --depth 6400 32000 100000`): the same speed within the noise (prompt processing 1063 vs 1061 t/s at 145k, 1715 vs

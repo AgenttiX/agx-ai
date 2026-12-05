@@ -1,9 +1,9 @@
 --- a/triton/backends/nvidia/compiler.py
 +++ b/triton/backends/nvidia/compiler.py
-@@ -100,6 +100,41 @@
+@@ -100,6 +100,47 @@
          return hashlib.sha256(f.read()).hexdigest()
- 
- 
+
+
 +# agx-ai patch (vllm-t480/triton-pascal.patch): PTX for sm_6x (Pascal) has no memory-order qualifiers (.relaxed,
 +# .acquire, .release, .acq_rel need sm_70), which Triton puts on every atomic (acq_rel by default), so ptxas rejects
 +# them. They are replaced by the pre-Volta equivalents: plain atomics (and volatile loads and stores) with membar
@@ -14,9 +14,15 @@
 +_PASCAL_MEMBAR = {"gpu": "membar.gl;", "sys": "membar.sys;", "cta": "membar.cta;", "cluster": "membar.gl;"}
 +
 +
++# Cache eviction hints (ld.global.L1::evict_first, ...; eviction_policy= in Triton) also need sm_70: dropped.
++_PASCAL_EVICT = re.compile(r"\.(?:L1::|L2::)?evict_(?:first|last|normal|unchanged)\b|\.L1::no_allocate\b")
++
++
 +def pascal_ptx(ptx: str) -> str:
 +    out = []
 +    for line in ptx.split("\n"):
++        if "evict_" in line or "no_allocate" in line:
++            line = _PASCAL_EVICT.sub("", line)
 +        m = _PASCAL_OP.match(line)
 +        if m is None or not _PASCAL_SEM.search(m.group(4)):
 +            out.append(line)
@@ -42,7 +48,7 @@
  def sm_arch_from_capability(capability: int):
      # TODO: Handle non-"a" sms
      suffix = "a" if capability >= 90 else ""
-@@ -500,6 +535,8 @@
+@@ -500,6 +541,8 @@
          ptx_version = f'{ptx_version//10}.{ptx_version%10}'
          ret = re.sub(r'\.version \d+\.\d+', f'.version {ptx_version}', ret, flags=re.MULTILINE)
          ret = re.sub(r'\.target sm_\d+', f'.target sm_{capability}', ret, flags=re.MULTILINE)

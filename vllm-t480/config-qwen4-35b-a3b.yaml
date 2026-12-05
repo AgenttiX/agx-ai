@@ -1,0 +1,52 @@
+# vllm serve --config for Qwen4-35B-A3B on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480, with
+# its MoE experts in RAM. Benchmarks: README.md#qwen4-35b-a3b
+#
+# vLLM v0.34.0 runs Qwen4-35B-A3B as Qwen4Exp (Qwen3.8-Flash-Next), which has the same architecture with other sizes;
+# ../vllm/vllm.patch makes its QSA attention, indexer and hyper-connections work in FP16 on Pascal (README.md).
+# The experts (17 GiB) are in pinned RAM with the dp4a MoE kernels, as for Qwen3.6: decode computes the 8 selected
+# experts of each layer on the CPU (VLLM_DP4A_CPU_MOE=1), prefill copies all experts of a layer to the GPU.
+#
+# Built by ../agx_ai/vllm/convert_qwen4_gptq_dp4a.py from processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4, group 128),
+# losslessly regrouped to group 32 for the dp4a kernels; the lm_head, the token embedding and the hyper-connection
+# projections quantized to int4 (group 32) there, and the n-gram (PLE) table converted to FP16 (README.md#checkpoint-3).
+model: /models/Qwen4-35B-A3B-int4-g32
+served-model-name: qwen/qwen4-35b-a3b
+# Pascal has no BF16.
+dtype: float16
+# The vision tower (0.9 GiB) does not fit.
+language-model-only: true
+# The experts and the token embedding in pinned RAM (UVA). cpu-offload-gb is only an upper limit.
+offload-backend: uva
+cpu-offload-gb: 30
+cpu-offload-params: [experts, embed_tokens]
+# The n-gram (PLE) table (41 GB in FP16) stays in the checkpoint file, and each step reads its rows from there: it
+# fits neither in VRAM nor in the 32 GB of RAM (the model's default is pinned RAM).
+engram-config: {"disk_offload": true}
+# 1.32 GiB of weights on the GPU (the attention, Gated DeltaNet and hyper-connection projections, the shared experts,
+# the routers, the indexer and the int4 lm_head), 0.25 GiB more than Qwen3.6, which leaves little for the KV cache:
+# ~12.6 KB per token (FP8 attention cache and the indexer's FP16 keys) and ~100 MB for the Gated DeltaNet states.
+# 215 MB hold 8673 tokens; peak 1918 MiB with a 6700-token prompt (README.md#context-and-memory-2026-12-05); 240 MB
+# ran out of memory with a 7700-token prompt. (max_position_embeddings in hf-overrides as max-model-len.)
+max-model-len: 8192
+hf-overrides: {"text_config": {"max_position_embeddings": 8192}}
+kv-cache-memory-bytes: 215000000
+# CUDA reports 1.88 GiB as free at startup, and vLLM refuses a utilization above that.
+gpu-memory-utilization: 0.96
+# FP8 KV cache of the 10 QSA layers (the QSA kernels support only BF16 and FP8, and decode the e4m3 bytes with bit
+# operations below sm_89): half the memory of FP16. On the RTX 3090, FP8 was within ~1.1 times the noise floor
+# (../vllm-rtx3090-qwen4/README.md#quality).
+kv-cache-dtype: fp8
+# Half the memory of the FP32 states that the model's config asks for (as for Qwen3.6).
+mamba-ssm-cache-dtype: float16
+# Every prefill chunk copies all experts over PCIe (~6 s), so larger chunks are faster, but their activations (4
+# hyper-connection streams, 16 KB per token) set the peak: 1024-token chunks ran out of memory with 200 MB of KV
+# cache; 512 tokens: prompts 50-53 t/s.
+max-num-batched-tokens: 512
+max-num-seqs: 1
+enable-prefix-caching: true
+reasoning-parser: qwen3
+enable-auto-tool-choice: true
+tool-call-parser: qwen3_coder
+# No torch.compile: PyTorch's compiler (Inductor) does not support GPUs older than sm_70. Decode steps as a whole in one
+# CUDA graph. No MTP: each draft token to verify adds the work of its experts on the CPU (../vllm/OPTIMIZATIONS.md).
+compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1]}

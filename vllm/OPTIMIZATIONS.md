@@ -356,7 +356,9 @@ What has given the largest gains, roughly in order:
 - Qwen4-35B-A3B keeps its PLE n-gram table (41.9 GB in BF16) in pinned RAM by default, allocated with
   `pin_memory=True`, which PyTorch's caching host allocator rounded up to 64 GiB (the container took ~67 GiB);
   [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) pins exactly its size (`empty_pinned` of `vllm.patch`): 45 GB.
-  `engram-config: {"disk_offload": true}` is untested.
+  `engram-config: {"disk_offload": true}` reads the rows of each step from the checkpoint file instead (the T480,
+  32 GB, 2026-12-05: works; the page cache keeps the rows in use), but serves them as stored, so the table must be in
+  the model's dtype (`convert_qwen4_gptq_dp4a.py` rewrites it to FP16 in place for Pascal).
 - **Qwen4-35B-A3B with experts in RAM** (UVA, RTX 3090, 2026-12-05): each layer of experts in pinned RAM costs ~7 %
   of generation (205 -> 150 t/s with 3 layers, 131 with 5) and more of prompt processing (all of a layer's experts
   over PCIe per chunk: 7300-7980 -> 5240-5670 t/s with 3). 262144 tokens with 3 layers and int8 hyper-connections,
@@ -1113,6 +1115,24 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
 - **FP16 Gated DeltaNet states** (`mamba-ssm-cache-dtype: float16`): 29 % more context and 1.5 times the prefill
   chunk (the hybrid blocks halve), retrieval 39/44 vs. 40/44 with FP32 at 13k tokens, mean KLD 1.4 times the noise
   floor (0.0046 vs. 0.0032).
+- **Qwen4-35B-A3B in 2 GB** (2026-12-05, vLLM's Qwen4Exp; [`../vllm-t480`](../vllm-t480/README.md#qwen4-35b-a3b)):
+  chat 10.9 t/s, 10.7 t/s at 6.4k tokens, prompts 49-50 t/s, 8192 tokens of context. It needed:
+  - **FP16 for the QSA attention and indexer** (BF16 only upstream) and **smaller Triton tiles below sm_70** (48 KiB
+    of shared memory per block; the QSA kernel asked for 160 KiB, the indexer for 64-72 KiB). Triton's PTX cache
+    eviction hints (`.L1::evict_first` and the like) need sm_70 in ptxas: `triton-pascal.patch` removes them.
+  - **The hyper-connection projections in int4** (0.65 GiB in BF16, 0.18 GiB in int4 group 32 without calibration):
+    mean KLD 1.4 times the noise floor, 3 of 279 top tokens changed, retrieval 40/44 vs. 43/44 at 7.4k tokens. Their
+    BF16 copies in pinned RAM (UVA) halve the speed (the retrieval run 1685 vs. 893 s); int8 would cost ~13k tokens of
+    KV, more than the context. A small but measurable loss, accepted for the speed.
+  - **Dense layers need N and K multiples of 64 for the dp4a kernel**: the hyper-connections' 260-wide low-rank
+    projection, padded to 272 by the model, fell back to exllama (half2 on Pascal: a third of a prefill) until it was
+    padded to 320.
+  - **The PLE table read from the disk** (`engram-config: {"disk_offload": true}`, FP16 in the file); the n-gram rows
+    stay in the page cache.
+  - The context is small because of the weights on the GPU (1.32 GiB, 0.25 more than Qwen3.6) and the prefill
+    activations of the 4 hyper-connection streams (1024-token chunks ran out of memory): 215 MB of KV hold 8673
+    tokens (FP8 QSA cache and FP16 indexer keys, ~12.6 KB per token, plus the Gated DeltaNet states). llama.cpp holds
+    41984 tokens of the same model in the same 2 GB.
 
 ## Intel iGPU without XMX (Meteor Lake)
 
@@ -1151,7 +1171,8 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   experts for decode, async scheduling: chat 16.3-17.0 vs. 6.2-7.9 t/s; prompt processing 4x; 86k vs. 74k tokens),
   generation on the 2 GB MX150 (Pascal; 26B-A4B with CPU experts: 11.1 vs. 7.4 t/s, chat 10.1 vs. 5.4; E2B with MTP:
   chat 33.6 vs. 26.6 t/s, twice the context and, with fast prefill, as fast prompts; Qwen3.6-35B-A3B with CPU
-  experts: chat 13.0-13.1 vs. 7.2 t/s, prompts 1.0-1.25x, the same 24576 tokens), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
+  experts: chat 13.0-13.1 vs. 7.2 t/s, prompts 1.0-1.25x, the same 24576 tokens; Qwen4-35B-A3B: chat 10.9 vs. 5.7-5.9
+  t/s, but prompts 49-50 vs. 60 t/s and 8192 vs. 41984 tokens, so llama.cpp is the T480's default for it), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
   conversations (CPU KV offloading), Qwen4-35B-A3B on the RTX 3090 (chat 205 vs 103 t/s, prompts 7300-7980 vs
   1750-2440 t/s, 129024 vs 262144 tokens of context; with 262144 tokens too, chat 188 t/s, prompts 7260-8060 t/s,

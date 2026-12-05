@@ -6,6 +6,7 @@ on:
       - "vllm-t480/Dockerfile"
       - "vllm-t480/Dockerfile.dockerignore"
       - "vllm-t480/pascal.patch"
+      - "vllm-t480/triton-pascal.patch"
       - "vllm/vllm.patch"
       - "vllm/patches/**"
       - "agx_ai/vllm/patches/*.py"

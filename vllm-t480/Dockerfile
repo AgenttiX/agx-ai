@@ -101,7 +101,8 @@ RUN --mount=type=bind,from=build,source=/dist,target=/dist \
 
 # Triton puts memory-order qualifiers (acq_rel by default) on every atomic, which PTX supports only from sm_70 on, so
 # vLLM's Triton kernels with atomics (e.g. the penalties of the sampler) failed in ptxas. triton-pascal.patch replaces
-# them for sm_6x by plain atomics with membar fences.
+# them for sm_6x by plain atomics with membar fences, and drops the cache eviction hints (eviction_policy=, e.g. in
+# Qwen4Exp's QSA indexer), which also need sm_70.
 COPY vllm-t480/triton-pascal.patch /tmp/triton-pascal.patch
 RUN patch -p1 -d /opt/venv/lib/python3.12/site-packages < /tmp/triton-pascal.patch \
     && rm /tmp/triton-pascal.patch
