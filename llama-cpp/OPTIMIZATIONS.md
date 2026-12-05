@@ -54,7 +54,8 @@ What has given the largest gains, roughly in order:
   slower than f16 with MTP (11.9 vs 19.3 t/s at 32k), and q4_0 with MTP was slower still (11.7 t/s at 32k).
   q8_0 without MTP is kept there only as a long-context variant (98k instead of 70k tokens).
 - **Where q8_0 was chosen:** Qwen3.8-27B (rtx3090: 64k -> 102k context; radeon-vii: 28k -> 47k), Gemma 4 31B (all
-  layers fit), Gemma 4 26B-A4B on radeon-vii and t550, Qwen3.8-Flash-Next. **f16 kept:** Gemma 4 26B-A4B on the
+  layers fit), Gemma 4 26B-A4B on radeon-vii and t550, Qwen3.8-Flash-Next, Qwen4-35B-A3B on the t480 (25 -> 13 KiB per token
+  including the indexer keys, mean KLD 0.008 vs. a noise floor of 0.021, generation within the noise). **f16 kept:** Gemma 4 26B-A4B on the
   RTX 3090 and 3070 (little saving, 14 % slower), t480 (slower).
 - `cache-type-k-draft`/`cache-type-v-draft` for the MTP drafter made no difference (radeon-vii).
 - **Vulkan's `maxStorageBufferRange` caps the context:** each layer's KV cache is one storage buffer, and Turnip
@@ -124,6 +125,13 @@ What has given the largest gains, roughly in order:
   answers are longer than the new prompt tokens (break-even: prompt ≈ 1.1-1.3x the answer, t480).
 - **Very small GPUs:** `override-tensor = ffn_|token_embd|output=CPU` keeps only the attention projections and the
   KV cache on a 2 GB MX150 (t480): a 5.8k-token document in 145 s instead of 412 s CPU-only.
+  For Qwen4-35B-A3B, `hc_|ssm_out` in the same rule moves the hyper-connection mixers (153 MiB) and the Gated
+  DeltaNet output projections (255 MiB) to RAM too, for 0-5 % of tg; the whole Gated DeltaNet layers on the CPU cost
+  ~15 % chat speed.
+- **The non-expert part depends on the quant more than on its size:** Unsloth's UD-Q4_K_XL and UD-Q4_K_S and
+  bartowski's IQ4_XS keep the attention and Gated DeltaNet projections of Qwen4-35B-A3B in Q8_0 (~1380 MiB), while
+  Unsloth's UD-IQ4_XS quantizes them too (1070 MiB); for Qwen3.6 it was the other way round (bartowski IQ4_XS 4-bit,
+  Unsloth Q8_0). Read the tensor types (e.g. with HTTP range requests of the GGUF header) before downloading.
 - **Do not mix CPU and Vulkan layers on an iGPU** (l14): tg 0.17-0.5 t/s.
 - **Op offload cannot use repacked CPU weights:** with a GPU device present, the CPU weights go into a host buffer
   of the GPU backend and are not repacked, so the CPU loses its fast kernels (frame E4B tg 12.7 -> 9.1 t/s, the
@@ -148,6 +156,8 @@ What has given the largest gains, roughly in order:
 - **Large vocabularies make the compute buffer grow with the ubatch:** Qwen3.5's 248k-token vocabulary needs ~1 MiB
   of logits per ubatch token (4B: 128 / 256 / 512 = 128 / 257 / 509 MiB). On the T550, ub 128 freed 130 MiB
   (~4k tokens of context) and was even faster for prompts than 256 (147-151 vs 135 t/s).
+  `llama bench` reserves much more for this than the server: Qwen4-35B-A3B at ub 1024 needed a 1437 MiB compute
+  buffer in `llama bench` and ran out of VRAM on 2 GB, while the server needed ~300 MiB. Measure generation with `-ub 128 -p 0` there and prompts through the server.
 - **Gemma vision encodes an image in one ubatch**, so the ubatch caps the image tokens (ub 512: 512 instead of
   1120 tokens per image). Not seen on the frame (b12723, Vulkan): a 1280x960 image took the same 565 prompt tokens
   with ub 128 and ub 512.
@@ -165,7 +175,8 @@ What has given the largest gains, roughly in order:
   difference.
 - **Not available for Qwen3.6-35B-A3B on Pascal** (MX150, b12843: "Flash Attention over K/V rows not supported,
   set to disabled"): the KV cache stays F16 and the compute buffers grow with the context (32768 tokens did not fit
-  with ub 2048 on 2 GB, 24576 did).
+  with ub 2048 on 2 GB, 24576 did). **Qwen4-35B-A3B** works with flash attention on the same GPU (b12977, "Flash
+  Attention over K/V rows enabled"), so its cache can be q8_0.
 
 ## Speculative decoding (MTP)
 
@@ -182,7 +193,8 @@ What has given the largest gains, roughly in order:
   with 2. Measure the draft length again for each finetune.
 - Gains on GPUs: +18-25 % (radeon-vii Qwen), Gemma 4 31B +40 % with 4. Costs VRAM: the drafter (500-900 MiB) and its
   own compute buffers.
-- **Not always worth it:** slower on the t480 CPU, on the l14 (dense models on the CPU, E4B, Vulkan 26B) and for
+- **Not always worth it:** slower on the t480 CPU (Gemma 4 26B-A4B; Qwen4-35B-A3B with only the attention on the
+  MX150: chat 3.9 vs. 5.3 t/s at 52-55 % acceptance, and it needs the ubatch reduced to 512 for its context), on the l14 (dense models on the CPU, E4B, Vulkan 26B) and for
   Qwen3.8-Flash-Next with the drafter on the CPU (verification selects more distinct experts). Faster on the l14
   CPU 26B (+10-20 %), frame E4B (+6-7 %), t550 E4B (~+50 %), the rtx3070 CPU model (+45 %), l14 Vulkan Qwen3.5-9B
   (+24 % in chat, +7 % at depth).
@@ -376,8 +388,11 @@ What has given the largest gains, roughly in order:
   106 -> 125-129 t/s, E4B 155 -> 275-288 t/s) and generated 3-10 % faster, without GPU hangs.
 - **Pascal (MX150, CUDA 12.8 image), Gemma 4 26B-A4B with only the attention on the GPU (t480):** b12843 was 9-13 %
   faster than b11176 in chat and with a 6.4k-token context (chat tg 4.7 -> 5.3 t/s, pp 60.9 -> 68.6 t/s), and
-  processed a 23k-token prompt at 52.7 instead of 47.5 t/s; the compute buffers grew by 38 MiB. The CUDA 12 images
-  are still `server-cuda-bNNNNN`; the build-tagged images of the newest releases appear some hours after the release.
+  processed a 23k-token prompt at 52.7 instead of 47.5 t/s; the compute buffers grew by 38 MiB.
+- **CUDA 12 images for Pascal are now `server-cuda12-*`** (e.g. `server-cuda12-v1.1.1` = b12977, 2026-12-05); the
+  plain `server-cuda-*` tags of the new releases are CUDA 13, which Pascal (sm_61) and the 580 driver cannot use.
+  The ghcr tag list is paginated: query `/v2/ggml-org/llama.cpp/tags/list?n=1000&last=<tag>` with an anonymous
+  token. The build-tagged images of the newest releases appear some hours after the release.
 - **Build-tagged images exist only for some builds:** e.g. `server-vulkan-b12282` and `server-vulkan-b12723` (amd64
   and arm64), but not b12283, b12290, b12400, b12500, b12600, b12650, b12700-b12722 or b12724-b12730 (checked
   2026-11-26 with `podman manifest inspect`). Pin a tag when the wanted build has one, or else the digest; the

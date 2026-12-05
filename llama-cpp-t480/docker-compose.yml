@@ -4,8 +4,9 @@ services:
   llama-cpp:
     # The MX150 is a Pascal GPU (GP108, compute capability 6.1). CUDA 13 dropped Pascal, and the NVIDIA 580 driver,
     # the last one that supports it, provides only CUDA 13.0, so the server-cuda13 image cannot be used.
-    # This image uses CUDA 12.8, which the 580 driver runs natively.
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b12843
+    # The server-cuda12 images use CUDA 12.8, which the 580 driver runs natively (the plain server-cuda tags of the new
+    # releases are CUDA 13). v1.1.1 = build b12977, which supports Qwen4 (qwen4exp).
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda12-v1.1.1
     container_name: llama-cpp
     env_file:
       - path: ../llama-cpp/llama-cpp.env

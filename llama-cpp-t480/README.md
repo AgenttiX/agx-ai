@@ -1,35 +1,40 @@
 # llama.cpp on the ThinkPad T480
 
-Runs Gemma 4 26B-A4B QAT (the default of this preset) and Qwen3.6-35B-A3B with llama.cpp on the ThinkPad T480 (Kubuntu 26.04.1 LTS):
+Runs Qwen4-35B-A3B (the default of this preset) and Gemma 4 26B-A4B QAT with llama.cpp on the ThinkPad T480 (Kubuntu 26.04.1 LTS):
 Intel Core i7-8550U (4 cores, 8 threads, Kaby Lake R), Intel UHD Graphics 620, 32 GB DDR4-2400 (dual channel),
 NVIDIA GeForce MX150 (2 GB GDDR5, Pascal GP108, PCIe 3.0 x4, driver 580 / CUDA 13.0).
 The model runs on the CPU, and the MX150 is used for the attention and for prompt processing.
 
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| `google/gemma-4-26b-a4b-qat`: [unsloth/gemma-4-26B-A4B-it-qat-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF) UD-Q4_K_XL, no MTP | 26624 | 1879 MiB peak | ~15.6 GB (14 GB of it page cache) | chat 5.4 t/s, 4.8 t/s at 16k tokens of context | 83 t/s (4k-token prompt), 52 t/s (25k) | Vision encoder on the CPU: ~100 s for a 1280x960 image, ~22 s for a small one. For short prompts, `no-host` generates faster, see [below](#when-this-configuration-is-faster) |
-| `qwen/qwen3.6-35b-a3b`: [bartowski/Qwen_Qwen3.6-35B-A3B-GGUF](https://huggingface.co/bartowski/Qwen_Qwen3.6-35B-A3B-GGUF) IQ4_XS, no MTP, loaded on request | 24576 | 1864 MiB peak | ~20 GB (the memory-mapped GGUF) | chat 7.2 t/s, 6.8 / 6.6 t/s at 6.4k / 14k tokens | 94 t/s (2.3k), 98 t/s (6.4k), 87 t/s (14k), 86 t/s (23k) | **vLLM generates 1.8 times as fast** ([`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b): chat 13.0-13.1 t/s) and processes prompts 1.0-1.25 times as fast, with as many tokens of context (24576 since 2026-12-03); [below](#qwen36-35b-a3b-2026-12-01) |
+| `qwen/qwen4-35b-a3b`: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) UD-IQ4_XS, q8_0 KV cache, no MTP | 24576 | 1872 MiB peak | ~6 GB + ~20 GB page cache (the memory-mapped GGUFs, 32 GB with the n-gram table) | chat 5.7 t/s, 5.3 / 4.6 t/s at 6.4k / 16k tokens | 71 t/s (6.4k), 64 t/s (16k), 68 t/s (23k) | Vision encoder on the CPU: ~99 s for a 1280x960 image. vLLM does not support Qwen4 yet. [Below](#qwen4-35b-a3b-2026-12-05) |
+| `google/gemma-4-26b-a4b-qat`: [unsloth/gemma-4-26B-A4B-it-qat-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF) UD-Q4_K_XL, no MTP, loaded on request (measured with b12843) | 26624 | 1879 MiB peak | ~15.6 GB (14 GB of it page cache) | chat 5.4 t/s, 4.8 t/s at 16k tokens of context | 83 t/s (4k-token prompt), 52 t/s (25k) | Vision encoder on the CPU: ~100 s for a 1280x960 image, ~22 s for a small one. For short prompts, `no-host` generates faster, see [below](#when-this-configuration-is-faster) |
+| `qwen/qwen3.6-35b-a3b`: [bartowski/Qwen_Qwen3.6-35B-A3B-GGUF](https://huggingface.co/bartowski/Qwen_Qwen3.6-35B-A3B-GGUF) IQ4_XS, no MTP (b12843) | 24576 | 1864 MiB peak | ~20 GB (the memory-mapped GGUF) | chat 7.2 t/s, 6.8 / 6.6 t/s at 6.4k / 14k tokens | 94 t/s (2.3k), 98 t/s (6.4k), 87 t/s (14k), 86 t/s (23k) | Removed from the preset on 2026-12-05 (superseded by Qwen4). **vLLM generates 1.8 times as fast** ([`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b): chat 13.0-13.1 t/s) and processes prompts 1.0-1.25 times as fast, with as many tokens of context (24576 since 2026-12-03); [below](#qwen36-35b-a3b-2026-12-01) |
 
-Since 2026-12-01, the laptop runs [`../vllm-t480`](../vllm-t480/README.md) instead (Qwen3.6-35B-A3B by default),
-and this configuration is the alternative for more context or images. Build b12843 (`server-cuda-b12843`, 2026-11-29). vLLM, built for Pascal in [`../vllm-t480`](../vllm-t480/README.md),
+From 2026-12-01 to 2026-12-05, the laptop ran [`../vllm-t480`](../vllm-t480/README.md) instead (Qwen3.6-35B-A3B by
+default). Since 2026-12-05, it runs this configuration with Qwen4-35B-A3B, which vLLM does not support yet
+(build b12977, `server-cuda12-v1.1.1`). vLLM, built for Pascal in [`../vllm-t480`](../vllm-t480/README.md),
 generates 26B-A4B 1.5-1.9 times as fast (11.1 t/s, chat 10.1 t/s, with the experts on the CPU for decode) but holds
 only 16384 tokens of context, and processes 4k-token prompts ~6 % slower (78.3 t/s, 2026-12-01).
 
 - [docker-compose.yml](docker-compose.yml): the container
 - [`../llama-cpp/config.ini`](../llama-cpp/config.ini): server-wide settings
-- [preset.ini](preset.ini): the models and their settings (Gemma 4 26B-A4B is loaded on startup, Qwen3.6-35B-A3B
+- [preset.ini](preset.ini): the models and their settings (Qwen4-35B-A3B is loaded on startup, Gemma 4 26B-A4B
   when a request names it; only one fits at a time)
 
 ## Setup
 ```sh
 docker compose up -d
 ```
-- The model is downloaded from Hugging Face on the first start (~15 GB with the vision encoder).
-- The image is `server-cuda-bNNNNN` (CUDA 12.8), not `server-cuda13`: CUDA 13 dropped Pascal, and the NVIDIA 580 driver,
+- The model is downloaded from Hugging Face on the first start (Qwen4: ~33 GB with the vision encoder; Gemma: ~15 GB
+  on its first request).
+- Stop [`../vllm-t480`](../vllm-t480/README.md) first, as it uses the same port.
+- The image is `server-cuda12-*` (CUDA 12.8), not the plain `server-cuda-*` or `server-cuda13` tags: CUDA 13 dropped Pascal, and the NVIDIA 580 driver,
   the last one that supports the MX150, provides only CUDA 13.0.
 - The image has no native kernels for the MX150 (sm_61), so the CUDA driver JIT-compiles them from PTX on first use.
   They are cached in the `cuda-cache` volume (~50 MB), so only the first start after an image update is slow.
-- Loading takes ~1.5 min. The llama-server process uses ~15.6 GB of RAM (14 GB of it the memory-mapped weights)
+- Loading takes ~1.5 min. With Gemma, the llama-server process uses ~15.6 GB of RAM (14 GB of it the memory-mapped weights);
+  with Qwen4, ~6 GB plus ~20 GB of page cache
   and ~1.7-1.8 GB of VRAM, so only one model fits at a time (`models-max = 1` in [`../llama-cpp/config.ini`](../llama-cpp/config.ini)).
 - The MX150 must not be used by other programs (e.g. games through PRIME offload) while the model is loaded.
 
@@ -89,6 +94,86 @@ The 26B-A4B weights (13.3 GiB) do not fit in the 2 GB of the MX150, so they are 
   off on this CPU, as verifying the draft tokens costs about as much as it saves (MTP vs. none, draft acceptance
   58-71 %): CPU only 7.3 vs. 8.3 t/s, all weights in RAM (host buffer) 4.9 vs. 4.7 t/s with a short prompt,
   but 3.0 vs. 3.4 t/s after a long one.
+
+## Qwen4-35B-A3B (2026-12-05)
+
+Qwen4-35B-A3B (`qwen4exp`: 30 Gated DeltaNet and 10 sparse-attention layers with an indexer, 4-branch
+hyper-connections, an n-gram embedding table and an MTP layer) is the default since 2026-12-05. It needs b12977
+(`server-cuda12-v1.1.1`); the CUDA 12 images are now tagged `server-cuda12-*`, as the plain `server-cuda-*` tags of
+the new releases are CUDA 13.
+
+**GGUF.** The non-expert weights decide what fits, as in [Qwen3.6](#qwen36-35b-a3b-2026-12-01), but this time the
+other way round: Unsloth's UD-IQ4_XS keeps them 4-bit (1070 MiB), while UD-Q4_K_XL, UD-Q4_K_S and bartowski's IQ4_XS
+keep the attention and Gated DeltaNet projections in Q8_0 (~1380 MiB). UD-IQ4_XS is 32 GB in two files: 20.5 GB of
+weights (17 GB experts) and the 11.5 GB n-gram embedding table, which stays in RAM (`token_embd` rule) and is read
+from the page cache only for the n-grams in use.
+
+**Flash attention works** for Qwen4 on Pascal ("Flash Attention over K/V rows enabled"), unlike for Qwen3.6, so the
+KV cache can be q8_0. The cache takes 25 KiB per token in f16 (KV 20 + indexer keys 5) and 13.3 KiB in q8_0, the
+Gated DeltaNet state 63 MiB, and the compute buffers ~300 MiB with ub 1024 and ~600 MiB with ub 2048.
+
+Placement and settings, `bench_http.py` through a test server (ctx 8192, ub 1024, f16 KV unless noted;
+the code context is 6.4k tokens; the first base run was a fast outlier, so it was repeated):
+
+| Variant | GPU weights | Chat tg | Code 6.4k: pp / tg | Peak VRAM | Decision |
+|---|---|---|---|---|---|
+| Base: `ffn_\|token_embd\|output=CPU` | 1167 MiB | 6.3, 5.5 (repeat) | 56.1 / 5.8, 49.3 / 5.4 | 1848 MiB | |
+| + `hc_` (hyper-connection mixers) in RAM | 1014 MiB | 5.5 | 50.2 / 5.1 | 1696 MiB | Adopted |
+| + `ssm_out` (Gated DeltaNet output projections) in RAM | 912 MiB | 5.2 | 50.0 / 5.1 | | Adopted with `hc_` |
+| All Gated DeltaNet weights in RAM | | 4.7 | 52.1 / 4.8 | 1098 MiB | Rejected (-15 % chat) |
+| q8_0 KV | 1167 MiB | 5.5 | 51.0 / 5.1 | | Adopted |
+| **`hc_` + `ssm_out` in RAM, q8_0 KV, ub 2048, ctx 16384** | 759 MiB | 5.3 | **65.0** / 5.0 | 1766 MiB | Adopted (14.8k-token prompt: 73.9 t/s) |
+| The same with MTP 2 (ub 512, as 2048 did not fit) | 780 MiB | 3.9 (acceptance 52 %) | / 4.2 (55 %) | | Rejected |
+
+`llama bench` generation (`-ub 128 -p 0 -n 64 -r 4`, as `llama bench` reserves the logits of a whole ubatch with the
+248k vocabulary and ran out of VRAM with ub 1024), in t/s at depth 0 / 4096:
+
+| Variant | tg |
+|---|---|
+| Base (three runs) | 6.06 / 5.72, 6.32 / 5.87, 6.69 / 5.71 |
+| `hc_` in RAM | 5.97 / 5.74 |
+| `ssm_out` in RAM | 5.73 / 5.53 |
+| `hc_` + `ssm_out` in RAM | 5.97 / 5.55 |
+| q8_0 KV | 6.13 / 5.55 |
+| All Gated DeltaNet weights in RAM | 5.40 / 5.09 |
+| Base with 8 threads | 5.54 / 5.14 |
+
+- Moving `hc_` and `ssm_out` to RAM frees 408 MiB for 0-5 % of generation speed, which pays for ubatch 2048
+  (+30 % prompt speed) and the context.
+- **Quality** (`quality_http.py --tests retrieval --depth 12000 --logprobs 20`, 13.4k-token context, 44 questions):
+
+| Run | Retrieval | Mean KLD | 99 % KLD | First token KLD | Top-token flips |
+|---|---|---|---|---|---|
+| f16 KV, ub 1024 (reference) | 42/44 | | | | |
+| f16 KV, ub 512 (noise floor) | 43/44 | 0.0206 | 0.370 | 0.0125 | 1 of 247 |
+| q8_0 KV, ub 2048 (the preset) | 43/44 | 0.0083 | 0.202 | 0.0078 | 1 of 247 |
+
+  The q8_0 cache is within the noise floor. Qwen3.6 had 41/44 with the same questions.
+- **Context:** with q8_0 and ub 2048, ctx 24576 loads with 1794 MiB and peaks at 1872 MiB with a 23k-token prompt
+  (68.2 t/s), ~86 MiB below the ~1958 MiB usable, like Gemma's 26624. ub 1024 would leave ~300 MiB for ~20k more tokens
+  at ~25 % slower prompts (a commented-out alternative in the preset, not measured).
+- Final run (production container, `--tests generation prompt chat depth edit image --repeat 2 --depth 6400 16000
+  --prompt-tokens 23076`): generation 6.3 t/s, 23k-token prompt 68.4 t/s, chat 5.7 t/s (5.7-5.8), 6.4k code context
+  pp 71.0 / tg 5.3 t/s, 16k code context pp 63.7 / tg 4.6 t/s, edit pp 67.5 / tg 5.5 t/s, a 1280x960 image (1231
+  tokens) 99 s with the vision encoder on the CPU, peak VRAM 1872 MiB, no errors in the log.
+- Compared with Qwen3.6-35B-A3B on llama.cpp (bartowski IQ4_XS, [below](#qwen36-35b-a3b-2026-12-01)): chat 5.7 vs.
+  7.2 t/s and prompts 68-71 vs. 86-98 t/s (probably the additional hyper-connection and indexer work per token and
+  per ubatch), at the same 24576 tokens of context. Qwen3.6 was removed from the preset.
+
+Commands (test server on port 9933 with a copy of the preset; `llama bench` in a fresh container):
+```sh
+DOCKER_ARGS="--gpus all -v llama-cpp-t480_cuda-cache:/root/.nv -e CUDA_CACHE_MAXSIZE=4294967296" \
+  uv run -m agx_ai.benchmark.llama_cpp.test_server ghcr.io/ggml-org/llama.cpp:server-cuda12-v1.1.1 \
+  preset-copy.ini llama-cpp/config.ini llama-cpp/llama-cpp.env
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
+  --tests generation prompt chat depth edit image --repeat 2 --depth 6400 16000 --prompt-tokens 23076 --label "..."
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+  --tests retrieval --depth 12000 --logprobs 20 --label "..." --reference "<label of the f16 run>"
+uv run -m agx_ai.benchmark.llama_cpp.bench_container --url http://localhost:9 \
+  --image ghcr.io/ggml-org/llama.cpp:server-cuda12-v1.1.1 --docker-arg=--gpus=all \
+  --model /root/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/<rev>/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
+  -- -ngl 99 -fa 1 -ot "ffn_|token_embd|output|hc_|ssm_out=CPU" -ub 128 -t 4 -p 0 -n 64 -r 4 -d 0,4096
+```
 
 ## Update to b12843 (2026-11-30)
 The image was pinned to `server-cuda-b12843`, the newest CUDA 12 image (the `server-cuda-b12844` to `b12847` images
