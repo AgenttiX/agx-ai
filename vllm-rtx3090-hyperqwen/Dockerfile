@@ -5,7 +5,7 @@
 # int4_per_token_head KV cache (pthfa-int4/), for twice the context: PTH_KV_DTYPE=int4_per_token_head (with PTH_FA=1)
 # selects it in the launcher; unset, the KV cache stays int8_per_token_head. See README.md.
 # The build context is the root of the repository (Dockerfile.dockerignore), as cpu_vision.py is in agx_ai/vllm/hyperqwen.
-FROM ghcr.io/syv-ai/hyperqwen@sha256:68557954f5700e3bbdab37e0e310b83adc42e2cd20ddcd71e46b5690ca92f71e
+FROM ghcr.io/syv-ai/hyperqwen@sha256:ba8e7cccd6f3284b1450d5b3c8f09a23ceef8553714a865d40d8245b70d8f426
 
 COPY agx_ai/vllm/hyperqwen/cpu_vision.py /app/venv/lib/python3.12/site-packages/vllm/model_executor/models/qwen3_vl_cpu_vision.py
 COPY vllm-rtx3090-hyperqwen/hyperqwen-vision.patch /tmp/
