@@ -1,8 +1,8 @@
 # vllm serve --config for Qwen4-35B-A3B with 1048576 tokens of context (the model's maximum) on the RTX 3090 of agx-z2e,
 # with the routed experts of layers 0-28 on the Radeon VII (rvii_experts/README.md), with the image of this directory
 # (vllm/vllm-openai:qwen4 + qwen4.patch); the default of docker-compose.yml. config-qwen4-35b-a3b.yaml with 11.3 GB
-# more KV cache in the VRAM of the 29 layers' experts. Chat 169 t/s and prompts 4000-4100 t/s (3330 t/s over a
-# 1M-token prompt, 5.2 min), 18 % and 45 % slower than with 129024 tokens. Measurements: README.md
+# more KV cache in the VRAM of the 29 layers' experts. Chat 168 t/s and prompts 5630-5690 t/s (4490 t/s over a
+# 1M-token prompt, 3.9 min), 18 % and 25 % slower than with 129024 tokens. Measurements: README.md
 #   docker compose up -d
 # Each layer on the Radeon VII costs ~0.7 % of generation and ~1.5 % of prompt processing.
 # The layers on the Radeon VII, for both services of docker-compose.yml:
@@ -34,9 +34,18 @@ kv-cache-dtype: fp8
 # Prefill chunks of two prefix-cache blocks (2304 tokens, see mamba-ssm-cache-dtype; the worker's Q4R_PF_MAXT): the
 # Radeon VII takes ~10 % less time per token than with 1152 (prompts 3940-4030 instead of 3710-3810 t/s with 30
 # layers), for ~280 MiB, paid for by one layer more on the Radeon VII. With 1152 and 28 layers: 3840-3920 t/s.
+# With the micro-batches below, two of 1152 tokens, one per prefill slot of the worker.
 max-num-batched-tokens: 2304
 # One request at a time, like llama.cpp: each one more would need its own KV cache.
 max-num-seqs: 1
+# Prompts: each chunk in two micro-batches, so that the RTX 3090 computes the attention of one while the Radeon VII
+# computes the experts of the other (dbo-schedule offload-overlap of qwen4.patch, README.md): prompts 5630-5690
+# instead of 4000-4100 t/s, 4490 instead of 3330 t/s over a 1M-token prompt, the same memory and quality. Chunks of at
+# least 1024 tokens; never in decode, which has nothing to overlap.
+enable-dbo: true
+dbo-schedule: offload-overlap
+dbo-prefill-token-threshold: 1024
+dbo-decode-token-threshold: 1000000
 # The Gated DeltaNet state in FP16 instead of the checkpoint's FP32 (mamba_ssm_dtype): +20 % of KV tokens in the same
 # memory (135498-136784 instead of 112581), as the attention blocks are sized to hold one state (1152 instead of 2176
 # tokens, so shorter prompts are reused too). Retrieval quality within the noise (mean KLD 0.011, README.md).

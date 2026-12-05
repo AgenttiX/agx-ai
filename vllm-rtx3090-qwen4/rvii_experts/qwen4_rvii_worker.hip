@@ -664,7 +664,7 @@ struct Prefill {
   int* pos_h = nullptr;
   PfItem* items_h = nullptr;
   unsigned* clamped = nullptr;   // [1] in VRAM
-  int64_t last = 0;
+  int64_t last[Q4R_PF_SLOTS] = {};  // the last served seq of each slot
   long n_req = 0, n_bad = 0;
   double busy_s = 0, t_stat = 0;
   long stat_pairs = 0, stat_req = 0, stat_experts = 0, stat_tokens = 0;
@@ -672,14 +672,16 @@ struct Prefill {
   static constexpr int MAX_ITEMS = (CBI + 1) * (Q4R_PF_MAXT * TOPK / PF_TT + E);
   static_assert(PF_TD == PF_TT, "the down items are the gate/up items of one column block");
 
-  int64_t* req_seq() const { return reinterpret_cast<int64_t*>(shm + Q4R_PF); }
-  int64_t* resp_seq() const { return reinterpret_cast<int64_t*>(shm + Q4R_PF_RESP); }
+  // The offset of slot s's field (the Q4R_PF_* offsets are those of slot 0).
+  static size_t at(int s, size_t off) { return off + size_t(s) * Q4R_PF_SLOT_BYTES; }
+  int64_t* req_seq(int s) const { return reinterpret_cast<int64_t*>(shm + at(s, Q4R_PF)); }
+  int64_t* resp_seq(int s) const { return reinterpret_cast<int64_t*>(shm + at(s, Q4R_PF_RESP)); }
 
   void init(uint8_t* segment, const uint8_t* weights, const int16_t* m) {
     shm = segment;
     w = weights;
     map = m;
-    last = __atomic_load_n(req_seq(), __ATOMIC_ACQUIRE);
+    for (int s = 0; s < Q4R_PF_SLOTS; ++s) last[s] = __atomic_load_n(req_seq(s), __ATOMIC_ACQUIRE);
     CK(hipStreamCreateWithFlags(&st, hipStreamNonBlocking));
     constexpr size_t P = size_t(Q4R_PF_MAXT) * TOPK;
     static_assert(size_t(PF_PAIRS) * I >= size_t(Q4R_PF_MAXT) * H, "act holds the BF16 y");
@@ -698,21 +700,26 @@ struct Prefill {
     CK(hipMemset(clamped, 0, sizeof(unsigned)));
   }
 
-  void answer(int64_t seq) {
+  void answer(int sl, int64_t seq) {
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    __atomic_store_n(resp_seq(), seq, __ATOMIC_RELEASE);
+    __atomic_store_n(resp_seq(sl), seq, __ATOMIC_RELEASE);
   }
 
-  // Serves a request if there is one; returns whether it did.
+  // Serves a request if there is one (the pending slot with the lowest seq); returns whether it did.
   bool poll() {
-    const int64_t seq = __atomic_load_n(req_seq(), __ATOMIC_ACQUIRE);
-    if (seq == last || seq == 0) return false;
-    last = seq;
+    int sl = -1;
+    int64_t seq = 0;
+    for (int s = 0; s < Q4R_PF_SLOTS; ++s) {
+      const int64_t q = __atomic_load_n(req_seq(s), __ATOMIC_ACQUIRE);
+      if (q != last[s] && q != 0 && (sl < 0 || q < seq)) sl = s, seq = q;
+    }
+    if (sl < 0) return false;
+    last[sl] = seq;
     const double t0 = now_s();
-    const int T = *reinterpret_cast<const int32_t*>(shm + Q4R_PF + 8);
-    const int layer = *reinterpret_cast<const int32_t*>(shm + Q4R_PF + 12);
-    const int32_t* ids = reinterpret_cast<const int32_t*>(shm + Q4R_PF_IDS);
-    const float* wts = reinterpret_cast<const float*>(shm + Q4R_PF_W);
+    const int T = *reinterpret_cast<const int32_t*>(shm + at(sl, Q4R_PF) + 8);
+    const int layer = *reinterpret_cast<const int32_t*>(shm + at(sl, Q4R_PF) + 12);
+    const int32_t* ids = reinterpret_cast<const int32_t*>(shm + at(sl, Q4R_PF_IDS));
+    const float* wts = reinterpret_cast<const float*>(shm + at(sl, Q4R_PF_W));
     bool bad = T < 1 || T > Q4R_PF_MAXT || layer < 0 || layer >= L;
     // The pairs grouped by expert (a counting sort).
     int start[E + 1] = {0};
@@ -725,8 +732,8 @@ struct Prefill {
     }
     if (bad) {
       if (n_bad++ < 10) fprintf(stderr, "q4rvii: invalid prefill request seq %lld (T %d layer %d)\n", (long long)seq, T, layer);
-      std::memset(shm + Q4R_PF_Y, 0, sizeof(uint16_t) * H * (T >= 1 && T <= Q4R_PF_MAXT ? T : 0));
-      answer(seq);
+      std::memset(shm + at(sl, Q4R_PF_Y), 0, sizeof(uint16_t) * H * (T >= 1 && T <= Q4R_PF_MAXT ? T : 0));
+      answer(sl, seq);
       return true;
     }
     for (int e = 0; e < E; ++e) start[e + 1] += start[e];
@@ -742,7 +749,7 @@ struct Prefill {
       }
     }
     // x (BF16) into ypair's memory, then to FP16 in pair order.
-    CK(hipMemcpyAsync(ypair, shm + Q4R_PF_X, sizeof(uint16_t) * T * H, hipMemcpyHostToDevice, st));
+    CK(hipMemcpyAsync(ypair, shm + at(sl, Q4R_PF_X), sizeof(uint16_t) * T * H, hipMemcpyHostToDevice, st));
     CK(hipMemcpyAsync(tok, tok_h, sizeof(int) * pairs, hipMemcpyHostToDevice, st));
     CK(hipMemcpyAsync(wt, wt_h, sizeof(float) * pairs, hipMemcpyHostToDevice, st));
     CK(hipMemcpyAsync(pos, pos_h, sizeof(int) * n, hipMemcpyHostToDevice, st));
@@ -762,9 +769,9 @@ struct Prefill {
     k_pf_gu<PF_TT><<<nitems, 64, 0, st>>>(w, x16, items, tok, act, clamped);
     k_pf_dn<PF_TD><<<ndn * CBH, 64, 0, st>>>(w, reinterpret_cast<const uint32_t*>(act), items + nitems, ypair);
     k_pf_out<<<(T * H / 4 + 255) / 256, 256, 0, st>>>(ypair, pos, wt, T, reinterpret_cast<uint2*>(act));
-    CK(hipMemcpyAsync(shm + Q4R_PF_Y, act, sizeof(uint16_t) * T * H, hipMemcpyDeviceToHost, st));
+    CK(hipMemcpyAsync(shm + at(sl, Q4R_PF_Y), act, sizeof(uint16_t) * T * H, hipMemcpyDeviceToHost, st));
     CK(hipStreamSynchronize(st));
-    answer(seq);
+    answer(sl, seq);
     const double dt = now_s() - t0;
     busy_s += dt;
     ++n_req;

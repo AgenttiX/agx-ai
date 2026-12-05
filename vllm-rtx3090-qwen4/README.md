@@ -4,7 +4,7 @@
 |---|---|---|---|---|---|---|
 | [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with the MTP drafter's experts in int4 and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 2 | 129024 | 21216 MiB peak with a 127524-token prompt (23506 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 205 t/s, 201-207 t/s at 6.4-100k, edits 260 t/s | 7300-7980 t/s at 6.4-128k | Twice as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
 | The same with the routed experts of layers 0-3 on the Radeon VII ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21282 MiB peak with a 260644-token prompt (23580 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker | ~45 GB | chat 189 t/s, 189-195 t/s at 6.4-100k, edits 247 t/s | 6490-6930 t/s at 6.4-260k | Not together with Flash-Next's `rvii-experts`; 1.8 times as fast as llama.cpp with the same context |
-| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII and prefill chunks of 2304 tokens ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21078 MiB peak with a 1047076-token prompt (23374 MiB with the desktop); Radeon VII: 11.2 GiB of experts | ~45 GB | chat 169 t/s, 169-171 t/s at 6.4-100k, edits 221 t/s | 4000-4100 t/s at 6.4-100k, 3330 t/s over the 1M-token prompt | The model's maximum context, 4 times llama.cpp's, at 1.6 times its speed |
+| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21076 MiB peak with a 1047076-token prompt (23381 MiB with the desktop); Radeon VII: 11.2 GiB of experts | ~45 GB | chat 168 t/s, 162-177 t/s at 6.4-100k, edits 218 t/s | 5630-5690 t/s at 6.4-100k, 4490 t/s over the 1M-token prompt (3.9 min) | The model's maximum context, 4 times llama.cpp's, at 1.6 times its generation speed and 2.9 times its prompt speed |
 | The same with int8 mixing projections of the hyper-connections and the experts of 3 layers in pinned RAM ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml)) | 262144 | 21308 MiB peak with a 260644-token prompt (23604 MiB with the desktop) | ~47 GB | chat 150 t/s, 146-155 t/s at 6.4-100k, edits 192 t/s | 5240-5670 t/s at 6.4-260k | For when the Radeon VII is busy; 1.5 times as fast as llama.cpp with the same context |
 
 Files:
@@ -86,6 +86,8 @@ Problems of the `qwen4` image on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` 
    rebinds the parameter's data but keeps its UVA marker (`model_loader/utils.py`, from `vllm.patch`).
 7. The routed experts of the layers in `QWEN4_RVII_LAYERS` on the Radeon VII (`rvii.py`, the custom op
    `qwen4_rvii_moe` in the MoE block): see [`rvii_experts/README.md`](rvii_experts/README.md#how-it-works).
+8. `dbo-schedule: offload-overlap`: micro-batches that keep both GPUs busy in prefill, see
+   [Both GPUs at once](#both-gpus-at-once-2026-12-05-late-night).
 
 ## Checkpoint
 
@@ -257,7 +259,7 @@ Speed and memory (the prompt `max-model-len - 1500` tokens, unless noted):
   the copy kernel with volatile loads (6.7 ms per response of 1152 tokens instead of 0.19 ms); the worker first launched
   the down projection per expert (14.5 instead of 6.4 ms).
 - **Context:** the model's maximum, 1048576 tokens, needs ~12.3 KB of KV cache per token (FP8 QSA layers, the GDN
-  state per block); 29-30 layers free enough (see below). A 1M-token prompt takes 5.2 min.
+  state per block); 29-30 layers free enough (see below). A 1M-token prompt takes 3.9 min (see the micro-batches below).
 - The worker loads the layers of `QWEN4_RVII_LAYERS` (0.39 GiB each; the measurements above had all 40 loaded, 16.9
   of 17.2 GB with the prefill buffers of 2304 tokens). The `rvii` variants and Flash-Next's `rvii-experts` exclude
   each other (the latter fills the Radeon VII).
@@ -292,13 +294,43 @@ denormals: flushed by `v_dot2_f32_f16`; the magic number 1024: correct, but gate
 2.4 instead of 1.65 ms, with 86 VGPRs or more accumulators per group). In decode, the latency (1 token 47 µs, 3
 tokens 99 µs, p99 54 and 112 µs) is bound by the experts' weights, as in Flash-Next's worker.
 
+## Both GPUs at once (2026-12-05, late night)
+
+In prefill, the RTX 3090 waited for the Radeon VII in each of the 29 layers (the worker's ~11.7 ms per 2304-token
+chunk and layer, about half of a chunk's time). `qwen4.patch` adds `dbo-schedule: offload-overlap` to vLLM's dual
+batch overlap (model runner v2, `enable-dbo`): each chunk of at least `dbo-prefill-token-threshold` tokens runs as
+two micro-batches on one CUDA stream, in the runner's two threads, which hand over at the MoE op of each layer on the
+Radeon VII. The op commits its micro-batch's request (each into its own prefill slot of the worker, protocol version
+2) and yields, so the RTX 3090 computes the other micro-batch's attention and shared expert while the Radeon VII
+computes the experts. Unlike vLLM's other schedules, there is no all-to-all and no second workspace, so the memory
+is the same. vLLM refused DBO for hybrid models and Qwen4's PLE and QSA; the patch allows it for this schedule:
+
+- The Gated DeltaNet and PLE short-conv states of a request split between the micro-batches use the state slots of
+  the whole batch: the first micro-batch writes the state of its part, the second continues from it. Without that,
+  the first one's own sequence length selected a block that the prefix-caching align mode had not allocated (the null
+  block), and the PLE short conv skipped it: retrieval KLD 0.053 instead of 0.013, found by dumping the hidden states
+  of each layer against a run with chunks of 1152 tokens (the same split).
+- Per-micro-batch rows in the batch-wide buffers: the PLE n-gram prefetch (pinned and GPU) and the hidden states for
+  the MTP drafter (without that, the drafter of the first micro-batch read the second one's states: edits at 71 %
+  instead of 89 % acceptance); the n-gram context of a request that started in the first micro-batch.
+
+The 1M configuration (layers 0-28 on the Radeon VII, the prompt 1047076 tokens; quality as above, MTP off, 80000
+tokens, against the same reference):
+
+| Variant | Chat | Code context 6.4k / 32k / 100k | Edits | Prompts | Peak VRAM, server / total | Mean KLD | Changed top tokens | Correct |
+|---|---|---|---|---|---|---|---|---|
+| Without micro-batches (above) | 169 t/s | 169 / 171 / 170 t/s | 221 t/s | 4000-4190 t/s; 3330 t/s over 1047076 tokens | 21078 / 23374 MiB | 0.0134 | 14 | 160 |
+| **Two micro-batches of 1152 tokens** | **168 t/s** | **177 / 167 / 162 t/s** | **218 t/s** | **5630-5690 t/s; 4490 t/s over 1047076 tokens** | **21076 / 23381 MiB** | **0.0139** | **13** | **162** |
+
+Prompts +35-40 % at the same memory and quality; generation is unchanged (decode runs as one batch, as
+`dbo-decode-token-threshold` is never reached).
+
 ## Not tried
 
 - Splitting a layer's experts between the RTX 3090 and the Radeon VII, so that both compute in parallel (the
   round trip alone takes about as long as the RTX 3090's own experts of a layer in decode).
-- Overlapping the Radeon VII's prefill with the RTX 3090's: two micro-batches per chunk, so that the RTX 3090
-  computes the attention of one while the Radeon VII computes the experts of the other (the Radeon VII takes about half
-  of the time of a chunk); this needs changes to vLLM's model runner.
+- The micro-batches with the 262k configuration (4 layers on the Radeon VII, less to overlap), and chunks of 4608
+  tokens as two micro-batches of 2304 (the worker's time per token falls ~10 % again, for ~560 MiB of activations).
 - The MTP layer's experts on the Radeon VII (0.39 GiB like a layer, but two round trips per step).
 - The PLE table on disk (`engram-config: {"disk_offload": true}`) instead of pinned RAM, to free ~41 GB of RAM.
 - More than one request at a time.

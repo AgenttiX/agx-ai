@@ -17,7 +17,7 @@
 
 #define Q4R_SHM_NAME "/qwen4-rvii"  // shm_open name, i.e. /dev/shm/qwen4-rvii
 #define Q4R_MAGIC 0x4949565234345751ULL  // "QW44RVII" in little endian
-#define Q4R_VERSION 1
+#define Q4R_VERSION 2  // 2: two prefill slots
 
 #define Q4R_L 40     // layers
 #define Q4R_E 256    // routed experts per layer
@@ -55,13 +55,18 @@ struct Q4rHeader {
 // Decode response: the worker's kernel writes y, then seq = the request's seq (release).
 #define Q4R_RESP (Q4R_REQ_X + 4 * Q4R_MAXT * Q4R_H)             // int64 seq
 #define Q4R_RESP_Y (Q4R_RESP + 64)                              // float y[MAXT][H]
-// Prefill request (1 < T <= Q4R_PF_MAXT tokens), the same order of writes.
+// Prefill requests (1 <= T <= Q4R_PF_MAXT tokens; T <= Q4R_MAXT only from micro-batches), the same order of writes,
+// in Q4R_PF_SLOTS slots: vLLM's two micro-batches of a chunk (dual batch overlap) use one each, so that the RTX 3090
+// computes the attention of one while the Radeon VII computes the experts of the other. The worker serves the pending
+// slot with the lowest seq first. The offsets below are those of slot 0; slot s is Q4R_PF_SLOT_BYTES * s further.
+#define Q4R_PF_SLOTS 2
 #define Q4R_PF (Q4R_RESP_Y + 4 * Q4R_MAXT * Q4R_H + 4096)       // int64 seq, int32 T, int32 layer
 #define Q4R_PF_IDS (Q4R_PF + 4096)                              // int32 ids[PF_MAXT][TOPK]
 #define Q4R_PF_W (Q4R_PF_IDS + 4 * Q4R_PF_MAXT * Q4R_TOPK)       // float w[PF_MAXT][TOPK]
 #define Q4R_PF_X (Q4R_PF_W + 4 * Q4R_PF_MAXT * Q4R_TOPK)         // bf16 x[PF_MAXT][H]
 #define Q4R_PF_RESP (Q4R_PF_X + 2 * Q4R_PF_MAXT * Q4R_H)         // int64 seq
 #define Q4R_PF_Y (Q4R_PF_RESP + 4096)                           // bf16 y[PF_MAXT][H]
-#define Q4R_SHM_BYTES (Q4R_PF_Y + 2 * Q4R_PF_MAXT * Q4R_H)
+#define Q4R_PF_SLOT_BYTES ((Q4R_PF_Y + 2 * Q4R_PF_MAXT * Q4R_H - Q4R_PF + 4095) / 4096 * 4096)
+#define Q4R_SHM_BYTES (Q4R_PF + Q4R_PF_SLOTS * Q4R_PF_SLOT_BYTES)
 
 // Offsets within a request: int64 seq at 0, int32 T at 8, int32 layer at 12.

@@ -346,7 +346,7 @@ What has given the largest gains, roughly in order:
   allocated). ~0.7 % of generation per layer (40 layers: chat 205 -> 164 t/s; 4 layers: 189), 7-10 times cheaper than
   experts in RAM; prompts ~-1.5 % per layer (40: 3250 t/s, the worker's ~6 ms per layer and 1152-token chunk is the
   critical path). 262144 tokens with 4 layers at chat 189 instead of 150 t/s (RAM), and 1048576 tokens (the model's
-  maximum) with 29 layers (chat 169 t/s, prompts 4000-4100 t/s).
+  maximum) with 29 layers (chat 168 t/s, prompts 5630-5690 t/s with the micro-batches below).
   - **Poll in one program, copy with `.cv` loads:** polling the response's seq in every program of the copy kernel,
     with volatile loads of y from host memory, took 6.7 ms for the y of 1152 tokens instead of 0.19 ms (prompts 1780
     instead of 3250 t/s with 40 layers). A single polling program, then a copy whose loads skip the caches
@@ -358,6 +358,17 @@ What has given the largest gains, roughly in order:
     prompts +5-7 % for ~280 MiB of activations on the RTX 3090, i.e. one layer more on the Radeon VII.
   - **The KV cache for exactly one request** (`kv-cache-memory-bytes` for 1.01 times `max-model-len`, which vLLM
     checks at startup) instead of 1.06 times: 0.67 GB, two layers fewer on the Radeon VII.
+  - **Both GPUs at once in prefill** (`enable-dbo` with the new `dbo-schedule: offload-overlap` of `qwen4.patch`):
+    each 2304-token chunk runs as two micro-batches of 1152 on one CUDA stream in model runner v2's two threads; the
+    offloaded MoE op commits its request and yields, so the RTX 3090 computes the next micro-batch's attention while
+    the Radeon VII computes the experts (two prefill slots in the worker). Prompts +35-40 % (4000-4100 -> 5630-5690
+    t/s, 1M-token prompt 3330 -> 4490 t/s), the same memory (one workspace, no all-to-all), generation unchanged.
+    Correctness pitfalls of splitting one request's chunk, each found by comparing prompt logprobs and per-layer
+    dumps against a run with chunks of 1152 (retrieval KLD 0.053 -> 0.014, the baseline's 0.013): the Mamba-type
+    states must use the slots of the whole batch (the prefix-caching align mode allocates only the block at the
+    chunk's end, so the first micro-batch's own `seq_lens` select the null block, and the PLE short conv then skipped
+    it), per-micro-batch rows in batch-wide persistent buffers (the PLE prefetch, the MTP hidden states: MTP
+    acceptance 71 -> 89 % in edits), and the n-gram context of a request that starts in the earlier micro-batch.
 - **MoE kernel for compressed-tensors int4 on sm_86** (Qwen4-35B-A3B, E=256, N=512): Marlin (the default) and
   `moe-backend: humming` are as fast in generation (humming -6 % in prompts); `triton` with its default config (no
   tuned file for the RTX 3090) is three times slower.
@@ -1041,7 +1052,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
   conversations (CPU KV offloading), Qwen4-35B-A3B on the RTX 3090 (chat 205 vs 103 t/s, prompts 7300-7980 vs
   1750-2440 t/s, 129024 vs 262144 tokens of context; with 262144 tokens too, chat 189 t/s, prompts 6490-6930 t/s,
-  with experts on the Radeon VII; and 1048576 tokens, chat 169 t/s, prompts 4000-4100 t/s).
+  with experts on the Radeon VII; and 1048576 tokens, chat 168 t/s, prompts 5630-5690 t/s).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
   long prompts with Qwen on the Radeon VII, 26B-A4B's prompt processing on the MX150 (Pascal; 83 vs. 78 t/s at 4k

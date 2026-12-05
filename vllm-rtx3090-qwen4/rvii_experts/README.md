@@ -62,6 +62,10 @@ raises an error. Restart vLLM with the worker.
   of the (expert, token) pairs on the CPU, x (BF16) copied into VRAM and converted to FP16, gate/up for all pairs in one
   launch (a wave per 64 columns and 8 pairs of an expert), down for all pairs in one launch (each pair's FP32 output),
   and a kernel that sums each token's 8 outputs with their weights into BF16 y.
+- **Two prefill slots** (protocol version 2), one per micro-batch of vLLM's `dbo-schedule: offload-overlap`: vLLM
+  commits the first micro-batch's request of a layer and, while the worker computes it, the RTX 3090 computes the
+  attention of the second micro-batch (each with its own response seq to wait for). The worker serves the pending slot
+  with the lowest seq first. Decode requests use the decode slot as before.
 
 Changes from Flash-Next's worker: Qwen4's sizes; the routing comes from the GPU (the worker builds the jobs); one
 segment for both kinds of requests; down in prefill in one launch for all experts instead of one launch per expert

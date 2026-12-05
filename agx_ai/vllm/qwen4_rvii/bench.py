@@ -75,7 +75,7 @@ class Client:
         self.mm: mmap.mmap = mmap.mmap(fd, 0)
         os.close(fd)
         magic, version, ready = struct.unpack_from("<QII", self.mm, 0)
-        if magic != 0x4949565234345751 or version != 1 or not ready:
+        if magic != 0x4949565234345751 or version != 2 or not ready:
             sys.exit(f"bench: the worker is not ready (magic {magic:#x}, version {version}, ready {ready})")
         self.pf_maxt: int = struct.unpack_from("<I", self.mm, 40)[0]
         self.pf: dict[str, int] = pf_offsets(self.pf_maxt)
