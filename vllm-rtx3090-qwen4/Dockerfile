@@ -1,0 +1,15 @@
+# vLLM's Qwen4 release image (vllm/vllm-openai:qwen4, vLLM commit f247de72b, CUDA 13.2, 2026-12-04) with the fixes of
+# qwen4.patch for Qwen4-35B-A3B on a single 24 GB GPU (see README.md):
+# - the MTP drafter shares the target's token embedding and lm_head instead of allocating its own BF16 copies
+#   (2 x 0.97 GiB, which did not fit next to the model),
+# - the token embedding can stay in pinned RAM (--offload-backend uva --cpu-offload-params embed_tokens),
+# - the lm_head gets the checkpoint's quantization config, so that an int8 lm_head loads.
+# The base image is pinned by the digest of the qwen4 tag of 2026-12-04. Built by
+# ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml; locally: docker build -t <the image> .
+FROM vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
+
+COPY qwen4.patch /tmp/qwen4.patch
+RUN cd /usr/local/lib/python3.14/dist-packages \
+    && patch -p1 < /tmp/qwen4.patch \
+    && rm /tmp/qwen4.patch \
+    && python3 -m compileall -q vllm/models/qwen4_exp

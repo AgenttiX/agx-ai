@@ -77,15 +77,17 @@ def test_bench_http_main(backend: Backend, results_dir: Path, monkeypatch: pytes
 def test_vllm_prefix_cache(vllm_backend: Backend) -> None:
     server = vllm_backend.server
     assert isinstance(server, bench_http.VllmServer)
-    content = bench_http.build_code_context(server, vllm_backend.model, 1000) + "\n\nWhat is the first module?"
+    # Longer than one cache block: hybrid models have large blocks (Qwen4-35B-A3B: 2176 tokens).
+    content = bench_http.build_code_context(server, vllm_backend.model, 3000) + "\n\nWhat is the first module?"
     salt = os.urandom(8).hex()
     hits = server.prefix_cache_hits()
     _, n, cold = prefix_return.ask(server, vllm_backend.model, content, salt, 8)
     cold_hits = server.prefix_cache_hits() - hits
     _, _, warm = prefix_return.ask(server, vllm_backend.model, content, salt, 8)
     warm_hits = server.prefix_cache_hits() - hits - cold_hits
-    assert n > 1000
-    # The salt keeps the first request cold; the second one reuses its prefix (in whole cache blocks, e.g. 128 tokens).
+    assert n > 3000
+    # The salt keeps the first request cold; the second one reuses its prefix (in whole cache blocks, e.g. 128 or
+    # 2176 tokens).
     assert cold_hits == 0
     assert warm_hits >= n / 2
     # Not necessarily the same text: the warm request computes only the uncached tail, with kernels for fewer tokens

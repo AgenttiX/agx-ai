@@ -438,10 +438,8 @@ def connect(url: str, api_key: str | None, timeout: float) -> Server:
 def build_prompt(server: Server, model: str, n_tokens: int, salt: str = "") -> tuple[str, int]:
     """A prompt of about n_tokens tokens (measured with the server's tokenizer), unique per salt."""
     text = salt + PARAGRAPH * (n_tokens // 20 + 1)
-    tokens = server.tokenize(model, text)
-    if len(tokens) < n_tokens:
-        raise SystemExit(f"Could not build a {n_tokens}-token prompt (got {len(tokens)})")
-    prompt = server.truncate(model, text, n_tokens)
+    # Only a prefix is tokenized (see head_tokens): the whole text has several times n_tokens tokens.
+    prompt = head_tokens(server, model, text, n_tokens, "prompt")
     return prompt, len(server.tokenize(model, prompt))
 
 

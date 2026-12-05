@@ -1,0 +1,44 @@
+# vllm serve --config for Qwen4-35B-A3B on the RTX 3090 of agx-z2e, with the image of this directory
+# (vllm/vllm-openai:qwen4 + qwen4.patch). Measurements: README.md
+#
+# processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with its MTP drafter's experts in int4
+# and the lm_head in int8, built locally by ../agx_ai/vllm/quantize_qwen4_mtp_experts.py (README.md, Checkpoint):
+# 18.0 GiB on the GPU instead of 19.45 GiB. The view links to the original shards in the Hugging Face cache.
+model: /models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh8
+# The same name as ../llama-cpp-rtx3090, so that clients work with both.
+served-model-name: Qwen/Qwen4-35B-A3B
+# The checkpoint's tokenizer is custom code (tokenization_qwen4.py).
+trust-remote-code: true
+# Text only: the vision tower would take VRAM from the context.
+language-model-only: true
+# The KV cache below holds 112581 tokens (1.06 times the context). Peak 21178 MiB of the server and 23504 MiB in total
+# (with the desktop, ~1 GiB free) with a 104900-token prompt. llama.cpp gives 262144 tokens on the same GPU, but
+# generates and processes prompts more slowly (README.md).
+max-model-len: 106496
+# Set explicitly, so that the context does not depend on what else uses the GPU at startup. vLLM still checks at
+# startup that gpu-memory-utilization of the GPU memory is free.
+kv-cache-memory-bytes: 1950000000
+gpu-memory-utilization: 0.8
+# FP8 KV cache of the 10 QSA layers (~17.8 KB per token instead of ~35 KB in BF16): retrieval at 8-75k tokens with a
+# mean KLD of 0.0209 vs 0.0182 for the noise floor, about the same answers (README.md, Quality). The image supports
+# BF16 and FP8 only.
+kv-cache-dtype: fp8
+# Prefill chunks of 1024 tokens: -220 MiB of peak VRAM (12k tokens of context) for -7 % prompt processing vs 2048.
+max-num-batched-tokens: 1024
+# One request at a time, like llama.cpp: each one more would need its own KV cache.
+max-num-seqs: 1
+# CUDA graphs for decode only, with exactly the batch sizes of 1 request x (1 + 2 drafted tokens).
+compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3]}
+# The model's MTP drafter, sharing the target's embedding and lm_head (qwen4.patch). 2 drafted tokens: chat 205 t/s,
+# edits 262 t/s; 1: 199 and 220; 3: 192 and 258 (and less context).
+speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
+enable-prefix-caching: true
+reasoning-parser: qwen4
+enable-auto-tool-choice: true
+tool-call-parser: qwen4
+# The token embedding (248320 x 2048 in BF16, 0.95 GiB) in pinned RAM, read over PCIe (qwen4.patch makes the UVA
+# offloader cover it): only the rows of the current tokens are read, and the 0.95 GiB go to the context. The PLE
+# n-gram table (41 GB) is in pinned RAM anyway (the model's default).
+offload-backend: uva
+cpu-offload-gb: 2
+cpu-offload-params: [embed_tokens]

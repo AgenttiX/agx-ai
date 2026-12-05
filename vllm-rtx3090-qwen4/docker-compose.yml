@@ -1,0 +1,52 @@
+# Qwen4-35B-A3B with vLLM on the RTX 3090 of agx-z2e. See README.md for the configuration and results.
+# The same port and model name as ../llama-cpp-rtx3090 (9931), which serves the same model with a larger context but
+# more slowly: only one of them fits on the GPU at a time.
+# The API key is the one of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env).
+# Build the checkpoint first (README.md, Checkpoint).
+
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            capabilities: [gpu]
+            count: all
+
+services:
+  vllm:
+    <<: *gpu
+    # vllm/vllm-openai:qwen4 with qwen4.patch, see Dockerfile.
+    # Built by ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml. Locally: docker build -t <the image> .
+    image: ghcr.io/agenttix/agx-ai/vllm-qwen4:latest
+    container_name: vllm-qwen4
+    entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    env_file:
+      - ../llama-cpp/llama-cpp.env
+    environment:
+      HF_HUB_OFFLINE: "1"
+      # Less fragmentation of PyTorch's allocator, which leaves more memory for the KV cache.
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+      # The workspace of the QSA indexer's logits (default 512 MiB) ran out of memory during the startup profiling.
+      VLLM_SPARSE_INDEXER_MAX_LOGITS_MB: "128"
+      TRITON_CACHE_DIR: /root/.cache/vllm/triton
+      TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
+    ipc: host
+    # The PLE n-gram table (41 GB) and the token embedding are in pinned RAM.
+    ulimits:
+      memlock: -1
+    ports:
+      - "9931:8000"
+    volumes:
+      # The checkpoint view links to the shards with absolute paths, so the cache is mounted at the same path.
+      - /home/mika/.cache/huggingface:/home/mika/.cache/huggingface:ro
+      - /home/mika/.cache/vllm-models:/models:ro
+      # The compile caches of ../vllm-rtx3090 (the same GPU).
+      - vllm-cache:/root/.cache/vllm
+      - ./config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro
+    restart: unless-stopped
+
+volumes:
+  vllm-cache:
+    name: vllm-rtx3090_vllm-cache
+    external: true

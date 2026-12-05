@@ -33,12 +33,14 @@ class FakeServer:
     """A fake server in a background thread. Use as a context manager; ``url`` is its base URL."""
 
     def __init__(self, kind: Kind = "llama", api_key: str | None = None, models: list[dict[str, Any]] | None = None,
-                 reasoning: bool = False, seed_error: str | None = None) -> None:
+                 reasoning: bool = False, seed_error: str | None = None, max_tokenize: int | None = None) -> None:
         self.kind: Kind = kind
         self.api_key: str | None = api_key
         self.reasoning: bool = reasoning
         # If set, a streamed request with a seed gets this error message in the stream, like vLLM for diffusion models.
         self.seed_error: str | None = seed_error
+        # If set, /tokenize rejects texts of more tokens, like vLLM (twice max-model-len).
+        self.max_tokenize: int | None = max_tokenize
         self.vocab: dict[str, int] = {}
         self.words: list[str] = []
         self.requests: list[tuple[str, str, Any]] = []
@@ -163,7 +165,11 @@ class FakeServer:
                 kind = server.kind
                 if path == "/tokenize" and kind != "ovms":
                     text = payload["content"] if kind == "llama" else payload["prompt"]
-                    self.send(200, {"tokens": server.tokenize(text)})
+                    tokens = server.tokenize(text)
+                    if server.max_tokenize is not None and len(tokens) > server.max_tokenize:
+                        self.send(400, {"error": {"message": "the prompt exceeds the maximum context length"}})
+                    else:
+                        self.send(200, {"tokens": tokens})
                 elif path == "/v3/tokenize" and kind == "ovms":
                     self.send(200, {"tokens": server.tokenize(payload["text"])})
                 elif path == "/detokenize" and kind != "ovms":

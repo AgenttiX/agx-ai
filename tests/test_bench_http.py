@@ -131,6 +131,16 @@ def test_build_prompt(kind: str) -> None:
         assert n == 50
 
 
+def test_build_prompt_tokenizes_only_a_prefix() -> None:
+    # vLLM rejects /tokenize requests of more than twice max-model-len tokens; the repeated paragraphs of a long
+    # prompt are many more tokens than requested.
+    with FakeServer("vllm", max_tokenize=1200) as fake:
+        server = bench_http.connect(fake.url, None, 5)
+        prompt, n = bench_http.build_prompt(server, CHAT_MODEL, 500, salt="Salt. ")
+        assert prompt.startswith("Salt. ")
+        assert n == 500
+
+
 def test_build_code_context(fake_vllm: FakeServer) -> None:
     server = bench_http.connect(fake_vllm.url, None, 5)
     text = bench_http.build_code_context(server, CHAT_MODEL, 200, rotate=3)

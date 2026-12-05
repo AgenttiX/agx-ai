@@ -1,0 +1,81 @@
+--- a/vllm/models/qwen4_exp/nvidia/model.py
++++ b/vllm/models/qwen4_exp/nvidia/model.py
+@@ -528,6 +528,12 @@
+             self.embed_tokens = VocabParallelEmbedding(
+                 self.vocab_size, config.hidden_size
+             )
++            # agx-ai: with --offload-backend uva and --cpu-offload-params embed_tokens, the token embedding (0.97 GiB
++            # in BF16) stays in pinned RAM and the GPU reads only the looked-up rows. make_layers wraps only the
++            # decoder layers.
++            from vllm.model_executor.offloader import get_offloader
++
++            get_offloader().wrap_modules(iter([self.embed_tokens]), prefix=f"{prefix}.embed_tokens")
+         else:
+             self.embed_tokens = PPMissingLayer()
+ 
+@@ -846,9 +852,11 @@
+         )
+         self.lm_head: ParallelLMHead | PPMissingLayer
+         if get_pp_group().is_last_rank:
++            # agx-ai: with the checkpoint's quantization config, so that a quantized (e.g. int8) lm_head loads.
+             self.lm_head = ParallelLMHead(
+                 config.vocab_size,
+                 config.hidden_size,
++                quant_config=self.quant_config,
+                 prefix=maybe_prefix(prefix, "lm_head"),
+             )
+         else:
+--- a/vllm/models/qwen4_exp/nvidia/mtp.py
++++ b/vllm/models/qwen4_exp/nvidia/mtp.py
+@@ -200,7 +200,10 @@
+         self.hidden_size = config.hidden_size
+         self.hc_count = config.hc_count
+ 
+-        self.embed_tokens = VocabParallelEmbedding(self.vocab_size, self.hidden_size)
++        # agx-ai: the proposer shares the target's embedding (has_own_embed_tokens = False on Qwen4ExpMTP), so it is
++        # only a placeholder on the meta device instead of a second 0.97 GiB BF16 copy on the GPU.
++        with torch.device("meta"):
++            self.embed_tokens = VocabParallelEmbedding(self.vocab_size, self.hidden_size)
+         draft_vllm_config = _make_draft_vllm_config(
+             vllm_config,
+             self.mtp_start_layer_idx,
+@@ -434,6 +437,10 @@
+ 
+ 
+ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts):
++    # agx-ai: always share the target's embedding and lm_head (see the placeholders above).
++    has_own_embed_tokens = False
++    has_own_lm_head = False
++
+     packed_modules_mapping = {
+         "qkv_proj": ["q_proj", "k_proj", "v_proj"],
+         "gate_up_proj": ["gate_proj", "up_proj"],
+@@ -461,11 +468,13 @@
+         if config.tie_word_embeddings:
+             self.lm_head = self.model.embed_tokens
+         else:
+-            self.lm_head = ParallelLMHead(
+-                config.vocab_size,
+-                config.hidden_size,
+-                prefix=maybe_prefix(prefix, "lm_head"),
+-            )
++            # agx-ai: replaced by the target's lm_head after loading (has_own_lm_head = False), so a placeholder.
++            with torch.device("meta"):
++                self.lm_head = ParallelLMHead(
++                    config.vocab_size,
++                    config.hidden_size,
++                    prefix=maybe_prefix(prefix, "lm_head"),
++                )
+ 
+         self.logits_processor = LogitsProcessor(config.vocab_size)
+         self.make_empty_intermediate_tensors = (
+@@ -504,6 +513,9 @@
+         def remap_weight_names():
+             for name, weight in weights:
+                 remapped_name = _remap_mtp_weight_name(name)
++                # agx-ai: the shared embedding and lm_head are not loaded into the placeholders.
++                if remapped_name is not None and remapped_name.startswith(("model.embed_tokens.", "lm_head.")):
++                    continue
+                 if remapped_name is not None:
+                     yield remapped_name, weight
+ 

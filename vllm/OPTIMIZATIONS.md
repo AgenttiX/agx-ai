@@ -114,6 +114,11 @@ What has given the largest gains, roughly in order:
   [`quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py) requantizes only them). An int8 embedding gave
   +55k tokens on the RTX 3090; on the Radeon VII only int4/int4 fit. Check that the vision weights are included
   (`--vision-only`).
+- **Qwen4-35B-A3B:** processreap's GPTQ W4A16 leaves the MTP drafter's packed 3-D experts and the lm_head in BF16;
+  [`quantize_qwen4_mtp_experts.py`](../agx_ai/vllm/quantize_qwen4_mtp_experts.py) splits the drafter's experts into
+  int4 per expert (-0.5 GiB) and the lm_head into int8 (-0.47 GiB, +22 % generation, KLD within the noise floor).
+  vLLM loads every tensor of a shard: a replaced tensor must be removed from the original shard (a filtered copy),
+  or loading fails with "no parameter named ...". The lm_head also needs the model to pass `quant_config` to it.
 - **Qwen3.8-27B:** GPTQ W4A16 with int4 embedding and lm_head and an int8 MTP head
   (`JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB`, revision `mtp-int8`; needs `vllm.patch`); AWQ int4 for TP2;
   AutoRound with an int8 embedding in RAM in hyperqwen.
@@ -224,6 +229,12 @@ What has given the largest gains, roughly in order:
   as `"model"`). A4000 TP2 Qwen chat 37.5 -> 55.4 t/s; RTX 3070 Gemma +19 %. 3 tokens were faster only for edits.
   Rejected where the drafter costs too much context (Gemma 4 31B on the RTX 3090: 8192 tokens; Qwen on the Radeon
   VII: 9.2k).
+- **The MTP drafter's own embedding and lm_head:** vLLM shares the target's only if the drafter has none of its
+  own. Qwen4's drafter in the `qwen4` image allocated both in BF16 (2 x 0.95 GiB; out of memory on 24 GB):
+  [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) creates them on the `meta` device and sets
+  `has_own_embed_tokens`/`has_own_lm_head` to false. Check the startup log for a shared embedding with new models.
+- **Qwen4-35B-A3B (RTX 3090):** MTP 2 chat 205 t/s, MTP 1 199, MTP 3 192 (edits 262 / 220 / 258); MTP 3 also needs
+  more KV cache per request.
 - **DFlash2** (hyperqwen `SPEC=dflash2`): a 7-token block drafter plus lookup drafting from the context. RTX 3090
   chat 136 vs 83 t/s with MTP, code edits 290 vs 112 t/s, 80 t/s at 100k; PaperQA2 on the A4000 1.5x stock vLLM.
 - **DFlash2 transfers to finetunes:** the drafter of Qwen3.8-27B accepted Terminal-RSI-27B's tokens better than the
@@ -301,7 +312,13 @@ What has given the largest gains, roughly in order:
   than llama.cpp). `offload-backend: prefetch` copies whole layers, which is wrong for MoE decoding.
 - `vllm.patch` fixes UVA: exactly sized pinned memory (PyTorch rounds up to the next power of two: 47.6 -> 64 GiB),
   the Marlin MoE repack without full GPU copies, and quantized embeddings.
-- `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128` (Flash-Next): the 512 MiB default OOMed on the first request.
+- `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128` (Flash-Next; Qwen4 in the `qwen4` image): the 512 MiB default OOMed on the
+  first request, or in the startup profiling.
+- UVA (`cpu-offload-params: [embed_tokens]`) covers only the modules that `make_layers` wraps: in the `qwen4` image,
+  the token embedding stayed on the GPU until [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) wrapped it
+  (`get_offloader().wrap_modules`, -0.95 GiB).
+- Qwen4-35B-A3B keeps its PLE n-gram table (41 GB in BF16) in pinned RAM by default; the container takes ~67 GiB of
+  RAM. `engram-config: {"disk_offload": true}` is untested.
 - **Flash-Next runtime with CPU experts** (flash-next): hot experts on the GPU (`QWEN38_HOT_ONLY`,
   `QWEN38_GPU_SHARE_FRAC=0.3`), cold experts computed on the CPU with AVX2 int8 activations
   (`QWEN38_CPU_EXPERTS_INT8=1` from `cpu-moe.patch`: +27 % chat, KL equal to the noise), 1 thread per CCX
@@ -944,7 +961,8 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   chat 33.6 vs. 26.6 t/s, twice the context and, with fast prefill, as fast prompts; Qwen3.6-35B-A3B with CPU
   experts: chat 13.0-13.1 vs. 7.2 t/s, prompts 1.0-1.25x, the same 24576 tokens), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
-  conversations (CPU KV offloading).
+  conversations (CPU KV offloading), Qwen4-35B-A3B on the RTX 3090 (chat 205 vs 103 t/s, prompts 6500-6800 vs
+  1750-2440 t/s, but 106496 vs 262144 tokens of context).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
   long prompts with Qwen on the Radeon VII, 26B-A4B's prompt processing on the MX150 (Pascal; 83 vs. 78 t/s at 4k
