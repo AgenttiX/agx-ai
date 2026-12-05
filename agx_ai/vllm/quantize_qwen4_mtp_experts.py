@@ -18,6 +18,11 @@ Runs in a vLLM image (torch and safetensors), from the root of the repository:
         vllm/vllm-openai:qwen4 -m agx_ai.vllm.quantize_qwen4_mtp_experts \
         processreap/Qwen4-35B-A3B-W4A16 /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp-int4
 
+``--lm-head-int8`` also quantizes the lm_head to int8, and ``--hc-bits 8`` the mixing projections of the
+hyper-connections (0.64 GB in BF16, -0.31 GiB of VRAM; ~4 % slower generation, as Marlin is slower than cuBLAS on
+these small matrices, so only the 262144-token variant uses it). Both need ``../../vllm-rtx3090-qwen4/qwen4.patch``.
+``--hc-bits 4`` loads too, but changed the answers far beyond the noise (mean KLD 0.71).
+
 ``--verify`` first checks the packing against an expert of the main model: unpacking and repacking it must give the
 same int32 words.
 """
@@ -38,6 +43,18 @@ INDEX = "model.safetensors.index.json"
 CONFIG = "config.json"
 MTP_FILE = "model_mtp.safetensors"
 GROUP_SIZE = 128
+# The new shard of the quantized mixing projections of the hyper-connections (--hc-bits).
+HC_FILE = "model-hc.safetensors"
+# The mixing projections of the hyper-connections (BF16 in the checkpoint, 0.64 GB on the GPU): the low-rank down and
+# up projections and the injection projection, which vLLM merges with the down projection.
+HC_PATTERN: re.Pattern[str] = re.compile(
+    r"hyper_connection(_mixer)?\.(input_mix_weight_down|input_mix_weight_up|block_inject_weight)$"
+)
+# The target of their config group: vLLM's packing of the merged down and injection projection also lists a padding
+# component, and a merged layer matches a group only if all its components do.
+HC_TARGET = (
+    r"re:.*hyper_connection(_mixer)?\.(input_mix_weight_down|input_mix_weight_up|block_inject_weight|_input_mix_padding)$"
+)
 # Clipping ratios of the scale tried per group (1 = the group's absolute maximum maps to the largest level).
 CLIP_RATIOS = (1.0, 0.95, 0.9, 0.85, 0.8, 0.75)
 
@@ -131,6 +148,42 @@ def relative_error(w: torch.Tensor, q: torch.Tensor, scale: torch.Tensor) -> tup
     return ((deq - w.float()) ** 2).sum().item(), (w.float() ** 2).sum().item()
 
 
+def quantized_tensors(name: str, w: torch.Tensor, bits: int) -> tuple[dict[str, torch.Tensor], float, float]:
+    """The compressed-tensors tensors of a quantized matrix (pack-quantized, symmetric, groups of 128).
+
+    :param name: the module name (without ``.weight``)
+    :param w: the weights [out, in]
+    :param bits: 4 or 8
+    :return: the tensors by name, and the squared error and squared norm of the weights
+    """
+    q, scale = quantize(w, bits=bits)
+    err, ref = relative_error(w, q, scale)
+    return {
+        f"{name}.weight_packed": pack_int(q, bits=bits),
+        f"{name}.weight_scale": scale,
+        f"{name}.weight_shape": torch.tensor(list(w.shape), dtype=torch.int64),
+    }, err, ref
+
+
+def config_group(targets: list[str], bits: int) -> dict:
+    """A config group of compressed-tensors for symmetric integer weights in groups of 128.
+
+    :param targets: the module names or ``re:`` patterns
+    :param bits: 4 or 8
+    :return: the group
+    """
+    return {
+        "format": "pack-quantized",
+        "input_activations": None,
+        "output_activations": None,
+        "targets": targets,
+        "weights": {
+            "actorder": None, "dynamic": False, "group_size": GROUP_SIZE, "num_bits": bits, "observer": "minmax",
+            "strategy": "group", "symmetric": True, "type": "int",
+        },
+    }
+
+
 def verify_packing(snapshot: Path, index: dict) -> None:
     """Check that unpacking and repacking an expert of the main model gives the same words.
 
@@ -157,6 +210,10 @@ def main() -> None:
     parser.add_argument("--lm-head-int8", action="store_true",
                         help="also quantize the lm_head to int8 (group size 128): 0.5 instead of 1 GB of VRAM; "
                              "needs the lm_head patch of ../../vllm-rtx3090-qwen4/qwen4.patch")
+    parser.add_argument("--hc-bits", type=int, choices=(4, 8),
+                        help="also quantize the mixing projections of the hyper-connections (0.64 GB in BF16) to this "
+                             "many bits (groups of 128); needs the hyper-connection patch of qwen4.patch, which also "
+                             "skips the BF16 originals that stay in the linked shards")
     args = parser.parse_args()
 
     snapshot = hf_snapshot(args.model)
@@ -169,6 +226,8 @@ def main() -> None:
     with safe_open(snapshot / MTP_FILE, "pt") as f:
         for name in f.keys():  # noqa: SIM118 (safe_open is not a dict)
             tensor = f.get_tensor(name)
+            if args.hc_bits and HC_PATTERN.search(name.removesuffix(".weight")):
+                continue  # quantized below with those of the main model
             if name.endswith("mlp.experts.gate_up_proj"):
                 # [experts, 2 x intermediate, hidden]: the gate projection first, then the up projection.
                 prefix = name.removesuffix("gate_up_proj")
@@ -198,12 +257,9 @@ def main() -> None:
         name = "lm_head.weight"
         with safe_open(snapshot / index["weight_map"][name], "pt") as f:
             w = f.get_tensor(name)
-        q, scale = quantize(w, bits=8)
-        err, ref = relative_error(w, q, scale)
+        tensors, err, ref = quantized_tensors("lm_head", w, bits=8)
         print(f"lm_head: relative error of the weights {(err / ref) ** 0.5:.4f}")
-        out["lm_head.weight_packed"] = pack_int(q, bits=8)
-        out["lm_head.weight_scale"] = scale
-        out["lm_head.weight_shape"] = torch.tensor(list(w.shape), dtype=torch.int64)
+        out.update(tensors)
         # vLLM reads all tensors of each shard, not only those in the index, so the shard of the BF16 lm_head is
         # replaced by a copy without it (the other tensors of that shard are small).
         lm_head_shard = index["weight_map"].pop(name)
@@ -211,26 +267,42 @@ def main() -> None:
             filtered_shards[lm_head_shard] = {k: f.get_tensor(k) for k in f.keys() if k != name}  # noqa: SIM118
         quant = config["quantization_config"]
         quant["ignore"] = [x for x in quant["ignore"] if x != "lm_head"]
-        quant["config_groups"]["group_lm_head"] = {
-            "format": "pack-quantized",
-            "input_activations": None,
-            "output_activations": None,
-            "targets": ["re:.*lm_head$"],
-            "weights": {
-                "actorder": None, "dynamic": False, "group_size": GROUP_SIZE, "num_bits": 8, "observer": "minmax",
-                "strategy": "group", "symmetric": True, "type": "int",
-            },
-        }
+        quant["config_groups"]["group_lm_head"] = config_group(["re:.*lm_head$"], bits=8)
+    hc_out: dict[str, torch.Tensor] = {}
+    if args.hc_bits:
+        sq_err = sq_ref = 0.0
+        names = [n for n in index["weight_map"] if n.endswith(".weight") and HC_PATTERN.search(n[: -len(".weight")])]
+        by_file: dict[str, list[str]] = {}
+        for name in names:
+            by_file.setdefault(index["weight_map"][name], []).append(name)
+        for file, file_names in sorted(by_file.items()):
+            with safe_open(snapshot / file, "pt") as f:
+                for name in file_names:
+                    w = f.get_tensor(name)
+                    tensors, err, ref = quantized_tensors(name.removesuffix(".weight"), w, args.hc_bits)
+                    hc_out.update(tensors)
+                    sq_err += err
+                    sq_ref += ref
+                    # The BF16 tensor stays in its shard (the MTP shard is rewritten above): qwen4.patch skips it.
+                    del index["weight_map"][name]
+        error = (sq_err / sq_ref) ** 0.5
+        print(f"Hyper-connections: {len(names)} projections, relative error of the weights {error:.4f}")
+        quant = config["quantization_config"]
+        quant["ignore"] = [x for x in quant["ignore"] if not HC_PATTERN.search(x)]
+        quant["config_groups"]["group_hyper_connection"] = config_group([HC_TARGET], args.hc_bits)
 
     args.output.mkdir(parents=True, exist_ok=True)
     for entry in snapshot.iterdir():
-        if entry.name in (INDEX, MTP_FILE, CONFIG, *filtered_shards):
+        if entry.name in (INDEX, MTP_FILE, CONFIG, HC_FILE, *filtered_shards):
             continue
         link = args.output / entry.name
         if link.is_symlink() or link.exists():
             link.unlink()
         link.symlink_to(entry.resolve())
     save_file(out, str(args.output / MTP_FILE), metadata={"format": "pt"})
+    (args.output / HC_FILE).unlink(missing_ok=True)
+    if hc_out:
+        save_file(hc_out, str(args.output / HC_FILE), metadata={"format": "pt"})
     for shard, tensors in filtered_shards.items():
         (args.output / shard).unlink(missing_ok=True)
         save_file(tensors, str(args.output / shard), metadata={"format": "pt"})
@@ -238,6 +310,7 @@ def main() -> None:
     (args.output / CONFIG).write_text(json.dumps(config, indent=2))
     weight_map = {k: v for k, v in index["weight_map"].items() if v != MTP_FILE}
     weight_map.update(dict.fromkeys(out, MTP_FILE))
+    weight_map.update(dict.fromkeys(hc_out, HC_FILE))
     total = sum(t.numel() * t.element_size() for t in out.values())
     print(f"Wrote {len(out)} tensors ({total / 1e9:.2f} GB) to {args.output}")
     (args.output / INDEX).write_text(json.dumps({"metadata": index.get("metadata", {}), "weight_map": weight_map}))

@@ -3,6 +3,8 @@
 # more slowly: only one of them fits on the GPU at a time.
 # The API key is the one of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env).
 # Build the checkpoint first (README.md, Checkpoint).
+# QWEN4_CONFIG=config-qwen4-35b-a3b-262k.yaml selects the variant with 262144 tokens of context (slower; its checkpoint
+# needs --hc-bits 8).
 
 x-gpu: &gpu
   deploy:
@@ -32,7 +34,8 @@ services:
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
     ipc: host
-    # The PLE n-gram table (41 GB) and the token embedding are in pinned RAM.
+    # The PLE n-gram table (41.9 GB) and the token embedding (and the experts of 3 layers in the 262k variant) are in
+    # pinned RAM.
     ulimits:
       memlock: -1
     ports:
@@ -43,7 +46,7 @@ services:
       - /home/mika/.cache/vllm-models:/models:ro
       # The compile caches of ../vllm-rtx3090 (the same GPU).
       - vllm-cache:/root/.cache/vllm
-      - ./config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro
+      - ./${QWEN4_CONFIG:-config-qwen4-35b-a3b.yaml}:/etc/vllm/config.yaml:ro
     restart: unless-stopped
 
 volumes:

@@ -61,6 +61,8 @@ What has given the largest gains, roughly in order:
 - **`max-num-batched-tokens`** 512-2048: the activation peak, and for Gemma 4 one prefill chunk per sliding-window
   layer.
 - **`mamba-ssm-cache-dtype: float16`** for the Gated DeltaNet states of Qwen3.8: +6.5 % tokens, no speed change.
+  Qwen4-35B-A3B (checkpoint state FP32, 2 MiB per GDN layer): +20 % tokens in the same memory (135498 vs 112581),
+  blocks of 1152 instead of 2176 tokens, retrieval within the noise (mean KLD 0.011 vs 0.018).
 - **The vision tower**: `language-model-only: true` (Qwen 0.9 GiB ≈ 25k tokens, Gemma 1.1 GiB ≈ 45k), or better, the
   CPU vision towers below, or for Gemma 4 E2B/E4B the towers' weights in pinned RAM (`cpu-offload-params:
   [vision_tower, audio_tower]`, UVA, `vllm.patch`): computed on the GPU, an image 1280x960 in 3.4-3.5 s with E4B
@@ -192,6 +194,10 @@ What has given the largest gains, roughly in order:
 
 - `enable-prefix-caching: true` everywhere. Hybrid (Gated DeltaNet) models checkpoint their states only at block
   boundaries (`mamba-cache-mode: align`; blocks of 784-3200 tokens), so part of a returning prompt is recomputed.
+- With prefix caching, hybrid models also **end each prefill chunk at a block boundary**
+  (`_mamba_block_aligned_split` of the scheduler): make `max-num-batched-tokens` a multiple of the block size (in the
+  startup log: "Setting attention block size to N tokens"). Qwen4-35B-A3B on the RTX 3090, blocks of 1152: chunks
+  of 1024 ran as 1024 + 128 (prompts 5300-5850 t/s), 1152 gave 7200-8000 t/s for +16 MiB; see also the MX150 below.
 - Test returns with [`../agx_ai/benchmark/vllm/prefix_return.py`](../agx_ai/benchmark/vllm/prefix_return.py) and concurrent agents
   with [`../agx_ai/benchmark/vllm/concurrent_agents.py`](../agx_ai/benchmark/vllm/concurrent_agents.py).
 
@@ -317,8 +323,23 @@ What has given the largest gains, roughly in order:
 - UVA (`cpu-offload-params: [embed_tokens]`) covers only the modules that `make_layers` wraps: in the `qwen4` image,
   the token embedding stayed on the GPU until [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) wrapped it
   (`get_offloader().wrap_modules`, -0.95 GiB).
-- Qwen4-35B-A3B keeps its PLE n-gram table (41 GB in BF16) in pinned RAM by default; the container takes ~67 GiB of
-  RAM. `engram-config: {"disk_offload": true}` is untested.
+  Its hyper-connections' mixing projections (0.64 GB in BF16, `quant_config=None` in the model) load in int8 with
+  `qwen4.patch` and `--hc-bits 8`: -312 MiB, but -4 % generation and -8 % prompts (Marlin is slower than cuBLAS on
+  matrices with K = 256), quality like the FP8 KV cache; int4 was far beyond the noise (mean KLD 0.71). A merged layer
+  matches a compressed-tensors group only if all components of its packing do, including padding components such as
+  Qwen4's `_input_mix_padding`.
+- Qwen4-35B-A3B keeps its PLE n-gram table (41.9 GB in BF16) in pinned RAM by default, allocated with
+  `pin_memory=True`, which PyTorch's caching host allocator rounded up to 64 GiB (the container took ~67 GiB);
+  [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) pins exactly its size (`empty_pinned` of `vllm.patch`): 45 GB.
+  `engram-config: {"disk_offload": true}` is untested.
+- **Qwen4-35B-A3B with experts in RAM** (UVA, RTX 3090, 2026-12-05): each layer of experts in pinned RAM costs ~7 %
+  of generation (205 -> 150 t/s with 3 layers, 131 with 5) and more of prompt processing (all of a layer's experts
+  over PCIe per chunk: 7300-7980 -> 5240-5670 t/s with 3). 262144 tokens with 3 layers and int8 hyper-connections,
+  still 1.5x llama.cpp. `qwen4.patch` (from `vllm.patch`) keeps the repacked experts in RAM: vLLM's loader re-offloads
+  a replaced parameter only if it lost its UVA marker, which the Marlin repack keeps.
+- **MoE kernel for compressed-tensors int4 on sm_86** (Qwen4-35B-A3B, E=256, N=512): Marlin (the default) and
+  `moe-backend: humming` are as fast in generation (humming -6 % in prompts); `triton` with its default config (no
+  tuned file for the RTX 3090) is three times slower.
 - **Flash-Next runtime with CPU experts** (flash-next): hot experts on the GPU (`QWEN38_HOT_ONLY`,
   `QWEN38_GPU_SHARE_FRAC=0.3`), cold experts computed on the CPU with AVX2 int8 activations
   (`QWEN38_CPU_EXPERTS_INT8=1` from `cpu-moe.patch`: +27 % chat, KL equal to the noise), 1 thread per CCX
@@ -997,8 +1018,8 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   chat 33.6 vs. 26.6 t/s, twice the context and, with fast prefill, as fast prompts; Qwen3.6-35B-A3B with CPU
   experts: chat 13.0-13.1 vs. 7.2 t/s, prompts 1.0-1.25x, the same 24576 tokens), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
-  conversations (CPU KV offloading), Qwen4-35B-A3B on the RTX 3090 (chat 205 vs 103 t/s, prompts 6500-6800 vs
-  1750-2440 t/s, but 106496 vs 262144 tokens of context).
+  conversations (CPU KV offloading), Qwen4-35B-A3B on the RTX 3090 (chat 205 vs 103 t/s, prompts 7300-7980 vs
+  1750-2440 t/s, 129024 vs 262144 tokens of context; with 262144 tokens too, chat 150 t/s, prompts 5240-5670 t/s).
 - **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert
   kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
   long prompts with Qwen on the Radeon VII, 26B-A4B's prompt processing on the MX150 (Pascal; 83 vs. 78 t/s at 4k

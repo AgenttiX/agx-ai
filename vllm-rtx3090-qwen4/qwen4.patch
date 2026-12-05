@@ -1,6 +1,254 @@
+--- a/vllm/model_executor/layers/linear.py
++++ b/vllm/model_executor/layers/linear.py
+@@ -817,7 +817,8 @@
+             disable_tp=disable_tp,
+         )
+         if padding_size:
+-            for param in (self.weight, self.bias):
++            # agx-ai: a quantized layer has no `weight` (its padded rows are not used).
++            for param in (getattr(self, "weight", None), self.bias):
+                 if param is None:
+                     continue
+                 self._zero_output_padding(param)
+@@ -829,7 +830,7 @@
+                 param.fill_on_reload = True
+ 
+     def _zero_output_padding(self, param: torch.Tensor) -> None:
+-        if self.padding_size and (param is self.weight or param is self.bias):
++        if self.padding_size and (param is getattr(self, "weight", None) or param is self.bias):
+             param.data[-self.padding_size :].zero_()
+ 
+     @property
+Only in b/vllm/model_executor/layers: __pycache__
+Only in b/vllm/model_executor/model_loader: __pycache__
+--- a/vllm/model_executor/model_loader/utils.py
++++ b/vllm/model_executor/model_loader/utils.py
+@@ -43,6 +43,7 @@
+ from vllm.utils.platform_utils import is_pin_memory_available
+ from vllm.utils.torch_utils import (
+     get_accelerator_view_from_cpu_tensor,
++    pin_memory_exact,
+     set_default_torch_dtype,
+ )
+ 
+@@ -228,7 +229,11 @@
+         return
+ 
+     cpu_params: set[str] = set()
+-    uva_offloaded_parameters: list[str] = []
++    # agx-ai: the data pointers of the UVA-offloaded parameters: replace_parameter keeps the parameter object (and its
++    # _vllm_is_uva_offloaded marker) and rebinds its data to a new device tensor when the shape changes (e.g. the
++    # Marlin repack of compressed-tensors MoE weights), so the marker alone cannot tell whether the data is still in
++    # host memory (from ../../vllm/vllm.patch).
++    uva_offloaded_parameters: dict[str, int] = {}
+ 
+     # Store which parameters are on CPU and move them to the GPU
+     for name, p in module.named_parameters():
+@@ -236,7 +241,7 @@
+             cpu_params.add(name)
+             p.data = p.data.to(target_device)
+         if getattr(p, "_vllm_is_uva_offloaded", False):
+-            uva_offloaded_parameters.append(name)
++            uva_offloaded_parameters[name] = p.data_ptr()
+         # Parameters already on target device are not touched
+ 
+     try:
+@@ -256,12 +261,15 @@
+ 
+             # parameter is UVA offloaded, but was replaced with a new device tensor
+             # re-offload it to CPU using UVA
+-            if name in uva_offloaded_parameters and not getattr(
+-                p, "_vllm_is_uva_offloaded", False
++            if name in uva_offloaded_parameters and (
++                not getattr(p, "_vllm_is_uva_offloaded", False)
++                or p.data_ptr() != uva_offloaded_parameters[name]
+             ):
+-                cpu_data = torch.empty_like(
+-                    p.data, device="cpu", pin_memory=use_pin_memory
+-                ).copy_(p.data)
++                # agx-ai: exactly sized; pin_memory=True would round up to a power of two.
++                if use_pin_memory:
++                    cpu_data = pin_memory_exact(p.data)
++                else:
++                    cpu_data = p.data.to("cpu")
+                 p.data = get_accelerator_view_from_cpu_tensor(cpu_data)
+                 p._vllm_is_uva_offloaded = True
+ 
+Only in b/vllm/model_executor/offloader: __pycache__
+--- a/vllm/model_executor/offloader/uva.py
++++ b/vllm/model_executor/offloader/uva.py
+@@ -118,9 +118,13 @@
+                 )
+                 continue
+ 
+-            cpu_data = p.data.to(device="cpu")
+             if self.pin_memory:
+-                cpu_data = cpu_data.pin_memory()
++                # agx-ai: exactly sized, pin_memory() rounds up to a power of two.
++                from vllm.utils.torch_utils import pin_memory_exact
++
++                cpu_data = pin_memory_exact(p.data)
++            else:
++                cpu_data = p.data.to(device="cpu")
+ 
+             if not self.uva_offloading:
+                 p.data = cpu_data
+--- a/vllm/models/qwen4_exp/common/ngram_embedding.py
++++ b/vllm/models/qwen4_exp/common/ngram_embedding.py
+@@ -743,13 +743,10 @@
+             return torch.empty(
+                 num_embeddings, embedding_dim, dtype=dtype, device="meta"
+             )
+-        return torch.empty(
+-            num_embeddings,
+-            embedding_dim,
+-            dtype=dtype,
+-            device="cpu",
+-            pin_memory=True,
+-        )
++        # agx-ai: exactly sized; pin_memory=True rounded the 41.9 GB table up to 64 GiB of locked RAM.
++        from vllm.utils.torch_utils import empty_pinned
++
++        return empty_pinned((num_embeddings, embedding_dim), dtype)
+ 
+     def _lookup(
+         self,
+Only in b/vllm/models/qwen4_exp/common: __pycache__
+--- a/vllm/models/qwen4_exp/nvidia/hyperconnection.py
++++ b/vllm/models/qwen4_exp/nvidia/hyperconnection.py
+@@ -26,6 +26,7 @@
+ from torch import nn
+ 
+ import vllm.envs as envs
++from vllm.config import get_current_vllm_config
+ from vllm.model_executor.layers.linear import (
+     MergedColumnParallelLinear,
+     ReplicatedLinear,
+@@ -57,6 +58,16 @@
+ )
+ 
+ 
++def _hc_layer_ignored(quant_config, layer_name: str) -> bool:
++    """agx-ai: whether the checkpoint's quantization config leaves this mixing projection in BF16."""
++    ignore = getattr(quant_config, "ignore", None)
++    if ignore is None:
++        return False
++    from vllm.model_executor.layers.quantization.compressed_tensors.utils import should_ignore_layer
++
++    return should_ignore_layer(layer_name, ignore=ignore)
++
++
+ # ---------------------------------------------------------------------------
+ # Gated-residual variant
+ # ---------------------------------------------------------------------------
+@@ -103,9 +114,20 @@
+         )
+ 
+         # -- vLLM Linear weights --------------------------------------------
++        # agx-ai: with the checkpoint's quantization config, so that quantized (e.g. int8) mixing weights load; the
++        # checkpoints list them as ignored otherwise (BF16 as before).
++        # Decided on the down projection itself: vLLM's check of the merged layer fails for BF16 checkpoints, whose
++        # ignore list cannot name the padding component of its packing.
++        quant_config = get_current_vllm_config().quant_config
++        if quant_config is not None and _hc_layer_ignored(quant_config, maybe_prefix(prefix, "input_mix_weight_down")):
++            quant_config = None
++        quantized_down = use_combine and quant_config is not None
+         # The merged skinny-GEMM shape is physically padded to 16 rows to ensure
+         # good alignment and performant implementation chosen by CuBLAS heuristics.
+-        self.pad_size = (-(self.hc_lowrank + self.hc_count)) % 16 if use_combine else 0
++        # agx-ai: to 64 rows if quantized, which Marlin needs.
++        self.pad_size = (
++            (-(self.hc_lowrank + self.hc_count)) % (64 if quantized_down else 16) if use_combine else 0
++        )
+         if use_combine:
+             self.input_mix_weight_down_block_inject = MergedColumnParallelLinear(
+                 self.hyper_hidden_size,
+@@ -113,19 +135,22 @@
+                 padding_size=self.pad_size,
+                 bias=False,
+                 params_dtype=config.params_dtype,
+-                quant_config=None,
++                quant_config=quant_config,
+                 prefix=maybe_prefix(prefix, "input_mix_weight_down_block_inject"),
+                 return_bias=False,
+                 disable_tp=True,
+             )
+-            weight = self.input_mix_weight_down_block_inject.weight
++            # agx-ai: a quantized layer has no BF16 weight and uses its Linear module's GEMM.
++            weight = getattr(self.input_mix_weight_down_block_inject, "weight", None)
+             self._use_hc_down_silu = (
+-                weight.shape[1] % 8 == 0
++                weight is not None
++                and weight.shape[1] % 8 == 0
+                 and weight.dtype == torch.bfloat16
+                 and current_platform.has_device_capability(90)
+             )
+             self._use_hc_down_silu_sm100 = (
+                 not envs.VLLM_BATCH_INVARIANT
++                and weight is not None
+                 and hc_down_silu_sm100_supported(weight, self.hc_lowrank, self.hc_count)
+             )
+         else:
+@@ -135,7 +160,7 @@
+                 self.hc_lowrank,
+                 bias=False,
+                 params_dtype=config.params_dtype,
+-                quant_config=None,
++                quant_config=quant_config,
+                 prefix=maybe_prefix(prefix, "input_mix_weight_down"),
+                 return_bias=False,
+             )
+@@ -144,12 +169,13 @@
+             self.hyper_hidden_size,
+             bias=False,
+             params_dtype=config.params_dtype,
+-            quant_config=None,
++            quant_config=quant_config,
+             prefix=maybe_prefix(prefix, "input_mix_weight_up"),
+             return_bias=False,
+         )
+-        w_up = self.input_mix_weight_up.weight
+-        batch_invariant = envs.VLLM_BATCH_INVARIANT
++        w_up = getattr(self.input_mix_weight_up, "weight", None)
++        # agx-ai: the fused up+gate kernels need the BF16 weight.
++        batch_invariant = envs.VLLM_BATCH_INVARIANT or w_up is None
+         self._use_hc_up_gate_mix_small_m = not batch_invariant and (
+             hc_up_gate_mix_small_m_supported(w_up, self.hc_count)
+         )
+@@ -162,7 +188,7 @@
+         self._sm100_down_min_m = SM100_DOWN_MIN_M.get(
+             (self.hidden_size, self.hc_lowrank), 9
+         )
+-        if self._use_hc_up_gate_mix_small_m and (
++        if w_up is not None and self._use_hc_up_gate_mix_small_m and (
+             current_platform.is_device_capability_family(100)
+             or current_platform.is_device_capability(90)
+         ):
+@@ -214,9 +240,10 @@
+     def _up_gate_mix(self, lowrank: torch.Tensor, xn: torch.Tensor) -> torch.Tensor:
+         """Up projection, sigmoid gate and gated mean over the HC streams."""
+         num_tokens = xn.shape[0]
+-        w_up = self.input_mix_weight_up.weight
++        w_up = getattr(self.input_mix_weight_up, "weight", None)
+         # LoRA wraps the module after __init__; its delta must not be skipped.
+-        lora = not isinstance(self.input_mix_weight_up, ReplicatedLinear)
++        # agx-ai: a quantized layer (no BF16 weight) uses its Linear module's GEMM, like LoRA.
++        lora = w_up is None or not isinstance(self.input_mix_weight_up, ReplicatedLinear)
+         sm100 = current_platform.is_device_capability_family(100)
+         sm90 = current_platform.is_device_capability(90)
+ 
 --- a/vllm/models/qwen4_exp/nvidia/model.py
 +++ b/vllm/models/qwen4_exp/nvidia/model.py
-@@ -528,6 +528,12 @@
+@@ -5,6 +5,8 @@
+ from collections.abc import Iterable
+ from itertools import islice
+ 
++import re
++
+ import torch
+ from torch import nn
+ from transformers import Qwen4ExpConfig, Qwen4ExpTextConfig
+@@ -528,6 +530,12 @@
              self.embed_tokens = VocabParallelEmbedding(
                  self.vocab_size, config.hidden_size
              )
@@ -13,7 +261,7 @@
          else:
              self.embed_tokens = PPMissingLayer()
  
-@@ -846,9 +852,11 @@
+@@ -846,9 +854,11 @@
          )
          self.lm_head: ParallelLMHead | PPMissingLayer
          if get_pp_group().is_last_rank:
@@ -25,6 +273,20 @@
                  prefix=maybe_prefix(prefix, "lm_head"),
              )
          else:
+@@ -1245,6 +1255,13 @@
+         return hidden_states
+ 
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
++        # agx-ai: a checkpoint with quantized mixing projections of the hyper-connections (quantize_qwen4_mtp_experts.py
++        # --hc-bits) still has their BF16 originals in the linked shards: skip them.
++        if any(n.endswith("input_mix_weight_up.weight_packed") for n, _ in self.named_parameters()):
++            superseded = re.compile(
++                r"hyper_connection(_mixer)?\.(input_mix_weight_down|input_mix_weight_up|block_inject_weight)\.weight$"
++            )
++            weights = ((n, w) for n, w in weights if not superseded.search(n))
+         mapper = self.hf_to_vllm_mapper | WeightsMapper(
+             orig_to_new_substr={"mtp.": None},
+             orig_to_new_prefix={"visual.": None} if self.language_model_only else {},
 --- a/vllm/models/qwen4_exp/nvidia/mtp.py
 +++ b/vllm/models/qwen4_exp/nvidia/mtp.py
 @@ -200,7 +200,10 @@
@@ -79,3 +341,62 @@
                  if remapped_name is not None:
                      yield remapped_name, weight
  
+Only in b/vllm/models/qwen4_exp/nvidia: __pycache__
+Only in b/vllm/utils: __pycache__
+--- a/vllm/utils/torch_utils.py
++++ b/vllm/utils/torch_utils.py
+@@ -2,10 +2,13 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import array
+ import contextlib
++import math
++import mmap
+ import os
+ import random
+ import sys
+ import threading
++import weakref
+ from collections.abc import Callable, Collection, Sequence
+ from typing import TYPE_CHECKING, Any, TypeVar
+ 
+@@ -901,6 +904,40 @@
+     raise ValueError(f"Invalid type for tensors: {type(tensors)}")
+ 
+ 
++def empty_pinned(shape: Sequence[int], dtype: torch.dtype) -> torch.Tensor:
++    """agx-ai: allocate a pinned CPU tensor of exactly its size.
++
++    pin_memory=True uses PyTorch's caching host allocator, which rounds every
++    block up to the next power of two, e.g. the 41.9 GB PLE table of
++    Qwen4-35B-A3B to 64 GiB of locked RAM. On CUDA, tensors of 1 MiB or more
++    are instead backed by their own private anonymous memory mapping,
++    registered with cudaHostRegister and unregistered before the mapping is
++    released with the tensor (from ../../vllm/vllm.patch).
++    """
++    from vllm.platforms import current_platform
++
++    nbytes = math.prod(shape) * dtype.itemsize
++    if not current_platform.is_cuda() or nbytes < 1 << 20:
++        return torch.empty(tuple(shape), dtype=dtype, device="cpu", pin_memory=True)
++    buf = mmap.mmap(-1, nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
++    if hasattr(mmap, "MADV_HUGEPAGE") and nbytes >= 1 << 21:
++        buf.madvise(mmap.MADV_HUGEPAGE)
++    host = torch.frombuffer(buf, dtype=torch.uint8)
++    cudart = torch.cuda.cudart()
++    ptr = host.data_ptr()
++    if cudart.cudaHostRegister(ptr, nbytes, 0) != cudart.cudaError.success:
++        return torch.empty(tuple(shape), dtype=dtype, device="cpu", pin_memory=True)
++    weakref.finalize(buf, cudart.cudaHostUnregister, ptr)
++    return host.view(dtype).view(tuple(shape))
++
++
++def pin_memory_exact(tensor: torch.Tensor) -> torch.Tensor:
++    """agx-ai: copy a tensor to pinned CPU memory of exactly its size (see empty_pinned)."""
++    out = empty_pinned(tensor.shape, tensor.dtype)
++    out.copy_(tensor)
++    return out
++
++
+ def get_accelerator_view_from_cpu_tensor(cpu_tensor: torch.Tensor) -> torch.Tensor:
+     """Get an accelerator view of a CPU tensor via Unified Virtual Addressing."""
+     from vllm.platforms import current_platform

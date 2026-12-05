@@ -3,7 +3,10 @@
 # - the MTP drafter shares the target's token embedding and lm_head instead of allocating its own BF16 copies
 #   (2 x 0.97 GiB, which did not fit next to the model),
 # - the token embedding can stay in pinned RAM (--offload-backend uva --cpu-offload-params embed_tokens),
-# - the lm_head gets the checkpoint's quantization config, so that an int8 lm_head loads.
+# - the lm_head gets the checkpoint's quantization config, so that an int8 lm_head loads,
+# - the mixing projections of the hyper-connections too (an optional int8 checkpoint, for the 262k variant),
+# - pinned memory of exactly its size for the PLE table (41.9 GB, which PyTorch rounded up to 64 GiB) and the
+#   UVA-offloaded weights, and experts offloaded with UVA stay in RAM after the Marlin repack.
 # The base image is pinned by the digest of the qwen4 tag of 2026-12-04. Built by
 # ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml; locally: docker build -t <the image> .
 FROM vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
@@ -12,4 +15,5 @@ COPY qwen4.patch /tmp/qwen4.patch
 RUN cd /usr/local/lib/python3.14/dist-packages \
     && patch -p1 < /tmp/qwen4.patch \
     && rm /tmp/qwen4.patch \
-    && python3 -m compileall -q vllm/models/qwen4_exp
+    && python3 -m compileall -q vllm/models/qwen4_exp vllm/utils/torch_utils.py vllm/model_executor/layers/linear.py \
+       vllm/model_executor/offloader/uva.py vllm/model_executor/model_loader/utils.py

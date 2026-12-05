@@ -11,10 +11,11 @@ served-model-name: Qwen/Qwen4-35B-A3B
 trust-remote-code: true
 # Text only: the vision tower would take VRAM from the context.
 language-model-only: true
-# The KV cache below holds 112581 tokens (1.06 times the context). Peak 21178 MiB of the server and 23504 MiB in total
-# (with the desktop, ~1 GiB free) with a 104900-token prompt. llama.cpp gives 262144 tokens on the same GPU, but
-# generates and processes prompts more slowly (README.md).
-max-model-len: 106496
+# The KV cache below holds 136784 tokens (1.06 times the context). Peak 21216 MiB of the server and 23506 MiB in total
+# (with the desktop, ~1 GiB free) with a 127524-token prompt. llama.cpp gives 262144 tokens on the same GPU, but
+# generates and processes prompts more slowly; config-qwen4-35b-a3b-262k.yaml gives 262144 tokens too, ~27 % slower in
+# generation (README.md).
+max-model-len: 129024
 # Set explicitly, so that the context does not depend on what else uses the GPU at startup. vLLM still checks at
 # startup that gpu-memory-utilization of the GPU memory is free.
 kv-cache-memory-bytes: 1950000000
@@ -23,12 +24,20 @@ gpu-memory-utilization: 0.8
 # mean KLD of 0.0209 vs 0.0182 for the noise floor, about the same answers (README.md, Quality). The image supports
 # BF16 and FP8 only.
 kv-cache-dtype: fp8
-# Prefill chunks of 1024 tokens: -220 MiB of peak VRAM (12k tokens of context) for -7 % prompt processing vs 2048.
-max-num-batched-tokens: 1024
+# Prefill chunks of exactly one prefix-cache block (1152 tokens, see mamba-ssm-cache-dtype): with prefix caching, vLLM
+# ends each chunk at a block boundary, so 1024 gave chunks of 1024 + 128 tokens (5300-5850 t/s); 1152: 7200-7800 t/s
+# for +16 MiB. 2048 (with blocks of 2176) took 220 MiB more than 1024.
+max-num-batched-tokens: 1152
 # One request at a time, like llama.cpp: each one more would need its own KV cache.
 max-num-seqs: 1
+# The Gated DeltaNet state in FP16 instead of the checkpoint's FP32 (mamba_ssm_dtype): +20 % of KV tokens in the same
+# memory (135498-136784 instead of 112581), as the attention blocks are sized to hold one state (1152 instead of 2176
+# tokens, so shorter prompts are reused too). Retrieval quality within the noise (mean KLD 0.011, README.md).
+mamba-ssm-cache-dtype: float16
 # CUDA graphs for decode only, with exactly the batch sizes of 1 request x (1 + 2 drafted tokens).
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3]}
+# The int4 experts run on Marlin, vLLM's default on sm_86 (no moe-backend): humming was as fast in generation and 6 %
+# slower in prompts; triton (no tuned config for the RTX 3090) three times slower.
 # The model's MTP drafter, sharing the target's embedding and lm_head (qwen4.patch). 2 drafted tokens: chat 205 t/s,
 # edits 262 t/s; 1: 199 and 220; 3: 192 and 258 (and less context).
 speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
@@ -38,7 +47,8 @@ enable-auto-tool-choice: true
 tool-call-parser: qwen4
 # The token embedding (248320 x 2048 in BF16, 0.95 GiB) in pinned RAM, read over PCIe (qwen4.patch makes the UVA
 # offloader cover it): only the rows of the current tokens are read, and the 0.95 GiB go to the context. The PLE
-# n-gram table (41 GB) is in pinned RAM anyway (the model's default).
+# n-gram table (41.9 GB) is in pinned RAM anyway (the model's default; qwen4.patch pins exactly its size, which PyTorch
+# rounded up to 64 GiB).
 offload-backend: uva
 cpu-offload-gb: 2
 cpu-offload-params: [embed_tokens]
