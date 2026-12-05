@@ -3,12 +3,15 @@
 # more slowly: only one of them fits on the GPU at a time.
 # The API key is the one of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env).
 # Build the checkpoint first (README.md, Checkpoint).
-# QWEN4_CONFIG=config-qwen4-35b-a3b-262k.yaml selects the variant with 262144 tokens of context (slower; its checkpoint
-# needs --hc-bits 8).
-# The variants with the experts of some layers on the Radeon VII (rvii_experts/README.md) also need the worker, in the
-# profile rvii, and the same layers for both services, e.g.
-#   QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml QWEN4_RVII_LAYERS=0-3 docker compose --profile rvii up -d
-# (the Radeon VII is needed whole: stop ../vllm-rtx3090-flash-next's rvii-experts and ../llama-cpp-radeon-vii first).
+# The default configuration, config-qwen4-35b-a3b-1m-rvii.yaml, has 1048576 tokens of context with the routed experts
+# of some layers on the Radeon VII (rvii_experts/README.md): its line "# rvii-layers: ..." sets the layers for both
+# services (QWEN4_RVII_LAYERS overrides it). Stop ../vllm-rtx3090-flash-next's rvii-experts and
+# ../llama-cpp-radeon-vii first, as they use the Radeon VII too.
+#   docker compose up -d
+# The other configurations are selected with QWEN4_CONFIG, e.g. config-qwen4-35b-a3b-262k-rvii.yaml (262144 tokens,
+# faster), or, without the Radeon VII, config-qwen4-35b-a3b.yaml (129024 tokens, the fastest) or
+# config-qwen4-35b-a3b-262k.yaml (its checkpoint needs --hc-bits 8); without rvii-layers, the worker idles:
+#   QWEN4_CONFIG=config-qwen4-35b-a3b.yaml docker compose up -d vllm
 
 x-gpu: &gpu
   deploy:
@@ -26,7 +29,13 @@ services:
     # Built by ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml. Locally: docker build -t <the image> .
     image: ghcr.io/agenttix/agx-ai/vllm-qwen4:latest
     container_name: vllm-qwen4
-    entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    # QWEN4_RVII_LAYERS from the config's line "# rvii-layers: ..." unless set.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        export QWEN4_RVII_LAYERS="$${QWEN4_RVII_LAYERS:-$$(sed -n 's/^# rvii-layers: *//p' /etc/vllm/config.yaml)}";
+        exec vllm serve --config /etc/vllm/config.yaml --api-key "$$LLAMA_API_KEY"
     env_file:
       - ../llama-cpp/llama-cpp.env
     environment:
@@ -37,7 +46,7 @@ services:
       VLLM_SPARSE_INDEXER_MAX_LOGITS_MB: "128"
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
-      # The layers whose routed experts the Radeon VII computes (rvii_experts/README.md); empty: none.
+      # The layers whose routed experts the Radeon VII computes (rvii_experts/README.md), if not those of the config.
       QWEN4_RVII_LAYERS: ${QWEN4_RVII_LAYERS:-}
     ipc: host
     # The PLE n-gram table (41.9 GB) and the token embedding (and the experts of 3 layers in the 262k variant) are in
@@ -52,12 +61,12 @@ services:
       - /home/mika/.cache/vllm-models:/models:ro
       # The compile caches of ../vllm-rtx3090 (the same GPU).
       - vllm-cache:/root/.cache/vllm
-      - ./${QWEN4_CONFIG:-config-qwen4-35b-a3b.yaml}:/etc/vllm/config.yaml:ro
+      - ./${QWEN4_CONFIG:-config-qwen4-35b-a3b-1m-rvii.yaml}:/etc/vllm/config.yaml:ro
     restart: unless-stopped
 
-  # The Radeon VII expert worker (rvii_experts/README.md), for the configurations with QWEN4_RVII_LAYERS.
+  # The Radeon VII expert worker (rvii_experts/README.md) with the layers of the config (or QWEN4_RVII_LAYERS); it
+  # idles if there are none.
   rvii-experts:
-    profiles: [rvii]
     # Built by ../.github/workflows/deploy-docker-qwen4-rvii-experts.yml. Locally (from the root of the repository):
     # docker build -f vllm-rtx3090-qwen4/rvii_experts/Dockerfile -t <the image> .
     image: ghcr.io/agenttix/agx-ai/qwen4-rvii-experts:latest
@@ -69,9 +78,17 @@ services:
       - video
     # The shared memory with vLLM (/dev/shm/qwen4-rvii).
     ipc: host
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        L="$${QWEN4_RVII_LAYERS:-$$(sed -n 's/^# rvii-layers: *//p' /etc/vllm/config.yaml)}";
+        if [ -z "$$L" ]; then echo "no rvii-layers in the config: idle"; exec sleep infinity; fi;
+        Q4R_LAYERS="$$L" exec /opt/q4rvii/entrypoint.sh
     environment:
-      Q4R_LAYERS: ${QWEN4_RVII_LAYERS:-}
+      QWEN4_RVII_LAYERS: ${QWEN4_RVII_LAYERS:-}
     volumes:
+      - ./${QWEN4_CONFIG:-config-qwen4-35b-a3b-1m-rvii.yaml}:/etc/vllm/config.yaml:ro
       - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub:ro
       # The packed experts (~0.39 GiB per layer) in qwen4-rvii/
       - /home/mika/.cache/vllm-models:/root/.cache/vllm-models

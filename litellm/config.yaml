@@ -79,7 +79,7 @@ model_list:
     model_info:
       <<: *llama-cpp
       # ../llama-cpp-rtx3090/preset-qwen4-35b-a3b.ini (preset-qwen4-35b-a3b-512k.ini: 524288). The same name and
-      # port as ../vllm-rtx3090-qwen4 (twice as fast, 129024 tokens).
+      # port as ../vllm-rtx3090-qwen4 (1.6 times as fast with 1048576 tokens, twice as fast with 129024).
       max_input_tokens: 262144
 
   - model_name: agx-z2e-rocm/PhaiModelLab/Phai-A1-35B-1M

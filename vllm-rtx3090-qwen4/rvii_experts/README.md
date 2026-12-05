@@ -9,7 +9,7 @@ Qwen4's sizes (hidden 2048, expert intermediate 512, int4 in groups of 128).
 
 | | |
 |---|---|
-| Experts | all 256 of each layer of `Q4R_LAYERS` (the compose file sets it to vLLM's `QWEN4_RVII_LAYERS`; vLLM could also use fewer); all 40 layers: 15.47 GiB, 16.9 of 17.2 GB of the Radeon VII used |
+| Experts | all 256 of each layer of `Q4R_LAYERS` (the compose file sets it and vLLM's `QWEN4_RVII_LAYERS` from the config's line `# rvii-layers: ...`; vLLM could also use fewer); all 40 layers: 15.47 GiB, 16.9 of 17.2 GB of the Radeon VII used |
 | Decode (1-8 tokens) | 1 token: 48 µs median, 3 tokens: 100 µs, 8 tokens: 234 µs (random routing, 8 different experts per token), error 1e-5 of the output's range against an FP64 reference |
 | Prefill (up to 2304 tokens) | 1152 tokens: 6.4 ms with random routing, 6.0-6.2 ms in real prompts (80-220 experts used per layer); error 2-3e-3 (the BF16 output) |
 | vLLM's own experts vs the worker's | max \|y - ref\| / max \|ref\| = 2e-3 to 1e-2 per layer (Marlin's BF16 rounding vs the worker's), in all 40 layers, prefill and decode (`QWEN4_RVII_CHECK`) |
@@ -31,8 +31,8 @@ into `/opt/q4rvii`):
 
 ## Run
 
-The compose file of [`..`](..) runs the worker in the profile `rvii`, with the configurations that use it (see
-[`../README.md`](../README.md)). The Radeon VII is needed whole: stop
+The compose file of [`..`](..) runs the worker as the service `rvii-experts`, with the layers of the config's line
+`# rvii-layers: ...` (it idles with the configurations without one; see [`../README.md`](../README.md)). Stop
 [`../../vllm-rtx3090-flash-next`](../../vllm-rtx3090-flash-next)'s `rvii-experts` and
 [`../../llama-cpp-radeon-vii`](../../llama-cpp-radeon-vii) first. vLLM waits for the worker at its startup (up to
 `QWEN4_RVII_WAIT_S`, default 600 s). Test and benchmark the worker (while vLLM does not use it):

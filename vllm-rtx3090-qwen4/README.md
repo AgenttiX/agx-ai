@@ -4,19 +4,21 @@
 |---|---|---|---|---|---|---|
 | [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with the MTP drafter's experts in int4 and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 2 | 129024 | 21216 MiB peak with a 127524-token prompt (23506 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 205 t/s, 201-207 t/s at 6.4-100k, edits 260 t/s | 7300-7980 t/s at 6.4-128k | Twice as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
 | The same with the routed experts of layers 0-3 on the Radeon VII ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21282 MiB peak with a 260644-token prompt (23580 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker | ~45 GB | chat 189 t/s, 189-195 t/s at 6.4-100k, edits 247 t/s | 6490-6930 t/s at 6.4-260k | Not together with Flash-Next's `rvii-experts`; 1.8 times as fast as llama.cpp with the same context |
-| The same with the routed experts of layers 0-29 on the Radeon VII ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21056 MiB peak with a 1047076-token prompt (23358 MiB with the desktop); Radeon VII: 11.6 GiB of experts | ~45 GB | chat 170 t/s, 167-175 t/s at 6.4-100k, edits 221 t/s | 3710-3910 t/s at 6.4-100k, 3120 t/s over the 1M-token prompt | The model's maximum context, 4 times llama.cpp's |
+| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII and prefill chunks of 2304 tokens ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21078 MiB peak with a 1047076-token prompt (23374 MiB with the desktop); Radeon VII: 11.2 GiB of experts | ~45 GB | chat 169 t/s, 169-171 t/s at 6.4-100k, edits 221 t/s | 4000-4100 t/s at 6.4-100k, 3330 t/s over the 1M-token prompt | The model's maximum context, 4 times llama.cpp's, at 1.6 times its speed |
 | The same with int8 mixing projections of the hyper-connections and the experts of 3 layers in pinned RAM ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml)) | 262144 | 21308 MiB peak with a 260644-token prompt (23604 MiB with the desktop) | ~47 GB | chat 150 t/s, 146-155 t/s at 6.4-100k, edits 192 t/s | 5240-5670 t/s at 6.4-260k | For when the Radeon VII is busy; 1.5 times as fast as llama.cpp with the same context |
 
 Files:
-- [`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml): the `vllm serve --config`, every setting commented with its measured reason,
+- [`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml): the `vllm serve --config` with 129024 tokens and no Radeon VII,
+  every setting commented with its measured reason
+  (`QWEN4_CONFIG=config-qwen4-35b-a3b.yaml docker compose up -d vllm`),
 - [`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml): the variant with 262144 tokens of context
   (`QWEN4_CONFIG=config-qwen4-35b-a3b-262k.yaml docker compose up -d`; its checkpoint needs `--hc-bits 8`, see
   [Checkpoint](#checkpoint)),
 - [`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml) and
   [`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml): the variants with 262144 and 1048576
-  tokens and the experts of 4 or 30 layers on the Radeon VII, with the worker of [`rvii_experts/`](rvii_experts/README.md)
-  (the image `ghcr.io/agenttix/agx-ai/qwen4-rvii-experts`) in the compose profile `rvii`, e.g.
-  `QWEN4_CONFIG=config-qwen4-35b-a3b-1m-rvii.yaml QWEN4_RVII_LAYERS=0-29 docker compose --profile rvii up -d`,
+  tokens and the experts of 4 or 29 layers on the Radeon VII (each config's line `# rvii-layers: ...`), with the
+  worker of [`rvii_experts/`](rvii_experts/README.md) (the image `ghcr.io/agenttix/agx-ai/qwen4-rvii-experts`, the
+  compose service `rvii-experts`, which idles with the other configs); the 1M one is the default of the compose file,
 - [`docker-compose.yml`](docker-compose.yml): port 9931 and the model name `Qwen/Qwen4-35B-A3B`, the same as
   [`../llama-cpp-rtx3090`](../llama-cpp-rtx3090) (stop that one and the other servers of the RTX 3090 first),
 - [`Dockerfile`](Dockerfile) and [`qwen4.patch`](qwen4.patch): `vllm/vllm-openai:qwen4` (vLLM commit f247de72b,
@@ -27,6 +29,7 @@ Files:
 
 ```sh
 docker compose -f ../llama-cpp-rtx3090/docker-compose.yml stop
+docker compose -f ../vllm-rtx3090-flash-next/docker-compose.yml stop
 docker compose up -d
 ```
 
@@ -240,7 +243,7 @@ Speed and memory (the prompt `max-model-len - 1500` tokens, unless noted):
 | 0-39 | 129024 | 136784 | 164 t/s | 160 / 166 / 166 t/s | 212 t/s | 3200-3320 t/s | 6138 / 8430 MiB |
 | **0-3** | **262144** | **275830** | **189 t/s** | **189 / 195 / 194 t/s** | **247 t/s** | **6490-6930 t/s** | **21282 / 23580 MiB** |
 | 0-31, 14.6 GB of KV cache | 1048576 | 1190336 | - | - | - | 3040 t/s (1047076 tokens) | 21192 / 23498 MiB |
-| **0-29** | **1048576** | **1113830** | **170 t/s** | **167 / 168 / 175 t/s** | **221 t/s** | **3710-3910 t/s; 3120 t/s over 1047076 tokens** | **21056 / 23358 MiB** |
+| 0-29 | 1048576 | 1113830 | 170 t/s | 167 / 168 / 175 t/s | 221 t/s | 3710-3910 t/s; 3120 t/s over 1047076 tokens | 21056 / 23358 MiB |
 | (for comparison: 3 layers in RAM, int8 hyper-connections) | 262144 | 275830 | 150 t/s | 146 / 155 / 148 t/s | 192 t/s | 5240-5670 t/s | 21308 / 23604 MiB |
 
 - **Generation:** each layer on the Radeon VII costs ~0.7 % (the round trip, ~50-100 µs per layer and step for 1-3
@@ -251,17 +254,49 @@ Speed and memory (the prompt `max-model-len - 1500` tokens, unless noted):
   the copy kernel with volatile loads (6.7 ms per response of 1152 tokens instead of 0.19 ms); the worker first launched
   the down projection per expert (14.5 instead of 6.4 ms).
 - **Context:** the model's maximum, 1048576 tokens, needs ~12.3 KB of KV cache per token (FP8 QSA layers, the GDN
-  state per block); 30 layers free enough. A 1M-token prompt takes 5.6 min.
+  state per block); 29-30 layers free enough (see below). A 1M-token prompt takes 5.2 min.
 - The worker loads the layers of `QWEN4_RVII_LAYERS` (0.39 GiB each; the measurements above had all 40 loaded, 16.9
   of 17.2 GB with the prefill buffers of 2304 tokens). The `rvii` variants and Flash-Next's `rvii-experts` exclude
   each other (the latter fills the Radeon VII).
+
+### Optimizing the 1M configuration (2026-12-05, night)
+
+The prompt `max-model-len - 1500` tokens where noted, else 100000; one run each, the baseline repeated (prompts
+3710-3910 in the first run).
+
+| Variant | Layers on the Radeon VII | KV tokens | Chat | Code context 6.4k / 32k / 100k | Edits | Prompts | Peak VRAM, server / total |
+|---|---|---|---|---|---|---|---|
+| Baseline (above) | 0-29 | 1113830 | 169 t/s | 171 / 168 / 171 t/s | 220 t/s | 3710-3810 t/s | 21056 / 23365 MiB |
+| Prefill chunks of 2304 tokens | 0-29 | 1113830 | 169 t/s | 170 / 168 / 170 t/s | 222 t/s | 3940-4150 t/s | 21338 / 23646 MiB |
+| MTP 3 | 0-29 | 1109070 | 157 t/s | 160 / 161 / 156 t/s | 215 t/s | 3720-3910 t/s | 21058 / 23353 MiB |
+| KV cache 12.98 GB (1.01 times the context), 1M-token prompt | 0-27 | 1058701 | 167 t/s | 173 / 165 / 169 t/s | 222 t/s | 3840-4040 t/s; 3220 t/s over 1047076 tokens | 21176 / 23472 MiB |
+| **Both, 1M-token prompt** | **0-28** | **1058701** | **169 t/s** | **169 / 171 / 170 t/s** | **221 t/s** | **4000-4190 t/s; 3330 t/s over 1047076 tokens** | **21078 / 23374 MiB** |
+
+- **The KV cache** needs to hold only one request of 1048576 tokens (1.01 times, which vLLM checks at startup); the
+  first configuration's 6 % more cost 2 layers on the Radeon VII.
+- **Chunks of 2304 tokens** (two prefix-cache blocks) cost ~280 MiB of activations, i.e. one layer more on the Radeon
+  VII, and gain 5-7 % in prompts, as the worker takes ~10 % less time per token (11.7 instead of 2 x 6.4 ms).
+- **MTP 3** stays slower than 2, as without the Radeon VII.
+- **Generation** is the same within the noise with 28-30 layers (each costs ~0.7 %).
+
+The worker's prefill (profiled with `rocprofv3` for 1152 tokens with random routing): gate/up 3.6 ms, down 1.65 ms
+(10.7 and 11.7 TFLOPS, ~40 % of the FP16 peak of `v_dot2_f32_f16`, ~70 % of the instruction issue), y 0.1 ms, the
+copies of x and y and the CPU's sort ~1.1 ms. Tried in the kernels, none faster: 16 tokens per wave instead of 8, 2 or
+8 packed rows at a time instead of 4 (gate/up) or 8 (down), the activations with vector instead of scalar loads,
+cached instead of non-temporal weight loads, the items in column-block order; and fewer instructions per weight with
+the offset of the int4 values and the group's scale applied to each group's sum instead of each weight (FP16
+denormals: flushed by `v_dot2_f32_f16`; the magic number 1024: correct, but gate/up 5.2 instead of 3.6 ms and down
+2.4 instead of 1.65 ms, with 86 VGPRs or more accumulators per group). In decode, the latency (1 token 47 µs, 3
+tokens 99 µs, p99 54 and 112 µs) is bound by the experts' weights, as in Flash-Next's worker.
 
 ## Not tried
 
 - Splitting a layer's experts between the RTX 3090 and the Radeon VII, so that both compute in parallel (the
   round trip alone takes about as long as the RTX 3090's own experts of a layer in decode).
-- Larger prefill chunks with the Radeon VII (`max-num-batched-tokens: 2304`, which the worker supports): the worker's
-  time per token falls ~10 % from 1152 to 2304 tokens.
+- Overlapping the Radeon VII's prefill with the RTX 3090's: two micro-batches per chunk, so that the RTX 3090
+  computes the attention of one while the Radeon VII computes the experts of the other (the Radeon VII takes about half
+  of the time of a chunk); this needs changes to vLLM's model runner.
+- The MTP layer's experts on the Radeon VII (0.39 GiB like a layer, but two round trips per step).
 - The PLE table on disk (`engram-config: {"disk_offload": true}`) instead of pinned RAM, to free ~41 GB of RAM.
 - More than one request at a time.
 - Image and video input (the vision tower would take VRAM from the context).

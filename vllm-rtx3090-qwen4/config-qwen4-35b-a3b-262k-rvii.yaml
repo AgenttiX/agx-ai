@@ -3,8 +3,10 @@
 # qwen4.patch): config-qwen4-35b-a3b.yaml with 1.67 GB more KV cache in the VRAM of the 4 layers' experts. Chat 189 t/s
 # and prompts 6500-6900 t/s, 8 % and 13 % slower than with 129024 tokens, and 26 % and 22 % faster than
 # config-qwen4-35b-a3b-262k.yaml (experts in RAM, for when the Radeon VII is not free). Measurements: README.md
-#   QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml QWEN4_RVII_LAYERS=0-3 docker compose --profile rvii up -d
+#   QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml docker compose up -d
 # Each layer on the Radeon VII costs ~0.7 % of generation and ~1.5 % of prompt processing.
+# The layers on the Radeon VII, for both services of docker-compose.yml:
+# rvii-layers: 0-3
 #
 # processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with its MTP drafter's experts in int4
 # and the lm_head in int8, built locally by ../agx_ai/vllm/quantize_qwen4_mtp_experts.py (README.md, Checkpoint):
