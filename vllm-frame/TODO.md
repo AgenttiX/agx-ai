@@ -25,17 +25,22 @@ Since 2026-12-05: up to 7 drafted tokens, with KleidiAI's micro-kernel called on
 for 5-8 rows and a second threshold for the 4th to 7th draft (E4B edits +21 %, E2B +40 %), and OpenMP in the Vulkan
 extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-tokens-and-openmp-in-the-vulkan-extension-2026-12-05)).
 
-1. **A GEMM kernel for 8 rows** (days, uncertain): with the weights in the cache, KleidiAI's micro-kernel takes
-   twice as long for 8 rows as for 4 (~350 GMAC/s on the 5 big cores), so 5-8 rows still cost ~0.65 ms more per
-   layer than 1-4 (2026-12-05). An 8x8 tile that unpacks each int4 block once for 8 rows saves only the unpacking,
-   an estimated 10-20 % of the instructions; the per-group scaling of the int32 sums grows with the rows. Chat (2 %
-   slower with up to 7 drafts) and long contexts would gain the most.
-2. **Prompt processing** (days): the pipelined prefill is bound by the GPU, which runs at its top clock (903 MHz)
+1. **A GEMM kernel for 8 rows** (a day): KleidiAI's micro-kernel reaches ~53 % of the `smmla` peak; an 8 x 4 tile
+   with the scales applied in `smmla`'s interleaved layout would issue ~20 % fewer instructions, an estimated 15-20 %
+   for 5-8 rows (~8 % of a step with a long draft), with identical results
+   ([Headroom](vulkan_gemm/README.md#headroom-of-the-kernels-2026-12-05)).
+2. **One pass over the KV cache for 5-8 verified tokens** (a day, uncertain): the int8 attention's 16-row tiles read
+   the cache twice for them (47k tokens: 8.7 vs ~6.5 ms per layer, ~15 ms per step with a long draft); raising
+   `MaxRows` to 32 doubled the work in vLLM's generic loop for a reason not yet found.
+3. **Prompt processing** (days): the pipelined prefill is bound by the GPU, which runs at its top clock (903 MHz)
    while it works (2026-12-05); since 2026-12-04 the CPU computes 25 % of the GPU's attention (47k: +7 %), and it
    still waits ~0.9 s of a 3.6-s chunk at 47k tokens. A fused attention would save at most 4-8 % of the attention
    ([Attention of prompts, again](README.md#attention-of-prompts-again-2026-12-04)); the attention passes and the
-   GEMMs all run at ~2-2.5 TOPS of int8 dot products, so the GPU's arithmetic is the limit. A CPU share of the GEMMs
-   (10 %) was slower again with the multithreaded quantization (2026-12-05).
+   GEMMs all run at ~2-2.5 TOPS of int8 dot products, ~40 % of the GPU's peak (~6 TOPS): the GEMM shader is bound by
+   the latency of its shared-memory reads at the occupancy its accumulators allow (up to +30-45 % without them, as
+   an upper bound), so only a different structure of the shader could gain much
+   ([Headroom](vulkan_gemm/README.md#headroom-of-the-kernels-2026-12-05)). A CPU share of the GEMMs (10 %) was slower
+   again with the multithreaded quantization (2026-12-05).
 
 ## Smaller open questions
 

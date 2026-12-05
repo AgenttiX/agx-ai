@@ -711,6 +711,11 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   likely accepted: continuing only while the drafter's product of probabilities is >= 0.85 (`FRAME_MTP_LONG_THRESHOLD`,
   0.3 before), up to 7 drafts made E4B's generation 15-20 % and edits 21 % faster, chat 2 % slower; E2B's edits 40 %
   and chat 4 % faster. With 0.3 for all drafts, chat was 10 % slower.
+- **Headroom of the Snapdragon 8 Gen 3's kernels (2026-12-05):** `smmla` peaks at ~123 GMAC/s per A720 and ~170 on
+  the X4; KleidiAI's int4 GEMM reaches ~53 % of that (its int4 unpacking and per-group float scaling take more vector
+  instructions than its `smmla`), vllm-frame's int8 attention ~75 %. The Adreno 750 peaks at ~6 TOPS of int8 dot
+  products; the Vulkan GEMM reaches ~40 %, bound by the latency of shared memory at its occupancy, not by bandwidth
+  ([details](../vllm-frame/vulkan_gemm/README.md#headroom-of-the-kernels-2026-12-05)).
 - **Build PyTorch extensions that use `at::parallel_for` with `-fopenmp`** (2026-12-05): ATen inlines it from its
   headers, so without the flag it runs on one thread, silently. vllm-frame's Vulkan extension quantized the GPU's
   activations on one thread: prompts 3-7 % faster with the flag.
