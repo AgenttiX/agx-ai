@@ -1,0 +1,6 @@
+# The build context is the root of the repository (see Dockerfile), of which only these files are needed.
+*
+!agx_ai/vllm/qwen4_rvii/*.py
+!vllm-rtx3090-qwen4/rvii_experts/qwen4_rvii_protocol.h
+!vllm-rtx3090-qwen4/rvii_experts/qwen4_rvii_worker.hip
+!vllm-rtx3090-qwen4/rvii_experts/entrypoint.sh

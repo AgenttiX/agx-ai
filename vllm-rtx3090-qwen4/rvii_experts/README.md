@@ -1,0 +1,74 @@
+# Radeon VII expert worker for Qwen4-35B-A3B
+
+vLLM serves Qwen4-35B-A3B on the RTX 3090 ([`../README.md`](../README.md)). This worker keeps the routed experts of
+some or all of its 40 layers in the 16 GB of HBM2 of the otherwise idle Radeon VII and computes them for vLLM. The RTX
+3090 then needs no VRAM for those layers' experts (0.39 GiB per layer, 15.5 GiB for all), which goes to the KV cache:
+the configurations with 262144 tokens at nearly the speed of the 129024-token one, and with 1048576 tokens (the model's
+maximum). The kernels are those of [Flash-Next's worker](../../vllm-rtx3090-flash-next/rvii_experts/README.md), for
+Qwen4's sizes (hidden 2048, expert intermediate 512, int4 in groups of 128).
+
+| | |
+|---|---|
+| Experts | all 256 of each layer of `Q4R_LAYERS` (the compose file sets it to vLLM's `QWEN4_RVII_LAYERS`; vLLM could also use fewer); all 40 layers: 15.47 GiB, 16.9 of 17.2 GB of the Radeon VII used |
+| Decode (1-8 tokens) | 1 token: 48 µs median, 3 tokens: 100 µs, 8 tokens: 234 µs (random routing, 8 different experts per token), error 1e-5 of the output's range against an FP64 reference |
+| Prefill (up to 2304 tokens) | 1152 tokens: 6.4 ms with random routing, 6.0-6.2 ms in real prompts (80-220 experts used per layer); error 2-3e-3 (the BF16 output) |
+| vLLM's own experts vs the worker's | max \|y - ref\| / max \|ref\| = 2e-3 to 1e-2 per layer (Marlin's BF16 rounding vs the worker's), in all 40 layers, prefill and decode (`QWEN4_RVII_CHECK`) |
+
+Files (the Python scripts are in [`../../agx_ai/vllm/qwen4_rvii`](../../agx_ai/vllm/qwen4_rvii); the image copies them
+into `/opt/q4rvii`):
+
+- [`qwen4_rvii_protocol.h`](qwen4_rvii_protocol.h): the shared-memory protocol (`/dev/shm/qwen4-rvii`; both containers
+  use `ipc: host`).
+- [`qwen4_rvii_worker.hip`](qwen4_rvii_worker.hip): the worker (HIP, gfx906).
+- [`q4r_prepare.py`](../../agx_ai/vllm/qwen4_rvii/q4r_prepare.py): packs the experts of the layers from the checkpoint
+  (`processreap/Qwen4-35B-A3B-W4A16` in the HF cache, compressed-tensors int4) into the layout of the kernels, in
+  `~/.cache/vllm-models/qwen4-rvii/layers-{layers}/` (7 s for all 40 layers from the page cache).
+- [`bench.py`](../../agx_ai/vllm/qwen4_rvii/bench.py): a test and benchmark client that plays the RTX 3090's side.
+- `rvii.py` of [`../qwen4.patch`](../qwen4.patch): vLLM's side.
+- [`Dockerfile`](Dockerfile), [`entrypoint.sh`](entrypoint.sh): the image `ghcr.io/agenttix/agx-ai/qwen4-rvii-experts`
+  (built by [`../../.github/workflows/deploy-docker-qwen4-rvii-experts.yml`](../../.github/workflows/deploy-docker-qwen4-rvii-experts.yml)),
+  based on the [vLLM gfx906 image](../../vllm-radeon-vii) for its ROCm and Python with numpy.
+
+## Run
+
+The compose file of [`..`](..) runs the worker in the profile `rvii`, with the configurations that use it (see
+[`../README.md`](../README.md)). The Radeon VII is needed whole: stop
+[`../../vllm-rtx3090-flash-next`](../../vllm-rtx3090-flash-next)'s `rvii-experts` and
+[`../../llama-cpp-radeon-vii`](../../llama-cpp-radeon-vii) first. vLLM waits for the worker at its startup (up to
+`QWEN4_RVII_WAIT_S`, default 600 s). Test and benchmark the worker (while vLLM does not use it):
+
+```sh
+docker exec qwen4-rvii-experts python /opt/q4rvii/bench.py --prefill 1152 2304
+```
+
+The worker keeps its segment when it exits, so vLLM's mapping stays valid across its restarts; but vLLM cannot fall
+back to its own experts (it released them), so a request without an answer for ~5 s gives zeros and the next eager step
+raises an error. Restart vLLM with the worker.
+
+## How it works
+
+- **vLLM** (`rvii.py`): for the layers in `QWEN4_RVII_LAYERS`, the MoE block computes the router as usual and calls the
+  custom op `qwen4_rvii_moe` instead of the fused MoE. It copies x, the top-8 ids and weights into the segment (mapped
+  into the RTX 3090's address space with `cudaHostRegister`), writes T and the layer and, after a system-scope fence,
+  the request's seq from a counter in GPU memory; then a one-program kernel polls the response's seq in host memory,
+  and a copy kernel reads y with `.cv` loads (uncached). As all of it is GPU work, it is captured in the decode CUDA
+  graphs, and the shared expert runs meanwhile on its own stream. The layers' expert weights are loaded as usual and
+  released at the first forward pass (the startup's profiling run), before the KV cache is allocated.
+- **Decode requests** (up to 8 tokens): the worker's CPU thread groups the tokens' top-8 experts by expert into jobs
+  of up to 4 tokens and launches one kernel, whose workgroups copy x (zero-copy, from host memory) to 24-bit planes,
+  compute gate/up and SiLU, and down with `v_dot8_u32_u4` integer dot products, and write y (FP32) and the response's
+  seq into the segment themselves (see Flash-Next's README for the details of the kernel).
+- **Prefill requests** (up to `Q4R_PF_MAXT` = 2304 tokens, at least vLLM's `max-num-batched-tokens`): a counting sort
+  of the (expert, token) pairs on the CPU, x (BF16) copied into VRAM and converted to FP16, gate/up for all pairs in one
+  launch (a wave per 64 columns and 8 pairs of an expert), down for all pairs in one launch (each pair's FP32 output),
+  and a kernel that sums each token's 8 outputs with their weights into BF16 y.
+
+Changes from Flash-Next's worker: Qwen4's sizes; the routing comes from the GPU (the worker builds the jobs); one
+segment for both kinds of requests; down in prefill in one launch for all experts instead of one launch per expert
+(64 tokens: 7.8 to ~3 ms, 1152 tokens: 14.5 to 6.4 ms), as Qwen4's prefill chunks are small (1152 tokens) and use most
+of the 256 experts of a layer.
+
+Tried and dropped on vLLM's side: polling the response's seq in every program of the copy kernel, with volatile loads
+of y: 6.7 ms for the y of 1152 tokens instead of 0.19 ms, and 49 instead of 28 µs for 3 tokens (eager, including the
+launches); prompts at 1780 instead of 3250 t/s with all 40 layers on the Radeon VII. Atomics to host memory are not
+used, as they would need PCIe AtomicOps.

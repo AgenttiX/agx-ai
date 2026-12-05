@@ -1,0 +1,57 @@
+# vllm serve --config for Qwen4-35B-A3B with 262144 tokens of context on the RTX 3090 of agx-z2e, with the routed experts
+# of layers 0-3 on the Radeon VII (rvii_experts/README.md), with the image of this directory (vllm/vllm-openai:qwen4 +
+# qwen4.patch): config-qwen4-35b-a3b.yaml with 1.67 GB more KV cache in the VRAM of the 4 layers' experts. Chat 189 t/s
+# and prompts 6500-6900 t/s, 8 % and 13 % slower than with 129024 tokens, and 26 % and 22 % faster than
+# config-qwen4-35b-a3b-262k.yaml (experts in RAM, for when the Radeon VII is not free). Measurements: README.md
+#   QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml QWEN4_RVII_LAYERS=0-3 docker compose --profile rvii up -d
+# Each layer on the Radeon VII costs ~0.7 % of generation and ~1.5 % of prompt processing.
+#
+# processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with its MTP drafter's experts in int4
+# and the lm_head in int8, built locally by ../agx_ai/vllm/quantize_qwen4_mtp_experts.py (README.md, Checkpoint):
+# 18.0 GiB on the GPU instead of 19.45 GiB. The view links to the original shards in the Hugging Face cache.
+model: /models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh8
+# The same name as ../llama-cpp-rtx3090, so that clients work with both.
+served-model-name: Qwen/Qwen4-35B-A3B
+# The checkpoint's tokenizer is custom code (tokenization_qwen4.py).
+trust-remote-code: true
+# Text only: the vision tower would take VRAM from the context.
+language-model-only: true
+# The KV cache below holds 275830 tokens (1.05 times the context). Peak 21282 MiB of the server and 23580 MiB in total
+# (with the desktop, ~1 GiB free) with a 260644-token prompt.
+max-model-len: 262144
+# Set explicitly, so that the context does not depend on what else uses the GPU at startup. vLLM still checks at
+# startup that gpu-memory-utilization of the GPU memory is free.
+kv-cache-memory-bytes: 3620000000
+gpu-memory-utilization: 0.8
+# FP8 KV cache of the 10 QSA layers (~17.8 KB per token instead of ~35 KB in BF16): retrieval at 8-75k tokens with a
+# mean KLD of 0.0209 vs 0.0182 for the noise floor, about the same answers (README.md, Quality). The image supports
+# BF16 and FP8 only.
+kv-cache-dtype: fp8
+# Prefill chunks of exactly one prefix-cache block (1152 tokens, see mamba-ssm-cache-dtype): with prefix caching, vLLM
+# ends each chunk at a block boundary, so 1024 gave chunks of 1024 + 128 tokens (5300-5850 t/s); 1152: 7200-7800 t/s
+# for +16 MiB. 2048 (with blocks of 2176) took 220 MiB more than 1024.
+max-num-batched-tokens: 1152
+# One request at a time, like llama.cpp: each one more would need its own KV cache.
+max-num-seqs: 1
+# The Gated DeltaNet state in FP16 instead of the checkpoint's FP32 (mamba_ssm_dtype): +20 % of KV tokens in the same
+# memory (135498-136784 instead of 112581), as the attention blocks are sized to hold one state (1152 instead of 2176
+# tokens, so shorter prompts are reused too). Retrieval quality within the noise (mean KLD 0.011, README.md).
+mamba-ssm-cache-dtype: float16
+# CUDA graphs for decode only, with exactly the batch sizes of 1 request x (1 + 2 drafted tokens).
+compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3]}
+# The int4 experts run on Marlin, vLLM's default on sm_86 (no moe-backend): humming was as fast in generation and 6 %
+# slower in prompts; triton (no tuned config for the RTX 3090) three times slower.
+# The model's MTP drafter, sharing the target's embedding and lm_head (qwen4.patch). 2 drafted tokens: chat 205 t/s,
+# edits 262 t/s; 1: 199 and 220; 3: 192 and 258 (and less context).
+speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
+enable-prefix-caching: true
+reasoning-parser: qwen4
+enable-auto-tool-choice: true
+tool-call-parser: qwen4
+# The token embedding (248320 x 2048 in BF16, 0.95 GiB) in pinned RAM, read over PCIe (qwen4.patch makes the UVA
+# offloader cover it): only the rows of the current tokens are read, and the 0.95 GiB go to the context. The PLE
+# n-gram table (41.9 GB) is in pinned RAM anyway (the model's default; qwen4.patch pins exactly its size, which PyTorch
+# rounded up to 64 GiB).
+offload-backend: uva
+cpu-offload-gb: 2
+cpu-offload-params: [embed_tokens]

@@ -1,0 +1,70 @@
+name: Publish Qwen4 Radeon VII expert worker Docker image
+# The worker that computes the routed experts of some layers of Qwen4-35B-A3B on a Radeon VII for vLLM on the RTX 3090,
+# see ../../vllm-rtx3090-qwen4/rvii_experts/README.md.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "vllm-rtx3090-qwen4/rvii_experts/**"
+      - "agx_ai/vllm/qwen4_rvii/*.py"
+      - ".github/workflows/deploy-docker-qwen4-rvii-experts.yml"
+  workflow_dispatch:
+jobs:
+  push_to_registry:
+    name: Push Docker image to GitHub Container registry
+    runs-on: ubuntu-latest
+    permissions:
+      artifact-metadata: write
+      attestations: write
+      id-token: write
+      contents: read
+      packages: write
+    steps:
+      # The base image is ~11 GB uncompressed.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
+            /usr/local/share/boost /usr/local/.ghcup /usr/share/swift
+          sudo docker image prune --all --force
+          df -h /
+      - name: Log in to GitHub Container registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}/qwen4-rvii-experts
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha
+      - name: Build and push Docker image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          cache-from: type=gha
+          cache-to: type=gha
+          # The Dockerfile is in a subdirectory of the repository.
+          # The build context is the root of the repository, as the Python scripts are in
+          # agx_ai/vllm/qwen4_rvii.
+          context: "{{defaultContext}}"
+          file: vllm-rtx3090-qwen4/rvii_experts/Dockerfile
+          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/amd64
+          provenance: mode=max
+          pull: true
+          push: true
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+      - name: Generate artifact attestation
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/qwen4-rvii-experts
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

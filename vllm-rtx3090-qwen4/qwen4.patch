@@ -1,5 +1,5 @@
---- a/vllm/model_executor/layers/linear.py
-+++ b/vllm/model_executor/layers/linear.py
+--- o/vllm/model_executor/layers/linear.py	2026-12-03 14:37:01.000000000 +0200
++++ b/vllm/model_executor/layers/linear.py	2026-12-05 13:34:00.467860830 +0200
 @@ -817,7 +817,8 @@
              disable_tp=disable_tp,
          )
@@ -19,10 +19,8 @@
              param.data[-self.padding_size :].zero_()
  
      @property
-Only in b/vllm/model_executor/layers: __pycache__
-Only in b/vllm/model_executor/model_loader: __pycache__
---- a/vllm/model_executor/model_loader/utils.py
-+++ b/vllm/model_executor/model_loader/utils.py
+--- o/vllm/model_executor/model_loader/utils.py	2026-12-03 14:37:01.000000000 +0200
++++ b/vllm/model_executor/model_loader/utils.py	2026-12-05 13:41:13.968488554 +0200
 @@ -43,6 +43,7 @@
  from vllm.utils.platform_utils import is_pin_memory_available
  from vllm.utils.torch_utils import (
@@ -74,9 +72,8 @@ Only in b/vllm/model_executor/model_loader: __pycache__
                  p.data = get_accelerator_view_from_cpu_tensor(cpu_data)
                  p._vllm_is_uva_offloaded = True
  
-Only in b/vllm/model_executor/offloader: __pycache__
---- a/vllm/model_executor/offloader/uva.py
-+++ b/vllm/model_executor/offloader/uva.py
+--- o/vllm/model_executor/offloader/uva.py	2026-12-03 14:37:01.000000000 +0200
++++ b/vllm/model_executor/offloader/uva.py	2026-12-05 13:36:01.376150131 +0200
 @@ -118,9 +118,13 @@
                  )
                  continue
@@ -93,8 +90,8 @@ Only in b/vllm/model_executor/offloader: __pycache__
  
              if not self.uva_offloading:
                  p.data = cpu_data
---- a/vllm/models/qwen4_exp/common/ngram_embedding.py
-+++ b/vllm/models/qwen4_exp/common/ngram_embedding.py
+--- o/vllm/models/qwen4_exp/common/ngram_embedding.py	2026-12-03 14:37:01.000000000 +0200
++++ b/vllm/models/qwen4_exp/common/ngram_embedding.py	2026-12-05 13:36:01.376245723 +0200
 @@ -743,13 +743,10 @@
              return torch.empty(
                  num_embeddings, embedding_dim, dtype=dtype, device="meta"
@@ -113,9 +110,8 @@ Only in b/vllm/model_executor/offloader: __pycache__
  
      def _lookup(
          self,
-Only in b/vllm/models/qwen4_exp/common: __pycache__
---- a/vllm/models/qwen4_exp/nvidia/hyperconnection.py
-+++ b/vllm/models/qwen4_exp/nvidia/hyperconnection.py
+--- o/vllm/models/qwen4_exp/nvidia/hyperconnection.py	2026-12-03 14:37:01.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/hyperconnection.py	2026-12-05 14:38:58.148317993 +0200
 @@ -26,6 +26,7 @@
  from torch import nn
  
@@ -237,8 +233,8 @@ Only in b/vllm/models/qwen4_exp/common: __pycache__
          sm100 = current_platform.is_device_capability_family(100)
          sm90 = current_platform.is_device_capability(90)
  
---- a/vllm/models/qwen4_exp/nvidia/model.py
-+++ b/vllm/models/qwen4_exp/nvidia/model.py
+--- o/vllm/models/qwen4_exp/nvidia/model.py	2026-12-03 14:37:01.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/model.py	2026-12-05 17:15:25.354569169 +0200
 @@ -5,6 +5,8 @@
  from collections.abc import Iterable
  from itertools import islice
@@ -248,7 +244,41 @@ Only in b/vllm/models/qwen4_exp/common: __pycache__
  import torch
  from torch import nn
  from transformers import Qwen4ExpConfig, Qwen4ExpTextConfig
-@@ -528,6 +530,12 @@
+@@ -98,6 +100,7 @@
+ from .ops.cute_dsl.hc_down_silu import request_hc_down_silu_warmup
+ from .ple_layer import Qwen4ExpPLELayer
+ from .qsa import Qwen4ExpQSAAttention
++from . import rvii
+ 
+ # Transformers v5.18 renamed `qwen_sparse_attention` to `indexed_attention`
+ # TODO: Delete qwen_... once Transformers 5.18.0 is the minimum required version.
+@@ -206,6 +209,13 @@
+             self.experts.moe_config.skip_final_all_reduce = False
+         config = vllm_config.model_config.hf_text_config
+         self.n_shared_experts = int(config.shared_expert_intermediate_size > 0)
++        # agx-ai: the routed experts of this layer on the Radeon VII (QWEN4_RVII_LAYERS, see rvii.py).
++        self.rvii_layer = rvii.layer_of(prefix)
++        if self.rvii_layer is not None:
++            if not self.defer_shared_add:
++                raise ValueError("qwen4_rvii: needs TP 1 and a shared expert outside the fused MoE")
++            self._rvii_name = prefix
++            rvii.register(prefix, self)
+ 
+     def _run_shared_expert_outside_moe(self, vllm_config: VllmConfig) -> bool:
+         # TP1 only: at larger TP the MoE runner all-reduces the routed and
+@@ -254,7 +264,10 @@
+                 output_ready.record(stream)
+         else:
+             shared, shared_gate = self._ungated_shared_expert(hidden_states)
+-        routed = self.experts(hidden_states=hidden_states, router_logits=hidden_states)
++        if self.rvii_layer is not None:
++            routed = torch.ops.vllm.qwen4_rvii_moe(hidden_states, self._rvii_name)
++        else:
++            routed = self.experts(hidden_states=hidden_states, router_logits=hidden_states)
+         if stream is not None:
+             output_ready.wait(main)
+         return GatedSharedMoEOutput(routed, shared, shared_gate)
+@@ -528,6 +541,12 @@
              self.embed_tokens = VocabParallelEmbedding(
                  self.vocab_size, config.hidden_size
              )
@@ -261,7 +291,7 @@ Only in b/vllm/models/qwen4_exp/common: __pycache__
          else:
              self.embed_tokens = PPMissingLayer()
  
-@@ -846,9 +854,11 @@
+@@ -846,9 +865,11 @@
          )
          self.lm_head: ParallelLMHead | PPMissingLayer
          if get_pp_group().is_last_rank:
@@ -273,7 +303,7 @@ Only in b/vllm/models/qwen4_exp/common: __pycache__
                  prefix=maybe_prefix(prefix, "lm_head"),
              )
          else:
-@@ -1245,6 +1255,13 @@
+@@ -1245,6 +1266,13 @@
          return hidden_states
  
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
@@ -287,8 +317,8 @@ Only in b/vllm/models/qwen4_exp/common: __pycache__
          mapper = self.hf_to_vllm_mapper | WeightsMapper(
              orig_to_new_substr={"mtp.": None},
              orig_to_new_prefix={"visual.": None} if self.language_model_only else {},
---- a/vllm/models/qwen4_exp/nvidia/mtp.py
-+++ b/vllm/models/qwen4_exp/nvidia/mtp.py
+--- o/vllm/models/qwen4_exp/nvidia/mtp.py	2026-12-03 14:37:01.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/mtp.py	2026-12-05 13:33:10.097306351 +0200
 @@ -200,7 +200,10 @@
          self.hidden_size = config.hidden_size
          self.hc_count = config.hc_count
@@ -341,10 +371,297 @@ Only in b/vllm/models/qwen4_exp/common: __pycache__
                  if remapped_name is not None:
                      yield remapped_name, weight
  
-Only in b/vllm/models/qwen4_exp/nvidia: __pycache__
-Only in b/vllm/utils: __pycache__
---- a/vllm/utils/torch_utils.py
-+++ b/vllm/utils/torch_utils.py
+--- o/vllm/models/qwen4_exp/nvidia/rvii.py	1970-01-01 02:00:00.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/rvii.py	2026-12-05 17:38:16.725298384 +0200
+@@ -0,0 +1,286 @@
++# SPDX-License-Identifier: Apache-2.0
++"""agx-ai: the routed experts of some layers of Qwen4-35B-A3B on a Radeon VII.
++
++The Radeon VII expert worker of agx-ai (vllm-rtx3090-qwen4/rvii_experts: qwen4_rvii_worker.hip and its protocol
++qwen4_rvii_protocol.h) keeps the routed experts of the layers in QWEN4_RVII_LAYERS (e.g. "0-39") in the Radeon VII's
++VRAM. For those layers, the RTX 3090 computes the router, writes the routing and x into the worker's shared memory
++(/dev/shm/qwen4-rvii, host-registered, so the GPU writes it directly), publishes the request's seq, and polls the
++response's seq in a kernel before it reads y. All of it is GPU work, so it is captured in the decode CUDA graphs (the
++seq comes from a counter in GPU memory). The shared expert runs meanwhile on its own stream.
++
++The layers' experts are loaded as usual, and their weights on the RTX 3090 are released at the first forward pass
++(the startup's profiling run, before the KV cache is allocated), so their VRAM goes to the KV cache. With
++QWEN4_RVII_CHECK=N, they are kept, and the first N results of each layer are compared with vLLM's own (eager calls
++only). max-num-batched-tokens must not exceed the worker's Q4R_PF_MAXT.
++"""
++
++import mmap
++import os
++import re
++import struct
++import time
++
++import torch
++import triton
++import triton.language as tl
++
++from vllm.logger import init_logger
++from vllm.utils.torch_utils import direct_register_custom_op, get_accelerator_view_from_cpu_tensor
++
++logger = init_logger(__name__)
++
++SHM = "/dev/shm/qwen4-rvii"
++MAGIC = 0x4949565234345751
++VERSION = 1
++L, E, H, I, TOPK, MAXT = 40, 256, 2048, 512, 8, 8
++# Offsets of qwen4_rvii_protocol.h
++MAP = 4096
++REQ = 65536
++REQ_IDS = REQ + 64
++REQ_W = REQ_IDS + 4 * MAXT * TOPK
++REQ_X = REQ + 4096
++RESP = REQ_X + 4 * MAXT * H
++RESP_Y = RESP + 64
++PF = RESP_Y + 4 * MAXT * H + 4096
++# ~1 us per poll of the host memory: ~5 s before a request counts as lost.
++MAX_SPIN = 5_000_000
++
++
++def parse_layers(spec: str) -> set[int]:
++    """'0-3,8' -> {0, 1, 2, 3, 8}"""
++    out: set[int] = set()
++    for part in spec.split(","):
++        if part.strip():
++            a, _, b = part.partition("-")
++            out.update(range(int(a), int(b or a) + 1))
++    return out
++
++
++LAYERS: set[int] = parse_layers(os.environ.get("QWEN4_RVII_LAYERS", ""))
++CHECK: int = int(os.environ.get("QWEN4_RVII_CHECK", "0"))
++_LAYER_RE = re.compile(r"(?<![a-z_])model\.layers\.(\d+)\.mlp$")
++
++
++def layer_of(prefix: str) -> int | None:
++    """The index of a decoder layer's MoE block from its prefix if the Radeon VII computes its experts (not the MTP
++    drafter's layers)."""
++    m = _LAYER_RE.search(prefix)
++    if m is None or "mtp" in prefix:
++        return None
++    layer = int(m.group(1))
++    return layer if layer in LAYERS else None
++
++
++@triton.jit
++def _commit(hdr_ptr, seq_ptr, ctr_ptr, T, layer):
++    # The request's T and layer, then seq = ++counter after a system-scope fence (so that the worker sees the copies of
++    # the earlier kernels and T and layer first). Plain stores: atomics to host memory would need PCIe AtomicOps.
++    i = tl.arange(0, 2)
++    tl.store(hdr_ptr + i, tl.where(i == 0, T, layer))
++    seq = tl.load(ctr_ptr + i * 0) + 1
++    tl.store(ctr_ptr + i, seq, mask=i == 0)
++    seq = tl.inline_asm_elementwise(
++        "fence.sc.sys; mov.b64 $0, $1;", "=l,l", [seq], dtype=tl.int64, is_pure=False, pack=1
++    )
++    tl.store(seq_ptr + i, seq, mask=i == 0)
++
++
++@triton.jit
++def _poll(resp_ptr, ctr_ptr, bad_ptr, err_ptr, MAX: tl.constexpr):
++    # Polls the response's seq (in host memory, volatile loads at the system scope). bad (GPU memory) = whether the
++    # request got no response in time, which also sets err (host memory, read by Python).
++    seq = tl.load(ctr_ptr)
++    cur = tl.load(resp_ptr, volatile=True)
++    spins = 0
++    while (cur != seq) & (spins < MAX):
++        spins += 1
++        cur = tl.load(resp_ptr, volatile=True)
++    tl.store(bad_ptr, (cur != seq).to(tl.int32))
++    if cur != seq:
++        tl.store(err_ptr, 1)
++
++
++@triton.jit
++def _copy(y_ptr, out_ptr, bad_ptr, N, BLOCK: tl.constexpr):
++    # y from host memory; .cv: no line that the GPU's caches may hold from an earlier response. (Volatile loads and
++    # polling in every program, as first written, took 6.7 instead of 0.19 ms for 1152 tokens.) Zeros if bad.
++    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    m = offs < N
++    y = tl.load(y_ptr + offs, mask=m, other=0.0, cache_modifier=".cv")
++    y = tl.where(tl.load(bad_ptr) == 0, y, 0.0)
++    tl.store(out_ptr + offs, y.to(out_ptr.dtype.element_ty), mask=m)
++
++
++class Client:
++    """The RTX 3090's side of the protocol: the worker's segment mapped into this process and the GPU."""
++
++    def __init__(self) -> None:
++        deadline = time.monotonic() + float(os.environ.get("QWEN4_RVII_WAIT_S", "600"))
++        while True:
++            hdr = self._header()
++            if hdr is not None and hdr[2] == 1:
++                break
++            if time.monotonic() > deadline:
++                raise RuntimeError(f"qwen4_rvii: the Radeon VII expert worker is not ready ({SHM}: {hdr})")
++            logger.info("qwen4_rvii: waiting for the Radeon VII expert worker (%s)", SHM)
++            time.sleep(5)
++        magic, version, _, l_, e_, h_, i_, topk, maxt, pf_maxt = hdr
++        if (magic, version, l_, e_, h_, i_, topk, maxt) != (MAGIC, VERSION, L, E, H, I, TOPK, MAXT):
++            raise RuntimeError(f"qwen4_rvii: unexpected worker segment {hdr}")
++        self.pf_maxt = pf_maxt
++        pf_ids = PF + 4096
++        pf_w = pf_ids + 4 * pf_maxt * TOPK
++        pf_x = pf_w + 4 * pf_maxt * TOPK
++        pf_resp = pf_x + 2 * pf_maxt * H
++        pf_y = pf_resp + 4096
++        size = pf_y + 2 * pf_maxt * H
++        fd = os.open(SHM, os.O_RDWR)
++        try:
++            # The worker keeps the segment (it does not unlink it), so this mapping stays valid across its restarts.
++            self.mm = mmap.mmap(fd, size)
++        finally:
++            os.close(fd)
++        layer_map = torch.frombuffer(self.mm, dtype=torch.int16, count=L * E, offset=MAP).view(L, E)
++        missing = sorted(x for x in LAYERS if bool((layer_map[x] < 0).any()))
++        if missing:
++            raise RuntimeError(f"qwen4_rvii: the worker does not hold all experts of layers {missing}")
++        host = torch.frombuffer(self.mm, dtype=torch.uint8)
++        cudart = torch.cuda.cudart()
++        if cudart.cudaHostRegister(host.data_ptr(), size, 0) != cudart.cudaError.success:
++            raise RuntimeError("qwen4_rvii: cudaHostRegister of the worker's segment failed")
++        self._host = host
++        dev = get_accelerator_view_from_cpu_tensor(host)
++
++        def view(off: int, n: int, dtype: torch.dtype) -> torch.Tensor:
++            return dev[off : off + n * dtype.itemsize].view(dtype)
++
++        self.req_hdr = view(REQ + 8, 2, torch.int32)
++        self.req_seq = view(REQ, 1, torch.int64)
++        self.req_ids = view(REQ_IDS, MAXT * TOPK, torch.int32).view(MAXT, TOPK)
++        self.req_w = view(REQ_W, MAXT * TOPK, torch.float32).view(MAXT, TOPK)
++        self.req_x = view(REQ_X, MAXT * H, torch.float32).view(MAXT, H)
++        self.resp_seq = view(RESP, 1, torch.int64)
++        self.resp_y = view(RESP_Y, MAXT * H, torch.float32)
++        self.pf_hdr = view(PF + 8, 2, torch.int32)
++        self.pf_seq = view(PF, 1, torch.int64)
++        self.pf_ids = view(pf_ids, pf_maxt * TOPK, torch.int32).view(pf_maxt, TOPK)
++        self.pf_w = view(pf_w, pf_maxt * TOPK, torch.float32).view(pf_maxt, TOPK)
++        self.pf_x = view(pf_x, pf_maxt * H, torch.bfloat16).view(pf_maxt, H)
++        self.pf_resp = view(pf_resp, 1, torch.int64)
++        self.pf_y = view(pf_y, pf_maxt * H, torch.bfloat16)
++        # The seq counter (GPU) continues from the segment's last request, so that no old response matches.
++        last = max(struct.unpack_from("<q", self.mm, REQ)[0], struct.unpack_from("<q", self.mm, PF)[0])
++        self.ctr = torch.tensor([last], dtype=torch.int64, device="cuda")
++        # Lost requests (pinned host memory, readable without a synchronization)
++        self.err_host = torch.zeros(1, dtype=torch.int32, pin_memory=True)
++        self.err = get_accelerator_view_from_cpu_tensor(self.err_host)
++        self.bad = torch.zeros(1, dtype=torch.int32, device="cuda")
++        self.checked: dict[int, int] = {}
++        logger.info(
++            "qwen4_rvii: the Radeon VII computes the experts of layers %s (prefill up to %d tokens)",
++            sorted(LAYERS),
++            pf_maxt,
++        )
++
++    @staticmethod
++    def _header() -> tuple[int, ...] | None:
++        try:
++            with open(SHM, "rb") as f:
++                b = f.read(44)
++        except OSError:
++            return None
++        return struct.unpack("<Q9I", b) if len(b) == 44 else None
++
++    def moe(self, layer: int, x: torch.Tensor, ids: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
++        """y = the weighted sum of the selected experts of the layer, computed by the worker."""
++        T = x.shape[0]
++        out = torch.empty_like(x)
++        if T <= MAXT:
++            self.req_x[:T].copy_(x)
++            self.req_ids[:T].copy_(ids)
++            self.req_w[:T].copy_(w)
++            _commit[(1,)](self.req_hdr, self.req_seq, self.ctr, T, layer)
++            resp, y = self.resp_seq, self.resp_y
++        else:
++            self.pf_x[:T].copy_(x)
++            self.pf_ids[:T].copy_(ids)
++            self.pf_w[:T].copy_(w)
++            _commit[(1,)](self.pf_hdr, self.pf_seq, self.ctr, T, layer)
++            resp, y = self.pf_resp, self.pf_y
++        n = T * H
++        block = 1024
++        _poll[(1,)](resp, self.ctr, self.bad, self.err, MAX=MAX_SPIN)
++        _copy[(triton.cdiv(n, block),)](y, out, self.bad, n, BLOCK=block)
++        return out
++
++
++_client: Client | None = None
++_blocks: dict[str, torch.nn.Module] = {}
++
++
++def _release_weights() -> None:
++    """Frees the RTX 3090's copies of the routed experts of the registered blocks (not the router's gate)."""
++    keep = set()
++    for block in _blocks.values():
++        for name in ("gate", "shared_expert", "shared_expert_gate"):
++            for owner in (block, block.experts):
++                m = getattr(owner, name, None)
++                if isinstance(m, torch.nn.Module):
++                    keep.update(id(t) for t in m.parameters())
++                    keep.update(id(t) for t in m.buffers())
++    before = torch.cuda.memory_allocated()
++    n = 0
++    for block in _blocks.values():
++        tensors = list(block.experts.parameters()) + list(block.experts.buffers())
++        for t in tensors:
++            if id(t) in keep or not t.is_cuda or t.numel() == 0:
++                continue
++            # The storage itself, as the quantization method may keep other references to the tensors.
++            t.data.untyped_storage().resize_(0)
++            n += 1
++    torch.cuda.empty_cache()
++    logger.info(
++        "qwen4_rvii: released %d tensors of the experts on the GPU (%.2f GiB)",
++        n,
++        (before - torch.cuda.memory_allocated()) / 2**30,
++    )
++
++
++def register(name: str, block: torch.nn.Module) -> None:
++    """Registers a MoE block whose experts the Radeon VII computes (see layer_of)."""
++    _blocks[name] = block
++
++
++def _moe(x: torch.Tensor, name: str) -> torch.Tensor:
++    global _client
++    block = _blocks[name]
++    runner = block.experts
++    if _client is None:
++        _client = Client()
++        if not CHECK:
++            _release_weights()
++    if _client.err_host[0].item() and not torch.cuda.is_current_stream_capturing():
++        raise RuntimeError("qwen4_rvii: the Radeon VII expert worker did not answer (is it running?)")
++    T = x.shape[0]
++    if T > _client.pf_maxt:
++        raise ValueError(f"qwen4_rvii: {T} tokens, more than the worker's Q4R_PF_MAXT ({_client.pf_maxt})")
++    if T == 0:
++        return torch.zeros_like(x)
++    logits, _ = runner.gate(x)
++    w, ids = runner.router.select_experts(hidden_states=x, router_logits=logits)
++    y = _client.moe(block.rvii_layer, x, ids, w)
++    if CHECK and not torch.cuda.is_current_stream_capturing():
++        n = _client.checked.get(block.rvii_layer, 0)
++        if n < CHECK:
++            _client.checked[block.rvii_layer] = n + 1
++            ref = runner(hidden_states=x, router_logits=x)
++            err = ((y.float() - ref.float()).abs().max() / ref.float().abs().max().clamp_min(1e-30)).item()
++            logger.info("qwen4_rvii: layer %d, %d tokens: max |y - ref| / max |ref| = %.2e", block.rvii_layer, T, err)
++    return y
++
++
++def _moe_fake(x: torch.Tensor, name: str) -> torch.Tensor:
++    return torch.empty_like(x)
++
++
++direct_register_custom_op(op_name="qwen4_rvii_moe", op_func=_moe, fake_impl=_moe_fake)
+--- o/vllm/utils/torch_utils.py	2026-12-03 14:37:02.000000000 +0200
++++ b/vllm/utils/torch_utils.py	2026-12-05 13:36:01.376048930 +0200
 @@ -2,10 +2,13 @@
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
  import array

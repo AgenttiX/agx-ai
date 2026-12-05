@@ -175,6 +175,7 @@ search-path = [
     ".",
     "agx_ai/vllm",
     "agx_ai/vllm/flash_next/rvii_experts",
+    "agx_ai/vllm/qwen4_rvii",
     "agx_ai/vllm/flash_next/cpu_moe_bench"
 ]
 project-excludes = [

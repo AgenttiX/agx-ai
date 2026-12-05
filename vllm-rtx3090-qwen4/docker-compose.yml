@@ -5,6 +5,10 @@
 # Build the checkpoint first (README.md, Checkpoint).
 # QWEN4_CONFIG=config-qwen4-35b-a3b-262k.yaml selects the variant with 262144 tokens of context (slower; its checkpoint
 # needs --hc-bits 8).
+# The variants with the experts of some layers on the Radeon VII (rvii_experts/README.md) also need the worker, in the
+# profile rvii, and the same layers for both services, e.g.
+#   QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml QWEN4_RVII_LAYERS=0-3 docker compose --profile rvii up -d
+# (the Radeon VII is needed whole: stop ../vllm-rtx3090-flash-next's rvii-experts and ../llama-cpp-radeon-vii first).
 
 x-gpu: &gpu
   deploy:
@@ -33,6 +37,8 @@ services:
       VLLM_SPARSE_INDEXER_MAX_LOGITS_MB: "128"
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
+      # The layers whose routed experts the Radeon VII computes (rvii_experts/README.md); empty: none.
+      QWEN4_RVII_LAYERS: ${QWEN4_RVII_LAYERS:-}
     ipc: host
     # The PLE n-gram table (41.9 GB) and the token embedding (and the experts of 3 layers in the 262k variant) are in
     # pinned RAM.
@@ -47,6 +53,28 @@ services:
       # The compile caches of ../vllm-rtx3090 (the same GPU).
       - vllm-cache:/root/.cache/vllm
       - ./${QWEN4_CONFIG:-config-qwen4-35b-a3b.yaml}:/etc/vllm/config.yaml:ro
+    restart: unless-stopped
+
+  # The Radeon VII expert worker (rvii_experts/README.md), for the configurations with QWEN4_RVII_LAYERS.
+  rvii-experts:
+    profiles: [rvii]
+    # Built by ../.github/workflows/deploy-docker-qwen4-rvii-experts.yml. Locally (from the root of the repository):
+    # docker build -f vllm-rtx3090-qwen4/rvii_experts/Dockerfile -t <the image> .
+    image: ghcr.io/agenttix/agx-ai/qwen4-rvii-experts:latest
+    container_name: qwen4-rvii-experts
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - video
+    # The shared memory with vLLM (/dev/shm/qwen4-rvii).
+    ipc: host
+    environment:
+      Q4R_LAYERS: ${QWEN4_RVII_LAYERS:-}
+    volumes:
+      - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub:ro
+      # The packed experts (~0.39 GiB per layer) in qwen4-rvii/
+      - /home/mika/.cache/vllm-models:/root/.cache/vllm-models
     restart: unless-stopped
 
 volumes:

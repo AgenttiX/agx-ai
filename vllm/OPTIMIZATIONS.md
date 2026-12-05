@@ -337,6 +337,23 @@ What has given the largest gains, roughly in order:
   over PCIe per chunk: 7300-7980 -> 5240-5670 t/s with 3). 262144 tokens with 3 layers and int8 hyper-connections,
   still 1.5x llama.cpp. `qwen4.patch` (from `vllm.patch`) keeps the repacked experts in RAM: vLLM's loader re-offloads
   a replaced parameter only if it lost its UVA marker, which the Marlin repack keeps.
+- **Qwen4-35B-A3B with the experts of whole layers on a second GPU** (Radeon VII, 2026-12-05,
+  `vllm-rtx3090-qwen4/rvii_experts`, `QWEN4_RVII_LAYERS`): a ROCm worker keeps all 256 experts of up to all 40 layers
+  (15.5 GiB) in the Radeon VII's HBM2; vLLM computes the router, writes x and the routing into a host-registered
+  `/dev/shm` segment, and polls the response on the GPU, so the round trip is captured in the decode CUDA graphs
+  (a seq counter in GPU memory, a system-scope fence before the seq store, plain stores instead of atomics to host
+  memory). The layers' weights on the RTX 3090 are released at the first forward pass (before the KV cache is
+  allocated). ~0.7 % of generation per layer (40 layers: chat 205 -> 164 t/s; 4 layers: 189), 7-10 times cheaper than
+  experts in RAM; prompts ~-1.5 % per layer (40: 3250 t/s, the worker's ~6 ms per layer and 1152-token chunk is the
+  critical path). 262144 tokens with 4 layers at chat 189 instead of 150 t/s (RAM), and 1048576 tokens (the model's
+  maximum) with 30 layers.
+  - **Poll in one program, copy with `.cv` loads:** polling the response's seq in every program of the copy kernel,
+    with volatile loads of y from host memory, took 6.7 ms for the y of 1152 tokens instead of 0.19 ms (prompts 1780
+    instead of 3250 t/s with 40 layers). A single polling program, then a copy whose loads skip the caches
+    (`cache_modifier=".cv"`, so no line of an earlier response is reused).
+  - **Fewer launches on the worker in prefill:** Flash-Next's prefill launched the down projection once per expert;
+    with Qwen4's small chunks and 256 experts per layer, that was 14.5 ms per 1152 tokens; all pairs in one launch
+    (each pair's output in FP32, then a weighted sum per token): 6.4 ms.
 - **MoE kernel for compressed-tensors int4 on sm_86** (Qwen4-35B-A3B, E=256, N=512): Marlin (the default) and
   `moe-backend: humming` are as fast in generation (humming -6 % in prompts); `triton` with its default config (no
   tuned file for the RTX 3090) is three times slower.
