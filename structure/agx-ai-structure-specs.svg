@@ -22,14 +22,14 @@
 <symbol id="logo-ubuntu" viewBox="0 0 103.94 100"><image width="103.94" height="100" href="data:image/svg+xml;base64,PHN2ZyBpZD0iTGF5ZXJfMSIgZGF0YS1uYW1lPSJMYXllciAxIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA3NjcuNDA2NjggNzM4LjMxNDIxIj48ZGVmcz48c3R5bGU+LmNscy0xe2ZpbGw6I2U5NTAwZTt9PC9zdHlsZT48L2RlZnM+PGNpcmNsZSBjbGFzcz0iY2xzLTEiIGN4PSIxMDkuMDI2OTYiIGN5PSIzNDguMDk0MTIiIHI9IjEwOS4wMjY5NiIvPjxjaXJjbGUgY2xhc3M9ImNscy0xIiBjeD0iNTYzLjA4MzY5IiBjeT0iMTA5LjAyNjk4IiByPSIxMDkuMDI2OTgiLz48cGF0aCBjbGFzcz0iY2xzLTEiIGQ9Ik00OTIuNDgxOTQsMTMzNi42NjU3N2EyNjUuNTI1MDUsMjY1LjUyNTA1LDAsMCwxLTE4MS4wNzEyLTEzOC4wOTgxNCwxNTYuOTQ3ODQsMTU2Ljk0Nzg0LDAsMCwxLTkzLjIxOTExLDExLjQ1ODI1LDM1NC45MzUyNCwzNTQuOTM1MjQsMCwwLDAsMjU1LjUzNzIzLDIxNC4xNjQ1NSwzNTkuMjA3NzcsMzU5LjIwNzc3LDAsMCwwLDc3LjQxOTQ5LDcuOTY3LDE1Ni4wMDMxMywxNTYuMDAzMTMsMCwwLDEtMzEuOTIyMzYtOTEuMTU0NjZDNTEwLjI0NjIyLDEzNDAuMDA1MjUsNTAxLjI3NzM1LDEzMzguNTQ4LDQ5Mi40ODE5NCwxMzM2LjY2NTc3WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLTEzNy41NjE1NSAtNzA3Ljk3OTk4KSIvPjxjaXJjbGUgY2xhc3M9ImNscy0xIiBjeD0iNTM4LjUyMDQ2IiBjeT0iNjI5LjI4NzIzIiByPSIxMDkuMDI2OTgiLz48cGF0aCBjbGFzcz0iY2xzLTEiIGQ9Ik04MjcuNzk4LDEyOTcuMjIwOTVBMzU2LjcwMDU2LDM1Ni43MDA1NiwwLDAsMCw4NDUuNjcyODMsODc4LjcwMmExNTcuMTQ0NDEsMTU3LjE0NDQxLDAsMCwxLTYxLjMwOTc1LDcxLjgwMzEsMjY3LjI5MywyNjcuMjkzLDAsMCwxLTguNzM2ODgsMjY1LjQ4ODRBMTU2LjM0Njc3LDE1Ni4zNDY3NywwLDAsMSw4MjcuNzk4LDEyOTcuMjIwOTVaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtMTM3LjU2MTU1IC03MDcuOTc5OTgpIi8+PHBhdGggY2xhc3M9ImNscy0xIiBkPSJNMjM4LjE3NjQ0LDg5OS43MTkwNnE0LjE1MDUtLjIyNzc5LDguMzA1MzMtLjIyNTUzQTE1Ny4zNDYyNiwxNTcuMzQ2MjYsMCwwLDEsMzI5LjE2NDE2LDkyMy4wMzksMjY1LjkwNjUzLDI2NS45MDY1MywwLDAsMSw1NDMuMjcyMzgsODA4LjUyOTY2YTE1OC4wODc3LDE1OC4wODc3LDAsMCwxLDMzLjA3Ni04OC40MjAyMkM0MzkuMjQ1NDksNzA5LjI1MTc3LDMwNi4wMjQyMSw3ODAuMDAxLDIzOC4xNzY0NCw4OTkuNzE5MDZaIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgtMTM3LjU2MTU1IC03MDcuOTc5OTgpIi8+PC9zdmc+Cg=="/></symbol>
 </defs>
 <rect width="1600" height="900" fill="#ffffff"/>
-<rect x="196" y="12" width="904" height="338" rx="16" fill="#eef4fb" stroke="#7b9cc4" stroke-width="2"/>
+<rect x="196" y="12" width="904" height="320" rx="16" fill="#eef4fb" stroke="#7b9cc4" stroke-width="2"/>
 <use href="#logo-docker" x="214" y="24" width="117.793" height="28"/>
 <text x="343.793" y="46" font-size="20" font-weight="bold" fill="#1f2933" text-anchor="start">docker-compose.yml on agx-ai</text>
-<rect x="1140" y="12" width="448" height="198.667" rx="16" fill="#fdf3ea" stroke="#e0a36f" stroke-width="2" stroke-dasharray="8 6"/>
+<rect x="1140" y="12" width="448" height="192.667" rx="16" fill="#fdf3ea" stroke="#e0a36f" stroke-width="2" stroke-dasharray="8 6"/>
 <text x="1158" y="46" font-size="20" font-weight="bold" fill="#1f2933" text-anchor="start">Internet</text>
-<rect x="12" y="180" width="150" height="170" rx="16" fill="#fdf3ea" stroke="#e0a36f" stroke-width="2" stroke-dasharray="8 6"/>
-<text x="87" y="205" font-size="17" font-weight="bold" fill="#1f2933" text-anchor="middle">Research</text>
-<rect x="12" y="362" width="1576" height="526" rx="16" fill="#f1f7ee" stroke="#8fb67f" stroke-width="2"/>
+<rect x="12" y="162" width="150" height="170" rx="16" fill="#fdf3ea" stroke="#e0a36f" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="87" y="187" font-size="17" font-weight="bold" fill="#1f2933" text-anchor="middle">Research</text>
+<rect x="12" y="344" width="1576" height="544" rx="16" fill="#f1f7ee" stroke="#8fb67f" stroke-width="2"/>
 <circle cx="78" cy="71.68" r="11.2" fill="#52606d"/>
 <path d="M55.6,109.2 C55.6,86.8 100.4,86.8 100.4,109.2 Z" fill="#52606d"/>
 <text x="78" y="136" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">Users</text>
@@ -42,90 +42,90 @@
 <path d="M252,103 L265.2,103" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round"/>
 <text x="286" y="92" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">Open Terminal</text>
 <text x="286" y="111" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">shell for the LLMs</text>
-<rect x="222" y="132.667" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<use href="#logo-open-webui" x="234" y="143.667" width="40" height="40"/>
-<text x="286" y="160.667" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">Open WebUI</text>
-<text x="286" y="179.667" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">chat UI</text>
-<rect x="222" y="201.333" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<use href="#logo-gptr" x="234" y="212.333" width="40" height="40"/>
-<text x="286" y="229.333" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">GPT Researcher</text>
-<text x="286" y="248.333" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">web UI</text>
-<rect x="222" y="270" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<use href="#logo-gptr" x="234" y="281" width="40" height="40"/>
-<text x="286" y="298" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">GPT Researcher</text>
-<text x="286" y="317" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">research agent</text>
-<rect x="534" y="140" width="250" height="116" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="2.5"/>
-<use href="#logo-litellm-icon" x="548" y="164" width="68" height="68"/>
-<text x="628" y="191" font-size="24" font-weight="bold" fill="#1f2933" text-anchor="start">LiteLLM</text>
-<text x="628" y="213" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start">LLM proxy and router</text>
-<text x="628" y="231" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start">OpenAI API</text>
+<rect x="222" y="126.667" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<use href="#logo-open-webui" x="234" y="137.667" width="40" height="40"/>
+<text x="286" y="154.667" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">Open WebUI</text>
+<text x="286" y="173.667" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">chat UI</text>
+<rect x="222" y="189.333" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<use href="#logo-gptr" x="234" y="200.333" width="40" height="40"/>
+<text x="286" y="217.333" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">GPT Researcher</text>
+<text x="286" y="236.333" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">web UI</text>
+<rect x="222" y="252" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<use href="#logo-gptr" x="234" y="263" width="40" height="40"/>
+<text x="286" y="280" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">GPT Researcher</text>
+<text x="286" y="299" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">research agent</text>
+<rect x="534" y="131" width="250" height="116" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="2.5"/>
+<use href="#logo-litellm-icon" x="548" y="155" width="68" height="68"/>
+<text x="628" y="182" font-size="24" font-weight="bold" fill="#1f2933" text-anchor="start">LiteLLM</text>
+<text x="628" y="204" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start">LLM proxy and router</text>
+<text x="628" y="222" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start">OpenAI API</text>
 <rect x="850" y="64" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
 <use href="#logo-claude-symbol" x="862" y="77" width="36" height="36"/>
 <text x="910" y="92" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">LiteLLM Claude</text>
 <text x="910" y="111" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">subscription → API</text>
-<rect x="850" y="167" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<use href="#logo-postgresql" x="862" y="178" width="40" height="40"/>
-<text x="914" y="195" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">PostgreSQL</text>
-<text x="914" y="214" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">LiteLLM database</text>
-<rect x="850" y="270" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<circle cx="874" cy="301" r="8" fill="none" stroke="#1f2933" stroke-width="4"/>
-<path d="M882,301 L898.8,301 M894,301 L894,307.8 M889.2,301 L889.2,306.2" fill="none" stroke="#1f2933" stroke-width="4" stroke-linecap="round"/>
-<text x="914" y="298" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">SSH tunnel</text>
-<text x="914" y="317" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">ssh-rtx-a4000</text>
+<rect x="850" y="158" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<use href="#logo-postgresql" x="862" y="169" width="40" height="40"/>
+<text x="914" y="186" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">PostgreSQL</text>
+<text x="914" y="205" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">LiteLLM database</text>
+<rect x="850" y="252" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<circle cx="874" cy="283" r="8" fill="none" stroke="#1f2933" stroke-width="4"/>
+<path d="M882,283 L898.8,283 M894,283 L894,289.8 M889.2,283 L889.2,288.2" fill="none" stroke="#1f2933" stroke-width="4" stroke-linecap="round"/>
+<text x="914" y="280" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">SSH tunnel</text>
+<text x="914" y="299" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">ssh-rtx-a4000</text>
 <rect x="1160" y="64" width="410" height="62" rx="10" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
 <use href="#logo-claude-symbol" x="1172" y="77" width="36" height="36"/>
 <text x="1220" y="92" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">Claude</text>
 <text x="1220" y="111" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">Anthropic, Pro/Max subscription</text>
-<rect x="1160" y="132.667" width="410" height="62" rx="10" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
-<circle cx="1184" cy="163.667" r="8" fill="none" stroke="#1f2933" stroke-width="4"/>
-<path d="M1192,163.667 L1208.8,163.667 M1204,163.667 L1204,170.467 M1199.2,163.667 L1199.2,168.867" fill="none" stroke="#1f2933" stroke-width="4" stroke-linecap="round"/>
-<text x="1224" y="160.667" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">SSH jump host</text>
-<text x="1224" y="179.667" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">to the network of the RTX A4000 server</text>
-<rect x="24" y="216" width="126" height="36" rx="8" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
-<use href="#logo-tavily" x="34" y="222" width="24" height="24"/>
-<text x="68" y="240" font-size="17" font-weight="bold" fill="#1f2933" text-anchor="start">Tavily</text>
-<rect x="24" y="258" width="126" height="36" rx="8" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
-<use href="#logo-arxiv" x="38" y="264" width="98" height="24"/>
-<rect x="24" y="300" width="126" height="36" rx="8" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
-<use href="#logo-gemini-icon" x="34" y="306" width="24" height="24"/>
-<text x="68" y="324" font-size="17" font-weight="bold" fill="#1f2933" text-anchor="start">Gemini</text>
-<path d="M106,90 L180,90 L180,163.667 L222,163.667" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M180,163.667 L180,232.333 L222,232.333" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M180,198 L534,198" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<text x="486" y="192" font-size="13" font-weight="normal" fill="#52606d" text-anchor="middle" font-style="italic">OpenCode</text>
-<path d="M337,132.667 L337,126" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<text x="345" y="125.667" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">tools</text>
-<path d="M337,263.333 L337,270" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M222,301 L162,301" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M452,163.667 L534,163.667" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M452,301 L494,301 L494,236 L534,236" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M724,140 L724,95 L850,95" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M784,198 L850,198" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M784,236 L820,236 L820,301 L850,301" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="1160" y="126.667" width="410" height="62" rx="10" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
+<circle cx="1184" cy="157.667" r="8" fill="none" stroke="#1f2933" stroke-width="4"/>
+<path d="M1192,157.667 L1208.8,157.667 M1204,157.667 L1204,164.467 M1199.2,157.667 L1199.2,162.867" fill="none" stroke="#1f2933" stroke-width="4" stroke-linecap="round"/>
+<text x="1224" y="154.667" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">SSH jump host</text>
+<text x="1224" y="173.667" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">to the network of the RTX A4000 server</text>
+<rect x="24" y="198" width="126" height="36" rx="8" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
+<use href="#logo-tavily" x="34" y="204" width="24" height="24"/>
+<text x="68" y="222" font-size="17" font-weight="bold" fill="#1f2933" text-anchor="start">Tavily</text>
+<rect x="24" y="240" width="126" height="36" rx="8" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
+<use href="#logo-arxiv" x="38" y="246" width="98" height="24"/>
+<rect x="24" y="282" width="126" height="36" rx="8" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
+<use href="#logo-gemini-icon" x="34" y="288" width="24" height="24"/>
+<text x="68" y="306" font-size="17" font-weight="bold" fill="#1f2933" text-anchor="start">Gemini</text>
+<path d="M106,90 L180,90 L180,157.667 L222,157.667" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M180,157.667 L180,220.333 L222,220.333" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M180,189 L534,189" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="486" y="183" font-size="13" font-weight="normal" fill="#52606d" text-anchor="middle" font-style="italic">OpenCode</text>
+<path d="M337,126.667 L337,126" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="345" y="119.667" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">tools</text>
+<path d="M337,251.333 L337,252" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M222,283 L162,283" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M452,157.667 L534,157.667" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M452,283 L494,283 L494,227 L534,227" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M724,131 L724,95 L850,95" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M784,189 L850,189" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M784,227 L820,227 L820,283 L850,283" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
 <path d="M1080,95 L1160,95" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M1080,301 L1120,301 L1120,163.667 L1160,163.667" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<text x="34" y="392" font-size="20" font-weight="bold" fill="#1f2933" text-anchor="start">LLM backends</text>
-<text x="240" y="392" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">OpenAI-compatible API in the LAN</text>
-<text x="610" y="392" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">t/s of a single request: (generation with a short prompt | prompt processing of a 0.7–37k-token prompt)</text>
-<rect x="26" y="418" width="752" height="458" rx="12" fill="#ffffff" stroke="#8fb67f" stroke-width="1.5" fill-opacity="0.6"/>
-<text x="40" y="442" font-size="16" font-weight="bold" fill="#3d7a2c" text-anchor="start">Laptops</text>
-<rect x="790" y="418" width="270" height="458" rx="12" fill="#ffffff" stroke="#8fb67f" stroke-width="1.5" fill-opacity="0.6"/>
-<text x="804" y="442" font-size="16" font-weight="bold" fill="#3d7a2c" text-anchor="start">Desktops</text>
-<rect x="1072" y="418" width="504" height="458" rx="12" fill="#ffffff" stroke="#8fb67f" stroke-width="1.5" fill-opacity="0.6"/>
-<text x="1086" y="442" font-size="16" font-weight="bold" fill="#3d7a2c" text-anchor="start">Servers</text>
-<rect x="82" y="472" width="136" height="88" rx="7" fill="#3e4c59" stroke="#1f2933" stroke-width="2"/>
-<rect x="90" y="479" width="120" height="74" rx="2" fill="#dbe7f3" stroke="none" stroke-width="0"/>
-<path d="M68,563 L232,563 L226,574 L74,574 Z" fill="#9aa5b1" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
-<rect x="134" y="563" width="32" height="4" rx="2" fill="#7b8794" stroke="none" stroke-width="0"/>
-<use href="#logo-kubuntu" x="122" y="488" width="56" height="56"/>
-<text x="150" y="600" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">ThinkPad L14 Gen 5</text>
-<text x="150" y="618" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Core Ultra 5 125U, 32 GB RAM</text>
-<text x="150" y="636" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (12.7 | 298)</tspan></text>
-<text x="150" y="654" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (13.4 | 262)</tspan></text>
-<text x="150" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (19.6 | 500)</tspan></text>
-<text x="150" y="690" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.6-35B-A3B<tspan font-weight="normal"> (10.2 | 359)</tspan></text>
-<text x="150" y="708" font-size="14" font-weight="bold" fill="#6b4fbb" text-anchor="middle">Qwen3.5-9B<tspan font-weight="normal"> (12.2–12.7 | 149)</tspan></text>
-<text x="150" y="726" font-size="14" font-weight="bold" fill="#6b4fbb" text-anchor="middle">EmbeddingGemma 2</text>
+<path d="M1080,283 L1120,283 L1120,157.667 L1160,157.667" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="34" y="374" font-size="20" font-weight="bold" fill="#1f2933" text-anchor="start">LLM backends</text>
+<text x="240" y="374" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">OpenAI-compatible API in the LAN</text>
+<text x="610" y="374" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">t/s of a single request: (generation with a short prompt | prompt processing of a 0.7–37k-token prompt)</text>
+<rect x="26" y="400" width="752" height="476" rx="12" fill="#ffffff" stroke="#8fb67f" stroke-width="1.5" fill-opacity="0.6"/>
+<text x="40" y="424" font-size="16" font-weight="bold" fill="#3d7a2c" text-anchor="start">Laptops</text>
+<rect x="790" y="400" width="270" height="476" rx="12" fill="#ffffff" stroke="#8fb67f" stroke-width="1.5" fill-opacity="0.6"/>
+<text x="804" y="424" font-size="16" font-weight="bold" fill="#3d7a2c" text-anchor="start">Desktops</text>
+<rect x="1072" y="400" width="504" height="476" rx="12" fill="#ffffff" stroke="#8fb67f" stroke-width="1.5" fill-opacity="0.6"/>
+<text x="1086" y="424" font-size="16" font-weight="bold" fill="#3d7a2c" text-anchor="start">Servers</text>
+<rect x="82" y="454" width="136" height="88" rx="7" fill="#3e4c59" stroke="#1f2933" stroke-width="2"/>
+<rect x="90" y="461" width="120" height="74" rx="2" fill="#dbe7f3" stroke="none" stroke-width="0"/>
+<path d="M68,545 L232,545 L226,556 L74,556 Z" fill="#9aa5b1" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
+<rect x="134" y="545" width="32" height="4" rx="2" fill="#7b8794" stroke="none" stroke-width="0"/>
+<use href="#logo-kubuntu" x="122" y="470" width="56" height="56"/>
+<text x="150" y="582" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">ThinkPad L14 Gen 5</text>
+<text x="150" y="600" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Core Ultra 5 125U, 32 GB RAM</text>
+<text x="150" y="618" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (12.7 | 298)</tspan></text>
+<text x="150" y="636" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (13.4 | 262)</tspan></text>
+<text x="150" y="654" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (19.6 | 500)</tspan></text>
+<text x="150" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.6-35B-A3B<tspan font-weight="normal"> (10.2 | 359)</tspan></text>
+<text x="150" y="690" font-size="14" font-weight="bold" fill="#6b4fbb" text-anchor="middle">Qwen3.5-9B<tspan font-weight="normal"> (12.2–12.7 | 149)</tspan></text>
+<text x="150" y="708" font-size="14" font-weight="bold" fill="#6b4fbb" text-anchor="middle">EmbeddingGemma 2</text>
 <rect x="48.3419" y="764" width="203.316" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="54.3419" y="768" width="22" height="22"/>
 <text x="82.3419" y="784" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">iGPU (OpenCL C)</tspan></text>
@@ -135,50 +135,51 @@
 <rect x="36.7321" y="834" width="226.536" height="30" rx="15" fill="#ffffff" stroke="#6b4fbb" stroke-width="1.5"/>
 <use href="#logo-openvino" x="46.7321" y="840" width="90.4138" height="18"/>
 <text x="145.146" y="854" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start">CPU, iGPU, NPU</text>
-<rect x="334" y="472" width="136" height="88" rx="7" fill="#3e4c59" stroke="#1f2933" stroke-width="2"/>
-<rect x="342" y="479" width="120" height="74" rx="2" fill="#dbe7f3" stroke="none" stroke-width="0"/>
-<path d="M320,563 L484,563 L478,574 L326,574 Z" fill="#9aa5b1" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
-<rect x="386" y="563" width="32" height="4" rx="2" fill="#7b8794" stroke="none" stroke-width="0"/>
-<use href="#logo-kubuntu" x="374" y="488" width="56" height="56"/>
-<text x="402" y="600" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">ThinkPad T480</text>
-<text x="402" y="618" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Core i7-8550U, 32 GB RAM</text>
-<text x="402" y="636" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">GeForce MX150 (2 GB)</text>
-<text x="402" y="654" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (11 | 78)</tspan></text>
-<text x="402" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (34 | 721)</tspan></text>
-<text x="402" y="690" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.6-35B-A3B<tspan font-weight="normal"> (13 | 93)</tspan></text>
+<rect x="334" y="454" width="136" height="88" rx="7" fill="#3e4c59" stroke="#1f2933" stroke-width="2"/>
+<rect x="342" y="461" width="120" height="74" rx="2" fill="#dbe7f3" stroke="none" stroke-width="0"/>
+<path d="M320,545 L484,545 L478,556 L326,556 Z" fill="#9aa5b1" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
+<rect x="386" y="545" width="32" height="4" rx="2" fill="#7b8794" stroke="none" stroke-width="0"/>
+<use href="#logo-kubuntu" x="374" y="470" width="56" height="56"/>
+<text x="402" y="582" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">ThinkPad T480</text>
+<text x="402" y="600" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Core i7-8550U, 32 GB RAM</text>
+<text x="402" y="618" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">GeForce MX150 (2 GB)</text>
+<text x="402" y="636" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (11 | 78)</tspan></text>
+<text x="402" y="654" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (34 | 721)</tspan></text>
+<text x="402" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.6-35B-A3B<tspan font-weight="normal"> (13 | 93)</tspan></text>
 <rect x="314.153" y="764" width="175.694" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="320.153" y="768" width="22" height="22"/>
 <text x="348.153" y="784" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA + CPU</tspan></text>
-<rect x="586" y="472" width="136" height="88" rx="7" fill="#3e4c59" stroke="#1f2933" stroke-width="2"/>
-<rect x="594" y="479" width="120" height="74" rx="2" fill="#dbe7f3" stroke="none" stroke-width="0"/>
-<path d="M572,563 L736,563 L730,574 L578,574 Z" fill="#9aa5b1" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
-<rect x="638" y="563" width="32" height="4" rx="2" fill="#7b8794" stroke="none" stroke-width="0"/>
-<use href="#logo-windows" x="626" y="488" width="56" height="56"/>
-<text x="654" y="600" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">Windows laptop</text>
-<text x="654" y="618" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Core i7-1260P, 32 GB RAM</text>
-<text x="654" y="636" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">T550 Laptop GPU (4 GB)</text>
-<text x="654" y="654" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (18 | 385)</tspan></text>
-<text x="654" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (49 | 706)</tspan></text>
-<text x="654" y="690" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (83 | 2377)</tspan></text>
+<rect x="586" y="454" width="136" height="88" rx="7" fill="#3e4c59" stroke="#1f2933" stroke-width="2"/>
+<rect x="594" y="461" width="120" height="74" rx="2" fill="#dbe7f3" stroke="none" stroke-width="0"/>
+<path d="M572,545 L736,545 L730,556 L578,556 Z" fill="#9aa5b1" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
+<rect x="638" y="545" width="32" height="4" rx="2" fill="#7b8794" stroke="none" stroke-width="0"/>
+<use href="#logo-windows" x="626" y="470" width="56" height="56"/>
+<text x="654" y="582" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">Windows laptop</text>
+<text x="654" y="600" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Core i7-1260P, 32 GB RAM</text>
+<text x="654" y="618" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">T550 Laptop GPU (4 GB)</text>
+<text x="654" y="636" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (18 | 392)</tspan></text>
+<text x="654" y="654" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (49 | 741)</tspan></text>
+<text x="654" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (83 | 2634)</tspan></text>
 <rect x="541.254" y="764" width="225.492" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="547.254" y="768" width="22" height="22"/>
 <text x="575.254" y="784" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA + CPU, WSL 2</tspan></text>
-<rect x="813" y="466" width="144" height="94" rx="7" fill="#3e4c59" stroke="#1f2933" stroke-width="2"/>
-<rect x="821" y="474" width="128" height="76" rx="2" fill="#dbe7f3" stroke="none" stroke-width="0"/>
-<path d="M875,560 L895,560 L899,574 L871,574 Z" fill="#9aa5b1" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
-<rect x="849" y="572" width="72" height="5" rx="2" fill="#9aa5b1" stroke="#1f2933" stroke-width="2"/>
-<use href="#logo-kubuntu" x="856" y="483" width="58" height="58"/>
-<rect x="975" y="472" width="50" height="105" rx="5" fill="#3e4c59" stroke="#1f2933" stroke-width="2"/>
-<rect x="983" y="482" width="34" height="5" rx="1.5" fill="#7b8794" stroke="none" stroke-width="0"/>
-<rect x="983" y="492" width="34" height="5" rx="1.5" fill="#7b8794" stroke="none" stroke-width="0"/>
-<rect x="983" y="502" width="34" height="5" rx="1.5" fill="#7b8794" stroke="none" stroke-width="0"/>
-<circle cx="1000" cy="556" r="5" fill="none" stroke="#9aa5b1" stroke-width="2"/>
-<text x="925" y="600" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">agx-z2e</text>
-<text x="925" y="618" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Threadripper 3970X, 128 GB RAM</text>
-<text x="925" y="636" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">RTX 3090 (24 GB)</text>
-<text x="925" y="654" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-27B<tspan font-weight="normal"> (128 | 1713)</tspan></text>
-<text x="925" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Terminal-RSI-27B<tspan font-weight="normal"> (133 | 1830)</tspan></text>
-<text x="925" y="690" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-Flash-Next<tspan font-weight="normal"> (74 | 2262)</tspan></text>
+<rect x="813" y="448" width="144" height="94" rx="7" fill="#3e4c59" stroke="#1f2933" stroke-width="2"/>
+<rect x="821" y="456" width="128" height="76" rx="2" fill="#dbe7f3" stroke="none" stroke-width="0"/>
+<path d="M875,542 L895,542 L899,556 L871,556 Z" fill="#9aa5b1" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
+<rect x="849" y="554" width="72" height="5" rx="2" fill="#9aa5b1" stroke="#1f2933" stroke-width="2"/>
+<use href="#logo-kubuntu" x="856" y="465" width="58" height="58"/>
+<rect x="975" y="454" width="50" height="105" rx="5" fill="#3e4c59" stroke="#1f2933" stroke-width="2"/>
+<rect x="983" y="464" width="34" height="5" rx="1.5" fill="#7b8794" stroke="none" stroke-width="0"/>
+<rect x="983" y="474" width="34" height="5" rx="1.5" fill="#7b8794" stroke="none" stroke-width="0"/>
+<rect x="983" y="484" width="34" height="5" rx="1.5" fill="#7b8794" stroke="none" stroke-width="0"/>
+<circle cx="1000" cy="538" r="5" fill="none" stroke="#9aa5b1" stroke-width="2"/>
+<text x="925" y="582" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">agx-z2e</text>
+<text x="925" y="600" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Threadripper 3970X, 128 GB RAM</text>
+<text x="925" y="618" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">RTX 3090 (24 GB)</text>
+<text x="925" y="636" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-27B<tspan font-weight="normal"> (128 | 1713)</tspan></text>
+<text x="925" y="654" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Terminal-RSI-27B<tspan font-weight="normal"> (133 | 1830)</tspan></text>
+<text x="925" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-Flash-Next<tspan font-weight="normal"> (74 | 2262)</tspan></text>
+<text x="925" y="690" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (201 | 7639)</tspan></text>
 <text x="925" y="708" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 31B QAT<tspan font-weight="normal"> (77 | 1060)</tspan></text>
 <text x="925" y="726" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Radeon VII (16 GB)</text>
 <text x="925" y="744" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (142 | 1280)</tspan></text>
@@ -188,87 +189,87 @@
 <rect x="805.706" y="799" width="238.587" height="30" rx="15" fill="#ffffff" stroke="#ff8236" stroke-width="1.5"/>
 <use href="#logo-llama-cpp" x="811.706" y="803" width="22" height="22"/>
 <text x="839.706" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">llama.cpp</tspan> <tspan fill="#52606d">ROCm, Radeon VII</tspan></text>
-<rect x="1130" y="466" width="160" height="111" rx="5" fill="#1f2933" stroke="#1f2933" stroke-width="2"/>
-<rect x="1136" y="472" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
-<rect x="1144" y="479" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1153" y="479" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1162" y="479" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1171" y="479" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1180" y="479" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<circle cx="1272" cy="482" r="3.2" fill="#3ebd93"/>
-<circle cx="1272" cy="493" r="3.2" fill="#ff8236"/>
-<rect x="1136" y="506" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
-<rect x="1144" y="513" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1153" y="513" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1162" y="513" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1171" y="513" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1180" y="513" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<circle cx="1272" cy="516" r="3.2" fill="#3ebd93"/>
-<circle cx="1272" cy="527" r="3.2" fill="#ff8236"/>
-<rect x="1136" y="540" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
-<rect x="1144" y="547" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1153" y="547" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1162" y="547" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1171" y="547" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1180" y="547" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<circle cx="1272" cy="550" r="3.2" fill="#3ebd93"/>
-<circle cx="1272" cy="561" r="3.2" fill="#ff8236"/>
-<rect x="1198" y="468" width="58" height="107" rx="4" fill="#dbe7f3" stroke="#9aa5b1" stroke-width="1.5"/>
-<use href="#logo-proxmox" x="1207" y="477.5" width="40" height="40"/>
-<use href="#logo-ubuntu" x="1207" y="525.5" width="40" height="40"/>
-<text x="1210" y="600" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">agx-ai (agx-h12)</text>
-<text x="1210" y="618" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">EPYC 7302, 256 GB RAM</text>
-<text x="1210" y="636" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">RTX 3070 (8 GB)</text>
-<text x="1210" y="654" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (55 | 1547)</tspan></text>
-<text x="1210" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-Flash-Next<tspan font-weight="normal"> (24.5 | 353)</tspan></text>
+<rect x="1130" y="448" width="160" height="111" rx="5" fill="#1f2933" stroke="#1f2933" stroke-width="2"/>
+<rect x="1136" y="454" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
+<rect x="1144" y="461" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1153" y="461" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1162" y="461" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1171" y="461" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1180" y="461" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<circle cx="1272" cy="464" r="3.2" fill="#3ebd93"/>
+<circle cx="1272" cy="475" r="3.2" fill="#ff8236"/>
+<rect x="1136" y="488" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
+<rect x="1144" y="495" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1153" y="495" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1162" y="495" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1171" y="495" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1180" y="495" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<circle cx="1272" cy="498" r="3.2" fill="#3ebd93"/>
+<circle cx="1272" cy="509" r="3.2" fill="#ff8236"/>
+<rect x="1136" y="522" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
+<rect x="1144" y="529" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1153" y="529" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1162" y="529" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1171" y="529" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1180" y="529" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<circle cx="1272" cy="532" r="3.2" fill="#3ebd93"/>
+<circle cx="1272" cy="543" r="3.2" fill="#ff8236"/>
+<rect x="1198" y="450" width="58" height="107" rx="4" fill="#dbe7f3" stroke="#9aa5b1" stroke-width="1.5"/>
+<use href="#logo-proxmox" x="1207" y="459.5" width="40" height="40"/>
+<use href="#logo-ubuntu" x="1207" y="507.5" width="40" height="40"/>
+<text x="1210" y="582" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">agx-ai (agx-h12)</text>
+<text x="1210" y="600" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">EPYC 7302, 256 GB RAM</text>
+<text x="1210" y="618" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">RTX 3070 (8 GB)</text>
+<text x="1210" y="636" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (55 | 1547)</tspan></text>
+<text x="1210" y="654" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-Flash-Next<tspan font-weight="normal"> (24.5 | 353)</tspan></text>
 <rect x="1079.94" y="764" width="260.128" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="1085.94" y="768" width="22" height="22"/>
 <text x="1113.94" y="784" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA, experts on the CPU</tspan></text>
-<rect x="1372" y="466" width="160" height="111" rx="5" fill="#1f2933" stroke="#1f2933" stroke-width="2"/>
-<rect x="1378" y="472" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
-<rect x="1386" y="479" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1395" y="479" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1404" y="479" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1413" y="479" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1422" y="479" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<circle cx="1514" cy="482" r="3.2" fill="#3ebd93"/>
-<circle cx="1514" cy="493" r="3.2" fill="#ff8236"/>
-<rect x="1378" y="506" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
-<rect x="1386" y="513" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1395" y="513" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1404" y="513" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1413" y="513" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1422" y="513" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<circle cx="1514" cy="516" r="3.2" fill="#3ebd93"/>
-<circle cx="1514" cy="527" r="3.2" fill="#ff8236"/>
-<rect x="1378" y="540" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
-<rect x="1386" y="547" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1395" y="547" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1404" y="547" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1413" y="547" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<rect x="1422" y="547" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
-<circle cx="1514" cy="550" r="3.2" fill="#3ebd93"/>
-<circle cx="1514" cy="561" r="3.2" fill="#ff8236"/>
-<rect x="1440" y="468" width="58" height="107" rx="4" fill="#dbe7f3" stroke="#9aa5b1" stroke-width="1.5"/>
-<use href="#logo-ubuntu" x="1446" y="498.5" width="46" height="46"/>
-<text x="1452" y="600" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">RTX A4000 server</text>
-<text x="1452" y="618" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Threadripper PRO 3975WX</text>
-<text x="1452" y="636" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">192 GB RAM</text>
-<text x="1452" y="654" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">2 × RTX A4000 (16 GB)</text>
-<text x="1452" y="672" font-size="14" font-weight="bold" fill="#1f2933" text-anchor="middle">PaperQA2 RAG</text>
-<text x="1452" y="690" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-27B<tspan font-weight="normal"> (102 | 1449)</tspan></text>
-<text x="1452" y="708" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (254 | 4760)</tspan></text>
-<text x="1452" y="726" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3-Embedding-4B</text>
+<rect x="1372" y="448" width="160" height="111" rx="5" fill="#1f2933" stroke="#1f2933" stroke-width="2"/>
+<rect x="1378" y="454" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
+<rect x="1386" y="461" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1395" y="461" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1404" y="461" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1413" y="461" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1422" y="461" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<circle cx="1514" cy="464" r="3.2" fill="#3ebd93"/>
+<circle cx="1514" cy="475" r="3.2" fill="#ff8236"/>
+<rect x="1378" y="488" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
+<rect x="1386" y="495" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1395" y="495" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1404" y="495" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1413" y="495" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1422" y="495" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<circle cx="1514" cy="498" r="3.2" fill="#3ebd93"/>
+<circle cx="1514" cy="509" r="3.2" fill="#ff8236"/>
+<rect x="1378" y="522" width="148" height="31" rx="3" fill="#3e4c59" stroke="#52606d" stroke-width="1"/>
+<rect x="1386" y="529" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1395" y="529" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1404" y="529" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1413" y="529" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<rect x="1422" y="529" width="4" height="17" rx="1" fill="#616e7c" stroke="none" stroke-width="0"/>
+<circle cx="1514" cy="532" r="3.2" fill="#3ebd93"/>
+<circle cx="1514" cy="543" r="3.2" fill="#ff8236"/>
+<rect x="1440" y="450" width="58" height="107" rx="4" fill="#dbe7f3" stroke="#9aa5b1" stroke-width="1.5"/>
+<use href="#logo-ubuntu" x="1446" y="480.5" width="46" height="46"/>
+<text x="1452" y="582" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">RTX A4000 server</text>
+<text x="1452" y="600" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Threadripper PRO 3975WX</text>
+<text x="1452" y="618" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">192 GB RAM</text>
+<text x="1452" y="636" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">2 × RTX A4000 (16 GB)</text>
+<text x="1452" y="654" font-size="14" font-weight="bold" fill="#1f2933" text-anchor="middle">PaperQA2 RAG</text>
+<text x="1452" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-27B<tspan font-weight="normal"> (102 | 1449)</tspan></text>
+<text x="1452" y="690" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (254 | 4760)</tspan></text>
+<text x="1452" y="708" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3-Embedding-4B</text>
 <rect x="1358.51" y="764" width="186.978" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="1364.51" y="768" width="22" height="22"/>
 <text x="1392.51" y="784" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA, 2 GPUs</tspan></text>
-<path d="M594,256.0 L594,405.0 M150,405.0 L1210,405.0" stroke="#52606d" stroke-width="2" fill="none"/>
-<circle cx="594" cy="405.0" r="4" fill="#52606d"/>
-<path d="M150,405 L150,462" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M402,405 L402,462" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M654,405 L654,462" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M925,405 L925,462" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M1210,405 L1210,462" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M1452,194.667 L1452,462" fill="none" stroke="#52606d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
-<text x="1462" y="283.333" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">SSH tunnel</text>
+<path d="M594,247.0 L594,387.0 M150,387.0 L1210,387.0" stroke="#52606d" stroke-width="2" fill="none"/>
+<circle cx="594" cy="387.0" r="4" fill="#52606d"/>
+<path d="M150,387 L150,444" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M402,387 L402,444" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M654,387 L654,444" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M925,387 L925,444" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M1210,387 L1210,444" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M1452,188.667 L1452,444" fill="none" stroke="#52606d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+<text x="1462" y="271.333" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">SSH tunnel</text>
 </svg>

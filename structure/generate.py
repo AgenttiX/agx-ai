@@ -92,9 +92,10 @@ def machines() -> list[Machine]:
                 # than vllm-radeon-vii.
                 # benchmark/results/agx-z2e-kubuntu.jsonl: 6.4k-token prompt (depth test); Qwen3.8-27B: prompt
                 # processing with the GPU unlock (2026-10-31), generation from 2026-10-26 (the unlock did not change
-                # it); Terminal-RSI-27B: the final DFlash2 configuration of 2026-11-11
+                # it); Terminal-RSI-27B: the final DFlash2 configuration of 2026-11-11; Qwen4-35B-A3B:
+                # vllm-rtx3090-qwen4/README.md, the 129024-token configuration of 2026-12-05
                 [(vllm, "Qwen3.8-27B", "128", "1713"), (vllm, "Terminal-RSI-27B", "133", "1830"),
-                 (vllm, "Qwen3.8-Flash-Next", "74", "2262"),
+                 (vllm, "Qwen3.8-Flash-Next", "74", "2262"), (vllm, "Qwen4-35B-A3B", "201", "7639"),
                  (llama, "Gemma 4 31B QAT", "77", "1060"), pub("Radeon VII (16 GB)"),
                  (llama, gemma_moe, "142", "1280")], ["kubuntu.svg"],
                 [(vllm, "vLLM", "CUDA + CPU + 2x GPU"), (llama, "llama.cpp", "ROCm, Radeon VII")]),
