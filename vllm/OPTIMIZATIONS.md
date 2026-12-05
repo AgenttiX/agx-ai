@@ -67,7 +67,11 @@ What has given the largest gains, roughly in order:
   CPU vision towers below, or for Gemma 4 E2B/E4B the towers' weights in pinned RAM (`cpu-offload-params:
   [vision_tower, audio_tower]`, UVA, `vllm.patch`): computed on the GPU, an image 1280x960 in 3.4-3.5 s with E4B
   on the T550 (E2B with the towers in VRAM 3.0-3.2 s). Return the encoder's cached memory to the driver (`VLLM_ENCODER_EMPTY_CACHE=1`):
-  without it, its activations stayed reserved on top of a long prompt, and Windows froze at the VRAM limit.
+  without it, its activations stayed reserved on top of a long prompt, and Windows froze at the VRAM limit. And keep
+  the towers' outputs in pinned RAM until a prefill takes them (`VLLM_ENCODER_OUTPUTS_CPU=1`, 2026-12-05): each
+  output of 1-10 MB got its own 20 MiB segment of PyTorch's allocator, which `empty_cache()` cannot free while vLLM's
+  encoder cache holds it. E4B on the T550: 67584 instead of 65536 tokens, peak 3821 MiB (69632 tokens: 3867 instead
+  of 3871-3889 MiB).
 - **Smaller embeddings and lm_head:** quantized (int4/int8, see Quantization) or in pinned RAM
   (`cpu-offload-params: [embed_tokens]` with UVA; hyperqwen `EMBED_UVA=1`, flash-next `QWEN38_EMBED_UVA=1`: -1.18 GiB
   without a measurable speed cost). The usual int4 checkpoints of Qwen3.8-27B keep 2.4 GiB of BF16 embedding and
@@ -546,6 +550,11 @@ What has given the largest gains, roughly in order:
   transformers 5 (the `qwen4` image) rejects `max_pixels`: give the limits as
   `{"images_kwargs": {"size": {"longest_edge": 1048576, "shortest_edge": 65536}}, "videos_kwargs": {"size":
   {"longest_edge": 12582912, "shortest_edge": 4096}}}` (pixels, as before).
+- **A video must fit in one prefill chunk**: limit its frames when `max-num-batched-tokens` is small. Gemma 4
+  26B-A4B on the T550 (2026-12-05, chunks of 2048 tokens; 70 tokens per frame, vLLM's default 32 frames up to 2496):
+  `limit-mm-per-prompt: {"image": 4, "video": {"count": 1, "num_frames": 24}}` (vLLM sizes the encoder's budget by
+  it) and `media-io-kwargs: {"video": {"num_frames": 24}}` (the sampling): a 4-second video in 17.5-20.5 s, correct
+  answers, the same VRAM peak and context as text only.
 
 ## Embedding servers
 
@@ -1014,6 +1023,24 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   (4096 tokens: 711-752 vs. 656-660 t/s), E2B's ~7 % at 16k tokens (noisy at 4096 tokens), generation and draft
   acceptance unchanged. 3 drafted tokens for E4B did not start (an assertion on a size of the compiled graph, 69699
   vs. 69698): not pursued, as the third token's acceptance would be low (2 tokens: 55 %).
+- **Tower attention on the CUDA cores, and FP16 sums only where the error allows** (2026-12-05, `cc_gemm.cu`): with
+  the GEMMs fast, the towers' FP32 SDPA took as long as all GEMMs. A flash-attention kernel for the towers'
+  non-causal attention (64 x 32 tiles, Q in FP32 shared memory with the scale folded in, K/V/P in FP16, FP32 sums
+  and online softmax, the next K/V tile prefetched into registers) was 1.4-1.6 times the FP32 SDPA for head size 72
+  and 1.1 for 64: 26B-A4B's vision tower 2.7 instead of 3.0 s with the same error, the first token for a 1280x960
+  image 5.8 instead of 6.3-6.5 s. A GEMM with half2 FMAs (FP16 partial sums flushed into FP32 every 32 values of K)
+  reached 2.4-2.9 instead of 1.6-2.0 TFLOPS and made the tower another 18 % faster, but with 10-50 % more error
+  against FP32, also when flushing every 16 values; opt-in (`VLLM_CC_GEMM_HALF2=1`).
+- **Size the attention tiles for MTP verification steps** (2026-12-05, `attn_i8.cu`): 3 tokens x 4 query heads per KV
+  head are 12 rows, too many for the 8-row decoding variant, so they ran on the prefill tiles (32 or 64 rows) with
+  most rows empty. A 16-row variant made the sliding-window layers' verification (head size 256) 1.6-1.9 times as
+  fast (for 512 it was not faster), and skipping Q K^T for the empty rows of the prefill tiles the global layers'
+  1.09-1.13 times, with a branch per tile between a full and a partial version (a check in the inner loop made the
+  prefill 4-6 % slower). E4B's generation at 32k / 64k tokens: 37.3 / 28.9 vs. 34.3-34.5 / 27.2-27.5 t/s, within the
+  variation of the draft acceptance. Not faster: the prefill's softmax within a warp (7-18 % slower).
+- **Repeat an A/B before fixing a small difference** (2026-12-05): E2B's prompts were ~7 % slower with the towers
+  loaded than text only on 2026-12-02; the same multimodal configuration then ran as fast as text only in one run and
+  6-7 % slower in another, and profiles showed 1.5 % more GPU time. The laptop's run-to-run variation, not the towers.
 
 ## Pascal, 2 GB (MX150)
 

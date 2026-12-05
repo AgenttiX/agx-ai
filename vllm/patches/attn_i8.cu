@@ -32,6 +32,14 @@
 // (0.0113 vs. 0.0112 relative). Loading, the softmax and the barriers still take ~40 % of the time (one block per SM,
 // whose phases do not overlap), Q K^T ~35 % and P V ~25 %.
 //
+// Since 2026-12-05: a decoding variant of 16 rows (4 columns per thread) for multi-token decoding steps with head size
+// 256, such as verifying 2 drafted tokens (MTP) in Gemma 4 E4B's sliding-window layers (12 rows): 1.6-1.9 times as fast
+// as the general variant, which computed Q K^T for all 32 or 64 rows. The general variant now skips Q K^T for the
+// rows past the valid ones (the last tile of a prompt, multi-token decoding steps): 1.09-1.13 times as fast for that
+// verification in E4B's global layers (head size 512, 16k-64k tokens). Tried and dropped: the online softmax in the
+// warps that computed Q K^T (each holds whole rows of a tile, one key per lane), without the round trip of S through
+// shared memory and one barrier per tile: prefill 5-18 % slower.
+//
 // On Pascal (48 KiB of shared memory per block, 96 KiB per SM), the general variant is compiled for two blocks per SM
 // (at most 128 registers per thread, no spills): with one block of 8 warps per SM, the three barriers per tile left
 // the SM idle. 1.3 times as fast on the MX150 for Gemma 4 E2B's prefill chunks of 512 tokens, at 4k-32k tokens of
@@ -39,6 +47,7 @@
 // scale folded in, a scale per row and tile) was not faster: the kernel is limited by the shared-memory loads of Q K^T
 // and the K/V tile loads (each block of 4 tokens reads all keys), not by the FP32 FMAs of P V.
 #include <cuda_fp16.h>
+#include <type_traits>
 #include <torch/extension.h>
 #include <c10/cuda/CUDAStream.h>
 #include <c10/cuda/CUDAGuard.h>
@@ -86,14 +95,16 @@ __host__ __device__ constexpr int cmin(int a, int b) { return a < b ? a : b; }
 
 // KS (key split, the decode variant): each thread accumulates all ROWS rows for its 8 columns over every RSTEP-th key
 // of a tile, and the RSTEP partial sums are added at the end. Otherwise each thread takes every RSTEP-th row.
-template <int D, int ROWS, int BN, bool KS, bool WIDE, int MINB>
+template <int D, int ROWS, int BN, bool KS, bool WIDE, int MINB, int CPT>
 __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
   constexpr int DW = D / 4;                     // int32 words per row
-  constexpr int CG = D / 8;                     // column groups of 8
+  constexpr int CG = D / CPT;                   // column groups of CPT
   constexpr int RSTEP = THREADS / CG;           // key groups (KS) or row groups
-  constexpr int NR = KS ? ROWS : ROWS / RSTEP;  // accumulator rows per thread (8 columns each)
-  static_assert(NR == 8, "8 rows x 8 columns of accumulators per thread");
-  static_assert(!KS || ROWS * D * 4 <= BN * (DW + 4) * 4 + BN * D, "the K/V tile buffers hold the key-split sums");
+  constexpr int NR = KS ? ROWS : ROWS / RSTEP;  // accumulator rows per thread (CPT columns each)
+  static_assert(NR * CPT == 64 && (CPT == 8 || (KS && CPT == 4)), "64 accumulators per thread");
+  // KS: the key groups' partial sums are added through the K/V tile buffers, RED_ROWS rows at a time.
+  constexpr int RED_ROWS = cmin(ROWS, (BN * (DW + 4) * 4 + BN * D) / (D * 4));
+  static_assert(!KS || ROWS % RED_ROWS == 0, "whole rounds of the key-split sums");
   extern __shared__ __align__(16) unsigned char smem[];
   int* Qs = reinterpret_cast<int*>(smem);                       // [ROWS][DW + 4]
   int* Ks = Qs + ROWS * (DW + 4);                                // [BN][DW + 4]
@@ -154,12 +165,12 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
     }
   }
 
-  float acc[NR][8];
+  float acc[NR][CPT];
 #pragma unroll
   for (int i = 0; i < NR; i++)
 #pragma unroll
-    for (int c = 0; c < 8; c++) acc[i][c] = 0.0f;
-  const int dcol = (tid % CG) * 8;
+    for (int c = 0; c < CPT; c++) acc[i][c] = 0.0f;
+  const int dcol = (tid % CG) * CPT;
   const int rgrp = tid / CG;
   constexpr bool PVG = PVD && !KS && BN % 32 == 0;
   const int c0 = (tid % CG) * 4;
@@ -231,13 +242,19 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
   // V row n of the tile, columns dcol..dcol + 7, dequantized. int8 -> float without I2F (quarter rate on Turing): the
   // byte, offset by 128, as the low mantissa bits of 2^23 (0x4B0000xx = 8388608 + xx), minus 8388608 + 128.
   auto load_v = [&](int n, float* v) {
-    const int2 raw = *reinterpret_cast<const int2*>(Vs + n * D + dcol);
-    const unsigned lo = (unsigned)raw.x ^ 0x80808080u, hi = (unsigned)raw.y ^ 0x80808080u;
     const float vs = vsc[n];
+    if constexpr (CPT == 8) {
+      const int2 raw = *reinterpret_cast<const int2*>(Vs + n * D + dcol);
+      const unsigned lo = (unsigned)raw.x ^ 0x80808080u, hi = (unsigned)raw.y ^ 0x80808080u;
 #pragma unroll
-    for (int c = 0; c < 4; c++) {
-      v[c] = (__uint_as_float(__byte_perm(lo, 0x4B000000u, c | 0x7650)) - 8388736.0f) * vs;
-      v[c + 4] = (__uint_as_float(__byte_perm(hi, 0x4B000000u, c | 0x7650)) - 8388736.0f) * vs;
+      for (int c = 0; c < 4; c++) {
+        v[c] = (__uint_as_float(__byte_perm(lo, 0x4B000000u, c | 0x7650)) - 8388736.0f) * vs;
+        v[c + 4] = (__uint_as_float(__byte_perm(hi, 0x4B000000u, c | 0x7650)) - 8388736.0f) * vs;
+      }
+    } else {
+      const unsigned lo = *reinterpret_cast<const unsigned*>(Vs + n * D + dcol) ^ 0x80808080u;
+#pragma unroll
+      for (int c = 0; c < 4; c++) v[c] = (__uint_as_float(__byte_perm(lo, 0x4B000000u, c | 0x7650)) - 8388736.0f) * vs;
     }
   };
   if (s_lo < s_hi) load_tile(s_lo);
@@ -284,20 +301,29 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
       float dot[RPT];
 #pragma unroll
       for (int i = 0; i < RPT; i++) dot[i] = 0.0f;
+      // Rows past the valid ones (the last tile of a prompt, multi-token decoding steps such as verifying 2 drafted
+      // tokens: 12 of 32 rows) are skipped; the check is outside the loop when all rows are valid.
+      auto qk = [&](auto partial) {
 #pragma unroll 2
-      for (int w = 0; w < DW; w += 8) {
-        const int4 b0 = *reinterpret_cast<const int4*>(krow + w), b1 = *reinterpret_cast<const int4*>(krow + w + 4);
+        for (int w = 0; w < DW; w += 8) {
+          const int4 b0 = *reinterpret_cast<const int4*>(krow + w), b1 = *reinterpret_cast<const int4*>(krow + w + 4);
 #pragma unroll
-        for (int i = 0; i < RPT; i++) {
-          const int r = r0 + (THREADS / BN) * i;
-          const int* qrow = Qs + r * (DW + 4);
-          const int4 a0 = *reinterpret_cast<const int4*>(qrow + w), a1 = *reinterpret_cast<const int4*>(qrow + w + 4);
-          int d = dp4a(a0.x, b0.x, 0);
-          d = dp4a(a0.y, b0.y, d); d = dp4a(a0.z, b0.z, d); d = dp4a(a0.w, b0.w, d);
-          d = dp4a(a1.x, b1.x, d); d = dp4a(a1.y, b1.y, d); d = dp4a(a1.z, b1.z, d); d = dp4a(a1.w, b1.w, d);
-          dot[i] = fmaf(i2f(d), qsc[r * (D / 32) + w / 8], dot[i]);
+          for (int i = 0; i < RPT; i++) {
+            const int r = r0 + (THREADS / BN) * i;
+            if constexpr (decltype(partial)::value) {
+              if (r >= valid_rows) break;  // the same for the whole warp
+            }
+            const int* qrow = Qs + r * (DW + 4);
+            const int4 a0 = *reinterpret_cast<const int4*>(qrow + w), a1 = *reinterpret_cast<const int4*>(qrow + w + 4);
+            int d = dp4a(a0.x, b0.x, 0);
+            d = dp4a(a0.y, b0.y, d); d = dp4a(a0.z, b0.z, d); d = dp4a(a0.w, b0.w, d);
+            d = dp4a(a1.x, b1.x, d); d = dp4a(a1.y, b1.y, d); d = dp4a(a1.z, b1.z, d); d = dp4a(a1.w, b1.w, d);
+            dot[i] = fmaf(i2f(d), qsc[r * (D / 32) + w / 8], dot[i]);
+          }
         }
-      }
+      };
+      if (valid_rows >= ROWS) qk(std::false_type{});
+      else qk(std::true_type{});
 #pragma unroll
       for (int i = 0; i < RPT; i++) {
         const int r = r0 + (THREADS / BN) * i;
@@ -409,7 +435,7 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
       if (r >= valid_rows) break;
       const float a = row_a[r];
 #pragma unroll
-      for (int c = 0; c < 8; c++) acc[i][c] *= a;
+      for (int c = 0; c < CPT; c++) acc[i][c] *= a;
     }
     if constexpr (PVG) {
       // P V with dp4a: per group of 4 keys, this thread's 8 V columns (two words of 4 columns per key) transposed to
@@ -514,7 +540,7 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
     } else {
 #pragma unroll 2
       for (int n = rgrp; n < BN; n += RSTEP) {
-        float v[8];
+        float v[CPT];
         load_v(n, v);
 #pragma unroll
         for (int i = 0; i < NR; i++) {
@@ -522,7 +548,7 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
           if (r >= valid_rows) break;
           const float pr = S[r * (BN + 1) + n];
 #pragma unroll
-          for (int c = 0; c < 8; c++) acc[i][c] = fmaf(pr, v[c], acc[i][c]);
+          for (int c = 0; c < CPT; c++) acc[i][c] = fmaf(pr, v[c], acc[i][c]);
         }
       }
     }
@@ -530,6 +556,7 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
   if (KS) {
     // Add the key groups' partial sums into the threads of group 0, in rounds through the K/V tile buffers.
     float* red = reinterpret_cast<float*>(Ks);
+    if constexpr (RED_ROWS == ROWS) {
     for (int g = 1; g < RSTEP; g++) {
       __syncthreads();
       if (rgrp == g) {
@@ -537,7 +564,7 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
         for (int i = 0; i < NR; i++) {
           if (i >= valid_rows) break;
 #pragma unroll
-          for (int c = 0; c < 8; c++) red[i * D + dcol + c] = acc[i][c];
+          for (int c = 0; c < CPT; c++) red[i * D + dcol + c] = acc[i][c];
         }
       }
       __syncthreads();
@@ -546,9 +573,35 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
         for (int i = 0; i < NR; i++) {
           if (i >= valid_rows) break;
 #pragma unroll
-          for (int c = 0; c < 8; c++) acc[i][c] += red[i * D + dcol + c];
+          for (int c = 0; c < CPT; c++) acc[i][c] += red[i * D + dcol + c];
         }
       }
+    }
+    } else {
+#pragma unroll
+    for (int i0 = 0; i0 < NR; i0 += RED_ROWS) {
+      if (i0 >= valid_rows) break;
+      for (int g = 1; g < RSTEP; g++) {
+        __syncthreads();
+        if (rgrp == g) {
+#pragma unroll
+          for (int i = i0; i < i0 + RED_ROWS; i++) {
+            if (i >= valid_rows) break;
+#pragma unroll
+            for (int c = 0; c < CPT; c++) red[(i - i0) * D + dcol + c] = acc[i][c];
+          }
+        }
+        __syncthreads();
+        if (rgrp == 0) {
+#pragma unroll
+          for (int i = i0; i < i0 + RED_ROWS; i++) {
+            if (i >= valid_rows) break;
+#pragma unroll
+            for (int c = 0; c < CPT; c++) acc[i][c] += red[(i - i0) * D + dcol + c];
+          }
+        }
+      }
+    }
     }
   }
   __syncthreads();
@@ -562,20 +615,22 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
       const float l = row_l[r];
       const float inv = l > 0.0f ? 1.0f / l : 0.0f;
       half* op = p.out + (int64_t)tok * p.o_st_t + (int64_t)hq * p.o_st_h;
-      half2 h[4];
+      half2 h[CPT / 2];
 #pragma unroll
-      for (int c = 0; c < 4; c++) h[c] = __floats2half2_rn(acc[i][2 * c] * inv, acc[i][2 * c + 1] * inv);
+      for (int c = 0; c < CPT / 2; c++) h[c] = __floats2half2_rn(acc[i][2 * c] * inv, acc[i][2 * c + 1] * inv);
       if constexpr (PVG) {
         *reinterpret_cast<int2*>(op + col_of(0)) = *reinterpret_cast<int2*>(h);
         *reinterpret_cast<int2*>(op + col_of(4)) = *reinterpret_cast<int2*>(h + 2);
-      } else {
+      } else if constexpr (CPT == 8) {
         *reinterpret_cast<int4*>(op + dcol) = *reinterpret_cast<int4*>(h);
+      } else {
+        *reinterpret_cast<int2*>(op + dcol) = *reinterpret_cast<int2*>(h);
       }
     } else {
       const int64_t base = (int64_t)tok * p.num_q_heads + hq;  // [T, Hq, nseg, ...]
       float* dst = p.part_o + (base * p.nseg + seg) * D;
 #pragma unroll
-      for (int c = 0; c < 8; c++) dst[col_of(c)] = acc[i][c];
+      for (int c = 0; c < CPT; c++) dst[col_of(c)] = acc[i][c];
       if (dcol == 0) {
         p.part_ml[(base * p.nseg + seg) * 2] = row_m[r];
         p.part_ml[(base * p.nseg + seg) * 2 + 1] = row_l[r];
@@ -616,18 +671,18 @@ size_t smem_bytes() {
 
 // MINB: blocks per SM for the register allocation (2 for the decode variant, and for the general one on GPUs with 48
 // KiB of shared memory per block, e.g. Pascal, whose 96 KiB per SM hold two of its blocks).
-template <int D, int ROWS, int BN, bool KS, bool WIDE = false, int MINB = KS ? 2 : 1>
+template <int D, int ROWS, int BN, bool KS, bool WIDE = false, int MINB = KS ? 2 : 1, int CPT = 8>
 void launch(const Params& p, int num_tokens, int num_kv_heads, cudaStream_t st) {
   const size_t sm = smem_bytes<D, ROWS, BN>();
   static bool attr = false;
   if (!attr) {
-    cudaFuncSetAttribute(attn_kernel<D, ROWS, BN, KS, WIDE, MINB>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+    cudaFuncSetAttribute(attn_kernel<D, ROWS, BN, KS, WIDE, MINB, CPT>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                          (int)sm);
     attr = true;
   }
   const int BQ = ROWS / p.G;
   const int tiles = num_tokens / BQ + p.num_seqs;
-  attn_kernel<D, ROWS, BN, KS, WIDE, MINB><<<dim3(tiles, num_kv_heads, p.nseg), THREADS, sm, st>>>(p);
+  attn_kernel<D, ROWS, BN, KS, WIDE, MINB, CPT><<<dim3(tiles, num_kv_heads, p.nseg), THREADS, sm, st>>>(p);
 }
 
 }  // namespace
@@ -672,6 +727,10 @@ void attn_i8(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torc
                     v_cache.stride(2) == ks[2] && (Hk == 1 ? ks[1] : ks[2]) >= 2 * D + 8;
   // Decoding (split into segments) with all query rows of a sequence (max_q tokens x G heads) in 8 rows.
   const bool decode = nseg > 1 && 8 % p.G == 0 && max_q * p.G <= 8;
+  // Multi-token decoding steps (e.g. verifying 2 drafted tokens with 4 query heads per KV head: 12 rows) in 16 rows,
+  // with 4 columns per thread: 1.6-1.9 times as fast as the general variant for head size 256 (Gemma 4 E4B's
+  // sliding-window layers, 16k-64k tokens); for head size 512, not faster than the general variant (0.95-0.99 times).
+  const bool decode16 = !decode && nseg > 1 && 16 % p.G == 0 && max_q * p.G <= 16;
   // GPUs with less shared memory per block than the general variant needs for D = 512 (55.75 KiB), e.g. Pascal
   // (48 KiB): tiles of 16 keys (37.4 KiB).
   static const bool small_smem = [] {
@@ -688,6 +747,7 @@ void attn_i8(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torc
     else launch<512, 32, 32, false>(p, T, Hk, st);
   } else {
     if (decode) launch<256, 8, 16, true>(p, T, Hk, st);
+    else if (decode16) launch<256, 16, 16, true, false, 2, 4>(p, T, Hk, st);
     else if (small_smem && wide) launch<256, 64, 32, false, true, 2>(p, T, Hk, st);
     else if (small_smem) launch<256, 64, 32, false, false, 2>(p, T, Hk, st);
     else if (wide) launch<256, 64, 32, false, true>(p, T, Hk, st);

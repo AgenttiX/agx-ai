@@ -24,8 +24,12 @@ model: /models-vol/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
 served-model-name: google/gemma-4-26b-a4b-qat
 # Turing has no BF16; the scales of the Q4_0 GGUF are FP16 anyway.
 dtype: float16
-# Images only: a video's frames (up to 2496 tokens) must fit in one prefill chunk (max-num-batched-tokens below).
-limit-mm-per-prompt: {"image": 4, "video": 0}
+# Videos of at most 24 frames (2026-12-05): a video's tokens must fit in one prefill chunk (max-num-batched-tokens
+# below, 2048), which vLLM's default of 32 frames (up to 2496 tokens) did not; 24 frames take up to 1872 tokens. The
+# frames are sampled evenly over the video (media-io-kwargs), and the vision tower encodes them in batches that fit
+# the free VRAM (README.md#video-for-gemma-4-26b-a4b-2026-12-05).
+limit-mm-per-prompt: {"image": 4, "video": {"count": 1, "num_frames": 24}}
+media-io-kwargs: {"video": {"num_frames": 24}}
 # Without the processor cache, which would take RAM.
 mm-processor-cache-gb: 0
 

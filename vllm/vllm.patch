@@ -2193,15 +2193,44 @@ diff -ruN a/v1/worker/gpu/mm/encoder_runner.py b/v1/worker/gpu/mm/encoder_runner
          ):
              cg_manager = self.cudagraph_manager
              cudagraph_output = (
-@@ -172,6 +190,8 @@
+@@ -172,6 +190,27 @@
              )
              sanity_check_mm_encoder_outputs(batch_outputs, expected_num_items=num_items)
              encoder_outputs.extend(batch_outputs)
++        # agx-ai patch: with VLLM_ENCODER_OUTPUTS_CPU=1, the outputs are kept in pinned
++        # RAM until a prefill needs them (gather_mm_embeddings copies the rows of each
++        # step to the GPU). In the VRAM, each output of 1-10 MB (an image's or a
++        # video's embeddings) is a view into the batched projection and took a 20 MiB
++        # segment of PyTorch's allocator, which empty_cache() cannot free while the
++        # encoder cache holds it: 20-60 MiB more at the peak of a long prompt after a
++        # few images (Gemma 4 E4B on a 4 GB GPU).
++        if (
++            os.environ.get("VLLM_ENCODER_OUTPUTS_CPU", "0") == "1"
++            and torch.cuda.is_available()
++        ):
++            pinned = []
++            for out in encoder_outputs:
++                host = torch.empty(
++                    out.shape, dtype=out.dtype, device="cpu", pin_memory=PIN_MEMORY
++                )
++                host.copy_(out)
++                pinned.append(host)
++            encoder_outputs = pinned
 +        if empty_cache:
 +            torch.cuda.empty_cache()
          return [encoder_outputs[i] for i in np.argsort(order)]
  
      @contextmanager
+@@ -281,6 +320,9 @@
+                     mm_embeds_item = encoder_output[curr_embeds_start:curr_embeds_end]
+                 else:
+                     mm_embeds_item = encoder_output[start_idx:end_idx]
++                # agx-ai patch: outputs kept in pinned RAM (VLLM_ENCODER_OUTPUTS_CPU=1).
++                if mm_embeds_item.device != self.device:
++                    mm_embeds_item = mm_embeds_item.to(self.device, non_blocking=True)
+ 
+                 # Attach modality for Omni interleaved merge (collected on demand).
+                 set_mm_embedding_modality(mm_embeds_item, mm_feature.modality)
 diff -ruN a/v1/worker/gpu/spec_decode/gemma4/speculator.py b/v1/worker/gpu/spec_decode/gemma4/speculator.py
 --- a/v1/worker/gpu/spec_decode/gemma4/speculator.py
 +++ b/v1/worker/gpu/spec_decode/gemma4/speculator.py

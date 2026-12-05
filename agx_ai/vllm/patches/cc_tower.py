@@ -4,12 +4,16 @@
 
 For GPUs whose cuBLAS GEMMs are slow, e.g. the T550 (TU117, no usable tensor cores): there, cuBLAS ran the FP16
 GEMMs of Gemma 4 26B-A4B's vision tower at 0.37 TFLOPS and FP32 at 0.48, while its CUDA cores sustain 3.2 TFLOPS of
-FP32 FMAs. Two changes made the tower 3.3 times as fast for a 1280x960 image (9.6 -> 2.9 s), with the same error
+FP32 FMAs. Three changes made the tower 3.6 times as fast for a 1280x960 image (9.6 -> 2.7 s), with the same error
 against an FP32 reference:
 
 - The unquantized linear layers on cc_gemm.cu (next to this file, compiled on first use with torch's JIT extension
-  loader): FP16 inputs and FP32 sums, 1.6-1.8 TFLOPS for the tower's shapes, 4.4-4.8 times cuBLAS.
-- The attention of transformers' towers in FP32 (PyTorch's SDPA: 1.0 TFLOPS in FP32, 0.42 in FP16).
+  loader): FP16 inputs and FP32 sums, 1.6-2.0 TFLOPS for the tower's shapes, 4.4-4.8 times cuBLAS. With
+  VLLM_CC_GEMM_HALF2=1, half2 FMAs with FP16 sums over 32 values of K: the tower 18 % faster, but with 10-50 % more
+  error against FP32.
+- The attention of transformers' towers on cc_attn of cc_gemm.cu (FP32 sums and softmax, 1.4-1.6 times PyTorch's
+  FP32 SDPA for head size 72, 1.1 for 64; the tower 9-10 % faster) and otherwise in FP32 (PyTorch's SDPA: 0.9-1.0
+  TFLOPS in FP32, 0.42 in FP16).
 
 stage_offloaded_weights() copies the weights of towers in pinned RAM (UVA offloading) to the GPU per module.
 """
@@ -55,9 +59,20 @@ def _load_ext() -> Any:
     return _ext
 
 
+_fp32: bool | None = None
+
+
+def _use_fp32() -> bool:
+    """Whether cc_gemm sums in FP32: unless VLLM_CC_GEMM_HALF2=1 on sm_70+ (Pascal's FP16 is a fraction of FP32)."""
+    global _fp32
+    if _fp32 is None:
+        _fp32 = os.environ.get("VLLM_CC_GEMM_HALF2", "0") != "1" or torch.cuda.get_device_capability()[0] < 7
+    return _fp32
+
+
 def cc_gemm(x: torch.Tensor, w: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
     """X [M, K] times w [N, K]^T (+ bias [N]), all FP16 and contiguous, K a multiple of 8: [M, N] FP16."""
-    return _load_ext().cc_gemm(x, w, bias)
+    return _load_ext().cc_gemm(x, w, bias, _use_fp32())
 
 
 class CudaCoreLinearMethod(UnquantizedLinearMethod):
@@ -73,11 +88,32 @@ class CudaCoreLinearMethod(UnquantizedLinearMethod):
         return out.reshape(*x.shape[:-1], w.shape[0])
 
 
+_CC_ATTN_HEAD_SIZES = (64, 72)
+
+
 def _sdpa_fp32(module: nn.Module, query: torch.Tensor, key: torch.Tensor, value: torch.Tensor,
                attention_mask: torch.Tensor | None, **kwargs: Any) -> tuple[torch.Tensor, Any]:
-    """Transformers' SDPA attention with FP32 inputs (the output in the inputs' dtype)."""
+    """Transformers' SDPA attention on cc_attn where it applies, otherwise with FP32 inputs.
+
+    The output is in the inputs' dtype. cc_attn: FP16 inputs of head size 64 or 72, bidirectional, no mask or a boolean
+    one, no dropout, softcap or position bias.
+    """
     from transformers.integrations.sdpa_attention import sdpa_attention_forward
 
+    scaling = kwargs.get("scaling")
+    if (
+        query.dtype == torch.float16
+        and key.dtype == value.dtype == torch.float16
+        and query.shape[-1] in _CC_ATTN_HEAD_SIZES
+        and (attention_mask is None or attention_mask.dtype == torch.bool)
+        and not kwargs.get("dropout")
+        and kwargs.get("softcap") is None
+        and kwargs.get("position_bias") is None
+        and kwargs.get("is_causal", getattr(module, "is_causal", False)) is not True
+        and all(t.stride(-1) == 1 and t.stride(-2) % 8 == 0 and t.data_ptr() % 16 == 0 for t in (query, key, value))
+    ):
+        scale = scaling if scaling is not None else query.shape[-1] ** -0.5
+        return _load_ext().cc_attn(query, key, value, attention_mask, float(scale)), None
     if attention_mask is not None and attention_mask.is_floating_point():
         attention_mask = attention_mask.float()
     out, weights = sdpa_attention_forward(module, query.float(), key.float(), value.float(), attention_mask, **kwargs)

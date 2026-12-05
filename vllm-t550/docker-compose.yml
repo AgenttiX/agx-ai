@@ -41,9 +41,15 @@ services:
       # towers, so that their activations do not stay reserved on top of a long prompt
       # (README.md#images-video-and-audio-2026-12-02).
       VLLM_ENCODER_EMPTY_CACHE: "1"
-      # The vision and audio towers' linear layers on a CUDA-core GEMM and their attention in FP32: cuBLAS ran their
-      # FP16 GEMMs at 0.37 TFLOPS on this GPU, the CUDA-core GEMM at 1.6-1.8. A 1280x960 image through 26B-A4B's
-      # vision tower: 2.9 instead of 9.6 s (README.md#vision-for-gemma-4-26b-a4b-2026-12-04).
+      # The towers' outputs (an image's or a video's embeddings) in pinned RAM until a prefill takes them: in the VRAM,
+      # each took a 20 MiB segment of PyTorch's allocator that empty_cache() cannot free while vLLM's encoder cache
+      # holds it (README.md#vram-after-images-2026-12-05).
+      VLLM_ENCODER_OUTPUTS_CPU: "1"
+      # The vision and audio towers' linear layers on a CUDA-core GEMM and their attention on a CUDA-core kernel (both
+      # with FP32 sums): cuBLAS ran their FP16 GEMMs at 0.37 TFLOPS on this GPU, the CUDA-core GEMM at 1.6-2.0. A
+      # 1280x960 image through 26B-A4B's vision tower: 2.7 instead of 9.6 s
+      # (README.md#vision-for-gemma-4-26b-a4b-2026-12-04, README.md#tower-attention-and-half2-gemm-2026-12-05).
+      # VLLM_CC_GEMM_HALF2=1 would make the tower 18 % faster with 10-50 % more error.
       VLLM_CUDA_CORE_TOWER: "1"
       # For the layers that the dp4a kernel does not take (only int8 ones, such as the int8 lm_head of E2B's older
       # checkpoint; all default checkpoints are int4 since 2026-12-02): Marlin relies on tensor cores, which

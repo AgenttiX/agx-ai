@@ -1,6 +1,6 @@
 # vllm serve --config for Gemma 4 E4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117). Benchmarks: README.md
 #
-# Faster than llama.cpp on this GPU with almost the same context (65536 vs. 69632 tokens), thanks to the CUDA-core
+# Faster than llama.cpp on this GPU with almost the same context (67584 vs. 69632 tokens), thanks to the CUDA-core
 # kernels of ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 and VLLM_CUDA_CORE_ATTN=1 in docker-compose.yml): at 30 W, chat
 # 47.9-48.8 vs. 39.5 t/s, prompt processing 698-741 vs. 262 t/s (with the fast prefill below), and at 16k tokens of
 # context 600-623 vs. 210 t/s (prompt) and 39.1-40.3 vs. 32.3 t/s (generation). Only loads without
@@ -31,17 +31,18 @@ offload-backend: uva
 cpu-offload-gb: 10
 cpu-offload-params: [embed_tokens, embed_tokens_per_layer, vision_tower, audio_tower]
 
-# The model takes 2.83 GiB on the GPU (with the drafter); 0.61 GB of int8 KV hold 65821 tokens: peak 3813 MiB through
-# the media tests and a 60k-token prompt (2026-12-04). 0.65 GB (69632 tokens) peaked at 3849-3853 MiB on 2026-12-02,
-# but at 3871-3889 MiB with the image and kernels of 2026-12-04, above the 3870 MiB at which a watchdog stopped the
-# server: WDDM pages to system RAM there, and Windows froze once. Do not raise the KV cache. 0.55 GB (max-model-len
-# 57344) peaked at 3717-3741 MiB.
+# The model takes 2.83 GiB on the GPU (with the drafter); 0.63 GB of int8 KV hold 67584 tokens: peak 3821 MiB through
+# the media tests and a 64k-token prompt (2026-12-05), with the towers' outputs in RAM (VLLM_ENCODER_OUTPUTS_CPU=1 in
+# docker-compose.yml, README.md#vram-after-images-2026-12-05). 0.65 GB (69632 tokens) peaked at 3867 MiB with them, and
+# at 3871-3889 MiB without them, above the 3870 MiB at which a watchdog stopped the server: WDDM pages to system RAM
+# there, and Windows froze once. Do not raise the KV cache. 0.61 GB (65536 tokens) peaked at 3813-3825 MiB, 0.55 GB
+# (57344) at 3717-3741 MiB.
 # Of the KV cache, only the 4 global layers that own their KV grow with the context (8.3 KB per token); each of the
 # 5 groups of sliding-window layers reserves its window plus the tokens in flight (2 x max-num-batched-tokens with
 # async scheduling) in pages of the global layers' size. Prefill chunks of 512 instead of 2048 tokens therefore leave
 # room for 13k more tokens of context, and prompt processing was not slower (403 vs. 380 t/s at 4096 tokens).
-max-model-len: 65536
-kv-cache-memory-bytes: 610000000
+max-model-len: 67584
+kv-cache-memory-bytes: 630000000
 gpu-memory-utilization: 0.78
 kv-cache-dtype: int8_per_token_head
 # The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/vllm.patch for this
