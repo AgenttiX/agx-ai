@@ -23,6 +23,15 @@
 // of Gemma 4 26B-A4B's full-attention layers on the T550, with the same error against an FP32 reference (~1 %, from
 // the int8 Q).
 //
+// On Turing (2026-12-03), P V of the general variant uses dp4a instead (4 multiply-adds per instruction instead of 2):
+// P per row and tile of 32 keys as uint8 (with the V scale folded in, scaled to the row's maximum in the tile), each
+// thread's V columns transposed in registers to words of 4 keys (byte permutes), and int32 sums per tile; the
+// threads hold two groups of 4 columns (c0 and D / 2 + c0), so that a warp reads consecutive words of a V row. With the
+// dot products of Q K^T converted to float without I2F (quarter rate): 1.26-1.37 times as fast for the prefill of
+// Gemma 4 E2B, E4B and 26B-A4B (head sizes 512 and 256, 2k-64k tokens), with the same error against an FP32 reference
+// (0.0113 vs. 0.0112 relative). Loading, the softmax and the barriers still take ~40 % of the time (one block per SM,
+// whose phases do not overlap), Q K^T ~35 % and P V ~25 %.
+//
 // On Pascal (48 KiB of shared memory per block, 96 KiB per SM), the general variant is compiled for two blocks per SM
 // (at most 128 registers per thread, no spills): with one block of 8 warps per SM, the three barriers per tile left
 // the SM idle. 1.3 times as fast on the MX150 for Gemma 4 E2B's prefill chunks of 512 tokens, at 4k-32k tokens of
@@ -45,8 +54,22 @@ constexpr bool HALF2_PV = false;
 #else
 constexpr bool HALF2_PV = true;
 #endif
+// P V of the general variant with dp4a on Turing (see the top of the file); -DPV_DP4A=0 for the half2 FMAs.
+#ifndef PV_DP4A
+#define PV_DP4A 1
+#endif
+constexpr bool PVD = HALF2_PV && PV_DP4A;
 
 __device__ __forceinline__ int dp4a(int a, int b, int c) { return __dp4a(a, b, c); }
+// d as a float without I2F (quarter rate on Turing and Pascal): 2^23 + 2^22 + d as a float, exact for |d| < 2^22
+// (8 dp4a of int8 values: at most 8 * 4 * 127 * 128 = 520192).
+__device__ __forceinline__ float i2f(int d) { return __int_as_float(d + 0x4B400000) - 12582912.0f; }
+// unsigned bytes of a times signed bytes of b, plus c
+__device__ __forceinline__ int dp4a_us(unsigned a, int b, int c) {
+  int d;
+  asm("dp4a.u32.s32 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(b), "r"(c));
+  return d;
+}
 
 struct Params {
   const half* q; int64_t q_st_t, q_st_h;
@@ -82,6 +105,7 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
   float* row_m = vsc + BN;                                       // [ROWS]
   float* row_l = row_m + ROWS;                                   // [ROWS]
   float* row_a = row_l + ROWS;                                   // [ROWS]
+  float* row_p = row_a + ROWS;                                   // [ROWS] scale of the uint8 P (PVD)
 
   const int tid = threadIdx.x, lane = tid & 31, warp = tid / 32;
   const int G = p.G, BQ = ROWS / G;
@@ -137,6 +161,9 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
     for (int c = 0; c < 8; c++) acc[i][c] = 0.0f;
   const int dcol = (tid % CG) * 8;
   const int rgrp = tid / CG;
+  constexpr bool PVG = PVD && !KS && BN % 32 == 0;
+  const int c0 = (tid % CG) * 4;
+  auto col_of = [&](int c) { return PVG ? (c < 4 ? c0 + c : D / 2 + c0 + c - 4) : dcol + c; };
   // Accumulator row i of this thread.
   auto row_of = [&](int i) { return KS ? i : rgrp + RSTEP * i; };
   const int* bt = p.block_table + (int64_t)s * p.bt_st;
@@ -268,7 +295,7 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
           int d = dp4a(a0.x, b0.x, 0);
           d = dp4a(a0.y, b0.y, d); d = dp4a(a0.z, b0.z, d); d = dp4a(a0.w, b0.w, d);
           d = dp4a(a1.x, b1.x, d); d = dp4a(a1.y, b1.y, d); d = dp4a(a1.z, b1.z, d); d = dp4a(a1.w, b1.w, d);
-          dot[i] = fmaf((float)d, qsc[r * (D / 32) + w / 8], dot[i]);
+          dot[i] = fmaf(i2f(d), qsc[r * (D / 32) + w / 8], dot[i]);
         }
       }
 #pragma unroll
@@ -294,7 +321,7 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
           int d = dp4a(a0.x, b0.x, 0);
           d = dp4a(a0.y, b0.y, d); d = dp4a(a0.z, b0.z, d); d = dp4a(a0.w, b0.w, d);
           d = dp4a(a1.x, b1.x, d); d = dp4a(a1.y, b1.y, d); d = dp4a(a1.z, b1.z, d); d = dp4a(a1.w, b1.w, d);
-          dot = fmaf((float)d, qs[w / 8], dot);
+          dot = fmaf(i2f(d), qs[w / 8], dot);
         }
         const int pos = pos0 + r / G;
         const bool ok = j < s_hi && j <= pos && (p.window_left < 0 || j >= pos - p.window_left);
@@ -326,12 +353,26 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
       }
 #pragma unroll
       for (int o = TPR / 2; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffff, sum, o);
+      // PVD: P with the V scale folded in, and its maximum over the row (all threads take part in the shuffles).
+      float pv[KPT], pmax = 0.0f;
+      if constexpr (PVG) {
+        static_assert(KPT % 4 == 0, "whole words of P per thread");
+#pragma unroll
+        for (int k = 0; k < KPT; k++) {
+          pv[k] = e[k] * vsc[sub * KPT + k];
+          pmax = fmaxf(pmax, pv[k]);
+        }
+#pragma unroll
+        for (int o = TPR / 2; o > 0; o >>= 1) pmax = fmaxf(pmax, __shfl_xor_sync(0xffffffff, pmax, o));
+      }
       __syncwarp();
       if (active) {
 #pragma unroll
         for (int k = 0; k < KPT; k++) {
           if constexpr (KS) {
             srow[sub * KPT + k] = e[k];
+          } else if constexpr (PVG) {
+            // written below, packed
           } else if constexpr (!HALF2_PV) {
             srow[sub * KPT + k] = e[k] * vsc[sub * KPT + k];  // P with the V scale folded in, for the FP32 P V
           } else {
@@ -339,6 +380,18 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
             const half2 h = __float2half2_rn(e[k] * vsc[sub * KPT + k]);
             srow[sub * KPT + k] = *reinterpret_cast<const float*>(&h);
           }
+        }
+        if constexpr (PVG) {
+          const float inv = pmax > 0.0f ? 255.0f / pmax : 0.0f;
+          unsigned* prow = reinterpret_cast<unsigned*>(srow);
+#pragma unroll
+          for (int w = 0; w < KPT / 4; w++) {
+            unsigned word = 0;
+#pragma unroll
+            for (int b = 0; b < 4; b++) word |= (unsigned)__float2uint_rn(pv[4 * w + b] * inv) << (8 * b);
+            prow[sub * (KPT / 4) + w] = word;
+          }
+          if (sub == 0) row_p[r] = pmax / 255.0f;
         }
         if (sub == 0 && r < valid_rows) {
           const float a = m_old == -INFINITY ? 0.0f : exp2f(m_old - m_new);
@@ -358,7 +411,49 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
 #pragma unroll
       for (int c = 0; c < 8; c++) acc[i][c] *= a;
     }
-    if constexpr (!KS && HALF2_PV) {
+    if constexpr (PVG) {
+      // P V with dp4a: per group of 4 keys, this thread's 8 V columns (two words of 4 columns per key) transposed to
+      // 4 keys per word, times each row's word of uint8 P.
+      int isum[NR][8];
+#pragma unroll
+      for (int i = 0; i < NR; i++)
+#pragma unroll
+        for (int c = 0; c < 8; c++) isum[i][c] = 0;
+#pragma unroll 2
+      for (int g = 0; g < BN / 4; g++) {
+        int vt[8];
+#pragma unroll
+        for (int h = 0; h < 2; h++) {
+          const int col = h == 0 ? c0 : D / 2 + c0;
+          const unsigned a = *reinterpret_cast<const unsigned*>(Vs + (4 * g) * D + col);
+          const unsigned b = *reinterpret_cast<const unsigned*>(Vs + (4 * g + 1) * D + col);
+          const unsigned c = *reinterpret_cast<const unsigned*>(Vs + (4 * g + 2) * D + col);
+          const unsigned d = *reinterpret_cast<const unsigned*>(Vs + (4 * g + 3) * D + col);
+          const unsigned t0 = __byte_perm(a, b, 0x5140), t1 = __byte_perm(c, d, 0x5140);
+          const unsigned t2 = __byte_perm(a, b, 0x7362), t3 = __byte_perm(c, d, 0x7362);
+          vt[4 * h + 0] = (int)__byte_perm(t0, t1, 0x5410);
+          vt[4 * h + 1] = (int)__byte_perm(t0, t1, 0x7632);
+          vt[4 * h + 2] = (int)__byte_perm(t2, t3, 0x5410);
+          vt[4 * h + 3] = (int)__byte_perm(t2, t3, 0x7632);
+        }
+#pragma unroll
+        for (int i = 0; i < NR; i++) {
+          const int r = row_of(i);
+          if (r >= valid_rows) break;
+          const unsigned pw = reinterpret_cast<const unsigned*>(S)[r * (BN + 1) + g];
+#pragma unroll
+          for (int c = 0; c < 8; c++) isum[i][c] = dp4a_us(pw, vt[c], isum[i][c]);
+        }
+      }
+#pragma unroll
+      for (int i = 0; i < NR; i++) {
+        const int r = row_of(i);
+        if (r >= valid_rows) break;
+        const float ps = row_p[r];
+#pragma unroll
+        for (int c = 0; c < 8; c++) acc[i][c] = fmaf(ps, (float)isum[i][c], acc[i][c]);
+      }
+    } else if constexpr (!KS && HALF2_PV) {
       // P V with half2 FMAs (twice the FP32 rate on Turing), from V as exact FP16 integers (the scale is in P),
       // summed per tile in FP16 and added to the FP32 accumulators after the tile.
       half2 acch[NR][4];
@@ -466,16 +561,21 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
     if (p.nseg == 1) {
       const float l = row_l[r];
       const float inv = l > 0.0f ? 1.0f / l : 0.0f;
-      half* op = p.out + (int64_t)tok * p.o_st_t + (int64_t)hq * p.o_st_h + dcol;
+      half* op = p.out + (int64_t)tok * p.o_st_t + (int64_t)hq * p.o_st_h;
       half2 h[4];
 #pragma unroll
       for (int c = 0; c < 4; c++) h[c] = __floats2half2_rn(acc[i][2 * c] * inv, acc[i][2 * c + 1] * inv);
-      *reinterpret_cast<int4*>(op) = *reinterpret_cast<int4*>(h);
+      if constexpr (PVG) {
+        *reinterpret_cast<int2*>(op + col_of(0)) = *reinterpret_cast<int2*>(h);
+        *reinterpret_cast<int2*>(op + col_of(4)) = *reinterpret_cast<int2*>(h + 2);
+      } else {
+        *reinterpret_cast<int4*>(op + dcol) = *reinterpret_cast<int4*>(h);
+      }
     } else {
       const int64_t base = (int64_t)tok * p.num_q_heads + hq;  // [T, Hq, nseg, ...]
-      float* dst = p.part_o + (base * p.nseg + seg) * D + dcol;
+      float* dst = p.part_o + (base * p.nseg + seg) * D;
 #pragma unroll
-      for (int c = 0; c < 8; c++) dst[c] = acc[i][c];
+      for (int c = 0; c < 8; c++) dst[col_of(c)] = acc[i][c];
       if (dcol == 0) {
         p.part_ml[(base * p.nseg + seg) * 2] = row_m[r];
         p.part_ml[(base * p.nseg + seg) * 2 + 1] = row_l[r];
@@ -511,7 +611,7 @@ __global__ void reduce_kernel(const float* __restrict__ part_o, const float* __r
 template <int D, int ROWS, int BN>
 size_t smem_bytes() {
   return ROWS * (D / 4 + 4) * 4 + BN * (D / 4 + 4) * 4 + BN * D + ROWS * (BN + 1) * 4 + ROWS * (D / 32) * 4 + 2 * BN * 4 +
-         3 * ROWS * 4;
+         4 * ROWS * 4;
 }
 
 // MINB: blocks per SM for the register allocation (2 for the decode variant, and for the general one on GPUs with 48

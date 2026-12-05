@@ -76,9 +76,10 @@ def machines() -> list[Machine]:
                 # v0.34.0 (2026-11-30): 26B-A4B with its experts on the CPU for decode (llama.cpp natively: chat
                 # 7.9 t/s, 92 t/s), E4B (llama.cpp at 30 W: chat 39.5 t/s, 262 t/s) and E2B (llama.cpp natively:
                 # chat 67.3 t/s, 835 t/s) with the fast prefill of the KV-shared layers (2026-12-02); chat, as the
-                # generation test is not valid with vLLM's MTP there; 4096-token prompts
-                [(vllm, gemma_moe, "18", "385"), (vllm, "Gemma 4 E4B QAT", "49", "706"),
-                 (vllm, "Gemma 4 E2B QAT", "83", "2377")], ["windows.svg"],
+                # generation test is not valid with vLLM's MTP there; 4096-token prompts, with the dp4a P V of the
+                # prefill attention (2026-12-03/04)
+                [(vllm, gemma_moe, "18", "392"), (vllm, "Gemma 4 E4B QAT", "49", "741"),
+                 (vllm, "Gemma 4 E2B QAT", "83", "2634")], ["windows.svg"],
                 [(vllm, "vLLM", "CUDA + CPU, WSL 2")]),
         Machine("desktop", 925, spec("agx-z2e"),
                 [spec("Threadripper 3970X, 128 GB RAM"), pub("RTX 3090 (24 GB)")],

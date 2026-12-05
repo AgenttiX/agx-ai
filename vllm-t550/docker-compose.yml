@@ -35,12 +35,16 @@ services:
       VLLM_DP4A_CPU_MOE_THREADS: "8"
       # Attention over the int8 KV cache on CUDA cores instead of Triton's tensor-core instructions: 4-20 times as fast.
       VLLM_CUDA_CORE_ATTN: "1"
-      # The two kernels are compiled on the first start (~1.5 min) and kept in the cache volume.
+      # The kernels are compiled on the first start (~2.5 min) and kept in the cache volume.
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
       # Gemma 4 E2B/E4B: return the memory that PyTorch caches to the driver before and after the vision and audio
       # towers, so that their activations do not stay reserved on top of a long prompt
       # (README.md#images-video-and-audio-2026-12-02).
       VLLM_ENCODER_EMPTY_CACHE: "1"
+      # The vision and audio towers' linear layers on a CUDA-core GEMM and their attention in FP32: cuBLAS ran their
+      # FP16 GEMMs at 0.37 TFLOPS on this GPU, the CUDA-core GEMM at 1.6-1.8. A 1280x960 image through 26B-A4B's
+      # vision tower: 2.9 instead of 9.6 s (README.md#vision-for-gemma-4-26b-a4b-2026-12-04).
+      VLLM_CUDA_CORE_TOWER: "1"
       # For the layers that the dp4a kernel does not take (only int8 ones, such as the int8 lm_head of E2B's older
       # checkpoint; all default checkpoints are int4 since 2026-12-02): Marlin relies on tensor cores, which
       # the TU117 lacks, so the exllama (GPTQ) kernel, which vLLM selects next, with its dequantization scratch (K x N

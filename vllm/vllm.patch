@@ -859,16 +859,17 @@ diff -ruN a/model_executor/models/gemma4.py b/model_executor/models/gemma4.py
 diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm.py
 --- a/model_executor/models/gemma4_mm.py
 +++ b/model_executor/models/gemma4_mm.py
-@@ -79,6 +79,8 @@
+@@ -79,6 +79,9 @@
  from vllm.utils.tensor_schema import TensorSchema, TensorShape
  from vllm.utils.torch_utils import async_tensor_h2d
  
-+# agx-ai patch: the vision and audio towers on the CPU (GEMMA4_VISION_DEVICE=cpu), see gemma4_cpu_vision.py
-+from . import gemma4_cpu_vision
++# agx-ai patch: the vision and audio towers on the CPU (GEMMA4_VISION_DEVICE=cpu), see gemma4_cpu_vision.py, or on
++# the GPU's CUDA cores (VLLM_CUDA_CORE_TOWER=1), see cc_tower.py
++from . import cc_tower, gemma4_cpu_vision
  from .interfaces import (
      MultiModalEmbeddings,
      SupportsEagle3,
-@@ -1039,6 +1041,30 @@
+@@ -1039,6 +1042,36 @@
  # ---------------------------------------------------------------------------
  
  
@@ -880,7 +881,9 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
 +    tower then fed BF16 into an FP16 linear layer (RuntimeError: expected mat1 and mat2 to have the same dtype). The
 +    other parameters and the BF16 buffers are therefore cast too.
 +    With the tower in cpu_offload_params (vision_tower, audio_tower) and the UVA offload backend, its weights stay in
-+    pinned RAM and the GPU reads them over PCIe, so that they take no VRAM (Gemma 4 E4B on a 4 GB GPU).
++    pinned RAM, so that they take no VRAM (Gemma 4 E4B on a 4 GB GPU), and are copied to the GPU per module for its
++    forward (cc_tower.stage_offloaded_weights). With VLLM_CUDA_CORE_TOWER=1, its linear layers and attention run on the
++    CUDA cores (GPUs with slow cuBLAS GEMMs, e.g. the T550).
 +    """
 +    dtype = vllm_config.model_config.dtype
 +    for p in tower.parameters():
@@ -891,15 +894,19 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
 +            if buf.dtype == torch.bfloat16 and dtype != torch.bfloat16:
 +                setattr(module, name, buf.to(dtype))
 +
++    if cc_tower.enabled():
++        cc_tower.use_cuda_cores(tower)
++
 +    from vllm.model_executor.offloader import get_offloader
 +
 +    get_offloader().wrap_modules(iter([tower]), prefix)
++    cc_tower.stage_offloaded_weights(tower)
 +
 +
  @MULTIMODAL_REGISTRY.register_processor(
      Gemma4MultiModalProcessor,
      info=Gemma4ProcessingInfo,
-@@ -1117,19 +1143,34 @@
+@@ -1117,19 +1150,34 @@
  
          # ---- Vision tower (shared by image and video) ----
          with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -941,7 +948,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
  
          # ---- Audio tower (variants with audio_config) ----
          self.embed_audio: Gemma4MultimodalEmbedder | None
-@@ -1138,23 +1179,31 @@
+@@ -1138,23 +1186,31 @@
                  config.audio_config, quant_config
              )
              with self._mark_tower_model(vllm_config, "audio"):
@@ -984,7 +991,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
          else:
              self.audio_tower = None
              self.embed_audio = None
-@@ -1328,19 +1377,26 @@
+@@ -1328,19 +1384,26 @@
          # pixel_values hold raw uint8 patches; the patch embedder expects
          # [0, 1] floats. Patches are channel-last, so normalize per pixel.
          num_channels = getattr(self.vision_tower.config, "num_channels", 3)
@@ -1016,7 +1023,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
  
      # ------------------------------------------------------------------ #
      # Data-parallel ViT execution
-@@ -1489,7 +1545,9 @@
+@@ -1489,7 +1552,9 @@
                      )
                  ),
              )
@@ -1027,7 +1034,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
  
      def _process_image_input_local(
          self,
-@@ -1626,7 +1684,10 @@
+@@ -1626,7 +1691,10 @@
              valid_lens[orig_idx] = valid_states.shape[0]
  
          # Project all images in a single batched call.
@@ -1039,7 +1046,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
          flat_proj_embs = self.embed_vision(
              inputs_embeds=flat_valid_states.unsqueeze(0)
          ).squeeze(0)
-@@ -1640,6 +1701,10 @@
+@@ -1640,6 +1708,10 @@
  
          return per_image_embeddings
  
@@ -1050,7 +1057,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
      # ------------------------------------------------------------------ #
      # Video processing (frames through vision tower)
      # ------------------------------------------------------------------ #
-@@ -1664,7 +1729,9 @@
+@@ -1664,7 +1736,9 @@
                      )
                  ),
              )
@@ -1061,7 +1068,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
  
      def _process_video_input_local(
          self,
-@@ -1759,7 +1826,7 @@
+@@ -1759,7 +1833,7 @@
  
          # Project all frames in a single batched call.
          flat_valid_states = torch.cat(all_frame_valid_states, dim=0).to(
@@ -1070,7 +1077,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
          )
          flat_proj_embs = self.embed_vision(
              inputs_embeds=flat_valid_states.unsqueeze(0)
-@@ -1792,13 +1859,23 @@
+@@ -1792,13 +1866,23 @@
  
          assert self.audio_tower is not None
          assert self.embed_audio is not None
@@ -1665,6 +1672,56 @@ diff -ruN a/utils/torch_utils.py b/utils/torch_utils.py
  def get_accelerator_view_from_cpu_tensor(cpu_tensor: torch.Tensor) -> torch.Tensor:
      """Get an accelerator view of a CPU tensor via Unified Virtual Addressing."""
      from vllm.platforms import current_platform
+diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_attn.py
+--- a/v1/attention/backends/triton_attn.py
++++ b/v1/attention/backends/triton_attn.py
+@@ -54,6 +54,37 @@
+ logger = init_logger(__name__)
+ 
+ 
++def _agx_mm_ranges_in_query(
++    mm_ranges: dict[int, list[tuple[int, int]]],
++    common_attn_metadata: CommonAttentionMetadata,
++) -> dict[int, list[tuple[int, int]]] | None:
++    """agx-ai patch: the PrefixLM ranges of only the requests whose query tokens
++    fall in one of them.
++
++    Bidirectional attention within an image changes the result only for query
++    tokens inside the image; for the others (decode steps and the later prompt
++    chunks of a conversation with an image), the plain causal mask is exact. So
++    batches without such queries can keep kernels without mm_prefix support,
++    such as the CUDA-core attention (VLLM_CUDA_CORE_ATTN=1).
++    """
++    seq_lens = common_attn_metadata.seq_lens_cpu_upper_bound
++    if seq_lens is None:
++        return mm_ranges
++    # Exact for prefill rows; for async speculative decode rows an upper bound,
++    # but their queries come after the prompt and thus after its images.
++    query_start_loc = common_attn_metadata.query_start_loc_cpu
++    kept: dict[int, list[tuple[int, int]]] = {}
++    for i, ranges in mm_ranges.items():
++        if not ranges or i >= common_attn_metadata.num_reqs:
++            continue
++        end = int(seq_lens[i])
++        start = end - int(query_start_loc[i + 1] - query_start_loc[i])
++        # The ranges are inclusive, the query positions [start, end).
++        if any(s < end and e >= start for s, e in ranges):
++            kept[i] = ranges
++    return kept or None
++
++
+ # constants
+ MIN_LAUNCH_GRID_SIZE_2D = 128  # Minimum launch grid size of 2D kernel
+ NUM_PAR_SOFTMAX_SEGMENTS = 16  # Number of parallel tiled softmax segments
+@@ -281,6 +312,8 @@
+ 
+         mm_ranges = common_attn_metadata.mm_req_doc_ranges
+         if mm_ranges is not None:
++            mm_ranges = _agx_mm_ranges_in_query(mm_ranges, common_attn_metadata)
++        if mm_ranges is not None:
+             attn_metadata.mm_prefix_range = mm_ranges
+             attn_metadata.mm_prefix_range_tensor = compute_mm_prefix_range_tensor(
+                 mm_ranges, num_reqs, seq_lens.device
 diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/triton_unified_attention.py
 --- a/v1/attention/ops/triton_unified_attention.py
 +++ b/v1/attention/ops/triton_unified_attention.py

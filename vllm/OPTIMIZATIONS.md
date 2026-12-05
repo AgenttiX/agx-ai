@@ -763,7 +763,9 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   by the integer ratio and pads only the remainder. Disabling async scheduling (`no-async-scheduling: true`; not
   `async-scheduling: false`, which was ignored) halves the sliding-window reservation (+20k tokens).
 - **RAM of the WSL 2 VM:** 11.6 GiB of pinned (unswappable) memory of 15.5 GiB left ~0.7 GiB; a second container
-  alongside made the VM run out of memory. The int4 embedding (`--embed-bits 4`) saved 0.37 GB over int8.
+  alongside made the VM run out of memory. The int4 embedding (`--embed-bits 4`) saved 0.37 GB over int8. The vision
+  tower (1.0 GiB) needed more: `memory=18GB` in `%UserProfile%\.wslconfig`
+  ([`vllm-t550/.wslconfig`](../vllm-t550/.wslconfig), 2026-12-04), which leaves Windows 13.7 GiB while 26B-A4B runs.
 - **Near the VRAM budget of WDDM, measure prompt processing after every KV cache increase.** For 26B-A4B, 1.5 or
   1.6 GB of KV cache instead of 1.4 GB (110592 or 122880 tokens of context) started and ran with the same
   `nvidia-smi` peak, but prompt processing fell from ~355 to 211 / 176 t/s (the prefill buffers paged to system
@@ -821,6 +823,33 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   Details: [`vllm-t550/README.md`](../vllm-t550/README.md#speculative-decoding-not-used).
 - **Checkpoints in a Docker volume under Docker Desktop:** bind mounts of Windows folders are served over 9P at
   ~100 MB/s; a 14.7 GiB checkpoint took 154 s to load, 22-30 s from a named volume (ext4 in the VM).
+- **Check cuBLAS, too, on a GPU without tensor cores** (2026-12-04, `VLLM_CUDA_CORE_TOWER=1`): the TU117's cuBLAS ran
+  FP16 GEMMs at 0.37 TFLOPS and FP32 at 0.48, while an FMA loop sustained 3.2 TFLOPS in FP32 and 6.7 in half2. The
+  dense linear layers of Gemma 4's vision and audio towers (FP16, not quantized) went through cuBLAS: 26B-A4B's
+  vision tower took 9.6 s for a 1280x960 image (2520 patches, 27 layers), and an image took 12.5 s to the first
+  token. A register-blocked CUDA-core GEMM (FP16 inputs, FP32 sums, 1.6-1.8 TFLOPS) and the towers' attention in FP32
+  (PyTorch's SDPA: 1.0 vs. 0.42 TFLOPS in FP16) cut the tower to 2.9 s, the first token to 5.2-6.5 s, with the same
+  error against an FP32 reference. Time the parts first: copying the UVA-offloaded weights to the GPU per module,
+  tried first, changed nothing while cuBLAS was the bottleneck (it matters once the GEMM is fast, as a GEMM reads its
+  weights once per tile of rows).
+- **Do not quantize a vision tower's activations to int8 per 32 values** (2026-12-04, measured offline): with q4_0
+  weights and int8 activations (the dp4a kernels), 26B-A4B's vision tower gave a cosine similarity of 0.91 and 35 %
+  relative error against FP32 (int8 weights: 0.96-0.99 and 13-20 %; FP16: 0.999 and 1-3 %), as its activations have
+  outliers that a block's int8 scale cannot hold.
+- **Bidirectional image attention costs the CUDA-core attention later prompts** (2026-12-03, `vllm.patch`): with
+  `use_bidirectional_attention: "vision"` (26B-A4B), vLLM's Triton backend passed a request's image ranges to every
+  step, which made the CUDA-core attention hand the sliding-window layers to Triton's kernel for every later prompt
+  of a conversation with an image. Dropping the ranges of requests whose query tokens do not overlap an image is
+  exact (the causal mask is the same there): a 7006-token follow-up after an image ran at 248-269 t/s, as text does.
+- **P V of the prefill attention with `dp4a`** (2026-12-03, `attn_i8.cu`): P as uint8 per row and tile (the V scale
+  folded in, a per-row scale), V transposed to words of 4 keys with byte permutes, int32 sums per tile; and int to
+  float without I2F (quarter rate on Turing) as `__int_as_float(d + 0x4B400000) - 12582912.0f`, exact below 2^22.
+  The kernel: 1.26-1.37 times as fast for Gemma 4's prefill shapes, with the same error against FP32. End to end:
+  E4B's prompts 5-8 % faster (741 vs. 682-704 t/s at 4096 tokens, 430 vs. 400-403 at 64k), E2B's 1-3 %.
+- **Gemma 4's MTP drafter only where it drafts on the T550** (2026-12-03, `vllm.patch`): E4B prompts 8-14 % faster
+  (4096 tokens: 711-752 vs. 656-660 t/s), E2B's ~7 % at 16k tokens (noisy at 4096 tokens), generation and draft
+  acceptance unchanged. 3 drafted tokens for E4B did not start (an assertion on a size of the compiled graph, 69699
+  vs. 69698): not pursued, as the third token's acceptance would be low (2 tokens: 55 %).
 
 ## Pascal, 2 GB (MX150)
 

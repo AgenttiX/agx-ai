@@ -62,7 +62,9 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     too, and a tower named in `cpu-offload-params` (`vision_tower`, `audio_tower`) is offloaded like the embeddings
     (UVA: computed on the GPU, weights in pinned RAM), which gives Gemma 4 E4B images, video and audio on the 4 GB GPU
     of [`../vllm-t550`](../vllm-t550/README.md#images-video-and-audio-2026-12-02). Not for the towers on the CPU
-    (`GEMMA4_VISION_DEVICE=cpu`), which stay in FP32 and outside the offloader.
+    (`GEMMA4_VISION_DEVICE=cpu`), which stay in FP32 and outside the offloader. Since 2026-12-04, the offloaded weights
+    are copied to the GPU per module for its forward (`cc_tower.stage_offloaded_weights`, `GEMMA4_TOWER_STAGE=0`
+    reads them in place), as a GEMM otherwise reads its weights over PCIe once per tile of output rows.
   - `VLLM_ENCODER_EMPTY_CACHE=1` (2026-12-02, `v1/worker/gpu/mm/encoder_runner.py`): returns the memory that
     PyTorch's allocator caches to the driver before and after each run of the multimodal encoders, so that their
     activations do not stay reserved on top of a later long prompt (a GPU at the VRAM limit under WDDM).
@@ -135,6 +137,13 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     chunks that draft nothing and runs the last one on the last tokens alone, as a decode step over the target's KV
     cache (`VLLM_GEMMA4_MTP_FULL_PREFILL=1` restores vLLM's behaviour). E2B on the MX150: prompts 4-11 % faster, the
     same draft acceptance ([`../vllm-t480`](../vllm-t480/README.md#the-drafters-prompt-pass-2026-12-03)).
+  - Image ranges only for batches with queries inside an image (2026-12-03, `v1/attention/backends/triton_attn.py`):
+    with `use_bidirectional_attention: "vision"` (Gemma 4 26B-A4B and 31B, not E2B and E4B), the Triton backend
+    passes the bidirectional ranges of a request's images to the attention for every step of that request, and the
+    CUDA-core attention (`VLLM_CUDA_CORE_ATTN=1`), which does not support them, then left the sliding-window layers
+    to Triton's kernel (4-20 times slower on the T550) for every later prompt of a conversation with an image. The
+    ranges matter only for query tokens inside an image (for the others the causal mask is exact), so the metadata
+    builder now drops the requests whose queries do not overlap any of their images.
   - Gemma 4's vision and audio towers on the CPU (2026-12-02, for E2B on the 2 GB MX150 of
     [`../vllm-t480`](../vllm-t480/README.md#images-audio-and-video-2026-12-02)): with `GEMMA4_VISION_DEVICE=cpu`
     (threads: `GEMMA4_VISION_THREADS`), `gemma4_mm.py` builds transformers' vision and audio models in FP32 on the CPU
@@ -182,12 +191,27 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
         decoding. Prefill (2026-11-29): the K words in registers for all query rows of a thread, P V with half2 FMAs
         (twice the FP32 rate on Turing) on V as exact FP16 integers, summed in FP16 within a tile of 32 keys and in
         FP32 across tiles, and 8-byte loads of K and V: 1.4 times as fast for a 2048-token chunk of Gemma 4 26B-A4B's
-        full-attention layers, with the same error against an FP32 reference (~1 %, from the int8 Q). 4-20 times as fast as the Triton kernel on the T550. Single-token decode steps use a variant with
+        full-attention layers, with the same error against an FP32 reference (~1 %, from the int8 Q). On Turing
+        (2026-12-03), P V of the prefill variant uses `dp4a` instead (P as uint8 per row and tile with the V scale
+        folded in, V transposed to words of 4 keys in registers, int32 sums per tile), and Q K^T converts its partial
+        sums to float without I2F: 1.26-1.37 times as fast for Gemma 4's prefill (2k-64k tokens), with the same error
+        against an FP32 reference (0.0113 vs. 0.0112; `-DPV_DP4A=0` restores the half2 FMAs). End to end, E4B's prompts
+        5-8 % faster (4096 tokens to 64k), E2B's 1-3 %. 4-20 times as fast as the Triton kernel on the T550. Single-token decode steps use a variant with
         8-row tiles, P V split over the keys and two blocks per SM (1.3-2.6 times as fast as the general kernel,
         identical outputs). Batches of several sequences (a block finds its sequence by binary search in
         `cu_seqlens_q`, as the Triton kernel does) were checked against a PyTorch reference (mixed decode and prefill
         lengths, with and without key segments and sliding window), and run in the 26B-A4B configuration
         (`max-num-seqs: 4`).
+      - `VLLM_CUDA_CORE_TOWER=1` (2026-12-04): Gemma 4's vision and audio towers on the CUDA cores
+        (`model_executor/models/cc_tower.py` and `cc_gemm.cu`, called by `gemma4_mm.py`). cuBLAS ran their FP16 GEMMs
+        at 0.37 TFLOPS on the T550 (FP32: 0.48), whose CUDA cores sustain 3.2 TFLOPS of FP32 FMAs: the towers' vLLM
+        linear layers now use a register-blocked GEMM with FP16 inputs and FP32 sums (128 x 128 tiles, 8 x 8 outputs
+        per thread; 1.6-1.8 TFLOPS, 4.4-4.8 times cuBLAS, the same error), and the SDPA attention of transformers'
+        towers runs in FP32 (1.0 vs. 0.42 TFLOPS; registered with the SDPA masks, as other names get another mask
+        format). Gemma 4 26B-A4B's vision tower for a 1280x960 image: 2.9 instead of 9.6 s, the same error against an
+        FP32 reference. Weight quantization was no alternative: q4_0 or int8 weights with int8 activations per 32
+        values (the dp4a kernels) gave the tower's outputs 13-35 % relative error instead of 1-3 %, as its
+        activations have outliers.
       - With `VLLM_DP4A_W4A8=1` also int4 MoE experts with a group size of 32 (added on 2026-11-28 for Gemma 4
         26B-A4B on the T550): a DP4A backend in `model_executor/layers/fused_moe/oracle/int_wna16.py`, selected before
         Marlin and Triton, repacks the compressed-tensors experts into q4_0 blocks, and `Dp4aWNA16Experts`

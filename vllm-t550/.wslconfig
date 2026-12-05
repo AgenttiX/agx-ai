@@ -1,0 +1,9 @@
+# WSL 2 settings for vLLM on the T550 (32 GB of RAM). Installed to %UserProfile%\.wslconfig by install-wslconfig.ps1;
+# they take effect after "wsl --shutdown" (which also stops Docker Desktop).
+#
+# By default, the WSL 2 VM gets half of the RAM (15.5 GiB). Gemma 4 26B-A4B with its vision tower pins 12.6 GiB of it
+# (the experts, the embedding and the vision tower; pinned memory cannot be swapped), which left too little for the rest
+# of the VM (README.md#vision-for-gemma-4-26b-a4b-2026-12-04). The VM takes this memory only as it needs it, but while
+# 26B-A4B runs, Windows has 13.7 GiB left: close the large apps first (../llama-cpp-t550/free-ram.ps1).
+[wsl2]
+memory=18GB

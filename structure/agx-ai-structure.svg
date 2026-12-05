@@ -153,9 +153,9 @@
 <rect x="638" y="599" width="32" height="4" rx="2" fill="#7b8794" stroke="none" stroke-width="0"/>
 <use href="#logo-windows" x="626" y="524" width="56" height="56"/>
 <text x="654" y="636" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">T550 Laptop GPU (4 GB)</text>
-<text x="654" y="654" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (18 | 385)</tspan></text>
-<text x="654" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (49 | 706)</tspan></text>
-<text x="654" y="690" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (83 | 2377)</tspan></text>
+<text x="654" y="654" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (18 | 392)</tspan></text>
+<text x="654" y="672" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (49 | 741)</tspan></text>
+<text x="654" y="690" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (83 | 2634)</tspan></text>
 <rect x="541.254" y="764" width="225.492" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="547.254" y="768" width="22" height="22"/>
 <text x="575.254" y="784" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA + CPU, WSL 2</tspan></text>

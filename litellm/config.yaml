@@ -63,16 +63,6 @@ model_list:
       max_input_tokens: 50000
       max_output_tokens: 16384
 
-  - model_name: t550/google/gemma-4-e4b-qat
-    litellm_params:
-      model: openai/google/gemma-4-e4b-qat
-      litellm_credential_name: t550-llama-cpp
-    model_info:
-      <<: *llama-cpp
-      # ../llama-cpp-t550/preset.ini
-      max_input_tokens: 69632
-      supports_audio_input: true
-
   - model_name: agx-z2e/HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF
     litellm_params:
       model: openai/HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF
@@ -221,6 +211,36 @@ model_list:
       max_output_tokens: 16384
       supports_audio_input: true
       supports_video_input: true
+
+  # ../vllm-t550: Gemma 4 E4B QAT (the default), E2B QAT or 26B-A4B QAT, selected in its docker-compose.yml, one at a
+  # time on the same port as ../llama-cpp-t550, which serves E4B under the same model name.
+  - model_name: t550/google/gemma-4-e4b-qat
+    litellm_params:
+      model: hosted_vllm/google/gemma-4-e4b-qat
+      litellm_credential_name: t550-llama-cpp
+    model_info:
+      <<: *llama-cpp
+      # 65536 tokens of context
+      max_output_tokens: 16384
+      supports_audio_input: true
+      supports_video_input: true
+
+  - model_name: t550/google/gemma-4-e2b-qat
+    litellm_params:
+      model: hosted_vllm/google/gemma-4-e2b-qat
+      litellm_credential_name: t550-llama-cpp
+    model_info:
+      <<: *llama-cpp
+      supports_audio_input: true
+      supports_video_input: true
+
+  - model_name: t550/google/gemma-4-26b-a4b-qat
+    litellm_params:
+      model: hosted_vllm/google/gemma-4-26b-a4b-qat
+      litellm_credential_name: t550-llama-cpp
+    model_info:
+      <<: *llama-cpp
+      max_output_tokens: 16384
 
   # Claude via the litellm-claude container, which is a LiteLLM proxy itself (./litellm-claude.yaml).
   # Its Claude Agent SDK provider runs the model with allowed_tools=[], so function calling is not enabled here.

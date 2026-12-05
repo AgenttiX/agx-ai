@@ -8,8 +8,11 @@
 # (~27 MB per layer and token) on the CPU, straight from RAM (VLLM_DP4A_CPU_MOE=1), which reads it faster than PCIe
 # carries it. Prefills of up to 512 tokens, e.g. a chat's next turn, split each layer's experts between the GPU (copied)
 # and the CPU, computed at the same time (VLLM_DP4A_CPU_MOE_SPLIT, README.md#prefills-split-between-the-gpu-and-the-cpu).
-# Needs the 15.5 GiB of RAM of the WSL 2 VM almost entirely (README.md): do not
-# run other containers at the same time.
+# Images through the vision tower (in pinned RAM, copied to the GPU per module, on the CUDA cores with
+# VLLM_CUDA_CORE_TOWER=1): a 1280x960 image in 6.4-6.5 s, with the same context and speed as text only
+# (README.md#vision-for-gemma-4-26b-a4b-2026-12-04). Pins 12.6 GiB of RAM: needs the WSL 2 VM's 18 GB of ./.wslconfig
+# (install-wslconfig.ps1; 15.5 GiB by default); for text only within the default, language-model-only: true and
+# vision_tower out of cpu-offload-params. Do not run other containers at the same time.
 #
 # Built by ../agx_ai/vllm/repack_gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint-1): all linear
 # weights bit-exact from Google's QAT Q4_0 GGUF; the embedding (in RAM) and the lm_head in int4 (group size 32,
@@ -21,13 +24,16 @@ model: /models-vol/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
 served-model-name: google/gemma-4-26b-a4b-qat
 # Turing has no BF16; the scales of the Q4_0 GGUF are FP16 anyway.
 dtype: float16
-# The vision tower (1.1 GiB) fits neither in the VRAM nor in the RAM of the WSL 2 VM.
-language-model-only: true
+# Images only: a video's frames (up to 2496 tokens) must fit in one prefill chunk (max-num-batched-tokens below).
+limit-mm-per-prompt: {"image": 4, "video": 0}
+# Without the processor cache, which would take RAM.
+mm-processor-cache-gb: 0
 
-# The experts and the embedding in pinned RAM (UVA). cpu-offload-gb is only an upper limit.
+# The experts, the embedding and the vision tower (1.0 GiB in FP16) in pinned RAM (UVA). cpu-offload-gb is only an
+# upper limit.
 offload-backend: uva
 cpu-offload-gb: 30
-cpu-offload-params: [experts, embed_tokens]
+cpu-offload-params: [experts, embed_tokens, vision_tower]
 
 # 1.69 GiB of weights on the GPU. The 5 full-attention layers take 10.4 KB of int8 KV per token (with the KV page fix
 # of ../vllm/vllm.patch; 20.8 KB without it), the 25 sliding-window layers their window plus one prefill chunk, or two

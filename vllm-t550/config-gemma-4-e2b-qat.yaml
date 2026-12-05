@@ -16,9 +16,10 @@ served-model-name: google/gemma-4-e2b-qat
 dtype: float16
 # Images, video and audio (2026-12-02): the vision and audio towers (0.9 GiB in FP16) on the GPU, which leaves the
 # peak at 3537-3625 MiB. Needs ../vllm/vllm.patch, which casts the towers' BF16 convolutions and norms to FP16 (gemma4_mm.py;
-# the audio tower crashed without it), and VLLM_ENCODER_EMPTY_CACHE=1 (docker-compose.yml). An image of 1280x960 takes
-# 3.0-3.2 s (llama.cpp: 6.0 s), 6 s of speech 2.1-2.3 s, a 4-second video (16 frames) 11-13 s; prompts ~7 % slower
-# (README.md#images-video-and-audio-2026-12-02). language-model-only: true leaves the towers out.
+# the audio tower crashed without it), and VLLM_ENCODER_EMPTY_CACHE=1 (docker-compose.yml). With the towers on the
+# CUDA cores (VLLM_CUDA_CORE_TOWER=1, 2026-12-04), an image of 1280x960 takes 1.2 s to the first token (3.0-3.2 s
+# before; llama.cpp: 6.0 s), 6 s of speech 1.1 s, a 4-second video (16 frames) 3.7-5.3 s
+# (README.md#vision-for-gemma-4-26b-a4b-2026-12-04). language-model-only: true leaves the towers out.
 limit-mm-per-prompt: {"image": 4, "video": 1, "audio": 1}
 # No cache of processed images in the API server (it would take RAM; the prefix cache still skips the towers for an
 # image that is already in the context).
