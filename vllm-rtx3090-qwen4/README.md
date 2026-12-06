@@ -447,6 +447,11 @@ Two agents get ~43 % more tokens in total (the final run below; 262k: 292 instea
 slower in total: each decode step then sends the Radeon VII 6 tokens, about twice the experts of 3, and the prefill
 of one delays the other's decode.
 
+One drafted token per request when two decode at once, two for one alone (`"num_speculative_tokens_per_batch_size":
+[[1, 1, 2], [2, 2, 1]]` in `speculative-config`), to send the Radeon VII 4 tokens instead of 6: two agents at 238.5
+and 244.9 t/s in total instead of 245.1 and 251.9 t/s (alternating runs): not adopted. The second draft is still worth
+more than the experts it costs.
+
 ## Images and videos (2026-12-06)
 
 Qwen4's vision tower is Qwen3-VL's (27 layers, hidden size 1152, patches of 16, no deepstack; BF16 weights under

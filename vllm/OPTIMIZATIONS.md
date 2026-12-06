@@ -194,6 +194,8 @@ What has given the largest gains, roughly in order:
   after the other (262k with 5 layers: 292 vs 199 t/s), as the decode of 6 tokens costs less than twice that of 3. Two new prompts at once were
   slower in total (181 vs 221 t/s), since one's prefill delays the other's decode. A single request is as fast as
   with `max-num-seqs: 1`; the KV cache is shared, so one request can still use all of it.
+  Fewer MTP drafts for two requests (`num_speculative_tokens_per_batch_size: [[1, 1, 2], [2, 2, 1]]`) were 2-3 %
+  slower in total: not adopted.
 
 ## Prefix caching
 
