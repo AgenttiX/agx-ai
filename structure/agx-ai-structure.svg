@@ -124,9 +124,9 @@
 <path d="M94,613 L98,625 L138,625 Q154,615 170,625 L210,625 L214,613 Z" fill="#616e7c" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
 <use href="#logo-steam-frame" x="132" y="554" width="44" height="44"/>
 <text x="154" y="653" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">Steam Frame</text>
-<text x="154" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (18.4 | 428)</tspan></text>
-<text x="154" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (28.2 | 1302)</tspan></text>
-<text x="154" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (5.2 | 38)</tspan></text>
+<text x="154" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (5.2 | 38)</tspan></text>
+<text x="154" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (18.4 | 428)</tspan></text>
+<text x="154" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (28.2 | 132)</tspan></text>
 <rect x="42.8079" y="799" width="222.384" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="48.8079" y="803" width="22" height="22"/>
 <text x="76.8079" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">GPU (Vulkan) + CPU</tspan></text>
@@ -136,10 +136,10 @@
 <rect x="400" y="616" width="32" height="4" rx="2" fill="#7b8794" stroke="none" stroke-width="0"/>
 <use href="#logo-kubuntu" x="388" y="541" width="56" height="56"/>
 <text x="416" y="653" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">ThinkPad L14 Gen 5</text>
-<text x="416" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (12.7 | 298)</tspan></text>
-<text x="416" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (13.4 | 262)</tspan></text>
-<text x="416" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (19.6 | 500)</tspan></text>
-<text x="416" y="725" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.6-35B-A3B<tspan font-weight="normal"> (10.2 | 359)</tspan></text>
+<text x="416" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.6-35B-A3B<tspan font-weight="normal"> (10.2 | 359)</tspan></text>
+<text x="416" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (12.7 | 298)</tspan></text>
+<text x="416" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (13.4 | 262)</tspan></text>
+<text x="416" y="725" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (19.6 | 500)</tspan></text>
 <text x="416" y="743" font-size="14" font-weight="bold" fill="#6b4fbb" text-anchor="middle">Qwen3.5-9B<tspan font-weight="normal"> (12.2–12.7 | 149)</tspan></text>
 <text x="416" y="761" font-size="14" font-weight="bold" fill="#6b4fbb" text-anchor="middle">EmbeddingGemma 2</text>
 <rect x="298.585" y="799" width="234.83" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
@@ -155,9 +155,9 @@
 <use href="#logo-kubuntu" x="640" y="541" width="56" height="56"/>
 <text x="668" y="653" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">ThinkPad T480</text>
 <text x="668" y="671" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">GeForce MX150 (2 GB)</text>
-<text x="668" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (11 | 78)</tspan></text>
-<text x="668" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (34 | 721)</tspan></text>
-<text x="668" y="725" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (8.6 | 44)</tspan></text>
+<text x="668" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (8.6 | 44)</tspan></text>
+<text x="668" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (11 | 78)</tspan></text>
+<text x="668" y="725" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (34 | 721)</tspan></text>
 <rect x="580.153" y="799" width="175.694" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="586.153" y="803" width="22" height="22"/>
 <text x="614.153" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA + CPU</tspan></text>
@@ -184,10 +184,10 @@
 <rect x="1249" y="555" width="34" height="5" rx="1.5" fill="#7b8794" stroke="none" stroke-width="0"/>
 <circle cx="1266" cy="609" r="5" fill="none" stroke="#9aa5b1" stroke-width="2"/>
 <text x="1191" y="653" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">RTX 3090 (24 GB)</text>
-<text x="1191" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-27B<tspan font-weight="normal"> (128 | 1713)</tspan></text>
-<text x="1191" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Terminal-RSI-27B<tspan font-weight="normal"> (133 | 1830)</tspan></text>
-<text x="1191" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-Flash-Next<tspan font-weight="normal"> (74 | 2262)</tspan></text>
-<text x="1191" y="725" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (201 | 7639)</tspan></text>
+<text x="1191" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (201 | 7639)</tspan></text>
+<text x="1191" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-Flash-Next<tspan font-weight="normal"> (74 | 2262)</tspan></text>
+<text x="1191" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-27B<tspan font-weight="normal"> (128 | 1713)</tspan></text>
+<text x="1191" y="725" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Terminal-RSI-27B<tspan font-weight="normal"> (133 | 1830)</tspan></text>
 <text x="1191" y="743" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 31B QAT<tspan font-weight="normal"> (77 | 1060)</tspan></text>
 <text x="1191" y="761" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Radeon VII (16 GB)</text>
 <text x="1191" y="779" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (142 | 1280)</tspan></text>
@@ -226,8 +226,8 @@
 <use href="#logo-proxmox" x="1473" y="530.5" width="40" height="40"/>
 <use href="#logo-ubuntu" x="1473" y="578.5" width="40" height="40"/>
 <text x="1476" y="653" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">RTX 3070 (8 GB)</text>
-<text x="1476" y="671" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (55 | 1547)</tspan></text>
-<text x="1476" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-Flash-Next<tspan font-weight="normal"> (24.5 | 353)</tspan></text>
+<text x="1476" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-Flash-Next<tspan font-weight="normal"> (24.5 | 353)</tspan></text>
+<text x="1476" y="689" font-size="14" font-weight="bold" fill="#b4531c" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (55 | 1547)</tspan></text>
 <rect x="1388.15" y="799" width="175.694" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="1394.15" y="803" width="22" height="22"/>
 <text x="1422.15" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA + CPU</tspan></text>
