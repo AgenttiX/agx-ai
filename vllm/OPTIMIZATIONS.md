@@ -1022,7 +1022,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
 - **Gemma 4's MTP drafter only where it drafts on the T550** (2026-12-03, `vllm.patch`): E4B prompts 8-14 % faster
   (4096 tokens: 711-752 vs. 656-660 t/s), E2B's ~7 % at 16k tokens (noisy at 4096 tokens), generation and draft
   acceptance unchanged. 3 drafted tokens for E4B did not start (an assertion on a size of the compiled graph, 69699
-  vs. 69698): not pursued, as the third token's acceptance would be low (2 tokens: 55 %).
+  vs. 69698): the `torch.compile` cache of the 2-draft graphs; with its own cache, 3 drafts are faster (2026-12-06, below).
 - **Tower attention on the CUDA cores, and FP16 sums only where the error allows** (2026-12-05, `cc_gemm.cu`): with
   the GEMMs fast, the towers' FP32 SDPA took as long as all GEMMs. A flash-attention kernel for the towers'
   non-causal attention (64 x 32 tiles, Q in FP32 shared memory with the scale folded in, K/V/P in FP16, FP32 sums
@@ -1069,7 +1069,22 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   skipping the attention's output rescale when the maximum is unchanged (0.97-1.01).
 - **Check FP16 sums with answers, not only the error** (2026-12-06, the half2 GEMM of the towers): 10-50 % more error
   against FP32 in the tower, but 26B-A4B's greedy answers about images were as correct as with FP32, deviating by up to
-  0.06-0.22 in a token's log-probability against 0.03-0.13 between two FP32 runs, for an image in 5.4 instead of 6.4 s.
+  0.06-0.22 in a token's log-probability against 0.03-0.13 between two FP32 runs, for an image in 5.4 instead of 6.4 s. The
+  same check for E2B and E4B (whose FP32 answers were identical between runs): 0.02-0.17, equally correct answers,
+  images in 0.93 instead of 1.21 s and 1.47 instead of 1.70 s, so `VLLM_CC_GEMM_HALF2=1` is the default on the T550.
+- **Two keys per thread in Q K^T of the CUDA-core attention** (2026-12-06, `attn_i8.cu`, sm_70+): each Q word read
+  from shared memory serves both keys: the global layers' prefill 1.02-1.06 times, the sliding-window layers' 1.10
+  times, decode steps 1.01-1.05 times as fast, identical outputs. Pascal keeps one key (128 registers per thread for
+  two blocks per SM).
+- **Tune the draft count per model, with a cache per count** (2026-12-06): Gemma 4 E4B on the T550 with 3 MTP drafts:
+  chat 50.9-52.5 vs. 48.0-48.3 t/s (2 drafts) and 41.3 t/s (1), the rest within the variation, the same VRAM. The
+  3-draft start that failed on 2026-12-03 (above) was the `torch.compile` cache, which ignores the count: clear it
+  when changing it. On the CPU-expert MoE (26B-A4B) MTP stays slower (11.1 vs. 13.7 t/s), as the experts of the
+  verified tokens rarely overlap.
+- **Smaller chunks cost prompt speed where each chunk copies all experts** (2026-12-06, 26B-A4B on the T550): chunks
+  of 1024 instead of 2048 tokens gave 109k instead of 87k tokens of KV cache, but prompts 25 % slower (281 vs. 378
+  t/s); kept at 2048, the alternative commented out. Not worth caching repacked experts on disk either: the repack
+  takes ~15 s of a 218-s start.
 
 ## Pascal, 2 GB (MX150)
 

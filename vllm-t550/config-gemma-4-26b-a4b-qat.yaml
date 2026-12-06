@@ -60,6 +60,14 @@ max-num-batched-tokens: 2048
 # max-model-len: 49152
 # kv-cache-memory-bytes: 1100000000
 # max-num-batched-tokens: 4096
+# Prefill chunks of 1024 tokens free VRAM for the KV cache instead: 1.55 GB of it held 109184 tokens (102149 with 1.45
+# GB), but prompts were 25 % slower in two runs (pp4096 281-282 vs. 378 t/s, at 16k 242 vs. 318 t/s), as each chunk
+# copies all experts over PCIe, and videos must fit in one chunk (2026-12-06,
+# README.md#drafts-for-e4b-and-context-for-26b-a4b-2026-12-06). For ~104k tokens with them, replace max-model-len,
+# kv-cache-memory-bytes and max-num-batched-tokens above with:
+# max-model-len: 104448
+# kv-cache-memory-bytes: 1550000000
+# max-num-batched-tokens: 1024
 # Up to 4 requests at once (README.md#parallel-requests): 15.6 t/s in total with 4, the decode steps in CUDA graphs
 # for 1, 2 and 4 sequences (decode_cudagraph_capture_request_sizes below; the CPU experts take up to 4 tokens).
 max-num-seqs: 4

@@ -70,11 +70,13 @@ reasoning-parser: gemma4
 enable-auto-tool-choice: true
 tool-call-parser: gemma4
 
-# 2 draft tokens as for E2B (not tuned separately): acceptance 52 % in chat. The drafter from the Docker volume
-# vllm-t550-models (README.md#checkpoint).
+# 3 draft tokens: chat 51-53 vs. 48 t/s with 2 drafts and 41 t/s with 1 draft, prompts 1-3 % faster, generation at
+# 16k-64k tokens within 1 % (two A/B rounds, 2026-12-06, README.md#drafts-for-e4b-and-context-for-26b-a4b-2026-12-06);
+# acceptance 46 % in chat. The drafter from the Docker volume vllm-t550-models (README.md#checkpoint).
+# The torch.compile cache in the volume vllm-cache ignores the draft count and the adaptive verification below: clear
+# its torch_compile_cache directory after changing either, or the server crashes ("incorrect fake kernel").
 # Not faster: vLLM's adaptive verification (speculative_config.enable_adaptive_verification, which trims each step's
-# drafts by the estimated acceptance) with 3 drafts: chat 51-53 vs. 49-50 t/s, but prompts 6-10 % and generation at
-# 16k-64k tokens 2-5 % slower (2026-12-06, README.md#adaptive-verification-2026-12-06). If you try it, clear the
-# volume vllm-cache, whose torch.compile cache ignores that setting.
-speculative-config: {"method": "mtp", "model": "/models-vol/gemma-4-E4B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 2}
+# drafts by the estimated acceptance) with 3 drafts: chat 51-53 vs. 49-50 t/s with 2 drafts, but prompts 6-10 % and
+# generation at 16k-64k tokens 2-5 % slower (2026-12-06, README.md#adaptive-verification-2026-12-06).
+speculative-config: {"method": "mtp", "model": "/models-vol/gemma-4-E4B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 3}
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4]}

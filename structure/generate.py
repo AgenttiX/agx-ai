@@ -79,8 +79,8 @@ def machines() -> list[Machine]:
                 # chat 67.3 t/s, 835 t/s) with the fast prefill of the KV-shared layers (2026-12-02); chat, as the
                 # generation test is not valid with vLLM's MTP there; 4096-token prompts, with the dp4a P V of the
                 # prefill attention (2026-12-03/04) and the two-block KV loads of the attention (2026-12-05; E4B with
-                # its chunks of 256 tokens)
-                [(vllm, gemma_moe, "18", "392"), (vllm, "Gemma 4 E4B QAT", "50", "751"),
+                # its chunks of 256 tokens); E4B's chat with 3 MTP drafts (2026-12-06)
+                [(vllm, gemma_moe, "18", "392"), (vllm, "Gemma 4 E4B QAT", "52", "751"),
                  (vllm, "Gemma 4 E2B QAT", "83", "2760")], ["windows.svg"],
                 [(vllm, "vLLM", "CUDA + CPU, WSL 2")]),
         Machine("desktop", 925, spec("agx-z2e"),

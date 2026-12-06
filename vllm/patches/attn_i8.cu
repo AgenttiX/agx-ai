@@ -51,6 +51,10 @@
 // general variant at two blocks per SM for decoding steps (0.5-1.0 times), and a one-block fast path for the decode
 // variant's loads (0.8-1.2 times).
 //
+// Since 2026-12-06: Q K^T of the general variant with two keys per thread on sm_70+, so that each Q word read from
+// shared memory serves both: 1.02-1.06 times as fast for the full-attention layers' prefill, 1.10 times for the
+// sliding-window layers'. Loading Q K^T's operands was therefore not its limit; unrolling it further did not help.
+//
 // On Pascal (48 KiB of shared memory per block, 96 KiB per SM), the general variant is compiled for two blocks per SM
 // (at most 128 registers per thread, no spills): with one block of 8 warps per SM, the three barriers per tile left
 // the SM idle. 1.3 times as fast on the MX150 for Gemma 4 E2B's prefill chunks of 512 tokens, at 4k-32k tokens of
@@ -329,34 +333,48 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
     }
     __syncthreads();
     if (t0 + BN < s_hi) load_tile(t0 + BN);  // in flight during this tile's computation
-    // S = Q K^T (log2 domain), masked. General variant: each thread holds a K row chunk in registers for all RPT of
-    // its rows (the Q rows are broadcast within a warp), so each K word is read from shared memory once, not RPT times.
+    // S = Q K^T (log2 domain), masked. General variant: each thread holds the K row chunks of NK keys in registers for
+    // all RPT of its rows (the Q rows are broadcast within a warp), so each K word is read from shared memory once, not
+    // RPT times, and each Q word serves NK keys. NK = 2 on sm_70+ (keys n and n + BN / 2): the global layers' prefill
+    // 1.02-1.06 times and the sliding-window layers' 1.10 times as fast on the T550; Pascal keeps NK = 1 (its 128
+    // registers per thread for two blocks per SM).
     if constexpr (!KS) {
-      constexpr int RPT = ROWS / (THREADS / BN);
-      const int n = tid % BN, r0 = tid / BN;
-      const int j = t0 + n;
-      const int* krow = Ks + n * (DW + 4);
-      float dot[RPT];
+      constexpr int NK = HALF2_PV ? 2 : 1, KB = BN / NK, RG = THREADS / KB, RPT = ROWS / RG;
+      const int n = tid % KB, r0 = tid / KB;
+      float dot[NK][RPT];
 #pragma unroll
-      for (int i = 0; i < RPT; i++) dot[i] = 0.0f;
+      for (int h = 0; h < NK; h++)
+#pragma unroll
+        for (int i = 0; i < RPT; i++) dot[h][i] = 0.0f;
       // Rows past the valid ones (the last tile of a prompt, multi-token decoding steps such as verifying 2 drafted
       // tokens: 12 of 32 rows) are skipped; the check is outside the loop when all rows are valid.
       auto qk = [&](auto partial) {
 #pragma unroll 2
         for (int w = 0; w < DW; w += 8) {
-          const int4 b0 = *reinterpret_cast<const int4*>(krow + w), b1 = *reinterpret_cast<const int4*>(krow + w + 4);
+          int4 b0[NK], b1[NK];
+#pragma unroll
+          for (int h = 0; h < NK; h++) {
+            const int* krow = Ks + (n + h * KB) * (DW + 4) + w;
+            b0[h] = *reinterpret_cast<const int4*>(krow);
+            b1[h] = *reinterpret_cast<const int4*>(krow + 4);
+          }
 #pragma unroll
           for (int i = 0; i < RPT; i++) {
-            const int r = r0 + (THREADS / BN) * i;
+            const int r = r0 + RG * i;
             if constexpr (decltype(partial)::value) {
-              if (r >= valid_rows) break;  // the same for the whole warp
+              if (r >= valid_rows) break;
             }
             const int* qrow = Qs + r * (DW + 4);
             const int4 a0 = *reinterpret_cast<const int4*>(qrow + w), a1 = *reinterpret_cast<const int4*>(qrow + w + 4);
-            int d = dp4a(a0.x, b0.x, 0);
-            d = dp4a(a0.y, b0.y, d); d = dp4a(a0.z, b0.z, d); d = dp4a(a0.w, b0.w, d);
-            d = dp4a(a1.x, b1.x, d); d = dp4a(a1.y, b1.y, d); d = dp4a(a1.z, b1.z, d); d = dp4a(a1.w, b1.w, d);
-            dot[i] = fmaf(i2f(d), qsc[r * (D / 32) + w / 8], dot[i]);
+            const float qs = qsc[r * (D / 32) + w / 8];
+#pragma unroll
+            for (int h = 0; h < NK; h++) {
+              int d = dp4a(a0.x, b0[h].x, 0);
+              d = dp4a(a0.y, b0[h].y, d); d = dp4a(a0.z, b0[h].z, d); d = dp4a(a0.w, b0[h].w, d);
+              d = dp4a(a1.x, b1[h].x, d); d = dp4a(a1.y, b1[h].y, d); d = dp4a(a1.z, b1[h].z, d);
+              d = dp4a(a1.w, b1[h].w, d);
+              dot[h][i] = fmaf(i2f(d), qs, dot[h][i]);
+            }
           }
         }
       };
@@ -364,11 +382,15 @@ __global__ void __launch_bounds__(THREADS, MINB) attn_kernel(const Params p) {
       else qk(std::true_type{});
 #pragma unroll
       for (int i = 0; i < RPT; i++) {
-        const int r = r0 + (THREADS / BN) * i;
+        const int r = r0 + RG * i;
         if (r >= valid_rows) break;
         const int pos = pos0 + r / G;
-        const bool ok = j < s_hi && j <= pos && (p.window_left < 0 || j >= pos - p.window_left);
-        S[r * (BN + 1) + n] = ok ? dot[i] * ksc[n] : -INFINITY;
+#pragma unroll
+        for (int h = 0; h < NK; h++) {
+          const int nn = n + h * KB, j = t0 + nn;
+          const bool ok = j < s_hi && j <= pos && (p.window_left < 0 || j >= pos - p.window_left);
+          S[r * (BN + 1) + nn] = ok ? dot[h][i] * ksc[nn] : -INFINITY;
+        }
       }
     } else {
       const int n = tid % BN;
