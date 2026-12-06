@@ -13,9 +13,9 @@ The drawing code is in [`agx_ai/structure/`](../agx_ai/structure/).
 ```sh
 python3 generate.py
 ```
-The script also renders the figures to 3200×1800 PNGs (`agx-ai-structure.png` and `agx-ai-structure-specs.png`)
+The script also renders the figures to 3784×1800 PNGs (`agx-ai-structure.png` and `agx-ai-structure-specs.png`)
 with headless Chrome or Chromium, which is required for the PNG output. The PNGs are not committed to the repository.
-The logos in [`logos/`](logos) are embedded in the SVGs as data URIs, so each figure is a single self-contained 1600×900
+The logos in [`logos/`](logos) are embedded in the SVGs as data URIs, so each figure is a single self-contained 1892×900
 file that also works in an `<img>` tag, e.g. in a reveal.js slide:
 ```html
 <img src="agx-ai-structure.svg" alt="Structure of the agx-ai local AI server">
@@ -38,6 +38,7 @@ The logos are trademarks of their owners.
 | `open-webui.png` | [File:Open WebUI logo.png](https://commons.wikimedia.org/wiki/File:Open_WebUI_logo.png), trimmed and scaled to 256 px | Public domain |
 | `openvino.svg` | [File:OpenVINO logo.svg](https://commons.wikimedia.org/wiki/File:OpenVINO_logo.svg) | Apache License 2.0 |
 | `postgresql.svg` | [File:Postgresql elephant.svg](https://commons.wikimedia.org/wiki/File:Postgresql_elephant.svg) | BSD |
+| `steam-frame.svg` | [File:Steam Frame colored logo.svg](https://commons.wikimedia.org/wiki/File:Steam_Frame_colored_logo.svg), the logo without the wordmark | Public domain |
 | `proxmox.svg` | [File:Logo Proxmox.svg](https://commons.wikimedia.org/wiki/File:Logo_Proxmox.svg), cropped to the X without the wordmark | Public domain |
 | `ubuntu.svg` | [File:Ubuntu-logo-no-wordmark-solid-o-2022.svg](https://commons.wikimedia.org/wiki/File:Ubuntu-logo-no-wordmark-solid-o-2022.svg) | GPLv3 |
 | `windows.svg` | [File:Windows logo - 2021.svg](https://commons.wikimedia.org/wiki/File:Windows_logo_-_2021.svg) | Public domain |

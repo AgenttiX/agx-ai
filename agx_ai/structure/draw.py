@@ -9,7 +9,7 @@ from xml.sax.saxutils import escape
 
 from agx_ai.structure.machine import Machine
 
-WIDTH = 1600
+WIDTH = 1892
 HEIGHT = 900
 FONT = "'Source Sans Pro', 'Source Sans 3', Helvetica, Arial, sans-serif"
 
@@ -226,6 +226,27 @@ class Figure:
         for logo in logos:
             self.logo(logo, cx - size / 2, y, size, size)
             y += size + gap
+
+    def headset(self, cx: float, top: float, screen: list[str]) -> None:
+        """Draw a VR headset (front view, without controllers) showing the screen logos."""
+        # Head strap behind the visor, and the top strap
+        self.add(
+            f'<path d="M{cx - 66:g},{top + 74:g} C{cx - 92:g},{top + 70:g} {cx - 92:g},{top + 36:g} '
+            f'{cx - 62:g},{top + 30:g} M{cx + 66:g},{top + 74:g} C{cx + 92:g},{top + 70:g} {cx + 92:g},{top + 36:g} '
+            f'{cx + 62:g},{top + 30:g} '
+            f'M{cx - 22:g},{top + 22:g} C{cx - 20:g},{top + 4:g} {cx + 20:g},{top + 4:g} {cx + 22:g},{top + 22:g}" '
+            f'fill="none" stroke="#7b8794" stroke-width="9" stroke-linecap="round"/>'
+        )
+        # Visor with a flat front panel
+        self.rect(cx - 74, top + 20, 148, 74, fill="#1f2933", stroke="#1f2933", rx=24, width=2)
+        self.rect(cx - 64, top + 27, 128, 60, fill="#dbe7f3", stroke="none", rx=17, width=0)
+        # Facial interface with the nose cutout
+        self.add(
+            f'<path d="M{cx - 60:g},{top + 94:g} L{cx - 56:g},{top + 106:g} L{cx - 16:g},{top + 106:g} '
+            f'Q{cx:g},{top + 96:g} {cx + 16:g},{top + 106:g} L{cx + 56:g},{top + 106:g} L{cx + 60:g},{top + 94:g} Z" '
+            f'fill="#616e7c" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>'
+        )
+        self.screen_logos(cx, top + 57, screen, 44)
 
     def laptop(self, cx: float, top: float, screen: list[str]) -> None:
         """Draw a laptop showing the screen logos."""

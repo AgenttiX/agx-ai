@@ -12,9 +12,12 @@ from agx_ai.structure.draw import (
     MUTED,
     STACK_FILL,
     STACK_STROKE,
+    WIDTH,
     Figure,
 )
 from agx_ai.structure.machine import Machine
+
+GROUP_NAMES = {"headset": "Mobile", "laptop": "Laptops", "desktop": "Desktops", "server": "Servers"}
 
 
 def build(
@@ -51,6 +54,11 @@ def build(
     def mid(y):
         return y + ch / 2
 
+    # The top half is drawn for a width of 1600 and centered in the figure, but moved right if needed so that the
+    # SSH tunnel to the remote server starts from the SSH jump host card (x 1160...1570 before the move).
+    dx = min(WIDTH - 1600, max((WIDTH - 1600) / 2, machines[-1].cx + 40 - 1570))
+    top_start = len(f.parts)
+
     # Regions
     stack = (196, 12, 904, rows[-1] + ch + 18 - 12)
     f.rect(*stack, fill=STACK_FILL, stroke=STACK_STROKE, rx=16, width=2)
@@ -67,7 +75,9 @@ def build(
     f.text(research[0] + 75, research[1] + 25, "Research", size=17, weight="bold", anchor="middle")
 
     hw_top = stack[1] + stack[3] + 12  # Larger than above if the row spacing was limited
-    f.rect(12, hw_top, 1576, HEIGHT - 12 - hw_top, fill=HW_FILL, stroke=HW_STROKE, rx=16, width=2)
+    hw_start = len(f.parts)
+    f.rect(12, hw_top, WIDTH - 24, HEIGHT - 12 - hw_top, fill=HW_FILL, stroke=HW_STROKE, rx=16, width=2)
+    hw_end = len(f.parts)
 
     # Users
     f.person_icon(50, 56, 56)
@@ -136,6 +146,14 @@ def build(
     f.arrow([(col_d + cw, mid(rows[0])), (1160, mid(rows[0]))])
     f.arrow([(col_d + cw, mid(rows[3])), (1120, mid(rows[3])), (1120, mid(rows[1])), (1160, mid(rows[1]))])
 
+    # Move the top half to the center, except for the backends box that spans the whole width.
+    hw_parts = f.parts[hw_start:hw_end]
+    del f.parts[hw_start:hw_end]
+    f.parts.insert(top_start, f'<g transform="translate({dx:g},0)">')
+    f.add("</g>")
+    f.parts[top_start:top_start] = hw_parts
+    lx += dx
+
     # LLM backends
     f.text(34, hw_top + 30, "LLM backends", size=20, weight="bold")
     f.text(240, hw_top + 30, "OpenAI-compatible API in the LAN", size=14, color=MUTED, style="italic")
@@ -147,7 +165,16 @@ def build(
     )
 
     group_top = hw_top + hw_header
-    for name, gx, gw in (("Laptops", 26, 752), ("Desktops", 790, 270), ("Servers", 1072, 504)):
+    # The machines of the same kind are grouped. The boxes meet halfway between the machines of different kinds.
+    groups: list[tuple[str, float, float]] = []  # (kind, left, right)
+    left = 26
+    for m, after in zip(machines, [*machines[1:], None], strict=True):
+        if after is None or after.kind != m.kind:
+            right = WIDTH - 26 if after is None else (m.cx + after.cx) / 2 - 6
+            groups.append((m.kind, left, right))
+            left = right + 12
+    for kind, gx, right in groups:
+        name, gw = GROUP_NAMES[kind], right - gx
         f.rect(gx, group_top, gw, HEIGHT - 24 - group_top, fill="#ffffff", stroke=HW_STROKE, rx=12, width=1.5,
                extra=' fill-opacity="0.6"')
         f.text(gx + 14, group_top + 24, name, size=16, weight="bold", color="#3d7a2c")
@@ -161,9 +188,10 @@ def build(
     # LiteLLM to the backends in the LAN
     bus_y = hw_top + 43
     litellm_x = lx + 60
-    f.add(f'<path d="M{litellm_x},{ly + lh} L{litellm_x},{bus_y} M150,{bus_y} L1210,{bus_y}" '
+    f.add(f'<path d="M{litellm_x:g},{ly + lh:g} L{litellm_x:g},{bus_y:g} M{machines[0].cx:g},{bus_y:g} '
+          f'L{machines[-2].cx:g},{bus_y:g}" '
           f'stroke="{LINE}" stroke-width="2" fill="none"/>')
-    f.add(f'<circle cx="{litellm_x}" cy="{bus_y}" r="4" fill="{LINE}"/>')
+    f.add(f'<circle cx="{litellm_x:g}" cy="{bus_y}" r="4" fill="{LINE}"/>')
     for m in machines[:-1]:
         f.arrow([(m.cx, bus_y), (m.cx, top - 4)])
     # The remote server is in another network behind the SSH jump host.

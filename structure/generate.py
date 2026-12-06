@@ -40,7 +40,15 @@ def machines() -> list[Machine]:
     # where it is valid, otherwise chat. Prompt processing: a prompt of about 4k tokens where measured, otherwise the
     # nearest length that was measured (in the comments).
     return [
-        Machine("laptop", 150, pub("ThinkPad L14 Gen 5"), [spec("Core Ultra 5 125U, 32 GB RAM")],
+        Machine("headset", 154, pub("Steam Frame"), [spec("Snapdragon 8 Gen 3, 16 GB RAM")],
+                # vllm-frame/README.md (vLLM v0.34.0 CPU image with vllm-cpu.patch; prompts on the Adreno 750
+                # through the Vulkan shaders of vllm-frame/vulkan_gemm, decode on the CPU, 2026-12-06): E4B and E2B
+                # with the MTP drafter (chat, as the generation test is not valid with MTP), Qwen4-35B-A3B with its
+                # experts read from the SSD (no MTP: the generation test); 2048-token prompts
+                [(vllm, "Gemma 4 E4B QAT", "18.4", "428"), (vllm, "Gemma 4 E2B QAT", "28.2", "1302"),
+                 (vllm, "Qwen4-35B-A3B", "5.2", "38")], ["steam-frame.svg"],
+                [(vllm, "vLLM", "GPU (Vulkan) + CPU")]),
+        Machine("laptop", 416, pub("ThinkPad L14 Gen 5"), [spec("Core Ultra 5 125U, 32 GB RAM")],
                 # vllm-l14/README.md (vLLM v0.34.0 with the OpenCL C kernels of vllm-intel on the iGPU, 2026-12-05):
                 # the generation test and the 6.4k-token code context. vLLM replaces llama.cpp (llama-cpp-l14: 26B-A4B
                 # 8.5-9.2 t/s and 125 t/s, E4B 7.5-7.9 t/s and 288 t/s) and OVMS for 26B A4B (CPU: 8.0 t/s and
@@ -53,8 +61,8 @@ def machines() -> list[Machine]:
                  (vllm, "Gemma 4 E2B QAT", "19.6", "500"), (vllm, "Qwen3.6-35B-A3B", "10.2", "359"),
                  ("openvino.svg", "Qwen3.5-9B", "12.2–12.7", "149"),
                  ("openvino.svg", "EmbeddingGemma 2", "", "")], ["kubuntu.svg"],
-                [(vllm, "vLLM", "iGPU (OpenCL C)"), ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
-        Machine("laptop", 402, pub("ThinkPad T480"), [spec("Core i7-8550U, 32 GB RAM"), pub("GeForce MX150 (2 GB)")],
+                [(vllm, "vLLM", "iGPU (OpenCL) + CPU"), ("openvino.svg", "OpenVINO", "CPU, iGPU, NPU")]),
+        Machine("laptop", 668, pub("ThinkPad T480"), [spec("Core i7-8550U, 32 GB RAM"), pub("GeForce MX150 (2 GB)")],
                 # vLLM only: it generates faster than llama.cpp for all three models and processes E2B prompts as
                 # fast (llama-cpp-t480/README.md, b12843: 26B-A4B 7.4 t/s and 83 t/s, E2B with MTP 2 chat 27 t/s and
                 # 658 t/s; v1.1.1: Qwen4-35B-A3B chat 5.7-5.9 t/s and 60 t/s, with 41984 tokens of context against
@@ -71,7 +79,7 @@ def machines() -> list[Machine]:
                  (vllm, "Qwen4-35B-A3B", "8.6", "44")],
                 ["kubuntu.svg"],
                 [(vllm, "vLLM", "CUDA + CPU")]),
-        Machine("laptop", 654, spec("Windows laptop"),
+        Machine("laptop", 920, spec("Windows laptop"),
                 [spec("Core i7-1260P, 32 GB RAM"), pub("T550 Laptop GPU (4 GB)")],
                 # vllm-t550/README.md with the CUDA-core kernels of vllm/vllm.patch at the 30 W power limit, vLLM
                 # v0.34.0 (2026-11-30): 26B-A4B with its experts on the CPU for decode (llama.cpp natively: chat
@@ -83,7 +91,7 @@ def machines() -> list[Machine]:
                 [(vllm, gemma_moe, "18", "392"), (vllm, "Gemma 4 E4B QAT", "52", "751"),
                  (vllm, "Gemma 4 E2B QAT", "83", "2760")], ["windows.svg"],
                 [(vllm, "vLLM", "CUDA + CPU, WSL 2")]),
-        Machine("desktop", 925, spec("agx-z2e"),
+        Machine("desktop", 1191, spec("agx-z2e"),
                 [spec("Threadripper 3970X, 128 GB RAM"), pub("RTX 3090 (24 GB)")],
                 # RTX 3090: vllm-rtx3090-hyperqwen/README.md (Qwen3.8-27B, Terminal-RSI-27B), vllm-rtx3090/README.md
                 # (Qwen3.8-Flash-Next with vllm-rtx3090-flash-next, its Radeon VII experts in decode and prefill:
@@ -100,21 +108,21 @@ def machines() -> list[Machine]:
                  (vllm, "Qwen3.8-Flash-Next", "74", "2262"), (vllm, "Qwen4-35B-A3B", "201", "7639"),
                  (llama, "Gemma 4 31B QAT", "77", "1060"), pub("Radeon VII (16 GB)"),
                  (llama, gemma_moe, "142", "1280")], ["kubuntu.svg"],
-                [(vllm, "vLLM", "CUDA + CPU + 2x GPU"), (llama, "llama.cpp", "ROCm, Radeon VII")]),
-        Machine("server", 1210, spec("agx-ai (agx-h12)"), [spec("EPYC 7302, 256 GB RAM"), pub("RTX 3070 (8 GB)")],
+                [(vllm, "vLLM", "CUDA + ROCm + CPU"), (llama, "llama.cpp", "ROCm, Radeon VII")]),
+        Machine("server", 1476, spec("agx-ai (agx-h12)"), [spec("EPYC 7302, 256 GB RAM"), pub("RTX 3070 (8 GB)")],
                 # Gemma 4 26B-A4B with llama-cpp-rtx3070/README.md, which is 1.7 times as fast as vLLM for it:
                 # 36.5k-token prompt (depth test); Qwen3.8-Flash-Next: vllm-rtx3070/README.md (the flash-next service
                 # with vllm-rtx3090-flash-next), 6.4k-token prompt (depth test); benchmark/results/agx-ai.jsonl
                 [(llama, gemma_moe, "55", "1547"), (vllm, "Qwen3.8-Flash-Next", "24.5", "353")],
                 ["proxmox.svg", "ubuntu.svg"],
-                [(vllm, "vLLM", "CUDA, experts on the CPU")]),
-        Machine("server", 1452, spec("RTX A4000 server"),
+                [(vllm, "vLLM", "CUDA + CPU")]),
+        Machine("server", 1718, spec("RTX A4000 server"),
                 [spec("Threadripper PRO 3975WX"), spec("192 GB RAM"), pub("2 × RTX A4000 (16 GB)")],
                 # vllm-rtx-a4000/README.md, configurations 3 (Qwen3.8-27B with HyperQwen) and 2 (Gemma 4 26B-A4B);
                 # benchmark/results/big-machine.jsonl: 6.4k-token prompt (depth test)
                 [("", "PaperQA2 RAG", "", ""), (vllm, "Qwen3.8-27B", "102", "1449"), (vllm, gemma_moe, "254", "4760"),
                  (vllm, "Qwen3-Embedding-4B", "", "")],
-                ["ubuntu.svg"], [(vllm, "vLLM", "CUDA, 2 GPUs")]),
+                ["ubuntu.svg"], [(vllm, "vLLM", "CUDA (2 GPUs)")]),
     ]
 
 

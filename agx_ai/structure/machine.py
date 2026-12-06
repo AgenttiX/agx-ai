@@ -7,7 +7,7 @@ from dataclasses import dataclass
 class Machine:
     """A device in the figure with its specifications, models and runtimes."""
 
-    kind: str  # laptop, desktop or server
+    kind: str  # headset, laptop, desktop or server
     cx: float  # Center x coordinate
     name: tuple[str, bool]  # (title, public), the hostname is shown only in the specs version
     lines: list[tuple[str, bool]]  # (text, public) of the hardware and software, see spec() and pub()

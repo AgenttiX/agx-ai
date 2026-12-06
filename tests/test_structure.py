@@ -14,7 +14,9 @@ LOGOS = Path(__file__).resolve().parent.parent / "structure" / "logos"
 
 def _machines() -> list[Machine]:
     return [
-        Machine("laptop", 150, pub("Laptop model"), [spec("Secret CPU"), pub("Public GPU")],
+        Machine("headset", 100, pub("Headset model"), [], [("vllm.png", "Model D", "3", "4")], ["steam-frame.svg"],
+                [("vllm.png", "vLLM", "CPU")]),
+        Machine("laptop", 300, pub("Laptop model"), [spec("Secret CPU"), pub("Public GPU")],
                 [("llama-cpp.svg", "Model A", "10", "100"), spec("Secret GPU"), ("vllm.png", "Model B", "", "")],
                 ["kubuntu.svg"], [("llama-cpp.svg", "llama.cpp", "CUDA")]),
         Machine("desktop", 800, spec("secret-desktop"), [], [], ["windows.svg"], [("vllm.png", "vLLM", "CUDA")]),
@@ -43,12 +45,12 @@ def test_load_logo_svg_and_png() -> None:
 
 
 def test_machine_public() -> None:
-    m = _machines()[0].public()
+    m = _machines()[1].public()
     assert m.name == ("Laptop model", True)
     assert m.lines == [("Public GPU", True)]
     assert m.models == [("llama-cpp.svg", "Model A", "10", "100"), ("vllm.png", "Model B", "", "")]
     assert m.text_lines() == 4
-    assert _machines()[1].public().name == ("", True)
+    assert _machines()[2].public().name == ("", True)
 
 
 def test_figure_embeds_each_logo_once() -> None:
@@ -68,7 +70,8 @@ def test_build_hides_specs() -> None:
                    "secret-ssh"):
         assert secret not in public
         assert secret in specs
-    for text in ("Laptop model", "Public GPU", "Model A", "Model C", "Test title"):
+    for text in ("Mobile", "Laptops", "Desktops", "Servers", "Headset model", "Laptop model", "Public GPU",
+                 "Model A", "Model C", "Test title"):
         assert text in public
     assert public.startswith("<svg ")
     assert public.endswith("</svg>\n")
