@@ -1,9 +1,13 @@
 # The build context is the root of the repository (see Dockerfile), of which only these files are needed.
 *
+!agx_ai/vllm/frame/convert_qwen4.py
 !agx_ai/vllm/frame/convert_w4a8.py
 !agx_ai/vllm/frame/cpu_mtp.py
 !agx_ai/vllm/frame/frame_prefill.py
+!agx_ai/vllm/frame/qwen4
 !vllm-frame/cpu_attn_quant
+!vllm-frame/qwen4/qwen4_ops.cpp
+!vllm-frame/qwen4/build.sh
 !vllm-frame/vllm-cpu.patch
 !vllm-frame/vulkan_gemm
 vllm-frame/vulkan_gemm/*.md

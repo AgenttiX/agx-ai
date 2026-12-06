@@ -739,6 +739,31 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   Inductor parallelizes its fused elementwise kernels only over the (dynamic) token dimension, so one decoding token
   runs them on one thread; a custom op splitting the gated GELU across the threads (2.5x as fast in isolation) gained
   nothing in the server and cost 8.5 % in prefill (lost fusion).
+- **A MoE larger than the memory, experts from the SSD (Qwen4-35B-A3B, 2026-12-06):** vLLM 0.34 has `qwen4_exp`
+  only for CUDA and ROCm; vllm-frame has a CPU version ([agx_ai/vllm/frame/qwen4](../agx_ai/vllm/frame/qwen4)) with
+  the 18.4 GB of int4 experts on the SSD and the 41 GB n-gram table memory-mapped
+  ([README](../vllm-frame/README.md#qwen4-35b-a3b-2026-12-06)). Lessons:
+  - **Do not leave experts to the page cache.** It evicts single 4 KiB pages, so most experts end up partly cached
+    and each step waits for many small random reads (memory-mapped with `MADV_RANDOM`: 0.83 s per token; with
+    `MADV_POPULATE_READ` in parallel: 0.27 s). A cache of whole experts in anonymous memory, read with `O_DIRECT` in
+    parallel parts on 16 I/O threads (the UFS SSD reads 2.5-3 GB/s with ≥4 parallel reads of ≥256 KiB, 0.5 GB/s with
+    16 KiB), with the cached experts computed while the others load: 0.23 s; 4 GB held 77-79 % of a step's experts.
+  - **Read the next layer's experts ahead:** its router applied to this layer's input finds 58 % of its 8 experts
+    (top 12: 69 %, top 16: 75 %); reading the top 8 ahead raised the hit rate to 88 % and cut the wait per layer
+    from 1.5 to 0.65 ms (-10 % per token); the top 12 was slower (more reads).
+  - **PyTorch's BF16 matrix-vector products are slow on this CPU** (~5 GB/s): the 81 hyper-connections took 1.7 ms each
+    and the lm_head 36 ms per token. int8 in groups of 32 with SDOT (as Q8_0) matched BF16 (4 layers vs transformers:
+    mean |Δ logprob| 0.080 vs 0.078); KleidiAI's int4 did not (0.196 for the hyper-connections, 0.103 vs 0.086 for the
+    lm_head).
+  - **vLLM's CPU Gated DeltaNet prefill (`chunk_gated_delta_rule_cpu`) is very slow on Arm:** 5.2 s per layer for
+    1024 tokens; transformers' chunked PyTorch version 0.1-0.2 s ([gdn.py](../agx_ai/vllm/frame/qwen4/gdn.py)). Its
+    convolution also crashed on one-token prompts (fixed in vllm-cpu.patch).
+  - **vLLM turns torch.compile off for some architectures** ("Auto-enabling VLLM_USE_BREAKABLE_CUDAGRAPH", then
+    `CompilationMode.NONE`, also on the CPU): `VLLM_USE_BREAKABLE_CUDAGRAPH=0` and the untraceable parts as custom
+    ops: -10-20 % per token.
+  - **Private memory maps of large files exceed the commit limit:** `mmap.ACCESS_COPY` of the 41 GB table failed
+    (ENOMEM); `ACCESS_READ` (shared) works. Do not name memory-mapped side files `*.safetensors` in a model
+    directory: vLLM loads every one of them.
 - **Speculative decoding needs Triton:** on Arm vLLM v0.34.0 uses its standalone CPU model runner (no Triton), which
   has no speculative decoding. `triton-cpu`'s aarch64 wheel (v3.8.0) switches vLLM to the regular runner, but needs a
   `CC` wrapper (GCC's `-mcpu=native` does not know the Snapdragon's cores and rejects LLVM's SVE code), compiles each

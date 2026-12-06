@@ -43,6 +43,21 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    with more threads, or subgroup operations instead of shared memory ([Headroom](vulkan_gemm/README.md#headroom-of-the-kernels-2026-12-05)). A CPU share of the GEMMs (10 %) was slower
    again with the multithreaded quantization (2026-12-05).
 
+### Qwen4-35B-A3B ([README](README.md#qwen4-35b-a3b-2026-12-06), 2026-12-06)
+
+3. **Prompts** (~32-38 t/s): nearly all 256 experts of each layer are read per 2048-token chunk (4096-token chunks
+   gained 2-3 % more, but left only 0.83 GiB of `MemAvailable`), the hyper-connections dequantize their int8 weights to
+   BF16 for every chunk (an int8 `smmla` GEMM instead), and the chunked Gated DeltaNet (0.1-0.2 s per layer and
+   chunk) and the indexer's per-token selection in Python could be fused. The GPU for the int4 projections gained
+   nothing (2026-12-06), as the rest dominates.
+4. **Decoding** (~5 t/s): per token ~0.65 ms per layer still waits for the SSD and ~1 ms computes the experts; the rest
+   (~120 ms of ~195) is the Gated DeltaNet, the attention, the hyper-connections and the step's overhead. A larger
+   expert cache (88 % hit rate with 4 GB) needs memory from elsewhere; a better predictor of the next layer's experts
+   (58 % found with the router) would cut the wait.
+5. **MTP** for Qwen4 (its drafter is `model_mtp.safetensors`, one layer with 256 experts): needs the speculative paths
+   of the Gated DeltaNet's and the PLE's states on the CPU and a CPU version of the drafter; each verified token
+   would read more experts, so the gain is uncertain.
+
 ## Smaller open questions
 
 - The towers in less memory (on since 2026-12-02, 0.9 GiB in BF16; ~1.1 GiB of `MemAvailable` left during a

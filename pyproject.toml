@@ -315,6 +315,10 @@ force-sort-within-sections = true
     "SIM108",  # if-else-block-instead-of-if-exp
     "SIM300"   # yoda-conditions
 ]
+# The CPU implementation of a vLLM model: its methods implement vLLM's interfaces (forward, get_kv_cache_spec, ...).
+"agx_ai/vllm/frame/qwen4/**" = [
+    "D102"  # undocumented-public-method
+]
 "tests/**" = [
     # The test functions are documented by their names.
     "D103",    # undocumented-public-function

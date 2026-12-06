@@ -1,0 +1,37 @@
+# vllm serve --config for Qwen4-35B-A3B on the CPU of the Steam Frame (agx-frame), with the image of ./Dockerfile and
+# the unit vllm-qwen4.container. Measurements: README.md#qwen4-35b-a3b-2026-12-06
+#
+# processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4, groups of 128) converted by ../agx_ai/vllm/frame/convert_qwen4.py
+# (the image's convert_qwen4.py): the int4 values exactly, in KleidiAI's groups of 32; the routed experts (18.4 GB)
+# in one file per layer, read from the SSD into a cache of whole experts (FRAME_QWEN4_EXPERT_CACHE_MB in the unit);
+# the n-gram table (41 GB) and the token embedding memory-mapped from the checkpoint in the Hugging Face cache.
+# vLLM implements this model only for CUDA and ROCm; the CPU version is ../agx_ai/vllm/frame/qwen4.
+model: /models/Qwen4-35B-A3B-W4A8-frame
+served-model-name: qwen/qwen4-35b-a3b
+# The checkpoint's own tokenizer is custom code (tokenization_qwen4.py) without a chat template for vLLM; its Jinja
+# compatibility version gives the same token ids (README.md).
+tokenizer: /models/Qwen4-35B-A3B-W4A8-frame/tokenizer-compat
+# The non-quantized weights (norms, the router, the n-gram table) and the activations are BF16, as in the checkpoint.
+dtype: bfloat16
+# Text only: no vision tower in the memory.
+language-model-only: true
+# The 10 QSA layers have a KV cache (BF16; the int8 cache of cpu_attn_quant is for vLLM's CPU attention, which these
+# layers do not use), the 30 Gated DeltaNet layers a constant state: 1 GiB holds 37941 tokens. A larger context would
+# take its memory from the expert cache, which sets the generation speed (README.md).
+max-model-len: 32768
+kv-cache-memory-bytes: 1073741824
+# One request at a time: each one reads its own experts, the cache and the SSD are shared.
+max-num-seqs: 1
+# Prompt chunks of 2048 tokens: each chunk reads most of the 256 experts of every layer, so larger chunks read fewer
+# experts per token. 4096-token prompts 34.0 (1024) / 35.3 (2048) / 36.4 t/s (4096), a 6.4k-token code context 29.4 /
+# 32.1 / 32.7 t/s; the lowest MemAvailable during them 1.66 / 1.55 / 0.83 GiB (2026-12-06).
+max-num-batched-tokens: 2048
+# vLLM caches the Gated DeltaNet's state at block boundaries ('align' mode, blocks of 1152 tokens here): a repeated
+# 3000-token prompt reused 2304 tokens (97.6 -> 22.8 s), so returning conversations skip most of their prefill.
+enable-prefix-caching: true
+# Qwen4's chat template thinks in <think> tags and calls tools in Qwen3-Coder's XML format, as Qwen3.6.
+reasoning-parser: qwen3
+enable-auto-tool-choice: true
+tool-call-parser: qwen3_coder
+# One process for the engine core and the model (VLLM_CPU_WORKER_IN_ENGINE_CORE in the unit), as for Gemma.
+distributed-executor-backend: uni

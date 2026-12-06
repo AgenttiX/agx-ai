@@ -1201,3 +1201,68 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/utils.py b/vllm/v1/worker/ut
      # wvSplitKrc's process-lifetime static workspaces
      # (csrc/rocm/skinny_gemms_wvsplitkrc.cu) are created lazily on the first
      # qualifying GEMM. Force that now, before
+diff -ruN -x __pycache__ -x '*.so' a/vllm/models/qwen4_exp/__init__.py b/vllm/models/qwen4_exp/__init__.py
+--- a/vllm/models/qwen4_exp/__init__.py
++++ b/vllm/models/qwen4_exp/__init__.py
+@@ -27,6 +27,18 @@
+     }:
+         from vllm.platforms import current_platform
+ 
++        if current_platform.is_cpu():
++            from .cpu.model import (
++                Qwen4ExpCPUForCausalLM,
++                Qwen4ExpCPUForConditionalGeneration,
++            )
++
++            if name == "Qwen4ExpMTP":
++                raise NotImplementedError("Qwen4Exp MTP is not supported on the CPU")
++            return {
++                "Qwen4ExpForCausalLM": Qwen4ExpCPUForCausalLM,
++                "Qwen4ExpForConditionalGeneration": Qwen4ExpCPUForConditionalGeneration,
++            }[name]
+         if current_platform.is_xpu() or current_platform.is_tpu():
+             raise NotImplementedError("Qwen4Exp currently supports CUDA and ROCm only")
+         if current_platform.is_rocm():
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/model_states/__init__.py b/vllm/v1/worker/cpu/model_states/__init__.py
+--- a/vllm/v1/worker/cpu/model_states/__init__.py
++++ b/vllm/v1/worker/cpu/model_states/__init__.py
+@@ -23,6 +23,8 @@
+ def resolve_model_state_cls(
+     vllm_config: VllmConfig, model: nn.Module
+ ) -> type[ModelState]:
++    if hasattr(model, "get_cpu_model_state_cls"):
++        return model.get_cpu_model_state_cls()
+     # Custom model states are GPU-owned until a CPU implementation is provided.
+     if hasattr(model, "get_model_state_cls"):
+         raise ValueError(
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/attention/ops/metadata.py b/vllm/v1/attention/ops/metadata.py
+--- a/vllm/v1/attention/ops/metadata.py
++++ b/vllm/v1/attention/ops/metadata.py
+@@ -40,6 +40,14 @@
+     Reads only the device ``query_start_loc``, so it is safe to record in a
+     CUDA graph. Tokens at or past ``num_mapped_tokens`` are mapped to 0.
+     """
++    if query_start_loc.device.type == "cpu":
++        # No Triton on the CPU
++        num_reqs = query_start_loc.shape[0] - 1
++        token = torch.arange(num_tokens, dtype=query_start_loc.dtype)
++        req = torch.searchsorted(query_start_loc[1 : num_reqs + 1].contiguous(), token, right=True)
++        req = torch.where(token < num_mapped_tokens, req.clamp_max(num_reqs - 1), 0)
++        out[:num_tokens].copy_(req)
++        return out[:num_tokens]
+     _token_request_mapping_kernel[((num_tokens + 255) // 256,)](
+         query_start_loc,
+         out,
+diff -ruN -x __pycache__ -x '*.so' a/vllm/model_executor/layers/mamba/ops/cpu/gdn_attention.py b/vllm/model_executor/layers/mamba/ops/cpu/gdn_attention.py
+--- a/vllm/model_executor/layers/mamba/ops/cpu/gdn_attention.py
++++ b/vllm/model_executor/layers/mamba/ops/cpu/gdn_attention.py
+@@ -61,6 +61,9 @@
+     silu_activation: bool,
+     is_weight_packed: bool,
+ ) -> torch.Tensor:
++    if x.shape[-1] == 1 and x.stride(-2) == 1:
++        # A one-token prefill: the C++ op checks stride(-1) == size(-2), which a slice of one row lacks.
++        x = x.as_strided(x.shape, (1, x.shape[0]))
+     if not is_conv_state_dim_first():
+         return ops.causal_conv1d_fwd_cpu(
+             x=x,

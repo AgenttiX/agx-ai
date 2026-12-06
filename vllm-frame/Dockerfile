@@ -46,6 +46,9 @@ RUN cd /src/mesa && PKG_CONFIG_PATH=/opt/turnip/lib/pkgconfig \
     && ninja -C build install
 COPY vllm-frame/vulkan_gemm /src/vulkan_gemm
 RUN PATH=/opt/venv/bin:$PATH sh /src/vulkan_gemm/build.sh /opt/_C_frame_vk.abi3.so
+# The CPU ops of Qwen4-35B-A3B (qwen4/README.md)
+COPY vllm-frame/qwen4/qwen4_ops.cpp vllm-frame/qwen4/build.sh /src/qwen4/
+RUN PATH=/opt/venv/bin:$PATH sh /src/qwen4/build.sh /opt/_C_frame_qwen4.abi3.so
 
 FROM docker.io/vllm/vllm-openai-cpu:${VLLM_VERSION}
 ARG VLLM_VERSION
@@ -67,6 +70,10 @@ COPY --chmod=755 agx_ai/vllm/frame/convert_w4a8.py /usr/local/bin/convert_w4a8.p
 # Speculative decoding with Gemma 4's MTP drafter in the standalone CPU model runner (vllm-cpu.patch loads it).
 COPY agx_ai/vllm/frame/cpu_mtp.py /opt/venv/lib/python3.12/site-packages/vllm/v1/worker/cpu/frame_mtp.py
 COPY agx_ai/vllm/frame/frame_prefill.py /opt/venv/lib/python3.12/site-packages/vllm/model_executor/models/frame_prefill.py
+# Qwen4-35B-A3B on the CPU (qwen4/README.md): vLLM implements it only for CUDA and ROCm; vllm-cpu.patch dispatches to
+# this package on the CPU.
+COPY agx_ai/vllm/frame/qwen4 /opt/venv/lib/python3.12/site-packages/vllm/models/qwen4_exp/cpu
+COPY --chmod=755 agx_ai/vllm/frame/convert_qwen4.py /usr/local/bin/convert_qwen4.py
 # torchcodec is not needed: vLLM decodes audio with soundfile (or PyAV) and video with OpenCV. torchvision (the image and
 # video processors of Gemma 4), torchaudio (audio resampling), PyAV and OpenCV are needed for the vision and audio towers.
 RUN uv pip uninstall --python /opt/venv/bin/python torchcodec
@@ -77,6 +84,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=vulkan /opt/turnip /opt/turnip
 COPY --from=vulkan /opt/_C_frame_vk.abi3.so /opt/venv/lib/python3.12/site-packages/vllm/_C_frame_vk.abi3.so
+COPY --from=vulkan /opt/_C_frame_qwen4.abi3.so /opt/venv/lib/python3.12/site-packages/vllm/_C_frame_qwen4.abi3.so
 LABEL org.opencontainers.image.description="vLLM ${VLLM_VERSION} CPU for the Steam Frame, Turnip from Mesa ${MESA_COMMIT}"
 # Ubuntu 22.04's Vulkan loader (1.3.204) predates VK_DRIVER_FILES.
 ENV VK_ICD_FILENAMES=/opt/turnip/share/vulkan/icd.d/freedreno_icd.aarch64.json

@@ -1,0 +1,61 @@
+# Podman Quadlet unit of vLLM on the CPU of the Steam Frame (agx-frame), serving Qwen4-35B-A3B with its routed experts
+# read from the SSD. See README.md#qwen4-35b-a3b-2026-12-06. The same port and container name as vllm.container
+# (Gemma 4 E4B) and ../llama-cpp-frame: run only one of them. Not started at login (no [Install] section).
+#
+# The model: download processreap/Qwen4-35B-A3B-W4A16 (64 GB) to the Hugging Face cache and convert it (~4 min; 22 GB
+# in ~/.cache/vllm-models, the 41 GB n-gram table and the token embedding are read from the Hugging Face cache):
+#   uvx --from huggingface_hub hf download processreap/Qwen4-35B-A3B-W4A16
+#   podman run --rm -v ~/.cache/huggingface/hub:/hub:ro -v ~/.cache/vllm-models:/models \
+#     --entrypoint convert_qwen4.py ghcr.io/agenttix/agx-ai/vllm-frame:latest \
+#     --src /hub/models--processreap--Qwen4-35B-A3B-W4A16/snapshots/<rev> --out /models/Qwen4-35B-A3B-W4A8-frame
+#
+# Install (the files stay in /home, so this survives SteamOS upgrades):
+#   mkdir -p ~/.config/containers/systemd
+#   ln -s ~/Git/agx-ai/vllm-frame/vllm-qwen4.container ~/.config/containers/systemd/
+#   systemctl --user daemon-reload
+#   systemctl --user stop llama-cpp vllm; systemctl --user start vllm-qwen4
+# Logs: journalctl --user -u vllm-qwen4 -f
+[Unit]
+Description=vLLM server (CPU), Qwen4-35B-A3B
+
+[Container]
+# vLLM's official arm64 CPU image (v0.34.0) with vllm-cpu.patch, built from ./Dockerfile.
+Image=ghcr.io/agenttix/agx-ai/vllm-frame:latest
+ContainerName=vllm
+# LLAMA_API_KEY=... (llama-cpp.env is not in Git), the same key as the llama.cpp servers
+EnvironmentFile=%h/Git/agx-ai/llama-cpp/llama-cpp.env
+Environment=HF_HUB_OFFLINE=1
+# The X4 and the A720 cores 3-6, as for Gemma (vllm.container).
+Environment=VLLM_CPU_OMP_THREADS_BIND=3-7
+# The image preloads tcmalloc, which otherwise keeps freed memory.
+Environment=TCMALLOC_AGGRESSIVE_DECOMMIT=true
+# The worker in the engine core process (distributed-executor-backend: uni), two processes instead of three.
+Environment=VLLM_CPU_WORKER_IN_ENGINE_CORE=1
+# vLLM turns off torch.compile for this architecture by default (its "breakable" CUDA graphs); compiled, decoding is
+# ~10 % faster.
+Environment=VLLM_USE_BREAKABLE_CUDAGRAPH=0
+# The cache of whole routed experts in memory (of 18.4 GB on the SSD): with 4 GB, 88 % of the experts of a step are
+# in it (README.md). The rest of the server takes ~4.4 GiB, so ~2.5 GiB of memory stay available.
+Environment=FRAME_QWEN4_EXPERT_CACHE_MB=4096
+# The next layer's router applied to each layer's input, and its 8 most likely experts read ahead: the wait for the
+# SSD per layer 1.5 -> 0.65 ms.
+Environment=FRAME_QWEN4_PREFETCH_K=8
+# No swap (zram) for the container: the kernel drops page cache instead of compressing the weights.
+PodmanArgs=--memory=14g --memory-swap=14g
+# Not "localhost" for clients on the Frame itself: Podman's port forwarding (pasta) resets connections to ::1.
+PublishPort=9933:8000
+Volume=%h/.cache/huggingface/hub:/root/.cache/huggingface/hub:ro
+Volume=%h/.cache/vllm-models:/models:ro
+Volume=vllm-frame-qwen4-cache:/root/.cache/vllm
+Volume=%h/Git/agx-ai/vllm-frame/config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro
+Entrypoint=/bin/sh
+Exec=-c 'exec vllm serve --config /etc/vllm/config.yaml --api-key "$LLAMA_API_KEY"'
+HealthCmd=curl -f http://localhost:8000/health
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+
+[Service]
+Restart=on-failure
+# Pulling the image and compiling the model on the first start take a while (~2.5 min after that).
+TimeoutStartSec=1800
