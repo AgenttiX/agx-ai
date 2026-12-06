@@ -26,7 +26,8 @@ services:
   vllm:
     <<: *gpu
     # vllm/vllm-openai:qwen4 with qwen4.patch, see Dockerfile.
-    # Built by ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml. Locally: docker build -t <the image> .
+    # Built by ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml. Locally (from the root of the repository):
+    # docker build -f vllm-rtx3090-qwen4/Dockerfile -t <the image> .
     image: ghcr.io/agenttix/agx-ai/vllm-qwen4:latest
     container_name: vllm-qwen4
     # QWEN4_RVII_LAYERS from the config's line "# rvii-layers: ..." unless set.
@@ -48,6 +49,14 @@ services:
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
       # The layers whose routed experts the Radeon VII computes (rvii_experts/README.md), if not those of the config.
       QWEN4_RVII_LAYERS: ${QWEN4_RVII_LAYERS:-}
+      # Images and videos (the configurations without language-model-only): the vision tower on the Radeon VII (the
+      # rvii-vision service below), or on the CPU if the service is not running (FP32, 32 threads); no VRAM of the
+      # RTX 3090 either way (cpu_vision.py of ../agx_ai/vllm/hyperqwen, README.md). vLLM's Qwen3-VL video loader
+      # decodes only the sampled frames.
+      QWEN38_VISION_DEVICE: rvii
+      QWEN38_VISION_SOCKET: /run/qwen-vision/vision.sock
+      QWEN38_VISION_THREADS: "32"
+      VLLM_VIDEO_LOADER_BACKEND: qwen3_vl
     ipc: host
     # The PLE n-gram table (41.9 GB) and the token embedding (and the experts of 3 layers in the 262k variant) are in
     # pinned RAM.
@@ -62,6 +71,7 @@ services:
       # The compile caches of ../vllm-rtx3090 (the same GPU).
       - vllm-cache:/root/.cache/vllm
       - ./${QWEN4_CONFIG:-config-qwen4-35b-a3b-1m-rvii.yaml}:/etc/vllm/config.yaml:ro
+      - qwen-vision:/run/qwen-vision
     restart: unless-stopped
 
   # The Radeon VII expert worker (rvii_experts/README.md) with the layers of the config (or QWEN4_RVII_LAYERS); it
@@ -94,7 +104,35 @@ services:
       - /home/mika/.cache/vllm-models:/root/.cache/vllm-models
     restart: unless-stopped
 
+  # The vision tower of Qwen4-35B-A3B on the Radeon VII (FP16), next to the expert worker, served over a Unix socket in
+  # the qwen-vision volume: the ROCm image of ../vllm-radeon-vii with ../agx_ai/vllm/hyperqwen/rvii_vision/server.py
+  # mounted (the same tower as Qwen3.8's). It needs ~1.5 GiB of the Radeon VII, which the worker leaves free with up
+  # to 32 layers. See README.md.
+  rvii-vision:
+    image: ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
+    container_name: qwen4-rvii-vision
+    entrypoint: ["python", "/opt/rvii-vision/server.py"]
+    environment:
+      QWEN_VISION_MODEL: /models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh8
+      QWEN_VISION_SOCKET: /run/qwen-vision/vision.sock
+      # Return PyTorch's cached memory after each request: the tower rests at ~1.4 GiB instead of holding the peak of
+      # the largest video, which the expert worker's 29 layers of the 1M variant need.
+      QWEN_VISION_EMPTY_CACHE: "1"
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - video
+    volumes:
+      # The checkpoint view links to the shards with absolute paths, so the cache is mounted at the same path.
+      - /home/mika/.cache/huggingface:/home/mika/.cache/huggingface:ro
+      - /home/mika/.cache/vllm-models:/models:ro
+      - ../agx_ai/vllm/hyperqwen/rvii_vision/server.py:/opt/rvii-vision/server.py:ro
+      - qwen-vision:/run/qwen-vision
+    restart: unless-stopped
+
 volumes:
+  qwen-vision:
   vllm-cache:
     name: vllm-rtx3090_vllm-cache
     external: true

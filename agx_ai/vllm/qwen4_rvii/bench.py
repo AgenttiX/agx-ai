@@ -120,6 +120,9 @@ def main() -> None:
     p.add_argument("--tokens", type=int, nargs="+", default=[1, 2, 3, 4, 8], help="decode request sizes")
     p.add_argument("--requests", type=int, default=500, help="decode requests per size (timing)")
     p.add_argument("--prefill", type=int, nargs="*", default=[1152], help="prefill request sizes")
+    p.add_argument(
+        "--gap-us", type=float, default=0, help="idle time between decode requests (vLLM: ~300 us per layer)"
+    )
     p.add_argument("--check-experts", type=int, default=24, help="experts of the reference (random routing among them)")
     a = p.parse_args()
     c = Client()
@@ -154,7 +157,11 @@ def main() -> None:
         lat = []
         for _ in range(a.requests):
             ids, w = routing(T, np.arange(E))
-            lat.append(c.request(rng.choice(layers), ids, w, rng.standard_normal((T, H)), False)[1])
+            x = rng.standard_normal((T, H))
+            t_end = time.perf_counter() + a.gap_us * 1e-6
+            while time.perf_counter() < t_end:
+                pass
+            lat.append(c.request(rng.choice(layers), ids, w, x, False)[1])
         lat_us = np.array(lat) * 1e6
         print(f"decode T {T}: error {err:.1e}, latency p50 {np.percentile(lat_us, 50):.0f} us, "
               f"p90 {np.percentile(lat_us, 90):.0f}, p99 {np.percentile(lat_us, 99):.0f}")

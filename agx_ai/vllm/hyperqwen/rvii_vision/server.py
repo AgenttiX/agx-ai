@@ -14,7 +14,9 @@ Protocol (one request at a time per connection, any number of requests per conne
             then K * E bfloat16 values (the merged-patch embeddings).
 
 Environment: QWEN_VISION_MODEL (checkpoint directory with config.json and the safetensors of model.visual.*),
-QWEN_VISION_SOCKET (default /run/qwen-vision/vision.sock), QWEN_VISION_PREFIX (default "model.visual.").
+QWEN_VISION_SOCKET (default /run/qwen-vision/vision.sock), QWEN_VISION_PREFIX (default "model.visual."),
+QWEN_VISION_EMPTY_CACHE=1 to return PyTorch's cached memory to the driver after each request (for a GPU shared with
+another process, e.g. the expert worker of ../../../../vllm-rtx3090-qwen4: ~1 GiB at rest instead of ~4 GiB).
 """
 
 import json
@@ -108,6 +110,7 @@ def send_message(conn: socket.socket, header: dict, payload: bytes = b"") -> Non
 def serve(model: Qwen3VLVisionModel, path: str) -> None:
     """Accept connections on the Unix socket and compute embeddings for their requests, one at a time."""
     lock = threading.Lock()
+    empty_cache = os.environ.get("QWEN_VISION_EMPTY_CACHE", "0") == "1"
     sock_path = Path(path)
     sock_path.unlink(missing_ok=True)
     sock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -141,6 +144,10 @@ def serve(model: Qwen3VLVisionModel, path: str) -> None:
                           f"{time.perf_counter() - t0:.3f} s", flush=True)
                 except Exception as exc:  # noqa: BLE001 - reported to the client, which falls back to the CPU
                     send_message(conn, {"error": repr(exc)})
+                finally:
+                    if empty_cache:
+                        with lock:
+                            torch.cuda.empty_cache()
 
     while True:
         conn, _ = server.accept()
@@ -163,6 +170,8 @@ def main() -> None:
             patches = torch.zeros(h * w, 3 * 2 * 16 * 16, dtype=DTYPE, device="cuda")
             model(patches, grid_thw=torch.tensor([[1, h, w]], device="cuda"))
     torch.cuda.synchronize()
+    if os.environ.get("QWEN_VISION_EMPTY_CACHE", "0") == "1":
+        torch.cuda.empty_cache()
     print(f"[rvii-vision] warmed up in {time.perf_counter() - t0:.1f} s", flush=True)
     serve(model, path)
 

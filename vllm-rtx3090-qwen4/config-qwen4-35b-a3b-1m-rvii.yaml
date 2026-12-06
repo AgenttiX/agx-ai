@@ -2,7 +2,8 @@
 # with the routed experts of layers 0-28 on the Radeon VII (rvii_experts/README.md), with the image of this directory
 # (vllm/vllm-openai:qwen4 + qwen4.patch); the default of docker-compose.yml. config-qwen4-35b-a3b.yaml with 11.3 GB
 # more KV cache in the VRAM of the 29 layers' experts. Chat 166-171 t/s and prompts 7590-8230 t/s (5450 t/s over a
-# 1M-token prompt, 3.2 min), 18 % slower and as fast as with 129024 tokens. Measurements: README.md
+# 1M-token prompt, 3.2 min), 18 % slower and as fast as with 129024 tokens; two agents at 144 t/s each (241 t/s in
+# total), images in 1.5 s and 10-s videos in 6.2 s. Measurements: README.md
 #   docker compose up -d
 # Each layer on the Radeon VII costs ~0.7 % of generation and ~1.5 % of prompt processing.
 # The layers on the Radeon VII, for both services of docker-compose.yml:
@@ -16,10 +17,17 @@ model: /models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh8
 served-model-name: Qwen/Qwen4-35B-A3B
 # The checkpoint's tokenizer is custom code (tokenization_qwen4.py).
 trust-remote-code: true
-# Text only: the vision tower would take VRAM from the context.
-language-model-only: true
+# Images and videos: the vision tower runs on the Radeon VII next to the expert worker (the rvii-vision service of
+# docker-compose.yml, FP16; the CPU if it is not running), so it takes no VRAM of the RTX 3090 (README.md). Up to 64
+# images per request (agents collect screenshots), each scaled down to 1 megapixel (~1000 tokens, ~1.5 s), and 1
+# video, sampled at 2 frames per second, at most 64 frames and 12.6 megapixels over all frames (~6000 tokens). No
+# encoder profiling, which would run the tower at startup. transformers 5 takes the pixel limits as "size".
+limit-mm-per-prompt: {"image": 64, "video": 1}
+mm-processor-kwargs: {"images_kwargs": {"size": {"longest_edge": 1048576, "shortest_edge": 65536}}, "videos_kwargs": {"size": {"longest_edge": 12582912, "shortest_edge": 4096}}}
+media-io-kwargs: {"video": {"max_frames": 64}}
+skip-mm-profiling: true
 # The KV cache below holds 1058701 tokens (1.01 times the context: enough for one request, as vLLM checks at startup).
-# Peak 21078 MiB of the server and 23374 MiB in total (with the desktop, ~1.2 GiB free) with a 1047076-token prompt.
+# Peak 21108 MiB of the server and 23451 MiB in total (with the desktop, ~1.1 GiB free) with a 1047076-token prompt.
 # 13.65 GB (1113830 tokens, 1.06 times) needed 30 layers on the Radeon VII; 32 layers and 14.6 GB: 1190336 tokens.
 # All 40 layers would free 4.3 GiB more, which the context cannot use (chat 164 t/s, prompts 3250 t/s).
 max-model-len: 1048576
@@ -36,8 +44,11 @@ kv-cache-dtype: fp8
 # layers), for ~280 MiB, paid for by one layer more on the Radeon VII. With 1152 and 28 layers: 3840-3920 t/s.
 # With the micro-batches below, two of 1152 tokens, one per prefill slot of the worker.
 max-num-batched-tokens: 2304
-# One request at a time, like llama.cpp: each one more would need its own KV cache.
-max-num-seqs: 1
+# Two requests at once, sharing the KV cache (one request can still use all of it): two agents with their contexts in
+# the prefix cache generate 238-254 instead of 161 t/s in total (143 t/s each instead of ~170 t/s for one); two new
+# prompts at once 181 instead of 221 t/s in total, as each decode step sends the Radeon VII 6 tokens (about twice
+# the experts of 3). One request alone: the same speed (README.md).
+max-num-seqs: 2
 # Prompts: each chunk in two micro-batches, so that the RTX 3090 computes the attention of one while the Radeon VII
 # computes the experts of the other (dbo-schedule offload-overlap of qwen4.patch, README.md): prompts 5630-5690
 # instead of 4000-4100 t/s, 4490 instead of 3330 t/s over a 1M-token prompt, the same memory and quality (with the
@@ -52,8 +63,8 @@ dbo-decode-token-threshold: 1000000
 # memory (135498-136784 instead of 112581), as the attention blocks are sized to hold one state (1152 instead of 2176
 # tokens, so shorter prompts are reused too). Retrieval quality within the noise (mean KLD 0.011, README.md).
 mamba-ssm-cache-dtype: float16
-# CUDA graphs for decode only, with exactly the batch sizes of 1 request x (1 + 2 drafted tokens).
-compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3]}
+# CUDA graphs for decode only, with exactly the batch sizes of 1-2 requests x (1 + 2 drafted tokens).
+compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4, 5, 6]}
 # The int4 experts run on Marlin, vLLM's default on sm_86 (no moe-backend): humming was as fast in generation and 6 %
 # slower in prompts; triton (no tuned config for the RTX 3090) three times slower.
 # The model's MTP drafter, sharing the target's embedding and lm_head (qwen4.patch). 2 drafted tokens: chat 205 t/s,

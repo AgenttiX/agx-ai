@@ -3,8 +3,8 @@
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
 | [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with the MTP drafter's experts in int4 and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 2 | 129024 | 21216 MiB peak with a 127524-token prompt (23506 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 205 t/s, 201-207 t/s at 6.4-100k, edits 260 t/s | 7300-7980 t/s at 6.4-128k | Twice as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
-| The same with the routed experts of layers 0-4 on the Radeon VII and prefill chunks of 2304 tokens as two micro-batches ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21160 MiB peak with a 260644-token prompt (23461 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker | ~45 GB | chat 188 t/s, 187-189 t/s at 6.4-100k, edits 245 t/s | 7260-8060 t/s at 6.4-260k | Not together with Flash-Next's `rvii-experts`; 1.8 times as fast as llama.cpp with the same context |
-| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21076 MiB peak with a 1047076-token prompt (23409 MiB with the desktop); Radeon VII: 11.2 GiB of experts | ~45 GB + 17.2 GB of CPU KV cache | chat 166-171 t/s, 162-172 t/s at 6.4-100k, edits 217 t/s | 7590-8230 t/s at 6.4-100k, 5450 t/s over the 1M-token prompt (3.2 min) | The model's maximum context, 4 times llama.cpp's, at 1.6 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
+| The same with the routed experts of layers 0-4 on the Radeon VII and prefill chunks of 2304 tokens as two micro-batches ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21252 MiB peak with a 260644-token prompt (23573 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker, 6.2 GiB with the vision tower | ~45 GB | chat 188-191 t/s, 187-194 t/s at 6.4-100k, edits 243-245 t/s; two agents 170 t/s each | 7260-8060 t/s at 6.4-260k; an image in 1.4 s, a 10-s video in 6.2 s | Not together with Flash-Next's `rvii-experts`; 1.8 times as fast as llama.cpp with the same context |
+| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB, 2 requests at once, images and videos with the vision tower on the Radeon VII ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21108 MiB peak with a 1047076-token prompt (23451 MiB with the desktop); Radeon VII: 11.2 GiB of experts, 15.3 GiB at most with the vision tower | ~45 GB + 17.2 GB of CPU KV cache | chat 166-171 t/s, 162-177 t/s at 6.4-100k, edits 217-223 t/s; two agents 144 t/s each (241 t/s in total) | 6890-8230 t/s at 6.4-100k, 5450-5490 t/s over the 1M-token prompt (3.2 min); an image in 1.5 s, a 10-s video in 6.2 s | The model's maximum context, 4 times llama.cpp's, at 1.6 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
 | The same with int8 mixing projections of the hyper-connections and the experts of 3 layers in pinned RAM ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml)) | 262144 | 21308 MiB peak with a 260644-token prompt (23604 MiB with the desktop) | ~47 GB | chat 150 t/s, 146-155 t/s at 6.4-100k, edits 192 t/s | 5240-5670 t/s at 6.4-260k | For when the Radeon VII is busy; 1.5 times as fast as llama.cpp with the same context |
 
 Files:
@@ -20,9 +20,10 @@ Files:
   worker of [`rvii_experts/`](rvii_experts/README.md) (the image `ghcr.io/agenttix/agx-ai/qwen4-rvii-experts`, the
   compose service `rvii-experts`, which idles with the other configs); the 1M one is the default of the compose file,
 - [`docker-compose.yml`](docker-compose.yml): port 9931 and the model name `Qwen/Qwen4-35B-A3B`, the same as
-  [`../llama-cpp-rtx3090`](../llama-cpp-rtx3090) (stop that one and the other servers of the RTX 3090 first),
+  [`../llama-cpp-rtx3090`](../llama-cpp-rtx3090) (stop that one and the other servers of the RTX 3090 first), and
+  the service `rvii-vision` for images and videos (the vision tower on the Radeon VII),
 - [`Dockerfile`](Dockerfile) and [`qwen4.patch`](qwen4.patch): `vllm/vllm-openai:qwen4` (vLLM commit f247de72b,
-  CUDA 13.2, pinned by digest) with the fixes below, built by
+  CUDA 13.2, pinned by digest) with the fixes below (the build context is the root of the repository), built by
   [`../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml)
   as `ghcr.io/agenttix/agx-ai/vllm-qwen4`.
   The generic image of [`../vllm`](../vllm) is based on vLLM v0.33.0, which has no Qwen4 support.
@@ -90,6 +91,19 @@ Problems of the `qwen4` image on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` 
    [Both GPUs at once](#both-gpus-at-once-2026-12-05-late-night).
 9. vLLM refused CPU KV offloading with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (`config/vllm.py`); the
    native offloading registers no GPU memory, so the patch allows it (as [`../vllm/vllm.patch`](../vllm/vllm.patch)).
+10. The vision tower outside the RTX 3090 with `QWEN38_VISION_DEVICE=rvii` (or `cpu`): the model builds the
+    `CpuVisionTower` of [`../agx_ai/vllm/hyperqwen/cpu_vision.py`](../agx_ai/vllm/hyperqwen/cpu_vision.py) (copied
+    into the image), which sends the pixels to the Radeon VII's vision service, and the encoder runner leaves the
+    encoder's inputs on the CPU (`mm_encoder_inputs_on_cpu`, as in [`../vllm/vllm.patch`](../vllm/vllm.patch)).
+    See [Images and videos](#images-and-videos-2026-12-06).
+11. Dual batch overlap with the vision tower (`config/vllm.py`): vLLM refused it for multimodal models, but the
+    micro-batches slice the encoder's embeddings and the M-RoPE positions (`slice_model_inputs`); only deepstack
+    features (a side buffer of the model, which Qwen4 does not have) would not be.
+12. A decode request next to a prefill split into micro-batches (`max-num-seqs: 2`) crashed: the micro-batch's
+    input batch kept the draft-token counts of the whole batch (`ubatch_utils.py`).
+13. A step with the last chunk of a prompt runs without micro-batches (`model_runner.py`): with micro-batches, the
+    prefix cache served a stale Gated DeltaNet state to the next request with the same prefix, and its answer could be
+    garbage. See [A stale prefix-cache state](#a-stale-prefix-cache-state-with-micro-batches-2026-12-06).
 
 ## Checkpoint
 
@@ -408,10 +422,123 @@ Investigated and not implemented (by reasoning and measurements of the parts):
 - **The MTP layer's experts on the Radeon VII** (0.39 GiB): two more round trips per decode step (the drafter runs
   twice), ~1.4 %, for VRAM that the configurations do not need.
 
+## The decode kernel on the Radeon VII (2026-12-06)
+
+Of the ~100 µs of a decode request (3 tokens with MTP 2) to the worker, the CPU takes ~1 µs and the launch ~9 µs; the
+rest is the kernel, which reads the experts at ~430 GB/s, close to what a plain read of the same 39 MB in the same
+pattern reaches. With 3 waves per SIMD instead of 2, the kernel hides more of the memory latency: 3 tokens in 91
+instead of 100 µs, 8 tokens in 203-206 instead of 234 µs (details in [`rvii_experts/README.md`](rvii_experts/README.md)).
+A persistent kernel would save at most the launch, ~1 % of generation: not done.
+
+## Two requests at once (2026-12-06)
+
+`max-num-seqs: 2` (the KV cache is shared, so one request can still use all of it) and CUDA graphs for 1-6 decode
+tokens. A decode next to a prefill split into micro-batches crashed until the micro-batches got their own draft-token
+counts (`qwen4.patch`, item 12). 1M configuration (`concurrency` test of `bench_http.py`, and
+[`concurrent_agents.py`](../agx_ai/benchmark/vllm/concurrent_agents.py) with 16000-token contexts in the prefix cache):
+
+| Test | 1 request at a time | 2 at once |
+|---|---|---|
+| Two new 1024-token prompts, 512 tokens each, in total | 221 t/s (queued) | 181 t/s |
+| Two agents with their contexts cached, in total | 169 t/s (185 t/s each, one after the other) | 241 t/s (144 t/s each) |
+| One request alone | the same | the same |
+
+Two agents get ~43 % more tokens in total (the final run below; 262k: 292 instead of 199 t/s). Two new prompts are
+slower in total: each decode step then sends the Radeon VII 6 tokens, about twice the experts of 3, and the prefill
+of one delays the other's decode.
+
+## Images and videos (2026-12-06)
+
+Qwen4's vision tower is Qwen3-VL's (27 layers, hidden size 1152, patches of 16, no deepstack; BF16 weights under
+`model.visual.`), so it runs where hyperqwen's does: in the `rvii-vision` service on the Radeon VII (FP16,
+[`../agx_ai/vllm/hyperqwen/rvii_vision/server.py`](../agx_ai/vllm/hyperqwen/rvii_vision/server.py), next to the expert
+worker), with the CPU as fallback when the service is not running (`cpu_vision.py`, FP32, 32 threads). The tower takes
+no VRAM of the RTX 3090, so the context stays at 1048576 tokens; the text speed is unchanged (the final run below).
+With the worker's 29 layers (11.9 GiB) the Radeon VII has ~4.5 GiB left: the service returns PyTorch's cached memory
+after each request (`QWEN_VISION_EMPTY_CACHE=1`) and rests at ~1.4 GiB (peak 15698 of 16368 MiB in the final run, with
+a video).
+
+| Input | Tokens | Vision tower | Whole request |
+|---|---|---|---|
+| Image 1280x960 (1 megapixel at most) | 1003 | 1.09 s (CPU fallback: 5.9 s) | prompt 1.40-1.48 s |
+| Video 10 s, 1280x720, 2 frames per second (64 frames and 12.6 megapixels at most) | 5940 | 4.1-4.2 s | 6.2-6.3 s with 113 generated tokens |
+
+The video's description was correct (color bars, moving lines, a running timestamp). transformers 5 in the image takes
+the pixel limits as `size` (`longest_edge`, `shortest_edge`) instead of `max_pixels`; vLLM refused dual batch overlap
+for multimodal models, which `qwen4.patch` allows without deepstack (item 11).
+
+## Long prompts (2026-12-06)
+
+Prompt processing falls from ~7900 t/s at the start to ~4000 t/s near 1M tokens (5450-5490 t/s over the whole
+prompt). The torch profiler (`profiler-config`, `/start_profile`) per 1152-token micro-batch:
+
+| Part | Near the start | At ~900k tokens |
+|---|---|---|
+| Sparse-attention indexer, logits (`_qsa_mqa_paged_prefill_kernel`) | 3.6 ms | 58 ms |
+| Its top-k (`persistent_topk_kernel`) | 2.1 ms | 55 ms |
+| Sparse attention | ~22 ms | ~22 ms |
+| The whole micro-batch | 143 ms | 252 ms |
+
+The indexer scores every compressed block of the context for each token, so it grows linearly with the depth. A
+larger logits buffer (`VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=512` instead of 128, with one more layer on the Radeon VII
+for the memory): the 1M prompt at 5645 instead of 5450-5490 t/s (+3 %) for 0.7 % of generation: not adopted. The
+other top-k backends of QSA (`cooperative`, `flashinfer_gvr2`) need sm_90 or sm_100.
+
+## A stale prefix-cache state with micro-batches (2026-12-06)
+
+The final benchmark of the changes above found two agents at 73-87 t/s each instead of 141. The cause: after some
+earlier prompts, the MTP drafter's tokens were all rejected, because the target's answers themselves were garbage
+("duct Register Register ...") for a prompt whose prefix was in the cache, and correct for the same prompt without it.
+
+With prefix caching, the scheduler lets the Gated DeltaNet backend save the state of the prompt's last cacheable block
+boundary inside the prompt's last chunk (a "prefill checkpoint"), and publishes that block as cached. The backend
+writes it only if the query starts at a block boundary and the checkpoint is at an aligned offset in it. The
+micro-batches split that chunk at its midpoint, so neither of them wrote the checkpoint, and the next request with that
+prefix restored the block's previous contents: zeros on a fresh server (a zeroed conv state, slightly worse answers),
+another prompt's state after a long prompt had used the blocks (garbage). The production server had this since
+the micro-batches of 2026-12-05.
+
+Found by logging the restored state of the first GDN layer: the conv state of a cache hit at 14976 tokens summed to 0
+on a fresh server and to 1.9e15 after a 120000-token prompt; the state of the same prompt computed without the hit
+was fine. `qwen4.patch` (item 13) now runs a step with a prompt's last chunk as one batch; then the restored states
+are identical in every run, and the answers and the MTP acceptance after a 120000-token prompt are normal. It costs
+the overlap of one chunk per prompt (the final run below). The earlier quality tests (KLD, logprobs) could not catch
+it, as they never returned to a prefix after other content had used its blocks.
+
+Unlike the stale state, the remaining differences between a cold and a warm answer are noise: identical cold requests
+(other cache salts) already move the top first-token log-probabilities by 0.1-0.5, also with the RTX 3090 alone
+(`config-qwen4-35b-a3b.yaml`, no micro-batches) and with the image of before these changes, and flip near-ties ("The"
+vs "Based" at -0.5 / -0.9). So `test_vllm_prefix_cache` of `../tests/test_backends.py` now checks that the top first
+tokens with and without the cached prefix are among each other's top 5, not that the first words are equal.
+
+## The final run (2026-12-06)
+
+Both rvii configurations with everything above (`agx-vllm-qwen4` with `qwen4.patch` items 10-13, the worker with 3
+waves, `max-num-seqs: 2`, the vision tower on the Radeon VII), `bench_http.py` with `--repeat 2`, then
+`concurrent_agents.py --depth 16000 --agents 1 2`, a 120000-token prompt, a returning 16000-token agent request
+(answered correctly) and the 10-s video:
+
+| Test | 1M (layers 0-28) | 262k (layers 0-4) |
+|---|---|---|
+| Chat | 170.5 t/s | 191.1 t/s |
+| Generation at 6.4k / 32k / 100k | 168 / 177 / 165 t/s | 189 / 194 / 193 t/s |
+| Edits | 223 t/s | 243 t/s |
+| Prompts at 6.4k / 32k / 100k | 6890 / 7590 / 7630 t/s | 7690 / 7630 / 7390 t/s |
+| The longest prompt | 1047076 tokens at 5488 t/s (3.2 min) | 260644 tokens at 7398 t/s |
+| Image 1280x960 | prompt 1.47 s | prompt 1.39 s |
+| Video 10 s (5940 tokens) | 6.2 s with 111 generated tokens | 6.2 s with 122 generated tokens |
+| One agent, 16k context cached | 185 t/s | 215 t/s |
+| Two agents at once | 144 t/s each, 241 t/s in total | 170 t/s each, 292 t/s in total |
+| Peak VRAM, RTX 3090 (server / with the desktop) | 21108 / 23451 MiB | 21252 / 23573 MiB |
+| Peak VRAM, Radeon VII | 15698 of 16368 MiB | 6214 MiB |
+
+The single-request speeds are those of before (within the noise), and so is the 1M prompt (5450-5490 t/s before
+item 13): running one chunk per prompt without micro-batches costs nothing measurable.
+
 ## Not tried
 
 - The MTP layer's experts on the Radeon VII (see above).
-- The PLE table on disk (`engram-config: {"disk_offload": true}`) instead of pinned RAM, to free ~41 GB of RAM.
-- More than one request at a time.
-- Image and video input (the vision tower would take VRAM from the context).
+- The PLE table on disk (`engram-config: {"disk_offload": true}`) instead of pinned RAM, to free ~41 GB of RAM (~49
+  GB are free with everything running, so it is not needed).
 - Tuning Triton's MoE kernel (see above).
+- A newer image: `vllm/vllm-openai:qwen4` of 2026-12-04 (the pinned digest) is the latest.

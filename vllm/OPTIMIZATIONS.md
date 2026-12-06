@@ -189,6 +189,11 @@ What has given the largest gains, roughly in order:
   (512: a video of 6 frames).
 - `max-num-seqs`: 1 for a single user on a tight GPU, 4 for agents and PaperQA2, 8 at TP2. DFlash2 reserves pages for
   8 verified tokens per sequence; it is as fast as MTP for 1-2 agents, MTP faster at 4.
+- With experts behind PCIe (Qwen4-35B-A3B with 29 layers' experts on the Radeon VII), `max-num-seqs: 2` still pays
+  off for agents: two agents with cached 16k contexts at 241 t/s in total (144 t/s each) instead of 169 t/s one
+  after the other (262k with 5 layers: 292 vs 199 t/s), as the decode of 6 tokens costs less than twice that of 3. Two new prompts at once were
+  slower in total (181 vs 221 t/s), since one's prefill delays the other's decode. A single request is as fast as
+  with `max-num-seqs: 1`; the KV cache is shared, so one request can still use all of it.
 
 ## Prefix caching
 
@@ -198,8 +203,17 @@ What has given the largest gains, roughly in order:
   (`_mamba_block_aligned_split` of the scheduler): make `max-num-batched-tokens` a multiple of the block size (in the
   startup log: "Setting attention block size to N tokens"). Qwen4-35B-A3B on the RTX 3090, blocks of 1152: chunks
   of 1024 ran as 1024 + 128 (prompts 5300-5850 t/s), 1152 gave 7200-8000 t/s for +16 MiB; see also the MX150 below.
+- The prompt's **last chunk** is not split there: the backend saves the state of the last cacheable boundary inside
+  it (the prefill checkpoint, `compute_mamba_prefill_checkpoints`), if the query starts hash-aligned and the boundary
+  is at an aligned offset in it, and the scheduler publishes that block as cached either way. Anything that changes
+  the query of that chunk (micro-batches, below) must keep it, or the prefix cache serves the block's previous
+  contents to the next request with that prefix (Qwen4-35B-A3B with `dbo-schedule: offload-overlap`, 2026-12-06:
+  answers like "duct Register Register ..." after a long prompt had left its data in the freed blocks; on a fresh
+  server only a zeroed conv state, i.e. slightly worse answers).
 - Test returns with [`../agx_ai/benchmark/vllm/prefix_return.py`](../agx_ai/benchmark/vllm/prefix_return.py) and concurrent agents
-  with [`../agx_ai/benchmark/vllm/concurrent_agents.py`](../agx_ai/benchmark/vllm/concurrent_agents.py).
+  with [`../agx_ai/benchmark/vllm/concurrent_agents.py`](../agx_ai/benchmark/vllm/concurrent_agents.py). Check the
+  answers of returning prompts after a long prompt of other content too (it fills the freed blocks with other data):
+  a fresh server hides stale state, as its blocks are zero.
 
 ## CPU KV offloading
 
@@ -324,7 +338,11 @@ What has given the largest gains, roughly in order:
 - `vllm.patch` fixes UVA: exactly sized pinned memory (PyTorch rounds up to the next power of two: 47.6 -> 64 GiB),
   the Marlin MoE repack without full GPU copies, and quantized embeddings.
 - `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128` (Flash-Next; Qwen4 in the `qwen4` image): the 512 MiB default OOMed on the
-  first request, or in the startup profiling.
+  first request, or in the startup profiling. Qwen4-35B-A3B deep into a 1M-token prompt (2026-12-06, torch profiler):
+  per 1152-token micro-batch, the indexer's logits grow from 3.6 to 58 ms and its top-k from 2.1 to 55 ms between the
+  start and ~900k tokens, while the sparse attention stays at ~22 ms (the micro-batch 143 -> 252 ms). 512 MiB (with
+  one more layer's experts off the RTX 3090) gave the 1M prompt only +3 % (5645 vs 5450-5490 t/s). On sm_86, the
+  QSA top-k backends `cooperative` and `flashinfer_gvr2` need sm_90 or sm_100, so `auto` is already `persistent`.
 - UVA (`cpu-offload-params: [embed_tokens]`) covers only the modules that `make_layers` wraps: in the `qwen4` image,
   the token embedding stayed on the GPU until [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) wrapped it
   (`get_offloader().wrap_modules`, -0.95 GiB).
@@ -375,6 +393,11 @@ What has given the largest gains, roughly in order:
     chunk's end, so the first micro-batch's own `seq_lens` select the null block, and the PLE short conv then skipped
     it), per-micro-batch rows in batch-wide persistent buffers (the PLE prefetch, the MTP hidden states: MTP
     acceptance 71 -> 89 % in edits), and the n-gram context of a request that starts in the earlier micro-batch.
+    Found later (2026-12-06): the prompt's last chunk must run as one batch, or its prefill checkpoint (the state at
+    the last cacheable block boundary, written inside that chunk) is never written and the prefix cache serves stale
+    state (see Prefix caching above); none of the KLD or logprob tests above could see it, as they never returned to
+    a prefix after other content had used the blocks. With `max-num-seqs` 2, also slice the per-request draft-token
+    counts per micro-batch (a decode next to a split prefill crashed).
     Micro-batches need to be large enough: with 262144 tokens, chunks of 1152 as two micro-batches of 576 were
     slower than no split (4960-5830 vs 6490-6930 t/s); chunks of 2304 (one more layer on the Radeon VII) +13-16 %.
   - **Integer activations in the worker's prefill** (2026-12-06): x and SiLU(gate) * up quantized per 64 values to
@@ -385,6 +408,13 @@ What has given the largest gains, roughly in order:
     to the sum of the quantized activations, not of the exact ones (otherwise the rounding errors are weighted by q
     instead of q - 8: ~5 times the error). Two runs of the same build already differ in prompt logprobs by half as
     much as two kernel variants do, so check such changes with KLD over many answers, not single logprobs.
+  - **The decode kernel's occupancy** (2026-12-06): of a 3-token request's ~100 µs, the CPU takes ~1 µs, the launch
+    ~9 µs, and the kernel reads the experts at ~430 GB/s (a plain read of the same 39 MB in the same pattern: 90 µs;
+    the best pattern, 60-120 looping workgroups, 54 µs). `__attribute__((amdgpu_waves_per_eu(3)))` (3 waves per SIMD
+    instead of 2, a few VGPRs spilled): 3 tokens 100 -> 91 µs, 8 tokens 234 -> 203-206 µs. Wider loads, more
+    workgroups or a split-k sum were slower; a persistent kernel would save at most the launch (~1 % of generation).
+    Measure decode with realistic gaps between the requests (`bench.py --gap-us 300`): back-to-back requests hide the
+    launch and clock effects.
 - **MoE kernel for compressed-tensors int4 on sm_86** (Qwen4-35B-A3B, E=256, N=512): Marlin (the default) and
   `moe-backend: humming` are as fast in generation (humming -6 % in prompts); `triton` with its default config (no
   tuned file for the RTX 3090) is three times slower.
@@ -493,9 +523,19 @@ What has given the largest gains, roughly in order:
   to a service on the Radeon VII (FP16, `rvii_vision/server.py`, Unix socket), with the CPU as fallback: 1.1 instead
   of 5.9 s for a 1-megapixel image, no VRAM of the main GPU. On gfx906, compute Qwen3-VL's patch embedding (a
   `Conv3d` with kernel = stride) as a GEMM: MIOpen's naive `Conv3d` kernel took 2.0 of 3.1 s.
+- **The same for Qwen4-35B-A3B** (2026-12-06, `vllm-rtx3090-qwen4`): its vision tower is Qwen3-VL's (27 layers,
+  no deepstack, BF16 weights under `model.visual.`), so the same `cpu_vision.py` and Radeon VII service serve it,
+  next to the expert worker on the same GPU (the service rests at ~1.4 GiB with `QWEN_VISION_EMPTY_CACHE=1`; without
+  it, PyTorch kept the peak of the largest video). A 1-megapixel image (~1000 tokens) 1.1 s in the tower, a 10-s 720p
+  video (64 frames at most, ~5900 tokens) 4.2 s; text speed and VRAM of the RTX 3090 unchanged. vLLM refuses dual
+  batch overlap for multimodal models; it is safe without deepstack features (the micro-batches slice the encoder's
+  embeddings and the M-RoPE positions), which `qwen4.patch` checks.
 - Limits: `limit-mm-per-prompt: {"image": 64, "video": 1}`,
   `mm-processor-kwargs: {"max_pixels": 1048576, "videos_kwargs": {"max_pixels": 12582912}}`,
   `media-io-kwargs: {"video": {"max_frames": 64}}`, `VLLM_VIDEO_LOADER_BACKEND=qwen3_vl`, `skip-mm-profiling: true`.
+  transformers 5 (the `qwen4` image) rejects `max_pixels`: give the limits as
+  `{"images_kwargs": {"size": {"longest_edge": 1048576, "shortest_edge": 65536}}, "videos_kwargs": {"size":
+  {"longest_edge": 12582912, "shortest_edge": 4096}}}` (pixels, as before).
 
 ## Embedding servers
 

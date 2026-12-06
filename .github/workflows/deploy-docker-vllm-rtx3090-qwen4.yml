@@ -7,6 +7,8 @@ on:
     paths:
       - "vllm-rtx3090-qwen4/Dockerfile"
       - "vllm-rtx3090-qwen4/*.patch"
+      - "vllm-rtx3090-qwen4/Dockerfile.dockerignore"
+      - "agx_ai/vllm/hyperqwen/cpu_vision.py"
       - ".github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml"
   workflow_dispatch:
 jobs:
@@ -50,7 +52,9 @@ jobs:
         with:
           cache-from: type=gha
           cache-to: type=gha
-          context: "{{defaultContext}}:vllm-rtx3090-qwen4"
+          # The build context is the root of the repository, as cpu_vision.py is in agx_ai/vllm/hyperqwen.
+          context: "{{defaultContext}}"
+          file: vllm-rtx3090-qwen4/Dockerfile
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
           provenance: mode=max

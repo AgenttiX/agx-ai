@@ -74,6 +74,21 @@ def test_bench_http_main(backend: Backend, results_dir: Path, monkeypatch: pytes
     assert "| Prompt processing, " in capsys.readouterr().out
 
 
+def _first_token_logprobs(server: bench_http.VllmServer, model: str, content: str, salt: str) -> dict[str, float]:
+    """The top 5 first tokens of a greedy chat answer without thinking, with their log-probabilities."""
+    out = server.request("/v1/chat/completions", {
+        "model": model,
+        "messages": [{"role": "user", "content": content}],
+        "max_tokens": 1,
+        "temperature": 0.0,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "cache_salt": salt,
+        "logprobs": True,
+        "top_logprobs": 5,
+    })
+    return {t["token"]: t["logprob"] for t in out["choices"][0]["logprobs"]["content"][0]["top_logprobs"]}
+
+
 def test_vllm_prefix_cache(vllm_backend: Backend) -> None:
     server = vllm_backend.server
     assert isinstance(server, bench_http.VllmServer)
@@ -81,20 +96,26 @@ def test_vllm_prefix_cache(vllm_backend: Backend) -> None:
     content = bench_http.build_code_context(server, vllm_backend.model, 3000) + "\n\nWhat is the first module?"
     salt = os.urandom(8).hex()
     hits = server.prefix_cache_hits()
-    _, n, cold = prefix_return.ask(server, vllm_backend.model, content, salt, 8)
+    _, n, _ = prefix_return.ask(server, vllm_backend.model, content, salt, 8)
     cold_hits = server.prefix_cache_hits() - hits
-    _, _, warm = prefix_return.ask(server, vllm_backend.model, content, salt, 8)
+    _, _, _ = prefix_return.ask(server, vllm_backend.model, content, salt, 8)
     warm_hits = server.prefix_cache_hits() - hits - cold_hits
     assert n > 3000
     # The salt keeps the first request cold; the second one reuses its prefix (in whole cache blocks, e.g. 128 or
     # 2176 tokens).
     assert cold_hits == 0
     assert warm_hits >= n / 2
-    # Not necessarily the same text: the warm request computes only the uncached tail, with kernels for fewer tokens
-    # (e.g. other MoE paths), whose rounding differs. In Gemma 4 26B-A4B, such rounding differences moved the top
-    # log-probabilities by ~0.2 and flipped a near-tie in the 6th token
-    # (vllm-t550/README.md#prefix-caching-and-rounding).
-    assert warm.split()[:1] == cold.split()[:1]
+    # The answer with the cached prefix must be the same kind of answer, not necessarily the same text: the warm
+    # request computes only the uncached tail, with kernels for fewer tokens (e.g. other MoE paths), whose rounding
+    # differs. In Gemma 4 26B-A4B, such rounding differences moved the top log-probabilities by ~0.2 and flipped a
+    # near-tie in the 6th token (vllm-t550/README.md#prefix-caching-and-rounding); in Qwen4-35B-A3B, even identical
+    # cold requests move them by up to ~0.5 and flip its near-tie of "The" and "Based" here. A stale cached state
+    # (vllm-rtx3090-qwen4/README.md#a-stale-prefix-cache-state-with-micro-batches-2026-12-06) gave garbage instead.
+    salt = os.urandom(8).hex()
+    cold_top = _first_token_logprobs(server, vllm_backend.model, content, salt)
+    warm_top = _first_token_logprobs(server, vllm_backend.model, content, salt)
+    assert max(warm_top, key=warm_top.__getitem__) in cold_top
+    assert max(cold_top, key=cold_top.__getitem__) in warm_top
 
 
 def test_llama_cpp_server_args(llama_backend: Backend) -> None:

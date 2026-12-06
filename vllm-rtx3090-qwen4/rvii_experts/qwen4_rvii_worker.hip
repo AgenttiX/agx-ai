@@ -426,7 +426,13 @@ __device__ void down_role(const Args& a, int cb, int sp, uint32_t* lds) {
   }
 }
 
-__global__ void __launch_bounds__(256) k_req(const Args a) {
+// 3 waves per SIMD (84 VGPRs, 2 spilled) instead of the compiler's 2 (86): 3 tokens 91 instead of 100 us, 8 tokens
+// 206 instead of 234 us. Tried (2026-12-06), none faster: gate/up workgroups looping over 2-4 units with the next
+// unit's weights prefetched, or capped at 60-240 workgroups; a 64-k block per wave in gate/up (4 loads instead of
+// 8); a workgroup per job and 64 columns over all 16 groups (no cross-workgroup sum). The launch takes ~9 us of the
+// round trip (an empty kernel: 10 us, the CPU alone: 1 us), so a persistent kernel would save at most ~1 % of
+// generation.
+__global__ void __launch_bounds__(256) __attribute__((amdgpu_waves_per_eu(3))) k_req(const Args a) {
   // LDS: the 4 waves' partial sums (gate/up: [4][2 JN][64], down: [4][MAXT][64]), then each wave's staging area.
   __shared__ __attribute__((aligned(16))) uint32_t lds[LDS_RED + 4 * JN * STW];
   const int b = blockIdx.x;

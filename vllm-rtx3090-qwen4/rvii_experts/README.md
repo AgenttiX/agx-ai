@@ -10,7 +10,7 @@ Qwen4's sizes (hidden 2048, expert intermediate 512, int4 in groups of 128).
 | | |
 |---|---|
 | Experts | all 256 of each layer of `Q4R_LAYERS` (the compose file sets it and vLLM's `QWEN4_RVII_LAYERS` from the config's line `# rvii-layers: ...`; vLLM could also use fewer); all 40 layers: 15.47 GiB, 16.9 of 17.2 GB of the Radeon VII used |
-| Decode (1-8 tokens) | 1 token: 48 µs median, 3 tokens: 100 µs, 8 tokens: 234 µs (random routing, 8 different experts per token), error 1e-5 of the output's range against an FP64 reference |
+| Decode (1-8 tokens) | 1 token: 47-50 µs median, 3 tokens: 91 µs, 8 tokens: 203-206 µs (random routing, 8 different experts per token; before the 3 waves per SIMD of 2026-12-06: 48, 100 and 234 µs), error 1e-5 of the output's range against an FP64 reference |
 | Prefill (up to 2304 tokens per slot, two slots) | 2304 tokens with random routing, from the request to the answer: 7.6-7.8 ms with 8-bit activations (the default, `Q4R_PF_PLANES=2`), 9.6 ms with 12-bit (`3`), 11.6 ms with the FP16 kernels (`0`); RMS error 1.1e-2, 1.8e-3 and 1.7e-3 of the output's range (FP16 and 12-bit: the BF16 output's rounding) |
 | vLLM's own experts vs the worker's | max \|y - ref\| / max \|ref\| = 2e-3 to 1e-2 per layer (Marlin's BF16 rounding vs the worker's), in all 40 layers, prefill and decode (`QWEN4_RVII_CHECK`) |
 
@@ -81,6 +81,18 @@ Tried and dropped on vLLM's side: polling the response's seq in every program of
 of y: 6.7 ms for the y of 1152 tokens instead of 0.19 ms, and 49 instead of 28 µs for 3 tokens (eager, including the
 launches); prompts at 1780 instead of 3250 t/s with all 40 layers on the Radeon VII. Atomics to host memory are not
 used, as they would need PCIe AtomicOps.
+
+Decode (2026-12-06, `bench.py --tokens 1 3 8 --gap-us 300`, layers 0-28): of the 91-100 µs for 3 tokens, the CPU's
+part (polling, the jobs) is ~1 µs and the launch ~9 µs (an empty kernel instead: 10 µs); the kernel reads the
+weights of the 3 tokens' experts (up to 39 MB) at ~430 GB/s, but a plain read of 39 MB in the same pattern (a
+wave per 1 KiB, ~1000 short workgroups) takes as long (90 µs), and its best pattern (60-120 looping workgroups)
+54 µs. The decode kernel now runs 3 waves per SIMD (84 VGPRs, 2 spilled) instead of 2: 3 tokens 91 instead of
+100 µs, 8 tokens 203-206 instead of 234 µs. Tried, none faster: gate/up workgroups looping over 2-4 units with the
+next unit's weights prefetched, or capped at 60-240 workgroups (with more down units per wave); a 64-k block per
+wave in gate/up (4 loads instead of 8: 115 µs); a workgroup per job and 64 columns over all 16 groups, without the
+sum across workgroups (127 µs, 191 VGPRs). A persistent kernel would save at most the launch, ~1 % of generation:
+not done. With vLLM's ~300 µs between the requests of a decode step the clocks stay up (1000 MHz HBM); with gaps of
+1 ms, 3 tokens take 121 µs.
 
 Tried and dropped in the prefill kernels (2026-12-06, `bench.py --prefill 2304`, layers 0-28): 16-bit activations
 (`Q4R_PF_PLANES=4`, 11.1 ms, hardly faster than FP16); 8-bit activations only in down (no faster than 12-bit, as x
