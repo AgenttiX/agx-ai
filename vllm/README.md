@@ -340,6 +340,15 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
       dp4a kernel; else it fell back to exllama, half2 on Pascal), and the optional fused paths (`_use_hc_down_silu`,
       `_use_hc_up_gate_mix`) check that their unquantized weights exist. The token embedding takes the quantization
       config too (an int4 embedding in pinned RAM). BF16 checkpoints are unchanged.
+  - The KV cache in pinned host memory (2026-12-06), for all models and CUDA GPUs, with `additional-config:
+    {"kv_cache_host": true}` (`v1/worker/gpu/attn_utils.py`): the one backing buffer of the KV cache (and of the
+    Gated DeltaNet states of hybrid models) is allocated with `empty_pinned` and mapped into the GPU (UVA) instead of
+    in VRAM, so that the kernels read and write it over PCIe. Worth it where little of the cache is read per token:
+    Qwen4's QSA attention reads only the keys that its indexer selects (2048), the indexer its compressed keys (a
+    quarter of the tokens), and the Gated DeltaNet states are fixed in size. Qwen4-35B-A3B on the MX150: 131072
+    tokens in 1.7 GB of RAM instead of 8192 in 215 MB of VRAM, at 17-20 % slower generation
+    ([`../vllm-t480`](../vllm-t480/README.md#context-in-ram-2026-12-06)). Not for dense attention, which reads the whole
+    cache every token. Off by default.
 - v0.33.0 against v0.31.0, both images with the Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090)
   measured back to back on 2026-11-11 with the GPU unlock (`--tests generation prompt chat depth --prompt-tokens 145000
   --depth 6400 32000 100000`): the same speed within the noise (prompt processing 1063 vs 1061 t/s at 145k, 1715 vs

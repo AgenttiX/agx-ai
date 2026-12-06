@@ -23,13 +23,18 @@ cpu-offload-params: [experts, embed_tokens]
 # fits neither in VRAM nor in the 32 GB of RAM (the model's default is pinned RAM).
 engram-config: {"disk_offload": true}
 # 1.32 GiB of weights on the GPU (the attention, Gated DeltaNet and hyper-connection projections, the shared experts,
-# the routers, the indexer and the int4 lm_head), 0.25 GiB more than Qwen3.6, which leaves little for the KV cache:
-# ~12.6 KB per token (FP8 attention cache and the indexer's FP16 keys) and ~100 MB for the Gated DeltaNet states.
-# 215 MB hold 8673 tokens; peak 1918 MiB with a 6700-token prompt (README.md#context-and-memory-2026-12-05); 240 MB
-# ran out of memory with a 7700-token prompt. (max_position_embeddings in hf-overrides as max-model-len.)
-max-model-len: 8192
-hf-overrides: {"text_config": {"max_position_embeddings": 8192}}
-kv-cache-memory-bytes: 215000000
+# the routers, the indexer and the int4 lm_head), 0.25 GiB more than Qwen3.6, which leaves little for the KV cache on
+# the GPU: ~12 KB per token (FP8 attention cache and the indexer's FP16 keys), ~100 MB for the Gated DeltaNet states.
+# So the KV cache is in pinned RAM, read and written by the GPU over PCIe (kv_cache_host of ../vllm/vllm.patch): QSA
+# reads only the selected keys, and the indexer the compressed ones (README.md#context-in-ram-2026-12-06). 1.7 GB hold
+# ~144k tokens; 131072 with a 129.5k-token prompt peaked at 1800 MiB (the same as 32k: the VRAM no longer depends on
+# the context). Generation 17-20 % slower than with the KV cache on the GPU (215 MB: 8673 tokens, max-model-len 8192,
+# chat 10.9 instead of 8.6-9.1 t/s), and 7.2 t/s at 100k tokens. (max_position_embeddings in hf-overrides as
+# max-model-len; the model takes 1048576.)
+max-model-len: 131072
+hf-overrides: {"text_config": {"max_position_embeddings": 131072}}
+kv-cache-memory-bytes: 1700000000
+additional-config: {"kv_cache_host": true}
 # CUDA reports 1.88 GiB as free at startup, and vLLM refuses a utilization above that.
 gpu-memory-utilization: 0.96
 # FP8 KV cache of the 10 QSA layers (the QSA kernels support only BF16 and FP8, and decode the e4m3 bytes with bit
@@ -39,9 +44,9 @@ kv-cache-dtype: fp8
 # Half the memory of the FP32 states that the model's config asks for (as for Qwen3.6).
 mamba-ssm-cache-dtype: float16
 # Every prefill chunk copies all experts over PCIe (~6 s), so larger chunks are faster, but their activations (4
-# hyper-connection streams, 16 KB per token) set the peak: 1024-token chunks ran out of memory with 200 MB of KV
-# cache; 512 tokens: prompts 50-53 t/s.
-max-num-batched-tokens: 512
+# hyper-connection streams, 16 KB per token) set the peak: 1024 tokens peak at 1800 MiB with the KV cache in RAM, 512
+# at 1700 MiB; prompts 42-44 t/s (512: 40-42 t/s; with the KV cache on the GPU, only 512 fit: 50 t/s).
+max-num-batched-tokens: 1024
 max-num-seqs: 1
 enable-prefix-caching: true
 reasoning-parser: qwen3

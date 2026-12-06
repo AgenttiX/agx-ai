@@ -72,6 +72,12 @@ What has given the largest gains, roughly in order:
   (`cpu-offload-params: [embed_tokens]` with UVA; hyperqwen `EMBED_UVA=1`, flash-next `QWEN38_EMBED_UVA=1`: -1.18 GiB
   without a measurable speed cost). The usual int4 checkpoints of Qwen3.8-27B keep 2.4 GiB of BF16 embedding and
   lm_head, ~100k tokens of context on the RTX 3090.
+- **The KV cache in pinned RAM** (`additional-config: {"kv_cache_host": true}`, `vllm.patch`, 2026-12-06): the GPU
+  reads and writes it over PCIe (UVA). Only for attention that reads a small part of the cache per token: Qwen4's QSA
+  (2048 selected keys, an indexer over a quarter of the tokens) plus fixed-size Gated DeltaNet states. Qwen4-35B-A3B
+  on the MX150 (PCIe 3.0 x4): 131072 tokens instead of 8192, the VRAM peak independent of the context (1800 MiB at
+  32k and at 129.5k tokens), generation 17-20 % slower (chat 8.6-9.1 vs. 10.9 t/s; 8.1-8.3 / 7.7-7.8 / 7.2 t/s at
+  6.4k / 32k / 100k tokens), the retrieval within the noise floor. Dense attention would read the whole cache over PCIe every token.
 
 ## KV cache dtype and attention backend
 
@@ -1129,10 +1135,12 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
     padded to 320.
   - **The PLE table read from the disk** (`engram-config: {"disk_offload": true}`, FP16 in the file); the n-gram rows
     stay in the page cache.
-  - The context is small because of the weights on the GPU (1.32 GiB, 0.25 more than Qwen3.6) and the prefill
-    activations of the 4 hyper-connection streams (1024-token chunks ran out of memory): 215 MB of KV hold 8673
-    tokens (FP8 QSA cache and FP16 indexer keys, ~12.6 KB per token, plus the Gated DeltaNet states). llama.cpp holds
-    41984 tokens of the same model in the same 2 GB.
+  - On the GPU, the KV cache got little next to the weights (1.32 GiB, 0.25 more than Qwen3.6) and the prefill
+    activations of the 4 hyper-connection streams (1024-token chunks ran out of memory): 215 MB held 8673 tokens (FP8
+    QSA cache and FP16 indexer keys, ~12 KB per token, plus the Gated DeltaNet states), against llama.cpp's 41984.
+  - **The KV cache in pinned RAM** (2026-12-06, see Freeing VRAM): **131072 tokens** in 1.7 GB of RAM, 1024-token
+    chunks (the activations got the KV cache's VRAM), chat 8.6-9.1 t/s, 7.2 t/s at 100k tokens, prompts 42-45 t/s
+    (a 129.5k-token prompt in 51 min).
 
 ## Intel iGPU without XMX (Meteor Lake)
 
@@ -1171,8 +1179,8 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   experts for decode, async scheduling: chat 16.3-17.0 vs. 6.2-7.9 t/s; prompt processing 4x; 86k vs. 74k tokens),
   generation on the 2 GB MX150 (Pascal; 26B-A4B with CPU experts: 11.1 vs. 7.4 t/s, chat 10.1 vs. 5.4; E2B with MTP:
   chat 33.6 vs. 26.6 t/s, twice the context and, with fast prefill, as fast prompts; Qwen3.6-35B-A3B with CPU
-  experts: chat 13.0-13.1 vs. 7.2 t/s, prompts 1.0-1.25x, the same 24576 tokens; Qwen4-35B-A3B: chat 10.9 vs. 5.7-5.9
-  t/s, but prompts 49-50 vs. 60 t/s and 8192 vs. 41984 tokens, so llama.cpp is the T480's default for it), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
+  experts: chat 13.0-13.1 vs. 7.2 t/s, prompts 1.0-1.25x, the same 24576 tokens; Qwen4-35B-A3B with the KV cache in RAM:
+  chat 8.6-9.1 vs. 5.7-5.9 t/s and 131072 vs. 41984 tokens, but prompts 42-45 vs. 60 t/s), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
   conversations (CPU KV offloading), Qwen4-35B-A3B on the RTX 3090 (chat 205 vs 103 t/s, prompts 7300-7980 vs
   1750-2440 t/s, 129024 vs 262144 tokens of context; with 262144 tokens too, chat 188 t/s, prompts 7260-8060 t/s,

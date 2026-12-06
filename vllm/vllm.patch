@@ -2110,6 +2110,52 @@ diff -ruN a/v1/core/kv_cache_planning.py b/v1/core/kv_cache_planning.py
              else:
                  raise NotImplementedError(
                      f"Layer {layer_name}: page size is not divisible by the "
+diff -ruN a/v1/worker/gpu/attn_utils.py b/v1/worker/gpu/attn_utils.py
+--- a/v1/worker/gpu/attn_utils.py
++++ b/v1/worker/gpu/attn_utils.py
+@@ -402,6 +402,21 @@
+     return None
+ 
+ 
++def _allocate_host_kv_cache_buffer(size: int) -> torch.Tensor:
++    """A zeroed KV cache buffer in pinned host memory, viewed from the GPU."""
++    from vllm.utils.torch_utils import (
++        empty_pinned,
++        get_accelerator_view_from_cpu_tensor,
++    )
++
++    host = empty_pinned((size,), torch.int8)
++    host.zero_()
++    logger.info(
++        "KV cache of %.2f GiB in pinned host memory (kv_cache_host)", size / 2**30
++    )
++    return get_accelerator_view_from_cpu_tensor(host)
++
++
+ def init_kv_cache(
+     forward_context: dict[str, Any],
+     kv_cache_config: KVCacheConfig,
+@@ -414,6 +429,20 @@
+     attn_groups: Iterable[AttentionGroup] = (),
+     allocate: Callable[[int], torch.Tensor] | None = None,
+ ) -> dict[str, Any]:
++    additional = vllm_config.additional_config
++    if (
++        allocate is None
++        and isinstance(additional, dict)
++        and additional.get("kv_cache_host")
++        and current_platform.is_cuda()
++    ):
++        # agx-ai patch: the KV cache in pinned host memory, which the GPU reads
++        # and writes over PCIe (UVA), for GPUs too small for the KV cache next
++        # to the weights (additional-config: {"kv_cache_host": true}). Useful
++        # for sparse attention (Qwen4's QSA reads only the selected keys) and
++        # small recurrent states; each decode step moves the whole Gated
++        # DeltaNet state of a hybrid model over PCIe.
++        allocate = _allocate_host_kv_cache_buffer
+     allocation_context = kv_cache_allocation_context or nullcontext()
+     with allocation_context:
+         if vllm_config.attention_config.hisparse_config is not None:
 diff -ruN a/v1/worker/gpu/mm/encoder_runner.py b/v1/worker/gpu/mm/encoder_runner.py
 --- a/v1/worker/gpu/mm/encoder_runner.py
 +++ b/v1/worker/gpu/mm/encoder_runner.py
