@@ -1,6 +1,6 @@
 # vLLM on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) under Docker Desktop with WSL 2 on Windows.
-# See README.md for the configurations and results: Gemma 4 E4B QAT (the default), E2B QAT or 26B-A4B QAT (experts in
-# RAM; needs nearly all RAM of the WSL 2 VM), selected below.
+# See README.md for the configurations and results: Gemma 4 E4B QAT (the default), E2B QAT, 26B-A4B QAT or
+# Qwen4-35B-A3B (experts in RAM; need nearly all RAM of the WSL 2 VM), selected below.
 # The same port as ../llama-cpp-t550 (9931): only one of the two fits on the GPU at a time.
 # The API key is the one of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with both.
@@ -33,6 +33,15 @@ services:
       # (README.md#prefills-split-between-the-gpu-and-the-cpu).
       VLLM_DP4A_CPU_MOE: "1"
       VLLM_DP4A_CPU_MOE_THREADS: "8"
+      # Qwen4-35B-A3B: at most 13.5 GiB of the weights in RAM pinned, the rest of its experts in pageable RAM: Windows
+      # lets the WSL 2 VM pin only ~15 GiB in all, less than its experts (16.9 GiB; README.md#pinned-ram-under-windows).
+      # Below the other configurations' pinned RAM (26B-A4B: 12.6 GiB).
+      VLLM_UVA_PIN_MAX_GB: "13.5"
+      # Qwen4-35B-A3B: the prefill of the Gated DeltaNet layers as a recurrence on the CUDA cores instead of FLA's
+      # chunked Triton kernels, whose tl.dot has no tensor cores to run on here (../vllm/README.md): pp4096 150
+      # instead of 134 t/s, 166 MiB less VRAM at the peak, and ready after 416 instead of 683 s (Triton autotuning).
+      # Other models have no Gated DeltaNet layers.
+      VLLM_GDN_RECURRENT_PREFILL: "1"
       # Attention over the int8 KV cache on CUDA cores instead of Triton's tensor-core instructions: 4-20 times as fast.
       VLLM_CUDA_CORE_ATTN: "1"
       # The kernels are compiled on the first start (~2.5 min) and kept in the cache volume.
@@ -80,6 +89,7 @@ services:
       - ./config-gemma-4-e4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-e2b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro
     deploy:
       resources:
         reservations:

@@ -1085,6 +1085,24 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   of 1024 instead of 2048 tokens gave 109k instead of 87k tokens of KV cache, but prompts 25 % slower (281 vs. 378
   t/s); kept at 2048, the alternative commented out. Not worth caching repacked experts on disk either: the repack
   takes ~15 s of a 218-s start.
+- **Qwen4-35B-A3B on 4 GB under Windows** (2026-12-06, `../vllm-t550/README.md#qwen4-35b-a3b-2026-12-06`):
+  - **Windows caps the pinned RAM of the WSL 2 VM at ~15 GiB** (15 GiB pinned, 16 GiB failed, with 24 GB in the VM):
+    less than Qwen4's int4 experts (16.9 GiB). `VLLM_UVA_PIN_MAX_GB=13.5` leaves the last layers' experts (9 of 40)
+    in pageable RAM; decode computes them on the CPU like the pinned ones, and prefill copies them to the GPU in groups
+    of 32 experts (pageable copies are synchronous, so they are not overlapped).
+  - **Quantize what runs as a plain FP16 GEMM on a GPU without tensor cores**: the hyper-connection projections in
+    BF16 took ~12 % of a prefill through cuBLAS (0.4 TFLOPS); in int4 on the dp4a kernel, prompts 1.25 times as fast,
+    chat 14.5 instead of 11.2-13.6 t/s and 570 MiB less VRAM, which went to the KV cache (106496 instead of 32768
+    tokens). At a measured cost: the mean KLD against BF16 is 1.4 times the noise floor at 6k tokens, 6 times at 24k,
+    the retrieval score the same.
+  - **The Gated DeltaNet prefill as a recurrence on Turing too** (`VLLM_GDN_RECURRENT_PREFILL=1`): pp 4096 150 vs. 134
+    t/s, 166 MiB less VRAM at the peak and ready after 416 instead of 683 s against FLA's chunked kernels.
+  - **Smaller prefill chunks did not lower the VRAM peak** here: chunks of 1024 tokens peaked at 3837-3891 MiB, 2048 at
+    3509-3699 MiB, so the chunks stay at 2048 (also faster, as each chunk copies all experts).
+  - **Profile Triton kernels with their real shapes on the target GPU**: the QSA prefill kernel's default of one warp
+    per program spilled on Turing and took 70 % of a prefill; 8 warps: 5.7 times as fast, prompts +37 %.
+  - **The n-gram (PLE) table on the SSD**: kept FP8 (20.5 GB) in the checkpoint in the Docker volume (ext4) and read
+    per step (`engram-config: {"disk_offload": true}`); it fits in neither the VRAM nor the RAM.
 
 ## Pascal, 2 GB (MX150)
 

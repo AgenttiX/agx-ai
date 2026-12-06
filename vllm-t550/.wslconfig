@@ -5,5 +5,8 @@
 # (the experts, the embedding and the vision tower; pinned memory cannot be swapped), which left too little for the rest
 # of the VM (README.md#vision-for-gemma-4-26b-a4b-2026-12-04). The VM takes this memory only as it needs it, but while
 # 26B-A4B runs, Windows has 13.7 GiB left: close the large apps first (../llama-cpp-t550/free-ram.ps1).
+# Qwen4-35B-A3B keeps 16.9 GiB of int4 experts in RAM (13.5 GiB of them pinned) and uses ~20.4 GiB of the VM, so 24 GB
+# since 2026-12-06 (18 GB before, enough for Gemma 4); while it runs, Windows has ~8 GB left
+# (README.md#qwen4-35b-a3b-2026-12-06).
 [wsl2]
-memory=18GB
+memory=24GB

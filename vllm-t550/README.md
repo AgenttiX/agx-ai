@@ -4,11 +4,12 @@
 > In Windows, set **Settings -> System -> Power mode** to **Best performance**. It raises the GPU power limit from
 > 20 W to 30 W, and lets the CPU raise its frequencies and fan speed properly.
 
-vLLM configurations for Gemma 4 E4B, E2B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) under
-Docker Desktop with WSL 2 on Windows: [`docker-compose.yml`](docker-compose.yml) with
+vLLM configurations for Gemma 4 E4B, E2B and 26B-A4B QAT and Qwen4-35B-A3B on the NVIDIA T550 Laptop GPU (4 GB,
+Turing TU117) under Docker Desktop with WSL 2 on Windows: [`docker-compose.yml`](docker-compose.yml) with
 [`config-gemma-4-e4b-qat.yaml`](config-gemma-4-e4b-qat.yaml) (the default),
-[`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml) or
-[`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) (MoE experts in RAM), selected with its volume
+[`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml),
+[`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) or
+[`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml) (MoE experts in RAM), selected with its volume
 line. The image is
 [`../vllm`](../vllm/README.md)'s, whose `vllm.patch` has the Turing and Gemma 4 changes these need, including
 [CUDA-core kernels](#cuda-core-kernels-2026-11-27) for the int4 linear layers and the attention, written for this GPU.
@@ -27,7 +28,9 @@ images too ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)) and since 2026-12-0
 ([`.wslconfig`](.wslconfig)). E2B and E4B take images, video and audio since 2026-12-02 (E2B with its vision and
 audio towers on the GPU, E4B with their weights in RAM; [below](#images-video-and-audio-2026-12-02)), and since
 2026-12-04 with the towers on the CUDA cores, an image of 1280x960 in 0.9-1.5 s to the first token (llama.cpp with
-E2B: 6.0 s). llama.cpp remains the choice for Qwen3.5, and it starts in seconds instead of 2.5-3 minutes.
+E2B: 6.0 s). **Qwen4-35B-A3B** runs too since 2026-12-06, with its experts in RAM, its n-gram table on the SSD and
+106496 tokens of context: chat 14.5 t/s, prompts 105-146 t/s ([below](#qwen4-35b-a3b-2026-12-06)). llama.cpp remains
+the choice for Qwen3.5, and it starts in seconds instead of 2.5-3 minutes.
 
 ## Summary (2026-12-06)
 
@@ -41,6 +44,7 @@ the realistic generation speed with MTP.
 | Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 3, fast prefill, vision and audio towers in RAM on the CUDA cores (2026-12-06) | 71680 | 3831 MiB | 4.2 GiB | **50.9-52.5 / 41.0-41.1 / - / 29.3-30.1** t/s | **708-717 / 589-609 / - / 442** t/s | The default. 3 drafts instead of 2 since 2026-12-06: chat 6-9 % faster, the rest within the variation (A/B in a warm laptop; [below](#drafts-for-e4b-and-context-for-26b-a4b-2026-12-06)); with 2 drafts earlier that day: 48.6-50.0 / 41.3-42.4 / 36.9-38.4 / 29.9-31.6 and 707-757 / 621-659 / 546-581 / 443-469 t/s, 3817 MiB. Images (1280x960: 1.47 s to the first token with the half2 GEMM of the towers, 1.5-1.7 s before; [below](#the-half2-gemm-for-all-towers-2026-12-06)), audio (6 s in 1.4-1.9 s) and video (4 s in 5.3-7.1 s) ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)). 71680 tokens with 0.64 GB of KV (2026-12-06, three runs; [below](#more-context-for-e4b-and-the-kernels-2026-12-06)); with 69632 tokens (0.63 GB) on 2026-12-05: 49.7 / 42.4 / 38.1 / 31.5 and 751 / 651 / 569 / 463 t/s, 3811 MiB, within the variation. vLLM's adaptive verification with 3 drafts: chat 4 % faster, prompts and long contexts slower ([below](#adaptive-verification-2026-12-06)). 69632 tokens with prefill chunks of 256 tokens and the towers' outputs in RAM ([below](#prefill-chunks-and-startup-2026-12-05), [below](#vram-after-images-2026-12-05)); with chunks of 512 tokens and 67584 tokens, prompts 2-3 % faster: 49.3 / 40.8 / 39.4 / 31.7 and 778 / 670 / 587 / 474 t/s, 3825 MiB. The two-block KV loads of the attention (2026-12-05, [below](#two-block-kv-loads-of-the-attention-2026-12-05)): prompts 7 % and generation at long contexts 4-5 % faster (A/B). Earlier on 2026-12-05 (67584 tokens): 48.2 / 38.9 / 37.3 / 28.9 and 681-705 / 586-605 / 511-529 / 408-421 t/s. On 2026-12-04 (65536 tokens, 3813 MiB): 47.9-48.8 / 39.1 / 34.5 / 27.5 (60k) and 698-727 / 600-611 / 519 / 422 (60k) t/s; generation with drafted tokens at long contexts is faster since 2026-12-05 ([below](#decode-steps-with-drafted-tokens-2026-12-05)), prompts within the run-to-run variation. With the dp4a P V of the prefill attention (2026-12-03): prompts 5-8 % faster (A/B with 69632 tokens: 741 / 623 / 543 / 430 vs. 682-704 / 576-586 / 500-507 / 400-403 t/s). On 2026-12-02 (69632 tokens, towers through cuBLAS): 43.4-45.1 / 36.3 / 33.3 / 25.9 and 683 / 548 / 458 / 338 t/s. Text only (`language-model-only`): 48.6 / 37.8 / 32.3 / 25.4 and 706 / 557 / 463 / 349 t/s, 3805 MiB. The fast prefill of the KV-shared layers: prompts 1.6-1.7 times as fast, generation within the noise ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); the earlier run without it: 47.4 / 38.7 / 34.0 / 27.4 and 438 / 345 / 288 / 217 t/s, 3860 MiB). **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill, vision and audio towers on the GPU on the CUDA cores (2026-12-05) | 131072 (the model's maximum) | 3519 MiB | 2.6 GiB | **76.8 / 64.6 / 52.8 / 49.9** t/s | **2760 / 2064 / 1041 / 1116** t/s | Images (1280x960: 0.93 s to the first token with the half2 GEMM of the towers since 2026-12-06 ([below](#the-half2-gemm-for-all-towers-2026-12-06)), 1.2 s before, 3.0-3.2 s through cuBLAS, llama.cpp 6.0 s), audio (0.9-1.1 s) and video (3.7-5.3 s) with the same context ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)); at 32k from 2026-12-02. The two-block KV loads of the attention (2026-12-05, [below](#two-block-kv-loads-of-the-attention-2026-12-05)): prompts 6-14 % faster. Earlier on 2026-12-05: 77.2 / 65.6 / - / 47.8 and 2608 / 1920 / - / 981 t/s. On 2026-12-04: 76.0 / 64.6-64.7 / - / 46.7 and 2568-2634 / 1886-1952 / - / 964-977 t/s. The vision and audio towers cost no measurable prompt speed ([below](#prompts-with-the-towers-2026-12-05)). The dp4a P V of the prefill attention and the drafter only where it drafts (2026-12-03): prompts 1-3 % and ~7 % faster. On 2026-12-02: 75.6-81.1 / 58.5 / 52.8 / 39.1 and 2251-2326 / 1449 / 1041 / 661 t/s (text only, `language-model-only`: 83.0 / 62.1 / 47.4 / 40.0 and 2377 / 1504 / 1064 / 671 t/s, 2571 MiB). The fast prefill of the KV-shared layers: prompts 2.4-2.9 times as fast, generation within the noise, the same quality ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); without it: 77.8 / 62.1 / 49.6 / 38.2 and 781 / 549 / 411 / 275 t/s). The int4 lm_head: ~5 % faster generation at short contexts, 206 MiB less VRAM, the same quality ([below](#int4-lm_head-for-e2b-2026-12-02)). **Faster than llama.cpp** (same context, natively: chat 67.3, 51.5 / 41.5 / 30.5 t/s, pp 835 / 606 / 451 / 294 t/s), and since 2026-12-02 with images, video and audio too ([`../llama-cpp-t550`](../llama-cpp-t550/README.md#gemma-4-e2b-qat-2026-12-02): images only). With the int8 lm_head (exllama) in the same session: 74.2 / 58.9 / 49.9 / 39.0 and 846 / 590 / 443 / 291 t/s; v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling, vision tower in RAM on the CUDA cores (2026-12-05) | 86016 | 3395 MiB | 12.6 GiB | **13.5-14.3 / 14.1 / 12.7 / 12.9** t/s | **387 / 323 / 265 / 218** t/s | Images (1280x960: 5.4 s to the first token with the half2 GEMM of the towers since 2026-12-06, equally correct answers ([below](#the-half2-gemm-for-all-towers-2026-12-06)), 5.8 s before, 6.3-6.5 s on 2026-12-04; [below](#vision-for-gemma-4-26b-a4b-2026-12-04), [below](#tower-attention-and-half2-gemm-2026-12-05)) and videos of up to 24 frames (4 s in 17.5-20.5 s; [below](#video-for-gemma-4-26b-a4b-2026-12-05)) with the same context, in the WSL 2 VM's 18 GB of [`.wslconfig`](.wslconfig). The two-block KV loads of the attention (2026-12-05, [below](#two-block-kv-loads-of-the-attention-2026-12-05)): prompts 3-7 % faster (chat 13.5-14.3 t/s in two runs of the day, within the variation). On 2026-12-04: 14.4-14.6 / 13.0-14.4 / 12.7 / 12.9 and 373-392 / 309-312 / 265 / 201-203 t/s, 3409 MiB. Text only in the same session: 14.2 / 13.8 and 370 / 295 t/s; the lower generation than on 2026-11-30 (16.3-17.6 / 15.9-16.0 / 15.5 / 13.7 and 374-385 / 289-297 / 235 / 172 t/s, 3905 MiB) came with the text-only configuration too (the CPU at 82-84 °C). Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe, prefills of up to 512 tokens split between the GPU and the CPU (first token after 0.2-2.4 instead of 0.5-2.6 s, [below](#prefills-split-between-the-gpu-and-the-cpu)); up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
+| Qwen4-35B-A3B, int4 (group 32) from the official FP8 checkpoint, int4 hyper-connections, experts in RAM (9 of 40 layers pageable), PLE table on the SSD, FP8 KV cache, no MTP (2026-12-06) | 106496 | 3699 MiB | 13.5 GiB (+3.8 GiB pageable) | **14.5 / 13.8 / 13.9 / 11.1 (94k)** t/s | **146 / 105 / 123 / 113 (94k)** t/s | [Below](#qwen4-35b-a3b-2026-12-06). Needs the WSL 2 VM's 24 GB of [`.wslconfig`](.wslconfig) (~20.4 GiB used) and `VLLM_UVA_PIN_MAX_GB` (Windows pins only ~15 GiB). Text only. The QSA prefill with 8 warps on Turing and the int4 hyper-connections made prompts 1.8 times as fast as the first run (80 t/s) and freed the VRAM for 106496 instead of 32768 tokens; the int4 hyper-connections cost measurable quality at long contexts (mean KLD 6 times the noise floor at 24k tokens, the same retrieval score; [below](#quality-of-the-int4-hyper-connections)). On the T480 (MX150, KV cache in RAM): 8.6-9.1 t/s and 44-45 t/s |
 | 26B-A4B without async scheduling | 106496 | 3905 MiB | 11.6 GiB | 15.1 / 14.5 / 14.0 / 13.1 t/s | 361-386 / 277-299 / 229 / 168-182 t/s | 20k tokens more context for ~10 % slower generation ([below](#async-scheduling)); commented-out lines in the configuration |
 | 26B-A4B with the experts copied over PCIe for decode too | 98304 | 3691 MiB | 11.6 GiB | 5.2 / 5.2 / 5.2 / 4.9 t/s | 359 / 270 / 210 / 146 t/s | PCIe-bound |
 | E4B before the CUDA-core kernels (exllama, Triton attention) | 30720 | 3859 MiB | 3.3 GiB | 25.8 / 11.5 / 9.0 (28k) / - t/s | 115 / 68 / 50 (28k) / - t/s | |
@@ -58,7 +62,7 @@ same as with the GPU kernels, and those of vLLM and llama.cpp agree within the n
 |---|---|
 | OS | Windows 11 25H2 (build 26200), Docker Desktop (CLI plugin 4.100.1, engine 29.9.3) with the WSL 2 backend (WSL 3.0.5, kernel 6.18) |
 | CPU | Intel Core i7-1260P (Alder Lake, 4 performance + 8 efficiency cores, 16 threads) |
-| RAM | 32 GB DDR4-3200 (2 x 16 GB SO-DIMM, dual channel); the WSL 2 VM gets 17.6 GiB of it with [`.wslconfig`](.wslconfig) (`memory=18GB`; 15.5 GiB by default) |
+| RAM | 32 GB DDR4-3200 (2 x 16 GB SO-DIMM, dual channel); the WSL 2 VM gets up to 23.5 GiB of it with [`.wslconfig`](.wslconfig) (`memory=24GB` since 2026-12-06 for Qwen4-35B-A3B, 23.5 GiB; `memory=18GB` before; 15.5 GiB by default) |
 | NPU | none |
 | iGPU | Intel Iris Xe Graphics (96 EU, shares the system RAM), drives the display |
 | dGPU | NVIDIA T550 Laptop GPU: Turing TU117 (sm_75, no tensor cores), 4 GB GDDR6 (64-bit, 96 GB/s), PCIe link x4 (gen 4), driver 596.52 (CUDA 13.2) |
@@ -230,6 +234,101 @@ The dp4a kernel needs no dequantization scratch, which left ~100 MB more for the
 All 88 answers of the CUDA-core kernels are identical to the reference's, with a mean KL divergence of 0.00026
 (median 1e-6, max 0.018) over the 621 answer tokens and no top-token flips. The retrieval at 32k tokens took 294 s
 instead of 1472 s.
+
+## Qwen4-35B-A3B (2026-12-06)
+
+[`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml): Qwen4-35B-A3B with its int4 experts in RAM, its n-gram
+(PLE) table on the SSD and **106496 tokens of context** in 1.3 GB of FP8 KV cache on the GPU. It needs the WSL 2 VM's
+24 GB of [`.wslconfig`](.wslconfig) (~20.4 GiB used; Windows keeps ~8 GB), and `vllm.patch` of 2026-12-06. The
+decode computes the selected experts on the CPU and the prefill copies them over PCIe, as for
+[26B-A4B](#gemma-4-26b-a4b-qat-2026-11-28).
+
+| Qwen4-35B-A3B | Context (KV cache) | Peak VRAM | Chat | tg at 16k / 32k / 64k / 94k | pp 4096 / at 16k / 32k / 64k / 94k |
+|---|---|---|---|---|---|
+| First run: the QSA prefill with 1 warp, BF16 hyper-connections | 32768 (0.5 GB) | 3575 MiB | 13.6 t/s | 13.4 / - / - / - t/s | 80 / 60 t/s |
+| The QSA prefill with 8 warps | 32768 (0.5 GB) | 3575 MiB | 11.2 t/s | 11.1 / - / - / - t/s | 109 / 83 t/s |
+| int4 hyper-connections | 32768 (0.5 GB) | 3005 MiB | 14.5 t/s | 13.3 / - / - / - t/s | 136 / 112 t/s |
+| The same, more KV cache | 65536 (1.0 GB: 78643 tokens) | 3401 MiB | 13.9 t/s | 14.1 / 13.1 / 8.7 (60k) / - t/s | 147 / 113 / 125 / 111 (60k) t/s |
+| **The configuration** (measured with 98304) | **106496** (1.3 GB: 107151 tokens) | **3699 MiB** | **14.5 t/s** | 13.8 / 13.9 / 11.6 / 11.1 t/s | 146 / 105 / 123 / 115 / 113 t/s |
+
+The chat of the second row was lower than in the runs before and after it, which the change could not cause (it is in
+the prefill of more than 2048 tokens only): run-to-run variation. The prompts of up to 94k tokens are about as fast as
+4096 tokens, as QSA attends to at most 2048 selected keys per query and the Gated DeltaNet layers do not grow with the
+context; at 94k tokens, the first token takes 14 minutes.
+
+llama.cpp has not been tried with Qwen4 on this laptop. On the T480 (Pascal, 2 GB,
+[`../vllm-t480`](../vllm-t480/README.md)), vLLM generates the same model at 8.6-9.1 t/s and processes prompts at
+44-45 t/s, with its KV cache in RAM.
+
+### Pinned RAM under Windows
+
+The experts in int4 take 16.9 GiB (0.42 GiB per layer), but Windows lets the WSL 2 VM pin only ~15 GiB in all:
+15 GiB of pinned memory worked and 16 GiB failed, even with the VM's 24 GB. `vllm.patch` adds `VLLM_UVA_PIN_MAX_GB`
+(13.5 in [`docker-compose.yml`](docker-compose.yml)): the UVA offloader pins the modules up to that budget, and keeps
+the rest, here the experts of the last 9 of the 40 layers, as CPU tensors in pageable RAM. The dp4a MoE handles both:
+
+- Decode (and prefills of up to `VLLM_DP4A_PAGEABLE_GPU_MIN_TOKENS` tokens, default 256) computes the selected
+  experts on the CPU, which reads pageable RAM as fast as pinned.
+- Larger prefills copy a pageable layer's experts to the GPU in groups of 32 experts into two shared buffers (the
+  copies are synchronous, so not overlapped with the GEMMs) and add up the groups' results in FP32. Against the GEMM
+  with all experts on the GPU: at most 0.0005 apart for values up to 2.2. The first runs computed the pageable layers'
+  prefill on the CPU instead: pp 4096 72 instead of 80 t/s.
+
+### The Qwen4 checkpoint
+
+[`../agx_ai/vllm/quantize_qwen4_dp4a.py`](../agx_ai/vllm/quantize_qwen4_dp4a.py) builds it from the official
+`Qwen/Qwen4-35B-A3B-FP8` (60 GB, the routed experts in FP8 blocks of 128 x 128, the rest BF16), without calibration:
+int4 with group size 32 and the scale of least squared error per group for the experts (dequantized from FP8), the
+attention, Gated DeltaNet, shared-expert and hyper-connection projections, the lm_head and the embedding; the PLE
+table stays FP8 (20.5 GB). The result (39 GiB) is written into the Docker volume `vllm-t550-models`, as vLLM reads the
+PLE table's rows at random while serving (`engram-config: {"disk_offload": true}`), which would be slow over the 9P
+bind mount of Windows (the command is in the script). It takes 1.35 GiB of VRAM: the dense projections, the shared
+experts, the routers, the QSA indexer and the int4 lm_head.
+
+The T480's checkpoint is processreap's GPTQ (with calibration) regrouped to group 32
+([`../agx_ai/vllm/convert_qwen4_gptq_dp4a.py`](../agx_ai/vllm/convert_qwen4_gptq_dp4a.py)), with its PLE table in
+FP16 (41 GB). This one keeps the PLE table in FP8 as Qwen ships it, which halves its disk reads and its size; the two
+checkpoints were not compared for quality.
+
+### Prefill on Turing
+
+A profile of a 2k-token prefill (the torch profiler) had the QSA prefill kernel at 70 % of the time: its Triton
+default of one warp per program (16 query rows x 256 dimensions) spilled registers on Turing. With 8 warps on sm_75
+(`nvidia/ops/qsa.py` in `vllm.patch`), a 2048-token chunk over 2048 selected keys took 0.42 instead of 2.38 s, with
+identical outputs (`BLOCK_N` 16 with 4 warps: 0.40 s, but a relative error of 5e-4): prompts 37 % faster. The QSA and
+indexer kernels' larger tiles also needed more shared memory (72-160 KiB) than Turing's 64 KiB per block, so
+`vllm.patch` gives the smaller tiles of Pascal to all GPUs older than sm_80.
+
+The next largest part, ~12 % of the prefill, were cuBLAS's FP16 GEMMs of the hyper-connection projections, which the
+first checkpoint kept in BF16 (0.65 GiB; ~0.4 TFLOPS without tensor cores). In int4 on the dp4a kernel (0.18 GiB):
+prompts 1.25 times as fast, chat 14.5 t/s, and 570 MiB less VRAM, which went to the KV cache (the quality is
+[below](#quality-of-the-int4-hyper-connections)).
+
+The Gated DeltaNet prefill as a recurrence on the CUDA cores (`VLLM_GDN_RECURRENT_PREFILL=1`, as on the T480) against
+FLA's chunked Triton kernels, A/B with the configuration: pp 4096 150 vs. 134 t/s, at 16k 109 vs. 105 t/s, peak 3635
+vs. 3801 MiB, and ready after 416 vs. 683 s.
+
+### Quality of the int4 hyper-connections
+
+`quality_http.py --tests retrieval --depth 6000 24000 --logprobs 20` (7373 and 25371 tokens of context), against the
+same checkpoint with the hyper-connection projections of the FP8 checkpoint restored in BF16 (a copy with the other
+shards linked; 32768 tokens and 0.5 GB of KV cache, as more does not fit). The noise floor is a lossless change of the
+configuration, prefill chunks of 1024 instead of 2048 tokens (the same change with the BF16 reference went past the
+VRAM limit, 3891 MiB, in its first prefill):
+
+| Variant | Retrieval | Answers identical | Mean KLD (6k / 24k) | 99 % KLD | Top-token flips | Peak VRAM |
+|---|---|---|---|---|---|---|
+| BF16 hyper-connections (reference) | 78/88 (63/64 single, 15/24 two-step) | | | | | 3509 MiB |
+| **int4 hyper-connections (the configuration)** | 77/88 (63/64, 14/24) | 71/88 | 0.144 (0.050 / 0.248) | 4.71 | 17 of 499 | 3635 MiB |
+| The configuration with chunks of 1024, against it (noise floor) | 80/88 (64/64, 16/24) | 78/88 | 0.038 (0.035 / 0.042) | 1.35 | 10 of 538 | 3839 MiB |
+
+The int4 hyper-connections cost measurable quality at long contexts: the mean KLD is 1.4 times the noise floor at 6k
+tokens but 6 times at 24k, with 7 more top tokens changed; the retrieval score is within the noise (77 vs. 78 and
+80). They stay in the configuration, as the alternative costs more: in BF16 (0.65 GiB of VRAM), only 32768 tokens of
+context fit, prompts are 1.25 times slower and chat 6-23 % slower ([above](#prefill-on-turing)). The T480 measured
+1.4 times its noise floor for the same change at 7k tokens ([`../vllm-t480`](../vllm-t480/README.md#quality-1)).
+Not tried: int8 hyper-connections (0.16 GiB more VRAM than int4). The pageable experts' prefill on the GPU is in all
+three runs (it was 0.0005 apart from the full-tensor GEMM, above).
 
 ## Drafts for E4B and context for 26B-A4B (2026-12-06)
 

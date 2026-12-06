@@ -9,6 +9,7 @@ fused_moe/oracle/int_wna16.py; the activations are quantized to int8 per block o
 use tensor-core instructions (mma.sync), which run at ~0.4 TFLOPS on the TU117; dp4a runs at ~11 TOPS.
 """
 
+import os
 from typing import ClassVar
 
 import torch
@@ -36,6 +37,10 @@ from vllm.model_executor.layers.quantization.utils.quant_utils import QuantKey, 
 from vllm.platforms import current_platform
 
 _ACT = {MoEActivation.SILU: 0, MoEActivation.GELU: 1, MoEActivation.GELU_TANH: 2}
+# Experts in pageable host memory (past VLLM_UVA_PIN_MAX_GB): batches of more tokens than this are computed on the GPU,
+# the experts copied over in groups of _PAGEABLE_GROUP; smaller ones on the CPU.
+_PAGEABLE_GPU_MIN_TOKENS = int(os.environ.get("VLLM_DP4A_PAGEABLE_GPU_MIN_TOKENS", "256"))
+_PAGEABLE_GROUP = 32
 
 
 class Dp4aWNA16Experts(TritonWNA16Experts):
@@ -58,6 +63,8 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
     _host_experts: ClassVar[dict[int, bool]] = {}
 
     def _experts_in_host_memory(self, w: torch.Tensor) -> bool:
+        if w.device.type == "cpu":  # pageable host memory (VLLM_UVA_PIN_MAX_GB, offloader/uva.py)
+            return True
         ptr = w.data_ptr()
         if ptr not in self._host_experts:
             self._host_experts[ptr] = is_host_memory(w)
@@ -121,6 +128,14 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
         if global_num_experts == -1:
             global_num_experts = E
         host = self._experts_in_host_memory(w1)
+        if w1.device.type == "cpu":
+            if M > _PAGEABLE_GPU_MIN_TOKENS and not torch.cuda.is_current_stream_capturing():
+                self._apply_pageable_gpu(output, hidden_states, w1, w2, topk_weights, topk_ids, activation,
+                                         workspace13, workspace2, apply_router_weight_on_input, expert_map)
+            else:
+                self._apply_pageable(output, hidden_states, w1, w2, topk_weights, topk_ids, activation,
+                                     apply_router_weight_on_input, expert_map)
+            return
         if (
             CPU_MOE
             and host
@@ -171,6 +186,84 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
         dp4a_w4a8_moe(cache2, w2, self.w2_scale, acc, sorted_ids, expert_ids, num_post, tw, 1, block_size, top_k)
         output.copy_(acc)
 
+
+    def _apply_pageable(
+        self,
+        output: torch.Tensor,
+        hidden_states: torch.Tensor,
+        w1: torch.Tensor,
+        w2: torch.Tensor,
+        topk_weights: torch.Tensor,
+        topk_ids: torch.Tensor,
+        activation: MoEActivation,
+        apply_router_weight_on_input: bool,
+        expert_map: torch.Tensor | None,
+    ) -> None:
+        """Experts in pageable host memory (past VLLM_UVA_PIN_MAX_GB), which the GPU cannot read: all on the CPU.
+
+        Prefills in slices of at most VLLM_DP4A_CPU_MOE_MAX_TOKENS tokens, the extension's buffers.
+        """
+        assert CPU_MOE, "experts in pageable host memory (VLLM_UVA_PIN_MAX_GB) need VLLM_DP4A_CPU_MOE=1"
+        assert activation in _ACT and expert_map is None and not apply_router_weight_on_input
+        assert all(t.device.type == "cpu" for t in (w2, self.w1_scale, self.w2_scale)), "a layer partly pinned"
+        ids = topk_ids.to(torch.int32)
+        tw = topk_weights.float()
+        step = cpu_moe_max_tokens()
+        for a in range(0, hidden_states.shape[0], step):
+            dp4a_w4a8_moe_cpu(hidden_states[a : a + step].contiguous(), w1, self.w1_scale, w2, self.w2_scale,
+                              ids[a : a + step].contiguous(), tw[a : a + step].contiguous(), output[a : a + step],
+                              _ACT[activation])
+
+    _pageable_bufs: ClassVar[dict[tuple, list[list[torch.Tensor]]]] = {}
+
+    def _apply_pageable_gpu(
+        self,
+        output: torch.Tensor,
+        hidden_states: torch.Tensor,
+        w1: torch.Tensor,
+        w2: torch.Tensor,
+        topk_weights: torch.Tensor,
+        topk_ids: torch.Tensor,
+        activation: MoEActivation,
+        workspace13: torch.Tensor,
+        workspace2: torch.Tensor,
+        apply_router_weight_on_input: bool,
+        expert_map: torch.Tensor | None,
+    ) -> None:
+        """A prefill with the experts in pageable host memory: the GPU computes them in groups of _PAGEABLE_GROUP.
+
+        Each group is copied into one of two GPU buffers shared by all such layers (pageable copies, staged by the
+        driver), the expert ids shifted into the group and the other groups' slots past e_hi, which the GEMM skips.
+        """
+        assert expert_map is None and not apply_router_weight_on_input
+        E, M, N, K, top_k = self.moe_problem_size(hidden_states, w1, w2, topk_ids)
+        G = min(_PAGEABLE_GROUP, E)
+        dev = hidden_states.device
+        srcs = (w1, self.w1_scale, w2, self.w2_scale)
+        key = (*((tuple(t.shape[1:]), t.dtype) for t in srcs), G)
+        if key not in self._pageable_bufs:
+            self._pageable_bufs[key] = [
+                [torch.empty((G, *t.shape[1:]), dtype=t.dtype, device=dev) for t in srcs] for _ in range(2)
+            ]
+        bufs = self._pageable_bufs[key]
+        block_size = max(64, moe_block_size(M, top_k, G))  # the GEMM, which skips the experts from e_hi on
+        cache1 = _resize_cache(workspace2, (M * top_k, N))
+        cache2 = _resize_cache(workspace13, (M * top_k, self.adjust_N_for_activation(N, activation)))
+        acc = torch.zeros((M, K), dtype=torch.float32, device=dev)
+        tw = topk_weights.reshape(-1).float().contiguous()
+        for g, lo in enumerate(range(0, E, G)):
+            n = min(G, E - lo)
+            b = bufs[g % 2]
+            for dst, src in zip(b, srcs, strict=True):
+                dst[:n].copy_(src[lo : lo + n], non_blocking=True)
+            ids = topk_ids - lo
+            ids = torch.where((ids >= 0) & (ids < n), ids, G)
+            sorted_ids, expert_ids, num_post = moe_align_block_size(ids, block_size, G + 1, None)
+            dp4a_w4a8_moe(hidden_states, b[0], b[1], cache1, sorted_ids, expert_ids, num_post, None, top_k,
+                          block_size, 0, n)
+            self.activation(activation, cache2, cache1)
+            dp4a_w4a8_moe(cache2, b[2], b[3], acc, sorted_ids, expert_ids, num_post, tw, 1, block_size, top_k, n)
+        output.copy_(acc)
 
     def _apply_split(
         self,

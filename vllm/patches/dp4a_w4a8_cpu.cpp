@@ -550,13 +550,15 @@ struct Stats {
 Stats g_stats;
 
 const uint8_t* host_pointer(const torch::Tensor& t) {
+  // Pageable host memory (past VLLM_UVA_PIN_MAX_GB, offloader/uva.py of vllm.patch): a plain CPU tensor
+  if (t.is_cpu()) return static_cast<const uint8_t*>(t.data_ptr());
   const void* p = t.data_ptr();
   auto it = g_host_ptr.find(p);
   if (it != g_host_ptr.end()) return it->second;
   cudaPointerAttributes attr{};
   TORCH_CHECK(cudaPointerGetAttributes(&attr, p) == cudaSuccess && attr.type == cudaMemoryTypeHost &&
                   attr.hostPointer != nullptr,
-              "dp4a CPU MoE: the experts must be in pinned host memory (UVA offloading)");
+              "dp4a CPU MoE: the experts must be in host memory (UVA offloading)");
   const uint8_t* h = static_cast<const uint8_t*>(attr.hostPointer);
   g_host_ptr.emplace(p, h);
   return h;

@@ -583,7 +583,18 @@ diff -ruN a/model_executor/model_loader/utils.py b/model_executor/model_loader/u
          # Parameters already on target device are not touched
  
      try:
-@@ -252,12 +260,15 @@
+@@ -245,19 +253,25 @@
+         )
+         # Restore the CPU-resident parameters, ignoring new parameters.
+         for name, p in module.named_parameters():
+-            if name in cpu_params:
++            if name in cpu_params and getattr(p, "_vllm_host_pageable", False):
++                # agx-ai patch: past VLLM_UVA_PIN_MAX_GB (offloader/uva.py), pageable
++                p.data = p.data.to("cpu")
++            elif name in cpu_params:
+                 p.data = torch.empty_like(
+                     p.data, device="cpu", pin_memory=use_pin_memory
+                 ).copy_(p.data)
  
              # parameter is UVA offloaded, but was replaced with a new device tensor
              # re-offload it to CPU using UVA
@@ -1254,7 +1265,15 @@ diff -ruN a/model_executor/models/qwen3_next.py b/model_executor/models/qwen3_ne
 diff -ruN a/model_executor/offloader/uva.py b/model_executor/offloader/uva.py
 --- a/model_executor/offloader/uva.py
 +++ b/model_executor/offloader/uva.py
-@@ -15,7 +15,10 @@
+@@ -2,6 +2,7 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ """UVA-based CPU offloading using Unified Virtual Addressing."""
+ 
++import os
+ from collections.abc import Generator
+ from contextlib import nullcontext
+ 
+@@ -15,7 +16,10 @@
  from vllm.utils.gpu_sync_debug import gpu_sync_allowed
  from vllm.utils.mem_utils import format_gib
  from vllm.utils.platform_utils import is_uva_available
@@ -1266,10 +1285,18 @@ diff -ruN a/model_executor/offloader/uva.py b/model_executor/offloader/uva.py
  
  logger = init_logger(__name__)
  
-@@ -53,6 +56,19 @@
+@@ -52,6 +56,26 @@
+         self.uva_offloading = (
              is_uva_available() and not envs.VLLM_WEIGHT_OFFLOADING_DISABLE_UVA
          )
- 
++        # agx-ai patch: at most VLLM_UVA_PIN_MAX_GB GiB of pinned memory. Windows (WDDM) pins at most ~half of the RAM
++        # for all processes together (15 GiB of 32 GB on the T550, also under WSL 2). The offloaded parameters of a
++        # module (e.g. a decoder layer) past the budget stay in pageable host memory as plain CPU tensors (marked
++        # _vllm_host_pageable), which only the CPU may use: the dp4a MoE computes such experts on the CPU.
++        pin_max = os.environ.get("VLLM_UVA_PIN_MAX_GB")
++        self.pin_max_bytes = int(float(pin_max) * 2**30) if pin_max else None
++        self.pinned_bytes = 0
++
 +    def creates_on_host(self, prefix: str) -> bool:
 +        """agx-ai patch: whether the module at prefix is listed in cpu_offload_params for UVA offloading.
 +
@@ -1282,11 +1309,10 @@ diff -ruN a/model_executor/offloader/uva.py b/model_executor/offloader/uva.py
 +            and self.cpu_offload_bytes < self.cpu_offload_max_bytes
 +            and any(f".{param}." in f".{prefix}." for param in self.cpu_offload_params)
 +        )
-+
+ 
      def wrap_modules(
          self,
-         modules_generator: Generator[nn.Module, None, None],
-@@ -73,12 +89,16 @@
+@@ -73,12 +97,16 @@
  
      def _maybe_offload_to_cpu(self, module: nn.Module, prefix: str = "") -> nn.Module:
          """Offload module parameters to CPU using UVA if budget allows."""
@@ -1309,16 +1335,42 @@ diff -ruN a/model_executor/offloader/uva.py b/model_executor/offloader/uva.py
              return module
  
          if self.cpu_offload_bytes >= self.cpu_offload_max_bytes:
-@@ -88,7 +108,7 @@
+@@ -87,8 +115,33 @@
+         # offload parameters to CPU
          # use pin_memory if possible, which helps cudagraph capture speed
          offloaded_parameters = False
++        pageable = False
++        if self.pin_max_bytes is not None and self.uva_offloading and self.pin_memory:
++            module_bytes = sum(
++                p.numel() * p.element_size()
++                for name, p in module.named_parameters()
++                if not getattr(p, "_vllm_is_uva_offloaded", False)
++                and (p.device.type != "cpu" or host_created)
++                and (
++                    not self.cpu_offload_params
++                    or any(
++                        f".{param}." in f".{prefix}{name}."
++                        for param in self.cpu_offload_params
++                    )
++                )
++            )
++            pageable = self.pinned_bytes + module_bytes > self.pin_max_bytes
++            if not pageable:
++                self.pinned_bytes += module_bytes
++            elif module_bytes:
++                logger.info(
++                    "%s%s: %s offloaded to pageable host memory (VLLM_UVA_PIN_MAX_GB)",
++                    prefix,
++                    type(module).__name__,
++                    format_gib(module_bytes),
++                )
          for name, p in module.named_parameters():
 -            if self.cpu_offload_bytes >= self.cpu_offload_max_bytes:
 +            if self.cpu_offload_bytes >= self.cpu_offload_max_bytes and not host_created:
                  # we use per-parameter offloading
                  # one module might have some parameters offloaded and some not
                  break
-@@ -96,7 +116,9 @@
+@@ -96,7 +149,9 @@
              # Skip parameters an earlier wrap_modules call already offloaded.
              # The UVA path leaves p.device as the accelerator (a view of CPU
              # memory), so the marker is the only way to recognize those.
@@ -1329,11 +1381,16 @@ diff -ruN a/model_executor/offloader/uva.py b/model_executor/offloader/uva.py
                  continue
  
              if self.cpu_offload_params:
-@@ -111,9 +133,10 @@
+@@ -111,9 +166,15 @@
                  if not should_offload:
                      continue
  
 -            cpu_data = p.data.to(device="cpu")
++            if pageable:
++                p.data = p.data.to(device="cpu")
++                p._vllm_host_pageable = True
++                self.cpu_offload_bytes += p.data.numel() * p.data.element_size()
++                continue
              if self.pin_memory:
 -                cpu_data = cpu_data.pin_memory()
 +                cpu_data = pin_memory_exact(p.data)
@@ -1679,17 +1736,21 @@ diff -ruN a/models/qwen4_exp/nvidia/model.py b/models/qwen4_exp/nvidia/model.py
 diff -ruN a/models/qwen4_exp/nvidia/ops/qsa.py b/models/qwen4_exp/nvidia/ops/qsa.py
 --- a/models/qwen4_exp/nvidia/ops/qsa.py
 +++ b/models/qwen4_exp/nvidia/ops/qsa.py
-@@ -628,6 +628,9 @@
+@@ -628,6 +628,13 @@
          # Wider tiles measured faster for the byte-decode path on A100;
          # unmeasured on sm_86, which keeps the table's tiles.
          BLOCK_N, num_warps = 128, 4
-+    if not current_platform.has_device_capability(70):
-+        # agx-ai: 48 KiB of shared memory (Pascal)
++    if not current_platform.has_device_capability(80):
++        # agx-ai: 48 KiB (Pascal) or 64 KiB (Turing) of shared memory
 +        BLOCK_N = min(BLOCK_N, 32)
++    if current_platform.is_device_capability(75) and base_programs > 2048:
++        # agx-ai: Turing (T550), prefill: one warp per program (16 query rows x 256 dims) spilled; 8 warps made a
++        # 2048-token chunk over 2048 selected keys 5.7 times as fast (2.38 -> 0.42 s), with identical outputs.
++        num_warps = 8
      num_tiles = triton.cdiv(num_columns, BLOCK_N)
      # Never more splits than tiles, never empty.
      num_splits = min(target_splits, num_tiles)
-@@ -679,9 +682,9 @@
+@@ -679,9 +686,9 @@
          raise ValueError("QSA sparse attention requires valid grouped-query heads")
      head_dim = q.shape[2]
      assert head_dim >= 16 and (head_dim & (head_dim - 1)) == 0
@@ -1708,8 +1769,8 @@ diff -ruN a/models/qwen4_exp/nvidia/ops/qsa_indexer.py b/models/qwen4_exp/nvidia
      else:
          TILE_R, STAGES, num_warps = 64, 2, 4
      BLOCK_N = 64
-+    if not current_platform.has_device_capability(70):
-+        # agx-ai: 48 KiB of shared memory and no tensor cores (Pascal): the tiles above need up to 160 KiB
++    if not current_platform.has_device_capability(80):
++        # agx-ai: up to 160 KiB of shared memory for the tiles above; 48 KiB on Pascal, 64 KiB on Turing
 +        TILE_R, STAGES, num_warps, BLOCK_N = 8, 1, 4, 32
      K_TILES = 16
      grid = (

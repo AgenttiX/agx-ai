@@ -331,9 +331,9 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
       `nvidia/ops/qsa.py`), which accepted only BF16 activations and a BF16 or FP8 KV cache: the queries, the
       indexer's activations and its key cache now take the model's dtype. On GPUs older than sm_75, the indexer's
       RMSNorm is PyTorch's in FP32 instead of FlashInfer's `gemma_rmsnorm`.
-    - Smaller Triton tiles on GPUs older than sm_70 (`nvidia/ops/qsa.py`: `BLOCK_N` at most 32;
-      `nvidia/ops/qsa_indexer.py`: `TILE_R` 8, one stage, 4 warps, `BLOCK_N` 32), whose 48 KiB of shared memory per
-      block held neither kernel's tiles (72-160 KiB).
+    - Smaller Triton tiles on GPUs older than sm_80 (`nvidia/ops/qsa.py`: `BLOCK_N` at most 32;
+      `nvidia/ops/qsa_indexer.py`: `TILE_R` 8, one stage, 4 warps, `BLOCK_N` 32), whose 48 KiB (Pascal) or 64 KiB
+      (Turing, since 2026-12-06) of shared memory per block held neither kernel's tiles (72-160 KiB).
     - The hyper-connection projections (`nvidia/hyperconnection.py`, created by `nvidia/model.py`) take the checkpoint's
       quantization config when it is compressed-tensors (`_ct_quant_config`) and the model's dtype instead of BF16; with
       it, the low-rank projection (256 + 4 outputs) is padded to 320 instead of 272 columns (a multiple of 64 for the
@@ -349,6 +349,22 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     tokens in 1.7 GB of RAM instead of 8192 in 215 MB of VRAM, at 17-20 % slower generation
     ([`../vllm-t480`](../vllm-t480/README.md#context-in-ram-2026-12-06)). Not for dense attention, which reads the whole
     cache every token. Off by default.
+  - Qwen4-35B-A3B on the T550 (Turing, 4 GB, 2026-12-06), see
+    [`../vllm-t550`](../vllm-t550/README.md#qwen4-35b-a3b-2026-12-06):
+    - `VLLM_UVA_PIN_MAX_GB` (`model_executor/offloader/uva.py`): at most this many GiB of the UVA-offloaded modules in
+      pinned RAM; the modules past it stay in pageable RAM as CPU tensors (`_vllm_host_pageable`, kept pageable by the
+      re-offloading of `model_loader/utils.py`). Windows lets the WSL 2 VM pin only ~15 GiB in all (16 GiB failed),
+      less than Qwen4's int4 experts (16.9 GiB). Unset: everything pinned, as before.
+    - The dp4a MoE of experts in pageable RAM ([`../agx_ai/vllm/patches/dp4a_moe.py`](../agx_ai/vllm/patches/dp4a_moe.py)):
+      decode and batches of up to `VLLM_DP4A_PAGEABLE_GPU_MIN_TOKENS` tokens (default 256) on the CPU
+      (`dp4a_w4a8_cpu.cpp` takes CPU tensors too), larger ones on the GPU with the experts copied in groups of 32 into
+      two shared buffers (the other groups' expert ids point past the group, which the GEMM skips) and the results
+      summed in FP32.
+    - The QSA prefill kernel (`nvidia/ops/qsa.py`) with 8 warps per program on sm_75 for more than 2048 programs: with
+      one warp, its 16 query rows x 256 dimensions spilled; a 2048-token chunk 5.7 times as fast (2.38 -> 0.42 s),
+      identical outputs.
+    - `gdn_rec.cu` includes `c10/cuda/CUDAStream.h` instead of `ATen/cuda/CUDAContext.h`, which needs `cusparse.h`
+      (missing when the extension is compiled at runtime in the image).
 - v0.33.0 against v0.31.0, both images with the Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090)
   measured back to back on 2026-11-11 with the GPU unlock (`--tests generation prompt chat depth --prompt-tokens 145000
   --depth 6400 32000 100000`): the same speed within the noise (prompt processing 1063 vs 1061 t/s at 145k, 1715 vs

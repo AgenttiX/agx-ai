@@ -17,8 +17,9 @@
 // q, k [T, Hg, K] fp16 (token stride given), v [T, HV, V] fp16 (token stride given), g [T, HV] fp32 (log decay),
 // beta [T, HV] fp32, h0 [N, HV, V, K] fp32, cu_seqlens [N + 1] int32. Outputs: o [T, HV, V] fp16, ht [N, HV, V, K] fp32.
 
-#include <ATen/cuda/CUDAContext.h>
+// c10's stream and guard only: ATen/cuda/CUDAContext.h needs cuSPARSE's headers, which the vllm-openai image lacks.
 #include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAStream.h>
 #include <cuda_fp16.h>
 #include <torch/extension.h>
 
@@ -159,8 +160,8 @@ void gdn_rec(torch::Tensor q, torch::Tensor k, torch::Tensor v, torch::Tensor g,
   const int HV = v.size(1);
   TORCH_CHECK(HV % HG == 0, "value heads a multiple of the key heads");
   const int N = cu_seqlens.size(0) - 1;
-  const at::cuda::OptionalCUDAGuard guard(q.device());
-  auto stream = at::cuda::getCurrentCUDAStream();
+  const c10::cuda::OptionalCUDAGuard guard(q.device());
+  auto stream = c10::cuda::getCurrentCUDAStream();
   constexpr int TT = 8;
   auto args = std::make_tuple(
       reinterpret_cast<const half*>(q.data_ptr()), reinterpret_cast<const half*>(k.data_ptr()),
