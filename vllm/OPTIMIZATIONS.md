@@ -1051,13 +1051,25 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   (0.84-0.89), two blocks per SM for decode steps (0.5-1.0).
 - **Smaller prefill chunks for more context, where VRAM is the limit** (2026-12-05): the sliding-window layers reserve
   their window plus 2 x `max-num-batched-tokens`. E4B on the T550: chunks of 256 instead of 512 tokens give 69632
-  instead of 67584 tokens with the same KV bytes and a 14 MiB lower peak, for 2-3 % slower prompts. Larger chunks for
+  instead of 67584 tokens with the same KV bytes (71680 with 0.64 GB, 2026-12-06) and a 14 MiB lower peak, for 2-3 % slower prompts. Larger chunks for
   E2B (4096 instead of 2048), already at the model's maximum context, peaked 194 MiB higher and made the long contexts
   2-3 times slower.
 - **Checkpoints in a Docker volume, not a Windows bind mount** (2026-12-05): under Docker Desktop with WSL 2, 9P reads
   ~100 MB/s; from the volume (ext4 in the VM) E4B's weights load in 25-29 instead of 97 s, E2B's in 17-20 instead of
   58 s. `torch.compile` reruns after any change of vLLM's source or the configuration, so a start after an update
-  takes ~1 min longer once.
+  takes ~1 min longer once. The MTP drafters too (2026-12-06): ready after 116-134 instead of 150 s.
+- **More key segments when single-token steps leave SMs idle** (2026-12-06, `attn_i8.cu`): a one-token step of a model
+  with one KV head (Gemma 4 E2B) launched only 16 blocks of the decoding variant, which fits twice per SM; doubling the
+  segments until the blocks fill the GPU twice made E2B's global layers 1.33-1.89 times as fast (2k-64k tokens). Only
+  for full attention (a window of 512 keys did not gain) and only shape-dependent, so CUDA graphs still work.
+- **Not faster: vLLM's adaptive verification for Gemma 4's MTP** (2026-12-06, `enable_adaptive_verification` with 3
+  drafts on the T550): E4B's chat +4 %, but prompts 6-10 % and generation at 16k-64k 2-5 % slower in two A/B rounds;
+  E2B within the variation. It is not in the `torch.compile` cache key: toggling it loaded the other setting's graphs,
+  which crashed, so clear the cache when trying it. Also not faster: split-K for GEMMs of 144 rows (0.9-1.0) and
+  skipping the attention's output rescale when the maximum is unchanged (0.97-1.01).
+- **Check FP16 sums with answers, not only the error** (2026-12-06, the half2 GEMM of the towers): 10-50 % more error
+  against FP32 in the tower, but 26B-A4B's greedy answers about images were as correct as with FP32, deviating by up to
+  0.06-0.22 in a token's log-probability against 0.03-0.13 between two FP32 runs, for an image in 5.4 instead of 6.4 s.
 
 ## Pascal, 2 GB (MX150)
 

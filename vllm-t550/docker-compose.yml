@@ -49,7 +49,9 @@ services:
       # with FP32 sums): cuBLAS ran their FP16 GEMMs at 0.37 TFLOPS on this GPU, the CUDA-core GEMM at 1.6-2.0. A
       # 1280x960 image through 26B-A4B's vision tower: 2.7 instead of 9.6 s
       # (README.md#vision-for-gemma-4-26b-a4b-2026-12-04, README.md#tower-attention-and-half2-gemm-2026-12-05).
-      # VLLM_CC_GEMM_HALF2=1 would make the tower 18 % faster with 10-50 % more error.
+      # VLLM_CC_GEMM_HALF2=1 makes the tower 18 % faster with 10-50 % more error; for 26B-A4B, an image in 5.4 instead
+      # of 6.4 s with equally correct answers (README.md#more-context-for-e4b-and-the-kernels-2026-12-06), worth
+      # enabling there (E2B's and E4B's answers not checked).
       VLLM_CUDA_CORE_TOWER: "1"
       # For the layers that the dp4a kernel does not take (only int8 ones, such as the int8 lm_head of E2B's older
       # checkpoint; all default checkpoints are int4 since 2026-12-02): Marlin relies on tensor cores, which

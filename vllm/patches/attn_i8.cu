@@ -6,7 +6,8 @@
 // in FP16 per tile of keys, see below). Each block computes
 // ROWS query rows (BQ tokens x the G query heads of one KV head) over a range of keys. For decoding (few query tokens),
 // the keys are split into NSEG segments whose partial results are combined by a second kernel (flash decoding), so
-// that a single sequence still fills the GPU; the segment count is fixed, so the launch works with CUDA graphs.
+// that a single sequence still fills the GPU; the segment count depends only on the shapes (doubled for the few
+// blocks of single-token steps with full attention, see attn_i8()), so the launch works with CUDA graphs.
 //
 // Two variants: the general one (32 or 64 rows, tiles of 32 keys, one block per SM) and one for decoding single tokens
 // (8 rows: one token's query heads, tiles of 16 keys), used when a tile of 8 rows holds all query rows of a sequence.
@@ -745,6 +746,18 @@ void attn_i8(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torc
   p.block_table = block_table.data_ptr<int>(); p.bt_st = block_table.stride(0);
   p.cu_q = cu_seqlens_q.data_ptr<int>(); p.seqused_k = seqused_k.data_ptr<int>(); p.num_seqs = seqused_k.size(0);
   p.out = reinterpret_cast<half*>(out.data_ptr()); p.o_st_t = out.stride(0); p.o_st_h = out.stride(1);
+  // Single-token decoding steps of a model with one KV head (e.g. Gemma 4 E2B) launch only Hk x nseg blocks of the
+  // 8-row variant, half of the two per SM it fits: twice the segments then, for full attention (E2B's global layers:
+  // 1.3-1.9 times as fast at 2k-64k tokens; a sliding window of 512 keys does not gain).
+  if (nseg > 1 && window_left < 0 && 8 % (Hq / Hk) == 0 && max_q * (Hq / Hk) <= 8) {
+    static const int sms = [] {
+      int dev = 0, n = 0;
+      cudaGetDevice(&dev);
+      cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev);
+      return n;
+    }();
+    while (nseg < 64 && (int64_t)T * Hk * nseg < 2 * sms) nseg *= 2;
+  }
   p.num_q_heads = Hq; p.nseg = (int)nseg;
   p.scale_log2 = (float)(softmax_scale * 1.4426950408889634);
   p.window_left = (int)window_left; p.G = Hq / Hk; p.block_size = k_cache.size(1);

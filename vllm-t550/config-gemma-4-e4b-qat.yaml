@@ -1,6 +1,6 @@
 # vllm serve --config for Gemma 4 E4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117). Benchmarks: README.md
 #
-# Faster than llama.cpp on this GPU with the same context (69632 tokens), thanks to the CUDA-core
+# Faster than llama.cpp on this GPU with more context (71680 vs. 69632 tokens), thanks to the CUDA-core
 # kernels of ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 and VLLM_CUDA_CORE_ATTN=1 in docker-compose.yml): at 30 W, chat
 # 47.9-48.8 vs. 39.5 t/s, prompt processing 698-741 vs. 262 t/s (with the fast prefill below), and at 16k tokens of
 # context 600-623 vs. 210 t/s (prompt) and 39.1-40.3 vs. 32.3 t/s (generation). Only loads without
@@ -33,9 +33,9 @@ offload-backend: uva
 cpu-offload-gb: 10
 cpu-offload-params: [embed_tokens, embed_tokens_per_layer, vision_tower, audio_tower]
 
-# The model takes 2.83 GiB on the GPU (with the drafter); with prefill chunks of 256 tokens (below), 0.63 GB of int8 KV
-# hold 70759 tokens: 69632 tokens of context, peak 3811 MiB through the media tests and a 64k-token prompt
-# (2026-12-05), with the towers' outputs in RAM (VLLM_ENCODER_OUTPUTS_CPU=1 in docker-compose.yml,
+# The model takes 2.83 GiB on the GPU (with the drafter); with prefill chunks of 256 tokens (below), 0.64 GB of int8 KV
+# hold 72036 tokens: 71680 tokens of context, peak 3817 MiB through the media tests and a 64k-token prompt
+# (2026-12-06; 0.63 GB, 69632 tokens: 3811 MiB), with the towers' outputs in RAM (VLLM_ENCODER_OUTPUTS_CPU=1 in docker-compose.yml,
 # README.md#vram-after-images-2026-12-05). With chunks of 512 tokens, the same bytes held 67584 tokens (peak
 # 3821-3825 MiB), and 0.65 GB (69632 tokens) peaked at 3867 MiB, at 3871-3889 MiB without the outputs in RAM, above
 # the 3870 MiB at which a watchdog stopped the server: WDDM pages to system RAM there, and Windows froze once. Do not
@@ -44,13 +44,14 @@ cpu-offload-params: [embed_tokens, embed_tokens_per_layer, vision_tower, audio_t
 # 5 groups of sliding-window layers reserves its window plus the tokens in flight (2 x max-num-batched-tokens with
 # async scheduling) in pages of the global layers' size. Prefill chunks of 512 instead of 2048 tokens therefore left
 # room for 13k more tokens of context, and prompt processing was not slower (403 vs. 380 t/s at 4096 tokens); 256
-# instead of 512 leave 2048 more, with prompts 2-3 % slower (751 / 651 / 569 / 463 vs. 778 / 670 / 587 / 474 t/s at
+# instead of 512 left 2048 more, with prompts 2-3 % slower (751 / 651 / 569 / 463 vs. 778 / 670 / 587 / 474 t/s at
 # 4096 tokens / 16k / 32k / 64k, README.md#prefill-chunks-and-startup-2026-12-05). For those 3 % faster prompts with
-# 67584 tokens, replace max-model-len and max-num-batched-tokens with:
+# 67584 tokens, replace the three lines below and max-num-batched-tokens with:
 # max-model-len: 67584
+# kv-cache-memory-bytes: 630000000
 # max-num-batched-tokens: 512
-max-model-len: 69632
-kv-cache-memory-bytes: 630000000
+max-model-len: 71680
+kv-cache-memory-bytes: 640000000
 gpu-memory-utilization: 0.78
 kv-cache-dtype: int8_per_token_head
 # The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/vllm.patch for this
@@ -69,6 +70,11 @@ reasoning-parser: gemma4
 enable-auto-tool-choice: true
 tool-call-parser: gemma4
 
-# 2 draft tokens as for E2B (not tuned separately): acceptance 53 % in chat.
-speculative-config: {"method": "mtp", "model": "google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 2}
+# 2 draft tokens as for E2B (not tuned separately): acceptance 52 % in chat. The drafter from the Docker volume
+# vllm-t550-models (README.md#checkpoint).
+# Not faster: vLLM's adaptive verification (speculative_config.enable_adaptive_verification, which trims each step's
+# drafts by the estimated acceptance) with 3 drafts: chat 51-53 vs. 49-50 t/s, but prompts 6-10 % and generation at
+# 16k-64k tokens 2-5 % slower (2026-12-06, README.md#adaptive-verification-2026-12-06). If you try it, clear the
+# volume vllm-cache, whose torch.compile cache ignores that setting.
+speculative-config: {"method": "mtp", "model": "/models-vol/gemma-4-E4B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 2}
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4]}
