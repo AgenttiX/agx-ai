@@ -17,9 +17,10 @@ of the generic image ([`../vllm`](../vllm/README.md)), for Qwen4-35B-A3B
 This was the production configuration of this laptop from 2026-12-01 to 2026-12-05 (Qwen3.6-35B-A3B by default,
 Gemma 4 26B-A4B as the alternative), as it generates both 1.5-1.9 times as fast as
 [`../llama-cpp-t480`](../llama-cpp-t480/README.md), which holds more context for 26B-A4B (26624 instead of 16384
-tokens) and takes images with these two models. Since 2026-12-05, llama.cpp with Qwen4-35B-A3B runs instead, as vLLM
-then held only 8192 tokens of it. With the KV cache in RAM (2026-12-06), vLLM holds 131072 tokens instead of
-llama.cpp's 41984 and generates Qwen4 1.5 times as fast, but processes prompts ~25 % slower. vLLM's Gemma 4 E2B
+tokens) and takes images with these two models. On 2026-12-05, llama.cpp with Qwen4-35B-A3B ran instead, as vLLM
+then held only 8192 tokens of it. **Since 2026-12-06, this is the production configuration again, with Qwen4-35B-A3B**:
+with the KV cache in RAM, vLLM holds 131072 tokens instead of llama.cpp's 41984 and generates Qwen4 1.5 times as fast,
+but processes prompts ~25 % slower. vLLM's Gemma 4 E2B
 configuration takes images, audio and video. vLLM and llama.cpp use the same port (9931), so
 only one of them runs at a time.
 

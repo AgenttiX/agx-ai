@@ -58,7 +58,7 @@ def machines() -> list[Machine]:
                 # vLLM only: it generates faster than llama.cpp for all three models and processes E2B prompts as
                 # fast (llama-cpp-t480/README.md, b12843: 26B-A4B 7.4 t/s and 83 t/s, E2B with MTP 2 chat 27 t/s and
                 # 658 t/s; v1.1.1: Qwen4-35B-A3B chat 5.7-5.9 t/s and 60 t/s, with 41984 tokens of context against
-                # vLLM's 131072, but llama.cpp is still the server of the laptop for it).
+                # vLLM's 131072; vLLM is the server of the laptop again since 2026-12-06).
                 # vllm-t480/README.md (vLLM v0.34.0 built for Pascal): 26B-A4B with its experts on the CPU for decode
                 # (2026-12-01), 4096-token prompt; E2B with MTP 2 (chat, as the generation test is not valid with
                 # MTP), 4096-token prompts with the fast prefill of the KV-shared layers and the drafter's prompt pass

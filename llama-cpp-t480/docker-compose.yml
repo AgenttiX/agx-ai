@@ -1,5 +1,8 @@
 # llama.cpp router server for the ThinkPad T480 (Intel Core i7-8550U, UHD Graphics 620, 32 GB RAM, NVIDIA GeForce MX150 2 GB).
 # See README.md for the setup, benchmarks and notes. Model settings are in preset.ini, server-wide settings in config.ini.
+# Not the default server of the laptop since 2026-12-06: ../vllm-t480 runs Qwen4-35B-A3B with 3 times the context and
+# 1.5 times the generation speed. Both use port 9931, so only one runs at a time:
+# docker compose -f ../vllm-t480/docker-compose.yml stop && docker compose up -d
 services:
   llama-cpp:
     # The MX150 is a Pascal GPU (GP108, compute capability 6.1). CUDA 13 dropped Pascal, and the NVIDIA 580 driver,

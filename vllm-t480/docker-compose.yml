@@ -1,7 +1,7 @@
 # vLLM on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480. See README.md for the configurations
 # and results: Qwen4-35B-A3B (the default, experts in RAM), Qwen3.6-35B-A3B, Gemma 4 26B-A4B QAT (both experts in
-# RAM) or E2B QAT, selected below. Since 2026-12-05, ../llama-cpp-t480 is the default server of the laptop (Qwen4-35B-A3B:
-# 41984 tokens, prompts 60 t/s); vLLM holds 131072 tokens of it with the KV cache in RAM (since 2026-12-06) and
+# RAM) or E2B QAT, selected below. The default server of the laptop (again since 2026-12-06, after ../llama-cpp-t480 on
+# 2026-12-05): with the KV cache in RAM, it holds 131072 tokens of Qwen4-35B-A3B instead of llama.cpp's 41984 and
 # generates it 1.5 times as fast, but processes prompts ~25 % slower (README.md#qwen4-35b-a3b).
 # The same port as ../llama-cpp-t480 (9931): only one of the two fits on the GPU at a time.
 # The API key is the one of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
