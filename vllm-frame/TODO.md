@@ -21,25 +21,26 @@ Since 2026-12-03's evening: the pipelined prompts in less memory (bf16 GEMM outp
 so **3 drafted tokens are the default**, and the temperature on the top-k logits only
 ([Memory of the pipelined prompts](README.md#memory-of-the-pipelined-prompts-2026-12-03)).
 
+Since 2026-12-06: a GEMM micro-kernel for 8 rows of this repository ([kai8.h](vulkan_gemm/kai8.h); generation and
+edits +8 %) and no long drafts beyond 24k tokens of context
+([A GEMM micro-kernel for 8 rows](README.md#a-gemm-micro-kernel-for-8-rows-and-long-drafts-at-long-contexts-2026-12-06)).
+
 Since 2026-12-05: up to 7 drafted tokens, with KleidiAI's micro-kernel called on cache-sized blocks of columns
 for 5-8 rows and a second threshold for the 4th to 7th draft (E4B edits +21 %, E2B +40 %), and OpenMP in the Vulkan
 extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-tokens-and-openmp-in-the-vulkan-extension-2026-12-05)).
 
-1. **A GEMM kernel for 8 rows** (a day): KleidiAI's micro-kernel reaches ~53 % of the `smmla` peak; an 8 x 4 tile
-   with the scales applied in `smmla`'s interleaved layout would issue ~20 % fewer instructions, an estimated 15-20 %
-   for 5-8 rows (~8 % of a step with a long draft), with identical results
-   ([Headroom](vulkan_gemm/README.md#headroom-of-the-kernels-2026-12-05)).
-2. **One pass over the KV cache for 5-8 verified tokens** (a day, uncertain): the int8 attention's 16-row tiles read
-   the cache twice for them (47k tokens: 8.7 vs ~6.5 ms per layer, ~15 ms per step with a long draft); raising
-   `MaxRows` to 32 doubled the work in vLLM's generic loop for a reason not yet found.
-3. **Prompt processing** (days): the pipelined prefill is bound by the GPU, which runs at its top clock (903 MHz)
+1. **Long drafts at long contexts**: the attention (~77 % of the CPU's peak) makes 5-8 verified rows and each drafted
+   token cost more with the context, so they are capped at 24k tokens (E2B 8k, 2026-12-06). A cap that weighs the
+   context against the drafter's confidence, rather than a fixed length, might keep some of them; E4B's crossing
+   between 16k and 32k was not measured more finely.
+2. **Prompt processing** (days): the pipelined prefill is bound by the GPU, which runs at its top clock (903 MHz)
    while it works (2026-12-05); since 2026-12-04 the CPU computes 25 % of the GPU's attention (47k: +7 %), and it
    still waits ~0.9 s of a 3.6-s chunk at 47k tokens. A fused attention would save at most 4-8 % of the attention
    ([Attention of prompts, again](README.md#attention-of-prompts-again-2026-12-04)); the attention passes and the
    GEMMs all run at ~2-2.5 TOPS of int8 dot products, ~40 % of the GPU's peak (~6 TOPS): the GEMM shader is bound by
    the latency of its shared-memory reads at the occupancy its accumulators allow (up to +30-45 % without them, as
-   an upper bound), so only a different structure of the shader could gain much
-   ([Headroom](vulkan_gemm/README.md#headroom-of-the-kernels-2026-12-05)). A CPU share of the GEMMs (10 %) was slower
+   an upper bound), so only a different structure of the shader could gain much, e.g. fewer accumulators per thread
+   with more threads, or subgroup operations instead of shared memory ([Headroom](vulkan_gemm/README.md#headroom-of-the-kernels-2026-12-05)). A CPU share of the GEMMs (10 %) was slower
    again with the multithreaded quantization (2026-12-05).
 
 ## Smaller open questions

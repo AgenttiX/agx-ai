@@ -47,7 +47,9 @@ tool-call-parser: gemma4
 #   --local-dir ~/.cache/vllm-models/gemma-4-E2B-it-qat-q4_0-assistant
 # Up to 7 drafted tokens since 2026-12-05 (with FRAME_MTP_DRAFT_THRESHOLD=0.3 and FRAME_MTP_LONG_THRESHOLD=0.85 of
 # vllm.container, as for E4B): edits 51.5 vs 36.6-36.8 t/s, chat 28.0 vs 26.8 t/s, generation at 16k the same (21.7
-# t/s). Up to 3 adaptive ones: edits 43.9-44.3 t/s, chat 27.7-28.1 t/s, 16k 22.7-23.0 t/s (README.md).
+# t/s). Up to 3 adaptive ones: edits 43.9-44.3 t/s, chat 27.7-28.1 t/s, 16k 22.7-23.0 t/s (README.md). With kai8.h
+# (2026-12-06) edits 54.5 t/s. Long drafts pay only below ~8k tokens of context for E2B (at 8k 7 and 3 the same,
+# 23.5-23.9 t/s; at 32k 17.7 vs 19.7 t/s), so set FRAME_MTP_LONG_MAX_LEN=8192 in vllm.container for it.
 speculative-config: {"method": "mtp", "model": "/models/gemma-4-E2B-it-qat-q4_0-assistant", "num_speculative_tokens": 7}
 # The worker in the engine core process (VLLM_CPU_WORKER_IN_ENGINE_CORE=1 of vllm.container), as in config.yaml.
 distributed-executor-backend: uni

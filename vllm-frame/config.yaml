@@ -90,7 +90,11 @@ tool-call-parser: gemma4
 # vllm.container), as verifying 5-8 rows costs ~0.65 ms more per layer than 1-4 (KleidiAI's tiles of 4 rows, read
 # with frame_vk's kai_rows()): generation 34-35 vs 29 t/s, edits 34.1-34.4 vs 28.2-28.4 t/s, generation at 16k 15.1
 # vs 14.2 t/s, chat 17.9-18.0 vs 18.3 t/s (two alternating pairs). Without the long threshold (0.3 for all), chat and
-# 16k were 10 % slower; up to 4 or 5 drafts were slower than 3 everywhere (README.md).
+# 16k were 10 % slower; up to 4 or 5 drafts were slower than 3 everywhere (README.md). Since 2026-12-06, kai8.h of
+# vulkan_gemm verifies 5-8 rows with fewer instructions (generation 36.7 vs 33.8-34.3 t/s, edits 36.6-36.7 vs
+# 34.0-34.1 t/s, chat 18.3-18.4 vs 17.9-18.1 t/s, 16k 15.3-15.4 vs 14.9-15.0 t/s), and FRAME_MTP_LONG_MAX_LEN=24576
+# (vllm.container) keeps longer contexts at 3 drafts: at 32k 7 were 6 % slower (13.2 vs 14.0 t/s), at 47k 4 % (11.8
+# vs 12.3-12.4 t/s), as the attention of the 5-8 verified rows and of each drafted token grows with the context.
 speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-assistant", "num_speculative_tokens": 7}
 # speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-assistant", "num_speculative_tokens": 2}
 # The worker in the engine core process (2026-12-02; needs VLLM_CPU_WORKER_IN_ENGINE_CORE=1 of vllm.container and

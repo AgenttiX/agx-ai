@@ -2,7 +2,8 @@
 # With MTP (config.yaml), it chats faster than llama.cpp on the GPU (../llama-cpp-frame), which needs ~2 GiB less
 # memory (both with the vision and audio towers); run only one of the two, as both together do not fit in the memory. This unit is therefore not started at
 # login (no [Install] section). The MTP drafter is read from ~/.cache/vllm-models (see config.yaml). For Gemma 4 E2B,
-# mount config-gemma-4-e2b-qat.yaml instead of config.yaml below (README.md#gemma-4-e2b-qat-2026-12-02).
+# mount config-gemma-4-e2b-qat.yaml instead of config.yaml below and set FRAME_MTP_LONG_MAX_LEN=8192
+# (README.md#gemma-4-e2b-qat-2026-12-02).
 #
 # Install (the files stay in /home, so this survives SteamOS upgrades):
 #   mkdir -p ~/.config/containers/systemd
@@ -41,10 +42,13 @@ Environment=TCMALLOC_AGGRESSIVE_DECOMMIT=true
 Environment=VLLM_CPU_WORKER_IN_ENGINE_CORE=1
 # MTP drafts fewer than num_speculative_tokens tokens when the drafter is unsure (../agx_ai/vllm/frame/cpu_mtp.py):
 # it stops when the drafter's estimate that all its drafts are accepted falls below 0.3, from the 4th drafted token on
-# below 0.85 (verifying more than 4 rows costs more, see config.yaml). E4B with up to 7: edits 21 % and generation
-# 15-20 % faster, chat 2 % slower; E2B: edits 40 %, chat 4 % faster (2026-12-05).
+# below 0.85 (verifying more than 4 rows costs more, see config.yaml). E4B with up to 7 (and vulkan_gemm/kai8.h):
+# edits 29 % and generation 25 % faster than with up to 3, chat the same; E2B: edits 49 %, chat 5 % faster than
+# with 2.
 Environment=FRAME_MTP_DRAFT_THRESHOLD=0.3
 Environment=FRAME_MTP_LONG_THRESHOLD=0.85
+# No drafts past the 3rd beyond this many tokens of context, where they are slower (E4B: 6 % at 32k; E2B: 8192).
+Environment=FRAME_MTP_LONG_MAX_LEN=24576
 # The lm_head's products in decoding and speculative steps shared between the GPU and the CPU (off; see
 # README.md#the-lm_head-on-the-gpu-2026-12-03). It needs `sudo ./gpu_power.sh` first (a higher minimum clock and a
 # longer autosuspend delay of the GPU; `sudo ./gpu_power.sh --restore` or a reboot undoes it). Even then 1-3 % slower in

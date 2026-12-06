@@ -60,6 +60,10 @@ MIN_DRAFTS: int = int(os.environ.get("FRAME_MTP_MIN_DRAFTS", "1"))
 # are very likely to be accepted, as in edits.
 LONG_THRESHOLD: float = float(os.environ.get("FRAME_MTP_LONG_THRESHOLD", str(DRAFT_THRESHOLD)))
 LONG_FROM: int = int(os.environ.get("FRAME_MTP_LONG_FROM", "4"))
+# No drafts from the LONG_FROM-th on for requests with more tokens of context than this (0: no limit): the attention
+# of the 5-8 verified rows and of each drafted token costs more with the context. 24576 in vllm.container: E4B with up
+# to 7 drafts was 8 % faster than with up to 3 at 16k, 6 % slower at 32k, 4 % at 47k; E2B the same at 8k (2026-12-06).
+LONG_MAX_LEN: int = int(os.environ.get("FRAME_MTP_LONG_MAX_LEN", "0"))
 
 
 class CPUGemma4MTP:
@@ -241,7 +245,13 @@ class CPUGemma4MTP:
         # The estimated probability that all drafts so far are accepted, and which requests still draft
         confidence = torch.ones(num_reqs)
         active = num_sampled != 0
+        long_ok = seq_lens <= LONG_MAX_LEN if LONG_MAX_LEN > 0 else None
         for step in range(self.num_speculative_steps):
+            if long_ok is not None and step + 1 == LONG_FROM:
+                # before the drafter's step, which would be discarded
+                active &= long_ok
+                if not bool(active.any()):
+                    break
             draft_hidden, hidden = self._forward(input_ids, positions, hidden, attn_metadata)
             tokens, probs = self.top_tokens(draft_hidden, adaptive)
             if probs is not None:

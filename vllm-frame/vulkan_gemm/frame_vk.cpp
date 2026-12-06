@@ -41,6 +41,8 @@
 
 // gemm_q4_spv, gemm_q4_bf16_spv, gemv_q4_spv, attn_*_spv: SPIR-V from glslangValidator, as `xxd -i` arrays
 #include "frame_vk_shaders.h"
+// kai8::tile, the GEMM micro-kernel of kai_rows()
+#include "kai8.h"
 
 namespace {
 
@@ -682,14 +684,14 @@ int64_t kai_min_rows() {
 
 #define KAI_MM(f) kai_##f##_matmul_clamp_f32_qai8dxp4x8_qsi4c32p8x8_4x8x32_neon_i8mm
 
-// x (M x K float32) times a weight packed by _dyn_quant_pack_4bit_weight (group size 32), with the GEMM micro-kernel
-// that PyTorch's _dyn_quant_matmul_4bit uses for M > 1 (the same results). PyTorch gives each thread an equal share of
-// the columns, and the micro-kernel loops over its rows in tiles of 4 outside the columns, so it reads each thread's
-// share of the weight from DRAM again for every 4 rows. Here the threads take blocks of 32 columns (~46 KiB of E4B's
-// weights) from a shared counter, so a block stays in the cache for all the row tiles, and the faster X4 core takes
-// more blocks than the A720s. 5-8 rows: 2.2-2.4 instead of 2.9-3.1 ms per layer of E4B; 1-4 rows: the same as
-// PyTorch's. Beyond that the micro-kernel is bound by its arithmetic (~350 GMAC/s on the 5 big cores with the weights
-// in the cache: 8 rows take twice as long as 4).
+// x (M x K float32) times a weight packed by _dyn_quant_pack_4bit_weight (group size 32), with the same results as
+// PyTorch's _dyn_quant_matmul_4bit, which uses KleidiAI's GEMM micro-kernel for M > 1. PyTorch gives each thread an
+// equal share of the columns, and the micro-kernel loops over its rows in tiles of 4 outside the columns, so it reads
+// each thread's share of the weight from DRAM again for every 4 rows. Here the threads take blocks of 32 columns
+// (~46 KiB of E4B's weights) from a shared counter, so a block stays in the cache for all the row tiles, and the
+// faster X4 core takes more blocks than the A720s: 5-8 rows 2.2-2.4 instead of 2.9-3.1 ms per layer of E4B. Beyond
+// that the micro-kernel is bound by its arithmetic (~350 GMAC/s on the 5 big cores with the weights in the cache),
+// and kai8::tile (8 rows x 4 columns, kai8.h) issues fewer instructions than KleidiAI's 4 x 8: 1.9-2.1 ms.
 at::Tensor kai_rows(const at::Tensor& x, const at::Tensor& w, int64_t K, int64_t N) {
   constexpr int64_t kCols = 32;
   const int64_t M = x.size(0);
@@ -699,16 +701,28 @@ at::Tensor kai_rows(const at::Tensor& x, const at::Tensor& w, int64_t K, int64_t
   kai_run_lhs_quant_pack_qai8dxp_f32(M, K, mr, kr, sr, 0, x.const_data_ptr<float>(), K * sizeof(float),
                                      lhs.data_ptr());
   at::Tensor y = at::empty({M, N}, x.options());
-  const void* lp = lhs.const_data_ptr();
+  const auto* lp = lhs.const_data_ptr<uint8_t>();
   const auto* rhs = static_cast<const uint8_t*>(w.const_data_ptr());
   float* dst = y.data_ptr<float>();
-  const int64_t blocks = (N + kCols - 1) / kCols;
+  const int64_t blocks = (N + kCols - 1) / kCols, tiles = (M + 3) / 4, wstride = block_stride(K);
+  const int64_t lhs_tile = int64_t(KAI_MM(get_lhs_packed_offset)(4, K));  // 4 * K + 32
   std::atomic<int64_t> next{0};
   at::parallel_for(0, at::get_num_threads(), 1, [&](int64_t, int64_t) {
     for (int64_t b; (b = next.fetch_add(1, std::memory_order_relaxed)) < blocks;) {
       const int64_t n0 = b * kCols;
-      KAI_MM(run)(M, std::min(kCols, N - n0), K, kGroup, lp, rhs + KAI_MM(get_rhs_packed_offset)(n0, K, kGroup),
-                  dst + n0, N * sizeof(float), sizeof(float), -FLT_MAX, FLT_MAX);
+      for (int64_t n = n0; n < std::min(N, n0 + kCols); n += 8) {
+        for (int h = 0; h < 2; ++h) {
+          for (int64_t t = 0; t < tiles; t += 2) {
+            const int rows = int(std::min<int64_t>(8, M - 4 * t));
+            float* d = dst + 4 * t * N + n + 4 * h;
+            if (t + 1 < tiles) {
+              kai8::tile<2>(lp + t * lhs_tile, K, rhs + n / 8 * wstride, h, d, N, rows);
+            } else {
+              kai8::tile<1>(lp + t * lhs_tile, K, rhs + n / 8 * wstride, h, d, N, rows);
+            }
+          }
+        }
+      }
     }
   });
   return y;

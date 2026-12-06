@@ -22,7 +22,8 @@ EOF
 TORCH=$(python3 -c 'import os, torch; print(os.path.dirname(torch.__file__))')
 # -fopenmp: at::parallel_for is inlined from ATen's headers, and runs on one thread without it; the GOMP symbols are
 # left to the libgomp that PyTorch loads, as in ../cpu_attn_quant/build.sh.
-g++ -shared -fPIC -O2 -std=c++20 -fopenmp -D_GLIBCXX_USE_CXX11_ABI=1 -DTORCH_EXTENSION_NAME=_C_frame_vk \
+# I8MM and the dot products for kai8.h (the Snapdragon 8 Gen 3 has both).
+g++ -shared -fPIC -O2 -std=c++20 -fopenmp -march=armv8.2-a+dotprod+i8mm -D_GLIBCXX_USE_CXX11_ABI=1 -DTORCH_EXTENSION_NAME=_C_frame_vk \
     -I "$TMP" -I "$TORCH/include" -I "$TORCH/include/torch/csrc/api/include" "$DIR/frame_vk.cpp" \
     -L "$TORCH/lib" -lc10 -ltorch_cpu -ltorch -lvulkan -o "$OUT"
 rm -rf "$TMP"

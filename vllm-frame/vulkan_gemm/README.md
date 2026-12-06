@@ -283,16 +283,21 @@ standalone Vulkan program, 32 dot products per loop iteration; 5.0 with 8).
 - **KleidiAI's int4 GEMM** (5-8 rows; 1-4 rows are bound by DRAM) reaches ~350 GMAC/s with the weights in the cache,
   ~53 % of the `smmla` peak. Per tile of 4 rows x 8 columns x 32 values its loop issues 32 `smmla` and ~50 other
   vector instructions (16 to unpack the int4 values, 8 `uzp`, 8 `scvtf`, 8 `fmla`, 8 zeroings); the A720s have two
-  vector pipes, so the overhead sets the speed. A kernel for 8 rows x 4 columns that applies the scales in the
-  interleaved layout of `smmla` (no `uzp`) and unpacks each weight once for 8 rows would issue ~66 instead of ~82
-  instructions per 1024 multiply-adds, with the same results (the same int32 sums and `fmla` per group): an estimated
-  15-20 % for 5-8 rows, ~0.4 ms per layer, ~8 % of a speculative step with a long draft. Not written yet.
-- **The int8 attention** (`cpu_attn_quant`) runs at ~93 GMAC/s on one A720 for 4 query tokens (~75 % of the peak).
-  Its tiles hold 16 rows (`MaxRows`), i.e. 4 query tokens of a KV head, so 5-8 verified tokens read the KV cache
-  twice: at 47k tokens 8.7 ms per layer for 8 tokens vs 4.1 ms for 4 (7 such layers per step). One pass would be
-  compute-bound at ~6.5 ms (8 tokens cost twice the arithmetic of 4). `MaxRows = 32` made everything ~2x slower (one
-  thread too: 16k tokens, 2 query tokens 6.3 vs 3.4 ms), so something in vLLM's generic loop scales with it; not
-  found yet.
+  vector pipes, so the overhead sets the speed. [kai8.h](kai8.h) (2026-12-06), tiles of 8 rows x 4 columns that
+  unpack each weight once for 8 rows and apply the scales in the interleaved layout of `smmla` (no `uzp`), issues 68
+  instead of 82 vector instructions per 1024 multiply-adds with bit-identical results (the same int32 sums, `scvtf`
+  and `fmla` per group, in the same order; checked for 1-100 rows). `kai_rows()` uses it for 5 or more rows: 5-8 rows
+  1.9-2.1 instead of 2.2-2.5 ms per layer of E4B (4 rows: 1.8 vs 1.6 ms, so 1-4 rows stay with KleidiAI). The first
+  version was 20 % slower than KleidiAI: GCC did not unroll the small loops and kept the unpacked weights and the
+  accumulators on the stack (`#pragma GCC unroll`).
+- **The int8 attention** (`cpu_attn_quant`) runs at ~93-95 GMAC/s on one A720 for 4 query tokens (~77 % of the
+  peak); one thread at 16k tokens: 2.6, 3.4, 5.6 and 11.3 ms for 1, 2, 4 and 8 query tokens, ~0.7 ms per token (8
+  query heads), so beyond 2 tokens it is bound by its arithmetic. With 5 threads at 47k tokens: 3.5, 3.7, 4.1 and 8.7
+  ms. Its tiles hold 16 rows (`MaxRows`, 4 query tokens per KV head), but vLLM's loop runs all row tiles over each KV
+  tile while it is in the cache, so 8 tokens do not read the cache twice: they need twice the arithmetic. (`MaxRows =
+  32` made everything ~2x slower, also on one thread; not pursued.) So the verification of 5-8 rows costs ~4.5 ms more
+  per full-attention layer at 47k, and each drafted token another ~3.5 ms in the drafter's full-attention layer:
+  `FRAME_MTP_LONG_MAX_LEN` (cpu_mtp.py) turns long drafts off beyond a context length.
 - **The GEMM shader** ([gemm_q4.comp](gemm_q4.comp), gate + up and down at 1024 tokens, all on the GPU) runs at
   2.1-2.5 TOPS, ~40 % of the peak. Variants with wrong results as upper bounds: without the global loads 2.4-2.75
   TOPS (+11 %), without the per-group conversion and scaling slower (the compiler's register allocation), without the
