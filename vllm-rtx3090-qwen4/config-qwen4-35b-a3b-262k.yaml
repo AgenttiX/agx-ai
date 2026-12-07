@@ -9,7 +9,7 @@
 # 18.0 GiB on the GPU instead of 19.45 GiB. The view links to the original shards in the Hugging Face cache.
 # --hc-bits 8: also the mixing projections of the hyper-connections in int8 (-312 MiB of VRAM, ~4 % slower generation,
 # mean KLD 0.021 vs 0.018 for the noise floor; README.md). Cheaper than one more layer of experts in RAM (~-7 % each).
-model: /models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh8-hc8
+model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8-hc8
 # The same name as ../llama-cpp-rtx3090, so that clients work with both.
 served-model-name: Qwen/Qwen4-35B-A3B
 # The checkpoint's tokenizer is custom code (tokenization_qwen4.py).

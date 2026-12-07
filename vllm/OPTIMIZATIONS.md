@@ -150,6 +150,10 @@ What has given the largest gains, roughly in order:
   int4 per expert (-0.5 GiB) and the lm_head into int8 (-0.47 GiB, +22 % generation, KLD within the noise floor).
   vLLM loads every tensor of a shard: a replaced tensor must be removed from the original shard (a filtered copy),
   or loading fails with "no parameter named ...". The lm_head also needs the model to pass `quant_config` to it.
+  Qwen's updated MTP head (2026-12-07, only `mtp.*` changed) goes into the same view with `--mtp-from
+  Qwen/Qwen4-35B-A3B` (only the 3 shards with `mtp.*` are needed): acceptance 54 -> 61 % in chat and 89 -> 99.8 % in
+  edits, and 3 drafted tokens now beat 2 (edits +18 %, code context +4 %, chat -3 % within the noise; RTX 3090 +
+  Radeon VII, 1M configuration).
 - **Qwen3.8-27B:** GPTQ W4A16 with int4 embedding and lm_head and an int8 MTP head
   (`JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB`, revision `mtp-int8`; needs `vllm.patch`); AWQ int4 for TP2;
   AutoRound with an int8 embedding in RAM in hyperqwen.

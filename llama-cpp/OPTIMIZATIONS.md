@@ -22,7 +22,8 @@ What has given the largest gains, roughly in order:
    cache (`moe-cache-mib`) first (rtx3090 Qwen4-35B-A3B: +45-54 % over static `n-cpu-moe` in the same VRAM).
 2. **Flash attention** (`flash-attn = on`): 14-50 % faster almost everywhere, and needed for a quantized V cache.
 3. **MTP speculative decoding** (`spec-type = draft-mtp`) with a short draft (`spec-draft-n-max = 2`): +18-25 %
-   on GPUs.
+   on GPUs. Re-check the draft length when a model's MTP head is updated: Qwen4-35B-A3B's head of 2026-12-07 made 3
+   drafted tokens pay (edits +20 % over 2, same chat; with the old head 3 were slower) on the RTX 3090.
 4. **Context from the memory that is left**: the KV cache type, the vision encoder's placement, the ubatch size and
    the number of expert layers on the CPU are all trades between speed and context. Measure each one's cost per
    token and in MiB, and spend the VRAM where it gains the most.

@@ -29,7 +29,7 @@ full-context prompts), so that ≥1 GiB of the 24 GiB stays free with the deskto
 | [`preset-terminal-rsi-27b.ini`](preset-terminal-rsi-27b.ini) | [Terminal-RSI-27B](#terminal-rsi-27b) bartowski `Q4_K_M`, vision encoder on the CPU, MTP 4 | q8_0 | 98304 | 63 t/s, 58 t/s at 60k, 45 t/s at 96k; edits 76-88 t/s | 1310 t/s at 6.4k, 910 t/s at 96k |
 | [`preset-phai-a1-35b-1m.ini`](preset-phai-a1-35b-1m.ini) | [Phai-A1-35B-1M](#phai-a1-35b-1m) (Qwen3.6-35B-A3B fine-tune) `IQ4_XS` built locally with a grafted MTP head, vision encoder on the CPU, MTP 3 | q8_0 | 151552 | 184 t/s, 156 t/s at 36.5k, 111 t/s at 100k; edits 219-263 t/s | 5210 t/s at 6.4k, 2740 t/s at 150k |
 | [`preset-phai-a1-35b-1m-262k.ini`](preset-phai-a1-35b-1m-262k.ini) | [Phai-A1-35B-1M](#262144-tokens-of-context-2026-11-22) with 262144 tokens: the same GGUF, experts of 6 layers on the CPU, MTP 3 | q8_0 | 262144 | 114 t/s, 111 t/s at 36.5k, 81 t/s at 100k, 66 t/s at 200k; edits 184 t/s | 3270 t/s at 6.4k, 1650 t/s at 260k |
-| [`preset-qwen4-35b-a3b.ini`](preset-qwen4-35b-a3b.ini) (default) | [Qwen4-35B-A3B](#qwen4-35b-a3b) `UD-Q4_K_XL` (Unsloth), all experts in RAM with a 9700 MiB MoE cache on the GPU (`moe-cache-mib`), MTP 2; [vLLM](../vllm-rtx3090-qwen4) is twice as fast (chat 205 t/s, prompts 7300-7980 t/s) with 129024 tokens, and with the Radeon VII 1.6-4 times as fast with 1048576 tokens (chat 166-171 t/s, prompts 7590-8230 t/s) | q8_0 | 262144 | 103 t/s, 93 t/s at 36.5k, 78 t/s at 100k, 64 t/s at 200k; edits 122 t/s | 1750-1960 t/s at 6.4-100k, 2440 t/s at 260k |
+| [`preset-qwen4-35b-a3b.ini`](preset-qwen4-35b-a3b.ini) (default) | [Qwen4-35B-A3B](#qwen4-35b-a3b) `UD-Q4_K_XL` (Unsloth), all experts in RAM with a 9700 MiB MoE cache on the GPU (`moe-cache-mib`), MTP 3 with the updated MTP head of 2026-12-07 (edits +35 %, chat and depth +9 %, see [The updated MTP head](#the-updated-mtp-head-2026-12-08)); [vLLM](../vllm-rtx3090-qwen4) is twice as fast (chat 205 t/s, prompts 7300-7980 t/s) with 129024 tokens, and with the Radeon VII 1.6-4 times as fast with 1048576 tokens (chat 166-171 t/s, prompts 7590-8230 t/s) | q8_0 | 262144 | 103 t/s, 93 t/s at 36.5k, 78 t/s at 100k, 64 t/s at 200k; edits 122 t/s | 1750-1960 t/s at 6.4-100k, 2440 t/s at 260k |
 | [`preset-qwen4-35b-a3b-512k.ini`](preset-qwen4-35b-a3b-512k.ini) | [Qwen4-35B-A3B](#524288-tokens-of-context) with 524288 tokens: the same GGUF, a 6100 MiB MoE cache, ub 1024, vision encoder on the CPU | q8_0 | 524288 | 86 t/s, 79 t/s at 36.5k, 65 t/s at 100k, 53 t/s at 200k; edits 94 t/s | 1070-1120 t/s, 1480 t/s at 520k |
 | [`preset-qwen3.8-27b-draft-4b.ini`](preset-qwen3.8-27b-draft-4b.ini) (experimental, [`docker-compose-draft.yml`](docker-compose-draft.yml)) | Qwen3.8-27B `UD-Q4_K_M` with NVIDIA's [external 4B draft model](#external-draft-model-2026-11-23) `IQ4_XS` instead of MTP, 6 drafts, vision encoder on the CPU; **slower than the MTP preset with 40 % of its context** | q8_0 | 40960 | 35 t/s, 28 t/s at 16k, 25 t/s at 36.5k; edits 68 t/s | 1040 t/s at 6.4k, 970 t/s at 39k |
 
@@ -954,6 +954,25 @@ Each preset as it is (`--tests generation prompt chat depth edit image`, a promp
 The same preset with the vision encoder on the CPU and a 10800 MiB cache: chat 107.6 t/s, depth 104.0 / 103.0 / 98.1
 / 88.2 / 78.5 / 66.1 t/s, edit 129.9 t/s, full-context prompt 2459 t/s, image 10.1 s, peak 21668 MiB.
 No errors were logged.
+
+### The updated MTP head (2026-12-08)
+
+Qwen updated the MTP weights of Qwen4-35B-A3B on 2026-12-07 ("to improve generation speed; the main model weights
+remain unchanged"), and Unsloth replaced the first shard of each quant with the new MTP layer (`blk.40`) the same day.
+The Hugging Face cache now has both snapshots (`85a51187...` old, `252c8a4e...` new); `hf =` loads the newest.
+Measured on test servers, one run each, **with light desktop use** (a video call during all runs; a realistic
+estimate of everyday use, a few % below a free GPU), generation in t/s (draft acceptance):
+
+| GGUF, drafted tokens | Chat | Code context 6.4k / 36.5k / 100k | Edits | Peak VRAM of llama-server |
+|---|---|---|---|---|
+| Old MTP head, 2 | 100.8 (52 %) | 96.0 / 86.9 / 73.9 | 115.8 (84 %) | |
+| New MTP head, 2 | 109.5 (60 %) | 105.4 / 95.8 / 80.5 | 129.4 (99.9 %) | |
+| **New MTP head, 3** | **109.6 (52 %)** | **107.3 / 100.5 / 76.9** | **155.8 (99.5 %)** | 21724 MiB with a 260644-token prompt (2234 t/s) |
+
+The new head is ~9-12 % faster with 2 drafted tokens, and 3 drafted tokens now pay (+20 % in edits, the same in chat
+and depth; with the old head, 3 were slower than 2), at the same peak VRAM. The 524288-token preset keeps 2 drafted
+tokens with the new head (not measured). A first run of the old GGUF crashed once (llama-server's 23.5 GB core
+dump filled the disk; its log was lost); the rerun and the new GGUF ran without errors.
 
 ### 524288 tokens of context
 

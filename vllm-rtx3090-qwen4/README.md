@@ -2,9 +2,9 @@
 
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with the MTP drafter's experts in int4 and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 2 | 129024 | 21216 MiB peak with a 127524-token prompt (23506 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 205 t/s, 201-207 t/s at 6.4-100k, edits 260 t/s | 7300-7980 t/s at 6.4-128k | Twice as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
+| [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with Qwen's updated MTP drafter of 2026-12-07 (its experts in int4) and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 2 | 129024 | 21216 MiB peak with a 127524-token prompt (23506 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 205 t/s, 201-207 t/s at 6.4-100k, edits 260 t/s | 7300-7980 t/s at 6.4-128k | Twice as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
 | The same with the routed experts of layers 0-4 on the Radeon VII and prefill chunks of 2304 tokens as two micro-batches ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21252 MiB peak with a 260644-token prompt (23573 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker, 6.2 GiB with the vision tower | ~45 GB | chat 188-191 t/s, 187-194 t/s at 6.4-100k, edits 243-245 t/s; two agents 170 t/s each | 7260-8060 t/s at 6.4-260k; an image in 1.4 s, a 10-s video in 6.2 s | Not together with Flash-Next's `rvii-experts`; 1.8 times as fast as llama.cpp with the same context |
-| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB, 2 requests at once, images and videos with the vision tower on the Radeon VII ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21108 MiB peak with a 1047076-token prompt (23451 MiB with the desktop); Radeon VII: 11.2 GiB of experts, 15.3 GiB at most with the vision tower | ~45 GB + 17.2 GB of CPU KV cache | chat 166-171 t/s, 162-177 t/s at 6.4-100k, 172 / 160 / 155 t/s at 250k / 500k / 1M, edits 217-223 t/s; two agents 144 t/s each (241 t/s in total) | 6890-8230 t/s at 6.4-100k, 5700 t/s over the 1M-token prompt (3.1 min); an image in 1.5 s, a 10-s video in 6.2 s | The model's maximum context, 4 times llama.cpp's, at 1.6 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
+| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, MTP 3, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB, 2 requests at once, images and videos with the vision tower on the Radeon VII ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21108 MiB peak with a 1047076-token prompt (23451 MiB with the desktop); Radeon VII: 11.2 GiB of experts, 15.3 GiB at most with the vision tower | ~45 GB + 17.2 GB of CPU KV cache | chat 166-171 t/s, 162-177 t/s at 6.4-100k, 172 / 160 / 155 t/s at 250k / 500k / 1M, edits 217-223 t/s; two agents 144 t/s each (241 t/s in total) | 6890-8230 t/s at 6.4-100k, 5700 t/s over the 1M-token prompt (3.1 min); an image in 1.5 s, a 10-s video in 6.2 s | Since 2026-12-08 with Qwen's updated MTP head and 3 drafted tokens: edits +26 %, chat +4 %, code context +6 % (measured with light desktop use, [The updated MTP head](#the-updated-mtp-head-2026-12-08)). The model's maximum context, 4 times llama.cpp's, at 1.6 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
 | The same with int8 mixing projections of the hyper-connections and the experts of 3 layers in pinned RAM ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml)) | 262144 | 21308 MiB peak with a 260644-token prompt (23604 MiB with the desktop) | ~47 GB | chat 150 t/s, 146-155 t/s at 6.4-100k, edits 192 t/s | 5240-5670 t/s at 6.4-260k | For when the Radeon VII is busy; 1.5 times as fast as llama.cpp with the same context |
 
 Files:
@@ -123,21 +123,31 @@ in `~/.cache/vllm-models` (links to the original shards and a few new files):
 - `--lm-head-int8`: the lm_head in int8 (groups of 128; relative error 0.007): -0.47 GiB. vLLM reads every tensor of
   a shard, so the view has a copy of the lm_head's shard without the BF16 lm_head (51 MB).
 
+- `--mtp-from Qwen/Qwen4-35B-A3B` (since 2026-12-08): the MTP drafter from Qwen's original checkpoint, whose MTP
+  weights Qwen updated on 2026-12-07 (commit `e45bb9529f`, "to improve generation speed"; processreap's copy is the
+  original one). Only the 3 shards with `mtp.*` tensors are needed (9.7 GB); all 31 MTP tensors changed (relative
+  difference 0.007-0.69), and the 960 other tensors of those shards that the W4A16 checkpoint keeps in BF16 are
+  bit-identical. See [The updated MTP head](#the-updated-mtp-head-2026-12-08).
 - `--hc-bits 8` (for the 262k variant): the mixing projections of the hyper-connections in int8 (groups of 128;
   relative error 0.009) in a new shard `model-hc.safetensors`: -312 MiB. The BF16 originals stay in the linked
   20 GB shard, and qwen4.patch skips them.
 
 ```sh
 uvx --from huggingface_hub hf download processreap/Qwen4-35B-A3B-W4A16
+# The updated MTP head (each file separately: with --include, the CLI ignores explicitly listed files)
+for f in model.safetensors.index.json model-00031-of-00033.safetensors model-00032-of-00033.safetensors \
+    model-00033-of-00033.safetensors; do
+  uvx --from huggingface_hub hf download Qwen/Qwen4-35B-A3B $f --revision e45bb9529f
+done
 docker run --rm --user 1000:1000 -v ~/.cache:/home/mika/.cache -e HF_HUB_CACHE=/home/mika/.cache/huggingface/hub \
   -v $PWD/..:/work -w /work --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-qwen4:latest \
-  -m agx_ai.vllm.quantize_qwen4_mtp_experts --lm-head-int8 processreap/Qwen4-35B-A3B-W4A16 \
-  /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh8
+  -m agx_ai.vllm.quantize_qwen4_mtp_experts --lm-head-int8 --mtp-from Qwen/Qwen4-35B-A3B \
+  processreap/Qwen4-35B-A3B-W4A16 /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
 # For config-qwen4-35b-a3b-262k.yaml:
 docker run --rm --user 1000:1000 -v ~/.cache:/home/mika/.cache -e HF_HUB_CACHE=/home/mika/.cache/huggingface/hub \
   -v $PWD/..:/work -w /work --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-qwen4:latest \
-  -m agx_ai.vllm.quantize_qwen4_mtp_experts --lm-head-int8 --hc-bits 8 processreap/Qwen4-35B-A3B-W4A16 \
-  /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh8-hc8
+  -m agx_ai.vllm.quantize_qwen4_mtp_experts --lm-head-int8 --hc-bits 8 --mtp-from Qwen/Qwen4-35B-A3B \
+  processreap/Qwen4-35B-A3B-W4A16 /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8-hc8
 ```
 
 With the token embedding in pinned RAM, the model takes 18.0 GiB on the GPU.
@@ -612,6 +622,31 @@ Generation slows by only 10 % from 100k to 1M tokens (~12.4 to ~13.8 ms per step
   at all depths, as five dependent launches: 10-25 µs less per layer from 128k tokens (1-2 % of a step), but 5 µs
   more below ~32k, where most requests are. In a CUDA graph the choice cannot depend on the depth, so it was not
   adopted.
+
+## The updated MTP head (2026-12-08)
+
+Qwen updated the MTP weights of [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) on 2026-12-07
+(commit `e45bb9529f`, "to improve generation speed; the main model weights remain unchanged"). All configurations
+now use views with the new drafter (`--mtp-from Qwen/Qwen4-35B-A3B`, see [Checkpoint](#checkpoint)): the views
+`...-mtp1207-int4-lmh8` and `...-mtp1207-int4-lmh8-hc8` instead of `...-mtp-int4-lmh8(-hc8)`.
+
+Measured in the 1M configuration on test servers, alternating the variants, **with light desktop use** (a video call
+on the same machine during all runs, so all results are ~5-15 % below those of a free GPU elsewhere in this README; a
+realistic estimate of everyday use). Generation in t/s (draft acceptance), the mean of the runs:
+
+| Variant | Runs | Chat | Code context 6.4k / 32k / 100k | Edits |
+|---|---|---|---|---|
+| Old MTP head, 2 drafted tokens | 2 | 146.5 (54 %) | 148.6 / 141.3 / 149.0 | 189.5 (89 %) |
+| New MTP head, 2 drafted tokens | 3 | 156.7 (61 %) | 150.5 / 151.2 / 144.4 | 202.3 (99.8 %) |
+| **New MTP head, 3 drafted tokens** | 2 | 151.7 (49 %) | **166.7 / 146.6 / 152.6** | **238.4 (99.4 %)** |
+
+- **The new head with 2 drafted tokens:** chat +7 %, edits +7 %, code context +2 %.
+- **3 drafted tokens** were slower than 2 with the old head (chat 157 vs 169, edits 215 vs 221 t/s); with the new
+  head, edits +18 % and code context +4 % over 2, chat -3 % (within the noise). The 1M configuration now drafts 3
+  tokens (CUDA graphs for 1-8 tokens): 1054177 KV tokens instead of 1058701 (still 1.01 times the context); the
+  1M-token prompt passes with a peak of 21130 MiB of the server (21108 with 2) and 23544 MiB in total. Its 5007 t/s
+  (5698 t/s on a free GPU above) are from the desktop use; the drafter does not change prefill.
+- The other configurations keep 2 drafted tokens with the new head (not measured).
 
 ## Not tried
 

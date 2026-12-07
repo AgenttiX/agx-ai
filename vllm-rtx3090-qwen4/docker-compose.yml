@@ -113,7 +113,7 @@ services:
     container_name: qwen4-rvii-vision
     entrypoint: ["python", "/opt/rvii-vision/server.py"]
     environment:
-      QWEN_VISION_MODEL: /models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh8
+      QWEN_VISION_MODEL: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
       QWEN_VISION_SOCKET: /run/qwen-vision/vision.sock
       # Return PyTorch's cached memory after each request: the tower rests at ~1.4 GiB instead of holding the peak of
       # the largest video, which the expert worker's 29 layers of the 1M variant need.

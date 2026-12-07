@@ -9,10 +9,10 @@
 # The layers on the Radeon VII, for both services of docker-compose.yml:
 # rvii-layers: 0-28
 #
-# processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with its MTP drafter's experts in int4
-# and the lm_head in int8, built locally by ../agx_ai/vllm/quantize_qwen4_mtp_experts.py (README.md, Checkpoint):
+# processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with Qwen's updated MTP drafter of
+# 2026-12-07 (from Qwen/Qwen4-35B-A3B, --mtp-from), its experts in int4, and the lm_head in int8, built locally by ../agx_ai/vllm/quantize_qwen4_mtp_experts.py (README.md, Checkpoint):
 # 18.0 GiB on the GPU instead of 19.45 GiB. The view links to the original shards in the Hugging Face cache.
-model: /models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh8
+model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
 # The same name as ../llama-cpp-rtx3090, so that clients work with both.
 served-model-name: Qwen/Qwen4-35B-A3B
 # The checkpoint's tokenizer is custom code (tokenization_qwen4.py).
@@ -26,8 +26,9 @@ limit-mm-per-prompt: {"image": 64, "video": 1}
 mm-processor-kwargs: {"images_kwargs": {"size": {"longest_edge": 1048576, "shortest_edge": 65536}}, "videos_kwargs": {"size": {"longest_edge": 12582912, "shortest_edge": 4096}}}
 media-io-kwargs: {"video": {"max_frames": 64}}
 skip-mm-profiling: true
-# The KV cache below holds 1058701 tokens (1.01 times the context: enough for one request, as vLLM checks at startup).
-# Peak 21108 MiB of the server and 23451 MiB in total (with the desktop, ~1.1 GiB free) with a 1047076-token prompt.
+# The KV cache below holds 1054177 tokens with MTP 3 (1058701 with 2) (1.01 times the context: enough for one request, as vLLM checks at startup).
+# Peak 21130 MiB of the server and 23544 MiB in total (with the desktop, ~1.0 GiB free) with a 1047076-token prompt
+# (MTP 3; 21108 and 23451 MiB with MTP 2).
 # 13.65 GB (1113830 tokens, 1.06 times) needed 30 layers on the Radeon VII; 32 layers and 14.6 GB: 1190336 tokens.
 # All 40 layers would free 4.3 GiB more, which the context cannot use (chat 164 t/s, prompts 3250 t/s).
 max-model-len: 1048576
@@ -63,14 +64,17 @@ dbo-decode-token-threshold: 1000000
 # memory (135498-136784 instead of 112581), as the attention blocks are sized to hold one state (1152 instead of 2176
 # tokens, so shorter prompts are reused too). Retrieval quality within the noise (mean KLD 0.011, README.md).
 mamba-ssm-cache-dtype: float16
-# CUDA graphs for decode only, with exactly the batch sizes of 1-2 requests x (1 + 2 drafted tokens).
-compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4, 5, 6]}
+# CUDA graphs for decode only, with exactly the batch sizes of 1-2 requests x (1 + 3 drafted tokens).
+compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4, 5, 6, 7, 8]}
 # The int4 experts run on Marlin, vLLM's default on sm_86 (no moe-backend): humming was as fast in generation and 6 %
 # slower in prompts; triton (no tuned config for the RTX 3090) three times slower.
 # The model's MTP drafter, sharing the target's embedding and lm_head (qwen4.patch). 2 drafted tokens: chat 205 t/s,
 # edits 262 t/s; 1: 199 and 220; 3: 192 and 258 (and less context). Here with 30 layers on the Radeon VII, 2: chat
-# 169 t/s, edits 220-222 t/s; 3: 157 and 215 t/s.
-speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
+# 169 t/s, edits 220-222 t/s; 3: 157 and 215 t/s. With the updated MTP head (2026-12-08, light desktop use during the
+# runs): 2 drafted tokens: chat +8 % over the old head, edits +7 % (acceptance 99.8 % instead of 89 %); 3: chat -3 %
+# (within the noise), code context +4 % and edits +18 % (238 instead of 202 t/s) over 2, for 4524 fewer KV tokens
+# (1054177, still 1.01 times the context) and +22 MiB of peak VRAM.
+speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
 enable-prefix-caching: true
 reasoning-parser: qwen4
 enable-auto-tool-choice: true

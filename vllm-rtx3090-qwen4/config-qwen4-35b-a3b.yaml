@@ -4,7 +4,7 @@
 # processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with its MTP drafter's experts in int4
 # and the lm_head in int8, built locally by ../agx_ai/vllm/quantize_qwen4_mtp_experts.py (README.md, Checkpoint):
 # 18.0 GiB on the GPU instead of 19.45 GiB. The view links to the original shards in the Hugging Face cache.
-model: /models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh8
+model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
 # The same name as ../llama-cpp-rtx3090, so that clients work with both.
 served-model-name: Qwen/Qwen4-35B-A3B
 # The checkpoint's tokenizer is custom code (tokenization_qwen4.py).

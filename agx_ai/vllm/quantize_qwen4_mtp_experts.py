@@ -28,6 +28,10 @@ For vLLM on an iGPU that shares 32 GB of RAM (../../vllm-l14), ``--lm-head-int4`
 out of the index and links its file as ``ple-table.safetensors``, which vllm-intel reads through a memory map
 (agx_ai/vllm/intel/qwen4_ple.py) instead of loading it.
 
+``--mtp-from Qwen/Qwen4-35B-A3B`` takes the BF16 MTP head from the original checkpoint instead of the W4A16 one's
+copy, e.g. after Qwen's update of the MTP weights of 2026-12-07 (the main model unchanged); only its shards with the
+``mtp.*`` tensors (00031-00033) need to be downloaded.
+
 ``--verify`` first checks the packing against an expert of the main model: unpacking and repacking it must give the
 same int32 words.
 """
@@ -207,6 +211,30 @@ def verify_packing(snapshot: Path, index: dict) -> None:
     print(f"Packing verified on {name} {tuple(words.shape)}")
 
 
+def mtp_tensors(snapshot: Path, mtp_from: str | None) -> list[tuple[str, torch.Tensor]]:
+    """The BF16 tensors of the MTP head: those of the W4A16 checkpoint, or those of another checkpoint.
+
+    :param snapshot: the W4A16 checkpoint directory (the MTP head in its ``model_mtp.safetensors``)
+    :param mtp_from: another checkpoint with the same MTP tensor names (e.g. ``Qwen/Qwen4-35B-A3B``, whose MTP head
+        was updated on 2026-12-07); only the shards that hold its ``mtp.*`` tensors need to be downloaded
+    :return: the tensors by name, in the order of the W4A16 checkpoint
+    """
+    with safe_open(snapshot / MTP_FILE, "pt") as f:
+        names = list(f.keys())
+        if mtp_from is None:
+            return [(name, f.get_tensor(name)) for name in names]
+    source = hf_snapshot(mtp_from)
+    weight_map = json.loads((source / INDEX).read_text())["weight_map"]
+    source_names = {n for n in weight_map if n.startswith("mtp.")}
+    if source_names != set(names):
+        raise SystemExit(f"the MTP tensors of {mtp_from} differ: {sorted(source_names ^ set(names))[:5]}")
+    tensors = []
+    for name in names:
+        with safe_open(source / weight_map[name], "pt") as f:
+            tensors.append((name, f.get_tensor(name).to(torch.bfloat16)))
+    return tensors
+
+
 def main() -> None:
     """Write the checkpoint directory with the int4 MTP experts."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -225,6 +253,9 @@ def main() -> None:
                         help="also quantize the mixing projections of the hyper-connections (0.64 GB in BF16) to this "
                              "many bits (groups of 128); needs the hyper-connection patch of qwen4.patch, which also "
                              "skips the BF16 originals that stay in the linked shards")
+    parser.add_argument("--mtp-from", metavar="MODEL",
+                        help="take the BF16 MTP head from this checkpoint (a directory or a downloaded model id, e.g. "
+                             "Qwen/Qwen4-35B-A3B after its MTP update) instead of the W4A16 checkpoint's copy")
     args = parser.parse_args()
 
     snapshot = hf_snapshot(args.model)
@@ -234,32 +265,31 @@ def main() -> None:
 
     out: dict[str, torch.Tensor] = {}
     sq_err = sq_ref = 0.0
-    with safe_open(snapshot / MTP_FILE, "pt") as f:
-        for name in f.keys():  # noqa: SIM118 (safe_open is not a dict)
-            tensor = f.get_tensor(name)
-            if args.hc_bits and HC_PATTERN.search(name.removesuffix(".weight")):
-                continue  # quantized below with those of the main model
-            if name.endswith("mlp.experts.gate_up_proj"):
-                # [experts, 2 x intermediate, hidden]: the gate projection first, then the up projection.
-                prefix = name.removesuffix("gate_up_proj")
-                inter = tensor.shape[1] // 2
-                parts = {"gate_proj": tensor[:, :inter], "up_proj": tensor[:, inter:]}
-            elif name.endswith("mlp.experts.down_proj"):
-                prefix = name.removesuffix("down_proj")
-                parts = {"down_proj": tensor}
-            else:
-                out[name] = tensor
-                continue
-            for proj, w in parts.items():
-                q, scale = quantize(w)
-                err, ref = relative_error(w, q, scale)
-                sq_err += err
-                sq_ref += ref
-                for e in range(w.shape[0]):
-                    base = f"{prefix}{e}.{proj}"
-                    out[f"{base}.weight_packed"] = pack_int(q[e])
-                    out[f"{base}.weight_scale"] = scale[e].contiguous()
-                    out[f"{base}.weight_shape"] = torch.tensor(list(w.shape[1:]), dtype=torch.int64)
+    mtp = dict(mtp_tensors(snapshot, args.mtp_from))
+    for name, tensor in mtp.items():
+        if args.hc_bits and HC_PATTERN.search(name.removesuffix(".weight")):
+            continue  # quantized below with those of the main model
+        if name.endswith("mlp.experts.gate_up_proj"):
+            # [experts, 2 x intermediate, hidden]: the gate projection first, then the up projection.
+            prefix = name.removesuffix("gate_up_proj")
+            inter = tensor.shape[1] // 2
+            parts = {"gate_proj": tensor[:, :inter], "up_proj": tensor[:, inter:]}
+        elif name.endswith("mlp.experts.down_proj"):
+            prefix = name.removesuffix("down_proj")
+            parts = {"down_proj": tensor}
+        else:
+            out[name] = tensor
+            continue
+        for proj, w in parts.items():
+            q, scale = quantize(w)
+            err, ref = relative_error(w, q, scale)
+            sq_err += err
+            sq_ref += ref
+            for e in range(w.shape[0]):
+                base = f"{prefix}{e}.{proj}"
+                out[f"{base}.weight_packed"] = pack_int(q[e])
+                out[f"{base}.weight_scale"] = scale[e].contiguous()
+                out[f"{base}.weight_shape"] = torch.tensor(list(w.shape[1:]), dtype=torch.int64)
     print(f"MTP experts: relative error of the weights {(sq_err / sq_ref) ** 0.5:.4f}")
 
     config = json.loads((snapshot / CONFIG).read_text())
@@ -290,7 +320,8 @@ def main() -> None:
         for file, file_names in sorted(by_file.items()):
             with safe_open(snapshot / file, "pt") as f:
                 for name in file_names:
-                    w = f.get_tensor(name)
+                    # The MTP head's own from --mtp-from, if given.
+                    w = mtp[name] if name in mtp else f.get_tensor(name)
                     tensors, err, ref = quantized_tensors(name.removesuffix(".weight"), w, args.hc_bits)
                     hc_out.update(tensors)
                     sq_err += err
