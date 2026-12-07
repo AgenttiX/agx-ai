@@ -96,6 +96,9 @@ To be a bit poetic, these are both aliens, intricate clockwork, and children we 
   (for Flash-Next, also all other RTX 3090 and Radeon VII configurations), and starts the configuration with
   `--remove-orphans` (`--no-pull` and `--keep-orphans` turn these off).
   For Flash-Next, it also reserves the 1 GiB huge pages of the expert arena (with sudo), which `stop` releases.
+- Free up the disk space of leftovers from LLM work with `uv run -m agx_ai.clean` ([`agx_ai/clean.py`](agx_ai/clean.py),
+  `--dry-run` to only list): Docker's build cache and dangling images, the core dumps of crashed llama.cpp and vLLM
+  servers (`sudo rm`; one llama-server dump was 23.5 GB) and partial Hugging Face downloads.
 - [Don't oversaturate the CPU with too many threads](https://github.com/ggml-org/llama.cpp/blob/master/docs/development/token_generation_performance_tips.md#verifying-that-the-cpu-is-not-oversaturated)
 
 
