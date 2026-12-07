@@ -1,11 +1,14 @@
 # vLLM on the ThinkPad L14 Gen 5 (Meteor Lake iGPU)
 
-vLLM configurations for Gemma 4 E4B, E2B and 26B-A4B QAT and Qwen3.6-35B-A3B on the Intel Meteor Lake iGPU
+vLLM configurations for Gemma 4 E4B, E2B and 26B-A4B QAT, Qwen3.6-35B-A3B and Qwen4-35B-A3B on the Intel Meteor Lake iGPU
 (Xe-LPG, no XMX) of the ThinkPad L14 Gen 5: [`docker-compose.yml`](docker-compose.yml) with
 [`config-gemma-4-e4b-qat.yaml`](config-gemma-4-e4b-qat.yaml) (the default),
 [`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml),
 [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) or
-[`config-qwen3.6-35b-a3b.yaml`](config-qwen3.6-35b-a3b.yaml), selected with its volume line. The image is
+[`config-qwen3.6-35b-a3b.yaml`](config-qwen3.6-35b-a3b.yaml), or, with the image's qwen4 tag,
+[`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml) (text) or
+[`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml) (images and video), selected with its volume
+line. The image is
 [`../vllm-intel`](../vllm-intel/README.md)'s: vLLM's XPU image (no CUDA) with the patches of the generic image and
 OpenCL C kernels written for this GPU (int4 linear layers and MoE experts with DP4A, attention over the int8 KV cache,
 the Gated DeltaNet recurrence). The benchmark results of this computer are saved with the hostname `agx-l14-kubuntu`.
@@ -24,10 +27,11 @@ the models' full contexts (Qwen3.6: 65536 tokens) and images, video and audio fo
 It starts in 1-4 minutes (the first start also compiles the kernels), and the larger models leave little RAM for the
 desktop.
 
-## Summary (2026-12-05)
+## Summary (2026-12-05; Qwen4-35B-A3B 2026-12-07)
 
 vLLM v0.34.0 with [`../vllm/vllm.patch`](../vllm/vllm.patch) and
-[`../vllm-intel/vllm-intel.patch`](../vllm-intel/vllm-intel.patch), int8 KV cache, eager mode (no XPU graphs on this
+[`../vllm-intel/vllm-intel.patch`](../vllm-intel/vllm-intel.patch) (Qwen4: the qwen4 tag, a vLLM 0.35 nightly with
+[`vllm-intel-qwen4.patch`](../vllm-intel/vllm-intel-qwen4.patch) and a BF16 KV cache), int8 KV cache, eager mode (no XPU graphs on this
 GPU), no speculative decoding. tg = generation, pp = prompt processing; "chat" = the chat test of
 [`bench_http.py`](../agx_ai/benchmark/README.md). All measured with a desktop session, a browser and Zoom running,
 the CPU at 92-99 °C (the iGPU shares its power and thermal budget). The container's memory (`docker stats`) includes
@@ -39,6 +43,8 @@ page cache, so the RAM left available on the system is the better measure; it de
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head | 131072 (the model's maximum) | 12.5 GB / 20.5 GiB at 129.5k tokens (123 t/s) | **18.0 / 17.6 / 16.1** t/s (256 tokens: 19.6; 22.9 on a quiet machine) | **510 / 333 / 123-135** t/s | Images (1280x960: 2.2 s), video and audio |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head | 131072 (the model's maximum) | 2.5 GB / 24 GiB (the limit) at 129.5k tokens with 1 GB more KV cache than now | **11.7 / 11.4 / 10.3** t/s (256 tokens: 12.7) | **294 / 212 / 92** t/s | Images (1280x960: 5.9 s, 2.2 s when cached) and video; no audio (the model has no audio tower). Needs ~22 GB: close other large programs. **Faster than llama.cpp** (50000 tokens: chat 8.1-8.9 t/s, pp 125-129 t/s at 3.5k) and OpenVINO (CPU: 8.3-8.6 t/s, pp 35 t/s at 3.7k) |
 | Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 3.5 GB / 23.3 GiB at 64k tokens | **8.7 / 8.4 / 8.1** t/s (256 tokens: 10.2) | **357 / 240 / 168** t/s | Needs ~23 GB: close other large programs. OpenVINO (CPU) generates ~10 % faster (9.4-9.8 t/s) but processes prompts at 28 t/s (3.7k) |
+| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, the 39 GiB PLE table memory-mapped from the SSD, BF16 KV cache, text only (the qwen4 tag, 2026-12-07) | 16384 | 4.2 GB / 24.0 GiB without page cache (27 GiB limit) at 14.8k tokens | **8.3 / 7.3** t/s / - (256 tokens: 10.6; edits 6.8) | 4k: **243**, 6.4k: 163, 14.8k: 200 t/s | Needs ~24 GB and `mem_limit: 27g`: close other large programs. No MTP (garbage on XPU). Not tested with llama.cpp or OpenVINO on this laptop |
+| The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 2.5 GB / 25.7 GiB without page cache | 7.4 / 5.4 t/s / - (256 tokens: 9.4; edits 1.4) | 6.4k: 144, 14.8k: 198 t/s | A 1280x960 image in 9.2 s, a 4-s video (64 frames) in 8-10 s, both described correctly. Slower generation than text only, as the vision tower takes page cache from the PLE table |
 
 ## Hardware and software
 
@@ -64,6 +70,17 @@ docker run -d --name q36quant --memory 12g --cpus 6 -v ~/.cache/vllm-models:/mod
   -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v $PWD:/work:ro -w /work -e PYTHONPATH=/work \
   --entrypoint nice ghcr.io/agenttix/agx-ai/vllm-intel:latest -n 10 python -m agx_ai.vllm.quantize_qwen35_moe_dp4a \
   Qwen/Qwen3.6-35B-A3B /models/Qwen3.6-35B-A3B-int4-g32 --device cpu
+```
+
+Qwen4-35B-A3B is processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with its MTP drafter's experts and the lm_head quantized
+to int4 by [`quantize_qwen4_mtp_experts.py`](../agx_ai/vllm/quantize_qwen4_mtp_experts.py): a directory of links to
+the shards in the Hugging Face cache (mounted at the same path in the container) with the PLE table's shard linked as
+`ple-table.safetensors`, which the model memory-maps instead of loading:
+
+```sh
+docker run --rm --memory 12g -v ~/.cache:/home/mika/.cache -v $PWD:/work -w /work --entrypoint python3 \
+  ghcr.io/agenttix/agx-ai/vllm-intel:qwen4 -m agx_ai.vllm.quantize_qwen4_mtp_experts --verify --lm-head-int4 \
+  --ple-file processreap/Qwen4-35B-A3B-W4A16 /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh4
 ```
 
 ## Kernels for the iGPU (2026-12-03 to 2026-12-05)
@@ -124,6 +141,74 @@ full context with a margin of ~5-10 %:
 the 28.56 GiB is free. With 0.8, the 26B-A4B did not start with a browser and Zoom open (20.6 GiB free); the
 configurations use just enough for the weights (26B-A4B 0.55, Qwen3.6 0.68).
 
+## Qwen4-35B-A3B (2026-12-06 to 2026-12-07)
+
+Qwen4-35B-A3B has 40 layers (30 Gated DeltaNet, 10 QSA sparse attention with an indexer), 256 experts with 8
+active, 4 hyper-connections, an MTP head and a PLE n-gram embedding table of 39 GiB (BF16). It needs vLLM after
+v0.34.0, so it runs in the image's qwen4 tag ([`../vllm-intel`](../vllm-intel/README.md#the-qwen4-tag)): vLLM's ROCm
+implementation of the model on XPU, with the PLE table memory-mapped from the SSD instead of 41 GB of pinned RAM and
+new OpenCL C kernels where Triton's were unusable on this GPU:
+
+| Step | Generation (256 tokens) | Chat | Prompt, 14.8k tokens |
+|---|---|---|---|
+| `qsa.cl` for the QSA attention (Triton's: ~6400 ms per layer for 2048 rows, `qsa.cl` 77 ms), `dense.cl` for the BF16 linear layers when decoding (oneDNN: ~4.5 GB/s) | 8.4 t/s | 6.7 t/s | 78.7 t/s |
+| + `gdn.cl` for the BF16 Gated DeltaNet layers (FLA's Triton kernels before) | 10.1 t/s | | 199.6 t/s |
+| + the memory savings below (the final configuration) | 10.6 t/s | 8.3 t/s | 199.9 t/s |
+
+The final text configuration ([`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml)): chat 8.3 t/s (7.6-9.0),
+generation after a 6.4k-token code context 7.3 t/s (prompt 163 t/s), edits 6.8 t/s, prompts of 4096 tokens 243 t/s.
+The T550's ([`../vllm-t550`](../vllm-t550/README.md)) CPU experts and 4 GB dGPU generate faster (chat 14.5 t/s).
+
+**MTP gives garbage on XPU** (see [`../vllm-intel`](../vllm-intel/README.md#the-qwen4-tag)): not used.
+
+### Images and video
+
+With the vision tower ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml); its attention needs
+`mm-encoder-attn-backend: TORCH_SDPA`, as vLLM's flash attention for XPU needs Xe2/Xe3), a 1280x960 image took 9.2 s
+(1003 prompt tokens) and a 4-s 640x360 video of a red square moving to the right (64 frames, 952 tokens) 8-10 s; both
+were described correctly. Before the memory savings below, the vision tower's 0.85 GiB brought the container to its
+27 GiB limit, and generation stalled at 0.1 t/s: Docker's memory limit counts page cache, and without free page
+cache the PLE table was read from the SSD for every token. Since then it fits (the least RAM left available 2.5 GB,
+no stalls), but generation is still slower than text only, so text only is the default:
+
+| Configuration (2026-12-07) | Generation, 256 tokens | Chat | At 6.4k: prompt / generation | Edits | Prompt, 14.8k | Least RAM available |
+|---|---|---|---|---|---|---|
+| Text only | 10.6 t/s | 8.3 t/s | 163 / 7.3 t/s | 6.8 t/s | 199.9 t/s | 4.2 GB |
+| Images and video | 9.4 t/s | 7.4 t/s | 144 / 5.4 t/s | 1.4 t/s | 198.4 t/s | 2.5 GB |
+
+### The NPU
+
+The NPU (NPU 3720) does not help: in [`npu_matmul_bench.py`](../agx_ai/openvino/npu_matmul_bench.py), its matrix
+products reached 1-1.9 TFLOPS in FP16 and 0.6-2.3 TOPS with int4 weights, against 2.3-2.7 TOPS of the iGPU's DP4A,
+and it shares the same memory bandwidth. Splitting the prefill between the two would add a round trip through
+OpenVINO per layer and a second copy of the weights in the 32 GB, and the MoE's routing gives the experts dynamic
+shapes, which the NPU compiles for fixed ones. Decoding is bound by memory bandwidth and kernel launches, not compute.
+
+## Memory
+
+(2026-12-07.) With Qwen4, the server's processes used ~4.7 GiB of anonymous memory besides the weights and the KV
+cache (shared memory of the GPU allocations): the API server ~1.0 GiB (the imports of `vllm.config` ~0.55 GiB, the
+Level Zero driver ~0.1 GiB, the multimodal processor ~0.1 GiB) and the engine core (which also runs the model)
+3.5-3.7 GiB. Measured with a 14.8k-token prompt and 256 generated tokens, from `/proc/PID/smaps_rollup` and the
+cgroup's `memory.stat`:
+
+| Change | Engine core (anonymous) | Container (anonymous) | Generation | Prompt, 14.8k | Kept |
+|---|---|---|---|---|---|
+| Before | 3657 MiB | 4690 MiB | 10.1 t/s | 199.6 t/s | |
+| `MALLOC_MMAP_THRESHOLD_` and `MALLOC_TRIM_THRESHOLD_` | 3588 MiB | | 10.3 t/s | 197.2 t/s | no |
+| PyTorch's SYCL kernels memory-mapped ([`sycl_image_cache.c`](../vllm-intel/sycl_image_cache.c)) | 1892 MiB (idle 1727) | 2926 MiB | 10.6 t/s | 197.1 t/s | yes |
+| + `malloc_trim` every 30 s (`VLLM_XPU_MALLOC_TRIM_INTERVAL=30`) | 1776 MiB | 2810 MiB | 10.6 t/s | 198.2 t/s | yes |
+| `max-num-batched-tokens: 1024` | | -182 MiB (shared) | 10.4 t/s | 191.8 t/s | no |
+
+1.76 GiB of the engine core were the decompressed SYCL device images of `libtorch_xpu.so`, which the SYCL runtime
+keeps for the life of the process. The preloaded library decompresses them once into the cache volume, keeps only the
+SPIR-V that Meteor Lake runs (`SYCL_IMAGE_CACHE_DEVICE=generic_ir`; the driver rejected the AOT binaries of the other
+Xe-LPG variants) and memory-maps the files, so their pages are reclaimable page cache (details in
+[`../vllm-intel`](../vllm-intel/README.md#memory-the-sycl-device-images-2026-12-07)). The two settings are in
+[`docker-compose.yml`](docker-compose.yml) and save ~1.9 GiB in total without changing the speed. The persistent
+SYCL cache (`SYCL_CACHE_PERSISTENT`) did not save memory. Not pursued: the API server's ~0.2 GiB of the processor and
+the driver (it runs no GPU work, but vLLM initializes the device there).
+
 ## Quality
 
 [`quality_http.py`](../agx_ai/benchmark/README.md) retrieval at 8k and 32k tokens (44 questions each, the top 20
@@ -149,6 +234,9 @@ kernel).
 - Gemma 4 12B and 31B (dense; ~2-4 t/s expected from the memory bandwidth).
 - The NPU together with vLLM (OpenVINO only, see [`../openvino-l14`](../openvino-l14/README.md)).
 - Qwen3.6's vision tower (`language-model-only`: no RAM left for it) and MTP.
+- Qwen4-35B-A3B: an FP8 KV cache, a fix for MTP on XPU, a longer context (the KV cache would take page cache from the
+  PLE table), the quality check, llama.cpp and OpenVINO on this laptop, and the memory savings for the latest tag
+  (Gemma 4, Qwen3.6), whose older SYCL runtime may have another layout of the device image tables.
 - Several requests at once (`max-num-seqs: 1`; the KV cache holds one full-length request).
 
 ## Commands
@@ -161,4 +249,8 @@ docker compose up -d
 uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-embedding \
   --tests generation prompt chat depth image --depth 6400 32000 --prompt-tokens 8192 --repeat 2 \
   --server-config vllm-l14/config-gemma-4-e4b-qat.yaml --label "..."
+# Qwen4-35B-A3B: the qwen4 image, mem_limit 27g and its config in docker-compose.yml, then
+uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-embedding \
+  --tests generation prompt chat depth edit --depth 6400 --prompt-tokens 14800 --repeat 2 \
+  --server-config vllm-l14/config-qwen4-35b-a3b.yaml --label "..."
 ```

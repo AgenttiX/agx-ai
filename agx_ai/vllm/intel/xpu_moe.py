@@ -4,7 +4,7 @@
 
 vLLM's XPU MoE kernels (vllm-xpu-kernels) are compiled only for Xe2/Xe3 and do not run on Meteor Lake's iGPU, and
 Triton's tl.dot without DPAS runs at ~0.02 TFLOPS. These kernels compute the symmetric int4 experts (group size 32,
-compressed-tensors) as W4A8 with int8 dot products, straight from the loaded weights (no repack): see moe.cl.
+64 or 128, compressed-tensors) as W4A8 with int8 dot products, straight from the loaded weights (no repack): see moe.cl.
 Selected by the XPU_W4A8 backend of fused_moe/oracle/int_wna16.py (vllm-intel.patch) with VLLM_XPU_W4A8=1 (the
 default in this image).
 """
@@ -16,7 +16,13 @@ from vllm.model_executor.layers.fused_moe.activation import MoEActivation
 from vllm.model_executor.layers.fused_moe.config import FusedMoEParallelConfig
 import vllm.model_executor.layers.fused_moe.modular_kernel as mk
 from vllm.model_executor.layers.fused_moe.topk_weight_and_reduce import TopKWeightAndReduceNoOP
-from vllm.model_executor.layers.quantization.utils.quant_utils import QuantKey, kInt4Static32
+from vllm.model_executor.layers.quantization.utils.quant_utils import (
+    GroupShape,
+    QuantKey,
+    ScaleDesc,
+    kInt4Static,
+    kInt4Static32,
+)
 from vllm.platforms import current_platform
 
 from . import ocl
@@ -44,11 +50,15 @@ GEMM_OPTS: str = os.environ.get("VLLM_XPU_MOE_GEMM_OPTS", "-cl-intel-256-GRF-per
 
 
 def quantize(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Quantize x [M, K] fp16 (rows may be strided): the permuted q8 blocks [M, K] int8, (d, d * sum) [M, K / 32, 2]."""
+    """Quantize x [M, K] fp16 or bf16 (rows may be strided): the permuted q8 blocks [M, K] int8, (d, d * sum).
+
+    The scales (d, d * sum) are [M, K / 32, 2] float32.
+    """
     m, k = x.shape
     qa = torch.empty((m, k), dtype=torch.int8, device=x.device)
     ds = torch.empty((m, k // 32, 2), dtype=torch.float32, device=x.device)
-    ocl.launch(ocl.kernel("moe.cl", "moe_quantize"), [k // 2, m], [16, 1], [x, x.stride(0), qa, ds, k])
+    k_id = ocl.kernel("moe.cl", "moe_quantize", ocl.dtype_opt(x))
+    ocl.launch(k_id, [k // 2, m], [16, 1], [x, x.stride(0), qa, ds, k])
     return qa, ds
 
 
@@ -63,10 +73,11 @@ def moe_impl(
     act: int,
     out: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """The MoE output [M, K] fp16 (into out if given) for x [M, K] fp16.
+    """The MoE output [M, K] in x's dtype (into out if given) for x [M, K] fp16 or bf16.
 
-    w13 [E, 2I, K / 8] and w2 [E, K, I / 8] int32 (compressed-tensors int4), their scales s13 [E, 2I, K / 32] and
-    s2 [E, K, I / 32] fp16, the routing topk_weights and topk_ids [M, topk], act as in ACT.
+    w13 [E, 2I, K / 8] and w2 [E, K, I / 8] int32 (compressed-tensors int4), their scales s13 [E, 2I, K / G] and
+    s2 [E, K, I / G] fp16 (G: the group size, 32, 64 or 128), the routing topk_weights and topk_ids [M, topk], act
+    as in ACT.
     """
     m, k = x.shape
     e, n2, _ = w13.shape
@@ -76,19 +87,22 @@ def moe_impl(
     if x.stride(1) != 1:
         x = x.contiguous()
     if out is None:
-        out = torch.empty((m, k), dtype=torch.float16, device=x.device)
+        out = torch.empty((m, k), dtype=x.dtype, device=x.device)
     if m == 0:
         return out
     ids = topk_ids.reshape(-1).to(torch.int32)
     tw = topk_weights.reshape(-1).to(torch.float32)
     qa, ds = quantize(x)
+    # Blocks of 32 per scale (GR in moe.cl): 1 for a group size of 32, 4 for 128.
+    gr = f"-DGR={k // 32 // s13.shape[2]} {ocl.dtype_opt(x)}"
+    gr2 = f"-DGR={i_size // 32 // s2.shape[2]} {ocl.dtype_opt(x)}"
     hq = torch.empty((rows, i_size), dtype=torch.int8, device=x.device)
     hds = torch.empty((rows, i_size // 32, 2), dtype=torch.float32, device=x.device)
     if m <= DECODE_MAX_M:
         lws = 32 // NPS * 16
-        k_id = ocl.kernel("moe.cl", "moe_gate_up_gemv", f"-DACT={act} -DNPS={NPS}")
+        k_id = ocl.kernel("moe.cl", "moe_gate_up_gemv", f"-DACT={act} -DNPS={NPS} {gr}")
         ocl.launch(k_id, [i_size // 32 * lws, rows], [lws, 1], [w13, s13, qa, ds, ids, hq, hds, i_size, k, topk])
-        k_id = ocl.kernel("moe.cl", "moe_down_gemv", f"-DR={DOWN_R}")
+        k_id = ocl.kernel("moe.cl", "moe_down_gemv", f"-DR={DOWN_R} {gr2}")
         ocl.launch(k_id, [k // DOWN_R * 16, m], [DOWN_LWS, 1],
                    [w2, s2, hq, hds, ids, tw, out, out.stride(0), i_size, k, topk])
         return out
@@ -100,24 +114,24 @@ def moe_impl(
                [ids, rows, e, bm, sorted_rows, cum_rows, cum_tiles])
     max_tiles = min(rows // bm + e, rows)
     lws = bm // TM1 * 16
-    k_id = ocl.kernel("moe.cl", "moe_gemm1", f"-DACT={act} -DTM={TM1} {GEMM_OPTS}")
+    k_id = ocl.kernel("moe.cl", "moe_gemm1", f"-DACT={act} -DTM={TM1} {GEMM_OPTS} {gr}")
     ocl.launch(k_id, [i_size // 32 * lws, max_tiles], [lws, 1],
                [w13, s13, qa, ds, sorted_rows, cum_rows, cum_tiles, hq, hds, i_size, k, topk, e])
     y2 = torch.empty((rows, k), dtype=torch.float16, device=x.device)
     lws = bm // TM2 * 16
-    k_id = ocl.kernel("moe.cl", "moe_gemm2", f"-DTM={TM2} -DTN={TN} {GEMM_OPTS}")
+    k_id = ocl.kernel("moe.cl", "moe_gemm2", f"-DTM={TM2} -DTN={TN} {GEMM_OPTS} {gr2}")
     ocl.launch(k_id, [(k + 16 * TN - 1) // (16 * TN) * lws, max_tiles], [lws, 1],
                [w2, s2, hq, hds, sorted_rows, cum_rows, cum_tiles, tw, y2, i_size, k, e])
-    ocl.launch(ocl.kernel("moe.cl", "moe_sum"), [(k // 2 + 63) // 64 * 64, m], [64, 1],
+    ocl.launch(ocl.kernel("moe.cl", "moe_sum", ocl.dtype_opt(x)), [(k // 2 + 63) // 64 * 64, m], [64, 1],
                [y2, out, out.stride(0), k, topk])
     return out
 
 
 class XpuW4A8Experts(mk.FusedMoEExpertsModular):
-    """Symmetric int4 experts (group size 32) on the DP4A kernels of moe.cl (XPU).
+    """Symmetric int4 experts (group size 32, 64 or 128) on the DP4A kernels of moe.cl (XPU).
 
     The weights are the loaded compressed-tensors ones, w13 [E, 2I, K / 8] and w2 [E, K, I / 8] int32, the scales
-    [E, N, K / 32] fp16 (process_weights_xpu_w4a8).
+    [E, N, K / G] fp16 (process_weights_xpu_w4a8).
     """
 
     @staticmethod
@@ -135,7 +149,13 @@ class XpuW4A8Experts(mk.FusedMoEExpertsModular):
 
     @staticmethod
     def _supports_quant_scheme(weight_key: QuantKey | None, activation_key: QuantKey | None) -> bool:
-        return activation_key is None and weight_key == kInt4Static32
+        # Symmetric int4 with fp16 group scales: kInt4Static32, or kInt4Static for the other group sizes (vLLM does not
+        # keep their size in the key; process_weights_xpu_w4a8 checks that it is 32, 64 or 128).
+        if activation_key is not None or weight_key is None:
+            return False
+        return weight_key in (kInt4Static32, kInt4Static) or (
+            weight_key.dtype == kInt4Static32.dtype and weight_key.symmetric
+            and weight_key.scale == ScaleDesc(torch.float16, True, GroupShape(1, 64)))
 
     @staticmethod
     def _supports_activation(activation: MoEActivation) -> bool:
@@ -182,8 +202,8 @@ class XpuW4A8Experts(mk.FusedMoEExpertsModular):
         apply_router_weight_on_input: bool,
     ) -> None:
         """The experts' output for hidden_states into output."""
-        if hidden_states.dtype != torch.float16 or hidden_states.dim() != 2:
-            raise NotImplementedError("XpuW4A8Experts: only 2D float16 activations")
+        if hidden_states.dtype not in (torch.float16, torch.bfloat16) or hidden_states.dim() != 2:
+            raise NotImplementedError("XpuW4A8Experts: only 2D float16 or bfloat16 activations")
         if expert_map is not None:
             raise NotImplementedError("XpuW4A8Experts: no expert parallelism")
         if apply_router_weight_on_input:
@@ -206,6 +226,10 @@ def process_weights_xpu_w4a8(layer: torch.nn.Module) -> None:
     """
     for name in ("w13_weight_scale", "w2_weight_scale"):
         old = getattr(layer, name)
+        packed = getattr(layer, name.replace("_scale", "_packed"))
+        group = packed.shape[-1] * 8 // old.shape[-1]
+        if group not in (32, 64, 128) or packed.shape[-1] * 8 != group * old.shape[-1]:
+            raise ValueError(f"XpuW4A8Experts: {name} has a group size of {group}, not 32, 64 or 128")
         if old.dtype != torch.float16 or not old.is_contiguous():
             new = torch.nn.Parameter(old.data.to(torch.float16).contiguous(), requires_grad=False)
             if hasattr(old, "weight_loader"):

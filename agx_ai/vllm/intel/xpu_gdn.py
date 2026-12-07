@@ -9,6 +9,7 @@ gating fused, and the SSM state read from and written to vLLM's state cache in p
 vLLM's Triton kernel in prefill; in decoding, gdn.cl fuses its update (VLLM_XPU_OCL_GDN_FUSE_CONV=1, the
 default). Enabled with VLLM_XPU_OCL_GDN=1 (the default on XPU in this image); unsupported cases (speculative
 decoding, other head sizes or dtypes) fall back to the Triton path of QwenGatedDeltaNetAttention._forward_core().
+The activations are FP16 (Qwen3.5/3.6 here) or BF16 (Qwen4, gdn.cl built with -DBF16); the state FP16 or FP32.
 """
 
 import logging
@@ -30,35 +31,39 @@ WG = int(os.environ.get("VLLM_XPU_OCL_GDN_WG", "64"))
 # GPU time on the Meteor Lake iGPU even without work, with the batched command lists of this image).
 FUSE_CONV = os.environ.get("VLLM_XPU_OCL_GDN_FUSE_CONV", "1") == "1"
 HEAD = 128
+IO_DTYPES = (torch.float16, torch.bfloat16)
 
 
 def supported(mixed_qkv: torch.Tensor, ssm_state: torch.Tensor, head_k_dim: int, head_v_dim: int,
-              spec: bool) -> bool:
-    """Whether gdn.cl supports this layer and batch."""
-    ok = (ENABLED and not spec and mixed_qkv.device.type == "xpu" and mixed_qkv.dtype == torch.float16
-          and head_k_dim == HEAD and head_v_dim == HEAD and ssm_state.dtype in (torch.float16, torch.float32)
+              spec: bool, beta_scale: float = 1.0) -> bool:
+    """Whether gdn.cl supports this layer and batch (beta_scale: 2 for models with negative eigenvalues)."""
+    ok = (ENABLED and not spec and mixed_qkv.device.type == "xpu" and mixed_qkv.dtype in IO_DTYPES
+          and beta_scale == 1.0 and head_k_dim == HEAD and head_v_dim == HEAD
+          and ssm_state.dtype in (torch.float16, torch.float32)
           and ssm_state.shape[-2:] == (HEAD, HEAD) and ssm_state[0].is_contiguous())
     global _logged
     if not _logged:
         _logged = True
         logger.info("Gated DeltaNet: %s", "OpenCL C (gdn.cl)" if ok else
-                    f"Triton (gdn.cl unsupported: spec {spec}, {mixed_qkv.dtype}, heads {head_k_dim} {head_v_dim}, "
+                    f"Triton (gdn.cl unsupported: spec {spec}, beta scale {beta_scale}, {mixed_qkv.dtype}, "
+                    f"heads {head_k_dim} {head_v_dim}, "
                     f"state {ssm_state.dtype} {tuple(ssm_state.shape)} {ssm_state.stride()})")
     return ok
 
 
-def _opts(state: torch.Tensor, wgc: int = 0) -> str:
+def _opts(x: torch.Tensor, state: torch.Tensor, wgc: int = 0) -> str:
     return ("-cl-intel-256-GRF-per-thread" + (" -DSTATE_F32" if state.dtype == torch.float32 else "")
-            + (f" -DCONV -DWGC={wgc}" if wgc else ""))
+            + (" -DBF16" if x.dtype == torch.bfloat16 else "") + (f" -DCONV -DWGC={wgc}" if wgc else ""))
 
 
-def conv_fusable(layer: Any, conv_state: torch.Tensor, num_k_heads: int, num_v_heads: int) -> bool:
-    """Whether gdn.cl can fuse the conv1d update of this layer (decoding)."""
+def conv_fusable(layer: Any, conv_state: torch.Tensor, num_k_heads: int, num_v_heads: int,
+                 dtype: torch.dtype = torch.float16) -> bool:
+    """Whether gdn.cl can fuse the conv1d update of this layer (decoding) for activations of the dtype."""
     w = layer.conv1d.weight
-    return (FUSE_CONV and layer.activation in ("silu", "swish") and w.dtype == torch.float16 and w.shape[-1] == 4
-            and w.is_contiguous() and conv_state.dtype == torch.float16 and num_v_heads % num_k_heads == 0
+    return (FUSE_CONV and layer.activation in ("silu", "swish") and w.dtype == dtype and w.shape[-1] == 4
+            and w.is_contiguous() and conv_state.dtype == dtype and num_v_heads % num_k_heads == 0
             and num_v_heads // num_k_heads * HEAD <= 512
-            and (layer.conv1d.bias is None or layer.conv1d.bias.dtype == torch.float16))
+            and (layer.conv1d.bias is None or layer.conv1d.bias.dtype == dtype))
 
 
 def recurrence(x: torch.Tensor, a: torch.Tensor, b: torch.Tensor, A_log: torch.Tensor, dt_bias: torch.Tensor,
@@ -67,7 +72,7 @@ def recurrence(x: torch.Tensor, a: torch.Tensor, b: torch.Tensor, A_log: torch.T
                conv: tuple[torch.Tensor, torch.Tensor | None, torch.Tensor] | None = None) -> None:
     """The gated delta rule over the varlen batch: out [T, HV, V] and the state lines of the sequences in place.
 
-    x: [T, 2 H K + HV V] fp16 (the conv1d output), a, b: [T, HV] fp16, A_log, dt_bias: [HV] fp32,
+    x: [T, 2 H K + HV V] fp16 or bf16 (the conv1d output), a, b, out: the same dtype, A_log, dt_bias: [HV] fp32,
     state: [lines, HV, V, K] (strided lines: vLLM keeps the conv state in the same blocks), cu_seqlens: [num_seqs + 1]
     int32, state_idx: [num_seqs] int32, has_init: [num_seqs] bool or None (all sequences continue their state).
     """
@@ -76,6 +81,7 @@ def recurrence(x: torch.Tensor, a: torch.Tensor, b: torch.Tensor, A_log: torch.T
     assert a.stride(1) == 1, a.stride()
     assert b.stride(1) == 1, b.stride()
     assert out.is_contiguous()
+    assert x.dtype == a.dtype == b.dtype == out.dtype, (x.dtype, a.dtype, b.dtype, out.dtype)
     assert cu_seqlens.dtype == torch.int32, cu_seqlens.dtype
     assert state_idx.dtype == torch.int32, state_idx.dtype
     if num_seqs == 0:
@@ -87,7 +93,7 @@ def recurrence(x: torch.Tensor, a: torch.Tensor, b: torch.Tensor, A_log: torch.T
         w, bias, cs = conv
         wg = hv // num_k_heads * HEAD  # a work-group per key head
         args += [w, bias, cs, *cs.stride()]
-    ocl.launch(ocl.kernel("gdn.cl", "gdn_rec", _opts(state, wg if conv is not None else 0)),
+    ocl.launch(ocl.kernel("gdn.cl", "gdn_rec", _opts(x, state, wg if conv is not None else 0)),
                [hv * HEAD, num_seqs], [wg, 1], args)
 
 
@@ -120,7 +126,8 @@ def forward_core(layer: Any, mixed_qkv: torch.Tensor, b: torch.Tensor, a: torch.
         conv = None
     else:
         hk = layer.num_k_heads // layer.tp_size
-        if md.num_decode_tokens == md.num_decodes and conv_fusable(layer, conv_state, hk, a.shape[1]):
+        if md.num_decode_tokens == md.num_decodes and conv_fusable(layer, conv_state, hk, a.shape[1],
+                                                                    mixed_qkv.dtype):
             x, conv = mixed_qkv, (conv_w, layer.conv1d.bias, conv_state)
         else:
             x = causal_conv1d_update(mixed_qkv, conv_state, conv_w, layer.conv1d.bias, layer.activation,

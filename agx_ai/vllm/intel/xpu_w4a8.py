@@ -4,7 +4,7 @@
 vLLM's XPU kernel for int4 weights (oneDNN's int4_gemm_w4a16) reads the weights at 14-51 GB/s for one token and at
 3-5 GB/s for 3 tokens on Meteor Lake's iGPU, and multiplies prompts in FP16 at ~2 TFLOPS. These kernels use the same
 q4_0 weight blocks and q8_1 activations as dp4a_w4a8.py, with int8 dot products (DP4A). Selected for symmetric int4
-weights with a group size of 32 on XPU with VLLM_XPU_W4A8=1 (the default in this image).
+weights with a group size of 32, 64 or 128 on XPU with VLLM_XPU_W4A8=1 (the default in this image).
 """
 
 import os
@@ -27,37 +27,46 @@ ENABLED = os.environ.get("VLLM_XPU_W4A8", "1") == "1"
 GEMV_ROWS = int(os.environ.get("VLLM_XPU_W4A8_GEMV_ROWS", "2"))
 GEMV_LWS = int(os.environ.get("VLLM_XPU_W4A8_GEMV_LWS", "64"))
 GEMV_MAX_M = 8
+# The fewest rows of a prefill step (ocl.prefill, for its periodic waits). Not GEMV_MAX_M: Qwen4-35B-A3B's PLE layer
+# multiplies 16 rows per token (one per n-gram head) in decoding, and the waits of ocl.launch cost it 13 % of the time.
+PREFILL_MIN_M = 128
 # Tile of a GEMM work-item (16 subgroups: 16 * TM rows x 16 * TN columns per work-group).
 GEMM_TM = int(os.environ.get("VLLM_XPU_W4A8_TM", "8"))
 GEMM_TN = int(os.environ.get("VLLM_XPU_W4A8_TN", "2"))
 
 
 def quantize_q8(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Quantize x [M, K] fp16 (rows may be strided) to int8 [M, K] and (d, d * sum) float32 [M, K / 32, 2]."""
+    """Quantize x [M, K] fp16 or bf16 (rows may be strided) to int8 [M, K] and (d, d * sum) float32 [M, K / 32, 2]."""
     m, k = x.shape
     qa = torch.empty((m, k), dtype=torch.int8, device=x.device)
     ds = torch.empty((m, k // 32, 2), dtype=torch.float32, device=x.device)
-    ocl.launch(ocl.kernel("w4a8.cl", "quantize_q8"), [k // 2, m], [16, 1], [x, x.stride(0), qa, ds, k])
+    k_id = ocl.kernel("w4a8.cl", "quantize_q8", ocl.dtype_opt(x))
+    ocl.launch(k_id, [k // 2, m], [16, 1], [x, x.stride(0), qa, ds, k])
     return qa, ds
 
 
 def linear_impl(x: torch.Tensor, wq: torch.Tensor, wd: torch.Tensor) -> torch.Tensor:
-    """Multiply x [M, K] fp16 by the q4_0 weights [N, K / 32, 4] int32 with scales [N, K / 32] fp16: [M, N]."""
+    """Multiply x [M, K] fp16 or bf16 by the q4_0 weights [N, K / 32, 4] int32 with scales [N, K / G] fp16.
+
+    G is the group size (32, 64 or 128). Returns [M, N] in x's dtype.
+    """
     m, k = x.shape
     n = wq.shape[0]
     if x.stride(1) != 1:
         x = x.contiguous()
-    ocl.prefill = m > GEMV_MAX_M
+    ocl.prefill = m >= PREFILL_MIN_M
     qa, ds = quantize_q8(x)
-    y = torch.empty((m, n), dtype=torch.float16, device=x.device)
+    y = torch.empty((m, n), dtype=x.dtype, device=x.device)
+    # Blocks of 32 per scale (GR in w4a8.cl): 1 for a group size of 32, 4 for 128; and the activations' dtype.
+    gr = f"-DGR={k // 32 // wd.shape[1]} {ocl.dtype_opt(x)}"
     if m <= GEMV_MAX_M:
         mr = 1 << (m - 1).bit_length()
         r = GEMV_ROWS
-        k_id = ocl.kernel("w4a8.cl", "gemv", f"-DMR={mr} -DR={r}")
+        k_id = ocl.kernel("w4a8.cl", "gemv", f"-DMR={mr} -DR={r} {gr}")
         ocl.launch(k_id, [(n + r - 1) // r * 16], [GEMV_LWS], [wq, wd, qa, ds, y, n, m, n, k])
     else:
         tm, tn = GEMM_TM, GEMM_TN
-        k_id = ocl.kernel("w4a8.cl", "gemm", f"-DTM={tm} -DTN={tn}")
+        k_id = ocl.kernel("w4a8.cl", "gemm", f"-DTM={tm} -DTN={tn} {gr}")
         bm, bn = 16 * tm, 16 * tn
         ocl.launch(k_id, [(n + bn - 1) // bn * 256, (m + bm - 1) // bm], [256, 1], [wq, wd, qa, ds, y, n, m, n, k])
     return y
@@ -65,7 +74,7 @@ def linear_impl(x: torch.Tensor, wq: torch.Tensor, wd: torch.Tensor) -> torch.Te
 
 @torch.library.custom_op("agx::xpu_w4a8_linear", mutates_args=())
 def xpu_w4a8_linear(x: torch.Tensor, wq: torch.Tensor, wd: torch.Tensor) -> torch.Tensor:
-    """The activations x [M, K] fp16 times the q4_0 weights [N, K / 32, 4] and scales [N, K / 32]: [M, N] fp16."""
+    """Multiply x [M, K] (fp16 or bf16) by the q4_0 weights [N, K / 32, 4], scales [N, K / G]: [M, N], x's dtype."""
     return linear_impl(x, wq, wd)
 
 
@@ -92,7 +101,7 @@ def repack_q4_0(packed: torch.Tensor, rows_per_chunk: int = 8192) -> torch.Tenso
 
 
 class XpuW4A8LinearKernel(MPLinearKernel):
-    """Linear layers with symmetric int4 weights (group size 32) on the DP4A kernels of w4a8.cl (XPU)."""
+    """Linear layers with symmetric int4 weights (group size 32, 64 or 128) on the DP4A kernels of w4a8.cl (XPU)."""
 
     @classmethod
     def get_min_capability(cls) -> int:
@@ -107,8 +116,8 @@ class XpuW4A8LinearKernel(MPLinearKernel):
             (ENABLED, "disabled with VLLM_XPU_W4A8=0"),
             (current_platform.is_xpu(), "XPU only"),
             (c.weight_type == scalar_types.uint4b8 and not c.zero_points, "only symmetric int4 weights (uint4b8)"),
-            (c.group_size == 32, "only a group size of 32"),
-            (c.act_type == torch.float16, "only float16 activations"),
+            (c.group_size in (32, 64, 128), "only a group size of 32, 64 or 128"),
+            (c.act_type in (torch.float16, torch.bfloat16), "only float16 or bfloat16 activations"),
             (k % 64 == 0 and n % 16 == 0, "the input features must be a multiple of 64 and the output features of 16"),
         ]
         for ok, reason in checks:

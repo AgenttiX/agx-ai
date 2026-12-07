@@ -1,0 +1,73 @@
+# The qwen4 tag of the vllm-intel image (../../vllm-intel/Dockerfile.qwen4): vLLM's XPU nightly with Qwen4 support.
+name: Publish vLLM Intel GPU Docker image for Qwen4
+on:
+  push:
+    branches: [main]
+    paths:
+      - "vllm-intel/Dockerfile.qwen4"
+      - "vllm-intel/Dockerfile.qwen4.dockerignore"
+      - "vllm-intel/vllm-intel-qwen4.patch"
+      - "vllm-intel/sycl_image_cache.c"
+      - "vllm-intel/kernels/**"
+      - "agx_ai/vllm/intel/*.py"
+      - "agx_ai/vllm/quantize_qwen4_mtp_experts.py"
+      - ".github/workflows/deploy-docker-vllm-intel-qwen4.yml"
+  workflow_dispatch:
+jobs:
+  push_to_registry:
+    name: Push Docker image to GitHub Container registry
+    runs-on: ubuntu-latest
+    permissions:
+      artifact-metadata: write
+      attestations: write
+      id-token: write
+      contents: read
+      packages: write
+    steps:
+      # The base image (a nightly of vllm/vllm-openai-xpu) is ~15 GB uncompressed (x86-64 only).
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+      - name: Log in to GitHub Container registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}/vllm-intel
+          tags: |
+            type=raw,value=qwen4,enable={{is_default_branch}}
+            type=sha,prefix=qwen4-sha-
+      - name: Build and push Docker image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          # The build cache is in the image's own repository on ghcr.io, as for the generic vLLM image
+          # (deploy-docker-vllm.yml): the base image exceeds the 10 GB limit of the Actions cache.
+          cache-from: type=registry,ref=ghcr.io/agenttix/agx-ai/vllm-intel:buildcache-qwen4
+          cache-to: type=registry,ref=ghcr.io/agenttix/agx-ai/vllm-intel:buildcache-qwen4,mode=max,image-manifest=true,oci-mediatypes=true
+          # The build context is the root of the repository, as the Python modules are in agx_ai/vllm.
+          context: "{{defaultContext}}"
+          file: vllm-intel/Dockerfile.qwen4
+          labels: ${{ steps.meta.outputs.labels }}
+          # The base image is available for x86-64 only.
+          platforms: linux/amd64
+          provenance: mode=max
+          pull: true
+          push: true
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+      - name: Generate artifact attestation
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/vllm-intel
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

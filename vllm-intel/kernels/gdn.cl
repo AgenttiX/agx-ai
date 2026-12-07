@@ -55,20 +55,39 @@ typedef half state_t;
 #define STORE8(x, p) vstore4(as_uint4(convert_half8_rte(x)), 0, (__global uint*)(p))
 #endif
 
+// The activations, outputs and conv weights and state: FP16, or BF16 with -DBF16 (Qwen4), converted to FP32.
+#ifdef BF16
+typedef ushort io_t;
+#define TOF(x) as_float((uint)(x) << 16)
+#define TOIO(f) to_bf16(f)
+#define UNPACK2(u) ((float2)(as_float((u) << 16), as_float((u) & 0xFFFF0000u)))
+#define LOADF4(p) ((float4)(TOF((p)[0]), TOF((p)[1]), TOF((p)[2]), TOF((p)[3])))
+inline ushort to_bf16(const float f) {  // round to nearest even
+  const uint u = as_uint(f);
+  return (ushort)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
+}
+#else
+typedef half io_t;
+#define TOF(x) ((float)(x))
+#define TOIO(f) convert_half(f)
+#define UNPACK2(u) convert_float2(as_half2(u))
+#define LOADF4(p) convert_float4(vload4(0, (p)))
+#endif
+
 #define BC(x, l) sub_group_broadcast((x), (l))
 
-// x: [T, 2 H K + HV V] fp16 (token stride sx), a, b: [T, HV] fp16 (token strides sa, sb), A_log, dt_bias: [HV] fp32,
-// o: [T, HV, V] fp16, state: [lines, HV, V, K] (line stride sline), cu: [N + 1] int32, state_idx: [N] int32 (stride sidx), has_init: [N]
+// x: [T, 2 H K + HV V] io_t (token stride sx), a, b: [T, HV] io_t (token strides sa, sb), A_log, dt_bias: [HV] fp32,
+// o: [T, HV, V] io_t, state: [lines, HV, V, K] (line stride sline), cu: [N + 1] int32, state_idx: [N] int32 (stride sidx), has_init: [N]
 // uchar or null. Grid: (HV V / SG x SG lanes, N); any work-group size that is a multiple of SG.
 __attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void gdn_rec(const __global half* restrict x, int sx, const __global half* restrict a, int sa,
-                      const __global half* restrict b, int sb, const __global float* restrict A_log,
-                      const __global float* restrict dt_bias, __global half* restrict o, __global state_t* state, int sline,
+__kernel void gdn_rec(const __global io_t* restrict x, int sx, const __global io_t* restrict a, int sa,
+                      const __global io_t* restrict b, int sb, const __global float* restrict A_log,
+                      const __global float* restrict dt_bias, __global io_t* restrict o, __global state_t* state, int sline,
                       const __global int* restrict cu, const __global int* restrict state_idx, int sidx,
                       const __global uchar* restrict has_init, int H, int HV, float scale
 #ifdef CONV
-                      , const __global half* restrict conv_w, const __global half* restrict conv_b,
-                      __global half* conv_state, int cs_line, int cs_dim, int cs_tap
+                      , const __global io_t* restrict conv_w, const __global io_t* restrict conv_b,
+                      __global io_t* conv_state, int cs_line, int cs_dim, int cs_tap
 #endif
 ) {
   const int lane = get_sub_group_local_id();
@@ -81,7 +100,7 @@ __kernel void gdn_rec(const __global half* restrict x, int sx, const __global ha
   const int eos = cu[n + 1];
   const int line = state_idx[n * sidx];
   if (line <= 0) {
-    for (int t = bos; t < eos; ++t) o[((size_t)t * HV + hv) * V + col] = 0.0h;
+    for (int t = bos; t < eos; ++t) o[((size_t)t * HV + hv) * V + col] = (io_t)0;
     return;
   }
   __global state_t* sp = state + (size_t)line * sline + ((size_t)hv * V + col) * K;
@@ -112,12 +131,12 @@ __kernel void gdn_rec(const __global half* restrict x, int sx, const __global ha
     const int vh0 = 2 * H * K + hk * WGC;  // first v channel of the key head
     for (int i = get_local_id(0); i < 2 * K + WGC; i += WGC) {
       const int ch = i < K ? hk * K + i : i < 2 * K ? H * K + hk * K + i - K : vh0 + i - 2 * K;
-      __global half* cs = conv_state + (size_t)line * cs_line + (size_t)ch * cs_dim;
-      const float4 w = convert_float4(vload4(0, conv_w + (size_t)ch * 4));
-      const half s0 = cs[0], s1 = cs[cs_tap], s2 = cs[2 * cs_tap];
-      const half xn = x[(size_t)bos * sx + ch];
-      float y = w.x * (float)s0 + w.y * (float)s1 + w.z * (float)s2 + w.w * (float)xn;
-      if (conv_b) y += (float)conv_b[ch];
+      __global io_t* cs = conv_state + (size_t)line * cs_line + (size_t)ch * cs_dim;
+      const float4 w = LOADF4(conv_w + (size_t)ch * 4);
+      const io_t s0 = cs[0], s1 = cs[cs_tap], s2 = cs[2 * cs_tap];
+      const io_t xn = x[(size_t)bos * sx + ch];
+      float y = w.x * TOF(s0) + w.y * TOF(s1) + w.z * TOF(s2) + w.w * TOF(xn);
+      if (conv_b) y += TOF(conv_b[ch]);
       xs[i] = y / (1.0f + exp(-y));  // SiLU
       cs[0] = s1;
       cs[cs_tap] = s2;
@@ -126,8 +145,8 @@ __kernel void gdn_rec(const __global half* restrict x, int sx, const __global ha
   }
   barrier(CLK_LOCAL_MEM_FENCE);
 #else
-  uint8 qn, kn;  // 16 FP16 values each, packed (unpacked halves take a register each)
-  half vn, an, bn;
+  uint8 qn, kn;  // 16 FP16 or BF16 values each, packed (unpacked values take a register each)
+  io_t vn, an, bn;
 #endif
   for (int t = bos; t < eos; ++t) {
     float q[KPL], k[KPL];
@@ -139,10 +158,10 @@ __kernel void gdn_rec(const __global half* restrict x, int sx, const __global ha
       k[j] = xs[K + lane * KPL + j];
     }
     const float v = xs[2 * K + get_local_id(0)];
-    const float av = a[(size_t)t * sa + hv], bv = b[(size_t)t * sb + hv];
+    const float av = TOF(a[(size_t)t * sa + hv]), bv = TOF(b[(size_t)t * sb + hv]);
 #else
     {
-      const __global half* xt = x + (size_t)t * sx;
+      const __global io_t* xt = x + (size_t)t * sx;
       qn = vload8(0, (const __global uint*)(xt + qoff));
       kn = vload8(0, (const __global uint*)(xt + koff));
       vn = xt[voff];
@@ -151,14 +170,14 @@ __kernel void gdn_rec(const __global half* restrict x, int sx, const __global ha
     }
 #pragma unroll
     for (int j = 0; j < KPL / 2; ++j) {
-      const float2 qf = convert_float2(as_half2(qn[j]));
-      const float2 kf = convert_float2(as_half2(kn[j]));
+      const float2 qf = UNPACK2(qn[j]);
+      const float2 kf = UNPACK2(kn[j]);
       q[2 * j] = qf.x;
       q[2 * j + 1] = qf.y;
       k[2 * j] = kf.x;
       k[2 * j + 1] = kf.y;
     }
-    const float v = vn, av = an, bv = bn;
+    const float v = TOF(vn), av = TOF(an), bv = TOF(bn);
 #endif
     // L2 norms of q and k (over the 16 values of each lane, then the subgroup)
     float qq = 0.0f, kk = 0.0f;
@@ -213,7 +232,7 @@ __kernel void gdn_rec(const __global half* restrict x, int sx, const __global ha
 #pragma unroll
       for (int m = 0; m < i; ++m) acc[m] += acc[m + i];
     }
-    o[((size_t)t * HV + hv) * V + col] = convert_half(c * acc[0]);
+    o[((size_t)t * HV + hv) * V + col] = TOIO(c * acc[0]);
   }
 #pragma unroll
   for (int i = 0; i < K; i += 8) {

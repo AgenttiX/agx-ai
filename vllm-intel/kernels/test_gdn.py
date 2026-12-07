@@ -1,6 +1,7 @@
 """Checks gdn.cl (vllm.agx_intel.xpu_gdn) against a PyTorch FP32 reference and times it.
 
-Run in the vllm-intel image with the GPU: python test_gdn.py [--quick] [--f32-state]
+Run in the vllm-intel image with the GPU: python test_gdn.py [--quick] [--f32-state] [--bf16]
+(--bf16: BF16 activations and outputs, as Qwen4's, instead of FP16)
 """
 
 import importlib
@@ -13,6 +14,9 @@ xpu_gdn = importlib.import_module("vllm.agx_intel.xpu_gdn")
 
 H, HV, K, V = 16, 32, 128, 128  # Qwen3.6-35B-A3B: key heads, value heads, head sizes
 DIM = 2 * H * K + HV * V
+# The tolerance of comparisons with rounded intermediate values (the conv1d output rounded to BF16: ~4e-3)
+TOL = 1e-2 if "--bf16" in sys.argv else 5e-3
+IO = torch.bfloat16 if "--bf16" in sys.argv else torch.float16  # the activations, outputs and conv weights
 
 
 def reference(x, a, b, A_log, dt_bias, state, cu, idx, has_init, scale):
@@ -51,9 +55,9 @@ def sync():
 def make(lens, dtype, lines=8):
     """Random inputs for sequences of the lengths."""
     t = sum(lens)
-    x = torch.randn(t, DIM, device="xpu").half()
-    a = torch.randn(t, HV, device="xpu").half()
-    b = torch.randn(t, HV, device="xpu").half()
+    x = torch.randn(t, DIM, device="xpu").to(IO)
+    a = torch.randn(t, HV, device="xpu").to(IO)
+    b = torch.randn(t, HV, device="xpu").to(IO)
     A_log = torch.rand(HV, device="xpu") * 2 - 1
     dt_bias = torch.randn(HV, device="xpu")
     # Strided lines like vLLM's state cache (the conv state is in the same blocks)
@@ -66,7 +70,7 @@ def make(lens, dtype, lines=8):
 def run(x, a, b, A_log, dt_bias, state, cu, idx, has_init, scale):
     """gdn.cl: (o, the updated state cache)."""
     state = torch.empty_strided(state.shape, state.stride(), dtype=state.dtype, device=state.device).copy_(state)
-    o = torch.empty(x.shape[0], HV, V, device="xpu", dtype=torch.float16)
+    o = torch.empty(x.shape[0], HV, V, device="xpu", dtype=IO)
     xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o, state, cu, idx, has_init, H, scale, len(cu) - 1)
     return o, state
 
@@ -92,7 +96,7 @@ def check(name, lens, idx, has_init, dtype):
     for n, line in enumerate(idx):
         if line <= 0:
             assert o[int(cu[n]):int(cu[n + 1])].abs().max().item() == 0 if lens[n] else True, name
-    tol = 2e-3 if dtype == torch.float32 else 5e-3
+    tol = 2e-3 if dtype == torch.float32 and "--bf16" not in sys.argv else 5e-3  # BF16 outputs: ~2e-3
     print(f"{name}: lens {lens}, o rel err {eo:.2e}, state rel err {es:.2e}", flush=True)
     assert eo < tol, (name, eo)
     assert es < tol, (name, es)
@@ -115,8 +119,8 @@ def check_continuation(dtype):
     e1 = rel(torch.cat([o1, o2]), o_full.float())
     e2 = rel(st2[3], st_full[3].float())
     print(f"continuation 123 + 177: o rel diff {e1:.2e}, state rel diff {e2:.2e}", flush=True)
-    assert e1 < 5e-3, e1
-    assert e2 < 5e-3, e2
+    assert e1 < TOL, e1
+    assert e2 < TOL, e2
 
 
 def check_conv_decode(dtype):
@@ -126,9 +130,9 @@ def check_conv_decode(dtype):
     torch.manual_seed(2)
     lines, n = 8, 3
     x_in, a, b, A_log, dt_bias, state, _ = make([1] * n, dtype, lines)
-    w = (torch.randn(DIM, 4, device="xpu") * 0.5).half()
+    w = (torch.randn(DIM, 4, device="xpu") * 0.5).to(IO)
     # The conv state like vLLM's: [lines, dim, 3], a strided view of the blocks
-    cs = (torch.randn(lines, 3, DIM + 64, device="xpu")).half()[:, :, :DIM].transpose(1, 2)
+    cs = (torch.randn(lines, 3, DIM + 64, device="xpu")).to(IO)[:, :, :DIM].transpose(1, 2)
     idx = torch.tensor([3, 0, 5], dtype=torch.int32, device="xpu")
     cu = torch.arange(n + 1, dtype=torch.int32, device="xpu")
     cs_ref = cs.clone()
@@ -136,12 +140,12 @@ def check_conv_decode(dtype):
     x = causal_conv1d_update(x_in.clone(), cs_ref, w, None, "silu", conv_state_indices=idx, validate_data=False)
     o_ref, st_ref = run(x, a, b, A_log, dt_bias, state, cu, idx, None, K**-0.5)
     st = torch.empty_strided(state.shape, state.stride(), dtype=state.dtype, device=state.device).copy_(state)
-    o = torch.empty(n, HV, V, device="xpu", dtype=torch.float16)
+    o = torch.empty(n, HV, V, device="xpu", dtype=IO)
     xpu_gdn.recurrence(x_in, a, b, A_log, dt_bias, o, st, cu, idx, None, H, K**-0.5, n, (w, None, cs))
     e1, e2, e3 = rel(o, o_ref.float()), rel(st, st_ref.float()), (cs.float() - cs_ref.float()).abs().max().item()
     print(f"fused conv decode: o rel diff {e1:.2e}, state rel diff {e2:.2e}, conv state max diff {e3:.1e}", flush=True)
-    assert e1 < 5e-3, e1
-    assert e2 < 5e-3, e2
+    assert e1 < TOL, e1
+    assert e2 < TOL, e2
     assert e3 == 0, e3
 
 
@@ -162,10 +166,10 @@ def bench(f, n=10):
 def timing(dtype):
     """Times one layer for decoding (1 token, also with the fused conv1d) and prefill."""
     x, a, b, A_log, dt_bias, state, cu = make([1], dtype)
-    w = (torch.randn(DIM, 4, device="xpu") * 0.5).half()
-    cs = torch.randn(8, DIM, 3, device="xpu").half()
+    w = (torch.randn(DIM, 4, device="xpu") * 0.5).to(IO)
+    cs = torch.randn(8, DIM, 3, device="xpu").to(IO)
     idx = torch.tensor([1], dtype=torch.int32, device="xpu")
-    o = torch.empty(1, HV, V, device="xpu", dtype=torch.float16)
+    o = torch.empty(1, HV, V, device="xpu", dtype=IO)
     dt = bench(lambda: xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o, state, cu, idx, None, H, K**-0.5, 1,
                                           (w, None, cs)), 20)
     print(f"timing T=1 with the fused conv1d: {dt * 1e3:.3f} ms per layer", flush=True)
@@ -173,7 +177,7 @@ def timing(dtype):
         x, a, b, A_log, dt_bias, state, cu = make(lens, dtype)
         idx = torch.tensor([1], dtype=torch.int32, device="xpu")
         hi = torch.tensor([True], device="xpu")
-        o = torch.empty(x.shape[0], HV, V, device="xpu", dtype=torch.float16)
+        o = torch.empty(x.shape[0], HV, V, device="xpu", dtype=IO)
 
         def f(x=x, a=a, b=b, A_log=A_log, dt_bias=dt_bias, state=state, cu=cu, o=o, idx=idx, hi=hi):
             xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o, state, cu, idx, hi, H, K**-0.5, 1)

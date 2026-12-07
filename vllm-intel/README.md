@@ -39,9 +39,12 @@ thread and run-time specialization by build options (`-DD=512 ...`) without a de
 | [`w4a8.cl`](kernels/w4a8.cl) | [`xpu_w4a8.py`](../agx_ai/vllm/intel/xpu_w4a8.py) | oneDNN's int4 GEMM | Symmetric int4 weights with group size 32, repacked to llama.cpp's q4_0 blocks at load, times int8 activations (q8_1) with DP4A: a GEMV for up to 8 tokens, a register-tiled GEMM for prefill. The counterpart of [`../vllm/patches/dp4a_w4a8.cu`](../vllm/patches/dp4a_w4a8.cu) |
 | [`moe.cl`](kernels/moe.cl) | [`xpu_moe.py`](../agx_ai/vllm/intel/xpu_moe.py) | vllm-xpu-kernels' MoE | The compressed-tensors int4 experts as loaded (no repack), the activations quantized in the matching permuted order. Decode: 3 launches (~57 GB/s for Gemma 4 26B-A4B's experts); prefill: a counting sort by expert and two GEMMs (2.3-2.5 TOPS of DP4A at 2048 tokens) |
 | [`attn.cl`](kernels/attn.cl) | [`xpu_attn.py`](../agx_ai/vllm/intel/xpu_attn.py) | Triton's unified attention (`TRITON_ATTN`) | Paged flash attention from an FP16 or int8 per-token-head cache (DP4A for Q K^T), sliding windows, Gemma 4's bidirectional image ranges, split keys for decoding (38-59 GB/s of K/V for one token) |
-| [`gdn.cl`](kernels/gdn.cl) | [`xpu_gdn.py`](../agx_ai/vllm/intel/xpu_gdn.py) | FLA's Triton kernels | The Gated DeltaNet recurrence token by token in FP32 registers, prefill and decoding (~8000 tokens/s for Qwen3.6's 30 layers vs. ~120), with the conv1d update fused when decoding |
+| [`gdn.cl`](kernels/gdn.cl) | [`xpu_gdn.py`](../agx_ai/vllm/intel/xpu_gdn.py) | FLA's Triton kernels | The Gated DeltaNet recurrence token by token in FP32 registers, prefill and decoding (~8000 tokens/s for Qwen3.6's 30 layers vs. ~120), with the conv1d update fused when decoding. FP16 or (`-DBF16`, Qwen4) BF16 activations |
+| [`qsa.cl`](kernels/qsa.cl) | [`xpu_qsa.py`](../agx_ai/vllm/intel/xpu_qsa.py) | Qwen4's Triton QSA kernel (`qwen4_exp/amd/ops/qsa.py`) | Qwen4's sparse attention over the 2048 tokens that its indexer selects, from the paged BF16 cache: a work-group per query row and KV head, the 8 query heads of the group scored together, online softmax. 2048 rows: 77 ms per layer vs. ~6400 ms (Triton's `tl.dot` as FMA loops); one row: 1.2 vs. ~4 ms |
+| [`dense.cl`](kernels/dense.cl) | [`xpu_dense.py`](../agx_ai/vllm/intel/xpu_dense.py) | oneDNN's BF16/FP16 GEMM for 1-4 rows | The unquantized BF16 linear layers of Qwen4 when decoding: oneDNN read their weights at ~4.5 GB/s |
 
-Each module has a switch (`VLLM_XPU_W4A8`, `VLLM_XPU_OCL_ATTN`, `VLLM_XPU_OCL_GDN`, all on by default) and falls back
+Each module has a switch (`VLLM_XPU_W4A8`, `VLLM_XPU_OCL_ATTN`, `VLLM_XPU_OCL_GDN`, `VLLM_XPU_OCL_QSA`,
+`VLLM_XPU_DENSE_GEMV`, all on by default) and falls back
 to vLLM's own path for what it does not support. The tests (`test_*.py` in [`kernels/`](kernels)) compare each kernel
 with a PyTorch reference and time it; run them in the image with the GPU, with the repository's files mounted over
 the installed ones:
@@ -86,3 +89,58 @@ docker run --rm --device /dev/dri --group-add $(getent group render | cut -d: -f
   batched without MTP (E2B 17.5 vs. 22.9 t/s): no speculative decoding.
 - **Relaxed allocation limits** (`UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1`): single allocations over 4 GiB (the KV
   cache, the experts of the MoE models).
+
+## The qwen4 tag
+
+`ghcr.io/agenttix/agx-ai/vllm-intel:qwen4` ([`Dockerfile.qwen4`](Dockerfile.qwen4), built by
+[`../.github/workflows/deploy-docker-vllm-intel-qwen4.yml`](../.github/workflows/deploy-docker-vllm-intel-qwen4.yml))
+runs Qwen4-35B-A3B ([`../vllm-l14`](../vllm-l14/README.md)): Qwen4 needs vLLM after v0.34.0, so it is built on a
+nightly of vLLM's XPU image (0.35.0rc1.dev290, Python 3.14) with [`vllm-intel-qwen4.patch`](vllm-intel-qwen4.patch)
+instead of `../vllm/vllm.patch` and `vllm-intel.patch` (use the latest tag for Gemma 4 and Qwen3.5/3.6). The patch
+has the hooks of `vllm-intel.patch` rebased onto the nightly and:
+
+- `models/qwen4_exp`: the ROCm ("amd") implementation of Qwen4 on XPU (Triton and PyTorch; the CUDA one needs
+  FlashInfer and DeepGEMM), with the PLE n-gram table memory-mapped from its checkpoint file
+  ([`qwen4_ple.py`](../agx_ai/vllm/intel/qwen4_ple.py)) instead of 41 GB of pinned RAM, and `qsa.cl` for the QSA
+  sparse attention.
+- `model_executor/layers/utils.py`: `dense.cl` for the unquantized linear layers with 1-4 rows.
+- `mamba/gdn/qwen_gdn_linear_attn.py`: `gdn.cl` also for BF16 models (only when `beta_scale` is 1).
+
+**MTP gives garbage on XPU** (2026-12-06, not solved): with Qwen4's MTP drafter, the first request and some later
+ones were correct (11-13 t/s instead of 9.5), but others generated a repeated token from the start, deterministically
+for the same request: those whose recurrent-state cache lines were assigned in descending order. A host wait after
+every launch, no async scheduling, no prefix caching and the Triton GDN path all gave the same. Without MTP, every
+request is correct. With MTP, decode steps also needed a host wait every 256 launches
+(`VLLM_XPU_OCL_WAIT_EVERY_ALL=256`, default 0: off), or the GPU hung within a few requests.
+
+
+### Memory: the SYCL device images (2026-12-07)
+
+The engine core of Qwen4 used 3.5-3.7 GiB of anonymous memory, ~1.76 GiB of it the decompressed SYCL device images of
+`libtorch_xpu.so`: PyTorch's kernels are stored zstd-compressed, one archive per kernel library with AOT binaries for
+eight GPU families (none for Meteor Lake) and SPIR-V (`generic_ir`). The SYCL runtime decompresses each archive the
+first time a kernel of it is used and keeps the copy for the life of the process.
+
+[`sycl_image_cache.c`](sycl_image_cache.c), preloaded in the qwen4 tag (`LD_PRELOAD`), wraps
+`__sycl_register_lib`: it decompresses each compressed image once into a file in `~/.cache/sycl-images` (the cache
+volume), keeps only the members for `SYCL_IMAGE_CACHE_DEVICE` (a comma list such as `generic_ir` or `bmg,dg2`; empty
+or unset: all), memory-maps the file and hands the runtime an uncompressed table that points at the mapping. The
+pages are then page cache, shared and reclaimable, instead of private heap. On Meteor Lake, only `generic_ir` is used
+(the driver JIT-compiles it; the 12.70/12.71/12.74 AOT members were rejected), so the configuration of
+[`../vllm-l14`](../vllm-l14/README.md#memory) keeps only it (a 0.45 GiB cache instead of 9 GiB).
+`SYCL_IMAGE_CACHE_DIR=0` turns it off, and `SYCL_IMAGE_CACHE_VERBOSE=1` logs each table.
+
+`VLLM_XPU_MALLOC_TRIM_INTERVAL` (seconds, default 0: off) starts a thread in [`ocl.py`](../agx_ai/vllm/intel/ocl.py)
+that calls glibc's `malloc_trim(0)` periodically, returning freed heap pages after the prompts' temporary
+allocations.
+
+| Engine core of Qwen4 (after loading) | Anonymous memory | Generation | Prompt, 14.8k tokens |
+|---|---|---|---|
+| Before | 3657 MiB | 10.1 t/s | 199.6 t/s |
+| `MALLOC_MMAP_THRESHOLD_`/`MALLOC_TRIM_THRESHOLD_` | 3588 MiB | 10.3 t/s | 197.2 t/s |
+| `sycl_image_cache.c` | 1892 MiB (idle 1727) | 10.6 t/s | 197.1 t/s |
+| `sycl_image_cache.c` + trim every 30 s | 1776 MiB | 10.6 t/s | 198.2 t/s |
+
+`SYCL_CACHE_PERSISTENT` (the runtime's cache of JIT-compiled binaries) did not reduce the memory: the decompressed
+images are kept either way. Not yet tested with the latest tag (an older SYCL runtime, whose struct layout may
+differ), so only the qwen4 tag preloads the library.

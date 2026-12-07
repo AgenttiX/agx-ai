@@ -1,6 +1,7 @@
 """Checks moe.cl (vllm.agx_intel.xpu_moe) against a PyTorch reference and times it.
 
-Run in the vllm-intel image with the GPU: python test_moe.py [--quick] [--gemma|--qwen] [M ...]
+Run in the vllm-intel image with the GPU: python test_moe.py [--quick] [--gemma|--qwen] [--g128] [--bf16] [M ...]
+(--g128: a group size of 128, as in Qwen4-35B-A3B's GPTQ checkpoint; --bf16: bfloat16 activations)
 """
 
 import importlib
@@ -14,23 +15,25 @@ xpu_moe = importlib.import_module("vllm.agx_intel.xpu_moe")
 # name: (experts, hidden size K, moe intermediate size I, top-k, activation as in xpu_moe.ACT)
 SHAPES = {
     "gemma": (128, 2816, 704, 8, 2),  # Gemma 4 26B-A4B, GELU (tanh)
-    "qwen": (256, 2048, 512, 8, 0),  # Qwen3.6-35B-A3B, SiLU
+    "qwen": (256, 2048, 512, 8, 0),  # Qwen3.6-35B-A3B and Qwen4-35B-A3B, SiLU
 }
+GROUP = 128 if "--g128" in sys.argv else 32
+DTYPE = torch.bfloat16 if "--bf16" in sys.argv else torch.float16
 
 
 def make(e, n, k):
-    """Random compressed-tensors int4 weights [E, N, K / 8] int32 and scales [E, N, K / 32] fp16."""
+    """Random compressed-tensors int4 weights [E, N, K / 8] int32 and scales [E, N, K / GROUP] fp16."""
     packed = torch.randint(-(2**31), 2**31 - 1, (e, n, k // 8), dtype=torch.int32, device="xpu")
-    scales = (torch.rand(e, n, k // 32, device="xpu") * 0.02 + 0.001).half()
+    scales = (torch.rand(e, n, k // GROUP, device="xpu") * 0.02 + 0.001).half()
     return packed, scales
 
 
 def dequant(packed, scales):
-    """[N, K / 8] int32 and [N, K / 32] -> [N, K] float32."""
+    """[N, K / 8] int32 and [N, K / GROUP] -> [N, K] float32."""
     n, k8 = packed.shape
     shifts = torch.arange(0, 32, 4, device=packed.device, dtype=torch.int32)
     vals = ((packed.unsqueeze(-1) >> shifts) & 15).reshape(n, k8 * 8).float() - 8
-    return (vals.view(n, -1, 32) * scales.float()[..., None]).view(n, k8 * 8)
+    return (vals.view(n, -1, GROUP) * scales.float()[..., None]).view(n, k8 * 8)
 
 
 def act_fn(g, act):
@@ -90,7 +93,7 @@ def main():
         w2, s2 = make(e, k, i_size)
         expert_bytes = 3 * i_size * k * 0.5625  # int4 weights and fp16 scales of one expert
         for m in ms:
-            x = torch.randn(m, k, device="xpu").half()
+            x = torch.randn(m, k, device="xpu").to(DTYPE)
             logits = torch.randn(m, e, device="xpu")
             tw, ids = torch.softmax(logits, -1).topk(topk, -1)
             tw = (tw / tw.sum(-1, keepdim=True)).float()
@@ -101,6 +104,7 @@ def main():
                 xpu_moe.DECODE_MAX_M = 1 << 20 if path == "gemv" else 0
                 args = (x, w13, s13, w2, s2, tw, ids, act)
                 y = xpu_moe.moe_impl(*args)
+                assert y.dtype == DTYPE
                 err = ((y.float() - ref).norm() / ref.norm()).item()
                 assert err < 0.03, (name, m, path, err)
                 dt = bench(lambda args=args: xpu_moe.moe_impl(*args))

@@ -25,8 +25,29 @@ KERNEL_DIR: Path = Path(os.environ.get("AGX_OCL_KERNEL_DIR", str(HERE)))
 if not (KERNEL_DIR / "ocl.cpp").exists():
     KERNEL_DIR = HERE.parents[2] / "vllm-intel" / "kernels"
 
+try:  # Triton's bf16 kernels on Meteor Lake (triton_bf16.py); the module is imported early by the kernel registration
+    from . import triton_bf16
+
+    triton_bf16.install()
+except ImportError:  # no Triton (the kernel tests) or a Triton without knobs
+    pass
+
 _ext: Any = None
 _lock = threading.RLock()
+# Every MALLOC_TRIM_INTERVAL seconds, return the free memory of glibc's heaps to the system (malloc_trim): the
+# engine's heap keeps the freed buffers of loading the model and of the driver's kernel compilations, which glibc
+# does not return by itself as they lie between live allocations (0: never; vllm-l14/README.md#memory).
+MALLOC_TRIM_INTERVAL = float(os.environ.get("VLLM_XPU_MALLOC_TRIM_INTERVAL", "0"))
+
+
+def _malloc_trim_loop() -> None:
+    import ctypes
+    import time
+
+    trim = ctypes.CDLL("libc.so.6").malloc_trim
+    while True:
+        time.sleep(MALLOC_TRIM_INTERVAL)
+        trim(0)
 _kernels: dict[tuple[str, str, str], int] = {}
 
 
@@ -41,6 +62,8 @@ def ext() -> Any:
             site = Path(torch.__file__).resolve().parents[3]  # .../lib/python3.x/site-packages -> venv root
             include = [str(p) for p in (site / "include", Path("/opt/venv/include")) if (p / "sycl").is_dir()]
             libdirs = [str(p) for p in (site / "lib", Path("/opt/venv/lib")) if (p / "libsycl.so").exists()]
+            if MALLOC_TRIM_INTERVAL > 0:  # in the process that runs the kernels (vLLM's engine core)
+                threading.Thread(target=_malloc_trim_loop, name="malloc_trim", daemon=True).start()
             logger.info("Compiling the OpenCL C launcher (cached in TORCH_EXTENSIONS_DIR)")
             _ext = load(
                 name="agx_ocl",
@@ -82,6 +105,8 @@ _programs: dict[tuple[str, str, str], int] = {}
 # steps too cost 30 % of the generation speed of E2B (16 vs. 22.9 t/s); in prefill steps only, it costs nothing
 # measurable (E2B: 19.8-20.2 vs. 19.7-19.9 t/s without waits).
 WAIT_EVERY = int(os.environ.get("VLLM_XPU_OCL_WAIT_EVERY", "64"))
+# In all steps (also decode), wait after every WAIT_EVERY_ALL launches (0: never).
+WAIT_EVERY_ALL = int(os.environ.get("VLLM_XPU_OCL_WAIT_EVERY_ALL", "0"))
 _launches = 0
 # Whether the current step is a prefill: set by the linear layers (xpu_w4a8.linear_impl) from their number of rows.
 prefill = False
@@ -92,8 +117,13 @@ def launch(k: int, gws: list[int], lws: list[int], args: list[Any]) -> None:
     ext().launch(k, gws, lws, args)
     global _launches
     _launches += 1
-    if prefill and WAIT_EVERY and _launches % WAIT_EVERY == 0:
+    if (prefill and WAIT_EVERY and _launches % WAIT_EVERY == 0) or (WAIT_EVERY_ALL and _launches % WAIT_EVERY_ALL == 0):
         wait()
+
+
+def dtype_opt(x: Any) -> str:
+    """The build option of the activations' dtype (fp16 or bf16, a torch.Tensor x) in w4a8.cl and moe.cl."""
+    return "-DBF16" if str(x.dtype) == "torch.bfloat16" else ""
 
 
 def wait() -> None:

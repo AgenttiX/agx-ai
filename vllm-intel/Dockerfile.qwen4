@@ -1,0 +1,35 @@
+# vLLM for Qwen4-35B-A3B on Intel GPUs without XMX matrix engines, e.g. the Meteor Lake iGPU of the ThinkPad L14 Gen 5
+# (../vllm-l14): the image of Dockerfile, but on a nightly of vLLM's XPU image, as the released checkpoints of Qwen4
+# (model type qwen4_moe, its renderer and parsers) need vLLM after v0.34.0 (#71659 of 2026-12-04). Published as the
+# qwen4 tag of ghcr.io/agenttix/agx-ai/vllm-intel. Merge it into Dockerfile once a release supports Qwen4.
+# - vllm-intel-qwen4.patch: vllm-intel.patch rebased onto the nightly, and Qwen4 on XPU: vLLM's ROCm implementation
+#   (Triton and PyTorch) with the PLE n-gram table read from its checkpoint file (agx_ai/vllm/intel/qwen4_ple.py).
+#   Without ../vllm/vllm.patch (Gemma 4 and Qwen3.5/3.6 fixes for v0.34.0): use the latest tag for those models.
+# - The kernels and their Python modules (agx_ai/vllm/intel) as in Dockerfile.
+# - sycl_image_cache.c, preloaded into every process: PyTorch's SYCL kernels from memory-mapped cache files instead
+#   of decompressed copies in anonymous memory (-1.7 GiB in vLLM's engine core process, README.md#memory).
+# The build context is the root of the repository (Dockerfile.qwen4.dockerignore). Built by
+# ../.github/workflows/deploy-docker-vllm-intel-qwen4.yml; local build:
+#   docker build -t ghcr.io/agenttix/agx-ai/vllm-intel:qwen4 -f vllm-intel/Dockerfile.qwen4 .
+# The nightly of 2026-12-05 (vLLM 0.35.0rc1.dev290+gf8d351340, PyTorch 2.15.0+xpu, Python 3.14), pinned by digest.
+FROM vllm/vllm-openai-xpu:nightly-f8d35134050854e7f3fabae9d16a070d98132e05@sha256:9572ef857928c125163437c956fba85e5283ae5559c2c90270438ffa8485305b
+
+ARG VLLM=/opt/venv/lib/python3.14/site-packages/vllm
+COPY vllm-intel/vllm-intel-qwen4.patch /tmp/
+RUN patch -p1 -d ${VLLM} < /tmp/vllm-intel-qwen4.patch && rm /tmp/vllm-intel-qwen4.patch
+COPY agx_ai/vllm/intel/*.py vllm-intel/kernels/ ${VLLM}/agx_intel/
+COPY vllm-intel/sycl_image_cache.c /tmp/
+RUN gcc -O2 -Wall -shared -fPIC -o /usr/local/lib/libsycl_image_cache.so /tmp/sycl_image_cache.c -ldl -l:libzstd.so.1 \
+    && rm /tmp/sycl_image_cache.c
+# quantize_qwen4_mtp_experts.py builds the checkpoint view (../vllm-l14/README.md).
+COPY --chmod=755 agx_ai/vllm/quantize_qwen4_mtp_experts.py /usr/local/bin/
+# The nightly image starts in its source checkout /vllm-workspace, whose vllm package shadows the installed (patched)
+# one in Python subprocesses (vLLM's model inspection ran the unpatched Qwen4 code).
+WORKDIR /
+# Level Zero settings of the Unified Runtime, as in Dockerfile.
+ENV UR_L0_USE_IMMEDIATE_COMMANDLISTS=0 \
+    UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1
+# The cache of the decompressed SYCL images is ~/.cache/sycl-images (in the cache volume of the compose files): 9 GiB
+# with all GPUs' binaries, 0.45 GiB with SYCL_IMAGE_CACHE_DEVICE=generic_ir (Meteor Lake, for which PyTorch has no
+# AOT binaries). SYCL_IMAGE_CACHE_DIR=0 turns it off.
+ENV LD_PRELOAD=/usr/local/lib/libsycl_image_cache.so

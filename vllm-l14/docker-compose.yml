@@ -10,7 +10,10 @@ services:
     # vLLM's XPU image (PyTorch XPU, Level Zero, no CUDA) with ../vllm/vllm.patch and the OpenCL C kernels of
     # ../vllm-intel for GPUs without XMX: int4 linear layers and MoE experts with DP4A, and attention over the FP16 or
     # int8 KV cache. Built by ../.github/workflows/deploy-docker-vllm-intel.yml.
+    # Qwen4-35B-A3B needs the qwen4 tag instead (a vLLM nightly with its model code, see ../vllm-intel/README.md),
+    # built by ../.github/workflows/deploy-docker-vllm-intel-qwen4.yml.
     image: ghcr.io/agenttix/agx-ai/vllm-intel:latest
+    # image: ghcr.io/agenttix/agx-ai/vllm-intel:qwen4
     container_name: vllm-l14
     entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
     env_file:
@@ -25,6 +28,11 @@ services:
       TORCH_EXTENSIONS_DIR: /root/.cache/torch_extensions
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
+      # The qwen4 tag: PyTorch's SYCL kernels memory-mapped from decompressed cache files (../vllm-intel/sycl_image_cache.c)
+      # instead of kept as private copies, only the SPIR-V that Meteor Lake runs (README.md#memory: -1.7 GiB).
+      SYCL_IMAGE_CACHE_DEVICE: generic_ir
+      # Return the heap freed after prompts to the system every 30 s (README.md#memory: -0.1 GiB, no speed change).
+      VLLM_XPU_MALLOC_TRIM_INTERVAL: "30"
     devices:
       - /dev/dri:/dev/dri
     # /dev/dri/renderD128 belongs to the host's render group, whose name does not exist in the image (getent group render).
@@ -32,6 +40,8 @@ services:
       - "992"
     ipc: host
     # The iGPU allocates from the system RAM: the limit keeps the desktop alive if a setting is too large.
+    # Qwen4-35B-A3B needs 27g (its weights take 19.2 GiB, and the page cache of its 39 GB PLE table counts against the
+    # limit too): close the other large programs first.
     mem_limit: 24g
     memswap_limit: 24g
     ports:
@@ -40,12 +50,16 @@ services:
       - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       # Checkpoints built locally, see README.md#checkpoints
       - /home/mika/.cache/vllm-models:/models:ro
+      # Qwen4-35B-A3B's checkpoint links to the original shards in the Hugging Face cache by their absolute paths.
+      - /home/mika/.cache/huggingface/hub:/home/mika/.cache/huggingface/hub:ro
       - vllm-cache:/root/.cache
       # Select the LLM model here
       - ./config-gemma-4-e4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-e2b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-qwen3.6-35b-a3b.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-qwen4-35b-a3b-vision.yaml:/etc/vllm/config.yaml:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]

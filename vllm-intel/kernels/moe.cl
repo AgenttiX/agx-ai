@@ -19,6 +19,34 @@
 
 #define SG 16
 
+// Blocks of 32 per scale: 1 for a group size of 32, 4 for 128. A block index i of the weights is its scale's
+// index times GR plus a remainder (the blocks of a row are a multiple of GR).
+#ifndef GR
+#define GR 1
+#endif
+
+// The activations (input x and output y): half, or bfloat16 with -DBF16 (stored as ushort, rounded to nearest even).
+#ifdef BF16
+typedef ushort xt;
+inline float2 load_x2(const __global ushort* p) {
+  const uint v = *(const __global uint*)p;
+  return (float2)(as_float(v << 16), as_float(v & 0xFFFF0000u));
+}
+inline ushort to_bf16(const float f) {
+  const uint u = as_uint(f);
+  return (ushort)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
+}
+inline void store_x(const float v, __global ushort* p) { *p = to_bf16(v); }
+inline void store_x2(const float2 v, __global ushort* p) {
+  *(__global uint*)p = (uint)to_bf16(v.x) | ((uint)to_bf16(v.y) << 16);
+}
+#else
+typedef half xt;
+#define load_x2(p) vload_half2(0, p)
+#define store_x(v, p) vstore_half_rte(v, 0, p)
+#define store_x2(v, p) vstore_half2_rte(v, 0, p)
+#endif
+
 // The activation: 0 SiLU, 1 GELU (erf), 2 GELU (tanh) (the numbering of xpu_moe.py and dp4a_moe.py).
 #ifndef ACT
 #define ACT 0
@@ -62,10 +90,10 @@ inline void quantize_pair(const float v0, const float v1, __global char* q, __gl
 
 // x [M, K] half (row stride x_st) -> qa [M, K] permuted q8 blocks, ds [M, K / 32]. One subgroup per block.
 __attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void moe_quantize(const __global half* x, int x_st, __global char* qa, __global float2* ds, int K) {
+__kernel void moe_quantize(const __global xt* x, int x_st, __global char* qa, __global float2* ds, int K) {
   const int m = get_global_id(1);
   const int b = get_global_id(0) / SG;
-  const float2 v = vload_half2(0, x + (size_t)m * x_st + b * 32 + get_sub_group_local_id() * 2);
+  const float2 v = load_x2(x + (size_t)m * x_st + b * 32 + get_sub_group_local_id() * 2);
   quantize_pair(v.x, v.y, qa + (size_t)m * K + b * 32, ds + (size_t)m * (K / 32) + b);
 }
 
@@ -99,8 +127,8 @@ __kernel void moe_gate_up_gemv(const __global uint4* w13, const __global half* s
     #pragma unroll
     for (int r = 0; r < NPS; r++) {
       const size_t ig = (e_rows + n0 + r) * G + g, iu = (e_rows + I + n0 + r) * G + g;
-      acc_g[r] += vload_half(ig, s13) * (d.x * (float)block_dot(w13[ig], a) - 8.0f * d.y);
-      acc_u[r] += vload_half(iu, s13) * (d.x * (float)block_dot(w13[iu], a) - 8.0f * d.y);
+      acc_g[r] += vload_half(ig / GR, s13) * (d.x * (float)block_dot(w13[ig], a) - 8.0f * d.y);
+      acc_u[r] += vload_half(iu / GR, s13) * (d.x * (float)block_dot(w13[iu], a) - 8.0f * d.y);
     }
   }
   #pragma unroll
@@ -123,7 +151,7 @@ __kernel void moe_gate_up_gemv(const __global uint4* w13, const __global half* s
 __attribute__((intel_reqd_sub_group_size(SG)))
 __kernel void moe_down_gemv(const __global uint4* w2, const __global half* s2, const __global int8* hq,
                             const __global float2* hds, const __global int* ids, const __global float* tw,
-                            __global half* y, int y_st, int I, int K, int topk) {
+                            __global xt* y, int y_st, int I, int K, int topk) {
   const int G = I / 32;
   const int m = get_global_id(1);
   const int n0 = (get_global_id(0) / SG) * R;
@@ -142,13 +170,13 @@ __kernel void moe_down_gemv(const __global uint4* w2, const __global half* s2, c
     #pragma unroll
     for (int r = 0; r < R; r++) {
       const size_t i = (e_rows + n0 + r) * G + g;
-      acc[r] += t * vload_half(i, s2) * (d.x * (float)block_dot(w2[i], a) - 8.0f * d.y);
+      acc[r] += t * vload_half(i / GR, s2) * (d.x * (float)block_dot(w2[i], a) - 8.0f * d.y);
     }
   }
   #pragma unroll
   for (int r = 0; r < R; r++) {
     const float v = sub_group_reduce_add(acc[r]);
-    if (lane == 0) vstore_half_rte(v, 0, y + (size_t)m * y_st + n0 + r);
+    if (lane == 0) store_x(v, y + (size_t)m * y_st + n0 + r);
   }
 }
 
@@ -229,8 +257,8 @@ __kernel void moe_gemm1(const __global uint4* w13, const __global half* s13, con
   for (int g = 0; g < G; g++) {
     const size_t i0 = rg * G + g, i1 = (rg + 1) * G + g, i2 = ru * G + g, i3 = (ru + 1) * G + g;
     const uint4 w0 = w13[i0], w1 = w13[i1], w2 = w13[i2], w3 = w13[i3];
-    const float d0 = vload_half(i0, s13), d1 = vload_half(i1, s13), d2 = vload_half(i2, s13),
-                d3 = vload_half(i3, s13);
+    const float d0 = vload_half(i0 / GR, s13), d1 = vload_half(i1 / GR, s13), d2 = vload_half(i2 / GR, s13),
+                d3 = vload_half(i3 / GR, s13);
     #pragma unroll
     for (int i = 0; i < TM; i++) {
       const int8 a = qa[(size_t)tok[i] * G + g];
@@ -289,7 +317,7 @@ __kernel void moe_gemm2(const __global uint4* w2, const __global half* s2, const
     for (int j = 0; j < TN; j++) {
       const size_t i = rows[j] * G + g;
       w[j] = w2[i];
-      dw[j] = vload_half(i, s2);
+      dw[j] = vload_half(i / GR, s2);
     }
     #pragma unroll
     for (int i = 0; i < TM; i++) {
@@ -315,11 +343,11 @@ __kernel void moe_gemm2(const __global uint4* w2, const __global half* s2, const
 
 // y [M, K] half (row stride y_st) = the sum of the topk slots of each token in y2 [M * topk, K]. Two values per
 // work-item.
-__kernel void moe_sum(const __global half* y2, __global half* y, int y_st, int K, int topk) {
+__kernel void moe_sum(const __global half* y2, __global xt* y, int y_st, int K, int topk) {
   const int m = get_global_id(1);
   const int n = get_global_id(0) * 2;
   if (n >= K) return;
   float2 s = (float2)(0.0f, 0.0f);
   for (int k = 0; k < topk; k++) s += vload_half2(0, y2 + ((size_t)m * topk + k) * K + n);
-  vstore_half2_rte(s, 0, y + (size_t)m * y_st + n);
+  store_x2(s, y + (size_t)m * y_st + n);
 }

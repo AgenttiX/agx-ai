@@ -23,6 +23,11 @@ hyper-connections (0.64 GB in BF16, -0.31 GiB of VRAM; ~4 % slower generation, a
 these small matrices, so only the 262144-token variant uses it). Both need ``../../vllm-rtx3090-qwen4/qwen4.patch``.
 ``--hc-bits 4`` loads too, but changed the answers far beyond the noise (mean KLD 0.71).
 
+For vLLM on an iGPU that shares 32 GB of RAM (../../vllm-l14), ``--lm-head-int4`` quantizes the lm_head to int4
+(groups of 128) instead, and ``--ple-file`` leaves the PLE n-gram table (41 GB in BF16, the only tensors of its shard)
+out of the index and links its file as ``ple-table.safetensors``, which vllm-intel reads through a memory map
+(agx_ai/vllm/intel/qwen4_ple.py) instead of loading it.
+
 ``--verify`` first checks the packing against an expert of the main model: unpacking and repacking it must give the
 same int32 words.
 """
@@ -42,6 +47,7 @@ import torch  # pyrefly: ignore[missing-import]
 INDEX = "model.safetensors.index.json"
 CONFIG = "config.json"
 MTP_FILE = "model_mtp.safetensors"
+PLE_FILE = "ple-table.safetensors"
 GROUP_SIZE = 128
 # The new shard of the quantized mixing projections of the hyper-connections (--hc-bits).
 HC_FILE = "model-hc.safetensors"
@@ -207,9 +213,14 @@ def main() -> None:
     parser.add_argument("model", help="the W4A16 checkpoint: a directory or a model id in the Hugging Face cache")
     parser.add_argument("output", type=Path, help="the new checkpoint directory")
     parser.add_argument("--verify", action="store_true", help="check the packing against the main model's experts")
-    parser.add_argument("--lm-head-int8", action="store_true",
-                        help="also quantize the lm_head to int8 (group size 128): 0.5 instead of 1 GB of VRAM; "
-                             "needs the lm_head patch of ../../vllm-rtx3090-qwen4/qwen4.patch")
+    head = parser.add_mutually_exclusive_group()
+    head.add_argument("--lm-head-int8", action="store_true",
+                      help="also quantize the lm_head to int8 (group size 128): 0.5 instead of 1 GB of VRAM; "
+                           "needs the lm_head patch of ../../vllm-rtx3090-qwen4/qwen4.patch")
+    head.add_argument("--lm-head-int4", action="store_true",
+                      help="also quantize the lm_head to int4 (group size 128, the best clipping per group): 0.27 GB")
+    parser.add_argument("--ple-file", action="store_true",
+                        help=f"leave the PLE table's shard out of the index and link it as {PLE_FILE} (vllm-intel)")
     parser.add_argument("--hc-bits", type=int, choices=(4, 8),
                         help="also quantize the mixing projections of the hyper-connections (0.64 GB in BF16) to this "
                              "many bits (groups of 128); needs the hyper-connection patch of qwen4.patch, which also "
@@ -253,12 +264,13 @@ def main() -> None:
 
     config = json.loads((snapshot / CONFIG).read_text())
     filtered_shards: dict[str, dict[str, torch.Tensor]] = {}
-    if args.lm_head_int8:
+    if args.lm_head_int8 or args.lm_head_int4:
+        bits = 8 if args.lm_head_int8 else 4
         name = "lm_head.weight"
         with safe_open(snapshot / index["weight_map"][name], "pt") as f:
             w = f.get_tensor(name)
-        tensors, err, ref = quantized_tensors("lm_head", w, bits=8)
-        print(f"lm_head: relative error of the weights {(err / ref) ** 0.5:.4f}")
+        tensors, err, ref = quantized_tensors("lm_head", w, bits=bits)
+        print(f"lm_head: int{bits}, relative error of the weights {(err / ref) ** 0.5:.4f}")
         out.update(tensors)
         # vLLM reads all tensors of each shard, not only those in the index, so the shard of the BF16 lm_head is
         # replaced by a copy without it (the other tensors of that shard are small).
@@ -267,7 +279,7 @@ def main() -> None:
             filtered_shards[lm_head_shard] = {k: f.get_tensor(k) for k in f.keys() if k != name}  # noqa: SIM118
         quant = config["quantization_config"]
         quant["ignore"] = [x for x in quant["ignore"] if x != "lm_head"]
-        quant["config_groups"]["group_lm_head"] = config_group(["re:.*lm_head$"], bits=8)
+        quant["config_groups"]["group_lm_head"] = config_group(["re:.*lm_head$"], bits=bits)
     hc_out: dict[str, torch.Tensor] = {}
     if args.hc_bits:
         sq_err = sq_ref = 0.0
@@ -290,10 +302,23 @@ def main() -> None:
         quant = config["quantization_config"]
         quant["ignore"] = [x for x in quant["ignore"] if not HC_PATTERN.search(x)]
         quant["config_groups"]["group_hyper_connection"] = config_group([HC_TARGET], args.hc_bits)
+    ple_shards: set[str] = set()
+    if args.ple_file:
+        ple_shards = {f for n, f in index["weight_map"].items() if "ngram_embedding.shard_" in n}
+        others = {n for n, f in index["weight_map"].items() if f in ple_shards and "ngram_embedding.shard_" not in n}
+        if len(ple_shards) != 1 or others:
+            raise SystemExit(f"the PLE table is not alone in one shard: {sorted(ple_shards)}, {sorted(others)[:5]}")
+        index["weight_map"] = {n: f for n, f in index["weight_map"].items() if f not in ple_shards}
 
     args.output.mkdir(parents=True, exist_ok=True)
     for entry in snapshot.iterdir():
         if entry.name in (INDEX, MTP_FILE, CONFIG, HC_FILE, *filtered_shards):
+            continue
+        if entry.name in ple_shards:
+            link = args.output / PLE_FILE
+            if link.is_symlink() or link.exists():
+                link.unlink()
+            link.symlink_to(entry.resolve())
             continue
         link = args.output / entry.name
         if link.is_symlink() or link.exists():

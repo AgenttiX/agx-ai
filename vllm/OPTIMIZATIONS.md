@@ -1259,6 +1259,20 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   above the weights, or the server fails to start next to a browser.
 - **Results** (chat t/s / prompt t/s at 8k): E2B 18.0 / 510, E4B 12.3 / 264, 26B-A4B 11.7 / 294, Qwen3.6-35B-A3B
   8.7 / 357, each with its full context (Qwen3.6: 65536) and E2B/E4B/26B-A4B with images and video.
+- **Qwen4-35B-A3B** (2026-12-06/07, the image's qwen4 tag): Triton's QSA kernel and FLA's Gated DeltaNet kernels
+  are unusable without XMX (QSA ~6400 ms per layer for 2048 rows); OpenCL C replacements (`qsa.cl`, `gdn.cl` in BF16)
+  and a GEMV for the BF16 linear layers took prompts from 78.7 to ~200 t/s at 14.8k tokens, chat 8.3 t/s, 16384
+  tokens, text only. MTP gives garbage on XPU.
+- **Docker's memory limit counts page cache**: a model that memory-maps a large file (Qwen4's 39 GiB PLE table) needs
+  free page cache under the limit, or every token reads from the SSD (Qwen4: 0.1 t/s with its vision tower at the
+  limit; once it fit, still edits 1.4 vs. 6.8 t/s, so text only).
+- **The SYCL runtime keeps PyTorch's decompressed kernel images** (~1.76 GiB of `libtorch_xpu.so`, private heap, for
+  the life of the process). [`../vllm-intel/sycl_image_cache.c`](../vllm-intel/sycl_image_cache.c), preloaded, keeps
+  them as memory-mapped cache files with only the device's members (`generic_ir` on Meteor Lake): the engine core
+  3657 -> 1776 MiB with `malloc_trim` every 30 s, at the same speed. Allocator thresholds and `SYCL_CACHE_PERSISTENT`
+  did not help.
+- **The NPU (3720) does not help vLLM on Meteor Lake**: 1-1.9 TFLOPS FP16 and 0.6-2.3 TOPS int4 against 2.3-2.7 TOPS
+  of the iGPU's DP4A, on the same memory bandwidth, with fixed shapes and a second copy of the weights.
 
 ## vLLM or llama.cpp?
 
@@ -1287,6 +1301,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   (OpenVINO on the iGPU), prompts as fast as llama.cpp; 26B-A4B chat 11.7 vs. 8.1-8.9 t/s (llama.cpp) and 8.0 t/s
   (OpenVINO on the CPU), prompts 294 vs. 125-129 and 35 t/s; Qwen3.6-35B-A3B prompts 357 vs. 28 t/s (OpenVINO on the
   CPU), but OpenVINO generates ~10 % faster (9.4-9.8 vs. 8.7 t/s). All with the models' full contexts.
+  Qwen4-35B-A3B (chat 8.3 t/s, prompts 243 t/s at 4k) was not compared there.
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `vllm.patch`),
   page padding of sliding-window models, and the MTP drafter not fitting.
