@@ -6,7 +6,8 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
 
 - `moe_experts_cached`: the routed experts of a MoE layer (`torch.ops.frame_qwen4`), from a cache of whole experts in
   memory (`ExpertCache`, `FRAME_QWEN4_EXPERT_CACHE_MB`) that reads the missing ones from the SSD (the files of
-  `convert_qwen4.py`, one per layer) with `O_DIRECT` on a pool of 16 I/O threads (`FRAME_QWEN4_IO_THREADS`). The cached
+  `convert_qwen4.py`, one per layer) with `O_DIRECT` on a pool of 16 I/O threads (`FRAME_QWEN4_IO_THREADS`), on the
+  CPUs that vLLM's `VLLM_CPU_OMP_THREADS_BIND` leaves free (0-2; `FRAME_QWEN4_IO_CPUS`). The cached
   experts are computed while the others are read; then the next layer's likely experts (`prefetch`, from the next
   layer's router applied to this layer's input) start being read. The products are KleidiAI's int4 x int8 kernels,
   called directly: for up to 8 rows per expert (decoding) its GEMV micro-kernel on 32-column blocks of all experts,
@@ -16,11 +17,24 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
 - `moe_experts`: the same from the memory-mapped files through the page cache (`FRAME_QWEN4_EXPERT_CACHE_MB=0`). The
   kernel evicts single 4 KiB pages, so most experts end up partly cached, and a step waits for many small random reads:
   2.6 ms per layer instead of 1.5 ms (0.65 ms with the prefetch) with the cache.
-- `qsa_attention`: the sparse attention of the QSA layers over the selected tokens of the paged K/V cache (NEON, all
-  query heads of a KV head together, each key converted once; ATen's vectorized exp; for a few query rows the
-  selected tokens are split between the threads and the partial softmaxes merged): 0.41 ms per layer for 2051 tokens.
+- `qsa_prepare`: the work of a QSA layer before its selection, which took ~0.7 ms per layer in small PyTorch ops while
+  decoding: the K/V cache writes, the indexer's queries normed and rotated, and its keys (each completed group of 4
+  tokens pooled, normed and rotated into the compressed cache, the open groups' keys into the ring).
+- `qsa_select`: the tokens that each query attends to (the 512 best-scored groups of 4 tokens, or all of them, and the
+  open group), without the Python loop over the queries.
+- `qsa_attention`: the sparse attention of the QSA layers over the selected tokens of the paged K/V cache. For prompts
+  (more than 8 query rows) with BF16 matrix instructions (BFMMLA) on bf16 queries and probabilities, the keys and
+  values of the requests first copied into the instructions' layouts per group of 4 tokens (the indexer selects
+  aligned groups): 256 queries x 2051 tokens 88 -> 24 ms, a relative error of 2e-3 (BF16). For decoding with float32
+  NEON (all query heads of a KV head together, each key converted once; ATen's vectorized exp; the selected tokens
+  split between the threads and the partial softmaxes merged): 0.41 ms per layer for 2051 tokens.
+  `FRAME_QWEN4_QSA_MMLA=0`: prompts with the float32 kernel too.
+- `gdn_prefill`: the Gated DeltaNet's prompt part (vLLM's `chunk_gated_delta_rule_cpu`; its C++ kernel is slow
+  without AMX or AVX-512): transformers' chunked algorithm (64 tokens) in float32 NEON, one value head of a sequence
+  per thread: 108 -> 40-43 ms per layer for 1152 tokens (the PyTorch version of `gdn.py`, ~40 % of it in copies).
 - `hc_mix`: the mix of a hyper-connection (RMSNorm per stream, the low-rank gate, the mean over the streams and the
-  injection weights) in one op, with its projections in int8 (`matmul_i8`).
+  injection weights) in one op, with its projections in int8 (`matmul_i8`); the normed input in BF16 (as PyTorch
+  rounds it), so that oneDNN takes it as it is for prompts (1152 rows 37 -> 28-30 ms).
 - `matmul_i8`: int8 weights in groups of 32 (as Q8_0) times activations quantized to int8 the same way (SDOT); for
   more than 8 rows, PyTorch's BF16 linear on the dequantized weights.
 - `gemv_bf16`: BF16 weights times up to 8 rows (NEON), for the router and the other small BF16 projections
@@ -35,12 +49,14 @@ podman run --rm -v "$PWD":/src:ro -v /tmp:/out --entrypoint sh ghcr.io/agenttix/
 
 Tests:
 
-- [test_qsa_attention.py](test_qsa_attention.py): `qsa_attention` against PyTorch, and its time.
+- [test_qsa_attention.py](test_qsa_attention.py): `qsa_attention` against PyTorch for decoding-like (any order) and
+  prompt-like (groups of 4) selections, and its time.
 - [reference.py](reference.py) and [compare_reference.py](compare_reference.py): the first layers of the model in
   transformers (dequantized) against vLLM's prompt logprobs (see
   [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-06)).
 
 `FRAME_QWEN4_DEBUG_TIMING=1` prints the time of the phases of `moe_experts_cached` (and its hit rate) every 400 calls
-(`=N`: every N calls), and the time per call of `qsa_attention` and `hc_mix`, separately for decoding and prompts.
+(`=N`: every N calls), and the time per call of `qsa_attention`, `qsa_prepare`, `hc_mix` and `gdn_prefill`,
+separately for decoding and prompts.
 `FRAME_QWEN4_GEMV_MAX_ROWS=0` and `FRAME_QWEN4_KAI_GEMM=0` select PyTorch's `_dyn_quant_matmul_4bit` for the experts
 again (for comparisons).

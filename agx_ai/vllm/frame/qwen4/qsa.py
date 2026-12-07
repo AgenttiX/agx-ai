@@ -152,40 +152,69 @@ class QSAIndexerCPU(nn.Module):
                 rows = compressed.shape[1]
                 blocks = comp.block_table[r, torch.div(groups, rows, rounding_mode="floor")].long()
                 compressed[blocks, groups % rows] = rotated
-        # The raw keys of the batch's last `capacity` tokens per request (the others have slot -1).
+        # The raw keys of the batch's last `capacity` tokens per request (the others have slot -1). The ring is a
+        # strided view (its blocks are those of the main cache), so not through a reshape, which would copy it.
         slots = raw.slot_mapping[: raw.num_actual_tokens]
         keep = slots >= 0
-        flat = ring.reshape(-1, ring.shape[-1])
-        flat[slots[keep]] = raw_keys[: raw.num_actual_tokens][keep]
+        ring[torch.div(slots[keep], capacity, rounding_mode="floor"), slots[keep] % capacity] = raw_keys[
+            : raw.num_actual_tokens][keep]
 
-    def select(self, q: torch.Tensor, comp: QSAIndexerMetadata) -> list[torch.Tensor]:
-        """Request-relative token indices that each query attends to (int64, unsorted)."""
-        ratio = self.compress_ratio
-        compressed = self.compressed_key_cache.kv_cache[:, :, 0]
-        rows = compressed.shape[1]
+    def _runs(self, comp: QSAIndexerMetadata) -> list[tuple[int, int, int]]:
+        """Runs (start, end, request) of up to _SCORE_ROWS queries of one request."""
         n = comp.num_actual_tokens
-        positions = comp.logical_positions[:n].tolist()
-        visible = comp.visible_blocks[:n].tolist()
         token_to_req = comp.token_to_req[:n].tolist()
-        result: list[torch.Tensor] = []
-        offsets = torch.arange(ratio)
+        runs = []
         t = 0
         while t < n:
-            # A run of queries of one request
             r = token_to_req[t]
             u = t
             while u < n and token_to_req[u] == r and u - t < _SCORE_ROWS:
                 u += 1
+            runs.append((t, u, r))
+            t = u
+        return runs
+
+    def _scores(self, q: torch.Tensor, comp: QSAIndexerMetadata, r: int, max_visible: int) -> torch.Tensor:
+        """[queries, max_visible] scores of the queries q [queries, heads, 128] of request r.
+
+        The sum over the heads of relu(q . compressed key).
+        """
+        compressed = self.compressed_key_cache.kv_cache[:, :, 0]
+        keys = _gather_rows(compressed, comp.block_table[r], torch.arange(max_visible), compressed.shape[1]).float()
+        return torch.relu(torch.einsum("thd,bd->thb", q.float(), keys)).sum(1)
+
+    def select_rows(self, q: torch.Tensor, comp: QSAIndexerMetadata) -> tuple[torch.Tensor, torch.Tensor]:
+        """The tokens that each query attends to, as qsa_attention takes them (qsa_select of qwen4_ops.cpp).
+
+        Returns [n, width] int32 request-relative positions, and their count [n] int32.
+        """
+        n = comp.num_actual_tokens
+        rows = torch.empty(n, self.output_width, dtype=torch.int32)
+        count = torch.empty(n, dtype=torch.int32)
+        visible = comp.visible_blocks[:n]
+        positions = comp.logical_positions[:n]
+        for t, u, r in self._runs(comp):
+            max_visible = int(visible[t:u].max())
+            scores = (self._scores(q[t:u], comp, r, max_visible) if max_visible > self.block_topk
+                      else torch.empty(0))
+            rows[t:u], count[t:u] = torch.ops.frame_qwen4.qsa_select(
+                scores, visible[t:u], positions[t:u], self.block_topk, self.compress_ratio, self.output_width)
+        return rows, count
+
+    def select(self, q: torch.Tensor, comp: QSAIndexerMetadata) -> list[torch.Tensor]:
+        """Request-relative token indices that each query attends to (int64, unsorted), without the ops."""
+        ratio = self.compress_ratio
+        n = comp.num_actual_tokens
+        positions = comp.logical_positions[:n].tolist()
+        visible = comp.visible_blocks[:n].tolist()
+        result: list[torch.Tensor] = []
+        offsets = torch.arange(ratio)
+        for t, u, r in self._runs(comp):
             max_visible = max(visible[t:u])
-            keys = scores = None
-            if max_visible > self.block_topk:
-                keys = _gather_rows(compressed, comp.block_table[r], torch.arange(max_visible), rows).float()
-                # [rows, heads, 128] x [blocks, 128] -> sum over heads of relu
-                scores = torch.relu(torch.einsum("thd,bd->thb", q[t:u].float(), keys)).sum(1)
+            scores = self._scores(q[t:u], comp, r, max_visible) if max_visible > self.block_topk else None
             for i in range(t, u):
                 vb = visible[i]
                 if vb > self.block_topk:
-                    assert keys is not None
                     assert scores is not None
                     blocks = scores[i - t, :vb].topk(self.block_topk).indices
                 else:
@@ -193,7 +222,6 @@ class QSAIndexerCPU(nn.Module):
                 tokens = (blocks.unsqueeze(1) * ratio + offsets).flatten()
                 tail = torch.arange(vb * ratio, positions[i] + 1)
                 result.append(torch.cat([tokens, tail]))
-            t = u
         return result
 
 
@@ -252,6 +280,16 @@ class Qwen4ExpCPUQSAAttention(Qwen3NextAttention, AttentionLayerBase):
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         return AutoWeightsLoader(self).load_weights(weights)
 
+    def _cos_sin_f32(self) -> torch.Tensor:
+        """The rotary embedding's cos_sin_cache in float32 (for qsa_prepare)."""
+        cache = self.rotary_emb.cos_sin_cache
+        if cache.dtype != torch.float32:
+            if getattr(self, "_cos_sin", None) is None:
+                self._cos_sin: torch.Tensor | None = cache.float().contiguous()
+            assert self._cos_sin is not None
+            return self._cos_sin
+        return cache
+
     def _positions(self, positions: torch.Tensor) -> torch.Tensor:
         return positions[0] if positions.ndim == 2 else positions
 
@@ -289,6 +327,21 @@ class Qwen4ExpCPUQSAAttention(Qwen3NextAttention, AttentionLayerBase):
         indexer = self.indexer
         # [blocks, heads, block_size, 2 * head_dim] -> [blocks, block_size, heads, head_dim] each
         key_cache, value_cache = self.kv_cache.transpose(1, 2).split(self.head_dim, dim=-1)
+        if HAS_OPS:
+            # The caches and the indexer's queries in one op (~0.7 ms per layer in PyTorch while decoding)
+            iq = torch.ops.frame_qwen4.qsa_prepare(
+                k[:n], v[:n], key_cache, value_cache, main.slot_mapping[:n], projected_qk[:n], positions[:n],
+                self._cos_sin_f32(), indexer.q_layernorm.weight, indexer.k_layernorm.weight,
+                indexer.q_layernorm.variance_epsilon, indexer.raw_key_cache.key_cache[:, :, 0], raw.query_start_loc,
+                raw.seq_lens, raw.block_table, raw.slot_mapping, raw.num_actual_tokens,
+                indexer.compressed_key_cache.kv_cache[:, :, 0], comp.block_table, indexer.compress_ratio,
+                indexer.index_n_heads)
+            rows, count = indexer.select_rows(iq, comp)
+            out = torch.ops.frame_qwen4.qsa_attention(
+                q[:n].float(), key_cache, value_cache, main.block_table.to(torch.int32),
+                raw.token_to_req[:n].to(torch.int32), rows, count, self.scaling)
+            output[:n] = out.to(output.dtype)
+            return
         block_size = key_cache.shape[1]
         slots = main.slot_mapping[:n]
         keep = slots >= 0
@@ -304,20 +357,9 @@ class Qwen4ExpCPUQSAAttention(Qwen3NextAttention, AttentionLayerBase):
         cos, sin = cos_sin[positions[:n]].float().chunk(2, dim=-1)
         iq = _rope_neox(iq, cos, sin)
         indexer.update_caches(raw_keys.contiguous(), cos_sin, raw, comp)
-        selected = indexer.select(iq, comp)
 
-        if HAS_OPS:
-            width = max(t.numel() for t in selected)
-            rows = torch.full((n, width), 0, dtype=torch.int32)
-            count = torch.tensor([t.numel() for t in selected], dtype=torch.int32)
-            for t, tokens in enumerate(selected):
-                rows[t, : tokens.numel()] = tokens
-            out = torch.ops.frame_qwen4.qsa_attention(
-                q[:n].float(), key_cache, value_cache, main.block_table.to(torch.int32),
-                raw.token_to_req[:n].to(torch.int32), rows, count, self.scaling)
-            output[:n] = out.to(output.dtype)
-            return
         # Sparse attention, one query at a time (grouped by the KV heads).
+        selected = indexer.select(iq, comp)
         token_to_req = raw.token_to_req[:n].tolist()
         group = self.num_heads // self.num_kv_heads
         for t in range(n):

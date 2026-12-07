@@ -25,8 +25,9 @@ max-num-seqs: 1
 # With prefix caching, the Gated DeltaNet's states are kept at block boundaries (1152 tokens), and vLLM cuts prompts at
 # multiples of that: 2048 gives chunks of 1152 tokens. 2304 (chunks of 2304) and 3456 were no faster on an 8192-token
 # prompt (38.3 and 39.1 vs 40.6 t/s; 2026-12-07: the prompts' cost is per token, the experts are read for every chunk
-# but computed while they arrive) and left less MemAvailable (1.40 / 0.94 GiB); 1024 (chunks of 1024) was 4-9 %
-# slower (2026-12-06).
+# but computed while they arrive; again with the faster kernels of the second round: 2304 59.2-61.4 vs 61.6-62.8 t/s,
+# the experts are bound by the CPU's arithmetic) and left less MemAvailable (1.40 / 0.94 GiB); 1024 (chunks of 1024)
+# was 4-9 % slower (2026-12-06).
 max-num-batched-tokens: 2048
 # vLLM caches the Gated DeltaNet's state at block boundaries ('align' mode, blocks of 1152 tokens here): a repeated
 # 3000-token prompt reused 2304 tokens (97.6 -> 22.8 s), so returning conversations skip most of their prefill.

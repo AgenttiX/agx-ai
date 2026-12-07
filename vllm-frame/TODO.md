@@ -45,14 +45,20 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
 
 ### Qwen4-35B-A3B ([README](README.md#qwen4-35b-a3b-2026-12-06), 2026-12-06)
 
-3. **Prompts** (46-55 t/s since 2026-12-07): per 1152-token chunk, the QSA attention kernel ~4.6 s (float32 NEON,
-   ~45 GMAC/s; BF16 matrix instructions, BFMMLA, could perhaps halve it, with BF16 probabilities to check), the
-   hyper-connections ~3.8 s (PyTorch's BF16 linear on weights dequantized per call; an int8 `smmla` GEMM of this
-   repository was slower), the Gated DeltaNet's chunked prefill ~3.2 s (PyTorch; a fused C++ version), the experts
-   ~4.8 s (near KleidiAI's arithmetic peak), the indexer's per-query selection in Python ~0.6 s.
-4. **Decoding** (~5.8 t/s): per token ~25 ms wait for the SSD (LRU is as good as other cache policies on a chat
-   trace; each 0.5 GB more of cache would save ~8 reads per token), ~10 ms of small PyTorch ops in the QSA layers
-   (a fused decoding op), the lm_head (int8, at the speed of reading it; int4 lost quality).
+3. **Prompts** (66-78 t/s since the second round of 2026-12-07): per 1152-token chunk (15-17 s), the experts ~5.4 s
+   (~115 ms of products per layer at ~250 GMAC/s, KleidiAI's arithmetic, and ~18 ms waiting for ~150 reads; larger
+   chunks do not help), the hyper-connections ~2.8 s (oneDNN's BF16 linear on the weights dequantized per call, ~18 of
+   ~30 ms; a BF16 copy of the weights would cost ~680 MB), the Gated DeltaNet ~1.2 s (`gdn_prefill`, ~80 GMAC/s of
+   float32 NEON; its 32 heads over 5 threads) and its convolution ~0.4 s, the QSA attention ~0.8 s, the rest in the
+   compiled graph's projections (on the GPU). The GPU is idle while the CPU computes the experts: a share of the
+   experts on the GPU (gemm_q4.comp reads KleidiAI's layout; the cache slots would need to be Vulkan memory) could
+   take ~2 s off a chunk.
+4. **Decoding** (~6.2 t/s): the experts ~1.3 ms per layer in the server against 0.47 ms in a benchmark with the same
+   experts in memory; concurrent `O_DIRECT` reads alone make it 0.71 ms (the cache maintenance of the reads?), and
+   ~0.8 ms per layer of waiting for the SSD (LRU is as good as other cache policies; each 0.5 GB more of cache would
+   save ~8 reads per token, but `MemAvailable` falls to 1.3 GiB at the end of a 31k-token prompt). The
+   hyper-connections ~0.21 ms per call (81 per token; 4.5 MB of int8 weights at ~22 GB/s, while PyTorch's int4 GEMV
+   reads at ~37 GB/s), the lm_head (int8, at the speed of reading it; int4 lost quality).
 5. **MTP** for Qwen4: not attempted (2026-12-07). A step over 3 tokens costs 2.3 times one over 1 token (the experts
    of each token, mostly from the SSD), so with ~47 % of 2 drafts accepted in chats it would be slower; edits (94 %)
    might gain. It would need the speculative paths of the Gated DeltaNet's and the PLE's states and the drafter's own

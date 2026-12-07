@@ -1,15 +1,18 @@
-"""The prefill of the Gated DeltaNet layers on Arm: a chunked PyTorch version of vLLM's `chunk_gated_delta_rule_cpu`.
+"""The prefill of the Gated DeltaNet layers on Arm: a chunked version of vLLM's `chunk_gated_delta_rule_cpu`.
 
 vLLM's C++ kernel (`torch.ops._C.chunk_gated_delta_rule_cpu`) is fast with AMX or AVX-512, but on the Steam Frame's
 CPU it took 5.2 s per layer for 1024 tokens (156 of 172 s of a 1024-token prompt of Qwen4-35B-A3B). This is
 transformers' `torch_chunk_gated_delta_rule` (chunks of 64 tokens, the work in matrix products), for vLLM's packed
-sequences (`cu_seqlens`) and its recurrent states (`initial_state[initial_state_indices]`, updated in place).
+sequences (`cu_seqlens`) and its recurrent states (`initial_state[initial_state_indices]`, updated in place): in C++
+(`gdn_prefill` of qwen4_ops.cpp, 108 -> ~35 ms per layer for 1152 tokens) if the ops are built, else in PyTorch.
 `patch_cpu_ops()` makes vLLM's CPU Gated DeltaNet use it on Arm.
 """
 
 import torch
 from torch.nn import functional
 from vllm.platforms import CpuArchEnum, current_platform
+
+from .ops import HAS_OPS
 
 CHUNK = 64
 
@@ -63,6 +66,13 @@ def chunk_gated_delta_rule_torch(query: torch.Tensor, key: torch.Tensor, value: 
     initial_state[initial_state_indices[i]] [Hv, Dk, Dv] are read and updated in place.
     """
     assert not head_first
+    if HAS_OPS and query.dtype == key.dtype == value.dtype == torch.bfloat16:
+        slots = initial_state_indices[: cu_seqlens.numel() - 1].long()
+        states = initial_state[slots].float()
+        out = torch.ops.frame_qwen4.gdn_prefill(query[0], key[0], value[0], g[0].float(), beta[0].float(), cu_seqlens,
+                                                states, use_qk_l2norm_in_kernel)
+        initial_state[slots] = states.to(initial_state.dtype)
+        return out.unsqueeze(0), initial_state
     q, k, v = query[0].float(), key[0].float(), value[0].float()
     if use_qk_l2norm_in_kernel:
         q, k = _l2norm(q, 1e-6), _l2norm(k, 1e-6)

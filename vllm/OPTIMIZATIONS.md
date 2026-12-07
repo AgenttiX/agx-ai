@@ -801,8 +801,10 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
     mean |Δ logprob| 0.080 vs 0.078); KleidiAI's int4 did not (0.196 for the hyper-connections, 0.103 vs 0.086 for the
     lm_head).
   - **vLLM's CPU Gated DeltaNet prefill (`chunk_gated_delta_rule_cpu`) is very slow on Arm:** 5.2 s per layer for
-    1024 tokens; transformers' chunked PyTorch version 0.1-0.2 s ([gdn.py](../agx_ai/vllm/frame/qwen4/gdn.py)). Its
-    convolution also crashed on one-token prompts (fixed in vllm-cpu.patch).
+    1024 tokens; transformers' chunked PyTorch version 0.1-0.2 s ([gdn.py](../agx_ai/vllm/frame/qwen4/gdn.py)), the
+    same algorithm in C++ (float32 NEON, a value head per thread; `gdn_prefill` of
+    [qwen4_ops.cpp](../vllm-frame/qwen4/qwen4_ops.cpp)) 108 -> 40-45 ms for 1152 tokens: ~40 % of the PyTorch version
+    was copies of transposed slices. Its convolution also crashed on one-token prompts (fixed in vllm-cpu.patch).
   - **vLLM turns torch.compile off for some architectures** ("Auto-enabling VLLM_USE_BREAKABLE_CUDAGRAPH", then
     `CompilationMode.NONE`, also on the CPU): `VLLM_USE_BREAKABLE_CUDAGRAPH=0` and the untraceable parts as custom
     ops: -10-20 % per token.
@@ -817,12 +819,30 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   - **Compute the experts of a prompt as their reads complete:** a prompt chunk misses most experts in the cache, so
     waiting for all reads before computing serialized the SSD and the CPU (per layer and chunk ~95 ms waiting +
     ~400 ms of products -> 24 + 92 ms): prompts 28 -> 41 t/s, 44-55 t/s with the int4 projections on the GPU.
+  - **Sparse attention with BF16 matrix instructions (BFMMLA) for prompts:** the 8 query heads of a KV head are the
+    2 x 4 operand, and the indexer selects aligned groups of 4 tokens, so the keys and values of a request are copied
+    once per call into the instructions' layouts (4 tokens x 2 dims of the values per register): 3.7 times the float32
+    NEON kernel (256 queries x 2051 tokens 88 -> 24 ms) at a relative error of 2e-3 (bf16 queries and probabilities);
+    retrieval against the float32 kernel within the noise (mean KLD 0.034 vs 0.061 between two runs that differed
+    only in rounding). Prompts of Qwen4-35B-A3B with the C++ Gated DeltaNet below: 55 -> 78 t/s (2048 tokens).
+  - **Small PyTorch ops dominate the per-layer bookkeeping of decoding:** the QSA layers' cache writes, the indexer's
+    norm and rotation and its key pooling took ~0.7 ms per layer in ~30 ops; one C++ op (`qsa_prepare`) ~0.05 ms.
+    Writing through `x.reshape(...)[idx] = ...` loses the writes when `x` is a strided view (the indexer's ring of raw
+    keys lives in the blocks of the main cache): `reshape` then copies.
+  - **Pin I/O threads away from the compute threads:** threads started from vLLM's first OpenMP thread inherit its
+    affinity (one core): the 16 SSD readers of the expert cache shared core 3 with it. On the free cores 0-2:
+    generation ~3 % faster.
+  - **Concurrent `O_DIRECT` reads slow the CPU's memory-bound products:** decoding's experts 0.47 -> 0.71 ms per layer
+    with four `dd iflag=direct` streams on the other cores (the server: ~1.3 ms with its own reads and prefetches).
   - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are
     multiples of the Gated DeltaNet's block (1152 tokens for Qwen4), not `max-num-batched-tokens`; check the chunk
     sizes before tuning it.
   - **Not worth it for Qwen4 on this CPU:** MTP (a 3-token step costs 2.3 times a 1-token step, as each token brings
     its own experts from the SSD), another expert cache policy than LRU (simulated on a chat trace: within 1 point),
-    reading a layer's experts ahead from its own router applied to the attention's input (no change).
+    reading a layer's experts ahead from its own router applied to the attention's input (no change), the dense int4
+    projections of decoding with KleidiAI's GEMV called directly (PyTorch's already reads them at ~37 GB/s), larger
+    prompt chunks (2304 tokens: the experts are bound by the CPU's arithmetic, ~250 GMAC/s, not by their reads),
+    transparent huge pages for the expert cache (the memory is too fragmented to get them).
 - **Speculative decoding needs Triton:** on Arm vLLM v0.34.0 uses its standalone CPU model runner (no Triton), which
   has no speculative decoding. `triton-cpu`'s aarch64 wheel (v3.8.0) switches vLLM to the regular runner, but needs a
   `CC` wrapper (GCC's `-mcpu=native` does not know the Snapdragon's cores and rejects LLVM's SVE code), compiles each

@@ -19,7 +19,7 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 |---|---|---|---|---|---|
 | Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with up to 7 tokens (fewer when it is unsure; since 2026-12-05), vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 36.7 t/s (256 tokens), chat 18.3-18.4 t/s, edits 36.6-36.7 t/s, 15.3-15.4 t/s at 16k, 14.0 t/s at 32k and 12.3 t/s at 47k tokens of context (2026-12-06, up to 3 drafted tokens beyond 24k); with up to 3 drafted tokens 29.2-29.5 t/s, chat 18.3-18.6 t/s, edits 28.2-28.5 t/s, 14.2-14.3 t/s at 16k (on 2026-12-03's evening up to 31.2, 19.2, 30.4 and 16.2 t/s, and 17.6 t/s at 6.4k, 13.9 t/s at 40k) | 413-428 t/s (2048 tokens, GPU, fast prefill, pipelined); 392-394 t/s at 16k, 323 t/s for a 40k-token prompt (before 2026-12-04), 340-342 t/s for 47k (25 % of the GPU's attention on the CPU); an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
 | Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with up to 7 tokens (2 before 2026-12-05), vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 28.1-28.2 t/s, edits 54.5 t/s, 23.5-23.9 t/s at 8k (2026-12-06; up to 3 drafted tokens beyond 8k: 22.7-23.0 t/s at 16k, 19.7 t/s at 32k; with 2 drafted tokens 26.8-27.1, 36.6-37.2 and 21.7-22.1 t/s at 16k); with 2 drafted tokens on 2026-12-02: 21.5 t/s at 6.4k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 1251-1302 t/s (2048 tokens, pipelined since 2026-12-03); 1105-1118 t/s at 16k; before the pipelining 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
-| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 lm_head and hyper-connections), text only, no MTP; the routed experts (18.4 GB) read from the SSD into a 4 GB cache, the n-gram table (41 GB) and the embedding memory-mapped ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~8.3 GiB (the engine 7.8 GiB with the 4 GB expert cache, the API server 0.7 GiB; ~2-2.5 GiB `MemAvailable` left when idle, 1.3 GiB at the end of a 31k-token prompt) | 5.8 t/s, chat 5.4 t/s, edits 4.8 t/s, 5.0 / 4.7 t/s at 6.4k / 16k tokens of context | 55.3 t/s (2048 tokens), 45.6-46.8 t/s at 6.4-31k (the int4 projections on the GPU) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; 3-4x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 79/88 at 8-16k, as vLLM with the same checkpoint on a GPU |
+| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 lm_head and hyper-connections), text only, no MTP; the routed experts (18.4 GB) read from the SSD into a 4 GB cache, the n-gram table (41 GB) and the embedding memory-mapped ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~8.3 GiB (the engine 7.8 GiB with the 4 GB expert cache, the API server 0.7 GiB; ~2-2.5 GiB `MemAvailable` left when idle, 1.3 GiB at the end of a 31k-token prompt) | 6.2 t/s, chat 5.8 t/s, edits 5.1 t/s, 5.3 / 5.0 t/s at 6.4k / 16k tokens of context | 77.8 t/s (2048 tokens), 66.1-71.1 t/s at 6.4-31k (the int4 projections on the GPU) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07), [BF16 matrix instructions and C++ kernels](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; 3-4x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 82/88 at 8-16k (79/88 on 2026-12-06, as vLLM with the same checkpoint on a GPU) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
@@ -28,7 +28,7 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 - 2026-12-06 ([Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06)): Qwen4-35B-A3B on the CPU, a port of vLLM's CUDA-only
   implementation, with its routed experts (18.4 GB in int4) read from the SSD into a cache of whole experts and its
-  41 GB n-gram table memory-mapped: 5.4 t/s in chats, 46-55 t/s for prompts (since 2026-12-07), 32k tokens of
+  41 GB n-gram table memory-mapped: 5.8 t/s in chats, 66-78 t/s for prompts (since 2026-12-07), 32k tokens of
   context, and the retrieval answers of the same checkpoint on a GPU.
 
 - Since 2026-12-01 (MTP and the prompts on the GPU), vLLM chats faster than llama.cpp on the GPU (17.1-19.2 t/s with
@@ -1715,7 +1715,66 @@ runs of 2026-12-07 by 0.073 from each other: the noise of this MoE (other expert
 the GPU's int8 activations.
 
 Left (see [TODO.md](TODO.md)): the QSA attention with BF16 matrix instructions (BFMMLA; ~4.6 s per chunk, ~45 GMAC/s
-now), the Gated DeltaNet's chunked prefill in C++ (3.2 s per chunk), the indexer's per-query selection in C++.
+now), the Gated DeltaNet's chunked prefill in C++ (3.2 s per chunk), the indexer's per-query selection in C++ (all
+done [below](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07)).
+
+## Qwen4-35B-A3B: prompts with BF16 matrix instructions and C++ kernels (2026-12-07)
+
+The remaining items of the section above, in [qwen4/qwen4_ops.cpp](qwen4/qwen4_ops.cpp) (described in
+[qwen4/README.md](qwen4/README.md)), and what profiling found along the way.
+
+| Change (prompts) | Measured |
+|---|---|
+| `qsa_attention` with BF16 matrix instructions (BFMMLA) on bf16 queries and probabilities for more than 8 queries: the 8 query heads of a KV head are the instruction's 2 x 4 operand; the indexer selects aligned groups of 4 tokens, so each request's keys and values are first copied into the instructions' layouts | 256 queries x 2051 tokens 88 -> 24 ms (49 -> 179 GMAC/s); relative error 1.3-2.1e-3 against float64 (the float32 kernel ~1e-6), the level of the bf16 rounding of its output; per chunk ~4.6 -> ~0.8 s |
+| `gdn_prefill`: the Gated DeltaNet's chunked prefill in C++ (float32 NEON, transformers' algorithm, a value head of a sequence per thread) instead of PyTorch ([gdn.py](../agx_ai/vllm/frame/qwen4/gdn.py), ~40 % of its time in copies of transposed slices) | 108 -> 40-45 ms per layer for 1152 tokens; outputs within 4e-5 (bf16), states within 1e-6 |
+| `hc_mix`: the RMSNorm, the sigmoid and the mean over the streams vectorized, the normed input kept in BF16 (PyTorch rounds it there too), so that oneDNN takes it as it is | 1152 rows 37 -> 28-30 ms (alone), 46 -> 35 ms in the server; decoding unchanged |
+| `qsa_select`: the indexer's top-512 groups per query in C++ (the scores stay PyTorch's matrix product) | 256 queries 2.3 ms; the same tokens as the Python version on 300 queries |
+| All of these, 8192-token prompts | 44.0-44.1 -> 61.6-62.8 t/s |
+| Not kept: 2304-token chunks (`max-num-batched-tokens` 2304) | 59.2-61.4 t/s: per layer and chunk, the experts take ~115 ms of products (~250 GMAC/s, KleidiAI's arithmetic) and ~18 ms of waiting for ~150 reads, so they are not bound by the SSD |
+
+**Decoding.** The ops' own timers in the server per token: the experts ~1.3 ms per layer with ~1.5 of 8 read from the
+SSD (a benchmark with the same 256 experts of 4 layers in memory: 0.47 ms; with four `dd iflag=direct` streams on the
+other cores 0.71 ms), `hc_mix` 0.21-0.23 ms per call (0.17-0.19 ms in a benchmark with 81 sets of weights from DRAM),
+the QSA layers ~1 ms each, of which 0.74 ms in ~30 small PyTorch ops before the selection (the cache writes 0.24 ms,
+the indexer's norm and rotation 0.27 ms, its key pooling 0.23 ms) and the attention op 0.15-0.3 ms.
+
+| Change (decoding) | Measured |
+|---|---|
+| The 16 SSD readers of the expert cache on the cores that `VLLM_CPU_OMP_THREADS_BIND` leaves free (0-2): started from vLLM's first OpenMP thread, they had inherited its core (3) | 192-194 -> 186-187 ms per token (300 tokens after a 50-token prompt, one run each) |
+| `qsa_prepare`: the cache writes, the indexer's queries and its key pooling of a QSA layer in one op | -> 176-180 ms per token; the caches identical to the PyTorch version's (checked in the server for 60 calls), the queries within one bf16 step |
+| Not kept: the dense int4 projections with KleidiAI's GEMV called directly (for 1-4 rows, in frame_vk.cpp) | PyTorch's `_dyn_quant_matmul_4bit` already reads them at ~37 GB/s (12288 x 2048: 0.377 vs 0.398 ms) |
+| Not kept: `matmul_i8`'s rows from a shared counter; `hc_mix`'s small parts on one thread | 0.178-0.183 vs 0.171-0.197 ms per call; 0.192-0.203 ms |
+| Not kept: transparent huge pages for the expert cache (`MADV_HUGEPAGE`) | the process got 18 MB of them (no free 2 MB blocks); no change |
+
+**A bug found on the way:** the indexer's ring of raw keys (the open group of 4 tokens of each request) is a strided
+view into the blocks of the main cache, and `ring.reshape(-1, 128)[slots] = keys` wrote into a copy. So the keys of a
+group that spans steps, i.e. every group of generated tokens, were pooled partly from stale rows. These compressed
+keys only matter for the selection beyond 2048 tokens of context (long chats); the prompts' groups complete within a
+chunk. Fixed in both the C++ op and the PyTorch path.
+
+**Result** (`bench_http.py --repeat 2`, the image of [Dockerfile](Dockerfile), [vllm-qwen4.container](vllm-qwen4.container)'s settings):
+
+| Test | 2026-12-07 (above) | 2026-12-07 (this section) |
+|---|---|---|
+| Generation, 256 tokens | 5.8 t/s | 6.2 t/s |
+| Prompt, 2048 tokens | 55.3 t/s | 77.8 t/s |
+| Chat | 5.4 t/s | 5.8 t/s |
+| Code context of 6.4k tokens | prompt 46.6 t/s, generation 5.0 t/s | prompt 67.9 t/s, generation 5.3 t/s |
+| Code context of 16k tokens | prompt 45.6 t/s, generation 4.7 t/s | prompt 66.1 t/s, generation 5.0 t/s |
+| Edit (2235 tokens copied) | prompt 51.5 t/s, generation 4.8 t/s | prompt 73.0 t/s, generation 5.1 t/s |
+| Prompt, 31268 tokens | 46.8 t/s | 71.1 t/s |
+| Lowest `MemAvailable` | 1.31 GiB | 1.29 GiB |
+| Retrieval (8000 / 16000 tokens: single + two-step lookups) | 32/32 + 4/12, 32/32 + 9/12 (77/88) | 32/32 + 8/12, 32/32 + 10/12 (82/88) |
+
+The same build with the float32 attention for prompts (`FRAME_QWEN4_QSA_MMLA=0`) also answered 82/88. Between the
+two, the answer tokens' distributions differ by a mean KL divergence of 0.034 (5 of 566 top tokens changed), less
+than between the two runs of the section above that differed only in rounding (0.061, 12 changed): the BF16 attention
+is within the noise. Against the run of the section above, both differ by 0.10-0.12 (12-14 changed), more than
+that noise, but with more correct answers (82 vs 77): besides the rounding of the new kernels, the fixed ring changes
+the attention of the generated answers beyond 2048 tokens of context.
+
+Left (see [TODO.md](TODO.md)): the GPU is idle while the CPU computes the experts of a prompt (~5.4 s of a chunk);
+the decoding experts' products slow down ~2.7 times in the server, partly from the concurrent SSD reads.
 
 ## Not tried
 
