@@ -82,12 +82,13 @@ def machines() -> list[Machine]:
                 # (2026-12-01), 4096-token prompt; E2B with MTP 2 (chat, as the generation test is not valid with
                 # MTP), 4096-token prompts with the fast prefill of the KV-shared layers and the drafter's prompt pass
                 # on the last token only (the image of 2026-12-03: the mean of 720 and 721 t/s); Qwen4-35B-A3B with
-                # its experts on the CPU for decode and the KV cache in RAM (2026-12-06, 131072 tokens of context):
-                # chat (8.6 t/s; 10.9 t/s with 8192 tokens on the GPU) and a 6.4k-token code context (44.2 t/s).
+                # its experts on the CPU for decode and the KV cache in RAM (2026-12-06, 131072 tokens of context, the
+                # GPU copy of the Gated DeltaNet states and the QSA prefill on CUDA cores): chat (10.5 t/s) and a
+                # 6.4k-token code context (80.9 t/s).
                 # Qwen3.6-35B-A3B (chat 13 t/s, 93 t/s), whose checkpoint was deleted on 2026-12-05, is superseded by
                 # Qwen4.
                 [
-                    (vllm, "Qwen4-35B-A3B", "8.6", "44"),
+                    (vllm, "Qwen4-35B-A3B", "10.5", "81"),
                     (vllm, gemma_moe, "11", "78"),
                     (vllm, "Gemma 4 E2B QAT", "34", "721")
                 ],

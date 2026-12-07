@@ -28,8 +28,11 @@ engram-config: {"disk_offload": true}
 # So the KV cache is in pinned RAM, read and written by the GPU over PCIe (kv_cache_host of ../vllm/vllm.patch): QSA
 # reads only the selected keys, and the indexer the compressed ones (README.md#context-in-ram-2026-12-06). 1.7 GB hold
 # ~144k tokens; 131072 with a 129.5k-token prompt peaked at 1800 MiB (the same as 32k: the VRAM no longer depends on
-# the context). Generation 17-20 % slower than with the KV cache on the GPU (215 MB: 8673 tokens, max-model-len 8192,
-# chat 10.9 instead of 8.6-9.1 t/s), and 7.2 t/s at 100k tokens. (max_position_embeddings in hf-overrides as
+# the context). With only the KV cache in RAM, generation was 17-20 % slower than with it on the GPU (215 MB: 8673
+# tokens, max-model-len 8192, chat 10.9 t/s), as each step moved the Gated DeltaNet states over PCIe; the GPU now
+# keeps a copy of the running request's states (gdn_state_cache of ../vllm/vllm.patch, +30 MiB; additional-config
+# "gdn_state_cache": false turns it off), which wins that back: chat 10.6-11.0 t/s instead of 8.6-9.1
+# (README.md#the-gated-deltanet-states-on-the-gpu-2026-12-06). (max_position_embeddings in hf-overrides as
 # max-model-len; the model takes 1048576.)
 max-model-len: 131072
 hf-overrides: {"text_config": {"max_position_embeddings": 131072}}
@@ -43,15 +46,21 @@ gpu-memory-utilization: 0.96
 kv-cache-dtype: fp8
 # Half the memory of the FP32 states that the model's config asks for (as for Qwen3.6).
 mamba-ssm-cache-dtype: float16
-# Every prefill chunk copies all experts over PCIe (~6 s), so larger chunks are faster, but their activations (4
-# hyper-connection streams, 16 KB per token) set the peak: 1024 tokens peak at 1800 MiB with the KV cache in RAM, 512
-# at 1700 MiB; prompts 42-44 t/s (512: 40-42 t/s; with the KV cache on the GPU, only 512 fit: 50 t/s).
-max-num-batched-tokens: 1024
+# Every prefill chunk copies all experts over PCIe (~5 s), so larger chunks are faster, but their activations (4
+# hyper-connection streams, 16 KB per token) set the peak. With the QSA prefill on CUDA cores and the pages of the KV
+# cache copied to the GPU (README.md#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06), 2048 tokens:
+# prompts 90 t/s (6.7k) and 81 t/s (32k), peak 1808 MiB (1830 MiB with a 129.5k-token prompt, 1869 MiB the whole GPU,
+# with VLLM_QSA_STAGE_MAX_MB=64 of docker-compose.yml); 1024: 84 / 72 t/s, 1790 MiB. (With vLLM's Triton QSA kernel,
+# 2048 had halved the prompt speed, and 1024 ran at 42-44 t/s; with the KV cache on the GPU, only 512 fit: 50 t/s.)
+max-num-batched-tokens: 2048
 max-num-seqs: 1
 enable-prefix-caching: true
 reasoning-parser: qwen3
 enable-auto-tool-choice: true
 tool-call-parser: qwen3_coder
 # No torch.compile: PyTorch's compiler (Inductor) does not support GPUs older than sm_70. Decode steps as a whole in one
-# CUDA graph. No MTP: each draft token to verify adds the work of its experts on the CPU (../vllm/OPTIMIZATIONS.md).
+# CUDA graph. No MTP: each draft token to verify adds the work of its experts on the CPU. MTP 1 (the drafter converted
+# with --mtp, 1.9 GB of KV cache to fit the drafter's blocks, capture sizes [1, 2], without the GPU state copies)
+# accepted 72 % of the drafts in chat, but a step took 177 instead of 111 ms: chat 9.8 t/s, 9.2 t/s at 6.4k
+# (README.md#mtp-2026-12-06).
 compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1]}

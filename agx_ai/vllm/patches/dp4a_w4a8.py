@@ -221,15 +221,17 @@ def _pascal() -> bool:
 _REPACK_ON_GPU_MAX_BYTES = 64 << 20
 
 
-def repack_q4_0(packed: torch.Tensor, rows_per_chunk: int = 8192) -> torch.Tensor:
+def repack_q4_0(packed: torch.Tensor, rows_per_chunk: int = 8192, out: torch.Tensor | None = None) -> torch.Tensor:
     """Repack compressed-tensors int4 weights into llama.cpp's q4_0 blocks.
 
     compressed-tensors int4 [N, K / 8] int32 (value + 8, eight per word along K) -> [N, K / 32, 4] int32 blocks of
     32 values like llama.cpp's q4_0 (byte j: value j in the low nibble, value j + 16 in the high nibble). In chunks of
     rows, as the unpacked values take several bytes per weight (a 262144 x 2560 lm_head would need GiBs at once).
+    Into out if given (e.g. a UVA view of pinned host memory), else into a new tensor on packed's device.
     """
     n, k8 = packed.shape
-    out = torch.empty((n, k8 // 4, 4), dtype=torch.int32, device=packed.device)
+    if out is None:
+        out = torch.empty((n, k8 // 4, 4), dtype=torch.int32, device=packed.device)
     shifts = torch.arange(0, 32, 4, device=packed.device, dtype=torch.int32)
     for a in range(0, n, rows_per_chunk):
         p = packed[a : a + rows_per_chunk]

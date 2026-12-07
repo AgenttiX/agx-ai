@@ -170,8 +170,8 @@ model_list:
   # The T480 runs either ../vllm-t480 or ../llama-cpp-t480 on the same port.
   # ../vllm-t480 (the default since 2026-12-06): Qwen4-35B-A3B (the default, 131072 tokens of context with the KV cache
   # in RAM), Gemma 4 26B-A4B QAT (16384 tokens) or Gemma 4 E2B QAT (65536 tokens), selected in its docker-compose.yml;
-  # Qwen and 26B text only, E2B with images, audio and video. It generates Qwen4 1.5 times and 26B about twice as fast
-  # as llama.cpp, but processes Qwen4's prompts ~25 % slower.
+  # Qwen and 26B text only, E2B with images, audio and video. It generates Qwen4 1.8 times and 26B about twice as fast
+  # as llama.cpp, and processes Qwen4's prompts 1.35 times as fast.
   # ../llama-cpp-t480: Qwen4-35B-A3B (41984 tokens of context) or Gemma 4 26B-A4B QAT (26624 tokens), both with
   # images. With it, use model openai/qwen/qwen4-35b-a3b, <<: *llama-cpp and max_input_tokens: 41984 below.
   - model_name: agx-t480/qwen/qwen4-35b-a3b/laptop

@@ -35,6 +35,7 @@ from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_
 from vllm.model_executor.layers.fused_moe.utils import _resize_cache
 from vllm.model_executor.layers.quantization.utils.quant_utils import QuantKey, kInt4Static32
 from vllm.platforms import current_platform
+from vllm.utils.torch_utils import empty_pinned, get_accelerator_view_from_cpu_tensor
 
 _ACT = {MoEActivation.SILU: 0, MoEActivation.GELU: 1, MoEActivation.GELU_TANH: 2}
 # Experts in pageable host memory (past VLLM_UVA_PIN_MAX_GB): batches of more tokens than this are computed on the GPU,
@@ -315,12 +316,17 @@ def process_weights_dp4a(
     """The weights of the DP4A backend of fused_moe/oracle/int_wna16.py.
 
     The N-first compressed-tensors int4 weights [E, N, K / 8] int32 repacked into llama.cpp's q4_0 blocks (same shape),
-    the group scales [E, N, K / 32] in fp16. With UVA offloading the inputs are in host memory and the results new GPU
-    tensors, which the loader offloads again (model_loader/utils.py).
+    the group scales [E, N, K / 32] in fp16. With UVA offloading the inputs are in host memory, and so are the results
+    (pinned, viewed from the GPU), so that a layer's experts never have to fit on the GPU (the MTP drafter of
+    Qwen4-35B-A3B loads after the main model on a 2 GB GPU); the loader moves them into exactly sized pinned buffers
+    (model_loader/utils.py).
     """
     def repack(w: torch.Tensor) -> torch.Tensor:
         e, n, k8 = w.shape
-        return repack_q4_0(w.reshape(e * n, k8)).view(e, n, k8)
+        out = None
+        if is_host_memory(w):
+            out = get_accelerator_view_from_cpu_tensor(empty_pinned((e * n, k8 // 4, 4), torch.int32))
+        return repack_q4_0(w.reshape(e * n, k8), out=out).view(e, n, k8)
 
     _load_ext()
     return (

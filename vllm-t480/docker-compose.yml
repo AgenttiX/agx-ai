@@ -1,8 +1,8 @@
 # vLLM on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480. See README.md for the configurations
 # and results: Qwen4-35B-A3B (the default, experts in RAM), Qwen3.6-35B-A3B, Gemma 4 26B-A4B QAT (both experts in
 # RAM) or E2B QAT, selected below. The default server of the laptop (again since 2026-12-06, after ../llama-cpp-t480 on
-# 2026-12-05): with the KV cache in RAM, it holds 131072 tokens of Qwen4-35B-A3B instead of llama.cpp's 41984 and
-# generates it 1.5 times as fast, but processes prompts ~25 % slower (README.md#qwen4-35b-a3b).
+# 2026-12-05): with the KV cache in RAM, it holds 131072 tokens of Qwen4-35B-A3B instead of llama.cpp's 41984,
+# generates it 1.8 times as fast and processes its prompts 1.35 times as fast (README.md#qwen4-35b-a3b).
 # The same port as ../llama-cpp-t480 (9931): only one of the two fits on the GPU at a time.
 # The API key is the one of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with both.
@@ -24,7 +24,8 @@ services:
       # cores for Marlin (see ../vllm/OPTIMIZATIONS.md).
       VLLM_DP4A_W4A8: "1"
       # 26B-A4B, Qwen3.6-35B-A3B and Qwen4-35B-A3B: decode computes the selected experts on the CPU, straight from RAM, instead of
-      # copying them over PCIe; 4 threads, one per core (26B-A4B: chat 10.2 t/s, 9.8 with 6 threads, 9.3 with 8).
+      # copying them over PCIe; 4 threads, one per core (26B-A4B: chat 10.2 t/s, 9.8 with 6 threads, 9.3 with 8;
+      # Qwen4-35B-A3B: 3, 4 and 6 threads within the noise).
       # Only for MoE experts in RAM.
       VLLM_DP4A_CPU_MOE: "1"
       VLLM_DP4A_CPU_MOE_THREADS: "4"
@@ -41,6 +42,10 @@ services:
       # Qwen4-35B-A3B: the workspace of the QSA indexer's logits (default 512 MiB; 64 MiB ran out of memory in a 4000-token
       # prompt); the query rows of a chunk are then scored in several passes. Ignored by the other models.
       VLLM_SPARSE_INDEXER_MAX_LOGITS_MB: "16"
+      # Qwen4-35B-A3B with the KV cache in RAM: the prefill copies up to this many MiB of KV pages per QSA layer to the
+      # GPU (the default; ~65k tokens, the older pages read from RAM), as all pages took the GPU to 1949 MiB at 129.5k
+      # tokens (README.md#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06).
+      VLLM_QSA_STAGE_MAX_MB: "64"
       # The two kernels are compiled on the first start and kept in the cache volume.
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
       # For layers that the dp4a kernel does not take (none in these configurations, whose lm_heads are int4): Marlin

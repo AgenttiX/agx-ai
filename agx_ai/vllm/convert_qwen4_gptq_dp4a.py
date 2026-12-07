@@ -16,7 +16,10 @@ projections without a quantization config; ../../vllm/vllm.patch passes it to th
 The n-gram (PLE) table of the first shard (41 GB in BF16) is converted to FP16 in place (the same size, so only the
 dtypes in the header change), as vLLM reads its rows from the file (`engram-config: {"disk_offload": true}`) and
 serves them as stored, which must be the model's dtype (FP16 on GPUs without BF16). The MTP drafter
-(model_mtp.safetensors) is left out: it does not pay off with the experts on the CPU.
+(model_mtp.safetensors, BF16) is left out; ``--mtp`` adds it to an existing output directory instead: its 256 experts
+(packed 3-D tensors) split per expert and quantized to int4 with group size 32 like the lm_head (for the dp4a CPU MoE),
+its projections likewise, and its router, the indexer's projection, the norms and its own hyper-connection mixer in
+FP16.
 
 The configuration is changed to vLLM v0.34.0's Qwen4Exp (Qwen3.8-Flash-Next), which has the same architecture with
 other sizes: architectures `Qwen4ExpForConditionalGeneration`, model types `qwen4_exp`/`qwen4_exp_text`. The
@@ -56,6 +59,13 @@ QUANTIZE: re.Pattern[str] = re.compile(
 )
 # The shard with the PLE table, which is copied unchanged
 PLE_SHARD: str = "model-00001-of-00003.safetensors"
+# The MTP drafter, and its modules kept in FP16: as in the main model, and the drafter's own hyper-connection mixer,
+# which vLLM creates without a quantization config
+MTP_SHARD: str = "model_mtp.safetensors"
+MTP_OUT: str = "converted-mtp.safetensors"
+MTP_KEEP: re.Pattern[str] = re.compile(
+    r"(norm|mlp\.gate|shared_expert_gate|indexer\.index_qk_proj)$|^mtp\.hyper_connection_mixer\."
+)
 # Output shards of at most this size, so that the RAM holds only one
 OUT_SHARD_BYTES: int = 4 << 30
 # Rows per quantization call (x the input features in fp32 and a few temporaries)
@@ -110,6 +120,32 @@ def convert_shard(path: Path, device: str, stats: dict[str, int]) -> Iterator[di
         yield out
 
 
+def convert_mtp(path: Path, device: str) -> dict[str, torch.Tensor]:
+    """The converted tensors of the MTP drafter's shard (see the module's docstring)."""
+    out: dict[str, torch.Tensor] = {}
+    with safe_open(str(path), framework="pt") as f:
+        for key in f.keys():  # noqa: SIM118 - safe_open has no __iter__
+            t = f.get_tensor(key)
+            if key.endswith("mlp.experts.gate_up_proj"):
+                # [experts, 2 x intermediate, hidden]: the gate projection first, then the up projection
+                prefix = key.removesuffix("gate_up_proj")
+                inter = t.shape[1] // 2
+                parts = {"gate_proj": t[:, :inter], "up_proj": t[:, inter:]}
+            elif key.endswith("mlp.experts.down_proj"):
+                prefix = key.removesuffix("down_proj")
+                parts = {"down_proj": t}
+            elif t.ndim != 2 or MTP_KEEP.search(key.removesuffix(".weight")):
+                out[key] = t.to(torch.float16) if t.dtype == torch.bfloat16 else t
+                continue
+            else:
+                out.update(quantize(key.removesuffix(".weight"), t, device))
+                continue
+            for proj, w in parts.items():
+                for e in range(w.shape[0]):
+                    out.update(quantize(f"{prefix}{e}.{proj}", w[e], device))
+    return {k: v.contiguous() for k, v in out.items()}
+
+
 def bf16_to_fp16_in_place(path: Path, chunk: int = 1 << 26) -> dict[str, float]:
     """Convert the BF16 tensors of a safetensors file to FP16 in place; values beyond FP16's range are clamped.
 
@@ -145,9 +181,12 @@ def bf16_to_fp16_in_place(path: Path, chunk: int = 1 << 26) -> dict[str, float]:
     return stats
 
 
-def write_config(out: Path) -> None:
-    """The checkpoint's config.json for vLLM v0.34.0's Qwen4Exp with the group-32 quantization config."""
-    config = json.loads((out / "config.json").read_text())
+def write_config(out: Path, source: Path, mtp: bool = False) -> None:
+    """The checkpoint's config.json for vLLM v0.34.0's Qwen4Exp with the group-32 quantization config.
+
+    From the GPTQ checkpoint's config.json (source); with mtp, the MTP drafter's unquantized modules stay ignored.
+    """
+    config = json.loads(source.read_text())
     config["architectures"] = ["Qwen4ExpForConditionalGeneration"]
     config["model_type"] = "qwen4_exp"
     config["text_config"]["model_type"] = "qwen4_exp_text"
@@ -161,7 +200,10 @@ def write_config(out: Path) -> None:
         "group_lm_head": group_args(4, GROUP_OUT, [r"re:.*lm_head$"]),
         "group_embed": group_args(4, GROUP_OUT, [r"re:.*embed_tokens$"]),
     }
-    q["ignore"] = [name for name in q["ignore"] if not name.startswith("mtp.") and "hyper_connection" not in name]
+    q["ignore"] = [
+        name for name in q["ignore"]
+        if "hyper_connection" not in name and (not name.startswith("mtp.") or (mtp and MTP_KEEP.search(name)))
+    ]
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
 
 
@@ -172,10 +214,28 @@ def main() -> None:
     parser.add_argument("output", type=Path, help="output directory")
     parser.add_argument("--revision", help="revision of the repository")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--mtp", action="store_true", help="add the MTP drafter to an existing output directory")
     args = parser.parse_args()
     out: Path = args.output
     tmp = out / ".download"
     tmp.mkdir(parents=True, exist_ok=True)
+
+    if args.mtp:
+        source = Path(hf_hub_download(args.repo, "config.json", revision=args.revision, local_dir=tmp))
+        path = Path(hf_hub_download(args.repo, MTP_SHARD, revision=args.revision, local_dir=tmp))
+        tensors = convert_mtp(path, args.device)
+        save_file(tensors, out / (MTP_OUT + ".part"), metadata={"format": "pt"})
+        (out / (MTP_OUT + ".part")).rename(out / MTP_OUT)
+        write_config(out, source, mtp=True)
+        index = json.loads((out / "model.safetensors.index.json").read_text())
+        index["weight_map"].update(dict.fromkeys(tensors, MTP_OUT))
+        index["weight_map"] = dict(sorted(index["weight_map"].items()))
+        index["metadata"]["total_size"] = sum(p.stat().st_size for p in out.glob("*.safetensors"))
+        (out / "model.safetensors.index.json").write_text(json.dumps(index, indent=2) + "\n")
+        shutil.rmtree(tmp)
+        size = sum(t.numel() * t.element_size() for t in tensors.values())
+        print(f"Wrote {MTP_OUT}: {len(tensors)} tensors, {size / 2**20:.0f} MiB", flush=True)
+        return
 
     files = list_repo_files(args.repo, revision=args.revision)
     for f in files:
@@ -184,7 +244,7 @@ def main() -> None:
             "video_preprocessor_config.json", "LICENSE",
         ):
             shutil.copyfile(hf_hub_download(args.repo, f, revision=args.revision, local_dir=tmp), out / Path(f).name)
-    write_config(out)
+    write_config(out, out / "config.json")
 
     stats = {"quantized": 0, "regrouped": 0, "tiny_scales": 0}
     shards = sorted(f for f in files if re.fullmatch(r"model-\d+-of-\d+\.safetensors", f) and f != PLE_SHARD)

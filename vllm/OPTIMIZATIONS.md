@@ -82,6 +82,15 @@ What has given the largest gains, roughly in order:
   on the MX150 (PCIe 3.0 x4): 131072 tokens instead of 8192, the VRAM peak independent of the context (1800 MiB at
   32k and at 129.5k tokens), generation 17-20 % slower (chat 8.6-9.1 vs. 10.9 t/s; 8.1-8.3 / 7.7-7.8 / 7.2 t/s at
   6.4k / 32k / 100k tokens), the retrieval within the noise floor. Dense attention would read the whole cache over PCIe every token.
+  Most of the lost speed was the Gated DeltaNet states (30 x 1 MiB read and written per token): a GPU copy of the
+  running request's states (`gdn_state_cache` of `vllm.patch`, on by default with `kv_cache_host`, one sequence and
+  no speculative decoding; +30 MiB) brought chat back to 10.2-11.0 t/s (9.8-10.0 at 6.4k), within the noise floor
+  in quality.
+  Prefill: QSA's queries each gather their 2048 selected rows, which over PCIe took 1.35 s per layer and 1024-token
+  chunk; copying the chunk's pages to the GPU first (one gather at 3.1 GB/s, ~10 ms per layer at 32k tokens) and a
+  CUDA-core QSA kernel instead of Triton's (below) took prompts from 42-44 to 81 t/s (6.4-32k, 2048-token chunks) and
+  72 t/s (129.5k), faster than llama.cpp (60 t/s). The copy grows with the context (1.06 MiB per 1088 tokens and
+  layer), so it is capped (64 MiB) and the kernel reads the older pages from RAM. Copying the indexer's compressed keys the same way gained nothing (2 MB per layer at 32k).
 
 ## KV cache dtype and attention backend
 
@@ -272,6 +281,11 @@ What has given the largest gains, roughly in order:
   `has_own_embed_tokens`/`has_own_lm_head` to false. Check the startup log for a shared embedding with new models.
 - **Qwen4-35B-A3B (RTX 3090):** MTP 2 chat 205 t/s, MTP 1 199, MTP 3 192 (edits 262 / 220 / 258); MTP 3 also needs
   more KV cache per request.
+- **Qwen4-35B-A3B with the experts on the CPU** (MX150, 2026-12-06): MTP 1 accepted 72 % in chat (edits 99.9 %), but
+  a step took 177 instead of 111 ms, as the draft token's experts double the CPU's work: chat 9.8 t/s against 8.6-9.1
+  without MTP and 10.2-11.0 with the GPU copy of the Gated DeltaNet states (which excludes speculative decoding).
+  Its drafter needed several loader fixes in `vllm.patch` to fit on a 2 GB GPU (shared embedding and lm_head, experts
+  created in pinned RAM, the mrope table capped).
 - **DFlash2** (hyperqwen `SPEC=dflash2`): a 7-token block drafter plus lookup drafting from the context. RTX 3090
   chat 136 vs 83 t/s with MTP, code edits 290 vs 112 t/s, 80 t/s at 100k; PaperQA2 on the A4000 1.5x stock vLLM.
 - **DFlash2 transfers to finetunes:** the drafter of Qwen3.8-27B accepted Terminal-RSI-27B's tokens better than the
@@ -1191,7 +1205,9 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
     from `tl.dot`, which Triton compiles to FMA loops without tensor cores (~18 GFLOPS, ~200 t/s for the 30 layers,
     12 min of autotuning on the first start). A CUDA kernel with the state in FP32 registers, a value column per 4
     threads: 3130 t/s in the server, and more exact. Check the other Triton `tl.dot` kernels the same way on GPUs
-    without tensor cores.
+    without tensor cores. Qwen4's QSA attention was such a kernel (2026-12-06): ~90 GFLOPS in Triton, 0.38-0.44 s per layer
+    and 1024-token chunk on the MX150, 38 % of a chunk; a CUDA-core kernel (`qsa_cc`, one warp per query row and KV
+    head, FP32 registers, a reduce-scatter of the dot products over the lanes) takes 96 ms (~290 GFLOPS).
   - **A checkpoint in the dp4a format** (int4, group 32, symmetric), from BF16 with
     `quantize_qwen35_moe_dp4a.py` (streams the shards, splits the fused 3D experts).
 - **Hybrid models chunk their prefill at the prefix cache's blocks** (`mamba-cache-mode: align`, 1088 tokens for

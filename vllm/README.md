@@ -282,7 +282,7 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
       (`creates_on_host` of `offloader/uva.py`, used by `gemma4.py`), instead of on the GPU and then offloaded: E2B's
       per-layer embedding (2.2 GiB in int8) did not fit on the 2 GB GPU even for that moment. Also on the T550, where
       the embeddings no longer pass through the GPU.
-    - The RoPE tables of the plain RoPE types (`default` without mrope, and Gemma 4's `proportional`) have
+    - The RoPE tables of the plain RoPE types (`default`, with mrope since 2026-12-06, and Gemma 4's `proportional`) have
       `max-model-len` rows instead of one per trained position (`rotary_embedding/__init__.py`, for all models):
       131072 for Gemma 4, 140 MiB for E2B, and the MTP drafter computed its own in FP32 (256 MiB at once), which
       `hf-overrides` does not reach.
@@ -365,6 +365,42 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
       identical outputs.
     - `gdn_rec.cu` includes `c10/cuda/CUDAStream.h` instead of `ATen/cuda/CUDAContext.h`, which needs `cusparse.h`
       (missing when the extension is compiled at runtime in the image).
+  - A copy of the running request's Gated DeltaNet states on the GPU when the KV cache is in pinned host memory
+    (2026-12-06, `model_executor/layers/mamba/ops/gdn_state_cache.py` from
+    [`../agx_ai/vllm/patches/gdn_state_cache.py`](../agx_ai/vllm/patches/gdn_state_cache.py), hooked into
+    `mamba/gdn/qwen_gdn_linear_attn.py` and `v1/worker/gpu/model_states/mamba_hybrid.py`): with `kv_cache_host`, one
+    sequence (`max-num-seqs: 1`) and no speculative decoding, the packed decode kernel of each Gated DeltaNet layer
+    reads and writes a GPU copy of the state (one per layer, 1 MiB each for Qwen4-35B-A3B in FP16) instead of the
+    one in RAM, inside the CUDA graph: the copy is filled from RAM when the request's state block changes, and written
+    back before a prefill, a new request, or a block boundary of prefix caching ("align" mode) that copies the state
+    to another block. Qwen4-35B-A3B on the MX150: chat 10.6-11.0 instead of 8.6-9.1 t/s for 30 MiB of VRAM
+    ([`../vllm-t480`](../vllm-t480/README.md#the-gated-deltanet-states-on-the-gpu-2026-12-06)). Off with
+    `additional-config: {"gdn_state_cache": false}`.
+  - Qwen4Exp's QSA prefill with the KV cache in pinned host memory (2026-12-06, `models/qwen4_exp/nvidia/ops/qsa.py`,
+    `nvidia/qsa.py`): with `kv_cache_host`, a prefill chunk copies its requests' pages of each QSA layer to a temporary
+    GPU tensor in one gather (`agx_stage_host_kv`, the last of the first `cdiv(max_seq_len, page)` pages of each block
+    table row, without a host sync, up to `VLLM_QSA_STAGE_MAX_MB`, default 64; the CUDA-core kernel below reads the
+    other pages from RAM, Triton's kernel gets a copy only if all pages fit) and the kernel reads them there, instead of each
+    query gathering its 2048 selected rows over PCIe (Qwen4-35B-A3B on the MX150: 1.35 s per layer and 1024-token
+    chunk from RAM). Prompts 57 instead of 42-44 t/s.
+  - Qwen4Exp's QSA prefill on CUDA cores below sm_70 (2026-12-06, `v1/attention/ops/qsa_cc.py` and `qsa_cc.cu` from
+    [`../agx_ai/vllm/patches/qsa_cc.py`](../agx_ai/vllm/patches/qsa_cc.py) and [`patches/qsa_cc.cu`](patches/qsa_cc.cu),
+    called by `qsa_sparse_paged_attention`): one warp per query row and KV head, FP32 registers, the FP8 bytes decoded
+    through FP16 bit operations, for an FP8 cache, head size 256, 8 query heads per KV head and at least 16 rows
+    (decode keeps Triton's split-K kernel). Triton's `tl.dot` runs as FMA loops on Pascal: 440 instead of 96 ms per
+    layer for 1024 rows on the MX150. With the pages on the GPU and 2048-token chunks, Qwen4-35B-A3B's prompts at 81
+    t/s (6.4-32k) and 72 t/s (129.5k) instead of 42-44 ([`../vllm-t480`](../vllm-t480/README.md#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06)).
+    `VLLM_QSA_CUDA_CORE=0` turns it off.
+  - Qwen4-35B-A3B's MTP drafter with experts and embeddings in pinned RAM (2026-12-06, for all GPUs): the drafter
+    shares the target's embedding and lm_head instead of creating its own (`models/qwen4_exp/nvidia/mtp.py`, as
+    [`../vllm-rtx3090-qwen4/qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch)), remaps the compressed-tensors `ignore`
+    list of its quantization config to vLLM's module names, passes its layers to the offloader, and builds its
+    hyper-connection mixer in the model's dtype instead of BF16. Routed experts listed in `cpu-offload-params` are
+    created directly in pinned RAM with the UVA backend (`fused_moe/routed_experts.py`, `offloader/uva.py`), and the
+    dp4a repack writes host experts into pinned memory (`dp4a_moe.py`, `dp4a_w4a8.py`), so neither passes through the
+    GPU. The RoPE cap to `max-model-len` rows covers mrope too (`rotary_embedding/__init__.py`): the drafter's table
+    for 1M positions took 256 MiB. [`../agx_ai/vllm/convert_qwen4_gptq_dp4a.py`](../agx_ai/vllm/convert_qwen4_gptq_dp4a.py)
+    `--mtp` adds the drafter to a converted checkpoint.
 - v0.33.0 against v0.31.0, both images with the Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090)
   measured back to back on 2026-11-11 with the GPU unlock (`--tests generation prompt chat depth --prompt-tokens 145000
   --depth 6400 32000 100000`): the same speed within the noise (prompt processing 1063 vs 1061 t/s at 145k, 1715 vs
