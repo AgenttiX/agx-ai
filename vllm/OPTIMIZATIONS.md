@@ -369,6 +369,15 @@ What has given the largest gains, roughly in order:
   start and ~900k tokens, while the sparse attention stays at ~22 ms (the micro-batch 143 -> 252 ms). 512 MiB (with
   one more layer's experts off the RTX 3090) gave the 1M prompt only +3 % (5645 vs 5450-5490 t/s). On sm_86, the
   QSA top-k backends `cooperative` and `flashinfer_gvr2` need sm_90 or sm_100, so `auto` is already `persistent`.
+  On the RTX 3090 (2026-12-07, `qwen4.patch` item 14): the indexer's logits kernel with Triton tiles tuned for sm_86
+  (`TILE_R` 32, `BLOCK_N` 32, 4 warps; tuned on a GB300 upstream) is 1.3-2.1x as fast with identical logits, and
+  `persistent_topk` reads the FP32 logits at ~200 GB/s (~4 reads); a Triton top-k with a 12-bit histogram and a
+  candidate pass (~2 reads) is 1.3-1.6x as fast from 100k columns (slower below ~50k). Together: the 1M prompt +4.6 %
+  (5698 vs 5447 t/s), quality within the noise, no VRAM.
+- **Micro-batches in decode** (`dbo-decode-token-threshold`) do not pay with experts behind PCIe or on another GPU:
+  a decode step's own work is mostly fixed (weights, launches), so two micro-batches nearly double it. Qwen4 on the
+  RTX 3090 + Radeon VII: a 3-token step takes 11.4 ms, of which ~1.9 ms waiting for the Radeon VII; a 6-token step
+  14.6 ms; two 3-token micro-batches would need ~19 ms of RTX 3090 work.
 - UVA (`cpu-offload-params: [embed_tokens]`) covers only the modules that `make_layers` wraps: in the `qwen4` image,
   the token embedding stayed on the GPU until [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) wrapped it
   (`get_offloader().wrap_modules`, -0.95 GiB).

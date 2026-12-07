@@ -4,7 +4,7 @@
 |---|---|---|---|---|---|---|
 | [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with the MTP drafter's experts in int4 and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 2 | 129024 | 21216 MiB peak with a 127524-token prompt (23506 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 205 t/s, 201-207 t/s at 6.4-100k, edits 260 t/s | 7300-7980 t/s at 6.4-128k | Twice as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
 | The same with the routed experts of layers 0-4 on the Radeon VII and prefill chunks of 2304 tokens as two micro-batches ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21252 MiB peak with a 260644-token prompt (23573 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker, 6.2 GiB with the vision tower | ~45 GB | chat 188-191 t/s, 187-194 t/s at 6.4-100k, edits 243-245 t/s; two agents 170 t/s each | 7260-8060 t/s at 6.4-260k; an image in 1.4 s, a 10-s video in 6.2 s | Not together with Flash-Next's `rvii-experts`; 1.8 times as fast as llama.cpp with the same context |
-| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB, 2 requests at once, images and videos with the vision tower on the Radeon VII ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21108 MiB peak with a 1047076-token prompt (23451 MiB with the desktop); Radeon VII: 11.2 GiB of experts, 15.3 GiB at most with the vision tower | ~45 GB + 17.2 GB of CPU KV cache | chat 166-171 t/s, 162-177 t/s at 6.4-100k, edits 217-223 t/s; two agents 144 t/s each (241 t/s in total) | 6890-8230 t/s at 6.4-100k, 5450-5490 t/s over the 1M-token prompt (3.2 min); an image in 1.5 s, a 10-s video in 6.2 s | The model's maximum context, 4 times llama.cpp's, at 1.6 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
+| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB, 2 requests at once, images and videos with the vision tower on the Radeon VII ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21108 MiB peak with a 1047076-token prompt (23451 MiB with the desktop); Radeon VII: 11.2 GiB of experts, 15.3 GiB at most with the vision tower | ~45 GB + 17.2 GB of CPU KV cache | chat 166-171 t/s, 162-177 t/s at 6.4-100k, edits 217-223 t/s; two agents 144 t/s each (241 t/s in total) | 6890-8230 t/s at 6.4-100k, 5700 t/s over the 1M-token prompt (3.1 min); an image in 1.5 s, a 10-s video in 6.2 s | The model's maximum context, 4 times llama.cpp's, at 1.6 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
 | The same with int8 mixing projections of the hyper-connections and the experts of 3 layers in pinned RAM ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml)) | 262144 | 21308 MiB peak with a 260644-token prompt (23604 MiB with the desktop) | ~47 GB | chat 150 t/s, 146-155 t/s at 6.4-100k, edits 192 t/s | 5240-5670 t/s at 6.4-260k | For when the Radeon VII is busy; 1.5 times as fast as llama.cpp with the same context |
 
 Files:
@@ -104,6 +104,10 @@ Problems of the `qwen4` image on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` 
 13. A step with the last chunk of a prompt runs without micro-batches (`model_runner.py`): with micro-batches, the
     prefix cache served a stale Gated DeltaNet state to the next request with the same prefix, and its answer could be
     garbage. See [A stale prefix-cache state](#a-stale-prefix-cache-state-with-micro-batches-2026-12-06).
+14. The QSA indexer in prefill (`ops/qsa_indexer.py`, the new `ops/qsa_prefill_topk.py`): Triton tiles tuned for the
+    RTX 3090 for its logits, and a top-k that reads the logits about twice instead of four times for rows of at least
+    65536 compressed blocks (contexts from 262144 tokens). See
+    [The indexer on the RTX 3090](#the-indexer-on-the-rtx-3090-2026-12-07).
 
 ## Checkpoint
 
@@ -540,10 +544,53 @@ waves, `max-num-seqs: 2`, the vision tower on the Radeon VII), `bench_http.py` w
 The single-request speeds are those of before (within the noise), and so is the 1M prompt (5450-5490 t/s before
 item 13): running one chunk per prompt without micro-batches costs nothing measurable.
 
+## Two requests in micro-batches: not done (2026-12-07)
+
+Two decoding requests could run as two micro-batches like the prefill chunks, the RTX 3090 computing one request's
+attention while the Radeon VII computes the other's experts. The measured step times rule it out. With MTP 2, one
+request (3 tokens) decodes at 185 t/s on 1M and 215 t/s on 262k, about 2.1 tokens per step, i.e. 11.4 and 9.8 ms per
+step; two at once (6 tokens) at 144 and 170 t/s each, i.e. 14.6 and 12.4 ms per step. The 24 more layers on the
+Radeon VII thus cost 1.6 ms (3 tokens) and 2.2 ms (6 tokens) per step: the RTX 3090 waits ~1.9 ms per 3-token step of
+1M and computes ~9.5 ms, mostly fixed costs (weights, launches) that hardly grow with the tokens. Two micro-batches of
+3 tokens would take it ~19 ms of its own work per step, against 14.6 ms now: ~30 % slower even with a perfect overlap.
+
+## The indexer on the RTX 3090 (2026-12-07)
+
+Deep into a long prompt, the QSA indexer's logits and top-k take most of the growing time of a chunk (see
+[Long prompts](#long-prompts-2026-12-06)). The indexer's cache is BF16 (its default; `kv-cache-dtype: fp8` is for
+the attention). Measured on the GPU in isolation (`qwen4.patch` item 14):
+
+- **Logits** (`_qsa_mqa_paged_prefill_kernel`, tiles tuned on a GB300): a sweep of the Triton tiles found
+  `TILE_R` 32, `BLOCK_N` 32 and 4 warps (instead of 64, 64, 4) 1.3-2.1 times as fast at 2k-262k compressed blocks
+  (e.g. 128 rows x 262144 blocks: 0.45 instead of 0.65 ms), with bit-identical logits.
+- **Top-k:** vLLM's `persistent_topk` (the only backend below sm_90) selects the 512 blocks of each row at ~200 GB/s,
+  about four reads of the FP32 logits, whatever the number of rows; `torch.topk` and FlashInfer's are no faster. The
+  new Triton top-k reads them about twice: a histogram of the top 12 bits of each row's keys (several programs per
+  row), then a pass that writes the indices of the keys above the k-th key's bin and copies that bin's keys (up to
+  4096) as candidates, then the exact threshold among the candidates per row (rows with more candidates, e.g. many
+  equal logits, take a slower exact path over the row). The selected set is exact up to the order of ties. 128 rows:
+  0.34 instead of 0.57 ms at 225k blocks, 0.21 instead of 0.27 ms at 100k; slower below ~50k blocks, so it is used
+  from 65536 blocks (contexts from 262144 tokens).
+
+In the 1M configuration (MTP off for the quality: retrieval at 400k and 700k tokens against the previous image; the
+previous image against itself as the noise floor):
+
+| Image | 1M prompt | Prompts at 6.4k / 32k / 100k | Peak VRAM, server | Correct | Mean KLD | Top-token flips |
+|---|---|---|---|---|---|---|
+| Before | 5447 t/s | 6834 / 7550 / 7588 t/s | 21124 MiB | 71/88, again 70/88 | 0.0167 (itself) | 16 |
+| **Item 14** | **5698 t/s (+4.6 %)** | **6842 / 7576 / 7641 t/s** | **21126 MiB** | **71/88** | **0.0178** | **19** |
+
+The 1M prompt now takes 3.1 instead of 3.2 min; the shorter prompts and the generation are unchanged (the Radeon
+VII's experts, not the indexer, set the pace there), and so is the quality.
+
 ## Not tried
 
 - The MTP layer's experts on the Radeon VII (see above).
 - The PLE table on disk (`engram-config: {"disk_offload": true}`) instead of pinned RAM, to free ~41 GB of RAM (~49
   GB are free with everything running, so it is not needed).
 - Tuning Triton's MoE kernel (see above).
-- A newer image: `vllm/vllm-openai:qwen4` of 2026-12-04 (the pinned digest) is the latest.
+- A newer image: `vllm/vllm-openai:qwen4` of 2026-12-04 (the pinned digest) was still the latest on 2026-12-07, and
+  vLLM's nightly images do not have Qwen4 yet (it is in open pull requests).
+- The new top-k in decode (CUDA graphs, 1-6 rows): decode at depths beyond 100k tokens was not benchmarked.
+- FP16 accumulation in the indexer's logits (twice the tensor-core rate of FP32 accumulation on GeForce Ampere), as
+  it changes the selection.
