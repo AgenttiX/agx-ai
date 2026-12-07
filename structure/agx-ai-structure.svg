@@ -124,7 +124,7 @@
 <path d="M94,613 L98,625 L138,625 Q154,615 170,625 L210,625 L214,613 Z" fill="#616e7c" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
 <use href="#logo-steam-frame" x="132" y="554" width="44" height="44"/>
 <text x="154" y="653" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">Steam Frame</text>
-<text x="154" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (6.2 | 78)</tspan></text>
+<text x="154" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (6.5 | 84)</tspan></text>
 <text x="154" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (18.4 | 428)</tspan></text>
 <text x="154" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (28.2 | 132)</tspan></text>
 <rect x="42.8079" y="799" width="222.384" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>

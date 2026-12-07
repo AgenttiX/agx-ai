@@ -327,6 +327,33 @@ void populate(const uint8_t* base, int64_t offset, int64_t bytes) {
   madvise(reinterpret_cast<void*>(start), end - start, MADV_POPULATE_READ);
 }
 
+// Rows of row_bytes at the byte offsets of an open file (the PLE's n-gram table, random rows of 256 bytes), read with
+// pread on the I/O threads: the SSD serves ~16 random reads at a time, ~110k rows/s, where the page faults on the
+// memory-mapped table after posix_fadvise(WILLNEED) for each page got ~14k/s. Returns [n, row_bytes] uint8.
+at::Tensor read_rows(int64_t fd, const at::Tensor& offsets, int64_t row_bytes) {
+  TORCH_CHECK(offsets.scalar_type() == at::kLong);
+  const at::Tensor oc = offsets.contiguous();
+  const int64_t n = oc.numel();
+  at::Tensor out = at::empty({n, row_bytes}, at::TensorOptions().dtype(at::kByte));
+  const int64_t* op = oc.const_data_ptr<int64_t>();
+  uint8_t* dst = out.data_ptr<uint8_t>();
+  const int64_t parts = std::min<int64_t>(n, 64);
+  std::vector<std::function<void()>> jobs;
+  for (int64_t j = 0; j < parts; ++j) {
+    const int64_t a = n * j / parts, b = n * (j + 1) / parts;
+    jobs.emplace_back([=] {
+      for (int64_t i = a; i < b; ++i)
+        for (int64_t done = 0; done < row_bytes;) {
+          const ssize_t r = pread(int(fd), dst + i * row_bytes + done, size_t(row_bytes - done), op[i] + done);
+          TORCH_CHECK(r > 0, "read_rows: read failed");
+          done += r;
+        }
+    });
+  }
+  if (!jobs.empty()) io_pool().submit_group(std::move(jobs))->wait();
+  return out;
+}
+
 
 // The routed experts' products for the experts used[i] (weights at ptrs[i], packed by convert_qwen4.py), added into
 // out: split into column blocks (whole packed blocks of 8 rows) for the threads, in two phases: gate and up
@@ -1614,6 +1641,30 @@ at::Tensor matmul_i8(const at::Tensor& x, const at::Tensor& wq, const at::Tensor
   return y;
 }
 
+// int8 weights wq [N, K] with float32 scales ws [N, K / 32] dequantized to BF16 [N, K] in one pass (as matmul_i8's
+// PyTorch ops round them), for PyTorch's BF16 products.
+at::Tensor dequant_i8_bf16(const at::Tensor& wq, const at::Tensor& ws) {
+  const int64_t N = wq.size(0), K = wq.size(1), G = K / 32;
+  TORCH_CHECK(K % 32 == 0 && ws.size(1) == G && wq.scalar_type() == at::kChar);
+  const at::Tensor qc = wq.contiguous(), sc = ws.contiguous();
+  at::Tensor w = at::empty({N, K}, at::TensorOptions().dtype(at::kBFloat16));
+  const int8_t* qp = qc.const_data_ptr<int8_t>();
+  const float* sp = sc.const_data_ptr<float>();
+  auto* wp = reinterpret_cast<uint16_t*>(w.data_ptr());
+  at::parallel_for(0, N * G, 256, [&](int64_t a, int64_t b) {
+    for (int64_t i = a; i < b; ++i) {
+      const float32x4_t s = vdupq_n_f32(sp[i]);
+      for (int j = 0; j < 32; j += 8) {
+        const int16x8_t q = vmovl_s8(vld1_s8(qp + i * 32 + j));
+        const float32x4_t lo = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(q))), s);
+        const float32x4_t hi = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(q))), s);
+        vst1q_u16(wp + i * 32 + j, vreinterpretq_u16_bf16(vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(lo), hi)));
+      }
+    }
+  });
+  return w;
+}
+
 // The mix of a hyper-connection (GatedResidual of common/hyperconnection.py) with its low-rank projections in int8
 // (matmul_i8): per stream RMSNorm (Gemma style, 1 + weight), gate = sigmoid(up(silu(down(normed) / hc))), mixed =
 // mean over the streams of gate * normed, and the injection weights 2 * sigmoid(normed . inject / hc) (if given).
@@ -1656,14 +1707,37 @@ std::tuple<at::Tensor, at::Tensor> hc_mix(const at::Tensor& x, const at::Tensor&
       }
     }
   });
-  at::Tensor g = matmul_i8(normed, down_q, down_s);
-  float* gp = g.data_ptr<float>();
-  for (int64_t i = 0; i < g.numel(); ++i) {
-    const float v = gp[i] / float(hc);
-    gp[i] = v / (1.f + std::exp(-v));  // SiLU
+  // up(silu(down(normed) / hc)) [T, hc * H]. For prompts, PyTorch's BF16 products on the dequantized weights, their
+  // BF16 outputs used as they are (matmul_i8 converted them to float32 and back, ~4 ms of a 1152-row call); the down
+  // projection as W x normed^T, which oneDNN computes faster than normed x W^T (8.1 vs 10.2 ms).
+  at::Tensor u;
+  const float* up = nullptr;
+  const uint16_t* ub = nullptr;
+  if (T > 8) {
+    const at::Tensor gt = at::mm(dequant_i8_bf16(down_q, down_s), normed.t());  // [rank, T]
+    const int64_t R = gt.size(0);
+    at::Tensor gs = at::empty({T, R}, normed.options());
+    const auto* gp = reinterpret_cast<const uint16_t*>(gt.const_data_ptr());
+    auto* sp = reinterpret_cast<uint16_t*>(gs.data_ptr());
+    at::parallel_for(0, T, 16, [&](int64_t a, int64_t b) {
+      for (int64_t t = a; t < b; ++t)
+        for (int64_t r = 0; r < R; ++r) {
+          const float v = from_bf16(gp[r * T + t]) / float(hc);
+          sp[t * R + r] = to_bf16(v / (1.f + std::exp(-v)));  // SiLU
+        }
+    });
+    u = at::linear(gs, dequant_i8_bf16(up_q, up_s));
+    ub = reinterpret_cast<const uint16_t*>(u.const_data_ptr());
+  } else {
+    at::Tensor g = matmul_i8(normed, down_q, down_s);
+    float* gp = g.data_ptr<float>();
+    for (int64_t i = 0; i < g.numel(); ++i) {
+      const float v = gp[i] / float(hc);
+      gp[i] = v / (1.f + std::exp(-v));  // SiLU
+    }
+    u = matmul_i8(g, up_q, up_s);
+    up = u.const_data_ptr<float>();
   }
-  const at::Tensor u = matmul_i8(g, up_q, up_s);  // [T, hc * H]
-  const float* up = u.const_data_ptr<float>();
   at::Tensor mixed = at::empty({T, H}, x.options());
   auto* mp = reinterpret_cast<uint16_t*>(mixed.data_ptr());
   // the mean over the streams of sigmoid(u) * normed, in blocks of 8 values of a row
@@ -1673,6 +1747,7 @@ std::tuple<at::Tensor, at::Tensor> hc_mix(const at::Tensor& x, const at::Tensor&
   at::parallel_for(0, T * H / 8, 64, [&](int64_t a, int64_t b) {
     alignas(16) float acc[8];
     alignas(16) float nf[8];
+    alignas(16) float uf[8];
     for (int64_t i = a; i < b; ++i) {
       const int64_t t = i * 8 / H, d = i * 8 % H;
       Vec sum[8 / Vec::size()];
@@ -1683,8 +1758,15 @@ std::tuple<at::Tensor, at::Tensor> hc_mix(const at::Tensor& x, const at::Tensor&
         load_bf16x8(np_ + j, lo, hi);
         vst1q_f32(nf, lo);
         vst1q_f32(nf + 4, hi);
+        const float* uj = up + j;
+        if (ub) {
+          load_bf16x8(ub + j, lo, hi);
+          vst1q_f32(uf, lo);
+          vst1q_f32(uf + 4, hi);
+          uj = uf;
+        }
         for (int64_t o = 0; o < 8; o += Vec::size()) {
-          const Vec gate = Vec(1.f) / (Vec(1.f) + (Vec(0.f) - Vec::loadu(up + j + o)).exp_u20());
+          const Vec gate = Vec(1.f) / (Vec(1.f) + (Vec(0.f) - Vec::loadu(uj + o)).exp_u20());
           sum[o / Vec::size()] = sum[o / Vec::size()] + Vec::loadu(nf + o) * gate;
         }
       }
@@ -1791,6 +1873,7 @@ TORCH_LIBRARY(frame_qwen4, m) {
   m.def(
       "gdn_prefill(Tensor query, Tensor key, Tensor value, Tensor g, Tensor beta, Tensor cu_seqlens, Tensor(a!) state, "
       "bool l2norm) -> Tensor");
+  m.def("read_rows(int fd, Tensor offsets, int row_bytes) -> Tensor");
 }
 
 TORCH_LIBRARY_IMPL(frame_qwen4, CPU, m) {
@@ -1804,4 +1887,5 @@ TORCH_LIBRARY_IMPL(frame_qwen4, CPU, m) {
   m.impl("gdn_prefill", &gdn_prefill);
   m.impl("qsa_select", &qsa_select);
   m.impl("qsa_prepare", &qsa_prepare);
+  m.impl("read_rows", &read_rows);
 }

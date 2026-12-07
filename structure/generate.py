@@ -46,7 +46,7 @@ def machines() -> list[Machine]:
                 # with the MTP drafter (chat, as the generation test is not valid with MTP), Qwen4-35B-A3B with its
                 # experts read from the SSD (no MTP: the generation test; 2026-12-07); 2048-token prompts
                 [
-                    (vllm, "Qwen4-35B-A3B", "6.2", "78"),
+                    (vllm, "Qwen4-35B-A3B", "6.5", "84"),
                     (vllm, "Gemma 4 E4B QAT", "18.4", "428"),
                     (vllm, "Gemma 4 E2B QAT", "28.2", "132")
                 ],

@@ -834,6 +834,18 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
     generation ~3 % faster.
   - **Concurrent `O_DIRECT` reads slow the CPU's memory-bound products:** decoding's experts 0.47 -> 0.71 ms per layer
     with four `dd iflag=direct` streams on the other cores (the server: ~1.3 ms with its own reads and prefetches).
+  - **Read random rows of a large file with `pread` from many threads, not through a memory map** (2026-12-07): the
+    PLE's n-gram table (41 GB) gives a 1152-token chunk 18432 random rows of 256 bytes. Page faults on the map after
+    `posix_fadvise(WILLNEED)` for each page got ~14k rows/s (~1.3 s per chunk); `pread` on 16 threads
+    (`read_rows`, through the page cache, `POSIX_FADV_RANDOM`) ~110k rows/s (0.18 s), as many as `O_DIRECT` (the UFS
+    SSD peaks at ~110-145k random 4 KiB reads/s with 16-32 in flight): prompts 64.7 -> 73.7 t/s.
+  - **Around oneDNN's BF16 products, keep the BF16 outputs:** converting them to float32 and back cost ~4 ms of a
+    32 ms hyper-connection (1152 rows); and for a short output (8192 -> 256), `W @ X^T` was faster than `X @ W^T`
+    (8.1 vs 10.2 ms, the same values): 28.8 -> 22.1 ms per call, prompts +~8 % (73.7 -> 80.6 t/s, one run each).
+  - **Turnip can read memory that `O_DIRECT` reads fill:** a `memfd` (shared memory, which `O_DIRECT` can target,
+    unlike a Vulkan mapping) turned into a dma-buf by `/dev/udmabuf` and imported with
+    `VK_EXT_external_memory_dma_buf`: the GPU sees each new read (128 MiB copied in ~9 ms). The way to a GPU share of
+    the experts in the cache without a second copy.
   - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are
     multiples of the Gated DeltaNet's block (1152 tokens for Qwen4), not `max-num-batched-tokens`; check the chunk
     sizes before tuning it.
@@ -842,7 +854,12 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
     reading a layer's experts ahead from its own router applied to the attention's input (no change), the dense int4
     projections of decoding with KleidiAI's GEMV called directly (PyTorch's already reads them at ~37 GB/s), larger
     prompt chunks (2304 tokens: the experts are bound by the CPU's arithmetic, ~250 GMAC/s, not by their reads),
-    transparent huge pages for the expert cache (the memory is too fragmented to get them).
+    transparent huge pages for the expert cache (the memory is too fragmented to get them), reading the next layer's
+    experts ahead for prompts too (the waiting fell from 7.5 to 2.3 ms per layer, but the products slowed from 84 to
+    88 ms: 77.6 vs 76.8 t/s), `OMP_WAIT_POLICY=ACTIVE` (within the noise), a C++ version of the Gated DeltaNet's
+    decoding step (vLLM's `fused_sigmoid_gating_delta_rule_update_cpu` already takes 0.19-0.21 ms per layer). The
+    experts' products of decoding are ~2.5 times slower per expert in the server than in a benchmark also without
+    the read-ahead, and not from TLB misses (perf: the walks are mostly in Python and libtorch).
 - **Speculative decoding needs Triton:** on Arm vLLM v0.34.0 uses its standalone CPU model runner (no Triton), which
   has no speculative decoding. `triton-cpu`'s aarch64 wheel (v3.8.0) switches vLLM to the regular runner, but needs a
   `CC` wrapper (GCC's `-mcpu=native` does not know the Snapdragon's cores and rejects LLVM's SVE code), compiles each

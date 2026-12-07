@@ -2,8 +2,8 @@
 
 The n-gram table (41 GB in BF16, 16 rows of 256 bytes per token) is not loaded: it is memory-mapped from the
 checkpoint's safetensors file (`ple.safetensors` of convert_qwen4.py), and the rows of each step are read from the SSD
-into the page cache (`posix_fadvise(WILLNEED)` for all of them first, so that the reads run in parallel), as
-nvidia/ngram_embedding.py's disk offload does.
+through the page cache: with `pread` on the I/O threads of the ops (`read_rows`, ~16 reads at a time), else from the
+memory map after `posix_fadvise(WILLNEED)` for all of them, as nvidia/ngram_embedding.py's disk offload does.
 
 The short convolution's history is vLLM's short-conv Mamba state (`PleShortConvAttentionBackend`).
 """
@@ -37,7 +37,7 @@ from vllm.v1.attention.backends.short_conv_attn import (
     PleShortConvAttentionMetadata,
 )
 
-from .ops import readonly_tensor, run
+from .ops import HAS_OPS, readonly_tensor, run
 
 _PAGE = mmap.PAGESIZE
 
@@ -66,6 +66,8 @@ class NGramTable:
         self.row_bytes: int = self.dim * 2
         self.bases: torch.Tensor = torch.tensor([data_start + info["data_offsets"][0] for _, info in shards],
                                                 dtype=torch.int64)
+        # The rows are random: no readahead around them
+        os.posix_fadvise(self.fd, 0, 0, os.POSIX_FADV_RANDOM)
         self.mm: mmap.mmap = mmap.mmap(self.fd, 0, access=mmap.ACCESS_READ)
         self.bytes: torch.Tensor = readonly_tensor(self.mm)
 
@@ -74,6 +76,9 @@ class NGramTable:
         flat = ids.flatten()
         shard = torch.div(flat, self.shard_rows, rounding_mode="floor")
         start = self.bases[shard] + (flat - shard * self.shard_rows) * self.row_bytes
+        if HAS_OPS:
+            rows = torch.ops.frame_qwen4.read_rows(self.fd, start, self.row_bytes).view(torch.bfloat16)
+            return rows.view(*ids.shape, self.dim)
         # Queue the reads of all pages first, so that the SSD serves them in parallel.
         for page in torch.unique(torch.div(start, _PAGE, rounding_mode="floor")).tolist():
             os.posix_fadvise(self.fd, page * _PAGE, _PAGE, os.POSIX_FADV_WILLNEED)

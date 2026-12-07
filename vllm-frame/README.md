@@ -19,7 +19,7 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 |---|---|---|---|---|---|
 | Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with up to 7 tokens (fewer when it is unsure; since 2026-12-05), vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 36.7 t/s (256 tokens), chat 18.3-18.4 t/s, edits 36.6-36.7 t/s, 15.3-15.4 t/s at 16k, 14.0 t/s at 32k and 12.3 t/s at 47k tokens of context (2026-12-06, up to 3 drafted tokens beyond 24k); with up to 3 drafted tokens 29.2-29.5 t/s, chat 18.3-18.6 t/s, edits 28.2-28.5 t/s, 14.2-14.3 t/s at 16k (on 2026-12-03's evening up to 31.2, 19.2, 30.4 and 16.2 t/s, and 17.6 t/s at 6.4k, 13.9 t/s at 40k) | 413-428 t/s (2048 tokens, GPU, fast prefill, pipelined); 392-394 t/s at 16k, 323 t/s for a 40k-token prompt (before 2026-12-04), 340-342 t/s for 47k (25 % of the GPU's attention on the CPU); an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
 | Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with up to 7 tokens (2 before 2026-12-05), vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 28.1-28.2 t/s, edits 54.5 t/s, 23.5-23.9 t/s at 8k (2026-12-06; up to 3 drafted tokens beyond 8k: 22.7-23.0 t/s at 16k, 19.7 t/s at 32k; with 2 drafted tokens 26.8-27.1, 36.6-37.2 and 21.7-22.1 t/s at 16k); with 2 drafted tokens on 2026-12-02: 21.5 t/s at 6.4k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 1251-1302 t/s (2048 tokens, pipelined since 2026-12-03); 1105-1118 t/s at 16k; before the pipelining 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
-| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 lm_head and hyper-connections), text only, no MTP; the routed experts (18.4 GB) read from the SSD into a 4 GB cache, the n-gram table (41 GB) and the embedding memory-mapped ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~8.3 GiB (the engine 7.8 GiB with the 4 GB expert cache, the API server 0.7 GiB; ~2-2.5 GiB `MemAvailable` left when idle, 1.3 GiB at the end of a 31k-token prompt) | 6.2 t/s, chat 5.8 t/s, edits 5.1 t/s, 5.3 / 5.0 t/s at 6.4k / 16k tokens of context | 77.8 t/s (2048 tokens), 66.1-71.1 t/s at 6.4-31k (the int4 projections on the GPU) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07), [BF16 matrix instructions and C++ kernels](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; 3-4x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 82/88 at 8-16k (79/88 on 2026-12-06, as vLLM with the same checkpoint on a GPU) |
+| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 lm_head and hyper-connections), text only, no MTP; the routed experts (18.4 GB) read from the SSD into a 4 GB cache, the n-gram table (41 GB) and the embedding memory-mapped ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~8.3 GiB (the engine 7.8 GiB with the 4 GB expert cache, the API server 0.7 GiB; ~2-2.5 GiB `MemAvailable` left when idle, 1.3 GiB at the end of a 31k-token prompt) | 6.5 t/s, chat 5.7 t/s, edits 4.9 t/s, 5.0 / 4.8 t/s at 6.4k / 16k tokens of context | 84.1 t/s (2048 tokens), 71.3-74.8 t/s at 6.4-31k (the int4 projections on the GPU) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07), [BF16 matrix instructions and C++ kernels](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07), [n-gram reads and hyper-connections](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; 3-4x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 82/88 at 8-16k (79/88 on 2026-12-06, as vLLM with the same checkpoint on a GPU) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
@@ -28,7 +28,7 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 - 2026-12-06 ([Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06)): Qwen4-35B-A3B on the CPU, a port of vLLM's CUDA-only
   implementation, with its routed experts (18.4 GB in int4) read from the SSD into a cache of whole experts and its
-  41 GB n-gram table memory-mapped: 5.8 t/s in chats, 66-78 t/s for prompts (since 2026-12-07), 32k tokens of
+  41 GB n-gram table memory-mapped: 5.7-5.8 t/s in chats, 71-84 t/s for prompts (since 2026-12-07), 32k tokens of
   context, and the retrieval answers of the same checkpoint on a GPU.
 
 - Since 2026-12-01 (MTP and the prompts on the GPU), vLLM chats faster than llama.cpp on the GPU (17.1-19.2 t/s with
@@ -1775,6 +1775,52 @@ the attention of the generated answers beyond 2048 tokens of context.
 
 Left (see [TODO.md](TODO.md)): the GPU is idle while the CPU computes the experts of a prompt (~5.4 s of a chunk);
 the decoding experts' products slow down ~2.7 times in the server, partly from the concurrent SSD reads.
+
+## Qwen4-35B-A3B: n-gram reads and hyper-connections (2026-12-07)
+
+The remaining items of [TODO.md](TODO.md), investigated with the ops' timers and py-spy profiles of an 8192-token
+prompt (per 1152-token chunk then: the experts ~38 %, the hyper-connections ~18-21 %, the compiled graph's
+projections on the GPU ~15 %, the Gated DeltaNet ~14 %, the PLE's n-gram lookup ~7 %, the QSA layers ~9 %).
+
+| Change | Measured |
+|---|---|
+| The PLE's n-gram rows (18432 random rows of 256 bytes per chunk from the 41 GB table) with `pread` on the 16 I/O threads (`read_rows` of [qwen4/qwen4_ops.cpp](qwen4/qwen4_ops.cpp), `POSIX_FADV_RANDOM`), instead of page faults on the memory map after `posix_fadvise(WILLNEED)` per page | the SSD served ~14k rows/s through the faults, ~110k/s to `pread` from 16 threads (as many as `O_DIRECT` 4 KiB reads: 110-145k/s with 16-32 in flight): ~1.3 -> 0.18 s per chunk; the same bytes; 8192 tokens 64.7 -> 73.7 t/s, generation 182 -> 177 ms per token |
+| `hc_mix` for prompts: the int8 weights dequantized to BF16 in one pass, oneDNN's BF16 outputs used as they are (they were converted to float32 and back), the down projection (8192 -> 256) as `W @ normed^T` (oneDNN: 8.1 vs 10.2 ms for `normed @ W^T`) | 1152 rows 28.8 -> 22.1 ms per call, bit-identical outputs; 8192 tokens 73.7 -> 80.6 t/s |
+| Not kept: the next layer's experts read ahead for prompts too (its router on this layer's input, as for decoding) | waiting per layer 7.5 -> 2.3 ms, but the products 84 -> 88 ms (the concurrent reads): 77.6 vs 76.8 t/s |
+| Not kept: `OMP_WAIT_POLICY=ACTIVE` | 185-187 vs 189-191 ms per token, within the noise |
+| Not kept (earlier the same day): the Gated DeltaNet's decoding step in C++ | vLLM's `fused_sigmoid_gating_delta_rule_update_cpu` 0.19-0.21 ms per layer, the C++ version no faster with BF16 states |
+
+**Decoding**, per layer: the experts ~2.1 ms (prep 0.12, products of the ~6.5 cached ones 0.96, waiting for the SSD
+0.8, the read ones 0.21 ms; ~1.5 of 8 read, hit rate 82 %). The products take ~0.15 ms per expert against 0.06 in a
+benchmark, also without the read-ahead (0.82 ms for ~5.7 cached experts with `FRAME_QWEN4_PREFETCH_K=0`, hit rate
+72 %, 182-186 ms per token). Not from TLB misses: `perf` counts ~1.7M page-table walks per second on the A720s, mostly
+in Python and libtorch, 7 % in the ops. The SSD reads one expert (1.8 MB) in ~1 ms at best (4 parallel parts; 8 or 16
+were slower), two in ~1.6-1.8 ms, so the waiting is the SSD's.
+
+**A GPU share of the experts** (TODO.md): Turnip has no `VK_EXT_external_memory_host`, and `O_DIRECT` cannot read into
+a Vulkan mapping, but a `memfd` can be both: `O_DIRECT` reads into it, `/dev/udmabuf` (group `video`) turns it into a
+dma-buf, and `VK_EXT_external_memory_dma_buf` imports that; the GPU saw each new read (128 MiB copied in ~9 ms). Not
+built: with ~150 experts read per layer and chunk (~108 ms of the SSD), the experts would be bound by the reads unless
+they come a layer earlier, which slowed the products as much as it saved.
+
+**Result** (`bench_http.py --repeat 2`, the image of [Dockerfile](Dockerfile), [vllm-qwen4.container](vllm-qwen4.container)'s settings):
+
+| Test | 2026-12-07 (section above) | 2026-12-07 (this section) |
+|---|---|---|
+| Generation, 256 tokens | 6.2 t/s | 6.5 t/s |
+| Prompt, 2048 tokens | 77.8 t/s | 84.1 t/s |
+| Chat | 5.8 t/s | 5.7 t/s |
+| Code context of 6.4k tokens | prompt 67.9 t/s, generation 5.3 t/s | prompt 74.8 t/s, generation 5.0 t/s |
+| Code context of 16k tokens | prompt 66.1 t/s, generation 5.0 t/s | prompt 72.6 t/s, generation 4.8 t/s |
+| Edit (2235 tokens copied) | prompt 73.0 t/s, generation 5.1 t/s | prompt 77.9 t/s, generation 4.9 t/s |
+| Prompt, 31268 tokens | 71.1 t/s | 71.3 t/s |
+| Lowest `MemAvailable` | 1.29 GiB | 1.33 GiB |
+
+Prompts are 6-10 % faster up to 16k tokens; at 31k the attention dominates. Generation at depth and in edits came
+out 4-6 % lower in this run although nothing changed in its path except the n-gram reads (the generation test, also
+decoding, was 5 % faster): the session's runs varied by ±4 % (177-191 ms per token with the same build), so within the
+noise. Both changes give the same bytes and values as before (checked), so the quality is unchanged and was not
+measured again.
 
 ## Not tried
 

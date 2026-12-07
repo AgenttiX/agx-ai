@@ -34,7 +34,11 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
   per thread: 108 -> 40-43 ms per layer for 1152 tokens (the PyTorch version of `gdn.py`, ~40 % of it in copies).
 - `hc_mix`: the mix of a hyper-connection (RMSNorm per stream, the low-rank gate, the mean over the streams and the
   injection weights) in one op, with its projections in int8 (`matmul_i8`); the normed input in BF16 (as PyTorch
-  rounds it), so that oneDNN takes it as it is for prompts (1152 rows 37 -> 28-30 ms).
+  rounds it), so that oneDNN takes it as it is for prompts. For prompts, the weights dequantized to BF16 in one pass,
+  oneDNN's BF16 outputs used as they are, and the down projection as `W @ normed^T` (oneDNN's faster order for its
+  256 outputs): 1152 rows 37 -> 28-30 -> 22 ms, the same values.
+- `read_rows`: rows at byte offsets of a file with `pread` on the I/O threads, for the PLE's n-gram table (a
+  1152-token chunk reads 18432 random rows of 256 bytes: ~0.18 s, instead of ~1.3 s of page faults on the memory map).
 - `matmul_i8`: int8 weights in groups of 32 (as Q8_0) times activations quantized to int8 the same way (SDOT); for
   more than 8 rows, PyTorch's BF16 linear on the dequantized weights.
 - `gemv_bf16`: BF16 weights times up to 8 rows (NEON), for the router and the other small BF16 projections
@@ -51,6 +55,8 @@ Tests:
 
 - [test_qsa_attention.py](test_qsa_attention.py): `qsa_attention` against PyTorch for decoding-like (any order) and
   prompt-like (groups of 4) selections, and its time.
+- [test_gdn_prefill.py](test_gdn_prefill.py): `gdn_prefill` against the PyTorch version of `gdn.py`, and its time.
+- [test_read_rows.py](test_read_rows.py): `read_rows` against slices of a file.
 - [reference.py](reference.py) and [compare_reference.py](compare_reference.py): the first layers of the model in
   transformers (dequantized) against vLLM's prompt logprobs (see
   [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-06)).
