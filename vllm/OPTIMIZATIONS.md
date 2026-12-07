@@ -374,6 +374,11 @@ What has given the largest gains, roughly in order:
   `persistent_topk` reads the FP32 logits at ~200 GB/s (~4 reads); a Triton top-k with a 12-bit histogram and a
   candidate pass (~2 reads) is 1.3-1.6x as fast from 100k columns (slower below ~50k). Together: the 1M prompt +4.6 %
   (5698 vs 5447 t/s), quality within the noise, no VRAM.
+  In decode, generation at 1M tokens of depth is only 10 % slower than at 100k (155 vs 172 t/s, MTP 2): the indexer
+  adds ~1.3 ms per step, the logits reading the BF16 indexer cache near the memory bandwidth and `persistent_topk`
+  being latency-bound with 3-6 rows (45 µs per layer from 256k). A decode variant of the Triton top-k (5 launches)
+  takes 20-31 µs at all depths, i.e. 1-2 % of a step from 128k but 5 µs more than `persistent_topk` below ~32k;
+  CUDA graphs cannot pick by depth, so it does not pay.
 - **Micro-batches in decode** (`dbo-decode-token-threshold`) do not pay with experts behind PCIe or on another GPU:
   a decode step's own work is mostly fixed (weights, launches), so two micro-batches nearly double it. Qwen4 on the
   RTX 3090 + Radeon VII: a 3-token step takes 11.4 ms, of which ~1.9 ms waiting for the Radeon VII; a 6-token step
