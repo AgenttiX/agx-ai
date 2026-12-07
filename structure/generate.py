@@ -99,8 +99,11 @@ def machines() -> list[Machine]:
                 # chat 67.3 t/s, 835 t/s) with the fast prefill of the KV-shared layers (2026-12-02); chat, as the
                 # generation test is not valid with vLLM's MTP there; 4096-token prompts, with the dp4a P V of the
                 # prefill attention (2026-12-03/04) and the two-block KV loads of the attention (2026-12-05; E4B with
-                # its chunks of 256 tokens); E4B's chat with 3 MTP drafts (2026-12-06)
+                # its chunks of 256 tokens); E4B's chat with 3 MTP drafts (2026-12-06); Qwen4-35B-A3B with its experts
+                # in RAM (computed on the CPU for decode) and its n-gram table on the SSD, 106496 tokens of context
+                # (2026-12-06): chat and a 4096-token prompt
                 [
+                    (vllm, "Qwen4-35B-A3B", "14.5", "146"),
                     (vllm, gemma_moe, "18", "392"),
                     (vllm, "Gemma 4 E4B QAT", "52", "751"),
                     (vllm, "Gemma 4 E2B QAT", "83", "2760")
