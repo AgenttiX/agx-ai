@@ -22,9 +22,11 @@ max-model-len: 32768
 kv-cache-memory-bytes: 1073741824
 # One request at a time: each one reads its own experts, the cache and the SSD are shared.
 max-num-seqs: 1
-# Prompt chunks of 2048 tokens: each chunk reads most of the 256 experts of every layer, so larger chunks read fewer
-# experts per token. 4096-token prompts 34.0 (1024) / 35.3 (2048) / 36.4 t/s (4096), a 6.4k-token code context 29.4 /
-# 32.1 / 32.7 t/s; the lowest MemAvailable during them 1.66 / 1.55 / 0.83 GiB (2026-12-06).
+# With prefix caching, the Gated DeltaNet's states are kept at block boundaries (1152 tokens), and vLLM cuts prompts at
+# multiples of that: 2048 gives chunks of 1152 tokens. 2304 (chunks of 2304) and 3456 were no faster on an 8192-token
+# prompt (38.3 and 39.1 vs 40.6 t/s; 2026-12-07: the prompts' cost is per token, the experts are read for every chunk
+# but computed while they arrive) and left less MemAvailable (1.40 / 0.94 GiB); 1024 (chunks of 1024) was 4-9 %
+# slower (2026-12-06).
 max-num-batched-tokens: 2048
 # vLLM caches the Gated DeltaNet's state at block boundaries ('align' mode, blocks of 1152 tokens here): a repeated
 # 3000-token prompt reused 2304 tokens (97.6 -> 22.8 s), so returning conversations skip most of their prefill.

@@ -781,6 +781,20 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   - **Private memory maps of large files exceed the commit limit:** `mmap.ACCESS_COPY` of the 41 GB table failed
     (ENOMEM); `ACCESS_READ` (shared) works. Do not name memory-mapped side files `*.safetensors` in a model
     directory: vLLM loads every one of them.
+  - **Call KleidiAI's micro-kernels directly for many small expert products** (2026-12-07): PyTorch's
+    `_dyn_quant_matmul_4bit` quantizes the activations again on every call and splits the columns equally between
+    the threads (the X4 is faster than the A720s). Decoding: the GEMV micro-kernel on 32-column blocks of all experts
+    from a shared counter, 0.64 -> 0.48 ms per layer, generation +8-10 %. Prompts: [kai8.h](../vllm-frame/vulkan_gemm/kai8.h)'s
+    tiles on each expert's rows packed once, ~340 GMAC/s (60.8 -> 37.9 ms for 512 tokens over 64 experts).
+  - **Compute the experts of a prompt as their reads complete:** a prompt chunk misses most experts in the cache, so
+    waiting for all reads before computing serialized the SSD and the CPU (per layer and chunk ~95 ms waiting +
+    ~400 ms of products -> 24 + 92 ms): prompts 28 -> 41 t/s, 44-55 t/s with the int4 projections on the GPU.
+  - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are
+    multiples of the Gated DeltaNet's block (1152 tokens for Qwen4), not `max-num-batched-tokens`; check the chunk
+    sizes before tuning it.
+  - **Not worth it for Qwen4 on this CPU:** MTP (a 3-token step costs 2.3 times a 1-token step, as each token brings
+    its own experts from the SSD), another expert cache policy than LRU (simulated on a chat trace: within 1 point),
+    reading a layer's experts ahead from its own router applied to the attention's input (no change).
 - **Speculative decoding needs Triton:** on Arm vLLM v0.34.0 uses its standalone CPU model runner (no Triton), which
   has no speculative decoding. `triton-cpu`'s aarch64 wheel (v3.8.0) switches vLLM to the regular runner, but needs a
   `CC` wrapper (GCC's `-mcpu=native` does not know the Snapdragon's cores and rejects LLVM's SVE code), compiles each

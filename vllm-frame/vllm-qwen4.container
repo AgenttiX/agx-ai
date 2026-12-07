@@ -27,6 +27,13 @@ EnvironmentFile=%h/Git/agx-ai/llama-cpp/llama-cpp.env
 Environment=HF_HUB_OFFLINE=1
 # The X4 and the A720 cores 3-6, as for Gemma (vllm.container).
 Environment=VLLM_CPU_OMP_THREADS_BIND=3-7
+# The int4 projections of prompt chunks as Vulkan GEMMs on the Adreno 750 (vulkan_gemm/README.md), as for Gemma:
+# 8192-token prompts 44.0-44.1 vs 42.3-42.4 t/s on the CPU, decoding the same (2026-12-07). The KV cache moves into
+# Vulkan memory, which the CPU reads as well.
+Environment=VLLM_FRAME_VK=1
+AddDevice=/dev/dri
+# Rootless Podman cannot add the host's groups by name, but it can keep the user's own (video, render).
+GroupAdd=keep-groups
 # The image preloads tcmalloc, which otherwise keeps freed memory.
 Environment=TCMALLOC_AGGRESSIVE_DECOMMIT=true
 # The worker in the engine core process (distributed-executor-backend: uni), two processes instead of three.

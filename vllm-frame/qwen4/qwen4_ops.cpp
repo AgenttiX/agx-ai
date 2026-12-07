@@ -3,10 +3,16 @@
 // moe_experts: the routed experts of one MoE layer, packed for KleidiAI by convert_qwen4.py and memory-mapped from
 // the SSD. The pages of all experts of the step are read and mapped first, in parallel (populate()).
 #include <ATen/Parallel.h>
+#include <ATen/cpu/vec/vec.h>
 #include <arm_neon.h>
 #include <sys/mman.h>
 #include <torch/all.h>
 #include <torch/library.h>
+#include <kai/ukernels/matmul/matmul_clamp_f32_qai8dxp_qsi4c32p/kai_matmul_clamp_f32_qai8dxp1x8_qsi4c32p8x8_1x8x32_neon_dotprod.h>
+#include <kai/ukernels/matmul/matmul_clamp_f32_qai8dxp_qsi4c32p/kai_matmul_clamp_f32_qai8dxp4x8_qsi4c32p8x8_4x8x32_neon_i8mm.h>
+#include <kai/ukernels/matmul/pack/kai_lhs_quant_pack_qai8dxp_f32.h>
+
+#include "kai8.h"  // ../vulkan_gemm
 #include <unistd.h>
 
 #include <chrono>
@@ -15,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdlib>
 #include <fcntl.h>
@@ -22,6 +29,7 @@
 #include <unordered_map>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -281,12 +289,217 @@ void populate(const uint8_t* base, int64_t offset, int64_t bytes) {
 // The routed experts' products for the experts used[i] (weights at ptrs[i], packed by convert_qwen4.py), added into
 // out: split into column blocks (whole packed blocks of 8 rows) for the threads, in two phases: gate and up
 // projections, then down. Inside a parallel region, _dyn_quant_matmul_4bit runs on its thread.
+#define KAI_GEMV(f) kai_##f##_matmul_clamp_f32_qai8dxp1x8_qsi4c32p8x8_1x8x32_neon_dotprod
+
+// The rows of the activations packed for KleidiAI's GEMV micro-kernel (one row each, quantized to int8 per row).
+struct PackedRows {
+  std::vector<uint8_t> data;
+  size_t stride = 0;
+  void pack(const float* x, int64_t rows, int64_t K) {
+    const size_t mr = KAI_GEMV(get_mr)(), kr = KAI_GEMV(get_kr)(), sr = KAI_GEMV(get_sr)();
+    stride = kai_get_lhs_packed_size_lhs_quant_pack_qai8dxp_f32(1, size_t(K), mr, kr, sr);
+    data.resize(stride * size_t(rows));
+    for (int64_t r = 0; r < rows; ++r)
+      kai_run_lhs_quant_pack_qai8dxp_f32(1, size_t(K), mr, kr, sr, 0, x + r * K, size_t(K) * sizeof(float),
+                                         data.data() + size_t(r) * stride);
+  }
+  const uint8_t* row(int64_t r) const { return data.data() + size_t(r) * stride; }
+};
+
+// The threads take blocks of kGemvCols columns of all experts from a shared counter, so the faster X4 core takes more
+// of them, and each block of the weight is read once for all rows of its expert.
+constexpr int64_t kGemvCols = 32;
+
+template <typename F>
+void for_blocks(int64_t blocks, const F& f) {
+  std::atomic<int64_t> next{0};
+  const bool inference = c10::InferenceMode::is_enabled();
+  at::parallel_for(0, at::get_num_threads(), 1, [&](int64_t, int64_t) {
+    c10::InferenceMode guard(inference);
+    for (int64_t b; (b = next.fetch_add(1, std::memory_order_relaxed)) < blocks;) f(b);
+  });
+}
+
+// compute_experts for a few rows per expert (decoding): KleidiAI's GEMV micro-kernel called directly, with each
+// token's activations quantized once for all its experts, instead of _dyn_quant_matmul_4bit per expert and column
+// chunk (which quantized them again for every call).
+void compute_experts_gemv(const at::Tensor& xc, const std::vector<std::vector<int64_t>>& rows,
+                          const std::vector<int64_t>& used, const std::vector<const uint8_t*>& ptrs, const float* wp,
+                          int64_t k, int64_t gate_up_bytes, int64_t I, at::Tensor& out) {
+  const int64_t E = int64_t(used.size()), T = xc.size(0), H = xc.size(1), I2 = 2 * I;
+  PackedRows xq;
+  xq.pack(xc.const_data_ptr<float>(), T, H);
+  // The (expert, row) pairs: their gate/up and down outputs
+  std::vector<int64_t> first(size_t(E) + 1, 0);
+  for (int64_t i = 0; i < E; ++i) first[size_t(i) + 1] = first[size_t(i)] + int64_t(rows[size_t(used[i])].size());
+  const int64_t R = first[size_t(E)];
+  std::vector<float> h(size_t(R * I2)), y(size_t(R * H));
+  const float lo = -std::numeric_limits<float>::infinity(), hi = std::numeric_limits<float>::infinity();
+  const int64_t gu_blocks = I2 / kGemvCols, down_blocks = H / kGemvCols;
+  for_blocks(E * gu_blocks, [&](int64_t b) {
+    const int64_t i = b / gu_blocks, n0 = (b % gu_blocks) * kGemvCols;
+    const uint8_t* w = ptrs[size_t(i)] + KAI_GEMV(get_rhs_packed_offset)(size_t(n0), size_t(H), kGroup);
+    const auto& r = rows[size_t(used[i])];
+    for (size_t j = 0; j < r.size(); ++j)
+      KAI_GEMV(run)(1, kGemvCols, size_t(H), kGroup, xq.row(r[j] / k), w,
+                    h.data() + size_t((first[size_t(i)] + int64_t(j)) * I2 + n0), size_t(I2) * sizeof(float),
+                    sizeof(float), lo, hi);
+  });
+  // SiLU(gate) * up, quantized for the down projection
+  std::vector<float> a(size_t(R * I));
+  for (int64_t r = 0; r < R; ++r)
+    for (int64_t c = 0; c < I; ++c) {
+      const float g = h[size_t(r * I2 + c)];
+      a[size_t(r * I + c)] = g / (1.0f + std::exp(-g)) * h[size_t(r * I2 + I + c)];
+    }
+  PackedRows aq;
+  aq.pack(a.data(), R, I);
+  for_blocks(E * down_blocks, [&](int64_t b) {
+    const int64_t i = b / down_blocks, n0 = (b % down_blocks) * kGemvCols;
+    const uint8_t* w = ptrs[size_t(i)] + gate_up_bytes + KAI_GEMV(get_rhs_packed_offset)(size_t(n0), size_t(I), kGroup);
+    for (int64_t r = first[size_t(i)]; r < first[size_t(i) + 1]; ++r)
+      KAI_GEMV(run)(1, kGemvCols, size_t(I), kGroup, aq.row(r), w, y.data() + size_t(r * H + n0),
+                    size_t(H) * sizeof(float), sizeof(float), lo, hi);
+  });
+  float* o = out.data_ptr<float>();
+  for (int64_t i = 0; i < E; ++i) {
+    const auto& r = rows[size_t(used[i])];
+    for (size_t j = 0; j < r.size(); ++j) {
+      const float s = wp[r[j]];
+      const float* src = y.data() + size_t((first[size_t(i)] + int64_t(j)) * H);
+      float* dst = o + (r[j] / k) * H;
+      for (int64_t c = 0; c < H; ++c) dst[c] += s * src[c];
+    }
+  }
+}
+
+#undef KAI_GEMV
+
+#define KAI_MM(f) kai_##f##_matmul_clamp_f32_qai8dxp4x8_qsi4c32p8x8_4x8x32_neon_i8mm
+
+// Bytes per block of 8 columns of KleidiAI's qsi4c32p8x8 layout: per group of 32 values 8 x 16 bytes of int4 and 8 bf16
+// scales, then 8 float row sums and 8 float biases (as ../vulkan_gemm/frame_vk.cpp).
+int64_t block_stride(int64_t K) { return 8 * (16 + 2) * (K / kGroup) + 8 * 4 * 2; }
+
+// Rows packed for KleidiAI's 4 x 8 GEMM layout (tiles of 4 rows), which kai8::tile reads.
+void pack_rows4(const float* x, int64_t rows, int64_t K, std::vector<uint8_t>& out) {
+  const size_t mr = KAI_MM(get_mr)(), kr = KAI_MM(get_kr)(), sr = KAI_MM(get_sr)();
+  out.resize(kai_get_lhs_packed_size_lhs_quant_pack_qai8dxp_f32(size_t(rows), size_t(K), mr, kr, sr));
+  kai_run_lhs_quant_pack_qai8dxp_f32(size_t(rows), size_t(K), mr, kr, sr, 0, x, size_t(K) * sizeof(float), out.data());
+}
+
+// rows x columns [n0, n0 + 32) of packed rows times a packed weight (row stride ldd floats from dst, which points at
+// column n0 of the first row): kai8::tile over tiles of 8 rows, as frame_vk.cpp's kai_rows().
+void gemm_cols32(const uint8_t* lhs, int64_t rows, int64_t K, const uint8_t* w, int64_t n0, float* dst, int64_t ldd) {
+  const int64_t tiles = (rows + 3) / 4, wstride = block_stride(K), lhs_tile = 4 * K + 32;
+  for (int64_t n = n0; n < n0 + kGemvCols; n += 8)
+    for (int h = 0; h < 2; ++h)
+      for (int64_t t = 0; t < tiles; t += 2) {
+        const int r = int(std::min<int64_t>(8, rows - 4 * t));
+        float* d = dst + 4 * t * ldd + (n - n0) + 4 * h;
+        if (t + 1 < tiles) {
+          kai8::tile<2>(lhs + t * lhs_tile, K, w + n / 8 * wstride, h, d, ldd, r);
+        } else {
+          kai8::tile<1>(lhs + t * lhs_tile, K, w + n / 8 * wstride, h, d, ldd, r);
+        }
+      }
+}
+
+#undef KAI_MM
+
+// compute_experts for many rows per expert (prompts): the rows of each expert packed once, then the threads take
+// 32-column blocks of all experts' gate/up projections, and 32-column blocks of the output for the down projections
+// (each block of the output belongs to one thread, which adds all experts' contributions to it). kai8::tile (8 x 4
+// tiles) instead of _dyn_quant_matmul_4bit, which reads each thread's share of the weight again for every 4 rows.
+void compute_experts_gemm(const at::Tensor& xc, const std::vector<std::vector<int64_t>>& rows,
+                          const std::vector<int64_t>& used, const std::vector<const uint8_t*>& ptrs, const float* wp,
+                          int64_t k, int64_t gate_up_bytes, int64_t I, at::Tensor& out) {
+  const int64_t E = int64_t(used.size()), H = xc.size(1), I2 = 2 * I;
+  const float* x = xc.const_data_ptr<float>();
+  std::vector<std::vector<uint8_t>> lhs(static_cast<size_t>(E)), act(static_cast<size_t>(E));
+  std::vector<std::vector<float>> h(static_cast<size_t>(E));
+  const bool inference = c10::InferenceMode::is_enabled();
+  at::parallel_for(0, E, 1, [&](int64_t a, int64_t b) {
+    c10::InferenceMode guard(inference);
+    std::vector<float> xs;
+    for (int64_t i = a; i < b; ++i) {
+      const auto& r = rows[size_t(used[i])];
+      xs.resize(r.size() * size_t(H));
+      for (size_t j = 0; j < r.size(); ++j) std::memcpy(xs.data() + j * size_t(H), x + (r[j] / k) * H, H * sizeof(float));
+      pack_rows4(xs.data(), int64_t(r.size()), H, lhs[size_t(i)]);
+      h[size_t(i)].resize(r.size() * size_t(I2));
+    }
+  });
+  const int64_t gu_blocks = I2 / kGemvCols, down_blocks = H / kGemvCols;
+  for_blocks(E * gu_blocks, [&](int64_t b) {
+    const int64_t i = b / gu_blocks, n0 = (b % gu_blocks) * kGemvCols;
+    gemm_cols32(lhs[size_t(i)].data(), int64_t(rows[size_t(used[i])].size()), H, ptrs[size_t(i)], n0,
+                h[size_t(i)].data() + n0, I2);
+  });
+  // SiLU(gate) * up, packed for the down projection
+  at::parallel_for(0, E, 1, [&](int64_t a, int64_t b) {
+    c10::InferenceMode guard(inference);
+    for (int64_t i = a; i < b; ++i) {
+      const int64_t n = int64_t(rows[size_t(used[i])].size());
+      std::vector<float> av(size_t(n * I));
+      const float* hp = h[size_t(i)].data();
+      for (int64_t r = 0; r < n; ++r)
+        for (int64_t c = 0; c < I; ++c) {
+          const float g = hp[r * I2 + c];
+          av[size_t(r * I + c)] = g / (1.0f + std::exp(-g)) * hp[r * I2 + I + c];
+        }
+      pack_rows4(av.data(), n, I, act[size_t(i)]);
+      std::vector<float>().swap(h[size_t(i)]);
+    }
+  });
+  float* o = out.data_ptr<float>();
+  for_blocks(down_blocks, [&](int64_t b) {
+    const int64_t n0 = b * kGemvCols;
+    std::vector<float> y;
+    for (int64_t i = 0; i < E; ++i) {
+      const auto& r = rows[size_t(used[i])];
+      y.resize(r.size() * kGemvCols);
+      gemm_cols32(act[size_t(i)].data(), int64_t(r.size()), I, ptrs[size_t(i)] + gate_up_bytes, n0, y.data(),
+                  kGemvCols);
+      for (size_t j = 0; j < r.size(); ++j) {
+        const float sc = wp[r[j]];
+        float* dst = o + (r[j] / k) * H + n0;
+        const float* src = y.data() + j * kGemvCols;
+        for (int64_t c = 0; c < kGemvCols; ++c) dst[c] += sc * src[c];
+      }
+    }
+  });
+}
+
+// The largest number of rows of an expert for compute_experts_gemv (FRAME_QWEN4_GEMV_MAX_ROWS, 0: off)
+int64_t gemv_max_rows() {
+  static const int64_t v = [] {
+    const char* e = std::getenv("FRAME_QWEN4_GEMV_MAX_ROWS");
+    return e ? std::atoll(e) : 8;
+  }();
+  return v;
+}
+
 void compute_experts(const at::Tensor& xc, const std::vector<std::vector<int64_t>>& rows, const std::vector<int64_t>& used,
                      const std::vector<const uint8_t*>& ptrs, const float* wp, int64_t k, int64_t expert_bytes,
                      int64_t gate_up_bytes, int64_t I, at::Tensor& out) {
   const int64_t E = int64_t(used.size());
   if (E == 0) return;
   const int64_t T = xc.size(0), H = xc.size(1), I2 = 2 * I;
+  int64_t max_rows = 0;
+  for (int64_t i = 0; i < E; ++i) max_rows = std::max(max_rows, int64_t(rows[size_t(used[i])].size()));
+  if (max_rows <= gemv_max_rows() && xc.is_contiguous()) {
+    compute_experts_gemv(xc, rows, used, ptrs, wp, k, gate_up_bytes, I, out);
+    return;
+  }
+  static const bool kai_gemm = [] {
+    const char* e = std::getenv("FRAME_QWEN4_KAI_GEMM");
+    return !e || std::atoi(e) != 0;
+  }();
+  if (kai_gemm && xc.is_contiguous() && H % kGemvCols == 0 && I % kGemvCols == 0) {
+    compute_experts_gemm(xc, rows, used, ptrs, wp, k, gate_up_bytes, I, out);
+    return;
+  }
   const int64_t gu_chunks = 4, down_chunks = 8, gu_cols = I2 / gu_chunks, down_cols = H / down_chunks;
   TORCH_CHECK(gu_cols % 8 == 0 && down_cols % 8 == 0);
   const int64_t gu_block = gate_up_bytes / (I2 / 8), down_block = (expert_bytes - gate_up_bytes) / (H / 8);
@@ -373,11 +586,41 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
   const float* wp = wc.const_data_ptr<float>();
   const int64_t eb = cache.expert_bytes();
   const auto t1 = std::chrono::steady_clock::now();
-  compute_experts(xc, rows, cached, cached_ptrs, wp, k, eb, gate_up_bytes, intermediate, out);
-  const auto t2 = std::chrono::steady_clock::now();
-  for (auto& group : loading) group->wait();
-  const auto t3 = std::chrono::steady_clock::now();
-  compute_experts(xc, rows, missing, missing_ptrs, wp, k, eb, gate_up_bytes, intermediate, out);
+  auto t2 = t1, t3 = t1;
+  if (T <= gemv_max_rows()) {
+    // Decoding: the cached experts while the others are read, then those
+    compute_experts(xc, rows, cached, cached_ptrs, wp, k, eb, gate_up_bytes, intermediate, out);
+    t2 = std::chrono::steady_clock::now();
+    for (auto& group : loading) group->wait();
+    t3 = std::chrono::steady_clock::now();
+    compute_experts(xc, rows, missing, missing_ptrs, wp, k, eb, gate_up_bytes, intermediate, out);
+  } else {
+    // Prompts, which miss most experts: computed in batches as their reads complete (in the order they were queued),
+    // the cached ones first. The waits are counted as "wait", the products as "cached".
+    constexpr size_t kBatch = 16;
+    std::vector<int64_t> batch = cached;
+    std::vector<const uint8_t*> batch_ptrs = cached_ptrs;
+    std::chrono::steady_clock::duration waited{};
+    for (size_t next = 0;;) {
+      while (next < missing.size() && loading[next]->done()) {
+        batch.push_back(missing[next]);
+        batch_ptrs.push_back(missing_ptrs[next++]);
+      }
+      if (batch.size() >= kBatch || (next == missing.size() && !batch.empty())) {
+        compute_experts(xc, rows, batch, batch_ptrs, wp, k, eb, gate_up_bytes, intermediate, out);
+        batch.clear();
+        batch_ptrs.clear();
+      } else if (next == missing.size()) {
+        break;
+      } else {
+        const auto w0 = std::chrono::steady_clock::now();
+        loading[next]->wait();
+        waited += std::chrono::steady_clock::now() - w0;
+      }
+    }
+    t2 = std::chrono::steady_clock::now() - waited;
+    t3 = t2 + waited;
+  }
   if (timing) {
     static double prep_s = 0, cached_s = 0, wait_s = 0, missing_s = 0, nmiss = 0;
     static int64_t calls = 0;
@@ -385,7 +628,12 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
     auto sec = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
     prep_s += sec(t0, t1), cached_s += sec(t1, t2), wait_s += sec(t2, t3), missing_s += sec(t3, t4);
     nmiss += double(missing.size());
-    if (++calls % 400 == 0) {
+    // FRAME_QWEN4_DEBUG_TIMING=N: every N calls (1: 400)
+    static const int64_t every = [] {
+      const int64_t n = std::atoll(std::getenv("FRAME_QWEN4_DEBUG_TIMING"));
+      return n > 1 ? n : 400;
+    }();
+    if (++calls % every == 0) {
       fprintf(stderr,
               "moe_experts_cached: %lld calls; per call: prep %.2f ms, cached %.2f ms, wait %.2f ms, missing %.2f ms, "
               "%.2f experts read; hit rate %.3f, %lld prefetched\n",
@@ -542,48 +790,102 @@ void attend_chunk(const float* qt, int64_t G, int64_t D, const int32_t* rows, in
                   const int32_t* table, int64_t bs, const uint16_t* kp, int64_t ks0, int64_t ks1,
                   const uint16_t* vp, int64_t vs0, int64_t vs1, float sc, float* mx, float* sum, float* acc,
                   std::vector<float>& s) {
+  using Vec = at::vec::Vectorized<float>;
   const int64_t m = j1 - j0;
+  TORCH_CHECK(G == 8 && D % 8 == 0 && D <= 512);
   s.resize(size_t(m * G));
+  // Q K^T: each key row converted once for the G query heads; s [m, G] (the heads of a token together)
+  float k[512];
   for (int64_t j = 0; j < m; ++j) {
     const int64_t pos = rows[j0 + j];
     const uint16_t* kr = kp + int64_t(table[pos / bs]) * ks0 + (pos % bs) * ks1;
+    for (int64_t d = 0; d < D; d += 8) {
+      float32x4_t lo, hi;
+      load_bf16x8(kr + d, lo, hi);
+      vst1q_f32(k + d, lo);
+      vst1q_f32(k + d + 4, hi);
+    }
     for (int64_t g = 0; g < G; ++g) {
       const float* qg = qt + g * D;
       float32x4_t a0 = vdupq_n_f32(0), a1 = vdupq_n_f32(0);
       for (int64_t d = 0; d < D; d += 8) {
-        float32x4_t lo, hi;
-        load_bf16x8(kr + d, lo, hi);
-        a0 = vfmaq_f32(a0, lo, vld1q_f32(qg + d));
-        a1 = vfmaq_f32(a1, hi, vld1q_f32(qg + d + 4));
+        a0 = vfmaq_f32(a0, vld1q_f32(k + d), vld1q_f32(qg + d));
+        a1 = vfmaq_f32(a1, vld1q_f32(k + d + 4), vld1q_f32(qg + d + 4));
       }
-      s[g * m + j] = vaddvq_f32(vaddq_f32(a0, a1)) * sc;
+      s[size_t(j * G + g)] = vaddvq_f32(vaddq_f32(a0, a1)) * sc;
     }
   }
-  for (int64_t g = 0; g < G; ++g) {
-    float* sg = s.data() + g * m;
-    float x = -INFINITY;
-    for (int64_t j = 0; j < m; ++j) x = std::max(x, sg[j]);
-    float total = 0.f;
-    for (int64_t j = 0; j < m; ++j) total += (sg[j] = std::exp(sg[j] - x));
-    mx[g] = x;
-    sum[g] = total;
-  }
-  std::fill(acc, acc + G * D, 0.f);
+  // softmax per head (vectorized exp over the 8 heads of a token)
+  float32x4_t x0 = vdupq_n_f32(-INFINITY), x1 = x0;
   for (int64_t j = 0; j < m; ++j) {
-    const int64_t pos = rows[j0 + j];
-    const uint16_t* vr = vp + int64_t(table[pos / bs]) * vs0 + (pos % bs) * vs1;
+    x0 = vmaxq_f32(x0, vld1q_f32(s.data() + j * G));
+    x1 = vmaxq_f32(x1, vld1q_f32(s.data() + j * G + 4));
+  }
+  float xm[8];
+  vst1q_f32(xm, x0);
+  vst1q_f32(xm + 4, x1);
+  static_assert(8 % Vec::size() == 0);
+  for (int64_t g = 0; g < 8; g += Vec::size()) {
+    const Vec xv = Vec::loadu(xm + g);
+    Vec total(0.f);
+    for (int64_t j = 0; j < m; ++j) {
+      const Vec e = (Vec::loadu(s.data() + j * G + g) - xv).exp_u20();
+      e.store(s.data() + j * G + g);
+      total = total + e;
+    }
+    total.store(sum + g);
+  }
+  std::memcpy(mx, xm, sizeof(xm));
+  // P V: the output of 8 dims of the 8 heads in registers, over blocks of 64 tokens
+  std::fill(acc, acc + G * D, 0.f);
+  for (int64_t jb = 0; jb < m; jb += 64) {
+    const int64_t je = std::min(m, jb + 64);
     for (int64_t d = 0; d < D; d += 8) {
-      float32x4_t lo, hi;
-      load_bf16x8(vr + d, lo, hi);
-      for (int64_t g = 0; g < G; ++g) {
-        const float32x4_t p = vdupq_n_f32(s[g * m + j]);
-        float* ag = acc + g * D + d;
-        vst1q_f32(ag, vfmaq_f32(vld1q_f32(ag), p, lo));
-        vst1q_f32(ag + 4, vfmaq_f32(vld1q_f32(ag + 4), p, hi));
+      float32x4_t o[8][2];
+      for (int g = 0; g < 8; ++g) o[g][0] = vld1q_f32(acc + g * D + d), o[g][1] = vld1q_f32(acc + g * D + d + 4);
+      for (int64_t j = jb; j < je; ++j) {
+        const int64_t pos = rows[j0 + j];
+        float32x4_t lo, hi;
+        load_bf16x8(vp + int64_t(table[pos / bs]) * vs0 + (pos % bs) * vs1 + d, lo, hi);
+        const float32x4_t p0 = vld1q_f32(s.data() + j * G), p1 = vld1q_f32(s.data() + j * G + 4);
+        o[0][0] = vfmaq_laneq_f32(o[0][0], lo, p0, 0), o[0][1] = vfmaq_laneq_f32(o[0][1], hi, p0, 0);
+        o[1][0] = vfmaq_laneq_f32(o[1][0], lo, p0, 1), o[1][1] = vfmaq_laneq_f32(o[1][1], hi, p0, 1);
+        o[2][0] = vfmaq_laneq_f32(o[2][0], lo, p0, 2), o[2][1] = vfmaq_laneq_f32(o[2][1], hi, p0, 2);
+        o[3][0] = vfmaq_laneq_f32(o[3][0], lo, p0, 3), o[3][1] = vfmaq_laneq_f32(o[3][1], hi, p0, 3);
+        o[4][0] = vfmaq_laneq_f32(o[4][0], lo, p1, 0), o[4][1] = vfmaq_laneq_f32(o[4][1], hi, p1, 0);
+        o[5][0] = vfmaq_laneq_f32(o[5][0], lo, p1, 1), o[5][1] = vfmaq_laneq_f32(o[5][1], hi, p1, 1);
+        o[6][0] = vfmaq_laneq_f32(o[6][0], lo, p1, 2), o[6][1] = vfmaq_laneq_f32(o[6][1], hi, p1, 2);
+        o[7][0] = vfmaq_laneq_f32(o[7][0], lo, p1, 3), o[7][1] = vfmaq_laneq_f32(o[7][1], hi, p1, 3);
       }
+      for (int g = 0; g < 8; ++g) vst1q_f32(acc + g * D + d, o[g][0]), vst1q_f32(acc + g * D + d + 4, o[g][1]);
     }
   }
 }
+
+// FRAME_QWEN4_DEBUG_TIMING: the time of an op per call, separately for decoding (<= 8 rows) and prompts, printed
+// every 400 calls (decoding) or 10 calls (prompts).
+class OpTimer {
+ public:
+  OpTimer(const char* name, int64_t rows) : name_(name), prompt_(rows > 8), t0_(std::chrono::steady_clock::now()) {}
+  ~OpTimer() {
+    static const bool on = std::getenv("FRAME_QWEN4_DEBUG_TIMING") != nullptr;
+    if (!on) return;
+    static std::mutex mutex;
+    static std::unordered_map<std::string, std::pair<double, int64_t>> stats;
+    const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0_).count();
+    std::lock_guard<std::mutex> lock(mutex);
+    auto& [total, calls] = stats[std::string(name_) + (prompt_ ? " (prompt)" : " (decode)")];
+    total += dt;
+    if (++calls % (prompt_ ? 10 : 400) == 0)
+      fprintf(stderr, "%s%s: %lld calls, %.3f ms per call\n", name_, prompt_ ? " (prompt)" : " (decode)",
+              (long long)calls, total / double(calls) * 1e3);
+  }
+
+ private:
+  const char* name_;
+  bool prompt_;
+  std::chrono::steady_clock::time_point t0_;
+};
 
 // Sparse attention of QSA: each query row t attends to the tokens selected[t, :count[t]] (positions in its request,
 // any order) of the paged K/V cache, all query heads of a KV head together. With few rows (decoding), the selected
@@ -594,6 +896,7 @@ void attend_chunk(const float* qt, int64_t G, int64_t D, const int32_t* rows, in
 at::Tensor qsa_attention(const at::Tensor& q, const at::Tensor& key_cache, const at::Tensor& value_cache,
                          const at::Tensor& block_table, const at::Tensor& token_to_req, const at::Tensor& selected,
                          const at::Tensor& count, double scale) {
+  OpTimer timer("qsa_attention", q.size(0));
   TORCH_CHECK(q.scalar_type() == at::kFloat && key_cache.scalar_type() == at::kBFloat16);
   TORCH_CHECK(key_cache.stride(3) == 1 && value_cache.stride(3) == 1 && q.size(2) % 8 == 0);
   const at::Tensor qc = q.contiguous(), bt = block_table.contiguous(), ttr = token_to_req.contiguous(),
@@ -661,6 +964,24 @@ at::Tensor qsa_attention(const at::Tensor& q, const at::Tensor& key_cache, const
 }
 
 
+// Rows of x quantized to int8 in groups of 32 (as llama.cpp's Q8_0): the scale amax / 127 and the values rounded to
+// nearest (even), as std::lrint.
+void quantize_q8(const float* xp, int64_t groups, int8_t* xq, float* xs) {
+  for (int64_t i = 0; i < groups; ++i) {
+    const float* v = xp + i * 32;
+    float32x4_t x[8];
+    float32x4_t m = vdupq_n_f32(0);
+    for (int j = 0; j < 8; ++j) x[j] = vld1q_f32(v + 4 * j), m = vmaxq_f32(m, vabsq_f32(x[j]));
+    const float d = vmaxvq_f32(m) / 127.f, inv = d > 0 ? 1.f / d : 0.f;
+    xs[i] = d;
+    for (int j = 0; j < 8; j += 2) {
+      const int16x4_t a = vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(x[j], inv)));
+      const int16x4_t b = vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(x[j + 1], inv)));
+      vst1_s8(xq + i * 32 + 4 * j, vqmovn_s16(vcombine_s16(a, b)));
+    }
+  }
+}
+
 // x [M, K] float32 times int8 weights wq [N, K] with float32 scales ws [N, K / 32] (groups of 32) -> [M, N] float32.
 // Up to 8 rows (decoding): the rows of x are quantized to int8 in groups of 32 too (as llama.cpp's Q8_0) and the
 // products are SDOT dot products. More rows: the weights are dequantized to BF16 for PyTorch's linear.
@@ -676,14 +997,9 @@ at::Tensor matmul_i8(const at::Tensor& x, const at::Tensor& wq, const at::Tensor
   std::vector<int8_t> xq(size_t(M * K));
   std::vector<float> xs(size_t(M * G));
   const float* xp = xf.const_data_ptr<float>();
-  for (int64_t i = 0; i < M * G; ++i) {
-    const float* v = xp + i * 32;
-    float amax = 0.f;
-    for (int j = 0; j < 32; ++j) amax = std::max(amax, std::fabs(v[j]));
-    const float d = amax / 127.f, inv = d > 0 ? 1.f / d : 0.f;
-    xs[size_t(i)] = d;
-    for (int j = 0; j < 32; ++j) xq[size_t(i * 32 + j)] = int8_t(std::lrint(v[j] * inv));
-  }
+  at::parallel_for(0, M * G, 256, [&](int64_t a, int64_t b) {
+    quantize_q8(xp + a * 32, b - a, xq.data() + a * 32, xs.data() + a);
+  });
   at::Tensor y = at::empty({M, N}, xf.options());
   float* yp = y.data_ptr<float>();
   const auto* wp = wq.const_data_ptr<int8_t>();
@@ -726,6 +1042,7 @@ at::Tensor matmul_i8(const at::Tensor& x, const at::Tensor& wq, const at::Tensor
 std::tuple<at::Tensor, at::Tensor> hc_mix(const at::Tensor& x, const at::Tensor& norm_weight, const at::Tensor& down_q,
                                           const at::Tensor& down_s, const at::Tensor& up_q, const at::Tensor& up_s,
                                           const at::Tensor& inject, int64_t hc, double eps) {
+  OpTimer timer("hc_mix", x.size(0));
   TORCH_CHECK(x.scalar_type() == at::kBFloat16 && norm_weight.scalar_type() == at::kBFloat16);
   const at::Tensor xc = x.contiguous();
   const int64_t T = x.size(0), HH = x.size(1), H = HH / hc;
@@ -748,9 +1065,29 @@ std::tuple<at::Tensor, at::Tensor> hc_mix(const at::Tensor& x, const at::Tensor&
       for (int64_t d = 0; d < H; ++d) nr[d] = round_bf16(nr[d] * r * (1.f + bf16_to_float(w[d])));
     }
   });
-  at::Tensor g = at::silu(matmul_i8(normed, down_q, down_s) / float(hc));
-  g = at::sigmoid(matmul_i8(g, up_q, up_s));
-  at::Tensor mixed = (g.view({T, hc, H}) * normed.view({T, hc, H})).mean(1).to(at::kBFloat16);
+  at::Tensor g = matmul_i8(normed, down_q, down_s);
+  float* gp = g.data_ptr<float>();
+  for (int64_t i = 0; i < g.numel(); ++i) {
+    const float v = gp[i] / float(hc);
+    gp[i] = v / (1.f + std::exp(-v));  // SiLU
+  }
+  at::Tensor u = matmul_i8(g, up_q, up_s);  // [T, hc * H]
+  u.sigmoid_();
+  const float* up = u.const_data_ptr<float>();
+  at::Tensor mixed = at::empty({T, H}, x.options());
+  at::BFloat16* mp = mixed.data_ptr<at::BFloat16>();
+  // the mean over the streams of sigmoid(u) * normed
+  at::parallel_for(0, T * H, 512, [&](int64_t a, int64_t b) {
+    for (int64_t i = a; i < b; ++i) {
+      const int64_t t = i / H, d = i % H;
+      float acc = 0.f;
+      for (int64_t s = 0; s < hc; ++s) {
+        const int64_t j = t * HH + s * H + d;
+        acc += np_[j] * up[j];
+      }
+      mp[i] = at::BFloat16(acc / float(hc));
+    }
+  });
   if (!inject.numel()) return {mixed, at::empty({0}, x.options().dtype(at::kFloat))};
   // [T, hc] dot products (a matmul with 4 outputs is slow in PyTorch)
   at::Tensor inj = at::empty({T, hc}, x.options().dtype(at::kFloat));

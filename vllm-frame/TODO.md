@@ -45,18 +45,18 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
 
 ### Qwen4-35B-A3B ([README](README.md#qwen4-35b-a3b-2026-12-06), 2026-12-06)
 
-3. **Prompts** (~32-38 t/s): nearly all 256 experts of each layer are read per 2048-token chunk (4096-token chunks
-   gained 2-3 % more, but left only 0.83 GiB of `MemAvailable`), the hyper-connections dequantize their int8 weights to
-   BF16 for every chunk (an int8 `smmla` GEMM instead), and the chunked Gated DeltaNet (0.1-0.2 s per layer and
-   chunk) and the indexer's per-token selection in Python could be fused. The GPU for the int4 projections gained
-   nothing (2026-12-06), as the rest dominates.
-4. **Decoding** (~5 t/s): per token ~0.65 ms per layer still waits for the SSD and ~1 ms computes the experts; the rest
-   (~120 ms of ~195) is the Gated DeltaNet, the attention, the hyper-connections and the step's overhead. A larger
-   expert cache (88 % hit rate with 4 GB) needs memory from elsewhere; a better predictor of the next layer's experts
-   (58 % found with the router) would cut the wait.
-5. **MTP** for Qwen4 (its drafter is `model_mtp.safetensors`, one layer with 256 experts): needs the speculative paths
-   of the Gated DeltaNet's and the PLE's states on the CPU and a CPU version of the drafter; each verified token
-   would read more experts, so the gain is uncertain.
+3. **Prompts** (46-55 t/s since 2026-12-07): per 1152-token chunk, the QSA attention kernel ~4.6 s (float32 NEON,
+   ~45 GMAC/s; BF16 matrix instructions, BFMMLA, could perhaps halve it, with BF16 probabilities to check), the
+   hyper-connections ~3.8 s (PyTorch's BF16 linear on weights dequantized per call; an int8 `smmla` GEMM of this
+   repository was slower), the Gated DeltaNet's chunked prefill ~3.2 s (PyTorch; a fused C++ version), the experts
+   ~4.8 s (near KleidiAI's arithmetic peak), the indexer's per-query selection in Python ~0.6 s.
+4. **Decoding** (~5.8 t/s): per token ~25 ms wait for the SSD (LRU is as good as other cache policies on a chat
+   trace; each 0.5 GB more of cache would save ~8 reads per token), ~10 ms of small PyTorch ops in the QSA layers
+   (a fused decoding op), the lm_head (int8, at the speed of reading it; int4 lost quality).
+5. **MTP** for Qwen4: not attempted (2026-12-07). A step over 3 tokens costs 2.3 times one over 1 token (the experts
+   of each token, mostly from the SSD), so with ~47 % of 2 drafts accepted in chats it would be slower; edits (94 %)
+   might gain. It would need the speculative paths of the Gated DeltaNet's and the PLE's states and the drafter's own
+   QSA caches in the CPU runner.
 
 ## Smaller open questions
 

@@ -44,9 +44,9 @@ def machines() -> list[Machine]:
                 # vllm-frame/README.md (vLLM v0.34.0 CPU image with vllm-cpu.patch; prompts on the Adreno 750
                 # through the Vulkan shaders of vllm-frame/vulkan_gemm, decode on the CPU, 2026-12-06): E4B and E2B
                 # with the MTP drafter (chat, as the generation test is not valid with MTP), Qwen4-35B-A3B with its
-                # experts read from the SSD (no MTP: the generation test); 2048-token prompts
+                # experts read from the SSD (no MTP: the generation test; 2026-12-07); 2048-token prompts
                 [
-                    (vllm, "Qwen4-35B-A3B", "5.2", "38"),
+                    (vllm, "Qwen4-35B-A3B", "5.8", "55"),
                     (vllm, "Gemma 4 E4B QAT", "18.4", "428"),
                     (vllm, "Gemma 4 E2B QAT", "28.2", "132")
                 ],
