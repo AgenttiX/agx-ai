@@ -9,6 +9,7 @@ __pycache__/
 # Skills synced from claude.ai
 agents/skills/synced/
 .idea/
+.trash/
 .venv/
 .venv-*/
 dev/
