@@ -195,5 +195,10 @@
       "**Trusted repo**: github.com/AgenttiX/*, github.com/CFT-HY/*. These include agenttix.github.io, agx-ai, linux-scripts, phd-presentations, phd-research, private-scripts, PTPlot, pttools and windows-scripts, which are cloned in `~/[Gg]it/`.",
       "**Org-specific CLIs**: None configured"
     ]
+  },
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "autoCompactWindow": 1000000
+    }
   }
 }
