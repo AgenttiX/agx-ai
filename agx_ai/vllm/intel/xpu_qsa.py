@@ -22,21 +22,32 @@ NSG = int(os.environ.get("VLLM_XPU_OCL_QSA_NSG", "8"))
 BUILD_OPTIONS: str = os.environ.get("VLLM_XPU_OCL_QSA_OPTIONS", "-cl-intel-256-GRF-per-thread")
 
 
+# The conversion of FP8 keys: "half" (bit operations to half2; 2048 rows: 86-94 ms per layer) or "lut" (a table in
+# local memory: 97-101 ms; BF16: 82 ms). Decoding: 1.27-1.35 ms either way, BF16 1.37 ms.
+FP8_KEYS: str = os.environ.get("VLLM_XPU_OCL_QSA_FP8_KEYS", "half")
+# The cache dtypes: BF16, or FP8 e4m3 bytes (kv-cache-dtype fp8 with unit scales).
+_FP8 = (torch.float8_e4m3fn, torch.uint8)
+
+
 def supported(q: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tensor, indices: torch.Tensor) -> bool:
     """Whether sparse_paged_attention() can run these shapes (q [rows, heads, HD], caches [blocks, page, kv, HD])."""
     if not (ENABLED and q.device.type == "xpu" and q.dim() == 3 and k_cache.dim() == 4):
         return False
     hd = q.shape[2]
+    # Elements per 16-byte load of K.
+    per_load = 16 if k_cache.dtype in _FP8 else 8
     return (
-        q.dtype == k_cache.dtype == v_cache.dtype == torch.bfloat16
+        q.dtype == torch.bfloat16
+        and k_cache.dtype == v_cache.dtype
+        and k_cache.dtype in (torch.bfloat16, *_FP8)
         and q.shape[0] >= MIN_ROWS
         and q.shape[1] % k_cache.shape[2] == 0
         and k_cache.shape[3] == hd
         and hd % (NSG * 16) == 0
         and q.stride(2) == k_cache.stride(3) == v_cache.stride(3) == 1
-        and k_cache.stride(2) % 8 == 0
-        and k_cache.stride(1) % 8 == 0
-        and k_cache.stride(0) % 8 == 0
+        and k_cache.stride(2) % per_load == 0
+        and k_cache.stride(1) % per_load == 0
+        and k_cache.stride(0) % per_load == 0
         and k_cache.data_ptr() % 16 == 0
         and indices.dtype == torch.int32
         and indices.stride(1) == 1
@@ -55,7 +66,8 @@ def sparse_paged_attention(
     """Write the attention of q over its selected K/V rows to out, as vLLM's qsa_sparse_paged_attention().
 
     :param q: the queries [rows, heads, HD] (BF16)
-    :param k_cache: the keys [blocks, page size, KV heads, HD] (a strided view of the paged cache)
+    :param k_cache: the keys [blocks, page size, KV heads, HD] (a strided view of the paged cache; BF16, or FP8
+        e4m3 with unit scales)
     :param v_cache: the values, like k_cache
     :param indices: the selected logical token positions of each row [rows, top-k] (int32, -1: none)
     :param block_table: the pages of each request [requests, pages] (int32)
@@ -68,7 +80,8 @@ def sparse_paged_attention(
     rows, heads, hd = q.shape
     kv_heads = k_cache.shape[2]
     group = heads // kv_heads
-    options = f"-DNSG={NSG} -DG={group} -DHD={hd} {BUILD_OPTIONS}".strip()
+    fp8 = (" -DFP8_HALF" if FP8_KEYS == "half" else " -DFP8") if k_cache.dtype in _FP8 else ""
+    options = f"-DNSG={NSG} -DG={group} -DHD={hd}{fp8} {BUILD_OPTIONS}".strip()
     k_id = ocl.kernel("qsa.cl", "qsa_sparse", options)
     local = NSG * 16
     ocl.launch(

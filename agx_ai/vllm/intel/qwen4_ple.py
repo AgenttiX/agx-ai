@@ -4,9 +4,15 @@
 
 The table of the PLE layer (~160M rows of 128 values, 41 GB in BF16) does not fit in the RAM of the ThinkPad L14
 next to the model; vLLM keeps it on the GPU or in pinned RAM. Each token reads only 16 rows of it (one per n-gram
-head), so this backend keeps it in its safetensors file and reads the rows of each step through a memory map: the
-page cache holds the rows in use, and the kernel can evict them. The ids go to the host (a small synchronization per
-step), the rows are gathered there and copied to the GPU.
+head), at hashed, random places, so this backend keeps it in its safetensors file and reads the rows of each step
+on the host: the ids go to the host (a small synchronization per step), the rows are read and copied to the GPU.
+
+The rows are read with direct I/O (``O_DIRECT``, one or two 512-byte sectors per 256-byte row) from a pool of threads
+into a direct-mapped cache of rows in the process (``AGX_QWEN4_PLE_CACHE_MIB``, 256 by default: ~1M rows, a 16k-token
+context needs ~0.26M). Through a memory map, as at first, each missing row cost a page fault that read 128 KiB
+(read-around) into the page cache, which Docker's memory limit counts: a replay of a 25k-token prompt took 48 s for
+its rows and filled 2.9 GiB of page cache; with direct I/O and 8 threads, 2.5 s and no page cache
+(vllm-l14/README.md). ``AGX_QWEN4_PLE_IO=mmap`` reads through the memory map (with ``MADV_RANDOM``) instead.
 
 The checkpoint is a view without the table's file in its index (vLLM would otherwise read all 41 GB at every start),
 and with that file linked as ``ple-table.safetensors`` (see quantize_qwen4_mtp_experts.py, ``--ple-file``). Selected
@@ -16,12 +22,11 @@ rows are zeros.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from pathlib import Path
-import re
-import struct
+import resource
+import time
 from typing import Any, ClassVar
 
 import numpy as np
@@ -31,48 +36,23 @@ from vllm.logger import init_logger
 from vllm.models.qwen4_exp.common.ngram_embedding import Qwen4ExpPLEEmbedding
 
 from . import ocl
+from .ple_table import TableFile
+
+_TORCH_DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
 
 logger: logging.Logger = init_logger(__name__)
 
 PLE_FILE = "ple-table.safetensors"
-_DTYPES = {"BF16": (np.uint16, torch.bfloat16), "F16": (np.uint16, torch.float16), "F32": (np.uint32, torch.float32)}
-
-
-def table_rows(path: Path, layer_index: int, embedding_dim: int) -> tuple[np.memmap, np.ndarray, torch.dtype]:
-    """The table of layer layer_index in a safetensors file as rows of one memory map.
-
-    :return: the rows of all tensors of the file [rows, embedding_dim] (in the order of the file), the first row of
-        each checkpoint shard i (``...layers.{layer_index}...ngram_embedding.shard_{i}.weight``), and the dtype
-    """
-    with path.open("rb") as f:
-        (n,) = struct.unpack("<Q", f.read(8))
-        header: dict[str, Any] = json.loads(f.read(n))
-    header.pop("__metadata__", None)
-    pattern = re.compile(rf"\.layers\.{layer_index}\..*ngram_embedding\.shard_(\d+)\.weight$")
-    shards: dict[int, dict[str, Any]] = {}
-    for name, info in header.items():
-        m = pattern.search(name)
-        if m:
-            shards[int(m.group(1))] = info
-    if not shards:
-        raise ValueError(f"{path} has no PLE table of layer {layer_index}")
-    dtypes = {info["dtype"] for info in shards.values()}
-    if len(dtypes) != 1 or (dtype := dtypes.pop()) not in _DTYPES:
-        raise ValueError(f"unsupported PLE table dtypes {dtypes} in {path}")
-    np_dtype, torch_dtype = _DTYPES[dtype]
-    row_bytes = embedding_dim * np.dtype(np_dtype).itemsize
-    # Every tensor of the file is a whole number of rows, so that the data section is one array of rows.
-    data_start = 8 + n
-    total = max(info["data_offsets"][1] for info in header.values())
-    if total % row_bytes or any(info["data_offsets"][0] % row_bytes for info in header.values()):
-        raise ValueError(f"the tensors of {path} are not whole rows of {embedding_dim} values")
-    rows = np.memmap(path, dtype=np_dtype, mode="r", offset=data_start, shape=(total // row_bytes, embedding_dim))
-    first = np.zeros(max(shards) + 1, dtype=np.int64)
-    for i, info in shards.items():
-        if info["shape"][1:] != [embedding_dim]:
-            raise ValueError(f"PLE shard {i} of {path} has the shape {info['shape']}")
-        first[i] = info["data_offsets"][0] // row_bytes
-    return rows, first, torch_dtype
+# "direct" (O_DIRECT reads into the row cache) or "mmap" (a memory map with MADV_RANDOM).
+IO_MODE: str = os.environ.get("AGX_QWEN4_PLE_IO", "direct")
+CACHE_MIB: int = int(os.environ.get("AGX_QWEN4_PLE_CACHE_MIB", "256"))
+THREADS: int = int(os.environ.get("AGX_QWEN4_PLE_THREADS", "8"))
+# Missing rows read by the calling thread alone; more are split between the threads (a decoding step of new text:
+# 16 rows in 0.4 ms instead of 0.8 ms one after the other).
+SERIAL_ROWS: int = int(os.environ.get("AGX_QWEN4_PLE_SERIAL_ROWS", "4"))
+# A directory for a trace of the lookups (for the measurements of the README): per call, the rows (.npy) and a line
+# of the times, the major page faults and the cache misses.
+TRACE_DIR: str = os.environ.get("AGX_QWEN4_PLE_TRACE", "")
 
 
 class Qwen4ExpPLEDiskEmbedding(Qwen4ExpPLEEmbedding):
@@ -90,14 +70,14 @@ class Qwen4ExpPLEDiskEmbedding(Qwen4ExpPLEEmbedding):
         self.shard_size: int = (self.org_vocab_size + split_parts - 1) // split_parts
         model = Path(get_current_vllm_config().model_config.model)
         path = Path(os.environ.get("AGX_QWEN4_PLE_FILE", str(model / PLE_FILE)))
-        self.rows: np.memmap | None = None
-        self.first: np.ndarray = np.zeros(0, dtype=np.int64)
-        self.table_dtype: torch.dtype = self.params_dtype
+        self.table: TableFile | None = None
         if path.exists():
-            self.rows, self.first, self.table_dtype = table_rows(path, layer_index, self.embedding_dim)
-            if len(self.first) != split_parts:
-                raise ValueError(f"{path}: {len(self.first)} PLE shards instead of {split_parts}")
-            logger.info("PLE table of layer %d read from %s (%d rows)", layer_index, path, len(self.rows))
+            self.table = TableFile(path, layer_index, self.embedding_dim, mode=IO_MODE, cache_mib=CACHE_MIB,
+                                   threads=THREADS, serial_rows=SERIAL_ROWS)
+            if len(self.table.first) != split_parts:
+                raise ValueError(f"{path}: {len(self.table.first)} PLE shards instead of {split_parts}")
+            logger.info("PLE table of layer %d read from %s (%d rows, %s)", layer_index, path, self.table.num_rows,
+                        f"direct I/O, a cache of {CACHE_MIB} MiB" if self.table.mode == "direct" else "memory map")
         else:
             logger.warning("No PLE table file %s: the n-gram embeddings are zeros", path)
 
@@ -116,14 +96,34 @@ class Qwen4ExpPLEDiskEmbedding(Qwen4ExpPLEEmbedding):
     def forward(self, input_: torch.Tensor) -> torch.Tensor:
         """The rows of input_ [T, H] (global row ids): [T, H, embedding_dim] in params_dtype on their device."""
         shape = (*input_.shape, self.embedding_dim)
-        if self.rows is None:
+        table = self.table
+        if table is None:
             return torch.zeros(shape, dtype=self.params_dtype, device=input_.device)
+        t0 = time.perf_counter()
         # Wait for the kernel of input_ first: with Level Zero's batched command lists, the copy alone read them
         # before they were written (out-of-range ids under the torch profiler).
         ocl.wait()
         ids = input_.cpu().numpy().reshape(-1)
-        if ids.size and (ids.min() < 0 or ids.max() >= len(self.first) * self.shard_size):
+        if ids.size and (ids.min() < 0 or ids.max() >= len(table.first) * self.shard_size):
             raise ValueError(f"PLE n-gram ids out of range: {ids.min()}..{ids.max()}")
-        rows = self.first[ids // self.shard_size] + ids % self.shard_size
-        host = torch.from_numpy(np.ascontiguousarray(self.rows[rows])).view(self.table_dtype)
+        rows = table.first[ids // self.shard_size] + ids % self.shard_size
+        t1 = time.perf_counter()
+        faults = resource.getrusage(resource.RUSAGE_SELF).ru_majflt if TRACE_DIR else 0
+        gathered = table.read(rows)
+        t2 = time.perf_counter()
+        if TRACE_DIR:
+            faults = resource.getrusage(resource.RUSAGE_SELF).ru_majflt - faults
+            self._trace(rows, t1 - t0, t2 - t1, faults, table.misses)
+        host = torch.from_numpy(gathered).view(_TORCH_DTYPES[table.dtype])
         return host.to(input_.device).to(self.params_dtype).view(shape)
+
+    def _trace(self, rows: np.ndarray, wait_s: float, gather_s: float, faults: int, misses: int) -> None:
+        """Append the rows of a call and its times to the trace directory."""
+        trace = Path(TRACE_DIR)
+        n = getattr(self, "_trace_calls", 0)
+        self._trace_calls: int = n + 1
+        if n == 0:
+            trace.mkdir(parents=True, exist_ok=True)
+        np.save(trace / f"{n:07d}.npy", rows.astype(np.int64))
+        with (trace / "calls.tsv").open("a") as f:
+            f.write(f"{n}\t{len(rows)}\t{wait_s * 1e3:.3f}\t{gather_s * 1e3:.3f}\t{faults}\t{misses}\n")

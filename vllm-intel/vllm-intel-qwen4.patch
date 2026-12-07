@@ -1,6 +1,6 @@
 diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/linear/__init__.py
 --- a/model_executor/kernels/linear/__init__.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/model_executor/kernels/linear/__init__.py	2026-12-05 17:32:59.740667644 +0200
++++ b/model_executor/kernels/linear/__init__.py	2026-12-07 05:44:11.136656834 +0200
 @@ -66,6 +66,7 @@
      XPUW4A8IntLinearKernel,
      XPUwNa16LinearKernel,
@@ -20,7 +20,7 @@ diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/l
      ],
 diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor/layers/fused_moe/oracle/int_wna16.py
 --- a/model_executor/layers/fused_moe/oracle/int_wna16.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/model_executor/layers/fused_moe/oracle/int_wna16.py	2026-12-05 17:33:21.215401036 +0200
++++ b/model_executor/layers/fused_moe/oracle/int_wna16.py	2026-12-07 05:44:11.137044359 +0200
 @@ -88,6 +88,8 @@
      # Int8 activations per 32 values (kInt8Dynamic32Sym) for up to 64 tokens.
      RDNA3_INT4_INT8 = "RDNA3_INT4_INT8"
@@ -88,7 +88,7 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
          from vllm.model_executor.layers.quantization.utils.humming import (
 diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
 --- a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py	2026-12-06 18:11:44.664913460 +0200
++++ b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py	2026-12-07 05:44:11.137500006 +0200
 @@ -2201,6 +2201,36 @@
  
          assert isinstance(attn_metadata, GDNAttentionMetadata)
@@ -128,7 +128,7 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
              and attn_metadata.spec_sequence_masks is None
 diff -ruN a/model_executor/layers/utils.py b/model_executor/layers/utils.py
 --- a/model_executor/layers/utils.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/model_executor/layers/utils.py	2026-12-06 01:30:31.973241151 +0200
++++ b/model_executor/layers/utils.py	2026-12-07 05:44:11.137791630 +0200
 @@ -937,6 +937,12 @@
          return rocm_unquantized_gemm
      elif current_platform.is_cpu():
@@ -144,7 +144,7 @@ diff -ruN a/model_executor/layers/utils.py b/model_executor/layers/utils.py
  
 diff -ruN a/model_executor/utils.py b/model_executor/utils.py
 --- a/model_executor/utils.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/model_executor/utils.py	2026-12-05 17:51:45.380223824 +0200
++++ b/model_executor/utils.py	2026-12-07 05:44:11.137878927 +0200
 @@ -114,7 +114,19 @@
          flat = src.reshape(-1).view(torch.uint8)
          flat[:: mmap.PAGESIZE].sum()
@@ -181,7 +181,7 @@ diff -ruN a/model_executor/utils.py b/model_executor/utils.py
      span = _extent(new)
 diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
 --- a/models/qwen4_exp/amd/ops/qsa.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/models/qwen4_exp/amd/ops/qsa.py	2026-12-05 18:42:21.325291340 +0200
++++ b/models/qwen4_exp/amd/ops/qsa.py	2026-12-07 05:44:11.138005121 +0200
 @@ -13,7 +13,14 @@
  from vllm import _custom_ops as ops
  from vllm._aiter_ops import rocm_aiter_ops
@@ -263,7 +263,7 @@ diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
      if compress_ratio <= 0:
 diff -ruN a/models/qwen4_exp/amd/ple_layer.py b/models/qwen4_exp/amd/ple_layer.py
 --- a/models/qwen4_exp/amd/ple_layer.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/models/qwen4_exp/amd/ple_layer.py	2026-12-05 17:34:08.951714276 +0200
++++ b/models/qwen4_exp/amd/ple_layer.py	2026-12-07 05:44:11.138160197 +0200
 @@ -26,7 +26,8 @@
      QuantizationConfig,
  )
@@ -302,7 +302,7 @@ diff -ruN a/models/qwen4_exp/amd/ple_layer.py b/models/qwen4_exp/amd/ple_layer.p
              "Initialized AMD PLE embedding %s: "
 diff -ruN a/models/qwen4_exp/amd/qsa.py b/models/qwen4_exp/amd/qsa.py
 --- a/models/qwen4_exp/amd/qsa.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/models/qwen4_exp/amd/qsa.py	2026-12-06 17:55:43.270270257 +0200
++++ b/models/qwen4_exp/amd/qsa.py	2026-12-07 05:44:11.138263013 +0200
 @@ -499,6 +499,22 @@
                  "not yet ported here). Use bf16 KV caches or unit scales."
              )
@@ -328,7 +328,7 @@ diff -ruN a/models/qwen4_exp/amd/qsa.py b/models/qwen4_exp/amd/qsa.py
          qsa_sparse_paged_attention(
 diff -ruN a/models/qwen4_exp/__init__.py b/models/qwen4_exp/__init__.py
 --- a/models/qwen4_exp/__init__.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/models/qwen4_exp/__init__.py	2026-12-05 17:33:58.649793073 +0200
++++ b/models/qwen4_exp/__init__.py	2026-12-07 05:44:11.138325697 +0200
 @@ -27,9 +27,11 @@
      }:
          from vllm.platforms import current_platform
@@ -343,9 +343,32 @@ diff -ruN a/models/qwen4_exp/__init__.py b/models/qwen4_exp/__init__.py
              from .amd.model import (
                  Qwen4ExpForCausalLM,
                  Qwen4ExpForConditionalGeneration,
+diff -ruN a/renderers/hf.py b/renderers/hf.py
+--- a/renderers/hf.py	2026-12-05 08:12:40.000000000 +0200
++++ b/renderers/hf.py	2026-12-07 14:54:05.610048797 +0200
+@@ -57,7 +57,7 @@
+     get_chat_template_fallback_path,
+     get_chat_template_override_path,
+ )
+-from vllm.transformers_utils.processor import cached_get_processor
++from vllm.transformers_utils.processor import get_processor  # agx-ai patch (vllm-intel): not cached
+ from vllm.utils.async_utils import make_async
+ from vllm.utils.func_utils import supports_kw
+ 
+@@ -289,7 +289,9 @@
+     from transformers import ProcessorMixin, PythonBackend, TokenizersBackend
+ 
+     try:
+-        processor = cached_get_processor(
++        # agx-ai patch (vllm-intel): not cached, as only its chat template is kept (the processor took ~0.1 GiB in
++        # the API server for the rest of its life; the multimodal processing loads its own).
++        processor = get_processor(
+             tokenizer.name_or_path,
+             processor_cls=(PythonBackend, TokenizersBackend, ProcessorMixin),
+             revision=revision,
 diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_attn.py
 --- a/v1/attention/backends/triton_attn.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/v1/attention/backends/triton_attn.py	2026-12-05 17:32:59.742045685 +0200
++++ b/v1/attention/backends/triton_attn.py	2026-12-07 05:44:11.138381050 +0200
 @@ -312,6 +312,17 @@
          pass
  
@@ -384,7 +407,7 @@ diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_
  
 diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/triton_unified_attention.py
 --- a/v1/attention/ops/triton_unified_attention.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/v1/attention/ops/triton_unified_attention.py	2026-12-05 17:32:59.742209870 +0200
++++ b/v1/attention/ops/triton_unified_attention.py	2026-12-07 05:44:11.138485330 +0200
 @@ -1089,6 +1089,50 @@
      if sinks is not None:
          assert sinks.shape[0] == q.shape[1], "Sinks must be num_query_heads size"

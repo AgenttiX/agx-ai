@@ -1305,6 +1305,11 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
 - **Docker's memory limit counts page cache**: a model that memory-maps a large file (Qwen4's 39 GiB PLE table) needs
   free page cache under the limit, or every token reads from the SSD (Qwen4: 0.1 t/s with its vision tower at the
   limit; once it fit, still edits 1.4 vs. 6.8 t/s, so text only).
+- **Random rows of a table on the SSD: direct I/O, not a memory map** (2026-12-07, replayed, server pending): Qwen4's
+  PLE layer reads 16 hashed rows of 256 bytes per token from its 41 GB table. Through a memory map, each missing row
+  read 128 KiB (the device's read-ahead) into the page cache, one fault at a time: 1.9 ms per prompt token and the
+  page cache at the container's limit. `O_DIRECT` reads of 512-byte sectors from 8 threads into a row cache in the
+  process: 0.1 ms per token, no page cache ([`../vllm-l14`](../vllm-l14/README.md#the-n-gram-table-on-the-ssd)).
 - **The SYCL runtime keeps PyTorch's decompressed kernel images** (~1.76 GiB of `libtorch_xpu.so`, private heap, for
   the life of the process). [`../vllm-intel/sycl_image_cache.c`](../vllm-intel/sycl_image_cache.c), preloaded, keeps
   them as memory-mapped cache files with only the device's members (`generic_ir` on Meteor Lake): the engine core

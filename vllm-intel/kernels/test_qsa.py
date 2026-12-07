@@ -1,6 +1,7 @@
 """Checks qsa.cl (vllm.agx_intel.xpu_qsa) against a PyTorch reference and times it.
 
-Run in the vllm-intel image with the GPU: python test_qsa.py [ROWS ...]
+Run in the vllm-intel image with the GPU: python test_qsa.py [--fp8] [ROWS ...]
+(--fp8: the cache in FP8 e4m3, as with kv-cache-dtype fp8; the reference reads the same rounded values.)
 The shapes are Qwen4-35B-A3B's: 16 query heads, 2 KV heads, head dimension 256, a selection of 2048 tokens.
 """
 
@@ -13,6 +14,7 @@ import torch
 xpu_qsa = importlib.import_module("vllm.agx_intel.xpu_qsa")
 ocl = importlib.import_module("vllm.agx_intel.ocl")
 HEADS, KV_HEADS, HD, TOPK, PAGE = 16, 2, 256, 2048, 16
+FP8 = "--fp8" in sys.argv
 
 
 def reference(q, k_cache, v_cache, indices, block_table, token_to_req):
@@ -24,7 +26,7 @@ def reference(q, k_cache, v_cache, indices, block_table, token_to_req):
         if not sel.numel():
             continue
         pages = block_table[token_to_req[r], sel // PAGE].long()
-        k = k_cache[pages, sel % PAGE].float()  # [n, KV_HEADS, HD]
+        k = k_cache[pages, sel % PAGE].float()  # [n, KV_HEADS, HD] (FP8: converted by PyTorch)
         v = v_cache[pages, sel % PAGE].float()
         for h in range(HEADS):
             s = (k[:, h // group] @ q[r, h].float()) * HD**-0.5
@@ -36,7 +38,8 @@ def case(rows, ctx, causal):
     """Random queries and a paged cache of ctx tokens; causal: each row selects the tokens up to its position."""
     pages = (ctx + PAGE - 1) // PAGE
     nb = pages + 5
-    kv_cache = (torch.randn(nb, KV_HEADS, PAGE, 2 * HD, device="xpu")).to(torch.bfloat16)
+    dtype = torch.float8_e4m3fn if FP8 else torch.bfloat16
+    kv_cache = (torch.randn(nb, KV_HEADS, PAGE, 2 * HD, device="xpu")).to(dtype)
     k_cache, v_cache = kv_cache.transpose(1, 2).split(HD, dim=-1)
     q = torch.randn(rows, HEADS, HD, device="xpu").to(torch.bfloat16)
     block_table = torch.randperm(nb, device="xpu")[:pages].to(torch.int32)[None]
@@ -64,7 +67,7 @@ def main():
         err = ((out.float() - ref).norm() / ref.norm()).item()
         print(f"rows {rows} ctx {ctx} causal {causal}: rel err {err:.4f}")
         assert err < 0.01, err
-    for rows in [int(a) for a in sys.argv[1:]] or [2048, 1]:
+    for rows in [int(a) for a in sys.argv[1:] if a != "--fp8"] or [2048, 1]:
         args = case(rows, max(rows, 2048), True)
         out = torch.empty_like(args[0])
         xpu_qsa.sparse_paged_attention(*args, out)

@@ -40,7 +40,7 @@ thread and run-time specialization by build options (`-DD=512 ...`) without a de
 | [`moe.cl`](kernels/moe.cl) | [`xpu_moe.py`](../agx_ai/vllm/intel/xpu_moe.py) | vllm-xpu-kernels' MoE | The compressed-tensors int4 experts as loaded (no repack), the activations quantized in the matching permuted order. Decode: 3 launches (~57 GB/s for Gemma 4 26B-A4B's experts); prefill: a counting sort by expert and two GEMMs (2.3-2.5 TOPS of DP4A at 2048 tokens) |
 | [`attn.cl`](kernels/attn.cl) | [`xpu_attn.py`](../agx_ai/vllm/intel/xpu_attn.py) | Triton's unified attention (`TRITON_ATTN`) | Paged flash attention from an FP16 or int8 per-token-head cache (DP4A for Q K^T), sliding windows, Gemma 4's bidirectional image ranges, split keys for decoding (38-59 GB/s of K/V for one token) |
 | [`gdn.cl`](kernels/gdn.cl) | [`xpu_gdn.py`](../agx_ai/vllm/intel/xpu_gdn.py) | FLA's Triton kernels | The Gated DeltaNet recurrence token by token in FP32 registers, prefill and decoding (~8000 tokens/s for Qwen3.6's 30 layers vs. ~120), with the conv1d update fused when decoding. FP16 or (`-DBF16`, Qwen4) BF16 activations |
-| [`qsa.cl`](kernels/qsa.cl) | [`xpu_qsa.py`](../agx_ai/vllm/intel/xpu_qsa.py) | Qwen4's Triton QSA kernel (`qwen4_exp/amd/ops/qsa.py`) | Qwen4's sparse attention over the 2048 tokens that its indexer selects, from the paged BF16 cache: a work-group per query row and KV head, the 8 query heads of the group scored together, online softmax. 2048 rows: 77 ms per layer vs. ~6400 ms (Triton's `tl.dot` as FMA loops); one row: 1.2 vs. ~4 ms |
+| [`qsa.cl`](kernels/qsa.cl) | [`xpu_qsa.py`](../agx_ai/vllm/intel/xpu_qsa.py) | Qwen4's Triton QSA kernel (`qwen4_exp/amd/ops/qsa.py`) | Qwen4's sparse attention over the 2048 tokens that its indexer selects, from the paged BF16 cache: a work-group per query row and KV head, the 8 query heads of the group scored together, online softmax. 2048 rows: 77 ms per layer vs. ~6400 ms (Triton's `tl.dot` as FMA loops); one row: 1.2 vs. ~4 ms. Also an FP8 e4m3 cache (`kv-cache-dtype: fp8`, `-DFP8`; keys converted via `half2`, `VLLM_XPU_OCL_QSA_FP8_KEYS`) |
 | [`dense.cl`](kernels/dense.cl) | [`xpu_dense.py`](../agx_ai/vllm/intel/xpu_dense.py) | oneDNN's BF16/FP16 GEMM for 1-4 rows | The unquantized BF16 linear layers of Qwen4 when decoding: oneDNN read their weights at ~4.5 GB/s |
 
 Each module has a switch (`VLLM_XPU_W4A8`, `VLLM_XPU_OCL_ATTN`, `VLLM_XPU_OCL_GDN`, `VLLM_XPU_OCL_QSA`,
@@ -102,7 +102,11 @@ has the hooks of `vllm-intel.patch` rebased onto the nightly and:
 - `models/qwen4_exp`: the ROCm ("amd") implementation of Qwen4 on XPU (Triton and PyTorch; the CUDA one needs
   FlashInfer and DeepGEMM), with the PLE n-gram table memory-mapped from its checkpoint file
   ([`qwen4_ple.py`](../agx_ai/vllm/intel/qwen4_ple.py)) instead of 41 GB of pinned RAM, and `qsa.cl` for the QSA
-  sparse attention.
+  sparse attention. The rows are read with direct I/O into a row cache
+  ([`ple_table.py`](../agx_ai/vllm/intel/ple_table.py); `AGX_QWEN4_PLE_IO=mmap` for the memory map,
+  `AGX_QWEN4_PLE_CACHE_MIB` 256, `AGX_QWEN4_PLE_THREADS` 8, `AGX_QWEN4_PLE_TRACE` a directory for a trace of the
+  lookups; [`../vllm-l14`](../vllm-l14/README.md#the-n-gram-table-on-the-ssd)).
+- `renderers/hf.py`: the HF processor loaded uncached to read its chat template, not kept in the API server.
 - `model_executor/layers/utils.py`: `dense.cl` for the unquantized linear layers with 1-4 rows.
 - `mamba/gdn/qwen_gdn_linear_attn.py`: `gdn.cl` also for BF16 models (only when `beta_scale` is 1).
 

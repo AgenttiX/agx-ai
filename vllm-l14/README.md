@@ -209,6 +209,78 @@ Xe-LPG variants) and memory-maps the files, so their pages are reclaimable page 
 SYCL cache (`SYCL_CACHE_PERSISTENT`) did not save memory. Not pursued: the API server's ~0.2 GiB of the processor and
 the driver (it runs no GPU work, but vLLM initializes the device there).
 
+## Further optimizations of Qwen4-35B-A3B (2026-12-07, prepared; the server benchmarks are pending)
+
+Implemented and unit-tested without the server (the computer was in use); the server benchmarks, the quality check
+of the FP8 cache and the profile are still to do.
+
+### The n-gram table on the SSD
+
+The PLE layer (one, layer 1) reads 16 rows of 256 bytes per token (one per n-gram head: 2- and 3-grams, 8 heads
+each), at hashed, random places of the 41 GB table. Through the memory map, each missing row was a page fault that
+read 128 KiB (the read-ahead of the device) into the page cache, one fault at a time. A replay of the lookups of
+real text ([`ple_replay.py`](ple_replay.py): the n-gram ids computed on the CPU as by the model's Triton kernel, a
+cold page cache, the container limited to 3.5 GB as the server leaves) with argparse.py and graphlib.py as a
+24.7k-token prompt in chunks of 2048 tokens, and then graphlib.py again as 2500 decoding steps (like an edit):
+
+| Reading the rows | Prompt: time (rows per second as tokens) | Decoding step: mean / 99 % | Page cache |
+|---|---|---|---|
+| The memory map (until now) | 47.9 s (516 tokens/s) | 0.39 / 4.4 ms | 2877 MiB (the limit) |
+| The memory map with `MADV_RANDOM` | 13.8 s (1785 tokens/s) | 0.08 / 1.3 ms | 740 MiB |
+| `pread` from 16 threads | 1.9 s (13226 tokens/s) | 0.30 / 0.40 ms | 740 MiB |
+| `O_DIRECT` from 8 threads, no cache | 3.7 s (6669 tokens/s) | 0.40 / 0.54 ms | 72 MiB |
+| **`O_DIRECT` from 8 threads with a 512 MiB row cache** | 2.6 s (9698 tokens/s) | 0.06 / 0.50 ms | 72 MiB |
+
+The server processed this kind of prompt at ~200 tokens/s, ~5 ms per token, of which the rows took ~1.9 ms: with
+direct I/O, ~0.1 ms, so prompts should get ~1.6 times as fast. The page cache that the rows no longer take
+(0.7-2.9 GiB) is left to the rest of the container, which may also remove the slowdown of the vision tower (to be
+measured).
+[`ple_table.py`](../agx_ai/vllm/intel/ple_table.py) now reads the rows with direct I/O (512-byte sectors) into a
+direct-mapped cache of 256 MiB (~1M rows; a 16k-token context needs ~0.26M) in the engine
+core; `AGX_QWEN4_PLE_IO=mmap` restores the memory map (with `MADV_RANDOM`). Overlapping the reads with the GPU (the
+model's prefetch hooks) would save at most the remaining ~0.1 ms per token, so it was not done.
+
+A smaller table (int8 or int4 rows) does not pay with direct I/O: a missing row costs one 512-byte read either way,
+and the row cache already holds several times the rows of a full context. Not done.
+
+### An FP8 KV cache for the QSA layers
+
+The model supports `kv-cache-dtype: fp8` (e4m3 bytes with unit scales) on its ROCm path: half of the 20 KiB per
+token of the BF16 cache of the 10 QSA layers. vLLM's XPU cache writer stores it exactly as PyTorch's cast, and
+[`qsa.cl`](../vllm-intel/kernels/qsa.cl) now reads it (`test_qsa.py --fp8`: the same error against the reference as
+BF16). Converting the keys by bit operations to `half2` was faster than a table in local memory:
+
+| `qsa.cl` per layer | Decoding (1 row, 2048 keys) | Prefill (2048 rows) |
+|---|---|---|
+| BF16 | 1.37 ms | 82 ms |
+| FP8, keys via `half2` (the default) | 1.27-1.31 ms | 86-94 ms |
+| FP8, keys via a table in local memory | 1.31-1.52 ms | 97-113 ms |
+
+Pending: the quality check (`quality_http.py` against BF16) and the context it buys. The RAM that the PLE rows no
+longer take may also allow a longer context with the BF16 cache.
+
+### The API server
+
+The API server (~1 GiB) runs no GPU work. In the image, `import torch` alone takes 253 MiB of anonymous memory (97
+MiB of it the static initialization of `libtorch_xpu.so`), `vllm.config` 296 MiB more, the API server's modules 200
+MiB more; the Level Zero device initialization only 12 MiB. These are imports. The renderer kept the HF processor
+loaded only to read its chat template; [`vllm-intel-qwen4.patch`](../vllm-intel/vllm-intel-qwen4.patch) now loads it
+uncached (~0.1 GiB expected; to be measured).
+
+### MTP
+
+The bug (garbage for the requests whose recurrent-state slots were assigned in descending order) is not in the Gated
+DeltaNet spec-decode ops: the recurrent update and the conv1d update give bit-identical results with the slots
+ascending or descending ([`test_spec_order.py`](../vllm-intel/kernels/test_spec_order.py)), and the PLE layer's
+convolution takes one slot per request. Next, with the server: dump the hidden states of a failing request per
+layer with and without MTP and find the first layer that differs.
+
+### Kernel launches
+
+At ~40 us per launch, a decoding step of ~94 ms is dominated by launches. Pending: a torch profiler trace of
+decoding steps (`profiler-config: {"profiler": "torch", "torch_profiler_dir": ...}`) to count the kernels per
+layer and find the small ones worth fusing (the hyper-connections' mixing, the norms, the PLE gate).
+
 ## Quality
 
 [`quality_http.py`](../agx_ai/benchmark/README.md) retrieval at 8k and 32k tokens (44 questions each, the top 20

@@ -7,6 +7,8 @@
 // one key against the G query heads of the KV head (the queries in local memory), the scores go to local memory,
 // and then each subgroup accumulates P x V for its HD / NSG dimensions of the G heads with an online softmax. Tiles
 // without valid keys (the causal part of a prefill selection that is not yet filled) are skipped.
+//
+// -DFP8: the cache holds FP8 e4m3 bytes (kv-cache-dtype fp8, unit scales, as the ROCm path requires) instead of BF16.
 
 #define SG 16
 #ifndef NSG
@@ -22,13 +24,38 @@
 #define DPL (HD / NSG / SG)  // V dimensions per lane
 
 inline float bf16(const ushort u) { return as_float((uint)u << 16); }
+// FP8 e4m3 (no NaNs from vLLM's saturating cast) to float, with its subnormals (exponent 0).
+inline float fp8(const uint b) {
+  const uint e = (b >> 3) & 15u, mnt = b & 7u;
+  const float v = e ? as_float(((e + 120u) << 23) | (mnt << 20)) : (float)mnt * 0.001953125f;
+  return (b & 0x80u) ? -v : v;
+}
+#ifdef FP8_HALF
+#pragma OPENCL EXTENSION cl_khr_fp16 : enable
+// Two FP8 e4m3 bytes (the low 16 bits of w) as the halves of a half2 with the same bits, 2^-8 times their value: the
+// keys only (the queries are scaled by 2^8 instead); V is converted by the table.
+inline float2 fp8x2(const uint w) {
+  return convert_float2(
+      as_half2(((w & 0x7Fu) << 7) | ((w & 0x80u) << 8) | ((w & 0x7F00u) << 15) | ((w & 0x8000u) << 16)));
+}
+#define FP8
+#endif
+#ifdef FP8
+typedef uchar kv_t;
+#define KV(x) lut[x]  // the conversion by a table in local memory
+#define KV_PER_LOAD 16
+#else
+typedef ushort kv_t;
+#define KV(x) bf16(x)
+#define KV_PER_LOAD 8
+#endif
 inline ushort to_bf16(const float f) {
   const uint u = as_uint(f);
   return (ushort)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
 }
 
 __attribute__((intel_reqd_sub_group_size(SG)))
-__kernel void qsa_sparse(const __global ushort* q, const __global ushort* kc, const __global ushort* vc,
+__kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, const __global kv_t* vc,
                          const __global int* indices, const __global int* block_table,
                          const __global int* token_to_req, __global ushort* out, int q_row, int q_head,
                          int k_block, int k_token, int k_head, int v_block, int v_token, int v_head,
@@ -40,12 +67,20 @@ __kernel void qsa_sparse(const __global ushort* q, const __global ushort* kc, co
   __local float S[G][TILE];     // scores, then probabilities
   __local long vrow[TILE];      // the V row of each key of the tile (-1: invalid)
   __local int any_valid[NSG];
+#ifdef FP8
+  __local float lut[256];
+  for (int i = get_local_id(0); i < 256; i += TILE) lut[i] = fp8(i);
+#endif
 
   const int req = token_to_req[row];
   const bool req_ok = req >= 0 && req < num_reqs;
   for (int i = lid; i < G * HD; i += TILE) {
     const int h = i / HD, d = i % HD;
-    qs[h][d] = bf16(q[(long)row * q_row + (kvh * G + h) * q_head + d]);
+    qs[h][d] = bf16(q[(long)row * q_row + (kvh * G + h) * q_head + d])
+#ifdef FP8_HALF
+               * 256.0f
+#endif
+        ;
   }
   float m[G], l[G], acc[G][DPL];
   __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) {
@@ -69,15 +104,30 @@ __kernel void qsa_sparse(const __global ushort* q, const __global ushort* kc, co
     if (valid) {
       const long off = tok % page_size;
       const __global uint4* kp = (const __global uint4*)(kc + (long)phys * k_block + off * k_token + (long)kvh * k_head);
-      for (int c = 0; c < HD / 8; c++) {
+      for (int c = 0; c < HD / KV_PER_LOAD; c++) {
         const uint4 v = kp[c];
+#ifdef FP8
+        const uint w[4] = {v.x, v.y, v.z, v.w};
+        float k8[16];
+#ifdef FP8_HALF
+        __attribute__((opencl_unroll_hint)) for (int i = 0; i < 8; i++) {
+          const float2 f = fp8x2(w[i / 2] >> (16 * (i % 2)));
+          k8[2 * i] = f.x;
+          k8[2 * i + 1] = f.y;
+        }
+#else
+        __attribute__((opencl_unroll_hint)) for (int i = 0; i < 16; i++) k8[i] = lut[(w[i / 4] >> (8 * (i % 4))) & 0xFFu];
+#endif
+#else
         const float k8[8] = {as_float(v.x << 16), as_float(v.x & 0xFFFF0000u), as_float(v.y << 16),
                              as_float(v.y & 0xFFFF0000u), as_float(v.z << 16), as_float(v.z & 0xFFFF0000u),
                              as_float(v.w << 16), as_float(v.w & 0xFFFF0000u)};
+#endif
         __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) {
-          const __local float* qp = &qs[h][c * 8];
-          s[h] += qp[0] * k8[0] + qp[1] * k8[1] + qp[2] * k8[2] + qp[3] * k8[3] + qp[4] * k8[4] + qp[5] * k8[5] +
-                  qp[6] * k8[6] + qp[7] * k8[7];
+          const __local float* qp = &qs[h][c * KV_PER_LOAD];
+          float d = 0.0f;
+          __attribute__((opencl_unroll_hint)) for (int i = 0; i < KV_PER_LOAD; i++) d += qp[i] * k8[i];
+          s[h] += d;
         }
       }
       vrow[lid] = (long)phys * v_block + off * v_token + (long)kvh * v_head;
@@ -113,7 +163,7 @@ __kernel void qsa_sparse(const __global ushort* q, const __global ushort* kc, co
         const long vr = vrow[i];
         if (vr < 0) continue;
         float v[DPL];
-        __attribute__((opencl_unroll_hint)) for (int j = 0; j < DPL; j++) v[j] = bf16(vc[vr + d0 + j]);
+        __attribute__((opencl_unroll_hint)) for (int j = 0; j < DPL; j++) v[j] = KV(vc[vr + d0 + j]);
         __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) {
           const float p = S[h][i];
           l[h] += p;
