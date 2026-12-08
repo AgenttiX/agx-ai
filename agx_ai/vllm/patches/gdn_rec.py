@@ -8,6 +8,11 @@ autotuning them took ~12 min on the first start). Opt-in with VLLM_GDN_RECURRENT
 ChunkGatedDeltaRule (model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py) calls it for the cases it supports
 (fp16, head sizes 128, varlen batch, q and k already normalized) and falls back to FLA otherwise. Compiled on first
 use with torch's JIT extension loader (cached in TORCH_EXTENSIONS_DIR).
+
+It also emits vLLM's internal prefill checkpoints (the state after a given number of tokens of each sequence), which
+FlashInfer's GDN prefill does on Hopper and newer GPUs: with prefix caching (mamba_cache_mode 'align'), the scheduler
+otherwise ends a prefill chunk at the last block boundary before the end of the prompt, which costs a chunk more for
+about half of all prompt lengths (CHECKPOINTS; ../../../vllm/vllm.patch, qwen_gdn_linear_attn.py).
 """
 
 import logging
@@ -23,6 +28,8 @@ logger: logging.Logger = init_logger(__name__)
 ENABLED = os.environ.get("VLLM_GDN_RECURRENT_PREFILL", "0") == "1"
 # Value columns of the state per thread block (16 or 32)
 VB = int(os.environ.get("VLLM_GDN_RECURRENT_PREFILL_VB", "32"))
+# The internal prefill checkpoints (see above); 0 for the split prefill of vLLM.
+CHECKPOINTS = ENABLED and os.environ.get("VLLM_GDN_RECURRENT_PREFILL_CHECKPOINTS", "1") == "1"
 
 _ext = None
 _logged = False
@@ -65,8 +72,13 @@ def supported(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, initial_state: 
 
 def chunk_gated_delta_rule(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.Tensor, beta: torch.Tensor,
                            initial_state: torch.Tensor, cu_seqlens: torch.Tensor, scale: float | None = None,
-                           core_attn_out: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-    """(o [1, T, HV, V], final states [N, HV, V, K] fp32) like FLA's chunk_gated_delta_rule."""
+                           core_attn_out: torch.Tensor | None = None, checkpoint_offsets: torch.Tensor | None = None,
+                           state_checkpoints: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    """(o [1, T, HV, V], final states [N, HV, V, K] fp32) like FLA's chunk_gated_delta_rule.
+
+    With checkpoint_offsets (int32 [N], 0 for none), the state after that many tokens of each sequence also goes into
+    state_checkpoints ([>= N, HV, V, K] fp32).
+    """
     global _logged
     if not _logged:
         logger.info("Using the recurrent Gated DeltaNet prefill kernel (gdn_rec)")
@@ -87,9 +99,13 @@ def chunk_gated_delta_rule(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g:
         o, in_place = torch.empty((1, T, HV, V), dtype=v.dtype, device=v.device), False
     h0 = initial_state.float().contiguous()
     ht = torch.empty_like(h0)
+    if checkpoint_offsets is not None:
+        assert state_checkpoints is not None
+        assert state_checkpoints.dtype == torch.float32
+        checkpoint_offsets = checkpoint_offsets.to(torch.int32).contiguous()
     _load().gdn_rec(q3, k3, v3, g.reshape(T, HV).float().contiguous(), beta.reshape(T, HV).float().contiguous(), h0,
                     ht, o, cu_seqlens.to(torch.int32), float(scale if scale is not None else q.shape[-1] ** -0.5),
-                    VB)
+                    VB, checkpoint_offsets, state_checkpoints if checkpoint_offsets is not None else None)
     if core_attn_out is not None and not in_place:
         core_attn_out.reshape(-1)[: o.numel()].copy_(o.reshape(-1))
     return o, ht

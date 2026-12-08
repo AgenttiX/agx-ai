@@ -1203,7 +1203,9 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   - **Windows caps the pinned RAM of the WSL 2 VM at ~15 GiB** (15 GiB pinned, 16 GiB failed, with 24 GB in the VM):
     less than Qwen4's int4 experts (16.9 GiB). `VLLM_UVA_PIN_MAX_GB=13.5` leaves the last layers' experts (9 of 40)
     in pageable RAM; decode computes them on the CPU like the pinned ones, and prefill copies them to the GPU in groups
-    of 32 experts (pageable copies are synchronous, so they are not overlapped).
+    of 32 experts. A pageable copy blocks the host thread, but the GEMMs it queued before keep the GPU busy, so a side
+    stream copies the next group meanwhile (2026-12-08): half of the pageable copies (1.0 of 2.0 s in a 4352-token
+    prefill) ran under the GEMMs, ~4 % of the prefill, within the benchmarks' variation.
   - **Quantize what runs as a plain FP16 GEMM on a GPU without tensor cores**: the hyper-connection projections in
     BF16 took ~12 % of a prefill through cuBLAS (0.4 TFLOPS); in int4 on the dp4a kernel, prompts 1.25 times as fast,
     chat 14.5 instead of 11.2-13.6 t/s and 570 MiB less VRAM, which went to the KV cache (106496 instead of 32768
@@ -1211,8 +1213,28 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     the retrieval score the same.
   - **The Gated DeltaNet prefill as a recurrence on Turing too** (`VLLM_GDN_RECURRENT_PREFILL=1`): pp 4096 150 vs. 134
     t/s, 166 MiB less VRAM at the peak and ready after 416 instead of 683 s against FLA's chunked kernels.
-  - **Smaller prefill chunks did not lower the VRAM peak** here: chunks of 1024 tokens peaked at 3837-3891 MiB, 2048 at
-    3509-3699 MiB, so the chunks stay at 2048 (also faster, as each chunk copies all experts).
+  - **With prefix caching, hybrid models end prefill chunks at the KV cache's block boundaries** (2026-12-07):
+    `mamba_cache_mode` 'align' floors each chunk's end to a block (1088 tokens for Qwen4 here), so
+    max-num-batched-tokens 2048 gave chunks of 1088 (and 1024 gave chunks of 1024 and 64, re-aligning at each block,
+    which peaked higher). Set max-num-batched-tokens to a multiple of the block size
+    (`Setting attention block size to N tokens` in the log): 2176 (2 blocks) made prompts 15-30 % faster at 4096
+    tokens and 28-43 % at 16k, with the same VRAM peak; 3264 (3 blocks) was not faster at 16k and peaked 80 MiB
+    higher.
+  - **Let the recurrent prefill emit vLLM's internal checkpoints** (2026-12-08): the scheduler also ends a chunk at the
+    last block boundary before the end of the prompt, to cache the recurrent state there, unless every Mamba layer can
+    emit that state from within a chunk (in v0.34 only FlashInfer's GDN prefill, Hopper+). The recurrent kernel
+    (`VLLM_GDN_RECURRENT_PREFILL=1`) steps through the tokens anyway, so writing the state once more at an offset was
+    a few lines; vLLM's `MambaPrefillCheckpointExporter` stores it with the convolution windows. A 4096-token prompt
+    then takes 2 instead of 3 chunks: pp 4096 +16 % on the T550, where each chunk copies all experts. Allocate such
+    buffers from PyTorch, not from vLLM's workspace during the warmup: that kept ~490 MiB more VRAM after the warmup.
+  - **Where a decode step goes with the experts on the CPU** (2026-12-08, torch profiler, natural text): 45-80 ms
+    per step, of which the GPU waits 21-36 ms for the CPU's experts and computes ~12 ms of dense GEMVs; random-token
+    prompts that repeat themselves decoded at 21-24 t/s instead of 15-16 t/s, as they route to the same experts
+    again: profile decode with natural text. 6 or 10 CPU threads instead of 8 were within the variation (the kernel
+    is bound by its arithmetic under the laptop's power limit), and the PLE rows read from the SSD per step took only
+    a few ms. MTP was not tried: as with 26B-A4B, each verified token would add its own experts to the CPU's work,
+    and vLLM's Qwen4 MTP layer creates its hyper-connections, embedding and lm_head unquantized (it fails to load the
+    int4 checkpoint) with its 256 experts on the GPU (0.42 GiB).
   - **Profile Triton kernels with their real shapes on the target GPU**: the QSA prefill kernel's default of one warp
     per program spilled on Turing and took 70 % of a prefill; 8 warps: 5.7 times as fast, prompts +37 %.
   - **The n-gram (PLE) table on the SSD**: kept FP8 (20.5 GB) in the checkpoint in the Docker volume (ext4) and read

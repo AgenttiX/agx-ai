@@ -16,6 +16,9 @@
 // Inputs (one batch of varlen sequences, like the FLA call of vLLM's GDN layer with use_qk_l2norm_in_kernel=False):
 // q, k [T, Hg, K] fp16 (token stride given), v [T, HV, V] fp16 (token stride given), g [T, HV] fp32 (log decay),
 // beta [T, HV] fp32, h0 [N, HV, V, K] fp32, cu_seqlens [N + 1] int32. Outputs: o [T, HV, V] fp16, ht [N, HV, V, K] fp32.
+// Optionally also the state after the first ckpt_off[n] tokens of sequence n (0: none) into ckpt [N, HV, V, K] fp32:
+// vLLM's internal prefill checkpoint of the prefix cache (mamba_cache_mode 'align'), which otherwise splits the
+// prefill at that position.
 
 // c10's stream and guard only: ATen/cuda/CUDAContext.h needs cuSPARSE's headers, which the vllm-openai image lacks.
 #include <c10/cuda/CUDAGuard.h>
@@ -36,8 +39,9 @@ template <int VB, int TT>
 __global__ void __launch_bounds__(VB * TPC) gdn_rec_kernel(
     const half* __restrict__ q, const half* __restrict__ k, const half* __restrict__ v,
     const float* __restrict__ g, const float* __restrict__ beta, const float* __restrict__ h0,
-    float* __restrict__ ht, half* __restrict__ o, const int* __restrict__ cu_seqlens, int HV, int HG,
-    long sq, long sk, long sv, float scale) {
+    float* __restrict__ ht, half* __restrict__ o, const int* __restrict__ cu_seqlens,
+    const int* __restrict__ ckpt_off, float* __restrict__ ckpt, int HV, int HG, long sq, long sk, long sv,
+    float scale) {
   constexpr int NT = VB * TPC;
   __shared__ __align__(16) float s_q[TT][TPC * KP];
   __shared__ __align__(16) float s_k[TT][TPC * KP];
@@ -54,6 +58,7 @@ __global__ void __launch_bounds__(VB * TPC) gdn_rec_kernel(
   const int sl = tid % TPC;
   const int bos = cu_seqlens[n];
   const int eos = cu_seqlens[n + 1];
+  const int ckpt_end = ckpt_off != nullptr && ckpt_off[n] > 0 ? bos + ckpt_off[n] : -1;  // after token ckpt_end - 1
 
   float S[SL];
   const long state = ((static_cast<long>(n) * HV + hv) * V + v0 + col) * K + sl * SL;
@@ -133,6 +138,13 @@ __global__ void __launch_bounds__(VB * TPC) gdn_rec_kernel(
       ov += __shfl_xor_sync(0xffffffffu, ov, 1);
       ov += __shfl_xor_sync(0xffffffffu, ov, 2);
       if (sl == 0) o[(static_cast<long>(t0 + tt) * HV + hv) * V + v0 + col] = __float2half(c * ov);
+      if (t0 + tt + 1 == ckpt_end) {  // the same for all threads of the block
+#pragma unroll
+        for (int i = 0; i < SL; i += 4) {
+          *reinterpret_cast<float4*>(ckpt + state + i) =
+              make_float4(c * S[i], c * S[i + 1], c * S[i + 2], c * S[i + 3]);
+        }
+      }
     }
   }
 
@@ -144,9 +156,10 @@ __global__ void __launch_bounds__(VB * TPC) gdn_rec_kernel(
 
 }  // namespace
 
-// o [T, HV, V] fp16 and ht [N, HV, V, K] fp32 are written.
+// o [T, HV, V] fp16 and ht [N, HV, V, K] fp32 are written, and ckpt [N, HV, V, K] fp32 if ckpt_off is given.
 void gdn_rec(torch::Tensor q, torch::Tensor k, torch::Tensor v, torch::Tensor g, torch::Tensor beta, torch::Tensor h0,
-             torch::Tensor ht, torch::Tensor o, torch::Tensor cu_seqlens, double scale, int64_t vb) {
+             torch::Tensor ht, torch::Tensor o, torch::Tensor cu_seqlens, double scale, int64_t vb,
+             std::optional<torch::Tensor> ckpt_off, std::optional<torch::Tensor> ckpt) {
   TORCH_CHECK(q.dtype() == torch::kHalf && k.dtype() == torch::kHalf && v.dtype() == torch::kHalf, "fp16 q, k, v");
   TORCH_CHECK(g.dtype() == torch::kFloat && beta.dtype() == torch::kFloat, "fp32 g and beta");
   TORCH_CHECK(h0.dtype() == torch::kFloat && ht.dtype() == torch::kFloat && h0.is_contiguous() && ht.is_contiguous(),
@@ -160,6 +173,13 @@ void gdn_rec(torch::Tensor q, torch::Tensor k, torch::Tensor v, torch::Tensor g,
   const int HV = v.size(1);
   TORCH_CHECK(HV % HG == 0, "value heads a multiple of the key heads");
   const int N = cu_seqlens.size(0) - 1;
+  TORCH_CHECK(ckpt_off.has_value() == ckpt.has_value(), "ckpt_off and ckpt together");
+  if (ckpt_off) {
+    TORCH_CHECK(ckpt_off->dtype() == torch::kInt && ckpt_off->is_contiguous() && ckpt_off->numel() == N,
+                "ckpt_off: N int32");
+    TORCH_CHECK(ckpt->dtype() == torch::kFloat && ckpt->is_contiguous() && ckpt->numel() >= ht.numel(),
+                "ckpt like ht");
+  }
   const c10::cuda::OptionalCUDAGuard guard(q.device());
   auto stream = c10::cuda::getCurrentCUDAStream();
   constexpr int TT = 8;
@@ -167,7 +187,8 @@ void gdn_rec(torch::Tensor q, torch::Tensor k, torch::Tensor v, torch::Tensor g,
       reinterpret_cast<const half*>(q.data_ptr()), reinterpret_cast<const half*>(k.data_ptr()),
       reinterpret_cast<const half*>(v.data_ptr()), g.data_ptr<float>(), beta.data_ptr<float>(),
       h0.data_ptr<float>(), ht.data_ptr<float>(), reinterpret_cast<half*>(o.data_ptr()),
-      cu_seqlens.data_ptr<int>(), HV, HG, static_cast<long>(q.stride(0)), static_cast<long>(k.stride(0)),
+      cu_seqlens.data_ptr<int>(), ckpt_off ? ckpt_off->data_ptr<int>() : nullptr,
+      ckpt ? ckpt->data_ptr<float>() : nullptr, HV, HG, static_cast<long>(q.stride(0)), static_cast<long>(k.stride(0)),
       static_cast<long>(v.stride(0)), static_cast<float>(scale));
   if (N == 0) return;
   if (vb == 16) {
@@ -180,4 +201,8 @@ void gdn_rec(torch::Tensor q, torch::Tensor k, torch::Tensor v, torch::Tensor g,
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("gdn_rec", &gdn_rec, "Gated DeltaNet prefill recurrence"); }
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("gdn_rec", &gdn_rec, "Gated DeltaNet prefill recurrence", py::arg("q"), py::arg("k"), py::arg("v"),
+        py::arg("g"), py::arg("beta"), py::arg("h0"), py::arg("ht"), py::arg("o"), py::arg("cu_seqlens"),
+        py::arg("scale"), py::arg("vb"), py::arg("ckpt_off") = py::none(), py::arg("ckpt") = py::none());
+}

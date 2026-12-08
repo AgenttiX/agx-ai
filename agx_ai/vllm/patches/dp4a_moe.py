@@ -42,6 +42,8 @@ _ACT = {MoEActivation.SILU: 0, MoEActivation.GELU: 1, MoEActivation.GELU_TANH: 2
 # the experts copied over in groups of _PAGEABLE_GROUP; smaller ones on the CPU.
 _PAGEABLE_GPU_MIN_TOKENS = int(os.environ.get("VLLM_DP4A_PAGEABLE_GPU_MIN_TOKENS", "256"))
 _PAGEABLE_GROUP = 32
+# Copy the next group of pageable experts while the current one is computed (_apply_pageable_gpu).
+_PAGEABLE_OVERLAP = os.environ.get("VLLM_DP4A_PAGEABLE_OVERLAP", "1") == "1"
 
 
 class Dp4aWNA16Experts(TritonWNA16Experts):
@@ -236,6 +238,10 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
 
         Each group is copied into one of two GPU buffers shared by all such layers (pageable copies, staged by the
         driver), the expert ids shifted into the group and the other groups' slots past e_hi, which the GEMM skips.
+        The copies run on a stream of their own, so that the next group is copied while the GEMMs of the current
+        one run (VLLM_DP4A_PAGEABLE_OVERLAP=0: on the compute stream). A copy from pageable memory first waits for
+        its stream, then returns once the driver has staged it, so each group's GEMMs are queued before the copy
+        of the next group.
         """
         assert expert_map is None and not apply_router_weight_on_input
         E, M, N, K, top_k = self.moe_problem_size(hidden_states, w1, w2, topk_ids)
@@ -254,11 +260,29 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
         cache2 = _resize_cache(workspace13, (M * top_k, self.adjust_N_for_activation(N, activation)))
         acc = torch.zeros((M, K), dtype=torch.float32, device=dev)
         tw = topk_weights.reshape(-1).float().contiguous()
+        main = torch.cuda.current_stream()
+        copy_stream = self._pageable_copy_stream() if _PAGEABLE_OVERLAP else main
+        copy_stream.wait_stream(main)  # the previous layer's GEMMs read the buffers
+        freed: list[torch.cuda.Event | None] = [None, None]  # the GEMMs of the group last in each buffer
+
+        def copy_group(lo: int) -> torch.cuda.Event:
+            n = min(G, E - lo)
+            b = bufs[(lo // G) % 2]
+            with torch.cuda.stream(copy_stream):
+                ev = freed[(lo // G) % 2]
+                if ev is not None:
+                    copy_stream.wait_event(ev)
+                for dst, src in zip(b, srcs, strict=True):
+                    dst[:n].copy_(src[lo : lo + n], non_blocking=True)
+                copied = torch.cuda.Event()
+                copied.record(copy_stream)
+            return copied
+
+        copied = copy_group(0)
         for g, lo in enumerate(range(0, E, G)):
             n = min(G, E - lo)
             b = bufs[g % 2]
-            for dst, src in zip(b, srcs, strict=True):
-                dst[:n].copy_(src[lo : lo + n], non_blocking=True)
+            main.wait_event(copied)
             ids = topk_ids - lo
             ids = torch.where((ids >= 0) & (ids < n), ids, G)
             sorted_ids, expert_ids, num_post = moe_align_block_size(ids, block_size, G + 1, None)
@@ -266,7 +290,21 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
                           block_size, 0, n)
             self.activation(activation, cache2, cache1)
             dp4a_w4a8_moe(cache2, b[2], b[3], acc, sorted_ids, expert_ids, num_post, tw, 1, block_size, top_k, n)
+            if lo + G < E:
+                ev = torch.cuda.Event()
+                ev.record(main)
+                freed[g % 2] = ev
+                copied = copy_group(lo + G)
+        main.wait_stream(copy_stream)
         output.copy_(acc)
+
+    _copy_stream: ClassVar[torch.cuda.Stream | None] = None
+
+    @classmethod
+    def _pageable_copy_stream(cls) -> torch.cuda.Stream:
+        if cls._copy_stream is None:
+            cls._copy_stream = torch.cuda.Stream()
+        return cls._copy_stream
 
     def _apply_split(
         self,

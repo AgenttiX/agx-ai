@@ -40,6 +40,9 @@ services:
       # Qwen4-35B-A3B: the prefill of the Gated DeltaNet layers as a recurrence on the CUDA cores instead of FLA's
       # chunked Triton kernels, whose tl.dot has no tensor cores to run on here (../vllm/README.md): pp4096 150
       # instead of 134 t/s, 166 MiB less VRAM at the peak, and ready after 416 instead of 683 s (Triton autotuning).
+      # It also emits vLLM's internal prefix-cache checkpoints (VLLM_GDN_RECURRENT_PREFILL_CHECKPOINTS, default 1),
+      # which saves a prefill chunk for about half of all prompt lengths
+      # (README.md#internal-prefill-checkpoints-2026-12-08).
       # Other models have no Gated DeltaNet layers.
       VLLM_GDN_RECURRENT_PREFILL: "1"
       # Attention over the int8 KV cache on CUDA cores instead of Triton's tensor-core instructions: 4-20 times as fast.

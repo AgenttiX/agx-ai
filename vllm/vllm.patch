@@ -399,7 +399,29 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
          return fla_chunk_gated_delta_rule(
              q=q,
              k=k,
-@@ -861,6 +871,17 @@
+@@ -858,9 +868,39 @@
+             self._checkpoint_exporter = MambaPrefillCheckpointExporter(
+                 state_len=self.conv_kernel_size - 1
+             )
++        # agx-ai patch: the recurrent kernel (VLLM_GDN_RECURRENT_PREFILL=1,
++        # gdn_rec.py) emits the state at any token of the prefill too, so the
++        # align-mode checkpoint needs no split prefill either (a prefill chunk
++        # less for about half of all prompt lengths).
++        from vllm.model_executor.layers.mamba.ops import gdn_rec as agx_gdn_rec
++
++        self._agx_rec_checkpoints = (
++            vllm_config.cache_config.mamba_cache_mode == "align"
++            and self.gdn_prefill_backend != "flashinfer"
++            and agx_gdn_rec.CHECKPOINTS
++            and self.speculative_config is None
++            and vllm_config.model_config.dtype == torch.float16
++            and self.head_k_dim == self.head_v_dim == 128
++        )
++        if self._agx_rec_checkpoints:
++            self._checkpoint_alignment = 1
++            self._checkpoint_exporter = MambaPrefillCheckpointExporter(
++                state_len=self.conv_kernel_size - 1
++            )
          self.enable_packed_recurrent_decode = (
              envs.VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE
          )
@@ -417,7 +439,7 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
          # Off by default; the Qwen3.5 NVIDIA variant passes a fused gated RMS
          # norm that reads z strided from the packed qkvz projection and
          # returns the out_proj input: `out`, or a pre-quantized activation.
-@@ -898,6 +919,13 @@
+@@ -898,6 +938,13 @@
      def get_prefill_checkpoint_alignment(self) -> int | None:
          return self._checkpoint_alignment
  
@@ -431,7 +453,19 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
      def get_kv_cache_spec(self, vllm_config: VllmConfig) -> KVCacheSpec | None:
          spec = super().get_kv_cache_spec(vllm_config)
          if not self._exports_checkpoints or not isinstance(spec, MambaSpec):
-@@ -1807,6 +1835,13 @@
+@@ -1542,7 +1589,10 @@
+         if self._prefill_kernels_warmed_up:
+             return
+         self._prefill_kernels_warmed_up = True
+-        if self._exports_checkpoints:
++        # agx-ai patch: not for the recurrent kernel's checkpoints, whose buffer
++        # is not from the workspace (an early workspace kept ~490 MiB more VRAM
++        # after the warmup on the T550).
++        if self._exports_checkpoints and not self._agx_rec_checkpoints:
+             # Size the workspace while profiling; it is locked afterwards.
+             current_workspace_manager().get_simultaneous(self._checkpoint_buffer_spec)
+ 
+@@ -1807,6 +1857,13 @@
                  attn_metadata=attn_metadata,
              )
  
@@ -445,7 +479,7 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
          has_initial_state = attn_metadata.has_initial_state
          spec_query_start_loc = attn_metadata.spec_query_start_loc
          non_spec_query_start_loc = attn_metadata.non_spec_query_start_loc
-@@ -1934,6 +1969,21 @@
+@@ -1934,6 +1991,21 @@
                  a_prefill = a_non_spec
                  b_prefill = b_non_spec
  
@@ -467,7 +501,7 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
              (
                  query_non_spec,
                  key_non_spec,
-@@ -1951,6 +2001,7 @@
+@@ -1951,6 +2023,7 @@
                  head_v_dim=self.head_v_dim,
                  apply_l2norm=True,
                  output_g_exp=self.gdn_prefill_backend == "flashinfer",
@@ -475,10 +509,26 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
              )
              query_non_spec = query_non_spec.unsqueeze(0)
              key_non_spec = key_non_spec.unsqueeze(0)
-@@ -2052,6 +2103,15 @@
+@@ -2052,23 +2125,81 @@
                  initial_state = gather_initial_states(
                      ssm_state, prefill_state_indices, prefill_has_initial_state
                  )
+-                (
+-                    core_attn_out_non_spec,
+-                    last_recurrent_state,
+-                ) = self.chunk_gated_delta_rule(
+-                    q=query_non_spec,
+-                    k=key_non_spec,
+-                    v=value_non_spec,
+-                    g=g_non_spec,
+-                    beta=beta_non_spec,
+-                    initial_state=initial_state,
+-                    output_final_state=True,
+-                    cu_seqlens=attn_metadata.prefill_query_start_loc,
+-                    chunk_indices=attn_metadata.chunk_indices,
+-                    chunk_offsets=attn_metadata.chunk_offsets,
+-                    use_qk_l2norm_in_kernel=False,
+-                    aiter_prefill_metadata=attn_metadata.aiter_prefill_metadata,
 +                # agx-ai patch: the recurrent kernel (VLLM_GDN_RECURRENT_PREFILL=1,
 +                # gdn_rec.py) writes the prefill rows straight into core_attn_out,
 +                # like FlashInfer above, instead of a buffer of their own (8 KB per
@@ -488,21 +538,76 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
 +                prefill_out = None
 +                if agx_gdn_rec.ENABLED and spec_sequence_masks is None:
 +                    prefill_out = core_attn_out[num_decode_tokens:num_actual_tokens]
-                 (
-                     core_attn_out_non_spec,
-                     last_recurrent_state,
-@@ -2067,8 +2127,10 @@
-                     chunk_indices=attn_metadata.chunk_indices,
-                     chunk_offsets=attn_metadata.chunk_offsets,
-                     use_qk_l2norm_in_kernel=False,
-+                    core_attn_out=prefill_out,
-                     aiter_prefill_metadata=attn_metadata.aiter_prefill_metadata,
++                checkpoint = (
++                    attn_metadata.checkpoint if self._agx_rec_checkpoints else None
                  )
++                if checkpoint is not None:
++                    # agx-ai patch: the recurrent kernel with the internal
++                    # checkpoints, which the exporter copies into their cache
++                    # blocks with the conv windows (as for FlashInfer above).
++                    assert spec_sequence_masks is None
++                    assert agx_gdn_rec.supported(
++                        query_non_spec, key_non_spec, value_non_spec,
++                        initial_state, attn_metadata.prefill_query_start_loc, False,
++                    )
++                    num_prefills = attn_metadata.num_prefills
++                    # One state per prefill (2 MiB for 32 heads), not from the
++                    # workspace (see _warmup_prefill_kernels).
++                    state_checkpoints = initial_state.new_empty(
++                        initial_state.shape, dtype=torch.float32
++                    )
++                    num_rows = checkpoint.checkpoint_offsets.numel()
++                    core_attn_out_non_spec, last_recurrent_state = (
++                        agx_gdn_rec.chunk_gated_delta_rule(
++                            query_non_spec, key_non_spec, value_non_spec,
++                            g_non_spec, beta_non_spec, initial_state,
++                            attn_metadata.prefill_query_start_loc,
++                            core_attn_out=prefill_out,
++                            checkpoint_offsets=checkpoint.checkpoint_offsets[
++                                num_rows - num_prefills :
++                            ],
++                            state_checkpoints=state_checkpoints,
++                        )
++                    )
++                    # The prefill rows are the last ones (decodes first).
++                    recurrent_rows = (
++                        torch.arange(num_rows, device=query_non_spec.device)
++                        - (num_rows - num_prefills)
++                    ).clamp_min(0)
++                    assert attn_metadata.non_spec_query_start_loc is not None
++                    self._checkpoint_exporter.export(
++                        checkpoint,
++                        raw_qkv=conv_input_non_spec,
++                        conv_state=conv_state,
++                        recurrent_checkpoint=state_checkpoints,
++                        recurrent_state=ssm_state,
++                        cu_seqlens=attn_metadata.non_spec_query_start_loc,
++                        recurrent_rows=recurrent_rows,
++                    )
++                else:
++                    (
++                        core_attn_out_non_spec,
++                        last_recurrent_state,
++                    ) = self.chunk_gated_delta_rule(
++                        q=query_non_spec,
++                        k=key_non_spec,
++                        v=value_non_spec,
++                        g=g_non_spec,
++                        beta=beta_non_spec,
++                        initial_state=initial_state,
++                        output_final_state=True,
++                        cu_seqlens=attn_metadata.prefill_query_start_loc,
++                        chunk_indices=attn_metadata.chunk_indices,
++                        chunk_offsets=attn_metadata.chunk_offsets,
++                        use_qk_l2norm_in_kernel=False,
++                        core_attn_out=prefill_out,
++                        aiter_prefill_metadata=attn_metadata.aiter_prefill_metadata,
++                    )
 +                prefill_in_place = prefill_out is not None
              # Init cache
              scatter_states(ssm_state, last_recurrent_state, prefill_state_indices)
  
-@@ -2294,6 +2356,19 @@
+@@ -2294,6 +2425,19 @@
              validate_data=False,
          )
          out_buf = core_attn_out[:num_actual_tokens].unsqueeze(1)
@@ -522,7 +627,7 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
          fused_recurrent_gated_delta_rule_packed_decode(
              mixed_qkv=mixed_qkv_non_spec,
              a=a,
-@@ -2303,7 +2378,7 @@
+@@ -2303,7 +2447,7 @@
              scale=self.head_k_dim**-0.5,
              initial_state=ssm_state,
              out=out_buf,

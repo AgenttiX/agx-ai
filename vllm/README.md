@@ -359,12 +359,29 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
       decode and batches of up to `VLLM_DP4A_PAGEABLE_GPU_MIN_TOKENS` tokens (default 256) on the CPU
       (`dp4a_w4a8_cpu.cpp` takes CPU tensors too), larger ones on the GPU with the experts copied in groups of 32 into
       two shared buffers (the other groups' expert ids point past the group, which the GEMM skips) and the results
-      summed in FP32.
+      summed in FP32. Since 2026-12-08, a side stream copies the next group while the current one is computed
+      (`VLLM_DP4A_PAGEABLE_OVERLAP`, default 1): in a profile of a 4352-token prefill, 1.0 of the 2.0 s of pageable
+      copies ran under the GEMMs.
     - The QSA prefill kernel (`nvidia/ops/qsa.py`) with 8 warps per program on sm_75 for more than 2048 programs: with
       one warp, its 16 query rows x 256 dimensions spilled; a 2048-token chunk 5.7 times as fast (2.38 -> 0.42 s),
       identical outputs.
     - `gdn_rec.cu` includes `c10/cuda/CUDAStream.h` instead of `ATen/cuda/CUDAContext.h`, which needs `cusparse.h`
       (missing when the extension is compiled at runtime in the image).
+    - Internal prefill checkpoints of the recurrent Gated DeltaNet prefill (2026-12-08,
+      `VLLM_GDN_RECURRENT_PREFILL_CHECKPOINTS`, default 1 with `VLLM_GDN_RECURRENT_PREFILL=1`): with prefix caching,
+      hybrid models cache their recurrent states at block boundaries (`mamba_cache_mode` 'align'), and the scheduler
+      ends a prefill chunk at the last boundary before the end of the prompt to store that state, unless every Mamba
+      layer can emit it from within a chunk, which in v0.34 only FlashInfer's GDN prefill does (Hopper and newer).
+      `gdn_rec.cu` now also writes the state after a given number of tokens of each sequence, and the GDN layer
+      (`qwen_gdn_linear_attn.py`) declares a checkpoint alignment of 1 and hands those states to vLLM's
+      `MambaPrefillCheckpointExporter` with the convolution windows (Qwen4's PLE short convolution already supports
+      it). For about half of all prompt lengths, the prompt takes one chunk less: on the T550, where each chunk copies
+      all experts over PCIe, a 4096-token prompt in 2 instead of 3 chunks (pp 4096 +16 %). The checkpoint states are
+      bit-identical to the final states of the prefixes, and a prompt continued from a checkpoint matches its cold
+      computation as closely as with vLLM's split (top-5 logprobs of the first token 0.31 and 0.10 apart, against
+      0.65 and 0.15 with the split). The checkpoint takes a mamba block more per request (~31 MiB of the KV cache
+      for Qwen4), and its 2 MiB buffer is not from vLLM's workspace: reserving the workspace in the warmup kept
+      ~490 MiB more VRAM after it.
   - A copy of the running request's Gated DeltaNet states on the GPU when the KV cache is in pinned host memory
     (2026-12-06, `model_executor/layers/mamba/ops/gdn_state_cache.py` from
     [`../agx_ai/vllm/patches/gdn_state_cache.py`](../agx_ai/vllm/patches/gdn_state_cache.py), hooked into
