@@ -2,10 +2,10 @@
 
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with Qwen's updated MTP drafter of 2026-12-07 (its experts in int4) and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 2 | 129024 | 21216 MiB peak with a 127524-token prompt (23506 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 205 t/s, 201-207 t/s at 6.4-100k, edits 260 t/s | 7300-7980 t/s at 6.4-128k | Twice as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
-| The same with the routed experts of layers 0-4 on the Radeon VII and prefill chunks of 2304 tokens as two micro-batches ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21252 MiB peak with a 260644-token prompt (23573 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker, 6.2 GiB with the vision tower | ~45 GB | chat 188-191 t/s, 187-194 t/s at 6.4-100k, edits 243-245 t/s; two agents 170 t/s each | 7260-8060 t/s at 6.4-260k; an image in 1.4 s, a 10-s video in 6.2 s | Not together with Flash-Next's `rvii-experts`; 1.8 times as fast as llama.cpp with the same context |
+| [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with Qwen's updated MTP drafter of 2026-12-07 (its experts in int4) and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 3 | 129024 | 21216 MiB peak with a 127524-token prompt (23506 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 212 t/s, 226-231 t/s at 6.4-100k, edits 335 t/s | 7300-7980 t/s at 6.4-128k | Twice as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
+| The same with the routed experts of layers 0-4 on the Radeon VII and prefill chunks of 2304 tokens as two micro-batches ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21290 MiB peak with a 260644-token prompt (23573 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker, 6.2 GiB with the vision tower | ~45 GB | chat 188 t/s, 191-194 t/s at 6.4-100k, edits 287 t/s; two agents 170 t/s each (with 2 drafted tokens) | 7260-8060 t/s at 6.4-260k; an image in 1.4 s, a 10-s video in 6.2 s | Not together with Flash-Next's `rvii-experts`; 1.8 times as fast as llama.cpp with the same context |
 | **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, MTP 3, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB, 2 requests at once, images and videos with the vision tower on the Radeon VII ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21108 MiB peak with a 1047076-token prompt (23451 MiB with the desktop); Radeon VII: 11.2 GiB of experts, 15.3 GiB at most with the vision tower | ~45 GB + 17.2 GB of CPU KV cache | chat 166-171 t/s, 162-177 t/s at 6.4-100k, 172 / 160 / 155 t/s at 250k / 500k / 1M, edits 217-223 t/s; two agents 144 t/s each (241 t/s in total) | 6890-8230 t/s at 6.4-100k, 5700 t/s over the 1M-token prompt (3.1 min); an image in 1.5 s, a 10-s video in 6.2 s | Since 2026-12-08 with Qwen's updated MTP head and 3 drafted tokens: edits +26 %, chat +4 %, code context +6 % (measured with light desktop use, [The updated MTP head](#the-updated-mtp-head-2026-12-08)). The model's maximum context, 4 times llama.cpp's, at 1.6 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
-| The same with int8 mixing projections of the hyper-connections and the experts of 3 layers in pinned RAM ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml)) | 262144 | 21308 MiB peak with a 260644-token prompt (23604 MiB with the desktop) | ~47 GB | chat 150 t/s, 146-155 t/s at 6.4-100k, edits 192 t/s | 5240-5670 t/s at 6.4-260k | For when the Radeon VII is busy; 1.5 times as fast as llama.cpp with the same context |
+| The same with int8 mixing projections of the hyper-connections and the experts of 3 layers in pinned RAM ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml)) | 262144 | 21308 MiB peak with a 260644-token prompt (23604 MiB with the desktop) | ~47 GB | chat 148 t/s, 144-147 t/s at 6.4-100k, edits 226 t/s | 5240-5670 t/s at 6.4-260k | For when the Radeon VII is busy; 1.5 times as fast as llama.cpp with the same context |
 
 Files:
 - [`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml): the `vllm serve --config` with 129024 tokens and no Radeon VII,
@@ -646,7 +646,33 @@ realistic estimate of everyday use). Generation in t/s (draft acceptance), the m
   tokens (CUDA graphs for 1-8 tokens): 1054177 KV tokens instead of 1058701 (still 1.01 times the context); the
   1M-token prompt passes with a peak of 21130 MiB of the server (21108 with 2) and 23544 MiB in total. Its 5007 t/s
   (5698 t/s on a free GPU above) are from the desktop use; the drafter does not change prefill.
-- The other configurations keep 2 drafted tokens with the new head (not measured).
+- The other configurations kept 2 drafted tokens with the new head until the next section.
+
+## Draft length with the updated MTP head (2026-12-08)
+
+The number of drafted tokens in each configuration, on test servers with the production images and checkpoints (the
+desktop session running, no known heavy use; the 1M configuration's 3 drafted tokens gave the same results as during
+the video call above). CUDA graphs for exactly `max-num-seqs` x (1 + drafted tokens). Generation in t/s (draft
+acceptance in chat); the 1M configuration is the mean of 2 alternating runs each, the others 1 run each:
+
+| Configuration | Drafted tokens | KV tokens | Chat | Code context 6.4k / 32k / 100k | Edits | Peak VRAM of the server, full-context prompt |
+|---|---|---|---|---|---|---|
+| 129024 tokens | 2 | 136784 | 206.0 (57 %) | 203.3 / 209.0 / 205.7 | 291.6 | 21216 MiB |
+| | **3** | **132791** | **212.0 (47 %)** | **230.1 / 226.2 / 230.6** | **335.3** | **21216 MiB** (7922 t/s) |
+| 262144 tokens, experts of 3 layers in RAM | 2 | 275830 | 145.0 (57 %) | 146.4 / 148.3 / 155.5 | 196.2 | 21308 MiB |
+| | **3** | **271469** | **147.8 (51 %)** | **144.3 / 143.9 / 146.7** | **226.3** | **21304 MiB** (5362 t/s) |
+| 262144 tokens, layers 0-4 on the Radeon VII | 2 | 275830 | 187.1 (59 %) | 175.2 / 192.9 / 188.1 | 248.7 | 21252 MiB |
+| | **3** | **271469** | **187.9 (50 %)** | **190.6 / 192.5 / 193.8** | **287.1** | **21290 MiB** (7057 t/s) |
+| 1048576 tokens, layers 0-28 on the Radeon VII | **3** | **1054177** | **157.1 (50 %)** | **165.1 / 159.3 / 156.2** | **240.3** | **21110 MiB** |
+| | 4 | 1049691 | 151.2 (44 %) | 154.2 / 154.4 / 146.6 | 264.5 | 21132 MiB (5087 t/s) |
+
+- **3 drafted tokens** in the 129024- and 262144-token configurations: edits +15 %, and with the GPU's own experts
+  code context +10 % (129024) and +4 % (Radeon VII); with the experts of 3 layers in RAM, whose PCIe reads grow with
+  the tokens verified per step, code context -3 % (within the noise of a single run) and chat +2 %. All three now draft
+  3 tokens; the KV cache still holds 1.03-1.04 times the context.
+- **4 drafted tokens** in the 1M configuration: edits +10 %, but chat -4 % and code context -5 %, as the acceptance of
+  the 4th token in prose and code is low (44 % in chat). It keeps 3. The 1M-token prompt passes with 4 too (1.00
+  times the context).
 
 ## Not tried
 

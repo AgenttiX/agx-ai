@@ -152,8 +152,8 @@ What has given the largest gains, roughly in order:
   or loading fails with "no parameter named ...". The lm_head also needs the model to pass `quant_config` to it.
   Qwen's updated MTP head (2026-12-07, only `mtp.*` changed) goes into the same view with `--mtp-from
   Qwen/Qwen4-35B-A3B` (only the 3 shards with `mtp.*` are needed): acceptance 54 -> 61 % in chat and 89 -> 99.8 % in
-  edits, and 3 drafted tokens now beat 2 (edits +18 %, code context +4 %, chat -3 % within the noise; RTX 3090 +
-  Radeon VII, 1M configuration).
+  edits, and 3 drafted tokens now beat 2 in all four configurations (edits +15-18 %, code context -3 to +10 %, chat
+  -3 to +3 %); 4 lose again (chat -4 %, code context -5 %, edits +10 %; 1M configuration).
 - **Qwen3.8-27B:** GPTQ W4A16 with int4 embedding and lm_head and an int8 MTP head
   (`JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB`, revision `mtp-int8`; needs `vllm.patch`); AWQ int4 for TP2;
   AutoRound with an int8 embedding in RAM in hyperqwen.

@@ -73,7 +73,8 @@ compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_si
 # 169 t/s, edits 220-222 t/s; 3: 157 and 215 t/s. With the updated MTP head (2026-12-08, light desktop use during the
 # runs): 2 drafted tokens: chat +8 % over the old head, edits +7 % (acceptance 99.8 % instead of 89 %); 3: chat -3 %
 # (within the noise), code context +4 % and edits +18 % (238 instead of 202 t/s) over 2, for 4524 fewer KV tokens
-# (1054177, still 1.01 times the context) and +22 MiB of peak VRAM.
+# (1054177, still 1.01 times the context) and +22 MiB of peak VRAM. 4 (2026-12-08, 2 alternating runs each): chat -4 %,
+# code context -5 %, edits +10 % (264 instead of 240 t/s), for 4486 fewer KV tokens (README.md, Draft length).
 speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
 enable-prefix-caching: true
 reasoning-parser: qwen4

@@ -126,9 +126,9 @@ def machines() -> list[Machine]:
                 # benchmark/results/agx-z2e-kubuntu.jsonl: 6.4k-token prompt (depth test); Qwen3.8-27B: prompt
                 # processing with the GPU unlock (2026-10-31), generation from 2026-10-26 (the unlock did not change
                 # it); Terminal-RSI-27B: the final DFlash2 configuration of 2026-11-11; Qwen4-35B-A3B:
-                # vllm-rtx3090-qwen4/README.md, the 129024-token configuration of 2026-12-05
+                # vllm-rtx3090-qwen4/README.md, the 129024-token configuration with 3 drafted tokens (2026-12-08)
                 [
-                    (vllm, "Qwen4-35B-A3B", "201", "7639"),
+                    (vllm, "Qwen4-35B-A3B", "230", "7723"),
                     (vllm, "Qwen3.8-Flash-Next", "74", "2262"),
                     (vllm, "Qwen3.8-27B", "128", "1713"),
                     (vllm, "Terminal-RSI-27B", "133", "1830"),

@@ -186,7 +186,7 @@
 <rect x="1249" y="555" width="34" height="5" rx="1.5" fill="#7b8794" stroke="none" stroke-width="0"/>
 <circle cx="1266" cy="609" r="5" fill="none" stroke="#9aa5b1" stroke-width="2"/>
 <text x="1191" y="653" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">RTX 3090 (24 GB)</text>
-<text x="1191" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (201 | 7639)</tspan></text>
+<text x="1191" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (230 | 7723)</tspan></text>
 <text x="1191" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-Flash-Next<tspan font-weight="normal"> (74 | 2262)</tspan></text>
 <text x="1191" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-27B<tspan font-weight="normal"> (128 | 1713)</tspan></text>
 <text x="1191" y="725" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Terminal-RSI-27B<tspan font-weight="normal"> (133 | 1830)</tspan></text>
