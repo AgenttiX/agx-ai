@@ -8,13 +8,25 @@ sequences (`cu_seqlens`) and its recurrent states (`initial_state[initial_state_
 `patch_cpu_ops()` makes vLLM's CPU Gated DeltaNet use it on Arm.
 """
 
+import dataclasses
+import os
+from typing import Any
+
 import torch
 from torch.nn import functional
+from vllm.forward_context import get_forward_context
+from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import QwenGatedDeltaNetAttention, _encode_layer_name
 from vllm.platforms import CpuArchEnum, current_platform
 
 from .ops import HAS_OPS
 
 CHUNK = 64
+# Prompt chunks of at least this many tokens through pipelined_forward (0: off). It makes the Gated DeltaNet layers ops
+# opaque to torch.compile for all batches (model.py): 8192-token prompts 75.8 -> 79.5 t/s, decoding 191 -> 205 ms per
+# token (2026-12-08)
+PIPELINE_TOKENS = int(os.environ.get("FRAME_QWEN4_GDN_PIPELINE_TOKENS", "0"))
+# The CPU's share of the rows of the last output projection, which nothing else overlaps (frame_vk's CPU share)
+LAST_CPU_SHARE = int(os.environ.get("FRAME_VK_CPU_SHARE", "20"))
 
 
 def _l2norm(x: torch.Tensor, eps: float) -> torch.Tensor:
@@ -99,3 +111,71 @@ def patch_cpu_ops() -> None:
         import vllm._cpu_ops as ops  # noqa: PLC0415
 
         ops.chunk_gated_delta_rule_cpu = chunk_gated_delta_rule_torch
+
+
+def _gpu_linear(layer: torch.nn.Module, x: torch.Tensor, cpu_share: int) -> int:
+    """Queues x times a W4A8 linear layer on the GPU (frame_vk), bf16 out: its ticket, or 0 if the GPU cannot."""
+    kernel = getattr(getattr(layer, "scheme", None), "kernel", None)
+    w = getattr(layer, getattr(kernel, "w_q_name", ""), None)
+    if kernel is None or w is None:
+        return 0
+    c = kernel.config
+    k, n = c.partition_weight_shape
+    return int(torch.ops.frame_vk.linear_submit(x.float(), w, c.group_size, k, n, cpu_share, True))
+
+
+def _halves(meta: Any, n: int, h: int) -> tuple[Any, Any]:
+    """The GDNAttentionMetadata of one prompt (no decodes) for its first h tokens and for the other n - h."""
+    loc = meta.non_spec_query_start_loc
+    first = dataclasses.replace(meta, num_prefill_tokens=h, num_actual_tokens=h,
+                                non_spec_query_start_loc=torch.tensor([0, h], dtype=loc.dtype))
+    second = dataclasses.replace(meta, num_prefill_tokens=n - h, num_actual_tokens=n - h,
+                                 non_spec_query_start_loc=torch.tensor([0, n - h], dtype=loc.dtype),
+                                 has_initial_state=torch.ones_like(meta.has_initial_state))
+    return first, second
+
+
+def pipelined_forward(layer: QwenGatedDeltaNetAttention, x: torch.Tensor) -> torch.Tensor | None:
+    """A Gated DeltaNet layer for one prompt chunk, its two halves pipelined over the GPU and the CPU.
+
+    The GPU computes the input projection of the second half while the CPU computes the first half's convolution
+    and recurrence (gdn_prefill), then the first half's output projection while the CPU computes the second half's.
+    The halves split at a multiple of the recurrence's chunks (64 tokens), so the CPU's work is the same as for
+    the whole chunk. None if the chunk is not one prompt or the GPU cannot take the projections.
+    """
+    n = x.shape[0]
+    attn_metadata = get_forward_context().attn_metadata
+    if (PIPELINE_TOKENS <= 0 or n < PIPELINE_TOKENS or not hasattr(torch.ops.frame_vk, "linear_submit")
+            or not isinstance(attn_metadata, dict)):
+        return None
+    meta = attn_metadata.get(layer.prefix)
+    if (meta is None or meta.num_decodes or meta.num_prefills != 1 or meta.spec_sequence_masks is not None
+            or meta.has_initial_state is None):
+        return None
+    h = n // 2 // CHUNK * CHUNK
+    ticket_a = _gpu_linear(layer.in_proj_qkvz, x[:h], 0)
+    if not ticket_a:
+        return None
+    ticket_b = _gpu_linear(layer.in_proj_qkvz, x[h:], 0)
+    ba, _ = layer.in_proj_ba(x)
+    b, a = ba.chunk(2, dim=-1)
+    qkv_size = (layer.key_dim * 2 + layer.value_dim) // layer.tp_size
+    z_size = layer.value_dim // layer.tp_size
+    out = torch.empty(n, layer.out_proj.output_size, dtype=x.dtype)
+    halves = _halves(meta, n, h)
+    tickets = []
+    for i, (lo, hi) in enumerate(((0, h), (h, n))):
+        mixed_qkvz = torch.ops.frame_vk.linear_result(ticket_a if i == 0 else ticket_b)
+        mixed_qkv, z = mixed_qkvz.split([qkv_size, z_size], dim=-1)
+        core = torch.zeros(hi - lo, layer.num_v_heads // layer.tp_size, layer.head_v_dim, dtype=x.dtype)
+        attn_metadata[layer.prefix] = halves[i]
+        try:
+            torch.ops.vllm.cpu_gdn_attention_core(mixed_qkv, b[lo:hi], a[lo:hi], core,
+                                                  _encode_layer_name(layer.prefix))
+        finally:
+            attn_metadata[layer.prefix] = meta
+        normed = layer.norm(core, z.reshape(hi - lo, -1, layer.head_v_dim)).flatten(-2)
+        tickets.append(_gpu_linear(layer.out_proj, normed, 0 if i == 0 else LAST_CPU_SHARE))
+    for (lo, hi), ticket in zip(((0, h), (h, n)), tickets, strict=True):
+        out[lo:hi] = torch.ops.frame_vk.linear_result(ticket)
+    return out

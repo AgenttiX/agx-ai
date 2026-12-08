@@ -205,6 +205,7 @@ class ExpertCache {
       slot_key_.assign(size_t(num_slots_), -1);
       slot_used_.assign(size_t(num_slots_), 0);
       slot_loading_.assign(size_t(num_slots_), nullptr);
+      slot_prefetched_.assign(size_t(num_slots_), 0);
     }
     TORCH_CHECK(expert_bytes == expert_bytes_ && expert_bytes % 4096 == 0);
     const int fd = open(path.c_str(), O_RDONLY | O_DIRECT);
@@ -235,6 +236,10 @@ class ExpertCache {
           missing.push_back(i);
           wait.push_back(loading);
         }
+        if (slot_prefetched_[size_t(slot)]) {
+          slot_prefetched_[size_t(slot)] = 0;
+          ++prefetch_used_;
+        }
       } else {
         slot = load(layer, experts[i], key);
         missing.push_back(i);
@@ -255,12 +260,16 @@ class ExpertCache {
       const int64_t key = layer * num_experts_ + e;
       if (slots_.count(key)) continue;
       // protected from eviction until the call after the next one
-      slot_used_[size_t(load(layer, e, key))] = clock_;
+      const int64_t slot = load(layer, e, key);
+      slot_used_[size_t(slot)] = clock_;
+      slot_prefetched_[size_t(slot)] = 1;
       ++prefetches_;
     }
   }
   double hit_rate() const { return lookups_ ? 1.0 - double(misses_) / double(lookups_) : 0; }
   int64_t prefetches() const { return prefetches_; }
+  // The prefetched experts that a later call used before they were replaced
+  int64_t prefetch_used() const { return prefetch_used_; }
 
  private:
   // A slot for the expert (mutex_ held), its read queued on the I/O threads
@@ -268,6 +277,7 @@ class ExpertCache {
     const int64_t slot = victim();
     if (slot_key_[size_t(slot)] >= 0) slots_.erase(slot_key_[size_t(slot)]);
     slot_key_[size_t(slot)] = key;
+    slot_prefetched_[size_t(slot)] = 0;
     slots_[key] = slot;
     const int fd = fds_[size_t(layer)];
     const int64_t eb = expert_bytes_, part = (eb / 4 + 4095) / 4096 * 4096;
@@ -301,8 +311,9 @@ class ExpertCache {
   std::mutex mutex_;
   uint8_t* buffer_ = nullptr;
   int64_t expert_bytes_ = 0, num_slots_ = 0, num_experts_ = 0, hand_ = 0, clock_ = 0, lookups_ = 0, misses_ = 0;
-  int64_t prefetches_ = 0;
+  int64_t prefetches_ = 0, prefetch_used_ = 0;
   std::vector<std::shared_ptr<IoPool::Group>> slot_loading_;
+  std::vector<char> slot_prefetched_;
   std::vector<int> fds_;
   std::unordered_map<int64_t, int64_t> slots_;
   std::vector<int64_t> slot_key_, slot_used_;
@@ -705,9 +716,10 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
     if (++calls % every == 0) {
       fprintf(stderr,
               "moe_experts_cached: %lld calls; per call: prep %.2f ms, cached %.2f ms, wait %.2f ms, missing %.2f ms, "
-              "%.2f experts read; hit rate %.3f, %lld prefetched\n",
+              "%.2f experts read; hit rate %.3f, %lld prefetched, %lld of them used\n",
               (long long)calls, prep_s / calls * 1e3, cached_s / calls * 1e3, wait_s / calls * 1e3,
-              missing_s / calls * 1e3, nmiss / calls, cache.hit_rate(), (long long)cache.prefetches());
+              missing_s / calls * 1e3, nmiss / calls, cache.hit_rate(), (long long)cache.prefetches(),
+              (long long)cache.prefetch_used());
     }
   }
   return out;
@@ -1486,7 +1498,7 @@ at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at:
     float* st = sp + (s * Hv + h) * D * D;  // [Dk, Dv]
     struct Buffers {
       float qd[C * D], kn[C * D], kT[D * C], kdT[D * C], xy[C * 2 * D], qk[C * C], kk[C * C], vnew[C * D], o[C * D];
-      float cum[C], beta[C];
+      float cum[C], beta[C], decay[C];
     };
     thread_local std::unique_ptr<Buffers> buf;
     if (!buf) buf = std::make_unique<Buffers>();
@@ -1542,12 +1554,14 @@ at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at:
       // [v beta | k beta exp(cum)]; the decayed q.k (j <= i) for the output
       for (int64_t i = 0; i < C; ++i) {
         float* xi = w.xy + i * 2 * D;
+        // exp(cum_i - cum_j) once for both uses
+        for (int64_t j = 0; j <= i; ++j) w.decay[j] = std::exp(w.cum[i] - w.cum[j]);
         for (int64_t j = 0; j < i; ++j) {
-          const float aij = w.beta[i] * w.kk[i * C + j] * std::exp(w.cum[i] - w.cum[j]);
+          const float aij = w.beta[i] * w.kk[i * C + j] * w.decay[j];
           const float* xj = w.xy + j * 2 * D;
           for (int64_t d = 0; d < 2 * D; d += 4) vst1q_f32(xi + d, vfmsq_n_f32(vld1q_f32(xi + d), vld1q_f32(xj + d), aij));
         }
-        for (int64_t j = 0; j < C; ++j) w.qk[i * C + j] = j <= i ? w.qk[i * C + j] * std::exp(w.cum[i] - w.cum[j]) : 0.f;
+        for (int64_t j = 0; j < C; ++j) w.qk[i * C + j] = j <= i ? w.qk[i * C + j] * w.decay[j] : 0.f;
         const float e = std::exp(w.cum[i]);
         for (int64_t d = 0; d < D; ++d) w.qd[i * D + d] *= e;
       }

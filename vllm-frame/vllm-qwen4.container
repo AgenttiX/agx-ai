@@ -42,8 +42,9 @@ Environment=VLLM_CPU_WORKER_IN_ENGINE_CORE=1
 # ~10 % faster.
 Environment=VLLM_USE_BREAKABLE_CUDAGRAPH=0
 # The cache of whole routed experts in memory (of 18.4 GB on the SSD): with 4 GB, 88 % of the experts of a step are
-# in it (README.md). The rest of the server takes ~4.4 GiB, so ~2.5 GiB of memory stay available.
-Environment=FRAME_QWEN4_EXPERT_CACHE_MB=4096
+# in it (README.md). 4.3 GB since the two-stage lm_head (2026-12-08) left ~200 MB: 1.32 GiB of `MemAvailable` left at
+# the end of a 31k-token prompt (1.33 GiB with 4 GB before).
+Environment=FRAME_QWEN4_EXPERT_CACHE_MB=4300
 # The next layer's router applied to each layer's input, and its 8 most likely experts read ahead: the wait for the
 # SSD per layer 1.5 -> 0.65 ms.
 Environment=FRAME_QWEN4_PREFETCH_K=8

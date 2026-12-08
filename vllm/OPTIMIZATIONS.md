@@ -834,6 +834,10 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
     generation ~3 % faster.
   - **Concurrent `O_DIRECT` reads slow the CPU's memory-bound products:** decoding's experts 0.47 -> 0.71 ms per layer
     with four `dd iflag=direct` streams on the other cores (the server: ~1.3 ms with its own reads and prefetches).
+    Per byte, far more than CPU traffic (2026-12-08): 4 reader threads (~3 GB/s) on cores 0-2 slowed the cached
+    experts' products by 38 %, one by 10 %, while a `memcpy` of 16 GB/s there cost the same 38 %. The UFS controller is
+    not DMA-coherent (no `dma-coherent` in its device tree node), so the kernel maintains the caches over every read's
+    buffer. Not swap, clocks or interrupts (all checked). So the bytes read cost time even when nobody waits for them.
   - **Read random rows of a large file with `pread` from many threads, not through a memory map** (2026-12-07): the
     PLE's n-gram table (41 GB) gives a 1152-token chunk 18432 random rows of 256 bytes. Page faults on the map after
     `posix_fadvise(WILLNEED)` for each page got ~14k rows/s (~1.3 s per chunk); `pread` on 16 threads
@@ -846,6 +850,17 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
     unlike a Vulkan mapping) turned into a dma-buf by `/dev/udmabuf` and imported with
     `VK_EXT_external_memory_dma_buf`: the GPU sees each new read (128 MiB copied in ~9 ms). The way to a GPU share of
     the experts in the cache without a second copy.
+  - **A large lm_head in two stages:** an int4 copy (288 MB) for all 248320 logits, then the 64 largest again from the
+    int8 rows, read from the checkpoint's file through the page cache instead of kept in memory (2026-12-08): 14.1 ->
+    8.1 ms per token, ~200 MB less memory, the top 16 logits exactly the int8 ones; retrieval within the noise floor
+    (mean KLD 0.047 vs 0.061). `torch.topk` over one long row runs on one thread (1.7 ms for 248320 values); over 32
+    slices of the row and then over their candidates, 0.34 ms.
+  - **An op opaque to torch.compile costs decoding its small operations:** the Gated DeltaNet layers as one custom op
+    (to pipeline the halves of prompt chunks over the GPU and the CPU) made prompts 5 % faster and decoding 8 % slower
+    (2026-12-08); the whole model eagerly for prompt chunks lost as much as the pipeline gained. `torch.cond` on the
+    number of tokens could not take vLLM's TorchScript objects in its branches.
+  - **py-spy's Python profile misattributes small C++ ops:** the Gated DeltaNet's convolution update looked like
+    3.5 % of a token, 0.7 % in a native profile (`py-spy --native`), mostly OpenMP's barrier.
   - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are
     multiples of the Gated DeltaNet's block (1152 tokens for Qwen4), not `max-num-batched-tokens`; check the chunk
     sizes before tuning it.
@@ -859,7 +874,9 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
     88 ms: 77.6 vs 76.8 t/s), `OMP_WAIT_POLICY=ACTIVE` (within the noise), a C++ version of the Gated DeltaNet's
     decoding step (vLLM's `fused_sigmoid_gating_delta_rule_update_cpu` already takes 0.19-0.21 ms per layer). The
     experts' products of decoding are ~2.5 times slower per expert in the server than in a benchmark also without
-    the read-ahead, and not from TLB misses (perf: the walks are mostly in Python and libtorch).
+    the read-ahead, and not from TLB misses (perf: the walks are mostly in Python and libtorch), but from the SSD's
+    reads (above). Also not worth it (2026-12-08): fewer experts read ahead (4: 74 % of them used instead of 63 %,
+    but more waiting), another CPU share of the GPU's prompt projections (10-30 %: the same).
 - **Speculative decoding needs Triton:** on Arm vLLM v0.34.0 uses its standalone CPU model runner (no Triton), which
   has no speculative decoding. `triton-cpu`'s aarch64 wheel (v3.8.0) switches vLLM to the regular runner, but needs a
   `CC` wrapper (GCC's `-mcpu=native` does not know the Snapdragon's cores and rejects LLVM's SVE code), compiles each

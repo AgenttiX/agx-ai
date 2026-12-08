@@ -13,7 +13,9 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
   called directly: for up to 8 rows per expert (decoding) its GEMV micro-kernel on 32-column blocks of all experts,
   which the threads take from a shared counter, with each token's activations quantized once; for more rows
   (prompts) [kai8.h](../vulkan_gemm/kai8.h)'s 8 x 4 tiles on each expert's rows packed once, the experts computed in
-  batches of 16 as their reads complete.
+  batches of 16 as their reads complete. The SSD's reads slow the products down (decoding 0.058 -> 0.081 ms per
+  cached expert with 4 parallel `O_DIRECT` reads on the other cores, as much as copying 16 GB/s there), so that the
+  reads, not only the waits, cost time (see [../README.md](../README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)).
 - `moe_experts`: the same from the memory-mapped files through the page cache (`FRAME_QWEN4_EXPERT_CACHE_MB=0`). The
   kernel evicts single 4 KiB pages, so most experts end up partly cached, and a step waits for many small random reads:
   2.6 ms per layer instead of 1.5 ms (0.65 ms with the prefetch) with the cache.
@@ -31,7 +33,9 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
   `FRAME_QWEN4_QSA_MMLA=0`: prompts with the float32 kernel too.
 - `gdn_prefill`: the Gated DeltaNet's prompt part (vLLM's `chunk_gated_delta_rule_cpu`; its C++ kernel is slow
   without AMX or AVX-512): transformers' chunked algorithm (64 tokens) in float32 NEON, one value head of a sequence
-  per thread: 108 -> 40-43 ms per layer for 1152 tokens (the PyTorch version of `gdn.py`, ~40 % of it in copies).
+  per thread: 108 -> 40-43 ms per layer for 1152 tokens (the PyTorch version of `gdn.py`, ~40 % of it in copies);
+  each decay factor `exp(cum_i - cum_j)` computed once instead of twice: 46.2 -> 44.9 ms in the test, the same
+  values. ~72 % of it is in its float32 matrix products (`gemm_f32`, `perf`).
 - `hc_mix`: the mix of a hyper-connection (RMSNorm per stream, the low-rank gate, the mean over the streams and the
   injection weights) in one op, with its projections in int8 (`matmul_i8`); the normed input in BF16 (as PyTorch
   rounds it), so that oneDNN takes it as it is for prompts. For prompts, the weights dequantized to BF16 in one pass,
@@ -57,12 +61,15 @@ Tests:
   prompt-like (groups of 4) selections, and its time.
 - [test_gdn_prefill.py](test_gdn_prefill.py): `gdn_prefill` against the PyTorch version of `gdn.py`, and its time.
 - [test_read_rows.py](test_read_rows.py): `read_rows` against slices of a file.
+- [test_lm_head.py](test_lm_head.py): `TwoStageLMHead` of `quant.py` (the lm_head's int4 copy with the top 64 logits
+  in int8) against the int8 lm_head on the converted checkpoint, and the time of both (14.1 vs 8.1 ms per row).
 - [reference.py](reference.py) and [compare_reference.py](compare_reference.py): the first layers of the model in
   transformers (dequantized) against vLLM's prompt logprobs (see
   [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-06)).
 
 `FRAME_QWEN4_DEBUG_TIMING=1` prints the time of the phases of `moe_experts_cached` (and its hit rate) every 400 calls
 (`=N`: every N calls), and the time per call of `qsa_attention`, `qsa_prepare`, `hc_mix` and `gdn_prefill`,
-separately for decoding and prompts.
+separately for decoding and prompts; also how many of the prefetched experts a later call used, and the stages of the
+lm_head.
 `FRAME_QWEN4_GEMV_MAX_ROWS=0` and `FRAME_QWEN4_KAI_GEMM=0` select PyTorch's `_dyn_quant_matmul_4bit` for the experts
 again (for comparisons).

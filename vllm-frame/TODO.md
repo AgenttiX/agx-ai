@@ -45,28 +45,26 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
 
 ### Qwen4-35B-A3B ([README](README.md#qwen4-35b-a3b-2026-12-06), 2026-12-06)
 
-3. **Prompts** (since the third round of 2026-12-07, see the [README](README.md#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07)):
+3. **Prompts** (see the [README](README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
    per 1152-token chunk (~14 s), the experts ~5.5 s (~115 ms of products per layer at ~250 GMAC/s, KleidiAI's
-   arithmetic, while ~150 experts per layer are read from the SSD, ~108 ms), the hyper-connections ~1.8 s (~22 ms per
-   call, ~18 ms of it oneDNN's BF16 products), the Gated DeltaNet ~1.1 s (`gdn_prefill`, ~90 GMAC/s of float32 NEON)
-   and its convolution ~0.3 s, the QSA attention ~0.7 s, the compiled graph's projections on the GPU ~2.3 s. The GPU is
-   idle while the CPU computes the experts. **A GPU share of the experts** is possible without a second copy: the
-   expert cache in a `memfd` (`O_DIRECT` can read into it) shared with Turnip through `/dev/udmabuf`
-   (`VK_EXT_external_memory_dma_buf`; tested: the GPU sees each new read; the container needs `AddDevice=/dev/udmabuf`,
-   the `video` group has access). It needs a grouped int4 GEMM over the cache's buffers (≤128 MiB each, ~36 rows per
-   expert; gemm_q4.comp has tiles of 128 rows), the SiLU and quantization between the two products, and the CPU to
-   add the GPU's rows. But each layer's ~150 reads (~108 ms) then bound the experts unless they are read during the
-   layer before, and reading ahead slowed the products as much as it saved: measure the GPU kernel on these
-   shapes first.
-4. **Decoding** (~5.6-5.7 t/s in the test runs, 177-191 ms per token): per layer, the experts ~2.1 ms (products of the
-   cached ones ~0.96 ms, waiting for the SSD ~0.8 ms, ~1.5 of 8 read; the products take ~0.15 ms per expert against
-   0.06 in a benchmark, also without the read-ahead, and not from TLB misses, perf; concurrent `O_DIRECT` reads alone
-   make the benchmark 1.5 times slower), the dense projections ~40 ms per token (at the speed of reading them), the
-   hyper-connections ~0.21 ms per call (81 per token), the lm_head ~16 ms (int8, at the speed of reading it; int4 lost
-   quality; exact int8 logits only for the top candidates of an int4 copy would save ~7 ms, and memory if the int8
-   copy stayed on the SSD), the Gated DeltaNet's step ~0.47 ms per layer (vLLM's kernel ~0.2 ms of it; a C++ version
-   was not faster). Each 0.5 GB more of expert cache would save ~8 reads per token, but `MemAvailable` falls to
-   1.3 GiB at the end of a 31k-token prompt.
+   arithmetic, while ~150 experts per layer are read from the SSD, ~108 ms), the hyper-connections ~1.8 s, the Gated
+   DeltaNet ~1.1 s (`gdn_prefill`, ~72 % of it float32 matrix products) and its convolution ~0.3 s, the QSA attention
+   ~0.7 s, the compiled graph's projections on the GPU ~2.3 s. **The pipelined Gated DeltaNet layers**
+   (`FRAME_QWEN4_GDN_PIPELINE_TOKENS=512`, off) make prompts ~5 % faster but decoding ~8 % slower, because the layers
+   then leave the compiled graph for every batch (`torch.cond` cannot take vLLM's TorchScript objects). Keeping both
+   would need the layers compiled inside the op for decoding (e.g. `torch.compile` per layer, compiled when the server
+   starts) or separate graphs for prompts and decoding. **A GPU share of the experts** is possible without a second
+   copy (the expert cache in a `memfd` shared with Turnip through `/dev/udmabuf`, tested on 2026-12-07) but needs those
+   pipelined chunks, and each layer's ~150 reads (~108 ms) bound the experts unless they are read during the layer
+   before, which slowed the products as much as it saved. BF16 matrix instructions in `gdn_prefill`: at most ~4 %, with
+   the recurrent state's precision to check.
+4. **Decoding** (~5.3-5.4 t/s in the test runs, 185-196 ms per token): per layer, the experts ~1.8-2.1 ms (products of
+   the cached ones ~0.65 ms, waiting for the SSD ~0.8 ms, ~1.5 of 8 read). The SSD's reads slow the products down
+   (2026-12-08: 4 parallel `O_DIRECT` reads make them 38 % slower, as much as copying 16 GB/s; the UFS controller is not
+   DMA-coherent), so only fewer reads help: a larger expert cache (each 0.5 GB ~8 fewer reads per token; the two-stage
+   lm_head left ~200 MB for it) or better predictions (8 read ahead, 63 % of them used; 4 was no faster). The dense
+   projections (~0.7 GB per token) and the 81 hyper-connections (~0.34 GB in int8; int4 lost quality) are read at the
+   speed of the memory; the lm_head ~10 ms in two stages (int4, the top 64 in int8).
 5. **MTP** for Qwen4: not attempted (2026-12-07). A step over 3 tokens costs 2.3 times one over 1 token (the experts
    of each token, mostly from the SSD), so with ~47 % of 2 drafts accepted in chats it would be slower; edits (94 %)
    might gain. It would need the speculative paths of the Gated DeltaNet's and the PLE's states and the drafter's own

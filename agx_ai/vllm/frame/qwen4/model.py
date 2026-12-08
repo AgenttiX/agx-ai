@@ -38,12 +38,12 @@ from vllm.models.qwen4_exp.common.hyperconnection import GroupedGemmaRMSNorm, Hy
 from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
 from vllm.v1.kv_cache_interface import MambaSpec
 
-from .gdn import patch_cpu_ops
+from .gdn import PIPELINE_TOKENS, patch_cpu_ops, pipelined_forward
 from .moe import Qwen4ExpCPUSparseMoeBlock
 from .ops import readonly_tensor, register_module, run
 from .ple import Qwen4ExpCPUPLELayer
 from .qsa import Qwen4ExpCPUQSAAttention
-from .quant import Int8Linear, use_frame_bf16_linears
+from .quant import Int8Linear, TwoStageLMHead, use_frame_bf16_linears
 
 # vLLM's prefill kernel of the Gated DeltaNet layers is slow on Arm (gdn.py).
 patch_cpu_ops()
@@ -175,6 +175,12 @@ class Qwen4ExpCPUDecoderLayer(nn.Module):
         if layer_type == "linear_attention":
             self.linear_attn: QwenGatedDeltaNetAttention = QwenGatedDeltaNetAttention(
                 config, vllm_config=vllm_config, prefix=f"{prefix}.linear_attn", gqa_interleaved_layout=False)
+            # The whole layer as an op opaque to torch.compile, which pipelines prompt chunks (gdn.py): prompts ~5 %
+            # faster, but decoding ~8 % slower outside the compiled graph, so off by default
+            self.gdn_op_name: str | None = None
+            if PIPELINE_TOKENS > 0:
+                self.gdn_op_name = f"{prefix}.linear_attn_pipelined"
+                register_module(self, self.gdn_op_name)
         elif layer_type in _QSA_LAYER_TYPES:
             self.self_attn: Qwen4ExpCPUQSAAttention = Qwen4ExpCPUQSAAttention(
                 vllm_config=vllm_config, config=config, quant_config=quant_config, prefix=f"{prefix}.self_attn")
@@ -189,6 +195,11 @@ class Qwen4ExpCPUDecoderLayer(nn.Module):
         self.mlp_hyper_connection: Qwen4ExpCPUGatedResidual = Qwen4ExpCPUGatedResidual(
             _hc_config(config), f"{prefix}.mlp_hyper_connection")
 
+    def run_op(self, x: torch.Tensor, *, out: torch.Tensor) -> None:
+        """The Gated DeltaNet layer, pipelined for prompt chunks (opaque to torch.compile, see ops.py)."""
+        y = pipelined_forward(self.linear_attn, x)
+        out.copy_(self.linear_attn(hidden_states=x) if y is None else y)
+
     def forward(self, hidden_states: torch.Tensor, positions: torch.Tensor, input_ids: torch.Tensor | None,
                 query_start_loc: torch.Tensor | None, ngram_context: torch.Tensor | None) -> torch.Tensor:
         if self.ple is not None:
@@ -197,7 +208,10 @@ class Qwen4ExpCPUDecoderLayer(nn.Module):
             hidden_states = self.ple(hidden_states, input_ids, query_start_loc, ngram_context)
         block_input, residuals = self.attn_hyper_connection.mix(hidden_states)
         if self.layer_type == "linear_attention":
-            out = self.linear_attn(hidden_states=block_input)
+            if self.gdn_op_name is not None:
+                out = run(self.gdn_op_name, block_input.new_empty(block_input.shape), block_input)
+            else:
+                out = self.linear_attn(hidden_states=block_input)
         else:
             out = self.self_attn(positions=positions, hidden_states=block_input)
         hidden_states = self.attn_hyper_connection.combine(out, residuals)
@@ -276,8 +290,8 @@ class Qwen4ExpCPUForCausalLM(nn.Module, HasInnerState, SupportsMRoPE, IsHybrid):
         self.config: Qwen4ExpTextConfig = config
         self.vllm_config: VllmConfig = vllm_config
         self.model: Qwen4ExpCPUModel = Qwen4ExpCPUModel(vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model"))
-        # int8 (quant.py)
-        self.lm_head: Int8Linear = Int8Linear(config.hidden_size, config.vocab_size)
+        # int8, the candidates of an int4 copy (quant.py)
+        self.lm_head: TwoStageLMHead = TwoStageLMHead(config.hidden_size, config.vocab_size)
         use_frame_bf16_linears(self)
 
     @staticmethod
@@ -356,7 +370,20 @@ class Qwen4ExpCPUForCausalLM(nn.Module, HasInnerState, SupportsMRoPE, IsHybrid):
         mapper = self.hf_to_vllm_mapper | WeightsMapper(
             orig_to_new_prefix={"mtp.": None, "model.visual.": None})
         loader = AutoWeightsLoader(self, ignore_unexpected_suffixes=_IGNORED_SUFFIXES.copy())
-        return loader.load_weights(weights, mapper=mapper)
+        loaded = loader.load_weights(weights, mapper=mapper)
+        files = _frame_files(self.vllm_config)
+        self.lm_head.finish_loading(None if files is None else _tensor_file(files["root"], "lm_head.weight_q"))
+        return loaded
+
+
+def _tensor_file(root: Path, name: str) -> tuple[Path, str] | None:
+    """The safetensors file of the model directory that holds a tensor, and its name."""
+    for path in sorted(root.glob("*.safetensors")):
+        with path.open("rb") as f:
+            header_len = struct.unpack("<Q", f.read(8))[0]
+            if name in json.loads(f.read(header_len)):
+                return path, name
+    return None
 
 
 class Qwen4ExpCPUForConditionalGeneration(Qwen4ExpCPUForCausalLM):
