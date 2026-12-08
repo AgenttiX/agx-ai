@@ -34,7 +34,7 @@ only one of them runs at a time.
 
 ## Hardware
 
-- ThinkPad T480, Kubuntu 26.04.1 LTS
+- ThinkPad T480, Kubuntu 26.04.1 LTS; the CPU at a long-term power limit of 15 W ([why](#the-cpus-power-limit-2026-12-08-rejected))
 - CPU: Intel Core i7-8550U (4 cores, 8 threads, Kaby Lake R; AVX2 and F16C, no AVX-512 or AVX-VNNI), no NPU
 - RAM: 32 GB DDR4-2400, dual channel
 - iGPU: Intel UHD Graphics 620 (Gen 9.5), which drives the display
@@ -1169,6 +1169,28 @@ against the final configuration of 2026-12-06:
 | Prompts at 6.4k / 32k / 100k tokens | 81 / 82 / 75 t/s | 83 / 82 / 79 t/s |
 | 129.5k-token prompt | 72 t/s (30 min) | **79 t/s (27 min)** |
 | Peak VRAM | 1830 MiB (1869 MiB the GPU) | 1828 MiB (1867 MiB the GPU) |
+
+### The CPU's power limit (2026-12-08, rejected)
+
+All the measurements above ran with the CPU at a long-term power limit (PL1) of 15 W: the MSR limit is 25 W, but
+the MMIO limit, which also applies, is 15 W. [throttled](https://github.com/erpalma/throttled) with its default
+settings sets both to 44 W on AC (PL2 44 W, trip point 95 °C). As the experts on the CPU take ~40 % of a decode step
+and read the RAM at only ~16 GB/s, a faster CPU looked like the largest gain left. Instead, the CPU runs at 2.7-3.4
+GHz but at its trip point of 95 °C (up to 99 °C) all the time, and the MX150, which shares its heatpipe, is held at
+**139 MHz** by its driver (`SW Thermal Slowdown` in `nvidia-smi -q -d PERFORMANCE`, 100 % of the samples), even when
+its own temperature is 71-72 °C and when it is idle afterwards:
+
+| | PL1 15 W (the configuration) | PL1 44 W |
+|---|---|---|
+| Generation (256 tokens) | 12.3 t/s | 5.8 t/s |
+| Chat | 10.9 t/s | 5.5 t/s |
+| After 6.4k tokens: prompt / generation | 82.6 / 9.9 t/s | 15.6 / 5.3 t/s |
+| Edits | 10.1 t/s | 5.5 t/s |
+| 129.5k-token prompt | 27 min | not finished in 2 h |
+| CPU package | 67-72 °C | 95 °C (75-99 °C) |
+| GPU | 59-71 °C | 65-78 °C, 139 MHz |
+
+So PL1 stays at 15 W (with throttled: `PL1_Tdp_W: 15` in the `[AC]` section of `/etc/throttled.conf`). Whether a limit between 15 and 44 W helps without the GPU's slowdown has not been measured.
 
 
 ## The Intel iGPU (not used)
