@@ -10,13 +10,16 @@ fi
 
 cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
 
+echo "Pulling latest configuration from Git."
+git pull --ff-only
+
 # Download new images. The running containers keep running during this step.
 echo "Pulling updated images."
 docker compose pull
 
 # Containers whose image and config are unchanged are left running.
 # Containers with a new image or changed config are stopped, removed and recreated,
-# which causes a brief downtime for that service and interrupts any active streams.
+# which causes a brief downtime for that service.
 # Volumes and bind mounts are preserved.
 # Stopped containers are started.
 # --remove-orphans removes containers of services no longer in docker-compose.yml.
