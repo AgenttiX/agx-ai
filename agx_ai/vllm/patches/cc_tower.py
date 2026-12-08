@@ -16,6 +16,13 @@ against an FP32 reference:
   TFLOPS in FP32, 0.42 in FP16).
 
 stage_offloaded_weights() copies the weights of towers in pinned RAM (UVA offloading) to the GPU per module.
+
+With VLLM_CUDA_CORE_LINEAR=1 (all models) or a comma-separated list of model types (e.g. qwen4_exp_text, the
+model_type of the text config), the unquantized FP16 linear layers of the language model run on cc_gemm in prefills
+(use_cuda_cores_for_linears, called after the weights are loaded): Qwen4-35B-A3B keeps its router, the Gated
+DeltaNet's a/b projections and the QSA indexer's projection unquantized, which cuBLAS ran at 0.3-0.6 TFLOPS on the
+T550 (1.7 s of a 4352-token prefill); cc_gemm is 2.2-7 times as fast for those shapes with the same error. Decode
+(few rows, and narrow layers such as the 1-column shared-expert gate) stays on cuBLAS.
 """
 
 import logging
@@ -86,6 +93,57 @@ class CudaCoreLinearMethod(UnquantizedLinearMethod):
             return super().apply(layer, x, bias)
         out = cc_gemm(x.reshape(-1, k).contiguous(), w, None if bias is None else bias.to(torch.float16).contiguous())
         return out.reshape(*x.shape[:-1], w.shape[0])
+
+
+def linear_enabled(model_types: tuple[str, ...] = ()) -> bool:
+    """Whether the model's unquantized linear layers run on cc_gemm in prefills.
+
+    VLLM_CUDA_CORE_LINEAR is 1 (all models) or lists one of the model's types (comma-separated).
+    """
+    value = os.environ.get("VLLM_CUDA_CORE_LINEAR", "0")
+    listed = {t.strip() for t in value.split(",")}
+    return torch.cuda.is_available() and (value == "1" or any(t in listed for t in model_types))
+
+
+class PrefillCudaCoreLinearMethod(CudaCoreLinearMethod):
+    """CudaCoreLinearMethod for batches where cc_gemm beats cuBLAS on the T550, cuBLAS otherwise.
+
+    Measured for K = 2048: cc_gemm 2-7 times as fast from 128 rows for 128+ columns and from 512 rows for 32+ columns;
+    slower for fewer rows or columns (e.g. 1 column: 0.85 instead of 0.11 ms for 2176 rows).
+    """
+
+    def apply(self, layer: nn.Module, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
+        """The layer's output for x."""
+        n = layer.weight.shape[0]
+        m = x.numel() // x.shape[-1]
+        if (n >= 128 and m >= 128) or (n >= 32 and m >= 512):
+            return super().apply(layer, x, bias)
+        return UnquantizedLinearMethod.apply(self, layer, x, bias)
+
+
+def use_cuda_cores_for_linears(model: nn.Module) -> int:
+    """Put the model's unquantized FP16 linear layers with weights on the GPU on cc_gemm for prefills; returns them."""
+    count = 0
+    for module in model.modules():
+        if type(getattr(module, "quant_method", None)) is not UnquantizedLinearMethod:
+            continue
+        w = getattr(module, "weight", None)
+        if (
+            isinstance(w, torch.Tensor)
+            and w.is_cuda
+            and not getattr(w, "_vllm_is_uva_offloaded", False)
+            and w.dtype == torch.float16
+            and w.dim() == 2
+            and w.shape[0] >= 32
+            and w.shape[1] % 8 == 0
+            and w.is_contiguous()
+        ):
+            module.quant_method = PrefillCudaCoreLinearMethod()
+            count += 1
+    if count:
+        _load_ext()
+        logger.info("%d unquantized linear layers on the CUDA cores for prefills (VLLM_CUDA_CORE_LINEAR)", count)
+    return count
 
 
 _CC_ATTN_HEAD_SIZES = (64, 72)

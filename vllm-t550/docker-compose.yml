@@ -45,6 +45,10 @@ services:
       # (README.md#internal-prefill-checkpoints-2026-12-08).
       # Other models have no Gated DeltaNet layers.
       VLLM_GDN_RECURRENT_PREFILL: "1"
+      # Qwen4-35B-A3B: its unquantized linear layers (the router, the Gated DeltaNet's a/b projections, the QSA
+      # indexer's projection) on the CUDA cores in prefills instead of cuBLAS, 2-7 times as fast for those shapes
+      # (../vllm/README.md). Only for Qwen4 ("1" would take all models), as the other models were not measured with it.
+      VLLM_CUDA_CORE_LINEAR: "qwen4_exp_text"
       # Attention over the int8 KV cache on CUDA cores instead of Triton's tensor-core instructions: 4-20 times as fast.
       VLLM_CUDA_CORE_ATTN: "1"
       # The kernels are compiled on the first start (~2.5 min) and kept in the cache volume.

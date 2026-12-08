@@ -3,18 +3,24 @@
 """agx-ai patch: the sparse QSA attention of Qwen4Exp and its indexer's scores on CUDA cores for prefill (qsa_cc.cu).
 
 On GPUs without tensor cores (Pascal), vLLM's Triton kernel runs its tl.dot as FMA loops: ~90 GFLOPS on the MX150,
-0.38 s per QSA layer for a 1024-token prefill chunk of Qwen4-35B-A3B. Used by qsa_sparse_paged_attention()
-(models/qwen4_exp/nvidia/ops/qsa.py) below sm_70 for an FP8 KV cache (raw bytes), head size 256 and 8 query heads
-per KV head, from 16 query rows (decode keeps the Triton kernel and its split-K). VLLM_QSA_CUDA_CORE=0 turns it off.
+0.38 s per QSA layer for a 1024-token prefill chunk of Qwen4-35B-A3B. Likewise on the Turing GPUs without tensor
+cores (TU116/TU117, e.g. the T550): 410 instead of 64 ms per layer for a 2176-token chunk over 2048 selected keys.
+Used by qsa_sparse_paged_attention() (models/qwen4_exp/nvidia/ops/qsa.py) below sm_70 and on those Turing GPUs (by
+name, _NO_TENSOR_CORES) for an FP8 KV cache (raw bytes), head size 256 and 8 query heads per KV head, from 16 query
+rows (decode keeps the Triton kernel and its split-K). VLLM_QSA_CUDA_CORE=0 turns it off, =2 forces it on any GPU.
+On sm_70+, its products in FP16 with half2 FMAs and 4 of the 8 query heads per warp (VLLM_QSA_CC_VARIANT, default 3
+there and 0 below; see qsa_cc.cu): 55 instead of 62 ms per layer on the T550.
 The indexer's prefill scores likewise (index_logits(), from qsa_select_paged_prefill() in
 models/qwen4_exp/nvidia/ops/qsa_indexer.py): Triton's kernel takes 8-row tiles on Pascal, which read every compressed
 key again for every 8 rows (from RAM with kv_cache_host). VLLM_QSA_INDEX_CUDA_CORE=0 turns that off.
 Compiled on first use with torch's JIT extension loader (cached in TORCH_EXTENSIONS_DIR).
 """
 
+from functools import cache
 import logging
 import os
 from pathlib import Path
+import re
 import threading
 
 import torch
@@ -22,9 +28,14 @@ from vllm.logger import init_logger
 
 logger: logging.Logger = init_logger(__name__)
 
-ENABLED = os.environ.get("VLLM_QSA_CUDA_CORE", "1") == "1"
+_MODE = os.environ.get("VLLM_QSA_CUDA_CORE", "1")
+ENABLED = _MODE in ("1", "2")
+# Turing GPUs without tensor cores (TU116, TU117): GeForce GTX 16x0, MX450/MX550, and the T400-T1200 workstation GPUs.
+_NO_TENSOR_CORES = re.compile(r"GTX 16\d0|MX[45]50|\bT(400|500|550|600|1000|1200)\b")
 INDEX_ENABLED = os.environ.get("VLLM_QSA_INDEX_CUDA_CORE", "1") == "1"
 MIN_ROWS = 16
+# The kernel's variant (qsa_cc.cu): bit 0 half2 products, bit 1 four heads per warp, bit 2 prefetch; -1: the default.
+_VARIANT = int(os.environ.get("VLLM_QSA_CC_VARIANT", "-1"))
 
 _ext = None
 _logged = False
@@ -49,13 +60,26 @@ def _load():
     return _ext
 
 
+@cache
+def cuda_cores_only(index: int) -> bool:
+    """Whether the GPU has no tensor cores for Triton's tl.dot: below sm_70, or a Turing GPU of _NO_TENSOR_CORES."""
+    major, minor = torch.cuda.get_device_capability(index)
+    if major < 7 or _MODE == "2":
+        return True
+    return (major, minor) == (7, 5) and _NO_TENSOR_CORES.search(torch.cuda.get_device_name(index)) is not None
+
+
+def _device_index(t: torch.Tensor) -> int:
+    return t.device.index if t.device.index is not None else torch.cuda.current_device()
+
+
 def supported(q: torch.Tensor, k_cache: torch.Tensor) -> bool:
     """Whether the kernel takes these arguments of qsa_sparse_paged_attention()."""
     return (
         ENABLED
         and q.shape[0] >= MIN_ROWS
         and q.is_cuda
-        and torch.cuda.get_device_capability(q.device)[0] < 7
+        and cuda_cores_only(_device_index(q))
         and q.dtype == torch.float16
         and k_cache.dtype == torch.uint8
         and q.shape[2] == 256
@@ -63,6 +87,12 @@ def supported(q: torch.Tensor, k_cache: torch.Tensor) -> bool:
         and q.shape[1] == 8 * k_cache.shape[2]
         and not torch.cuda.is_current_stream_capturing()
     )
+
+
+def _variant(q: torch.Tensor) -> int:
+    if _VARIANT >= 0:
+        return _VARIANT
+    return 3 if torch.cuda.get_device_capability(q.device)[0] >= 7 else 0
 
 
 def attention(
@@ -90,7 +120,7 @@ def attention(
     staged_k, staged_v, stage_map = stage if stage is not None else (None, None, None)
     _load().qsa_cc(
         q, k_cache, v_cache, indices, block_table, token_to_req, gate, out, softmax_scale * 1.4426950408889634,
-        output_scale, staged_k, staged_v, stage_map,
+        output_scale, staged_k, staged_v, stage_map, _variant(q),
     )
 
 

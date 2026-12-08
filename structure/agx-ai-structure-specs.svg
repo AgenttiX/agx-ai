@@ -173,7 +173,7 @@
 <text x="920" y="617" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">Windows laptop</text>
 <text x="920" y="635" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Core i7-1260P, 32 GB RAM</text>
 <text x="920" y="653" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">T550 Laptop GPU (4 GB)</text>
-<text x="920" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (14.5 | 206)</tspan></text>
+<text x="920" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (14.5 | 343)</tspan></text>
 <text x="920" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (18 | 392)</tspan></text>
 <text x="920" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (52 | 751)</tspan></text>
 <text x="920" y="725" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (83 | 2760)</tspan></text>

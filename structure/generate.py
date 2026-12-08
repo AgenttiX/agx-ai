@@ -106,9 +106,10 @@ def machines() -> list[Machine]:
                 # its chunks of 256 tokens); E4B's chat with 3 MTP drafts (2026-12-06); Qwen4-35B-A3B with its experts
                 # in RAM (computed on the CPU for decode) and its n-gram table on the SSD, 106496 tokens of context
                 # (2026-12-06): chat and a 4096-token prompt (with prefill chunks of 2176 tokens and the internal
-                # prefill checkpoints of the recurrent Gated DeltaNet prefill, 2026-12-08)
+                # prefill checkpoints of the recurrent Gated DeltaNet prefill, 2026-12-08, and the CUDA-core QSA
+                # attention and FP16 linear layers of 2026-12-08: 343 t/s, 305 t/s in another run)
                 [
-                    (vllm, "Qwen4-35B-A3B", "14.5", "206"),
+                    (vllm, "Qwen4-35B-A3B", "14.5", "343"),
                     (vllm, gemma_moe, "18", "392"),
                     (vllm, "Gemma 4 E4B QAT", "52", "751"),
                     (vllm, "Gemma 4 E2B QAT", "83", "2760")

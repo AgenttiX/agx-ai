@@ -183,7 +183,9 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
         `.cu`, first in the CUDA kernel list of `model_executor/kernels/linear/__init__.py`) for symmetric int4 weights
         with a group size of 32. The weights are repacked into llama.cpp's q4_0 layout, the activations quantized to
         int8 per 32 values, and the products computed with `dp4a`: a tiled GEMM for prefill (3.1-3.9 TOPS on the T550,
-        2-2.7 times exllama) and a GEMV for up to 8 rows (at the memory bandwidth).
+        2-2.7 times exllama) and a GEMV for up to 8 rows (at the memory bandwidth). The activations are quantized with
+        8 values per thread and 16-byte loads (2026-12-08; 0.16 instead of 0.28 ms for 2176 x 2048 on the T550,
+        ~86 GB/s, bit-identical).
       - `VLLM_CUDA_CORE_ATTN=1`: attention over the `int8_per_token_head` KV cache on CUDA cores
         (`v1/attention/ops/attn_i8.py` and `.cu`), called by `unified_attention()` of the Triton backend for FP16
         queries, head size 256 or 512 and causal attention with an optional sliding window, and the Triton kernel
@@ -212,6 +214,13 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
         FP32 reference. Weight quantization was no alternative: q4_0 or int8 weights with int8 activations per 32
         values (the dp4a kernels) gave the tower's outputs 13-35 % relative error instead of 1-3 %, as its
         activations have outliers.
+      - `VLLM_CUDA_CORE_LINEAR` (2026-12-08; `1`, or a comma-separated list of model types, e.g. `qwen4_exp_text` in
+        [`../vllm-t550/docker-compose.yml`](../vllm-t550/docker-compose.yml)): the model's remaining unquantized FP16
+        linear layers on the GPU (Qwen4's router, indexer and Gated DeltaNet a/b projections) on the same `cc_gemm` for
+        prefill batches where it beats cuBLAS on the T550 (128+ rows and 128+ columns, or 512+ rows and 32+ columns;
+        set in `model_loader/utils.py` after the weights are processed, `PrefillCudaCoreLinearMethod` in
+        `cc_tower.py`). For 2176 rows and K 2048: 2.3 instead of 16.2 ms for 640 columns, 3.3 instead of 7.3 ms for
+        256, 0.7 instead of 1.9 ms for 64. Decode and narrower layers keep cuBLAS (1 column: 0.11 vs. 0.85 ms).
       - With `VLLM_DP4A_W4A8=1` also int4 MoE experts with a group size of 32 (added on 2026-11-28 for Gemma 4
         26B-A4B on the T550): a DP4A backend in `model_executor/layers/fused_moe/oracle/int_wna16.py`, selected before
         Marlin and Triton, repacks the compressed-tensors experts into q4_0 blocks, and `Dp4aWNA16Experts`
@@ -400,14 +409,20 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     other pages from RAM, Triton's kernel gets a copy only if all pages fit) and the kernel reads them there, instead of each
     query gathering its 2048 selected rows over PCIe (Qwen4-35B-A3B on the MX150: 1.35 s per layer and 1024-token
     chunk from RAM). Prompts 57 instead of 42-44 t/s.
-  - Qwen4Exp's QSA prefill on CUDA cores below sm_70 (2026-12-06, `v1/attention/ops/qsa_cc.py` and `qsa_cc.cu` from
+  - Qwen4Exp's QSA prefill on CUDA cores below sm_70 and on Turing without tensor cores (2026-12-06, `v1/attention/ops/qsa_cc.py` and `qsa_cc.cu` from
     [`../agx_ai/vllm/patches/qsa_cc.py`](../agx_ai/vllm/patches/qsa_cc.py) and [`patches/qsa_cc.cu`](patches/qsa_cc.cu),
     called by `qsa_sparse_paged_attention`): one warp per query row and KV head, FP32 registers, the FP8 bytes decoded
     through FP16 bit operations, for an FP8 cache, head size 256, 8 query heads per KV head and at least 16 rows
     (decode keeps Triton's split-K kernel). Triton's `tl.dot` runs as FMA loops on Pascal: 440 instead of 96 ms per
     layer for 1024 rows on the MX150. With the pages on the GPU and 2048-token chunks, Qwen4-35B-A3B's prompts at 81
     t/s (6.4-32k) and 72 t/s (129.5k) instead of 42-44 ([`../vllm-t480`](../vllm-t480/README.md#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06)).
-    `VLLM_QSA_CUDA_CORE=0` turns it off.
+    `VLLM_QSA_CUDA_CORE=0` turns it off. Since 2026-12-08 also on the Turing GPUs without tensor cores (GTX 16x0,
+    MX450/550, T400-T1200, matched by name; `VLLM_QSA_CUDA_CORE=2` forces it), where Triton's 8-warp kernel took 410
+    instead of 62 ms per layer for a 2176-token chunk. There a variant with two warps per row and KV head (4 query
+    heads each, half the registers, twice the warps per SM) and half2 products for Q K^T and P V (FP16 runs at twice
+    the FP32 rate on sm_70+; scores, softmax and accumulators in FP32) takes 55 ms (`VLLM_QSA_CC_VARIANT`: bit 0
+    half2, bit 1 two warps, bit 2 prefetching the next tile, which spilled; default 3 on sm_70+, 0 below). Outputs
+    within 1e-4 of Triton's.
   - Qwen4Exp's QSA indexer prefill on CUDA cores below sm_70 (2026-12-07, `qsa_idx_logits` in
     [`patches/qsa_cc.cu`](patches/qsa_cc.cu), `index_logits` and `stage_index_keys` in
     [`../agx_ai/vllm/patches/qsa_cc.py`](../agx_ai/vllm/patches/qsa_cc.py), called by `qsa_select_paged_prefill` in

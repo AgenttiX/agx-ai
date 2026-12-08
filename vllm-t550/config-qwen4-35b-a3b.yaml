@@ -35,7 +35,8 @@ engram-config: {"disk_offload": true}
 # 1.35 GiB of weights on the GPU. The KV cache takes ~12.1 KB per token (FP8 attention cache of the QSA layers and the
 # indexer's keys) plus the Gated DeltaNet states, and with the internal prefill checkpoints of the recurrent Gated
 # DeltaNet prefill (../vllm/README.md, on by default) one more block of states (~31 MiB): 1.345 GB hold 108414 tokens,
-# peak 3591 MiB with a 94k-token prompt (the Windows driver fails at ~3870 MiB). Not in pinned RAM (kv_cache_host, as on the T480): that made generation
+# peak 3591 MiB with a 94k-token prompt, 3781 MiB at 32k with the CUDA-core QSA kernel and linear layers of 2026-12-08
+# (the Windows driver fails at ~3870 MiB). Not in pinned RAM (kv_cache_host, as on the T480): that made generation
 # 17-20 % slower there (../vllm-t480/README.md#context-in-ram-2026-12-06), and it would take from the pinned budget of
 # the experts. (max_position_embeddings in hf-overrides as max-model-len; the model takes 1048576.)
 max-model-len: 106496
@@ -49,7 +50,9 @@ mamba-ssm-cache-dtype: float16
 # Every prefill chunk copies all experts over PCIe, so larger chunks are faster. With prefix caching, vLLM ends the
 # chunks at the 1088-token blocks of the hybrid KV cache (mamba-cache-mode 'align'), so 2048 gave chunks of 1088
 # tokens: 2176 (2 blocks) made prompts 15-30 % faster at 4096 tokens and 28-43 % at 16k, with the same VRAM peak; 3264
-# (3 blocks) was not faster at 16k and peaked at 3779 MiB (README.md#prefill-chunks-of-2176-tokens-2026-12-07). The
+# (3 blocks) was not faster at 16k and peaked at 3779 MiB (README.md#prefill-chunks-of-2176-tokens-2026-12-07), and
+# with the CUDA-core kernels of 2026-12-08 it was slower at all lengths (pp 4096 310 vs. 343 t/s) and peaked 28 MiB
+# higher (README.md#cuda-core-qsa-attention-and-linear-layers-2026-12-08). The
 # recurrent kernel's internal checkpoints also save the extra chunk that vLLM would split off at the last block
 # boundary of a prompt (README.md#internal-prefill-checkpoints-2026-12-08).
 max-num-batched-tokens: 2176

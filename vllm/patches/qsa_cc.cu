@@ -15,12 +15,22 @@
 //   x 8 keys. A reduce-scatter over the warp's lanes (5 shuffle rounds) leaves each lane with 2 complete scores.
 // - Online softmax per head (exp2), then P V with the values decoded the same way.
 // - The output is rounded to FP16 and multiplied by sigmoid(gate) in FP32, as the Triton kernel's single-split path.
+// - Variants (qsa_cc.py's VLLM_QSA_CC_VARIANT; the kernel used 255 registers, 8 warps per SM on Turing):
+//   - half2 (bit 0): the products of Q K^T and their sums over a lane's 8 dimensions, and of P V and their sums over a
+//     tile's 8 keys, in FP16 with half2 FMAs (the FP8 bytes decode to FP16 anyway); the scores, the softmax and the
+//     accumulators in FP32. Turing's FP16 units run at twice the FP32 rate.
+//   - 4 heads per warp (bit 1): two warps per row and KV head, which halves the registers of the queries,
+//     accumulators and partial scores (168 registers), but loads each key twice.
+//   - prefetch (bit 2): the next tile's keys and values are loaded before the current tile is computed.
+//   On the T550, for a 2176-token chunk over 2048 randomly selected keys of 8192 (all of the 2176 before each row),
+//   per layer: 62 (31) ms for the original (0), 63 (30) half2, 66 (38) 4 heads, 55.5 (29.5) both (3, the default on
+//   sm_70+), and 59-96 (33-53) with prefetch (spills). The same outputs within 1e-4 (Triton's: 410 (223) ms).
 //
 // Inputs: q [rows, Hq, 256] fp16, k/v cache [blocks, page, Hkv, 256] uint8 (FP8 e4m3 bytes, strides given), the
 // packed selection [rows, topk + 1] int32 (logical token indices, the last column the count of valid entries),
 // block_table [requests, width] int32, token_to_req [rows] int32, gate [rows, Hq, 256] fp16. Output: out like q.
 
-#include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAStream.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <cuda_fp16.h>
 #include <torch/extension.h>
@@ -51,10 +61,24 @@ __device__ __forceinline__ void decode8(uint2 w, float (&f)[DPL]) {
   }
 }
 
+// 8 FP8 e4m3 bytes -> 4 half2 scaled by 2^-8, as decode8 but unconverted: the pairs of dimensions (0, 2), (1, 3),
+// (4, 6), (5, 7).
+__device__ __forceinline__ void decode8h(uint2 w, half2 (&h)[DPL / 2]) {
+  const uint32_t xs[2] = {w.x, w.y};
+#pragma unroll
+  for (int i = 0; i < 2; ++i) {
+    const uint32_t x = xs[i];
+    const uint32_t a = ((x & 0x00800080u) << 8) | ((x & 0x007F007Fu) << 7);
+    const uint32_t b = (x & 0x80008000u) | ((x & 0x7F007F00u) >> 1);
+    h[2 * i] = *reinterpret_cast<const half2*>(&a);
+    h[2 * i + 1] = *reinterpret_cast<const half2*>(&b);
+  }
+}
+
 // One round of the reduce-scatter: lanes with the bit OFF keep the upper half of their HALF partial sums, the others
 // the lower half, and each adds its partner's copy of the half it keeps.
-template <int OFF, int HALF>
-__device__ __forceinline__ void reduce_scatter_step(float (&p)[G * KT], int lane) {
+template <int OFF, int HALF, int N>
+__device__ __forceinline__ void reduce_scatter_step(float (&p)[N], int lane) {
   const bool up = lane & OFF;
 #pragma unroll
   for (int i = 0; i < HALF; ++i) {
@@ -63,6 +87,10 @@ __device__ __forceinline__ void reduce_scatter_step(float (&p)[G * KT], int lane
   }
 }
 
+// H2: half2 products (see the top). GH: query heads per warp, 8 (the whole group) or 4 (two warps per group, which
+// halves the registers of the queries, accumulators and partial scores: twice the warps per SM). PF: the next tile's
+// keys and values are loaded before the current tile is computed.
+template <bool H2, int GH, bool PF>
 __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     const half* __restrict__ q, const uint8_t* __restrict__ kc, const uint8_t* __restrict__ vc,
     const int* __restrict__ indices, const int* __restrict__ block_table, const int* __restrict__ token_to_req,
@@ -71,35 +99,52 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     long s_token, long s_map, long staged_delta, long s_sblock, long s_stoken, long s_shead,
     long s_head, long s_ind, long s_table, long so_row, long so_head, long sg_row, long sg_head, float score_scale,
     float output_scale) {
-  __shared__ float4 smem[WPB][2][G * KT / 4];
+  constexpr int NP = GH * KT;   // partial scores per lane and tile
+  constexpr int SPL = NP / 32;  // complete scores per lane after the reduce-scatter
+  constexpr int SPLIT = G / GH;  // warps per (row, KV head)
+  __shared__ float4 smem[WPB][2][NP / 4];
   const int lane = threadIdx.x & 31;
   const int warp = threadIdx.x >> 5;
-  const int pair = blockIdx.x * WPB + warp;
-  if (pair >= rows * kv_heads) return;
-  const int row = pair / kv_heads;
-  const int kvh = pair % kv_heads;
+  const int unit = blockIdx.x * WPB + warp;
+  if (unit >= rows * kv_heads * SPLIT) return;
+  const int row = unit / (kv_heads * SPLIT);
+  const int kvh = (unit / SPLIT) % kv_heads;
+  const int head0 = kvh * G + (unit % SPLIT) * GH;
   const float4* scv = smem[warp][0];
   float* sc = reinterpret_cast<float*>(smem[warp][0]);
   const float4* ptv = smem[warp][1];
   float* pt = reinterpret_cast<float*>(smem[warp][1]);
 
-  // This lane's 8 dimensions of the 8 query heads, in log2 units of the scores.
-  float qr[G][DPL];
+  // This lane's 8 dimensions of the warp's query heads, in log2 units of the scores: FP32 (qr), or for the half2 path
+  // in the pairs of decode8h (qh).
+  float qr[H2 ? 1 : GH][DPL];
+  half2 qh[H2 ? GH : 1][DPL / 2];
 #pragma unroll
-  for (int h = 0; h < G; ++h) {
-    const uint4 raw = *reinterpret_cast<const uint4*>(q + row * sq_row + (kvh * G + h) * sq_head + lane * DPL);
+  for (int h = 0; h < GH; ++h) {
+    const uint4 raw = *reinterpret_cast<const uint4*>(q + row * sq_row + (head0 + h) * sq_head + lane * DPL);
     const half2* hv = reinterpret_cast<const half2*>(&raw);
+    float f[DPL];
 #pragma unroll
     for (int i = 0; i < DPL / 2; ++i) {
-      const float2 f = __half22float2(hv[i]);
-      qr[h][2 * i] = f.x * score_scale;
-      qr[h][2 * i + 1] = f.y * score_scale;
+      const float2 x = __half22float2(hv[i]);
+      f[2 * i] = x.x * score_scale;
+      f[2 * i + 1] = x.y * score_scale;
+    }
+    if constexpr (H2) {
+#pragma unroll
+      for (int i = 0; i < 2; ++i) {
+        qh[h][2 * i] = __floats2half2_rn(f[4 * i], f[4 * i + 2]);
+        qh[h][2 * i + 1] = __floats2half2_rn(f[4 * i + 1], f[4 * i + 3]);
+      }
+    } else {
+#pragma unroll
+      for (int d = 0; d < DPL; ++d) qr[h][d] = f[d];
     }
   }
-  float acc[G][DPL];
-  float m[G], l[G];
+  float acc[GH][DPL];
+  float m[GH], l[GH];
 #pragma unroll
-  for (int h = 0; h < G; ++h) {
+  for (int h = 0; h < GH; ++h) {
     m[h] = -1.0e20f;
     l[h] = 0.f;
 #pragma unroll
@@ -115,8 +160,11 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
   const int* map_row = stage_map ? stage_map + safe_request * s_map : nullptr;
   const long lane_offset = lane * DPL;
 
-  for (int j0 = 0; j0 < count; j0 += KT) {
-    // Lanes 0-7 resolve the tile's 8 keys to byte offsets in the cache.
+  // Lanes 0-7 resolve the 8 keys of the tile at j0 to byte offsets in the cache; all lanes then load their 8 bytes of
+  // each key and value row (a coalesced 256-byte row per warp).
+  uint2 kraw[KT], vraw[KT];
+  unsigned valid_mask = 0;
+  auto load_tile = [&](int j0) {
     long offset = 0;
     bool valid = false;
     if (lane < KT) {
@@ -137,47 +185,79 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
         }
       }
     }
-    const unsigned valid_mask = __ballot_sync(FULL, valid) & ((1u << KT) - 1);
-    uint2 kraw[KT], vraw[KT];
+    valid_mask = __ballot_sync(FULL, valid) & ((1u << KT) - 1);
 #pragma unroll
     for (int t = 0; t < KT; ++t) {
       const long o = __shfl_sync(FULL, offset, t) + lane_offset;
       kraw[t] = *reinterpret_cast<const uint2*>(kc + o);
       vraw[t] = *reinterpret_cast<const uint2*>(vc + o);
     }
+  };
+  if constexpr (PF) {
+    if (count > 0) load_tile(0);
+  }
+
+  for (int j0 = 0; j0 < count; j0 += KT) {
+    uint2 kcur[KT], vcur[KT];
+    unsigned mask;
+    if constexpr (PF) {
+#pragma unroll
+      for (int t = 0; t < KT; ++t) kcur[t] = kraw[t], vcur[t] = vraw[t];
+      mask = valid_mask;
+      if (j0 + KT < count) load_tile(j0 + KT);
+    } else {
+      load_tile(j0);
+#pragma unroll
+      for (int t = 0; t < KT; ++t) kcur[t] = kraw[t], vcur[t] = vraw[t];
+      mask = valid_mask;
+    }
 
     // Partial scores of this lane's dimensions: p[h * KT + t].
-    float p[G * KT];
+    float p[NP];
 #pragma unroll
     for (int t = 0; t < KT; ++t) {
-      float kf[DPL];
-      decode8(kraw[t], kf);
+      if constexpr (H2) {
+        half2 kh[DPL / 2];
+        decode8h(kcur[t], kh);
 #pragma unroll
-      for (int h = 0; h < G; ++h) {
-        float s = 0.f;
+        for (int h = 0; h < GH; ++h) {
+          half2 s2 = __hmul2(qh[h][0], kh[0]);
 #pragma unroll
-        for (int d = 0; d < DPL; ++d) s = fmaf(qr[h][d], kf[d], s);
-        p[h * KT + t] = s;
+          for (int i = 1; i < DPL / 2; ++i) s2 = __hfma2(qh[h][i], kh[i], s2);
+          const float2 f = __half22float2(s2);
+          p[h * KT + t] = f.x + f.y;
+        }
+      } else {
+        float kf[DPL];
+        decode8(kcur[t], kf);
+#pragma unroll
+        for (int h = 0; h < GH; ++h) {
+          float s = 0.f;
+#pragma unroll
+          for (int d = 0; d < DPL; ++d) s = fmaf(qr[h][d], kf[d], s);
+          p[h * KT + t] = s;
+        }
       }
     }
-    // Reduce-scatter over the lanes: lane l ends with the complete scores 2l and 2l + 1 (head l / 4).
-    reduce_scatter_step<16, 32>(p, lane);
-    reduce_scatter_step<8, 16>(p, lane);
-    reduce_scatter_step<4, 8>(p, lane);
-    reduce_scatter_step<2, 4>(p, lane);
-    reduce_scatter_step<1, 2>(p, lane);
-    const int t0 = (2 * lane) % KT;
-    const int hl = lane / 4;
-    const bool v0 = (valid_mask >> t0) & 1, v1 = (valid_mask >> (t0 + 1)) & 1;
-    const float s0 = v0 ? p[0] : -1.0e30f;
-    const float s1 = v1 ? p[1] : -1.0e30f;
-    // Scores by head ([h][t]) for the maxima.
-    reinterpret_cast<float2*>(sc)[lane] = make_float2(s0, s1);
+    // Reduce-scatter over the lanes: lane l ends with the complete scores SPL * l + i.
+    reduce_scatter_step<16, NP / 2>(p, lane);
+    reduce_scatter_step<8, NP / 4>(p, lane);
+    reduce_scatter_step<4, NP / 8>(p, lane);
+    reduce_scatter_step<2, NP / 16>(p, lane);
+    reduce_scatter_step<1, NP / 32>(p, lane);
+    const int t0 = (SPL * lane) % KT;
+    const int hl = (SPL * lane) / KT;
+    float s[SPL];
+#pragma unroll
+    for (int i = 0; i < SPL; ++i) {
+      s[i] = (mask >> (t0 + i)) & 1 ? p[i] : -1.0e30f;
+      sc[SPL * lane + i] = s[i];  // scores by head ([h][t]) for the maxima
+    }
     __syncwarp();
-    float alpha[G];
+    float alpha[GH];
     float m_own = 0.f;
 #pragma unroll
-    for (int h = 0; h < G; ++h) {
+    for (int h = 0; h < GH; ++h) {
       const float4 a = scv[h * 2], b = scv[h * 2 + 1];
       const float tile_max = fmaxf(fmaxf(fmaxf(a.x, a.y), fmaxf(a.z, a.w)), fmaxf(fmaxf(b.x, b.y), fmaxf(b.z, b.w)));
       const float next = fmaxf(m[h], tile_max);
@@ -186,35 +266,68 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
       if (h == hl) m_own = next;
     }
     // Probabilities by key ([t][h]) for P V.
-    pt[t0 * G + hl] = v0 ? exp2f(s0 - m_own) : 0.f;
-    pt[(t0 + 1) * G + hl] = v1 ? exp2f(s1 - m_own) : 0.f;
+#pragma unroll
+    for (int i = 0; i < SPL; ++i) pt[(t0 + i) * GH + hl] = (mask >> (t0 + i)) & 1 ? exp2f(s[i] - m_own) : 0.f;
     __syncwarp();
 #pragma unroll
-    for (int h = 0; h < G; ++h) {
+    for (int h = 0; h < GH; ++h) {
       l[h] *= alpha[h];
 #pragma unroll
       for (int d = 0; d < DPL; ++d) acc[h][d] *= alpha[h];
     }
+    if constexpr (H2) {
+      half2 vh[KT][DPL / 2];
 #pragma unroll
-    for (int t = 0; t < KT; ++t) {
-      float vf[DPL];
-      decode8(vraw[t], vf);
-      const float4 wa = ptv[t * 2], wb = ptv[t * 2 + 1];
-      const float w[G] = {wa.x, wa.y, wa.z, wa.w, wb.x, wb.y, wb.z, wb.w};
+      for (int t = 0; t < KT; ++t) decode8h(vcur[t], vh[t]);
 #pragma unroll
-      for (int h = 0; h < G; ++h) {
-        l[h] += w[h];
+      for (int h = 0; h < GH; ++h) {
+        // The tile's 8 keys summed in FP16 (probabilities in [0, 1]), then added to the FP32 accumulators.
+        half2 s2[DPL / 2];
+        float lsum = 0.f;
 #pragma unroll
-        for (int d = 0; d < DPL; ++d) acc[h][d] = fmaf(w[h], vf[d], acc[h][d]);
+        for (int t = 0; t < KT; ++t) {
+          const float w = pt[t * GH + h];
+          lsum += w;
+          const half2 w2 = __float2half2_rn(w);
+#pragma unroll
+          for (int i = 0; i < DPL / 2; ++i) s2[i] = t == 0 ? __hmul2(w2, vh[t][i]) : __hfma2(w2, vh[t][i], s2[i]);
+        }
+        l[h] += lsum;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+          const float2 a = __half22float2(s2[2 * i]), b = __half22float2(s2[2 * i + 1]);
+          acc[h][4 * i] += a.x;
+          acc[h][4 * i + 2] += a.y;
+          acc[h][4 * i + 1] += b.x;
+          acc[h][4 * i + 3] += b.y;
+        }
+      }
+    } else {
+#pragma unroll
+      for (int t = 0; t < KT; ++t) {
+        float vf[DPL];
+        decode8(vcur[t], vf);
+        float w[GH];
+#pragma unroll
+        for (int h4 = 0; h4 < GH / 4; ++h4) {
+          const float4 x = ptv[(t * GH) / 4 + h4];
+          w[4 * h4] = x.x, w[4 * h4 + 1] = x.y, w[4 * h4 + 2] = x.z, w[4 * h4 + 3] = x.w;
+        }
+#pragma unroll
+        for (int h = 0; h < GH; ++h) {
+          l[h] += w[h];
+#pragma unroll
+          for (int d = 0; d < DPL; ++d) acc[h][d] = fmaf(w[h], vf[d], acc[h][d]);
+        }
       }
     }
     __syncwarp();
   }
 
 #pragma unroll
-  for (int h = 0; h < G; ++h) {
+  for (int h = 0; h < GH; ++h) {
     const float inv = l[h] > 0.f ? output_scale / fmaxf(l[h], 1.0e-20f) : 0.f;
-    const int head = kvh * G + h;
+    const int head = head0 + h;
     const uint4 graw = *reinterpret_cast<const uint4*>(gate + row * sg_row + head * sg_head + lane * DPL);
     const half2* g2 = reinterpret_cast<const half2*>(&graw);
     uint4 oraw;
@@ -238,7 +351,7 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
 void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch::Tensor indices,
             torch::Tensor block_table, torch::Tensor token_to_req, torch::Tensor gate, torch::Tensor out,
             double score_scale, double output_scale, std::optional<torch::Tensor> staged_k,
-            std::optional<torch::Tensor> staged_v, std::optional<torch::Tensor> stage_map) {
+            std::optional<torch::Tensor> staged_v, std::optional<torch::Tensor> stage_map, int64_t variant) {
   TORCH_CHECK(q.dim() == 3 && q.size(2) == D && q.scalar_type() == at::kHalf && q.stride(2) == 1);
   TORCH_CHECK(k_cache.dim() == 4 && k_cache.size(3) == D && k_cache.scalar_type() == at::kByte);
   TORCH_CHECK(v_cache.sizes() == k_cache.sizes() && v_cache.strides() == k_cache.strides());
@@ -277,9 +390,18 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
     s_stoken = sk.stride(1);
     s_shead = sk.stride(2);
   }
-  const at::cuda::OptionalCUDAGuard guard(device_of(q));
-  const int blocks = (rows * kv_heads + WPB - 1) / WPB;
-  qsa_cc_kernel<<<blocks, WPB * 32, 0, at::cuda::getCurrentCUDAStream()>>>(
+  const c10::cuda::OptionalCUDAGuard guard(device_of(q));
+  // variant: bit 0 half2, bit 1 four heads per warp, bit 2 prefetch (qsa_cc_kernel).
+  using Kernel = decltype(&qsa_cc_kernel<false, G, false>);
+  static constexpr Kernel kernels[8] = {
+      qsa_cc_kernel<false, G, false>, qsa_cc_kernel<true, G, false>, qsa_cc_kernel<false, 4, false>,
+      qsa_cc_kernel<true, 4, false>,  qsa_cc_kernel<false, G, true>, qsa_cc_kernel<true, G, true>,
+      qsa_cc_kernel<false, 4, true>,  qsa_cc_kernel<true, 4, true>};
+  TORCH_CHECK(variant >= 0 && variant < 8);
+  const int split = (variant & 2) ? G / 4 : 1;
+  const int blocks = (rows * kv_heads * split + WPB - 1) / WPB;
+  auto kernel = kernels[variant];
+  kernel<<<blocks, WPB * 32, 0, c10::cuda::getCurrentCUDAStream()>>>(
       reinterpret_cast<const half*>(q.data_ptr()), k_cache.data_ptr<uint8_t>(), v_cache.data_ptr<uint8_t>(),
       indices.data_ptr<int>(), block_table.data_ptr<int>(), token_to_req.data_ptr<int>(),
       reinterpret_cast<const half*>(gate.data_ptr()), reinterpret_cast<half*>(out.data_ptr()), map_ptr, rows, kv_heads,
@@ -422,9 +544,9 @@ void qsa_idx_logits(torch::Tensor q, torch::Tensor keys, torch::Tensor query_sta
   TORCH_CHECK(logits.size(0) >= num_rows && query_offset >= 0 && query_offset + num_rows <= q.size(0));
   const int cols = std::min<int64_t>(keys.size(1), logits.size(1));
   if (num_rows == 0 || cols == 0) return;
-  const at::cuda::OptionalCUDAGuard guard(device_of(q));
+  const c10::cuda::OptionalCUDAGuard guard(device_of(q));
   const dim3 grid(keys.size(0), (std::min(max_query_len, num_rows) + IR - 1) / IR, (cols + IC - 1) / IC);
-  qsa_idx_kernel<<<grid, ITH, 0, at::cuda::getCurrentCUDAStream()>>>(
+  qsa_idx_kernel<<<grid, ITH, 0, c10::cuda::getCurrentCUDAStream()>>>(
       reinterpret_cast<const half*>(q.data_ptr()), reinterpret_cast<const half*>(keys.data_ptr()),
       query_start_loc.data_ptr<int>(), visible.data_ptr<int>(), logits.data_ptr<float>(), (int)query_offset,
       (int)num_rows, cols, q.stride(0), q.stride(1), keys.stride(0), logits.stride(0));

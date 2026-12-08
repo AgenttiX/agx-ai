@@ -765,7 +765,26 @@ diff -ruN a/model_executor/model_loader/utils.py b/model_executor/model_loader/u
  
  logger = init_logger(__name__)
  
-@@ -224,7 +227,12 @@
+@@ -210,6 +213,18 @@
+ 
+     finalize_model_weights(model, target_device)
+ 
++    # agx-ai patch: the unquantized FP16 linear layers of prefills on the CUDA
++    # cores (VLLM_CUDA_CORE_LINEAR: 1 or a list of model types, models/
++    # cc_tower.py), for GPUs whose cuBLAS GEMMs are slow (the T550).
++    from vllm.model_executor.models import cc_tower
++
++    model_types = (
++        getattr(model_config.hf_text_config, "model_type", ""),
++        getattr(model_config.hf_config, "model_type", ""),
++    )
++    if cc_tower.linear_enabled(model_types):
++        cc_tower.use_cuda_cores_for_linears(model)
++
+     # Needed for torchao model reloading via model.reload_weights
+     # @kylesayrs @jerryzh168 this can be removed if callers move to `reload_weights`
+     if model_config.quantization == "torchao":
+@@ -224,7 +239,12 @@
          return
  
      cpu_params: set[str] = set()
@@ -779,7 +798,7 @@ diff -ruN a/model_executor/model_loader/utils.py b/model_executor/model_loader/u
  
      # Store which parameters are on CPU and move them to the GPU
      for name, p in module.named_parameters():
-@@ -232,7 +240,7 @@
+@@ -232,7 +252,7 @@
              cpu_params.add(name)
              p.data = p.data.to(target_device)
          if getattr(p, "_vllm_is_uva_offloaded", False):
@@ -788,7 +807,7 @@ diff -ruN a/model_executor/model_loader/utils.py b/model_executor/model_loader/u
          # Parameters already on target device are not touched
  
      try:
-@@ -245,19 +253,25 @@
+@@ -245,19 +265,25 @@
          )
          # Restore the CPU-resident parameters, ignoring new parameters.
          for name, p in module.named_parameters():

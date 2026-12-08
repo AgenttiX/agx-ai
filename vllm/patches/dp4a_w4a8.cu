@@ -49,6 +49,58 @@ __global__ void quantize_q8_kernel(const half* __restrict__ x, int8_t* __restric
   if ((threadIdx.x & 31) == 0) ds[(size_t)m * (K / QK) + i / QK] = __floats2half2_rn(d, d * (float)qs);
 }
 
+// The same with 8 values per thread (one 16-byte load, 4 threads per block of 32): 2 shuffle rounds per reduction
+// instead of 5 and an 8-byte store, for x, qa and ds contiguous [M, K] (K a multiple of 32) and x 16-byte aligned. The
+// same results as quantize_q8_kernel (the same arithmetic per value; the maximum and the integer sum do not depend on
+// the order). On the T550, 0.275 -> 0.158 ms for 2176 x 2048 values (~86 GB/s, near its memory bandwidth).
+__global__ void __launch_bounds__(256) quantize_q8_v8_kernel(const half* __restrict__ x, int8_t* __restrict__ qa,
+                                                              half2* __restrict__ ds, long n8) {
+  const long t = (long)blockIdx.x * blockDim.x + threadIdx.x;  // index of 8 values
+  const bool ok = t < n8;
+  float v[8];
+  float amax = 0.f;
+  if (ok) {
+    const uint4 raw = __ldg(reinterpret_cast<const uint4*>(x) + t);
+    const half2* h = reinterpret_cast<const half2*>(&raw);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const float2 f = __half22float2(h[i]);
+      v[2 * i] = f.x;
+      v[2 * i + 1] = f.y;
+    }
+#pragma unroll
+    for (int i = 0; i < 8; ++i) amax = fmaxf(amax, fabsf(v[i]));
+  }
+  amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, 1));
+  amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, 2));
+  const float d = amax / 127.0f;
+  int qs = 0;
+  uint32_t packed[2] = {0, 0};
+  if (ok) {
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const int q = amax == 0.0f ? 0 : __float2int_rn(v[i] / d);
+      qs += q;
+      packed[i / 4] |= (uint32_t)(q & 0xFF) << (8 * (i % 4));
+    }
+    reinterpret_cast<uint2*>(qa)[t] = make_uint2(packed[0], packed[1]);
+  }
+  qs += __shfl_xor_sync(0xffffffff, qs, 1);
+  qs += __shfl_xor_sync(0xffffffff, qs, 2);
+  if (ok && (t & 3) == 0) ds[t >> 2] = __floats2half2_rn(d, d * (float)qs);
+}
+
+// x [M, K] fp16 -> qa [M, K] int8, ds [M, K / 32] half2 (all contiguous).
+void quantize_q8(const half* x, int8_t* qa, half2* ds, long M, int K, cudaStream_t st) {
+  if (M == 0) return;
+  if (reinterpret_cast<uintptr_t>(x) % 16 == 0) {
+    const long n8 = M * K / 8;
+    quantize_q8_v8_kernel<<<(unsigned)((n8 + 255) / 256), 256, 0, st>>>(x, qa, ds, n8);
+  } else {
+    quantize_q8_kernel<<<dim3(K / 32, M), 32, 0, st>>>(x, qa, ds, K);
+  }
+}
+
 // Dot product of one weight block (4 words) with one activation block (8 words).
 __device__ __forceinline__ int block_dot(const int4 w, const int* a) {
   int s = 0;
@@ -538,9 +590,8 @@ torch::Tensor w4a8_linear(torch::Tensor x, torch::Tensor wq, torch::Tensor wd) {
   auto qa = torch::empty({M, K}, x.options().dtype(at::kChar));
   auto ds = torch::empty({M, K / QK, 2}, x.options());
   cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
-  quantize_q8_kernel<<<dim3(K / 64, M), 64, 0, st>>>(reinterpret_cast<const half*>(x.data_ptr()),
-                                                        qa.data_ptr<int8_t>(),
-                                                        reinterpret_cast<half2*>(ds.data_ptr()), K);
+  quantize_q8(reinterpret_cast<const half*>(x.data_ptr()), qa.data_ptr<int8_t>(),
+              reinterpret_cast<half2*>(ds.data_ptr()), M, K, st);
   const int4* w = reinterpret_cast<const int4*>(wq.data_ptr());
   const half* d = reinterpret_cast<const half*>(wd.data_ptr());
   const int8_t* a = qa.data_ptr<int8_t>();
@@ -588,9 +639,8 @@ void w4a8_moe(torch::Tensor x, torch::Tensor wq, torch::Tensor wd, torch::Tensor
   auto qa = torch::empty({Mx, K}, x.options().dtype(at::kChar));
   auto ds = torch::empty({Mx, K / QK, 2}, x.options());
   cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
-  quantize_q8_kernel<<<dim3(K / 32, Mx), 32, 0, st>>>(reinterpret_cast<const half*>(x.data_ptr()),
-                                                       qa.data_ptr<int8_t>(), reinterpret_cast<half2*>(ds.data_ptr()),
-                                                       K);
+  quantize_q8(reinterpret_cast<const half*>(x.data_ptr()), qa.data_ptr<int8_t>(),
+              reinterpret_cast<half2*>(ds.data_ptr()), Mx, K, st);
   const int4* w = reinterpret_cast<const int4*>(wq.data_ptr());
   const half* d = reinterpret_cast<const half*>(wd.data_ptr());
   const int8_t* a = qa.data_ptr<int8_t>();
@@ -740,7 +790,7 @@ void w4a8_moe_dma(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch
   auto a = torch::empty({numel, I}, x.options());
   int8_t* qp = qa.data_ptr<int8_t>();
   half2* dp = reinterpret_cast<half2*>(ds.data_ptr());
-  quantize_q8_kernel<<<dim3(K / 32, Mx), 32, 0, st>>>(reinterpret_cast<const half*>(x.data_ptr()), qp, dp, K);
+  quantize_q8(reinterpret_cast<const half*>(x.data_ptr()), qp, dp, Mx, K, st);
   cudaStreamWaitEvent(st, s.ready13, 0);
   const int* si = sorted_ids.data_ptr<int>();
   const int* ei = expert_ids.data_ptr<int>();
@@ -756,7 +806,7 @@ void w4a8_moe_dma(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch
   }
   half* ap = reinterpret_cast<half*>(a.data_ptr());
   act_and_mul_kernel<<<std::min<int>((numel * I + 255) / 256, 256), 256, 0, st>>>(y1p, ap, numel, I, (int)act);
-  quantize_q8_kernel<<<dim3(I / 32, numel), 32, 0, st>>>(ap, qp, dp, I);
+  quantize_q8(ap, qp, dp, numel, I, st);
   cudaStreamWaitEvent(st, s.ready2, 0);
   half* op = reinterpret_cast<half*>(out.data_ptr());
   const float* t = tw.data_ptr<float>();

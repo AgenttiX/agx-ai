@@ -1237,6 +1237,14 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     int4 checkpoint) with its 256 experts on the GPU (0.42 GiB).
   - **Profile Triton kernels with their real shapes on the target GPU**: the QSA prefill kernel's default of one warp
     per program spilled on Turing and took 70 % of a prefill; 8 warps: 5.7 times as fast, prompts +37 %.
+  - **Replace `tl.dot` and cuBLAS FP16 on Turing without tensor cores, too** (2026-12-08): the 8-warp Triton QSA kernel
+    still took 410 ms per layer and 2176-token chunk (29 % of a prefill); the CUDA-core kernel of the MX150 took 62 ms,
+    and with two warps per row and KV head (half the registers, twice the occupancy) and half2 products 55 ms. The
+    model's remaining FP16 linear layers (router, indexer projection, Gated DeltaNet a/b) on `cc_gemm` for wide
+    enough prefill batches: 2-7 times cuBLAS. The activation quantization with 16-byte loads: 1.7 times as fast. End
+    to end: prompts 1.4-1.7 times as fast (pp 4096 305-343 instead of 206-216 t/s), the same quality. Measure before
+    splitting the decode's experts between the CPU and the GPU: the GPU reading pinned RAM (~5 GB/s) took longer for
+    1 expert than the CPU for 8.
   - **The n-gram (PLE) table on the SSD**: kept FP8 (20.5 GB) in the checkpoint in the Docker volume (ext4) and read
     per step (`engram-config: {"disk_offload": true}`); it fits in neither the VRAM nor the RAM.
 
