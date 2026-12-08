@@ -145,6 +145,17 @@ allocations.
 | `sycl_image_cache.c` | 1892 MiB (idle 1727) | 10.6 t/s | 197.1 t/s |
 | `sycl_image_cache.c` + trim every 30 s | 1776 MiB | 10.6 t/s | 198.2 t/s |
 
+### Memory: Triton's event-less launches (2026-12-08)
+
+On drivers newer than the LTS line, Triton's Intel launcher submits kernels without a SYCL event
+(`ENABLE_EXPERIMENTAL_EVENTLESS_SUBMIT` in its `driver.c`), and each launch left 256 bytes of GPU memory that were
+never freed (the process's `drm-total-system0` in `/proc/PID/fdinfo`; with or without immediate command lists). Qwen4
+launches ~400 Triton kernels per decoding step: ~100 KB per token, ~3 GiB per day of generation in the container's
+shared memory. [`ocl.py`](../agx_ai/vllm/intel/ocl.py) makes Triton build the launcher of the LTS line (an event per
+launch; the flag is part of the key of Triton's launcher cache), which leaves nothing and launches as fast (8.0-8.3
+vs. 8.6 us). `VLLM_XPU_TRITON_EVENT_SUBMIT=0` restores Triton's default. Details:
+[`../vllm-l14`](../vllm-l14/README.md#a-leak-of-gpu-memory-in-tritons-launcher).
+
 `SYCL_CACHE_PERSISTENT` (the runtime's cache of JIT-compiled binaries) did not reduce the memory: the decompressed
 images are kept either way. Not yet tested with the latest tag (an older SYCL runtime, whose struct layout may
 differ), so only the qwen4 tag preloads the library.

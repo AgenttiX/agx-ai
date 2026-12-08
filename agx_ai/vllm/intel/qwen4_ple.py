@@ -103,6 +103,7 @@ class Qwen4ExpPLEDiskEmbedding(Qwen4ExpPLEEmbedding):
         # Wait for the kernel of input_ first: with Level Zero's batched command lists, the copy alone read them
         # before they were written (out-of-range ids under the torch profiler).
         ocl.wait()
+        ocl.step_tokens(input_.shape[0])  # one call per step: the only PLE layer
         ids = input_.cpu().numpy().reshape(-1)
         if ids.size and (ids.min() < 0 or ids.max() >= len(table.first) * self.shard_size):
             raise ValueError(f"PLE n-gram ids out of range: {ids.min()}..{ids.max()}")

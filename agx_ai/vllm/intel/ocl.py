@@ -32,12 +32,51 @@ try:  # Triton's bf16 kernels on Meteor Lake (triton_bf16.py); the module is imp
 except ImportError:  # no Triton (the kernel tests) or a Triton without knobs
     pass
 
+# Triton launches its kernels without a SYCL event on drivers newer than the LTS line (driver.c,
+# ENABLE_EXPERIMENTAL_EVENTLESS_SUBMIT), and each of those launches leaves 256 bytes of GPU memory (driver buffer
+# objects, system RAM on an iGPU) that are never freed: ~100 KB per token of Qwen4-35B-A3B (~400 Triton kernels per
+# decoding step), 3+ GiB per day of serving. With the launcher of the LTS line (an event per launch), none, and a
+# launch takes the same time (8.0-8.3 vs. 8.6 us). The flag is part of the key of Triton's launcher cache
+# (vllm-l14/README.md#memory; 0: Triton's default).
+if os.environ.get("VLLM_XPU_TRITON_EVENT_SUBMIT", "1") == "1":
+    try:
+        import triton.backends.intel.driver as _triton_driver
+
+        _triton_driver.is_lts = lambda _ver: True
+    except ImportError:
+        pass
+
 _ext: Any = None
 _lock = threading.RLock()
 # Every MALLOC_TRIM_INTERVAL seconds, return the free memory of glibc's heaps to the system (malloc_trim): the
 # engine's heap keeps the freed buffers of loading the model and of the driver's kernel compilations, which glibc
 # does not return by itself as they lie between live allocations (0: never; vllm-l14/README.md#memory).
 MALLOC_TRIM_INTERVAL = float(os.environ.get("VLLM_XPU_MALLOC_TRIM_INTERVAL", "0"))
+
+
+# At the first step after one of at least this many tokens (a prompt chunk), return the blocks that PyTorch's caching
+# allocator keeps to the driver (torch.xpu.empty_cache): the activations of a 2048-token chunk stay reserved as GPU
+# memory, which is system RAM on an iGPU (0: never; vllm-l14/README.md#memory). Called by the model (step_tokens).
+EMPTY_CACHE_AFTER_PREFILL = int(os.environ.get("VLLM_XPU_EMPTY_CACHE_AFTER_PREFILL", "0"))
+_last_step_tokens = 0
+_steps = 0
+_MEM_LOG = int(os.environ.get("VLLM_XPU_MEM_LOG_STEPS", "0"))  # debugging: log PyTorch's memory every N steps
+
+
+def step_tokens(n: int) -> None:
+    """Note the number of tokens of the current step (see EMPTY_CACHE_AFTER_PREFILL)."""
+    global _last_step_tokens, _steps
+    _steps += 1
+    if _MEM_LOG and _steps % _MEM_LOG == 0:
+        import torch
+
+        logger.info("step %d: torch reserved %.1f MiB, allocated %.1f MiB", _steps,
+                    torch.xpu.memory_reserved() / 2**20, torch.xpu.memory_allocated() / 2**20)
+    if EMPTY_CACHE_AFTER_PREFILL and n < EMPTY_CACHE_AFTER_PREFILL <= _last_step_tokens:
+        import torch
+
+        torch.xpu.empty_cache()
+    _last_step_tokens = n
 
 
 def _malloc_trim_loop() -> None:

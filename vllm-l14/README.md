@@ -27,7 +27,7 @@ the models' full contexts (Qwen3.6: 65536 tokens) and images, video and audio fo
 It starts in 1-4 minutes (the first start also compiles the kernels), and the larger models leave little RAM for the
 desktop.
 
-## Summary (2026-12-05; Qwen4-35B-A3B 2026-12-07)
+## Summary (2026-12-05; Qwen4-35B-A3B 2026-12-08)
 
 vLLM v0.34.0 with [`../vllm/vllm.patch`](../vllm/vllm.patch) and
 [`../vllm-intel/vllm-intel.patch`](../vllm-intel/vllm-intel.patch) (Qwen4: the qwen4 tag, a vLLM 0.35 nightly with
@@ -43,8 +43,8 @@ page cache, so the RAM left available on the system is the better measure; it de
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head | 131072 (the model's maximum) | 12.5 GB / 20.5 GiB at 129.5k tokens (123 t/s) | **18.0 / 17.6 / 16.1** t/s (256 tokens: 19.6; 22.9 on a quiet machine) | **510 / 333 / 123-135** t/s | Images (1280x960: 2.2 s), video and audio |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head | 131072 (the model's maximum) | 2.5 GB / 24 GiB (the limit) at 129.5k tokens with 1 GB more KV cache than now | **11.7 / 11.4 / 10.3** t/s (256 tokens: 12.7) | **294 / 212 / 92** t/s | Images (1280x960: 5.9 s, 2.2 s when cached) and video; no audio (the model has no audio tower). Needs ~22 GB: close other large programs. **Faster than llama.cpp** (50000 tokens: chat 8.1-8.9 t/s, pp 125-129 t/s at 3.5k) and OpenVINO (CPU: 8.3-8.6 t/s, pp 35 t/s at 3.7k) |
 | Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 3.5 GB / 23.3 GiB at 64k tokens | **8.7 / 8.4 / 8.1** t/s (256 tokens: 10.2) | **357 / 240 / 168** t/s | Needs ~23 GB: close other large programs. OpenVINO (CPU) generates ~10 % faster (9.4-9.8 t/s) but processes prompts at 28 t/s (3.7k) |
-| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, the 39 GiB PLE table memory-mapped from the SSD, BF16 KV cache, text only (the qwen4 tag, 2026-12-07) | 16384 | 4.2 GB / 24.0 GiB without page cache (27 GiB limit) at 14.8k tokens | **8.3 / 7.3** t/s / - (256 tokens: 10.6; edits 6.8) | 4k: **243**, 6.4k: 163, 14.8k: 200 t/s | Needs ~24 GB and `mem_limit: 27g`: close other large programs. No MTP (garbage on XPU). Not tested with llama.cpp or OpenVINO on this laptop |
-| The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 2.5 GB / 25.7 GiB without page cache | 7.4 / 5.4 t/s / - (256 tokens: 9.4; edits 1.4) | 6.4k: 144, 14.8k: 198 t/s | A 1280x960 image in 9.2 s, a 4-s video (64 frames) in 8-10 s, both described correctly. Slower generation than text only, as the vision tower takes page cache from the PLE table |
+| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag, 2026-12-08) | 16384 | 4.8 GB / 23.6 GiB without page cache (27 GiB limit) at 14.9k tokens | **8.5-8.9 / 7.9-8.1** t/s / - (256 tokens: 9.7-10.7; edits 8.2-8.8) | 4k: **243** (2026-12-07), 6.4k: 211-224, 14.9k: 196-200 t/s | Needs ~24 GB and `mem_limit: 27g`: close other large programs. No MTP (garbage on XPU). An FP8 KV cache holds 28.9k tokens but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
+| The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.2 GB / 24.4 GiB without page cache | 9.2 / 8.0 t/s / - (256 tokens: 10.2; edits 8.7) | 6.4k: 224, 14.9k: 200 t/s | A 1280x960 image in 8.3 s, a 4-s video (64 frames) in 8-10 s (2026-12-07), both described correctly. As fast as text only since the PLE rows no longer take page cache |
 
 ## Hardware and software
 
@@ -176,6 +176,10 @@ no stalls), but generation is still slower than text only, so text only is the d
 | Text only | 10.6 t/s | 8.3 t/s | 163 / 7.3 t/s | 6.8 t/s | 199.9 t/s | 4.2 GB |
 | Images and video | 9.4 t/s | 7.4 t/s | 144 / 5.4 t/s | 1.4 t/s | 198.4 t/s | 2.5 GB |
 
+Since 2026-12-08, with the PLE rows read with direct I/O, images and video cost no speed (chat 9.2 t/s, edits 8.7
+t/s; [below](#further-optimizations-of-qwen4-35b-a3b-2026-12-07-to-2026-12-08)); text only remains the default for
+its 1.6 GB more of free RAM.
+
 ### The NPU
 
 The NPU (NPU 3720) does not help: in [`npu_matmul_bench.py`](../agx_ai/openvino/npu_matmul_bench.py), its matrix
@@ -209,10 +213,23 @@ Xe-LPG variants) and memory-maps the files, so their pages are reclaimable page 
 SYCL cache (`SYCL_CACHE_PERSISTENT`) did not save memory. Not pursued: the API server's ~0.2 GiB of the processor and
 the driver (it runs no GPU work, but vLLM initializes the device there).
 
-## Further optimizations of Qwen4-35B-A3B (2026-12-07, prepared; the server benchmarks are pending)
+## Further optimizations of Qwen4-35B-A3B (2026-12-07 to 2026-12-08)
 
-Implemented and unit-tested without the server (the computer was in use); the server benchmarks, the quality check
-of the FP8 cache and the profile are still to do.
+Implemented on 2026-12-07 without the server (the computer was in use) and measured on 2026-12-08. The benchmarks
+need the other large programs closed: with the chat programs and the Claude desktop app open next to the server, the
+system swapped, the engine core spent ~75 % of its time in the kernel, and generation fell to 1-3 t/s.
+
+| Configuration (`bench_http.py`, 2026-12-08) | Generation, 256 tokens | Chat | At 6.4k: prompt / generation | Edits: prompt / generation | Prompt, 14.9k | Least RAM available | Container without page cache (peak) |
+|---|---|---|---|---|---|---|---|
+| Before (memory map, 2026-12-07) | 10.6 t/s | 8.3 t/s | 163 / 7.3 t/s | 160 / 6.8 t/s | 199.9 t/s | 4.2 GB | 24.0 GiB |
+| Direct I/O + `VLLM_XPU_EMPTY_CACHE_AFTER_PREFILL=512`, before the leak fix | 10.7 t/s | 8.9 t/s | 224 / 7.9 t/s | 240 / 8.2 t/s | 200.4 t/s | 3.8 GB | 24.6 GiB |
+| **Direct I/O, the leak fixed** (the configuration) | 9.7 t/s | 8.5 t/s | 211 / 8.1 t/s | 230 / 8.8 t/s | 196.4 t/s | 4.8 GB | 23.6 GiB |
+| The same with images and video | 10.2 t/s | 9.2 t/s | 224 / 8.0 t/s | 244 / 8.7 t/s | 200.1 t/s | 3.2 GB | 24.4 GiB |
+
+Direct I/O made prompts after a code context 1.4 times as fast and the edits' generation 1.3 times; the long prompt
+did not get faster (its rows were mostly in the page cache already). `VLLM_XPU_EMPTY_CACHE_AFTER_PREFILL`
+([`ocl.py`](../agx_ai/vllm/intel/ocl.py): `torch.xpu.empty_cache()` after a prompt) made no measurable difference
+(the memory of its run includes the leak below), so it stays off. The vision tower no longer slows generation.
 
 ### The n-gram table on the SSD
 
@@ -233,8 +250,8 @@ cold page cache, the container limited to 3.5 GB as the server leaves) with argp
 
 The server processed this kind of prompt at ~200 tokens/s, ~5 ms per token, of which the rows took ~1.9 ms: with
 direct I/O, ~0.1 ms, so prompts should get ~1.6 times as fast. The page cache that the rows no longer take
-(0.7-2.9 GiB) is left to the rest of the container, which may also remove the slowdown of the vision tower (to be
-measured).
+(0.7-2.9 GiB) is left to the rest of the container, which also removed the slowdown of the vision tower (measured
+above).
 [`ple_table.py`](../agx_ai/vllm/intel/ple_table.py) now reads the rows with direct I/O (512-byte sectors) into a
 direct-mapped cache of 256 MiB (~1M rows; a 16k-token context needs ~0.26M) in the engine
 core; `AGX_QWEN4_PLE_IO=mmap` restores the memory map (with `MADV_RANDOM`). Overlapping the reads with the GPU (the
@@ -256,8 +273,10 @@ BF16). Converting the keys by bit operations to `half2` was faster than a table 
 | FP8, keys via `half2` (the default) | 1.27-1.31 ms | 86-94 ms |
 | FP8, keys via a table in local memory | 1.31-1.52 ms | 97-113 ms |
 
-Pending: the quality check (`quality_http.py` against BF16) and the context it buys. The RAM that the PLE rows no
-longer take may also allow a longer context with the BF16 cache.
+With the same 0.7 GB, the FP8 cache holds 28912 tokens instead of 19660. Its quality is within the noise floor of
+this model (see [Quality](#quality)), but the retrieval questions (prompts of 9.4k and 15.4k tokens) took 332.5 and
+300.6 s instead of 250.3 and 189.6 s. The configuration keeps BF16; FP8 is the option for a context of up to ~27k
+tokens (`kv-cache-dtype: fp8` and `max-model-len`, commented in the config).
 
 ### The API server
 
@@ -265,7 +284,8 @@ The API server (~1 GiB) runs no GPU work. In the image, `import torch` alone tak
 MiB of it the static initialization of `libtorch_xpu.so`), `vllm.config` 296 MiB more, the API server's modules 200
 MiB more; the Level Zero device initialization only 12 MiB. These are imports. The renderer kept the HF processor
 loaded only to read its chat template; [`vllm-intel-qwen4.patch`](../vllm-intel/vllm-intel-qwen4.patch) now loads it
-uncached (~0.1 GiB expected; to be measured).
+uncached. Measured on 2026-12-08: the API server still had 1024 MiB of anonymous memory, so the saving is not
+measurable; the change is harmless and stays.
 
 ### MTP
 
@@ -277,9 +297,29 @@ layer with and without MTP and find the first layer that differs.
 
 ### Kernel launches
 
-At ~40 us per launch, a decoding step of ~94 ms is dominated by launches. Pending: a torch profiler trace of
-decoding steps (`profiler-config: {"profiler": "torch", "torch_profiler_dir": ...}`) to count the kernels per
-layer and find the small ones worth fusing (the hyper-connections' mixing, the norms, the PLE gate).
+A torch profiler trace of decoding steps (`profiler-config: {"profiler": "torch", "torch_profiler_dir": ...,
+"torch_profiler_record_shapes": true}`, 2026-12-08) showed 1378 kernels per decoding step with 86 ms of GPU time,
+against ~93 ms per token without the profiler: the GPU is busy nearly all the time, and the launches overlap with it.
+The GEMVs of the linear layers take 42 ms (443 kernels), the MoE GEMVs 15 ms, the QSA attention 11 ms, the Gated
+DeltaNet recurrence 4 ms; the ~900 small kernels (hyper-connections, norms, quantization of the activations, the
+PLE gate) ~15 ms together. Fusing them would save a few ms per token at most, so it was not done.
+
+The profiler itself costs a lot: after a recording, the server generated 2.7 t/s instead of ~10 t/s (the engine core
+kept ~7 GiB of anonymous memory instead of ~3 GiB, and the system had ~1.3 GB left), and writing a trace of 24 decoding steps with the shapes took the engine core over the container's
+27 GiB limit (OOM-killed). Profile a few steps only (6 steps: an 18 MB trace), and restart without the profiler.
+
+### A leak of GPU memory in Triton's launcher
+
+The container's shared memory (the GPU's buffer objects) grew by ~80-106 KB per generated token, whatever the
+requests: 16 MiB per 200 tokens, 33 MiB per 400, ~3 GiB per day of generation, until the 27 GiB limit. PyTorch's
+allocator was flat (`torch.xpu.memory_reserved`), and so were the OpenCL C launches, copies and PyTorch's own
+kernels in microtests; the driver's accounting of the process (`drm-total-system0` in `/proc/PID/fdinfo`) grew with
+it. Each launch of a Triton kernel left exactly 256 bytes, with or without immediate command lists, and a decoding
+step launches ~400. Triton's Intel launcher submits without a SYCL event on drivers newer than the LTS line
+(`ENABLE_EXPERIMENTAL_EVENTLESS_SUBMIT`), and the driver apparently frees a launch's buffers only through its event. With the
+launcher of the LTS line (an event per launch), nothing is left, and a launch takes the same time (8.0-8.3 vs. 8.6
+us). [`ocl.py`](../agx_ai/vllm/intel/ocl.py) selects it (`VLLM_XPU_TRITON_EVENT_SUBMIT`, default 1). The server:
+33 -> 1 MiB per 400 tokens, generation 10.2-10.5 t/s (9.8-10.2 before).
 
 ## Quality
 
@@ -293,6 +333,9 @@ log-probabilities of every answer token), compared with an FP16 KV cache on the 
 | **E2B, int8 KV** | 76/88 | 87/88 | 0.00045 | 0.016 | 1 of 595 |
 | 26B-A4B, FP16 KV (reference; `max-model-len: 49152`) | 72/88 | | | | |
 | **26B-A4B, int8 KV** | 72/88 | 85/88 | 0.0032 | 0.081 | 3 of 597 |
+| Qwen4-35B-A3B, BF16 KV (reference; 2026-12-07, 9.4k and 15.4k tokens) | 82/88 | | | | |
+| Qwen4-35B-A3B, BF16 KV, `max-num-batched-tokens: 1024` (noise floor; 2026-12-08) | 84/88 | 78/88 | 0.028 | 0.89 | 10 of 572 |
+| Qwen4-35B-A3B, FP8 KV (QSA layers) | 79/88 | 77/88 | 0.033 | 1.42 | 11 |
 
 The kernels are deterministic: another prefill chunk gave bit-identical logits, so the noise floor is zero and the
 int8 cache's small loss is measurable (it also quantizes Q to int8 for DP4A, ~0.6 % relative error per score; see
@@ -301,13 +344,18 @@ which is what lets the full contexts fit, and is faster at long contexts (26B-A4
 the configurations keep it. A quality check of Qwen3.6 was not done (its 10 full-attention layers use the same
 kernel).
 
+Qwen4-35B-A3B is not deterministic across prefill chunks: another chunk size alone changed 10 of the 88 answers
+(mean KLD 0.028), so its noise floor is far above the int8 cache's loss on Gemma 4, and the FP8 cache's difference
+(0.033, 11 flips) is within it. The FP8 cache was rejected for its speed, not its quality
+([above](#an-fp8-kv-cache-for-the-qsa-layers)).
+
 ## Not tried
 
 - Gemma 4 12B and 31B (dense; ~2-4 t/s expected from the memory bandwidth).
 - The NPU together with vLLM (OpenVINO only, see [`../openvino-l14`](../openvino-l14/README.md)).
 - Qwen3.6's vision tower (`language-model-only`: no RAM left for it) and MTP.
-- Qwen4-35B-A3B: an FP8 KV cache, a fix for MTP on XPU, a longer context (the KV cache would take page cache from the
-  PLE table), the quality check, llama.cpp and OpenVINO on this laptop, and the memory savings for the latest tag
+- Qwen4-35B-A3B: a fix for MTP on XPU (next: the hidden states of a failing request per layer with and without
+  MTP), a longer context with the BF16 cache (~3-5 GB of RAM are left), llama.cpp and OpenVINO on this laptop, and the memory savings for the latest tag
   (Gemma 4, Qwen3.6), whose older SYCL runtime may have another layout of the device image tables.
 - Several requests at once (`max-num-seqs: 1`; the KV cache holds one full-length request).
 

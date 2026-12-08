@@ -2,11 +2,11 @@
 # config-qwen4-35b-a3b.yaml (see its comments) with the vision tower. Benchmarks:
 # README.md#qwen4-35b-a3b-2026-12-06-to-2026-12-07.
 #
-# The vision tower's 0.85 GiB of weights fit (the least RAM left available: 2.5 GB with mem_limit 27g, no stalls)
-# only since the engine core keeps PyTorch's SYCL kernels memory-mapped (README.md#memory); before that, the
-# container reached its limit and generation fell to 0.1 t/s, as the PLE table was read from the SSD for every token.
-# It still takes page cache from the PLE table: generation is slower than text only (chat 7.4 vs. 8.3 t/s, at 6.4k
-# tokens 5.4 vs. 7.3, edits 1.4 vs. 6.8 t/s).
+# The vision tower's 0.85 GiB of weights fit only since the engine core keeps PyTorch's SYCL kernels memory-mapped
+# (README.md#memory); before that, the container reached its limit and generation fell to 0.1 t/s, as the PLE table
+# was read from the SSD for every token. Since the PLE rows are read with direct I/O (no page cache; 2026-12-08), it
+# is as fast as text only (chat 9.2 t/s, at 6.4k tokens 224 / 8.0 t/s, edits 8.7 t/s, a 1280x960 image 8.3 s), and
+# leaves 3.2 GB of RAM available (text only: 4.8 GB).
 model: /models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh4
 served-model-name: Qwen/Qwen4-35B-A3B
 trust-remote-code: true
@@ -27,7 +27,7 @@ mm-processor-cache-gb: 0
 
 max-model-len: 16384
 kv-cache-memory-bytes: 700000000
-gpu-memory-utilization: 0.68
+gpu-memory-utilization: 0.67
 enforce-eager: true
 max-num-batched-tokens: 2048
 max-num-seqs: 1

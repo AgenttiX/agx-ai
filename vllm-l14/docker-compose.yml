@@ -40,8 +40,8 @@ services:
       - "992"
     ipc: host
     # The iGPU allocates from the system RAM: the limit keeps the desktop alive if a setting is too large.
-    # Qwen4-35B-A3B needs 27g (its weights take 19.2 GiB, and the page cache of its 39 GB PLE table counts against the
-    # limit too): close the other large programs first.
+    # Qwen4-35B-A3B needs 27g (its weights take 19.2 GiB; the container's memory without page cache peaked at 23.6 GiB,
+    # 24.4 GiB with the vision tower): close the other large programs first.
     mem_limit: 24g
     memswap_limit: 24g
     ports:
