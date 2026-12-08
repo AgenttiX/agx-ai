@@ -391,6 +391,28 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     layer for 1024 rows on the MX150. With the pages on the GPU and 2048-token chunks, Qwen4-35B-A3B's prompts at 81
     t/s (6.4-32k) and 72 t/s (129.5k) instead of 42-44 ([`../vllm-t480`](../vllm-t480/README.md#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06)).
     `VLLM_QSA_CUDA_CORE=0` turns it off.
+  - Qwen4Exp's QSA indexer prefill on CUDA cores below sm_70 (2026-12-07, `qsa_idx_logits` in
+    [`patches/qsa_cc.cu`](patches/qsa_cc.cu), `index_logits` and `stage_index_keys` in
+    [`../agx_ai/vllm/patches/qsa_cc.py`](../agx_ai/vllm/patches/qsa_cc.py), called by `qsa_select_paged_prefill` in
+    `models/qwen4_exp/nvidia/ops/qsa_indexer.py`): the scores sum_h relu(q_h . k) of each prefill row and visible
+    compressed block in FP32, 64 x 64 tiles, from the requests' compressed keys copied to the GPU once per call (Triton's
+    kernel, `tl.dot` as FMA loops with 8-row tiles on Pascal, read every key again for every 8 rows, from RAM with
+    `kv_cache_host`). Qwen4-35B-A3B on the MX150, per layer and 2048-token chunk: 163 -> 21 ms at 30k tokens, 519 -> 67
+    ms at 98k (~790 GFLOPS), outputs equal within 1e-7. `VLLM_QSA_INDEX_CUDA_CORE=0` turns it off.
+  - Qwen4Exp's QSA decode attention on the CPU with the KV cache in pinned host memory (2026-12-07,
+    `models/qwen4_exp/nvidia/qsa.py` `_agx_decode_cpu`, `qsa_indexer.py` `agx_prepare_only`; the CPU side in
+    [`patches/dp4a_w4a8_cpu.cpp`](patches/dp4a_w4a8_cpu.cpp) `qsa_decode_cpu`, the post kernel `cpu_call_post` in
+    [`patches/dp4a_w4a8.cu`](patches/dp4a_w4a8.cu)): with `kv_cache_host`, the CPU MoE (`VLLM_DP4A_CPU_MOE=1`), an FP8
+    cache stored as bytes (below sm_89), no speculative decoding and one query row, the GPU only prepares the queries
+    and writes the caches, and the CPU computes the rest of the layer's attention through the CPU MoE's mailbox
+    (inside the CUDA graph): the indexer's scores of all visible compressed blocks (sum over its heads of relu(q.k),
+    AVX2), the top 512 blocks (a histogram of the scores' bits, then `nth_element` within the threshold's bin), their
+    tokens and the open group's tail, and the sparse attention over them (FP8 decoded as `qsa_cc.cu`, softmax in exp2
+    units, P V four tokens at a time, denormals flushed). The GPU would read the compressed keys (256 bytes per 4
+    tokens) and the selected K/V rows over PCIe; the CPU reads RAM several times as fast and waits for the next MoE
+    layer anyway. Per layer on the T480 (MX150 over PCIe 3.0 x4, i7-8550U): 0.98 -> 0.57 ms at 6.4k tokens, 1.50 ->
+    0.77 ms at 32k, 2.88 -> 1.23 ms at 100k, outputs equal within FP16 rounding. `VLLM_QSA_CPU_DECODE=0` keeps it on
+    the GPU.
   - Qwen4-35B-A3B's MTP drafter with experts and embeddings in pinned RAM (2026-12-06, for all GPUs): the drafter
     shares the target's embedding and lm_head instead of creating its own (`models/qwen4_exp/nvidia/mtp.py`, as
     [`../vllm-rtx3090-qwen4/qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch)), remaps the compressed-tensors `ignore`

@@ -91,6 +91,16 @@ What has given the largest gains, roughly in order:
   CUDA-core QSA kernel instead of Triton's (below) took prompts from 42-44 to 81 t/s (6.4-32k, 2048-token chunks) and
   72 t/s (129.5k), faster than llama.cpp (60 t/s). The copy grows with the context (1.06 MiB per 1088 tokens and
   layer), so it is capped (64 MiB) and the kernel reads the older pages from RAM. Copying the indexer's compressed keys the same way gained nothing (2 MB per layer at 32k).
+  Decode (2026-12-07): the QSA attention of one query row on the CPU (`qsa_decode_cpu`, on by default with
+  `kv_cache_host` and the CPU MoE), which reads RAM several times as fast as the GPU over PCIe and is idle during the
+  attention: 0.98 -> 0.57 ms per layer at 6.4k tokens, 2.88 -> 1.23 ms at 100k (the indexer's scores over all
+  compressed keys are most of the GPU's time at depth). In the server, generation +7 % at 32k and +5 % at 100k tokens,
+  unchanged below: on a laptop the CPU threads' extra work takes from the power budget that the CPU experts share.
+  A CPU kernel of this kind must flush denormals (3 times slower without) and keep the scores per token for all heads
+  of a KV head (one vectorized exp2, values accumulated four tokens at a time).
+  The indexer's prefill scores (2026-12-07): on Pascal, Triton's kernel (FMA loops, 8-row tiles that read every key
+  again from RAM) took 1.6 s of a 2048-token chunk at 30k tokens and ~5 s at 98k; a CUDA-core kernel over the keys
+  copied to the GPU once (`qsa_idx_logits`, 64 x 64 FP32 tiles) is 7.8 times as fast, the same scores.
 
 ## KV cache dtype and attention backend
 
@@ -292,7 +302,8 @@ What has given the largest gains, roughly in order:
   base model's (35-45 % vs 26-33 %), and beat the finetune's own MTP head (int8, 3 drafts) by 36 % in chat and 2x in
   edits (RTX 3090).
 - **N-gram drafting alone and MTP are bad for MoE models with experts on the CPU or behind PCIe:** verifying more
-  tokens reads more experts (flash-next on the RTX 3070: edits 1.7x, everything else 2-4x slower).
+  tokens reads more experts (flash-next on the RTX 3070: edits 1.7x, everything else 2-4x slower). The same for
+  Qwen4-35B-A3B on the MX150 (2026-12-07, 3 drafts): edits 11.7 instead of ~10 t/s, chat 4.2 instead of 10.7.
 - **External Qwen3.5 draft models do not work in v0.33.0** (`method: draft_model`, e.g.
   nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft): the draft config is rewritten into an MTP head, and once that is skipped, the
   v2 runner's draft speculator does not keep the draft's Gated DeltaNet state (acceptance 1-12 %); the v1 runner
@@ -1026,7 +1037,8 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   first token after 0.8 instead of 2.2 s). Balance per layer: routing is uneven, so a fixed range of experts got 15-60
   ms of CPU work per layer within one prompt; learn each layer's expert loads and both sides' speeds (the CPU's
   varies 2x with its temperature). Beyond ~500 tokens the MoE layers were still faster split, but the steps slower
-  (3-5 %): the busy CPU slowed the rest of the step, so leave long batches to the GPU.
+  (3-5 %): the busy CPU slowed the rest of the step, so leave long batches to the GPU. The same on the T480 (PCIe 3.0
+  x4, half the copy speed, 2026-12-07): a CPU share of 2048-token chunks made prompts 3-6 % slower.
 - **KV pages of hybrid models:** when the page sizes are not multiples of each other (26B-A4B with an int8 cache:
   2.016), upstream pads the smaller pages to the larger size (twice the memory); `vllm.patch` scales their block size
   by the integer ratio and pads only the remainder. Disabling async scheduling (`no-async-scheduling: true`; not
@@ -1072,7 +1084,9 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   change (the CPU kernel is arithmetic-bound), kept as it costs nothing.
 - **dp4a GEMV for one row** (2026-12-01): 2 output rows per warp and the weights of 2 blocks loaded per lane before
   use: 3-10 % faster (lm_head 4.87 -> 4.66 ms, qkv 155 -> 150 us on the T550), bit-identical. Fusing the activations'
-  quantization into the GEMV (per block, into shared memory) was 20-40 % slower than the separate kernel.
+  quantization into the GEMV (per block, into shared memory) was 20-40 % slower than the separate kernel. On Pascal
+  (MX150, 2026-12-07), 4 rows per warp and 1 block per lane at a time are 5 % faster for large matrices (12288 x 2048:
+  351 -> 333 us, 42.5 of 48 GB/s; the default there since then, `AGX_GEMV_RUW` overrides it).
 - **The Intel iGPU for the CPU experts does not pay off** (2026-12-01, measured, T550): an OpenCL MoE layer on the
   Iris Xe (zero-copy from the pinned experts, DP4A) took 0.63-0.72 ms of kernels and ~0.9 ms per call, but Windows
   caps the pinned memory of all devices together at half the RAM (the experts pinned for CUDA count again: 5 of 30
@@ -1328,6 +1342,13 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   - **The KV cache in pinned RAM** (2026-12-06, see Freeing VRAM): **131072 tokens** in 1.7 GB of RAM, 1024-token
     chunks (the activations got the KV cache's VRAM), chat 8.6-9.1 t/s, 7.2 t/s at 100k tokens, prompts 42-45 t/s
     (a 129.5k-token prompt in 51 min).
+  - **Where a decode step goes** (2026-12-07, torch profiler without CUDA graphs, 48 steps): the dp4a GEMVs of the
+    1.32 GiB of GPU weights 36.5 ms (~38 GB/s of 48; 42.5 GB/s with the Pascal tile above), waiting for the CPU (the
+    experts, ~0.9 ms per layer, and the QSA attention) ~34 ms, the FP16 layers the checkpoint leaves unquantized 3.7
+    ms (the routers 1.5 ms, the PLE layer's `kv_proj` 2048 -> 10240 1.0 ms, the indexer's `index_qk_proj` 0.75 ms,
+    the Gated DeltaNet's `in_proj_a/b` 0.5 ms), the Gated DeltaNet kernels 3 ms, ~1800 small kernels the rest. So
+    decode is ~60 % GPU weight reads near the bandwidth and ~40 % the CPU experts; int4 for the FP16 leftovers would
+    gain ~1-2 % (not done).
 
 ## Intel iGPU without XMX (Meteor Lake)
 

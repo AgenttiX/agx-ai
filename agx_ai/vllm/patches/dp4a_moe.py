@@ -206,6 +206,7 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
         """
         assert CPU_MOE, "experts in pageable host memory (VLLM_UVA_PIN_MAX_GB) need VLLM_DP4A_CPU_MOE=1"
         assert activation in _ACT and expert_map is None and not apply_router_weight_on_input
+        assert self.w1_scale is not None and self.w2_scale is not None
         assert all(t.device.type == "cpu" for t in (w2, self.w1_scale, self.w2_scale)), "a layer partly pinned"
         ids = topk_ids.to(torch.int32)
         tw = topk_weights.float()
@@ -240,6 +241,7 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
         E, M, N, K, top_k = self.moe_problem_size(hidden_states, w1, w2, topk_ids)
         G = min(_PAGEABLE_GROUP, E)
         dev = hidden_states.device
+        assert self.w1_scale is not None and self.w2_scale is not None
         srcs = (w1, self.w1_scale, w2, self.w2_scale)
         key = (*((tuple(t.shape[1:]), t.dtype) for t in srcs), G)
         if key not in self._pageable_bufs:

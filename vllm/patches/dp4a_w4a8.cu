@@ -6,6 +6,8 @@
 // with a scale d and the sum s = d * sum(q) (like llama.cpp's q8_1), so that
 //   sum_i w_i * x_i = dw * (da * sum_i (qw_i + 8 - 8) * qa_i) = dw * (da * dot(qw + 8, qa) - 8 * s).
 #include <cuda_fp16.h>
+#include <cstdio>
+#include <cstdlib>
 #include <torch/extension.h>
 #include <c10/cuda/CUDAStream.h>
 #include <c10/cuda/CUDAGuard.h>
@@ -210,16 +212,49 @@ __global__ void __launch_bounds__(256) gemm_kernel(const int4* __restrict__ wq, 
   }
 }
 
+// The tile of one-row GEMVs (R outputs per warp, U blocks per lane at a time, W warps per block): R = 2, U = 2 by
+// default (tuned on the T550), R = 4, U = 1 on Pascal (the MX150: 5 % faster for Qwen4-35B-A3B's large projections,
+// e.g. 12288 x 2048: 351 -> 333 us, 40 -> 42.5 GB/s of 48). AGX_GEMV_RUW=R,U,W overrides it (experiments), among the
+// instantiated ones below.
+const int* gemv_ruw() {
+  static int v[3] = {0, 0, 0};
+  static bool init = false;
+  if (!init) {
+    init = true;
+    int dev = 0, major = 0;
+    if (cudaGetDevice(&dev) == cudaSuccess &&
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess && major == 6) {
+      v[0] = 4, v[1] = 1, v[2] = 4;
+    }
+    if (const char* e = std::getenv("AGX_GEMV_RUW")) std::sscanf(e, "%d,%d,%d", &v[0], &v[1], &v[2]);
+  }
+  return v;
+}
+
+template <int M, int R, int U>
+void launch_gemv_ru(const int4* wq, const half* wd, const int8_t* qa, const half2* ds, half* y, int N, int K,
+                    int warps, cudaStream_t st) {
+  const int blocks = (N + warps * R - 1) / (warps * R);
+  gemv_kernel<M, R, U><<<blocks, warps * 32, 0, st>>>(wq, wd, qa, ds, y, N, K);
+}
+
 template <int M>
 void launch_gemv(const int4* wq, const half* wd, const int8_t* qa, const half2* ds, half* y, int N, int K,
                  cudaStream_t st) {
-  // One row (decoding): 2 outputs per warp and 2 blocks per lane at a time, 3-10 % faster on the T550 than 4 and 1
-  // (e.g. Gemma 4 26B-A4B's lm_head 4.87 -> 4.66 ms, qkv 155 -> 150 us).
+  if constexpr (M == 1) {
+    const int* v = gemv_ruw();
+    if (v[0]) {
+      const int w = v[2] > 0 ? v[2] : 4;
+#define AGX_RU(r, u) if (v[0] == r && v[1] == u) return launch_gemv_ru<1, r, u>(wq, wd, qa, ds, y, N, K, w, st);
+      AGX_RU(1, 1) AGX_RU(1, 2) AGX_RU(1, 4) AGX_RU(2, 1) AGX_RU(2, 2) AGX_RU(2, 4) AGX_RU(4, 1) AGX_RU(4, 2)
+#undef AGX_RU
+    }
+  }
+  // One row (decoding) by default: 2 outputs per warp and 2 blocks per lane at a time, 3-10 % faster on the T550 than 4
+  // and 1 (e.g. Gemma 4 26B-A4B's lm_head 4.87 -> 4.66 ms, qkv 155 -> 150 us).
   constexpr int R = M == 1 ? 2 : M <= 2 ? 4 : 2;
   constexpr int U = M == 1 ? 2 : 1;
-  constexpr int warps = 4;
-  const int blocks = (N + warps * R - 1) / (warps * R);
-  gemv_kernel<M, R, U><<<blocks, warps * 32, 0, st>>>(wq, wd, qa, ds, y, N, K);
+  launch_gemv_ru<M, R, U>(wq, wd, qa, ds, y, N, K, 4, st);
 }
 
 
@@ -806,7 +841,49 @@ __global__ void cpu_moe_wait_kernel(int4* __restrict__ out, const int4* hout, in
   }
 }
 
+// A generic post (the QSA decode attention on the CPU, dp4a_w4a8_cpu.cpp): up to kPostSegs segments of 4-byte words
+// copied to pinned host memory, then the call posted as by cpu_moe_post_kernel.
+constexpr int kPostSegs = 8;
+struct PostSegs {
+  const int* src[kPostSegs];
+  int* dst[kPostSegs];
+  int words[kPostSegs];
+  int n;
+};
+
+__global__ void cpu_call_post_kernel(PostSegs segs, unsigned long long call, CpuMoeMailbox* mb, unsigned int* seq) {
+  for (int k = 0; k < segs.n; ++k) {
+    const int* src = segs.src[k];
+    int* dst = segs.dst[k];
+    for (int i = threadIdx.x; i < segs.words[k]; i += blockDim.x) dst[i] = src[i];
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    __threadfence_system();
+    const unsigned int s = *seq + 1;
+    *seq = s;
+    *reinterpret_cast<volatile unsigned long long*>(&mb->call) = call;
+    __threadfence_system();
+    *reinterpret_cast<volatile unsigned int*>(&mb->posted) = s;
+  }
+}
+
 }  // namespace
+
+void cpu_call_post(const void* const* src, void* const* dst, const int* bytes, int n, unsigned long long call, void* mb,
+                   unsigned int* seq, cudaStream_t st) {
+  TORCH_CHECK(n >= 0 && n <= kPostSegs);
+  PostSegs segs{};
+  for (int k = 0; k < n; ++k) {
+    TORCH_CHECK(bytes[k] % 4 == 0 && reinterpret_cast<uintptr_t>(src[k]) % 4 == 0 &&
+                reinterpret_cast<uintptr_t>(dst[k]) % 4 == 0);
+    segs.src[k] = static_cast<const int*>(src[k]);
+    segs.dst[k] = static_cast<int*>(dst[k]);
+    segs.words[k] = bytes[k] / 4;
+  }
+  segs.n = n;
+  cpu_call_post_kernel<<<1, 256, 0, st>>>(segs, call, reinterpret_cast<CpuMoeMailbox*>(mb), seq);
+}
 
 void cpu_moe_post(const void* x, const void* ids, const void* tw, void* hx, void* hids, void* htw, int nx_bytes,
                   int nids, unsigned long long call, void* mb, unsigned int* seq, cudaStream_t st) {
@@ -832,6 +909,9 @@ void w4a8_moe_cpu_split_wait(torch::Tensor out);
 int64_t w4a8_cpu_moe_split(int64_t M, int64_t E, int64_t layer);
 int64_t w4a8_cpu_moe_threads();
 int64_t w4a8_cpu_moe_max_tokens();
+void qsa_decode_cpu(torch::Tensor qi, torch::Tensor ckc, torch::Tensor ctab, torch::Tensor visible, torch::Tensor pos,
+                    torch::Tensor q, torch::Tensor gate, torch::Tensor kc, torch::Tensor vc, torch::Tensor mtab,
+                    torch::Tensor out, double score_scale, double output_scale, int64_t topk_blocks, int64_t ratio);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, mod) {
   mod.def("w4a8_linear", &w4a8_linear);
@@ -844,4 +924,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, mod) {
   mod.def("cpu_moe_split", &w4a8_cpu_moe_split);
   mod.def("cpu_moe_threads", &w4a8_cpu_moe_threads);
   mod.def("cpu_moe_max_tokens", &w4a8_cpu_moe_max_tokens);
+  mod.def("qsa_decode_cpu", &qsa_decode_cpu);
 }

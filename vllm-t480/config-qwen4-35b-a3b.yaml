@@ -62,5 +62,6 @@ tool-call-parser: qwen3_coder
 # CUDA graph. No MTP: each draft token to verify adds the work of its experts on the CPU. MTP 1 (the drafter converted
 # with --mtp, 1.9 GB of KV cache to fit the drafter's blocks, capture sizes [1, 2], without the GPU state copies)
 # accepted 72 % of the drafts in chat, but a step took 177 instead of 111 ms: chat 9.8 t/s, 9.2 t/s at 6.4k
-# (README.md#mtp-2026-12-06).
+# (README.md#threads-mtp-and-prefill-chunks-2026-12-06). n-gram drafts (3, prompt_lookup 2-4, kv-cache-memory-bytes
+# 1720000000): edits 11.7 t/s, but chat 4.2 t/s (README.md#where-the-time-goes-now-2026-12-07).
 compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1]}

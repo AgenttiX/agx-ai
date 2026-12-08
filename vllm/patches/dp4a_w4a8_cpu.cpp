@@ -14,6 +14,7 @@
 #include <c10/cuda/CUDAStream.h>
 #include <c10/cuda/CUDAGuard.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -193,6 +194,16 @@ inline float h2f(uint16_t h) {
   return _cvtsh_ss(h);
 #else
   return __half2float(*reinterpret_cast<const __half*>(&h));
+#endif
+}
+
+// FP32 -> FP16 bits, rounding to nearest even.
+inline uint16_t f2h_bits(float f) {
+#if AGX_CPU_MOE_SIMD
+  return _cvtss_sh(f, _MM_FROUND_TO_NEAREST_INT);
+#else
+  const __half h = __float2half_rn(f);
+  return *reinterpret_cast<const uint16_t*>(&h);
 #endif
 }
 
@@ -488,7 +499,10 @@ struct Call {
   int e_lo = 0;        // the CPU computes the experts from e_lo on (the GPU the others)
   bool split = false;  // the GPU computes experts [0, e_lo) meanwhile: both are timed for the balance
   const void* key = nullptr;  // the layer (w13's GPU address), for Loads
+  const struct AttnCall* attn = nullptr;  // not null: a QSA decode attention (qsa_decode_cpu below), not an MoE layer
 };
+
+void attn_compute(const AttnCall& a);
 
 std::mutex g_mutex;
 std::unordered_map<const void*, const uint8_t*> g_host_ptr;
@@ -596,6 +610,8 @@ void waiter(Buffers* b) {
         g_prof.last = now;
         g_prof.tick();
       }
+    } else if (c->attn) {
+      attn_compute(*c->attn);
     } else {
       compute(*c);
     }
@@ -625,28 +641,39 @@ void waiter(Buffers* b) {
   }
 }
 
-Buffers* buffers(int K, int top_k) {
-  if (g_buffers) {
-    TORCH_CHECK(g_buffers->K == K && g_buffers->top_k == top_k, "dp4a CPU MoE: one model shape per process");
-    return g_buffers;
-  }
+// The mailbox and its CPU thread, shared by the MoE layers and the QSA decode attention (created by the first call
+// of either).
+Buffers* mailbox_buffers() {
+  if (g_buffers) return g_buffers;
   Buffers* b = new Buffers;
-  b->K = K, b->top_k = top_k;
-  const size_t nx = (size_t)g_max_tokens * K * sizeof(half), nids = (size_t)g_max_tokens * top_k;
-  auto up = [](size_t n) { return (n + 63) / 64 * 64; };
-  const size_t off_x = 64, off_ids = off_x + up(nx), off_tw = off_ids + up(nids * 4), off_out = off_tw + up(nids * 4);
-  uint8_t* base = nullptr;
-  TORCH_CHECK(cudaHostAlloc(reinterpret_cast<void**>(&base), off_out + up(nx), cudaHostAllocMapped) == cudaSuccess);
-  std::memset(base, 0, off_out + up(nx));
-  b->mb = reinterpret_cast<Mailbox*>(base);
-  b->x = reinterpret_cast<half*>(base + off_x);
-  b->ids = reinterpret_cast<int32_t*>(base + off_ids);
-  b->tw = reinterpret_cast<float*>(base + off_tw);
-  b->out = reinterpret_cast<half*>(base + off_out);
+  TORCH_CHECK(cudaHostAlloc(reinterpret_cast<void**>(&b->mb), 64, cudaHostAllocMapped) == cudaSuccess);
+  std::memset(reinterpret_cast<void*>(b->mb), 0, 64);
   TORCH_CHECK(cudaMalloc(reinterpret_cast<void**>(&b->seq), sizeof(unsigned int)) == cudaSuccess);
   TORCH_CHECK(cudaMemset(b->seq, 0, sizeof(unsigned int)) == cudaSuccess);
   std::thread([b] { waiter(b); }).detach();
   g_buffers = b;
+  return b;
+}
+
+// The MoE's pinned buffers, sized by the first MoE call.
+Buffers* buffers(int K, int top_k) {
+  Buffers* b = mailbox_buffers();
+  if (b->K) {
+    TORCH_CHECK(b->K == K && b->top_k == top_k, "dp4a CPU MoE: one model shape per process");
+    return b;
+  }
+  const size_t nx = (size_t)g_max_tokens * K * sizeof(half), nids = (size_t)g_max_tokens * top_k;
+  auto up = [](size_t n) { return (n + 63) / 64 * 64; };
+  const size_t off_ids = up(nx), off_tw = off_ids + up(nids * 4), off_out = off_tw + up(nids * 4);
+  uint8_t* base = nullptr;
+  TORCH_CHECK(cudaHostAlloc(reinterpret_cast<void**>(&base), off_out + up(nx), cudaHostAllocMapped) == cudaSuccess);
+  std::memset(base, 0, off_out + up(nx));
+  b->x = reinterpret_cast<half*>(base);
+  b->ids = reinterpret_cast<int32_t*>(base + off_ids);
+  b->tw = reinterpret_cast<float*>(base + off_tw);
+  b->out = reinterpret_cast<half*>(base + off_out);
+  b->top_k = top_k;
+  b->K = K;  // last: K != 0 marks the buffers as ready
   return b;
 }
 
@@ -1002,7 +1029,7 @@ void w4a8_moe_cpu_split_wait(torch::Tensor out) {
 int64_t w4a8_cpu_moe_split(int64_t M, int64_t E, int64_t layer) {
   if (M > g_max_tokens) return E;
   if (M <= kMaxTokens || !g_split) return 0;
-  const int top_k = g_buffers ? g_buffers->top_k : 8;
+  const int top_k = g_buffers && g_buffers->top_k ? g_buffers->top_k : 8;
   const double slots = (double)M * top_k;
   const double rc = g_balance.rate_c.load(std::memory_order_relaxed), rg = g_balance.rate_g.load(std::memory_order_relaxed);
   thread_local std::vector<double> suf;
@@ -1026,3 +1053,507 @@ int64_t w4a8_cpu_moe_split(int64_t M, int64_t E, int64_t layer) {
 int64_t w4a8_cpu_moe_threads() { return pool().threads(); }
 
 int64_t w4a8_cpu_moe_max_tokens() { return g_max_tokens; }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The QSA decode attention of Qwen4Exp on the CPU, for a KV cache in pinned host memory (kv_cache_host of vllm.patch).
+//
+// With the cache in RAM, a decode step's QSA layer reads it over PCIe (~3 GB/s on the T480's PCIe 3.0 x4): the
+// indexer's compressed keys (256 bytes per 4 tokens, ~6.4 MB per layer at 100k tokens) and the 2048 selected tokens'
+// K/V (2 MB). The CPU reads the same RAM at ~15-20 GB/s and is idle during the attention (its MoE comes after), so the
+// step posts the layer's queries to the mailbox and the CPU computes, as the GPU kernels would for one query row:
+// - the indexer's scores of the visible compressed blocks: the sum over its heads of relu(q_h . k), FP16 keys;
+// - the top-k blocks (all of them if there are no more), expanded to their tokens plus the open group's tail
+//   (expand_qsa_block_indices);
+// - the sparse attention over those tokens per KV head with its 8 query heads, FP8 e4m3 K/V decoded as qsa_cc.cu does
+//   (x 2^-8, folded into the scales), softmax in exp2 units, the output rounded to FP16 and multiplied by
+//   sigmoid(gate) in FP32.
+// Ties in the top-k may pick other blocks than the GPU's radix select among equal scores.
+
+namespace {
+
+constexpr int kAttnHeadsMax = 64, kAttnDimMax = 256, kAttnGroup = 8;
+// The top-k's histogram: the scores are >= 0, so their float bits sort like them; bins of their top 12 bits.
+constexpr int kHistShift = 20, kHistBins = 1 << (31 - kHistShift);
+
+// The pinned inputs and output of one call (one query row), shared by all layers like the MoE's.
+struct AttnBuffers {
+  uint8_t* base = nullptr;
+  half *qi = nullptr, *q = nullptr, *gate = nullptr, *out = nullptr;
+  int32_t *ctab = nullptr, *mtab = nullptr, *scal = nullptr;
+  int qi_n = 0, q_n = 0, cw = 0, mw = 0;
+};
+AttnBuffers* g_attn_buffers = nullptr;
+
+struct AttnCall {
+  AttnBuffers* ab;
+  const uint8_t *kc, *vc;   // main K/V cache (FP8 bytes) host pointers
+  long s_block, s_token, s_head;  // their strides in bytes (the same for K and V)
+  int page, kv_heads, heads, dim;
+  const uint16_t* ckc;      // the indexer's compressed key cache (FP16) host pointer
+  long cs_block, cs_token;  // its strides in elements
+  int cpage, iheads, idim, topk_blocks, ratio, cw, mw;
+  float score_scale, output_scale;  // the softmax scale x log2(e) and the K scale; V's scale
+  int blocks, cblocks;  // the caches' block counts (out-of-range block ids, e.g. of a dummy batch, read nothing)
+};
+constexpr int kAttnRing = 1024;
+AttnCall g_attn_ring[kAttnRing];
+int g_attn_ring_pos = 0;
+
+// The CPU side's work arrays (used by one call at a time: the mailbox serves the calls in order).
+struct AttnWork {
+  std::vector<float> logits, part;  // part: per item, G x (2 + dim) floats (m, l, acc)
+  std::vector<int> order, tokens;
+  std::vector<long> offs;           // the selected tokens' row offsets
+  std::vector<float> scores, tmp;   // scores: per item, tokens x 8 heads
+  std::vector<int> hist;            // per item of the score pass, kHistBins counts of the scores' top bits
+};
+AttnWork g_attn_work;
+
+// VLLM_QSA_CPU_PROFILE=N: every N calls, the mean time of the phases (ms).
+struct AttnProf {
+  int every = [] { const char* v = std::getenv("VLLM_QSA_CPU_PROFILE"); return v ? std::atoi(v) : 0; }();
+  int n = 0;
+  double t[4] = {};
+  void tick() {
+    if (++n < every) return;
+    std::fprintf(stderr, "[qsa cpu decode] per call (ms): scores %.3f, top-k %.3f, attention %.3f, merge %.3f\n",
+                 t[0] / n, t[1] / n, t[2] / n, t[3] / n);
+    n = 0;
+    for (double& v : t) v = 0;
+  }
+};
+AttnProf g_attn_prof;
+
+
+#if AGX_CPU_MOE_SIMD
+inline __m256 load8h(const uint16_t* p) { return _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))); }
+// 16 FP8 e4m3 bytes -> 16 floats x 2^-8: the e4m3 bits shifted into FP16's (exponent bias 7 read as 15).
+inline void decode16_fp8(const uint8_t* p, __m256& lo, __m256& hi) {
+  const __m256i x = _mm256_cvtepu8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
+  const __m256i h = _mm256_or_si256(_mm256_slli_epi16(_mm256_and_si256(x, _mm256_set1_epi16(0x80)), 8),
+                                    _mm256_slli_epi16(_mm256_and_si256(x, _mm256_set1_epi16(0x7F)), 7));
+  lo = _mm256_cvtph_ps(_mm256_castsi256_si128(h));
+  hi = _mm256_cvtph_ps(_mm256_extracti128_si256(h, 1));
+}
+#endif
+#if AGX_CPU_MOE_SIMD
+// The sums of 8 vectors: lane g of the result is the sum of the lanes of s[g].
+inline __m256 hsum8_ps(const __m256* s) {
+  const __m256 t0 = _mm256_hadd_ps(s[0], s[1]), t1 = _mm256_hadd_ps(s[2], s[3]);
+  const __m256 t2 = _mm256_hadd_ps(s[4], s[5]), t3 = _mm256_hadd_ps(s[6], s[7]);
+  const __m256 u0 = _mm256_hadd_ps(t0, t1), u1 = _mm256_hadd_ps(t2, t3);
+  return _mm256_add_ps(_mm256_permute2f128_ps(u0, u1, 0x20), _mm256_permute2f128_ps(u0, u1, 0x31));
+}
+
+// 2^x for x <= 0 (relative error ~2e-7; 0 below -126): 2^round(x) times a minimax polynomial of 2^f, |f| <= 0.5.
+inline __m256 exp2_ps(__m256 x) {
+  const __m256 live = _mm256_cmp_ps(x, _mm256_set1_ps(-126.f), _CMP_GE_OQ);
+  x = _mm256_max_ps(x, _mm256_set1_ps(-126.f));
+  const __m256 r = _mm256_round_ps(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  const __m256 f = _mm256_sub_ps(x, r);
+  __m256 p = _mm256_set1_ps(1.535336188319500e-4f);
+  p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.339887440266574e-3f));
+  p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(9.618437357674640e-3f));
+  p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(5.550332471162809e-2f));
+  p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(2.402264791363012e-1f));
+  p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(6.931472028550421e-1f));
+  p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.0f));
+  const __m256i e = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(r), _mm256_set1_epi32(127)), 23);
+  return _mm256_and_ps(_mm256_mul_ps(p, _mm256_castsi256_ps(e)), live);
+}
+#endif
+inline float fp8_scalar(uint8_t b) { return h2f((uint16_t)(((b & 0x80) << 8) | ((b & 0x7F) << 7))); }
+
+void attn_compute(const AttnCall& a) {
+  using clk = std::chrono::steady_clock;
+  const auto t0 = clk::now();
+  auto t1 = t0, t2 = t0, t3 = t0;
+  AttnBuffers& ab = *a.ab;
+  AttnWork& w = g_attn_work;
+  Pool& p = pool();
+  const int nt = p.threads();
+  // Clamped to the block tables: a dummy batch (CUDA graph capture) may carry anything.
+  const int pos = std::min(std::max(ab.scal[1], -1), a.mw * a.page - 1);
+  const int V = std::min(std::max(ab.scal[0], 0), std::min(a.cw * a.cpage, (pos + 1) / a.ratio));
+  const int G = a.heads / a.kv_heads, D = a.dim, IH = a.iheads, ID = a.idim;
+
+  // The indexer's scores of the visible compressed blocks.
+  float qi[4 * 128];
+  for (int i = 0; i < IH * ID; ++i) qi[i] = h2f(reinterpret_cast<const uint16_t*>(ab.qi)[i]);
+  if ((int)w.logits.size() < V) w.logits.resize(V);
+  const int nb = std::min(V, a.topk_blocks);
+  if (V > a.topk_blocks) {
+    const int items = std::min(nt * 4, (V + 255) / 256);
+    w.hist.assign((size_t)items * kHistBins, 0);
+    p.run(items, [&](int it) {
+      const int c0 = (int)((int64_t)V * it / items), c1 = (int)((int64_t)V * (it + 1) / items);
+      int* hist = w.hist.data() + (size_t)it * kHistBins;
+      auto bin = [](float x) {
+        uint32_t u;
+        std::memcpy(&u, &x, 4);
+        return (int)(u >> kHistShift);
+      };
+      for (int c = c0; c < c1; ++c) {
+        const int blk = ab.ctab[c / a.cpage];
+        if (blk < 0 || blk >= a.cblocks) {
+          w.logits[c] = 0.f;
+          ++hist[0];
+          continue;
+        }
+        const uint16_t* row = a.ckc + (long)blk * a.cs_block + (long)(c % a.cpage) * a.cs_token;
+        float score = 0.f;
+#if AGX_CPU_MOE_SIMD
+        if (IH == 4 && ID % 8 == 0) {
+          __m256 s0 = _mm256_setzero_ps(), s1 = s0, s2 = s0, s3 = s0;
+          for (int d = 0; d < ID; d += 8) {
+            const __m256 k = load8h(row + d);
+            s0 = _mm256_fmadd_ps(k, _mm256_loadu_ps(qi + d), s0);
+            s1 = _mm256_fmadd_ps(k, _mm256_loadu_ps(qi + ID + d), s1);
+            s2 = _mm256_fmadd_ps(k, _mm256_loadu_ps(qi + 2 * ID + d), s2);
+            s3 = _mm256_fmadd_ps(k, _mm256_loadu_ps(qi + 3 * ID + d), s3);
+          }
+          score = std::max(hsum_ps(s0), 0.f) + std::max(hsum_ps(s1), 0.f) + std::max(hsum_ps(s2), 0.f) +
+                  std::max(hsum_ps(s3), 0.f);
+          w.logits[c] = score;
+          ++hist[bin(score)];
+          continue;
+        }
+#endif
+        for (int h = 0; h < IH; ++h) {
+          float s = 0.f;
+          for (int d = 0; d < ID; ++d) s += h2f(row[d]) * qi[h * ID + d];
+          score += std::max(s, 0.f);
+        }
+        w.logits[c] = score;
+        ++hist[bin(score)];
+      }
+    });
+    t1 = clk::now();
+    // The top blocks: the histogram's bin of the nb-th highest score, then the nb-th highest score among that bin's
+    // (nth_element) as the threshold; the blocks above it and, of those equal to it, the latest ones (recent context;
+    // the GPU's radix select may pick other ones among equal scores).
+    int above = 0, tb = kHistBins - 1;
+    for (; tb > 0; --tb) {
+      int cnt = 0;
+      for (int it = 0; it < items; ++it) cnt += w.hist[(size_t)it * kHistBins + tb];
+      if (above + cnt >= nb) break;
+      above += cnt;
+    }
+    w.tmp.clear();
+    for (int c = 0; c < V; ++c) {
+      uint32_t u;
+      std::memcpy(&u, &w.logits[c], 4);
+      if ((int)(u >> kHistShift) == tb) w.tmp.push_back(w.logits[c]);
+    }
+    const int need = nb - above;  // 1 <= need <= the bin's count
+    std::nth_element(w.tmp.begin(), w.tmp.begin() + (need - 1), w.tmp.end(), std::greater<float>());
+    const float thr = w.tmp[need - 1];
+    w.order.clear();
+    for (int c = 0; c < V; ++c) {
+      if (w.logits[c] > thr) w.order.push_back(c);
+    }
+    for (int c = V - 1; c >= 0 && (int)w.order.size() < nb; --c) {
+      if (w.logits[c] == thr) w.order.push_back(c);
+    }
+    std::sort(w.order.begin(), w.order.end());  // in address order within the pages
+  } else {
+    w.order.resize(nb);
+    for (int c = 0; c < nb; ++c) w.order[c] = c;
+  }
+  if (V <= a.topk_blocks) t1 = clk::now();
+  t2 = clk::now();
+  // The selected tokens: the blocks' tokens, then the open group's (expand_qsa_block_indices), with the byte offsets
+  // of their rows (without the KV head's).
+  w.tokens.clear();
+  for (int i = 0; i < nb; ++i) {
+    for (int o = 0; o < a.ratio; ++o) w.tokens.push_back(w.order[i] * a.ratio + o);
+  }
+  for (int t = (pos + 1) / a.ratio * a.ratio; t <= pos; ++t) w.tokens.push_back(t);
+  const int n = (int)w.tokens.size();
+  w.offs.resize(n);
+  for (int t = 0; t < n; ++t) {
+    const int token = w.tokens[t], pg = token / a.page;
+    const int blk = std::min(std::max(ab.mtab[pg], 0), a.blocks - 1);
+    w.offs[t] = (long)blk * a.s_block + (long)(token - pg * a.page) * a.s_token;
+  }
+
+  // The attention: items of (KV head, token range), each with its own softmax state, merged at the end. The scores
+  // and probabilities of an item are stored [token][head].
+  const int splits = std::max(1, std::min(nt * 2 / std::max(a.kv_heads, 1), (n + 127) / 128));
+  const int items = a.kv_heads * splits;
+  const int pstride = G * (2 + D);
+  if ((int)w.part.size() < items * pstride) w.part.resize(items * pstride);
+  const int max_chunk = (n + splits - 1) / splits;
+  if ((int)w.scores.size() < items * kAttnGroup * max_chunk + 8) w.scores.resize(items * kAttnGroup * max_chunk + 8);
+  const uint16_t* qh = reinterpret_cast<const uint16_t*>(ab.q);
+  p.run(items, [&](int it) {
+    // Denormals flushed to zero (their arithmetic is ~100 times slower), restored for the thread's other work.
+    const unsigned int csr = _mm_getcsr();
+    _mm_setcsr(csr | 0x8040);
+    struct Restore {
+      unsigned int c;
+      ~Restore() { _mm_setcsr(c); }
+    } restore{csr};
+    const int kvh = it / splits, sp = it % splits;
+    const int t0 = (int)((int64_t)n * sp / splits), t1 = (int)((int64_t)n * (sp + 1) / splits);
+    float* part = w.part.data() + (size_t)it * pstride;
+    float* sc = w.scores.data() + (size_t)it * kAttnGroup * max_chunk;  // [token][kAttnGroup]
+    float* m = part;
+    float* l = part + G;
+    float* acc = part + 2 * G;
+    const long* offs = w.offs.data();
+    const uint8_t* kb = a.kc + (long)kvh * a.s_head;
+    const uint8_t* vb = a.vc + (long)kvh * a.s_head;
+    // The group's queries in FP32, pre-scaled.
+    alignas(32) float qf[kAttnGroup * kAttnDimMax];
+    for (int g = 0; g < G; ++g) {
+      for (int d = 0; d < D; ++d) qf[g * D + d] = h2f(qh[(kvh * G + g) * D + d]) * a.score_scale;
+    }
+    for (int g = 0; g < G; ++g) m[g] = -INFINITY, l[g] = 0.f;
+    std::memset(acc, 0, sizeof(float) * G * D);
+    if (t1 <= t0) return;
+    const int nl = t1 - t0;
+#if AGX_CPU_MOE_SIMD
+    if (G == kAttnGroup && D % 16 == 0) {
+      auto prefetch_row = [&](const uint8_t* r) {
+        for (int o = 0; o < D; o += 64) _mm_prefetch(reinterpret_cast<const char*>(r + o), _MM_HINT_T0);
+      };
+      for (int t = t0; t < std::min(t0 + 4, t1); ++t) prefetch_row(kb + offs[t]);
+      // Q K^T, one token at a time (8 accumulators, the queries as memory operands)
+      for (int t = t0; t < t1; ++t) {
+        if (t + 4 < t1) prefetch_row(kb + offs[t + 4]);
+        const uint8_t* k = kb + offs[t];
+        __m256 s[kAttnGroup];
+        for (int g = 0; g < kAttnGroup; ++g) s[g] = _mm256_setzero_ps();
+        for (int d = 0; d < D; d += 16) {
+          __m256 k0, k1;
+          decode16_fp8(k + d, k0, k1);
+          for (int g = 0; g < kAttnGroup; ++g) {
+            s[g] = _mm256_fmadd_ps(k0, _mm256_load_ps(qf + g * D + d), s[g]);
+            s[g] = _mm256_fmadd_ps(k1, _mm256_load_ps(qf + g * D + d + 8), s[g]);
+          }
+        }
+        _mm256_storeu_ps(sc + (t - t0) * kAttnGroup, hsum8_ps(s));
+      }
+      for (int t = t0; t < std::min(t0 + 8, t1); ++t) prefetch_row(vb + offs[t]);
+      // Softmax (exp2) of all 8 heads at once
+      __m256 mx = _mm256_set1_ps(-INFINITY);
+      for (int t = 0; t < nl; ++t) mx = _mm256_max_ps(mx, _mm256_loadu_ps(sc + t * kAttnGroup));
+      __m256 sum = _mm256_setzero_ps();
+      for (int t = 0; t < nl; ++t) {
+        const __m256 e = exp2_ps(_mm256_sub_ps(_mm256_loadu_ps(sc + t * kAttnGroup), mx));
+        _mm256_storeu_ps(sc + t * kAttnGroup, e);
+        sum = _mm256_add_ps(sum, e);
+      }
+      _mm256_storeu_ps(m, mx);
+      _mm256_storeu_ps(l, sum);
+      // P V, four tokens at a time (the accumulators read and written once per four tokens)
+      int t = t0;
+      for (; t + 4 <= t1; t += 4) {
+        for (int j = 8; j < 12 && t + j < t1; ++j) prefetch_row(vb + offs[t + j]);
+        const uint8_t* v0 = vb + offs[t];
+        const uint8_t* v1 = vb + offs[t + 1];
+        const uint8_t* v2 = vb + offs[t + 2];
+        const uint8_t* v3 = vb + offs[t + 3];
+        const float* P = sc + (t - t0) * kAttnGroup;
+        for (int d = 0; d < D; d += 16) {
+          __m256 a0, b0, a1, b1, a2, b2, a3, b3;
+          decode16_fp8(v0 + d, a0, b0);
+          decode16_fp8(v1 + d, a1, b1);
+          decode16_fp8(v2 + d, a2, b2);
+          decode16_fp8(v3 + d, a3, b3);
+          for (int g = 0; g < kAttnGroup; ++g) {
+            float* ag = acc + g * D + d;
+            __m256 x = _mm256_loadu_ps(ag), y = _mm256_loadu_ps(ag + 8);
+            __m256 pb = _mm256_broadcast_ss(P + g);
+            x = _mm256_fmadd_ps(pb, a0, x), y = _mm256_fmadd_ps(pb, b0, y);
+            pb = _mm256_broadcast_ss(P + kAttnGroup + g);
+            x = _mm256_fmadd_ps(pb, a1, x), y = _mm256_fmadd_ps(pb, b1, y);
+            pb = _mm256_broadcast_ss(P + 2 * kAttnGroup + g);
+            x = _mm256_fmadd_ps(pb, a2, x), y = _mm256_fmadd_ps(pb, b2, y);
+            pb = _mm256_broadcast_ss(P + 3 * kAttnGroup + g);
+            x = _mm256_fmadd_ps(pb, a3, x), y = _mm256_fmadd_ps(pb, b3, y);
+            _mm256_storeu_ps(ag, x);
+            _mm256_storeu_ps(ag + 8, y);
+          }
+        }
+      }
+      for (; t < t1; ++t) {
+        const uint8_t* v = vb + offs[t];
+        const float* P = sc + (t - t0) * kAttnGroup;
+        for (int d = 0; d < D; d += 16) {
+          __m256 a0, b0;
+          decode16_fp8(v + d, a0, b0);
+          for (int g = 0; g < kAttnGroup; ++g) {
+            float* ag = acc + g * D + d;
+            const __m256 pb = _mm256_broadcast_ss(P + g);
+            _mm256_storeu_ps(ag, _mm256_fmadd_ps(pb, a0, _mm256_loadu_ps(ag)));
+            _mm256_storeu_ps(ag + 8, _mm256_fmadd_ps(pb, b0, _mm256_loadu_ps(ag + 8)));
+          }
+        }
+      }
+      return;
+    }
+#endif
+    for (int t = t0; t < t1; ++t) {
+      const uint8_t* k = kb + offs[t];
+      for (int g = 0; g < G; ++g) {
+        float s = 0.f;
+        for (int d = 0; d < D; ++d) s += fp8_scalar(k[d]) * qf[g * D + d];
+        sc[(t - t0) * kAttnGroup + g] = s;
+      }
+    }
+    for (int g = 0; g < G; ++g) {
+      float mx = -INFINITY, sum = 0.f;
+      for (int t = 0; t < nl; ++t) mx = std::max(mx, sc[t * kAttnGroup + g]);
+      for (int t = 0; t < nl; ++t) sum += (sc[t * kAttnGroup + g] = std::exp2(sc[t * kAttnGroup + g] - mx));
+      m[g] = mx, l[g] = sum;
+    }
+    for (int t = t0; t < t1; ++t) {
+      const uint8_t* v = vb + offs[t];
+      for (int g = 0; g < G; ++g) {
+        const float pv = sc[(t - t0) * kAttnGroup + g];
+        for (int d = 0; d < D; ++d) acc[g * D + d] += pv * fp8_scalar(v[d]);
+      }
+    }
+  });
+  t3 = clk::now();
+  // Merge the ranges of each head; round to FP16, then times sigmoid(gate) in FP32 (as qsa_cc.cu).
+  const uint16_t* gt = reinterpret_cast<const uint16_t*>(ab.gate);
+  uint16_t* out = reinterpret_cast<uint16_t*>(ab.out);
+  p.run(a.heads, [&](int h) {
+    const int kvh = h / G, g = h % G;
+    float mx = -INFINITY;
+    for (int sp = 0; sp < splits; ++sp) mx = std::max(mx, w.part[(size_t)(kvh * splits + sp) * pstride + g]);
+    float l = 0.f;
+    float o[kAttnDimMax] = {};
+    for (int sp = 0; sp < splits; ++sp) {
+      const float* part = w.part.data() + (size_t)(kvh * splits + sp) * pstride;
+      if (part[G + g] == 0.f) continue;
+      const float f = std::exp2(part[g] - mx);
+      l += part[G + g] * f;
+      const float* acc = part + 2 * G + g * D;
+      for (int d = 0; d < D; ++d) o[d] += acc[d] * f;
+    }
+    const float inv = l > 0.f ? a.output_scale / std::max(l, 1.0e-20f) : 0.f;
+    for (int d = 0; d < D; ++d) {
+      const float r = h2f(f2h_bits(o[d] * inv));
+      const float gv = h2f(gt[h * D + d]);
+      out[h * D + d] = f2h_bits(r / (1.f + std::exp(-gv)));
+    }
+  });
+  if (g_attn_prof.every) {
+    const auto t4 = clk::now();
+    auto ms = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    g_attn_prof.t[0] += ms(t0, t1), g_attn_prof.t[1] += ms(t1, t2), g_attn_prof.t[2] += ms(t2, t3);
+    g_attn_prof.t[3] += ms(t3, t4);
+    g_attn_prof.tick();
+  }
+}
+
+}  // namespace
+
+// dp4a_w4a8.cu: copies n segments (4-byte multiples) GPU -> pinned host, then posts call to the mailbox.
+void cpu_call_post(const void* const* src, void* const* dst, const int* bytes, int n, unsigned long long call, void* mb,
+                   unsigned int* seq, cudaStream_t st);
+
+namespace {
+
+// A host pointer and the byte offset of a view into the same pinned allocation.
+const uint8_t* host_view(const torch::Tensor& t) {
+  TORCH_CHECK(t.is_cuda(), "QSA CPU decode: the caches must be UVA views of pinned host memory");
+  cudaPointerAttributes attr{};
+  const void* p = t.data_ptr();
+  TORCH_CHECK(cudaPointerGetAttributes(&attr, p) == cudaSuccess && attr.type == cudaMemoryTypeHost &&
+                  attr.hostPointer != nullptr && attr.devicePointer != nullptr,
+              "QSA CPU decode: the caches must be in pinned host memory (kv_cache_host)");
+  return static_cast<const uint8_t*>(attr.hostPointer) +
+         (static_cast<const uint8_t*>(p) - static_cast<const uint8_t*>(attr.devicePointer));
+}
+
+AttnBuffers* attn_buffers(int qi_n, int q_n, int cw, int mw) {
+  if (g_attn_buffers) {
+    AttnBuffers* ab = g_attn_buffers;
+    TORCH_CHECK(ab->qi_n == qi_n && ab->q_n == q_n && ab->cw >= cw && ab->mw >= mw,
+                "QSA CPU decode: one model shape per process");
+    return ab;
+  }
+  auto up = [](size_t n) { return (n + 63) / 64 * 64; };
+  const size_t o_q = up(qi_n * 2), o_gate = o_q + up(q_n * 2), o_out = o_gate + up(q_n * 2), o_ctab = o_out + up(q_n * 2),
+               o_mtab = o_ctab + up(cw * 4), o_scal = o_mtab + up(mw * 4), total = o_scal + 64;
+  AttnBuffers* ab = new AttnBuffers;
+  TORCH_CHECK(cudaHostAlloc(reinterpret_cast<void**>(&ab->base), total, cudaHostAllocMapped) == cudaSuccess);
+  std::memset(ab->base, 0, total);
+  ab->qi = reinterpret_cast<half*>(ab->base);
+  ab->q = reinterpret_cast<half*>(ab->base + o_q);
+  ab->gate = reinterpret_cast<half*>(ab->base + o_gate);
+  ab->out = reinterpret_cast<half*>(ab->base + o_out);
+  ab->ctab = reinterpret_cast<int32_t*>(ab->base + o_ctab);
+  ab->mtab = reinterpret_cast<int32_t*>(ab->base + o_mtab);
+  ab->scal = reinterpret_cast<int32_t*>(ab->base + o_scal);
+  ab->qi_n = qi_n, ab->q_n = q_n, ab->cw = cw, ab->mw = mw;
+  g_attn_buffers = ab;
+  return ab;
+}
+
+}  // namespace
+
+// One query row's QSA attention on the CPU, written to out asynchronously on the current stream (capturable).
+// qi [1, IH, ID] fp16: the indexer's query (RMSNorm and RoPE applied); ckc [blocks, cpage, 1, ID] fp16: its
+// compressed key cache; ctab [>= 1, cw] int32: its block table (row 0); visible [>= 1] int32: the complete
+// compressed blocks visible to the row; pos [>= 1] int32 or int64: the row's position. q, gate [1, H, D] fp16; kc, vc
+// [blocks, page, KVH, D] uint8 (FP8 e4m3 bytes) with equal strides; mtab [>= 1, mw] int32: their block table (row 0);
+// out [1, H, D] fp16. score_scale: softmax scale x log2(e) x K scale x 256; output_scale: V scale x 256.
+void qsa_decode_cpu(torch::Tensor qi, torch::Tensor ckc, torch::Tensor ctab, torch::Tensor visible, torch::Tensor pos,
+                    torch::Tensor q, torch::Tensor gate, torch::Tensor kc, torch::Tensor vc, torch::Tensor mtab,
+                    torch::Tensor out, double score_scale, double output_scale, int64_t topk_blocks, int64_t ratio) {
+  TORCH_CHECK(qi.is_cuda() && qi.scalar_type() == at::kHalf && qi.is_contiguous() && qi.dim() == 3 && qi.size(0) == 1);
+  TORCH_CHECK(q.scalar_type() == at::kHalf && q.is_contiguous() && q.dim() == 3 && q.size(0) == 1);
+  TORCH_CHECK(gate.scalar_type() == at::kHalf && gate.is_contiguous() && gate.numel() == q.numel());
+  TORCH_CHECK(out.scalar_type() == at::kHalf && out.is_contiguous() && out.numel() == q.numel());
+  TORCH_CHECK(ckc.scalar_type() == at::kHalf && ckc.dim() == 4 && ckc.size(2) == 1 && ckc.stride(3) == 1 &&
+              ckc.size(3) == qi.size(2));
+  TORCH_CHECK(kc.scalar_type() == at::kByte && vc.scalar_type() == at::kByte && kc.dim() == 4 &&
+              kc.strides() == vc.strides() && kc.stride(3) == 1 && kc.size(3) == q.size(2));
+  TORCH_CHECK(ctab.scalar_type() == at::kInt && mtab.scalar_type() == at::kInt && ctab.stride(1) == 1 &&
+              mtab.stride(1) == 1);
+  TORCH_CHECK(visible.scalar_type() == at::kInt && (pos.scalar_type() == at::kInt || pos.scalar_type() == at::kLong));  // int64: its low word
+  const int IH = qi.size(1), ID = qi.size(2), H = q.size(1), D = q.size(2), KVH = kc.size(2);
+  TORCH_CHECK(IH * ID <= 4 * 128 && D <= kAttnDimMax && H <= kAttnHeadsMax && H % KVH == 0 &&
+                  H / KVH <= kAttnGroup && topk_blocks > 0 && ratio > 0,
+              "QSA CPU decode: unsupported shape");
+  for (const torch::Tensor* t : {&qi, &q, &gate, &out}) {
+    TORCH_CHECK(reinterpret_cast<uintptr_t>(t->data_ptr()) % 16 == 0, "QSA CPU decode: unaligned tensor");
+  }
+  const c10::cuda::OptionalCUDAGuard guard(q.device());
+  cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
+  cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+  cudaStreamIsCapturing(st, &capture);
+  const bool captured = capture != cudaStreamCaptureStatusNone;
+  const int cw = ctab.size(1), mw = mtab.size(1);
+
+  std::lock_guard<std::mutex> lk(g_mutex);
+  Buffers* b = mailbox_buffers();
+  AttnBuffers* ab = attn_buffers(IH * ID, H * D, cw, mw);
+  AttnCall* a = captured ? new AttnCall : &g_attn_ring[g_attn_ring_pos++ % kAttnRing];
+  const uint8_t* kh = host_view(kc);
+  *a = AttnCall{ab,
+                kh,
+                kh + (static_cast<const uint8_t*>(vc.data_ptr()) - static_cast<const uint8_t*>(kc.data_ptr())),
+                (long)kc.stride(0), (long)kc.stride(1), (long)kc.stride(2),
+                (int)kc.size(1), KVH, H, D,
+                reinterpret_cast<const uint16_t*>(host_view(ckc)), (long)ckc.stride(0), (long)ckc.stride(1),
+                (int)ckc.size(1), IH, ID, (int)topk_blocks, (int)ratio, cw, mw,
+                (float)score_scale, (float)output_scale, (int)kc.size(0), (int)ckc.size(0)};
+  Call* c = captured ? new Call : &g_ring[g_ring_pos++ % kRing];
+  *c = Call{};
+  c->b = b;
+  c->attn = a;
+  const void* src[6] = {qi.data_ptr(), q.data_ptr(), gate.data_ptr(), ctab.data_ptr(), mtab.data_ptr(),
+                        visible.data_ptr()};
+  void* dst[7] = {ab->qi, ab->q, ab->gate, ab->ctab, ab->mtab, ab->scal, ab->scal + 1};
+  const void* src7[7] = {src[0], src[1], src[2], src[3], src[4], src[5], pos.data_ptr()};
+  const int bytes[7] = {IH * ID * 2, H * D * 2, H * D * 2, cw * 4, mw * 4, 4, 4};
+  cpu_call_post(src7, dst, bytes, 7, reinterpret_cast<unsigned long long>(c), b->mb, b->seq, st);
+  cpu_moe_wait(out.data_ptr(), ab->out, H * D * 2, b->mb, b->seq, st);
+}

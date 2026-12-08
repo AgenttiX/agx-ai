@@ -55,6 +55,42 @@ def cpu_moe_split(num_tokens: int, num_experts: int, w13: torch.Tensor) -> int:
     return int(_load_ext().cpu_moe_split(num_tokens, num_experts, w13.data_ptr()))
 
 
+# The QSA decode attention of Qwen4Exp on the CPU for a KV cache in pinned host memory (kv_cache_host), through the
+# mailbox of the CPU MoE (dp4a_w4a8_cpu.cpp; models/qwen4_exp/nvidia/qsa.py of vllm.patch). VLLM_QSA_CPU_DECODE=0 keeps
+# it on the GPU.
+QSA_CPU_DECODE = os.environ.get("VLLM_QSA_CPU_DECODE", "1") == "1"
+
+
+def qsa_decode_cpu(
+    qi: torch.Tensor,
+    ckc: torch.Tensor,
+    ctab: torch.Tensor,
+    visible: torch.Tensor,
+    pos: torch.Tensor,
+    q: torch.Tensor,
+    gate: torch.Tensor,
+    kc: torch.Tensor,
+    vc: torch.Tensor,
+    mtab: torch.Tensor,
+    out: torch.Tensor,
+    score_scale: float,
+    output_scale: float,
+    topk_blocks: int,
+    ratio: int,
+) -> None:
+    """One query row's QSA attention on the CPU into out [1, H, D], asynchronously on the current stream.
+
+    qi [1, IH, ID]: the indexer's query; ckc: its compressed key cache [blocks, page, 1, ID] (pinned host memory);
+    ctab: its block table (row 0); visible: the complete compressed blocks visible to the row; pos: the row's
+    position; q, gate [1, H, D] fp16; kc, vc: the FP8 K/V caches [blocks, page, KVH, D] as uint8 (pinned host memory);
+    mtab: their block table (row 0). score_scale: the softmax scale x log2(e) x the K scale x 256 (FP8 bytes decoded
+    x 2^-8); output_scale: the V scale x 256. topk_blocks: the compressed blocks to attend to (2048 tokens / ratio).
+    """
+    _load_ext().qsa_decode_cpu(
+        qi, ckc, ctab, visible, pos, q, gate, kc, vc, mtab, out, score_scale, output_scale, topk_blocks, ratio
+    )
+
+
 _ext = None
 _ext_lock = threading.Lock()
 

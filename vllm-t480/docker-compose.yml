@@ -26,7 +26,10 @@ services:
       # 26B-A4B, Qwen3.6-35B-A3B and Qwen4-35B-A3B: decode computes the selected experts on the CPU, straight from RAM, instead of
       # copying them over PCIe; 4 threads, one per core (26B-A4B: chat 10.2 t/s, 9.8 with 6 threads, 9.3 with 8;
       # Qwen4-35B-A3B: 3, 4 and 6 threads within the noise).
-      # Only for MoE experts in RAM.
+      # Only for MoE experts in RAM. With it and Qwen4-35B-A3B's KV cache in RAM, decode also computes the QSA attention
+      # on the CPU (VLLM_QSA_CPU_DECODE, default 1: +5-7 % at 32k-100k tokens, README.md#qsa-decode-attention-on-the-cpu-2026-12-07).
+      # The CPU's share of prefill chunks stays at its default of up to 512 tokens (VLLM_DP4A_CPU_MOE_MAX_TOKENS=2048:
+      # prompts 3-6 % slower).
       VLLM_DP4A_CPU_MOE: "1"
       VLLM_DP4A_CPU_MOE_THREADS: "4"
       # Gemma 4 E2B: the vision and audio towers on the CPU in FP32 (images, audio, video), as they do not fit on the
@@ -40,7 +43,8 @@ services:
       # Triton kernels, whose tl.dot runs as slow FMA loops on Pascal (README.md#gated-deltanet-prefill).
       VLLM_GDN_RECURRENT_PREFILL: "1"
       # Qwen4-35B-A3B: the workspace of the QSA indexer's logits (default 512 MiB; 64 MiB ran out of memory in a 4000-token
-      # prompt); the query rows of a chunk are then scored in several passes. Ignored by the other models.
+      # prompt); the query rows of a chunk are then scored in several passes (on CUDA cores, VLLM_QSA_INDEX_CUDA_CORE,
+      # default 1). Ignored by the other models.
       VLLM_SPARSE_INDEXER_MAX_LOGITS_MB: "16"
       # Qwen4-35B-A3B with the KV cache in RAM: the prefill copies up to this many MiB of KV pages per QSA layer to the
       # GPU (the default; ~65k tokens, the older pages read from RAM), as all pages took the GPU to 1949 MiB at 129.5k

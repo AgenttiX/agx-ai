@@ -292,4 +292,146 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("qsa_cc", &qsa_cc, "QSA sparse attention on CUDA cores"); }
+// ---------------------------------------------------------------------------------------------------------------------
+// The QSA indexer's prefill scores on CUDA cores: logits[row, c] = sum over its 4 heads of relu(q[row, h] . key[c]),
+// for the columns c below the row's visible blocks, as vLLM's Triton kernel (_qsa_mqa_paged_prefill_kernel), whose
+// tl.dot runs as FMA loops on Pascal (~145 GFLOPS on the MX150) and whose 8-row tiles there read every key again for
+// every 8 rows. Here a block computes 64 rows x 64 columns in FP32 from the keys of its request, copied to the GPU
+// first (contiguous, by qsa_cc.py): each thread 4 rows (x 4 heads) x 4 columns, the dimensions in chunks of 16 staged
+// in shared memory as FP32, Q transposed so that a thread's 16 query values of one dimension are 4 float4 loads.
+
+namespace {
+
+constexpr int IR = 64, IC = 64, IH = 4, ID = 128, IDC = 16, ITH = 256;
+
+__global__ void __launch_bounds__(ITH) qsa_idx_kernel(
+    const half* __restrict__ q, const half* __restrict__ keys, const int* __restrict__ qsl,
+    const int* __restrict__ visible, float* __restrict__ logits, int query_offset, int num_rows, int cols,
+    long sq_row, long sq_head, long sk_req, long sl_row) {
+  __shared__ __align__(16) float Qs[IDC][IR * IH];
+  __shared__ __align__(16) float Ks[IDC][IC];
+  const int req = blockIdx.x;
+  const int base = qsl[0];
+  const int query_end = query_offset + num_rows;
+  const int req_start = max(qsl[req] - base, query_offset);
+  const int req_end = min(qsl[req + 1] - base, query_end);
+  const int row0 = req_start + blockIdx.y * IR;
+  if (row0 >= req_end) return;
+  const int col0 = blockIdx.z * IC;
+  // The tile's largest visible count (the last row's, as rows see more of their request's past).
+  const int last = min(row0 + IR, req_end) - 1;
+  int max_vis = 0;
+  for (int r = row0; r <= last; ++r) max_vis = max(max_vis, visible[r]);
+  if (col0 >= min(max_vis, cols)) return;
+  const int t = threadIdx.x;
+  const int tx = t % 16, ty = t / 16;  // columns tx*4.., rows ty*4..
+  const half* kreq = keys + req * sk_req;
+  float acc[4][IH][4];
+#pragma unroll
+  for (int i = 0; i < 4; ++i)
+#pragma unroll
+    for (int h = 0; h < IH; ++h)
+#pragma unroll
+      for (int j = 0; j < 4; ++j) acc[i][h][j] = 0.f;
+
+  for (int d0 = 0; d0 < ID; d0 += IDC) {
+    // Q: thread t loads query vector t (row t / 4, head t % 4), 16 dimensions.
+    {
+      const int r = row0 + t / IH, h = t % IH;
+      float v[IDC];
+      if (r < req_end) {
+        const uint4* p = reinterpret_cast<const uint4*>(q + r * sq_row + h * sq_head + d0);
+        const uint4 a = p[0], b = p[1];
+        const half2* ha = reinterpret_cast<const half2*>(&a);
+        const half2* hb = reinterpret_cast<const half2*>(&b);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+          const float2 fa = __half22float2(ha[i]), fb = __half22float2(hb[i]);
+          v[2 * i] = fa.x, v[2 * i + 1] = fa.y, v[8 + 2 * i] = fb.x, v[8 + 2 * i + 1] = fb.y;
+        }
+      } else {
+#pragma unroll
+        for (int i = 0; i < IDC; ++i) v[i] = 0.f;
+      }
+#pragma unroll
+      for (int i = 0; i < IDC; ++i) Qs[i][t] = v[i];
+    }
+    // K: thread t loads 4 dimensions of column t / 4.
+    {
+      const int c = col0 + t / 4, dd = (t % 4) * 4;
+      float v[4] = {0.f, 0.f, 0.f, 0.f};
+      if (c < cols) {
+        const uint2 a = *reinterpret_cast<const uint2*>(kreq + (long)c * ID + d0 + dd);
+        const half2* ha = reinterpret_cast<const half2*>(&a);
+        const float2 f0 = __half22float2(ha[0]), f1 = __half22float2(ha[1]);
+        v[0] = f0.x, v[1] = f0.y, v[2] = f1.x, v[3] = f1.y;
+      }
+#pragma unroll
+      for (int i = 0; i < 4; ++i) Ks[dd + i][t / 4] = v[i];
+    }
+    __syncthreads();
+#pragma unroll
+    for (int d = 0; d < IDC; ++d) {
+      const float4 kv = *reinterpret_cast<const float4*>(&Ks[d][tx * 4]);
+      const float kk[4] = {kv.x, kv.y, kv.z, kv.w};
+#pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        const float4 qv = *reinterpret_cast<const float4*>(&Qs[d][(ty * 4 + i) * IH]);
+        const float qq[4] = {qv.x, qv.y, qv.z, qv.w};
+#pragma unroll
+        for (int h = 0; h < IH; ++h)
+#pragma unroll
+          for (int j = 0; j < 4; ++j) acc[i][h][j] = fmaf(qq[h], kk[j], acc[i][h][j]);
+      }
+    }
+    __syncthreads();
+  }
+#pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const int r = row0 + ty * 4 + i;
+    if (r >= req_end) continue;
+    const int vis = min(visible[r], cols);
+    float* out = logits + (long)(r - query_offset) * sl_row;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      const int c = col0 + tx * 4 + j;
+      if (c >= vis) continue;
+      float s = 0.f;
+#pragma unroll
+      for (int h = 0; h < IH; ++h) s += fmaxf(acc[i][h][j], 0.f);
+      out[c] = s;
+    }
+  }
+}
+
+}  // namespace
+
+// q [rows, 4, 128] fp16 (the indexer's queries of all prefill rows); keys [requests, cols, 128] fp16 contiguous (each
+// request's compressed keys in logical order); query_start_loc [requests + 1] int32; visible [rows] int32; logits
+// [num_rows, >= cols] fp32 for the rows [query_offset, query_offset + num_rows). Columns at or past a row's visible
+// count are not written.
+void qsa_idx_logits(torch::Tensor q, torch::Tensor keys, torch::Tensor query_start_loc, torch::Tensor visible,
+                    torch::Tensor logits, int64_t query_offset, int64_t num_rows, int64_t max_query_len) {
+  TORCH_CHECK(q.dim() == 3 && q.size(1) == IH && q.size(2) == ID && q.scalar_type() == at::kHalf && q.stride(2) == 1);
+  TORCH_CHECK(q.stride(0) % 8 == 0 && q.stride(1) % 8 == 0, "QSA indexer CUDA-core kernel: 16-byte rows of q");
+  TORCH_CHECK(keys.dim() == 3 && keys.size(2) == ID && keys.scalar_type() == at::kHalf && keys.is_contiguous());
+  TORCH_CHECK(query_start_loc.scalar_type() == at::kInt && query_start_loc.is_contiguous());
+  TORCH_CHECK(query_start_loc.size(0) == keys.size(0) + 1);
+  TORCH_CHECK(visible.scalar_type() == at::kInt && visible.is_contiguous() && visible.size(0) >= q.size(0));
+  TORCH_CHECK(logits.scalar_type() == at::kFloat && logits.dim() == 2 && logits.stride(1) == 1);
+  TORCH_CHECK(logits.size(0) >= num_rows && query_offset >= 0 && query_offset + num_rows <= q.size(0));
+  const int cols = std::min<int64_t>(keys.size(1), logits.size(1));
+  if (num_rows == 0 || cols == 0) return;
+  const at::cuda::OptionalCUDAGuard guard(device_of(q));
+  const dim3 grid(keys.size(0), (std::min(max_query_len, num_rows) + IR - 1) / IR, (cols + IC - 1) / IC);
+  qsa_idx_kernel<<<grid, ITH, 0, at::cuda::getCurrentCUDAStream()>>>(
+      reinterpret_cast<const half*>(q.data_ptr()), reinterpret_cast<const half*>(keys.data_ptr()),
+      query_start_loc.data_ptr<int>(), visible.data_ptr<int>(), logits.data_ptr<float>(), (int)query_offset,
+      (int)num_rows, cols, q.stride(0), q.stride(1), keys.stride(0), logits.stride(0));
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("qsa_cc", &qsa_cc, "QSA sparse attention on CUDA cores");
+  m.def("qsa_idx_logits", &qsa_idx_logits, "QSA indexer prefill scores on CUDA cores");
+}
