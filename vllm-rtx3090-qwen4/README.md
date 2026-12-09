@@ -869,6 +869,28 @@ launch. Tried, none faster (`bench.py --tokens 1 2 3 4 6 8 --gap-us 300`, layers
 Radeon VII's memory, SoC and fabric clocks are at their maximum (1000, 971 and 1225 MHz) and the shader clock at 1546
 of 1801 MHz (`power_dpm_force_performance_level` `auto`).
 
+## The CPU's share (2026-12-09)
+
+What the Threadripper does for Qwen4 in the 1M configuration: the scheduler, the inputs and attention metadata of each
+step, the CUDA graph launches, the sampler and the drafter's bookkeeping in the engine process, and the tokenizer in
+the API server (the PLE table in pinned RAM is read by a GPU kernel through UVA, the KV offloading by DMA). The torch
+profiler made this look large: with its Python stacks, the GPU waited for the CPU 26 % of a decode step, of which
+1.4 ms per step in the target model's `cudaGraphLaunch`. Measured instead with Nsight Systems on the test server
+(`nsys launch --trace=cuda,nvtx,osrt --cuda-graph-trace=graph` as a wrapper `vllm` in `/usr/local/sbin`, and
+`nsys start` / `nsys stop` around one request through `docker exec`):
+
+| Request | Wall time | GPU busy | GPU waiting for the CPU |
+|---|---|---|---|
+| 250 generated tokens (75 decode steps) | 839 ms | 829 ms | **1.2 %** (`cudaGraphLaunch` median 88 µs; async scheduling hides the rest) |
+| A 109493-token prompt, the first after startup | 14.64 s | 13.79 s | 0.3 s once before the first chunk (the kernels' modules loaded on first use), 1.3 % between kernels |
+| A fresh 30k-token prompt (torch profiler) | 4.23 s | 3.90 s | ~25 ms before the first chunk; the rest of the gaps inflated by the profiler |
+| A returning 110k-token conversation with ~500 new tokens (1137 recomputed) | 0.30 s | 248 of 261 ms | ~5 % |
+| The same conversation unchanged (~50 tokens recomputed) | 0.17-0.19 s | 46 of 135 ms | 89 ms: an eager forward of ~2160 kernels, launch-bound; the tokenizer 45 ms before it |
+
+Nothing to optimize on the CPU here: at most ~1-5 % of a request, and the only launch-bound case (a short eager
+prefill, ~90 ms) is a returning conversation without new tokens. The CPU kernels of Qwen4 are those of
+[`../vllm-t480`](../vllm-t480/README.md) and [`../vllm-frame`](../vllm-frame/README.md), not measured here.
+
 ## Not tried
 
 - The MTP layer's experts on the Radeon VII (see above).

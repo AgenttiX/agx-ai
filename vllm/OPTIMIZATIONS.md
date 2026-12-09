@@ -1528,5 +1528,12 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
 - Quality: `quality_http.py --tests retrieval --logprobs N --reference <label>` with speculative decoding
   off, against a noise floor from a lossless change (e.g. `max-num-batched-tokens` 2048 -> 1024: KL 0.0020).
 - A single run varies ±5-10 % (chat ±10 %): repeat, and call smaller differences noise.
+- **Host overhead: Nsight Systems, not the torch profiler** (2026-12-09, Qwen4-35B-A3B on the RTX 3090): the torch
+  profiler's Python stacks slowed the CPU so much that the GPU seemed to wait for it 26 % of a decode step (1.4 ms per
+  `cudaGraphLaunch`). With `nsys launch --trace=cuda,nvtx,osrt --cuda-graph-trace=graph` around `vllm` in the
+  container (a wrapper script earlier in `PATH`, e.g. `/usr/local/sbin/vllm`, and `/opt/nvidia/nsight-systems`
+  mounted) and `nsys start --sample=none --cpuctxsw=none` / `nsys stop` around one request, the launch took 88 µs and
+  the GPU waited 1.2 % of the step: async scheduling hides the rest. Sum the GPU's idle time from the exported SQLite
+  (`nsys export --type sqlite`: the union of the `KERNEL`, `MEMCPY`, `MEMSET` and `GRAPH_TRACE` intervals).
 - Comment every YAML key with the measured reason, record rejected variants and a "not tried" list, keep the summary
   table at the start of the README (with the llama.cpp comparison), and store the results in `../benchmark/results/`.

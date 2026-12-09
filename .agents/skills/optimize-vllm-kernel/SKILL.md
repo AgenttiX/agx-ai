@@ -46,7 +46,9 @@ guesswork. The worked example is `vllm-rtx3090-qwen4` ([README](../../../vllm-rt
    the output are the candidates.
 
 Under the profiler kernels run a bit slower and concurrent ones stretch; use it for attribution, not for final
-numbers.
+numbers. Its Python stacks also slow the CPU several times, so its gaps between steps and its `cudaGraphLaunch` times
+say nothing about the host overhead: measure that with Nsight Systems (`--cuda-graph-trace=graph`, see "Methodology" in
+[`vllm/OPTIMIZATIONS.md`](../../../vllm/OPTIMIZATIONS.md)) before optimizing anything on the CPU.
 
 ## Typical candidates (see OPTIMIZATIONS.md for measured numbers)
 
