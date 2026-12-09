@@ -37,6 +37,7 @@ from vllm.v1.attention.backends.short_conv_attn import (
     PleShortConvAttentionMetadata,
 )
 
+from . import spec
 from .ops import HAS_OPS, readonly_tensor, run
 
 _PAGE = mmap.PAGESIZE
@@ -153,7 +154,6 @@ class Qwen4ExpCPUPLELayer(nn.Module, MambaBase):
         self.conv_kernel_size: int = int(config.ple_conv_kernel_size)
         self.dilation: int = int(config.ngram_size)
         self.conv_state_len: int = (self.conv_kernel_size - 1) * self.dilation
-        self.num_spec_tokens: int = vllm_config.num_speculative_tokens
         self.ngram_ids: Qwen4ExpNGramIds = Qwen4ExpNGramIds(config)
         # FRAME_QWEN4_DEBUG_NO_PLE=1: zero n-gram embeddings (for tests without the 41 GB table)
         if os.environ.get("FRAME_QWEN4_DEBUG_NO_PLE") == "1":
@@ -184,6 +184,8 @@ class Qwen4ExpCPUPLELayer(nn.Module, MambaBase):
         self.ngram_heads_offsets: nn.Parameter = nn.Parameter(torch.tensor(offsets), requires_grad=False)
         self.process_weights_after_loading()
         self.kv_cache: tuple[torch.Tensor, ...] = (torch.tensor([]),)
+        # A verification step's history and inputs, for spec_rollback
+        self._spec_saved: tuple[torch.Tensor, int, torch.Tensor] | None = None
         compilation_config = get_current_vllm_config().compilation_config
         if prefix in compilation_config.static_forward_context:
             raise ValueError(f"Duplicate layer name: {prefix}")
@@ -208,7 +210,7 @@ class Qwen4ExpCPUPLELayer(nn.Module, MambaBase):
     def get_state_shape(self) -> Sequence[tuple[int, ...]]:
         return MambaStateShapeCalculator.short_conv_state_shape(
             tp_world_size=1, intermediate_size=self.hc_hidden_size, conv_kernel=self.conv_state_len + 1,
-            num_spec=self.num_spec_tokens)
+            num_spec=0)  # spec.py rolls back
 
     def process_weights_after_loading(self) -> None:
         self.ngram_ids.multipliers = self.layer_multipliers.data
@@ -221,7 +223,7 @@ class Qwen4ExpCPUPLELayer(nn.Module, MambaBase):
         out = torch.zeros_like(x)
         if metadata is None:
             return out
-        assert metadata.num_spec_decodes == 0, "speculative decoding is not supported"
+        assert metadata.num_spec_decodes == 0, "vLLM's speculative path is not supported (spec.py rolls back)"
         conv_state = self.kv_cache[0]
         if not is_conv_state_dim_first():
             conv_state = conv_state.transpose(-1, -2)  # [slots, C, window]
@@ -246,6 +248,8 @@ class Qwen4ExpCPUPLELayer(nn.Module, MambaBase):
             history = conv_state[slot] if has_init[r] else torch.zeros_like(conv_state[slot])
             seq = torch.cat([history.transpose(0, 1), x[start:end]])  # [state_len + n, C]
             n = end - start
+            if spec.is_verification(len(qsl) - 1, n, has_init[r]):
+                self._spec_saved = (conv_state, slot, seq)
             acc: torch.Tensor = sum(weight[:, k] * seq[taps[k] : taps[k] + n].float()
                                     for k in range(self.conv_kernel_size))
             # F.conv1d rounds its output to the model's dtype before the SiLU.
@@ -253,6 +257,14 @@ class Qwen4ExpCPUPLELayer(nn.Module, MambaBase):
             out[start:end] = (acc * torch.sigmoid(acc)).to(x.dtype)
             conv_state[slot] = seq[-self.conv_state_len :].transpose(0, 1)
         return out
+
+    def spec_rollback(self, keep: int) -> None:
+        """The history after the first `keep` inputs of the last verification step (spec.py; 0: unchanged)."""
+        if keep > 0 and self._spec_saved is not None:
+            conv_state, slot, seq = self._spec_saved
+            # seq is [history | inputs]
+            conv_state[slot] = seq[keep : self.conv_state_len + keep].transpose(0, 1)
+        self._spec_saved = None
 
     def run_op(self, *inputs: torch.Tensor, out: torch.Tensor) -> None:
         """The parts opaque to torch.compile (ops.py).

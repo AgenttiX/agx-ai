@@ -48,6 +48,11 @@ Environment=FRAME_QWEN4_EXPERT_CACHE_MB=4300
 # The next layer's router applied to each layer's input, and its 8 most likely experts read ahead: the wait for the
 # SSD per layer 1.5 -> 0.65 ms.
 Environment=FRAME_QWEN4_PREFETCH_K=8
+# While decoding, the experts that are not in the cache and have a router weight below 0.15 are left out (the others'
+# weights scaled to the same sum), so that they are not read: 0.38 instead of 1.7-1.85 reads per layer, 180-203 ->
+# 149-156 ms per token; retrieval 82/88 with a KL divergence of 0.020 (4 flips), within the noise floor (0.061, 12).
+# 0.1: 166-174 ms; 0.2: 147-152 ms (README.md, 2026-12-08). Lossy; 0: off.
+Environment=FRAME_QWEN4_SKIP_WEIGHT=0.15
 # No swap (zram) for the container: the kernel drops page cache instead of compressing the weights.
 PodmanArgs=--memory=14g --memory-swap=14g
 # Not "localhost" for clients on the Frame itself: Podman's port forwarding (pasta) resets connections to ::1.

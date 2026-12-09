@@ -5,7 +5,8 @@ of nvidia/model.py with CPU versions of its parts: the Gated DeltaNet layers are
 gdn.py), the hyper-connections and the lm_head are in int8 (quant.py), and the sparse attention (qsa.py), the PLE
 layer (ple.py) and the MoE block with its experts on the SSD (moe.py) are this package's, with the ops of
 ../../../../vllm-frame/qwen4. The parts that torch.compile cannot trace are custom ops (ops.py). The checkpoint is
-convert_qwen4.py's (`frame_files.json`). No vision, no speculative decoding, no tensor or pipeline parallelism.
+convert_qwen4.py's (`frame_files.json`). Speculative decoding (n-gram drafts of cpu_mtp.py) with one request at a time,
+its recurrent states rolled back by spec.py. No vision, no tensor or pipeline parallelism.
 """
 
 from collections.abc import Iterable
@@ -38,6 +39,7 @@ from vllm.models.qwen4_exp.common.hyperconnection import GroupedGemmaRMSNorm, Hy
 from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
 from vllm.v1.kv_cache_interface import MambaSpec
 
+from . import spec
 from .gdn import PIPELINE_TOKENS, patch_cpu_ops, pipelined_forward
 from .moe import Qwen4ExpCPUSparseMoeBlock
 from .ops import readonly_tensor, register_module, run
@@ -172,9 +174,14 @@ class Qwen4ExpCPUDecoderLayer(nn.Module):
         if self.layer_idx + 1 in config.ple_layer_ids:
             self.ple = Qwen4ExpCPUPLELayer(config, vllm_config, None if files is None else Path(files["ple"]),
                                            self.layer_idx + 1, prefix=f"{prefix}.ple")
+            spec.without_speculative_blocks(self.ple)
         if layer_type == "linear_attention":
             self.linear_attn: QwenGatedDeltaNetAttention = QwenGatedDeltaNetAttention(
                 config, vllm_config=vllm_config, prefix=f"{prefix}.linear_attn", gqa_interleaved_layout=False)
+            # With drafted tokens, its states are rolled back by spec.py, not by vLLM's speculative path (whose wider
+            # convolution states vLLM's CPU runner does not support)
+            self.linear_attn.num_spec = 0
+            spec.without_speculative_blocks(self.linear_attn)
             # The whole layer as an op opaque to torch.compile, which pipelines prompt chunks (gdn.py): prompts ~5 %
             # faster, but decoding ~8 % slower outside the compiled graph, so off by default
             self.gdn_op_name: str | None = None
@@ -293,6 +300,18 @@ class Qwen4ExpCPUForCausalLM(nn.Module, HasInnerState, SupportsMRoPE, IsHybrid):
         # int8, the candidates of an int4 copy (quant.py)
         self.lm_head: TwoStageLMHead = TwoStageLMHead(config.hidden_size, config.vocab_size)
         use_frame_bf16_linears(self)
+        if vllm_config.speculative_config is not None:
+            spec.enable()
+
+    def frame_spec_rollback(self, num_rejected: torch.Tensor) -> None:
+        """After a step with drafted tokens (vllm-cpu.patch): the recurrent states of the accepted tokens only."""
+        total = spec.verified_tokens()
+        rejected = int(num_rejected[0]) if num_rejected.numel() == 1 else 0
+        keep = total - rejected if total and rejected else 0
+        spec.rollback_gdn(keep)
+        for layer in self.model.layers:
+            if layer.ple is not None:
+                layer.ple.spec_rollback(keep)
 
     @staticmethod
     def get_cpu_model_state_cls() -> type:
@@ -328,7 +347,7 @@ class Qwen4ExpCPUForCausalLM(nn.Module, HasInnerState, SupportsMRoPE, IsHybrid):
         c = vllm_config.model_config.hf_text_config
         return MambaStateShapeCalculator.short_conv_state_shape(
             tp_world_size=1, intermediate_size=c.hidden_size * c.hc_count,
-            conv_kernel=(c.ple_conv_kernel_size - 1) * c.ngram_size + 1, num_spec=vllm_config.num_speculative_tokens)
+            conv_kernel=(c.ple_conv_kernel_size - 1) * c.ngram_size + 1, num_spec=0)  # spec.py rolls back
 
     @classmethod
     def get_mamba_state_dtype_from_config(cls, vllm_config: VllmConfig) -> tuple[torch.dtype, torch.dtype]:
@@ -341,8 +360,7 @@ class Qwen4ExpCPUForCausalLM(nn.Module, HasInnerState, SupportsMRoPE, IsHybrid):
         c = vllm_config.model_config.hf_text_config
         return MambaStateShapeCalculator.gated_delta_net_state_shape(
             vllm_config.parallel_config.tensor_parallel_size, c.linear_num_key_heads, c.linear_num_value_heads,
-            c.linear_key_head_dim, c.linear_value_head_dim, c.linear_conv_kernel_dim,
-            vllm_config.num_speculative_tokens)
+            c.linear_key_head_dim, c.linear_value_head_dim, c.linear_conv_kernel_dim, 0)  # spec.py rolls back
 
     @classmethod
     def get_mamba_state_copy_func(cls) -> tuple[MambaStateCopyFunc, MambaStateCopyFunc]:

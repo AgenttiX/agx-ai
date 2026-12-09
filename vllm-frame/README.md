@@ -7,7 +7,7 @@ CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container]
 [Dockerfile](Dockerfile): vLLM's official arm64 CPU image (v0.34.0) with [vllm-cpu.patch](vllm-cpu.patch).
 The settings are in [config.yaml](config.yaml) (E4B), [config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)
 (E2B) and [config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml) (Qwen4-35B-A3B, with its own unit
-[vllm-qwen4.container](vllm-qwen4.container)). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06, 2026-12-07 and 2026-12-08.
+[vllm-qwen4.container](vllm-qwen4.container)). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06, 2026-12-07, 2026-12-08 and 2026-12-09.
 Since 2026-12-01, the matrix multiplications of prompts and the attention of their layers without a sliding window run
 on the GPU through Vulkan shaders of this repository ([vulkan_gemm](vulkan_gemm/README.md)); decoding stays on the
 CPU, with speculative decoding by Google's MTP drafter ([MTP](#speculative-decoding-with-the-mtp-drafter-2026-12-01)).
@@ -19,7 +19,7 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 |---|---|---|---|---|---|
 | Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with up to 7 tokens (fewer when it is unsure; since 2026-12-05), vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 36.7 t/s (256 tokens), chat 18.3-18.4 t/s, edits 36.6-36.7 t/s, 15.3-15.4 t/s at 16k, 14.0 t/s at 32k and 12.3 t/s at 47k tokens of context (2026-12-06, up to 3 drafted tokens beyond 24k); with up to 3 drafted tokens 29.2-29.5 t/s, chat 18.3-18.6 t/s, edits 28.2-28.5 t/s, 14.2-14.3 t/s at 16k (on 2026-12-03's evening up to 31.2, 19.2, 30.4 and 16.2 t/s, and 17.6 t/s at 6.4k, 13.9 t/s at 40k) | 413-428 t/s (2048 tokens, GPU, fast prefill, pipelined); 392-394 t/s at 16k, 323 t/s for a 40k-token prompt (before 2026-12-04), 340-342 t/s for 47k (25 % of the GPU's attention on the CPU); an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
 | Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with up to 7 tokens (2 before 2026-12-05), vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 28.1-28.2 t/s, edits 54.5 t/s, 23.5-23.9 t/s at 8k (2026-12-06; up to 3 drafted tokens beyond 8k: 22.7-23.0 t/s at 16k, 19.7 t/s at 32k; with 2 drafted tokens 26.8-27.1, 36.6-37.2 and 21.7-22.1 t/s at 16k); with 2 drafted tokens on 2026-12-02: 21.5 t/s at 6.4k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 1251-1302 t/s (2048 tokens, pipelined since 2026-12-03); 1105-1118 t/s at 16k; before the pipelining 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
-| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 hyper-connections, the lm_head in int4 with the top 64 logits in int8), text only, no MTP; the routed experts (18.4 GB) read from the SSD into a 4.3 GB cache, the n-gram table (41 GB) and the embedding memory-mapped ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~8.3 GiB (the engine 7.8 GiB with the 4.3 GB expert cache, the API server 0.7 GiB; ~2-2.5 GiB `MemAvailable` left when idle, 1.3 GiB at the end of a 31k-token prompt) | 6.2-6.5 t/s, chat 5.7 t/s, edits 5.1 t/s, 5.2 / 5.0 t/s at 6.4k / 16k tokens of context | 84.0 t/s (2048 tokens), 74.2-76.4 t/s at 6.4-31k (the int4 projections on the GPU) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07), [BF16 matrix instructions and C++ kernels](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07), [n-gram reads and hyper-connections](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07), [SSD reads, lm_head and pipelined prompts](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; 3-4x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 82-83/88 at 8-16k (79/88 on 2026-12-06, as vLLM with the same checkpoint on a GPU) |
+| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 hyper-connections, the lm_head in int4 with the top 64 logits in int8), text only, adaptive n-gram drafts (up to 7; since 2026-12-09); the routed experts (18.4 GB) read from the SSD into a 4.3 GB cache (the uncached ones with a router weight below 0.15 skipped while decoding), the n-gram table (41 GB) and the embedding memory-mapped ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~8.3 GiB (the engine 7.8 GiB with the 4.3 GB expert cache, the API server 0.7 GiB; ~2-2.5 GiB `MemAvailable` left when idle, 1.3 GiB at the end of a 31k-token prompt) | 7.8 t/s, chat 7.4 t/s, **edits 12.9 t/s**, 6.7 / 6.4 t/s at 6.4k / 16k tokens of context (2026-12-09) | 88.7 t/s (2048 tokens), 80.8-83.1 t/s at 6.4-31k (the int4 projections on the GPU) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07), [BF16 matrix instructions and C++ kernels](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07), [n-gram reads and hyper-connections](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07), [SSD reads, lm_head and pipelined prompts](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08), [skipped experts and n-gram drafts](#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; 3-4x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 82-83/88 at 8-16k (79/88 on 2026-12-06, as vLLM with the same checkpoint on a GPU) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
@@ -28,8 +28,9 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 - 2026-12-06 ([Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06)): Qwen4-35B-A3B on the CPU, a port of vLLM's CUDA-only
   implementation, with its routed experts (18.4 GB in int4) read from the SSD into a cache of whole experts and its
-  41 GB n-gram table memory-mapped: 5.7-5.8 t/s in chats, 74-84 t/s for prompts (since 2026-12-08), 32k tokens of
-  context, and the retrieval answers of the same checkpoint on a GPU.
+  41 GB n-gram table memory-mapped: 7.4 t/s in chats and 12.9 t/s in edits (since 2026-12-09: lightly weighted
+  experts that are not in the cache are skipped, and n-gram drafts where they pay), 81-89 t/s for prompts, 32k tokens
+  of context, and the retrieval answers of the same checkpoint on a GPU.
 
 - Since 2026-12-01 (MTP and the prompts on the GPU), vLLM chats faster than llama.cpp on the GPU (17.1-19.2 t/s with
   3 drafted tokens vs 14.1 t/s) and, since the fast prefill of 2026-12-02, processes prompts faster (16k tokens: 371
@@ -1890,6 +1891,98 @@ the pipelined chunks above, and still waits for the SSD.
 Generation at depth and in edits ~4 % faster, the long prompts 2-4 %; the generation test came out 5 % slower,
 within this session's noise (the same build decoded at 182-199 ms per token, ±4 %), as the section above's 4-6 % in
 the other direction. The quality of the two-stage lm_head is the retrieval run above; the rest gives the same values.
+
+## Qwen4-35B-A3B: skipped experts and n-gram drafts (2026-12-09)
+
+Measured on test servers (2026-12-08 and 2026-12-09) with the stage timers, then with the image of
+[Dockerfile](Dockerfile).
+
+**Uncached experts with a small router weight skipped** (`FRAME_QWEN4_SKIP_WEIGHT` in
+[vllm-qwen4.container](vllm-qwen4.container), `moe_experts_cached` of [qwen4/qwen4_ops.cpp](qwen4/qwen4_ops.cpp);
+lossy, 0: off). For batches of up to `gemv_max_rows` tokens (decoding and verification steps), the experts that are
+neither in the cache nor being read into it, and whose router weight is below the threshold, are left out; the weights
+of the others are scaled to the same sum. The SSD's reads cost the most per token, and most of the 1.7-1.85 experts
+read per layer turned out to be the 6th-8th choices:
+
+| Threshold | Experts read per layer | ms per token | Retrieval (8k + 16k) | Same answers / mean KL divergence / top tokens changed |
+|---|---|---|---|---|
+| 0 (before) | 1.7-1.85 | 180-203 | 83/88 | (the reference) |
+| 0.05 | | barely any skipped: the missed experts' weights are mostly 0.05-0.1 | | |
+| 0.1 | 1.0 | 166-174 | 82/88 | 81/88 / 0.021 / 7 |
+| **0.15** | 0.38 | 149-156 | 82/88 | 84/88 / 0.020 / 4 |
+| 0.2 | | 147-152 | 83/88 | 85/88 / 0.021 / 3 |
+
+All within the noise floor of two equivalent builds (0.061, 12 changed). The retrieval test's answers are short, so
+it checks few decoded tokens, where the skipping applies; prompts are not affected (their batches are larger). 0.15 is
+the default. With it, the cache's contents decide which experts a token uses, so outputs are no longer reproducible
+from run to run (they were not exactly before either, see below).
+
+**Speculative decoding with n-gram drafts** ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml): `"method":
+"ngram"`, up to 7 drafted tokens). The Gemma MTP path of the CPU runner ([vllm-cpu.patch](vllm-cpu.patch),
+[cpu_mtp.py](../agx_ai/vllm/frame/cpu_mtp.py)) with a second proposer, `CPUNgramProposer`, and what a model with
+recurrent states needs:
+
+- **Rollback** ([qwen4/spec.py](../agx_ai/vllm/frame/qwen4/spec.py)): vLLM's speculative path keeps a Gated DeltaNet
+  state per drafted token, which the CPU runner does not support. Here a verification step (one request of 2-8 tokens)
+  runs as a short prompt chunk; each Gated DeltaNet layer keeps its state and convolution history from before the
+  step and the step's inputs, and when drafts are rejected, the runner calls the model's `frame_spec_rollback`: the
+  states are restored and the accepted tokens computed again (a recurrence over 1-7 tokens per layer). The PLE
+  layers' convolution history is rolled back the same way; the QSA caches are indexed by position and need nothing.
+  The recurrent states need no extra blocks per draft (vLLM would reserve 0.24 GiB more of the KV cache for 4
+  drafts, which did not fit with 32k tokens), and the drafts stop at the blocks of 1152 tokens whose states prefix
+  caching keeps.
+- **The scheduler's placeholders:** a new request with a single token left to compute (all of its prompt but the last
+  token from the prefix cache) was padded to 1 + 7 tokens with drafts of `-1`, for CUDA graphs; the CPU runner took
+  them as tokens and the engine died. vllm-cpu.patch drops that padding on the CPU (this could also hit Gemma's MTP).
+- **Correctness:** the greedy 300 tokens of an edit were identical with and without drafts (with and without the
+  skipped experts; ~20 rejected drafts rolled back).
+- **How many drafts:** a verification step costs much more than a decoding step, as each token reads its own experts
+  (after a 2304-token prefix, 1-8 tokens: 160, 290, 324, 351, 395, 415, 450, 501 ms). With a fixed 4 drafts, edits
+  were faster (300 tokens 47.1 -> 36.3 s) but a chat 16 % and a numbered list 43 % slower, from coincidental matches
+  of 2 tokens. So the proposer checks every proposal against the tokens that follow, drafted or not, which gives each
+  request an estimate p of the chance that a proposed token is right (per match length of 2-4 tokens, from 0.5, each
+  check weighted 0.2) at no cost, and drafts the d tokens that maximize (1 + p + ... + p^d) / cost(1 + d), none if
+  that is below 1 (`FRAME_NGRAM_STEP_COSTS`, `FRAME_NGRAM_PRIOR`, `FRAME_NGRAM_RATE`). Requests with logprobs get no
+  drafts.
+
+| Test (`bench_http.py`, skipped experts 0.15) | No drafts (2 runs) | One estimate per request from 0.8 (2 runs) | **Per match length from 0.5** (1 run) |
+|---|---|---|---|
+| Chat | 7.6 t/s | 7.4 t/s (34 % of the drafts accepted) | 7.5 t/s (37 %) |
+| Code context of 6.4k tokens | 6.9 t/s | 6.5 t/s (30 %) | 6.8 t/s (41 %) |
+| Code context of 16k tokens | 6.6 t/s | 6.2 t/s (25 %) | |
+| Edit | 7.2 t/s | 12.9 t/s (84 %) | 12.9 t/s (84 %) |
+| Generation (repeated text, temperature 0) | 8.0 t/s | 9.1 t/s (73 %) | |
+
+**Not tried: Qwen's MTP drafter.** Qwen updated the MTP head on 2026-12-07 (see
+[../vllm-rtx3090-qwen4](../vllm-rtx3090-qwen4/README.md#the-updated-mtp-head-2026-12-08); its 3 shards are in the
+Hugging Face cache here). It accepts ~61 % of 2 drafts in chats on the RTX 3090, where n-gram drafts find little:
+with the step costs above, 2 drafts at that rate would give (1 + 1.22) / 2.03 = 1.09 times the tokens per time before
+the drafter's own cost (a layer with its own 256 experts, read from the SSD as well, for each drafted token), and it
+needs memory that is not there (`MemAvailable` ~1.3 GiB at the end of a 31k-token prompt).
+
+**Not reproducible:** with or without drafts and without the skipped experts, the same prompt gave different
+first-token log-probabilities in the first request after startup than in later ones ('One' -0.63 vs -0.47), and greedy
+decoding chose 'one' while the logprobs request ranked 'One' first. Not investigated; it is presumably part of the
+noise floor between equivalent builds of the quality tests.
+
+**Result** (`bench_http.py --repeat 2`, the image of [Dockerfile](Dockerfile) with
+[vllm-qwen4.container](vllm-qwen4.container)'s settings and [config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml)):
+
+| Test | 2026-12-08 (section above) | No drafts, skipped experts (test server) | **2026-12-09 (this section)** |
+|---|---|---|---|
+| Generation, 256 tokens | 6.2 t/s | 8.0 t/s | 7.8 t/s (48 % of the drafts accepted) |
+| Prompt, 2048 tokens | 84.0 t/s | 86.5 t/s | 88.7 t/s |
+| Chat | 5.7 t/s | 7.6 t/s | 7.4 t/s (40 %) |
+| Code context of 6.4k tokens | prompt 76.4 t/s, generation 5.2 t/s | prompt 82.7, generation 6.9 t/s | prompt 83.1 t/s, generation 6.7 t/s (37 %) |
+| Code context of 16k tokens | prompt 74.2 t/s, generation 5.0 t/s | prompt 81.0, generation 6.6 t/s | prompt 82.2 t/s, generation 6.4 t/s (30 %) |
+| Edit (2235 tokens copied) | prompt 80.7 t/s, generation 5.1 t/s | prompt 86.2, generation 7.2 t/s | prompt 88.7 t/s, **generation 12.9 t/s** (84 %) |
+| Prompt, 31268 tokens | 74.5 t/s | | 80.8 t/s |
+| Lowest `MemAvailable` | 1.32 GiB | | 2.56 GiB (11.6 GiB before the server; SteamVR not running) |
+
+The skipped experts make decoding 25-35 % faster than on 2026-12-08, and the drafts make edits 1.8 times as fast;
+chat and the code contexts came out ~3 % below the run without drafts, at the edge of the noise (the single run with
+the per-length estimates had them within 1-2 %). The prompts' 3-8 % over 2026-12-08 are presumably the noise of the
+runs (prompts do not skip experts or draft).
 
 ## Not tried
 

@@ -16,18 +16,19 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/config/vllm.py b/vllm/config/vllm.py
              ):
                  raise ValueError(
                      "Fast prefill optimization for KV sharing is not "
-@@ -3143,8 +3148,12 @@
+@@ -3143,8 +3148,13 @@
          if self.is_mm_encoder_only:
              unsupported.append("multimodal encoder-only instances")
  
 -        if self.speculative_config is not None:
 -            unsupported.append("speculative decoding")
-+        # agx-frame: Gemma 4's MTP drafter (vllm/v1/worker/cpu/frame_mtp.py).
++        # agx-frame: Gemma 4's MTP drafter and n-gram drafts (vllm/v1/worker/cpu/frame_mtp.py).
 +        if (
 +            self.speculative_config is not None
 +            and not self.speculative_config.use_gemma4_mtp()
++            and self.speculative_config.method != "ngram"
 +        ):
-+            unsupported.append("speculative decoding other than Gemma 4 MTP")
++            unsupported.append("speculative decoding other than Gemma 4 MTP and n-grams")
  
          if self.model_config is not None:
              if self.model_config.enable_prompt_embeds:
@@ -886,6 +887,21 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/structured_output/__init__.py b/vll
      def _get_reasoner(self, request: "Request") -> "ReasoningParser | None":
          structured_req = request.structured_output_request
          if structured_req is None or self.reasoner_cls is None:
+diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -1358,8 +1358,11 @@
+                     # Pad new decode requests to uniform spec decoding size to
+                     # preserve full cudagraph for this step.
+                     # Not for diffusion where draft tokens can't be padded.
++                    # agx-frame: not on the CPU, which has no CUDA graphs and
++                    # whose runner takes the -1 placeholders as tokens.
+                     if (
+                         (self.num_spec_tokens > 0 and self.dynamic_sd_lookup is None)
++                        and self.vllm_config.device_config.device_type != "cpu"
+                         and self.num_sampled_tokens_per_step > 0
+                         and num_new_tokens == 1
+                         and not prefill_scheduled
 diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.py b/vllm/v1/worker/cpu/standalone_model_runner.py
 --- a/vllm/v1/worker/cpu/standalone_model_runner.py
 +++ b/vllm/v1/worker/cpu/standalone_model_runner.py
@@ -917,19 +933,24 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
          set_offloader(create_offloader(self.vllm_config.offload_config))
  
      def update_max_model_len(self, max_model_len: int) -> None:
-@@ -247,6 +259,11 @@
+@@ -247,6 +259,16 @@
                  self.model = self.load_lora_model(
                      self.model, self.vllm_config, self.device
                  )
 +            if self.vllm_config.speculative_config is not None:
-+                from vllm.v1.worker.cpu.frame_mtp import CPUGemma4MTP
++                from vllm.v1.worker.cpu.frame_mtp import CPUGemma4MTP, CPUNgramProposer
 +
-+                self.speculator = CPUGemma4MTP(self.vllm_config, self.device)
++                cls = (
++                    CPUNgramProposer
++                    if self.vllm_config.speculative_config.method == "ngram"
++                    else CPUGemma4MTP
++                )
++                self.speculator = cls(self.vllm_config, self.device)
 +                self.speculator.load_model(self.model)
          time_after_load = time.perf_counter()
  
          self.model_memory_usage = m.consumed_memory
-@@ -296,11 +313,13 @@
+@@ -296,11 +318,13 @@
                  self.device,
                  logprobs_mode=self.model_config.logprobs_mode,
              )
@@ -945,7 +966,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
              )
  
          if self.is_pooling_model and self.is_last_pp_rank:
-@@ -330,7 +349,11 @@
+@@ -330,7 +354,11 @@
          return self.model
  
      def get_draft_model(self) -> torch.nn.Module | None:
@@ -958,7 +979,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
  
      def reload_weights(
          self,
-@@ -404,6 +427,8 @@
+@@ -404,6 +432,8 @@
                  self.vllm_config,
                  self.device,
              )
@@ -967,7 +988,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
  
          self.block_tables = CPUBlockTables(
              block_sizes=block_sizes,
-@@ -580,6 +605,10 @@
+@@ -580,6 +610,10 @@
      def warming_up_model(self) -> None:
          logger.info("Warming up model for the compilation...")
          self.profile_run()
@@ -978,7 +999,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
          logger.info("Warming up done.")
  
      def reset_mm_cache(self) -> None:
-@@ -678,6 +707,11 @@
+@@ -678,6 +712,11 @@
              if self.is_last_pp_rank and new_req_data.sampling_params is not None:
                  assert self.sampler is not None
                  self.sampler.add_request(req_index, new_req_data.sampling_params)
@@ -990,7 +1011,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
                  assert self.prompt_logprobs_worker is not None
                  self.prompt_logprobs_worker.add_request(
                      req_id, req_index, new_req_data.sampling_params
-@@ -809,6 +843,28 @@
+@@ -809,6 +848,28 @@
              num_reqs + 1, dtype=torch.int32, device=self.device
          )
          cu_num_logits_np = cu_num_logits.numpy()
@@ -1019,7 +1040,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
  
          query_start_loc = self.input_buffers.query_start_loc[: num_reqs + 1]
          query_start_loc_np = query_start_loc.numpy()
-@@ -841,9 +897,11 @@
+@@ -841,9 +902,11 @@
              query_start_loc,
              seq_lens,
              self.req_states.prefill_len,
@@ -1033,7 +1054,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
              self.model_state.num_new_sampled_tokens_per_step,
          )
  
-@@ -912,6 +970,7 @@
+@@ -912,6 +975,7 @@
              input_batch.positions,
              num_tokens_padded=input_batch.num_tokens_after_padding,
          )
@@ -1041,7 +1062,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
          return block_tables, slot_mappings
  
      def prepare_dummy_attn(
-@@ -948,7 +1007,29 @@
+@@ -948,7 +1012,29 @@
              )
  
          assert self.sampler is not None
@@ -1072,7 +1093,7 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
          return sampler_output, sampler_output.num_sampled, sampler_output.num_rejected
  
      def postprocess_sampled(
-@@ -1031,6 +1112,7 @@
+@@ -1031,6 +1117,7 @@
          )
          num_active_loras = 0
          if dummy_run:
@@ -1080,12 +1101,19 @@ diff -ruN -x __pycache__ -x '*.so' a/vllm/v1/worker/cpu/standalone_model_runner.
              input_batch = InputBatch.make_dummy(
                  num_reqs,
                  num_tokens,
-@@ -1262,6 +1344,23 @@
+@@ -1262,6 +1349,30 @@
              input_batch.query_start_loc,
          )
  
++        if self.batch_num_drafts is not None:
++            # agx-frame: recurrent states of the accepted tokens only (qwen4/spec.py)
++            rollback = getattr(self.model, "frame_spec_rollback", None)
++            if rollback is not None:
++                rollback(num_rejected)
++
 +        if self.speculator is not None:
 +            assert self.batch_block_tables is not None
++            self.speculator.req_states = self.req_states
 +            drafts = self.speculator.propose(
 +                input_batch,
 +                hidden_states,

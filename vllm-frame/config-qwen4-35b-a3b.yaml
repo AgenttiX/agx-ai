@@ -38,3 +38,8 @@ enable-auto-tool-choice: true
 tool-call-parser: qwen3_coder
 # One process for the engine core and the model (VLLM_CPU_WORKER_IN_ENGINE_CORE in the unit), as for Gemma.
 distributed-executor-backend: uni
+# Drafts copied from the context (n-gram lookup, CPUNgramProposer of ../agx_ai/vllm/frame/cpu_mtp.py), their recurrent
+# states rolled back by ../agx_ai/vllm/frame/qwen4/spec.py: only as many as pay off by the measured cost of verifying
+# them (FRAME_NGRAM_STEP_COSTS) and each request's acceptance so far, so edits 7.2 -> 12.9 t/s and chat and code
+# context the same within the noise (README.md, 2026-12-09). Requests with logprobs get no drafts.
+speculative-config: {"method": "ngram", "num_speculative_tokens": 7, "prompt_lookup_max": 4, "prompt_lookup_min": 2}

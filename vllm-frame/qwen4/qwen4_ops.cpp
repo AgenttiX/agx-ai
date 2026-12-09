@@ -266,6 +266,11 @@ class ExpertCache {
       ++prefetches_;
     }
   }
+  // Whether the expert is in the cache or being read into it
+  bool present(int64_t layer, int64_t expert) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return slots_.count(layer * num_experts_ + expert) != 0;
+  }
   double hit_rate() const { return lookups_ ? 1.0 - double(misses_) / double(lookups_) : 0; }
   int64_t prefetches() const { return prefetches_; }
   // The prefetched experts that a later call used before they were replaced
@@ -633,12 +638,40 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
   const at::Tensor xc = x.contiguous(), idc = ids.contiguous(), wc = weights.contiguous();
   const int64_t T = x.size(0), H = x.size(1), k = ids.size(1);
   ExpertCache& cache = expert_cache();
+  const int64_t* id = idc.const_data_ptr<int64_t>();
+  std::vector<float> w(wc.const_data_ptr<float>(), wc.const_data_ptr<float>() + T * k);
+  // Decoding: the experts that are not in the cache and have a router weight below FRAME_QWEN4_SKIP_WEIGHT are left
+  // out and the others' weights scaled to the same sum, so that they are not read (lossy; 0: off)
+  static const float skip_weight = [] {
+    const char* v = std::getenv("FRAME_QWEN4_SKIP_WEIGHT");
+    return v ? float(std::atof(v)) : 0.0f;
+  }();
+  static int64_t skipped = 0;
+  std::vector<char> skip(size_t(T * k), 0);
+  if (skip_weight > 0 && T <= gemv_max_rows()) {
+    for (int64_t t = 0; t < T; ++t) {
+      float total = 0, kept = 0;
+      for (int64_t j = t * k; j < (t + 1) * k; ++j) {
+        total += w[size_t(j)];
+        skip[size_t(j)] = w[size_t(j)] < skip_weight && !cache.present(layer, id[j]);
+        if (!skip[size_t(j)]) kept += w[size_t(j)];
+      }
+      if (kept <= 0) {  // never all of them
+        std::fill(skip.begin() + t * k, skip.begin() + (t + 1) * k, 0);
+        continue;
+      }
+      for (int64_t j = t * k; j < (t + 1) * k; ++j) {
+        w[size_t(j)] = skip[size_t(j)] ? 0.0f : w[size_t(j)] * total / kept;
+        skipped += skip[size_t(j)];
+      }
+    }
+  }
   // The distinct experts and the rows (token, slot) of each
   std::unordered_map<int64_t, int64_t> index;
   std::vector<int64_t> experts;
   std::vector<std::vector<int64_t>> rows;
-  const int64_t* id = idc.const_data_ptr<int64_t>();
   for (int64_t i = 0; i < T * k; ++i) {
+    if (skip[size_t(i)]) continue;
     auto [it, fresh] = index.emplace(id[i], int64_t(experts.size()));
     if (fresh) {
       experts.push_back(id[i]);
@@ -663,7 +696,7 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
     (is_missing[i] ? missing_ptrs : cached_ptrs).push_back(slots[i]);
   }
   at::Tensor out = at::zeros({T, H}, x.options());
-  const float* wp = wc.const_data_ptr<float>();
+  const float* wp = w.data();
   const int64_t eb = cache.expert_bytes();
   const auto t1 = std::chrono::steady_clock::now();
   auto t2 = t1, t3 = t1;
@@ -716,10 +749,10 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
     if (++calls % every == 0) {
       fprintf(stderr,
               "moe_experts_cached: %lld calls; per call: prep %.2f ms, cached %.2f ms, wait %.2f ms, missing %.2f ms, "
-              "%.2f experts read; hit rate %.3f, %lld prefetched, %lld of them used\n",
+              "%.2f experts read; hit rate %.3f, %lld prefetched, %lld of them used, %lld skipped\n",
               (long long)calls, prep_s / calls * 1e3, cached_s / calls * 1e3, wait_s / calls * 1e3,
               missing_s / calls * 1e3, nmiss / calls, cache.hit_rate(), (long long)cache.prefetches(),
-              (long long)cache.prefetch_used());
+              (long long)cache.prefetch_used(), (long long)skipped);
     }
   }
   return out;

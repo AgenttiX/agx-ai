@@ -360,6 +360,17 @@ What has given the largest gains, roughly in order:
 - **N-gram drafting alone and MTP are bad for MoE models with experts on the CPU or behind PCIe:** verifying more
   tokens reads more experts (flash-next on the RTX 3070: edits 1.7x, everything else 2-4x slower). The same for
   Qwen4-35B-A3B on the MX150 (2026-12-07, 3 drafts): edits 11.7 instead of ~10 t/s, chat 4.2 instead of 10.7.
+- **...unless the drafts are adaptive:** on the Steam Frame (Qwen4-35B-A3B with its experts on the SSD, 2026-12-09,
+  [`../vllm-frame`](../vllm-frame/README.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)), a step over
+  2 / 5 / 8 tokens costs 1.8 / 2.5 / 3.1 decoding steps. The CPU runner's n-gram proposer checks every proposal
+  against the tokens that follow, drafted or not (free), keeps an acceptance estimate per request and match length,
+  and drafts only as many tokens as maximize the expected tokens per cost: edits 7.2 -> 12.9 t/s, chat and code
+  context within the noise (fixed drafts: chat -16 %, a numbered list -43 %). For hybrid models, check that the
+  recurrent states roll back (identical greedy output) and that the drafts' state blocks fit the KV cache memory.
+- **vLLM pads new one-token requests with `-1` drafts** (all of the prompt but the last token from the prefix cache)
+  to keep the batch shape for CUDA graphs; a runner without CUDA graphs that takes the drafts as tokens crashes
+  (`index -1 is out of bounds`). The Frame's [`vllm-cpu.patch`](../vllm-frame/vllm-cpu.patch) skips the padding on
+  the CPU.
 - **External Qwen3.5 draft models do not work in v0.33.0** (`method: draft_model`, e.g.
   nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft): the draft config is rewritten into an MTP head, and once that is skipped, the
   v2 runner's draft speculator does not keep the draft's Gated DeltaNet state (acceptance 1-12 %); the v1 runner

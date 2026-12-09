@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Speculative decoding with Gemma 4's MTP drafter in vLLM's standalone CPU model runner (agx-frame).
+"""Speculative decoding in vLLM's standalone CPU model runner (agx-frame): Gemma 4's MTP drafter, or n-gram drafts.
+
+The n-gram drafts (CPUNgramProposer) are for Qwen4-35B-A3B.
 
 See ../../../vllm-frame/README.md.
 On Arm, vLLM has no Triton and uses its standalone CPU model runner, which supports neither speculative decoding nor the
@@ -262,6 +264,131 @@ class CPUGemma4MTP:
             if not bool(active.any()):
                 break
             input_ids = tokens.to(torch.int32)
+        return drafts
+
+
+# The relative cost of a step over 1, 2, ... tokens (1 + the drafted ones) for CPUNgramProposer, comma-separated; by
+# default Qwen4-35B-A3B's on the Steam Frame (160, 290, 324, 351, 395, 415, 450, 501 ms after a 2304-token prefix,
+# 2026-12-08)
+NGRAM_STEP_COSTS: list[float] = [float(c) for c in os.environ.get(
+    "FRAME_NGRAM_STEP_COSTS", "1,1.81,2.03,2.19,2.47,2.59,2.81,3.13").split(",")]
+# The first estimate of the probability that a drafted token is accepted, and the weight of each new observation
+NGRAM_PRIOR: float = float(os.environ.get("FRAME_NGRAM_PRIOR", "0.5"))
+NGRAM_RATE: float = float(os.environ.get("FRAME_NGRAM_RATE", "0.2"))
+
+
+@dataclasses.dataclass
+class _NgramRequest:
+    """A request's estimates of the acceptance probability per match length, and its last proposal.
+
+    The proposal (from a match of n tokens) is checked against the output that follows it.
+    """
+
+    p: dict[int, float] = dataclasses.field(default_factory=dict)
+    length: int = 0
+    n: int = 0
+    proposal: np.ndarray | None = None
+
+
+class CPUNgramProposer:
+    """Drafts by prompt lookup (`"method": "ngram"`), only as many as pay off.
+
+    The proposal is the tokens that followed the latest earlier occurrence of the request's last n tokens
+    (prompt_lookup_max down to prompt_lookup_min), as vLLM's NgramProposer. Each proposal is checked against the
+    tokens that follow, drafted or not, so each request keeps an estimate p of the probability that a proposed token is
+    right if the ones before it were, at no cost, for each length of the match (from NGRAM_PRIOR, each check weighted
+    by NGRAM_RATE). The step drafts the d tokens that maximize the expected tokens per cost,
+    (1 + p + ... + p^d) / NGRAM_STEP_COSTS[d] (0 if none beats 1): in chats, the matches of a few tokens are mostly
+    coincidences, and a verification step costs as much as 1-2 tokens.
+
+    For models with recurrent states (Qwen4 on the CPU, whose qwen4/spec.py rolls them back), a verification step must
+    not cross a block of the states that prefix caching keeps (mamba_block_size): the drafts are cut there.
+    """
+
+    def __init__(self, vllm_config: VllmConfig, device: torch.device) -> None:
+        spec_config = vllm_config.speculative_config
+        assert spec_config is not None
+        self.device: Any = device
+        self.model: nn.Module | None = None
+        self.num_speculative_steps: int = spec_config.num_speculative_tokens
+        self.max_n: int = int(spec_config.prompt_lookup_max or 4)
+        self.min_n: int = int(spec_config.prompt_lookup_min or self.max_n)
+        block = vllm_config.cache_config.mamba_block_size
+        self.block_size: int | None = int(block) if block and vllm_config.model_config.is_hybrid else None
+        costs = NGRAM_STEP_COSTS + [NGRAM_STEP_COSTS[-1]] * (self.num_speculative_steps + 1 - len(NGRAM_STEP_COSTS))
+        self.costs: np.ndarray = np.array(costs[: self.num_speculative_steps + 1]) / costs[0]
+        self.requests: dict[str, _NgramRequest] = {}
+        # The runner's CPURequestState (set by vllm-cpu.patch)
+        self.req_states: Any = None
+
+    def load_model(self, target_model: nn.Module) -> None:
+        """Nothing to load (the speculator interface of vllm-cpu.patch)."""
+
+    def init_attn_groups(self, attn_groups: list[list[Any]]) -> None:
+        """No attention of its own."""
+
+    def dummy_run(self, num_reqs: int, hidden_size: int, dtype: torch.dtype) -> None:
+        """Nothing to warm up."""
+
+    def lookup(self, tokens: np.ndarray) -> tuple[np.ndarray, int]:
+        """The proposal after the last n tokens' latest earlier occurrence (the longest such n) and n, or none."""
+        for n in range(min(self.max_n, len(tokens) - 1), self.min_n - 1, -1):
+            # windows that end before the last token, so that a continuation follows
+            windows = np.lib.stride_tricks.sliding_window_view(tokens[:-1], n)
+            hits = np.flatnonzero((windows == tokens[-n:]).all(axis=1))
+            if hits.size:
+                start = int(hits[-1]) + n
+                return tokens[start : start + self.num_speculative_steps], n
+        return tokens[:0], 0
+
+    def num_drafts(self, p: float, available: int) -> int:
+        """The number of drafts with the most expected tokens per cost."""
+        expected = 1 + np.cumsum(p ** np.arange(1, available + 1))
+        gains = np.concatenate([[1.0], expected / self.costs[1 : available + 1]])
+        return int(np.argmax(gains))
+
+    def update(self, state: _NgramRequest, tokens: np.ndarray) -> None:
+        """The estimate p after checking the last proposal against the tokens that followed it."""
+        if state.proposal is None:
+            return
+        new = tokens[state.length : state.length + len(state.proposal)]
+        p = state.p.get(state.n, NGRAM_PRIOR)
+        for proposed, actual in zip(state.proposal, new, strict=False):
+            right = proposed == actual
+            p += NGRAM_RATE * (float(right) - p)
+            if not right:
+                break
+        state.p[state.n] = p
+
+    @torch.inference_mode()
+    def propose(self, input_batch: Any, hidden_states: torch.Tensor, num_sampled: torch.Tensor,
+                num_rejected: torch.Tensor, last_sampled_tokens: torch.Tensor, block_tables: tuple[torch.Tensor, ...],
+                kv_cache_config: Any) -> torch.Tensor:
+        """Draft tokens [num_reqs, num_speculative_steps], -1 where there are none."""
+        # The other arguments are the MTP drafter's (the same interface).
+        del hidden_states, num_rejected, last_sampled_tokens, block_tables, kv_cache_config
+        num_reqs = input_batch.num_reqs
+        drafts = torch.full((num_reqs, self.num_speculative_steps), -1, dtype=torch.int64)
+        req_ids = list(input_batch.req_ids[:num_reqs])
+        for req_id in [r for r in self.requests if r not in req_ids]:
+            del self.requests[req_id]
+        for i in range(num_reqs):
+            if int(num_sampled[i]) == 0:
+                continue
+            r = int(input_batch.idx_mapping_np[i])
+            length = int(self.req_states.total_len[r])
+            tokens = self.req_states.all_token_ids[r, :length].numpy()
+            state = self.requests.setdefault(req_ids[i], _NgramRequest())
+            self.update(state, tokens)
+            proposal, n = self.lookup(tokens)
+            state.length, state.n, state.proposal = length, n, (proposal.copy() if len(proposal) else None)
+            available = len(proposal)
+            if self.block_size:
+                # the step computes positions length - 1 .. length - 1 + the drafts
+                last = length - 1
+                available = min(available, (last // self.block_size + 1) * self.block_size - 1 - last)
+            d = self.num_drafts(state.p.get(n, NGRAM_PRIOR), available) if available > 0 else 0
+            drafts[i, :d] = torch.from_numpy(proposal[:d].astype(np.int64))
         return drafts
 
 

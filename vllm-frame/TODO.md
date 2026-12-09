@@ -1,6 +1,6 @@
 # TODO: vLLM on the Steam Frame
 
-Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-12-03). The
+Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-12-03; Qwen4-35B-A3B as of 2026-12-09). The
 measurements behind the estimates are in the [README](README.md). With MTP, vLLM generates faster than llama.cpp on the
 GPU ([../llama-cpp-frame](../llama-cpp-frame), chat 14.1 t/s), but llama.cpp needs ~2 GiB less memory for a larger
 context (64k tokens and the vision and audio encoder in 6.4 GiB).
@@ -58,17 +58,22 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    pipelined chunks, and each layer's ~150 reads (~108 ms) bound the experts unless they are read during the layer
    before, which slowed the products as much as it saved. BF16 matrix instructions in `gdn_prefill`: at most ~4 %, with
    the recurrent state's precision to check.
-4. **Decoding** (~5.3-5.4 t/s in the test runs, 185-196 ms per token): per layer, the experts ~1.8-2.1 ms (products of
-   the cached ones ~0.65 ms, waiting for the SSD ~0.8 ms, ~1.5 of 8 read). The SSD's reads slow the products down
-   (2026-12-08: 4 parallel `O_DIRECT` reads make them 38 % slower, as much as copying 16 GB/s; the UFS controller is not
-   DMA-coherent), so only fewer reads help: a larger expert cache (each 0.5 GB ~8 fewer reads per token; the two-stage
-   lm_head left ~200 MB for it) or better predictions (8 read ahead, 63 % of them used; 4 was no faster). The dense
-   projections (~0.7 GB per token) and the 81 hyper-connections (~0.34 GB in int8; int4 lost quality) are read at the
-   speed of the memory; the lm_head ~10 ms in two stages (int4, the top 64 in int8).
-5. **MTP** for Qwen4: not attempted (2026-12-07). A step over 3 tokens costs 2.3 times one over 1 token (the experts
-   of each token, mostly from the SSD), so with ~47 % of 2 drafts accepted in chats it would be slower; edits (94 %)
-   might gain. It would need the speculative paths of the Gated DeltaNet's and the PLE's states and the drafter's own
-   QSA caches in the CPU runner.
+4. **Decoding** (~7.5 t/s in chats since 2026-12-09, ~150 ms per token): the uncached experts with a router weight
+   below 0.15 are skipped (`FRAME_QWEN4_SKIP_WEIGHT`, 0.38 instead of 1.7-1.85 reads per layer,
+   [README](README.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)). The SSD's reads slow the products
+   down (2026-12-08: 4 parallel `O_DIRECT` reads make them 38 % slower, as much as copying 16 GB/s; the UFS controller
+   is not DMA-coherent; reads split into 16 parts per expert slow them less than whole experts, not tried in the
+   server). The rest is reading the dense projections (~0.7 GB per token) and the 81 hyper-connections (~0.34 GB in
+   int8) at the speed of the memory; the lm_head ~8 ms in two stages. The skipping's quality was checked only with
+   the retrieval test's short answers; a longer greedy comparison would tell more. The server's own nondeterminism
+   (the first request after startup and logprob requests differ, README) is not understood.
+5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts, edits 7.2 -> 12.9 t/s, the rest unchanged;
+   [README](README.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)). A verification step costs 1.8 /
+   2.5 / 3.1 times a decoding step for 2 / 5 / 8 tokens, as each token reads its own experts, so only nearly certain
+   drafts pay. Qwen's updated MTP drafter (2026-12-07, its shards downloaded) would draft in chats too, but at its
+   ~61 % on the RTX 3090 it would gain ~9 % before its own cost (a layer with 256 more experts) and needs memory that
+   the 32k context leaves no room for. A cheaper verification (the experts that the drafted tokens share, or the
+   drafted tokens' uncached experts always skipped) would make both pay more.
 
 ## Smaller open questions
 
