@@ -109,14 +109,14 @@ has the hooks of `vllm-intel.patch` rebased onto the nightly and:
 - `renderers/hf.py`: the HF processor loaded uncached to read its chat template, not kept in the API server.
 - `model_executor/layers/utils.py`: `dense.cl` for the unquantized linear layers with 1-4 rows.
 - `mamba/gdn/qwen_gdn_linear_attn.py`: `gdn.cl` also for BF16 models (only when `beta_scale` is 1).
+- `models/qwen4_exp/common/ops/ple.py`: `has_token_map` of the PLE convolution's Triton kernels as a compile-time
+  constant. As a runtime flag in the mask of a load, it did not keep XPU from using the placeholder's memory, and MTP
+  gave garbage for some requests (2026-12-06 to 2026-12-08).
 
-**MTP gives garbage on XPU** (2026-12-06, not solved): with Qwen4's MTP drafter, the first request and some later
-ones were correct (11-13 t/s instead of 9.5), but others generated a repeated token from the start, deterministically
-for the same request: those whose recurrent-state cache lines were assigned in descending order. A host wait after
-every launch, no async scheduling, no prefix caching and the Triton GDN path all gave the same. Without MTP, every
-request is correct. With MTP, decode steps also needed a host wait every 256 launches
-(`VLLM_XPU_OCL_WAIT_EVERY_ALL=256`, default 0: off), or the GPU hung within a few requests.
-
+**MTP is not stable on XPU**: the output is correct since that fix, but decoding steps hang the GPU within a few
+requests without frequent host waits (`VLLM_XPU_OCL_WAIT_EVERY_ALL`, default 0: off; 256 was not enough), and the
+laptop had a kernel panic during a benchmark with a wait every 64 launches
+([`../vllm-l14`](../vllm-l14/README.md#mtp-1)).
 
 ### Memory: the SYCL device images (2026-12-07)
 

@@ -43,7 +43,7 @@ page cache, so the RAM left available on the system is the better measure; it de
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head | 131072 (the model's maximum) | 12.5 GB / 20.5 GiB at 129.5k tokens (123 t/s) | **18.0 / 17.6 / 16.1** t/s (256 tokens: 19.6; 22.9 on a quiet machine) | **510 / 333 / 123-135** t/s | Images (1280x960: 2.2 s), video and audio |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head | 131072 (the model's maximum) | 2.5 GB / 24 GiB (the limit) at 129.5k tokens with 1 GB more KV cache than now | **11.7 / 11.4 / 10.3** t/s (256 tokens: 12.7) | **294 / 212 / 92** t/s | Images (1280x960: 5.9 s, 2.2 s when cached) and video; no audio (the model has no audio tower). Needs ~22 GB: close other large programs. **Faster than llama.cpp** (50000 tokens: chat 8.1-8.9 t/s, pp 125-129 t/s at 3.5k) and OpenVINO (CPU: 8.3-8.6 t/s, pp 35 t/s at 3.7k) |
 | Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 3.5 GB / 23.3 GiB at 64k tokens | **8.7 / 8.4 / 8.1** t/s (256 tokens: 10.2) | **357 / 240 / 168** t/s | Needs ~23 GB: close other large programs. OpenVINO (CPU) generates ~10 % faster (9.4-9.8 t/s) but processes prompts at 28 t/s (3.7k) |
-| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag, 2026-12-08) | 16384 | 4.8 GB / 23.6 GiB without page cache (27 GiB limit) at 14.9k tokens | **8.5-8.9 / 7.9-8.1** t/s / - (256 tokens: 9.7-10.7; edits 8.2-8.8) | 4k: **243** (2026-12-07), 6.4k: 211-224, 14.9k: 196-200 t/s | Needs ~24 GB and `mem_limit: 27g`: close other large programs. No MTP (garbage on XPU). An FP8 KV cache holds 28.9k tokens but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
+| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag, 2026-12-08) | 16384 | 4.8 GB / 23.6 GiB without page cache (27 GiB limit) at 14.9k tokens | **8.5-8.9 / 7.9-8.1** t/s / - (256 tokens: 9.7-10.7; edits 8.2-8.8) | 4k: **243** (2026-12-07), 6.4k: 211-224, 14.9k: 196-200 t/s | Needs ~24 GB and `mem_limit: 27g`: close other large programs. No MTP ([faster, but it hangs the GPU](#mtp-1)). An FP8 KV cache holds 28.9k tokens but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
 | The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.2 GB / 24.4 GiB without page cache | 9.2 / 8.0 t/s / - (256 tokens: 10.2; edits 8.7) | 6.4k: 224, 14.9k: 200 t/s | A 1280x960 image in 8.3 s, a 4-s video (64 frames) in 8-10 s (2026-12-07), both described correctly. As fast as text only since the PLE rows no longer take page cache |
 
 ## Hardware and software
@@ -75,7 +75,10 @@ docker run -d --name q36quant --memory 12g --cpus 6 -v ~/.cache/vllm-models:/mod
 Qwen4-35B-A3B is processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with its MTP drafter's experts and the lm_head quantized
 to int4 by [`quantize_qwen4_mtp_experts.py`](../agx_ai/vllm/quantize_qwen4_mtp_experts.py): a directory of links to
 the shards in the Hugging Face cache (mounted at the same path in the container) with the PLE table's shard linked as
-`ple-table.safetensors`, which the model memory-maps instead of loading:
+`ple-table.safetensors`, which the model reads from the SSD instead of loading. For MTP, add
+`--mtp-from Qwen/Qwen4-35B-A3B` (Qwen's updated MTP head of 2026-12-07; the files to download are in
+[`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint)) and name the view
+`Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4`:
 
 ```sh
 docker run --rm --memory 12g -v ~/.cache:/home/mika/.cache -v $PWD:/work -w /work --entrypoint python3 \
@@ -159,7 +162,7 @@ The final text configuration ([`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b
 generation after a 6.4k-token code context 7.3 t/s (prompt 163 t/s), edits 6.8 t/s, prompts of 4096 tokens 243 t/s.
 The T550's ([`../vllm-t550`](../vllm-t550/README.md)) CPU experts and 4 GB dGPU generate faster (chat 14.5 t/s).
 
-**MTP gives garbage on XPU** (see [`../vllm-intel`](../vllm-intel/README.md#the-qwen4-tag)): not used.
+MTP is not used: its garbage output is fixed, but it hangs the GPU ([MTP](#mtp-1)).
 
 ### Images and video
 
@@ -289,11 +292,31 @@ measurable; the change is harmless and stays.
 
 ### MTP
 
-The bug (garbage for the requests whose recurrent-state slots were assigned in descending order) is not in the Gated
-DeltaNet spec-decode ops: the recurrent update and the conv1d update give bit-identical results with the slots
-ascending or descending ([`test_spec_order.py`](../vllm-intel/kernels/test_spec_order.py)), and the PLE layer's
-convolution takes one slot per request. Next, with the server: dump the hidden states of a failing request per
-layer with and without MTP and find the first layer that differs.
+**The garbage output is fixed; MTP is still not used, as it is not stable on this laptop** (2026-12-08). The garbage
+came from the PLE layer's short convolution. Its Triton kernels look up each token in an optional token map with a
+masked load whose mask has the runtime flag `has_token_map`. Without a map, the pointer is a 1-element placeholder
+(the state slot's index), and on XPU the load in the kernel that writes the state back used that memory instead of the
+load's default value: the state got rows from outside the input (a replay of a captured call stored a row of another
+tensor, `x0` and `x2` instead of `x0`, `x1` and `x2`), in the failing requests with NaN. With the flag as a compile-time
+constant ([`vllm-intel-qwen4.patch`](../vllm-intel/vllm-intel-qwen4.patch)), the replay is correct, and so are 4 of 4
+repeated requests (before: 2 of 4). Whether the bug also changed results without MTP was not checked.
+
+With Qwen's updated MTP head (commit `e45bb9529f`; [Checkpoints](#checkpoints)), 2 drafted tokens and a host wait
+every 64 launches in all steps (`VLLM_XPU_OCL_WAIT_EVERY_ALL=64`), from the server's log of an incomplete benchmark
+(means of 10-s windows, so not exactly comparable with `bench_http.py`):
+
+| | Chat | At 6.4k | Edits |
+|---|---|---|---|
+| Without MTP | 8.5-9.2 t/s | 7.9-8.1 t/s | 8.2-8.8 t/s |
+| MTP 2 | ~10.7 t/s | ~9.7 t/s | ~14.3 t/s (all drafts accepted) |
+
+MTP needs `kv-cache-memory-bytes: 950000000` for the 16384 tokens (18369 KV tokens). What remains:
+
+- **The GPU hangs** within a few requests with no host waits in decoding steps, and also with one every 256 OpenCL
+  launches ("Fence expiration time out" of i915 in the kernel log), with both of Triton's launchers. With a wait after
+  each launch, the chat test passed, but another run ended in a segmentation fault in `urEventWait`.
+- **The laptop had a kernel panic** 19 minutes into the benchmark with a wait every 64 launches (17 requests had
+  passed), during the edit test. Its cause is not known yet.
 
 ### Kernel launches
 
@@ -354,8 +377,7 @@ Qwen4-35B-A3B is not deterministic across prefill chunks: another chunk size alo
 - Gemma 4 12B and 31B (dense; ~2-4 t/s expected from the memory bandwidth).
 - The NPU together with vLLM (OpenVINO only, see [`../openvino-l14`](../openvino-l14/README.md)).
 - Qwen3.6's vision tower (`language-model-only`: no RAM left for it) and MTP.
-- Qwen4-35B-A3B: a fix for MTP on XPU (next: the hidden states of a failing request per layer with and without
-  MTP), a longer context with the BF16 cache (~3-5 GB of RAM are left), llama.cpp and OpenVINO on this laptop, and the memory savings for the latest tag
+- Qwen4-35B-A3B: a stable MTP (and 1 or 3 drafted tokens), a longer context with the BF16 cache (~3-5 GB of RAM are left), llama.cpp and OpenVINO on this laptop, and the memory savings for the latest tag
   (Gemma 4, Qwen3.6), whose older SYCL runtime may have another layout of the device image tables.
 - Several requests at once (`max-num-seqs: 1`; the KV cache holds one full-length request).
 

@@ -326,6 +326,49 @@ diff -ruN a/models/qwen4_exp/amd/qsa.py b/models/qwen4_exp/amd/qsa.py
          from .ops.qsa import qsa_sparse_paged_attention
  
          qsa_sparse_paged_attention(
+diff -ruN a/models/qwen4_exp/common/ops/ple.py b/models/qwen4_exp/common/ops/ple.py
+--- a/models/qwen4_exp/common/ops/ple.py	2026-12-08 22:52:36.599608155 +0200
++++ b/models/qwen4_exp/common/ops/ple.py	2026-12-08 22:52:36.610344984 +0200
+@@ -281,7 +281,11 @@
+ 
+ 
+ # Dilated short convolution
+-@triton.jit(do_not_specialize=["num_reqs", "bs_iters", "has_token_map"])
++# agx-ai: has_token_map is a constexpr. As a runtime flag, the masked loads of token_idx_ptr (a 1-element placeholder
++# without a map) read memory on XPU instead of returning `other`: the spec writeback stored the conv state with
++# tokens from out of range (x[state slot id]), MTP's second step got NaN or wrong embeddings, and the output depended
++# on the slot (../vllm-l14/README.md#mtp-1).
++@triton.jit(do_not_specialize=["num_reqs", "bs_iters"])
+ def _ple_conv_kernel(
+     x_ptr,
+     state_ptr,
+@@ -293,7 +297,7 @@
+     num_acc_ptr,
+     has_init_ptr,
+     token_idx_ptr,
+-    has_token_map,
++    has_token_map: tl.constexpr,
+     num_reqs,
+     bs_iters,
+     state_idx_stride,
+@@ -454,7 +458,7 @@
+ 
+ 
+ # Prefill and spec write back separately so every token reads the old state.
+-@triton.jit(do_not_specialize=["has_token_map"])
++@triton.jit  # agx-ai: has_token_map constexpr (above)
+ def _ple_conv_writeback_kernel(
+     x_ptr,
+     state_ptr,
+@@ -463,7 +467,7 @@
+     num_acc_ptr,
+     has_init_ptr,
+     token_idx_ptr,
+-    has_token_map,
++    has_token_map: tl.constexpr,
+     state_idx_stride,
+     state_bs,
+     state_ws,
 diff -ruN a/models/qwen4_exp/__init__.py b/models/qwen4_exp/__init__.py
 --- a/models/qwen4_exp/__init__.py	2026-12-05 08:12:39.000000000 +0200
 +++ b/models/qwen4_exp/__init__.py	2026-12-07 05:44:11.138325697 +0200

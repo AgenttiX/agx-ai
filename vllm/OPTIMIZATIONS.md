@@ -1546,7 +1546,10 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
 - **Qwen4-35B-A3B** (2026-12-06/07, the image's qwen4 tag): Triton's QSA kernel and FLA's Gated DeltaNet kernels
   are unusable without XMX (QSA ~6400 ms per layer for 2048 rows); OpenCL C replacements (`qsa.cl`, `gdn.cl` in BF16)
   and a GEMV for the BF16 linear layers took prompts from 78.7 to ~200 t/s at 14.8k tokens, chat 8.3 t/s, 16384
-  tokens, text only. MTP gives garbage on XPU.
+  tokens, text only. MTP hangs the GPU; its garbage output is fixed (2026-12-08).
+- **Triton on XPU: no runtime flag in the mask of a load from a placeholder pointer**: Qwen4's PLE convolution read the
+  placeholder instead of the load's default value and stored rows from outside its input. Make such flags `tl.constexpr`.
+  NaN fails every `>` comparison: count NaNs when comparing tensors to find such a bug.
 - **Docker's memory limit counts page cache**: a model that memory-maps a large file (Qwen4's 39 GiB PLE table) needs
   free page cache under the limit, or every token reads from the SSD (Qwen4: 0.1 t/s with its vision tower at the
   limit; once it fit, still edits 1.4 vs. 6.8 t/s, until the table was read with direct I/O).

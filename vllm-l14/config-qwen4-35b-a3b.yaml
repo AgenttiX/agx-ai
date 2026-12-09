@@ -41,7 +41,7 @@ max-num-seqs: 1
 # The Gated DeltaNet layers' fallback (for the cases gdn.cl does not take): FLA's Triton kernels. The upstream SYCL
 # kernel (the default) needs vllm-xpu-kernels built with it, which this image is not.
 additional-config: {"gdn_prefill_backend": "triton"}
-# No speculative decoding: Qwen4's MTP drafter gives garbage on XPU (../vllm-intel/README.md#the-qwen4-tag).
+# No speculative decoding: MTP 2 is faster (edits ~14.3 instead of 8.8 t/s), but it hangs the GPU (README.md#mtp-1).
 
 # Thinking and tool calls in Qwen4's format.
 reasoning-parser: qwen4
