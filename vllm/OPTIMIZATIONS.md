@@ -210,6 +210,27 @@ What has given the largest gains, roughly in order:
 - Measure kernels in CUDA graphs (`torch.cuda.CUDAGraph` with 10-20 calls, replayed), not with launches: small
   decode GEMVs are 3-15 µs, of the order of a launch. A torch profile of a served model (`--profiler-config`)
   shows the kernels inside the graphs with their grids, which identifies them.
+- **Decode kernels of a small batch** (Qwen4-35B-A3B, RTX 3090, 2026-12-09,
+  [README](../vllm-rtx3090-qwen4/README.md#decode-kernels-2026-12-09)): profile a decode step first (the torch
+  profile of a served model, kernels per step by name and grid). Whatever is not a weight read near the bandwidth is a
+  candidate:
+  - BF16 skinny GEMMs through cuBLAS (split-K and a separate reduction, 5 launches per hyper-connection mix, ~45 % of
+    the bandwidth): two Triton kernels (split-K partials with the reduction in the last program of each column
+    block, an atomic counter it resets, CUDA-graph safe and deterministic; then the fused up projection and gate)
+    took ~15.5 instead of ~20 µs per mix, generation +4-9 %. In all, with the draft vocabulary below: Qwen4-35B-A3B
+    +23-33 % with 129024 tokens, +11-19 % with 1M (most experts on the Radeon VII), quality within the noise.
+  - The MoE routing for Marlin experts (router GEMM, split-K reduction, top-k, moe_align_block_size's two kernels,
+    ~19 µs per layer on the critical path) in one Triton launch, the experts with vLLM's `_fused_marlin_moe`: +2 %.
+    Match the router's output dtype (BF16 logits in vLLM) before the softmax, or 1-3 of 16 tokens get another
+    expert set.
+  - `linear-backend: humming` for W4A16 dense layers and a W8A16 lm_head instead of Marlin (sm_86, 1-4 tokens):
+    +2 %, prompts the same. `exllama` needs FP16 activations, `triton` has no 8-bit weights on CUDA. With int8
+    weights of the hyper-connections' mixing projections (W8A16 too), humming took 460 MiB more VRAM than Marlin
+    (+6 % in edits): check the peak when switching.
+  - The Marlin MoE GEMMs themselves read the selected experts near the bandwidth (4 verified tokens touch ~30
+    experts per layer): nothing to gain there but fewer experts.
+  - Use the edit test (`bench_http` `edit`, draft acceptance ~99 %) for A/B tests of kernels: it repeats within
+    ±0.5 %, chat and code context within ±5-10 %.
 - Keep the compile caches on a volume (`TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, the `vllm-cache` volume):
   gfx906 first start ~6 min, later 1.5-3 min. `TORCHINDUCTOR_COMPILE_THREADS=1` when the RAM is nearly all pinned.
 
@@ -295,6 +316,17 @@ What has given the largest gains, roughly in order:
   `has_own_embed_tokens`/`has_own_lm_head` to false. Check the startup log for a shared embedding with new models.
 - **Qwen4-35B-A3B (RTX 3090):** MTP 2 chat 205 t/s, MTP 1 199, MTP 3 192 (edits 262 / 220 / 258); MTP 3 also needs
   more KV cache per request.
+- **Drafting from part of the vocabulary** (Qwen4-35B-A3B, RTX 3090, 2026-12-09): with greedy drafting
+  (`draft_sample_method` greedy, the default) the drafter needs only the argmax of its logits, but it computes them
+  over the whole vocabulary: with 248320 tokens and an int8 lm_head, 0.6 ms per drafted token, 1.8 ms (~15 %) of a
+  decode step with 3 drafted tokens. The most frequent tokens (the model's own outputs and a code corpus,
+  [`../agx_ai/vllm/draft_vocab.py`](../agx_ai/vllm/draft_vocab.py)) in a Triton GEMV over their int8 rows: 32768
+  tokens (~93 % of generated tokens, 64 MiB) in 0.09 ms, 49152 (~96 %, 96 MiB) in ~0.13 ms. Generation +10-17 %,
+  edits +14 %; the output is the same, as the target verifies every token (`QWEN4_DRAFT_VOCAB` of
+  [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch)). Copying code is sensitive to rare identifier pieces: 16384
+  tokens cut the edit test's acceptance to 90 %, and with one list 32768 to 95.6 % (49152: 99.1 %, as with the full
+  vocabulary). Worth checking for any MTP model with a large vocabulary: the drafter's lm_head is read once per
+  drafted token.
 - **Qwen4-35B-A3B with the experts on the CPU** (MX150, 2026-12-06): MTP 1 accepted 72 % in chat (edits 99.9 %), but
   a step took 177 instead of 111 ms, as the draft token's experts double the CPU's work: chat 9.8 t/s against 8.6-9.1
   without MTP and 10.2-11.0 with the GPU copy of the Gated DeltaNet states (which excludes speculative decoding).

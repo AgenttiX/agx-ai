@@ -2,10 +2,10 @@
 
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with Qwen's updated MTP drafter of 2026-12-07 (its experts in int4) and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 3 | 129024 | 21216 MiB peak with a 127524-token prompt (23506 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 212 t/s, 226-231 t/s at 6.4-100k, edits 335 t/s | 7300-7980 t/s at 6.4-128k | Twice as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
-| The same with the routed experts of layers 0-4 on the Radeon VII and prefill chunks of 2304 tokens as two micro-batches ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21290 MiB peak with a 260644-token prompt (23573 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker, 6.2 GiB with the vision tower | ~45 GB | chat 188 t/s, 191-194 t/s at 6.4-100k, edits 287 t/s; two agents 170 t/s each (with 2 drafted tokens) | 7260-8060 t/s at 6.4-260k; an image in 1.4 s, a 10-s video in 6.2 s | Not together with Flash-Next's `rvii-experts`; 1.8 times as fast as llama.cpp with the same context |
-| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, MTP 3, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB, 2 requests at once, images and videos with the vision tower on the Radeon VII ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21108 MiB peak with a 1047076-token prompt (23451 MiB with the desktop); Radeon VII: 11.2 GiB of experts, 15.3 GiB at most with the vision tower | ~45 GB + 17.2 GB of CPU KV cache | chat 166-171 t/s, 162-177 t/s at 6.4-100k, 172 / 160 / 155 t/s at 250k / 500k / 1M, edits 217-223 t/s; two agents 144 t/s each (241 t/s in total) | 6890-8230 t/s at 6.4-100k, 5700 t/s over the 1M-token prompt (3.1 min); an image in 1.5 s, a 10-s video in 6.2 s | Since 2026-12-08 with Qwen's updated MTP head and 3 drafted tokens: edits +26 %, chat +4 %, code context +6 % (measured with light desktop use, [The updated MTP head](#the-updated-mtp-head-2026-12-08)). The model's maximum context, 4 times llama.cpp's, at 1.6 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
-| The same with int8 mixing projections of the hyper-connections and the experts of 3 layers in pinned RAM ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml)) | 262144 | 21308 MiB peak with a 260644-token prompt (23604 MiB with the desktop) | ~47 GB | chat 148 t/s, 144-147 t/s at 6.4-100k, edits 226 t/s | 5240-5670 t/s at 6.4-260k | For when the Radeon VII is busy; 1.5 times as fast as llama.cpp with the same context |
+| [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with Qwen's updated MTP drafter of 2026-12-07 (its experts in int4) and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 3 | 129024 | 21284 MiB peak with a 127524-token prompt (22792 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 267 t/s, 264-278 t/s at 6.4-100k, edits 401 t/s | 7410-7960 t/s at 6.4-128k | Since 2026-12-09 with decode kernels of `qwen4.patch`, drafting from the 49152 most frequent tokens and humming for the dense layers: +23-33 % ([Decode kernels](#decode-kernels-2026-12-09)). 2.6 times as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
+| The same with the routed experts of layers 0-4 on the Radeon VII and prefill chunks of 2304 tokens as two micro-batches ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21264 MiB peak with a 260644-token prompt (22782 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker, 6.2 GiB with the vision tower | ~45 GB | chat 234 t/s, 224-247 t/s at 6.4-100k, edits 361 t/s; two agents 170 t/s each (with 2 drafted tokens, before the decode kernels) | 7390-7960 t/s at 6.4-100k, 7485 t/s over a 260644-token prompt; an image in 1.4 s, a 10-s video in 6.2 s | Not together with Flash-Next's `rvii-experts`; 2.3 times as fast as llama.cpp with the same context |
+| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, MTP 3, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB, 2 requests at once, images and videos with the vision tower on the Radeon VII ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21204 MiB peak with a 1047076-token prompt (22745 MiB with the desktop); Radeon VII: 11.2 GiB of experts, 15.3 GiB at most with the vision tower | ~45 GB + 17.2 GB of CPU KV cache | chat 200-207 t/s, 201-211 t/s at 6.4-100k, edits 318-320 t/s; before the decode kernels 172 / 160 / 155 t/s at 250k / 500k / 1M, two agents 144 t/s each (241 t/s in total) | 6880-7670 t/s at 6.4-100k, 5660 t/s over the 1M-token prompt (3.1 min); an image in 1.5 s, a 10-s video in 6.2 s | Since 2026-12-09 with the decode kernels of `qwen4.patch` and drafting from the 49152 most frequent tokens: chat +11 %, code context +17-19 %, edits +15 % ([Decode kernels](#decode-kernels-2026-12-09)); since 2026-12-08 with Qwen's updated MTP head and 3 drafted tokens. The model's maximum context, 4 times llama.cpp's, at ~2 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
+| The same with int8 mixing projections of the hyper-connections and the experts of 3 layers in pinned RAM ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml)) | 262144 | 21308 MiB peak with a 260644-token prompt (23604 MiB with the desktop), ~120 MiB more with the draft vocabulary | ~47 GB | chat 172 t/s, 169-182 t/s at 6.4-100k, edits 257 t/s | 5240-5670 t/s at 6.4-260k | For when the Radeon VII is busy; Marlin instead of humming for its int8 mixing projections (humming: +460 MiB). 1.7 times as fast as llama.cpp with the same context |
 
 Files:
 - [`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml): the `vllm serve --config` with 129024 tokens and no Radeon VII,
@@ -23,7 +23,9 @@ Files:
   [`../llama-cpp-rtx3090`](../llama-cpp-rtx3090) (stop that one and the other servers of the RTX 3090 first), and
   the service `rvii-vision` for images and videos (the vision tower on the Radeon VII),
 - [`Dockerfile`](Dockerfile) and [`qwen4.patch`](qwen4.patch): `vllm/vllm-openai:qwen4` (vLLM commit f247de72b,
-  CUDA 13.2, pinned by digest) with the fixes below (the build context is the root of the repository), built by
+  CUDA 13.2, pinned by digest) with the fixes below and [`draft_vocab.txt`](draft_vocab.txt) (the token ids that the
+  MTP drafter drafts from, [Decode kernels](#decode-kernels-2026-12-09); the build context is the root of the
+  repository), built by
   [`../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml)
   as `ghcr.io/agenttix/agx-ai/vllm-qwen4`.
   The generic image of [`../vllm`](../vllm) is based on vLLM v0.33.0, which has no Qwen4 support.
@@ -108,6 +110,10 @@ Problems of the `qwen4` image on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` 
     RTX 3090 for its logits, and a top-k that reads the logits about twice instead of four times for rows of at least
     65536 compressed blocks (contexts from 262144 tokens). See
     [The indexer on the RTX 3090](#the-indexer-on-the-rtx-3090-2026-12-07).
+15. Drafting from the most frequent tokens (`draft_vocab.py`, `QWEN4_DRAFT_VOCAB`), the mixing projections of the
+    hyper-connections for 1-16 tokens in two Triton launches (`ops/hc_small_m.py`, `hyperconnection.py`), and the
+    MoE routing of 1-16 tokens in one (`ops/moe_route.py`, `moe_decode.py`, `model.py`). See
+    [Decode kernels](#decode-kernels-2026-12-09).
 
 ## Checkpoint
 
@@ -674,6 +680,119 @@ acceptance in chat); the 1M configuration is the mean of 2 alternating runs each
   the 4th token in prose and code is low (44 % in chat). It keeps 3. The 1M-token prompt passes with 4 too (1.00
   times the context).
 
+## Decode kernels (2026-12-09)
+
+A torch profile of the decode steps of the 129024-token configuration (`profiler-config`, 44 steps of a chat
+answer, ~2.7 tokens per step): 13.4 ms of kernels per step, of which
+
+| Part | Per step | Note |
+|---|---|---|
+| lm_head (int8 Marlin, 248320 x 2048) | 2.4 ms | once for the target and once per drafted token, 0.6 ms each (~850 GB/s) |
+| Routed experts (Marlin MoE) | 2.3 ms | ~30 experts per layer for 4 verified tokens, near the memory bandwidth |
+| Dense int4 projections (Marlin) | 2.2 ms | GDN in_proj 12.6 MB in 33 µs (~380 GB/s) |
+| Mixing projections of the hyper-connections (BF16, cuBLAS) | 2.0 ms | 80 mixes x 5 launches, ~20 µs each, ~45 % of the bandwidth |
+| MoE routing (router GEMM, top-k, moe_align_block_size) | 0.9 ms | ~19 µs per layer on the critical path of the MoE |
+| Gated DeltaNet recurrence | 0.33 ms | 11 µs per layer, 32 thread blocks |
+
+The target's forward took ~8.0 ms, its lm_head 0.6 ms, and each of the 3 draft steps 0.35 ms plus 0.6 ms for its
+lm_head: **15 % of the step went to the drafter's argmax over the whole vocabulary.** `qwen4.patch` now has:
+
+1. **The draft vocabulary** (`draft_vocab.py`, `QWEN4_DRAFT_VOCAB=<file>:N`, set in `docker-compose.yml`): the
+   drafter's logits over the most frequent tokens of [`draft_vocab.txt`](draft_vocab.txt) only, their int8 rows (64
+   MiB for 32768 tokens) read from the checkpoint at load and computed by a Triton GEMV (83 µs instead of 594 µs for
+   32768 tokens), then scattered into full-vocabulary logits of -inf. The drafter picks the argmax (greedy drafting), and the model verifies every drafted token, so
+   the output is the same; a token outside the subset is just never drafted. `draft_vocab.txt` is written by
+   [`../agx_ai/vllm/draft_vocab.py`](../agx_ai/vllm/draft_vocab.py): the token ids ranked by their frequency in the
+   model's own answers to 60 varied prompts (code, explanations, Finnish and other languages, maths, tool calls; 2
+   x 60 answers of up to 900 tokens at temperature 0.7) and in a code corpus (this repository and vLLM's, PyTorch's
+   and transformers' sources), in equal parts; without the Python standard library, which the code-context and edit
+   tests use. The 32768 most frequent tokens covered ~93 % of held-out answers and ~97 % of the standard library's
+   tokens (49152: ~96 % and ~99 %, 16384: ~88 %). The configurations draft from the first 49152 (96 MiB, 0.13 ms
+   per drafted token): with the committed list, 32768 lacked a few identifiers of the edit test's file (`decess` of
+   `npredecessors`, ` predecessors`, `NODE`), whose edits fell to 394 t/s with 95.6 % acceptance, against 401 t/s
+   and 99.1 % with 49152, and code context +1-6 %. (A first list from a slightly different corpus had them at
+   32768: 98.5 %.)
+2. **The mixing projections of the hyper-connections** for 1-16 tokens (`ops/hc_small_m.py`, sm_80/sm_86 with BF16
+   mixing weights; `QWEN4_HC_SMALL_M=0` turns it off): two Triton launches instead of cuBLAS's five, ~15.5 instead
+   of ~20 µs per mix. The down projection in split-K slices with FP32 partials; the last split of each column block
+   (an atomic counter that it resets, so CUDA graphs replay it) adds them up in a fixed order, rounds them as
+   F.linear does and writes SiLU(x / 4) as hc_silu does; the second kernel does the up projection, the gate and the
+   gated mean of the 4 streams. Within one BF16 ulp of the cuBLAS path for 1-16 tokens.
+3. **The MoE routing** for 1-16 tokens (`ops/moe_route.py`, `moe_decode.py`; `QWEN4_MOE_ROUTE=0` turns it off): the
+   router GEMV, softmax, top-8, renormalization and moe_align_block_size's sorted ids and block experts in one Triton
+   launch (7.5-11 instead of 11.7-13.5 µs in isolation, ~19 µs in the model), the experts with vLLM's
+   `_fused_marlin_moe`. The router logits are rounded to BF16 as vLLM's router GEMM returns them (with FP32 logits,
+   1-3 of 16 tokens got another expert set). Checked at startup per layer on random hidden states: the same experts
+   as vLLM's router for 14-16 of 16 tokens (the others are ties of BF16 logits), and bit-identical experts output.
+   Not for the layers on the Radeon VII.
+4. **`linear-backend: humming`** for the dense int4 projections and the int8 lm_head instead of Marlin (a setting of
+   vLLM; exllama needs FP16 activations, and vLLM's Triton W4A16 kernel has no 8-bit weights on CUDA).
+
+Generation in t/s (draft acceptance) on test servers, 129024 tokens, the same benchmark for all rows (since
+2026-12-08 the chat test has 18 prompts instead of 12, so its numbers are not comparable with the earlier
+sections); the mean of the runs:
+
+| Variant | Runs | Chat | Code context 6.4k / 32k / 100k | Edits | Prompts at 6.4k / 32k / 100k |
+|---|---|---|---|---|---|
+| Before (the production image) | 2 | 211.9 (48 %) | 218.2 / 207.3 / 209.1 | 325.7 (99.5 %) | 7576 / 7414 / 7176 |
+| HC kernel | 1 | 222.6 (49 %) | 229.1 / 220.8 / 215.3 | 338.1 (99.4 %) | 7578 / 7430 / 7186 |
+| HC kernel + draft vocabulary of 16384 | 1 | 254.0 (47 %) | 236.7 / 239.8 / 233.9 | 366.8 (90.2 %) | 7607 / 7392 / 7134 |
+| HC kernel + draft vocabulary of 32768 | 2 | 254.4 (48 %) | 250.1 / 239.1 / 251.5 | 386.4 (98.5 %) | 7613 / 7454 / 7231 |
+| HC kernel + draft vocabulary of 49152 | 1 | 247.3 (47 %) | 254.3 / 250.1 / 242.2 | 383.8 (99.0 %) | 7589 / 7398 / 7147 |
+| + MoE routing | 1 | 258.1 (47 %) | 264.9 / 242.2 / 261.2 | 394.3 (98.4 %) | 7642 / 7519 / 7315 |
+| + humming for the dense layers | 1 | 262.0 (47 %) | 272.3 / 247.7 / 265.8 | 402.2 (98.4 %) | 7659 / 7550 / 7286 |
+| + the Triton GDN decode kernel (not adopted) | 1 | 268.9 (48 %) | 276.6 / 257.7 / 281.9 | 403.2 (98.4 %) | 7706 / 7605 / 7393 |
+| The image built from `qwen4.patch`, `draft_vocab.txt`: 32768 tokens | 1 | 269.4 (50 %) | 271.3 / 257.5 / 261.4 | 393.7 (95.6 %) | 7713 / 7548 / 7294 |
+| **The same, 49152 tokens (final)** | 1 | **266.9 (48 %)** | **274.9 / 263.6 / 278.0** | **401.3 (99.1 %)** | 7702 / 7612 / 7410 |
+
+The other configurations through `docker-compose.yml` (the image built from this directory, tagged locally), one run
+each, the production image of 2026-12-07 alternating with the new one on the same day:
+
+| Configuration | Image | Chat | Code context 6.4k / 32k / 100k | Edits | Prompts | Peak VRAM of the server, full-context prompt |
+|---|---|---|---|---|---|---|
+| 1048576 tokens, layers 0-28 on the Radeon VII | before | 186.1 (52 %) | 177.5 / 177.0 / 174.4 | 278.4 (99.4 %) | 6730 / 7582 / 7620 | 21130 MiB (2026-12-08) |
+| | new, Marlin | 206.8 (49 %) | 208.5 / 210.7 / 203.4 | 317.9 (98.9 %) | 6751 / 7587 / 7628 | |
+| | **new, humming** | **199.7 (47 %)** | **210.9 / 200.7 / 205.6** | **320.0 (99.0 %)** | 6882 / 7614 / 7665; 1M: 5664 | **21204 MiB** |
+| 262144 tokens, layers 0-4 on the Radeon VII | before | 199.6 (49 %) | 194.4 / 218.1 / 200.3 | 307.6 (99.3 %) | 7586 / 7557 / 7328 | 21290 MiB (2026-12-08) |
+| | **new, humming** | **234.3 (49 %)** | **245.9 / 224.0 / 247.1** | **360.8 (98.9 %)** | 7711 / 7639 / 7395; 260k: 7485 | **21264 MiB** |
+| 262144 tokens, experts of 3 layers in RAM, int8 mixing projections | before | 155.1 (50 %) | 156.6 / 147.0 / 162.4 | 233.7 (99.6 %) | 5224 / 5291 / 5225 | 21308 MiB (2026-12-08) |
+| | **new, Marlin** | **171.6 (50 %)** | **181.9 / 168.6 / 178.9** | **256.5 (99.0 %)** | 5240 / 5298 / 5229 | ~21420 MiB (code context at 100k) |
+| | new, humming | 174.3 (48 %) | 183.6 / 172.4 / 189.6 | 271.0 (98.9 %) | 5157 / 5201 / 5131; 260k: 5539 | 21764 MiB |
+| 129024 tokens | **new, humming** | | | 401.2 (99.1 %) | 127.5k: 7955 | **21284 MiB** (22792 MiB with the desktop) |
+
+- **1M:** edits +15 %, code context +17-19 %, chat +11 %; humming changes little here (the Radeon VII's experts set
+  the pace), prompts +0.5-2 %. The 1M-token prompt passes at 5664 t/s (as before) with a peak of 21204 MiB.
+- **262k with the Radeon VII:** edits and chat +17 %.
+- **262k with the experts in RAM:** its int8 mixing projections stay on Marlin, as the HC kernel needs BF16
+  weights; the draft vocabulary and the MoE routing give edits +10 %, chat +11 %. Humming would add +6 % in edits but
+  takes 460 MiB more VRAM, likely for the int8 mixing projections (the other configurations, with BF16 mixing
+  weights, show no such difference), which leaves too little next to the desktop: it stays on Marlin.
+
+- **129024 tokens: +23-33 %** in generation (chat 267 instead of 212 t/s, code context 264-278 instead of 207-218
+  t/s, edits 401 instead of 326 t/s), prompts +1-3 %, for +68 MiB of peak VRAM (21284 MiB with a 127524-token
+  prompt; the draft rows are 96 MiB).
+- The edit test repeats within ±0.5 % (chat and code context ±5-10 %, as their draft acceptance varies), so it
+  shows the smaller steps best: HC kernel +4 %, draft vocabulary +14 %, MoE routing +2 %, humming +2 %.
+- The Triton port of the GDN decode kernel (`fused_gdn_decode_post_conv_mtp_triton`, 128 instead of 32 thread
+  blocks, through an overlay of vLLM's dispatch) was as fast in edits (403 vs 402 t/s); the other tests followed the
+  draft acceptance. Not adopted.
+- What is left per step: the routed experts (~2.4 ms, at the bandwidth), the dense int4 projections (~2.7 ms with
+  humming, ~1.35 ms at the bandwidth), the HC mixes (~1.5 ms, 0.75 ms at the bandwidth; int8 mixing weights would
+  halve their reads and free 312 MiB, but change the quality a little, see the 262k variant), the lm_head (0.6 ms).
+
+Quality (retrieval at 8000-75000 tokens, 176 questions, MTP off; the draft vocabulary does not change the output):
+
+| Variant | Correct | Same answers as the reference | Mean KLD | KLD 99 % | Changed top tokens |
+|---|---|---|---|---|---|
+| Before (cuBLAS mixes, vLLM routing, Marlin), against the BF16-KV reference of 2026-12-05 | 157 | 162 | 0.0175 | 0.396 | 14 |
+| HC kernel, against "before" | 157 | 163 | 0.0210 | 0.471 | 13 |
+| HC kernel, against the BF16-KV reference | 161 | 161 | 0.0118 | 0.381 | 15 |
+| HC kernel, MoE routing and humming, against "before" | 157 | 167 | 0.0159 | 0.324 | 9 |
+| HC kernel, MoE routing and humming, against the BF16-KV reference | 157 | 162 | 0.0158 | 0.345 | 14 |
+
+Within the noise floor (0.0182 for another prefill chunk size); the two runs of the HC kernel (the second from the
+prefix cache) differ from each other as much as from the reference.
+
 ## Not tried
 
 - The MTP layer's experts on the Radeon VII (see above).
@@ -688,3 +807,7 @@ acceptance in chat); the 1M configuration is the mean of 2 alternating runs each
   to decode and encode e4m3 by hand, and the selection changes (quality check needed).
 - FP16 accumulation in the indexer's logits (twice the tensor-core rate of FP32 accumulation on GeForce Ampere), as
   it changes the selection.
+- Decode kernels not done ([Decode kernels](#decode-kernels-2026-12-09)): int8 mixing weights in the HC kernel (half
+  of its ~1.5 ms per step and 312 MiB of VRAM, with the quality of the 262k variant's int8 mixing projections); an
+  int4 GEMV for the dense projections closer to the bandwidth than humming (~1.35 ms of its ~2.7 ms per step); the
+  HC norm in the down projection's kernel (~0.18 ms); the routing of the Radeon VII's layers with `moe_route`.

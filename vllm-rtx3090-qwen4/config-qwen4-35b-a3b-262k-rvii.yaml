@@ -1,8 +1,10 @@
 # vllm serve --config for Qwen4-35B-A3B with 262144 tokens of context on the RTX 3090 of agx-z2e, with the routed experts
 # of layers 0-4 on the Radeon VII (rvii_experts/README.md), with the image of this directory (vllm/vllm-openai:qwen4 +
-# qwen4.patch): config-qwen4-35b-a3b.yaml with more KV cache in the VRAM of the 5 layers' experts. Chat 188-191 t/s
-# (two agents at 170 t/s each, 292 t/s in total) and prompts 7260-8060 t/s, 8 % slower and as fast as with 129024 tokens, and 25 % and 40 % faster than
-# config-qwen4-35b-a3b-262k.yaml (experts in RAM, for when the Radeon VII is not free). Measurements: README.md
+# qwen4.patch): config-qwen4-35b-a3b.yaml with more KV cache in the VRAM of the 5 layers' experts. With the decode
+# kernels of 2026-12-09: chat 234 t/s, code context 224-247 t/s, edits 361 t/s (two agents at 170 t/s each, 292 t/s
+# in total, before them) and prompts 7390-7960 t/s, ~10 % slower and as fast as with 129024 tokens, and 35 % and 40 %
+# faster than config-qwen4-35b-a3b-262k.yaml (experts in RAM, for when the Radeon VII is not free). Measurements:
+# README.md
 #   QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml docker compose up -d
 # Each layer on the Radeon VII costs ~0.7 % of generation and ~1.5 % of prompt processing.
 # The layers on the Radeon VII, for both services of docker-compose.yml:
@@ -27,7 +29,7 @@ media-io-kwargs: {"video": {"max_frames": 64}}
 skip-mm-profiling: true
 # The KV cache below holds 271469 tokens with 3 drafted tokens (1.04 times the context). Peak 21160-21290 MiB of the
 # server with a 260644-token prompt (21282 MiB with 4 layers on the Radeon VII and chunks of 1152; ~1 GiB free with
-# the desktop).
+# the desktop); 21264 MiB with the decode kernels and the draft vocabulary (2026-12-09).
 max-model-len: 262144
 # Set explicitly, so that the context does not depend on what else uses the GPU at startup. vLLM still checks at
 # startup that gpu-memory-utilization of the GPU memory is free.
@@ -55,6 +57,9 @@ mamba-ssm-cache-dtype: float16
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4, 5, 6, 7, 8]}
 # The int4 experts run on Marlin, vLLM's default on sm_86 (no moe-backend): humming was as fast in generation and 6 %
 # slower in prompts; triton (no tuned config for the RTX 3090) three times slower.
+# The dense int4 projections and the int8 lm_head on humming instead of Marlin (+2 % in config-qwen4-35b-a3b.yaml,
+# README.md, Decode kernels).
+linear-backend: humming
 # The model's MTP drafter (Qwen's updated head of 2026-12-07), sharing the target's embedding and lm_head
 # (qwen4.patch). 3 drafted tokens: chat 188 t/s, code context 191-194 t/s, edits 287 t/s; 2: 187, 175-193 and 249 t/s,
 # for 4361 fewer KV tokens and +38 MiB of peak VRAM (README.md, Draft length). With the original head, 2 were best.

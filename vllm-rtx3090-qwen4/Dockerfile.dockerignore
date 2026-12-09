@@ -1,4 +1,5 @@
 # The build context is the root of the repository (see Dockerfile), of which only these files are needed.
 *
 !vllm-rtx3090-qwen4/qwen4.patch
+!vllm-rtx3090-qwen4/draft_vocab.txt
 !agx_ai/vllm/hyperqwen/cpu_vision.py

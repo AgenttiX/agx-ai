@@ -1,5 +1,7 @@
 # vllm serve --config for Qwen4-35B-A3B on the RTX 3090 of agx-z2e, with the image of this directory
-# (vllm/vllm-openai:qwen4 + qwen4.patch). Measurements: README.md
+# (vllm/vllm-openai:qwen4 + qwen4.patch, with its decode kernels and the draft vocabulary of QWEN4_DRAFT_VOCAB in
+# docker-compose.yml): chat 267 t/s, code context 264-278 t/s, edits 401 t/s, prompts 7410-7960 t/s. Measurements:
+# README.md
 #
 # processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with its MTP drafter's experts in int4
 # and the lm_head in int8, built locally by ../agx_ai/vllm/quantize_qwen4_mtp_experts.py (README.md, Checkpoint):
@@ -11,10 +13,10 @@ served-model-name: Qwen/Qwen4-35B-A3B
 trust-remote-code: true
 # Text only: the vision tower would take VRAM from the context.
 language-model-only: true
-# The KV cache below holds 132791 tokens with 3 drafted tokens (1.03 times the context). Peak 21216 MiB of the server
-# and 23506 MiB in total (with the desktop, ~1 GiB free) with a 127524-token prompt. llama.cpp gives 262144 tokens on
-# the same GPU, but generates and processes prompts more slowly; config-qwen4-35b-a3b-262k.yaml gives 262144 tokens
-# too, ~27 % slower in generation (README.md).
+# The KV cache below holds 132791 tokens with 3 drafted tokens (1.03 times the context). Peak 21284 MiB of the server
+# and 22792 MiB in total (with the desktop, ~1.7 GiB free) with a 127524-token prompt (21216 MiB before the draft
+# vocabulary of 2026-12-09). llama.cpp gives 262144 tokens on the same GPU, but generates and processes prompts more
+# slowly; config-qwen4-35b-a3b-262k.yaml gives 262144 tokens too, ~35 % slower in generation (README.md).
 max-model-len: 129024
 # Set explicitly, so that the context does not depend on what else uses the GPU at startup. vLLM still checks at
 # startup that gpu-memory-utilization of the GPU memory is free.
@@ -37,10 +39,16 @@ mamba-ssm-cache-dtype: float16
 # CUDA graphs for decode only, with exactly the batch sizes of 1 request x (1 + 3 drafted tokens).
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4]}
 # The int4 experts run on Marlin, vLLM's default on sm_86 (no moe-backend): humming was as fast in generation and 6 %
-# slower in prompts; triton (no tuned config for the RTX 3090) three times slower.
+# slower in prompts; triton (no tuned config for the RTX 3090) three times slower. In decode, qwen4.patch routes them
+# with one kernel (moe_route.py) and computes the hyper-connections' mixing projections with two (hc_small_m.py).
+# The dense int4 projections and the int8 lm_head on humming instead of Marlin: edits +2 % (402 instead of 394 t/s),
+# the other tests +1-3 %, prompts the same, quality within the noise (README.md, Decode kernels). exllama needs FP16
+# activations and triton (W4A16) has no 8-bit lm_head on CUDA.
+linear-backend: humming
 # The model's MTP drafter (Qwen's updated head of 2026-12-07), sharing the target's embedding and lm_head
-# (qwen4.patch). 3 drafted tokens: chat 212 t/s, code context 226-231 t/s, edits 335 t/s; 2: 206, 203-209 and 292 t/s,
-# for 3993 fewer KV tokens (README.md, Draft length). With the original head, 2 were best (3: chat 192, edits 258).
+# (qwen4.patch). 3 drafted tokens (2026-12-08, before the decode kernels): chat 212 t/s, code context 226-231 t/s,
+# edits 335 t/s; 2: 206, 203-209 and 292 t/s, for 3993 fewer KV tokens (README.md, Draft length). With the original
+# head, 2 were best (3: chat 192, edits 258).
 speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
 enable-prefix-caching: true
 reasoning-parser: qwen4

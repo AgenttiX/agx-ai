@@ -49,6 +49,10 @@ services:
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
       # The layers whose routed experts the Radeon VII computes (rvii_experts/README.md), if not those of the config.
       QWEN4_RVII_LAYERS: ${QWEN4_RVII_LAYERS:-}
+      # The MTP drafter drafts from the 49152 most frequent tokens of draft_vocab.txt (in the image) instead of all
+      # 248320: 0.13 instead of 0.6 ms per drafted token, generation +10-17 %, the same output (the model verifies
+      # every token); empty for the whole vocabulary (README.md, Decode kernels).
+      QWEN4_DRAFT_VOCAB: ${QWEN4_DRAFT_VOCAB-/usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/draft_vocab.txt:49152}
       # Images and videos (the configurations without language-model-only): the vision tower on the Radeon VII (the
       # rvii-vision service below), or on the CPU if the service is not running (FP32, 32 threads); no VRAM of the
       # RTX 3090 either way (cpu_vision.py of ../agx_ai/vllm/hyperqwen, README.md). vLLM's Qwen3-VL video loader

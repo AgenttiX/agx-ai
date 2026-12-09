@@ -8,6 +8,7 @@ on:
       - "vllm-rtx3090-qwen4/Dockerfile"
       - "vllm-rtx3090-qwen4/*.patch"
       - "vllm-rtx3090-qwen4/Dockerfile.dockerignore"
+      - "vllm-rtx3090-qwen4/draft_vocab.txt"
       - "agx_ai/vllm/hyperqwen/cpu_vision.py"
       - ".github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml"
   workflow_dispatch:

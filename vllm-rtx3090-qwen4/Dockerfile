@@ -9,7 +9,9 @@
 #   UVA-offloaded weights, and experts offloaded with UVA stay in RAM after the Marlin repack,
 # - the vision tower outside the RTX 3090 (QWEN38_VISION_DEVICE=rvii: the Radeon VII's vision service, else the CPU;
 #   cpu_vision.py of ../agx_ai/vllm/hyperqwen), so that images and videos take no VRAM of the context,
-# and the Radeon VII expert worker's side (rvii.py in the patch) and the micro-batches of offload-overlap.
+# and the Radeon VII expert worker's side (rvii.py in the patch) and the micro-batches of offload-overlap, and decode
+# kernels for the RTX 3090: the hyper-connections' mixing projections and the MoE routing in fewer launches, and
+# drafting from the 32768 most frequent tokens of draft_vocab.txt (QWEN4_DRAFT_VOCAB, see README.md).
 # The base image is pinned by the digest of the qwen4 tag of 2026-12-04. Built by
 # ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml. The build context is the root of the repository
 # (Dockerfile.dockerignore), as cpu_vision.py is in agx_ai/vllm/hyperqwen; locally, from there:
@@ -17,7 +19,8 @@
 FROM vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
 
 COPY vllm-rtx3090-qwen4/qwen4.patch /tmp/qwen4.patch
-COPY agx_ai/vllm/hyperqwen/cpu_vision.py /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/
+COPY agx_ai/vllm/hyperqwen/cpu_vision.py vllm-rtx3090-qwen4/draft_vocab.txt \
+     /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/
 RUN cd /usr/local/lib/python3.14/dist-packages \
     && patch -p1 < /tmp/qwen4.patch \
     && rm /tmp/qwen4.patch \

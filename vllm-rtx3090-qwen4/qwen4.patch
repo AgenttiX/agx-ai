@@ -242,9 +242,128 @@
          # total_tokens counts this DP rank's tokens before SP sharding.
          output = buffer.new_empty((total_tokens, self._output_dim))
          self._finalize_prefetch(buffer, output)
+--- o/vllm/models/qwen4_exp/nvidia/draft_vocab.py	1970-01-01 02:00:00.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/draft_vocab.py	2026-12-09 02:30:11.011577601 +0200
+@@ -0,0 +1,110 @@
++# SPDX-License-Identifier: Apache-2.0
++"""agx-ai: the MTP drafter's logits over a subset of the vocabulary (QWEN4_DRAFT_VOCAB).
++
++The drafter picks each drafted token by the argmax of its logits (draft_sample_method greedy), and shares the
++target's lm_head: 248320 rows of int8 (0.5 GB), read once per drafted token, ~0.6 ms each on the RTX 3090, i.e.
++~15 % of a decode step with 3 drafted tokens. The target verifies every drafted token, so drafting from the most
++frequent tokens only does not change the output; a token outside the subset is just never drafted.
++
++The subset's rows of the checkpoint's int8 lm_head (compressed-tensors pack-quantized, symmetric, groups of 128)
++are read from the checkpoint once at load and kept as int8 with their scales (~64 MiB for 32768 tokens).
++``draft_logits`` computes them with a Triton GEMV and scatters them into full-vocabulary logits of -inf.
++"""
++
++import json
++import os
++from pathlib import Path
++
++import torch
++from safetensors import safe_open
++
++from vllm.logger import init_logger
++from vllm.triton_utils import tl, triton
++
++logger = init_logger(__name__)
++
++ENV = "QWEN4_DRAFT_VOCAB"
++
++
++@triton.jit
++def _draft_logits_kernel(
++    x_ptr, w_ptr, s_ptr, out_ptr, M, stride_x,
++    V: tl.constexpr, K: tl.constexpr, GROUP: tl.constexpr, BLOCK_V: tl.constexpr, STAGES: tl.constexpr,
++):
++    pid = tl.program_id(0)
++    rows = tl.arange(0, 16)
++    v = pid * BLOCK_V + tl.arange(0, BLOCK_V)
++    kk = tl.arange(0, GROUP)
++    acc = tl.zeros((16, BLOCK_V), tl.float32)
++    for g in tl.range(0, K // GROUP, num_stages=STAGES):
++        k = g * GROUP + kk
++        w = tl.load(w_ptr + v[:, None] * K + k[None, :], v[:, None] < V, other=0)
++        x = tl.load(x_ptr + rows[:, None] * stride_x + k[None, :], rows[:, None] < M, other=0.0)
++        part = tl.dot(x, tl.trans(w.to(x.dtype)))
++        s = tl.load(s_ptr + v * (K // GROUP) + g, v < V, other=0.0).to(tl.float32)
++        acc += part * s[None, :]
++    tl.store(out_ptr + rows[:, None] * V + v[None, :], acc, (rows[:, None] < M) & (v[None, :] < V))
++
++
++class DraftVocabHead:
++    """The int8 rows of the draft vocabulary and their indices in the full vocabulary."""
++
++    def __init__(self, model_dir: str, ids: torch.Tensor, vocab_size: int, device: torch.device) -> None:
++        index = json.loads((Path(model_dir) / "model.safetensors.index.json").read_text())["weight_map"]
++        shard = Path(model_dir) / index["lm_head.weight_packed"]
++        with safe_open(str(shard), framework="pt") as f:
++            packed = f.get_tensor("lm_head.weight_packed")
++            scale = f.get_tensor("lm_head.weight_scale")
++        rows = packed.shape[0]
++        if rows != vocab_size or packed.dtype != torch.int32:
++            raise ValueError(f"{ENV}: unexpected lm_head.weight_packed {tuple(packed.shape)} {packed.dtype}")
++        k = packed.shape[1] * 4
++        group = k // scale.shape[1]
++        ids = ids.to(torch.long)
++        # pack-quantized int8: 4 values per int32, little-endian, stored with an offset of 128.
++        w = (packed[ids].contiguous().view(torch.uint8).to(torch.int16) - 128).to(torch.int8)
++        self.weight = w.view(len(ids), k).to(device)
++        self.scale = scale[ids].to(device=device, dtype=torch.bfloat16).contiguous()
++        self.ids = ids.to(device)
++        self.vocab_size = vocab_size
++        self.k = k
++        self.group = group
++        logger.info("%s: drafting from %d of %d tokens (%.1f MiB of int8 rows, groups of %d)", ENV, len(ids),
++                    vocab_size, self.weight.numel() / 2**20, group)
++
++    def logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
++        m = hidden_states.shape[0]
++        if m > 16:
++            sub = torch.cat([self.logits_sub(hidden_states[i:i + 16]) for i in range(0, m, 16)])
++        else:
++            sub = self.logits_sub(hidden_states)
++        out = torch.full((m, self.vocab_size), float("-inf"), dtype=torch.float32, device=hidden_states.device)
++        out.index_copy_(1, self.ids, sub)
++        return out
++
++    def logits_sub(self, x: torch.Tensor, block_v: int = 64, stages: int = 3, num_warps: int = 4) -> torch.Tensor:
++        m = x.shape[0]
++        v = self.weight.shape[0]
++        out = torch.empty((m, v), dtype=torch.float32, device=x.device)
++        _draft_logits_kernel[(triton.cdiv(v, block_v),)](
++            x, self.weight, self.scale, out, m, x.stride(0),
++            V=v, K=self.k, GROUP=self.group, BLOCK_V=block_v, STAGES=stages, num_warps=num_warps,
++        )
++        return out
++
++
++def load_draft_vocab_head(model_dir: str, vocab_size: int, device: torch.device) -> DraftVocabHead | None:
++    """The head of QWEN4_DRAFT_VOCAB (a file of token ids, one per line, optionally ``:N`` for the first N), or
++    None."""
++    spec = os.environ.get(ENV, "")
++    if not spec:
++        return None
++    path, _, count = spec.partition(":")
++    ids = [int(line.split()[0]) for line in Path(path).read_text().splitlines() if line.strip()
++           and not line.startswith("#")]
++    if count:
++        ids = ids[:int(count)]
++    t = torch.tensor(sorted(set(ids)), dtype=torch.long)
++    if t.numel() == 0 or t[0] < 0 or t[-1] >= vocab_size:
++        raise ValueError(f"{ENV}: token ids out of range in {path}")
++    return DraftVocabHead(model_dir, t, vocab_size, device)
 --- o/vllm/models/qwen4_exp/nvidia/hyperconnection.py	2026-12-06 03:44:39.867073079 +0200
 +++ b/vllm/models/qwen4_exp/nvidia/hyperconnection.py	2026-12-06 03:44:40.033551668 +0200
-@@ -26,6 +26,7 @@
+@@ -22,10 +22,13 @@
+     )
+ """
+ 
++import os
++
+ import torch
  from torch import nn
  
  import vllm.envs as envs
@@ -252,7 +371,16 @@
  from vllm.model_executor.layers.linear import (
      MergedColumnParallelLinear,
      ReplicatedLinear,
-@@ -57,6 +58,16 @@
+@@ -38,6 +41,8 @@
+     HyperConnectionConfig,
+ )
+ from .ops.cute_dsl.hc_down_silu import MAX_FUSED_M, hc_down_silu
++from .ops.hc_small_m import MAX_M as HC_SMALL_MAX_M
++from .ops.hc_small_m import hc_mix_small_m, hc_small_m_init
+ from .ops.hc import (
+     SM100_DOWN_MIN_M,
+     BlockOutput,
+@@ -57,6 +62,16 @@
  )
  
  
@@ -269,7 +397,7 @@
  # ---------------------------------------------------------------------------
  # Gated-residual variant
  # ---------------------------------------------------------------------------
-@@ -103,9 +114,20 @@
+@@ -103,9 +118,20 @@
          )
  
          # -- vLLM Linear weights --------------------------------------------
@@ -291,7 +419,7 @@
          if use_combine:
              self.input_mix_weight_down_block_inject = MergedColumnParallelLinear(
                  self.hyper_hidden_size,
-@@ -113,19 +135,22 @@
+@@ -113,19 +139,22 @@
                  padding_size=self.pad_size,
                  bias=False,
                  params_dtype=config.params_dtype,
@@ -317,7 +445,7 @@
                  and hc_down_silu_sm100_supported(weight, self.hc_lowrank, self.hc_count)
              )
          else:
-@@ -135,7 +160,7 @@
+@@ -135,7 +164,7 @@
                  self.hc_lowrank,
                  bias=False,
                  params_dtype=config.params_dtype,
@@ -326,7 +454,7 @@
                  prefix=maybe_prefix(prefix, "input_mix_weight_down"),
                  return_bias=False,
              )
-@@ -144,12 +169,13 @@
+@@ -144,12 +173,13 @@
              self.hyper_hidden_size,
              bias=False,
              params_dtype=config.params_dtype,
@@ -343,16 +471,34 @@
          self._use_hc_up_gate_mix_small_m = not batch_invariant and (
              hc_up_gate_mix_small_m_supported(w_up, self.hc_count)
          )
-@@ -162,7 +188,7 @@
+@@ -162,7 +192,25 @@
          self._sm100_down_min_m = SM100_DOWN_MIN_M.get(
              (self.hidden_size, self.hc_lowrank), 9
          )
 -        if self._use_hc_up_gate_mix_small_m and (
++        # agx-ai: both projections in two Triton launches for decode below sm_90, which has no CuTe DSL kernels
++        # (ops/hc_small_m.py); QWEN4_HC_SMALL_M=0 keeps cuBLAS.
++        w_down = (
++            getattr(self.input_mix_weight_down_block_inject, "weight", None) if use_combine else None
++        )
++        self._use_hc_small_m = (
++            os.environ.get("QWEN4_HC_SMALL_M", "1") != "0"
++            and not envs.VLLM_BATCH_INVARIANT
++            and w_down is not None
++            and w_up is not None
++            and w_down.dtype in (torch.bfloat16, torch.float16)
++            and w_up.dtype == w_down.dtype
++            and self.hc_count == 4
++            and current_platform.is_cuda()
++            and not current_platform.has_device_capability(90)
++        )
++        if self._use_hc_small_m:
++            hc_small_m_init()
 +        if w_up is not None and self._use_hc_up_gate_mix_small_m and (
              current_platform.is_device_capability_family(100)
              or current_platform.is_device_capability(90)
          ):
-@@ -214,9 +240,10 @@
+@@ -214,9 +262,10 @@
      def _up_gate_mix(self, lowrank: torch.Tensor, xn: torch.Tensor) -> torch.Tensor:
          """Up projection, sigmoid gate and gated mean over the HC streams."""
          num_tokens = xn.shape[0]
@@ -365,6 +511,51 @@
          sm100 = current_platform.is_device_capability_family(100)
          sm90 = current_platform.is_device_capability(90)
  
+@@ -239,6 +288,24 @@
+         gate = self.input_mix_weight_up(lowrank)  # [M, D]
+         return hc_gate_mix(xn, gate, self.hc_count)
+ 
++    def _mix_small_m(self, xn: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | None:
++        """agx-ai: (block input, injection) from ops/hc_small_m.py, or None if it does not apply."""
++        if (
++            not self._use_hc_small_m
++            or xn.shape[0] > HC_SMALL_MAX_M
++            # LoRA wraps the modules after __init__; its delta must not be skipped.
++            or not isinstance(self.input_mix_weight_up, ReplicatedLinear)
++            or not isinstance(self.input_mix_weight_down_block_inject, MergedColumnParallelLinear)
++        ):
++            return None
++        return hc_mix_small_m(
++            xn,
++            self.input_mix_weight_down_block_inject.weight,
++            self.input_mix_weight_up.weight,
++            self.hc_lowrank,
++            self.hc_count,
++        )
++
+     def mix(
+         self, hidden_states: torch.Tensor
+     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+@@ -248,6 +315,9 @@
+             self.config.rms_norm_eps,
+             self.hc_count,
+         )
++        small = self._mix_small_m(xn)
++        if small is not None:
++            return hidden_states, small[0], small[1]
+ 
+         lowrank, injection = self._down_and_inject(xn)
+         block_input = self._up_gate_mix(lowrank, xn)
+@@ -275,6 +345,9 @@
+             self.config.rms_norm_eps,
+             self.hc_count,
+         )
++        small = self._mix_small_m(xn)
++        if small is not None:
++            return hidden_states, small[0], small[1]
+ 
+         lowrank, injection = self._down_and_inject(xn)
+         block_input = self._up_gate_mix(lowrank, xn)
 --- o/vllm/models/qwen4_exp/nvidia/model.py	2026-12-06 03:44:39.870073143 +0200
 +++ b/vllm/models/qwen4_exp/nvidia/model.py	2026-12-06 03:45:00.201091797 +0200
 @@ -5,6 +5,8 @@
@@ -376,16 +567,18 @@
  import torch
  from torch import nn
  from transformers import Qwen4ExpConfig, Qwen4ExpTextConfig
-@@ -98,6 +100,8 @@
+@@ -98,6 +100,10 @@
  from .ops.cute_dsl.hc_down_silu import request_hc_down_silu_warmup
  from .ple_layer import Qwen4ExpPLELayer
  from .qsa import Qwen4ExpQSAAttention
 +from . import rvii
++from .moe_decode import MoeDecode, maybe_moe_decode
++from .ops.moe_route import MAX_M as MOE_DECODE_MAX_M
 +from .cpu_vision import CpuVisionTower, cpu_vision_enabled
  
  # Transformers v5.18 renamed `qwen_sparse_attention` to `indexed_attention`
  # TODO: Delete qwen_... once Transformers 5.18.0 is the minimum required version.
-@@ -206,6 +210,13 @@
+@@ -206,6 +212,17 @@
              self.experts.moe_config.skip_final_all_reduce = False
          config = vllm_config.model_config.hf_text_config
          self.n_shared_experts = int(config.shared_expert_intermediate_size > 0)
@@ -396,10 +589,14 @@
 +                raise ValueError("qwen4_rvii: needs TP 1 and a shared expert outside the fused MoE")
 +            self._rvii_name = prefix
 +            rvii.register(prefix, self)
++        # agx-ai: the decode path of moe_decode.py, set up at the first eager call with few enough tokens.
++        self._moe_prefix = prefix
++        self._moe_decode: MoeDecode | None = None
++        self._moe_decode_tried = False
  
      def _run_shared_expert_outside_moe(self, vllm_config: VllmConfig) -> bool:
          # TP1 only: at larger TP the MoE runner all-reduces the routed and
-@@ -216,7 +227,12 @@
+@@ -216,13 +233,25 @@
              and not self.is_sequence_parallel
              and vllm_config.parallel_config.data_parallel_size == 1
              # One event pair; the MoE runner keeps one per DBO ubatch.
@@ -413,19 +610,35 @@
              and not is_hc_sequence_parallel_enabled(vllm_config)
              and vllm_config.model_config.hf_text_config.shared_expert_intermediate_size
              > 0
-@@ -254,7 +270,10 @@
+         )
+         return self.defer_shared_add
+ 
++    def _use_moe_decode(self, x: torch.Tensor) -> bool:
++        """agx-ai: whether moe_decode.py computes the routed experts of these few tokens."""
++        if not self._moe_decode_tried and not torch.cuda.is_current_stream_capturing():
++            self._moe_decode_tried = True
++            self._moe_decode = maybe_moe_decode(self.experts, x, self._moe_prefix)
++        return self._moe_decode is not None
++
+     def _ungated_shared_expert(
+         self, x: torch.Tensor
+     ) -> tuple[torch.Tensor, torch.Tensor]:
+@@ -254,7 +283,13 @@
                  output_ready.record(stream)
          else:
              shared, shared_gate = self._ungated_shared_expert(hidden_states)
 -        routed = self.experts(hidden_states=hidden_states, router_logits=hidden_states)
 +        if self.rvii_layer is not None:
 +            routed = torch.ops.vllm.qwen4_rvii_moe(hidden_states, self._rvii_name)
++        elif hidden_states.shape[0] <= MOE_DECODE_MAX_M and self._use_moe_decode(hidden_states):
++            assert self._moe_decode is not None
++            routed = self._moe_decode(hidden_states)
 +        else:
 +            routed = self.experts(hidden_states=hidden_states, router_logits=hidden_states)
          if stream is not None:
              output_ready.wait(main)
          return GatedSharedMoEOutput(routed, shared, shared_gate)
-@@ -528,6 +547,12 @@
+@@ -528,6 +563,12 @@
              self.embed_tokens = VocabParallelEmbedding(
                  self.vocab_size, config.hidden_size
              )
@@ -438,7 +651,7 @@
          else:
              self.embed_tokens = PPMissingLayer()
  
-@@ -754,8 +779,13 @@
+@@ -754,8 +795,13 @@
              # Capture the pre-final-mixer multi-stream hidden state
              # [T, hc_count*H] for the MTP drafter (zero extra compute:
              # this tensor is needed by the final mixer regardless).
@@ -453,7 +666,7 @@
          return sample_hidden_states
  
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
-@@ -846,9 +876,11 @@
+@@ -846,9 +892,11 @@
          )
          self.lm_head: ParallelLMHead | PPMissingLayer
          if get_pp_group().is_last_rank:
@@ -465,7 +678,7 @@
                  prefix=maybe_prefix(prefix, "lm_head"),
              )
          else:
-@@ -1113,13 +1145,22 @@
+@@ -1113,13 +1161,22 @@
              self._tokenizer = cached_tokenizer_from_config(vllm_config.model_config)
  
              with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -495,7 +708,7 @@
  
          self.use_deepstack = (
              not self.language_model_only
-@@ -1245,6 +1286,13 @@
+@@ -1245,6 +1302,13 @@
          return hidden_states
  
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
@@ -553,9 +766,159 @@
 +
  
  __all__ = ["Qwen4ExpModelState"]
+--- o/vllm/models/qwen4_exp/nvidia/moe_decode.py	1970-01-01 02:00:00.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/moe_decode.py	2026-12-09 02:30:11.011551171 +0200
+@@ -0,0 +1,139 @@
++# SPDX-License-Identifier: Apache-2.0
++"""agx-ai: the routed experts of a decode step with the routing of ops/moe_route.py (Marlin experts, sm_80/sm_86).
++
++vLLM's MoE runner routes with five kernels (router GEMM, its split-K reduction, softmax/top-k, and the two kernels of
++moe_align_block_size), ~19 us per layer and step on the RTX 3090; ``moe_route`` does it in one launch, and the
++experts run with vLLM's own ``_fused_marlin_moe`` on the layer's Marlin weights. For 1-16 tokens only; prefill keeps
++the runner. The path is set up on the first eager call (after the Marlin repack) if the layer is plain softmax top-k
++routing to Marlin experts without an expert map, LoRA or routed scaling, and checked there against the runner's
++output; otherwise, or with QWEN4_MOE_ROUTE=0, the runner is used.
++"""
++
++import os
++
++import torch
++
++from vllm.logger import init_logger
++from vllm.model_executor.layers.fused_moe.experts.marlin_moe import _fused_marlin_moe, fused_marlin_moe
++from vllm.scalar_type import ScalarType
++
++from .ops.moe_route import MAX_M, moe_route, moe_route_init
++
++logger = init_logger(__name__)
++
++ENABLED = os.environ.get("QWEN4_MOE_ROUTE", "1") != "0"
++# fused_marlin_moe's block size for M * top_k / E / block < 0.9 (all decode sizes here).
++BLOCK_M = 8
++
++
++class MoeDecode:
++    def __init__(self, runner: torch.nn.Module) -> None:
++        router = runner.router
++        experts = runner.routed_experts
++        method = experts.quant_method
++        kernel = getattr(method, "moe_kernel", None)
++        fe = getattr(kernel, "fused_experts", None)
++        gate = getattr(runner, "gate", None)
++        weight = getattr(gate, "weight", None)
++        reasons = []
++        if type(fe).__name__ != "MarlinExperts":
++            reasons.append(f"experts {type(fe).__name__}")
++        if getattr(method, "is_monolithic", True):
++            reasons.append("monolithic")
++        if type(router).__name__ != "FusedTopKRouter" or getattr(router, "scoring_func", None) != "softmax":
++            reasons.append(f"router {type(router).__name__} {getattr(router, 'scoring_func', None)}")
++        if getattr(runner, "routed_scaling_factor", 1.0) != 1.0:
++            reasons.append("routed scaling")
++        if runner.routed_input_transform is not None or runner.routed_output_transform is not None:
++            reasons.append("routed transforms")
++        if getattr(experts, "apply_router_weight_on_input", False):
++            reasons.append("router weight on input")
++        if getattr(experts, "expert_map", None) is not None:
++            reasons.append("expert map")
++        if getattr(fe, "_lora_context", None) is not None:
++            reasons.append("LoRA")
++        if weight is None or weight.dtype not in (torch.bfloat16, torch.float16) or weight.dim() != 2:
++            reasons.append("gate weight")
++        if reasons:
++            raise ValueError(", ".join(reasons))
++        self.runner = runner
++        self.fe = fe
++        self.experts = experts
++        self.gate_weight = weight.contiguous()
++        self.top_k = router.top_k
++        self.renormalize = bool(router.renormalize)
++        self.num_experts = weight.shape[0]
++        self.quant_type = ScalarType.from_id(fe.quant_type_id)
++        self.round_logits = False
++        moe_route_init(self.num_experts)
++
++    def __call__(self, x: torch.Tensor) -> torch.Tensor:
++        m, k = x.shape
++        fe = self.fe
++        topk_w, topk_ids, sorted_ids, expert_ids, ntpp = moe_route(
++            x, self.gate_weight, self.top_k, self.renormalize, BLOCK_M, self.round_logits)
++        out = _fused_marlin_moe(
++            hidden_states=x,
++            w1=self.experts.w13_weight,
++            w2=self.experts.w2_weight,
++            bias1=fe.w1_bias,
++            bias2=fe.w2_bias,
++            w1_scale=fe.w1_scale,
++            w2_scale=fe.w2_scale,
++            topk_weights=topk_w,
++            num_topk=self.top_k,
++            quant_type=self.quant_type,
++            apply_router_weight_on_input=False,
++            expert_map=None,
++            block_size_m=BLOCK_M,
++            sorted_token_ids=sorted_ids,
++            expert_ids=expert_ids,
++            num_tokens_post_padded=ntpp,
++            activation=self.experts.activation,
++            activation_func=fe.activation,
++            activation_config=getattr(fe, "activation_config", None),
++            topk_ids=topk_ids,
++            global_scale1=fe.g1_alphas,
++            global_scale2=fe.g2_alphas,
++            w1_zeros=fe.w1_zp,
++            w2_zeros=fe.w2_zp,
++        ).view(m, self.top_k, k)
++        return out.sum(dim=1)
++
++
++def maybe_moe_decode(runner: torch.nn.Module, x: torch.Tensor, prefix: str) -> "MoeDecode | None":
++    """The decode path of ``runner`` set up and checked on ``x`` (an eager call), or None."""
++    if not ENABLED or torch.cuda.is_current_stream_capturing() or x.shape[0] == 0 or x.shape[0] > MAX_M:
++        return None
++    try:
++        path = MoeDecode(runner)
++    except (AttributeError, ValueError) as e:
++        logger.info_once("QWEN4_MOE_ROUTE: not used (%s)", e)
++        return None
++    # Checked on random hidden states of 16 tokens (the warmup runs may feed zeros, which would check nothing), in
++    # two parts, as near-ties of the 8th and 9th expert may fall either way with another summation order: the routing
++    # against the runner's router, and the experts against vLLM's fused_marlin_moe with the same routing.
++    gen = torch.Generator(device=x.device).manual_seed(0)
++    xt = torch.randn((MAX_M, x.shape[1]), generator=gen, device=x.device, dtype=torch.float32).to(x.dtype)
++    logits, _ = runner.gate(xt)
++    path.round_logits = logits.dtype != torch.float32
++    ref_w, ref_ids = runner.router.select_experts(hidden_states=xt, router_logits=logits)
++    tw, tid, *_ = moe_route(xt, path.gate_weight, path.top_k, path.renormalize, BLOCK_M, path.round_logits)
++    same = (tid.sort(dim=1).values == ref_ids.to(torch.int32).sort(dim=1).values).all(dim=1)
++    werr = (tw - ref_w.float())[same].abs().max().item() if bool(same.any()) else 1.0
++    fe = path.fe
++    ref = fused_marlin_moe(
++        xt, path.experts.w13_weight, path.experts.w2_weight, fe.w1_bias, fe.w2_bias, fe.w1_scale, fe.w2_scale,
++        tw, tid, fe.quant_type_id, activation=path.experts.activation, activation_func=fe.activation,
++        global_scale1=fe.g1_alphas, global_scale2=fe.g2_alphas, w1_zeros=fe.w1_zp, w2_zeros=fe.w2_zp,
++        activation_config=getattr(fe, "activation_config", None))
++    y = path(xt)
++    err = ((y.float() - ref.float()).abs().max() / ref.float().abs().max().clamp_min(1e-30)).item()
++    n_same = int(same.sum().item())
++    if n_same < MAX_M - 2 or not werr < 1e-2 or not err < 1e-2:
++        logger.warning("QWEN4_MOE_ROUTE: %s: routing of %d/%d tokens as the runner's (weights within %.1e), experts "
++                       "within %.2e of fused_marlin_moe: not used", prefix, n_same, MAX_M, werr, err)
++        return None
++    logger.info("QWEN4_MOE_ROUTE: %s: routing of %d/%d tokens as the runner's (weights within %.1e, router logits "
++                "%s), experts within %.2e of fused_marlin_moe", prefix, n_same, MAX_M, werr, logits.dtype, err)
++    return path
 --- o/vllm/models/qwen4_exp/nvidia/mtp.py	2026-12-06 03:44:39.876073272 +0200
 +++ b/vllm/models/qwen4_exp/nvidia/mtp.py	2026-12-06 03:44:40.033886113 +0200
-@@ -200,7 +200,10 @@
+@@ -51,6 +51,7 @@
+ from vllm.sequence import IntermediateTensors
+ 
+ from ..common.hyperconnection import is_hc_sequence_parallel_enabled
++from .draft_vocab import load_draft_vocab_head
+ from .hyperconnection import GatedResidual, HyperConnectionConfig
+ from .low_latency_gemm import enable_qwen4_exp_low_latency_gemm
+ from .model import (
+@@ -200,7 +201,10 @@
          self.hidden_size = config.hidden_size
          self.hc_count = config.hc_count
  
@@ -567,7 +930,7 @@
          draft_vllm_config = _make_draft_vllm_config(
              vllm_config,
              self.mtp_start_layer_idx,
-@@ -434,6 +437,10 @@
+@@ -434,6 +438,10 @@
  
  
  class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts):
@@ -578,7 +941,7 @@
      packed_modules_mapping = {
          "qkv_proj": ["q_proj", "k_proj", "v_proj"],
          "gate_up_proj": ["gate_proj", "up_proj"],
-@@ -461,11 +468,13 @@
+@@ -461,13 +469,17 @@
          if config.tie_word_embeddings:
              self.lm_head = self.model.embed_tokens
          else:
@@ -596,8 +959,20 @@
 +                )
  
          self.logits_processor = LogitsProcessor(config.vocab_size)
++        # agx-ai: drafting from a subset of the vocabulary (QWEN4_DRAFT_VOCAB, draft_vocab.py), loaded with the weights.
++        self.draft_vocab_head = None
          self.make_empty_intermediate_tensors = (
-@@ -504,6 +513,9 @@
+             self.model.make_empty_intermediate_tensors
+         )
+@@ -498,12 +510,17 @@
+     def compute_logits(
+         self, hidden_states: torch.Tensor, spec_step_idx: int = 0
+     ) -> torch.Tensor | None:
++        if self.draft_vocab_head is not None:
++            return self.draft_vocab_head.logits(hidden_states)
+         return self.logits_processor(self.lm_head, hidden_states)
+ 
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
          def remap_weight_names():
              for name, weight in weights:
                  remapped_name = _remap_mtp_weight_name(name)
@@ -607,6 +982,21 @@
                  if remapped_name is not None:
                      yield remapped_name, weight
  
+@@ -514,7 +531,13 @@
+             self,
+             ignore_unexpected_suffixes=_QWEN4_EXP_IGNORED_MISSING_SUFFIXES.copy(),
+         )
+-        return loader.load_weights(remap_weight_names(), mapper=mapper)
++        loaded = loader.load_weights(remap_weight_names(), mapper=mapper)
++        self.draft_vocab_head = load_draft_vocab_head(
++            self.vllm_config.model_config.model,
++            self.config.vocab_size,
++            torch.device("cuda", torch.cuda.current_device()),
++        )
++        return loaded
+ 
+ 
+ __all__ = ["Qwen4ExpMTP", "Qwen4ExpMultiTokenPredictor"]
 --- o/vllm/models/qwen4_exp/nvidia/ngram_embedding.py	2026-12-06 03:44:39.879866464 +0200
 +++ b/vllm/models/qwen4_exp/nvidia/ngram_embedding.py	2026-12-06 03:44:40.033988968 +0200
 @@ -661,11 +661,15 @@
@@ -626,6 +1016,281 @@
          )
          embedding.start_prefetch(ngram_ids)
  
+--- o/vllm/models/qwen4_exp/nvidia/ops/hc_small_m.py	1970-01-01 02:00:00.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/ops/hc_small_m.py	2026-12-09 02:30:11.015273125 +0200
+@@ -0,0 +1,134 @@
++# SPDX-License-Identifier: Apache-2.0
++"""agx-ai: the mixing projections of the hyper-connections for small batches (decode) on GPUs without the CuTe DSL
++kernels (sm_80/sm_86).
++
++With 1-16 tokens, cuBLAS takes 5 launches and ~20 us per mix on the RTX 3090 (the down projection 8192 -> 260 with
++split-K, its reduction, the SiLU, the up projection 256 -> 8192 and the gate mix), reading the 8.6 MB of BF16 weights
++at ~45 % of the memory bandwidth, 80 mixes per forward. Here two launches, ~15.5 us:
++
++1. ``_down_kernel``: the down projection (and injection) in split-K slices with FP32 partial sums; the last split
++   of each column block to finish (an atomic counter per block, which it resets for the next call) adds them up in a
++   fixed order (deterministic), rounds them to the weight dtype as F.linear does, and writes SiLU(x / HC) rounded as
++   hc_silu does, and the injection logits.
++2. ``_up_gate_mix_kernel``: the up projection, the gate rounded as F.linear's output, its sigmoid, and the mean of the
++   gated streams (as hc_gate_mix).
++"""
++
++import torch
++
++from vllm.triton_utils import tl, triton
++
++MAX_M = 16
++
++
++@triton.jit
++def _down_kernel(
++    x_ptr, w_ptr, part_ptr, lr_ptr, inj_ptr, count_ptr, M, stride_x, stride_w,
++    N: tl.constexpr, K: tl.constexpr, RANK: tl.constexpr, HC: tl.constexpr, SPLIT: tl.constexpr,
++    BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr, STAGES: tl.constexpr,
++):
++    K_PER_SPLIT: tl.constexpr = K // SPLIT
++    pid_n = tl.program_id(0)
++    split = tl.program_id(1)
++    rows = tl.arange(0, 16)
++    rmask = rows[:, None] < M
++    cols = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
++    kk = tl.arange(0, BLOCK_K)
++    acc = tl.zeros((16, BLOCK_N), tl.float32)
++    for kb in tl.range(0, K_PER_SPLIT // BLOCK_K, num_stages=STAGES):
++        k = split * K_PER_SPLIT + kb * BLOCK_K + kk
++        w = tl.load(w_ptr + cols[:, None] * stride_w + k[None, :], cols[:, None] < N, other=0.0)
++        x = tl.load(x_ptr + rows[:, None] * stride_x + k[None, :], rmask, other=0.0)
++        acc = tl.dot(x, tl.trans(w), acc)
++    tl.store(part_ptr + (split * 16 + rows[:, None]) * N + cols[None, :], acc, rmask & (cols[None, :] < N))
++    # The last split of each column block adds up its partials.
++    done = tl.atomic_add(count_ptr + pid_n, 1, sem="acq_rel")
++    if done == SPLIT - 1:
++        cmask = rmask & (cols[None, :] < N)
++        s = tl.zeros((16, BLOCK_N), tl.float32)
++        for i in tl.static_range(SPLIT):
++            s += tl.load(part_ptr + (i * 16 + rows[:, None]) * N + cols[None, :], cmask, other=0.0,
++                         cache_modifier=".cg")
++        dt = lr_ptr.dtype.element_ty
++        s = s.to(dt).to(tl.float32)
++        y = s / HC
++        y = y * tl.sigmoid(y)
++        tl.store(lr_ptr + rows[:, None] * RANK + cols[None, :], y.to(dt), rmask & (cols[None, :] < RANK))
++        ic = cols - RANK
++        tl.store(inj_ptr + rows[:, None] * HC + ic[None, :], s.to(dt),
++                 rmask & (ic[None, :] >= 0) & (ic[None, :] < HC))
++        tl.atomic_xchg(count_ptr + pid_n, 0)
++
++
++@triton.jit
++def _up_gate_mix_kernel(
++    lr_ptr, wu_ptr, xn_ptr, out_ptr, M, stride_wu, stride_xn,
++    RANK: tl.constexpr, HIDDEN: tl.constexpr, BLOCK_H: tl.constexpr, BLOCK_K: tl.constexpr,
++):
++    # Four HC streams (checked by the caller).
++    HC: tl.constexpr = 4
++    pid = tl.program_id(0)
++    rows = tl.arange(0, 16)
++    rmask = rows[:, None] < M
++    dt = wu_ptr.dtype.element_ty
++    h = pid * BLOCK_H + tl.arange(0, BLOCK_H)
++    a0 = tl.zeros((16, BLOCK_H), tl.float32)
++    a1 = tl.zeros((16, BLOCK_H), tl.float32)
++    a2 = tl.zeros((16, BLOCK_H), tl.float32)
++    a3 = tl.zeros((16, BLOCK_H), tl.float32)
++    for kb in tl.static_range(RANK // BLOCK_K):
++        kc = kb * BLOCK_K + tl.arange(0, BLOCK_K)
++        lr = tl.load(lr_ptr + rows[:, None] * RANK + kc[None, :], rmask, other=0.0)
++        w0 = tl.load(wu_ptr + (0 * HIDDEN + h)[:, None] * stride_wu + kc[None, :])
++        w1 = tl.load(wu_ptr + (1 * HIDDEN + h)[:, None] * stride_wu + kc[None, :])
++        w2 = tl.load(wu_ptr + (2 * HIDDEN + h)[:, None] * stride_wu + kc[None, :])
++        w3 = tl.load(wu_ptr + (3 * HIDDEN + h)[:, None] * stride_wu + kc[None, :])
++        a0 = tl.dot(lr, tl.trans(w0), a0)
++        a1 = tl.dot(lr, tl.trans(w1), a1)
++        a2 = tl.dot(lr, tl.trans(w2), a2)
++        a3 = tl.dot(lr, tl.trans(w3), a3)
++    xo = xn_ptr + rows[:, None] * stride_xn + h[None, :]
++    mixed = tl.sigmoid(a0.to(dt).to(tl.float32)) * tl.load(xo, rmask, other=0.0).to(tl.float32)
++    mixed += tl.sigmoid(a1.to(dt).to(tl.float32)) * tl.load(xo + HIDDEN, rmask, other=0.0).to(tl.float32)
++    mixed += tl.sigmoid(a2.to(dt).to(tl.float32)) * tl.load(xo + 2 * HIDDEN, rmask, other=0.0).to(tl.float32)
++    mixed += tl.sigmoid(a3.to(dt).to(tl.float32)) * tl.load(xo + 3 * HIDDEN, rmask, other=0.0).to(tl.float32)
++    tl.store(out_ptr + rows[:, None] * HIDDEN + h[None, :], mixed / HC, rmask)
++
++
++_counters: dict[torch.device, torch.Tensor] = {}
++
++
++def hc_small_m_init() -> None:
++    """Allocates the counters of the current device outside CUDA graph capture (the last program of each column
++    block resets its counter to zero)."""
++    dev = torch.device("cuda", torch.cuda.current_device())
++    if dev not in _counters:
++        _counters[dev] = torch.zeros(64, dtype=torch.int32, device=dev)
++
++
++def hc_mix_small_m(xn: torch.Tensor, w_down: torch.Tensor, w_up: torch.Tensor, rank: int, hc_count: int,
++                   split: int = 8, block_n: int = 16, block_k: int = 64, stages: int = 4, num_warps_down: int = 2,
++                   block_h: int = 32, block_k_up: int = 256, num_warps_up: int = 4):
++    """(block_input, injection) of a mix of ``xn`` [M <= 16, HC * H] with ``w_down`` [rank + HC + padding, HC * H]
++    and ``w_up`` [HC * H, rank]."""
++    m, k = xn.shape
++    assert hc_count == 4 and m <= MAX_M and xn.stride(1) == 1
++    n_down = w_down.shape[0]
++    assert triton.cdiv(n_down, block_n) <= 64
++    hidden = k // hc_count
++    dev = xn.device
++    count = _counters[dev]
++    part = torch.empty((split, 16, n_down), dtype=torch.float32, device=dev)
++    lowrank = torch.empty((m, rank), dtype=xn.dtype, device=dev)
++    inj = torch.empty((m, hc_count), dtype=xn.dtype, device=dev)
++    _down_kernel[(triton.cdiv(n_down, block_n), split)](
++        xn, w_down, part, lowrank, inj, count, m, xn.stride(0), w_down.stride(0),
++        N=n_down, K=k, RANK=rank, HC=hc_count, SPLIT=split, BLOCK_N=block_n, BLOCK_K=block_k, STAGES=stages,
++        num_warps=num_warps_down,
++    )
++    out = xn.new_empty((m, hidden))
++    _up_gate_mix_kernel[(hidden // block_h,)](
++        lowrank, w_up, xn, out, m, w_up.stride(0), xn.stride(0),
++        RANK=rank, HIDDEN=hidden, BLOCK_H=block_h, BLOCK_K=block_k_up, num_warps=num_warps_up,
++    )
++    return out, inj
+--- o/vllm/models/qwen4_exp/nvidia/ops/moe_route.py	1970-01-01 02:00:00.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/ops/moe_route.py	2026-12-09 02:30:11.015303032 +0200
+@@ -0,0 +1,135 @@
++# SPDX-License-Identifier: Apache-2.0
++"""agx-ai: the MoE routing of a decode step in one launch (sm_80/sm_86, Marlin experts).
++
++For 1-16 tokens, vLLM's routing takes five kernels and ~19 us per layer on the RTX 3090, all on the critical path
++of the MoE (the shared expert runs beside it): the router GEMM 2048 -> 256 (split-K and its reduction), the softmax
++and top-k, and moe_align_block_size's two kernels for Marlin's blocks. ``moe_route`` does it in one launch: the
++router GEMV in split-K slices with FP32 partials; the last program to finish (an atomic counter, reset for the next
++call) adds them up in a fixed order, rounds the logits to the router's output dtype if asked, and computes the
++softmax, the top-k (ties to the lower expert index), the renormalized weights, and the sorted token ids, block
++experts and padded count of moe_align_block_size (block size ``BS``), on rows of a power of two >= M only.
++"""
++
++import torch
++
++from vllm.triton_utils import tl, triton
++
++MAX_M = 16
++
++
++@triton.jit
++def _moe_route_kernel(
++    x_ptr, w_ptr, part_ptr, count_ptr, offs_ptr, topk_w_ptr, topk_ids_ptr, sorted_ptr, expert_ids_ptr, ntpp_ptr,
++    M, stride_x, n_sorted, n_blocks,
++    E: tl.constexpr, K: tl.constexpr, TOPK: tl.constexpr, SPLIT: tl.constexpr, BLOCK_E: tl.constexpr,
++    BLOCK_K: tl.constexpr, BS: tl.constexpr, RENORM: tl.constexpr, ROUND_LOGITS: tl.constexpr,
++    MAX_SORTED: tl.constexpr, MP: tl.constexpr,
++    MAX_BLOCKS: tl.constexpr,
++):
++    K_PER_SPLIT: tl.constexpr = K // SPLIT
++    pid_e = tl.program_id(0)
++    split = tl.program_id(1)
++    rows = tl.arange(0, 16)
++    rmask = rows[:, None] < M
++    cols = pid_e * BLOCK_E + tl.arange(0, BLOCK_E)
++    kk = tl.arange(0, BLOCK_K)
++    acc = tl.zeros((16, BLOCK_E), tl.float32)
++    for kb in tl.range(0, K_PER_SPLIT // BLOCK_K, num_stages=2):
++        k = split * K_PER_SPLIT + kb * BLOCK_K + kk
++        w = tl.load(w_ptr + cols[:, None] * K + k[None, :])
++        x = tl.load(x_ptr + rows[:, None] * stride_x + k[None, :], rmask, other=0.0)
++        acc = tl.dot(x, tl.trans(w), acc)
++    tl.store(part_ptr + (split * 16 + rows[:, None]) * E + cols[None, :], acc, rmask)
++    total = tl.num_programs(0) * tl.num_programs(1)
++    done = tl.atomic_add(count_ptr, 1, sem="acq_rel")
++    if done == total - 1:
++        # The tail on MP (a power of two >= M) rows only.
++        r = tl.arange(0, MP)
++        tmask = r[:, None] < M
++        e = tl.arange(0, E)
++        logits = tl.zeros((MP, E), tl.float32)
++        for i in tl.static_range(SPLIT):
++            logits += tl.load(part_ptr + (i * 16 + r[:, None]) * E + e[None, :], tmask, other=0.0,
++                              cache_modifier=".cg")
++        if ROUND_LOGITS:
++            # As the router's GEMM with an output in the weight dtype.
++            logits = logits.to(w_ptr.dtype.element_ty).to(tl.float32)
++        mx = tl.max(logits, axis=1)
++        p = tl.exp(logits - mx[:, None])
++        p = p / tl.sum(p, axis=1)[:, None]
++        kc = tl.arange(0, TOPK)
++        tw = tl.zeros((MP, TOPK), tl.float32)
++        tid = tl.zeros((MP, TOPK), tl.int32)
++        for j in tl.static_range(TOPK):
++            best = tl.max(p, axis=1)
++            # The lowest expert index among equal probabilities.
++            idx = tl.min(tl.where(p == best[:, None], e[None, :], E), axis=1)
++            tw = tl.where(kc[None, :] == j, best[:, None], tw)
++            tid = tl.where(kc[None, :] == j, idx[:, None], tid)
++            p = tl.where(e[None, :] == idx[:, None], -1.0, p)
++        if RENORM:
++            tw = tw / tl.sum(tw, axis=1)[:, None]
++        tl.store(topk_w_ptr + r[:, None] * TOPK + kc[None, :], tw, tmask)
++        tl.store(topk_ids_ptr + r[:, None] * TOPK + kc[None, :], tid, tmask)
++        # moe_align_block_size: the routes (token * TOPK + k) sorted by expert, each expert's segment padded to a
++        # multiple of BS with the sentinel M * TOPK; the expert of each block (-1 after the last); the padded total.
++        P: tl.constexpr = MP * TOPK
++        numel = M * TOPK
++        pi = tl.arange(0, P)
++        pe = tl.reshape(tl.where(tmask, tid, E), (P,))
++        valid = pi < numel
++        cnt = tl.sum((pe[:, None] == e[None, :]).to(tl.int32), axis=0)
++        padded = (cnt + BS - 1) // BS * BS
++        offs = tl.cumsum(padded, axis=0) - padded
++        tl.store(offs_ptr + e, offs)
++        s = tl.arange(0, MAX_SORTED)
++        tl.store(sorted_ptr + s, tl.zeros((MAX_SORTED,), tl.int32) + numel, s < n_sorted)
++        b = tl.arange(0, MAX_BLOCKS)
++        tl.store(expert_ids_ptr + b, tl.zeros((MAX_BLOCKS,), tl.int32) - 1, b < n_blocks)
++        tl.store(ntpp_ptr, tl.sum(padded, axis=0))
++        tl.debug_barrier()
++        rank = tl.sum(((pe[None, :] == pe[:, None]) & (pi[None, :] < pi[:, None])).to(tl.int32), axis=1)
++        pos = tl.load(offs_ptr + pe, valid, other=0) + rank
++        tl.store(sorted_ptr + pos, pi, valid)
++        tl.store(expert_ids_ptr + pos // BS, pe, valid)
++        tl.atomic_xchg(count_ptr, 0)
++
++
++_scratch: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = {}
++
++
++def moe_route_init(num_experts: int) -> None:
++    """Allocates the counter and the expert offsets of the current device outside CUDA graph capture."""
++    dev = torch.device("cuda", torch.cuda.current_device())
++    if dev not in _scratch or _scratch[dev][1].numel() < num_experts:
++        _scratch[dev] = (torch.zeros(1, dtype=torch.int32, device=dev),
++                         torch.zeros(num_experts, dtype=torch.int32, device=dev))
++
++
++def moe_route(x: torch.Tensor, gate_weight: torch.Tensor, top_k: int, renormalize: bool, block_size: int,
++              round_logits: bool = False, split: int = 8, block_e: int = 32, block_k: int = 256, num_warps: int = 8):
++    """(topk_weights, topk_ids, sorted_token_ids, expert_ids, num_tokens_post_padded) for ``x`` [M <= 16, K] and
++    the router's ``gate_weight`` [E, K]; ``round_logits``: the router logits rounded to the weight dtype (a router GEMM
++    with that output dtype), else FP32."""
++    m, k = x.shape
++    e = gate_weight.shape[0]
++    assert m <= MAX_M and x.stride(1) == 1 and gate_weight.is_contiguous()
++    count, offs = _scratch[x.device]
++    numel = m * top_k
++    max_sorted = min(numel * block_size, numel + e * (block_size - 1))
++    max_blocks = triton.cdiv(max_sorted, block_size)
++    part = torch.empty((split, 16, e), dtype=torch.float32, device=x.device)
++    topk_w = torch.empty((m, top_k), dtype=torch.float32, device=x.device)
++    topk_ids = torch.empty((m, top_k), dtype=torch.int32, device=x.device)
++    sorted_ids = torch.empty((max_sorted,), dtype=torch.int32, device=x.device)
++    expert_ids = torch.empty((max_blocks,), dtype=torch.int32, device=x.device)
++    ntpp = torch.empty((1,), dtype=torch.int32, device=x.device)
++    _moe_route_kernel[(e // block_e, split)](
++        x, gate_weight, part, count, offs, topk_w, topk_ids, sorted_ids, expert_ids, ntpp, m, x.stride(0),
++        max_sorted, max_blocks,
++        MP=triton.next_power_of_2(m), E=e, K=k, TOPK=top_k, SPLIT=split, BLOCK_E=block_e, BLOCK_K=block_k,
++        BS=block_size, RENORM=renormalize, ROUND_LOGITS=round_logits,
++        MAX_SORTED=triton.next_power_of_2(max_sorted), MAX_BLOCKS=triton.next_power_of_2(max_blocks),
++        num_warps=num_warps,
++    )
++    return topk_w, topk_ids, sorted_ids, expert_ids, ntpp
 --- o/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py	2026-12-07 06:11:17.739014179 +0200
 +++ b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py	2026-12-07 06:11:50.436408634 +0200
 @@ -14,6 +14,8 @@
