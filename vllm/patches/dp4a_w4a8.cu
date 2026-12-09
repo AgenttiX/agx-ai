@@ -956,6 +956,9 @@ void w4a8_moe_cpu_split_post(torch::Tensor x, torch::Tensor w13q, torch::Tensor 
                              torch::Tensor w2d, torch::Tensor topk_ids, torch::Tensor topk_weights, int64_t act,
                              int64_t e_lo);
 void w4a8_moe_cpu_split_wait(torch::Tensor out);
+void w4a8_moe_cpu_post(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch::Tensor w2q, torch::Tensor w2d,
+                       torch::Tensor topk_ids, torch::Tensor topk_weights, int64_t act, int64_t slot_lo);
+void w4a8_moe_cpu_wait(torch::Tensor out);
 int64_t w4a8_cpu_moe_split(int64_t M, int64_t E, int64_t layer);
 int64_t w4a8_cpu_moe_threads();
 int64_t w4a8_cpu_moe_max_tokens();
@@ -971,6 +974,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, mod) {
   mod.def("w4a8_moe_cpu", &w4a8_moe_cpu);
   mod.def("w4a8_moe_cpu_split_post", &w4a8_moe_cpu_split_post);
   mod.def("w4a8_moe_cpu_split_wait", &w4a8_moe_cpu_split_wait);
+  mod.def("w4a8_moe_cpu_post", &w4a8_moe_cpu_post);
+  mod.def("w4a8_moe_cpu_wait", &w4a8_moe_cpu_wait);
   mod.def("cpu_moe_split", &w4a8_cpu_moe_split);
   mod.def("cpu_moe_threads", &w4a8_cpu_moe_threads);
   mod.def("cpu_moe_max_tokens", &w4a8_cpu_moe_max_tokens);

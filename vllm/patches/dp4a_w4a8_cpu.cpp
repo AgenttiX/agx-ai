@@ -498,6 +498,7 @@ struct Call {
   int M, K, N13, I, top_k, E, act;
   int e_lo = 0;        // the CPU computes the experts from e_lo on (the GPU the others)
   bool split = false;  // the GPU computes experts [0, e_lo) meanwhile: both are timed for the balance
+  int slot_lo = 0;     // decode: the CPU computes the slots k >= slot_lo of each token (the GPU the others)
   const void* key = nullptr;  // the layer (w13's GPU address), for Loads
   const struct AttnCall* attn = nullptr;  // not null: a QSA decode attention (qsa_decode_cpu below), not an MoE layer
 };
@@ -852,7 +853,7 @@ void compute(const Call& c) {
   int U = 0;
   for (int sl = 0; sl < slots; ++sl) {
     const int e = s.ids[sl];
-    if (e < 0 || e >= E) continue;
+    if (e < 0 || e >= E || sl % top_k < c.slot_lo) continue;
     int u = 0;
     while (u < U && uniq[u] != e) ++u;
     if (u == U) uniq[U] = e, nslot[U] = 0, ++U;
@@ -900,7 +901,7 @@ void compute(const Call& c) {
     const int r0 = item * R2, r1 = std::min(K, r0 + R2);
     for (int t = 0; t < M; ++t) {
       float accum[R2] = {};
-      for (int k = 0; k < top_k; ++k) {
+      for (int k = c.slot_lo; k < top_k; ++k) {
         const int sl = t * top_k + k, e = s.ids[sl];
         if (e < 0 || e >= E) continue;
         const float wgt = s.tw[sl];
@@ -988,6 +989,35 @@ void w4a8_moe_cpu(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch
   cpu_moe_post(x.data_ptr(), topk_ids.data_ptr(), topk_weights.data_ptr(), b->x, b->ids, b->tw, nx, M * top_k,
                reinterpret_cast<unsigned long long>(c), b->mb, b->seq, st);
   cpu_moe_wait(out.data_ptr(), b->out, nx, b->mb, b->seq, st);
+}
+
+// The GPU/CPU split of a decode step (VLLM_DP4A_CPU_MOE_GPU_SLOTS; capturable): w4a8_moe_cpu_post starts the CPU's
+// share, the slots k >= slot_lo of each token, and returns at once; the caller then computes the slots below slot_lo
+// on the GPU (from the pinned RAM over PCIe), and w4a8_moe_cpu_wait(out) waits for the CPU and writes its share into
+// out [M, K] fp16, both on the current stream.
+void w4a8_moe_cpu_post(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch::Tensor w2q, torch::Tensor w2d,
+                       torch::Tensor topk_ids, torch::Tensor topk_weights, int64_t act, int64_t slot_lo) {
+  const c10::cuda::OptionalCUDAGuard guard(x.device());
+  const int M = x.size(0), K = x.size(1), top_k = topk_ids.size(1);
+  TORCH_CHECK(M > 0 && M <= kMaxTokens && slot_lo >= 0 && slot_lo < top_k);
+  cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
+  cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+  cudaStreamIsCapturing(st, &capture);
+  Call* c = make_call(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, torch::Tensor(), act,
+                      capture != cudaStreamCaptureStatusNone);
+  c->slot_lo = (int)slot_lo;
+  Buffers* b = c->b;
+  cpu_moe_post(x.data_ptr(), topk_ids.data_ptr(), topk_weights.data_ptr(), b->x, b->ids, b->tw,
+               M * K * (int)sizeof(half), M * top_k, reinterpret_cast<unsigned long long>(c), b->mb, b->seq, st);
+}
+
+void w4a8_moe_cpu_wait(torch::Tensor out) {
+  TORCH_CHECK(out.is_cuda() && out.is_contiguous() && out.scalar_type() == at::kHalf && g_buffers != nullptr);
+  TORCH_CHECK(reinterpret_cast<uintptr_t>(out.data_ptr()) % 16 == 0, "dp4a CPU MoE: out must be 16-byte aligned");
+  const c10::cuda::OptionalCUDAGuard guard(out.device());
+  Buffers* b = g_buffers;
+  cpu_moe_wait(out.data_ptr(), b->out, (int)(out.numel() * sizeof(half)), b->mb, b->seq,
+               c10::cuda::getCurrentCUDAStream().stream());
 }
 
 // The GPU/CPU split of a prefill (eager only): w4a8_moe_cpu_split_post starts the CPU's share, the experts from e_lo

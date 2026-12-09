@@ -21,8 +21,10 @@ With VLLM_CUDA_CORE_LINEAR=1 (all models) or a comma-separated list of model typ
 model_type of the text config), the unquantized FP16 linear layers of the language model run on cc_gemm in prefills
 (use_cuda_cores_for_linears, called after the weights are loaded): Qwen4-35B-A3B keeps its router, the Gated
 DeltaNet's a/b projections and the QSA indexer's projection unquantized, which cuBLAS ran at 0.3-0.6 TFLOPS on the
-T550 (1.7 s of a 4352-token prefill); cc_gemm is 2.2-7 times as fast for those shapes with the same error. Decode
-(few rows, and narrow layers such as the 1-column shared-expert gate) stays on cuBLAS.
+T550 (1.7 s of a 4352-token prefill); cc_gemm is 2.2-7 times as fast for those shapes with the same error. Batches of
+up to 4 rows (decode) take cc_gemv instead, a warp per output column: for one row 13 instead of 17 us for the router
+(256 x 2048) and 4.7 instead of 10.4 us for 64 columns; cuBLAS ran 2-4 rows at ~5 GB/s, 9-15 times as slow. Narrower
+layers (such as the 1-column shared-expert gate) stay on cuBLAS.
 """
 
 import logging
@@ -77,6 +79,11 @@ def _use_fp32() -> bool:
     return _fp32
 
 
+def cc_gemv(x: torch.Tensor, w: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
+    """X [M <= 4, K] times w [N, K]^T (+ bias [N]), all FP16, contiguous and 16-byte aligned, K a multiple of 8."""
+    return _load_ext().cc_gemv(x, w, bias)
+
+
 def cc_gemm(x: torch.Tensor, w: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
     """X [M, K] times w [N, K]^T (+ bias [N]), all FP16 and contiguous, K a multiple of 8: [M, N] FP16."""
     return _load_ext().cc_gemm(x, w, bias, _use_fp32())
@@ -96,7 +103,7 @@ class CudaCoreLinearMethod(UnquantizedLinearMethod):
 
 
 def linear_enabled(model_types: tuple[str, ...] = ()) -> bool:
-    """Whether the model's unquantized linear layers run on cc_gemm in prefills.
+    """Whether the model's unquantized linear layers run on cc_gemm (prefills) and cc_gemv (decode).
 
     VLLM_CUDA_CORE_LINEAR is 1 (all models) or lists one of the model's types (comma-separated).
     """
@@ -106,23 +113,31 @@ def linear_enabled(model_types: tuple[str, ...] = ()) -> bool:
 
 
 class PrefillCudaCoreLinearMethod(CudaCoreLinearMethod):
-    """CudaCoreLinearMethod for batches where cc_gemm beats cuBLAS on the T550, cuBLAS otherwise.
+    """CudaCoreLinearMethod for batches where cc_gemm or cc_gemv beat cuBLAS on the T550, cuBLAS otherwise.
 
     Measured for K = 2048: cc_gemm 2-7 times as fast from 128 rows for 128+ columns and from 512 rows for 32+ columns;
-    slower for fewer rows or columns (e.g. 1 column: 0.85 instead of 0.11 ms for 2176 rows).
+    slower for fewer rows or columns (e.g. 1 column: 0.85 instead of 0.11 ms for 2176 rows). cc_gemv for up to 4 rows
+    (decode): 1.05-2.2 times as fast for one row, 9-15 times for 2-4 rows.
     """
 
     def apply(self, layer: nn.Module, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
         """The layer's output for x."""
-        n = layer.weight.shape[0]
-        m = x.numel() // x.shape[-1]
+        w = layer.weight
+        n = w.shape[0]
+        k = x.shape[-1]
+        m = x.numel() // k
+        if m <= 4 and x.dtype == torch.float16 and k % 8 == 0:
+            x2 = x.reshape(m, k).contiguous()
+            if x2.data_ptr() % 16 == 0 and w.data_ptr() % 16 == 0:
+                b = None if bias is None else bias.to(torch.float16).contiguous()
+                return cc_gemv(x2, w, b).reshape(*x.shape[:-1], n)
         if (n >= 128 and m >= 128) or (n >= 32 and m >= 512):
             return super().apply(layer, x, bias)
         return UnquantizedLinearMethod.apply(self, layer, x, bias)
 
 
 def use_cuda_cores_for_linears(model: nn.Module) -> int:
-    """Put the model's unquantized FP16 linear layers with weights on the GPU on cc_gemm for prefills; returns them."""
+    """Put the unquantized FP16 linear layers with weights on the GPU on cc_gemm/cc_gemv; returns their count."""
     count = 0
     for module in model.modules():
         if type(getattr(module, "quant_method", None)) is not UnquantizedLinearMethod:
@@ -142,7 +157,7 @@ def use_cuda_cores_for_linears(model: nn.Module) -> int:
             count += 1
     if count:
         _load_ext()
-        logger.info("%d unquantized linear layers on the CUDA cores for prefills (VLLM_CUDA_CORE_LINEAR)", count)
+        logger.info("%d unquantized linear layers on the CUDA cores (VLLM_CUDA_CORE_LINEAR)", count)
     return count
 
 

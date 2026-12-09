@@ -1307,7 +1307,8 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     enough prefill batches: 2-7 times cuBLAS. The activation quantization with 16-byte loads: 1.7 times as fast. End
     to end: prompts 1.4-1.7 times as fast (pp 4096 305-343 instead of 206-216 t/s), the same quality. Measure before
     splitting the decode's experts between the CPU and the GPU: the GPU reading pinned RAM (~5 GB/s) took longer for
-    1 expert than the CPU for 8.
+    1 expert than the CPU for 8 in that measurement (2026-12-10: 0.33 ms for 1 expert against 0.43-0.77 ms for 8 on
+    the CPU, see below).
   - **The n-gram (PLE) table on the SSD**: kept FP8 (20.5 GB) in the checkpoint in the Docker volume (ext4) and read
     per step (`engram-config: {"disk_offload": true}`); it fits in neither the VRAM nor the RAM.
   - **Time the host work between the steps, not only the GPU** (2026-12-09): vLLM's disk offload reads the PLE rows
@@ -1324,6 +1325,30 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     of the tokenizer instead of 4 (-114 MiB), `malloc_trim` every 30 s (~-0.1 GiB in all, the same speed). Not worth
     it: hiding `torchvision` from the text-only model (-9 MiB). `gdb` to call `malloc_trim` crashed the engine core
     under WSL 2, and `gc.get_objects()` sees almost nothing after vLLM's `gc.freeze()` (unfreeze for a census).
+  - **Take the host out of the decode step** (2026-12-10): before each step, the host synchronized the stream to read
+    the step's n-gram rows, so the GPU idled 2-5 ms per step (of ~60) while the host read the rows and prepared the
+    step. The rows are needed only at layer 2 (Qwen4's PLE layer), so the step now posts its ids to a thread of the
+    row reader with a kernel and waits for the rows with another before layer 2 (`VLLM_PLE_ASYNC_TOKENS`): decode
+    5 % faster in an A/B in one server, which was most of the upper bound (decode without any rows: 6 %); the
+    prefills' rows on the thread too: prompts within the variation. Poll mapped host memory from one GPU thread only
+    (the expert copies of a prefill share the PCIe link; the one run with all 64 blocks of the wait kernel polling
+    processed prompts at 215 t/s).
+  - **A/B in one server, or not at all** (2026-12-10): on the same configuration, the chat test varied 12.6-16 t/s
+    between server starts of one evening, and the two arms of one server 8 % apart; prompts 101-272 t/s within one
+    server and 207-318 t/s between servers. Toggle the
+    change at runtime (a file the code checks) and interleave the arms, and run a control of the committed
+    configuration on the same day. Swap was the largest disturbance: the engine core's pageable experts (3.8 GiB)
+    were partly swapped out in the later runs (0.37 GiB), and a decode step that faults them in from the disk takes
+    several times as long.
+  - **One expert per layer on the GPU from pinned RAM while the CPU computes the rest** (2026-12-10, opt-in
+    `VLLM_DP4A_CPU_MOE_GPU_SLOTS=1`): offline in a CUDA graph of 31 layers 2-14 % faster than all 8 on the CPU (the
+    CPU's time grew from 0.43 to 0.77 ms per layer within a minute under the power limit; 2 experts on the GPU were
+    limited by PCIe at ~0.8 ms), the same error. In the server, decode stayed within the variation between runs (and
+    the three runs with it processed prompts at 228-255 t/s, the others of that evening up to 318, within the spread
+    of one server): not used.
+  - **cuBLAS GEMV for narrow FP16 layers**: 17 us for the router (256 x 2048, 61 GB/s) and 10 us for 64 columns
+    (25 GB/s) with one row, and ~5 GB/s for 2-4 rows; a warp per column with 16-byte loads (`cc_gemv`): 13 and 4.7 us,
+    and 9-15 times as fast for 2-4 rows. ~0.3-0.6 ms per decode step of Qwen4-35B-A3B (~1 %).
 
 ## Pascal, 2 GB (MX150)
 

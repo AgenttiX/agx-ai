@@ -21,8 +21,10 @@ from vllm.model_executor.kernels.linear.mixed_precision.dp4a_w4a8 import (
     cpu_moe_split,
     dp4a_w4a8_moe,
     dp4a_w4a8_moe_cpu,
+    dp4a_w4a8_moe_cpu_post,
     dp4a_w4a8_moe_cpu_split_post,
     dp4a_w4a8_moe_cpu_split_wait,
+    dp4a_w4a8_moe_cpu_wait,
     dp4a_w4a8_moe_dma,
     is_host_memory,
     moe_block_size,
@@ -44,6 +46,9 @@ _PAGEABLE_GPU_MIN_TOKENS = int(os.environ.get("VLLM_DP4A_PAGEABLE_GPU_MIN_TOKENS
 _PAGEABLE_GROUP = 32
 # Copy the next group of pageable experts while the current one is computed (_apply_pageable_gpu).
 _PAGEABLE_OVERLAP = os.environ.get("VLLM_DP4A_PAGEABLE_OVERLAP", "1") == "1"
+# Decode steps of experts in pinned host memory: the GPU computes the first this many of each token's selected experts
+# (zero-copy over PCIe) while the CPU computes the others (_apply_slot_split; 0: all on the CPU).
+_GPU_SLOTS = int(os.environ.get("VLLM_DP4A_CPU_MOE_GPU_SLOTS", "0"))
 
 
 class Dp4aWNA16Experts(TritonWNA16Experts):
@@ -148,6 +153,10 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
             and not apply_router_weight_on_input
         ):
             n_gpu = 0 if torch.cuda.is_current_stream_capturing() else cpu_moe_split(M, E, w1)
+            if n_gpu <= 0 and 0 < _GPU_SLOTS < top_k and M <= 4:
+                self._apply_slot_split(output, hidden_states, w1, w2, topk_weights, topk_ids, activation, workspace13,
+                                       workspace2)
+                return
             if n_gpu <= 0:
                 dp4a_w4a8_moe_cpu(hidden_states.contiguous(), w1, self.w1_scale, w2, self.w2_scale,
                                   topk_ids.to(torch.int32), topk_weights.float().contiguous(), output, _ACT[activation])
@@ -305,6 +314,42 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
         if cls._copy_stream is None:
             cls._copy_stream = torch.cuda.Stream()
         return cls._copy_stream
+
+    def _apply_slot_split(
+        self,
+        output: torch.Tensor,
+        hidden_states: torch.Tensor,
+        w1: torch.Tensor,
+        w2: torch.Tensor,
+        topk_weights: torch.Tensor,
+        topk_ids: torch.Tensor,
+        activation: MoEActivation,
+        workspace13: torch.Tensor,
+        workspace2: torch.Tensor,
+    ) -> None:
+        """A decode step: the first _GPU_SLOTS selected experts of each token on the GPU, the others on the CPU.
+
+        The GPU's GEMVs read their experts from the pinned RAM over PCIe (zero-copy, ~5.4 GB/s on the T550: 0.33 ms per
+        expert of Qwen4-35B-A3B) while the CPU computes the rest; capturable, as the CPU's share is a mailbox hand-off.
+        """
+        M, K = hidden_states.shape
+        g = _GPU_SLOTS
+        x = hidden_states.contiguous()
+        ids = topk_ids.to(torch.int32).contiguous()
+        tw = topk_weights.float().contiguous()
+        dp4a_w4a8_moe_cpu_post(x, w1, self.w1_scale, w2, self.w2_scale, ids, tw, _ACT[activation], g)
+        ids_g = ids[:, :g].contiguous()
+        sorted_ids, expert_ids, num_post = moe_align_block_size(ids_g, 1, w1.shape[0], None)
+        N = w1.shape[1]
+        cache1 = _resize_cache(workspace2, (M * g, N))
+        cache2 = _resize_cache(workspace13, (M * g, self.adjust_N_for_activation(N, activation)))
+        dp4a_w4a8_moe(x, w1, self.w1_scale, cache1, sorted_ids, expert_ids, num_post, None, g, 1)
+        self.activation(activation, cache2, cache1)
+        acc = workspace2.view(-1)[: 2 * M * K].view(torch.float32).view(M, K).zero_()
+        dp4a_w4a8_moe(cache2, w2, self.w2_scale, acc, sorted_ids, expert_ids, num_post,
+                      tw[:, :g].contiguous().view(-1), 1, 1, g)
+        dp4a_w4a8_moe_cpu_wait(output)
+        output.add_(acc)
 
     def _apply_split(
         self,

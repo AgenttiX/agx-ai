@@ -221,6 +221,9 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
         set in `model_loader/utils.py` after the weights are processed, `PrefillCudaCoreLinearMethod` in
         `cc_tower.py`). For 2176 rows and K 2048: 2.3 instead of 16.2 ms for 640 columns, 3.3 instead of 7.3 ms for
         256, 0.7 instead of 1.9 ms for 64. Decode and narrower layers keep cuBLAS (1 column: 0.11 vs. 0.85 ms).
+      - Batches of up to 4 rows (decode) on `cc_gemv` of the same file (2026-12-10): a warp per output column, 16-byte
+        loads, FP32 sums. One row: 13 instead of 17 us for Qwen4's router (256 x 2048), 4.7 instead of 10.4 us for 64
+        columns, 1.05 times cuBLAS from 640 columns on; 2-4 rows 9-15 times as fast, as cuBLAS ran them at ~5 GB/s.
       - With `VLLM_DP4A_W4A8=1` also int4 MoE experts with a group size of 32 (added on 2026-11-28 for Gemma 4
         26B-A4B on the T550): a DP4A backend in `model_executor/layers/fused_moe/oracle/int_wna16.py`, selected before
         Marlin and Triton, repacks the compressed-tensors experts into q4_0 blocks, and `Dp4aWNA16Experts`
@@ -249,6 +252,13 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
         (`VLLM_DP4A_CPU_MOE_SPLIT=0`: prefills of up to 96 tokens wholly on the CPU instead). On the T550, the first
         token of a 15-488-token prompt after 0.2-2.4 instead of 0.5-2.6 s (`../agx_ai/vllm/bench_dp4a_cpu_moe.py`
         compares the paths offline).
+        `VLLM_DP4A_CPU_MOE_GPU_SLOTS=g` (2026-12-10, default 0, not used in any configuration): decode steps of
+        experts in pinned RAM compute the first g selected experts of each token on the GPU, reading them from the
+        pinned RAM over PCIe (zero-copy), while the CPU computes the others (`w4a8_moe_cpu_post`/`_wait` with
+        `slot_lo`, `_apply_slot_split` in `dp4a_moe.py`; capturable). Qwen4-35B-A3B on the T550: 0.33 ms per expert
+        on the GPU (5.4 GB/s); 31 layers in a CUDA graph offline 2-14 % faster with g = 1 (g = 2 slower), but in the
+        server decode stayed within the variation between runs
+        ([`../vllm-t550/README.md`](../vllm-t550/README.md#decode-steps-without-host-syncs-2026-12-10)).
         For measurements: `VLLM_DP4A_CPU_MOE_STATS=FILE` writes how often each expert of each layer was selected
         (one line per layer, every 3000 calls), `VLLM_DP4A_CPU_MOE_PROFILE=N` the time of the phases.
       - Gemma 4's dense MLP as the shared experts of its MoE layer (`model_executor/models/gemma4.py`, 2026-11-29),
@@ -469,6 +479,18 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     and the page cache no longer grows by the 128 KiB that each missing row read ahead
     ([`../vllm-t550/README.md`](../vllm-t550/README.md#the-n-gram-rows-2026-12-09)). The rows are identical to
     vLLM's reads (23k random ids, read and cached).
+  - The same rows read while the GPU computes the layers before the PLE layer (2026-12-10, `VLLM_PLE_ASYNC_TOKENS`,
+    default all steps, 0 for none; with `VLLM_PLE_DIRECT_IO=1`): `Qwen4ExpModel.forward` posts the step's n-gram ids
+    (computed on the GPU) to an `AsyncStage` of `ple_rows.cpp` with a kernel of
+    [`patches/ple_rows_gpu.cu`](patches/ple_rows_gpu.cu), a thread of the extension reads their rows into mapped
+    pinned buffers (polling every `VLLM_PLE_ASYNC_POLL_US`, 100: under 1 % of a core), and a kernel before the PLE
+    layer waits for them and copies them to the staging buffer (`Qwen4ExpNGramEmbedding.forward`).
+    `Qwen4ExpModelState.prepare_inputs` (`models/qwen4_exp/nvidia/model_state.py`) then skips
+    `stage_checkpoint_rows`, whose stream sync made the host wait for each step to finish before reading the next
+    step's rows. Plain kernels, so a decode step stays one CUDA graph. Only block 0 of the wait kernel polls the
+    mailbox over PCIe, which the expert copies of a prefill need. On the T550: decode 5 % faster (A/B in one server;
+    decode with no rows at all, the upper bound, 6 %), prompts within the variation (A/B in one server)
+    ([`../vllm-t550/README.md`](../vllm-t550/README.md#decode-steps-without-host-syncs-2026-12-10)).
 - Less RAM in the API server and every process (2026-12-09, for all models,
   [`../vllm-t550/README.md`](../vllm-t550/README.md#ram-of-qwen4-35b-a3b-2026-12-09)):
   - The renderer loads the HF processor uncached (`renderers/hf.py`): it only reads its chat template, and the

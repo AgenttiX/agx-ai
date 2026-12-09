@@ -15,6 +15,10 @@
 //   FP32 0.0006-0.0008 instead of 0.0002 (the FP16 output's rounding); Gemma 4 26B-A4B's vision tower 18 % faster,
 //   but its error against an FP32 reference 0.066-0.068 instead of 0.045-0.063 (README of vllm-t550).
 //
+// cc_gemv: the same product for few rows of x (decode, M <= 4): a warp per row of w, 16-byte loads, FP32 sums. For
+// Qwen4-35B-A3B's router (256 x 2048) and Gated DeltaNet a/b projections on the T550, where cuBLAS's GEMV reached only
+// 25-40 GB/s of the VRAM's ~90 for these narrow shapes.
+//
 // cc_attn: the towers' attention (bidirectional, an optional boolean mask), see attn_fp32_kernel: 1.4-1.6 times
 // PyTorch's FP32 SDPA for head size 72 (Gemma 4 26B-A4B's vision tower), 1.1 for 64, with the same error.
 #include <cuda_fp16.h>
@@ -423,6 +427,72 @@ torch::Tensor cc_attn(torch::Tensor q, torch::Tensor k, torch::Tensor v, c10::op
   return out;
 }
 
+namespace {
+
+constexpr int GEMV_MAX_M = 4, GEMV_WARPS = 4;
+
+// A warp per row n of w: each lane sums 8 values of K per 16-byte load over its share of K, for all M rows of x.
+template <int M>
+__global__ void __launch_bounds__(GEMV_WARPS * 32) gemv_kernel(const half* __restrict__ x, const half* __restrict__ w,
+                                                               const half* __restrict__ bias, half* __restrict__ y,
+                                                               int N, int K) {
+  const int lane = threadIdx.x & 31;
+  const int n = blockIdx.x * GEMV_WARPS + (threadIdx.x >> 5);
+  if (n >= N) return;
+  const half* wr = w + (int64_t)n * K;
+  float acc[M] = {};
+#pragma unroll 4
+  for (int k = lane * 8; k < K; k += 32 * 8) {
+    float wv[8];
+    to_float8(__ldg(reinterpret_cast<const int4*>(wr + k)), wv);
+#pragma unroll
+    for (int m = 0; m < M; m++) {
+      float xv[8];
+      to_float8(__ldg(reinterpret_cast<const int4*>(x + (int64_t)m * K + k)), xv);
+#pragma unroll
+      for (int i = 0; i < 8; i++) acc[m] = fmaf(wv[i], xv[i], acc[m]);
+    }
+  }
+#pragma unroll
+  for (int m = 0; m < M; m++) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) acc[m] += __shfl_xor_sync(0xffffffffu, acc[m], o);
+  }
+  if (lane == 0) {
+    const float b = bias != nullptr ? __half2float(bias[n]) : 0.0f;
+#pragma unroll
+    for (int m = 0; m < M; m++) y[(int64_t)m * N + n] = __float2half_rn(acc[m] + b);
+  }
+}
+
+}  // namespace
+
+torch::Tensor cc_gemv(torch::Tensor x, torch::Tensor w, c10::optional<torch::Tensor> bias) {
+  TORCH_CHECK(x.is_cuda() && w.is_cuda() && x.scalar_type() == torch::kHalf && w.scalar_type() == torch::kHalf);
+  TORCH_CHECK(x.dim() == 2 && w.dim() == 2 && x.size(1) == w.size(1) && x.is_contiguous() && w.is_contiguous());
+  const int M = x.size(0), K = x.size(1), N = w.size(0);
+  TORCH_CHECK(M <= GEMV_MAX_M && K % 8 == 0, "cc_gemv: at most 4 rows, K a multiple of 8");
+  TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 && reinterpret_cast<uintptr_t>(w.data_ptr()) % 16 == 0);
+  const half* bp = nullptr;
+  if (bias.has_value()) {
+    TORCH_CHECK(bias->scalar_type() == torch::kHalf && bias->is_contiguous() && bias->numel() == N, "bias [N] FP16");
+    bp = reinterpret_cast<const half*>(bias->data_ptr());
+  }
+  auto y = torch::empty({M, N}, x.options());
+  if (M == 0) return y;
+  const auto xp = reinterpret_cast<const half*>(x.data_ptr()), wp = reinterpret_cast<const half*>(w.data_ptr());
+  const auto yp = reinterpret_cast<half*>(y.data_ptr());
+  const int grid = (N + GEMV_WARPS - 1) / GEMV_WARPS;
+  const auto st = c10::cuda::getCurrentCUDAStream();
+  switch (M) {
+    case 1: gemv_kernel<1><<<grid, GEMV_WARPS * 32, 0, st>>>(xp, wp, bp, yp, N, K); break;
+    case 2: gemv_kernel<2><<<grid, GEMV_WARPS * 32, 0, st>>>(xp, wp, bp, yp, N, K); break;
+    case 3: gemv_kernel<3><<<grid, GEMV_WARPS * 32, 0, st>>>(xp, wp, bp, yp, N, K); break;
+    default: gemv_kernel<4><<<grid, GEMV_WARPS * 32, 0, st>>>(xp, wp, bp, yp, N, K); break;
+  }
+  return y;
+}
+
 torch::Tensor cc_gemm(torch::Tensor x, torch::Tensor w, c10::optional<torch::Tensor> bias, bool fp32) {
   TORCH_CHECK(x.is_cuda() && w.is_cuda(), "CUDA tensors");
   TORCH_CHECK(x.scalar_type() == torch::kHalf && w.scalar_type() == torch::kHalf, "FP16 tensors");
@@ -448,5 +518,6 @@ torch::Tensor cc_gemm(torch::Tensor x, torch::Tensor w, c10::optional<torch::Ten
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("cc_gemm", &cc_gemm, "FP16 GEMM on the CUDA cores (half2 sums per step of K, or FP32 sums)");
+  m.def("cc_gemv", &cc_gemv, "FP16 GEMV for at most 4 rows of x on the CUDA cores (FP32 sums)");
   m.def("cc_attn", &cc_attn, "attention of the towers on the CUDA cores (FP32 sums and softmax)");
 }

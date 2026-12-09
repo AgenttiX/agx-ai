@@ -47,12 +47,16 @@ services:
       VLLM_GDN_RECURRENT_PREFILL: "1"
       # Qwen4-35B-A3B: its unquantized linear layers (the router, the Gated DeltaNet's a/b projections, the QSA
       # indexer's projection) on the CUDA cores in prefills instead of cuBLAS, 2-7 times as fast for those shapes
-      # (../vllm/README.md). Only for Qwen4 ("1" would take all models), as the other models were not measured with it.
+      # (../vllm/README.md), and since 2026-12-10 in decode too (cc_gemv: the router 13 instead of 17 us). Only for Qwen4
+      # ("1" would take all models), as the other models were not measured with it.
       VLLM_CUDA_CORE_LINEAR: "qwen4_exp_text"
       # Qwen4-35B-A3B: the rows of its n-gram (PLE) table on the SSD read with direct I/O from a few threads into a
       # row cache of 64 MiB, instead of one buffered read per row from Python: prefill chunks 0.8 s faster (the rows of
       # a 2176-token chunk in 0.23 instead of 1.04 s), decode steps 0.5 ms, and no page cache that grows by gigabytes
-      # (README.md#the-n-gram-rows-2026-12-09). Other models have no such table.
+      # (README.md#the-n-gram-rows-2026-12-09). Since 2026-12-10, a thread reads each step's rows while the GPU computes
+      # the layers before the PLE layer (VLLM_PLE_ASYNC_TOKENS, all steps by default), instead of the host reading them
+      # after a stream sync: decode 5 % faster (README.md#decode-steps-without-host-syncs-2026-12-10). Other models
+      # have no such table.
       VLLM_PLE_DIRECT_IO: "1"
       # RAM: the API server keeps one deep copy of the tokenizer for its renderer thread instead of two (57 MiB each
       # for Qwen4's 248k tokens), and every process returns the free memory inside glibc's heaps every 30 s

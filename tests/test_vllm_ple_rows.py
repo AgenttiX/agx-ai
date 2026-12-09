@@ -1,8 +1,7 @@
-"""Tests of the PLE row reader of the CUDA vLLM image (vllm/patches/ple_rows.cpp) and of agx_malloc_trim.
+"""Tests of the PLE row reader of the CUDA vLLM image (vllm/patches/ple_rows*) and of agx_malloc_trim.
 
-They need Linux, PyTorch and a C++ compiler (e.g. in the vLLM image:
-``docker run --rm -v .:/w -w /w --entrypoint python3 IMAGE -m pytest tests/test_vllm_ple_rows.py``) and are skipped
-otherwise.
+They need Linux, PyTorch with CUDA, nvcc and a GPU, and are skipped otherwise. E.g. in the vLLM image:
+``docker run --rm --gpus all -v .:/w -w /w --entrypoint python3 IMAGE -m pytest tests/test_vllm_ple_rows.py``.
 """
 
 from __future__ import annotations
@@ -30,10 +29,14 @@ SHARD_ROWS = 300
 @pytest.fixture(scope="module")
 def ext() -> types.ModuleType:
     """The compiled extension."""
-    if shutil.which("c++") is None:
-        pytest.skip("no C++ compiler")
-    return cpp_extension.load(name="agx_ple_rows_test", sources=[str(REPO / "vllm" / "patches" / "ple_rows.cpp")],
-                              extra_cflags=["-O2"])
+    if shutil.which("c++") is None or cpp_extension.CUDA_HOME is None or not torch.cuda.is_available():
+        pytest.skip("no C++ compiler, CUDA toolkit or GPU")
+    patches = REPO / "vllm" / "patches"
+    arch = "".join(map(str, torch.cuda.get_device_capability()))
+    return cpp_extension.load(name="agx_ple_rows_test", sources=[str(patches / "ple_rows.cpp"),
+                                                                 str(patches / "ple_rows_gpu.cu")],
+                              extra_cflags=["-O2"],
+                              extra_cuda_cflags=["-O2", f"-gencode=arch=compute_{arch},code=sm_{arch}"])
 
 
 def _table(tmp_path: Path, shards: int, header: int) -> tuple[list[Path], list[int], bytes]:
@@ -72,10 +75,11 @@ def test_read_rows(ext: types.ModuleType, tmp_path: Path, direct: bool, cached: 
     slots = 7 if cached else 0
     cache = torch.zeros((slots, ROW_BYTES), dtype=torch.uint8)
     tags = torch.full((slots,), -1, dtype=torch.int64)
+    table = ext.add_table(fds, torch.tensor(bases, dtype=torch.int64), SHARD_ROWS, 3 * SHARD_ROWS, ROW_BYTES, cache,
+                          tags, direct)
     for attempt in range(2):
         out = torch.zeros((len(ids) + 2, ROW_BYTES), dtype=torch.uint8)
-        misses = ext.read_rows(ids, fds, torch.tensor(bases, dtype=torch.int64), SHARD_ROWS, 3 * SHARD_ROWS, out,
-                               cache, tags, direct, threads, 2, gil_rows)
+        misses = ext.read_rows(table, ids, out, threads, 2, gil_rows)
         for i, r in enumerate(ids.tolist()):
             assert bytes(out[i].tolist()) == rows[r * ROW_BYTES:(r + 1) * ROW_BYTES], (attempt, i, r)
         assert not out[len(ids):].any()
@@ -91,12 +95,60 @@ def test_read_rows_out_of_range(ext: types.ModuleType, tmp_path: Path) -> None:
     paths, bases, _ = _table(tmp_path, 1, 0)
     fd = os.open(paths[0], os.O_RDONLY)
     empty = torch.zeros((0,), dtype=torch.int64)
+    table = ext.add_table(torch.tensor([fd], dtype=torch.int64), torch.tensor(bases, dtype=torch.int64), SHARD_ROWS,
+                          SHARD_ROWS - 1, ROW_BYTES, torch.zeros((0, ROW_BYTES), dtype=torch.uint8), empty, False)
     with pytest.raises(RuntimeError, match="out of range"):
-        ext.read_rows(torch.tensor([SHARD_ROWS - 1], dtype=torch.int64), torch.tensor([fd], dtype=torch.int64),
-                      torch.tensor(bases, dtype=torch.int64), SHARD_ROWS, SHARD_ROWS - 1,
-                      torch.zeros((1, ROW_BYTES), dtype=torch.uint8), torch.zeros((0, ROW_BYTES), dtype=torch.uint8),
-                      empty, False, 1, 4, 0)
+        ext.read_rows(table, torch.tensor([SHARD_ROWS - 1], dtype=torch.int64),
+                      torch.zeros((1, ROW_BYTES), dtype=torch.uint8), 1, 4, 0)
     os.close(fd)
+
+
+def test_async_stage(ext: types.ModuleType, tmp_path: Path) -> None:
+    """Rows posted and awaited by kernels, eagerly and replayed in a CUDA graph, for two planes of the table."""
+    paths, bases, rows = _table(tmp_path, 3, 1000)
+    fds = [os.open(p, os.O_RDONLY) for p in paths]
+    fd_t = torch.tensor([fds[s // 2] for s in range(3)], dtype=torch.int64)
+    base_t = torch.tensor(bases, dtype=torch.int64)
+    empty_c, empty_t = torch.zeros((0, ROW_BYTES), dtype=torch.uint8), torch.zeros((0,), dtype=torch.int64)
+    cache, tags = torch.zeros((5, ROW_BYTES), dtype=torch.uint8), torch.full((5,), -1, dtype=torch.int64)
+    tables = [ext.add_table(fd_t, base_t, SHARD_ROWS, 3 * SHARD_ROWS, ROW_BYTES, empty_c, empty_t, False),
+              ext.add_table(fd_t, base_t, SHARD_ROWS, 3 * SHARD_ROWS, ROW_BYTES, cache, tags, False)]
+    stage = ext.add_stage(tables, 16, 4, 2, 50)
+    ids = torch.zeros(8, dtype=torch.int64, device="cuda")
+    outs = [torch.zeros(8 * ROW_BYTES, dtype=torch.uint8, device="cuda") for _ in tables]
+
+    def step() -> None:
+        ext.stage_post(stage, ids)
+        torch.cuda._sleep(1000000)  # noqa: SLF001  (the layers before the PLE layer)
+        ext.stage_wait(stage, outs)
+
+    def check(values: list[int]) -> None:
+        expected = b"".join(rows[r * ROW_BYTES:(r + 1) * ROW_BYTES] for r in values)
+        for out in outs:
+            assert bytes(out.cpu().tolist()) == expected
+
+    for values in ([0, 1, 299, 300, 599, 600, 899, 17], [17, 17, 5, 450, 451, 2, 3, 4]):
+        ids.copy_(torch.tensor(values))
+        step()
+        check(values)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        step()
+    for values in ([7, 8, 9, 10, 11, 12, 13, 14], [899, 0, 899, 0, 1, 2, 3, 4]):
+        ids.copy_(torch.tensor(values))
+        graph.replay()
+        check(values)
+    # a prefill chunk's rows: the wait kernel's blocks share the copy
+    big = ext.add_stage(tables, 4096, 8, 64, 50)
+    many = torch.randint(0, 3 * SHARD_ROWS, (3000,), dtype=torch.int64)
+    big_outs = [torch.zeros(3000 * ROW_BYTES, dtype=torch.uint8, device="cuda") for _ in tables]
+    ext.stage_post(big, many.cuda())
+    ext.stage_wait(big, big_outs)
+    expected = b"".join(rows[r * ROW_BYTES:(r + 1) * ROW_BYTES] for r in many.tolist())
+    for out in big_outs:
+        assert bytes(out.cpu().tolist()) == expected
+    for fd in fds:
+        os.close(fd)
 
 
 def test_malloc_trim_thread() -> None:

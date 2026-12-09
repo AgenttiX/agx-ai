@@ -5,7 +5,15 @@
 // every missing row reads ahead 128 KiB into the page cache. Here the rows are looked up in a direct-mapped cache in
 // RAM first, and the missing ones are read with direct I/O (O_DIRECT: one or two sectors per row, no page cache) from
 // a few threads at once.
+//
+// With an AsyncStage (VLLM_PLE_ASYNC_TOKENS), the rows of each step (up to that many tokens) are read by a thread of
+// its own while the GPU computes the layers before the PLE layer: a kernel of ple_rows_gpu.cu posts the step's ids to a
+// mailbox in mapped pinned memory, the thread reads their rows into mapped pinned buffers, and a kernel before the
+// PLE layer waits for them and copies them to the GPU. So a decode step needs no stream sync on the host for its rows,
+// and the whole step fits in a CUDA graph.
 #include <torch/extension.h>
+#include <c10/cuda/CUDAStream.h>
+#include <cuda_runtime.h>
 
 #include <fcntl.h>
 #include <stdlib.h>
@@ -14,6 +22,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <memory>
+#include <mutex>
 #include <cstring>
 #include <optional>
 #include <stdexcept>
@@ -58,37 +70,38 @@ void read_row(int fd, int64_t offset, int64_t row_bytes, uint8_t* buf, uint8_t* 
   }
 }
 
-}  // namespace
+// A plane of the table: its files (fds, bases: per checkpoint shard of shard_size rows, the file and the byte offset
+// of its first row; num_rows rows in all) and a direct-mapped cache of rows (cache: uint8 [slots, row_bytes], tags:
+// int64 [slots], -1 for empty; slot = id % slots; no cache with slots = 0). The mutex serializes the reads of the
+// host (prefill chunks) and of an AsyncStage's thread (decode steps), which share the cache.
+struct Table {
+  torch::Tensor fds, bases, cache, tags;  // kept alive here
+  int64_t shard_size = 0, num_rows = 0, row_bytes = 0, slots = 0;
+  bool direct = true;
+  std::mutex mutex;
+};
+std::vector<std::unique_ptr<Table>> g_tables;
 
-// ids: int64 [n] row numbers of the table (any order, repeats allowed); fds, bases: int64 [S] per checkpoint shard of shard_size rows
-// (its file and the byte offset of its first row), num_rows rows in all; out: uint8 [n, row_bytes]; cache: uint8 [slots, row_bytes] and
-// tags: int64 [slots] (-1: empty), a direct-mapped cache of rows (slot = id % slots), or empty tensors for none.
-// Each distinct missing row is read once. The GIL is released only for the reads of more than gil_rows rows (a
-// prefill chunk): vLLM's engine runs other Python threads, and getting the GIL back after a short call took longer
-// than the call (a decode step's rows: 3.3 instead of 1.35 ms). Returns the number of rows read from the files.
-int64_t read_rows(torch::Tensor ids, torch::Tensor fds, torch::Tensor bases, int64_t shard_size, int64_t num_rows,
-                  torch::Tensor out,
-                  torch::Tensor cache, torch::Tensor tags, bool direct, int64_t threads, int64_t rows_per_thread,
-                  int64_t gil_rows) {
-  TORCH_CHECK(ids.dtype() == torch::kInt64 && ids.is_contiguous() && ids.device().is_cpu());
-  TORCH_CHECK(fds.dtype() == torch::kInt64 && bases.dtype() == torch::kInt64 && fds.numel() == bases.numel());
-  TORCH_CHECK(out.dtype() == torch::kUInt8 && out.dim() == 2 && out.is_contiguous() && out.size(0) >= ids.numel());
-  const int64_t n = ids.numel();
-  const int64_t row_bytes = out.size(1);
-  const int64_t slots = tags.numel();
-  TORCH_CHECK(slots == 0 || (cache.dtype() == torch::kUInt8 && cache.is_contiguous() && cache.size(0) == slots &&
-                             cache.size(1) == row_bytes && tags.dtype() == torch::kInt64 && tags.is_contiguous()));
-  const int64_t* id = ids.data_ptr<int64_t>();
-  const int64_t* fd = fds.data_ptr<int64_t>();
-  const int64_t* base = bases.data_ptr<int64_t>();
-  const int64_t shards = fds.numel();
-  uint8_t* o = out.data_ptr<uint8_t>();
-  uint8_t* c = slots ? cache.data_ptr<uint8_t>() : nullptr;
-  int64_t* tag = slots ? tags.data_ptr<int64_t>() : nullptr;
+// The rows id[0..n) (any order, repeats allowed) of table t into o (n rows of t.row_bytes). Each distinct missing row
+// is read once, from at least rows_per_thread rows per thread on up to `threads` threads. Returns the number of rows
+// read from the files. release_gil: for calls from Python.
+int64_t read_rows_core(Table& t, const int64_t* id, int64_t n, uint8_t* o, int64_t threads, int64_t rows_per_thread,
+                       bool release_gil) {
+  const int64_t row_bytes = t.row_bytes, slots = t.slots, shard_size = t.shard_size;
+  const int64_t* fd = t.fds.data_ptr<int64_t>();
+  const int64_t* base = t.bases.data_ptr<int64_t>();
+  const int64_t shards = t.fds.numel();
+  for (int64_t i = 0; i < n; ++i) {
+    TORCH_CHECK(id[i] >= 0 && id[i] < t.num_rows && id[i] / shard_size < shards, "PLE row ", id[i], " out of range");
+  }
+  std::optional<py::gil_scoped_release> no_gil;
+  if (release_gil) no_gil.emplace();
+  std::lock_guard<std::mutex> lock(t.mutex);
+  uint8_t* c = slots ? t.cache.data_ptr<uint8_t>() : nullptr;
+  int64_t* tag = slots ? t.tags.data_ptr<int64_t>() : nullptr;
 
   std::vector<int64_t> missing;
   for (int64_t i = 0; i < n; ++i) {
-    TORCH_CHECK(id[i] >= 0 && id[i] < num_rows && id[i] / shard_size < shards, "PLE row ", id[i], " out of range");
     if (slots && tag[id[i] % slots] == id[i]) {
       std::memcpy(o + i * row_bytes, c + (id[i] % slots) * row_bytes, row_bytes);
     } else {
@@ -118,7 +131,7 @@ int64_t read_rows(torch::Tensor ids, torch::Tensor fds, torch::Tensor bases, int
         const int64_t i = miss[k];
         const int64_t s = id[i] / shard_size;
         read_row(static_cast<int>(fd[s]), base[s] + (id[i] - s * shard_size) * row_bytes, row_bytes,
-                 static_cast<uint8_t*>(buf), o + i * row_bytes, direct);
+                 static_cast<uint8_t*>(buf), o + i * row_bytes, t.direct);
       }
     } catch (...) {
       free(buf);
@@ -128,17 +141,15 @@ int64_t read_rows(torch::Tensor ids, torch::Tensor fds, torch::Tensor bases, int
   };
   // At least rows_per_thread rows per thread: a decode step's 16 rows on 4 threads (1.35 ms on the T550's SSD, 2.9 ms
   // serially, 1.6 ms on 16 threads), a prefill chunk's ~20k on up to `threads`.
-  const int64_t t = std::max<int64_t>(1, std::min<int64_t>(threads, (m + rows_per_thread - 1) / rows_per_thread));
-  std::optional<py::gil_scoped_release> no_gil;
-  if (m > gil_rows) no_gil.emplace();
-  if (t == 1) {
+  const int64_t nt = std::max<int64_t>(1, std::min<int64_t>(threads, (m + rows_per_thread - 1) / rows_per_thread));
+  if (nt == 1) {
     work(0, m);
   } else {
     // The threads wait for the device most of the time, so they sleep instead of taking CPU from vLLM's threads.
     std::vector<std::thread> pool;
-    std::vector<std::exception_ptr> errors(t);
-    const int64_t per = (m + t - 1) / t;
-    for (int64_t j = 0; j < t; ++j) {
+    std::vector<std::exception_ptr> errors(nt);
+    const int64_t per = (m + nt - 1) / nt;
+    for (int64_t j = 0; j < nt; ++j) {
       pool.emplace_back([&, j] {
         try {
           work(j * per, std::min(m, (j + 1) * per));
@@ -152,7 +163,6 @@ int64_t read_rows(torch::Tensor ids, torch::Tensor fds, torch::Tensor bases, int
       if (e) std::rethrow_exception(e);
     }
   }
-  no_gil.reset();
   for (const auto& [i, j] : copies) std::memcpy(o + i * row_bytes, o + j * row_bytes, row_bytes);
   // Into the cache after the reads, serially: two missing rows may share a slot.
   if (slots) {
@@ -165,12 +175,163 @@ int64_t read_rows(torch::Tensor ids, torch::Tensor fds, torch::Tensor bases, int
   return m;
 }
 
+// The mailbox of an AsyncStage (mapped pinned memory): the GPU raises `posted` to its sequence number after writing
+// `n` ids, the thread raises `done` to the same number after writing their rows (ple_rows_gpu.cu).
+struct StageMailbox {
+  volatile unsigned int posted;
+  volatile unsigned int done;
+  volatile unsigned int n;
+};
+
+struct AsyncStage {
+  std::vector<Table*> planes;
+  int64_t max_ids = 0;
+  StageMailbox* mb = nullptr;
+  int64_t* hids = nullptr;      // mapped pinned [max_ids]
+  std::vector<uint8_t*> hrows;  // mapped pinned [max_ids, row_bytes] per plane
+  unsigned int* seq = nullptr;  // GPU: the sequence number of the last post, and of the last rows seen (ple_rows_gpu.cu)
+  int64_t threads = 1, rows_per_thread = 4, poll_us = 100;
+};
+std::vector<std::unique_ptr<AsyncStage>> g_stages;
+
+// The thread of an AsyncStage: polls `posted` every poll_us (the GPU needs the rows a few layers later, and spinning
+// would take power from the CPU's MoE threads), reads the rows and raises `done`. An error ends the process, as the
+// GPU would otherwise wait for the rows forever.
+void stage_thread(AsyncStage* st) {
+  unsigned int seen = 0;
+  while (true) {
+    const unsigned int s = st->mb->posted;
+    if (s == seen) {
+      std::this_thread::sleep_for(std::chrono::microseconds(st->poll_us));
+      continue;
+    }
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const int64_t n = st->mb->n;
+    try {
+      TORCH_CHECK(n >= 0 && n <= st->max_ids, "PLE async stage: ", n, " ids for ", st->max_ids);
+      for (size_t p = 0; p < st->planes.size(); ++p) {
+        read_rows_core(*st->planes[p], st->hids, n, st->hrows[p], st->threads, st->rows_per_thread, false);
+      }
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "PLE async stage: %s\n", e.what());
+      std::fflush(stderr);
+      std::abort();
+    }
+    std::atomic_thread_fence(std::memory_order_release);
+    st->mb->done = s;
+    seen = s;
+  }
+}
+
+AsyncStage& stage_of(int64_t stage) {
+  TORCH_CHECK(stage >= 0 && stage < static_cast<int64_t>(g_stages.size()), "PLE async stage ", stage, " unknown");
+  return *g_stages[stage];
+}
+
+}  // namespace
+
+// ple_rows_gpu.cu
+void ple_post_launch(const int64_t* ids, int64_t* hids, int n, unsigned int* mb, unsigned int* seq, cudaStream_t st);
+void ple_wait_launch(uint8_t* const* out, const uint8_t* const* hrows, const int* bytes, int planes, unsigned int* mb,
+                     unsigned int* seq, cudaStream_t st);
+
+// Registers a plane of the table (see Table) and returns its handle.
+int64_t add_table(torch::Tensor fds, torch::Tensor bases, int64_t shard_size, int64_t num_rows, int64_t row_bytes,
+                  torch::Tensor cache, torch::Tensor tags, bool direct) {
+  TORCH_CHECK(fds.dtype() == torch::kInt64 && bases.dtype() == torch::kInt64 && fds.numel() == bases.numel() &&
+              fds.is_contiguous() && bases.is_contiguous() && fds.device().is_cpu() && bases.device().is_cpu());
+  const int64_t slots = tags.numel();
+  TORCH_CHECK(slots == 0 || (cache.dtype() == torch::kUInt8 && cache.is_contiguous() && cache.size(0) == slots &&
+                             cache.size(1) == row_bytes && tags.dtype() == torch::kInt64 && tags.is_contiguous()));
+  auto t = std::make_unique<Table>();
+  t->fds = fds, t->bases = bases, t->cache = cache, t->tags = tags;
+  t->shard_size = shard_size, t->num_rows = num_rows, t->row_bytes = row_bytes, t->slots = slots, t->direct = direct;
+  g_tables.push_back(std::move(t));
+  return static_cast<int64_t>(g_tables.size()) - 1;
+}
+
+// ids: int64 [n] row numbers (any order, repeats allowed); out: uint8 [>= n, row_bytes]. The GIL is released only for
+// the reads of more than gil_rows rows (a prefill chunk): vLLM's engine runs other Python threads, and getting the GIL
+// back after a short call took longer than the call (a decode step's rows: 3.3 instead of 1.35 ms). Returns the
+// number of rows read from the files.
+int64_t read_rows(int64_t table, torch::Tensor ids, torch::Tensor out, int64_t threads, int64_t rows_per_thread,
+                  int64_t gil_rows) {
+  TORCH_CHECK(table >= 0 && table < static_cast<int64_t>(g_tables.size()), "PLE table ", table, " unknown");
+  Table& t = *g_tables[table];
+  TORCH_CHECK(ids.dtype() == torch::kInt64 && ids.is_contiguous() && ids.device().is_cpu());
+  TORCH_CHECK(out.dtype() == torch::kUInt8 && out.dim() == 2 && out.is_contiguous() && out.size(0) >= ids.numel() &&
+              out.size(1) == t.row_bytes);
+  return read_rows_core(t, ids.data_ptr<int64_t>(), ids.numel(), out.data_ptr<uint8_t>(), threads, rows_per_thread,
+                        ids.numel() > gil_rows);
+}
+
+// An AsyncStage for planes of the table (handles of add_table) and up to max_ids ids per step; returns its handle.
+int64_t add_stage(std::vector<int64_t> tables, int64_t max_ids, int64_t threads, int64_t rows_per_thread,
+                  int64_t poll_us) {
+  TORCH_CHECK(!tables.empty() && tables.size() <= 4 && max_ids > 0);
+  auto st = std::make_unique<AsyncStage>();
+  st->max_ids = max_ids, st->threads = threads, st->rows_per_thread = rows_per_thread, st->poll_us = poll_us;
+  auto host = [](size_t bytes) {
+    bytes = std::max<size_t>(bytes, 64);
+    void* p = nullptr;
+    TORCH_CHECK(cudaHostAlloc(&p, bytes, cudaHostAllocMapped) == cudaSuccess, "PLE async stage: cudaHostAlloc failed");
+    std::memset(p, 0, bytes);
+    return p;
+  };
+  st->mb = static_cast<StageMailbox*>(host(sizeof(StageMailbox)));
+  st->hids = static_cast<int64_t*>(host(max_ids * sizeof(int64_t)));
+  for (int64_t h : tables) {
+    TORCH_CHECK(h >= 0 && h < static_cast<int64_t>(g_tables.size()), "PLE table ", h, " unknown");
+    Table* t = g_tables[h].get();
+    TORCH_CHECK(t->row_bytes % 16 == 0, "PLE async stage: rows of a multiple of 16 bytes");
+    st->planes.push_back(t);
+    st->hrows.push_back(static_cast<uint8_t*>(host(max_ids * t->row_bytes)));
+  }
+  TORCH_CHECK(cudaMalloc(reinterpret_cast<void**>(&st->seq), 2 * sizeof(unsigned int)) == cudaSuccess);
+  TORCH_CHECK(cudaMemset(st->seq, 0, 2 * sizeof(unsigned int)) == cudaSuccess);
+  AsyncStage* raw = st.get();
+  g_stages.push_back(std::move(st));
+  std::thread([raw] { stage_thread(raw); }).detach();
+  return static_cast<int64_t>(g_stages.size()) - 1;
+}
+
+// On the current stream: post the ids (CUDA int64, contiguous, at most max_ids) to the stage's thread.
+void stage_post(int64_t stage, torch::Tensor ids) {
+  AsyncStage& st = stage_of(stage);
+  TORCH_CHECK(ids.is_cuda() && ids.dtype() == torch::kInt64 && ids.is_contiguous() && ids.numel() <= st.max_ids);
+  ple_post_launch(ids.data_ptr<int64_t>(), st.hids, static_cast<int>(ids.numel()),
+                  const_cast<unsigned int*>(&st.mb->posted), st.seq, c10::cuda::getCurrentCUDAStream());
+}
+
+// On the current stream: wait for the rows of the last post and copy them into outs (per plane: CUDA uint8,
+// contiguous, the rows of the posted ids in order).
+void stage_wait(int64_t stage, std::vector<torch::Tensor> outs) {
+  AsyncStage& st = stage_of(stage);
+  TORCH_CHECK(outs.size() == st.planes.size());
+  uint8_t* out[4];
+  const uint8_t* src[4];
+  int bytes[4];
+  for (size_t p = 0; p < outs.size(); ++p) {
+    TORCH_CHECK(outs[p].is_cuda() && outs[p].dtype() == torch::kUInt8 && outs[p].is_contiguous() &&
+                outs[p].numel() % 16 == 0 && outs[p].numel() <= st.max_ids * st.planes[p]->row_bytes);
+    out[p] = outs[p].data_ptr<uint8_t>();
+    src[p] = st.hrows[p];
+    bytes[p] = static_cast<int>(outs[p].numel());
+  }
+  ple_wait_launch(out, src, bytes, static_cast<int>(outs.size()), const_cast<unsigned int*>(&st.mb->posted), st.seq,
+                  c10::cuda::getCurrentCUDAStream());
+}
+
 int64_t open_direct(const std::string& path) {
   const int fd = open(path.c_str(), O_RDONLY | O_DIRECT);
   return fd < 0 ? -errno : fd;
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-  m.def("read_rows", &read_rows, "Rows of the PLE table: from the cache, else read from the files (see above)");
+  m.def("add_table", &add_table, "Register a plane of the PLE table (see Table); returns its handle");
+  m.def("read_rows", &read_rows, "Rows of a plane of the PLE table: from the cache, else read from the files");
+  m.def("add_stage", &add_stage, "An AsyncStage for planes of the table; returns its handle");
+  m.def("stage_post", &stage_post, "Post a step's ids (CUDA) to an AsyncStage on the current stream");
+  m.def("stage_wait", &stage_wait, "Wait for the rows of the last post and copy them (CUDA) on the current stream");
   m.def("open_direct", &open_direct, "open(path, O_RDONLY | O_DIRECT): the fd, or -errno");
 }

@@ -11,6 +11,11 @@ into swap (vllm-t550/README.md#the-n-gram-rows-2026-12-09). Here the rows come f
 (../../../vllm/vllm.patch) calls it. Compiled on first use with torch's JIT extension loader (cached in
 TORCH_EXTENSIONS_DIR). Without direct I/O (a file system that refuses ``O_DIRECT``), the rows are read with buffered
 ``pread`` and no read-ahead (``POSIX_FADV_RANDOM``).
+
+AsyncStage (``VLLM_PLE_ASYNC_TOKENS``: steps of up to that many tokens, all by default; 0 for none): the rows of a
+step are read by a thread of the extension while the GPU computes the layers before the PLE layer (Qwen4's layer 2),
+posted and awaited by two kernels of ple_rows_gpu.cu in the step's stream. Before, the host synchronized the stream
+before every step to read its rows, so the GPU idled for the read and for the host's work for the next step.
 """
 
 import logging
@@ -31,6 +36,11 @@ THREADS = int(os.environ.get("VLLM_PLE_THREADS", "32"))
 ROWS_PER_THREAD = int(os.environ.get("VLLM_PLE_ROWS_PER_THREAD", "4"))
 # The GIL is released only for reads of more rows than this (see ple_rows.cpp).
 GIL_ROWS = int(os.environ.get("VLLM_PLE_GIL_ROWS", "256"))
+# Steps of up to this many tokens read their rows on the AsyncStage's thread (0: none; by default all steps, up to the
+# table's staging rows).
+ASYNC_TOKENS = int(os.environ.get("VLLM_PLE_ASYNC_TOKENS", str(1 << 30)))
+# How often the AsyncStage's thread looks for a posted step.
+ASYNC_POLL_US = int(os.environ.get("VLLM_PLE_ASYNC_POLL_US", "100"))
 
 _ext = None
 _lock = threading.Lock()
@@ -44,8 +54,12 @@ def _load() -> Any:
             from torch.utils.cpp_extension import load
 
             logger.info("Compiling the PLE row reader (cached in TORCH_EXTENSIONS_DIR)")
-            _ext = load(name="agx_ple_rows", sources=[str(Path(__file__).resolve().parent / "ple_rows.cpp")],
-                        extra_cflags=["-O2"])
+            here = Path(__file__).resolve().parent
+            major, minor = torch.cuda.get_device_capability()
+            arch = f"{major}{minor}"
+            _ext = load(name=f"agx_ple_rows_sm{arch}",
+                        sources=[str(here / "ple_rows.cpp"), str(here / "ple_rows_gpu.cu")], extra_cflags=["-O2"],
+                        extra_cuda_cflags=["-O2", f"-gencode=arch=compute_{arch},code=sm_{arch}"])
     return _ext
 
 
@@ -82,8 +96,33 @@ class RowReader:
         self.cache: torch.Tensor = torch.empty((slots, row_bytes), dtype=torch.uint8)
         self.tags: torch.Tensor = torch.full((slots,), -1, dtype=torch.int64)
         self.misses: int = 0
+        self.table: int = ext.add_table(self.fds, self.bases, shard_size, num_rows, row_bytes, self.cache, self.tags,
+                                        self.direct)
 
     def read(self, ids: torch.Tensor, out: torch.Tensor) -> None:
         """The rows ids (int64 [n], repeats allowed) into out (uint8 [>= n, row_bytes])."""
-        self.misses = self.ext.read_rows(ids.contiguous(), self.fds, self.bases, self.shard_size, self.num_rows, out,
-                                         self.cache, self.tags, self.direct, THREADS, ROWS_PER_THREAD, GIL_ROWS)
+        self.misses = self.ext.read_rows(self.table, ids.contiguous(), out, THREADS, ROWS_PER_THREAD, GIL_ROWS)
+
+
+class AsyncStage:
+    """The rows of steps of up to max_ids ids for readers (one per plane), read on a thread of the extension.
+
+    post(ids) and wait(outs) enqueue kernels on the current stream (capturable in CUDA graphs): post hands the step's
+    ids (CUDA int64) to the thread, wait waits for their rows and copies them into outs (per plane, CUDA uint8 [n *
+    row_bytes] in the order of the ids). The thread shares each reader's row cache, under a lock.
+    """
+
+    def __init__(self, readers: list[RowReader], max_ids: int) -> None:
+        """readers: one per plane of the table."""
+        self.ext: Any = readers[0].ext
+        self.max_ids: int = max_ids
+        self.stage: int = self.ext.add_stage([r.table for r in readers], max_ids, THREADS, ROWS_PER_THREAD,
+                                             ASYNC_POLL_US)
+
+    def post(self, ids: torch.Tensor) -> None:
+        """Hand the step's ids (CUDA int64, at most max_ids) to the thread, in stream order."""
+        self.ext.stage_post(self.stage, ids.contiguous().view(-1))
+
+    def wait(self, outs: list[torch.Tensor]) -> None:
+        """Wait for the rows of the last post and copy them into outs (CUDA uint8, one per plane), in stream order."""
+        self.ext.stage_wait(self.stage, outs)

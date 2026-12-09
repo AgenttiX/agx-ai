@@ -177,6 +177,26 @@ def _(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, out, act):
     return None
 
 
+def dp4a_w4a8_moe_cpu_post(
+    x: torch.Tensor,
+    w13q: torch.Tensor,
+    w13d: torch.Tensor,
+    w2q: torch.Tensor,
+    w2d: torch.Tensor,
+    topk_ids: torch.Tensor,
+    topk_weights: torch.Tensor,
+    act: int,
+    slot_lo: int,
+) -> None:
+    """Start the CPU's share of a decode step, the slots k >= slot_lo of each token (capturable, current stream)."""
+    _load_ext().w4a8_moe_cpu_post(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, act, slot_lo)
+
+
+def dp4a_w4a8_moe_cpu_wait(out: torch.Tensor) -> None:
+    """The CPU's share of the decode step of dp4a_w4a8_moe_cpu_post into out [M, K] fp16 (current stream)."""
+    _load_ext().w4a8_moe_cpu_wait(out)
+
+
 def dp4a_w4a8_moe_cpu_split_post(
     x: torch.Tensor,
     w13q: torch.Tensor,
