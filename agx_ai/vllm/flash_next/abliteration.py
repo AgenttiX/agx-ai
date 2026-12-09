@@ -27,6 +27,11 @@ import os
 
 import torch  # pyrefly: ignore[missing-import]
 
+try:  # agx-ai: decode_kernels.py, next to this module in the image
+    from vllm.models.qwen3_8_flash_next.nvidia import agx_decode_kernels  # pyrefly: ignore[missing-import]
+except ImportError:  # outside the image
+    agx_decode_kernels = None
+
 ENV = "QWEN38_ABLITERATION"
 BUILTIN_DIR = "/opt/qwen38/abliteration"
 
@@ -89,7 +94,9 @@ def project_(x: torch.Tensor, r: torch.Tensor | None) -> torch.Tensor:
     width = x.shape[-1]
     if x.is_contiguous():
         flat = x.view(-1, width)
-        flat.addr_(flat @ r, r, alpha=-1.0)  # rank-1 update, no full-size temporary
+        # One launch instead of four for the few rows of a decode step (agx_decode_kernels.py)
+        if agx_decode_kernels is None or not agx_decode_kernels.project_rows_(flat, r):
+            flat.addr_(flat @ r, r, alpha=-1.0)  # rank-1 update, no full-size temporary
     else:
         x.sub_(torch.outer(x.reshape(-1, width) @ r, r).view(x.shape))
     return x

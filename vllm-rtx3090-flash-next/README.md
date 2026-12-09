@@ -75,6 +75,9 @@ input and a faster CPU expert kernel:
     `QWEN38_COMPILE_MAX_TOKENS`, default 64, tokens; the larger ones run eagerly, in `vllm/compilation/decorators.py`),
     and `QWEN38_COMPILE_CUSTOM_OPS` sets vLLM's `custom_ops` with `torch.compile`; both off, see
     [Decode-only `torch.compile`, skipped CPU experts and the adaptive MTP depth](#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30).
+  - and (2026-12-09) `hyperconnection.py` mixes the streams of 1-16 tokens with the two Triton kernels of
+    [`decode_kernels.py`](../agx_ai/vllm/flash_next/decode_kernels.py) and installs its other kernels at startup
+    (`QWEN38_DECODE_KERNELS=0` turns all of them off), see [Decode kernels](#decode-kernels-2026-12-09).
 - [`abliteration.py`](../agx_ai/vllm/flash_next/abliteration.py), [`abliteration/`](abliteration) and hooks in `flash-next.patch` (2026-11-24):
   the optional removal of the refusal direction (`QWEN38_ABLITERATION`), see [Abliteration](#abliteration-2026-11-24).
 - [`int8_skinny.py`](../agx_ai/vllm/flash_next/int8_skinny.py) and hooks in `flash-next.patch` (2026-11-24): the int8
@@ -1418,6 +1421,96 @@ replaces the bias when it changes (one server for all values; the bias then also
   model's output.
 - The first run of this test (all K/V in RAM, the Radeon VII's 112 prefill experts instead of its 135 in the mask):
   bias 1 chat 64.3, 67.1 / 60.9, edit 106.6 t/s; bias 2 63.7, 62.3 / 62.0, 115.3 t/s (KLD 0.0050 and 0.0137).
+
+## Decode kernels (2026-12-09)
+
+Where a decode step goes now, from a decode trace of the chat, depth and edit tests (`QWEN38_DECODE_TRACE`,
+`analyze_trace.py`; ~7300 steps of 4 tokens), with the production image of 2026-12-04 on a test server:
+
+| Part of a step | Time | |
+|---|---|---|
+| CPU experts | 24.2 ms | ~600 experts per step, ~12.5 per layer on 8 threads, 0.44 ms per layer (median): ~30 MB per layer at ~60-69 GB/s |
+| Waiting for the Radeon VII after the CPU | 0.45 ms | its ~570 experts per step finish before the CPU's |
+| RTX 3090 between the layers | 14.4 ms | 207 µs per layer (median) |
+| RTX 3090 at the end of the step | 5.2 ms | lm_head, 3 MTP drafts, sampling |
+
+The speeds of this day (edits 72 t/s) match those of the RAM at its stock DDR4-2666 (2026-12-02/04), at which the
+CPU's experts read the RAM at about what it delivers (~71 GB/s with plain loads): the CPU kernel itself has nothing
+left (see [CPU kernel and prefetch](#cpu-kernel-and-prefetch-2026-11-24)). The Radeon VII is never waited for. So the
+RTX 3090's part is the one to shorten: each layer alternates between the GPU's work up to the request of the layer's
+cold experts and the CPU's answer, and everything the GPU does after the request (its own 24 experts, the shared
+expert on a side stream, the next layer's pre-gating hints, the expert alignment) overlaps with the CPU and costs
+nothing.
+
+**The kernels on the critical path.** The torch profiler slows the CPU too much for this, so Nsight Systems with
+`--cuda-graph-trace=node` (the kernels inside the CUDA graphs) as a wrapper of `vllm` in the container
+(`FN_VOLUMES` of `test_server.sh`; the injection needed `FN_MEM_LIMIT=80g`, as the worker was OOM-killed at the
+compose file's 71 GiB), and `nsys start` / `nsys stop` around one request. One Gated DeltaNet layer from the CPU's
+answer to the next request, 4 tokens:
+
+| Kernels | µs | |
+|---|---|---|
+| Abliteration of the MoE output (`vectorized_elementwise`, `dot_kernel`, `reduce_1Block_kernel`, `elementwise_kernel`) | 6.6 | 4 launches for a rank-1 projection of 4 rows |
+| Hyper-connection combine and norm, mix (`_hc_combine_norm`, `_skinny_dot` 336 x 10240 split 4, `_reduce`, `_hc_silu`, `_skinny_dot` 10240 x 320, `_hc_gate_mix`) | 27.5 | the two GEMVs ~10 µs each |
+| in_proj_qkvz, Marlin W8A16 | 53.6 | ~780 GB/s |
+| in_proj_ba, conv, Gated DeltaNet recurrence | 30.0 | the recurrence 20.3 µs (FP32 state, 48 blocks) |
+| out_proj, Marlin W8A16 | 23.5 | |
+| Abliteration of the attention output | 5.5 | |
+| Hyper-connection combine and mix | 26.0 | |
+| Router (`_skinny_dot` 512 x 2560 split 4, `_reduce`), `topkGating` | 17.0 | vLLM's top-k runs one block for 512 experts |
+| Request to the CPU (`submit_kernel`) | 12.0 | |
+| **In all** | **~203** | ~25 launches under 4 µs |
+
+The large kernels read their weights near the bandwidth; the small ones are what is left. Changes
+([`decode_kernels.py`](../agx_ai/vllm/flash_next/decode_kernels.py), installed by the patched `hyperconnection.py` of
+`flash-next.patch`; `QWEN38_DECODE_KERNELS=0` turns them off), each timed in CUDA graphs over 40 layers' weights:
+
+- **The hyper-connection mix in two launches** instead of five, the kernels of
+  [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#decode-kernels-2026-12-09) (same architecture): the down
+  projection in 8 split-K slices whose last program per column block adds them up in a fixed order and applies the
+  SiLU, then the up projection with the gate mix. 22.0 instead of 24.3 µs per mix (1-8 tokens), within one BF16
+  ulp of the runtime's path (0.02-2 % of the elements differ for 1-8 tokens: another summation order).
+- **Abliteration** (`project_` of `abliteration.py`) in one launch for up to 16 rows: x - round(x . r) r as
+  `addr_` rounds it, 1.4 instead of 4.6 µs per call alone (~6 µs in the model), within one BF16 ulp.
+- **The runtime's skinny GEMM** (`triton_skinny.skinny_mm`, the router, the Gated DeltaNet's `in_proj_ba`, the QSA
+  layers' small projections) with its split-K reduction in the last program instead of a second launch:
+  bit-identical, 6.2 instead of 6.7 µs for the router alone.
+- **vLLM's top-k softmax** (`vllm_topk_softmax`) in Triton for up to 16 tokens, one program per token: the same
+  expert ids as vLLM's CUDA op in 600 of 600 random cases (ties to the lower id), the weights within 5e-7; 5.0
+  instead of 6.4 µs alone.
+
+Not done: one launch for the whole router (GEMV, softmax and top-k, ~8 µs saved per layer), as the router GEMV runs
+inside vLLM's FusedMoE runner; a faster Gated DeltaNet recurrence (vLLM's Triton port was not faster with the FP32
+state, see [above](#the-gated-deltanets-decode-kernel-with-more-blocks-not-adopted)); a smaller draft vocabulary as
+in Qwen4 (each of the 3 draft heads reads its 65812 int8 rows at ~810 GB/s in 207 µs; 32768 rows would save ~0.3 ms
+per step, ~0.7 %, at some acceptance).
+
+`bench_http.py --tests chat depth edit --depth 6400 32000` on test servers, all on 2026-12-09, one run each (chat and
+depth vary by ±5-10 % with the draft acceptance, the edit test by ±0.5 %), and the decode trace of the same runs:
+
+| Variant | Chat | Gen. 6.4k / 32k | Edit | CPU / between layers / tail ms per step | Gap per layer (median) |
+|---|---|---|---|---|---|
+| Production image (2026-12-04) | 54.8 | 59.8 / 64.6 | 72.0 | 24.22 / 14.36 / 5.18 | 207 µs |
+| HC mix and abliteration (overlays) | 55.4 | 66.7 / 64.5 | 73.7 | 23.02 / 13.92 / 4.96 | 197 µs |
+| All four (overlays) | 56.7 | 66.8 / 66.3 | 73.8 | 23.29 / 13.66 / 5.01 | 195 µs |
+| **The image built from the patches (final)** | **55.5** | **64.4 / 66.8** | **73.8** | | |
+
+The final image also processed a 260000-token prompt at 2676 t/s (2640 t/s on 2026-12-04's summary), with a peak of
+20038 MiB for the server's processes (21630 MiB the whole RTX 3090 with the desktop; the production image's 32k-token
+run of this day 19944 MiB).
+
+The CPU's time per step varies with the experts the answers use (587-599 per step), so the RTX 3090's time between the
+layers is the measure of the change: -0.7 ms per step (-12 µs per layer). Edits +2.5 %.
+
+Quality (`quality_http.py --tests retrieval --depth 8000 32000 60000 75000 --logprobs 20`, MTP 3) against the
+reference of 2026-11-26, whose noise floor was a mean KLD of 0.0026-0.0032 and 5 top-token flips: the retrieval
+answers 171/176 identical (163/176 correct), mean KLD 0.0028, 99 % 0.093, first token 0.013, 5 flips: at the noise
+floor.
+
+**More experts on the RTX 3090** (not changed): with `QWEN38_HOT_ONLY` 32 instead of 24, the decode trace's routing
+would leave the CPU 572 instead of 599 experts per step (-4.5 %, ~-1 ms), for ~1.6 GiB more peak VRAM (~200 MiB per
+expert and layer with the prefill buffers), which the headroom next to the desktop does not have (the runtime's
+default of 32 needs 23.4 GB).
 
 ## Measurements (2026-10-13, agx-z2e)
 

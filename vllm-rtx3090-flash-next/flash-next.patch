@@ -492,3 +492,86 @@
          # If skip_compiled is set, bypass compiled model call. This is used e.g. for
          # enc-dec models where tensor shapes/types vary across invocations, preventing
          # the capture of a single computational graph.
+--- a/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/hyperconnection.py
++++ b/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/hyperconnection.py
+@@ -35,6 +35,7 @@
+     GroupedGemmaRMSNorm,
+     HyperConnectionConfig,
+ )
++from . import agx_decode_kernels  # agx-ai: the mix in two launches for 1-16 tokens
+ from .ops.hc import (
+     grouped_gemma_rmsnorm,
+     hc_combine,
+@@ -124,18 +125,17 @@
+             prefix=maybe_prefix(prefix, "input_mix_weight_up"),
+             return_bias=False,
+         )
++        if use_combine and torch.cuda.is_available():
++            agx_decode_kernels.init(torch.device("cuda", torch.cuda.current_device()))
++            agx_decode_kernels.install()
+ 
+-    def mix(
+-        self, hidden_states: torch.Tensor
+-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+-        xn = grouped_gemma_rmsnorm(
+-            hidden_states,
+-            self.hc_norm.weight,
+-            self.config.rms_norm_eps,
+-            self.hc_count,
+-        )
+-
++    def _mix_xn(self, xn: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
++        """(block_input, injection logits) of the normed streams."""
+         if self.use_combine:
++            w_down = self.input_mix_weight_down_block_inject.weight
++            w_up = self.input_mix_weight_up.weight
++            if agx_decode_kernels.hc_mix_supported(xn, w_down, w_up, self.lora_rank, self.hc_count):
++                return agx_decode_kernels.hc_mix(xn, w_down, w_up, self.lora_rank, self.hc_count)
+             # produce injection logits for combine
+             split_sizes = [self.lora_rank, self.hc_count, self.pad_size]
+             down_and_injection = self.input_mix_weight_down_block_inject(xn)
+@@ -151,7 +151,19 @@
+             self.input_mix_weight_up.weight,
+             self.hc_count,
+         )
++        return block_input, injection
+ 
++    def mix(
++        self, hidden_states: torch.Tensor
++    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
++        xn = grouped_gemma_rmsnorm(
++            hidden_states,
++            self.hc_norm.weight,
++            self.config.rms_norm_eps,
++            self.hc_count,
++        )
++
++        block_input, injection = self._mix_xn(xn)
+         return hidden_states, block_input, injection
+ 
+     def combine_and_mix(
+@@ -175,23 +187,7 @@
+             self.hc_count,
+         )
+ 
+-        if self.use_combine:
+-            # produce injection logits for combine
+-            split_sizes = [self.lora_rank, self.hc_count, self.pad_size]
+-            down_and_injection = self.input_mix_weight_down_block_inject(xn)
+-            lora, injection, _ = down_and_injection.split(split_sizes, dim=-1)
+-        else:
+-            lora = self.input_mix_weight_down(xn)
+-            injection = None
+-
+-        lora = hc_silu(lora, self.hc_count)
+-        block_input = hc_project_gate_mix(
+-            xn,
+-            lora,
+-            self.input_mix_weight_up.weight,
+-            self.hc_count,
+-        )
+-
++        block_input, injection = self._mix_xn(xn)
+         return hidden_states, block_input, injection
+ 
+     def combine(

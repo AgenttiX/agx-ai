@@ -236,6 +236,17 @@ What has given the largest gains, roughly in order:
     layers). One `fence.sc.sys` in the program that publishes the request is enough when it has acquired the other
     programs' writes through an atomic counter (one in every program: 26 µs). Poll the response from one program and
     hand it on through GPU memory: 8 programs polling host memory slowed the kernels beside them up to 10 times.
+  - With the experts on the CPU (Qwen3.8-Flash-Next, RTX 3090 + Radeon VII + Threadripper, 2026-12-09,
+    [README](../vllm-rtx3090-flash-next/README.md#decode-kernels-2026-12-09)), only the GPU's part of each layer up to
+    the CPU request is on the critical path (~200 µs per layer against ~500 µs of the CPU); the work after the request
+    (the GPU's own experts, the shared expert, the next layer's pre-gating hints) is free. There ~25 small launches
+    of 1-3 µs each cost ~50 µs per layer: the hyper-connection mix in two launches (the same kernels as Qwen4's), a
+    rank-1 projection (abliteration) in one instead of four, the runtime's split-K skinny GEMM with its reduction in
+    the last program (bit-identical), and a Triton top-k softmax for 512 experts (vLLM's CUDA op runs one block for
+    more than 256 experts; the same expert ids, ties to the lower id): 207 -> 195 µs per layer, edits +2.5 %. The
+    CPU's experts read the RAM at ~60-69 of ~71 GB/s, so that part has nothing left but fewer or smaller experts.
+    Profile it with Nsight Systems (`--cuda-graph-trace=node`); its injection needed ~9 GiB more of the container's
+    memory limit.
   - Use the edit test (`bench_http` `edit`, draft acceptance ~99 %) for A/B tests of kernels: it repeats within
     ±0.5 %, chat and code context within ±5-10 %.
 - Keep the compile caches on a volume (`TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, the `vllm-cache` volume):

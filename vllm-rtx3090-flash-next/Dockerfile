@@ -1,7 +1,8 @@
 # The single-RTX-3090 runtime of Qwen3.8-Flash-Next (https://github.com/DominikBucko/qwen38-flash-next-3090, v0.1.0
 # release image) with image and video input and agx-ai's changes, see README.md:
 # - flash-next.patch: the model (vision on the CPU, int8 lm_head: int8_skinny.py, the optional Triton kernel of the
-#   Gated DeltaNet's MTP decode: gdn_mtp_triton.py), the serve script and the optional decode-only torch.compile,
+#   Gated DeltaNet's MTP decode: gdn_mtp_triton.py, the hyper-connections' mix in two launches in decode:
+#   decode_kernels.py), the serve script and the optional decode-only torch.compile,
 # - vllm-mm.patch: image and video inputs that stay on the CPU, and a pixel budget of their own for videos,
 # - cpu-moe.patch: the hooks of the CPU expert kernel and the GPU bridge for the code in cpu_moe/ (integer activation
 #   modes, thread priority, prefetch and loader threads, the Radeon VII worker of rvii_experts/, pre-gating hints,
@@ -22,6 +23,8 @@ COPY vllm-rtx3090-flash-next/abliteration /opt/qwen38/abliteration
 COPY ${SRC}/mtp_adaptive.py ${VLLM}/v1/core/sched/agx_mtp_adaptive.py
 COPY ${SRC}/host_kv.py ${VLLM}/v1/agx_host_kv.py
 COPY ${SRC}/route_bias.py ${VLLM}/models/qwen3_8_flash_next/nvidia/agx_route_bias.py
+# Fewer launches in decode (QWEN38_DECODE_KERNELS, README.md: Decode kernels): imported by the patched hyperconnection.py
+COPY ${SRC}/decode_kernels.py ${VLLM}/models/qwen3_8_flash_next/nvidia/agx_decode_kernels.py
 COPY ${SRC}/gdn_mtp_triton.py ${VLLM}/model_executor/layers/mamba/gdn/agx_gdn_mtp_triton.py
 COPY vllm-rtx3090-flash-next/rvii_experts/rvii_protocol.h vllm-rtx3090-flash-next/cpu_moe/ ${SRC}/rvii_prefill.py \
      ${VLLM}/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/
