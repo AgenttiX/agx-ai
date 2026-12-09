@@ -49,6 +49,16 @@ services:
       # indexer's projection) on the CUDA cores in prefills instead of cuBLAS, 2-7 times as fast for those shapes
       # (../vllm/README.md). Only for Qwen4 ("1" would take all models), as the other models were not measured with it.
       VLLM_CUDA_CORE_LINEAR: "qwen4_exp_text"
+      # Qwen4-35B-A3B: the rows of its n-gram (PLE) table on the SSD read with direct I/O from a few threads into a
+      # row cache of 64 MiB, instead of one buffered read per row from Python: prefill chunks 0.8 s faster (the rows of
+      # a 2176-token chunk in 0.23 instead of 1.04 s), decode steps 0.5 ms, and no page cache that grows by gigabytes
+      # (README.md#the-n-gram-rows-2026-12-09). Other models have no such table.
+      VLLM_PLE_DIRECT_IO: "1"
+      # RAM: the API server keeps one deep copy of the tokenizer for its renderer thread instead of two (57 MiB each
+      # for Qwen4's 248k tokens), and every process returns the free memory inside glibc's heaps every 30 s
+      # (README.md#ram-of-qwen4-35b-a3b-2026-12-09). Measured with Qwen4 only.
+      VLLM_RENDERER_TOKENIZER_COPIES: "1"
+      VLLM_MALLOC_TRIM_INTERVAL: "30"
       # Attention over the int8 KV cache on CUDA cores instead of Triton's tensor-core instructions: 4-20 times as fast.
       VLLM_CUDA_CORE_ATTN: "1"
       # The kernels are compiled on the first start (~2.5 min) and kept in the cache volume.

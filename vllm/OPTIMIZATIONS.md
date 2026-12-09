@@ -1310,6 +1310,20 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     1 expert than the CPU for 8.
   - **The n-gram (PLE) table on the SSD**: kept FP8 (20.5 GB) in the checkpoint in the Docker volume (ext4) and read
     per step (`engram-config: {"disk_offload": true}`); it fits in neither the VRAM nor the RAM.
+  - **Time the host work between the steps, not only the GPU** (2026-12-09): vLLM's disk offload reads the PLE rows
+    with one buffered `preadv` per row from Python, after `torch.unique`, while the GPU waits: 4.5 ms per decode step
+    (~7 %) and 1.04 s per prefill chunk (~28 % of a prompt), and each missing row read ahead 128 KiB into the page
+    cache, which grew by gigabytes and pushed the processes into swap. Direct I/O from threads into a 64 MiB row cache
+    (`VLLM_PLE_DIRECT_IO=1`): 0.23 s per chunk, prompts at 16k tokens 1.2 times as fast; decode 4.0 ms, as a read
+    took ~0.9 ms in the running server against 0.15-0.18 ms in an idle container, so the threads matter (serial
+    reads: chat 13.3 instead of 16 t/s). Hold the GIL in short native calls: getting it back cost more than the call.
+  - **Where vLLM's RAM goes besides the weights** (2026-12-09, `/proc/PID/smaps_rollup`, `mallinfo2` and a census of
+    the Python objects by a thread in each process): the engine core ~1.45 GiB (its heap 1.1 GiB, nearly all live;
+    the imports, the CUDA context and cuBLAS ~0.7 GiB), the API server 1.0-1.2 GiB (the imports ~0.57 GiB: `torch`,
+    `transformers`, `vllm.config`, the API server's modules; 4 copies of the tokenizer at 57 MiB each). Kept: 2 copies
+    of the tokenizer instead of 4 (-114 MiB), `malloc_trim` every 30 s (~-0.1 GiB in all, the same speed). Not worth
+    it: hiding `torchvision` from the text-only model (-9 MiB). `gdb` to call `malloc_trim` crashed the engine core
+    under WSL 2, and `gc.get_objects()` sees almost nothing after vLLM's `gc.freeze()` (unfreeze for a census).
 
 ## Pascal, 2 GB (MX150)
 

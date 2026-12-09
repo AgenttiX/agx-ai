@@ -455,6 +455,29 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     GPU. The RoPE cap to `max-model-len` rows covers mrope too (`rotary_embedding/__init__.py`): the drafter's table
     for 1M positions took 256 MiB. [`../agx_ai/vllm/convert_qwen4_gptq_dp4a.py`](../agx_ai/vllm/convert_qwen4_gptq_dp4a.py)
     `--mtp` adds the drafter to a converted checkpoint.
+  - Qwen4Exp's PLE n-gram table on the SSD read with direct I/O (2026-12-09, `VLLM_PLE_DIRECT_IO=1`;
+    `models/qwen4_exp/nvidia/ple_rows.py` and `ple_rows.cpp` from
+    [`../agx_ai/vllm/patches/ple_rows.py`](../agx_ai/vllm/patches/ple_rows.py) and
+    [`patches/ple_rows.cpp`](patches/ple_rows.cpp), called by `Qwen4ExpPLEDiskOffloadEmbedding.stage_rows` in
+    `models/qwen4_exp/nvidia/ngram_embedding.py`): with `engram-config: {"disk_offload": true}`, vLLM reads each
+    step's rows (16 per token) with one buffered `preadv` per row from Python, after `torch.unique`. Here one C++ call
+    per plane looks the rows up in a direct-mapped cache (`VLLM_PLE_CACHE_MIB`, default 64), reads each distinct
+    missing row once with `O_DIRECT` (its one or two 512-byte sectors) from up to `VLLM_PLE_THREADS` threads (32, at
+    least `VLLM_PLE_ROWS_PER_THREAD` rows each, 4) and writes them into the step's host buffer, holding the GIL for
+    decode-sized calls (`VLLM_PLE_GIL_ROWS`, 256). Without `O_DIRECT`, buffered `pread` with `POSIX_FADV_RANDOM`. On the
+    T550: the rows of a 2176-token prefill chunk in 0.23 instead of 1.04 s, of a decode step in 4.0 instead of 4.5 ms,
+    and the page cache no longer grows by the 128 KiB that each missing row read ahead
+    ([`../vllm-t550/README.md`](../vllm-t550/README.md#the-n-gram-rows-2026-12-09)). The rows are identical to
+    vLLM's reads (23k random ids, read and cached).
+- Less RAM in the API server and every process (2026-12-09, for all models,
+  [`../vllm-t550/README.md`](../vllm-t550/README.md#ram-of-qwen4-35b-a3b-2026-12-09)):
+  - The renderer loads the HF processor uncached (`renderers/hf.py`): it only reads its chat template, and the
+    cached processor kept its own copy of the tokenizer for the life of the API server (57 MiB for Qwen4's 248k
+    tokens). `VLLM_RENDERER_TOKENIZER_COPIES` sets the number of deep copies in the renderer's tokenizer pool (default
+    `renderer_num_workers + 1`, 2); with 1, a call while the copy is in use makes a temporary one.
+  - `VLLM_MALLOC_TRIM_INTERVAL` (seconds): every Python process returns the free memory inside glibc's heaps with
+    `malloc_trim(0)` in a thread ([`../agx_ai/vllm/patches/malloc_trim.py`](../agx_ai/vllm/patches/malloc_trim.py),
+    installed as `agx_malloc_trim` with a `.pth` file that imports it at startup, so no file of vLLM changes).
 - v0.33.0 against v0.31.0, both images with the Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090)
   measured back to back on 2026-11-11 with the GPU unlock (`--tests generation prompt chat depth --prompt-tokens 145000
   --depth 6400 32000 100000`): the same speed within the noise (prompt processing 1063 vs 1061 t/s at 145k, 1715 vs

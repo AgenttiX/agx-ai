@@ -52,6 +52,11 @@ COPY ${SRC}/gdn_rec.py vllm/patches/gdn_rec.cu ${SRC}/gdn_state_cache.py ${VLLM}
 COPY ${SRC}/cpu_vision.py ${VLLM}/models/qwen4_exp/nvidia/
 COPY ${SRC}/cpu_vision_gemma4.py ${VLLM}/model_executor/models/gemma4_cpu_vision.py
 COPY ${SRC}/cc_tower.py vllm/patches/cc_gemm.cu ${VLLM}/model_executor/models/
+# The direct-I/O reader of Qwen4's PLE n-gram table on the SSD (VLLM_PLE_DIRECT_IO, compiles ple_rows.cpp next to it).
+COPY ${SRC}/ple_rows.py vllm/patches/ple_rows.cpp ${VLLM}/models/qwen4_exp/nvidia/
+# malloc_trim in every Python process (VLLM_MALLOC_TRIM_INTERVAL), imported by a .pth file at startup.
+COPY ${SRC}/malloc_trim.py /usr/local/lib/python3.12/dist-packages/agx_malloc_trim.py
+RUN echo "import agx_malloc_trim" > /usr/local/lib/python3.12/dist-packages/agx_malloc_trim.pth
 COPY vllm/vllm.patch /tmp/vllm.patch
 RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \
     && rm /tmp/vllm.patch

@@ -29,7 +29,8 @@ offload-backend: uva
 cpu-offload-gb: 30
 cpu-offload-params: [experts, embed_tokens]
 # The n-gram (PLE) table (20.5 GB in FP8) stays in the checkpoint file on the SSD, and each step reads its rows from
-# there: it fits neither in VRAM nor in the RAM (the model's default is pinned RAM).
+# there: it fits neither in VRAM nor in the RAM (the model's default is pinned RAM). With direct I/O into a row cache
+# (VLLM_PLE_DIRECT_IO=1 in docker-compose.yml): 0.23 instead of 1.04 s per prefill chunk (README.md#the-n-gram-rows-2026-12-09).
 engram-config: {"disk_offload": true}
 
 # 1.35 GiB of weights on the GPU. The KV cache takes ~12.1 KB per token (FP8 attention cache of the QSA layers and the

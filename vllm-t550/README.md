@@ -29,7 +29,7 @@ images too ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)) and since 2026-12-0
 audio towers on the GPU, E4B with their weights in RAM; [below](#images-video-and-audio-2026-12-02)), and since
 2026-12-04 with the towers on the CUDA cores, an image of 1280x960 in 0.9-1.5 s to the first token (llama.cpp with
 E2B: 6.0 s). **Qwen4-35B-A3B** runs too since 2026-12-06, with its experts in RAM, its n-gram table on the SSD and
-106496 tokens of context: chat 14-16 t/s, prompts 238-343 t/s up to 32k tokens since the CUDA-core kernels of 2026-12-08 ([below](#qwen4-35b-a3b-2026-12-06)). llama.cpp remains
+106496 tokens of context: chat 15-16 t/s, prompts 282-346 t/s up to 32k tokens since the CUDA-core kernels of 2026-12-08 and the n-gram rows read with direct I/O of 2026-12-09 ([below](#qwen4-35b-a3b-2026-12-06)). llama.cpp remains
 the choice for Qwen3.5, and it starts in seconds instead of 2.5-3 minutes.
 
 ## Summary (2026-12-06)
@@ -44,7 +44,7 @@ the realistic generation speed with MTP.
 | Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 3, fast prefill, vision and audio towers in RAM on the CUDA cores (2026-12-06) | 71680 | 3831 MiB | 4.2 GiB | **50.9-52.5 / 41.0-41.1 / - / 29.3-30.1** t/s | **708-717 / 589-609 / - / 442** t/s | The default. 3 drafts instead of 2 since 2026-12-06: chat 6-9 % faster, the rest within the variation (A/B in a warm laptop; [below](#drafts-for-e4b-and-context-for-26b-a4b-2026-12-06)); with 2 drafts earlier that day: 48.6-50.0 / 41.3-42.4 / 36.9-38.4 / 29.9-31.6 and 707-757 / 621-659 / 546-581 / 443-469 t/s, 3817 MiB. Images (1280x960: 1.47 s to the first token with the half2 GEMM of the towers, 1.5-1.7 s before; [below](#the-half2-gemm-for-all-towers-2026-12-06)), audio (6 s in 1.4-1.9 s) and video (4 s in 5.3-7.1 s) ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)). 71680 tokens with 0.64 GB of KV (2026-12-06, three runs; [below](#more-context-for-e4b-and-the-kernels-2026-12-06)); with 69632 tokens (0.63 GB) on 2026-12-05: 49.7 / 42.4 / 38.1 / 31.5 and 751 / 651 / 569 / 463 t/s, 3811 MiB, within the variation. vLLM's adaptive verification with 3 drafts: chat 4 % faster, prompts and long contexts slower ([below](#adaptive-verification-2026-12-06)). 69632 tokens with prefill chunks of 256 tokens and the towers' outputs in RAM ([below](#prefill-chunks-and-startup-2026-12-05), [below](#vram-after-images-2026-12-05)); with chunks of 512 tokens and 67584 tokens, prompts 2-3 % faster: 49.3 / 40.8 / 39.4 / 31.7 and 778 / 670 / 587 / 474 t/s, 3825 MiB. The two-block KV loads of the attention (2026-12-05, [below](#two-block-kv-loads-of-the-attention-2026-12-05)): prompts 7 % and generation at long contexts 4-5 % faster (A/B). Earlier on 2026-12-05 (67584 tokens): 48.2 / 38.9 / 37.3 / 28.9 and 681-705 / 586-605 / 511-529 / 408-421 t/s. On 2026-12-04 (65536 tokens, 3813 MiB): 47.9-48.8 / 39.1 / 34.5 / 27.5 (60k) and 698-727 / 600-611 / 519 / 422 (60k) t/s; generation with drafted tokens at long contexts is faster since 2026-12-05 ([below](#decode-steps-with-drafted-tokens-2026-12-05)), prompts within the run-to-run variation. With the dp4a P V of the prefill attention (2026-12-03): prompts 5-8 % faster (A/B with 69632 tokens: 741 / 623 / 543 / 430 vs. 682-704 / 576-586 / 500-507 / 400-403 t/s). On 2026-12-02 (69632 tokens, towers through cuBLAS): 43.4-45.1 / 36.3 / 33.3 / 25.9 and 683 / 548 / 458 / 338 t/s. Text only (`language-model-only`): 48.6 / 37.8 / 32.3 / 25.4 and 706 / 557 / 463 / 349 t/s, 3805 MiB. The fast prefill of the KV-shared layers: prompts 1.6-1.7 times as fast, generation within the noise ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); the earlier run without it: 47.4 / 38.7 / 34.0 / 27.4 and 438 / 345 / 288 / 217 t/s, 3860 MiB). **Faster than llama.cpp** (same GPU, 30 W, 69632 tokens: 39.5 / 32.3 / 26.5 at 28k t/s, pp 262 / 210 / 186 at 28k t/s). v0.33.0: 47.1 / 37.4 / 30.6 / 23.3 and 374 / 288 / 228 / 162 t/s |
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill, vision and audio towers on the GPU on the CUDA cores (2026-12-05) | 131072 (the model's maximum) | 3519 MiB | 2.6 GiB | **76.8 / 64.6 / 52.8 / 49.9** t/s | **2760 / 2064 / 1041 / 1116** t/s | Images (1280x960: 0.93 s to the first token with the half2 GEMM of the towers since 2026-12-06 ([below](#the-half2-gemm-for-all-towers-2026-12-06)), 1.2 s before, 3.0-3.2 s through cuBLAS, llama.cpp 6.0 s), audio (0.9-1.1 s) and video (3.7-5.3 s) with the same context ([below](#vision-for-gemma-4-26b-a4b-2026-12-04)); at 32k from 2026-12-02. The two-block KV loads of the attention (2026-12-05, [below](#two-block-kv-loads-of-the-attention-2026-12-05)): prompts 6-14 % faster. Earlier on 2026-12-05: 77.2 / 65.6 / - / 47.8 and 2608 / 1920 / - / 981 t/s. On 2026-12-04: 76.0 / 64.6-64.7 / - / 46.7 and 2568-2634 / 1886-1952 / - / 964-977 t/s. The vision and audio towers cost no measurable prompt speed ([below](#prompts-with-the-towers-2026-12-05)). The dp4a P V of the prefill attention and the drafter only where it drafts (2026-12-03): prompts 1-3 % and ~7 % faster. On 2026-12-02: 75.6-81.1 / 58.5 / 52.8 / 39.1 and 2251-2326 / 1449 / 1041 / 661 t/s (text only, `language-model-only`: 83.0 / 62.1 / 47.4 / 40.0 and 2377 / 1504 / 1064 / 671 t/s, 2571 MiB). The fast prefill of the KV-shared layers: prompts 2.4-2.9 times as fast, generation within the noise, the same quality ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02); without it: 77.8 / 62.1 / 49.6 / 38.2 and 781 / 549 / 411 / 275 t/s). The int4 lm_head: ~5 % faster generation at short contexts, 206 MiB less VRAM, the same quality ([below](#int4-lm_head-for-e2b-2026-12-02)). **Faster than llama.cpp** (same context, natively: chat 67.3, 51.5 / 41.5 / 30.5 t/s, pp 835 / 606 / 451 / 294 t/s), and since 2026-12-02 with images, video and audio too ([`../llama-cpp-t550`](../llama-cpp-t550/README.md#gemma-4-e2b-qat-2026-12-02): images only). With the int8 lm_head (exllama) in the same session: 74.2 / 58.9 / 49.9 / 39.0 and 846 / 590 / 443 / 291 t/s; v0.33.0: 72.5 / 53.7 / 42.8 / 34.0 and 794 / 492 / 330 / 208 t/s |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP, async scheduling, vision tower in RAM on the CUDA cores (2026-12-05) | 86016 | 3395 MiB | 12.6 GiB | **13.5-14.3 / 14.1 / 12.7 / 12.9** t/s | **387 / 323 / 265 / 218** t/s | Images (1280x960: 5.4 s to the first token with the half2 GEMM of the towers since 2026-12-06, equally correct answers ([below](#the-half2-gemm-for-all-towers-2026-12-06)), 5.8 s before, 6.3-6.5 s on 2026-12-04; [below](#vision-for-gemma-4-26b-a4b-2026-12-04), [below](#tower-attention-and-half2-gemm-2026-12-05)) and videos of up to 24 frames (4 s in 17.5-20.5 s; [below](#video-for-gemma-4-26b-a4b-2026-12-05)) with the same context, in the WSL 2 VM's 18 GB of [`.wslconfig`](.wslconfig). The two-block KV loads of the attention (2026-12-05, [below](#two-block-kv-loads-of-the-attention-2026-12-05)): prompts 3-7 % faster (chat 13.5-14.3 t/s in two runs of the day, within the variation). On 2026-12-04: 14.4-14.6 / 13.0-14.4 / 12.7 / 12.9 and 373-392 / 309-312 / 265 / 201-203 t/s, 3409 MiB. Text only in the same session: 14.2 / 13.8 and 370 / 295 t/s; the lower generation than on 2026-11-30 (16.3-17.6 / 15.9-16.0 / 15.5 / 13.7 and 374-385 / 289-297 / 235 / 172 t/s, 3905 MiB) came with the text-only configuration too (the CPU at 82-84 °C). Decode: the experts on the CPU (8 threads, AVX-VNNI), the dense MLP on the GPU meanwhile; prefill: the experts copied to the GPU over PCIe, prefills of up to 512 tokens split between the GPU and the CPU (first token after 0.2-2.4 instead of 0.5-2.6 s, [below](#prefills-split-between-the-gpu-and-the-cpu)); up to 4 requests at once; needs almost all RAM of the WSL 2 VM. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 at 16k t/s). v0.33.0 (98304 tokens): 13.7 / 13.0 / 12.9 / 12.2 and 361 / 266 / 210 / 145 t/s |
-| Qwen4-35B-A3B, int4 (group 32) from the official FP8 checkpoint, int4 hyper-connections, experts in RAM (9 of 40 layers pageable), PLE table on the SSD, FP8 KV cache, prefill chunks of 2176 tokens, internal prefill checkpoints, CUDA-core QSA attention and FP16 linear layers, no MTP (2026-12-08) | 106496 | 3781 MiB | 13.5 GiB (+3.8 GiB pageable) | **15.8 / 15.9 / 16.4** t/s (64k / 94k before the kernels: 12.5 / 11.1) | **343 / 238 / 292** t/s (64k / 94k before the kernels: 142 / 140) | [Below](#qwen4-35b-a3b-2026-12-06). The QSA sparse attention and the remaining FP16 linear layers of the prefill on the CUDA cores (2026-12-08): prompts 1.4-1.7 times as fast (pp 4096 305-343 instead of 206-216 t/s), the same quality ([below](#cuda-core-qsa-attention-and-linear-layers-2026-12-08)). Prefill chunks of 2 KV cache blocks (2176 tokens) instead of 1088 (2026-12-07): prompts 15-30 % faster at 4096 tokens and 28-43 % at 16k ([below](#prefill-chunks-of-2176-tokens-2026-12-07)); the recurrent Gated DeltaNet prefill emits vLLM's internal prefix-cache checkpoints (2026-12-08): pp 4096 +16 % (A/B), a chunk less for about half of all prompt lengths ([below](#internal-prefill-checkpoints-2026-12-08)). Chat 13.9-17.1 t/s and long prompts 10-20 % apart in the runs of 2026-12-07/08, which changed only the prefill. On 2026-12-06 (chunks of 1088 tokens): 14.5 / 13.8 / 13.9 / 11.6 and 146 / 105 / 123 / 115 t/s, 3699 MiB. Needs the WSL 2 VM's 24 GB of [`.wslconfig`](.wslconfig) (~20.4 GiB used) and `VLLM_UVA_PIN_MAX_GB` (Windows pins only ~15 GiB). Text only. The QSA prefill with 8 warps on Turing and the int4 hyper-connections made prompts 1.8 times as fast as the first run (80 t/s) and freed the VRAM for 106496 instead of 32768 tokens; the int4 hyper-connections cost measurable quality at long contexts (mean KLD 6 times the noise floor at 24k tokens, the same retrieval score; [below](#quality-of-the-int4-hyper-connections)). On the T480 (MX150, KV cache in RAM): 8.6-9.1 t/s and 44-45 t/s |
+| Qwen4-35B-A3B, int4 (group 32) from the official FP8 checkpoint, int4 hyper-connections, experts in RAM (9 of 40 layers pageable), PLE table on the SSD read with direct I/O, FP8 KV cache, prefill chunks of 2176 tokens, internal prefill checkpoints, CUDA-core QSA attention and FP16 linear layers, no MTP (2026-12-09) | 106496 | 3781 MiB | 13.5 GiB (+3.8 GiB pageable) | **15.2-15.9 / 16.0 / 14.1** t/s (64k / 94k before the kernels: 12.5 / 11.1) | **338-346 / 282 / 286** t/s (64k / 94k before the kernels: 142 / 140) | [Below](#qwen4-35b-a3b-2026-12-06). The rows of the n-gram (PLE) table read with direct I/O into a row cache (2026-12-09): 0.23 instead of 1.04 s per prefill chunk, prompts at 16k-32k tokens 1.2 times as fast (282-286 instead of 175-292 t/s; pp 4096 repeats its prompt, whose rows the page cache already held), 4.0 instead of 4.5 ms per decode step ([below](#the-n-gram-rows-2026-12-09)); the API server keeps 2 instead of 4 copies of the tokenizer and all processes trim their heaps: the API server 0.16-0.21 GiB less RAM ([below](#ram-of-qwen4-35b-a3b-2026-12-09)). On 2026-12-08: 15.8 / 15.9 / 16.4 and 343 / 238 / 292 t/s. The QSA sparse attention and the remaining FP16 linear layers of the prefill on the CUDA cores (2026-12-08): prompts 1.4-1.7 times as fast (pp 4096 305-343 instead of 206-216 t/s), the same quality ([below](#cuda-core-qsa-attention-and-linear-layers-2026-12-08)). Prefill chunks of 2 KV cache blocks (2176 tokens) instead of 1088 (2026-12-07): prompts 15-30 % faster at 4096 tokens and 28-43 % at 16k ([below](#prefill-chunks-of-2176-tokens-2026-12-07)); the recurrent Gated DeltaNet prefill emits vLLM's internal prefix-cache checkpoints (2026-12-08): pp 4096 +16 % (A/B), a chunk less for about half of all prompt lengths ([below](#internal-prefill-checkpoints-2026-12-08)). Chat 13.9-17.1 t/s and long prompts 10-20 % apart in the runs of 2026-12-07/08, which changed only the prefill. On 2026-12-06 (chunks of 1088 tokens): 14.5 / 13.8 / 13.9 / 11.6 and 146 / 105 / 123 / 115 t/s, 3699 MiB. Needs the WSL 2 VM's 24 GB of [`.wslconfig`](.wslconfig) (~20.4 GiB used) and `VLLM_UVA_PIN_MAX_GB` (Windows pins only ~15 GiB). Text only. The QSA prefill with 8 warps on Turing and the int4 hyper-connections made prompts 1.8 times as fast as the first run (80 t/s) and freed the VRAM for 106496 instead of 32768 tokens; the int4 hyper-connections cost measurable quality at long contexts (mean KLD 6 times the noise floor at 24k tokens, the same retrieval score; [below](#quality-of-the-int4-hyper-connections)). On the T480 (MX150, KV cache in RAM): 8.6-9.1 t/s and 44-45 t/s |
 | 26B-A4B without async scheduling | 106496 | 3905 MiB | 11.6 GiB | 15.1 / 14.5 / 14.0 / 13.1 t/s | 361-386 / 277-299 / 229 / 168-182 t/s | 20k tokens more context for ~10 % slower generation ([below](#async-scheduling)); commented-out lines in the configuration |
 | 26B-A4B with the experts copied over PCIe for decode too | 98304 | 3691 MiB | 11.6 GiB | 5.2 / 5.2 / 5.2 / 4.9 t/s | 359 / 270 / 210 / 146 t/s | PCIe-bound |
 | E4B before the CUDA-core kernels (exllama, Triton attention) | 30720 | 3859 MiB | 3.3 GiB | 25.8 / 11.5 / 9.0 (28k) / - t/s | 115 / 68 / 50 (28k) / - t/s | |
@@ -252,7 +252,8 @@ decode computes the selected experts on the CPU and the prefill copies them over
 | The configuration of 2026-12-06 (measured with 98304) | 106496 (1.3 GB: 107151 tokens) | 3699 MiB | 14.5 t/s | 13.8 / 13.9 / 11.6 / 11.1 t/s | 146 / 105 / 123 / 115 / 113 t/s |
 | Prefill chunks of 2176 tokens (2026-12-07, two runs) | 106496 (1.3 GB: 107151 tokens) | 3695-3759 MiB | 13.9-17.1 t/s | 13.3-16.3 / 14.5-15.6 / 14.1-15.0 / 12.3-14.1 t/s | 168-176 / 140-167 / 150-160 / 151-163 / 145-161 t/s |
 | Also the internal prefill checkpoints and the overlapped pageable copies (2026-12-08) | 106496 (1.345 GB: 108414 tokens) | 3591 MiB | 14.2 t/s | 14.4 / 11.4 / 12.5 / 11.1 t/s | 206 / 137 / 147 / 142 / 140 t/s |
-| **The configuration**: also the CUDA-core QSA attention and FP16 linear layers (2026-12-08, two runs) | **106496** (1.345 GB: 108414 tokens) | **3781 MiB** | **14.1-15.8 t/s** | 13.9-15.9 / 13.8-16.4 / - / - t/s | **305-343** / 175-238 / 226-292 / - / - t/s |
+| Also the CUDA-core QSA attention and FP16 linear layers (2026-12-08, two runs) | 106496 (1.345 GB: 108414 tokens) | 3781 MiB | 14.1-15.8 t/s | 13.9-15.9 / 13.8-16.4 / - / - t/s | 305-343 / 175-238 / 226-292 / - / - t/s |
+| **The configuration**: also the n-gram rows with direct I/O, 2 copies of the tokenizer and `malloc_trim` (2026-12-09, two runs) | **106496** (1.345 GB: 108414 tokens) | **3781 MiB** | **15.2-15.9 t/s** | 16.0 / 14.1 / - / - t/s | **338-346** / 282 / 286 / - / - t/s |
 
 The chat of the second row was lower than in the runs before and after it, which the change could not cause (it is in
 the prefill of more than 2048 tokens only): run-to-run variation. The prompts of up to 94k tokens are about as fast as
@@ -355,6 +356,79 @@ Measured for the decode and not changed:
   `nvidia-smi -lgc` / `-pl` need administrator rights on Windows; not tested.
 - **n-gram drafting**: each drafted token adds its own experts to the CPU's work, and vLLM 0.34 verifies all drafts even without a match: with 26B-A4B, chat was 60 % slower and only verbatim copies 20 % faster ([below](#speculative-decoding-not-used)). Not tried with Qwen4.
 
+### The n-gram rows (2026-12-09)
+
+Each step reads 16 rows of 128 bytes per token (FP8) of the n-gram (PLE) table from the checkpoint on the SSD.
+vLLM's disk offload reads them with one buffered `preadv` per row from Python, after `torch.unique`, while the GPU
+waits for them. Timed in the server (the same benchmark):
+
+| | Per decode step | Per prefill chunk (1278 tokens on average) | Page cache |
+|---|---|---|---|
+| vLLM's reads | 4.54 ms | 1041 ms (0.81 ms per token, ~28 % of a prompt) | grew by gigabytes (128 KiB of read-ahead per row) |
+| **Direct I/O into a 64 MiB row cache** (`VLLM_PLE_DIRECT_IO=1`) | **4.03 ms** | **232 ms** | does not grow |
+
+[`../agx_ai/vllm/patches/ple_rows.py`](../agx_ai/vllm/patches/ple_rows.py) and
+[`../vllm/patches/ple_rows.cpp`](../vllm/patches/ple_rows.cpp): one C++ call per plane looks the rows up in a
+direct-mapped cache, reads each distinct missing row once with `O_DIRECT` (its one or two 512-byte sectors) from up to
+32 threads with at least 4 rows each, and writes them into the step's host buffer. The decode missed 59 % of its rows
+(9.4 of 16: new n-grams), a prefill 33-67 %. Each read took 0.15-0.18 ms in an idle container but 0.35-0.48 ms per
+missing row (0.9 ms serially) in the running server, so the decode's reads stay at ~3 ms:
+
+| Decode, the same server | Reads per step | Chat |
+|---|---|---|
+| 1 row per thread | 3.58 ms (7.5 misses) | 16.1 t/s |
+| 2 rows per thread | 2.62 ms (6.4 misses) | 16.0 t/s |
+| **4 rows per thread** (the default) | 3.28 ms (9.3 misses) | 15.9 t/s |
+| serial | 5.50 ms (6.0 misses) | 13.3 t/s |
+
+The first version released the GIL in every call and let `torch.unique` and `index_select` run in Python: 4.6 ms per
+decode step, 1.3 ms even when all rows were in the cache. Offline, a prefill chunk's 20000 rows took 541 ms with 8
+threads, 301 with 16, 260 with 32 and 242 with 64.
+
+### RAM of Qwen4-35B-A3B (2026-12-09)
+
+The WSL 2 VM has 23.5 GiB ([`.wslconfig`](.wslconfig)); with the server running, 2.2-2.9 GiB of it was available,
+and during benchmarks the VM swapped 0.2-1.0 GiB of the processes (in one run 0.6 GiB of the engine core, whose
+pageable experts are ordinary anonymous memory; a 32k-token prompt alone, timed every second, did not swap). From
+`/proc/PID/smaps_rollup`, glibc's `mallinfo2`, and a census of the Python objects by a thread in each process (after
+`gc.unfreeze()`, as vLLM freezes them):
+
+| | Anonymous memory | Of which |
+|---|---|---|
+| Engine core | 18.6-19.0 GiB (varied by ~0.45 GiB between starts) | The weights 17.14 GiB (13.35 GiB pinned, 3.80 GiB pageable: the experts 16.9 GiB, the int4 embedding 0.27 GiB); its heap 1.1 GiB, nearly all of it live (1134 of 1190 MiB); the imports, the CUDA context and cuBLAS ~0.7 GiB (measured in an empty container) |
+| API server | 1.2 GiB | The imports ~0.57 GiB (`torch` 278 MiB, `transformers` 22, `vllm.config` 144, the API server's modules 125); its heap ~0.5 GiB, with 4 copies of the tokenizer (57 MiB each for Qwen4's 248k tokens) |
+| Page cache | 2-3.6 GiB under load | The n-gram rows read from the SSD (128 KiB of read-ahead per row) and the checkpoint |
+
+The API server's memory (resident and swapped), after startup / after the benchmark:
+
+| | API server | Speed (pp 4096 / chat) |
+|---|---|---|
+| Before | 1229 / 1243 MiB | 338 t/s / 15.0 t/s |
+| `malloc_trim` every 30 s (`VLLM_MALLOC_TRIM_INTERVAL=30`) | 1147 / 1160 MiB | 343 t/s / 15.5 t/s |
+| + 2 instead of 4 copies of the tokenizer (`VLLM_RENDERER_TOKENIZER_COPIES=1` and the processor uncached) | 1037 / 1048 MiB | 338 t/s / 16.1 t/s |
+| **+ the n-gram rows with direct I/O** (the configuration) | **1019 / 1032-1086 MiB** | 338-346 t/s / 15.2-15.9 t/s |
+
+- The tokenizer copies ([`../vllm/vllm.patch`](../vllm/vllm.patch), `renderers/hf.py`): the renderer cached the HF
+  processor, of which it uses only the chat template, with its own tokenizer, and its pool of tokenizers for its
+  worker thread holds `renderer_num_workers + 1` deep copies (2); now the processor is loaded uncached and the pool
+  holds one copy (a call while it is in use makes a temporary one).
+- `malloc_trim` ([`../agx_ai/vllm/patches/malloc_trim.py`](../agx_ai/vllm/patches/malloc_trim.py), imported by a
+  `.pth` file in every Python process of the image): glibc returns free memory only from the top of a heap. The
+  engine core's heap is live memory, so it gained little there (~-50 MiB).
+- The row cache of the n-gram rows takes 64 MiB in the engine core, but the page cache no longer grows by gigabytes
+  with them, which pushed the API server into swap ([below](#the-n-gram-rows-2026-12-09)).
+
+Not done:
+
+- Hiding `torchvision`, which `transformers` imports at startup in both processes although a text-only model does not
+  use it: 9 MiB less, as its dependencies are imported anyway.
+- `malloc_trim` once with `gdb`: -380 MiB in the API server right after startup, but `gdb` crashed the engine core
+  (the CUDA driver under WSL 2 does not survive the ptrace stop), and the periodic trim shows that the heap grows back.
+- Mapping the 3.8 GiB of pageable experts from the checkpoint file instead of copying them into anonymous memory:
+  they are repacked into the q4_0 layout when loaded, so this needs a repacked checkpoint and its own loader, and the
+  decode reads them all the same (the kernel could only evict them under memory pressure, which would slow the decode
+  instead of swapping).
+
 ### Where the time goes (2026-12-08)
 
 From the torch profiler:
@@ -367,8 +441,8 @@ From the torch profiler:
   ([above](#cuda-core-qsa-attention-and-linear-layers-2026-12-08)).
 - Decode (natural text): 45-80 ms per step, of which the GPU waits 21-36 ms for the experts on the CPU and computes
   ~12 ms of dense GEMVs. Random-token prompts that repeat themselves decoded at 21-24 instead of 15-16 t/s, as they
-  route to the same experts again, so decode profiles need natural text. The PLE rows read from the SSD took a few
-  ms per step.
+  route to the same experts again, so decode profiles need natural text. The PLE rows read from the SSD took 4.5
+  ms per step (since 2026-12-09 4.0 ms, [above](#the-n-gram-rows-2026-12-09)).
 
 Tried without a gain:
 
