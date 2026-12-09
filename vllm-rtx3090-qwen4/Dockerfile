@@ -10,8 +10,9 @@
 # - the vision tower outside the RTX 3090 (QWEN38_VISION_DEVICE=rvii: the Radeon VII's vision service, else the CPU;
 #   cpu_vision.py of ../agx_ai/vllm/hyperqwen), so that images and videos take no VRAM of the context,
 # and the Radeon VII expert worker's side (rvii.py in the patch) and the micro-batches of offload-overlap, and decode
-# kernels for the RTX 3090: the hyper-connections' mixing projections and the MoE routing in fewer launches, and
-# drafting from the 32768 most frequent tokens of draft_vocab.txt (QWEN4_DRAFT_VOCAB, see README.md).
+# kernels for the RTX 3090: the hyper-connections' mixing projections, the MoE routing and the requests to the Radeon
+# VII in fewer launches, and drafting from the 49152 most frequent tokens of draft_vocab.txt (QWEN4_DRAFT_VOCAB, see
+# README.md).
 # The base image is pinned by the digest of the qwen4 tag of 2026-12-04. Built by
 # ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml. The build context is the root of the repository
 # (Dockerfile.dockerignore), as cpu_vision.py is in agx_ai/vllm/hyperqwen; locally, from there:

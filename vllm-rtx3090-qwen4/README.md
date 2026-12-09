@@ -3,8 +3,8 @@
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
 | [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with Qwen's updated MTP drafter of 2026-12-07 (its experts in int4) and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 3 | 129024 | 21284 MiB peak with a 127524-token prompt (22792 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 267 t/s, 264-278 t/s at 6.4-100k, edits 401 t/s | 7410-7960 t/s at 6.4-128k | Since 2026-12-09 with decode kernels of `qwen4.patch`, drafting from the 49152 most frequent tokens and humming for the dense layers: +23-33 % ([Decode kernels](#decode-kernels-2026-12-09)). 2.6 times as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
-| The same with the routed experts of layers 0-4 on the Radeon VII and prefill chunks of 2304 tokens as two micro-batches ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21264 MiB peak with a 260644-token prompt (22782 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker, 6.2 GiB with the vision tower | ~45 GB | chat 234 t/s, 224-247 t/s at 6.4-100k, edits 361 t/s; two agents 170 t/s each (with 2 drafted tokens, before the decode kernels) | 7390-7960 t/s at 6.4-100k, 7485 t/s over a 260644-token prompt; an image in 1.4 s, a 10-s video in 6.2 s | Not together with Flash-Next's `rvii-experts`; 2.3 times as fast as llama.cpp with the same context |
-| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, MTP 3, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB, 2 requests at once, images and videos with the vision tower on the Radeon VII ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21204 MiB peak with a 1047076-token prompt (22745 MiB with the desktop); Radeon VII: 11.2 GiB of experts, 15.3 GiB at most with the vision tower | ~45 GB + 17.2 GB of CPU KV cache | chat 200-207 t/s, 201-211 t/s at 6.4-100k, edits 318-320 t/s; before the decode kernels 172 / 160 / 155 t/s at 250k / 500k / 1M, two agents 144 t/s each (241 t/s in total) | 6880-7670 t/s at 6.4-100k, 5660 t/s over the 1M-token prompt (3.1 min); an image in 1.5 s, a 10-s video in 6.2 s | Since 2026-12-09 with the decode kernels of `qwen4.patch` and drafting from the 49152 most frequent tokens: chat +11 %, code context +17-19 %, edits +15 % ([Decode kernels](#decode-kernels-2026-12-09)); since 2026-12-08 with Qwen's updated MTP head and 3 drafted tokens. The model's maximum context, 4 times llama.cpp's, at ~2 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
+| The same with the routed experts of layers 0-4 on the Radeon VII and prefill chunks of 2304 tokens as two micro-batches ([`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml), [`rvii_experts/`](rvii_experts/README.md)) | 262144 | 21266 MiB peak with a 260644-token prompt (22813 MiB with the desktop); Radeon VII: 0.39 GiB per layer of the worker, 6.2 GiB with the vision tower | ~45 GB | chat 238 t/s, 232-252 t/s at 6.4-100k, edits 366 t/s; two agents 170 t/s each (with 2 drafted tokens, before the decode kernels) | 7480-7960 t/s at 6.4-100k, 7537 t/s over a 260644-token prompt; an image in 1.4 s, a 10-s video in 6.2 s | Not together with Flash-Next's `rvii-experts`; 2.3 times as fast as llama.cpp with the same context |
+| **Default:** the same with the routed experts of layers 0-28 on the Radeon VII, MTP 3, prefill chunks of 2304 tokens as two micro-batches that keep both GPUs busy, CPU KV offloading of 16 GiB, 2 requests at once, images and videos with the vision tower on the Radeon VII ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml)) | 1048576 | 21218 MiB peak with a 1047076-token prompt (22796 MiB with the desktop); Radeon VII: 11.2 GiB of experts, 15.3 GiB at most with the vision tower | ~45 GB + 17.2 GB of CPU KV cache | chat 215-220 t/s, 208-232 t/s at 6.4-100k, edits 342-345 t/s; before the decode kernels 172 / 160 / 155 t/s at 250k / 500k / 1M, two agents 144 t/s each (241 t/s in total) | 6460-7760 t/s at 6.4-100k, 5713 t/s over the 1M-token prompt (3.1 min); an image in 1.5 s, a 10-s video in 6.2 s | Since 2026-12-09 evening with the decode requests to the Radeon VII in two launches: edits +10 %, chat +11 %, code context +5-10 % ([The requests to the Radeon VII](#the-requests-to-the-radeon-vii-2026-12-09)); since 2026-12-09 with the decode kernels of `qwen4.patch` and drafting from the 49152 most frequent tokens: chat +11 %, code context +17-19 %, edits +15 % ([Decode kernels](#decode-kernels-2026-12-09)); since 2026-12-08 with Qwen's updated MTP head and 3 drafted tokens. The model's maximum context, 4 times llama.cpp's, at ~2 times its generation speed and over 3 times its prompt speed; a returning 100k-token conversation in 0.33 s |
 | The same with int8 mixing projections of the hyper-connections and the experts of 3 layers in pinned RAM ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml)) | 262144 | 21308 MiB peak with a 260644-token prompt (23604 MiB with the desktop), ~120 MiB more with the draft vocabulary | ~47 GB | chat 172 t/s, 169-182 t/s at 6.4-100k, edits 257 t/s | 5240-5670 t/s at 6.4-260k | For when the Radeon VII is busy; Marlin instead of humming for its int8 mixing projections (humming: +460 MiB). 1.7 times as fast as llama.cpp with the same context |
 
 Files:
@@ -114,6 +114,9 @@ Problems of the `qwen4` image on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` 
     hyper-connections for 1-16 tokens in two Triton launches (`ops/hc_small_m.py`, `hyperconnection.py`), and the
     MoE routing of 1-16 tokens in one (`ops/moe_route.py`, `moe_decode.py`, `model.py`). See
     [Decode kernels](#decode-kernels-2026-12-09).
+16. The decode requests to the Radeon VII in two launches instead of ~10 (`rvii.py`: `_route_commit`, `_wait_copy`;
+    `QWEN4_RVII_FUSED=0` turns it off). See
+    [The requests to the Radeon VII](#the-requests-to-the-radeon-vii-2026-12-09).
 
 ## Checkpoint
 
@@ -793,6 +796,79 @@ Quality (retrieval at 8000-75000 tokens, 176 questions, MTP off; the draft vocab
 Within the noise floor (0.0182 for another prefill chunk size); the two runs of the HC kernel (the second from the
 prefix cache) differ from each other as much as from the reference.
 
+## The requests to the Radeon VII (2026-12-09)
+
+A torch profile of the 1M configuration (layers 0-28 on the Radeon VII, 81 decode steps of a code answer, ~4 tokens
+per step) showed 14.6 ms per step, of which the wait for the Radeon VII (`_poll`) took 120 µs per layer, 3.5 ms (24 %).
+Before the wait, the RTX 3090 spent ~45 µs per layer on the request:
+
+| Before the wait (per layer, on the critical path) | µs |
+|---|---|
+| Router GEMM (split-K, CUTLASS) and its reduction | 3.8 + 2.8 |
+| Softmax top-k (`topkGating`) | 2.9 |
+| x, BF16 to FP32 into the shared memory | 8.8 |
+| Two `Memcpy DtoH` nodes of the CUDA graph (the ids and weights into the shared memory) | 1.1 each, with ~10 µs of gap each |
+| `_commit` (T, layer, fence, seq) | 3.5 |
+| After the wait: `_copy` of y | 6.0 |
+
+`rvii.py` now sends a decode request (up to 8 tokens, no micro-batch) in two launches:
+
+- **`_route_commit`**: the router GEMV of `ops/moe_route.py` (split-K over 64 programs with FP32 partials), each
+  program also writing 32 columns of x (FP32) into the request; the last one (an atomic counter, reset for the next
+  call) adds the partials in a fixed order, rounds the logits to BF16 as vLLM's router GEMM, writes the softmax
+  top-8 (renormalized) as the request's ids and weights, then T and the layer and, after `fence.sc.sys`, the seq.
+  The other programs need no fence of their own: the last one acquires their writes through the counter, and its
+  system-scope fence is cumulative. A first version with a `fence.sc.sys` in every program took 26 instead of 12 µs.
+- **`_wait_copy`**: program 0 polls the response's seq in host memory and publishes it in GPU memory, where the
+  other 7 wait for it; then each copies its part of y. A first version that polled host memory from all 8 programs
+  made the shared expert's kernels next to it up to 10 times slower (PCIe reads from 8 pollers).
+
+Each layer's first eager call checks it against vLLM's router on random hidden states (the same experts for 7-8 of 8
+tokens, the rest near-ties; weights within 1e-2, as for `moe_route`; x exact) and falls back to the old path
+otherwise; `QWEN4_RVII_FUSED=0` turns it off. Prefill and the micro-batches keep the old path. In the profile of the
+final version: `_route_commit` 12.2 µs instead of ~45 µs before the wait, `_wait_copy` 113 µs (the worker's answer)
+instead of 120 + 6 µs.
+
+Generation in t/s (draft acceptance), 1M configuration, the same day; the test server with the file mounted, and the
+image built from the patch through `docker-compose.yml` (with the 1047076-token prompt):
+
+| Variant | Chat | Code context 6.4k / 32k / 100k | Edits | Prompts at 6.4k / 32k / 100k | Peak VRAM of the server |
+|---|---|---|---|---|---|
+| Before (the image of the morning, test server) | 198.0 (48 %) | 220.7 / 206.8 / 210.7 | 311.9 (99.2 %) | 6616 / 7719 / 7331 | 21204 MiB |
+| Two launches (test server) | 219.5 (48 %) | 231.5 / 225.5 / 231.8 | 344.7 (98.9 %) | 6456 / 7720 / 7761 | |
+| **Two launches (the image, compose)** | **214.5 (47 %)** | **222.7 / 207.7 / 215.2** (48-53 %) | **341.6 (99.2 %)** | 6870 / 7631 / 7688; 1M: 5713 | **21218 MiB** |
+| 262144 tokens, layers 0-4, before ([Decode kernels](#decode-kernels-2026-12-09)) | 234.3 (49 %) | 245.9 / 224.0 / 247.1 | 360.8 (98.9 %) | 7711 / 7639 / 7395 | 21264 MiB |
+| **262144 tokens, layers 0-4, two launches (the image, compose)** | **237.9 (48 %)** | **251.9 / 239.9 / 232.0** | **365.7 (99.1 %)** | 7758 / 7705 / 7479; 260k: 7537 | **21266 MiB** |
+
+Edits +10 % with 29 layers on the Radeon VII (+1.4 % with 5), chat +8-11 %, code context +1-10 % (its draft
+acceptance varied between the runs). Quality (retrieval as above, MTP off, 1M configuration):
+
+| Variant | Correct | Same answers as the reference | Mean KLD | KLD 99 % | Changed top tokens |
+|---|---|---|---|---|---|
+| Old path, against the BF16-KV reference | 159 | 164 | 0.0151 | 0.301 | 12 |
+| Two launches, against the old path | 160 | 168 | 0.0135 | 0.405 | 8 |
+| Two launches, against the BF16-KV reference | 162 | 165 | 0.0161 | 0.295 | 11 |
+
+Within the noise floor (0.0182).
+
+The worker's decode kernel was not changed. A trace build (`-DQ4R_TRACE`, `s_memrealtime` at 25 MHz) of a 4-token
+request with random routing (29 experts, 112 µs from the request to the response): x arrives over PCIe 4.6-7.2 µs
+after the kernel's start and its planes are ready at ~10 µs; gate/up stream their 30 MB until 71 µs, down its
+16 MB until 100 µs (~510-540 GB/s over the whole kernel); y and the seq are written at 108 µs; the rest is the
+launch. Tried, none faster (`bench.py --tokens 1 2 3 4 6 8 --gap-us 300`, layers 0-28):
+
+| Variant | 1 / 2 / 3 / 4 / 6 / 8 tokens (µs, p50) |
+|---|---|
+| The worker (24-bit activations, 3 waves per SIMD) | 50 / 70 / 91 / 112 / 160 / 204 |
+| 12-bit activations (3 planes, the zero point on the quantized sum as in prefill; error 7e-4 instead of 9e-6 of the output's range) | 48 / 67 / 88 / 107 / 152 / 193 |
+| 8-bit activations (error 1.2e-2) | 49 / 68 / 90 / 111 / 157 / 200 |
+| 12-bit, 4 waves per SIMD (LDS of the sums shared with the staging, 64 VGPRs, 19 spilled) | 53 / 72 / 96 / 116 / 167 / 211 |
+| 24-bit, 4 waves per SIMD (70 spilled) | 66 / 89 / 118 / 143 / 203 / 256 |
+
+12-bit activations would give ~5 µs per request, ~1 % of generation: not adopted. During the decode requests, the
+Radeon VII's memory, SoC and fabric clocks are at their maximum (1000, 971 and 1225 MHz) and the shader clock at 1546
+of 1801 MHz (`power_dpm_force_performance_level` `auto`).
+
 ## Not tried
 
 - The MTP layer's experts on the Radeon VII (see above).
@@ -810,4 +886,9 @@ prefix cache) differ from each other as much as from the reference.
 - Decode kernels not done ([Decode kernels](#decode-kernels-2026-12-09)): int8 mixing weights in the HC kernel (half
   of its ~1.5 ms per step and 312 MiB of VRAM, with the quality of the 262k variant's int8 mixing projections); an
   int4 GEMV for the dense projections closer to the bandwidth than humming (~1.35 ms of its ~2.7 ms per step); the
-  HC norm in the down projection's kernel (~0.18 ms); the routing of the Radeon VII's layers with `moe_route`.
+  HC norm in the down projection's kernel (~0.18 ms).
+- For the Radeon VII ([The requests to the Radeon VII](#the-requests-to-the-radeon-vii-2026-12-09)): the shader
+  clock forced to its maximum (`echo high > /sys/class/drm/card1/device/power_dpm_force_performance_level`, as root;
+  1546 instead of 1801 MHz under `auto`); x written by the RTX 3090 straight into the Radeon VII's VRAM (P2P through
+  its BAR, ~6 µs per layer less); a persistent decode kernel (the launch, ~5 µs per layer); y in BF16 (half the
+  bytes over PCIe; a protocol change).

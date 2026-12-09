@@ -1568,8 +1568,8 @@
 +        SHIFT=_SHIFT, num_warps=8,
 +    )
 --- o/vllm/models/qwen4_exp/nvidia/rvii.py	1970-01-01 02:00:00.000000000 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/rvii.py	2026-12-06 03:44:40.034071464 +0200
-@@ -0,0 +1,327 @@
++++ b/vllm/models/qwen4_exp/nvidia/rvii.py	2026-12-09 19:30:00.000000000 +0200
+@@ -0,0 +1,523 @@
 +# SPDX-License-Identifier: Apache-2.0
 +"""agx-ai: the routed experts of some layers of Qwen4-35B-A3B on a Radeon VII.
 +
@@ -1581,7 +1581,15 @@
 +seq comes from a counter in GPU memory). The shared expert runs meanwhile on its own stream.
 +
 +The layers' experts are loaded as usual, and their weights on the RTX 3090 are released at the first forward pass
-+(the startup's profiling run, before the KV cache is allocated), so their VRAM goes to the KV cache. With
++(the startup's profiling run, before the KV cache is allocated), so their VRAM goes to the KV cache.
++
++A decode request (up to MAXT tokens, no microbatch) takes two launches on the RTX 3090: _route_commit computes the
++router GEMV in split-K slices (as ops/moe_route.py), writes x into the request from all its programs and, in the last
++one, the softmax top-k ids and weights, T and layer, and after a system-scope fence the seq; _wait_copy polls the
++response's seq (one program) and copies y. They replace vLLM's router (GEMM, split-K reduction, top-k), the copy of x,
++two memcpy nodes of the CUDA graph for the ids and weights (~10 us each with their gaps), _commit, _poll and _copy:
++~45 instead of ~25 us per layer before the wait, generation +10 % with 29 layers on the Radeon VII. It is set up at
++each layer's first eager call and checked there against vLLM's router (QWEN4_RVII_FUSED=0 turns it off). With
 +QWEN4_RVII_CHECK=N, they are kept, and the first N results of each layer are compared with vLLM's own (eager calls
 +only). max-num-batched-tokens must not exceed the worker's Q4R_PF_MAXT (with dual batch overlap: each microbatch).
 +
@@ -1640,6 +1648,11 @@
 +
 +LAYERS: set[int] = parse_layers(os.environ.get("QWEN4_RVII_LAYERS", ""))
 +CHECK: int = int(os.environ.get("QWEN4_RVII_CHECK", "0"))
++# Decode requests (up to MAXT tokens, no microbatch) in two launches: _route_commit (the router, its top-k and the
++# request) and _wait_copy (the response). QWEN4_RVII_FUSED=0: vLLM's router and the separate copies and kernels.
++FUSED: bool = os.environ.get("QWEN4_RVII_FUSED", "1") != "0"
++# _route_commit's split-K of the router GEMV (E / RC_BLOCK_E x RC_SPLIT programs)
++RC_SPLIT, RC_BLOCK_E, RC_BLOCK_K = 8, 32, 256
 +_LAYER_RE = re.compile(r"(?<![a-z_])model\.layers\.(\d+)\.mlp$")
 +
 +
@@ -1694,6 +1707,107 @@
 +    y = tl.load(y_ptr + offs, mask=m, other=0.0, cache_modifier=".cv")
 +    y = tl.where(tl.load(bad_ptr) == 0, y, 0.0)
 +    tl.store(out_ptr + offs, y.to(out_ptr.dtype.element_ty), mask=m)
++
++
++@triton.jit
++def _route_commit(
++    x_ptr, gw_ptr, part_ptr, count_ptr, hx_ptr, hids_ptr, hw_ptr, hdr_ptr, seq_ptr, ctr_ptr, want_ptr,
++    M, stride_x, layer,
++    E: tl.constexpr, K: tl.constexpr, TOPK: tl.constexpr, SPLIT: tl.constexpr, BLOCK_E: tl.constexpr,
++    BLOCK_K: tl.constexpr, RENORM: tl.constexpr, ROUND_LOGITS: tl.constexpr, MP: tl.constexpr, MAXT: tl.constexpr,
++):
++    # A decode request in one launch (the router of ops/moe_route.py without moe_align_block_size): each program
++    # computes a slice of the router GEMV (FP32 partials) and writes its slice of x (FP32) into the request; the last
++    # one (an atomic counter, reset for the next call) adds the partials in a fixed order, rounds the logits to the
++    # router's output dtype if asked, and writes the softmax top-k (ties to the lower expert index, renormalized) as
++    # the request's ids and weights, then T and layer, and after a system-scope fence the seq (as _commit).
++    K_PER_SPLIT: tl.constexpr = K // SPLIT
++    pid_e = tl.program_id(0)
++    split = tl.program_id(1)
++    rows = tl.arange(0, 16)  # tl.dot needs 16 rows
++    rmask = rows[:, None] < M
++    cols = pid_e * BLOCK_E + tl.arange(0, BLOCK_E)
++    kk = tl.arange(0, BLOCK_K)
++    acc = tl.zeros((16, BLOCK_E), tl.float32)
++    for kb in tl.range(0, K_PER_SPLIT // BLOCK_K, num_stages=2):
++        k = split * K_PER_SPLIT + kb * BLOCK_K + kk
++        w = tl.load(gw_ptr + cols[:, None] * K + k[None, :])
++        x = tl.load(x_ptr + rows[:, None] * stride_x + k[None, :], rmask, other=0.0)
++        acc = tl.dot(x, tl.trans(w), acc)
++    tl.store(part_ptr + (split * 16 + rows[:, None]) * E + cols[None, :], acc, rmask)
++    # This program's slice of x: K / (number of programs) columns of every row.
++    NPROG: tl.constexpr = (E // BLOCK_E) * SPLIT
++    XC: tl.constexpr = K // NPROG
++    xc = (split * (E // BLOCK_E) + pid_e) * XC + tl.arange(0, XC)
++    xv = tl.load(x_ptr + rows[:, None] * stride_x + xc[None, :], rmask, other=0.0)
++    tl.store(hx_ptr + rows[:, None] * K + xc[None, :], xv.to(tl.float32), rmask)
++    # No fence here: the last program acquires the others' writes through the counter, and its fence.sc.sys before
++    # the seq orders them before the seq too (cumulativity), as for the copies of earlier kernels before _commit.
++    done = tl.atomic_add(count_ptr, 1, sem="acq_rel")
++    if done == NPROG - 1:
++        r = tl.arange(0, MP)
++        tmask = r[:, None] < M
++        e = tl.arange(0, E)
++        logits = tl.zeros((MP, E), tl.float32)
++        for i in tl.static_range(SPLIT):
++            logits += tl.load(part_ptr + (i * 16 + r[:, None]) * E + e[None, :], tmask, other=0.0,
++                              cache_modifier=".cg")
++        if ROUND_LOGITS:
++            logits = logits.to(gw_ptr.dtype.element_ty).to(tl.float32)
++        mx = tl.max(logits, axis=1)
++        p = tl.exp(logits - mx[:, None])
++        p = p / tl.sum(p, axis=1)[:, None]
++        kc = tl.arange(0, TOPK)
++        tw = tl.zeros((MP, TOPK), tl.float32)
++        tid = tl.zeros((MP, TOPK), tl.int32)
++        for j in tl.static_range(TOPK):
++            best = tl.max(p, axis=1)
++            idx = tl.min(tl.where(p == best[:, None], e[None, :], E), axis=1)
++            tw = tl.where(kc[None, :] == j, best[:, None], tw)
++            tid = tl.where(kc[None, :] == j, idx[:, None], tid)
++            p = tl.where(e[None, :] == idx[:, None], -1.0, p)
++        if RENORM:
++            tw = tw / tl.sum(tw, axis=1)[:, None]
++        tl.store(hw_ptr + r[:, None] * TOPK + kc[None, :], tw, tmask)
++        tl.store(hids_ptr + r[:, None] * TOPK + kc[None, :], tid, tmask)
++        i2 = tl.arange(0, 2)
++        tl.store(hdr_ptr + i2, tl.where(i2 == 0, M, layer))
++        seq = tl.load(ctr_ptr + i2 * 0) + 1
++        tl.store(ctr_ptr + i2, seq, mask=i2 == 0)
++        tl.store(want_ptr + i2, seq, mask=i2 == 0)
++        seq = tl.inline_asm_elementwise(
++            "fence.sc.sys; mov.b64 $0, $1;", "=l,l", [seq], dtype=tl.int64, is_pure=False, pack=1
++        )
++        tl.store(seq_ptr + i2, seq, mask=i2 == 0)
++        tl.atomic_xchg(count_ptr, 0)
++
++
++@triton.jit
++def _wait_copy(resp_ptr, want_ptr, got_ptr, bad_ptr, err_ptr, y_ptr, out_ptr, N, MAX: tl.constexpr,
++               BLOCK: tl.constexpr):
++    # _poll and _copy of a decode response in one launch of a few programs: program 0 polls the response's seq in
++    # host memory (one poller, as more of them slow down the RTX 3090's other kernels) and publishes it in got (GPU
++    # memory), on which the others spin; each then copies its part of y.
++    seq = tl.load(want_ptr)
++    if tl.program_id(0) == 0:
++        cur = tl.load(resp_ptr, volatile=True)
++        spins = 0
++        while (cur != seq) & (spins < MAX):
++            spins += 1
++            cur = tl.load(resp_ptr, volatile=True)
++        tl.store(bad_ptr, (cur != seq).to(tl.int32))
++        if cur != seq:
++            tl.store(err_ptr, 1)
++        tl.atomic_xchg(got_ptr, seq, sem="release")
++    else:
++        cur = tl.atomic_add(got_ptr, 0, sem="acquire")
++        while cur != seq:
++            cur = tl.atomic_add(got_ptr, 0, sem="acquire")
++    ok = tl.load(bad_ptr, volatile=True) == 0
++    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
++    m = (offs < N) & ok
++    y = tl.load(y_ptr + offs, mask=m, other=0.0, cache_modifier=".cv")
++    tl.store(out_ptr + offs, y.to(out_ptr.dtype.element_ty), mask=offs < N)
 +
 +
 +class Client:
@@ -1775,6 +1889,11 @@
 +        self.err = get_accelerator_view_from_cpu_tensor(self.err_host)
 +        self.bad = torch.zeros(1 + PF_SLOTS, dtype=torch.int32, device="cuda")
 +        self.checked: dict[int, int] = {}
++        # _route_commit's partials and arrival counter
++        self.rc_part = torch.zeros((RC_SPLIT, 16, E), dtype=torch.float32, device="cuda")
++        self.rc_count = torch.zeros(1, dtype=torch.int32, device="cuda")
++        # _wait_copy: the last decode seq that its poller saw
++        self.got = torch.zeros(1, dtype=torch.int64, device="cuda")
 +        logger.info(
 +            "qwen4_rvii: the Radeon VII computes the experts of layers %s (prefill up to %d tokens)",
 +            sorted(LAYERS),
@@ -1806,6 +1925,27 @@
 +        pw[:T].copy_(w)
 +        _commit[(1,)](hdr, seq, self.ctr, self.want[1 + s :], T, layer)
 +        return 1 + s
++
++    def route_commit(self, layer: int, x: torch.Tensor, gate_weight: torch.Tensor, renorm: bool,
++                     round_logits: bool) -> None:
++        """A decode request (T <= MAXT, no microbatch) with the routing computed here, in one launch."""
++        T = x.shape[0]
++        _route_commit[(E // RC_BLOCK_E, RC_SPLIT)](
++            x, gate_weight, self.rc_part, self.rc_count, self.req_x, self.req_ids, self.req_w, self.req_hdr,
++            self.req_seq, self.ctr, self.want[DECODE:], T, x.stride(0), layer,
++            E=E, K=H, TOPK=TOPK, SPLIT=RC_SPLIT, BLOCK_E=RC_BLOCK_E, BLOCK_K=RC_BLOCK_K, RENORM=renorm,
++            ROUND_LOGITS=round_logits, MP=triton.next_power_of_2(T), MAXT=MAXT, num_warps=8,
++        )
++
++    def wait_decode(self, T: int, out: torch.Tensor) -> torch.Tensor:
++        """Waits for the decode response and copies its y into out, in one launch."""
++        n = T * H
++        block = 1024
++        _wait_copy[(triton.cdiv(n, block),)](
++            self.resp_seq, self.want[DECODE:], self.got, self.bad[DECODE:], self.err, self.resp_y, out, n, MAX=MAX_SPIN,
++            BLOCK=block,
++        )
++        return out
 +
 +    def wait(self, slot: int, T: int, out: torch.Tensor) -> torch.Tensor:
 +        """Waits for the response of the request in slot and copies its y into out."""
@@ -1876,12 +2016,17 @@
 +        if ubatch is not None:
 +            dbo_yield()
 +        return torch.zeros_like(x)
-+    logits, _ = runner.gate(x)
-+    w, ids = runner.router.select_experts(hidden_states=x, router_logits=logits)
-+    slot = _client.commit(block.rvii_layer, x, ids, w, ubatch)
-+    if ubatch is not None:
-+        dbo_yield()
-+    y = _client.wait(slot, T, torch.empty_like(x))
++    fused = _fused_route(block, runner, x) if ubatch is None and T <= MAXT else None
++    if fused is not None:
++        _client.route_commit(block.rvii_layer, x, *fused)
++        y = _client.wait_decode(T, torch.empty_like(x))
++    else:
++        logits, _ = runner.gate(x)
++        w, ids = runner.router.select_experts(hidden_states=x, router_logits=logits)
++        slot = _client.commit(block.rvii_layer, x, ids, w, ubatch)
++        if ubatch is not None:
++            dbo_yield()
++        y = _client.wait(slot, T, torch.empty_like(x))
 +    if CHECK and not torch.cuda.is_current_stream_capturing():
 +        n = _client.checked.get(block.rvii_layer, 0)
 +        if n < CHECK:
@@ -1890,6 +2035,57 @@
 +            err = ((y.float() - ref.float()).abs().max() / ref.float().abs().max().clamp_min(1e-30)).item()
 +            logger.info("qwen4_rvii: layer %d, %d tokens: max |y - ref| / max |ref| = %.2e", block.rvii_layer, T, err)
 +    return y
++
++
++# Per layer: (gate weight, renormalize, round the logits) of the fused decode path, or None if it does not apply.
++_fused: dict[int, tuple[torch.Tensor, bool, bool] | None] = {}
++
++
++def _fused_route(block: torch.nn.Module, runner: torch.nn.Module, x: torch.Tensor):
++    """The arguments of route_commit for the layer, set up and checked at its first (eager) call."""
++    layer = block.rvii_layer
++    if layer in _fused:
++        return _fused[layer]
++    if not FUSED or torch.cuda.is_current_stream_capturing() or x.stride(1) != 1:
++        return None
++    router = runner.router
++    weight = getattr(getattr(runner, "gate", None), "weight", None)
++    reasons = []
++    if type(router).__name__ != "FusedTopKRouter" or getattr(router, "scoring_func", None) != "softmax":
++        reasons.append(f"router {type(router).__name__} {getattr(router, 'scoring_func', None)}")
++    if getattr(router, "top_k", None) != TOPK:
++        reasons.append("top_k")
++    if getattr(runner, "routed_scaling_factor", 1.0) != 1.0:
++        reasons.append("routed scaling")
++    if weight is None or weight.dtype not in (torch.bfloat16, torch.float16) or tuple(weight.shape) != (E, H):
++        reasons.append("gate weight")
++    if reasons:
++        logger.info_once("qwen4_rvii: the fused decode routing is not used (%s)", ", ".join(reasons))
++        _fused[layer] = None
++        return None
++    weight = weight.contiguous()
++    # Checked on random hidden states (the warmup may feed zeros) against the runner's router: the same experts for
++    # most tokens (near-ties of the 8th and 9th expert may fall either way with another summation order) and the same
++    # weights where the experts are the same; the request is read back from the shared memory.
++    gen = torch.Generator(device=x.device).manual_seed(0)
++    xt = torch.randn((MAXT, H), generator=gen, device=x.device, dtype=torch.float32).to(x.dtype)
++    logits, _ = runner.gate(xt)
++    round_logits = logits.dtype != torch.float32
++    ref_w, ref_ids = router.select_experts(hidden_states=xt, router_logits=logits)
++    args = (weight, bool(router.renormalize), round_logits)
++    _client.route_commit(layer, xt, *args)
++    y = _client.wait_decode(MAXT, torch.empty_like(xt))  # the worker's answer to the check's request
++    torch.cuda.synchronize()
++    ids, w = _client.req_ids.clone(), _client.req_w.clone()
++    same = (ids.sort(dim=1).values == ref_ids.to(torch.int32).sort(dim=1).values).all(dim=1)
++    werr = (w.sort(dim=1).values - ref_w.float().sort(dim=1).values)[same].abs().max().item() if bool(same.any()) else 1.0
++    xerr = (_client.req_x - xt.float()).abs().max().item()
++    ok = int(same.sum()) >= MAXT - 2 and werr < 1e-2 and xerr == 0.0 and bool(_client.bad[DECODE] == 0)
++    logger.info("qwen4_rvii: fused decode routing of layer %d: same experts for %d of %d tokens, weights %.1e, x %.1e, "
++                "%s", layer, int(same.sum()), MAXT, werr, xerr, "used" if ok else "NOT used")
++    del y
++    _fused[layer] = args if ok else None
++    return _fused[layer]
 +
 +
 +def _moe_fake(x: torch.Tensor, name: str) -> torch.Tensor:

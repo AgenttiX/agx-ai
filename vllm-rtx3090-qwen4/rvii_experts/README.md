@@ -53,7 +53,11 @@ raises an error. Restart vLLM with the worker.
   the request's seq from a counter in GPU memory; then a one-program kernel polls the response's seq in host memory,
   and a copy kernel reads y with `.cv` loads (uncached). As all of it is GPU work, it is captured in the decode CUDA
   graphs, and the shared expert runs meanwhile on its own stream. The layers' expert weights are loaded as usual and
-  released at the first forward pass (the startup's profiling run), before the KV cache is allocated.
+  released at the first forward pass (the startup's profiling run), before the KV cache is allocated. Since
+  2026-12-09, a decode request takes two launches instead: `_route_commit` (the router GEMV in split-K slices, whose
+  programs also write x, and whose last program writes the top-8 ids and weights, T, the layer, the fence and the
+  seq) and `_wait_copy` (one program polls, the others copy y once it has seen the seq), ~20 µs less per layer
+  ([`../README.md`](../README.md#the-requests-to-the-radeon-vii-2026-12-09)). Prefill keeps the separate kernels.
 - **Decode requests** (up to 8 tokens): the worker's CPU thread groups the tokens' top-8 experts by expert into jobs
   of up to 4 tokens and launches one kernel, whose workgroups copy x (zero-copy, from host memory) to 24-bit planes,
   compute gate/up and SiLU, and down with `v_dot8_u32_u4` integer dot products, and write y (FP32) and the response's

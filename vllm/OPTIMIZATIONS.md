@@ -229,6 +229,13 @@ What has given the largest gains, roughly in order:
     (+6 % in edits): check the peak when switching.
   - The Marlin MoE GEMMs themselves read the selected experts near the bandwidth (4 verified tokens touch ~30
     experts per layer): nothing to gain there but fewer experts.
+  - Requests to another GPU through host memory inside CUDA graphs (the experts of Qwen4-35B-A3B on the Radeon VII,
+    [README](../vllm-rtx3090-qwen4/README.md#the-requests-to-the-radeon-vii-2026-12-09)): small `copy_` into
+    host-registered memory become `Memcpy DtoH` graph nodes with ~10 µs of gap each; write everything from one
+    kernel instead (with the routing that precedes it: ~45 to 12 µs per layer, generation +10 % with 29 such
+    layers). One `fence.sc.sys` in the program that publishes the request is enough when it has acquired the other
+    programs' writes through an atomic counter (one in every program: 26 µs). Poll the response from one program and
+    hand it on through GPU memory: 8 programs polling host memory slowed the kernels beside them up to 10 times.
   - Use the edit test (`bench_http` `edit`, draft acceptance ~99 %) for A/B tests of kernels: it repeats within
     ±0.5 %, chat and code context within ±5-10 %.
 - Keep the compile caches on a volume (`TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, the `vllm-cache` volume):
