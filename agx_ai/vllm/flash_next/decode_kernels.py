@@ -291,8 +291,9 @@ def topk_softmax(topk_weights: torch.Tensor, topk_indices: torch.Tensor, token_e
     if ftr._get_padding_mask(m) is not None:  # pyrefly: ignore[missing-attribute]
         return _orig(topk_weights, topk_indices, token_expert_indices, gating_output, renormalize)
     if m:
+        # One warp per token: its reductions need no barriers between warps (3.7 instead of 5.0 us for 512 experts)
         _topk_softmax_kernel[(m,)](gating_output, topk_weights, topk_indices, gating_output.stride(0), E=e, TOPK=k,
-                                   RENORM=bool(renormalize), num_warps=4)  # pyrefly: ignore[bad-argument-type, unexpected-keyword]
+                                   RENORM=bool(renormalize), num_warps=1)  # pyrefly: ignore[bad-argument-type, unexpected-keyword]
     return topk_weights, topk_indices
 
 

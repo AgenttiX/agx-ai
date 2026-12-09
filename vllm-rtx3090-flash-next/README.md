@@ -1477,10 +1477,29 @@ The large kernels read their weights near the bandwidth; the small ones are what
   bit-identical, 6.2 instead of 6.7 µs for the router alone.
 - **vLLM's top-k softmax** (`vllm_topk_softmax`) in Triton for up to 16 tokens, one program per token: the same
   expert ids as vLLM's CUDA op in 600 of 600 random cases (ties to the lower id), the weights within 5e-7; 5.0
-  instead of 6.4 µs alone.
+  instead of 6.4 µs alone, and with one warp per token (no barriers between warps in its 20 reductions; since the
+  second build of the day) 3.7 µs.
 
-Not done: one launch for the whole router (GEMV, softmax and top-k, ~8 µs saved per layer), as the router GEMV runs
-inside vLLM's FusedMoE runner; a faster Gated DeltaNet recurrence (vLLM's Triton port was not faster with the FP32
+**One launch for the whole router** (tried, slower): the router GEMV with the skinny GEMM's tiles and summation order
+(bit-identical BF16 logits), the last program of each column block counting into a second counter, and the last of
+those computing the softmax, top-10 and renormalization of all tokens (the same experts as vLLM's in 400 of 400 random
+cases). It could be hooked in without vLLM's FusedMoE runner (the block's `gate` module returns placeholder logits and
+leaves the top-k to the router's `_compute_routing`), but the top-k then runs in a single program after the GEMV, one
+token after another (2-4 µs each) or as one [16, 512] tile (~15 µs, probably spilling registers), instead of one
+program per token in a second launch. Router and top-k per layer in CUDA graphs:
+
+| Tokens | Runtime's path (3 launches) | Two launches (above, top-k with 4 warps) | One launch, 1 / 2 / 4 warps |
+|---|---|---|---|
+| 1 | 12.1 µs | 9.9 µs | 9.8 / 10.8 / 11.2 µs |
+| 4 | 13.2 µs | 10.2 µs | 19.2 / 23.8 / 21.4 µs |
+| 8 | 12.1 µs | 9.1 µs | 27.8 / 36.4 / 36.7 µs |
+
+With 4 tokens per decode step (MTP 3), the launch it saves (~1 µs) is worth much less than the serialized top-k
+costs. A version whose extra programs wait for the GEMV and take one token each would save at most that launch
+(~0.05 ms per step).
+The image with the one-warp top-k: edits 73.6 t/s, chat 55.6 t/s, the same as the first build within the noise.
+
+Not done: a faster Gated DeltaNet recurrence (vLLM's Triton port was not faster with the FP32
 state, see [above](#the-gated-deltanets-decode-kernel-with-more-blocks-not-adopted)); a smaller draft vocabulary as
 in Qwen4 (each of the 3 draft heads reads its 65812 int8 rows at ~810 GB/s in 207 µs; 32768 rows would save ~0.3 ms
 per step, ~0.7 %, at some acceptance).

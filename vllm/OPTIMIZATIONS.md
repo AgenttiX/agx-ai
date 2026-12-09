@@ -243,7 +243,9 @@ What has given the largest gains, roughly in order:
     of 1-3 µs each cost ~50 µs per layer: the hyper-connection mix in two launches (the same kernels as Qwen4's), a
     rank-1 projection (abliteration) in one instead of four, the runtime's split-K skinny GEMM with its reduction in
     the last program (bit-identical), and a Triton top-k softmax for 512 experts (vLLM's CUDA op runs one block for
-    more than 256 experts; the same expert ids, ties to the lower id): 207 -> 195 µs per layer, edits +2.5 %. The
+    more than 256 experts; the same expert ids, ties to the lower id; one warp per token): 207 -> 195 µs per layer,
+    edits +2.5 %. The router and its top-k in one launch were slower (19 instead of 10 µs for 4 tokens): the top-k
+    then runs in one program after the GEMV, token after token, instead of one program per token. The
     CPU's experts read the RAM at ~60-69 of ~71 GB/s, so that part has nothing left but fewer or smaller experts.
     Profile it with Nsight Systems (`--cuda-graph-trace=node`); its injection needed ~9 GiB more of the container's
     memory limit.
