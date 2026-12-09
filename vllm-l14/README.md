@@ -313,10 +313,17 @@ every 64 launches in all steps (`VLLM_XPU_OCL_WAIT_EVERY_ALL=64`), from the serv
 MTP needs `kv-cache-memory-bytes: 950000000` for the 16384 tokens (18369 KV tokens). What remains:
 
 - **The GPU hangs** within a few requests with no host waits in decoding steps, and also with one every 256 OpenCL
-  launches ("Fence expiration time out" of i915 in the kernel log), with both of Triton's launchers. With a wait after
+  launches ("Fence expiration time out" of i915 in the kernel log, which llama.cpp and OpenVINO Model Server also
+  caused on this laptop in November), with both of Triton's launchers. With a wait after
   each launch, the chat test passed, but another run ended in a segmentation fault in `urEventWait`.
 - **The laptop had a kernel panic** 19 minutes into the benchmark with a wait every 64 launches (17 requests had
-  passed), during the edit test. Its cause is not known yet.
+  passed), during the edit test (kernel 7.0.0-48, i915, GuC 70.53.0). The panic dump (pstore) shows i915's interrupt
+  work for finished GPU requests, `signal_irq_work`, jumping to an unmapped address; from the disassembly, in the call
+  `rq->engine->sched_engine->retire_inflight_request_prio(rq)`. So the request or what it points to was probably
+  invalid. A [proposed patch](https://ratatoskr.run/stable/2026/08/17444652/t) (August 2026, for v5.12 and later, not
+  merged as far as that page shows) describes a use-after-free of requests in this function; that this is the same
+  bug is likely but not proven. Any GPU program could trigger it. Frequent host waits probably make it more likely,
+  as they split the work into more requests. Not tried: the xe driver, which does not have this code.
 
 ### Kernel launches
 
