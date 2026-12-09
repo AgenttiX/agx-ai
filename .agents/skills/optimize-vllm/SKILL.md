@@ -87,6 +87,10 @@ candidates from the catalog, measure, and keep the winner.
 
 Stop when the remaining candidates are within the noise. Leave stable, measured choices over fragile peaks.
 
+When the settings are exhausted and more speed has to come from the kernels themselves (profiling the decode step,
+replacing slow or fragmented kernels, drafting from part of the vocabulary, other kernel backends such as
+`linear-backend`), follow the [`optimize-vllm-kernel`](../optimize-vllm-kernel/SKILL.md) skill.
+
 ## Finish
 
 1. Run the final configuration once more with the full benchmark and a full-context prompt, and check the logs.
