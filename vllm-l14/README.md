@@ -322,7 +322,7 @@ MTP needs `kv-cache-memory-bytes: 950000000` for the 16384 tokens (18369 KV toke
   `rq->engine->sched_engine->retire_inflight_request_prio(rq)`. So the request or what it points to was probably
   invalid. A [proposed patch](https://ratatoskr.run/stable/2026/08/17444652/t) (August 2026, for v5.12 and later, not
   merged as far as that page shows) describes a use-after-free of requests in this function; that this is the same
-  bug is likely but not proven. Any GPU program could trigger it. Frequent host waits probably make it more likely,
+  bug is likely but not proven (the full report: [`KERNEL_PANIC_2026-12-09.md`](KERNEL_PANIC_2026-12-09.md)). Any GPU program could trigger it. Frequent host waits probably make it more likely,
   as they split the work into more requests. Not tried: the xe driver, which does not have this code.
 
 ### Kernel launches
