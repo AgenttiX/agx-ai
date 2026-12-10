@@ -63,6 +63,13 @@ What has given the largest gains, roughly in order:
 - **`mamba-ssm-cache-dtype: float16`** for the Gated DeltaNet states of Qwen3.8: +6.5 % tokens, no speed change.
   Qwen4-35B-A3B (checkpoint state FP32, 2 MiB per GDN layer): +20 % tokens in the same memory (135498 vs 112581),
   blocks of 1152 instead of 2176 tokens, retrieval within the noise (mean KLD 0.011 vs 0.018).
+- **The embedding in pinned RAM** (`cpu-offload-gb`, `cpu-offload-params: [embed_tokens]`, with `vllm.patch`): only the rows of
+  the current tokens are read over PCIe, no measurable cost in speed, so it can stay in 16 bits (Gemma 4 31B: 0.75 GiB less
+  VRAM than int4, 26B-A4B: 0.37 GiB).
+- **Find what takes the VRAM** with PyTorch's memory history instead of guessing
+  (`torch.cuda.memory._record_memory_history(enabled="all", stacks="python")` in `load_model`, then group the active blocks of
+  `_snapshot()` by their frames, 2026-12-10). On the Radeon VII: 288 MiB of buffers for Triton's decoding segments, 512 MiB of
+  scratch for the drafter's lm_head, 256 MiB of RoPE tables.
 - **The vision tower**: `language-model-only: true` (Qwen 0.9 GiB ≈ 25k tokens, Gemma 1.1 GiB ≈ 45k), or better, the
   CPU vision towers below, or for Gemma 4 E2B/E4B the towers' weights in pinned RAM (`cpu-offload-params:
   [vision_tower, audio_tower]`, UVA, `vllm.patch`): computed on the GPU, an image 1280x960 in 3.4-3.5 s with E4B
@@ -131,9 +138,19 @@ What has given the largest gains, roughly in order:
   equal retrieval at 9k (42/44 vs 43/44 at 21k), so it is used there; on gfx906 it was 3x slower and rejected. Its
   split-KV kernel does not handle verification batches.
 - `kv-cache-dtype-skip-layers: [sliding_window]` (fp16 sliding window + int8 global) needed 4x the memory per token.
-- **Gemma 4 31B:** vLLM reserves a sliding window plus a prefill chunk for each of its 50 sliding-window layers and
-  pads the global layers to their page size, so its KV cache is much larger than llama.cpp's (hence
-  `max-num-batched-tokens: 512`).
+- **Gemma 4 31B:** vLLM reserves a sliding window plus a prefill chunk for each of its 50 sliding-window layers (hence
+  `max-num-batched-tokens: 512`). It also padded the global layers to their page size, i.e. stored them at twice their size,
+  until `vllm.patch` (and `v0.35.patch`, `vllm-radeon-vii/kernels.patch`) doubled their block size first: with int8, twice
+  the context in the same memory for 26B-A4B (47104 -> 86391 tokens on the Radeon VII), and int8 instead of int4 for 31B.
+- **Triton launch parameters for Gemma 4's prompts on sm_86** (2026-12-10, `v0.35.patch`, 512-token chunks at 32k tokens of
+  context, 31B): head size 512 with 8 query heads per KV head: 64 rows, tiles of 64 keys, 8 warps, 1 stage: 50 -> 26 ms per
+  layer; head size 256 with 2: 32 rows, tiles of 32, 4 warps, 1 stage: 1.02 -> 0.54 ms. +40 % pp at 36.5k.
+- **HIP attention kernels for gfx906** (2026-12-10, `vllm-radeon-vii/agx_gfx906/attn.hip`, int8 KV cache, head sizes 256 and
+  512, one sequence): 13x as fast as Triton's in prefill (31 vs ~417 ms per 26B-A4B global layer and chunk at 32k tokens;
+  `v_dot4`, the keys and values broadcast from scalar registers to 64 query rows), so that generation at 32k tokens fell by 14 %
+  instead of 58 % from that of a short chat. Choose the prompt chunk so that its workgroups fill the CUs: 480 tokens
+  = 120 workgroups for 60 CUs. Set the workgroup size and `amdgpu_waves_per_eu` explicitly, or the compiler limits itself
+  to 64 VGPRs and spills.
 
 ## Quantization formats and checkpoints
 
@@ -236,6 +253,9 @@ What has given the largest gains, roughly in order:
     layers). One `fence.sc.sys` in the program that publishes the request is enough when it has acquired the other
     programs' writes through an atomic counter (one in every program: 26 µs). Poll the response from one program and
     hand it on through GPU memory: 8 programs polling host memory slowed the kernels beside them up to 10 times.
+  - **Linear layers for a few tokens on gfx906** (2026-12-10, `vllm-radeon-vii/agx_gfx906/gemv.hip`): exllama's kernel took
+    ~44 us for 3 tokens whatever the matrix, 5 times the time to read it. K split into segments for ~500 waves, with the
+    last one adding up the partial sums: 15-21 us; a 128 x 2816 FP16 router 120 -> 12 us. Gemma 4 26B-A4B with MTP: +33 %.
   - With the experts on the CPU (Qwen3.8-Flash-Next, RTX 3090 + Radeon VII + Threadripper, 2026-12-09,
     [README](../vllm-rtx3090-flash-next/README.md#decode-kernels-2026-12-09)), only the GPU's part of each layer up to
     the CPU request is on the critical path (~200 µs per layer against ~500 µs of the CPU); the work after the request
@@ -336,6 +356,15 @@ What has given the largest gains, roughly in order:
   `has_own_embed_tokens`/`has_own_lm_head` to false. Check the startup log for a shared embedding with new models.
 - **Qwen4-35B-A3B (RTX 3090):** MTP 2 chat 205 t/s, MTP 1 199, MTP 3 192 (edits 262 / 220 / 258); MTP 3 also needs
   more KV cache per request.
+- **Quantize the drafter** (Gemma 4, 2026-12-10, [`quantize_gemma4_assistant.py`](../agx_ai/vllm/quantize_gemma4_assistant.py)):
+  Google's QAT assistants are trained for Q4_0, so int4 drafts as well as BF16 (31B: acceptance 57 % with both) with 250
+  instead of 900 MiB; with the lm_head's rows of 28928 frequent tokens
+  ([`gemma4_draft_vocab.txt`](gemma4_draft_vocab.txt)) 100-124 MiB. Chat +8 % and +4 %, edits +14 % and +5 %. Then draft
+  more: for 31B, 6 tokens instead of 4 gave +25-30 % in code edits at the same chat speed.
+- **A drafter that shares the target's KV cache can destroy it** (Gemma 4 with an int8 KV cache, vLLM v0.30, fixed upstream by
+  v0.35): the Triton backend filled the cache's scales with 1.0 at the first forward pass of each attention layer, also of the
+  drafter's, i.e. after the first prompt. The first answer after a start was garbled, with plausible speed and acceptance.
+  Read the text of the first answer after every change of the speculative decoding, not only the speeds.
 - **Drafting from part of the vocabulary** (Qwen4-35B-A3B, RTX 3090, 2026-12-09): with greedy drafting
   (`draft_sample_method` greedy, the default) the drafter needs only the argmax of its logits, but it computes them
   over the whole vocabulary: with 248320 tokens and an int8 lm_head, 0.6 ms per drafted token, 1.8 ms (~15 %) of a
@@ -1557,9 +1586,11 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
   conversations (CPU KV offloading), Qwen4-35B-A3B on the RTX 3090 (chat 205 vs 103 t/s, prompts 7300-7980 vs
   1750-2440 t/s, 129024 vs 262144 tokens of context; with 262144 tokens too, chat 188 t/s, prompts 7260-8060 t/s,
-  with experts on the Radeon VII; and 1048576 tokens, chat 166-171 t/s, prompts 7590-8230 t/s).
-- **llama.cpp won:** Gemma 4 26B-A4B on the Radeon VII (1.9x context, 1.5-3x faster) and the RTX 3070 (CPU expert
-  kernels), Gemma 4 31B on the RTX 3090 (1.5x context, 2x tg), Gemma 4 26B-A4B on the RTX 3090 beyond ~6k tokens,
+  with experts on the Radeon VII; and 1048576 tokens, chat 166-171 t/s, prompts 7590-8230 t/s), and since 2026-12-10
+  (llama.cpp won all three before) Gemma 4 31B on the RTX 3090 (chat 114-135 vs 73 t/s, edits 181 vs 96, prompts 1.14-1.3x,
+  76800 vs 60416 tokens), Gemma 4 26B-A4B there (chat 350 vs 240 t/s, 262144 vs 159744 tokens) and on the Radeon VII (chat
+  177 vs 125 t/s, 128 vs 80 t/s at 36.5k tokens, prompts 1.12x, 131072 vs 86016 tokens).
+- **llama.cpp won:** Gemma 4 26B-A4B on the RTX 3070 (CPU expert kernels),
   long prompts with Qwen on the Radeon VII, 26B-A4B's prompt processing on the MX150 (Pascal; 83 vs. 78 t/s at 4k
   tokens; E2B's is even since vLLM's fast prefill of the KV-shared layers, 642-677 vs. 658 t/s) and 26B-A4B's context
   there (26624 vs. 16384 tokens), CPU-only machines (on the Frame's Arm CPU, llama.cpp on the GPU fits 64k instead of

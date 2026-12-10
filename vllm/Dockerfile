@@ -17,12 +17,22 @@
 # quantize_gemma4_ct_embedding.py) as commands, and on x86-64 the pth-flash-attn kernel (an attention backend plugin,
 # --attention-backend CUSTOM) for int8 KV caches on sm_80/86/89.
 # The build context is the root of the repository (Dockerfile.dockerignore), as the Python modules are in agx_ai/vllm.
-FROM vllm/vllm-openai:v0.34.0
+#
+# The tag v0.35 (vLLM v0.35.0, Python 3.14, CUDA 13.2, x86-64) has the part of the patch that the configurations of
+# ../vllm-rtx3090 need, ported to v0.35.0 (v0.35.patch, see README.md). The default stays v0.34.0, as the rest of the
+# patch (Qwen4Exp, the experts on the CPU, the recurrent prefill) is for GPUs on which the port could not be tested yet:
+#   docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.35 --build-arg VERSION=v0.35.0-x86_64 \
+#       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 --build-arg PATCH=v0.35.patch .
+ARG VERSION=v0.34.0
+FROM vllm/vllm-openai:${VERSION}
+ARG PYTHON=3.12
+ARG CUDA=13-0
+ARG PATCH=vllm.patch
 
 # nvdisasm (4.9 MB), which the image lacks: cuobjdump -sass needs it, for reading the machine code of the kernels of
 # vllm.patch that are compiled on first use.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends cuda-nvdisasm-13-0 \
+    && apt-get install -y --no-install-recommends cuda-nvdisasm-${CUDA} \
     && rm -rf /var/lib/apt/lists/*
 
 # pth-flash-attn v0.1.0 (https://github.com/noon-at-cgn/pth-flash-attn), the commit vendored by HyperQwen. The CUDA
@@ -37,7 +47,7 @@ RUN if [ "$TARGETARCH" = amd64 ]; then \
         && python3 -c "import pth_flash_attn.ops"; \
     fi
 
-ARG VLLM=/usr/local/lib/python3.12/dist-packages/vllm
+ARG VLLM=/usr/local/lib/python${PYTHON}/dist-packages/vllm
 ARG SRC=agx_ai/vllm/patches
 # The dp4a kernels (VLLM_DP4A_W4A8, VLLM_DP4A_CPU_MOE), the CUDA-core attention (VLLM_CUDA_CORE_ATTN) and the
 # recurrent Gated DeltaNet prefill (VLLM_GDN_RECURRENT_PREFILL), whose Python modules compile the .cu and .cpp files
@@ -56,10 +66,11 @@ COPY ${SRC}/cc_tower.py vllm/patches/cc_gemm.cu ${VLLM}/model_executor/models/
 # ple_rows_gpu.cu next to it).
 COPY ${SRC}/ple_rows.py vllm/patches/ple_rows.cpp vllm/patches/ple_rows_gpu.cu ${VLLM}/models/qwen4_exp/nvidia/
 # malloc_trim in every Python process (VLLM_MALLOC_TRIM_INTERVAL), imported by a .pth file at startup.
-COPY ${SRC}/malloc_trim.py /usr/local/lib/python3.12/dist-packages/agx_malloc_trim.py
-RUN echo "import agx_malloc_trim" > /usr/local/lib/python3.12/dist-packages/agx_malloc_trim.pth
-COPY vllm/vllm.patch /tmp/vllm.patch
+COPY ${SRC}/malloc_trim.py /usr/local/lib/python${PYTHON}/dist-packages/agx_malloc_trim.py
+RUN echo "import agx_malloc_trim" > /usr/local/lib/python${PYTHON}/dist-packages/agx_malloc_trim.pth
+COPY vllm/${PATCH} /tmp/vllm.patch
 RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \
     && rm /tmp/vllm.patch
-# quantize_gemma4_ct_embedding.py imports repack_gemma4_qat from its own directory.
-COPY --chmod=755 agx_ai/vllm/repack_gemma4_qat.py agx_ai/vllm/quantize_gemma4_ct_embedding.py /usr/local/bin/
+# The quantize_gemma4_*.py scripts import repack_gemma4_qat from their own directory.
+COPY --chmod=755 agx_ai/vllm/repack_gemma4_qat.py agx_ai/vllm/quantize_gemma4_ct_embedding.py \
+     agx_ai/vllm/quantize_gemma4_assistant.py /usr/local/bin/

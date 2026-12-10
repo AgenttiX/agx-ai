@@ -1,10 +1,13 @@
 # vllm serve --config for Gemma 4 26B-A4B QAT on the Radeon VII. Benchmarks: README.md
 # Built with ../agx_ai/vllm/repack_gemma4_qat.py: all linear weights bit-exact from Google's QAT Q4_0 GGUF (int4, group size
-# 32), embedding and lm_head int4 (round-to-nearest, group size 32).
-model: /models/gemma-4-26B-A4B-it-qat-q4_0-ct
+# 32), lm_head int4 (round-to-nearest, group size 32), embedding FP16 as it is in RAM (see cpu-offload-params).
+model: /models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed16-head4
 served-model-name: google/gemma-4-26b-a4b-qat
 # gfx906 has no native bf16.
 dtype: float16
+# The embedding (1.4 GiB in FP16) in pinned RAM: the GPU reads only the rows of the current tokens over PCIe.
+cpu-offload-gb: 2
+cpu-offload-params: [embed_tokens]
 # Images and videos with the vision tower on the CPU (GEMMA4_VISION_DEVICE and QWEN38_VISION_DEVICE in
 # docker-compose.yml, cpu_vision_*.py), which takes no VRAM. Up to 64 images per request, as agent sessions collect
 # screenshots, and 1 video of at most 6 frames: vLLM needs each image and video of Gemma 4 in one prefill chunk
@@ -13,27 +16,27 @@ dtype: float16
 limit-mm-per-prompt: {"image": 64, "video": {"count": 1, "num_frames": 6}}
 media-io-kwargs: {"video": {"num_frames": 6}}
 skip-mm-profiling: true
-# The rotary embedding caches are allocated for max_position_embeddings (262144 tokens: 0.38 GiB for the head sizes
-# 256 and 512); limiting it to the context frees 0.33 GiB for the KV cache, ~12k tokens.
-hf-overrides: {"text_config": {"max_position_embeddings": 47104}}
-# The maximum with the KV cache below. Peak 16280 MiB of 16368 in the stress test (a 45600-token prompt).
-max-model-len: 47104
+# 1.5 times the context of ../llama-cpp-radeon-vii (86016, with kv-cache-memory-bytes 1130000000: peak 15.3 GiB). The KV
+# cache below holds 133459 tokens; ~10.3 KB per token and 0.2 GB for the sliding windows.
+max-model-len: 131072
+hf-overrides: {"text_config": {"max_position_embeddings": 131072}}
 # Set explicitly instead of gpu-memory-utilization, whose profiling leaves ~0.8 GiB unused on this GPU.
-kv-cache-memory-bytes: 1280000000
-# vLLM uses Triton attention for Gemma 4 (head sizes 256 and 512), which supports quantized KV caches.
-# int8 with a scale per token and head is the format closest to llama.cpp's q8_0. fp16 would halve the context.
-# int4_per_token_head fits 81920 tokens, but its kernels are 2-3 times as slow on gfx906 (see README.md).
+kv-cache-memory-bytes: 1600000000
+# int8 with a scale per token and head, the format closest to llama.cpp's q8_0. The kernels of agx_gfx906 compute the
+# attention over it (VLLM_GFX906_ATTN_I8=0: Triton's, which are 13 times as slow for prompts).
 kv-cache-dtype: int8_per_token_head
-# One request at a time, like parallel = 1 of the llama.cpp preset: every additional sequence needs its own
-# sliding-window KV cache (~0.2 GiB).
+# One request at a time, like parallel = 1 of the llama.cpp preset. The attention kernels take one sequence.
 max-num-seqs: 1
-# The prefill chunk. Larger chunks need more activation memory.
-max-num-batched-tokens: 512
-# CUDA graphs only for single-token decoding: capturing the default 51 sizes takes several GiB.
-compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1]}
+# The prefill chunk: 480 tokens are 120 workgroups of the attention kernel per layer, twice the 60 CUs (512: 128).
+max-num-batched-tokens: 480
+# Google's MTP drafter in int4 with an lm_head for the 28928 most frequent tokens (97 MiB instead of 0.8 GB; built with
+# ../agx_ai/vllm/quantize_gemma4_assistant.py). 3 drafted tokens are as fast as 2 in chats and 10 % faster in edits.
+speculative-config: {"method": "mtp", "model": "/models/gemma-4-26B-A4B-it-qat-q4_0-ct-assistant-v", "num_speculative_tokens": 3}
+# CUDA graphs only for the decoding steps (1 + 3 drafted tokens): capturing the default 51 sizes takes several GiB.
+compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4]}
 enable-prefix-caching: true
 # Prefix cache blocks evicted from the GPU are kept in 8 GiB of pinned RAM, so that a returning conversation needs
-# no new prompt processing (a 15000-token prompt: 0.2 s instead of 27 s). Needs VLLM_USE_V2_MODEL_RUNNER=0.
+# no new prompt processing (a 30000-token prompt: 0.8 s instead of 25 s). Needs VLLM_USE_V2_MODEL_RUNNER=0.
 kv-offloading-size: 8
 kv-offloading-backend: native
 reasoning-parser: gemma4

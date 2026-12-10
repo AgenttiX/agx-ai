@@ -123,9 +123,9 @@ def machines() -> list[Machine]:
                 # (Qwen3.8-Flash-Next with vllm-rtx3090-flash-next, its Radeon VII experts in decode and prefill:
                 # generation with the RAM at DDR4-3466, 2026-11-25; prompt processing with the split prefill at the
                 # stock DDR4-2666, 2026-12-02);
-                # Gemma 4 31B with llama-cpp-rtx3090/README.md, which is twice as fast as vLLM for it.
-                # Radeon VII: llama-cpp-radeon-vii/README.md (image b12230-rocm-10.1, 2026-11-12), which is faster
-                # than vllm-radeon-vii.
+                # Gemma 4 31B with vLLM v0.35.0 (chat, as its generation test is not valid with 6 drafted tokens,
+                # 2026-12-10).
+                # Radeon VII: vllm-radeon-vii/README.md (the kernels of agx_gfx906, chat, 2026-12-10).
                 # benchmark/results/agx-z2e-kubuntu.jsonl: 6.4k-token prompt (depth test); Qwen3.8-27B: prompt
                 # processing with the GPU unlock (2026-10-31), generation from 2026-10-26 (the unlock did not change
                 # it); Terminal-RSI-27B: the final DFlash2 configuration of 2026-11-11; Qwen4-35B-A3B:
@@ -136,12 +136,12 @@ def machines() -> list[Machine]:
                     (vllm, "Qwen3.8-Flash-Next", "74", "2262"),
                     (vllm, "Qwen3.8-27B", "128", "1713"),
                     (vllm, "Terminal-RSI-27B", "133", "1830"),
-                    (llama, "Gemma 4 31B QAT", "77", "1060"),
+                    (vllm, "Gemma 4 31B QAT", "114", "1403"),
                     pub("Radeon VII (16 GB)"),
-                    (llama, gemma_moe, "142", "1280")
+                    (vllm, gemma_moe, "177", "1435")
                 ],
                 ["kubuntu.svg"],
-                [(vllm, "vLLM", "CUDA + ROCm + CPU"), (llama, "llama.cpp", "ROCm, Radeon VII")]),
+                [(vllm, "vLLM", "CUDA + ROCm + CPU")]),
         Machine("server", 1476, spec("agx-ai (agx-h12)"), [spec("EPYC 7302, 256 GB RAM"), pub("RTX 3070 (8 GB)")],
                 # Gemma 4 26B-A4B with llama-cpp-rtx3070/README.md, which is 1.7 times as fast as vLLM for it:
                 # 36.5k-token prompt (depth test); Qwen3.8-Flash-Next: vllm-rtx3070/README.md (the flash-next service

@@ -9,7 +9,7 @@ on:
       - "vllm/patches/**"
       - "agx_ai/vllm/patches/*.py"
       - "agx_ai/vllm/repack_gemma4_qat.py"
-      - "agx_ai/vllm/quantize_gemma4_ct_embedding.py"
+      - "agx_ai/vllm/quantize_gemma4_*.py"
       - ".github/workflows/deploy-docker-vllm.yml"
   workflow_dispatch:
 jobs:

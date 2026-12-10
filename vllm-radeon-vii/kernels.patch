@@ -1,0 +1,443 @@
+diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_executor/kernels/linear/mixed_precision/exllama.py
+--- a/model_executor/kernels/linear/mixed_precision/exllama.py
++++ b/model_executor/kernels/linear/mixed_precision/exllama.py
+@@ -151,6 +151,21 @@
+         global _max_unchunked_elems
+         c = self.config
+         k, n = c.partition_weight_shape
++        if (
++            on_gfx906()
++            and c.weight_type == scalar_types.uint4b8
++            and not c.zero_points
++            and c.group_size == 32
++        ):
++            from vllm.agx_gfx906 import gemv
++
++            gemv.init(getattr(layer, self.w_q_name).device)
++            layer._agx_symmetric = True
++            layer._agx_step = 0
++            if k * n > _MIN_CHUNK_ELEMS:
++                # No copies in chunks here: gptq_linear() slices the matrix, only for more tokens than its own kernel takes
++                layer._agx_step = max(128, _MIN_CHUNK_ELEMS // k // 128 * 128)
++            return
+         if k * n <= _MAX_SCRATCH_ELEMS:
+             _max_unchunked_elems = max(_max_unchunked_elems, k * n)
+             return
+@@ -193,6 +208,17 @@
+             else x_2d
+         )
+ 
++        if getattr(layer, "_agx_symmetric", False):
++            # agx-ai patch: a faster kernel for a few tokens, exllama's otherwise.
++            from vllm.agx_gfx906.gemv import gptq_linear
++
++            output = gptq_linear(x_2d_fp16, w_q, w_zp, w_s, layer._agx_step)
++            if output.dtype != x.dtype:
++                output = output.to(x.dtype)
++            if bias is not None:
++                output.add_(bias)
++            return output.reshape(out_shape)
++
+         chunks = getattr(layer, "_exllama_chunks", None)
+         if chunks is not None:
+             output = torch.cat(
+diff -ruN a/model_executor/layers/rotary_embedding/base.py b/model_executor/layers/rotary_embedding/base.py
+--- a/model_executor/layers/rotary_embedding/base.py
++++ b/model_executor/layers/rotary_embedding/base.py
+@@ -2,6 +2,8 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ """Rotary Positional Embeddings Base Class."""
+ 
++import os
++
+ import torch
+ 
+ from vllm._aiter_ops import rocm_aiter_ops
+@@ -9,6 +11,16 @@
+ 
+ from .common import ApplyRotaryEmb
+ 
++_ON_DEMAND = os.environ.get("VLLM_ROPE_ON_DEMAND", "1") == "1"
++
++
++def _on_demand_types() -> tuple[type, ...]:
++    """The classes whose tables are cos and sin of position x inv_freq."""
++    from .gemma4_rope import Gemma4RotaryEmbedding
++
++    return (RotaryEmbedding, Gemma4RotaryEmbedding)
++
++
+ 
+ # --8<-- [start:rotary_embedding]
+ @CustomOp.register("rotary_embedding")
+@@ -55,7 +67,18 @@
+                 rocm_aiter_ops.get_triton_rotary_embedding_op()
+             )
+ 
+-        if init_cache:
++        # agx-ai patch: (unless VLLM_ROPE_ON_DEMAND=0) compute the cos/sin rows of the current
++        # tokens in each forward pass instead of keeping a table for every position
++        # (Gemma 4 with 86016 tokens of context: 256 MiB). The same FP32 formula.
++        self.on_demand = False
++        if init_cache and _ON_DEMAND and type(self) in _on_demand_types():
++            self.on_demand = True
++            self.register_buffer("cos_sin_cache", None, persistent=False)
++            self.cos_sin_cache_bf16 = None
++            self.register_buffer(
++                "inv_freq_on_demand", self._compute_inv_freq(self.base), persistent=False
++            )
++        elif init_cache:
+             cache = self._compute_cos_sin_cache()
+             if not self.use_flashinfer:
+                 cache = cache.to(dtype)
+@@ -130,6 +153,11 @@
+         self.cos_sin_cache = cos_sin_cache
+         return cos_sin_cache
+ 
++    def _cos_sin_rows(self, positions: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
++        """agx-ai patch: the rows of the cos/sin table for these positions (VLLM_ROPE_ON_DEMAND)."""
++        freqs = positions.flatten().float()[:, None] * self.inv_freq_on_demand
++        return torch.cat((freqs.cos(), freqs.sin()), dim=-1).to(dtype)
++
+     def get_cos_sin(self, seqlen: int) -> tuple[torch.Tensor, torch.Tensor]:
+         cos_sin = self.cos_sin_cache[:seqlen]
+         cos, sin = cos_sin.chunk(2, dim=-1)
+@@ -207,7 +235,11 @@
+         key: torch.Tensor | None = None,
+     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+         """A PyTorch-native implementation of forward()."""
+-        cos_sin_cache = self._match_cos_sin_cache_dtype(query)
++        if self.on_demand:
++            cos_sin_cache = self._cos_sin_rows(positions, query.dtype)
++            positions = torch.arange(positions.numel(), device=positions.device)
++        else:
++            cos_sin_cache = self._match_cos_sin_cache_dtype(query)
+         return self.forward_static(
+             positions,
+             query,
+@@ -237,7 +269,11 @@
+ 
+         from vllm import _custom_ops as ops
+ 
+-        cos_sin_cache = self._match_cos_sin_cache_dtype(query)
++        if self.on_demand:
++            cos_sin_cache = self._cos_sin_rows(positions, query.dtype)
++            positions = torch.arange(positions.numel(), device=positions.device)
++        else:
++            cos_sin_cache = self._match_cos_sin_cache_dtype(query)
+ 
+         # ops.rotary_embedding() is an in-place operation
+         # that updates the query and key tensors.
+diff -ruN a/model_executor/layers/rotary_embedding/__init__.py b/model_executor/layers/rotary_embedding/__init__.py
+--- a/model_executor/layers/rotary_embedding/__init__.py
++++ b/model_executor/layers/rotary_embedding/__init__.py
+@@ -29,6 +29,22 @@
+ _ROPE_DICT: dict[tuple[Any, ...], RotaryEmbedding] = {}
+ 
+ 
++def _cap_rope_positions(max_position: int) -> int:
++    """agx-ai patch: max_position capped at the served max_model_len (plus the
++    speculative tokens, whose positions may run past it)."""
++    from vllm.config import get_current_vllm_config_or_none
++
++    vllm_config = get_current_vllm_config_or_none()
++    model_config = None if vllm_config is None else vllm_config.model_config
++    if model_config is None or not model_config.max_model_len:
++        return max_position
++    limit = model_config.max_model_len
++    spec = vllm_config.speculative_config
++    if spec is not None and spec.num_speculative_tokens:
++        limit += spec.num_speculative_tokens
++    return min(max_position, limit + 64)
++
++
+ def get_rope(
+     head_size: int,
+     max_position: int,
+@@ -70,6 +86,19 @@
+             raise ValueError(f"{partial_rotary_factor=} must be between 0.0 and 1.0")
+         rotary_dim = int(head_size * partial_rotary_factor)
+ 
++    # agx-ai patch: the cos/sin cache of these RoPE types has one row per position,
++    # and max_position is used for nothing else: cap it at the served context. Gemma 4
++    # has 131072 positions, whose cache took 256 MiB of FP32 while it was computed
++    # for the MTP drafter (which the target's hf_overrides do not reach) and 140 MiB
++    # for the model itself, too much for a 2 GB GPU (../vllm-t480). Likewise
++    # multimodal RoPE (its positions_factor still multiplies the capped size): 256
++    # MiB for the MTP drafter of Qwen4Exp, whose model takes 1048576 positions.
++    if (
++        scaling_type == "proportional"
++        or (scaling_type == "default" and not rope_parameters.get("use_fope"))
++    ):
++        max_position = _cap_rope_positions(max_position)
++
+     key = (
+         head_size,
+         rotary_dim,
+diff -ruN a/model_executor/layers/utils.py b/model_executor/layers/utils.py
+--- a/model_executor/layers/utils.py
++++ b/model_executor/layers/utils.py
+@@ -676,6 +676,14 @@
+     m = weight.shape[0]
+     k = weight.shape[1]
+ 
++    if on_gfx906() and bias is None:
++        # agx-ai patch: Gemma 4's router for a few tokens (120 -> 12 us for 3 tokens)
++        from vllm.agx_gfx906.gemv import fp16_linear
++
++        out = fp16_linear(x, weight)
++        if out is not None:
++            return out
++
+     cu_count = 0
+     if not on_gfx906():
+         cu_count = num_compute_units()
+diff -ruN a/model_executor/models/gemma4_mtp.py b/model_executor/models/gemma4_mtp.py
+--- a/model_executor/models/gemma4_mtp.py
++++ b/model_executor/models/gemma4_mtp.py
+@@ -20,6 +20,7 @@
+ """
+ 
+ from collections.abc import Iterable
++from contextlib import nullcontext
+ 
+ import torch
+ from torch import nn
+@@ -352,12 +353,17 @@
+         self.vocab_size = text_config.vocab_size
+         self.num_mtp_layers = text_config.num_hidden_layers
+ 
+-        self.embed_tokens = VocabParallelEmbedding(
+-            self.vocab_size,
+-            self.hidden_size,
+-            quant_config=quant_config,
+-            prefix=f"{prefix}.embed_tokens",
+-        )
++        # agx-ai patch: the target's embedding replaces this one after loading. With an
++        # untied (e.g. int4) lm_head, the checkpoint has no weights for it either
++        # (quantize_gemma4_assistant.py): do not allocate it (0.5 GiB).
++        tied = getattr(config, "tie_word_embeddings", True)
++        with nullcontext() if tied else torch.device("meta"):
++            self.embed_tokens = VocabParallelEmbedding(
++                self.vocab_size,
++                self.hidden_size,
++                quant_config=quant_config,
++                prefix=f"{prefix}.embed_tokens",
++            )
+ 
+         self.pre_projection = ColumnParallelLinear(
+             2 * self.backbone_hidden_size,
+@@ -478,8 +484,17 @@
+         # so load_weights populates both from a single checkpoint entry.
+         # After embedding sharing, lm_head.weight still references the
+         # original draft-dim tensor.
++        # agx-ai patch: draft_vocab_size rows of the lm_head for the most frequent tokens
++        # (quantize_gemma4_assistant.py --draft-vocab): a token outside of them is never
++        # drafted, which costs some acceptance but changes no output.
++        self.draft_vocab_size = getattr(config, "draft_vocab_size", None)
++        if self.draft_vocab_size:
++            self.register_buffer(
++                "draft_token_ids",
++                torch.zeros(self.draft_vocab_size, dtype=torch.long),
++            )
+         self.lm_head = ParallelLMHead(
+-            text_config.vocab_size,
++            self.draft_vocab_size or text_config.vocab_size,
+             text_config.hidden_size,
+             quant_config=self.quant_config,
+             prefix=maybe_prefix(prefix, "lm_head"),
+@@ -488,7 +503,7 @@
+             self.lm_head = self.lm_head.tie_weights(self.model.embed_tokens)
+ 
+         self.logits_processor = LogitsProcessor(
+-            text_config.vocab_size,
++            self.draft_vocab_size or text_config.vocab_size,
+             soft_cap=getattr(text_config, "final_logit_softcapping", None),
+         )
+ 
+@@ -572,6 +587,12 @@
+             )
+         else:
+             logits = self.logits_processor(self.lm_head, hidden_states)
++            if self.draft_vocab_size and logits is not None:
++                full = logits.new_full(
++                    (logits.shape[0], _get_text_config(self.config).vocab_size),
++                    -float("inf"),
++                )
++                logits = full.index_copy_(1, self.draft_token_ids, logits)
+         if logits is not None and self._suppress_idx is not None:
+             logits.index_fill_(1, self._suppress_idx, -float("inf"))
+         return logits
+diff -ruN a/model_executor/models/gemma4.py b/model_executor/models/gemma4.py
+--- a/model_executor/models/gemma4.py
++++ b/model_executor/models/gemma4.py
+@@ -1005,6 +1005,13 @@
+             quant_config=quant_config,
+             prefix=f"{prefix}.embed_tokens",
+         )
++        # agx-ai patch: the embedding is only looked up, so it can be in RAM
++        # (cpu-offload-params: embed_tokens, read by the GPU with UVA).
++        from vllm.model_executor.offloader import get_offloader
++
++        get_offloader().wrap_modules(
++            iter([self.embed_tokens]), f"{prefix}.embed_tokens"
++        )
+ 
+         # Per-Layer Embedding (PLE) components
+         self.embed_tokens_per_layer: VocabParallelEmbedding | None
+diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_attn.py
+--- a/v1/attention/backends/triton_attn.py
++++ b/v1/attention/backends/triton_attn.py
+@@ -57,6 +57,37 @@
+ logger = init_logger(__name__)
+ 
+ 
++def _agx_mm_ranges_in_query(
++    mm_ranges: dict[int, list[tuple[int, int]]],
++    common_attn_metadata: CommonAttentionMetadata,
++) -> dict[int, list[tuple[int, int]]] | None:
++    """agx-ai patch: the PrefixLM ranges of only the requests whose query tokens
++    fall in one of them.
++
++    Bidirectional attention within an image changes the result only for query
++    tokens inside the image; for the others (decode steps and the later prompt
++    chunks of a conversation with an image), the plain causal mask is exact. So
++    batches without such queries can keep kernels without mm_prefix support,
++    such as the CUDA-core attention (VLLM_CUDA_CORE_ATTN=1).
++    """
++    seq_lens = common_attn_metadata.seq_lens_cpu_upper_bound
++    if seq_lens is None:
++        return mm_ranges
++    # Exact for prefill rows; for async speculative decode rows an upper bound,
++    # but their queries come after the prompt and thus after its images.
++    query_start_loc = common_attn_metadata.query_start_loc_cpu
++    kept: dict[int, list[tuple[int, int]]] = {}
++    for i, ranges in mm_ranges.items():
++        if not ranges or i >= common_attn_metadata.num_reqs:
++            continue
++        end = int(seq_lens[i])
++        start = end - int(query_start_loc[i + 1] - query_start_loc[i])
++        # The ranges are inclusive, the query positions [start, end).
++        if any(s < end and e >= start for s, e in ranges):
++            kept[i] = ranges
++    return kept or None
++
++
+ # constants
+ MIN_LAUNCH_GRID_SIZE_2D = 128  # Minimum launch grid size of 2D kernel
+ NUM_PAR_SOFTMAX_SEGMENTS = envs.VLLM_TRITON_ATTN_NUM_PAR_SOFTMAX_SEGMENTS
+@@ -165,6 +196,14 @@
+             )
+ 
+         self.num_par_softmax_segments = NUM_PAR_SOFTMAX_SEGMENTS
++        # agx-ai patch: the kernels of agx_gfx906 compute the decoding steps of these shapes, so that the buffers of
++        # many segments (VLLM_TRITON_ATTN_NUM_PAR_SOFTMAX_SEGMENTS=128: 288 MiB for Gemma 4 26B-A4B) would be unused.
++        from vllm.agx_gfx906 import attn as agx_attn
++
++        if agx_attn.supports_heads(
++            self.num_heads_q, self.num_heads_kv, self.headdim
++        ) and self.vllm_config.scheduler_config.max_num_seqs == 1:
++            self.num_par_softmax_segments = min(self.num_par_softmax_segments, 16)
+         headdim_padded = next_power_of_2(self.headdim)
+         self.max_decode_query_len = 1 + self.vllm_config.num_speculative_tokens
+         self.max_3d_query_tokens = (
+@@ -280,6 +319,8 @@
+ 
+         mm_ranges = common_attn_metadata.mm_req_doc_ranges
+         if mm_ranges is not None:
++            mm_ranges = _agx_mm_ranges_in_query(mm_ranges, common_attn_metadata)
++        if mm_ranges is not None:
+             attn_metadata.mm_prefix_range = mm_ranges
+             attn_metadata.mm_prefix_range_tensor = compute_mm_prefix_range_tensor(
+                 mm_ranges, num_reqs, seq_lens.device
+@@ -467,7 +508,9 @@
+             stride=(block_f32, slot_f32, head_f32),
+             storage_offset=k_scale_off_f32,
+         )
+-        self._k_scale_cache.fill_(1.0)
++        # agx-ai patch: not filled with 1.0 here (upstream no longer does): this runs at the first forward pass of each
++        # attention layer, also of Gemma 4's MTP drafter, which shares the target's KV cache. Its first draft, after the
++        # first prompt, thus reset the scales of the six layers in that memory, and the first answer was garbled.
+ 
+         # V scales (second content half)
+         self._v_scale_cache = torch.as_strided(
+@@ -476,7 +519,6 @@
+             stride=(block_f32, slot_f32, head_f32),
+             storage_offset=v_scale_off_f32,
+         )
+-        self._v_scale_cache.fill_(1.0)
+ 
+     def fused_output_quant_supported(self, quant_key: QuantKey):
+         return quant_key == kFp8StaticTensorSym
+diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/triton_unified_attention.py
+--- a/v1/attention/ops/triton_unified_attention.py
++++ b/v1/attention/ops/triton_unified_attention.py
+@@ -913,6 +913,46 @@
+     if sinks is not None:
+         assert sinks.shape[0] == q.shape[1], "Sinks must be num_query_heads size"
+ 
++    # agx-ai patch: the gfx906 kernels for the int8 KV cache (vllm/agx_gfx906), for the cases they support.
++    from vllm.agx_gfx906 import attn as agx_attn
++
++    if on_gfx906() and agx_attn.supported(
++        q,
++        k,
++        seqused_k,
++        kv_quant_mode == KVQuantMode.INT8_PER_TOKEN_HEAD,
++        causal,
++        window_size,
++        softcap,
++        alibi_slopes=alibi_slopes,
++        output_scale=output_scale,
++        qq_bias=qq_bias,
++        sinks=sinks,
++        mm_prefix_range=mm_prefix_range,
++        rswa_prefix_lens=rswa_prefix_lens,
++        rswa_window=rswa_window,
++        use_alibi_sqrt=use_alibi_sqrt,
++        q_descale=q_descale,
++        use_td=use_td,
++        chunked=chunk_lookback > -1,
++    ):
++        agx_attn.attention(
++            q,
++            k,
++            v,
++            out,
++            cu_seqlens_q,
++            max_seqlen_q,
++            seqused_k,
++            max_seqlen_k,
++            block_table,
++            softmax_scale,
++            window_size,
++            k_scale_cache,
++            v_scale_cache,
++        )
++        return
++
+     use_per_token_head_scales = kv_quant_mode in (
+         KVQuantMode.INT8_PER_TOKEN_HEAD,
+         KVQuantMode.FP8_PER_TOKEN_HEAD,
+diff -ruN a/v1/core/kv_cache_utils.py b/v1/core/kv_cache_utils.py
+--- a/v1/core/kv_cache_utils.py
++++ b/v1/core/kv_cache_utils.py
+@@ -1415,7 +1415,17 @@
+             elif isinstance(layer_spec, AttentionSpec) and not isinstance(
+                 layer_spec, MLAAttentionSpec
+             ):
+-                new_spec = replace(layer_spec, page_size_padded=max_page_size)
++                # agx-ai patch: scale the block size by the integer part of the ratio
++                # first and pad only the remainder (as in ../vllm/vllm.patch). Gemma 4
++                # 26B-A4B with an int8 KV cache: the sliding-window pages (8 KV heads x
++                # 256) are 2.016 times the full-attention pages (2 x 512, plus the
++                # inline scales), so padding alone stored the full-attention layers at
++                # twice their size.
++                new_spec = replace(
++                    layer_spec,
++                    block_size=layer_spec.block_size * (max_page_size // layer_page_size),
++                    page_size_padded=max_page_size,
++                )
+             else:
+                 raise NotImplementedError(
+                     f"Layer {layer_name}: page size is not divisible by the "

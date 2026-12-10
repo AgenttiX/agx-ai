@@ -2,7 +2,9 @@
 
 llama-server for the Radeon VII (gfx906, 16 GB HBM2) on agx-z2e. The image is
 `mixa3607/llama.cpp-gfx906:b12230-rocm-10.1` (see [`docker-compose.yml`](docker-compose.yml), where the model is
-selected). There are four presets, one model at a time, with MTP speculative decoding and q8_0 K and V caches, the
+selected). **Since 2026-12-10, [`../vllm-radeon-vii`](../vllm-radeon-vii/README.md#gemma-4-kernels-mtp-and-131072-tokens-2026-12-10)
+is better for Gemma 4 26B-A4B** (131072 tokens of context, chat 177 vs 125 t/s, faster prompts; llama.cpp encodes images
+faster). There are four presets, one model at a time, with MTP speculative decoding and q8_0 K and V caches, the
 first two entirely on the GPU:
 
 | Preset | Model | Context | Chat generation | Prompt processing |

@@ -1,0 +1,1872 @@
+diff -ruN a/config/vllm.py b/config/vllm.py
+--- a/config/vllm.py
++++ b/config/vllm.py
+@@ -1392,6 +1392,10 @@
+             return
+         if self.model_config is not None and (self.model_config.enable_cumem_allocator):
+             return
++        # agx-ai patch: the native CPU offloading copies the KV cache with device pointers and registers no GPU memory,
++        # and the KV cache is allocated once and never freed, so a VMM remap cannot affect it.
++        if self.kv_transfer_config.kv_connector == "OffloadingConnector":
++            return
+ 
+         raise ValueError(
+             f"KV connector {self.kv_transfer_config.kv_connector} is "
+@@ -2136,9 +2140,14 @@
+             self.compilation_config.cudagraph_mode = CUDAGraphMode.NONE
+ 
+         if self.cache_config.kv_sharing_fast_prefill:
++            # agx-ai patch: Gemma 4's MTP drafter is Q-only (it reads the target's KV
++            # cache and writes none), and after a prefill it uses only the hidden
++            # state of each request's last token, a logits position, which fast
++            # prefill computes exactly. So it works with fast prefill.
+             if (
+                 self.speculative_config is not None
+                 and self.speculative_config.uses_target_hidden_states
++                and not self.speculative_config.use_gemma4_mtp()
+             ):
+                 raise ValueError(
+                     "Fast prefill optimization for KV sharing is not "
+diff -ruN a/envs.py b/envs.py
+--- a/envs.py
++++ b/envs.py
+@@ -1276,6 +1276,17 @@
+         if "VLLM_DISABLED_KERNELS" not in os.environ
+         else os.environ["VLLM_DISABLED_KERNELS"].split(",")
+     ),
++    # agx-ai patch: the kernel switches of vllm.patch, registered here so that they are part of the torch.compile
++    # cache key (compile_factors()): a graph compiled for one kernel references that kernel's parameters (e.g.
++    # exllama's qzeros), and was otherwise reused after switching to another one ("KeyError: 'qzeros'").
++    "VLLM_DP4A_W4A8": lambda: os.getenv("VLLM_DP4A_W4A8", "0"),
++    "VLLM_DP4A_CPU_MOE": lambda: os.getenv("VLLM_DP4A_CPU_MOE", "0"),
++    "VLLM_GEMMA4_SHARED_MLP": lambda: os.getenv("VLLM_GEMMA4_SHARED_MLP", ""),
++    "VLLM_CUDA_CORE_ATTN": lambda: os.getenv("VLLM_CUDA_CORE_ATTN", "0"),
++    "VLLM_CUDA_CORE_ATTN_SEGMENTS": lambda: os.getenv("VLLM_CUDA_CORE_ATTN_SEGMENTS", "16"),
++    "VLLM_GDN_RECURRENT_PREFILL": lambda: os.getenv("VLLM_GDN_RECURRENT_PREFILL", "0"),
++    "VLLM_EXLLAMA_ROW_CHUNK": lambda: os.getenv("VLLM_EXLLAMA_ROW_CHUNK", "0"),
++    "VLLM_EXLLAMA_MAX_SCRATCH_MB": lambda: os.getenv("VLLM_EXLLAMA_MAX_SCRATCH_MB", "512"),
+     # Selects hw-agnostic layers for HF transformer backend
+     "VLLM_USE_HW_AGNOSTIC": lambda: (
+         os.getenv("VLLM_USE_HW_AGNOSTIC", "False").lower() in ("true", "1")
+diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/linear/__init__.py
+--- a/model_executor/kernels/linear/__init__.py
++++ b/model_executor/kernels/linear/__init__.py
+@@ -41,6 +41,9 @@
+ from vllm.model_executor.kernels.linear.mixed_precision.dynamic_4bit import (
+     Dynamic4bitLinearKernel,
+ )
++from vllm.model_executor.kernels.linear.mixed_precision.dp4a_w4a8 import (  # agx-ai patch
++    Dp4aW4A8LinearKernel,
++)
+ from vllm.model_executor.kernels.linear.mixed_precision.exllama import (
+     ExllamaLinearKernel,
+ )
+@@ -567,6 +570,8 @@
+ # in priority/performance order (when available)
+ _POSSIBLE_KERNELS: dict[PlatformEnum, list[type[MPLinearKernel]]] = {
+     PlatformEnum.CUDA: [
++        # agx-ai patch: opt-in (VLLM_DP4A_W4A8=1), for GPUs without usable tensor cores
++        Dp4aW4A8LinearKernel,
+         CutlassW4A8LinearKernel,
+         MacheteLinearKernel,
+         MarlinLinearKernel,
+diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_executor/kernels/linear/mixed_precision/exllama.py
+--- a/model_executor/kernels/linear/mixed_precision/exllama.py
++++ b/model_executor/kernels/linear/mixed_precision/exllama.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++import os
+ 
+ import torch
+ 
+@@ -16,6 +17,34 @@
+ from .MPLinearKernel import MPLinearKernel, MPLinearLayerConfig
+ 
+ 
++# agx-ai patch (from ../vllm-radeon-vii/vllm-gfx906.patch): ops.gptq_gemm allocates a K x N fp16 scratch buffer on
++# every call, even when it does not use it (fewer than 50 rows). For the lm_head of a large vocabulary that is up to
++# gigabytes (Qwen3.8: 2.4 GiB, Gemma 4: 1.4 GiB) of peak memory, which the KV cache then lacks, or which does not
++# exist at all on a 4 GB GPU. Matrices whose scratch buffer would be larger than this are therefore split into column
++# chunks. Each chunk costs one more kernel launch per forward pass, so the chunks are as large as the largest scratch
++# buffer of the other layers, which is needed anyway, but at least _MIN_CHUNK_ELEMS.
++_MAX_SCRATCH_ELEMS = int(os.environ.get("VLLM_EXLLAMA_MAX_SCRATCH_MB", "512")) * 2**20 // 2
++_MIN_CHUNK_ELEMS = 64 * 2**20 // 2
++_max_unchunked_elems = 0  # the largest scratch buffer of the layers processed so far (the lm_head comes last)
++# agx-ai patch: batches of more rows than this are split, so that gptq_gemm uses its own kernel (up to 50 rows)
++# instead of dequantizing the weights for a cuBLAS FP16 GEMM. 0 = off (the default). For GPUs whose FP16 GEMMs are
++# slow, e.g. the T550 (TU117, no tensor cores, 20 W): 50 rows processed prompts at 119 instead of 65 t/s.
++_ROW_CHUNK = int(os.environ.get("VLLM_EXLLAMA_ROW_CHUNK", "0"))
++
++
++@torch.library.custom_op("agx::row_chunked_gptq_gemm", mutates_args=())
++def _row_chunked_gptq_gemm(
++    x: torch.Tensor, w_q: torch.Tensor, w_zp: torch.Tensor, w_s: torch.Tensor, bits: int, rows: int
++) -> torch.Tensor:
++    """gptq_gemm in chunks of rows (an opaque op for torch.compile, whose row count is symbolic)."""
++    return torch.cat([ops.gptq_gemm(xc, w_q, w_zp, w_s, True, False, bits) for xc in x.split(rows)])
++
++
++@_row_chunked_gptq_gemm.register_fake
++def _(x, w_q, w_zp, w_s, bits, rows):
++    return x.new_empty((x.shape[0], w_s.shape[1]))
++
++
+ class ExllamaLinearKernel(MPLinearKernel):
+     SUPPORTED_QUANT_TYPES = [scalar_types.uint4b8, scalar_types.uint8b128]
+     # In theory supports `scalar_types.uint2b2, scalar_types.uint3b4` too but
+@@ -126,6 +155,30 @@
+         # Repack weights and scales for Machete
+         self._transform_param(layer, self.w_q_name, transform_w_q)
+         self._transform_param(layer, self.w_s_name, transform_w_s)
++        self._split_columns(layer)
++
++    def _split_columns(self, layer: torch.nn.Module) -> None:
++        """agx-ai patch: split a large matrix into column chunks (see _MAX_SCRATCH_ELEMS)."""
++        global _max_unchunked_elems
++        c = self.config
++        k, n = c.partition_weight_shape
++        if k * n <= _MAX_SCRATCH_ELEMS:
++            _max_unchunked_elems = max(_max_unchunked_elems, k * n)
++            return
++        w_q, w_s, w_zp = self._get_weight_params(layer)
++        step = max(128, max(_MIN_CHUNK_ELEMS, _max_unchunked_elems) // k // 128 * 128)
++        pack = 32 // c.weight_type.size_bits  # the zero points are packed along N
++        layer._exllama_chunks = [
++            (
++                w_q[:, a : a + step].contiguous(),
++                w_s[:, a : a + step].contiguous(),
++                w_zp[:, a // pack : (a + step) // pack].contiguous(),
++            )
++            for a in range(0, n, step)
++        ]
++        for name in (self.w_q_name, self.w_s_name, self.w_zp_name):
++            param = getattr(layer, name)
++            param.data = param.data.new_empty(0)
+ 
+     def apply_weights(
+         self,
+@@ -145,9 +198,25 @@
+         use_v2_format = False
+ 
+         assert w_zp is not None, "Zero points are required by Exllama"
+-        output = ops.gptq_gemm(
+-            x_2d, w_q, w_zp, w_s, True, use_v2_format, c.weight_type.size_bits
+-        )
++        chunks = getattr(layer, "_exllama_chunks", None)
++        if _ROW_CHUNK and chunks is None:
++            output = _row_chunked_gptq_gemm(
++                x_2d, w_q, w_zp, w_s, c.weight_type.size_bits, _ROW_CHUNK
++            )
++        elif chunks is not None:
++            output = torch.cat(
++                [
++                    ops.gptq_gemm(
++                        x_2d, q, zp, s, True, use_v2_format, c.weight_type.size_bits
++                    )
++                    for q, s, zp in chunks
++                ],
++                dim=1,
++            )
++        else:
++            output = ops.gptq_gemm(
++                x_2d, w_q, w_zp, w_s, True, use_v2_format, c.weight_type.size_bits
++            )
+ 
+         if bias is not None:
+             output.add_(bias)
+diff -ruN a/model_executor/layers/fusion/mm_input_norm.py b/model_executor/layers/fusion/mm_input_norm.py
+--- a/model_executor/layers/fusion/mm_input_norm.py
++++ b/model_executor/layers/fusion/mm_input_norm.py
+@@ -361,6 +361,9 @@
+         self, pixel_values: torch.Tensor, visual_dtype: torch.dtype
+     ) -> torch.Tensor:
+         """Triton kernel path for CUDA devices."""
++        if torch.cuda.get_device_capability(pixel_values.device)[0] < 7:
++            # agx-ai patch: the kernel's evict_first loads and stores need sm_70+; Pascal uses the reference.
++            return self.forward_native(pixel_values, visual_dtype)
+         x3, out_shape = self._unpack(pixel_values)
+         y = torch.empty(out_shape, dtype=visual_dtype, device=pixel_values.device)
+         y3 = y.view(x3.shape)
+diff -ruN a/model_executor/layers/quantization/auto_gptq.py b/model_executor/layers/quantization/auto_gptq.py
+--- a/model_executor/layers/quantization/auto_gptq.py
++++ b/model_executor/layers/quantization/auto_gptq.py
+@@ -673,17 +673,28 @@
+             layer.register_parameter("w2_bias", None)
+             w2_bias = None
+ 
+-        # Normalize GPTQ K-first layout to canonical N-first format.
+-        w13 = layer.w13_qweight.data.transpose(1, 2).contiguous()
+-        w2 = layer.w2_qweight.data.transpose(1, 2).contiguous()
+-        w13_scale = layer.w13_scales.data.transpose(1, 2).contiguous()
+-        w2_scale = layer.w2_scales.data.transpose(1, 2).contiguous()
++        # Normalize GPTQ K-first layout to canonical N-first format. The Marlin
++        # backends transpose back to K-first, so they get views instead of copies:
++        # with UVA weight offloading, every copy is new GPU memory.
++        transpose_only = self.wna16_moe_backend in (
++            WNA16MoEBackend.MARLIN,
++            WNA16MoEBackend.BATCHED_MARLIN,
++        )
++
++        def to_n_first(t: torch.Tensor) -> torch.Tensor:
++            t = t.transpose(1, 2)
++            return t if transpose_only else t.contiguous()
++
++        w13 = to_n_first(layer.w13_qweight.data)
++        w2 = to_n_first(layer.w2_qweight.data)
++        w13_scale = to_n_first(layer.w13_scales.data)
++        w2_scale = to_n_first(layer.w2_scales.data)
+         w13_qzeros = getattr(layer, "w13_qzeros", None)
+         w2_qzeros = getattr(layer, "w2_qzeros", None)
+         if w13_qzeros is not None:
+-            w13_qzeros = w13_qzeros.data.transpose(1, 2).contiguous()
++            w13_qzeros = to_n_first(w13_qzeros.data)
+         if w2_qzeros is not None:
+-            w2_qzeros = w2_qzeros.data.transpose(1, 2).contiguous()
++            w2_qzeros = to_n_first(w2_qzeros.data)
+ 
+         converted = convert_to_wna16_moe_kernel_format(
+             backend=self.wna16_moe_backend,
+diff -ruN a/model_executor/layers/quantization/compressed_tensors/compressed_tensors.py b/model_executor/layers/quantization/compressed_tensors/compressed_tensors.py
+--- a/model_executor/layers/quantization/compressed_tensors/compressed_tensors.py
++++ b/model_executor/layers/quantization/compressed_tensors/compressed_tensors.py
+@@ -252,7 +252,9 @@
+ 
+     @classmethod
+     def get_min_capability(cls) -> int:
+-        return 70
++        # agx-ai patch: Pascal (sm_6x) too, for the W4A16 layers on the dp4a (sm_61) and exllama (sm_60) kernels; the
++        # schemes and kernels check their own minimum.
++        return 60
+ 
+     def get_name(self) -> QuantizationMethods:
+         return "compressed-tensors"
+diff -ruN a/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_wNa16.py b/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_wNa16.py
+--- a/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_wNa16.py
++++ b/model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_wNa16.py
+@@ -118,8 +118,9 @@
+ 
+     @classmethod
+     def get_min_capability(cls) -> int:
+-        # Turing and up
+-        return 75
++        # agx-ai patch: Pascal (sm_6x) too: the kernel is chosen by choose_mp_linear_kernel, which checks each kernel's
++        # own minimum (dp4a sm_61, exllama sm_60; Marlin sm_75).
++        return 60
+ 
+     def create_weights(
+         self,
+diff -ruN a/model_executor/layers/rotary_embedding/__init__.py b/model_executor/layers/rotary_embedding/__init__.py
+--- a/model_executor/layers/rotary_embedding/__init__.py
++++ b/model_executor/layers/rotary_embedding/__init__.py
+@@ -27,6 +27,22 @@
+ _ROPE_DICT: dict[tuple[Any, ...], RotaryEmbedding] = {}
+ 
+ 
++def _cap_rope_positions(max_position: int) -> int:
++    """agx-ai patch: max_position capped at the served max_model_len (plus the
++    speculative tokens, whose positions may run past it)."""
++    from vllm.config import get_current_vllm_config_or_none
++
++    vllm_config = get_current_vllm_config_or_none()
++    model_config = None if vllm_config is None else vllm_config.model_config
++    if model_config is None or not model_config.max_model_len:
++        return max_position
++    limit = model_config.max_model_len
++    spec = vllm_config.speculative_config
++    if spec is not None and spec.num_speculative_tokens:
++        limit += spec.num_speculative_tokens
++    return min(max_position, limit + 64)
++
++
+ def get_rope(
+     head_size: int,
+     max_position: int,
+@@ -58,6 +74,19 @@
+             raise ValueError(f"{partial_rotary_factor=} must be between 0.0 and 1.0")
+         rotary_dim = int(head_size * partial_rotary_factor)
+ 
++    # agx-ai patch: the cos/sin cache of these RoPE types has one row per position,
++    # and max_position is used for nothing else: cap it at the served context. Gemma 4
++    # has 131072 positions, whose cache took 256 MiB of FP32 while it was computed
++    # for the MTP drafter (which the target's hf_overrides do not reach) and 140 MiB
++    # for the model itself, too much for a 2 GB GPU (../vllm-t480). Likewise
++    # multimodal RoPE (its positions_factor still multiplies the capped size): 256
++    # MiB for the MTP drafter of Qwen4Exp, whose model takes 1048576 positions.
++    if (
++        scaling_type == "proportional"
++        or (scaling_type == "default" and not rope_parameters.get("use_fope"))
++    ):
++        max_position = _cap_rope_positions(max_position)
++
+     key = (
+         head_size,
+         rotary_dim,
+diff -ruN a/model_executor/model_loader/utils.py b/model_executor/model_loader/utils.py
+--- a/model_executor/model_loader/utils.py
++++ b/model_executor/model_loader/utils.py
+@@ -43,6 +43,7 @@
+ from vllm.utils.platform_utils import is_pin_memory_available
+ from vllm.utils.torch_utils import (
+     get_accelerator_view_from_cpu_tensor,
++    pin_memory_exact,
+     set_default_torch_dtype,
+ )
+ 
+@@ -216,6 +217,18 @@
+ 
+     finalize_model_weights(model, target_device)
+ 
++    # agx-ai patch: the unquantized FP16 linear layers of prefills on the CUDA
++    # cores (VLLM_CUDA_CORE_LINEAR: 1 or a list of model types, models/
++    # cc_tower.py), for GPUs whose cuBLAS GEMMs are slow (the T550).
++    from vllm.model_executor.models import cc_tower
++
++    model_types = (
++        getattr(model_config.hf_text_config, "model_type", ""),
++        getattr(model_config.hf_config, "model_type", ""),
++    )
++    if cc_tower.linear_enabled(model_types):
++        cc_tower.use_cuda_cores_for_linears(model)
++
+ 
+ @contextmanager
+ def device_loading_context(module: torch.nn.Module, target_device: torch.device | None):
+@@ -225,7 +238,12 @@
+         return
+ 
+     cpu_params: set[str] = set()
+-    uva_offloaded_parameters: list[str] = []
++    # The data pointers of the UVA-offloaded parameters: replace_parameter keeps the
++    # parameter object (and its _vllm_is_uva_offloaded marker) and rebinds its data
++    # to a new device tensor when the shape changes (e.g. the Marlin repack of
++    # compressed-tensors MoE weights), so the marker alone cannot tell whether the
++    # data is still in host memory.
++    uva_offloaded_parameters: dict[str, int] = {}
+ 
+     # Store which parameters are on CPU and move them to the GPU
+     for name, p in module.named_parameters():
+@@ -233,7 +251,7 @@
+             cpu_params.add(name)
+             p.data = p.data.to(target_device)
+         if getattr(p, "_vllm_is_uva_offloaded", False):
+-            uva_offloaded_parameters.append(name)
++            uva_offloaded_parameters[name] = p.data_ptr()
+         # Parameters already on target device are not touched
+ 
+     try:
+@@ -246,19 +264,25 @@
+         )
+         # Restore the CPU-resident parameters, ignoring new parameters.
+         for name, p in module.named_parameters():
+-            if name in cpu_params:
++            if name in cpu_params and getattr(p, "_vllm_host_pageable", False):
++                # agx-ai patch: past VLLM_UVA_PIN_MAX_GB (offloader/uva.py), pageable
++                p.data = p.data.to("cpu")
++            elif name in cpu_params:
+                 p.data = torch.empty_like(
+                     p.data, device="cpu", pin_memory=use_pin_memory
+                 ).copy_(p.data)
+ 
+             # parameter is UVA offloaded, but was replaced with a new device tensor
+             # re-offload it to CPU using UVA
+-            if name in uva_offloaded_parameters and not getattr(
+-                p, "_vllm_is_uva_offloaded", False
++            if name in uva_offloaded_parameters and (
++                not getattr(p, "_vllm_is_uva_offloaded", False)
++                or p.data_ptr() != uva_offloaded_parameters[name]
+             ):
+-                cpu_data = torch.empty_like(
+-                    p.data, device="cpu", pin_memory=use_pin_memory
+-                ).copy_(p.data)
++                # Exactly sized: pin_memory=True would round up to a power of two.
++                if use_pin_memory:
++                    cpu_data = pin_memory_exact(p.data)
++                else:
++                    cpu_data = p.data.to("cpu")
+                 p.data = get_accelerator_view_from_cpu_tensor(cpu_data)
+                 p._vllm_is_uva_offloaded = True
+ 
+diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm.py
+--- a/model_executor/models/gemma4_mm.py
++++ b/model_executor/models/gemma4_mm.py
+@@ -87,6 +87,9 @@
+ from vllm.utils.tensor_schema import TensorSchema, TensorShape
+ from vllm.utils.torch_utils import async_tensor_h2d
+ 
++# agx-ai patch: the vision and audio towers on the CPU (GEMMA4_VISION_DEVICE=cpu), see gemma4_cpu_vision.py, or on
++# the GPU's CUDA cores (VLLM_CUDA_CORE_TOWER=1), see cc_tower.py
++from . import cc_tower, gemma4_cpu_vision
+ from .interfaces import (
+     MultiModalEmbeddings,
+     SupportsEagle3,
+@@ -1181,6 +1184,36 @@
+ # ---------------------------------------------------------------------------
+ 
+ 
++def _prepare_tower(tower: nn.Module, vllm_config: VllmConfig, prefix: str) -> None:
++    """agx-ai patch: the vision or audio tower in the model's dtype, optionally offloaded to RAM.
++
++    transformers creates the towers in the checkpoint's dtype (BF16), and only their linear layers are replaced by
++    vLLM's in the model's dtype. With dtype float16 (GPUs without BF16, e.g. Turing), the BF16 convolution of the audio
++    tower then fed BF16 into an FP16 linear layer (RuntimeError: expected mat1 and mat2 to have the same dtype). The
++    other parameters and the BF16 buffers are therefore cast too.
++    With the tower in cpu_offload_params (vision_tower, audio_tower) and the UVA offload backend, its weights stay in
++    pinned RAM, so that they take no VRAM (Gemma 4 E4B on a 4 GB GPU), and are copied to the GPU per module for its
++    forward (cc_tower.stage_offloaded_weights). With VLLM_CUDA_CORE_TOWER=1, its linear layers and attention run on the
++    CUDA cores (GPUs with slow cuBLAS GEMMs, e.g. the T550).
++    """
++    dtype = vllm_config.model_config.dtype
++    for p in tower.parameters():
++        if p.is_floating_point() and p.dtype != dtype:
++            p.data = p.data.to(dtype)
++    for module in tower.modules():
++        for name, buf in module.named_buffers(recurse=False):
++            if buf.dtype == torch.bfloat16 and dtype != torch.bfloat16:
++                setattr(module, name, buf.to(dtype))
++
++    if cc_tower.enabled():
++        cc_tower.use_cuda_cores(tower)
++
++    from vllm.model_executor.offloader import get_offloader
++
++    get_offloader().wrap_modules(iter([tower]), prefix)
++    cc_tower.stage_offloaded_weights(tower)
++
++
+ @MULTIMODAL_REGISTRY.register_processor(
+     Gemma4MultiModalProcessor,
+     info=Gemma4ProcessingInfo,
+@@ -1260,19 +1293,34 @@
+ 
+         # ---- Vision tower (shared by image and video) ----
+         with self._mark_tower_model(vllm_config, {"image", "video"}):
+-            self.vision_tower = AutoModel.from_config(config=config.vision_config)
+-            self.vision_input_norm = build_mm_input_norm(vllm_config.model_config)
++            # agx-ai patch: no VRAM for the towers on a small GPU; their inputs then stay on the CPU too
++            # (gpu_model_runner.py), and only their outputs go to the GPU, to the embedders.
++            self.towers_on_cpu = gemma4_cpu_vision.cpu_towers_enabled()
++            if self.towers_on_cpu:
++                self.mm_encoder_inputs_on_cpu = True
++                self.vision_tower = gemma4_cpu_vision.build_cpu_tower(
++                    config.vision_config
++                )
++                self.vision_input_norm = gemma4_cpu_vision.build_cpu_input_norm(
++                    build_mm_input_norm, vllm_config.model_config
++                )
++            else:
++                self.vision_tower = AutoModel.from_config(config=config.vision_config)
++                self.vision_input_norm = build_mm_input_norm(vllm_config.model_config)
+             self.embed_vision = Gemma4MultimodalEmbedder(
+                 config.vision_config,
+                 config.text_config,
+                 quant_config=vision_tower_quant,
+                 prefix=maybe_prefix(prefix, "embed_vision"),
+             )
+-            recursive_replace_linear(
+-                self.vision_tower,
+-                vision_tower_quant,
+-                prefix=maybe_prefix(prefix, "vision_tower"),
+-            )
++            if not self.towers_on_cpu:
++                recursive_replace_linear(
++                    self.vision_tower,
++                    vision_tower_quant,
++                    prefix=maybe_prefix(prefix, "vision_tower"),
++                )
++                # agx-ai patch: not for the towers on the CPU, which stay in FP32 and outside the offloader.
++                _prepare_tower(self.vision_tower, vllm_config, maybe_prefix(prefix, "vision_tower"))
+ 
+         # ---- Audio tower (variants with audio_config) ----
+         self.embed_audio: Gemma4MultimodalEmbedder | None
+@@ -1281,23 +1329,31 @@
+                 config.audio_config, quant_config
+             )
+             with self._mark_tower_model(vllm_config, "audio"):
+-                self.audio_tower = AutoModel.from_config(config=config.audio_config)
+-                # AutoModel.from_config does NOT call post_init(),
+-                # which is needed to initialize buffers that are absent
+-                # from the checkpoint (e.g. inv_timescales for relative
+-                # position embeddings, softcap, gradient_clipping).
+-                self.audio_tower.post_init()
++                if self.towers_on_cpu:
++                    self.audio_tower = gemma4_cpu_vision.build_cpu_tower(
++                        config.audio_config, post_init=True
++                    )
++                else:
++                    self.audio_tower = AutoModel.from_config(config=config.audio_config)
++                    # AutoModel.from_config does NOT call post_init(),
++                    # which is needed to initialize buffers that are absent
++                    # from the checkpoint (e.g. inv_timescales for relative
++                    # position embeddings, softcap, gradient_clipping).
++                    self.audio_tower.post_init()
+                 self.embed_audio = Gemma4MultimodalEmbedder(
+                     config.audio_config,
+                     config.text_config,
+                     quant_config=audio_tower_quant,
+                     prefix=maybe_prefix(prefix, "embed_audio"),
+                 )
+-                recursive_replace_linear(
+-                    self.audio_tower,
+-                    audio_tower_quant,
+-                    prefix=maybe_prefix(prefix, "audio_tower"),
+-                )
++                if not self.towers_on_cpu:
++                    recursive_replace_linear(
++                        self.audio_tower,
++                        audio_tower_quant,
++                        prefix=maybe_prefix(prefix, "audio_tower"),
++                    )
++                    # agx-ai patch: not for the towers on the CPU, which stay in FP32 and outside the offloader.
++                    _prepare_tower(self.audio_tower, vllm_config, maybe_prefix(prefix, "audio_tower"))
+         else:
+             self.audio_tower = None
+             self.embed_audio = None
+@@ -1478,17 +1534,25 @@
+         pixel_position_ids: torch.Tensor,
+         padding_positions: torch.Tensor,
+     ) -> torch.Tensor:
+-        pixel_values = self._normalize_pixel_values(pixel_values, self.model_dtype)
++        # agx-ai patch: FP32 and the native normalization on the CPU.
++        dtype = torch.float32 if self.towers_on_cpu else self.model_dtype
++        if self.towers_on_cpu:
++            num_channels = getattr(self.config.vision_config, "num_channels", 3)
++            pixel_values = gemma4_cpu_vision.normalize(
++                self.vision_input_norm, pixel_values.reshape(-1, num_channels), dtype
++            ).view(pixel_values.shape)
++        else:
++            pixel_values = self._normalize_pixel_values(pixel_values, dtype)
+         # Inline `Gemma4VisionPatchEmbedder.forward` with the pixel values in
+         # the model dtype. Transformers casts them to `input_proj.weight.dtype`,
+         # which is the storage dtype (e.g. FP8) once `input_proj` is quantized.
+         embedder = self.vision_tower.patch_embedder
+-        pixel_values = (2 * (pixel_values - 0.5)).to(self.model_dtype)
++        pixel_values = (2 * (pixel_values - 0.5)).to(dtype)
+         hidden_states = embedder.input_proj(pixel_values)
+         position_embeddings = embedder._position_embeddings(
+             pixel_position_ids, padding_positions
+         )
+-        return (hidden_states + position_embeddings).to(self.model_dtype)
++        return (hidden_states + position_embeddings).to(dtype)
+ 
+     # ------------------------------------------------------------------ #
+     # Data-parallel ViT execution
+@@ -1637,7 +1701,9 @@
+                     )
+                 ),
+             )
+-        return self._process_image_input_local(image_input)
++        # agx-ai patch: GEMMA4_VISION_THREADS threads for the towers on the CPU.
++        with gemma4_cpu_vision.cpu_threads(self.towers_on_cpu):
++            return self._process_image_input_local(image_input)
+ 
+     def _process_image_input_local(
+         self,
+@@ -1774,7 +1840,10 @@
+             valid_lens[orig_idx] = valid_states.shape[0]
+ 
+         # Project all images in a single batched call.
+-        flat_valid_states = torch.cat(all_valid_states, dim=0).to(self.model_dtype)
++        # agx-ai patch: on the GPU, also with the vision tower on the CPU.
++        flat_valid_states = torch.cat(all_valid_states, dim=0).to(
++            self._embedder_device(), self.model_dtype
++        )
+         flat_proj_embs = self.embed_vision(
+             inputs_embeds=flat_valid_states.unsqueeze(0)
+         ).squeeze(0)
+@@ -1788,6 +1857,10 @@
+ 
+         return per_image_embeddings
+ 
++    def _embedder_device(self) -> torch.device:
++        """agx-ai patch: the device of the embedders (the GPU, also with the towers on the CPU)."""
++        return next(self.embed_vision.parameters()).device
++
+     # ------------------------------------------------------------------ #
+     # Video processing (frames through vision tower)
+     # ------------------------------------------------------------------ #
+@@ -1812,7 +1885,9 @@
+                     )
+                 ),
+             )
+-        return self._process_video_input_local(video_input)
++        # agx-ai patch: GEMMA4_VISION_THREADS threads for the towers on the CPU.
++        with gemma4_cpu_vision.cpu_threads(self.towers_on_cpu):
++            return self._process_video_input_local(video_input)
+ 
+     def _process_video_input_local(
+         self,
+@@ -1907,7 +1982,7 @@
+ 
+         # Project all frames in a single batched call.
+         flat_valid_states = torch.cat(all_frame_valid_states, dim=0).to(
+-            self.model_dtype
++            self._embedder_device(), self.model_dtype
+         )
+         flat_proj_embs = self.embed_vision(
+             inputs_embeds=flat_valid_states.unsqueeze(0)
+@@ -1940,13 +2015,23 @@
+ 
+         assert self.audio_tower is not None
+         assert self.embed_audio is not None
++        # agx-ai patch: the audio tower on the CPU in FP32, its output to the GPU.
++        if self.towers_on_cpu:
++            input_features = input_features.to("cpu", torch.float32)
++            input_features_mask = input_features_mask.to("cpu")
+         # Run audio tower — mask convention: True=valid, False=padding.
+-        audio_outputs = self.audio_tower(input_features, input_features_mask)
++        with gemma4_cpu_vision.cpu_threads(self.towers_on_cpu):
++            audio_outputs = self.audio_tower(input_features, input_features_mask)
+         if isinstance(audio_outputs, tuple):
+             audio_encodings, audio_mask = audio_outputs
+         else:
+             audio_encodings = audio_outputs.last_hidden_state
+             audio_mask = audio_outputs.attention_mask
++        if self.towers_on_cpu:
++            audio_encodings = audio_encodings.to(
++                self._embedder_device(), self.model_dtype
++            )
++            audio_mask = audio_mask.to(self._embedder_device())
+ 
+         # Project into LM embedding space.
+         audio_features = self.embed_audio(inputs_embeds=audio_encodings)
+diff -ruN a/model_executor/models/gemma4_mtp.py b/model_executor/models/gemma4_mtp.py
+--- a/model_executor/models/gemma4_mtp.py
++++ b/model_executor/models/gemma4_mtp.py
+@@ -20,6 +20,7 @@
+ """
+ 
+ from collections.abc import Iterable
++from contextlib import nullcontext
+ 
+ import torch
+ from torch import nn
+@@ -354,12 +355,17 @@
+         self.vocab_size = text_config.vocab_size
+         self.num_mtp_layers = text_config.num_hidden_layers
+ 
+-        self.embed_tokens = VocabParallelEmbedding(
+-            self.vocab_size,
+-            self.hidden_size,
+-            quant_config=quant_config,
+-            prefix=f"{prefix}.embed_tokens",
+-        )
++        # agx-ai patch: the target's embedding replaces this one after loading. With an
++        # untied (e.g. int4) lm_head, the checkpoint has no weights for it either
++        # (quantize_gemma4_assistant.py): do not allocate it (0.5 GiB).
++        tied = getattr(config, "tie_word_embeddings", True)
++        with nullcontext() if tied else torch.device("meta"):
++            self.embed_tokens = VocabParallelEmbedding(
++                self.vocab_size,
++                self.hidden_size,
++                quant_config=quant_config,
++                prefix=f"{prefix}.embed_tokens",
++            )
+ 
+         self.pre_projection = ColumnParallelLinear(
+             2 * self.backbone_hidden_size,
+@@ -483,17 +489,36 @@
+         # so load_weights populates both from a single checkpoint entry.
+         # After embedding sharing, lm_head.weight still references the
+         # original draft-dim tensor.
++        # agx-ai patch: draft_vocab_size rows of the lm_head for the most frequent tokens
++        # (quantize_gemma4_assistant.py --draft-vocab): a token outside of them is never
++        # drafted, which costs some acceptance but changes no output.
++        self.draft_vocab_size = getattr(config, "draft_vocab_size", None)
++        if self.draft_vocab_size:
++            self.register_buffer(
++                "draft_token_ids",
++                torch.zeros(self.draft_vocab_size, dtype=torch.long),
++            )
+         self.lm_head = ParallelLMHead(
+-            text_config.vocab_size,
++            self.draft_vocab_size or text_config.vocab_size,
+             text_config.hidden_size,
+             quant_config=self.quant_config,
+             prefix=maybe_prefix(prefix, "lm_head"),
+         )
+         if getattr(config, "tie_word_embeddings", True):
+             self.lm_head = self.lm_head.tie_weights(self.model.embed_tokens)
++        # agx-ai patch: with lm_head in cpu_offload_params, the drafter's lm_head
++        # (262144 x 256, 128 MiB in FP16) is offloaded like the target's embeddings
++        # (UVA): with use_ordered_embeddings, each draft step only gathers the rows of
++        # the selected centroids (~4096) from it. The target's lm_head is not offloaded
++        # by this: only the modules passed to wrap_modules() are.
++        from vllm.model_executor.offloader import get_offloader
++
++        get_offloader().wrap_modules(
++            iter([self.lm_head]), maybe_prefix(prefix, "lm_head")
++        )
+ 
+         self.logits_processor = LogitsProcessor(
+-            text_config.vocab_size,
++            self.draft_vocab_size or text_config.vocab_size,
+             soft_cap=getattr(text_config, "final_logit_softcapping", None),
+         )
+ 
+@@ -579,6 +604,12 @@
+             )
+         else:
+             logits = self.logits_processor(self.lm_head, hidden_states)
++            if self.draft_vocab_size and logits is not None:
++                full = logits.new_full(
++                    (logits.shape[0], _get_text_config(self.config).vocab_size),
++                    -float("inf"),
++                )
++                logits = full.index_copy_(1, self.draft_token_ids, logits)
+         if logits is not None and self._suppress_idx is not None:
+             logits.index_fill_(1, self._suppress_idx, -float("inf"))
+         return logits
+diff -ruN a/model_executor/models/gemma4.py b/model_executor/models/gemma4.py
+--- a/model_executor/models/gemma4.py
++++ b/model_executor/models/gemma4.py
+@@ -617,6 +617,62 @@
+         return output
+ 
+ 
++def _gemma4_shared_mlp() -> bool:
++    """agx-ai patch: whether the dense MLP runs as the MoE layer's shared experts."""
++    import os
++
++    value = os.environ.get("VLLM_GEMMA4_SHARED_MLP", "")
++    if value:
++        return value == "1"
++    return os.environ.get("VLLM_DP4A_CPU_MOE", "0") == "1"
++
++
++def _eager_rms_norm(norm: RMSNorm, x: torch.Tensor) -> torch.Tensor:
++    """agx-ai patch: norm(x) with vLLM's CUDA kernel where possible.
++
++    For the norms that run inside the MoE layer's opaque custom op, i.e. eagerly: the native implementation, which
++    vLLM selects when it compiles the model with Inductor, then allocates FP32 temporaries (5 x 2 bytes per input
++    element, 110 MB for a prefill chunk of 2048 tokens of Gemma 4 26B-A4B) and is slower.
++    """
++    if (
++        x.is_cuda
++        and norm.has_weight
++        and norm.variance_size_override is None
++        and x.dtype == norm.weight.dtype
++    ):
++        x = x.contiguous()
++        out = torch.empty_like(x)
++        torch.ops._C.rms_norm(out, x, norm.weight, norm.variance_epsilon)
++        return out
++    return norm(x)
++
++
++class _Gemma4EagerRMSNorm(nn.Module):
++    """agx-ai patch: a decoder layer's RMSNorm with _eager_rms_norm (routed_output_transform of the MoE layer)."""
++
++    def __init__(self, norm: RMSNorm):
++        super().__init__()
++        self._norm_ref = (norm,)
++
++    def forward(self, x: torch.Tensor) -> torch.Tensor:
++        return _eager_rms_norm(self._norm_ref[0], x)
++
++
++class _Gemma4SharedMLP(nn.Module):
++    """agx-ai patch: post_ff_norm_1(mlp(pre_ff_norm(x))) as the shared experts of the MoE layer.
++
++    The modules are the decoder layer's own, held in a tuple so that they are not registered (and named) twice.
++    """
++
++    def __init__(self, pre_norm: RMSNorm, mlp: nn.Module, post_norm: RMSNorm):
++        super().__init__()
++        self._modules_ref = (pre_norm, mlp, post_norm)
++
++    def forward(self, x: torch.Tensor) -> torch.Tensor:
++        pre_norm, mlp, post_norm = self._modules_ref
++        return _eager_rms_norm(post_norm, mlp(_eager_rms_norm(pre_norm, x)))
++
++
+ class Gemma4DecoderLayer(nn.Module):
+     def __init__(
+         self,
+@@ -693,6 +749,7 @@
+         self.post_feedforward_layernorm_1: RMSNorm | None
+         self.post_feedforward_layernorm_2: RMSNorm | None
+         self.pre_feedforward_layernorm_2: RMSNorm | None
++        self.shared_mlp_in_moe = False
+         if self.enable_moe_block:
+             self.router = Gemma4Router(
+                 config,
+@@ -703,6 +760,34 @@
+             intermediate_size = getattr_iter(config, names)
+             if intermediate_size is None:
+                 raise ValueError("Gemma4 MoE requires an expert intermediate size")
++            # Created before the experts, so that their parameters keep these
++            # names when the experts reference them (see below).
++            self.post_feedforward_layernorm_1 = RMSNorm(
++                config.hidden_size, eps=config.rms_norm_eps
++            )
++            self.post_feedforward_layernorm_2 = RMSNorm(
++                config.hidden_size, eps=config.rms_norm_eps
++            )
++            self.pre_feedforward_layernorm_2 = RMSNorm(
++                config.hidden_size, eps=config.rms_norm_eps
++            )
++            # agx-ai patch: the dense MLP as the shared experts of the MoE
++            # layer, so that the MoE runner overlaps it with the routed
++            # experts on its auxiliary stream (up to
++            # VLLM_SHARED_EXPERTS_STREAM_TOKEN_THRESHOLD tokens), e.g. with
++            # the experts computed on the CPU (VLLM_DP4A_CPU_MOE=1). The
++            # runner adds post_ff_norm_1(mlp(pre_ff_norm(x))) and
++            # post_ff_norm_2(experts(...)). VLLM_GEMMA4_SHARED_MLP=1/0; by
++            # default on with VLLM_DP4A_CPU_MOE=1. Not with tensor parallelism
++            # (the dense MLP reduces its own output).
++            shared_mlp = None
++            if _gemma4_shared_mlp() and get_tensor_model_parallel_world_size() == 1:
++                self.shared_mlp_in_moe = True
++                shared_mlp = _Gemma4SharedMLP(
++                    self.pre_feedforward_layernorm,
++                    self.mlp,
++                    self.post_feedforward_layernorm_1,
++                )
+             self.experts = FusedMoEFactory(
+                 num_experts=config.num_experts,
+                 top_k=config.top_k_experts,
+@@ -713,15 +798,12 @@
+                 prefix=f"{prefix}.experts",
+                 custom_routing_function=self.router.routing_function,
+                 activation="gelu_tanh",
+-            )
+-            self.post_feedforward_layernorm_1 = RMSNorm(
+-                config.hidden_size, eps=config.rms_norm_eps
+-            )
+-            self.post_feedforward_layernorm_2 = RMSNorm(
+-                config.hidden_size, eps=config.rms_norm_eps
+-            )
+-            self.pre_feedforward_layernorm_2 = RMSNorm(
+-                config.hidden_size, eps=config.rms_norm_eps
++                shared_experts=shared_mlp,
++                routed_output_transform=(
++                    _Gemma4EagerRMSNorm(self.post_feedforward_layernorm_2)
++                    if shared_mlp is not None
++                    else None
++                ),
+             )
+         else:
+             self.router = None
+@@ -793,28 +875,41 @@
+         hidden_states = hidden_states + residual
+         residual = hidden_states
+ 
+-        # MLP runs unconditionally (same inputs for MoE and non-MoE)
+-        hidden_states = self.pre_feedforward_layernorm(hidden_states)
+-        hidden_states = self.mlp(hidden_states)
+-
+-        if self.enable_moe_block:
+-            assert self.post_feedforward_layernorm_1 is not None
++        if self.shared_mlp_in_moe:
++            # agx-ai patch: the dense MLP inside the MoE layer (see __init__).
++            assert self.experts is not None and self.router is not None
+             assert self.pre_feedforward_layernorm_2 is not None
+-            assert self.router is not None
+-            assert self.experts is not None
+-            assert self.post_feedforward_layernorm_2 is not None
+-            hidden_states_1 = self.post_feedforward_layernorm_1(hidden_states)
+-
+-            hidden_states_2 = self.pre_feedforward_layernorm_2(residual)
+             router_logits = self.router(residual)
+-            hidden_states_2 = self.experts(hidden_states_2, router_logits)
+-            hidden_states_2 = self.post_feedforward_layernorm_2(hidden_states_2)
++            hidden_states = self.experts(
++                self.pre_feedforward_layernorm_2(residual),
++                router_logits,
++                shared_experts_input=residual,
++            )
++            hidden_states = self.post_feedforward_layernorm(hidden_states)
++            hidden_states = hidden_states + residual
++        else:
++            # MLP runs unconditionally (same inputs for MoE and non-MoE)
++            hidden_states = self.pre_feedforward_layernorm(hidden_states)
++            hidden_states = self.mlp(hidden_states)
++
++            if self.enable_moe_block:
++                assert self.post_feedforward_layernorm_1 is not None
++                assert self.pre_feedforward_layernorm_2 is not None
++                assert self.router is not None
++                assert self.experts is not None
++                assert self.post_feedforward_layernorm_2 is not None
++                hidden_states_1 = self.post_feedforward_layernorm_1(hidden_states)
++
++                hidden_states_2 = self.pre_feedforward_layernorm_2(residual)
++                router_logits = self.router(residual)
++                hidden_states_2 = self.experts(hidden_states_2, router_logits)
++                hidden_states_2 = self.post_feedforward_layernorm_2(hidden_states_2)
+ 
+-            # Combine MLP and MoE outputs
+-            hidden_states = hidden_states_1 + hidden_states_2
++                # Combine MLP and MoE outputs
++                hidden_states = hidden_states_1 + hidden_states_2
+ 
+-        hidden_states = self.post_feedforward_layernorm(hidden_states)
+-        hidden_states = hidden_states + residual
++            hidden_states = self.post_feedforward_layernorm(hidden_states)
++            hidden_states = hidden_states + residual
+ 
+         # Apply PLE (Per-Layer Embedding) if configured
+         if per_layer_input is not None and self.per_layer_input_gate is not None:
+@@ -1066,12 +1161,31 @@
+             config, "vocab_size_per_layer_input", config.vocab_size
+         )
+ 
+-        self.embed_tokens = VocabParallelEmbedding(
+-            config.vocab_size,
+-            config.hidden_size,
+-            quant_config=quant_config,
+-            prefix=f"{prefix}.embed_tokens",
+-        )
++        # make_layers() offloads only the decoder layers; the embeddings are only
++        # looked up, so they can be offloaded too (cpu_offload_params: embed_tokens,
++        # embed_tokens_per_layer). With UVA, they are created in host memory, so that
++        # they never have to fit on the GPU (the 2.2 GiB int8 per-layer embedding of
++        # E2B on a 2 GB GPU); otherwise each one is offloaded right after its creation.
++        from contextlib import nullcontext
++
++        from vllm.model_executor.offloader import get_offloader
++
++        offloader = get_offloader()
++
++        def on_host(name: str) -> bool:
++            creates_on_host = getattr(offloader, "creates_on_host", None)
++            return creates_on_host is not None and creates_on_host(f"{prefix}.{name}")
++
++        embed_on_host = on_host("embed_tokens")
++        with torch.device("cpu") if embed_on_host else nullcontext():
++            self.embed_tokens = VocabParallelEmbedding(
++                config.vocab_size,
++                config.hidden_size,
++                quant_config=quant_config,
++                prefix=f"{prefix}.embed_tokens",
++            )
++        self.embed_tokens._vllm_created_on_host = embed_on_host
++        offloader.wrap_modules(iter([self.embed_tokens]), f"{prefix}.embed_tokens")
+ 
+         # Per-Layer Embedding (PLE) components
+         self.embed_tokens_per_layer: VocabParallelEmbedding | None
+@@ -1082,11 +1196,17 @@
+             and self.hidden_size_per_layer_input > 0
+         ):
+             total_ple_dim = self.hidden_size_per_layer_input * config.num_hidden_layers
+-            self.embed_tokens_per_layer = VocabParallelEmbedding(
+-                self.vocab_size_per_layer_input,
+-                total_ple_dim,
+-                quant_config=quant_config,
+-                prefix=f"{prefix}.embed_tokens_per_layer",
++            ple_on_host = on_host("embed_tokens_per_layer")
++            with torch.device("cpu") if ple_on_host else nullcontext():
++                self.embed_tokens_per_layer = VocabParallelEmbedding(
++                    self.vocab_size_per_layer_input,
++                    total_ple_dim,
++                    quant_config=quant_config,
++                    prefix=f"{prefix}.embed_tokens_per_layer",
++                )
++            self.embed_tokens_per_layer._vllm_created_on_host = ple_on_host
++            offloader.wrap_modules(
++                iter([self.embed_tokens_per_layer]), f"{prefix}.embed_tokens_per_layer"
+             )
+             # Scaled embedding factor (from config, not hardcoded)
+             # Register as buffer so it moves to GPU with the model
+diff -ruN a/model_executor/models/qwen3_5_mtp.py b/model_executor/models/qwen3_5_mtp.py
+--- a/model_executor/models/qwen3_5_mtp.py
++++ b/model_executor/models/qwen3_5_mtp.py
+@@ -82,9 +82,12 @@
+         self.mtp_start_layer_idx = config.num_hidden_layers
+         self.num_mtp_layers = getattr(config, "mtp_num_hidden_layers", 1)
+ 
++        # agx-ai patch: like Qwen3_5Model, so that a quantized embedding (e.g. int4 compressed-tensors) loads.
+         self.embed_tokens = VocabParallelEmbedding(
+             self.vocab_size,
+             config.hidden_size,
++            quant_config=vllm_config.quant_config,
++            prefix=maybe_prefix(prefix, "embed_tokens"),
+         )
+ 
+         # Workaround: mtp.fc is stored as BF16 in NVFP4 checkpoints but is
+diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
+--- a/model_executor/models/qwen3_5.py
++++ b/model_executor/models/qwen3_5.py
+@@ -109,6 +109,28 @@
+ logger = init_logger(__name__)
+ 
+ 
++def _build_visual(model, config, quant_config, prefix: str):
++    """agx-ai patch: the vision tower on the CPU with QWEN38_VISION_DEVICE=cpu (Qwen3.5/3.6/3.8, dense and MoE).
++
++    It then takes no VRAM, its inputs stay on the CPU too (encoder_runner.py), and so does the pixel normalization
++    (mm_device_do_normalize). See models/qwen4_exp/nvidia/cpu_vision.py.
++    """
++    from vllm.models.qwen4_exp.nvidia.cpu_vision import CpuVisionTower, cpu_vision_enabled
++
++    if cpu_vision_enabled():
++        with torch.device("cpu"):
++            input_norm = build_mm_input_norm(model.model_config)
++        model.mm_encoder_inputs_on_cpu = True
++        return CpuVisionTower(config.vision_config, input_norm)
++    return Qwen3_VisionTransformer(
++        config.vision_config,
++        norm_eps=getattr(config, "rms_norm_eps", 1e-6),
++        quant_config=quant_config,
++        input_norm=build_mm_input_norm(model.model_config),
++        prefix=maybe_prefix(prefix, "visual"),
++    )
++
++
+ class Qwen3_5ProcessingInfo(Qwen3VLProcessingInfo):
+     def get_hf_config(self):
+         return self.ctx.get_hf_config(Qwen3_5Config)
+@@ -252,10 +274,27 @@
+             or (config.tie_word_embeddings and get_pp_group().is_last_rank)
+             or spec_decode_needs_target_embed(vllm_config)
+         ):
+-            self.embed_tokens = VocabParallelEmbedding(
+-                self.vocab_size,
+-                config.hidden_size,
+-            )
++            # agx-ai patch: pass the quantization config, so that a quantized embedding (e.g. int4 compressed-tensors) loads,
++            # and with UVA offloading (cpu-offload-params: embed_tokens) create it in host memory, so that it never has to
++            # fit on the GPU (as in gemma4.py).
++            from contextlib import nullcontext
++
++            from vllm.model_executor.offloader import get_offloader
++
++            offloader = get_offloader()
++            creates_on_host = getattr(offloader, "creates_on_host", None)
++            embed_on_host = creates_on_host is not None and creates_on_host(
++                maybe_prefix(prefix, "embed_tokens")
++            )
++            with torch.device("cpu") if embed_on_host else nullcontext():
++                self.embed_tokens = VocabParallelEmbedding(
++                    self.vocab_size,
++                    config.hidden_size,
++                    quant_config=self.quant_config,
++                    prefix=maybe_prefix(prefix, "embed_tokens"),
++                )
++            self.embed_tokens._vllm_created_on_host = embed_on_host
++            offloader.wrap_modules(iter([self.embed_tokens]), maybe_prefix(prefix, "embed_tokens"))
+         else:
+             self.embed_tokens = PPMissingLayer()
+ 
+@@ -520,13 +559,7 @@
+         self.multiscale_dim = self.visual_dim * self.deepstack_num_level
+ 
+         with self._mark_tower_model(vllm_config, {"image", "video"}):
+-            self.visual = Qwen3_VisionTransformer(
+-                config.vision_config,
+-                norm_eps=getattr(config, "rms_norm_eps", 1e-6),
+-                quant_config=quant_config,
+-                input_norm=build_mm_input_norm(self.model_config),
+-                prefix=maybe_prefix(prefix, "visual"),
+-            )
++            self.visual = _build_visual(self, config, quant_config, prefix)
+ 
+         with self._mark_language_model(vllm_config):
+             self.language_model = Qwen3_5ForCausalLM(
+@@ -743,13 +776,7 @@
+         self.multiscale_dim = self.visual_dim * self.deepstack_num_level
+ 
+         with self._mark_tower_model(vllm_config, {"image", "video"}):
+-            self.visual = Qwen3_VisionTransformer(
+-                config.vision_config,
+-                norm_eps=getattr(config, "rms_norm_eps", 1e-6),
+-                quant_config=quant_config,
+-                input_norm=build_mm_input_norm(self.model_config),
+-                prefix=maybe_prefix(prefix, "visual"),
+-            )
++            self.visual = _build_visual(self, config, quant_config, prefix)
+ 
+         with self._mark_language_model(vllm_config):
+             self.language_model = Qwen3_5MoeForCausalLM(
+diff -ruN a/model_executor/models/qwen3_next.py b/model_executor/models/qwen3_next.py
+--- a/model_executor/models/qwen3_next.py
++++ b/model_executor/models/qwen3_next.py
+@@ -475,7 +475,15 @@
+     ) -> torch.Tensor:
+         qkv, _ = self.qkv_proj(hidden_states)
+         q, k, v, gate = self._project_qkv_gate(qkv, positions)
++        if not torch.compiler.is_compiling() and qkv.shape[0] > 256:
++            # agx-ai patch: in an eager prefill, q, k and the gate are new tensors,
++            # and only v (a slice of qkv) kept the whole projection alive during the
++            # attention: (2 * q_size + kv_size) * 2 bytes per token at the activation
++            # peak (17 KB for Qwen3.6-35B-A3B, which limits the context on 2 GB).
++            v = v.contiguous()
++            del qkv
+         attn_output = self.attn(q, k, v)
++        del q, k, v
+         if gate is not None:
+             if not self.use_fused_output_gate:
+                 attn_output = attn_output * torch.sigmoid(gate)
+diff -ruN a/model_executor/offloader/uva.py b/model_executor/offloader/uva.py
+--- a/model_executor/offloader/uva.py
++++ b/model_executor/offloader/uva.py
+@@ -2,6 +2,7 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ """UVA-based CPU offloading using Unified Virtual Addressing."""
+ 
++import os
+ from collections.abc import Generator
+ from contextlib import nullcontext
+ 
+@@ -15,7 +16,10 @@
+ from vllm.utils.gpu_sync_debug import gpu_sync_allowed
+ from vllm.utils.mem_utils import format_gib
+ from vllm.utils.platform_utils import is_uva_available
+-from vllm.utils.torch_utils import get_accelerator_view_from_cpu_tensor
++from vllm.utils.torch_utils import (
++    get_accelerator_view_from_cpu_tensor,
++    pin_memory_exact,
++)
+ 
+ logger = init_logger(__name__)
+ 
+@@ -52,6 +56,26 @@
+         self.uva_offloading = (
+             is_uva_available() and not envs.VLLM_WEIGHT_OFFLOADING_DISABLE_UVA
+         )
++        # agx-ai patch: at most VLLM_UVA_PIN_MAX_GB GiB of pinned memory. Windows (WDDM) pins at most ~half of the RAM
++        # for all processes together (15 GiB of 32 GB on the T550, also under WSL 2). The offloaded parameters of a
++        # module (e.g. a decoder layer) past the budget stay in pageable host memory as plain CPU tensors (marked
++        # _vllm_host_pageable), which only the CPU may use: the dp4a MoE computes such experts on the CPU.
++        pin_max = os.environ.get("VLLM_UVA_PIN_MAX_GB")
++        self.pin_max_bytes = int(float(pin_max) * 2**30) if pin_max else None
++        self.pinned_bytes = 0
++
++    def creates_on_host(self, prefix: str) -> bool:
++        """agx-ai patch: whether the module at prefix is listed in cpu_offload_params for UVA offloading.
++
++        Then the model may create it in host memory (marked with _vllm_created_on_host), so that it never has to fit
++        on the GPU, e.g. the 2.2 GiB per-layer embedding of Gemma 4 E2B on a 2 GB GPU.
++        """
++        return (
++            self.uva_offloading
++            and bool(self.cpu_offload_params)
++            and self.cpu_offload_bytes < self.cpu_offload_max_bytes
++            and any(f".{param}." in f".{prefix}." for param in self.cpu_offload_params)
++        )
+ 
+     def wrap_modules(
+         self,
+@@ -81,12 +105,16 @@
+ 
+     def _maybe_offload_to_cpu(self, module: nn.Module, prefix: str = "") -> nn.Module:
+         """Offload module parameters to CPU using UVA if budget allows."""
+-        if (params := next(module.parameters(), None)) is None:
+-            return module
+-
+-        device = params.device
+-
+-        if device == torch.device("cpu"):
++        # The first parameter may already be in host memory (e.g. the pinned n-gram
++        # embedding of Qwen4Exp) while the others are on the accelerator, so look
++        # for the device among all parameters.
++        device = next(
++            (p.device for p in module.parameters() if p.device.type != "cpu"), None
++        )
++        # agx-ai patch: a module created in host memory (creates_on_host) is offloaded
++        # all the same; its parameters cannot stay as plain CPU tensors.
++        host_created = getattr(module, "_vllm_created_on_host", False)
++        if device is None and not host_created:
+             return module
+ 
+         if self.cpu_offload_bytes >= self.cpu_offload_max_bytes:
+@@ -95,8 +123,37 @@
+         # offload parameters to CPU
+         # use pin_memory if possible, which helps cudagraph capture speed
+         offloaded_parameters = False
++        pageable = False
++        if self.pin_max_bytes is not None and self.uva_offloading and self.pin_memory:
++            module_bytes = sum(
++                p.numel() * p.element_size()
++                for name, p in module.named_parameters()
++                if not getattr(p, "_vllm_is_uva_offloaded", False)
++                and (
++                    p.device.type != "cpu"
++                    or host_created
++                    or getattr(p, "_vllm_created_on_host", False)
++                )
++                and (
++                    not self.cpu_offload_params
++                    or any(
++                        f".{param}." in f".{prefix}{name}."
++                        for param in self.cpu_offload_params
++                    )
++                )
++            )
++            pageable = self.pinned_bytes + module_bytes > self.pin_max_bytes
++            if not pageable:
++                self.pinned_bytes += module_bytes
++            elif module_bytes:
++                logger.info(
++                    "%s%s: %s offloaded to pageable host memory (VLLM_UVA_PIN_MAX_GB)",
++                    prefix,
++                    type(module).__name__,
++                    format_gib(module_bytes),
++                )
+         for name, p in module.named_parameters():
+-            if self.cpu_offload_bytes >= self.cpu_offload_max_bytes:
++            if self.cpu_offload_bytes >= self.cpu_offload_max_bytes and not host_created:
+                 # we use per-parameter offloading
+                 # one module might have some parameters offloaded and some not
+                 break
+@@ -104,7 +161,13 @@
+             # Skip parameters an earlier wrap_modules call already offloaded.
+             # The UVA path leaves p.device as the accelerator (a view of CPU
+             # memory), so the marker is the only way to recognize those.
+-            if p.device.type == "cpu" or getattr(p, "_vllm_is_uva_offloaded", False):
++            if (
++                p.device.type == "cpu"
++                and not host_created
++                and not getattr(p, "_vllm_created_on_host", False)
++            ) or getattr(
++                p, "_vllm_is_uva_offloaded", False
++            ):
+                 continue
+             if not self.targets(f"{prefix}{name}"):
+                 continue
+@@ -118,9 +181,15 @@
+                 )
+                 continue
+ 
+-            cpu_data = p.data.to(device="cpu")
++            if pageable:
++                p.data = p.data.to(device="cpu")
++                p._vllm_host_pageable = True
++                self.cpu_offload_bytes += p.data.numel() * p.data.element_size()
++                continue
+             if self.pin_memory:
+-                cpu_data = cpu_data.pin_memory()
++                cpu_data = pin_memory_exact(p.data)
++            else:
++                cpu_data = p.data.to(device="cpu")
+ 
+             if not self.uva_offloading:
+                 p.data = cpu_data
+diff -ruN a/models/qwen3_5/__init__.py b/models/qwen3_5/__init__.py
+--- a/models/qwen3_5/__init__.py
++++ b/models/qwen3_5/__init__.py
+@@ -14,7 +14,11 @@
+ 
+ from vllm.platforms import current_platform
+ 
+-if TYPE_CHECKING or current_platform.is_cuda():
++# agx-ai patch: GPUs older than sm_75 (e.g. Pascal) keep the previous implementation too, as the NVIDIA variant calls
++# FlashInfer kernels (e.g. gemma_rmsnorm), which need sm_75.
++if TYPE_CHECKING or (
++    current_platform.is_cuda() and current_platform.has_device_capability(75)
++):
+     from .nvidia.model import (
+         Qwen3_5ForCausalLM,
+         Qwen3_5ForCausalLMBase,
+diff -ruN a/models/qwen3_5/nvidia/model.py b/models/qwen3_5/nvidia/model.py
+--- a/models/qwen3_5/nvidia/model.py
++++ b/models/qwen3_5/nvidia/model.py
+@@ -517,10 +517,27 @@
+             or (config.tie_word_embeddings and get_pp_group().is_last_rank)
+             or spec_decode_needs_target_embed(vllm_config)
+         ):
+-            self.embed_tokens = VocabParallelEmbedding(
+-                self.vocab_size,
+-                config.hidden_size,
++            # agx-ai patch: the quantization config, so that a quantized embedding (e.g. int4 compressed-tensors) loads,
++            # as in model_executor/models/qwen3_5.py, and with UVA offloading (cpu-offload-params: embed_tokens) created
++            # in host memory, so that it never has to fit on the GPU (as in gemma4.py).
++            from contextlib import nullcontext
++
++            from vllm.model_executor.offloader import get_offloader
++
++            offloader = get_offloader()
++            creates_on_host = getattr(offloader, "creates_on_host", None)
++            embed_on_host = creates_on_host is not None and creates_on_host(
++                f"{prefix}.embed_tokens"
+             )
++            with torch.device("cpu") if embed_on_host else nullcontext():
++                self.embed_tokens = VocabParallelEmbedding(
++                    self.vocab_size,
++                    config.hidden_size,
++                    quant_config=self.quant_config,
++                    prefix=f"{prefix}.embed_tokens",
++                )
++            self.embed_tokens._vllm_created_on_host = embed_on_host
++            offloader.wrap_modules(iter([self.embed_tokens]), f"{prefix}.embed_tokens")
+         else:
+             self.embed_tokens = PPMissingLayer()
+ 
+@@ -880,13 +897,11 @@
+         self.multiscale_dim = self.visual_dim * self.deepstack_num_level
+ 
+         with self._mark_tower_model(vllm_config, {"image", "video"}):
+-            self.visual = Qwen3_VisionTransformer(
+-                config.vision_config,
+-                norm_eps=getattr(config, "rms_norm_eps", 1e-6),
+-                quant_config=quant_config,
+-                input_norm=build_mm_input_norm(self.model_config),
+-                prefix=maybe_prefix(prefix, "visual"),
+-            )
++            # agx-ai patch: the vision tower on the CPU with QWEN38_VISION_DEVICE=cpu (_build_visual of the patched
++            # model_executor/models/qwen3_5.py).
++            from vllm.model_executor.models.qwen3_5 import _build_visual
++
++            self.visual = _build_visual(self, config, quant_config, prefix)
+ 
+         with self._mark_language_model(vllm_config):
+             self.language_model = Qwen3_5ForCausalLM(
+@@ -1086,13 +1101,11 @@
+         self.multiscale_dim = self.visual_dim * self.deepstack_num_level
+ 
+         with self._mark_tower_model(vllm_config, {"image", "video"}):
+-            self.visual = Qwen3_VisionTransformer(
+-                config.vision_config,
+-                norm_eps=getattr(config, "rms_norm_eps", 1e-6),
+-                quant_config=quant_config,
+-                input_norm=build_mm_input_norm(self.model_config),
+-                prefix=maybe_prefix(prefix, "visual"),
+-            )
++            # agx-ai patch: the vision tower on the CPU with QWEN38_VISION_DEVICE=cpu (_build_visual of the patched
++            # model_executor/models/qwen3_5.py).
++            from vllm.model_executor.models.qwen3_5 import _build_visual
++
++            self.visual = _build_visual(self, config, quant_config, prefix)
+ 
+         with self._mark_language_model(vllm_config):
+             self.language_model = Qwen3_5MoeForCausalLM(
+diff -ruN a/models/qwen3_5/nvidia/mtp.py b/models/qwen3_5/nvidia/mtp.py
+--- a/models/qwen3_5/nvidia/mtp.py
++++ b/models/qwen3_5/nvidia/mtp.py
+@@ -61,9 +61,12 @@
+         self.mtp_start_layer_idx = config.num_hidden_layers
+         self.num_mtp_layers = getattr(config, "mtp_num_hidden_layers", 1)
+ 
++        # agx-ai patch: like Qwen3_5Model, so that a quantized embedding (e.g. int4 compressed-tensors) loads.
+         self.embed_tokens = VocabParallelEmbedding(
+             self.vocab_size,
+             config.hidden_size,
++            quant_config=vllm_config.quant_config,
++            prefix=f"{prefix}.embed_tokens",
+         )
+ 
+         # Workaround: mtp.fc is stored as BF16 in NVFP4 checkpoints but is
+diff -ruN a/utils/torch_utils.py b/utils/torch_utils.py
+--- a/utils/torch_utils.py
++++ b/utils/torch_utils.py
+@@ -2,10 +2,13 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import array
+ import contextlib
++import math
++import mmap
+ import os
+ import random
+ import sys
+ import threading
++import weakref
+ from collections.abc import Callable, Collection, Sequence
+ from typing import TYPE_CHECKING, Any, TypeVar
+ 
+@@ -901,6 +904,43 @@
+     raise ValueError(f"Invalid type for tensors: {type(tensors)}")
+ 
+ 
++def empty_pinned(shape: Sequence[int], dtype: torch.dtype) -> torch.Tensor:
++    """Allocate a pinned CPU tensor of exactly its size.
++
++    pin_memory=True uses PyTorch's caching host allocator, which rounds every
++    block up to the next power of two, e.g. a 48 GiB table to 64 GiB of locked
++    RAM. On CUDA, tensors of 1 MiB or more are instead backed by their own
++    anonymous memory mapping, registered with cudaHostRegister and unregistered
++    before the mapping is released with the tensor.
++    """
++    from vllm.platforms import current_platform
++
++    nbytes = math.prod(shape) * dtype.itemsize
++    if not current_platform.is_cuda() or nbytes < 1 << 20:
++        return torch.empty(tuple(shape), dtype=dtype, device="cpu", pin_memory=True)
++    # Private: a shared mapping is shmem, which gets no transparent huge pages.
++    buf = mmap.mmap(-1, nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
++    # Transparent huge pages (madvise mode): fewer TLB misses for CPU kernels
++    # that read the weights (agx). Before cudaHostRegister, which faults the
++    # pages in.
++    if hasattr(mmap, "MADV_HUGEPAGE") and nbytes >= 1 << 21:
++        buf.madvise(mmap.MADV_HUGEPAGE)
++    host = torch.frombuffer(buf, dtype=torch.uint8)
++    cudart = torch.cuda.cudart()
++    ptr = host.data_ptr()
++    if cudart.cudaHostRegister(ptr, nbytes, 0) != cudart.cudaError.success:
++        return torch.empty(tuple(shape), dtype=dtype, device="cpu", pin_memory=True)
++    weakref.finalize(buf, cudart.cudaHostUnregister, ptr)
++    return host.view(dtype).view(tuple(shape))
++
++
++def pin_memory_exact(tensor: torch.Tensor) -> torch.Tensor:
++    """Copy a tensor to pinned CPU memory of exactly its size (see empty_pinned)."""
++    out = empty_pinned(tensor.shape, tensor.dtype)
++    out.copy_(tensor)
++    return out
++
++
+ def get_accelerator_view_from_cpu_tensor(cpu_tensor: torch.Tensor) -> torch.Tensor:
+     """Get an accelerator view of a CPU tensor via Unified Virtual Addressing."""
+     from vllm.platforms import current_platform
+diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_attn.py
+--- a/v1/attention/backends/triton_attn.py
++++ b/v1/attention/backends/triton_attn.py
+@@ -54,6 +54,37 @@
+ logger = init_logger(__name__)
+ 
+ 
++def _agx_mm_ranges_in_query(
++    mm_ranges: dict[int, list[tuple[int, int]]],
++    common_attn_metadata: CommonAttentionMetadata,
++) -> dict[int, list[tuple[int, int]]] | None:
++    """agx-ai patch: the PrefixLM ranges of only the requests whose query tokens
++    fall in one of them.
++
++    Bidirectional attention within an image changes the result only for query
++    tokens inside the image; for the others (decode steps and the later prompt
++    chunks of a conversation with an image), the plain causal mask is exact. So
++    batches without such queries can keep kernels without mm_prefix support,
++    such as the CUDA-core attention (VLLM_CUDA_CORE_ATTN=1).
++    """
++    seq_lens = common_attn_metadata.seq_lens_cpu_upper_bound
++    if seq_lens is None:
++        return mm_ranges
++    # Exact for prefill rows; for async speculative decode rows an upper bound,
++    # but their queries come after the prompt and thus after its images.
++    query_start_loc = common_attn_metadata.query_start_loc_cpu
++    kept: dict[int, list[tuple[int, int]]] = {}
++    for i, ranges in mm_ranges.items():
++        if not ranges or i >= common_attn_metadata.num_reqs:
++            continue
++        end = int(seq_lens[i])
++        start = end - int(query_start_loc[i + 1] - query_start_loc[i])
++        # The ranges are inclusive, the query positions [start, end).
++        if any(s < end and e >= start for s, e in ranges):
++            kept[i] = ranges
++    return kept or None
++
++
+ # constants
+ MIN_LAUNCH_GRID_SIZE_2D = 128  # Minimum launch grid size of 2D kernel
+ NUM_PAR_SOFTMAX_SEGMENTS = 16  # Number of parallel tiled softmax segments
+@@ -281,6 +312,8 @@
+ 
+         mm_ranges = common_attn_metadata.mm_req_doc_ranges
+         if mm_ranges is not None:
++            mm_ranges = _agx_mm_ranges_in_query(mm_ranges, common_attn_metadata)
++        if mm_ranges is not None:
+             attn_metadata.mm_prefix_range = mm_ranges
+             attn_metadata.mm_prefix_range_tensor = compute_mm_prefix_range_tensor(
+                 mm_ranges, num_reqs, seq_lens.device
+diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/triton_unified_attention.py
+--- a/v1/attention/ops/triton_unified_attention.py
++++ b/v1/attention/ops/triton_unified_attention.py
+@@ -1089,6 +1089,46 @@
+     if sinks is not None:
+         assert sinks.shape[0] == q.shape[1], "Sinks must be num_query_heads size"
+ 
++    # agx-ai patch: attention on CUDA cores for GPUs whose tensor cores are missing or slow (opt-in with
++    # VLLM_CUDA_CORE_ATTN=1, see attn_i8.py), for the cases it supports.
++    from vllm.v1.attention.ops import attn_i8 as agx_attn_i8
++
++    if agx_attn_i8.supported(
++        q,
++        k,
++        q.shape[2],
++        kv_quant_mode == KVQuantMode.INT8_PER_TOKEN_HEAD,
++        causal,
++        window_size,
++        softcap,
++        alibi_slopes=alibi_slopes,
++        output_scale=output_scale,
++        qq_bias=qq_bias,
++        sinks=sinks,
++        mm_prefix_range=mm_prefix_range,
++        rswa_prefix_lens=rswa_prefix_lens,
++        rswa_window=rswa_window,
++        use_alibi_sqrt=use_alibi_sqrt,
++        q_descale=q_descale,
++        use_td=use_td,
++        chunked=chunk_lookback > -1,
++    ):
++        agx_attn_i8.attention(
++            q,
++            k,
++            v,
++            out,
++            cu_seqlens_q,
++            max_seqlen_q,
++            seqused_k,
++            block_table,
++            softmax_scale,
++            window_size,
++            k_scale_cache,
++            v_scale_cache,
++        )
++        return
++
+     use_per_token_head_scales = kv_quant_mode in (
+         KVQuantMode.INT8_PER_TOKEN_HEAD,
+         KVQuantMode.FP8_PER_TOKEN_HEAD,
+@@ -1157,6 +1197,39 @@
+         if not is_xpu:
+             tuned_prefill_tile = 128
+ 
++    # agx-ai patch: on sm_86 (RTX 3090, RTX A4000), prefill with head_size 256 is faster with more query rows per
++    # block and a narrower KV tile: Qwen3.8-27B with an int8 KV cache processes a 32k prompt at 890 instead of
++    # 743 tokens/s, and a 96k prompt at 582 instead of 395 tokens/s.
++    ampere_large_head = (
++        head_size == 256
++        and max_seqlen_q > 8
++        and num_queries_per_kv <= 16
++        and current_platform.is_device_capability(86)
++    )
++    if ampere_large_head:
++        BLOCK_M = 64
++        BLOCK_Q = BLOCK_M // num_queries_per_kv
++        launch_num_warps = 4
++        launch_num_stages = 2
++        if num_queries_per_kv <= 2:
++            # Gemma 4's sliding-window layers: 1.0 -> 0.54 ms per 512-token chunk (31B)
++            BLOCK_M = 32
++            BLOCK_Q = BLOCK_M // num_queries_per_kv
++            launch_num_stages = 1
++    # agx-ai patch: Gemma 4's full-attention layers (head_size 512, 8 query heads per KV head) on sm_86: 50 -> 26 ms per
++    # 512-token chunk at 32k tokens of context (31B, int8 KV cache).
++    ampere_head_512 = (
++        head_size == 512
++        and max_seqlen_q > 8
++        and num_queries_per_kv <= 8
++        and current_platform.is_device_capability(86)
++    )
++    if ampere_head_512:
++        BLOCK_M = 64
++        BLOCK_Q = BLOCK_M // num_queries_per_kv
++        launch_num_warps = 8
++        launch_num_stages = 1
++
+     # gfx1201: prefill / chunked-prefill / mixed launch. It sets BLOCK_Q, so it comes
+     # before the grid size and the 2D/3D choice. The default launch is kept for
+     # batches with BLOCK_Q > 16 and an average query below 16 tokens, and for configs
+@@ -1213,6 +1286,18 @@
+         TILE_SIZE_PREFILL = tuned_prefill_tile
+     elif rdna_prefill_tile is not None:
+         TILE_SIZE_PREFILL = rdna_prefill_tile
++    if ampere_large_head:
++        TILE_SIZE_PREFILL = 32 if num_queries_per_kv <= 2 else 16
++    if ampere_head_512:
++        TILE_SIZE_PREFILL = 64
++    # agx-ai patch: Turing (sm_75, e.g. the T550) has only 64 KiB of shared memory per block, and the default tiles
++    # need 96 KiB for head_size 512 (Gemma 4's global attention layers). 16-token KV tiles and a single pipeline
++    # stage fit.
++    turing_large_head = head_size >= 512 and current_platform.is_device_capability(75)
++    if turing_large_head:
++        TILE_SIZE_PREFILL = 16
++        TILE_SIZE_DECODE = 16
++        launch_num_stages = 1
+ 
+     # USE_TD requires BLOCK_SIZE % TILE_SIZE == 0 (enforced by a
+     # ``tl.static_assert`` in the kernel).  The default prefill tile
+diff -ruN a/v1/core/kv_cache_planning.py b/v1/core/kv_cache_planning.py
+--- a/v1/core/kv_cache_planning.py
++++ b/v1/core/kv_cache_planning.py
+@@ -265,7 +265,17 @@
+             elif isinstance(layer_spec, AttentionSpec) and not isinstance(
+                 layer_spec, MLAAttentionSpec
+             ):
+-                new_spec = replace(layer_spec, page_size_padded=max_page_size)
++                # agx-ai patch: scale the block size by the integer part of the ratio
++                # first and pad only the remainder. Gemma 4 26B-A4B with an int8 KV
++                # cache: the sliding-window pages (8 KV heads x 256) are 2.016 times
++                # the full-attention pages (2 x 512, plus the inline scales), so
++                # padding alone stored the full-attention layers at twice their size.
++                ratio = max_page_size // layer_page_size
++                new_spec = replace(
++                    layer_spec,
++                    block_size=layer_spec.block_size * ratio,
++                    page_size_padded=max_page_size,
++                )
+             else:
+                 raise NotImplementedError(
+                     f"Layer {layer_name}: page size is not divisible by the "
+diff -ruN a/v1/worker/gpu/attn_utils.py b/v1/worker/gpu/attn_utils.py
+--- a/v1/worker/gpu/attn_utils.py
++++ b/v1/worker/gpu/attn_utils.py
+@@ -10,6 +10,8 @@
+ import torch
+ 
+ import vllm.envs as envs
++from vllm.logger import init_logger
++from vllm.platforms import current_platform
+ from vllm.config import (
+     VllmConfig,
+     get_layers_from_vllm_config,
+@@ -45,6 +47,8 @@
+     prepare_kernel_block_sizes,
+ )
+ 
++logger = init_logger(__name__)
++
+ if TYPE_CHECKING:
+     from vllm.v1.worker.gpu.block_table import BlockTables
+     from vllm.v1.worker.gpu.cudagraph_utils import (
+@@ -394,6 +398,21 @@
+     return None
+ 
+ 
++def _allocate_host_kv_cache_buffer(size: int) -> torch.Tensor:
++    """A zeroed KV cache buffer in pinned host memory, viewed from the GPU."""
++    from vllm.utils.torch_utils import (
++        empty_pinned,
++        get_accelerator_view_from_cpu_tensor,
++    )
++
++    host = empty_pinned((size,), torch.int8)
++    host.zero_()
++    logger.info(
++        "KV cache of %.2f GiB in pinned host memory (kv_cache_host)", size / 2**30
++    )
++    return get_accelerator_view_from_cpu_tensor(host)
++
++
+ def init_kv_cache(
+     forward_context: dict[str, Any],
+     kv_cache_config: KVCacheConfig,
+@@ -406,6 +425,20 @@
+     attn_groups: Iterable[AttentionGroup] = (),
+     allocate: Callable[[int], torch.Tensor] | None = None,
+ ) -> dict[str, Any]:
++    additional = vllm_config.additional_config
++    if (
++        allocate is None
++        and isinstance(additional, dict)
++        and additional.get("kv_cache_host")
++        and current_platform.is_cuda()
++    ):
++        # agx-ai patch: the KV cache in pinned host memory, which the GPU reads
++        # and writes over PCIe (UVA), for GPUs too small for the KV cache next
++        # to the weights (additional-config: {"kv_cache_host": true}). Useful
++        # for sparse attention (Qwen4's QSA reads only the selected keys) and
++        # small recurrent states; each decode step moves the whole Gated
++        # DeltaNet state of a hybrid model over PCIe.
++        allocate = _allocate_host_kv_cache_buffer
+     allocation_context = kv_cache_allocation_context or nullcontext()
+     with allocation_context:
+         if vllm_config.attention_config.hisparse_config is not None:
+diff -ruN a/v1/worker/gpu/mm/encoder_runner.py b/v1/worker/gpu/mm/encoder_runner.py
+--- a/v1/worker/gpu/mm/encoder_runner.py
++++ b/v1/worker/gpu/mm/encoder_runner.py
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++import os
+ import threading
+ import time
+ from collections.abc import Collection
+@@ -189,8 +190,25 @@
+         # batches as possible. The returned outputs are restored to input order.
+         order = sorted(range(len(mm_kwargs)), key=lambda i: mm_kwargs[i][0])
+         encoder_outputs: list[torch.Tensor] = []
++        # A model whose encoder runs on the CPU gets its inputs there, so that they
++        # never take VRAM.
++        on_cpu = getattr(self.model, "mm_encoder_inputs_on_cpu", False)
++        # agx-ai patch: with VLLM_ENCODER_EMPTY_CACHE=1, the memory that PyTorch's
++        # allocator caches is returned to the driver before and after the encoder, so
++        # that the encoder's activations neither stay reserved for the following
++        # prefill nor add to what an earlier prefill left reserved (Gemma 4 E4B at the
++        # VRAM limit of a 4 GB GPU under WDDM, where an overcommitted GPU stalls Windows).
++        empty_cache = (
++            os.environ.get("VLLM_ENCODER_EMPTY_CACHE", "0") == "1"
++            and not on_cpu
++            and torch.cuda.is_available()
++        )
++        if empty_cache:
++            torch.cuda.empty_cache()
+         for modality, num_items, mm_kwargs_batch in group_and_batch_mm_kwargs(
+-            [mm_kwargs[i] for i in order], device=self.device, pin_memory=PIN_MEMORY
++            [mm_kwargs[i] for i in order],
++            device="cpu" if on_cpu else self.device,
++            pin_memory=PIN_MEMORY and not on_cpu,
+         ):
+             cg_manager = self.cudagraph_manager
+             cudagraph_output = (
+@@ -207,6 +225,27 @@
+             )
+             sanity_check_mm_encoder_outputs(batch_outputs, expected_num_items=num_items)
+             encoder_outputs.extend(batch_outputs)
++        # agx-ai patch: with VLLM_ENCODER_OUTPUTS_CPU=1, the outputs are kept in pinned
++        # RAM until a prefill needs them (gather_mm_embeddings copies the rows of each
++        # step to the GPU). In the VRAM, each output of 1-10 MB (an image's or a
++        # video's embeddings) is a view into the batched projection and took a 20 MiB
++        # segment of PyTorch's allocator, which empty_cache() cannot free while the
++        # encoder cache holds it: 20-60 MiB more at the peak of a long prompt after a
++        # few images (Gemma 4 E4B on a 4 GB GPU).
++        if (
++            os.environ.get("VLLM_ENCODER_OUTPUTS_CPU", "0") == "1"
++            and torch.cuda.is_available()
++        ):
++            pinned = []
++            for out in encoder_outputs:
++                host = torch.empty(
++                    out.shape, dtype=out.dtype, device="cpu", pin_memory=PIN_MEMORY
++                )
++                host.copy_(out)
++                pinned.append(host)
++            encoder_outputs = pinned
++        if empty_cache:
++            torch.cuda.empty_cache()
+         return [encoder_outputs[i] for i in np.argsort(order)]
+ 
+     @contextmanager
+@@ -319,6 +358,9 @@
+                     mm_embeds_item = encoder_output[curr_embeds_start:curr_embeds_end]
+                 else:
+                     mm_embeds_item = encoder_output[start_idx:end_idx]
++                # agx-ai patch: outputs kept in pinned RAM (VLLM_ENCODER_OUTPUTS_CPU=1).
++                if mm_embeds_item.device != self.device:
++                    mm_embeds_item = mm_embeds_item.to(self.device, non_blocking=True)
+ 
+                 req_start_pos = int(query_start_loc[i]) + start_pos - cur_query_start
+                 # Attach modality and placement for the Omni interleaved merge.
+diff -ruN a/v1/worker/gpu/spec_decode/gemma4/speculator.py b/v1/worker/gpu/spec_decode/gemma4/speculator.py
+--- a/v1/worker/gpu/spec_decode/gemma4/speculator.py
++++ b/v1/worker/gpu/spec_decode/gemma4/speculator.py
+@@ -7,22 +7,32 @@
+ with the target model via cross-model KV sharing.
+ """
+ 
++import os
+ from collections import defaultdict
++from typing import Any
+ 
++import torch
+ import torch.nn as nn
+ 
+ from vllm.compilation.backends import set_model_tag
+ from vllm.config import VllmConfig, replace
++from vllm.config.compilation import CUDAGraphMode
+ from vllm.distributed.parallel_state import in_single_pp_stage
+ from vllm.logger import init_logger
+ from vllm.model_executor.model_loader import get_model
+ from vllm.model_executor.model_loader.utils import get_draft_load_config
++from vllm.v1.worker.gpu.attn_utils import build_slot_mappings_by_layer
++from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
+ from vllm.v1.worker.gpu.spec_decode.target_dependent_ar.speculator import (
+     TargetDependentARSpeculator,
+ )
+ 
+ logger = init_logger(__name__)
+ 
++# agx-ai patch: the draft prefill runs only for each request's last token (see
++# Gemma4Speculator._prefill); VLLM_GEMMA4_MTP_FULL_PREFILL=1 restores vLLM's.
++_FULL_PREFILL = os.environ.get("VLLM_GEMMA4_MTP_FULL_PREFILL", "0") == "1"
++
+ 
+ def _copy_target_kv_scales(attn: nn.Module, target_attn: nn.Module) -> None:
+     """Copy target KV scales while preserving their tensor representation.
+@@ -52,6 +62,104 @@
+         # No new KV slots are written, so positions and seq_lens stay fixed.
+         return False
+ 
++    # agx-ai patch: vLLM runs the draft prefill over every token of the
++    # target's batch, as an EAGLE drafter must, to write its own KV cache. The
++    # Gemma 4 drafter is Q-only: it writes no KV, and only the outputs at each
++    # request's last token are used (sampled from and fed to the decode
++    # steps). So a prompt chunk that drafts runs it for those tokens alone, as
++    # one decode step over the target's KV cache, instead of for the whole
++    # chunk, and the other chunks of a prompt do not run it at all.
++    def propose(self, input_batch: Any, *args: Any, **kwargs: Any) -> torch.Tensor:
++        self._agx_input_batch = input_batch
++        try:
++            return super().propose(input_batch, *args, **kwargs)
++        finally:
++            self._agx_input_batch = None
++
++    def _prefill(
++        self,
++        num_reqs: int,
++        num_tokens: int,
++        attn_metadata: dict[str, Any] | None,
++        slot_mappings: dict[str, torch.Tensor] | None,
++        num_tokens_across_dp: torch.Tensor | None,
++        cudagraph_runtime_mode: CUDAGraphMode = CUDAGraphMode.NONE,
++        mm_inputs: tuple[list[torch.Tensor], torch.Tensor] | None = None,
++        skip_sample: bool = False,
++    ) -> None:
++        input_batch = getattr(self, "_agx_input_batch", None)
++        if skip_sample and not _FULL_PREFILL and input_batch is not None:
++            # A prompt chunk that drafts nothing (not the prompt's last): vLLM
++            # runs the drafter over it only to keep the drafter's KV cache in
++            # sync, and this drafter has none.
++            return
++        if (
++            _FULL_PREFILL
++            or input_batch is None
++            or skip_sample
++            or attn_metadata is None
++            or self.pcp_manager is not None
++            or self.dcp_size > 1
++            or num_tokens_across_dp is not None
++            or cudagraph_runtime_mode != CUDAGraphMode.NONE
++            # Verification batches: at most 1 + k tokens per request.
++            or num_tokens <= num_reqs * (self.num_speculative_steps + 1)
++            # Multimodal embeddings are aligned with the whole batch.
++            or (mm_inputs is not None and len(mm_inputs[0]) > 0)
++        ):
++            return super()._prefill(
++                num_reqs,
++                num_tokens,
++                attn_metadata,
++                slot_mappings,
++                num_tokens_across_dp,
++                cudagraph_runtime_mode,
++                mm_inputs,
++                skip_sample,
++            )
++        # Move each request's last token (the next token's id, its position and
++        # the target's hidden state there) to the front of the buffers.
++        last = self.last_token_indices[:num_reqs]
++        positions = self.input_buffers.positions[last]
++        self.input_buffers.input_ids[:num_reqs] = self.input_buffers.input_ids[last]
++        self.input_buffers.positions[:num_reqs] = positions
++        self.hidden_states[:num_reqs] = self.hidden_states[last]
++        self.last_token_indices[:num_reqs] = torch.arange(
++            num_reqs, dtype=self.last_token_indices.dtype, device=self.device
++        )
++        # One query per request, attending to the target's KV up to itself.
++        query_start_loc = self.input_buffers.query_start_loc[: num_reqs + 1]
++        query_start_loc.copy_(
++            torch.arange(num_reqs + 1, dtype=query_start_loc.dtype, device=self.device)
++        )
++        self.input_buffers.seq_lens[:num_reqs] = (positions + 1).to(
++            self.input_buffers.seq_lens.dtype
++        )
++        idx_mapping = self.idx_mapping[:num_reqs]
++        slots = self.block_tables.compute_slot_mappings(
++            idx_mapping, query_start_loc, positions, num_reqs
++        )
++        attn_metadata = self._build_attn_metadata(
++            num_reqs=num_reqs,
++            batch_desc=BatchExecutionDescriptor(
++                cg_mode=CUDAGraphMode.NONE, num_tokens=num_reqs, num_reqs=None
++            ),
++            query_start_loc_np=self.arange_np[: num_reqs + 1],
++            seq_lens_cpu_upper_bound=input_batch.seq_lens_cpu_upper_bound,
++            step=0,
++            slot_mappings=slots,
++        )
++        super()._prefill(
++            num_reqs,
++            num_reqs,
++            attn_metadata,
++            build_slot_mappings_by_layer(slots, self.kv_cache_config),
++            None,
++            CUDAGraphMode.NONE,
++            mm_inputs,
++            skip_sample,
++        )
++
+     def load_draft_model(
+         self,
+         target_model: nn.Module,

@@ -1,0 +1,80 @@
+name: Publish vLLM v0.35 Docker image
+on:
+  push:
+    branches: [main]
+    paths:
+      - "vllm/Dockerfile"
+      - "vllm/Dockerfile.dockerignore"
+      - "vllm/v0.35.patch"
+      - "vllm/patches/**"
+      - "agx_ai/vllm/patches/*.py"
+      - "agx_ai/vllm/repack_gemma4_qat.py"
+      - "agx_ai/vllm/quantize_gemma4_*.py"
+      - ".github/workflows/deploy-docker-vllm-v0.35.yml"
+  workflow_dispatch:
+jobs:
+  push_to_registry:
+    name: Push Docker image to GitHub Container registry
+    runs-on: ubuntu-latest
+    permissions:
+      artifact-metadata: write
+      attestations: write
+      id-token: write
+      contents: read
+      packages: write
+    steps:
+      # The base image is ~10 GB compressed; after this, the runner has ~106 GB free (2026-10-11).
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+      - name: Log in to GitHub Container registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}/vllm
+          flavor: latest=false
+          tags: |
+            type=raw,value=v0.35,enable={{is_default_branch}}
+            type=sha,prefix=v0.35-
+      - name: Build and push Docker image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          # The build cache is stored in the image's own repository on ghcr.io instead of the GitHub Actions cache: the
+          # base image (~10 GB compressed) exceeded the 10 GB limit of the repository's Actions cache, so
+          # the cache was evicted before every build, and exporting it took ~27 min. The registry already has the base
+          # layers from the image push, so only the new layers are uploaded. (Registry references must be lowercase.)
+          cache-from: type=registry,ref=ghcr.io/agenttix/agx-ai/vllm:v0.35-buildcache
+          cache-to: type=registry,ref=ghcr.io/agenttix/agx-ai/vllm:v0.35-buildcache,mode=max,image-manifest=true,oci-mediatypes=true
+          # The build context is the root of the repository, as the Python modules are in agx_ai/vllm.
+          context: "{{defaultContext}}"
+          file: vllm/Dockerfile
+          labels: ${{ steps.meta.outputs.labels }}
+          # vLLM v0.35.0 with the part of the patch that was ported to it, see vllm/README.md
+          build-args: |
+            VERSION=v0.35.0-x86_64
+            PYTHON=3.14
+            CUDA=13-2
+            PATCH=v0.35.patch
+          platforms: linux/amd64
+          provenance: mode=max
+          pull: true
+          push: true
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+      - name: Generate artifact attestation
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/vllm
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

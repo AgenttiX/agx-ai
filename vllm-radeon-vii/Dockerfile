@@ -4,7 +4,10 @@
 # - quantized embeddings in the Qwen3.5/3.8 MTP module,
 # - the Triton attention backend, which crashed on a missing CommonAttentionMetadata._seq_lens_cpu,
 # - the video loader for checkpoints without a video preprocessor config (Gemma 4), which failed on the
-#   {backend: class name} mapping of transformers 5.19.
+#   {backend: class name} mapping of transformers 5.19,
+# and with kernels.patch: the kernels of agx_gfx906 for attention over the int8 KV cache and for linear layers with a few
+# tokens, less VRAM (the KV cache of Gemma 4's full-attention layers, RoPE tables, the embedding in RAM), and Gemma 4's
+# MTP drafter in int4 with a reduced vocabulary.
 FROM aiinfos/vllm-gfx906-mobydick:v0.30.0.x-rocm7.14-pytorch2.13.0-260726fedb27
 
 COPY vllm-gfx906.patch /tmp/vllm-gfx906.patch
@@ -19,3 +22,19 @@ COPY cpu_vision_qwen.py /opt/vllm-venv/lib/python3.12/site-packages/vllm/model_e
 COPY cpu-vision.patch /tmp/cpu-vision.patch
 RUN patch -p1 -d /opt/vllm-venv/lib/python3.12/site-packages/vllm < /tmp/cpu-vision.patch \
     && rm /tmp/cpu-vision.patch
+
+# The kernels for gfx906 in HIP (agx_gfx906), compiled here, and the changes that use them. Triton's autotuner allocates a
+# buffer of 256 MiB to clear the cache between its runs, which does not fit next to the model: 32 MiB are 8 times the L2
+# cache of the Radeon VII.
+COPY agx_gfx906 /opt/vllm-venv/lib/python3.12/site-packages/vllm/agx_gfx906
+COPY kernels.patch /tmp/kernels.patch
+RUN patch -p1 -d /opt/vllm-venv/lib/python3.12/site-packages/vllm < /tmp/kernels.patch \
+    && rm /tmp/kernels.patch \
+    && cd /opt/vllm-venv/lib/python3.12/site-packages/vllm/agx_gfx906 \
+    && for k in attn gemv; do \
+        hipcc -O3 --offload-arch=gfx906 -std=c++17 -fPIC -shared -ffast-math -fhonor-infinities \
+            -o libagx_$k.so $k.hip || exit 1; \
+    done \
+    && sed -i 's/cache_size = 256 \* 1024 \* 1024/cache_size = 32 * 1024 * 1024/' \
+        /opt/vllm-venv/lib/python3.12/site-packages/triton/backends/amd/driver.py \
+    && grep -q 'cache_size = 32 \* 1024 \* 1024' /opt/vllm-venv/lib/python3.12/site-packages/triton/backends/amd/driver.py

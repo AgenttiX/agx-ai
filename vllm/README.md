@@ -16,7 +16,24 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
 [`../vllm-radeon-vii`](../vllm-radeon-vii) instead. [`../vllm-t480`](../vllm-t480) (Pascal) applies the same patches
 to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run on Pascal.
 
-- The base image is `vllm/vllm-openai:v0.34.0` (CUDA 13.0), pinned in the [`Dockerfile`](Dockerfile) (v0.33.0 until
+- **The tag `v0.35`** (2026-12-10, x86-64 only): `vllm/vllm-openai:v0.35.0` (Python 3.14, CUDA 13.2) with
+  [`v0.35.patch`](v0.35.patch), used by [`../vllm-rtx3090`](../vllm-rtx3090). Built from the same [`Dockerfile`](Dockerfile)
+  with other build arguments (see its top), by
+  [`../.github/workflows/deploy-docker-vllm-v0.35.yml`](../.github/workflows/deploy-docker-vllm-v0.35.yml). The patch has the
+  parts of `vllm.patch` that Gemma 4 and Qwen3.5/3.8 need on the RTX 3090, and new:
+  - Gemma 4's MTP drafter with a quantized, reduced lm_head (`draft_vocab_size` and `draft_token_ids` of a checkpoint built
+    by [`quantize_gemma4_assistant.py`](../agx_ai/vllm/quantize_gemma4_assistant.py)), and without allocating the embedding
+    that the target's replaces (0.5 GiB while loading),
+  - launch parameters of the Triton attention for Gemma 4's prompts on sm_86 (RTX 3090, RTX A4000): +40 % prompt processing
+    for 31B at 36.5k tokens.
+
+  **Why the default is still v0.34.0:** 46 of the 145 hunks of `vllm.patch` do not apply to v0.35.0, most of them in Qwen4Exp
+  (whose attention upstream rewrote), the recurrent Gated DeltaNet prefill and the experts on the CPU, which only the
+  T550, the MX150 and the RTX 3070 use. They need to be ported and tested on those machines. Not in `v0.35.patch`:
+  `offloading/scheduler.py` (upstream restores Gemma 4 with MTP from RAM by itself now: tested on the RTX 3090),
+  `int_wna16.py`, `routed_experts.py`, `qwen_gdn_linear_attn.py`, `fused_gdn_prefill_post_conv.py`, `renderers/hf.py`,
+  `mamba_hybrid.py` and `qwen4_exp`.
+- The base image of the default tag (`latest`) is `vllm/vllm-openai:v0.34.0` (CUDA 13.0), pinned in the [`Dockerfile`](Dockerfile) (v0.33.0 until
   2026-11-29, v0.31.0 until 2026-11-11; the `-cu129` tags are the CUDA 12.9 builds). For v0.33.0 and v0.34.0,
   `vllm.patch` was ported with a three-way merge of each file; the parts that v0.33.0 does upstream were dropped
   (marked below). v0.34.0 was tested only with the configurations of [`../vllm-t550`](../vllm-t550) (2026-11-30:

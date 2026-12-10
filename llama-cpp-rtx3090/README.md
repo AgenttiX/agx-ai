@@ -12,6 +12,10 @@ the API key of `../llama-cpp/llama-cpp.env` (see [`../llama-cpp`](../llama-cpp/R
 The presets other than Qwen4 were measured on b12242 (or earlier) and have not been re-checked on b12973: a build
 update can shift the compute buffers, so their tight contexts may need a re-check.
 
+**For both Gemma 4 models, vLLM is better since 2026-12-10** ([`../vllm-rtx3090`](../vllm-rtx3090/README.md#gemma-4-with-vllm-v0350-2026-12-10)):
+31B with 76800 tokens of context, chat 114-135 vs 73 t/s and code edits 181 vs 96 t/s on the same day, 26B-A4B with 262144
+tokens and 350 t/s in chat. llama.cpp also takes images and starts faster.
+
 All models except Qwen3.8-Flash-Next and Qwen4-35B-A3B run entirely on the GPU with flash attention and MTP speculative
 decoding. Qwen3.8-Flash-Next has most of its experts in RAM (see [Qwen3.8-Flash-Next](#qwen38-flash-next)), and
 Qwen4-35B-A3B all of them, with the most used ones in a GPU cache (see [Qwen4-35B-A3B](#qwen4-35b-a3b)). The context of each

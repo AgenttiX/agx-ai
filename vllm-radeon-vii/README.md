@@ -3,8 +3,10 @@
 vLLM for the Radeon VII (gfx906, 16 GB HBM2) on agx-z2e, as an alternative to
 [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) on the same GPU and port (9932). Only one of the two fits on the
 GPU at a time. The image is [`aiinfos/vllm-gfx906-mobydick`](https://github.com/ai-infos/vllm-gfx906-mobydick)
-(vLLM v0.30.0 with ROCm 7.14 and custom gfx906 kernels) with a few fixes ([`Dockerfile`](Dockerfile),
-[`vllm-gfx906.patch`](vllm-gfx906.patch)), built by
+(vLLM v0.30.0 with ROCm 7.14 and custom gfx906 kernels; still its latest version on 2026-12-10) with a few fixes
+([`Dockerfile`](Dockerfile), [`vllm-gfx906.patch`](vllm-gfx906.patch)) and, since 2026-12-10,
+[our own gfx906 kernels](#gemma-4-kernels-mtp-and-131072-tokens-2026-12-10) ([`agx_gfx906`](agx_gfx906),
+[`kernels.patch`](kernels.patch)), built by
 [`../.github/workflows/deploy-docker-vllm-radeon-vii.yml`](../.github/workflows/deploy-docker-vllm-radeon-vii.yml).
 The model is selected in [`docker-compose.yml`](docker-compose.yml). There are three configurations, all with an int8 KV
 cache, prefix caching, and images and videos with the vision tower on the CPU, which takes no VRAM and no context
@@ -13,20 +15,22 @@ cache, prefix caching, and images and videos with the vision tower on the CPU, w
 
 | Configuration | Model | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
-| [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) (default) | Gemma 4 26B-A4B QAT, int4 bit-exact with Google's Q4_0 (built locally, see below) | 47104 | 16280 MiB of 16368 | 11.2 GiB (8 GiB of it the KV offloading) | 110 t/s, chat 106 t/s; 69/58/45 t/s at 6.4k/16k/32k tokens of context | 804/532/342 t/s at 6.4k/16k/32k, 263 t/s for 45.6k | [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) is better for this model, also for images and videos; an image ~9 s, a video 6 frames |
+| [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) (default) | Gemma 4 26B-A4B QAT, int4 bit-exact with Google's Q4_0 (built locally, see below), [int4 MTP drafter, 3 drafted tokens](#gemma-4-kernels-mtp-and-131072-tokens-2026-12-10) | 131072 | 15982 MiB of 16368 | 16.7 GiB (8 GiB of it the KV offloading, 1.4 GiB the embedding) | chat 177 t/s; 151/145/128/101 t/s at 6.4k/16k/36.5k/100k tokens of context; code edits 210 t/s | 1435/1329/1136/781 t/s at 6.4k/16k/36.5k/100k, 686 t/s for 129.5k | better than [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) in everything but images (2026-12-10); an image ~9 s, a video 6 frames |
 | [`config-qwen3.8-27b.yaml`](config-qwen3.8-27b.yaml) | Qwen3.8-27B GPTQ int4 with int4 embedding and lm_head | 33792 | 16285 MiB of 16368 | 11.0 GiB (8 GiB of it the KV offloading) | 44 t/s, chat 43 t/s; 37/30/25 t/s at 6.4k/16k/28k | 240/179/136 t/s at 6.4k/16k/28k, 125 t/s for 32.3k | faster than llama.cpp up to ~28k tokens of context, which fits more context; an image ~30 s (llama.cpp: ~14 s), a video ~2000 tokens |
 | [`config-phai-a1-35b-1m-262k.yaml`](config-phai-a1-35b-1m-262k.yaml) | [Phai-A1-35B-1M](#phai-a1-35b-1m-2026-11-22) W4A16 (built locally), 7.2 GiB of the experts in RAM, no MTP | 262144 | 15281 MiB | ~20 GiB (7.2 GiB experts) | chat 36 t/s; 35/32/28 t/s at 6.4k/16k/36.5k | 298/265/212 t/s at 6.4k/16k/36.5k; a 260k prompt did not finish in an hour | [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) is better: 50 t/s, 300 t/s for 260k |
 
 **Compared with the llama.cpp presets on this GPU:**
 
-- **Gemma: llama.cpp is better.** It fits 1.9 times the context (88064), generates 1.5-1.7 times as fast at 6-36k
-  tokens of context (101/91/78 t/s) and processes prompts 1.6-3 times as fast. Short chats are equally fast.
+- **Gemma: vLLM is better since 2026-12-10.** It fits 1.5 times the context (131072 vs 86016), generates 42-61 %
+  faster (chat 177 vs 125 t/s, 151/145/128 vs 107/95/80 t/s at 6.4k/16k/36.5k tokens of context) and processes prompts
+  12-13 % faster (1435/1329/1136 vs 1281/1190/1008 t/s); a conversation that returns after others continues in 0.8 s.
+  llama.cpp encodes images faster (6.8 vs 9 s).
 - **Qwen: vLLM is faster for short and medium contexts, llama.cpp for long ones.** vLLM generates 45 % faster in chat
   (43.2 vs 29.9 t/s, without speculative decoding vs llama.cpp's MTP), 31 % faster at 6.4k tokens of context, 10 %
   faster at 16k and as fast at 28-30k (24.7 vs 24.3 t/s). llama.cpp fits 1.4 times the context (47104) and processes
   long prompts up to 1.7 times as fast.
 
-The reasons:
+The reasons for Qwen, and for Gemma before [2026-12-10](#gemma-4-kernels-mtp-and-131072-tokens-2026-12-10):
 
 1. **Memory.** Qwen's weights take as much as llama.cpp's GGUF (13.25 vs 13.27 GiB), Gemma's 0.8 GiB more (14.04 GiB:
    the embedding and the lm_head are untied, and the MoE kernel needs 0.36 GiB of zero points). vLLM's runtime
@@ -68,11 +72,14 @@ are at the end.
 # from ../vllm instead.
 docker run --rm -v "$PWD/../agx_ai/vllm":/src:ro -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub \
     -v ~/.cache/vllm-models:/out --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-gfx906:latest \
-    /src/repack_gemma4_qat.py --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct
-# A checkpoint built before 2026-10-29 lacks the vision tower's linear weights: add them (1.1 GB, vision.safetensors)
-docker run --rm -v "$PWD/../agx_ai/vllm":/src:ro -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub \
-    -v ~/.cache/vllm-models:/out --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-gfx906:latest \
-    /src/repack_gemma4_qat.py --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct --vision-only
+    /src/repack_gemma4_qat.py --embed-bits 16 --lm-head-bits 4 \
+    --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct-embed16-head4
+# Gemma's MTP drafter in int4 with the lm_head's rows of the 28928 most frequent tokens (97 MiB; downloads 0.8 GB)
+docker run --rm -v "$PWD/../agx_ai/vllm":/src:ro -v "$PWD/../vllm":/v:ro \
+    -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out --entrypoint python3 \
+    ghcr.io/agenttix/agx-ai/vllm-gfx906:latest /src/quantize_gemma4_assistant.py \
+    --repo google/gemma-4-26B-A4B-it-qat-q4_0-unquantized-assistant --draft-vocab /v/gemma4_draft_vocab.txt:65536 \
+    --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct-assistant-v
 # Qwen: download the checkpoint (14.8 GB) into the Hugging Face cache
 docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub --entrypoint hf \
     ghcr.io/agenttix/agx-ai/vllm-gfx906:latest download JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB --revision mtp-int8
@@ -83,7 +90,90 @@ docker compose up -d
 The first start compiles kernels for ~6 min; later starts take ~1.5-3 min (the compile caches are in the
 `vllm-cache` volume). The model ids, the port and the API key (`LLAMA_API_KEY` of
 [`../llama-cpp/llama-cpp.env`](../llama-cpp/README.md)) are the same as for llama.cpp, so clients such as
-LiteLLM work with either server, as long as the prompts fit in vLLM's smaller context.
+LiteLLM work with either server, as long as the prompts fit in the context of the one that runs.
+
+## Gemma 4: kernels, MTP and 131072 tokens (2026-12-10)
+
+Until now, llama.cpp was better for Gemma 4 26B-A4B on this GPU: vLLM fit 47104 tokens without the MTP drafter, and its
+attention slowed down with the context. Now vLLM is faster everywhere and fits more. Generation in t/s, prompt processing
+in parentheses (`bench_http.py`; llama.cpp: b12230, 2026-11-12):
+
+| | vLLM before | + attention kernels | + MTP 2 | + linear kernels | **final: MTP 3, ctx 131072** | llama.cpp |
+|---|---|---|---|---|---|---|
+| Context | 47104 | 47104 | 86016 | 86016 | **131072** | 86016 |
+| Chat | 106 | 108 | 129 | 173 | **177** | 125 |
+| 6.4k tokens | 69 (804) | 101 (1545) | 117 (1437) | 155 (1439) | **151 (1435)** | 107 (1281) |
+| 16k | 58 (532) | 98 (1446) | 112 (1332) | 145 (1333) | **145 (1329)** | 95 (1190) |
+| 32-36.5k | 45 (342) | 93 (1296) | 104 (1138) | 134 (1138) | **128 (1136)** | 80 (1008) |
+| 100k | - | - | - | - | **101 (781)** | - |
+| Code edit | - | - | 144 | 192 | **210** | - |
+| Full context | (263 at 45.6k) | | | | **(686 at 129.5k)** | (748 at 84.5k) |
+| Peak VRAM | 16280 MiB | 15806 MiB | 15439 MiB | 15347 MiB | **15982 MiB** | 16291 MiB |
+
+**Attention kernels** ([`agx_gfx906/attn.hip`](agx_gfx906/attn.hip)). gfx906 has no matrix cores, so Triton's
+`tl.dot` ran at ~1 TMAC/s on it, but `v_dot4` multiplies int8 values at up to 27 TMAC/s, and the KV cache is int8 already.
+
+- Prefill: a wave holds 64 query rows, one per lane, and broadcasts the keys and values from scalar registers, so that no
+  sum runs over the lanes. A 480-token chunk at 32k tokens of context takes 31-36 ms per global layer instead of ~417 ms
+  (512 tokens) with Triton, and 0.65 instead of 6.3 ms per sliding-window layer.
+- The prompt chunk is 480 instead of 512 tokens: that is 120 workgroups per layer, twice the 60 CUs.
+- Decoding: the keys are split into segments for 240-720 waves; 0.26 ms per global layer at 36k tokens for one token and
+  0.5 ms for three.
+- What mattered for the compiler: an explicit workgroup size with `amdgpu_waves_per_eu`, without which it limited itself to
+  64 registers and spilled; small tiles (16 keys in decoding: twice as fast as 32, which spilled); and folding sums at once
+  instead of keeping 64 of them.
+
+**Linear kernels** ([`agx_gfx906/gemv.hip`](agx_gfx906/gemv.hip)). With MTP, a step of three tokens took twice as long as one
+of one token. The profile (torch profiler, 18 ms per step) showed the dense int4 layers first (6.8 ms, 120 calls of
+exllama's kernel at ~42 us each, for matrices that the memory could deliver in ~8 us), then the experts (3.2 ms) and the
+router's 128 x 2816 matrix (1.6 ms in Triton's matmul). Times per call in a graph:
+
+| Matrix (K x N) | exllama, 1 token | ours | exllama, 3 tokens | ours |
+|---|---|---|---|---|
+| 2816 x 4224 (gate and up) | 25.6 us | 17.0 us | 43.4 us | 21.0 us |
+| 2112 x 2816 (down) | 19.4 us | 12.4 us | 39.2 us | 14.7 us |
+| 4096 x 2816 (attention output) | 24.5 us | 17.0 us | 44.6 us | 20.6 us |
+| Router, FP16 | 122 us | 10.7 us | 120 us | 12.3 us |
+
+The results are also closer to the exact product (relative error 2e-4 instead of 6e-4).
+
+**Memory.** With the drafter and 86016 tokens, the first attempts ran out of memory. Found with PyTorch's memory history
+(`torch.cuda.memory._record_memory_history`):
+
+| Change | VRAM |
+|---|---|
+| The KV cache of the 5 global layers was padded to twice its size (the fix of [`../vllm/vllm.patch`](../vllm/vllm.patch)) | 86391 instead of 47104 tokens in the same 1.28 GB |
+| Embedding in pinned RAM (`cpu-offload-params: [embed_tokens]`), there in FP16 instead of int4 | -0.37 GiB |
+| Drafter in int4 ([`quantize_gemma4_assistant.py`](../agx_ai/vllm/quantize_gemma4_assistant.py)), without its own embedding | -0.6 GiB |
+| Its lm_head for the 28928 most frequent tokens ([`draft_vocab.py`](../agx_ai/vllm/draft_vocab.py)): exllama's scratch buffer for 262144 | -0.5 GiB at the peak |
+| RoPE values computed for the current tokens instead of tables for all positions | -0.25 GiB |
+| Buffers of Triton's 128 decoding segments, unused with our kernels | -0.25 GiB |
+| `HSA_SCRATCH_SINGLE_LIMIT` = 32 MiB: less scratch memory kept by ROCm | -0.11 GiB for Gemma, but +60 MiB at the peak for Qwen3.8-27B; not used |
+| Triton's autotuner clears the cache with 32 instead of 256 MiB | needed for the first start |
+
+**The drafter garbled the first answer.** With MTP, the first answer after a start had hyphens and underscores for spaces
+("The-long and-the-unco-"), and with the KV offloading every answer to the same prompt. vLLM v0.30 fills the scales of the
+int8 KV cache with 1.0 at the first forward pass of each attention layer. The drafter's layers share the target's cache, so
+its first draft, after the first prompt, reset the scales of six layers. v0.35 no longer fills them; `kernels.patch` removes
+it here. Speed and draft acceptance looked plausible all the time: read the text too.
+
+**Quality.** `quality_http --tests retrieval --logprobs 20` without MTP at 9k and 33k tokens of context, compared with the
+image's kernels (Triton attention, exllama; `VLLM_GFX906_ATTN_I8=0 VLLM_GFX906_GEMV4=0`):
+
+| Run | Correct | Answers identical | Mean KLD | 99 % KLD | Changed top tokens | Time |
+|---|---|---|---|---|---|---|
+| Image's kernels (reference) | 73/88 (64/64 single, 9/24 two-step) | - | - | - | - | 265 s |
+| The same again (noise floor: the experts' sums are not deterministic) | 73/88 | 84/88 | 0.0026 | 0.089 | 4 of 594 | 264 s |
+| **Our kernels** | 73/88 | 84/88 | 0.0034 | 0.089 | 4 of 596 | 85 s |
+
+Against an FP32 reference, the attention's output differs by ~1.5 % in prefill (Q rounded to int8) and ~0.4 % in decoding.
+
+**Draft length.** 3 drafted tokens against 2, with 131072 and 86016 tokens of context: chat 176 vs 173, 6.4k 153 vs 155,
+36.5k 129 vs 134, code edits 212 vs 192 t/s.
+
+Not done: kernels for the experts (3.2 ms of the 18 ms step; the image's own gfx906 kernels), the sorting of the experts and
+the other small launches (~3 ms), more than one sequence at a time (the attention kernels take one), and Qwen3.8-27B, whose
+6 query heads per KV head the attention kernels do not support (its linear layers have group size 128, gemv.hip 32).
 
 ## Checkpoints (2026-10-09)
 
@@ -123,7 +213,8 @@ tower stays fp16 and is not loaded (`language-model-only`).
 | Variant | Size of the language model | Result |
 |---|---|---|
 | Embedding fp16, lm_head int8 | 15.0 GiB | runs out of memory while loading (15.62 GiB allocated) |
-| **Embedding and lm_head int4, group size 32 (current)** | 13.7 GiB | 14.04 GiB on the GPU after loading |
+| Embedding and lm_head int4, group size 32 (until 2026-12-10) | 13.7 GiB | 14.04 GiB on the GPU after loading |
+| **Embedding FP16 in RAM, lm_head int4 (current)** | 15.7 GiB with the vision tower | 13.35 GiB on the GPU after loading, 13.5 GiB with the drafter |
 
 The extra 0.36 GiB on the GPU are zero points, which the gfx906 W4A16 MoE kernel needs even for symmetric weights.
 
@@ -449,7 +540,7 @@ times as fast, and the full 260k-token prompt in 14.5 min.
 cd ../benchmark
 # Serving speed: generation, a prompt of ctx-size - 1500 tokens, chat, depth
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
-    --tests generation prompt chat depth --prompt-tokens 45600 --depth 6400 16000 32000 --repeat 1 --chat-n-predict 256 \
+    --tests generation prompt chat depth --prompt-tokens 129500 --depth 6400 16000 36500 100000 --repeat 1 --chat-n-predict 256 \
     --server-config ../vllm-radeon-vii/config-gemma-4-26b-a4b-qat.yaml --label "..."
 # The same for Qwen (config-qwen3.8-27b.yaml)
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
