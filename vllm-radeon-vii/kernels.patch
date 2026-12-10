@@ -285,6 +285,23 @@ diff -ruN a/model_executor/models/gemma4.py b/model_executor/models/gemma4.py
  
          # Per-Layer Embedding (PLE) components
          self.embed_tokens_per_layer: VocabParallelEmbedding | None
+diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
+--- a/model_executor/models/qwen3_5.py
++++ b/model_executor/models/qwen3_5.py
+@@ -271,6 +271,13 @@
+             quant_config=self.quant_config,
+             prefix=maybe_prefix(prefix, "embed_tokens"),
+         )
++        # agx-ai patch: the embedding is only looked up, so it can be in RAM
++        # (cpu-offload-params: embed_tokens, read by the GPU with UVA).
++        from vllm.model_executor.offloader import get_offloader
++
++        get_offloader().wrap_modules(
++            iter([self.embed_tokens]), maybe_prefix(prefix, "embed_tokens")
++        )
+ 
+         def get_layer(prefix: str):
+             return Qwen3_5DecoderLayer(
 diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_attn.py
 --- a/v1/attention/backends/triton_attn.py
 +++ b/v1/attention/backends/triton_attn.py

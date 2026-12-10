@@ -55,6 +55,10 @@ What has given the largest gains, roughly in order:
   `../vllm-t480`); the override is still needed for the other RoPE types.
 - **`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`**: -840 MiB after startup on radeon-vii, and needed for the
   Marlin MoE repack on the 1-GPU A4000. It conflicts with KV connectors (CPU offloading) unless `v0.34.patch` is used.
+  **On AMD, it can destroy the weights without an error** (2026-12-10, ROCm 7.14, Linux 7.0): the driver zeroes mapped
+  pages when less than ~18 MiB of the VRAM is free, and scratch memory of Triton's autotuner leaks ~1 GB at the first
+  start, which `hipMemGetInfo` does not show. `../vllm-radeon-vii` compiles in a temporary server and keeps 48 MiB free
+  (`vram_guard.c`). Check `mem_info_vram_used` in sysfs, and checksums of the weights if answers turn into "!!!!".
 - **CUDA graphs** (see below): the default 51 capture sizes took 5.89 GiB on gfx906; sizes 1-8 0.83 GiB.
 - **`max-num-seqs`** as small as the client needs (1 for one user, 4 for agents or PaperQA2): each sequence costs a
   sliding-window cache (Gemma ~0.2-0.4 GiB) or a recurrent state (Qwen3.8 ~0.32 GiB).

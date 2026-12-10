@@ -16,7 +16,7 @@ cache, prefix caching, and images and videos with the vision tower on the CPU, w
 | Configuration | Model | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
 | [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) (default) | Gemma 4 26B-A4B QAT, int4 bit-exact with Google's Q4_0 (built locally, see below), [int4 MTP drafter, 3 drafted tokens](#gemma-4-kernels-mtp-and-131072-tokens-2026-12-10) | 131072 | 15982 MiB of 16368 | 16.7 GiB (8 GiB of it the KV offloading, 1.4 GiB the embedding) | chat 177 t/s; 151/145/128/101 t/s at 6.4k/16k/36.5k/100k tokens of context; code edits 210 t/s | 1435/1329/1136/781 t/s at 6.4k/16k/36.5k/100k, 686 t/s for 129.5k | better than [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) in everything but images (2026-12-10); an image ~9 s, a video 6 frames |
-| [`config-qwen3.8-27b.yaml`](config-qwen3.8-27b.yaml) | Qwen3.8-27B GPTQ int4 with int4 embedding and lm_head | 33792 | 16285 MiB of 16368 | 11.0 GiB (8 GiB of it the KV offloading) | 44 t/s, chat 43 t/s; 37/30/25 t/s at 6.4k/16k/28k | 240/179/136 t/s at 6.4k/16k/28k, 125 t/s for 32.3k | faster than llama.cpp up to ~28k tokens of context, which fits more context; an image ~30 s (llama.cpp: ~14 s), a video ~2000 tokens |
+| [`config-qwen3.8-27b.yaml`](config-qwen3.8-27b.yaml) | Qwen3.8-27B GPTQ int4 with int4 embedding and lm_head | 33792 | 15681 MiB of 16368 | 11.6 GiB (8 GiB of it the KV offloading, 0.6 GiB the embedding) | 44 t/s, chat 43 t/s; 37/30/25 t/s at 6.4k/16k/28k | 240/179/136 t/s at 6.4k/16k/28k, 125 t/s for 32.3k | faster than llama.cpp up to ~28k tokens of context, which fits more context; an image ~30 s (llama.cpp: ~14 s), a video ~2000 tokens |
 | [`config-phai-a1-35b-1m-262k.yaml`](config-phai-a1-35b-1m-262k.yaml) | [Phai-A1-35B-1M](#phai-a1-35b-1m-2026-11-22) W4A16 (built locally), 7.2 GiB of the experts in RAM, no MTP | 262144 | 15281 MiB | ~20 GiB (7.2 GiB experts) | chat 36 t/s; 35/32/28 t/s at 6.4k/16k/36.5k | 298/265/212 t/s at 6.4k/16k/36.5k; a 260k prompt did not finish in an hour | [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) is better: 50 t/s, 300 t/s for 260k |
 
 **Compared with the llama.cpp presets on this GPU:**
@@ -87,7 +87,8 @@ docker compose -f ../llama-cpp-radeon-vii/docker-compose.yml stop
 docker compose up -d
 ```
 
-The first start compiles kernels for ~6 min; later starts take ~1.5-3 min (the compile caches are in the
+The first start of a configuration compiles its kernels in a temporary server and takes 6-9 min
+([why](#first-starts-damaged-the-weights-2026-12-10)); later starts take ~1.5-3 min (the compile caches are in the
 `vllm-cache` volume). The model ids, the port and the API key (`LLAMA_API_KEY` of
 [`../llama-cpp/llama-cpp.env`](../llama-cpp/README.md)) are the same as for llama.cpp, so clients such as
 LiteLLM work with either server, as long as the prompts fit in the context of the one that runs.
@@ -289,8 +290,38 @@ docker run --rm --device /dev/dri --device /dev/kfd --group-add video -v "$PWD/.
   int4 values differ from those of the CPU, by one step, with the same error. A real checkpoint has not been quantized
   with it yet.
 
-**Known problem:** with an empty compile cache (the first start, ~7 min), Qwen3.8-27B crashes at its first request with
-`HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION`, also in the image without llm-compressor. It works from the next start on.
+## First starts damaged the weights (2026-12-10)
+
+With an empty compile cache, Qwen3.8-27B crashed at its first request (`HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION`) or
+answered only "!!!!". Checksums showed that 75 of its 1497 tensors had changed during the startup: the first 55 MiB of
+the embedding and one 2 MiB page of small tensors. Later starts worked. Two bugs of ROCm 7.14 or the amdgpu driver (Linux
+7.0) caused it together, both reproduced without vLLM:
+
+1. **Scratch memory leaks.** Whenever a kernel needs more scratch memory than all before it, ROCm allocates a new block.
+   `hipMemGetInfo` counts the old one as free, but the driver (`mem_info_vram_used` in sysfs) frees it only when the
+   process exits. Triton's autotuner tries hundreds of kernels with up to 3.6 KiB of scratch per thread, which leaked
+   ~1 GB. The `HSA_*SCRATCH*` settings did not help.
+2. **The driver wipes memory when the VRAM is almost full.** With less than ~18 MiB free, pages mapped with `hipMemMap`
+   (PyTorch's `expandable_segments`) are replaced by zeros without an error. Memory of `hipMalloc` is not affected, but
+   without `expandable_segments`, Qwen does not fit.
+
+The fixes:
+
+- [`vllm_serve_warm.py`](vllm_serve_warm.py) (`vllm-serve-warm` in the image, used by
+  [`docker-compose.yml`](docker-compose.yml)) runs the first start of a configuration twice: a temporary server compiles
+  the kernels, and its leaked memory is freed with it. For Qwen, the log says that this server failed: it runs out of
+  memory after the kernels have been compiled, which is fine.
+- [`vram_guard.c`](vram_guard.c) (preloaded) refuses allocations that would leave less than 48 MiB (`VRAM_GUARD_MIB`) by
+  the driver's count, so that a full GPU causes an out-of-memory error instead of wrong answers.
+- Qwen's embedding is in RAM (`cpu-offload-params`, as for Gemma), as it had only ~65 MiB of headroom: -0.6 GiB of VRAM
+  at the same speed. The context could be larger now, which has not been tried.
+
+| | First start | Second start | Chat | Prompt of the full context | Peak VRAM |
+|---|---|---|---|---|---|
+| Qwen3.8-27B | 523 s | 76 s | 41.7 t/s | 125 t/s (32292 tokens) | 15681 MiB |
+| Gemma 4 26B-A4B | 362 s | 86 s | 171 t/s | 677 t/s (129500 tokens) | 15996 MiB |
+
+After the fix, all tensors of Qwen are the same as in the reference. Phai-A1 was not tested with it.
 
 ## Fixes in the image
 

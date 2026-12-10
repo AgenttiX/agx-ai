@@ -7,6 +7,8 @@ on:
       - "vllm-radeon-vii/vllm-gfx906.patch"
       - "vllm-radeon-vii/cpu-vision.patch"
       - "vllm-radeon-vii/kernels.patch"
+      - "vllm-radeon-vii/vram_guard.c"
+      - "vllm-radeon-vii/vllm_serve_warm.py"
       - "vllm-radeon-vii/agx_gfx906/**"
       - "vllm-radeon-vii/cpu_onednn.py"
       - "vllm-radeon-vii/cpu_vision_*.py"

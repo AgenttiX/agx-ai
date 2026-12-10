@@ -6,6 +6,10 @@ revision: mtp-int8
 served-model-name: Qwen/Qwen3.8-27B
 # gfx906 has no native bf16.
 dtype: float16
+# The embedding (0.6 GiB in int4) in pinned RAM: the GPU reads only the rows of the current tokens over PCIe. Without it,
+# only ~65 MiB of the VRAM were left, too close to the limit of vram_guard.c (README.md).
+cpu-offload-gb: 1
+cpu-offload-params: [embed_tokens]
 # Images and videos with the vision tower on the CPU (GEMMA4_VISION_DEVICE and QWEN38_VISION_DEVICE in
 # docker-compose.yml, cpu_vision_*.py), which takes no VRAM. Up to 64 images per request, as agent sessions collect
 # screenshots, and 1 video. No encoder profiling, which would take minutes on the CPU.
@@ -19,7 +23,7 @@ media-io-kwargs: {"video": {"max_frames": 64}}
 # The rotary embedding cache is allocated for max_position_embeddings (262144 tokens); limiting it to the context frees
 # 0.11 GiB for the KV cache, ~3k tokens.
 hf-overrides: {"text_config": {"max_position_embeddings": 33792}}
-# The maximum with the KV cache below. Peak 16285 MiB of 16368 in the stress test (a 32300-token prompt).
+# The maximum with the KV cache below. Peak 15681 MiB of 16368 with a 32292-token prompt.
 max-model-len: 33792
 # Set explicitly instead of gpu-memory-utilization, whose profiling leaves ~0.8 GiB unused on this GPU.
 # 0.32 GiB of it is the recurrent state of the 48 Gated DeltaNet layers, the rest ~33 KiB per token.

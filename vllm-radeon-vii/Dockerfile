@@ -47,3 +47,15 @@ RUN patch -p1 -d /opt/vllm-venv/lib/python3.12/site-packages/vllm < /tmp/kernels
     && sed -i 's/cache_size = 256 \* 1024 \* 1024/cache_size = 32 * 1024 * 1024/' \
         /opt/vllm-venv/lib/python3.12/site-packages/triton/backends/amd/driver.py \
     && grep -q 'cache_size = 32 \* 1024 \* 1024' /opt/vllm-venv/lib/python3.12/site-packages/triton/backends/amd/driver.py
+
+# The driver wipes mapped memory (expandable_segments) when the VRAM is almost full, e.g. while Triton's autotuner runs at
+# the first start: vram_guard.c refuses the last 48 MiB (VRAM_GUARD_MIB).
+COPY vram_guard.c /tmp/vram_guard.c
+RUN gcc -O2 -Wall -shared -fPIC -D__HIP_PLATFORM_AMD__ -I/opt/rocm/include -o /usr/local/lib/libvram_guard.so \
+        /tmp/vram_guard.c -ldl \
+    && rm /tmp/vram_guard.c
+ENV LD_PRELOAD=/usr/local/lib/libvram_guard.so
+
+# The first start of a configuration compiles the kernels in a process of its own (README.md), once per image build.
+COPY --chmod=755 vllm_serve_warm.py /usr/local/bin/vllm-serve-warm
+RUN date +%s%N > /usr/local/share/agx-build-id
