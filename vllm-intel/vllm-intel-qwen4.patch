@@ -502,3 +502,46 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
      use_per_token_head_scales = kv_quant_mode in (
          KVQuantMode.INT8_PER_TOKEN_HEAD,
          KVQuantMode.FP8_PER_TOKEN_HEAD,
+diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
+--- a/v1/worker/gpu/async_utils.py	2026-12-10 02:25:20.168315756 +0200
++++ b/v1/worker/gpu/async_utils.py	2026-12-10 02:25:20.170114108 +0200
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import contextlib
++import os
+ from collections.abc import Callable, Generator
+ from dataclasses import dataclass, field
+ from typing import TYPE_CHECKING
+@@ -147,7 +148,8 @@
+             self._has_fault_gpu = get_ep_all2all_manager().query_fault()
+ 
+         with stream(copy_stream, main_stream):
+-            copy_stream.wait_stream(main_stream)
++            if copy_stream != main_stream:
++                copy_stream.wait_stream(main_stream)
+ 
+             self.sampled_token_ids = async_copy_to_np(sampler_output.sampled_token_ids)
+             self.logprobs_tensors: LogprobsTensors | None = None
+@@ -272,7 +274,8 @@
+         self.copy_event = torch.Event(blocking=True)
+ 
+         with stream(copy_stream, main_stream):
+-            copy_stream.wait_stream(main_stream)
++            if copy_stream != main_stream:
++                copy_stream.wait_stream(main_stream)
+             if isinstance(self.pooler_output, torch.Tensor) and all(finished_mask):
+                 self.pooler_output_cpu: PoolerOutput = self.pooler_output.to(
+                     "cpu", non_blocking=True
+@@ -315,6 +318,11 @@
+     It must only carry copies: compute anything it copies on the producer stream
+     first (see `conf_compute_utils.new_external_d2h_stream()`).
+     """
++    # agx-ai: on XPU, the copies stay on the main stream. With a second SYCL queue and Level Zero's batched command
++    # lists, the GPU hung at random at the barrier between the two queues, mostly with MTP
++    # (../vllm-l14/README.md#mtp-1). AGX_XPU_COPY_STREAM=1 restores the second queue.
++    if current_platform.is_xpu() and os.environ.get("AGX_XPU_COPY_STREAM", "0") != "1":
++        return torch.accelerator.current_stream(device)
+     if not current_platform.is_confidential_compute():
+         return torch.Stream(device)
+     from vllm.v1.conf_compute_utils import new_external_d2h_stream
