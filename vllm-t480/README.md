@@ -1203,6 +1203,21 @@ gain left, but what matters is how the two share the cooling. Measured with
   integer work, alternating between full load and idle, gave no errors in 1.9 million checks, and the kernel logged no
   hardware errors in 4.5 h. That does not prove that it is stable on every chip or at every temperature: if a machine
   check appears, set the offsets to 0.
+- **-90 mV on the core and the cache is not faster** (the other offsets still at -80 mV, the same server process): no
+  errors in the same check (2.0 million) or in 5 h with the benchmarks, but also no gain. The first short run matched
+  -80 mV, the second and the long contexts were 2-8 % slower in nearly all tests, at lower clocks and the same
+  temperatures, probably as the laptop or the room was warmer (the -80 mV runs were at night). So -80 mV stays, with more
+  margin to the -100 mV that crashed:
+
+  | | -80 mV | -90 mV |
+  |---|---|---|
+  | Generation (256 tokens) | 14.1 t/s | 14.0 / 14.1 t/s |
+  | Chat | 12.4 t/s | 12.4 / 11.7 t/s |
+  | After 6.4k / 32k / 100k tokens | 11.2 / 10.8 / 10.3 t/s | 11.2 and 10.3 / 10.2 / 9.8 t/s |
+  | Edits | 11.1 t/s | 11.1 / 10.8 t/s |
+  | Prompts at 6.4k / 32k / 100k tokens | 80.6 / 80.3 / 76.4 t/s | 80.3 and 74.4 / 77.7 / 75.0 t/s |
+  | 129.5k-token prompt | 78.4 t/s | 73.6 t/s |
+
 - **Quality** at -80 mV (`quality_http.py --tests retrieval`): 42/44 (32/32, 10/12) and 40/44 (32/32, 8/12) in two runs,
   mean KLD 0.018, 99 % KLD 0.56 against the configuration of 2026-12-07, within the noise floor (0.017-0.018 and 1.21).
 
