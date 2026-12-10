@@ -9,7 +9,7 @@ of the generic image ([`../vllm`](../vllm/README.md)), for Qwen4-35B-A3B
 
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| `qwen/qwen4-35b-a3b`: Qwen4-35B-A3B, processreap's GPTQ int4 regrouped to group 32 for the dp4a kernels, int4 lm_head, embedding and hyper-connections, PLE table read from the disk, experts and **KV cache in RAM**, FP8 KV cache, no MTP | **131072** | 1828 MiB peak (1867 MiB the whole GPU) | 21.1 GiB (~19 GiB of it pinned: the experts, the embedding and the 1.58 GiB KV cache; the rest mostly the page cache of the 41 GB PLE file) | chat **11.9-12.9 t/s**, 14.1 t/s (generation test), 11.2 / 10.8 / 10.3 t/s at 6.4k / 32k / 100k tokens, edits 11.1 t/s | **80 t/s** (6.4k-32k), 76-78 t/s (100k-129.5k: 28 min) | With the CPU limited to 72 °C and undervolted ([below](#the-cpus-temperature-limit-and-undervolt-2026-12-10)); without that chat 10.4-11.2 t/s, prompts 79-83 t/s. Decode: the experts and the QSA attention on the CPU ([below](#qsa-decode-attention-on-the-cpu-2026-12-07)), a GPU copy of the Gated DeltaNet states ([below](#the-gated-deltanet-states-on-the-gpu-2026-12-06)); prefill: the experts copied over PCIe, the QSA attention and its indexer on CUDA cores over GPU copies of the KV pages and keys ([below](#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06), [below](#where-the-time-goes-now-2026-12-07)), 2048-token chunks. The KV cache in pinned RAM (`kv_cache_host`, [below](#context-in-ram-2026-12-06)): 16 times the context of the KV cache on the GPU at the same chat speed. Needs `v0.34.patch` of 2026-12-06 and `triton-pascal.patch` ([below](#qwen4-35b-a3b)). The int4 hyper-connections cost a little quality (mean KLD 1.4 times the noise floor, [below](#quality-1)). **Generates 1.85 times and processes prompts 1.35 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen4-35b-a3b-2026-12-05): chat 5.7-5.9 t/s, prompts 60 t/s; both before the CPU's new temperature limit, with which llama.cpp has not been measured) **with 3 times the context** (41984 tokens) |
+| `qwen/qwen4-35b-a3b`: Qwen4-35B-A3B, processreap's GPTQ int4 regrouped to group 32 for the dp4a kernels, int4 lm_head, embedding and hyper-connections, PLE table read from the disk, experts and **KV cache in RAM**, FP8 KV cache, no MTP | **131072** | 1828 MiB peak (1867 MiB the whole GPU) | 21.1 GiB (~19 GiB of it pinned: the experts, the embedding and the 1.58 GiB KV cache; the rest mostly the page cache of the 41 GB PLE file) | chat **11.9-12.9 t/s**, 14.1 t/s (generation test), 11.2 / 10.8 / 10.3 t/s at 6.4k / 32k / 100k tokens, edits 11.1 t/s | **80 t/s** (6.4k-32k), 76-78 t/s (100k-129.5k: 28 min) | With the CPU limited to 72 °C and undervolted ([below](#the-cpus-temperature-limit-and-undervolt-2026-12-10)); without that chat 10.4-11.2 t/s, prompts 79-83 t/s. These runs started on a cool laptop; after a warm-up, chat runs at 10.6-10.9 t/s with the firmware's fan control and at 11.4-11.7 t/s at fan level 7 ([below](#the-fan-2026-12-10)). Decode: the experts and the QSA attention on the CPU ([below](#qsa-decode-attention-on-the-cpu-2026-12-07)), a GPU copy of the Gated DeltaNet states ([below](#the-gated-deltanet-states-on-the-gpu-2026-12-06)); prefill: the experts copied over PCIe, the QSA attention and its indexer on CUDA cores over GPU copies of the KV pages and keys ([below](#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06), [below](#where-the-time-goes-now-2026-12-07)), 2048-token chunks. The KV cache in pinned RAM (`kv_cache_host`, [below](#context-in-ram-2026-12-06)): 16 times the context of the KV cache on the GPU at the same chat speed. Needs `v0.34.patch` of 2026-12-06 and `triton-pascal.patch` ([below](#qwen4-35b-a3b)). The int4 hyper-connections cost a little quality (mean KLD 1.4 times the noise floor, [below](#quality-1)). **Generates 1.85 times and processes prompts 1.35 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen4-35b-a3b-2026-12-05): chat 5.7-5.9 t/s, prompts 60 t/s; both before the CPU's new temperature limit, with which llama.cpp has not been measured) **with 3 times the context** (41984 tokens) |
 | `google/gemma-4-26b-a4b-qat`: Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 16384 | 1941 MiB peak (whole GPU) | 16.1 GiB (12.4 GiB of it the pinned experts and embedding) + 4 GiB of CPU KV cache | **11.1 t/s** (generation test), chat **10.1 t/s**, 8.6-8.8 t/s at 6.4k tokens | 78.3 t/s (4k-token prompt), 72.2 t/s (6.4k), 64.8 t/s (14.8k) | Decode: the experts on the CPU (4 threads); prefill: the experts copied to the GPU over PCIe. A conversation evicted from the GPU comes back from RAM in 2.4 s instead of 84 s (6k tokens). Text only; images (~42 s each, +6.7 GiB of RAM) and async scheduling (+2-4 %, 9216 tokens) as [alternatives](#images-2026-12-03). **Generates 1.5-1.9 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md): 7.4 t/s, chat 5.4 t/s), which processes 4k-token prompts ~6 % faster (83 t/s) and holds 26624 tokens |
 | `google/gemma-4-e2b-qat`: Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill of the KV-shared layers | 65536 | 1923 MiB peak | 9.4 GiB (2.7 GiB of it the pinned embeddings, 3.5 GiB the vision and audio towers on the CPU) + 2 GiB of CPU KV cache | chat **34.0-35.2 t/s**, **27.3-28.2 / 21.2-21.7 / 16.3-16.6 t/s** at 6.4k / 16k / 32k tokens | **658-720 t/s (4k), 578-619 t/s (6.4k), 399-422 t/s (16k), 271 t/s (32k), 164 t/s (64k)** | The KV-shared layers skip the prompt tokens ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02)). Images (10.6 s for 1280x960), audio and video with the vision and audio towers on the CPU ([below](#images-audio-and-video-2026-12-02)). A conversation evicted from the GPU comes back from RAM in 0.7 s instead of 62 s (12k tokens). MTP 1 or 3 [as alternatives](#draft-tokens-2026-12-03) (MTP 3: edits +14 %). Prompt processing as fast as llama.cpp (658 t/s at 4k, 344 at 16k), which holds 32768 tokens; vLLM generates 15-30 % faster (llama.cpp with MTP: chat 26.6 t/s, 22.7 / 19.0 t/s at 6.4k / 16k), [below](#vllm-or-llamacpp) |
 | `qwen/qwen3.6-35b-a3b`: Qwen3.6-35B-A3B, int4 (group 32) from BF16 for the dp4a kernels, experts in RAM, no MTP (the checkpoint deleted on 2026-12-05, superseded by Qwen4) | 35840 | 1943 MiB peak | 21.3 GB (17.4 GiB of it the pinned experts and embedding) + 2 GiB of CPU KV cache | chat **12.2-13.1 t/s**, 11.0-11.4 / 9.9-10.3 t/s at 6.4k / 14k tokens | 93-94 t/s (6.4k), 83 t/s (14k), 63 t/s (34k) | Decode: the experts on the CPU; prefill: the experts copied over PCIe, the Gated DeltaNet layers with the recurrent kernel of `v0.34.patch`. A conversation evicted from the GPU comes back from RAM in 8.7 s instead of 68 s (8k tokens). **Generates 1.8 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen36-35b-a3b-2026-12-01): chat 7.2 t/s), processes prompts about as fast, and holds 46 % more tokens (35840 with 1088-token prefill chunks; 26624 or 16384 with faster prompts, [below](#a-smaller-activation-peak-and-1088-token-chunks-2026-12-03)) |
@@ -1206,7 +1206,8 @@ gain left, but what matters is how the two share the cooling. Measured with
 - **-90 mV on the core and the cache is not faster** (the other offsets still at -80 mV, the same server process): no
   errors in the same check (2.0 million) or in 5 h with the benchmarks, but also no gain. The first short run matched
   -80 mV, the second and the long contexts were 2-8 % slower in nearly all tests, at lower clocks and the same
-  temperatures, probably as the laptop or the room was warmer (the -80 mV runs were at night). It is used
+  temperatures, probably as the laptop was warmer ([the next section](#the-fan-2026-12-10) shows how much that matters).
+  It is used
   since 2026-12-10, as a lower voltage should need less energy for the same work (not measured); if the laptop crashes, -80
   mV has more margin to the -100 mV that crashed:
 
@@ -1241,6 +1242,42 @@ ANALOGIO: 0
 
 Not measured: trip points between 72 and 85 °C or below 72 °C, other power limits at 72 °C, and 72 °C without the
 undervolt.
+
+### The fan (2026-12-10)
+
+Under load, both chips sit at their temperature limits (CPU 72 °C, GPU 69-70 °C), so more cooling gives higher clocks.
+The firmware controls the fan, and it stays at ~3600 rpm, below its fastest regular level (7) and well below its maximum.
+Neither throttled nor TLP controls it on this laptop. Measured with the settings above after a warm-up of 10 minutes, in
+the order automatic, 7, full speed, full speed, 7, automatic (both runs of each level are given):
+
+| Fan level | Automatic (the firmware) | **7** | `full-speed` |
+|---|---|---|---|
+| Fan | 3590 / 3570 rpm | 3990 / 3980 rpm | 4920 / 4930 rpm |
+| Chat | 10.9 / 10.6 t/s | 11.7 / 11.4 t/s (**+7 %**) | 12.2 / 12.4 t/s (+14 %) |
+| After 6.4k tokens | 9.9 / 9.9 t/s | 11.0 / 11.0 t/s (**+11 %**) | 11.2 / 11.7 t/s (+16 %) |
+| 6.4k-token prompt | 76.8 / 72.1 t/s | 82.0 / 81.2 t/s (**+10 %**) | 91.4 / 91.5 t/s (+23 %) |
+| GPU clock (mean) | 1138 / 998 MHz | 1213 / 1175 MHz | 1348 / 1375 MHz |
+| CPU clock (mean) | 2.03 / 2.00 GHz | 2.05 / 2.05 GHz | 2.17 / 2.17 GHz |
+
+- **Level 7 for everyday use.** `full-speed` is faster still, but it runs the fan outside its specification and wears
+  it (`man thinkfan.conf`).
+- **Compare runs only on a warm laptop.** The warm-up itself, on a laptop that had been idle and with the fan on automatic,
+  reached 12.6 t/s in chat, 11.1 t/s after 6.4k tokens and 87 t/s for the prompt; 10 minutes later, the same settings gave 10.9,
+  9.9 and 77 t/s. The short runs of the previous section started on a cooler laptop too (GPU at 1440-1500 MHz in
+  their first four minutes, 1050-1220 MHz here), so their 12.4 t/s in chat is not what a long session gets.
+
+[thinkfan.yaml](thinkfan.yaml) sets level 7 when the CPU package reaches 70 °C and returns the fan to the firmware below 62 °C.
+Checked with thinkfan 2.0.0 and simulated temperatures. To use it:
+
+```bash
+sudo apt install thinkfan
+echo "options thinkpad_acpi fan_control=1" | sudo tee /etc/modprobe.d/thinkfan.conf
+sudo modprobe -r thinkpad_acpi && sudo modprobe thinkpad_acpi  # or reboot
+sudo install -m 644 vllm-t480/thinkfan.yaml /etc/thinkfan.yaml
+sudo systemctl enable --now thinkfan
+```
+
+Not measured: the fan levels with long contexts (32k-129.5k tokens), and a higher trip point with a faster fan.
 
 ## The Intel iGPU (not used)
 

@@ -1034,6 +1034,11 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   the GPU's clock and `clocks_event_reasons.active` during a benchmark: its temperature alone looked normal. An undervolt
   of 100 mV crashed the laptop twice, late in a benchmark, so check one with a long run that alternates between load and idle. See
   [`../vllm-t480/README.md`](../vllm-t480/README.md#the-cpus-temperature-limit-and-undervolt-2026-12-10).
+- **Laptops: check that the fan runs at its fastest regular level** (T480, 2026-12-10). The firmware left it at 3600 rpm
+  with both chips at their temperature limits. Level 7 (4000 rpm, set with thinkfan) gave chat +7 % and prompts +10 %, full speed
+  (4900 rpm, outside the fan's specification) +14 % and +23 %. Warm the laptop up for ~10 minutes before each
+  comparison: a cool one was 12-16 % faster with the same settings. See
+  [`../vllm-t480/README.md`](../vllm-t480/README.md#the-fan-2026-12-10).
 - Temperatures: `bench_http` records the min, mean and max of the GPUs' (with their memory) and the CPU's sensors
   (`agx_ai/benchmark/temps.py`). The RTX 3090's GDDR6X reached 98 °C in Flash-Next decode benchmarks and 108 °C
   with a 260k-token prefill (it throttles at ~110 °C; the core ~80 °C, the Radeon VII at most 46 °C); its power profiles and those of the Radeon VII are in
