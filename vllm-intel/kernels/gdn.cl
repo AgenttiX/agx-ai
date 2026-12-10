@@ -28,6 +28,12 @@
 // conv outputs are shared through local memory. This saves vLLM's Triton conv kernel, one launch per layer and step
 // (each kernel costs ~40 us of GPU time on this iGPU even when it has no work, see xpu_gdn.py).
 //
+// With -DSPEC (speculative decoding: the last accepted token and the drafts of each sequence), each sequence has a
+// cache line per token, state_idx[n, t] (stride sidt): the state is read from the line of the last accepted token of
+// the previous step, num_acc[n] - 1, and the state after token t is written to line t, so that rejected drafts are
+// rolled back by reading another line in the next step. FLA's Triton kernel took 22 ms per step of 3 tokens for the
+// 30 layers of Qwen4-35B-A3B.
+//
 // The state is read from and written back to vLLM's SSM state cache in place: the cache line state_idx[n] of
 // sequence n ([lines, HV, V, K], FP16, or FP32 with -DSTATE_F32), or zeros where has_init[n] is 0 (if given).
 // Sequences with state_idx[n] <= 0 (vLLM's null block or padding) get zero outputs and keep no state.
@@ -85,6 +91,9 @@ __kernel void gdn_rec(const __global io_t* restrict x, int sx, const __global io
                       const __global float* restrict dt_bias, __global io_t* restrict o, __global state_t* state, int sline,
                       const __global int* restrict cu, const __global int* restrict state_idx, int sidx,
                       const __global uchar* restrict has_init, int H, int HV, float scale
+#ifdef SPEC
+                      , const __global int* restrict num_acc, int sidt
+#endif
 #ifdef CONV
                       , const __global io_t* restrict conv_w, const __global io_t* restrict conv_b,
                       __global io_t* conv_state, int cs_line, int cs_dim, int cs_tap
@@ -98,12 +107,17 @@ __kernel void gdn_rec(const __global io_t* restrict x, int sx, const __global io
   const int n = get_global_id(1);
   const int bos = cu[n];
   const int eos = cu[n + 1];
+#ifdef SPEC
+  const int line = state_idx[n * sidx + max(num_acc[n] - 1, 0) * sidt];
+#else
   const int line = state_idx[n * sidx];
+#endif
   if (line <= 0) {
     for (int t = bos; t < eos; ++t) o[((size_t)t * HV + hv) * V + col] = (io_t)0;
     return;
   }
-  __global state_t* sp = state + (size_t)line * sline + ((size_t)hv * V + col) * K;
+  __global state_t* s0 = state + ((size_t)hv * V + col) * K;
+  __global state_t* sp = s0 + (size_t)line * sline;
   float S[K];
   if (has_init == 0 || has_init[n]) {
 #pragma unroll
@@ -233,10 +247,23 @@ __kernel void gdn_rec(const __global io_t* restrict x, int sx, const __global io
       for (int m = 0; m < i; ++m) acc[m] += acc[m + i];
     }
     o[((size_t)t * HV + hv) * V + col] = TOIO(c * acc[0]);
+#ifdef SPEC
+    const int lt = state_idx[n * sidx + (t - bos) * sidt];
+    if (lt > 0) {
+      __global state_t* st = s0 + (size_t)lt * sline;
+#pragma unroll
+      for (int i = 0; i < K; i += 8) {
+        const float8 s = c * (float8)(S[i], S[i + 1], S[i + 2], S[i + 3], S[i + 4], S[i + 5], S[i + 6], S[i + 7]);
+        STORE8(s, st + i);
+      }
+    }
+#endif
   }
+#ifndef SPEC
 #pragma unroll
   for (int i = 0; i < K; i += 8) {
     const float8 s = c * (float8)(S[i], S[i + 1], S[i + 2], S[i + 3], S[i + 4], S[i + 5], S[i + 6], S[i + 7]);
     STORE8(s, sp + i);
   }
+#endif
 }

@@ -7,8 +7,10 @@ compiles to slow FMA loops there, and the SYCL GDN op of vllm-xpu-kernels is not
 recurrence token by token in FP32 registers, for prefill and decoding alike, with the L2 norms of q and k and the
 gating fused, and the SSM state read from and written to vLLM's state cache in place. The causal conv1d stays
 vLLM's Triton kernel in prefill; in decoding, gdn.cl fuses its update (VLLM_XPU_OCL_GDN_FUSE_CONV=1, the
-default). Enabled with VLLM_XPU_OCL_GDN=1 (the default on XPU in this image); unsupported cases (speculative
-decoding, other head sizes or dtypes) fall back to the Triton path of QwenGatedDeltaNetAttention._forward_core().
+default). With -DSPEC, it also decodes sequences with drafted tokens (MTP), writing the state after each token to
+its own slot. Enabled with VLLM_XPU_OCL_GDN=1 (the default on XPU in this image); unsupported cases (such
+sequences in a batch with others, other head sizes or dtypes) fall back to the Triton path of
+QwenGatedDeltaNetAttention._forward_core().
 The activations are FP16 (Qwen3.5/3.6 here) or BF16 (Qwen4, gdn.cl built with -DBF16); the state FP16 or FP32.
 """
 
@@ -36,7 +38,10 @@ IO_DTYPES = (torch.float16, torch.bfloat16)
 
 def supported(mixed_qkv: torch.Tensor, ssm_state: torch.Tensor, head_k_dim: int, head_v_dim: int,
               spec: bool, beta_scale: float = 1.0) -> bool:
-    """Whether gdn.cl supports this layer and batch (beta_scale: 2 for models with negative eigenvalues)."""
+    """Whether gdn.cl supports this layer and batch.
+
+    spec: a batch with both speculative and other sequences; beta_scale: 2 for models with negative eigenvalues.
+    """
     ok = (ENABLED and not spec and mixed_qkv.device.type == "xpu" and mixed_qkv.dtype in IO_DTYPES
           and beta_scale == 1.0 and head_k_dim == HEAD and head_v_dim == HEAD
           and ssm_state.dtype in (torch.float16, torch.float32)
@@ -51,9 +56,10 @@ def supported(mixed_qkv: torch.Tensor, ssm_state: torch.Tensor, head_k_dim: int,
     return ok
 
 
-def _opts(x: torch.Tensor, state: torch.Tensor, wgc: int = 0) -> str:
+def _opts(x: torch.Tensor, state: torch.Tensor, wgc: int = 0, spec: bool = False) -> str:
     return ("-cl-intel-256-GRF-per-thread" + (" -DSTATE_F32" if state.dtype == torch.float32 else "")
-            + (" -DBF16" if x.dtype == torch.bfloat16 else "") + (f" -DCONV -DWGC={wgc}" if wgc else ""))
+            + (" -DBF16" if x.dtype == torch.bfloat16 else "") + (f" -DCONV -DWGC={wgc}" if wgc else "")
+            + (" -DSPEC" if spec else ""))
 
 
 def conv_fusable(layer: Any, conv_state: torch.Tensor, num_k_heads: int, num_v_heads: int,
@@ -69,12 +75,15 @@ def conv_fusable(layer: Any, conv_state: torch.Tensor, num_k_heads: int, num_v_h
 def recurrence(x: torch.Tensor, a: torch.Tensor, b: torch.Tensor, A_log: torch.Tensor, dt_bias: torch.Tensor,
                out: torch.Tensor, state: torch.Tensor, cu_seqlens: torch.Tensor, state_idx: torch.Tensor,
                has_init: torch.Tensor | None, num_k_heads: int, scale: float, num_seqs: int,
-               conv: tuple[torch.Tensor, torch.Tensor | None, torch.Tensor] | None = None) -> None:
+               conv: tuple[torch.Tensor, torch.Tensor | None, torch.Tensor] | None = None,
+               num_accepted: torch.Tensor | None = None) -> None:
     """The gated delta rule over the varlen batch: out [T, HV, V] and the state lines of the sequences in place.
 
     x: [T, 2 H K + HV V] fp16 or bf16 (the conv1d output), a, b, out: the same dtype, A_log, dt_bias: [HV] fp32,
     state: [lines, HV, V, K] (strided lines: vLLM keeps the conv state in the same blocks), cu_seqlens: [num_seqs + 1]
     int32, state_idx: [num_seqs] int32, has_init: [num_seqs] bool or None (all sequences continue their state).
+    With num_accepted ([num_seqs] int32; speculative decoding), state_idx is [num_seqs, tokens]: the sequence continues
+    from line num_accepted - 1 and writes the state after each token to the token's line.
     """
     hv = a.shape[1]
     assert x.stride(1) == 1, x.stride()
@@ -89,11 +98,17 @@ def recurrence(x: torch.Tensor, a: torch.Tensor, b: torch.Tensor, A_log: torch.T
     args = [x, x.stride(0), a, a.stride(0), b, b.stride(0), A_log, dt_bias, out, state, state.stride(0), cu_seqlens,
             state_idx, state_idx.stride(0), has_init, num_k_heads, hv, float(scale)]
     wg = WG
+    if num_accepted is not None:
+        assert conv is None
+        assert num_accepted.dtype == torch.int32, num_accepted.dtype
+        assert state_idx.dim() == 2, state_idx.shape
+        args += [num_accepted, state_idx.stride(1)]
     if conv is not None:
         w, bias, cs = conv
         wg = hv // num_k_heads * HEAD  # a work-group per key head
         args += [w, bias, cs, *cs.stride()]
-    ocl.launch(ocl.kernel("gdn.cl", "gdn_rec", _opts(x, state, wg if conv is not None else 0)),
+    ocl.launch(ocl.kernel("gdn.cl", "gdn_rec", _opts(x, state, wg if conv is not None else 0,
+                                                    num_accepted is not None)),
                [hv * HEAD, num_seqs], [wg, 1], args)
 
 
@@ -109,13 +124,24 @@ def _params(layer: Any) -> tuple[torch.Tensor, torch.Tensor]:
 def forward_core(layer: Any, mixed_qkv: torch.Tensor, b: torch.Tensor, a: torch.Tensor, core_attn_out: torch.Tensor,
                  attn_metadata: Any, conv_state: torch.Tensor, ssm_state: torch.Tensor,
                  causal_conv1d_fn: Any, causal_conv1d_update: Any) -> None:
-    """QwenGatedDeltaNetAttention._forward_core() without speculative decoding: conv1d (Triton) and gdn.cl."""
+    """QwenGatedDeltaNetAttention._forward_core(): conv1d (Triton, or fused when decoding) and gdn.cl."""
     md = attn_metadata
     n_tok = md.num_actual_tokens
     mixed_qkv = mixed_qkv[:n_tok]
     a = a[:n_tok]
     b = b[:n_tok]
     conv_w = layer.conv1d.weight.view(layer.conv1d.weight.size(0), layer.conv1d.weight.size(2))
+    if md.spec_sequence_masks is not None:  # only speculative sequences (supported())
+        n = md.num_spec_decodes
+        idx, acc, cu = md.spec_state_indices_tensor, md.num_accepted_tokens, md.spec_query_start_loc
+        x = causal_conv1d_update(mixed_qkv, conv_state, conv_w, layer.conv1d.bias, layer.activation,
+                                 conv_state_indices=idx[:n, 0], num_accepted_tokens=acc, query_start_loc=cu,
+                                 max_query_len=idx.size(-1), validate_data=False)
+        A_log, dt_bias = _params(layer)
+        recurrence(x, a, b, A_log, dt_bias, core_attn_out[:n_tok], ssm_state, cu.to(torch.int32),
+                   idx.to(torch.int32), None, layer.num_k_heads // layer.tp_size, layer.head_k_dim**-0.5, n,
+                   num_accepted=acc.to(torch.int32))
+        return
     idx = md.non_spec_state_indices_tensor
     num_seqs = md.num_prefills + md.num_decodes
     if md.num_prefills > 0:

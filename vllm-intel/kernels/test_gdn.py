@@ -149,6 +149,32 @@ def check_conv_decode(dtype):
     assert e3 == 0, e3
 
 
+def check_spec(dtype):
+    """Speculative decoding (-DSPEC): the outputs and the state after each token, against runs of the plain kernel."""
+    torch.manual_seed(3)
+    lens, order, acc = [3, 2, 3], [[5, 4, 3], [1, 2, 6], [0, 0, 0]], [2, 1, 1]
+    x, a, b, A_log, dt_bias, state, cu = make(lens, dtype)
+    st = torch.empty_strided(state.shape, state.stride(), dtype=state.dtype, device=state.device).copy_(state)
+    o = torch.empty(x.shape[0], HV, V, device="xpu", dtype=IO)
+    idx = torch.tensor(order, dtype=torch.int32, device="xpu")
+    xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o, st, cu, idx, None, H, K**-0.5, 3,
+                       num_accepted=torch.tensor(acc, dtype=torch.int32, device="xpu"))
+    pos, written = cu.tolist(), set()
+    for n in range(2):
+        first = torch.tensor([order[n][acc[n] - 1]], dtype=torch.int32, device="xpu")
+        for t in range(lens[n]):
+            s = slice(pos[n], pos[n] + t + 1)
+            cut = torch.tensor([0, t + 1], dtype=torch.int32, device="xpu")
+            o_ref, st_ref = run(x[s], a[s], b[s], A_log, dt_bias, state, cut, first, None, K**-0.5)
+            assert torch.equal(o[s], o_ref), (n, t)
+            assert torch.equal(st[order[n][t]], st_ref[int(first)]), (n, t)
+            written.add(order[n][t])
+    untouched = [i for i in range(state.shape[0]) if i not in written]
+    assert torch.equal(st[untouched], state[untouched])
+    assert o[pos[2]:].abs().max().item() == 0
+    print("speculative decoding: outputs and states identical to the plain kernel", flush=True)
+
+
 def bench(f, n=10):
     """The best of 3 mean times of f() in seconds."""
     f()
@@ -173,6 +199,12 @@ def timing(dtype):
     dt = bench(lambda: xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o, state, cu, idx, None, H, K**-0.5, 1,
                                           (w, None, cs)), 20)
     print(f"timing T=1 with the fused conv1d: {dt * 1e3:.3f} ms per layer", flush=True)
+    x, a, b, A_log, dt_bias, state, cu = make([3], dtype)
+    o = torch.empty(3, HV, V, device="xpu", dtype=IO)
+    idx2, acc = (torch.tensor(v, dtype=torch.int32, device="xpu") for v in ([[1, 2, 3]], [3]))
+    dt = bench(lambda: xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o, state, cu, idx2, None, H, K**-0.5, 1,
+                                          num_accepted=acc), 20)
+    print(f"timing T=3, speculative: {dt * 1e3:.3f} ms per layer", flush=True)
     for lens in ([1], [512], [1516], [2048]):
         x, a, b, A_log, dt_bias, state, cu = make(lens, dtype)
         idx = torch.tensor([1], dtype=torch.int32, device="xpu")
@@ -203,6 +235,7 @@ def main():
         check("long prefill", [600], [1], [False], dtype)
     check_continuation(dtype)
     check_conv_decode(dtype)
+    check_spec(dtype)
     timing(dtype)
 
 

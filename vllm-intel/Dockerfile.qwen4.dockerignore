@@ -5,3 +5,4 @@
 !vllm-intel/vllm-intel-qwen4.patch
 !vllm-intel/kernels
 !vllm-intel/sycl_image_cache.c
+!vllm-rtx3090-qwen4/draft_vocab.txt

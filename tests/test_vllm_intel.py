@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+from pathlib import Path
 import sys
 import types
 from typing import Any
@@ -36,10 +37,12 @@ def intel(monkeypatch: pytest.MonkeyPatch) -> types.SimpleNamespace:
                  "vllm.model_executor.kernels.linear.mixed_precision.MPLinearKernel"):
         monkeypatch.setitem(sys.modules, name, _StubModule(name))
     sys.modules["vllm.logger"].init_logger = logging.getLogger  # type: ignore[attr-defined]
-    for name in ("agx_ai.vllm.intel.ocl", "agx_ai.vllm.intel.xpu_attn", "agx_ai.vllm.intel.xpu_w4a8"):
+    for name in ("agx_ai.vllm.intel.ocl", "agx_ai.vllm.intel.xpu_attn", "agx_ai.vllm.intel.xpu_w4a8",
+                 "agx_ai.vllm.intel.qwen4_draft_vocab"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     return types.SimpleNamespace(attn=importlib.import_module("agx_ai.vllm.intel.xpu_attn"),
-                                 w4a8=importlib.import_module("agx_ai.vllm.intel.xpu_w4a8"))
+                                 w4a8=importlib.import_module("agx_ai.vllm.intel.xpu_w4a8"),
+                                 draft=importlib.import_module("agx_ai.vllm.intel.qwen4_draft_vocab"))
 
 
 @pytest.mark.parametrize("kv_int8", [False, True])
@@ -128,3 +131,22 @@ def test_repack_q4_0(intel: types.SimpleNamespace) -> None:
     blocks = vals.reshape(n, k // 32, 32)
     assert torch.equal(b & 15, blocks[:, :, :16])
     assert torch.equal(b >> 4, blocks[:, :, 16:])
+
+
+def test_draft_vocab_ids(intel: types.SimpleNamespace, tmp_path: Path) -> None:
+    """The first N ids, sorted and without duplicates, and an even number of them; ids out of range are refused."""
+    path = tmp_path / "v.txt"
+    path.write_text("# comment\n9\n3\n3\n7\n1\n5\n", encoding="utf-8")
+    assert intel.draft.read_ids(str(path), 10) == [1, 3, 7, 9]  # 5 is dropped: an odd number
+    assert intel.draft.read_ids(f"{path}:2", 10) == [3, 9]
+    with pytest.raises(ValueError, match="out of range"):
+        intel.draft.read_ids(str(path), 9)
+
+
+def test_draft_head(intel: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The subset's logits are those of the whole lm_head, and the other tokens can never be drafted."""
+    monkeypatch.setattr(intel.draft.xpu_w4a8, "linear_impl", lambda x, wq, _: x @ wq.T)
+    w, x = torch.randn(10, 4), torch.randn(3, 4)
+    out = intel.draft.DraftHead([1, 4, 5, 8], w, w).logits(x)
+    assert torch.allclose(out[:, [1, 4, 5, 8]], (x @ w.T)[:, [1, 4, 5, 8]])
+    assert torch.isinf(out[:, [0, 2, 3, 6, 7, 9]]).all()

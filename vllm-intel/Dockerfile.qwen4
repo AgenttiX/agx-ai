@@ -18,6 +18,8 @@ ARG VLLM=/opt/venv/lib/python3.14/site-packages/vllm
 COPY vllm-intel/vllm-intel-qwen4.patch /tmp/
 RUN patch -p1 -d ${VLLM} < /tmp/vllm-intel-qwen4.patch && rm /tmp/vllm-intel-qwen4.patch
 COPY agx_ai/vllm/intel/*.py vllm-intel/kernels/ ${VLLM}/agx_intel/
+# The token ids that Qwen4's MTP drafts from, most frequent first (qwen4_draft_vocab.py).
+COPY vllm-rtx3090-qwen4/draft_vocab.txt ${VLLM}/agx_intel/
 COPY vllm-intel/sycl_image_cache.c /tmp/
 RUN gcc -O2 -Wall -shared -fPIC -o /usr/local/lib/libsycl_image_cache.so /tmp/sycl_image_cache.c -ldl -l:libzstd.so.1 \
     && rm /tmp/sycl_image_cache.c
@@ -33,3 +35,4 @@ ENV UR_L0_USE_IMMEDIATE_COMMANDLISTS=0 \
 # with all GPUs' binaries, 0.45 GiB with SYCL_IMAGE_CACHE_DEVICE=generic_ir (Meteor Lake, for which PyTorch has no
 # AOT binaries). SYCL_IMAGE_CACHE_DIR=0 turns it off.
 ENV LD_PRELOAD=/usr/local/lib/libsycl_image_cache.so
+ENV QWEN4_DRAFT_VOCAB=${VLLM}/agx_intel/draft_vocab.txt:49152

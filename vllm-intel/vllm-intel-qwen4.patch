@@ -95,7 +95,7 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
  
 +        # agx-ai patch (vllm-intel): the recurrence as OpenCL C on Intel GPUs
 +        # without XMX (VLLM_XPU_OCL_GDN, see agx_intel/xpu_gdn.py), for the cases
-+        # it supports (no speculative decoding); prefill and decodes in one call.
++        # it supports; prefill and decodes in one call, speculative batches alone.
 +        if current_platform.is_xpu():
 +            from vllm.agx_intel import xpu_gdn as agx_xpu_gdn
 +
@@ -105,7 +105,7 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
 +                ssm_state,
 +                self.head_k_dim,
 +                self.head_v_dim,
-+                attn_metadata.spec_sequence_masks is not None,
++                attn_metadata.spec_sequence_masks is not None and attn_metadata.num_prefills + attn_metadata.num_decodes > 0,
 +                self.beta_scale,
 +            ):
 +                return agx_xpu_gdn.forward_core(
@@ -545,3 +545,20 @@ diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
      if not current_platform.is_confidential_compute():
          return torch.Stream(device)
      from vllm.v1.conf_compute_utils import new_external_d2h_stream
+diff -ruN a/models/qwen4_exp/amd/mtp.py b/models/qwen4_exp/amd/mtp.py
+--- a/models/qwen4_exp/amd/mtp.py	2026-12-10 03:25:33.317682851 +0200
++++ b/models/qwen4_exp/amd/mtp.py	2026-12-10 03:25:33.427285445 +0200
+@@ -457,6 +457,13 @@
+     def compute_logits(
+         self, hidden_states: torch.Tensor, spec_step_idx: int = 0
+     ) -> torch.Tensor | None:
++        # agx-ai: on XPU, drafting from a part of the vocabulary (QWEN4_DRAFT_VOCAB, agx_intel/qwen4_draft_vocab.py).
++        if hidden_states.is_xpu:
++            from vllm.agx_intel.qwen4_draft_vocab import draft_logits
++
++            logits = draft_logits(self, hidden_states)
++            if logits is not None:
++                return logits
+         return self.logits_processor(self.lm_head, hidden_states)
+ 
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
