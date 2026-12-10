@@ -68,6 +68,8 @@ enable-prefix-caching: true
 # during long prompts than at first, and prompts another 4-6 % faster (16k 371 vs 350 t/s, 47k 312 vs 300 t/s).
 # Since 2026-12-04, vLLM's CPU kernel computes the last 25 % of the query tokens of the GPU's attention while the GPU
 # computes the rest (FRAME_VK_PIPELINE_ATTN_CPU_SHARE, 0 turns it off): 47k 332 vs 311 t/s, 16k 383 vs 372 t/s.
+# 15 % since 2026-12-10, when faster shaders made prompts 16-26 % faster (2048 tokens 557 vs 442 t/s, 16k 494 vs
+# 401 t/s, 40k 413-419 vs 346-350 t/s).
 kv-sharing-fast-prefill: true
 reasoning-parser: gemma4
 enable-auto-tool-choice: true

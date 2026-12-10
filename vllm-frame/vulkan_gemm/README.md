@@ -278,7 +278,8 @@ prompt 412 vs 396 t/s (one run each with 3 drafted tokens; generation unchanged)
 
 Peaks measured with tight loops of independent instructions: `smmla` ~123 GMAC/s per A720 and ~170 on the X4 (~660 on
 the 5 big cores), `sdot` half of that; the Adreno 750 ~6.0 TOPS of `dotPacked4x8EXT(int, uint)` (2 ops per MAC, a
-standalone Vulkan program, 32 dot products per loop iteration; 5.0 with 8).
+standalone Vulkan program, 32 dot products per loop iteration; 5.0 with 8; ~9.5 with the right registers, see
+[below](#the-gemm-shader-again-2026-12-10)).
 
 - **KleidiAI's int4 GEMM** (5-8 rows; 1-4 rows are bound by DRAM) reaches ~350 GMAC/s with the weights in the cache,
   ~53 % of the `smmla` peak. Per tile of 4 rows x 8 columns x 32 values its loop issues 32 `smmla` and ~50 other
@@ -303,8 +304,81 @@ standalone Vulkan program, 32 dot products per loop iteration; 5.0 with 8).
   TOPS (+11 %), without the per-group conversion and scaling slower (the compiler's register allocation), without the
   shared-memory reads of the activations +8 %, of the weights +0 %, of both 2.9-3.6 TOPS (+30-45 %): the loop is bound
   by the latency of the shared memory at the occupancy its ~130 registers of accumulators allow, not by bandwidth or
-  arithmetic. 8 x 8 outputs per thread (fewer reads) was slower (47.9 vs 42.7 ms with 128 x 64 tiles, 48.1 with
+  arithmetic. (Wrong, see [below](#the-gemm-shader-again-2026-12-10): it is bound by the number of shared-memory
+  loads, its extra instructions and register conflicts.) 8 x 8 outputs per thread (fewer reads) was slower (47.9 vs 42.7 ms with 128 x 64 tiles, 48.1 with
   64 x 128, 102 with 128 x 128).
+
+## The GEMM shader again (2026-12-10)
+
+The GEMM and both large attention passes take 24-36 % less GPU time, the GEMMs with bit-identical results. All times
+below are GPU timestamps at 903 MHz, which repeat within ±0.2 %, from [bench_shaders.py](bench_shaders.py) (new: it
+compiles shader variants, loads them into the extension through `FRAME_VK_SHADER_DIR` without rebuilding the image,
+compares their outputs, and counts what the compiled loop does with `--stats`).
+
+| 512 tokens, bf16 output | Before | Now | |
+|---|---|---|---|
+| gate + up (20480 x 2560) | 20.78 ms | 14.47 ms | -30 % |
+| down (2560 x 10240) | 11.76 ms | 7.51 ms | -36 % |
+| q, k, v (3072 x 2560) | 3.15 ms | 2.18 ms | -31 % |
+| o (2560 x 2048) | 2.30 ms | 1.54 ms | -33 % |
+| per-layer input gate (256 x 2560) | 0.41 ms | 0.28 ms | -32 % |
+| attention at 2k tokens (Q @ K^T, P @ V) | 9.06 ms (4.93, 3.80) | 6.89 ms (3.50, 3.07) | -24 % |
+| attention at 16k tokens | 78.0 ms (39.8, 37.6) | 57.3 ms (30.7, 25.9) | -27 % |
+| attention at 47k tokens | 208.7 ms (112.2, 94.8) | 154.8 ms (81.7, 71.4) | -26 % |
+
+P @ V alone is bit-identical too; Q @ K^T sums the softmax over 8 instead of 16 threads, so the attention differs by the
+rounding (3e-6 to 1e-5 relative RMS). The errors of [test_frame_vk.py](test_frame_vk.py) against exact products are
+the same to four digits. [compare_versions.py](compare_versions.py) (new) compares two
+builds of the extension at sizes that are not multiples of the tiles. In the server, prompts are 16-26 % faster with
+E4B ([../README.md](../README.md#faster-vulkan-shaders-2026-12-10)).
+
+**What limited the old shader.** Not the latency of the shared memory, as assumed on 2026-12-05. Per group of 32 k, its
+compiled loop (`IR3_SHADER_DEBUG=cs`) took 985 cycles to issue, only 512 of them dot products, and:
+
+- **Shared-memory loads.** A probe shader loads ~3.7 times per clock and core from shared memory, whether vec4s or
+  scalars, and whether all threads read the same address or 128 different ones, but only ~1.0 times if the threads of a
+  wave read scattered addresses. (Buffers through the texture path: ~2 vec4.) In an intermediate version, the
+  arithmetic took 61 cycles per workgroup and group (the same instructions run alone with Mesa's `computerator`) and
+  its 33 loads per thread 95 cycles: together the ~155 measured.
+- **Register conflicts.** `dp4acc` and `mad.f32` take ~3x as long if their three source registers are distinct and
+  have the same parity (measured with `computerator`: 64 `dp4acc` with r0.x, r0.y, r0.z 6.1 cycles, with r0.x, r0.z,
+  r1.x 19.9; any mix of even and odd, or a register used twice, is fast). Mesa's register allocation does not know
+  that. Two versions of the shader with the same schedule but other registers took 17.6 and 20.7 ms, which explains
+  why the results of some earlier tile experiments looked erratic.
+
+**What changed**, in the order of the steps (gate + up):
+
+| | Time |
+|---|---|
+| Before | 20.78 ms |
+| No sign extension of the int4 values (the nibble in the high half of a byte is 16 * w), whole uvec4s, no branches, one row at a time; but shared arrays ordered by address | 25.66 ms |
+| + the index over the threads last in the shared arrays, so that each load reads adjacent addresses | 19.88 ms |
+| + 8 x 8 instead of 16 x 4 outputs per thread (fewer loads per output) | 18.25 ms |
+| + the addresses in shared memory computed before the loop | 17.64 ms |
+| + the weights in shared memory in int4, expanded in the registers (25 instead of 33 loads) | 17.83 ms (251 conflicts) |
+| + the components of X swapped in pairs, so that fewer dot products have a register conflict | 15.52 ms (60 conflicts) |
+| + tiles of 64 x 128 instead of 128 x 64 | 14.47 ms |
+
+The attention passes got the same structure (the V and K layouts have the same form as the weights'): Q @ K^T with
+128 rows x 64 keys (64 rows: 85-88 ms instead of 81), P @ V with 64 x 128.
+
+**Not faster:**
+- 16 x 8, 8 x 12 or 4 x 16 outputs per thread: they spill registers (64-77 ms). 64 x 128, 128 x 128 and 64 x 64 tiles
+  are within 10 % of each other, 32 x 64 and 64 x 32 far slower (26-29 ms).
+- Loading the next group before the barrier instead of after it (17.9 vs 17.6 ms); all threads writing to shared memory
+  instead of a branch (18.5 vs 17.6 ms).
+- **No shared memory at all:** a wave of 128 threads whose threads have 4 outputs each and read their own weights, while
+  the activations of their 16 common rows are broadcast from the thread that loaded them (one `movs` per value, ~5x
+  cheaper than loading them from shared memory). Exact, but 19.7-20.5 ms: the compiler copies each broadcast value to an
+  ordinary register (~27 % more instructions with the broadcasts), and without the weight loads it would still take
+  14-16 ms. `FRAME_VK_GEMM_SUBGROUP` (the required subgroup size) remains for such experiments.
+- **A patched Turnip** whose register allocation puts vec4s at even registers: Q @ K^T without any conflict (75 before)
+  85 instead of 82 ms, P @ V with 19 instead of 121 70 instead of 71 ms, the GEMMs with more conflicts and 3 % slower.
+  Below ~75 conflicts per 512 dot products, other stalls hide them, so the image keeps the unpatched Mesa.
+
+The swap (`SWAP`) fits the registers that this Mesa version assigns to this code. After changing either, measure both
+values. The GEMM now reaches 3.7 TOPS. The peak is ~9.5 TOPS rather than the ~6 measured on 2026-12-05 (64 `dp4acc` of
+128 threads in 6.2 cycles on the whole GPU).
 
 ## Not tried
 

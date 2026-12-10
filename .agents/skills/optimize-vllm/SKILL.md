@@ -89,7 +89,8 @@ Stop when the remaining candidates are within the noise. Leave stable, measured 
 
 When the settings are exhausted and more speed has to come from the kernels themselves (profiling the decode step,
 replacing slow or fragmented kernels, drafting from part of the vocabulary, other kernel backends such as
-`linear-backend`), follow the [`optimize-vllm-kernel`](../optimize-vllm-kernel/SKILL.md) skill.
+`linear-backend`), follow the [`optimize-vllm-kernel-cuda`](../optimize-vllm-kernel-cuda/SKILL.md) skill (for
+the Vulkan shaders of `vllm-frame`: [`optimize-vllm-kernel-vulkan`](../optimize-vllm-kernel-vulkan/SKILL.md)).
 
 ## Finish
 

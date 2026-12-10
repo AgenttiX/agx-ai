@@ -48,7 +48,7 @@ These are the configurations that run the local LLMs.
   - [ThinkPad L14 Gen 5 iGPU or NPU: Gemma 4 E4B with OpenVINO](openvino-l14-e4b/README.md)
   - [Converter container for the NPU configurations](openvino-npu-convert/README.md)
 - [vLLM](https://vllm.ai/)
-  - [Optimizations tried in this repository](vllm/OPTIMIZATIONS.md) (Claude Code skills: `/optimize-vllm`, and `/optimize-vllm-kernel` for profiling and replacing kernels)
+  - [Optimizations tried in this repository](vllm/OPTIMIZATIONS.md) (Claude Code skills: `/optimize-vllm`, and `/optimize-vllm-kernel-cuda` and `/optimize-vllm-kernel-vulkan` for profiling and replacing kernels)
   - [AMD Radeon VII (16 GB): custom ROCm container](vllm-radeon-vii/README.md)
   - [NVIDIA RTX 3070 (8 GB)](vllm-rtx3070/README.md)
   - [NVIDIA RTX 3090 (24 GB)](vllm-rtx3090/README.md)

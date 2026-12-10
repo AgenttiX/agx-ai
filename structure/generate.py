@@ -42,13 +42,13 @@ def machines() -> list[Machine]:
     return [
         Machine("headset", 154, pub("Steam Frame"), [spec("Snapdragon 8 Gen 3, 16 GB RAM")],
                 # vllm-frame/README.md (vLLM v0.34.0 CPU image with vllm-cpu.patch; prompts on the Adreno 750
-                # through the Vulkan shaders of vllm-frame/vulkan_gemm, decode on the CPU, 2026-12-06): E4B and E2B
+                # through the Vulkan shaders of vllm-frame/vulkan_gemm, decode on the CPU, 2026-12-10): E4B and E2B
                 # with the MTP drafter (chat, as the generation test is not valid with MTP), Qwen4-35B-A3B with its
                 # experts read from the SSD (n-gram drafts: chat as well; 2026-12-09); 2048-token prompts
                 [
-                    (vllm, "Qwen4-35B-A3B", "7.4", "89"),
-                    (vllm, "Gemma 4 E4B QAT", "18.4", "428"),
-                    (vllm, "Gemma 4 E2B QAT", "28.2", "132")
+                    (vllm, "Qwen4-35B-A3B", "7.4", "91"),
+                    (vllm, "Gemma 4 E4B QAT", "19.5", "557"),
+                    (vllm, "Gemma 4 E2B QAT", "29.5", "1574")
                 ],
                 ["steam-frame.svg"],
                 [(vllm, "vLLM", "GPU (Vulkan) + CPU")]),

@@ -7,7 +7,7 @@ CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container]
 [Dockerfile](Dockerfile): vLLM's official arm64 CPU image (v0.34.0) with [vllm-cpu.patch](vllm-cpu.patch).
 The settings are in [config.yaml](config.yaml) (E4B), [config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)
 (E2B) and [config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml) (Qwen4-35B-A3B, with its own unit
-[vllm-qwen4.container](vllm-qwen4.container)). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06, 2026-12-07, 2026-12-08 and 2026-12-09.
+[vllm-qwen4.container](vllm-qwen4.container)). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06, 2026-12-07, 2026-12-08, 2026-12-09 and 2026-12-10.
 Since 2026-12-01, the matrix multiplications of prompts and the attention of their layers without a sliding window run
 on the GPU through Vulkan shaders of this repository ([vulkan_gemm](vulkan_gemm/README.md)); decoding stays on the
 CPU, with speculative decoding by Google's MTP drafter ([MTP](#speculative-decoding-with-the-mtp-drafter-2026-12-01)).
@@ -17,15 +17,18 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with up to 7 tokens (fewer when it is unsure; since 2026-12-05), vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 36.7 t/s (256 tokens), chat 18.3-18.4 t/s, edits 36.6-36.7 t/s, 15.3-15.4 t/s at 16k, 14.0 t/s at 32k and 12.3 t/s at 47k tokens of context (2026-12-06, up to 3 drafted tokens beyond 24k); with up to 3 drafted tokens 29.2-29.5 t/s, chat 18.3-18.6 t/s, edits 28.2-28.5 t/s, 14.2-14.3 t/s at 16k (on 2026-12-03's evening up to 31.2, 19.2, 30.4 and 16.2 t/s, and 17.6 t/s at 6.4k, 13.9 t/s at 40k) | 413-428 t/s (2048 tokens, GPU, fast prefill, pipelined); 392-394 t/s at 16k, 323 t/s for a 40k-token prompt (before 2026-12-04), 340-342 t/s for 47k (25 % of the GPU's attention on the CPU); an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
-| Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with up to 7 tokens (2 before 2026-12-05), vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 28.1-28.2 t/s, edits 54.5 t/s, 23.5-23.9 t/s at 8k (2026-12-06; up to 3 drafted tokens beyond 8k: 22.7-23.0 t/s at 16k, 19.7 t/s at 32k; with 2 drafted tokens 26.8-27.1, 36.6-37.2 and 21.7-22.1 t/s at 16k); with 2 drafted tokens on 2026-12-02: 21.5 t/s at 6.4k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 1251-1302 t/s (2048 tokens, pipelined since 2026-12-03); 1105-1118 t/s at 16k; before the pipelining 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
-| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 hyper-connections, the lm_head in int4 with the top 64 logits in int8), text only, adaptive n-gram drafts (up to 7; since 2026-12-09); the routed experts (18.4 GB) read from the SSD into a 4.3 GB cache (the uncached ones with a router weight below 0.15 skipped while decoding), the n-gram table (41 GB) and the embedding memory-mapped ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~8.3 GiB (the engine 7.8 GiB with the 4.3 GB expert cache, the API server 0.7 GiB; ~2-2.5 GiB `MemAvailable` left when idle, 1.3 GiB at the end of a 31k-token prompt) | 7.8 t/s, chat 7.4 t/s, **edits 12.9 t/s**, 6.7 / 6.4 t/s at 6.4k / 16k tokens of context (2026-12-09) | 88.7 t/s (2048 tokens), 80.8-83.1 t/s at 6.4-31k (the int4 projections on the GPU) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07), [BF16 matrix instructions and C++ kernels](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07), [n-gram reads and hyper-connections](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07), [SSD reads, lm_head and pipelined prompts](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08), [skipped experts and n-gram drafts](#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; 3-4x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 82-83/88 at 8-16k (79/88 on 2026-12-06, as vLLM with the same checkpoint on a GPU) |
+| Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with up to 7 tokens (fewer when it is unsure; since 2026-12-05), vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 36.7 t/s (256 tokens), chat 18.3-18.4 t/s, edits 36.6-36.7 t/s, 15.3-15.4 t/s at 16k, 14.0 t/s at 32k and 12.3 t/s at 47k tokens of context (2026-12-06, up to 3 drafted tokens beyond 24k); with up to 3 drafted tokens 29.2-29.5 t/s, chat 18.3-18.6 t/s, edits 28.2-28.5 t/s, 14.2-14.3 t/s at 16k (on 2026-12-03's evening up to 31.2, 19.2, 30.4 and 16.2 t/s, and 17.6 t/s at 6.4k, 13.9 t/s at 40k) | **556-560 t/s** (2048 tokens, GPU, fast prefill, pipelined; [faster shaders](#faster-vulkan-shaders-2026-12-10) since 2026-12-10); 487-498 t/s at 16k, 413-419 t/s at 40k; an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
+| Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with up to 7 tokens (2 before 2026-12-05), vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 28.1-28.2 t/s, edits 54.5 t/s, 23.5-23.9 t/s at 8k (2026-12-06; up to 3 drafted tokens beyond 8k: 22.7-23.0 t/s at 16k, 19.7 t/s at 32k; with 2 drafted tokens 26.8-27.1, 36.6-37.2 and 21.7-22.1 t/s at 16k); with 2 drafted tokens on 2026-12-02: 21.5 t/s at 6.4k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 1574-1617 t/s (2048 tokens; [faster shaders](#faster-vulkan-shaders-2026-12-10) since 2026-12-10); 1285-1349 t/s at 16k; before the pipelining of 2026-12-03 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
+| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 hyper-connections, the lm_head in int4 with the top 64 logits in int8), text only, adaptive n-gram drafts (up to 7; since 2026-12-09); the routed experts (18.4 GB) read from the SSD into a 4.3 GB cache (the uncached ones with a router weight below 0.15 skipped while decoding), the n-gram table (41 GB) and the embedding memory-mapped ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~8.3 GiB (the engine 7.8 GiB with the 4.3 GB expert cache, the API server 0.7 GiB; ~2-2.5 GiB `MemAvailable` left when idle, 1.3 GiB at the end of a 31k-token prompt) | 7.8 t/s, chat 7.4 t/s, **edits 12.9 t/s**, 6.7 / 6.4 t/s at 6.4k / 16k tokens of context (2026-12-09) | 90.5 t/s (2048 tokens, 2026-12-10), 80.8-83.1 t/s at 6.4-31k (the int4 projections on the GPU) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07), [BF16 matrix instructions and C++ kernels](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07), [n-gram reads and hyper-connections](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07), [SSD reads, lm_head and pipelined prompts](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08), [skipped experts and n-gram drafts](#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; 3-4x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 82-83/88 at 8-16k (79/88 on 2026-12-06, as vLLM with the same checkpoint on a GPU) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
 
 **Summary:**
 
+- 2026-12-10 ([Faster Vulkan shaders](#faster-vulkan-shaders-2026-12-10)): the GEMMs and the attention on the GPU take
+  24-36 % less time: prompts 16-26 % faster with E4B (2048 tokens 557 vs 442 t/s, 40k 413-419 vs 346-350 t/s), 17-19 %
+  with E2B, 4 % with Qwen4-35B-A3B.
 - 2026-12-06 ([Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06)): Qwen4-35B-A3B on the CPU, a port of vLLM's CUDA-only
   implementation, with its routed experts (18.4 GB in int4) read from the SSD into a cache of whole experts and its
   41 GB n-gram table memory-mapped: 7.4 t/s in chats and 12.9 t/s in edits (since 2026-12-09: lightly weighted
@@ -86,7 +89,7 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   (18.3-18.4 t/s, as fast as with up to 3 now), E2B edits 7 %. Beyond 24k tokens of context (E2B: 8k), long drafts
   are slower, as the attention of the verified rows and of the drafter grows with it, so they are capped there. The
   measured peaks: KleidiAI's GEMM ran at 53 % of the CPU's int8 peak, the int8 attention at 77 %, the GPU's GEMM
-  shader at 40 % of its ~6 TOPS (bound by shared-memory latency; no quick fix).
+  shader at 40 % of its ~6 TOPS (both the peak and the suspected cause were wrong, see 2026-12-10).
 - 2026-12-05 ([Up to 7 drafted tokens](#up-to-7-drafted-tokens-and-openmp-in-the-vulkan-extension-2026-12-05)):
   the verification of 5-8 rows calls KleidiAI's micro-kernel on blocks of columns that stay in the cache (5-8 rows
   25 % faster), and the drafter continues past 3 tokens only when it is very sure (`FRAME_MTP_LONG_THRESHOLD=0.85`):
@@ -1354,7 +1357,8 @@ workgroup, so more reads of K and V and less efficient tiles. Not pursued.
 **The CPU computes part of it.** In the pipelined prefill the CPU waited for the GPU ~2.2 of 3.8 s per chunk at
 35-47k tokens; the old synchronous path gave 30 % of the attention's tokens to the CPU, the pipelined one none.
 [frame_prefill.py](../agx_ai/vllm/frame/frame_prefill.py) now submits the first tokens of a half to the GPU and has
-vLLM's int8 CPU kernel compute the last `FRAME_VK_PIPELINE_ATTN_CPU_SHARE` percent (default 25), when the scheduler
+vLLM's int8 CPU kernel compute the last `FRAME_VK_PIPELINE_ATTN_CPU_SHARE` percent (25; 15 since
+2026-12-10), when the scheduler
 collects the GPU's ticket, i.e. after the other half has queued its next GPU job (computing it right after the submission
 was as fast). [config.yaml](config.yaml), one run each (the 0 and 25 % runs twice, alternating), chunks of 1024 tokens
 averaged over the last 12 of the 47k-token prompt (`FRAME_VK_PIPELINE_STATS=1`):
@@ -1983,6 +1987,40 @@ The skipped experts make decoding 25-35 % faster than on 2026-12-08, and the dra
 chat and the code contexts came out ~3 % below the run without drafts, at the edge of the noise (the single run with
 the per-length estimates had them within 1-2 %). The prompts' 3-8 % over 2026-12-08 are presumably the noise of the
 runs (prompts do not skip experts or draft).
+
+## Faster Vulkan shaders (2026-12-10)
+
+The GEMM shader and the two large attention shaders take 24-36 % less GPU time
+([vulkan_gemm](vulkan_gemm/README.md#the-gemm-shader-again-2026-12-10) has the analysis: too many loads from the GPU's
+shared memory, avoidable instructions, and operands in conflicting registers). In the server, old and new shaders in the
+same image and alternating (two runs each for E4B and Qwen4, one for E2B):
+
+| Prompt | Before | Now | |
+|---|---|---|---|
+| E4B, 2048 tokens | 441-442 t/s | 556-558 t/s | +26 % |
+| E4B, 16k | 401 t/s | 493-494 t/s | +23 % |
+| E4B, 40k | 346-350 t/s | 401-408 t/s | +16 % |
+| E2B, 2048 tokens | 1363 t/s | 1617 t/s | +19 % |
+| E2B, 16k | 1156 t/s | 1349 t/s | +17 % |
+| Qwen4-35B-A3B, 4096 tokens | 85.5-87.0 t/s | 89.9-90.1 t/s | +4 % |
+
+Qwen4 gains little, as the GPU computes only the projections outside its experts. Decoding does not use the GPU.
+
+**The CPU's share of the attention** (`FRAME_VK_PIPELINE_ATTN_CPU_SHARE`, E4B at 40k tokens): 25 % 401-408 t/s, 15 %
+419, 10 % 411-416, 5 % 412, 0 % 409; no difference at 2048 and 16k tokens. Now 15 % by default; the gain is close to the
+noise (the final run had 413 t/s).
+
+**Quality** (retrieval at 8k and 30k tokens, without MTP): 82/88 correct, 81/88 with the old shaders, 84/88 answers
+identical, mean KL divergence 0.0047 with 4 changed top tokens of 621. The old shaders repeated gave exactly the same
+probabilities (KL divergence 0), so the difference does come from the shaders. The GEMMs are bit-identical (also at 224
+combinations of odd sizes, [compare_versions.py](vulkan_gemm/compare_versions.py)), so it comes from the attention,
+whose sums are rounded in another order (at most 4e-5 relative RMS). Its error against fp32 attention is unchanged
+in all 12 test cases (1.3-1.5 %), so this is another rounding rather than a larger error; changes of the configuration that
+should not matter gave 0.0021-0.0035 before. Most of it comes from a few positions (median 4e-6).
+
+**Final runs** of the image: E4B generation 39.2 t/s, chat 19.5 t/s, edits 38.1 t/s, prompts 557 / 487 / 413 t/s
+(2048 / 16k / 40k tokens), 990 MiB of `MemAvailable` left at the lowest; E2B chat 29.5 t/s, prompts 1574 / 1285 t/s
+(2048 / 16k; lower than in the comparison above, not examined); Qwen4-35B-A3B chat 7.3 t/s, 2048-token prompt 90.5 t/s.
 
 ## Not tried
 

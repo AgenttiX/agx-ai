@@ -39,9 +39,9 @@ _waited = [0.0]
 # linear_submit), instead of waiting for the GPU.
 CPU_SHARE: int = int(os.environ.get("FRAME_VK_PIPELINE_CPU_SHARE", "0"))
 # Percentage of the query tokens of the GPU's attention (the layers without a sliding window) that vLLM's CPU kernel
-# computes while the GPU computes the rest: at long contexts the GPU is the bottleneck and the CPU idles. 25: prompts
-# of 47k tokens 7 % faster (2026-12-04; 15, 20 and 40 were slower, see vllm-frame/README.md).
-ATTN_CPU_SHARE: int = int(os.environ.get("FRAME_VK_PIPELINE_ATTN_CPU_SHARE", "25"))
+# computes while the GPU computes the rest: at long contexts the GPU is the bottleneck and the CPU idles. 15 since
+# the faster shaders of 2026-12-10 (40k tokens: 419 t/s, 401-408 with the earlier 25, 409 with 0; vllm-frame/README.md).
+ATTN_CPU_SHARE: int = int(os.environ.get("FRAME_VK_PIPELINE_ATTN_CPU_SHARE", "15"))
 
 # What a coroutine yields: a ticket of frame_vk's GPU work, how to take its result, and CPU work (or None) to do
 # before waiting for it: when the scheduler collects it, after it has resumed the other half, whose next GPU job is

@@ -5,28 +5,40 @@
 // the 16 fp32 scales, at the address of its K group plus voff. The keys are split into KS parts (gl_WorkGroupID.z),
 // whose partial outputs pass 4 adds up, so that long contexts with few rows still fill the GPU.
 //
-// The tiles are those of gemm_q4.comp: BM rows x BN dims per workgroup, TM x TN per thread, 32 keys per stage, two
-// stages in shared memory.
+// The structure is that of gemm_q4.comp, which explains it: BM rows x BN dims per workgroup, TM x TN per thread, 32
+// keys per stage, two stages in shared memory, the index over the threads last, and SWAP against register conflicts.
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
 #ifndef BM
-#define BM 128
+#define BM 64
 #endif
 #ifndef BN
-#define BN 64
+#define BN 128
 #endif
 #ifndef TM
-#define TM 16
+#define TM 8
 #endif
 #ifndef TN
-#define TN 4
+#define TN 8
+#endif
+#ifndef SWAP
+#define SWAP 1
+#endif
+#if SWAP
+#define SWZ yxwz
+#else
+#define SWZ xyzw
 #endif
 #define NT ((BM / TM) * (BN / TN))
 #define TX (BN / TN)
-#define XL ((BM * 2 + NT - 1) / NT)
-#define VL ((BN * 2 + NT - 1) / NT)
+#define TY (BM / TM)
+// uvec4s of P and V per stage, and the most that a thread loads of them and of the scales
+#define XT (BM * 2)
+#define VT (BN * 2)
+#define XL ((XT + NT - 1) / NT)
+#define VL ((VT + NT - 1) / NT)
 #define SL ((BM + NT - 1) / NT)
 
 layout(local_size_x = NT) in;
@@ -37,9 +49,9 @@ layout(binding = 2) readonly buffer KAb { uint64_t kaddr[]; };
 layout(binding = 3) writeonly buffer Ob { float o[]; };    // [KS][Hkv][R][D]
 layout(push_constant) uniform PC { uint R, Lkpad, D, hstride, voff, KS, Hkv; } pc;
 
-shared uvec4 Xs[2][8][BM / 4];  // [stage][key / 4][row]: 4 uint8 of consecutive keys
-shared ivec4 Vs[2][8][BN / 4];  // [stage][key / 4][dim]: 4 int8
-shared float Ss[2][BM];
+shared uvec4 Xs[2][TM * 2][TY];  // [stage][row of the thread * 2 + half][tm]: the 16 uint8 of keys half * 16 ..
+shared uvec4 Vs[2][TN * 2][TX];  // [stage][dim pair of the thread * 4 + key octet][tn]
+shared vec4 Ss[2][TM / 4][TY];
 
 void main() {
   const uint tid = gl_LocalInvocationID.x;
@@ -54,73 +66,81 @@ void main() {
   for (int i = 0; i < TM; ++i)
     for (int j = 0; j < TN; ++j) acc[i][j] = 0.0;
 
+  // The addresses of tile 0, and where the values go in the shared memory
+  uint xa[XL], vg[VL], va[VL], vc[VL], vt[VL], sa[SL];
+  for (uint l = 0; l < XL; ++l) {
+    const uint i = min(tid + l * NT, XT - 1);
+    xa[l] = (h * pc.R + min(m0 + i / 2, pc.R - 1)) * kq + i % 2;
+  }
+  for (uint l = 0; l < VL; ++l) {
+    // a dim pair x 8 tokens: (d0 t0-3, d0 t4-7, d1 t0-3, d1 t4-7)
+    const uint i = min(tid + l * NT, VT - 1), oct = i / (BN / 2), pr = i % (BN / 2);
+    vg[l] = oct / 2;
+    va[l] = (oct % 2) * pc.D / 2 + min(n0 / 2 + pr, pc.D / 2 - 1);
+    vc[l] = pr % (TN / 2) * 4 + oct;
+    vt[l] = pr / (TN / 2);
+  }
+  for (uint l = 0; l < SL; ++l) sa[l] = (h * pc.R + min(m0 + tid + l * NT, pc.R - 1)) * ntiles;
+
   uvec4 xv[XL], vv[VL];
   float sv[SL];
-  for (uint t = t0; t <= t1; ++t) {
+  for (uint l = 0; l < XL; ++l) xv[l] = p4[xa[l] + t0 * 2];
+  for (uint l = 0; l < VL; ++l) vv[l] = U4(kaddr[t0 * 2 + vg[l]] + hvoff).v[va[l]];
+  for (uint l = 0; l < SL; ++l) sv[l] = ps[sa[l] + t0];
+  for (uint t = t0; t < t1; ++t) {
     const uint b = t & 1u;
-    if (t > t0) {
-      for (uint l = 0; l < XL; ++l) {
-        const uint i = tid + l * NT, m = i / 2, hf = i % 2;
-        if (i < BM * 2) {
-          Xs[b][hf * 4 + 0][m / 4][m % 4] = xv[l].x;
-          Xs[b][hf * 4 + 1][m / 4][m % 4] = xv[l].y;
-          Xs[b][hf * 4 + 2][m / 4][m % 4] = xv[l].z;
-          Xs[b][hf * 4 + 3][m / 4][m % 4] = xv[l].w;
-        }
-      }
-      for (uint l = 0; l < VL; ++l) {
-        // a dim pair x 8 tokens: (d0 t0-3, d0 t4-7, d1 t0-3, d1 t4-7)
-        const uint i = tid + l * NT, g = i / BN, oct = (i / (BN / 2)) % 2, n = (i % (BN / 2)) * 2;
-        if (i < BN * 2) {
-          const uint k4 = g * 4 + oct * 2;
-          Vs[b][k4][n / 4][n % 4] = int(vv[l].x);
-          Vs[b][k4 + 1][n / 4][n % 4] = int(vv[l].y);
-          Vs[b][k4][(n + 1) / 4][(n + 1) % 4] = int(vv[l].z);
-          Vs[b][k4 + 1][(n + 1) / 4][(n + 1) % 4] = int(vv[l].w);
-        }
-      }
-      for (uint l = 0; l < SL; ++l) {
-        const uint i = tid + l * NT;
-        if (i < BM) Ss[b][i] = sv[l];
-      }
-      barrier();
+    for (uint l = 0; l < XL; ++l) {
+      const uint i = tid + l * NT, m = i / 2;
+      if (XL * NT == XT || i < XT) Xs[b][m % TM * 2 + i % 2][m / TM] = xv[l].SWZ;
     }
-    if (t < t1) {
-      for (uint l = 0; l < XL; ++l) {
-        const uint i = tid + l * NT;
-        if (i < BM * 2) xv[l] = p4[(h * pc.R + min(m0 + i / 2, pc.R - 1)) * kq + t * 2 + i % 2];
-      }
-      for (uint l = 0; l < VL; ++l) {
-        const uint i = tid + l * NT, g = i / BN, oct = (i / (BN / 2)) % 2, pr = i % (BN / 2);
-        if (i < BN * 2) vv[l] = U4(kaddr[t * 2 + g] + hvoff).v[oct * pc.D / 2 + n0 / 2 + pr];
-      }
-      for (uint l = 0; l < SL; ++l) {
-        const uint i = tid + l * NT;
-        if (i < BM) sv[l] = ps[(h * pc.R + min(m0 + i, pc.R - 1)) * ntiles + t];
-      }
+    for (uint l = 0; l < VL; ++l)
+      if (VL * NT == VT || tid + l * NT < VT) Vs[b][vc[l]][vt[l]] = vv[l];
+    for (uint l = 0; l < SL; ++l) {
+      const uint m = tid + l * NT;
+      if (SL * NT == BM || m < BM) Ss[b][m % TM / 4][m / TM][m % 4] = sv[l];
     }
-    if (t > t0) {
-      int ai[TM][TN];
-      for (int i = 0; i < TM; ++i)
-        for (int j = 0; j < TN; ++j) ai[i][j] = 0;
-      for (uint k4 = 0; k4 < 8; ++k4) {
-        uvec4 xa[TM / 4];
-        for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[b][k4][tm * (TM / 4) + i];
-        ivec4 vb[TN / 4];
-        for (int j = 0; j < TN / 4; ++j) vb[j] = Vs[b][k4][tn * (TN / 4) + j];
-        for (int i = 0; i < TM; ++i)
-          for (int j = 0; j < TN; ++j) ai[i][j] += dotPacked4x8EXT(vb[j / 4][j % 4], xa[i / 4][i % 4]);
-      }
-      for (int i = 0; i < TM; ++i) {
-        const float s = Ss[b][tm * TM + i];
-        for (int j = 0; j < TN; ++j) acc[i][j] += float(ai[i][j]) * s;
+    barrier();
+    // the next tile (or the last one again) into the registers
+    const uint nt = min(t + 1, t1 - 1);
+    for (uint l = 0; l < XL; ++l) xv[l] = p4[xa[l] + nt * 2];
+    for (uint l = 0; l < VL; ++l) vv[l] = U4(kaddr[nt * 2 + vg[l]] + hvoff).v[va[l]];
+    for (uint l = 0; l < SL; ++l) sv[l] = ps[sa[l] + nt];
+
+    // For the dims 2 * p (xy) and 2 * p + 1 (zw): the keys c * 8 .. + 7
+    uvec4 vq[TN / 2][4];
+    for (uint p = 0; p < TN / 2; ++p)
+      for (uint c = 0; c < 4; ++c) vq[p][c] = Vs[b][p * 4 + c][tn];
+    vec4 s[TM / 4];
+    for (uint i = 0; i < TM / 4; ++i) s[i] = Ss[b][i][tm];
+    for (uint i = 0; i < TM; ++i) {
+      const uvec4 x0 = Xs[b][i * 2][tm].SWZ, x1 = Xs[b][i * 2 + 1][tm].SWZ;
+      for (uint p = 0; p < TN / 2; ++p) {
+        int d0 = dotPacked4x8EXT(int(vq[p][0].x), x0.x), d1 = dotPacked4x8EXT(int(vq[p][0].z), x0.x);
+        d0 += dotPacked4x8EXT(int(vq[p][0].y), x0.y);
+        d1 += dotPacked4x8EXT(int(vq[p][0].w), x0.y);
+        d0 += dotPacked4x8EXT(int(vq[p][1].x), x0.z);
+        d1 += dotPacked4x8EXT(int(vq[p][1].z), x0.z);
+        d0 += dotPacked4x8EXT(int(vq[p][1].y), x0.w);
+        d1 += dotPacked4x8EXT(int(vq[p][1].w), x0.w);
+        d0 += dotPacked4x8EXT(int(vq[p][2].x), x1.x);
+        d1 += dotPacked4x8EXT(int(vq[p][2].z), x1.x);
+        d0 += dotPacked4x8EXT(int(vq[p][2].y), x1.y);
+        d1 += dotPacked4x8EXT(int(vq[p][2].w), x1.y);
+        d0 += dotPacked4x8EXT(int(vq[p][3].x), x1.z);
+        d1 += dotPacked4x8EXT(int(vq[p][3].z), x1.z);
+        d0 += dotPacked4x8EXT(int(vq[p][3].y), x1.w);
+        d1 += dotPacked4x8EXT(int(vq[p][3].w), x1.w);
+        acc[i][2 * p] += float(d0) * s[i / 4][i % 4];
+        acc[i][2 * p + 1] += float(d1) * s[i / 4][i % 4];
       }
     }
   }
 
+  const uint n1 = n0 + tn * TN;
+  if (n1 >= pc.D) return;  // D is a multiple of 64
   for (int i = 0; i < TM; ++i) {
     const uint m = m0 + tm * TM + i;
     if (m >= pc.R) continue;
-    for (int j = 0; j < TN; ++j) o[((ks * pc.Hkv + h) * pc.R + m) * pc.D + n0 + tn * TN + j] = acc[i][j];
+    for (int j = 0; j < TN; ++j) o[((ks * pc.Hkv + h) * pc.R + m) * pc.D + n1 + j] = acc[i][j];
   }
 }

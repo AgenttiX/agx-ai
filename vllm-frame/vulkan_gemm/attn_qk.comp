@@ -15,25 +15,36 @@
 // as [head_dim / 8][8 token pairs][2 tokens][8 dims] and then the 16 fp32 scales; V likewise at voff after K. kaddr
 // holds the address of each group of 16 keys of KV head 0.
 //
-// The tiles are those of gemm_q4.comp: BM x BN per workgroup, TM x TN per thread, 32 dims per shared-memory stage
-// while the next stage is loaded into registers, two stages in shared memory (one barrier per stage: 2-3 % faster). This pass reaches ~1.5 TOPS, P @ V ~2: not faster were 4 x 16 per
-// thread (reductions by shuffles), 4 key tiles per workgroup, the grid ordered by key tiles, the KV cache bound as a
-// storage buffer instead of read by address, or the reductions in shared memory instead of clustered subgroup
-// operations.
+// The structure of the loop is that of gemm_q4.comp, which explains it: BM rows x BN keys per workgroup, TM x TN per
+// thread, 32 dims per stage, two stages in shared memory, the index over the threads last, and SWAP against register
+// conflicts. BN is fixed by attn_norm.comp (tiles of 64 keys), and the epilogue needs TM = TX.
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 
+#ifndef BM
 #define BM 128
+#endif
 #define BN 64
-#define TM 16
-#define TN 4
+#define TM 8
+#define TN 8
+#ifndef SWAP
+#define SWAP 1
+#endif
+#if SWAP
+#define SWZ yxwz
+#else
+#define SWZ xyzw
+#endif
 #define NT ((BM / TM) * (BN / TN))
 #define TX (BN / TN)
-// uvec4 loads per thread and stage: of Q (BM rows x 32 bytes) and of K (BN keys x 32 bytes)
-#define XL ((BM * 2 + NT - 1) / NT)
-#define KL ((BN * 2 + NT - 1) / NT)
+#define TY (BM / TM)
+// uvec4s of Q and K per stage, and the most that a thread loads of them
+#define XT (BM * 2)
+#define KT (BN * 2)
+#define XL ((XT + NT - 1) / NT)
+#define KL ((KT + NT - 1) / NT)
 
 layout(local_size_x = NT) in;
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer U4 { uvec4 v[]; };
@@ -50,15 +61,15 @@ layout(push_constant) uniform PC {
   uint R, r0, Rtot, D, Lk, Lkpad, k0, qpos0, W, G, hstride, voff;
 } pc;
 
-shared ivec4 Xs[2][8][BM / 4];  // [stage][dim / 4][row]: 4 int8 of consecutive dims
-shared uvec4 Ks[2][8][BN / 4];  // [stage][dim / 4][key]: 4 uint8 (int8 + 128)
+shared uvec4 Xs[2][TM * 2][TY];  // [stage][row of the thread * 2 + half][tm]: the 16 int8 of dims half * 16 ..
+shared uvec4 Ks[2][TN * 2][TX];  // [stage][key pair of the thread * 4 + dim octet][tn]: uint8 (int8 + 128)
 shared float Rs_[BM];           // the row maxima of the tile
 shared float Us_[BM][2];        // the maxima of u per row and 32 keys
 
 float add(float a, float b) { return a + b; }
 
-// The transposed reduction of v[TM] over the n threads (lanes) of a row: afterwards v[0 .. TM * 2 / ... ] holds, in
-// thread lane, rows (lane % n) * TM / n ... (see the comment in main()).
+// The transposed reduction of v[TM] over the n threads (lanes) of a row (see the comment in main()): afterwards thread
+// lane holds the reduced rows (lane % n) * TM / n .. in v[0 .. TM / n - 1].
 #define XREDUCE(OP, v, n)                                                    \
   for (uint o = (n) / 2, cnt = TM; o >= 1; o /= 2, cnt /= 2) {              \
     const bool hi = (lane & o) != 0;                                         \
@@ -74,57 +85,72 @@ void main() {
   const uint tid = gl_LocalInvocationID.x;
   const uint n0 = gl_WorkGroupID.x * BN, m0 = gl_WorkGroupID.y * BM, h = gl_WorkGroupID.z;
   const uint tn = tid % TX, tm = tid / TX;
-  const uint nstages = pc.D / 32, d16 = pc.D / 16;
+  const uint nstages = pc.D / 32;
   const uint64_t hoff = uint64_t(h) * pc.hstride;
 
   int acc[TM][TN];
   for (int i = 0; i < TM; ++i)
     for (int j = 0; j < TN; ++j) acc[i][j] = 0;
 
+  // The addresses of stage 0, and where the keys go in the shared memory
+  uint xa[XL], ka[KL], kc[KL], kt[KL];
+  U4 kg[KL];
+  for (uint l = 0; l < XL; ++l) {
+    const uint i = min(tid + l * NT, XT - 1);
+    xa[l] = (h * pc.Rtot + pc.r0 + min(m0 + i / 2, pc.R - 1)) * (pc.D / 16) + i % 2;
+  }
+  for (uint l = 0; l < KL; ++l) {
+    // a token pair x 8 dims: (t0 d0-3, t0 d4-7, t1 d0-3, t1 d4-7)
+    const uint i = min(tid + l * NT, KT - 1), d8 = i / (BN / 2), pr = i % (BN / 2);
+    kg[l] = U4(kaddr[n0 / 16 + pr / 8] + hoff);
+    ka[l] = d8 * 8 + pr % 8;
+    kc[l] = pr % (TN / 2) * 4 + d8;
+    kt[l] = pr / (TN / 2);
+  }
+
   uvec4 xv[XL], kv[KL];
-  for (uint st = 0; st <= nstages; ++st) {
+  for (uint l = 0; l < XL; ++l) xv[l] = q4[xa[l]];
+  for (uint l = 0; l < KL; ++l) kv[l] = kg[l].v[ka[l]];
+  for (uint st = 0; st < nstages; ++st) {
     const uint b = st & 1u;
-    if (st > 0) {
-      for (uint l = 0; l < XL; ++l) {
-        const uint i = tid + l * NT, m = i / 2, hf = i % 2;
-        if (i < BM * 2) {
-          Xs[b][hf * 4 + 0][m / 4][m % 4] = int(xv[l].x);
-          Xs[b][hf * 4 + 1][m / 4][m % 4] = int(xv[l].y);
-          Xs[b][hf * 4 + 2][m / 4][m % 4] = int(xv[l].z);
-          Xs[b][hf * 4 + 3][m / 4][m % 4] = int(xv[l].w);
-        }
-      }
-      for (uint l = 0; l < KL; ++l) {
-        // a token pair x 8 dims: (t0 d0-3, t0 d4-7, t1 d0-3, t1 d4-7)
-        const uint i = tid + l * NT, g = i / 32, d8 = (i % 32) / 8, pair = i % 8;
-        if (i < BN * 2) {
-          const uint n = g * 16 + pair * 2;
-          const uvec4 ku = kv[l] ^ uvec4(0x80808080u);
-          Ks[b][d8 * 2][n / 4][n % 4] = ku.x;
-          Ks[b][d8 * 2 + 1][n / 4][n % 4] = ku.y;
-          Ks[b][d8 * 2][(n + 1) / 4][(n + 1) % 4] = ku.z;
-          Ks[b][d8 * 2 + 1][(n + 1) / 4][(n + 1) % 4] = ku.w;
-        }
-      }
-      barrier();
+    for (uint l = 0; l < XL; ++l) {
+      const uint i = tid + l * NT, m = i / 2;
+      if (XL * NT == XT || i < XT) Xs[b][m % TM * 2 + i % 2][m / TM] = xv[l].SWZ;
     }
-    if (st < nstages) {
-      for (uint l = 0; l < XL; ++l) {
-        const uint i = tid + l * NT;
-        if (i < BM * 2) xv[l] = q4[(h * pc.Rtot + pc.r0 + min(m0 + i / 2, pc.R - 1)) * d16 + st * 2 + i % 2];
-      }
-      for (uint l = 0; l < KL; ++l) {
-        const uint i = tid + l * NT, g = i / 32, d8 = (i % 32) / 8, pair = i % 8;
-        if (i < BN * 2) kv[l] = U4(kaddr[n0 / 16 + g] + hoff).v[(st * 4 + d8) * 8 + pair];
-      }
-    }
-    if (st > 0) {
-      for (uint k4 = 0; k4 < 8; ++k4) {
-        ivec4 xa[TM / 4];
-        for (int i = 0; i < TM / 4; ++i) xa[i] = Xs[b][k4][tm * (TM / 4) + i];
-        const uvec4 kb = Ks[b][k4][tn];
-        for (int i = 0; i < TM; ++i)
-          for (int j = 0; j < TN; ++j) acc[i][j] += dotPacked4x8EXT(xa[i / 4][i % 4], kb[j]);
+    for (uint l = 0; l < KL; ++l)
+      if (KL * NT == KT || tid + l * NT < KT) Ks[b][kc[l]][kt[l]] = kv[l] ^ 0x80808080u;
+    barrier();
+    // the next stage (or the last one again) into the registers
+    const uint sn = min(st + 1, nstages - 1);
+    for (uint l = 0; l < XL; ++l) xv[l] = q4[xa[l] + sn * 2];
+    for (uint l = 0; l < KL; ++l) kv[l] = kg[l].v[ka[l] + sn * 32];
+
+    // For the keys 2 * p (xy) and 2 * p + 1 (zw): the dims c * 8 .. + 7
+    uvec4 kq[TN / 2][4];
+    for (uint p = 0; p < TN / 2; ++p)
+      for (uint c = 0; c < 4; ++c) kq[p][c] = Ks[b][p * 4 + c][tn];
+    for (uint i = 0; i < TM; ++i) {
+      const ivec4 x0 = ivec4(Xs[b][i * 2][tm].SWZ), x1 = ivec4(Xs[b][i * 2 + 1][tm].SWZ);
+      for (uint p = 0; p < TN / 2; ++p) {
+        int d0 = acc[i][2 * p], d1 = acc[i][2 * p + 1];
+        d0 += dotPacked4x8EXT(x0.x, kq[p][0].x);
+        d1 += dotPacked4x8EXT(x0.x, kq[p][0].z);
+        d0 += dotPacked4x8EXT(x0.y, kq[p][0].y);
+        d1 += dotPacked4x8EXT(x0.y, kq[p][0].w);
+        d0 += dotPacked4x8EXT(x0.z, kq[p][1].x);
+        d1 += dotPacked4x8EXT(x0.z, kq[p][1].z);
+        d0 += dotPacked4x8EXT(x0.w, kq[p][1].y);
+        d1 += dotPacked4x8EXT(x0.w, kq[p][1].w);
+        d0 += dotPacked4x8EXT(x1.x, kq[p][2].x);
+        d1 += dotPacked4x8EXT(x1.x, kq[p][2].z);
+        d0 += dotPacked4x8EXT(x1.y, kq[p][2].y);
+        d1 += dotPacked4x8EXT(x1.y, kq[p][2].w);
+        d0 += dotPacked4x8EXT(x1.z, kq[p][3].x);
+        d1 += dotPacked4x8EXT(x1.z, kq[p][3].z);
+        d0 += dotPacked4x8EXT(x1.w, kq[p][3].y);
+        d1 += dotPacked4x8EXT(x1.w, kq[p][3].w);
+        acc[i][2 * p] = d0;
+        acc[i][2 * p + 1] = d1;
       }
     }
   }
@@ -175,7 +201,7 @@ void main() {
   }
   XREDUCE(add, l, TX);
   XREDUCE(max, um, TX / 2);
-  // thread tn holds the maxima of rows 2 * (tn % 8) and 2 * (tn % 8) + 1 for its 32 keys
+  // thread tn holds the maxima of rows 2 * (tn % (TX / 2)) and + 1 for its 32 keys
   Us_[tm * TM + (tn % (TX / 2)) * 2][tn / (TX / 2)] = um[0];
   Us_[tm * TM + (tn % (TX / 2)) * 2 + 1][tn / (TX / 2)] = um[1];
   {
@@ -190,10 +216,12 @@ void main() {
   for (int i = 0; i < TM; ++i) {
     const uint m = m0 + tm * TM + i;
     const float umax = Us_[tm * TM + i][tn / (TX / 2)];
-    const vec4 u = vec4(sv[i][0], sv[i][1], sv[i][2], sv[i][3]);
-    const uvec4 b = uvec4(round(u * (umax > 0.0 ? 255.0 / umax : 0.0)));
     if (m < pc.R) {
-      p[((h * pc.R + m) * pc.Lkpad + n0 + tn * TN) / 4] = b.x | (b.y << 8) | (b.z << 16) | (b.w << 24);
+      for (int j = 0; j < TN; j += 4) {
+        const vec4 u = vec4(sv[i][j], sv[i][j + 1], sv[i][j + 2], sv[i][j + 3]);
+        const uvec4 b = uvec4(round(u * (umax > 0.0 ? 255.0 / umax : 0.0)));
+        p[((h * pc.R + m) * pc.Lkpad + n0 + tn * TN + j) / 4] = b.x | (b.y << 8) | (b.z << 16) | (b.w << 24);
+      }
       const uint idx = (h * pc.R + m) * (pc.Lkpad / BN) + gl_WorkGroupID.x;
       if (tn % (TX / 2) == 0) ps[idx * 2 + tn / (TX / 2)] = umax / 255.0;
     }

@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -52,10 +53,22 @@ namespace {
     if (r_ != VK_SUCCESS) throw std::runtime_error(std::string(#x " failed: ") + std::to_string(r_)); \
   } while (0)
 
-// The tile of gemm_q4.comp: BM rows (tokens) x BN columns (output features) per workgroup.
-constexpr int64_t kBM = 128, kBN = 64, kGroup = 32;
+int64_t env_int(const char* name, int64_t dflt) {
+  const char* s = getenv(name);
+  return s ? std::atoll(s) : dflt;
+}
+
+// The tile of gemm_q4.comp: BM rows (tokens) x BN columns (output features) per workgroup. The environment variables
+// are for trying shaders built with other tiles (FRAME_VK_SHADER_DIR, see bench_shaders.py).
+const int64_t kBM = env_int("FRAME_VK_GEMM_BM", 64), kBN = env_int("FRAME_VK_GEMM_BN", 128);
+constexpr int64_t kGroup = 32;
+// The fewest rows that the GPU computes when the CPU takes a share.
+constexpr int64_t kMinGpuRows = 128;
+const uint32_t kGemmSubgroup = uint32_t(env_int("FRAME_VK_GEMM_SUBGROUP", 0));
+// The rows per workgroup of attn_qk.comp, with 64 keys.
+const int64_t kQkBM = env_int("FRAME_VK_QK_BM", 128);
 // The tile of attn_pv.comp: BM rows x BN dims per workgroup.
-constexpr int64_t kPvBM = 128, kPvBN = 64;
+const int64_t kPvBM = env_int("FRAME_VK_PV_BM", 64), kPvBN = env_int("FRAME_VK_PV_BN", 128);
 
 struct Buf {
   VkBuffer buf = VK_NULL_HANDLE;
@@ -70,6 +83,7 @@ struct Pipe {
   VkPipelineLayout layout = VK_NULL_HANDLE;
   VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
   uint32_t nbind = 0, pc_size = 0;
+  std::string name;
 };
 
 class Ctx {
@@ -77,6 +91,9 @@ class Ctx {
   // Command buffers that can be in flight at the same time (see Slot).
   static constexpr int kSlots = 4;
 
+  // Development settings (bench_shaders.py): FRAME_VK_TIMESTAMPS=1 times each dispatch on the GPU (timings()),
+  // FRAME_VK_SHADER_STATS=1 prints the driver's compiler statistics of each shader, and FRAME_VK_SHADER_DIR is a
+  // directory whose NAME.spv files replace the embedded shaders.
   Ctx() {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "frame_vk";
@@ -91,6 +108,7 @@ class Ctx {
     vkGetPhysicalDeviceProperties(phys_, &props);
     name_ = props.deviceName;
     max_range_ = props.limits.maxStorageBufferRange;
+    ts_period_ = props.limits.timestampPeriod;
 
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13};
@@ -128,6 +146,8 @@ class Ctx {
     qci.pQueuePriorities = &prio;
     VkPhysicalDeviceVulkan13Features e13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     e13.shaderIntegerDotProduct = VK_TRUE;
+    e13.subgroupSizeControl = VK_TRUE;
+    e13.computeFullSubgroups = VK_TRUE;
     VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &e13};
     e12.shaderInt8 = VK_TRUE;
     e12.storageBuffer8BitAccess = VK_TRUE;
@@ -138,6 +158,15 @@ class Ctx {
     e2.features.shaderInt16 = VK_TRUE;
     e2.features.shaderInt64 = bda_;
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2};
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR epf{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
+    const char* ext = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+    if (shader_stats_) {
+      epf.pipelineExecutableInfo = VK_TRUE;
+      e13.pNext = &epf;
+      dci.enabledExtensionCount = 1;
+      dci.ppEnabledExtensionNames = &ext;
+    }
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     VK_CHECK(vkCreateDevice(phys_, &dci, nullptr, &dev_));
@@ -155,6 +184,12 @@ class Ctx {
       VK_CHECK(vkAllocateCommandBuffers(dev_, &cai, &c.cmd));
       VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
       VK_CHECK(vkCreateFence(dev_, &fci, nullptr, &c.fence));
+      if (timestamps_) {
+        VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qi.queryCount = kQueries;
+        VK_CHECK(vkCreateQueryPool(dev_, &qi, nullptr, &c.queries));
+      }
     }
     VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256};
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -164,14 +199,14 @@ class Ctx {
     dpi.pPoolSizes = &ps;
     VK_CHECK(vkCreateDescriptorPool(dev_, &dpi, nullptr, &dpool_));
 
-    gemm_ = pipeline(gemm_q4_spv, gemm_q4_spv_len, 4, 16);
-    gemm_bf16_ = pipeline(gemm_q4_bf16_spv, gemm_q4_bf16_spv_len, 4, 16);
+    gemm_ = pipeline("gemm_q4", gemm_q4_spv, gemm_q4_spv_len, 4, 16, kGemmSubgroup);
+    gemm_bf16_ = pipeline("gemm_q4_bf16", gemm_q4_bf16_spv, gemm_q4_bf16_spv_len, 4, 16, kGemmSubgroup);
     if (bda_) {
-      gemv_ = pipeline(gemv_q4_spv, gemv_q4_spv_len, 3, 8 + 5 * 4);
-      attn_qk_ = pipeline(attn_qk_spv, attn_qk_spv_len, 8, 12 * 4);
-      attn_norm_ = pipeline(attn_norm_spv, attn_norm_spv_len, 4, 2 * 4);
-      attn_pv_ = pipeline(attn_pv_spv, attn_pv_spv_len, 4, 7 * 4);
-      attn_out_ = pipeline(attn_out_spv, attn_out_spv_len, 3, 6 * 4);
+      gemv_ = pipeline("gemv_q4", gemv_q4_spv, gemv_q4_spv_len, 3, 8 + 5 * 4);
+      attn_qk_ = pipeline("attn_qk", attn_qk_spv, attn_qk_spv_len, 8, 12 * 4);
+      attn_norm_ = pipeline("attn_norm", attn_norm_spv, attn_norm_spv_len, 4, 2 * 4);
+      attn_pv_ = pipeline("attn_pv", attn_pv_spv, attn_pv_spv_len, 4, 7 * 4);
+      attn_out_ = pipeline("attn_out", attn_out_spv, attn_out_spv_len, 3, 6 * 4);
     }
   }
 
@@ -248,7 +283,7 @@ class Ctx {
                                           {xq.buf, size_t(rows) * K},
                                           {sx.buf, size_t(rows) * 8},
                                           {yout.buf, size_t(rows) * N * (bf16 ? 2 : 4)}});
-    dispatch(s, p, ds, pcg, uint32_t(N / kBN), uint32_t((rows + kBM - 1) / kBM));
+    dispatch(s, p, ds, pcg, uint32_t((N + kBN - 1) / kBN), uint32_t((rows + kBM - 1) / kBM));
     end_submit(s);
   }
 
@@ -266,6 +301,7 @@ class Ctx {
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
+    if (timestamps_) vkCmdResetQueryPool(cmd, cmds_[s].queries, 0, kQueries);
     barrier(s);
   }
 
@@ -298,7 +334,15 @@ class Ctx {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &ds, 0, nullptr);
     vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, p.pc_size, pc);
+    Cmd& c = cmds_[s];
+    const uint32_t q = uint32_t(c.timed.size()) * 2;
+    const bool time = timestamps_ && q + 2 <= kQueries;
+    if (time) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, c.queries, q);
     vkCmdDispatch(cmd, gx, gy, gz);
+    if (time) {
+      vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, c.queries, q + 1);
+      c.timed.push_back(p.name);
+    }
   }
 
   // The writes of the previous dispatches visible to the next ones.
@@ -331,12 +375,46 @@ class Ctx {
     if (!c.sets.empty()) vkFreeDescriptorSets(dev_, dpool_, uint32_t(c.sets.size()), c.sets.data());
     c.sets.clear();
     VK_CHECK(r);
+    if (!c.timed.empty()) {
+      std::vector<uint64_t> t(c.timed.size() * 2);
+      VK_CHECK(vkGetQueryPoolResults(dev_, c.queries, 0, uint32_t(t.size()), t.size() * 8, t.data(), 8,
+                                     VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+      for (size_t i = 0; i < c.timed.size(); ++i) {
+        auto& [n, ms] = timings_[c.timed[i]];
+        ++n;
+        ms += double(t[2 * i + 1] - t[2 * i]) * ts_period_ * 1e-6;
+      }
+      c.timed.clear();
+    }
+  }
+
+  // The dispatches and their GPU time per shader since the last call, as lines of "name count ms".
+  std::string timings() {
+    std::string out;
+    for (const auto& [name, t] : timings_)
+      out += name + " " + std::to_string(t.first) + " " + std::to_string(t.second) + "\n";
+    timings_.clear();
+    return out;
   }
 
  private:
-  Pipe pipeline(const unsigned char* spv, unsigned int len, uint32_t nbind, uint32_t pc_size) {
+  // subgroup: the subgroup size the shader needs (0: the driver's choice).
+  Pipe pipeline(const char* name, const unsigned char* spv, unsigned int len, uint32_t nbind, uint32_t pc_size,
+                uint32_t subgroup = 0) {
     std::vector<uint32_t> code((len + 3) / 4);
     memcpy(code.data(), spv, len);
+    if (const char* dir = getenv("FRAME_VK_SHADER_DIR")) {
+      if (FILE* f = fopen((std::string(dir) + "/" + name + ".spv").c_str(), "rb")) {
+        fseek(f, 0, SEEK_END);
+        len = static_cast<unsigned int>(ftell(f));
+        rewind(f);
+        code.assign((len + 3) / 4, 0);
+        const size_t n = fread(code.data(), 1, len, f);
+        fclose(f);
+        if (n != len) throw std::runtime_error(std::string("cannot read the shader ") + name);
+        fprintf(stderr, "frame_vk: %s.spv from %s\n", name, dir);
+      }
+    }
     VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     smi.codeSize = len;
     smi.pCode = code.data();
@@ -349,6 +427,7 @@ class Ctx {
     dli.bindingCount = nbind;
     dli.pBindings = binds.data();
     Pipe p;
+    p.name = name;
     p.nbind = nbind;
     p.pc_size = pc_size;
     VK_CHECK(vkCreateDescriptorSetLayout(dev_, &dli, nullptr, &p.dsl));
@@ -367,12 +446,48 @@ class Ctx {
                  sm,
                  "main",
                  nullptr};
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rss{
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO};
+    rss.requiredSubgroupSize = subgroup;
+    if (subgroup) {
+      cpi.stage.pNext = &rss;
+      cpi.stage.flags = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
+    }
     cpi.layout = p.layout;
+    if (shader_stats_) cpi.flags = VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VK_CHECK(vkCreateComputePipelines(dev_, VK_NULL_HANDLE, 1, &cpi, nullptr, &p.pipe));
     vkDestroyShaderModule(dev_, sm, nullptr);
+    if (shader_stats_) print_stats(p);
     return p;
   }
 
+  // The compiler statistics of a pipeline (Turnip: instructions, registers, waves, ...) on one line of stderr.
+  void print_stats(const Pipe& p) {
+    const auto get =
+        PFN_vkGetPipelineExecutableStatisticsKHR(vkGetDeviceProcAddr(dev_, "vkGetPipelineExecutableStatisticsKHR"));
+    VkPipelineExecutableInfoKHR ei{VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR};
+    ei.pipeline = p.pipe;
+    uint32_t n = 0;
+    if (!get || get(dev_, &ei, &n, nullptr) != VK_SUCCESS) return;
+    std::vector<VkPipelineExecutableStatisticKHR> st(n, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR});
+    if (get(dev_, &ei, &n, st.data()) != VK_SUCCESS) return;
+    std::string line = "frame_vk stats of " + p.name + ":";
+    for (const auto& x : st) {
+      const double v = x.format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR  ? x.value.f64
+                       : x.format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR ? double(x.value.b32)
+                                                                                       : double(x.value.u64);
+      char buf[320];
+      snprintf(buf, sizeof buf, " %s=%g;", x.name, v);
+      line += buf;
+    }
+    fprintf(stderr, "%s\n", line.c_str());
+  }
+
+  static constexpr uint32_t kQueries = 512;
+  const bool timestamps_ = env_int("FRAME_VK_TIMESTAMPS", 0) != 0;
+  const bool shader_stats_ = env_int("FRAME_VK_SHADER_STATS", 0) != 0;
+  double ts_period_ = 1.0;
+  std::map<std::string, std::pair<int64_t, double>> timings_;
   VkInstance inst_ = VK_NULL_HANDLE;
   VkPhysicalDevice phys_ = VK_NULL_HANDLE;
   VkDevice dev_ = VK_NULL_HANDLE;
@@ -383,6 +498,8 @@ class Ctx {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> sets;
+    VkQueryPool queries = VK_NULL_HANDLE;
+    std::vector<std::string> timed;  // the shader of each timed dispatch
   };
   Cmd cmds_[kSlots];
   VkDescriptorPool dpool_ = VK_NULL_HANDLE;
@@ -480,11 +597,6 @@ void finish_attention() {
   if (!g_attn_ticket) return;
   release_slot(slot_of(g_attn_ticket));
   g_attn_ticket = 0;
-}
-
-int64_t env_int(const char* name, int64_t dflt) {
-  const char* s = getenv(name);
-  return s ? std::atoll(s) : dflt;
 }
 
 int64_t min_tokens() {
@@ -772,7 +884,7 @@ at::Tensor gemv(const at::Tensor& x, const at::Tensor& w, const Buf& big, int64_
 // group size of gemm_q4.comp, and w adopted (not for the GEMV only); else a buffer without a handle.
 Buf gpu_weight(const at::Tensor& x2, const at::Tensor& w, int64_t group_size, int64_t K, int64_t N, int64_t min_rows) {
   Buf wbuf;
-  if (x2.size(0) >= min_rows && g_ctx && group_size == kGroup && x2.scalar_type() == at::kFloat && N % kBN == 0 &&
+  if (x2.size(0) >= min_rows && g_ctx && group_size == kGroup && x2.scalar_type() == at::kFloat && N % 64 == 0 &&
       K % kGroup == 0 && w.nbytes() == size_t(N / 8 * block_stride(K))) {
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
     auto it = g_weights.find(w.data_ptr());
@@ -839,7 +951,7 @@ at::Tensor linear(const at::Tensor& x, const at::Tensor& w, int64_t group_size, 
   if (size_t(M) * std::max(N, K) * 4 <= c.max_range()) {
     // KleidiAI computes the last rows on the CPU (FRAME_VK_CPU_SHARE) while the GPU computes the others.
     int64_t mg = M - M * cpu_share() / 100;
-    mg = std::min(M, std::max<int64_t>(kBM, (mg + 31) / 32 * 32));
+    mg = std::min(M, std::max<int64_t>(kMinGpuRows, (mg + 31) / 32 * 32));
     const int s = start_linear(xc, w, wbuf, K, N, mg);
     const auto t1 = Stats::Clock::now();
     at::Tensor y = g_slots[s].y;
@@ -860,7 +972,7 @@ at::Tensor linear(const at::Tensor& x, const at::Tensor& w, int64_t group_size, 
   // Too large for one buffer: in chunks of rows, copying the results.
   at::Tensor y = at::empty({M, N}, x.options());
   int64_t chunk = std::min<int64_t>(M, int64_t(c.max_range()) / (std::max(N, K) * 4));
-  chunk = std::max<int64_t>(kBM, chunk / kBM * kBM);
+  chunk = std::max<int64_t>(kMinGpuRows, chunk / kMinGpuRows * kMinGpuRows);
   const int s = acquire();
   Slot& sl = g_slots[s];
   c.reserve(sl.xq, size_t(chunk) * K);
@@ -896,7 +1008,8 @@ int64_t linear_submit(const at::Tensor& x, const at::Tensor& w, int64_t group_si
   if (size_t(M) * std::max(N, K) * 4 > g_ctx->max_range()) return 0;
   const at::Tensor xc = x2.contiguous();
   int64_t mg = M;
-  if (cpu_pct > 0 && M >= 2 * kBM) mg = std::min(M, std::max<int64_t>(kBM, (M - M * cpu_pct / 100 + 31) / 32 * 32));
+  if (cpu_pct > 0 && M >= 2 * kMinGpuRows)
+    mg = std::min(M, std::max<int64_t>(kMinGpuRows, (M - M * cpu_pct / 100 + 31) / 32 * 32));
   Slot& sl = g_slots[start_linear(xc, w, wbuf, K, N, mg, out_bf16)];
   sl.mg = mg;
   if (mg < M) {
@@ -1060,7 +1173,7 @@ int start_attention(const at::Tensor& query, const at::Tensor& key_cache, const 
   Tc = std::min(Tc, Ti);
   const int64_t R = Tc * G;
   // Split the keys of P @ V so that it has enough workgroups.
-  const int64_t ntiles = Lkpad / 32, wg = D / kPvBN * ((R + kPvBM - 1) / kPvBM) * Hkv;
+  const int64_t ntiles = Lkpad / 32, wg = (D + kPvBN - 1) / kPvBN * ((R + kPvBM - 1) / kPvBM) * Hkv;
   const int64_t KS = std::max<int64_t>(1, std::min<int64_t>((256 + wg - 1) / wg, ntiles / 16));
   reserve_shared(g_p, size_t(Hkv * R * Lkpad));
   reserve_shared(g_mt, size_t(Hkv * R * (Lkpad / 64) * 4));
@@ -1100,14 +1213,15 @@ int start_attention(const at::Tensor& query, const at::Tensor& key_cache, const 
     const uint32_t pc_qk[12] = {Rs,           uint32_t(r0), uint32_t(Rtot), uint32_t(D), uint32_t(Lk),
                                 uint32_t(Lkpad), uint32_t(k0), uint32_t(p0), W,           uint32_t(G),
                                 hstride,      uint32_t(voff)};
-    c.dispatch(s, c.attn_qk(), ds_qk, pc_qk, uint32_t(Lkpad / 64), (Rs + 127) / 128, uint32_t(Hkv));
+    c.dispatch(s, c.attn_qk(), ds_qk, pc_qk, uint32_t(Lkpad / 64), uint32_t((Rs + kQkBM - 1) / kQkBM),
+               uint32_t(Hkv));
     c.barrier(s);
     const uint32_t pc_norm[2] = {Rs, uint32_t(Lkpad)};
     c.dispatch(s, c.attn_norm(), ds_norm, pc_norm, Rs, uint32_t(Hkv));
     c.barrier(s);
     const uint32_t pc_pv[7] = {Rs, uint32_t(Lkpad), uint32_t(D), hstride, uint32_t(voff), uint32_t(KS),
                                uint32_t(Hkv)};
-    c.dispatch(s, c.attn_pv(), ds_pv, pc_pv, uint32_t(D / kPvBN), uint32_t((Rs + kPvBM - 1) / kPvBM),
+    c.dispatch(s, c.attn_pv(), ds_pv, pc_pv, uint32_t((D + kPvBN - 1) / kPvBN), uint32_t((Rs + kPvBM - 1) / kPvBM),
                uint32_t(Hkv * KS));
     c.barrier(s);
     const uint32_t pc_out[6] = {Rs, uint32_t(r0), uint32_t(D), uint32_t(KS), uint32_t(Hkv), uint32_t(G)};
@@ -1205,12 +1319,19 @@ int64_t peak_scratch_bytes() {
   return peak;
 }
 
+// See Ctx::timings() (FRAME_VK_TIMESTAMPS=1).
+std::string timings() {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  return g_ctx ? g_ctx->timings() : std::string();
+}
+
 }  // namespace
 
 TORCH_LIBRARY(frame_vk, m) {
   m.def("adopt(Tensor w) -> Tensor");
   m.def("linear(Tensor x, Tensor w, int group_size, int in_features, int out_features) -> Tensor");
   m.def("weight_bytes() -> int", &weight_bytes);
+  m.def("timings() -> str", &timings);
   m.def("peak_scratch_bytes() -> int", &peak_scratch_bytes);
   m.def("kv_buffer(int size) -> Tensor", &kv_buffer);
   m.def(

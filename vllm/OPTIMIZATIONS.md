@@ -866,11 +866,22 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
 - **Headroom of the Snapdragon 8 Gen 3's kernels (2026-12-05):** `smmla` peaks at ~123 GMAC/s per A720 and ~170 on
   the X4; KleidiAI's int4 GEMM reaches ~53 % of that (its int4 unpacking and per-group float scaling take more vector
   instructions than its `smmla`), vllm-frame's int8 attention ~77 %. The Adreno 750 peaks at ~6 TOPS of int8 dot
-  products; the Vulkan GEMM reaches ~40 %, bound by the latency of shared memory at its occupancy, not by bandwidth
-  ([details](../vllm-frame/vulkan_gemm/README.md#headroom-of-the-kernels-2026-12-05)). A micro-kernel for 8 rows x 4
+  products (~9.5 measured on 2026-12-10); the Vulkan GEMM reached ~40 % of that, which was not the latency of shared
+  memory, as assumed then (next item;
+  [details](../vllm-frame/vulkan_gemm/README.md#headroom-of-the-kernels-2026-12-05)). A micro-kernel for 8 rows x 4
   columns over KleidiAI's packed formats ([kai8.h](../vllm-frame/vulkan_gemm/kai8.h), 2026-12-06) issues 68 instead
   of 82 vector instructions per 1024 multiply-adds with bit-identical results: E4B with up to 7 drafted tokens
   generates and edits 8 % faster. Unroll such NEON loops explicitly: GCC kept the arrays of vectors on the stack.
+- **What limits int8 shaders on the Adreno 750 (2026-12-10)**
+  ([details](../vllm-frame/vulkan_gemm/README.md#the-gemm-shader-again-2026-12-10)): (1) the number of shared-memory
+  loads, ~3.7 per clock and core whether scalar or vec4, and ~4x slower if the threads of a wave read scattered
+  addresses (put the index over the threads last; keep int4 packed and expand it in registers; 8 x 8 outputs per thread);
+  (2) instructions besides the dot products (addresses recomputed per iteration, branches, sign extensions); (3)
+  `dp4acc` and `mad.f32` with three distinct source registers of the same parity take ~3x as long, which Mesa's
+  register allocation ignores: swapping the components of one operand in pairs avoids most of them. GEMMs 30-36 % and
+  attention 24-27 % less GPU time, the GEMMs bit-identical; prompts +16-26 % (E4B), +17-19 % (E2B). Not faster: activations
+  broadcast within a wave of 128 threads instead of shared memory, a Turnip that aligns vec4s to even registers.
+  The skill `optimize-vllm-kernel-vulkan` describes the method.
 - **Build PyTorch extensions that use `at::parallel_for` with `-fopenmp`** (2026-12-05): ATen inlines it from its
   headers, so without the flag it runs on one thread, silently. vllm-frame's Vulkan extension quantized the GPU's
   activations on one thread: prompts 3-7 % faster with the flag.
