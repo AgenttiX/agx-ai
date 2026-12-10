@@ -39,7 +39,7 @@ thread and run-time specialization by build options (`-DD=512 ...`) without a de
 | [`w4a8.cl`](kernels/w4a8.cl) | [`xpu_w4a8.py`](../agx_ai/vllm/intel/xpu_w4a8.py) | oneDNN's int4 GEMM | Symmetric int4 weights with group size 32, repacked to llama.cpp's q4_0 blocks at load, times int8 activations (q8_1) with DP4A: a GEMV for up to 8 tokens, a register-tiled GEMM for prefill. The counterpart of [`../vllm/patches/dp4a_w4a8.cu`](../vllm/patches/dp4a_w4a8.cu) |
 | [`moe.cl`](kernels/moe.cl) | [`xpu_moe.py`](../agx_ai/vllm/intel/xpu_moe.py) | vllm-xpu-kernels' MoE | The compressed-tensors int4 experts as loaded (no repack), the activations quantized in the matching permuted order. Decode: 3 launches (~57 GB/s for Gemma 4 26B-A4B's experts); prefill: a counting sort by expert and two GEMMs (2.3-2.5 TOPS of DP4A at 2048 tokens) |
 | [`attn.cl`](kernels/attn.cl) | [`xpu_attn.py`](../agx_ai/vllm/intel/xpu_attn.py) | Triton's unified attention (`TRITON_ATTN`) | Paged flash attention from an FP16 or int8 per-token-head cache (DP4A for Q K^T), sliding windows, Gemma 4's bidirectional image ranges, split keys for decoding (38-59 GB/s of K/V for one token) |
-| [`gdn.cl`](kernels/gdn.cl) | [`xpu_gdn.py`](../agx_ai/vllm/intel/xpu_gdn.py) | FLA's Triton kernels | The Gated DeltaNet recurrence token by token in FP32 registers, prefill and decoding (~8000 tokens/s for Qwen3.6's 30 layers vs. ~120), with the conv1d update fused when decoding. FP16 or (`-DBF16`, Qwen4) BF16 activations |
+| [`gdn.cl`](kernels/gdn.cl) | [`xpu_gdn.py`](../agx_ai/vllm/intel/xpu_gdn.py) | FLA's Triton kernels | The Gated DeltaNet recurrence token by token in FP32 registers, prefill and decoding (~8000 tokens/s for Qwen3.6's 30 layers vs. ~120), with the conv1d update fused when decoding. With drafted tokens (`-DSPEC`), it writes a state per token (3 tokens: 0.22 vs. 0.74 ms per layer). FP16 or (`-DBF16`, Qwen4) BF16 activations |
 | [`qsa.cl`](kernels/qsa.cl) | [`xpu_qsa.py`](../agx_ai/vllm/intel/xpu_qsa.py) | Qwen4's Triton QSA kernel (`qwen4_exp/amd/ops/qsa.py`) | Qwen4's sparse attention over the 2048 tokens that its indexer selects, from the paged BF16 cache: a work-group per query row and KV head, the 8 query heads of the group scored together, online softmax. 2048 rows: 77 ms per layer vs. ~6400 ms (Triton's `tl.dot` as FMA loops); one row: 1.2 vs. ~4 ms. Also an FP8 e4m3 cache (`kv-cache-dtype: fp8`, `-DFP8`; keys converted via `half2`, `VLLM_XPU_OCL_QSA_FP8_KEYS`) |
 | [`dense.cl`](kernels/dense.cl) | [`xpu_dense.py`](../agx_ai/vllm/intel/xpu_dense.py) | oneDNN's BF16/FP16 GEMM for 1-4 rows | The unquantized BF16 linear layers of Qwen4 when decoding: oneDNN read their weights at ~4.5 GB/s |
 
@@ -112,11 +112,16 @@ has the hooks of `vllm-intel.patch` rebased onto the nightly and:
 - `models/qwen4_exp/common/ops/ple.py`: `has_token_map` of the PLE convolution's Triton kernels as a compile-time
   constant. As a runtime flag in the mask of a load, it did not keep XPU from using the placeholder's memory, and MTP
   gave garbage for some requests (2026-12-06 to 2026-12-08).
+- `v1/worker/gpu/async_utils.py`: the results are copied to the host on the main queue. On a second queue that waits for
+  the main one, MTP hung the GPU within a few requests with batched command lists, on i915 and xe
+  (`AGX_XPU_COPY_STREAM=1` restores it).
+- `models/qwen4_exp/amd/mtp.py`: the drafter's logits only for the most frequent tokens
+  ([`qwen4_draft_vocab.py`](../agx_ai/vllm/intel/qwen4_draft_vocab.py); `QWEN4_DRAFT_VOCAB=path:N`, default the first
+  49152 of `draft_vocab.txt` of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md), empty: all tokens).
 
-**MTP is not stable on XPU**: the output is correct since that fix, but decoding steps hang the GPU within a few
-requests without frequent host waits (`VLLM_XPU_OCL_WAIT_EVERY_ALL`, default 0: off; 256 was not enough), and the
-laptop had a kernel panic during a benchmark with a wait every 64 launches
-([`../vllm-l14`](../vllm-l14/README.md#mtp-1)).
+MTP works since 2026-12-10, without additional host waits (`VLLM_XPU_OCL_WAIT_EVERY_ALL`, default 0: off): 2 drafted
+tokens generate ~1.4 times as fast in chat and ~1.9 times in edits
+([`../vllm-l14`](../vllm-l14/README.md#the-xe-driver-and-mtp-2026-12-10)).
 
 ### Memory: the SYCL device images (2026-12-07)
 

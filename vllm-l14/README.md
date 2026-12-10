@@ -27,15 +27,16 @@ the models' full contexts (Qwen3.6: 65536 tokens) and images, video and audio fo
 It starts in 1-4 minutes (the first start also compiles the kernels), and the larger models leave little RAM for the
 desktop.
 
-## Summary (2026-12-05; Qwen4-35B-A3B 2026-12-08)
+## Summary (2026-12-05; Qwen4-35B-A3B 2026-12-10)
 
 vLLM v0.34.0 with [`../vllm/v0.34.patch`](../vllm/v0.34.patch) and
 [`../vllm-intel/vllm-intel.patch`](../vllm-intel/vllm-intel.patch) (Qwen4: the qwen4 tag, a vLLM 0.35 nightly with
 [`vllm-intel-qwen4.patch`](../vllm-intel/vllm-intel-qwen4.patch) and a BF16 KV cache), int8 KV cache, eager mode (no XPU graphs on this
-GPU), no speculative decoding. tg = generation, pp = prompt processing; "chat" = the chat test of
+GPU), no speculative decoding (Qwen4: MTP with 2 drafted tokens). tg = generation, pp = prompt processing; "chat" = the chat test of
 [`bench_http.py`](../agx_ai/benchmark/README.md). All measured with a desktop session, a browser and Zoom running,
 the CPU at 92-99 °C (the iGPU shares its power and thermal budget). The container's memory (`docker stats`) includes
 page cache, so the RAM left available on the system is the better measure; it depends on the other programs.
+Qwen4 was measured with the xe driver, the other models with i915 ([the xe driver](#the-xe-driver-and-mtp-2026-12-10)).
 
 | Model | Context | RAM: left available (min) / container (peak) | tg: chat / at 6.4k / at 32k | pp: 8k / at 32k / full context | Notes |
 |---|---|---|---|---|---|
@@ -43,8 +44,8 @@ page cache, so the RAM left available on the system is the better measure; it de
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head | 131072 (the model's maximum) | 12.5 GB / 20.5 GiB at 129.5k tokens (123 t/s) | **18.0 / 17.6 / 16.1** t/s (256 tokens: 19.6; 22.9 on a quiet machine) | **510 / 333 / 123-135** t/s | Images (1280x960: 2.2 s), video and audio |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head | 131072 (the model's maximum) | 2.5 GB / 24 GiB (the limit) at 129.5k tokens with 1 GB more KV cache than now | **11.7 / 11.4 / 10.3** t/s (256 tokens: 12.7) | **294 / 212 / 92** t/s | Images (1280x960: 5.9 s, 2.2 s when cached) and video; no audio (the model has no audio tower). Needs ~22 GB: close other large programs. **Faster than llama.cpp** (50000 tokens: chat 8.1-8.9 t/s, pp 125-129 t/s at 3.5k) and OpenVINO (CPU: 8.3-8.6 t/s, pp 35 t/s at 3.7k) |
 | Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 3.5 GB / 23.3 GiB at 64k tokens | **8.7 / 8.4 / 8.1** t/s (256 tokens: 10.2) | **357 / 240 / 168** t/s | Needs ~23 GB: close other large programs. OpenVINO (CPU) generates ~10 % faster (9.4-9.8 t/s) but processes prompts at 28 t/s (3.7k) |
-| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag, 2026-12-08) | 16384 | 4.8 GB / 23.6 GiB without page cache (27 GiB limit) at 14.9k tokens | **8.5-8.9 / 7.9-8.1** t/s / - (256 tokens: 9.7-10.7; edits 8.2-8.8) | 4k: **243** (2026-12-07), 6.4k: 211-224, 14.9k: 196-200 t/s | Needs ~24 GB and `mem_limit: 27g`: close other large programs. No MTP ([faster, but it hangs the GPU](#mtp-1)). An FP8 KV cache holds 28.9k tokens but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
-| The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.2 GB / 24.4 GiB without page cache | 9.2 / 8.0 t/s / - (256 tokens: 10.2; edits 8.7) | 6.4k: 224, 14.9k: 200 t/s | A 1280x960 image in 8.3 s, a 4-s video (64 frames) in 8-10 s (2026-12-07), both described correctly. As fast as text only since the PLE rows no longer take page cache |
+| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag, the xe driver, 2026-12-10) | 16384 | 3.8-4.2 GB / - (xe does not count GPU memory in the container) at 14.9k tokens | **16.0-16.4 / 13.7-14.6** t/s / - (edits 20.2-20.5) | 4k: 198, 6.4k: 175, 14.9k: 166-173 t/s | Needs ~24 GB: close other large programs. Without MTP: chat 11.3, at 6.4k 10.0, edits 10.8 t/s, prompts ~10 % faster. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
+| The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.3 GB / - | 14.5 / 14.0 t/s / - (edits 20.0) | 6.4k: 174, 14.9k: 173 t/s | A 1280x960 image in 11.5 s (8.3 s with i915 and without MTP, 2026-12-08). Video not tested again: 8-10 s for 4 s (64 frames) on 2026-12-07 |
 
 ## Hardware and software
 
@@ -52,7 +53,7 @@ page cache, so the RAM left available on the system is the better measure; it de
 - CPU: Intel Core Ultra 5 125U (Meteor Lake-U: 2 P-cores, 8 E-cores, 2 LP E-cores, 14 threads).
 - RAM: 32 GB (2 x 16 GB DDR5-5600 SO-DIMM), shared with the iGPU; Level Zero offers 28.56 GiB of it to the GPU.
 - GPU: the integrated Intel Graphics (Meteor Lake, Xe-LPG, PCI ID 8086:7d45), 4 Xe cores (64 vector engines), up to
-  1850 MHz, i915 driver. No XMX matrix engines: DP4A (int8 dot products) and FP16/FP32 FMAs. 64 KiB of shared local
+  1850 MHz. Driver: i915 until 2026-12-09, xe since 2026-12-10 ([below](#the-xe-driver-and-mtp-2026-12-10)). No XMX matrix engines: DP4A (int8 dot products) and FP16/FP32 FMAs. 64 KiB of shared local
   memory per work-group, subgroups of 16 (or 8) lanes. No VRAM: it allocates from the system RAM.
 - NPU: Intel AI Boost (NPU 3720), not used by vLLM (see [`../openvino-l14`](../openvino-l14/README.md)).
 
@@ -75,15 +76,15 @@ docker run -d --name q36quant --memory 12g --cpus 6 -v ~/.cache/vllm-models:/mod
 Qwen4-35B-A3B is processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with its MTP drafter's experts and the lm_head quantized
 to int4 by [`quantize_qwen4_mtp_experts.py`](../agx_ai/vllm/quantize_qwen4_mtp_experts.py): a directory of links to
 the shards in the Hugging Face cache (mounted at the same path in the container) with the PLE table's shard linked as
-`ple-table.safetensors`, which the model reads from the SSD instead of loading. For MTP, add
-`--mtp-from Qwen/Qwen4-35B-A3B` (Qwen's updated MTP head of 2026-12-07; the files to download are in
-[`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint)) and name the view
-`Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4`:
+`ple-table.safetensors`, which the model reads from the SSD instead of loading. `--mtp-from` takes Qwen's updated MTP
+head of 2026-12-07 (the files to download are in
+[`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint)):
 
 ```sh
 docker run --rm --memory 12g -v ~/.cache:/home/mika/.cache -v $PWD:/work -w /work --entrypoint python3 \
   ghcr.io/agenttix/agx-ai/vllm-intel:qwen4 -m agx_ai.vllm.quantize_qwen4_mtp_experts --verify --lm-head-int4 \
-  --ple-file processreap/Qwen4-35B-A3B-W4A16 /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh4
+  --mtp-from Qwen/Qwen4-35B-A3B --ple-file processreap/Qwen4-35B-A3B-W4A16 \
+  /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4
 ```
 
 ## Kernels for the iGPU (2026-12-03 to 2026-12-05)
@@ -122,7 +123,8 @@ prompts of E2B pass with it at 305, 240 and 135 t/s; decode unchanged: 19.8-20.2
 
 Gemma 4's MTP drafters hung the engine at the second request with batched command lists. With immediate command
 lists, E2B with MTP 2 generated 17.5 t/s, slower than 22.9 t/s with batched command lists without MTP. The
-configurations do not use MTP.
+configurations do not use MTP. Qwen4's MTP hung for a reason that may apply here too
+([a second queue](#the-gpu-hangs-a-second-queue)); not tested.
 
 ### Fast prefill of the KV-shared layers
 
@@ -162,7 +164,7 @@ The final text configuration ([`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b
 generation after a 6.4k-token code context 7.3 t/s (prompt 163 t/s), edits 6.8 t/s, prompts of 4096 tokens 243 t/s.
 The T550's ([`../vllm-t550`](../vllm-t550/README.md)) CPU experts and 4 GB dGPU generate faster (chat 14.5 t/s).
 
-MTP is not used: its garbage output is fixed, but it hangs the GPU ([MTP](#mtp-1)).
+MTP was not used then; it is since 2026-12-10 ([below](#the-xe-driver-and-mtp-2026-12-10)).
 
 ### Images and video
 
@@ -292,38 +294,18 @@ measurable; the change is harmless and stays.
 
 ### MTP
 
-**The garbage output is fixed; MTP is still not used, as it is not stable on this laptop** (2026-12-08). The garbage
-came from the PLE layer's short convolution. Its Triton kernels look up each token in an optional token map with a
-masked load whose mask has the runtime flag `has_token_map`. Without a map, the pointer is a 1-element placeholder
-(the state slot's index), and on XPU the load in the kernel that writes the state back used that memory instead of the
-load's default value: the state got rows from outside the input (a replay of a captured call stored a row of another
-tensor, `x0` and `x2` instead of `x0`, `x1` and `x2`), in the failing requests with NaN. With the flag as a compile-time
-constant ([`vllm-intel-qwen4.patch`](../vllm-intel/vllm-intel-qwen4.patch)), the replay is correct, and so are 4 of 4
-repeated requests (before: 2 of 4). Whether the bug also changed results without MTP was not checked.
+With MTP, some requests gave garbage (fixed on 2026-12-08), and the server hung the GPU (fixed on 2026-12-10,
+[below](#the-gpu-hangs-a-second-queue)). During an incomplete benchmark with a host wait every 64 launches against the
+hangs, the laptop had a kernel panic in i915 ([`KERNEL_PANIC_2026-12-09.md`](KERNEL_PANIC_2026-12-09.md)).
 
-With Qwen's updated MTP head (commit `e45bb9529f`; [Checkpoints](#checkpoints)), 2 drafted tokens and a host wait
-every 64 launches in all steps (`VLLM_XPU_OCL_WAIT_EVERY_ALL=64`), from the server's log of an incomplete benchmark
-(means of 10-s windows, so not exactly comparable with `bench_http.py`):
-
-| | Chat | At 6.4k | Edits |
-|---|---|---|---|
-| Without MTP | 8.5-9.2 t/s | 7.9-8.1 t/s | 8.2-8.8 t/s |
-| MTP 2 | ~10.7 t/s | ~9.7 t/s | ~14.3 t/s (all drafts accepted) |
-
-MTP needs `kv-cache-memory-bytes: 950000000` for the 16384 tokens (18369 KV tokens). What remains:
-
-- **The GPU hangs** within a few requests with no host waits in decoding steps, and also with one every 256 OpenCL
-  launches ("Fence expiration time out" of i915 in the kernel log, which llama.cpp and OpenVINO Model Server also
-  caused on this laptop in November), with both of Triton's launchers. With a wait after
-  each launch, the chat test passed, but another run ended in a segmentation fault in `urEventWait`.
-- **The laptop had a kernel panic** 19 minutes into the benchmark with a wait every 64 launches (17 requests had
-  passed), during the edit test (kernel 7.0.0-48, i915, GuC 70.53.0). The panic dump (pstore) shows i915's interrupt
-  work for finished GPU requests, `signal_irq_work`, jumping to an unmapped address; from the disassembly, in the call
-  `rq->engine->sched_engine->retire_inflight_request_prio(rq)`. So the request or what it points to was probably
-  invalid. A [proposed patch](https://ratatoskr.run/stable/2026/08/17444652/t) (August 2026, for v5.12 and later, not
-  merged as far as that page shows) describes a use-after-free of requests in this function; that this is the same
-  bug is likely but not proven (the full report: [`KERNEL_PANIC_2026-12-09.md`](KERNEL_PANIC_2026-12-09.md)). Any GPU program could trigger it. Frequent host waits probably make it more likely,
-  as they split the work into more requests. Not tried: the xe driver, which does not have this code.
+The garbage came from the PLE layer's short convolution. Its Triton kernels look up each token in an optional token
+map with a masked load whose mask has the runtime flag `has_token_map`. Without a map, the pointer is a 1-element
+placeholder (the state slot's index), and on XPU the load in the kernel that writes the state back used that memory
+instead of the load's default value: the state got rows from outside the input (a replay of a captured call stored a
+row of another tensor, `x0` and `x2` instead of `x0`, `x1` and `x2`), in the failing requests with NaN. With the flag
+as a compile-time constant ([`vllm-intel-qwen4.patch`](../vllm-intel/vllm-intel-qwen4.patch)), the replay is correct,
+and so are 4 of 4 repeated requests (before: 2 of 4). Without MTP, the fix changed no more answers than the model's
+noise does ([Quality](#quality)).
 
 ### Kernel launches
 
@@ -351,6 +333,85 @@ launcher of the LTS line (an event per launch), nothing is left, and a launch ta
 us). [`ocl.py`](../agx_ai/vllm/intel/ocl.py) selects it (`VLLM_XPU_TRITON_EVENT_SUBMIT`, default 1). The server:
 33 -> 1 MiB per 400 tokens, generation 10.2-10.5 t/s (9.8-10.2 before).
 
+## The xe driver and MTP (2026-12-10)
+
+After the kernel panic in i915, the laptop runs the xe driver, which supports this GPU only on request, with the kernel
+parameters `i915.force_probe=!7d45 xe.force_probe=7d45` (kernel 7.0.0-48, GuC 70.53.0). `lspci -nnk -s 00:02.0` shows
+the driver in use.
+
+### xe or i915
+
+The same configuration without MTP, text only (`bench_http.py`):
+
+| Driver | Generation, 256 tokens | Chat | At 6.4k: prompt / generation | Edits: prompt / generation | Prompt, 14.9k | Least RAM available |
+|---|---|---|---|---|---|---|
+| i915 (2026-12-08) | 9.7 t/s | 8.5 t/s | 211 / 8.1 t/s | 230 / 8.8 t/s | 196.4 t/s | 4.8 GB |
+| xe, the first run after the reboot | 15.6 t/s | 13.8 t/s | 222.7 / 10.7 t/s | 249.1 / 11.9 t/s | 203.9 t/s | 5.2 GB |
+| xe, after five hours of benchmarks | | 11.3 t/s | 194.2 / 10.1 t/s | 205.1 / 10.9 t/s | 186.0 t/s | 5.2 GB |
+| xe, repeated two hours later | 12.2 t/s | 11.3 t/s | 194.5 / 10.0 t/s | 204.9 / 10.8 t/s | | |
+
+**Under sustained load, generation is 1.2-1.3 times as fast with xe (in the first run up to 1.6 times); prompts are
+the same or up to ~10 % slower.** The first xe run started with a cooler laptop (package at least 84 °C, the later
+ones 92-93 °C; all 94-96 °C on average). The comparison is not strict: between the drivers, the laptop was restarted,
+fewer other programs were running, and the image got the fixes of this section, which should not affect generation
+without MTP. i915 was not measured again.
+
+### The GPU hangs: a second queue
+
+On both drivers, MTP without additional host waits hung within a few requests: the engine waited forever, with the
+GPU's compute engine 99.7 % busy. Markers that the GPU itself wrote between the launches showed that it always stopped
+at the same place, between the sampler and the next kernel (`_post_update_kernel`). There, vLLM copies the results to
+the host on a second queue, which first waits for the main one (`copy_stream.wait_stream(main_stream)` in
+`v1/worker/gpu/async_utils.py`). With batched Level Zero command lists, which generation needs on this GPU, that wait
+between the queues can deadlock. How exactly was not traced further: the evidence is that with the copies on the main
+queue ([`vllm-intel-qwen4.patch`](../vllm-intel/vllm-intel-qwen4.patch); `AGX_XPU_COPY_STREAM=1` restores the second
+queue), several hours of MTP benchmarks with 1, 2 and 3 drafted tokens passed on xe with no hang and no additional
+host waits. `UR_L0_USE_COPY_ENGINE=0` only delayed the hang from the 2nd to the 8th request.
+
+The fix was not tested on i915, whose panic is a separate bug.
+
+### Faster drafting
+
+A torch profiler trace (GPU time per step): 79 ms without MTP and 153 ms with 2 drafted tokens (the linear layers' GEMVs
+36 -> 62 ms, the MoE 13 -> 30, the Gated DeltaNet 4 -> 22, the QSA attention 16 -> 20). Two changes:
+
+- **[`gdn.cl`](../vllm-intel/kernels/gdn.cl) with one state per drafted token** (`-DSPEC`): for 3 tokens, 0.22 instead
+  of 0.74 ms per layer in FLA's Triton kernels, with outputs and states bit-identical to `gdn.cl` token by token.
+- **Drafting from the 49152 most frequent tokens**
+  ([`qwen4_draft_vocab.py`](../agx_ai/vllm/intel/qwen4_draft_vocab.py), `QWEN4_DRAFT_VOCAB`, with the list of
+  [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md)): a fifth of the lm_head's 248320 rows per drafted token.
+  The output does not change, as the target verifies every token, and the edits' acceptance stayed at 99.5 %.
+
+| xe, text only | Chat (acceptance) | At 6.4k: prompt / generation | Edits: prompt / generation | Prompt, 14.9k | Least RAM available |
+|---|---|---|---|---|---|
+| MTP 1 before the two changes | 14.0 t/s (72 %) | 176.9 / 12.2 t/s | 188.4 / 14.9 t/s | | 3.8 GB |
+| MTP 2 before the two changes | 14.0 t/s (59 %) | 182.3 / 12.2 t/s | 182.1 / 17.2 t/s | 178.0 t/s | 4.0 GB |
+| MTP 1 | 15.4 t/s (67 %) | 176.5 / 13.5 t/s | 185.5 / 17.0 t/s | 172.3 t/s | 4.3 GB |
+| MTP 2, first run | 14.1 t/s (55 %) | 177.5 / 14.4 t/s | 187.7 / 20.2 t/s | 144.8 t/s | 2.5 GB |
+| MTP 2, second run | 16.4 t/s (55 %) | 174.7 / 14.6 t/s | 166.1 / 20.5 t/s | 172.9 t/s | 3.8 GB |
+| **MTP 2, the final configuration** | 16.0 t/s (55 %) | 174.8 / 13.7 t/s | 186.2 / 20.2 t/s | 166.2 t/s | 4.2 GB |
+| MTP 3 | 15.5 t/s (46 %) | 175.1 / 14.0 t/s | 186.9 / 23.2 t/s | 94.3 t/s | 3.7 GB |
+| The final configuration with images and video | 14.5 t/s (55 %) | 173.8 / 14.0 t/s | 182.2 / 20.0 t/s | 173.4 t/s | 3.3 GB |
+
+**MTP 2 is the best overall.** MTP 3 is faster only for edits and leaves room for fewer tokens in the KV cache (17269
+against 19362). Against the runs without MTP in the same hours, MTP 2 generates ~1.4 times as fast in chat and after a
+code context and ~1.9 times in edits, for ~10 % slower prompts. The reason for the slower prompts was not found: the GPU
+time per chunk was the same. The two slow long prompts (144.8 and 94.3 t/s) did not repeat and are not explained either.
+
+An image took 11.5 s, against 8.3 s with i915 and without MTP; which of the two costs the time was not tested.
+
+### Memory with the xe driver
+
+- **The GPU's memory is not counted in the container:** its anonymous and shared memory peaked at 3.1-3.6 GiB, against
+  23.6 GiB with i915. So `mem_limit` no longer protects the desktop from a setting that is too large; the available RAM
+  has to be watched.
+- **Freed GPU memory stays in a pool of the driver:** after the server stops, ~12-16 GB less RAM than before is shown as
+  available. It is not a leak: the next server reuses the pages, and other programs get them under memory pressure.
+  `GPUActive` in `/proc/meminfo` is wrong (it grew to 155 GB).
+- **vLLM's check at startup then fails on a restart** ("Free memory 8.72/28.56 GiB"), so `gpu-memory-utilization` is
+  0.25. It only gates the startup.
+- Starting the server swaps (often 4-15 GB in), but generation does not.
+
 ## Quality
 
 [`quality_http.py`](../agx_ai/benchmark/README.md) retrieval at 8k and 32k tokens (44 questions each, the top 20
@@ -366,6 +427,9 @@ log-probabilities of every answer token), compared with an FP16 KV cache on the 
 | Qwen4-35B-A3B, BF16 KV (reference; 2026-12-07, 9.4k and 15.4k tokens) | 82/88 | | | | |
 | Qwen4-35B-A3B, BF16 KV, `max-num-batched-tokens: 1024` (noise floor; 2026-12-08) | 84/88 | 78/88 | 0.028 | 0.89 | 10 of 572 |
 | Qwen4-35B-A3B, FP8 KV (QSA layers) | 79/88 | 77/88 | 0.033 | 1.42 | 11 |
+| Qwen4-35B-A3B, BF16 KV, the xe driver and the image of 2026-12-10, without MTP | 81/88 | 75/88 | 0.041 | 1.33 | 13 of 541 |
+| The same again, compared with the previous row (noise floor) | 80/88 | 73/88 | 0.027 | 1.03 | 15 of 529 |
+| The same with `max-num-batched-tokens: 1024`, compared with the same row (noise floor) | 81/88 | 77/88 | 0.026 | 0.92 | 11 of 538 |
 
 The kernels are deterministic: another prefill chunk gave bit-identical logits, so the noise floor is zero and the
 int8 cache's small loss is measurable (it also quantizes Q to int8 for DP4A, ~0.6 % relative error per score; see
@@ -379,12 +443,19 @@ Qwen4-35B-A3B is not deterministic across prefill chunks: another chunk size alo
 (0.033, 11 flips) is within it. The FP8 cache was rejected for its speed, not its quality
 ([above](#an-fp8-kv-cache-for-the-qsa-layers)).
 
+On 2026-12-10, an identical repeat on the same server configuration changed as many answers as another chunk size, so
+Qwen4-35B-A3B on this image is not deterministic at all. The xe driver with the fixes of the image is within that noise
+in the retrieval and the changed answers. Its mean KLD from the reference of 2026-12-07 (0.041) is above the noise
+runs' (0.026-0.028), so a small change is possible, from the driver or the fix of the PLE layer. MTP was off in these
+runs.
+
 ## Not tried
 
 - Gemma 4 12B and 31B (dense; ~2-4 t/s expected from the memory bandwidth).
 - The NPU together with vLLM (OpenVINO only, see [`../openvino-l14`](../openvino-l14/README.md)).
 - Qwen3.6's vision tower (`language-model-only`: no RAM left for it) and MTP.
-- Qwen4-35B-A3B: a stable MTP (and 1 or 3 drafted tokens), a longer context with the BF16 cache (~3-5 GB of RAM are left), llama.cpp and OpenVINO on this laptop, and the memory savings for the latest tag
+- Qwen4-35B-A3B: MTP on i915 since the fix of its hangs, the other models with the xe driver (and whether their prefill
+  waits and MTP hangs have the same cause as Qwen4's), an FP8 KV cache with MTP, a longer context with the BF16 cache (~3-5 GB of RAM are left), llama.cpp and OpenVINO on this laptop, and the memory savings for the latest tag
   (Gemma 4, Qwen3.6), whose older SYCL runtime may have another layout of the device image tables.
 - Several requests at once (`max-num-seqs: 1`; the KV cache holds one full-length request).
 

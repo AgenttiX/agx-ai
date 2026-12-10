@@ -60,10 +60,10 @@ def machines() -> list[Machine]:
                 # it generates as fast or faster (Qwen3.6: ~10 % slower) and processes prompts 2-12 times as fast.
                 # openvino-l14/README.md: Qwen3.5-9B on the iGPU with OVMS, 3.9k-token prompt;
                 # openvino-l14-embeddinggemma2/README.md: EmbeddingGemma 2 on the NPU (no speeds, as for the other
-                # embedding models); Qwen4-35B-A3B with the qwen4 tag (2026-12-07): the generation test and a
-                # 4096-token prompt, text only
+                # embedding models); Qwen4-35B-A3B with the qwen4 tag, the xe driver and MTP 2 (2026-12-10): chat, as
+                # the generation test is not valid with MTP, and a 4096-token prompt, text only
                 [
-                    (vllm, "Qwen4-35B-A3B", "10.6", "243"),
+                    (vllm, "Qwen4-35B-A3B", "16.0", "198"),
                     (vllm, "Qwen3.6-35B-A3B", "10.2", "359"),
                     (vllm, gemma_moe, "12.7", "298"),
                     (vllm, "Gemma 4 E4B QAT", "13.4", "262"),

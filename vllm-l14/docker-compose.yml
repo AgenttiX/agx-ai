@@ -42,6 +42,8 @@ services:
     # The iGPU allocates from the system RAM: the limit keeps the desktop alive if a setting is too large.
     # Qwen4-35B-A3B needs 27g (its weights take 19.2 GiB; the container's memory without page cache peaked at 23.6 GiB,
     # 24.4 GiB with the vision tower): close the other large programs first.
+    # With the xe driver instead of i915, the GPU's memory is not counted here, and this limits only the processes' own
+    # memory (~3.6 GiB) and page cache (README.md#memory-with-the-xe-driver).
     mem_limit: 24g
     memswap_limit: 24g
     ports:

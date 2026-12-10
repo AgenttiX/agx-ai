@@ -8,7 +8,9 @@ The ThinkPad L14 Gen 5 froze with a black screen and a blinking Caps Lock light 
   This is likely but not proven.
 - **Trigger:** the GPU load of the benchmark. Programs outside the kernel should not be able to cause this, so it is a
   driver bug, whatever vLLM or its kernels did.
-- **Status:** not fixed. The installed kernel was the newest that Ubuntu offered. Next: the xe driver.
+- **Status:** not fixed in i915: the installed kernel was the newest that Ubuntu offered. Since 2026-12-10, the laptop
+  runs the xe driver, with no panic in a night of the same benchmarks
+  ([README.md](README.md#the-xe-driver-and-mtp-2026-12-10)).
 
 ## System
 
@@ -124,10 +126,13 @@ requests. **Missing:** the memory of the request was not saved, so the reuse its
 
 In the hangs, a GPU kernel or a fence never completed, and the engine waited forever. The kernel stayed up. They are
 not specific to MTP or to vLLM: the journal has the same "Fence expiration time out" messages of OpenVINO Model Server
-(2026-11-25, 11-26 and 11-30), llama.cpp (2026-11-26) and vLLM (2026-12-04 and 12-06). Details of the MTP hangs:
-[README.md](README.md#mtp-1).
+(2026-11-25, 11-26 and 11-30), llama.cpp (2026-11-26) and vLLM (2026-12-04 and 12-06).
 
-## Next: the xe driver
+**Update (2026-12-10):** the MTP hangs also occurred with the xe driver. They came from vLLM's second queue for the
+copies of the results, and stopped when the copies moved to the main queue
+([README.md](README.md#the-gpu-hangs-a-second-queue)). The cause of the other programs' fence timeouts is not known.
+
+## The xe driver
 
 The xe driver does not have the code that crashed. It supports this GPU (8086:7d45) only if it is requested with these
 kernel parameters:
@@ -137,7 +142,7 @@ i915.force_probe=!7d45 xe.force_probe=7d45
 ```
 
 For one boot, add them in GRUB's editor (`e`) to the end of the line that starts with `linux`. Removing them restores
-i915. With xe, test in this order, with unsaved work closed:
+i915. The plan for testing xe was:
 
 1. `lspci -nnk -s 00:02.0` shows `Kernel driver in use: xe`, and the display, external monitors and suspend work.
 2. The configuration without MTP: correct output, and the speed and memory against i915
@@ -145,6 +150,11 @@ i915. With xe, test in this order, with unsaved work closed:
 3. MTP 2 with no additional host waits (`VLLM_XPU_OCL_WAIT_EVERY_ALL=0`), which hung within a few requests on i915.
 4. The full benchmark, and then 1 and 3 drafted tokens.
 
-Until then, MTP stays off, and long GPU loads on i915 can cause the panic again. If it returns, compare the new dump in
+**Result (2026-12-10):** without MTP, the output is correct and generation is 1.2-1.3 times as fast under sustained
+load as with i915. MTP hung on xe too until the fix above, and then passed the full benchmarks with 1, 2 and 3 drafted
+tokens. xe logged three resets of the copy engine ("Engine memory CAT error"), probably when hung servers were killed,
+and none since the fix. External monitors and suspend were not tested by these benchmarks.
+
+Long GPU loads on i915 can cause the panic again. If it returns, compare the new dump in
 `/var/lib/systemd/pstore` (readable by root) with this one: the same function confirms the driver bug, and crashes in
 unrelated places would point to the RAM.

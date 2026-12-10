@@ -1534,8 +1534,8 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   read a value back instead (at load, the last 8192 rows of a 262144-row lm_head were lost without it). Long
   prompts hung the engine at random after hundreds of kernels without a host wait (any Level Zero mode): a wait after
   every 64 launches in prefill steps fixes it at no measurable cost (in every step, it cost 30 % of the decode speed).
-- **MTP hangs with batched command lists**, and with immediate ones it is slower than batched without it (E2B 17.5
-  vs. 22.9 t/s). `kv-sharing-fast-prefill` gave garbled text on XPU.
+- **MTP hung with batched command lists** (Gemma 4, the latest tag), and with immediate ones it is slower than batched
+  without it (E2B 17.5 vs. 22.9 t/s). For Qwen4, the cause was vLLM's second queue, below; not tested for Gemma 4. `kv-sharing-fast-prefill` gave garbled text on XPU.
 - **int8 KV cache with DP4A for Q K^T**: half the RAM of FP16, the K/V scales padded to 16 bytes so that the rows stay
   16-byte aligned. Gemma 4's image ranges (`mm_prefix_range`) must be handled by the attention kernel, or requests
   with images fall back to Triton (2.5-2.6 vs. 2.2-2.3 s per image for E2B).
@@ -1546,7 +1546,23 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
 - **Qwen4-35B-A3B** (2026-12-06/07, the image's qwen4 tag): Triton's QSA kernel and FLA's Gated DeltaNet kernels
   are unusable without XMX (QSA ~6400 ms per layer for 2048 rows); OpenCL C replacements (`qsa.cl`, `gdn.cl` in BF16)
   and a GEMV for the BF16 linear layers took prompts from 78.7 to ~200 t/s at 14.8k tokens, chat 8.3 t/s, 16384
-  tokens, text only. MTP hangs the GPU; its garbage output is fixed (2026-12-08).
+  tokens, text only. With MTP 2 and the xe driver (2026-12-10): chat 16.0-16.4 t/s, edits 20.2-20.5 t/s.
+- **A second queue that waits for the main one can hang the GPU** (Qwen4's MTP, 2026-12-10, i915 and xe, batched
+  command lists): vLLM copies the results to the host on its own stream after `copy_stream.wait_stream(main_stream)`.
+  With the copies on the main queue, hours of MTP benchmarks passed without host waits. Host waits every N launches and
+  `UR_L0_USE_COPY_ENGINE=0` only delayed the hang. To find such a place, let the GPU write a marker to host-visible
+  memory between the launches: the last one written is where it stopped, whatever the host has queued since.
+- **The xe driver instead of i915 on Meteor Lake** (`i915.force_probe=!7d45 xe.force_probe=7d45`, kernel 7.0,
+  2026-12-10): Qwen4-35B-A3B generates 1.2-1.3 times as fast under sustained load, prompts are the same
+  or up to ~10 % slower, and i915's kernel panic ([report](../vllm-l14/KERNEL_PANIC_2026-12-09.md)) is avoided. But GPU memory is not counted in the container, so
+  Docker's memory limit does not bound it, and freed pages stay in the driver's pool: `gpu-memory-utilization` must be
+  low, or a restarted server fails its check of the free memory
+  ([README](../vllm-l14/README.md#the-xe-driver-and-mtp-2026-12-10)).
+- **MTP on the iGPU pays once the extra tokens are cheap** (Qwen4-35B-A3B, 2026-12-10): 2 drafted tokens took a step from
+  79 to 153 ms of GPU time at first, 18 ms of the increase in FLA's Triton kernels for the Gated DeltaNet states.
+  `gdn.cl` with a state per token and the draft vocabulary of 49152 tokens: edits 17.2 -> 20.2-20.5 t/s, after a code
+  context 12.2 -> 13.7-14.6 t/s, chat 14.0 -> 14.1-16.4 t/s. Against no MTP ~1.4x in chat and ~1.9x in edits, for ~10 %
+  slower prompts. MTP 1: chat 15.4, edits 17.0; MTP 3: 15.5 and 23.2.
 - **Triton on XPU: no runtime flag in the mask of a load from a placeholder pointer**: Qwen4's PLE convolution read the
   placeholder instead of the load's default value and stored rows from outside its input. Make such flags `tl.constexpr`.
   NaN fails every `>` comparison: count NaNs when comparing tensors to find such a bug.
@@ -1572,7 +1588,8 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   driver's `drm-total-*` in `/proc/PID/fdinfo` when PyTorch's `memory_reserved` is flat.
 - **A model that is not deterministic across prefill chunks needs its own noise floor**: Qwen4-35B-A3B on XPU changed
   10 of 88 retrieval answers (mean KLD 0.028) with another `max-num-batched-tokens` alone, and its FP8 KV cache
-  (0.033) was within that; Gemma 4 E2B on the same image was bit-identical.
+  (0.033) was within that; an identical repeat changes as many (15 of 88, mean KLD 0.027; 2026-12-10). Gemma 4 E2B was
+  bit-identical.
 - **The NPU (3720) does not help vLLM on Meteor Lake**: 1-1.9 TFLOPS FP16 and 0.6-2.3 TOPS int4 against 2.3-2.7 TOPS
   of the iGPU's DP4A, on the same memory bandwidth, with fixed shapes and a second copy of the weights.
 
@@ -1605,7 +1622,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   (OpenVINO on the iGPU), prompts as fast as llama.cpp; 26B-A4B chat 11.7 vs. 8.1-8.9 t/s (llama.cpp) and 8.0 t/s
   (OpenVINO on the CPU), prompts 294 vs. 125-129 and 35 t/s; Qwen3.6-35B-A3B prompts 357 vs. 28 t/s (OpenVINO on the
   CPU), but OpenVINO generates ~10 % faster (9.4-9.8 vs. 8.7 t/s). All with the models' full contexts.
-  Qwen4-35B-A3B (chat 8.3 t/s, prompts 243 t/s at 4k) was not compared there.
+  Qwen4-35B-A3B (chat 16 t/s with MTP, prompts 198 t/s at 4k) was not compared there.
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `v0.34.patch`),
   page padding of sliding-window models, and the MTP drafter not fitting.

@@ -539,7 +539,7 @@ diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
      """
 +    # agx-ai: on XPU, the copies stay on the main stream. With a second SYCL queue and Level Zero's batched command
 +    # lists, the GPU hung at random at the barrier between the two queues, mostly with MTP
-+    # (../vllm-l14/README.md#mtp-1). AGX_XPU_COPY_STREAM=1 restores the second queue.
++    # (../vllm-l14/README.md#the-gpu-hangs-a-second-queue). AGX_XPU_COPY_STREAM=1 restores the second queue.
 +    if current_platform.is_xpu() and os.environ.get("AGX_XPU_COPY_STREAM", "0") != "1":
 +        return torch.accelerator.current_stream(device)
      if not current_platform.is_confidential_compute():

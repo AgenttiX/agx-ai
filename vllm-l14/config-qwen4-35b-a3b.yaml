@@ -1,5 +1,6 @@
 # vllm serve --config for Qwen4-35B-A3B (text only) on the Meteor Lake iGPU of the ThinkPad L14 Gen 5. Benchmarks:
-# README.md#qwen4-35b-a3b-2026-12-06-to-2026-12-07 and README.md#further-optimizations-of-qwen4-35b-a3b-2026-12-07-to-2026-12-08.
+# README.md#qwen4-35b-a3b-2026-12-06-to-2026-12-07, README.md#further-optimizations-of-qwen4-35b-a3b-2026-12-07-to-2026-12-08
+# and README.md#the-xe-driver-and-mtp-2026-12-10.
 # With images and video, as fast since 2026-12-08: config-qwen4-35b-a3b-vision.yaml.
 #
 # Needs the qwen4 tag of the image (../vllm-intel/Dockerfile.qwen4: a nightly of vLLM's XPU image, whose Qwen4 code
@@ -8,30 +9,34 @@
 #
 # processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with its MTP drafter's experts and the
 # lm_head in int4, built by ../agx_ai/vllm/quantize_qwen4_mtp_experts.py (README.md#checkpoints). The view links to
-# the original shards in the Hugging Face cache; the 39 GiB table of the per-layer n-gram embeddings (PLE) stays on
-# the SSD and is read with direct I/O into a 256 MiB row cache (agx_ai/vllm/intel/ple_table.py; no page cache, which
-# would count against mem_limit; README.md#the-n-gram-table-on-the-ssd).
-model: /models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh4
+# the original shards in the Hugging Face cache, and the MTP head is Qwen's updated one of 2026-12-07. The 39 GiB table
+# of the per-layer n-gram embeddings (PLE) stays on the SSD and is read with direct I/O into a 256 MiB row cache
+# (agx_ai/vllm/intel/ple_table.py; no page cache, which would count against mem_limit;
+# README.md#the-n-gram-table-on-the-ssd).
+model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4
 # The same name as ../vllm-rtx3090-qwen4, so that clients work with both.
 served-model-name: Qwen/Qwen4-35B-A3B
 # The checkpoint's tokenizer is custom code (tokenization_qwen4.py).
 trust-remote-code: true
-# Text only: leaves ~1.6 GB more RAM available (4.8 vs. 3.2 GB) next to a desktop. With direct I/O for the PLE table
+# Text only: leaves ~1 GB more RAM available (4.2 vs. 3.3 GB on 2026-12-10) next to a desktop. With direct I/O for the PLE table
 # (2026-12-08), the vision tower no longer slows generation (config-qwen4-35b-a3b-vision.yaml: chat 9.2, edits 8.7
 # t/s; with the memory map: 7.4 and 1.4 t/s).
 language-model-only: true
 
-# Only the 10 QSA layers have a KV cache (BF16, ~36 KB per token): 0.7 GB holds 19660 tokens. An FP8 cache holds 28912
-# in the same memory with a quality loss within this model's noise floor, but processed the 9.4k- and 15.4k-token
-# prompts of quality_http.py 1.3-1.6x as slowly (README.md#an-fp8-kv-cache-for-the-qsa-layers). For ~27k tokens:
+# Only the 10 QSA layers have a KV cache (BF16, ~36 KB per token), but with MTP each request also needs one more
+# block of Gated DeltaNet states per drafted token: 1.0 GB holds 19362 tokens with MTP 2 (without MTP, 0.7 GB held
+# 19660). Without MTP, an FP8 cache held 28912 tokens in 0.7 GB with a quality loss within this model's noise floor, but
+# processed the 9.4k- and 15.4k-token prompts of quality_http.py 1.3-1.6x as slowly
+# (README.md#an-fp8-kv-cache-for-the-qsa-layers). For ~27k tokens (not tested with MTP):
 # kv-cache-dtype: fp8
 # max-model-len: 27648
 max-model-len: 16384
-kv-cache-memory-bytes: 700000000
+kv-cache-memory-bytes: 1000000000
 # vLLM only checks at startup that this fraction of the 28.56 GiB that Level Zero offers is free; with the KV cache
-# set explicitly, it does not limit the memory used. 0.67 (19.1 GiB) admits the weights; 0.68 failed on 2026-12-08
-# (19.27 GiB free, 19.42 needed).
-gpu-memory-utilization: 0.67
+# set explicitly, it does not limit the memory used. The xe driver keeps the freed pages of earlier GPU programs in a
+# pool until something else needs them, so a restarted server sees as little as 8.7 GiB as free: the value is low, and
+# the check says nothing. Close other large programs before starting (README.md#memory-with-the-xe-driver).
+gpu-memory-utilization: 0.25
 # No XPU graphs on this GPU; torch.compile was slower (README.md#launch-overhead-and-level-zero).
 enforce-eager: true
 # The prefill chunk: 1024 saved only 0.18 GiB and processed prompts 3 % slower (README.md#memory).
@@ -41,7 +46,10 @@ max-num-seqs: 1
 # The Gated DeltaNet layers' fallback (for the cases gdn.cl does not take): FLA's Triton kernels. The upstream SYCL
 # kernel (the default) needs vllm-xpu-kernels built with it, which this image is not.
 additional-config: {"gdn_prefill_backend": "triton"}
-# No speculative decoding: MTP 2 is faster (edits ~14.3 instead of 8.8 t/s), but it hangs the GPU (README.md#mtp-1).
+# MTP with 2 drafted tokens (2026-12-10, the xe driver; chat / at 6.4k tokens / edits): 16.4 / 14.6 / 20.5 t/s; 1 token
+# 15.4 / 13.5 / 17.0, 3 tokens 15.5 / 14.0 / 23.2, no MTP 11.3 / 10.1 / 10.9. Prompts are ~10 % slower with it. Only
+# tested with the xe driver: i915 had a kernel panic during an MTP benchmark (KERNEL_PANIC_2026-12-09.md).
+speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
 
 # Thinking and tool calls in Qwen4's format.
 reasoning-parser: qwen4

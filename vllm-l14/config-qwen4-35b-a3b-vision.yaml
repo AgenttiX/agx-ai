@@ -6,8 +6,9 @@
 # (README.md#memory); before that, the container reached its limit and generation fell to 0.1 t/s, as the PLE table
 # was read from the SSD for every token. Since the PLE rows are read with direct I/O (no page cache; 2026-12-08), it
 # is as fast as text only (chat 9.2 t/s, at 6.4k tokens 224 / 8.0 t/s, edits 8.7 t/s, a 1280x960 image 8.3 s), and
-# leaves 3.2 GB of RAM available (text only: 4.8 GB).
-model: /models/Qwen4-35B-A3B-W4A16-mtp-int4-lmh4
+# leaves 3.2 GB of RAM available (text only: 4.8 GB). With MTP and the xe driver (2026-12-10): chat 14.5 t/s, at 6.4k
+# tokens 174 / 14.0 t/s, edits 20.0 t/s, an image 11.5 s, 3.3 GB of RAM left.
+model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4
 served-model-name: Qwen/Qwen4-35B-A3B
 trust-remote-code: true
 
@@ -26,12 +27,13 @@ mm-encoder-attn-backend: TORCH_SDPA
 mm-processor-cache-gb: 0
 
 max-model-len: 16384
-kv-cache-memory-bytes: 700000000
-gpu-memory-utilization: 0.67
+kv-cache-memory-bytes: 1000000000
+gpu-memory-utilization: 0.25
 enforce-eager: true
 max-num-batched-tokens: 2048
 max-num-seqs: 1
 additional-config: {"gdn_prefill_backend": "triton"}
+speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
 
 reasoning-parser: qwen4
 enable-auto-tool-choice: true
