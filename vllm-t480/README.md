@@ -35,7 +35,7 @@ only one of them runs at a time.
 ## Hardware
 
 - ThinkPad T480, Kubuntu 26.04.1 LTS; the CPU at a trip point of 72 °C, a
-  long-term power limit of 15 W and an undervolt of 80 mV with throttled
+  long-term power limit of 15 W and an undervolt of 90 mV (core and cache) with throttled
   ([why](#the-cpus-temperature-limit-and-undervolt-2026-12-10))
 - CPU: Intel Core i7-8550U (4 cores, 8 threads, Kaby Lake R; AVX2 and F16C, no AVX-512 or AVX-VNNI), no NPU
 - RAM: 32 GB DDR4-2400, dual channel
@@ -1198,7 +1198,7 @@ gain left, but what matters is how the two share the cooling. Measured with
 - **Generation is 10-17 % faster than without throttled, prompts 1-4 % slower.** The trip point, the power limits and the
   undervolt changed together, so their shares are not known. Without throttled, the CPU also stayed at about 70 °C in
   every run, probably held there by the firmware (not verified), so the 15 W limit alone does not explain those speeds.
-- **The undervolt: -80 mV, not -100 mV.** With the core and the cache at -100 mV, the laptop crashed twice with a machine
+- **The undervolt: not -100 mV.** With the core and the cache at -100 mV, the laptop crashed twice with a machine
   check (an L1 data cache read error on core 3), both times late in a benchmark. At -80 mV, 20 minutes of checked AVX2 and
   integer work, alternating between full load and idle, gave no errors in 1.9 million checks, and the kernel logged no
   hardware errors in 4.5 h. That does not prove that it is stable on every chip or at every temperature: if a machine
@@ -1206,8 +1206,9 @@ gain left, but what matters is how the two share the cooling. Measured with
 - **-90 mV on the core and the cache is not faster** (the other offsets still at -80 mV, the same server process): no
   errors in the same check (2.0 million) or in 5 h with the benchmarks, but also no gain. The first short run matched
   -80 mV, the second and the long contexts were 2-8 % slower in nearly all tests, at lower clocks and the same
-  temperatures, probably as the laptop or the room was warmer (the -80 mV runs were at night). So -80 mV stays, with more
-  margin to the -100 mV that crashed:
+  temperatures, probably as the laptop or the room was warmer (the -80 mV runs were at night). It is used
+  since 2026-12-10, as a lower voltage should need less energy for the same work (not measured); if the laptop crashes, -80
+  mV has more margin to the -100 mV that crashed:
 
   | | -80 mV | -90 mV |
   |---|---|---|
@@ -1231,9 +1232,9 @@ PL2_Tdp_W: 20
 Trip_Temp_C: 72
 
 [UNDERVOLT.AC]
-CORE: -80
+CORE: -90
 GPU: -80
-CACHE: -80
+CACHE: -90
 UNCORE: -80
 ANALOGIO: 0
 ```
