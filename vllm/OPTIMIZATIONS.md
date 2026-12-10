@@ -1012,6 +1012,13 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
 
 ## Power and the host
 
+- **Laptops whose CPU and GPU share the cooling: limit the CPU's temperature, not only its power** (T480, i7-8550U and
+  MX150, Qwen4-35B-A3B with the experts on the CPU, 2026-12-10). The MX150's driver throttles it above 70 °C, down to 139
+  of 1911 MHz. With the CPU at 44 W and a trip point of 95 °C, or at 15 W and 85 °C, chat fell from 10.9 to 5.5 t/s and
+  prompts from 83 to 16-21 t/s; with 15 W, 72 °C and an undervolt of 80 mV, chat rose to 12.4 t/s (prompts 81 t/s). Log
+  the GPU's clock and `clocks_event_reasons.active` during a benchmark: its temperature alone looked normal. An undervolt
+  of 100 mV crashed the laptop twice, late in a benchmark, so check one with a long run that alternates between load and idle. See
+  [`../vllm-t480/README.md`](../vllm-t480/README.md#the-cpus-temperature-limit-and-undervolt-2026-12-10).
 - Temperatures: `bench_http` records the min, mean and max of the GPUs' (with their memory) and the CPU's sensors
   (`agx_ai/benchmark/temps.py`). The RTX 3090's GDDR6X reached 98 °C in Flash-Next decode benchmarks and 108 °C
   with a 260k-token prefill (it throttles at ~110 °C; the core ~80 °C, the Radeon VII at most 46 °C); its power profiles and those of the Radeon VII are in

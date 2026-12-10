@@ -9,7 +9,7 @@ of the generic image ([`../vllm`](../vllm/README.md)), for Qwen4-35B-A3B
 
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| `qwen/qwen4-35b-a3b`: Qwen4-35B-A3B, processreap's GPTQ int4 regrouped to group 32 for the dp4a kernels, int4 lm_head, embedding and hyper-connections, PLE table read from the disk, experts and **KV cache in RAM**, FP8 KV cache, no MTP | **131072** | 1828 MiB peak (1867 MiB the whole GPU) | 21.1 GiB (~19 GiB of it pinned: the experts, the embedding and the 1.58 GiB KV cache; the rest mostly the page cache of the 41 GB PLE file) | chat **10.4-11.2 t/s**, 12.3 t/s (generation test), 9.9 / 9.7 / 8.8 t/s at 6.4k / 32k / 100k tokens, edits 10.1 t/s | **82 t/s** (6.4k-32k), 79 t/s (100k-129.5k: 27 min) | Decode: the experts and the QSA attention on the CPU ([below](#qsa-decode-attention-on-the-cpu-2026-12-07)), a GPU copy of the Gated DeltaNet states ([below](#the-gated-deltanet-states-on-the-gpu-2026-12-06)); prefill: the experts copied over PCIe, the QSA attention and its indexer on CUDA cores over GPU copies of the KV pages and keys ([below](#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06), [below](#where-the-time-goes-now-2026-12-07)), 2048-token chunks. The KV cache in pinned RAM (`kv_cache_host`, [below](#context-in-ram-2026-12-06)): 16 times the context of the KV cache on the GPU at the same chat speed. Needs `v0.34.patch` of 2026-12-06 and `triton-pascal.patch` ([below](#qwen4-35b-a3b)). The int4 hyper-connections cost a little quality (mean KLD 1.4 times the noise floor, [below](#quality-1)). **Generates 1.85 times and processes prompts 1.35 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen4-35b-a3b-2026-12-05): chat 5.7-5.9 t/s, prompts 60 t/s) **with 3 times the context** (41984 tokens) |
+| `qwen/qwen4-35b-a3b`: Qwen4-35B-A3B, processreap's GPTQ int4 regrouped to group 32 for the dp4a kernels, int4 lm_head, embedding and hyper-connections, PLE table read from the disk, experts and **KV cache in RAM**, FP8 KV cache, no MTP | **131072** | 1828 MiB peak (1867 MiB the whole GPU) | 21.1 GiB (~19 GiB of it pinned: the experts, the embedding and the 1.58 GiB KV cache; the rest mostly the page cache of the 41 GB PLE file) | chat **11.9-12.9 t/s**, 14.1 t/s (generation test), 11.2 / 10.8 / 10.3 t/s at 6.4k / 32k / 100k tokens, edits 11.1 t/s | **80 t/s** (6.4k-32k), 76-78 t/s (100k-129.5k: 28 min) | With the CPU limited to 72 °C and undervolted ([below](#the-cpus-temperature-limit-and-undervolt-2026-12-10)); without that chat 10.4-11.2 t/s, prompts 79-83 t/s. Decode: the experts and the QSA attention on the CPU ([below](#qsa-decode-attention-on-the-cpu-2026-12-07)), a GPU copy of the Gated DeltaNet states ([below](#the-gated-deltanet-states-on-the-gpu-2026-12-06)); prefill: the experts copied over PCIe, the QSA attention and its indexer on CUDA cores over GPU copies of the KV pages and keys ([below](#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06), [below](#where-the-time-goes-now-2026-12-07)), 2048-token chunks. The KV cache in pinned RAM (`kv_cache_host`, [below](#context-in-ram-2026-12-06)): 16 times the context of the KV cache on the GPU at the same chat speed. Needs `v0.34.patch` of 2026-12-06 and `triton-pascal.patch` ([below](#qwen4-35b-a3b)). The int4 hyper-connections cost a little quality (mean KLD 1.4 times the noise floor, [below](#quality-1)). **Generates 1.85 times and processes prompts 1.35 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen4-35b-a3b-2026-12-05): chat 5.7-5.9 t/s, prompts 60 t/s; both before the CPU's new temperature limit, with which llama.cpp has not been measured) **with 3 times the context** (41984 tokens) |
 | `google/gemma-4-26b-a4b-qat`: Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 16384 | 1941 MiB peak (whole GPU) | 16.1 GiB (12.4 GiB of it the pinned experts and embedding) + 4 GiB of CPU KV cache | **11.1 t/s** (generation test), chat **10.1 t/s**, 8.6-8.8 t/s at 6.4k tokens | 78.3 t/s (4k-token prompt), 72.2 t/s (6.4k), 64.8 t/s (14.8k) | Decode: the experts on the CPU (4 threads); prefill: the experts copied to the GPU over PCIe. A conversation evicted from the GPU comes back from RAM in 2.4 s instead of 84 s (6k tokens). Text only; images (~42 s each, +6.7 GiB of RAM) and async scheduling (+2-4 %, 9216 tokens) as [alternatives](#images-2026-12-03). **Generates 1.5-1.9 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md): 7.4 t/s, chat 5.4 t/s), which processes 4k-token prompts ~6 % faster (83 t/s) and holds 26624 tokens |
 | `google/gemma-4-e2b-qat`: Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill of the KV-shared layers | 65536 | 1923 MiB peak | 9.4 GiB (2.7 GiB of it the pinned embeddings, 3.5 GiB the vision and audio towers on the CPU) + 2 GiB of CPU KV cache | chat **34.0-35.2 t/s**, **27.3-28.2 / 21.2-21.7 / 16.3-16.6 t/s** at 6.4k / 16k / 32k tokens | **658-720 t/s (4k), 578-619 t/s (6.4k), 399-422 t/s (16k), 271 t/s (32k), 164 t/s (64k)** | The KV-shared layers skip the prompt tokens ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02)). Images (10.6 s for 1280x960), audio and video with the vision and audio towers on the CPU ([below](#images-audio-and-video-2026-12-02)). A conversation evicted from the GPU comes back from RAM in 0.7 s instead of 62 s (12k tokens). MTP 1 or 3 [as alternatives](#draft-tokens-2026-12-03) (MTP 3: edits +14 %). Prompt processing as fast as llama.cpp (658 t/s at 4k, 344 at 16k), which holds 32768 tokens; vLLM generates 15-30 % faster (llama.cpp with MTP: chat 26.6 t/s, 22.7 / 19.0 t/s at 6.4k / 16k), [below](#vllm-or-llamacpp) |
 | `qwen/qwen3.6-35b-a3b`: Qwen3.6-35B-A3B, int4 (group 32) from BF16 for the dp4a kernels, experts in RAM, no MTP (the checkpoint deleted on 2026-12-05, superseded by Qwen4) | 35840 | 1943 MiB peak | 21.3 GB (17.4 GiB of it the pinned experts and embedding) + 2 GiB of CPU KV cache | chat **12.2-13.1 t/s**, 11.0-11.4 / 9.9-10.3 t/s at 6.4k / 14k tokens | 93-94 t/s (6.4k), 83 t/s (14k), 63 t/s (34k) | Decode: the experts on the CPU; prefill: the experts copied over PCIe, the Gated DeltaNet layers with the recurrent kernel of `v0.34.patch`. A conversation evicted from the GPU comes back from RAM in 8.7 s instead of 68 s (8k tokens). **Generates 1.8 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen36-35b-a3b-2026-12-01): chat 7.2 t/s), processes prompts about as fast, and holds 46 % more tokens (35840 with 1088-token prefill chunks; 26624 or 16384 with faster prompts, [below](#a-smaller-activation-peak-and-1088-token-chunks-2026-12-03)) |
@@ -34,7 +34,9 @@ only one of them runs at a time.
 
 ## Hardware
 
-- ThinkPad T480, Kubuntu 26.04.1 LTS; the CPU at a long-term power limit of 15 W ([why](#the-cpus-power-limit-2026-12-08-rejected))
+- ThinkPad T480, Kubuntu 26.04.1 LTS; the CPU at a trip point of 72 °C, a
+  long-term power limit of 15 W and an undervolt of 80 mV with throttled
+  ([why](#the-cpus-temperature-limit-and-undervolt-2026-12-10))
 - CPU: Intel Core i7-8550U (4 cores, 8 threads, Kaby Lake R; AVX2 and F16C, no AVX-512 or AVX-VNNI), no NPU
 - RAM: 32 GB DDR4-2400, dual channel
 - iGPU: Intel UHD Graphics 620 (Gen 9.5), which drives the display
@@ -1115,8 +1117,8 @@ of a KV head (a vectorized exp2, the values accumulated four tokens at a time, t
 | Peak VRAM (process) | 1810 MiB | 1808-1824 MiB |
 
 From ~32k tokens on, generation is 5-7 % faster; below, the time saved (~4 ms per token at 6.4k) is lost again: the
-4 threads' extra work (~1.6 ms per layer and token in all) takes from the CPU's power budget, which the experts share
-on this laptop (15 W). Less than the timings alone promised at 100k (16 ms of ~123 per token), for the same reason.
+4 threads' extra work (~1.6 ms per layer and token in all) probably takes from the CPU's power and cooling budget,
+which the experts share on this laptop. Less than the timings alone promised at 100k (16 ms of ~123 per token), for the same reason.
 Quality (`quality_http.py --tests retrieval --depth 6000 --logprobs 20` against the QSA prefill on CUDA cores above):
 42/44 (32/32, 10/12), mean KLD 0.021, 99 % KLD 0.98, 5 of 268 top tokens changed, within the noise floor
 (0.017-0.018 and 1.21).
@@ -1170,28 +1172,59 @@ against the final configuration of 2026-12-06:
 | 129.5k-token prompt | 72 t/s (30 min) | **79 t/s (27 min)** |
 | Peak VRAM | 1830 MiB (1869 MiB the GPU) | 1828 MiB (1867 MiB the GPU) |
 
-### The CPU's power limit (2026-12-08, rejected)
+### The CPU's temperature limit and undervolt (2026-12-10)
 
-All the measurements above ran with the CPU at a long-term power limit (PL1) of 15 W: the MSR limit is 25 W, but
-the MMIO limit, which also applies, is 15 W. [throttled](https://github.com/erpalma/throttled) with its default
-settings sets both to 44 W on AC (PL2 44 W, trip point 95 °C). As the experts on the CPU take ~40 % of a decode step
-and read the RAM at only ~16 GB/s, a faster CPU looked like the largest gain left. Instead, the CPU runs at 2.7-3.4
-GHz but at its trip point of 95 °C (up to 99 °C) all the time, and the MX150, which shares its heatpipe, is held at
-**139 MHz** by its driver (`SW Thermal Slowdown` in `nvidia-smi -q -d PERFORMANCE`, 100 % of the samples), even when
-its own temperature is 71-72 °C and when it is idle afterwards:
+The CPU and the MX150 share a heatpipe, so a hotter CPU slows down the GPU. The MX150's driver keeps it at 70 °C: above
+that it reports `SW Thermal Slowdown` (`nvidia-smi -q -d PERFORMANCE`) and lowers the clock from up to 1911 MHz to as
+little as 139 MHz. This target cannot be changed (`nvidia-smi -gtt` and `-lgc` are not supported on this GPU). As the
+experts on the CPU take ~40 % of a decode step and read the RAM at only ~16 GB/s, a faster CPU looked like the largest
+gain left, but what matters is how the two share the cooling. Measured with
+[throttled](https://github.com/erpalma/throttled), on AC:
 
-| | PL1 15 W (the configuration) | PL1 44 W |
-|---|---|---|
-| Generation (256 tokens) | 12.3 t/s | 5.8 t/s |
-| Chat | 10.9 t/s | 5.5 t/s |
-| After 6.4k tokens: prompt / generation | 82.6 / 9.9 t/s | 15.6 / 5.3 t/s |
-| Edits | 10.1 t/s | 5.5 t/s |
-| 129.5k-token prompt | 27 min | not finished in 2 h |
-| CPU package | 67-72 °C | 95 °C (75-99 °C) |
-| GPU | 59-71 °C | 65-78 °C, 139 MHz |
+| PL1 / PL2, trip point, undervolt | Without throttled (2026-12-07) | 44 / 44 W, 95 °C, none (throttled's defaults) | 15 / 20 W, 85 °C, -100 mV | **15 / 20 W, 72 °C, -80 mV** |
+|---|---|---|---|---|
+| Generation (256 tokens) | 12.3 t/s | 5.8 t/s | 5.6 t/s | **14.1 t/s** |
+| Chat | 10.9 t/s (10.4-11.2) | 5.5 t/s | 5.5 t/s | **12.4 t/s** (11.9-12.9) |
+| After 6.4k / 32k / 100k tokens | 9.9 / 9.7 / 8.8 t/s | 5.3 t/s / - / - | 5.4 t/s / - / - | **11.2 / 10.8 / 10.3 t/s** |
+| Edits | 10.1 t/s | 5.5 t/s | 5.5 t/s | **11.1 t/s** (10.5-11.6) |
+| Prompts at 6.4k / 32k / 100k tokens | 82.6 / 82.1 / 79.4 t/s | 15.6 t/s / - / - | 21.2 t/s / - / - | 80.6 / 80.3 / 76.4 t/s |
+| 129.5k-token prompt | 78.8 t/s (27 min) | not finished in 2 h | - | 78.4 t/s (28 min) |
+| CPU package | 67-72 °C | 95 °C (up to 99 °C) | 85 °C | 72 °C, 1.9-2.5 GHz |
+| GPU | 59-71 °C, clock not logged | 139 MHz | 194 MHz on average | 69 °C, ~1100-1450 MHz |
 
-So PL1 stays at 15 W (with throttled: `PL1_Tdp_W: 15` in the `[AC]` section of `/etc/throttled.conf`). Whether a limit between 15 and 44 W helps without the GPU's slowdown has not been measured.
+- **The trip point matters most.** With PL1 at 15 W, the CPU still ran up to a trip point of 85 °C and the GPU was
+  throttled nearly as much as at 44 W. At 72 °C, the speed held for the 2.8 h of the long-context benchmark. The GPU is
+  still throttled lightly, in about half of the samples.
+- **Generation is 10-17 % faster than without throttled, prompts 1-4 % slower.** The trip point, the power limits and the
+  undervolt changed together, so their shares are not known. Without throttled, the CPU also stayed at about 70 °C in
+  every run, probably held there by the firmware (not verified), so the 15 W limit alone does not explain those speeds.
+- **The undervolt: -80 mV, not -100 mV.** With the core and the cache at -100 mV, the laptop crashed twice with a machine
+  check (an L1 data cache read error on core 3), both times late in a benchmark. At -80 mV, 20 minutes of checked AVX2 and
+  integer work, alternating between full load and idle, gave no errors in 1.9 million checks, and the kernel logged no
+  hardware errors in 4.5 h. That does not prove that it is stable on every chip or at every temperature: if a machine
+  check appears, set the offsets to 0.
+- **Quality** at -80 mV (`quality_http.py --tests retrieval`): 42/44 (32/32, 10/12) and 40/44 (32/32, 8/12) in two runs,
+  mean KLD 0.018, 99 % KLD 0.56 against the configuration of 2026-12-07, within the noise floor (0.017-0.018 and 1.21).
 
+The settings in `/etc/throttled.conf` (the rest are the defaults; they apply to everything that runs on the laptop):
+
+```ini
+[AC]
+PL1_Tdp_W: 15
+PL1_Duration_s: 28
+PL2_Tdp_W: 20
+Trip_Temp_C: 72
+
+[UNDERVOLT.AC]
+CORE: -80
+GPU: -80
+CACHE: -80
+UNCORE: -80
+ANALOGIO: 0
+```
+
+Not measured: trip points between 72 and 85 °C or below 72 °C, other power limits at 72 °C, and 72 °C without the
+undervolt.
 
 ## The Intel iGPU (not used)
 
@@ -1250,6 +1283,8 @@ So the iGPU is not used. It still helps by driving the display, which leaves all
   query rows (it reaches ~290 of the MX150's ~1100 GFLOPS). int4 (dp4a) for the layers the checkpoint keeps in FP16
   (3.7 ms per token, [above](#where-the-time-goes-now-2026-12-07); ~1-2 %, the routers and the indexer's projection
   with a quality risk). The CPU attention with fewer threads (less of the power budget at short contexts).
+  A clock offset for the GPU (more clock at the same voltage, so less heat per clock): the driver accepts
+  `nvmlDeviceSetGpcClkVfOffset` (-200 to +1200 MHz, reset by a reboot), but its speed and stability were not measured.
 
 - Qwen3.6-35B-A3B: the vision tower on the CPU (`QWEN38_VISION_DEVICE=cpu`, ~1.8 GB of RAM in FP32, which is
   nearly all pinned already), MTP, and 32-row MoE tiles for the experts that get few rows.
