@@ -54,9 +54,9 @@ A single run varies ±5-10 % (chat ±10 %): repeat close results, alternating th
 Go through these in order, since the earlier ones change the memory budget of the later ones. For each one, try the
 candidates from the catalog, measure, and keep the winner.
 
-1. **Image.** Prefer the generic image of [`vllm/`](../../../vllm) (stock vLLM + `v0.34.patch` + pth-flash-attn). If
-   something is missing, extend it there, keeping it compatible with the other configurations (AGENTS.md); a separate
-   image (with a workflow in `.github/workflows/`) only for another base image.
+1. **Image.** Prefer the generic image of [`vllm/`](../../../vllm) (stock vLLM + `vX.XX.patch` + pth-flash-attn).
+   If something is missing, extend it there, keeping it compatible with the other configurations (AGENTS.md);
+   a separate image (with a workflow in `.github/workflows/`) only for another base image.
 2. **Checkpoint.** Int4 weights (Marlin on Ampere, exllama on gfx906) with a quantized embedding and lm_head (BF16
    ones cost ~2.4 GiB for Qwen3.8-27B); for Gemma 4 QAT, the bit-exact repack of `agx_ai/vllm/repack/gemma4_qat.py` with
    `dtype: float16`.
