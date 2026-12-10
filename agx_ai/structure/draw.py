@@ -11,7 +11,8 @@ from agx_ai.structure.machine import Machine
 
 WIDTH = 1892
 HEIGHT = 900
-FONT = "'Source Sans Pro', 'Source Sans 3', Helvetica, Arial, sans-serif"
+# The layout has been checked with Noto Sans and with Helvetica-like fonts.
+FONT = "'Noto Sans', 'Source Sans Pro', 'Source Sans 3', Helvetica, Arial, sans-serif"
 
 # Colors
 INK = "#1f2933"

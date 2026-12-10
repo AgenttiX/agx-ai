@@ -6,7 +6,7 @@
 
 The logos in ./logos are embedded as data URIs, so that each figure is a single self-contained file
 that works also in an <img> tag (e.g. in reveal.js). The figures are also rendered to PNG
-with headless Chrome or Chromium. Run with: python3 generate.py
+with headless Firefox, Chrome or Chromium (native or Flatpak). Run with: python3 generate.py
 
 This file contains the machines and their performance results.
 The drawing code is in ../agx_ai/structure/.

@@ -14,14 +14,17 @@ The drawing code is in [`agx_ai/structure/`](../agx_ai/structure/).
 python3 generate.py
 ```
 The script also renders the figures to 3784×1800 PNGs (`agx-ai-structure.png` and `agx-ai-structure-specs.png`)
-with headless Chrome or Chromium, which is required for the PNG output. The PNGs are not committed to the repository.
+with headless Firefox, or with Chrome or Chromium if Firefox is not installed. One of them is required for the PNG output.
+Both native and Flatpak installations work.
+The PNGs are not committed to the repository.
 The logos in [`logos/`](logos) are embedded in the SVGs as data URIs, so each figure is a single self-contained 1892×900
 file that also works in an `<img>` tag, e.g. in a reveal.js slide:
 ```html
 <img src="agx-ai-structure.svg" alt="Structure of the agx-ai local AI server">
 ```
-An SVG in an `<img>` tag can use only the fonts installed on the system, so the figures use Source Sans Pro
-(the default font of reveal.js) if it is installed and Helvetica or Arial otherwise.
+An SVG in an `<img>` tag can use only the fonts installed on the system, so the figures use Noto Sans
+(the default font of many Linux distributions) if it is installed. The fallbacks are Source Sans Pro
+(the default font of reveal.js), Helvetica and Arial.
 
 ## Logos
 The logos are from Wikimedia Commons where available. Open Terminal and OpenSSH have no logos,

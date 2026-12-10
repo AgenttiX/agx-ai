@@ -2,12 +2,15 @@
 
 from pathlib import Path
 import struct
+import subprocess
 import zlib
+
+import pytest
 
 from agx_ai.structure.draw import Figure, load_logo, text_width
 from agx_ai.structure.layout import build
 from agx_ai.structure.machine import Machine, pub, spec
-from agx_ai.structure.png import crop_png_height
+from agx_ai.structure.png import crop_png_height, render_png
 
 LOGOS = Path(__file__).resolve().parent.parent / "structure" / "logos"
 
@@ -102,3 +105,55 @@ def test_crop_png_height(tmp_path: Path) -> None:
     # Cropping to a larger height does nothing.
     crop_png_height(png, 10)
     assert png.read_bytes() == data
+
+
+def _render(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, commands: set[str], flatpaks: set[str]) -> list[str]:
+    """Render a figure of 3x5 pixels with fake browsers and return the command that was used."""
+    calls = []
+
+    def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess:
+        if cmd[:2] == ["/bin/flatpak", "info"]:
+            return subprocess.CompletedProcess(cmd, 0 if cmd[2] in flatpaks else 1)
+        calls.append(cmd)
+        if "--screenshot" in cmd:
+            _png(Path(cmd[cmd.index("--screenshot") + 1]), 6, 10)
+        else:
+            out = next(arg for arg in cmd if arg.startswith("--screenshot="))
+            _png(Path(out.removeprefix("--screenshot=")), 6, 100)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr("agx_ai.structure.png.shutil.which", lambda name: f"/bin/{name}" if name in commands else None)
+    monkeypatch.setattr("agx_ai.structure.png.subprocess.run", run)
+    svg = tmp_path / "test.svg"
+    svg.write_text("<svg/>", encoding="utf-8")
+    render_png(svg, tmp_path / "test.png", 3, 5, scale=2)
+    assert struct.unpack(">II", (tmp_path / "test.png").read_bytes()[16:24]) == (6, 10)
+    assert {path.name for path in tmp_path.iterdir()} == {"test.svg", "test.png"}
+    assert len(calls) == 1
+    return calls[0]
+
+
+CHROMIUM = "org.chromium.Chromium"
+FIREFOX = "org.mozilla.firefox"
+
+
+@pytest.mark.parametrize(("commands", "flatpaks", "browser"), [
+    ({"firefox", "chromium", "flatpak"}, {FIREFOX, CHROMIUM}, "/bin/firefox"),
+    ({"chromium", "flatpak"}, {FIREFOX, CHROMIUM}, FIREFOX),
+    ({"chromium", "flatpak"}, {CHROMIUM}, "/bin/chromium"),
+    ({"flatpak"}, {CHROMIUM}, CHROMIUM),
+])
+def test_render_png_browser(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+        commands: set[str], flatpaks: set[str], browser: str) -> None:
+    cmd = _render(monkeypatch, tmp_path, commands, flatpaks)
+    assert browser in cmd
+    if browser in flatpaks:
+        assert cmd[:2] == ["/bin/flatpak", "run"]
+        assert any(arg.startswith(f"--filesystem={tmp_path.resolve()}") for arg in cmd[:cmd.index(browser)])
+
+
+@pytest.mark.parametrize("commands", [set(), {"flatpak"}])
+def test_render_png_no_browser(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, commands: set[str]) -> None:
+    with pytest.raises(RuntimeError, match="Firefox"):
+        _render(monkeypatch, tmp_path, commands, set())
