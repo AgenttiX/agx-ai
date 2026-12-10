@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Convert a Gemma 4 checkpoint of ../repack_gemma4_qat.py from W4A16 to W4A8 for vLLM's CPU backend on Arm.
+r"""Convert a Gemma 4 checkpoint of ../repack/gemma4_qat.py from W4A16 to W4A8 for vLLM's CPU backend on Arm.
 
 vLLM's arm64 CPU build has no kernel for int4 weights with 16-bit activations (`cpu_gemm_wna16` is compiled only
 for x86, RISC-V and POWER). Its only int4 kernel on Arm is Dynamic4bitLinearKernel: PyTorch's
@@ -89,21 +89,21 @@ def main() -> None:
     """Convert the checkpoint."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--src", required=True, type=Path,
-                        help="checkpoint of repack_gemma4_qat.py or quantize_gemma4_ct_embedding.py")
+                        help="checkpoint of repack/gemma4_qat.py or quantize/gemma4_ct_embedding.py")
     parser.add_argument("--lm-head-from", type=Path, help="checkpoint whose int4 lm_head to use (default --src)")
     parser.add_argument("--out", required=True, type=Path, help="output model directory")
     args = parser.parse_args()
     head_src = args.lm_head_from or args.src
     args.out.mkdir(parents=True, exist_ok=True)
 
-    # model.safetensors, or the shards model-00001.safetensors, ... of repack_gemma4_qat.py since 2026-11-28
+    # model.safetensors, or the shards model-00001.safetensors, ... of repack/gemma4_qat.py since 2026-11-28
     model_files = sorted(args.src.glob("model*.safetensors"))
     linear: set[str] = set()
     for p in model_files:
         with safe_open(str(p), framework="pt") as f:
             linear |= {n.rpartition(".")[0] for n in f.keys() if n.endswith(".weight_packed")}  # noqa: SIM118
-    # The embeddings stay pack-quantized. quantize_gemma4_ct_embedding.py writes them and the lm_head into
-    # model.safetensors, repack_gemma4_qat.py into files of their own.
+    # The embeddings stay pack-quantized. quantize/gemma4_ct_embedding.py writes them and the lm_head into
+    # model.safetensors, repack/gemma4_qat.py into files of their own.
     linear = {m for m in linear if not EMBEDDING.search(m)}
     print(f"{len(linear)} quantized linear layers", flush=True)
     convert_files(model_files, args.out, "model", linear)

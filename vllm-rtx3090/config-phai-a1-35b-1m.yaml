@@ -1,7 +1,7 @@
 # vllm serve --config for Phai-A1-35B-1M on the RTX 3090 of agx-z2e. Benchmarks: README.md
 # A coding and agent fine-tune of Qwen3.6-35B-A3B (MoE, 3B active parameters). Built locally (see README.md): the MTP
 # head of Qwen3.6-35B-A3B grafted on with ../agx_ai/vllm/graft_mtp.py (the published checkpoint has none), then
-# ../agx_ai/vllm/quantize_qwen35_moe_w4a16.py: round-to-nearest int4 experts (also those of the MTP layer), int8 attention,
+# ../agx_ai/vllm/quantize/qwen35_moe_w4a16.py: round-to-nearest int4 experts (also those of the MTP layer), int8 attention,
 # Gated DeltaNet and shared-expert projections and lm_head, int4 embedding (group size 128). 18.1 GiB on the GPU.
 model: /models/Phai-A1-35B-1M-W4A16-mtp
 served-model-name: PhaiModelLab/Phai-A1-35B-1M

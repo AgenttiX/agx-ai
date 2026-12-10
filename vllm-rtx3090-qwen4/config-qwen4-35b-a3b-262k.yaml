@@ -6,7 +6,7 @@
 # Select it with QWEN4_CONFIG=config-qwen4-35b-a3b-262k.yaml (docker-compose.yml). Measurements: README.md
 #
 # processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with its MTP drafter's experts in int4
-# and the lm_head in int8, built locally by ../agx_ai/vllm/quantize_qwen4_mtp_experts.py (README.md, Checkpoint):
+# and the lm_head in int8, built locally by ../agx_ai/vllm/quantize/qwen4_mtp_experts.py (README.md, Checkpoint):
 # 18.0 GiB on the GPU instead of 19.45 GiB. The view links to the original shards in the Hugging Face cache.
 # --hc-bits 8: also the mixing projections of the hyper-connections in int8 (-312 MiB of VRAM, ~4 % slower generation,
 # mean KLD 0.021 vs 0.018 for the noise floor; README.md). Cheaper than one more layer of experts in RAM (~-7 % each).

@@ -15,15 +15,15 @@ The output is a checkpoint directory of absolute symlinks into the Hugging Face 
 Runs in a vLLM image (torch and safetensors), from the root of the repository:
 
     docker run --rm -v ~/.cache:/home/mika/.cache -v $PWD:/work -w /work --entrypoint python3 \
-        vllm/vllm-openai:qwen4 -m agx_ai.vllm.quantize_qwen4_mtp_experts \
+        vllm/vllm-openai:qwen4 -m agx_ai.vllm.quantize.qwen4_mtp_experts \
         processreap/Qwen4-35B-A3B-W4A16 /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp-int4
 
 ``--lm-head-int8`` also quantizes the lm_head to int8, and ``--hc-bits 8`` the mixing projections of the
 hyper-connections (0.64 GB in BF16, -0.31 GiB of VRAM; ~4 % slower generation, as Marlin is slower than cuBLAS on
-these small matrices, so only the 262144-token variant uses it). Both need ``../../vllm-rtx3090-qwen4/qwen4.patch``.
+these small matrices, so only the 262144-token variant uses it). Both need ``../../../vllm-rtx3090-qwen4/qwen4.patch``.
 ``--hc-bits 4`` loads too, but changed the answers far beyond the noise (mean KLD 0.71).
 
-For vLLM on an iGPU that shares 32 GB of RAM (../../vllm-l14), ``--lm-head-int4`` quantizes the lm_head to int4
+For vLLM on an iGPU that shares 32 GB of RAM (../../../vllm-l14), ``--lm-head-int4`` quantizes the lm_head to int4
 (groups of 128) instead, and ``--ple-file`` leaves the PLE n-gram table (41 GB in BF16, the only tensors of its shard)
 out of the index and links its file as ``ple-table.safetensors``, which vllm-intel reads through a memory map
 (agx_ai/vllm/intel/qwen4_ple.py) instead of loading it.
@@ -244,7 +244,7 @@ def main() -> None:
     head = parser.add_mutually_exclusive_group()
     head.add_argument("--lm-head-int8", action="store_true",
                       help="also quantize the lm_head to int8 (group size 128): 0.5 instead of 1 GB of VRAM; "
-                           "needs the lm_head patch of ../../vllm-rtx3090-qwen4/qwen4.patch")
+                           "needs the lm_head patch of ../../../vllm-rtx3090-qwen4/qwen4.patch")
     head.add_argument("--lm-head-int4", action="store_true",
                       help="also quantize the lm_head to int4 (group size 128, the best clipping per group): 0.27 GB")
     parser.add_argument("--ple-file", action="store_true",

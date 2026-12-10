@@ -4,7 +4,7 @@
 # sliding window, which run as Vulkan shaders on the GPU (vulkan_gemm/, VLLM_FRAME_VK=1; the KV cache is then in Vulkan
 # memory). The environment (threads, GPU, allocator) is in vllm.container.
 #
-# Built with ../agx_ai/vllm/repack_gemma4_qat.py --model e4b --embed-bits 4 --lm-head-bits 4 (all linear weights
+# Built with ../agx_ai/vllm/repack/gemma4_qat.py --model e4b --embed-bits 4 --lm-head-bits 4 (all linear weights
 # bit-exact from Google's QAT Q4_0 GGUF, int4 with group size 32; the embedding, the per-layer embeddings and the
 # lm_head int4 with round-to-nearest) and converted to W4A8 with ../agx_ai/vllm/frame/convert_w4a8.py: on the Arm CPU,
 # vLLM's only int4 kernel is KleidiAI's (dynamic int8 activations per token, like llama.cpp's Q4_0 CPU kernels). int8

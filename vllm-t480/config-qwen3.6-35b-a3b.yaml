@@ -7,7 +7,7 @@
 # The 30 Gated DeltaNet layers run their prefill with the recurrent kernel of ../vllm/patches/gdn_rec.cu
 # (VLLM_GDN_RECURRENT_PREFILL=1), as FLA's chunked Triton kernels are slow on Pascal.
 #
-# Built by ../agx_ai/vllm/quantize_qwen35_moe_dp4a.py from the BF16 checkpoint (README.md#checkpoint-2): every linear
+# Built by ../agx_ai/vllm/quantize/qwen35_moe_dp4a.py from the BF16 checkpoint (README.md#checkpoint-2): every linear
 # weight, the lm_head and the embedding in int4 with group size 32 (round-to-nearest with the scale of least squared
 # error per group), the format of the dp4a kernels.
 model: /models/Qwen3.6-35B-A3B-int4-g32

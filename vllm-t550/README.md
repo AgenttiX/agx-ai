@@ -72,7 +72,7 @@ same as with the GPU kernels, and those of vLLM and llama.cpp agree within the n
 
 Google's int4 QAT checkpoints in compressed-tensors format (`google/gemma-4-E2B-it-qat-w4a16-ct`, 7.9 GB, and
 `google/gemma-4-E4B-it-qat-w4a16-ct`, 11 GB) have the linear layers in int4 (group size 32), but the token embedding,
-the lm_head and the per-layer embedding (PLE) in BF16. [`../agx_ai/vllm/quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py)
+the lm_head and the per-layer embedding (PLE) in BF16. [`../agx_ai/vllm/quantize/gemma4_ct_embedding.py`](../agx_ai/vllm/quantize/gemma4_ct_embedding.py)
 quantizes them (round-to-nearest) and copies everything else, in the image (a few minutes per model, the PLE in chunks so
 that it fits the RAM of the WSL 2 VM; `--ple-bits` is in the image from its next build after 2026-11-27):
 
@@ -556,7 +556,7 @@ the rest, here the experts of the last 9 of the 40 layers, as CPU tensors in pag
 
 ### The Qwen4 checkpoint
 
-[`../agx_ai/vllm/quantize_qwen4_dp4a.py`](../agx_ai/vllm/quantize_qwen4_dp4a.py) builds it from the official
+[`../agx_ai/vllm/quantize/qwen4_dp4a.py`](../agx_ai/vllm/quantize/qwen4_dp4a.py) builds it from the official
 `Qwen/Qwen4-35B-A3B-FP8` (60 GB, the routed experts in FP8 blocks of 128 x 128, the rest BF16), without calibration:
 int4 with group size 32 and the scale of least squared error per group for the experts (dequantized from FP8), the
 attention, Gated DeltaNet, shared-expert and hyper-connection projections, the lm_head and the embedding; the PLE
@@ -1371,7 +1371,7 @@ of decode steps on the CPU from RAM; vLLM's kernel and CUDA graphs make it ~2 ti
 
 ### Checkpoint
 
-Built by [`../agx_ai/vllm/repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) (14.7 GiB with the unused vision tower): all linear weights bit-exact from
+Built by [`../agx_ai/vllm/repack/gemma4_qat.py`](../agx_ai/vllm/repack/gemma4_qat.py) (14.7 GiB with the unused vision tower): all linear weights bit-exact from
 Google's QAT Q4_0 GGUF, the embedding and the lm_head in int4 (the int4 embedding leaves 0.37 GB more RAM than int8,
 which was needed). It now writes the checkpoint in shards of 2 GiB (`--shard-gib`), so that it runs in the WSL 2 VM:
 

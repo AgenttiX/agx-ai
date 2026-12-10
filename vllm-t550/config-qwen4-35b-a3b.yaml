@@ -8,7 +8,7 @@
 # pageable RAM (README.md#pinned-ram-under-windows). Needs the WSL 2 VM's 24 GB of ./.wslconfig (install-wslconfig.ps1;
 # ~20.4 GiB used). Text only. Do not run other containers at the same time.
 #
-# Built by ../agx_ai/vllm/quantize_qwen4_dp4a.py from Qwen/Qwen4-35B-A3B-FP8 (README.md#the-qwen4-checkpoint): int4
+# Built by ../agx_ai/vllm/quantize/qwen4_dp4a.py from Qwen/Qwen4-35B-A3B-FP8 (README.md#the-qwen4-checkpoint): int4
 # with group size 32 (round-to-nearest, least-squares scales) for the experts, the attention, Gated DeltaNet,
 # shared-expert and hyper-connection projections, the lm_head and the embedding; the PLE table kept FP8.
 

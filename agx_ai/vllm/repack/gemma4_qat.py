@@ -21,10 +21,10 @@ chunks, so that the per-layer embeddings fit in the RAM of a 16 GB machine.
 
 The ready-made int4 checkpoints of this model on Hugging Face (e.g. cyankiwi/gemma-4-26B-A4B-it-qat-AWQ-INT4) are not
 on Google's grid: their quantizer chose other scales, so only 60-70 % of the int4 values are the same (see
-../../vllm-radeon-vii/README.md).
+../../../vllm-radeon-vii/README.md).
 
-Included as a command in the vLLM image of this directory, which has torch, numpy, safetensors, huggingface_hub and
-compressed-tensors (see ../../vllm/README.md).
+Included as the command repack_gemma4_qat.py in the vLLM image of ../../../vllm, which has torch, numpy, safetensors,
+huggingface_hub and compressed-tensors (see its README.md).
 """
 
 import argparse

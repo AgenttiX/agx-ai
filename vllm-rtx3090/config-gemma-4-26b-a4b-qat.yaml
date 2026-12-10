@@ -1,5 +1,5 @@
 # vllm serve --config for Gemma 4 26B-A4B QAT on the RTX 3090 of agx-z2e. Benchmarks: README.md
-# The checkpoint of ../vllm-radeon-vii, built with ../agx_ai/vllm/repack_gemma4_qat.py (--embed-bits 16 --lm-head-bits 4):
+# The checkpoint of ../vllm-radeon-vii, built with ../agx_ai/vllm/repack/gemma4_qat.py (--embed-bits 16 --lm-head-bits 4):
 # all linear weights bit-exact from Google's QAT Q4_0 GGUF (int4, group size 32), the embedding FP16 as it is in RAM, the
 # lm_head int4 (round-to-nearest). Needs the image tag v0.35 (see docker-compose.yml).
 model: /models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed16-head4
@@ -29,7 +29,7 @@ compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_si
 # Every sequence needs its own sliding-window KV cache.
 max-num-seqs: 4
 # Google's MTP drafter for the QAT model in int4, with an lm_head for the 28928 most frequent tokens (97 MiB instead of
-# 0.8 GB; built with ../agx_ai/vllm/quantize_gemma4_assistant.py).
+# 0.8 GB; built with ../agx_ai/vllm/quantize/gemma4_assistant.py).
 speculative-config: {"method": "mtp", "model": "/models/gemma-4-26B-A4B-it-qat-q4_0-ct-assistant-v", "num_speculative_tokens": 3}
 enable-prefix-caching: true
 # Prefix cache blocks evicted from the GPU are kept in 16 GiB of pinned RAM (see config-qwen3.8-27b.yaml).

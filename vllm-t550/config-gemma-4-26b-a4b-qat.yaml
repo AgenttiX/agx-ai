@@ -14,7 +14,7 @@
 # (install-wslconfig.ps1; 15.5 GiB by default); for text only within the default, language-model-only: true and
 # vision_tower out of cpu-offload-params. Do not run other containers at the same time.
 #
-# Built by ../agx_ai/vllm/repack_gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint-1): all linear
+# Built by ../agx_ai/vllm/repack/gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint-1): all linear
 # weights bit-exact from Google's QAT Q4_0 GGUF; the embedding (in RAM) and the lm_head in int4 (group size 32,
 # round-to-nearest). The int4 embedding leaves 0.37 GB more RAM than int8.
 

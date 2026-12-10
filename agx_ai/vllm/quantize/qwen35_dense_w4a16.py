@@ -1,7 +1,7 @@
 r"""Quantize a dense Qwen3.5 text checkpoint (e.g. the Qwen3.5-4B draft model of Qwen3.8-27B) to int4 for vLLM.
 
 Made for nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft, an external draft model (Qwen3_5ForCausalLM) that has to fit on the
-RTX 3090 next to its 13.1 GiB int4 target (see ../../vllm-rtx3090/README.md). In BF16 it takes 8.4 GB.
+RTX 3090 next to its 13.1 GiB int4 target (see ../../../vllm-rtx3090/README.md). In BF16 it takes 8.4 GB.
 
 llm-compressor's model_free_ptq rounds the tensors of the checkpoint to the nearest quantization level, shard by shard
 on the GPU (a minute, no calibration data). Compressed-tensors pack-quantized, symmetric, group size 128:
@@ -11,11 +11,11 @@ on the GPU (a minute, no calibration data). Compressed-tensors pack-quantized, s
   would apply the quantization of the embedding to the tied lm_head as well,
 - the small in_proj_a/in_proj_b of the Gated DeltaNet layers, the norms and the convolutions: unquantized.
 
-Runs in a container from the image of ../../vllm, with llm-compressor installed into it, from this directory:
+Runs in a container from the image of ../../../vllm, with llm-compressor installed into it, from this directory:
 
     docker run --rm --gpus all -v ~/.cache/huggingface:/root/.cache/huggingface -v ~/.cache/vllm-models:/models \
         -v $PWD:/work -w /work --entrypoint sh ghcr.io/agenttix/agx-ai/vllm:latest \
-        -c "pip install -q llmcompressor==0.15.0 && python3 quantize_qwen35_dense_w4a16.py \
+        -c "pip install -q llmcompressor==0.15.0 && python3 qwen35_dense_w4a16.py \
             nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft /models/Qwen3.5-4B-Qwen3.8-27B-Draft-W4A16"
 """
 

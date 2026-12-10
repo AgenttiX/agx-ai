@@ -4,16 +4,16 @@
 ``google/gemma-4-*-it-qat-q4_0-unquantized-assistant`` has the weights of the drafter in BF16 (0.8-0.9 GB), but they
 were trained for ggml's Q4_0: int4 with a scale per 32 weights, d = max / -8 (max: the value of the largest
 magnitude, with its sign) and q = trunc(x / d + 8.5) - 8. This script applies that rounding to all linear layers, and
-writes them in compressed-tensors' int4 format like repack_gemma4_qat.py. Half of the drafter is its embedding, which
+writes them in compressed-tensors' int4 format like repack/gemma4_qat.py. Half of the drafter is its embedding, which
 it shares with its lm_head: as vLLM replaces the drafter's embedding by the target's, only the lm_head is written,
 untied, in int4 (Q4_0 too) or int8 (--lm-head-bits 8, group size 128).
 
 --draft-vocab FILE:N keeps only the lm_head's rows of the first N token ids of FILE (draft_vocab.py, most frequent
-first), for the patched Gemma 4 drafter of ../../vllm/v0.34.patch: less VRAM and faster drafting. The target verifies
+first), for the patched Gemma 4 drafter of ../../../vllm/v0.34.patch: less VRAM and faster drafting. The target verifies
 every drafted token, so the output is the same; a token outside the subset is just never drafted.
 
-Runs in the vLLM image of this repository like quantize_gemma4_ct_embedding.py; repack_gemma4_qat.py must be in the
-same directory.
+Included as the command quantize_gemma4_assistant.py in the vLLM image of ../../../vllm. In other images, run it from
+the root of this repository with ``python3 -m agx_ai.vllm.quantize.gemma4_assistant``.
 """
 
 import argparse
@@ -23,10 +23,11 @@ import re
 
 # The script runs in the vLLM image, which has these packages; the development environment does not have them.
 from huggingface_hub import snapshot_download  # pyrefly: ignore[missing-import]
-import repack_gemma4_qat as repack
 from safetensors import safe_open  # pyrefly: ignore[missing-import]
 from safetensors.torch import save_file  # pyrefly: ignore[missing-import]
 import torch  # pyrefly: ignore[missing-import]
+
+from agx_ai.vllm.repack import gemma4_qat as repack
 
 REPO = "google/gemma-4-31B-it-qat-q4_0-unquantized-assistant"
 EMBED = "model.embed_tokens.weight"

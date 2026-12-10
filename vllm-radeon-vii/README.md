@@ -72,13 +72,13 @@ are at the end.
 # from ../vllm instead.
 docker run --rm -v "$PWD/../agx_ai/vllm":/src:ro -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub \
     -v ~/.cache/vllm-models:/out --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-gfx906:latest \
-    /src/repack_gemma4_qat.py --embed-bits 16 --lm-head-bits 4 \
+    /src/repack/gemma4_qat.py --embed-bits 16 --lm-head-bits 4 \
     --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct-embed16-head4
 # Gemma's MTP drafter in int4 with the lm_head's rows of the 28928 most frequent tokens (97 MiB; downloads 0.8 GB)
-docker run --rm -v "$PWD/../agx_ai/vllm":/src:ro -v "$PWD/../vllm":/v:ro \
+docker run --rm -v "$PWD/..":/work:ro -w /work \
     -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out --entrypoint python3 \
-    ghcr.io/agenttix/agx-ai/vllm-gfx906:latest /src/quantize_gemma4_assistant.py \
-    --repo google/gemma-4-26B-A4B-it-qat-q4_0-unquantized-assistant --draft-vocab /v/gemma4_draft_vocab.txt:65536 \
+    ghcr.io/agenttix/agx-ai/vllm-gfx906:latest -m agx_ai.vllm.quantize.gemma4_assistant \
+    --repo google/gemma-4-26B-A4B-it-qat-q4_0-unquantized-assistant --draft-vocab vllm/gemma4_draft_vocab.txt:65536 \
     --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct-assistant-v
 # Qwen: download the checkpoint (14.8 GB) into the Hugging Face cache
 docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub --entrypoint hf \
@@ -144,7 +144,7 @@ The results are also closer to the exact product (relative error 2e-4 instead of
 |---|---|
 | The KV cache of the 5 global layers was padded to twice its size (the fix of [`../vllm/v0.34.patch`](../vllm/v0.34.patch)) | 86391 instead of 47104 tokens in the same 1.28 GB |
 | Embedding in pinned RAM (`cpu-offload-params: [embed_tokens]`), there in FP16 instead of int4 | -0.37 GiB |
-| Drafter in int4 ([`quantize_gemma4_assistant.py`](../agx_ai/vllm/quantize_gemma4_assistant.py)), without its own embedding | -0.6 GiB |
+| Drafter in int4 ([`quantize/gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)), without its own embedding | -0.6 GiB |
 | Its lm_head for the 28928 most frequent tokens ([`draft_vocab.py`](../agx_ai/vllm/draft_vocab.py)): exllama's scratch buffer for 262144 | -0.5 GiB at the peak |
 | RoPE values computed for the current tokens instead of tables for all positions | -0.25 GiB |
 | Buffers of Triton's 128 decoding segments, unused with our kernels | -0.25 GiB |
@@ -203,7 +203,7 @@ ggml's Q4_0 rounding (`d = max / -8`, `q = trunc(x / d + 8.5)`) applied to it re
 the GGUF is the exact QAT target. Besides, that checkpoint is 17.2 GB, with the dense MLP, the embedding and the vision
 tower in fp16, and does not fit.
 
-[`../agx_ai/vllm/repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) therefore builds the checkpoint from Google's two QAT
+[`../agx_ai/vllm/repack/gemma4_qat.py`](../agx_ai/vllm/repack/gemma4_qat.py) therefore builds the checkpoint from Google's two QAT
 repositories: every linear weight of the language model (attention, dense MLP, experts) from the Q4_0 GGUF, and the
 norms, routers, embedding and vision tower from the unquantized QAT checkpoint (downloaded with HTTP range requests,
 ~2.5 GB of 52 GB). The embedding and the lm_head are untied, because vLLM cannot use a quantized embedding as the
@@ -326,7 +326,7 @@ activations would cost ~1-2 GiB of the 0.9-1.3 GiB of the KV cache, so the confi
   vLLM's encoder profiling, which would take minutes on the CPU.
 
 **The Gemma checkpoint lacked the vision tower's linear weights.** The pattern of
-[`../agx_ai/vllm/repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) for the linear weights that come from the GGUF
+[`../agx_ai/vllm/repack/gemma4_qat.py`](../agx_ai/vllm/repack/gemma4_qat.py) for the linear weights that come from the GGUF
 (`.layers.N.self_attn.q_proj.` etc.) also matched those of the vision tower, which therefore were neither fetched
 nor written, and with `language-model-only` no one noticed. vLLM loaded the tower with uninitialized weights: Gemma
 answered that it saw no image. The script now matches only the language model, and `--vision-only` adds the 189

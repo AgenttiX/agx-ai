@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 r"""Quantize Qwen4-35B-A3B (the official FP8 checkpoint) to int4 with group size 32 for the dp4a kernels.
 
-The dp4a kernels of ../../vllm/v0.34.patch (`VLLM_DP4A_W4A8=1`, for GPUs without usable tensor cores, e.g. the
+The dp4a kernels of ../../../vllm/v0.34.patch (`VLLM_DP4A_W4A8=1`, for GPUs without usable tensor cores, e.g. the
 T550) take symmetric int4 weights with one scale per 32 values (llama.cpp's q4_0 layout). This writes that as a
 compressed-tensors "pack-quantized" checkpoint without calibration, from `Qwen/Qwen4-35B-A3B-FP8`, whose routed
 experts are FP8 (blocks of 128 x 128, `weight_scale_inv`) and whose other linear layers are BF16:
@@ -9,7 +9,7 @@ experts are FP8 (blocks of 128 x 128, `weight_scale_inv`) and whose other linear
 - int4, group size 32, the scale with the smallest squared error (`quant_sym(..., "mse")`): the routed experts
   (dequantized from FP8; also those of the MTP layer), the attention, Gated DeltaNet and shared-expert projections,
   the MTP's fc_embedding and fc_hidden, the hyper-connection projections (vLLM's FP16 GEMMs of their BF16 weights
-  took ~12 % of a prefill on the T550, README.md#qwen4-35b-a3b-2026-12-06; ../../vllm/v0.34.patch passes the
+  took ~12 % of a prefill on the T550, README.md#qwen4-35b-a3b-2026-12-06; ../../../vllm/v0.34.patch passes the
   quantization config to them), the lm_head and the token embedding,
 - unchanged (BF16): the router gates, the shared-expert gates, the small in_proj_a/in_proj_b of the Gated DeltaNet
   layers, the QSA indexer's projection (it selects the attended blocks), the hyper-connections' norms, the PLE layer's
@@ -28,7 +28,7 @@ which vLLM reads at random, too slow over the 9P bind mounts of Windows):
     uvx --from huggingface_hub hf download Qwen/Qwen4-35B-A3B-FP8
     docker run --rm --gpus all -v vllm-t550-models:/models-vol -v ~/.cache/huggingface:/root/.cache/huggingface \
         -v $PWD:/work -w /work -e PYTHONPATH=/work -e HF_HUB_OFFLINE=1 --entrypoint python3 \
-        ghcr.io/agenttix/agx-ai/vllm:latest -m agx_ai.vllm.quantize_qwen4_dp4a /models-vol/Qwen4-35B-A3B-int4-g32
+        ghcr.io/agenttix/agx-ai/vllm:latest -m agx_ai.vllm.quantize.qwen4_dp4a /models-vol/Qwen4-35B-A3B-int4-g32
 """
 
 import argparse
@@ -45,8 +45,8 @@ from safetensors import safe_open  # pyrefly: ignore[missing-import]
 from safetensors.torch import save_file  # pyrefly: ignore[missing-import]
 import torch  # pyrefly: ignore[missing-import]
 
-from agx_ai.vllm.quantize_qwen35_moe_dp4a import quantize
-from agx_ai.vllm.repack_gemma4_qat import group_args
+from agx_ai.vllm.quantize.qwen35_moe_dp4a import quantize
+from agx_ai.vllm.repack.gemma4_qat import group_args
 
 # 2D weights quantized to int4 (the module name is the tensor name without ".weight")
 LINEAR: re.Pattern[str] = re.compile(

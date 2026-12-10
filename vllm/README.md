@@ -22,7 +22,7 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
   [`../.github/workflows/deploy-docker-vllm-v0.35.yml`](../.github/workflows/deploy-docker-vllm-v0.35.yml). The patch has the
   parts of `v0.34.patch` that Gemma 4 and Qwen3.5/3.8 need on the RTX 3090, and new:
   - Gemma 4's MTP drafter with a quantized, reduced lm_head (`draft_vocab_size` and `draft_token_ids` of a checkpoint built
-    by [`quantize_gemma4_assistant.py`](../agx_ai/vllm/quantize_gemma4_assistant.py)), and without allocating the embedding
+    by [`quantize/gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)), and without allocating the embedding
     that the target's replaces (0.5 GiB while loading),
   - launch parameters of the Triton attention for Gemma 4's prompts on sm_86 (RTX 3090, RTX A4000): +40 % prompt processing
     for 31B at 36.5k tokens.
@@ -57,7 +57,7 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     [`../vllm-radeon-vii`](../vllm-radeon-vii) and the checkpoint's model card. Since v0.34.0, NVIDIA GPUs use a new
     implementation of Qwen3.5/3.6 (`models/qwen3_5/nvidia/model.py` and `mtp.py`), which the patch did not reach
     until 2026-12-01 (it then created an unquantized embedding, 1 GiB for Qwen3.6-35B-A3B, and the int4 embeddings of
-    `quantize_qwen35_moe_w4a16.py` could not load); both implementations now have the fix and the CPU vision tower.
+    `quantize/qwen35_moe_w4a16.py` could not load); both implementations now have the fix and the CPU vision tower.
   - The native CPU KV offloading is allowed with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, which vLLM
     rejects for all KV connectors, because RDMA connectors register GPU memory that the VMM allocator could remap.
     The native offloading copies with device pointers, and the KV cache is allocated once and never freed. The
@@ -539,8 +539,9 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
 ## Checkpoint scripts
 
 Gemma 4 QAT checkpoints for vLLM, built locally into `~/.cache/vllm-models` and mounted as `/models` by the Docker
-Compose configurations. The image includes both scripts as commands in `/usr/local/bin` (they run on the CPU;
-`repack_gemma4_qat.py` writes shards of 2 GiB, `--shard-gib`, and fits in the 15.5 GiB WSL 2 VM of
+Compose configurations. The image includes the Gemma 4 scripts as the commands `repack_gemma4_qat.py`,
+`quantize_gemma4_ct_embedding.py` and `quantize_gemma4_assistant.py` in `/usr/local/bin` (they run on the CPU;
+`repack/gemma4_qat.py` writes shards of 2 GiB, `--shard-gib`, and fits in the 15.5 GiB WSL 2 VM of
 [`../vllm-t550`](../vllm-t550/README.md#checkpoint-1); before 2026-11-28 it needed ~30 GB of RAM), e.g.:
 
 ```sh
@@ -549,10 +550,10 @@ docker run --rm --memory 40g -v ~/.cache/huggingface/hub:/root/.cache/huggingfac
 ```
 
 They also run in another image with torch, safetensors, huggingface_hub and compressed-tensors, such as `vllm-gfx906`
-of [`../vllm-radeon-vii`](../vllm-radeon-vii), with [`../agx_ai/vllm`](../agx_ai/vllm) mounted (from this directory):
-`-v "$PWD/../agx_ai/vllm":/src:ro --entrypoint python3 <image> /src/repack_gemma4_qat.py`.
+of [`../vllm-radeon-vii`](../vllm-radeon-vii), with this repository mounted (from this directory):
+`-v "$PWD/..":/work:ro -w /work --entrypoint python3 <image> -m agx_ai.vllm.repack.gemma4_qat`.
 
-- [`repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) builds Gemma 4 26B-A4B with all linear weights bit-exact from
+- [`repack/gemma4_qat.py`](../agx_ai/vllm/repack/gemma4_qat.py) builds Gemma 4 26B-A4B with all linear weights bit-exact from
   Google's QAT Q4_0 GGUF (int4, group size 32), and the other tensors from Google's unquantized QAT checkpoint
   (~2.5 GB of it, downloaded with HTTP range requests). The embedding and the lm_head are untied and quantized with
   round-to-nearest (`--embed-bits` 4/8/16, `--lm-head-bits` 4/8). Checkpoints built before 2026-10-29 lack the
@@ -567,12 +568,12 @@ of [`../vllm-radeon-vii`](../vllm-radeon-vii), with [`../agx_ai/vllm`](../agx_ai
   for E4B on the Frame, see [`../vllm-frame/README.md`](../vllm-frame/README.md#embeddings)). The embeddings are downloaded and quantized in row chunks and written to files of
   their own (`embed_tokens.safetensors`, `embed_tokens_per_layer.safetensors`, `lm_head.safetensors`, listed in the
   index with the 2 GiB shards of the rest), so that E4B can be built on a 16 GB machine.
-- [`quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py) quantizes only the embedding and the lm_head
+- [`quantize/gemma4_ct_embedding.py`](../agx_ai/vllm/quantize/gemma4_ct_embedding.py) quantizes only the embedding and the lm_head
   of an existing compressed-tensors checkpoint (`--repo`: Google's `google/gemma-4-31B-it-qat-w4a16-ct` by default,
-  or a directory built by `repack_gemma4_qat.py`), with the functions of `repack_gemma4_qat.py`, and copies all other
+  or a directory built by `repack/gemma4_qat.py`), with the functions of `repack/gemma4_qat.py`, and copies all other
   tensors unchanged. Used by the Gemma 4 26B-A4B (int8 embedding) and 31B (int4 embedding and lm_head)
   configurations of [`../vllm-rtx3090`](../vllm-rtx3090) (see its README for the commands).
-- [`quantize_qwen35_dense_w4a16.py`](../agx_ai/vllm/quantize_qwen35_dense_w4a16.py) quantizes a dense Qwen3.5 text model to int4
+- [`quantize/qwen35_dense_w4a16.py`](../agx_ai/vllm/quantize/qwen35_dense_w4a16.py) quantizes a dense Qwen3.5 text model to int4
   (round-to-nearest, BF16 tied embedding), e.g. nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft to 3.1 GB. That draft model does
   not work with vLLM v0.33.0 yet, see
   [`../vllm-rtx3090`](../vllm-rtx3090/README.md#external-draft-model-qwen35-4b-qwen38-27b-draft-2026-11-23).

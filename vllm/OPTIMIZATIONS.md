@@ -156,14 +156,14 @@ What has given the largest gains, roughly in order:
 
 - **Kernels:** W4A16 runs on Marlin on Ampere (`MARLIN` MoE backend for Gemma's intermediate size 704) and on exllama
   on gfx906 (the gfx906 Triton W4A16 kernel is 10x slower).
-- **Gemma 4 QAT:** [`repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) repacks Google's QAT Q4_0 GGUF bit-exactly into
+- **Gemma 4 QAT:** [`repack/gemma4_qat.py`](../agx_ai/vllm/repack/gemma4_qat.py) repacks Google's QAT Q4_0 GGUF bit-exactly into
   compressed-tensors int4 (group size 32) with `dtype: float16`; third-party AWQ checkpoints are off Google's grid.
   The embedding and lm_head must be untied (`--embed-bits`, `--lm-head-bits`;
-  [`quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py) requantizes only them). An int8 embedding gave
+  [`quantize/gemma4_ct_embedding.py`](../agx_ai/vllm/quantize/gemma4_ct_embedding.py) requantizes only them). An int8 embedding gave
   +55k tokens on the RTX 3090; on the Radeon VII only int4/int4 fit. Check that the vision weights are included
   (`--vision-only`).
 - **Qwen4-35B-A3B:** processreap's GPTQ W4A16 leaves the MTP drafter's packed 3-D experts and the lm_head in BF16;
-  [`quantize_qwen4_mtp_experts.py`](../agx_ai/vllm/quantize_qwen4_mtp_experts.py) splits the drafter's experts into
+  [`quantize/qwen4_mtp_experts.py`](../agx_ai/vllm/quantize/qwen4_mtp_experts.py) splits the drafter's experts into
   int4 per expert (-0.5 GiB) and the lm_head into int8 (-0.47 GiB, +22 % generation, KLD within the noise floor).
   vLLM loads every tensor of a shard: a replaced tensor must be removed from the original shard (a filtered copy),
   or loading fails with "no parameter named ...". The lm_head also needs the model to pass `quant_config` to it.
@@ -186,7 +186,7 @@ What has given the largest gains, roughly in order:
 - An int8 lm_head (HyperQwen's `prepare`) costs 526 MiB at the peak more than the GPTQ int4 one of its "fast"
   variant, which needs the drafter pipeline (captured hidden states) for each model.
 - **MoE fine-tunes without a 4-bit checkpoint** (Phai-A1-35B-1M, a Qwen3.6-35B-A3B fine-tune, rtx3090):
-  [`quantize_qwen35_moe_w4a16.py`](../agx_ai/vllm/quantize_qwen35_moe_w4a16.py) uses llm-compressor's `model_free_ptq`
+  [`quantize/qwen35_moe_w4a16.py`](../agx_ai/vllm/quantize/qwen35_moe_w4a16.py) uses llm-compressor's `model_free_ptq`
   (round-to-nearest, 1.5 min on the GPU, little RAM): int4 experts, int8 dense projections and lm_head, int4
   embedding. Unlike `oneshot`, it also quantizes the MTP layer (whose 256 experts would take 1.6 GB in BF16). Retrieval
   152/176 vs 154 for llama.cpp's imatrix IQ4_XS; vLLM was 17-56 % faster than llama.cpp but fit 98304 instead of 151552
@@ -356,7 +356,7 @@ What has given the largest gains, roughly in order:
   `has_own_embed_tokens`/`has_own_lm_head` to false. Check the startup log for a shared embedding with new models.
 - **Qwen4-35B-A3B (RTX 3090):** MTP 2 chat 205 t/s, MTP 1 199, MTP 3 192 (edits 262 / 220 / 258); MTP 3 also needs
   more KV cache per request.
-- **Quantize the drafter** (Gemma 4, 2026-12-10, [`quantize_gemma4_assistant.py`](../agx_ai/vllm/quantize_gemma4_assistant.py)):
+- **Quantize the drafter** (Gemma 4, 2026-12-10, [`quantize/gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)):
   Google's QAT assistants are trained for Q4_0, so int4 drafts as well as BF16 (31B: acceptance 57 % with both) with 250
   instead of 900 MiB; with the lm_head's rows of 28928 frequent tokens
   ([`gemma4_draft_vocab.txt`](gemma4_draft_vocab.txt)) 100-124 MiB. Chat +8 % and +4 %, edits +14 % and +5 %. Then draft
@@ -766,7 +766,7 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   0.0021). E2B (20 of 35 skipped): ~940 t/s for 2048 tokens, 400 t/s for 129k.
 - **Gemma 4 E2B on the Frame (2026-12-02):** Google's compressed-tensors QAT checkpoint
   (`google/gemma-4-E2B-it-qat-w4a16-ct`) converts to W4A8 with `convert_w4a8.py` (after
-  `quantize_gemma4_ct_embedding.py`; its per-layer model projection is int4 too). The int4 lm_head against a BF16 one:
+  `quantize/gemma4_ct_embedding.py`; its per-layer model projection is int4 too). The int4 lm_head against a BF16 one:
   88/88 identical retrieval answers, mean KLD 0.00026 (noise floor 0.0082), and the BF16 one made chat 17 % slower
   (19.5 vs 23.4 t/s); int4 is also the only quantized lm_head on Arm. 3 drafted tokens: edits +19 %, chat the same,
   generation at 16k -8 %; 2048-token prefill chunks: prompts +6-7 %. The `generation` test of `bench_http.py`
@@ -1111,7 +1111,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
 - **Embeddings in RAM:** Gemma 4 E2B/E4B's per-layer embedding (PLE) is larger than the int4 decoder (2.2-2.7 GiB in
   int8); with the patched embedding offload it and the token embedding live in pinned RAM (UVA), which needs
   `VLLM_WSL2_ENABLE_PIN_MEMORY=1` under WSL 2. vLLM created the PLE on the GPU first, so it was quantized to int8
-  (`quantize_gemma4_ct_embedding.py --ple-bits 8`) to fit even temporarily; since 2026-11-30, `v0.34.patch` creates the
+  (`quantize/gemma4_ct_embedding.py --ple-bits 8`) to fit even temporarily; since 2026-11-30, `v0.34.patch` creates the
   embeddings listed in `cpu-offload-params` directly in pinned host memory with the UVA backend (needed on the 2 GB
   MX150), and int8 still halves their RAM.
 - **The lm_head stays on the GPU** (read for every token; in RAM it would take ~50 ms per token over PCIe x4), in
@@ -1474,7 +1474,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
     and 1024-token chunk on the MX150, 38 % of a chunk; a CUDA-core kernel (`qsa_cc`, one warp per query row and KV
     head, FP32 registers, a reduce-scatter of the dot products over the lanes) takes 96 ms (~290 GFLOPS).
   - **A checkpoint in the dp4a format** (int4, group 32, symmetric), from BF16 with
-    `quantize_qwen35_moe_dp4a.py` (streams the shards, splits the fused 3D experts).
+    `quantize/qwen35_moe_dp4a.py` (streams the shards, splits the fused 3D experts).
 - **Hybrid models chunk their prefill at the prefix cache's blocks** (`mamba-cache-mode: align`, 1088 tokens for
   Qwen3.6-35B-A3B with FP16 states): `max-num-batched-tokens` should be a multiple of the block size (2048 gave chunks
   of 1088). With the experts copied over PCIe per chunk, 3264 instead of 1088 made prompts 1.1 times as fast, 1.3

@@ -5,7 +5,7 @@
 # tokens of context. All linear layers, including the lm_head, run on the dp4a kernel.
 #
 # Google's int4 QAT checkpoint (google/gemma-4-E2B-it-qat-w4a16-ct) with its BF16 embedding and per-layer embedding
-# (PLE) quantized to int8 and its lm_head to int4 (group size 32) by ../agx_ai/vllm/quantize_gemma4_ct_embedding.py
+# (PLE) quantized to int8 and its lm_head to int4 (group size 32) by ../agx_ai/vllm/quantize/gemma4_ct_embedding.py
 # (README.md#checkpoint): 4.68 GiB instead of 7.9 GiB. The int4 lm_head (0.19 GiB instead of 0.38 GiB of int8 on the
 # exllama kernel) generates ~5 % faster at short contexts and peaks 206 MiB lower, with the same retrieval answers
 # (174/176 identical, mean KL divergence 0.00023; README.md#int4-lm_head-for-e2b-2026-12-02). The int8 checkpoint

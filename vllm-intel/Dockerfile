@@ -28,8 +28,11 @@ RUN patch -p1 -d ${VLLM} < /tmp/v0.34.patch \
     && patch -p1 -d ${VLLM} < /tmp/vllm-intel.patch \
     && rm /tmp/v0.34.patch /tmp/vllm-intel.patch
 COPY agx_ai/vllm/intel/*.py vllm-intel/kernels/ ${VLLM}/agx_intel/
-# quantize_gemma4_ct_embedding.py imports repack_gemma4_qat from its own directory.
-COPY --chmod=755 agx_ai/vllm/repack_gemma4_qat.py agx_ai/vllm/quantize_gemma4_ct_embedding.py /usr/local/bin/
+# The checkpoint scripts as commands, named after their directories. The quantize ones import
+# agx_ai.vllm.repack.gemma4_qat, which is therefore also installed as a module.
+COPY --chmod=755 agx_ai/vllm/repack/gemma4_qat.py /usr/local/bin/repack_gemma4_qat.py
+COPY agx_ai/vllm/repack/gemma4_qat.py ${VLLM}/../agx_ai/vllm/repack/
+COPY --chmod=755 agx_ai/vllm/quantize/gemma4_ct_embedding.py /usr/local/bin/quantize_gemma4_ct_embedding.py
 # Level Zero settings of the Unified Runtime, measured on the Meteor Lake iGPU (README.md of ../vllm-l14):
 # - Batched command lists (not immediate ones): generation 22.9 vs. 14.5 t/s for Gemma 4 E2B and 13.4 vs. 9.6 t/s for
 #   26B-A4B. With them, the MTP drafter of Gemma 4 hung the engine at the second request (and crashed in

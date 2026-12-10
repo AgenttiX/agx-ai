@@ -6,7 +6,7 @@
 # the int8 KV cache on the CUDA-core kernel (with FP32 instead of FP16 arithmetic on Pascal, README.md).
 #
 # Google's int4 QAT checkpoint (google/gemma-4-E2B-it-qat-w4a16-ct) with its BF16 embedding and per-layer embedding
-# (PLE) quantized to int8 and its lm_head to int4 by ../agx_ai/vllm/quantize_gemma4_ct_embedding.py
+# (PLE) quantized to int8 and its lm_head to int4 by ../agx_ai/vllm/quantize/gemma4_ct_embedding.py
 # (README.md#checkpoint). The int4 lm_head instead of int8 (as on the T550): an int8 one runs on the exllama kernel,
 # whose repacking needs 2-3 times its 384 MiB on the GPU while loading (out of memory), and which computes in FP16,
 # slow on Pascal. Against the int8 lm_head: mean KL divergence 0.00015 of the answer tokens, 1 changed top token of

@@ -61,20 +61,20 @@ Qwen4 was measured with the xe driver, the other models with i915 ([the xe drive
 
 The Gemma 4 checkpoints are those of [`../vllm-t550`](../vllm-t550/README.md#checkpoint): the QAT models repacked
 bit-exactly to compressed-tensors int4 (group size 32) with quantized embeddings and lm_head by
-[`quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py), and the 26B-A4B from Google's
+[`quantize/gemma4_ct_embedding.py`](../agx_ai/vllm/quantize/gemma4_ct_embedding.py), and the 26B-A4B from Google's
 q4_0 GGUF. They are in `~/.cache/vllm-models` (mounted at `/models`). Qwen3.6-35B-A3B was quantized from the BF16
-checkpoint on the CPU by [`quantize_qwen35_moe_dp4a.py`](../agx_ai/vllm/quantize_qwen35_moe_dp4a.py) (the format of
+checkpoint on the CPU by [`quantize/qwen35_moe_dp4a.py`](../agx_ai/vllm/quantize/qwen35_moe_dp4a.py) (the format of
 [`../vllm-t480`](../vllm-t480/README.md#checkpoint-2), 26 shards, 19.5 GiB), from the root of the repository:
 
 ```sh
 docker run -d --name q36quant --memory 12g --cpus 6 -v ~/.cache/vllm-models:/models \
   -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v $PWD:/work:ro -w /work -e PYTHONPATH=/work \
-  --entrypoint nice ghcr.io/agenttix/agx-ai/vllm-intel:latest -n 10 python -m agx_ai.vllm.quantize_qwen35_moe_dp4a \
+  --entrypoint nice ghcr.io/agenttix/agx-ai/vllm-intel:latest -n 10 python -m agx_ai.vllm.quantize.qwen35_moe_dp4a \
   Qwen/Qwen3.6-35B-A3B /models/Qwen3.6-35B-A3B-int4-g32 --device cpu
 ```
 
 Qwen4-35B-A3B is processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with its MTP drafter's experts and the lm_head quantized
-to int4 by [`quantize_qwen4_mtp_experts.py`](../agx_ai/vllm/quantize_qwen4_mtp_experts.py): a directory of links to
+to int4 by [`quantize/qwen4_mtp_experts.py`](../agx_ai/vllm/quantize/qwen4_mtp_experts.py): a directory of links to
 the shards in the Hugging Face cache (mounted at the same path in the container) with the PLE table's shard linked as
 `ple-table.safetensors`, which the model reads from the SSD instead of loading. `--mtp-from` takes Qwen's updated MTP
 head of 2026-12-07 (the files to download are in
@@ -82,7 +82,7 @@ head of 2026-12-07 (the files to download are in
 
 ```sh
 docker run --rm --memory 12g -v ~/.cache:/home/mika/.cache -v $PWD:/work -w /work --entrypoint python3 \
-  ghcr.io/agenttix/agx-ai/vllm-intel:qwen4 -m agx_ai.vllm.quantize_qwen4_mtp_experts --verify --lm-head-int4 \
+  ghcr.io/agenttix/agx-ai/vllm-intel:qwen4 -m agx_ai.vllm.quantize.qwen4_mtp_experts --verify --lm-head-int4 \
   --mtp-from Qwen/Qwen4-35B-A3B --ple-file processreap/Qwen4-35B-A3B-W4A16 \
   /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4
 ```

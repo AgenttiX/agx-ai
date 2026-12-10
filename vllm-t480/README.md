@@ -62,7 +62,7 @@ download it once with `hf download google/gemma-4-E2B-it-qat-q4_0-unquantized-as
 
 Google's int4 QAT checkpoint in compressed-tensors format with the BF16 embedding and per-layer embedding (PLE)
 quantized to int8 and the lm_head to int4 by
-[`../agx_ai/vllm/quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py) (4.68 GiB, ~1.5 min):
+[`../agx_ai/vllm/quantize/gemma4_ct_embedding.py`](../agx_ai/vllm/quantize/gemma4_ct_embedding.py) (4.68 GiB, ~1.5 min):
 
 ```sh
 hf download google/gemma-4-E2B-it-qat-w4a16-ct
@@ -242,7 +242,7 @@ CPU straight from RAM (`VLLM_DP4A_CPU_MOE=1`, AVX2), prefill copies the experts 
 
 ### Checkpoint
 
-Built by [`../agx_ai/vllm/repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) (14.69 GiB, ~23 min with the
+Built by [`../agx_ai/vllm/repack/gemma4_qat.py`](../agx_ai/vllm/repack/gemma4_qat.py) (14.69 GiB, ~23 min with the
 download of Google's 14.4 GB GGUF, which can be deleted afterwards): all linear weights bit-exact from Google's QAT
 Q4_0 GGUF, the embedding and the lm_head in int4:
 
@@ -582,10 +582,10 @@ to the GPU over PCIe. Everything else, 1.05 GiB, is on the GPU in int4.
 
 The dp4a kernels take symmetric int4 with a scale per 32 values (llama.cpp's q4_0), which no published checkpoint of
 this model has (the AWQ ones are asymmetric, the GPTQ ones have groups of 128 and keep the Gated DeltaNet projections
-in BF16, too large for 2 GB). [`../agx_ai/vllm/quantize_qwen35_moe_dp4a.py`](../agx_ai/vllm/quantize_qwen35_moe_dp4a.py)
+in BF16, too large for 2 GB). [`../agx_ai/vllm/quantize/qwen35_moe_dp4a.py`](../agx_ai/vllm/quantize/qwen35_moe_dp4a.py)
 writes that format from the BF16 checkpoint without calibration: every linear weight (also the MTP layer), the
 lm_head and the embedding in int4 with group size 32, each group with the scale of least squared error (as
-`--rounding mse` of `repack_gemma4_qat.py`); the routers, the shared-expert gates, `in_proj_a`/`in_proj_b`, the norms
+`--rounding mse` of `repack/gemma4_qat.py`); the routers, the shared-expert gates, `in_proj_a`/`in_proj_b`, the norms
 and the vision tower unchanged. The official checkpoint stores each layer's experts as fused 3D tensors, which
 llm-compressor's `model_free_ptq` does not split, so the script writes them per expert, the layout of vLLM's
 compressed-tensors MoE loader. It downloads the 72 GB of BF16 shards one at a time and deletes each one after
@@ -593,7 +593,7 @@ quantizing it on the GPU, so the disk needs only the 19.5 GiB of the result (~65
 
 ```sh
 docker run --rm --gpus all -v ~/.cache/vllm-models:/models -v $PWD:/work -w /work -e PYTHONPATH=/work \
-    --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-pascal:latest -m agx_ai.vllm.quantize_qwen35_moe_dp4a \
+    --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-pascal:latest -m agx_ai.vllm.quantize.qwen35_moe_dp4a \
     Qwen/Qwen3.6-35B-A3B /models/Qwen3.6-35B-A3B-int4-g32
 ```
 
@@ -606,7 +606,7 @@ In `v0.34.patch` and the generic image, for all GPUs unless noted:
   which calls FlashInfer kernels (`gemma_rmsnorm`) that need sm_75 ("FlashInfer requires GPUs with sm75 or higher").
   Pascal now gets the previous one (`model_executor/models/qwen3_5.py`), which the other platforms still use.
 - **The quantized embedding and the CPU vision tower in the new implementation too**: `v0.34.patch` passed the
-  quantization config to the embedding (int4 embeddings of `quantize_qwen35_moe_w4a16.py`) and built the CPU vision
+  quantization config to the embedding (int4 embeddings of `quantize/qwen35_moe_w4a16.py`) and built the CPU vision
   tower (`QWEN38_VISION_DEVICE=cpu`) only in the previous file, which v0.34.0 no longer uses on NVIDIA GPUs; the new
   one created a 1 GiB FP16 embedding. Both files now have them, as does the new MTP module.
 - **The embedding created in pinned RAM** with `cpu-offload-params: [embed_tokens]` and UVA (as Gemma 4 does), so that

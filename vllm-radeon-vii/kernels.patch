@@ -215,7 +215,7 @@ diff -ruN a/model_executor/models/gemma4_mtp.py b/model_executor/models/gemma4_m
 -        )
 +        # agx-ai patch: the target's embedding replaces this one after loading. With an
 +        # untied (e.g. int4) lm_head, the checkpoint has no weights for it either
-+        # (quantize_gemma4_assistant.py): do not allocate it (0.5 GiB).
++        # (quantize/gemma4_assistant.py): do not allocate it (0.5 GiB).
 +        tied = getattr(config, "tie_word_embeddings", True)
 +        with nullcontext() if tied else torch.device("meta"):
 +            self.embed_tokens = VocabParallelEmbedding(
@@ -232,7 +232,7 @@ diff -ruN a/model_executor/models/gemma4_mtp.py b/model_executor/models/gemma4_m
          # After embedding sharing, lm_head.weight still references the
          # original draft-dim tensor.
 +        # agx-ai patch: draft_vocab_size rows of the lm_head for the most frequent tokens
-+        # (quantize_gemma4_assistant.py --draft-vocab): a token outside of them is never
++        # (quantize/gemma4_assistant.py --draft-vocab): a token outside of them is never
 +        # drafted, which costs some acceptance but changes no output.
 +        self.draft_vocab_size = getattr(config, "draft_vocab_size", None)
 +        if self.draft_vocab_size:

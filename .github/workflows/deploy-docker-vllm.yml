@@ -8,8 +8,8 @@ on:
       - "vllm/v0.34.patch"
       - "vllm/patches/**"
       - "agx_ai/vllm/patches/*.py"
-      - "agx_ai/vllm/repack_gemma4_qat.py"
-      - "agx_ai/vllm/quantize_gemma4_*.py"
+      - "agx_ai/vllm/repack/gemma4_qat.py"
+      - "agx_ai/vllm/quantize/gemma4_*.py"
       - ".github/workflows/deploy-docker-vllm.yml"
   workflow_dispatch:
 jobs:

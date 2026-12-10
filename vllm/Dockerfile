@@ -13,9 +13,9 @@
 #   the int8 KV cache (VLLM_CUDA_CORE_ATTN=1), compiled with the image's nvcc on first use (nvdisasm is added for
 #   reading their machine code).
 # The new modules of these are separate files: the Python ones in agx_ai/vllm/patches, the CUDA and C++ kernels in
-# patches/. It also includes the Gemma 4 checkpoint scripts of agx_ai/vllm (repack_gemma4_qat.py,
-# quantize_gemma4_ct_embedding.py) as commands, and on x86-64 the pth-flash-attn kernel (an attention backend plugin,
-# --attention-backend CUSTOM) for int8 KV caches on sm_80/86/89.
+# patches/. It also includes the Gemma 4 checkpoint scripts of agx_ai/vllm/repack and agx_ai/vllm/quantize as
+# commands (repack_gemma4_qat.py, quantize_gemma4_ct_embedding.py, quantize_gemma4_assistant.py), and on x86-64 the
+# pth-flash-attn kernel (an attention backend plugin, --attention-backend CUSTOM) for int8 KV caches on sm_80/86/89.
 # The build context is the root of the repository (Dockerfile.dockerignore), as the Python modules are in agx_ai/vllm.
 #
 # The tag v0.35 (vLLM v0.35.0, Python 3.14, CUDA 13.2, x86-64) has the part of the patch that the configurations of
@@ -71,6 +71,9 @@ RUN echo "import agx_malloc_trim" > /usr/local/lib/python${PYTHON}/dist-packages
 COPY vllm/${PATCH} /tmp/vllm.patch
 RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \
     && rm /tmp/vllm.patch
-# The quantize_gemma4_*.py scripts import repack_gemma4_qat from their own directory.
-COPY --chmod=755 agx_ai/vllm/repack_gemma4_qat.py agx_ai/vllm/quantize_gemma4_ct_embedding.py \
-     agx_ai/vllm/quantize_gemma4_assistant.py /usr/local/bin/
+# The checkpoint scripts as commands, named after their directories. The quantize ones import
+# agx_ai.vllm.repack.gemma4_qat, which is therefore also installed as a module.
+COPY --chmod=755 agx_ai/vllm/repack/gemma4_qat.py /usr/local/bin/repack_gemma4_qat.py
+COPY agx_ai/vllm/repack/gemma4_qat.py ${VLLM}/../agx_ai/vllm/repack/
+COPY --chmod=755 agx_ai/vllm/quantize/gemma4_ct_embedding.py /usr/local/bin/quantize_gemma4_ct_embedding.py
+COPY --chmod=755 agx_ai/vllm/quantize/gemma4_assistant.py /usr/local/bin/quantize_gemma4_assistant.py

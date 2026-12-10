@@ -5,16 +5,17 @@
 Google's quantization-aware training), but the embedding and the lm_head in BF16: 2.6 GiB each, 20.6 GiB on the GPU
 in total, which leaves no room for a KV cache in 21 GB. This script copies the checkpoint and quantizes the two with
 round-to-nearest (--embed-bits, --lm-head-bits; group size 32 for int4 and 128 for int8), with the functions of
-repack_gemma4_qat.py. For Gemma 4 E2B/E4B, --ple-bits quantizes their per-layer embedding the same way (4.4/5.3 GiB
+repack/gemma4_qat.py. For Gemma 4 E2B/E4B, --ple-bits quantizes their per-layer embedding the same way (4.4/5.3 GiB
 in BF16), which vLLM creates on the GPU before it offloads it to RAM, so that it fits on a 4 GB GPU.
 --embed-bits 16 keeps the embedding as it is, for configurations with the embedding in RAM.
 The embedding and the lm_head stay untied, because vLLM cannot use a quantized embedding as the lm_head. All other
 tensors (the int4 linear weights, the norms and the vision tower) are copied unchanged. A tensor that is already
-quantized (e.g. the int8 lm_head of a checkpoint built by repack_gemma4_qat.py, given as a directory with --repo) is
+quantized (e.g. the int8 lm_head of a checkpoint built by repack/gemma4_qat.py, given as a directory with --repo) is
 copied unchanged too.
 
-Included as a command in the vLLM image of this directory, which has torch, safetensors, huggingface_hub and
-compressed-tensors (see ../../vllm/README.md). repack_gemma4_qat.py must be in the same directory.
+Included as the command quantize_gemma4_ct_embedding.py in the vLLM image of ../../../vllm, which has torch,
+safetensors, huggingface_hub and compressed-tensors (see its README.md). In other images, run it from the root of
+this repository with ``python3 -m agx_ai.vllm.quantize.gemma4_ct_embedding``.
 """
 
 import argparse
@@ -23,10 +24,11 @@ from pathlib import Path
 
 # The script runs in the vLLM image, which has these packages; the development environment does not have them.
 from huggingface_hub import snapshot_download  # pyrefly: ignore[missing-import]
-import repack_gemma4_qat as repack
 from safetensors import safe_open  # pyrefly: ignore[missing-import]
 from safetensors.torch import save_file  # pyrefly: ignore[missing-import]
 import torch  # pyrefly: ignore[missing-import]
+
+from agx_ai.vllm.repack import gemma4_qat as repack
 
 REPO = "google/gemma-4-31B-it-qat-w4a16-ct"
 EMBED = "model.language_model.embed_tokens"

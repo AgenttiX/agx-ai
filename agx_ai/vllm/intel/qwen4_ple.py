@@ -15,7 +15,7 @@ its rows and filled 2.9 GiB of page cache; with direct I/O and 8 threads, 2.5 s 
 (vllm-l14/README.md). ``AGX_QWEN4_PLE_IO=mmap`` reads through the memory map (with ``MADV_RANDOM``) instead.
 
 The checkpoint is a view without the table's file in its index (vLLM would otherwise read all 41 GB at every start),
-and with that file linked as ``ple-table.safetensors`` (see quantize_qwen4_mtp_experts.py, ``--ple-file``). Selected
+and with that file linked as ``ple-table.safetensors`` (see quantize/qwen4_mtp_experts.py, ``--ple-file``). Selected
 by ple_layer.py of the XPU (ROCm) implementation (vllm-intel.patch). Without the file (``--load-format dummy``), the
 rows are zeros.
 """

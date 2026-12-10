@@ -132,7 +132,7 @@ MTP), while the weights alone would allow ~45 t/s.
 
 All run with the Marlin kernels (`MarlinLinearKernel`, and the `MARLIN` WNA16 MoE backend for Gemma's experts,
 which handles their intermediate size of 704). Gemma runs in FP16 like the scales of the Q4_0 GGUF, which BF16 would
-round; the repacking script [`../agx_ai/vllm/repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py) is shared with
+round; the repacking script [`../agx_ai/vllm/repack/gemma4_qat.py`](../agx_ai/vllm/repack/gemma4_qat.py) is shared with
 [`../vllm-radeon-vii`](../vllm-radeon-vii/README.md#checkpoints-2026-10-09).
 NeoChen1024/gemma-4-26B-A4B-it-qat-W4A16 is the same conversion but with the embedding and the vision tower in BF16
 and Marlin padding (19.2 GB), too large here. EmbeddingGemma 2 is not supported by vLLM 0.31.

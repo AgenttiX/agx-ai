@@ -712,7 +712,7 @@
          return hidden_states
  
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
-+        # agx-ai: a checkpoint with quantized mixing projections of the hyper-connections (quantize_qwen4_mtp_experts.py
++        # agx-ai: a checkpoint with quantized mixing projections of the hyper-connections (quantize/qwen4_mtp_experts.py
 +        # --hc-bits) still has their BF16 originals in the linked shards: skip them.
 +        if any(n.endswith("input_mix_weight_up.weight_packed") for n, _ in self.named_parameters()):
 +            superseded = re.compile(

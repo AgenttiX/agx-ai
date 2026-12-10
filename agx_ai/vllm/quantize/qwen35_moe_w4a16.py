@@ -6,16 +6,16 @@ transformers does not load. Compressed-tensors pack-quantized, symmetric, group 
 
 - the routed experts (also those of the MTP layer, 97 % of the parameters): int4,
 - the attention, Gated DeltaNet and shared-expert projections, the MTP fc and the lm_head: int8,
-- the token embedding: int4 (it needs the embedding fix of ../../vllm/v0.34.patch),
+- the token embedding: int4 (it needs the embedding fix of ../../../vllm/v0.34.patch),
 - the router gates, the small in_proj_a/in_proj_b of the Gated DeltaNet layers and the vision tower: unquantized.
 
-Runs in a container from the image of ../../vllm, with llm-compressor installed into it, from this directory. The
+Runs in a container from the image of ../../../vllm, with llm-compressor installed into it, from this directory. The
 input may be a checkpoint directory with symlinks into the Hugging Face cache (e.g. from graft_mtp.py), so the cache
 is mounted at its host path:
 
     docker run --rm --gpus all -v /home/mika/.cache:/home/mika/.cache -v ~/.cache/vllm-models:/models \
         -v $PWD:/work -w /work --entrypoint sh ghcr.io/agenttix/agx-ai/vllm:latest \
-        -c "pip install -q llmcompressor==0.15.0 && python3 quantize_qwen35_moe_w4a16.py \
+        -c "pip install -q llmcompressor==0.15.0 && python3 qwen35_moe_w4a16.py \
             /home/mika/.cache/vllm-models/Phai-A1-35B-1M-mtp /models/Phai-A1-35B-1M-W4A16-mtp"
 """
 

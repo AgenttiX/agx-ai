@@ -1,5 +1,5 @@
 # vllm serve --config for Gemma 4 26B-A4B QAT on the Radeon VII. Benchmarks: README.md
-# Built with ../agx_ai/vllm/repack_gemma4_qat.py: all linear weights bit-exact from Google's QAT Q4_0 GGUF (int4, group size
+# Built with ../agx_ai/vllm/repack/gemma4_qat.py: all linear weights bit-exact from Google's QAT Q4_0 GGUF (int4, group size
 # 32), lm_head int4 (round-to-nearest, group size 32), embedding FP16 as it is in RAM (see cpu-offload-params).
 model: /models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed16-head4
 served-model-name: google/gemma-4-26b-a4b-qat
@@ -30,7 +30,7 @@ max-num-seqs: 1
 # The prefill chunk: 480 tokens are 120 workgroups of the attention kernel per layer, twice the 60 CUs (512: 128).
 max-num-batched-tokens: 480
 # Google's MTP drafter in int4 with an lm_head for the 28928 most frequent tokens (97 MiB instead of 0.8 GB; built with
-# ../agx_ai/vllm/quantize_gemma4_assistant.py). 3 drafted tokens are as fast as 2 in chats and 10 % faster in edits.
+# ../agx_ai/vllm/quantize/gemma4_assistant.py). 3 drafted tokens are as fast as 2 in chats and 10 % faster in edits.
 speculative-config: {"method": "mtp", "model": "/models/gemma-4-26B-A4B-it-qat-q4_0-ct-assistant-v", "num_speculative_tokens": 3}
 # CUDA graphs only for the decoding steps (1 + 3 drafted tokens): capturing the default 51 sizes takes several GiB.
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4]}

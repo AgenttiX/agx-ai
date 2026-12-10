@@ -9,7 +9,7 @@ converted from BF16 to FP16 (the dtype of the dp4a kernels; the script reports a
 
 The checkpoint keeps the lm_head, the token embedding and the hyper-connection projections in BF16; they are quantized
 here to int4 with group size 32 (round-to-nearest with the scale of least squared error per group, as in
-quantize_qwen35_moe_dp4a.py), so that the lm_head takes 0.27 instead of 0.95 GiB on the GPU, the hyper-connections
+quantize/qwen35_moe_dp4a.py), so that the lm_head takes 0.27 instead of 0.95 GiB on the GPU, the hyper-connections
 0.18 instead of 0.65 GiB, and the embedding 0.27 GiB of pinned RAM. vLLM's Qwen4Exp creates the hyper-connection
 projections without a quantization config; ../../vllm/v0.34.patch passes it to them.
 
@@ -48,7 +48,7 @@ from safetensors import safe_open  # pyrefly: ignore[missing-import]
 from safetensors.torch import save_file  # pyrefly: ignore[missing-import]
 import torch  # pyrefly: ignore[missing-import]
 
-from agx_ai.vllm.repack_gemma4_qat import group_args, packed, quant_sym
+from agx_ai.vllm.repack.gemma4_qat import group_args, packed, quant_sym
 
 GROUP_IN: int = 128
 GROUP_OUT: int = 32

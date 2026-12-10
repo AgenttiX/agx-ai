@@ -124,7 +124,7 @@ Problems of the `qwen4` image on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` 
 int4 with groups of 128) has the experts, attention, linear-attention and shared-expert projections in int4, and
 the embedding, lm_head, the MTP drafter (with packed 3-D experts), the PLE table, the hyper-connections and the
 indexer in BF16: 19.45 GiB on the GPU, which leaves no context next to the desktop.
-[`../agx_ai/vllm/quantize_qwen4_mtp_experts.py`](../agx_ai/vllm/quantize_qwen4_mtp_experts.py) builds a view of it
+[`../agx_ai/vllm/quantize/qwen4_mtp_experts.py`](../agx_ai/vllm/quantize/qwen4_mtp_experts.py) builds a view of it
 in `~/.cache/vllm-models` (links to the original shards and a few new files):
 
 - the MTP drafter's experts split per expert and quantized to int4 (groups of 128, symmetric, the best clip ratio
@@ -150,12 +150,12 @@ for f in model.safetensors.index.json model-00031-of-00033.safetensors model-000
 done
 docker run --rm --user 1000:1000 -v ~/.cache:/home/mika/.cache -e HF_HUB_CACHE=/home/mika/.cache/huggingface/hub \
   -v $PWD/..:/work -w /work --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-qwen4:latest \
-  -m agx_ai.vllm.quantize_qwen4_mtp_experts --lm-head-int8 --mtp-from Qwen/Qwen4-35B-A3B \
+  -m agx_ai.vllm.quantize.qwen4_mtp_experts --lm-head-int8 --mtp-from Qwen/Qwen4-35B-A3B \
   processreap/Qwen4-35B-A3B-W4A16 /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
 # For config-qwen4-35b-a3b-262k.yaml:
 docker run --rm --user 1000:1000 -v ~/.cache:/home/mika/.cache -e HF_HUB_CACHE=/home/mika/.cache/huggingface/hub \
   -v $PWD/..:/work -w /work --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-qwen4:latest \
-  -m agx_ai.vllm.quantize_qwen4_mtp_experts --lm-head-int8 --hc-bits 8 --mtp-from Qwen/Qwen4-35B-A3B \
+  -m agx_ai.vllm.quantize.qwen4_mtp_experts --lm-head-int8 --hc-bits 8 --mtp-from Qwen/Qwen4-35B-A3B \
   processreap/Qwen4-35B-A3B-W4A16 /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8-hc8
 ```
 

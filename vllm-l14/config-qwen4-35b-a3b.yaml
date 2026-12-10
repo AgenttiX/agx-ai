@@ -8,7 +8,7 @@
 # docker-compose.yml. The model takes ~21 GiB of the 32 GB of RAM: close other large programs.
 #
 # processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with its MTP drafter's experts and the
-# lm_head in int4, built by ../agx_ai/vllm/quantize_qwen4_mtp_experts.py (README.md#checkpoints). The view links to
+# lm_head in int4, built by ../agx_ai/vllm/quantize/qwen4_mtp_experts.py (README.md#checkpoints). The view links to
 # the original shards in the Hugging Face cache, and the MTP head is Qwen's updated one of 2026-12-07. The 39 GiB table
 # of the per-layer n-gram embeddings (PLE) stays on the SSD and is read with direct I/O into a 256 MiB row cache
 # (agx_ai/vllm/intel/ple_table.py; no page cache, which would count against mem_limit;

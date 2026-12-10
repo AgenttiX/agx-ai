@@ -1,11 +1,11 @@
 # vllm serve --config for Gemma 4 E4B QAT on the Meteor Lake iGPU of the ThinkPad L14 Gen 5. Benchmarks: README.md
 #
-# Built by ../agx_ai/vllm/quantize_gemma4_ct_embedding.py with --embed-bits 8 --lm-head-bits 4 --ple-bits 8, as for
+# Built by ../agx_ai/vllm/quantize/gemma4_ct_embedding.py with --embed-bits 8 --lm-head-bits 4 --ple-bits 8, as for
 # ../vllm-t550: the int4 layers (group size 32) and the int4 lm_head run on the DP4A kernels of ../vllm-intel.
 # The local checkpoint (README.md#checkpoints) and the name that clients and LiteLLM use.
 model: /models/gemma-4-E4B-it-qat-w4a16-ct-embed8-head4-ple8
 served-model-name: google/gemma-4-e4b-qat
-# The QAT checkpoint is bit-exact in FP16 (../agx_ai/vllm/repack_gemma4_qat.py); the OpenCL C kernels take FP16.
+# The QAT checkpoint is bit-exact in FP16 (../agx_ai/vllm/repack/gemma4_qat.py); the OpenCL C kernels take FP16.
 dtype: float16
 # Images, video and audio: the vision and audio towers run on the iGPU (README.md#images-video-and-audio).
 limit-mm-per-prompt: {"image": 4, "video": 1, "audio": 1}

@@ -6,7 +6,7 @@
 # context 600-623 vs. 210 t/s (prompt) and 39.1-40.3 vs. 32.3 t/s (generation). Only loads without
 # PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True (README.md#gpu-memory-under-windows).
 #
-# Built by ../agx_ai/vllm/quantize_gemma4_ct_embedding.py with --embed-bits 8 --lm-head-bits 4 --ple-bits 8
+# Built by ../agx_ai/vllm/quantize/gemma4_ct_embedding.py with --embed-bits 8 --lm-head-bits 4 --ple-bits 8
 # (README.md#checkpoint): the int4 lm_head (group size 32) uses the dp4a kernel too and leaves 0.32 GiB more for the
 # KV cache than int8.
 # From the Docker volume vllm-t550-models (docker-compose.yml, README.md#checkpoint): read in 17-28 s instead of ~97 s

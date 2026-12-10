@@ -1,6 +1,6 @@
 # vllm serve --config for Gemma 4 26B-A4B QAT on the Meteor Lake iGPU of the ThinkPad L14 Gen 5. Benchmarks: README.md
 #
-# Built by ../agx_ai/vllm/repack_gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (bit-exact from Google's QAT
+# Built by ../agx_ai/vllm/repack/gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (bit-exact from Google's QAT
 # q4_0 GGUF): the int4 layers, the MoE experts (xpu_moe.py, moe.cl) and the int4 lm_head run on the DP4A kernels of
 # ../vllm-intel. The model takes ~15 GiB of the 32 GB of RAM: close other large programs.
 # The local checkpoint (README.md#checkpoints) and the name that clients and LiteLLM use.

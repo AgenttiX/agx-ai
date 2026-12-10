@@ -5,7 +5,7 @@
 # docker-compose.yml): decode computes the 8 selected experts of each layer on the CPU straight from RAM
 # (VLLM_DP4A_CPU_MOE=1), prefill copies all experts of a layer to the GPU over PCIe 3.0 x4, overlapped with the GEMMs.
 #
-# Built by ../agx_ai/vllm/repack_gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint-1): all linear
+# Built by ../agx_ai/vllm/repack/gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint-1): all linear
 # weights bit-exact from Google's QAT Q4_0 GGUF; the embedding (in RAM) and the lm_head in int4 (group size 32,
 # round-to-nearest).
 model: /models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4

@@ -23,8 +23,8 @@ COPY vllm-rtx3090-qwen4/draft_vocab.txt ${VLLM}/agx_intel/
 COPY vllm-intel/sycl_image_cache.c /tmp/
 RUN gcc -O2 -Wall -shared -fPIC -o /usr/local/lib/libsycl_image_cache.so /tmp/sycl_image_cache.c -ldl -l:libzstd.so.1 \
     && rm /tmp/sycl_image_cache.c
-# quantize_qwen4_mtp_experts.py builds the checkpoint view (../vllm-l14/README.md).
-COPY --chmod=755 agx_ai/vllm/quantize_qwen4_mtp_experts.py /usr/local/bin/
+# quantize/qwen4_mtp_experts.py builds the checkpoint view (../vllm-l14/README.md).
+COPY --chmod=755 agx_ai/vllm/quantize/qwen4_mtp_experts.py /usr/local/bin/quantize_qwen4_mtp_experts.py
 # The nightly image starts in its source checkout /vllm-workspace, whose vllm package shadows the installed (patched)
 # one in Python subprocesses (vLLM's model inspection ran the unpatched Qwen4 code).
 WORKDIR /

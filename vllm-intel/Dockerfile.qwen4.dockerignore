@@ -1,7 +1,7 @@
 # The build context is the root of the repository (see Dockerfile.qwen4), of which only these files are needed.
 *
 !agx_ai/vllm/intel/*.py
-!agx_ai/vllm/quantize_qwen4_mtp_experts.py
+!agx_ai/vllm/quantize/qwen4_mtp_experts.py
 !vllm-intel/vllm-intel-qwen4.patch
 !vllm-intel/kernels
 !vllm-intel/sycl_image_cache.c

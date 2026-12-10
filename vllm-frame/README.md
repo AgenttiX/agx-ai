@@ -146,7 +146,7 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 ## Installation
 
-The checkpoint is built from Google's QAT repositories with [../agx_ai/vllm/repack_gemma4_qat.py](../agx_ai/vllm/repack_gemma4_qat.py)
+The checkpoint is built from Google's QAT repositories with [../agx_ai/vllm/repack/gemma4_qat.py](../agx_ai/vllm/repack/gemma4_qat.py)
 (~13 min, downloads 4.8 GB of GGUF and ~3.5 GB of embeddings) and converted to W4A8 with
 [../agx_ai/vllm/frame/convert_w4a8.py](../agx_ai/vllm/frame/convert_w4a8.py) (~1 min), both in the image (which has `convert_w4a8.py` in `/usr/local/bin`):
 
@@ -154,7 +154,7 @@ The checkpoint is built from Google's QAT repositories with [../agx_ai/vllm/repa
 mkdir -p ~/.cache/vllm-models
 podman run --rm -v ~/.cache/huggingface:/root/.cache/huggingface -v ~/.cache/vllm-models:/models \
     -v ~/Git/agx-ai/agx_ai/vllm:/src:ro --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-frame:latest \
-    /src/repack_gemma4_qat.py --model e4b --embed-bits 4 --lm-head-bits 4 \
+    /src/repack/gemma4_qat.py --model e4b --embed-bits 4 --lm-head-bits 4 \
     --out /models/gemma-4-E4B-it-qat-q4_0-ct-embed4-head4
 podman run --rm -v ~/.cache/vllm-models:/models --entrypoint convert_w4a8.py ghcr.io/agenttix/agx-ai/vllm-frame:latest \
     --src /models/gemma-4-E4B-it-qat-q4_0-ct-embed4-head4 --out /models/gemma-4-E4B-it-qat-q4_0-ct-w4a8-embed4
@@ -191,7 +191,7 @@ Adreno 750 (no vLLM backend; used for the GEMMs of prompts by [vulkan_gemm](vulk
 **Checkpoint.** Gemma 4 E4B has per-layer embeddings (262144 x 10752, 2.8B parameters) besides its embedding (0.67B)
 and 3.9B parameters in its layers. Google's ready-made checkpoints do not fit: `google/gemma-4-E4B-it-qat-w4a16-ct`
 keeps both embeddings in BF16 (11.5 GB), and `google/gemma-4-E4B-it-qat-mobile-ct` quantizes the embeddings to
-2 bits and all activations to int8 (a phone format). [`../agx_ai/vllm/repack_gemma4_qat.py`](../agx_ai/vllm/repack_gemma4_qat.py)
+2 bits and all activations to int8 (a phone format). [`../agx_ai/vllm/repack/gemma4_qat.py`](../agx_ai/vllm/repack/gemma4_qat.py)
 got `--model e4b`: all linear layers (including the per-layer input gates and projections) bit-exact from Google's Q4_0
 GGUF, both embeddings and the untied lm_head with round-to-nearest (the GGUF has them in Q6_K), streamed and quantized
 in row chunks so that the build fits in 16 GB.
@@ -334,7 +334,7 @@ in [config.yaml](config.yaml) as a commented-out option. Notes for an int8 cache
 
 ### Embeddings
 
-[../agx_ai/vllm/repack_gemma4_qat.py](../agx_ai/vllm/repack_gemma4_qat.py) got `--per-layer-embed-bits` and `--rounding mse` (for
+[../agx_ai/vllm/repack/gemma4_qat.py](../agx_ai/vllm/repack/gemma4_qat.py) got `--per-layer-embed-bits` and `--rounding mse` (for
 each group, the scale with the smallest squared error among absmax / d for d from 7 to 10, then a least-squares refit;
 -21 % squared error for int4 on Gaussian weights, unchanged for int8). The checkpoint with the embedding in int8
 (group size 128, +0.3 GiB) and the per-layer embeddings and the lm_head in int4 with MSE rounding (`--embed-bits 8
@@ -1064,9 +1064,9 @@ fast prefill 86/88 correct, without it 85/88 (the current image); 87/88 identica
 
 [config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml) serves E2B with the same image, environment, GPU prompts,
 MTP, fast prefill and vision and audio towers as E4B. The checkpoint is Google's int4 QAT one in compressed-tensors
-format (`google/gemma-4-E2B-it-qat-w4a16-ct`, group size 32; `repack_gemma4_qat.py` knows only E4B and 26B-A4B),
+format (`google/gemma-4-E2B-it-qat-w4a16-ct`, group size 32; `repack/gemma4_qat.py` knows only E4B and 26B-A4B),
 with the BF16 embedding and per-layer embedding quantized to int8 and the lm_head to int4 by
-[`quantize_gemma4_ct_embedding.py`](../agx_ai/vllm/quantize_gemma4_ct_embedding.py), then converted to W4A8 by
+[`quantize/gemma4_ct_embedding.py`](../agx_ai/vllm/quantize/gemma4_ct_embedding.py), then converted to W4A8 by
 [`convert_w4a8.py`](../agx_ai/vllm/frame/convert_w4a8.py), which now also takes such checkpoints (the embeddings and
 the lm_head in `model.safetensors`; Google also quantized the per-layer model projection, which E4B's repack keeps in
 FP16):
@@ -1075,9 +1075,9 @@ FP16):
 hf download google/gemma-4-E2B-it-qat-w4a16-ct
 hf download google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant --local-dir ~/.cache/vllm-models/gemma-4-E2B-it-qat-q4_0-assistant
 podman run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/models \
-    -v ~/Git/agx-ai/agx_ai/vllm:/src:ro -e HF_HUB_OFFLINE=1 --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-frame:latest \
-    /src/quantize_gemma4_ct_embedding.py --repo google/gemma-4-E2B-it-qat-w4a16-ct --embed-bits 8 --lm-head-bits 4 \
-    --ple-bits 8 --out /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
+    -v ~/Git/agx-ai:/work:ro -w /work -e HF_HUB_OFFLINE=1 --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-frame:latest \
+    -m agx_ai.vllm.quantize.gemma4_ct_embedding --repo google/gemma-4-E2B-it-qat-w4a16-ct \
+    --embed-bits 8 --lm-head-bits 4 --ple-bits 8 --out /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
 podman run --rm -v ~/.cache/vllm-models:/models --entrypoint convert_w4a8.py ghcr.io/agenttix/agx-ai/vllm-frame:latest \
     --src /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8 --out /models/gemma-4-E2B-it-qat-ct-w4a8-embed8-ple8
 ```

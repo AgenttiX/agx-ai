@@ -1,5 +1,5 @@
 # The 28968 tokens that occurred in Gemma 4 31B QAT's answers and in source code, most frequent first
-# (agx_ai/vllm/draft_vocab.py, 2026-12-10), for quantize_gemma4_assistant.py --draft-vocab. All Gemma 4 models share
+# (agx_ai/vllm/draft_vocab.py, 2026-12-10), for quantize/gemma4_assistant.py --draft-vocab. All Gemma 4 models share
 # the tokenizer.
 107
 236761

@@ -7,7 +7,7 @@
 #
 # Google's int4 QAT checkpoint in compressed-tensors format (google/gemma-4-E2B-it-qat-w4a16-ct, group size 32), with
 # its BF16 embedding and per-layer embedding quantized to int8 and its lm_head to int4 by
-# ../agx_ai/vllm/quantize_gemma4_ct_embedding.py, then converted to W4A8 (KleidiAI's kernel, as for E4B) by
+# ../agx_ai/vllm/quantize/gemma4_ct_embedding.py, then converted to W4A8 (KleidiAI's kernel, as for E4B) by
 # ../agx_ai/vllm/frame/convert_w4a8.py (README.md). The per-layer embedding is int8 (2.2 GiB). int4 (--ple-bits 4)
 # leaves 1.1-1.4 GiB more MemAvailable (3.1 instead of 1.5 GiB with the server idle) with the same retrieval answers
 # (74 vs 75/88 correct), but a KL divergence of 0.016 to the int8 one, twice the noise floor (0.0082): the choice

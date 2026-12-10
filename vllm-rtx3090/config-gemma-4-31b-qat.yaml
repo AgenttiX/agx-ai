@@ -1,6 +1,6 @@
 # vllm serve --config for Gemma 4 31B QAT on the RTX 3090 of agx-z2e. Benchmarks: README.md
 # Google's compressed-tensors QAT checkpoint (google/gemma-4-31B-it-qat-w4a16-ct: int4, group size 32) with the lm_head
-# quantized to int4 by ../agx_ai/vllm/quantize_gemma4_ct_embedding.py (2.6 GiB in BF16). Needs the image tag v0.35 (see
+# quantized to int4 by ../agx_ai/vllm/quantize/gemma4_ct_embedding.py (2.6 GiB in BF16). Needs the image tag v0.35 (see
 # docker-compose.yml): its patch keeps the embedding in RAM, does not store the global layers' KV cache at twice its
 # size, and has the drafter's reduced vocabulary.
 model: /models/gemma-4-31B-it-qat-w4a16-ct-embed16-head4
@@ -25,7 +25,7 @@ attention-backend: TRITON_ATTN
 # tokens need 0.5 GB more and process prompts only 1-3 % faster.
 max-num-batched-tokens: 512
 # Google's MTP drafter in int4 with an lm_head for the 28928 most frequent tokens (124 MiB instead of 0.9 GB; built with
-# ../agx_ai/vllm/quantize_gemma4_assistant.py). As its drafts are cheap, 6 are the fastest (3 / 4 / 5 / 6 in README.md).
+# ../agx_ai/vllm/quantize/gemma4_assistant.py). As its drafts are cheap, 6 are the fastest (3 / 4 / 5 / 6 in README.md).
 speculative-config: {"method": "mtp", "model": "/models/gemma-4-31B-it-qat-q4_0-ct-assistant-v", "num_speculative_tokens": 6}
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4, 5, 6, 7]}
 max-num-seqs: 1

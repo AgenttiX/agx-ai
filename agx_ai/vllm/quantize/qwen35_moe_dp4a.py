@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 r"""Quantize a Qwen3.5/3.6 MoE checkpoint (e.g. Qwen3.6-35B-A3B) to int4 with group size 32 for the dp4a kernels.
 
-The dp4a kernels of ../../vllm/v0.34.patch (`VLLM_DP4A_W4A8=1`, for GPUs without usable tensor cores, e.g. Pascal)
+The dp4a kernels of ../../../vllm/v0.34.patch (`VLLM_DP4A_W4A8=1`, for GPUs without usable tensor cores, e.g. Pascal)
 take symmetric int4 weights with one scale per 32 values (llama.cpp's q4_0 layout). This script writes that as a
 compressed-tensors "pack-quantized" checkpoint, without calibration:
 
@@ -11,22 +11,22 @@ compressed-tensors "pack-quantized" checkpoint, without calibration:
   the norms, convolutions and the vision tower.
 
 The scale of each group is the one with the smallest squared error (`quant_sym(..., "mse")` of
-repack_gemma4_qat.py: absmax / d for a range of d, then a least-squares refit), which is cheap on a GPU.
+repack/gemma4_qat.py: absmax / d for a range of d, then a least-squares refit), which is cheap on a GPU.
 
 The official checkpoints store the experts of a layer as fused 3D tensors (`mlp.experts.gate_up_proj` of shape
 [experts, 2 x intermediate, hidden], gate first, and `mlp.experts.down_proj`), which llm-compressor's model_free_ptq
-(quantize_qwen35_moe_w4a16.py) does not split. They are written per expert (`mlp.experts.<e>.gate_proj`, ...), the
+(quantize/qwen35_moe_w4a16.py) does not split. They are written per expert (`mlp.experts.<e>.gate_proj`, ...), the
 layout of vLLM's compressed-tensors MoE loader.
 
 The BF16 checkpoint is downloaded one shard at a time and each shard is deleted once it is quantized, so the disk
 needs only the output (~20 GB for 35B-A3B) and two shards, not the 72 GB of the BF16 checkpoint. The next shard is
 downloaded while the current one is quantized.
 
-Runs in the vLLM image of ../../vllm-t480 (torch, safetensors, huggingface_hub, compressed-tensors), with this
+Runs in the vLLM image of ../../../vllm-t480 (torch, safetensors, huggingface_hub, compressed-tensors), with this
 repository mounted:
 
     docker run --rm --gpus all -v ~/.cache/vllm-models:/models -v $PWD:/work -w /work -e PYTHONPATH=/work \
-        --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-pascal:latest -m agx_ai.vllm.quantize_qwen35_moe_dp4a \
+        --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-pascal:latest -m agx_ai.vllm.quantize.qwen35_moe_dp4a \
         Qwen/Qwen3.6-35B-A3B /models/Qwen3.6-35B-A3B-int4-g32
 """
 
@@ -44,7 +44,7 @@ from safetensors import safe_open  # pyrefly: ignore[missing-import]
 from safetensors.torch import save_file  # pyrefly: ignore[missing-import]
 import torch  # pyrefly: ignore[missing-import]
 
-from agx_ai.vllm.repack_gemma4_qat import group_args, packed, quant_sym
+from agx_ai.vllm.repack.gemma4_qat import group_args, packed, quant_sym
 
 # 2D weights quantized to int4 (the module name is the tensor name without ".weight")
 LINEAR: re.Pattern[str] = re.compile(
