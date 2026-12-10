@@ -10,6 +10,15 @@
 # MTP drafter in int4 with a reduced vocabulary.
 FROM aiinfos/vllm-gfx906-mobydick:v0.30.0.x-rocm7.14-pytorch2.13.0-260726fedb27
 
+# llm-compressor for the checkpoint scripts of ../agx_ai/vllm/quantize. It pins compressed-tensors 0.20.1, which
+# replaces the 0.17.0 that this vLLM pins (see README.md).
+# Their Triton kernels call CUDA's libdevice, which does not compile for AMD; tl.extra.libdevice has the same functions
+# for both.
+RUN uv pip install --no-cache -p /opt/vllm-venv/bin/python llmcompressor==0.15.0 \
+    && cd /opt/vllm-venv/lib/python3.12/site-packages \
+    && grep -rlF --include='*.py' tl.extra.cuda.libdevice compressed_tensors llmcompressor \
+        | xargs sed -i 's/tl\.extra\.cuda\.libdevice/tl.extra.libdevice/g'
+
 COPY vllm-gfx906.patch /tmp/vllm-gfx906.patch
 RUN patch -p1 -d /opt/vllm-venv/lib/python3.12/site-packages/vllm < /tmp/vllm-gfx906.patch \
     && rm /tmp/vllm-gfx906.patch

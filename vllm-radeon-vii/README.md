@@ -270,6 +270,28 @@ of 106 t/s in chat and 14 instead of 45 t/s at 32k tokens of context, processed 
 of 342 t/s at 32k), and a prompt of 80400 tokens did not finish in 15 minutes. Its split-KV kernel also does not
 handle the verification batches of speculative decoding.
 
+## llm-compressor in the image (2026-12-10)
+
+The image includes llm-compressor 0.15.0, for the checkpoint scripts of
+[`../agx_ai/vllm/quantize`](../agx_ai/vllm/quantize) that use it, e.g. from this directory:
+
+```sh
+docker run --rm --device /dev/dri --device /dev/kfd --group-add video -v "$PWD/..":/work:ro -w /work \
+    -v ~/.cache/huggingface:/root/.cache/huggingface -v ~/.cache/vllm-models:/models --entrypoint python3 \
+    ghcr.io/agenttix/agx-ai/vllm-gfx906:latest -m agx_ai.vllm.quantize.qwen35_dense_w4a16 MODEL /models/OUTPUT
+```
+
+- It pins compressed-tensors 0.20.1, while vLLM 0.30 pins 0.17.0, and no release of llm-compressor matches the latter.
+  vLLM works with 0.20.1: Gemma 4 26B-A4B generated 175 t/s in chat and 155/145 t/s at 6.4k/16k tokens of context
+  (prompts 1431/1325 t/s), and Qwen3.8-27B 42 t/s and 36/30 t/s (prompts 239/179 t/s), as before.
+- The Triton kernels of both packages call CUDA's libdevice, which does not compile for AMD GPUs. The
+  [`Dockerfile`](Dockerfile) replaces it by Triton's generic one. Tested with a small random checkpoint: 0.6 % of the
+  int4 values differ from those of the CPU, by one step, with the same error. A real checkpoint has not been quantized
+  with it yet.
+
+**Known problem:** with an empty compile cache (the first start, ~7 min), Qwen3.8-27B crashes at its first request with
+`HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION`, also in the image without llm-compressor. It works from the next start on.
+
 ## Fixes in the image
 
 [`vllm-gfx906.patch`](vllm-gfx906.patch), applied by the [`Dockerfile`](Dockerfile):

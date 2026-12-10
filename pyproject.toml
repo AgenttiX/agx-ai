@@ -73,9 +73,13 @@ openvino = [
 # The dependencies of the vLLM runtime code in agx_ai/vllm (e.g. the Flash-Next modules that the images copy into
 # their vLLM), for linting and type checks: "uv sync --extra vllm". The images have their own builds of vLLM.
 # vLLM pins an older PyTorch than the openvino extra, so the two extras cannot be installed together.
+# llm-compressor and safetensors are for the checkpoint scripts (agx_ai/vllm/quantize). llm-compressor and vLLM pin
+# compressed-tensors exactly, and llm-compressor 0.15.0 matches vLLM 0.35.0.
 vllm = [
+    "llmcompressor >= 0.15.0",
+    "safetensors >= 0.8.0",
     "triton >= 3.9.0",
-    "vllm >= 0.34.0",
+    "vllm >= 0.35.0",
 ]
 
 [project.scripts]
