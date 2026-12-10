@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 r"""Quantize a Qwen3.5/3.6 MoE checkpoint (e.g. Qwen3.6-35B-A3B) to int4 with group size 32 for the dp4a kernels.
 
-The dp4a kernels of ../../vllm/vllm.patch (`VLLM_DP4A_W4A8=1`, for GPUs without usable tensor cores, e.g. Pascal)
+The dp4a kernels of ../../vllm/v0.34.patch (`VLLM_DP4A_W4A8=1`, for GPUs without usable tensor cores, e.g. Pascal)
 take symmetric int4 weights with one scale per 32 values (llama.cpp's q4_0 layout). This script writes that as a
 compressed-tensors "pack-quantized" checkpoint, without calibration:
 

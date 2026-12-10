@@ -5,7 +5,7 @@ vLLM on the RTX 3070 (8 GB) of the `agx-ai` LXC container, as an alternative to
 time. All use the API key of the llama.cpp server. [`docker-compose.yml`](docker-compose.yml) has two services:
 
 - `vllm` (`docker compose up -d`): stock vLLM, the image of [`../vllm`](../vllm) (`vllm/vllm-openai:v0.31.0`, CUDA
-  13.0, with the fixes of [`../vllm/vllm.patch`](../vllm/vllm.patch)), with Gemma 4 26B-A4B or Qwen3.8-Flash-Next,
+  13.0, with the fixes of [`../vllm/v0.34.patch`](../vllm/v0.34.patch)), with Gemma 4 26B-A4B or Qwen3.8-Flash-Next,
   selected by commenting the config volume lines in or out. The GPU reads the experts from RAM over PCIe.
 - `flash-next` (`docker compose up -d flash-next`, after stopping `vllm`): Qwen3.8-Flash-Next with the runtime of
   [`../vllm-rtx3090-flash-next`](../vllm-rtx3090-flash-next) (a vLLM build by DominikBucko for one RTX 3090), which
@@ -94,7 +94,7 @@ docker compose stop vllm
 docker compose up -d flash-next
 ```
 
-The Qwen3.8-Flash-Next configuration needs the fixes of 2026-10-13 in [`../vllm/vllm.patch`](../vllm/vllm.patch)
+The Qwen3.8-Flash-Next configuration needs the fixes of 2026-10-13 in [`../vllm/v0.34.patch`](../vllm/v0.34.patch)
 (UVA weight offloading), which are in the image once the workflow has rebuilt it after the push. Until then, build
 it locally with `docker build -t ghcr.io/agenttix/agx-ai/vllm:latest ../vllm` (done on agx-ai on 2026-10-13). The
 Gemma configuration works with and without them.
@@ -155,7 +155,7 @@ the MoE kernel.
   default `prefix_cache_retention_interval` of 0, the sliding-window groups store only the window ending at the end
   of the prompt (blocks 1599-1662), but the lookup drops the last chunk of the drafter's group as volatile, so a hit
   ends one chunk earlier and needs blocks 1598-1661. No window was complete, so the lookup always returned 0 (without
-  MTP, it came back in 0.3 s). [`../vllm/vllm.patch`](../vllm/vllm.patch) now also keeps the sliding-window tail for
+  MTP, it came back in 0.3 s). [`../vllm/v0.34.patch`](../vllm/v0.34.patch) now also keeps the sliding-window tail for
   that boundary: the conversation came back in 2.2 s (381 MB loaded), with the same greedy answer as when it was
   first computed. [`../vllm-rtx3090/config-gemma-4-26b-a4b-qat.yaml`](../vllm-rtx3090/config-gemma-4-26b-a4b-qat.yaml)
   uses the same combination and gets the fix with the image.
@@ -198,7 +198,7 @@ shards, for loaders that honor the index at the tensor level (not stock vLLM 0.3
 shard), and `--keep-shared-experts` keeps the shared experts in BF16: used by
 [`../vllm-rtx3090-flash-next`](../vllm-rtx3090-flash-next/README.md#checkpoint-with-int8-dense-layers-2026-10-26).
 
-**The fixes**, in [`../vllm/vllm.patch`](../vllm/vllm.patch) (details in [`../vllm/README.md`](../vllm/README.md)),
+**The fixes**, in [`../vllm/v0.34.patch`](../vllm/v0.34.patch) (details in [`../vllm/README.md`](../vllm/README.md)),
 found one at a time:
 
 | Problem | Symptom | Fix |
@@ -245,7 +245,7 @@ The KV cache on the GPU is described in [Context size](#context-size); MTP does 
   (2026-10-13), a 9378-token conversation came back in 6.0 s instead of 22.8 s, and the images, videos and chat speed
   (15.3 t/s) were unchanged.
 - **Images and videos** run through the vision tower on the CPU (`QWEN38_VISION_DEVICE=cpu`, 16 threads; see
-  [`../vllm/vllm.patch`](../vllm/vllm.patch)), ported from the agx-z2e runtime image of
+  [`../vllm/v0.34.patch`](../vllm/v0.34.patch)), ported from the agx-z2e runtime image of
   [`../vllm-rtx3090-flash-next`](../vllm-rtx3090-flash-next/README.md): transformers' Qwen3-VL vision model in FP32, outside vLLM's
   memory accounting, with the pixel values kept on the CPU and only the BF16 embeddings copied to the GPU. The vision
   tower takes no VRAM (peak 7360 MiB instead of 7322 MiB), and the text speed is unchanged (chat 15.4 t/s, 15.3 t/s at
@@ -284,7 +284,7 @@ therefore set by the state size divided by the tokens per page.
 
 **FP8 KV cache.** An FP8 cache halves the attention page per token, so a page holds 3136 tokens, which roughly halves
 the memory per token of all groups: 1.1 GB held 42598 tokens instead of 24041. This model's sparse attention kernel
-reads the FP8 cache through Triton's e4m3 type, which needs sm_89; [`../vllm/vllm.patch`](../vllm/vllm.patch) now
+reads the FP8 cache through Triton's e4m3 type, which needs sm_89; [`../vllm/v0.34.patch`](../vllm/v0.34.patch) now
 reads it as uint8 below sm_89 and converts it with bit operations (exact for all finite values). The first version
 of the conversion made prompt processing twice as slow (228 instead of 421 t/s at 16k tokens), as the kernel's
 one-warp prefill tiles spilled; a cheaper conversion (shifting the bits into FP16 positions and multiplying by 256)
@@ -357,7 +357,7 @@ dense weights, the MTP drafter, 8192-token prefill chunks, all for a 24 GB GPU).
   int4 (`quantize_flash_next_dense.py --separate-shard --keep-shared-experts --lm-head-bits 4`; the runtime fuses
   the shared experts in BF16). The runtime created the lm_head without the quantization config, which
   [`../vllm-rtx3090-flash-next/flash-next.patch`](../vllm-rtx3090-flash-next/flash-next.patch) now passes, as
-  [`../vllm/vllm.patch`](../vllm/vllm.patch) does for stock vLLM. With the BF16 lm_head, the loading ran out of GPU
+  [`../vllm/v0.34.patch`](../vllm/v0.34.patch) does for stock vLLM. With the BF16 lm_head, the loading ran out of GPU
   memory (6.24 GiB in use before the 1.19 GiB lm_head).
 - The token embedding in pinned RAM (`QWEN38_EMBED_UVA=1`), one hot expert per layer (the minimum, ~116 MiB), no MTP
   (1.65 GiB; the serve script now accepts a missing drafter with `MTP_DEPTH=0`), 2048-token prefill chunks and

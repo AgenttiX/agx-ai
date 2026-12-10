@@ -17,7 +17,7 @@ name (`Qwen/Qwen3.8-27B`) and API key, and is faster for one to three agents at 
 | [Terminal-RSI-27B](#terminal-rsi-27b) W4A16 (GPTQ by [`quantize_w4a16.py`](../agx_ai/vllm/hyperqwen/quantize_w4a16.py), int8 lm_head), same drafters and settings ([`docker-compose.terminal-rsi.yml`](docker-compose.terminal-rsi.yml)) | 124928 | 21448 MiB | as above | chat 126 t/s; 133 / 130 / 105 t/s at 6.4k / 32k / 100k; edits 243 / 227 t/s | 1830 t/s at 6.4k, 1216 t/s at 100k, 1176 t/s at 123k | the terminal-agent finetune of Qwen3.8-27B; 1.8x as fast as llama.cpp on the same GPU ([`../llama-cpp-rtx3090`](../llama-cpp-rtx3090/README.md)) |
 
 Compared with the Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090) as it was before (stock vLLM 0.31
-with [`../vllm/vllm.patch`](../vllm/vllm.patch), GPTQ int4, MTP 2, Triton attention), measured on the same day with the
+with [`../vllm/v0.34.patch`](../vllm/v0.34.patch), GPTQ int4, MTP 2, Triton attention), measured on the same day with the
 same tests: chat 136 vs 86 t/s (+58 %), generation 128 / 110 / 80 vs 80 / 67 / 41 t/s at 6.4k / 32k / 100k tokens of
 context (+61 / +64 / +97 %), code edits 290 vs 107 t/s (2.7 times), prompt processing 822 vs 544 t/s at 100k (+51 %).
 That configuration now has two of HyperQwen's optimizations too (see
@@ -101,7 +101,7 @@ draft acceptance change), the depth test at 32k by about as much.
 - **The pth-flash-attn kernel** ([noon-at-cgn/pth-flash-attn](https://github.com/noon-at-cgn/pth-flash-attn), `PTH_FA=1`,
   HyperQwen's default for this mode on sm_86) reads the int8 KV cache for the target and the drafter. It is the main
   reason why the long contexts are faster than with the patched Triton attention of
-  [`../vllm/vllm.patch`](../vllm/vllm.patch) (see [Combining the optimizations](#combining-the-optimizations)).
+  [`../vllm/v0.34.patch`](../vllm/v0.34.patch) (see [Combining the optimizations](#combining-the-optimizations)).
 - **`EMBED_UVA=1`** keeps the int8 token embedding in pinned RAM (the GPU reads the rows of the prompt's tokens over
   PCIe): 1.2 GiB less VRAM, with no measurable cost. Without it, this mode would need 22.2 GiB.
 - **The context**: the mode's default KV cache (5.58 GB, `KV_MEM`) holds 136429 tokens for 131072 tokens of context.
@@ -177,7 +177,7 @@ process of its own container maps, which could include those of another vLLM con
 
 As in [`../vllm-rtx3090`](../vllm-rtx3090), the offloading makes no measurable difference to the speed. The launcher
 sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False` with it (vLLM rejects KV connectors with expandable segments;
-[`../vllm/vllm.patch`](../vllm/vllm.patch) allows them, HyperQwen does not), with no measurable difference to the VRAM
+[`../vllm/v0.34.patch`](../vllm/v0.34.patch) allows them, HyperQwen does not), with no measurable difference to the VRAM
 use either.
 
 ## Combining the optimizations
@@ -189,7 +189,7 @@ Which optimizations of HyperQwen and of this repository could be combined:
 | pth-flash-attn kernel for the int8 KV cache | HyperQwen | **in [`../vllm`](../vllm)'s image** (built from its source, on x86-64) | our Qwen3.8-27B configuration: 100k tokens of context 40.5 -> 69.1 t/s, 32k 66.7 -> 80.4 t/s, prompt processing at 100k 544 -> 794 t/s |
 | Recurrent state in FP16 (`mamba-ssm-cache-dtype: float16`) | HyperQwen | **in [`../vllm-rtx3090`](../vllm-rtx3090)'s Qwen3.8-27B configuration** | 6.5 % more tokens in the same KV cache (158480 -> 168848), context 147456 -> 155648; the speed is unchanged within the noise |
 | CPU KV offloading | this repository | **in this configuration** | a 25k-token conversation evicted from the GPU: 1.8 s instead of 21 s |
-| Split-KV Triton attention for MTP and larger prefill blocks on sm_86 ([`../vllm/vllm.patch`](../vllm/vllm.patch)) | this repository | not needed | pth-flash-attn is faster at long contexts (69 vs 41 t/s at 100k with our configuration) |
+| Split-KV Triton attention for MTP and larger prefill blocks on sm_86 ([`../vllm/v0.34.patch`](../vllm/v0.34.patch)) | this repository | not needed | pth-flash-attn is faster at long contexts (69 vs 41 t/s at 100k with our configuration) |
 | Int4 embedding and lm_head (JRamirez-UAB's checkpoint) | this repository | not needed | HyperQwen has an int4 lm_head and keeps the int8 embedding in RAM (`EMBED_UVA`), which saves more VRAM |
 | DFlash2 with lookup drafting, MTP draft vocabulary, sampler and Marlin patches | HyperQwen | not ported | they need most of HyperQwen's 50 patches; using its image is simpler than porting them |
 
@@ -201,7 +201,7 @@ the use case. Our Qwen3.8-27B configuration with each step (same tests as above)
 
 | Our configuration ([`../vllm`](../vllm) image) | Context | Chat | Gen. 6.4k / 32k / 100k | Edit (short / after 32k) | Prompt 6.4k / 32k / 100k |
 |---|---|---|---|---|---|
-| Triton attention with the fix of [`../vllm/vllm.patch`](../vllm/vllm.patch) (before) | 147456 | 86.3 | 79.6 / 66.7 / 40.5 | 107.1 / 89.0 | 1143 / 867 / 544 |
+| Triton attention with the fix of [`../vllm/v0.34.patch`](../vllm/v0.34.patch) (before) | 147456 | 86.3 | 79.6 / 66.7 / 40.5 | 107.1 / 89.0 | 1143 / 867 / 544 |
 | pth-flash-attn (copied from HyperQwen's image) | 147456 | 81.2 | 90.6 / 80.4 / 69.1 | 107.8 / 100.7 | 1212 / 1042 / 794 |
 | pth-flash-attn (built from its source) + FP16 recurrent state (current) | 155648 | 82.8 | 83.4 / 79.4 / 66.3 | 112.2 / 102.9 | 1209 / 1054 / 812 |
 
@@ -229,7 +229,7 @@ and [`../vllm`](../vllm/README.md), so the KV cache and the context stay the sam
 - [`hyperqwen-vision.patch`](hyperqwen-vision.patch): Qwen3.5/3.8 (`qwen3_5.py`) creates it instead of vLLM's vision
   transformer and sets `mm_encoder_inputs_on_cpu`, and the encoder runner of vLLM's V2 model runner (which DFlash2
   uses) leaves the pixel values of such a model on the CPU, so that only the embeddings are copied to the GPU. The same
-  changes as in [`../vllm/vllm.patch`](../vllm/vllm.patch) for Qwen3.8-Flash-Next. HyperQwen's `verify.sh`, which the
+  changes as in [`../vllm/v0.34.patch`](../vllm/v0.34.patch) for Qwen3.8-Flash-Next. HyperQwen's `verify.sh`, which the
   container runs at every start, still finds all of its patches.
 - [`docker-compose.yml`](docker-compose.yml) sets `VISION=1` (no `--language-model-only`), `VISION_OFFLOAD=0` (the
   launcher's weight offloading is for vLLM's tower) and, in `EXTRA_ARGS`, the limits of

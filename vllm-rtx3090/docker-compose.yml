@@ -29,9 +29,9 @@ services:
     environment:
       HF_HUB_OFFLINE: "1"
       # Less fragmentation of PyTorch's allocator, which leaves more memory for the KV cache. The CPU KV offloading
-      # works with it thanks to ../vllm/vllm.patch.
+      # works with it thanks to ../vllm/v0.35.patch.
       PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
-      # Phai-A1-35B-1M: the vision tower on the CPU (FP32, no VRAM; ../vllm/vllm.patch) with 16 threads, and vLLM's
+      # Phai-A1-35B-1M: the vision tower on the CPU (FP32, no VRAM; ../vllm/v0.35.patch) with 16 threads, and vLLM's
       # Qwen3-VL video loader, which decodes only the sampled frames. The text-only configurations ignore them.
       QWEN38_VISION_DEVICE: cpu
       QWEN38_VISION_THREADS: "16"

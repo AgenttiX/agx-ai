@@ -33,7 +33,7 @@ abbreviated as `agx` in the hostnames.
 - For setups that modify the vLLM Docker image but don't use a different base image,
   prefer to modify the generic image in `./vllm` instead of creating a new container.
   Its new Python modules are in `./agx_ai/vllm/patches/`, its new CUDA and C++ files in `./vllm/patches/`,
-  and `./vllm/vllm.patch` has only the changes to vLLM's own files.
+  and `./vllm/v0.34.patch` has only the changes to vLLM's own files.
   You may update the version of its base image as needed.
   However, keep that image compatible with the other configurations.
 

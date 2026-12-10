@@ -83,20 +83,20 @@ Problems of the `qwen4` image on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` 
    `MergedColumnParallelLinear` pad a quantized layer (`linear.py`).
 5. The PLE table (41.9 GB, `pin_memory=True`) took 64 GiB of RAM: PyTorch's caching host allocator rounds up to the
    next power of two. The patch pins memory of exactly its size (`empty_pinned` of
-   [`../vllm/vllm.patch`](../vllm/vllm.patch), also for the UVA-offloaded weights): the container takes ~45 GB
+   [`../vllm/v0.34.patch`](../vllm/v0.34.patch), also for the UVA-offloaded weights): the container takes ~45 GB
    instead of ~67 GiB.
 6. Experts offloaded with UVA (`cpu-offload-params: [experts]`) went back to the GPU after the Marlin repack, which
-   rebinds the parameter's data but keeps its UVA marker (`model_loader/utils.py`, from `vllm.patch`).
+   rebinds the parameter's data but keeps its UVA marker (`model_loader/utils.py`, from `v0.34.patch`).
 7. The routed experts of the layers in `QWEN4_RVII_LAYERS` on the Radeon VII (`rvii.py`, the custom op
    `qwen4_rvii_moe` in the MoE block): see [`rvii_experts/README.md`](rvii_experts/README.md#how-it-works).
 8. `dbo-schedule: offload-overlap`: micro-batches that keep both GPUs busy in prefill, see
    [Both GPUs at once](#both-gpus-at-once-2026-12-05-late-night).
 9. vLLM refused CPU KV offloading with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (`config/vllm.py`); the
-   native offloading registers no GPU memory, so the patch allows it (as [`../vllm/vllm.patch`](../vllm/vllm.patch)).
+   native offloading registers no GPU memory, so the patch allows it (as [`../vllm/v0.34.patch`](../vllm/v0.34.patch)).
 10. The vision tower outside the RTX 3090 with `QWEN38_VISION_DEVICE=rvii` (or `cpu`): the model builds the
     `CpuVisionTower` of [`../agx_ai/vllm/hyperqwen/cpu_vision.py`](../agx_ai/vllm/hyperqwen/cpu_vision.py) (copied
     into the image), which sends the pixels to the Radeon VII's vision service, and the encoder runner leaves the
-    encoder's inputs on the CPU (`mm_encoder_inputs_on_cpu`, as in [`../vllm/vllm.patch`](../vllm/vllm.patch)).
+    encoder's inputs on the CPU (`mm_encoder_inputs_on_cpu`, as in [`../vllm/v0.34.patch`](../vllm/v0.34.patch)).
     See [Images and videos](#images-and-videos-2026-12-06).
 11. Dual batch overlap with the vision tower (`config/vllm.py`): vLLM refused it for multimodal models, but the
     micro-batches slice the encoder's embeddings and the M-RoPE positions (`slice_model_inputs`); only deepstack
@@ -429,7 +429,7 @@ Speed and memory (prompts: the code contexts of 6.4-100k and the edits; the 1M a
   cache differ from each other in wording), so the comparison of the answers cannot check the restored KV cache; the
   answers say the same, and in the final run the restored one equalled the cold one. Generation is the same within
   the noise with and without it (above). vLLM refused the connector
-  with `expandable_segments:True`; `qwen4.patch` lifts that check for the native offloading (as `vllm.patch` does). No
+  with `expandable_segments:True`; `qwen4.patch` lifts that check for the native offloading (as `v0.34.patch` does). No
   VRAM; RAM: ~49 GB left available with all of it.
 
 Investigated and not implemented (by reasoning and measurements of the parts):

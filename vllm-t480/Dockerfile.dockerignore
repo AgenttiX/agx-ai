@@ -4,6 +4,6 @@
 !agx_ai/vllm/repack_gemma4_qat.py
 !agx_ai/vllm/quantize_gemma4_ct_embedding.py
 !vllm/patches
-!vllm/vllm.patch
+!vllm/v0.34.patch
 !vllm-t480/pascal.patch
 !vllm-t480/triton-pascal.patch

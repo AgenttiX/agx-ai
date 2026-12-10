@@ -56,7 +56,7 @@ def cpu_moe_split(num_tokens: int, num_experts: int, w13: torch.Tensor) -> int:
 
 
 # The QSA decode attention of Qwen4Exp on the CPU for a KV cache in pinned host memory (kv_cache_host), through the
-# mailbox of the CPU MoE (dp4a_w4a8_cpu.cpp; models/qwen4_exp/nvidia/qsa.py of vllm.patch). VLLM_QSA_CPU_DECODE=0 keeps
+# mailbox of the CPU MoE (dp4a_w4a8_cpu.cpp; models/qwen4_exp/nvidia/qsa.py of v0.34.patch). VLLM_QSA_CPU_DECODE=0 keeps
 # it on the GPU.
 QSA_CPU_DECODE = os.environ.get("VLLM_QSA_CPU_DECODE", "1") == "1"
 

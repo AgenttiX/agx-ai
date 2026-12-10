@@ -2,7 +2,7 @@
 """Gemma 4's vision and audio towers on the CPU (agx-ai, see ../vllm/README.md).
 
 On a small GPU, every MiB of VRAM is needed for the language model and its KV cache: E2B's towers take 0.9 GiB in 16
-bits, plus their activations. With GEMMA4_VISION_DEVICE=cpu, gemma4_mm.py (vllm.patch) builds transformers' vision
+bits, plus their activations. With GEMMA4_VISION_DEVICE=cpu, gemma4_mm.py (v0.34.patch) builds transformers' vision
 and audio models (the same modules that vLLM uses on the GPU) in FP32 on the CPU, where they encode images, video
 frames and audio; only their outputs are copied to the GPU, where vLLM's embedders project them into the language
 model's embedding space. The parameters keep their names, so that vLLM's weight loader fills them, but they are on the

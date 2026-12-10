@@ -7,7 +7,7 @@
 # Start: docker compose -f ../llama-cpp-l14/docker-compose.yml stop && docker compose up -d
 services:
   vllm:
-    # vLLM's XPU image (PyTorch XPU, Level Zero, no CUDA) with ../vllm/vllm.patch and the OpenCL C kernels of
+    # vLLM's XPU image (PyTorch XPU, Level Zero, no CUDA) with ../vllm/v0.34.patch and the OpenCL C kernels of
     # ../vllm-intel for GPUs without XMX: int4 linear layers and MoE experts with DP4A, and attention over the FP16 or
     # int8 KV cache. Built by ../.github/workflows/deploy-docker-vllm-intel.yml.
     # Qwen4-35B-A3B needs the qwen4 tag instead (a vLLM nightly with its model code, see ../vllm-intel/README.md),

@@ -1,6 +1,6 @@
 # vLLM v0.34.0 for Intel GPUs without XMX matrix engines, e.g. the Meteor Lake iGPU (Xe-LPG) of the ThinkPad L14
 # Gen 5 (see README.md): vLLM's official XPU image (PyTorch XPU, Level Zero, no CUDA) with
-# - the patches of the generic image (../vllm/vllm.patch and its Python modules: Gemma 4 and Qwen3.5/3.6 fixes,
+# - the patches of the generic image (../vllm/v0.34.patch and its Python modules: Gemma 4 and Qwen3.5/3.6 fixes,
 #   quantized embeddings, fast prefill of the KV-shared layers, ...), which apply to the same vLLM version,
 # - vllm-intel.patch, which calls the OpenCL C kernels of kernels/ where vLLM's XPU kernels need XMX (DPAS) or
 #   more shared memory than these GPUs have,
@@ -15,7 +15,7 @@ FROM vllm/vllm-openai-xpu:v0.34.0
 ARG VLLM=/opt/venv/lib/python3.12/site-packages/vllm
 ARG SRC=agx_ai/vllm/patches
 # The new modules of the generic image's patch, as in ../vllm/Dockerfile (the CUDA kernels are not used on XPU, but
-# vllm.patch imports some of the modules).
+# v0.34.patch imports some of the modules).
 COPY ${SRC}/dp4a_w4a8.py vllm/patches/dp4a_w4a8.cu vllm/patches/dp4a_w4a8_cpu.cpp \
      ${VLLM}/model_executor/kernels/linear/mixed_precision/
 COPY ${SRC}/dp4a_moe.py ${VLLM}/model_executor/layers/fused_moe/experts/
@@ -23,10 +23,10 @@ COPY ${SRC}/attn_i8.py vllm/patches/attn_i8.cu ${SRC}/qsa_cc.py vllm/patches/qsa
 COPY ${SRC}/gdn_rec.py vllm/patches/gdn_rec.cu ${SRC}/gdn_state_cache.py ${VLLM}/model_executor/layers/mamba/ops/
 COPY ${SRC}/cpu_vision.py ${VLLM}/models/qwen4_exp/nvidia/
 COPY ${SRC}/cpu_vision_gemma4.py ${VLLM}/model_executor/models/gemma4_cpu_vision.py
-COPY vllm/vllm.patch vllm-intel/vllm-intel.patch /tmp/
-RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \
+COPY vllm/v0.34.patch vllm-intel/vllm-intel.patch /tmp/
+RUN patch -p1 -d ${VLLM} < /tmp/v0.34.patch \
     && patch -p1 -d ${VLLM} < /tmp/vllm-intel.patch \
-    && rm /tmp/vllm.patch /tmp/vllm-intel.patch
+    && rm /tmp/v0.34.patch /tmp/vllm-intel.patch
 COPY agx_ai/vllm/intel/*.py vllm-intel/kernels/ ${VLLM}/agx_intel/
 # quantize_gemma4_ct_embedding.py imports repack_gemma4_qat from its own directory.
 COPY --chmod=755 agx_ai/vllm/repack_gemma4_qat.py agx_ai/vllm/quantize_gemma4_ct_embedding.py /usr/local/bin/

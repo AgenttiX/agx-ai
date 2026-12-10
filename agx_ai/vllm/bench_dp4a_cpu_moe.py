@@ -42,7 +42,7 @@ class Layer:
         self.I: int = inter
 
         def pinned(shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
-            # As vLLM's empty_pinned (vllm.patch): an anonymous mapping, with transparent huge pages if asked,
+            # As vLLM's empty_pinned (v0.34.patch): an anonymous mapping, with transparent huge pages if asked,
             # registered with CUDA.
             nbytes = int(torch.Size(shape).numel()) * dtype.itemsize
             buf = mmap.mmap(-1, nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)

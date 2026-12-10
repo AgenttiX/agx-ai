@@ -9,7 +9,7 @@ it shares with its lm_head: as vLLM replaces the drafter's embedding by the targ
 untied, in int4 (Q4_0 too) or int8 (--lm-head-bits 8, group size 128).
 
 --draft-vocab FILE:N keeps only the lm_head's rows of the first N token ids of FILE (draft_vocab.py, most frequent
-first), for the patched Gemma 4 drafter of ../../vllm/vllm.patch: less VRAM and faster drafting. The target verifies
+first), for the patched Gemma 4 drafter of ../../vllm/v0.34.patch: less VRAM and faster drafting. The target verifies
 every drafted token, so the output is the same; a token outside the subset is just never drafted.
 
 Runs in the vLLM image of this repository like quantize_gemma4_ct_embedding.py; repack_gemma4_qat.py must be in the

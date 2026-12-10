@@ -8,7 +8,7 @@ on:
       - "vllm-intel/vllm-intel.patch"
       - "vllm-intel/kernels/**"
       - "agx_ai/vllm/intel/*.py"
-      - "vllm/vllm.patch"
+      - "vllm/v0.34.patch"
       - "vllm/patches/**"
       - "agx_ai/vllm/patches/*.py"
       - "agx_ai/vllm/repack_gemma4_qat.py"

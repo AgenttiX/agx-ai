@@ -1,5 +1,5 @@
 # vllm serve --config for Qwen3.8-Flash-Next on the RTX 3070 (8 GB) of agx-ai, with its experts in RAM.
-# Benchmarks: README.md. Needs the fixes of ../vllm/vllm.patch of 2026-10-13 (UVA weight offloading, the vision tower
+# Benchmarks: README.md. Needs the fixes of ../vllm/v0.34.patch of 2026-10-13 (UVA weight offloading, the vision tower
 # on the CPU, the FP8 KV cache on sm_86).
 # Built with quantize_flash_next_dense.py (--bits 8 --lm-head-bits 4) from albucino/Qwen3.8-Flash-Next-W4A16-FP8PLE:
 # the routed experts in Intel's AutoRound int4 and the n-gram table in FP8 as in the source, the Gated DeltaNet,
@@ -16,7 +16,7 @@ served-model-name: Qwen/Qwen3.8-Flash-Next
 offload-backend: uva
 cpu-offload-gb: 100
 cpu-offload-params: [experts, embed_tokens]
-# FP8 KV cache (e4m3, read with a bit conversion on sm_86, see ../vllm/vllm.patch). The attention pages of this
+# FP8 KV cache (e4m3, read with a bit conversion on sm_86, see ../vllm/v0.34.patch). The attention pages of this
 # hybrid model are as large as its Gated DeltaNet state pages (1568 tokens per page in BF16, 3136 in FP8), so FP8
 # roughly halves the memory per token of all cache groups: 1.1 GB held 24041 tokens in BF16 and 42598 in FP8. In the
 # retrieval test, it changed the answer distributions only slightly (mean KL divergence 0.0056, noise floor 0.0020).
@@ -45,7 +45,7 @@ enable-auto-tool-choice: true
 tool-call-parser: qwen3_coder
 # Sampling: generation_config.json of the model.
 # Image and video input with the vision tower on the CPU (QWEN38_VISION_DEVICE=cpu in docker-compose.yml, see
-# ../vllm/vllm.patch): no VRAM for it and an unchanged text speed. The CPU needs ~3 ms per 16x16 patch with 16
+# ../vllm/v0.34.patch): no VRAM for it and an unchanged text speed. The CPU needs ~3 ms per 16x16 patch with 16
 # threads, so the sizes are limited as on agx-z2e: images to 1 megapixel (~1000 tokens, ~15 s until the first token),
 # videos to 64 frames sampled at 2 per second (only these are decoded) and 12.6 M pixels over all frames (~6000 tokens,
 # 66-74 s for a 30-s 1080p clip). Up to 64 images per request, as agent sessions collect screenshots (the limit only

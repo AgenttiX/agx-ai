@@ -428,7 +428,7 @@ diff -ruN a/v1/core/kv_cache_utils.py b/v1/core/kv_cache_utils.py
              ):
 -                new_spec = replace(layer_spec, page_size_padded=max_page_size)
 +                # agx-ai patch: scale the block size by the integer part of the ratio
-+                # first and pad only the remainder (as in ../vllm/vllm.patch). Gemma 4
++                # first and pad only the remainder (as in ../vllm/v0.34.patch). Gemma 4
 +                # 26B-A4B with an int8 KV cache: the sliding-window pages (8 KV heads x
 +                # 256) are 2.016 times the full-attention pages (2 x 512, plus the
 +                # inline scales), so padding alone stored the full-attention layers at

@@ -13,7 +13,7 @@
 # inkling-int8-cpu-experts.patch adds two options (additional-config of the configurations): int8 attention
 # projections, LM head and embedding (inkling2_int8_weights: 1.46 GiB less, decoding 1.35 times as fast), and the
 # routed experts of some layers in pinned RAM, read over PCIe (inkling2_cpu_expert_layers).
-# Other GPUs take the same paths as upstream. ../vllm/vllm.patch is not applied: its fixes are for Qwen3.5/3.8,
+# Other GPUs take the same paths as upstream. ../vllm/v0.34.patch is not applied: its fixes are for Qwen3.5/3.8,
 # Qwen4Exp, Gemma 4, Triton attention and CPU/UVA offloading, none of which Inkling 2 uses (it has its own attention).
 #
 # The first nightly with the model (2026-11-22, 8 commits after ab18334a4f60). Python 3.14, CUDA 13.

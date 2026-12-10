@@ -63,7 +63,7 @@ the containers have memory limits (40 GiB for the LLM, 24 GiB and 16 GiB for the
 ## Setup
 
 ```sh
-# Image: vLLM v0.31.0 with ../vllm/vllm.patch (also built by ../.github/workflows/deploy-docker-vllm.yml)
+# Image: vLLM v0.31.0 with ../vllm/v0.34.patch (also built by ../.github/workflows/deploy-docker-vllm.yml)
 docker build -t ghcr.io/agenttix/agx-ai/vllm:latest ../vllm
 # Checkpoints into the Hugging Face cache
 uvx --from 'huggingface_hub[hf_xet]' hf download cyankiwi/Qwen3.8-27B-AWQ-INT4
@@ -96,7 +96,7 @@ For a one-off configuration, the variables of `.env` can also be given on the co
 ## Images
 
 - The GPU configurations use `ghcr.io/agenttix/agx-ai/vllm:latest`: `vllm/vllm-openai:v0.31.0` (CUDA 13.0) with the
-  fixes of [`../vllm/vllm.patch`](../vllm/vllm.patch) and the pth-flash-attn kernel, see
+  fixes of [`../vllm/v0.34.patch`](../vllm/v0.34.patch) and the pth-flash-attn kernel, see
   [`../vllm/README.md`](../vllm/README.md).
 - HyperQwen uses the image of [`../vllm-rtx3090-hyperqwen`](../vllm-rtx3090-hyperqwen/README.md)
   (`ghcr.io/agenttix/agx-ai/vllm-hyperqwen:latest`): HyperQwen's image of its commit `ce9615c` (2026-10-22,

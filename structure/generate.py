@@ -97,7 +97,7 @@ def machines() -> list[Machine]:
                 [(vllm, "vLLM", "CUDA + CPU")]),
         Machine("laptop", 920, spec("Windows laptop"),
                 [spec("Core i7-1260P, 32 GB RAM"), pub("T550 Laptop GPU (4 GB)")],
-                # vllm-t550/README.md with the CUDA-core kernels of vllm/vllm.patch at the 30 W power limit, vLLM
+                # vllm-t550/README.md with the CUDA-core kernels of vllm/v0.34.patch at the 30 W power limit, vLLM
                 # v0.34.0 (2026-11-30): 26B-A4B with its experts on the CPU for decode (llama.cpp natively: chat
                 # 7.9 t/s, 92 t/s), E4B (llama.cpp at 30 W: chat 39.5 t/s, 262 t/s) and E2B (llama.cpp natively:
                 # chat 67.3 t/s, 835 t/s) with the fast prefill of the KV-shared layers (2026-12-02); chat, as the

@@ -19,7 +19,7 @@ disabled so that it starts without root, see [`HOST_TUNING.md`](HOST_TUNING.md#1
 its settings and the measurements behind them are in
 [`../vllm-rtx3090/README.md`](../vllm-rtx3090/README.md#qwen38-flash-next). [`../vllm-rtx3070`](../vllm-rtx3070) runs this image
 on an 8 GB RTX 3070 too (without MTP, with an int4 lm_head and one hot expert per layer), and also the model with
-stock vLLM, with a variant of `cpu_vision.py` ([`../agx_ai/vllm/patches/cpu_vision.py`](../agx_ai/vllm/patches/cpu_vision.py)) and the same encoder runner change in [`../vllm/vllm.patch`](../vllm/vllm.patch). The runtime serves the model text-only
+stock vLLM, with a variant of `cpu_vision.py` ([`../agx_ai/vllm/patches/cpu_vision.py`](../agx_ai/vllm/patches/cpu_vision.py)) and the same encoder runner change in [`../vllm/v0.34.patch`](../vllm/v0.34.patch). The runtime serves the model text-only
 (`--language-model-only`), although its model code supports images and videos. This image adds image and video
 input and a faster CPU expert kernel:
 

@@ -14,7 +14,7 @@ docker build -f vllm-intel/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-intel:late
 
 - **No CUDA:** the base image is vLLM's official XPU image `vllm/vllm-openai-xpu:v0.34.0` (PyTorch XPU, oneAPI,
   Level Zero), 15.4 GB. The added files are a few hundred KB.
-- **The same patches as the generic image:** [`../vllm/vllm.patch`](../vllm/vllm.patch) and its Python modules
+- **The same patches as the generic image:** [`../vllm/v0.34.patch`](../vllm/v0.34.patch) and its Python modules
   apply to the same vLLM version (Gemma 4 and Qwen3.5/3.6 fixes, quantized embeddings, the Gemma 4 QAT checkpoints),
   then [`vllm-intel.patch`](vllm-intel.patch).
 - **vLLM's XPU kernels need XMX or more shared memory than these GPUs have.** On the Meteor Lake iGPU:
@@ -96,7 +96,7 @@ docker run --rm --device /dev/dri --group-add $(getent group render | cut -d: -f
 [`../.github/workflows/deploy-docker-vllm-intel-qwen4.yml`](../.github/workflows/deploy-docker-vllm-intel-qwen4.yml))
 runs Qwen4-35B-A3B ([`../vllm-l14`](../vllm-l14/README.md)): Qwen4 needs vLLM after v0.34.0, so it is built on a
 nightly of vLLM's XPU image (0.35.0rc1.dev290, Python 3.14) with [`vllm-intel-qwen4.patch`](vllm-intel-qwen4.patch)
-instead of `../vllm/vllm.patch` and `vllm-intel.patch` (use the latest tag for Gemma 4 and Qwen3.5/3.6). The patch
+instead of `../vllm/v0.34.patch` and `vllm-intel.patch` (use the latest tag for Gemma 4 and Qwen3.5/3.6). The patch
 has the hooks of `vllm-intel.patch` rebased onto the nightly and:
 
 - `models/qwen4_exp`: the ROCm ("amd") implementation of Qwen4 on XPU (Triton and PyTorch; the CUDA one needs

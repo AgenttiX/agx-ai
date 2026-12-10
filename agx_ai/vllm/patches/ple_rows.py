@@ -8,7 +8,7 @@ each missing row read ahead 128 KiB into the page cache, which grew by gigabytes
 into swap (vllm-t550/README.md#the-n-gram-rows-2026-12-09). Here the rows come from a direct-mapped cache in RAM
 (``VLLM_PLE_CACHE_MIB``, 64 by default: 0.5M rows of 128 bytes) or are read with ``O_DIRECT`` from up to
 ``VLLM_PLE_THREADS`` threads (32). Opt-in with ``VLLM_PLE_DIRECT_IO=1``; models/qwen4_exp/nvidia/ngram_embedding.py
-(../../../vllm/vllm.patch) calls it. Compiled on first use with torch's JIT extension loader (cached in
+(../../../vllm/v0.34.patch) calls it. Compiled on first use with torch's JIT extension loader (cached in
 TORCH_EXTENSIONS_DIR). Without direct I/O (a file system that refuses ``O_DIRECT``), the rows are read with buffered
 ``pread`` and no read-ahead (``POSIX_FADV_RANDOM``).
 

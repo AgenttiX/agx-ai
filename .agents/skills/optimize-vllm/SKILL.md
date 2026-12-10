@@ -13,7 +13,7 @@ loss of output quality. Every change is measured; nothing is set from assumption
 1. Follow [`AGENTS.md`](../../../AGENTS.md): `git pull --rebase`, `uv run -m agx_ai.hostname` (if it prints "censored", use the
    hardware model instead of the hostname and pass `--hostname` or `LLAMA_BENCH_HOSTNAME` to the benchmarks).
 2. Read [`vllm/OPTIMIZATIONS.md`](../../../vllm/OPTIMIZATIONS.md), the catalog of everything already measured in
-   this repository, and [`vllm/README.md`](../../../vllm/README.md) for what the generic image and `vllm.patch`
+   this repository, and [`vllm/README.md`](../../../vllm/README.md) for what the generic image and `v0.34.patch`
    provide. Do not re-measure what the catalog already settles for the same model, image and GPU architecture unless
    something relevant has changed.
 3. Read the configuration to optimize (README, `config*.yaml`, compose file, Dockerfile) and the most similar
@@ -54,7 +54,7 @@ A single run varies ±5-10 % (chat ±10 %): repeat close results, alternating th
 Go through these in order, since the earlier ones change the memory budget of the later ones. For each one, try the
 candidates from the catalog, measure, and keep the winner.
 
-1. **Image.** Prefer the generic image of [`vllm/`](../../../vllm) (stock vLLM + `vllm.patch` + pth-flash-attn). If
+1. **Image.** Prefer the generic image of [`vllm/`](../../../vllm) (stock vLLM + `v0.34.patch` + pth-flash-attn). If
    something is missing, extend it there, keeping it compatible with the other configurations (AGENTS.md); a separate
    image (with a workflow in `.github/workflows/`) only for another base image.
 2. **Checkpoint.** Int4 weights (Marlin on Ampere, exllama on gfx906) with a quantized embedding and lm_head (BF16

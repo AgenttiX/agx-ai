@@ -23,7 +23,7 @@ x-gpu: &gpu
 services:
   vllm:
     <<: *gpu
-    # vllm/vllm-openai:v0.31.0 (CUDA 13.0) with ../vllm/vllm.patch, whose Triton attention fix for MTP and fixes for
+    # vllm/vllm-openai:v0.31.0 (CUDA 13.0) with ../vllm/v0.34.patch, whose Triton attention fix for MTP and fixes for
     # UVA weight offloading are needed here, see ../vllm/README.md.
     # Built by ../.github/workflows/deploy-docker-vllm.yml.
     image: ghcr.io/agenttix/agx-ai/vllm:latest

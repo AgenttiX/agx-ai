@@ -4,7 +4,7 @@
 # qwen4 tag of ghcr.io/agenttix/agx-ai/vllm-intel. Merge it into Dockerfile once a release supports Qwen4.
 # - vllm-intel-qwen4.patch: vllm-intel.patch rebased onto the nightly, and Qwen4 on XPU: vLLM's ROCm implementation
 #   (Triton and PyTorch) with the PLE n-gram table read from its checkpoint file (agx_ai/vllm/intel/qwen4_ple.py).
-#   Without ../vllm/vllm.patch (Gemma 4 and Qwen3.5/3.6 fixes for v0.34.0): use the latest tag for those models.
+#   Without ../vllm/v0.34.patch (Gemma 4 and Qwen3.5/3.6 fixes for v0.34.0): use the latest tag for those models.
 # - The kernels and their Python modules (agx_ai/vllm/intel) as in Dockerfile.
 # - sycl_image_cache.c, preloaded into every process: PyTorch's SYCL kernels from memory-mapped cache files instead
 #   of decompressed copies in anonymous memory (-1.7 GiB in vLLM's engine core process, README.md#memory).

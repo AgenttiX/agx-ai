@@ -42,7 +42,7 @@ speculative-config: {"method": "mtp", "model": "google/gemma-4-26B-A4B-it-qat-q4
 enable-prefix-caching: true
 # Prefix cache blocks evicted from the GPU are kept in 16 GiB of RAM (/dev/shm), so that a returning conversation
 # needs no new prompt processing: a 26616-token conversation that two 98k-token prompts had evicted came back in
-# 2.2 s instead of 29 s. With the MTP drafter, this needs the offloading fix of ../vllm/vllm.patch (2026-10-13).
+# 2.2 s instead of 29 s. With the MTP drafter, this needs the offloading fix of ../vllm/v0.34.patch (2026-10-13).
 kv-offloading-size: 16
 kv-offloading-backend: native
 reasoning-parser: gemma4

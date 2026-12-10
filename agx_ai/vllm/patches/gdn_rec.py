@@ -12,7 +12,7 @@ use with torch's JIT extension loader (cached in TORCH_EXTENSIONS_DIR).
 It also emits vLLM's internal prefill checkpoints (the state after a given number of tokens of each sequence), which
 FlashInfer's GDN prefill does on Hopper and newer GPUs: with prefix caching (mamba_cache_mode 'align'), the scheduler
 otherwise ends a prefill chunk at the last block boundary before the end of the prompt, which costs a chunk more for
-about half of all prompt lengths (CHECKPOINTS; ../../../vllm/vllm.patch, qwen_gdn_linear_attn.py).
+about half of all prompt lengths (CHECKPOINTS; ../../../vllm/v0.34.patch, qwen_gdn_linear_attn.py).
 """
 
 import logging

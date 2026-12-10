@@ -1036,7 +1036,7 @@ The last 18 of E4B's 42 layers read the KV cache of earlier layers and write non
 the tokens that are sampled. vLLM's `kv-sharing-fast-prefill` runs them only for those tokens (llama.cpp does the
 same, `prune_shared`), ~43 % of the linear work of a prompt. vLLM's standalone CPU runner supports it, but vLLM
 refuses it with MTP; [vllm-cpu.patch](vllm-cpu.patch) allows it for Gemma 4's drafter, which reads only the hidden
-states of the sampled positions (as [../vllm/vllm.patch](../vllm/vllm.patch) does on the GPU, see
+states of the sampled positions (as [../vllm/v0.34.patch](../vllm/v0.34.patch) does on the GPU, see
 [../vllm-t480](../vllm-t480/README.md)). The prompt GEMMs of the skipped layers ran on the GPU, so the gain comes
 from both.
 

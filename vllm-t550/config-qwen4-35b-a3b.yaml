@@ -2,7 +2,7 @@
 # RAM and its n-gram (PLE) table on the SSD. Benchmarks: README.md#qwen4-35b-a3b-2026-12-06
 #
 # The int4 experts (16.9 GiB) do not fit in the 4 GB of VRAM: they are in RAM, with the dp4a MoE kernels of
-# ../vllm/vllm.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml). Decode computes the 8 selected experts of each layer on
+# ../vllm/v0.34.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml). Decode computes the 8 selected experts of each layer on
 # the CPU (VLLM_DP4A_CPU_MOE=1); prefill copies the experts to the GPU over PCIe. Windows lets the WSL 2 VM pin only
 # ~15 GiB of RAM, so VLLM_UVA_PIN_MAX_GB=13.5 (docker-compose.yml) leaves the last 9 of the 40 layers' experts in
 # pageable RAM (README.md#pinned-ram-under-windows). Needs the WSL 2 VM's 24 GB of ./.wslconfig (install-wslconfig.ps1;
@@ -19,7 +19,7 @@ model: /models-vol/Qwen4-35B-A3B-int4-g32
 # parse a config in this directory; harmless.)
 tokenizer: /models-vol/Qwen4-35B-A3B-int4-g32/tokenizer-compat
 served-model-name: Qwen/Qwen4-35B-A3B
-# Turing has no BF16; the QSA attention, its indexer and the hyper-connections run in FP16 with ../vllm/vllm.patch.
+# Turing has no BF16; the QSA attention, its indexer and the hyper-connections run in FP16 with ../vllm/v0.34.patch.
 dtype: float16
 # Without the vision tower, which would take VRAM or pinned RAM.
 language-model-only: true

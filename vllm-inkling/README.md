@@ -34,7 +34,7 @@ case):
   ([below](#kernels-and-int8-weights-2026-11-22)),
 - `inkling2_cpu_expert_layers`: the routed experts of these layers in RAM ([below](#experts-in-ram-2026-11-22)).
 
-Other GPUs take the same paths as upstream unless these options are set. [`../vllm/vllm.patch`](../vllm/vllm.patch)
+Other GPUs take the same paths as upstream unless these options are set. [`../vllm/v0.34.patch`](../vllm/v0.34.patch)
 is not applied: none of its fixes concern this model. Built by
 [`../.github/workflows/deploy-docker-vllm-inkling.yml`](../.github/workflows/deploy-docker-vllm-inkling.yml);
 locally: `docker build -t ghcr.io/agenttix/agx-ai/vllm-inkling:latest .`. The configuration is selected in

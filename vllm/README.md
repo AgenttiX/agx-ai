@@ -20,14 +20,14 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
   [`v0.35.patch`](v0.35.patch), used by [`../vllm-rtx3090`](../vllm-rtx3090). Built from the same [`Dockerfile`](Dockerfile)
   with other build arguments (see its top), by
   [`../.github/workflows/deploy-docker-vllm-v0.35.yml`](../.github/workflows/deploy-docker-vllm-v0.35.yml). The patch has the
-  parts of `vllm.patch` that Gemma 4 and Qwen3.5/3.8 need on the RTX 3090, and new:
+  parts of `v0.34.patch` that Gemma 4 and Qwen3.5/3.8 need on the RTX 3090, and new:
   - Gemma 4's MTP drafter with a quantized, reduced lm_head (`draft_vocab_size` and `draft_token_ids` of a checkpoint built
     by [`quantize_gemma4_assistant.py`](../agx_ai/vllm/quantize_gemma4_assistant.py)), and without allocating the embedding
     that the target's replaces (0.5 GiB while loading),
   - launch parameters of the Triton attention for Gemma 4's prompts on sm_86 (RTX 3090, RTX A4000): +40 % prompt processing
     for 31B at 36.5k tokens.
 
-  **Why the default is still v0.34.0:** 46 of the 145 hunks of `vllm.patch` do not apply to v0.35.0, most of them in Qwen4Exp
+  **Why the default is still v0.34.0:** 46 of the 145 hunks of `v0.34.patch` do not apply to v0.35.0, most of them in Qwen4Exp
   (whose attention upstream rewrote), the recurrent Gated DeltaNet prefill and the experts on the CPU, which only the
   T550, the MX150 and the RTX 3070 use. They need to be ported and tested on those machines. Not in `v0.35.patch`:
   `offloading/scheduler.py` (upstream restores Gemma 4 with MTP from RAM by itself now: tested on the RTX 3090),
@@ -35,7 +35,7 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
   `mamba_hybrid.py` and `qwen4_exp`.
 - The base image of the default tag (`latest`) is `vllm/vllm-openai:v0.34.0` (CUDA 13.0), pinned in the [`Dockerfile`](Dockerfile) (v0.33.0 until
   2026-11-29, v0.31.0 until 2026-11-11; the `-cu129` tags are the CUDA 12.9 builds). For v0.33.0 and v0.34.0,
-  `vllm.patch` was ported with a three-way merge of each file; the parts that v0.33.0 does upstream were dropped
+  `v0.34.patch` was ported with a three-way merge of each file; the parts that v0.33.0 does upstream were dropped
   (marked below). v0.34.0 was tested only with the configurations of [`../vllm-t550`](../vllm-t550) (2026-11-30:
   all three faster than with v0.33.0, see its README), not yet with those of the other GPUs. Changes of v0.34.0 that
   matter here: `kv-cache-memory-bytes` now skips the memory profiling, so that buffers of the first prefill are
@@ -44,7 +44,7 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
   int4 MoE backends returns 8 instead of 10 values; and the new torch invalidates the JIT-compiled kernels in
   `TORCH_EXTENSIONS_DIR`, which are therefore now compiled when the model is created, before its weights fill the RAM
   (with the 26B-A4B experts in pinned RAM on the T550, nvcc ran out of memory afterwards).
-- [`vllm.patch`](vllm.patch), applied by the [`Dockerfile`](Dockerfile). The new modules are separate files that the
+- [`v0.34.patch`](v0.34.patch), applied by the [`Dockerfile`](Dockerfile). The new modules are separate files that the
   Dockerfile copies into vLLM (since 2026-11-29): the Python ones in [`../agx_ai/vllm/patches`](../agx_ai/vllm/patches)
   (`dp4a_w4a8.py`, `dp4a_moe.py`, `attn_i8.py`, `cpu_vision.py`, `cpu_vision_gemma4.py`, linted and type-checked with the rest of `agx_ai`)
   and the CUDA and C++ kernels in [`patches`](patches) (`dp4a_w4a8.cu`, `dp4a_w4a8_cpu.cpp`, `attn_i8.cu`); the

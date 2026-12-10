@@ -7,7 +7,7 @@ The Claude Code skill [`optimize-vllm`](../.claude/skills/optimize-vllm/SKILL.md
 [`../llama-cpp/OPTIMIZATIONS.md`](../llama-cpp/OPTIMIZATIONS.md).
 
 Abbreviations: tg = generation, pp = prompt processing, TTFT = time to the first token, TP = tensor parallelism.
-Configurations: [vllm](.) (the generic image and [`vllm.patch`](vllm.patch)), [radeon-vii](../vllm-radeon-vii),
+Configurations: [vllm](.) (the generic image and [`v0.34.patch`](v0.34.patch)), [radeon-vii](../vllm-radeon-vii),
 [rtx-a4000](../vllm-rtx-a4000), [rtx3070](../vllm-rtx3070), [rtx3090](../vllm-rtx3090),
 [flash-next](../vllm-rtx3090-flash-next), [hyperqwen](../vllm-rtx3090-hyperqwen), [frame](../vllm-frame).
 
@@ -20,7 +20,7 @@ What has given the largest gains, roughly in order:
    need (CUDA graph sizes, RoPE caches for 262144 positions, the vision tower, BF16 embeddings, extra sequences).
 2. **An int8 KV cache with a fast attention kernel**: `kv-cache-dtype: int8_per_token_head` (2x the context of
    BF16) with `attention-backend: CUSTOM` (pth-flash-attn, Ampere) or `TRITON_ATTN` with split-KV decoding for
-   speculative decoding (upstream since vLLM v0.33.0; `vllm.patch` before). This made tg flat over the context instead of falling to a third at 100k tokens.
+   speculative decoding (upstream since vLLM v0.33.0; `v0.34.patch` before). This made tg flat over the context instead of falling to a third at 100k tokens.
 3. **Speculative decoding**: MTP with 2 drafted tokens, or DFlash2 (hyperqwen) where available.
 4. **Full CUDA graphs for decoding** with only the capture sizes that are used.
 5. **CPU KV offloading** for conversations that return after other prompts (agents): TTFT from 25 s to 2 s.
@@ -49,12 +49,12 @@ What has given the largest gains, roughly in order:
 
 - **`hf-overrides: {"text_config": {"max_position_embeddings": <max-model-len>}}`**: the RoPE caches are otherwise
   allocated for the trained maximum (262144): +0.1-0.33 GiB (radeon-vii Gemma 34816 -> 47104 tokens). Use whenever
-  the context is below the trained maximum. Since 2026-11-30, `vllm.patch` caps the tables of the plain RoPE types
+  the context is below the trained maximum. Since 2026-11-30, `v0.34.patch` caps the tables of the plain RoPE types
   (`default` without mrope, and Gemma 4's `proportional`) at `max-model-len` by itself, also those of MTP drafters,
   which `hf-overrides` does not reach (Gemma 4 E2B's drafter computed a 256 MiB FP32 table for 131072 positions,
   `../vllm-t480`); the override is still needed for the other RoPE types.
 - **`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`**: -840 MiB after startup on radeon-vii, and needed for the
-  Marlin MoE repack on the 1-GPU A4000. It conflicts with KV connectors (CPU offloading) unless `vllm.patch` is used.
+  Marlin MoE repack on the 1-GPU A4000. It conflicts with KV connectors (CPU offloading) unless `v0.34.patch` is used.
 - **CUDA graphs** (see below): the default 51 capture sizes took 5.89 GiB on gfx906; sizes 1-8 0.83 GiB.
 - **`max-num-seqs`** as small as the client needs (1 for one user, 4 for agents or PaperQA2): each sequence costs a
   sliding-window cache (Gemma ~0.2-0.4 GiB) or a recurrent state (Qwen3.8 ~0.32 GiB).
@@ -63,7 +63,7 @@ What has given the largest gains, roughly in order:
 - **`mamba-ssm-cache-dtype: float16`** for the Gated DeltaNet states of Qwen3.8: +6.5 % tokens, no speed change.
   Qwen4-35B-A3B (checkpoint state FP32, 2 MiB per GDN layer): +20 % tokens in the same memory (135498 vs 112581),
   blocks of 1152 instead of 2176 tokens, retrieval within the noise (mean KLD 0.011 vs 0.018).
-- **The embedding in pinned RAM** (`cpu-offload-gb`, `cpu-offload-params: [embed_tokens]`, with `vllm.patch`): only the rows of
+- **The embedding in pinned RAM** (`cpu-offload-gb`, `cpu-offload-params: [embed_tokens]`, with `v0.34.patch`): only the rows of
   the current tokens are read over PCIe, no measurable cost in speed, so it can stay in 16 bits (Gemma 4 31B: 0.75 GiB less
   VRAM than int4, 26B-A4B: 0.37 GiB).
 - **Find what takes the VRAM** with PyTorch's memory history instead of guessing
@@ -72,7 +72,7 @@ What has given the largest gains, roughly in order:
   scratch for the drafter's lm_head, 256 MiB of RoPE tables.
 - **The vision tower**: `language-model-only: true` (Qwen 0.9 GiB ≈ 25k tokens, Gemma 1.1 GiB ≈ 45k), or better, the
   CPU vision towers below, or for Gemma 4 E2B/E4B the towers' weights in pinned RAM (`cpu-offload-params:
-  [vision_tower, audio_tower]`, UVA, `vllm.patch`): computed on the GPU, an image 1280x960 in 3.4-3.5 s with E4B
+  [vision_tower, audio_tower]`, UVA, `v0.34.patch`): computed on the GPU, an image 1280x960 in 3.4-3.5 s with E4B
   on the T550 (E2B with the towers in VRAM 3.0-3.2 s). Return the encoder's cached memory to the driver (`VLLM_ENCODER_EMPTY_CACHE=1`):
   without it, its activations stayed reserved on top of a long prompt, and Windows froze at the VRAM limit. And keep
   the towers' outputs in pinned RAM until a prefill takes them (`VLLM_ENCODER_OUTPUTS_CPU=1`, 2026-12-05): each
@@ -83,14 +83,14 @@ What has given the largest gains, roughly in order:
   (`cpu-offload-params: [embed_tokens]` with UVA; hyperqwen `EMBED_UVA=1`, flash-next `QWEN38_EMBED_UVA=1`: -1.18 GiB
   without a measurable speed cost). The usual int4 checkpoints of Qwen3.8-27B keep 2.4 GiB of BF16 embedding and
   lm_head, ~100k tokens of context on the RTX 3090.
-- **The KV cache in pinned RAM** (`additional-config: {"kv_cache_host": true}`, `vllm.patch`, 2026-12-06): the GPU
+- **The KV cache in pinned RAM** (`additional-config: {"kv_cache_host": true}`, `v0.34.patch`, 2026-12-06): the GPU
   reads and writes it over PCIe (UVA). Only for attention that reads a small part of the cache per token: Qwen4's QSA
   (2048 selected keys, an indexer over a quarter of the tokens) plus fixed-size Gated DeltaNet states. Qwen4-35B-A3B
   on the MX150 (PCIe 3.0 x4): 131072 tokens instead of 8192, the VRAM peak independent of the context (1800 MiB at
   32k and at 129.5k tokens), generation 17-20 % slower (chat 8.6-9.1 vs. 10.9 t/s; 8.1-8.3 / 7.7-7.8 / 7.2 t/s at
   6.4k / 32k / 100k tokens), the retrieval within the noise floor. Dense attention would read the whole cache over PCIe every token.
   Most of the lost speed was the Gated DeltaNet states (30 x 1 MiB read and written per token): a GPU copy of the
-  running request's states (`gdn_state_cache` of `vllm.patch`, on by default with `kv_cache_host`, one sequence and
+  running request's states (`gdn_state_cache` of `v0.34.patch`, on by default with `kv_cache_host`, one sequence and
   no speculative decoding; +30 MiB) brought chat back to 10.2-11.0 t/s (9.8-10.0 at 6.4k), within the noise floor
   in quality.
   Prefill: QSA's queries each gather their 2048 selected rows, which over PCIe took 1.35 s per layer and 1024-token
@@ -122,7 +122,7 @@ What has given the largest gains, roughly in order:
   Triton, 4.5-5.8x slower on sm_86): 1.95x the tokens of int8 in the same memory (Qwen3.8-27B with DFlash2: 262128
   instead of 139264 tokens of context in 5.95 GB) at the same speed (decode attention 2.2x faster, but the 8-token
   verify is compute-bound). KL divergence 12x the noise floor (retrieval 121 vs 123/132): an opt-in, not the default.
-- **Triton split-KV fix** (`vllm.patch` until v0.31.0, upstream since v0.33.0): the 3D split-KV kernel for speculative-decoding verification batches
+- **Triton split-KV fix** (`v0.34.patch` until v0.31.0, upstream since v0.33.0): the 3D split-KV kernel for speculative-decoding verification batches
   (≤8 query tokens). Qwen MTP at 32k 23.7 -> 64 t/s; Gemma at 100k 16.7 -> 84 t/s; identical answers.
 - **Triton prefill tuning for sm_86** (head size 256): pp at 96k 395 -> 582 t/s. The same tuning on gfx906 was
   faster in a microbenchmark but slower in the server and lost a request: verify kernel wins in the server.
@@ -130,7 +130,7 @@ What has given the largest gains, roughly in order:
   Gemma at 32k 30.9 -> 45 t/s, short chats -4 %. The gfx906 CUSTOM flash attention (fp16 KV only) gave a third of the
   context and was rejected. `VLLM_USE_V2_MODEL_RUNNER=0` with CPU KV offloading (memory fault otherwise).
 - **FP8 KV:** FlashInfer FP8 allows only piecewise CUDA graphs with MTP (chat 51 vs 81 t/s), rejected. Triton FP8
-  needs sm_89+; the Flash-Next QSA kernel reads e4m3 as uint8 on Ampere (`vllm.patch` until v0.31.0, upstream since
+  needs sm_89+; the Flash-Next QSA kernel reads e4m3 as uint8 on Ampere (`v0.34.patch` until v0.31.0, upstream since
   v0.33.0). For hybrid models FP8
   halves the attention page, so it nearly halves the memory per token in all groups (1.1 GB: 42598 vs 24041 tokens)
   but doubles the prefix-cache granularity. Quality: KL 0.0056 vs a noise floor of 0.0020.
@@ -140,7 +140,7 @@ What has given the largest gains, roughly in order:
 - `kv-cache-dtype-skip-layers: [sliding_window]` (fp16 sliding window + int8 global) needed 4x the memory per token.
 - **Gemma 4 31B:** vLLM reserves a sliding window plus a prefill chunk for each of its 50 sliding-window layers (hence
   `max-num-batched-tokens: 512`). It also padded the global layers to their page size, i.e. stored them at twice their size,
-  until `vllm.patch` (and `v0.35.patch`, `vllm-radeon-vii/kernels.patch`) doubled their block size first: with int8, twice
+  until `v0.34.patch` (and `v0.35.patch`, `vllm-radeon-vii/kernels.patch`) doubled their block size first: with int8, twice
   the context in the same memory for 26B-A4B (47104 -> 86391 tokens on the Radeon VII), and int8 instead of int4 for 31B.
 - **Triton launch parameters for Gemma 4's prompts on sm_86** (2026-12-10, `v0.35.patch`, 512-token chunks at 32k tokens of
   context, 31B): head size 512 with 8 query heads per KV head: 64 rows, tiles of 64 keys, 8 warps, 1 stage: 50 -> 26 ms per
@@ -172,7 +172,7 @@ What has given the largest gains, roughly in order:
   edits, and 3 drafted tokens now beat 2 in all four configurations (edits +15-18 %, code context -3 to +10 %, chat
   -3 to +3 %); 4 lose again (chat -4 %, code context -5 %, edits +10 %; 1M configuration).
 - **Qwen3.8-27B:** GPTQ W4A16 with int4 embedding and lm_head and an int8 MTP head
-  (`JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB`, revision `mtp-int8`; needs `vllm.patch`); AWQ int4 for TP2;
+  (`JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB`, revision `mtp-int8`; needs `v0.34.patch`); AWQ int4 for TP2;
   AutoRound with an int8 embedding in RAM in hyperqwen.
 - **Flash-Next:** [`../vllm-rtx3070/quantize_flash_next_dense.py`](../vllm-rtx3070/quantize_flash_next_dense.py)
   quantizes the dense projections to int8 (round-to-nearest, 0.8 % error vs 14 % for int4; 8.0 -> 4.83 GiB) and the
@@ -317,15 +317,15 @@ What has given the largest gains, roughly in order:
   after eviction in 1.7-4 s instead of 26 s (RTX 3090 Qwen), 0.2 s instead of 27 s (radeon-vii Gemma), without a
   GPU memory or speed cost on single-GPU setups. Size it by the bytes per token (Qwen3.8-27B ~36 KB; hyperqwen
   ~100 KB with its recurrent snapshots, so 32-40 GiB).
-- **Gotchas:** needs `vllm.patch` for `expandable_segments` (`enable-cumem-allocator` needs more memory); Gemma 4 with
-  its MTP drafter needed a scheduler fix in `vllm.patch`; its GPU buffers caused an OOM on the first request on the
+- **Gotchas:** needs `v0.34.patch` for `expandable_segments` (`enable-cumem-allocator` needs more memory); Gemma 4 with
+  its MTP drafter needed a scheduler fix in `v0.34.patch`; its GPU buffers caused an OOM on the first request on the
   1-GPU A4000; the second TP rank fails `cudaHostRegister`; pointless when the GPU cache is as large as the CPU cache;
   incompatible with the Flash-Next runtime. Use `docker compose stop` instead of `docker rm -f` (unpinning takes a
   while), and give hyperqwen its own `shm_size` instead of `ipc: host`.
 - **Hybrid model with a 1M-token GPU cache** (Qwen4-35B-A3B, RTX 3090 + Radeon VII, 2026-12-06): 16 GiB hold 1.36M
   more tokens (~12.4 KB per token with the Gated DeltaNet states); a 100k-token conversation came back in 0.33 s
   instead of 13 s after 1.2M tokens of other prompts, no VRAM, generation unchanged (A/B twice). `qwen4.patch` has the
-  same `expandable_segments` exemption as `vllm.patch`. Greedy answers of this model are not reproducible even
+  same `expandable_segments` exemption as `v0.34.patch`. Greedy answers of this model are not reproducible even
   between two GPU prefix-cache hits, so `prefix_return.py` now also compares the return with the GPU hit.
 - **Slow prefill makes it worth more** (MX150, 2026-11-30): E2B 12k tokens back in 0.67 s instead of 62 s (3.3 KB per
   token in RAM), 26B-A4B 6k tokens in 2.4 s instead of 84 s (28 KB per token), the same greedy answers, no GPU memory
@@ -379,7 +379,7 @@ What has given the largest gains, roughly in order:
 - **Qwen4-35B-A3B with the experts on the CPU** (MX150, 2026-12-06): MTP 1 accepted 72 % in chat (edits 99.9 %), but
   a step took 177 instead of 111 ms, as the draft token's experts double the CPU's work: chat 9.8 t/s against 8.6-9.1
   without MTP and 10.2-11.0 with the GPU copy of the Gated DeltaNet states (which excludes speculative decoding).
-  Its drafter needed several loader fixes in `vllm.patch` to fit on a 2 GB GPU (shared embedding and lm_head, experts
+  Its drafter needed several loader fixes in `v0.34.patch` to fit on a 2 GB GPU (shared embedding and lm_head, experts
   created in pinned RAM, the mrope table capped).
 - **DFlash2** (hyperqwen `SPEC=dflash2`): a 7-token block drafter plus lookup drafting from the context. RTX 3090
   chat 136 vs 83 t/s with MTP, code edits 290 vs 112 t/s, 80 t/s at 100k; PaperQA2 on the A4000 1.5x stock vLLM.
@@ -468,7 +468,7 @@ What has given the largest gains, roughly in order:
 - **Stock UVA:** `offload-backend: uva`, `cpu-offload-gb: <upper bound>`, `cpu-offload-params: [experts, embed_tokens]`:
   the GPU reads only the selected experts over PCIe (Gemma 4 26B-A4B on 8 GB: 26.6 t/s, PCIe-bound; pp 2-2.5x slower
   than llama.cpp). `offload-backend: prefetch` copies whole layers, which is wrong for MoE decoding.
-- `vllm.patch` fixes UVA: exactly sized pinned memory (PyTorch rounds up to the next power of two: 47.6 -> 64 GiB),
+- `v0.34.patch` fixes UVA: exactly sized pinned memory (PyTorch rounds up to the next power of two: 47.6 -> 64 GiB),
   the Marlin MoE repack without full GPU copies, and quantized embeddings.
 - `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128` (Flash-Next; Qwen4 in the `qwen4` image): the 512 MiB default OOMed on the
   first request, or in the startup profiling. Qwen4-35B-A3B deep into a 1M-token prompt (2026-12-06, torch profiler):
@@ -500,14 +500,14 @@ What has given the largest gains, roughly in order:
   Qwen4's `_input_mix_padding`.
 - Qwen4-35B-A3B keeps its PLE n-gram table (41.9 GB in BF16) in pinned RAM by default, allocated with
   `pin_memory=True`, which PyTorch's caching host allocator rounded up to 64 GiB (the container took ~67 GiB);
-  [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) pins exactly its size (`empty_pinned` of `vllm.patch`): 45 GB.
+  [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) pins exactly its size (`empty_pinned` of `v0.34.patch`): 45 GB.
   `engram-config: {"disk_offload": true}` reads the rows of each step from the checkpoint file instead (the T480,
   32 GB, 2026-12-05: works; the page cache keeps the rows in use), but serves them as stored, so the table must be in
   the model's dtype (`convert_qwen4_gptq_dp4a.py` rewrites it to FP16 in place for Pascal).
 - **Qwen4-35B-A3B with experts in RAM** (UVA, RTX 3090, 2026-12-05): each layer of experts in pinned RAM costs ~7 %
   of generation (205 -> 150 t/s with 3 layers, 131 with 5) and more of prompt processing (all of a layer's experts
   over PCIe per chunk: 7300-7980 -> 5240-5670 t/s with 3). 262144 tokens with 3 layers and int8 hyper-connections,
-  still 1.5x llama.cpp. `qwen4.patch` (from `vllm.patch`) keeps the repacked experts in RAM: vLLM's loader re-offloads
+  still 1.5x llama.cpp. `qwen4.patch` (from `v0.34.patch`) keeps the repacked experts in RAM: vLLM's loader re-offloads
   a replaced parameter only if it lost its UVA marker, which the Marlin repack keeps.
 - **Qwen4-35B-A3B with the experts of whole layers on a second GPU** (Radeon VII, 2026-12-05,
   `vllm-rtx3090-qwen4/rvii_experts`, `QWEN4_RVII_LAYERS`): a ROCm worker keeps all 256 experts of up to all 40 layers
@@ -664,7 +664,7 @@ What has given the largest gains, roughly in order:
 - **Not the GPU in FP16 on Pascal** (2026-12-03, E2B on the MX150): its towers on the GPU with their weights in RAM
   (UVA) were 2-3 times slower than on four CPU cores in FP32 (an image 28.5-28.9 vs. 9.1-9.5 s, 30 s of audio 8.6 vs.
   5.4 s), as Pascal computes FP16 at 1/64 rate, and peaked 44 MiB higher. vLLM's fused input normalization
-  (`mm_input_norm.py`) needed sm_70 (`evict_first`); `vllm.patch` uses its PyTorch reference below.
+  (`mm_input_norm.py`) needed sm_70 (`evict_first`); `v0.34.patch` uses its PyTorch reference below.
 - **Gemma 4 26B-A4B's vision tower on the CPU** (2026-12-03, i7-8550U): ~42-48 s per image, the same text speed and
   VRAM, but up to 6.7 GiB more RAM (26.3 GiB for the container), so the T480 config stays text only. No video with
   512-token chunks: vLLM samples 6 frames of 168 tokens for it, which must fit in one chunk.
@@ -760,7 +760,7 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   `torch.compile` (2.6 vs 7 ms per step eager). `enforce-eager` was 25 % slower.
 - **`kv-sharing-fast-prefill` on the CPU (2026-12-02):** vLLM's standalone CPU runner supports it, and
   `vllm-cpu.patch` allows it with the MTP drafter of `cpu_mtp.py` (which reads only the hidden states of the sampled
-  positions), as `vllm.patch` does on the GPU. E4B (18 of 42 layers skipped for the prompt tokens) with the GEMMs on
+  positions), as `v0.34.patch` does on the GPU. E4B (18 of 42 layers skipped for the prompt tokens) with the GEMMs on
   the GPU: 2048-token prompts 321 instead of 191-195 t/s, 16k 293 instead of 161-175 t/s, 47k 252 instead of
   137-150 t/s; generation and draft acceptance unchanged, mean KLD 0.00053 against the regular prefill (noise floor
   0.0021). E2B (20 of 35 skipped): ~940 t/s for 2048 tokens, 400 t/s for 129k.
@@ -993,7 +993,7 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
 
 ## Images and patches
 
-- Prefer the generic image [`./Dockerfile`](Dockerfile) (stock vLLM + [`vllm.patch`](vllm.patch) + pth-flash-attn),
+- Prefer the generic image [`./Dockerfile`](Dockerfile) (stock vLLM + [`v0.34.patch`](v0.34.patch) + pth-flash-attn),
   built by `.github/workflows/deploy-docker-vllm.yml`; keep it compatible with all configurations. Separate images
   only for other base images (gfx906, the Flash-Next runtime, hyperqwen), each with its own workflow and the base
   pinned by digest.
@@ -1008,7 +1008,7 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   only for structured outputs. Fixed only in
   [`../vllm-frame/vllm-cpu.patch`](../vllm-frame/vllm-cpu.patch) (API server 1.3 -> 0.7 GiB, see
   [Memory](../vllm-frame/README.md#memory-of-the-python-processes-2026-12-02)); the GPU servers have RAM to spare,
-  but the same changes would apply to `vllm.patch`.
+  but the same changes would apply to `v0.34.patch`.
 
 ## Power and the host
 
@@ -1060,13 +1060,13 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   Set the KV cache with `kv-cache-memory-bytes` and `gpu-memory-utilization` below the reported free memory.
 - **Write CUDA-core kernels when the tensor cores are missing or slow.** The TU117's tensor-core instructions
   (`mma.sync`: cuBLAS FP16, Marlin, Triton's `tl.dot`) run at ~0.4 TFLOPS, its CUDA cores at ~5 TFLOPS in FP16 and
-  ~11 TOPS in int8 (`dp4a`). Two opt-in kernels of `vllm.patch` made E4B faster than llama.cpp (chat 47.1 vs. 39.5
+  ~11 TOPS in int8 (`dp4a`). Two opt-in kernels of `v0.34.patch` made E4B faster than llama.cpp (chat 47.1 vs. 39.5
   t/s, prompt processing 374 vs. 262 t/s, 288 vs. 210 t/s at 16k tokens) with identical retrieval answers:
   `VLLM_DP4A_W4A8=1` (int4 weights x int8 activations with `dp4a`, llama.cpp's q4_0/q8_1 scheme: prefill 2-2.7 times
   exllama, decoding at the memory bandwidth) and `VLLM_CUDA_CORE_ATTN=1` (attention over the int8 KV cache: `dp4a` for
   Q K^T, FP32 for P V, flash decoding with 16 key segments; 4-20 times Triton). Profile first: with the dp4a kernel,
   attention was ~75 % of the GPU time at 16k tokens. New kernel switches must be registered in `vllm/envs.py`
-  (`vllm.patch` does it), or vLLM reuses a `torch.compile` graph of the other kernel from its cache (`KeyError:
+  (`v0.34.patch` does it), or vLLM reuses a `torch.compile` graph of the other kernel from its cache (`KeyError:
   'qzeros'` after switching from exllama).
 - **A separate decoding instantiation of the attention kernel** (2026-11-29): with one query token per sequence, the
   prefill-sized tiles left most threads idle and one block per SM latency-bound. Tiles of 8 query rows x 16 keys,
@@ -1085,15 +1085,15 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   instead of 145 t/s; E4B: 217 instead of 162 t/s at 64k (with vLLM v0.34.0). Use in-process A/B runs for such
   kernel changes: the laptop GPU's clocks follow its temperature, so separate runs differed by ~10 %.
 - Before those: **Marlin is slow without tensor cores** (15.5 t/s generation for E2B vs. 43.7 t/s with the exllama
-  kernel, `VLLM_DISABLED_KERNELS=MarlinLinearKernel`, which needs the column chunking of `vllm.patch` for wide
+  kernel, `VLLM_DISABLED_KERNELS=MarlinLinearKernel`, which needs the column chunking of `v0.34.patch` for wide
   layers), and **exllama calls cuBLAS FP16 above 50 rows**, so its prefill was split into 50-row chunks
   (`VLLM_EXLLAMA_ROW_CHUNK=50`: 119 instead of 65 t/s).
 - **Triton attention needs smaller tiles** for Gemma 4's head size 512 on sm_75 (64 KiB of shared memory), see
-  `vllm.patch` (unused for Gemma 4 with `VLLM_CUDA_CORE_ATTN=1`).
+  `v0.34.patch` (unused for Gemma 4 with `VLLM_CUDA_CORE_ATTN=1`).
 - **Embeddings in RAM:** Gemma 4 E2B/E4B's per-layer embedding (PLE) is larger than the int4 decoder (2.2-2.7 GiB in
   int8); with the patched embedding offload it and the token embedding live in pinned RAM (UVA), which needs
   `VLLM_WSL2_ENABLE_PIN_MEMORY=1` under WSL 2. vLLM created the PLE on the GPU first, so it was quantized to int8
-  (`quantize_gemma4_ct_embedding.py --ple-bits 8`) to fit even temporarily; since 2026-11-30, `vllm.patch` creates the
+  (`quantize_gemma4_ct_embedding.py --ple-bits 8`) to fit even temporarily; since 2026-11-30, `v0.34.patch` creates the
   embeddings listed in `cpu-offload-params` directly in pinned host memory with the UVA backend (needed on the 2 GB
   MX150), and int8 still halves their RAM.
 - **The lm_head stays on the GPU** (read for every token; in RAM it would take ~50 ms per token over PCIe x4), in
@@ -1108,7 +1108,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
 - **MoE experts in RAM behind a narrow PCIe link: decode on the CPU, prefill on the GPU** (Gemma 4 26B-A4B, 11.2 GiB
   of experts in pinned RAM). For decode, computing the few selected experts on the CPU straight from RAM (llama.cpp's
   scheme; the laptop's CPU reads RAM at 35-40 GB/s, PCIe 4.0 x4 carries 6.2) beat copying them: chat 13.7 instead of
-  5.2 t/s (`VLLM_DP4A_CPU_MOE=1` of `vllm.patch`, 8 threads, AVX-VNNI). What it took:
+  5.2 t/s (`VLLM_DP4A_CPU_MOE=1` of `v0.34.patch`, 8 threads, AVX-VNNI). What it took:
   - **No host syncs**, so that a decode step is one CUDA graph: without graphs, launching a layer's kernels took
     3.5 ms on the host, longer than the layer. The hand-off goes through flags in mapped pinned memory, written and
     polled by two small kernels; `cudaLaunchHostFunc` costs ~0.5 ms per call under WSL 2, and piecewise graphs with
@@ -1136,7 +1136,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   (3-5 %): the busy CPU slowed the rest of the step, so leave long batches to the GPU. The same on the T480 (PCIe 3.0
   x4, half the copy speed, 2026-12-07): a CPU share of 2048-token chunks made prompts 3-6 % slower.
 - **KV pages of hybrid models:** when the page sizes are not multiples of each other (26B-A4B with an int8 cache:
-  2.016), upstream pads the smaller pages to the larger size (twice the memory); `vllm.patch` scales their block size
+  2.016), upstream pads the smaller pages to the larger size (twice the memory); `v0.34.patch` scales their block size
   by the integer ratio and pads only the remainder. Disabling async scheduling (`no-async-scheduling: true`; not
   `async-scheduling: false`, which was ignored) halves the sliding-window reservation (+20k tokens).
 - **RAM of the WSL 2 VM:** 11.6 GiB of pinned (unswappable) memory of 15.5 GiB left ~0.7 GiB; a second container
@@ -1164,7 +1164,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
 - **Overlap the dense layers with the CPU experts** (2026-11-29): Gemma 4's MoE layers also have a dense MLP, which
   vLLM's MoE runner computes on a second stream when it is passed as the layer's shared experts (up to
   `VLLM_SHARED_EXPERTS_STREAM_TOKEN_THRESHOLD`, 256 tokens; in CUDA graphs too). Chat 14.9 instead of 14.2 t/s for
-  26B-A4B (`VLLM_GEMMA4_SHARED_MLP` of `vllm.patch`). Code moved into the MoE layer's custom op runs eagerly: its
+  26B-A4B (`VLLM_GEMMA4_SHARED_MLP` of `v0.34.patch`). Code moved into the MoE layer's custom op runs eagerly: its
   norms needed vLLM's CUDA kernel (above).
 - **The GPU's share of a decode step is bandwidth-bound** (torch profiler, 26B-A4B, 2026-11-30): of a 47.6 ms step
   at a short context, the GPU computed for ~19 ms, 16 ms of which the dense GEMVs at ~105 of 112 GB/s (1.7 GB of
@@ -1174,7 +1174,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   The remaining 4.8 ms per step were host work between the steps (sampling, scheduling): **async scheduling** hides
   it, chat 16.3 instead of 14.9 t/s and 16.0 instead of 14.5 t/s at 16k, but costs 20k tokens of context (two prefill
   chunks reserved per sliding-window layer). The T550 configuration uses it (86016 tokens of context).
-- **Huge pages for the experts in RAM** (2026-12-01, `vllm.patch`): `empty_pinned` mapped the UVA-offloaded weights
+- **Huge pages for the experts in RAM** (2026-12-01, `v0.34.patch`): `empty_pinned` mapped the UVA-offloaded weights
   as a shared mapping (shmem: no transparent huge pages with `shmem_enabled=never`); now private with
   `madvise(MADV_HUGEPAGE)` before `cudaHostRegister`. 9 of the 11.2 GiB of experts on 2 MiB pages, no measurable
   change (the CPU kernel is arithmetic-bound), kept as it costs nothing.
@@ -1215,7 +1215,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   weights and int8 activations (the dp4a kernels), 26B-A4B's vision tower gave a cosine similarity of 0.91 and 35 %
   relative error against FP32 (int8 weights: 0.96-0.99 and 13-20 %; FP16: 0.999 and 1-3 %), as its activations have
   outliers that a block's int8 scale cannot hold.
-- **Bidirectional image attention costs the CUDA-core attention later prompts** (2026-12-03, `vllm.patch`): with
+- **Bidirectional image attention costs the CUDA-core attention later prompts** (2026-12-03, `v0.34.patch`): with
   `use_bidirectional_attention: "vision"` (26B-A4B), vLLM's Triton backend passed a request's image ranges to every
   step, which made the CUDA-core attention hand the sliding-window layers to Triton's kernel for every later prompt
   of a conversation with an image. Dropping the ranges of requests whose query tokens do not overlap an image is
@@ -1225,7 +1225,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   float without I2F (quarter rate on Turing) as `__int_as_float(d + 0x4B400000) - 12582912.0f`, exact below 2^22.
   The kernel: 1.26-1.37 times as fast for Gemma 4's prefill shapes, with the same error against FP32. End to end:
   E4B's prompts 5-8 % faster (741 vs. 682-704 t/s at 4096 tokens, 430 vs. 400-403 at 64k), E2B's 1-3 %.
-- **Gemma 4's MTP drafter only where it drafts on the T550** (2026-12-03, `vllm.patch`): E4B prompts 8-14 % faster
+- **Gemma 4's MTP drafter only where it drafts on the T550** (2026-12-03, `v0.34.patch`): E4B prompts 8-14 % faster
   (4096 tokens: 711-752 vs. 656-660 t/s), E2B's ~7 % at 16k tokens (noisy at 4096 tokens), generation and draft
   acceptance unchanged. 3 drafted tokens for E4B did not start (an assertion on a size of the compiled graph, 69699
   vs. 69698): the `torch.compile` cache of the 2-draft graphs; with its own cache, 3 drafts are faster (2026-12-06, below).
@@ -1411,7 +1411,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
 - **`kv-sharing-fast-prefill` for Gemma 4 E2B/E4B** (2026-12-02, measured on the MX150): the last 20 of E2B's 35
   layers (18 of E4B's 42) read the KV cache of earlier layers and write none, so a prefill needs them only for the
   sampled token; they hold ~68 % of E2B's linear work (double-wide MLPs). llama.cpp prunes those rows
-  (`prune_shared`); vLLM's fast prefill does the same but is off by default and refused with MTP, which `vllm.patch`
+  (`prune_shared`); vLLM's fast prefill does the same but is off by default and refused with MTP, which `v0.34.patch`
   now allows for Gemma 4's Q-only drafter. E2B with MTP 2: prompts 2.4-2.6 times as fast (4096 tokens 642-677
   instead of 240-250 t/s, as fast as llama.cpp), generation, draft acceptance and peak memory unchanged; without MTP,
   retrieval answers identical and mean KLD 2.5e-5. On the T550 (Turing, 2026-12-02): E2B prompts 2.4-2.9 times as
@@ -1422,7 +1422,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   built): it would halve the prefill attention's K/V traffic, but each thread's FP32 output accumulators would double
   from 64 to 128 values, beyond the 128 registers per thread of two 256-thread blocks per SM (one block per SM was
   1.3 times slower, see below). Head size 256 already has 64 rows (8 tokens x 8 query heads per KV head).
-- **Gemma 4's MTP drafter only where it drafts** (2026-12-03, `vllm.patch`, E2B on the MX150): vLLM ran the Q-only
+- **Gemma 4's MTP drafter only where it drafts** (2026-12-03, `v0.34.patch`, E2B on the MX150): vLLM ran the Q-only
   drafter over every prompt chunk, over the chunks that draft nothing only to keep a drafter KV cache in sync that it
   does not have. Skipping those and running the last chunk's pass on the last token alone: prompts 4-11 % faster
   (16k tokens 399-401 vs. 359-361 t/s), identical draft acceptance. Applies wherever vLLM serves Gemma 4 with MTP; the
@@ -1478,7 +1478,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   tokens of context, generation unchanged, prompts of several chunks 6-15 % slower (each chunk copies all experts over
   PCIe). Note that vLLM's startup profiling run happens before the KV cache is allocated, so its layers show a lower
   base.
-- **Free what only a view keeps alive** (2026-12-03, `vllm.patch`, Qwen3.6-35B-A3B on the MX150): in the Gated
+- **Free what only a view keeps alive** (2026-12-03, `v0.34.patch`, Qwen3.6-35B-A3B on the MX150): in the Gated
   DeltaNet layers, q and k normalized in place in the convolution's output and v left there (instead of copies, 16 KB
   per token); in the full-attention layers, v copied out of the q/gate/k/v projection so that the projection (18 KB
   per token) is freed before the attention. Peak -20 MiB at 2176-token chunks, the same speed, mean KLD a third of the
@@ -1575,7 +1575,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
 
 ## vLLM or llama.cpp?
 
-- **vLLM won:** Gemma 4 E4B on the T550 (4 GB, no usable tensor cores) with the CUDA-core kernels of `vllm.patch`
+- **vLLM won:** Gemma 4 E4B on the T550 (4 GB, no usable tensor cores) with the CUDA-core kernels of `v0.34.patch`
   (chat +23 %, prompt processing 2.7x with the fast prefill of the KV-shared layers, the same context), Gemma 4 E2B
   there (chat +23 %, prompt processing 2.3-2.8x, the same context), Gemma 4 26B-A4B with its experts in RAM on the T550 (CPU
   experts for decode, async scheduling: chat 16.3-17.0 vs. 6.2-7.9 t/s; prompt processing 4x; 86k vs. 74k tokens),
@@ -1604,7 +1604,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   CPU), but OpenVINO generates ~10 % faster (9.4-9.8 vs. 8.7 t/s). All with the models' full contexts.
   Qwen4-35B-A3B (chat 8.3 t/s, prompts 243 t/s at 4k) was not compared there.
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
-  the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `vllm.patch`),
+  the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `v0.34.patch`),
   page padding of sliding-window models, and the MTP drafter not fitting.
   llama.cpp also starts in ~15 s and unloads when idle; vLLM holds its VRAM and starts in 1.5-7 min.
 - **Embeddings on the CPU (Threadripper 3970X):** vLLM was 2x faster than llama.cpp for EmbeddingGemma 2 and 1.5x for

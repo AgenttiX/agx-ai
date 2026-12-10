@@ -54,7 +54,7 @@ services:
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
       # For layers that the dp4a kernel does not take (none in these configurations, whose lm_heads are int4): Marlin
       # needs tensor cores, so the exllama (GPTQ) kernel, with its dequantization scratch limited by the column chunking
-      # of ../vllm/vllm.patch.
+      # of ../vllm/v0.34.patch.
       VLLM_DISABLED_KERNELS: MarlinLinearKernel
       VLLM_EXLLAMA_MAX_SCRATCH_MB: "128"
       VLLM_EXLLAMA_ROW_CHUNK: "50"

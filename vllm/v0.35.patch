@@ -34,7 +34,7 @@ diff -ruN a/envs.py b/envs.py
          if "VLLM_DISABLED_KERNELS" not in os.environ
          else os.environ["VLLM_DISABLED_KERNELS"].split(",")
      ),
-+    # agx-ai patch: the kernel switches of vllm.patch, registered here so that they are part of the torch.compile
++    # agx-ai patch: the kernel switches of v0.34.patch, registered here so that they are part of the torch.compile
 +    # cache key (compile_factors()): a graph compiled for one kernel references that kernel's parameters (e.g.
 +    # exllama's qzeros), and was otherwise reused after switching to another one ("KeyError: 'qzeros'").
 +    "VLLM_DP4A_W4A8": lambda: os.getenv("VLLM_DP4A_W4A8", "0"),

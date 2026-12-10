@@ -20,7 +20,7 @@ max-model-len: 262144
 kv-cache-memory-bytes: 3500000000
 gpu-memory-utilization: 0.8
 # Routed experts in pinned RAM, read by the GPU over PCIe 4.0 for every step (UVA; the GPU reads only the experts that
-# the tokens of the step select). The re-offloading of the repacked experts needs ../vllm/vllm.patch. 2.7 GiB in RAM
+# the tokens of the step select). The re-offloading of the repacked experts needs ../vllm/v0.35.patch. 2.7 GiB in RAM
 # (KV for 327k tokens) gave 109 t/s in chats and 177 t/s in code edits, 2.0 GiB 128 and 196 t/s, 1.7 GiB 132 and
 # 212 t/s; 1.7 GiB leaves the peak at that of the other configurations.
 offload-backend: uva

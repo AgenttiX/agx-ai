@@ -142,7 +142,7 @@ The results are also closer to the exact product (relative error 2e-4 instead of
 
 | Change | VRAM |
 |---|---|
-| The KV cache of the 5 global layers was padded to twice its size (the fix of [`../vllm/vllm.patch`](../vllm/vllm.patch)) | 86391 instead of 47104 tokens in the same 1.28 GB |
+| The KV cache of the 5 global layers was padded to twice its size (the fix of [`../vllm/v0.34.patch`](../vllm/v0.34.patch)) | 86391 instead of 47104 tokens in the same 1.28 GB |
 | Embedding in pinned RAM (`cpu-offload-params: [embed_tokens]`), there in FP16 instead of int4 | -0.37 GiB |
 | Drafter in int4 ([`quantize_gemma4_assistant.py`](../agx_ai/vllm/quantize_gemma4_assistant.py)), without its own embedding | -0.6 GiB |
 | Its lm_head for the 28928 most frequent tokens ([`draft_vocab.py`](../agx_ai/vllm/draft_vocab.py)): exllama's scratch buffer for 262144 | -0.5 GiB at the peak |
@@ -235,8 +235,8 @@ The configurations of [`../vllm-rtx3090`](../vllm-rtx3090), [`../vllm-rtx3070`](
 |---|---|---|
 | `hf-overrides` with `max_position_embeddings` = the context (from Gemma 4 31B on the RTX 3090) | The rotary embedding caches are no longer allocated for 262144 positions: 0.33 GiB more for the KV cache with Gemma (two caches, head sizes 256 and 512), 0.11 GiB with Qwen | yes: Gemma 34816 -> 47104 tokens of context, Qwen 30720 -> 33792, at the same peak VRAM |
 | More split-KV segments in decoding (`VLLM_TRITON_ATTN_NUM_PAR_SOFTMAX_SEGMENTS`, default 16) | See below; the image's own comment suggests 64-128 for gfx906 | yes, 128 |
-| Split-KV kernel for the verification batches of speculative decoding (the Triton fix of [`../vllm/vllm.patch`](../vllm/vllm.patch)) | Already in this image (vLLM 0.30 with the gfx906 fork's changes) for the int8 cache | - |
-| Larger query blocks in prefill (the sm_86 tuning of [`../vllm/vllm.patch`](../vllm/vllm.patch)), tuned for gfx906 | See below: faster in isolation, but not in the server | no |
+| Split-KV kernel for the verification batches of speculative decoding (the Triton fix of [`../vllm/v0.34.patch`](../vllm/v0.34.patch)) | Already in this image (vLLM 0.30 with the gfx906 fork's changes) for the int8 cache | - |
+| Larger query blocks in prefill (the sm_86 tuning of [`../vllm/v0.34.patch`](../vllm/v0.34.patch)), tuned for gfx906 | See below: faster in isolation, but not in the server | no |
 | `int4_per_token_head` KV cache (from Gemma 4 31B on the RTX 3090) | Gemma fits 81920 tokens of context, but its kernels are 2-3 times as slow on gfx906 | no |
 | Gemma's MTP drafter, Gemma's int8 embedding | Do not fit in 16 GB | no |
 
@@ -502,7 +502,7 @@ DiffusionGemma runs on this GPU with the llama.cpp of a draft pull request, with
 18.1 GiB) with 262144 tokens of context: 7.2 GiB of the routed experts are in pinned RAM, which the GPU reads over
 PCIe 3.0 (UVA, `offload-backend: uva`), and the model takes 10.9 GiB of VRAM. Images and videos run with the vision
 tower on the CPU: `cpu-vision.patch` now builds it for the MoE model too (`_build_visual` in `qwen3_5.py`, as in
-`../vllm/vllm.patch`). Results (`bench_http.py`, without MTP):
+`../vllm/v0.34.patch`). Results (`bench_http.py`, without MTP):
 
 | Test | Result |
 |---|---|

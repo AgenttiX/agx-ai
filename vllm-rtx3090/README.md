@@ -125,7 +125,7 @@ The first start compiles kernels for a few minutes; later starts take 1.5-2 min 
 volume). The Flash-Next runtime takes ~7 min to start, as it loads 125 GB and copies 56 GiB of experts into its RAM
 arena.
 
-## The Triton attention fix (in ../vllm/vllm.patch)
+## The Triton attention fix (in ../vllm/v0.34.patch)
 
 On Ampere, vLLM supports quantized KV caches only with its Triton attention: FlashAttention 2 supports none, the
 Triton backend's FP8 cache needs sm_89+, and FlashInfer's FP8 cache works but allows no full CUDA graphs with
@@ -218,7 +218,7 @@ projections, BF16 tied embedding, 3.1 GB) next to the int4 target of
 - The v1 model runner (`VLLM_USE_V2_MODEL_RUNNER=0`) refuses it: `Speculative Decoding with draft models or parallel
   drafting does not support M-RoPE yet`.
 
-The fix of the first point is not in [`../vllm/vllm.patch`](../vllm/vllm.patch), as it does not make the draft
+The fix of the first point is not in [`../vllm/v0.34.patch`](../vllm/v0.34.patch), as it does not make the draft
 usable. On this GPU, the draft would also have to beat the MTP head and the DFlash2 drafter of
 [`../vllm-rtx3090-hyperqwen`](../vllm-rtx3090-hyperqwen) (136 t/s in chat), which cost the target almost nothing,
 while the 4B draft costs ~20 % of a target step per drafted token (see
@@ -358,7 +358,7 @@ the author's [v0.1.0 release image](https://github.com/DominikBucko/qwen38-flash
 input, the vision tower running on the CPU so that it takes no VRAM and does not slow down text. A 1280x960 image takes
 ~8 s until the first token, a 30-s video ~35 s (~6000 tokens). With the vision tower on the GPU, the first image ran
 out of GPU memory. None of the fixes of
-[`../vllm/vllm.patch`](../vllm/vllm.patch) would help this model: its sparse attention has its own split-K kernels, it
+[`../vllm/v0.34.patch`](../vllm/v0.34.patch) would help this model: its sparse attention has its own split-K kernels, it
 does not use the Qwen3.5/3.8 model code, and its decode is bound by the CPU. The settings are in the `environment` of
 the service in [`../vllm-rtx3090-flash-next/docker-compose.yml`](../vllm-rtx3090-flash-next/docker-compose.yml).
 
@@ -558,7 +558,7 @@ Ideas not tried yet:
   gives each request a fresh one), but skipping it would mean patching the per-group bookkeeping of the offloading
   connector's scheduler and worker. Stock vLLM's implementation of the model, which has no such group, offloads
   fine (see [`../vllm-rtx3070`](../vllm-rtx3070/README.md#qwen38-flash-next)). The startup check also rejects KV
-  connectors with `expandable_segments`, as in [`../vllm/vllm.patch`](../vllm/vllm.patch). Without offloading, the
+  connectors with `expandable_segments`, as in [`../vllm/v0.34.patch`](../vllm/v0.34.patch). Without offloading, the
   GPU prefix cache of ~287k tokens still serves a returning conversation as long as other prompts have not evicted it.
 - **MTP 1** (with `VLLM_PREFIX_CACHE_RETENTION_INTERVAL=0`, as the runtime only accepts multiples of 3200 tokens,
   which fit the block size of MTP 3 only): slower, chat 24.0 t/s and 23.1 / 26.2 t/s at 6.4k / 32k tokens of context,
@@ -683,7 +683,7 @@ configuration uses 3, with CUDA graphs for up to 16 tokens (4 sequences of 4 tok
 ### Images and videos (2026-11-22)
 
 Both configurations take images and videos with the vision tower on the CPU (`QWEN38_VISION_DEVICE=cpu`, FP32, 16
-threads), which takes no VRAM. `../vllm/vllm.patch` builds the CPU tower of Qwen3.8-Flash-Next for Qwen3.5/3.6/3.8 too
+threads), which takes no VRAM. `../vllm/v0.34.patch` builds the CPU tower of Qwen3.8-Flash-Next for Qwen3.5/3.6/3.8 too
 (`qwen3_5.py`). With vision, the 98304-token configuration is as fast as without (chat 216 t/s, edit 362 t/s,
 96804-token prompt 4593 t/s), peak 21110 MiB. A 1280x960 image (991 tokens) takes 7.6-8.5 s until the first token,
 a 20-s 640x360 video (a red square moving to the right, "ALPHA" and then "OMEGA"; 4608 tokens) 32-33 s; both answers
@@ -694,7 +694,7 @@ were correct (greedy, without thinking).
 [`config-phai-a1-35b-1m-262k.yaml`](config-phai-a1-35b-1m-262k.yaml) keeps part of the routed experts in pinned RAM,
 which the GPU reads over PCIe 4.0 for every step (UVA, `offload-backend: uva`, `cpu-offload-params: [experts]`), so
 that a 3.5 GB KV cache fits (287011 tokens; 262144 plus the margin of the recurrent states). The repacked experts are
-offloaded again after loading only with the fix in `../vllm/vllm.patch` (without it, they all stayed on the GPU and
+offloaded again after loading only with the fix in `../vllm/v0.34.patch` (without it, they all stayed on the GPU and
 the KV cache did not fit). The experts in RAM are read for every verification step of MTP, so the speed depends on
 how much is in RAM (chat / depth 6.4k / depth 36.5k / edit, t/s):
 

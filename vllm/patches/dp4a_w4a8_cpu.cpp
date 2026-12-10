@@ -565,7 +565,7 @@ struct Stats {
 Stats g_stats;
 
 const uint8_t* host_pointer(const torch::Tensor& t) {
-  // Pageable host memory (past VLLM_UVA_PIN_MAX_GB, offloader/uva.py of vllm.patch): a plain CPU tensor
+  // Pageable host memory (past VLLM_UVA_PIN_MAX_GB, offloader/uva.py of v0.34.patch): a plain CPU tensor
   if (t.is_cpu()) return static_cast<const uint8_t*>(t.data_ptr());
   const void* p = t.data_ptr();
   auto it = g_host_ptr.find(p);
@@ -1085,7 +1085,7 @@ int64_t w4a8_cpu_moe_threads() { return pool().threads(); }
 int64_t w4a8_cpu_moe_max_tokens() { return g_max_tokens; }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The QSA decode attention of Qwen4Exp on the CPU, for a KV cache in pinned host memory (kv_cache_host of vllm.patch).
+// The QSA decode attention of Qwen4Exp on the CPU, for a KV cache in pinned host memory (kv_cache_host of v0.34.patch).
 //
 // With the cache in RAM, a decode step's QSA layer reads it over PCIe (~3 GB/s on the T480's PCIe 3.0 x4): the
 // indexer's compressed keys (256 bytes per 4 tokens, ~6.4 MB per layer at 100k tokens) and the 2048 selected tokens'

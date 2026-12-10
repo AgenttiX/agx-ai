@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 r"""Convert processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4, group 128) to group 32 for the dp4a kernels.
 
-The dp4a kernels of ../../vllm/vllm.patch (`VLLM_DP4A_W4A8=1`, for GPUs without usable tensor cores, e.g. Pascal)
+The dp4a kernels of ../../vllm/v0.34.patch (`VLLM_DP4A_W4A8=1`, for GPUs without usable tensor cores, e.g. Pascal)
 take symmetric int4 weights with one scale per 32 values. The GPTQ checkpoint is symmetric int4 with one scale per
 128 values and static activation order (contiguous groups, no g_idx), so each scale is repeated for the four groups of
 32 values it covers: the integer values and therefore the weights are exactly the same (lossless). Only the scales are
@@ -11,7 +11,7 @@ The checkpoint keeps the lm_head, the token embedding and the hyper-connection p
 here to int4 with group size 32 (round-to-nearest with the scale of least squared error per group, as in
 quantize_qwen35_moe_dp4a.py), so that the lm_head takes 0.27 instead of 0.95 GiB on the GPU, the hyper-connections
 0.18 instead of 0.65 GiB, and the embedding 0.27 GiB of pinned RAM. vLLM's Qwen4Exp creates the hyper-connection
-projections without a quantization config; ../../vllm/vllm.patch passes it to them.
+projections without a quantization config; ../../vllm/v0.34.patch passes it to them.
 
 The n-gram (PLE) table of the first shard (41 GB in BF16) is converted to FP16 in place (the same size, so only the
 dtypes in the header change), as vLLM reads its rows from the file (`engram-config: {"disk_offload": true}`) and

@@ -1,6 +1,6 @@
 # vllm serve --config for Qwen3.8-27B on the RTX 3090 of agx-z2e. Benchmarks: README.md
 # GPTQ int4 (group size 128) with int4 embedding and lm_head, 13.1 GiB on the GPU without the vision tower. The
-# quantized embedding needs ../vllm/vllm.patch. The mtp-int8 revision has the MTP head in int8 (0.4 GiB).
+# quantized embedding needs ../vllm/v0.35.patch. The mtp-int8 revision has the MTP head in int8 (0.4 GiB).
 model: JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB
 revision: mtp-int8
 served-model-name: Qwen/Qwen3.8-27B
@@ -15,7 +15,7 @@ kv-cache-memory-bytes: 6400000000
 gpu-memory-utilization: 0.8
 # int8 with a scale per token and head (the format closest to llama.cpp's q8_0) fits twice the context of BF16. It is
 # read by the pth-flash-attn kernel of ../vllm (CUSTOM, from HyperQwen, see ../vllm-rtx3090-hyperqwen/README.md),
-# which is faster at long contexts than the Triton attention with the split-KV fix of ../vllm/vllm.patch (100k tokens
+# which is faster at long contexts than the Triton attention with the split-KV fix of ../vllm/v0.35.patch (100k tokens
 # of context: 66-69 instead of 41 t/s). FlashAttention 2 supports no quantized KV cache, and the FP8 cache of
 # FlashInfer allows no full CUDA graphs with MTP (chat 51 instead of 81 t/s).
 kv-cache-dtype: int8_per_token_head

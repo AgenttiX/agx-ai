@@ -5,7 +5,7 @@ on:
     paths:
       - "vllm/Dockerfile"
       - "vllm/Dockerfile.dockerignore"
-      - "vllm/vllm.patch"
+      - "vllm/v0.34.patch"
       - "vllm/patches/**"
       - "agx_ai/vllm/patches/*.py"
       - "agx_ai/vllm/repack_gemma4_qat.py"

@@ -17,7 +17,7 @@ guesswork. The worked example is `vllm-rtx3090-qwen4` ([README](../../../vllm-rt
    chunk size). Read its README and [`vllm/OPTIMIZATIONS.md`](../../../vllm/OPTIMIZATIONS.md), especially "Decode
    kernels of a small batch", "CUDA graphs and compilation" and "Speculative decoding": do not redo what is settled.
 3. Find where the model's code lives: the image's own patch (e.g. `qwen4.patch`, applied to a pinned base image), or
-   the generic image's `vllm/vllm.patch` with new Python modules in `agx_ai/vllm/patches/` and CUDA/C++ in
+   the generic image's `vllm/v0.34.patch` with new Python modules in `agx_ai/vllm/patches/` and CUDA/C++ in
    `vllm/patches/`. Copy the model's source out of the image to read it
    (`docker run --rm --entrypoint sh -v $PWD/src:/out IMAGE -c "cp -r .../vllm/models/<model> /out"`).
 4. Check whether the model is torch.compiled (`compilation_config` `mode` in the startup log): with `NONE` (eager +

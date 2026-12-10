@@ -1,4 +1,4 @@
-# vLLM v0.34.0 (CUDA 13.0) with the fixes of vllm.patch (see README.md):
+# vLLM v0.34.0 (CUDA 13.0) with the fixes of v0.34.patch (see README.md):
 # - Qwen3.5/3.8 passes its quantization config to the token embedding, so that checkpoints with a quantized embedding
 #   load, e.g. JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB for a single 16 GB GPU,
 # - the native CPU KV offloading is allowed with PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True,
@@ -27,10 +27,10 @@ ARG VERSION=v0.34.0
 FROM vllm/vllm-openai:${VERSION}
 ARG PYTHON=3.12
 ARG CUDA=13-0
-ARG PATCH=vllm.patch
+ARG PATCH=v0.34.patch
 
 # nvdisasm (4.9 MB), which the image lacks: cuobjdump -sass needs it, for reading the machine code of the kernels of
-# vllm.patch that are compiled on first use.
+# v0.34.patch that are compiled on first use.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends cuda-nvdisasm-${CUDA} \
     && rm -rf /var/lib/apt/lists/*

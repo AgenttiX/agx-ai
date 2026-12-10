@@ -77,12 +77,12 @@ RUN python3 -m build --wheel --no-isolation --outdir /dist . \
     && ls -l /dist/vllm-*.whl
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The devel image, as the kernels of vllm.patch (dp4a, CUDA-core attention) are compiled with nvcc on first use.
+# The devel image, as the kernels of v0.34.patch (dp4a, CUDA-core attention) are compiled with nvcc on first use.
 FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04
 
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cu126
 
-# (The devel image has gcc for Triton's launchers and the C++ kernels of vllm.patch.)
+# (The devel image has gcc for Triton's launchers and the C++ kernels of v0.34.patch.)
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl patch python3 python3-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -117,7 +117,7 @@ COPY ${SRC}/attn_i8.py vllm/patches/attn_i8.cu ${SRC}/qsa_cc.py vllm/patches/qsa
 COPY ${SRC}/gdn_rec.py vllm/patches/gdn_rec.cu ${SRC}/gdn_state_cache.py ${VLLM}/model_executor/layers/mamba/ops/
 COPY ${SRC}/cpu_vision.py ${VLLM}/models/qwen4_exp/nvidia/
 COPY ${SRC}/cpu_vision_gemma4.py ${VLLM}/model_executor/models/gemma4_cpu_vision.py
-COPY vllm/vllm.patch /tmp/vllm.patch
+COPY vllm/v0.34.patch /tmp/vllm.patch
 RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \
     && rm /tmp/vllm.patch
 COPY --chmod=755 agx_ai/vllm/repack_gemma4_qat.py agx_ai/vllm/quantize_gemma4_ct_embedding.py /usr/local/bin/

@@ -121,7 +121,7 @@
 +    # agx-ai: the data pointers of the UVA-offloaded parameters: replace_parameter keeps the parameter object (and its
 +    # _vllm_is_uva_offloaded marker) and rebinds its data to a new device tensor when the shape changes (e.g. the
 +    # Marlin repack of compressed-tensors MoE weights), so the marker alone cannot tell whether the data is still in
-+    # host memory (from ../../vllm/vllm.patch).
++    # host memory (from ../../vllm/v0.34.patch).
 +    uva_offloaded_parameters: dict[str, int] = {}
  
      # Store which parameters are on CPU and move them to the GPU
@@ -2121,7 +2121,7 @@
 +    Qwen4-35B-A3B to 64 GiB of locked RAM. On CUDA, tensors of 1 MiB or more
 +    are instead backed by their own private anonymous memory mapping,
 +    registered with cudaHostRegister and unregistered before the mapping is
-+    released with the tensor (from ../../vllm/vllm.patch).
++    released with the tensor (from ../../vllm/v0.34.patch).
 +    """
 +    from vllm.platforms import current_platform
 +

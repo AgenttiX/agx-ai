@@ -29,7 +29,7 @@ desktop.
 
 ## Summary (2026-12-05; Qwen4-35B-A3B 2026-12-08)
 
-vLLM v0.34.0 with [`../vllm/vllm.patch`](../vllm/vllm.patch) and
+vLLM v0.34.0 with [`../vllm/v0.34.patch`](../vllm/v0.34.patch) and
 [`../vllm-intel/vllm-intel.patch`](../vllm-intel/vllm-intel.patch) (Qwen4: the qwen4 tag, a vLLM 0.35 nightly with
 [`vllm-intel-qwen4.patch`](../vllm-intel/vllm-intel-qwen4.patch) and a BF16 KV cache), int8 KV cache, eager mode (no XPU graphs on this
 GPU), no speculative decoding. tg = generation, pp = prompt processing; "chat" = the chat test of

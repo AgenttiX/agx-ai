@@ -59,7 +59,7 @@ diff -ruN a/envs.py b/envs.py
          if "VLLM_DISABLED_KERNELS" not in os.environ
          else os.environ["VLLM_DISABLED_KERNELS"].split(",")
      ),
-+    # agx-ai patch: the kernel switches of vllm.patch, registered here so that they are part of the torch.compile
++    # agx-ai patch: the kernel switches of v0.34.patch, registered here so that they are part of the torch.compile
 +    # cache key (compile_factors()): a graph compiled for one kernel references that kernel's parameters (e.g.
 +    # exllama's qzeros), and was otherwise reused after switching to another one ("KeyError: 'qzeros'").
 +    "VLLM_DP4A_W4A8": lambda: os.getenv("VLLM_DP4A_W4A8", "0"),
@@ -2256,7 +2256,7 @@ diff -ruN a/models/qwen4_exp/nvidia/ops/qsa.py b/models/qwen4_exp/nvidia/ops/qsa
 +except ImportError:
 +    agx_qsa_cc = None
 +
-+# The KV cache in pinned host memory (additional-config kv_cache_host, vllm.patch): a prefill chunk's queries each read
++# The KV cache in pinned host memory (additional-config kv_cache_host, v0.34.patch): a prefill chunk's queries each read
 +# their selected keys and values over PCIe in small scattered loads (Qwen4-35B-A3B on the MX150, PCIe 3.0 x4: ~1.35 s
 +# per layer for 1024 queries, against 0.38 s from VRAM), so the pages of the batch's requests are first copied to the
 +# GPU in one gather (3.1 GB/s: ~10 ms per layer at 32k tokens) and the kernel reads them there. Limit of that

@@ -2,7 +2,7 @@
 # its MoE experts in RAM. Benchmarks: README.md#qwen4-35b-a3b
 #
 # vLLM v0.34.0 runs Qwen4-35B-A3B as Qwen4Exp (Qwen3.8-Flash-Next), which has the same architecture with other sizes;
-# ../vllm/vllm.patch makes its QSA attention, indexer and hyper-connections work in FP16 on Pascal (README.md).
+# ../vllm/v0.34.patch makes its QSA attention, indexer and hyper-connections work in FP16 on Pascal (README.md).
 # The experts (17 GiB) are in pinned RAM with the dp4a MoE kernels, as for Qwen3.6: decode computes the 8 selected
 # experts of each layer on the CPU (VLLM_DP4A_CPU_MOE=1), prefill copies all experts of a layer to the GPU.
 #
@@ -25,12 +25,12 @@ engram-config: {"disk_offload": true}
 # 1.32 GiB of weights on the GPU (the attention, Gated DeltaNet and hyper-connection projections, the shared experts,
 # the routers, the indexer and the int4 lm_head), 0.25 GiB more than Qwen3.6, which leaves little for the KV cache on
 # the GPU: ~12 KB per token (FP8 attention cache and the indexer's FP16 keys), ~100 MB for the Gated DeltaNet states.
-# So the KV cache is in pinned RAM, read and written by the GPU over PCIe (kv_cache_host of ../vllm/vllm.patch): QSA
+# So the KV cache is in pinned RAM, read and written by the GPU over PCIe (kv_cache_host of ../vllm/v0.34.patch): QSA
 # reads only the selected keys, and the indexer the compressed ones (README.md#context-in-ram-2026-12-06). 1.7 GB hold
 # ~144k tokens; 131072 with a 129.5k-token prompt peaked at 1800 MiB (the same as 32k: the VRAM no longer depends on
 # the context). With only the KV cache in RAM, generation was 17-20 % slower than with it on the GPU (215 MB: 8673
 # tokens, max-model-len 8192, chat 10.9 t/s), as each step moved the Gated DeltaNet states over PCIe; the GPU now
-# keeps a copy of the running request's states (gdn_state_cache of ../vllm/vllm.patch, +30 MiB; additional-config
+# keeps a copy of the running request's states (gdn_state_cache of ../vllm/v0.34.patch, +30 MiB; additional-config
 # "gdn_state_cache": false turns it off), which wins that back: chat 10.6-11.0 t/s instead of 8.6-9.1
 # (README.md#the-gated-deltanet-states-on-the-gpu-2026-12-06). (max_position_embeddings in hf-overrides as
 # max-model-len; the model takes 1048576.)
