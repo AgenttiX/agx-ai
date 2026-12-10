@@ -963,7 +963,9 @@ No errors were logged.
 
 Qwen updated the MTP weights of Qwen4-35B-A3B on 2026-12-07 ("to improve generation speed; the main model weights
 remain unchanged"), and Unsloth replaced the first shard of each quant with the new MTP layer (`blk.40`) the same day.
-The Hugging Face cache now has both snapshots (`85a51187...` old, `252c8a4e...` new); `hf =` loads the newest.
+The snapshots are `85a51187...` (old) and `252c8a4e...` (new); `hf =` loads the newest. The presets take the mmproj from
+`3260a77d...` (2026-12-09), which has the same GGUFs and adds only DFlash drafters. If Unsloth updates the repository
+again, update the snapshot in their `mmproj` paths.
 Measured on test servers, one run each, **with light desktop use** (a video call during all runs; a realistic
 estimate of everyday use, a few % below a free GPU), generation in t/s (draft acceptance):
 
