@@ -166,6 +166,7 @@
         "language": "en",
         "hookRecords": false,
         "hookReasons": false,
+        "openAtStart": false,
         "theme": "auto",
         "background": "solid",
         "layout": "you-bottom"
