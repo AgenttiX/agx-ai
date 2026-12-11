@@ -44,7 +44,8 @@ Environment=VLLM_USE_BREAKABLE_CUDAGRAPH=0
 # The cache of whole routed experts in memory (of 18.4 GB on the SSD): with 4 GB, 88 % of the experts of a step are
 # in it (README.md). 4.3 GB since the two-stage lm_head (2026-12-08) left ~200 MB: 1.32 GiB of `MemAvailable` left at
 # the end of a 31k-token prompt (1.33 GiB with 4 GB before).
-Environment=FRAME_QWEN4_EXPERT_CACHE_MB=4300
+# 5 GB since 2026-12-11: fewer reads, and less quality lost to skipped experts (README.md).
+Environment=FRAME_QWEN4_EXPERT_CACHE_MB=5000
 # The next layer's router applied to each layer's input, and its 8 most likely experts read ahead: the wait for the
 # SSD per layer 1.5 -> 0.65 ms.
 Environment=FRAME_QWEN4_PREFETCH_K=8
@@ -52,7 +53,10 @@ Environment=FRAME_QWEN4_PREFETCH_K=8
 # weights scaled to the same sum), so that they are not read: 0.38 instead of 1.7-1.85 reads per layer, 180-203 ->
 # 149-156 ms per token; retrieval 82/88 with a KL divergence of 0.020 (4 flips), within the noise floor (0.061, 12).
 # 0.1: 166-174 ms; 0.2: 147-152 ms (README.md, 2026-12-08). Lossy; 0: off.
-Environment=FRAME_QWEN4_SKIP_WEIGHT=0.15
+# 0.05 since 2026-12-11 (with the decoding ops of decode.py): replaying a reference text through decoding steps showed
+# that 0.15 cost much more than the retrieval test did (mean KL divergence 0.23 instead of 0.06 between equal builds,
+# the reference's NLL 0.39 instead of 0.20); 0.05 is within that noise (0.060) at 123 ms per token, 0.1 113 ms (0.094).
+Environment=FRAME_QWEN4_SKIP_WEIGHT=0.05
 # No swap (zram) for the container: the kernel drops page cache instead of compressing the weights.
 PodmanArgs=--memory=14g --memory-swap=14g
 # Not "localhost" for clients on the Frame itself: Podman's port forwarding (pasta) resets connections to ::1.

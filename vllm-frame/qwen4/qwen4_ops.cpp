@@ -8,6 +8,7 @@
 #include <sys/mman.h>
 #include <torch/all.h>
 #include <torch/library.h>
+#include <omp.h>
 #include <kai/ukernels/matmul/matmul_clamp_f32_qai8dxp_qsi4c32p/kai_matmul_clamp_f32_qai8dxp1x8_qsi4c32p8x8_1x8x32_neon_dotprod.h>
 #include <kai/ukernels/matmul/matmul_clamp_f32_qai8dxp_qsi4c32p/kai_matmul_clamp_f32_qai8dxp4x8_qsi4c32p8x8_4x8x32_neon_i8mm.h>
 #include <kai/ukernels/matmul/pack/kai_lhs_quant_pack_qai8dxp_f32.h>
@@ -1888,6 +1889,7 @@ at::Tensor gemv_bf16(const at::Tensor& x, const at::Tensor& weight) {
   return y.view(shape).to(x.scalar_type());
 }
 
+#include "decode_step.h"
 
 }  // namespace
 
@@ -1920,6 +1922,20 @@ TORCH_LIBRARY(frame_qwen4, m) {
   m.def(
       "gdn_prefill(Tensor query, Tensor key, Tensor value, Tensor g, Tensor beta, Tensor cu_seqlens, Tensor(a!) state, "
       "bool l2norm) -> Tensor");
+  m.def(
+      "decode_register_layer(int layer, Tensor[] hc, Tensor[] gdn, Tensor[] attn, Tensor[] moe, int gate_up_bytes, "
+      "int intermediate, int top_k) -> ()");
+  m.def("decode_layers(Tensor(a!) hyper, int first, int[] slots) -> ()");
+  m.def(
+      "decode_attn_input(Tensor hyper, int layer, Tensor positions, Tensor cos_sin, float eps) -> (Tensor, Tensor, "
+      "Tensor, Tensor, Tensor)");
+  m.def("decode_attn_output(Tensor(a!) hyper, Tensor attn, Tensor gate, int layer) -> ()");
+  m.def(
+      "decode_ple(Tensor(a!) hyper, Tensor embeddings, Tensor kv, Tensor norm_key, Tensor norm_query, Tensor "
+      "norm_conv, Tensor conv, Tensor(b!) state, float eps) -> Tensor");
+  m.def("decode_mixer(Tensor hyper, Tensor[] hc) -> Tensor");
+  m.def("decode_rollback(int keep) -> ()", &decode_rollback);
+  m.def("decode_stats() -> float[]", &decode_stats);
   m.def("read_rows(int fd, Tensor offsets, int row_bytes) -> Tensor");
 }
 
@@ -1935,4 +1951,10 @@ TORCH_LIBRARY_IMPL(frame_qwen4, CPU, m) {
   m.impl("qsa_select", &qsa_select);
   m.impl("qsa_prepare", &qsa_prepare);
   m.impl("read_rows", &read_rows);
+  m.impl("decode_register_layer", &decode_register_layer);
+  m.impl("decode_layers", &decode_layers);
+  m.impl("decode_attn_input", &decode_attn_input);
+  m.impl("decode_attn_output", &decode_attn_output);
+  m.impl("decode_ple", &decode_ple);
+  m.impl("decode_mixer", &decode_mixer);
 }

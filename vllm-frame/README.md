@@ -2084,6 +2084,58 @@ did not show:
 - v0.35.0 splits the last span of the CPU attention between the threads (vLLM's pull request 66855); the extension of
   [cpu_attn_quant](cpu_attn_quant/README.md) is built from the same source, so it has this too.
 
+## Qwen4-35B-A3B: decoding steps without the compiled graph (2026-12-11)
+
+**Profile.** A wall-clock trace of the decoding steps (each custom op and the gaps between them, no drafts) put
+~46 of 130 ms per token in the compiled graph *between* the large ops. torch.compile ran a layer as ~20 small
+operations, each its own OpenMP parallel region with conversions, for very little data (e.g. 193 us per layer for the
+shared expert's two small GEMVs and a residual add). The 30 Gated DeltaNet layers took 1.36 ms each, the largest item,
+of which vLLM's recurrent kernel 0.18 ms (it walks the 64 KB float32 state of a head twice for every 8 columns).
+
+**The decoding ops** ([qwen4/decode_step.h](qwen4/decode_step.h),
+[decode.py](../agx_ai/vllm/frame/qwen4/decode.py)): for steps of one request with up to 8 tokens (decoding and
+verification steps), the model bypasses the compiled graph. A run of Gated DeltaNet layers is one op, each layer one
+parallel region whose stages (hyper-connection, projections, convolution, recurrence, gated norm, MoE with the shared
+and routed experts) take blocks from a counter between spinning barriers. The attention layers keep qsa.py's ops between
+two such ops, the PLE layer has one. The weights are registered once. Verification steps keep their recurrent
+states and inputs, and `decode_rollback` recomputes the accepted tokens.
+
+- **Exactness:** layer by layer from the same input, the convolution states are bit-identical, and the outputs differ
+  at the BF16 rounding of the hyper-connection streams, except at exact ties of the router's 8th and 9th logits
+  (BF16). The recurrent states differ by ~1e-3: vLLM's kernel computes beta = 1 / (1 + exp(-b)) in BF16 (`std::exp` of
+  a `c10::BFloat16` returns one, and `1 + ...` and `1 / ...` stay BF16). With that rounding imitated, it matches a
+  float64 reference to 4e-8; this path keeps beta in float32. The rollback restores the first layer exactly; later
+  layers differ only through the rounding of 1 vs several query rows in the existing QSA op. Without drafts, greedy
+  outputs are identical from run to run (the compiled path summed the experts in the order their reads completed).
+- **The quality of skipped experts, measured properly.** `bench_http`-style retrieval answers are short. Replaying
+  2100 tokens of 7 greedy reference answers (old code, nothing skipped) through decoding steps
+  (`--enable-trace-replay`, `/inference/v1/generate` with `trace_decode_token_ids`, top-20 log-probabilities):
+
+| Configuration | ms per token | Mean KL | Top token changed | NLL of the reference |
+|---|---|---|---|---|
+| Old code, nothing skipped, again (noise floor) | 158.6 | 0.059 | 5.8 % | 0.197 |
+| Old code, skip 0.15, 4.3 GB (production until now) | 137.5 | 0.234 | 11.3 % | 0.386 |
+| New ops, nothing skipped, 4.3 GB | 127.0 | 0.061 | 6.0 % | 0.200 |
+| New ops, nothing skipped, 5 GB | 125.9 | 0.062 | 6.0 % | 0.202 |
+| New ops, nothing skipped, 5 GB, 12 read ahead | 129.8 | 0.061 | 6.0 % | 0.200 |
+| **New ops, skip 0.05, 5 GB (now)** | **122.7** | **0.060** | **5.5 %** | **0.198** |
+| New ops, skip 0.1, 5 GB | 112.9 | 0.094 | 7.8 % | 0.244 |
+| New ops, skip 0.15, 5 GB | 103.1 | 0.192 | 10.6 % | 0.361 |
+| New ops, skip 0.15, 4 read ahead, 4.3 GB | 110.1 | 0.281 | 13.1 % | 0.460 |
+
+  The skipping at 0.15 (2026-12-09) cost 4 times the noise floor's KL divergence and doubled the NLL of the reference
+  text, which the retrieval test (within its noise) had not shown. Now 0.05 with a 5 GB cache
+  ([vllm-qwen4.container](vllm-qwen4.container)): 11 % faster than production was, at the noise floor. Without the
+  skipping, ~0.9-1.1 ms per layer are spent waiting for the SSD (`FRAME_QWEN4_DEBUG_TIMING` prints the stages).
+- **Where the time goes now** (per layer, no drafts): the int4 projections at 26-32 GB/s (KleidiAI's GEMV reads 37.5-39.5
+  GB/s alone; the SSD's reads and the rest of the system cost the difference), the hyper-connections 2 x ~180 us, the
+  recurrence 77 us (was 179). A verification step of 2 / 3 tokens costs 1.25 / 1.76 times one token (before 1.81 /
+  2.03); 8 tokens ~4.2 times, as each token reads its own experts.
+- **Smoke test** of the built image with [config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml) (n-gram drafts) and the
+  unit's settings: chats 9.5 t/s (105.5 ms per token; 7.3 t/s on 2026-12-11 before this), a 30k-token prompt 77.8 t/s
+  and 6.6 t/s after it, at least 2.0 GiB of `MemAvailable` left. The full benchmark and the step costs of the n-gram
+  drafting (`FRAME_NGRAM_STEP_COSTS`) are still to be updated.
+
 ## Not tried
 
 The open work, including what was not tried, is in [TODO.md](TODO.md).

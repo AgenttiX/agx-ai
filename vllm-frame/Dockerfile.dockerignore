@@ -7,6 +7,7 @@
 !agx_ai/vllm/frame/qwen4
 !vllm-frame/cpu_attn_quant
 !vllm-frame/qwen4/qwen4_ops.cpp
+!vllm-frame/qwen4/decode_step.h
 !vllm-frame/qwen4/build.sh
 !vllm-frame/vllm-cpu.patch
 !vllm-frame/vulkan_gemm

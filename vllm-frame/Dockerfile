@@ -47,7 +47,7 @@ RUN cd /src/mesa && PKG_CONFIG_PATH=/opt/turnip/lib/pkgconfig \
 COPY vllm-frame/vulkan_gemm /src/vulkan_gemm
 RUN PATH=/opt/venv/bin:$PATH sh /src/vulkan_gemm/build.sh /opt/_C_frame_vk.abi3.so
 # The CPU ops of Qwen4-35B-A3B (qwen4/README.md)
-COPY vllm-frame/qwen4/qwen4_ops.cpp vllm-frame/qwen4/build.sh /src/qwen4/
+COPY vllm-frame/qwen4/qwen4_ops.cpp vllm-frame/qwen4/decode_step.h vllm-frame/qwen4/build.sh /src/qwen4/
 RUN PATH=/opt/venv/bin:$PATH sh /src/qwen4/build.sh /opt/_C_frame_qwen4.abi3.so
 
 FROM docker.io/vllm/vllm-openai-cpu:${VLLM_VERSION}

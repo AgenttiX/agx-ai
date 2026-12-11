@@ -10,6 +10,7 @@ on:
       - "vllm-frame/vulkan_gemm/**"
       - "vllm-frame/qwen4/build.sh"
       - "vllm-frame/qwen4/qwen4_ops.cpp"
+      - "vllm-frame/qwen4/decode_step.h"
       - "agx_ai/vllm/frame/**"
       - ".github/workflows/deploy-docker-vllm-frame.yml"
   workflow_dispatch:

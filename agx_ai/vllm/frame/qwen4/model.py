@@ -4,7 +4,8 @@ vLLM 0.34 implements this model only for CUDA and ROCm (`vllm/models/qwen4_exp/{
 of nvidia/model.py with CPU versions of its parts: the Gated DeltaNet layers are vLLM's (with a faster prefill on Arm,
 gdn.py), the hyper-connections and the lm_head are in int8 (quant.py), and the sparse attention (qsa.py), the PLE
 layer (ple.py) and the MoE block with its experts on the SSD (moe.py) are this package's, with the ops of
-../../../../vllm-frame/qwen4. The parts that torch.compile cannot trace are custom ops (ops.py). The checkpoint is
+../../../../vllm-frame/qwen4. The parts that torch.compile cannot trace are custom ops (ops.py); decoding steps bypass
+the compiled graph (decode.py). The checkpoint is
 convert_qwen4.py's (`frame_files.json`). Speculative decoding (n-gram drafts of cpu_mtp.py) with one request at a time,
 its recurrent states rolled back by spec.py. No vision, no tensor or pipeline parallelism.
 """
@@ -15,7 +16,7 @@ import mmap
 import os
 from pathlib import Path
 import struct
-from typing import ClassVar
+from typing import ClassVar, cast
 
 from huggingface_hub import try_to_load_from_cache
 import torch
@@ -40,6 +41,7 @@ from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
 from vllm.v1.kv_cache_interface import MambaSpec
 
 from . import spec
+from .decode import MAX_TOKENS, DecodePath
 from .gdn import PIPELINE_TOKENS, patch_cpu_ops, pipelined_forward
 from .moe import Qwen4ExpCPUSparseMoeBlock
 from .ops import readonly_tensor, register_module, run
@@ -298,15 +300,20 @@ class Qwen4ExpCPUForCausalLM(nn.Module, HasInnerState, SupportsMRoPE, IsHybrid):
         # int8, the candidates of an int4 copy (quant.py)
         self.lm_head: TwoStageLMHead = TwoStageLMHead(config.hidden_size, config.vocab_size)
         use_frame_bf16_linears(self)
+        self.decode: DecodePath = DecodePath(self.model)
         if vllm_config.speculative_config is not None:
             spec.enable()
 
     def frame_spec_rollback(self, num_rejected: torch.Tensor) -> None:
         """After a step with drafted tokens (vllm-cpu.patch): the recurrent states of the accepted tokens only."""
-        total = spec.verified_tokens()
+        fast = self.decode.last_tokens  # the step ran in decode.py
+        total = fast or spec.verified_tokens()
         rejected = int(num_rejected[0]) if num_rejected.numel() == 1 else 0
         keep = total - rejected if total and rejected else 0
-        spec.rollback_gdn(keep)
+        if fast:
+            self.decode.rollback(keep)
+        else:
+            spec.rollback_gdn(keep)
         for layer in self.model.layers:
             if layer.ple is not None:
                 layer.ple.spec_rollback(keep)
@@ -319,9 +326,16 @@ class Qwen4ExpCPUForCausalLM(nn.Module, HasInnerState, SupportsMRoPE, IsHybrid):
 
     def forward(self, input_ids: torch.Tensor | None, positions: torch.Tensor, intermediate_tensors: object = None,  # noqa: ARG002
                 inputs_embeds: torch.Tensor | None = None, **kwargs: object) -> torch.Tensor:
-        return self.model(input_ids, positions, inputs_embeds,
-                          query_start_loc=kwargs.get("query_start_loc"),  # pyrefly: ignore[bad-argument-type]
-                          ngram_context=kwargs.get("ngram_context"))  # pyrefly: ignore[bad-argument-type]
+        query_start_loc = cast("torch.Tensor | None", kwargs.get("query_start_loc"))
+        ngram_context = cast("torch.Tensor | None", kwargs.get("ngram_context"))
+        # Decoding and verification steps of one request: the layers as whole-layer ops (decode.py)
+        if input_ids is not None and input_ids.shape[0] <= MAX_TOKENS:
+            slots = self.decode.slots(input_ids.shape[0])
+            if slots is not None:
+                return self.decode(input_ids, positions, ngram_context, slots)
+        self.decode.last_tokens = 0
+        return self.model(input_ids, positions, inputs_embeds, query_start_loc=query_start_loc,
+                          ngram_context=ngram_context)
 
     def embed_input_ids(self, input_ids: torch.Tensor, *args: object, **kwargs: object) -> torch.Tensor:
         return self.model.embed_input_ids(input_ids)

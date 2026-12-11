@@ -15,7 +15,7 @@ import mmap
 import os
 from pathlib import Path
 import struct
-from typing import cast
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -137,6 +137,24 @@ class Qwen4ExpNGramIds:
             out[start:end] = torch.cat(blocks, dim=-1)[ctx.shape[0] :]
         return out
 
+    def few(self, tokens: list[int], count: int) -> torch.Tensor:
+        """The ids of the last `count` of `tokens` (after at least ngram_size - 1 others), in plain Python.
+
+        The same as __call__ for one request, without its ~60 PyTorch operations.
+        """
+        sizes, offsets, mult = self.sizes.tolist(), self.offsets.tolist(), self.multipliers.tolist()
+        rows = []
+        for t in range(len(tokens) - count, len(tokens)):
+            mixed = tokens[t] * mult[0]
+            valid = True
+            for p in range(1, self.ngram_size):
+                valid = valid and tokens[t - p] != self.eos
+                mixed ^= (tokens[t - p] if valid else self.eos) * mult[p]
+                h0 = (p - 1) * self.heads_per_ngram
+                signed = (mixed + 2**63) % 2**64 - 2**63  # int64
+                rows += [signed % sizes[h] + offsets[h] for h in range(h0, h0 + self.heads_per_ngram)]
+        return torch.tensor(rows, dtype=torch.int64).view(count, -1)
+
 
 class Qwen4ExpCPUPLELayer(nn.Module, MambaBase):
     """PLE: gate the n-gram values by the streams, add a dilated short convolution of them."""
@@ -257,6 +275,23 @@ class Qwen4ExpCPUPLELayer(nn.Module, MambaBase):
             out[start:end] = (acc * torch.sigmoid(acc)).to(x.dtype)
             conv_state[slot] = seq[-self.conv_state_len :].transpose(0, 1)
         return out
+
+    def decode(self, hyper: torch.Tensor, input_ids: torch.Tensor, ngram_context: torch.Tensor) -> None:
+        """forward() for a decoding step (decode.py) of one request, in place."""
+        assert self.table is not None
+        n = input_ids.shape[0]
+        ids = self.ngram_ids.few(ngram_context[0].tolist() + input_ids.tolist(), n)
+        metadata = cast("dict[str, Any]", get_forward_context().attn_metadata)[self.prefix]
+        slot = int(metadata.state_indices_tensor[0])
+        conv_state = self.kv_cache[0]
+        if is_conv_state_dim_first():
+            conv_state = conv_state.transpose(-1, -2)  # [slots, window, C]
+        state = conv_state[slot, -self.conv_state_len :]
+        seq = torch.ops.frame_qwen4.decode_ple(
+            hyper, self.table.lookup(ids).flatten(-2).contiguous(), self.kv_proj.weight, self.norm_key.weight,
+            self.norm_query.weight, self.norm_conv.weight, self.conv1d.weight.squeeze(1).contiguous(), state,
+            self.norm_key.variance_epsilon)
+        self._spec_saved = (conv_state.transpose(-1, -2), slot, seq) if n > 1 else None
 
     def spec_rollback(self, keep: int) -> None:
         """The history after the first `keep` inputs of the last verification step (spec.py; 0: unchanged)."""
