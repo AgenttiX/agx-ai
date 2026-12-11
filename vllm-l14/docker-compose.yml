@@ -61,6 +61,7 @@ services:
       # - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-qwen3.6-35b-a3b.yaml:/etc/vllm/config.yaml:ro
       # - ./config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-qwen4-35b-a3b-ssd.yaml:/etc/vllm/config.yaml:ro
       # - ./config-qwen4-35b-a3b-vision.yaml:/etc/vllm/config.yaml:ro
     restart: unless-stopped
     healthcheck:

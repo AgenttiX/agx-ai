@@ -9,6 +9,7 @@
 #include <sycl/sycl.hpp>
 #include <torch/extension.h>
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -90,10 +91,43 @@ void launch(int64_t k, const std::vector<int64_t>& gws, const std::vector<int64_
   });
 }
 
+// Memory that the CPU and the kernels read and write in place (SYCL's shared USM), as bytes. Not PyTorch's pinned
+// memory, whose allocator rounds the size up to a power of two, and not host USM, which failed above 4 GiB.
+at::Tensor shared_memory(int64_t bytes) {
+  sycl::queue& q = c10::xpu::getCurrentXPUStream().queue();
+  void* p = sycl::malloc_shared(static_cast<size_t>(bytes), q);
+  if (p == nullptr) throw std::runtime_error("no " + std::to_string(bytes) + " bytes of shared memory for the GPU");
+  const sycl::context ctx = q.get_context();
+  return at::from_blob(p, {bytes}, [ctx](void* d) { sycl::free(d, ctx); }, at::kByte);
+}
+
+// Runs expert_cache_serve() (../expert_cache.cpp, its address in fn) on the current XPU stream as a host task: after
+// the kernels launched before it, and before the ones launched after it, without blocking the caller. routing, slots
+// and ahead are in shared_memory(). Returns the error of an earlier task, or 0.
+using Serve = int (*)(void*, int64_t, const int32_t*, int64_t, int32_t*, int, const int32_t*, int64_t);
+std::atomic<int> g_serve_error{0};
+
+int serve_experts(int64_t fn, int64_t handle, int64_t layer, const at::Tensor& routing, int64_t n,
+                  const at::Tensor& slots, bool cold, int64_t n_ahead) {
+  const auto serve = reinterpret_cast<Serve>(fn);
+  void* cache = reinterpret_cast<void*>(handle);
+  const int32_t* ids = routing.data_ptr<int32_t>();
+  int32_t* out = slots.data_ptr<int32_t>();
+  c10::xpu::getCurrentXPUStream().queue().submit([&](sycl::handler& cgh) {
+    cgh.host_task([=] {
+      const int error = serve(cache, layer, ids, n, out, cold, ids + n, n_ahead);
+      if (error) g_serve_error = error;
+    });
+  });
+  return g_serve_error;
+}
+
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("program", &program, "Compile OpenCL C source; returns a program id");
   m.def("kernel", &kernel, "A kernel of a program; returns a kernel id");
+  m.def("shared_memory", &shared_memory, "Bytes of memory that the CPU and the kernels use in place");
+  m.def("serve_experts", &serve_experts, "Queue a host task that reads the experts of a layer");
   m.def("launch", &launch, "Launch a kernel on the current XPU stream");
 }

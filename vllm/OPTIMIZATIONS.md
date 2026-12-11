@@ -1643,6 +1643,14 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   process: 0.1 ms per token, no page cache. On the server: prompts after a code context 163 -> 211-224 t/s, edits
   6.8 -> 8.8 t/s, and the vision tower no longer slows generation (edits 1.4 -> 8.7 t/s)
   ([`../vllm-l14`](../vllm-l14/README.md#the-n-gram-table-on-the-ssd)).
+- **MoE experts on the SSD, with the host waiting on the GPU's queue, not in Python** (Qwen4-35B-A3B, 2026-12-11,
+  [`../vllm-l14`](../vllm-l14/README.md#experts-on-the-ssd-2026-12-11)): a 4 GiB cache of the 15.8 GiB of experts in
+  shared USM (the kernels read the experts by slot), the missing ones read with direct I/O from the original shards,
+  least recently used ones evicted, prompts' experts inserted as the oldest. ~10 GB more RAM left; chat 10.5 vs. 16.5
+  t/s, long prompts as fast (the next layer's router predicts its experts). Waiting for each layer's routing in Python
+  made vLLM's kernel launching (~130 ms per step), the GPU and the SSD take turns (~300 ms per step); a SYCL host task
+  between the routing and the experts' kernels lets Python launch on (~220 ms). PyTorch's pinned memory rounds up to a
+  power of two; host USM failed above 4 GiB; imported CPU memory was read 2.3x as slowly by the GPU.
 - **The SYCL runtime keeps PyTorch's decompressed kernel images** (~1.76 GiB of `libtorch_xpu.so`, private heap, for
   the life of the process). [`../vllm-intel/sycl_image_cache.c`](../vllm-intel/sycl_image_cache.c), preloaded, keeps
   them as memory-mapped cache files with only the device's members (`generic_ir` on Meteor Lake): the engine core

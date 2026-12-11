@@ -1,0 +1,31 @@
+# vllm serve --config for Qwen4-35B-A3B (text only) on the Meteor Lake iGPU of the ThinkPad L14 Gen 5 with its
+# experts on the SSD: for using the laptop for other things at the same time. It leaves ~10 GB more RAM available than
+# config-qwen4-35b-a3b.yaml (14.3 vs. 3.9 GB at the least), which generates ~1.6 times as fast; long prompts are as
+# fast, and the model, the context and the answers are the same (README.md#experts-on-the-ssd-2026-12-11).
+# The comments of the settings that both have are in config-qwen4-35b-a3b.yaml.
+#
+# Needs the qwen4 tag of the image (since 2026-12-11) and the checkpoint on a fast SSD (here ~6 GB/s).
+model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4
+served-model-name: Qwen/Qwen4-35B-A3B
+trust-remote-code: true
+language-model-only: true
+
+max-model-len: 16384
+kv-cache-memory-bytes: 1000000000
+gpu-memory-utilization: 0.05
+enforce-eager: true
+max-num-batched-tokens: 2048
+max-num-seqs: 1
+# expert_cache_gib: the RAM for the routed experts (15.8 GiB in all, with the MTP drafter's). The others are read from
+# the checkpoint with direct I/O when a token needs them (../vllm-intel/expert_cache.cpp), without page cache. Choose it
+# by the RAM that is free: the server needs about the cache plus ~8 GB (with 4 GiB, ~12 GB available). The minimum is
+# 1.2 (three layers). Chat with MTP 2: 3 GiB ~8, 4 GiB 10.5 t/s; 6 GiB was not faster in the benchmark (9.3 t/s),
+# though it missed half as many experts. With the xe driver, mem_limit in docker-compose.yml does not count this
+# memory (the GPU's), so a value that is too large is not stopped by it: watch the available RAM.
+additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 4}
+# MTP 2: chat 10.5 t/s; MTP 1 9.3, no MTP 6.9.
+speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
+
+reasoning-parser: qwen4
+enable-auto-tool-choice: true
+tool-call-parser: qwen4

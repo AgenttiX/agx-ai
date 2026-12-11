@@ -47,6 +47,7 @@ context; it depends on the other programs. The xe driver does not count the GPU'
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head | 131072 (the model's maximum) | 3.9 GB | **15.0 / 14.5 / 13.8** t/s (256 tokens: 16.9) | **244 / 180 / 88** t/s | Images (1280x960: 5.4 s) and video; no audio (the model has no audio tower). Needs ~22 GB: close other large programs. **Faster than llama.cpp** (i915, 50000 tokens: chat 8.1-8.9 t/s, pp 125-129 t/s at 3.5k) and OpenVINO (CPU: 8.3-8.6 t/s, pp 35 t/s at 3.7k) |
 | Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 5.4 GB | **14.6 / 14.2 / 12.8** t/s (256 tokens: 15.3) | **311-326 / 213 / 151** t/s | Needs ~23 GB: close other large programs. **Faster than OpenVINO** (CPU: 9.4-9.8 t/s, pp 28 t/s at 3.7k) |
 | Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 3.8 GB | **17.4 / 17.0** t/s / - (edits 22.5) | 6.4k: 195, 14.8k: 217 t/s | Needs ~24 GB: close other large programs. Without MTP (the image of 2026-12-10): chat 11.3, at 6.4k 10.0, edits 10.8 t/s. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
+| The same with the experts on the SSD and a 4 GiB cache of them ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml), [below](#experts-on-the-ssd-2026-12-11)) | 16384 | 14.3 GB | 10.5 / 9.0 t/s / - (edits 11.0) | 6.4k: 141, 14.8k: 223 t/s | For using the laptop for other things at the same time: ~10 GB more RAM left. Prompts in a conversation are slower (the cache holds the last answer's experts) |
 | The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 2.2 GB | 17.0 / 16.3 t/s / - | 6.4k: 193 t/s | A 1280x960 image in 9.9 s (8.3 s with i915 and without MTP, 2026-12-08). Video not tested again: 8-10 s for 4 s (64 frames) on 2026-12-07 |
 
 ## Hardware and software
@@ -498,6 +499,79 @@ tokens of code and text, the mean negative log-likelihood was 0.9654 before and 
 kernel failed, and [`test_qwen4_triton.py`](../vllm-intel/kernels/test_qwen4_triton.py) checks Qwen4's other Triton
 kernels that choose between two sources with masks (the n-gram ids, the PLE gate, the indexer's key compression and
 metadata), which are right. With the fix, all prompt lengths from 1 to 200 gave normal text.
+
+## Experts on the SSD (2026-12-11)
+
+[`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml) runs Qwen4-35B-A3B next to other programs: its routed
+experts (15.8 GiB of the 19.4 GiB checkpoint, with the MTP drafter's) stay in the checkpoint's files, and only a cache of
+them is in RAM (`{"expert_cache_gib": 4}` in `additional-config`). The answers are the same. The PLE n-gram table was
+already on the SSD ([above](#the-n-gram-table-on-the-ssd)) with only 256 MiB of rows in RAM, so the experts were what
+filled it, as in [`../vllm-frame`](../vllm-frame/README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08),
+which reads its experts from the SSD in the same way.
+
+How it works ([`xpu_experts.py`](../agx_ai/vllm/intel/xpu_experts.py),
+[`expert_cache.py`](../agx_ai/vllm/intel/expert_cache.py), [`expert_cache.cpp`](../vllm-intel/expert_cache.cpp)):
+
+- **No conversion:** each expert's three int4 tensors lie next to each other in processreap's shards, so an expert is
+  one read of 1.5 MiB (plus 48 KiB of scales), with direct I/O, from the original files. The SSD read one expert in
+  0.6 ms, and 6 GB/s with 4 or more reads at once.
+- **The cache** is one pool of slots for all 41 layers, in shared USM that the GPU reads in place and the CPU writes.
+  The kernels of [`moe.cl`](../vllm-intel/kernels/moe.cl) are unchanged: they get the experts' slots instead of their
+  numbers. PyTorch's pinned memory rounds up to a power of two (4 GiB for 2.6), and host USM failed above 4 GiB;
+  memory imported from the CPU (where direct I/O could write without a copy) was read 2.3 times as slowly by the GPU.
+  In one test, a MoE layer for 3 tokens took 0.78 ms with its weights in host USM against 0.63 ms in device memory.
+- **Eviction:** the least recently used expert. A prompt chunk uses nearly every expert of every layer, so the experts
+  of prompts are inserted as the oldest ones: they replace each other, and those of the generated tokens stay. A replay
+  of the routing of six chats (simulated) missed 268 / 125 / 65 / 38 experts per step with caches of 2 / 4 / 6 / 8 GiB
+  (686 used); frequency-based eviction missed more (132-256 at 4 GiB).
+- **Reading ahead:** for prompts, the next layer's router applied to this layer's input predicts its experts, which
+  are read while the GPU computes this layer: a 14.8k-token prompt is as fast as with the experts in RAM. For generated
+  tokens, only 29 % (8 per token) to 50 % (1 per token) of the predicted experts that were not in the cache were then
+  used, so it is off there (`AGX_EXPERT_PREFETCH_DECODE_K`).
+- **Without blocking the launching:** vLLM's Python takes ~130 ms per step to launch the kernels, which normally
+  overlaps with the GPU. Waiting for each layer's routing in Python made the launching, the GPU and the SSD take turns
+  (~300 ms per step). Now a host task on PyTorch's queue (`serve_experts` in [`ocl.cpp`](../vllm-intel/kernels/ocl.cpp))
+  sits between the routing and the experts' kernels of each layer: when the routing is ready, it has the missing
+  experts read (8 threads, in C++) and writes their slots, and the kernels after it wait for it. Python does not wait
+  and launches the next kernels meanwhile (~220 ms per step at 4 GiB; the reads in Python futures alone had cost as much
+  as the waiting).
+
+| `bench_http.py`, the free laptop | Chat (acceptance) | At 6.4k: prompt / generation | Edits: prompt / generation | Prompt, 14.8k | Least RAM available |
+|---|---|---|---|---|---|
+| Experts in RAM (config-qwen4-35b-a3b.yaml), the same image, `--repeat 2` | 16.5 t/s (56 %) | 188 / 16.2 t/s | 182 / 22.5 t/s | 217 t/s | 3.9 GB |
+| **4 GiB cache, MTP 2 (the config), `--repeat 2`** | **10.5 t/s** (56 %) | 141 / **9.0** t/s | 125 / **11.0** t/s | **223 t/s** | **14.3 GB** |
+| 4 GiB, MTP 1, `--repeat 1` | 9.3 t/s (68 %) | 138 / 8.8 t/s | 119 / 8.5 t/s | | 13.3 GB |
+| 4 GiB, no MTP, `--repeat 1` | 6.9 t/s | 128 / 5.9 t/s | 114 / 5.5 t/s | | 13.3 GB |
+| 6 GiB, MTP 2, `--repeat 1` | 9.3 t/s (56 %) | 126 / 8.5 t/s | 118 / 10.1 t/s | | 11.3 GB |
+| 4 GiB, MTP 2, with 14 GiB held by another process | 6.4 t/s | | | 156 t/s | 5.8 GB |
+
+- **MTP 2 pays as much as with the experts in RAM** (1.5 times as fast as without; in RAM 17.4 vs. 11.3 t/s): a
+  drafted token needs few experts that the verified tokens do not already need. Without MTP, a token missed ~50
+  experts (35 ms of reading) and a step took ~175 ms.
+- **A larger cache did not help in this run:** 6 GiB missed half as many experts per step (61-77 vs. 115-150), but its
+  steps took as long, and the chat test was slower; while the laptop was in use (one 150-token chat each), 6 and 8 GiB
+  were faster than 4 (12.5 vs. 15.7 s per answer) and 3 GiB slower (18.6 s). One reason may be the GPU's reads: in a
+  test, a MoE layer read from a shared allocation of 5.4 GiB took 1.08 instead of 0.73 ms. Not resolved, so 4 GiB is the
+  default; choose it by the free RAM.
+- **Prompts in the middle of a conversation** (the 6.4k and edit tests) are slower than with the experts in RAM, as
+  their first chunks find the cache full of the last answer's experts; long prompts are as fast.
+- **Memory:** with the default, the RAM available went from 26.1 to 14.3 GB at the least (during the 14.8k-token
+  prompt), ~11.8 GB for the whole server: the 4 GiB cache, the other weights (2.9 GiB), the KV cache (0.9 GiB), the
+  processes (~3.5 GiB) and the activations of the prompt. So the server needs about the cache plus ~8 GB. With the
+  experts in RAM, 3.8 GB were left at the least.
+- **Under memory pressure:** with another program holding 14 GiB (7.2 GB available), the server started, but pushed
+  ~5.3 GB of other memory to swap while starting, kept 5.8 GB available, and generated 6.4 t/s and 156 t/s for the
+  14.8k-token prompt. Why it was so much slower is not known. That program never touched its memory again; a real one
+  would have read its pages back from swap, so this is the best case. With less free RAM, use a smaller cache.
+- **Quality:** the arithmetic is the same as with the experts in RAM. Retrieval 40/44 at 8k, mean KLD 0.024 against
+  the in-RAM run of 2026-12-11 (the noise floor between equivalent runs: 0.026-0.028); prompt lengths 1-199 normal.
+- **The GPU's page faults:** once in two tries, removing the server with `docker rm -f` in the middle of a request made
+  xe log "Engine memory CAT error" and reset the compute and copy engines (2026-12-11 23:57 and in the test); removing an
+  idle server or `docker stop` did not. The same happened once in two tries with the experts in RAM: it is how xe
+  handles a process that is killed while its kernels run, not the cache's doing.
+
+So the experts on the SSD leave ~10 GB more RAM available, generate at ~64 % of the speed (edits ~49 %) and process
+long prompts as fast.
 
 ## Quality
 

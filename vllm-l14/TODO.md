@@ -4,6 +4,16 @@ Open work for this configuration, as of 2026-12-11. The measurements behind it a
 
 ## Qwen4-35B-A3B
 
+- Experts on the SSD ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml),
+  [README](README.md#experts-on-the-ssd-2026-12-11)):
+  - Why a 6 GiB cache was not faster than 4 GiB although it missed half as many experts (the GPU's reads of a larger
+    shared allocation? Several smaller allocations by layer would tell).
+  - Prompts in the middle of a conversation (141 vs. 188 t/s at 6.4k): read the first chunk's experts ahead too.
+  - The ~40 host tasks per step: a step takes ~220 ms against ~130 ms in RAM, of which the reading is only 70-90 ms.
+  - The token embedding (0.95 GiB in BF16) could also be read from the SSD by rows, like the PLE table.
+  - The vision config with the experts on the SSD (not tried).
+  - Under memory pressure (another program holding 14 GiB), chat fell from 10.5 to 6.4 t/s: why, and whether a 2 GiB
+    cache does better there.
 - Report the [miscompiled convolution](README.md#a-miscompiled-convolution) to Triton's Intel backend and vLLM, with
   [`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) as the start of a reproducer.
 - Fuse the small kernels of the hyper-connections (SiLU into the down projection's GEMV, the gated mean into the up

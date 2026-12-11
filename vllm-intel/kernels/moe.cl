@@ -351,3 +351,10 @@ __kernel void moe_sum(const __global half* y2, __global xt* y, int y_st, int K, 
   for (int k = 0; k < topk; k++) s += vload_half2(0, y2 + ((size_t)m * topk + k) * K + n);
   store_x2(s, y + (size_t)m * y_st + n);
 }
+
+// The routing for the cache of experts on the SSD (expert_cache.cpp): ids [n], then ahead [n_ahead] -> out, which the
+// CPU reads.
+__kernel void moe_routing(const __global int* ids, int n, const __global int* ahead, __global int* out) {
+  const int i = get_global_id(0);
+  out[i] = i < n ? ids[i] : ahead[i - n];
+}

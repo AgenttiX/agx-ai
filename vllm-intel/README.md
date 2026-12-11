@@ -116,6 +116,14 @@ latest tag for Gemma 4 and Qwen3.5/3.6). The patch has the hooks of `vllm-intel.
     `AGX_QWEN4_PLE_CACHE_MIB` 256, `AGX_QWEN4_PLE_THREADS` 8, `AGX_QWEN4_PLE_TRACE` a directory for a trace of the
     lookups; [`../vllm-l14`](../vllm-l14/README.md#the-n-gram-table-on-the-ssd)). Upstream's own `disk_offload` (engram
     config) is used if it is set.
+  - The routed experts on the SSD instead of in RAM, with `{"expert_cache_gib": N}` in `additional-config`
+    ([`xpu_experts.py`](../agx_ai/vllm/intel/xpu_experts.py), [`expert_cache.cpp`](expert_cache.cpp),
+    [`../vllm-l14`](../vllm-l14/README.md#experts-on-the-ssd-2026-12-11)): `compressed_tensors_moe_wna16.py` allocates no
+    experts, `ep_weight_filter.py` skips them when loading, and `model.py` registers each layer's router for reading the
+    next layer's experts ahead. A cache of N GiB in shared USM, which the kernels of `moe.cl` read by slot; between the
+    kernels of each MoE layer, a host task on PyTorch's queue (`serve_experts` of `ocl.cpp`) has the missing experts read
+    with direct I/O and writes their slots. `AGX_EXPERT_THREADS` (8), `AGX_EXPERT_PREFETCH_K` (8, prompts),
+    `AGX_EXPERT_PREFETCH_DECODE_K` (0), `AGX_EXPERT_LOG_STEPS` (0: no statistics).
   - `model.py`: the shared expert's gate and sum fused into the next hyper-connection kernel, as upstream does on
     NVIDIA GPUs (`AGX_QWEN4_DEFER_SHARED=0`: off).
   - `mtp.py`: the drafter's logits only for the most frequent tokens

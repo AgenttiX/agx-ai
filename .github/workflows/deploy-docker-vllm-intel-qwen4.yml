@@ -8,6 +8,7 @@ on:
       - "vllm-intel/Dockerfile.qwen4.dockerignore"
       - "vllm-intel/vllm-intel-qwen4.patch"
       - "vllm-intel/sycl_image_cache.c"
+      - "vllm-intel/expert_cache.cpp"
       - "vllm-intel/kernels/**"
       - "agx_ai/vllm/intel/*.py"
       - "agx_ai/vllm/quantize/qwen4_mtp_experts.py"

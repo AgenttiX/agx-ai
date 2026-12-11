@@ -9,6 +9,8 @@
 # - The kernels and their Python modules (agx_ai/vllm/intel) as in Dockerfile.
 # - sycl_image_cache.c, preloaded into every process: PyTorch's SYCL kernels from memory-mapped cache files instead
 #   of decompressed copies in anonymous memory (-1.7 GiB in vLLM's engine core process, README.md#memory).
+# - expert_cache.cpp: the MoE experts read from the SSD into a cache of a chosen size, for a computer whose free RAM does
+#   not hold them (additional-config expert_cache_gib, README.md#experts-on-the-ssd).
 # The build context is the root of the repository (Dockerfile.qwen4.dockerignore). Built by
 # ../.github/workflows/deploy-docker-vllm-intel-qwen4.yml; local build:
 #   docker build -t ghcr.io/agenttix/agx-ai/vllm-intel:qwen4 -f vllm-intel/Dockerfile.qwen4 .
@@ -24,6 +26,9 @@ COPY vllm-rtx3090-qwen4/draft_vocab.txt ${VLLM}/agx_intel/
 COPY vllm-intel/sycl_image_cache.c /tmp/
 RUN gcc -O2 -Wall -shared -fPIC -o /usr/local/lib/libsycl_image_cache.so /tmp/sycl_image_cache.c -ldl -l:libzstd.so.1 \
     && rm /tmp/sycl_image_cache.c
+COPY vllm-intel/expert_cache.cpp /tmp/
+RUN g++ -O2 -Wall -mavx2 -mf16c -shared -fPIC -pthread -o /usr/local/lib/libexpert_cache.so /tmp/expert_cache.cpp \
+    && rm /tmp/expert_cache.cpp
 # quantize/qwen4_mtp_experts.py builds the checkpoint view (../vllm-l14/README.md).
 COPY --chmod=755 agx_ai/vllm/quantize/qwen4_mtp_experts.py /usr/local/bin/quantize_qwen4_mtp_experts.py
 # The nightly image starts in its source checkout /vllm-workspace, whose vllm package shadows the installed (patched)

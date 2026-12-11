@@ -25,7 +25,7 @@ from vllm.model_executor.layers.quantization.utils.quant_utils import (
 )
 from vllm.platforms import current_platform
 
-from . import ocl
+from . import ocl, xpu_experts
 
 ENABLED = os.environ.get("VLLM_XPU_W4A8", "1") == "1"
 ACT = {MoEActivation.SILU: 0, MoEActivation.GELU: 1, MoEActivation.GELU_TANH: 2}
@@ -72,12 +72,13 @@ def moe_impl(
     topk_ids: torch.Tensor,
     act: int,
     out: torch.Tensor | None = None,
+    max_experts: int | None = None,
 ) -> torch.Tensor:
     """The MoE output [M, K] in x's dtype (into out if given) for x [M, K] fp16 or bf16.
 
     w13 [E, 2I, K / 8] and w2 [E, K, I / 8] int32 (compressed-tensors int4), their scales s13 [E, 2I, K / G] and
     s2 [E, K, I / G] fp16 (G: the group size, 32, 64 or 128), the routing topk_weights and topk_ids [M, topk], act
-    as in ACT.
+    as in ACT. max_experts: the most different experts in topk_ids, if fewer than E (the cache of xpu_experts.py).
     """
     m, k = x.shape
     e, n2, _ = w13.shape
@@ -112,7 +113,7 @@ def moe_impl(
     cum_rows, cum_tiles = cum[: e + 1], cum[e + 1 :]
     ocl.launch(ocl.kernel("moe.cl", "moe_sort", f"-DMAX_E={max(e, 1)}"), [256], [256],
                [ids, rows, e, bm, sorted_rows, cum_rows, cum_tiles])
-    max_tiles = min(rows // bm + e, rows)
+    max_tiles = min(rows // bm + (max_experts or e), rows)
     lws = bm // TM1 * 16
     k_id = ocl.kernel("moe.cl", "moe_gemm1", f"-DACT={act} -DTM={TM1} {GEMM_OPTS} {gr}")
     ocl.launch(k_id, [i_size // 32 * lws, max_tiles], [lws, 1],
@@ -213,6 +214,9 @@ class XpuW4A8Experts(mk.FusedMoEExpertsModular):
             topk_weights = torch.ones_like(topk_weights)
         assert self.w1_scale is not None
         assert self.w2_scale is not None
+        if hasattr(w1, "agx_layer"):  # the experts are not in w1 and w2, but read from the SSD
+            xpu_experts.store().forward(w1.agx_layer, hidden_states, topk_weights, topk_ids, ACT[activation], output)
+            return
         moe_impl(hidden_states, w1, self.w1_scale, w2, self.w2_scale, topk_weights, topk_ids, ACT[activation], output)
 
 
@@ -235,5 +239,8 @@ def process_weights_xpu_w4a8(layer: torch.nn.Module) -> None:
             if hasattr(old, "weight_loader"):
                 new.weight_loader = old.weight_loader  # type: ignore[attr-defined]
             setattr(layer, name, new)
+    if not layer.w13_weight_packed.shape[0]:
+        layer.w13_weight_packed.agx_layer = xpu_experts.layer_number(layer.layer_name)
+        xpu_experts.store()
     layer.w13_weight = layer.w13_weight_packed
     layer.w2_weight = layer.w2_weight_packed

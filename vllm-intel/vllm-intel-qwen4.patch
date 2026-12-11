@@ -138,6 +138,31 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
          if (
              (self.use_replayssm or self.enable_packed_recurrent_decode)
              and attn_metadata.spec_sequence_masks is None
+diff -ruN a/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_wna16.py b/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_wna16.py
+--- a/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_wna16.py
++++ b/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_wna16.py
+@@ -176,6 +176,13 @@
+         extra_weight_attrs.update(
+             {"is_transposed": False, "quant_method": self.strategy}
+         )
++        # agx-ai patch (vllm-intel): no memory for experts that are read from the SSD (agx_intel/xpu_experts.py).
++        all_experts = num_experts
++        if self.wna16_backend == WNA16MoEBackend.XPU_W4A8:
++            from vllm.agx_intel import xpu_experts
++
++            if xpu_experts.offloaded():
++                num_experts = 0
+ 
+         w13_weight = torch.nn.Parameter(
+             torch.empty(
+@@ -340,6 +347,7 @@
+             layer.register_parameter("w2_weight_zero_point", w2_zp)
+             set_weight_attrs(w2_zp, extra_weight_attrs)
+ 
++        num_experts = all_experts
+         w2_weight_shape = torch.nn.Parameter(
+             torch.empty(num_experts, 2), requires_grad=False
+         )
 diff -ruN a/model_executor/layers/utils.py b/model_executor/layers/utils.py
 --- a/model_executor/layers/utils.py
 +++ b/model_executor/layers/utils.py
@@ -154,6 +179,28 @@ diff -ruN a/model_executor/layers/utils.py b/model_executor/layers/utils.py
      elif not current_platform.is_cuda():
          return default_unquantized_gemm
  
+diff -ruN a/model_executor/model_loader/ep_weight_filter.py b/model_executor/model_loader/ep_weight_filter.py
+--- a/model_executor/model_loader/ep_weight_filter.py
++++ b/model_executor/model_loader/ep_weight_filter.py
+@@ -8,6 +8,8 @@
+ ~85-90 % of total weight bytes).
+ """
+ 
++import sys
++
+ import regex as re
+ 
+ # Matches per-expert weight names like ".experts.42.gate_proj.weight".
+@@ -105,6 +107,9 @@
+ ) -> bool:
+     """Return `True` if *weight_name* is an expert weight that does not
+     belong to the local rank and should be skipped during loading."""
++    # agx-ai patch (vllm-intel): experts that are read from the SSD while serving (agx_intel/xpu_experts.py).
++    if (experts := sys.modules.get("vllm.agx_intel.xpu_experts")) is not None and experts.skip_weight(weight_name):
++        return True
+     if local_expert_ids is None:
+         return False
+     eid = parse_expert_id(weight_name)
 diff -ruN a/model_executor/utils.py b/model_executor/utils.py
 --- a/model_executor/utils.py
 +++ b/model_executor/utils.py
@@ -233,7 +280,7 @@ diff -ruN a/models/qwen4_exp/xpu/model.py b/models/qwen4_exp/xpu/model.py
  from collections.abc import Iterable
  from itertools import islice
  
-@@ -193,10 +194,8 @@
+@@ -193,20 +194,34 @@
          )
          if self.defer_shared_add:
              assert self.shared_expert is not None
@@ -246,7 +293,12 @@ diff -ruN a/models/qwen4_exp/xpu/model.py b/models/qwen4_exp/xpu/model.py
          if self.replicate_shared_expert and not self.is_sequence_parallel:
              # Reduce routed outputs before adding replicated shared outputs.
              # SP then slices the result to avoid summing shared outputs again via RS.
-@@ -205,8 +204,20 @@
+             self.experts.moe_config.skip_final_all_reduce = False
++        # agx-ai patch (vllm-intel): for reading the experts ahead from the SSD, if they are not in RAM.
++        from vllm.agx_intel import xpu_experts
++
++        xpu_experts.register_gate(prefix, self.gate)
+         config = vllm_config.model_config.hf_text_config
          self.n_shared_experts = int(config.shared_expert_intermediate_size > 0)
  
      def _run_shared_expert_outside_moe(self, vllm_config: VllmConfig) -> bool:
