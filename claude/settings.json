@@ -1,5 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "env": {
+    "CLAUDE_CODE_PLUGIN_DIRS": "~/Git/agx-ai/claude/mods/compact-after-commit:~/git/agx-ai/claude/mods/compact-after-commit"
+  },
   "permissions": {
     "allow": [
       "Bash(* --help *)",
@@ -152,6 +155,12 @@
     }
   },
   "pluginConfigs": {
+    "compact-after-commit": {
+      "options": {
+        "thresholdTokens": 300000,
+        "projects": ["AgenttiX/agx-ai"]
+      }
+    },
     "lot-map@lot-map": {
       "options": {
         "language": "en",

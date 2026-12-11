@@ -6,30 +6,42 @@ A commit is a good point for compaction, since the finished work can then be rea
 
 1. The mod notes when Claude makes a `git commit` with the Bash or PowerShell tool.
 2. When the turn ends, it compares the context use to the threshold.
-3. If the context use is at least the threshold, it runs `/compact` with instructions to keep e.g. the commit hashes,
-   the key results and the next tasks.
+3. If the context use is at least the threshold, and the mod is active in the project, it runs `/compact`
+   with instructions to keep e.g. the commit hashes, the key results and the next tasks.
 
 ## Usage
-Load it for a single session from the repository root:
+The mod is enabled for this repository in [`claude/settings.json`](../../settings.json),
+which is linked to `~/.claude/settings.json`:
+- `CLAUDE_CODE_PLUGIN_DIRS` in the `env` block loads the mod in every session.
+  It has the paths of both `~/Git` and `~/git`, and the one that does not exist is skipped.
+  Since the paths are separated with `:`, this does not work on Windows, where the separator is `;`.
+  The variable has no effect in the `.claude/settings.json` of a project.
+- The setting `projects` limits where the mod is active.
+
+To load the mod for a single session without these settings, run this in the repository root:
 ```bash
 claude --plugin-dir claude/mods/compact-after-commit
 ```
-To load it in every session, add its absolute path to `CLAUDE_CODE_PLUGIN_DIRS`
-in the `env` block of `~/.claude/settings.json`.
-Several paths are separated with `:` on Linux and `;` on Windows.
 
-## Threshold
-Change the threshold in the `/config` menu, or in `~/.claude/settings.json`:
+## Settings
+The settings are in `pluginConfigs` of `~/.claude/settings.json`:
 ```json
 "pluginConfigs": {
   "compact-after-commit": {
     "options": {
-      "thresholdTokens": 200000
+      "thresholdTokens": 300000,
+      "projects": ["AgenttiX/agx-ai", "~/Git/some-directory"]
     }
   }
 }
 ```
-With the threshold `0`, the conversation is compacted after every turn that has a commit.
+- `thresholdTokens`: the context use in tokens from which the conversation is compacted (300000 by default).
+  With `0`, it is compacted after every turn that has a commit. This is also in the `/config` menu.
+- `projects`: the repositories and directories where the mod is active. If empty (the default), it is active everywhere.
+  - `owner/name` is compared to the `origin` remote of the repository, regardless of the host and the case.
+    It works on all computers and in all worktrees.
+  - An absolute path, or a path starting with `~`, matches the directory and its subdirectories.
+    It is compared to the project root of the session and the root of its repository. Symlinks are not resolved.
 
 ## Limitations
 - The compaction runs only when the turn has ended, not in the middle of a turn right after the commit.
@@ -47,10 +59,11 @@ since the latter is refused in headless sessions (`claude -p` and the Agent SDK,
 Tested with Claude Code 2.1.345 in a headless streaming session.
 
 ## Files
-- `.claude-plugin/plugin.json`: the plugin manifest, including the threshold option
+- `.claude-plugin/plugin.json`: the plugin manifest, including the settings
 - `hooks/hooks.json`: lists the hooks module
 - `hooks/register.ts`: the hooks module
 - `hooks/commit.ts`: recognizes the commits from the commands and their output
+- `hooks/project.ts`: recognizes the projects where the mod is active
 - `hooks/register.test.ts`: the unit tests
 - `tsconfig.json`: extends `.claude-plugin/types/tsconfig.json`, which Claude Code writes when it loads the mod
 

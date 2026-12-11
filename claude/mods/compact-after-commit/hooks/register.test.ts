@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { hasCommitted } from './commit'
+import { matchesProject } from './project'
 
 const SUMMARY = '[main a3d00b0] Message\n 1 file changed, 1 insertion(+)'
 
@@ -41,6 +42,37 @@ describe('hasCommitted', () => {
   })
 })
 
+describe('matchesProject', () => {
+  const matches = (project: string, directory: string, remote: string | null = null) =>
+    matchesProject(project, [directory], remote, '/home/user')
+
+  test('matches repositories by the origin remote', () => {
+    for (const remote of [
+      'git@github.com:Owner/repo.git',
+      'https://github.com/Owner/repo',
+      'https://github.com/owner/repo.git/',
+      'ssh://git@github.com/Owner/repo.git',
+    ]) {
+      expect(matches('Owner/repo', '/x', remote), remote).toBe(true)
+    }
+    expect(matches('Owner/repo', '/x', 'git@github.com:Owner/repo2.git')).toBe(false)
+    expect(matches('Owner/repo', '/x', 'git@github.com:Other/repo.git')).toBe(false)
+    expect(matches('Owner/repo', '/Owner/repo')).toBe(false)
+  })
+
+  test('matches directories and their subdirectories', () => {
+    expect(matches('~/Git/repo', '/home/user/Git/repo')).toBe(true)
+    expect(matches('~/Git/', '/home/user/Git/repo')).toBe(true)
+    expect(matches('~', '/home/user/Git/repo')).toBe(true)
+    expect(matches('/srv/repo', '/srv/repo/sub')).toBe(true)
+    expect(matches('/', '/srv')).toBe(true)
+    expect(matches('C:\\Git\\repo', 'c:/git/repo/sub')).toBe(true)
+    expect(matches('/srv/repo', '/srv/repo2')).toBe(false)
+    expect(matches('/srv/repo/sub', '/srv/repo')).toBe(false)
+    expect(matches('', '/srv/repo')).toBe(false)
+  })
+})
+
 /** Stand for the engine: a session with the given context use. */
 function engine(on: On, tokens: number) {
   const clock = mock.clock(on)
@@ -56,6 +88,11 @@ function engine(on: On, tokens: number) {
     return { text: 'Compacted' }
   })
   on('session.compact', () => ({ messages: [{ role: 'user', text: 'Summary', toolUses: [] }] }))
+  on('session.root', () => ({ value: '/home/user/Git/repo' }))
+  on('session.repo', () => ({
+    value: { root: '/home/user/Git/repo', remote: 'git@github.com:Owner/repo.git', internal: false, name: null },
+  }))
+  mock.env(on, { HOME: '/home/user' })
   on('ui.toast', () => ({ value: undefined }))
   return { clock, compactions }
 }
@@ -112,6 +149,20 @@ describe('compaction', () => {
     await clock.advance(60_000)
     expect(compactions.length).toBe(0)
   })
+
+  for (const [projects, count] of [
+    [['Owner/repo'], 1],
+    [['/srv', '~/Git/repo'], 1],
+    [['Owner/other', '/srv'], 0],
+  ] as const) {
+    test(`with the projects ${projects.join(', ')} compacts ${count} times`, { options: { projects } }, async ($, on) => {
+      const { clock, compactions } = engine(on, 400_000)
+      await $.tool.call(COMMIT)
+      await $.turn.complete({ ...END, turnId: 't1' })
+      await clock.advance(60_000)
+      expect(compactions.length).toBe(count)
+    })
+  }
 
   test('waits for the end of a new turn that starts first', async ($, on) => {
     const { clock, compactions } = engine(on, 400_000)

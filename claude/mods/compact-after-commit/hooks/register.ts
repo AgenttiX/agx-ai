@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { hasCommitted } from './commit'
+import { matchesProject } from './project'
 
 const DEFAULT_THRESHOLD_TOKENS = 300_000
 // Let a prompt that was queued during the turn start first. The commit is then checked again after its turn.
@@ -37,9 +38,20 @@ async function compact($: EngineInterface, state: State, tokens: number): Promis
   }
 }
 
+/** Whether the mod is active in the project of this session. */
+async function isActive($: EngineInterface, projects: readonly string[]): Promise<boolean> {
+  if (projects.length === 0) return true
+  const repo = await $.session.repo()
+  const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
+  // The root of the repository is that of the main working tree, so that its worktrees elsewhere match too.
+  const directories = [await $.session.root(), ...(repo === null ? [] : [repo.root])]
+  return projects.some(project => matchesProject(project, directories, repo?.remote ?? null, home))
+}
+
 export const register: Register = (on, options) => {
   const threshold =
     typeof options.thresholdTokens === 'number' ? options.thresholdTokens : DEFAULT_THRESHOLD_TOKENS
+  const projects = Array.isArray(options.projects) ? options.projects.map(String) : []
   const state: State = { isCommitted: false, turns: 0 }
 
   on('tool.call', { tool: /^(Bash|PowerShell)$/ }, async ($, e, next) => {
@@ -68,7 +80,7 @@ export const register: Register = (on, options) => {
     // After an interrupted or failed turn the work is probably unfinished, so wait for the next one.
     if (e.agentId !== undefined || e.reason !== 'answer' || !state.isCommitted) return result
     const { context } = await $.session.usage()
-    if (context.tokens !== undefined && context.tokens >= threshold) {
+    if (context.tokens !== undefined && context.tokens >= threshold && (await isActive($, projects))) {
       // Not awaited, since the turn ends only after this hook has returned.
       void compact($, state, context.tokens)
     } else {

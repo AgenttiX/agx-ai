@@ -1,6 +1,6 @@
 {
   "name": "compact-after-commit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Compacts the conversation at the end of a turn with a Git commit, if the context use is above a threshold",
   "userConfig": {
     "thresholdTokens": {
@@ -9,6 +9,13 @@
       "description": "After a Git commit, compact the conversation if its context use is at least this many tokens.",
       "default": 300000,
       "min": 0
+    },
+    "projects": {
+      "type": "string",
+      "multiple": true,
+      "title": "Active projects",
+      "description": "Repositories (owner/name of the origin remote) and directories (absolute or ~ paths, including their subdirectories) where the mod is active. If empty, it is active everywhere.",
+      "default": []
     }
   }
 }
