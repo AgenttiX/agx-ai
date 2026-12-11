@@ -1595,6 +1595,43 @@ diff -ruN a/v1/core/kv_cache_planning.py b/v1/core/kv_cache_planning.py
              else:
                  raise NotImplementedError(
                      f"Layer {layer_name}: page size is not divisible by the "
+diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
+--- a/v1/worker/gpu/async_utils.py
++++ b/v1/worker/gpu/async_utils.py
+@@ -35,6 +35,15 @@
+     full_cudagraph: bool
+ 
+ 
++def blocking_event() -> torch.Event:
++    """agx-ai patch: an event whose synchronize() sleeps. torch.Event ignores blocking=True on CUDA (PyTorch 2.14.0), so
++    since v0.35.0 the engine's thread kept a CPU core busy while it waited for the GPU (a laptop whose CPU and GPU share
++    the cooling then clocks the GPU lower)."""
++    if current_platform.is_cuda_alike():
++        return torch.cuda.Event(blocking=True)
++    return torch.Event(blocking=True)
++
++
+ def _timing_event() -> torch.Event:
+     return torch.Event(enable_timing=True)
+ 
+@@ -139,7 +148,7 @@
+         self.num_drafted_tokens_per_req = num_drafted_tokens_per_req
+         self.num_verified_tokens_per_req = num_verified_tokens_per_req
+         # Blocking (sleep) event to avoid busy-polling the accelerator driver lock.
+-        self.copy_event = torch.Event(blocking=True)
++        self.copy_event = blocking_event()
+         self._has_fault: torch.Tensor | None = None
+         self._has_fault_gpu: torch.Tensor | None = None
+         if check_ep_fault:
+@@ -266,7 +275,7 @@
+         self.model_runner_output = model_runner_output
+         self.pooler_output = pooler_output
+         # Blocking (sleep) event to avoid busy-polling the accelerator driver lock.
+-        self.copy_event = torch.Event(blocking=True)
++        self.copy_event = blocking_event()
+ 
+         with stream(copy_stream, main_stream):
+             copy_stream.wait_stream(main_stream)
 diff -ruN a/v1/worker/gpu/attn_utils.py b/v1/worker/gpu/attn_utils.py
 --- a/v1/worker/gpu/attn_utils.py
 +++ b/v1/worker/gpu/attn_utils.py
@@ -1875,3 +1912,29 @@ diff -ruN a/v1/worker/gpu/spec_decode/gemma4/speculator.py b/v1/worker/gpu/spec_
      def load_draft_model(
          self,
          target_model: nn.Module,
+diff -ruN a/v1/worker/gpu/spec_decode/utils.py b/v1/worker/gpu/spec_decode/utils.py
+--- a/v1/worker/gpu/spec_decode/utils.py
++++ b/v1/worker/gpu/spec_decode/utils.py
+@@ -8,7 +8,12 @@
+ 
+ from vllm.v1.core.sched.output import SchedulerOutput
+ from vllm.v1.outputs import DraftTokenIds
+-from vllm.v1.worker.gpu.async_utils import async_copy_to_np, new_d2h_stream, stream
++from vllm.v1.worker.gpu.async_utils import (
++    async_copy_to_np,
++    blocking_event,
++    new_d2h_stream,
++    stream,
++)
+ from vllm.v1.worker.gpu.input_batch import InputBatch
+ 
+ 
+@@ -85,7 +90,7 @@
+         # For spec decoding + structured outputs, we must transfer the
+         # draft tokens back to the scheduler for grammar validation.
+         # Blocking (sleep) event to avoid busy-polling the accelerator driver lock.
+-        copy_event = torch.Event(blocking=True)
++        copy_event = blocking_event()
+         current_stream = torch.accelerator.current_stream(self.device)
+         self.copy_stream.wait_stream(current_stream)
+         with stream(self.copy_stream, current_stream):

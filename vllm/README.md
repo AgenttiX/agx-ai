@@ -27,15 +27,17 @@ run on Pascal.
     by [`quantize/gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)), and without allocating the embedding
     that the target's replaces (0.5 GiB while loading),
   - launch parameters of the Triton attention for Gemma 4's prompts on sm_86 (RTX 3090, RTX A4000): +40 % prompt processing
-    for 31B at 36.5k tokens.
+    for 31B at 36.5k tokens,
+  - an engine that sleeps again while it waits for the GPU (2026-12-11): v0.35.0 keeps a CPU core busy, as PyTorch
+    2.14.0 ignores `torch.Event(blocking=True)` on CUDA. Measured on the MX150
+    ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)), not yet on the RTX 3090.
 
   **Why the default is still v0.34.0:** 46 of the 145 hunks of `v0.34.patch` do not apply to v0.35.0, most of them in Qwen4Exp
   (whose attention upstream rewrote), the recurrent Gated DeltaNet prefill and the experts on the CPU, which only the
   T550, the MX150 and the RTX 3070 use. They are ported in [`v0.35-offload.patch`](v0.35-offload.patch) (2026-12-11), which applies on
   top of `v0.35.patch` and is tested only on the MX150 ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)); the T550 and
   the RTX 3070 can move to v0.35.0 once it is tested there. It is a separate patch, as `../vllm-intel/vllm-intel.patch` changes some of
-  the same places of `v0.35.patch`. It also makes the engine sleep again while it waits for the GPU: v0.35.0 keeps a CPU core busy
-  (PyTorch ignores `torch.Event(blocking=True)` on CUDA), which the tag `v0.35` still does. Not in `v0.35.patch`:
+  the same places of `v0.35.patch`. Not in `v0.35.patch`:
   `offloading/scheduler.py` (upstream restores Gemma 4 with MTP from RAM by itself now: tested on the RTX 3090),
   `int_wna16.py`, `routed_experts.py`, `qwen_gdn_linear_attn.py`, `fused_gdn_prefill_post_conv.py`, `renderers/hf.py`,
   `mamba_hybrid.py` and `qwen4_exp`.

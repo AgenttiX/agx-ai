@@ -1327,8 +1327,8 @@ tested, as its checkpoint is deleted.
 - **A busy CPU core heats the GPU.** vLLM v0.35.0 waits for the GPU with `torch.Event(blocking=True)` instead of
   `torch.cuda.Event(blocking=True)`, and PyTorch 2.14.0 ignores `blocking` there on CUDA: the engine's thread
   polls (100 % of a core while it waits, against 0 %, measured with a single event), also in vLLM's main branch of this day. In
-  E2B's benchmark, the CPU was at 72.0 instead of 68.3 °C and the GPU at 1258 instead of 1353 MHz. `v0.35-offload.patch` uses the
-  CUDA event again: 45 instead of 102 % of a core while generating.
+  E2B's benchmark, the CPU was at 72.0 instead of 68.3 °C and the GPU at 1258 instead of 1353 MHz. `v0.35.patch` uses the
+  CUDA event again (for the RTX 3090 too): 45 instead of 102 % of a core while generating.
 - **glibc's adaptive limits** made the vision tower on the CPU return its buffers to the system after each operation
   (4-6 % system time per thread): `MALLOC_MMAP_THRESHOLD_` and `MALLOC_TRIM_THRESHOLD_` in
   [docker-compose.yml](docker-compose.yml), an image in 7.9 instead of 8.5 s.

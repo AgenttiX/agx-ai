@@ -1041,8 +1041,8 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   [`../vllm-t480/README.md`](../vllm-t480/README.md#the-fan-2026-12-10).
 - **vLLM v0.35.0 keeps a CPU core busy while it waits for the GPU** (T480, 2026-12-11): it replaced `torch.cuda.Event(blocking=True)`
   by `torch.Event(blocking=True)`, whose `blocking` PyTorch 2.14.0 ignores on CUDA. On a laptop with shared cooling, the GPU
-  then clocks lower (Gemma 4 E2B: chat -5 %, prompts -7-12 %). `v0.35-offload.patch` restores the CUDA event; on a desktop it only
-  costs the power of a core. To find such causes, compare the CPU time per thread under load (`/proc/PID/task/*/stat`)
+  then clocks lower (Gemma 4 E2B: chat -5 %, prompts -7-12 %). `v0.35.patch` restores the CUDA event; on a desktop, the busy
+  core probably only costs power (not measured). To find such causes, compare the CPU time per thread under load (`/proc/PID/task/*/stat`)
   and the mean clocks and temperatures, not only the speeds.
 - Towers on the CPU (Gemma 4, `GEMMA4_VISION_DEVICE=cpu`): `MALLOC_MMAP_THRESHOLD_=33554432` and
   `MALLOC_TRIM_THRESHOLD_=268435456` if their threads spend time in the kernel (page faults of buffers that glibc returned):

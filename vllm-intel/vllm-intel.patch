@@ -335,7 +335,7 @@ diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
  from collections.abc import Callable, Generator
  from dataclasses import dataclass, field
  from typing import TYPE_CHECKING
-@@ -147,7 +148,8 @@
+@@ -156,7 +157,8 @@
              self._has_fault_gpu = get_ep_all2all_manager().query_fault()
  
          with stream(copy_stream, main_stream):
@@ -345,8 +345,8 @@ diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
  
              self.sampled_token_ids = async_copy_to_np(sampler_output.sampled_token_ids)
              self.logprobs_tensors: LogprobsTensors | None = None
-@@ -269,7 +271,8 @@
-         self.copy_event = torch.Event(blocking=True)
+@@ -278,7 +280,8 @@
+         self.copy_event = blocking_event()
  
          with stream(copy_stream, main_stream):
 -            copy_stream.wait_stream(main_stream)
@@ -355,7 +355,7 @@ diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
              if isinstance(self.pooler_output, torch.Tensor) and all(finished_mask):
                  self.pooler_output_cpu: PoolerOutput = self.pooler_output.to(
                      "cpu", non_blocking=True
-@@ -312,6 +315,11 @@
+@@ -321,6 +324,11 @@
      It must only carry copies: compute anything it copies on the producer stream
      first (see `conf_compute_utils.new_external_d2h_stream()`).
      """
