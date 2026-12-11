@@ -175,6 +175,21 @@ def test_head_tokens_without_detokenize(fake_ovms: FakeServer) -> None:
     assert 290 <= len(server.tokenize(CHAT_MODEL, head)) <= 300
     assert head.startswith("word word")
 
+
+def test_long_requests(fake_vllm: FakeServer) -> None:
+    server = bench_http.connect(fake_vllm.url, None, 5)
+
+    def chats() -> int:
+        return sum(path == "/v1/chat/completions" for _, path, _ in fake_vllm.requests)
+
+    assert bench_http.test_depth(server, CHAT_MODEL, 200, 16)["requests"] == chats() == 3
+    assert bench_http.test_depth(server, CHAT_MODEL, 200, 16, requests=1)["requests"] == 1
+    assert chats() == 4
+    assert bench_http.test_edit(server, CHAT_MODEL, 0)["requests"] == 3
+    assert bench_http.test_edit(server, CHAT_MODEL, 0, requests=1)["requests"] == 1
+    assert chats() == 8
+
+
 def test_vllm_stream(fake_vllm: FakeServer) -> None:
     server = bench_http.connect(fake_vllm.url, None, 5)
     assert isinstance(server, bench_http.VllmServer)

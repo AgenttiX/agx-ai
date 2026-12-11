@@ -1,6 +1,6 @@
-# vLLM v0.34.0 for Intel GPUs without XMX matrix engines, e.g. the Meteor Lake iGPU (Xe-LPG) of the ThinkPad L14
+# vLLM v0.35.0 for Intel GPUs without XMX matrix engines, e.g. the Meteor Lake iGPU (Xe-LPG) of the ThinkPad L14
 # Gen 5 (see README.md): vLLM's official XPU image (PyTorch XPU, Level Zero, no CUDA) with
-# - the patches of the generic image (../vllm/v0.34.patch and its Python modules: Gemma 4 and Qwen3.5/3.6 fixes,
+# - the patches of the generic image (../vllm/v0.35.patch and its Python modules: Gemma 4 and Qwen3.5/3.6 fixes,
 #   quantized embeddings, fast prefill of the KV-shared layers, ...), which apply to the same vLLM version,
 # - vllm-intel.patch, which calls the OpenCL C kernels of kernels/ where vLLM's XPU kernels need XMX (DPAS) or
 #   more shared memory than these GPUs have,
@@ -10,12 +10,12 @@
 # The build context is the root of the repository (Dockerfile.dockerignore).
 # Built by ../.github/workflows/deploy-docker-vllm-intel.yml; local build:
 #   docker build -t ghcr.io/agenttix/agx-ai/vllm-intel:latest -f vllm-intel/Dockerfile .
-FROM vllm/vllm-openai-xpu:v0.34.0
+FROM vllm/vllm-openai-xpu:v0.35.0
 
-ARG VLLM=/opt/venv/lib/python3.12/site-packages/vllm
+ARG VLLM=/opt/venv/lib/python3.14/site-packages/vllm
 ARG SRC=agx_ai/vllm/patches
 # The new modules of the generic image's patch, as in ../vllm/Dockerfile (the CUDA kernels are not used on XPU, but
-# v0.34.patch imports some of the modules).
+# v0.35.patch imports some of the modules).
 COPY ${SRC}/dp4a_w4a8.py vllm/patches/dp4a_w4a8.cu vllm/patches/dp4a_w4a8_cpu.cpp \
      ${VLLM}/model_executor/kernels/linear/mixed_precision/
 COPY ${SRC}/dp4a_moe.py ${VLLM}/model_executor/layers/fused_moe/experts/
@@ -23,11 +23,17 @@ COPY ${SRC}/attn_i8.py vllm/patches/attn_i8.cu ${SRC}/qsa_cc.py vllm/patches/qsa
 COPY ${SRC}/gdn_rec.py vllm/patches/gdn_rec.cu ${SRC}/gdn_state_cache.py ${VLLM}/model_executor/layers/mamba/ops/
 COPY ${SRC}/cpu_vision.py ${VLLM}/models/qwen4_exp/nvidia/
 COPY ${SRC}/cpu_vision_gemma4.py ${VLLM}/model_executor/models/gemma4_cpu_vision.py
-COPY vllm/v0.34.patch vllm-intel/vllm-intel.patch /tmp/
-RUN patch -p1 -d ${VLLM} < /tmp/v0.34.patch \
+COPY ${SRC}/cc_tower.py vllm/patches/cc_gemm.cu ${VLLM}/model_executor/models/
+COPY vllm/v0.35.patch vllm-intel/vllm-intel.patch /tmp/
+RUN patch -p1 -d ${VLLM} < /tmp/v0.35.patch \
     && patch -p1 -d ${VLLM} < /tmp/vllm-intel.patch \
-    && rm /tmp/v0.34.patch /tmp/vllm-intel.patch
+    && rm /tmp/v0.35.patch /tmp/vllm-intel.patch
 COPY agx_ai/vllm/intel/*.py vllm-intel/kernels/ ${VLLM}/agx_intel/
+# PyTorch's SYCL kernels from memory-mapped cache files instead of decompressed copies (README.md#memory, see
+# Dockerfile.qwen4).
+COPY vllm-intel/sycl_image_cache.c /tmp/
+RUN gcc -O2 -Wall -shared -fPIC -o /usr/local/lib/libsycl_image_cache.so /tmp/sycl_image_cache.c -ldl -l:libzstd.so.1 \
+    && rm /tmp/sycl_image_cache.c
 # The checkpoint scripts as commands, named after their directories. The quantize ones import
 # agx_ai.vllm.repack.gemma4_qat, which is therefore also installed as a module.
 COPY --chmod=755 agx_ai/vllm/repack/gemma4_qat.py /usr/local/bin/repack_gemma4_qat.py
@@ -42,3 +48,7 @@ COPY --chmod=755 agx_ai/vllm/quantize/gemma4_ct_embedding.py /usr/local/bin/quan
 # - Relaxed allocation limits: single allocations over 4 GiB (the KV cache, the 26B and 35B models' expert weights).
 ENV UR_L0_USE_IMMEDIATE_COMMANDLISTS=0 \
     UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1
+# The image starts in its source checkout /vllm-workspace, whose vllm package shadows the installed (patched) one in
+# Python subprocesses.
+WORKDIR /
+ENV LD_PRELOAD=/usr/local/lib/libsycl_image_cache.so

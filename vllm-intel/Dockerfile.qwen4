@@ -1,18 +1,19 @@
 # vLLM for Qwen4-35B-A3B on Intel GPUs without XMX matrix engines, e.g. the Meteor Lake iGPU of the ThinkPad L14 Gen 5
 # (../vllm-l14): the image of Dockerfile, but on a nightly of vLLM's XPU image, as the released checkpoints of Qwen4
-# (model type qwen4_moe, its renderer and parsers) need vLLM after v0.34.0 (#71659 of 2026-12-04). Published as the
-# qwen4 tag of ghcr.io/agenttix/agx-ai/vllm-intel. Merge it into Dockerfile once a release supports Qwen4.
+# (model type qwen4_moe, its renderer and parsers) need #71659 of 2026-12-04, which v0.35.0 (2026-12-08, but branched
+# from main on 2026-12-01) does not have. Published as the qwen4 tag of ghcr.io/agenttix/agx-ai/vllm-intel. Merge it
+# into Dockerfile once a release supports Qwen4 (grep the release's source for qwen4_moe).
 # - vllm-intel-qwen4.patch: vllm-intel.patch rebased onto the nightly, and Qwen4 on XPU: vLLM's ROCm implementation
 #   (Triton and PyTorch) with the PLE n-gram table read from its checkpoint file (agx_ai/vllm/intel/qwen4_ple.py).
-#   Without ../vllm/v0.34.patch (Gemma 4 and Qwen3.5/3.6 fixes for v0.34.0): use the latest tag for those models.
+#   Without ../vllm/v0.35.patch (Gemma 4 and Qwen3.5/3.6 fixes): use the latest tag for those models.
 # - The kernels and their Python modules (agx_ai/vllm/intel) as in Dockerfile.
 # - sycl_image_cache.c, preloaded into every process: PyTorch's SYCL kernels from memory-mapped cache files instead
 #   of decompressed copies in anonymous memory (-1.7 GiB in vLLM's engine core process, README.md#memory).
 # The build context is the root of the repository (Dockerfile.qwen4.dockerignore). Built by
 # ../.github/workflows/deploy-docker-vllm-intel-qwen4.yml; local build:
 #   docker build -t ghcr.io/agenttix/agx-ai/vllm-intel:qwen4 -f vllm-intel/Dockerfile.qwen4 .
-# The nightly of 2026-12-05 (vLLM 0.35.0rc1.dev290+gf8d351340, PyTorch 2.15.0+xpu, Python 3.14), pinned by digest.
-FROM vllm/vllm-openai-xpu:nightly-f8d35134050854e7f3fabae9d16a070d98132e05@sha256:9572ef857928c125163437c956fba85e5283ae5559c2c90270438ffa8485305b
+# The nightly of 2026-12-10 (vLLM 0.35.0rc1.dev714+ga7969e711, PyTorch 2.15.0+xpu, Python 3.14), pinned by digest.
+FROM vllm/vllm-openai-xpu:nightly-a7969e711d0c399ab6e652d833873969d54ad5e4@sha256:c5a828bfda2dd6539e5b72fcfaf940b0a5d18db0ea52aeb50274e84fe32a927a
 
 ARG VLLM=/opt/venv/lib/python3.14/site-packages/vllm
 COPY vllm-intel/vllm-intel-qwen4.patch /tmp/

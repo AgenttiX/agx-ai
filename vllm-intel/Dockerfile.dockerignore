@@ -5,6 +5,7 @@
 !agx_ai/vllm/repack/gemma4_qat.py
 !agx_ai/vllm/quantize/gemma4_ct_embedding.py
 !vllm/patches
-!vllm/v0.34.patch
+!vllm/v0.35.patch
 !vllm-intel/vllm-intel.patch
 !vllm-intel/kernels
+!vllm-intel/sycl_image_cache.c

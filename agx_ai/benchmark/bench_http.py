@@ -642,17 +642,23 @@ def test_chat(server: Server, model: str, max_tokens: int, repeat: int) -> dict[
     return out
 
 
-def test_depth(server: Server, model: str, depth: int, max_tokens: int) -> dict[str, Any]:
-    """A long code context (about ``depth`` tokens) and a question: prompt processing and generation at that depth."""
+def test_depth(
+    server: Server, model: str, depth: int, max_tokens: int, requests: int = len(DEPTH_QUESTIONS)
+) -> dict[str, Any]:
+    """A long code context (about ``depth`` tokens) and a question: prompt processing and generation at that depth.
+
+    Only the first ``requests`` of the questions are asked.
+    """
     runs = [
         timings_summary(server.chat(
             model, build_code_context(server, model, depth, rotate=7 * i) + "\n\n" + q, max_tokens
         )["timings"])
-        for i, q in enumerate(DEPTH_QUESTIONS)
+        for i, q in enumerate(DEPTH_QUESTIONS[:requests])
     ]
     tps = [r["generation_tps"] for r in runs]
     out = {
         "depth": depth,
+        "requests": len(runs),
         "prompt_tokens": runs[0]["prompt_tokens"],
         "max_tokens": max_tokens,
         "prompt_tps_mean": round(statistics.mean(r["prompt_tps"] for r in runs), 1),
@@ -667,8 +673,11 @@ def test_depth(server: Server, model: str, depth: int, max_tokens: int) -> dict[
     return out
 
 
-def test_edit(server: Server, model: str, depth: int) -> dict[str, Any]:
-    """A code context of about ``depth`` tokens and a file to output with a small change: mostly a verbatim copy."""
+def test_edit(server: Server, model: str, depth: int, requests: int = len(EDIT_REQUESTS)) -> dict[str, Any]:
+    """A code context of about ``depth`` tokens and a file to output with a small change: mostly a verbatim copy.
+
+    Only the first ``requests`` of the edit requests are sent.
+    """
     source = (Path(sysconfig.get_paths()["stdlib"]) / EDIT_FILE).read_text(encoding="utf-8")
     max_tokens = len(server.tokenize(model, source)) + 256
     runs = [
@@ -679,11 +688,12 @@ def test_edit(server: Server, model: str, depth: int) -> dict[str, Any]:
             max_tokens,
             thinking=False,
         )["timings"])
-        for i, q in enumerate(EDIT_REQUESTS)
+        for i, q in enumerate(EDIT_REQUESTS[:requests])
     ]
     tps = [r["generation_tps"] for r in runs]
     out = {
         "depth": depth,
+        "requests": len(runs),
         "prompt_tokens": runs[0]["prompt_tokens"],
         "generated_tokens_mean": round(statistics.mean(r["generated_tokens"] or 0 for r in runs)),
         "prompt_tps_mean": round(statistics.mean(r["prompt_tps"] for r in runs), 1),
@@ -932,6 +942,9 @@ def main() -> int:
                         help="context lengths in tokens for the depth test (default %(default)s)")
     parser.add_argument("--edit-depth", type=int, nargs="+", default=[0],
                         help="code context lengths in tokens before the file of the edit test (default %(default)s)")
+    parser.add_argument("--long-requests", type=int, default=3, choices=range(1, 4),
+                        help="requests per context length in the depth and edit tests (default %(default)s); 1 for a "
+                             "quick comparison of two versions, whose results are not comparable to those with 3")
     parser.add_argument("--image-size", default="1280x960",
                         help="width x height of the test image of the image test (default %(default)s)")
     parser.add_argument("--repeat", type=int, default=3,
@@ -1019,14 +1032,14 @@ def main() -> int:
         if "depth" in args.tests:
             result["depth"] = []
             for d in args.depth:
-                print(f"depth: {len(DEPTH_QUESTIONS)} x {d}-token code context, up to {args.chat_n_predict} tokens...",
+                print(f"depth: {args.long_requests} x {d}-token code context, up to {args.chat_n_predict} tokens...",
                       file=sys.stderr)
-                result["depth"].append(test_depth(server, chat_model, d, args.chat_n_predict))
+                result["depth"].append(test_depth(server, chat_model, d, args.chat_n_predict, args.long_requests))
         if "edit" in args.tests:
             result["edit"] = []
             for d in args.edit_depth:
-                print(f"edit: {len(EDIT_REQUESTS)} x {EDIT_FILE} after a {d}-token code context...", file=sys.stderr)
-                result["edit"].append(test_edit(server, chat_model, d))
+                print(f"edit: {args.long_requests} x {EDIT_FILE} after a {d}-token code context...", file=sys.stderr)
+                result["edit"].append(test_edit(server, chat_model, d, args.long_requests))
         if "image" in args.tests:
             size = tuple(int(v) for v in args.image_size.lower().split("x"))
             print(f"image: {args.image_size} image x{args.repeat}...", file=sys.stderr)

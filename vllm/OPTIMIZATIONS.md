@@ -1568,8 +1568,13 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   with images fall back to Triton (2.5-2.6 vs. 2.2-2.3 s per image for E2B).
 - **`gpu-memory-utilization` only gates the startup** when `kv-cache-memory-bytes` is set: on shared RAM, set it just
   above the weights, or the server fails to start next to a browser.
-- **Results** (chat t/s / prompt t/s at 8k): E2B 18.0 / 510, E4B 12.3 / 264, 26B-A4B 11.7 / 294, Qwen3.6-35B-A3B
-  8.7 / 357, each with its full context (Qwen3.6: 65536) and E2B/E4B/26B-A4B with images and video.
+- **Results** (chat t/s / prompt t/s at 8k; vLLM v0.35.0 and the xe driver, 2026-12-10; in parentheses v0.34.0 and
+  i915, 2026-12-05): E2B 23.7 / 464 (18.0 / 510), E4B 16.2 / 227 (12.3 / 264), 26B-A4B 15.0 / 244 (11.7 / 294),
+  Qwen3.6-35B-A3B 14.6 / 311-326 (8.7 / 357), each with its full context (Qwen3.6: 65536) and E2B/E4B/26B-A4B with
+  images and video.
+- **vLLM v0.34.0 -> v0.35.0, and the nightly of 2026-12-05 -> 2026-12-10** (PyTorch 2.15, Triton 3.9): the same speed
+  and quality within the noise for all five models, with the same kernels of this repository
+  ([README](../vllm-l14/README.md#vllm-v0350-and-a-newer-nightly-2026-12-10-to-2026-12-11)).
 - **Qwen4-35B-A3B** (2026-12-06/07, the image's qwen4 tag): Triton's QSA kernel and FLA's Gated DeltaNet kernels
   are unusable without XMX (QSA ~6400 ms per layer for 2048 rows); OpenCL C replacements (`qsa.cl`, `gdn.cl` in BF16)
   and a GEMV for the BF16 linear layers took prompts from 78.7 to ~200 t/s at 14.8k tokens, chat 8.3 t/s, 16384
@@ -1580,10 +1585,10 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   `UR_L0_USE_COPY_ENGINE=0` only delayed the hang. To find such a place, let the GPU write a marker to host-visible
   memory between the launches: the last one written is where it stopped, whatever the host has queued since.
 - **The xe driver instead of i915 on Meteor Lake** (`i915.force_probe=!7d45 xe.force_probe=7d45`, kernel 7.0,
-  2026-12-10): Qwen4-35B-A3B generates 1.2-1.3 times as fast under sustained load, prompts are the same
-  or up to ~10 % slower, and i915's kernel panic ([report](../vllm-l14/KERNEL_PANIC_2026-12-09.md)) is avoided. But GPU memory is not counted in the container, so
+  2026-12-10): Qwen4-35B-A3B generates 1.2-1.3 times as fast under sustained load and the other models
+  1.3-1.6 times, prompts are the same or up to ~17 % slower, and i915's kernel panic ([report](../vllm-l14/KERNEL_PANIC_2026-12-09.md)) is avoided. But GPU memory is not counted in the container, so
   Docker's memory limit does not bound it, and freed pages stay in the driver's pool: `gpu-memory-utilization` must be
-  low, or a restarted server fails its check of the free memory
+  low (0.05), or a restarted server fails its check of the free memory
   ([README](../vllm-l14/README.md#the-xe-driver-and-mtp-2026-12-10)).
 - **MTP on the iGPU pays once the extra tokens are cheap** (Qwen4-35B-A3B, 2026-12-10): 2 drafted tokens took a step from
   79 to 153 ms of GPU time at first, 18 ms of the increase in FLA's Triton kernels for the Gated DeltaNet states.
@@ -1645,11 +1650,12 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   2026-12-01 vLLM with MTP and its prompts on the GPU chats faster, 15.9 vs 14.1 t/s, and processes long prompts
   faster, 173 vs 133 t/s at 16k tokens).
 - **The Meteor Lake iGPU (Xe-LPG, no XMX; ThinkPad L14 Gen 5): vLLM won** with the OpenCL C kernels of
-  [`../vllm-intel`](../vllm-intel/README.md): Gemma 4 E4B chat 12.3 vs. 7.9 t/s (llama.cpp Vulkan) and 12.9 t/s
-  (OpenVINO on the iGPU), prompts as fast as llama.cpp; 26B-A4B chat 11.7 vs. 8.1-8.9 t/s (llama.cpp) and 8.0 t/s
-  (OpenVINO on the CPU), prompts 294 vs. 125-129 and 35 t/s; Qwen3.6-35B-A3B prompts 357 vs. 28 t/s (OpenVINO on the
-  CPU), but OpenVINO generates ~10 % faster (9.4-9.8 vs. 8.7 t/s). All with the models' full contexts.
-  Qwen4-35B-A3B (chat 16 t/s with MTP, prompts 198 t/s at 4k) was not compared there.
+  [`../vllm-intel`](../vllm-intel/README.md) (vLLM with the xe driver, the others only measured with i915, which is
+  slower for vLLM): Gemma 4 E4B chat 16.2 vs. 7.9 t/s (llama.cpp Vulkan) and 12.9 t/s (OpenVINO on the iGPU), prompts
+  227 vs. 275-288 and 149 t/s; 26B-A4B chat 15.0 vs. 8.1-8.9 t/s (llama.cpp) and 8.0 t/s (OpenVINO on the CPU),
+  prompts 244 vs. 125-129 and 35 t/s; Qwen3.6-35B-A3B chat 14.6 vs. 9.4-9.8 t/s and prompts 311-326 vs. 28 t/s
+  (OpenVINO on the CPU). All with the models' full contexts. Qwen4-35B-A3B (chat 16 t/s with MTP, prompts 173 t/s at
+  6.4k) was not compared there.
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `v0.34.patch`),
   page padding of sliding-window models, and the MTP drafter not fitting.

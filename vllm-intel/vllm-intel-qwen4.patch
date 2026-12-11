@@ -1,7 +1,7 @@
 diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/linear/__init__.py
---- a/model_executor/kernels/linear/__init__.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/model_executor/kernels/linear/__init__.py	2026-12-07 05:44:11.136656834 +0200
-@@ -66,6 +66,7 @@
+--- a/model_executor/kernels/linear/__init__.py
++++ b/model_executor/kernels/linear/__init__.py
+@@ -146,6 +146,7 @@
      XPUW4A8IntLinearKernel,
      XPUwNa16LinearKernel,
  )
@@ -9,7 +9,7 @@ diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/l
  from vllm.model_executor.kernels.linear.mixed_precision.zentorch import (
      ZentorchWNA16LinearKernel,
  )
-@@ -586,6 +587,8 @@
+@@ -605,6 +606,8 @@
          ExllamaLinearKernel,
      ],
      PlatformEnum.XPU: [
@@ -19,8 +19,8 @@ diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/l
          XPUwNa16LinearKernel,
      ],
 diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor/layers/fused_moe/oracle/int_wna16.py
---- a/model_executor/layers/fused_moe/oracle/int_wna16.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/model_executor/layers/fused_moe/oracle/int_wna16.py	2026-12-07 05:44:11.137044359 +0200
+--- a/model_executor/layers/fused_moe/oracle/int_wna16.py
++++ b/model_executor/layers/fused_moe/oracle/int_wna16.py
 @@ -88,6 +88,8 @@
      # Int8 activations per 32 values (kInt8Dynamic32Sym) for up to 64 tokens.
      RDNA3_INT4_INT8 = "RDNA3_INT4_INT8"
@@ -87,9 +87,21 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
          from vllm.model_executor.layers.quantization.moe_wna16 import MoeWNA16Config
          from vllm.model_executor.layers.quantization.utils.humming import (
 diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
---- a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py	2026-12-07 05:44:11.137500006 +0200
-@@ -2201,6 +2201,36 @@
+--- a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
++++ b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
+@@ -1862,6 +1862,11 @@
+             # Size the workspace while profiling; it is locked afterwards.
+             current_workspace_manager().get_simultaneous(self._checkpoint_buffer_spec)
+ 
++        # agx-ai patch (vllm-intel): not for gdn.cl, which replaces these kernels: compiling and tuning their variants took
++        # over 10 min on the first start after each Triton update (Meteor Lake). A fallback compiles them on first use.
++        if current_platform.is_xpu() and os.environ.get("VLLM_XPU_OCL_GDN", "1") == "1":
++            return
++
+         device = qkv_or_qkvz.device
+         dtype = qkv_or_qkvz.dtype
+         num_k_heads = self.num_k_heads // self.tp_size
+@@ -2272,6 +2277,36 @@
  
          assert isinstance(attn_metadata, GDNAttentionMetadata)
  
@@ -127,8 +139,8 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
              (self.use_replayssm or self.enable_packed_recurrent_decode)
              and attn_metadata.spec_sequence_masks is None
 diff -ruN a/model_executor/layers/utils.py b/model_executor/layers/utils.py
---- a/model_executor/layers/utils.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/model_executor/layers/utils.py	2026-12-07 05:44:11.137791630 +0200
+--- a/model_executor/layers/utils.py
++++ b/model_executor/layers/utils.py
 @@ -937,6 +937,12 @@
          return rocm_unquantized_gemm
      elif current_platform.is_cpu():
@@ -143,8 +155,8 @@ diff -ruN a/model_executor/layers/utils.py b/model_executor/layers/utils.py
          return default_unquantized_gemm
  
 diff -ruN a/model_executor/utils.py b/model_executor/utils.py
---- a/model_executor/utils.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/model_executor/utils.py	2026-12-07 05:44:11.137878927 +0200
+--- a/model_executor/utils.py
++++ b/model_executor/utils.py
 @@ -114,7 +114,19 @@
          flat = src.reshape(-1).view(torch.uint8)
          flat[:: mmap.PAGESIZE].sum()
@@ -179,9 +191,26 @@ diff -ruN a/model_executor/utils.py b/model_executor/utils.py
      storage = old.untyped_storage()
      offset, size = old.storage_offset() * old.element_size(), new.element_size()
      span = _extent(new)
+diff -ruN a/models/qwen4_exp/amd/mtp.py b/models/qwen4_exp/amd/mtp.py
+--- a/models/qwen4_exp/amd/mtp.py
++++ b/models/qwen4_exp/amd/mtp.py
+@@ -449,6 +449,13 @@
+         assert self.lm_head is not None, (
+             "lm_head must be shared from the target model before inference"
+         )
++        # agx-ai: on XPU, drafting from a part of the vocabulary (QWEN4_DRAFT_VOCAB, agx_intel/qwen4_draft_vocab.py).
++        if hidden_states.is_xpu:
++            from vllm.agx_intel.qwen4_draft_vocab import draft_logits
++
++            logits = draft_logits(self, hidden_states)
++            if logits is not None:
++                return logits
+         return self.logits_processor(self.lm_head, hidden_states)
+ 
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
 diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
---- a/models/qwen4_exp/amd/ops/qsa.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/models/qwen4_exp/amd/ops/qsa.py	2026-12-07 05:44:11.138005121 +0200
+--- a/models/qwen4_exp/amd/ops/qsa.py
++++ b/models/qwen4_exp/amd/ops/qsa.py
 @@ -13,7 +13,14 @@
  from vllm import _custom_ops as ops
  from vllm._aiter_ops import rocm_aiter_ops
@@ -198,7 +227,7 @@ diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
  from vllm.triton_utils import HAS_TRITON, tl, triton
  
  _LOGITS_WORKSPACE_BYTES = 128 * 1024 * 1024
-@@ -758,7 +765,7 @@
+@@ -767,7 +774,7 @@
  
      """
      _validate_mqa(q)
@@ -207,7 +236,7 @@ diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
          raise RuntimeError("paged QSA scoring requires a GPU and Triton")
      if k_cache.ndim != 4 or k_cache.shape[2] != 1:
          raise ValueError("QSA cache must be [pages, page_size, 1, head_dim]")
-@@ -880,7 +887,7 @@
+@@ -889,7 +896,7 @@
      out: torch.Tensor | None = None,
  ) -> torch.Tensor:
      """Expand compressed blocks and compact the causal tail of the open group."""
@@ -216,7 +245,7 @@ diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
          raise RuntimeError("QSA index expansion requires a GPU and Triton")
      if token_topk % compress_ratio:
          raise ValueError("QSA token top-k must be divisible by compression ratio")
-@@ -1027,6 +1034,7 @@
+@@ -1036,6 +1043,7 @@
      if (
          k_cache.dtype != torch.bfloat16
          and (k_cache.device, tuple(k_cache.shape[:3])) not in _unit_scales
@@ -224,7 +253,7 @@ diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
          and torch.cuda.is_current_stream_capturing()
      ):
          return False
-@@ -1200,7 +1208,7 @@
+@@ -1209,7 +1217,7 @@
      out: torch.Tensor | None = None,
  ) -> torch.Tensor:
      """Run sparse GQA directly over paged bf16 or fp8 K/V caches."""
@@ -233,7 +262,7 @@ diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
          raise RuntimeError("paged QSA sparse attention requires a GPU and Triton")
      if q.ndim != 3 or k_cache.ndim != 4 or v_cache.shape != k_cache.shape:
          raise ValueError("QSA sparse attention received invalid Q/K/V shapes")
-@@ -1277,6 +1285,9 @@
+@@ -1286,6 +1294,9 @@
      # gfx942 and gfx950 have a 64 KiB LDS limit. One software-pipelining
      # stage keeps the wide TP4 tile within that shared-memory budget.
      partial_stages = 1 if current_platform.is_rocm() else 2
@@ -243,7 +272,7 @@ diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
  
      num_tiles = triton.cdiv(logical_indices.shape[1], block_n)
      # Avoid empty splits when the selection width is smaller than the profile.
-@@ -1365,7 +1376,7 @@
+@@ -1374,7 +1385,7 @@
      rows: torch.Tensor,
  ) -> None:
      """Store fixed-width rows in a QSA cache without boolean indexing."""
@@ -252,7 +281,7 @@ diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
          raise RuntimeError("QSA cache stores require a GPU and Triton")
      if cache.ndim != 4 or cache.shape[2] != 1:
          raise ValueError("QSA cache must be [pages, page_size, 1, width]")
-@@ -1410,7 +1421,7 @@
+@@ -1419,7 +1430,7 @@
      rope_cache: torch.Tensor | None = None,
  ) -> tuple[torch.Tensor, torch.Tensor]:
      """Pool completed groups from the compressor-state ring and raw token rows."""
@@ -262,9 +291,9 @@ diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
      rows = token_to_req.numel()
      if compress_ratio <= 0:
 diff -ruN a/models/qwen4_exp/amd/ple_layer.py b/models/qwen4_exp/amd/ple_layer.py
---- a/models/qwen4_exp/amd/ple_layer.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/models/qwen4_exp/amd/ple_layer.py	2026-12-07 05:44:11.138160197 +0200
-@@ -26,7 +26,8 @@
+--- a/models/qwen4_exp/amd/ple_layer.py
++++ b/models/qwen4_exp/amd/ple_layer.py
+@@ -27,7 +27,8 @@
      QuantizationConfig,
  )
  from vllm.model_executor.layers.quantization.utils.fp8_utils import is_fp8
@@ -274,7 +303,7 @@ diff -ruN a/models/qwen4_exp/amd/ple_layer.py b/models/qwen4_exp/amd/ple_layer.p
  from vllm.models.common.ops.sequence_parallel import (
      sp_all_gather,
      sp_reduce_scatter,
-@@ -266,6 +267,17 @@
+@@ -264,6 +265,17 @@
              if engram_config is not None and engram_config.cpu_offload
              else Qwen4ExpPLEDeviceEmbedding
          )
@@ -292,7 +321,7 @@ diff -ruN a/models/qwen4_exp/amd/ple_layer.py b/models/qwen4_exp/amd/ple_layer.p
          # A TP reduce-scatter covers all vocabulary owners only when ETP=TP.
          self.use_reduce_scatter = (
              self.use_sequence_parallel
-@@ -282,6 +294,7 @@
+@@ -280,6 +292,7 @@
              max_total_tokens=max_total_tokens,
              data_parallel_rank=data_parallel_rank,
              reduce_results=not self.use_reduce_scatter,
@@ -301,9 +330,9 @@ diff -ruN a/models/qwen4_exp/amd/ple_layer.py b/models/qwen4_exp/amd/ple_layer.p
          logger.info(
              "Initialized AMD PLE embedding %s: "
 diff -ruN a/models/qwen4_exp/amd/qsa.py b/models/qwen4_exp/amd/qsa.py
---- a/models/qwen4_exp/amd/qsa.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/models/qwen4_exp/amd/qsa.py	2026-12-07 05:44:11.138263013 +0200
-@@ -499,6 +499,22 @@
+--- a/models/qwen4_exp/amd/qsa.py
++++ b/models/qwen4_exp/amd/qsa.py
+@@ -498,6 +498,22 @@
                  "not yet ported here). Use bf16 KV caches or unit scales."
              )
  
@@ -327,8 +356,8 @@ diff -ruN a/models/qwen4_exp/amd/qsa.py b/models/qwen4_exp/amd/qsa.py
  
          qsa_sparse_paged_attention(
 diff -ruN a/models/qwen4_exp/common/ops/ple.py b/models/qwen4_exp/common/ops/ple.py
---- a/models/qwen4_exp/common/ops/ple.py	2026-12-08 22:52:36.599608155 +0200
-+++ b/models/qwen4_exp/common/ops/ple.py	2026-12-08 22:52:36.610344984 +0200
+--- a/models/qwen4_exp/common/ops/ple.py
++++ b/models/qwen4_exp/common/ops/ple.py
 @@ -281,7 +281,11 @@
  
  
@@ -370,25 +399,38 @@ diff -ruN a/models/qwen4_exp/common/ops/ple.py b/models/qwen4_exp/common/ops/ple
      state_bs,
      state_ws,
 diff -ruN a/models/qwen4_exp/__init__.py b/models/qwen4_exp/__init__.py
---- a/models/qwen4_exp/__init__.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/models/qwen4_exp/__init__.py	2026-12-07 05:44:11.138325697 +0200
-@@ -27,9 +27,11 @@
-     }:
-         from vllm.platforms import current_platform
+--- a/models/qwen4_exp/__init__.py
++++ b/models/qwen4_exp/__init__.py
+@@ -2,6 +2,7 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ """Qwen4Exp model package."""
  
--        if current_platform.is_xpu() or current_platform.is_tpu():
-+        if current_platform.is_tpu():
++import os
+ from typing import TYPE_CHECKING, Any
+ 
+ from .common.hyperconnection import (
+@@ -29,13 +30,16 @@
+ 
+         if current_platform.is_tpu():
              raise NotImplementedError("Qwen4Exp currently supports CUDA and ROCm only")
--        if current_platform.is_rocm():
+-        if current_platform.is_xpu():
 +        # agx-ai patch (vllm-intel): XPU runs the ROCm implementation (Triton and
-+        # PyTorch, without its AITER and Octave paths) with vllm.agx_intel's kernels.
-+        if current_platform.is_rocm() or current_platform.is_xpu():
++        # PyTorch, without its AITER and Octave paths) with vllm.agx_intel's kernels
++        # (for GPUs without XMX), not upstream's XPU one (AGX_QWEN4_XPU_NATIVE=1).
++        if current_platform.is_xpu() and os.environ.get("AGX_QWEN4_XPU_NATIVE") == "1":
+             from .xpu.model import (
+                 Qwen4ExpForCausalLM,
+                 Qwen4ExpForConditionalGeneration,
+             )
+             from .xpu.mtp import Qwen4ExpMTP
+-        elif current_platform.is_rocm():
++        elif current_platform.is_rocm() or current_platform.is_xpu():
              from .amd.model import (
                  Qwen4ExpForCausalLM,
                  Qwen4ExpForConditionalGeneration,
 diff -ruN a/renderers/hf.py b/renderers/hf.py
---- a/renderers/hf.py	2026-12-05 08:12:40.000000000 +0200
-+++ b/renderers/hf.py	2026-12-07 14:54:05.610048797 +0200
+--- a/renderers/hf.py
++++ b/renderers/hf.py
 @@ -57,7 +57,7 @@
      get_chat_template_fallback_path,
      get_chat_template_override_path,
@@ -410,9 +452,9 @@ diff -ruN a/renderers/hf.py b/renderers/hf.py
              processor_cls=(PythonBackend, TokenizersBackend, ProcessorMixin),
              revision=revision,
 diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_attn.py
---- a/v1/attention/backends/triton_attn.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/v1/attention/backends/triton_attn.py	2026-12-07 05:44:11.138381050 +0200
-@@ -312,6 +312,17 @@
+--- a/v1/attention/backends/triton_attn.py
++++ b/v1/attention/backends/triton_attn.py
+@@ -309,6 +309,17 @@
          pass
  
  
@@ -430,7 +472,7 @@ diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_
  class TritonAttentionBackend(AttentionBackend):
      @classmethod
      def customize_spec(cls, spec: "AttentionSpec") -> "AttentionSpec":
-@@ -323,7 +334,7 @@
+@@ -320,7 +331,7 @@
          hs_k, hs_v = spec.head_size, spec.head_size_v
          if mode == KVQuantMode.INT4_PER_TOKEN_HEAD:
              hs_k, hs_v = hs_k // 2, hs_v // 2
@@ -439,7 +481,7 @@ diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_
          content = (hs_k + hs_v) * get_dtype_size(spec.dtype) + 2 * scale_bytes
          return replace(spec, state_content_bytes=content)
  
-@@ -440,7 +451,7 @@
+@@ -437,7 +448,7 @@
  
          num_blocks, nkv, block_size, content = kv_cache.shape
          dtype_sz = kv_cache.element_size()
@@ -449,8 +491,8 @@ diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_
          hs = padded_hs - scale_pad
  
 diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/triton_unified_attention.py
---- a/v1/attention/ops/triton_unified_attention.py	2026-12-05 08:12:39.000000000 +0200
-+++ b/v1/attention/ops/triton_unified_attention.py	2026-12-07 05:44:11.138485330 +0200
+--- a/v1/attention/ops/triton_unified_attention.py
++++ b/v1/attention/ops/triton_unified_attention.py
 @@ -1089,6 +1089,50 @@
      if sinks is not None:
          assert sinks.shape[0] == q.shape[1], "Sinks must be num_query_heads size"
@@ -503,8 +545,8 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
          KVQuantMode.INT8_PER_TOKEN_HEAD,
          KVQuantMode.FP8_PER_TOKEN_HEAD,
 diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
---- a/v1/worker/gpu/async_utils.py	2026-12-10 02:25:20.168315756 +0200
-+++ b/v1/worker/gpu/async_utils.py	2026-12-10 02:25:20.170114108 +0200
+--- a/v1/worker/gpu/async_utils.py
++++ b/v1/worker/gpu/async_utils.py
 @@ -1,6 +1,7 @@
  # SPDX-License-Identifier: Apache-2.0
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
@@ -513,7 +555,7 @@ diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
  from collections.abc import Callable, Generator
  from dataclasses import dataclass, field
  from typing import TYPE_CHECKING
-@@ -147,7 +148,8 @@
+@@ -148,7 +149,8 @@
              self._has_fault_gpu = get_ep_all2all_manager().query_fault()
  
          with stream(copy_stream, main_stream):
@@ -523,7 +565,7 @@ diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
  
              self.sampled_token_ids = async_copy_to_np(sampler_output.sampled_token_ids)
              self.logprobs_tensors: LogprobsTensors | None = None
-@@ -272,7 +274,8 @@
+@@ -278,7 +280,8 @@
          self.copy_event = torch.Event(blocking=True)
  
          with stream(copy_stream, main_stream):
@@ -533,7 +575,7 @@ diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
              if isinstance(self.pooler_output, torch.Tensor) and all(finished_mask):
                  self.pooler_output_cpu: PoolerOutput = self.pooler_output.to(
                      "cpu", non_blocking=True
-@@ -315,6 +318,11 @@
+@@ -321,6 +324,11 @@
      It must only carry copies: compute anything it copies on the producer stream
      first (see `conf_compute_utils.new_external_d2h_stream()`).
      """
@@ -545,20 +587,3 @@ diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
      if not current_platform.is_confidential_compute():
          return torch.Stream(device)
      from vllm.v1.conf_compute_utils import new_external_d2h_stream
-diff -ruN a/models/qwen4_exp/amd/mtp.py b/models/qwen4_exp/amd/mtp.py
---- a/models/qwen4_exp/amd/mtp.py	2026-12-10 03:25:33.317682851 +0200
-+++ b/models/qwen4_exp/amd/mtp.py	2026-12-10 03:25:33.427285445 +0200
-@@ -457,6 +457,13 @@
-     def compute_logits(
-         self, hidden_states: torch.Tensor, spec_step_idx: int = 0
-     ) -> torch.Tensor | None:
-+        # agx-ai: on XPU, drafting from a part of the vocabulary (QWEN4_DRAFT_VOCAB, agx_intel/qwen4_draft_vocab.py).
-+        if hidden_states.is_xpu:
-+            from vllm.agx_intel.qwen4_draft_vocab import draft_logits
-+
-+            logits = draft_logits(self, hidden_states)
-+            if logits is not None:
-+                return logits
-         return self.logits_processor(self.lm_head, hidden_states)
- 
-     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:

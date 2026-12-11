@@ -7,7 +7,7 @@
 # Start: docker compose -f ../llama-cpp-l14/docker-compose.yml stop && docker compose up -d
 services:
   vllm:
-    # vLLM's XPU image (PyTorch XPU, Level Zero, no CUDA) with ../vllm/v0.34.patch and the OpenCL C kernels of
+    # vLLM's XPU image (PyTorch XPU, Level Zero, no CUDA) with ../vllm/v0.35.patch and the OpenCL C kernels of
     # ../vllm-intel for GPUs without XMX: int4 linear layers and MoE experts with DP4A, and attention over the FP16 or
     # int8 KV cache. Built by ../.github/workflows/deploy-docker-vllm-intel.yml.
     # Qwen4-35B-A3B needs the qwen4 tag instead (a vLLM nightly with its model code, see ../vllm-intel/README.md),
@@ -28,7 +28,7 @@ services:
       TORCH_EXTENSIONS_DIR: /root/.cache/torch_extensions
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
-      # The qwen4 tag: PyTorch's SYCL kernels memory-mapped from decompressed cache files (../vllm-intel/sycl_image_cache.c)
+      # PyTorch's SYCL kernels memory-mapped from decompressed cache files (../vllm-intel/sycl_image_cache.c)
       # instead of kept as private copies, only the SPIR-V that Meteor Lake runs (README.md#memory: -1.7 GiB).
       SYCL_IMAGE_CACHE_DEVICE: generic_ir
       # Return the heap freed after prompts to the system every 30 s (README.md#memory: -0.1 GiB, no speed change).

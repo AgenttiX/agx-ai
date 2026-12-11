@@ -1,6 +1,6 @@
 # vLLM image for Intel GPUs without XMX
 
-`ghcr.io/agenttix/agx-ai/vllm-intel`: vLLM v0.34.0 for Intel GPUs without XMX (DPAS) matrix engines, written for
+`ghcr.io/agenttix/agx-ai/vllm-intel`: vLLM v0.35.0 for Intel GPUs without XMX (DPAS) matrix engines, written for
 the Meteor Lake iGPU (Xe-LPG, 4 Xe cores) of the ThinkPad L14 Gen 5 and used by [`../vllm-l14`](../vllm-l14/README.md),
 where the benchmarks are. x86-64 only. Built by
 [`../.github/workflows/deploy-docker-vllm-intel.yml`](../.github/workflows/deploy-docker-vllm-intel.yml); locally,
@@ -12,9 +12,9 @@ docker build -f vllm-intel/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-intel:late
 
 ## Why a separate image
 
-- **No CUDA:** the base image is vLLM's official XPU image `vllm/vllm-openai-xpu:v0.34.0` (PyTorch XPU, oneAPI,
-  Level Zero), 15.4 GB. The added files are a few hundred KB.
-- **The same patches as the generic image:** [`../vllm/v0.34.patch`](../vllm/v0.34.patch) and its Python modules
+- **No CUDA:** the base image is vLLM's official XPU image `vllm/vllm-openai-xpu:v0.35.0` (PyTorch 2.15 XPU,
+  oneAPI, Level Zero, Python 3.14; v0.34.0 until 2026-12-10). The added files are a few hundred KB.
+- **The same patches as the generic image:** [`../vllm/v0.35.patch`](../vllm/v0.35.patch) and its Python modules
   apply to the same vLLM version (Gemma 4 and Qwen3.5/3.6 fixes, quantized embeddings, the Gemma 4 QAT checkpoints),
   then [`vllm-intel.patch`](vllm-intel.patch).
 - **vLLM's XPU kernels need XMX or more shared memory than these GPUs have.** On the Meteor Lake iGPU:
@@ -50,7 +50,7 @@ with a PyTorch reference and time it; run them in the image with the GPU, with t
 the installed ones:
 
 ```sh
-V=/opt/venv/lib/python3.12/site-packages/vllm/agx_intel
+V=/opt/venv/lib/python3.14/site-packages/vllm/agx_intel
 docker run --rm --device /dev/dri --group-add $(getent group render | cut -d: -f3) \
   -v $PWD/agx_ai/vllm/intel/xpu_attn.py:$V/xpu_attn.py:ro -v $PWD/vllm-intel/kernels/attn.cl:$V/attn.cl:ro \
   -v $PWD/vllm-intel/kernels/test_attn.py:$V/test_attn.py:ro -w $V --entrypoint python \
@@ -68,6 +68,13 @@ docker run --rm --device /dev/dri --group-add $(getent group render | cut -d: -f
 - `model_executor/utils.py`: `copy_weight_()` reads a value back after a CPU-to-XPU copy (with batched command lists,
   later kernels otherwise read weights that had not arrived; at startup, the MTP drafter crashed in
   `executeOpenCommandList`), and skips the `_in_own_storage` copy on XPU.
+- `models/qwen3_5/xpu`: since v0.35.0, Qwen3.5/3.6 have their own implementation for XPU, which `v0.35.patch` does not
+  reach: the embedding gets the quantization config and prefix that the int4 embedding needs (without them, loading
+  failed with "no module or parameter named 'embed_tokens.weight_packed'").
+- `_warmup_prefill_kernels` skipped with `VLLM_XPU_OCL_GDN=1`: vLLM's warm-up autotuned FLA's Triton kernels, which
+  `gdn.cl` replaces, for over 10 minutes at 100 % CPU on the first start after each Triton update.
+- `renderers/hf.py` (the HF processor not kept in the API server) and `v1/worker/gpu/async_utils.py` (the results
+  copied to the host on the main queue), as in [the qwen4 tag](#the-qwen4-tag).
 
 ## Level Zero and launch overhead
 
@@ -94,10 +101,10 @@ docker run --rm --device /dev/dri --group-add $(getent group render | cut -d: -f
 
 `ghcr.io/agenttix/agx-ai/vllm-intel:qwen4` ([`Dockerfile.qwen4`](Dockerfile.qwen4), built by
 [`../.github/workflows/deploy-docker-vllm-intel-qwen4.yml`](../.github/workflows/deploy-docker-vllm-intel-qwen4.yml))
-runs Qwen4-35B-A3B ([`../vllm-l14`](../vllm-l14/README.md)): Qwen4 needs vLLM after v0.34.0, so it is built on a
-nightly of vLLM's XPU image (0.35.0rc1.dev290, Python 3.14) with [`vllm-intel-qwen4.patch`](vllm-intel-qwen4.patch)
-instead of `../vllm/v0.34.patch` and `vllm-intel.patch` (use the latest tag for Gemma 4 and Qwen3.5/3.6). The patch
-has the hooks of `vllm-intel.patch` rebased onto the nightly and:
+runs Qwen4-35B-A3B ([`../vllm-l14`](../vllm-l14/README.md)): v0.35.0 was branched from vLLM's main before Qwen4 was
+merged, so it is built on a nightly of vLLM's XPU image (2026-12-10, 0.35.0rc1.dev714) with
+[`vllm-intel-qwen4.patch`](vllm-intel-qwen4.patch) instead of `../vllm/v0.35.patch` and `vllm-intel.patch` (use the
+latest tag for Gemma 4 and Qwen3.5/3.6). The patch has the hooks of `vllm-intel.patch` rebased onto the nightly and:
 
 - `models/qwen4_exp`: the ROCm ("amd") implementation of Qwen4 on XPU (Triton and PyTorch; the CUDA one needs
   FlashInfer and DeepGEMM), with the PLE n-gram table memory-mapped from its checkpoint file
@@ -130,7 +137,7 @@ The engine core of Qwen4 used 3.5-3.7 GiB of anonymous memory, ~1.76 GiB of it t
 eight GPU families (none for Meteor Lake) and SPIR-V (`generic_ir`). The SYCL runtime decompresses each archive the
 first time a kernel of it is used and keeps the copy for the life of the process.
 
-[`sycl_image_cache.c`](sycl_image_cache.c), preloaded in the qwen4 tag (`LD_PRELOAD`), wraps
+[`sycl_image_cache.c`](sycl_image_cache.c), preloaded in both tags (`LD_PRELOAD`; the latest tag since v0.35.0), wraps
 `__sycl_register_lib`: it decompresses each compressed image once into a file in `~/.cache/sycl-images` (the cache
 volume), keeps only the members for `SYCL_IMAGE_CACHE_DEVICE` (a comma list such as `generic_ir` or `bmg,dg2`; empty
 or unset: all), memory-maps the file and hands the runtime an uncompressed table that points at the mapping. The
@@ -162,5 +169,4 @@ vs. 8.6 us). `VLLM_XPU_TRITON_EVENT_SUBMIT=0` restores Triton's default. Details
 [`../vllm-l14`](../vllm-l14/README.md#a-leak-of-gpu-memory-in-tritons-launcher).
 
 `SYCL_CACHE_PERSISTENT` (the runtime's cache of JIT-compiled binaries) did not reduce the memory: the decompressed
-images are kept either way. Not yet tested with the latest tag (an older SYCL runtime, whose struct layout may
-differ), so only the qwen4 tag preloads the library.
+images are kept either way.

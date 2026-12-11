@@ -17,10 +17,11 @@ Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rt
 to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run on Pascal.
 
 - **The tag `v0.35`** (2026-12-10, x86-64 only): `vllm/vllm-openai:v0.35.0` (Python 3.14, CUDA 13.2) with
-  [`v0.35.patch`](v0.35.patch), used by [`../vllm-rtx3090`](../vllm-rtx3090). Built from the same [`Dockerfile`](Dockerfile)
-  with other build arguments (see its top), by
-  [`../.github/workflows/deploy-docker-vllm-v0.35.yml`](../.github/workflows/deploy-docker-vllm-v0.35.yml). The patch has the
-  parts of `v0.34.patch` that Gemma 4 and Qwen3.5/3.8 need on the RTX 3090, and new:
+  [`v0.35.patch`](v0.35.patch), used by [`../vllm-rtx3090`](../vllm-rtx3090) (the patch also by
+  [`../vllm-intel`](../vllm-intel/README.md)). Built from the same [`Dockerfile`](Dockerfile) with other build
+  arguments (see its top), by
+  [`../.github/workflows/deploy-docker-vllm-v0.35.yml`](../.github/workflows/deploy-docker-vllm-v0.35.yml). The patch
+  has the parts of `v0.34.patch` that Gemma 4 and Qwen3.5/3.8 need on the RTX 3090, and new:
   - Gemma 4's MTP drafter with a quantized, reduced lm_head (`draft_vocab_size` and `draft_token_ids` of a checkpoint built
     by [`quantize/gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)), and without allocating the embedding
     that the target's replaces (0.5 GiB while loading),

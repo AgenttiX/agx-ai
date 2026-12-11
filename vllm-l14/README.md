@@ -14,38 +14,40 @@ OpenCL C kernels written for this GPU (int4 linear layers and MoE experts with D
 the Gated DeltaNet recurrence). The benchmark results of this computer are saved with the hostname `agx-l14-kubuntu`.
 
 The same port as [`../llama-cpp-l14`](../llama-cpp-l14/README.md) and OpenVINO Model Server (9931): only one of them
-fits in the 32 GB of RAM at a time. **vLLM is now the fastest of the three on this laptop for all four models**, with
-the models' full contexts (Qwen3.6: 65536 tokens) and images, video and audio for Gemma 4:
+fits in the 32 GB of RAM at a time. **vLLM is the fastest of the three on this laptop for the Gemma 4 models and
+Qwen3.6**, with the models' full contexts (Qwen3.6: 65536 tokens) and images, video and audio for Gemma 4. llama.cpp
+and OpenVINO were measured with the i915 driver and not again with xe, which made vLLM's generation 1.3-1.6 times as
+fast ([below](#the-other-models-with-the-xe-driver)) and may speed them up too:
 
-- **E4B:** generation 1.6 times as fast as llama.cpp (Vulkan) and about as fast as OpenVINO on the iGPU, prompts
-  about as fast as llama.cpp and ~2 times as fast as OpenVINO.
-- **26B-A4B:** generation 1.4 times as fast as llama.cpp and OpenVINO (CPU), prompts 2.3 times as fast as llama.cpp
-  and 8 times as fast as OpenVINO.
-- **Qwen3.6-35B-A3B:** generation ~10 % slower than OpenVINO on the CPU, but prompts 12 times as fast (the iGPU
-  version of OpenVINO does not fit).
+- **E4B:** chat 2 times as fast as llama.cpp (Vulkan) and 1.25 times as fast as OpenVINO on the iGPU; prompts ~20 %
+  slower than llama.cpp and 1.5 times as fast as OpenVINO.
+- **26B-A4B:** chat 1.7-1.8 times as fast as llama.cpp and OpenVINO (CPU), prompts 1.9 times as fast as llama.cpp
+  and 7 times as fast as OpenVINO.
+- **Qwen3.6-35B-A3B:** chat 1.5 times as fast as OpenVINO on the CPU, and prompts 11 times as fast (the iGPU version
+  of OpenVINO does not fit).
 
 It starts in 1-4 minutes (the first start also compiles the kernels), and the larger models leave little RAM for the
 desktop.
 
-## Summary (2026-12-05; Qwen4-35B-A3B 2026-12-10)
+## Summary (2026-12-11)
 
-vLLM v0.34.0 with [`../vllm/v0.34.patch`](../vllm/v0.34.patch) and
-[`../vllm-intel/vllm-intel.patch`](../vllm-intel/vllm-intel.patch) (Qwen4: the qwen4 tag, a vLLM 0.35 nightly with
-[`vllm-intel-qwen4.patch`](../vllm-intel/vllm-intel-qwen4.patch) and a BF16 KV cache), int8 KV cache, eager mode (no XPU graphs on this
-GPU), no speculative decoding (Qwen4: MTP with 2 drafted tokens). tg = generation, pp = prompt processing; "chat" = the chat test of
-[`bench_http.py`](../agx_ai/benchmark/README.md). All measured with a desktop session, a browser and Zoom running,
-the CPU at 92-99 °C (the iGPU shares its power and thermal budget). The container's memory (`docker stats`) includes
-page cache, so the RAM left available on the system is the better measure; it depends on the other programs.
-Qwen4 was measured with the xe driver, the other models with i915 ([the xe driver](#the-xe-driver-and-mtp-2026-12-10)).
+vLLM v0.35.0 with [`../vllm/v0.35.patch`](../vllm/v0.35.patch) and
+[`../vllm-intel/vllm-intel.patch`](../vllm-intel/vllm-intel.patch) (Qwen4: the qwen4 tag, the vLLM nightly of
+2026-12-10 with [`vllm-intel-qwen4.patch`](../vllm-intel/vllm-intel-qwen4.patch) and a BF16 KV cache), int8 KV cache,
+eager mode (no XPU graphs on this GPU), no speculative decoding (Qwen4: MTP with 2 drafted tokens), the xe driver.
+tg = generation, pp = prompt processing; "chat" = the chat test of [`bench_http.py`](../agx_ai/benchmark/README.md).
+Measured on 2026-12-10 and 2026-12-11 under sustained load, with the CPU at ~95 °C (the iGPU shares its power and
+thermal budget). The RAM is the least left available on the system in any of the runs, including a prompt of the full
+context; it depends on the other programs. The xe driver does not count the GPU's memory in the container.
 
-| Model | Context | RAM: left available (min) / container (peak) | tg: chat / at 6.4k / at 32k | pp: 8k / at 32k / full context | Notes |
+| Model | Context | RAM left available (min) | tg: chat / at 6.4k / at 32k | pp: 8k / at 32k / full context | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head (the default) | 131072 (the model's maximum) | 11.4 GB / 16.0 GiB at 129.5k tokens | **12.3 / 11.9 / 11.0** t/s (256 tokens: 13.4) | **264 / 210 / 108** t/s | Images (1280x960: 3.0 s), video and audio. **Faster than llama.cpp** (Vulkan, 50000 tokens: chat 7.9, pp 275-288 t/s at 3.5k) and as fast as OpenVINO (iGPU: 13.5-14.4 t/s, chat 12.9, pp 149 t/s at 4.1k, 30k tokens tested) |
-| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head | 131072 (the model's maximum) | 12.5 GB / 20.5 GiB at 129.5k tokens (123 t/s) | **18.0 / 17.6 / 16.1** t/s (256 tokens: 19.6; 22.9 on a quiet machine) | **510 / 333 / 123-135** t/s | Images (1280x960: 2.2 s), video and audio |
-| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head | 131072 (the model's maximum) | 2.5 GB / 24 GiB (the limit) at 129.5k tokens with 1 GB more KV cache than now | **11.7 / 11.4 / 10.3** t/s (256 tokens: 12.7) | **294 / 212 / 92** t/s | Images (1280x960: 5.9 s, 2.2 s when cached) and video; no audio (the model has no audio tower). Needs ~22 GB: close other large programs. **Faster than llama.cpp** (50000 tokens: chat 8.1-8.9 t/s, pp 125-129 t/s at 3.5k) and OpenVINO (CPU: 8.3-8.6 t/s, pp 35 t/s at 3.7k) |
-| Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 3.5 GB / 23.3 GiB at 64k tokens | **8.7 / 8.4 / 8.1** t/s (256 tokens: 10.2) | **357 / 240 / 168** t/s | Needs ~23 GB: close other large programs. OpenVINO (CPU) generates ~10 % faster (9.4-9.8 t/s) but processes prompts at 28 t/s (3.7k) |
-| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag, the xe driver, 2026-12-10) | 16384 | 3.8-4.2 GB / - (xe does not count GPU memory in the container) at 14.9k tokens | **16.0-16.4 / 13.7-14.6** t/s / - (edits 20.2-20.5) | 4k: 198, 6.4k: 175, 14.9k: 166-173 t/s | Needs ~24 GB: close other large programs. Without MTP: chat 11.3, at 6.4k 10.0, edits 10.8 t/s, prompts ~10 % faster. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
-| The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.3 GB / - | 14.5 / 14.0 t/s / - (edits 20.0) | 6.4k: 174, 14.9k: 173 t/s | A 1280x960 image in 11.5 s (8.3 s with i915 and without MTP, 2026-12-08). Video not tested again: 8-10 s for 4 s (64 frames) on 2026-12-07 |
+| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head (the default) | 131072 (the model's maximum) | 11.2 GB | **16.2 / 15.7 / 15.4** t/s (256 tokens: 20.4) | **227 / 170 / 102** t/s | Images (1280x960: 3.6 s), video and audio. **Generates faster than llama.cpp** (Vulkan, i915, 50000 tokens: chat 7.9, pp 275-288 t/s at 3.5k) and OpenVINO (iGPU, i915: 13.5-14.4 t/s, chat 12.9, pp 149 t/s at 4.1k, 30k tokens tested) |
+| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head | 131072 (the model's maximum) | 14.4 GB | **23.7 / 22.8 / 22.0** t/s (256 tokens: 30.1) | **464 / 275 / 131** t/s | Images (1280x960: 2.5 s), video and audio |
+| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head | 131072 (the model's maximum) | 3.9 GB | **15.0 / 14.5 / 13.8** t/s (256 tokens: 16.9) | **244 / 180 / 88** t/s | Images (1280x960: 5.4 s) and video; no audio (the model has no audio tower). Needs ~22 GB: close other large programs. **Faster than llama.cpp** (i915, 50000 tokens: chat 8.1-8.9 t/s, pp 125-129 t/s at 3.5k) and OpenVINO (CPU: 8.3-8.6 t/s, pp 35 t/s at 3.7k) |
+| Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 5.4 GB | **14.6 / 14.2 / 12.8** t/s (256 tokens: 15.3) | **311-326 / 213 / 151** t/s | Needs ~23 GB: close other large programs. **Faster than OpenVINO** (CPU: 9.4-9.8 t/s, pp 28 t/s at 3.7k) |
+| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 4.6 GB | **15.9 / 14.5** t/s / - (edits 20.4) | 6.4k: 173, 14.9k: 173 t/s | Needs ~24 GB: close other large programs. Without MTP (the image before): chat 11.3, at 6.4k 10.0, edits 10.8 t/s, prompts ~10 % faster. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
+| The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.0 GB | 15.7 / 13.9 t/s / - | 6.4k: 172, 14.9k: 173 t/s | A 1280x960 image in 10.4 s (8.3 s with i915 and without MTP, 2026-12-08). Video not tested again: 8-10 s for 4 s (64 frames) on 2026-12-07 |
 
 ## Hardware and software
 
@@ -140,17 +142,17 @@ full context with a margin of ~5-10 %:
 | E2B | 0.55 GB | 151909 | 1 GB: 276259 tokens |
 | E4B | 1.4 GB | 140632 | 2.1 GB: 210975 tokens |
 | 26B-A4B | 2.2 GB | 144830 | 3.2 GB: 210687 tokens; with it, the container reached its 24 GiB limit during a 129.5k-token prompt and only 2.5 GB of RAM was left |
-| Qwen3.6-35B-A3B | 0.85 GB | 71153 at 65536 | Only its 10 full-attention layers have a KV cache, but the 18.2 GiB of weights leave ~3.5 GB of RAM |
+| Qwen3.6-35B-A3B | 0.85 GB | 71153 at 65536 | Only its 10 full-attention layers have a KV cache, but the 18.2 GiB of weights leave ~5 GB of RAM |
 
 `gpu-memory-utilization` only gates the startup with `kv-cache-memory-bytes` set: vLLM checks that this fraction of
-the 28.56 GiB is free. With 0.8, the 26B-A4B did not start with a browser and Zoom open (20.6 GiB free); the
-configurations use just enough for the weights (26B-A4B 0.55, Qwen3.6 0.68).
+the 28.56 GiB is free. It is 0.05 in all the configurations, as the xe driver's pool of freed memory counts as used
+([below](#memory-with-the-xe-driver)), so the check no longer protects anything: watch the available RAM instead.
 
 ## Qwen4-35B-A3B (2026-12-06 to 2026-12-07)
 
 Qwen4-35B-A3B has 40 layers (30 Gated DeltaNet, 10 QSA sparse attention with an indexer), 256 experts with 8
-active, 4 hyper-connections, an MTP head and a PLE n-gram embedding table of 39 GiB (BF16). It needs vLLM after
-v0.34.0, so it runs in the image's qwen4 tag ([`../vllm-intel`](../vllm-intel/README.md#the-qwen4-tag)): vLLM's ROCm
+active, 4 hyper-connections, an MTP head and a PLE n-gram embedding table of 39 GiB (BF16). vLLM has it
+only since 2026-12-04, after the branch of v0.35.0, so it runs in the image's qwen4 tag ([`../vllm-intel`](../vllm-intel/README.md#the-qwen4-tag)): vLLM's ROCm
 implementation of the model on XPU, with the PLE table memory-mapped from the SSD instead of 41 GB of pinned RAM and
 new OpenCL C kernels where Triton's were unusable on this GPU:
 
@@ -214,7 +216,8 @@ keeps for the life of the process. The preloaded library decompresses them once 
 SPIR-V that Meteor Lake runs (`SYCL_IMAGE_CACHE_DEVICE=generic_ir`; the driver rejected the AOT binaries of the other
 Xe-LPG variants) and memory-maps the files, so their pages are reclaimable page cache (details in
 [`../vllm-intel`](../vllm-intel/README.md#memory-the-sycl-device-images-2026-12-07)). The two settings are in
-[`docker-compose.yml`](docker-compose.yml) and save ~1.9 GiB in total without changing the speed. The persistent
+[`docker-compose.yml`](docker-compose.yml) and save ~1.9 GiB in total without changing the speed; since 2026-12-10, also
+in the latest tag (Gemma 4 and Qwen3.6). The persistent
 SYCL cache (`SYCL_CACHE_PERSISTENT`) did not save memory. Not pursued: the API server's ~0.2 GiB of the processor and
 the driver (it runs no GPU work, but vLLM initializes the device there).
 
@@ -409,8 +412,39 @@ An image took 11.5 s, against 8.3 s with i915 and without MTP; which of the two 
   available. It is not a leak: the next server reuses the pages, and other programs get them under memory pressure.
   `GPUActive` in `/proc/meminfo` is wrong (it grew to 155 GB).
 - **vLLM's check at startup then fails on a restart** ("Free memory 8.72/28.56 GiB"), so `gpu-memory-utilization` is
-  0.25. It only gates the startup.
+  0.05 (0.25 until 2026-12-10). It only gates the startup.
 - Starting the server swaps (often 4-15 GB in), but generation does not.
+
+## vLLM v0.35.0 and a newer nightly (2026-12-10 to 2026-12-11)
+
+The latest tag went from vLLM v0.34.0 to v0.35.0, and the qwen4 tag from the nightly of 2026-12-05 to that of
+2026-12-10 (`a7969e71`): v0.35.0 was branched on 2026-12-01 and does not have Qwen4's MoE (vLLM's pull request 71659).
+Both now have Python 3.14, PyTorch 2.15.0 and Triton 3.9.0. What the patches needed is in
+[`../vllm-intel`](../vllm-intel/README.md).
+
+Old -> new on the same driver and configuration, one after the other (`bench_http.py --repeat 2`; speeds in t/s):
+
+| Model | Generation, 256 tokens | Prompt, 8k (Qwen4: 14.9k) | Chat | At 6.4k: prompt, generation | At 32k: prompt, generation | Image, 1280x960 | Least RAM available |
+|---|---|---|---|---|---|---|---|
+| E4B | 20.1 -> 20.4 | 221 -> 227 | 16.6 -> 16.2 | 198 -> 202, 15.9 -> 15.7 | 167 -> 170, 15.3 -> 15.4 | 3.5 -> 3.6 s | 10.0 -> 11.7 GB |
+| E2B | 31.3 -> 30.1 | 464 -> 464 | 23.4 -> 23.7 | 394 -> 409, 22.4 -> 22.8 | 272 -> 275, 22.4 -> 22.0 | 3.2 -> 2.5 s | 11.9 -> 14.4 GB |
+| 26B-A4B | 16.5 -> 16.9 | 250 -> 244 | 15.3 -> 15.0 | 230 -> 237, 14.5 -> 14.5 | 167 -> 180, 13.6 -> 13.8 | 5.8 -> 5.4 s | 2.6 -> 3.9 GB |
+| Qwen3.6 | 14.7 -> 15.3 | 333 -> 311 | 14.1 -> 14.6 | 310 -> 313, 13.6 -> 14.2 | 213 -> 213, 12.4 -> 12.8 | - | 3.2 -> 5.5 GB |
+| Qwen4, MTP 2 | 17.7 -> 17.6 | 178 -> 173 | 16.1 -> 15.9 | 174 -> 173, 14.3 -> 14.5 | edits: 20.1 -> 20.4 | - | 3.9 -> 4.6 GB |
+| Qwen4 with images, MTP 2 | - | - | 15.7 -> 15.7 | 174 -> 172, 14.6 -> 13.9 | - | 10.4 -> 10.4 s | 2.9 -> 3.0 GB |
+
+**No regressions: the speed is the same within the noise.** Qwen3.6's slower 8k prompt did not repeat (alternately
+v0.34.0 309.9 and 331.9, v0.35.0 319.4 and 325.9 t/s). The KV caches hold the same number of tokens. The latest tag
+needs less RAM because it now also maps PyTorch's SYCL kernels from files ([Memory](#memory)): the engine core's
+anonymous memory fell from 5.3 to 3.3 GB with E4B and from 3.9 to 1.9 GB with Qwen3.6. The quality is in
+[Quality](#quality).
+
+### The other models with the xe driver
+
+Gemma 4 and Qwen3.6 had only been measured with i915 (2026-12-05). Against those numbers, vLLM v0.34.0 with xe
+generated 256 tokens 1.3-1.6 times as fast (E4B 13.4 -> 20.1 t/s, E2B 19.6 -> 31.3, 26B-A4B 12.7 -> 16.5, Qwen3.6 10.2
+-> 14.7), and processed 8k-token prompts 7-17 % slower (E4B 264 -> 221 t/s). As with Qwen4, the comparison is not
+strict: in the runs with i915, a browser and Zoom were open.
 
 ## Quality
 
@@ -435,8 +469,8 @@ The kernels are deterministic: another prefill chunk gave bit-identical logits, 
 int8 cache's small loss is measurable (it also quantizes Q to int8 for DP4A, ~0.6 % relative error per score; see
 [`attn.cl`](../vllm-intel/kernels/attn.cl)). The retrieval is the same, and the int8 cache halves the KV memory,
 which is what lets the full contexts fit, and is faster at long contexts (26B-A4B's 32k questions: 231 vs. 312 s), so
-the configurations keep it. A quality check of Qwen3.6 was not done (its 10 full-attention layers use the same
-kernel).
+the configurations keep it. Qwen3.6 was not compared with an FP16 KV cache (its 10 full-attention layers use
+the same kernel).
 
 Qwen4-35B-A3B is not deterministic across prefill chunks: another chunk size alone changed 10 of the 88 answers
 (mean KLD 0.028), so its noise floor is far above the int8 cache's loss on Gemma 4, and the FP8 cache's difference
@@ -449,15 +483,22 @@ in the retrieval and the changed answers. Its mean KLD from the reference of 202
 runs' (0.026-0.028), so a small change is possible, from the driver or the fix of the PLE layer. MTP was off in these
 runs.
 
+The update of 2026-12-10 ([above](#vllm-v0350-and-a-newer-nightly-2026-12-10-to-2026-12-11)), the new image compared
+with the old one, both with the int8 KV cache (Qwen4: BF16, without MTP):
+
+| Model | Retrieval: old -> new | Answers identical | Mean KLD | Top-token flips |
+|---|---|---|---|---|
+| E4B | 81/88 -> 81/88 | 88/88 | 0.00027 | 0 |
+| E2B | 76/88 -> 75/88 | 87/88 | 0.00037 | 1 |
+| 26B-A4B | 72/88 -> 72/88 | 84/88 | 0.0039 | 4 of 592 |
+| Qwen3.6-35B-A3B | 78/88 -> 78/88 | 88/88 | 0 | 0 |
+| Qwen4-35B-A3B | 80/88 -> 82/88 | 79/88 | 0.023 | 9 of 572 |
+
+Gemma 4's logits differ slightly, as a new PyTorch or compiler can cause; Qwen4's difference is within its noise floor.
+
 ## Not tried
 
-- Gemma 4 12B and 31B (dense; ~2-4 t/s expected from the memory bandwidth).
-- The NPU together with vLLM (OpenVINO only, see [`../openvino-l14`](../openvino-l14/README.md)).
-- Qwen3.6's vision tower (`language-model-only`: no RAM left for it) and MTP.
-- Qwen4-35B-A3B: MTP on i915 since the fix of its hangs, the other models with the xe driver (and whether their prefill
-  waits and MTP hangs have the same cause as Qwen4's), an FP8 KV cache with MTP, a longer context with the BF16 cache (~3-5 GB of RAM are left), llama.cpp and OpenVINO on this laptop, and the memory savings for the latest tag
-  (Gemma 4, Qwen3.6), whose older SYCL runtime may have another layout of the device image tables.
-- Several requests at once (`max-num-seqs: 1`; the KV cache holds one full-length request).
+See [`TODO.md`](TODO.md).
 
 ## Commands
 

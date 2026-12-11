@@ -17,8 +17,10 @@ language-model-only: true
 max-model-len: 65536
 kv-cache-memory-bytes: 850000000
 # vLLM only checks at startup that this fraction of the 28.56 GiB that Level Zero offers is free; with the KV cache
-# set explicitly, it does not limit the memory used. 0.68 (19.4 GiB) admits the weights (18.2 GiB).
-gpu-memory-utilization: 0.68
+# set explicitly, it does not limit the memory used. The xe driver keeps the freed pages of earlier GPU programs in a
+# pool until something else needs them, so a restarted server sees as little as 6.8 GiB as free: the value is low, and
+# the check says nothing. Close other large programs before starting (README.md#memory-with-the-xe-driver).
+gpu-memory-utilization: 0.05
 # int8 KV with attn.cl (DP4A for Q K^T), called by the Triton backend (vllm-intel.patch).
 kv-cache-dtype: int8_per_token_head
 # The recurrent state of the Gated DeltaNet layers in FP16 (the checkpoint asks for FP32), read and written in place

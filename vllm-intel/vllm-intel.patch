@@ -1,7 +1,7 @@
 diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/linear/__init__.py
 --- a/model_executor/kernels/linear/__init__.py
 +++ b/model_executor/kernels/linear/__init__.py
-@@ -66,6 +66,7 @@
+@@ -69,6 +69,7 @@
      XPUW4A8IntLinearKernel,
      XPUwNa16LinearKernel,
  )
@@ -9,7 +9,7 @@ diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/l
  from vllm.model_executor.kernels.linear.mixed_precision.zentorch import (
      ZentorchWNA16LinearKernel,
  )
-@@ -560,6 +561,8 @@
+@@ -588,6 +589,8 @@
          ExllamaLinearKernel,
      ],
      PlatformEnum.XPU: [
@@ -21,19 +21,19 @@ diff -ruN a/model_executor/kernels/linear/__init__.py b/model_executor/kernels/l
 diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor/layers/fused_moe/oracle/int_wna16.py
 --- a/model_executor/layers/fused_moe/oracle/int_wna16.py
 +++ b/model_executor/layers/fused_moe/oracle/int_wna16.py
-@@ -69,6 +69,8 @@
-     RDNA3 = "RDNA3"
-     # agx-ai patch: dp4a kernels for GPUs without usable tensor cores (opt-in: VLLM_DP4A_W4A8=1)
-     DP4A = "DP4A"
+@@ -88,6 +88,8 @@
+     # Int8 activations per 32 values (kInt8Dynamic32Sym) for up to 64 tokens.
+     RDNA3_INT4_INT8 = "RDNA3_INT4_INT8"
+     AITER = "AITER"
 +    # agx-ai patch (vllm-intel): DP4A kernels for Intel GPUs without XMX (VLLM_XPU_W4A8, the default)
 +    XPU_W4A8 = "XPU_W4A8"
+     # No compute backend: requantization sources only dequantize weights.
+     NONE = "NONE"
  
- 
- def backend_to_kernel_cls(
-@@ -131,6 +133,10 @@
+@@ -158,6 +160,10 @@
          )
  
-         return [Dp4aWNA16Experts]
+         return [AiterInt4Experts]
 +    elif backend == WNA16MoEBackend.XPU_W4A8:
 +        from vllm.agx_intel.xpu_moe import XpuW4A8Experts
 +
@@ -41,7 +41,7 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
      else:
          raise ValueError(f"Unknown WNA16 MoE backend: {backend.value}")
  
-@@ -140,7 +146,8 @@
+@@ -167,7 +173,8 @@
      if current_platform.is_cpu():
          return [WNA16MoEBackend.ZEN_CPU, WNA16MoEBackend.CPU]
      if current_platform.is_xpu():
@@ -50,29 +50,29 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
 +        return [WNA16MoEBackend.XPU_W4A8, WNA16MoEBackend.XPU]
  
      backends = [
-         # agx-ai patch: first when opted in (VLLM_DP4A_W4A8=1), gated on CUDA by
-@@ -189,7 +196,7 @@
+         # Native HIP kernels, gated on gfx11 / gfx1100 by
+@@ -229,7 +236,7 @@
      if backend == WNA16MoEBackend.FLASHINFER_TRTLLM and (may_have_zp or may_have_bias):
          return "zero points and bias are not supported"
  
--    if backend == WNA16MoEBackend.DP4A:
-+    if backend in (WNA16MoEBackend.DP4A, WNA16MoEBackend.XPU_W4A8):
+-    if backend == WNA16MoEBackend.RDNA3:
++    if backend in (WNA16MoEBackend.RDNA3, WNA16MoEBackend.XPU_W4A8):
          if not isinstance(quant_config, QuantizationArgs):
              return "only compressed-tensors checkpoints are supported"
          if may_have_zp:
-@@ -467,8 +474,8 @@
-         Int4EmulationTritonExperts,
-         Rdna3WNA16Experts,
+@@ -613,8 +620,8 @@
+         Rdna3Int4Int8Experts,
+         AiterInt4Experts,
      )
--    if backend == WNA16MoEBackend.DP4A:
--        allowed_experts += tuple(backend_to_kernel_cls(WNA16MoEBackend.DP4A))
-+    if backend in (WNA16MoEBackend.DP4A, WNA16MoEBackend.XPU_W4A8):
+-    if backend == WNA16MoEBackend.HUMMING:
+-        allowed_experts += tuple(backend_to_kernel_cls(WNA16MoEBackend.HUMMING))
++    if backend in (WNA16MoEBackend.HUMMING, WNA16MoEBackend.XPU_W4A8):
 +        allowed_experts += tuple(backend_to_kernel_cls(backend))
-     if backend == WNA16MoEBackend.HUMMING:
-         allowed_experts += tuple(backend_to_kernel_cls(WNA16MoEBackend.HUMMING))
      assert experts_cls in allowed_experts
-@@ -1472,6 +1479,14 @@
-         w2_bias: optional bias for ``w2``.
+ 
+     return make_moe_kernel(
+@@ -1721,6 +1728,14 @@
+         w2_bias: optional bias for `w2`.
  
      """
 +    if backend == WNA16MoEBackend.XPU_W4A8:
@@ -89,13 +89,25 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
 diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
 --- a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
 +++ b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
-@@ -1801,6 +1801,35 @@
+@@ -1704,6 +1704,11 @@
+             # Size the workspace while profiling; it is locked afterwards.
+             current_workspace_manager().get_simultaneous(self._checkpoint_buffer_spec)
+ 
++        # agx-ai patch (vllm-intel): not for gdn.cl, which replaces these kernels: compiling and tuning their variants took
++        # over 10 min on the first start after each Triton update (Meteor Lake). A fallback compiles them on first use.
++        if current_platform.is_xpu() and os.environ.get("VLLM_XPU_OCL_GDN", "1") == "1":
++            return
++
+         device = qkv_or_qkvz.device
+         dtype = qkv_or_qkvz.dtype
+         num_k_heads = self.num_k_heads // self.tp_size
+@@ -1995,6 +2000,36 @@
  
          assert isinstance(attn_metadata, GDNAttentionMetadata)
  
 +        # agx-ai patch (vllm-intel): the recurrence as OpenCL C on Intel GPUs
 +        # without XMX (VLLM_XPU_OCL_GDN, see agx_intel/xpu_gdn.py), for the cases
-+        # it supports (no speculative decoding); prefill and decodes in one call.
++        # it supports; prefill and decodes in one call, speculative batches alone.
 +        if current_platform.is_xpu():
 +            from vllm.agx_intel import xpu_gdn as agx_xpu_gdn
 +
@@ -105,7 +117,8 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
 +                ssm_state,
 +                self.head_k_dim,
 +                self.head_v_dim,
-+                attn_metadata.spec_sequence_masks is not None,
++                attn_metadata.spec_sequence_masks is not None and attn_metadata.num_prefills + attn_metadata.num_decodes > 0,
++                self.beta_scale,
 +            ):
 +                return agx_xpu_gdn.forward_core(
 +                    self,
@@ -123,16 +136,21 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
 +                )
 +
          if (
-             self.enable_packed_recurrent_decode
+             (self.use_replayssm or self.enable_packed_recurrent_decode)
              and attn_metadata.spec_sequence_masks is None
 diff -ruN a/model_executor/utils.py b/model_executor/utils.py
 --- a/model_executor/utils.py
 +++ b/model_executor/utils.py
-@@ -100,7 +100,14 @@
+@@ -114,7 +114,19 @@
          flat = src.reshape(-1).view(torch.uint8)
          flat[:: mmap.PAGESIZE].sum()
          flat[-1:].sum()
 -    return dst.copy_(src)
++    if src.device.type == "cpu" and dst.device.type == "xpu" and src.numel() > 1:
++        # agx-ai patch: copy from anonymous memory. Copying a tensor of a safetensors mmap to Meteor Lake's iGPU
++        # left ~175 KB of anonymous memory per copy in the process (7 GB for Qwen4-35B-A3B's 30k expert tensors,
++        # the OOM of vllm-l14); a copy from a clone leaves none (vllm-intel/README.md).
++        src = src.clone(memory_format=torch.contiguous_format)
 +    dst.copy_(src)
 +    if src.device.type == "cpu" and dst.device.type == "xpu" and dst.numel() > 0:
 +        # agx-ai patch: wait for the copy, so that src (often a temporary, e.g. a dtype-converted copy) outlives it.
@@ -144,8 +162,8 @@ diff -ruN a/model_executor/utils.py b/model_executor/utils.py
  
  
  def _extent(t: torch.Tensor) -> int:
-@@ -135,6 +142,12 @@
-     ``old``'s storage, so a weight that post-load processing grew keeps its
+@@ -149,6 +161,12 @@
+     `old`'s storage, so a weight that post-load processing grew keeps its
      address on a reload too, as do a padded view with gaps (ROCm FP8 padding)
      and an emptied weight (the checkpoint bytes stay for the next reload)."""
 +    # agx-ai patch: not on XPU, where copying a repacked weight into the loaded storage corrupted the host heap and the
@@ -157,10 +175,66 @@ diff -ruN a/model_executor/utils.py b/model_executor/utils.py
      storage = old.untyped_storage()
      offset, size = old.storage_offset() * old.element_size(), new.element_size()
      span = _extent(new)
+diff -ruN a/models/qwen3_5/xpu/model.py b/models/qwen3_5/xpu/model.py
+--- a/models/qwen3_5/xpu/model.py
++++ b/models/qwen3_5/xpu/model.py
+@@ -260,9 +260,13 @@
+ 
+         self.vocab_size = config.vocab_size
+ 
++        # agx-ai patch (vllm-intel): the quantization config, so that a quantized embedding (e.g. int4 compressed-tensors)
++        # loads, as ../vllm/v0.35.patch does for the other platforms.
+         self.embed_tokens = VocabParallelEmbedding(
+             self.vocab_size,
+             config.hidden_size,
++            quant_config=self.quant_config,
++            prefix=f"{prefix}.embed_tokens",
+         )
+ 
+         def get_layer(prefix: str):
+diff -ruN a/models/qwen3_5/xpu/mtp.py b/models/qwen3_5/xpu/mtp.py
+--- a/models/qwen3_5/xpu/mtp.py
++++ b/models/qwen3_5/xpu/mtp.py
+@@ -60,9 +60,12 @@
+         self.mtp_start_layer_idx = config.num_hidden_layers
+         self.num_mtp_layers = getattr(config, "mtp_num_hidden_layers", 1)
+ 
++        # agx-ai patch (vllm-intel): like Qwen3_5Model.
+         self.embed_tokens = VocabParallelEmbedding(
+             self.vocab_size,
+             config.hidden_size,
++            quant_config=vllm_config.quant_config,
++            prefix=f"{prefix}.embed_tokens",
+         )
+ 
+         # Workaround: mtp.fc is stored as BF16 in NVFP4 checkpoints but is
+diff -ruN a/renderers/hf.py b/renderers/hf.py
+--- a/renderers/hf.py
++++ b/renderers/hf.py
+@@ -57,7 +57,7 @@
+     get_chat_template_fallback_path,
+     get_chat_template_override_path,
+ )
+-from vllm.transformers_utils.processor import cached_get_processor
++from vllm.transformers_utils.processor import get_processor  # agx-ai patch (vllm-intel): not cached
+ from vllm.utils.async_utils import make_async
+ from vllm.utils.func_utils import supports_kw
+ 
+@@ -289,7 +289,9 @@
+     from transformers import ProcessorMixin, PythonBackend, TokenizersBackend
+ 
+     try:
+-        processor = cached_get_processor(
++        # agx-ai patch (vllm-intel): not cached, as only its chat template is kept (the processor took ~0.1 GiB in
++        # the API server for the rest of its life; the multimodal processing loads its own).
++        processor = get_processor(
+             tokenizer.name_or_path,
+             processor_cls=(PythonBackend, TokenizersBackend, ProcessorMixin),
+             revision=revision,
 diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_attn.py
 --- a/v1/attention/backends/triton_attn.py
 +++ b/v1/attention/backends/triton_attn.py
-@@ -303,6 +303,17 @@
+@@ -336,6 +336,17 @@
          pass
  
  
@@ -178,7 +252,7 @@ diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_
  class TritonAttentionBackend(AttentionBackend):
      @classmethod
      def customize_spec(cls, spec: "AttentionSpec") -> "AttentionSpec":
-@@ -314,7 +325,7 @@
+@@ -347,7 +358,7 @@
          hs_k, hs_v = spec.head_size, spec.head_size_v
          if mode == KVQuantMode.INT4_PER_TOKEN_HEAD:
              hs_k, hs_v = hs_k // 2, hs_v // 2
@@ -187,7 +261,7 @@ diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_
          content = (hs_k + hs_v) * get_dtype_size(spec.dtype) + 2 * scale_bytes
          return replace(spec, state_content_bytes=content)
  
-@@ -431,7 +442,7 @@
+@@ -464,7 +475,7 @@
  
          num_blocks, nkv, block_size, content = kv_cache.shape
          dtype_sz = kv_cache.element_size()
@@ -199,7 +273,7 @@ diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_
 diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/triton_unified_attention.py
 --- a/v1/attention/ops/triton_unified_attention.py
 +++ b/v1/attention/ops/triton_unified_attention.py
-@@ -1077,6 +1077,50 @@
+@@ -1129,6 +1129,50 @@
          )
          return
  
@@ -250,3 +324,46 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
      use_per_token_head_scales = kv_quant_mode in (
          KVQuantMode.INT8_PER_TOKEN_HEAD,
          KVQuantMode.FP8_PER_TOKEN_HEAD,
+diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
+--- a/v1/worker/gpu/async_utils.py
++++ b/v1/worker/gpu/async_utils.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import contextlib
++import os
+ from collections.abc import Callable, Generator
+ from dataclasses import dataclass, field
+ from typing import TYPE_CHECKING
+@@ -147,7 +148,8 @@
+             self._has_fault_gpu = get_ep_all2all_manager().query_fault()
+ 
+         with stream(copy_stream, main_stream):
+-            copy_stream.wait_stream(main_stream)
++            if copy_stream != main_stream:
++                copy_stream.wait_stream(main_stream)
+ 
+             self.sampled_token_ids = async_copy_to_np(sampler_output.sampled_token_ids)
+             self.logprobs_tensors: LogprobsTensors | None = None
+@@ -269,7 +271,8 @@
+         self.copy_event = torch.Event(blocking=True)
+ 
+         with stream(copy_stream, main_stream):
+-            copy_stream.wait_stream(main_stream)
++            if copy_stream != main_stream:
++                copy_stream.wait_stream(main_stream)
+             if isinstance(self.pooler_output, torch.Tensor) and all(finished_mask):
+                 self.pooler_output_cpu: PoolerOutput = self.pooler_output.to(
+                     "cpu", non_blocking=True
+@@ -312,6 +315,11 @@
+     It must only carry copies: compute anything it copies on the producer stream
+     first (see `conf_compute_utils.new_external_d2h_stream()`).
+     """
++    # agx-ai: on XPU, the copies stay on the main stream. With a second SYCL queue and Level Zero's batched command
++    # lists, the GPU hung at random at the barrier between the two queues, mostly with MTP
++    # (../vllm-l14/README.md#the-gpu-hangs-a-second-queue). AGX_XPU_COPY_STREAM=1 restores the second queue.
++    if current_platform.is_xpu() and os.environ.get("AGX_XPU_COPY_STREAM", "0") != "1":
++        return torch.accelerator.current_stream(device)
+     if not current_platform.is_confidential_compute():
+         return torch.Stream(device)
+     from vllm.v1.conf_compute_utils import new_external_d2h_stream

@@ -19,9 +19,10 @@ mm-processor-cache-gb: 0
 max-model-len: 131072
 kv-cache-memory-bytes: 2200000000
 # vLLM only checks at startup that this fraction of the 28.56 GiB that Level Zero offers is free; with the KV cache
-# set explicitly, it does not limit the memory used. 0.55 (15.7 GiB) admits the weights (13.7 GiB); 0.8 failed to
-# start with a browser and Zoom open (20.6 GiB free).
-gpu-memory-utilization: 0.55
+# set explicitly, it does not limit the memory used. The xe driver keeps the freed pages of earlier GPU programs in a
+# pool until something else needs them, so a restarted server sees as little as 6.8 GiB as free: the value is low, and
+# the check says nothing. Close other large programs before starting (README.md#memory-with-the-xe-driver).
+gpu-memory-utilization: 0.05
 # As in config-gemma-4-e2b-qat.yaml: int8 KV with attn.cl (DP4A, README.md#quality), called by the Triton
 # backend (vllm-intel.patch).
 kv-cache-dtype: int8_per_token_head
