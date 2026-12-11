@@ -718,8 +718,8 @@ What has given the largest gains, roughly in order:
 
 ## Arm CPUs (frame)
 
-vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (v0.34.0, `vllm/vllm-openai-cpu` arm64), with
-Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
+vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-openai-cpu` arm64, v0.35.0 since
+2026-12-11), with Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
 - **int4 weights need W4A8 on Arm:** the arm64 build has no `cpu_gemm_wna16` (W4A16 is x86/RISC-V/POWER only), so
   compressed-tensors W4A16 checkpoints fail at the first forward pass. The only int4 kernel is
   `Dynamic4bitLinearKernel` (PyTorch's `_dyn_quant_matmul_4bit`, KleidiAI i8mm, int8 activations per token), selected
@@ -1044,6 +1044,9 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   then clocks lower (Gemma 4 E2B: chat -5 %, prompts -7-12 %). `v0.35.patch` restores the CUDA event; on a desktop, the busy
   core probably only costs power (not measured). To find such causes, compare the CPU time per thread under load (`/proc/PID/task/*/stat`)
   and the mean clocks and temperatures, not only the speeds.
+- **`renderer-num-workers: 1` with few requests at a time** (2026-12-11): v0.35.0 takes 4 by default, each with a deep
+  copy of the tokenizer: the API server of [`../vllm-frame`](../vllm-frame/README.md#vllm-v0350-2026-12-11) took 0.2 GiB
+  more for a vocabulary of 248-262k tokens, at the same speed.
 - Towers on the CPU (Gemma 4, `GEMMA4_VISION_DEVICE=cpu`): `MALLOC_MMAP_THRESHOLD_=33554432` and
   `MALLOC_TRIM_THRESHOLD_=268435456` if their threads spend time in the kernel (page faults of buffers that glibc returned):
   an image in 7.9 instead of 8.5 s on the T480 with v0.35.0. See

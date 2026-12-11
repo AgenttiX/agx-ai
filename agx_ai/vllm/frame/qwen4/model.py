@@ -174,14 +174,12 @@ class Qwen4ExpCPUDecoderLayer(nn.Module):
         if self.layer_idx + 1 in config.ple_layer_ids:
             self.ple = Qwen4ExpCPUPLELayer(config, vllm_config, None if files is None else Path(files["ple"]),
                                            self.layer_idx + 1, prefix=f"{prefix}.ple")
-            spec.without_speculative_blocks(self.ple)
         if layer_type == "linear_attention":
             self.linear_attn: QwenGatedDeltaNetAttention = QwenGatedDeltaNetAttention(
                 config, vllm_config=vllm_config, prefix=f"{prefix}.linear_attn", gqa_interleaved_layout=False)
             # With drafted tokens, its states are rolled back by spec.py, not by vLLM's speculative path (whose wider
             # convolution states vLLM's CPU runner does not support)
             self.linear_attn.num_spec = 0
-            spec.without_speculative_blocks(self.linear_attn)
             # The whole layer as an op opaque to torch.compile, which pipelines prompt chunks (gdn.py): prompts ~5 %
             # faster, but decoding ~8 % slower outside the compiled graph, so off by default
             self.gdn_op_name: str | None = None

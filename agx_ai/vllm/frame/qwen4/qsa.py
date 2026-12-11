@@ -4,7 +4,7 @@ Each full-attention layer has an indexer that scores the compressed keys (the me
 keys, normed and rotated) against its own queries, and attends to the tokens of the 512 best groups plus the open
 group (at most 2048 + 3 tokens). Up to 2048 tokens of context, every token is selected, so this is causal attention.
 
-The caches and their metadata are vLLM's (`vllm.models.qwen4_exp.common`): the main K/V cache (`FullAttentionSpec`),
+The caches and their metadata are vLLM's (`vllm.models.qwen4_exp.common`): the main K/V cache (`FullAttentionManager`),
 the raw indexer keys of the open group (a ring per request, `QSARawKeyCache`) and the compressed keys
 (`QSACompressedKeyCache`, one row per complete group). This module computes the indexer, the selection and the sparse
 attention with PyTorch and the ops of `torch.ops.frame_qwen4` where they exist (../../../../vllm-frame/qwen4).
@@ -33,7 +33,8 @@ from vllm.models.qwen4_exp.common.qsa_indexer import (
     QSARawKeyCache,
 )
 from vllm.v1.attention.backend import AttentionBackend, AttentionType, MultipleOf
-from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheSpec
+from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
+from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheLayerConfig, KVCacheSpec
 
 from .ops import HAS_OPS, run
 
@@ -272,10 +273,10 @@ class Qwen4ExpCPUQSAAttention(Qwen3NextAttention, AttentionLayerBase):
     def get_attn_backend(self) -> type[AttentionBackend]:
         return Qwen4ExpCPUQSABackend
 
-    def get_kv_cache_spec(self, vllm_config: VllmConfig) -> KVCacheSpec:
-        return FullAttentionSpec(
+    def get_kv_cache_config(self, vllm_config: VllmConfig) -> KVCacheLayerConfig:
+        return FullAttentionManager.layer_config(AttentionSpec(
             block_size=vllm_config.cache_config.block_size, num_kv_heads=self.num_kv_heads,
-            head_size=self.head_dim, head_size_v=self.head_dim, dtype=torch.bfloat16)
+            head_size=self.head_dim, head_size_v=self.head_dim, dtype=torch.bfloat16))
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         return AutoWeightsLoader(self).load_weights(weights)

@@ -89,6 +89,6 @@ from 0.7-1.8 % to 0.7-1.7 %, and made prefill 10-30 % slower, so they were not k
 
 ## Upstream
 
-The patches are written against vLLM v0.34.0 and could be proposed to vLLM: the FP8 one only removes the x86-only
-restriction of the FP8 KV cache, the int8 one adds a kernel next to the others. The Python side would then be the
-changes of `cpu_attn.py` without the separate extension.
+The patches are written against vLLM v0.34.0, apply unchanged to v0.35.0 and could be proposed to vLLM: the FP8 one only
+removes the x86-only restriction of the FP8 KV cache, the int8 one adds a kernel next to the others. The Python side would
+then be the changes of `cpu_attn.py` without the separate extension.

@@ -7,7 +7,7 @@
 # agx_ai/vllm/frame.
 #
 # Local build: podman build -t vllm-frame -f vllm-frame/Dockerfile .
-ARG VLLM_VERSION=v0.34.0
+ARG VLLM_VERSION=v0.35.0
 # Mesa main of 2026-11-25 (27.0.0-devel), the same Turnip as ../llama-cpp-frame.
 ARG MESA_COMMIT=66e82ef1f618d147225a04c773991c404a67f82a
 
@@ -55,7 +55,7 @@ ARG VLLM_VERSION
 ARG MESA_COMMIT
 
 COPY vllm-frame/vllm-cpu.patch /tmp/vllm-cpu.patch
-RUN cd /opt/venv/lib/python3.12/site-packages \
+RUN cd /opt/venv/lib/python3.14/site-packages \
     && git apply --verbose /tmp/vllm-cpu.patch \
     && rm /tmp/vllm-cpu.patch
 # vLLM's CPU attention ops with FP8 and int8 KV caches on Arm, as a separate extension (cpu_attn_quant/README.md),
@@ -64,16 +64,16 @@ COPY vllm-frame/cpu_attn_quant /tmp/cpu_attn_quant
 RUN git clone --quiet --depth 1 --branch ${VLLM_VERSION} --filter=blob:none --sparse \
         https://github.com/vllm-project/vllm.git /tmp/vllm-src \
     && git -C /tmp/vllm-src sparse-checkout set csrc/cpu \
-    && sh /tmp/cpu_attn_quant/build.sh /tmp/vllm-src /opt/venv/lib/python3.12/site-packages/vllm/_C_cpu_attn_quant.abi3.so \
+    && sh /tmp/cpu_attn_quant/build.sh /tmp/vllm-src /opt/venv/lib/python3.14/site-packages/vllm/_C_cpu_attn_quant.abi3.so \
     && rm -rf /tmp/vllm-src /tmp/cpu_attn_quant
 COPY --chmod=755 agx_ai/vllm/frame/convert_w4a8.py /usr/local/bin/convert_w4a8.py
 # Speculative decoding with Gemma 4's MTP drafter, or n-gram drafts (Qwen4), in the standalone CPU model runner
 # (vllm-cpu.patch loads it).
-COPY agx_ai/vllm/frame/cpu_mtp.py /opt/venv/lib/python3.12/site-packages/vllm/v1/worker/cpu/frame_mtp.py
-COPY agx_ai/vllm/frame/frame_prefill.py /opt/venv/lib/python3.12/site-packages/vllm/model_executor/models/frame_prefill.py
+COPY agx_ai/vllm/frame/cpu_mtp.py /opt/venv/lib/python3.14/site-packages/vllm/v1/worker/cpu/frame_mtp.py
+COPY agx_ai/vllm/frame/frame_prefill.py /opt/venv/lib/python3.14/site-packages/vllm/model_executor/models/frame_prefill.py
 # Qwen4-35B-A3B on the CPU (qwen4/README.md): vLLM implements it only for CUDA and ROCm; vllm-cpu.patch dispatches to
 # this package on the CPU.
-COPY agx_ai/vllm/frame/qwen4 /opt/venv/lib/python3.12/site-packages/vllm/models/qwen4_exp/cpu
+COPY agx_ai/vllm/frame/qwen4 /opt/venv/lib/python3.14/site-packages/vllm/models/qwen4_exp/cpu
 COPY --chmod=755 agx_ai/vllm/frame/convert_qwen4.py /usr/local/bin/convert_qwen4.py
 # torchcodec is not needed: vLLM decodes audio with soundfile (or PyAV) and video with OpenCV. torchvision (the image and
 # video processors of Gemma 4), torchaudio (audio resampling), PyAV and OpenCV are needed for the vision and audio towers.
@@ -84,8 +84,8 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libvulkan1 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=vulkan /opt/turnip /opt/turnip
-COPY --from=vulkan /opt/_C_frame_vk.abi3.so /opt/venv/lib/python3.12/site-packages/vllm/_C_frame_vk.abi3.so
-COPY --from=vulkan /opt/_C_frame_qwen4.abi3.so /opt/venv/lib/python3.12/site-packages/vllm/_C_frame_qwen4.abi3.so
+COPY --from=vulkan /opt/_C_frame_vk.abi3.so /opt/venv/lib/python3.14/site-packages/vllm/_C_frame_vk.abi3.so
+COPY --from=vulkan /opt/_C_frame_qwen4.abi3.so /opt/venv/lib/python3.14/site-packages/vllm/_C_frame_qwen4.abi3.so
 LABEL org.opencontainers.image.description="vLLM ${VLLM_VERSION} CPU for the Steam Frame, Turnip from Mesa ${MESA_COMMIT}"
 # Ubuntu 22.04's Vulkan loader (1.3.204) predates VK_DRIVER_FILES.
 ENV VK_ICD_FILENAMES=/opt/turnip/share/vulkan/icd.d/freedreno_icd.aarch64.json

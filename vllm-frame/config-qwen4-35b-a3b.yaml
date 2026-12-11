@@ -22,6 +22,9 @@ max-model-len: 32768
 kv-cache-memory-bytes: 1073741824
 # One request at a time: each one reads its own experts, the cache and the SSD are shared.
 max-num-seqs: 1
+# vLLM v0.35.0 starts 4 renderer threads by default, each with a copy of the tokenizer: ~0.2 GiB more memory in the API
+# server than with 1 (the default of v0.34.0), for requests that are processed one at a time (2026-12-11).
+renderer-num-workers: 1
 # With prefix caching, the Gated DeltaNet's states are kept at block boundaries (1152 tokens), and vLLM cuts prompts at
 # multiples of that: 2048 gives chunks of 1152 tokens. 2304 (chunks of 2304) and 3456 were no faster on an 8192-token
 # prompt (38.3 and 39.1 vs 40.6 t/s; 2026-12-07: the prompts' cost is per token, the experts are read for every chunk

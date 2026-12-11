@@ -41,8 +41,9 @@ def machines() -> list[Machine]:
     # nearest length that was measured (in the comments).
     return [
         Machine("headset", 154, pub("Steam Frame"), [spec("Snapdragon 8 Gen 3, 16 GB RAM")],
-                # vllm-frame/README.md (vLLM v0.34.0 CPU image with vllm-cpu.patch; prompts on the Adreno 750
-                # through the Vulkan shaders of vllm-frame/vulkan_gemm, decode on the CPU, 2026-12-10): E4B and E2B
+                # vllm-frame/README.md (vLLM v0.34.0 CPU image with vllm-cpu.patch, v0.35.0 is as fast; prompts on the
+                # Adreno 750 through the Vulkan shaders of vllm-frame/vulkan_gemm, decode on the CPU,
+                # 2026-12-10): E4B and E2B
                 # with the MTP drafter (chat, as the generation test is not valid with MTP), Qwen4-35B-A3B with its
                 # experts read from the SSD (n-gram drafts: chat as well; 2026-12-09); 2048-token prompts
                 [

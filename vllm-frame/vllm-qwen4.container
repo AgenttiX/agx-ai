@@ -19,7 +19,7 @@
 Description=vLLM server (CPU), Qwen4-35B-A3B
 
 [Container]
-# vLLM's official arm64 CPU image (v0.34.0) with vllm-cpu.patch, built from ./Dockerfile.
+# vLLM's official arm64 CPU image (v0.35.0) with vllm-cpu.patch, built from ./Dockerfile.
 Image=ghcr.io/agenttix/agx-ai/vllm-frame:latest
 ContainerName=vllm
 # LLAMA_API_KEY=... (llama-cpp.env is not in Git), the same key as the llama.cpp servers

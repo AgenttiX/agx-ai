@@ -99,7 +99,7 @@ With Turnip of Mesa 27.0.0-devel; measure again for another GPU or a much newer 
 ## Measure in the server
 
 - Mount the new extension over the image's
-  (`-v ext.so:/opt/venv/lib/python3.12/site-packages/vllm/_C_frame_vk.abi3.so:ro`) and alternate old and new on the same
+  (`-v ext.so:/opt/venv/lib/python3.14/site-packages/vllm/_C_frame_vk.abi3.so:ro`) and alternate old and new on the same
   day, at the same temperature: `bench_http --tests prompt depth --prompt-tokens 2048 --depth 16000 40000`.
 - A faster GPU moves the balance: measure the CPU's shares again (`FRAME_VK_PIPELINE_ATTN_CPU_SHARE`,
   `FRAME_VK_PIPELINE_CPU_SHARE`).

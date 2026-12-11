@@ -8,7 +8,9 @@ on:
       - "vllm-frame/Dockerfile.dockerignore"
       - "vllm-frame/cpu_attn_quant/**"
       - "vllm-frame/vulkan_gemm/**"
-      - "agx_ai/vllm/frame/convert_w4a8.py"
+      - "vllm-frame/qwen4/build.sh"
+      - "vllm-frame/qwen4/qwen4_ops.cpp"
+      - "agx_ai/vllm/frame/**"
       - ".github/workflows/deploy-docker-vllm-frame.yml"
   workflow_dispatch:
 jobs:

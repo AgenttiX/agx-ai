@@ -9,6 +9,9 @@ convolution history from before the step, and the step's inputs. When drafts are
 tokens per layer. The PLE layers' convolution history is rolled back the same way (ple.py). The QSA layers need
 nothing: their caches are indexed by position, and the rejected positions are written again before any query sees
 them (a group of 4 tokens is pooled when its last token is computed, and only later queries select it).
+
+vLLM would also reserve a block of states per drafted token (0.24 GiB more of the KV cache for 4 drafts), which the
+rollback does not use: vllm-cpu.patch makes `get_mamba_num_speculative_blocks` return 0 on the CPU.
 """
 
 import dataclasses
@@ -68,21 +71,6 @@ def rollback_gdn(keep: int) -> None:
             out = torch.empty(keep, layer.num_v_heads // layer.tp_size, layer.head_v_dim, dtype=mixed_qkv.dtype)
             _original(layer, m, mixed_qkv[:keep], b[:keep], a[:keep], out)
     _saved.clear()
-
-
-def without_speculative_blocks(layer: Any) -> None:
-    """Make a recurrent layer's state need no extra blocks for drafted tokens.
-
-    vLLM would reserve `num_speculative_blocks` per request for its speculative path (0.24 GiB more of the KV cache
-    for 4 drafts), which this module's rollback does not use.
-    """
-    get_spec = layer.get_kv_cache_spec
-
-    def get_kv_cache_spec(vllm_config: Any) -> Any:
-        spec = get_spec(vllm_config)
-        return dataclasses.replace(spec, num_speculative_blocks=0) if spec is not None else None
-
-    layer.get_kv_cache_spec = get_kv_cache_spec
 
 
 def verified_tokens() -> int:

@@ -1,5 +1,5 @@
 # vllm serve --config for Gemma 4 E4B QAT on the CPU of the Steam Frame (agx-frame, Snapdragon 8 Gen 3). See README.md.
-# vLLM has no backend for the Adreno 750 GPU, so this runs on the CPU, in the image of ./Dockerfile (vLLM v0.34.0 CPU,
+# vLLM has no backend for the Adreno 750 GPU, so this runs on the CPU, in the image of ./Dockerfile (vLLM v0.35.0 CPU,
 # arm64, with vllm-cpu.patch), except for the int4 GEMMs of prompts and the attention of their layers without a
 # sliding window, which run as Vulkan shaders on the GPU (vulkan_gemm/, VLLM_FRAME_VK=1; the KV cache is then in Vulkan
 # memory). The environment (threads, GPU, allocator) is in vllm.container.
@@ -45,6 +45,9 @@ max-model-len: 49152
 # but prompts 4-16 % slower, and a KL divergence of 0.0030 (4 flipped top tokens of ~620).
 # One request at a time, like parallel = 1 of the llama.cpp preset.
 max-num-seqs: 1
+# vLLM v0.35.0 starts 4 renderer threads by default, each with a copy of the tokenizer: ~0.2 GiB more memory in the API
+# server than with 1 (the default of v0.34.0), for requests that are processed one at a time (2026-12-11).
+renderer-num-workers: 1
 # The prefill chunk. 512, 1024, 2048 and 4096 processed a 2048-token prompt equally fast (68-72 t/s), but the
 # sliding-window layers need KV cache for a whole chunk: 1 GiB held 47k/42k/35k/26k tokens (at 8192 max-model-len),
 # and 2048 needed 0.4 GiB more memory than 1024. With the GEMMs and attention of prompts on the GPU (2026-12-01): 512

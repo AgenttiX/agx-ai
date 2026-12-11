@@ -4,10 +4,11 @@ vLLM for Gemma 4 E4B QAT (and E2B QAT, and Qwen4-35B-A3B with its experts on the
 Frame VR headset (Snapdragon 8 Gen 3, 16 GB of unified LPDDR5X). vLLM has no backend for the Adreno 750 GPU (see
 [Alternative inference engines](../llama-cpp-frame/README.md#alternative-inference-engines)), so this runs on the
 CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container](vllm.container)) from the image of
-[Dockerfile](Dockerfile): vLLM's official arm64 CPU image (v0.34.0) with [vllm-cpu.patch](vllm-cpu.patch).
+[Dockerfile](Dockerfile): vLLM's official arm64 CPU image (v0.35.0 since 2026-12-11, before that v0.34.0) with
+[vllm-cpu.patch](vllm-cpu.patch).
 The settings are in [config.yaml](config.yaml) (E4B), [config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)
 (E2B) and [config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml) (Qwen4-35B-A3B, with its own unit
-[vllm-qwen4.container](vllm-qwen4.container)). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06, 2026-12-07, 2026-12-08, 2026-12-09 and 2026-12-10.
+[vllm-qwen4.container](vllm-qwen4.container)). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06, 2026-12-07, 2026-12-08, 2026-12-09, 2026-12-10 and 2026-12-11.
 Since 2026-12-01, the matrix multiplications of prompts and the attention of their layers without a sliding window run
 on the GPU through Vulkan shaders of this repository ([vulkan_gemm](vulkan_gemm/README.md)); decoding stays on the
 CPU, with speculative decoding by Google's MTP drafter ([MTP](#speculative-decoding-with-the-mtp-drafter-2026-12-01)).
@@ -26,6 +27,9 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 **Summary:**
 
+- 2026-12-11 ([vLLM v0.35.0](#vllm-v0350-2026-12-11)): as fast as v0.34.0 with all three models, the same answers
+  within the noise and the same memory, with `renderer-num-workers: 1` (v0.35.0's default of 4 takes ~0.2 GiB more).
+  The table above is still from v0.34.0.
 - 2026-12-10 ([Faster Vulkan shaders](#faster-vulkan-shaders-2026-12-10)): the GEMMs and the attention on the GPU take
   24-36 % less time: prompts 16-26 % faster with E4B (2048 tokens 557 vs 442 t/s, 40k 413-419 vs 346-350 t/s), 17-19 %
   with E2B, 4 % with Qwen4-35B-A3B.
@@ -2022,6 +2026,64 @@ should not matter gave 0.0021-0.0035 before. Most of it comes from a few positio
 (2048 / 16k / 40k tokens), 990 MiB of `MemAvailable` left at the lowest; E2B chat 29.5 t/s, prompts 1574 / 1285 t/s
 (2048 / 16k; lower than in the comparison above, not examined); Qwen4-35B-A3B chat 7.3 t/s, 2048-token prompt 90.5 t/s.
 
+## vLLM v0.35.0 (2026-12-11)
+
+v0.35.0 (2026-12-08) instead of v0.34.0, in the same image tag. The official image has Python 3.14 instead of 3.12, and
+the same PyTorch (2.14.0) and GCC. The size of the image grows from 3.98 to 4.10 GB.
+
+**Comparison** (`bench_http.py` with one request per test and `quality_http.py` at 8k tokens, both images back to back;
+quick runs on a warm device, not comparable with the table at the start):
+
+| Model | Test | v0.34.0 | v0.35.0 |
+|---|---|---|---|
+| E4B | Chat / edits | 20.8 / 38.6 t/s | 20.8 / 38.3 t/s |
+| | 32k tokens of context: prompt / generation | 456 / 13.7 t/s | 454 / 13.6 t/s |
+| | 47k tokens: prompt / generation | 423 / 12.7 t/s | 426 / 12.6 t/s |
+| | Image (1280x960), whole request | 6.16 s | 6.28 s |
+| | Retrieval | 42/44 | 42/44 (44/44 identical, mean KL divergence 0.0003, no top token changed) |
+| E2B | Chat / edits | 28.5 / 57.9 t/s | 28.6 / 57.6 t/s |
+| | 32k tokens of context: prompt / generation | 1151 / 21.3 t/s | 1131 / 20.9 t/s |
+| | Image, whole request | 5.19 s | 5.20 s |
+| | Retrieval | 39/44 | 39/44 (44/44 identical, 0.0007, none changed) |
+| Qwen4-35B-A3B | Chat / edits | 7.3 / 12.5 t/s | 7.3 / 12.4 t/s |
+| | 30k tokens of context, 2 servers each: prompt / generation (5 questions) | 75 / 6.0 t/s | 78-79 / 6.0 t/s |
+| | Retrieval | 40/44, again 39/44 | 39/44 |
+
+- Greedy continuations of prompts of 1-200 tokens are identical for all 200 lengths with E4B and E2B. Tool calls,
+  structured outputs, images, audio and video work. The KV caches hold as many tokens as before.
+- Qwen4 is not reproducible: v0.35.0 gave 39 of v0.34.0's 44 answers (mean KL divergence 0.043, 5 top tokens changed), a
+  second run of v0.34.0 40 (0.048, 4 changed). A single request at 30k tokens had generated only 5.8 instead of 6.6 t/s:
+  another text, in which the n-gram drafts found less (25 instead of 75 % accepted). With 5 questions on 2 servers each,
+  there is no difference.
+
+**Memory.** v0.35.0 starts 4 renderer threads by default (`renderer-num-workers`; 1 before), each with a deep copy of
+the tokenizer: the API server took 882 instead of 667 MiB with Qwen4, and 1189 instead of 990 MiB with Gemma 4. With one
+request at a time, the configurations now set 1. Anonymous memory (with swap) of the two processes when idle, in MiB:
+
+| Model | v0.34.0: API server + engine | v0.35.0, 1 renderer thread |
+|---|---|---|
+| E4B | 990 + 5398 | 1018 + 5315 |
+| E2B | 995 + 5937 | 1024 + 5860 |
+| Qwen4-35B-A3B | 667 + 4343-4395 | 733 + 4469 |
+
+During a 47k-token prompt of E4B, `MemAvailable` fell by 9.5 GiB with both versions (to 1.9-2.2 GiB; `/tmp`, a RAM disk,
+was nearly empty). Python 3.14 itself costs at most ~30-70 MiB in the API server.
+
+**The port** of [vllm-cpu.patch](vllm-cpu.patch) and the modules of `agx_ai/vllm/frame`. What a merge without conflicts
+did not show:
+
+- vLLM restructured the KV cache specifications: `get_kv_cache_spec` is now `get_kv_cache_config`, which returns a
+  `KVCacheLayerConfig` (the cache manager's parameters and the layout).
+- The Gated DeltaNet metadata reads the number of state blocks for drafted tokens from the configuration instead of the
+  specification, where this port had set it to 0: it would have read past the block table. The patch makes
+  `get_mamba_num_speculative_blocks` return 0 on the CPU.
+- `SpeculativeConfig.use_gemma4_mtp` was removed; the patch adds it again.
+- v0.35.0 has a C++ top-k and top-p kernel for Arm, which would have replaced the patch's sampler. It is far faster than
+  the full sort of v0.34.0 (24 ms), but the patch's `topk` is faster still when a request has a top-k (0.6 vs 1.5 ms for
+  262k logits), so it goes first.
+- v0.35.0 splits the last span of the CPU attention between the threads (vLLM's pull request 66855); the extension of
+  [cpu_attn_quant](cpu_attn_quant/README.md) is built from the same source, so it has this too.
+
 ## Not tried
 
 The open work, including what was not tried, is in [TODO.md](TODO.md).
@@ -2034,9 +2096,9 @@ out of the image, [vllm-cpu.patch](vllm-cpu.patch) applied, and `_C_cpu_attn_qua
 `_C_cpu_attn_fp8` before the int8 cache) from [cpu_attn_quant/build.sh](cpu_attn_quant/build.sh) added):
 
 ```sh
-GPUS=none CACHE_VOLUME=vllm-frame-cache DOCKER_ARGS="-v $PWD/patched/vllm:/opt/venv/lib/python3.12/site-packages/vllm:ro \
+GPUS=none CACHE_VOLUME=vllm-frame-cache DOCKER_ARGS="-v $PWD/patched/vllm:/opt/venv/lib/python3.14/site-packages/vllm:ro \
     -e VLLM_CPU_KVCACHE_SPACE=1 -e VLLM_CPU_OMP_THREADS_BIND=3-7 -e TCMALLOC_AGGRESSIVE_DECOMMIT=true" \
-    uv run -m agx_ai.benchmark.vllm.test_server docker.io/vllm/vllm-openai-cpu:v0.34.0 config.yaml llama-cpp/llama-cpp.env 9933
+    uv run -m agx_ai.benchmark.vllm.test_server docker.io/vllm/vllm-openai-cpu:v0.35.0 config.yaml llama-cpp/llama-cpp.env 9933
 ```
 
 or with the built image (`podman build -t vllm-frame -f vllm-frame/Dockerfile .` in the root of the repository) and without the mount
