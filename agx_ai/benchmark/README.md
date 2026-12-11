@@ -10,7 +10,7 @@ llama.cpp and vLLM servers.
 | [`embedding_retrieval_eval`](embedding_retrieval_eval.py) | llama.cpp, vLLM |
 | [`chat_stream`](chat_stream.py) | any OpenAI-compatible chat server, e.g. llama.cpp, vLLM and OpenVINO Model Server ([`../../openvino-l14-e4b`](../../openvino-l14-e4b)) |
 | [`llama_cpp.bench_container`](llama_cpp/bench_container.py), [`llama_cpp.kld`](llama_cpp/kld.py), [`llama_cpp.test_server`](llama_cpp/test_server.py) | llama.cpp |
-| [`vllm.test_server`](vllm/test_server.py), [`vllm.prefix_return`](vllm/prefix_return.py), [`vllm.concurrent_agents`](vllm/concurrent_agents.py) | vLLM |
+| [`vllm.test_server`](vllm/test_server.py), [`vllm.prefix_return`](vllm/prefix_return.py), [`vllm.concurrent_agents`](vllm/concurrent_agents.py), [`vllm.memprobe`](vllm/memprobe.py) | vLLM |
 
 Run them as modules with `uv run -m agx_ai.benchmark.<module>`, which works in any directory of the repository,
 so that relative paths in the arguments are relative to the current directory. The commands below are run from the
@@ -137,6 +137,14 @@ uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file lla
     --tests chat depth --repeat 2 --server-config /tmp/config-variant.yaml --label "..."
 docker rm -f vllm-test
 ```
+
+## `vllm/memprobe.py`: where the VRAM of a vLLM server goes
+
+Records PyTorch's allocations with the code that made them in the server's engine process (mounted as a `.pth` hook,
+`AGX_MEMPROBE=1`) and writes a snapshot when the allocator runs out of memory, or on request. With PyTorch capped just
+below the peak, the snapshot shows the peak. `python -m agx_ai.benchmark.vllm.memprobe SNAPSHOT` lists the segments
+with their unusable gaps and the live allocations by code. See the module for the commands, and
+[`../../vllm-t480/README.md`](../../vllm-t480/README.md#vram-for-larger-copies-of-the-kv-pages-2026-12-11) for an example.
 
 ## `vllm/prefix_return.py` and `vllm/concurrent_agents.py`: several coding agents on one vLLM server
 

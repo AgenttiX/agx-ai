@@ -11,7 +11,10 @@ The checkpoint keeps the lm_head, the token embedding and the hyper-connection p
 here to int4 with group size 32 (round-to-nearest with the scale of least squared error per group, as in
 quantize/qwen35_moe_dp4a.py), so that the lm_head takes 0.27 instead of 0.95 GiB on the GPU, the hyper-connections
 0.18 instead of 0.65 GiB, and the embedding 0.27 GiB of pinned RAM. vLLM's Qwen4Exp creates the hyper-connection
-projections without a quantization config; ../../vllm/v0.34.patch passes it to them.
+projections without a quantization config; ../../vllm/v0.34.patch passes it to them. Likewise the PLE layer's key and
+value projections (40 MiB in FP16 -> 11 MiB) and the QSA indexer's projections (25 -> 7 MiB; vLLM then fuses each
+with its layer's q/k/v projection), which the GPTQ checkpoint leaves unquantized (since 2026-12-11, for the VRAM of the
+MX150; ``--update`` quantizes them in an output directory converted before).
 
 The n-gram (PLE) table of the first shard (41 GB in BF16) is converted to FP16 in place (the same size, so only the
 dtypes in the header change), as vLLM reads its rows from the file (`engram-config: {"disk_offload": true}`) and
@@ -55,7 +58,12 @@ GROUP_OUT: int = 32
 # BF16 weights quantized to int4 here (the module name is the tensor name without ".weight"): the lm_head, the token
 # embedding and the hyper-connection projections (0.65 GiB in BF16, which do not fit on a 2 GB GPU)
 QUANTIZE: re.Pattern[str] = re.compile(
-    r"(^lm_head|embed_tokens|hyper_connection(_mixer)?\.(input_mix_weight_down|input_mix_weight_up|block_inject_weight))\.weight$"
+    r"(^lm_head|embed_tokens|hyper_connection(_mixer)?\.(input_mix_weight_down|input_mix_weight_up|block_inject_weight)"
+    r"|^model\.language_model\.layers\.\d+\.(ple\.(key|value)_proj|self_attn\.indexer\.index_qk_proj))\.weight$"
+)
+# The modules of QUANTIZE that the GPTQ checkpoint's quantization config ignores (the rest are no Linear modules)
+QUANTIZE_IGNORED: re.Pattern[str] = re.compile(
+    r"hyper_connection|^model\.language_model\.layers\.\d+\.(ple\.(key|value)_proj|self_attn\.indexer\.index_qk_proj)$"
 )
 # The shard with the PLE table, which is copied unchanged
 PLE_SHARD: str = "model-00001-of-00003.safetensors"
@@ -202,9 +210,40 @@ def write_config(out: Path, source: Path, mtp: bool = False) -> None:
     }
     q["ignore"] = [
         name for name in q["ignore"]
-        if "hyper_connection" not in name and (not name.startswith("mtp.") or (mtp and MTP_KEEP.search(name)))
+        if not QUANTIZE_IGNORED.search(name) and (not name.startswith("mtp.") or (mtp and MTP_KEEP.search(name)))
     ]
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
+
+
+def update(out: Path, device: str) -> None:
+    """Quantize the weights of QUANTIZE that an output directory converted before still has in BF16, shard by shard."""
+    index_path = out / "model.safetensors.index.json"
+    index = json.loads(index_path.read_text())
+    # Not the MTP drafter, whose modules convert_mtp chose (its own hyper-connection mixer stays FP16)
+    todo = sorted({f for k, f in index["weight_map"].items() if QUANTIZE.search(k) and not k.startswith("mtp.")})
+    for name in todo:
+        path = out / name
+        with safe_open(str(path), framework="pt") as f:
+            keys = [k for k in f.keys() if QUANTIZE.search(k) and not k.startswith("mtp.")]  # noqa: SIM118
+            if not keys:
+                continue
+            tensors = {k: f.get_tensor(k) for k in f.keys()}  # noqa: SIM118
+        for key in keys:
+            del index["weight_map"][key]
+            new = quantize(key.removesuffix(".weight"), tensors.pop(key), device)
+            tensors.update({k: v.contiguous() for k, v in new.items()})
+            index["weight_map"].update(dict.fromkeys(new, name))
+        save_file(tensors, out / (name + ".part"), metadata={"format": "pt"})
+        (out / (name + ".part")).rename(path)
+        print(f"{name}: quantized {len(keys)} weights", flush=True)
+    config_path = out / "config.json"
+    config = json.loads(config_path.read_text())
+    q = config["quantization_config"]
+    q["ignore"] = [n for n in q["ignore"] if n.startswith("mtp.") or not QUANTIZE_IGNORED.search(n)]
+    config_path.write_text(json.dumps(config, indent=2) + "\n")
+    index["weight_map"] = dict(sorted(index["weight_map"].items()))
+    index["metadata"]["total_size"] = sum(p.stat().st_size for p in out.glob("*.safetensors"))
+    index_path.write_text(json.dumps(index, indent=2) + "\n")
 
 
 def main() -> None:
@@ -215,8 +254,13 @@ def main() -> None:
     parser.add_argument("--revision", help="revision of the repository")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--mtp", action="store_true", help="add the MTP drafter to an existing output directory")
+    parser.add_argument("--update", action="store_true",
+                        help="quantize the weights that an existing output directory has in BF16 (repo is not used)")
     args = parser.parse_args()
     out: Path = args.output
+    if args.update:
+        update(out, args.device)
+        return
     tmp = out / ".download"
     tmp.mkdir(parents=True, exist_ok=True)
 

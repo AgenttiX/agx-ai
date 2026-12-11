@@ -100,8 +100,8 @@ What has given the largest gains, roughly in order:
   Prefill: QSA's queries each gather their 2048 selected rows, which over PCIe took 1.35 s per layer and 1024-token
   chunk; copying the chunk's pages to the GPU first (one gather at 3.1 GB/s, ~10 ms per layer at 32k tokens) and a
   CUDA-core QSA kernel instead of Triton's (below) took prompts from 42-44 to 81 t/s (6.4-32k, 1088-token chunks) and
-  72 t/s (129.5k), faster than llama.cpp (60 t/s); with 2176-token chunks and the later changes, 103-110 t/s up to 32k and
-  94 t/s at 129.5k tokens (2026-12-11, with copies of up to 32 MiB, as the larger chunks left only ~10 MiB of VRAM with 64). The copy grows with the context (1.06 MiB per 1088 tokens and
+  72 t/s (129.5k), faster than llama.cpp (60 t/s); with 2176-token chunks and the later changes, 103-108 t/s up to 129.5k
+  tokens (2026-12-11; with 64 MiB of copies only since the PLE and indexer projections are int4, see below). The copy grows with the context (1.06 MiB per 1088 tokens and
   layer), so it is capped (64 MiB by default) and the kernel reads the older pages from RAM. Copying the indexer's compressed keys the same way gained nothing (2 MB per layer at 32k).
   Decode (2026-12-07): the QSA attention of one query row on the CPU (`qsa_decode_cpu`, on by default with
   `kv_cache_host` and the CPU MoE), which reads RAM several times as fast as the GPU over PCIe and is idle during the
@@ -1369,6 +1369,14 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     a few ms. MTP was not tried: as with 26B-A4B, each verified token would add its own experts to the CPU's work,
     and vLLM's Qwen4 MTP layer creates its hyper-connections, embedding and lm_head unquantized (it fails to load the
     int4 checkpoint) with its 256 experts on the GPU (0.42 GiB).
+  - **Find the VRAM of a peak from the allocator, not from estimates** (MX150, 2026-12-11): cap PyTorch just below the
+    peak (`per_process_memory_fraction:0.92` in `PYTORCH_CUDA_ALLOC_CONF`) and record its allocations with their code,
+    writing a snapshot at the out-of-memory error
+    ([`../agx_ai/benchmark/vllm/memprobe.py`](../agx_ai/benchmark/vllm/memprobe.py)). For Qwen4-35B-A3B, 105 of 1796 MiB
+    were held but not usable: gaps between a chunk's activations, and two side streams (the shared experts, the Gated
+    DeltaNet's `in_proj_ba`) that each kept a 20 MiB segment for one 8 MiB output. The layers that a GPTQ checkpoint
+    leaves in FP16 were 113 MiB; the PLE and indexer projections in int4 freed 50 MiB (the mean KLD 1.2 times the noise
+    floor), and vLLM then fused each indexer projection into its layer's q/k/v projection: chat +3 %.
   - **Profile Triton kernels with their real shapes on the target GPU**: the QSA prefill kernel's default of one warp
     per program spilled on Turing and took 70 % of a prefill; 8 warps: 5.7 times as fast, prompts +37 %.
   - **Replace `tl.dot` and cuBLAS FP16 on Turing without tensor cores, too** (2026-12-08): the 8-warp Triton QSA kernel
@@ -1661,7 +1669,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   generation on the 2 GB MX150 (Pascal; 26B-A4B with CPU experts: 11.1 vs. 7.4 t/s, chat 10.1 vs. 5.4; E2B with MTP:
   chat 33.6 vs. 26.6 t/s, twice the context and, with fast prefill, as fast prompts; Qwen3.6-35B-A3B with CPU
   experts: chat 13.0-13.1 vs. 7.2 t/s, prompts 1.0-1.25x, the same 24576 tokens; Qwen4-35B-A3B with the KV cache in RAM:
-  chat 12.9 vs. 5.7-5.9 t/s, prompts 103-110 vs. 60 t/s, 131072 vs. 41984 tokens, llama.cpp without the CPU's
+  chat 13.0 vs. 5.7-5.9 t/s, prompts 104-108 vs. 60 t/s, 131072 vs. 41984 tokens, llama.cpp without the CPU's
   temperature limit), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
   conversations (CPU KV offloading), Qwen4-35B-A3B on the RTX 3090 (chat 205 vs 103 t/s, prompts 7300-7980 vs

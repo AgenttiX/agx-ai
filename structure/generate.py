@@ -87,11 +87,11 @@ def machines() -> list[Machine]:
                 # tokens of context, the GPU copy of the Gated DeltaNet states, the QSA prefill on CUDA cores;
                 # 2026-12-07: the QSA decode attention on the CPU, the indexer's prefill on CUDA cores; 2026-12-10: the
                 # CPU limited to 72 °C and undervolted; 2026-12-11: prefill chunks of 2176 tokens and the n-gram rows
-                # with direct I/O, on a warm laptop): chat (12.8-12.9 t/s) and a 6.4k-token code context (103-104 t/s).
+                # with direct I/O, on a warm laptop): chat (13.0 t/s) and a 6.4k-token code context (104.4 t/s).
                 # Qwen3.6-35B-A3B (chat 13 t/s, 93 t/s), whose checkpoint was deleted on 2026-12-05, is superseded by
                 # Qwen4.
                 [
-                    (vllm, "Qwen4-35B-A3B", "13", "103"),
+                    (vllm, "Qwen4-35B-A3B", "13", "104"),
                     (vllm, gemma_moe, "11", "78"),
                     (vllm, "Gemma 4 E2B QAT", "34", "721")
                 ],

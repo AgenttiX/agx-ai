@@ -155,7 +155,7 @@
 <use href="#logo-kubuntu" x="640" y="541" width="56" height="56"/>
 <text x="668" y="653" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">ThinkPad T480</text>
 <text x="668" y="671" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">GeForce MX150 (2 GB)</text>
-<text x="668" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (13 | 103)</tspan></text>
+<text x="668" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (13 | 104)</tspan></text>
 <text x="668" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (11 | 78)</tspan></text>
 <text x="668" y="725" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (34 | 721)</tspan></text>
 <rect x="580.153" y="799" width="175.694" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
