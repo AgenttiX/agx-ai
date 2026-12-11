@@ -12,6 +12,10 @@ on:
       - "agx_ai/vllm/hyperqwen/cpu_vision.py"
       - ".github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml"
   workflow_dispatch:
+# A new commit cancels the build of an older one on the same branch, to save GitHub Actions minutes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   push_to_registry:
     name: Push Docker image to GitHub Container registry

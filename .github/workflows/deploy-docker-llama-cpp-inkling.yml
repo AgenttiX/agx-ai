@@ -6,6 +6,10 @@ on:
       - "llama-cpp-inkling/**"
       - ".github/workflows/deploy-docker-llama-cpp-inkling.yml"
   workflow_dispatch:
+# A new commit cancels the build of an older one on the same branch, to save GitHub Actions minutes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   push_to_registry:
     name: Push Docker image to GitHub Container registry
