@@ -18,9 +18,10 @@
 # pth-flash-attn kernel (an attention backend plugin, --attention-backend CUSTOM) for int8 KV caches on sm_80/86/89.
 # The build context is the root of the repository (Dockerfile.dockerignore), as the Python modules are in agx_ai/vllm.
 #
-# The tag v0.35 (vLLM v0.35.0, Python 3.14, CUDA 13.2, x86-64) has the part of the patch that the configurations of
-# ../vllm-rtx3090 need, ported to v0.35.0 (v0.35.patch, see README.md). The default stays v0.34.0, as the rest of the
-# patch (Qwen4Exp, the experts on the CPU, the recurrent prefill) is for GPUs on which the port could not be tested yet:
+# The tags v0.35 and latest (vLLM v0.35.0, Python 3.14, CUDA 13.2, x86-64) have the part of the patch that the
+# configurations of ../vllm-rtx3090 need, ported to v0.35.0 (v0.35.patch, see README.md). The default stays v0.34.0
+# (tag v0.34), as the rest of the patch (Qwen4Exp, the experts on the CPU, the recurrent prefill) is for GPUs on which
+# the port could not be tested yet:
 #   docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.35 --build-arg VERSION=v0.35.0-x86_64 \
 #       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 --build-arg PATCH=v0.35.patch .
 ARG VERSION=v0.34.0

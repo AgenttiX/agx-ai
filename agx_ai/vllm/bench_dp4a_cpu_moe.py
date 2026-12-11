@@ -10,7 +10,7 @@ or with --gpu-experts, each of the given numbers (vllm-t550/README.md#prefills-s
 
     docker run --rm --gpus all --ipc host -e VLLM_WSL2_ENABLE_PIN_MEMORY=1 -e VLLM_DP4A_W4A8=1 -e VLLM_DP4A_CPU_MOE=1 \
         -e VLLM_DP4A_CPU_MOE_THREADS=8 -v ./agx_ai/vllm:/bench:ro \
-        --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm:latest /bench/bench_dp4a_cpu_moe.py 16 64 128 256
+        --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm:v0.34 /bench/bench_dp4a_cpu_moe.py 16 64 128 256
 
 --sustain S also runs the batched kernel for S seconds per size, as a prefill does on a laptop CPU past its turbo
 budget (the CPU's sustained power limit sets the speed then, e.g. on the T550 128 tokens 30 ms per layer cool, ~75 ms

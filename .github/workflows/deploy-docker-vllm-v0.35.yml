@@ -44,6 +44,7 @@ jobs:
           images: ghcr.io/${{ github.repository }}/vllm
           flavor: latest=false
           tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=v0.35,enable={{is_default_branch}}
             type=sha,prefix=v0.35-
       - name: Build and push Docker image

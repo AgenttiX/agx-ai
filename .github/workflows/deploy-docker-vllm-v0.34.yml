@@ -1,4 +1,4 @@
-name: Publish vLLM Docker image
+name: Publish vLLM v0.34 Docker image
 on:
   push:
     branches: [main]
@@ -10,7 +10,7 @@ on:
       - "agx_ai/vllm/patches/*.py"
       - "agx_ai/vllm/repack/gemma4_qat.py"
       - "agx_ai/vllm/quantize/gemma4_*.py"
-      - ".github/workflows/deploy-docker-vllm.yml"
+      - ".github/workflows/deploy-docker-vllm-v0.34.yml"
   workflow_dispatch:
 jobs:
   push_to_registry:
@@ -45,10 +45,11 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}/vllm
+          # latest is the v0.35 build (deploy-docker-vllm-v0.35.yml).
+          flavor: latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=branch
-            type=sha
+            type=raw,value=v0.34,enable={{is_default_branch}}
+            type=sha,prefix=v0.34-
       - name: Build and push Docker image
         id: build
         uses: docker/build-push-action@v7

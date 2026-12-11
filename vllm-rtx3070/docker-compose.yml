@@ -25,8 +25,8 @@ services:
     <<: *gpu
     # vllm/vllm-openai:v0.31.0 (CUDA 13.0) with ../vllm/v0.34.patch, whose Triton attention fix for MTP and fixes for
     # UVA weight offloading are needed here, see ../vllm/README.md.
-    # Built by ../.github/workflows/deploy-docker-vllm.yml.
-    image: ghcr.io/agenttix/agx-ai/vllm:latest
+    # Built by ../.github/workflows/deploy-docker-vllm-v0.34.yml.
+    image: ghcr.io/agenttix/agx-ai/vllm:v0.34
     container_name: vllm-rtx3070
     entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
     env_file:

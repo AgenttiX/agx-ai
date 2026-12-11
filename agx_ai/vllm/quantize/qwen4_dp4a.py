@@ -28,7 +28,7 @@ which vLLM reads at random, too slow over the 9P bind mounts of Windows):
     uvx --from huggingface_hub hf download Qwen/Qwen4-35B-A3B-FP8
     docker run --rm --gpus all -v vllm-t550-models:/models-vol -v ~/.cache/huggingface:/root/.cache/huggingface \
         -v $PWD:/work -w /work -e PYTHONPATH=/work -e HF_HUB_OFFLINE=1 --entrypoint python3 \
-        ghcr.io/agenttix/agx-ai/vllm:latest -m agx_ai.vllm.quantize.qwen4_dp4a /models-vol/Qwen4-35B-A3B-int4-g32
+        ghcr.io/agenttix/agx-ai/vllm:v0.34 -m agx_ai.vllm.quantize.qwen4_dp4a /models-vol/Qwen4-35B-A3B-int4-g32
 """
 
 import argparse

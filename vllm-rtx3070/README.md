@@ -62,12 +62,12 @@ which is now also the default of the script.
 ## Setup
 
 ```sh
-# Image: ../vllm (built by ../.github/workflows/deploy-docker-vllm.yml)
-docker pull ghcr.io/agenttix/agx-ai/vllm:latest
+# Image: ../vllm (built by ../.github/workflows/deploy-docker-vllm-v0.34.yml)
+docker pull ghcr.io/agenttix/agx-ai/vllm:v0.34
 # Gemma 4 26B-A4B: the bit-exact QAT checkpoint with an fp16 embedding (~10 min on the CPU, ~30 GB of RAM; downloads
 # Google's Q4_0 GGUF, 15 GB, which can be deleted afterwards)
 docker run --rm --memory 40g -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
-    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:latest \
+    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:v0.34 \
     --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct-embed16-head8 --embed-bits 16 --lm-head-bits 8
 docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub python:3-slim sh -c \
     "pip install -q 'huggingface_hub[hf_xet]' && hf download google/gemma-4-26B-A4B-it-qat-q4_0-unquantized-assistant"
@@ -77,12 +77,12 @@ docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub python:
     "pip install -q 'huggingface_hub[hf_xet]' && hf download albucino/Qwen3.8-Flash-Next-W4A16-FP8PLE \
     --revision ef554143369a706525336f6b42a09094835dc077 --exclude 'docs/*' --exclude 'runtime/*'"
 docker run --rm --memory 40g -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub:ro -v ~/.cache/vllm-models:/out \
-    -v "$PWD":/src:ro --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm:latest /src/quantize_flash_next_dense.py \
+    -v "$PWD":/src:ro --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm:v0.34 /src/quantize_flash_next_dense.py \
     --out /out/Qwen3.8-Flash-Next-W4A16-FP8PLE-dense-int8-head4 --bits 8 --lm-head-bits 4
 # The same for the flash-next service, as a view with one new 3.1 GB shard and links to the source shards (~1 min;
 # the runtime fuses the shared experts in BF16)
 docker run --rm --memory 40g -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub:ro -v ~/.cache/vllm-models:/out \
-    -v "$PWD":/src:ro --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm:latest /src/quantize_flash_next_dense.py \
+    -v "$PWD":/src:ro --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm:v0.34 /src/quantize_flash_next_dense.py \
     --out /out/Qwen3.8-Flash-Next-W4A16-FP8PLE-dense8-head4-view --bits 8 --lm-head-bits 4 --separate-shard \
     --keep-shared-experts
 # Stop llama.cpp on this GPU and start vLLM
@@ -96,7 +96,7 @@ docker compose up -d flash-next
 
 The Qwen3.8-Flash-Next configuration needs the fixes of 2026-10-13 in [`../vllm/v0.34.patch`](../vllm/v0.34.patch)
 (UVA weight offloading), which are in the image once the workflow has rebuilt it after the push. Until then, build
-it locally with `docker build -t ghcr.io/agenttix/agx-ai/vllm:latest ../vllm` (done on agx-ai on 2026-10-13). The
+it locally with `docker build -t ghcr.io/agenttix/agx-ai/vllm:v0.34 ../vllm` (done on agx-ai on 2026-10-13). The
 Gemma configuration works with and without them.
 
 The `flash-next` service needs the quantized lm_head and the optional MTP drafter of
@@ -524,7 +524,7 @@ uv run -m agx_ai.benchmark.bench_http --url http://localhost:9931 --env-file ../
 # A configuration variant on a test server (port 9933; stop the production container first)
 docker compose -f ../vllm-rtx3070/docker-compose.yml stop
 CACHE_VOLUME=vllm-rtx3070_vllm-cache DOCKER_ARGS="-e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
-    -e TORCHINDUCTOR_COMPILE_THREADS=1 -e VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128" uv run -m agx_ai.benchmark.vllm.test_server ghcr.io/agenttix/agx-ai/vllm:latest /tmp/config-variant.yaml
+    -e TORCHINDUCTOR_COMPILE_THREADS=1 -e VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128" uv run -m agx_ai.benchmark.vllm.test_server ghcr.io/agenttix/agx-ai/vllm:v0.34 /tmp/config-variant.yaml
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --no-embedding --tests chat depth --repeat 1 --depth 6400 \
     --server-config /tmp/config-variant.yaml --label "..."
 docker rm -f vllm-test && docker compose -f ../vllm-rtx3070/docker-compose.yml start

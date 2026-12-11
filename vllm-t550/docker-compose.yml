@@ -10,8 +10,8 @@ services:
     # vllm/vllm-openai with ../vllm/v0.34.patch, whose Gemma 4 embedding offload and CUDA-core kernels (dp4a W4A8
     # linear layers, attention over the int8 KV cache, compiled on the first start) are needed here, see
     # ../vllm/README.md.
-    # Built by ../.github/workflows/deploy-docker-vllm.yml.
-    image: ghcr.io/agenttix/agx-ai/vllm:latest
+    # Built by ../.github/workflows/deploy-docker-vllm-v0.34.yml.
+    image: ghcr.io/agenttix/agx-ai/vllm:v0.34
     container_name: vllm-t550
     entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
     env_file:

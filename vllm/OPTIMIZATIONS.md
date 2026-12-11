@@ -1010,7 +1010,7 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
 ## Images and patches
 
 - Prefer the generic image [`./Dockerfile`](Dockerfile) (stock vLLM + [`v0.34.patch`](v0.34.patch) + pth-flash-attn),
-  built by `.github/workflows/deploy-docker-vllm.yml`; keep it compatible with all configurations. Separate images
+  built by `.github/workflows/deploy-docker-vllm-v0.34.yml`; keep it compatible with all configurations. Separate images
   only for other base images (gfx906, the Flash-Next runtime, hyperqwen), each with its own workflow and the base
   pinned by digest.
 - gfx906 (`vllm-gfx906.patch`): exllama `gptq_gemm` allocated a K x N scratch buffer on every call (2.4 GiB for the

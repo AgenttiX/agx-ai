@@ -63,8 +63,8 @@ the containers have memory limits (40 GiB for the LLM, 24 GiB and 16 GiB for the
 ## Setup
 
 ```sh
-# Image: vLLM v0.31.0 with ../vllm/v0.34.patch (also built by ../.github/workflows/deploy-docker-vllm.yml)
-docker build -t ghcr.io/agenttix/agx-ai/vllm:latest ../vllm
+# Image: vLLM v0.31.0 with ../vllm/v0.34.patch (also built by ../.github/workflows/deploy-docker-vllm-v0.34.yml)
+docker build -t ghcr.io/agenttix/agx-ai/vllm:v0.34 ../vllm
 # Checkpoints into the Hugging Face cache
 uvx --from 'huggingface_hub[hf_xet]' hf download cyankiwi/Qwen3.8-27B-AWQ-INT4
 uvx --from 'huggingface_hub[hf_xet]' hf download JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB --revision mtp-int8
@@ -73,9 +73,9 @@ uvx --from 'huggingface_hub[hf_xet]' hf download Qwen/Qwen3-Embedding-4B
 uvx --from 'huggingface_hub[hf_xet]' hf download Qwen/Qwen3-Embedding-0.6B
 # Gemma: the bit-exact QAT checkpoints (~10 min each on the CPU, ~30 GB of RAM), see ../vllm-radeon-vii/README.md
 docker run --rm --memory 40g -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
-    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:latest --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct
+    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:v0.34 --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct
 docker run --rm --memory 40g -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
-    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:latest \
+    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:v0.34 \
     --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct-embed16-head8 --embed-bits 16 --lm-head-bits 8
 # HyperQwen: the image with the vision tower on the CPU (also built by
 # ../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml), and its checkpoints into
@@ -95,7 +95,7 @@ For a one-off configuration, the variables of `.env` can also be given on the co
 
 ## Images
 
-- The GPU configurations use `ghcr.io/agenttix/agx-ai/vllm:latest`: `vllm/vllm-openai:v0.31.0` (CUDA 13.0) with the
+- The GPU configurations use `ghcr.io/agenttix/agx-ai/vllm:v0.34`: `vllm/vllm-openai:v0.31.0` (CUDA 13.0) with the
   fixes of [`../vllm/v0.34.patch`](../vllm/v0.34.patch) and the pth-flash-attn kernel, see
   [`../vllm/README.md`](../vllm/README.md).
 - HyperQwen uses the image of [`../vllm-rtx3090-hyperqwen`](../vllm-rtx3090-hyperqwen/README.md)
@@ -517,7 +517,7 @@ PAPERQA_THINKING=low uv run python -m phd_code.tools.paperqa_ask ask "What sets 
 # A configuration variant on a test server (port 9933); stop the production containers first
 CACHE_VOLUME=vllm-rtx-a4000_vllm-cache GPUS=0,1 DOCKER_ARGS="--memory 40g -e NCCL_P2P_DISABLE=1 \
     -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True" uv run -m agx_ai.benchmark.vllm.test_server \
-    ghcr.io/agenttix/agx-ai/vllm:latest /tmp/config-variant.yaml ../llama-cpp/llama-cpp.env
+    ghcr.io/agenttix/agx-ai/vllm:v0.34 /tmp/config-variant.yaml ../llama-cpp/llama-cpp.env
 # The CPU image (no GPUs, see docker-compose.yml)
 GPUS=none NAME=vllm-cpu DOCKER_ARGS="--cpus 16 -e VLLM_CPU_OMP_THREADS_BIND=nobind -e OMP_NUM_THREADS=16" \
     uv run -m agx_ai.benchmark.vllm.test_server vllm/vllm-openai-cpu:v0.31.0 ../vllm-rtx-a4000/config-embedding-cpu.yaml \

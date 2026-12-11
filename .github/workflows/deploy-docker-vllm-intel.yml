@@ -55,7 +55,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           # The build cache is in the image's own repository on ghcr.io, as for the generic vLLM image
-          # (deploy-docker-vllm.yml): the base image exceeds the 10 GB limit of the Actions cache.
+          # (deploy-docker-vllm-v0.34.yml): the base image exceeds the 10 GB limit of the Actions cache.
           cache-from: type=registry,ref=ghcr.io/agenttix/agx-ai/vllm-intel:buildcache
           cache-to: type=registry,ref=ghcr.io/agenttix/agx-ai/vllm-intel:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
           # The build context is the root of the repository, as the Python modules are in agx_ai/vllm.

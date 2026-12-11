@@ -10,8 +10,8 @@
 
 x-vllm: &vllm
   # vllm/vllm-openai:v0.31.0 (CUDA 13.0) with ../vllm/v0.34.patch, see ../vllm/README.md.
-  # Built by ../.github/workflows/deploy-docker-vllm.yml. Locally: docker build -t <the image> ../vllm
-  image: ghcr.io/agenttix/agx-ai/vllm:latest
+  # Built by ../.github/workflows/deploy-docker-vllm-v0.34.yml. Locally: docker build -t <the image> ../vllm
+  image: ghcr.io/agenttix/agx-ai/vllm:v0.34
   # The API key is that of the llama.cpp server, so that clients work with both.
   entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
   env_file:
