@@ -68,7 +68,10 @@ Before the benchmarks, as downloads and builds disturb them.
    - new warm-ups and other startup work for kernels that the patch replaces.
 5. Run the kernel tests of the image's directory, if there are any.
 6. **Smoke-test every model** with its configuration before the long comparison: it starts, a short answer, an image if
-   it is served, a tool call, the same KV cache size in tokens as before, no errors in the log.
+   it is served, a tool call, the same KV cache size in tokens as before, no errors in the log. For a new or replaced
+   implementation of a model, also send prompts of every length from 1 to 200 tokens, and read the answers to the chat
+   prompts of `bench_http.py`: a miscompiled kernel gave garbage only for 65-80 tokens, and the retrieval test did not
+   show it.
 
 The first start after an update can take much longer than usual (Triton autotuning, JIT compilation, empty caches).
 Before calling it a hang, see what it does: `py-spy dump --pid <engine core>` in the container
@@ -96,7 +99,8 @@ uv run -m agx_ai.benchmark.quality_http --url ... --tests retrieval --depth 8000
   context, so the separate `prompt` test and a second depth add nothing. `--long-requests 1` sends one request
   instead of three, which differ by only 1-2 %.
 - Add `image` if images are served, and `edit` with speculative decoding, whose speed in the other tests depends on the
-  accepted tokens: compare the draft acceptance too.
+  accepted tokens: compare the draft acceptance too. A drop of
+  it, or a single very slow request, can be garbled text: read it.
 - Keep speculative decoding on in the quality test if the server returns log-probabilities with it, instead of
   starting the server again without it.
 - Memory: the least available RAM or the peak VRAM during the 32k prompt, the memory of the weights and the size of the

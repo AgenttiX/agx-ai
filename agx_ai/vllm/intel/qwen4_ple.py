@@ -16,8 +16,8 @@ its rows and filled 2.9 GiB of page cache; with direct I/O and 8 threads, 2.5 s 
 
 The checkpoint is a view without the table's file in its index (vLLM would otherwise read all 41 GB at every start),
 and with that file linked as ``ple-table.safetensors`` (see quantize/qwen4_mtp_experts.py, ``--ple-file``). Selected
-by ple_layer.py of the XPU (ROCm) implementation (vllm-intel.patch). Without the file (``--load-format dummy``), the
-rows are zeros.
+by ngram_embedding.py of the XPU implementation (vllm-intel-qwen4.patch). Without the file (``--load-format dummy``),
+the rows are zeros.
 """
 
 from __future__ import annotations

@@ -4,14 +4,15 @@ Open work for this configuration, as of 2026-12-11. The measurements behind it a
 
 ## Qwen4-35B-A3B
 
-- Upstream's own XPU implementation of the model (`models/qwen4_exp/xpu`, vLLM's pull request 71939, in the qwen4 tag
-  since the nightly of 2026-12-10). The image runs the patched ROCm implementation with this repository's kernels
-  instead; `AGX_QWEN4_XPU_NATIVE=1` selects upstream's. Its `Qwen4ExpPLEDiskOffloadEmbedding` may replace
-  [`ple_table.py`](../agx_ai/vllm/intel/ple_table.py).
+- Report the [miscompiled convolution](README.md#a-miscompiled-convolution) to Triton's Intel backend and vLLM, with
+  [`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) as the start of a reproducer.
+- Fuse the small kernels of the hyper-connections (SiLU into the down projection's GEMV, the gated mean into the up
+  projection's): ~160 launches less per step.
 - Move the qwen4 tag to a release once one has the model (the first one branched after 2026-12-04), and then merge
   the two images.
-- A longer context with the BF16 KV cache (~4-5 GB of RAM are left), or an FP8 KV cache with MTP.
-- Why images take longer than with i915 and without MTP (10.4 against 8.3 s).
+- A longer context with the BF16 KV cache (~4-5 GB of RAM are left), or an FP8 KV cache with MTP. FP8 was not tested on the server
+  since the move to upstream's XPU implementation (only `qsa.cl` in `test_qsa.py --fp8`).
+- Why images take longer than with i915 and without MTP (9.9 against 8.3 s).
 - llama.cpp and OpenVINO on this laptop.
 
 ## Gemma 4 and Qwen3.6

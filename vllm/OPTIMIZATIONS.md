@@ -1595,9 +1595,20 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   `gdn.cl` with a state per token and the draft vocabulary of 49152 tokens: edits 17.2 -> 20.2-20.5 t/s, after a code
   context 12.2 -> 13.7-14.6 t/s, chat 14.0 -> 14.1-16.4 t/s. Against no MTP ~1.4x in chat and ~1.9x in edits, for ~10 %
   slower prompts. MTP 1: chat 15.4, edits 17.0; MTP 3: 15.5 and 23.2.
-- **Triton on XPU: no runtime flag in the mask of a load from a placeholder pointer**: Qwen4's PLE convolution read the
-  placeholder instead of the load's default value and stored rows from outside its input. Make such flags `tl.constexpr`.
-  NaN fails every `>` comparison: count NaNs when comparing tensors to find such a bug.
+- **Do not trust Triton's masked loads on XPU without a test** (Triton 3.9.0, Meteor Lake): the kernel of Qwen4's PLE
+  convolution, which takes each tap from the saved state or the input by masks and `tl.where`, read one of 4 taps from the
+  wrong place for prompts (2026-12-11; in FP16 two taps), and before with a runtime flag in a mask, the placeholder
+  memory instead of the default value (2026-12-08). Test such a kernel with one tap at a time, large values in the
+  memory that it must not read, and several lengths; explicit branches in OpenCL C are safe
+  ([README](../vllm-l14/README.md#a-miscompiled-convolution)). NaN fails every `>` comparison: count NaNs when
+  comparing tensors.
+- **A retrieval score does not show a broken layer:** with garbage for all prompts of 65-80 tokens, Qwen4 still got 38/44.
+  Better: the draft acceptance per request (0 % for garbage), prompts of every length from 1 to 200 tokens, reading the
+  answers, and the log-likelihood of real text (`prompt_logprobs` over ~40k tokens resolves differences of ~0.003). To
+  find the layer, dump the outputs for a prompt and for the same one with more tokens: the common rows must be equal.
+- **Upstream's XPU implementation of Qwen4 with this repository's kernels** (2026-12-11): 9-19 % faster generation and up
+  to 19 % faster prompts than the ROCm implementation on XPU, from an OpenCL C kernel for the indexer's scores (~0.8 ->
+  0.04 ms per layer) and fewer launches.
 - **Docker's memory limit counts page cache**: a model that memory-maps a large file (Qwen4's 39 GiB PLE table) needs
   free page cache under the limit, or every token reads from the SSD (Qwen4: 0.1 t/s with its vision tower at the
   limit; once it fit, still edits 1.4 vs. 6.8 t/s, until the table was read with direct I/O).
@@ -1654,7 +1665,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   slower for vLLM): Gemma 4 E4B chat 16.2 vs. 7.9 t/s (llama.cpp Vulkan) and 12.9 t/s (OpenVINO on the iGPU), prompts
   227 vs. 275-288 and 149 t/s; 26B-A4B chat 15.0 vs. 8.1-8.9 t/s (llama.cpp) and 8.0 t/s (OpenVINO on the CPU),
   prompts 244 vs. 125-129 and 35 t/s; Qwen3.6-35B-A3B chat 14.6 vs. 9.4-9.8 t/s and prompts 311-326 vs. 28 t/s
-  (OpenVINO on the CPU). All with the models' full contexts. Qwen4-35B-A3B (chat 16 t/s with MTP, prompts 173 t/s at
+  (OpenVINO on the CPU). All with the models' full contexts. Qwen4-35B-A3B (chat 17.4 t/s with MTP, prompts 195 t/s at
   6.4k) was not compared there.
 - Recurring reasons vLLM loses: ~1-1.35 GiB of runtime overhead on 16 GB cards, Triton attention scaling worse with
   the context on GPUs without tensor cores (fixed for the T550 by the CUDA-core attention kernel of `v0.34.patch`),

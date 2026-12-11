@@ -60,10 +60,10 @@ def machines() -> list[Machine]:
                 # t/s and 28 t/s), all measured with i915: it generates 1.4-2.6 times as fast.
                 # openvino-l14/README.md: Qwen3.5-9B on the iGPU with OVMS, 3.9k-token prompt;
                 # openvino-l14-embeddinggemma2/README.md: EmbeddingGemma 2 on the NPU (no speeds, as for the other
-                # embedding models); Qwen4-35B-A3B with the qwen4 tag, the xe driver and MTP 2 (2026-12-10): chat, as
-                # the generation test is not valid with MTP, and a 4096-token prompt, text only
+                # embedding models); Qwen4-35B-A3B with the qwen4 tag, the xe driver and MTP 2 (2026-12-11): chat, as
+                # the generation test is not valid with MTP, and the 6.4k-token code context, text only
                 [
-                    (vllm, "Qwen4-35B-A3B", "16.0", "198"),
+                    (vllm, "Qwen4-35B-A3B", "17.4", "195"),
                     (vllm, "Qwen3.6-35B-A3B", "15.3", "313"),
                     (vllm, gemma_moe, "16.9", "237"),
                     (vllm, "Gemma 4 E4B QAT", "20.4", "202"),

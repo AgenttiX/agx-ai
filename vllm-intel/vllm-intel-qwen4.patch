@@ -191,243 +191,220 @@ diff -ruN a/model_executor/utils.py b/model_executor/utils.py
      storage = old.untyped_storage()
      offset, size = old.storage_offset() * old.element_size(), new.element_size()
      span = _extent(new)
-diff -ruN a/models/qwen4_exp/amd/mtp.py b/models/qwen4_exp/amd/mtp.py
---- a/models/qwen4_exp/amd/mtp.py
-+++ b/models/qwen4_exp/amd/mtp.py
-@@ -449,6 +449,13 @@
+diff -ruN a/models/qwen4_exp/common/ops/ple.py b/models/qwen4_exp/common/ops/ple.py
+--- a/models/qwen4_exp/common/ops/ple.py
++++ b/models/qwen4_exp/common/ops/ple.py
+@@ -556,6 +556,27 @@
+     """Update state and write activated convolution into residual.
+     A non-None outer_residual enables both fused residual additions.
+     """
++    if inputs.is_xpu:
++        # agx-ai patch (vllm-intel): Triton's Intel backend miscompiles the masked loads of the kernels below (one of
++        # the taps was wrong for prompts): ple_conv.cl (agx_intel/xpu_ple.py).
++        from vllm.agx_intel import xpu_ple
++
++        xpu_ple.ple_conv(
++            inputs,
++            residual,
++            conv_state,
++            conv_weights,
++            state_indices,
++            outer_residual,
++            mode=mode,
++            dilation=dilation,
++            query_start_loc=query_start_loc,
++            num_accepted_tokens=num_accepted_tokens,
++            has_initial_states=has_initial_states,
++            spec_query_len=spec_query_len,
++            token_indices=token_indices,
++        )
++        return
+     BLOCK_C = 512
+     kernel_spec_query_len = spec_query_len if mode == "spec" else 1
+     T, C = inputs.shape
+diff -ruN a/models/qwen4_exp/xpu/model.py b/models/qwen4_exp/xpu/model.py
+--- a/models/qwen4_exp/xpu/model.py
++++ b/models/qwen4_exp/xpu/model.py
+@@ -2,6 +2,7 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ """Inference-only Qwen4Exp model for Intel XPU."""
+ 
++import os
+ from collections.abc import Iterable
+ from itertools import islice
+ 
+@@ -193,10 +194,8 @@
+         )
+         if self.defer_shared_add:
+             assert self.shared_expert is not None
+-            self._shared_stream = (
+-                None if envs.VLLM_DISABLE_SHARED_EXPERTS_STREAM else aux_stream()
+-            )
+-            self._shared_events = (torch.cuda.Event(), torch.cuda.Event())
++            # agx-ai patch (vllm-intel): on the main queue; a second one can hang the GPU.
++            self._shared_stream = None
+         if self.replicate_shared_expert and not self.is_sequence_parallel:
+             # Reduce routed outputs before adding replicated shared outputs.
+             # SP then slices the result to avoid summing shared outputs again via RS.
+@@ -205,8 +204,20 @@
+         self.n_shared_experts = int(config.shared_expert_intermediate_size > 0)
+ 
+     def _run_shared_expert_outside_moe(self, vllm_config: VllmConfig) -> bool:
+-        self.defer_shared_add = False
+-        return False
++        # agx-ai patch (vllm-intel): as on NVIDIA GPUs, the shared expert's gate and sum fused into the next
++        # hyper-connection kernel: 3 launches less per layer (AGX_QWEN4_DEFER_SHARED=0: upstream's XPU default).
++        self.defer_shared_add = (
++            os.environ.get("AGX_QWEN4_DEFER_SHARED", "1") == "1"
++            and self.tp_size == 1
++            and self.ep_size == 1
++            and not self.is_sequence_parallel
++            and vllm_config.parallel_config.data_parallel_size == 1
++            and not vllm_config.parallel_config.use_ubatching
++            and not is_hc_sequence_parallel_enabled(vllm_config)
++            and vllm_config.model_config.hf_text_config.shared_expert_intermediate_size
++            > 0
++        )
++        return self.defer_shared_add
+ 
+     def _ungated_shared_expert(
+         self, x: torch.Tensor
+diff -ruN a/models/qwen4_exp/xpu/mtp.py b/models/qwen4_exp/xpu/mtp.py
+--- a/models/qwen4_exp/xpu/mtp.py
++++ b/models/qwen4_exp/xpu/mtp.py
+@@ -500,6 +500,13 @@
          assert self.lm_head is not None, (
              "lm_head must be shared from the target model before inference"
          )
-+        # agx-ai: on XPU, drafting from a part of the vocabulary (QWEN4_DRAFT_VOCAB, agx_intel/qwen4_draft_vocab.py).
-+        if hidden_states.is_xpu:
-+            from vllm.agx_intel.qwen4_draft_vocab import draft_logits
++        # agx-ai patch (vllm-intel): drafting from a part of the vocabulary (QWEN4_DRAFT_VOCAB,
++        # agx_intel/qwen4_draft_vocab.py).
++        from vllm.agx_intel.qwen4_draft_vocab import draft_logits
 +
-+            logits = draft_logits(self, hidden_states)
-+            if logits is not None:
-+                return logits
++        logits = draft_logits(self, hidden_states)
++        if logits is not None:
++            return logits
          return self.logits_processor(self.lm_head, hidden_states)
  
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
-diff -ruN a/models/qwen4_exp/amd/ops/qsa.py b/models/qwen4_exp/amd/ops/qsa.py
---- a/models/qwen4_exp/amd/ops/qsa.py
-+++ b/models/qwen4_exp/amd/ops/qsa.py
-@@ -13,7 +13,14 @@
- from vllm import _custom_ops as ops
- from vllm._aiter_ops import rocm_aiter_ops
- from vllm.platforms import current_platform
--from vllm.platforms.rocm import get_cdna_version
-+
-+if current_platform.is_rocm():
-+    from vllm.platforms.rocm import get_cdna_version
-+else:  # agx-ai patch (vllm-intel): XPU, no CDNA tuning (importing vllm.platforms.rocm initializes CUDA)
-+
-+    def get_cdna_version() -> int:
-+        return 0
-+
- from vllm.triton_utils import HAS_TRITON, tl, triton
- 
- _LOGITS_WORKSPACE_BYTES = 128 * 1024 * 1024
-@@ -767,7 +774,7 @@
- 
-     """
-     _validate_mqa(q)
--    if not q.is_cuda or not HAS_TRITON:
-+    if q.device.type not in ("cuda", "xpu") or not HAS_TRITON:  # agx-ai patch: XPU
-         raise RuntimeError("paged QSA scoring requires a GPU and Triton")
-     if k_cache.ndim != 4 or k_cache.shape[2] != 1:
-         raise ValueError("QSA cache must be [pages, page_size, 1, head_dim]")
-@@ -889,7 +896,7 @@
-     out: torch.Tensor | None = None,
- ) -> torch.Tensor:
-     """Expand compressed blocks and compact the causal tail of the open group."""
--    if not block_indices.is_cuda or not HAS_TRITON:
-+    if block_indices.device.type not in ("cuda", "xpu") or not HAS_TRITON:  # agx-ai patch: XPU
-         raise RuntimeError("QSA index expansion requires a GPU and Triton")
-     if token_topk % compress_ratio:
-         raise ValueError("QSA token top-k must be divisible by compression ratio")
-@@ -1036,6 +1043,7 @@
-     if (
-         k_cache.dtype != torch.bfloat16
-         and (k_cache.device, tuple(k_cache.shape[:3])) not in _unit_scales
-+        and current_platform.is_cuda_alike()  # agx-ai patch: XPU
-         and torch.cuda.is_current_stream_capturing()
-     ):
-         return False
-@@ -1209,7 +1217,7 @@
-     out: torch.Tensor | None = None,
- ) -> torch.Tensor:
-     """Run sparse GQA directly over paged bf16 or fp8 K/V caches."""
--    if not q.is_cuda or not HAS_TRITON:
-+    if q.device.type not in ("cuda", "xpu") or not HAS_TRITON:  # agx-ai patch: XPU
-         raise RuntimeError("paged QSA sparse attention requires a GPU and Triton")
-     if q.ndim != 3 or k_cache.ndim != 4 or v_cache.shape != k_cache.shape:
-         raise ValueError("QSA sparse attention received invalid Q/K/V shapes")
-@@ -1286,6 +1294,9 @@
-     # gfx942 and gfx950 have a 64 KiB LDS limit. One software-pipelining
-     # stage keeps the wide TP4 tile within that shared-memory budget.
-     partial_stages = 1 if current_platform.is_rocm() else 2
-+    if current_platform.is_xpu():
-+        # agx-ai patch: Intel GPUs have 64 KiB of shared local memory, and the 64-wide tile needed 68 KiB.
-+        block_n = min(block_n, 32)
- 
-     num_tiles = triton.cdiv(logical_indices.shape[1], block_n)
-     # Avoid empty splits when the selection width is smaller than the profile.
-@@ -1374,7 +1385,7 @@
-     rows: torch.Tensor,
- ) -> None:
-     """Store fixed-width rows in a QSA cache without boolean indexing."""
--    if not cache.is_cuda or not HAS_TRITON:
-+    if cache.device.type not in ("cuda", "xpu") or not HAS_TRITON:  # agx-ai patch: XPU
-         raise RuntimeError("QSA cache stores require a GPU and Triton")
-     if cache.ndim != 4 or cache.shape[2] != 1:
-         raise ValueError("QSA cache must be [pages, page_size, 1, width]")
-@@ -1419,7 +1430,7 @@
-     rope_cache: torch.Tensor | None = None,
- ) -> tuple[torch.Tensor, torch.Tensor]:
-     """Pool completed groups from the compressor-state ring and raw token rows."""
--    if not raw_keys.is_cuda or not HAS_TRITON:
-+    if raw_keys.device.type not in ("cuda", "xpu") or not HAS_TRITON:  # agx-ai patch: XPU
-         raise RuntimeError("QSA compression requires a GPU and Triton")
-     rows = token_to_req.numel()
-     if compress_ratio <= 0:
-diff -ruN a/models/qwen4_exp/amd/ple_layer.py b/models/qwen4_exp/amd/ple_layer.py
---- a/models/qwen4_exp/amd/ple_layer.py
-+++ b/models/qwen4_exp/amd/ple_layer.py
-@@ -27,7 +27,8 @@
-     QuantizationConfig,
- )
- from vllm.model_executor.layers.quantization.utils.fp8_utils import is_fp8
--from vllm.model_executor.models.utils import AutoWeightsLoader
-+from vllm.model_executor.models.utils import AutoWeightsLoader, extract_layer_index
-+from vllm.platforms import current_platform
- from vllm.models.common.ops.sequence_parallel import (
-     sp_all_gather,
-     sp_reduce_scatter,
-@@ -264,6 +265,17 @@
+diff -ruN a/models/qwen4_exp/xpu/ngram_embedding.py b/models/qwen4_exp/xpu/ngram_embedding.py
+--- a/models/qwen4_exp/xpu/ngram_embedding.py
++++ b/models/qwen4_exp/xpu/ngram_embedding.py
+@@ -468,6 +468,19 @@
              if engram_config is not None and engram_config.cpu_offload
              else Qwen4ExpPLEDeviceEmbedding
          )
 +        extra_embedding_args = {}
-+        if current_platform.is_xpu():
-+            # agx-ai patch (vllm-intel): the table stays in its checkpoint file and
-+            # is read through a memory map on the host (41 GB in BF16).
++        if embedding_cls not in (Qwen4ExpPLEPoolEmbedding, Qwen4ExpPLEDiskOffloadEmbedding):
++            # agx-ai patch (vllm-intel): instead of the GPU or pinned RAM, the table stays in its checkpoint file and
++            # is read with direct I/O on the host (41 GB in BF16; agx_intel/qwen4_ple.py). Upstream's disk_offload
++            # (engram-config) reads it through the page cache, which Docker's memory limit counts.
 +            from vllm.agx_intel.qwen4_ple import Qwen4ExpPLEDiskEmbedding
++            from vllm.model_executor.models.utils import extract_layer_index
 +
 +            embedding_cls = Qwen4ExpPLEDiskEmbedding
 +            extra_embedding_args = {
 +                "layer_index": extract_layer_index(prefix),
 +                "split_parts": self.split_ngram_parts,
 +            }
-         # A TP reduce-scatter covers all vocabulary owners only when ETP=TP.
-         self.use_reduce_scatter = (
-             self.use_sequence_parallel
-@@ -280,6 +292,7 @@
-             max_total_tokens=max_total_tokens,
-             data_parallel_rank=data_parallel_rank,
-             reduce_results=not self.use_reduce_scatter,
-+            **extra_embedding_args,
-         )
-         logger.info(
-             "Initialized AMD PLE embedding %s: "
-diff -ruN a/models/qwen4_exp/amd/qsa.py b/models/qwen4_exp/amd/qsa.py
---- a/models/qwen4_exp/amd/qsa.py
-+++ b/models/qwen4_exp/amd/qsa.py
-@@ -498,6 +498,22 @@
-                 "not yet ported here). Use bf16 KV caches or unit scales."
+         if (
+             issubclass(embedding_cls, Qwen4ExpPLEPinnedHostEmbedding)
+             and not is_uva_available()
+@@ -506,6 +519,7 @@
+                 max_total_tokens=max_total_tokens,
+                 data_parallel_rank=data_parallel_rank,
+                 reduce_results=not self.use_reduce_scatter,
++                **extra_embedding_args,
+             )
+         if self.ngram_embedding.supports_prefetch:
+             # The side-stream lookup outlives eager-break args, whose
+diff -ruN a/models/qwen4_exp/xpu/ops/qsa_indexer.py b/models/qwen4_exp/xpu/ops/qsa_indexer.py
+--- a/models/qwen4_exp/xpu/ops/qsa_indexer.py
++++ b/models/qwen4_exp/xpu/ops/qsa_indexer.py
+@@ -420,6 +420,22 @@
+         num_queries, logits_width
+     )
+ 
++    # agx-ai patch (vllm-intel): qsa_index.cl (agx_intel/xpu_qsa.py). This kernel needs 160 KiB of shared local memory,
++    # and Intel GPUs without XMX have 64 KiB.
++    from vllm.agx_intel import xpu_qsa
++
++    if xpu_qsa.index_scores(
++        q,
++        k_cache,
++        page_table,
++        visible_blocks,
++        logits,
++        max_query_len,
++        query_start_loc,
++        query_offset,
++    ):
++        return logits
++
+     # tuned on GB300
+     if k_cache.dtype == torch.float8_e4m3fn:
+         TILE_R, STAGES, num_warps = 32, 2, 8
+@@ -527,6 +543,14 @@
+ 
+     columns = page_table.shape[1] * k_cache.shape[1]
+     logits = torch.empty((q.shape[0], columns), dtype=torch.float32, device=q.device)
++    # agx-ai patch (vllm-intel): qsa_index.cl, 20 times as fast as this kernel on GPUs without XMX.
++    from vllm.agx_intel import xpu_qsa
++
++    if xpu_qsa.index_scores(
++        q, k_cache, page_table, visible_blocks, logits, decode_query_len
++    ):
++        _topk(logits, visible_blocks, block_indices)
++        return
+     tiles_per_program = _decode_tiles_per_program(num_requests, columns)
+     use_pdl = _use_decode_pdl(num_requests, columns, tiles_per_program)
+     grid = (
+diff -ruN a/models/qwen4_exp/xpu/qsa.py b/models/qwen4_exp/xpu/qsa.py
+--- a/models/qwen4_exp/xpu/qsa.py
++++ b/models/qwen4_exp/xpu/qsa.py
+@@ -4,6 +4,7 @@
+ 
+ from __future__ import annotations
+ 
++import os
+ from collections.abc import Callable, Iterable
+ from dataclasses import dataclass
+ from typing import ClassVar, cast
+@@ -369,6 +370,26 @@
+                 "or BF16 Q and NVFP4 K/V"
              )
  
-+        if current_platform.is_xpu():
-+            # agx-ai patch (vllm-intel): qsa.cl instead of the Triton kernel, whose tl.dot runs as slow loops on
-+            # Intel GPUs without XMX (agx_intel/xpu_qsa.py).
-+            from vllm.agx_intel import xpu_qsa
++        # agx-ai patch (vllm-intel): qsa.cl instead of the Triton kernel, whose tl.dot runs as slow loops on Intel GPUs
++        # without XMX (agx_intel/xpu_qsa.py).
++        from vllm.agx_intel import xpu_qsa
 +
-+            if xpu_qsa.sparse_paged_attention(
-+                query[:num_tokens],
-+                key_cache,
-+                value_cache,
-+                logical_indices,
-+                attn_metadata.block_table,
-+                token_to_req,
-+                output[:num_tokens],
-+            ):
-+                return output
++        if xpu_qsa.sparse_paged_attention(
++            query,
++            key_cache,
++            value_cache,
++            selected_indices,
++            block_table,
++            token_to_req,
++            output,
++            positions=positions,
++            compress_ratio=layer.indexer.compress_ratio,
++            output_gate=output_gate,
++            k_scale=k_scale,
++            v_scale=v_scale,
++        ):
++            return
 +
          from .ops.qsa import qsa_sparse_paged_attention
  
          qsa_sparse_paged_attention(
-diff -ruN a/models/qwen4_exp/common/ops/ple.py b/models/qwen4_exp/common/ops/ple.py
---- a/models/qwen4_exp/common/ops/ple.py
-+++ b/models/qwen4_exp/common/ops/ple.py
-@@ -281,7 +281,11 @@
- 
- 
- # Dilated short convolution
--@triton.jit(do_not_specialize=["num_reqs", "bs_iters", "has_token_map"])
-+# agx-ai: has_token_map is a constexpr. As a runtime flag, the masked loads of token_idx_ptr (a 1-element placeholder
-+# without a map) read memory on XPU instead of returning `other`: the spec writeback stored the conv state with
-+# tokens from out of range (x[state slot id]), MTP's second step got NaN or wrong embeddings, and the output depended
-+# on the slot (../vllm-l14/README.md#mtp-1).
-+@triton.jit(do_not_specialize=["num_reqs", "bs_iters"])
- def _ple_conv_kernel(
-     x_ptr,
-     state_ptr,
-@@ -293,7 +297,7 @@
-     num_acc_ptr,
-     has_init_ptr,
-     token_idx_ptr,
--    has_token_map,
-+    has_token_map: tl.constexpr,
-     num_reqs,
-     bs_iters,
-     state_idx_stride,
-@@ -454,7 +458,7 @@
- 
- 
- # Prefill and spec write back separately so every token reads the old state.
--@triton.jit(do_not_specialize=["has_token_map"])
-+@triton.jit  # agx-ai: has_token_map constexpr (above)
- def _ple_conv_writeback_kernel(
-     x_ptr,
-     state_ptr,
-@@ -463,7 +467,7 @@
-     num_acc_ptr,
-     has_init_ptr,
-     token_idx_ptr,
--    has_token_map,
-+    has_token_map: tl.constexpr,
-     state_idx_stride,
-     state_bs,
-     state_ws,
-diff -ruN a/models/qwen4_exp/__init__.py b/models/qwen4_exp/__init__.py
---- a/models/qwen4_exp/__init__.py
-+++ b/models/qwen4_exp/__init__.py
-@@ -2,6 +2,7 @@
- # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
- """Qwen4Exp model package."""
- 
-+import os
- from typing import TYPE_CHECKING, Any
- 
- from .common.hyperconnection import (
-@@ -29,13 +30,16 @@
- 
-         if current_platform.is_tpu():
-             raise NotImplementedError("Qwen4Exp currently supports CUDA and ROCm only")
--        if current_platform.is_xpu():
-+        # agx-ai patch (vllm-intel): XPU runs the ROCm implementation (Triton and
-+        # PyTorch, without its AITER and Octave paths) with vllm.agx_intel's kernels
-+        # (for GPUs without XMX), not upstream's XPU one (AGX_QWEN4_XPU_NATIVE=1).
-+        if current_platform.is_xpu() and os.environ.get("AGX_QWEN4_XPU_NATIVE") == "1":
-             from .xpu.model import (
-                 Qwen4ExpForCausalLM,
-                 Qwen4ExpForConditionalGeneration,
-             )
-             from .xpu.mtp import Qwen4ExpMTP
--        elif current_platform.is_rocm():
-+        elif current_platform.is_rocm() or current_platform.is_xpu():
-             from .amd.model import (
-                 Qwen4ExpForCausalLM,
-                 Qwen4ExpForConditionalGeneration,
+@@ -536,6 +557,8 @@
+         self.q_dtype = (
+             torch.float8_e4m3fn
+             if self.kv_cache_dtype in ("fp8", "fp8_e4m3")
++            # agx-ai patch (vllm-intel): qsa.cl takes BF16 queries with an FP8 cache.
++            and os.environ.get("VLLM_XPU_OCL_QSA", "1") != "1"
+             else torch.bfloat16
+         )
+         # Without a quant config here (BF16, or ModelOpt FP4, which keeps
 diff -ruN a/renderers/hf.py b/renderers/hf.py
 --- a/renderers/hf.py
 +++ b/renderers/hf.py

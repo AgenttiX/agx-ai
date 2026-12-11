@@ -8,6 +8,11 @@
 // and then each subgroup accumulates P x V for its HD / NSG dimensions of the G heads with an online softmax. Tiles
 // without valid keys (the causal part of a prefill selection that is not yet filled) are skipped.
 //
+// -DBLOCKS: the selection as upstream's XPU path (models/qwen4_exp/xpu) gives it, the IDs of the selected compressed
+// blocks of `ratio` tokens (valid ones first) and the query's position: those blocks' tokens, then the causal tail of
+// the open block (qsa_selected_tokens() of ops/qsa_indexer.py), and the output multiplied by the sigmoid of the gate.
+// Without it, the tokens themselves and no gate.
+//
 // -DFP8: the cache holds FP8 e4m3 bytes (kv-cache-dtype fp8, unit scales, as the ROCm path requires) instead of BF16.
 
 #define SG 16
@@ -60,7 +65,12 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
                          const __global int* token_to_req, __global ushort* out, int q_row, int q_head,
                          int k_block, int k_token, int k_head, int v_block, int v_token, int v_head,
                          int ind_row, int bt_req, int o_row, int o_head, int topk, int page_size,
-                         int table_width, int num_blocks, int num_reqs, float scale_log2) {
+                         int table_width, int num_blocks, int num_reqs, float scale_log2
+#ifdef BLOCKS
+                         , const __global long* positions, const __global ushort* gate, int g_row, int g_head,
+                         int ratio
+#endif
+                         ) {
   const int row = get_group_id(0), kvh = get_group_id(1);
   const int lane = get_sub_group_local_id(), sg = get_sub_group_id(), lid = get_local_id(0);
   __local float qs[G][HD];      // the queries of the head group
@@ -74,6 +84,16 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
 
   const int req = token_to_req[row];
   const bool req_ok = req >= 0 && req < num_reqs;
+#ifdef BLOCKS
+  // topk is the number of block IDs per row; only the tiles with valid tokens are visited.
+  const int seq_len = max((int)positions[row] + 1, 0);
+  const int visible = seq_len / ratio;
+  const int expanded = min(visible, topk) * ratio;
+  const int tail_start = visible * ratio;
+  const int columns = expanded + seq_len - tail_start;
+#else
+  const int columns = topk;
+#endif
   for (int i = lid; i < G * HD; i += TILE) {
     const int h = i / HD, d = i % HD;
     qs[h][d] = bf16(q[(long)row * q_row + (kvh * G + h) * q_head + d])
@@ -91,10 +111,20 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
   barrier(CLK_LOCAL_MEM_FENCE);
 
   const int d0 = sg * (HD / NSG) + lane * DPL;  // this lane's V dimensions
-  for (int t0 = 0; t0 < topk; t0 += TILE) {
+  for (int t0 = 0; t0 < columns; t0 += TILE) {
     // 1. Score one key per lane.
     const int col = t0 + lid;
-    const int tok = col < topk ? indices[(long)row * ind_row + col] : -1;
+#ifdef BLOCKS
+    int tok = -1;
+    if (col < expanded) {
+      const int block = indices[(long)row * ind_row + col / ratio];
+      tok = block >= 0 ? block * ratio + col % ratio : -1;
+    } else if (col < columns) {
+      tok = tail_start + col - expanded;
+    }
+#else
+    const int tok = col < columns ? indices[(long)row * ind_row + col] : -1;
+#endif
     const int page = tok >= 0 ? tok / page_size : 0;
     int phys = -1;
     if (req_ok && tok >= 0 && page < table_width) phys = block_table[req * bt_req + page];
@@ -175,7 +205,16 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
   }
   __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) {
     const float inv = l[h] > 0.0f ? 1.0f / fmax(l[h], 1.0e-20f) : 0.0f;
+#ifdef BLOCKS
+    const __global ushort* gp = gate + (long)row * g_row + (long)(kvh * G + h) * g_head + d0;
+#endif
     __global ushort* op = out + (long)row * o_row + (long)(kvh * G + h) * o_head + d0;
-    __attribute__((opencl_unroll_hint)) for (int j = 0; j < DPL; j++) op[j] = to_bf16(acc[h][j] * inv);
+    __attribute__((opencl_unroll_hint)) for (int j = 0; j < DPL; j++) {
+      float y = acc[h][j] * inv;
+#ifdef BLOCKS
+      y *= native_recip(1.0f + native_exp(-bf16(gp[j])));
+#endif
+      op[j] = to_bf16(y);
+    }
   }
 }

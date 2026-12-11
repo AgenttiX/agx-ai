@@ -57,6 +57,30 @@ def case(rows, ctx, causal):
     return q, k_cache, v_cache, indices, block_table, token_to_req
 
 
+def check_blocks(rows, ctx):
+    """Block IDs, positions and the output gate (the interface of models/qwen4_exp/xpu) against the token indices."""
+    ratio = 4
+    q, k_cache, v_cache, _, block_table, token_to_req = case(rows, ctx, True)
+    positions = torch.arange(ctx - rows, ctx, device="xpu")
+    blocks = torch.full((rows, TOPK // ratio), -1, dtype=torch.int32, device="xpu")
+    indices = torch.full((rows, TOPK + ratio - 1), -1, dtype=torch.int32, device="xpu")
+    for r in range(rows):
+        visible = (ctx - rows + r + 1) // ratio
+        sel = torch.randperm(visible, device="xpu")[: TOPK // ratio]
+        blocks[r, : sel.numel()] = sel.to(torch.int32)
+        tokens = torch.cat([(sel[:, None] * ratio + torch.arange(ratio, device="xpu")).flatten(),
+                            torch.arange(visible * ratio, ctx - rows + r + 1, device="xpu")])
+        indices[r, : tokens.numel()] = tokens.to(torch.int32)
+    gate = torch.randn(rows, HEADS * HD, device="xpu").to(torch.bfloat16) * 3
+    out = torch.empty_like(q)
+    assert xpu_qsa.sparse_paged_attention(q, k_cache, v_cache, blocks, block_table, token_to_req, out,
+                                          positions=positions, compress_ratio=ratio, output_gate=gate)
+    ref = reference(q, k_cache, v_cache, indices, block_table, token_to_req) * gate.view(q.shape).float().sigmoid()
+    err = ((out.float() - ref).norm() / ref.norm()).item()
+    print(f"blocks: rows {rows} ctx {ctx}: rel err {err:.4f}")
+    assert err < 0.01, err
+
+
 def main():
     """Check small cases, then time Qwen4-35B-A3B's prefill and decode shapes."""
     for rows, ctx, causal in [(5, 300, True), (3, 3000, True), (4, 1000, False), (2, 40, True)]:
@@ -67,6 +91,8 @@ def main():
         err = ((out.float() - ref).norm() / ref.norm()).item()
         print(f"rows {rows} ctx {ctx} causal {causal}: rel err {err:.4f}")
         assert err < 0.01, err
+    for rows, ctx in [(5, 300), (3, 3001), (1, 3), (2, 2051), (3, 4098)]:
+        check_blocks(rows, ctx)
     for rows in [int(a) for a in sys.argv[1:] if a != "--fp8"] or [2048, 1]:
         args = case(rows, max(rows, 2048), True)
         out = torch.empty_like(args[0])

@@ -46,8 +46,8 @@ context; it depends on the other programs. The xe driver does not count the GPU'
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head | 131072 (the model's maximum) | 14.4 GB | **23.7 / 22.8 / 22.0** t/s (256 tokens: 30.1) | **464 / 275 / 131** t/s | Images (1280x960: 2.5 s), video and audio |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head | 131072 (the model's maximum) | 3.9 GB | **15.0 / 14.5 / 13.8** t/s (256 tokens: 16.9) | **244 / 180 / 88** t/s | Images (1280x960: 5.4 s) and video; no audio (the model has no audio tower). Needs ~22 GB: close other large programs. **Faster than llama.cpp** (i915, 50000 tokens: chat 8.1-8.9 t/s, pp 125-129 t/s at 3.5k) and OpenVINO (CPU: 8.3-8.6 t/s, pp 35 t/s at 3.7k) |
 | Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 5.4 GB | **14.6 / 14.2 / 12.8** t/s (256 tokens: 15.3) | **311-326 / 213 / 151** t/s | Needs ~23 GB: close other large programs. **Faster than OpenVINO** (CPU: 9.4-9.8 t/s, pp 28 t/s at 3.7k) |
-| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 4.6 GB | **15.9 / 14.5** t/s / - (edits 20.4) | 6.4k: 173, 14.9k: 173 t/s | Needs ~24 GB: close other large programs. Without MTP (the image before): chat 11.3, at 6.4k 10.0, edits 10.8 t/s, prompts ~10 % faster. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
-| The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.0 GB | 15.7 / 13.9 t/s / - | 6.4k: 172, 14.9k: 173 t/s | A 1280x960 image in 10.4 s (8.3 s with i915 and without MTP, 2026-12-08). Video not tested again: 8-10 s for 4 s (64 frames) on 2026-12-07 |
+| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 3.8 GB | **17.4 / 17.0** t/s / - (edits 22.5) | 6.4k: 195, 14.8k: 217 t/s | Needs ~24 GB: close other large programs. Without MTP (the image of 2026-12-10): chat 11.3, at 6.4k 10.0, edits 10.8 t/s. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
+| The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 2.2 GB | 17.0 / 16.3 t/s / - | 6.4k: 193 t/s | A 1280x960 image in 9.9 s (8.3 s with i915 and without MTP, 2026-12-08). Video not tested again: 8-10 s for 4 s (64 frames) on 2026-12-07 |
 
 ## Hardware and software
 
@@ -301,7 +301,8 @@ With MTP, some requests gave garbage (fixed on 2026-12-08), and the server hung 
 [below](#the-gpu-hangs-a-second-queue)). During an incomplete benchmark with a host wait every 64 launches against the
 hangs, the laptop had a kernel panic in i915 ([`KERNEL_PANIC_2026-12-09.md`](KERNEL_PANIC_2026-12-09.md)).
 
-The garbage came from the PLE layer's short convolution. Its Triton kernels look up each token in an optional token
+(The fix below was only partial: the same kernel was still wrong for prompts until 2026-12-11,
+[below](#a-miscompiled-convolution).) The garbage came from the PLE layer's short convolution. Its Triton kernels look up each token in an optional token
 map with a masked load whose mask has the runtime flag `has_token_map`. Without a map, the pointer is a 1-element
 placeholder (the state slot's index), and on XPU the load in the kernel that writes the state back used that memory
 instead of the load's default value: the state got rows from outside the input (a replay of a captured call stored a
@@ -446,6 +447,58 @@ generated 256 tokens 1.3-1.6 times as fast (E4B 13.4 -> 20.1 t/s, E2B 19.6 -> 31
 -> 14.7), and processed 8k-token prompts 7-17 % slower (E4B 264 -> 221 t/s). As with Qwen4, the comparison is not
 strict: in the runs with i915, a browser and Zoom were open.
 
+## Qwen4 on upstream's XPU implementation (2026-12-11)
+
+Until now, Qwen4 ran as vLLM's ROCm implementation on XPU with this repository's kernels. The nightly of 2026-12-10 has
+upstream's own XPU implementation (`models/qwen4_exp/xpu`, pull request 71939), which the qwen4 tag now uses, also with
+these kernels. As it is, it does not run on this GPU:
+
+- its kernel for the scores of the QSA indexer in prompts needs 160 KiB of shared local memory, and Meteor Lake has 64;
+- its attention uses Triton's `tl.dot`, which is far too slow without XMX;
+- it keeps the 41 GB PLE table in pinned RAM by default. Its `disk_offload` reads the rows through the page cache, which
+  Docker's memory limit counts, so [`ple_table.py`](../agx_ai/vllm/intel/ple_table.py) stays.
+
+What makes it faster than before:
+
+- **The indexer's scores in [`qsa_index.cl`](../vllm-intel/kernels/qsa_index.cl):** 0.04 ms per call for 3 rows and 4096
+  keys. The Triton kernel before took ~0.8 ms, 9.7 of the 152 ms of a decoding step with MTP 2.
+- **Fewer small kernels:** the attention takes the selected blocks and the output gate directly (two launches less per
+  QSA layer), and the shared expert's gate and sum are fused into the next hyper-connection kernel, which upstream does
+  only on NVIDIA GPUs (`AGX_QWEN4_DEFER_SHARED=0` turns it off).
+
+| `bench_http.py --repeat 2`, alternately | Chat (acceptance) | At 6.4k: prompt / generation | Edits: prompt / generation | Prompt, 14.8k | Retrieval |
+|---|---|---|---|---|---|
+| ROCm implementation (the image of 2026-12-10) | 16.4 t/s (55 %) | 183.5 / 14.5 t/s | 193.5 / 20.5 t/s | 182.5 t/s | 81/88 |
+| The same, second run | 15.6 t/s (55 %) | 181.8 / 14.0 t/s | 195.8 / 20.3 t/s | | |
+| **XPU implementation, with the fix below** | 17.4 t/s (56 %) | 194.7 / 16.4 t/s | 197.1 / 22.3 t/s | 216.8 t/s | 79/88 |
+| The same, second run | 17.5 t/s (56 %) | 195.8 / 17.5 t/s | 191.7 / 22.7 t/s | | 82/88 |
+
+Generation is 9-19 % faster and prompts up to 19 %. The contributions of the changes were not measured one by one. The
+least RAM available was 3.8 GB against 3.8-4.2 GB, and 2.2 GB with images.
+
+### A miscompiled convolution
+
+With upstream's implementation, every prompt of 65-80 tokens was answered with "Register Register Register...", while
+the smoke test and the retrieval (38/44) looked normal. What gave it away was a low draft acceptance in the chat test
+(46 instead of 59 %) with one request at 0 %.
+
+The layers' outputs for a prompt of 72 tokens and for the same one with 16 more differed from the PLE layer on, whose
+inputs were identical. Its short convolution adds up 4 taps: each token and those 3, 6 and 9 before it. **Triton's
+Intel backend (3.9.0, or the driver's compiler) miscompiles its kernel:** for prompts, from the 7th token of a request
+on, the tap 6 tokens back was read from the saved state, past its end, instead of from the input. In a replay it was
+zero, and on the server it was whatever the memory held, here with NaNs. Decoding and drafted tokens were right. In
+FP16, without this image's changes to Triton, two taps were wrong.
+
+So **the image before had this error too**, for all prompts, without visible garbage. Its effect was small: over 44000
+tokens of code and text, the mean negative log-likelihood was 0.9654 before and 0.9627 with the fix (a difference of
+0.0027 +- 0.0014), and the retrieval is the same within the noise.
+
+[`ple_conv.cl`](../vllm-intel/kernels/ple_conv.cl) replaces the kernel.
+[`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) checks every tap alone in all modes, which the Triton
+kernel failed, and [`test_qwen4_triton.py`](../vllm-intel/kernels/test_qwen4_triton.py) checks Qwen4's other Triton
+kernels that choose between two sources with masks (the n-gram ids, the PLE gate, the indexer's key compression and
+metadata), which are right. With the fix, all prompt lengths from 1 to 200 gave normal text.
+
 ## Quality
 
 [`quality_http.py`](../agx_ai/benchmark/README.md) retrieval at 8k and 32k tokens (44 questions each, the top 20
@@ -495,6 +548,11 @@ with the old one, both with the int8 KV cache (Qwen4: BF16, without MTP):
 | Qwen4-35B-A3B | 80/88 -> 82/88 | 79/88 | 0.023 | 9 of 572 |
 
 Gemma 4's logits differ slightly, as a new PyTorch or compiler can cause; Qwen4's difference is within its noise floor.
+
+On 2026-12-11, the implementation and the convolution of Qwen4 changed
+([above](#qwen4-on-upstreams-xpu-implementation-2026-12-11)). With MTP on, the image before gave 76 of 88 answers
+identical to the new one (mean KLD 0.040, 12 flips of 550), and a repeat of the new one 82 of 88 (0.018, 6 flips of 599).
+So the answers changed a little more than the noise, as they should with a fixed layer; the scores are 81, 79 and 82.
 
 ## Not tried
 

@@ -137,7 +137,7 @@
 <use href="#logo-kubuntu" x="388" y="505" width="56" height="56"/>
 <text x="416" y="617" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">ThinkPad L14 Gen 5</text>
 <text x="416" y="635" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Core Ultra 5 125U, 32 GB RAM</text>
-<text x="416" y="653" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (16.0 | 198)</tspan></text>
+<text x="416" y="653" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (17.4 | 195)</tspan></text>
 <text x="416" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.6-35B-A3B<tspan font-weight="normal"> (15.3 | 313)</tspan></text>
 <text x="416" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (16.9 | 237)</tspan></text>
 <text x="416" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (20.4 | 202)</tspan></text>

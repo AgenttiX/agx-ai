@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """agx-ai: Qwen4's QSA sparse paged attention on Intel GPUs without XMX (qsa.cl).
 
-vLLM's Triton kernel (models/qwen4_exp/amd/ops/qsa.py) ran its tl.dot as slow loops on Meteor Lake's iGPU: 64 s of a
-78 s prefill step of 2048 tokens of Qwen4-35B-A3B. Qwen4ExpQSAImpl.forward calls sparse_paged_attention() on XPU
-(vllm-intel-qwen4.patch), which runs qsa.cl for at least MIN_ROWS query rows and returns False otherwise (the Triton
-kernel then runs, as in decoding, where its split-K keeps more of the GPU busy).
+vLLM's Triton kernels (models/qwen4_exp/{amd,xpu}/ops/qsa.py) run their tl.dot as slow loops on Meteor Lake's iGPU: 64 s
+of a 78 s prefill step of 2048 tokens of Qwen4-35B-A3B. Qwen4ExpQSAImpl.attend of the XPU implementation calls
+sparse_paged_attention() (vllm-intel-qwen4.patch), which runs qsa.cl for at least MIN_ROWS query rows and returns False
+otherwise (the Triton kernel then runs). index_scores() computes the scores of the QSA indexer (qsa_index.cl).
 """
 
 import os
@@ -62,6 +62,11 @@ def sparse_paged_attention(
     block_table: torch.Tensor,
     token_to_req: torch.Tensor,
     out: torch.Tensor,
+    positions: torch.Tensor | None = None,
+    compress_ratio: int = 0,
+    output_gate: torch.Tensor | None = None,
+    k_scale: float | None = None,
+    v_scale: float | None = None,
 ) -> bool:
     """Write the attention of q over its selected K/V rows to out, as vLLM's qsa_sparse_paged_attention().
 
@@ -69,19 +74,35 @@ def sparse_paged_attention(
     :param k_cache: the keys [blocks, page size, KV heads, HD] (a strided view of the paged cache; BF16, or FP8
         e4m3 with unit scales)
     :param v_cache: the values, like k_cache
-    :param indices: the selected logical token positions of each row [rows, top-k] (int32, -1: none)
+    :param indices: the selected logical token positions of each row [rows, top-k] (int32, -1: none), or with
+        positions, the IDs of its selected compressed blocks [rows, block top-k] (valid ones first)
     :param block_table: the pages of each request [requests, pages] (int32)
     :param token_to_req: the request of each row [rows] (int32)
     :param out: the output [rows, heads, HD] (BF16)
+    :param positions: each row's position [rows] (int64); it attends the tokens of its selected blocks and of the open
+        one
+    :param compress_ratio: the tokens per compressed block (with positions)
+    :param output_gate: the logits of the gate, whose sigmoid multiplies the output [rows, heads * HD] (BF16; with
+        positions)
+    :param k_scale: the scale of FP8 keys (None: 1)
+    :param v_scale: the scale of FP8 values (None: 1)
     :return: whether it ran (False: unsupported, nothing written)
     """
-    if not supported(q, k_cache, v_cache, indices):
+    if not supported(q, k_cache, v_cache, indices) or k_scale not in (None, 1.0) or v_scale not in (None, 1.0):
         return False
     rows, heads, hd = q.shape
     kv_heads = k_cache.shape[2]
     group = heads // kv_heads
     fp8 = (" -DFP8_HALF" if FP8_KEYS == "half" else " -DFP8") if k_cache.dtype in _FP8 else ""
-    options = f"-DNSG={NSG} -DG={group} -DHD={hd}{fp8} {BUILD_OPTIONS}".strip()
+    blocks: list[torch.Tensor | int] = []
+    if positions is not None:
+        if output_gate is None or compress_ratio <= 0:
+            raise ValueError("QSA block IDs need the compression ratio and the output gate")
+        if positions.dtype != torch.int64 or positions.stride(0) != 1 or output_gate.dtype != torch.bfloat16:
+            return False
+        gate = output_gate.view(rows, heads, hd)
+        blocks = [positions, gate, gate.stride(0), gate.stride(1), compress_ratio]
+    options = f"-DNSG={NSG} -DG={group} -DHD={hd}{fp8}{' -DBLOCKS' if blocks else ''} {BUILD_OPTIONS}".strip()
     k_id = ocl.kernel("qsa.cl", "qsa_sparse", options)
     local = NSG * 16
     ocl.launch(
@@ -95,6 +116,56 @@ def sparse_paged_attention(
          indices.stride(0), block_table.stride(0),
          out.stride(0), out.stride(1),
          indices.shape[1], k_cache.shape[1], block_table.shape[1], k_cache.shape[0], block_table.shape[0],
-         hd**-0.5 * 1.4426950408889634],
+         hd**-0.5 * 1.4426950408889634, *blocks],
+    )
+    return True
+
+
+# Query rows per work-group of qsa_index.cl: up to 4 rows (decoding), and for prompts.
+INDEX_ROWS = int(os.environ.get("VLLM_XPU_OCL_QSA_INDEX_ROWS", "8"))
+
+
+def index_scores(
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    page_table: torch.Tensor,
+    visible_blocks: torch.Tensor,
+    logits: torch.Tensor,
+    query_len: int,
+    query_start_loc: torch.Tensor | None = None,
+    query_offset: int = 0,
+) -> bool:
+    """Write the QSA indexer's scores of the visible compressed keys to logits (qsa_index.cl).
+
+    :param q: the queries of all rows [rows, heads, HD] (BF16)
+    :param k_cache: the compressed keys [blocks, page size, 1, HD] (BF16)
+    :param page_table: the pages of each request [requests, pages] (int32)
+    :param visible_blocks: the number of keys that each row can select [rows] (int32)
+    :param logits: the scores [scored rows, columns] (float32); the columns that a row cannot select are not written
+    :param query_len: the rows of each request, or with query_start_loc, the most rows of a request
+    :param query_start_loc: the first row of each request and the end [requests + 1] (int32)
+    :param query_offset: the first of the scored rows
+    :return: whether it ran (False: unsupported, nothing written)
+    """
+    hd = q.shape[2]
+    rows, width = logits.shape
+    if not (
+        ENABLED and q.device.type == "xpu" and q.dtype == k_cache.dtype == torch.bfloat16 and hd % 8 == 0
+        and q.stride(2) == k_cache.stride(3) == 1 and k_cache.stride(0) % 8 == k_cache.stride(1) % 8 == 0
+        and k_cache.data_ptr() % 16 == 0 and page_table.dtype == visible_blocks.dtype == torch.int32
+        and page_table.stride(1) == 1 and visible_blocks.stride(0) == 1
+        and (query_start_loc is None or (query_start_loc.dtype == torch.int32 and query_start_loc.stride(0) == 1))
+    ):
+        return False
+    tile = INDEX_ROWS if rows > 4 else rows
+    options = f"-DNSG={NSG} -DR={tile} -DH={q.shape[1]} -DHD={hd} {BUILD_OPTIONS}".strip()
+    local = NSG * 16
+    ocl.launch(
+        ocl.kernel("qsa_index.cl", "qsa_scores", options),
+        [-(-width // local) * local, -(-min(rows, query_len) // tile), page_table.shape[0]],
+        [local, 1, 1],
+        [q, k_cache, page_table, query_start_loc, visible_blocks, logits,
+         q.stride(0), q.stride(1), k_cache.stride(0), k_cache.stride(1), page_table.stride(0), logits.stride(0),
+         rows, query_offset, query_len, k_cache.shape[1], page_table.shape[1], width],
     )
     return True

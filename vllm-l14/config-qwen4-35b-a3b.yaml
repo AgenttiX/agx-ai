@@ -1,10 +1,10 @@
 # vllm serve --config for Qwen4-35B-A3B (text only) on the Meteor Lake iGPU of the ThinkPad L14 Gen 5. Benchmarks:
 # README.md#qwen4-35b-a3b-2026-12-06-to-2026-12-07, README.md#further-optimizations-of-qwen4-35b-a3b-2026-12-07-to-2026-12-08
-# and README.md#the-xe-driver-and-mtp-2026-12-10.
+# README.md#the-xe-driver-and-mtp-2026-12-10 and README.md#qwen4-on-upstreams-xpu-implementation-2026-12-11.
 # With images and video, as fast since 2026-12-08: config-qwen4-35b-a3b-vision.yaml.
 #
 # Needs the qwen4 tag of the image (../vllm-intel/Dockerfile.qwen4: a nightly of vLLM's XPU image, whose Qwen4 code
-# runs here as vLLM's ROCm implementation with the OpenCL C kernels of ../vllm-intel) and mem_limit 27g in
+# is vLLM's XPU implementation with the OpenCL C kernels of ../vllm-intel) and mem_limit 27g in
 # docker-compose.yml. The model takes ~21 GiB of the 32 GB of RAM: close other large programs.
 #
 # processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4 of the experts and projections) with its MTP drafter's experts and the
@@ -46,9 +46,10 @@ max-num-seqs: 1
 # The Gated DeltaNet layers' fallback (for the cases gdn.cl does not take): FLA's Triton kernels. The upstream SYCL
 # kernel (the default) needs vllm-xpu-kernels built with it, which this image is not.
 additional-config: {"gdn_prefill_backend": "triton"}
-# MTP with 2 drafted tokens (2026-12-10, the xe driver; chat / at 6.4k tokens / edits): 16.4 / 14.6 / 20.5 t/s; 1 token
-# 15.4 / 13.5 / 17.0, 3 tokens 15.5 / 14.0 / 23.2, no MTP 11.3 / 10.1 / 10.9. Prompts are ~10 % slower with it. Only
-# tested with the xe driver: i915 had a kernel panic during an MTP benchmark (KERNEL_PANIC_2026-12-09.md).
+# MTP with 2 drafted tokens (chat / at 6.4k tokens / edits; measured on 2026-12-10 with the xe driver, before the
+# faster kernels of 2026-12-11): 16.4 / 14.6 / 20.5 t/s; 1 token 15.4 / 13.5 / 17.0, 3 tokens 15.5 / 14.0 / 23.2, no MTP
+# 11.3 / 10.1 / 10.9. Prompts are ~10 % slower with it. Only tested with the xe driver: i915 had a kernel panic during
+# an MTP benchmark (KERNEL_PANIC_2026-12-09.md).
 speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
 
 # Thinking and tool calls in Qwen4's format.
