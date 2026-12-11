@@ -113,7 +113,9 @@ v0.35.0 is as fast as v0.34.0 (chat 35.4 against 35.1 t/s).
 That the busy core caused this is **likely but not proven**. The run with the fix also had new malloc settings, which were meant for the
 vision tower on the CPU and should not matter for text. Single requests were about equally fast with and without the fix.
 
-**Not measured:** other GPUs. A desktop, whose CPU and GPU have their own cooling, probably loses only the power of one core. In vLLM's
+**On a desktop** (RTX 3090 of agx-z2e, Qwen3.8-27B, measured later on 2026-12-11): the engine took 101 % of a core while
+generating without the fix and 14 % with it, at the same speed (91.3 and 91.4 t/s in chat), so there it costs only the power of
+one core. Other GPUs were not measured. In vLLM's
 pull request #47081 (below), polling also delayed some steps with tensor parallelism on 4 GPUs, with the older V1 model runner.
 
 ## Fix
