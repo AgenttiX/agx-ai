@@ -1,5 +1,5 @@
 # vllm serve --config for Qwen4-35B-A3B on the RTX 3090 of agx-z2e, with the image of this directory
-# (vllm/vllm-openai:qwen4 + qwen4.patch, with its decode kernels and the draft vocabulary of QWEN4_DRAFT_VOCAB in
+# (vLLM nightly b94097132 + qwen4.patch, with its decode kernels and the draft vocabulary of QWEN4_DRAFT_VOCAB in
 # docker-compose.yml): chat 267 t/s, code context 264-278 t/s, edits 401 t/s, prompts 7410-7960 t/s. Measurements:
 # README.md
 #

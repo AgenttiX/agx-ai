@@ -1,5 +1,5 @@
 # vllm serve --config for Qwen4-35B-A3B with 262144 tokens of context on the RTX 3090 of agx-z2e, with the routed experts
-# of layers 0-4 on the Radeon VII (rvii_experts/README.md), with the image of this directory (vllm/vllm-openai:qwen4 +
+# of layers 0-4 on the Radeon VII (rvii_experts/README.md), with the image of this directory (vLLM nightly b94097132 +
 # qwen4.patch): config-qwen4-35b-a3b.yaml with more KV cache in the VRAM of the 5 layers' experts. With the decode
 # kernels of 2026-12-09: chat 234 t/s, code context 224-247 t/s, edits 361 t/s (two agents at 170 t/s each, 292 t/s
 # in total, before them) and prompts 7390-7960 t/s, ~10 % slower and as fast as with 129024 tokens, and 35 % and 40 %

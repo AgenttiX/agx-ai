@@ -42,6 +42,9 @@ List the releases (`https://api.github.com/repos/vllm-project/vllm/releases`) an
   commits; its `commits` are the backports).
 - Third-party base images (e.g. mobydick, hyperqwen): the same, from their own registry.
 
+For embedding models, compare the embeddings with sentence-transformers: v0.33.0 gave wrong ones for EmbeddingGemma 2 on the
+CPU, at full speed.
+
 Pin nightlies by tag with the commit **and** digest. Docker Hub deletes old nightly tags, so a configuration on an old
 nightly may no longer be buildable: its local image is then the only copy, do not remove it before the new one works.
 Check the disk space too: the old and the new base images (15-30 GB each) have to fit side by side.
@@ -64,7 +67,9 @@ Before the benchmarks, as downloads and builds disturb them.
      shadows the patched package in subprocesses);
    - signatures and return values of the functions that the patches and the modules of `agx_ai/vllm` call;
    - new platform-specific implementations of a model (`vllm/models/<model>/{nvidia,amd,xpu}`), which replace the file
-     that the patch changes;
+     that the patch changes. The patch then applies and does nothing (HyperQwen on v0.34: the vision tower was back in the
+     VRAM, seen only as +700 MiB and faster images);
+   - buffers that upstream now shares between requests or micro-batches;
    - new warm-ups and other startup work for kernels that the patch replaces.
 5. Run the kernel tests of the image's directory, if there are any.
 6. **Smoke-test every model** with its configuration before the long comparison: it starts, a short answer, an image if
@@ -100,7 +105,10 @@ uv run -m agx_ai.benchmark.quality_http --url ... --tests retrieval --depth 8000
   instead of three, which differ by only 1-2 %.
 - Add `image` if images are served, and `edit` with speculative decoding, whose speed in the other tests depends on the
   accepted tokens: compare the draft acceptance too. A drop of
-  it, or a single very slow request, can be garbled text: read it.
+  it, or a single very slow request, can be garbled text: read it. The benchmark's seed is fixed, so repeats give the same
+  text and the same acceptance: to tell a lower acceptance from another sample, send ~60 requests with different seeds
+  (the same prompts) and compare the tokens per step and the time per step (`vllm:spec_decode_num_drafts_total` and
+  `..._accepted_tokens_total` of `/metrics`). On agx-z2e, the code context differed by up to 21 % between images whose steps were equally fast.
 - Keep speculative decoding on in the quality test if the server returns log-probabilities with it, instead of
   starting the server again without it.
 - Memory: the least available RAM or the peak VRAM during the 32k prompt, the memory of the weights and the size of the

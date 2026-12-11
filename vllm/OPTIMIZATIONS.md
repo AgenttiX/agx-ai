@@ -1044,7 +1044,7 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
   by `torch.Event(blocking=True)`, whose `blocking` PyTorch 2.14.0 ignores on CUDA. On a laptop with shared cooling, the GPU
   then probably clocks lower (Gemma 4 E2B: chat -5 %, prompts -7-12 %; [report](CUDA_BUSY_WAIT_2026-12-11.md), known upstream and fixed in
   PyTorch 2.16). `v0.35.patch` restores the CUDA event; on a desktop, the busy
-  core probably only costs power (not measured). To find such causes, compare the CPU time per thread under load (`/proc/PID/task/*/stat`)
+  core only costs power (RTX 3090: 101 instead of 14 % of a core, the same speed). To find such causes, compare the CPU time per thread under load (`/proc/PID/task/*/stat`)
   and the mean clocks and temperatures, not only the speeds.
 - **`renderer-num-workers: 1` with few requests at a time** (2026-12-11): v0.35.0 takes 4 by default, each with a deep
   copy of the tokenizer: the API server of [`../vllm-frame`](../vllm-frame/README.md#vllm-v0350-2026-12-11) took 0.2 GiB

@@ -8,6 +8,7 @@ on:
       - "vllm-inkling/Dockerfile"
       - "vllm-inkling/inkling-sm86.patch"
       - "vllm-inkling/inkling-cpu-vision.patch"
+      - "vllm-inkling/inkling-int8-cpu-experts.patch"
       - ".github/workflows/deploy-docker-vllm-inkling.yml"
   workflow_dispatch:
 jobs:

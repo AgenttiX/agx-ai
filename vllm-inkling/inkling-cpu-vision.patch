@@ -1,6 +1,6 @@
 diff -ruN a/models/inkling2/nvidia/model.py b/models/inkling2/nvidia/model.py
---- a/models/inkling2/nvidia/model.py
-+++ b/models/inkling2/nvidia/model.py
+--- a/models/inkling2/nvidia/model.py	2026-12-11 14:38:29.246847291 +0200
++++ b/models/inkling2/nvidia/model.py	2026-12-11 14:38:29.826025074 +0200
 @@ -75,7 +75,16 @@
  from .ops.norm import rms_norm
  from .ops.seq_parallel import SeqParallel
@@ -29,8 +29,8 @@ diff -ruN a/models/inkling2/nvidia/model.py b/models/inkling2/nvidia/model.py
              and vllm_config.model_config.multimodal_config is not None
              and vllm_config.model_config.multimodal_config.get_limit_per_prompt("image")
 diff -ruN a/models/inkling2/nvidia/ops/vision.py b/models/inkling2/nvidia/ops/vision.py
---- a/models/inkling2/nvidia/ops/vision.py
-+++ b/models/inkling2/nvidia/ops/vision.py
+--- a/models/inkling2/nvidia/ops/vision.py	2026-12-11 14:38:29.247428623 +0200
++++ b/models/inkling2/nvidia/ops/vision.py	2026-12-11 14:38:29.826133519 +0200
 @@ -103,6 +103,8 @@
      """
      _, side, _, channels = pixels.shape
@@ -192,8 +192,8 @@ diff -ruN a/models/inkling2/nvidia/ops/vision.py b/models/inkling2/nvidia/ops/vi
 +    hidden.copy_(new)
 +    return None if norm is None else _cpu_layer_norm(new, norm)
 diff -ruN a/models/inkling2/nvidia/vision.py b/models/inkling2/nvidia/vision.py
---- a/models/inkling2/nvidia/vision.py
-+++ b/models/inkling2/nvidia/vision.py
+--- a/models/inkling2/nvidia/vision.py	2026-12-11 14:38:29.247467216 +0200
++++ b/models/inkling2/nvidia/vision.py	2026-12-11 14:38:29.826235883 +0200
 @@ -7,6 +7,7 @@
  `q_proj`/`k_proj`/`v_proj` load into one fused `qkv_proj`.
  """
@@ -240,7 +240,7 @@ diff -ruN a/models/inkling2/nvidia/vision.py b/models/inkling2/nvidia/vision.py
          kwargs = dict(
              cu_seqlens_q=metadata.cu_seqlens,
              cu_seqlens_k=metadata.cu_seqlens,
-@@ -253,6 +278,21 @@
+@@ -247,6 +272,21 @@
          assert all(t == 1 for t, _, _ in grid)
          assert sum(h * w for _, h, w in grid) == pixels.shape[0]
  
@@ -262,7 +262,7 @@ diff -ruN a/models/inkling2/nvidia/vision.py b/models/inkling2/nvidia/vision.py
          return self.encode(pixels, self.metadata(grid, pixels.device))
  
      def encode(self, pixels: torch.Tensor, metadata: VisionMetadata) -> torch.Tensor:
-@@ -307,4 +347,7 @@
+@@ -301,4 +341,7 @@
                      raise ValueError(f"Unexpected vision checkpoint tensor: {name}")
                  default_weight_loader(params[name], weight)
                  loaded.add(name)

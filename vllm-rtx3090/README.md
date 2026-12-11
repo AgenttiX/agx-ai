@@ -295,6 +295,24 @@ checkpoints are not on this computer at the moment); if they fail, use the tag `
 Not done: a faster attention in decoding for long contexts (the 31B model's 10 global layers still cost ~1.3 ms each per
 step at 36.5k tokens, ~8 times the time to read their cache), and the vision tower on the CPU (`GEMMA4_VISION_DEVICE=cpu`).
 
+## The engine's sleeping wait (2026-12-11)
+
+`v0.35.patch` has a fix for an engine that kept a CPU core busy while it waited for the GPU (PyTorch 2.14.0 ignores
+`torch.Event(blocking=True)` on CUDA). With Qwen3.8-27B, the engine takes 14 instead of 101 % of a core while generating. Quick
+comparison of the images without and with it, back to back (t/s):
+
+| Model | Wait | Chat | Code context of 32k | Edits | Prompt of 32k | Peak VRAM |
+|---|---|---|---|---|---|---|
+| Qwen3.8-27B | busy | 91.3 | 91.0 | 126.3 | 1641 | 20676 MiB |
+| | sleeping | 91.4 | 91.1 | 123.3 | 1648 | 20674 MiB |
+| Gemma 4 26B-A4B | busy | 359.7 | 200.7 | 416.0 | 6639 | 18954 MiB |
+| | sleeping | 363.2 | 217.7 | 415.8 | 6672 | 18954 MiB |
+| Gemma 4 31B | busy | 136.5 | 80.3 | 212.7 | 1159 | 21484 MiB |
+| | sleeping | 136.4 | 80.2 | 212.1 | 1156 | 21484 MiB |
+
+The output is the same (Qwen3.8-27B and Gemma 4 31B bit-identical; Gemma 4 26B-A4B changes one answer of 44 between runs).
+DiffusionGemma and Phai-A1-35B-1M were not tested, as their checkpoints are not on the computer.
+
 ## Gemma 4 26B-A4B (2026-10-12)
 
 The bit-exact checkpoint of [`../vllm-radeon-vii`](../vllm-radeon-vii/README.md#checkpoints-2026-10-09) (all linear

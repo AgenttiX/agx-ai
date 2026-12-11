@@ -1,15 +1,15 @@
-# HyperQwen (https://github.com/syv-ai/HyperQwen, the image of its commit 3d6c954, vLLM 0.33.0) with image and video input: the
+# HyperQwen (https://github.com/syv-ai/HyperQwen, the image of its commit a174374, vLLM 0.34.0) with image and video input: the
 # vision tower of Qwen3.8-27B runs on the Radeon VII (rvii_vision/server.py) or the CPU (cpu_vision.py, both in
 # agx_ai/vllm/hyperqwen), and its inputs
 # stay on the CPU (hyperqwen-vision.patch), so that it takes no VRAM. Its pth-flash-attn kernel can also read vLLM's
 # int4_per_token_head KV cache (pthfa-int4/), for twice the context: PTH_KV_DTYPE=int4_per_token_head (with PTH_FA=1)
 # selects it in the launcher; unset, the KV cache stays int8_per_token_head. See README.md.
 # The build context is the root of the repository (Dockerfile.dockerignore), as cpu_vision.py is in agx_ai/vllm/hyperqwen.
-FROM ghcr.io/syv-ai/hyperqwen@sha256:68557954f5700e3bbdab37e0e310b83adc42e2cd20ddcd71e46b5690ca92f71e
+FROM ghcr.io/syv-ai/hyperqwen@sha256:fb08c1dace236a9256264a8980600474a166dde0423e3fb4e7eefbcc3e6475ff
 
 COPY agx_ai/vllm/hyperqwen/cpu_vision.py /app/venv/lib/python3.12/site-packages/vllm/model_executor/models/qwen3_vl_cpu_vision.py
 COPY vllm-rtx3090-hyperqwen/hyperqwen-vision.patch /tmp/
-RUN patch -p1 -d /app/venv/lib/python3.12/site-packages/vllm < /tmp/hyperqwen-vision.patch \
+RUN patch -p1 --fuzz 0 -d /app/venv/lib/python3.12/site-packages/vllm < /tmp/hyperqwen-vision.patch \
     && rm /tmp/hyperqwen-vision.patch
 
 # The int4 KV cache in pth-flash-attn (pthfa-int4/README.md). install.sh skips the build when its stamp matches the

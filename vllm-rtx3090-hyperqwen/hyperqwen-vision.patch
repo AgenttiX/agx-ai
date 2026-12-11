@@ -1,17 +1,17 @@
-diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
---- a/model_executor/models/qwen3_5.py
-+++ b/model_executor/models/qwen3_5.py
-@@ -138,6 +138,9 @@
-     torch.cuda.empty_cache()
+diff -ruN a/models/qwen3_5/nvidia/model.py b/models/qwen3_5/nvidia/model.py
+--- a/models/qwen3_5/nvidia/model.py
++++ b/models/qwen3_5/nvidia/model.py
+@@ -130,6 +130,9 @@
+ from .ops.fused_gdn_gated_norm import fused_gdn_gated_rms_norm
+ from .ops.fused_norm_quant import FP8_DTYPE, gemma_add_rms_norm_quant
  
- 
-+# agx-ai: the vision tower on the CPU (QWEN38_VISION_DEVICE=cpu), see qwen3_vl_cpu_vision.py
-+from .qwen3_vl_cpu_vision import CpuVisionTower, cpu_vision_enabled
++# agx-ai: the vision tower outside the RTX 3090 (QWEN38_VISION_DEVICE), see qwen3_vl_cpu_vision.py
++from vllm.model_executor.models.qwen3_vl_cpu_vision import CpuVisionTower, cpu_vision_enabled
 +
- class Qwen3_5ProcessingInfo(Qwen3VLProcessingInfo):
-     def get_hf_config(self):
-         return self.ctx.get_hf_config(Qwen3_5Config)
-@@ -546,13 +549,21 @@
+ logger = init_logger(__name__)
+ 
+ 
+@@ -850,13 +853,21 @@
          self.multiscale_dim = self.visual_dim * self.deepstack_num_level
  
          with self._mark_tower_model(vllm_config, {"image", "video"}):

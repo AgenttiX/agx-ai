@@ -15,7 +15,7 @@ The output is a checkpoint directory of absolute symlinks into the Hugging Face 
 Runs in a vLLM image (torch and safetensors), from the root of the repository:
 
     docker run --rm -v ~/.cache:/home/mika/.cache -v $PWD:/work -w /work --entrypoint python3 \
-        vllm/vllm-openai:qwen4 -m agx_ai.vllm.quantize.qwen4_mtp_experts \
+        ghcr.io/agenttix/agx-ai/vllm-qwen4:latest -m agx_ai.vllm.quantize.qwen4_mtp_experts \
         processreap/Qwen4-35B-A3B-W4A16 /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp-int4
 
 ``--lm-head-int8`` also quantizes the lm_head to int8, and ``--hc-bits 8`` the mixing projections of the

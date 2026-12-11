@@ -1,7 +1,7 @@
 # HyperQwen on the RTX 3090 of agx-z2e
 
 [HyperQwen](https://github.com/syv-ai/HyperQwen) for Qwen3.8-27B on the RTX 3090 of agx-z2e, tuned for agentic coding
-with one user and one or a few agents. HyperQwen is a patch series for vLLM 0.32.0, a re-quantized checkpoint and two
+with one user and one or a few agents. HyperQwen is a patch series for vLLM 0.34.0, a re-quantized checkpoint and two
 drafters (MTP and DFlash2). Its image is used with the settings in the `environment` of
 [`docker-compose.yml`](docker-compose.yml), the CPU KV offloading of this repository added, and image and video input
 with the vision tower on the CPU (see [Images and videos](#images-and-videos)). It replaces the
@@ -61,8 +61,8 @@ re-quantizes its BF16 lm_head and embedding (2.5 GB each) and its MTP module to 
 (the lm_head and the MTP module in int4 GPTQ, 1 GB, used by default) and the
 [DFlash2 drafter](https://huggingface.co/incoai/Qwen3.8-27B-DFlash2) re-quantized to W4A16 (1.2 GB). The first start
 compiles kernels for ~5 min; later starts take 2-6 min (the caches are in the `cache` volume). The base image is that
-of HyperQwen's commit `6ab9bd0` (2026-11-03, vLLM 0.32.0), pinned by digest (`ce9615c` of 2026-10-22, vLLM 0.31.0,
-until 2026-11-11). The project was called `qwen38-27b-rtx3090` before;
+of HyperQwen's commit `a174374` (2026-12-11, vLLM 0.34.0), pinned by digest (the earlier ones are in the sections "Base
+image of ..." below). The project was called `qwen38-27b-rtx3090` before;
 its last image under that name (`ghcr.io/syv-ai/qwen38-27b-rtx3090`) is from 2026-09-17.
 
 The measurements were made on 2026-10-26 with the tools in [`../agx_ai/benchmark`](../agx_ai/benchmark/README.md): `chat`, `depth`
@@ -391,6 +391,38 @@ settings, measured with the GPU unlock and the same tests as above (`--tests cha
   (1 + 7 x acceptance)), the old image made 40.7 / 36.7 / 29.5 / 27.0 steps per second at 6.4k / 32k / 100k / 128k,
   the new one 40.5 / 37.1 / 29.5 / 26.1. Chats, edits, prompt processing, the KV cache (143870 tokens for the same
   `KV_MEM`) and the VRAM are the same.
+
+## Base image of 2026-12-11 (vLLM 0.34.0)
+
+On 2026-12-11, the base image was updated from HyperQwen's commit `3d6c954` (vLLM 0.33.0) to `a174374` (the newest; 232
+commits, with HyperQwen's port to vLLM 0.34.0, whose changes are in its `docs/vllm-0.34.md`). The prepared model works as it
+is. Two things had to change here:
+
+- **The vision patch had no effect at first.** vLLM 0.34 runs Qwen3.5/3.8 on CUDA from a new file
+  (`vllm/models/qwen3_5/nvidia/model.py`), and [`hyperqwen-vision.patch`](hyperqwen-vision.patch) changed the old one: it
+  applied without an error, but the vision tower was on the RTX 3090 again (peak 22156 instead of 21448 MiB, images in 0.7 s).
+  The patch is now for the new file.
+- The launcher's refusal of CPU KV offloading with `PTH_FA=1` is written differently, so the `sed` of
+  [`docker-compose.yml`](docker-compose.yml) too.
+
+Quick comparison, back to back, with the vision tower on the Radeon VII:
+
+| KV cache | Image | Chat | Code context of 32k | Edits | Prompt of 32k | Image of 1280x960 | Peak VRAM |
+|---|---|---|---|---|---|---|---|
+| int8 | `3d6c954` | 134.8 | 149.2 | 324.6 | 1704 | 1.76 s | 21448 MiB |
+| | `a174374` | 135.1 | 117.9 | 330.2 | 1694 | 1.71 s | 21250 MiB |
+| int4 | `3d6c954` | 132.9 | 127.7 | 313.2 | 1680 | 1.76 s | 21422 MiB |
+| | `a174374` | 137.4 | 136.7 | 318.0 | 1685 | 1.70 s | 21266 MiB |
+
+- **The engine is as fast.** The code context differs by the accepted drafts of one sampled text. Over 60 sampled answers per
+  image (int8; mean ± standard error): chat 137.6 ± 4.2 and 136.3 ± 4.2 t/s (3.33 and 3.29 tokens per step, 24.1 ms per step
+  in both), code context of ~30k tokens 119.8 ± 1.7 and 120.9 ± 2.0 t/s (3.19 and 3.18 tokens, 26.4 and 26.2 ms).
+- ~200 MiB less VRAM. The KV cache holds 143661 (int8) and 279887 (int4) tokens instead of 143870 and 281001, as vLLM 0.34
+  rounds the block size up to 64 tokens: still enough for the contexts.
+- Quality: the same 44 of 44 retrieval answers with the int8 cache (mean KLD 0.0003), 43 of 44 with int4 (0.0022), although the
+  launcher now keeps the Gated DeltaNet state in BF16 instead of FP16.
+- The Terminal-RSI-27B variant was not tested, as its checkpoint is no longer on the computer. It uses the same image and
+  settings.
 
 ## Terminal-RSI-27B
 

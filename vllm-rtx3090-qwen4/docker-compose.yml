@@ -25,7 +25,7 @@ x-gpu: &gpu
 services:
   vllm:
     <<: *gpu
-    # vllm/vllm-openai:qwen4 with qwen4.patch, see Dockerfile.
+    # vLLM's nightly of 2026-12-11 with qwen4.patch, see Dockerfile.
     # Built by ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml. Locally (from the root of the repository):
     # docker build -f vllm-rtx3090-qwen4/Dockerfile -t <the image> .
     image: ghcr.io/agenttix/agx-ai/vllm-qwen4:latest

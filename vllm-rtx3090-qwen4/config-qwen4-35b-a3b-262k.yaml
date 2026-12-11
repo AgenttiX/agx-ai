@@ -1,5 +1,5 @@
 # vllm serve --config for Qwen4-35B-A3B with 262144 tokens of context on the RTX 3090 of agx-z2e, with the image of this
-# directory (vllm/vllm-openai:qwen4 + qwen4.patch): config-qwen4-35b-a3b.yaml with the experts of 3 layers in pinned RAM
+# directory (vLLM nightly b94097132 + qwen4.patch): config-qwen4-35b-a3b.yaml with the experts of 3 layers in pinned RAM
 # and int8 mixing projections of the hyper-connections, for 2.0 GB more KV cache. ~35 % slower in generation and ~30 %
 # in prompts than config-qwen4-35b-a3b.yaml (129024 tokens), still faster than llama.cpp with 262144 tokens (2026-12-09,
 # with the decode kernels: chat 172 t/s, code context 169-182 t/s, edits 257 t/s, prompts 5230-5450 t/s).

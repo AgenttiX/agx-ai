@@ -29,7 +29,7 @@ right chunk among the top 10 for 92 % of the questions and the 0.6B model for 89
 | RAM | 128 GB DDR4-2666 (8 x 16 GB Kingston 9965745-002.A00G unbuffered DIMMs, ECC), 125.6 GiB visible to the OS |
 | NPU | none |
 | GPUs (not used) | NVIDIA GeForce RTX 3090 (Ampere, 24 GB GDDR6X), AMD Radeon VII (Vega 20, GCN 5, 16 GB HBM2), NVIDIA GeForce GTX TITAN (Kepler, 6 GB GDDR5, unused) |
-| vLLM | `vllm/vllm-openai-cpu:nightly-335dd77b09161c5d63139b4e7ae51bb9928305b1` (0.33.0rc1.dev320), unchanged, the same as [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) |
+| vLLM | `vllm/vllm-openai-cpu:v0.35.0-x86_64`, unchanged, the same as [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) |
 
 ## Usage
 
@@ -43,7 +43,7 @@ docker compose up -d
 
   ```sh
   docker run --rm -v /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub --entrypoint hf \
-      vllm/vllm-openai-cpu:nightly-335dd77b09161c5d63139b4e7ae51bb9928305b1 download Qwen/Qwen3-Embedding-0.6B
+      vllm/vllm-openai-cpu:v0.35.0-x86_64 download Qwen/Qwen3-Embedding-0.6B
   ```
 
 - The API is OpenAI-compatible at http://localhost:9933/v1/embeddings, with the model id `Qwen/Qwen3-Embedding-0.6B`
@@ -52,6 +52,18 @@ docker compose up -d
   `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:{query}`, and the
   documents none (see the [model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B#usage)).
 - Inputs of up to 8192 tokens work (the model supports 32768); longer ones are rejected with HTTP 400.
+
+## vLLM v0.35.0 (2026-12-11)
+
+From the nightly 0.33.0rc1.dev320, whose tag Docker Hub has deleted, so the comparison is with v0.33.0 (two runs each, the RAM now
+at DDR4-3466). The embeddings are the same (cosine similarity 1.00000 for 8 texts of 7-3000 tokens, alone and in a batch):
+
+| Model | Version | 500-token texts | 100-token texts | RAM |
+|---|---|---|---|---|
+| 0.6B | v0.33.0 | 2077-2089 t/s | 2085-2122 t/s | 13.8 GiB |
+| | **v0.35.0** | 2088-2093 t/s | 2092-2094 t/s | 12.0 GiB |
+| 4B | v0.33.0 | 206-215 t/s | 167 t/s | 36.0 GiB |
+| | **v0.35.0** | 219-227 t/s | 165 t/s | 27.2 GiB |
 
 ## Performance
 
@@ -136,7 +148,7 @@ Not tried:
 docker compose down
 cd ../benchmark
 GPUS=none DOCKER_ARGS="-e VLLM_CPU_KVCACHE_SPACE=6" uv run -m agx_ai.benchmark.vllm.test_server \
-    vllm/vllm-openai-cpu:nightly-335dd77b09161c5d63139b4e7ae51bb9928305b1 /tmp/config-variant.yaml ../llama-cpp/llama-cpp.env
+    vllm/vllm-openai-cpu:v0.35.0-x86_64 /tmp/config-variant.yaml ../llama-cpp/llama-cpp.env
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file ../llama-cpp/llama-cpp.env --tests embedding \
     --embed-texts 64 --embed-tokens 500 --server-config /tmp/config-variant.yaml --label "..."
 docker rm -f vllm-test

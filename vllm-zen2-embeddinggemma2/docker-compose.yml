@@ -4,11 +4,10 @@
 # with both.
 services:
   vllm:
-    # The CPU build of vLLM, unchanged: a nightly build (0.33.0rc1.dev320), as v0.32.0 runs the bidirectional attention
-    # of EmbeddingGemma 2 as causal on the CPU and gives wrong embeddings (fixed by vllm-project/vllm#63738 on
-    # 2026-10-27, see README.md). Switch to v0.33.0 once it is released.
+    # The CPU build of vLLM, unchanged. v0.32.0 and v0.33.0 run the bidirectional attention of EmbeddingGemma 2 as causal
+    # on the CPU and give wrong embeddings (fixed by vllm-project/vllm#63738 in v0.34.0, see README.md).
     # No GPUs: with them (and libcuda), Triton would select its CUDA driver instead of the CPU one.
-    image: vllm/vllm-openai-cpu:nightly-335dd77b09161c5d63139b4e7ae51bb9928305b1
+    image: vllm/vllm-openai-cpu:v0.35.0-x86_64
     container_name: vllm-zen2-embeddinggemma2
     entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
     env_file:

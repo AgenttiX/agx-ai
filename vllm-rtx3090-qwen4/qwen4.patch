@@ -1,5 +1,6 @@
---- o/vllm/config/parallel.py	2026-12-06 03:44:39.843072566 +0200
-+++ b/vllm/config/parallel.py	2026-12-06 03:44:40.032155470 +0200
+diff -ruN a/vllm/config/parallel.py b/vllm/config/parallel.py
+--- a/vllm/config/parallel.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/config/parallel.py	2026-12-11 14:36:26.015244346 +0200
 @@ -46,7 +46,8 @@
  DataParallelBackend = Literal["ray", "mp"]
  EPLBPolicyOption = Literal["default"]
@@ -10,7 +11,7 @@
  EPLBCommunicatorBackend = Literal[
      "torch_nccl", "torch_gloo", "torch_xccl", "nixl", "pynccl", "symm_mem"
  ]
-@@ -409,7 +410,10 @@
+@@ -454,7 +455,10 @@
      `dispatch-combine-overlap` its expert all-to-all, `all-reduce-overlap` its
      TP all-reduces. `all-reduce-overlap` needs tensor parallelism on one DP rank
      without expert parallelism and is the default there; everywhere else the
@@ -22,9 +23,10 @@
  
      disable_nccl_for_dp_synchronization: bool | None = None
      """Forces the dp synchronization logic in vllm/v1/worker/dp_utils.py 
---- o/vllm/config/vllm.py	2026-12-06 03:44:39.847072652 +0200
-+++ b/vllm/config/vllm.py	2026-12-06 04:29:29.572228220 +0200
-@@ -1380,6 +1380,10 @@
+diff -ruN a/vllm/config/vllm.py b/vllm/config/vllm.py
+--- a/vllm/config/vllm.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/config/vllm.py	2026-12-11 14:36:26.025244557 +0200
+@@ -1446,6 +1446,10 @@
              return
          if self.model_config is not None and (self.model_config.enable_cumem_allocator):
              return
@@ -35,7 +37,7 @@
  
          raise ValueError(
              f"KV connector {self.kv_transfer_config.kv_connector} is "
-@@ -2289,9 +2293,10 @@
+@@ -2406,9 +2410,10 @@
                  f"cudagraph_mode={self.compilation_config.cudagraph_mode}"
              )
  
@@ -49,7 +51,7 @@
          ):
              a2a_backend = self.parallel_config.all2all_backend
              if current_platform.is_rocm():
-@@ -3629,12 +3634,30 @@
+@@ -3755,12 +3760,30 @@
              unsupported.append("dual batch overlap with pipeline parallelism")
          if parallel_config.prefill_context_parallel_size > 1:
              unsupported.append("dual batch overlap with prefill context parallelism")
@@ -82,8 +84,9 @@
              unsupported.append("dual batch overlap with hybrid models")
          if self.compilation_config.cudagraph_mode == CUDAGraphMode.PIECEWISE:
              # DBO captures FULL graphs only.
---- o/vllm/model_executor/layers/linear.py	2026-12-06 03:44:39.851168523 +0200
-+++ b/vllm/model_executor/layers/linear.py	2026-12-06 03:44:40.032869645 +0200
+diff -ruN a/vllm/model_executor/layers/linear.py b/vllm/model_executor/layers/linear.py
+--- a/vllm/model_executor/layers/linear.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/model_executor/layers/linear.py	2026-12-11 14:36:26.033244727 +0200
 @@ -817,7 +817,8 @@
              disable_tp=disable_tp,
          )
@@ -103,17 +106,18 @@
              param.data[-self.padding_size :].zero_()
  
      @property
---- o/vllm/model_executor/model_loader/utils.py	2026-12-06 03:44:39.854072801 +0200
-+++ b/vllm/model_executor/model_loader/utils.py	2026-12-06 03:44:40.033022805 +0200
-@@ -43,6 +43,7 @@
+diff -ruN a/vllm/model_executor/model_loader/utils.py b/vllm/model_executor/model_loader/utils.py
+--- a/vllm/model_executor/model_loader/utils.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/model_executor/model_loader/utils.py	2026-12-11 14:37:26.136977690 +0200
+@@ -39,6 +39,7 @@
+ from vllm.utils.mem_utils import release_device_memory_under_pressure
  from vllm.utils.platform_utils import is_pin_memory_available
  from vllm.utils.torch_utils import (
-     get_accelerator_view_from_cpu_tensor,
 +    pin_memory_exact,
      set_default_torch_dtype,
  )
  
-@@ -228,7 +229,11 @@
+@@ -222,7 +223,11 @@
          return
  
      cpu_params: set[str] = set()
@@ -126,7 +130,7 @@
  
      # Store which parameters are on CPU and move them to the GPU
      for name, p in module.named_parameters():
-@@ -236,7 +241,7 @@
+@@ -230,7 +235,7 @@
              cpu_params.add(name)
              p.data = p.data.to(target_device)
          if getattr(p, "_vllm_is_uva_offloaded", False):
@@ -135,7 +139,7 @@
          # Parameters already on target device are not touched
  
      try:
-@@ -256,12 +261,15 @@
+@@ -250,12 +255,15 @@
  
              # parameter is UVA offloaded, but was replaced with a new device tensor
              # re-offload it to CPU using UVA
@@ -153,12 +157,13 @@
 +                    cpu_data = pin_memory_exact(p.data)
 +                else:
 +                    cpu_data = p.data.to("cpu")
-                 p.data = get_accelerator_view_from_cpu_tensor(cpu_data)
+                 p.data = current_platform.get_accelerator_view_from_cpu_tensor(cpu_data)
                  p._vllm_is_uva_offloaded = True
  
---- o/vllm/model_executor/models/config.py	2026-12-06 03:44:39.857965938 +0200
-+++ b/vllm/model_executor/models/config.py	2026-12-06 03:44:40.033192687 +0200
-@@ -1622,9 +1622,12 @@
+diff -ruN a/vllm/model_executor/models/config.py b/vllm/model_executor/models/config.py
+--- a/vllm/model_executor/models/config.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/model_executor/models/config.py	2026-12-11 14:36:26.050245086 +0200
+@@ -1736,9 +1736,12 @@
          uses_ple_or_qsa = bool(text_config.ple_layer_ids) or (
              getattr(text_config, "indexer_n_heads", None) is not None
          )
@@ -172,8 +177,9 @@
              raise NotImplementedError(
                  "Qwen4Exp PLE/QSA does not support dual-batch overlap or microbatching"
              )
---- o/vllm/model_executor/offloader/uva.py	2026-12-06 03:44:39.861314760 +0200
-+++ b/vllm/model_executor/offloader/uva.py	2026-12-06 03:44:40.033342201 +0200
+diff -ruN a/vllm/model_executor/offloader/uva.py b/vllm/model_executor/offloader/uva.py
+--- a/vllm/model_executor/offloader/uva.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/model_executor/offloader/uva.py	2026-12-11 14:36:26.058245256 +0200
 @@ -118,9 +118,13 @@
                  )
                  continue
@@ -190,9 +196,10 @@
  
              if not self.uva_offloading:
                  p.data = cpu_data
---- o/vllm/models/qwen4_exp/common/ngram_embedding.py	2026-12-06 03:44:39.864415733 +0200
-+++ b/vllm/models/qwen4_exp/common/ngram_embedding.py	2026-12-06 03:44:40.033428354 +0200
-@@ -690,6 +690,13 @@
+diff -ruN a/vllm/models/qwen4_exp/common/ngram_embedding.py b/vllm/models/qwen4_exp/common/ngram_embedding.py
+--- a/vllm/models/qwen4_exp/common/ngram_embedding.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/models/qwen4_exp/common/ngram_embedding.py	2026-12-11 14:37:26.137212025 +0200
+@@ -704,6 +704,13 @@
      )
  
  
@@ -203,28 +210,10 @@
 +    return dbo_current_ubatch_token_offset()
 +
 +
- class Qwen4ExpPLEPinnedHostEmbedding(Qwen4ExpPLEEmbedding):
-     """PLE table loaded into pinned CPU memory and looked up through UVA."""
- 
-@@ -743,13 +750,10 @@
-             return torch.empty(
-                 num_embeddings, embedding_dim, dtype=dtype, device="meta"
-             )
--        return torch.empty(
--            num_embeddings,
--            embedding_dim,
--            dtype=dtype,
--            device="cpu",
--            pin_memory=True,
--        )
-+        # agx-ai: exactly sized; pin_memory=True rounded the 41.9 GB table up to 64 GiB of locked RAM.
-+        from vllm.utils.torch_utils import empty_pinned
-+
-+        return empty_pinned((num_embeddings, embedding_dim), dtype)
- 
-     def _lookup(
-         self,
-@@ -827,6 +831,9 @@
+ def _unregister_host_table(
+     cudart: CudaRTLibrary, mapping: mmap.mmap, pointer: int
+ ) -> None:
+@@ -897,6 +904,9 @@
          prefetch_stream = self._prefetch_stream
          if prefetch_stream is None:
              raise RuntimeError("pinned PLE prefetch stream was not allocated")
@@ -234,7 +223,7 @@
          slot_size, _ = self._get_dp_gather_slot(ngram_ids.shape[0])
          gathered_ids = self._gather_dp_ids(ngram_ids, slot_size)
          if gathered_ids.shape[0] > buffer.shape[0]:
-@@ -871,6 +878,7 @@
+@@ -941,6 +951,7 @@
          buffer = self._prefetch_buffer
          if buffer is None:
              raise RuntimeError("pinned PLE lookup requires a prior start_prefetch")
@@ -242,8 +231,9 @@
          # total_tokens counts this DP rank's tokens before SP sharding.
          output = buffer.new_empty((total_tokens, self._output_dim))
          self._finalize_prefetch(buffer, output)
---- o/vllm/models/qwen4_exp/nvidia/draft_vocab.py	1970-01-01 02:00:00.000000000 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/draft_vocab.py	2026-12-09 02:30:11.011577601 +0200
+diff -ruN a/vllm/models/qwen4_exp/nvidia/draft_vocab.py b/vllm/models/qwen4_exp/nvidia/draft_vocab.py
+--- a/vllm/models/qwen4_exp/nvidia/draft_vocab.py	1970-01-01 02:00:00.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/draft_vocab.py	2026-12-11 14:36:26.075667909 +0200
 @@ -0,0 +1,110 @@
 +# SPDX-License-Identifier: Apache-2.0
 +"""agx-ai: the MTP drafter's logits over a subset of the vocabulary (QWEN4_DRAFT_VOCAB).
@@ -355,8 +345,9 @@
 +    if t.numel() == 0 or t[0] < 0 or t[-1] >= vocab_size:
 +        raise ValueError(f"{ENV}: token ids out of range in {path}")
 +    return DraftVocabHead(model_dir, t, vocab_size, device)
---- o/vllm/models/qwen4_exp/nvidia/hyperconnection.py	2026-12-06 03:44:39.867073079 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/hyperconnection.py	2026-12-06 03:44:40.033551668 +0200
+diff -ruN a/vllm/models/qwen4_exp/nvidia/hyperconnection.py b/vllm/models/qwen4_exp/nvidia/hyperconnection.py
+--- a/vllm/models/qwen4_exp/nvidia/hyperconnection.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/hyperconnection.py	2026-12-11 16:20:18.896412315 +0200
 @@ -22,10 +22,13 @@
      )
  """
@@ -380,7 +371,7 @@
  from .ops.hc import (
      SM100_DOWN_MIN_M,
      BlockOutput,
-@@ -57,6 +62,16 @@
+@@ -58,6 +63,16 @@
  )
  
  
@@ -397,7 +388,7 @@
  # ---------------------------------------------------------------------------
  # Gated-residual variant
  # ---------------------------------------------------------------------------
-@@ -103,9 +118,20 @@
+@@ -104,9 +119,20 @@
          )
  
          # -- vLLM Linear weights --------------------------------------------
@@ -419,7 +410,7 @@
          if use_combine:
              self.input_mix_weight_down_block_inject = MergedColumnParallelLinear(
                  self.hyper_hidden_size,
-@@ -113,19 +139,22 @@
+@@ -114,30 +140,34 @@
                  padding_size=self.pad_size,
                  bias=False,
                  params_dtype=config.params_dtype,
@@ -444,8 +435,21 @@
 +                and weight is not None
                  and hc_down_silu_sm100_supported(weight, self.hc_lowrank, self.hc_count)
              )
+             self._use_hc_down_silu_triton = (
+                 not envs.VLLM_BATCH_INVARIANT
++                and weight is not None
+                 and current_platform.is_device_capability_family(80)
+                 and weight.shape[1] % 1024 == 0  # BLOCK_K 128 x split-K 8
+             )
+             # Measured on A100, A10, L40S, L4 and RTX 3080: the Triton path is
+             # never slower than Linear + hc_silu up to these M, and cuBLAS wins
+             # at most M above them on the datacenter GPUs.
+-            self._hc_down_triton_max_m = 32 if weight.shape[1] > 8192 else 64
++            self._hc_down_triton_max_m = 32 if self.hyper_hidden_size > 8192 else 64
          else:
-@@ -135,7 +164,7 @@
+             self._use_hc_down_silu_sm100 = False
+             self.input_mix_weight_down = ReplicatedLinear(
+@@ -145,7 +175,7 @@
                  self.hc_lowrank,
                  bias=False,
                  params_dtype=config.params_dtype,
@@ -454,7 +458,7 @@
                  prefix=maybe_prefix(prefix, "input_mix_weight_down"),
                  return_bias=False,
              )
-@@ -144,12 +173,13 @@
+@@ -154,12 +184,13 @@
              self.hyper_hidden_size,
              bias=False,
              params_dtype=config.params_dtype,
@@ -471,7 +475,7 @@
          self._use_hc_up_gate_mix_small_m = not batch_invariant and (
              hc_up_gate_mix_small_m_supported(w_up, self.hc_count)
          )
-@@ -162,7 +192,25 @@
+@@ -172,7 +203,25 @@
          self._sm100_down_min_m = SM100_DOWN_MIN_M.get(
              (self.hidden_size, self.hc_lowrank), 9
          )
@@ -497,8 +501,8 @@
 +        if w_up is not None and self._use_hc_up_gate_mix_small_m and (
              current_platform.is_device_capability_family(100)
              or current_platform.is_device_capability(90)
-         ):
-@@ -214,9 +262,10 @@
+             or current_platform.is_device_capability_family(120)
+@@ -236,9 +285,10 @@
      def _up_gate_mix(self, lowrank: torch.Tensor, xn: torch.Tensor) -> torch.Tensor:
          """Up projection, sigmoid gate and gated mean over the HC streams."""
          num_tokens = xn.shape[0]
@@ -510,8 +514,8 @@
 +        lora = w_up is None or not isinstance(self.input_mix_weight_up, ReplicatedLinear)
          sm100 = current_platform.is_device_capability_family(100)
          sm90 = current_platform.is_device_capability(90)
- 
-@@ -239,6 +288,24 @@
+         sm120 = current_platform.is_device_capability_family(120)
+@@ -279,6 +329,24 @@
          gate = self.input_mix_weight_up(lowrank)  # [M, D]
          return hc_gate_mix(xn, gate, self.hc_count)
  
@@ -536,7 +540,7 @@
      def mix(
          self, hidden_states: torch.Tensor
      ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-@@ -248,6 +315,9 @@
+@@ -288,6 +356,9 @@
              self.config.rms_norm_eps,
              self.hc_count,
          )
@@ -546,7 +550,7 @@
  
          lowrank, injection = self._down_and_inject(xn)
          block_input = self._up_gate_mix(lowrank, xn)
-@@ -275,6 +345,9 @@
+@@ -315,6 +386,9 @@
              self.config.rms_norm_eps,
              self.hc_count,
          )
@@ -556,8 +560,9 @@
  
          lowrank, injection = self._down_and_inject(xn)
          block_input = self._up_gate_mix(lowrank, xn)
---- o/vllm/models/qwen4_exp/nvidia/model.py	2026-12-06 03:44:39.870073143 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/model.py	2026-12-06 03:45:00.201091797 +0200
+diff -ruN a/vllm/models/qwen4_exp/nvidia/model.py b/vllm/models/qwen4_exp/nvidia/model.py
+--- a/vllm/models/qwen4_exp/nvidia/model.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/model.py	2026-12-11 14:36:26.091245953 +0200
 @@ -5,6 +5,8 @@
  from collections.abc import Iterable
  from itertools import islice
@@ -567,7 +572,7 @@
  import torch
  from torch import nn
  from transformers import Qwen4ExpConfig, Qwen4ExpTextConfig
-@@ -98,6 +100,10 @@
+@@ -99,6 +101,10 @@
  from .ops.cute_dsl.hc_down_silu import request_hc_down_silu_warmup
  from .ple_layer import Qwen4ExpPLELayer
  from .qsa import Qwen4ExpQSAAttention
@@ -576,9 +581,9 @@
 +from .ops.moe_route import MAX_M as MOE_DECODE_MAX_M
 +from .cpu_vision import CpuVisionTower, cpu_vision_enabled
  
- # Transformers v5.18 renamed `qwen_sparse_attention` to `indexed_attention`
- # TODO: Delete qwen_... once Transformers 5.18.0 is the minimum required version.
-@@ -206,6 +212,17 @@
+ 
+ def without_modelopt_fp4(
+@@ -203,6 +209,17 @@
              self.experts.moe_config.skip_final_all_reduce = False
          config = vllm_config.model_config.hf_text_config
          self.n_shared_experts = int(config.shared_expert_intermediate_size > 0)
@@ -596,7 +601,7 @@
  
      def _run_shared_expert_outside_moe(self, vllm_config: VllmConfig) -> bool:
          # TP1 only: at larger TP the MoE runner all-reduces the routed and
-@@ -216,13 +233,25 @@
+@@ -213,13 +230,25 @@
              and not self.is_sequence_parallel
              and vllm_config.parallel_config.data_parallel_size == 1
              # One event pair; the MoE runner keeps one per DBO ubatch.
@@ -623,7 +628,7 @@
      def _ungated_shared_expert(
          self, x: torch.Tensor
      ) -> tuple[torch.Tensor, torch.Tensor]:
-@@ -254,7 +283,13 @@
+@@ -252,7 +281,13 @@
                  output_ready.record(stream)
          else:
              shared, shared_gate = self._ungated_shared_expert(hidden_states)
@@ -638,7 +643,7 @@
          if stream is not None:
              output_ready.wait(main)
          return GatedSharedMoEOutput(routed, shared, shared_gate)
-@@ -528,6 +563,12 @@
+@@ -526,6 +561,12 @@
              self.embed_tokens = VocabParallelEmbedding(
                  self.vocab_size, config.hidden_size
              )
@@ -651,7 +656,7 @@
          else:
              self.embed_tokens = PPMissingLayer()
  
-@@ -754,8 +795,13 @@
+@@ -752,8 +793,13 @@
              # Capture the pre-final-mixer multi-stream hidden state
              # [T, hc_count*H] for the MTP drafter (zero extra compute:
              # this tensor is needed by the final mixer regardless).
@@ -666,7 +671,7 @@
          return sample_hidden_states
  
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
-@@ -846,9 +892,11 @@
+@@ -844,6 +890,7 @@
          )
          self.lm_head: ParallelLMHead | PPMissingLayer
          if get_pp_group().is_last_rank:
@@ -674,11 +679,7 @@
              self.lm_head = ParallelLMHead(
                  config.vocab_size,
                  config.hidden_size,
-+                quant_config=self.quant_config,
-                 prefix=maybe_prefix(prefix, "lm_head"),
-             )
-         else:
-@@ -1113,13 +1161,22 @@
+@@ -1112,13 +1159,22 @@
              self._tokenizer = cached_tokenizer_from_config(vllm_config.model_config)
  
              with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -708,7 +709,7 @@
  
          self.use_deepstack = (
              not self.language_model_only
-@@ -1245,6 +1302,13 @@
+@@ -1244,6 +1300,13 @@
          return hidden_states
  
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
@@ -722,8 +723,9 @@
          mapper = self.hf_to_vllm_mapper | WeightsMapper(
              orig_to_new_substr={"mtp.": None},
              orig_to_new_prefix={"visual.": None} if self.language_model_only else {},
---- o/vllm/models/qwen4_exp/nvidia/model_state.py	2026-12-06 03:44:39.873073207 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/model_state.py	2026-12-06 03:44:40.033816651 +0200
+diff -ruN a/vllm/models/qwen4_exp/nvidia/model_state.py b/vllm/models/qwen4_exp/nvidia/model_state.py
+--- a/vllm/models/qwen4_exp/nvidia/model_state.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/model_state.py	2026-12-11 14:36:26.098246101 +0200
 @@ -155,5 +155,41 @@
          )
          return model_inputs
@@ -766,8 +768,9 @@
 +
  
  __all__ = ["Qwen4ExpModelState"]
---- o/vllm/models/qwen4_exp/nvidia/moe_decode.py	1970-01-01 02:00:00.000000000 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/moe_decode.py	2026-12-09 02:30:11.011551171 +0200
+diff -ruN a/vllm/models/qwen4_exp/nvidia/moe_decode.py b/vllm/models/qwen4_exp/nvidia/moe_decode.py
+--- a/vllm/models/qwen4_exp/nvidia/moe_decode.py	1970-01-01 02:00:00.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/moe_decode.py	2026-12-11 14:36:26.106767781 +0200
 @@ -0,0 +1,139 @@
 +# SPDX-License-Identifier: Apache-2.0
 +"""agx-ai: the routed experts of a decode step with the routing of ops/moe_route.py (Marlin experts, sm_80/sm_86).
@@ -908,8 +911,9 @@
 +    logger.info("QWEN4_MOE_ROUTE: %s: routing of %d/%d tokens as the runner's (weights within %.1e, router logits "
 +                "%s), experts within %.2e of fused_marlin_moe", prefix, n_same, MAX_M, werr, logits.dtype, err)
 +    return path
---- o/vllm/models/qwen4_exp/nvidia/mtp.py	2026-12-06 03:44:39.876073272 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/mtp.py	2026-12-06 03:44:40.033886113 +0200
+diff -ruN a/vllm/models/qwen4_exp/nvidia/mtp.py b/vllm/models/qwen4_exp/nvidia/mtp.py
+--- a/vllm/models/qwen4_exp/nvidia/mtp.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/mtp.py	2026-12-11 14:37:26.137361649 +0200
 @@ -51,6 +51,7 @@
  from vllm.sequence import IntermediateTensors
  
@@ -918,45 +922,8 @@
  from .hyperconnection import GatedResidual, HyperConnectionConfig
  from .low_latency_gemm import enable_qwen4_exp_low_latency_gemm
  from .model import (
-@@ -200,7 +201,10 @@
-         self.hidden_size = config.hidden_size
-         self.hc_count = config.hc_count
- 
--        self.embed_tokens = VocabParallelEmbedding(self.vocab_size, self.hidden_size)
-+        # agx-ai: the proposer shares the target's embedding (has_own_embed_tokens = False on Qwen4ExpMTP), so it is
-+        # only a placeholder on the meta device instead of a second 0.97 GiB BF16 copy on the GPU.
-+        with torch.device("meta"):
-+            self.embed_tokens = VocabParallelEmbedding(self.vocab_size, self.hidden_size)
-         draft_vllm_config = _make_draft_vllm_config(
-             vllm_config,
-             self.mtp_start_layer_idx,
-@@ -434,6 +438,10 @@
- 
- 
- class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts):
-+    # agx-ai: always share the target's embedding and lm_head (see the placeholders above).
-+    has_own_embed_tokens = False
-+    has_own_lm_head = False
-+
-     packed_modules_mapping = {
-         "qkv_proj": ["q_proj", "k_proj", "v_proj"],
-         "gate_up_proj": ["gate_proj", "up_proj"],
-@@ -461,13 +469,17 @@
-         if config.tie_word_embeddings:
-             self.lm_head = self.model.embed_tokens
-         else:
--            self.lm_head = ParallelLMHead(
--                config.vocab_size,
--                config.hidden_size,
--                prefix=maybe_prefix(prefix, "lm_head"),
--            )
-+            # agx-ai: replaced by the target's lm_head after loading (has_own_lm_head = False), so a placeholder.
-+            with torch.device("meta"):
-+                self.lm_head = ParallelLMHead(
-+                    config.vocab_size,
-+                    config.hidden_size,
-+                    prefix=maybe_prefix(prefix, "lm_head"),
-+                )
+@@ -469,6 +470,8 @@
+         self.lm_head: ParallelLMHead | None = None
  
          self.logits_processor = LogitsProcessor(config.vocab_size)
 +        # agx-ai: drafting from a subset of the vocabulary (QWEN4_DRAFT_VOCAB, draft_vocab.py), loaded with the weights.
@@ -964,25 +931,16 @@
          self.make_empty_intermediate_tensors = (
              self.model.make_empty_intermediate_tensors
          )
-@@ -498,12 +510,17 @@
+@@ -499,6 +502,8 @@
      def compute_logits(
          self, hidden_states: torch.Tensor, spec_step_idx: int = 0
      ) -> torch.Tensor | None:
 +        if self.draft_vocab_head is not None:
 +            return self.draft_vocab_head.logits(hidden_states)
-         return self.logits_processor(self.lm_head, hidden_states)
- 
-     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
-         def remap_weight_names():
-             for name, weight in weights:
-                 remapped_name = _remap_mtp_weight_name(name)
-+                # agx-ai: the shared embedding and lm_head are not loaded into the placeholders.
-+                if remapped_name is not None and remapped_name.startswith(("model.embed_tokens.", "lm_head.")):
-+                    continue
-                 if remapped_name is not None:
-                     yield remapped_name, weight
- 
-@@ -514,7 +531,13 @@
+         assert self.lm_head is not None, (
+             "lm_head must be shared from the target model before inference"
+         )
+@@ -520,7 +525,13 @@
              self,
              ignore_unexpected_suffixes=_QWEN4_EXP_IGNORED_MISSING_SUFFIXES.copy(),
          )
@@ -997,9 +955,10 @@
  
  
  __all__ = ["Qwen4ExpMTP", "Qwen4ExpMultiTokenPredictor"]
---- o/vllm/models/qwen4_exp/nvidia/ngram_embedding.py	2026-12-06 03:44:39.879866464 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/ngram_embedding.py	2026-12-06 03:44:40.033988968 +0200
-@@ -661,11 +661,15 @@
+diff -ruN a/vllm/models/qwen4_exp/nvidia/ngram_embedding.py b/vllm/models/qwen4_exp/nvidia/ngram_embedding.py
+--- a/vllm/models/qwen4_exp/nvidia/ngram_embedding.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/ngram_embedding.py	2026-12-11 14:36:26.121246588 +0200
+@@ -660,11 +660,15 @@
          embedding = self.ngram_embedding
          if not embedding.supports_prefetch:
              return
@@ -1016,8 +975,9 @@
          )
          embedding.start_prefetch(ngram_ids)
  
---- o/vllm/models/qwen4_exp/nvidia/ops/hc_small_m.py	1970-01-01 02:00:00.000000000 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/ops/hc_small_m.py	2026-12-09 02:30:11.015273125 +0200
+diff -ruN a/vllm/models/qwen4_exp/nvidia/ops/hc_small_m.py b/vllm/models/qwen4_exp/nvidia/ops/hc_small_m.py
+--- a/vllm/models/qwen4_exp/nvidia/ops/hc_small_m.py	1970-01-01 02:00:00.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/ops/hc_small_m.py	2026-12-11 14:36:26.129508218 +0200
 @@ -0,0 +1,134 @@
 +# SPDX-License-Identifier: Apache-2.0
 +"""agx-ai: the mixing projections of the hyper-connections for small batches (decode) on GPUs without the CuTe DSL
@@ -1153,8 +1113,9 @@
 +        RANK=rank, HIDDEN=hidden, BLOCK_H=block_h, BLOCK_K=block_k_up, num_warps=num_warps_up,
 +    )
 +    return out, inj
---- o/vllm/models/qwen4_exp/nvidia/ops/moe_route.py	1970-01-01 02:00:00.000000000 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/ops/moe_route.py	2026-12-09 02:30:11.015303032 +0200
+diff -ruN a/vllm/models/qwen4_exp/nvidia/ops/moe_route.py b/vllm/models/qwen4_exp/nvidia/ops/moe_route.py
+--- a/vllm/models/qwen4_exp/nvidia/ops/moe_route.py	1970-01-01 02:00:00.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/ops/moe_route.py	2026-12-11 14:36:26.136246906 +0200
 @@ -0,0 +1,135 @@
 +# SPDX-License-Identifier: Apache-2.0
 +"""agx-ai: the MoE routing of a decode step in one launch (sm_80/sm_86, Marlin experts).
@@ -1291,8 +1252,9 @@
 +        num_warps=num_warps,
 +    )
 +    return topk_w, topk_ids, sorted_ids, expert_ids, ntpp
---- o/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py	2026-12-07 06:11:17.739014179 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py	2026-12-07 06:11:50.436408634 +0200
+diff -ruN a/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py
+--- a/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py	2026-12-11 14:36:26.144247075 +0200
 @@ -14,6 +14,8 @@
  from vllm.utils.math_utils import round_up
  
@@ -1335,8 +1297,9 @@
      cooperative_supported = (
          logits.shape[0] <= 64
          and logits.stride(0) % 4 == 0
---- o/vllm/models/qwen4_exp/nvidia/ops/qsa_prefill_topk.py	1970-01-01 02:00:00.000000000 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/ops/qsa_prefill_topk.py	2026-12-07 06:11:39.005781246 +0200
+diff -ruN a/vllm/models/qwen4_exp/nvidia/ops/qsa_prefill_topk.py b/vllm/models/qwen4_exp/nvidia/ops/qsa_prefill_topk.py
+--- a/vllm/models/qwen4_exp/nvidia/ops/qsa_prefill_topk.py	1970-01-01 02:00:00.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/ops/qsa_prefill_topk.py	2026-12-11 14:36:26.152082942 +0200
 @@ -0,0 +1,229 @@
 +# SPDX-License-Identifier: Apache-2.0
 +"""agx-ai: the top-k of the QSA indexer's prefill logits in about two reads.
@@ -1567,8 +1530,9 @@
 +        logits, logits.stride(0), ends, hist, out, cand_key, cand_idx, K=k, BLOCK=_BLOCK, BINS=_BINS, CAP=_CAP,
 +        SHIFT=_SHIFT, num_warps=8,
 +    )
---- o/vllm/models/qwen4_exp/nvidia/rvii.py	1970-01-01 02:00:00.000000000 +0200
-+++ b/vllm/models/qwen4_exp/nvidia/rvii.py	2026-12-09 19:30:00.000000000 +0200
+diff -ruN a/vllm/models/qwen4_exp/nvidia/rvii.py b/vllm/models/qwen4_exp/nvidia/rvii.py
+--- a/vllm/models/qwen4_exp/nvidia/rvii.py	1970-01-01 02:00:00.000000000 +0200
++++ b/vllm/models/qwen4_exp/nvidia/rvii.py	2026-12-11 14:36:26.158940106 +0200
 @@ -0,0 +1,523 @@
 +# SPDX-License-Identifier: Apache-2.0
 +"""agx-ai: the routed experts of some layers of Qwen4-35B-A3B on a Radeon VII.
@@ -2093,8 +2057,9 @@
 +
 +
 +direct_register_custom_op(op_name="qwen4_rvii_moe", op_func=_moe, fake_impl=_moe_fake)
---- o/vllm/utils/torch_utils.py	2026-12-06 03:44:39.884073443 +0200
-+++ b/vllm/utils/torch_utils.py	2026-12-06 03:44:40.034233101 +0200
+diff -ruN a/vllm/utils/torch_utils.py b/vllm/utils/torch_utils.py
+--- a/vllm/utils/torch_utils.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/utils/torch_utils.py	2026-12-11 14:37:26.137623265 +0200
 @@ -2,10 +2,13 @@
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
  import array
@@ -2109,7 +2074,7 @@
  from collections.abc import Callable, Collection, Sequence
  from typing import TYPE_CHECKING, Any, TypeVar
  
-@@ -901,6 +904,40 @@
+@@ -904,6 +907,40 @@
      raise ValueError(f"Invalid type for tensors: {type(tensors)}")
  
  
@@ -2147,44 +2112,13 @@
 +    return out
 +
 +
- def get_accelerator_view_from_cpu_tensor(cpu_tensor: torch.Tensor) -> torch.Tensor:
-     """Get an accelerator view of a CPU tensor via Unified Virtual Addressing."""
-     from vllm.platforms import current_platform
---- o/vllm/v1/attention/backends/mamba_attn.py	2026-12-06 03:44:39.887928698 +0200
-+++ b/vllm/v1/attention/backends/mamba_attn.py	2026-12-06 03:44:40.034356856 +0200
-@@ -487,13 +487,22 @@
-         is_flush_d = None
-         replayssm_scratch = None
- 
--        state_indices_tensor = mamba_get_block_table_tensor(
--            common_attn_metadata.block_table_tensor,
--            common_attn_metadata.seq_lens,
--            self.kv_cache_spec,
--            self.vllm_config.cache_config.enable_prefix_caching,
--            self.num_speculative_blocks,
--        )
-+        # agx-ai: the state slots of the whole batch where the model state set
-+        # them (PLE short-conv with dbo_schedule offload-overlap, see
-+        # short_conv_attn.py).
-+        aligned_state_indices = getattr(self, "mamba_aligned_state_indices", None)
-+        if aligned_state_indices is not None:
-+            state_indices_tensor = aligned_state_indices[
-+                : common_attn_metadata.num_reqs
-+            ]
-+        else:
-+            state_indices_tensor = mamba_get_block_table_tensor(
-+                common_attn_metadata.block_table_tensor,
-+                common_attn_metadata.seq_lens,
-+                self.kv_cache_spec,
-+                self.vllm_config.cache_config.enable_prefix_caching,
-+                self.num_speculative_blocks,
-+            )
- 
-         if state_indices_tensor.dim() == 1:
-             state_indices_tensor = state_indices_tensor.unsqueeze(-1)
---- o/vllm/v1/attention/backends/short_conv_attn.py	2026-12-06 03:44:39.891102358 +0200
-+++ b/vllm/v1/attention/backends/short_conv_attn.py	2026-12-06 03:44:40.034456294 +0200
-@@ -179,6 +179,18 @@
+ def get_accelerator_view_from_cpu_tensor(
+     cpu_tensor: torch.Tensor,
+ ) -> torch.Tensor:
+diff -ruN a/vllm/v1/attention/backends/short_conv_attn.py b/vllm/v1/attention/backends/short_conv_attn.py
+--- a/vllm/v1/attention/backends/short_conv_attn.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/v1/attention/backends/short_conv_attn.py	2026-12-11 14:36:26.182247879 +0200
+@@ -173,6 +173,18 @@
          device: torch.device,
      ) -> None:
          super().__init__(kv_cache_spec, layer_names, vllm_config, device)
@@ -2203,7 +2137,7 @@
          self.num_spec = self.num_spec_tokens
          self.use_full_cuda_graph = (
              self.compilation_config.cudagraph_mode.has_full_cudagraphs()
-@@ -333,13 +345,17 @@
+@@ -327,13 +339,17 @@
          query_start_loc = m.query_start_loc
          query_start_loc_cpu = m.query_start_loc_cpu
          query_lens_cpu = torch.diff(query_start_loc_cpu)
@@ -2228,8 +2162,9 @@
  
          if query_start_loc.device.type == "cpu":
              spec_sequence_masks = spec_sequence_masks_cpu
---- o/vllm/v1/worker/gpu/dp_utils.py	2026-12-06 03:44:39.894811254 +0200
-+++ b/vllm/v1/worker/gpu/dp_utils.py	2026-12-06 03:44:40.034560051 +0200
+diff -ruN a/vllm/v1/worker/gpu/dp_utils.py b/vllm/v1/worker/gpu/dp_utils.py
+--- a/vllm/v1/worker/gpu/dp_utils.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/v1/worker/gpu/dp_utils.py	2026-12-11 14:36:26.190248048 +0200
 @@ -319,7 +319,8 @@
          if (
              allow_ubatching
@@ -2240,9 +2175,10 @@
              and check_ubatch_thresholds(
                  parallel_config, num_tokens, uniform_decode=uniform_decode
              )
---- o/vllm/v1/worker/gpu/mm/encoder_runner.py	2026-12-06 03:44:39.908281307 +0200
-+++ b/vllm/v1/worker/gpu/mm/encoder_runner.py	2026-12-06 03:45:00.201193490 +0200
-@@ -168,8 +168,13 @@
+diff -ruN a/vllm/v1/worker/gpu/mm/encoder_runner.py b/vllm/v1/worker/gpu/mm/encoder_runner.py
+--- a/vllm/v1/worker/gpu/mm/encoder_runner.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/v1/worker/gpu/mm/encoder_runner.py	2026-12-11 14:36:26.197248196 +0200
+@@ -189,8 +189,13 @@
          # batches as possible. The returned outputs are restored to input order.
          order = sorted(range(len(mm_kwargs)), key=lambda i: mm_kwargs[i][0])
          encoder_outputs: list[torch.Tensor] = []
@@ -2257,9 +2193,10 @@
          ):
              cg_manager = self.cudagraph_manager
              cudagraph_output = (
---- o/vllm/v1/worker/gpu/model_runner.py	2026-12-03 14:37:02.000000000 +0200
-+++ b/vllm/v1/worker/gpu/model_runner.py	2026-12-06 14:19:43.217418403 +0200
-@@ -1699,6 +1699,28 @@
+diff -ruN a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+--- a/vllm/v1/worker/gpu/model_runner.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/v1/worker/gpu/model_runner.py	2026-12-11 14:37:53.088507184 +0200
+@@ -1704,6 +1704,28 @@
              input_batch = self.pcp_manager.partition_batch(input_batch, batch_desc)
          return input_batch
  
@@ -2288,20 +2225,23 @@
      def prepare_attn(
          self, input_batch: InputBatch
      ) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
-@@ -1943,7 +1965,9 @@
+@@ -1954,7 +1976,11 @@
              num_active_loras=num_active_loras,
              parallel_config=self.parallel_config,
              allow_ubatching=(
 -                self.ubatch_runner is not None and not skip_attn_for_dummy_run
 +                self.ubatch_runner is not None
 +                and not skip_attn_for_dummy_run
++                # agx-ai: the checkpoints' rows and offsets are those of the whole batch.
++                and not scheduler_output.mamba_prefill_checkpoints
 +                and (dummy_run or not self._has_last_prefill_chunk(scheduler_output))
              ),
              uniform_decode=uniform_tok_count == self.decode_query_len,
              allow_skip_drafts=scheduler_output.skip_drafts,
---- o/vllm/v1/worker/gpu/model_states/mamba_hybrid.py	2026-12-07 06:11:17.729975491 +0200
-+++ b/vllm/v1/worker/gpu/model_states/mamba_hybrid.py	2026-12-07 06:11:17.873246458 +0200
-@@ -238,7 +238,16 @@
+diff -ruN a/vllm/v1/worker/gpu/model_states/mamba_hybrid.py b/vllm/v1/worker/gpu/model_states/mamba_hybrid.py
+--- a/vllm/v1/worker/gpu/model_states/mamba_hybrid.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/v1/worker/gpu/model_states/mamba_hybrid.py	2026-12-11 14:37:26.138032561 +0200
+@@ -255,7 +255,16 @@
          ubatch_idx: int = 0,
          model_specific_attn_metadata: ModelSpecificAttnMetadata | None = None,
      ) -> dict[str, Any]:
@@ -2319,7 +2259,19 @@
          assert model_specific_attn_metadata is None
          if cudagraph_mode == CUDAGraphMode.FULL:
              num_reqs = input_batch.num_reqs_after_padding
-@@ -306,13 +315,19 @@
+@@ -290,7 +299,10 @@
+         num_decode_draft_tokens_cpu = None
+         if not for_capture and self.num_speculative_tokens > 0:
+             accepted_batch = self._mamba_num_accepted_tokens_batch
+-            if accepted_batch is None:
++            # agx-ai: the buffer holds one batch, so a microbatch gets its own
++            # tensor: the metadata of all microbatches is built before the first
++            # one runs, and the next one would overwrite its counts.
++            if accepted_batch is None or full_batch is not input_batch:
+                 num_accepted_tokens = self.num_accepted_tokens_gpu.new_ones(num_reqs)
+             else:
+                 num_accepted_tokens = accepted_batch[:num_reqs]
+@@ -325,18 +337,24 @@
              aligned_index_builders = []
              for group_idx, group_id in enumerate(ctx.mamba_group_ids):
                  for group in attn_groups[group_id]:
@@ -2339,10 +2291,16 @@
 -                )
 +                    full_batch.seq_lens, req_start + num_reqs
 +                )[:, req_start:]
+                 assert ctx.aligned_state_indices is not None
                  for group_idx, builder in aligned_index_builders:
-                     builder.mamba_aligned_state_indices = all_group_indices[group_idx]
- 
-@@ -339,6 +354,7 @@
+                     aligned = all_group_indices[group_idx]
+                     builder.mamba_aligned_state_indices = aligned
+-                    if isinstance(builder, Mamba2AttentionMetadataBuilder):
++                    if full_batch is input_batch and isinstance(builder, Mamba2AttentionMetadataBuilder):
+                         graph_size = builder.decode_cudagraph_max_bs
+                         accepted = self._mamba_num_accepted_tokens_batch
+                         builder.bind_mrv2_graph_inputs(
+@@ -368,6 +386,7 @@
              model_specific_attn_metadata=mamba_attn_metadata,
              for_cudagraph_capture=for_capture,
              rswa_prefix_lens=input_batch.prompt_lens,
@@ -2350,8 +2308,9 @@
          )
          if self._use_replayssm_trackers:
              self._replayssm_query_start_loc = None
---- o/vllm/v1/worker/gpu/ubatch_utils.py	2026-12-06 03:44:39.901297879 +0200
-+++ b/vllm/v1/worker/gpu/ubatch_utils.py	2026-12-06 03:52:07.287407044 +0200
+diff -ruN a/vllm/v1/worker/gpu/ubatch_utils.py b/vllm/v1/worker/gpu/ubatch_utils.py
+--- a/vllm/v1/worker/gpu/ubatch_utils.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/v1/worker/gpu/ubatch_utils.py	2026-12-11 14:36:26.222248725 +0200
 @@ -202,6 +202,13 @@
              req_start:req_stop
          ],
@@ -2426,9 +2385,10 @@
      """
      parallel_config = vllm_config.parallel_config
      if not parallel_config.use_ubatching:
---- o/vllm/v1/worker/gpu_worker.py	2026-12-06 03:44:39.904073871 +0200
-+++ b/vllm/v1/worker/gpu_worker.py	2026-12-06 03:44:40.034883525 +0200
-@@ -619,7 +619,11 @@
+diff -ruN a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
+--- a/vllm/v1/worker/gpu_worker.py	2026-12-11 07:54:23.000000000 +0200
++++ b/vllm/v1/worker/gpu_worker.py	2026-12-11 14:36:26.231248915 +0200
+@@ -600,7 +600,11 @@
          # DSpark target and draft CUDA graphs retain workspace views concurrently.
          pc = self.vllm_config.parallel_config
          # all-reduce-overlap runs both microbatches on one stream: one workspace set.

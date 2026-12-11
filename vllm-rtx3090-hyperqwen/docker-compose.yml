@@ -9,7 +9,7 @@
 # clients work with all of them.
 
 x-hyperqwen: &hyperqwen
-  # HyperQwen's image of its commit 3d6c954 (2026-11-10, vLLM 0.33.0) with the vision tower outside the RTX 3090: the
+  # HyperQwen's image of its commit a174374 (2026-12-11, vLLM 0.34.0) with the vision tower outside the RTX 3090: the
   # image of this directory, built by ../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml. See README.md.
   image: ghcr.io/agenttix/agx-ai/vllm-hyperqwen:latest
   volumes:
@@ -93,7 +93,7 @@ services:
       - /bin/sh
       - -c
       - >-
-        sed -i '/untested on this backend; refusing. Use PTH_FA=0 for a CPU KV tier./{n;s/exit 1 ;;/;;/}'
+        sed -i '/untested on this backend; refusing. Use PTH_FA=0 for a CPU KV tier./{n;s/exit 1/:/}'
         single-user/start_qwen.sh
         && VLLM_API_KEY="$$LLAMA_API_KEY" exec bash docker/entrypoint.sh single
     ports:

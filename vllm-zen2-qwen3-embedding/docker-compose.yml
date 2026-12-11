@@ -4,10 +4,10 @@
 # work with both.
 services:
   vllm:
-    # The CPU build of vLLM, unchanged: the same nightly build (0.33.0rc1.dev320) as ../vllm-zen2-embeddinggemma2.
+    # The CPU build of vLLM, unchanged: the same version as ../vllm-zen2-embeddinggemma2.
     # v0.32.0 was as fast for Qwen3-Embedding-0.6B (its causal attention is not affected by the bug of README.md there).
     # No GPUs: with them (and libcuda), Triton would select its CUDA driver instead of the CPU one.
-    image: vllm/vllm-openai-cpu:nightly-335dd77b09161c5d63139b4e7ae51bb9928305b1
+    image: vllm/vllm-openai-cpu:v0.35.0-x86_64
     container_name: vllm-zen2-qwen3-embedding
     entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
     env_file:

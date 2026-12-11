@@ -6,23 +6,14 @@ the RTX 3090 (sm_86, 24 GB) of agx-z2e, on the same port as [`../llama-cpp-rtx30
 layers run three times per token with shared weights; the checkpoint has NVFP4 experts (MXFP8 in the last 4 layers),
 everything else BF16, and a DSpark block drafter (`mtp.safetensors`).
 
-vLLM supports the model since [vllm-project/vllm#69028](https://github.com/vllm-project/vllm/pull/69028) (merged
-2026-11-21, first in the nightly `647a768` of 2026-11-22), but only for Hopper, Blackwell and DGX Spark: its
-quantization config requires SM90. The [`Dockerfile`](Dockerfile) applies [`inkling-sm86.patch`](inkling-sm86.patch)
-to that nightly:
+vLLM supports the model since [vllm-project/vllm#69028](https://github.com/vllm-project/vllm/pull/69028), and since
+v0.35.0 (2026-12-08) also on Ampere, with the fallbacks that this directory's patch added to the nightly `647a768` before
+([vLLM v0.35.0](#vllm-v0350-2026-12-11)). The [`Dockerfile`](Dockerfile) applies [`inkling-sm86.patch`](inkling-sm86.patch)
+to v0.35.0, which is down to one change:
 
-- The minimum capability of the inkling2 quantization config is 80 instead of 90.
-- Below SM90, the model takes the fallbacks that upstream has for SM12x (consumer Blackwell), which need no Hopper
-  features: Triton short convolution and AttnRes instead of the inkling2 CUDA kernels (the wheel builds them for
-  9.0a/10.0f/10.3f only, so on sm_86 the ops exist but have no kernel image), no TMA in the k-group linear kernels,
-  SM12x's shared-memory limits (~99 KiB per block, as on sm_86), and FlashAttention 2 for the vision tower. The routed
-  experts stay on the Hopper path (Humming: NVFP4/MXFP8 weights with BF16 activations), as the SM12x experts use
-  native FP4 MMA.
-- Below SM90, Triton's programmatic dependent launch is disabled (`gdc_wait` and `gdc_launch_dependents` compile to
-  nothing, `launch_pdl` is dropped): ptxas rejects the `griddepcontrol` PTX for sm_86.
 - Below SM90, the bf16 projections with at most 16 rows (decoding) take the Triton low-M kernels of SM12x
   (`ll_gemm_sm120.py`) instead of cuBLAS: on the RTX 3090, they read the weights at 790-840 GB/s, cuBLAS at 620-800
-  GB/s ([below](#kernels-and-int8-weights-2026-11-22)).
+  GB/s ([below](#kernels-and-int8-weights-2026-11-22)). Without programmatic dependent launch, which sm_86 does not have.
 
 It then applies [`inkling-cpu-vision.patch`](inkling-cpu-vision.patch), which runs the vision encoder on the CPU with
 `INKLING2_VISION_DEVICE=cpu` ([below](#cpu-vision-encoder-2026-11-22)), and
@@ -34,7 +25,7 @@ case):
   ([below](#kernels-and-int8-weights-2026-11-22)),
 - `inkling2_cpu_expert_layers`: the routed experts of these layers in RAM ([below](#experts-in-ram-2026-11-22)).
 
-Other GPUs take the same paths as upstream unless these options are set. [`../vllm/v0.34.patch`](../vllm/v0.34.patch)
+Other GPUs take the same paths as upstream unless these options are set. [`../vllm/v0.35.patch`](../vllm/v0.35.patch)
 is not applied: none of its fixes concern this model. Built by
 [`../.github/workflows/deploy-docker-vllm-inkling.yml`](../.github/workflows/deploy-docker-vllm-inkling.yml);
 locally: `docker build -t ghcr.io/agenttix/agx-ai/vllm-inkling:latest .`. The configuration is selected in
@@ -187,6 +178,29 @@ twice `max-model-len` tokens).
 The first version (BF16 weights, cuBLAS): the default configuration with 49152 tokens generated 95.4 t/s (chat 94.3,
 edits 89.7 t/s, a 43071-token prompt in 11.7 s), the drafter one with 16384 tokens 116.2 t/s in chat and 295.2 t/s in
 edits (acceptance 80 %); both peaked at ~21.7 GiB.
+
+## vLLM v0.35.0 (2026-12-11)
+
+From the nightly `0.34.0rc1.dev1133+g647a76866` to the release. Upstream now has the minimum capability of 80, the portable
+kernels, the shared-memory limits and launches without PDL below SM90, so most of `inkling-sm86.patch` was dropped. Quick
+comparison, back to back:
+
+| Configuration | Version | Chat | Code context of 32k | Edits | Prompt of 32k | Image | Peak VRAM |
+|---|---|---|---|---|---|---|---|
+| 98k | nightly | 130.0 | 110.1 | | 4101 | 4.02 s | 21726-21746 MiB |
+| | v0.35.0 | 129.9 | 110.1-110.2 | | 4100-4102 | 3.95-3.98 s | 21726-21746 MiB |
+| 57k, DSpark | nightly | 162.9 | 214.1 | 335.6 | 4057 | | 21710 MiB |
+| | v0.35.0 | 162.8 | 214.0 | 335.1 | 4055 | | 21710 MiB |
+| 131k | nightly | 96.9 | 85.4 | | 2718 | | 21726 MiB |
+| | v0.35.0 | 96.9 | 85.4 | | 2719 | | 21726 MiB |
+| 262k | nightly | 48.5 | 45.5 | | 1169 | | 21506 MiB |
+| | v0.35.0 | 48.5 | 45.5 | | 1169 | | 21506 MiB |
+
+The output is bit-identical (retrieval: the same 44 answers, KLD 0.0 in all four configurations). The first long prompt and
+image after the update were slower (3404 t/s, 8.8 s), as their kernels were compiled then.
+
+New in v0.35.0 and not tried: an FP8 KV cache on sm_8x (`kv-cache-dtype: fp8`, converted in software), which could hold up to
+twice the context, or the same with fewer experts in RAM.
 
 ## Commands
 

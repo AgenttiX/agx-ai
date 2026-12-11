@@ -7,7 +7,7 @@ llama.cpp, which is half as fast on this CPU; run only one of the two.
 
 | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | Single text | Notes |
 |---|---|---|---|---|---|---|---|
-| EmbeddingGemma 2 (Google's BF16 checkpoint run in FP32), up to 64 sequences per step, 31 pinned threads | 8192 | none | 5.9-6.4 GiB | 4260-4700 t/s | 4650-5000 t/s | 0.18 s (500 tokens), 0.07 s (100 tokens) | 2 times faster than llama.cpp (2200-2300 t/s); needs a vLLM newer than v0.32.0 (see below) |
+| EmbeddingGemma 2 (Google's BF16 checkpoint run in FP32), up to 64 sequences per step, 31 pinned threads | 8192 | none | 5.9-6.4 GiB | 4260-4700 t/s | 4650-5000 t/s | 0.18 s (500 tokens), 0.07 s (100 tokens) | 2 times faster than llama.cpp (2200-2300 t/s); needs vLLM v0.34.0 or newer (see below) |
 
 ## Hardware and software
 
@@ -19,7 +19,7 @@ llama.cpp, which is half as fast on this CPU; run only one of the two.
 | RAM | 128 GB DDR4-2666 (8 x 16 GB Kingston 9965745-002.A00G unbuffered DIMMs, ECC), 125.6 GiB visible to the OS |
 | NPU | none |
 | GPUs (not used) | NVIDIA GeForce RTX 3090 (Ampere, 24 GB GDDR6X), AMD Radeon VII (Vega 20, GCN 5, 16 GB HBM2), NVIDIA GeForce GTX TITAN (Kepler, 6 GB GDDR5, unused) |
-| vLLM | `vllm/vllm-openai-cpu:nightly-335dd77b09161c5d63139b4e7ae51bb9928305b1` (0.33.0rc1.dev320), unchanged |
+| vLLM | `vllm/vllm-openai-cpu:v0.35.0-x86_64`, unchanged (until 2026-12-11 a nightly, 0.33.0rc1.dev320, whose tag Docker Hub has deleted) |
 
 ## Usage
 
@@ -33,7 +33,7 @@ docker compose up -d
 
   ```sh
   docker run --rm -v /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub --entrypoint hf \
-      vllm/vllm-openai-cpu:nightly-335dd77b09161c5d63139b4e7ae51bb9928305b1 download google/embeddinggemma-2
+      vllm/vllm-openai-cpu:v0.35.0-x86_64 download google/embeddinggemma-2
   ```
 
   The server starts in ~50 s.
@@ -46,7 +46,7 @@ docker compose up -d
   e.g. `task: search result | query: {query}` for queries and `title: none | text: {document}` for documents.
 - The vision and audio encoders are disabled (`limit-mm-per-prompt`), so only text is supported.
 
-## v0.32.0 gives wrong embeddings on the CPU
+## v0.32.0 and v0.33.0 give wrong embeddings on the CPU
 
 vLLM v0.32.0 (`vllm/vllm-openai-cpu:v0.32.0`), the first release that supports EmbeddingGemma 2, ran fine and fast
 (3400-3500 t/s for 500-token texts), but its embeddings had a cosine similarity of only 0.77-0.91 with those of
@@ -59,11 +59,24 @@ wrapper, which sets `causal = False` itself. `attention-backend: CPU_ATTN` and `
 results. vLLM's model code also logs that it forces `TRITON_ATTN`, but on the CPU the result was the same.
 
 This was fixed upstream by [vllm-project/vllm#63738](https://github.com/vllm-project/vllm/pull/63738) on 2026-10-27,
-so this configuration uses an unchanged nightly image of vLLM's main branch from 2026-10-30 instead of patching
+so this configuration used an unchanged nightly image of vLLM's main branch from 2026-10-30 instead of patching
 v0.32.0. With it, the embeddings match sentence-transformers with a cosine similarity of 1.00000 (six texts of
-16-1500 tokens, including ones longer than the 512-token sliding window), and it is also 25-45 % faster. Switch to
-v0.33.0 once it is released.
+16-1500 tokens, including ones longer than the 512-token sliding window), and it is also 25-45 % faster.
+
+**v0.33.0 (2026-11-02) does not have the fix**: cosine similarities of 0.80-0.93 (8 texts of 7-3000 tokens, 2026-12-11). v0.34.0
+and v0.35.0 match sentence-transformers with 1.00000. After each update, compare the embeddings, not only the speed.
 The two runs labeled "zen2 vLLM 0.32.0" in `../benchmark/results/agx-z2e-kubuntu.jsonl` are of the broken version.
+
+## vLLM v0.35.0 (2026-12-11)
+
+The old nightly could no longer be downloaded, so v0.35.0 was compared with v0.34.0, alternating, two starts each (the RAM now
+at DDR4-3466, so the numbers are higher than those below):
+
+| Version | 500-token texts | 100-token texts | RAM | Embeddings |
+|---|---|---|---|---|
+| v0.33.0 | 5510-5516 t/s | 5751-5780 t/s | 6.5 GiB | wrong (causal attention) |
+| v0.34.0 | 4853-4965 t/s | 5569-5596 t/s | | correct |
+| **v0.35.0** | 4885-4977 t/s | 5511-5696 t/s | 6.2 GiB | correct |
 
 ## Performance
 
@@ -142,7 +155,7 @@ docker compose down
 cd ../benchmark
 # A variant of config.yaml (without the comments) and environment variables:
 GPUS=none DOCKER_ARGS="-e VLLM_CPU_KVCACHE_SPACE=1" uv run -m agx_ai.benchmark.vllm.test_server \
-    vllm/vllm-openai-cpu:nightly-335dd77b09161c5d63139b4e7ae51bb9928305b1 /tmp/config-variant.yaml ../llama-cpp/llama-cpp.env
+    vllm/vllm-openai-cpu:v0.35.0-x86_64 /tmp/config-variant.yaml ../llama-cpp/llama-cpp.env
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file ../llama-cpp/llama-cpp.env --tests embedding \
     --embed-texts 64 --embed-tokens 500 --server-config /tmp/config-variant.yaml --label "..."
 docker rm -f vllm-test

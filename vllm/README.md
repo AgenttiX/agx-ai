@@ -29,7 +29,9 @@ run on Pascal.
   - launch parameters of the Triton attention for Gemma 4's prompts on sm_86 (RTX 3090, RTX A4000): +40 % prompt processing
     for 31B at 36.5k tokens,
   - an engine that sleeps again while it waits for the GPU (2026-12-11): v0.35.0 keeps a CPU core busy, as PyTorch
-    2.14.0 ignores `torch.Event(blocking=True)` on CUDA. Measured on the MX150, not yet on the RTX 3090. **Already known
+    2.14.0 ignores `torch.Event(blocking=True)` on CUDA. Measured on the MX150
+    ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)) and the RTX 3090 (Qwen3.8-27B: 14 instead of 101 % of a
+    core while generating, the same speed). **Already known
     upstream:** [PyTorch #189017](https://github.com/pytorch/pytorch/pull/189017) fixes it in PyTorch 2.16 (not released yet), and
     [vLLM #70886](https://github.com/vllm-project/vllm/pull/70886) (open) describes it, but fixes it only for the Jetson Thor. Drop this
     part once vLLM uses PyTorch 2.16. Report: [`CUDA_BUSY_WAIT_2026-12-11.md`](CUDA_BUSY_WAIT_2026-12-11.md).

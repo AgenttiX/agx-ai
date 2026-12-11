@@ -22,13 +22,14 @@ Files:
 - [`docker-compose.yml`](docker-compose.yml): port 9931 and the model name `Qwen/Qwen4-35B-A3B`, the same as
   [`../llama-cpp-rtx3090`](../llama-cpp-rtx3090) (stop that one and the other servers of the RTX 3090 first), and
   the service `rvii-vision` for images and videos (the vision tower on the Radeon VII),
-- [`Dockerfile`](Dockerfile) and [`qwen4.patch`](qwen4.patch): `vllm/vllm-openai:qwen4` (vLLM commit f247de72b,
-  CUDA 13.2, pinned by digest) with the fixes below and [`draft_vocab.txt`](draft_vocab.txt) (the token ids that the
+- [`Dockerfile`](Dockerfile) and [`qwen4.patch`](qwen4.patch): vLLM's nightly image of 2026-12-11 (commit b94097132,
+  CUDA 13.2, pinned by digest; `vllm/vllm-openai:qwen4` until then, see
+  [The nightly of 2026-12-11](#the-nightly-of-2026-12-11)) with the fixes below and [`draft_vocab.txt`](draft_vocab.txt) (the token ids that the
   MTP drafter drafts from, [Decode kernels](#decode-kernels-2026-12-09); the build context is the root of the
   repository), built by
   [`../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml)
   as `ghcr.io/agenttix/agx-ai/vllm-qwen4`.
-  The generic image of [`../vllm`](../vllm) is based on vLLM v0.33.0, which has no Qwen4 support.
+  Not the generic image of [`../vllm`](../vllm): the Qwen4 implementation of v0.35.0 is older than that of both.
 
 This is the default configuration of agx-z2e for `uv run agx-ai start` (from the root of the repository), which pulls
 the images, stops the other configurations of the RTX 3090 and the Radeon VII and starts this one. By hand:
@@ -64,15 +65,16 @@ config). Its QSA KV cache is BF16 or FP8 (on sm_86, FP8 is stored as bytes and c
 
 ### qwen4.patch
 
-Problems of the `qwen4` image on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` and a few files of vLLM:
+Problems of vLLM on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` and a few files of vLLM. The nightly of 2026-12-11
+does items 1, 3 and the PLE table of item 5 by itself, so they are no longer in the patch:
 
-1. The MTP drafter allocated its own BF16 token embedding and lm_head (2 x 0.95 GiB) instead of sharing the
+1. (Upstream now) The MTP drafter allocated its own BF16 token embedding and lm_head (2 x 0.95 GiB) instead of sharing the
    target's: vLLM shares them only if the drafter has none of its own, and `in_single_pp_stage()` made it create
    them. Out of memory at load. The patch creates them on the `meta` device, declares `has_own_embed_tokens` and
    `has_own_lm_head` false, and skips them in `load_weights`.
 2. `--offload-backend uva --cpu-offload-params embed_tokens` did nothing: the UVA offloader wraps only the modules
    of `make_layers`. The patch wraps the token embedding too (`get_offloader().wrap_modules`), -0.95 GiB of VRAM.
-3. The lm_head ignored the checkpoint's quantization config, so an int8 lm_head did not load. The patch passes
+3. (Upstream now) The lm_head ignored the checkpoint's quantization config, so an int8 lm_head did not load. The patch passes
    `quant_config` to it.
 4. The same for the mixing projections of the hyper-connections (`hyperconnection.py`, 0.64 GB in BF16, built with
    `quant_config=None`): the patch passes the checkpoint's config unless it lists the down projection as ignored
@@ -81,7 +83,7 @@ Problems of the `qwen4` image on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` 
    quantized, takes the Linear modules' GEMM instead of the fused kernels (sm_90 and sm_100 only, which need the BF16
    weight), skips the BF16 originals that stay in the linked shards of the checkpoint view, and lets
    `MergedColumnParallelLinear` pad a quantized layer (`linear.py`).
-5. The PLE table (41.9 GB, `pin_memory=True`) took 64 GiB of RAM: PyTorch's caching host allocator rounds up to the
+5. (Upstream now for the PLE table; the patch does it for the UVA-offloaded weights) The PLE table (41.9 GB, `pin_memory=True`) took 64 GiB of RAM: PyTorch's caching host allocator rounds up to the
    next power of two. The patch pins memory of exactly its size (`empty_pinned` of
    [`../vllm/v0.34.patch`](../vllm/v0.34.patch), also for the UVA-offloaded weights): the container takes ~45 GB
    instead of ~67 GiB.
@@ -891,14 +893,68 @@ Nothing to optimize on the CPU here: at most ~1-5 % of a request, and the only l
 prefill, ~90 ms) is a returning conversation without new tokens. The CPU kernels of Qwen4 are those of
 [`../vllm-t480`](../vllm-t480/README.md) and [`../vllm-frame`](../vllm-frame/README.md), not measured here.
 
+## The nightly of 2026-12-11
+
+The image moved from the special tag `vllm/vllm-openai:qwen4` (2026-12-04, commit f247de72b, not updated since) to vLLM's
+nightly `0.35.0rc1.dev807+gb94097132`. **Not to v0.35.0:** the release was branched before the rest of the Qwen4 work, so its
+`qwen4_exp` is *older* than that of the special image (no fused shared expert output `GatedSharedMoEOutput`, no compressed
+top-k blocks, no `topk_positions_buffer`). The nightly has all of it. The next release after v0.35.0 should do.
+
+The patch was ported with a three-way merge of each file. What a clean merge did not show:
+
+- The nightly keeps the accepted-token counts of the Gated DeltaNet state in one buffer for the whole batch. The metadata of
+  both micro-batches is built before the first one runs, so the second one would have overwritten the counts of the first:
+  with a request that generates next to a prompt in micro-batches, its state would have been rolled back by the wrong number
+  of tokens. Micro-batches get their own tensor (`mamba_hybrid.py`).
+- The scheduler now sends the rows and offsets of the state checkpoints for the whole batch, so steps with checkpoints run
+  without micro-batches (`model_runner.py`).
+- A new kernel choice for sm_8x reads the BF16 weight of the mixing projections, which the int8 checkpoint of
+  `config-qwen4-35b-a3b-262k.yaml` does not have: it did not start.
+- Upstream has Triton and CuTe DSL kernels for the hyper-connections on sm_8x now (`hc_down_silu_triton`,
+  `hc_up_gate_mix_small_m`). For 1-16 tokens, `ops/hc_small_m.py` of the patch still comes first; they take 17-64 tokens.
+  Whether they are as fast for 1-16 tokens (the patch could then drop its own) is not measured.
+
+Quick comparison (one start per image, back to back; one request each, so ±5-10 % with the drafts accepted):
+
+| Configuration | Image | Chat | Code context of 32k | Edits | Prompt of 32k | Peak VRAM of the server |
+|---|---|---|---|---|---|---|
+| 1M (default) | `qwen4` | 223.7 | 222.7 | 344.6 | 7561 | 21204 MiB |
+| | nightly | 231.2 | 212.8 | 349.0 | 7349 | 21206 MiB |
+| 129k | `qwen4` | 272.3 | 316.2 | 418.4 | 7753 | 21294 MiB |
+| | nightly | 277.3 | 277.9 | 417.9 | 7941 | 21274 MiB |
+| 262k, Radeon VII | `qwen4` | 241.9 | 278.4 | 378.0 | 7743 | 21290 MiB |
+| | nightly | 250.4 | 266.1 | 379.0 | 7859 | 21268 MiB |
+| 262k, RAM | `qwen4` | 185.6 | 203.2 | 264.0 | 5395 | 21424 MiB |
+| | nightly | 170.2 | 172.5 | 263.6 | 5368 | 21424 MiB |
+
+The slower code context was the text: the benchmark's fixed seed gives one sample per image, whose drafts were accepted less
+often. With 60 sampled answers per image (10 seeds, up to 256 tokens, mean ± standard error), both are the same:
+
+| Configuration, test | Image | Generation | Tokens per step | Time per step |
+|---|---|---|---|---|
+| 129k, chat | `qwen4` | 276.2 ± 6.2 t/s | 2.53 ± 0.06 | 9.12 ms |
+| | nightly | 276.7 ± 6.3 t/s | 2.53 ± 0.06 | 9.10 ms |
+| 129k, code context of ~30k | `qwen4` | 277.3 ± 2.6 t/s | 2.70 ± 0.03 | 9.70 ms |
+| | nightly | 273.7 ± 2.8 t/s | 2.68 ± 0.03 | 9.74 ms |
+| 1M, chat | `qwen4` | 228.7 ± 5.3 t/s | 2.54 ± 0.06 | 11.07 ms |
+| | nightly | 224.9 ± 5.1 t/s | 2.50 ± 0.06 | 11.04 ms |
+| 1M, code context of ~30k | `qwen4` | 227.8 ± 2.2 t/s | 2.66 ± 0.03 | 11.62 ms |
+| | nightly | 230.4 ± 1.9 t/s | 2.68 ± 0.02 | 11.58 ms |
+
+The KV caches hold the same tokens as before. Retrieval at 8k tokens: 37/44, 38/44, 37/44 and 38/44 correct answers (before:
+37, 38, 38 and 39), mean KLD 0.019-0.033 against the old image (the noise floor of this model was 0.018, [Quality](#quality)).
+Prompts of every length from 1 to 200 tokens, tool calls and images work. An image of 1280x960 takes 1.5 instead of 1.7 s.
+
+With the 1M configuration: a 1047076-token prompt at 5730 t/s (5713 before), peak 21238 MiB of the server and 23021 MiB with
+the desktop. One request counting to 500 while eight new prompts of 5k-30k tokens were processed in micro-batches: 8/8 counts
+without an error, and 64/64 facts of the prompts answered correctly, half of them from the prefix cache.
+
 ## Not tried
 
 - The MTP layer's experts on the Radeon VII (see above).
 - The PLE table on disk (`engram-config: {"disk_offload": true}`) instead of pinned RAM, to free ~41 GB of RAM (~49
   GB are free with everything running, so it is not needed).
 - Tuning Triton's MoE kernel (see above).
-- A newer image: `vllm/vllm-openai:qwen4` of 2026-12-04 (the pinned digest) was still the latest on 2026-12-07, and
-  vLLM's nightly images do not have Qwen4 yet (it is in open pull requests).
 - An FP8 indexer cache (`attention-config: {"indexer_kv_dtype": "fp8"}`): half the decode logits' reads (~0.4 ms
   per step at 1M tokens, ~3 %) and ~340 MB of VRAM (almost one layer less on the Radeon VII, ~0.7 % of
   generation). Triton has no `fp8e4nv` on sm_86 at all, so the four kernels that read or write the cache would have
