@@ -12,7 +12,7 @@ diff -ruN a/config/vllm.py b/config/vllm.py
  
          raise ValueError(
              f"KV connector {self.kv_transfer_config.kv_connector} is "
-@@ -2136,9 +2140,14 @@
+@@ -2136,9 +2140,19 @@
              self.compilation_config.cudagraph_mode = CUDAGraphMode.NONE
  
          if self.cache_config.kv_sharing_fast_prefill:
@@ -23,7 +23,12 @@ diff -ruN a/config/vllm.py b/config/vllm.py
              if (
                  self.speculative_config is not None
                  and self.speculative_config.uses_target_hidden_states
-+                and not self.speculative_config.use_gemma4_mtp()
++                and getattr(
++                    getattr(self.speculative_config.draft_model_config, "hf_config", None),
++                    "model_type",
++                    None,
++                )
++                != "gemma4_mtp"
              ):
                  raise ValueError(
                      "Fast prefill optimization for KV sharing is not "

@@ -1,6 +1,6 @@
 # vLLM on the ThinkPad T480 (GeForce MX150, Pascal)
 
-vLLM v0.34.0 built for the NVIDIA GeForce MX150 (2 GB, Pascal GP108, sm_61) of the ThinkPad T480, with the patches
+vLLM v0.35.0 built for the NVIDIA GeForce MX150 (2 GB, Pascal GP108, sm_61) of the ThinkPad T480, with the patches
 of the generic image ([`../vllm`](../vllm/README.md)), for Qwen4-35B-A3B
 ([`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml), the default since 2026-12-05), Qwen3.6-35B-A3B
 ([`config-qwen3.6-35b-a3b.yaml`](config-qwen3.6-35b-a3b.yaml), its checkpoint deleted on 2026-12-05), Gemma 4 26B-A4B QAT
@@ -53,7 +53,7 @@ docker compose -f ../llama-cpp-t480/docker-compose.yml stop
 docker compose up -d
 ```
 
-The first start compiles the CUDA-core kernels of `v0.34.patch` for sm_61 (~3 min) and keeps them in the `vllm-cache`
+The first start compiles the CUDA-core kernels of the patches for sm_61 (~3 min) and keeps them in the `vllm-cache`
 volume; later starts take ~1.5 min (E2B) or ~3.5 min (26B-A4B, which reads 14.7 GiB). The checkpoints must be built
 first ([E2B](#checkpoint), [26B-A4B](#checkpoint-1)). For E2B, the MTP drafter
 `google/gemma-4-E2B-it-qat-q4_0-unquantized-assistant` is loaded from the Hugging Face cache (`HF_HUB_OFFLINE=1`), so
@@ -79,7 +79,8 @@ the CPU ([below](#images-audio-and-video-2026-12-02)).
 
 ## vLLM on Pascal (2026-11-30)
 
-The latest official release (v0.34.0) cannot run on Pascal: its wheels and images are built with CUDA 13
+(The image has vLLM v0.35.0 since 2026-12-11, [below](#vllm-v0350-2026-12-11); the reasons are the same.) The latest official
+release then (v0.34.0) cannot run on Pascal: its wheels and images are built with CUDA 13
 (`libcudart.so.13`), which can no longer compile for Pascal, and its PyTorch (2.14.0+cu130) has kernels only for
 sm_75 and newer (`no kernel image is available for execution on the device` on the MX150). The
 [installation guide](https://docs.vllm.ai/en/stable/getting_started/installation/gpu/) offers no CUDA 12 wheels for
@@ -1282,6 +1283,60 @@ sudo systemctl enable --now thinkfan
 ```
 
 Not measured: the fan levels with long contexts (32k-129.5k tokens), and a higher trip point with a faster fan.
+
+## vLLM v0.35.0 (2026-12-11)
+
+The image went from vLLM v0.34.0 to v0.35.0, still with PyTorch 2.14.0 and CUDA 12.6. The generic patch is now
+[`../vllm/v0.35.patch`](../vllm/v0.35.patch) and, on top of it,
+[`../vllm/v0.35-offload.patch`](../vllm/v0.35-offload.patch) with the parts that only this laptop uses with v0.35.0 so far (Qwen4Exp,
+the experts on the CPU, the recurrent Gated DeltaNet prefill). The sections below name `v0.34.patch`, where these parts
+were developed. The MX150 needs one more fallback in [pascal.patch](pascal.patch): a new convolution kernel uses the
+`tanh` instruction of sm_75.
+
+Both images back to back on a warm laptop (fan level 7, 72 °C, -90 mV), with short tests, whose numbers are not comparable to
+those of the summary table (`bench_http.py --chat-n-predict 256 --long-requests 1`, Gemma 4 E2B `--repeat 2`):
+
+| | v0.34.0 | v0.35.0 |
+|---|---|---|
+| **Qwen4-35B-A3B:** chat | 12.7 t/s | 12.3 / 12.5 t/s |
+| after 32k tokens | 10.9 t/s | 11.2 / 10.7 t/s |
+| 32k-token prompt | 86.4 t/s | 87.7 / 88.7 t/s |
+| retrieval at 9.4k tokens | 40/44 | 40/44 (mean KLD 0.013, noise floor 0.018) |
+| peak VRAM (the GPU), least available RAM | 1847 MiB, 7.5 GiB | 1887 MiB, 7.5 / 7.9 GiB |
+| **Gemma 4 26B-A4B:** chat | 11.0 t/s | 10.7 / 10.7 t/s |
+| after 14k tokens | 7.5 t/s | 8.0 / 8.1 t/s |
+| 14k-token prompt | 64.1 t/s | 68.4 / 68.2 t/s |
+| retrieval at 9.4k tokens | 35/44 | 35/44 (mean KLD 0.0024) |
+| peak VRAM (the GPU) | 1961 MiB | 1961 MiB |
+| **Gemma 4 E2B:** chat | 35.1-35.5 t/s | 35.4 / 35.4 t/s |
+| after 6.4k tokens | 28.8-29.1 t/s | 29.3 / 29.1 t/s |
+| 6.4k-token prompt | 649-660 t/s | 685 / 656 t/s |
+| edits | 47.1-47.4 t/s | 47.6 / 47.5 t/s |
+| image (1280x960) | 7.8-8.0 s | 7.9 / 7.8 s |
+| retrieval at 9.4k tokens | 38/44 | 38/44, all log-probabilities identical |
+| peak VRAM (the GPU) | 1921-1923 MiB | 1921-1923 MiB |
+
+(Gemma 4 26B-A4B ran before the two fixes below, as did the first value of Qwen4 with v0.35.0.) Qwen4's KV cache holds 139875 instead
+of 144179 tokens, as the prefill checkpoints of the Gated DeltaNet states take a block more per request; a
+129.5k-token prompt took ~26 min (~82 t/s, from the server's log), 1865 MiB of the GPU at its end. Qwen3.6-35B-A3B was not
+tested, as its checkpoint is deleted.
+
+**Two regressions, found with E2B and fixed.** Out of the box, E2B's chat was 5 % slower, its prompts 7-12 % and images
+13 %, in two alternating pairs of runs, but single requests on an equally warm laptop were not:
+
+- **A busy CPU core heats the GPU.** vLLM v0.35.0 waits for the GPU with `torch.Event(blocking=True)` instead of
+  `torch.cuda.Event(blocking=True)`, and PyTorch 2.14.0 ignores `blocking` there on CUDA: the engine's thread
+  polls (100 % of a core while it waits, against 0 %, measured with a single event), also in vLLM's main branch of this day. In
+  E2B's benchmark, the CPU was at 72.0 instead of 68.3 °C and the GPU at 1258 instead of 1353 MHz. `v0.35-offload.patch` uses the
+  CUDA event again: 45 instead of 102 % of a core while generating.
+- **glibc's adaptive limits** made the vision tower on the CPU return its buffers to the system after each operation
+  (4-6 % system time per thread): `MALLOC_MMAP_THRESHOLD_` and `MALLOC_TRIM_THRESHOLD_` in
+  [docker-compose.yml](docker-compose.yml), an image in 7.9 instead of 8.5 s.
+
+Other changes: `renderer-num-workers: 1` (v0.35.0 takes 4 by default, each with a copy of the tokenizer), and the
+warmup of vLLM's new checkpoint kernel is skipped where the recurrent kernel replaces it (it autotuned for ~2 min
+and kept VRAM). **The image built from this directory between 2026-12-05 and 2026-12-11 could not load Gemma 4**, as
+the Dockerfile did not copy `cc_tower.py`, which the patch imports; fixed. The comparison added it to the old image.
 
 ## The Intel iGPU (not used)
 

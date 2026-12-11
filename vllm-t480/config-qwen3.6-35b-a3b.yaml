@@ -1,7 +1,7 @@
 # vllm serve --config for Qwen3.6-35B-A3B on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480, with
 # its MoE experts in RAM. Benchmarks: README.md#qwen36-35b-a3b
 #
-# The experts (17.1 GiB) are in pinned RAM, with the dp4a MoE kernels of ../vllm/v0.34.patch (VLLM_DP4A_W4A8=1 in
+# The experts (17.1 GiB) are in pinned RAM, with the dp4a MoE kernels of ../vllm/v0.35-offload.patch (VLLM_DP4A_W4A8=1 in
 # docker-compose.yml): decode computes the 8 selected experts of each layer on the CPU straight from RAM
 # (VLLM_DP4A_CPU_MOE=1), prefill copies all experts of a layer to the GPU over PCIe 3.0 x4, overlapped with the GEMMs.
 # The 30 Gated DeltaNet layers run their prefill with the recurrent kernel of ../vllm/patches/gdn_rec.cu
@@ -24,7 +24,7 @@ cpu-offload-params: [experts, embed_tokens]
 # int4 lm_head. The KV cache: 10 full-attention layers in int8 (~10 KB per token) and the Gated DeltaNet states of
 # the 30 others, checkpointed every 1088 tokens for the prefix cache (mamba-cache-mode align): 545 MB hold 44110
 # tokens. Peak 1937 MiB of the 1997 MiB with a 34300-token prompt (README.md#context-2026-12-03), with the smaller
-# activation peak of ../vllm/v0.34.patch of 2026-12-03 (needs an image built with it: 20 MiB more without).
+# activation peak of ../vllm/v0.35-offload.patch of 2026-12-03 (needs an image built with it: 20 MiB more without).
 # Alternatives with larger prefill chunks (below), each with the same headroom:
 #   2176-token chunks: max-model-len 26624, kv-cache-memory-bytes 420000000 (31777 tokens, peak 1941 MiB)
 #   3264-token chunks: max-model-len 16384, kv-cache-memory-bytes 300000000 (19362 tokens; measured before the patch)
@@ -35,7 +35,7 @@ kv-cache-memory-bytes: 545000000
 # CUDA reports 1.88 GiB as free at startup, and vLLM refuses a utilization above that.
 gpu-memory-utilization: 0.96
 kv-cache-dtype: int8_per_token_head
-# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/v0.34.patch
+# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/v0.35.patch
 # (VLLM_CUDA_CORE_ATTN=1).
 attention-backend: TRITON_ATTN
 # Half the memory of the FP32 states that the model's config asks for: 16384 tokens of context in 0.3 GB instead of
@@ -51,6 +51,8 @@ mamba-ssm-cache-dtype: float16
 # prompts, 2176 or 3264 with the values above. 4352 ran out of memory in a Gated DeltaNet layer.
 max-num-batched-tokens: 1088
 max-num-seqs: 1
+# One renderer worker, as before v0.35.0, which takes 4 by default: each keeps a copy of the tokenizer in RAM.
+renderer-num-workers: 1
 enable-prefix-caching: true
 # Prefix cache blocks evicted from the GPU are kept in 2 GiB of pinned RAM: an 8030-token conversation that two
 # 7000-token prompts had evicted came back in 8.7 s instead of 68 s, with the same greedy answer. No cost in generation

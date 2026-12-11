@@ -1039,6 +1039,15 @@ Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
   (4900 rpm, outside the fan's specification) +14 % and +23 %. Warm the laptop up for ~10 minutes before each
   comparison: a cool one was 12-16 % faster with the same settings. See
   [`../vllm-t480/README.md`](../vllm-t480/README.md#the-fan-2026-12-10).
+- **vLLM v0.35.0 keeps a CPU core busy while it waits for the GPU** (T480, 2026-12-11): it replaced `torch.cuda.Event(blocking=True)`
+  by `torch.Event(blocking=True)`, whose `blocking` PyTorch 2.14.0 ignores on CUDA. On a laptop with shared cooling, the GPU
+  then clocks lower (Gemma 4 E2B: chat -5 %, prompts -7-12 %). `v0.35-offload.patch` restores the CUDA event; on a desktop it only
+  costs the power of a core. To find such causes, compare the CPU time per thread under load (`/proc/PID/task/*/stat`)
+  and the mean clocks and temperatures, not only the speeds.
+- Towers on the CPU (Gemma 4, `GEMMA4_VISION_DEVICE=cpu`): `MALLOC_MMAP_THRESHOLD_=33554432` and
+  `MALLOC_TRIM_THRESHOLD_=268435456` if their threads spend time in the kernel (page faults of buffers that glibc returned):
+  an image in 7.9 instead of 8.5 s on the T480 with v0.35.0. See
+  [`../vllm-t480/README.md`](../vllm-t480/README.md#vllm-v0350-2026-12-11).
 - Temperatures: `bench_http` records the min, mean and max of the GPUs' (with their memory) and the CPU's sensors
   (`agx_ai/benchmark/temps.py`). The RTX 3090's GDDR6X reached 98 °C in Flash-Next decode benchmarks and 108 °C
   with a 260k-token prefill (it throttles at ~110 °C; the core ~80 °C, the Radeon VII at most 46 °C); its power profiles and those of the Radeon VII are in

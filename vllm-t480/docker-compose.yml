@@ -37,6 +37,11 @@ services:
       # configurations.
       GEMMA4_VISION_DEVICE: cpu
       GEMMA4_VISION_THREADS: "4"
+      # glibc keeps freed blocks of up to 32 MiB (its maximum) and 256 MiB per heap. By default it adapts these limits to
+      # what a process frees, and with vLLM v0.35.0, the towers on the CPU returned their buffers to the system after each
+      # operation and faulted them in again: an image in 8.5 instead of 7.9 s (README.md#vllm-v0350-2026-12-11).
+      MALLOC_MMAP_THRESHOLD_: "33554432"
+      MALLOC_TRIM_THRESHOLD_: "268435456"
       # Attention over the int8 KV cache on CUDA cores instead of Triton (in FP32 instead of FP16 on Pascal).
       VLLM_CUDA_CORE_ATTN: "1"
       # Qwen3.6-35B-A3B and Qwen4-35B-A3B: the prefill of the Gated DeltaNet layers as a recurrence on CUDA cores instead of FLA's chunked
@@ -54,7 +59,7 @@ services:
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
       # For layers that the dp4a kernel does not take (none in these configurations, whose lm_heads are int4): Marlin
       # needs tensor cores, so the exllama (GPTQ) kernel, with its dequantization scratch limited by the column chunking
-      # of ../vllm/v0.34.patch.
+      # of ../vllm/v0.35.patch.
       VLLM_DISABLED_KERNELS: MarlinLinearKernel
       VLLM_EXLLAMA_MAX_SCRATCH_MB: "128"
       VLLM_EXLLAMA_ROW_CHUNK: "50"

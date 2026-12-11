@@ -1,7 +1,7 @@
 # vllm serve --config for Gemma 4 26B-A4B QAT on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480,
 # with its MoE experts in RAM. Benchmarks: README.md#gemma-4-26b-a4b-qat
 #
-# The experts (11.2 GiB) are in pinned RAM, with the dp4a MoE kernels of ../vllm/v0.34.patch (VLLM_DP4A_W4A8=1 in
+# The experts (11.2 GiB) are in pinned RAM, with the dp4a MoE kernels of ../vllm/v0.35-offload.patch (VLLM_DP4A_W4A8=1 in
 # docker-compose.yml): decode computes the 8 selected experts of each layer on the CPU straight from RAM
 # (VLLM_DP4A_CPU_MOE=1), prefill copies all experts of a layer to the GPU over PCIe 3.0 x4, overlapped with the GEMMs.
 #
@@ -27,7 +27,7 @@ offload-backend: uva
 cpu-offload-gb: 30
 cpu-offload-params: [experts, embed_tokens]
 # 1.3 GiB of weights on the GPU: attention, the dense MLP, the routers and the lm_head (repacked in host memory while
-# loading, ../vllm/v0.34.patch, as both layouts did not fit on the GPU at once). Of the KV cache, the 25 sliding-window
+# loading, ../vllm/v0.35.patch, as both layouts did not fit on the GPU at once). Of the KV cache, the 25 sliding-window
 # layers reserve their window and one prefill chunk (~165 MB), the 5 full-attention layers take ~8 KB per token: 350 MB
 # hold 16966 tokens. Peak 1933 MiB of the 1997 MiB with a 14800-token prompt (README.md#gemma-4-26b-a4b-qat).
 max-model-len: 16384
@@ -35,7 +35,7 @@ kv-cache-memory-bytes: 350000000
 # CUDA reports 1.88 GiB as free at startup, and vLLM refuses a utilization above that.
 gpu-memory-utilization: 0.96
 kv-cache-dtype: int8_per_token_head
-# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/v0.34.patch
+# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/v0.35.patch
 # (VLLM_CUDA_CORE_ATTN=1).
 attention-backend: TRITON_ATTN
 # Every prefill chunk copies all experts over PCIe (11.2 GiB, ~3.5 s at PCIe 3.0 x4), so larger chunks would be
@@ -43,6 +43,8 @@ attention-backend: TRITON_ATTN
 # 512 tokens.
 max-num-batched-tokens: 512
 max-num-seqs: 1
+# One renderer worker, as before v0.35.0, which takes 4 by default: each keeps a copy of the tokenizer in RAM.
+renderer-num-workers: 1
 enable-prefix-caching: true
 # Prefix cache blocks evicted from the GPU are kept in 4 GiB of pinned RAM (~28 KB per token, ~150k tokens): a
 # 6031-token conversation that two 12k-token prompts had evicted came back in 2.4 s instead of 84 s, with the same

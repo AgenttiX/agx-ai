@@ -1,0 +1,1824 @@
+diff -ruN -U3 a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor/layers/fused_moe/oracle/int_wna16.py
+--- a/model_executor/layers/fused_moe/oracle/int_wna16.py
++++ b/model_executor/layers/fused_moe/oracle/int_wna16.py
+@@ -85,6 +85,8 @@
+     XPU = "XPU"
+     EMULATION = "EMULATION"
+     RDNA3 = "RDNA3"
++    # agx-ai patch: dp4a kernels for GPUs without usable tensor cores (opt-in: VLLM_DP4A_W4A8=1)
++    DP4A = "DP4A"
+     # Int8 activations per 32 values (kInt8Dynamic32Sym) for up to 64 tokens.
+     RDNA3_INT4_INT8 = "RDNA3_INT4_INT8"
+     AITER = "AITER"
+@@ -146,6 +148,12 @@
+         )
+ 
+         return [Rdna3WNA16Experts]
++    elif backend == WNA16MoEBackend.DP4A:
++        from vllm.model_executor.layers.fused_moe.experts.dp4a_moe import (
++            Dp4aWNA16Experts,
++        )
++
++        return [Dp4aWNA16Experts]
+     elif backend == WNA16MoEBackend.RDNA3_INT4_INT8:
+         from vllm.model_executor.layers.fused_moe.experts.rdna3_int4_int8_moe import (
+             Rdna3Int4Int8Experts,
+@@ -170,6 +178,9 @@
+         return [WNA16MoEBackend.XPU]
+ 
+     backends = [
++        # agx-ai patch: first when opted in (VLLM_DP4A_W4A8=1), gated on CUDA by
++        # _supports_current_device().
++        WNA16MoEBackend.DP4A,
+         # Native HIP kernels, gated on gfx11 / gfx1100 by
+         # _supports_current_device(). RDNA3_INT4_INT8 is only tried for a
+         # kInt8Dynamic32Sym activation request (see _filter_by_activation).
+@@ -229,6 +240,20 @@
+     if backend == WNA16MoEBackend.FLASHINFER_TRTLLM and (may_have_zp or may_have_bias):
+         return "zero points and bias are not supported"
+ 
++    if backend == WNA16MoEBackend.DP4A:
++        if not isinstance(quant_config, QuantizationArgs):
++            return "only compressed-tensors checkpoints are supported"
++        if may_have_zp:
++            return "asymmetric checkpoints are not supported"
++        if may_have_bias:
++            return "expert bias is not supported"
++        if quant_config.actorder == "group":
++            return "group activation ordering is not supported"
++        if quant_config.num_bits != 4 or quant_config.group_size != 32:
++            return "only int4 with a group size of 32 is supported"
++        if moe_config.hidden_dim % 64 != 0 or moe_config.intermediate_size % 64 != 0:
++            return "the hidden and intermediate sizes must be multiples of 64"
++
+     if backend == WNA16MoEBackend.RDNA3:
+         if not isinstance(quant_config, QuantizationArgs):
+             return "only compressed-tensors checkpoints are supported"
+@@ -613,6 +638,8 @@
+         Rdna3Int4Int8Experts,
+         AiterInt4Experts,
+     )
++    if backend == WNA16MoEBackend.DP4A:
++        allowed_experts += tuple(backend_to_kernel_cls(WNA16MoEBackend.DP4A))
+     if backend == WNA16MoEBackend.HUMMING:
+         allowed_experts += tuple(backend_to_kernel_cls(WNA16MoEBackend.HUMMING))
+     assert experts_cls in allowed_experts
+@@ -741,9 +768,9 @@
+     3. Permute scales.
+     4. Permute bias tensors.
+     """
+-    # Canonical N-first → K-first for Marlin.
+-    w13_qweight = w13_qweight.transpose(1, 2).contiguous()
+-    w2_qweight = w2_qweight.transpose(1, 2).contiguous()
++    # Canonical N-first → K-first for Marlin. The packed weights are transposed
++    # and repacked one at a time below, so that at most one transposed copy is
++    # alive: with UVA weight offloading, every copy is new GPU memory.
+     w13_scales = w13_scales.transpose(1, 2).contiguous()
+     w2_scales = w2_scales.transpose(1, 2).contiguous()
+     if w13_qzeros is not None:
+@@ -763,8 +790,6 @@
+     N = layer.intermediate_size_per_partition
+     padded_N = marlin_moe_padded_intermediate(N, group_size)
+     if padded_N != N:
+-        marlin_w13_qweight = _pad_w13_shard_cols(marlin_w13_qweight, N, padded_N)
+-        marlin_w2_qweight = _pad_rows(marlin_w2_qweight, padded_N // pack_factor)
+         marlin_w13_scales = _pad_w13_shard_cols(marlin_w13_scales, N, padded_N)
+         if group_size > 0:
+             marlin_w2_scales = _pad_rows(marlin_w2_scales, padded_N // group_size)
+@@ -777,19 +802,23 @@
+         if w13_bias is not None:
+             w13_bias = _pad_w13_bias(w13_bias, N, padded_N)
+ 
+-    # --- Repack weights ---
+-    marlin_w13_qweight = ops.gptq_marlin_moe_repack(
+-        marlin_w13_qweight,
+-        marlin_w13_qweight.shape[1] * pack_factor,
+-        marlin_w13_qweight.shape[2],
+-        num_bits,
+-    )
+-    marlin_w2_qweight = ops.gptq_marlin_moe_repack(
+-        marlin_w2_qweight,
+-        marlin_w2_qweight.shape[1] * pack_factor,
+-        marlin_w2_qweight.shape[2],
+-        num_bits,
+-    )
++    # --- Transpose, pad and repack the weights ---
++    def repack(qweight: torch.Tensor, is_w13: bool) -> torch.Tensor:
++        qweight = qweight.transpose(1, 2).contiguous()
++        if padded_N != N:
++            if is_w13:
++                qweight = _pad_w13_shard_cols(qweight, N, padded_N)
++            else:
++                qweight = _pad_rows(qweight, padded_N // pack_factor)
++        return ops.gptq_marlin_moe_repack(
++            qweight,
++            qweight.shape[1] * pack_factor,
++            qweight.shape[2],
++            num_bits,
++        )
++
++    marlin_w13_qweight = repack(w13_qweight, is_w13=True)
++    marlin_w2_qweight = repack(w2_qweight, is_w13=False)
+ 
+     # --- Permute scales ---
+     marlin_w13_scales = marlin_moe_permute_scales(
+@@ -1818,6 +1847,13 @@
+                 w13_bias,
+                 w2_bias,
+             )
++    elif backend == WNA16MoEBackend.DP4A:
++        # agx-ai patch
++        from vllm.model_executor.layers.fused_moe.experts.dp4a_moe import (
++            process_weights_dp4a,
++        )
++
++        return process_weights_dp4a(w13, w2, w13_scale, w2_scale)
+     elif backend == WNA16MoEBackend.RDNA3:
+         assert isinstance(quant_config, QuantizationArgs)
+         return _process_weights_rdna3(
+diff -ruN -U3 a/model_executor/layers/fused_moe/routed_experts.py b/model_executor/layers/fused_moe/routed_experts.py
+--- a/model_executor/layers/fused_moe/routed_experts.py
++++ b/model_executor/layers/fused_moe/routed_experts.py
+@@ -237,7 +237,22 @@
+             "global_num_experts": moe_config.num_experts,
+         }
+ 
+-        self.quant_method.create_weights(layer=self, **moe_quant_params)
++        # agx-ai patch: experts that UVA offloading puts in host memory
++        # (cpu-offload-params: experts) are created there, so that a layer's experts
++        # never have to fit on the GPU (e.g. the MTP drafter's 0.4 GiB of int4
++        # experts next to Qwen4-35B-A3B on a 2 GB GPU).
++        from contextlib import nullcontext
++
++        from vllm.model_executor.offloader import get_offloader
++
++        creates_on_host = getattr(get_offloader(), "creates_on_host", None)
++        on_host = creates_on_host is not None and creates_on_host(self.layer_name)
++        with torch.device("cpu") if on_host else nullcontext():
++            self.quant_method.create_weights(layer=self, **moe_quant_params)
++        if on_host:
++            for p in self.parameters():
++                if p.device.type == "cpu":
++                    p._vllm_created_on_host = True
+ 
+         loader = self.shared_expert_online_loader
+         if loader is not None and loader.stages_shared_experts:
+diff -ruN -U3 a/model_executor/layers/linear.py b/model_executor/layers/linear.py
+--- a/model_executor/layers/linear.py
++++ b/model_executor/layers/linear.py
+@@ -817,8 +817,10 @@
+             disable_tp=disable_tp,
+         )
+         if padding_size:
+-            for param in (self.weight, self.bias):
+-                if param is None:
++            # agx-ai patch: also for quantized layers (Qwen4Exp's int4 hyper-connections), which have weight_packed and
++            # weight_scale instead of weight: every parameter with a row per output.
++            for param in self.parameters(recurse=False):
++                if not self._has_output_padding(param):
+                     continue
+                 self._zero_output_padding(param)
+                 set_weight_attrs(
+@@ -828,8 +830,15 @@
+                 # fills: direct reload zero-fills it at begin instead.
+                 param.fill_on_reload = True
+ 
++    def _has_output_padding(self, param: torch.Tensor) -> bool:
++        return (
++            self.padding_size > 0
++            and param.dim() > 0
++            and param.shape[0] == sum(self.output_sizes) // self.tp_size
++        )
++
+     def _zero_output_padding(self, param: torch.Tensor) -> None:
+-        if self.padding_size and (param is self.weight or param is self.bias):
++        if self._has_output_padding(param):
+             param.data[-self.padding_size :].zero_()
+ 
+     @property
+diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
+--- a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
++++ b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
+@@ -562,6 +562,16 @@
+         core_attn_out: torch.Tensor | None = None,
+         aiter_prefill_metadata: object | None = None,
+     ):
++        # agx-ai patch: the recurrence on CUDA cores for GPUs without tensor cores (VLLM_GDN_RECURRENT_PREFILL=1,
++        # see gdn_rec.py), for the cases it supports.
++        from vllm.model_executor.layers.mamba.ops import gdn_rec as agx_gdn_rec
++
++        if agx_gdn_rec.supported(q, k, v, initial_state, cu_seqlens, use_qk_l2norm_in_kernel):
++            return agx_gdn_rec.chunk_gated_delta_rule(
++                q, k, v, g, beta, initial_state, cu_seqlens, core_attn_out=core_attn_out
++            )
++        # (q, k and v may be views of the convolution's output, see _forward_core.)
++        q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
+         return fla_chunk_gated_delta_rule(
+             q=q,
+             k=k,
+@@ -921,9 +931,47 @@
+             self._checkpoint_exporter = MambaPrefillCheckpointExporter(
+                 state_len=self.conv_kernel_size - 1
+             )
++        # agx-ai patch: the recurrent kernel (VLLM_GDN_RECURRENT_PREFILL=1,
++        # gdn_rec.py) emits the state at any token of the prefill too (a prefill
++        # chunk less for about half of all prompt lengths). Since v0.35.0, FLA's
++        # Triton kernel does so every 64 tokens, but it is slow on the GPUs that
++        # use the recurrent kernel, so where that cannot emit them (speculative
++        # decoding), the scheduler splits the prefill instead.
++        from vllm.model_executor.layers.mamba.ops import gdn_rec as agx_gdn_rec
++
++        self._agx_rec_checkpoints = (
++            vllm_config.cache_config.enable_prefix_caching
++            and self.gdn_prefill_backend != "flashinfer"
++            and agx_gdn_rec.CHECKPOINTS
++            and self.speculative_config is None
++            and vllm_config.model_config.dtype == torch.float16
++            and self.head_k_dim == self.head_v_dim == 128
++        )
++        if self._agx_rec_checkpoints:
++            self._checkpoint_alignment = 1
++            self._checkpoint_exporter = MambaPrefillCheckpointExporter(
++                state_len=self.conv_kernel_size - 1
++            )
++        elif (
++            agx_gdn_rec.ENABLED
++            and self.gdn_prefill_backend != "flashinfer"
++            and vllm_config.model_config.dtype == torch.float16
++        ):
++            self._checkpoint_alignment = None
+         self.enable_packed_recurrent_decode = (
+             envs.VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE and self.beta_scale == 1.0
+         )
++        # agx-ai patch: with the KV cache in host memory (kv_cache_host), the
++        # running request's recurrent states on the GPU (gdn_state_cache.py).
++        from vllm.model_executor.layers.mamba.ops import (
++            gdn_state_cache as agx_gdn_state_cache,
++        )
++
++        self._agx_state_cache = (
++            self.enable_packed_recurrent_decode
++            and agx_gdn_state_cache.enabled(vllm_config)
++        )
++        self._agx_state_cache_row: int | None = None
+         # Off by default; the Qwen3.5 NVIDIA variant passes a fused gated RMS
+         # norm that reads z strided from the packed qkvz projection and
+         # returns the out_proj input: `out`, or a pre-quantized activation.
+@@ -990,6 +1038,13 @@
+             return f"requires --replayssm-buffer-len <= {GDN_MAX_BUFFER_LEN}"
+         return None
+ 
++    def bind_kv_cache(self, kv_cache: torch.Tensor) -> None:
++        super().bind_kv_cache(kv_cache)
++        if self._agx_state_cache and self._agx_state_cache_row is None:
++            from vllm.model_executor.layers.mamba.ops import gdn_state_cache
++
++            self._agx_state_cache_row = gdn_state_cache.register(self.kv_cache[1])
++
+     def _aiter_fused_gdn_decode_unsupported_reason(
+         self, vllm_config: VllmConfig
+     ) -> str | None:
+@@ -1700,7 +1755,10 @@
+         if self._prefill_kernels_warmed_up:
+             return
+         self._prefill_kernels_warmed_up = True
+-        if self._exports_checkpoints:
++        # agx-ai patch: not for the recurrent kernel's checkpoints, whose buffer
++        # is not from the workspace (an early workspace kept ~490 MiB more VRAM
++        # after the warmup on the T550).
++        if self._exports_checkpoints and not self._agx_rec_checkpoints:
+             # Size the workspace while profiling; it is locked afterwards.
+             current_workspace_manager().get_simultaneous(self._checkpoint_buffer_spec)
+ 
+@@ -1782,8 +1840,10 @@
+             )
+             if self.gdn_prefill_backend == "flashinfer":
+                 self._warmup_flashinfer_prefill_variants(q, k, v, g, beta, state)
+-            elif self._exports_checkpoints:
++            elif self._exports_checkpoints and not self._agx_rec_checkpoints:
+                 # Storing checkpoints is a kernel variant of its own.
++                # (agx-ai patch: the recurrent kernel stores them instead. This warmup autotuned FLA's kernels for
++                # minutes and kept their workspace in VRAM.)
+                 (checkpoint_state,) = current_workspace_manager().get_simultaneous(
+                     self._checkpoint_buffer_spec
+                 )
+@@ -2009,6 +2069,13 @@
+                 attn_metadata=attn_metadata,
+             )
+ 
++        if self._agx_state_cache_row is not None:
++            # agx-ai patch: the other kernels read and write the states in
++            # host memory, so write the GPU copies back first.
++            from vllm.model_executor.layers.mamba.ops import gdn_state_cache
++
++            gdn_state_cache.flush()
++
+         has_initial_state = attn_metadata.has_initial_state
+         spec_query_start_loc = attn_metadata.spec_query_start_loc
+         non_spec_query_start_loc = attn_metadata.non_spec_query_start_loc
+@@ -2170,6 +2237,21 @@
+                     a_prefill = a_non_spec
+                     b_prefill = b_non_spec
+ 
++                # agx-ai patch: with the recurrent kernel (VLLM_GDN_RECURRENT_PREFILL=1,
++                # gdn_rec.py), which takes q, k and v with any token stride, they stay in
++                # the convolution's output (normalized in place) instead of new copies:
++                # 16 KB per token less at the activation peak of the prefill for
++                # Qwen3.6-35B-A3B, which limits the context on 2 GB.
++                from vllm.model_executor.layers.mamba.ops import gdn_rec as agx_gdn_rec
++
++                prep_in_place = (
++                    agx_gdn_rec.ENABLED
++                    and self.gdn_prefill_backend != "flashinfer"
++                    and spec_sequence_masks is None
++                    and conv_output_prefill.dtype == torch.float16
++                    and conv_output_prefill.stride(-1) == 1
++                    and self.head_k_dim == self.head_v_dim == 128
++                )
+                 prefill_post_conv = fused_post_conv_prep(
+                     conv_output=conv_output_prefill,
+                     a=a_prefill,
+@@ -2182,6 +2264,7 @@
+                     apply_l2norm=True,
+                     output_g_exp=self.gdn_prefill_backend == "flashinfer",
+                     beta_scale=self.beta_scale,
++                    in_place=prep_in_place,
+                 )
+             (
+                 query_non_spec,
+@@ -2307,7 +2390,7 @@
+                     )
+                 )
+                 prefill_in_place = prefill_out is not None
+-            elif attn_metadata.checkpoint is not None:
++            elif attn_metadata.checkpoint is not None and not self._agx_rec_checkpoints:
+                 core_attn_out_non_spec, last_recurrent_state = (
+                     self._forward_triton_prefill_with_checkpoints(
+                         query_non_spec,
+@@ -2325,23 +2408,81 @@
+                 initial_state = gather_initial_states(
+                     ssm_state, prefill_state_indices, prefill_has_initial_state
+                 )
+-                (
+-                    core_attn_out_non_spec,
+-                    last_recurrent_state,
+-                ) = self.chunk_gated_delta_rule(
+-                    q=query_non_spec,
+-                    k=key_non_spec,
+-                    v=value_non_spec,
+-                    g=g_non_spec,
+-                    beta=beta_non_spec,
+-                    initial_state=initial_state,
+-                    output_final_state=True,
+-                    cu_seqlens=attn_metadata.prefill_query_start_loc,
+-                    chunk_indices=attn_metadata.chunk_indices,
+-                    chunk_offsets=attn_metadata.chunk_offsets,
+-                    use_qk_l2norm_in_kernel=False,
+-                    aiter_prefill_metadata=attn_metadata.aiter_prefill_metadata,
++                # agx-ai patch: the recurrent kernel (VLLM_GDN_RECURRENT_PREFILL=1,
++                # gdn_rec.py) writes the prefill rows straight into core_attn_out,
++                # like FlashInfer above, instead of a buffer of their own (8 KB per
++                # token for Qwen3.6-35B-A3B, which limits the prefill chunk on 2 GB).
++                from vllm.model_executor.layers.mamba.ops import gdn_rec as agx_gdn_rec
++
++                prefill_out = None
++                if agx_gdn_rec.ENABLED and spec_sequence_masks is None:
++                    prefill_out = core_attn_out[num_decode_tokens:num_actual_tokens]
++                checkpoint = (
++                    attn_metadata.checkpoint if self._agx_rec_checkpoints else None
+                 )
++                if checkpoint is not None:
++                    # agx-ai patch: the recurrent kernel with the internal
++                    # checkpoints, which the exporter copies into their cache
++                    # blocks with the conv windows (as for FlashInfer above).
++                    assert spec_sequence_masks is None
++                    assert agx_gdn_rec.supported(
++                        query_non_spec, key_non_spec, value_non_spec,
++                        initial_state, attn_metadata.prefill_query_start_loc, False,
++                    )
++                    num_prefills = attn_metadata.num_prefills
++                    # One state per prefill (2 MiB for 32 heads), not from the
++                    # workspace (see _warmup_prefill_kernels).
++                    state_checkpoints = initial_state.new_empty(
++                        initial_state.shape, dtype=torch.float32
++                    )
++                    num_rows = checkpoint.checkpoint_offsets.numel()
++                    core_attn_out_non_spec, last_recurrent_state = (
++                        agx_gdn_rec.chunk_gated_delta_rule(
++                            query_non_spec, key_non_spec, value_non_spec,
++                            g_non_spec, beta_non_spec, initial_state,
++                            attn_metadata.prefill_query_start_loc,
++                            core_attn_out=prefill_out,
++                            checkpoint_offsets=checkpoint.checkpoint_offsets[
++                                num_rows - num_prefills :
++                            ],
++                            state_checkpoints=state_checkpoints,
++                        )
++                    )
++                    # The prefill rows are the last ones (decodes first).
++                    recurrent_rows = (
++                        torch.arange(num_rows, device=query_non_spec.device)
++                        - (num_rows - num_prefills)
++                    ).clamp_min(0)
++                    assert attn_metadata.non_spec_query_start_loc is not None
++                    self._checkpoint_exporter.export(
++                        checkpoint,
++                        raw_qkv=conv_input_non_spec,
++                        conv_state=conv_state,
++                        recurrent_checkpoint=state_checkpoints,
++                        recurrent_state=ssm_state,
++                        cu_seqlens=attn_metadata.non_spec_query_start_loc,
++                        recurrent_rows=recurrent_rows,
++                    )
++                else:
++                    (
++                        core_attn_out_non_spec,
++                        last_recurrent_state,
++                    ) = self.chunk_gated_delta_rule(
++                        q=query_non_spec,
++                        k=key_non_spec,
++                        v=value_non_spec,
++                        g=g_non_spec,
++                        beta=beta_non_spec,
++                        initial_state=initial_state,
++                        output_final_state=True,
++                        cu_seqlens=attn_metadata.prefill_query_start_loc,
++                        chunk_indices=attn_metadata.chunk_indices,
++                        chunk_offsets=attn_metadata.chunk_offsets,
++                        use_qk_l2norm_in_kernel=False,
++                        core_attn_out=prefill_out,
++                        aiter_prefill_metadata=attn_metadata.aiter_prefill_metadata,
++                    )
++                prefill_in_place = prefill_out is not None
+             # Init cache
+             scatter_states(ssm_state, last_recurrent_state, prefill_state_indices)
+             if self.use_replayssm and self._plans_replayssm_decode:
+@@ -2689,6 +2830,19 @@
+                 mixed_qkv_non_spec, a, b, state_indices, out_buf, attn_metadata
+             )
+             return
++        ssm_state_indices = state_indices
++        if self._agx_state_cache_row is not None:
++            # agx-ai patch: the state of one request from its GPU copy (also in
++            # the decode CUDA graph), else from host memory (gdn_state_cache.py).
++            from vllm.model_executor.layers.mamba.ops import gdn_state_cache
++
++            if num_actual_tokens == 1:
++                ssm_state, ssm_state_indices = gdn_state_cache.decode_state(
++                    self._agx_state_cache_row, ssm_state_indices
++                )
++            else:
++                assert not torch.cuda.is_current_stream_capturing()
++                gdn_state_cache.flush()
+         fused_recurrent_gated_delta_rule_packed_decode(
+             mixed_qkv=mixed_qkv_non_spec,
+             a=a,
+@@ -2698,7 +2852,7 @@
+             scale=self.head_k_dim**-0.5,
+             initial_state=ssm_state,
+             out=out_buf,
+-            ssm_state_indices=state_indices,
++            ssm_state_indices=ssm_state_indices,
+             use_qk_l2norm_in_kernel=True,
+         )
+         return
+diff -ruN -U3 a/model_executor/warmup/qwen4_exp_qsa_warmup.py b/model_executor/warmup/qwen4_exp_qsa_warmup.py
+--- a/model_executor/warmup/qwen4_exp_qsa_warmup.py
++++ b/model_executor/warmup/qwen4_exp_qsa_warmup.py
+@@ -100,6 +100,7 @@
+         block_table_for(owner.layer_name),
+         num_query_heads=owner.num_heads,
+         selection_width=indexer.output_width,
++        model_dtype=worker.vllm_config.model_config.dtype,
+     )
+     logger.info(
+         "Warmed up Qwen4Exp QSA sparse attention kernels: %s.",
+diff -ruN -U3 a/models/qwen4_exp/common/hyperconnection.py b/models/qwen4_exp/common/hyperconnection.py
+--- a/models/qwen4_exp/common/hyperconnection.py
++++ b/models/qwen4_exp/common/hyperconnection.py
+@@ -60,6 +60,8 @@
+     hc_lowrank: int = 16
+     rms_norm_eps: float = 1e-6
+     hc_per_branch_norm: bool = False
++    # agx-ai: the quantization config of the projections (None: unquantized)
++    quant_config: object | None = None
+ 
+ 
+ class GroupedGemmaRMSNorm(nn.Module):
+diff -ruN -U3 a/models/qwen4_exp/common/ngram_embedding.py b/models/qwen4_exp/common/ngram_embedding.py
+--- a/models/qwen4_exp/common/ngram_embedding.py
++++ b/models/qwen4_exp/common/ngram_embedding.py
+@@ -57,7 +57,10 @@
+ from vllm.models.deepseek_v41.common.engram import DPSharedEngramStorage
+ from vllm.triton_utils import tl, triton
+ from vllm.utils.platform_utils import is_uva_available
+-from vllm.utils.torch_utils import get_accelerator_view_from_cpu_tensor
++from vllm.utils.torch_utils import (
++    empty_pinned,
++    get_accelerator_view_from_cpu_tensor,
++)
+ 
+ from .ple import PLEVocabParallelEmbedding
+ 
+@@ -747,13 +750,7 @@
+             return torch.empty(
+                 num_embeddings, embedding_dim, dtype=dtype, device="meta"
+             )
+-        return torch.empty(
+-            num_embeddings,
+-            embedding_dim,
+-            dtype=dtype,
+-            device="cpu",
+-            pin_memory=True,
+-        )
++        return empty_pinned((num_embeddings, embedding_dim), dtype)
+ 
+     def _lookup(
+         self,
+diff -ruN -U3 a/models/qwen4_exp/common/qsa_indexer.py b/models/qwen4_exp/common/qsa_indexer.py
+--- a/models/qwen4_exp/common/qsa_indexer.py
++++ b/models/qwen4_exp/common/qsa_indexer.py
+@@ -795,11 +795,12 @@
+ class QSAIndexerBackend(AttentionBackend):
+     """Key-only dummy backend for out-of-band QSA indexer cache operations."""
+ 
+-    supported_dtypes: ClassVar[list[torch.dtype]] = [torch.bfloat16]
++    supported_dtypes: ClassVar[list[torch.dtype]] = [torch.bfloat16, torch.float16]
+     # fp8 entries allow the optional e4m3 compressed indexer cache.
+     supported_kv_cache_dtypes: ClassVar[list[CacheDType]] = [
+         "auto",
+         "bfloat16",
++        "float16",
+         "fp8",
+         "fp8_e4m3",
+     ]
+diff -ruN -U3 a/models/qwen4_exp/nvidia/hyperconnection.py b/models/qwen4_exp/nvidia/hyperconnection.py
+--- a/models/qwen4_exp/nvidia/hyperconnection.py
++++ b/models/qwen4_exp/nvidia/hyperconnection.py
+@@ -103,7 +103,9 @@
+         # -- vLLM Linear weights --------------------------------------------
+         # The merged skinny-GEMM shape is physically padded to 16 rows to ensure
+         # good alignment and performant implementation chosen by CuBLAS heuristics.
+-        self.pad_size = (-(self.hc_lowrank + self.hc_count)) % 16 if use_combine else 0
++        # agx-ai: a multiple of 64 when quantized (the dp4a int4 kernels need it)
++        pad_to = 64 if config.quant_config is not None else 16
++        self.pad_size = (-(self.hc_lowrank + self.hc_count)) % pad_to if use_combine else 0
+         if use_combine:
+             self.input_mix_weight_down_block_inject = MergedColumnParallelLinear(
+                 self.hyper_hidden_size,
+@@ -111,19 +113,21 @@
+                 padding_size=self.pad_size,
+                 bias=False,
+                 params_dtype=config.params_dtype,
+-                quant_config=None,
++                quant_config=config.quant_config,
+                 prefix=maybe_prefix(prefix, "input_mix_weight_down_block_inject"),
+                 return_bias=False,
+                 disable_tp=True,
+             )
+-            weight = self.input_mix_weight_down_block_inject.weight
++            weight = getattr(self.input_mix_weight_down_block_inject, "weight", None)
+             self._use_hc_down_silu = (
+-                weight.shape[1] % 8 == 0
++                weight is not None
++                and weight.shape[1] % 8 == 0
+                 and weight.dtype == torch.bfloat16
+                 and current_platform.has_device_capability(90)
+             )
+             self._use_hc_down_silu_sm100 = (
+-                not envs.VLLM_BATCH_INVARIANT
++                weight is not None
++                and not envs.VLLM_BATCH_INVARIANT
+                 and hc_down_silu_sm100_supported(weight, self.hc_lowrank, self.hc_count)
+             )
+         else:
+@@ -133,7 +137,7 @@
+                 self.hc_lowrank,
+                 bias=False,
+                 params_dtype=config.params_dtype,
+-                quant_config=None,
++                quant_config=config.quant_config,
+                 prefix=maybe_prefix(prefix, "input_mix_weight_down"),
+                 return_bias=False,
+             )
+@@ -142,12 +146,13 @@
+             self.hyper_hidden_size,
+             bias=False,
+             params_dtype=config.params_dtype,
+-            quant_config=None,
++            quant_config=config.quant_config,
+             prefix=maybe_prefix(prefix, "input_mix_weight_up"),
+             return_bias=False,
+         )
+-        w_up = self.input_mix_weight_up.weight
+-        batch_invariant = envs.VLLM_BATCH_INVARIANT
++        # agx-ai: no plain weight with a quantized projection
++        w_up = getattr(self.input_mix_weight_up, "weight", None)
++        batch_invariant = envs.VLLM_BATCH_INVARIANT or w_up is None
+         self._use_hc_up_gate_mix_small_m = not batch_invariant and (
+             hc_up_gate_mix_small_m_supported(w_up, self.hc_count)
+         )
+@@ -209,7 +214,7 @@
+     def _up_gate_mix(self, lowrank: torch.Tensor, xn: torch.Tensor) -> torch.Tensor:
+         """Up projection, sigmoid gate and gated mean over the HC streams."""
+         num_tokens = xn.shape[0]
+-        w_up = self.input_mix_weight_up.weight
++        w_up = getattr(self.input_mix_weight_up, "weight", None)  # agx-ai: None when quantized
+         # LoRA wraps the module after __init__; its delta must not be skipped.
+         lora = not isinstance(self.input_mix_weight_up, ReplicatedLinear)
+         sm100 = current_platform.is_device_capability_family(100)
+diff -ruN -U3 a/models/qwen4_exp/nvidia/model.py b/models/qwen4_exp/nvidia/model.py
+--- a/models/qwen4_exp/nvidia/model.py
++++ b/models/qwen4_exp/nvidia/model.py
+@@ -91,6 +91,7 @@
+ from .ops.cute_dsl.hc_down_silu import request_hc_down_silu_warmup
+ from .ple_layer import Qwen4ExpPLELayer
+ from .qsa import Qwen4ExpQSAAttention
++from .cpu_vision import CpuVisionTower, cpu_vision_enabled
+ 
+ # Transformers v5.18 renamed `qwen_sparse_attention` to `indexed_attention`
+ # TODO: Delete qwen_... once Transformers 5.18.0 is the minimum required version.
+@@ -171,6 +172,15 @@
+ )
+ 
+ 
++def _ct_quant_config(vllm_config: VllmConfig) -> QuantizationConfig | None:
++    """agx-ai: the quantization config for the hyper-connections and the token embedding, which vLLM creates
++    unquantized: only a compressed-tensors one, whose ignore list names the layers that stay unquantized."""
++    quant_config = vllm_config.quant_config
++    if quant_config is not None and quant_config.get_name() == "compressed-tensors":
++        return quant_config
++    return None
++
++
+ class Qwen4ExpSparseMoeBlock(Qwen3NextSparseMoeBlock):
+     """Qwen3Next MoE with Qwen4Exp HC validation."""
+ 
+@@ -281,10 +291,12 @@
+         hc_config = HyperConnectionConfig(
+             hc_count=config.hc_count,
+             hidden_size=config.hidden_size,
+-            params_dtype=torch.bfloat16,
++            # agx-ai: the model dtype instead of BF16 (FP16 on GPUs without BF16)
++            params_dtype=vllm_config.model_config.dtype,
+             hc_lowrank=config.hc_lowrank,
+             rms_norm_eps=config.rms_norm_eps,
+             hc_per_branch_norm=True,
++            quant_config=_ct_quant_config(vllm_config),
+         )
+         self.attn_hyper_connection = GatedResidual(
+             hc_config,
+@@ -457,8 +469,16 @@
+         self.embed_tokens: VocabParallelEmbedding | PPMissingLayer
+         if get_pp_group().is_first_rank:
+             self.embed_tokens = VocabParallelEmbedding(
+-                self.vocab_size, config.hidden_size
++                self.vocab_size,
++                config.hidden_size,
++                quant_config=_ct_quant_config(vllm_config),
++                prefix=f"{prefix}.embed_tokens",
+             )
++            # make_layers() offloads only the decoder layers; the embedding is only
++            # looked up, so it can be offloaded too (cpu_offload_params: embed_tokens).
++            from vllm.model_executor.offloader import get_offloader
++
++            get_offloader().wrap_modules(iter([self.embed_tokens]), f"{prefix}.embed_tokens")
+         else:
+             self.embed_tokens = PPMissingLayer()
+ 
+@@ -489,10 +509,11 @@
+             hc_config = HyperConnectionConfig(
+                 hc_count=config.hc_count,
+                 hidden_size=config.hidden_size,
+-                params_dtype=torch.bfloat16,
++                params_dtype=vllm_config.model_config.dtype,
+                 hc_lowrank=config.hc_lowrank,
+                 rms_norm_eps=config.rms_norm_eps,
+                 hc_per_branch_norm=True,
++                quant_config=_ct_quant_config(vllm_config),
+             )
+             self.hyper_connection_mixer = GatedResidual(
+                 hc_config,
+@@ -594,6 +615,18 @@
+         block_output = None
+         injection = None
+         last_layer = None
++        # agx-ai patch: the step's PLE rows read on the disk offload's thread while the layers before run.
++        if (
++            input_ids is not None
++            and query_start_loc is not None
++            and ngram_context is not None
++        ):
++            for layer in islice(self.layers, self.start_layer, self.end_layer):
++                ple = getattr(layer, "ple", None)
++                if ple is not None:
++                    ple.ple_embedding.post_rows(
++                        input_ids.reshape(-1), query_start_loc, ngram_context
++                    )
+         if self.start_layer < self.end_layer:
+             self._start_layer_ple_prefetch(
+                 self.layers[self.start_layer],
+@@ -1045,13 +1078,22 @@
+             self._tokenizer = cached_tokenizer_from_config(vllm_config.model_config)
+ 
+             with self._mark_tower_model(vllm_config, {"image", "video"}):
+-                self.visual = Qwen3_VisionTransformer(
+-                    config.vision_config,
+-                    norm_eps=config.text_config.rms_norm_eps,
+-                    quant_config=quant_config,
+-                    input_norm=build_mm_input_norm(self.model_config),
+-                    prefix=maybe_prefix(prefix, "visual"),
+-                )
++                if cpu_vision_enabled():
++                    # No VRAM for the vision tower, see cpu_vision.py. Its inputs
++                    # stay on the CPU too (read by the encoder runner), and so does
++                    # the pixel normalization (mm_device_do_normalize).
++                    with torch.device("cpu"):
++                        input_norm = build_mm_input_norm(self.model_config)
++                    self.visual = CpuVisionTower(config.vision_config, input_norm)
++                    self.mm_encoder_inputs_on_cpu = True
++                else:
++                    self.visual = Qwen3_VisionTransformer(
++                        config.vision_config,
++                        norm_eps=config.text_config.rms_norm_eps,
++                        quant_config=quant_config,
++                        input_norm=build_mm_input_norm(self.model_config),
++                        prefix=maybe_prefix(prefix, "visual"),
++                    )
+ 
+         self.use_deepstack = (
+             not self.language_model_only
+diff -ruN -U3 a/models/qwen4_exp/nvidia/model_state.py b/models/qwen4_exp/nvidia/model_state.py
+--- a/models/qwen4_exp/nvidia/model_state.py
++++ b/models/qwen4_exp/nvidia/model_state.py
+@@ -15,6 +15,7 @@
+ 
+ from .ngram_embedding import (
+     Qwen4ExpNGramEmbedding,
++    Qwen4ExpPLEDiskOffloadEmbedding,
+     Qwen4ExpPLEHostStagedEmbedding,
+     stage_host_rows,
+ )
+@@ -111,7 +112,13 @@
+         # Represent unused capacity as trailing zero-length requests.
+         query_start_loc[num_reqs_padded + 1 :].copy_(input_batch.query_start_loc[-1])
+         ngram_context = self._prepare_ngram_context(input_batch, req_states)
+-        if self.host_staged_modules:
++        # agx-ai patch: steps on the disk offload's thread (VLLM_PLE_ASYNC_TOKENS) post their ids in the forward instead.
++        num_tokens = input_batch.input_ids.shape[0]
++        if self.host_staged_modules and not all(
++            isinstance(embedding, Qwen4ExpPLEDiskOffloadEmbedding)
++            and embedding.async_rows(num_tokens)
++            for _, embedding in self.host_staged_modules
++        ):
+             stage_host_rows(
+                 self.host_staged_modules,
+                 input_batch.input_ids,
+diff -ruN -U3 a/models/qwen4_exp/nvidia/mtp.py b/models/qwen4_exp/nvidia/mtp.py
+--- a/models/qwen4_exp/nvidia/mtp.py
++++ b/models/qwen4_exp/nvidia/mtp.py
+@@ -143,6 +143,14 @@
+                 "ignored_layers",
+                 _remap_ignored_layers(ignored_layers, mtp_start_layer_idx),
+             )
++        # agx-ai patch: compressed-tensors keeps its ignored modules in `ignore`.
++        ignore = getattr(draft_quant_config, "ignore", None)
++        if ignore:
++            setattr(  # noqa: B010
++                draft_quant_config,
++                "ignore",
++                _remap_ignored_layers(ignore, mtp_start_layer_idx),
++            )
+         exclude_modules = getattr(draft_quant_config, "exclude_modules", None)
+         if exclude_modules:
+             setattr(  # noqa: B010
+@@ -200,7 +208,11 @@
+         self.hidden_size = config.hidden_size
+         self.hc_count = config.hc_count
+ 
+-        self.embed_tokens = VocabParallelEmbedding(self.vocab_size, self.hidden_size)
++        # agx-ai patch: the proposer shares the target's embedding (has_own_embed_tokens
++        # = False on Qwen4ExpMTP), so a placeholder on the meta device instead of a
++        # second copy (0.97 GiB in FP16) on the GPU.
++        with torch.device("meta"):
++            self.embed_tokens = VocabParallelEmbedding(self.vocab_size, self.hidden_size)
+         draft_vllm_config = _make_draft_vllm_config(
+             vllm_config,
+             self.mtp_start_layer_idx,
+@@ -237,14 +249,21 @@
+                 quant_config=draft_vllm_config.quant_config,
+                 prefix=f"{prefix}.fc_hidden",
+             )
++            # agx-ai patch: through the offloader like the target's layers (which
++            # make_layers wraps), so that the drafter's experts go to host memory
++            # with cpu-offload-params: experts.
++            from vllm.model_executor.offloader import get_offloader
++
+             self.layers = nn.ModuleList(
+-                Qwen4ExpDecoderLayer(
+-                    draft_vllm_config,
+-                    layer_type="qwen_sparse_attention",
+-                    prefix=f"{prefix}.layers.{self.mtp_start_layer_idx + idx}",
+-                    topk_indices_buffer=topk_indices_buffer,
++                get_offloader().wrap_modules(
++                    Qwen4ExpDecoderLayer(
++                        draft_vllm_config,
++                        layer_type="qwen_sparse_attention",
++                        prefix=f"{prefix}.layers.{self.mtp_start_layer_idx + idx}",
++                        topk_indices_buffer=topk_indices_buffer,
++                    )
++                    for idx in range(self.num_mtp_layers)
+                 )
+-                for idx in range(self.num_mtp_layers)
+             )
+         self.fused_shared_expert_layers = get_fused_shared_expert_layers(
+             self,
+@@ -262,7 +281,9 @@
+         hc_config = HyperConnectionConfig(
+             hc_count=config.hc_count,
+             hidden_size=config.hidden_size,
+-            params_dtype=torch.bfloat16,
++            # agx-ai patch: the model dtype instead of BF16 (FP16 on GPUs without
++            # BF16), as for the target's mixer
++            params_dtype=vllm_config.model_config.dtype,
+             hc_lowrank=config.hc_lowrank,
+             rms_norm_eps=config.rms_norm_eps,
+             hc_per_branch_norm=True,
+@@ -407,6 +428,11 @@
+ 
+ 
+ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts):
++    # agx-ai patch: always share the target's embedding and lm_head (see the
++    # placeholders).
++    has_own_embed_tokens = False
++    has_own_lm_head = False
++
+     packed_modules_mapping = {
+         "qkv_proj": ["q_proj", "k_proj", "v_proj"],
+         "gate_up_proj": ["gate_proj", "up_proj"],
+@@ -434,11 +460,14 @@
+         if config.tie_word_embeddings:
+             self.lm_head = self.model.embed_tokens
+         else:
+-            self.lm_head = ParallelLMHead(
+-                config.vocab_size,
+-                config.hidden_size,
+-                prefix=maybe_prefix(prefix, "lm_head"),
+-            )
++            # agx-ai patch: replaced by the target's lm_head after loading
++            # (has_own_lm_head = False), so a placeholder.
++            with torch.device("meta"):
++                self.lm_head = ParallelLMHead(
++                    config.vocab_size,
++                    config.hidden_size,
++                    prefix=maybe_prefix(prefix, "lm_head"),
++                )
+ 
+         self.logits_processor = LogitsProcessor(config.vocab_size)
+         self.make_empty_intermediate_tensors = (
+@@ -477,6 +506,12 @@
+         def remap_weight_names():
+             for name, weight in weights:
+                 remapped_name = _remap_mtp_weight_name(name)
++                # agx-ai patch: the shared embedding and lm_head are not loaded into
++                # the placeholders.
++                if remapped_name is not None and remapped_name.startswith(
++                    ("model.embed_tokens.", "lm_head.")
++                ):
++                    continue
+                 if remapped_name is not None:
+                     yield remapped_name, weight
+ 
+diff -ruN -U3 a/models/qwen4_exp/nvidia/ngram_embedding.py b/models/qwen4_exp/nvidia/ngram_embedding.py
+--- a/models/qwen4_exp/nvidia/ngram_embedding.py
++++ b/models/qwen4_exp/nvidia/ngram_embedding.py
+@@ -5,6 +5,7 @@
+ import mmap
+ import os
+ from collections.abc import Iterable
++from typing import Any
+ 
+ import torch
+ from torch import nn
+@@ -36,6 +37,7 @@
+     Qwen4ExpPLEUnquantizedEmbeddingMethod,
+ )
+ from ..common.ops.ple import ple_ngram_ids
++from . import ple_rows  # agx-ai patch
+ from .host_staged_embedding import (
+     Qwen4ExpPLEHostMemoryEmbedding,
+     Qwen4ExpPLEHostStagedEmbedding,
+@@ -89,6 +91,11 @@
+         self._bound = False
+         self._fds: dict[str, int] = {}
+         self._sources: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
++        # agx-ai patch: per plane, the direct-I/O reader with its row cache (VLLM_PLE_DIRECT_IO, ple_rows.py), and
++        # the thread that reads each step's rows while the GPU runs the layers before (VLLM_PLE_ASYNC_TOKENS).
++        self._readers: dict[str, Any] = {}
++        self._stage: Any = None
++        self._async_tokens = 0
+ 
+     def allocate_embedding_weight(
+         self,
+@@ -144,15 +151,54 @@
+                     self._fds[path] = os.open(path, os.O_RDONLY)
+                 fds[index], bases[index] = self._fds[path], offset
+             self._sources[name] = (fds, bases)
++            if ple_rows.ENABLED:
++                plane = getattr(self, name)
++                self._readers[name] = ple_rows.RowReader(
++                    fds,
++                    bases,
++                    self._shard_size,
++                    self.org_vocab_size,
++                    plane.shape[1] * plane.element_size(),
++                )
++        if self._readers and ple_rows.ASYNC_TOKENS > 0 and self.weight.is_cuda:
++            self._async_tokens = min(ple_rows.ASYNC_TOKENS, self._host_ids.shape[0])
++            self._stage = ple_rows.AsyncStage(
++                [self._readers[name] for name in self._planes],
++                self._async_tokens * self._host_ids.shape[1],
++            )
+         self._shards.clear()
+         self._bound = True
+ 
++    def async_rows(self, num_tokens: int) -> bool:
++        """Whether a step of num_tokens tokens reads its rows on the AsyncStage's thread (agx-ai patch)."""
++        return self._stage is not None and num_tokens <= self._async_tokens
++
++    def post_rows(self, ids: torch.Tensor) -> None:
++        """Hand this step's ids (CUDA [num_tokens, heads]) to the AsyncStage's thread, in stream order."""
++        self._stage.post(ids)
++
++    def wait_rows(self, num_tokens: int) -> None:
++        """Wait for the rows of the posted ids and copy them to staging, in stream order."""
++        self._stage.wait(
++            [
++                staging[:num_tokens].view(torch.uint8).flatten()
++                for staging, _ in self._planes.values()
++            ]
++        )
++
+     def _gather_host_rows(self, ids: torch.Tensor) -> None:
+         num_tokens = ids.shape[0]
+         if not self._fds:
+             for _, host in self._planes.values():
+                 host[:num_tokens].view(torch.uint8).zero_()
+             return
++        if self._readers:
++            # agx-ai patch: one call per plane (repeated ids, the range check and the row cache in C++, ple_rows.py).
++            for name, (_, host) in self._planes.items():
++                self._readers[name].read(
++                    ids.flatten(), host[:num_tokens].flatten(0, 1).view(torch.uint8)
++                )
++            return
+         ids, inverse = ids.flatten().unique(return_inverse=True)
+         if ids.numel() and not 0 <= ids[0] <= ids[-1] < self.org_vocab_size:
+             raise IndexError(f"PLE id out of range for {self.org_vocab_size} rows")
+@@ -640,6 +686,10 @@
+             # Prefetch contains full tokens even when hidden states are sharded.
+             embeddings = embedding.finalize_prefetch(total_tokens=input_ids.shape[0])
+         elif isinstance(embedding, Qwen4ExpPLEHostStagedEmbedding):
++            if isinstance(
++                embedding, Qwen4ExpPLEDiskOffloadEmbedding
++            ) and embedding.async_rows(input_ids.shape[0]):
++                embedding.wait_rows(input_ids.shape[0])
+             embeddings = embedding.staged_rows(input_ids.shape[0])
+         else:
+             ngram_ids = self.compute_ngram_ids(
+@@ -668,6 +718,22 @@
+         )
+         embedding.start_prefetch(ngram_ids)
+ 
++    def post_rows(
++        self,
++        input_ids: torch.Tensor,
++        query_start_loc: torch.Tensor,
++        ngram_context: torch.Tensor,
++    ) -> None:
++        """agx-ai patch: post this step's ids to the disk offload's AsyncStage at the start of the step."""
++        embedding = self.ngram_embedding
++        if not isinstance(
++            embedding, Qwen4ExpPLEDiskOffloadEmbedding
++        ) or not embedding.async_rows(input_ids.numel()):
++            return
++        embedding.post_rows(
++            self.compute_ngram_ids(input_ids, query_start_loc, ngram_context)
++        )
++
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+         """Load hash buffers and checkpoint-split embedding rows."""
+         persistent_buffers = {
+diff -ruN -U3 a/models/qwen4_exp/nvidia/ops/qsa_indexer.py b/models/qwen4_exp/nvidia/ops/qsa_indexer.py
+--- a/models/qwen4_exp/nvidia/ops/qsa_indexer.py
++++ b/models/qwen4_exp/nvidia/ops/qsa_indexer.py
+@@ -13,6 +13,11 @@
+ from vllm.utils.flashinfer import has_flashinfer_topk_varlen_gvr2
+ from vllm.utils.math_utils import round_up
+ 
++try:  # agx-ai patch: the indexer's prefill scores on CUDA cores below sm_70 (qsa_cc.py)
++    from vllm.v1.attention.ops import qsa_cc as agx_qsa_cc
++except ImportError:
++    agx_qsa_cc = None
++
+ _TOPK_WORKSPACE_BYTES = 1024 * 1024
+ _DECODE_BLOCK_N = 64
+ 
+@@ -409,6 +414,9 @@
+     else:
+         TILE_R, STAGES, num_warps = 64, 2, 4
+     BLOCK_N = 64
++    if not current_platform.has_device_capability(80):
++        # agx-ai: up to 160 KiB of shared memory for the tiles above; 48 KiB on Pascal, 64 KiB on Turing
++        TILE_R, STAGES, num_warps, BLOCK_N = 8, 1, 4, 32
+     K_TILES = 16
+     grid = (
+         page_table.shape[0],
+@@ -752,21 +760,40 @@
+         (_TOPK_WORKSPACE_BYTES,), dtype=torch.uint8, device=q.device
+     )
+ 
++    # agx-ai patch: below sm_70, the scores on CUDA cores from the requests' keys copied to the GPU once.
++    agx_keys = None
++    if agx_qsa_cc is not None and agx_qsa_cc.index_supported(q, k_cache):
++        pages = min(page_table.shape[1], triton.cdiv(logits_width, k_cache.shape[1]))
++        agx_keys = agx_qsa_cc.stage_index_keys(k_cache, page_table, pages)
++
+     for query_start in range(0, rows, rows_per_chunk):
+         query_end = min(query_start + rows_per_chunk, rows)
+         query_slice = slice(query_start, query_end)
+-        logits = _prefill_logits(
+-            q,
+-            k_cache,
+-            page_table,
+-            query_start_loc,
+-            visible_blocks,
+-            logits_workspace,
+-            max_query_len,
+-            logits_width,
+-            query_offset=query_start,
+-            num_queries=query_end - query_start,
+-        )
++        if agx_keys is not None:
++            logits = logits_workspace[: (query_end - query_start) * logits_width].view(-1, logits_width)
++            agx_qsa_cc.index_logits(
++                q,
++                agx_keys,
++                query_start_loc,
++                visible_blocks,
++                logits,
++                query_start,
++                query_end - query_start,
++                max_query_len,
++            )
++        else:
++            logits = _prefill_logits(
++                q,
++                k_cache,
++                page_table,
++                query_start_loc,
++                visible_blocks,
++                logits_workspace,
++                max_query_len,
++                logits_width,
++                query_offset=query_start,
++                num_queries=query_end - query_start,
++            )
+         _topk(
+             logits,
+             visible_blocks[query_slice],
+diff -ruN -U3 a/models/qwen4_exp/nvidia/ops/qsa.py b/models/qwen4_exp/nvidia/ops/qsa.py
+--- a/models/qwen4_exp/nvidia/ops/qsa.py
++++ b/models/qwen4_exp/nvidia/ops/qsa.py
+@@ -6,6 +6,8 @@
+ 
+ from functools import lru_cache
+ 
++import os
++
+ import torch
+ 
+ from vllm.model_executor.warmup.jit_warmup_triton_helper import (
+@@ -22,6 +24,57 @@
+     return current_platform.get_device_capability() == (12, 0)
+ 
+ 
++# agx-ai: prefill on CUDA cores below sm_70, where Triton's tl.dot runs as slow FMA loops (qsa_cc.py).
++try:
++    from vllm.v1.attention.ops import qsa_cc as agx_qsa_cc
++except ImportError:
++    agx_qsa_cc = None
++
++# The KV cache in pinned host memory (additional-config kv_cache_host, v0.34.patch): a prefill chunk's queries each read
++# their selected keys and values over PCIe in small scattered loads (Qwen4-35B-A3B on the MX150, PCIe 3.0 x4: ~1.35 s
++# per layer for 1024 queries, against 0.38 s from VRAM), so the pages of the batch's requests are first copied to the
++# GPU in one gather (3.1 GB/s: ~10 ms per layer at 32k tokens) and the kernel reads them there. Limit of that
++# temporary copy in MiB: 64, ~65k tokens of Qwen4-35B-A3B's FP8 cache (1.06 MiB per 1088-token page and layer); at
++# longer contexts, the CUDA-core kernel reads the most recent pages from the copy and the older ones from RAM (Triton's
++# kernel only gets a copy of all pages).
++_AGX_STAGE_MAX_BYTES = int(os.environ.get("VLLM_QSA_STAGE_MAX_MB", "64")) << 20
++
++
++def agx_stage_host_kv(
++    kv_cache: torch.Tensor,
++    block_table: torch.Tensor,
++    page_tokens: int,
++    max_seq_len: int,
++    num_tokens: int,
++    selection_width: int,
++    partial: bool,
++) -> tuple[torch.Tensor, torch.Tensor, bool] | None:
++    """Copy the last pages of each request to a GPU tensor: (the copy, the copy's index per logical page or -1, all).
++
++    The last of the first cdiv(max_seq_len, page_tokens) pages of each block table row, as many as
++    VLLM_QSA_STAGE_MAX_MB holds, so that no host sync is needed. None if the copy would read more than the scattered
++    loads (few queries), or if it cannot hold all pages and partial is false.
++    """
++    if torch.cuda.is_current_stream_capturing():
++        return None
++    num_blocks = kv_cache.shape[0]
++    reqs = block_table.shape[0]
++    width = min(triton.cdiv(max_seq_len, page_tokens), block_table.shape[1])
++    # Each query reads up to selection_width rows; scattered loads move ~half as many bytes per second as the gather.
++    if reqs == 0 or width == 0 or num_tokens * min(selection_width, max_seq_len) * 2 < reqs * width * page_tokens:
++        return None
++    page_bytes = kv_cache[0].numel() * kv_cache.element_size()
++    n = min(width, _AGX_STAGE_MAX_BYTES // (page_bytes * reqs))
++    if n <= 0 or (n < width and not partial):
++        return None
++    rows = block_table[:, width - n : width]
++    staged = kv_cache.index_select(0, rows.clamp(0, num_blocks - 1).reshape(-1).long())
++    index = torch.arange(reqs * n, dtype=torch.int32, device=block_table.device).view(reqs, n)
++    stage_map = torch.full_like(block_table, -1)
++    stage_map[:, width - n : width] = torch.where((rows >= 0) & (rows < num_blocks), index, -1)
++    return staged, stage_map, n == width
++
++
+ @triton.jit
+ def _maybe_dequant(tile):
+     if tile.dtype == tl.uint8:
+@@ -683,6 +736,13 @@
+         # Wider tiles measured faster for the byte-decode path on A100;
+         # unmeasured on sm_86, which keeps the table's tiles.
+         BLOCK_N, num_warps = 128, 4
++    if not current_platform.has_device_capability(80):
++        # agx-ai: 48 KiB (Pascal) or 64 KiB (Turing) of shared memory
++        BLOCK_N = min(BLOCK_N, 32)
++    if current_platform.is_device_capability(75) and base_programs > 2048:
++        # agx-ai: Turing (T550), prefill: one warp per program (16 query rows x 256 dims) spilled; 8 warps made a
++        # 2048-token chunk over 2048 selected keys 5.7 times as fast (2.38 -> 0.42 s), with identical outputs.
++        num_warps = 8
+     num_tiles = triton.cdiv(num_columns, BLOCK_N)
+     # Never more splits than tiles, never empty.
+     num_splits = min(target_splits, num_tiles)
+@@ -702,10 +762,13 @@
+     v_scale: float | None = None,
+     *,
+     output_gate: torch.Tensor,
++    agx_stage: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+     valid_counts: torch.Tensor | None = None,
+ ) -> torch.Tensor:
+     """Run sparse GQA directly over paged BF16 or FP8-e4m3 K/V caches.
+ 
++    agx_stage: GPU copies of some pages for the CUDA-core kernel (agx_stage_host_kv).
++
+     An fp8 cache is a native e4m3 view on sm_89+ and the raw uint8 storage
+     below sm_89 (no Triton fp8e4nv pointer type there); the kernel dequantizes
+     either on load. k_scale/v_scale are the layer's per-tensor dequant scales
+@@ -741,8 +804,10 @@
+         raise ValueError("QSA sparse attention requires valid grouped-query heads")
+     head_dim = q.shape[2]
+     assert head_dim >= 16 and (head_dim & (head_dim - 1)) == 0
++    assert q.dtype in (torch.bfloat16, torch.float16, torch.float8_e4m3fn)
+     assert k_cache.dtype == v_cache.dtype
+-    is_fp8 = k_cache.dtype != torch.bfloat16
++    agx_cc = agx_qsa_cc is not None and valid_counts is None and agx_qsa_cc.supported(q, k_cache)
++    is_fp8 = k_cache.dtype not in (torch.bfloat16, torch.float16)
+     if is_fp8:
+         assert k_scale is not None and v_scale is not None
+         # Host pre-multiply: fold the K dequant scale into the attention scale
+@@ -753,15 +818,17 @@
+             # Below sm_89 Triton lacks fp8e4nv pointers, so Q goes as raw bytes
+             # too. _maybe_dequant yields x * 2^-8 for Q, K and V: fold 2^16
+             # into the scores and 2^8 into the output.
+-            assert q.dtype == torch.float8_e4m3fn
+-            q = q.view(torch.uint8)
+-            softmax_scale *= 256.0 * 256.0
++            # agx-ai: FP16 models keep their query in FP16 (no factor of its own; the kernel decodes only bytes).
++            if q.dtype == torch.float8_e4m3fn:
++                q = q.view(torch.uint8)
++                softmax_scale *= 256.0
++            softmax_scale *= 256.0
+             output_scale *= 256.0
+         else:
+             assert k_cache.dtype == torch.float8_e4m3fn
+             assert q.dtype == torch.float8_e4m3fn
+     else:
+-        assert q.dtype == torch.bfloat16
++        assert q.dtype in (torch.bfloat16, torch.float16)
+         softmax_scale = head_dim**-0.5
+         output_scale = 1.0
+     assert indices.dtype == block_table.dtype == torch.int32
+@@ -774,16 +841,33 @@
+     assert token_to_req.stride(0) == 1
+ 
+     if out is None:
+-        out = torch.empty(q.shape, dtype=torch.bfloat16, device=q.device)
++        out = torch.empty(q.shape, dtype=output_gate.dtype, device=q.device)
+     if out.shape != q.shape:
+         raise ValueError("QSA sparse output must match its query")
+-    assert out.dtype == torch.bfloat16 and out.device == q.device
++    assert out.dtype in (torch.bfloat16, torch.float16) and out.device == q.device
+     assert out.stride(2) == 1
+     assert output_gate.is_contiguous()
+     output_gate_view = output_gate.view_as(q)
+     if not q.shape[0]:
+         return out
+ 
++    if agx_cc:
++        assert agx_qsa_cc is not None
++        agx_qsa_cc.attention(
++            q,
++            k_cache,
++            v_cache,
++            indices,
++            block_table,
++            token_to_req,
++            output_gate_view,
++            out,
++            softmax_scale,
++            output_scale,
++            agx_stage,
++        )
++        return out
++
+     if valid_counts is None and qsa_fp8.use_fp8_decode_kernel(
+         q.shape[0] * k_cache.shape[2], k_cache.dtype
+     ):
+@@ -831,7 +915,7 @@
+     valid_counts: torch.Tensor | None,
+ ) -> torch.Tensor:
+     """The split-K kernel (and merge) at _select_config's config."""
+-    is_fp8 = k_cache.dtype != torch.bfloat16
++    is_fp8 = k_cache.dtype not in (torch.bfloat16, torch.float16)
+     group_size = q.shape[1] // k_cache.shape[2]
+     block_m = triton.next_power_of_2(group_size)
+     physical_indices = valid_counts is not None
+@@ -943,6 +1027,7 @@
+     num_query_heads: int,
+     selection_width: int,
+     physical_indices: bool = False,
++    model_dtype: torch.dtype = torch.bfloat16,
+ ) -> tuple[tuple[int | str, ...], ...]:
+     """Warm split-K/merge and, for logical indices, the Blackwell FP8 kernel."""
+     head_dim = kv_cache.shape[-1] // 2
+@@ -982,7 +1067,7 @@
+     num_rows = 16
+     num_requests = 16
+     q_ptr = TritonWarmupTensor(
+-        cache_dtype if is_fp8 else torch.bfloat16,
++        cache_dtype if is_fp8 and model_dtype == torch.bfloat16 else model_dtype,
+         shape=(num_rows, num_query_heads, head_dim),
+     )
+     k_cache_ptr = TritonWarmupTensor(
+@@ -1013,11 +1098,11 @@
+     )
+     token_to_req_ptr = TritonWarmupTensor(torch.int32)
+     output_ptr = TritonWarmupTensor(
+-        torch.bfloat16, shape=(num_rows, num_query_heads, head_dim)
++        model_dtype, shape=(num_rows, num_query_heads, head_dim)
+     )
+     # The output gate is mandatory at runtime; warm the gated specialization.
+     output_gate_ptr = TritonWarmupTensor(
+-        torch.bfloat16, shape=(num_rows, num_query_heads, head_dim)
++        model_dtype, shape=(num_rows, num_query_heads, head_dim)
+     )
+     head_stride = head_dim
+     row_stride = num_query_heads * head_dim
+diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa_indexer.py b/models/qwen4_exp/nvidia/qsa_indexer.py
+--- a/models/qwen4_exp/nvidia/qsa_indexer.py
++++ b/models/qwen4_exp/nvidia/qsa_indexer.py
+@@ -108,8 +108,9 @@
+         super().__init__()
+         if vllm_config.cache_config is None:
+             raise ValueError("QSA requires a paged KV cache")
+-        if vllm_config.model_config.dtype != torch.bfloat16:
+-            raise NotImplementedError("Qwen4Exp QSA currently requires BF16")
++        if vllm_config.model_config.dtype not in (torch.bfloat16, torch.float16):
++            raise NotImplementedError("Qwen4Exp QSA currently requires BF16 or FP16")
++        act_dtype = vllm_config.model_config.dtype
+ 
+         self.layer_id = int(layer_id)
+         self.index_n_heads = int(config.indexer_n_heads)
+@@ -170,7 +171,8 @@
+         if self.indexer_kv_dtype == "fp8":
+             indexer_dtype = torch.float8_e4m3fn
+         elif self.indexer_kv_dtype == "bf16":
+-            indexer_dtype = torch.bfloat16
++            # agx-ai: the activation dtype (FP16 on GPUs without BF16)
++            indexer_dtype = act_dtype
+         else:
+             raise NotImplementedError(
+                 f"indexer_kv_dtype={self.indexer_kv_dtype!r} is not supported "
+@@ -179,7 +181,7 @@
+         self.indexer_dtype = indexer_dtype
+         self.raw_key_cache = QSARawKeyCache(
+             head_size=self.index_head_dim,
+-            dtype=torch.bfloat16,
++            dtype=act_dtype,
+             cache_rope_positions=vllm_config.model_config.uses_mrope,
+             prefix=f"{cache_prefix}raw_key_cache",
+             cache_config=cache_config,
+@@ -233,6 +235,7 @@
+         attn: "Qwen4ExpQSAAttention",
+         qkv: torch.Tensor | None = None,
+         slot_mapping: torch.Tensor | None = None,
++        agx_prepare_only: bool = False,
+         main_kv_cache: torch.Tensor | None = None,
+         block_indices: torch.Tensor,
+     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
+@@ -254,6 +257,9 @@
+         the selected compressed blocks before expansion: each row's leading
+         min(top-k, visible) entries, then -1. Not written on `skip_topk`
+         steps.
++
++        agx-ai patch: with `agx_prepare_only`, only the caches are updated and the queries prepared (the selection is
++        left to the caller: the QSA decode on the CPU); the indexer's query is kept in `self.agx_q`.
+         """
+         metadata = self._metadata()
+         if metadata is None:
+@@ -401,6 +407,9 @@
+                     position_rows,
+                 )
+ 
++        if agx_prepare_only:
++            self.agx_q = q
++            return out if out is not None else q, main_outputs
+         if self.skip_topk:
+             if out is None:
+                 raise RuntimeError("QSA top-k reuse requires an output buffer")
+diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
+--- a/models/qwen4_exp/nvidia/qsa.py
++++ b/models/qwen4_exp/nvidia/qsa.py
+@@ -366,13 +366,14 @@
+ class Qwen4ExpQSABackend(AttentionBackend):
+     """Full-attention backend used by the merged QSA owner."""
+ 
+-    supported_dtypes: ClassVar[list[torch.dtype]] = [torch.bfloat16]
++    supported_dtypes: ClassVar[list[torch.dtype]] = [torch.bfloat16, torch.float16]
+     # fp8/fp8_e4m3: e4m3 bytes in a uint8 cache, written by reshape_and_cache
+     # with the layer's per-tensor scales and dequantized on load inside the QSA
+     # Triton kernel.
+     supported_kv_cache_dtypes: ClassVar[list[CacheDType]] = [
+         "auto",
+         "bfloat16",
++        "float16",
+         "fp8",
+         "fp8_e4m3",
+     ]
+@@ -431,7 +432,7 @@
+             raise NotImplementedError(
+                 "Qwen4Exp QSA does not support decode context parallelism"
+             )
+-        if kv_cache_dtype not in ("auto", "bfloat16", "fp8", "fp8_e4m3"):
++        if kv_cache_dtype not in ("auto", "bfloat16", "float16", "fp8", "fp8_e4m3"):
+             raise NotImplementedError(
+                 "Qwen4Exp QSA requires a BF16 or FP8-e4m3 main KV cache"
+             )
+@@ -482,6 +483,7 @@
+         output_gate: torch.Tensor,
+         block_indices: torch.Tensor,
+         positions: torch.Tensor,
++        max_seq_len: int | None = None,
+     ) -> torch.Tensor:
+         """Run sparse attention over the owner's indexer-selected K/V rows."""
+         num_tokens = attn_metadata.num_actual_tokens
+@@ -511,6 +513,7 @@
+                 False,
+                 out[:num_decode_tokens],
+                 output_gate[:num_decode_tokens],
++                max_seq_len=max_seq_len,
+             )
+             if num_decode_tokens == num_tokens:
+                 return output
+@@ -527,6 +530,7 @@
+                     True,
+                     out[prefill_rows],
+                     output_gate[prefill_rows],
++                    max_seq_len=max_seq_len,
+                 )
+             else:
+                 k_scale = v_scale = 1.0
+@@ -628,8 +632,10 @@
+         output: torch.Tensor,
+         output_gate: torch.Tensor,
+         valid_counts: torch.Tensor | None = None,
++        max_seq_len: int | None = None,
+     ) -> None:
+-        if query.shape[0] == 0:
++        num_tokens = query.shape[0]
++        if num_tokens == 0:
+             return
+         key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
+         k_scale = v_scale = None
+@@ -646,6 +652,7 @@
+             v_scale = layer._v_scale_float
+         if query.dtype != layer.q_dtype or key_cache.dtype not in (
+             torch.bfloat16,
++            torch.float16,
+             torch.float8_e4m3fn,
+             torch.uint8,
+         ):
+@@ -653,7 +660,30 @@
+                 "Qwen4Exp QSA requires BF16 Q and K/V, or FP8-e4m3 Q and K/V"
+             )
+ 
+-        from .ops.qsa import qsa_sparse_paged_attention
++        from .ops.qsa import agx_qsa_cc, agx_stage_host_kv, qsa_sparse_paged_attention
++
++        agx_stage = None
++        if getattr(layer, "_agx_kv_host", False) and num_tokens >= 16 and max_seq_len is not None:
++            # The KV cache in pinned host memory: copy the pages to the GPU first (agx_stage_host_kv).
++            cc = agx_qsa_cc is not None and agx_qsa_cc.supported(query, key_cache)
++            staged = agx_stage_host_kv(
++                kv_cache,
++                block_table,
++                kv_cache.shape[2],
++                max_seq_len,
++                num_tokens,
++                selected_indices.shape[1] - 1,
++                partial=cc,
++            )
++            if staged is not None:
++                staged_kv, stage_map, _ = staged
++                staged_k, staged_v = staged_kv.transpose(1, 2).split(self.head_size, dim=-1)
++                staged_k = staged_k.view(key_cache.dtype)
++                staged_v = staged_v.view(value_cache.dtype)
++                if cc:
++                    agx_stage = (staged_k, staged_v, stage_map)
++                else:
++                    key_cache, value_cache, block_table = staged_k, staged_v, stage_map
+ 
+         qsa_sparse_paged_attention(
+             query,
+@@ -668,6 +698,7 @@
+             v_scale=v_scale,
+             output_gate=output_gate,
+             valid_counts=valid_counts,
++            agx_stage=agx_stage,
+         )
+ 
+ 
+@@ -692,8 +723,8 @@
+         model_config = vllm_config.model_config
+         if cache_config is None:
+             raise ValueError("Qwen4Exp QSA requires a paged KV cache")
+-        if model_config.dtype != torch.bfloat16:
+-            raise NotImplementedError("Qwen4Exp QSA currently requires BF16")
++        if model_config.dtype not in (torch.bfloat16, torch.float16):
++            raise NotImplementedError("Qwen4Exp QSA currently requires BF16 or FP16")
+         if cache_config.cache_dtype not in (
+             "auto",
+             "bfloat16",
+@@ -728,6 +759,22 @@
+         # config table. Shorter batches take the decode profile — harmless,
+         # the difference is tile-shape tuning, not correctness.
+         self._max_decode_query_len = 1 + vllm_config.num_speculative_tokens
++        # The KV cache in pinned host memory: prefill copies the pages to the GPU first (agx_stage_host_kv).
++        self._agx_kv_host = bool((vllm_config.additional_config or {}).get("kv_cache_host", False))
++        # agx-ai patch: with the KV cache in pinned host memory, the decode attention of one query row on the CPU
++        # (VLLM_QSA_CPU_DECODE, default 1, with the CPU MoE of VLLM_DP4A_CPU_MOE=1 and an FP8 cache stored as bytes, i.e.
++        # below sm_89; _agx_decode_cpu below).
++        self._agx_cpu_decode = False
++        if self._agx_kv_host and vllm_config.speculative_config is None:
++            try:
++                from vllm.model_executor.kernels.linear.mixed_precision import dp4a_w4a8 as agx_dp4a
++            except ImportError:
++                agx_dp4a = None
++            self._agx_cpu_decode = bool(
++                agx_dp4a is not None
++                and agx_dp4a.CPU_MOE
++                and agx_dp4a.QSA_CPU_DECODE
++            )
+         self.total_num_kv_heads = int(config.num_key_value_heads)
+         if self.total_num_kv_heads >= tp_size:
+             if self.total_num_kv_heads % tp_size:
+@@ -797,7 +844,7 @@
+         )
+         # uint8 storage must hold e4m3 bytes (not, e.g., fp8_e5m2): Q and the
+         # kernels assume e4m3.
+-        if self.kv_cache_torch_dtype not in (torch.bfloat16, torch.uint8) or (
++        if self.kv_cache_torch_dtype not in (torch.bfloat16, torch.float16, torch.uint8) or (
+             self.kv_cache_torch_dtype == torch.uint8
+             and self.kv_cache_dtype not in ("fp8", "fp8_e4m3")
+         ):
+@@ -844,10 +891,12 @@
+         )
+         self.block_topk = self.indexer.token_topk // self.indexer.compress_ratio
+         # An FP8 cache (uint8 storage) takes FP8 Q, with unit scale.
++        # agx-ai: FP16 models keep their query in FP16 (the kernels of qsa_cc.py and the CPU decode take it, and below
++        # sm_89 Triton's kernel would only decode the bytes to FP16 again).
+         self.q_dtype = (
+             torch.float8_e4m3fn
+-            if self.kv_cache_torch_dtype == torch.uint8
+-            else torch.bfloat16
++            if self.kv_cache_torch_dtype == torch.uint8 and model_config.dtype == torch.bfloat16
++            else model_config.dtype
+         )
+         self.flashinfer_qsa_supported = (
+             index_group is None
+@@ -1000,6 +1049,7 @@
+             QSAIndexerMetadata,
+             metadata[self.indexer.raw_key_cache.prefix],
+         )
++        agx_cpu = self._agx_cpu_decode and num_tokens == 1 and self.kv_cache.dtype == torch.uint8
+         main_kv_cache = self.kv_cache
+         slot_mapping = main_metadata.slot_mapping
+         block_indices = torch.empty(
+@@ -1023,6 +1073,7 @@
+             slot_mapping=slot_mapping,
+             main_kv_cache=main_kv_cache,
+             block_indices=block_indices,
++            agx_prepare_only=agx_cpu,
+         )
+         if selected.shape != (num_tokens, self.indexer.packed_output_width):
+             raise RuntimeError("QSA indexer returned an invalid selection shape")
+@@ -1043,6 +1094,9 @@
+         if self.index_group is not None:
+             self.index_group.cache(0).finish_kv_update()
+         assert query is not None and output_gate is not None
++        if agx_cpu:
++            self._agx_decode_cpu(query, output_gate, output, main_metadata, metadata)
++            return
+         self.impl.forward(
+             self,
+             query,
+@@ -1054,6 +1108,44 @@
+             output_gate=output_gate,
+             block_indices=block_indices,
+             positions=indexer_metadata.logical_positions,
++            max_seq_len=indexer_metadata.max_seq_len,
++        )
++
++    def _agx_decode_cpu(
++        self,
++        query: torch.Tensor,
++        output_gate: torch.Tensor,
++        output: torch.Tensor,
++        main_metadata: Qwen4ExpQSANvidiaMetadata | Qwen4ExpQSAHiSparseMetadata,
++        metadata: dict,
++    ) -> None:
++        """agx-ai patch: one query row's indexer selection and sparse attention on the CPU (dp4a_w4a8_cpu.cpp).
++
++        The KV cache is in pinned host memory: the CPU reads the indexer's compressed keys and the selected K/V rows
++        from RAM several times as fast as the GPU over PCIe, while it would otherwise wait for the next MoE layer.
++        """
++        from vllm.model_executor.kernels.linear.mixed_precision import dp4a_w4a8 as agx_dp4a
++
++        compressed = cast(QSAIndexerMetadata, metadata[self.indexer.compressed_key_cache.prefix])
++        key_cache, value_cache = self.kv_cache.transpose(1, 2).split(self.head_dim, dim=-1)
++        softmax_scale = (self.head_dim**-0.5) * float(self._k_scale_float) * 256.0
++        ratio = self.indexer.compress_ratio
++        agx_dp4a.qsa_decode_cpu(
++            self.indexer.agx_q[:1].contiguous(),
++            self.indexer.compressed_key_cache.kv_cache,
++            compressed.block_table,
++            compressed.visible_blocks,
++            compressed.logical_positions,
++            query[:1].contiguous(),
++            output_gate[:1].contiguous(),
++            key_cache,
++            value_cache,
++            main_metadata.block_table,
++            output[:1],
++            softmax_scale * 1.4426950408889634,
++            float(self._v_scale_float) * 256.0,
++            self.indexer.token_topk // ratio,
++            ratio,
+         )
+ 
+     def forward(
+diff -ruN -U3 a/renderers/base.py b/renderers/base.py
+--- a/renderers/base.py
++++ b/renderers/base.py
+@@ -2,6 +2,7 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import asyncio
+ import copy
++import os
+ import time
+ import weakref
+ from abc import ABC, abstractmethod
+@@ -254,7 +255,11 @@
+         # Pool last: multimodal processors may add tokens while they are
+         # created, and the pooled copies only see tokens added before this.
+         if isinstance(self.tokenizer, HfTokenizer):
+-            maybe_make_thread_pool(self.tokenizer, pool_workers + 1)
++            # agx-ai patch: VLLM_RENDERER_TOKENIZER_COPIES deep copies of the tokenizer in the pool instead, as each
++            # takes RAM for the whole life of the API server (57 MiB for Qwen4's 248k tokens). A call while all copies
++            # are borrowed makes a temporary one.
++            copies = os.environ.get("VLLM_RENDERER_TOKENIZER_COPIES")
++            maybe_make_thread_pool(self.tokenizer, int(copies) if copies else pool_workers + 1)
+ 
+     def _prepare_tokenizer(self, tokenizer: HfTokenizer) -> None:
+         """Modify the renderer's copy of an HF tokenizer before it is pooled.
+diff -ruN -U3 a/renderers/hf.py b/renderers/hf.py
+--- a/renderers/hf.py
++++ b/renderers/hf.py
+@@ -57,7 +57,8 @@
+     get_chat_template_fallback_path,
+     get_chat_template_override_path,
+ )
+-from vllm.transformers_utils.processor import cached_get_processor
++# agx-ai patch: not cached, as only its chat template is kept (see below).
++from vllm.transformers_utils.processor import get_processor
+ from vllm.utils.async_utils import make_async
+ from vllm.utils.func_utils import supports_kw
+ 
+@@ -289,7 +290,9 @@
+     from transformers import ProcessorMixin, PythonBackend, TokenizersBackend
+ 
+     try:
+-        processor = cached_get_processor(
++        # agx-ai patch: not cached, as only its chat template is kept: the cached processor kept its own copy of the
++        # tokenizer in the API server for the rest of its life (57 MiB for Qwen4's 248k tokens).
++        processor = get_processor(
+             tokenizer.name_or_path,
+             processor_cls=(PythonBackend, TokenizersBackend, ProcessorMixin),
+             revision=revision,
+diff -ruN -U3 a/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py b/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py
+--- a/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py
++++ b/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py
+@@ -52,6 +52,7 @@
+     BLOCK_T: tl.constexpr,
+     BK: tl.constexpr,
+     BV: tl.constexpr,
++    STORE_V: tl.constexpr,
+ ):
+     """Single fused kernel for post-conv1d preparation.
+ 
+@@ -133,9 +134,10 @@
+         )
+         v_vals = tl.load(mixed_qkv_ptr + v_offsets, mask=mask_v_2d, other=0)
+ 
+-        # Store V
+-        v_out = offs_t[:, None] * stride_v_tok + i_hv * V + offs_v[None, :]
+-        tl.store(v_ptr + v_out, v_vals, mask=mask_v_2d)
++        # Store V (agx-ai patch: not in place, where v is the input itself)
++        if STORE_V:
++            v_out = offs_t[:, None] * stride_v_tok + i_hv * V + offs_v[None, :]
++            tl.store(v_ptr + v_out, v_vals, mask=mask_v_2d)
+ 
+         # Gating: one scalar per (token, v-head)
+         A_log_val = tl.load(A_log_ptr + i_hv).to(tl.float32)
+@@ -176,6 +178,7 @@
+     apply_l2norm: bool = True,
+     output_g_exp: bool = False,
+     beta_scale: float = 1.0,
++    in_place: bool = False,
+ ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+     """Fused post-conv1d prep: split + l2norm + gating in one kernel.
+ 
+@@ -191,6 +194,10 @@
+         apply_l2norm: whether to L2-normalize q and k
+         output_g_exp: if True, output exp(g) instead of g (for FlashInfer)
+         beta_scale: multiplier applied to sigmoid(b).
++        in_place: agx-ai patch: q and k are normalized in conv_output itself, and q, k
++            and v are returned as views of it (token stride qkv_dim) instead of new
++            tensors, which saves 2 * (2*H*K + HV*V) bytes per token of the prefill's
++            activation peak. Each program reads and writes only its own tile.
+ 
+     Returns:
+         q: [L, H, K] contiguous, optionally l2-normalized
+@@ -212,10 +219,16 @@
+         f"qkv_dim={qkv_dim} != 2*H*K + HV*V = {2 * H * K + HV * V}"
+     )
+ 
+-    # Allocate outputs in target contiguous layout
+-    q = torch.empty(L, H, K, dtype=dtype, device=device)
+-    k = torch.empty(L, H, K, dtype=dtype, device=device)
+-    v = torch.empty(L, HV, V, dtype=dtype, device=device)
++    if in_place:
++        assert conv_output.stride(-1) == 1
++        q = conv_output[:, : H * K].view(L, H, K)
++        k = conv_output[:, H * K : 2 * H * K].view(L, H, K)
++        v = conv_output[:, 2 * H * K :].view(L, HV, V)
++    else:
++        # Allocate outputs in target contiguous layout
++        q = torch.empty(L, H, K, dtype=dtype, device=device)
++        k = torch.empty(L, H, K, dtype=dtype, device=device)
++        v = torch.empty(L, HV, V, dtype=dtype, device=device)
+     g = torch.empty(L, HV, dtype=torch.float32, device=device)
+     beta = torch.empty(L, HV, dtype=torch.float32, device=device)
+ 
+@@ -259,6 +272,7 @@
+         BLOCK_T=BLOCK_T,
+         BK=BK,
+         BV=BV,
++        STORE_V=not in_place,
+         num_warps=4,
+         num_stages=2,
+     )
+diff -ruN -U3 a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
+--- a/v1/worker/gpu/async_utils.py
++++ b/v1/worker/gpu/async_utils.py
+@@ -35,6 +35,15 @@
+     full_cudagraph: bool
+ 
+ 
++def blocking_event() -> torch.Event:
++    """agx-ai patch: an event whose synchronize() sleeps. torch.Event ignores blocking=True on CUDA (PyTorch 2.14.0), so
++    since v0.35.0 the engine's thread kept a CPU core busy while it waited for the GPU (a laptop whose CPU and GPU share
++    the cooling then clocks the GPU lower)."""
++    if current_platform.is_cuda_alike():
++        return torch.cuda.Event(blocking=True)
++    return torch.Event(blocking=True)
++
++
+ def _timing_event() -> torch.Event:
+     return torch.Event(enable_timing=True)
+ 
+@@ -139,7 +148,7 @@
+         self.num_drafted_tokens_per_req = num_drafted_tokens_per_req
+         self.num_verified_tokens_per_req = num_verified_tokens_per_req
+         # Blocking (sleep) event to avoid busy-polling the accelerator driver lock.
+-        self.copy_event = torch.Event(blocking=True)
++        self.copy_event = blocking_event()
+         self._has_fault: torch.Tensor | None = None
+         self._has_fault_gpu: torch.Tensor | None = None
+         if check_ep_fault:
+@@ -266,7 +275,7 @@
+         self.model_runner_output = model_runner_output
+         self.pooler_output = pooler_output
+         # Blocking (sleep) event to avoid busy-polling the accelerator driver lock.
+-        self.copy_event = torch.Event(blocking=True)
++        self.copy_event = blocking_event()
+ 
+         with stream(copy_stream, main_stream):
+             copy_stream.wait_stream(main_stream)
+diff -ruN -U3 a/v1/worker/gpu/model_states/mamba_hybrid.py b/v1/worker/gpu/model_states/mamba_hybrid.py
+--- a/v1/worker/gpu/model_states/mamba_hybrid.py
++++ b/v1/worker/gpu/model_states/mamba_hybrid.py
+@@ -126,6 +126,11 @@
+         super().add_request(req_index, new_req_data)
+         # Must reset the speculative acceptance count in this idx which could be stale.
+         self.num_accepted_tokens_gpu[req_index].fill_(1)
++        # agx-ai patch: write the GPU copies of the recurrent states back before
++        # the next step (gdn_state_cache.py).
++        from vllm.model_executor.layers.mamba.ops import gdn_state_cache
++
++        gdn_state_cache.request_added()
+         if self.prefix_caching:
+             # Seed the running state block from the resumed/prefilled position.
+             # The column is in mamba blocks. cache_config.block_size is the
+@@ -189,7 +194,10 @@
+         Copy from the worker's previous live column to its actual new column.
+         ReplaySSM also migrates its shared trackers. Dummy runs skip this.
+         """
++        from vllm.model_executor.layers.mamba.ops import gdn_state_cache
++
+         if not self.prefix_caching:
++            gdn_state_cache.before_step(None)
+             return
+         num_reqs = input_batch.num_reqs
+         if num_reqs == 0:
+@@ -215,6 +223,13 @@
+             BLOCK_SIZE=block,
+             MAMBA_BLOCK_SIZE=ctx.block_size,
+         )
++        if gdn_state_cache.active():
++            # agx-ai patch: the GPU copies of the recurrent states back to host
++            # memory before the pre-copy reads them at a block boundary.
++            reqs = input_batch.idx_mapping[:num_reqs].clamp(min=0).long()
++            src = self._mamba_src_col_gpu[reqs]
++            dst = self._mamba_state_idx_gpu[reqs]
++            gdn_state_cache.before_step(((src >= 0) & (src != dst)).any().view(1))
+ 
+         if replayssm is not None:
+             replayssm.reset_new_slots(
+diff -ruN -U3 a/v1/worker/gpu/spec_decode/utils.py b/v1/worker/gpu/spec_decode/utils.py
+--- a/v1/worker/gpu/spec_decode/utils.py
++++ b/v1/worker/gpu/spec_decode/utils.py
+@@ -8,7 +8,12 @@
+ 
+ from vllm.v1.core.sched.output import SchedulerOutput
+ from vllm.v1.outputs import DraftTokenIds
+-from vllm.v1.worker.gpu.async_utils import async_copy_to_np, new_d2h_stream, stream
++from vllm.v1.worker.gpu.async_utils import (
++    async_copy_to_np,
++    blocking_event,
++    new_d2h_stream,
++    stream,
++)
+ from vllm.v1.worker.gpu.input_batch import InputBatch
+ 
+ 
+@@ -85,7 +90,7 @@
+         # For spec decoding + structured outputs, we must transfer the
+         # draft tokens back to the scheduler for grammar validation.
+         # Blocking (sleep) event to avoid busy-polling the accelerator driver lock.
+-        copy_event = torch.Event(blocking=True)
++        copy_event = blocking_event()
+         current_stream = torch.accelerator.current_stream(self.device)
+         self.copy_stream.wait_stream(current_stream)
+         with stream(self.copy_stream, current_stream):

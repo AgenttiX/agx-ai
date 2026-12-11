@@ -78,14 +78,14 @@ def machines() -> list[Machine]:
                 # fast (llama-cpp-t480/README.md, b12843: 26B-A4B 7.4 t/s and 83 t/s, E2B with MTP 2 chat 27 t/s and
                 # 658 t/s; v1.1.1: Qwen4-35B-A3B chat 5.7-5.9 t/s and 60 t/s, with 41984 tokens of context against
                 # vLLM's 131072; vLLM is the server of the laptop again since 2026-12-06).
-                # vllm-t480/README.md (vLLM v0.34.0 built for Pascal): 26B-A4B with its experts on the CPU for decode
-                # (2026-12-01), 4096-token prompt; E2B with MTP 2 (chat, as the generation test is not valid with
-                # MTP), 4096-token prompts with the fast prefill of the KV-shared layers and the drafter's prompt pass
-                # on the last token only (the image of 2026-12-03: the mean of 720 and 721 t/s); Qwen4-35B-A3B with
-                # its experts on the CPU for decode and the KV cache in RAM (2026-12-06, 131072 tokens of context, the
-                # GPU copy of the Gated DeltaNet states, the QSA prefill on CUDA cores; 2026-12-07: the QSA decode
-                # attention on the CPU, the indexer's prefill on CUDA cores; 2026-12-10: the CPU limited to 72 °C and
-                # undervolted): chat (12.4 t/s) and a 6.4k-token code context (80.6 t/s).
+                # vllm-t480/README.md (vLLM built for Pascal, v0.35.0 since 2026-12-11): 26B-A4B with its experts on
+                # the CPU for decode (2026-12-01), 4096-token prompt; E2B with MTP 2 (chat, as the generation test is
+                # not valid with MTP), 4096-token prompts with the fast prefill of the KV-shared layers and the
+                # drafter's prompt pass on the last token only (the image of 2026-12-03: the mean of 720 and 721 t/s);
+                # Qwen4-35B-A3B with its experts on the CPU for decode and the KV cache in RAM (2026-12-06, 131072
+                # tokens of context, the GPU copy of the Gated DeltaNet states, the QSA prefill on CUDA cores;
+                # 2026-12-07: the QSA decode attention on the CPU, the indexer's prefill on CUDA cores; 2026-12-10: the
+                # CPU limited to 72 °C and undervolted): chat (12.4 t/s) and a 6.4k-token code context (80.6 t/s).
                 # Qwen3.6-35B-A3B (chat 13 t/s, 93 t/s), whose checkpoint was deleted on 2026-12-05, is superseded by
                 # Qwen4.
                 [

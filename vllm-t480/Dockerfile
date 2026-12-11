@@ -1,15 +1,15 @@
-# vLLM v0.34.0 for Pascal GPUs (compute capability 6.1, e.g. the NVIDIA GeForce MX150 of the ThinkPad T480), built
+# vLLM v0.35.0 for Pascal GPUs (compute capability 6.1, e.g. the NVIDIA GeForce MX150 of the ThinkPad T480), built
 # from source, with the patches of the generic image (../vllm, see its README.md).
 #
-# The official vLLM v0.34.0 cannot run on Pascal: its wheels and images are built with CUDA 13 (libcudart.so.13), which
+# The official vLLM v0.35.0 cannot run on Pascal: its wheels and images are built with CUDA 13 (libcudart.so.13), which
 # cannot compile for Pascal, and its PyTorch (2.14.0+cu130) has kernels only for sm_75 and newer ("no kernel image is
 # available for execution on the device"). This image therefore uses
-# - PyTorch 2.14.0 (the version vLLM v0.34.0 requires) from the CUDA 12.6 index, the newest CUDA build of PyTorch that
+# - PyTorch 2.14.0 (the version vLLM v0.35.0 requires) from the CUDA 12.6 index, the newest CUDA build of PyTorch that
 #   still has kernels for Pascal (sm_60, which runs on sm_61),
-# - and vLLM v0.34.0 compiled from its release source with CUDA 12.6 for sm_61. vLLM's CMakeLists.txt accepts only
+# - and vLLM v0.35.0 compiled from its release source with CUDA 12.6 for sm_61. vLLM's CMakeLists.txt accepts only
 #   7.0 and newer with CUDA < 12.8, so 6.1 is added to that list; the kernels that need newer GPUs (Marlin, CUTLASS,
 #   FlashAttention, FP8, ...) are left out by vLLM's own per-kernel architecture checks.
-#   Two of its kernel files use sm_70+ instructions unconditionally; pascal.patch adds Pascal fallbacks.
+#   Three of its kernel files use sm_70+ instructions unconditionally; pascal.patch adds Pascal fallbacks.
 # Triton 3.8 (PyTorch's) works on the MX150 with triton-pascal.patch (its atomics), but PyTorch's compiler (Inductor)
 # refuses GPUs older than sm_70, so the configurations run without torch.compile (see README.md).
 #
@@ -23,7 +23,7 @@ ARG CUDA_VERSION=12.6.3
 # ---------------------------------------------------------------------------------------------------------------------
 FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS build-deps
 
-ARG VLLM_VERSION=0.34.0
+ARG VLLM_VERSION=0.35.0
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cu126
 ARG MAX_JOBS=4
 
@@ -49,9 +49,10 @@ RUN grep -q '^        ext_modules.append(CMakeExtension(name="vllm.vllm_flash_at
     && sed -i 's/^        ext_modules.append(CMakeExtension(name="vllm.vllm_flash_attn._vllm_fa3_C"))$/        pass/' setup.py \
     && ! grep -q '_vllm_fa3_C"))' setup.py
 
-# Pascal fallbacks for the two kernel files that use sm_70+ instructions unconditionally (pascal.patch): the acquire and
-# release accesses of decode context parallelism (multi-GPU; volatile accesses with fences instead) and the 16-bit
-# atomicAdd of the moe_wna16 GEMM (a compare-and-swap loop instead).
+# Pascal fallbacks for the three kernel files that use sm_70+ instructions unconditionally (pascal.patch): the acquire and
+# release accesses of decode context parallelism (multi-GPU; volatile accesses with fences instead), the 16-bit
+# atomicAdd of the moe_wna16 GEMM (a compare-and-swap loop instead), and the tanh instruction of the fused Gated DeltaNet
+# convolution (new in v0.35.0, only for BF16; tanhf instead).
 COPY vllm-t480/pascal.patch /tmp/pascal.patch
 RUN patch -p1 < /tmp/pascal.patch \
     && rm /tmp/pascal.patch
@@ -77,12 +78,13 @@ RUN python3 -m build --wheel --no-isolation --outdir /dist . \
     && ls -l /dist/vllm-*.whl
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The devel image, as the kernels of v0.34.patch (dp4a, CUDA-core attention) are compiled with nvcc on first use.
+# The devel image, as the kernels of the generic image's patches (dp4a, CUDA-core attention) are compiled with nvcc on
+# first use.
 FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04
 
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cu126
 
-# (The devel image has gcc for Triton's launchers and the C++ kernels of v0.34.patch.)
+# (The devel image has gcc for Triton's launchers and the C++ kernels of the patches.)
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl patch python3 python3-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -117,9 +119,16 @@ COPY ${SRC}/attn_i8.py vllm/patches/attn_i8.cu ${SRC}/qsa_cc.py vllm/patches/qsa
 COPY ${SRC}/gdn_rec.py vllm/patches/gdn_rec.cu ${SRC}/gdn_state_cache.py ${VLLM}/model_executor/layers/mamba/ops/
 COPY ${SRC}/cpu_vision.py ${VLLM}/models/qwen4_exp/nvidia/
 COPY ${SRC}/cpu_vision_gemma4.py ${VLLM}/model_executor/models/gemma4_cpu_vision.py
-COPY vllm/v0.34.patch /tmp/vllm.patch
-RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \
-    && rm /tmp/vllm.patch
+COPY ${SRC}/cc_tower.py vllm/patches/cc_gemm.cu ${VLLM}/model_executor/models/
+COPY ${SRC}/ple_rows.py vllm/patches/ple_rows.cpp vllm/patches/ple_rows_gpu.cu ${VLLM}/models/qwen4_exp/nvidia/
+COPY ${SRC}/malloc_trim.py ${VLLM}/../agx_malloc_trim.py
+RUN echo "import agx_malloc_trim" > ${VLLM}/../agx_malloc_trim.pth
+# v0.35-offload.patch (Qwen4Exp in FP16 with its KV cache in RAM, the experts on the CPU, the recurrent Gated DeltaNet
+# prefill) applies on top of v0.35.patch, which the other images with vLLM v0.35.0 use without it.
+COPY vllm/v0.35.patch vllm/v0.35-offload.patch /tmp/
+RUN patch -p1 -d ${VLLM} < /tmp/v0.35.patch \
+    && patch -p1 -d ${VLLM} < /tmp/v0.35-offload.patch \
+    && rm /tmp/v0.35.patch /tmp/v0.35-offload.patch
 # The checkpoint scripts as commands, named after their directories. The quantize ones import
 # agx_ai.vllm.repack.gemma4_qat, which is therefore also installed as a module.
 COPY --chmod=755 agx_ai/vllm/repack/gemma4_qat.py /usr/local/bin/repack_gemma4_qat.py

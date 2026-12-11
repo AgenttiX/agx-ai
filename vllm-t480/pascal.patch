@@ -81,3 +81,21 @@
      }
  
  #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ < 800
+--- a/csrc/mamba/gdn_prefill_conv.cu
++++ b/csrc/mamba/gdn_prefill_conv.cu
+@@ -26,9 +26,15 @@
+ }
+ 
+ DEVINL float tanh_approx(float x) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 750
++  // No tanh instruction before sm_75 (the op takes only bf16, so it never runs
++  // on Pascal, but it has to compile).
++  return tanhf(x);
++#else
+   float y;
+   asm("tanh.approx.f32 %0, %1;" : "=f"(y) : "f"(x));
+   return y;
++#endif
+ }
+ 
+ // bf16x2 pair -> fp32 pair without CVT: low element shifts up, high is masked.

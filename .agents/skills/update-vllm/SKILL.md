@@ -152,6 +152,10 @@ changed, or if less than ~1 GiB was left before. It can take longer than the 15-
 
 ## 5. Regressions
 
+- Check first that the old image is the same apart from vLLM: it may have older kernels of this repository.
+- If single requests are as fast as before but a benchmark is slower, compare the mean clocks, the temperatures and the CPU time
+  per thread under load (`/proc/PID/task/*/stat`): on laptops, a busy-waiting thread slows the GPU through the shared cooling
+  (v0.35.0: `torch.Event(blocking=True)` does not sleep on CUDA).
 - Find the cause: the commits between the versions for the files involved, a nightly in the middle (bisect), a
   profile, or vLLM's changed defaults. Fix it in the patch or the configuration, and measure again.
 - Not feasible to fix and more than minor: keep the previous version for that configuration, and write in the README
