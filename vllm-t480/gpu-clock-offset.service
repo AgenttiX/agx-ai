@@ -1,0 +1,18 @@
+[Unit]
+Description=Set the clock offset (undervolt) of the NVIDIA GPU
+Documentation=https://github.com/AgenttiX/agx-ai/blob/main/vllm-t480/gpu-undervolt.md
+# The daemon keeps the driver loaded, which would otherwise forget the offset.
+Wants=nvidia-persistenced.service
+After=nvidia-persistenced.service
+# Before the vLLM container loads the GPU.
+Before=docker.service
+# Again after waking up
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=oneshot
+# Replace 100 by the tested offset in MHz.
+ExecStart=/usr/local/sbin/gpu-clock-offset --core 100
+
+[Install]
+WantedBy=multi-user.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
