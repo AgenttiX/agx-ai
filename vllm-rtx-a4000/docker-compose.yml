@@ -70,7 +70,8 @@ services:
     # tests, e.g. PaperQA2 1.5 times as fast (README.md). Its launcher is configured with the environment below.
     # Once: docker compose run --rm hyperqwen-prepare
     # The image is HyperQwen's image of its commit ce9615c with the vision tower on the CPU, from
-    # ../vllm-rtx3090-hyperqwen (built by ../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml).
+    # ../vllm-rtx3090-hyperqwen (built by ../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml). The tag v0.34
+    # (vLLM 0.34.0, 2026-12-11) is not tested on this computer; latest is the last build before it.
     image: ghcr.io/agenttix/agx-ai/vllm-hyperqwen:latest
     container_name: vllm-llm-hyperqwen
     profiles: [hyperqwen]

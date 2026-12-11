@@ -53,7 +53,7 @@ docker compose up -d
 The image `ghcr.io/agenttix/agx-ai/vllm-hyperqwen` is HyperQwen's image with the vision tower on the CPU, built from
 the [`Dockerfile`](Dockerfile) of this directory by
 [`../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml);
-locally, from the root of the repository (the Python modules are in [`../agx_ai/vllm/hyperqwen`](../agx_ai/vllm/hyperqwen)): `docker build -f vllm-rtx3090-hyperqwen/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen:latest .`
+locally, from the root of the repository (the Python modules are in [`../agx_ai/vllm/hyperqwen`](../agx_ai/vllm/hyperqwen)): `docker build -f vllm-rtx3090-hyperqwen/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen:v0.34 .`
 
 `prepare` runs HyperQwen's `docker/prepare.sh` into `~/.cache/vllm-models/hyperqwen`: it downloads
 [`dbirks/Qwen3.8-27B-W4A16-AutoRound`](https://huggingface.co/dbirks/Qwen3.8-27B-W4A16-AutoRound) (19.5 GB),
@@ -396,7 +396,9 @@ settings, measured with the GPU unlock and the same tests as above (`--tests cha
 
 On 2026-12-11, the base image was updated from HyperQwen's commit `3d6c954` (vLLM 0.33.0) to `a174374` (the newest; 232
 commits, with HyperQwen's port to vLLM 0.34.0, whose changes are in its `docs/vllm-0.34.md`). The prepared model works as it
-is. Two things had to change here:
+is. The image has
+the tag `v0.34`: [`../vllm-rtx-a4000`](../vllm-rtx-a4000) uses the tag `latest`, which stays on the last build with vLLM 0.33.0
+until the update is tested there (two GPUs, the vision tower on the CPU). Two things had to change here:
 
 - **The vision patch had no effect at first.** vLLM 0.34 runs Qwen3.5/3.8 on CUDA from a new file
   (`vllm/models/qwen3_5/nvidia/model.py`), and [`hyperqwen-vision.patch`](hyperqwen-vision.patch) changed the old one: it

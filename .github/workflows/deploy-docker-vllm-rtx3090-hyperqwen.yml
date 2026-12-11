@@ -43,8 +43,10 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}/vllm-hyperqwen
+          # Not latest: ../../vllm-rtx-a4000 uses that tag, an older build (vLLM 0.33.0), until v0.34 is tested there.
+          flavor: latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=v0.34,enable={{is_default_branch}}
             type=ref,event=branch
             type=sha
       - name: Build and push Docker image
