@@ -162,8 +162,10 @@ changed, or if less than ~1 GiB was left before. It can take longer than the 15-
 2. `./lint.sh` and `uv run pytest`, then commit. Push only if the user asks for it. If commits came in meanwhile,
    rebase before the final build: files that the Dockerfiles copy may have moved.
 3. Remove the old images: the previous versions of the images in scope and their base images, the test tags, and the
-   build cache they leave. List first (`docker images`, `docker ps -a`), and remove by name with `docker rmi`. Keep
-   images that a container uses, that another configuration needs or that are not from vLLM. Never `docker system
-   prune` or `docker volume prune`: the volumes have compile caches and other projects' data.
+   build cache they leave. List first (`docker images`, `docker ps -a`), and remove by name with `docker rmi`. Earlier
+   builds of the images stay behind untagged (`docker images -f dangling=true`; ten of them after this update): check
+   with `docker history` whose they are, and remove them by ID. In zsh, write `${IMAGE}:latest`, as `$IMAGE:l` is a
+   modifier. Keep images that a container uses, that another configuration needs or that are not from vLLM. Never
+   `docker system prune` or `docker volume prune`: the volumes have compile caches and other projects' data.
 4. Report per configuration: old and new version, the speed, quality and memory before and after, what regressed and
    what was done about it, and the list of the "Reporting" section of AGENTS.md.
