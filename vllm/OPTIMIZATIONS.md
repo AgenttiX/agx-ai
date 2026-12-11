@@ -99,9 +99,10 @@ What has given the largest gains, roughly in order:
   in quality.
   Prefill: QSA's queries each gather their 2048 selected rows, which over PCIe took 1.35 s per layer and 1024-token
   chunk; copying the chunk's pages to the GPU first (one gather at 3.1 GB/s, ~10 ms per layer at 32k tokens) and a
-  CUDA-core QSA kernel instead of Triton's (below) took prompts from 42-44 to 81 t/s (6.4-32k, 2048-token chunks) and
-  72 t/s (129.5k), faster than llama.cpp (60 t/s). The copy grows with the context (1.06 MiB per 1088 tokens and
-  layer), so it is capped (64 MiB) and the kernel reads the older pages from RAM. Copying the indexer's compressed keys the same way gained nothing (2 MB per layer at 32k).
+  CUDA-core QSA kernel instead of Triton's (below) took prompts from 42-44 to 81 t/s (6.4-32k, 1088-token chunks) and
+  72 t/s (129.5k), faster than llama.cpp (60 t/s); with 2176-token chunks and the later changes, 103-110 t/s up to 32k and
+  94 t/s at 129.5k tokens (2026-12-11, with copies of up to 32 MiB, as the larger chunks left only ~10 MiB of VRAM with 64). The copy grows with the context (1.06 MiB per 1088 tokens and
+  layer), so it is capped (64 MiB by default) and the kernel reads the older pages from RAM. Copying the indexer's compressed keys the same way gained nothing (2 MB per layer at 32k).
   Decode (2026-12-07): the QSA attention of one query row on the CPU (`qsa_decode_cpu`, on by default with
   `kv_cache_host` and the CPU MoE), which reads RAM several times as fast as the GPU over PCIe and is idle during the
   attention: 0.98 -> 0.57 ms per layer at 6.4k tokens, 2.88 -> 1.23 ms at 100k (the indexer's scores over all
@@ -1351,7 +1352,8 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     which peaked higher). Set max-num-batched-tokens to a multiple of the block size
     (`Setting attention block size to N tokens` in the log): 2176 (2 blocks) made prompts 15-30 % faster at 4096
     tokens and 28-43 % at 16k, with the same VRAM peak; 3264 (3 blocks) was not faster at 16k and peaked 80 MiB
-    higher.
+    higher. On the MX150 (2026-12-11), 2176 instead of 2048 made prompts 18 % faster at 32k tokens, with a peak 80 MiB
+    higher. `enable-logging-iteration-details: true` logs the real chunks.
   - **Let the recurrent prefill emit vLLM's internal checkpoints** (2026-12-08): the scheduler also ends a chunk at the
     last block boundary before the end of the prompt, to cache the recurrent state there, unless every Mamba layer can
     emit that state from within a chunk (in v0.34 only FlashInfer's GDN prefill, Hopper+). The recurrent kernel
@@ -1399,7 +1401,8 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     step. The rows are needed only at layer 2 (Qwen4's PLE layer), so the step now posts its ids to a thread of the
     row reader with a kernel and waits for the rows with another before layer 2 (`VLLM_PLE_ASYNC_TOKENS`): decode
     5 % faster in an A/B in one server, which was most of the upper bound (decode without any rows: 6 %); the
-    prefills' rows on the thread too: prompts within the variation. Poll mapped host memory from one GPU thread only
+    prefills' rows on the thread too: prompts within the variation. On the MX150 (2026-12-11), direct I/O with this
+    thread made chat 4 % faster than vLLM's buffered reads, the prompts the same. Poll mapped host memory from one GPU thread only
     (the expert copies of a prefill share the PCIe link; the one run with all 64 blocks of the wait kernel polling
     processed prompts at 215 t/s).
   - **A/B in one server, or not at all** (2026-12-10): on the same configuration, the chat test varied 12.6-16 t/s
@@ -1658,7 +1661,8 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   generation on the 2 GB MX150 (Pascal; 26B-A4B with CPU experts: 11.1 vs. 7.4 t/s, chat 10.1 vs. 5.4; E2B with MTP:
   chat 33.6 vs. 26.6 t/s, twice the context and, with fast prefill, as fast prompts; Qwen3.6-35B-A3B with CPU
   experts: chat 13.0-13.1 vs. 7.2 t/s, prompts 1.0-1.25x, the same 24576 tokens; Qwen4-35B-A3B with the KV cache in RAM:
-  chat 8.6-9.1 vs. 5.7-5.9 t/s and 131072 vs. 41984 tokens, but prompts 42-45 vs. 60 t/s), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
+  chat 12.9 vs. 5.7-5.9 t/s, prompts 103-110 vs. 60 t/s, 131072 vs. 41984 tokens, llama.cpp without the CPU's
+  temperature limit), Qwen3.8-27B on the RTX 3090 (+52 % context, 65-155 % faster tg; hyperqwen faster still), throughput
   and concurrency on 2x A4000 (PaperQA2 2.2-2.5x), Qwen3.8-Flash-Next (pp 2.4-2.8x, flat tg, video), returning
   conversations (CPU KV offloading), Qwen4-35B-A3B on the RTX 3090 (chat 205 vs 103 t/s, prompts 7300-7980 vs
   1750-2440 t/s, 129024 vs 262144 tokens of context; with 262144 tokens too, chat 188 t/s, prompts 7260-8060 t/s,

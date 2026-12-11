@@ -2,7 +2,7 @@
 # and results: Qwen4-35B-A3B (the default, experts in RAM), Qwen3.6-35B-A3B, Gemma 4 26B-A4B QAT (both experts in
 # RAM) or E2B QAT, selected below. The default server of the laptop (again since 2026-12-06, after ../llama-cpp-t480 on
 # 2026-12-05): with the KV cache in RAM, it holds 131072 tokens of Qwen4-35B-A3B instead of llama.cpp's 41984,
-# generates it 1.8 times as fast and processes its prompts 1.35 times as fast (README.md#qwen4-35b-a3b).
+# generates it about twice as fast and processes its prompts 1.7 times as fast (README.md#qwen4-35b-a3b).
 # The same port as ../llama-cpp-t480 (9931): only one of the two fits on the GPU at a time.
 # The API key is the one of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with both.
@@ -52,9 +52,13 @@ services:
       # default 1). Ignored by the other models.
       VLLM_SPARSE_INDEXER_MAX_LOGITS_MB: "16"
       # Qwen4-35B-A3B with the KV cache in RAM: the prefill copies up to this many MiB of KV pages per QSA layer to the
-      # GPU (the default; ~65k tokens, the older pages read from RAM), as all pages took the GPU to 1949 MiB at 129.5k
-      # tokens (README.md#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06).
-      VLLM_QSA_STAGE_MAX_MB: "64"
+      # GPU (~32k tokens, the older pages read from RAM). The default of 64 makes a 129.5k-token prompt 8 % faster, but with the
+      # chunks of 2176 tokens it leaves only ~10 MiB of VRAM (README.md#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11).
+      VLLM_QSA_STAGE_MAX_MB: "32"
+      # Qwen4-35B-A3B: a thread reads each step's rows of the n-gram table (41 GB on the SSD) with direct I/O while the GPU
+      # computes the first layers: chat 13.0-13.1 instead of 12.5 t/s, prompts unchanged
+      # (README.md#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11). Ignored by the other models.
+      VLLM_PLE_DIRECT_IO: "1"
       # The two kernels are compiled on the first start and kept in the cache volume.
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
       # For layers that the dp4a kernel does not take (none in these configurations, whose lm_heads are int4): Marlin

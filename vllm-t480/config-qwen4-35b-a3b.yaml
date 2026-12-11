@@ -20,7 +20,8 @@ offload-backend: uva
 cpu-offload-gb: 30
 cpu-offload-params: [experts, embed_tokens]
 # The n-gram (PLE) table (41 GB in FP16) stays in the checkpoint file, and each step reads its rows from there: it
-# fits neither in VRAM nor in the 32 GB of RAM (the model's default is pinned RAM).
+# fits neither in VRAM nor in the 32 GB of RAM (the model's default is pinned RAM). With VLLM_PLE_DIRECT_IO=1 of
+# docker-compose.yml, a thread reads them while the GPU computes the first layers.
 engram-config: {"disk_offload": true}
 # 1.32 GiB of weights on the GPU (the attention, Gated DeltaNet and hyper-connection projections, the shared experts,
 # the routers, the indexer and the int4 lm_head), 0.25 GiB more than Qwen3.6, which leaves little for the KV cache on
@@ -47,12 +48,13 @@ kv-cache-dtype: fp8
 # Half the memory of the FP32 states that the model's config asks for (as for Qwen3.6).
 mamba-ssm-cache-dtype: float16
 # Every prefill chunk copies all experts over PCIe (~5 s), so larger chunks are faster, but their activations (4
-# hyper-connection streams, 16 KB per token) set the peak. With the QSA prefill on CUDA cores and the pages of the KV
-# cache copied to the GPU (README.md#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06), 2048 tokens:
-# prompts 90 t/s (6.7k) and 81 t/s (32k), peak 1808 MiB (1830 MiB with a 129.5k-token prompt, 1869 MiB the whole GPU,
-# with VLLM_QSA_STAGE_MAX_MB=64 of docker-compose.yml); 1024: 84 / 72 t/s, 1790 MiB. (With vLLM's Triton QSA kernel,
-# 2048 had halved the prompt speed, and 1024 ran at 42-44 t/s; with the KV cache on the GPU, only 512 fit: 50 t/s.)
-max-num-batched-tokens: 2048
+# hyper-connection streams, 16 KB per token) set the peak. vLLM ends the chunks at the 1088-token blocks of the KV cache
+# ("Setting attention block size to N tokens" in the log), so this has to be a multiple of 1088: 2048 gave chunks of
+# 1088. 2176 (2 blocks): prompts 106-110 instead of 88-93 t/s at 32k, a 129.5k-token prompt 94 t/s (23 min), but
+# the whole GPU at 1969 instead of 1887 MiB, with VLLM_QSA_STAGE_MAX_MB=32 of docker-compose.yml (README.md#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11). 3264
+# was not tried, as there is no VRAM left for it. mamba-ssm-cache-dtype and kv-cache-dtype set the block size: check
+# this value after changing them.
+max-num-batched-tokens: 2176
 max-num-seqs: 1
 # One renderer worker, as before v0.35.0, which takes 4 by default: each keeps a copy of the tokenizer in RAM.
 renderer-num-workers: 1
