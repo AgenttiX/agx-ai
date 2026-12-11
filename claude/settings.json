@@ -107,6 +107,7 @@
       "/tmp"
     ]
   },
+  "advisorModel": "fable",
   "model": "opus[1m]",
   "hooks": {
     "SessionStart": [
