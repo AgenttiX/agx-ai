@@ -1,0 +1,14 @@
+{
+  "name": "compact-after-commit",
+  "version": "0.1.0",
+  "description": "Compacts the conversation at the end of a turn with a Git commit, if the context use is above a threshold",
+  "userConfig": {
+    "thresholdTokens": {
+      "type": "number",
+      "title": "Compaction threshold (tokens)",
+      "description": "After a Git commit, compact the conversation if its context use is at least this many tokens.",
+      "default": 300000,
+      "min": 0
+    }
+  }
+}
