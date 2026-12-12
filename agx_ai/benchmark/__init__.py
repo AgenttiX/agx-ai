@@ -8,7 +8,7 @@ in any directory of the repository.
 
 from pathlib import Path
 
-from agx_ai.hostname import REPO_DIR
+from agx_ai.info.hostname import REPO_DIR
 
 #: The results are stored in the repository and not in the package.
 RESULTS_DIR: Path = REPO_DIR / "benchmark" / "results"

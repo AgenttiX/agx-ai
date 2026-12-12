@@ -1,4 +1,4 @@
-"""Start, stop and show the status of the Docker Compose configurations of this repository.
+"""Start, stop and show the status of the Docker Compose configurations of this repository, or show system info.
 
 Run with ``uv run agx-ai {status,start,stop} [DIRECTORY]`` (or ``python -m agx_ai``). DIRECTORY is a configuration
 directory of the repository, e.g. ``vllm-rtx3090-hyperqwen``; the default depends on the computer (agx-z2e:
@@ -11,6 +11,10 @@ other RTX 3090 and the Radeon VII configurations for Qwen4 and Flash-Next), and 
 runtime to use them, and ``stop`` gives them back after stopping the containers; this is disabled for all
 configurations, so that they start without root (Flash-Next's expert arena uses transparent huge pages instead, see
 ``vllm-rtx3090-flash-next/HOST_TUNING.md``).
+
+``uv run agx-ai info`` prints the hostname, the hostname to be used in this repository, the default configuration,
+the OS, the kernel and whether profiling needs ``sudo sysctl kernel.perf_event_paranoid=1`` first (see
+:mod:`agx_ai.info`).
 """
 
 import argparse
@@ -23,6 +27,8 @@ import re
 import socket
 import subprocess
 import sys
+
+from agx_ai.info import print_info
 
 REPO_DIR: Path = Path(__file__).resolve().parent.parent
 HUGEPAGES_1G_DIR: Path = Path("/sys/kernel/mm/hugepages/hugepages-1048576kB")
@@ -66,13 +72,18 @@ DEFAULT_DIRS: dict[str, str] = {
 }
 
 
+def default_directory(host: str | None = None) -> str | None:
+    """The name of the default configuration directory of a computer (default: this one), or None."""
+    return DEFAULT_DIRS.get(host or socket.gethostname())
+
+
 def resolve_directory(name: str | None, host: str | None = None) -> Path:
     """The configuration directory for a name (relative to the repository or a path), or the computer's default."""
     if name is None:
-        host = host or socket.gethostname()
-        if host not in DEFAULT_DIRS:
-            raise SystemExit(f"No default configuration for this computer ({host}): give a directory.")
-        name = DEFAULT_DIRS[host]
+        name = default_directory(host)
+        if name is None:
+            raise SystemExit(f"No default configuration for this computer ({host or socket.gethostname()}): "
+                             "give a directory.")
     path = Path(name)
     if not path.is_absolute() and not path.exists():
         path = REPO_DIR / name
@@ -251,8 +262,10 @@ def status(directory: Path) -> None:
 
 def main(argv: Sequence[str] | None = None) -> None:
     """The command-line interface."""
-    parser = argparse.ArgumentParser(prog="agx-ai", description="Start, stop and show the status of a configuration.")
+    parser = argparse.ArgumentParser(
+        prog="agx-ai", description="Start, stop and show the status of a configuration, or show system information.")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("info", help="show information about this computer")
     help_dir = "the configuration directory, e.g. vllm-rtx3090-hyperqwen (default: this computer's)"
     for name, help_text in (("status", "show the status"), ("start", "start a configuration"),
                             ("stop", "stop a configuration")):
@@ -266,6 +279,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         elif name == "stop":
             sub.add_argument("--keep-hugepages", action="store_true", help="do not release the 1 GiB huge pages")
     args = parser.parse_args(argv)
+    if args.command == "info":
+        print_info(default_directory())
+        return
     directory = resolve_directory(args.directory)
     try:
         if args.command == "start":

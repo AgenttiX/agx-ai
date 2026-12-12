@@ -21,7 +21,7 @@ import urllib.parse
 import pytest
 
 from agx_ai.benchmark import bench_http
-from agx_ai.hostname import REPO_DIR
+from agx_ai.info.hostname import REPO_DIR
 from tests.fake_server import FakeServer
 
 

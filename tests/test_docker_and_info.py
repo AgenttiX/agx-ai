@@ -1,4 +1,4 @@
-"""Tests of agx_ai.benchmark.docker and agx_ai.hostname."""
+"""Tests of agx_ai.benchmark.docker and agx_ai.info."""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ import sys
 
 import pytest
 
-from agx_ai import hostname
+from agx_ai import info
+from agx_ai.__main__ import main
 from agx_ai.benchmark import RESULTS_DIR, docker
+from agx_ai.info import hostname
 
 
 def test_matching_lines() -> None:
@@ -55,10 +57,34 @@ def test_repo_hostname_without_git(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_hostname_module() -> None:
-    out = subprocess.run([sys.executable, "-m", "agx_ai.hostname"], capture_output=True, text=True, check=True,
+    out = subprocess.run([sys.executable, "-m", "agx_ai.info.hostname"], capture_output=True, text=True, check=True,
                          cwd=hostname.REPO_DIR).stdout.strip()
     assert out == (hostname.repo_hostname() or "censored")
 
 
 def test_engine_is_docker_or_podman() -> None:
     assert docker.ENGINE in ("docker", "podman") or os.environ.get("LLAMA_BENCH_ENGINE") == docker.ENGINE
+
+
+def test_perf_advice() -> None:
+    assert info.perf_advice(None, None) == []
+    assert info.perf_advice(1, "agent") == []
+    user = info.perf_advice(2, None)
+    assert len(user) == 1
+    assert info.PERF_COMMAND in user[0]
+    assert "AI agent" not in user[0]
+    agent = info.perf_advice(4, "claude-code")
+    assert len(agent) == 1
+    assert info.PERF_COMMAND in agent[0]
+    assert "ask the user" in agent[0]
+
+
+def test_info_command(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(info, "perf_event_paranoid", lambda: 2)
+    monkeypatch.delenv("AI_AGENT", raising=False)
+    main(["info"])
+    out = capsys.readouterr().out
+    for label in ("Hostname:", "Repository hostname:", "Default configuration:", "OS:", "Kernel:"):
+        assert label in out
+    assert (hostname.repo_hostname() or "censored") in out
+    assert info.PERF_COMMAND in out

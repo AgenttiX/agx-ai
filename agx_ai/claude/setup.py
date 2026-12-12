@@ -26,7 +26,7 @@ REPO_DIR = Path(__file__).resolve().parent.parent.parent
 CLAUDE_DIR = Path.home() / ".claude"
 
 # The keys are hostnames or their SHA256 hashes.
-# The hostname of the big machine is not written in this repository, only its hash (see agx_ai/hostname.py).
+# The hostname of the big machine is not written in this repository, only its hash (see agx_ai/info/hostname.py).
 LOCAL_INSTRUCTIONS = {
     "6840565ab99a668b85233d4271338291da04c90517c43ca37382f9fff09d5c91": "big-machine.md",
     "agx-z2e-kubuntu": "agx-z2e.md",

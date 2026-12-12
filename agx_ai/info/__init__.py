@@ -1,0 +1,162 @@
+"""Information about this computer, printed by ``uv run agx-ai info``.
+
+This includes the hostname to be used in this repository (see :mod:`agx_ai.info.hostname`), the default
+configuration of ``agx-ai start``, the OS and the kernel, and whether the kernel allows profiling
+(``kernel.perf_event_paranoid``, on Linux).
+
+Works on Linux and Windows. The Windows code paths have not been tested yet (see the TODO comments).
+"""
+
+import ctypes
+import os
+from pathlib import Path
+import platform
+import socket
+import sys
+
+from agx_ai.info.hostname import repo_hostname
+
+PERF_EVENT_PARANOID: Path = Path("/proc/sys/kernel/perf_event_paranoid")
+#: The command that allows the profilers (e.g. perf, Nsight Systems and the CPU part of the torch profiler) to read
+#: the performance counters of the user's own processes
+PERF_COMMAND: str = "sudo sysctl kernel.perf_event_paranoid=1"
+
+
+def os_name() -> str:
+    """The name and version of the OS, as in ``lsb_release -d``, e.g. "Ubuntu 26.04 LTS" or "Windows 11 (Home)"."""
+    if sys.platform == "win32":
+        # TODO: test on Windows. platform.release() gives "11" on Windows 11 only with Python >= 3.12.
+        edition = platform.win32_edition()
+        return f"Windows {platform.release()}" + (f" ({edition})" if edition else "")
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError:
+        return platform.platform(terse=True)
+    return release.get("PRETTY_NAME") or release.get("NAME") or platform.system()
+
+
+def kernel_version() -> str:
+    """The version of the kernel, e.g. "7.0.0-48-generic" on Linux and "10.0.26100" on Windows."""
+    if sys.platform == "win32":
+        # TODO: test on Windows. platform.version() gives the build number, e.g. "10.0.26100".
+        return platform.version()
+    return platform.release()
+
+
+def cpu_model() -> str | None:
+    """The model name of the CPU, or None if unknown."""
+    if sys.platform == "win32":
+        # TODO: test on Windows. platform.processor() gives only e.g. "Intel64 Family 6 Model 154 Stepping 3,
+        # GenuineIntel", so the marketing name is read from the registry.
+        import winreg  # noqa: PLC0415  (Windows only)
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+        except OSError:
+            return platform.processor() or None
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or None
+
+
+def ram_gib() -> float | None:
+    """The total RAM visible to the OS in GiB, or None if unknown."""
+    if sys.platform == "win32":
+        return _windows_ram_gib()
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) / 1024**2
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+class _MemoryStatusEx(ctypes.Structure):
+    """The MEMORYSTATUSEX structure of the Windows API."""
+
+    _fields_ = (
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    )
+
+
+def _windows_ram_gib() -> float | None:
+    """The total RAM in GiB on Windows (GlobalMemoryStatusEx), or None if unknown."""
+    # TODO: test on Windows.
+    status = _MemoryStatusEx()
+    status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+    windll = getattr(ctypes, "windll", None)
+    if windll is None or not windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        return None
+    return status.ullTotalPhys / 1024**3
+
+
+def perf_event_paranoid() -> int | None:
+    """The value of ``kernel.perf_event_paranoid``, or None if not on Linux or not readable.
+
+    TODO: Windows has no equivalent setting, but the hardware counters of profilers such as Intel VTune, AMD uProf and
+    Nsight Systems may need the profiler's driver or an administrator shell. Check what they need and advise on it.
+    """
+    try:
+        return int(PERF_EVENT_PARANOID.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def perf_advice(value: int | None, agent: str | None) -> list[str]:
+    """What to do before profiling, given ``kernel.perf_event_paranoid`` and the ``AI_AGENT`` environment variable.
+
+    Values above 1 deny the performance counters to the profilers of an unprivileged user.
+    """
+    if value is None or value <= 1:
+        return []
+    if agent:
+        return [
+            f"AI agent ({agent}): kernel.perf_event_paranoid is {value}. Before starting any profiling work that may "
+            f"need it, run `{PERF_COMMAND}`. If you do not have the permissions to run it, ask the user to run it.",
+        ]
+    return [f"kernel.perf_event_paranoid is {value}: run `{PERF_COMMAND}` before any profiling work."]
+
+
+def collect(default_config: str | None) -> list[tuple[str, str]]:
+    """The information as (label, value) pairs."""
+    ram = ram_gib()
+    paranoid = perf_event_paranoid()
+    rows = [
+        ("Hostname", socket.gethostname()),
+        ("Repository hostname", repo_hostname() or "censored"),
+        ("Default configuration", default_config or "none"),
+        ("OS", os_name()),
+        ("Kernel", kernel_version()),
+        ("Architecture", platform.machine()),
+        ("CPU", cpu_model() or "unknown"),
+        ("CPU threads", str(os.cpu_count() or "unknown")),
+        ("RAM", f"{ram:.1f} GiB" if ram is not None else "unknown"),
+    ]
+    if paranoid is not None:
+        rows.append(("perf_event_paranoid", str(paranoid)))
+    return rows
+
+
+def print_info(default_config: str | None) -> None:
+    """Print the information and the advice on profiling."""
+    rows = collect(default_config)
+    width = max(len(label) for label, _ in rows) + 1
+    for label, value in rows:
+        print(f"{label + ':':<{width}} {value}")
+    for line in perf_advice(perf_event_paranoid(), os.environ.get("AI_AGENT")):
+        print()
+        print(line)

@@ -1,6 +1,6 @@
 """The name of this computer that may be written in this repository.
 
-Run ``uv run -m agx_ai.hostname`` to print it.
+Run ``uv run -m agx_ai.info.hostname`` to print it (``uv run agx-ai info`` prints it with other information).
 
 Gives "big-machine" for the big machine, "censored" if the hostname is gitignored in ``benchmark/results/``
 and must therefore not be written in this repository, and the hostname otherwise.
@@ -11,7 +11,7 @@ from pathlib import Path
 import socket
 import subprocess
 
-REPO_DIR = Path(__file__).resolve().parent.parent
+REPO_DIR = Path(__file__).resolve().parent.parent.parent
 # The hostname of the big machine is not written in this repository, only its hash.
 BIG_MACHINE_SHA256 = "6840565ab99a668b85233d4271338291da04c90517c43ca37382f9fff09d5c91"
 
