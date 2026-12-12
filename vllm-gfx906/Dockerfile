@@ -4,10 +4,9 @@
 # built like ai-infos's docker/Dockerfile.gfx906 of v0.30.0.x with the same pins: PyTorch 2.13.0 for gfx906 with
 # ROCm 7.14 (mixa3607/pytorch-gfx906), Triton v3.8.0 and ai-infos/flash-attention-gfx906.
 #
-# Built only locally (the gfx906 kernels take too long for a GitHub runner) and pushed to the GitHub Container registry,
-# from the root of the repository:
-#   docker build -t ghcr.io/agenttix/agx-ai/vllm-gfx906-base:v0.33.0 vllm-gfx906
-#   docker push ghcr.io/agenttix/agx-ai/vllm-gfx906-base:v0.33.0
+# Built by ../.github/workflows/deploy-docker-vllm-gfx906-base.yml (tag v<vLLM version>, ~1.5-2.5 h with MAX_JOBS=4).
+# Locally, from the root of the repository (~25 min with MAX_JOBS=12 on a Threadripper 3970X):
+#   docker build --build-arg MAX_JOBS=12 -t ghcr.io/agenttix/agx-ai/vllm-gfx906-base:v0.33.0 vllm-gfx906
 # ../vllm-radeon-vii/Dockerfile uses it.
 
 # mixa3607/pytorch-gfx906:v2.13.0-rocm-7.14

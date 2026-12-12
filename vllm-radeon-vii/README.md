@@ -101,7 +101,7 @@ LiteLLM work with either server, as long as the prompts fit in the context of th
 
 aiinfos' fork stopped at v0.30.0, so the image now builds on our own base image [`../vllm-gfx906`](../vllm-gfx906):
 vLLM v0.33.0 of [KIntegrated/vllm-gfx906-mobydick](https://github.com/KIntegrated/vllm-gfx906-mobydick) with the same
-PyTorch 2.13, ROCm 7.14 and Triton 3.8.0, built locally. The three patches were ported with a three-way merge; the fork
+PyTorch 2.13, ROCm 7.14 and Triton 3.8.0, built from source by its own workflow. The three patches were ported with a three-way merge; the fork
 already has three of our earlier fixes (the quantized MTP embedding of Qwen, `_seq_lens_cpu` of the Triton attention,
 the video loader). Three new problems of v0.33.0 on this GPU:
 

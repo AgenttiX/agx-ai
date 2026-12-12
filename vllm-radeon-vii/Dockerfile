@@ -1,5 +1,5 @@
 # vLLM for gfx906 (Radeon VII, MI50, MI60): the base image of ../vllm-gfx906 (vLLM v0.33.0 of
-# KIntegrated/vllm-gfx906-mobydick, built locally) with the fixes of vllm-gfx906.patch (see README.md):
+# KIntegrated/vllm-gfx906-mobydick) with the fixes of vllm-gfx906.patch (see README.md):
 # - exllama GEMM in column chunks for very large matrices (the lm_head), whose scratch buffer would otherwise take
 #   1.4-2.4 GiB of the 16 GB,
 # - native CPU KV offloading with expandable_segments,
@@ -18,7 +18,8 @@
 FROM docker.io/library/python:3.14-slim AS py-spy
 RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
 
-# Built locally from ../vllm-gfx906 and pushed to ghcr.io from there; pin its digest here once it is pushed.
+# Built by ../.github/workflows/deploy-docker-vllm-gfx906-base.yml, which overwrites the tag when it rebuilds the same
+# version: pin its digest here once it has been published.
 FROM ghcr.io/agenttix/agx-ai/vllm-gfx906-base:v0.33.0
 COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
