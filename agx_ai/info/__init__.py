@@ -2,7 +2,8 @@
 
 This includes the hostname to be used in this repository (see :mod:`agx_ai.info.hostname`), the default
 configuration of ``agx-ai start``, the OS and the kernel, the CPU, the RAM with its type and speed, and whether the
-kernel allows profiling (``kernel.perf_event_paranoid``, on Linux).
+kernel and the NVIDIA driver allow profiling (``kernel.perf_event_paranoid`` and ``RmProfilingAdminOnly``, on Linux),
+and whether the packages of the profiling tools are installed (see :mod:`agx_ai.packages`).
 
 Works on Linux and Windows. The Windows code paths have not been tested yet (see the TODO comments).
 """
@@ -17,12 +18,19 @@ import socket
 import subprocess
 import sys
 
+from agx_ai import packages
 from agx_ai.info.hostname import repo_hostname
 
 PERF_EVENT_PARANOID: Path = Path("/proc/sys/kernel/perf_event_paranoid")
 #: The command that allows the profilers (e.g. perf, Nsight Systems and the CPU part of the torch profiler) to read
 #: the performance counters of the user's own processes
 PERF_COMMAND: str = "sudo sysctl kernel.perf_event_paranoid=1"
+NVIDIA_PARAMS: Path = Path("/proc/driver/nvidia/params")
+#: The command that allows the users to read the GPU performance counters (e.g. Nsight Compute and the CUPTI of the
+#: torch profiler). It takes effect when the nvidia kernel module is loaded again, i.e. after a reboot.
+NVIDIA_PROFILING_COMMAND: str = (
+    "echo 'options nvidia NVreg_RestrictProfilingToAdminUsers=0' | sudo tee /etc/modprobe.d/nvidia-profiling.conf"
+)
 
 
 def os_name() -> str:
@@ -199,6 +207,34 @@ def perf_advice(value: int | None, agent: str | None) -> list[str]:
     return [f"kernel.perf_event_paranoid is {value}: run `{PERF_COMMAND}` before any profiling work."]
 
 
+def nvidia_profiling_admin_only() -> int | None:
+    """The value of ``RmProfilingAdminOnly`` of the NVIDIA driver, or None if there is no NVIDIA driver on Linux.
+
+    TODO: on Windows, the same setting is "Manage GPU Performance Counters" in the Developer settings of the NVIDIA
+    Control Panel (or the RmProfilingAdminOnly value in the registry). Check it there as well.
+    """
+    try:
+        text = NVIDIA_PARAMS.read_text()
+    except OSError:
+        return None
+    match = re.search(r"^RmProfilingAdminOnly:\s*(\d+)", text, re.MULTILINE)
+    return int(match[1]) if match else None
+
+
+def nvidia_profiling_advice(value: int | None, agent: str | None) -> list[str]:
+    """What to do if the GPU performance counters are restricted to the administrators."""
+    if not value:
+        return []
+    if agent:
+        return [
+            f"AI agent ({agent}): RmProfilingAdminOnly of the NVIDIA driver is {value}, so the GPU performance "
+            f"counters (e.g. Nsight Compute) need root. Before any GPU profiling work that needs them, ask the user "
+            f"to run `{NVIDIA_PROFILING_COMMAND}` and to reboot.",
+        ]
+    return [f"RmProfilingAdminOnly of the NVIDIA driver is {value}: run `{NVIDIA_PROFILING_COMMAND}` and reboot "
+            "before any GPU profiling work that needs the performance counters."]
+
+
 def collect(default_config: str | None) -> list[tuple[str, str]]:
     """The information as (label, value) pairs."""
     ram = ram_gib()
@@ -217,15 +253,27 @@ def collect(default_config: str | None) -> list[tuple[str, str]]:
     ]
     if paranoid is not None:
         rows.append(("perf_event_paranoid", str(paranoid)))
+    admin_only = nvidia_profiling_admin_only()
+    if admin_only is not None:
+        rows.append(("RmProfilingAdminOnly", str(admin_only)))
     return rows
 
 
 def print_info(default_config: str | None) -> None:
     """Print the information and the advice on profiling."""
     rows = collect(default_config)
+    missing = packages.missing_packages() if packages.has_dpkg() else None
+    if missing is not None:
+        rows.append(("Missing packages", ", ".join(missing) or "none"))
     width = max(len(label) for label, _ in rows) + 1
     for label, value in rows:
         print(f"{label + ':':<{width}} {value}")
-    for line in perf_advice(perf_event_paranoid(), os.environ.get("AI_AGENT")):
+    agent = os.environ.get("AI_AGENT")
+    advice = [
+        *perf_advice(perf_event_paranoid(), agent),
+        *nvidia_profiling_advice(nvidia_profiling_admin_only(), agent),
+        *packages.package_advice(missing or [], agent),
+    ]
+    for line in advice:
         print()
         print(line)

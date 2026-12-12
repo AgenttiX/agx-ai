@@ -1,0 +1,59 @@
+"""Tests of agx_ai.packages and the NVIDIA profiling check of agx_ai.info."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from agx_ai import info, packages
+
+
+def test_required_packages() -> None:
+    assert packages.required_packages(nvidia=False) == packages.PACKAGES
+    assert "nsight-compute-*" in packages.required_packages(nvidia=True)
+    assert "cuda-sanitizer-*" in packages.required_packages(nvidia=True)
+
+
+def test_install_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    names = "nsight-compute-2025.4.1\nnsight-compute-2026.2.1\nnsight-compute-target\nnsight-compute-2026.10.0\n"
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess([], 0, stdout=names)
+
+    monkeypatch.setattr(packages.subprocess, "run", fake_run)
+    assert packages.install_name("gdb") == "gdb"
+    assert packages.install_name("nsight-compute-*") == "nsight-compute-2026.10.0"
+    names = ""
+    assert packages.install_name("nsight-compute-*") == "nsight-compute-*"
+
+
+def test_package_advice(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(packages, "install_name", lambda p: "cuda-sanitizer-13-3" if p.endswith("*") else p)
+    assert packages.package_advice([], None) == []
+    user = packages.package_advice(["gdb", "cuda-sanitizer-*"], None)
+    assert len(user) == 1
+    assert "`sudo apt install gdb cuda-sanitizer-13-3`" in user[0]
+    agent = packages.package_advice(["gdb"], "claude-code")
+    assert len(agent) == 1
+    assert "Tell the user" in agent[0]
+
+
+def test_is_installed_unknown_package() -> None:
+    if not packages.has_dpkg():
+        pytest.skip("no dpkg-query")
+    assert not packages.is_installed("agx-no-such-package")
+
+
+def test_nvidia_profiling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    params = tmp_path / "params"
+    params.write_text("ResmanDebugLevel: 4294967295\nRmProfilingAdminOnly: 1\nEnableMSI: 1\n")
+    monkeypatch.setattr(info, "NVIDIA_PARAMS", params)
+    assert info.nvidia_profiling_admin_only() == 1
+    assert info.nvidia_profiling_advice(0, None) == []
+    assert info.nvidia_profiling_advice(None, None) == []
+    assert info.NVIDIA_PROFILING_COMMAND in info.nvidia_profiling_advice(1, None)[0]
+    assert "ask the user" in info.nvidia_profiling_advice(1, "claude-code")[0]
+    monkeypatch.setattr(info, "NVIDIA_PARAMS", tmp_path / "missing")
+    assert info.nvidia_profiling_admin_only() is None
