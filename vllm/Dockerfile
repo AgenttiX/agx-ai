@@ -34,8 +34,15 @@ ARG PATCH=v0.34.patch
 
 # nvdisasm (4.9 MB), which the image lacks: cuobjdump -sass needs it, for reading the machine code of the kernels of
 # v0.34.patch that are compiled on first use.
+# Debugging and profiling tools (~170 MB), which cannot be mounted from the host (README.md#debugging-and-profiling):
+# compute-sanitizer (memory and race checks of the CUDA kernels), gdb and cuda-gdb (cuda-gdb-minimal: its TUI builds
+# need an older Python than the image's), and perf (Ubuntu's build for its own kernel, which also works on others when
+# called directly, e.g. under WSL 2, where only software events such as cpu-clock are available). Nsight Systems and
+# Nsight Compute are mounted from the host's installation instead.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends cuda-nvdisasm-${CUDA} \
+    && apt-get install -y --no-install-recommends cuda-nvdisasm-${CUDA} cuda-sanitizer-${CUDA} cuda-gdb-${CUDA} gdb \
+        linux-tools-generic \
+    && ln -s "$(ls /usr/lib/linux-tools/*/perf | head -n 1)" /usr/local/bin/perf \
     && rm -rf /var/lib/apt/lists/*
 
 # pth-flash-attn v0.1.0 (https://github.com/noon-at-cgn/pth-flash-attn), the commit vendored by HyperQwen. The CUDA

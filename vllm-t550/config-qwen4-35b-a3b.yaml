@@ -53,10 +53,13 @@ mamba-ssm-cache-dtype: float16
 # tokens: 2176 (2 blocks) made prompts 15-30 % faster at 4096 tokens and 28-43 % at 16k, with the same VRAM peak; 3264
 # (3 blocks) was not faster at 16k and peaked at 3779 MiB (README.md#prefill-chunks-of-2176-tokens-2026-12-07), and
 # with the CUDA-core kernels of 2026-12-08 it was slower at all lengths (pp 4096 310 vs. 343 t/s) and peaked 28 MiB
-# higher (README.md#cuda-core-qsa-attention-and-linear-layers-2026-12-08). The
+# higher (README.md#cuda-core-qsa-attention-and-linear-layers-2026-12-08). 3264 since 2026-12-12, with the T480's
+# decode kernels and fused MoE activation and the 128 KiB cuBLAS workspace (CUBLAS_WORKSPACE_CONFIG of
+# docker-compose.yml): prompts of 16k-32k tokens 294-305 instead of 259-290 t/s (two alternating pairs), pp 4096 the same,
+# and a peak of 3625 instead of 3789 MiB (README.md#3264-token-prefill-chunks-2026-12-12). The
 # recurrent kernel's internal checkpoints also save the extra chunk that vLLM would split off at the last block
 # boundary of a prompt (README.md#internal-prefill-checkpoints-2026-12-08).
-max-num-batched-tokens: 2176
+max-num-batched-tokens: 3264
 max-num-seqs: 1
 enable-prefix-caching: true
 

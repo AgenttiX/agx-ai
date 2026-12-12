@@ -95,6 +95,10 @@ services:
       VLLM_DISABLED_KERNELS: MarlinLinearKernel
       VLLM_EXLLAMA_MAX_SCRATCH_MB: "128"
       VLLM_EXLLAMA_ROW_CHUNK: "50"
+      # A cuBLAS workspace of 128 KiB per stream instead of 8 MiB (PyTorch's default below Ampere), each in its own
+      # memory segment, as on the T480: Qwen4's peak 3789 instead of 3825 MiB at the same speed, which made room for its
+      # 3264-token prefill chunks (README.md#3264-token-prefill-chunks-2026-12-12). The FP16 GEMMs left on cuBLAS are small.
+      CUBLAS_WORKSPACE_CONFIG: ":16:8"
       # Keep the Triton and Inductor caches, so that a restart is faster.
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor

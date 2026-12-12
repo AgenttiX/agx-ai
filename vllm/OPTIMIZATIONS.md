@@ -1384,6 +1384,17 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     fused path, so every path that takes the same batches must use it (without it, the first prefill chunk of the
     pageable layers failed an assertion of `_resize_cache`); a group of 64 experts at 3264 tokens 8.0 instead of 9.0 ms,
     within 1 ULP of the separate activation on Turing.
+  - **Larger prefill chunks again after VRAM savings** (2026-12-12): 3264-token chunks had been slower than 2176 on
+    2026-12-08; with the fused MoE activation, the hyper-connection combine in place and a 128 KiB cuBLAS workspace
+    (`CUBLAS_WORKSPACE_CONFIG=:16:8`, -36 MiB at the same speed), prompts of 16k-32k tokens 294-305 instead of
+    259-290 t/s, at a peak 164 MiB lower (`../vllm-t550/README.md#3264-token-prefill-chunks-2026-12-12`). Retest a
+    rejected chunk size after kernel changes.
+  - **The CPU experts wait for the RAM, not for their arithmetic** (2026-12-12, i7-1260P,
+    `../vllm-t550/README.md#the-cpu-experts-on-the-i7-1260p-2026-12-12`): offline, a decode call of 8 threads takes
+    0.58-0.61 ms from RAM (~24 GB/s of weights) but 0.19 ms with the weights in the caches; one thread 1.02 vs. 0.83 ms.
+    Software prefetch 2-8 rows ahead made it 13-27 % slower (the hardware prefetchers keep up), and pinning the threads
+    inside the WSL 2 VM 8-20 % slower (the vCPUs still float over P- and E-cores). Measure the cached speed before
+    optimizing a CPU kernel's inner loop.
   - **Quantize what runs as a plain FP16 GEMM on a GPU without tensor cores**: the hyper-connection projections in
     BF16 took ~12 % of a prefill through cuBLAS (0.4 TFLOPS); in int4 on the dp4a kernel, prompts 1.25 times as fast,
     chat 14.5 instead of 11.2-13.6 t/s and 570 MiB less VRAM, which went to the KV cache (106496 instead of 32768

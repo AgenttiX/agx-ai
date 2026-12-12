@@ -589,6 +589,32 @@ run on Pascal.
   [`../vllm-rtx3090-hyperqwen/README.md`](../vllm-rtx3090-hyperqwen/README.md#combining-the-optimizations)).
 
 
+## Debugging and profiling
+
+The image has `compute-sanitizer` (`/usr/local/cuda/bin`: memory and race checks of the CUDA kernels, e.g.
+`--tool racecheck`), `gdb`, `cuda-gdb-minimal` and `perf` (Ubuntu's build in `/usr/local/bin`, which works on other
+kernels too; under WSL 2 only with software events such as `cpu-clock`, as the VM has no hardware counters). Nsight
+Systems and Nsight Compute are not in the image: mount them from the host's installation, which on Windows includes
+their Linux binaries. `perf` and the CPU sampling of `nsys` need `perf_event_open`, which Docker allows only with the
+`PERFMON` capability (no change of `kernel.perf_event_paranoid` is needed); `py-spy` and `gdb` need `SYS_PTRACE`. E.g.
+under Docker Desktop (Git Bash: `MSYS_NO_PATHCONV=1`), tested on the T550 (2026-12-12):
+
+```sh
+docker run --rm -it --gpus all --cap-add PERFMON --cap-add SYS_PTRACE \
+    -v "C:/Program Files/NVIDIA Corporation/Nsight Systems 2026.5.2:/opt/nsight-systems:ro" \
+    -v "C:/Program Files/NVIDIA Corporation/Nsight Compute 2026.4.0:/opt/nsight-compute:ro" \
+    --entrypoint bash ghcr.io/agenttix/agx-ai/vllm:v0.35
+# In the container:
+/opt/nsight-systems/target-linux-x64/nsys status --environment
+/opt/nsight-compute/target/linux-desktop-glibc_2_11_3-x64/ncu --version
+```
+
+`nsys` must be run from its `target-linux-x64` directory (mount the whole installation, not that directory alone).
+On a Linux host, mount e.g. `/opt/nvidia/nsight-systems/<version>` the same way. The Compose files add neither the
+capabilities nor the mounts: add them for a profiling session only. Nsight Compute's GPU counters under WSL 2 also
+need "Allow access to the GPU performance counters to all users" in the NVIDIA Control Panel.
+
+
 ## Checkpoint scripts
 
 Gemma 4 QAT checkpoints for vLLM, built locally into `~/.cache/vllm-models` and mounted as `/models` by the Docker
