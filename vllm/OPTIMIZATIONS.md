@@ -59,6 +59,13 @@ What has given the largest gains, roughly in order:
   pages when less than ~18 MiB of the VRAM is free, and scratch memory of Triton's autotuner leaks ~1 GB at the first
   start, which `hipMemGetInfo` does not show. `../vllm-radeon-vii` compiles in a temporary server and keeps 48 MiB free
   (`vram_guard.c`). Check `mem_info_vram_used` in sysfs, and checksums of the weights if answers turn into "!!!!".
+- **On AMD, releasing `expandable_segments` memory can corrupt live tensors** (2026-12-12, ROCm 7.14, the gfx906 image
+  of vLLM v0.33.0): vLLM v0.33.0 sets `max_split_size_mb:20` while it loads the model and profiles, so PyTorch never
+  splits free blocks above 20 MiB; each repacked weight then got new memory until the GPU was full, PyTorch released its
+  cache, and the quantized weights of all later layers were wrong (NaN scales, Qwen3.8 answered NaN). An explicit
+  `torch.cuda.empty_cache()` after each layer did the same. `../vllm-radeon-vii/vllm-gfx906.patch` skips the split
+  limit on gfx906. Check new images with checksums of the loaded weights against the previous image (`LLM.apply_model`)
+  when the answers are wrong but the speed is normal.
 - **The activation peak of large prefill chunks** (2026-12-12, Qwen4-35B-A3B on the 2 GB MX150, `../vllm-t480`): find
   it with `agx_ai/benchmark/vllm/memprobe.py` (the allocations at the out-of-memory error, by code). Below Ampere,
   PyTorch gives every CUDA stream that calls cuBLAS an 8 MiB workspace, each in its own memory segment (the main
@@ -751,6 +758,12 @@ What has given the largest gains, roughly in order:
   Check new embedding models against sentence-transformers; the CPU attention only honours `ENCODER_ONLY` through
   the fix or the `EncoderOnlyAttention` wrapper. Matryoshka `dimensions` need
   `hf-overrides: {"matryoshka_dimensions": [...]}`. On the Threadripper 3970X: 4300-4700 t/s, 2x llama.cpp.
+- **Embedding models on the Radeon VII** (gfx906 image of v0.33.0, `../vllm-radeon-vii-embedding`): EmbeddingGemma 2
+  13259 t/s in FP16 (3x the Threadripper, cosine 1.000000 with the FP32 CPU server), Qwen3-Embedding-4B 1500-1800 t/s
+  (7-9x). Use `attention-backend: TRITON_ATTN`: the fork's gfx906 FA backend pads a batch to its longest text with an
+  FP32 query (a 2.62 GiB buffer). An int8 KV cache lowered the 4B model's cosine similarity to 0.9973. Next to another
+  GPU user that allocates in bursts (Qwen4's vision tower), test with new inputs every time: a repeated image comes from
+  the encoder cache and never allocates, and a refused allocation does not show in a VRAM log.
 
 ## Arm CPUs (frame)
 

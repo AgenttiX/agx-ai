@@ -1,0 +1,46 @@
+# An embedding model on the Radeon VII of agx-z2e with vLLM, next to Qwen4-35B-A3B of ../vllm-rtx3090-qwen4 in its
+# 262k-rvii configuration (QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml), whose expert worker and vision tower use
+# at most ~6.2 GiB of the Radeon VII. Not next to ../vllm-radeon-vii or ../llama-cpp-radeon-vii, which take the whole GPU.
+# See README.md.
+# The API key is that of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
+# with both.
+services:
+  vllm:
+    # The image of ../vllm-radeon-vii (vLLM v0.33.0 for gfx906 with the fixes of its patches, see its Dockerfile).
+    # Built by ../.github/workflows/deploy-docker-vllm-radeon-vii.yml.
+    image: ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33
+    container_name: vllm-radeon-vii-embedding
+    # vllm-serve-warm runs the first start of a configuration twice, so that the memory leaked by the compilation of
+    # the kernels is freed (see ../vllm-radeon-vii/README.md).
+    entrypoint: ["/bin/sh", "-c", "exec vllm-serve-warm --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    devices:
+      - /dev/dri:/dev/dri
+      - /dev/kfd:/dev/kfd
+    env_file:
+      - ../llama-cpp/llama-cpp.env
+    environment:
+      - HF_HUB_OFFLINE=1
+      # Keep the Triton and Inductor caches, so that a restart does not compile the kernels again.
+      - TRITON_CACHE_DIR=/root/.cache/vllm/triton
+      - TORCHINDUCTOR_CACHE_DIR=/root/.cache/vllm/inductor
+    group_add:
+      - video
+    ipc: host
+    ports:
+      - "9934:8000"
+    volumes:
+      - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
+      - vllm-cache:/root/.cache/vllm
+      # Select the model here. Qwen3-Embedding-4B does not fit next to Qwen4's vision tower (README.md).
+      - ./config-embeddinggemma2.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-qwen3-embedding-4b.yaml:/etc/vllm/config.yaml:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15m
+
+volumes:
+  vllm-cache:

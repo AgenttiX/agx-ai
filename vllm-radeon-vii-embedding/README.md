@@ -1,0 +1,82 @@
+# Embedding models on the Radeon VII with vLLM
+
+Serves text embeddings on the Radeon VII of agx-z2e on port 9934, next to Qwen4-35B-A3B of
+[`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) in its 262k-rvii configuration
+(`QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml`), whose expert worker and vision service use the rest of the Radeon
+VII. The image is `ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33` of [`../vllm-radeon-vii`](../vllm-radeon-vii) (vLLM
+v0.33.0 for gfx906, [`../vllm-gfx906`](../vllm-gfx906)). Not next to `../vllm-radeon-vii`, `../llama-cpp-radeon-vii`
+or Qwen4's default 1M configuration, which take the whole GPU. The CPU servers
+[`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
+[`../vllm-zen2-qwen3-embedding`](../vllm-zen2-qwen3-embedding) serve the same models on port 9933.
+
+| Configuration | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | Single text | Notes |
+|---|---|---|---|---|---|---|---|---|
+| [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) (default) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.5 GiB peak | 3.3 GiB | **13259 t/s** (10400-11400 t/s while Qwen4 encodes images) | 18273 t/s | 0.07 s (500 tokens), 0.03 s (100 tokens) | 2.8-3.1 times the CPU server (4260-4700 t/s); fits next to Qwen4's images |
+| [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B (BF16 checkpoint in FP16) | 8192 | ~9.2 GiB, 9.4 GiB peak | | 1504 t/s | | 0.48 s | **does not fit next to Qwen4's vision service**: its images then fall back to the CPU (6 s instead of 1.4-3.5 s); 7-9 times the CPU server (170-215 t/s) |
+
+Both give the same embeddings as the FP32 CPU servers: cosine similarity 0.999999-1.000000 (EmbeddingGemma 2) and
+0.999997-0.999999 (Qwen3-Embedding-4B) for 10 texts of 5 to ~3000 tokens in several languages and code
+([`../agx_ai/benchmark/embedding_compare.py`](../agx_ai/benchmark/embedding_compare.py)). On the GPU, EmbeddingGemma 2's
+bidirectional attention is right in v0.33.0 (on the CPU, v0.32.0 and v0.33.0 made it causal).
+
+## Hardware
+
+| | |
+|---|---|
+| Computer | Desktop computer with an ASUS ROG Zenith II Extreme (TRX40) motherboard |
+| OS | Ubuntu 26.04.1 LTS (Kubuntu), kernel 7.0.0-48-generic |
+| CPU | AMD Ryzen Threadripper 3970X (Zen 2, 32 cores, 64 threads) |
+| RAM | 128 GB DDR4-2666 (8 x 16 GB Kingston 9965745-002.A00G unbuffered DIMMs, ECC), 125.6 GiB visible to the OS |
+| NPU | none |
+| GPU | AMD Radeon VII, shared with Qwen4's expert worker and vision service (the RTX 3090 runs Qwen4 itself) |
+| GPU architecture | GCN 5.1 (Vega 20, gfx906), 60 CUs, PCIe 3.0 x16 |
+| VRAM | 16 GB HBM2 (16368 MiB) |
+
+## Measurements (2026-12-12)
+
+With `bench_http.py --tests embedding --embed-texts 64 --embed-tokens 500`, next to Qwen4 262k-rvii, which used
+3902 MiB of the Radeon VII when idle. "Peak" is the whole Radeon VII.
+
+**The budget.** Qwen4's vision service needs another ~3.1 GB of the Radeon VII while it encodes an image (2.2 GB of
+the vision tower and a 924 MiB activation), ~7 GB with the expert worker; Qwen4's README gives 6.2 GiB for the worker and
+the vision tower. That leaves ~9 GB for the embedding server. The check sends images with new random pixels to Qwen4
+during the embedding benchmark: the benchmark's own image test sends the same image every time, which Qwen4 then takes
+from its cache (168 ms instead of 1.4 s) without running the vision tower. A refused allocation does not show in a peak
+VRAM log either; Qwen4's log says "Radeon VII vision service failed" when it falls back to the CPU.
+
+**Qwen3-Embedding-4B (7.54 GiB of FP16 weights):**
+
+| Variant | Speed | Radeon VII peak (with Qwen4 idle) | Notes |
+|---|---|---|---|
+| prefill chunks of 8192 tokens, 1.16 GiB KV cache | 1808 t/s | 14572 MiB | |
+| chunks of 4096 | 1771 t/s | 13948 MiB | |
+| chunks of 2048 (the config) | 1504 t/s | 13556 MiB | Qwen4's images fell back to the CPU (out of memory) |
+| chunks of 2048, context 4096 (0.6 GB KV cache) | 1513 t/s | 13024 MiB | Qwen4's images fell back to the CPU: 6 of 6 |
+| chunks of 8192, int8 KV cache (`int8_per_token_head`, 0.6 GB) | 1717 t/s | 14006 MiB | cosine similarity down to 0.9973 (mean 0.9993) |
+| the fork's gfx906 FA attention instead of Triton's | | | out of memory at the first batch: a 2.62 GiB query buffer padded to the longest text |
+
+Without Qwen4's images (e.g. with its vision tower on the CPU), the 8192-token chunks are the fastest.
+
+**EmbeddingGemma 2 (0.51 GiB of weights):** 13259 t/s with chunks of 8192 tokens (the minimum: the bidirectional
+attention needs the whole text in one chunk), 13428 t/s with 16384 (+448 MiB at the peak). The Radeon VII peaked at
+6450 MiB alone and at 8718 MiB while Qwen4 encoded 6 new images (1.4-3.5 s each, on the Radeon VII), with 10400-11400 t/s
+during the images.
+
+Not tried: an int8 or int4 checkpoint of Qwen3-Embedding-4B (W8A16 with exllama: ~4 GB, which would fit), FP32 for
+EmbeddingGemma 2 (FP16 already matches the FP32 CPU server), and a video in Qwen4 next to the embedding server.
+
+## Commands
+
+```sh
+# Qwen4 in its 262k-rvii configuration, then the embedding server
+(cd ../vllm-rtx3090-qwen4 && QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml docker compose up -d)
+docker compose up -d
+# Correctness against the CPU server (saved with --save from ../vllm-zen2-embeddinggemma2 on port 9933)
+uv run -m agx_ai.benchmark.embedding_compare --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env \
+    --reference ref-embeddinggemma2.json
+# Speed
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --tests embedding \
+    --embed-texts 64 --embed-tokens 500 --server-config vllm-radeon-vii-embedding/config-embeddinggemma2.yaml --label "..."
+```
+
+The first start of a configuration compiles its kernels in a temporary server and takes 2-4 min; later starts ~1-2 min.

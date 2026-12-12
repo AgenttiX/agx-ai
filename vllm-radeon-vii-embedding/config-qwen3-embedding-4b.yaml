@@ -1,0 +1,24 @@
+# vllm serve --config for Qwen3-Embedding-4B on the Radeon VII. It does NOT fit next to Qwen4-35B-A3B's vision tower
+# (../vllm-rtx3090-qwen4/config-qwen4-35b-a3b-262k-rvii.yaml): with it, every image of Qwen4 fell back to the CPU vision
+# tower (6 s instead of 1.4-3.5 s), even with a 4096-token context. Use it when Qwen4 runs without the Radeon VII vision
+# service, or use config-embeddinggemma2.yaml. See README.md.
+model: Qwen/Qwen3-Embedding-4B
+served-model-name: Qwen/Qwen3-Embedding-4B
+runner: pooling
+# FP16 of the BF16 checkpoint: cosine similarity 0.999997-0.999999 with the FP32 CPU server of
+# ../vllm-zen2-qwen3-embedding. An int8 KV cache (int8_per_token_head) lowered it to 0.9973 (mean 0.9993) for 300 MiB.
+dtype: float16
+# Inputs of up to 8192 tokens (the model supports 32768)
+max-model-len: 8192
+max-num-seqs: 64
+# Prefill chunks of 2048 tokens: 1504 t/s with a peak of 9654 MiB of the server. 4096: 1771 t/s, 10046 MiB; 8192:
+# 1808 t/s, 10670 MiB.
+max-num-batched-tokens: 2048
+# The causal attention keeps a KV cache: 1.12 GiB for 8192 tokens with Triton's attention.
+kv-cache-memory-bytes: 1250000000
+gpu-memory-utilization: 0.6
+# Matryoshka truncation with the dimensions parameter of the API (any size up to 2560, see the model card)
+hf-overrides: {"is_matryoshka": true}
+# The fork's gfx906 FA backend pads each batch to its longest sequence with an FP32 query: a 2.62 GiB buffer for a
+# batch of mixed-length texts, out of memory next to Qwen4. Triton's attention takes variable lengths without padding.
+attention-backend: TRITON_ATTN

@@ -8,6 +8,10 @@ GPU at a time. The image is [`aiinfos/vllm-gfx906-mobydick`](https://github.com/
 [our own gfx906 kernels](#gemma-4-kernels-mtp-and-131072-tokens-2026-12-10) ([`agx_gfx906`](agx_gfx906),
 [`kernels.patch`](kernels.patch)), built by
 [`../.github/workflows/deploy-docker-vllm-radeon-vii.yml`](../.github/workflows/deploy-docker-vllm-radeon-vii.yml).
+**Since 2026-12-12, the [`Dockerfile`](Dockerfile) builds on vLLM v0.33.0** (our base image
+[`../vllm-gfx906`](../vllm-gfx906), of KIntegrated's fork), tagged `vllm-gfx906:v0.33`. `vllm-gfx906:latest`, which
+[`docker-compose.yml`](docker-compose.yml) and the Qwen4 services use, stays the v0.30.0 build until Gemma 4's MTP
+drafter works on v0.33.0 ([below](#vllm-v0330-2026-12-12)).
 The model is selected in [`docker-compose.yml`](docker-compose.yml). There are three configurations, all with an int8 KV
 cache, prefix caching, and images and videos with the vision tower on the CPU, which takes no VRAM and no context
 ([images and videos](#images-and-videos-2026-10-29)); the first two with the language model entirely on the GPU and
@@ -92,6 +96,57 @@ The first start of a configuration compiles its kernels in a temporary server an
 `vllm-cache` volume). The model ids, the port and the API key (`LLAMA_API_KEY` of
 [`../llama-cpp/llama-cpp.env`](../llama-cpp/README.md)) are the same as for llama.cpp, so clients such as
 LiteLLM work with either server, as long as the prompts fit in the context of the one that runs.
+
+## vLLM v0.33.0 (2026-12-12)
+
+aiinfos' fork stopped at v0.30.0, so the image now builds on our own base image [`../vllm-gfx906`](../vllm-gfx906):
+vLLM v0.33.0 of [KIntegrated/vllm-gfx906-mobydick](https://github.com/KIntegrated/vllm-gfx906-mobydick) with the same
+PyTorch 2.13, ROCm 7.14 and Triton 3.8.0, built locally. The three patches were ported with a three-way merge; the fork
+already has three of our earlier fixes (the quantized MTP embedding of Qwen, `_seq_lens_cpu` of the Triton attention,
+the video loader). Three new problems of v0.33.0 on this GPU:
+
+1. **Corrupted weights (Qwen3.8 answered NaN).** vLLM v0.33.0 sets `max_split_size_mb:20` while it loads the model
+   and runs the profile, so that the profile's estimate of the KV cache stays exact. PyTorch then never splits a free
+   block larger than 20 MiB: each repacked weight of exllama got new memory, the allocator's cache grew by ~180 MB per
+   layer until the GPU was full, and PyTorch released its cached `expandable_segments` memory. From that layer on
+   (layer 17), all quantized weights differed from v0.30.0's and their scales were NaN (checksums of all 1497
+   tensors). Emptying the cache after each layer (`torch.cuda.empty_cache()`) corrupted them too, so releasing
+   expandable-segment memory while other memory of the same segment is in use is itself unsafe on ROCm 7.14 with this
+   driver. Fix ([`vllm-gfx906.patch`](vllm-gfx906.patch)): no split limit on gfx906; the configurations set
+   `kv-cache-memory-bytes`, so the estimate it protects is not used. The weights are then identical to v0.30.0's.
+2. **Changed answers of Qwen3.8 (retrieval 35/44 instead of 41/44, mean KLD 0.073).** The fork leaves the output
+   buffer of the Gated DeltaNet layers uninitialized in decode steps on gfx906 (`GFX906_GDN_EMPTY_CORE_OUT`, a
+   ~3 µs/layer shortcut). With the zero fill (`ENV GFX906_GDN_EMPTY_CORE_OUT=0` in the [`Dockerfile`](Dockerfile)),
+   all 44 answers are identical to v0.30.0's and the mean KLD is 0.0006.
+3. **Gemma 4's MTP drafter drafts nothing useful with more than one token (not fixed).** With 3 drafted tokens, the
+   acceptance is 0 % (chat 42 instead of 168 t/s); with 1, 57 % as before (95 t/s). The first drafting step gets the
+   target's hidden states, the following ones get zeros or NaN, and one run ended with a memory fault in the
+   `index_copy_` of the reduced draft vocabulary. Not caused by our kernels (`VLLM_GFX906_ATTN_I8=0
+   VLLM_GFX906_GEMV4=0`), the fork's gfx906 switches (`VLLM_GFX906_SPEC_GEMM`, `_SPEC_CG_SMALL`, `_SORT_FREE_SMALL_K`,
+   `_SKINNY_M16`, `_DOWN_GEMV`, `_DENSE_GEMV` all 0), the drafter's weights (identical) or its GEMM (exact in
+   isolation at the same shapes), and the drafting code of vLLM is unchanged; the next suspect is the attention
+   metadata of the drafting steps (`build_metadata_for_drafting`, new in v0.33.0) over the target's shared KV layers.
+   **Therefore `vllm-gfx906:latest` stays v0.30.0** and the workflow pushes this image as `vllm-gfx906:v0.33`.
+
+Also fixed: the fork's sort-free top-k sampler raised on an empty batch, which the rejection sampler passes in a step
+without drafted tokens, and killed the engine at Gemma's first request.
+
+Quick comparison (one run each, back to back on 2026-12-12, `--tests chat depth --repeat 1 --chat-n-predict 256`,
+retrieval at 8k tokens with speculative decoding on):
+
+| Model | Image | Chat | Prompt / generation at 28-32k tokens | Peak VRAM | Retrieval |
+|---|---|---|---|---|---|
+| Gemma 4 26B-A4B | v0.30.0 | 167.9 t/s (acceptance 57.1 %) | 1168 / 134.2 t/s | 15918 MiB | 35/44 |
+| Gemma 4 26B-A4B | v0.33.0 | 42.1 t/s (acceptance 0 %) | 1164 / 36.8 t/s | 15931 MiB | 35/44, 43/44 answers identical, mean KLD 0.0016 |
+| Qwen3.8-27B | v0.30.0 | 41.9 t/s | 135.5 / 24.3 t/s | 15685 MiB | 41/44 |
+| Qwen3.8-27B | v0.33.0, with fixes 1 and 2 | 38.6 t/s (-8 %) | 135.5 / 23.1 t/s (-5 %) | 15626 MiB | 41/44, 44/44 identical, mean KLD 0.0006 |
+
+The Qwen3.8 speed of v0.33.0 was measured before fix 2 (the zero fill costs ~3 µs per layer and step more). The KV
+caches have the same number of tokens (Gemma 133459, Qwen 34998). Each new problem showed only with real requests:
+the speed benchmark of Qwen3.8 ran at full speed on NaN weights, so check the answers ([`../agx_ai/benchmark/quality_http.py`](../agx_ai/benchmark/quality_http.py))
+before the speed.
+
+The embedding models of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding) use the v0.33 image.
 
 ## Gemma 4: kernels, MTP and 131072 tokens (2026-12-10)
 

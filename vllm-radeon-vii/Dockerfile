@@ -1,13 +1,16 @@
-# vLLM for gfx906 (Radeon VII, MI50, MI60) with the fixes of vllm-gfx906.patch (see README.md):
+# vLLM for gfx906 (Radeon VII, MI50, MI60): the base image of ../vllm-gfx906 (vLLM v0.33.0 of
+# KIntegrated/vllm-gfx906-mobydick, built locally) with the fixes of vllm-gfx906.patch (see README.md):
 # - exllama GEMM in column chunks for very large matrices (the lm_head), whose scratch buffer would otherwise take
 #   1.4-2.4 GiB of the 16 GB,
-# - quantized embeddings in the Qwen3.5/3.8 MTP module,
-# - the Triton attention backend, which crashed on a missing CommonAttentionMetadata._seq_lens_cpu,
-# - the video loader for checkpoints without a video preprocessor config (Gemma 4), which failed on the
-#   {backend: class name} mapping of transformers 5.19,
+# - native CPU KV offloading with expandable_segments,
+# - no max_split_size_mb during the loading and the profile run (v0.33.0 sets it): the cache then filled the GPU, and
+#   PyTorch's release of expandable_segments memory corrupted the weights of Qwen3.8-27B (NaN answers),
+# - the sort-free top-k sampler skipped for an empty batch (Gemma 4's MTP crashed the engine),
 # and with kernels.patch: the kernels of agx_gfx906 for attention over the int8 KV cache and for linear layers with a few
 # tokens, less VRAM (the KV cache of Gemma 4's full-attention layers, RoPE tables, the embedding in RAM), and Gemma 4's
 # MTP drafter in int4 with a reduced vocabulary.
+# The fork itself now has the earlier fixes for the quantized embedding of the Qwen3.5/3.8 MTP module, the Triton
+# attention backend (CommonAttentionMetadata._seq_lens_cpu) and the video loader of transformers 5.19.
 
 # py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.
 # It is a static binary that reads the memory of the Python process from the outside, so the Python version of this
@@ -15,7 +18,8 @@
 FROM docker.io/library/python:3.14-slim AS py-spy
 RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
 
-FROM aiinfos/vllm-gfx906-mobydick:v0.30.0.x-rocm7.14-pytorch2.13.0-260726fedb27
+# Built locally from ../vllm-gfx906 and pushed to ghcr.io from there; pin its digest here once it is pushed.
+FROM ghcr.io/agenttix/agx-ai/vllm-gfx906-base:v0.33.0
 COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
 # llm-compressor for the checkpoint scripts of ../agx_ai/vllm/quantize. It pins compressed-tensors 0.20.1, which
@@ -63,6 +67,11 @@ RUN gcc -O2 -Wall -shared -fPIC -D__HIP_PLATFORM_AMD__ -I/opt/rocm/include -o /u
         /tmp/vram_guard.c -ldl \
     && rm /tmp/vram_guard.c
 ENV LD_PRELOAD=/usr/local/lib/libvram_guard.so
+
+# The fork leaves the output buffer of the Gated DeltaNet layers uninitialized in decode steps on gfx906 (a 3 us/layer
+# shortcut), which changed Qwen3.8-27B's answers: retrieval 35/44 instead of 41/44, mean KLD 0.073 against v0.30. With
+# the zero fill, the answers are identical to v0.30's (KLD 0.0006). See README.md.
+ENV GFX906_GDN_EMPTY_CORE_OUT=0
 
 # The first start of a configuration compiles the kernels in a process of its own (README.md), once per image build.
 COPY --chmod=755 vllm_serve_warm.py /usr/local/bin/vllm-serve-warm

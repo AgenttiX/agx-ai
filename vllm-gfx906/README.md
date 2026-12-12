@@ -1,0 +1,55 @@
+# vLLM base image for gfx906
+
+The base image `ghcr.io/agenttix/agx-ai/vllm-gfx906-base` of the vLLM images for gfx906 (Radeon VII, MI50, MI60):
+vLLM v0.33.0 from the branch `gfx906/v0.33.0` of
+[KIntegrated/vllm-gfx906-mobydick](https://github.com/KIntegrated/vllm-gfx906-mobydick) (commit `fd7fa5063e00`,
+2026-12-06), a fork of [ai-infos/vllm-gfx906-mobydick](https://github.com/ai-infos/vllm-gfx906-mobydick), whose last
+version is v0.30.0 (2026-10-08). Official vLLM and the official ROCm builds of PyTorch do not support gfx906.
+
+[`Dockerfile`](Dockerfile) is ai-infos's `docker/Dockerfile.gfx906` of v0.30.0 with its pins, which the v0.33.0 branch
+of the fork no longer has:
+
+| Component | Version |
+|---|---|
+| Base | `mixa3607/pytorch-gfx906:v2.13.0-rocm-7.14` (by digest): PyTorch 2.13.0 for gfx906, ROCm 7.14, Python 3.12 |
+| Triton | v3.8.0 (`c01b6774`), built with the AMD backend only |
+| flash-attention | [ai-infos/flash-attention-gfx906](https://github.com/ai-infos/flash-attention-gfx906) `0ac8e77b` |
+| vLLM | `0.33.0+gfx906.fd7fa5063e00`, in the virtual environment `/opt/vllm-venv` |
+
+Upstream v0.33.0 asks for PyTorch 2.14.0, but the fork keeps 2.13.0 (`UV_EXCLUDE` keeps the base image's gfx906 builds of
+torch, torchvision and torchaudio). The fork has no gfx906 port of v0.34.0 or v0.35.0 (2026-12-12).
+
+Used by [`../vllm-radeon-vii/Dockerfile`](../vllm-radeon-vii/Dockerfile) (the image `vllm-gfx906:v0.33`), and through
+that image by [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding). The expert workers and the vision service of
+the Radeon VII in [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) and
+[`../vllm-rtx3090-flash-next`](../vllm-rtx3090-flash-next), and `../vllm-radeon-vii`'s own compose file, still use
+`vllm-gfx906:latest` (v0.30.0 of aiinfos' image), as Gemma 4's MTP drafter does not work with more than one drafted
+token on v0.33.0 ([`../vllm-radeon-vii/README.md`](../vllm-radeon-vii/README.md#vllm-v0330-2026-12-12)).
+
+Two problems of v0.33.0 on gfx906 that the images built on it must fix (`../vllm-radeon-vii` does):
+
+- vLLM sets `max_split_size_mb:20` while it loads the model, which makes PyTorch release cached `expandable_segments`
+  memory during the loading; on ROCm 7.14 that corrupted the weights of the later layers.
+- The fork leaves the output buffer of the Gated DeltaNet layers uninitialized in decode steps
+  (`GFX906_GDN_EMPTY_CORE_OUT=0` turns that off), which changed Qwen3.8's answers.
+
+## Building
+
+The image is built only locally: the HIP kernels of vLLM, Triton and flash-attention take too long for a GitHub runner.
+From the root of the repository:
+
+```sh
+docker build --build-arg MAX_JOBS=12 -t ghcr.io/agenttix/agx-ai/vllm-gfx906-base:v0.33.0 vllm-gfx906
+docker push ghcr.io/agenttix/agx-ai/vllm-gfx906-base:v0.33.0
+```
+
+`MAX_JOBS` limits the parallel compiler processes (default 16, ~2-3 GB of RAM each). Pin the digest that `docker push`
+prints in the `FROM` of [`../vllm-radeon-vii/Dockerfile`](../vllm-radeon-vii/Dockerfile), as a later push overwrites the
+tag. Give a newer version a new tag; do not overwrite the tag of a version in use.
+
+Not pushed yet (2026-12-12): Docker on agx-z2e was not logged in to `ghcr.io` (`docker login ghcr.io` with a token of
+the `write:packages` scope). Until the push, `../vllm-radeon-vii` builds only on a computer that has this image locally.
+
+The package is linked to this repository by the label `org.opencontainers.image.source`, so the workflow of
+`../vllm-radeon-vii` can pull it with its `GITHUB_TOKEN` if the package grants the repository read access
+(the package settings on GitHub, "Manage Actions access"), or if the package is public.

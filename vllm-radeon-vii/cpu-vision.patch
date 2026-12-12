@@ -1,7 +1,7 @@
 diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm.py
---- a/model_executor/models/gemma4_mm.py	2026-10-09 00:59:06.000000000 +0300
-+++ b/model_executor/models/gemma4_mm.py	2026-10-29 00:35:38.304344574 +0200
-@@ -78,6 +78,8 @@
+--- a/model_executor/models/gemma4_mm.py
++++ b/model_executor/models/gemma4_mm.py
+@@ -71,6 +71,8 @@
  from vllm.utils.tensor_schema import TensorSchema, TensorShape
  from vllm.utils.torch_utils import async_tensor_h2d
  
@@ -10,7 +10,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
  from .interfaces import (
      MultiModalEmbeddings,
      SupportsEagle3,
-@@ -1110,18 +1112,27 @@
+@@ -1099,18 +1101,27 @@
  
          # ---- Vision tower (shared by image and video) ----
          with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -27,26 +27,26 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
              self.embed_vision = Gemma4MultimodalEmbedder(
                  config.vision_config,
                  config.text_config,
-                 quant_config=tower_quant,
+                 quant_config=vision_tower_quant,
                  prefix=maybe_prefix(prefix, "embed_vision"),
              )
 -            recursive_replace_linear(
 -                self.vision_tower,
--                tower_quant,
+-                vision_tower_quant,
 -                prefix=maybe_prefix(prefix, "vision_tower"),
 -            )
 +            if not self.vision_on_cpu:
 +                recursive_replace_linear(
 +                    self.vision_tower,
-+                    tower_quant,
++                    vision_tower_quant,
 +                    prefix=maybe_prefix(prefix, "vision_tower"),
 +                )
  
          # ---- Audio tower (variants with audio_config) ----
          self.embed_audio: Gemma4MultimodalEmbedder | None
-@@ -1311,6 +1322,15 @@
-     # Image processing
-     # ------------------------------------------------------------------ #
+@@ -1316,6 +1327,15 @@
+                 max_soft_tokens = value
+         return max_soft_tokens
  
 +    def _project_cpu_vision_states(
 +        self, states: list[torch.Tensor]
@@ -60,7 +60,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
      def _process_image_input(
          self,
          image_input: Gemma4ImageInputs,
-@@ -1325,6 +1345,13 @@
+@@ -1330,6 +1350,13 @@
          pixel_values = image_input["pixel_values"]
          pixel_position_ids = image_input["pixel_position_ids"]
  
@@ -74,7 +74,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
          vt = self.vision_tower
          vision_cfg = self.config.vision_config
          pooling_k2 = vision_cfg.pooling_kernel_size**2
-@@ -1506,6 +1533,17 @@
+@@ -1501,6 +1528,17 @@
          else:
              fc_list = list(frame_counts)
  
@@ -95,7 +95,7 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
 diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
 --- a/model_executor/models/qwen3_5.py
 +++ b/model_executor/models/qwen3_5.py
-@@ -103,6 +103,29 @@
+@@ -108,6 +108,30 @@
  logger = init_logger(__name__)
  
  
@@ -118,6 +118,7 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
 +        config.vision_config,
 +        norm_eps=getattr(config, "rms_norm_eps", 1e-6),
 +        quant_config=quant_config,
++        input_norm=build_mm_input_norm(vllm_config.model_config),
 +        prefix=maybe_prefix(prefix, "visual"),
 +    )
 +
@@ -125,7 +126,7 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
  class Qwen3_5ProcessingInfo(Qwen3VLProcessingInfo):
      def get_hf_config(self):
          return self.ctx.get_hf_config(Qwen3_5Config)
-@@ -513,12 +536,7 @@
+@@ -513,13 +537,7 @@
          self.multiscale_dim = self.visual_dim * self.deepstack_num_level
  
          with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -133,13 +134,14 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
 -                config.vision_config,
 -                norm_eps=getattr(config, "rms_norm_eps", 1e-6),
 -                quant_config=quant_config,
+-                input_norm=build_mm_input_norm(self.model_config),
 -                prefix=maybe_prefix(prefix, "visual"),
 -            )
 +            self.visual = _build_visual(self, vllm_config, quant_config, prefix)
  
          with self._mark_language_model(vllm_config):
              self.language_model = Qwen3_5ForCausalLM(
-@@ -732,12 +750,7 @@
+@@ -736,13 +754,7 @@
          self.multiscale_dim = self.visual_dim * self.deepstack_num_level
  
          with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -147,6 +149,7 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
 -                config.vision_config,
 -                norm_eps=getattr(config, "rms_norm_eps", 1e-6),
 -                quant_config=quant_config,
+-                input_norm=build_mm_input_norm(self.model_config),
 -                prefix=maybe_prefix(prefix, "visual"),
 -            )
 +            self.visual = _build_visual(self, vllm_config, quant_config, prefix)
@@ -154,9 +157,9 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
          with self._mark_language_model(vllm_config):
              self.language_model = Qwen3_5MoeForCausalLM(
 diff -ruN a/v1/worker/gpu_model_runner.py b/v1/worker/gpu_model_runner.py
---- a/v1/worker/gpu_model_runner.py	2026-10-09 00:59:06.000000000 +0300
-+++ b/v1/worker/gpu_model_runner.py	2026-10-29 00:35:38.307550849 +0200
-@@ -3110,10 +3110,14 @@
+--- a/v1/worker/gpu_model_runner.py
++++ b/v1/worker/gpu_model_runner.py
+@@ -2869,10 +2869,14 @@
                  )
  
          encoder_outputs: list[torch.Tensor] = []
@@ -172,7 +175,7 @@ diff -ruN a/v1/worker/gpu_model_runner.py b/v1/worker/gpu_model_runner.py
          ):
              batch_outputs: MultiModalEmbeddings
  
-@@ -3146,8 +3150,8 @@
+@@ -2905,8 +2909,8 @@
                          _, _, micro_batch_mm_inputs = next(
                              group_and_batch_mm_kwargs(
                                  [video_mm_kwargs_item],

@@ -1,0 +1,25 @@
+# vllm serve --config for EmbeddingGemma 2 (text only) on the Radeon VII, next to Qwen4-35B-A3B in
+# ../vllm-rtx3090-qwen4/config-qwen4-35b-a3b-262k-rvii.yaml. See README.md for the measurements behind these settings.
+model: google/embeddinggemma-2
+served-model-name: google/embeddinggemma-2
+runner: pooling
+# FP16: cosine similarity 0.999999-1.000000 with the FP32 CPU server of ../vllm-zen2-embeddinggemma2 (10 texts of 5 to
+# ~3000 tokens, ../agx_ai/benchmark/embedding_compare.py), so FP32 would only cost memory and speed.
+dtype: float16
+# The context of the model card
+max-model-len: 8192
+max-num-seqs: 64
+# The bidirectional attention takes each text in one piece, so this must be at least max-model-len. 16384 was 1 % faster
+# (13428 instead of 13259 t/s) for 448 MiB more at the peak.
+max-num-batched-tokens: 8192
+# Text only: the vision and audio encoders are not used.
+limit-mm-per-prompt: {"image": 0, "video": 0, "audio": 0}
+# Matryoshka truncation with the dimensions parameter of the API (the dimensions of the model card); vLLM renormalizes.
+hf-overrides: {"matryoshka_dimensions": [128, 256, 512, 768]}
+# The server takes ~2.1 GiB (0.51 GiB of weights); 0.25 of the 16 GiB leaves the rest to Qwen4's expert worker and
+# vision tower.
+gpu-memory-utilization: 0.25
+# The fork's gfx906 FA backend pads each batch to its longest sequence with an FP32 query: a 2.62 GiB buffer for a
+# batch of mixed-length texts (Qwen3-Embedding-4B), out of memory next to Qwen4. Triton's attention takes variable
+# lengths without padding.
+attention-backend: TRITON_ATTN
