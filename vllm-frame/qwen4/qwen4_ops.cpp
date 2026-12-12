@@ -15,6 +15,8 @@
 
 #include "kai8.h"  // ../vulkan_gemm
 #include <unistd.h>
+#include <linux/futex.h>
+#include <sys/syscall.h>
 
 #include <chrono>
 #include <cmath>
@@ -100,38 +102,60 @@ class IoPool {
   struct Group {
     std::mutex mutex;
     std::condition_variable cv;
-    size_t remaining = 0;
-    bool done() {
-      std::lock_guard<std::mutex> lock(mutex);
-      return remaining == 0;
-    }
+    std::atomic<size_t> remaining{0};
+    bool done() const { return remaining.load(std::memory_order_acquire) == 0; }
     void wait() {
       std::unique_lock<std::mutex> lock(mutex);
-      cv.wait(lock, [this] { return remaining == 0; });
+      cv.wait(lock, [this] { return done(); });
+    }
+    // Without sleeping (a decoding thread that would otherwise wait at a spinning barrier): no wake-up latency
+    void spin_wait() const {
+      while (!done()) __asm__ volatile("isb");
+    }
+    void finish_one() {
+      if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        std::lock_guard<std::mutex> lock(mutex);  // a waiter has checked done() and sleeps, or sees it
+        cv.notify_all();
+      }
     }
   };
-  // Queues jobs (after those of run_all()); the returned group's wait() waits for them.
-  std::shared_ptr<Group> submit_group(std::vector<std::function<void()>>&& jobs) {
-    auto group = std::make_shared<Group>();
-    group->remaining = jobs.size();
+  // Queues jobs (after those of run_all(); with `front`, before the other queued ones); the returned group's wait()
+  // waits for them.
+  std::shared_ptr<Group> submit_group(std::vector<std::function<void()>>&& jobs, bool front = false) {
     std::vector<std::function<void()>> wrapped;
-    for (auto& j : jobs) {
-      wrapped.emplace_back([group, job = std::move(j)] {
-        job();
-        std::lock_guard<std::mutex> lock(group->mutex);
-        if (--group->remaining == 0) group->cv.notify_all();
-      });
-    }
-    submit(std::move(wrapped));
+    auto group = add_group(std::move(jobs), wrapped);
+    submit(std::move(wrapped), front);
     return group;
   }
-  // Queues jobs that nobody waits for (prefetches); the pool runs them after the jobs of run_all().
-  void submit(std::vector<std::function<void()>>&& jobs) {
+  // The jobs as a group, appended to `batch` (to be submitted later with others)
+  std::shared_ptr<Group> add_group(std::vector<std::function<void()>>&& jobs,
+                                   std::vector<std::function<void()>>& batch) {
+    auto group = std::make_shared<Group>();
+    group->remaining = jobs.size();
+    for (auto& j : jobs) {
+      batch.emplace_back([group, job = std::move(j)] {
+        job();
+        group->finish_one();
+      });
+    }
+    return group;
+  }
+  // Queues jobs that nobody waits for (prefetches); the pool runs them after the jobs of run_all(). Wakes as many
+  // threads as there are jobs, in one system call: waking all 16 (condition_variable::notify_all) took ~30 us of the
+  // decoding thread that starts an expert's 4 reads, and a notify_one per job more.
+  void submit(std::vector<std::function<void()>>&& jobs, bool front = false) {
+    if (jobs.empty()) return;
+    const size_t n = jobs.size();
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      for (auto& j : jobs) async_.push_back(std::move(j));
+      if (front) {
+        for (auto it = jobs.rbegin(); it != jobs.rend(); ++it) async_.push_front(std::move(*it));
+      } else {
+        for (auto& j : jobs) async_.push_back(std::move(j));
+      }
+      seq_.fetch_add(1, std::memory_order_relaxed);
     }
-    cv_.notify_all();
+    wake(int(std::min<size_t>(n, threads_.size())));
   }
   // Runs the jobs on the pool and waits for all of them
   void run_all(std::vector<std::function<void()>>& jobs) {
@@ -140,21 +164,31 @@ class IoPool {
       jobs_ = &jobs;
       next_ = 0;
       pending_ = jobs.size();
+      seq_.fetch_add(1, std::memory_order_relaxed);
     }
-    cv_.notify_all();
+    wake(int(threads_.size()));
     std::unique_lock<std::mutex> lock(mutex_);
     done_cv_.wait(lock, [this] { return pending_ == 0; });
     jobs_ = nullptr;
   }
 
  private:
+  bool has_work() const { return (jobs_ != nullptr && next_ < jobs_->size()) || !async_.empty(); }
+  // Up to n threads sleeping in run()
+  void wake(int n) { syscall(SYS_futex, reinterpret_cast<uint32_t*>(&seq_), FUTEX_WAKE_PRIVATE, n, nullptr, nullptr, 0); }
   void run() {
     for (;;) {
       std::function<void()>* job = nullptr;
       std::function<void()> async_job;
       {
         std::unique_lock<std::mutex> lock(mutex_);
-        cv_.wait(lock, [this] { return (jobs_ != nullptr && next_ < jobs_->size()) || !async_.empty(); });
+        while (!has_work()) {
+          // seq_ changes (under mutex_) with every submission: one after this check makes the wait return at once
+          const uint32_t seen = seq_.load(std::memory_order_relaxed);
+          lock.unlock();
+          syscall(SYS_futex, reinterpret_cast<uint32_t*>(&seq_), FUTEX_WAIT_PRIVATE, seen, nullptr, nullptr, 0);
+          lock.lock();
+        }
         if (jobs_ != nullptr && next_ < jobs_->size()) {
           job = &(*jobs_)[next_++];
         } else {
@@ -173,10 +207,11 @@ class IoPool {
   }
   std::vector<std::thread> threads_;
   std::mutex mutex_;
-  std::condition_variable cv_, done_cv_;
+  std::condition_variable done_cv_;
   std::vector<std::function<void()>>* jobs_ = nullptr;
   std::deque<std::function<void()>> async_;
   size_t next_ = 0, pending_ = 0;
+  std::atomic<uint32_t> seq_{0};  // the futex that idle threads sleep on: submissions so far
 };
 
 IoPool& io_pool() {
@@ -251,6 +286,8 @@ class ExpertCache {
       ptrs[i] = buffer_ + slot * expert_bytes_;
       ++lookups_;
     }
+    io_pool().submit(std::move(batch_));
+    batch_.clear();
     return ptrs;
   }
 
@@ -266,6 +303,8 @@ class ExpertCache {
       slot_prefetched_[size_t(slot)] = 1;
       ++prefetches_;
     }
+    io_pool().submit(std::move(batch_));
+    batch_.clear();
   }
   // Whether the expert is in the cache or being read into it
   bool present(int64_t layer, int64_t expert) {
@@ -278,7 +317,7 @@ class ExpertCache {
   int64_t prefetch_used() const { return prefetch_used_; }
 
  private:
-  // A slot for the expert (mutex_ held), its read queued on the I/O threads
+  // A slot for the expert (mutex_ held), its read added to batch_ (submitted by the caller)
   int64_t load(int64_t layer, int64_t expert, int64_t key) {
     const int64_t slot = victim();
     if (slot_key_[size_t(slot)] >= 0) slots_.erase(slot_key_[size_t(slot)]);
@@ -300,7 +339,7 @@ class ExpertCache {
         }
       });
     }
-    slot_loading_[size_t(slot)] = io_pool().submit_group(std::move(jobs));
+    slot_loading_[size_t(slot)] = io_pool().add_group(std::move(jobs), batch_);
     return slot;
   }
   // The least recently used slot not used in this call (a clock hand over the slots' last use)
@@ -319,6 +358,7 @@ class ExpertCache {
   int64_t expert_bytes_ = 0, num_slots_ = 0, num_experts_ = 0, hand_ = 0, clock_ = 0, lookups_ = 0, misses_ = 0;
   int64_t prefetches_ = 0, prefetch_used_ = 0;
   std::vector<std::shared_ptr<IoPool::Group>> slot_loading_;
+  std::vector<std::function<void()>> batch_;
   std::vector<char> slot_prefetched_;
   std::vector<int> fds_;
   std::unordered_map<int64_t, int64_t> slots_;
@@ -347,18 +387,19 @@ void populate(const uint8_t* base, int64_t offset, int64_t bytes) {
 // Rows of row_bytes at the byte offsets of an open file (the PLE's n-gram table, random rows of 256 bytes), read with
 // pread on the I/O threads: the SSD serves ~16 random reads at a time, ~110k rows/s, where the page faults on the
 // memory-mapped table after posix_fadvise(WILLNEED) for each page got ~14k/s. Returns [n, row_bytes] uint8.
-at::Tensor read_rows(int64_t fd, const at::Tensor& offsets, int64_t row_bytes) {
+std::shared_ptr<IoPool::Group> read_rows_group(int64_t fd, const at::Tensor& offsets, int64_t row_bytes,
+                                              at::Tensor& out) {
   TORCH_CHECK(offsets.scalar_type() == at::kLong);
   const at::Tensor oc = offsets.contiguous();
   const int64_t n = oc.numel();
-  at::Tensor out = at::empty({n, row_bytes}, at::TensorOptions().dtype(at::kByte));
+  out = at::empty({n, row_bytes}, at::TensorOptions().dtype(at::kByte));
   const int64_t* op = oc.const_data_ptr<int64_t>();
   uint8_t* dst = out.data_ptr<uint8_t>();
   const int64_t parts = std::min<int64_t>(n, 64);
   std::vector<std::function<void()>> jobs;
   for (int64_t j = 0; j < parts; ++j) {
     const int64_t a = n * j / parts, b = n * (j + 1) / parts;
-    jobs.emplace_back([=] {
+    jobs.emplace_back([=, keep = oc, dest = out] {  // the tensors stay alive until the job has run
       for (int64_t i = a; i < b; ++i)
         for (int64_t done = 0; done < row_bytes;) {
           const ssize_t r = pread(int(fd), dst + i * row_bytes + done, size_t(row_bytes - done), op[i] + done);
@@ -367,8 +408,38 @@ at::Tensor read_rows(int64_t fd, const at::Tensor& offsets, int64_t row_bytes) {
         }
     });
   }
-  if (!jobs.empty()) io_pool().submit_group(std::move(jobs))->wait();
+  // Before the experts' reads that are queued (the next layer's prefetches): a decoding step waits for these rows
+  return jobs.empty() ? nullptr : io_pool().submit_group(std::move(jobs), true);
+}
+
+at::Tensor read_rows(int64_t fd, const at::Tensor& offsets, int64_t row_bytes) {
+  at::Tensor out;
+  if (auto group = read_rows_group(fd, offsets, row_bytes, out)) group->wait();
   return out;
+}
+
+// read_rows in the background: returns the rows (to be read only after read_rows_wait(ticket)) and the ticket.
+// A decoding step starts the PLE's reads before its first layer, and waits for them in the PLE layer.
+std::mutex g_reads_mutex;
+std::unordered_map<int64_t, std::shared_ptr<IoPool::Group>> g_reads;
+int64_t g_next_read = 0;
+std::tuple<at::Tensor, int64_t> read_rows_start(int64_t fd, const at::Tensor& offsets, int64_t row_bytes) {
+  at::Tensor out;
+  auto group = read_rows_group(fd, offsets, row_bytes, out);
+  std::lock_guard<std::mutex> lock(g_reads_mutex);
+  g_reads[++g_next_read] = group;
+  return {out, g_next_read};
+}
+void read_rows_wait(int64_t ticket) {
+  std::shared_ptr<IoPool::Group> group;
+  {
+    std::lock_guard<std::mutex> lock(g_reads_mutex);
+    auto it = g_reads.find(ticket);
+    TORCH_CHECK(it != g_reads.end(), "read_rows_wait: unknown ticket");
+    group = std::move(it->second);
+    g_reads.erase(it);
+  }
+  if (group) group->spin_wait();  // a decoding step's thread: no wake-up latency
 }
 
 
@@ -1927,16 +1998,23 @@ TORCH_LIBRARY(frame_qwen4, m) {
       "int intermediate, int top_k) -> ()");
   m.def("decode_layers(Tensor(a!) hyper, int first, int[] slots) -> ()");
   m.def(
-      "decode_attn_input(Tensor hyper, int layer, Tensor positions, Tensor cos_sin, float eps) -> (Tensor, Tensor, "
-      "Tensor, Tensor, Tensor)");
-  m.def("decode_attn_output(Tensor(a!) hyper, Tensor attn, Tensor gate, int layer) -> ()");
+      "decode_register_qsa(int layer, Tensor cos_sin, Tensor index_q_norm, Tensor index_k_norm, float eps_index, "
+      "float eps_q, int ratio, int index_heads, int block_topk, int width, float scale) -> ()");
+  m.def(
+      "decode_attn(Tensor(a!) hyper, int layer, Tensor positions, Tensor(b!) kv_cache, Tensor(c!) ring, "
+      "Tensor(d!) compressed, Tensor slot_mapping, Tensor block_table, Tensor raw_query_start_loc, "
+      "Tensor raw_seq_lens, Tensor raw_block_table, Tensor raw_slot_mapping, int raw_tokens, Tensor token_to_req, "
+      "Tensor comp_block_table, Tensor visible, Tensor logical_positions) -> ()");
   m.def(
       "decode_ple(Tensor(a!) hyper, Tensor embeddings, Tensor kv, Tensor norm_key, Tensor norm_query, Tensor "
       "norm_conv, Tensor conv, Tensor(b!) state, float eps) -> Tensor");
   m.def("decode_mixer(Tensor hyper, Tensor[] hc) -> Tensor");
+  m.def("qsa_scores(Tensor q, Tensor compressed, Tensor block_table, int m) -> Tensor");
   m.def("decode_rollback(int keep) -> ()", &decode_rollback);
   m.def("decode_stats() -> float[]", &decode_stats);
   m.def("read_rows(int fd, Tensor offsets, int row_bytes) -> Tensor");
+  m.def("read_rows_start(int fd, Tensor offsets, int row_bytes) -> (Tensor, int)");
+  m.def("read_rows_wait(int ticket) -> ()", &read_rows_wait);
 }
 
 TORCH_LIBRARY_IMPL(frame_qwen4, CPU, m) {
@@ -1951,10 +2029,12 @@ TORCH_LIBRARY_IMPL(frame_qwen4, CPU, m) {
   m.impl("qsa_select", &qsa_select);
   m.impl("qsa_prepare", &qsa_prepare);
   m.impl("read_rows", &read_rows);
+  m.impl("read_rows_start", &read_rows_start);
   m.impl("decode_register_layer", &decode_register_layer);
   m.impl("decode_layers", &decode_layers);
-  m.impl("decode_attn_input", &decode_attn_input);
-  m.impl("decode_attn_output", &decode_attn_output);
+  m.impl("decode_register_qsa", &decode_register_qsa);
+  m.impl("decode_attn", &decode_attn);
   m.impl("decode_ple", &decode_ple);
   m.impl("decode_mixer", &decode_mixer);
+  m.impl("qsa_scores", &qsa_scores);
 }

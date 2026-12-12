@@ -161,6 +161,9 @@ struct SavedStep {
 
 struct HcCtx {
   at::Tensor norm, down_q, down_s, up_q, up_s, inject;  // inject [hc, hc * H] bf16 (empty: none)
+  // The scales in FP16, which decoding reads: 2.1 instead of 2.4 MB per projection (hc_mix for prompts rounds the
+  // dequantized weights to BF16, a larger difference)
+  at::Tensor down_h, up_h;
   std::vector<float> inj;  // [T, hc] of the current step
 };
 
@@ -172,8 +175,13 @@ struct LayerCtx {
   SavedStep saved;
   // QSA attention: q and gate [16 * 512], k, v; the indexer's projection; the norms
   at::Tensor qkv_proj, index_proj, q_norm, k_norm, o_proj;
+  // and the rest of qsa.py's constants (decode_register_qsa): cos_sin float32, the indexer's norms
+  at::Tensor cos_sin, index_q_norm, index_k_norm;
+  double eps_q = 0, eps_index = 0, scale = 0;
+  int64_t ratio = 0, index_heads = 0, block_topk = 0, width = 0;
   // MoE
-  at::Tensor router, shared_gate, shared_gu, shared_down;
+  // router_q4: an int4 copy of the router (KleidiAI), for the previous layer's guess of this layer's experts
+  at::Tensor router, router_q4, shared_gate, shared_gu, shared_down;
   int64_t gate_up_bytes = 0, intermediate = 0, top_k = 0;
 };
 
@@ -199,8 +207,8 @@ T* fit(std::vector<T>& v, int64_t n) {
 }
 inline const uint16_t* bf(const at::Tensor& t) { return reinterpret_cast<const uint16_t*>(t.const_data_ptr()); }
 
-// Row of int8 weights wr [G * 32] with scales sr times a quantized row (matmul_i8's inner loop)
-inline float dot_q8(const int8_t* wr, const float* sr, const int8_t* xr, const float* xsr, int64_t G) {
+// Row of int8 weights wr [G * 32] with FP16 scales sr times a quantized row (matmul_i8's inner loop)
+inline float dot_q8(const int8_t* wr, const float16_t* sr, const int8_t* xr, const float* xsr, int64_t G) {
   float32x4_t acc = vdupq_n_f32(0);
   for (int64_t g = 0; g < G; g += 4) {
     int32x4_t s[4];
@@ -209,10 +217,11 @@ inline float dot_q8(const int8_t* wr, const float* sr, const int8_t* xr, const f
       s[i] = vdotq_s32(vdotq_s32(vdupq_n_s32(0), vld1q_s8(w), vld1q_s8(x)), vld1q_s8(w + 16), vld1q_s8(x + 16));
     }
     const int32x4_t d = vpaddq_s32(vpaddq_s32(s[0], s[1]), vpaddq_s32(s[2], s[3]));
-    acc = vfmaq_f32(acc, vcvtq_f32_s32(d), vmulq_f32(vld1q_f32(sr + g), vld1q_f32(xsr + g)));
+    acc = vfmaq_f32(acc, vcvtq_f32_s32(d), vmulq_f32(vcvt_f32_f16(vld1_f16(sr + g)), vld1q_f32(xsr + g)));
   }
   return vaddvq_f32(acc);
 }
+inline const float16_t* f16(const at::Tensor& t) { return reinterpret_cast<const float16_t*>(t.const_data_ptr()); }
 
 inline float dot_bf16(const uint16_t* a, const float* b, int64_t n) {
   float32x4_t a0 = vdupq_n_f32(0), a1 = vdupq_n_f32(0);
@@ -269,14 +278,14 @@ void hc_mix_team(Team& team, int tid, DecodeState& s, HcCtx& c, const uint16_t* 
     }
   });
   const auto* dq = c.down_q.const_data_ptr<int8_t>();
-  const float* ds = c.down_s.const_data_ptr<float>();
+  const float16_t* ds = f16(c.down_h);
   const bool has_inject = c.inject.numel() > 0;
-  // The down projection in blocks of 16 rows, the injection weights
-  const int64_t db = R / 16, ib = has_inject ? hc : 0;
+  // The down projection in blocks of 8 rows (16 left the fastest core idle at the end), the injection weights
+  const int64_t db = R / 8, ib = has_inject ? hc : 0;
   const uint16_t* iw = has_inject ? bf(c.inject) : nullptr;
   team.work(db + ib, [&](int64_t b) {
     if (b < db) {
-      for (int64_t n = b * 16; n < (b + 1) * 16; ++n)
+      for (int64_t n = b * 8; n < (b + 1) * 8; ++n)
         for (int64_t t = 0; t < T; ++t) g[t * R + n] = dot_q8(dq + n * HH, ds + n * G, nq + t * HH, ns + t * G, G);
       return;
     }
@@ -298,19 +307,20 @@ void hc_mix_team(Team& team, int tid, DecodeState& s, HcCtx& c, const uint16_t* 
     for (int64_t i = 0; i < T * R; i += 4) vst1q_f32(g + i, silu4(vmulq_n_f32(vld1q_f32(g + i), 1.f / float(hc))));
     quantize_q8(g, T * RG, gq, gs);
   });
-  // The up projection and the mean over the streams of sigmoid(up) * normed, in blocks of 64 values
+  // The up projection and the mean over the streams of sigmoid(up) * normed, in blocks of 32 values
+  constexpr int64_t UB = 32;
   const auto* uq = c.up_q.const_data_ptr<int8_t>();
-  const float* us = c.up_s.const_data_ptr<float>();
-  team.blocks(tid, H / 64, [&](int64_t b) {
-    alignas(16) float u[64];
+  const float16_t* us = f16(c.up_h);
+  team.blocks(tid, H / UB, [&](int64_t b) {
+    alignas(16) float u[UB];
     for (int64_t t = 0; t < T; ++t) {
-      float32x4_t sum[16];
+      float32x4_t sum[UB / 4];
       for (auto& v : sum) v = vdupq_n_f32(0);
       for (int64_t st = 0; st < hc; ++st) {
-        const int64_t n0 = st * H + b * 64;
-        for (int64_t n = 0; n < 64; ++n)
+        const int64_t n0 = st * H + b * UB;
+        for (int64_t n = 0; n < UB; ++n)
           u[n] = dot_q8(uq + (n0 + n) * R, us + (n0 + n) * RG, gq + t * R, gs + t * RG, RG);
-        for (int64_t n = 0; n < 64; n += 8) {
+        for (int64_t n = 0; n < UB; n += 8) {
           float32x4_t lo, hi;
           load_bf16x8(normed + t * HH + n0 + n, lo, hi);
           sum[n / 4] = vaddq_f32(sum[n / 4], vmulq_f32(lo, sigmoid4(vld1q_f32(u + n))));
@@ -318,12 +328,12 @@ void hc_mix_team(Team& team, int tid, DecodeState& s, HcCtx& c, const uint16_t* 
         }
       }
       uint16_t r[8];
-      for (int64_t n = 0; n < 64; n += 8) {  // rounded to BF16
+      for (int64_t n = 0; n < UB; n += 8) {  // rounded to BF16
         float32x4_t lo, hi;
         store_bf16x8(r, vmulq_n_f32(sum[n / 4], 1.f / float(hc)), vmulq_n_f32(sum[n / 4 + 1], 1.f / float(hc)));
         load_bf16x8(r, lo, hi);
-        vst1q_f32(x + t * H + b * 64 + n, lo);
-        vst1q_f32(x + t * H + b * 64 + n + 4, hi);
+        vst1q_f32(x + t * H + b * UB + n, lo);
+        vst1q_f32(x + t * H + b * UB + n + 4, hi);
       }
     }
   });
@@ -573,14 +583,13 @@ bool decode_skip_late() {
 }
 
 struct DecodeStats {
-  double prep = 0, wait = 0;
+  double prep = 0, wait = 0, acquire = 0, prefetch = 0;
   int64_t layers = 0, pairs = 0, skipped = 0, late = 0, waited = 0;
 };
 DecodeStats g_decode_stats;
 
 // The router's choice for T tokens and the cache: fills m.experts (thread 0). logits [T, E], BF16 values.
-void moe_select(DecodeState& s, LayerCtx& l, int64_t layer, int64_t T, float* logits, const float* next_logits,
-                MoeStep& m) {
+void moe_select(LayerCtx& l, int64_t layer, int64_t T, float* logits, MoeStep& m) {
   const int64_t E = l.router.size(0), k = l.top_k;
   ExpertCache& cache = expert_cache();
   m.experts.clear();
@@ -627,32 +636,39 @@ void moe_select(DecodeState& s, LayerCtx& l, int64_t layer, int64_t T, float* lo
   for (const auto& e : m.experts) ids.push_back(e.id);
   std::vector<size_t> missing;
   std::vector<std::shared_ptr<IoPool::Group>> loading;
+  const auto a0 = std::chrono::steady_clock::now();
   const std::vector<uint8_t*> slots = cache.acquire(layer, ids, missing, loading);
+  g_decode_stats.acquire += std::chrono::duration<double>(std::chrono::steady_clock::now() - a0).count();
   int64_t first = 0;
   for (size_t i = 0; i < m.experts.size(); ++i) m.experts[i].w = slots[i], m.experts[i].first = first, first += m.experts[i].rows;
   for (size_t i = 0; i < missing.size(); ++i) m.experts[missing[i]].loading = loading[i];
-  if (next_logits) {  // the next layer's likely experts
-    static const int64_t pk = [] {
-      const char* e = std::getenv("FRAME_QWEN4_PREFETCH_K");
-      return e ? std::atoll(e) : 8;
-    }();
-    // FRAME_QWEN4_PREFETCH_WEIGHT: only experts with at least this predicted router weight
-    static const float pw = [] {
-      const char* e = std::getenv("FRAME_QWEN4_PREFETCH_WEIGHT");
-      return e ? float(std::atof(e)) : 0.0f;
-    }();
-    std::vector<int64_t> likely;
-    for (int64_t t = 0; t < T; ++t) {
-      const float* p = next_logits + t * E;
-      for (int64_t e = 0; e < E; ++e) order[size_t(e)] = e;
-      std::partial_sort(order.begin(), order.begin() + pk, order.end(), [p](int64_t a, int64_t b) { return p[a] > p[b]; });
-      float top8 = 0;
-      for (int64_t j = 0; j < pk; ++j) top8 += std::exp(p[order[size_t(j)]] - p[order[0]]);
-      for (int64_t j = 0; j < pk; ++j)
-        if (std::exp(p[order[size_t(j)]] - p[order[0]]) >= pw * top8 && std::find(likely.begin(), likely.end(), order[size_t(j)]) == likely.end()) likely.push_back(order[size_t(j)]);
+}
+
+// Starts reading the likely experts of layer `layer` (its router applied to the previous layer's input: logits [T, E])
+void moe_prefetch(int64_t layer, int64_t T, int64_t E, const float* logits) {
+  static const int64_t pk = [] {
+    const char* e = std::getenv("FRAME_QWEN4_PREFETCH_K");
+    return e ? std::atoll(e) : 8;
+  }();
+  // FRAME_QWEN4_PREFETCH_WEIGHT: only experts with at least this predicted router weight
+  static const float pw = [] {
+    const char* e = std::getenv("FRAME_QWEN4_PREFETCH_WEIGHT");
+    return e ? float(std::atof(e)) : 0.0f;
+  }();
+  std::vector<int64_t> order(static_cast<size_t>(E)), likely;
+  for (int64_t t = 0; t < T; ++t) {
+    const float* p = logits + t * E;
+    for (int64_t e = 0; e < E; ++e) order[size_t(e)] = e;
+    std::partial_sort(order.begin(), order.begin() + pk, order.end(), [p](int64_t a, int64_t b) { return p[a] > p[b]; });
+    float top = 0;
+    for (int64_t j = 0; j < pk; ++j) top += std::exp(p[order[size_t(j)]] - p[order[0]]);
+    for (int64_t j = 0; j < pk; ++j) {
+      const int64_t e = order[size_t(j)];
+      if (std::exp(p[e] - p[order[0]]) >= pw * top && std::find(likely.begin(), likely.end(), e) == likely.end())
+        likely.push_back(e);
     }
-    if (!likely.empty()) cache.prefetch(layer + 1, likely);
   }
+  if (!likely.empty()) expert_cache().prefetch(layer, likely);
 }
 
 // The experts m.now (and the shared expert's down projection, if shared_y): all stages. Ends with a barrier.
@@ -702,10 +718,12 @@ void moe_team(Team& team, int tid, DecodeState& s, LayerCtx& l, LayerCtx* next, 
     sg = fit(s.sg, T), o = fit(s.o, T * H);
     shared_h = fit(s.y, T * (I2 + H)), shared_y = shared_h + T * I2;
   });
-  // The routers of this and the next layer, the shared expert's gate, the quantized activations
-  const uint16_t *rw = bf(l.router), *nw = next ? bf(next->router) : nullptr, *gw = bf(l.shared_gate);
+  // The router, the shared expert's gate, the quantized activations; the next layer's router in BF16 here only without
+  // its int4 copy
+  const bool next_q4 = next && next->router_q4.defined();
+  const uint16_t *rw = bf(l.router), *nw = next && !next_q4 ? bf(next->router) : nullptr, *gw = bf(l.shared_gate);
   const int64_t rb = E / 16;
-  team.blocks(tid, 1 + rb * (next ? 2 : 1), [&](int64_t b) {
+  team.blocks(tid, 1 + rb * (nw ? 2 : 1), [&](int64_t b) {
     if (b == 0) {
       s.xp.pack_all(x, T, H);
       for (int64_t t = 0; t < T; ++t) {
@@ -723,10 +741,11 @@ void moe_team(Team& team, int tid, DecodeState& s, LayerCtx& l, LayerCtx* next, 
         y[t * E + e] = nx ? v : from_bf16(to_bf16(v));
       }
   });
-  // Thread 0 chooses the experts and starts the reads, the others compute the shared expert's first half meanwhile
+  // Thread 0 chooses the experts and starts the reads, the others compute the shared expert's first half and the
+  // guess of the next layer's router (int4) meanwhile
   if (tid == 0) {
     t0 = std::chrono::steady_clock::now();
-    moe_select(s, l, layer, T, logits, next_logits, m);
+    moe_select(l, layer, T, logits, m);
     m.now.clear();
     for (size_t i = 0; i < m.experts.size(); ++i)
       if (!m.experts[i].loading) m.now.push_back(int64_t(i));
@@ -735,7 +754,19 @@ void moe_team(Team& team, int tid, DecodeState& s, LayerCtx& l, LayerCtx* next, 
     g_decode_stats.prep += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   }
   const auto* gu = l.shared_gu.const_data_ptr<uint8_t>();
-  team.blocks(tid, I2 / kGemvCols, [&](int64_t b) { gemv_cols(s.xp, 0, T, gu, b * kGemvCols, shared_h, I2); });
+  const uint8_t* nq = next_q4 ? next->router_q4.const_data_ptr<uint8_t>() : nullptr;
+  team.blocks(tid, I2 / kGemvCols + (nq ? E / kGemvCols : 0), [&](int64_t b) {
+    if (b < I2 / kGemvCols) {
+      gemv_cols(s.xp, 0, T, gu, b * kGemvCols, shared_h, I2);
+    } else {
+      gemv_cols(s.xp, 0, T, nq, (b - I2 / kGemvCols) * kGemvCols, next_logits, E);
+    }
+  });
+  if (tid == 0 && next) {
+    const auto p0 = std::chrono::steady_clock::now();
+    moe_prefetch(layer + 1, T, E, next_logits);
+    g_decode_stats.prefetch += std::chrono::duration<double>(std::chrono::steady_clock::now() - p0).count();
+  }
   experts_team(team, tid, s, l, m, T, shared_h, shared_y);
   // The experts that were being read
   static bool more;
@@ -755,7 +786,7 @@ void moe_team(Team& team, int tid, DecodeState& s, LayerCtx& l, LayerCtx* next, 
           continue;
         }
         ++g_decode_stats.waited;
-        e.loading->wait();
+        e.loading->spin_wait();
       }
       m.now.push_back(int64_t(i));
     }
@@ -788,6 +819,7 @@ void moe_team(Team& team, int tid, DecodeState& s, LayerCtx& l, LayerCtx* next, 
 HcCtx hc_ctx(const std::vector<at::Tensor>& t, size_t i) {
   HcCtx c;
   c.norm = t[i], c.down_q = t[i + 1], c.down_s = t[i + 2], c.up_q = t[i + 3], c.up_s = t[i + 4], c.inject = t[i + 5];
+  c.down_h = c.down_s.to(at::kHalf).contiguous(), c.up_h = c.up_s.to(at::kHalf).contiguous();
   TORCH_CHECK(c.norm.scalar_type() == at::kBFloat16 && c.down_q.size(0) % 128 == 0 && c.up_q.is_contiguous() &&
               c.down_q.is_contiguous() && (c.inject.numel() == 0 || c.inject.scalar_type() == at::kBFloat16));
   return c;
@@ -796,7 +828,7 @@ HcCtx hc_ctx(const std::vector<at::Tensor>& t, size_t i) {
 // Layer `layer` for decode_layers: hc: 2 x (norm, down_q, down_s, up_q, up_s, inject); gdn: (in_proj, ba, conv, A_log,
 // dt_bias, norm, out_proj, conv states, SSM states) or empty; attn: (qkv_proj, the indexer's projection, q_norm, k_norm,
 // o_proj) or empty; moe: (router, shared gate, shared
-// gate_up, shared down)
+// gate_up, shared down[, the router in int4 (quant.pack_int4)])
 void decode_register_layer(int64_t layer, const std::vector<at::Tensor>& hc, const std::vector<at::Tensor>& gdn,
                            const std::vector<at::Tensor>& attn, const std::vector<at::Tensor>& moe,
                            int64_t gate_up_bytes, int64_t intermediate, int64_t top_k) {
@@ -829,6 +861,11 @@ void decode_register_layer(int64_t layer, const std::vector<at::Tensor>& hc, con
                 "decode_register_layer: unexpected attention tensors");
   }
   l.router = moe[0], l.shared_gate = moe[1], l.shared_gu = moe[2], l.shared_down = moe[3];
+  if (moe.size() > 4) {
+    l.router_q4 = moe[4];
+    TORCH_CHECK(l.router_q4.nbytes() == size_t(l.router.size(0) / 8 * block_stride(H)) && l.router.size(0) % kGemvCols == 0,
+                "decode_register_layer: unexpected int4 router");
+  }
   l.gate_up_bytes = gate_up_bytes, l.intermediate = I, l.top_k = top_k;
   TORCH_CHECK(l.router.scalar_type() == at::kBFloat16 && l.shared_gate.scalar_type() == at::kBFloat16 &&
               l.shared_gu.nbytes() == size_t(2 * I / 8 * block_stride(H)) &&
@@ -944,7 +981,8 @@ void decode_attn_output(at::Tensor& hyper, const at::Tensor& attn, const at::Ten
 at::Tensor decode_mixer(const at::Tensor& hyper, const std::vector<at::Tensor>& hc) {
   DecodeState& s = decode_state();
   const int64_t T = hyper.size(0);
-  HcCtx c = hc_ctx(hc, 0);
+  static HcCtx c;  // converted once
+  if (!c.down_q.defined() || !c.down_q.is_same(hc[1])) c = hc_ctx(hc, 0);
   at::Tensor out = at::empty({T, s.H}, hyper.options());
   auto* op = reinterpret_cast<uint16_t*>(out.data_ptr());
   float* x = fit(s.x, T * s.H);
@@ -981,6 +1019,99 @@ void decode_rollback(int64_t keep) {
     });
   });
   for (auto* l : ls) l->saved.tokens = 0;
+}
+
+// The rest of qsa.py's constants of attention layer `layer`, for decode_attn: cos_sin [positions, 2 * half] float32,
+// the norms of the indexer's queries and keys and their epsilon, the q/k norms' epsilon, the compression ratio, the
+// indexer's heads, the groups selected, the width of a selection and the attention's scale
+void decode_register_qsa(int64_t layer, const at::Tensor& cos_sin, const at::Tensor& index_q_norm,
+                         const at::Tensor& index_k_norm, double eps_index, double eps_q, int64_t ratio,
+                         int64_t index_heads, int64_t block_topk, int64_t width, double scale) {
+  LayerCtx& l = decode_state().layers[size_t(layer)];
+  TORCH_CHECK(l.qkv_proj.defined() && cos_sin.scalar_type() == at::kFloat && cos_sin.is_contiguous(),
+              "decode_register_qsa: register the layer first");
+  l.cos_sin = cos_sin, l.index_q_norm = index_q_norm, l.index_k_norm = index_k_norm;
+  l.eps_index = eps_index, l.eps_q = eps_q, l.ratio = ratio, l.index_heads = index_heads;
+  l.block_topk = block_topk, l.width = width, l.scale = scale;
+}
+
+// QSAIndexerCPU._scores for a few queries: [n, m] = the sum over the heads of relu(q . key) for the compressed keys
+// of groups 0..m of one request; q [n, heads, hd] float32, compressed [blocks, rows, hd] bf16, block_table: the
+// request's blocks. (PyTorch: a gather of the m keys, their conversion and an einsum, ~10 ops.)
+at::Tensor qsa_scores(const at::Tensor& q, const at::Tensor& compressed, const at::Tensor& block_table, int64_t m) {
+  const int64_t n = q.size(0), nh = q.size(1), hd = q.size(2), rows = compressed.size(1);
+  TORCH_CHECK(q.is_contiguous() && q.scalar_type() == at::kFloat && hd % 8 == 0 && hd <= 256 &&
+              compressed.stride(2) == 1 && compressed.scalar_type() == at::kBFloat16 &&
+              block_table.numel() * rows >= m);
+  const at::Tensor bt = block_table.to(at::kLong).contiguous();
+  const int64_t* table = bt.const_data_ptr<int64_t>();
+  at::Tensor out = at::empty({n, m}, q.options());
+  const float* qp = q.const_data_ptr<float>();
+  float* op = out.data_ptr<float>();
+  const auto* cp = reinterpret_cast<const uint16_t*>(compressed.const_data_ptr());
+  const int64_t s0 = compressed.stride(0), s1 = compressed.stride(1);
+  at::parallel_for(0, m, 64, [&](int64_t a, int64_t b) {
+    alignas(16) float k[256];
+    for (int64_t j = a; j < b; ++j) {
+      const uint16_t* kr = cp + table[j / rows] * s0 + (j % rows) * s1;
+      for (int64_t d = 0; d < hd; d += 8) {
+        float32x4_t lo, hi;
+        load_bf16x8(kr + d, lo, hi);
+        vst1q_f32(k + d, lo), vst1q_f32(k + d + 4, hi);
+      }
+      for (int64_t t = 0; t < n; ++t) {
+        float score = 0;
+        for (int64_t h = 0; h < nh; ++h) {
+          const float* qh = qp + (t * nh + h) * hd;
+          float32x4_t a0 = vdupq_n_f32(0), a1 = vdupq_n_f32(0);
+          for (int64_t d = 0; d < hd; d += 8) {
+            a0 = vfmaq_f32(a0, vld1q_f32(k + d), vld1q_f32(qh + d));
+            a1 = vfmaq_f32(a1, vld1q_f32(k + d + 4), vld1q_f32(qh + d + 4));
+          }
+          score += std::max(vaddvq_f32(vaddq_f32(a0, a1)), 0.f);
+        }
+        op[t * m + j] = score;
+      }
+    }
+  });
+  return out;
+}
+
+// A QSA layer's decoding step of one request, in place: decode_attn_input, then Qwen4ExpCPUQSAAttention._attend
+// (qsa_prepare, the indexer's scores and qsa_select, qsa_attention), then decode_attn_output (with the MoE half). The
+// Python between these ops took ~0.4 ms per layer. The caches as qsa.py has them: kv_cache [blocks, Hkv, block_size,
+// 2 D], ring [blocks, capacity, 1, hd], compressed [blocks, rows, 1, hd]; the metadata of the main cache (slot_mapping,
+// block_table), of the ring (raw_*) and of the compressed keys (comp_block_table, visible, logical_positions).
+void decode_attn(at::Tensor& hyper, int64_t layer, const at::Tensor& positions, at::Tensor& kv_cache, at::Tensor& ring,
+                 at::Tensor& compressed, const at::Tensor& slot_mapping, const at::Tensor& block_table,
+                 const at::Tensor& raw_query_start_loc, const at::Tensor& raw_seq_lens,
+                 const at::Tensor& raw_block_table, const at::Tensor& raw_slot_mapping, int64_t raw_tokens,
+                 const at::Tensor& token_to_req, const at::Tensor& comp_block_table, const at::Tensor& visible,
+                 const at::Tensor& logical_positions) {
+  const LayerCtx& l = decode_state().layers[size_t(layer)];
+  TORCH_CHECK(l.cos_sin.defined(), "decode_attn: decode_register_qsa first");
+  const int64_t n = hyper.size(0);
+  auto [q, k, v, gate, pq] = decode_attn_input(hyper, layer, positions, l.cos_sin, l.eps_q);
+  const int64_t D = q.size(2);
+  const at::Tensor kv = kv_cache.transpose(1, 2);  // [blocks, block_size, Hkv, 2 D]
+  at::Tensor key_cache = kv.narrow(3, 0, D), value_cache = kv.narrow(3, D, D);
+  at::Tensor rv = ring.select(2, 0), cv = compressed.select(2, 0);
+  const at::Tensor iq = qsa_prepare(k, v, key_cache, value_cache, slot_mapping.narrow(0, 0, n), pq,
+                                    positions.narrow(0, 0, n), l.cos_sin, l.index_q_norm, l.index_k_norm, l.eps_index,
+                                    rv, raw_query_start_loc, raw_seq_lens, raw_block_table, raw_slot_mapping,
+                                    raw_tokens, cv, comp_block_table, l.ratio, l.index_heads);
+  const at::Tensor vis = visible.narrow(0, 0, n).to(at::kLong), ttr = token_to_req.narrow(0, 0, n).to(at::kInt);
+  const int64_t* vp = vis.const_data_ptr<int64_t>();
+  const int64_t max_visible = *std::max_element(vp, vp + n);
+  const int32_t* tp = ttr.const_data_ptr<int32_t>();
+  TORCH_CHECK(std::all_of(tp, tp + n, [&](int32_t r) { return r == tp[0]; }), "decode_attn: one request");
+  at::Tensor scores = at::empty({0}, iq.options());
+  if (max_visible > l.block_topk) {
+    scores = qsa_scores(iq, cv, comp_block_table[tp[0]], max_visible);
+  }
+  auto [rows, count] = qsa_select(scores, vis, logical_positions.narrow(0, 0, n), l.block_topk, l.ratio, l.width);
+  const at::Tensor out = qsa_attention(q, key_cache, value_cache, block_table.to(at::kInt), ttr, rows, count, l.scale);
+  decode_attn_output(hyper, out, gate, layer);
 }
 
 // The PLE layer (Qwen4ExpCPUPLELayer.forward) for a few tokens, in place: hyper += gated + conv with
@@ -1058,7 +1189,8 @@ at::Tensor decode_ple(at::Tensor& hyper, const at::Tensor& embeddings, const at:
   return seq;
 }
 
-// (seconds in moe_select, seconds waiting for reads, layers, expert-token pairs, skipped, left out late, waited for)
+// (seconds in moe_select, seconds waiting for reads, layers, expert-token pairs, skipped, left out late, waited for,
+// seconds in the cache's acquire (part of moe_select), seconds in moe_prefetch)
 std::vector<double> decode_stats() {
   if (stage_timing()) {
     int64_t f;
@@ -1070,7 +1202,8 @@ std::vector<double> decode_stats() {
     g_stage_times = StageTimes();
   }
   const DecodeStats& d = g_decode_stats;
-  std::vector<double> v{d.prep, d.wait, double(d.layers), double(d.pairs), double(d.skipped), double(d.late), double(d.waited)};
+  std::vector<double> v{d.prep, d.wait, double(d.layers), double(d.pairs), double(d.skipped), double(d.late),
+                        double(d.waited), d.acquire, d.prefetch};
   g_decode_stats = DecodeStats();
   return v;
 }

@@ -1,4 +1,4 @@
-"""Check read_rows of qwen4_ops.cpp (the PLE's n-gram rows) against slices of a file, and its time.
+"""Check read_rows and read_rows_start of qwen4_ops.cpp (the PLE's n-gram rows) against slices of a file, and the time.
 
 Run it in the image (README.md): python3 test_read_rows.py /path/to/_C_frame_qwen4.abi3.so
 """
@@ -27,6 +27,12 @@ def main() -> None:
             rows = torch.ops.frame_qwen4.read_rows(fd, offsets, ROW)
             expected = data[(offsets.unsqueeze(1) + torch.arange(ROW)).flatten()].view(n, ROW)
             print(f"{n} rows: equal {torch.equal(rows, expected)}")
+            assert torch.equal(rows, expected)
+            # In the background (the offsets' tensor dropped before the reads run), then waited for
+            later, ticket = torch.ops.frame_qwen4.read_rows_start(fd, offsets.clone(), ROW)
+            torch.ops.frame_qwen4.read_rows_wait(ticket)
+            print(f"{n} rows, read_rows_start: equal {torch.equal(later, expected)}")
+            assert torch.equal(later, expected)
         start = time.time()
         torch.ops.frame_qwen4.read_rows(fd, offsets, ROW)
         print(f"18432 cached rows: {(time.time() - start) * 1e3:.1f} ms")

@@ -43,6 +43,6 @@ tool-call-parser: qwen3_coder
 distributed-executor-backend: uni
 # Drafts copied from the context (n-gram lookup, CPUNgramProposer of ../agx_ai/vllm/frame/cpu_mtp.py), their recurrent
 # states rolled back by ../agx_ai/vllm/frame/qwen4/spec.py: only as many as pay off by the measured cost of verifying
-# them (FRAME_NGRAM_STEP_COSTS, measured again on 2026-12-12) and each request's acceptance so far: edits 18.9 t/s,
-# chat 10.2 t/s (README.md, 2026-12-09 and 2026-12-12). Requests with logprobs get no drafts.
+# them (FRAME_NGRAM_STEP_COSTS, measured again on 2026-12-12) and each request's acceptance so far: edits 13.5 t/s,
+# chat 9.2 t/s (README.md, 2026-12-09 and 2026-12-12). Requests with logprobs get no drafts.
 speculative-config: {"method": "ngram", "num_speculative_tokens": 7, "prompt_lookup_max": 4, "prompt_lookup_min": 2}

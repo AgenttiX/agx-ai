@@ -72,11 +72,19 @@ class NGramTable:
         self.mm: mmap.mmap = mmap.mmap(self.fd, 0, access=mmap.ACCESS_READ)
         self.bytes: torch.Tensor = readonly_tensor(self.mm)
 
-    def lookup(self, ids: torch.Tensor) -> torch.Tensor:
-        """Rows [len(ids), dim] (BF16) of the int64 ids."""
+    def _offsets(self, ids: torch.Tensor) -> torch.Tensor:
         flat = ids.flatten()
         shard = torch.div(flat, self.shard_rows, rounding_mode="floor")
-        start = self.bases[shard] + (flat - shard * self.shard_rows) * self.row_bytes
+        return self.bases[shard] + (flat - shard * self.shard_rows) * self.row_bytes
+
+    def lookup_start(self, ids: torch.Tensor) -> tuple[torch.Tensor, int]:
+        """Starts reading the rows of `ids` [T, heads]: [T, heads * dim] (BF16) after read_rows_wait(ticket)."""
+        rows, ticket = torch.ops.frame_qwen4.read_rows_start(self.fd, self._offsets(ids), self.row_bytes)
+        return rows.view(torch.bfloat16).view(ids.shape[0], -1), ticket
+
+    def lookup(self, ids: torch.Tensor) -> torch.Tensor:
+        """Rows [len(ids), dim] (BF16) of the int64 ids."""
+        start = self._offsets(ids)
         if HAS_OPS:
             rows = torch.ops.frame_qwen4.read_rows(self.fd, start, self.row_bytes).view(torch.bfloat16)
             return rows.view(*ids.shape, self.dim)
@@ -204,6 +212,8 @@ class Qwen4ExpCPUPLELayer(nn.Module, MambaBase):
         self.kv_cache: tuple[torch.Tensor, ...] = (torch.tensor([]),)
         # A verification step's history and inputs, for spec_rollback
         self._spec_saved: tuple[torch.Tensor, int, torch.Tensor] | None = None
+        # The n-gram rows that decode_start() is reading, and its ticket
+        self._reading: tuple[torch.Tensor, int] | None = None
         compilation_config = get_current_vllm_config().compilation_config
         if prefix in compilation_config.static_forward_context:
             raise ValueError(f"Duplicate layer name: {prefix}")
@@ -276,11 +286,19 @@ class Qwen4ExpCPUPLELayer(nn.Module, MambaBase):
             conv_state[slot] = seq[-self.conv_state_len :].transpose(0, 1)
         return out
 
-    def decode(self, hyper: torch.Tensor, input_ids: torch.Tensor, ngram_context: torch.Tensor) -> None:
-        """forward() for a decoding step (decode.py) of one request, in place."""
+    def decode_start(self, input_ids: torch.Tensor, ngram_context: torch.Tensor) -> None:
+        """Starts reading the n-gram rows of a decoding step (decode.py, before its first layer)."""
         assert self.table is not None
+        ids = self.ngram_ids.few(ngram_context[0].tolist() + input_ids.tolist(), input_ids.shape[0])
+        self._reading = self.table.lookup_start(ids)
+
+    def decode(self, hyper: torch.Tensor, input_ids: torch.Tensor) -> None:
+        """forward() for a decoding step (decode.py) of one request, in place, after decode_start()."""
+        assert self._reading is not None
+        rows, ticket = self._reading
+        self._reading = None
+        torch.ops.frame_qwen4.read_rows_wait(ticket)
         n = input_ids.shape[0]
-        ids = self.ngram_ids.few(ngram_context[0].tolist() + input_ids.tolist(), n)
         metadata = cast("dict[str, Any]", get_forward_context().attn_metadata)[self.prefix]
         slot = int(metadata.state_indices_tensor[0])
         conv_state = self.kv_cache[0]
@@ -288,9 +306,8 @@ class Qwen4ExpCPUPLELayer(nn.Module, MambaBase):
             conv_state = conv_state.transpose(-1, -2)  # [slots, window, C]
         state = conv_state[slot, -self.conv_state_len :]
         seq = torch.ops.frame_qwen4.decode_ple(
-            hyper, self.table.lookup(ids).flatten(-2).contiguous(), self.kv_proj.weight, self.norm_key.weight,
-            self.norm_query.weight, self.norm_conv.weight, self.conv1d.weight.squeeze(1).contiguous(), state,
-            self.norm_key.variance_epsilon)
+            hyper, rows, self.kv_proj.weight, self.norm_key.weight, self.norm_query.weight, self.norm_conv.weight,
+            self.conv1d.weight.squeeze(1).contiguous(), state, self.norm_key.variance_epsilon)
         self._spec_saved = (conv_state.transpose(-1, -2), slot, seq) if n > 1 else None
 
     def spec_rollback(self, keep: int) -> None:

@@ -1022,6 +1022,14 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     vLLM's CPU Gated DeltaNet kernel computes the gate beta = 1 / (1 + exp(-b)) in BF16 (`std::exp` of a
     `c10::BFloat16` returns one), so a float32 kernel's states differ from it by ~1e-3: compare against a float64
     reference, not against vLLM.
+  - **Then the rest of a step's Python and its thread wake-ups** (2026-12-12, chat 8.8 -> 9.2 t/s, a 6.4k-token code
+    context 8.2-8.3 -> 8.7-9.6 t/s at the same quality; [details](../vllm-frame/README.md#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12)):
+    the attention layers' ~20 PyTorch calls of slicing and conversion between their ops (~0.4 ms per layer) as one C++
+    op; the next layer's router for the experts' read-ahead guessed with an int4 copy (a quarter of the bytes, as many
+    experts found); the PLE's n-gram rows read from the start of the step. Waking a sleeping thread costs the waker
+    ~5 us each: `notify_all` on 16 I/O threads per expert read took most of the expert selection's ~76 us per layer;
+    one `FUTEX_WAKE` for as many threads as reads, 44 us. A spinning I/O thread that wakes the others instead made the
+    reads start later (one more wake-up, from a small core) and lost more than it saved.
   - **py-spy's Python profile misattributes small C++ ops:** the Gated DeltaNet's convolution update looked like
     3.5 % of a token, 0.7 % in a native profile (`py-spy --native`), mostly OpenMP's barrier.
   - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are
