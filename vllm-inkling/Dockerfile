@@ -9,9 +9,10 @@
 # Other GPUs take the same paths as upstream. ../vllm/v0.35.patch is not applied: its fixes are for Qwen3.5/3.8, Gemma 4,
 # Triton attention and CPU KV offloading, none of which Inkling 2 uses (it has its own attention).
 
-# py-spy (a static binary) for seeing what the Python processes do,
-# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
-FROM docker.io/library/python:3.13-slim AS py-spy
+# py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.
+# It is a static binary that reads the memory of the Python process from the outside, so the Python version of this
+# stage does not have to match that of the image. The version of py-spy is the same as in uv.lock.
+FROM docker.io/library/python:3.14-slim AS py-spy
 RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
 
 FROM vllm/vllm-openai:v0.35.0

@@ -9,9 +9,10 @@
 # tokens, less VRAM (the KV cache of Gemma 4's full-attention layers, RoPE tables, the embedding in RAM), and Gemma 4's
 # MTP drafter in int4 with a reduced vocabulary.
 
-# py-spy (a static binary) for seeing what the Python processes do,
-# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
-FROM docker.io/library/python:3.13-slim AS py-spy
+# py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.
+# It is a static binary that reads the memory of the Python process from the outside, so the Python version of this
+# stage does not have to match that of the image. The version of py-spy is the same as in uv.lock.
+FROM docker.io/library/python:3.14-slim AS py-spy
 RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
 
 FROM aiinfos/vllm-gfx906-mobydick:v0.30.0.x-rocm7.14-pytorch2.13.0-260726fedb27

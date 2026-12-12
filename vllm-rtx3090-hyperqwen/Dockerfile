@@ -6,9 +6,10 @@
 # selects it in the launcher; unset, the KV cache stays int8_per_token_head. See README.md.
 # The build context is the root of the repository (Dockerfile.dockerignore), as cpu_vision.py is in agx_ai/vllm/hyperqwen.
 
-# py-spy (a static binary) for seeing what the Python processes do,
-# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
-FROM docker.io/library/python:3.13-slim AS py-spy
+# py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.
+# It is a static binary that reads the memory of the Python process from the outside, so the Python version of this
+# stage does not have to match that of the image. The version of py-spy is the same as in uv.lock.
+FROM docker.io/library/python:3.14-slim AS py-spy
 RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
 
 FROM ghcr.io/syv-ai/hyperqwen@sha256:fb08c1dace236a9256264a8980600474a166dde0423e3fb4e7eefbcc3e6475ff
