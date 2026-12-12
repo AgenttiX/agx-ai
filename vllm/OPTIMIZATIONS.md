@@ -59,6 +59,16 @@ What has given the largest gains, roughly in order:
   pages when less than ~18 MiB of the VRAM is free, and scratch memory of Triton's autotuner leaks ~1 GB at the first
   start, which `hipMemGetInfo` does not show. `../vllm-radeon-vii` compiles in a temporary server and keeps 48 MiB free
   (`vram_guard.c`). Check `mem_info_vram_used` in sysfs, and checksums of the weights if answers turn into "!!!!".
+- **The activation peak of large prefill chunks** (2026-12-12, Qwen4-35B-A3B on the 2 GB MX150, `../vllm-t480`): find
+  it with `agx_ai/benchmark/vllm/memprobe.py` (the allocations at the out-of-memory error, by code). Below Ampere,
+  PyTorch gives every CUDA stream that calls cuBLAS an 8 MiB workspace, each in its own memory segment (the main
+  stream and two side streams of Qwen4: ~40 MiB of segments, which looked like two 8.1 MiB "outputs" of the side
+  streams); `CUBLAS_WORKSPACE_CONFIG=:16:8` (128 KiB) freed 42 MiB at the same decode speed, as the FP16 GEMMs left
+  are small. Elementwise kernels that replace their input can write in place (the
+  hyper-connection combine: -51 MiB at 3264 tokens), an activation can move into the epilogue of the GEMM before it
+  (the dp4a MoE's `silu(gate) * up`: -25 MiB), and per-position tables that each token reads once can live in pinned
+  RAM (the RoPE table: -16 MiB). Together they made room for 3264- instead of 2176-token chunks: prompts +10 % at 32k
+  tokens (same-day A/B), at a peak 50 MiB lower.
 - **CUDA graphs** (see below): the default 51 capture sizes took 5.89 GiB on gfx906; sizes 1-8 0.83 GiB.
 - **`max-num-seqs`** as small as the client needs (1 for one user, 4 for agents or PaperQA2): each sequence costs a
   sliding-window cache (Gemma ~0.2-0.4 GiB) or a recurrent state (Qwen3.8 ~0.32 GiB).

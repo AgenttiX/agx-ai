@@ -60,6 +60,13 @@ services:
       # computes the first layers: chat 13.0-13.1 instead of 12.5 t/s, prompts unchanged
       # (README.md#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11). Ignored by the other models.
       VLLM_PLE_DIRECT_IO: "1"
+      # Qwen4-35B-A3B: VRAM for the prefill chunks of 3264 tokens (README.md#3264-token-prefill-chunks-2026-12-12): the
+      # RoPE table (16 MiB for 131072 positions) in pinned RAM, read over PCIe, and a cuBLAS workspace of 128 KiB per
+      # stream instead of 8 MiB (PyTorch's default below Ampere), each in its own memory segment (the main stream and
+      # the side streams of the shared experts and the Gated DeltaNet's in_proj_ba): the idle GPU 1615 instead of
+      # 1657 MiB, decode as fast (the FP16 GEMMs that use cuBLAS are the routers and small projections).
+      VLLM_ROPE_CACHE_IN_RAM: "1"
+      CUBLAS_WORKSPACE_CONFIG: ":16:8"
       # The two kernels are compiled on the first start and kept in the cache volume.
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
       # For layers that the dp4a kernel does not take (none in these configurations, whose lm_heads are int4): Marlin

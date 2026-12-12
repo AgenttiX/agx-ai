@@ -273,6 +273,13 @@ run on Pascal.
         Since 2026-11-29, the second GEMM adds the top-k results of each token atomically in FP32, instead of writing
         them for `moe_sum`, and `workspace_shapes` reserves only what the kernels use: 69 instead of 184 MB for a
         2048-token prefill chunk of 26B-A4B (same results within the FP16 rounding of the old path).
+        Since 2026-12-12, the first GEMM of a prefill chunk that has no CPU share computes `silu(gate) * up` in its
+        epilogue (`silu_mul` of `dp4a_w4a8_moe`, `VLLM_DP4A_MOE_SILU_MUL`, default 1): each block's 64 weight rows are
+        32 gate rows and the 32 up rows of the same columns, so the [tokens x top-k, 2 x intermediate] FP16 buffer and
+        the activation kernel go, and `workspace_shapes` shrinks by that buffer (51 MiB for a 3264-token chunk of
+        Qwen4-35B-A3B). The same roundings as vLLM's `silu_and_mul` of the FP16 output (1 in ~400000 values one FP16
+        ulp apart, from another `exp`), and 2-3 % faster than the GEMM and the activation kernel
+        ([`../vllm-t480`](../vllm-t480/README.md#3264-token-prefill-chunks-2026-12-12)).
       - `VLLM_DP4A_CPU_MOE=1` (2026-11-28): decode steps of up to 4 tokens compute the selected experts in pinned host
         memory on the CPU instead (`dp4a_w4a8_cpu.cpp`, compiled with `-march=native`: q4_0 x q8_0 with AVX-VNNI or
         AVX2, a thread pool of `VLLM_DP4A_CPU_MOE_THREADS`, default 4, waiting with `umwait` where available), as
@@ -526,6 +533,12 @@ run on Pascal.
     mailbox over PCIe, which the expert copies of a prefill need. On the T550: decode 5 % faster (A/B in one server;
     decode with no rows at all, the upper bound, 6 %), prompts within the variation (A/B in one server)
     ([`../vllm-t550/README.md`](../vllm-t550/README.md#decode-steps-without-host-syncs-2026-12-10)).
+  - VRAM for larger prefill chunks on a 2 GB GPU (2026-12-12, [`../vllm-t480`](../vllm-t480/README.md#3264-token-prefill-chunks-2026-12-12)):
+    `hc_combine_norm` (`models/qwen4_exp/nvidia/ops/hc.py`) writes the combined hyper-connection streams over its
+    residual input (each program reads its row's stream before writing it, and the callers replace the residual with
+    the result; `VLLM_HC_COMBINE_INPLACE=0` for a new buffer): one [tokens, 4 x hidden] buffer less (51 MiB for 3264
+    tokens). `VLLM_ROPE_CACHE_IN_RAM=1` keeps the QSA layers' RoPE table (`nvidia/qsa.py`; 16 MiB for 131072
+    positions) in pinned RAM, read over PCIe (UVA).
 - Less RAM in the API server and every process (2026-12-09, for all models,
   [`../vllm-t550/README.md`](../vllm-t550/README.md#ram-of-qwen4-35b-a3b-2026-12-09)):
   - The renderer loads the HF processor uncached (`renderers/hf.py`): it only reads its chat template, and the

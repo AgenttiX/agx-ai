@@ -142,17 +142,21 @@ def dp4a_w4a8_moe(
     block_size: int,
     out_div: int = 0,
     e_hi: int = -1,
+    silu_mul: bool = False,
 ) -> None:
     """The int4 experts of the blocks of moe_align_block_size() into y (GEMV or GEMM by block_size).
 
     With out_div > 0, y is float32 [numel / out_div, N], zeroed, and each slot's row is added to its row id / out_div.
     With e_hi >= 0 (GEMM only), only the experts below e_hi.
+    With silu_mul (GEMM only, the gate and up projections [gate; up] of N = 2 I rows), y is [numel, I] fp16 with
+    silu(gate) * up, as vLLM's silu_and_mul of the [numel, N] output, without that buffer.
     """
-    _load_ext().w4a8_moe(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div, e_hi)
+    _load_ext().w4a8_moe(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div, e_hi,
+                         silu_mul)
 
 
 @dp4a_w4a8_moe.register_fake
-def _(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div=0, e_hi=-1):
+def _(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div=0, e_hi=-1, silu_mul=False):
     return None
 
 

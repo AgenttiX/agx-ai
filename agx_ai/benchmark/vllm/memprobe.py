@@ -56,7 +56,9 @@ def _record() -> None:
     while True:
         time.sleep(1)
         torch = sys.modules.get("torch")
-        if torch is not None and torch.cuda.is_initialized():
+        # torch may still be importing in another thread (no torch.cuda yet).
+        cuda = getattr(torch, "cuda", None)
+        if cuda is not None and cuda.is_initialized():
             break
     import torch  # noqa: PLC0415
 
