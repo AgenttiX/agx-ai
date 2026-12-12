@@ -11,7 +11,8 @@ Turing TU117) under Docker Desktop with WSL 2 on Windows: [`docker-compose.yml`]
 [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) or
 [`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml) (MoE experts in RAM), selected with its volume
 line. The image is
-[`../vllm`](../vllm/README.md)'s, whose `v0.34.patch` has the Turing and Gemma 4 changes these need, including
+[`../vllm`](../vllm/README.md)'s (vLLM v0.35.0 since 2026-12-12, [below](#vllm-v0350-2026-12-12)), whose `v0.35.patch` and
+`v0.35-offload.patch` have the Turing, Gemma 4 and Qwen4 changes these need, including
 [CUDA-core kernels](#cuda-core-kernels-2026-11-27) for the int4 linear layers and the attention, written for this GPU.
 The benchmark results of this computer are saved with the hostname `t550`.
 
@@ -34,8 +35,10 @@ the choice for Qwen3.5, and it starts in seconds instead of 2.5-3 minutes.
 
 ## Summary (2026-12-06)
 
-vLLM v0.34.0 with [`../vllm/v0.34.patch`](../vllm/v0.34.patch), GPU power limit 30 W ("best performance" power mode).
-See [below](#vllm-v0340-and-the-prefill-optimizations-2026-11-30) for what changed since v0.33.0.
+Measured with vLLM v0.34.0 and [`../vllm/v0.34.patch`](../vllm/v0.34.patch), GPU power limit 30 W ("best performance"
+power mode). Since 2026-12-12, the image has vLLM v0.35.0, as fast within the variation for all four models, with the
+same quality and memory ([below](#vllm-v0350-2026-12-12)). See [below](#vllm-v0340-and-the-prefill-optimizations-2026-11-30)
+for what changed since v0.33.0.
 tg = generation, pp = prompt processing; "chat" = the chat test of [`bench_http.py`](../agx_ai/benchmark/README.md),
 the realistic generation speed with MTP.
 
@@ -234,6 +237,68 @@ The dp4a kernel needs no dequantization scratch, which left ~100 MB more for the
 All 88 answers of the CUDA-core kernels are identical to the reference's, with a mean KL divergence of 0.00026
 (median 1e-6, max 0.018) over the 621 answer tokens and no top-token flips. The retrieval at 32k tokens took 294 s
 instead of 1472 s.
+
+## vLLM v0.35.0 (2026-12-12)
+
+The image went from vLLM v0.34.0 (tag `v0.34`) to v0.35.0 (tag `v0.35`: PyTorch 2.14.0, CUDA 13.2, Python 3.14) with
+[`../vllm/v0.35.patch`](../vllm/v0.35.patch) and, on top of it, [`../vllm/v0.35-offload.patch`](../vllm/v0.35-offload.patch),
+ported for the T480 on 2026-12-11 ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)). Both are in the generic
+image, as their parts for small GPUs are active only with the variables of [docker-compose.yml](docker-compose.yml). The
+sections below name `v0.34.patch`, where these parts were developed. New in the configurations: `renderer-num-workers: 1`
+(v0.35.0 takes 4 by default, each with a copy of the tokenizer).
+
+Both images back to back with the same short tests (`bench_http.py --tests chat depth [image edit] --depth 32000
+--chat-n-predict 256 --long-requests 1`, `quality_http.py --tests retrieval --depth 8000`), v0.34.0 / v0.35.0, two or three
+alternating pairs. These numbers are not comparable to those of the summary table, whose tests are longer:
+
+| | v0.34.0 | v0.35.0 |
+|---|---|---|
+| **Gemma 4 E4B:** chat | 55.4 / 53.5 t/s | 52.0 / 53.9 t/s |
+| 32k-token prompt | 568 / 563 t/s | 559 / 568 t/s |
+| after 32k tokens | 40.4 / 40.1 t/s (draft acceptance 42.6 %) | 34.9 / 36.2 t/s (34.9 %) |
+| the same, 59 seeds | 37.6 t/s (acceptance 38.8 %) | 36.8 t/s (39.6 %) |
+| edits | 82.5 / 83.2 t/s | 82.3 / 82.9 t/s |
+| image (1280x960), mean of 5 | 1348 ms | 1376 ms |
+| retrieval at 9.4k tokens | 43/44 | 43/44 (mean KLD 0.00037) |
+| peak VRAM, least available RAM | 3817-3829 MiB, 14.6 GiB | 3801-3815 MiB, 13.9 / 14.4 GiB |
+| **Gemma 4 E2B:** chat | 81.7 / 74.7 t/s | 76.4 / 73.0 t/s |
+| 32k-token prompt | 1667 / 1449 t/s | 1605 / 1514 t/s |
+| after 32k tokens | 57.3 / 56.4 t/s | 49.3 / 55.1 t/s (the same acceptance) |
+| edits | 102.3 / 102.9 t/s | 90.6 / 104.4 t/s |
+| image (1280x960) | 1371 / 1230 ms | 1044 / 1131 ms |
+| retrieval at 9.4k tokens | 38/44 | 38/44, all log-probabilities identical |
+| peak VRAM, least available RAM | 3483 MiB, 15.5 / 15.3 GiB | 3483-3485 MiB, 15.7 / 15.2 GiB |
+| **Gemma 4 26B-A4B:** chat | 13.1 / 14.1 / 11.6 t/s | 12.2 / 14.2 / 14.3 t/s |
+| 32k-token prompt | 286 / 283 / 284 t/s | 280 / 263 / 281 t/s |
+| after 32k tokens | 12.8 / 13.9 / 13.5 t/s | 12.0 / 14.0 / 13.4 t/s |
+| image (1280x960) | 6.1 / 5.6 / 5.3 s | 10.4 (compiling) / 6.0 / 5.2 s |
+| retrieval at 9.4k tokens | 35/44 | 35/44 (mean KLD 0.0015) |
+| peak VRAM, least available RAM | 3351-3363 MiB, 5.3 / 5.2 / 5.3 GiB | 3353 MiB, 5.0 / 5.1 / 5.2 GiB |
+| **Qwen4-35B-A3B:** chat | 13.1 / 14.6 t/s | 7.5 (compiling) / 15.0 t/s |
+| 32k-token prompt | 138 / 149 t/s | 129 (compiling) / 148 t/s |
+| after 32k tokens | 12.3 / 12.5 t/s | 11.0 / 11.4 t/s |
+| the same, 20 seeds | 15.8 t/s | 15.7 t/s |
+| retrieval at 9.4k tokens | 39/44 | 41/44 (mean KLD 0.027, noise floor 0.035-0.042) |
+| peak VRAM, least available RAM | 3683-3687 MiB, 3.5 / 2.4 GiB | 3687-3689 MiB, 3.2 / 2.5 GiB |
+
+**No regressions.** The differences above 5 % did not hold up:
+
+- **The first runs in an empty compile cache.** Triton compiled kernels during the first requests of v0.35.0 (the log's
+  `JIT compilation during inference`), which made Qwen4's chat 7.5 instead of 15.0 t/s and a 26B-A4B image 10.4 s.
+- **Another generated text.** E4B's answer after 32k tokens drafted worse with v0.35.0 (34.9 instead of 42.6 % accepted,
+  the same in both pairs, as the benchmark's seed is fixed): 2.05 instead of 2.28 tokens per step, equally fast steps.
+  With 59 seeds, v0.35.0 was 2 % slower with a slightly higher acceptance. Likewise, Qwen4's generation after 32k tokens
+  was 9 % slower with the benchmark's seed in both pairs, but 1 % with 20 seeds, and a torch profile of 33 decode steps
+  after 53k tokens shows the same kernels in the same times (7.06 vs. 7.09 s of GPU time): upstream's rewritten QSA
+  attention of Qwen4Exp is as fast here.
+- **The variation of this laptop.** E2B's chat and long-context generation were 6 and 14 % slower in the first pair, 2
+  and 2 % in the second; 26B-A4B's prompts 2, 7 and 1 % in three pairs.
+
+Both images keep a CPU core busy while generating (the engine's main thread at ~100 % with E2B), so the sleeping wait
+of `v0.35.patch` changes nothing measurable here (with the experts on the CPU, its 8 threads poll anyway). Qwen4's KV
+cache holds 108414 tokens with both. Prompts of every length from 1 to 200 tokens gave sensible continuations with
+both (12 of the 200 greedy 8-token answers differ). The memory is the same: the VRAM within 15 MiB, the least available
+RAM on average 0.1-0.2 GiB lower with v0.35.0.
 
 ## Qwen4-35B-A3B (2026-12-06)
 

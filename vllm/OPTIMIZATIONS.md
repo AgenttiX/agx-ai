@@ -1719,6 +1719,10 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
 - Quality: `quality_http.py --tests retrieval --logprobs N --reference <label>` with speculative decoding
   off, against a noise floor from a lossless change (e.g. `max-num-batched-tokens` 2048 -> 1024: KL 0.0020).
 - A single run varies ±5-10 % (chat ±10 %): repeat, and call smaller differences noise.
+- **A new image's first runs in an empty compile cache are not comparable** (2026-12-12, vLLM v0.34.0 -> v0.35.0 on the
+  T550): Triton compiles kernels during the first requests (the log's `JIT compilation during inference` warnings), which
+  made Qwen4-35B-A3B's chat 7.5 instead of 15.0 t/s and a 26B-A4B image 10.4 instead of 6.0 s. Benchmark a second
+  start of the new image, or warm up every test (also an image) before measuring.
 - **Host overhead: Nsight Systems, not the torch profiler** (2026-12-09, Qwen4-35B-A3B on the RTX 3090): the torch
   profiler's Python stacks slowed the CPU so much that the GPU seemed to wait for it 26 % of a decode step (1.4 ms per
   `cudaGraphLaunch`). With `nsys launch --trace=cuda,nvtx,osrt --cuda-graph-trace=graph` around `vllm` in the

@@ -7,3 +7,4 @@
 !vllm/patches
 !vllm/v0.34.patch
 !vllm/v0.35.patch
+!vllm/v0.35-offload.patch

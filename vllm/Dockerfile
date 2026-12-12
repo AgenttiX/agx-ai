@@ -18,16 +18,18 @@
 # pth-flash-attn kernel (an attention backend plugin, --attention-backend CUSTOM) for int8 KV caches on sm_80/86/89.
 # The build context is the root of the repository (Dockerfile.dockerignore), as the Python modules are in agx_ai/vllm.
 #
-# The tags v0.35 and latest (vLLM v0.35.0, Python 3.14, CUDA 13.2, x86-64) have the part of the patch that the
-# configurations of ../vllm-rtx3090 need, ported to v0.35.0 (v0.35.patch, see README.md). The default stays v0.34.0
-# (tag v0.34), as the rest of the patch (Qwen4Exp, the experts on the CPU, the recurrent prefill) is for GPUs on which
-# the port could not be tested yet:
+# The tags v0.35 and latest (vLLM v0.35.0, Python 3.14, CUDA 13.2, x86-64) have the patch ported to v0.35.0:
+# v0.35.patch (Gemma 4, Qwen3.5/3.8) and, on top of it, v0.35-offload.patch (Qwen4Exp, the experts on the CPU, the
+# recurrent Gated DeltaNet prefill), whose parts for small GPUs are active only with their environment variables (see
+# README.md). Used by ../vllm-rtx3090 and ../vllm-t550. The default stays v0.34.0 (tag v0.34) for the configurations
+# that have not been tested with v0.35.0 yet:
 #   docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.35 --build-arg VERSION=v0.35.0-x86_64 \
-#       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 --build-arg PATCH=v0.35.patch .
+#       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 --build-arg PATCH="v0.35.patch v0.35-offload.patch" .
 ARG VERSION=v0.34.0
 FROM vllm/vllm-openai:${VERSION}
 ARG PYTHON=3.12
 ARG CUDA=13-0
+# The patches of this directory to apply, in this order (several are separated by spaces).
 ARG PATCH=v0.34.patch
 
 # nvdisasm (4.9 MB), which the image lacks: cuobjdump -sass needs it, for reading the machine code of the kernels of
@@ -69,9 +71,9 @@ COPY ${SRC}/ple_rows.py vllm/patches/ple_rows.cpp vllm/patches/ple_rows_gpu.cu $
 # malloc_trim in every Python process (VLLM_MALLOC_TRIM_INTERVAL), imported by a .pth file at startup.
 COPY ${SRC}/malloc_trim.py /usr/local/lib/python${PYTHON}/dist-packages/agx_malloc_trim.py
 RUN echo "import agx_malloc_trim" > /usr/local/lib/python${PYTHON}/dist-packages/agx_malloc_trim.pth
-COPY vllm/${PATCH} /tmp/vllm.patch
-RUN patch -p1 -d ${VLLM} < /tmp/vllm.patch \
-    && rm /tmp/vllm.patch
+COPY vllm/v0.3*.patch /tmp/patches/
+RUN for p in ${PATCH}; do patch -p1 -d ${VLLM} < /tmp/patches/$p || exit 1; done \
+    && rm -r /tmp/patches
 # The checkpoint scripts as commands, named after their directories. The quantize ones import
 # agx_ai.vllm.repack.gemma4_qat, which is therefore also installed as a module.
 COPY --chmod=755 agx_ai/vllm/repack/gemma4_qat.py /usr/local/bin/repack_gemma4_qat.py

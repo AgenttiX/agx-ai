@@ -139,7 +139,7 @@ diff -ruN -U3 a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_exec
 diff -ruN -U3 a/model_executor/layers/fused_moe/routed_experts.py b/model_executor/layers/fused_moe/routed_experts.py
 --- a/model_executor/layers/fused_moe/routed_experts.py
 +++ b/model_executor/layers/fused_moe/routed_experts.py
-@@ -237,7 +237,22 @@
+@@ -237,7 +237,28 @@
              "global_num_experts": moe_config.num_experts,
          }
  
@@ -147,13 +147,19 @@ diff -ruN -U3 a/model_executor/layers/fused_moe/routed_experts.py b/model_execut
 +        # agx-ai patch: experts that UVA offloading puts in host memory
 +        # (cpu-offload-params: experts) are created there, so that a layer's experts
 +        # never have to fit on the GPU (e.g. the MTP drafter's 0.4 GiB of int4
-+        # experts next to Qwen4-35B-A3B on a 2 GB GPU).
++        # experts next to Qwen4-35B-A3B on a 2 GB GPU). Only with the experts on the
++        # CPU (VLLM_DP4A_CPU_MOE=1); other GPUs keep upstream's path.
++        import os
 +        from contextlib import nullcontext
 +
 +        from vllm.model_executor.offloader import get_offloader
 +
 +        creates_on_host = getattr(get_offloader(), "creates_on_host", None)
-+        on_host = creates_on_host is not None and creates_on_host(self.layer_name)
++        on_host = (
++            os.environ.get("VLLM_DP4A_CPU_MOE") == "1"
++            and creates_on_host is not None
++            and creates_on_host(self.layer_name)
++        )
 +        with torch.device("cpu") if on_host else nullcontext():
 +            self.quant_method.create_weights(layer=self, **moe_quant_params)
 +        if on_host:

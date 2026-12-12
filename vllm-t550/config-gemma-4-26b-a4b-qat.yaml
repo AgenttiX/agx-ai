@@ -3,7 +3,7 @@
 # README.md#vllm-v0340-and-the-prefill-optimizations-2026-11-30
 #
 # The experts (11.2 GiB) do not fit in the 4 GB of VRAM: they are in pinned RAM, with the dp4a MoE kernels of
-# ../vllm/v0.34.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml). Prefill copies all experts to the GPU over PCIe 4.0 x4
+# ../vllm/v0.35-offload.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml). Prefill copies all experts to the GPU over PCIe 4.0 x4
 # (6.2 GB/s) with the copy engines, overlapped with the GEMMs; decode computes the 8 selected experts of each layer
 # (~27 MB per layer and token) on the CPU, straight from RAM (VLLM_DP4A_CPU_MOE=1), which reads it faster than PCIe
 # carries it. Prefills of up to 512 tokens, e.g. a chat's next turn, split each layer's experts between the GPU (copied)
@@ -40,7 +40,7 @@ cpu-offload-gb: 30
 cpu-offload-params: [experts, embed_tokens, vision_tower]
 
 # 1.69 GiB of weights on the GPU. The 5 full-attention layers take 10.4 KB of int8 KV per token (with the KV page fix
-# of ../vllm/v0.34.patch; 20.8 KB without it), the 25 sliding-window layers their window plus one prefill chunk, or two
+# of ../vllm/v0.35.patch; 20.8 KB without it), the 25 sliding-window layers their window plus one prefill chunk, or two
 # with async scheduling (below). 1.45 GB is the limit: with 1.5 GB, prefill goes past the VRAM budget of the Windows
 # driver, and prompt processing fell to 141 t/s (README.md#prefill-memory). 1.45 GB fit once the MoE workspaces and the
 # norms of the MoE layer took less memory during prefill (1.4 GB before).
@@ -48,7 +48,7 @@ max-model-len: 86016
 kv-cache-memory-bytes: 1450000000
 gpu-memory-utilization: 0.78
 kv-cache-dtype: int8_per_token_head
-# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/v0.34.patch
+# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/v0.35.patch
 # (VLLM_CUDA_CORE_ATTN=1).
 attention-backend: TRITON_ATTN
 # Every prefill chunk copies all experts over PCIe (11.2 GiB, ~1.9 s), so larger chunks are faster: 2048 tokens.
@@ -88,3 +88,5 @@ tool-call-parser: gemma4
 # host syncs, so they are part of the graph. Without graphs, launching the kernels of a layer took ~3.5 ms on the
 # host, longer than the layer itself. Prefill runs without graphs (its expert copies sync with the host).
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "decode_cudagraph_capture_request_sizes": [1, 2, 4]}
+# One renderer worker, as before v0.35.0, which takes 4 by default: each keeps a copy of the tokenizer in RAM.
+renderer-num-workers: 1

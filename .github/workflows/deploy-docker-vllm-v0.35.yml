@@ -6,6 +6,7 @@ on:
       - "vllm/Dockerfile"
       - "vllm/Dockerfile.dockerignore"
       - "vllm/v0.35.patch"
+      - "vllm/v0.35-offload.patch"
       - "vllm/patches/**"
       - "agx_ai/vllm/patches/*.py"
       - "agx_ai/vllm/repack/gemma4_qat.py"
@@ -65,12 +66,13 @@ jobs:
           context: "{{defaultContext}}"
           file: vllm/Dockerfile
           labels: ${{ steps.meta.outputs.labels }}
-          # vLLM v0.35.0 with the part of the patch that was ported to it, see vllm/README.md
+          # vLLM v0.35.0 with v0.35.patch and, on top of it, v0.35-offload.patch (Qwen4Exp, the experts on the CPU, the
+          # recurrent Gated DeltaNet prefill: active only with their environment variables), see vllm/README.md
           build-args: |
             VERSION=v0.35.0-x86_64
             PYTHON=3.14
             CUDA=13-2
-            PATCH=v0.35.patch
+            PATCH=v0.35.patch v0.35-offload.patch
           platforms: linux/amd64
           provenance: mode=max
           pull: true

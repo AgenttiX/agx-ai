@@ -1,7 +1,7 @@
 # vllm serve --config for Gemma 4 E4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117). Benchmarks: README.md
 #
 # Faster than llama.cpp on this GPU with more context (71680 vs. 69632 tokens), thanks to the CUDA-core
-# kernels of ../vllm/v0.34.patch (VLLM_DP4A_W4A8=1 and VLLM_CUDA_CORE_ATTN=1 in docker-compose.yml): at 30 W, chat
+# kernels of ../vllm/v0.35.patch (VLLM_DP4A_W4A8=1 and VLLM_CUDA_CORE_ATTN=1 in docker-compose.yml): at 30 W, chat
 # 47.9-48.8 vs. 39.5 t/s, prompt processing 698-741 vs. 262 t/s (with the fast prefill below), and at 16k tokens of
 # context 600-623 vs. 210 t/s (prompt) and 39.1-40.3 vs. 32.3 t/s (generation). Only loads without
 # PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True (README.md#gpu-memory-under-windows).
@@ -19,7 +19,7 @@ dtype: float16
 # their weights are in pinned RAM (cpu-offload-params below), copied to the GPU per module; with the towers on the
 # CUDA cores (VLLM_CUDA_CORE_TOWER=1, 2026-12-04), an image of 1280x960 takes 1.6-1.7 s to the first token (3.4-3.6 s
 # before), 6 s of speech 1.2-1.9 s, a 4-second video (16 frames) 5.6-7.1 s (12-14 s before); chat 47.9-48.8 t/s.
-# Needs ../vllm/v0.34.patch (gemma4_mm.py: the towers in FP16 and offloadable) and VLLM_ENCODER_EMPTY_CACHE=1
+# Needs ../vllm/v0.35.patch (gemma4_mm.py: the towers in FP16 and offloadable) and VLLM_ENCODER_EMPTY_CACHE=1
 # (docker-compose.yml), without which Windows froze (README.md#images-video-and-audio-2026-12-02,
 # README.md#vision-for-gemma-4-26b-a4b-2026-12-04). language-model-only: true leaves the towers out.
 limit-mm-per-prompt: {"image": 4, "video": 1, "audio": 1}
@@ -54,7 +54,7 @@ max-model-len: 71680
 kv-cache-memory-bytes: 640000000
 gpu-memory-utilization: 0.78
 kv-cache-dtype: int8_per_token_head
-# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/v0.34.patch for this
+# The Triton backend, whose unified_attention() calls the CUDA-core attention kernel of ../vllm/v0.35.patch for this
 # model (VLLM_CUDA_CORE_ATTN=1): Triton's own kernel uses tensor-core instructions, which are slow on the TU117.
 attention-backend: TRITON_ATTN
 max-num-batched-tokens: 256
@@ -62,7 +62,7 @@ max-num-seqs: 1
 enable-prefix-caching: true
 # The last 18 of the 42 layers read the KV cache of earlier layers and write none, so a prefill needs them only for
 # the sampled token: with fast prefill they skip the other prompt tokens, as llama.cpp does (prune_shared). Allowed
-# with Gemma 4's MTP drafter by ../vllm/v0.34.patch (README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02).
+# with Gemma 4's MTP drafter by ../vllm/v0.35.patch (README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02).
 # Prompts 1.66 times as fast (706 vs. 426 t/s at 4096 tokens), generation unchanged.
 kv-sharing-fast-prefill: true
 
@@ -80,3 +80,5 @@ tool-call-parser: gemma4
 # generation at 16k-64k tokens 2-5 % slower (2026-12-06, README.md#adaptive-verification-2026-12-06).
 speculative-config: {"method": "mtp", "model": "/models-vol/gemma-4-E4B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 3}
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4]}
+# One renderer worker, as before v0.35.0, which takes 4 by default: each keeps a copy of the tokenizer in RAM.
+renderer-num-workers: 1

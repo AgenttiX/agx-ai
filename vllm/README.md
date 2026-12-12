@@ -6,7 +6,7 @@ The vLLM optimizations tried in this repository are collected in [`OPTIMIZATIONS
 machine, for x86-64 and ARM64 (the patch applied to both variants of the v0.31.0 base image, checked on 2026-10-11; for v0.33.0 and
 v0.34.0, only x86-64 was checked). Two tags (since 2026-12-11; before, `latest` was the v0.34.0 build):
 
-- `latest` and `v0.35`: vLLM v0.35.0, x86-64 only, built by
+- `latest` and `v0.35`: vLLM v0.35.0, x86-64 only, with `v0.35.patch` and `v0.35-offload.patch`, built by
   [`../.github/workflows/deploy-docker-vllm-v0.35.yml`](../.github/workflows/deploy-docker-vllm-v0.35.yml) (see below),
 - `v0.34`: vLLM v0.34.0, x86-64 and ARM64, the Dockerfile's defaults, built by
   [`../.github/workflows/deploy-docker-vllm-v0.34.yml`](../.github/workflows/deploy-docker-vllm-v0.34.yml).
@@ -17,15 +17,22 @@ Locally, from the root of the repository:
 docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.34 .
 ```
 
-Used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000), [`../vllm-rtx3090`](../vllm-rtx3090),
-[`../vllm-rtx3070`](../vllm-rtx3070) and [`../vllm-t550`](../vllm-t550). For gfx906 (Radeon VII), see
+The tag `v0.34` is used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000) and [`../vllm-rtx3070`](../vllm-rtx3070),
+`v0.35` by [`../vllm-rtx3090`](../vllm-rtx3090) and [`../vllm-t550`](../vllm-t550) (since 2026-12-12). For gfx906 (Radeon VII), see
 [`../vllm-radeon-vii`](../vllm-radeon-vii) instead. [`../vllm-t480`](../vllm-t480) (Pascal) applies the patches
 for v0.35.0 (with `v0.35-offload.patch`, below) to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot
 run on Pascal.
 
 - **The tags `v0.35` and `latest`** (2026-12-10, x86-64 only; `latest` since 2026-12-11): `vllm/vllm-openai:v0.35.0` (Python 3.14, CUDA 13.2) with
-  [`v0.35.patch`](v0.35.patch), used by [`../vllm-rtx3090`](../vllm-rtx3090) (the patch also by
-  [`../vllm-intel`](../vllm-intel/README.md)). Built from the same [`Dockerfile`](Dockerfile) with other build
+  [`v0.35.patch`](v0.35.patch) and, since 2026-12-12, [`v0.35-offload.patch`](v0.35-offload.patch) on top of it (the
+  Dockerfile's `PATCH` takes several patches), used by [`../vllm-rtx3090`](../vllm-rtx3090) and [`../vllm-t550`](../vllm-t550)
+  (`v0.35.patch` also by [`../vllm-intel`](../vllm-intel/README.md)). The parts of `v0.35-offload.patch` for small GPUs are active only
+  with their environment variables (`VLLM_DP4A_W4A8`, `VLLM_DP4A_CPU_MOE`, `VLLM_GDN_RECURRENT_PREFILL`, `VLLM_PLE_DIRECT_IO`, ...)
+  or `kv_cache_host` in `additional_config`, and the ones of Qwen4Exp only for that model (which the RTX 3090 runs from its own
+  image) below sm_70, in FP16 or with quantized hyper-connections, so the RTX 3090's configurations take upstream's paths. Two
+  changes apply everywhere: the Marlin MoE repack transposes one weight at a time (the same result, a lower peak while loading),
+  and the processor whose chat template is used is not kept in the cache. The experts that `cpu-offload-params` puts in RAM are
+  created there only with `VLLM_DP4A_CPU_MOE=1` since 2026-12-12 (before, also for Phai-A1-35B on the RTX 3090). Built from the same [`Dockerfile`](Dockerfile) with other build
   arguments (see its top), by
   [`../.github/workflows/deploy-docker-vllm-v0.35.yml`](../.github/workflows/deploy-docker-vllm-v0.35.yml). The patch
   has the parts of `v0.34.patch` that Gemma 4 and Qwen3.5/3.8 need on the RTX 3090, and new:
@@ -42,11 +49,12 @@ run on Pascal.
     [vLLM #70886](https://github.com/vllm-project/vllm/pull/70886) (open) describes it, but fixes it only for the Jetson Thor. Drop this
     part once vLLM uses PyTorch 2.16. Report: [`CUDA_BUSY_WAIT_2026-12-11.md`](CUDA_BUSY_WAIT_2026-12-11.md).
 
-  **Why the Dockerfile's default and the RTX A4000, RTX 3070 and T550 (tag `v0.34`) are still on v0.34.0:** 46 of the 145 hunks of `v0.34.patch` do not apply to v0.35.0, most of them in Qwen4Exp
+  **Why the Dockerfile's default and the RTX A4000 and RTX 3070 (tag `v0.34`) are still on v0.34.0:** 46 of the 145 hunks of `v0.34.patch` do not apply to v0.35.0, most of them in Qwen4Exp
   (whose attention upstream rewrote), the recurrent Gated DeltaNet prefill and the experts on the CPU, which only the
   T550, the MX150 and the RTX 3070 use. They are ported in [`v0.35-offload.patch`](v0.35-offload.patch) (2026-12-11), which applies on
-  top of `v0.35.patch` and is tested only on the MX150 ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)); the T550 and
-  the RTX 3070 can move to v0.35.0 once it is tested there. It is a separate patch, as `../vllm-intel/vllm-intel.patch` changes some of
+  top of `v0.35.patch`, tested on the MX150 ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)) and the T550
+  ([`../vllm-t550`](../vllm-t550/README.md#vllm-v0350-2026-12-12): all four models as fast as with v0.34.0); the RTX 3070 can move to
+  v0.35.0 once it is tested there. It is a separate patch, as `../vllm-intel/vllm-intel.patch` changes some of
   the same places of `v0.35.patch`. Not in `v0.35.patch`:
   `offloading/scheduler.py` (upstream restores Gemma 4 with MTP from RAM by itself now: tested on the RTX 3090),
   `int_wna16.py`, `routed_experts.py`, `qwen_gdn_linear_attn.py`, `fused_gdn_prefill_post_conv.py`, `renderers/hf.py`,
