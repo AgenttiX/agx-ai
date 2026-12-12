@@ -396,7 +396,9 @@ What has given the largest gains, roughly in order:
   Qwen4-35B-A3B on the MX150 (2026-12-07, 3 drafts): edits 11.7 instead of ~10 t/s, chat 4.2 instead of 10.7.
 - **...unless the drafts are adaptive:** on the Steam Frame (Qwen4-35B-A3B with its experts on the SSD, 2026-12-09,
   [`../vllm-frame`](../vllm-frame/README.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)), a step over
-  2 / 5 / 8 tokens costs 1.8 / 2.5 / 3.1 decoding steps. The CPU runner's n-gram proposer checks every proposal
+  2 / 5 / 8 tokens costs 1.8 / 2.5 / 3.1 decoding steps (1.5 / 2.7 / 3.6 with the whole-layer decoding ops of
+  2026-12-11, whose one-token steps got cheaper; re-measuring the costs then gave chats +2-4 % and code context
+  +7 %). The CPU runner's n-gram proposer checks every proposal
   against the tokens that follow, drafted or not (free), keeps an acceptance estimate per request and match length,
   and drafts only as many tokens as maximize the expected tokens per cost: edits 7.2 -> 12.9 t/s, chat and code
   context within the noise (fixed drafts: chat -16 %, a numbered list -43 %). For hybrid models, check that the
@@ -432,6 +434,10 @@ What has given the largest gains, roughly in order:
   ~40-125 for +3-12 % in decode at a KL divergence 38 % above the noise floor, and 0.10 skipped ~650 of ~900 for
   +26-56 %, but the output broke down at 60k tokens (a NaN log-probability). Off by default
   ([details](../vllm-rtx3090-flash-next/README.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
+  On the Steam Frame (Qwen4-35B-A3B, uncached experts skipped, 2026-12-11), the retrieval test's short answers did
+  not show the loss of a threshold of 0.15, but **replaying long reference answers** through decoding steps did (2100
+  tokens, top-20 log-probabilities: 4x the noise floor's KL divergence, twice the NLL of the reference); 0.05 was at
+  the noise floor ([details](../vllm-frame/README.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)).
 - **3-bit cold experts** (flash-next, 2026-11-30, not adopted): requantizing the CPU's INT4 experts (group 128) to
   8 levels (simulated in the INT4 layout, `QWEN38_CPU_EXPERTS_FAKE_Q3`) has a relative weight error of 0.18 and 5x
   the noise floor's KL divergence (7x at the 99th percentile), more than skipping experts below a weight of 0.06.
@@ -982,6 +988,15 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     (to pipeline the halves of prompt chunks over the GPU and the CPU) made prompts 5 % faster and decoding 8 % slower
     (2026-12-08); the whole model eagerly for prompt chunks lost as much as the pipeline gained. `torch.cond` on the
     number of tokens could not take vLLM's TorchScript objects in its branches.
+  - **...but decoding steps as whole-layer C++ ops beat the compiled graph** (2026-12-11): the graph ran ~20 small ops
+    per layer, each with its own OpenMP region, conversions and copies, ~46 of 131 ms per token between the
+    computations. One op per layer (one OpenMP parallel region, blocks taken from an atomic counter, spinning
+    barriers between the stages, KleidiAI's GEMV called directly, int8 hyper-connections, a float32 Gated DeltaNet
+    recurrence of 77 instead of 179 µs) for steps of up to 8 tokens (verification steps included), the compiled graph
+    for prompts: ~96 ms per token, chat 7.3 -> 10.2 t/s ([details](../vllm-frame/README.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)).
+    vLLM's CPU Gated DeltaNet kernel computes the gate beta = 1 / (1 + exp(-b)) in BF16 (`std::exp` of a
+    `c10::BFloat16` returns one), so a float32 kernel's states differ from it by ~1e-3: compare against a float64
+    reference, not against vLLM.
   - **py-spy's Python profile misattributes small C++ ops:** the Gated DeltaNet's convolution update looked like
     3.5 % of a token, 0.7 % in a native profile (`py-spy --native`), mostly OpenMP's barrier.
   - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are
@@ -995,7 +1010,8 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     transparent huge pages for the expert cache (the memory is too fragmented to get them), reading the next layer's
     experts ahead for prompts too (the waiting fell from 7.5 to 2.3 ms per layer, but the products slowed from 84 to
     88 ms: 77.6 vs 76.8 t/s), `OMP_WAIT_POLICY=ACTIVE` (within the noise), a C++ version of the Gated DeltaNet's
-    decoding step (vLLM's `fused_sigmoid_gating_delta_rule_update_cpu` already takes 0.19-0.21 ms per layer). The
+    decoding step alone (vLLM's `fused_sigmoid_gating_delta_rule_update_cpu` takes 0.19-0.21 ms per layer; it paid
+    only as part of the whole-layer ops above). The
     experts' products of decoding are ~2.5 times slower per expert in the server than in a benchmark also without
     the read-ahead, and not from TLB misses (perf: the walks are mostly in Python and libtorch), but from the SSD's
     reads (above). Also not worth it (2026-12-08): fewer experts read ahead (4: 74 % of them used instead of 63 %,
