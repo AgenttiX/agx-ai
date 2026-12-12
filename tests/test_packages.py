@@ -57,3 +57,30 @@ def test_nvidia_profiling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     assert "ask the user" in info.nvidia_profiling_advice(1, "claude-code")[0]
     monkeypatch.setattr(info, "NVIDIA_PARAMS", tmp_path / "missing")
     assert info.nvidia_profiling_admin_only() is None
+
+
+def test_installed_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    out = ("ii \tnsight-compute-2026.2.1\t2026.2.1.5-1\nrc \tnsight-compute-2025.1.0\t2025.1.0.1-1\n"
+           "ii \tnsight-compute-2025.4.1\t2025.4.1.3-1\n")
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess([], 0, stdout=out)
+
+    monkeypatch.setattr(packages.subprocess, "run", fake_run)
+    assert packages.installed_versions("nsight-compute-*") == [
+        ("nsight-compute-2025.4.1", "2025.4.1.3-1"), ("nsight-compute-2026.2.1", "2026.2.1.5-1")]
+    assert packages.is_installed("nsight-compute-*")
+    out = "un \tgdb\t\n"
+    assert packages.installed_versions("gdb") == []
+    assert not packages.is_installed("gdb")
+
+
+def test_check_packages(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(packages, "has_dpkg", lambda: True)
+    monkeypatch.setattr(packages, "has_nvidia_gpu", lambda: True)
+    monkeypatch.setattr(packages, "installed_versions",
+                        lambda p: [] if p in ("gdb", "cuda-sanitizer-*") else [(p.rstrip("*") + "1", "1.0")])
+    installed, missing = packages.check_packages()
+    assert missing == ["gdb", "cuda-sanitizer-*"]
+    assert "bpftrace1 1.0" in installed
+    assert "nsight-compute-1 1.0" in installed

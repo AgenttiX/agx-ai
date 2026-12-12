@@ -1,6 +1,7 @@
 """Check whether the apt packages of the profiling and debugging tools are installed.
 
-``uv run agx-ai info`` prints the missing ones with the command to install them. Only Debian-based systems (with
+``uv run agx-ai info`` prints the installed ones with their versions (so that e.g. AI agents know which tools are
+available) and the missing ones with the command to install them. Only Debian-based systems (with
 ``dpkg-query``) are checked; elsewhere nothing is reported as missing.
 """
 
@@ -26,17 +27,28 @@ def has_nvidia_gpu() -> bool:
     return shutil.which("nvidia-smi") is not None or Path("/proc/driver/nvidia").is_dir()
 
 
-def is_installed(pattern: str) -> bool:
-    """Whether a package (or any package matching a pattern such as ``nsight-compute-*``) is installed."""
+def installed_versions(pattern: str) -> list[tuple[str, str]]:
+    """The installed packages matching a name or a pattern such as ``nsight-compute-*``, as (name, version) pairs."""
     try:
         out = subprocess.run(
-            ["dpkg-query", "-W", "-f", "${db:Status-Abbrev}\\n", pattern],
+            ["dpkg-query", "-W", "-f", "${db:Status-Abbrev}\\t${Package}\\t${Version}\\n", pattern],
             check=False, capture_output=True, text=True, timeout=30,
         ).stdout
     except (OSError, subprocess.SubprocessError):
-        return False
-    # "ii" is installed. Others are e.g. "un" (not installed) and "rc" (removed, configuration left).
-    return any(line.startswith("ii") for line in out.splitlines())
+        return []
+    found = []
+    for line in out.splitlines():
+        status, _, rest = line.partition("\t")
+        name, _, version = rest.partition("\t")
+        # "ii" is installed. Others are e.g. "un" (not installed) and "rc" (removed, configuration left).
+        if status.startswith("ii") and name:
+            found.append((name, version))
+    return sorted(found, key=lambda nv: _version_key(nv[0]))
+
+
+def is_installed(pattern: str) -> bool:
+    """Whether a package (or any package matching a pattern such as ``nsight-compute-*``) is installed."""
+    return bool(installed_versions(pattern))
 
 
 def _version_key(name: str) -> tuple[int, ...]:
@@ -69,13 +81,29 @@ def required_packages(nvidia: bool | None = None) -> tuple[str, ...]:
     return PACKAGES + (NVIDIA_PACKAGES if nvidia else ())
 
 
-def missing_packages() -> list[str]:
-    """The required packages (or patterns) that are not installed, or an empty list if they cannot be checked."""
+def check_packages() -> tuple[list[str], list[str]]:
+    """The installed required packages ("name version") and the missing ones (names or patterns).
+
+    Both are empty if the packages cannot be checked. A pattern such as ``nsight-compute-*`` lists every installed
+    version.
+    """
     if not has_dpkg():
         # TODO: on Windows, check the corresponding tools (e.g. Nsight Compute and Compute Sanitizer of the CUDA
         # Toolkit) if they are needed there.
-        return []
-    return [pattern for pattern in required_packages() if not is_installed(pattern)]
+        return [], []
+    installed, missing = [], []
+    for pattern in required_packages():
+        found = installed_versions(pattern)
+        if found:
+            installed.extend(f"{name} {version}" for name, version in found)
+        else:
+            missing.append(pattern)
+    return installed, missing
+
+
+def missing_packages() -> list[str]:
+    """The required packages (or patterns) that are not installed, or an empty list if they cannot be checked."""
+    return check_packages()[1]
 
 
 def package_advice(missing: list[str], agent: str | None) -> list[str]:

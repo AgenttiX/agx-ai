@@ -262,8 +262,10 @@ def collect(default_config: str | None) -> list[tuple[str, str]]:
 def print_info(default_config: str | None) -> None:
     """Print the information and the advice on profiling."""
     rows = collect(default_config)
-    missing = packages.missing_packages() if packages.has_dpkg() else None
-    if missing is not None:
+    missing = None
+    if packages.has_dpkg():
+        installed, missing = packages.check_packages()
+        rows.append(("Installed packages", ", ".join(installed) or "none"))
         rows.append(("Missing packages", ", ".join(missing) or "none"))
     width = max(len(label) for label, _ in rows) + 1
     for label, value in rows:
