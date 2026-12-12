@@ -64,33 +64,45 @@ def random_weights(n: int, k: int, sets: int) -> list[tuple[torch.Tensor, torch.
 
 
 def check_silu_mul() -> None:
-    """The MoE GEMM with the fused SiLU against the GEMM and silu_and_mul (Qwen4-35B-A3B's expert shapes)."""
-    experts, n, k, top_k = 256, 1024, 2048, 8
+    """The MoE GEMM with the fused SiLU against the GEMM and silu_and_mul (Qwen4-35B-A3B's expert shapes).
+
+    Also for one group of experts of the prefill with the experts in pageable host memory (dp4a_moe's
+    _apply_pageable_gpu): the group's weights only, the other experts' slots mapped past e_hi, which the GEMM skips.
+    """
+    experts, n, k, top_k, group = 256, 1024, 2048, 8, 64
     for m in (600, 3264):
         x = (torch.randn(m, k, device="cuda") * 0.5).half()
         wq = torch.randint(-(2**31), 2**31 - 1, (experts, n, k // 8), dtype=torch.int32, device="cuda")
         wd = (torch.rand(experts, n, k // 32, device="cuda") * 0.01 + 0.002).half()
         ids = torch.randn(m, experts, device="cuda").topk(top_k, dim=-1).indices.to(torch.int32)
-        block = moe_block_size(m, top_k, experts)
-        sorted_ids, expert_ids, num_post = moe_align_block_size(ids, block, experts, None)
-        full = torch.empty(m * top_k, n, dtype=torch.half, device="cuda")
-        ref = torch.empty(m * top_k, n // 2, dtype=torch.half, device="cuda")
-        out = torch.empty_like(ref)
+        for e_hi in (-1, group):
+            if e_hi < 0:
+                w, s, i, block = wq, wd, ids, moe_block_size(m, top_k, experts)
+                sorted_ids, expert_ids, num_post = moe_align_block_size(i, block, experts, None)
+            else:
+                w, s, i = wq[:e_hi], wd[:e_hi], torch.where(ids < e_hi, ids, e_hi)
+                block = max(64, moe_block_size(m, top_k, e_hi))
+                sorted_ids, expert_ids, num_post = moe_align_block_size(i, block, e_hi + 1, None)
+            # Zeros: the skipped slots stay 0 in both (silu(0) * 0).
+            full = torch.zeros(m * top_k, n, dtype=torch.half, device="cuda")
+            ref = torch.zeros(m * top_k, n // 2, dtype=torch.half, device="cuda")
+            out = torch.zeros_like(ref)
 
-        def old() -> None:
-            dp4a_w4a8_moe(x, wq, wd, full, sorted_ids, expert_ids, num_post, None, top_k, block)
-            torch.ops._C.silu_and_mul(ref, full)  # noqa: SLF001 - vLLM's activation op
+            def old() -> None:
+                dp4a_w4a8_moe(x, w, s, full, sorted_ids, expert_ids, num_post, None, top_k, block, 0, e_hi)
+                torch.ops._C.silu_and_mul(ref, full)  # noqa: SLF001 - vLLM's activation op
 
-        def new() -> None:
-            dp4a_w4a8_moe(x, wq, wd, out, sorted_ids, expert_ids, num_post, None, top_k, block, 0, -1, True)
+            def new() -> None:
+                dp4a_w4a8_moe(x, w, s, out, sorted_ids, expert_ids, num_post, None, top_k, block, 0, e_hi, True)
 
-        old()
-        new()
-        torch.cuda.synchronize()
-        differ = int((out.view(torch.int16) != ref.view(torch.int16)).sum())
-        print(f"silu_mul M={m}: {differ} of {out.numel()} values differ "
-              f"(max {float((out.float() - ref.float()).abs().max()):.3g}); "
-              f"{graph_us(old, 1, 3) / 1000:.2f} -> {graph_us(new, 1, 3) / 1000:.2f} ms")
+            old()
+            new()
+            torch.cuda.synchronize()
+            differ = int((out.view(torch.int16) != ref.view(torch.int16)).sum())
+            what = "all experts" if e_hi < 0 else f"a group of {e_hi} experts"
+            print(f"silu_mul M={m}, {what}: {differ} of {out.numel()} values differ "
+                  f"(max {float((out.float() - ref.float()).abs().max()):.3g}); "
+                  f"{graph_us(old, 1, 3) / 1000:.2f} -> {graph_us(new, 1, 3) / 1000:.2f} ms")
 
 
 def check_hc() -> None:

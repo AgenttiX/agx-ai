@@ -8,3 +8,11 @@
 - Qwen4-35B-A3B with MTP: not tried on this GPU.
 - The full comparison of v0.35.0 (`--repeat 2`, two depths, retrieval at 32k) for new numbers in the summary table: only
   the quick comparison was run ([README.md](README.md#vllm-v0350-2026-12-12)).
+- The crash of Qwen4-35B-A3B at a 107-token prefill (`CUDA error: unknown error` at the copy of
+  `w4a8_moe_cpu_split_wait`, once in seven runs of the 200-prompt sweep with the image of bb3b4ba;
+  [README.md](README.md#the-image-of-bb3b4ba-2026-12-12-the-t480s-decode-kernels)): if it recurs, run with
+  `CUDA_LAUNCH_BLOCKING=1` or compute-sanitizer and check the CPU/GPU split of `_apply_split` (the staged GEMM of the
+  pinned experts while the CPU computes the others).
+- Why the image of fe11358 (and v0.34.0 of the same day) prefilled the benchmark's 32k-token code context 1.8 times as
+  slowly after its chat requests, but not on a fresh server: if it comes back, compare the state of the CPU/GPU split
+  and the PLE row cache after the chats.

@@ -1379,7 +1379,11 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     in pageable RAM; decode computes them on the CPU like the pinned ones, and prefill copies them to the GPU in groups
     of 32 experts. A pageable copy blocks the host thread, but the GEMMs it queued before keep the GPU busy, so a side
     stream copies the next group meanwhile (2026-12-08): half of the pageable copies (1.0 of 2.0 s in a 4352-token
-    prefill) ran under the GEMMs, ~4 % of the prefill, within the benchmarks' variation.
+    prefill) ran under the GEMMs, ~4 % of the prefill, within the benchmarks' variation. The pageable groups use the
+    fused `silu(gate) * up` of the GEMM's epilogue too (2026-12-12): `workspace_shapes` sizes the MoE workspace for the
+    fused path, so every path that takes the same batches must use it (without it, the first prefill chunk of the
+    pageable layers failed an assertion of `_resize_cache`); a group of 64 experts at 3264 tokens 8.0 instead of 9.0 ms,
+    within 1 ULP of the separate activation on Turing.
   - **Quantize what runs as a plain FP16 GEMM on a GPU without tensor cores**: the hyper-connection projections in
     BF16 took ~12 % of a prefill through cuBLAS (0.4 TFLOPS); in int4 on the dp4a kernel, prompts 1.25 times as fast,
     chat 14.5 instead of 11.2-13.6 t/s and 570 MiB less VRAM, which went to the KV cache (106496 instead of 32768

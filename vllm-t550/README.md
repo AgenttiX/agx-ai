@@ -11,7 +11,9 @@ Turing TU117) under Docker Desktop with WSL 2 on Windows: [`docker-compose.yml`]
 [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) or
 [`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml) (MoE experts in RAM), selected with its volume
 line. The image is
-[`../vllm`](../vllm/README.md)'s (vLLM v0.35.0 since 2026-12-12, [below](#vllm-v0350-2026-12-12)), whose `v0.35.patch` and
+[`../vllm`](../vllm/README.md)'s (vLLM v0.35.0 since 2026-12-12, [below](#vllm-v0350-2026-12-12); with the T480's
+decode kernels of bb3b4ba and a fix of the same evening for the experts in pageable RAM,
+[below](#the-image-of-bb3b4ba-2026-12-12-the-t480s-decode-kernels)), whose `v0.35.patch` and
 `v0.35-offload.patch` have the Turing, Gemma 4 and Qwen4 changes these need, including
 [CUDA-core kernels](#cuda-core-kernels-2026-11-27) for the int4 linear layers and the attention, written for this GPU.
 The benchmark results of this computer are saved with the hostname `t550`.
@@ -299,6 +301,69 @@ of `v0.35.patch` changes nothing measurable here (with the experts on the CPU, i
 cache holds 108414 tokens with both. Prompts of every length from 1 to 200 tokens gave sensible continuations with
 both (12 of the 200 greedy 8-token answers differ). The memory is the same: the VRAM within 15 MiB, the least available
 RAM on average 0.1-0.2 GiB lower with v0.35.0.
+
+### The image of bb3b4ba (2026-12-12): the T480's decode kernels
+
+The v0.35 image built from `bb3b4ba` has the T480's Qwen4 changes of the same day
+([`../vllm-t480`](../vllm-t480/README.md#decode-kernels-2026-12-12)): the int4 GEMV for rows of K <= 512, the
+hyper-connection mix in one kernel (`VLLM_HC_UP_MIX`), and the MoE's `silu(gate) * up` in the epilogue of its GEMM
+(`VLLM_DP4A_MOE_SILU_MUL`), all on by default. The T550 needs no configuration change: its RoPE table stays on the GPU
+and its KV cache is not in RAM.
+
+**A fix for the experts in pageable RAM.** That image failed at Qwen4's first prefill chunk here
+(`AssertionError: (17408, 1024) (17825792) <= torch.Size([2176, 4096])`): `workspace_shapes` sizes the MoE workspace for
+the fused activation, but the prefill of the 9 layers whose experts are in pageable RAM (`_apply_pageable_gpu`, which
+the T480 does not use) still wrote the gate and up outputs to it. [`dp4a_moe.py`](../agx_ai/vllm/patches/dp4a_moe.py) now
+fuses the activation there too, under the same condition. `check_dp4a_kernels.py silu_mul` checks the fused GEMM also
+for one group of experts with `e_hi`: on Turing, 0-45 of 2.5-13.4 million values differ from the separate activation,
+by 1 ULP (0.000244), and a group of 64 experts at 3264 tokens takes 8.0 instead of 9.0 ms.
+
+The same short tests as above, with the fixed image (two runs each):
+
+| | v0.35.0 (fe11358), above | bb3b4ba with the fix |
+|---|---|---|
+| **Gemma 4 E4B:** chat | 52.0 / 53.9 t/s | 54.6 / 55.5 t/s |
+| 32k-token prompt; after it | 559 / 568; 34.9 / 36.2 t/s | 550 / 540; 36.4 / 37.0 t/s |
+| edits; image | 82.3 / 82.9 t/s; 1419 / 1672 ms | 77.5 / 79.2 t/s; 1438 / 1432 ms |
+| retrieval at 9.4k tokens | 43/44 | 43/44 (mean KLD 0.00036 against v0.35.0) |
+| **Gemma 4 E2B:** chat | 76.4 / 73.0 t/s | 72.3 / 72.3 t/s |
+| 32k-token prompt; after it | 1605 / 1514; 49.3 / 55.1 t/s | 1574 / 1456; 58.3 / 56.3 t/s |
+| edits; image | 90.6 / 104.4 t/s; 1044 / 1131 ms | 105.1 / 108.4 t/s; 989 / 1190 ms |
+| retrieval at 9.4k tokens | 38/44 | 38/44, all log-probabilities identical |
+| **Gemma 4 26B-A4B:** chat | 12.2 / 14.2 / 14.3 t/s | 15.3 / 15.9 t/s |
+| 32k-token prompt; after it | 280 / 263 / 281; 12.0 / 14.0 / 13.4 t/s | 259 / 256; 14.2 / 14.9 t/s |
+| image | 10.4 (compiling) / 6.0 / 5.2 s | 7.0 / 5.0 s |
+| retrieval at 9.4k tokens | 35/44 | 36/44 (mean KLD 0.0049 against v0.35.0, 4 top-token flips) |
+| **Qwen4-35B-A3B:** KV cache, peak VRAM | 108414 tokens, 3687-3689 MiB | 108414 tokens, 3775 MiB while loading, 3827 MiB |
+| retrieval at 9.4k tokens | 41/44 | 40/44 (mean KLD 0.021 against v0.35.0, noise floor 0.035-0.042) |
+
+The Gemma models run as before. The 26B-A4B's prefill takes the fused activation (its experts' GEMMs are the same
+dp4a MoE), which changes some roundings: a mean KLD of 0.0049 instead of 0.0015 between v0.34.0 and v0.35.0, at a
+better retrieval score.
+
+**Qwen4 in one session, alternating** (`bench_http.py --tests chat depth`, after a warm-up run of each image, each on
+a compile cache of its own; fe11358 / fixed bb3b4ba):
+
+| | fe11358 | bb3b4ba with the fix |
+|---|---|---|
+| chat | 15.9 / 16.8 t/s | 16.4 / 16.6 t/s (15.5 in the run with the quality test, 82-86 °C) |
+| 32k-token prompt (code) | 157 / 152 t/s | 267 / 262 t/s |
+| after it | 12.9 / 12.9 t/s | 15.8 / 16.6 t/s |
+| `VLLM_DP4A_MOE_SILU_MUL=0` / `VLLM_HC_UP_MIX=0` | | chat 16.6 / 15.6, prompt 258 / 262, after it 15.3 / 16.3 t/s |
+
+The fused hyper-connection mix makes the chat ~6 % faster and the fused activation the prompts ~3 %, as on the T480.
+The gap at 32k tokens is not in the kernels: on a fresh server, both images prefill the benchmark's 32k-token request
+in 113 s (283 t/s) and generate its 256 tokens in ~16 s, and so do random words of 32k tokens (113.3 vs. 111.2 s) and
+9-10k-token prompts of code or words (35 s, the same kernels in the same times in a torch profile). Only after the
+benchmark's six chat requests did the old image take 1.8 times as long for it, in all three runs of the evening, as the
+morning's v0.34.0 and v0.35.0 also did (138-149 t/s above); not swap (127 MiB, constant) nor the prefix cache (0 %). The
+cause was not found; the record of 2026-12-09 (282-286 t/s at 16k-32k) had no such slowdown, and neither has bb3b4ba.
+
+**One crash in seven runs.** The first run of the fixed image (an empty compile cache for the new kernels) failed at
+the 107th of the 200 sweep prompts: `CUDA error: unknown error` at the copy of `w4a8_moe_cpu_split_wait`, in the
+CPU/GPU split of a 107-token prefill, which killed the engine (no driver reset in the Windows event log). It did not
+recur in six more sweeps of 1-200 tokens with that image (one with `CUDA_LAUNCH_BLOCKING=1`, one on a fresh compile
+cache), nor in two with the image of fe11358 ([TODO.md](TODO.md)).
 
 ## Qwen4-35B-A3B (2026-12-06)
 

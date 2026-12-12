@@ -287,7 +287,9 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
             ]
         bufs = self._pageable_bufs[key]
         block_size = max(64, moe_block_size(M, top_k, G))  # the GEMM, which skips the experts from e_hi on
-        cache1 = _resize_cache(workspace2, (M * top_k, N))
+        # As in apply: with the activation in the GEMM's epilogue, workspace_shapes has no room for cache1.
+        silu_mul = _silu_mul_gemm(M, top_k, E, N, activation)
+        cache1 = None if silu_mul else _resize_cache(workspace2, (M * top_k, N))
         cache2 = _resize_cache(workspace13, (M * top_k, self.adjust_N_for_activation(N, activation)))
         acc = torch.zeros((M, K), dtype=torch.float32, device=dev)
         tw = topk_weights.reshape(-1).float().contiguous()
@@ -317,9 +319,13 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
             ids = topk_ids - lo
             ids = torch.where((ids >= 0) & (ids < n), ids, G)
             sorted_ids, expert_ids, num_post = moe_align_block_size(ids, block_size, G + 1, None)
-            dp4a_w4a8_moe(hidden_states, b[0], b[1], cache1, sorted_ids, expert_ids, num_post, None, top_k,
-                          block_size, 0, n)
-            self.activation(activation, cache2, cache1)
+            if cache1 is None:
+                dp4a_w4a8_moe(hidden_states, b[0], b[1], cache2, sorted_ids, expert_ids, num_post, None, top_k,
+                              block_size, 0, n, True)
+            else:
+                dp4a_w4a8_moe(hidden_states, b[0], b[1], cache1, sorted_ids, expert_ids, num_post, None, top_k,
+                              block_size, 0, n)
+                self.activation(activation, cache2, cache1)
             dp4a_w4a8_moe(cache2, b[2], b[3], acc, sorted_ids, expert_ids, num_post, tw, 1, block_size, top_k, n)
             if lo + G < E:
                 ev = torch.cuda.Event()
