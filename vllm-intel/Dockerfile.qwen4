@@ -15,7 +15,14 @@
 # ../.github/workflows/deploy-docker-vllm-intel-qwen4.yml; local build:
 #   docker build -t ghcr.io/agenttix/agx-ai/vllm-intel:qwen4 -f vllm-intel/Dockerfile.qwen4 .
 # The nightly of 2026-12-10 (vLLM 0.35.0rc1.dev714+ga7969e711, PyTorch 2.15.0+xpu, Python 3.14), pinned by digest.
+
+# py-spy (a static binary) for seeing what the Python processes do,
+# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
+FROM docker.io/library/python:3.13-slim AS py-spy
+RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
+
 FROM vllm/vllm-openai-xpu:nightly-a7969e711d0c399ab6e652d833873969d54ad5e4@sha256:c5a828bfda2dd6539e5b72fcfaf940b0a5d18db0ea52aeb50274e84fe32a927a
+COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
 ARG VLLM=/opt/venv/lib/python3.14/site-packages/vllm
 COPY vllm-intel/vllm-intel-qwen4.patch /tmp/

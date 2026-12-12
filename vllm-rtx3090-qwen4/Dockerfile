@@ -17,7 +17,14 @@
 # ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml. The build context is the root of the repository
 # (Dockerfile.dockerignore), as cpu_vision.py is in agx_ai/vllm/hyperqwen; locally, from there:
 #   docker build -f vllm-rtx3090-qwen4/Dockerfile -t <the image> .
+
+# py-spy (a static binary) for seeing what the Python processes do,
+# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
+FROM docker.io/library/python:3.13-slim AS py-spy
+RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
+
 FROM vllm/vllm-openai:nightly-b94097132064dde40977bb3fd8d4dc211c30f623@sha256:61491ab159c9dfb39994afc38e6994804bd849a2def3430406f630ba375559dc
+COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
 COPY vllm-rtx3090-qwen4/qwen4.patch /tmp/qwen4.patch
 COPY agx_ai/vllm/hyperqwen/cpu_vision.py vllm-rtx3090-qwen4/draft_vocab.txt \

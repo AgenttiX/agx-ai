@@ -77,10 +77,16 @@ FROM build-deps AS build
 RUN python3 -m build --wheel --no-isolation --outdir /dist . \
     && ls -l /dist/vllm-*.whl
 
+# py-spy (a static binary) for seeing what the Python processes do,
+# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
+FROM docker.io/library/python:3.13-slim AS py-spy
+RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
+
 # ---------------------------------------------------------------------------------------------------------------------
 # The devel image, as the kernels of the generic image's patches (dp4a, CUDA-core attention) are compiled with nvcc on
 # first use.
 FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04
+COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cu126
 

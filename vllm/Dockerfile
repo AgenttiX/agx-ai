@@ -26,7 +26,14 @@
 #   docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.35 --build-arg VERSION=v0.35.0-x86_64 \
 #       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 --build-arg PATCH="v0.35.patch v0.35-offload.patch" .
 ARG VERSION=v0.34.0
+
+# py-spy (a static binary) for seeing what the Python processes do,
+# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
+FROM docker.io/library/python:3.13-slim AS py-spy
+RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
+
 FROM vllm/vllm-openai:${VERSION}
+COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 ARG PYTHON=3.12
 ARG CUDA=13-0
 # The patches of this directory to apply, in this order (several are separated by spaces).

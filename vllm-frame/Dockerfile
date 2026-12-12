@@ -50,7 +50,13 @@ RUN PATH=/opt/venv/bin:$PATH sh /src/vulkan_gemm/build.sh /opt/_C_frame_vk.abi3.
 COPY vllm-frame/qwen4/qwen4_ops.cpp vllm-frame/qwen4/decode_step.h vllm-frame/qwen4/build.sh /src/qwen4/
 RUN PATH=/opt/venv/bin:$PATH sh /src/qwen4/build.sh /opt/_C_frame_qwen4.abi3.so
 
+# py-spy (a static binary) for seeing what the Python processes do,
+# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
+FROM docker.io/library/python:3.13-slim AS py-spy
+RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
+
 FROM docker.io/vllm/vllm-openai-cpu:${VLLM_VERSION}
+COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 ARG VLLM_VERSION
 ARG MESA_COMMIT
 

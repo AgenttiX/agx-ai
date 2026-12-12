@@ -8,7 +8,14 @@
 # routed experts of some layers in pinned RAM, read over PCIe (inkling2_cpu_expert_layers).
 # Other GPUs take the same paths as upstream. ../vllm/v0.35.patch is not applied: its fixes are for Qwen3.5/3.8, Gemma 4,
 # Triton attention and CPU KV offloading, none of which Inkling 2 uses (it has its own attention).
+
+# py-spy (a static binary) for seeing what the Python processes do,
+# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
+FROM docker.io/library/python:3.13-slim AS py-spy
+RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
+
 FROM vllm/vllm-openai:v0.35.0
+COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
 COPY inkling-sm86.patch inkling-cpu-vision.patch inkling-int8-cpu-experts.patch /tmp/
 # The package directory is looked up, as the Python version changes between releases. find_spec does not import vllm.

@@ -5,7 +5,14 @@
 # int4_per_token_head KV cache (pthfa-int4/), for twice the context: PTH_KV_DTYPE=int4_per_token_head (with PTH_FA=1)
 # selects it in the launcher; unset, the KV cache stays int8_per_token_head. See README.md.
 # The build context is the root of the repository (Dockerfile.dockerignore), as cpu_vision.py is in agx_ai/vllm/hyperqwen.
+
+# py-spy (a static binary) for seeing what the Python processes do,
+# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
+FROM docker.io/library/python:3.13-slim AS py-spy
+RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
+
 FROM ghcr.io/syv-ai/hyperqwen@sha256:fb08c1dace236a9256264a8980600474a166dde0423e3fb4e7eefbcc3e6475ff
+COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
 COPY agx_ai/vllm/hyperqwen/cpu_vision.py /app/venv/lib/python3.12/site-packages/vllm/model_executor/models/qwen3_vl_cpu_vision.py
 COPY vllm-rtx3090-hyperqwen/hyperqwen-vision.patch /tmp/

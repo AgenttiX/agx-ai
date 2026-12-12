@@ -10,7 +10,14 @@
 # The build context is the root of the repository (Dockerfile.dockerignore).
 # Built by ../.github/workflows/deploy-docker-vllm-intel.yml; local build:
 #   docker build -t ghcr.io/agenttix/agx-ai/vllm-intel:latest -f vllm-intel/Dockerfile .
+
+# py-spy (a static binary) for seeing what the Python processes do,
+# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
+FROM docker.io/library/python:3.13-slim AS py-spy
+RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
+
 FROM vllm/vllm-openai-xpu:v0.35.0
+COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
 ARG VLLM=/opt/venv/lib/python3.14/site-packages/vllm
 ARG SRC=agx_ai/vllm/patches

@@ -13,7 +13,14 @@
 #   drafter.
 # The build context is the root of the repository (Dockerfile.dockerignore), as the Python modules are in
 # agx_ai/vllm/flash_next.
+
+# py-spy (a static binary) for seeing what the Python processes do,
+# e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`. The version is the same as in uv.lock.
+FROM docker.io/library/python:3.13-slim AS py-spy
+RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
+
 FROM ghcr.io/dominikbucko/qwen38-flash-next-3090@sha256:7f176605b59c462af21b1b62fd854f9f3cca96e3d11a295581297483d45490a3
+COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
 ARG VLLM=/usr/local/lib/python3.12/dist-packages/vllm
 ARG SRC=agx_ai/vllm/flash_next
