@@ -88,3 +88,18 @@ def test_info_command(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.Mo
         assert label in out
     assert (hostname.repo_hostname() or "censored") in out
     assert info.PERF_COMMAND in out
+
+
+def test_ram_modules() -> None:
+    assert info.ram_modules({}) is None
+    props = {
+        "MEMORY_DEVICE_0_SIZE": str(16 * 1024**3), "MEMORY_DEVICE_0_TYPE": "DDR4",
+        "MEMORY_DEVICE_0_SPEED_MTS": "3200", "MEMORY_DEVICE_0_CONFIGURED_SPEED_MTS": "2666",
+        "MEMORY_DEVICE_1_SIZE": str(16 * 1024**3), "MEMORY_DEVICE_1_TYPE": "DDR4",
+        "MEMORY_DEVICE_1_SPEED_MTS": "3200", "MEMORY_DEVICE_1_CONFIGURED_SPEED_MTS": "2666",
+        "MEMORY_DEVICE_2_SIZE": str(32 * 1024**3), "MEMORY_DEVICE_2_TYPE": "DDR5",
+        "MEMORY_DEVICE_2_SPEED_MTS": "5600",
+        # An empty slot
+        "MEMORY_DEVICE_3_SIZE": "0",
+    }
+    assert info.ram_modules(props) == "1 x 32 GiB DDR5, 5600 MT/s; 2 x 16 GiB DDR4, 2666 MT/s (rated 3200 MT/s)"

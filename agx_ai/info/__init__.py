@@ -1,17 +1,20 @@
 """Information about this computer, printed by ``uv run agx-ai info``.
 
 This includes the hostname to be used in this repository (see :mod:`agx_ai.info.hostname`), the default
-configuration of ``agx-ai start``, the OS and the kernel, and whether the kernel allows profiling
-(``kernel.perf_event_paranoid``, on Linux).
+configuration of ``agx-ai start``, the OS and the kernel, the CPU, the RAM with its type and speed, and whether the
+kernel allows profiling (``kernel.perf_event_paranoid``, on Linux).
 
 Works on Linux and Windows. The Windows code paths have not been tested yet (see the TODO comments).
 """
 
+from collections import Counter
 import ctypes
 import os
 from pathlib import Path
 import platform
+import re
 import socket
+import subprocess
 import sys
 
 from agx_ai.info.hostname import repo_hostname
@@ -104,6 +107,71 @@ def _windows_ram_gib() -> float | None:
     return status.ullTotalPhys / 1024**3
 
 
+def memory_device_properties() -> dict[str, str]:
+    """The udev properties of the memory modules (``MEMORY_DEVICE_*``), or an empty dict if not available.
+
+    systemd's udev reads the SMBIOS tables at boot (``dmi_memory_id``) and stores the memory modules in its database,
+    which any user can read, whereas ``dmidecode`` and ``/sys/firmware/dmi/entries`` need root.
+    """
+    try:
+        out = subprocess.run(
+            ["udevadm", "info", "--query=property", "/sys/devices/virtual/dmi/id"],
+            check=True, capture_output=True, text=True, timeout=10,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    props = {}
+    for line in out.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.startswith("MEMORY_DEVICE_"):
+            props[key] = value
+    return props
+
+
+def ram_modules(props: dict[str, str]) -> str | None:
+    """A summary of the installed memory modules, e.g. "8 x 16 GiB DDR4, 2666 MT/s", or None if unknown.
+
+    Modules of the same size, type and speed are grouped. If the configured speed differs from the rated speed of the
+    module (e.g. XMP/EXPO not enabled), the rated speed is shown as well. Serial numbers are left out, as the output may
+    end up in this public repository.
+    """
+    modules: Counter[tuple[int, str, str, str]] = Counter()
+    for key, size in props.items():
+        match = re.fullmatch(r"MEMORY_DEVICE_(\d+)_SIZE", key)
+        if not match or not size.isdigit() or int(size) == 0:
+            continue
+        prefix = f"MEMORY_DEVICE_{match[1]}_"
+        mem_type = props.get(prefix + "TYPE", "")
+        configured = props.get(prefix + "CONFIGURED_SPEED_MTS", "")
+        rated = props.get(prefix + "SPEED_MTS", "")
+        modules[int(size), mem_type, configured, rated] += 1
+    if not modules:
+        return None
+    groups = []
+    for (size, mem_type, configured, rated), count in sorted(modules.items(), reverse=True):
+        text = f"{count} x {size / 1024**3:g} GiB"
+        if mem_type:
+            text += f" {mem_type}"
+        speed = configured or rated
+        if speed:
+            text += f", {speed} MT/s"
+            if rated and configured and rated != configured:
+                text += f" (rated {rated} MT/s)"
+        groups.append(text)
+    return "; ".join(groups)
+
+
+def ram_modules_info() -> str | None:
+    """A summary of the installed memory modules of this computer, or None if unknown."""
+    if sys.platform == "win32":
+        # TODO: implement on Windows. Win32_PhysicalMemory can be read without admin rights, e.g. with
+        # powershell -NoProfile -Command "Get-CimInstance Win32_PhysicalMemory |
+        #   Select-Object Capacity, SMBIOSMemoryType, Speed, ConfiguredClockSpeed | ConvertTo-Json"
+        # (SMBIOSMemoryType: 26 = DDR4, 34 = DDR5, 30 = LPDDR4, 35 = LPDDR5; the speeds are in MT/s.)
+        return None
+    return ram_modules(memory_device_properties())
+
+
 def perf_event_paranoid() -> int | None:
     """The value of ``kernel.perf_event_paranoid``, or None if not on Linux or not readable.
 
@@ -145,6 +213,7 @@ def collect(default_config: str | None) -> list[tuple[str, str]]:
         ("CPU", cpu_model() or "unknown"),
         ("CPU threads", str(os.cpu_count() or "unknown")),
         ("RAM", f"{ram:.1f} GiB" if ram is not None else "unknown"),
+        ("RAM modules", ram_modules_info() or "unknown"),
     ]
     if paranoid is not None:
         rows.append(("perf_event_paranoid", str(paranoid)))
