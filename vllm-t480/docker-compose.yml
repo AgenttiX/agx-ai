@@ -52,21 +52,24 @@ services:
       # default 1). Ignored by the other models.
       VLLM_SPARSE_INDEXER_MAX_LOGITS_MB: "16"
       # Qwen4-35B-A3B with the KV cache in RAM: the prefill copies up to this many MiB of KV pages per QSA layer to the
-      # GPU (~65k tokens, the older pages read from RAM). With the chunks of 2176 tokens, 64 fits only since the PLE and indexer
-      # projections are int4 (README.md#vram-for-larger-copies-of-the-kv-pages-2026-12-11); before, it left ~10 MiB of VRAM,
-      # and 32 made a 129.5k-token prompt 8 % slower.
-      VLLM_QSA_STAGE_MAX_MB: "64"
+      # GPU (~49k tokens, the older pages read from RAM). 48 since 2026-12-12: with the 3264-token chunks and the RoPE
+      # table and convolution states on the GPU, 64 ran out of memory at ~60k tokens of a 129.5k-token prompt; with 48 it
+      # peaked at 1977 MiB, at 104 t/s (README.md#decode-kernels-2026-12-12). With 2176-token chunks: 32 made a
+      # 129.5k-token prompt 8 % slower than 64.
+      VLLM_QSA_STAGE_MAX_MB: "48"
       # Qwen4-35B-A3B: a thread reads each step's rows of the n-gram table (41 GB on the SSD) with direct I/O while the GPU
       # computes the first layers: chat 13.0-13.1 instead of 12.5 t/s, prompts unchanged
       # (README.md#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11). Ignored by the other models.
       VLLM_PLE_DIRECT_IO: "1"
-      # Qwen4-35B-A3B: VRAM for the prefill chunks of 3264 tokens (README.md#3264-token-prefill-chunks-2026-12-12): the
-      # RoPE table (16 MiB for 131072 positions) in pinned RAM, read over PCIe, and a cuBLAS workspace of 128 KiB per
-      # stream instead of 8 MiB (PyTorch's default below Ampere), each in its own memory segment (the main stream and
-      # the side streams of the shared experts and the Gated DeltaNet's in_proj_ba): the idle GPU 1615 instead of
-      # 1657 MiB, decode as fast (the FP16 GEMMs that use cuBLAS are the routers and small projections).
-      VLLM_ROPE_CACHE_IN_RAM: "1"
+      # Qwen4-35B-A3B: VRAM for the prefill chunks of 3264 tokens (README.md#3264-token-prefill-chunks-2026-12-12): a
+      # cuBLAS workspace of 128 KiB per stream instead of 8 MiB (PyTorch's default below Ampere), each in its own memory
+      # segment (the main stream and the side streams of the shared experts and the Gated DeltaNet's in_proj_ba): the
+      # idle GPU 1615 instead of 1657 MiB, decode as fast. (VLLM_ROPE_CACHE_IN_RAM=1 saves 16 MiB more, but its kernel
+      # reads the table over PCIe: 0.85 ms per decode step, README.md#decode-kernels-2026-12-12.)
       CUBLAS_WORKSPACE_CONFIG: ":16:8"
+      # Not VLLM_CUDA_CORE_LINEAR=qwen4_exp_text (the routers on the CUDA-core GEMV of ../vllm-t550 instead of cuBLAS's,
+      # 45 us per router in decode): ~1 % of decode, but a mean KLD of 0.0186 instead of 0.0126, at the noise floor's
+      # edge, as its sums change some expert choices (README.md#decode-kernels-2026-12-12).
       # The two kernels are compiled on the first start and kept in the cache volume.
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
       # For layers that the dp4a kernel does not take (none in these configurations, whose lm_heads are int4): Marlin

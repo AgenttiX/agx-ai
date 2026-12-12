@@ -216,7 +216,7 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
          return fla_chunk_gated_delta_rule(
              q=q,
              k=k,
-@@ -921,9 +931,47 @@
+@@ -921,9 +931,48 @@
              self._checkpoint_exporter = MambaPrefillCheckpointExporter(
                  state_len=self.conv_kernel_size - 1
              )
@@ -261,10 +261,11 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
 +            and agx_gdn_state_cache.enabled(vllm_config)
 +        )
 +        self._agx_state_cache_row: int | None = None
++        self._agx_conv_cache_row: int | None = None
          # Off by default; the Qwen3.5 NVIDIA variant passes a fused gated RMS
          # norm that reads z strided from the packed qkvz projection and
          # returns the out_proj input: `out`, or a pre-quantized activation.
-@@ -990,6 +1038,13 @@
+@@ -990,6 +1039,15 @@
              return f"requires --replayssm-buffer-len <= {GDN_MAX_BUFFER_LEN}"
          return None
  
@@ -274,11 +275,13 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
 +            from vllm.model_executor.layers.mamba.ops import gdn_state_cache
 +
 +            self._agx_state_cache_row = gdn_state_cache.register(self.kv_cache[1])
++            # The convolution states too (36 instead of ~5 us per layer on the MX150 over PCIe 3.0 x4).
++            self._agx_conv_cache_row = gdn_state_cache.register(self.kv_cache[0], kind="conv")
 +
      def _aiter_fused_gdn_decode_unsupported_reason(
          self, vllm_config: VllmConfig
      ) -> str | None:
-@@ -1700,7 +1755,10 @@
+@@ -1700,7 +1758,10 @@
          if self._prefill_kernels_warmed_up:
              return
          self._prefill_kernels_warmed_up = True
@@ -290,7 +293,7 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
              # Size the workspace while profiling; it is locked afterwards.
              current_workspace_manager().get_simultaneous(self._checkpoint_buffer_spec)
  
-@@ -1782,8 +1840,10 @@
+@@ -1782,8 +1843,10 @@
              )
              if self.gdn_prefill_backend == "flashinfer":
                  self._warmup_flashinfer_prefill_variants(q, k, v, g, beta, state)
@@ -302,7 +305,7 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
                  (checkpoint_state,) = current_workspace_manager().get_simultaneous(
                      self._checkpoint_buffer_spec
                  )
-@@ -2009,6 +2069,13 @@
+@@ -2009,6 +2072,13 @@
                  attn_metadata=attn_metadata,
              )
  
@@ -316,7 +319,7 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
          has_initial_state = attn_metadata.has_initial_state
          spec_query_start_loc = attn_metadata.spec_query_start_loc
          non_spec_query_start_loc = attn_metadata.non_spec_query_start_loc
-@@ -2170,6 +2237,21 @@
+@@ -2170,6 +2240,21 @@
                      a_prefill = a_non_spec
                      b_prefill = b_non_spec
  
@@ -338,7 +341,7 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
                  prefill_post_conv = fused_post_conv_prep(
                      conv_output=conv_output_prefill,
                      a=a_prefill,
-@@ -2182,6 +2264,7 @@
+@@ -2182,6 +2267,7 @@
                      apply_l2norm=True,
                      output_g_exp=self.gdn_prefill_backend == "flashinfer",
                      beta_scale=self.beta_scale,
@@ -346,7 +349,7 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
                  )
              (
                  query_non_spec,
-@@ -2307,7 +2390,7 @@
+@@ -2307,7 +2393,7 @@
                      )
                  )
                  prefill_in_place = prefill_out is not None
@@ -355,7 +358,7 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
                  core_attn_out_non_spec, last_recurrent_state = (
                      self._forward_triton_prefill_with_checkpoints(
                          query_non_spec,
-@@ -2325,23 +2408,81 @@
+@@ -2325,23 +2411,81 @@
                  initial_state = gather_initial_states(
                      ssm_state, prefill_state_indices, prefill_has_initial_state
                  )
@@ -453,7 +456,38 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
              # Init cache
              scatter_states(ssm_state, last_recurrent_state, prefill_state_indices)
              if self.use_replayssm and self._plans_replayssm_decode:
-@@ -2689,6 +2830,19 @@
+@@ -2674,13 +2818,29 @@
+         conv_weights = self.conv1d.weight.view(
+             self.conv1d.weight.size(0), self.conv1d.weight.size(2)
+         )
++        conv_state_indices = state_indices
++        if self._agx_conv_cache_row is not None and num_actual_tokens == 1:
++            # agx-ai patch: the convolution state of one request from its GPU
++            # copy too (gdn_state_cache.py; flushed with the recurrent states).
++            from vllm.model_executor.layers.mamba.ops import gdn_state_cache
++
++            conv_state, conv_state_indices = gdn_state_cache.decode_state(
++                self._agx_conv_cache_row, state_indices, kind="conv"
++            )
++            if not is_conv_state_dim_first():
++                conv_state = conv_state.transpose(-1, -2)
++        elif self._agx_conv_cache_row is not None:
++            from vllm.model_executor.layers.mamba.ops import gdn_state_cache
++
++            assert not torch.cuda.is_current_stream_capturing()
++            gdn_state_cache.flush()
+         mixed_qkv_non_spec = causal_conv1d_update(
+             mixed_qkv,
+             conv_state,
+             conv_weights,
+             self.conv1d.bias,
+             self.activation,
+-            conv_state_indices=state_indices,
++            conv_state_indices=conv_state_indices,
+             validate_data=False,
+         )
+         out_buf = core_attn_out[:num_actual_tokens].unsqueeze(1)
+@@ -2689,6 +2849,19 @@
                  mixed_qkv_non_spec, a, b, state_indices, out_buf, attn_metadata
              )
              return
@@ -473,7 +507,7 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
          fused_recurrent_gated_delta_rule_packed_decode(
              mixed_qkv=mixed_qkv_non_spec,
              a=a,
-@@ -2698,7 +2852,7 @@
+@@ -2698,7 +2871,7 @@
              scale=self.head_k_dim**-0.5,
              initial_state=ssm_state,
              out=out_buf,
@@ -555,7 +589,16 @@ diff -ruN -U3 a/models/qwen4_exp/common/qsa_indexer.py b/models/qwen4_exp/common
 diff -ruN -U3 a/models/qwen4_exp/nvidia/hyperconnection.py b/models/qwen4_exp/nvidia/hyperconnection.py
 --- a/models/qwen4_exp/nvidia/hyperconnection.py
 +++ b/models/qwen4_exp/nvidia/hyperconnection.py
-@@ -103,7 +103,9 @@
+@@ -22,6 +22,8 @@
+     )
+ """
+ 
++import os
++
+ import torch
+ from torch import nn
+ 
+@@ -103,7 +105,9 @@
          # -- vLLM Linear weights --------------------------------------------
          # The merged skinny-GEMM shape is physically padded to 16 rows to ensure
          # good alignment and performant implementation chosen by CuBLAS heuristics.
@@ -566,7 +609,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/hyperconnection.py b/models/qwen4_exp/nv
          if use_combine:
              self.input_mix_weight_down_block_inject = MergedColumnParallelLinear(
                  self.hyper_hidden_size,
-@@ -111,19 +113,21 @@
+@@ -111,19 +115,21 @@
                  padding_size=self.pad_size,
                  bias=False,
                  params_dtype=config.params_dtype,
@@ -592,7 +635,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/hyperconnection.py b/models/qwen4_exp/nv
                  and hc_down_silu_sm100_supported(weight, self.hc_lowrank, self.hc_count)
              )
          else:
-@@ -133,7 +137,7 @@
+@@ -133,7 +139,7 @@
                  self.hc_lowrank,
                  bias=False,
                  params_dtype=config.params_dtype,
@@ -601,7 +644,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/hyperconnection.py b/models/qwen4_exp/nv
                  prefix=maybe_prefix(prefix, "input_mix_weight_down"),
                  return_bias=False,
              )
-@@ -142,12 +146,13 @@
+@@ -142,12 +148,13 @@
              self.hyper_hidden_size,
              bias=False,
              params_dtype=config.params_dtype,
@@ -618,7 +661,59 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/hyperconnection.py b/models/qwen4_exp/nv
          self._use_hc_up_gate_mix_small_m = not batch_invariant and (
              hc_up_gate_mix_small_m_supported(w_up, self.hc_count)
          )
-@@ -209,7 +214,7 @@
+@@ -206,10 +213,59 @@
+         lowrank, injection, _ = down_and_injection.split(split_sizes, dim=-1)
+         return hc_silu(lowrank, self.hc_count), injection
+ 
++    def _agx_up_mix_weights(self) -> tuple[torch.Tensor, torch.Tensor] | None:
++        """agx-ai patch: the up projection's dp4a weights for dp4a_hc_up_mix, or None where it does not apply.
++
++        One kernel for hc_silu, the up projection and hc_gate_mix of a decode step (VLLM_HC_UP_MIX, default 1): 4
++        streams, a low rank of 256 and the dp4a int4 weights [N, 8, 4] and FP16 scales [N, 8].
++        """
++        cached = getattr(self, "_agx_up_mix", False)
++        if cached is not False:
++            return cached
++        weights = None
++        up = self.input_mix_weight_up
++        wq = getattr(up, "weight_packed", None)
++        ws = getattr(up, "weight_scale", None)
++        if (
++            os.environ.get("VLLM_HC_UP_MIX", "1") == "1"
++            and self.use_combine
++            and self.hc_count == 4
++            and self.hc_lowrank == 256
++            and isinstance(up, ReplicatedLinear)
++            and isinstance(wq, torch.Tensor)
++            and isinstance(ws, torch.Tensor)
++            and wq.dtype == torch.int32
++            and wq.dim() == 3
++            and tuple(wq.shape[1:]) == (8, 4)
++            and ws.dtype == torch.float16
++            and tuple(ws.shape) == (wq.shape[0], 8)
++        ):
++            weights = (wq, ws)
++        self._agx_up_mix = weights
++        return weights
++
++    def _agx_mix_decode(
++        self, xn: torch.Tensor
++    ) -> tuple[torch.Tensor, torch.Tensor | None] | None:
++        """agx-ai patch: block input and injection of one token through dp4a_hc_up_mix, or None."""
++        if xn.shape[0] != 1:
++            return None
++        weights = self._agx_up_mix_weights()
++        if weights is None:
++            return None
++        from vllm.model_executor.kernels.linear.mixed_precision.dp4a_w4a8 import (
++            dp4a_hc_up_mix,
++        )
++
++        down_and_injection = self.input_mix_weight_down_block_inject(xn)
++        split_sizes = [self.hc_lowrank, self.hc_count, self.pad_size]
++        lowrank, injection, _ = down_and_injection.split(split_sizes, dim=-1)
++        return dp4a_hc_up_mix(lowrank, xn, *weights), injection
++
      def _up_gate_mix(self, lowrank: torch.Tensor, xn: torch.Tensor) -> torch.Tensor:
          """Up projection, sigmoid gate and gated mean over the HC streams."""
          num_tokens = xn.shape[0]
@@ -627,6 +722,26 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/hyperconnection.py b/models/qwen4_exp/nv
          # LoRA wraps the module after __init__; its delta must not be skipped.
          lora = not isinstance(self.input_mix_weight_up, ReplicatedLinear)
          sm100 = current_platform.is_device_capability_family(100)
+@@ -244,6 +300,9 @@
+             self.hc_count,
+         )
+ 
++        fused = self._agx_mix_decode(xn)
++        if fused is not None:
++            return hidden_states, fused[0], fused[1]
+         lowrank, injection = self._down_and_inject(xn)
+         block_input = self._up_gate_mix(lowrank, xn)
+ 
+@@ -271,6 +330,9 @@
+             self.hc_count,
+         )
+ 
++        fused = self._agx_mix_decode(xn)
++        if fused is not None:
++            return hidden_states, fused[0], fused[1]
+         lowrank, injection = self._down_and_inject(xn)
+         block_input = self._up_gate_mix(lowrank, xn)
+ 
 diff -ruN -U3 a/models/qwen4_exp/nvidia/model.py b/models/qwen4_exp/nvidia/model.py
 --- a/models/qwen4_exp/nvidia/model.py
 +++ b/models/qwen4_exp/nvidia/model.py

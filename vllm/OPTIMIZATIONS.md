@@ -284,6 +284,21 @@ What has given the largest gains, roughly in order:
     CPU's experts read the RAM at ~60-69 of ~71 GB/s, so that part has nothing left but fewer or smaller experts.
     Profile it with Nsight Systems (`--cuda-graph-trace=node`); its injection needed ~9 GiB more of the container's
     memory limit.
+  - With the experts on the CPU on a 2 GB Pascal laptop GPU (Qwen4-35B-A3B on the MX150, 2026-12-12,
+    [README](../vllm-t480/README.md#decode-kernels-2026-12-12),
+    [`profile_kernels.py`](../agx_ai/benchmark/vllm/profile_kernels.py)): in a CUDA graph the kernels follow each other
+    after ~0.6 µs, so ~1900 launches per step cost only their run time (~6 ms of 77). A layer is ~1.1 ms of GPU work,
+    mostly int4 GEMVs at 39-42 of 48 GB/s, then ~0.7 ms of the CPU's experts. Worth fixing: a GEMV whose rows have
+    fewer than 32 blocks of 32 values (K = 256: 24 of a warp's lanes idle, half the bandwidth; one (row, block) per lane
+    instead, bit-identical), state that the decode kernels read over PCIe (the Gated DeltaNet's convolution state with
+    the KV cache in RAM: 36 -> 8.7 µs per layer with a GPU copy), and a table in pinned RAM that a Triton kernel reads
+    (the RoPE table: 4 -> 89 µs per call). cuBLAS's FP16 GEMV for the router (45 µs at 23 GB/s, on the critical path)
+    has a faster CUDA-core GEMV, but its other summation order changed some expert choices (mean KLD 0.0186 instead of
+    0.0126) for ~1 % of decode, so it was left out: a router replacement should sum like the original. The
+    hyper-connection mix of one token in one kernel (SiLU, quantization once per block in shared memory, int4 GEMV, gate
+    mix; bit-identical with the Triton kernels' roundings) saved ~3.5 µs per module. In the server, chat +5.5 % and
+    edits +1.7 % over the same day's configuration before, about half of the GPU time saved: the CPU's part did not
+    shrink.
   - Use the edit test (`bench_http` `edit`, draft acceptance ~99 %) for A/B tests of kernels: it repeats within
     ±0.5 %, chat and code context within ±5-10 %.
 - Keep the compile caches on a volume (`TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, the `vllm-cache` volume):

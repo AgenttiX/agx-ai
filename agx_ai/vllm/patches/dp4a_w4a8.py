@@ -128,6 +128,21 @@ def _(x, wq, wd):
     return x.new_empty((x.shape[0], wq.shape[0]))
 
 
+@torch.library.custom_op("agx::dp4a_hc_up_mix", mutates_args=())
+def dp4a_hc_up_mix(lowrank: torch.Tensor, xn: torch.Tensor, wq: torch.Tensor, wd: torch.Tensor) -> torch.Tensor:
+    """Qwen4Exp's hyper-connection mix of one token: hc_gate_mix(xn, up(hc_silu(lowrank))) in one kernel.
+
+    lowrank [1, >= 256] fp16 (the low-rank part of the down projection's output, before hc_silu), xn [1, N] fp16, the
+    up projection's q4_0 weights [N, 8, 4] and scales [N, 8]: [1, N / 4] fp16, with 4 streams.
+    """
+    return _load_ext().w4a8_hc_up_mix(lowrank, xn, wq, wd)
+
+
+@dp4a_hc_up_mix.register_fake
+def _(lowrank, xn, wq, wd):
+    return xn.new_empty((1, wq.shape[0] // 4))
+
+
 @torch.library.custom_op("agx::dp4a_w4a8_moe", mutates_args=("y",))
 def dp4a_w4a8_moe(
     x: torch.Tensor,

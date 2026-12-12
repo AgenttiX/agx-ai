@@ -175,6 +175,57 @@ __global__ void gemv_kernel(const int4* __restrict__ wq, const half* __restrict_
     }
 }
 
+// GEMV for rows of fewer than 32 blocks (K = 64 LG <= 512, e.g. Qwen4's hyper-connection up projection with K = 256):
+// gemv_kernel gives each warp's 32 lanes the blocks of R rows, so that 32 - G lanes stay idle (24 for K = 256, which
+// ran at half the memory bandwidth). Here lane l takes block l % LG of row l / LG, for P rows of each group, so a warp
+// computes 32 / LG x P rows. The results are bit-identical to gemv_kernel's: each lane's block is its only term, and
+// the sum over the LG lanes of a row takes the last rounds of gemv_kernel's butterfly (whose earlier rounds only added
+// the zeros of the idle lanes).
+template <int M, int LG, int P>
+__global__ void gemv_smallk_kernel(const int4* __restrict__ wq, const half* __restrict__ wd,
+                                   const int8_t* __restrict__ qa, const half2* __restrict__ ds, half* __restrict__ y,
+                                   int N, int K) {
+  constexpr int RPP = 32 / LG;  // rows per warp and pass
+  const int G = K / QK;         // == LG
+  const int lane = threadIdx.x & 31;
+  const int g = lane % LG, j = lane / LG;
+  const int n0 = (blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32) * RPP * P;
+  if (n0 >= N) return;
+  int4 w[P];
+  float dw[P];
+#pragma unroll
+  for (int p = 0; p < P; p++) {
+    const int n = min(n0 + p * RPP + j, N - 1);  // rows past N are computed but not stored
+    w[p] = __ldg(wq + (size_t)n * G + g);
+    dw[p] = __half2float(wd[(size_t)n * G + g]);
+  }
+  float acc[M][P];
+#pragma unroll
+  for (int m = 0; m < M; m++) {
+    const int4* ap = reinterpret_cast<const int4*>(qa + (size_t)m * K + (size_t)g * QK);
+    const int4 a0 = __ldg(ap), a1 = __ldg(ap + 1);
+    const int a[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w};
+    const float2 dsf = __half22float2(ds[(size_t)m * G + g]);
+#pragma unroll
+    for (int p = 0; p < P; p++) {
+      float v = 0.0f;
+      v += dw[p] * (dsf.x * (float)block_dot(w[p], a) - 8.0f * dsf.y);
+#pragma unroll
+      for (int o = LG / 2; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffff, v, o);
+      acc[m][p] = v;
+    }
+  }
+  if (g == 0) {
+#pragma unroll
+    for (int m = 0; m < M; m++)
+#pragma unroll
+      for (int p = 0; p < P; p++) {
+        const int n = n0 + p * RPP + j;
+        if (n < N) y[(size_t)m * N + n] = __float2half(acc[m][p]);
+      }
+  }
+}
+
 // GEMM: a 64 x 64 output tile per block of 256 threads, 4 x 4 outputs per thread, BG blocks of K per stage (4 x 32 =
 // 128, or 2 x 32 if K / 32 is not a multiple of 4, e.g. 2112 = 66 x 32).
 constexpr int BM = 64, BN = 64;
@@ -290,9 +341,45 @@ void launch_gemv_ru(const int4* wq, const half* wd, const int8_t* qa, const half
   gemv_kernel<M, R, U><<<blocks, warps * 32, 0, st>>>(wq, wd, qa, ds, y, N, K);
 }
 
+// Rows per lane of gemv_smallk_kernel (AGX_GEMV_SMALLK_P, default 2; 0 turns it off). On the MX150 in CUDA graphs of 40
+// distinct weights, with the activation's quantization: 8192 x 256 52.9 -> 31.7 us (4 rows per lane 32.3, 8 31.3),
+// 2048 x 512 21.0 -> 17.4 us, 1000 x 128 9.6 -> 4.7 us; bit-identical outputs for 1, 2 and 4 rows.
+int gemv_smallk_p() {
+  static int p = -1;
+  if (p < 0) {
+    p = 2;
+    if (const char* e = std::getenv("AGX_GEMV_SMALLK_P")) p = std::atoi(e);
+  }
+  return p;
+}
+
+template <int M, int LG, int P>
+void launch_gemv_smallk(const int4* wq, const half* wd, const int8_t* qa, const half2* ds, half* y, int N, int K,
+                        cudaStream_t st) {
+  constexpr int warps = 4, rows = warps * (32 / LG) * P;
+  gemv_smallk_kernel<M, LG, P><<<(N + rows - 1) / rows, warps * 32, 0, st>>>(wq, wd, qa, ds, y, N, K);
+}
+
+template <int M, int LG>
+bool launch_gemv_smallk_p(const int4* wq, const half* wd, const int8_t* qa, const half2* ds, half* y, int N, int K,
+                          cudaStream_t st) {
+  switch (gemv_smallk_p()) {
+    case 1: launch_gemv_smallk<M, LG, 1>(wq, wd, qa, ds, y, N, K, st); return true;
+    case 2: launch_gemv_smallk<M, LG, 2>(wq, wd, qa, ds, y, N, K, st); return true;
+    case 4: launch_gemv_smallk<M, LG, 4>(wq, wd, qa, ds, y, N, K, st); return true;
+    case 8: launch_gemv_smallk<M, LG, 8>(wq, wd, qa, ds, y, N, K, st); return true;
+    default: return false;
+  }
+}
+
 template <int M>
 void launch_gemv(const int4* wq, const half* wd, const int8_t* qa, const half2* ds, half* y, int N, int K,
                  cudaStream_t st) {
+  // K of 2-16 blocks (K = 64-512): one (row, block) per lane.
+  if (K == 512 && launch_gemv_smallk_p<M, 16>(wq, wd, qa, ds, y, N, K, st)) return;
+  if (K == 256 && launch_gemv_smallk_p<M, 8>(wq, wd, qa, ds, y, N, K, st)) return;
+  if (K == 128 && launch_gemv_smallk_p<M, 4>(wq, wd, qa, ds, y, N, K, st)) return;
+  if (K == 64 && launch_gemv_smallk_p<M, 2>(wq, wd, qa, ds, y, N, K, st)) return;
   if constexpr (M == 1) {
     const int* v = gemv_ruw();
     if (v[0]) {
@@ -700,6 +787,85 @@ void w4a8_moe(torch::Tensor x, torch::Tensor wq, torch::Tensor wd, torch::Tensor
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Qwen4Exp's hyper-connection mix of a decode step in one kernel: hc_silu of the low-rank down projection, its int8
+// quantization, the int4 up projection (K = 256 -> N = 4 x hidden) and hc_gate_mix, which were four launches and a
+// [N] gate in VRAM. The roundings are those of the separate kernels: the SiLU's output and the GEMV's output in FP16,
+// Triton's sigmoid (1 / (1 + exp(-x)) with ex2.approx and div.full), and the mix's FMA accumulation over the streams.
+// A block of 8 warps first quantizes the activation into shared memory (warp w its block w of 32 values); then lane l
+// of a warp takes block l % 8 and the row of stream l / 8 of the warp's column j (so 32 / 8 = 4 streams), P columns
+// per warp.
+
+__device__ __forceinline__ float tri_sigmoid(float x) {
+  float e, r;
+  asm("ex2.approx.f32 %0, %1;" : "=f"(e) : "f"(-x * 1.4426950408889634f));
+  asm("div.full.f32 %0, %1, %2;" : "=f"(r) : "f"(1.0f), "f"(1.0f + e));
+  return r;
+}
+
+template <int P>
+__global__ void __launch_bounds__(256) hc_up_mix_kernel(const half* __restrict__ lo, const half* __restrict__ xn,
+                                                        const int4* __restrict__ wq, const half* __restrict__ wd,
+                                                        half* __restrict__ out, int nh) {
+  constexpr int HC = 4, LG = 8, G = 8;
+  __shared__ __align__(16) int8_t qa_s[G * QK];
+  __shared__ float2 ds_s[G];
+  const int lane = threadIdx.x & 31, warp = threadIdx.x / 32;  // 8 warps
+  // hc_silu and quantize_q8 of the activation once per block: warp w quantizes block w of 32 values, as
+  // quantize_q8_kernel does (the maximum and the integer sum do not depend on the order).
+  {
+    const float x = __half2float(lo[warp * QK + lane]) / HC;
+    const float v = __half2float(__float2half(x * tri_sigmoid(x)));
+    float amax = fabsf(v);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, o));
+    const float d = amax / 127.0f;
+    const int q = amax == 0.0f ? 0 : __float2int_rn(v / d);
+    qa_s[warp * QK + lane] = (int8_t)q;
+    int qs = q;
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) qs += __shfl_xor_sync(0xffffffff, qs, o);
+    if (lane == 0) ds_s[warp] = __half22float2(__floats2half2_rn(d, d * (float)qs));
+  }
+  __syncthreads();
+  const int g = lane % LG, s = lane / LG;
+  const int j0 = (blockIdx.x * 8 + warp) * P;
+  if (j0 >= nh) return;
+  int a[8];
+  {
+    const int4* ap = reinterpret_cast<const int4*>(qa_s + g * QK);
+    const int4 a0 = ap[0], a1 = ap[1];
+    a[0] = a0.x; a[1] = a0.y; a[2] = a0.z; a[3] = a0.w; a[4] = a1.x; a[5] = a1.y; a[6] = a1.z; a[7] = a1.w;
+  }
+  const float2 dsf = ds_s[g];
+  int4 w[P];
+  float dw[P];
+#pragma unroll
+  for (int p = 0; p < P; p++) {
+    const int n = s * nh + min(j0 + p, nh - 1);
+    w[p] = __ldg(wq + (size_t)n * G + g);
+    dw[p] = __half2float(wd[(size_t)n * G + g]);
+  }
+#pragma unroll
+  for (int p = 0; p < P; p++) {
+    const int j = j0 + p;
+    float acc = 0.0f;
+    acc += dw[p] * (dsf.x * (float)block_dot(w[p], a) - 8.0f * dsf.y);
+#pragma unroll
+    for (int o = LG / 2; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffff, acc, o);
+    // hc_gate_mix: sum over the streams in order, as FMAs, then / HC.
+    const float gate = __half2float(__float2half(acc));
+    const float term_g = tri_sigmoid(gate), term_x = __half2float(xn[(size_t)s * nh + min(j, nh - 1)]);
+    float mix = 0.0f;
+#pragma unroll
+    for (int t = 0; t < HC; t++) {
+      const float sg = __shfl_sync(0xffffffff, term_g, t * LG), sx = __shfl_sync(0xffffffff, term_x, t * LG);
+      mix = fmaf(sg, sx, mix);
+    }
+    if (lane == 0 && j < nh) out[j] = __float2half(mix / HC);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Decode with the experts in host memory, copied by the copy engines: zero-copy reads of randomly selected experts
 // drop from 5.9 GB/s to 3.5 GB/s once ~12 GiB are pinned (WSL 2, Gemma 4 26B-A4B; the translations of the cold pages,
 // it seems), while cudaMemcpy keeps 6.2 GB/s. The expert ids are read back to the host (one synchronization per MoE
@@ -982,8 +1148,43 @@ void qsa_decode_cpu(torch::Tensor qi, torch::Tensor ckc, torch::Tensor ctab, tor
                     torch::Tensor q, torch::Tensor gate, torch::Tensor kc, torch::Tensor vc, torch::Tensor mtab,
                     torch::Tensor out, double score_scale, double output_scale, int64_t topk_blocks, int64_t ratio);
 
+// lo [1, >= 256] fp16 (the low-rank part of the down projection, before hc_silu), xn [1, N] fp16, wq [N, 8, 4] int32,
+// wd [N, 8] fp16 -> [1, N / 4] fp16 (see hc_up_mix_kernel). AGX_HC_UP_MIX_P columns per warp (default 4). On the
+// MX150 for N = 8192 in CUDA graphs of 80 weight sets: 32.0 us instead of 35.1-35.8 for the four kernels (2 columns
+// 38.2, 8 32.8, 16 33.3; with the quantization in every lane instead of once per block, 54.7), bit-identical.
+torch::Tensor w4a8_hc_up_mix(torch::Tensor lo, torch::Tensor xn, torch::Tensor wq, torch::Tensor wd) {
+  TORCH_CHECK(lo.is_cuda() && lo.scalar_type() == at::kHalf && lo.dim() == 2 && lo.size(0) == 1 && lo.size(1) >= 256 &&
+              lo.stride(1) == 1 && reinterpret_cast<uintptr_t>(lo.data_ptr()) % 16 == 0);
+  const int N = wq.size(0);
+  TORCH_CHECK(N % 4 == 0 && wq.size(1) == 8 && wd.size(0) == N && wd.size(1) == 8);
+  TORCH_CHECK(xn.scalar_type() == at::kHalf && xn.numel() == N && xn.is_contiguous());
+  const c10::cuda::OptionalCUDAGuard guard(lo.device());
+  auto out = torch::empty({1, N / 4}, lo.options());
+  cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
+  static int P = [] {
+    const char* e = std::getenv("AGX_HC_UP_MIX_P");
+    return e ? std::atoi(e) : 4;
+  }();
+  const int nh = N / 4, warps = 8;
+  const auto* w = reinterpret_cast<const int4*>(wq.data_ptr());
+  const auto* d = reinterpret_cast<const half*>(wd.data_ptr());
+  const auto* l = reinterpret_cast<const half*>(lo.data_ptr());
+  const auto* x = reinterpret_cast<const half*>(xn.data_ptr());
+  auto* o = reinterpret_cast<half*>(out.data_ptr());
+  switch (P) {
+    case 1: hc_up_mix_kernel<1><<<(nh + warps - 1) / warps, warps * 32, 0, st>>>(l, x, w, d, o, nh); break;
+    case 4: hc_up_mix_kernel<4><<<(nh + 4 * warps - 1) / (4 * warps), warps * 32, 0, st>>>(l, x, w, d, o, nh); break;
+    case 8: hc_up_mix_kernel<8><<<(nh + 8 * warps - 1) / (8 * warps), warps * 32, 0, st>>>(l, x, w, d, o, nh); break;
+    case 16: hc_up_mix_kernel<16><<<(nh + 16 * warps - 1) / (16 * warps), warps * 32, 0, st>>>(l, x, w, d, o, nh); break;
+    case 2: hc_up_mix_kernel<2><<<(nh + 2 * warps - 1) / (2 * warps), warps * 32, 0, st>>>(l, x, w, d, o, nh); break;
+    default: TORCH_CHECK(false, "AGX_HC_UP_MIX_P must be 1, 2, 4, 8 or 16");
+  }
+  return out;
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, mod) {
   mod.def("w4a8_linear", &w4a8_linear);
+  mod.def("w4a8_hc_up_mix", &w4a8_hc_up_mix);
   mod.def("w4a8_moe", &w4a8_moe);
   mod.def("w4a8_moe_dma", &w4a8_moe_dma);
   mod.def("is_host_memory", &w4a8_is_host_memory);
