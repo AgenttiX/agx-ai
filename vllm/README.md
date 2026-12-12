@@ -228,7 +228,11 @@ run on Pascal.
         int8 per 32 values, and the products computed with `dp4a`: a tiled GEMM for prefill (3.1-3.9 TOPS on the T550,
         2-2.7 times exllama) and a GEMV for up to 8 rows (at the memory bandwidth). The activations are quantized with
         8 values per thread and 16-byte loads (2026-12-08; 0.16 instead of 0.28 ms for 2176 x 2048 on the T550,
-        ~86 GB/s, bit-identical).
+        ~86 GB/s, bit-identical). Rows of 2-16 blocks of 32 values (K = 64-512) take a GEMV that gives each lane one
+        (row, block) pair (`gemv_smallk_kernel`, 2026-12-12, `AGX_GEMV_SMALLK_P` rows per lane, default 2, 0 for the
+        old kernel), as the general one leaves 32 - K / 32 lanes of a warp idle: Qwen4's hyper-connection up
+        projection (8192 x 256) 52.9 -> 31.7 us on the MX150, its shared experts' down projection (2048 x 512) 21.0 ->
+        17.4 us, bit-identical ([`../vllm-t480`](../vllm-t480/README.md#decode-kernels-2026-12-12)).
       - `VLLM_CUDA_CORE_ATTN=1`: attention over the `int8_per_token_head` KV cache on CUDA cores
         (`v1/attention/ops/attn_i8.py` and `.cu`), called by `unified_attention()` of the Triton backend for FP16
         queries, head size 256 or 512 and causal attention with an optional sliding window, and the Triton kernel
@@ -281,6 +285,13 @@ run on Pascal.
         Since 2026-11-29, the second GEMM adds the top-k results of each token atomically in FP32, instead of writing
         them for `moe_sum`, and `workspace_shapes` reserves only what the kernels use: 69 instead of 184 MB for a
         2048-token prefill chunk of 26B-A4B (same results within the FP16 rounding of the old path).
+        Since 2026-12-12, the first GEMM of a prefill chunk that has no CPU share computes `silu(gate) * up` in its
+        epilogue (`silu_mul` of `dp4a_w4a8_moe`, `VLLM_DP4A_MOE_SILU_MUL`, default 1): each block's 64 weight rows are
+        32 gate rows and the 32 up rows of the same columns, so the [tokens x top-k, 2 x intermediate] FP16 buffer and
+        the activation kernel go, and `workspace_shapes` shrinks by that buffer (51 MiB for a 3264-token chunk of
+        Qwen4-35B-A3B). The same roundings as vLLM's `silu_and_mul` of the FP16 output (1 in ~400000 values one FP16
+        ulp apart, from another `exp`), and 2-3 % faster than the GEMM and the activation kernel
+        ([`../vllm-t480`](../vllm-t480/README.md#3264-token-prefill-chunks-2026-12-12)).
       - `VLLM_DP4A_CPU_MOE=1` (2026-11-28): decode steps of up to 4 tokens compute the selected experts in pinned host
         memory on the CPU instead (`dp4a_w4a8_cpu.cpp`, compiled with `-march=native`: q4_0 x q8_0 with AVX-VNNI or
         AVX2, a thread pool of `VLLM_DP4A_CPU_MOE_THREADS`, default 4, waiting with `umwait` where available), as
@@ -454,7 +465,10 @@ run on Pascal.
     back before a prefill, a new request, or a block boundary of prefix caching ("align" mode) that copies the state
     to another block. Qwen4-35B-A3B on the MX150: chat 10.6-11.0 instead of 8.6-9.1 t/s for 30 MiB of VRAM
     ([`../vllm-t480`](../vllm-t480/README.md#the-gated-deltanet-states-on-the-gpu-2026-12-06)). Off with
-    `additional-config: {"gdn_state_cache": false}`.
+    `additional-config: {"gdn_state_cache": false}`. Since 2026-12-12 also the convolution states (`kind="conv"`, 1.4
+    MiB for Qwen4's 30 layers; their block view may be transposed, so the copy keeps the host's strides): the decode
+    convolution 8.7 instead of 36 us per layer on the MX150
+    ([`../vllm-t480`](../vllm-t480/README.md#decode-kernels-2026-12-12)).
   - Qwen4Exp's QSA prefill with the KV cache in pinned host memory (2026-12-06, `models/qwen4_exp/nvidia/ops/qsa.py`,
     `nvidia/qsa.py`): with `kv_cache_host`, a prefill chunk copies its requests' pages of each QSA layer to a temporary
     GPU tensor in one gather (`agx_stage_host_kv`, the last of the first `cdiv(max_seq_len, page)` pages of each block
@@ -534,6 +548,19 @@ run on Pascal.
     mailbox over PCIe, which the expert copies of a prefill need. On the T550: decode 5 % faster (A/B in one server;
     decode with no rows at all, the upper bound, 6 %), prompts within the variation (A/B in one server)
     ([`../vllm-t550/README.md`](../vllm-t550/README.md#decode-steps-without-host-syncs-2026-12-10)).
+  - VRAM for larger prefill chunks on a 2 GB GPU (2026-12-12, [`../vllm-t480`](../vllm-t480/README.md#3264-token-prefill-chunks-2026-12-12)):
+    `hc_combine_norm` (`models/qwen4_exp/nvidia/ops/hc.py`) writes the combined hyper-connection streams over its
+    residual input (each program reads its row's stream before writing it, and the callers replace the residual with
+    the result; `VLLM_HC_COMBINE_INPLACE=0` for a new buffer): one [tokens, 4 x hidden] buffer less (51 MiB for 3264
+    tokens). `VLLM_ROPE_CACHE_IN_RAM=1` keeps the QSA layers' RoPE table (`nvidia/qsa.py`; 16 MiB for 131072
+    positions) in pinned RAM, read over PCIe (UVA); not used, as the fused norm and RoPE kernel then took 89 instead of
+    4 us per call in decode on the MX150.
+  - Qwen4Exp's hyper-connection mix of a decode step in one kernel (2026-12-12, `VLLM_HC_UP_MIX`, default 1;
+    `_agx_mix_decode` in `models/qwen4_exp/nvidia/hyperconnection.py`, `dp4a_hc_up_mix` of `dp4a_w4a8.py` and `.cu`):
+    for one token with the dp4a int4 up projection (4 streams, low rank 256), `hc_silu`, the activation's quantization,
+    the up projection and `hc_gate_mix` in one launch instead of four, with the same roundings (Triton's sigmoid as
+    `ex2.approx` and `div.full`, the FP16 outputs, the mix's FMAs): bit-identical, 32.0 instead of 35.1-35.8 us per
+    module on the MX150 (80 per token) ([`../vllm-t480`](../vllm-t480/README.md#decode-kernels-2026-12-12)).
 - Less RAM in the API server and every process (2026-12-09, for all models,
   [`../vllm-t550/README.md`](../vllm-t550/README.md#ram-of-qwen4-35b-a3b-2026-12-09)):
   - The renderer loads the HF processor uncached (`renderers/hf.py`): it only reads its chat template, and the

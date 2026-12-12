@@ -58,19 +58,21 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    pipelined chunks, and each layer's ~150 reads (~108 ms) bound the experts unless they are read during the layer
    before, which slowed the products as much as it saved. BF16 matrix instructions in `gdn_prefill`: at most ~4 %, with
    the recurrent state's precision to check.
-4. **Decoding** (~7.5 t/s in chats since 2026-12-09, ~150 ms per token): the uncached experts with a router weight
-   below 0.15 are skipped (`FRAME_QWEN4_SKIP_WEIGHT`, 0.38 instead of 1.7-1.85 reads per layer,
-   [README](README.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)). The SSD's reads slow the products
+4. **Decoding** (10.2 t/s in chats since 2026-12-12, ~96 ms per token; whole-layer C++ ops,
+   [README](README.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)): the uncached experts with
+   a router weight below 0.05 are skipped (`FRAME_QWEN4_SKIP_WEIGHT`; 0.15 cost 4x the noise floor's KL divergence in
+   long answers). Per layer: the hyper-connections 2 x ~180 µs, the expert selection ~70-80 µs, the next layer's router
+   read twice (for the read-ahead and its own use), the QSA layers' remaining Python, and the PLE's n-gram reads.
+   Without skipping, ~0.9-1.1 ms per layer wait for the SSD. The SSD's reads slow the products
    down (2026-12-08: 4 parallel `O_DIRECT` reads make them 38 % slower, as much as copying 16 GB/s; the UFS controller
    is not DMA-coherent; reads split into 16 parts per expert slow them less than whole experts, not tried in the
    server). The rest is reading the dense projections (~0.7 GB per token) and the 81 hyper-connections (~0.34 GB in
-   int8) at the speed of the memory; the lm_head ~8 ms in two stages. The skipping's quality was checked only with
-   the retrieval test's short answers; a longer greedy comparison would tell more. The server's own nondeterminism
-   (the first request after startup and logprob requests differ, README) is not understood.
-5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts, edits 7.2 -> 12.9 t/s, the rest unchanged;
-   [README](README.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)). A verification step costs 1.8 /
-   2.5 / 3.1 times a decoding step for 2 / 5 / 8 tokens, as each token reads its own experts, so only nearly certain
-   drafts pay. Qwen's updated MTP drafter (2026-12-07, its shards downloaded) would draft in chats too, but at its
+   int8) at the speed of the memory; the lm_head ~8 ms in two stages. Greedy outputs without drafts are identical from run to run
+   since the whole-layer ops (the compiled graph summed the experts in the order their reads completed).
+5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured again on 2026-12-12:
+   edits 18.9 t/s, chat +2-4 %, code context +7 %;
+   [README](README.md#qwen4-35b-a3b-n-gram-step-costs-and-the-full-benchmark-2026-12-12)). A verification step costs
+   1.5 / 2.7 / 3.6 times a decoding step for 2 / 5 / 8 tokens, as each token reads its own experts. Qwen's updated MTP drafter (2026-12-07, its shards downloaded) would draft in chats too, but at its
    ~61 % on the RTX 3090 it would gain ~9 % before its own cost (a layer with 256 more experts) and needs memory that
    the 32k context leaves no room for. A cheaper verification (the experts that the drafted tokens share, or the
    drafted tokens' uncached experts always skipped) would make both pay more.

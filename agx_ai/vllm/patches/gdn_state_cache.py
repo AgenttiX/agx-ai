@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-# ruff: noqa: PLW0603  (runs inside vLLM: module state)
 """agx-ai patch: the running request's Gated DeltaNet states on the GPU while the KV cache is in host memory.
 
 With ``additional-config: {"kv_cache_host": true}`` (v1/worker/gpu/attn_utils.py), the KV cache and the recurrent
@@ -19,6 +18,10 @@ written back lazily by ``flush``, before anything else reads or writes the state
 
 Only for one sequence at a time (``max-num-seqs: 1``) without speculative decoding, the packed recurrent decode
 kernel, and the KV cache in host memory. Off with ``additional-config: {"gdn_state_cache": false}``.
+
+The convolution states (``kind="conv"``, 2026-12-12) have a cache of their own, filled and written back the same way:
+their decode kernel read and wrote 48 KB per layer over PCIe, 36 instead of ~5 us per layer on the MX150. Their block
+view may be transposed, so each block's span is copied as it is stored, and the copy is viewed with the host's strides.
 """
 
 import logging
@@ -73,14 +76,15 @@ class _Cache:
         self.always: torch.Tensor | None = None
         self.pending_flush = False
 
-    def register(self, ssm_state: torch.Tensor) -> int:
+    def register(self, state: torch.Tensor) -> int:
         """Add a layer's host state view; returns the layer's row."""
         assert self.shadow is None, "layers registered after the first use"
-        assert ssm_state[0].is_contiguous(), "a block's state must be contiguous"
+        assert _block_span(state) <= state.stride(0), "blocks must not overlap"
         if self.layers:
-            assert ssm_state.shape[1:] == self.layers[0].shape[1:]
-            assert ssm_state.dtype == self.layers[0].dtype
-        self.layers.append(ssm_state)
+            assert state.shape[1:] == self.layers[0].shape[1:]
+            assert state.stride()[1:] == self.layers[0].stride()[1:]
+            assert state.dtype == self.layers[0].dtype
+        self.layers.append(state)
         return len(self.layers) - 1
 
     def _init(self) -> None:
@@ -88,7 +92,7 @@ class _Cache:
             return
         first = self.layers[0]
         device = first.device
-        n = first[0].numel()
+        n = _block_span(first)
         self.shadow = torch.zeros((len(self.layers), n), dtype=first.dtype, device=device)
         self.tags = torch.full((len(self.layers),), -1, dtype=torch.int32, device=device)
         self.host_addrs = torch.tensor([s.data_ptr() for s in self.layers], dtype=torch.int64, device=device)
@@ -96,8 +100,9 @@ class _Cache:
         self.one = torch.ones(1, dtype=torch.int32, device=device)
         self.always = torch.ones(1, dtype=torch.bool, device=device)
         logger.info(
-            "Gated DeltaNet state cache: %d layers, %.1f MiB on the GPU (kv_cache_host)",
+            "Gated DeltaNet state cache: %d layers %s, %.1f MiB on the GPU (kv_cache_host)",
             len(self.layers),
+            tuple(first.shape[1:]),
             self.shadow.numel() * self.shadow.element_size() / 2**20,
         )
 
@@ -119,8 +124,9 @@ class _Cache:
             host, host.stride(0), idx, tag, row, n, BLOCK=_BLOCK  # pyrefly: ignore[bad-argument-type]
         )
         tag.copy_(idx[:1])
-        # The packed decode kernel skips state index 0 (the null block): a stride-0 view whose index 1 is the copy.
-        state = row.view(1, *host.shape[1:]).expand(2, *host.shape[1:])
+        # The decode kernels skip state index 0 (the null block): a stride-0 view whose index 1 is the copy, with the
+        # host's strides within a block.
+        state = row.as_strided((2, *host.shape[1:]), (0, *host.stride()[1:]))
         return state, self.one
 
     def flush(self, cond: torch.Tensor | None = None) -> None:
@@ -142,7 +148,12 @@ class _Cache:
         self.tags.masked_fill_(cond, -1)
 
 
-_cache: _Cache | None = None
+def _block_span(state: torch.Tensor) -> int:
+    """The elements from the start of a block of ``state`` [blocks, ...] to its last element."""
+    return 1 + sum((size - 1) * stride for size, stride in zip(state.shape[1:], state.stride()[1:], strict=True))
+
+
+_caches: dict[str, _Cache] = {}
 
 
 def enabled(vllm_config: Any) -> bool:
@@ -155,35 +166,31 @@ def enabled(vllm_config: Any) -> bool:
     return vllm_config.scheduler_config.max_num_seqs == 1 and vllm_config.speculative_config is None
 
 
-def register(ssm_state: torch.Tensor) -> int:
-    """Register a layer's host state view (``bind_kv_cache``); returns its row."""
-    global _cache
-    if _cache is None:
-        _cache = _Cache()
-    return _cache.register(ssm_state)
+def register(state: torch.Tensor, kind: str = "ssm") -> int:
+    """Register a layer's host state view (``bind_kv_cache``) of a kind ("ssm" or "conv"); returns its row."""
+    return _caches.setdefault(kind, _Cache()).register(state)
 
 
-def decode_state(layer: int, idx: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def decode_state(layer: int, idx: torch.Tensor, kind: str = "ssm") -> tuple[torch.Tensor, torch.Tensor]:
     """The state and index for the decode kernel of a layer, see ``_Cache.decode_state``."""
-    assert _cache is not None
-    return _cache.decode_state(layer, idx)
+    return _caches[kind].decode_state(layer, idx)
 
 
 def flush(cond: torch.Tensor | None = None) -> None:
     """Write back and invalidate all GPU copies (if ``cond``); a no-op without registered layers."""
-    if _cache is not None:
-        _cache.flush(cond)
+    for cache in _caches.values():
+        cache.flush(cond)
 
 
 def active() -> bool:
     """Whether any layer keeps its state on the GPU."""
-    return _cache is not None
+    return bool(_caches)
 
 
 def request_added() -> None:
     """A request was added or resumed: write back before the next step."""
-    if _cache is not None:
-        _cache.pending_flush = True
+    for cache in _caches.values():
+        cache.pending_flush = True
 
 
 def before_step(copy_cond: torch.Tensor | None) -> None:
@@ -192,10 +199,9 @@ def before_step(copy_cond: torch.Tensor | None) -> None:
     That is, if a request was added, or where ``copy_cond`` (a GPU bool tensor) says that a state will be copied to
     another block.
     """
-    if _cache is None:
-        return
-    if _cache.pending_flush:
-        _cache.pending_flush = False
-        _cache.flush()
-    elif copy_cond is not None:
-        _cache.flush(copy_cond)
+    for cache in _caches.values():
+        if cache.pending_flush:
+            cache.pending_flush = False
+            cache.flush()
+        elif copy_cond is not None:
+            cache.flush(copy_cond)

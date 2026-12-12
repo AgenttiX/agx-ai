@@ -59,6 +59,16 @@ What has given the largest gains, roughly in order:
   pages when less than ~18 MiB of the VRAM is free, and scratch memory of Triton's autotuner leaks ~1 GB at the first
   start, which `hipMemGetInfo` does not show. `../vllm-radeon-vii` compiles in a temporary server and keeps 48 MiB free
   (`vram_guard.c`). Check `mem_info_vram_used` in sysfs, and checksums of the weights if answers turn into "!!!!".
+- **The activation peak of large prefill chunks** (2026-12-12, Qwen4-35B-A3B on the 2 GB MX150, `../vllm-t480`): find
+  it with `agx_ai/benchmark/vllm/memprobe.py` (the allocations at the out-of-memory error, by code). Below Ampere,
+  PyTorch gives every CUDA stream that calls cuBLAS an 8 MiB workspace, each in its own memory segment (the main
+  stream and two side streams of Qwen4: ~40 MiB of segments, which looked like two 8.1 MiB "outputs" of the side
+  streams); `CUBLAS_WORKSPACE_CONFIG=:16:8` (128 KiB) freed 42 MiB at the same decode speed, as the FP16 GEMMs left
+  are small. Elementwise kernels that replace their input can write in place (the
+  hyper-connection combine: -51 MiB at 3264 tokens), an activation can move into the epilogue of the GEMM before it
+  (the dp4a MoE's `silu(gate) * up`: -25 MiB), and per-position tables that each token reads once can live in pinned
+  RAM (the RoPE table: -16 MiB). Together they made room for 3264- instead of 2176-token chunks: prompts +10 % at 32k
+  tokens (same-day A/B), at a peak 50 MiB lower.
 - **CUDA graphs** (see below): the default 51 capture sizes took 5.89 GiB on gfx906; sizes 1-8 0.83 GiB.
 - **`max-num-seqs`** as small as the client needs (1 for one user, 4 for agents or PaperQA2): each sequence costs a
   sliding-window cache (Gemma ~0.2-0.4 GiB) or a recurrent state (Qwen3.8 ~0.32 GiB).
@@ -274,6 +284,21 @@ What has given the largest gains, roughly in order:
     CPU's experts read the RAM at ~60-69 of ~71 GB/s, so that part has nothing left but fewer or smaller experts.
     Profile it with Nsight Systems (`--cuda-graph-trace=node`); its injection needed ~9 GiB more of the container's
     memory limit.
+  - With the experts on the CPU on a 2 GB Pascal laptop GPU (Qwen4-35B-A3B on the MX150, 2026-12-12,
+    [README](../vllm-t480/README.md#decode-kernels-2026-12-12),
+    [`profile_kernels.py`](../agx_ai/benchmark/vllm/profile_kernels.py)): in a CUDA graph the kernels follow each other
+    after ~0.6 µs, so ~1900 launches per step cost only their run time (~6 ms of 77). A layer is ~1.1 ms of GPU work,
+    mostly int4 GEMVs at 39-42 of 48 GB/s, then ~0.7 ms of the CPU's experts. Worth fixing: a GEMV whose rows have
+    fewer than 32 blocks of 32 values (K = 256: 24 of a warp's lanes idle, half the bandwidth; one (row, block) per lane
+    instead, bit-identical), state that the decode kernels read over PCIe (the Gated DeltaNet's convolution state with
+    the KV cache in RAM: 36 -> 8.7 µs per layer with a GPU copy), and a table in pinned RAM that a Triton kernel reads
+    (the RoPE table: 4 -> 89 µs per call). cuBLAS's FP16 GEMV for the router (45 µs at 23 GB/s, on the critical path)
+    has a faster CUDA-core GEMV, but its other summation order changed some expert choices (mean KLD 0.0186 instead of
+    0.0126) for ~1 % of decode, so it was left out: a router replacement should sum like the original. The
+    hyper-connection mix of one token in one kernel (SiLU, quantization once per block in shared memory, int4 GEMV, gate
+    mix; bit-identical with the Triton kernels' roundings) saved ~3.5 µs per module. In the server, chat +5.5 % and
+    edits +1.7 % over the same day's configuration before, about half of the GPU time saved: the CPU's part did not
+    shrink.
   - Use the edit test (`bench_http` `edit`, draft acceptance ~99 %) for A/B tests of kernels: it repeats within
     ±0.5 %, chat and code context within ±5-10 %.
 - Keep the compile caches on a volume (`TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, the `vllm-cache` volume):
@@ -396,7 +421,9 @@ What has given the largest gains, roughly in order:
   Qwen4-35B-A3B on the MX150 (2026-12-07, 3 drafts): edits 11.7 instead of ~10 t/s, chat 4.2 instead of 10.7.
 - **...unless the drafts are adaptive:** on the Steam Frame (Qwen4-35B-A3B with its experts on the SSD, 2026-12-09,
   [`../vllm-frame`](../vllm-frame/README.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)), a step over
-  2 / 5 / 8 tokens costs 1.8 / 2.5 / 3.1 decoding steps. The CPU runner's n-gram proposer checks every proposal
+  2 / 5 / 8 tokens costs 1.8 / 2.5 / 3.1 decoding steps (1.5 / 2.7 / 3.6 with the whole-layer decoding ops of
+  2026-12-11, whose one-token steps got cheaper; re-measuring the costs then gave chats +2-4 % and code context
+  +7 %). The CPU runner's n-gram proposer checks every proposal
   against the tokens that follow, drafted or not (free), keeps an acceptance estimate per request and match length,
   and drafts only as many tokens as maximize the expected tokens per cost: edits 7.2 -> 12.9 t/s, chat and code
   context within the noise (fixed drafts: chat -16 %, a numbered list -43 %). For hybrid models, check that the
@@ -432,6 +459,10 @@ What has given the largest gains, roughly in order:
   ~40-125 for +3-12 % in decode at a KL divergence 38 % above the noise floor, and 0.10 skipped ~650 of ~900 for
   +26-56 %, but the output broke down at 60k tokens (a NaN log-probability). Off by default
   ([details](../vllm-rtx3090-flash-next/README.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
+  On the Steam Frame (Qwen4-35B-A3B, uncached experts skipped, 2026-12-11), the retrieval test's short answers did
+  not show the loss of a threshold of 0.15, but **replaying long reference answers** through decoding steps did (2100
+  tokens, top-20 log-probabilities: 4x the noise floor's KL divergence, twice the NLL of the reference); 0.05 was at
+  the noise floor ([details](../vllm-frame/README.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)).
 - **3-bit cold experts** (flash-next, 2026-11-30, not adopted): requantizing the CPU's INT4 experts (group 128) to
   8 levels (simulated in the INT4 layout, `QWEN38_CPU_EXPERTS_FAKE_Q3`) has a relative weight error of 0.18 and 5x
   the noise floor's KL divergence (7x at the 99th percentile), more than skipping experts below a weight of 0.06.
@@ -982,6 +1013,15 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     (to pipeline the halves of prompt chunks over the GPU and the CPU) made prompts 5 % faster and decoding 8 % slower
     (2026-12-08); the whole model eagerly for prompt chunks lost as much as the pipeline gained. `torch.cond` on the
     number of tokens could not take vLLM's TorchScript objects in its branches.
+  - **...but decoding steps as whole-layer C++ ops beat the compiled graph** (2026-12-11): the graph ran ~20 small ops
+    per layer, each with its own OpenMP region, conversions and copies, ~46 of 131 ms per token between the
+    computations. One op per layer (one OpenMP parallel region, blocks taken from an atomic counter, spinning
+    barriers between the stages, KleidiAI's GEMV called directly, int8 hyper-connections, a float32 Gated DeltaNet
+    recurrence of 77 instead of 179 µs) for steps of up to 8 tokens (verification steps included), the compiled graph
+    for prompts: ~96 ms per token, chat 7.3 -> 10.2 t/s ([details](../vllm-frame/README.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)).
+    vLLM's CPU Gated DeltaNet kernel computes the gate beta = 1 / (1 + exp(-b)) in BF16 (`std::exp` of a
+    `c10::BFloat16` returns one), so a float32 kernel's states differ from it by ~1e-3: compare against a float64
+    reference, not against vLLM.
   - **py-spy's Python profile misattributes small C++ ops:** the Gated DeltaNet's convolution update looked like
     3.5 % of a token, 0.7 % in a native profile (`py-spy --native`), mostly OpenMP's barrier.
   - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are
@@ -995,7 +1035,8 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     transparent huge pages for the expert cache (the memory is too fragmented to get them), reading the next layer's
     experts ahead for prompts too (the waiting fell from 7.5 to 2.3 ms per layer, but the products slowed from 84 to
     88 ms: 77.6 vs 76.8 t/s), `OMP_WAIT_POLICY=ACTIVE` (within the noise), a C++ version of the Gated DeltaNet's
-    decoding step (vLLM's `fused_sigmoid_gating_delta_rule_update_cpu` already takes 0.19-0.21 ms per layer). The
+    decoding step alone (vLLM's `fused_sigmoid_gating_delta_rule_update_cpu` takes 0.19-0.21 ms per layer; it paid
+    only as part of the whole-layer ops above). The
     experts' products of decoding are ~2.5 times slower per expert in the server than in a benchmark also without
     the read-ahead, and not from TLB misses (perf: the walks are mostly in Python and libtorch), but from the SSD's
     reads (above). Also not worth it (2026-12-08): fewer experts read ahead (4: 74 % of them used instead of 63 %,

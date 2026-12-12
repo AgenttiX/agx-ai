@@ -50,12 +50,14 @@ mamba-ssm-cache-dtype: float16
 # Every prefill chunk copies all experts over PCIe (~5 s), so larger chunks are faster, but their activations (4
 # hyper-connection streams, 16 KB per token) set the peak. vLLM ends the chunks at the 1088-token blocks of the KV cache
 # ("Setting attention block size to N tokens" in the log), so this has to be a multiple of 1088: 2048 gave chunks of
-# 1088. 2176 (2 blocks): prompts 106-110 instead of 88-93 t/s at 32k, a 129.5k-token prompt 103 t/s (21 min), but
-# the whole GPU at 1969 instead of 1887 MiB (with VLLM_QSA_STAGE_MAX_MB=64 of docker-compose.yml since the PLE and
-# indexer projections are int4; README.md#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11). 3264
-# was not tried, as there is no VRAM left for it. mamba-ssm-cache-dtype and kv-cache-dtype set the block size: check
-# this value after changing them.
-max-num-batched-tokens: 2176
+# 1088. 3264 (3 blocks, since 2026-12-12): a 32k-token prompt 117 instead of 106 t/s with 2176 (2 blocks) on the same
+# day, at a lower peak (1939 instead of 1989 MiB; 1979 MiB since the decode kernels of README.md#decode-kernels-2026-12-12,
+# with 48 MiB of KV page copies), as three changes made room for it
+# (README.md#3264-token-prefill-chunks-2026-12-12): the hyper-connection combine in place and the MoE's SiLU in
+# its GEMM (both default) and a cuBLAS workspace of 128 KiB per stream (CUBLAS_WORKSPACE_CONFIG of docker-compose.yml).
+# Without them, 3264 ran out of memory in the first prompt.
+# mamba-ssm-cache-dtype and kv-cache-dtype set the block size: check this value after changing them.
+max-num-batched-tokens: 3264
 max-num-seqs: 1
 # One renderer worker, as before v0.35.0, which takes 4 by default: each keeps a copy of the tokenizer in RAM.
 renderer-num-workers: 1

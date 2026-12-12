@@ -49,6 +49,23 @@ _PAGEABLE_OVERLAP = os.environ.get("VLLM_DP4A_PAGEABLE_OVERLAP", "1") == "1"
 # Decode steps of experts in pinned host memory: the GPU computes the first this many of each token's selected experts
 # (zero-copy over PCIe) while the CPU computes the others (_apply_slot_split; 0: all on the CPU).
 _GPU_SLOTS = int(os.environ.get("VLLM_DP4A_CPU_MOE_GPU_SLOTS", "0"))
+# The GEMM of a prefill chunk computes silu(gate) * up in its epilogue (dp4a_w4a8_moe's silu_mul): no [M * top_k, N]
+# FP16 buffer for the gate and up outputs (51 MiB for 3264 tokens of Qwen4-35B-A3B) and no activation kernel.
+_SILU_MUL = os.environ.get("VLLM_DP4A_MOE_SILU_MUL", "1") == "1"
+
+
+def _silu_mul_gemm(M: int, top_k: int, E: int, N: int, activation: MoEActivation) -> bool:
+    """Whether a batch of M tokens takes the GEMM path with the fused activation (Dp4aWNA16Experts.apply).
+
+    Only batches that cannot have a CPU share (cpu_moe_max_tokens), so that workspace_shapes and apply agree.
+    """
+    return (
+        _SILU_MUL
+        and activation == MoEActivation.SILU
+        and N % 128 == 0
+        and not (CPU_MOE and cpu_moe_max_tokens() >= M)
+        and moe_block_size(M, top_k, E) >= 64
+    )
 
 
 class Dp4aWNA16Experts(TritonWNA16Experts):
@@ -95,6 +112,8 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
         second, or for the copy-engine decode path (up to 4 tokens) its [M * topk, K] output.
         """
         act_n = self.adjust_N_for_activation(N, activation)
+        if _silu_mul_gemm(M, topk, local_num_experts, N, activation):
+            return (M, topk, act_n), (M, 2 * K), (M, K)  # workspace2 holds only the FP32 sum
         ws2 = topk * max(N, K) if M <= 4 else max(topk * N, 2 * K)
         return (M, topk, act_n), (M, ws2), (M, K)
 
@@ -186,13 +205,16 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
 
         # The second GEMM adds the top_k slots of each token to acc in FP32 (no [M * top_k, K] buffer for moe_sum).
         # cache1 and acc share workspace2, cache1 is consumed by the activation first.
-        cache1 = _resize_cache(workspace2, (M * top_k, N))
         act_n = self.adjust_N_for_activation(N, activation)
         cache2 = _resize_cache(workspace13, (M * top_k, act_n))
-
-        dp4a_w4a8_moe(hidden_states, w1, self.w1_scale, cache1, sorted_ids, expert_ids, num_post, None, top_k,
-                      block_size)
-        self.activation(activation, cache2, cache1)
+        if _silu_mul_gemm(M, top_k, E, N, activation):
+            dp4a_w4a8_moe(hidden_states, w1, self.w1_scale, cache2, sorted_ids, expert_ids, num_post, None, top_k,
+                          block_size, 0, -1, True)
+        else:
+            cache1 = _resize_cache(workspace2, (M * top_k, N))
+            dp4a_w4a8_moe(hidden_states, w1, self.w1_scale, cache1, sorted_ids, expert_ids, num_post, None, top_k,
+                          block_size)
+            self.activation(activation, cache2, cache1)
         acc = workspace2.view(-1)[: 2 * M * K].view(torch.float32).view(M, K).zero_()
         tw = None if apply_router_weight_on_input else topk_weights.reshape(-1).float().contiguous()
         dp4a_w4a8_moe(cache2, w2, self.w2_scale, acc, sorted_ids, expert_ids, num_post, tw, 1, block_size, top_k)

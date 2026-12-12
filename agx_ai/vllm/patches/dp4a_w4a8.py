@@ -128,6 +128,21 @@ def _(x, wq, wd):
     return x.new_empty((x.shape[0], wq.shape[0]))
 
 
+@torch.library.custom_op("agx::dp4a_hc_up_mix", mutates_args=())
+def dp4a_hc_up_mix(lowrank: torch.Tensor, xn: torch.Tensor, wq: torch.Tensor, wd: torch.Tensor) -> torch.Tensor:
+    """Qwen4Exp's hyper-connection mix of one token: hc_gate_mix(xn, up(hc_silu(lowrank))) in one kernel.
+
+    lowrank [1, >= 256] fp16 (the low-rank part of the down projection's output, before hc_silu), xn [1, N] fp16, the
+    up projection's q4_0 weights [N, 8, 4] and scales [N, 8]: [1, N / 4] fp16, with 4 streams.
+    """
+    return _load_ext().w4a8_hc_up_mix(lowrank, xn, wq, wd)
+
+
+@dp4a_hc_up_mix.register_fake
+def _(lowrank, xn, wq, wd):
+    return xn.new_empty((1, wq.shape[0] // 4))
+
+
 @torch.library.custom_op("agx::dp4a_w4a8_moe", mutates_args=("y",))
 def dp4a_w4a8_moe(
     x: torch.Tensor,
@@ -142,17 +157,21 @@ def dp4a_w4a8_moe(
     block_size: int,
     out_div: int = 0,
     e_hi: int = -1,
+    silu_mul: bool = False,
 ) -> None:
     """The int4 experts of the blocks of moe_align_block_size() into y (GEMV or GEMM by block_size).
 
     With out_div > 0, y is float32 [numel / out_div, N], zeroed, and each slot's row is added to its row id / out_div.
     With e_hi >= 0 (GEMM only), only the experts below e_hi.
+    With silu_mul (GEMM only, the gate and up projections [gate; up] of N = 2 I rows), y is [numel, I] fp16 with
+    silu(gate) * up, as vLLM's silu_and_mul of the [numel, N] output, without that buffer.
     """
-    _load_ext().w4a8_moe(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div, e_hi)
+    _load_ext().w4a8_moe(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div, e_hi,
+                         silu_mul)
 
 
 @dp4a_w4a8_moe.register_fake
-def _(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div=0, e_hi=-1):
+def _(x, wq, wd, y, sorted_ids, expert_ids, num_post, tw, a_div, block_size, out_div=0, e_hi=-1, silu_mul=False):
     return None
 
 
