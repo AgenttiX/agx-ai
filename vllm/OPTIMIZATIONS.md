@@ -1030,12 +1030,13 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     ~5 us each: `notify_all` on 16 I/O threads per expert read took most of the expert selection's ~76 us per layer;
     one `FUTEX_WAKE` for as many threads as reads, 44 us. A spinning I/O thread that wakes the others instead made the
     reads start later (one more wake-up, from a small core) and lost more than it saved.
-  - **Then the order of the SSD reads and OpenMP's sleep** (2026-12-12, chat 9.2 -> 9.5 t/s, edits 13.5 -> 13.7 t/s;
+  - **Then the order of the SSD reads** (2026-12-12, chat 9.2 -> 9.4 t/s, edits 13.4 -> 13.8 t/s in an A/B;
     [details](../vllm-frame/README.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)):
     the next layer's read-ahead shared the SSD with the reads that the step waited for (~690 us per expert); started
-    after them, ~500 us. Each C++ call that starts a parallel region woke the OpenMP threads in ~50-63 us, as libgomp
-    spins only ~0.1-0.2 ms before it sleeps: `GOMP_SPINCOUNT=10000000` (~3-6 ms), 8-15 us, ~1 ms per token. The
-    PLE's projection in int8 saved 0.4 ms per token but raised the replay's KL by 17 %: not kept.
+    after them, ~500 us. Not kept: OpenMP's threads spinning ~3-6 ms between the C++ calls (`GOMP_SPINCOUNT`; libgomp
+    sleeps after ~0.1-0.2 ms, and each call that starts a parallel region woke them in ~50-63 us): ~1 ms per token in
+    a profile, but no gain with drafts beyond the noise and prompts 1-3 % slower. The PLE's projection in int8: 0.4 ms
+    per token faster, the replay's KL 17 % higher.
   - **py-spy's Python profile misattributes small C++ ops:** the Gated DeltaNet's convolution update looked like
     3.5 % of a token, 0.7 % in a native profile (`py-spy --native`), mostly OpenMP's barrier.
   - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are

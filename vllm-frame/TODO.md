@@ -68,6 +68,9 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    only save the I/O threads' wake-up), the Gated DeltaNet's input projection ~14 ms, the routed experts ~21 ms, the 81 hyper-connections
    ~13 ms (int8, memory-bound at ~27 GB/s), the lm_head ~8.5 ms in two stages, the PLE's BF16 projection 1.2-1.5 ms (in int8:
    0.4 ms less, but 17 % more KL in the replay; not kept). The
+   ~24 C++ calls per token that start a parallel region wake the OpenMP threads in ~50-63 us each (libgomp sleeps
+   after ~0.1-0.2 ms; a longer `GOMP_SPINCOUNT` gained nothing with drafts and slowed prompts 1-3 %): the attention
+   layers and the PLE inside `decode_layers` would save ~1 ms per token. The
    SSD's reads slow the products down (2026-12-08: 4 parallel `O_DIRECT` reads make them 38 % slower, as much as
    copying 16 GB/s; the UFS controller is not DMA-coherent; reads split into 16 parts per expert slow them less than
    whole experts, not tried in the server). Greedy outputs without drafts are identical from run to run since the

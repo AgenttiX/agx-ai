@@ -34,7 +34,7 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   Qwen4-35B-A3B decodes with one C++ op per layer instead of the compiled graph's ~20 small ops (now also the QSA
   layers, without their Python), its n-gram drafts priced by the new step costs, and skips only experts below a router
   weight of 0.05 (0.15 had cost measurable quality in long answers), with a 5 GB expert cache (+0.7 GB); the experts' read-ahead
-  now waits for the reads that a step waits for, and the OpenMP threads spin longer between the ops: chat 9.5 t/s,
+  now waits for the reads that a step waits for: chat 9.5 t/s,
   edits 13.7 t/s, 8.6 t/s at 16k tokens of context, at the quality noise floor. At the old skipping (0.15) and cache
   (4.3 GB) the decoding ops alone took chat 7.4 -> 10.2 t/s and edits 12.9 -> 18.9 t/s (measured so by mistake; the
   quality cost of 0.15 is why the unit no longer uses it).
@@ -2288,16 +2288,17 @@ of single experts (~690 us each). Changed:
   parallel region apart. Inside a region it takes 0.9 us; the ~12 C++ calls per token that start with a Gated DeltaNet
   layer (after an attention layer or the PLE) took 49-51 us there, and the ~12 starts of `decode_attn` 62-65 us: the
   OpenMP threads had gone to sleep, as libgomp spins only 300k iterations (~0.1-0.2 ms here) before it sleeps.
-  `GOMP_SPINCOUNT=10000000` (~3-6 ms; [vllm-qwen4.container](vllm-qwen4.container)): 8-15 us, ~1 ms per token
-  (85.4 instead of 86.2 ms per step in the profile); `infinite` gave 7-10 us but would keep 5 cores busy when idle. The
-  server is idle again a few ms after a request.
+  `GOMP_SPINCOUNT=10000000` (~3-6 ms): 8-15 us, ~1 ms per token in the profile (85.4 instead of 86.2 ms per step;
+  `infinite` 7-10 us). **Not kept:** with drafts, the A/B below shows no gain beyond the noise, and the prompts were
+  1-3 % slower (the GPU's prompt projections, while the CPU threads spin). Idle, the server used 11 ticks of CPU time
+  in 10 s with it (10 without).
 - **Not kept: the PLE's projection in int8** (groups of 32, FP16 scales, the SDOT kernel of the hyper-connections):
   1.55 -> 1.13 ms per token, but the replay's mean KL 0.0582 -> 0.0681 (top token changed 123 -> 126 of 2100, NLL
   0.2019 -> 0.2021; the replay is deterministic, so this is the int8's). On random data, most of its error was the
   weights' (0.63 of 0.79 %), not the activations'.
 
-Quality: the deferred read-ahead and the spin change no arithmetic; the replay with them gave the same values as the
-code before (mean KL 0.0582, 123 top tokens changed, NLL 0.2019).
+Quality: the deferred read-ahead and the spin change no arithmetic; the replay with the final code (and the spin)
+gave the same values as the code before (mean KL 0.0582, 123 top tokens changed, NLL 0.2019).
 
 **Old against new** (the same code, `FRAME_QWEN4_PREFETCH_AFTER` 0 / 1 alternately, without the spin; the unit's
 config and settings; `bench_http.py` chat, edit, a 6.4k-token code context):
@@ -2308,8 +2309,18 @@ config and settings; `bench_http.py` chat, edit, a 6.4k-token code context):
 | Edit | 13.4 / 13.4 t/s | **13.8 / 13.9 t/s** |
 | Code context of 6.4k tokens | 8.4 / 8.7 t/s (49 / 45 % accepted) | 10.3 / 9.4 t/s (84 / 69 % accepted: not comparable) |
 
-**The full benchmark** with both (`bench_http.py --repeat 2`, the unit's config and settings, back to back with nothing
-else; compared with the run of the section above):
+**The spin** (the final code, `GOMP_SPINCOUNT` alternately libgomp's default 300000 and 10000000, also `prompt`):
+
+| Test | 300000 | 10000000 |
+|---|---|---|
+| Chat (6 requests) | 9.1 / 9.2 t/s | 9.3 / 9.2 t/s |
+| Edit | 13.2 / 13.7 t/s | 13.4 / 13.6 t/s |
+| Prompt (4096 tokens) | 91.7 / 91.3 t/s | 91.3 / 90.7 t/s |
+| Prompts of the edit / the 6.4k code context | 89.4 / 90.2, 86.1 / 86.4 t/s | 87.1 / 87.0, 85.5 / 85.0 t/s |
+
+**The full benchmark** (`bench_http.py --repeat 2`, the unit's config and settings, back to back with nothing else;
+compared with the run of the section above). It ran with the spin of 10000000, which was then dropped (decoding the
+same within the noise, prompts 1-3 % faster without it):
 
 | Test | Earlier on 2026-12-12 | Now |
 |---|---|---|
@@ -2320,8 +2331,8 @@ else; compared with the run of the section above):
 | Edit | 13.5 t/s | **13.7 t/s** (13.5-14.0, 86 % accepted) |
 | Prompt | 89.2 t/s | **90.9 t/s** (4096 tokens) |
 
-  The least `MemAvailable` during the run (5 s samples) was 2.21 GiB this time (1.0-1.28 GiB in the run above: the
-  rest of the system differed; nothing here uses more memory).
+  The least `MemAvailable` during the run (5 s samples) was 2.21 GiB (4.5 GiB at the first sample; the run above:
+  1.0-1.28 GiB). This run had no retrieval test after the speed tests.
 
 ## Not tried
 

@@ -41,10 +41,6 @@ Environment=VLLM_CPU_WORKER_IN_ENGINE_CORE=1
 # vLLM turns off torch.compile for this architecture by default (its "breakable" CUDA graphs); compiled, decoding is
 # ~10 % faster.
 Environment=VLLM_USE_BREAKABLE_CUDAGRAPH=0
-# The OpenMP threads spin for ~3-6 ms (instead of libgomp's ~0.1-0.2 ms) before they sleep: each of the ~24 C++ calls
-# of a decoding step that start a parallel region (decode_layers, decode_attn) woke them in 50-63 us instead of
-# 8-15 us, ~1 ms per token (README.md, 2026-12-12). Idle, the server still sleeps.
-Environment=GOMP_SPINCOUNT=10000000
 # The cache of whole routed experts in memory (of 18.4 GB on the SSD): with 4 GB, 88 % of the experts of a step are
 # in it (README.md). 4.3 GB since the two-stage lm_head (2026-12-08) left ~200 MB: 1.32 GiB of `MemAvailable` left at
 # the end of a 31k-token prompt (1.33 GiB with 4 GB before).
