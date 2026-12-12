@@ -260,6 +260,7 @@ class ExpertCache {
                                 std::vector<std::shared_ptr<IoPool::Group>>& wait) {
     std::lock_guard<std::mutex> lock(mutex_);
     ++clock_;
+    demand_.clear();
     std::vector<uint8_t*> ptrs(experts.size());
     for (size_t i = 0; i < experts.size(); ++i) {
       const int64_t key = layer * num_experts_ + experts[i];
@@ -271,13 +272,16 @@ class ExpertCache {
         if (loading && !loading->done()) {
           missing.push_back(i);
           wait.push_back(loading);
+          demand_.push_back(loading);
+          ++in_flight_hits_;
         }
         if (slot_prefetched_[size_t(slot)]) {
           slot_prefetched_[size_t(slot)] = 0;
           ++prefetch_used_;
         }
       } else {
-        slot = load(layer, experts[i], key);
+        slot = load(layer, experts[i], key, {});
+        demand_.push_back(slot_loading_[size_t(slot)]);
         missing.push_back(i);
         wait.push_back(slot_loading_[size_t(slot)]);
         ++misses_;
@@ -291,14 +295,17 @@ class ExpertCache {
     return ptrs;
   }
 
-  // Starts reading the experts of a layer that are not in the cache (for the next layer, see moe.py)
-  void prefetch(int64_t layer, const std::vector<int64_t>& experts) {
+  // Starts reading the experts of a layer that are not in the cache (for the next layer, see moe.py); with
+  // `after_demand`, once the reads that the last acquire() started or waits for are done (decoding steps: the next
+  // layer's likely experts otherwise share the SSD with the ones that this layer waits for, ~690 instead of ~500 us per
+  // expert waited for)
+  void prefetch(int64_t layer, const std::vector<int64_t>& experts, bool after_demand = false) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const int64_t e : experts) {
       const int64_t key = layer * num_experts_ + e;
       if (slots_.count(key)) continue;
       // protected from eviction until the call after the next one
-      const int64_t slot = load(layer, e, key);
+      const int64_t slot = load(layer, e, key, after_demand && prefetch_after() ? demand_ : std::vector<std::shared_ptr<IoPool::Group>>{});
       slot_used_[size_t(slot)] = clock_;
       slot_prefetched_[size_t(slot)] = 1;
       ++prefetches_;
@@ -315,10 +322,17 @@ class ExpertCache {
   int64_t prefetches() const { return prefetches_; }
   // The prefetched experts that a later call used before they were replaced
   int64_t prefetch_used() const { return prefetch_used_; }
+  // Counters for the statistics: lookups, misses, prefetched, prefetched and used, hits on experts still being read,
+  // seconds with at least one read in flight
+  std::vector<double> counters() const {
+    return {double(lookups_), double(misses_), double(prefetches_), double(prefetch_used_), double(in_flight_hits_),
+            double(busy_ns_.load()) * 1e-9};
+  }
 
  private:
   // A slot for the expert (mutex_ held), its read added to batch_ (submitted by the caller)
-  int64_t load(int64_t layer, int64_t expert, int64_t key) {
+  // (after the reads `after`: a prefetch would otherwise share the SSD with the reads that the step waits for)
+  int64_t load(int64_t layer, int64_t expert, int64_t key, const std::vector<std::shared_ptr<IoPool::Group>>& after) {
     const int64_t slot = victim();
     if (slot_key_[size_t(slot)] >= 0) slots_.erase(slot_key_[size_t(slot)]);
     slot_key_[size_t(slot)] = key;
@@ -331,12 +345,15 @@ class ExpertCache {
     std::vector<std::function<void()>> jobs;
     for (int64_t off = 0; off < eb; off += part) {
       const int64_t n = std::min(part, eb - off);
-      jobs.emplace_back([=] {
+      jobs.emplace_back([=, this] {
+        for (const auto& g : after) g->wait();
+        busy_begin();
         for (int64_t done = 0; done < n;) {
           const ssize_t r = pread(fd, dst + off + done, size_t(n - done), src + off + done);
           TORCH_CHECK(r > 0, "expert cache: read failed");
           done += r;
         }
+        busy_end();
       });
     }
     slot_loading_[size_t(slot)] = io_pool().add_group(std::move(jobs), batch_);
@@ -356,8 +373,31 @@ class ExpertCache {
   std::mutex mutex_;
   uint8_t* buffer_ = nullptr;
   int64_t expert_bytes_ = 0, num_slots_ = 0, num_experts_ = 0, hand_ = 0, clock_ = 0, lookups_ = 0, misses_ = 0;
-  int64_t prefetches_ = 0, prefetch_used_ = 0;
+  int64_t prefetches_ = 0, prefetch_used_ = 0, in_flight_hits_ = 0;
+  // The time with any read in flight (approximate: no lock between the counter and the clock)
+  std::atomic<int> reading_{0};
+  std::atomic<int64_t> busy_from_{0}, busy_ns_{0};
+  static int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  }
+  void busy_begin() {
+    if (reading_.fetch_add(1) == 0) busy_from_ = now_ns();
+  }
+  void busy_end() {
+    if (reading_.fetch_sub(1) == 1) busy_ns_ += now_ns() - busy_from_.load();
+  }
   std::vector<std::shared_ptr<IoPool::Group>> slot_loading_;
+  // The reads that the last acquire() started or waits for
+  std::vector<std::shared_ptr<IoPool::Group>> demand_;
+  // FRAME_QWEN4_PREFETCH_AFTER=0: prefetches read at once, beside the reads that the step waits for
+  static bool prefetch_after() {
+    static const bool v = [] {
+      const char* e = std::getenv("FRAME_QWEN4_PREFETCH_AFTER");
+      return !e || std::atoi(e) != 0;
+    }();
+    return v;
+  }
   std::vector<std::function<void()>> batch_;
   std::vector<char> slot_prefetched_;
   std::vector<int> fds_;

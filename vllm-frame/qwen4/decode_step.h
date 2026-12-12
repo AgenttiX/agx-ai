@@ -21,10 +21,12 @@ const int64_t kGemmRows = [] {
 
 // FRAME_QWEN4_DEBUG_TIMING: the time from barrier to barrier, per source line of the stage
 struct StageTimes {
-  static constexpr int kLines = 2048;
+  static constexpr int kLines = 4096;
   double ticks[kLines] = {};
   int64_t calls[kLines] = {};
   int64_t last = 0;
+  // The first stage of a parallel region is counted as its line + 2048 (it includes the threads' start)
+  bool region_start = false;
 };
 StageTimes g_stage_times;
 inline int64_t now_ticks() {
@@ -61,6 +63,7 @@ class Team {
       last();
       if (stage_timing()) {
         const int64_t t = now_ticks();
+        if (g_stage_times.region_start) line = line % 2048 + 2048, g_stage_times.region_start = false;
         g_stage_times.ticks[line % StageTimes::kLines] += double(t - g_stage_times.last);
         ++g_stage_times.calls[line % StageTimes::kLines];
         g_stage_times.last = t;
@@ -94,6 +97,7 @@ void run_team(const F& f) {
   const int n = at::get_num_threads();
   Team team(n);
   g_stage_times.last = now_ticks();
+  g_stage_times.region_start = true;
 #pragma omp parallel num_threads(n)
   {
     TORCH_INTERNAL_ASSERT(omp_get_num_threads() == n);
@@ -668,7 +672,7 @@ void moe_prefetch(int64_t layer, int64_t T, int64_t E, const float* logits) {
         likely.push_back(e);
     }
   }
-  if (!likely.empty()) expert_cache().prefetch(layer, likely);
+  if (!likely.empty()) expert_cache().prefetch(layer, likely, true);
 }
 
 // The experts m.now (and the shared expert's down projection, if shared_y): all stages. Ends with a barrier.
@@ -1190,7 +1194,8 @@ at::Tensor decode_ple(at::Tensor& hyper, const at::Tensor& embeddings, const at:
 }
 
 // (seconds in moe_select, seconds waiting for reads, layers, expert-token pairs, skipped, left out late, waited for,
-// seconds in the cache's acquire (part of moe_select), seconds in moe_prefetch)
+// seconds in the cache's acquire (part of moe_select), seconds in moe_prefetch), then the cache's counters (totals since
+// the start: ExpertCache::counters)
 std::vector<double> decode_stats() {
   if (stage_timing()) {
     int64_t f;
@@ -1204,6 +1209,7 @@ std::vector<double> decode_stats() {
   const DecodeStats& d = g_decode_stats;
   std::vector<double> v{d.prep, d.wait, double(d.layers), double(d.pairs), double(d.skipped), double(d.late),
                         double(d.waited), d.acquire, d.prefetch};
+  for (const double c : expert_cache().counters()) v.push_back(c);
   g_decode_stats = DecodeStats();
   return v;
 }

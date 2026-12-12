@@ -58,14 +58,16 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    pipelined chunks, and each layer's ~150 reads (~108 ms) bound the experts unless they are read during the layer
    before, which slowed the products as much as it saved. BF16 matrix instructions in `gdn_prefill`: at most ~4 %, with
    the recurrent state's precision to check.
-4. **Decoding** (chat 9.2 t/s at the unit's settings, 2026-12-12; whole-layer C++ ops,
-   [README](README.md#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12)):
+4. **Decoding** (chat 9.5 t/s at the unit's settings, 2026-12-12; whole-layer C++ ops,
+   [README](README.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)):
    the uncached experts with a router weight below 0.05 are skipped (`FRAME_QWEN4_SKIP_WEIGHT`; 0.15 cost 4x the noise
-   floor's KL divergence in long answers). Per token (~86 ms without drafts): waiting for the experts' SSD reads ~17 ms
-   (~0.45 ms per layer; io_uring would start the reads without waking I/O threads, if the container's seccomp profile
-   allows it), the Gated DeltaNet's input projection ~14 ms, the routed experts ~21 ms, the 81 hyper-connections
-   ~13 ms (int8, memory-bound at ~27 GB/s), the lm_head ~8.5 ms in two stages, the PLE's BF16 projection 1.2 ms. The
-   first stage of each Gated DeltaNet layer took 12 us longer after the changes of 2026-12-12 (not explained). The
+   floor's KL divergence in long answers). Per token (~86 ms without drafts): waiting for the experts' SSD reads ~13 ms
+   (~0.3 ms per layer, ~500 us per expert waited for, 0.65 of them per layer; the SSD is busy ~60 % of the time, so
+   the waits are single experts' latency: computing an expert's gate and up projections while its down projection is
+   still being read, or reading its 4 parts in order instead of in parallel, could hide part of it; io_uring would
+   only save the I/O threads' wake-up), the Gated DeltaNet's input projection ~14 ms, the routed experts ~21 ms, the 81 hyper-connections
+   ~13 ms (int8, memory-bound at ~27 GB/s), the lm_head ~8.5 ms in two stages, the PLE's BF16 projection 1.2-1.5 ms (in int8:
+   0.4 ms less, but 17 % more KL in the replay; not kept). The
    SSD's reads slow the products down (2026-12-08: 4 parallel `O_DIRECT` reads make them 38 % slower, as much as
    copying 16 GB/s; the UFS controller is not DMA-coherent; reads split into 16 parts per expert slow them less than
    whole experts, not tried in the server). Greedy outputs without drafts are identical from run to run since the
