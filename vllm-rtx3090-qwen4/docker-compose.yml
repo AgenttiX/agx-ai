@@ -76,6 +76,11 @@ services:
       - vllm-cache:/root/.cache/vllm
       - ./${QWEN4_CONFIG:-config-qwen4-35b-a3b-1m-rvii.yaml}:/etc/vllm/config.yaml:ro
       - qwen-vision:/run/qwen-vision
+      # Nsight Compute and the CUDA sanitizer of the host, for profiling and debugging the kernels: start the server
+      # under /opt/ncu/ncu or /opt/compute-sanitizer/compute-sanitizer. The paths are those of the packages
+      # nsight-compute-2026.2.1 and cuda-sanitizer-13-3 (adjust the versions to the host).
+      # - /opt/nvidia/nsight-compute/2026.2.1:/opt/ncu:ro
+      # - /usr/local/cuda-13.3/compute-sanitizer:/opt/compute-sanitizer:ro
     restart: unless-stopped
 
   # The Radeon VII expert worker (rvii_experts/README.md) with the layers of the config (or QWEN4_RVII_LAYERS); it

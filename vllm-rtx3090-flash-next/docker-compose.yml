@@ -178,6 +178,11 @@ services:
       # ranked by their use in decode measured on chat, code and retrieval prompts instead of the runtime's static
       # ranking (README.md, Radeon VII experts).
       - ./rvii_experts/rankings-measured.json:/opt/qwen38-3090/configs/static_hot_cache_rankings.json:ro
+      # Nsight Compute and the CUDA sanitizer of the host, for profiling and debugging the kernels: start the server
+      # under /opt/ncu/ncu or /opt/compute-sanitizer/compute-sanitizer. The paths are those of the packages
+      # nsight-compute-2026.2.1 and cuda-sanitizer-13-3 (adjust the versions to the host).
+      # - /opt/nvidia/nsight-compute/2026.2.1:/opt/ncu:ro
+      # - /usr/local/cuda-13.3/compute-sanitizer:/opt/compute-sanitizer:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]

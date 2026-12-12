@@ -21,6 +21,11 @@ services:
       - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       - ../llama-cpp/config.ini:/etc/llama.cpp/config.ini:ro
       - ./preset-inkling-2-mini.ini:/etc/llama.cpp/preset.ini:ro
+      # Nsight Compute and the CUDA sanitizer of the host, for profiling and debugging the kernels: start the server
+      # under /opt/ncu/ncu or /opt/compute-sanitizer/compute-sanitizer. The paths are those of the packages
+      # nsight-compute-2026.2.1 and cuda-sanitizer-13-3 (adjust the versions to the host).
+      # - /opt/nvidia/nsight-compute/2026.2.1:/opt/ncu:ro
+      # - /usr/local/cuda-13.3/compute-sanitizer:/opt/compute-sanitizer:ro
     deploy:
       resources:
         reservations:

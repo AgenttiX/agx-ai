@@ -63,6 +63,11 @@ services:
       - /home/makimika/.cache/vllm-models:/models:ro
       - vllm-cache:/root/.cache/vllm
       - ./${LLM_CONFIG:-config-qwen3.8-27b-tp2.yaml}:/etc/vllm/config.yaml:ro
+      # Nsight Compute and the CUDA sanitizer of the host, for profiling and debugging the kernels: start the server
+      # under /opt/ncu/ncu or /opt/compute-sanitizer/compute-sanitizer. The paths are those of the packages
+      # nsight-compute-2026.2.1 and cuda-sanitizer-13-3 (adjust the versions to the host).
+      # - /opt/nvidia/nsight-compute/2026.2.1:/opt/ncu:ro
+      # - /usr/local/cuda-13.3/compute-sanitizer:/opt/compute-sanitizer:ro
 
   vllm-llm-hyperqwen:
     # HyperQwen (https://github.com/syv-ai/HyperQwen, see ../vllm-rtx3090-hyperqwen/README.md) for Qwen3.8-27B on
@@ -147,6 +152,11 @@ services:
     volumes:
       - /home/makimika/.cache/vllm-models/hyperqwen:/app/models
       - hyperqwen-cache:/cache
+      # Nsight Compute and the CUDA sanitizer of the host, for profiling and debugging the kernels: start the server
+      # under /opt/ncu/ncu or /opt/compute-sanitizer/compute-sanitizer. The paths are those of the packages
+      # nsight-compute-2026.2.1 and cuda-sanitizer-13-3 (adjust the versions to the host).
+      # - /opt/nvidia/nsight-compute/2026.2.1:/opt/ncu:ro
+      # - /usr/local/cuda-13.3/compute-sanitizer:/opt/compute-sanitizer:ro
     restart: unless-stopped
     stop_grace_period: 30s
     healthcheck:
@@ -184,6 +194,11 @@ services:
       - /home/makimika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       - vllm-cache:/root/.cache/vllm
       - ./${EMBEDDING_CONFIG:-config-embedding-tp2-qwen.yaml}:/etc/vllm/config.yaml:ro
+      # Nsight Compute and the CUDA sanitizer of the host, for profiling and debugging the kernels: start the server
+      # under /opt/ncu/ncu or /opt/compute-sanitizer/compute-sanitizer. The paths are those of the packages
+      # nsight-compute-2026.2.1 and cuda-sanitizer-13-3 (adjust the versions to the host).
+      # - /opt/nvidia/nsight-compute/2026.2.1:/opt/ncu:ro
+      # - /usr/local/cuda-13.3/compute-sanitizer:/opt/compute-sanitizer:ro
 
   vllm-embedding-cpu:
     # The CPU build of vLLM. No GPUs: with them (and libcuda), Triton would select its CUDA driver instead of the CPU

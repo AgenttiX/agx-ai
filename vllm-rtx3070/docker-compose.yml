@@ -60,6 +60,11 @@ services:
       # Select the LLM model here
       - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-qwen3.8-flash-next.yaml:/etc/vllm/config.yaml:ro
+      # Nsight Compute and the CUDA sanitizer of the host, for profiling and debugging the kernels: start the server
+      # under /opt/ncu/ncu or /opt/compute-sanitizer/compute-sanitizer. The paths are those of the packages
+      # nsight-compute-2026.2.1 and cuda-sanitizer-13-3 (adjust the versions to the host).
+      # - /opt/nvidia/nsight-compute/2026.2.1:/opt/ncu:ro
+      # - /usr/local/cuda-13.3/compute-sanitizer:/opt/compute-sanitizer:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -154,6 +159,11 @@ services:
       # Kernel caches (Humming, Triton): the first start compiles kernels, later starts reuse them.
       - flash-next-cache:/root/.humming
       - flash-next-triton-cache:/root/.triton
+      # Nsight Compute and the CUDA sanitizer of the host, for profiling and debugging the kernels: start the server
+      # under /opt/ncu/ncu or /opt/compute-sanitizer/compute-sanitizer. The paths are those of the packages
+      # nsight-compute-2026.2.1 and cuda-sanitizer-13-3 (adjust the versions to the host).
+      # - /opt/nvidia/nsight-compute/2026.2.1:/opt/ncu:ro
+      # - /usr/local/cuda-13.3/compute-sanitizer:/opt/compute-sanitizer:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
