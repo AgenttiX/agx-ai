@@ -298,7 +298,11 @@ What has given the largest gains, roughly in order:
     hyper-connection mix of one token in one kernel (SiLU, quantization once per block in shared memory, int4 GEMV, gate
     mix; bit-identical with the Triton kernels' roundings) saved ~3.5 µs per module. In the server, chat +5.5 % and
     edits +1.7 % over the same day's configuration before, about half of the GPU time saved: the CPU's part did not
-    shrink.
+    shrink. vLLM's fused QSA prepare (one launch for the indexer's and the main attention's norm, RoPE, key pooling
+    and cache writes; made to work below sm_89 with an FP8 writer in bit operations) took 12.8 instead of ~136 µs per
+    QSA layer, 1408 instead of 1980 launches per step, and gained nothing measurable in tokens/s
+    ([README](../vllm-t480/README.md#the-qsa-prepare-in-one-kernel-2026-12-12)): with the CPU setting the pace, saving
+    ~1.5 % of the GPU's time is below the noise of a run.
   - Use the edit test (`bench_http` `edit`, draft acceptance ~99 %) for A/B tests of kernels: it repeats within
     ±0.5 %, chat and code context within ±5-10 %.
 - Keep the compile caches on a volume (`TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, the `vllm-cache` volume):

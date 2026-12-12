@@ -561,6 +561,13 @@ run on Pascal.
     the up projection and `hc_gate_mix` in one launch instead of four, with the same roundings (Triton's sigmoid as
     `ex2.approx` and `div.full`, the FP16 outputs, the mix's FMAs): bit-identical, 32.0 instead of 35.1-35.8 us per
     module on the MX150 (80 per token) ([`../vllm-t480`](../vllm-t480/README.md#decode-kernels-2026-12-12)).
+  - Qwen4Exp's fused QSA prepare below sm_89 for FP16 models (2026-12-12, `VLLM_QSA_FUSED_PREPARE=1`, **default 0**;
+    `models/qwen4_exp/nvidia/ops/qsa_prepare.py`, `qsa.py`, `qsa_indexer.py`): vLLM's one-launch prepare of the indexer
+    and the main attention, with the roundings in the activation dtype instead of BF16, the main Q in FP16 and the FP8
+    cache's uint8 storage written with bit operations (`_agx_e4m3_bits`, the same bytes as `reshape_and_cache_flash` for
+    all finite FP16 values). 12.8 instead of ~136 us per layer on the MX150, but no measurable gain in the server and a
+    few main-Q values one FP16 step apart (mean KLD 0.047), so off
+    ([`../vllm-t480`](../vllm-t480/README.md#the-qsa-prepare-in-one-kernel-2026-12-12)).
 - Less RAM in the API server and every process (2026-12-09, for all models,
   [`../vllm-t550/README.md`](../vllm-t550/README.md#ram-of-qwen4-35b-a3b-2026-12-09)):
   - The renderer loads the HF processor uncached (`renderers/hf.py`): it only reads its chat template, and the
