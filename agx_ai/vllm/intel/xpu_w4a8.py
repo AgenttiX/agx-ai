@@ -109,8 +109,9 @@ class XpuW4A8LinearKernel(MPLinearKernel):
         return -1
 
     @classmethod
-    def can_implement(cls, c: MPLinearLayerConfig) -> tuple[bool, str | None]:
+    def can_implement(cls, config: MPLinearLayerConfig) -> tuple[bool, str | None]:
         """Whether the layer is supported, and why not."""
+        c = config
         k, n = c.partition_weight_shape
         checks = [
             (ENABLED, "disabled with VLLM_XPU_W4A8=0"),

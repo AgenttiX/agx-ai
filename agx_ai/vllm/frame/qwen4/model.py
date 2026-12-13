@@ -363,16 +363,17 @@ class Qwen4ExpCPUForCausalLM(nn.Module, HasInnerState, SupportsMRoPE, IsHybrid):
 
     @classmethod
     def get_mamba_state_dtype_from_config(cls, vllm_config: VllmConfig) -> tuple[torch.dtype, torch.dtype]:
-        return MambaStateDtypeCalculator.gated_delta_net_state_dtype(
+        return cast("tuple[torch.dtype, torch.dtype]", MambaStateDtypeCalculator.gated_delta_net_state_dtype(
             vllm_config.model_config.dtype, vllm_config.cache_config.mamba_cache_dtype,
-            vllm_config.cache_config.mamba_ssm_cache_dtype)
+            vllm_config.cache_config.mamba_ssm_cache_dtype))
 
     @classmethod
     def get_mamba_state_shape_from_config(cls, vllm_config: VllmConfig) -> tuple[tuple[int, int], tuple[int, int, int]]:
         c = vllm_config.model_config.hf_text_config
-        return MambaStateShapeCalculator.gated_delta_net_state_shape(
+        shape = MambaStateShapeCalculator.gated_delta_net_state_shape(
             vllm_config.parallel_config.tensor_parallel_size, c.linear_num_key_heads, c.linear_num_value_heads,
             c.linear_key_head_dim, c.linear_value_head_dim, c.linear_conv_kernel_dim, 0)  # spec.py rolls back
+        return cast("tuple[tuple[int, int], tuple[int, int, int]]", shape)
 
     @classmethod
     def get_mamba_state_copy_func(cls) -> tuple[MambaStateCopyFunc, MambaStateCopyFunc]:

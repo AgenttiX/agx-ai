@@ -88,7 +88,7 @@ class DecodePath:
             if not hasattr(layer, "linear_attn"):
                 slots.append(-1)
                 continue
-            meta = metadata[layer.linear_attn.prefix]
+            meta: Any = metadata[layer.linear_attn.prefix]
             if id(meta) not in groups:
                 if (meta.num_actual_tokens != num_tokens or meta.num_prefills + meta.num_decodes != 1
                         or meta.spec_sequence_masks is not None

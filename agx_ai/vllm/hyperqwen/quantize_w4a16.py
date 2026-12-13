@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 import random
 import shutil
+from typing import Any
 
 # The module runs in a vLLM image with llm-compressor installed; the development environment does not have them.
 from datasets import Dataset, load_dataset  # pyrefly: ignore[missing-import]
@@ -50,9 +51,9 @@ def calibration_texts(tokenizer: object, samples: int, seed: int) -> list[str]:
     """Chat-formatted samples: half general chat (UltraChat), half code instructions with answers (Magicoder)."""
     rng = random.Random(seed)
     template = tokenizer.apply_chat_template  # pyrefly: ignore[missing-attribute]
-    chat = load_dataset("HuggingFaceH4/ultrachat_200k", split=f"train_sft[:{samples * 4}]")
+    chat: Any = load_dataset("HuggingFaceH4/ultrachat_200k", split=f"train_sft[:{samples * 4}]")
     texts = [template(row["messages"], tokenize=False) for row in rng.sample(list(chat), samples // 2)]
-    code = load_dataset("ise-uiuc/Magicoder-OSS-Instruct-75K", split=f"train[:{samples * 4}]")
+    code: Any = load_dataset("ise-uiuc/Magicoder-OSS-Instruct-75K", split=f"train[:{samples * 4}]")
     texts += [
         template(
             [{"role": "user", "content": row["problem"]}, {"role": "assistant", "content": row["solution"]}],

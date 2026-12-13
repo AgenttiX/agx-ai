@@ -148,7 +148,7 @@ def pipelined_forward(layer: QwenGatedDeltaNetAttention, x: torch.Tensor) -> tor
     if (PIPELINE_TOKENS <= 0 or n < PIPELINE_TOKENS or not hasattr(torch.ops.frame_vk, "linear_submit")
             or not isinstance(attn_metadata, dict)):
         return None
-    meta = attn_metadata.get(layer.prefix)
+    meta: Any = attn_metadata.get(layer.prefix)
     if (meta is None or meta.num_decodes or meta.num_prefills != 1 or meta.spec_sequence_masks is not None
             or meta.has_initial_state is None):
         return None

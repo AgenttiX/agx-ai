@@ -76,7 +76,9 @@ class CPUGemma4MTP:
         self.device: Any = device
         spec_config = vllm_config.speculative_config
         assert spec_config is not None
-        if not spec_config.use_gemma4_mtp():
+        # (a method that vllm-cpu.patch adds)
+        use_gemma4_mtp = getattr(spec_config, "use_gemma4_mtp", None)
+        if use_gemma4_mtp is None or not use_gemma4_mtp():
             raise NotImplementedError(
                 "The standalone CPU model runner supports speculative decoding only with Gemma 4's MTP drafter "
                 "(agx_ai frame_mtp)."
@@ -104,10 +106,11 @@ class CPUGemma4MTP:
             target_model.get_language_model() if hasattr(target_model, "get_language_model") else target_model
         )
         target_embed = getattr(language_model.model, "embed_tokens", None)
+        drafter: Any = self.model
         if target_embed is not None:
-            del self.model.model.embed_tokens
-            self.model.model.embed_tokens = target_embed
-        masked = self.model.masked_embedding
+            del drafter.model.embed_tokens
+            drafter.model.embed_tokens = target_embed
+        masked: Any = drafter.masked_embedding
         if masked is not None:
             self.centroids = masked.centroids.weight.float()
             self.clusters = masked.token_ordering.view(masked.num_centroids, -1)

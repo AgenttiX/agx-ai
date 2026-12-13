@@ -62,7 +62,8 @@ def enabled(num_tokens: int) -> bool:
     attn_metadata = get_forward_context().attn_metadata
     if not isinstance(attn_metadata, dict) or not attn_metadata:
         return False
-    for meta in attn_metadata.values():
+    metas: dict[str, Any] = attn_metadata
+    for meta in metas.values():
         if _kv_sharing(meta):
             continue
         # One request, causal (not the bidirectional attention of an image)
@@ -420,7 +421,7 @@ def _run(decoder: torch.nn.Module, input_ids: torch.Tensor | None, positions: to
     _waited[0] = 0.0
     n = positions.shape[0]
     mid = max(128, n // 2 // 128 * 128)
-    full = get_forward_context().attn_metadata
+    full: Any = get_forward_context().attn_metadata
     halves = [_Half(0, mid, _half_metadata(full, 0, mid)), _Half(mid, n, _half_metadata(full, mid, n))]
     coroutines = [_self_decoder(decoder, input_ids, positions, inputs_embeds, per_layer_inputs, h) for h in halves]
     results: list[Any] = [None, None]

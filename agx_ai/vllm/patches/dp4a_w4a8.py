@@ -324,8 +324,9 @@ class Dp4aW4A8LinearKernel(MPLinearKernel):
         return 61  # dp4a
 
     @classmethod
-    def can_implement(cls, c: MPLinearLayerConfig) -> tuple[bool, str | None]:  # noqa: PLR0911
+    def can_implement(cls, config: MPLinearLayerConfig) -> tuple[bool, str | None]:  # noqa: PLR0911
         """Whether the layer is supported, and why not."""
+        c = config
         if not _ENABLED:
             return False, "opt-in with VLLM_DP4A_W4A8=1"
         if not current_platform.is_cuda():
