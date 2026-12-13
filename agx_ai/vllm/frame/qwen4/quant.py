@@ -25,6 +25,17 @@ LM_HEAD_CANDIDATES = int(os.environ.get("FRAME_QWEN4_LM_HEAD_CANDIDATES", "64"))
 DEBUG_TIMING = "FRAME_QWEN4_DEBUG_TIMING" in os.environ
 
 
+def pack_int4(w: torch.Tensor) -> torch.Tensor:
+    """KleidiAI's packed int4 weight (groups of 32, BF16 scales) of w [N, K] (any float dtype)."""
+    n, k = w.shape[0], w.numel() // w.shape[0]
+    w = w.float().reshape(n, k // GROUP, GROUP)
+    scale = w.abs().amax(-1, keepdim=True).clamp(min=1e-12) / 7
+    u = (torch.round(w / scale).clamp(-8, 7).to(torch.int32).view(n, k) + 8).to(torch.uint8)
+    packed = (u[:, 1::2] << 4 | u[:, ::2]).contiguous()
+    return torch.ops.aten._dyn_quant_pack_4bit_weight(  # noqa: SLF001 - PyTorch's op for KleidiAI
+        packed, scale.squeeze(-1).to(torch.bfloat16), None, GROUP, k, n)
+
+
 class Int8Linear(nn.Module):
     """y = x W^T with W in int8 and float32 scales in groups of 32, from convert_qwen4.py.
 
@@ -110,17 +121,10 @@ class TwoStageLMHead(Int8Linear):
         # Requantized from the int8 values (in chunks: the BF16 weight would take 1 GiB); KleidiAI's layout is per
         # block of 8 output rows, so the chunks' packed bytes concatenate.
         n, k = self.out_features, self.in_features
-        chunks = []
-        for i in range(0, n, 16384):
-            w = (self.weight_q[i : i + 16384].float().view(-1, k // GROUP, GROUP)
-                 * self.weight_s[i : i + 16384].unsqueeze(-1))
-            scale = w.abs().amax(-1, keepdim=True).clamp(min=1e-12) / 7
-            q = torch.round(w / scale).clamp(-8, 7).to(torch.int32).view(-1, k)
-            u = (q + 8).to(torch.uint8)
-            packed = (u[:, 1::2] << 4 | u[:, ::2]).contiguous()
-            chunks.append(torch.ops.aten._dyn_quant_pack_4bit_weight(  # noqa: SLF001 - PyTorch's op for KleidiAI
-                packed, scale.squeeze(-1).to(torch.bfloat16), None, GROUP, k, q.shape[0]))
-        self.packed = torch.cat(chunks)
+        self.packed = torch.cat([
+            pack_int4(self.weight_q[i : i + 16384].float().view(-1, k // GROUP, GROUP)
+                      * self.weight_s[i : i + 16384].unsqueeze(-1))
+            for i in range(0, n, 16384)])
         if source is not None:
             path, name = source
             with path.open("rb") as f:

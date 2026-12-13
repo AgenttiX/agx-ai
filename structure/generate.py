@@ -45,10 +45,10 @@ def machines() -> list[Machine]:
                 # Adreno 750 through the Vulkan shaders of vllm-frame/vulkan_gemm, decode on the CPU,
                 # 2026-12-10): E4B and E2B
                 # with the MTP drafter (chat, as the generation test is not valid with MTP), Qwen4-35B-A3B with its
-                # experts read from the SSD (n-gram drafts: chat as well; v0.35.0, whole-layer decoding ops, 4096-token
-                # prompt, 2026-12-12); 2048-token prompts
+                # experts read from the SSD (n-gram drafts: chat as well; v0.35.0, whole-layer decoding ops, the unit's
+                # settings, 4096-token prompt, 2026-12-12); 2048-token prompts
                 [
-                    (vllm, "Qwen4-35B-A3B", "10.2", "90"),
+                    (vllm, "Qwen4-35B-A3B", "9.5", "91"),
                     (vllm, "Gemma 4 E4B QAT", "19.5", "557"),
                     (vllm, "Gemma 4 E2B QAT", "29.5", "1574")
                 ],
@@ -88,11 +88,12 @@ def machines() -> list[Machine]:
                 # tokens of context, the GPU copy of the Gated DeltaNet states, the QSA prefill on CUDA cores;
                 # 2026-12-07: the QSA decode attention on the CPU, the indexer's prefill on CUDA cores; 2026-12-10: the
                 # CPU limited to 72 °C and undervolted; 2026-12-11: prefill chunks of 2176 tokens and the n-gram rows
-                # with direct I/O, on a warm laptop): chat (13.0 t/s) and a 6.4k-token code context (104.4 t/s).
+                # with direct I/O, on a warm laptop; 2026-12-12: chunks of 3264 tokens and the decode kernels, the
+                # full benchmark of the published image): chat (13.8 t/s) and a 6.4k-token code context (116.0 t/s).
                 # Qwen3.6-35B-A3B (chat 13 t/s, 93 t/s), whose checkpoint was deleted on 2026-12-05, is superseded by
                 # Qwen4.
                 [
-                    (vllm, "Qwen4-35B-A3B", "13", "104"),
+                    (vllm, "Qwen4-35B-A3B", "13.8", "116"),
                     (vllm, gemma_moe, "11", "78"),
                     (vllm, "Gemma 4 E2B QAT", "34", "721")
                 ],

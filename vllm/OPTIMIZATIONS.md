@@ -298,7 +298,11 @@ What has given the largest gains, roughly in order:
     hyper-connection mix of one token in one kernel (SiLU, quantization once per block in shared memory, int4 GEMV, gate
     mix; bit-identical with the Triton kernels' roundings) saved ~3.5 µs per module. In the server, chat +5.5 % and
     edits +1.7 % over the same day's configuration before, about half of the GPU time saved: the CPU's part did not
-    shrink.
+    shrink. vLLM's fused QSA prepare (one launch for the indexer's and the main attention's norm, RoPE, key pooling
+    and cache writes; made to work below sm_89 with an FP8 writer in bit operations) took 12.8 instead of ~136 µs per
+    QSA layer, 1408 instead of 1980 launches per step, and gained nothing measurable in tokens/s
+    ([README](../vllm-t480/README.md#the-qsa-prepare-in-one-kernel-2026-12-12)): with the CPU setting the pace, saving
+    ~1.5 % of the GPU's time is below the noise of a run.
   - Use the edit test (`bench_http` `edit`, draft acceptance ~99 %) for A/B tests of kernels: it repeats within
     ±0.5 %, chat and code context within ±5-10 %.
 - Keep the compile caches on a volume (`TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, the `vllm-cache` volume):
@@ -1022,6 +1026,21 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     vLLM's CPU Gated DeltaNet kernel computes the gate beta = 1 / (1 + exp(-b)) in BF16 (`std::exp` of a
     `c10::BFloat16` returns one), so a float32 kernel's states differ from it by ~1e-3: compare against a float64
     reference, not against vLLM.
+  - **Then the rest of a step's Python and its thread wake-ups** (2026-12-12, chat 8.8 -> 9.2 t/s, a 6.4k-token code
+    context 8.2-8.3 -> 8.7-9.6 t/s at the same quality; [details](../vllm-frame/README.md#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12)):
+    the attention layers' ~20 PyTorch calls of slicing and conversion between their ops (~0.4 ms per layer) as one C++
+    op; the next layer's router for the experts' read-ahead guessed with an int4 copy (a quarter of the bytes, as many
+    experts found); the PLE's n-gram rows read from the start of the step. Waking a sleeping thread costs the waker
+    ~5 us each: `notify_all` on 16 I/O threads per expert read took most of the expert selection's ~76 us per layer;
+    one `FUTEX_WAKE` for as many threads as reads, 44 us. A spinning I/O thread that wakes the others instead made the
+    reads start later (one more wake-up, from a small core) and lost more than it saved.
+  - **Then the order of the SSD reads** (2026-12-12, chat 9.2 -> 9.4 t/s, edits 13.4 -> 13.8 t/s in an A/B;
+    [details](../vllm-frame/README.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)):
+    the next layer's read-ahead shared the SSD with the reads that the step waited for (~690 us per expert); started
+    after them, ~500 us. Not kept: OpenMP's threads spinning ~3-6 ms between the C++ calls (`GOMP_SPINCOUNT`; libgomp
+    sleeps after ~0.1-0.2 ms, and each call that starts a parallel region woke them in ~50-63 us): ~1 ms per token in
+    a profile, but no gain with drafts beyond the noise and prompts 1-3 % slower. The PLE's projection in int8: 0.4 ms
+    per token faster, the replay's KL 17 % higher.
   - **py-spy's Python profile misattributes small C++ ops:** the Gated DeltaNet's convolution update looked like
     3.5 % of a token, 0.7 % in a native profile (`py-spy --native`), mostly OpenMP's barrier.
   - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are

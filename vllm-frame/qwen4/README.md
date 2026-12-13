@@ -43,6 +43,14 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
   256 outputs): 1152 rows 37 -> 28-30 -> 22 ms, the same values.
 - `read_rows`: rows at byte offsets of a file with `pread` on the I/O threads, for the PLE's n-gram table (a
   1152-token chunk reads 18432 random rows of 256 bytes: ~0.18 s, instead of ~1.3 s of page faults on the memory map).
+  Before the queued expert reads; `read_rows_start` and `read_rows_wait`: the same in the background (a decoding step
+  starts them before its first layer). The I/O threads sleep on a futex that a submission wakes for as many threads as
+  it has reads (one system call; `notify_all` woke all 16 for every expert, ~30 us of the decoding thread per layer).
+- `decode_register_layer`, `decode_register_qsa`, `decode_layers`, `decode_attn`, `decode_ple`, `decode_mixer`,
+  `decode_rollback` ([decode_step.h](decode_step.h)): decoding and verification steps of up to 8 tokens of one request
+  as whole-layer ops, see [../README.md](../README.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)
+  and the [next section](../README.md#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12).
+  `qsa_scores`: the QSA indexer's scores of a few queries (relu(q . key) summed over the heads) for `decode_attn`.
 - `matmul_i8`: int8 weights in groups of 32 (as Q8_0) times activations quantized to int8 the same way (SDOT); for
   more than 8 rows, PyTorch's BF16 linear on the dequantized weights.
 - `gemv_bf16`: BF16 weights times up to 8 rows (NEON), for the router and the other small BF16 projections
@@ -60,7 +68,9 @@ Tests:
 - [test_qsa_attention.py](test_qsa_attention.py): `qsa_attention` against PyTorch for decoding-like (any order) and
   prompt-like (groups of 4) selections, and its time.
 - [test_gdn_prefill.py](test_gdn_prefill.py): `gdn_prefill` against the PyTorch version of `gdn.py`, and its time.
-- [test_read_rows.py](test_read_rows.py): `read_rows` against slices of a file.
+- [test_read_rows.py](test_read_rows.py): `read_rows` and `read_rows_start` against slices of a file.
+- [test_qsa_scores.py](test_qsa_scores.py): `qsa_scores` (the indexer's scores while decoding) against qsa.py's
+  PyTorch version, and the time of both.
 - [test_lm_head.py](test_lm_head.py): `TwoStageLMHead` of `quant.py` (the lm_head's int4 copy with the top 64 logits
   in int8) against the int8 lm_head on the converted checkpoint, and the time of both (14.1 vs 8.1 ms per row).
 - [reference.py](reference.py) and [compare_reference.py](compare_reference.py): the first layers of the model in
