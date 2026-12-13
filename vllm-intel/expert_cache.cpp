@@ -62,6 +62,7 @@ struct Cache {
   struct Job {
     int64_t span;
     int32_t slot;
+    std::chrono::steady_clock::time_point queued;
   };
   std::deque<Job> jobs;
   std::mutex mutex;
@@ -80,10 +81,18 @@ struct Cache {
   int64_t hot = 0, cold = INT64_MIN / 2;
   // Experts used, not in the cache, and read ahead; the microseconds spent waiting for the files.
   std::atomic<int64_t> stats[4] = {};
+  // For profiling (expert_cache_timing): host tasks, microseconds in serve(), in pread(), in the copies and
+  // conversions into the slots, and between queuing a span and a thread taking it, and the spans read.
+  std::atomic<int64_t> timing[6] = {};
+  using Clock = std::chrono::steady_clock;
+  static int64_t us(const Clock::time_point a, const Clock::time_point b) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(b - a).count();
+  }
 
   int read(const Span& s, const int32_t slot, char* buf) {
     const int64_t lo = s.start / kPage * kPage, end = s.start + s.size;
     const int64_t length = (end - lo + kPage - 1) / kPage * kPage;
+    const auto t0 = Clock::now();
     for (int64_t n = 0; lo + n < end;) {
       const ssize_t got = pread(static_cast<int>(s.fd), buf + n, length - n, lo + n);
       if (got < 0 && errno == EINTR) continue;
@@ -92,6 +101,7 @@ struct Cache {
       if (got == 0 || (got % kPage && lo + n + got < end)) return EIO;
       n += got;
     }
+    const auto t1 = Clock::now();
     for (int t = 0; t < 6; t++) {
       if (s.offset[t] < 0) continue;
       const char* src = buf + (s.start - lo) + s.offset[t];
@@ -102,6 +112,9 @@ struct Cache {
         memcpy(dst, src, bytes[t]);
       }
     }
+    timing[2] += us(t0, t1);
+    timing[3] += us(t1, Clock::now());
+    timing[5]++;
     return 0;
   }
 
@@ -114,6 +127,7 @@ struct Cache {
       const Job job = jobs.front();
       jobs.pop_front();
       lock.unlock();
+      timing[4] += us(job.queued, Clock::now());
       const int e = buf == nullptr ? ENOMEM : read(spans[job.span], job.slot, buf);
       if (e) error = e;
       lock.lock();
@@ -162,9 +176,9 @@ struct Cache {
       pending[s] = static_cast<int32_t>(first[e + 1] - first[e]);
       for (int64_t span = first[e]; span < first[e + 1]; span++) {
         if (urgent) {
-          jobs.push_front({span, s});
+          jobs.push_front({span, s, Clock::now()});
         } else {
-          jobs.push_back({span, s});
+          jobs.push_back({span, s, Clock::now()});
         }
       }
     }
@@ -181,6 +195,15 @@ struct Cache {
 
   int serve(const int64_t layer, const int32_t* routing, const int64_t n, int32_t* slots, const bool is_cold,
             const int32_t* ahead, const int64_t n_ahead) {
+    const auto start = Clock::now();
+    const int e = serve_timed(layer, routing, n, slots, is_cold, ahead, n_ahead);
+    timing[0]++;
+    timing[1] += us(start, Clock::now());
+    return e;
+  }
+
+  int serve_timed(const int64_t layer, const int32_t* routing, const int64_t n, int32_t* slots, const bool is_cold,
+                  const int32_t* ahead, const int64_t n_ahead) {
     const std::vector<int64_t> experts = distinct(layer, routing, n);
     const std::vector<int64_t> missing = absent(experts);
     stats[0] += static_cast<int64_t>(experts.size());
@@ -275,6 +298,13 @@ const int32_t* expert_cache_slots(void* h) { return static_cast<Cache*>(h)->slot
 // Experts used, not in the cache and read ahead, and the microseconds waited since the last call.
 void expert_cache_stats(void* h, int64_t* out) {
   for (int i = 0; i < 4; i++) out[i] = static_cast<Cache*>(h)->stats[i].exchange(0);
+}
+
+// For profiling: host tasks, microseconds in expert_cache_serve(), in reading the files (summed over the threads), in
+// copying and converting into the slots, and between queuing a read and a thread taking it, and the parts of files read,
+// since the last call.
+void expert_cache_timing(void* h, int64_t* out) {
+  for (int i = 0; i < 6; i++) out[i] = static_cast<Cache*>(h)->timing[i].exchange(0);
 }
 
 void expert_cache_free(void* h) {

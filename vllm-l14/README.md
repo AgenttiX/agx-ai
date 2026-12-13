@@ -84,7 +84,8 @@ head of 2026-12-07 (the files to download are in
 [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint)):
 
 ```sh
-docker run --rm --memory 12g -v ~/.cache:/home/mika/.cache -v $PWD:/work -w /work --entrypoint python3 \
+docker run --rm --memory 12g --user 1000:1000 -v ~/.cache:/home/mika/.cache \
+  -e HF_HUB_CACHE=/home/mika/.cache/huggingface/hub -v $PWD:/work -w /work --entrypoint python3 \
   ghcr.io/agenttix/agx-ai/vllm-intel:qwen4 -m agx_ai.vllm.quantize.qwen4_mtp_experts --verify --lm-head-int4 \
   --mtp-from Qwen/Qwen4-35B-A3B --ple-file processreap/Qwen4-35B-A3B-W4A16 \
   /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4

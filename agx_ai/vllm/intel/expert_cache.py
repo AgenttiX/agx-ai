@@ -168,6 +168,17 @@ class ExpertCache:
         self.lib.expert_cache_stats(ctypes.c_void_p(self.handle), _pointer(out))
         return int(out[0]), int(out[1]), int(out[2]), float(out[3]) / 1e6
 
+    def timing(self) -> dict[str, float]:
+        """Profiling counters since the last call.
+
+        The host tasks, and the seconds in them, in reading the files (summed over the threads), in copying into the
+        slots and in the queue of reads, and the parts of files read.
+        """
+        out = np.zeros(6, dtype=np.int64)
+        self.lib.expert_cache_timing(ctypes.c_void_p(self.handle), _pointer(out))
+        names = ("tasks", "serve_s", "read_s", "copy_s", "queue_s", "reads")
+        return {k: float(v) / (1e6 if k.endswith("_s") else 1) for k, v in zip(names, out, strict=True)}
+
 
 def check(error: int) -> None:
     """Raise the error of expert_cache_serve()."""

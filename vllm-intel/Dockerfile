@@ -11,14 +11,40 @@
 # Built by ../.github/workflows/deploy-docker-vllm-intel.yml; local build:
 #   docker build -t ghcr.io/agenttix/agx-ai/vllm-intel:latest -f vllm-intel/Dockerfile .
 
+# The base image (vLLM's XPU image), of the unitrace build and of the image itself.
+ARG BASE=vllm/vllm-openai-xpu:v0.35.0
+
 # py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.
 # It is a static binary that reads the memory of the Python process from the outside, so the Python version of this
 # stage does not have to match that of the image. The version of py-spy is the same as in uv.lock.
 FROM docker.io/library/python:3.14-slim AS py-spy
 RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
 
-FROM vllm/vllm-openai-xpu:v0.35.0
+# unitrace (Intel's PTI tools) for tracing the GPU's kernels and reading its hardware counters (busy and stalled compute
+# units, memory bandwidth; on the host, the xe driver needs `sudo sysctl dev.xe.observation_paranoid=0` for them), e.g.
+# `unitrace --device-timing --metric-query python ...`. Built on the image itself (its compiler and Level Zero headers;
+# the build fetches the headers of Level Zero, IGA and the compute runtime from GitHub), without MPI and OpenMP tracing.
+# Intel ends unitrace on 2027-02-01 in favour of VTune Lite; this commit of pti-gpu is of 2026-12-09.
+FROM ${BASE} AS unitrace
+ARG PTI_GPU_COMMIT=f7ae6e7e163e01c805ab99caa98bd8b34fb3e933
+RUN git clone --filter=blob:none https://github.com/intel/pti-gpu.git /tmp/pti-gpu \
+    && git -C /tmp/pti-gpu checkout -q ${PTI_GPU_COMMIT} \
+    && cmake -S /tmp/pti-gpu/tools/unitrace -B /tmp/unitrace-build -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_MPI=0 \
+        -DBUILD_WITH_OMP=0 -DCMAKE_INSTALL_PREFIX=/opt/unitrace \
+    && cmake --build /tmp/unitrace-build -j"$(nproc)" && cmake --install /tmp/unitrace-build \
+    && rm -rf /tmp/pti-gpu /tmp/unitrace-build
+
+FROM ${BASE}
 COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
+# Debugging and profiling tools, as in ../vllm/Dockerfile (../vllm/README.md#debugging-and-profiling): gdb, perf
+# (Ubuntu's build for its own kernel, which also works on others when called directly; it needs the PERFMON capability
+# in the container) and unitrace (above).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gdb linux-tools-generic \
+    && ln -s "$(ls /usr/lib/linux-tools/*/perf | head -n 1)" /usr/local/bin/perf \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=unitrace /opt/unitrace /opt/unitrace
+ENV PATH=/opt/unitrace/bin:${PATH}
 
 ARG VLLM=/opt/venv/lib/python3.14/site-packages/vllm
 ARG SRC=agx_ai/vllm/patches

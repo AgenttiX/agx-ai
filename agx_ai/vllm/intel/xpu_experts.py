@@ -168,4 +168,9 @@ class ExpertStore:
             logger.info("experts per step: %.0f used, %.1f not in the cache, %.1f read ahead; %.1f of %.1f ms waiting "
                         "for the SSD", used / LOG_STEPS, missed / LOG_STEPS, ahead / LOG_STEPS,
                         wait_s / LOG_STEPS * 1e3, (now - self.last_log) / LOG_STEPS * 1e3)
+            t = self.cache.timing()
+            logger.info("per step: %.1f host tasks, %.1f ms in them; %.1f reads, %.1f ms reading, %.1f ms copying, "
+                        "%.1f ms queued (summed over the threads)", t["tasks"] / LOG_STEPS,
+                        t["serve_s"] / LOG_STEPS * 1e3, t["reads"] / LOG_STEPS, t["read_s"] / LOG_STEPS * 1e3,
+                        t["copy_s"] / LOG_STEPS * 1e3, t["queue_s"] / LOG_STEPS * 1e3)
             self.last_log = now
