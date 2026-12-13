@@ -13,7 +13,7 @@ configurations, so that they start without root (Flash-Next's expert arena uses 
 ``vllm-rtx3090-flash-next/HOST_TUNING.md``).
 
 ``uv run agx-ai info`` prints the hostname, the hostname to be used in this repository, the default configuration,
-the OS, the kernel and whether profiling needs ``sudo sysctl kernel.perf_event_paranoid=1`` first (see
+the OS, the kernel and whether profiling needs ``sudo sysctl kernel.perf_event_paranoid=0`` first (see
 :mod:`agx_ai.info`).
 """
 

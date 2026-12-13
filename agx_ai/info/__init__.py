@@ -23,8 +23,11 @@ from agx_ai.info.hostname import repo_hostname
 
 PERF_EVENT_PARANOID: Path = Path("/proc/sys/kernel/perf_event_paranoid")
 #: The command that allows the profilers (e.g. perf, Nsight Systems and the CPU part of the torch profiler) to read
-#: the performance counters of the user's own processes
-PERF_COMMAND: str = "sudo sysctl kernel.perf_event_paranoid=1"
+#: the performance counters of the user's own processes (1) and of the whole system (0), including the uncore
+#: counters, e.g. the memory controller's DRAM traffic (``perf stat -a -e uncore_imc/data_reads/``)
+PERF_COMMAND: str = "sudo sysctl kernel.perf_event_paranoid=0"
+#: The highest value of ``kernel.perf_event_paranoid`` that needs no advice
+PERF_EVENT_PARANOID_MAX: int = 0
 NVIDIA_PARAMS: Path = Path("/proc/driver/nvidia/params")
 #: The command that allows the users to read the GPU performance counters (e.g. Nsight Compute and the CUPTI of the
 #: torch profiler). It takes effect when the nvidia kernel module is loaded again, i.e. after a reboot.
@@ -195,9 +198,10 @@ def perf_event_paranoid() -> int | None:
 def perf_advice(value: int | None, agent: str | None) -> list[str]:
     """What to do before profiling, given ``kernel.perf_event_paranoid`` and the ``AI_AGENT`` environment variable.
 
-    Values above 1 deny the performance counters to the profilers of an unprivileged user.
+    Values above 1 deny the performance counters to the profilers of an unprivileged user, and 1 still denies the
+    system-wide and uncore counters (e.g. the memory controller's), which ``perf stat -a`` needs.
     """
-    if value is None or value <= 1:
+    if value is None or value <= PERF_EVENT_PARANOID_MAX:
         return []
     if agent:
         return [

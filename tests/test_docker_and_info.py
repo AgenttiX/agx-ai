@@ -68,7 +68,9 @@ def test_engine_is_docker_or_podman() -> None:
 
 def test_perf_advice() -> None:
     assert info.perf_advice(None, None) == []
-    assert info.perf_advice(1, "agent") == []
+    assert info.perf_advice(0, "agent") == []
+    assert info.perf_advice(-1, None) == []
+    assert len(info.perf_advice(1, None)) == 1
     user = info.perf_advice(2, None)
     assert len(user) == 1
     assert info.PERF_COMMAND in user[0]

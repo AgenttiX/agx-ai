@@ -10,7 +10,7 @@ ideas in its section [Not tried](README.md#not-tried).
 - Decode: the GPU's small kernels are no longer worth fusing one by one (the fused QSA prepare saved 1.2 ms of GPU time
   per step, not measurable in tokens/s; README.md#the-qsa-prepare-in-one-kernel-2026-12-12). The CPU's part of a step
   (the experts and the QSA attention, ~28 of ~75 ms) is the target: profile the CPU expert kernels with `perf`
-  (`kernel.perf_event_paranoid` <= 1). Smaller: a faster `topkGating`, the routers on a GEMV that sums like cuBLAS
+  (`kernel.perf_event_paranoid` <= 0 for the memory controller's counters). Smaller: a faster `topkGating`, the routers on a GEMV that sums like cuBLAS
   (the CUDA-core GEMV changed some expert choices).
 - Undervolt the GPU with a clock offset ([instructions](gpu-undervolt.md)); needs root, not applied yet.
 - Drop the sleeping event of [`../vllm/v0.35.patch`](../vllm/v0.35.patch) once vLLM uses PyTorch 2.16,
