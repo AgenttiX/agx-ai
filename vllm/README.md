@@ -58,7 +58,12 @@ run on Pascal.
   the same places of `v0.35.patch`. Not in `v0.35.patch`:
   `offloading/scheduler.py` (upstream restores Gemma 4 with MTP from RAM by itself now: tested on the RTX 3090),
   `int_wna16.py`, `routed_experts.py`, `qwen_gdn_linear_attn.py`, `fused_gdn_prefill_post_conv.py`, `renderers/hf.py`,
-  `mamba_hybrid.py` and `qwen4_exp`.
+  `mamba_hybrid.py` and `qwen4_exp`. Since 2026-12-13 also the sampling parameters in GPU memory
+  (`v1/worker/gpu/buffer_utils.py`: `UvaBackedTensor(..., on_gpu=True)` keeps a copy on the GPU, used by
+  `sample/states.py` and `sample/penalties.py`): upstream keeps them in pinned host memory, and every block of the
+  sampler's kernels over the vocabulary read them over PCIe; on the MX150's PCIe 3.0 x4 link, the Gumbel sampler took
+  0.8 ms per token instead of 21 µs (greedy), the temperature and penalty kernels 146 and 171 instead of 49 and 86 µs
+  ([`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13)).
 - The base image of the tag `v0.34` (`latest` until 2026-12-11) is `vllm/vllm-openai:v0.34.0` (CUDA 13.0), pinned in the [`Dockerfile`](Dockerfile) (v0.33.0 until
   2026-11-29, v0.31.0 until 2026-11-11; the `-cu129` tags are the CUDA 12.9 builds). For v0.33.0 and v0.34.0,
   `v0.34.patch` was ported with a three-way merge of each file; the parts that v0.33.0 does upstream were dropped
@@ -315,6 +320,13 @@ run on Pascal.
         ([`../vllm-t550/README.md`](../vllm-t550/README.md#decode-steps-without-host-syncs-2026-12-10)).
         For measurements: `VLLM_DP4A_CPU_MOE_STATS=FILE` writes how often each expert of each layer was selected
         (one line per layer, every 3000 calls), `VLLM_DP4A_CPU_MOE_PROFILE=N` the time of the phases.
+        Since 2026-12-13, decode computes the gate and the up row of an expert in one loop and the down rows in pairs
+        (`multi_row_dot`, bit-identical), and `VLLM_DP4A_CPU_MOE_PREFETCH=BYTES` (default 0, off; the T480 uses 1024)
+        adds software prefetches that many bytes ahead in each weight row: the i7-8550U's L2 prefetcher stops at every
+        4 KiB boundary. A MoE layer of Qwen4-35B-A3B on the T480 0.634 -> 0.585 ms with the pairs, 0.499 ms with the
+        prefetches too (28 GB/s; a plain read of the RAM reaches 24-31 GB/s), chat +5 % in the server
+        ([`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13)). Not measured on the T550, whose
+        i7-1260P was slower with prefetches 2-8 rows ahead.
       - Gemma 4's dense MLP as the shared experts of its MoE layer (`model_executor/models/gemma4.py`, 2026-11-29),
         so that vLLM's MoE runner computes it on its auxiliary stream while the routed experts run, e.g. on the CPU:
         `VLLM_GEMMA4_SHARED_MLP=1/0`, by default on with `VLLM_DP4A_CPU_MOE=1`, not with tensor parallelism. Its

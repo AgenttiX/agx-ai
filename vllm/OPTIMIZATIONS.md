@@ -1691,6 +1691,24 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
     the Gated DeltaNet's `in_proj_a/b` 0.5 ms), the Gated DeltaNet kernels 3 ms, ~1800 small kernels the rest. So
     decode is ~60 % GPU weight reads near the bandwidth and ~40 % the CPU experts; int4 for the FP16 leftovers would
     gain ~1-2 % (not done).
+  - **The CPU experts at the RAM's speed** (2026-12-13, i7-8550U,
+    [`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13)): `perf` put ~41 % of the gate/up loop
+    on the first load of each weight cache line, and the memory controller's counters showed only the weights' bytes
+    read: the streams stalled, as Kaby Lake's L2 prefetcher stops at every 4 KiB boundary (also on huge pages).
+    The gate and up row in one loop and the down rows in pairs (bit-identical): 0.634 -> 0.585 ms per MoE layer;
+    with software prefetches 1 KiB ahead in each row (`VLLM_DP4A_CPU_MOE_PREFETCH=1024`): 0.499 ms, 28 GB/s, where a
+    plain read of the RAM reaches 24-31 GB/s. Chat +5 %, generation +8 % in the server. On the i7-1260P, prefetches
+    2-8 rows ahead were slower (Turing section): measure per CPU, hence off by default. In the server the kernel takes
+    0.60 ms, as the CPU runs at ~2.2 GHz at its 72 °C limit next to the GPU; letting the pool's threads sleep between
+    layers instead of spinning was slower and drew no less power.
+- **The sampling parameters in GPU memory** (2026-12-13, `v0.35-offload.patch`, all GPUs): vLLM's v1 GPU runner keeps the
+  temperature, top-k/top-p/min-p, seeds and penalties in pinned host memory (`UvaBackedTensor`), and every block of
+  the sampler's kernels over the vocabulary read them over PCIe. On the MX150 (PCIe 3.0 x4), the Gumbel sampler took
+  0.83 ms per greedy token instead of 21 µs (1.1 % of a Qwen4 decode step), the temperature and penalty kernels 146
+  and 171 µs instead of 49 and 86. A GPU copy (`on_gpu=True`), refreshed when the requests change, gives the same
+  samples. Check a profile for kernels over the vocabulary that take far longer than reading the logits does.
+- **Nsight Compute does not support Pascal** (2025.3: Turing and newer): on the MX150, the torch profiler's kernel
+  times are the tool (`agx_ai/benchmark/vllm/profile_kernels.py`).
 
 ## Intel iGPU without XMX (Meteor Lake)
 

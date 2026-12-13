@@ -2101,6 +2101,39 @@ diff -ruN -U3 a/third_party/flash_linear_attention/ops/fused_gdn_prefill_post_co
          num_warps=4,
          num_stages=2,
      )
+diff -ruN -U3 a/v1/worker/gpu/buffer_utils.py b/v1/worker/gpu/buffer_utils.py
+--- a/v1/worker/gpu/buffer_utils.py
++++ b/v1/worker/gpu/buffer_utils.py
+@@ -149,8 +149,14 @@
+         size: int | Sequence[int],
+         dtype: torch.dtype,
+         max_concurrency: int | None = None,
++        on_gpu: bool = False,
+     ):
+         self.dtype = dtype
++        # agx-ai patch: on_gpu keeps a copy in GPU memory as `gpu` (one small copy per
++        # copy_to_uva), for the values that kernels of many blocks read, such as the
++        # sampling parameters: every block of a kernel over the vocabulary read them
++        # over PCIe (on a PCIe 3.0 x4 link, 0.1-0.8 ms per kernel and token).
++        self.on_gpu = on_gpu
+ 
+         # Source of truth
+         self.cpu = torch.zeros(size, dtype=dtype, device="cpu", pin_memory=False)
+@@ -159,10 +165,14 @@
+         # Buffers for concurrency
+         self.pool = UvaBufferPool(size, dtype, max_concurrency)
+         self.gpu = self.pool.copy_to_uva(self.np)
++        if on_gpu:
++            self.gpu = self.gpu.clone()
+ 
+     def copy_to_uva(self, n: int | None = None) -> torch.Tensor:
+         # CPU-to-CPU copy
+         self.gpu = self.pool.copy_to_uva(self.np[:n] if n is not None else self.np)
++        if self.on_gpu:
++            self.gpu = self.gpu.clone()
+         return self.gpu
+ 
+ 
 diff -ruN -U3 a/v1/worker/gpu/model_states/mamba_hybrid.py b/v1/worker/gpu/model_states/mamba_hybrid.py
 --- a/v1/worker/gpu/model_states/mamba_hybrid.py
 +++ b/v1/worker/gpu/model_states/mamba_hybrid.py
@@ -2141,3 +2174,39 @@ diff -ruN -U3 a/v1/worker/gpu/model_states/mamba_hybrid.py b/v1/worker/gpu/model
  
          if replayssm is not None:
              replayssm.reset_new_slots(
+diff -ruN -U3 a/v1/worker/gpu/sample/penalties.py b/v1/worker/gpu/sample/penalties.py
+--- a/v1/worker/gpu/sample/penalties.py
++++ b/v1/worker/gpu/sample/penalties.py
+@@ -27,9 +27,9 @@
+         max_num_reqs = req_states.max_num_reqs
+         vocab_size = req_states.vocab_size
+ 
+-        self.repetition_penalty = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
+-        self.frequency_penalty = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
+-        self.presence_penalty = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
++        self.repetition_penalty = UvaBackedTensor(max_num_reqs, dtype=torch.float32, on_gpu=True)
++        self.frequency_penalty = UvaBackedTensor(max_num_reqs, dtype=torch.float32, on_gpu=True)
++        self.presence_penalty = UvaBackedTensor(max_num_reqs, dtype=torch.float32, on_gpu=True)
+         self.use_penalty = np.zeros(max_num_reqs, dtype=bool)
+ 
+         # Initialize repetition penalty manually because 0 is an invalid value for it.
+diff -ruN -U3 a/v1/worker/gpu/sample/states.py b/v1/worker/gpu/sample/states.py
+--- a/v1/worker/gpu/sample/states.py
++++ b/v1/worker/gpu/sample/states.py
+@@ -19,11 +19,11 @@
+         self.max_num_reqs = max_num_reqs
+         self.vocab_size = vocab_size
+ 
+-        self.temperature = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
+-        self.top_k = UvaBackedTensor(max_num_reqs, dtype=torch.int32)
+-        self.top_p = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
+-        self.min_p = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
+-        self.seeds = UvaBackedTensor(max_num_reqs, dtype=torch.int64)
++        self.temperature = UvaBackedTensor(max_num_reqs, dtype=torch.float32, on_gpu=True)
++        self.top_k = UvaBackedTensor(max_num_reqs, dtype=torch.int32, on_gpu=True)
++        self.top_p = UvaBackedTensor(max_num_reqs, dtype=torch.float32, on_gpu=True)
++        self.min_p = UvaBackedTensor(max_num_reqs, dtype=torch.float32, on_gpu=True)
++        self.seeds = UvaBackedTensor(max_num_reqs, dtype=torch.int64, on_gpu=True)
+         # Tracks whether `seed` was set explicitly by the user, so callers
+         # can fall back from RNG paths that don't honor per-request seeds.
+         self.seeds_set = np.zeros(max_num_reqs, dtype=bool)

@@ -307,10 +307,15 @@ inline float row_dot(const uint8_t* w, const uint16_t* wd, const int8_t* q, cons
 
 // R weight rows (each nb blocks, nb even) with one quantized activation row, for decode: as row_dot (out[i] is
 // bit-identical to row_dot(w[i], wd[i], ...)), but the activation's loads and the loop are shared and R rows of weights
-// are loaded at once, with software prefetches 1 KiB ahead in each row (and its scales). The weights stream from RAM,
-// and the L2 prefetcher stops at every 4 KiB boundary (also on huge pages); on the T480 (i7-8550U, DDR4-2400), a MoE
-// layer of Qwen4-35B-A3B's 8 experts took 0.51 instead of 0.63 ms with 4 threads (row pairs, 28 instead of 23 GB/s).
-constexpr int kPrefetchBytes = 1024;
+// are loaded at once, optionally with software prefetches g_prefetch bytes ahead in each row (and its scales). The
+// weights stream from RAM, and on the T480 (i7-8550U, Kaby Lake R, DDR4-2400) the L2 prefetcher stops at every 4 KiB
+// boundary (also on huge pages): a MoE layer of Qwen4-35B-A3B's 8 experts took 0.51 instead of 0.63 ms with 4 threads
+// (row pairs and VLLM_DP4A_CPU_MOE_PREFETCH=1024, 28 instead of 23 GB/s). Off by default (0), as on the T550's
+// i7-1260P software prefetches 2-8 rows ahead were slower (not measured with this kernel).
+const int g_prefetch = [] {
+  const char* v = std::getenv("VLLM_DP4A_CPU_MOE_PREFETCH");
+  return v ? std::max(0, std::atoi(v)) / 64 * 64 : 0;
+}();
 template <int R>
 inline void multi_row_dot(const uint8_t* const* w, const uint16_t* const* wd, const int8_t* q, const float* d,
                           const int32_t* s, int nb, float* out) {
@@ -319,12 +324,15 @@ inline void multi_row_dot(const uint8_t* const* w, const uint16_t* const* wd, co
   const __m256i m4 = _mm256_set1_epi8(0x0f);
   __m256 acc[R];
   for (int i = 0; i < R; ++i) acc[i] = _mm256_setzero_ps();
+  const int pf = g_prefetch;
   for (int b = 0; b < nb; b += 8) {
     const int m = std::min(8, nb - b);
-    for (int i = 0; i < R; ++i) {  // prefetches past the row's end are harmless (no faults)
-      _mm_prefetch(reinterpret_cast<const char*>(w[i] + b * 16 + kPrefetchBytes), _MM_HINT_T0);
-      _mm_prefetch(reinterpret_cast<const char*>(w[i] + b * 16 + kPrefetchBytes + 64), _MM_HINT_T0);
-      if ((b & 31) == 0) _mm_prefetch(reinterpret_cast<const char*>(wd[i] + b + kPrefetchBytes / 8), _MM_HINT_T0);
+    if (pf > 0) {
+      for (int i = 0; i < R; ++i) {  // prefetches past the row's end are harmless (no faults)
+        _mm_prefetch(reinterpret_cast<const char*>(w[i] + b * 16 + pf), _MM_HINT_T0);
+        _mm_prefetch(reinterpret_cast<const char*>(w[i] + b * 16 + pf + 64), _MM_HINT_T0);
+        if ((b & 31) == 0) _mm_prefetch(reinterpret_cast<const char*>(wd[i] + b + pf / 8), _MM_HINT_T0);
+      }
     }
     const __m256i sb = _mm256_slli_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(s + b)), 3);
     const __m256 db = _mm256_loadu_ps(d + b);

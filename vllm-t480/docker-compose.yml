@@ -32,6 +32,10 @@ services:
       # prompts 3-6 % slower).
       VLLM_DP4A_CPU_MOE: "1"
       VLLM_DP4A_CPU_MOE_THREADS: "4"
+      # Software prefetches 1 KiB ahead in each weight row of the decode experts: the i7-8550U's L2 prefetcher stops at
+      # every 4 KiB boundary. A MoE layer of Qwen4-35B-A3B 0.585 -> 0.499 ms offline (the old kernel 0.634), chat +5 %
+      # in the server (README.md#the-cpu-experts-kernel-2026-12-13).
+      VLLM_DP4A_CPU_MOE_PREFETCH: "1024"
       # Gemma 4 E2B: the vision and audio towers on the CPU in FP32 (images, audio, video), as they do not fit on the
       # GPU; 4 threads were the fastest (README.md#images-audio-and-video-2026-12-02). Ignored by the text-only
       # configurations.

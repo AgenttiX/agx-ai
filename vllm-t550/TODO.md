@@ -1,5 +1,11 @@
 # TODO
 
+- The CPU experts' decode kernel of 2026-12-13 (`../vllm/patches/dp4a_w4a8_cpu.cpp`: an expert's gate and up row in one
+  loop, the down rows in pairs, bit-identical; [`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13):
+  0.63 -> 0.50 ms per Qwen4 MoE layer with `VLLM_DP4A_CPU_MOE_PREFETCH=1024`, which is off by default): measure it here
+  with the next image, with and without the prefetches (they were slower 2-8 rows ahead on the i7-1260P,
+  [README](README.md#the-cpu-experts-on-the-i7-1260p-2026-12-12)). The sampling parameters are on the GPU since the same
+  patch (`v0.35-offload.patch`), which only saves PCIe reads.
 - At the next vLLM release after v0.35.0: compare Qwen4-35B-A3B with upstream's newer Qwen4Exp code (the nightly of
   [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#the-nightly-of-2026-12-11) has work that v0.35.0 lacks), and
   port [`../vllm/v0.35-offload.patch`](../vllm/v0.35-offload.patch) to it.
