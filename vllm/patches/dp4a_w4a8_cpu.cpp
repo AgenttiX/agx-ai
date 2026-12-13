@@ -583,6 +583,8 @@ struct Buffers {
   // compute_batched(): the slots of each expert (offsets into slot_list), the used experts, the FP32 output sums
   std::vector<int> slot_off, slot_list, used;
   std::vector<float> acc;
+  std::vector<float> part;  // compute_pipelined(): the down output of each slot [slots, K]
+  std::vector<int> order;   // compute_pipelined(): the items in claim order
 };
 
 // One call's parameters, read by the host function.
@@ -959,6 +961,108 @@ void compute_batched(const Call& c) {
   }
 }
 
+// By default (VLLM_DP4A_CPU_MOE_PIPELINE=0: the two calls of compute() instead), a decode step's experts in one call of
+// the pool, without the barrier between the gate_up and the down projections. Expert u's gate_up items (32 gate and up
+// rows each) are followed L experts later (VLLM_DP4A_CPU_MOE_PIPELINE_LAG, default 6) by its down items (kDownRows
+// contiguous output rows each of the one expert): G0 .. G(L-1), then G(L) D0, G(L+1) D1, ..., and the last L experts'
+// down items at the end. A down item waits for its expert's gate_up items, claimed at least L experts' items earlier.
+// Each slot's down output goes to its own FP32 row; the thread that ends the last down item of a chunk of rows weights
+// and sums them over the slots in the order of compute(): bit-identical. On the T550 (8 threads), a MoE layer of
+// Qwen4-35B-A3B took 7-9 % less time offline (lag 1: 3 % more, lags 4-8: 6-9 % less) and decoded 3 % faster.
+const bool g_pipeline = [] { const char* v = std::getenv("VLLM_DP4A_CPU_MOE_PIPELINE"); return !(v && v[0] == '0'); }();
+constexpr int kDownRows = 128;
+const int g_pipe_lag = [] {
+  const char* v = std::getenv("VLLM_DP4A_CPU_MOE_PIPELINE_LAG");
+  return v ? std::max(1, std::atoi(v)) : 6;
+}();
+
+template <typename GateUp>
+void compute_pipelined(const Call& c, int U, const int* uniq, const int* nslot, const int (*uslot)[kMaxTokens],
+                       GateUp& gate_up) {
+  Buffers& s = *c.b;
+  const int M = c.M, K = c.K, I = c.I, top_k = c.top_k, E = c.E;
+  const int G2 = I / QK, G2p = (G2 + 7) / 8 * 8;
+  const size_t w2_row = (size_t)G2 * 16, w2_exp = (size_t)K * w2_row, d2_exp = (size_t)K * G2;
+  const int chunks1 = I / QK, chunks2 = (K + kDownRows - 1) / kDownRows;
+  if (U == 0) {
+    for (size_t i = 0; i < (size_t)M * K; ++i) s.out[i] = __float2half(0.f);
+    return;
+  }
+  s.part.resize((size_t)M * top_k * K);
+  std::atomic<int> ready[kMaxTokens * 64], ended[(8192 + kDownRows - 1) / kDownRows];
+  for (int u = 0; u < U; ++u) ready[u].store(0, std::memory_order_relaxed);
+  for (int ch = 0; ch < chunks2; ++ch) ended[ch].store(0, std::memory_order_relaxed);
+  // The items in claim order: >= 0 a gate_up item (u * chunks1 + block), < 0 a down item -(1 + u * chunks2 + chunk).
+  std::vector<int>& order = s.order;
+  order.resize((size_t)U * (chunks1 + chunks2));
+  const int L = std::min(g_pipe_lag, U);
+  int n = 0;
+  for (int j = 0; j < U + L; ++j) {
+    if (j < U) for (int b = 0; b < chunks1; ++b) order[n++] = j * chunks1 + b;
+    if (j >= L) for (int ch = 0; ch < chunks2; ++ch) order[n++] = -(1 + (j - L) * chunks2 + ch);
+  }
+  // The rows [r0, r1) of every token: sum over its slots of weight * down output, as compute()'s accum.
+  auto reduce = [&](int r0, int r1) {
+    for (int t = 0; t < M; ++t) {
+#if AGX_CPU_MOE_SIMD
+      for (int r = r0; r < r1; r += 8) {  // r1 - r0 is a multiple of QK
+        __m256 acc = _mm256_setzero_ps();
+        for (int k = c.slot_lo; k < top_k; ++k) {
+          const int sl = t * top_k + k, e = s.ids[sl];
+          if (e < 0 || e >= E) continue;
+          acc = _mm256_fmadd_ps(_mm256_set1_ps(s.tw[sl]), _mm256_loadu_ps(&s.part[(size_t)sl * K + r]), acc);
+        }
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(&s.out[(size_t)t * K + r]),
+                         _mm256_cvtps_ph(acc, _MM_FROUND_TO_NEAREST_INT));
+      }
+#else
+      for (int r = r0; r < r1; ++r) {
+        float acc = 0.f;
+        for (int k = c.slot_lo; k < top_k; ++k) {
+          const int sl = t * top_k + k, e = s.ids[sl];
+          if (e >= 0 && e < E) acc = std::fma(s.tw[sl], s.part[(size_t)sl * K + r], acc);
+        }
+        s.out[(size_t)t * K + r] = __float2half(acc);
+      }
+#endif
+    }
+  };
+  auto down = [&](int u, int ch) {
+    const int r0 = ch * kDownRows, r1 = std::min(K, r0 + kDownRows);
+    while (ready[u].load(std::memory_order_acquire) < chunks1) _mm_pause();
+    const uint8_t* we = c.w2 + (size_t)uniq[u] * w2_exp;
+    const uint16_t* de = reinterpret_cast<const uint16_t*>(c.d2) + (size_t)uniq[u] * d2_exp;
+    const uint16_t* ce = c.c2 ? c.c2 + (size_t)uniq[u] * d2_exp / 4 : nullptr;  // compact scales, as compute()
+    for (int r = r0; r < r1; r += 2) {  // two rows at a time, for each slot of the expert (the rows then in L1)
+      const uint8_t* wr[2] = {we + r * w2_row, we + (r + 1) * w2_row};
+      for (int j = 0; j < nslot[u]; ++j) {
+        const int sl = uslot[u][j];
+        const int8_t* aq = &s.aq[(size_t)sl * I];
+        const float* ad = &s.ad[(size_t)sl * G2p];
+        const int32_t* as = &s.as[(size_t)sl * G2p];
+        float* o = &s.part[(size_t)sl * K + r];
+        if (ce) {
+          const uint16_t* cr[2] = {ce + (size_t)r * G2 / 4, ce + (size_t)(r + 1) * G2 / 4};
+          multi_row_dot<2, 4>(wr, cr, aq, ad, as, G2, o);
+        } else {
+          const uint16_t* dr[2] = {de + (size_t)r * G2, de + (size_t)(r + 1) * G2};
+          multi_row_dot<2>(wr, dr, aq, ad, as, G2, o);
+        }
+      }
+    }
+    if (ended[ch].fetch_add(1, std::memory_order_acq_rel) == U - 1) reduce(r0, r1);
+  };
+  pool().run(n, [&](int i) {
+    const int it = order[i];
+    if (it < 0) {
+      down((-it - 1) / chunks2, (-it - 1) % chunks2);
+      return;
+    }
+    gate_up(it / chunks1, it % chunks1);
+    ready[it / chunks1].fetch_add(1, std::memory_order_release);
+  });
+}
+
 void compute(const Call& c) {
   if (c.M > kMaxTokens || c.split) {
     compute_batched(c);
@@ -1006,8 +1110,8 @@ void compute(const Call& c) {
   // 1. gate_up and act(gate) * up: items of 32 gate rows and the 32 matching up rows of one expert, for all slots of
   // the expert; their 32 outputs are one block of the down projection's input, quantized right away.
   const int chunks1 = I / QK;
-  p.run(U * chunks1, [&](int item) {
-    const int u = item / chunks1, blk = item % chunks1, r0 = blk * QK;
+  auto gate_up = [&](int u, int blk) {
+    const int r0 = blk * QK;
     const uint8_t* we = c.w13 + (size_t)uniq[u] * w13_exp;
     const uint16_t* de = reinterpret_cast<const uint16_t*>(c.d13) + (size_t)uniq[u] * d13_exp;
     const uint16_t* ce = c.c13 ? c.c13 + (size_t)uniq[u] * d13_exp / 4 : nullptr;
@@ -1032,7 +1136,19 @@ void compute(const Call& c) {
       }
       quantize_block(a, blk, &s.aq[(size_t)sl * I], &s.ad[(size_t)sl * G2p], &s.as[(size_t)sl * G2p]);
     }
-  });
+  };
+  if (g_pipeline) {
+    compute_pipelined(c, U, uniq, nslot, uslot, gate_up);
+    if (g_prof.every) {
+      const auto c3 = clk::now();
+      if (g_prof.last.time_since_epoch().count()) g_prof.add(0, g_prof.last, c0);
+      g_prof.add(4, c0, c3);
+      g_prof.last = c0;
+      g_prof.tick();
+    }
+    return;
+  }
+  p.run(U * chunks1, [&](int item) { gate_up(item / chunks1, item % chunks1); });
   const auto c1 = clk::now();
   const auto c2 = c1;
 

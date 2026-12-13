@@ -2032,6 +2032,14 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     item per thread was slower too. A plain read of a layer's 14 MB reaches 36 GB/s (0.40 ms); the kernel's 0.58 ms is
     that plus its compute, so the loss is in the overlap, not the bandwidth, and the "cached" time of a microbenchmark
     that repeats one layer is not reachable by prefetching.
+  - **The CPU experts in one pool call, without the barrier between gate_up and down** (2026-12-13,
+    `../vllm-t550/README.md#the-cpu-experts-without-the-barrier-2026-12-13`): each expert's down items (128 contiguous
+    rows of the one expert instead of 32 rows of all 8) are claimed 6 experts after its gate_up items and wait only for
+    those; a decode MoE layer of Qwen4-35B-A3B 7-9 % faster offline on the i7-1260P (8 threads), decode 19.1 instead
+    of 18.6 t/s in one server, bit-identical. Two traps on the way: a lag of one expert was 25 % slower (the down items
+    waited for the gate_up items still running), and the final sum of the slots on one thread cost 0.16 ms of the
+    0.6 ms (summed by the thread ending each chunk of rows instead). Weight in the final sum, not in the per-slot
+    rows, to keep the compiler's FMA contraction of the old accumulation and stay bit-identical.
   - **The dp4a GEMV is at the memory's limit on the T550** (2026-12-13): 81-91 GB/s for 2048-32768 rows at M = 1, against
     86 GB/s of a device copy; only rows of 512-1024 are slower (51-68 GB/s, ~0.1 ms of a Qwen4 decode step).
   - **Quantize what runs as a plain FP16 GEMM on a GPU without tensor cores**: the hyper-connection projections in

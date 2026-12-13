@@ -332,8 +332,14 @@ run on Pascal.
         on the GPU (5.4 GB/s); 31 layers in a CUDA graph offline 2-14 % faster with g = 1 (g = 2 slower), but in the
         server decode stayed within the variation between runs
         ([`../vllm-t550/README.md`](../vllm-t550/README.md#decode-steps-without-host-syncs-2026-12-10)).
+        Since 2026-12-13, a decode step's experts run in one call of the thread pool without a barrier between the
+        gate_up and the down projections (`VLLM_DP4A_CPU_MOE_PIPELINE=0`: the two calls before): each expert's down
+        items, of 128 contiguous rows, follow its gate_up items `VLLM_DP4A_CPU_MOE_PIPELINE_LAG` experts later
+        (default 6) and wait only for them, and the thread ending a chunk of rows sums the slots' outputs;
+        bit-identical. Qwen4-35B-A3B on the T550: a MoE layer 7-9 % faster offline, decode 3 % faster
+        ([`../vllm-t550/README.md`](../vllm-t550/README.md#the-cpu-experts-without-the-barrier-2026-12-13)).
         For measurements: `VLLM_DP4A_CPU_MOE_STATS=FILE` writes how often each expert of each layer was selected
-        (one line per layer, every 3000 calls), `VLLM_DP4A_CPU_MOE_PROFILE=N` the time of the phases.
+        (one line per layer, every 3000 calls), `VLLM_DP4A_CPU_MOE_PROFILE=N` the time of the phases (of the pipelined decode only the total).
         Since 2026-12-13, decode computes the gate and the up row of an expert in one loop and the down rows in pairs
         (`multi_row_dot`, bit-identical), and `VLLM_DP4A_CPU_MOE_PREFETCH=BYTES` (default 0, off; the T480 uses 1024)
         adds software prefetches that many bytes ahead in each weight row: the i7-8550U's L2 prefetcher stops at every

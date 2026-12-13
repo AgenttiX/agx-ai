@@ -26,9 +26,10 @@
   slowly after its chat requests, but not on a fresh server: if it comes back, compare the state of the CPU/GPU split
   and the PLE row cache after the chats.
 - The CPU experts of Qwen4-35B-A3B: pre-gating and per-item prefetching were slower
-  ([README.md](README.md#pre-gating-and-the-profilers-2026-12-13)). The kernel loses ~0.18 ms per layer to a poor
-  overlap of its loads and arithmetic (0.58 ms vs. a plain 0.40 ms read); untried: one phase per expert without the
-  global barrier, and the gate and up rows interleaved in one stream (a second copy of the experts, or a GPU prefill
-  that reads the new layout).
+  ([README.md](README.md#pre-gating-and-the-profilers-2026-12-13)); the barrier-free pool call of 2026-12-13 gained
+  7-9 % per layer and 3 % in decode ([README.md](README.md#the-cpu-experts-without-the-barrier-2026-12-13)), the
+  gate and up rows are read in one loop since 20d91e0. A layer still takes ~0.53 ms against a plain 0.40 ms read.
+  Untried: the gate and up rows interleaved in memory (a second copy of the experts, or a GPU prefill that reads the
+  new layout); a full benchmark of the image with both changes for the summary table.
 - More context for Qwen4-35B-A3B: the 3264-token chunks and the cuBLAS workspace lowered the peak to 3625 MiB, so the
   KV cache (`kv-cache-memory-bytes`) could take ~200 MiB more (~17k tokens), if the peak at 94k-106k tokens allows it.

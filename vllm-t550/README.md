@@ -310,6 +310,35 @@ predicted from the current hidden state with the next layer's router (pre-gating
 meanwhile, and the computation would run at the cached speed (0.19 instead of 0.58 ms): up to ~15 ms of a ~60 ms step.
 Wrong predictions only cost the bandwidth. Tried the next day: slower ([below](#pre-gating-and-the-profilers-2026-12-13)).
 
+## The CPU experts without the barrier (2026-12-13)
+
+The decode kernel of the CPU experts (`dp4a_w4a8_cpu.cpp`) ran two calls of its thread pool per layer: the gate_up
+rows of all selected experts, a barrier, then the down rows in items of 32 output rows that read all 8 experts. Now
+(`VLLM_DP4A_CPU_MOE_PIPELINE`, on by default) it is one call: each expert's 16 gate_up items are followed, 6 experts
+later in the claim order (`VLLM_DP4A_CPU_MOE_PIPELINE_LAG`), by its 16 down items of 128 contiguous rows of that
+expert, which wait only for that expert's gate_up items. Each slot's down output goes to its own FP32 row, and the
+thread that ends the last down item of a chunk of rows weights and sums them in the old order, so the output is
+bit-identical (checked for 1-4 tokens with Qwen4's and Gemma 4 26B's shapes, SiLU and GELU). With the gate and up rows
+in one loop of 20d91e0 (from the T480) in both arms.
+
+Offline, Qwen4-35B-A3B's decode shapes (8 random experts of 256 per layer, 8 layers in turn, 8 threads), both paths
+alternating call by call in one process, mean ms per layer over blocks of 2000 calls:
+
+| Variant | Barrier | One call | Change |
+|---|---|---|---|
+| lag 1, the final sum on one thread | 0.55-0.62 | 0.68-0.77 | +23 % (the sum alone 0.16 ms) |
+| lag 1 | 0.58-0.74 | 0.56-0.69 | -2 to -6 % (7.4 waits per call) |
+| lag 2 | 0.59-0.65 | 0.56-0.63 | -3 to -7 % |
+| lag 3 | 0.57-0.66 | 0.53-0.60 | -6 to -8 % (2 waits per call; a noisier second run -9 to +9 %) |
+| lag 4 | 0.42-0.59 | 0.40-0.54 | -5 to -9 % |
+| lag 5 / 6 / 7 | 0.54-0.71 | 0.51-0.64 | -6 to -8 % / -9 to -10 % / -9 to -10 % |
+| lag 8 (all gate_up items first) | 0.45-0.61 | 0.43-0.56 | -5 to -9 % |
+| lag 6, down items of 64 / 256 rows | 0.43-0.68 | 0.42-0.62 | -1 to -9 % / -6 to -9 % |
+
+In the server (one Qwen4 server, the path toggled before each chat, 12 rounds of 256 tokens per arm): **19.14 vs.
+18.58 t/s** (median; mean 19.04 vs. 18.39), the one-call path faster in 9 of 12 rounds. A layer still takes
+~0.53 ms against a plain 0.40 ms read of its 14 MB.
+
 ## Pre-gating and the profilers (2026-12-13)
 
 With the image of c219904 (the debugging tools of [`../vllm/Dockerfile`](../vllm/Dockerfile)), Qwen4-35B-A3B's decode
