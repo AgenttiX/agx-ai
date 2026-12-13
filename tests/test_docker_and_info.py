@@ -81,8 +81,22 @@ def test_perf_advice() -> None:
     assert "ask the user" in agent[0]
 
 
+def test_xe_profiling_advice() -> None:
+    assert info.xe_profiling_advice(None, None) == []
+    assert info.xe_profiling_advice(0, "agent") == []
+    user = info.xe_profiling_advice(1, None)
+    assert len(user) == 1
+    assert info.XE_PROFILING_COMMAND in user[0]
+    assert "AI agent" not in user[0]
+    agent = info.xe_profiling_advice(1, "claude-code")
+    assert len(agent) == 1
+    assert info.XE_PROFILING_COMMAND in agent[0]
+    assert "ask the user" in agent[0]
+
+
 def test_info_command(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(info, "perf_event_paranoid", lambda: 2)
+    monkeypatch.setattr(info, "xe_observation_paranoid", lambda: 1)
     monkeypatch.delenv("AI_AGENT", raising=False)
     main(["info"])
     out = capsys.readouterr().out
@@ -90,6 +104,7 @@ def test_info_command(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.Mo
         assert label in out
     assert (hostname.repo_hostname() or "censored") in out
     assert info.PERF_COMMAND in out
+    assert info.XE_PROFILING_COMMAND in out
 
 
 def test_ram_modules() -> None:

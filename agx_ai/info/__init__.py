@@ -2,8 +2,9 @@
 
 This includes the hostname to be used in this repository (see :mod:`agx_ai.info.hostname`), the default
 configuration of ``agx-ai start``, the OS and the kernel, the CPU, the RAM with its type and speed, and whether the
-kernel and the NVIDIA driver allow profiling (``kernel.perf_event_paranoid`` and ``RmProfilingAdminOnly``, on Linux),
-and whether the packages of the profiling tools are installed (see :mod:`agx_ai.packages`).
+kernel and the GPU drivers allow profiling (``kernel.perf_event_paranoid``, ``RmProfilingAdminOnly`` of the NVIDIA
+driver and ``dev.xe.observation_paranoid`` of the Intel xe driver, on Linux), and whether the packages of the
+profiling tools are installed (see :mod:`agx_ai.packages`).
 
 Works on Linux and Windows. The Windows code paths have not been tested yet (see the TODO comments).
 """
@@ -34,6 +35,11 @@ NVIDIA_PARAMS: Path = Path("/proc/driver/nvidia/params")
 NVIDIA_PROFILING_COMMAND: str = (
     "echo 'options nvidia NVreg_RestrictProfilingToAdminUsers=0' | sudo tee /etc/modprobe.d/nvidia-profiling.conf"
 )
+XE_OBSERVATION_PARANOID: Path = Path("/proc/sys/dev/xe/observation_paranoid")
+#: The command that allows the users to read the hardware counters of Intel GPUs with the xe driver (the OA metrics of
+#: e.g. unitrace and VTune: busy and stalled compute units, memory bandwidth). It lasts until the next reboot, and it
+#: also lets the user's programs observe the GPU work of the other programs.
+XE_PROFILING_COMMAND: str = "sudo sysctl dev.xe.observation_paranoid=0"
 
 
 def os_name() -> str:
@@ -239,6 +245,28 @@ def nvidia_profiling_advice(value: int | None, agent: str | None) -> list[str]:
             "before any GPU profiling work that needs the performance counters."]
 
 
+def xe_observation_paranoid() -> int | None:
+    """The value of ``dev.xe.observation_paranoid``, or None if there is no Intel xe driver on Linux."""
+    try:
+        return int(XE_OBSERVATION_PARANOID.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def xe_profiling_advice(value: int | None, agent: str | None) -> list[str]:
+    """What to do if the hardware counters of the Intel GPU (xe driver) are restricted to root."""
+    if not value:
+        return []
+    if agent:
+        return [
+            f"AI agent ({agent}): dev.xe.observation_paranoid is {value}, so the hardware counters of the Intel GPU "
+            f"(e.g. the metrics of unitrace and VTune) need root. Before any GPU profiling work that needs them, ask "
+            f"the user to run `{XE_PROFILING_COMMAND}` (it lasts until the next reboot).",
+        ]
+    return [f"dev.xe.observation_paranoid is {value}: run `{XE_PROFILING_COMMAND}` before any GPU profiling work that "
+            "needs the hardware counters (it lasts until the next reboot)."]
+
+
 def collect(default_config: str | None) -> list[tuple[str, str]]:
     """The information as (label, value) pairs."""
     ram = ram_gib()
@@ -260,6 +288,9 @@ def collect(default_config: str | None) -> list[tuple[str, str]]:
     admin_only = nvidia_profiling_admin_only()
     if admin_only is not None:
         rows.append(("RmProfilingAdminOnly", str(admin_only)))
+    observation = xe_observation_paranoid()
+    if observation is not None:
+        rows.append(("xe observation_paranoid", str(observation)))
     return rows
 
 
@@ -278,6 +309,7 @@ def print_info(default_config: str | None) -> None:
     advice = [
         *perf_advice(perf_event_paranoid(), agent),
         *nvidia_profiling_advice(nvidia_profiling_admin_only(), agent),
+        *xe_profiling_advice(xe_observation_paranoid(), agent),
         *packages.package_advice(missing or [], agent),
     ]
     for line in advice:
