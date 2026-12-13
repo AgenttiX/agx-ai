@@ -1773,13 +1773,14 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   GPU's kernels take ~93 ms of a ~115 ms step, and the engine's main thread is busy all the time. Faster kernels
   alone (split K for the hyper-connections' 272 x 8192 GEMV: 222 -> 92 us) left the step unchanged; fusing small
   kernels into their neighbours (SiLU into the down projection, the gated mean into the up projection: 160 Triton
-  launches less) saved ~5 ms per step. A Triton launch costs the host several times an OpenCL C one (Intel's launcher
+  launches less) saved ~5 ms per step in one run, not confirmed by an A/B on a busy laptop. A Triton launch costs the host several times an OpenCL C one (Intel's launcher
   plus Triton's Python). Measure the step without its waits (`AGX_EXPERT_LOG_STEPS`) before and after; a GPU-only
   microbenchmark says nothing about it.
-- **More OpenCL C launches in a decode step can crash the engine** (2026-12-13, batched command lists): replacing
-  also `hc_combine_norm` (80 more OpenCL C launches per step, exact in every call) gave a gather assertion or a segfault
-  in `urEnqueueKernelLaunch` in 2 of 2 benchmarks; a host wait every 256 launches hid it. Run a full benchmark, not
-  only `ask`-style requests, after changing which kernels a step launches.
+- **An OpenCL C `hc_combine_norm` crashed the engine, cause unknown** (2026-12-13, batched command lists): with the
+  fused hyper-connection projections, it gave a gather assertion or a segfault in `urEnqueueKernelLaunch` in 2 of 2
+  benchmarks, although it was exact in every call; alone, the fused projections alone, or with a host wait every 256
+  launches, no crash in one benchmark each. Run a full benchmark, not only single requests, after changing which
+  kernels a step launches.
 - **`SYCL_CACHE_PERSISTENT=1`** (with `SYCL_CACHE_DIR` in the cache volume) saves the compilation of PyTorch's SYCL
   kernels on the first request after each start: Qwen4-35B-A3B 124.6 -> 11.6 s for 100 tokens (~1.1 GB on disk).
 - **The NPU (3720) does not help vLLM on Meteor Lake**: 1-1.9 TFLOPS FP16 and 0.6-2.3 TOPS int4 against 2.3-2.7 TOPS

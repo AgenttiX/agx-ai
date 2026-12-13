@@ -6,9 +6,10 @@ Open work for this configuration, as of 2026-12-13. The measurements behind it a
 
 - Experts on the SSD ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml),
   [README](README.md#experts-on-the-ssd-2026-12-11)):
-  - 4 against 6 GiB on an idle laptop, both with the persistent SYCL cache: 6 GiB was much faster on 2026-12-13
-    (chat 12.4 vs. 9.7 t/s), but the 4 GiB run may have included compilations; the GPU is not slower with the larger
-    cache ([README](README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)). Then perhaps 6 GiB as the default.
+  - 4 against 6 GiB, alternating, on an idle laptop: 6 GiB misses half as many experts and is not slower on the GPU,
+    but the benchmarks of 2026-12-13 varied with the laptop's state as much as between the sizes
+    ([README](README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)). Then perhaps 6 GiB as the default. Also the
+    A/B of the fused hyper-connection projections on an idle laptop.
   - Prompts in the middle of a conversation (141 vs. 188 t/s at 6.4k): read the first chunk's experts ahead too.
   - Reading ahead while decoding into staging slots, which only a hit commits: a step waits 21-41 ms for the SSD
     with 6 GiB, and the reads are near the SSD's speed for one layer at a time.
