@@ -305,6 +305,70 @@ inline float row_dot(const uint8_t* w, const uint16_t* wd, const int8_t* q, cons
 #endif
 }
 
+// R weight rows (each nb blocks, nb even) with one quantized activation row, for decode: as row_dot (out[i] is
+// bit-identical to row_dot(w[i], wd[i], ...)), but the activation's loads and the loop are shared and R rows of weights
+// are loaded at once, with software prefetches 1 KiB ahead in each row (and its scales). The weights stream from RAM,
+// and the L2 prefetcher stops at every 4 KiB boundary (also on huge pages); on the T480 (i7-8550U, DDR4-2400), a MoE
+// layer of Qwen4-35B-A3B's 8 experts took 0.51 instead of 0.63 ms with 4 threads (row pairs, 28 instead of 23 GB/s).
+constexpr int kPrefetchBytes = 1024;
+template <int R>
+inline void multi_row_dot(const uint8_t* const* w, const uint16_t* const* wd, const int8_t* q, const float* d,
+                          const int32_t* s, int nb, float* out) {
+#if AGX_CPU_MOE_SIMD
+  const __m256i order = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
+  const __m256i m4 = _mm256_set1_epi8(0x0f);
+  __m256 acc[R];
+  for (int i = 0; i < R; ++i) acc[i] = _mm256_setzero_ps();
+  for (int b = 0; b < nb; b += 8) {
+    const int m = std::min(8, nb - b);
+    for (int i = 0; i < R; ++i) {  // prefetches past the row's end are harmless (no faults)
+      _mm_prefetch(reinterpret_cast<const char*>(w[i] + b * 16 + kPrefetchBytes), _MM_HINT_T0);
+      _mm_prefetch(reinterpret_cast<const char*>(w[i] + b * 16 + kPrefetchBytes + 64), _MM_HINT_T0);
+      if ((b & 31) == 0) _mm_prefetch(reinterpret_cast<const char*>(wd[i] + b + kPrefetchBytes / 8), _MM_HINT_T0);
+    }
+    const __m256i sb = _mm256_slli_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(s + b)), 3);
+    const __m256 db = _mm256_loadu_ps(d + b);
+    __m256i v[R][4];
+    for (int j = 0; j < 4; ++j) {
+      if (2 * j >= m) {
+        for (int i = 0; i < R; ++i) v[i][j] = _mm256_setzero_si256();
+        continue;
+      }
+      const __m256i x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q + (b / 2 + j) * 64));
+      const __m256i x1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q + (b / 2 + j) * 64 + 32));
+      for (int i = 0; i < R; ++i) {
+        const __m256i raw = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w[i] + (b + 2 * j) * 16));
+        const __m256i lo = _mm256_and_si256(raw, m4), hi = _mm256_and_si256(_mm256_srli_epi16(raw, 4), m4);
+#if defined(__AVXVNNI__)
+        v[i][j] = _mm256_dpbusd_avx_epi32(_mm256_dpbusd_avx_epi32(_mm256_setzero_si256(), lo, x0), hi, x1);
+#else
+        const __m256i one = _mm256_set1_epi16(1);
+        v[i][j] = _mm256_add_epi32(_mm256_madd_epi16(_mm256_maddubs_epi16(lo, x0), one),
+                                   _mm256_madd_epi16(_mm256_maddubs_epi16(hi, x1), one));
+#endif
+      }
+    }
+    for (int i = 0; i < R; ++i) {
+      __m256i sum = _mm256_hadd_epi32(_mm256_hadd_epi32(v[i][0], v[i][1]), _mm256_hadd_epi32(v[i][2], v[i][3]));
+      sum = _mm256_sub_epi32(sum, sb);
+      __m128i wdv;
+      if (m == 8) {
+        wdv = _mm_loadu_si128(reinterpret_cast<const __m128i*>(wd[i] + b));
+      } else {  // do not read past the row's scales
+        alignas(16) uint16_t tmp[8] = {};
+        std::memcpy(tmp, wd[i] + b, m * sizeof(uint16_t));
+        wdv = _mm_load_si128(reinterpret_cast<const __m128i*>(tmp));
+      }
+      const __m256 sc = _mm256_mul_ps(_mm256_permutevar8x32_ps(_mm256_cvtph_ps(wdv), order), db);
+      acc[i] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(sum), sc, acc[i]);
+    }
+  }
+  for (int i = 0; i < R; ++i) out[i] = hsum_ps(acc[i]);
+#else
+  for (int i = 0; i < R; ++i) out[i] = row_dot(w[i], wd[i], q, d, s, nb);
+#endif
+}
+
 // Dot products of one weight row with T quantized activation rows (prefill-sized batches: the weights are unpacked once
 // for all T rows). Rows in the layout above; q[t] must be readable 64 bytes past the row's last pair of blocks.
 template <int T>
@@ -882,11 +946,13 @@ void compute(const Call& c) {
       const float* xd = &s.xd[(size_t)t * G13p];
       const int32_t* xs = &s.xs[(size_t)t * G13p];
       float a[QK];
-      for (int r = 0; r < QK; ++r) {
+      for (int r = 0; r < QK; ++r) {  // the gate and the up row in one loop
         const int g = r0 + r, up = I + r0 + r;
-        const float gv = row_dot(we + g * w13_row, de + (size_t)g * G13, xq, xd, xs, G13);
-        const float uv = row_dot(we + up * w13_row, de + (size_t)up * G13, xq, xd, xs, G13);
-        a[r] = act_fn(gv, c.act) * uv;
+        const uint8_t* wr[2] = {we + g * w13_row, we + up * w13_row};
+        const uint16_t* dr[2] = {de + (size_t)g * G13, de + (size_t)up * G13};
+        float gu[2];
+        multi_row_dot<2>(wr, dr, xq, xd, xs, G13, gu);
+        a[r] = act_fn(gu[0], c.act) * gu[1];
       }
       quantize_block(a, blk, &s.aq[(size_t)sl * I], &s.ad[(size_t)sl * G2p], &s.as[(size_t)sl * G2p]);
     }
@@ -907,7 +973,16 @@ void compute(const Call& c) {
         const float wgt = s.tw[sl];
         const uint8_t* we = c.w2 + (size_t)e * w2_exp;
         const uint16_t* de = reinterpret_cast<const uint16_t*>(c.d2) + (size_t)e * d2_exp;
-        for (int r = r0; r < r1; ++r) {
+        int r = r0;
+        for (; r + 2 <= r1; r += 2) {  // two rows at a time
+          const uint8_t* wr[2] = {we + r * w2_row, we + (r + 1) * w2_row};
+          const uint16_t* dr[2] = {de + (size_t)r * G2, de + (size_t)(r + 1) * G2};
+          float o[2];
+          multi_row_dot<2>(wr, dr, &s.aq[(size_t)sl * I], &s.ad[(size_t)sl * G2p], &s.as[(size_t)sl * G2p], G2, o);
+          accum[r - r0] += wgt * o[0];
+          accum[r + 1 - r0] += wgt * o[1];
+        }
+        for (; r < r1; ++r) {
           accum[r - r0] += wgt * row_dot(we + r * w2_row, de + (size_t)r * G2, &s.aq[(size_t)sl * I],
                                          &s.ad[(size_t)sl * G2p], &s.as[(size_t)sl * G2p], G2);
         }
