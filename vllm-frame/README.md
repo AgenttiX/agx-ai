@@ -2334,7 +2334,7 @@ same within the noise, prompts 1-3 % faster without it):
   The least `MemAvailable` during the run (5 s samples) was 2.21 GiB (4.5 GiB at the first sample; the run above:
   1.0-1.28 GiB). This run had no retrieval test after the speed tests.
 
-## Qwen4-35B-A3B: verification steps, the SSD's reads and the memory (2026-12-13)
+## Qwen4-35B-A3B: verification steps, prompts, the SSD's reads and the memory (2026-12-13)
 
 **Where a token's time goes, end to end.** The trace of the test server (no drafts, chats): `model.forward` 87-88 ms
 per one-token step (the C++ stages ~85 ms of it), `compute_logits` (the lm_head) 9-10 ms, sampling ~2 ms, the
@@ -2392,6 +2392,38 @@ from the SSD, at ~80 instead of ~60 us per expert (the products are slowed by th
 - **The rest of a token** is at the memory's speed: the Gated DeltaNet's input projection (12.6 MB in 343 us,
   ~37 GB/s), the lm_head (254 MB of int4 in ~7.3 ms), the hyper-connections (int8, ~27 GB/s; int4 cost quality on
   the T480). Nothing changed.
+
+**Prompts.** Where a 1152-token chunk (~12.4 s, 4096-token prompts) goes, from the op trace and the torch profiler
+of one chunk: the routed experts `moe_experts_cached` 4.4-4.9 s (40 %), the GPU's projections 2.1 s (`frame_vk::linear`,
+of which its 20 % CPU share 1.0 s: the GPU is otherwise idle while the CPU works), the 80 hyper-connections' mixes
+1.9-2.0 s, `gdn_prefill` 1.3-1.8 s, the QSA attention 0.3-1.0 s. The experts' stages per call
+(`compute_experts_gemm`, `FRAME_QWEN4_DEBUG_TIMING`, the average over the chunks): packing 16 ms, gate and up 38 ms,
+SiLU 11.5 ms, down 22 ms, waiting for the SSD 10 ms. `kai8::tile` itself reaches 475-515 GMAC/s on these shapes in a
+benchmark (tiles of 12 rows 5-8 % faster than 8 there, 16 slower; not tried in the server), while the experts got ~250
+GMAC/s in the server: the rest was the overhead around it.
+
+- **Kept: each prompt token quantized once per layer** (`pack_all_rows4`), and each expert's tiles gathered from
+  those rows (a row's int8 bytes do not depend on the other rows of its tile), instead of quantizing a token again
+  for each of its 8 experts; the packing and SiLU stages now take the experts one by one from a shared counter (they
+  were split statically over the 5 unequal cores): packing 16 -> 3.9 ms, SiLU 11.5 -> 6.8 ms per call. **The
+  same bytes**: the layer's output was bit-identical to the old code's in a test with 16 random experts and 1152
+  tokens.
+- **Kept: the hyper-connections' gates from a table** of all 65536 BF16 values (sigmoid of the BF16 up projection,
+  computed once with the same code): `hc_mix` 22.2 -> 19.5 ms per 1152 rows (the mix 4.4 -> 1.7 ms), bit-identical.
+  Its two BF16 products (7.6 + 7.1 ms, ~325 GMAC/s with oneDNN) are most of the rest; an int8 product with SMMLA would
+  be ~2 times as fast but quantizes the activations (the decoding steps already do), not tried.
+- **Not kept: the down projection in blocks of 8 columns** (`FRAME_QWEN4_DOWN_COLS`, default 32): 22.6 -> 25.7 ms,
+  as each block reads every expert's activations again.
+- **Not kept: the pipelined Gated DeltaNet layers** (`FRAME_QWEN4_GDN_PIPELINE_TOKENS=512`, off since 2026-12-08 for
+  slowing decoding, which no longer uses the compiled graph): 92.2 vs 91.9 t/s, no gain now.
+
+Prompts, old against new (the decoding changes above in both; the unit's config and settings, alternately):
+
+| Test | Before | Packed once, gate table |
+|---|---|---|
+| Prompt, 4096 tokens | 92.5 / 90.7 t/s | **99.7 / 98.5 t/s** |
+| Code context of 6.4k tokens: prompt | 85.2 / 84.6 t/s | **87.7 / 89.0 t/s** |
+| Chat (6 requests) | 9.4 / 9.4 t/s | 9.3 / 9.4 t/s |
 
 **The memory** (`MemAvailable` every 5 s through this session's runs, the unit's settings, no SteamVR): 12.4-12.7 GiB
 before a start, ~3.5 GiB once the server is up (most of the drop during its warm-up, without a dip below that), and

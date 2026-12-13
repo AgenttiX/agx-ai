@@ -45,13 +45,20 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
 
 ### Qwen4-35B-A3B ([README](README.md#qwen4-35b-a3b-2026-12-06), 2026-12-06)
 
-3. **Prompts** (see the [README](README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
+3. **Prompts** (2026-12-13, [README](README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13): 4096-token prompts ~91 -> ~99 t/s with each token quantized once per
+   layer for its experts and the hyper-connections' gates from a table, both bit-identical. Now per 1152-token chunk
+   (~11.3-12.4 s): the experts 4.4-4.9 s (per call: gate/up 38 ms, down 22 ms, SiLU 6.8 ms with scalar `std::exp`,
+   waiting for the SSD 10 ms; `kai8::tile` alone reaches ~500 GMAC/s, 12-row tiles 5-8 % faster in a benchmark),
+   the GPU's projections 2.1 s (the GPU idles while the CPU works: a GPU share of the experts, below), the
+   hyper-connections ~1.6 s (their BF16 products 15 ms of 19.5 ms per call; int8 SMMLA products would halve them
+   but quantize the activations), `gdn_prefill` 1.3-1.8 s. Before (see the
+   [README](README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
    per 1152-token chunk (~14 s), the experts ~5.5 s (~115 ms of products per layer at ~250 GMAC/s, KleidiAI's
    arithmetic, while ~150 experts per layer are read from the SSD, ~108 ms), the hyper-connections ~1.8 s, the Gated
    DeltaNet ~1.1 s (`gdn_prefill`, ~72 % of it float32 matrix products) and its convolution ~0.3 s, the QSA attention
    ~0.7 s, the compiled graph's projections on the GPU ~2.3 s. **The pipelined Gated DeltaNet layers**
-   (`FRAME_QWEN4_GDN_PIPELINE_TOKENS=512`, off) make prompts ~5 % faster but decoding ~8 % slower, because the layers
-   then leave the compiled graph for every batch (`torch.cond` cannot take vLLM's TorchScript objects). Keeping both
+   (`FRAME_QWEN4_GDN_PIPELINE_TOKENS=512`, off; no faster since the decoding ops, 2026-12-13) made prompts ~5 %
+   faster but decoding ~8 % slower, because the layers then left the compiled graph for every batch (`torch.cond` cannot take vLLM's TorchScript objects). Keeping both
    would need the layers compiled inside the op for decoding (e.g. `torch.compile` per layer, compiled when the server
    starts) or separate graphs for prompts and decoding. **A GPU share of the experts** is possible without a second
    copy (the expert cache in a `memfd` shared with Turnip through `/dev/udmabuf`, tested on 2026-12-07) but needs those
@@ -84,7 +91,7 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    1.5 / 2.7 / 3.6 times a decoding step for 2 / 5 / 8 tokens, as each token reads its own experts. Qwen's updated MTP drafter (2026-12-07, its shards downloaded) would draft in chats too, but at its
    ~61 % on the RTX 3090 it would gain ~9 % before its own cost (a layer with 256 more experts) and needs memory that
    the 32k context leaves no room for. A cheaper verification
-   ([README](README.md#qwen4-35b-a3b-verification-steps-the-ssds-reads-and-the-memory-2026-12-13), 2026-12-13): an
+   ([README](README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13), 2026-12-13): an
    8-token step is ~4 times one token, nearly all of it the drafted tokens' own experts (31-33 distinct per layer)
    and their SSD reads; the shared experts with the GEMM kernel saved ~2.5 %. A higher skip weight for the drafted
    tokens (`FRAME_QWEN4_DRAFT_SKIP_WEIGHT=0.1`) made edits 9-10 % faster, but its quality cannot be measured with the

@@ -1071,12 +1071,18 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     a profile, but no gain with drafts beyond the noise and prompts 1-3 % slower. The PLE's projection in int8: 0.4 ms
     per token faster, the replay's KL 17 % higher.
   - **Verification steps** (2026-12-13,
-    [details](../vllm-frame/README.md#qwen4-35b-a3b-verification-steps-the-ssds-reads-and-the-memory-2026-12-13)):
+    [details](../vllm-frame/README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13)):
     8 tokens cost ~4 times one, almost all in their experts (31-33 distinct per layer instead of 8, read from memory
     and the SSD). The experts that 3 or more tokens share with the 4-row GEMM kernel instead of a GEMV per row: ~2.5 %
     of an 8-token step. Not on by default: a higher skip weight (0.1) for the drafted tokens only, edits +9-10 %, an
     unmeasured loss of quality. No gain from reading an expert in 8 or 16 parts instead of 4: its ~500 us are the
     transfer, not the latency.
+  - **Prompts: quantize each token once, not once per expert** (2026-12-13, 4096-token prompts ~91 -> ~99 t/s,
+    bit-identical): the int8 rows of a token are packed once per layer and gathered into each expert's tiles; the
+    stages of uneven work taken expert by expert from a shared counter instead of a static split over unequal cores.
+    The hyper-connections' sigmoid of BF16 values from a 65536-entry table: the same values, 2.7 ms less per call.
+    A profile of the kernel alone (~500 GMAC/s against ~250 in the server) showed that the overhead around it was
+    the target.
   - **py-spy's Python profile misattributes small C++ ops:** the Gated DeltaNet's convolution update looked like
     3.5 % of a token, 0.7 % in a native profile (`py-spy --native`), mostly OpenMP's barrier.
   - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are

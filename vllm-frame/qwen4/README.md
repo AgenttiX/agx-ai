@@ -12,8 +12,10 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
   layer's router applied to this layer's input) start being read. The products are KleidiAI's int4 x int8 kernels,
   called directly: for up to 8 rows per expert (decoding) its GEMV micro-kernel on 32-column blocks of all experts,
   which the threads take from a shared counter, with each token's activations quantized once; for more rows
-  (prompts) [kai8.h](../vulkan_gemm/kai8.h)'s 8 x 4 tiles on each expert's rows packed once, the experts computed in
-  batches of 16 as their reads complete. The SSD's reads slow the products down (decoding 0.058 -> 0.081 ms per
+  (prompts) [kai8.h](../vulkan_gemm/kai8.h)'s 8 x 4 tiles, the experts computed in batches of 16 as their reads
+  complete; each token is quantized once per layer for all its experts, whose tiles are then gathered from those rows
+  (`FRAME_QWEN4_PACK_ONCE=0`: each expert's rows quantized again, the same bytes), and the threads take the
+  experts of the packing and SiLU stages one by one. The SSD's reads slow the products down (decoding 0.058 -> 0.081 ms per
   cached expert with 4 parallel `O_DIRECT` reads on the other cores, as much as copying 16 GB/s there), so that the
   reads, not only the waits, cost time (see [../README.md](../README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)).
 - `moe_experts`: the same from the memory-mapped files through the page cache (`FRAME_QWEN4_EXPERT_CACHE_MB=0`). The
@@ -40,7 +42,9 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
   injection weights) in one op, with its projections in int8 (`matmul_i8`); the normed input in BF16 (as PyTorch
   rounds it), so that oneDNN takes it as it is for prompts. For prompts, the weights dequantized to BF16 in one pass,
   oneDNN's BF16 outputs used as they are, and the down projection as `W @ normed^T` (oneDNN's faster order for its
-  256 outputs): 1152 rows 37 -> 28-30 -> 22 ms, the same values.
+  256 outputs): 1152 rows 37 -> 28-30 -> 22 ms, the same values. The gates of the mean (sigmoids of BF16 values)
+  from a table of all 65536 BF16 values, computed by the same code: 22 -> 19.5 ms. `FRAME_QWEN4_HC_TIMING=N` prints
+  the stages of every N-th prompt call.
 - `read_rows`: rows at byte offsets of a file with `pread` on the I/O threads, for the PLE's n-gram table (a
   1152-token chunk reads 18432 random rows of 256 bytes: ~0.18 s, instead of ~1.3 s of page faults on the memory map).
   Before the queued expert reads; `read_rows_start` and `read_rows_wait`: the same in the background (a decoding step
@@ -80,6 +84,7 @@ Tests:
 `FRAME_QWEN4_DEBUG_TIMING=1` prints the time of the phases of `moe_experts_cached` (and its hit rate) every 400 calls
 (`=N`: every N calls), and the time per call of `qsa_attention`, `qsa_prepare`, `hc_mix` and `gdn_prefill`,
 separately for decoding and prompts; also how many of the prefetched experts a later call used, and the stages of the
-lm_head.
+lm_head. With it, the decoding ops' stage times and their experts per step size (`decode_step.h T=n`), and the
+stages of the prompts' expert products (`compute_experts_gemm`).
 `FRAME_QWEN4_GEMV_MAX_ROWS=0` and `FRAME_QWEN4_KAI_GEMM=0` select PyTorch's `_dyn_quant_matmul_4bit` for the experts
 again (for comparisons).
