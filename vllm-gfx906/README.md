@@ -35,9 +35,11 @@ Two problems of v0.33.0 on gfx906 that the images built on it must fix (`../vllm
 
 ## Building
 
-[`../.github/workflows/deploy-docker-vllm-gfx906-base.yml`](../.github/workflows/deploy-docker-vllm-gfx906-base.yml)
-builds and publishes the image when [`Dockerfile`](Dockerfile) changes, tagged with the vLLM version of its
-`ARG VLLM_VERSION` (`v0.33.0`) and the commit. The HIP kernels of vLLM, Triton and flash-attention are compiled from
+[`../.github/workflows/deploy-docker-vllm-radeon-vii.yml`](../.github/workflows/deploy-docker-vllm-radeon-vii.yml)
+builds and publishes the image when [`Dockerfile`](Dockerfile) changes (or when started by hand with "Rebuild the base
+image"), and then the image of [`../vllm-radeon-vii`](../vllm-radeon-vii) on it, by the digest of the new build.
+A change of only the files of `../vllm-radeon-vii` rebuilds only that image. The base image is tagged with the vLLM
+version of its `ARG VLLM_VERSION` (`v0.33.0`) and the commit. The HIP kernels of vLLM, Triton and flash-attention are compiled from
 source: an estimated 1.5-2.5 h on the runner's 4 vCPUs with `MAX_JOBS=4` (2-3 GB of RAM per compiler), with the build
 stages cached in `vllm-gfx906-base:buildcache` on ghcr.io, as for the Pascal image of `../vllm-t480`.
 
@@ -48,10 +50,11 @@ docker build --build-arg MAX_JOBS=12 -t ghcr.io/agenttix/agx-ai/vllm-gfx906-base
 ```
 
 `MAX_JOBS` limits the parallel compiler processes (default 16). A rebuild of the same version overwrites its tag, so
-[`../vllm-radeon-vii/Dockerfile`](../vllm-radeon-vii/Dockerfile) pins the digest of the published image in its `FROM`.
+[`../vllm-radeon-vii/Dockerfile`](../vllm-radeon-vii/Dockerfile) pins the digest of the published image in its
+`ARG BASE_IMAGE` (the summary of the workflow run shows it).
 Give a new version of the fork a new `VLLM_VERSION`, and with it a new tag.
 
 A package that a workflow of this repository creates is linked to the repository (also by the label
-`org.opencontainers.image.source`), so the workflow of `../vllm-radeon-vii` can pull it with its `GITHUB_TOKEN`. If the
+`org.opencontainers.image.source`), so the job of `../vllm-radeon-vii` can pull it with its `GITHUB_TOKEN`. If the
 package was first pushed by hand, grant the repository read access in the package settings on GitHub ("Manage Actions
 access"), or make it public.
