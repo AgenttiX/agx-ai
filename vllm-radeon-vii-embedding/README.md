@@ -66,7 +66,7 @@ but right. Next to Qwen4 262k-rvii with 6 new random images during the benchmark
 
 | Checkpoint | Speed | Radeon VII peak (with Qwen4's images) | Cosine similarity with the FP32 CPU server |
 |---|---|---|---|
-| groups of 128, exllama's fp16 sums | 2282-2312 t/s | 11385 MiB | NaN for texts of up to 50 tokens, else 0.9982-0.9994 |
+| groups of 128, exllama's fp16 sums | 2282-2290 t/s | 11385 MiB | NaN for texts of up to 50 tokens, else 0.9982-0.9994 |
 | groups of 128 | 2014-2024 t/s | 11357 MiB | 0.99949-0.99977 (mean 0.99964) |
 | **groups of 32 (the config)** | **2000-2026 t/s** | **11615 MiB** | **0.99965-0.99984 (mean 0.99979)** |
 

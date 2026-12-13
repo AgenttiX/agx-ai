@@ -40,7 +40,8 @@ the image copies them into `/opt/rvii` next to the rankings and usage data of th
   based on the [vLLM gfx906 image](../../vllm-radeon-vii) for its ROCm and Python with numpy.
 
 On vLLM v0.33.0 of the gfx906 image (2026-12-13), the worker's binary is byte for byte the same as on v0.30.0 (the same
-hipcc of ROCm 7.14).
+hipcc of ROCm 7.14), and so are its times (`bench_rvii.py` and `bench_prefill.py`, twice each, alternating: within
+1-2 µs in decode, e.g. 8 tokens x 1 expert 51-52 µs, and 38.6 ms per 8192-token prefill chunk with 135 experts).
 
 ## Build and run
 

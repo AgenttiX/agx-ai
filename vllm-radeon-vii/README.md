@@ -19,7 +19,7 @@ cache, prefix caching, and images and videos with the vision tower on the CPU, w
 | Configuration | Model | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
 | [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) (default) | Gemma 4 26B-A4B QAT, int4 bit-exact with Google's Q4_0 (built locally, see below), [int4 MTP drafter, 3 drafted tokens](#gemma-4-kernels-mtp-and-131072-tokens-2026-12-10) | 131072 | 15982 MiB of 16368 | 16.7 GiB (8 GiB of it the KV offloading, 1.4 GiB the embedding) | chat 177 t/s; 151/145/128/101 t/s at 6.4k/16k/36.5k/100k tokens of context; code edits 210 t/s | 1435/1329/1136/781 t/s at 6.4k/16k/36.5k/100k, 686 t/s for 129.5k | better than [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) in everything but images (2026-12-10); an image ~9 s, a video 6 frames |
-| [`config-qwen3.8-27b.yaml`](config-qwen3.8-27b.yaml) | Qwen3.8-27B GPTQ int4 with int4 embedding and lm_head | 33792 | 15681 MiB of 16368 | 11.6 GiB (8 GiB of it the KV offloading, 0.6 GiB the embedding) | 44 t/s, chat 43 t/s; 37/30/25 t/s at 6.4k/16k/28k | 240/179/136 t/s at 6.4k/16k/28k, 125 t/s for 32.3k | faster than llama.cpp up to ~28k tokens of context, which fits more context; an image ~30 s (llama.cpp: ~14 s), a video ~2000 tokens |
+| [`config-qwen3.8-27b.yaml`](config-qwen3.8-27b.yaml) | Qwen3.8-27B GPTQ int4 with int4 embedding and lm_head | 33792 | 16125 MiB of 16368 (15681 MiB before 2026-12-13) | 11.6 GiB (8 GiB of it the KV offloading, 0.6 GiB the embedding) | 44 t/s, chat 43 t/s; 37/30/25 t/s at 6.4k/16k/28k | 240/179/136 t/s at 6.4k/16k/28k, 125 t/s for 32.3k | faster than llama.cpp up to ~28k tokens of context, which fits more context; an image ~30 s (llama.cpp: ~14 s), a video ~2000 tokens |
 | [`config-phai-a1-35b-1m-262k.yaml`](config-phai-a1-35b-1m-262k.yaml) | [Phai-A1-35B-1M](#phai-a1-35b-1m-2026-11-22) W4A16 (built locally), 7.2 GiB of the experts in RAM, no MTP | 262144 | 15281 MiB | ~20 GiB (7.2 GiB experts) | chat 36 t/s; 35/32/28 t/s at 6.4k/16k/36.5k | 298/265/212 t/s at 6.4k/16k/36.5k; a 260k prompt did not finish in an hour | [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) is better: 50 t/s, 300 t/s for 260k |
 
 **Compared with the llama.cpp presets on this GPU:**
@@ -160,6 +160,12 @@ drafted tokens accepted, v0.33.0: 1176-1182 of 2073-2079). The KV caches have th
 133459, Qwen 34998). Each new problem showed only with real requests: the speed benchmark of Qwen3.8 ran at full speed
 on NaN weights, so check the answers ([`../agx_ai/benchmark/quality_http.py`](../agx_ai/benchmark/quality_http.py))
 before the speed, and problem 3 depended on the start, so start a server several times.
+
+The final image, started once more from each production YAML (2026-12-13): Gemma 4 processed a 129500-token prompt at
+677 t/s (686 before), chatted at 166 t/s with 57.5 % acceptance and answered the same before and after it, with a peak
+of 16100 MiB; Qwen3.8 processed 32292 tokens at 125 t/s and chatted at 42.8 t/s, peak 16130 MiB. Gemma's starts on
+v0.33.0 log one `expandable_segments: memory mapping failed` when the KV offloading allocates its buffers at the limit
+of the GPU, after which PyTorch frees cached memory itself; all 6 such starts drafted and answered right (TODO.md).
 
 The Qwen4 services of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) (the Radeon VII expert worker, whose binary is
 identical as the image has the same hipcc, and the vision service) and Flash-Next's worker also run on it.
