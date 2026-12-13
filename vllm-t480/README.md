@@ -9,7 +9,7 @@ of the generic image ([`../vllm`](../vllm/README.md)), for Qwen4-35B-A3B
 
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| `qwen/qwen4-35b-a3b`: Qwen4-35B-A3B, processreap's GPTQ int4 regrouped to group 32 for the dp4a kernels, int4 lm_head, embedding, hyper-connections and PLE and indexer projections, PLE table read from the disk, experts and **KV cache in RAM**, FP8 KV cache, no MTP | **131072** | 1979 MiB the whole GPU (with 32k-129.5k tokens, [below](#decode-kernels-2026-12-12)) | 21.1 GiB (~19 GiB of it pinned: the experts, the embedding and the 1.58 GiB KV cache; the rest mostly the page cache of the 41 GB PLE file) | chat **14.1-14.6 t/s** with the CPU kernel of 2026-12-13 ([below](#the-cpu-experts-kernel-2026-12-13), test servers; 13.5-13.7 t/s with the previous one on the same day), 15.3-15.4 t/s (generation test), edits 13.0-13.5 t/s, **13.1-13.2 t/s at 32k tokens**; 12.9 / 12.1 t/s at 6.4k / 100k tokens with the previous kernel ([full benchmark of 2026-12-12](#the-full-benchmark-of-2026-12-12); 2026-12-11: 12.4 / 11.5) | **116-118 t/s** (6.4k-32k), 108.5 t/s (100k), 104-114.5 t/s (129.5k: 19-21 min) (2026-12-11: 104 / 108 / 104 / 103 t/s) | Measured on a warm laptop with the CPU limited to 72 °C and undervolted ([below](#the-cpus-temperature-limit-and-undervolt-2026-12-10)) and the fan at level 7 ([below](#the-fan-2026-12-10)), both of which made the earlier configurations faster. Chunks of 3264 tokens since 2026-12-12 ([below](#3264-token-prefill-chunks-2026-12-12): the hyper-connection combine in place, the MoE's SiLU in its GEMM and a 128 KiB cuBLAS workspace made room for them; 48 MiB of KV page copies), decode kernels of 2026-12-12 ([below](#decode-kernels-2026-12-12): a GEMV for rows of K <= 512, the hyper-connection mix in one kernel, the convolution states on the GPU), the CPU experts' rows in pairs with software prefetches and the sampling parameters on the GPU since 2026-12-13 (needs the image built after that day), the n-gram rows read with direct I/O since 2026-12-11 ([below](#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11)), and the int4 PLE and indexer projections, which make room for larger copies of the KV pages ([below](#vram-for-larger-copies-of-the-kv-pages-2026-12-11)). Decode: the experts and the QSA attention on the CPU ([below](#qsa-decode-attention-on-the-cpu-2026-12-07)), a GPU copy of the Gated DeltaNet states ([below](#the-gated-deltanet-states-on-the-gpu-2026-12-06)); prefill: the experts copied over PCIe, the QSA attention and its indexer on CUDA cores over GPU copies of the KV pages and keys ([below](#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06), [below](#where-the-time-goes-now-2026-12-07)), 3264-token chunks. The KV cache in pinned RAM (`kv_cache_host`, [below](#context-in-ram-2026-12-06)): 16 times the context of the KV cache on the GPU at the same chat speed. Needs `v0.34.patch` of 2026-12-06 and `triton-pascal.patch` ([below](#qwen4-35b-a3b)). The int4 hyper-connections cost a little quality (mean KLD 1.4 times the noise floor, [below](#quality-1)). **Generates about twice and processes prompts 1.7 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen4-35b-a3b-2026-12-05): chat 5.7-5.9 t/s, prompts 60 t/s, before the CPU's temperature limit, with which llama.cpp has not been measured) **with 3 times the context** (41984 tokens) |
+| `qwen/qwen4-35b-a3b`: Qwen4-35B-A3B, processreap's GPTQ int4 regrouped to group 32 for the dp4a kernels, int4 lm_head, embedding, hyper-connections and PLE and indexer projections, PLE table read from the disk, experts and **KV cache in RAM**, FP8 KV cache, no MTP | **131072** | 1979 MiB the whole GPU (with 32k-129.5k tokens, [below](#decode-kernels-2026-12-12)) | 21.1 GiB, +0.47 GiB with the compact scales of the CPU experts (~19 GiB of it pinned: the experts, the embedding and the 1.58 GiB KV cache; the rest mostly the page cache of the 41 GB PLE file) | chat **14.8 t/s**, 15.9 t/s (generation test), edits 13.8 t/s, **13.4 / 13.7 / 12.8 t/s at 6.4k / 32k / 100k tokens** ([full benchmark of 2026-12-13](#the-full-benchmark-of-2026-12-13); 2026-12-12: chat 13.8, 12.9 / 12.9 / 12.1 t/s); with the compact scales of the CPU experts (test servers, not yet in the image) chat **15.2 t/s**, edits 14.2-14.3 t/s ([below](#the-cpu-experts-compact-scales-2026-12-13)) | **129 t/s** (6.4k-32k), 118.7 t/s (100k), 117.6 t/s (129.5k: 18 min) (2026-12-12: 116 / 118 / 108.5 / 114.5 t/s) | Measured on a warm laptop with the CPU limited to 72 °C and undervolted ([below](#the-cpus-temperature-limit-and-undervolt-2026-12-10)) and the fan at `full-speed` since 2026-12-13 (level 7 before, [below](#the-fan-2026-12-10)), both of which made the earlier configurations faster. Chunks of 3264 tokens since 2026-12-12 ([below](#3264-token-prefill-chunks-2026-12-12): the hyper-connection combine in place, the MoE's SiLU in its GEMM and a 128 KiB cuBLAS workspace made room for them; 48 MiB of KV page copies), decode kernels of 2026-12-12 ([below](#decode-kernels-2026-12-12): a GEMV for rows of K <= 512, the hyper-connection mix in one kernel, the convolution states on the GPU), the CPU experts' rows in pairs with software prefetches and the sampling parameters on the GPU since 2026-12-13, their compact scales since the same day (needs the image built after the commit), the n-gram rows read with direct I/O since 2026-12-11 ([below](#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11)), and the int4 PLE and indexer projections, which make room for larger copies of the KV pages ([below](#vram-for-larger-copies-of-the-kv-pages-2026-12-11)). Decode: the experts and the QSA attention on the CPU ([below](#qsa-decode-attention-on-the-cpu-2026-12-07)), a GPU copy of the Gated DeltaNet states ([below](#the-gated-deltanet-states-on-the-gpu-2026-12-06)); prefill: the experts copied over PCIe, the QSA attention and its indexer on CUDA cores over GPU copies of the KV pages and keys ([below](#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06), [below](#where-the-time-goes-now-2026-12-07)), 3264-token chunks. The KV cache in pinned RAM (`kv_cache_host`, [below](#context-in-ram-2026-12-06)): 16 times the context of the KV cache on the GPU at the same chat speed. Needs `v0.34.patch` of 2026-12-06 and `triton-pascal.patch` ([below](#qwen4-35b-a3b)). The int4 hyper-connections cost a little quality (mean KLD 1.4 times the noise floor, [below](#quality-1)). **Generates about twice and processes prompts 1.7 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen4-35b-a3b-2026-12-05): chat 5.7-5.9 t/s, prompts 60 t/s, before the CPU's temperature limit, with which llama.cpp has not been measured) **with 3 times the context** (41984 tokens) |
 | `google/gemma-4-26b-a4b-qat`: Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 16384 | 1941 MiB peak (whole GPU) | 16.1 GiB (12.4 GiB of it the pinned experts and embedding) + 4 GiB of CPU KV cache | **11.1 t/s** (generation test), chat **10.1 t/s**, 8.6-8.8 t/s at 6.4k tokens | 78.3 t/s (4k-token prompt), 72.2 t/s (6.4k), 64.8 t/s (14.8k) | Decode: the experts on the CPU (4 threads); prefill: the experts copied to the GPU over PCIe. A conversation evicted from the GPU comes back from RAM in 2.4 s instead of 84 s (6k tokens). Text only; images (~42 s each, +6.7 GiB of RAM) and async scheduling (+2-4 %, 9216 tokens) as [alternatives](#images-2026-12-03). **Generates 1.5-1.9 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md): 7.4 t/s, chat 5.4 t/s), which processes 4k-token prompts ~6 % faster (83 t/s) and holds 26624 tokens |
 | `google/gemma-4-e2b-qat`: Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill of the KV-shared layers | 65536 | 1923 MiB peak | 9.4 GiB (2.7 GiB of it the pinned embeddings, 3.5 GiB the vision and audio towers on the CPU) + 2 GiB of CPU KV cache | chat **34.0-35.2 t/s**, **27.3-28.2 / 21.2-21.7 / 16.3-16.6 t/s** at 6.4k / 16k / 32k tokens | **658-720 t/s (4k), 578-619 t/s (6.4k), 399-422 t/s (16k), 271 t/s (32k), 164 t/s (64k)** | The KV-shared layers skip the prompt tokens ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02)). Images (10.6 s for 1280x960), audio and video with the vision and audio towers on the CPU ([below](#images-audio-and-video-2026-12-02)). A conversation evicted from the GPU comes back from RAM in 0.7 s instead of 62 s (12k tokens). MTP 1 or 3 [as alternatives](#draft-tokens-2026-12-03) (MTP 3: edits +14 %). Prompt processing as fast as llama.cpp (658 t/s at 4k, 344 at 16k), which holds 32768 tokens; vLLM generates 15-30 % faster (llama.cpp with MTP: chat 26.6 t/s, 22.7 / 19.0 t/s at 6.4k / 16k), [below](#vllm-or-llamacpp) |
 | `qwen/qwen3.6-35b-a3b`: Qwen3.6-35B-A3B, int4 (group 32) from BF16 for the dp4a kernels, experts in RAM, no MTP (the checkpoint deleted on 2026-12-05, superseded by Qwen4) | 35840 | 1943 MiB peak | 21.3 GB (17.4 GiB of it the pinned experts and embedding) + 2 GiB of CPU KV cache | chat **12.2-13.1 t/s**, 11.0-11.4 / 9.9-10.3 t/s at 6.4k / 14k tokens | 93-94 t/s (6.4k), 83 t/s (14k), 63 t/s (34k) | Decode: the experts on the CPU; prefill: the experts copied over PCIe, the Gated DeltaNet layers with the recurrent kernel of `v0.34.patch`. A conversation evicted from the GPU comes back from RAM in 8.7 s instead of 68 s (8k tokens). **Generates 1.8 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen36-35b-a3b-2026-12-01): chat 7.2 t/s), processes prompts about as fast, and holds 46 % more tokens (35840 with 1088-token prefill chunks; 26624 or 16384 with faster prompts, [below](#a-smaller-activation-peak-and-1088-token-chunks-2026-12-03)) |
@@ -1297,7 +1297,9 @@ sudo install -m 644 ../overclocking/t480/thinkfan.yaml /etc/thinkfan.yaml  # git
 sudo systemctl enable --now thinkfan
 ```
 
-Not measured: the fan levels with long contexts (32k-129.5k tokens), and a higher trip point with a faster fan.
+Since 2026-12-13 the fan runs at `full-speed` instead of level 7 under load (the same trip points), for the speed, at the
+cost of its wear ([the full benchmark of 2026-12-13](#the-full-benchmark-of-2026-12-13)). Not measured: a higher trip
+point with the faster fan.
 
 ## vLLM v0.35.0 (2026-12-11)
 
@@ -1755,6 +1757,49 @@ Not kept:
 - A bit-identical router GEMV (cuBLAS's `gemv2T_kernel_val<..., 128, 16, 2, 4>` sums each row of 2048 over 16 threads
   in an order a replacement would have to reproduce: ~0.8 ms per step) and `topkGating` fused with the post to the CPU
   (~0.4 ms): not done, each ~1 % of a step.
+
+### The full benchmark of 2026-12-13
+
+The published image with the changes of the section above (built after 2026-12-13), the production container, with
+the fan at `full-speed` instead of level 7 since the same day ([above](#the-fan-2026-12-10); `--tests generation
+prompt chat depth edit --depth 6400 32000 100000 --prompt-tokens 129572 --repeat 2`, ~2 h). Both changed, so the
+gains are of the two together; the fan alone gave +4-12 % over level 7 on 2026-12-10:
+
+| | 2026-12-12 (fan level 7) | **2026-12-13 (`full-speed`)** |
+|---|---|---|
+| Generation (256 tokens) | 15.0 t/s | **15.9 t/s** |
+| Chat | 13.8 t/s (13.2-14.0) | **14.8 t/s** (14.5-15.0) |
+| Prompt / generation after 6.4k tokens | 116.0 / 12.9 t/s | **128.6 / 13.4 t/s** |
+| After 32k tokens | 117.7 / 12.9 t/s | **129.4 / 13.7 t/s** |
+| After 100k tokens | 108.5 / 12.1 t/s | **118.7 / 12.8 t/s** |
+| 129.5k-token prompt | 114.5 t/s | **117.6 t/s** |
+| Edits | 12.6 t/s (prompt 106.7 t/s) | **13.8 t/s** (prompt 124.2 t/s) |
+| Peak VRAM (the GPU) | 1979 MiB | 1979 MiB |
+| Mean temperatures | GPU 69 °C, CPU package 72 °C | GPU 69 °C, CPU package 72 °C |
+
+The chips stay at their limits (GPU 69-71 °C, the CPU package at throttled's 72 °C), so the faster fan buys clocks
+rather than temperature.
+
+### The CPU experts' compact scales (2026-12-13)
+
+With the CPU experts' kernel at the RAM's speed ([above](#the-cpu-experts-kernel-2026-12-13)), only fewer bytes make it
+faster. The FP16 scales are 2 of every 18 bytes (11 %), and the checkpoint repeats each of them 4 times: processreap's
+GPTQ has one scale per 128 values, regrouped losslessly to 32 for the dp4a kernels (`convert_qwen4_gptq_dp4a.py`). On
+its first call, [`dp4a_w4a8_cpu.cpp`](../vllm/patches/dp4a_w4a8_cpu.cpp) checks every expert tensor's scales and keeps
+a copy with one per 128 values (`compact_scales`; 0.47 GiB of RAM, as the GPU's prefill still reads the full ones), and
+decode reads that copy (`multi_row_dot<R, 4>`): 8 % fewer bytes, the same products in the same order, so bit-identical
+(0 of 32000 outputs differ offline; the greedy answers of the servers are identical). Offline 0.506 -> 0.479 and 0.552
+-> 0.490 ms per MoE layer. In test servers with the working tree's file mounted on the image of 2026-12-13, alternating
+(compact, full, compact, full; `--tests generation chat edit`, fan at `full-speed`):
+
+| | Compact scales | Full scales (`VLLM_DP4A_CPU_MOE_COMPACT_SCALES=0`) |
+|---|---|---|
+| MoE layer on the CPU (server timers) | **0.56-0.59 ms** | 0.61-0.63 ms |
+| Generation (256 tokens) | **16.0 / 16.1 t/s** | 15.2 / 15.7 t/s |
+| Chat | **15.2 / 15.2 t/s** | 14.8 / 14.8 t/s |
+| Edits | **14.3 / 14.2 t/s** | 13.8 / 13.7 t/s |
+
+Chat +3 %, edits +4 %. On by default where the scales repeat; needs the image built after this commit.
 
 ## The Intel iGPU (not used)
 

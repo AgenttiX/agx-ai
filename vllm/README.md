@@ -326,7 +326,12 @@ run on Pascal.
         4 KiB boundary. A MoE layer of Qwen4-35B-A3B on the T480 0.634 -> 0.585 ms with the pairs, 0.499 ms with the
         prefetches too (28 GB/s; a plain read of the RAM reaches 24-31 GB/s), chat +5 % in the server
         ([`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13)). Not measured on the T550, whose
-        i7-1260P was slower with prefetches 2-8 rows ahead.
+        i7-1260P was slower with prefetches 2-8 rows ahead. If every 4 consecutive scales of each row of an expert
+        tensor are equal (GPTQ's group 128 regrouped to 32, e.g. `convert_qwen4_gptq_dp4a.py`), decode reads a copy
+        with one scale per 128 values (`compact_scales`, built on the first call; a quarter of the scales' RAM more,
+        0.47 GiB for Qwen4-35B-A3B; `VLLM_DP4A_CPU_MOE_COMPACT_SCALES=0` turns it off): 8 % fewer bytes,
+        bit-identical, chat +3 % on the T480
+        ([`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-compact-scales-2026-12-13)).
       - Gemma 4's dense MLP as the shared experts of its MoE layer (`model_executor/models/gemma4.py`, 2026-11-29),
         so that vLLM's MoE runner computes it on its auxiliary stream while the routed experts run, e.g. on the CPU:
         `VLLM_GEMMA4_SHARED_MLP=1/0`, by default on with `VLLM_DP4A_CPU_MOE=1`, not with tensor parallelism. Its

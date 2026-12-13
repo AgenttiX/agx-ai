@@ -25,6 +25,7 @@
 #include <cstring>
 #include <functional>
 #include <pthread.h>
+#include <sys/mman.h>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -316,11 +317,18 @@ const int g_prefetch = [] {
   const char* v = std::getenv("VLLM_DP4A_CPU_MOE_PREFETCH");
   return v ? std::max(0, std::atoi(v)) / 64 * 64 : 0;
 }();
-template <int R>
+//
+// SG = 4: compact scales, one per 4 blocks (wd[i] has nb / 4 of them; nb a multiple of 8), for checkpoints whose
+// scales repeat 4 times (e.g. GPTQ's group 128 regrouped to 32, compact_scales below); the same products in the same
+// order, so bit-identical to SG = 1 over the repeated scales, from 8 % fewer bytes.
+template <int R, int SG = 1>
 inline void multi_row_dot(const uint8_t* const* w, const uint16_t* const* wd, const int8_t* q, const float* d,
                           const int32_t* s, int nb, float* out) {
+  static_assert(SG == 1 || SG == 4);
 #if AGX_CPU_MOE_SIMD
-  const __m256i order = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
+  // The 8 blocks' scales in the order of the block sums (0, 2, 4, 6, 1, 3, 5, 7); with SG = 4, blocks 0-3 have the
+  // first scale and 4-7 the second.
+  const __m256i order = SG == 1 ? _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7) : _mm256_setr_epi32(0, 0, 1, 1, 0, 0, 1, 1);
   const __m256i m4 = _mm256_set1_epi8(0x0f);
   __m256 acc[R];
   for (int i = 0; i < R; ++i) acc[i] = _mm256_setzero_ps();
@@ -331,7 +339,9 @@ inline void multi_row_dot(const uint8_t* const* w, const uint16_t* const* wd, co
       for (int i = 0; i < R; ++i) {  // prefetches past the row's end are harmless (no faults)
         _mm_prefetch(reinterpret_cast<const char*>(w[i] + b * 16 + pf), _MM_HINT_T0);
         _mm_prefetch(reinterpret_cast<const char*>(w[i] + b * 16 + pf + 64), _MM_HINT_T0);
-        if ((b & 31) == 0) _mm_prefetch(reinterpret_cast<const char*>(wd[i] + b + pf / 8), _MM_HINT_T0);
+        if ((b & (32 * SG - 1)) == 0) {
+          _mm_prefetch(reinterpret_cast<const char*>(wd[i] + (b + pf / 8) / SG), _MM_HINT_T0);
+        }
       }
     }
     const __m256i sb = _mm256_slli_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(s + b)), 3);
@@ -360,7 +370,11 @@ inline void multi_row_dot(const uint8_t* const* w, const uint16_t* const* wd, co
       __m256i sum = _mm256_hadd_epi32(_mm256_hadd_epi32(v[i][0], v[i][1]), _mm256_hadd_epi32(v[i][2], v[i][3]));
       sum = _mm256_sub_epi32(sum, sb);
       __m128i wdv;
-      if (m == 8) {
+      if constexpr (SG == 4) {
+        int32_t two;
+        std::memcpy(&two, wd[i] + b / 4, 4);
+        wdv = _mm_cvtsi32_si128(two);
+      } else if (m == 8) {
         wdv = _mm_loadu_si128(reinterpret_cast<const __m128i*>(wd[i] + b));
       } else {  // do not read past the row's scales
         alignas(16) uint16_t tmp[8] = {};
@@ -373,7 +387,15 @@ inline void multi_row_dot(const uint8_t* const* w, const uint16_t* const* wd, co
   }
   for (int i = 0; i < R; ++i) out[i] = hsum_ps(acc[i]);
 #else
-  for (int i = 0; i < R; ++i) out[i] = row_dot(w[i], wd[i], q, d, s, nb);
+  for (int i = 0; i < R; ++i) {
+    if constexpr (SG == 1) {
+      out[i] = row_dot(w[i], wd[i], q, d, s, nb);
+    } else {
+      std::vector<uint16_t> full(nb);
+      for (int b = 0; b < nb; ++b) full[b] = wd[i][b / SG];
+      out[i] = row_dot(w[i], full.data(), q, d, s, nb);
+    }
+  }
 #endif
 }
 
@@ -573,6 +595,7 @@ struct Call {
   int slot_lo = 0;     // decode: the CPU computes the slots k >= slot_lo of each token (the GPU the others)
   const void* key = nullptr;  // the layer (w13's GPU address), for Loads
   const struct AttnCall* attn = nullptr;  // not null: a QSA decode attention (qsa_decode_cpu below), not an MoE layer
+  const uint16_t *c13 = nullptr, *c2 = nullptr;  // compact scales (compact_scales), or null
 };
 
 void attn_compute(const AttnCall& a);
@@ -649,6 +672,45 @@ const uint8_t* host_pointer(const torch::Tensor& t) {
   const uint8_t* h = static_cast<const uint8_t*>(attr.hostPointer);
   g_host_ptr.emplace(p, h);
   return h;
+}
+
+// The scales of a weight tensor (rows of G per-block FP16 scales) with one scale per 4 blocks, if every 4 consecutive
+// scales of each row are equal (e.g. GPTQ's group 128 regrouped to 32 by convert_qwen4_gptq_dp4a.py), else null:
+// decode then reads 8 % fewer bytes per expert with bit-identical results (multi_row_dot<R, 4>). Built once per
+// tensor on the first call (a copy of a quarter of the scales in RAM, e.g. 0.47 GiB for Qwen4-35B-A3B);
+// VLLM_DP4A_CPU_MOE_COMPACT_SCALES=0 turns it off.
+const bool g_compact = [] {
+  const char* v = std::getenv("VLLM_DP4A_CPU_MOE_COMPACT_SCALES");
+  return !(v && v[0] == '0');
+}();
+std::unordered_map<const uint8_t*, const uint16_t*> g_compact_scales;
+
+const uint16_t* compact_scales(const uint8_t* h, size_t rows, int G) {
+  if (!g_compact || G % 8 != 0) return nullptr;
+  auto it = g_compact_scales.find(h);
+  if (it != g_compact_scales.end()) return it->second;
+  const uint16_t* d = reinterpret_cast<const uint16_t*>(h);
+  const size_t n = rows * (size_t)G / 4;
+  bool same = true;
+  for (size_t i = 0; i < n && same; ++i) {
+    same = d[4 * i] == d[4 * i + 1] && d[4 * i] == d[4 * i + 2] && d[4 * i] == d[4 * i + 3];
+  }
+  uint16_t* out = nullptr;
+  if (same) {
+    const size_t bytes = (n * sizeof(uint16_t) + (2 << 20) - 1) / (2 << 20) * (2 << 20);
+    out = static_cast<uint16_t*>(std::aligned_alloc(2 << 20, bytes));
+    TORCH_CHECK(out != nullptr, "dp4a CPU MoE: no memory for the compact scales");
+    madvise(out, bytes, MADV_HUGEPAGE);
+    for (size_t i = 0; i < n; ++i) out[i] = d[4 * i];
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      std::fprintf(stderr,
+                   "[dp4a cpu moe] compact scales: one per 4 blocks (VLLM_DP4A_CPU_MOE_COMPACT_SCALES=0: off)\n");
+    }
+  }
+  g_compact_scales.emplace(h, out);
+  return out;
 }
 
 void compute(const Call& c);
@@ -948,6 +1010,7 @@ void compute(const Call& c) {
     const int u = item / chunks1, blk = item % chunks1, r0 = blk * QK;
     const uint8_t* we = c.w13 + (size_t)uniq[u] * w13_exp;
     const uint16_t* de = reinterpret_cast<const uint16_t*>(c.d13) + (size_t)uniq[u] * d13_exp;
+    const uint16_t* ce = c.c13 ? c.c13 + (size_t)uniq[u] * d13_exp / 4 : nullptr;
     for (int j = 0; j < nslot[u]; ++j) {
       const int sl = uslot[u][j], t = sl / top_k;
       const int8_t* xq = &s.xq[(size_t)t * K];
@@ -957,9 +1020,14 @@ void compute(const Call& c) {
       for (int r = 0; r < QK; ++r) {  // the gate and the up row in one loop
         const int g = r0 + r, up = I + r0 + r;
         const uint8_t* wr[2] = {we + g * w13_row, we + up * w13_row};
-        const uint16_t* dr[2] = {de + (size_t)g * G13, de + (size_t)up * G13};
         float gu[2];
-        multi_row_dot<2>(wr, dr, xq, xd, xs, G13, gu);
+        if (ce) {
+          const uint16_t* cr[2] = {ce + (size_t)g * G13 / 4, ce + (size_t)up * G13 / 4};
+          multi_row_dot<2, 4>(wr, cr, xq, xd, xs, G13, gu);
+        } else {
+          const uint16_t* dr[2] = {de + (size_t)g * G13, de + (size_t)up * G13};
+          multi_row_dot<2>(wr, dr, xq, xd, xs, G13, gu);
+        }
         a[r] = act_fn(gu[0], c.act) * gu[1];
       }
       quantize_block(a, blk, &s.aq[(size_t)sl * I], &s.ad[(size_t)sl * G2p], &s.as[(size_t)sl * G2p]);
@@ -981,12 +1049,21 @@ void compute(const Call& c) {
         const float wgt = s.tw[sl];
         const uint8_t* we = c.w2 + (size_t)e * w2_exp;
         const uint16_t* de = reinterpret_cast<const uint16_t*>(c.d2) + (size_t)e * d2_exp;
+        const uint16_t* ce = c.c2 ? c.c2 + (size_t)e * d2_exp / 4 : nullptr;
+        const int8_t* aq = &s.aq[(size_t)sl * I];
+        const float* ad = &s.ad[(size_t)sl * G2p];
+        const int32_t* as = &s.as[(size_t)sl * G2p];
         int r = r0;
         for (; r + 2 <= r1; r += 2) {  // two rows at a time
           const uint8_t* wr[2] = {we + r * w2_row, we + (r + 1) * w2_row};
-          const uint16_t* dr[2] = {de + (size_t)r * G2, de + (size_t)(r + 1) * G2};
           float o[2];
-          multi_row_dot<2>(wr, dr, &s.aq[(size_t)sl * I], &s.ad[(size_t)sl * G2p], &s.as[(size_t)sl * G2p], G2, o);
+          if (ce) {
+            const uint16_t* cr[2] = {ce + (size_t)r * G2 / 4, ce + (size_t)(r + 1) * G2 / 4};
+            multi_row_dot<2, 4>(wr, cr, aq, ad, as, G2, o);
+          } else {
+            const uint16_t* dr[2] = {de + (size_t)r * G2, de + (size_t)(r + 1) * G2};
+            multi_row_dot<2>(wr, dr, aq, ad, as, G2, o);
+          }
           accum[r - r0] += wgt * o[0];
           accum[r + 1 - r0] += wgt * o[1];
         }
@@ -1036,6 +1113,9 @@ Call* make_call(const torch::Tensor& x, const torch::Tensor& w13q, const torch::
   *c = Call{b, host_pointer(w13q), host_pointer(w13d), host_pointer(w2q), host_pointer(w2d),
             M, K, N13, I, top_k, (int)w13q.size(0), (int)act};
   c->key = w13q.data_ptr();
+  c->c13 = compact_scales(c->d13, (size_t)w13d.size(0) * N13, K / QK);
+  c->c2 = compact_scales(c->d2, (size_t)w2d.size(0) * K, I / QK);
+  if (!c->c13 || !c->c2) c->c13 = c->c2 = nullptr;
   return c;
 }
 

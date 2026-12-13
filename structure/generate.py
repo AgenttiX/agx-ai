@@ -90,13 +90,13 @@ def machines() -> list[Machine]:
                 # 2026-12-07: the QSA decode attention on the CPU, the indexer's prefill on CUDA cores; 2026-12-10: the
                 # CPU limited to 72 °C and undervolted; 2026-12-11: prefill chunks of 2176 tokens and the n-gram rows
                 # with direct I/O, on a warm laptop; 2026-12-12: chunks of 3264 tokens and the decode kernels, the
-                # full benchmark of the published image; 2026-12-13: the CPU experts' rows in pairs with prefetches,
-                # the mean chat of its two test servers, 14.6 and 14.1 t/s): chat (14.4 t/s) and a 6.4k-token code
-                # context (116.0 t/s).
+                # full benchmark of the published image; 2026-12-13: the CPU experts' rows in pairs with prefetches
+                # and the sampling parameters on the GPU, the full benchmark of the published image with the fan at
+                # full speed): chat (14.8 t/s) and a 6.4k-token code context (128.6 t/s).
                 # Qwen3.6-35B-A3B (chat 13 t/s, 93 t/s), whose checkpoint was deleted on 2026-12-05, is superseded by
                 # Qwen4.
                 [
-                    (vllm, "Qwen4-35B-A3B", "14.4", "116"),
+                    (vllm, "Qwen4-35B-A3B", "14.8", "129"),
                     (vllm, gemma_moe, "11", "78"),
                     (vllm, "Gemma 4 E2B QAT", "34", "721")
                 ],
