@@ -12,7 +12,7 @@
 FROM docker.io/library/python:3.14-slim AS py-spy
 RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
 
-FROM ghcr.io/syv-ai/hyperqwen@sha256:fb08c1dace236a9256264a8980600474a166dde0423e3fb4e7eefbcc3e6475ff
+FROM ghcr.io/syv-ai/hyperqwen@sha256:95b2bfdff9d15fc6313db994de7218ff0bd68d216bfc28ef9177b0fbc19f7d78
 COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
 COPY agx_ai/vllm/hyperqwen/cpu_vision.py /app/venv/lib/python3.12/site-packages/vllm/model_executor/models/qwen3_vl_cpu_vision.py
