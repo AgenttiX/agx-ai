@@ -1795,7 +1795,9 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   GPU's kernels take ~93 ms of a ~115 ms step, and the engine's main thread is busy all the time. Faster kernels
   alone (split K for the hyper-connections' 272 x 8192 GEMV: 222 -> 92 us) left the step unchanged; fusing small
   kernels into their neighbours (SiLU into the down projection, the gated mean into the up projection: 160 Triton
-  launches less) saved ~5 ms per step in one run, not confirmed by an A/B on a busy laptop. A Triton launch costs the host several times an OpenCL C one (Intel's launcher
+  launches less) made the in-RAM config ~10 % faster (A/B on an idle laptop, 2 runs each: chat 19.7/19.6 -> 21.8/21.6
+  t/s, edits 24.9/24.7 -> 27.3/26.9 t/s); with the experts on the SSD, it was within the noise of the SSD's waits. A
+  Triton launch costs the host several times an OpenCL C one (Intel's launcher
   plus Triton's Python). Measure the step without its waits (`AGX_EXPERT_LOG_STEPS`) before and after; a GPU-only
   microbenchmark says nothing about it.
 - **An OpenCL C `hc_combine_norm` crashed the engine, cause unknown** (2026-12-13, batched command lists): with the
@@ -1805,6 +1807,11 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   kernels a step launches.
 - **`SYCL_CACHE_PERSISTENT=1`** (with `SYCL_CACHE_DIR` in the cache volume) saves the compilation of PyTorch's SYCL
   kernels on the first request after each start: Qwen4-35B-A3B 124.6 -> 11.6 s for 100 tokens (~1.1 GB on disk).
+- **Cooling and other programs move a thin laptop's results more than kernels do** (ThinkPad L14 Gen 5, 2026-12-13):
+  the same code gave chat 9.5 t/s with desktop apps busy and the firmware's fan curve (~2000-2300 RPM, the CPU at
+  98 °C), and 14.5 t/s idle with `thinkfan` running the fan at full speed from 80 °C (the CPU 81 °C on average, the
+  GPU then held by its power limit). Benchmark A/B arms alternately on an idle machine, and log the temperature, fan
+  and throttle reasons ([`../vllm-l14`](../vllm-l14/README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)).
 - **The NPU (3720) does not help vLLM on Meteor Lake**: 1-1.9 TFLOPS FP16 and 0.6-2.3 TOPS int4 against 2.3-2.7 TOPS
   of the iGPU's DP4A, on the same memory bandwidth, with fixed shapes and a second copy of the weights.
 

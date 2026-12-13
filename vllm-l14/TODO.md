@@ -8,8 +8,8 @@ Open work for this configuration, as of 2026-12-13. The measurements behind it a
   [README](README.md#experts-on-the-ssd-2026-12-11)):
   - 4 against 6 GiB, alternating, on an idle laptop: 6 GiB misses half as many experts and is not slower on the GPU,
     but the benchmarks of 2026-12-13 varied with the laptop's state as much as between the sizes
-    ([README](README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)). Then perhaps 6 GiB as the default. Also the
-    A/B of the fused hyper-connection projections on an idle laptop.
+    ([README](README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)). Then perhaps 6 GiB as the default. Now
+    with thinkfan and the laptop idle (~40 min; the 6 GiB runs of 2026-12-13 afternoon are the reference).
   - Prompts in the middle of a conversation (141 vs. 188 t/s at 6.4k): read the first chunk's experts ahead too.
   - Reading ahead while decoding into staging slots, which only a hit commits: a step waits 21-41 ms for the SSD
     with 6 GiB, and the reads are near the SSD's speed for one layer at a time.
@@ -17,6 +17,10 @@ Open work for this configuration, as of 2026-12-13. The measurements behind it a
   - The vision config with the experts on the SSD (not tried).
   - Under memory pressure (another program holding 14 GiB), chat fell from 10.5 to 6.4 t/s: why, and whether a 2 GiB
     cache does better there.
+- Find why the OpenCL C `hc_combine_norm` crashed the engine (gdb on all threads, ~2 h); with it, a step took
+  105 instead of 112 ms. Then port more of the ~400 Triton launches per step, as fewer launches gave +10 % in RAM.
+- The fused hyper-connection projections change the draft acceptance slightly (56.0 -> 56.9 %): a `quality_http.py`
+  check against the unfused ops (~1 h).
 - Report the [miscompiled convolution](README.md#a-miscompiled-convolution) to Triton's Intel backend and vLLM, with
   [`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) as the start of a reproducer.
 - Decoding is limited by the host's time per kernel (~1850 kernels per step,
