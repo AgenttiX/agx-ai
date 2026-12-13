@@ -37,7 +37,7 @@ only one of them runs at a time.
 - ThinkPad T480, Kubuntu 26.04.1 LTS; the CPU at a trip point of 72 °C, a
   long-term power limit of 15 W and an undervolt of 90 mV (core and cache) with throttled
   ([why](#the-cpus-temperature-limit-and-undervolt-2026-12-10)); the fan at level 7 under load with thinkfan
-  ([why](#the-fan-2026-12-10)). There are [instructions](gpu-undervolt.md) for undervolting the GPU, not applied yet
+  ([why](#the-fan-2026-12-10)). There are [instructions](https://github.com/AgenttiX/overclocking/blob/main/t480/gpu-undervolt.md) for undervolting the GPU, not applied yet
 - CPU: Intel Core i7-8550U (4 cores, 8 threads, Kaby Lake R; AVX2 and F16C, no AVX-512 or AVX-VNNI), no NPU
 - RAM: 32 GB DDR4-2400, dual channel
 - iGPU: Intel UHD Graphics 620 (Gen 9.5), which drives the display
@@ -1239,7 +1239,8 @@ gain left, but what matters is how the two share the cooling. Measured with
 - **Quality** at -80 mV (`quality_http.py --tests retrieval`): 42/44 (32/32, 10/12) and 40/44 (32/32, 8/12) in two runs,
   mean KLD 0.018, 99 % KLD 0.56 against the configuration of 2026-12-07, within the noise floor (0.017-0.018 and 1.21).
 
-The settings in `/etc/throttled.conf` (the rest are the defaults; they apply to everything that runs on the laptop):
+The settings in `/etc/throttled.conf` (the rest are the defaults; they apply to everything that runs on the laptop;
+the whole file is [throttled.conf](https://github.com/AgenttiX/overclocking/blob/main/t480/throttled.conf) in the overclocking repository):
 
 ```ini
 [AC]
@@ -1282,7 +1283,7 @@ the order automatic, 7, full speed, full speed, 7, automatic (both runs of each 
   9.9 and 77 t/s. The short runs of the previous section started on a cooler laptop too (GPU at 1440-1500 MHz in
   their first four minutes, 1050-1220 MHz here), so their 12.4 t/s in chat is not what a long session gets.
 
-[thinkfan.yaml](thinkfan.yaml) sets level 7 when the CPU package reaches 70 °C and returns the fan to the firmware below 62 °C.
+[thinkfan.yaml](https://github.com/AgenttiX/overclocking/blob/main/t480/thinkfan.yaml) (in the overclocking repository) sets level 7 when the CPU package reaches 70 °C and returns the fan to the firmware below 62 °C.
 In use since 2026-12-10 (thinkfan 2.0.0). In a benchmark of 47 minutes including the warm-up, it switched to level 7
 within 8 s of the start, stayed there until the end and returned the fan to the firmware about half a minute later, with no switching back and
 forth. On the warm laptop, it was as fast as with level 7 set by hand: chat 11.7 t/s (11.0-12.3), generation 12.4 t/s,
@@ -1292,7 +1293,7 @@ after 6.4k tokens 10.8 t/s, edits 11.1 t/s, prompts 81-87 t/s; the kernel logged
 sudo apt install thinkfan
 echo "options thinkpad_acpi fan_control=1" | sudo tee /etc/modprobe.d/thinkfan.conf
 sudo modprobe -r thinkpad_acpi && sudo modprobe thinkpad_acpi  # or reboot
-sudo install -m 644 vllm-t480/thinkfan.yaml /etc/thinkfan.yaml
+sudo install -m 644 ../overclocking/t480/thinkfan.yaml /etc/thinkfan.yaml  # git@github.com:AgenttiX/overclocking.git
 sudo systemctl enable --now thinkfan
 ```
 
@@ -1735,7 +1736,7 @@ So the iGPU is not used. It still helps by driving the display, which leaves all
   query rows (it reaches ~290 of the MX150's ~1100 GFLOPS). int4 (dp4a) for the layers the checkpoint keeps in FP16
   (3.7 ms per token, [above](#where-the-time-goes-now-2026-12-07); ~1-2 %, the routers and the indexer's projection
   with a quality risk). The CPU attention with fewer threads (less of the power budget at short contexts).
-  A clock offset for the GPU (more clock at the same voltage, so less heat per clock): [instructions](gpu-undervolt.md).
+  A clock offset for the GPU (more clock at the same voltage, so less heat per clock): [instructions](https://github.com/AgenttiX/overclocking/blob/main/t480/gpu-undervolt.md).
   Chunks of 4352 tokens (4 blocks; ~85 MiB more than 3264, see [above](#3264-token-prefill-chunks-2026-12-12)).
 
 - Qwen3.6-35B-A3B: the vision tower on the CPU (`QWEN38_VISION_DEVICE=cpu`, ~1.8 GB of RAM in FP32, which is

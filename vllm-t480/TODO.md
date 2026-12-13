@@ -12,7 +12,7 @@ ideas in its section [Not tried](README.md#not-tried).
   (the experts and the QSA attention, ~28 of ~75 ms) is the target: profile the CPU expert kernels with `perf`
   (`kernel.perf_event_paranoid` <= 0 for the memory controller's counters). Smaller: a faster `topkGating`, the routers on a GEMV that sums like cuBLAS
   (the CUDA-core GEMV changed some expert choices).
-- Undervolt the GPU with a clock offset ([instructions](gpu-undervolt.md)); needs root, not applied yet.
+- Undervolt the GPU with a clock offset ([instructions](https://github.com/AgenttiX/overclocking/blob/main/t480/gpu-undervolt.md)); needs root, not applied yet.
 - Drop the sleeping event of [`../vllm/v0.35.patch`](../vllm/v0.35.patch) once vLLM uses PyTorch 2.16,
   which fixes it ([report](../vllm/CUDA_BUSY_WAIT_2026-12-11.md)). Optionally open an issue for vLLM, which has none.
 - Qwen3.6-35B-A3B with vLLM v0.35.0: not tested, as its checkpoint is deleted.
