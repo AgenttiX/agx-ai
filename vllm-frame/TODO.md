@@ -65,7 +65,7 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    pipelined chunks, and each layer's ~150 reads (~108 ms) bound the experts unless they are read during the layer
    before, which slowed the products as much as it saved. BF16 matrix instructions in `gdn_prefill`: at most ~4 %, with
    the recurrent state's precision to check.
-4. **Decoding** (chat 9.5 t/s at the unit's settings, 2026-12-12; whole-layer C++ ops,
+4. **Decoding** (chat 9.4 t/s, edits 14.0 t/s at the unit's settings, 2026-12-13; whole-layer C++ ops,
    [README](README.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)):
    the uncached experts with a router weight below 0.05 are skipped (`FRAME_QWEN4_SKIP_WEIGHT`; 0.15 cost 4x the noise
    floor's KL divergence in long answers). Per token (~86 ms without drafts): waiting for the experts' SSD reads ~13 ms

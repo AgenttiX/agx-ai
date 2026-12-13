@@ -46,9 +46,9 @@ def machines() -> list[Machine]:
                 # 2026-12-10): E4B and E2B
                 # with the MTP drafter (chat, as the generation test is not valid with MTP), Qwen4-35B-A3B with its
                 # experts read from the SSD (n-gram drafts: chat as well; v0.35.0, whole-layer decoding ops, the unit's
-                # settings, 4096-token prompt, 2026-12-12); 2048-token prompts
+                # settings, 4096-token prompt, 2026-12-13); 2048-token prompts
                 [
-                    (vllm, "Qwen4-35B-A3B", "9.5", "91"),
+                    (vllm, "Qwen4-35B-A3B", "9.4", "97"),
                     (vllm, "Gemma 4 E4B QAT", "19.5", "557"),
                     (vllm, "Gemma 4 E2B QAT", "29.5", "1574")
                 ],
