@@ -16,10 +16,10 @@
 - Why the image of fe11358 (and v0.34.0 of the same day) prefilled the benchmark's 32k-token code context 1.8 times as
   slowly after its chat requests, but not on a fresh server: if it comes back, compare the state of the CPU/GPU split
   and the PLE row cache after the chats.
-- Pre-gating for the CPU experts of Qwen4-35B-A3B: predict the next layer's experts from the current hidden state
-  with the next layer's router and prefetch them into the L3 while the GPU computes; the CPU kernel then runs at its
-  cached speed (0.19 instead of 0.58 ms per layer offline), up to ~15 ms of a ~60 ms decode step
-  ([README.md](README.md#the-cpu-experts-on-the-i7-1260p-2026-12-12)). Measure the prediction accuracy first
-  (`VLLM_DP4A_CPU_MOE_STATS`-like logging of the predicted and the actual experts).
+- The CPU experts of Qwen4-35B-A3B: pre-gating and per-item prefetching were slower
+  ([README.md](README.md#pre-gating-and-the-profilers-2026-12-13)). The kernel loses ~0.18 ms per layer to a poor
+  overlap of its loads and arithmetic (0.58 ms vs. a plain 0.40 ms read); untried: one phase per expert without the
+  global barrier, and the gate and up rows interleaved in one stream (a second copy of the experts, or a GPU prefill
+  that reads the new layout).
 - More context for Qwen4-35B-A3B: the 3264-token chunks and the cuBLAS workspace lowered the peak to 3625 MiB, so the
   KV cache (`kv-cache-memory-bytes`) could take ~200 MiB more (~17k tokens), if the peak at 94k-106k tokens allows it.

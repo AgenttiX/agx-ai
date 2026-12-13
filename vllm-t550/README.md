@@ -308,7 +308,44 @@ What could still pay off is to keep the RAM busy while the GPU computes: the GPU
 (~0.4 ms) is about as long as reading a layer's 8 experts (14 MB) into the L3. If the next layer's experts were
 predicted from the current hidden state with the next layer's router (pre-gating), a thread could prefetch them
 meanwhile, and the computation would run at the cached speed (0.19 instead of 0.58 ms): up to ~15 ms of a ~60 ms step.
-Wrong predictions only cost the bandwidth ([TODO.md](TODO.md)).
+Wrong predictions only cost the bandwidth. Tried the next day: slower ([below](#pre-gating-and-the-profilers-2026-12-13)).
+
+## Pre-gating and the profilers (2026-12-13)
+
+With the image of c219904 (the debugging tools of [`../vllm/Dockerfile`](../vllm/Dockerfile)), Qwen4-35B-A3B's decode
+step in the torch profiler: the GPU waits for the CPU's experts for half of it or more (0.68-1.33 ms per layer, varying
+with the CPU's power state), the dp4a GEMVs of the dense layers take 13-15 ms, the rest of the GPU's kernels ~7 ms.
+
+**The GPU's GEMVs are at the memory's limit.** Offline in CUDA graphs (M = 1, the decode shapes), the dp4a GEMV reads
+its weights at 81-91 GB/s for 2048-32768 rows (8192 x 2048: 107 us), against 86 GB/s of a device-to-device copy. Only
+the narrow ones are slower (1024 / 512 x 2048: 68 / 51 GB/s, ~0.1 ms of a step).
+
+**The CPU's experts: neither pre-gating nor reading ahead helps.**
+
+- *Pre-gating* (implemented and reverted): after a layer's experts, the CPU thread applied the next layer's router
+  (an FP16 copy of the 40 routers, 40 MB) to this layer's MoE input and read the predicted experts' weights with the
+  thread pool until the next layer was posted. The top 8 predicted covered 56-66 % of the next layer's experts. In
+  one server, alternating chats of 256 tokens (median t/s, 4-6 rounds per arm):
+
+  | Off | 2 experts | 4 experts | 4, gate and up only | 8, gate and up only | 8 experts |
+  |---|---|---|---|---|---|
+  | **18.2 / 18.4** | 17.6 | 17.1 | 17.1 | 16.7 | 16.2 (the first server) |
+
+  With 4 experts the reads were complete in 98 % of the layers, yet the experts took 0.73 instead of 0.64-0.66 ms per
+  layer: weights read in advance by the pool's threads did not make the computation faster, and the extra reads cost
+  RAM bandwidth and power. (The 0.19 ms "cached" time above was of one layer computed again by the same threads, with
+  the weights in each thread's own L2.)
+- *Reading the next work item ahead* (each thread claims its next item of 32 rows and prefetches it before computing
+  the current one, `_mm_prefetch` T0 / T1 / T2), offline: 0.88-0.94 / 0.54-0.84 / 0.70-0.80 ms per layer against
+  0.58-0.61 ms without it.
+
+**Where the CPU's time goes:** a plain read of 14 MB bursts (one layer's experts) with 4-12 threads and work items of
+32 KB from a shared counter, as the kernel's pool, reaches 36 GB/s (0.40 ms), the RAM's limit in the WSL 2 VM (one
+thread 18 GB/s, 16 threads 23 GB/s as the host's other work competes). The kernel's 0.58 ms is about this read plus
+its cached compute time (0.19 ms): its loads and its arithmetic overlap poorly, but prefetching in either form did not
+change that. Left: the kernel's structure (the two phases with a barrier between them, the gate and up rows in separate
+streams), which is not worth a second copy of the experts in another layout while the step's other half (the GPU's
+work) is already at its limit.
 
 ## vLLM v0.35.0 (2026-12-12)
 

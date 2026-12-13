@@ -1456,6 +1456,15 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     Software prefetch 2-8 rows ahead made it 13-27 % slower (the hardware prefetchers keep up), and pinning the threads
     inside the WSL 2 VM 8-20 % slower (the vCPUs still float over P- and E-cores). Measure the cached speed before
     optimizing a CPU kernel's inner loop.
+  - **Not used: pre-gating the CPU experts** (2026-12-13, `../vllm-t550/README.md#pre-gating-and-the-profilers-2026-12-13`):
+    the next layer's router applied to the current MoE input predicted 56-66 % of its 8 experts, and the pool read them
+    while the GPU computed; decode 4-12 % slower in one server (16.2-17.6 vs. 18.2-18.4 t/s, the more read the slower),
+    the experts' own time 0.73 instead of 0.65 ms per layer although the reads had finished. Prefetching the next work
+    item per thread was slower too. A plain read of a layer's 14 MB reaches 36 GB/s (0.40 ms); the kernel's 0.58 ms is
+    that plus its compute, so the loss is in the overlap, not the bandwidth, and the "cached" time of a microbenchmark
+    that repeats one layer is not reachable by prefetching.
+  - **The dp4a GEMV is at the memory's limit on the T550** (2026-12-13): 81-91 GB/s for 2048-32768 rows at M = 1, against
+    86 GB/s of a device copy; only rows of 512-1024 are slower (51-68 GB/s, ~0.1 ms of a Qwen4 decode step).
   - **Quantize what runs as a plain FP16 GEMM on a GPU without tensor cores**: the hyper-connection projections in
     BF16 took ~12 % of a prefill through cuBLAS (0.4 TFLOPS); in int4 on the dp4a kernel, prompts 1.25 times as fast,
     chat 14.5 instead of 11.2-13.6 t/s and 570 MiB less VRAM, which went to the KV cache (106496 instead of 32768
