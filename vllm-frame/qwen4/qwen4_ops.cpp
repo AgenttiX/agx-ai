@@ -339,7 +339,7 @@ class ExpertCache {
     slot_prefetched_[size_t(slot)] = 0;
     slots_[key] = slot;
     const int fd = fds_[size_t(layer)];
-    const int64_t eb = expert_bytes_, part = (eb / 4 + 4095) / 4096 * 4096;
+    const int64_t eb = expert_bytes_, part = (eb / read_parts() + 4095) / 4096 * 4096;
     uint8_t* dst = buffer_ + slot * eb;
     const int64_t src = expert * eb;
     std::vector<std::function<void()>> jobs;
@@ -390,6 +390,14 @@ class ExpertCache {
   std::vector<std::shared_ptr<IoPool::Group>> slot_loading_;
   // The reads that the last acquire() started or waits for
   std::vector<std::shared_ptr<IoPool::Group>> demand_;
+  // FRAME_QWEN4_READ_PARTS: the parallel reads of an expert (default 4)
+  static int64_t read_parts() {
+    static const int64_t v = [] {
+      const char* e = std::getenv("FRAME_QWEN4_READ_PARTS");
+      return e ? std::max<int64_t>(1, std::atoll(e)) : 4;
+    }();
+    return v;
+  }
   // FRAME_QWEN4_PREFETCH_AFTER=0: prefetches read at once, beside the reads that the step waits for
   static bool prefetch_after() {
     static const bool v = [] {

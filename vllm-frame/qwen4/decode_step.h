@@ -20,10 +20,12 @@ const int64_t kGemmRows = [] {
 }();
 
 // FRAME_QWEN4_DEBUG_TIMING: the time from barrier to barrier, per source line of the stage
+// (per number of tokens of the step, 1-8)
 struct StageTimes {
   static constexpr int kLines = 4096;
-  double ticks[kLines] = {};
-  int64_t calls[kLines] = {};
+  double ticks[9][kLines] = {};
+  int64_t calls[9][kLines] = {};
+  int T = 1;
   int64_t last = 0;
   // The first stage of a parallel region is counted as its line + 2048 (it includes the threads' start)
   bool region_start = false;
@@ -64,8 +66,8 @@ class Team {
       if (stage_timing()) {
         const int64_t t = now_ticks();
         if (g_stage_times.region_start) line = line % 2048 + 2048, g_stage_times.region_start = false;
-        g_stage_times.ticks[line % StageTimes::kLines] += double(t - g_stage_times.last);
-        ++g_stage_times.calls[line % StageTimes::kLines];
+        g_stage_times.ticks[g_stage_times.T][line % StageTimes::kLines] += double(t - g_stage_times.last);
+        ++g_stage_times.calls[g_stage_times.T][line % StageTimes::kLines];
         g_stage_times.last = t;
       }
       next_.store(0, std::memory_order_relaxed);
@@ -92,9 +94,11 @@ class Team {
   alignas(64) std::atomic<int64_t> phase_{0};
 };
 
+// T: the tokens of the step (for the statistics)
 template <typename F>
-void run_team(const F& f) {
+void run_team(int64_t T, const F& f) {
   const int n = at::get_num_threads();
+  g_stage_times.T = int(std::clamp<int64_t>(T, 1, 8));
   Team team(n);
   g_stage_times.last = now_ticks();
   g_stage_times.region_start = true;
@@ -562,6 +566,10 @@ struct MoeStep {
   int64_t pairs = 0;
   std::vector<float> h, a, y;  // per pair: gate and up [2 I], SiLU(gate) * up [I], output [H]
   PackedX aq;
+  // Per expert with at least kGemmRows tokens (verification steps): its tokens' x and SiLU(gate) * up rows packed for
+  // the GEMM kernel, which reads each block of the weight once for 4 rows (the GEMV kernel once per row)
+  std::vector<std::vector<uint8_t>> xg, ag;
+  std::vector<float> gather;
 };
 MoeStep& moe_step() {
   static MoeStep* m = new MoeStep();
@@ -573,6 +581,15 @@ float decode_skip_weight() {
   static const float v = [] {
     const char* e = std::getenv("FRAME_QWEN4_SKIP_WEIGHT");
     return e ? float(std::atof(e)) : 0.0f;
+  }();
+  return v;
+}
+// FRAME_QWEN4_DRAFT_SKIP_WEIGHT: the skip weight for the drafted tokens of a verification step (all but its first;
+// default: FRAME_QWEN4_SKIP_WEIGHT). Lossy: the accepted tokens' states and the logits that accept them use fewer experts.
+float decode_draft_skip_weight() {
+  static const float v = [] {
+    const char* e = std::getenv("FRAME_QWEN4_DRAFT_SKIP_WEIGHT");
+    return e ? float(std::atof(e)) : decode_skip_weight();
   }();
   return v;
 }
@@ -588,9 +605,11 @@ bool decode_skip_late() {
 
 struct DecodeStats {
   double prep = 0, wait = 0, acquire = 0, prefetch = 0;
-  int64_t layers = 0, pairs = 0, skipped = 0, late = 0, waited = 0;
+  int64_t layers = 0, pairs = 0, skipped = 0, late = 0, waited = 0, distinct = 0, shared_rows = 0;
 };
-DecodeStats g_decode_stats;
+// Per number of tokens of the step (g_stage_times.T)
+DecodeStats g_decode_stats_by_T[9];
+#define g_decode_stats g_decode_stats_by_T[g_stage_times.T]
 
 // The router's choice for T tokens and the cache: fills m.experts (thread 0). logits [T, E], BF16 values.
 void moe_select(LayerCtx& l, int64_t layer, int64_t T, float* logits, MoeStep& m) {
@@ -599,8 +618,8 @@ void moe_select(LayerCtx& l, int64_t layer, int64_t T, float* logits, MoeStep& m
   m.experts.clear();
   m.pairs = 0;
   std::vector<int64_t> order(static_cast<size_t>(E));
-  const float skip = decode_skip_weight();
   for (int64_t t = 0; t < T; ++t) {
+    const float skip = t == 0 ? decode_skip_weight() : decode_draft_skip_weight();
     float* p = logits + t * E;
     const float mx = *std::max_element(p, p + E);
     float32x4_t sum = vdupq_n_f32(0);
@@ -619,7 +638,10 @@ void moe_select(LayerCtx& l, int64_t layer, int64_t T, float* logits, MoeStep& m
     for (int64_t j = 0; j < k; ++j) top += w[j] = p[order[size_t(j)]] / total;
     for (int64_t j = 0; j < k; ++j) {
       w[j] /= top;
-      out[j] = skip > 0 && w[j] < skip && !cache.present(layer, order[size_t(j)]);
+      // (not if an earlier token of the step reads it anyway)
+      const int64_t id = order[size_t(j)];
+      out[j] = skip > 0 && w[j] < skip && !cache.present(layer, id) &&
+               std::none_of(m.experts.begin(), m.experts.end(), [id](const auto& e) { return e.id == id; });
       if (!out[j]) kept += w[j];
     }
     if (kept <= 0) std::fill(out, out + k, false), kept = 1.f;
@@ -676,14 +698,39 @@ void moe_prefetch(int64_t layer, int64_t T, int64_t E, const float* logits) {
 }
 
 // The experts m.now (and the shared expert's down projection, if shared_y): all stages. Ends with a barrier.
-void experts_team(Team& team, int tid, DecodeState& s, LayerCtx& l, MoeStep& m, int64_t T, float* shared_h,
-                  float* shared_y) {
+void experts_team(Team& team, int tid, DecodeState& s, LayerCtx& l, MoeStep& m, int64_t T, const float* x,
+                  float* shared_h, float* shared_y) {
   const int64_t I = l.intermediate, I2 = 2 * I, H = s.H, guB = I2 / kGemvCols, dB = H / kGemvCols;
   const int64_t E = int64_t(m.now.size()), P = m.pairs;
+  // FRAME_QWEN4_EXPERT_GEMM_ROWS: the experts of at least this many tokens with the GEMM kernel (default kGemmRows)
+  static const int64_t gemm_rows = [] {
+    const char* e = std::getenv("FRAME_QWEN4_EXPERT_GEMM_ROWS");
+    return e ? std::atoll(e) : kGemmRows;
+  }();
+  auto gemm = [&](const MoeStep::Expert& e) { return e.rows >= gemm_rows; };
+  bool any = false;
+  for (const int64_t i : m.now) any |= gemm(m.experts[size_t(i)]);
+  if (any) {
+    team.barrier(tid, [&] {
+      m.xg.resize(m.experts.size()), m.ag.resize(m.experts.size());
+      fit(m.gather, int64_t(m.experts.size()) * kMaxRows * H);
+    });
+    team.blocks(tid, E, [&](int64_t i) {
+      const auto& e = m.experts[size_t(m.now[size_t(i)])];
+      if (!gemm(e)) return;
+      float* g = m.gather.data() + m.now[size_t(i)] * kMaxRows * H;
+      for (int r = 0; r < e.rows; ++r) std::memcpy(g + r * H, x + e.token[r] * H, size_t(H) * sizeof(float));
+      pack_rows4(g, e.rows, H, m.xg[size_t(m.now[size_t(i)])]);
+    });
+  }
   team.blocks(tid, E * guB, [&](int64_t b) {
-    const auto& e = m.experts[size_t(m.now[size_t(b / guB)])];
-    for (int r = 0; r < e.rows; ++r)
-      gemv_cols(s.xp, e.token[r], 1, e.w, b % guB * kGemvCols, m.h.data() + (e.first + r) * I2, I2);
+    const int64_t j = m.now[size_t(b / guB)], n0 = b % guB * kGemvCols;
+    const auto& e = m.experts[size_t(j)];
+    if (gemm(e)) {
+      gemm_cols32(m.xg[size_t(j)].data(), e.rows, H, e.w, n0, m.h.data() + e.first * I2 + n0, I2);
+      return;
+    }
+    for (int r = 0; r < e.rows; ++r) gemv_cols(s.xp, e.token[r], 1, e.w, n0, m.h.data() + (e.first + r) * I2, I2);
   });
   // SiLU(gate) * up, quantized per row; the shared expert's rows behind those of the pairs
   team.blocks(tid, E + (shared_h ? 1 : 0), [&](int64_t i) {
@@ -696,6 +743,8 @@ void experts_team(Team& team, int tid, DecodeState& s, LayerCtx& l, MoeStep& m, 
       for (int64_t c = 0; c < I; c += 4) vst1q_f32(a + c, vmulq_f32(silu4(vld1q_f32(h + c)), vld1q_f32(h + I + c)));
       m.aq.pack_row(a, first + r);
     }
+    if (!sh && gemm(m.experts[size_t(m.now[size_t(i)])]))
+      pack_rows4(m.a.data() + first * I, rows, I, m.ag[size_t(m.now[size_t(i)])]);
   });
   team.blocks(tid, (E + (shared_y ? 1 : 0)) * dB, [&](int64_t b) {
     const int64_t i = b / dB, n0 = b % dB * kGemvCols;
@@ -703,7 +752,12 @@ void experts_team(Team& team, int tid, DecodeState& s, LayerCtx& l, MoeStep& m, 
       gemv_cols(m.aq, P, T, l.shared_down.const_data_ptr<uint8_t>(), n0, shared_y, H);
       return;
     }
-    const auto& e = m.experts[size_t(m.now[size_t(i)])];
+    const int64_t j = m.now[size_t(i)];
+    const auto& e = m.experts[size_t(j)];
+    if (gemm(e)) {
+      gemm_cols32(m.ag[size_t(j)].data(), e.rows, I, e.w + l.gate_up_bytes, n0, m.y.data() + e.first * H + n0, H);
+      return;
+    }
     gemv_cols(m.aq, e.first, e.rows, e.w + l.gate_up_bytes, n0, m.y.data() + e.first * H, H);
   });
 }
@@ -771,7 +825,7 @@ void moe_team(Team& team, int tid, DecodeState& s, LayerCtx& l, LayerCtx* next, 
     moe_prefetch(layer + 1, T, E, next_logits);
     g_decode_stats.prefetch += std::chrono::duration<double>(std::chrono::steady_clock::now() - p0).count();
   }
-  experts_team(team, tid, s, l, m, T, shared_h, shared_y);
+  experts_team(team, tid, s, l, m, T, x, shared_h, shared_y);
   // The experts that were being read
   static bool more;
   team.barrier(tid, [&] {
@@ -800,9 +854,11 @@ void moe_team(Team& team, int tid, DecodeState& s, LayerCtx& l, LayerCtx* next, 
     more = !m.now.empty();
     g_decode_stats.wait += std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
     g_decode_stats.pairs += m.pairs;
+    g_decode_stats.distinct += int64_t(m.experts.size());
+    for (const auto& e : m.experts) g_decode_stats.shared_rows += e.rows > 1 ? e.rows : 0;
     ++g_decode_stats.layers;
   });
-  if (more) experts_team(team, tid, s, l, m, T, nullptr, nullptr);
+  if (more) experts_team(team, tid, s, l, m, T, x, nullptr, nullptr);
   team.blocks(tid, H / 64, [&](int64_t b) {
     const int64_t d0 = b * 64, d1 = d0 + 64;
     for (int64_t t = 0; t < T; ++t) {
@@ -884,7 +940,7 @@ void decode_layers(at::Tensor& hyper, int64_t first, at::IntArrayRef slots) {
   TORCH_CHECK(T <= kMaxRows && hyper.is_contiguous() && hyper.scalar_type() == at::kBFloat16 &&
               hyper.size(1) == s.hc * s.H && first + int64_t(slots.size()) <= int64_t(s.layers.size()));
   auto* h = reinterpret_cast<uint16_t*>(hyper.data_ptr());
-  run_team([&](Team& team, int tid) {
+  run_team(T, [&](Team& team, int tid) {
     for (int64_t i = first; i < first + int64_t(slots.size()); ++i) {
       LayerCtx& l = s.layers[size_t(i)];
       TORCH_INTERNAL_ASSERT(l.gdn);
@@ -918,7 +974,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor> decode_at
   const at::Tensor pos = positions.to(at::kLong).contiguous();
   const int64_t* ps = pos.const_data_ptr<int64_t>();
   const float* cs = cos_sin.const_data_ptr<float>();
-  run_team([&](Team& team, int tid) {
+  run_team(T, [&](Team& team, int tid) {
     hc_mix_team(team, tid, s, l.attn, bf(hyper), T, x);
     team.barrier(tid, [&] { s.xp.pack_all(x, T, H); });
     team.blocks(tid, N / kGemvCols + R / 16, [&](int64_t b) {
@@ -971,7 +1027,7 @@ void decode_attn_output(at::Tensor& hyper, const at::Tensor& attn, const at::Ten
   for (int64_t i = 0; i < T * O; i += 4) vst1q_f32(o + i, vmulq_f32(vld1q_f32(a + i), sigmoid4(vld1q_f32(g + i))));
   s.op.pack_all(o, T, O);
   const auto* w = l.o_proj.const_data_ptr<uint8_t>();
-  run_team([&](Team& team, int tid) {
+  run_team(T, [&](Team& team, int tid) {
     team.blocks(tid, H / kGemvCols, [&](int64_t b) {
       gemv_cols(s.op, 0, T, w, b * kGemvCols, y, H);
       for (int64_t t = 0; t < T; ++t)
@@ -990,7 +1046,7 @@ at::Tensor decode_mixer(const at::Tensor& hyper, const std::vector<at::Tensor>& 
   at::Tensor out = at::empty({T, s.H}, hyper.options());
   auto* op = reinterpret_cast<uint16_t*>(out.data_ptr());
   float* x = fit(s.x, T * s.H);
-  run_team([&](Team& team, int tid) { hc_mix_team(team, tid, s, c, bf(hyper), T, x); });
+  run_team(T, [&](Team& team, int tid) { hc_mix_team(team, tid, s, c, bf(hyper), T, x); });
   for (int64_t d = 0; d < T * s.H; d += 8) store_bf16x8(op + d, vld1q_f32(x + d), vld1q_f32(x + d + 4));
   return out;
 }
@@ -1002,7 +1058,7 @@ void decode_rollback(int64_t keep) {
   std::vector<LayerCtx*> ls;
   for (auto& l : s.layers)
     if (l.gdn && l.saved.tokens > keep) ls.push_back(&l);
-  run_team([&](Team& team, int tid) {
+  run_team(keep, [&](Team& team, int tid) {
     team.blocks(tid, int64_t(ls.size()) * (Hv + 1), [&](int64_t i) {
       LayerCtx& l = *ls[size_t(i / (Hv + 1))];
       const SavedStep& v = l.saved;
@@ -1147,7 +1203,7 @@ at::Tensor decode_ple(at::Tensor& hyper, const at::Tensor& embeddings, const at:
     const float r = 1.f / std::sqrt(vaddvq_f32(s0) / float(H) + float(eps));
     for (int64_t d = 0; d < H; ++d) o[d] = from_bf16(to_bf16(a[d] * r * (1.f + from_bf16(wn[d]))));
   };
-  run_team([&](Team& team, int tid) {
+  run_team(T, [&](Team& team, int tid) {
     team.blocks(tid, N / 16, [&](int64_t b) {
       for (int64_t n = b * 16; n < (b + 1) * 16; ++n)
         for (int64_t t = 0; t < T; ++t)
@@ -1197,21 +1253,32 @@ at::Tensor decode_ple(at::Tensor& hyper, const at::Tensor& embeddings, const at:
 // seconds in the cache's acquire (part of moe_select), seconds in moe_prefetch), then the cache's counters (totals since
 // the start: ExpertCache::counters)
 std::vector<double> decode_stats() {
-  if (stage_timing()) {
-    int64_t f;
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
-    for (int i = 0; i < StageTimes::kLines; ++i)
-      if (g_stage_times.calls[i])
-        fprintf(stderr, "decode_step.h:%d: %.1f us x %.1f per layer\n", i, g_stage_times.ticks[i] / double(f) / double(g_stage_times.calls[i]) * 1e6,
-                double(g_stage_times.calls[i]) / double(std::max<int64_t>(1, g_decode_stats.layers)));
-    g_stage_times = StageTimes();
+  DecodeStats d;
+  for (int b = 1; b <= 8; ++b) {
+    const DecodeStats& e = g_decode_stats_by_T[b];
+    if (stage_timing() && e.layers) {
+      int64_t f;
+      __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+      const double n = double(e.layers);
+      fprintf(stderr, "decode_step.h T=%d: %.0f layers, wait %.0f us, waited for %.2f, pairs %.2f, distinct %.2f, pairs of shared experts %.2f, skipped %.2f\n",
+              b, n, e.wait / n * 1e6, double(e.waited) / n, double(e.pairs) / n, double(e.distinct) / n,
+              double(e.shared_rows) / n, double(e.skipped) / n);
+      for (int i = 0; i < StageTimes::kLines; ++i)
+        if (g_stage_times.calls[b][i])
+          fprintf(stderr, "decode_step.h T=%d:%d: %.1f us x %.2f per layer\n", b, i,
+                  g_stage_times.ticks[b][i] / double(f) / double(g_stage_times.calls[b][i]) * 1e6,
+                  double(g_stage_times.calls[b][i]) / n);
+    }
+    d.prep += e.prep, d.wait += e.wait, d.acquire += e.acquire, d.prefetch += e.prefetch, d.layers += e.layers;
+    d.pairs += e.pairs, d.skipped += e.skipped, d.late += e.late, d.waited += e.waited;
   }
-  const DecodeStats& d = g_decode_stats;
+  if (stage_timing()) std::memset(static_cast<void*>(&g_stage_times), 0, sizeof(g_stage_times)), g_stage_times.T = 1;
   std::vector<double> v{d.prep, d.wait, double(d.layers), double(d.pairs), double(d.skipped), double(d.late),
                         double(d.waited), d.acquire, d.prefetch};
   for (const double c : expert_cache().counters()) v.push_back(c);
-  g_decode_stats = DecodeStats();
+  for (auto& e : g_decode_stats_by_T) e = DecodeStats();
   return v;
 }
 
+#undef g_decode_stats
 #undef KAI_GEMV

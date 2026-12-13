@@ -2334,6 +2334,71 @@ same within the noise, prompts 1-3 % faster without it):
   The least `MemAvailable` during the run (5 s samples) was 2.21 GiB (4.5 GiB at the first sample; the run above:
   1.0-1.28 GiB). This run had no retrieval test after the speed tests.
 
+## Qwen4-35B-A3B: verification steps, the SSD's reads and the memory (2026-12-13)
+
+**Where a token's time goes, end to end.** The trace of the test server (no drafts, chats): `model.forward` 87-88 ms
+per one-token step (the C++ stages ~85 ms of it), `compute_logits` (the lm_head) 9-10 ms, sampling ~2 ms, the
+runner's other work ~3 ms: ~100 ms per step, i.e. the ~10 t/s of the chat test without drafts. The lm_head is outside
+the decoding ops, which is why the profile's ~88 ms per token looked faster than the benchmark.
+
+**What a verification step costs** (`FRAME_QWEN4_DEBUG_TIMING` now prints the stage times and the experts per step
+size, `decode_step.h T=n`; drafts forced with `FRAME_NGRAM_STEP_COSTS=1,...,1`, 6-8 chats): 8 tokens take 323-353 ms
+against 87-88 ms for one. Per layer:
+
+| Stage (us per layer) | 1 token | 8 tokens |
+|---|---|---|
+| Routed experts: gate and up projections | 292 | 1635-1753 |
+| Routed experts: down projections | 193 | 938-1018 |
+| Waiting for the SSD | 350-420 (0.6-0.8 experts) | 1450-3600 (1.8-3.9 experts) |
+| Gated DeltaNet input projection | 343 | 567-585 |
+| Hyper-connections (mix) | 319 | 743-760 |
+| Experts per layer (distinct / token pairs) | 8 / 8 | 31-33 / 64 |
+
+So the extra cost of the drafted tokens is their experts: ~4 times as many distinct experts to read from memory and
+from the SSD, at ~80 instead of ~60 us per expert (the products are slowed by the SSD's concurrent reads, see
+[above](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)). The dense layers cost little more.
+
+- **Kept: the experts that several tokens of a step share with the GEMM kernel** (`kai8::tile`, which reads a block of
+  the weight once for 4 rows; the GEMV once per row): 46 of the 64 pairs belong to the ~14 experts shared by 3 or
+  more tokens. Gate and up 1753 -> 1604 and 1751 -> 1609 us per layer, down 1018 -> 950 and 1009 -> 950 us (two
+  alternating pairs of runs), ~2.5 % of an 8-token step (353 -> 348 ms). `FRAME_QWEN4_EXPERT_GEMM_ROWS` (default 3,
+  as the dense projections; 100: off). The decode check against the compiled graph
+  (`FRAME_DECODE_CHECK`, 8-token steps) differed as much with it as without it (largest KL per step 0.11 vs 0.21 on
+  average, the same rollback differences). One-token steps are unchanged.
+- **Kept: an expert that an earlier token of the step reads anyway is not skipped** for a later one (the skip
+  weight only saves reads; before, a drafted token could leave out an expert that was being read for another).
+- **Not on by default: a higher skip weight for the drafted tokens** (`FRAME_QWEN4_DRAFT_SKIP_WEIGHT`, default
+  `FRAME_QWEN4_SKIP_WEIGHT`). With 0.1, alternately 0.05 / 0.1 / 0.05 / 0.1:
+
+| Test | 0.05 (as the first token) | 0.1 for the drafted tokens |
+|---|---|---|
+| Chat (6 requests) | 9.6 / 9.5 t/s | 9.6 / 9.6 t/s |
+| Edit | 13.5 / 13.4 t/s (85.8 % accepted) | **14.7 / 14.8 t/s** (85.8 % accepted) |
+
+  But the accepted tokens' states and the logits that accept them then use fewer experts, and in an edit most of the
+  output comes from drafted positions. The replay cannot measure it (requests with log-probabilities get no
+  drafts); skipping at 0.1 for every token cost 1.6 times the noise floor's KL divergence (0.094 vs 0.060,
+  [above](#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)), which bounds it from above. Off
+  until it can be measured.
+- **The SSD's reads in more parts** (`FRAME_QWEN4_READ_PARTS`, default 4; no drafts, 4 chats each, alternately):
+  4 parts 101.1-103.5 ms per token (wait 304-360 us per layer), 8 parts 102.4-103.1 ms (293-343 us), 16 parts
+  105.0 ms (365 us). No gain: an expert's ~500 us is its transfer at the SSD's speed, not the latency of a queue.
+  So reading the gate and up projections first, to compute them while the down projection is read, could save at
+  most their ~40 us per waited expert (~1 ms per token); not done.
+- **Not done: the attention layers and the PLE inside `decode_layers`** (to save the ~24 wake-ups of the OpenMP
+  threads per token, ~1 ms). `decode_attn` calls the QSA ops, which open their own parallel regions
+  (`at::parallel_for`); they would have to become stages of the team. ~1 % of a token, which the benchmark cannot
+  resolve (the longer spin, which saved as much, measured nothing).
+- **The rest of a token** is at the memory's speed: the Gated DeltaNet's input projection (12.6 MB in 343 us,
+  ~37 GB/s), the lm_head (254 MB of int4 in ~7.3 ms), the hyper-connections (int8, ~27 GB/s; int4 cost quality on
+  the T480). Nothing changed.
+
+**The memory** (`MemAvailable` every 5 s through this session's runs, the unit's settings, no SteamVR): 12.4-12.7 GiB
+before a start, ~3.5 GiB once the server is up (most of the drop during its warm-up, without a dip below that), and
+3.1-3.4 GiB at the least during chats and edits. So the server takes ~9.2-9.6 GiB. The lower margins of earlier runs
+(1.0-1.28 and 2.21 GiB on 2026-12-12) came from a lower starting point: other programs held 1-2 GiB more. Each of
+those runs also dropped ~1.5 GiB between the first sample after the start and the first request.
+
 ## Not tried
 
 The open work, including what was not tried, is in [TODO.md](TODO.md).

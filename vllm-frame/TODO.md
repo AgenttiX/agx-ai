@@ -64,13 +64,15 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    floor's KL divergence in long answers). Per token (~86 ms without drafts): waiting for the experts' SSD reads ~13 ms
    (~0.3 ms per layer, ~500 us per expert waited for, 0.65 of them per layer; the SSD is busy ~60 % of the time, so
    the waits are single experts' latency: computing an expert's gate and up projections while its down projection is
-   still being read, or reading its 4 parts in order instead of in parallel, could hide part of it; io_uring would
-   only save the I/O threads' wake-up), the Gated DeltaNet's input projection ~14 ms, the routed experts ~21 ms, the 81 hyper-connections
+   still being read could hide at most ~1 ms per token: 8 or 16 parallel parts per expert were no faster than 4, so
+   the ~500 us are the transfer, not the latency (2026-12-13); io_uring would only save the I/O threads' wake-up), the Gated DeltaNet's input projection ~14 ms, the routed experts ~21 ms, the 81 hyper-connections
    ~13 ms (int8, memory-bound at ~27 GB/s), the lm_head ~8.5 ms in two stages, the PLE's BF16 projection 1.2-1.5 ms (in int8:
    0.4 ms less, but 17 % more KL in the replay; not kept). The
    ~24 C++ calls per token that start a parallel region wake the OpenMP threads in ~50-63 us each (libgomp sleeps
    after ~0.1-0.2 ms; a longer `GOMP_SPINCOUNT` gained nothing with drafts and slowed prompts 1-3 %): the attention
-   layers and the PLE inside `decode_layers` would save ~1 ms per token. The
+   layers and the PLE inside `decode_layers` would save ~1 ms per token (the QSA ops would have to become stages of
+   the team instead of `at::parallel_for`). Per step, the lm_head (9-10 ms), sampling (~2 ms) and the runner (~3 ms)
+   come on top of `model.forward` (87-88 ms), ~100 ms per one-token step. The
    SSD's reads slow the products down (2026-12-08: 4 parallel `O_DIRECT` reads make them 38 % slower, as much as
    copying 16 GB/s; the UFS controller is not DMA-coherent; reads split into 16 parts per expert slow them less than
    whole experts, not tried in the server). Greedy outputs without drafts are identical from run to run since the
@@ -81,8 +83,12 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    [README](README.md#qwen4-35b-a3b-n-gram-step-costs-and-the-full-benchmark-2026-12-12)). A verification step costs
    1.5 / 2.7 / 3.6 times a decoding step for 2 / 5 / 8 tokens, as each token reads its own experts. Qwen's updated MTP drafter (2026-12-07, its shards downloaded) would draft in chats too, but at its
    ~61 % on the RTX 3090 it would gain ~9 % before its own cost (a layer with 256 more experts) and needs memory that
-   the 32k context leaves no room for. A cheaper verification (the experts that the drafted tokens share, or the
-   drafted tokens' uncached experts always skipped) would make both pay more.
+   the 32k context leaves no room for. A cheaper verification
+   ([README](README.md#qwen4-35b-a3b-verification-steps-the-ssds-reads-and-the-memory-2026-12-13), 2026-12-13): an
+   8-token step is ~4 times one token, nearly all of it the drafted tokens' own experts (31-33 distinct per layer)
+   and their SSD reads; the shared experts with the GEMM kernel saved ~2.5 %. A higher skip weight for the drafted
+   tokens (`FRAME_QWEN4_DRAFT_SKIP_WEIGHT=0.1`) made edits 9-10 % faster, but its quality cannot be measured with the
+   replay (no drafts with log-probabilities); a replay through verification steps would decide it.
 
 ## Smaller open questions
 
