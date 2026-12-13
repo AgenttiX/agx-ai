@@ -1759,7 +1759,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   the life of the process). [`../vllm-intel/sycl_image_cache.c`](../vllm-intel/sycl_image_cache.c), preloaded, keeps
   them as memory-mapped cache files with only the device's members (`generic_ir` on Meteor Lake): the engine core
   3657 -> 1776 MiB with `malloc_trim` every 30 s, at the same speed. Allocator thresholds and `SYCL_CACHE_PERSISTENT`
-  did not help.
+  did not help the memory (the latter saves the first request's compilations, below).
 - **Triton's event-less launches leak GPU memory on Intel** (2026-12-08): on drivers newer than the LTS line,
   Triton's launcher submits without a SYCL event, and each launch left 256 bytes of driver buffers forever (Qwen4:
   ~100 KB per token, ~3 GiB per day). The launcher of the LTS line (an event per launch) leaks nothing at the same
@@ -1769,6 +1769,19 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   10 of 88 retrieval answers (mean KLD 0.028) with another `max-num-batched-tokens` alone, and its FP8 KV cache
   (0.033) was within that; an identical repeat changes as many (15 of 88, mean KLD 0.027; 2026-12-10). Gemma 4 E2B was
   bit-identical.
+- **Decoding Qwen4-35B-A3B on Meteor Lake is limited by the host, not the GPU** (2026-12-13, the SSD config): the
+  GPU's kernels take ~93 ms of a ~115 ms step, and the engine's main thread is busy all the time. Faster kernels
+  alone (split K for the hyper-connections' 272 x 8192 GEMV: 222 -> 92 us) left the step unchanged; fusing small
+  kernels into their neighbours (SiLU into the down projection, the gated mean into the up projection: 160 Triton
+  launches less) saved ~5 ms per step. A Triton launch costs the host several times an OpenCL C one (Intel's launcher
+  plus Triton's Python). Measure the step without its waits (`AGX_EXPERT_LOG_STEPS`) before and after; a GPU-only
+  microbenchmark says nothing about it.
+- **More OpenCL C launches in a decode step can crash the engine** (2026-12-13, batched command lists): replacing
+  also `hc_combine_norm` (80 more OpenCL C launches per step, exact in every call) gave a gather assertion or a segfault
+  in `urEnqueueKernelLaunch` in 2 of 2 benchmarks; a host wait every 256 launches hid it. Run a full benchmark, not
+  only `ask`-style requests, after changing which kernels a step launches.
+- **`SYCL_CACHE_PERSISTENT=1`** (with `SYCL_CACHE_DIR` in the cache volume) saves the compilation of PyTorch's SYCL
+  kernels on the first request after each start: Qwen4-35B-A3B 124.6 -> 11.6 s for 100 tokens (~1.1 GB on disk).
 - **The NPU (3720) does not help vLLM on Meteor Lake**: 1-1.9 TFLOPS FP16 and 0.6-2.3 TOPS int4 against 2.3-2.7 TOPS
   of the iGPU's DP4A, on the same memory bandwidth, with fixed shapes and a second copy of the weights.
 

@@ -269,6 +269,46 @@ diff -ruN a/models/qwen4_exp/common/ops/ple.py b/models/qwen4_exp/common/ops/ple
      BLOCK_C = 512
      kernel_spec_query_len = spec_query_len if mode == "spec" else 1
      T, C = inputs.shape
+diff -ruN a/models/qwen4_exp/xpu/hyperconnection.py b/models/qwen4_exp/xpu/hyperconnection.py
+--- a/models/qwen4_exp/xpu/hyperconnection.py
++++ b/models/qwen4_exp/xpu/hyperconnection.py
+@@ -29,6 +29,7 @@
+     MergedColumnParallelLinear,
+     ReplicatedLinear,
+ )
++from vllm.agx_intel import xpu_hc
+ from vllm.model_executor.models.utils import maybe_prefix
+ 
+ from ..common.hyperconnection import (
+@@ -130,9 +131,17 @@
+         self, xn: torch.Tensor
+     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+         """Down projection + SiLU; also returns injection logits if combined."""
++        # agx-ai: the down projection with hc_silu in one kernel (decoding).
+         if not self.use_combine:
++            w = self.input_mix_weight_down.weight
++            if xpu_hc.supported(xn, w):
++                return xpu_hc.down_silu(xn, w, self.hc_lowrank, self.hc_count)[0], None
+             return hc_silu(self.input_mix_weight_down(xn), self.hc_count), None
+ 
++        w = self.input_mix_weight_down_block_inject.weight
++        if xpu_hc.supported(xn, w):
++            lowrank, rest = xpu_hc.down_silu(xn, w, self.hc_lowrank, self.hc_count)
++            return lowrank, rest[:, : self.hc_count]
+         down_and_injection = self.input_mix_weight_down_block_inject(xn)
+         split_sizes = [self.hc_lowrank, self.hc_count, self.pad_size]
+         lowrank, injection, _ = down_and_injection.split(split_sizes, dim=-1)
+@@ -140,6 +149,10 @@
+ 
+     def _up_gate_mix(self, lowrank: torch.Tensor, xn: torch.Tensor) -> torch.Tensor:
+         """Up projection, sigmoid gate and gated mean over the HC streams."""
++        # agx-ai: the up projection with hc_gate_mix in one kernel (decoding).
++        w = self.input_mix_weight_up.weight
++        if xpu_hc.supported(lowrank, w):
++            return xpu_hc.up_gate_mix(lowrank, w, xn, self.hc_count)
+         gate = self.input_mix_weight_up(lowrank)  # [M, D]
+         return hc_gate_mix(xn, gate, self.hc_count)
+ 
 diff -ruN a/models/qwen4_exp/xpu/model.py b/models/qwen4_exp/xpu/model.py
 --- a/models/qwen4_exp/xpu/model.py
 +++ b/models/qwen4_exp/xpu/model.py

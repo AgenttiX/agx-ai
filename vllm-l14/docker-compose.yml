@@ -31,6 +31,11 @@ services:
       # PyTorch's SYCL kernels memory-mapped from decompressed cache files (../vllm-intel/sycl_image_cache.c)
       # instead of kept as private copies, only the SPIR-V that Meteor Lake runs (README.md#memory: -1.7 GiB).
       SYCL_IMAGE_CACHE_DEVICE: generic_ir
+      # The GPU code that the driver compiles from PyTorch's SPIR-V on first use, kept across starts in the cache
+      # volume (~1.1 GB for Qwen4-35B-A3B): without it, the first request after a start compiled for minutes
+      # (Qwen4-35B-A3B: 124.6 instead of 11.6 s for 100 tokens; README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13).
+      SYCL_CACHE_PERSISTENT: "1"
+      SYCL_CACHE_DIR: /root/.cache/sycl_cache
       # Return the heap freed after prompts to the system every 30 s (README.md#memory: -0.1 GiB, no speed change).
       VLLM_XPU_MALLOC_TRIM_INTERVAL: "30"
     devices:

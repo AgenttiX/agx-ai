@@ -47,7 +47,7 @@ context; it depends on the other programs. The xe driver does not count the GPU'
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head | 131072 (the model's maximum) | 3.9 GB | **15.0 / 14.5 / 13.8** t/s (256 tokens: 16.9) | **244 / 180 / 88** t/s | Images (1280x960: 5.4 s) and video; no audio (the model has no audio tower). Needs ~22 GB: close other large programs. **Faster than llama.cpp** (i915, 50000 tokens: chat 8.1-8.9 t/s, pp 125-129 t/s at 3.5k) and OpenVINO (CPU: 8.3-8.6 t/s, pp 35 t/s at 3.7k) |
 | Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 5.4 GB | **14.6 / 14.2 / 12.8** t/s (256 tokens: 15.3) | **311-326 / 213 / 151** t/s | Needs ~23 GB: close other large programs. **Faster than OpenVINO** (CPU: 9.4-9.8 t/s, pp 28 t/s at 3.7k) |
 | Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 3.8 GB | **17.4 / 17.0** t/s / - (edits 22.5) | 6.4k: 195, 14.8k: 217 t/s | Needs ~24 GB: close other large programs. Without MTP (the image of 2026-12-10): chat 11.3, at 6.4k 10.0, edits 10.8 t/s. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
-| The same with the experts on the SSD and a 4 GiB cache of them ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml), [below](#experts-on-the-ssd-2026-12-11)) | 16384 | 14.3 GB | 10.5 / 9.0 t/s / - (edits 11.0) | 6.4k: 141, 14.8k: 223 t/s | For using the laptop for other things at the same time: ~10 GB more RAM left. Prompts in a conversation are slower (the cache holds the last answer's experts) |
+| The same with the experts on the SSD and a 4 GiB cache of them ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml), [below](#experts-on-the-ssd-2026-12-11)) | 16384 | 14.3 GB | 10.5 / 9.0 t/s / - (edits 11.0) | 6.4k: 141, 14.8k: 223 t/s | For using the laptop for other things at the same time: ~10 GB more RAM left. Prompts in a conversation are slower (the cache holds the last answer's experts). With a 6 GiB cache: chat 12.4, at 6.4k 10.5, edits 12.7 t/s on 2026-12-13 ([below](#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)) |
 | The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 2.2 GB | 17.0 / 16.3 t/s / - | 6.4k: 193 t/s | A 1280x960 image in 9.9 s (8.3 s with i915 and without MTP, 2026-12-08). Video not tested again: 8-10 s for 4 s (64 frames) on 2026-12-07 |
 
 ## Hardware and software
@@ -573,6 +573,52 @@ How it works ([`xpu_experts.py`](../agx_ai/vllm/intel/xpu_experts.py),
 
 So the experts on the SSD leave ~10 GB more RAM available, generate at ~64 % of the speed (edits ~49 %) and process
 long prompts as fast.
+
+## CPU and GPU time of the SSD config (2026-12-13)
+
+Kubuntu 26.10 (kernel 7.3), the qwen4 image built locally with gdb, perf and unitrace (now in both images), desktop
+apps open, the CPU at 94-100 °C. The expert cache now has timers of its stages (`AGX_EXPERT_LOG_STEPS=N` logs them
+every N steps: host tasks, reads, time reading, copying and queued).
+
+| `bench_http.py` chat / depth / edit (6.4k), `--repeat 2` | Chat | At 6.4k: prompt / generation | Edits: prompt / generation |
+|---|---|---|---|
+| 4 GiB cache, after the upgrade (before the persistent SYCL cache) | 9.7 t/s | 136.6 / 8.5 t/s | 117.8 / 9.5 t/s |
+| 6 GiB cache, the same morning | 12.4 t/s | 143.1 / 10.5 t/s | 127.5 / 12.7 t/s |
+
+- **The first request after a start compiled PyTorch's kernels**: 124.6 s for 100 tokens, then 10.2 s. With
+  `SYCL_CACHE_PERSISTENT=1` and its directory in the cache volume (~1.1 GB), 11.6 s; now in
+  [`docker-compose.yml`](docker-compose.yml). (It did not reduce the memory, [above](#memory).)
+- **A larger cache does not slow the GPU**, which was the guess of 2026-12-11: a step minus its wait for the SSD took
+  ~115-140 ms with 4 GiB and ~115-120 ms with 6 GiB. With 6 GiB, a step missed 30-70 experts instead of ~90-190 and waited 21-41
+  instead of 45-80 ms (steps of 125-160 instead of 170-210 ms). The 4 GiB run above may have been slowed by
+  compilations on first use, so 4 against 6 GiB is not settled; choose 6 GiB when ~2 GB more RAM are free.
+- **Decoding is limited by the CPU, not the GPU.** In the torch profiler, the GPU's kernels took ~93 ms of a ~115 ms
+  step (~1850 kernels); py-spy found the engine's main thread busy all the time (Python 39 %, PyTorch and pybind 43 %,
+  Level Zero and SYCL 12 %). A Triton launch costs the host several times an OpenCL C one (Triton's launcher 9.4 % of
+  the thread's time, plus 10 % in its Python, for ~400 launches per step; `ocl.launch` 9.9 % for ~1000).
+- **Faster GPU kernels alone did not help**: the hyper-connections' down projection (BF16, 272 x 8192) ran at 20-27
+  GB/s in `dense.cl` (136 subgroups for the GPU's 512 threads); split K (a work-group of up to 16 subgroups per 2
+  rows) made it 222 -> 92 us, the router 45 -> 28 us. The step stayed at ~117 ms: the GPU waits for the host.
+- **Fewer launches did**: the down projection now applies `hc_silu`, and the up projection the gated mean over the
+  streams (`xpu_hc.py`, exact to the unfused ops in `test_hc.py`), 160 Triton launches less per step: a step minus its
+  wait 117 -> 112 ms. In the A/B below (on a busy laptop: Syncthing and another program used 1-3 cores), the difference
+  was within the noise.
+
+  | A/B on the busy laptop, 6 GiB, each after a fresh start and 800 tokens | Chat | At 6.4k: generation | Edits: generation |
+  |---|---|---|---|
+  | A: before (split K and the fused projections off), 2 runs | 9.5, 8.9 t/s | 8.9, 8.9 t/s | 11.1, 11.0 t/s |
+  | B: split K and the fused projections (the image now), 2 runs | 9.2, 9.2 t/s | 9.5, 9.2 t/s | 11.2, 11.1 t/s |
+
+- **An OpenCL C `hc_combine_norm` crashed the engine** (2 of 2 benchmarks, with the two kernels above): once a device
+  assertion in PyTorch's gather ("index out of bounds"), once a segfault in Level Zero's `urEnqueueKernelLaunch`. It
+  was exact to Triton's in every call of a full benchmark (checked by running both), and the step took 105 ms. With
+  either half alone, or a host wait every 256 launches, no crash in one benchmark each. Not used; the cause is not
+  known (timing-dependent: the cross-check's syncs hid it).
+- **The W4A8 GEMV is near the memory's speed**: Qwen4's shapes at 3 rows read 53-74 GB/s (the in_proj 64, the
+  lm_head 73, copying 1 GiB 66.5 GB/s read + write); 1 or 4 rows per subgroup instead of 2 were slower.
+- **The SSD reads are near the device's speed for a layer's parallelism**: 1.5 MiB direct reads at 2.4 GB/s with one
+  thread, 4.7-4.8 GB/s with 4 or 8, 5.3 GB/s with 16 (in the server: ~0.84 ms per read). Reading in parts of 256 KiB
+  was slower (waits of 103-124 vs. 82-105 ms per step), and pinning the main thread to the P-cores did not help.
 
 ## Quality
 

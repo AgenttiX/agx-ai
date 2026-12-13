@@ -1,23 +1,31 @@
 # TODO: vLLM on the ThinkPad L14 Gen 5
 
-Open work for this configuration, as of 2026-12-11. The measurements behind it are in the [README](README.md).
+Open work for this configuration, as of 2026-12-13. The measurements behind it are in the [README](README.md).
 
 ## Qwen4-35B-A3B
 
 - Experts on the SSD ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml),
   [README](README.md#experts-on-the-ssd-2026-12-11)):
-  - Why a 6 GiB cache was not faster than 4 GiB although it missed half as many experts (the GPU's reads of a larger
-    shared allocation? Several smaller allocations by layer would tell).
+  - 4 against 6 GiB on an idle laptop, both with the persistent SYCL cache: 6 GiB was much faster on 2026-12-13
+    (chat 12.4 vs. 9.7 t/s), but the 4 GiB run may have included compilations; the GPU is not slower with the larger
+    cache ([README](README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)). Then perhaps 6 GiB as the default.
   - Prompts in the middle of a conversation (141 vs. 188 t/s at 6.4k): read the first chunk's experts ahead too.
-  - The ~40 host tasks per step: a step takes ~220 ms against ~130 ms in RAM, of which the reading is only 70-90 ms.
+  - Reading ahead while decoding into staging slots, which only a hit commits: a step waits 21-41 ms for the SSD
+    with 6 GiB, and the reads are near the SSD's speed for one layer at a time.
   - The token embedding (0.95 GiB in BF16) could also be read from the SSD by rows, like the PLE table.
   - The vision config with the experts on the SSD (not tried).
   - Under memory pressure (another program holding 14 GiB), chat fell from 10.5 to 6.4 t/s: why, and whether a 2 GiB
     cache does better there.
 - Report the [miscompiled convolution](README.md#a-miscompiled-convolution) to Triton's Intel backend and vLLM, with
   [`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) as the start of a reproducer.
-- Fuse the small kernels of the hyper-connections (SiLU into the down projection's GEMV, the gated mean into the up
-  projection's): ~160 launches less per step.
+- Decoding is limited by the host's time per kernel (~1850 kernels per step,
+  [README](README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)): fewer launches, above all Triton's (~240 per
+  step left: `hc_combine_norm`, the conv1d update of the drafted tokens, the gated RMSNorm of the Gated DeltaNet
+  layers, mrope and the QSA stores). An OpenCL C `hc_combine_norm` crashed the engine together with the fused
+  projections (not known why; it was exact): find the cause first, e.g. with `gdb` on all threads at the crash, and on
+  the in-RAM config (no host tasks). Also drop the `torch.zeros` and the two `.contiguous()` copies before `gdn.cl` (it takes strided b and a).
+- The in-RAM config's GPU time per step without the profiler (fdinfo), to see how far its decoding is from the GPU's
+  limit.
 - Move the qwen4 tag to a release once one has the model (the first one branched after 2026-12-04), and then merge
   the two images.
 - A longer context with the BF16 KV cache (~4-5 GB of RAM are left), or an FP8 KV cache with MTP. FP8 was not tested on the server

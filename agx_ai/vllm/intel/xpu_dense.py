@@ -18,6 +18,9 @@ GEMV_MAX_M = 4  # 8 rows: slower than torch (registers)
 # Output rows per subgroup, and the work-group size.
 GEMV_ROWS = int(os.environ.get("VLLM_XPU_DENSE_GEMV_ROWS", "2"))
 GEMV_LWS = int(os.environ.get("VLLM_XPU_DENSE_GEMV_LWS", "64"))
+# Split K (KS in dense.cl) when the subgroups of whole rows would be fewer than this; 0 turns it off.
+GEMV_MIN_SUBGROUPS = int(os.environ.get("VLLM_XPU_DENSE_GEMV_MIN_SG", "4096"))
+GEMV_MAX_KS = int(os.environ.get("VLLM_XPU_DENSE_GEMV_MAX_KS", "16"))
 
 
 def supported(x: torch.Tensor, weight: torch.Tensor) -> bool:
@@ -37,8 +40,11 @@ def supported(x: torch.Tensor, weight: torch.Tensor) -> bool:
     )
 
 
-def gemv(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
-    """The product of x [..., K] and weight [N, K] transposed: [..., N] (see supported())."""
+def gemv(x: torch.Tensor, weight: torch.Tensor, opts: str = "") -> torch.Tensor:
+    """The product of x [..., K] and weight [N, K] transposed: [..., N] (see supported()).
+
+    opts: more build options of dense.cl, e.g. an epilogue (xpu_hc.py).
+    """
     k = x.shape[-1]
     n = weight.shape[0]
     x2 = x.reshape(-1, k)
@@ -47,11 +53,24 @@ def gemv(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
     m = x2.shape[0]
     y = torch.empty((m, n), dtype=x.dtype, device=x.device)
     r = GEMV_ROWS
-    k_id = ocl.kernel("dense.cl", "gemv", f"-DMR={1 << (m - 1).bit_length()} -DR={r} {ocl.dtype_opt(x)}")
-    gws = (n + r - 1) // r * 16
-    gws = (gws + GEMV_LWS - 1) // GEMV_LWS * GEMV_LWS  # uniform work-groups (the kernel skips the rows past N)
-    ocl.launch(k_id, [gws], [GEMV_LWS], [weight, x2, x2.stride(0), y, n, m, n, k])
+    groups = (n + r - 1) // r
+    ks = split_k(groups, k)
+    mr = 1 << (m - 1).bit_length()
+    k_id = ocl.kernel("dense.cl", "gemv", f"-DMR={mr} -DR={r} -DKS={ks} {ocl.dtype_opt(x)} {opts}")
+    if ks > 1:
+        ocl.launch(k_id, [groups * ks * 16], [ks * 16], [weight, x2, x2.stride(0), y, n, m, n, k])
+    else:
+        gws = (groups * 16 + GEMV_LWS - 1) // GEMV_LWS * GEMV_LWS  # uniform work-groups (the kernel skips past N)
+        ocl.launch(k_id, [gws], [GEMV_LWS], [weight, x2, x2.stride(0), y, n, m, n, k])
     return y.reshape(*x.shape[:-1], n)
+
+
+def split_k(subgroups: int, k: int) -> int:
+    """The subgroups per output row group (a power of 2): enough for GEMV_MIN_SUBGROUPS, each with 2+ steps of K."""
+    ks = 1
+    while subgroups * ks < GEMV_MIN_SUBGROUPS and ks < GEMV_MAX_KS and k // (16 * 8 * ks * 2) >= 2:
+        ks *= 2
+    return ks
 
 
 def unquantized_gemm(
