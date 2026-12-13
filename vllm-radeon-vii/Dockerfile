@@ -5,6 +5,10 @@
 # - native CPU KV offloading with expandable_segments,
 # - no max_split_size_mb during the loading and the profile run (v0.33.0 sets it): the cache then filled the GPU, and
 #   PyTorch's release of expandable_segments memory corrupted the weights of Qwen3.8-27B (NaN answers),
+# - no empty_cache() on gfx906 with expandable_segments: vLLM empties the cache during its startup, and the release
+#   corrupted Gemma 4's MTP drafter in 8 of 12 starts,
+# - symmetric 8-bit GPTQ weights dequantized and multiplied with fp32 sums instead of exllama's fp16 ones, which
+#   overflowed (NaN embeddings of the int8 Qwen3-Embedding-4B for short texts) or lost precision,
 # - the sort-free top-k sampler skipped for an empty batch (Gemma 4's MTP crashed the engine),
 # and with kernels.patch: the kernels of agx_gfx906 for attention over the int8 KV cache and for linear layers with a few
 # tokens, less VRAM (the KV cache of Gemma 4's full-attention layers, RoPE tables, the embedding in RAM), and Gemma 4's
@@ -76,6 +80,11 @@ ENV LD_PRELOAD=/usr/local/lib/libvram_guard.so
 # shortcut), which changed Qwen3.8-27B's answers: retrieval 35/44 instead of 41/44, mean KLD 0.073 against v0.30. With
 # the zero fill, the answers are identical to v0.30's (KLD 0.0006). See README.md.
 ENV GFX906_GDN_EMPTY_CORE_OUT=0
+
+# The fork's top-k sampler for k <= 64 (torch.topk over the vocabulary instead of a sort, with two host syncs per step)
+# made Gemma 4 26B-A4B with its default top-k 64 generate at 111 instead of 163 t/s; vLLM's Triton top-k (as in v0.30)
+# is as fast as greedy decoding. See README.md.
+ENV VLLM_GFX906_SORT_FREE_SMALL_K=0
 
 # The first start of a configuration compiles the kernels in a process of its own (README.md), once per image build.
 COPY --chmod=755 vllm_serve_warm.py /usr/local/bin/vllm-serve-warm

@@ -1,7 +1,7 @@
 diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_executor/kernels/linear/mixed_precision/exllama.py
 --- a/model_executor/kernels/linear/mixed_precision/exllama.py
 +++ b/model_executor/kernels/linear/mixed_precision/exllama.py
-@@ -199,6 +199,21 @@
+@@ -213,6 +213,21 @@
          global _max_unchunked_elems
          c = self.config
          k, n = c.partition_weight_shape
@@ -23,7 +23,7 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
          if k * n <= _MAX_SCRATCH_ELEMS:
              _max_unchunked_elems = max(_max_unchunked_elems, k * n)
              return
-@@ -241,6 +256,17 @@
+@@ -266,6 +281,17 @@
              else x_2d
          )
  

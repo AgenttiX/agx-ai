@@ -1,19 +1,21 @@
-# vllm serve --config for Qwen3-Embedding-4B on the Radeon VII. It does NOT fit next to Qwen4-35B-A3B's vision tower
-# (../vllm-rtx3090-qwen4/config-qwen4-35b-a3b-262k-rvii.yaml): with it, every image of Qwen4 fell back to the CPU vision
-# tower (6 s instead of 1.4-3.5 s), even with a 4096-token context. Use it when Qwen4 runs without the Radeon VII vision
-# service, or use config-embeddinggemma2.yaml. See README.md.
-model: Qwen/Qwen3-Embedding-4B
+# vllm serve --config for Qwen3-Embedding-4B in int8 on the Radeon VII, next to Qwen4-35B-A3B
+# (../vllm-rtx3090-qwen4/config-qwen4-35b-a3b-262k-rvii.yaml) with its expert worker and vision service. See README.md.
+# The checkpoint: the BF16 weights of the projections rounded to int8 in groups of 32 (symmetric GPTQ format, no
+# calibration), the token embedding unquantized; built locally with ../agx_ai/vllm/quantize/qwen35_dense_w4a16.py
+# (--bits 8 --group-size 32), 4.47 GiB instead of 7.54 GiB in FP16. Cosine similarity with the FP32 CPU server of
+# ../vllm-zen2-qwen3-embedding: 0.99965-0.99984 (mean 0.99979); groups of 128: 0.99949-0.99977 (mean 0.99964), 0.22 GiB
+# less. vLLM's image dequantizes the int8 weights and multiplies with fp32 sums (exllama's own kernels overflowed in
+# fp16 for texts of up to 50 tokens, see ../vllm-radeon-vii/README.md).
+model: /models/Qwen3-Embedding-4B-W8A16-g32
 served-model-name: Qwen/Qwen3-Embedding-4B
 runner: pooling
-# FP16 of the BF16 checkpoint: cosine similarity 0.999997-0.999999 with the FP32 CPU server of
-# ../vllm-zen2-qwen3-embedding. An int8 KV cache (int8_per_token_head) lowered it to 0.9973 (mean 0.9993) for 300 MiB.
 dtype: float16
 # Inputs of up to 8192 tokens (the model supports 32768)
 max-model-len: 8192
 max-num-seqs: 64
-# Prefill chunks of 2048 tokens: 1504 t/s with a peak of 9654 MiB of the server. 4096: 1771 t/s, 10046 MiB; 8192:
-# 1808 t/s, 10670 MiB.
-max-num-batched-tokens: 2048
+# Prefill chunks of 8192 tokens: 2000-2026 t/s with 500-token texts, the Radeon VII at 11615 MiB of 16368 with Qwen4
+# encoding images meanwhile (all of them on the Radeon VII). The FP16 checkpoint did not fit with any chunk size.
+max-num-batched-tokens: 8192
 # The causal attention keeps a KV cache: 1.12 GiB for 8192 tokens with Triton's attention.
 kv-cache-memory-bytes: 1250000000
 gpu-memory-utilization: 0.6

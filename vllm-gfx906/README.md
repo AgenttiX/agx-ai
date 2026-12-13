@@ -19,19 +19,21 @@ of the fork no longer has:
 Upstream v0.33.0 asks for PyTorch 2.14.0, but the fork keeps 2.13.0 (`UV_EXCLUDE` keeps the base image's gfx906 builds of
 torch, torchvision and torchaudio). The fork has no gfx906 port of v0.34.0 or v0.35.0 (2026-12-12).
 
-Used by [`../vllm-radeon-vii/Dockerfile`](../vllm-radeon-vii/Dockerfile) (the image `vllm-gfx906:v0.33`), and through
-that image by [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding). The expert workers and the vision service of
-the Radeon VII in [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) and
-[`../vllm-rtx3090-flash-next`](../vllm-rtx3090-flash-next), and `../vllm-radeon-vii`'s own compose file, still use
-`vllm-gfx906:latest` (v0.30.0 of aiinfos' image), as Gemma 4's MTP drafter does not work with more than one drafted
-token on v0.33.0 ([`../vllm-radeon-vii/README.md`](../vllm-radeon-vii/README.md#vllm-v0330-2026-12-12)).
+Used by [`../vllm-radeon-vii/Dockerfile`](../vllm-radeon-vii/Dockerfile) (the image `vllm-gfx906:latest`, also
+tagged `v0.33`), and through that image by [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding) and by the
+expert workers and the vision service of the Radeon VII in [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) and
+[`../vllm-rtx3090-flash-next`](../vllm-rtx3090-flash-next).
 
-Two problems of v0.33.0 on gfx906 that the images built on it must fix (`../vllm-radeon-vii` does):
+Four problems of v0.33.0 on gfx906 that the images built on it must fix (`../vllm-radeon-vii` does, see
+[its README](../vllm-radeon-vii/README.md#vllm-v0330-2026-12-12-and-2026-12-13)):
 
 - vLLM sets `max_split_size_mb:20` while it loads the model, which makes PyTorch release cached `expandable_segments`
   memory during the loading; on ROCm 7.14 that corrupted the weights of the later layers.
+- vLLM empties PyTorch's cache several times during its startup; with `expandable_segments`, that corrupted Gemma 4's
+  MTP drafter in 8 of 12 starts (no `empty_cache()` on gfx906).
 - The fork leaves the output buffer of the Gated DeltaNet layers uninitialized in decode steps
   (`GFX906_GDN_EMPTY_CORE_OUT=0` turns that off), which changed Qwen3.8's answers.
+- The fork's top-k sampler for k <= 64 made sampling with top-k 33 % slower (`VLLM_GFX906_SORT_FREE_SMALL_K=0`).
 
 ## Building
 

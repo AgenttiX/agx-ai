@@ -41,10 +41,35 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
  class ExllamaLinearKernel(MPLinearKernel):
      SUPPORTED_QUANT_TYPES = [
          scalar_types.uint4b8,
-@@ -180,6 +192,30 @@
+@@ -159,10 +171,21 @@
+             zeros = pack_quantized_values_into_int32(zeros, c.weight_type, packed_dim=1)
+             replace_parameter(layer, self.w_zp_name, zeros)
+ 
++        # agx-ai patch: symmetric 8-bit weights on gfx906 as a K x N uint8 matrix, dequantized in apply_weights. Exllama's
++        # kernel for up to 50 rows sums the products of the weights (-128..127, before their scale) and the activations
++        # in fp16, which overflowed with Qwen3-Embedding-4B's few large activation channels (NaN embeddings of all texts
++        # of up to 50 tokens), and for more rows it multiplies the dequantized weights with hipblasHgemm, which sums in
++        # fp16 too (relative error 1.3e-2 instead of 1e-3).
++        w8 = on_gfx906() and c.weight_type == scalar_types.uint8b128 and not c.zero_points
++
+         def transform_w_q(x):
+             assert isinstance(x, BasevLLMParameter)
+             permute_param_layout_(x, input_dim=0, output_dim=1, packed_dim=0)
+             x_cont = x.data.contiguous()
++            if w8:
++                # 4 values per int32 along K, the first in the lowest byte
++                k, n = c.partition_weight_shape
++                return x_cont.view(torch.uint8).view(k // 4, n, 4).permute(0, 2, 1).reshape(k, n).contiguous()
+             ops.gptq_shuffle(x_cont, c.weight_type.size_bits)
+             return x_cont
+ 
+@@ -180,6 +203,33 @@
          # Repack weights and scales for Machete
          self._transform_param(layer, self.w_q_name, transform_w_q)
          self._transform_param(layer, self.w_s_name, transform_w_s)
++        if w8:
++            layer._agx_w8 = True
++            return
 +        self._split_columns(layer)
 +
 +    def _split_columns(self, layer: torch.nn.Module) -> None:
@@ -72,7 +97,25 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
  
      def apply_weights(
          self,
-@@ -205,7 +241,18 @@
+@@ -193,6 +243,17 @@
+         out_shape = x.shape[:-1] + (c.partition_weight_shape[1],)
+ 
+         w_q, w_s, w_zp = self._get_weight_params(layer)
++        if getattr(layer, "_agx_w8", False):
++            # agx-ai patch: see process_weights_after_loading; hipBLAS sums in fp32.
++            k, n = c.partition_weight_shape
++            w = w_q.view(k // c.group_size, c.group_size, n).to(w_s.dtype)
++            w = w.sub_(128).mul_(w_s.unsqueeze(1)).view(k, n)
++            output = torch.matmul(x_2d.to(w.dtype), w)
++            if output.dtype != x.dtype:
++                output = output.to(x.dtype)
++            if bias is not None:
++                output.add_(bias)
++            return output.reshape(out_shape)
+         # gfx906: AWQ (uint4) routing keeps fp16 scales and uses the GPTQv2
+         # zero-point format; every other path keeps upstream's GPTQv1.
+         use_v2_format = on_gfx906()
+@@ -205,7 +266,18 @@
              else x_2d
          )
  
@@ -109,7 +152,38 @@ diff -ruN a/v1/sample/ops/topk_topp_sampler.py b/v1/sample/ops/topk_topp_sampler
 diff -ruN a/v1/worker/gpu_worker.py b/v1/worker/gpu_worker.py
 --- a/v1/worker/gpu_worker.py
 +++ b/v1/worker/gpu_worker.py
-@@ -420,9 +420,17 @@
+@@ -195,6 +195,30 @@
+         return object.__getattribute__(self, name)
+ 
+ 
++def _keep_cached_memory_on_gfx906() -> None:
++    """agx-ai patch: never release the cached memory of expandable_segments on gfx906.
++
++    On ROCm 7.14, releasing it while other memory of the same segment is in use corrupted that memory: vLLM v0.33.0's
++    empty_cache() calls of the startup damaged Gemma 4's MTP drafter in 8 of 12 starts (0 % accepted drafted tokens,
++    or a memory fault), and the release under max_split_size_mb damaged Qwen3.8's weights (see
++    _scoped_allocator_max_split). The memory stays in PyTorch's cache, where vLLM's later allocations reuse it.
++    """
++    if "expandable_segments:true" not in os.environ.get("PYTORCH_CUDA_ALLOC_CONF", "").lower():
++        return
++    from vllm.platforms.rocm import on_gfx906
++
++    if not (current_platform.is_rocm() and on_gfx906()):
++        return
++
++    def empty_cache() -> None:
++        return None
++
++    torch.cuda.empty_cache = empty_cache
++    torch.cuda.memory.empty_cache = empty_cache
++    torch.accelerator.empty_cache = empty_cache
++    logger.info("gfx906: empty_cache() disabled, as releasing expandable_segments memory corrupts other memory.")
++
++
+ class Worker(WorkerBase):
+     def __init__(
+         self,
+@@ -420,9 +444,17 @@
      @contextmanager
      def _scoped_allocator_max_split(self, max_split_size_mb: int):
          """Limit CUDA/ROCm allocator splitting, restoring settings on exit."""
@@ -127,3 +201,11 @@ diff -ruN a/v1/worker/gpu_worker.py b/v1/worker/gpu_worker.py
          ):
              yield
              return
+@@ -448,6 +480,7 @@
+ 
+     @instrument(span_name="Init device")
+     def init_device(self):
++        _keep_cached_memory_on_gfx906()
+         if self.device_config.device_type == "cuda":
+             if not current_platform.is_rocm(): # don't remove NCCL_ASYNC_ERROR_HANDLING for ROCm as it is handled in rocm.py
+                 # This env var set by Ray causes exceptions with graph building.

@@ -39,6 +39,9 @@ the image copies them into `/opt/rvii` next to the rankings and usage data of th
   (built by [`../../.github/workflows/deploy-docker-flash-next-rvii-experts.yml`](../../.github/workflows/deploy-docker-flash-next-rvii-experts.yml)),
   based on the [vLLM gfx906 image](../../vllm-radeon-vii) for its ROCm and Python with numpy.
 
+On vLLM v0.33.0 of the gfx906 image (2026-12-13), the worker's binary is byte for byte the same as on v0.30.0 (the same
+hipcc of ROCm 7.14).
+
 ## Build and run
 
 ```sh

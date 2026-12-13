@@ -11,6 +11,17 @@ on the GPU (a minute, no calibration data). Compressed-tensors pack-quantized, s
   would apply the quantization of the embedding to the tied lm_head as well,
 - the small in_proj_a/in_proj_b of the Gated DeltaNet layers, the norms and the convolutions: unquantized.
 
+Also for Qwen3-Embedding-4B (Qwen3Model, the same projections without Gated DeltaNet) in int8 for the Radeon VII
+(../../../vllm-radeon-vii-embedding), where vLLM runs 8-bit GPTQ weights (uint8b128) with exllama: 4.0 instead of
+7.5 GiB. Its image has llm-compressor; the rounding takes ~1 min on the CPU. model_free_ptq lists the files of a
+model id online, so give the snapshot's path with ``HF_HUB_OFFLINE=1``:
+
+    docker run --rm -v ~/.cache/huggingface:/root/.cache/huggingface -v ~/.cache/vllm-models:/models \
+        -v $PWD:/work -w /work -e HF_HUB_OFFLINE=1 --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-gfx906:latest \
+        qwen35_dense_w4a16.py --bits 8 --device cpu \
+        /root/.cache/huggingface/hub/models--Qwen--Qwen3-Embedding-4B/snapshots/<commit> \
+        /models/Qwen3-Embedding-4B-W8A16
+
 Runs in a container from the image of ../../../vllm, with llm-compressor installed into it, from this directory:
 
     docker run --rm --gpus all -v ~/.cache/huggingface:/root/.cache/huggingface -v ~/.cache/vllm-models:/models \
@@ -43,13 +54,17 @@ def main() -> None:
     parser.add_argument("output", help="output directory")
     parser.add_argument("--bits", type=int, default=4, choices=[4, 8],
                         help="bits of the projections (default %(default)s)")
+    parser.add_argument("--group-size", type=int, default=128, help="weights per scale (default %(default)s)")
+    parser.add_argument("--device", default="cuda:0", help="device for the rounding (default %(default)s)")
     args = parser.parse_args()
-    weights = QuantizationArgs(num_bits=args.bits, type="int", symmetric=True, strategy="group", group_size=128)
+    weights = QuantizationArgs(
+        num_bits=args.bits, type="int", symmetric=True, strategy="group", group_size=args.group_size
+    )
     config = QuantizationConfig(
         format="pack-quantized",
         config_groups={"linear": QuantizationScheme(targets=LINEAR, weights=weights)},
     )
-    model_free_ptq(model_stub=args.model, save_directory=args.output, config=config, device="cuda:0")
+    model_free_ptq(model_stub=args.model, save_directory=args.output, config=config, device=args.device)
 
 
 if __name__ == "__main__":

@@ -198,8 +198,8 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}/vllm-gfx906
           tags: |
-            # vLLM v0.33.0 of ../../vllm-gfx906. Not latest yet: latest (v0.30.0) stays until Gemma 4's MTP drafter works
-            # with more than one drafted token on v0.33.0 (vllm-radeon-vii/README.md).
+            # latest, and the vLLM version of ../../vllm-gfx906 (v0.33.0), so that an older version stays available.
+            type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=v0.33,enable={{is_default_branch}}
             type=ref,event=branch
             type=sha

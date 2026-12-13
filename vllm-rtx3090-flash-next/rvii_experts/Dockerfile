@@ -2,7 +2,8 @@
 # The vLLM gfx906 image (../../vllm-radeon-vii) has ROCm with hipcc, and Python with numpy for prepare.py.
 # The build context is the root of the repository (Dockerfile.dockerignore), as the Python scripts are in
 # agx_ai/vllm/flash_next/rvii_experts; they are copied flat into /opt/rvii next to their data.
-FROM ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
+ARG BASE_IMAGE=ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
+FROM ${BASE_IMAGE}
 WORKDIR /opt/rvii
 ARG DIR=vllm-rtx3090-flash-next/rvii_experts
 ARG SRC=agx_ai/vllm/flash_next/rvii_experts

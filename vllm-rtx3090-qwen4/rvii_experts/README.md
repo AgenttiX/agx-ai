@@ -29,6 +29,11 @@ into `/opt/q4rvii`):
   (built by [`../../.github/workflows/deploy-docker-qwen4-rvii-experts.yml`](../../.github/workflows/deploy-docker-qwen4-rvii-experts.yml)),
   based on the [vLLM gfx906 image](../../vllm-radeon-vii) for its ROCm and Python with numpy.
 
+On vLLM v0.33.0 of the gfx906 image (2026-12-13), the worker's binary is byte for byte the same (the same hipcc of
+ROCm 7.14), and so are its times: decode 49-50/91/203 µs for 1/3/8 tokens and prefill 4.2-4.7 ms for 1152 tokens and
+7.5-7.7 ms for 2304 tokens on both images, back to back with layers 0-28. The vision service on the new image
+(transformers 5.20.2 instead of 5.19.0) encoded 1280x960 images in 1.09 s, 1.4-1.9 s per request.
+
 ## Run
 
 The compose file of [`..`](..) runs the worker as the service `rvii-experts`, with the layers of the config's line

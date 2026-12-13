@@ -30,8 +30,10 @@ services:
       - "9934:8000"
     volumes:
       - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
+      # Checkpoints built locally (the int8 Qwen3-Embedding-4B, see README.md)
+      - /home/mika/.cache/vllm-models:/models:ro
       - vllm-cache:/root/.cache/vllm
-      # Select the model here. Qwen3-Embedding-4B does not fit next to Qwen4's vision tower (README.md).
+      # Select the model here. Qwen3-Embedding-4B (int8, built locally) is 6-7 times slower (README.md).
       - ./config-embeddinggemma2.yaml:/etc/vllm/config.yaml:ro
       # - ./config-qwen3-embedding-4b.yaml:/etc/vllm/config.yaml:ro
     restart: unless-stopped

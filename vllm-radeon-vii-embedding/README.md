@@ -3,8 +3,8 @@
 Serves text embeddings on the Radeon VII of agx-z2e on port 9934, next to Qwen4-35B-A3B of
 [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) in its 262k-rvii configuration
 (`QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml`), whose expert worker and vision service use the rest of the Radeon
-VII. The image is `ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33` of [`../vllm-radeon-vii`](../vllm-radeon-vii) (vLLM
-v0.33.0 for gfx906, [`../vllm-gfx906`](../vllm-gfx906)). Not next to `../vllm-radeon-vii`, `../llama-cpp-radeon-vii`
+VII. The image is `ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33` (= `latest`) of [`../vllm-radeon-vii`](../vllm-radeon-vii)
+(vLLM v0.33.0 for gfx906, [`../vllm-gfx906`](../vllm-gfx906)). Not next to `../vllm-radeon-vii`, `../llama-cpp-radeon-vii`
 or Qwen4's default 1M configuration, which take the whole GPU. The CPU servers
 [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
 [`../vllm-zen2-qwen3-embedding`](../vllm-zen2-qwen3-embedding) serve the same models on port 9933.
@@ -12,10 +12,10 @@ or Qwen4's default 1M configuration, which take the whole GPU. The CPU servers
 | Configuration | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | Single text | Notes |
 |---|---|---|---|---|---|---|---|---|
 | [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) (default) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.5 GiB peak | 3.3 GiB | **13259 t/s** (10400-11400 t/s while Qwen4 encodes images) | 18273 t/s | 0.07 s (500 tokens), 0.03 s (100 tokens) | 2.8-3.1 times the CPU server (4260-4700 t/s); fits next to Qwen4's images |
-| [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B (BF16 checkpoint in FP16) | 8192 | ~9.2 GiB, 9.4 GiB peak | | 1504 t/s | | 0.48 s | **does not fit next to Qwen4's vision service**: its images then fall back to the CPU (6 s instead of 1.4-3.5 s); 7-9 times the CPU server (170-215 t/s) |
+| [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2000-2026 t/s** | | 0.36 s | fits next to Qwen4's images (2026-12-13); 9-12 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit |
 
-Both give the same embeddings as the FP32 CPU servers: cosine similarity 0.999999-1.000000 (EmbeddingGemma 2) and
-0.999997-0.999999 (Qwen3-Embedding-4B) for 10 texts of 5 to ~3000 tokens in several languages and code
+Both give the embeddings of the FP32 CPU servers: cosine similarity 0.999999-1.000000 (EmbeddingGemma 2), and
+0.99965-0.99984 for the int8 Qwen3-Embedding-4B (FP16: 0.999997-0.999999) for 10 texts of 5 to ~3000 tokens in several languages and code
 ([`../agx_ai/benchmark/embedding_compare.py`](../agx_ai/benchmark/embedding_compare.py)). On the GPU, EmbeddingGemma 2's
 bidirectional attention is right in v0.33.0 (on the CPU, v0.32.0 and v0.33.0 made it causal).
 
@@ -44,7 +44,33 @@ during the embedding benchmark: the benchmark's own image test sends the same im
 from its cache (168 ms instead of 1.4 s) without running the vision tower. A refused allocation does not show in a peak
 VRAM log either; Qwen4's log says "Radeon VII vision service failed" when it falls back to the CPU.
 
-**Qwen3-Embedding-4B (7.54 GiB of FP16 weights):**
+**Qwen3-Embedding-4B in int8 (2026-12-13).** The checkpoint rounds the projections' BF16 weights to int8 (symmetric,
+a scale per 32 weights, no calibration; the token embedding stays BF16) with
+[`../agx_ai/vllm/quantize/qwen35_dense_w4a16.py`](../agx_ai/vllm/quantize/qwen35_dense_w4a16.py):
+
+```sh
+cd agx_ai/vllm/quantize
+docker run --rm -v ~/.cache/huggingface:/root/.cache/huggingface -v ~/.cache/vllm-models:/models -v $PWD:/work -w /work \
+    -e HF_HUB_OFFLINE=1 --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-gfx906:latest qwen35_dense_w4a16.py \
+    --bits 8 --group-size 32 --device cpu \
+    /root/.cache/huggingface/hub/models--Qwen--Qwen3-Embedding-4B/snapshots/5cf2132abc99cad020ac570b19d031efec650f2b \
+    /models/Qwen3-Embedding-4B-W8A16-g32
+```
+
+vLLM ran its int8 weights with exllama, whose kernels sum in fp16: for up to 50 tokens its own kernel, which
+overflowed (NaN embeddings for all texts of up to 50 tokens: the model has a few activation channels in the
+thousands), and for more tokens the dequantized weights with `hipblasHgemm` (relative error 1.3e-2 instead of 1e-3;
+cosine similarity 0.9982-0.9994). The image now dequantizes symmetric int8 weights in PyTorch and multiplies them with
+fp32 sums ([`../vllm-radeon-vii/vllm-gfx906.patch`](../vllm-radeon-vii/vllm-gfx906.patch)), 12 % slower than exllama
+but right. Next to Qwen4 262k-rvii with 6 new random images during the benchmark (none fell back to the CPU):
+
+| Checkpoint | Speed | Radeon VII peak (with Qwen4's images) | Cosine similarity with the FP32 CPU server |
+|---|---|---|---|
+| groups of 128, exllama's fp16 sums | 2282-2312 t/s | 11385 MiB | NaN for texts of up to 50 tokens, else 0.9982-0.9994 |
+| groups of 128 | 2014-2024 t/s | 11357 MiB | 0.99949-0.99977 (mean 0.99964) |
+| **groups of 32 (the config)** | **2000-2026 t/s** | **11615 MiB** | **0.99965-0.99984 (mean 0.99979)** |
+
+**Qwen3-Embedding-4B in FP16 (7.54 GiB of weights, 2026-12-12):**
 
 | Variant | Speed | Radeon VII peak (with Qwen4 idle) | Notes |
 |---|---|---|---|
@@ -62,8 +88,9 @@ attention needs the whole text in one chunk), 13428 t/s with 16384 (+448 MiB at 
 6450 MiB alone and at 8718 MiB while Qwen4 encoded 6 new images (1.4-3.5 s each, on the Radeon VII), with 10400-11400 t/s
 during the images.
 
-Not tried: an int8 or int4 checkpoint of Qwen3-Embedding-4B (W8A16 with exllama: ~4 GB, which would fit), FP32 for
-EmbeddingGemma 2 (FP16 already matches the FP32 CPU server), and a video in Qwen4 next to the embedding server.
+Not tried: an int4 or GPTQ-calibrated checkpoint of Qwen3-Embedding-4B, the retrieval benchmark
+([`../agx_ai/benchmark/embedding_retrieval_eval.py`](../agx_ai/benchmark/embedding_retrieval_eval.py)) with the int8
+checkpoint, FP32 for EmbeddingGemma 2 (FP16 already matches the FP32 CPU server), and a video in Qwen4 next to the embedding server.
 
 ## Commands
 

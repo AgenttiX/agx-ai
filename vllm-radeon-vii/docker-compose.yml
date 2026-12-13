@@ -1,7 +1,7 @@
 services:
   vllm-radeon-vii:
-    # aiinfos/vllm-gfx906-mobydick (vLLM v0.30.0 for gfx906 with ROCm 7.14 and custom kernels,
-    # https://github.com/ai-infos/vllm-gfx906-mobydick) with the fixes of vllm-gfx906.patch, see Dockerfile.
+    # vLLM v0.33.0 for gfx906 (ROCm 7.14, ../vllm-gfx906, of https://github.com/KIntegrated/vllm-gfx906-mobydick) with
+    # the fixes of vllm-gfx906.patch and the kernels of kernels.patch, see Dockerfile.
     # Built by ../.github/workflows/deploy-docker-vllm-radeon-vii.yml. Locally: docker build -t vllm-radeon-vii:local .
     image: ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
     container_name: vllm-radeon-vii

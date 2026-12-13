@@ -65,7 +65,11 @@ What has given the largest gains, roughly in order:
   cache, and the quantized weights of all later layers were wrong (NaN scales, Qwen3.8 answered NaN). An explicit
   `torch.cuda.empty_cache()` after each layer did the same. `../vllm-radeon-vii/vllm-gfx906.patch` skips the split
   limit on gfx906. Check new images with checksums of the loaded weights against the previous image (`LLM.apply_model`)
-  when the answers are wrong but the speed is normal.
+  when the answers are wrong but the speed is normal. vLLM v0.33.0's own `empty_cache()` calls during the startup
+  corrupted Gemma 4's MTP drafter in 8 of 12 starts (2026-12-13: 0 % accepted drafts or a memory fault, while other
+  starts drafted fine), so the patch also makes `empty_cache()` a no-op on gfx906 with `expandable_segments` (Qwen3.8:
+  +440 MiB at the peak; Gemma: none). A bug that depends on the start needs several cold starts to test (and to rule
+  out a fix that only looked like one: an extra synchronization "fixed" it once by chance).
 - **The activation peak of large prefill chunks** (2026-12-12, Qwen4-35B-A3B on the 2 GB MX150, `../vllm-t480`): find
   it with `agx_ai/benchmark/vllm/memprobe.py` (the allocations at the out-of-memory error, by code). Below Ampere,
   PyTorch gives every CUDA stream that calls cuBLAS an 8 MiB workspace, each in its own memory segment (the main
@@ -178,6 +182,12 @@ What has given the largest gains, roughly in order:
 
 - **Kernels:** W4A16 runs on Marlin on Ampere (`MARLIN` MoE backend for Gemma's intermediate size 704) and on exllama
   on gfx906 (the gfx906 Triton W4A16 kernel is 10x slower).
+- **Exllama sums in fp16 on gfx906:** its kernel for up to 50 tokens adds the products of the integer weights (before
+  their scale) and the activations in fp16, which overflowed with 8-bit weights and Qwen3-Embedding-4B's large
+  activation channels (NaN for short texts); for more tokens it multiplies the dequantized weights with
+  `hipblasHgemm`, which sums in fp16 too (relative error 1.3e-2 instead of 1e-3). `../vllm-radeon-vii` dequantizes
+  symmetric 8-bit weights in PyTorch and uses `torch.matmul` (fp32 sums): cosine similarity 0.9982-0.9994 ->
+  0.99949-0.99977, 12 % slower than exllama. The int4 models' prompt chunks still go through `hipblasHgemm`.
 - **Gemma 4 QAT:** [`repack/gemma4_qat.py`](../agx_ai/vllm/repack/gemma4_qat.py) repacks Google's QAT Q4_0 GGUF bit-exactly into
   compressed-tensors int4 (group size 32) with `dtype: float16`; third-party AWQ checkpoints are off Google's grid.
   The embedding and lm_head must be untied (`--embed-bits`, `--lm-head-bits`;
@@ -452,6 +462,11 @@ What has given the largest gains, roughly in order:
   top_p 0.95) 919 µs per step on an RTX 3090, with the Triton kernel 248 µs and the same tokens kept. flash-next
   lowers the threshold to 2 rows (`flash-next.patch`): -0.6 ms per decode step. Check it in a profile of the step's
   tail (`--profiler-config '{"profiler":"torch","torch_profiler_dir":...}'`, `POST /start_profile`).
+- **Profile with the production sampling parameters:** the gfx906 fork's own top-k for k <= 64
+  (`VLLM_GFX906_SORT_FREE_SMALL_K`, `torch.topk` over the vocabulary and two host syncs per step) made Gemma 4 with its
+  default top-k 64 generate 33 % slower (115 vs 166-173 t/s chat), and Qwen3.8 (top-k 20) 5-8 %; a greedy profile
+  showed no difference. Timing 256-token requests with greedy, temperature-only, top-k-only and top-p-only sampling
+  found it in minutes. `../vllm-radeon-vii` sets it to 0 (vLLM's Triton top-k, as fast as greedy).
 - **More drafts with experts on the CPU do not pay off** (flash-next, 2026-11-26, measured): an adaptive depth
   (`QWEN38_MTP_ADAPTIVE`: the scheduler chooses 1-7 drafts per step from the per-position acceptance and the
   measured step time per depth; the V2 model runner verifies that many with a full CUDA graph per verify length)
@@ -760,7 +775,8 @@ What has given the largest gains, roughly in order:
   `hf-overrides: {"matryoshka_dimensions": [...]}`. On the Threadripper 3970X: 4300-4700 t/s, 2x llama.cpp.
 - **Embedding models on the Radeon VII** (gfx906 image of v0.33.0, `../vllm-radeon-vii-embedding`): EmbeddingGemma 2
   13259 t/s in FP16 (3x the Threadripper, cosine 1.000000 with the FP32 CPU server), Qwen3-Embedding-4B 1500-1800 t/s
-  (7-9x). Use `attention-backend: TRITON_ATTN`: the fork's gfx906 FA backend pads a batch to its longest text with an
+  in FP16 (7-9x) and 2000-2026 t/s in int8 (round-to-nearest in groups of 32, cosine 0.99965-0.99984; groups of 128:
+  0.99949-0.99977), which fits next to Qwen4's expert worker and vision service. Use `attention-backend: TRITON_ATTN`: the fork's gfx906 FA backend pads a batch to its longest text with an
   FP32 query (a 2.62 GiB buffer). An int8 KV cache lowered the 4B model's cosine similarity to 0.9973. Next to another
   GPU user that allocates in bursts (Qwen4's vision tower), test with new inputs every time: a repeated image comes from
   the encoder cache and never allocates, and a refused allocation does not show in a VRAM log.
