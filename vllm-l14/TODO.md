@@ -6,17 +6,13 @@ Open work for this configuration, as of 2026-12-13. The measurements behind it a
 
 - Experts on the SSD ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml),
   [README](README.md#experts-on-the-ssd-2026-12-11)):
-  - 4 against 6 GiB, alternating, on an idle laptop: 6 GiB misses half as many experts and is not slower on the GPU,
-    but the benchmarks of 2026-12-13 varied with the laptop's state as much as between the sizes
-    ([README](README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)). Then perhaps 6 GiB as the default. Now
-    with thinkfan and the laptop idle (~40 min; the 6 GiB runs of 2026-12-13 afternoon are the reference).
   - Prompts in the middle of a conversation (141 vs. 188 t/s at 6.4k): read the first chunk's experts ahead too.
   - Reading ahead while decoding into staging slots, which only a hit commits: a step waits 21-41 ms for the SSD
     with 6 GiB, and the reads are near the SSD's speed for one layer at a time.
   - The token embedding (0.95 GiB in BF16) could also be read from the SSD by rows, like the PLE table.
   - The vision config with the experts on the SSD (not tried).
   - Under memory pressure (another program holding 14 GiB), chat fell from 10.5 to 6.4 t/s: why, and whether a 2 GiB
-    cache does better there.
+    cache does better there (the default is now 6 GiB: 20-25 % faster than 4 on the idle laptop).
 - The OpenCL C `hc_combine_norm` (`VLLM_XPU_HC_COMBINE_OCL=1`, off by default): it crashed the engine 2 of 2 times on
   the busy, hot laptop of 2026-12-13 morning, and ran 3 of 3 benchmarks without a crash on the idle laptop with thinkfan
   that evening (1-3 % faster in RAM, [README](README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)). Try to

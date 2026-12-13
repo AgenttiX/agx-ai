@@ -1,6 +1,6 @@
 # vllm serve --config for Qwen4-35B-A3B (text only) on the Meteor Lake iGPU of the ThinkPad L14 Gen 5 with its
-# experts on the SSD: for using the laptop for other things at the same time. It leaves ~10 GB more RAM available than
-# config-qwen4-35b-a3b.yaml (14.3 vs. 3.9 GB at the least), which generates ~1.6 times as fast; long prompts are as
+# experts on the SSD: for using the laptop for other things at the same time. It leaves ~7 GB more RAM available than
+# config-qwen4-35b-a3b.yaml (~11 vs. 3.9 GB at the least), which generates ~1.6 times as fast; long prompts are as
 # fast, and the model, the context and the answers are the same (README.md#experts-on-the-ssd-2026-12-11).
 # The comments of the settings that both have are in config-qwen4-35b-a3b.yaml.
 #
@@ -18,13 +18,13 @@ max-num-batched-tokens: 2048
 max-num-seqs: 1
 # expert_cache_gib: the RAM for the routed experts (15.8 GiB in all, with the MTP drafter's). The others are read from
 # the checkpoint with direct I/O when a token needs them (../vllm-intel/expert_cache.cpp), without page cache. Choose it
-# by the RAM that is free: the server needs about the cache plus ~8 GB (with 4 GiB, ~12 GB available). The minimum is
-# 1.2 (three layers). Chat with MTP 2: 3 GiB ~8, 4 GiB 10.5 t/s; 6 GiB misses half as many experts and is not slower on
-# the GPU (README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13), but its benchmarks (9.3 t/s on 2026-12-11, 8.9-12.4
-# on 2026-12-13) varied with the laptop's state as much as between the sizes: not settled. With the xe driver, mem_limit in docker-compose.yml does not count this
+# by the RAM that is free: the server needs about the cache plus ~8 GB (with 6 GiB, ~11 GB available; with 4 GiB ~14).
+# The minimum is 1.2 (three layers). Idle with thinkfan, 4 6 4 6 (2026-12-14): 6 GiB chat 13.6, 13.6 t/s, 6.4k 13.3,
+# 13.2, edits 17.1, 17.0 against 4 GiB 11.5, 11.2 / 11.2, 11.3 / 13.7, 13.7 (+20-25 %; README.md#cache-size-2026-12-14).
+# 3 GiB was slower still (chat ~8 t/s). With the xe driver, mem_limit in docker-compose.yml does not count this
 # memory (the GPU's), so a value that is too large is not stopped by it: watch the available RAM.
-additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 4}
-# MTP 2: chat 10.5 t/s; MTP 1 9.3, no MTP 6.9.
+additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 6}
+# MTP 2: chat 10.5 t/s; MTP 1 9.3, no MTP 6.9 (4 GiB, 2026-12-11).
 speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
 
 reasoning-parser: qwen4
