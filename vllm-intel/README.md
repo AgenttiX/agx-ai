@@ -45,6 +45,7 @@ thread and run-time specialization by build options (`-DD=512 ...`) without a de
 | [`ple_conv.cl`](kernels/ple_conv.cl) | [`xpu_ple.py`](../agx_ai/vllm/intel/xpu_ple.py) | Triton's short convolution of Qwen4's PLE layer (`qwen4_exp/common/ops/ple.py`) | For correctness: Triton's Intel backend miscompiled it for prompts ([`../vllm-l14`](../vllm-l14/README.md#a-miscompiled-convolution)). No switch |
 | [`dense.cl`](kernels/dense.cl) | [`xpu_dense.py`](../agx_ai/vllm/intel/xpu_dense.py) | oneDNN's BF16/FP16 GEMM for 1-4 rows | The unquantized BF16 linear layers of Qwen4 when decoding: oneDNN read their weights at ~4.5 GB/s. Few long rows are split along K (`-DKS`, up to 16 subgroups per 2 rows): Qwen4's hyper-connection down projection (272 x 8192) 222 -> 92 us |
 | [`dense.cl`](kernels/dense.cl) (`-DSILU_N`, `gemv_gate_mix`) | [`xpu_hc.py`](../agx_ai/vllm/intel/xpu_hc.py) | Qwen4's `hc_silu` and `hc_gate_mix` (Triton) | Fused into the hyper-connections' down and up projections when decoding: 160 Triton launches less per step, whose host time limits decoding on Meteor Lake ([`../vllm-l14`](../vllm-l14/README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)) |
+| [`hc.cl`](kernels/hc.cl) | [`xpu_hc.py`](../agx_ai/vllm/intel/xpu_hc.py) | Qwen4's `hc_combine_norm` (Triton) | The hyper-connection combine with the next input norm, 80 Triton launches less per step, 1-3 % faster in RAM. Off by default (`VLLM_XPU_HC_COMBINE_OCL=1`): it crashed the engine on a busy, hot laptop, for an unknown reason ([`../vllm-l14`](../vllm-l14/README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)) |
 
 Each module has a switch (`VLLM_XPU_W4A8`, `VLLM_XPU_OCL_ATTN`, `VLLM_XPU_OCL_GDN`, `VLLM_XPU_OCL_QSA`,
 `VLLM_XPU_DENSE_GEMV`, `VLLM_XPU_HC_FUSED`, all on by default) and falls back
@@ -135,7 +136,11 @@ latest tag for Gemma 4 and Qwen3.5/3.6). The patch has the hooks of `vllm-intel.
   MTP.)
 - `renderers/hf.py`: the HF processor loaded uncached to read its chat template, not kept in the API server.
 - `model_executor/layers/utils.py`: `dense.cl` for the unquantized linear layers with 1-4 rows.
-- `mamba/gdn/qwen_gdn_linear_attn.py`: `gdn.cl` also for BF16 models (only when `beta_scale` is 1).
+- `mamba/gdn/qwen_gdn_linear_attn.py`: `gdn.cl` also for BF16 models (only when `beta_scale` is 1); the output
+  allocated empty and `b` and `a` passed as strided views (the other paths zero and copy them); the gated RMSNorm in
+  OpenCL C (`gdn_norm_gate` in `gdn.cl`, `VLLM_XPU_OCL_GDN_NORM=1`, off by default: within the noise).
+- `models/qwen4_exp/xpu/hyperconnection.py`: `dense.cl`'s fused hyper-connection projections and, with
+  `VLLM_XPU_HC_COMBINE_OCL=1`, `hc.cl`'s `hc_combine_norm`.
 - `v1/worker/gpu/async_utils.py`: the results are copied to the host on the main queue. On a second queue that waits for
   the main one, MTP hung the GPU within a few requests with batched command lists, on i915 and xe
   (`AGX_XPU_COPY_STREAM=1` restores it).

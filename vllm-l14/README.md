@@ -413,7 +413,13 @@ An image took 11.5 s, against 8.3 s with i915 and without MTP; which of the two 
   has to be watched.
 - **Freed GPU memory stays in a pool of the driver:** after the server stops, ~12-16 GB less RAM than before is shown as
   available. It is not a leak: the next server reuses the pages, and other programs get them under memory pressure.
-  `GPUActive` in `/proc/meminfo` is wrong (it grew to 155 GB).
+  `GPUActive` in `/proc/meminfo` is wrong (it grew to 155 GB). On 2026-12-13, with no server running, `free` showed
+  17 of 31 GB used while the processes held 2.5 GB, the page cache 5 GB and the slab 0.7 GB.
+  `sudo cat /sys/kernel/debug/ttm/page_pool` showed the rest: TTM's pool of freed write-combined pages held 3,746,245
+  pages (14.3 GiB, mostly in 2-4 MiB blocks), out of its limit of 4,044,146 pages (half of the RAM, the `ttm` module's
+  `page_pool_size`). `free`, `MemAvailable` and the processes' memory do not count it. The kernel takes pages back
+  from the pool through a shrinker when it needs memory, so no reboot is needed: the in-RAM server then started and
+  ran with "used" only 17 -> 22.6 GB and 9 GB still available, and ~1.4 GB more in swap.
 - **vLLM's check at startup then fails on a restart** ("Free memory 8.72/28.56 GiB"), so `gpu-memory-utilization` is
   0.05 (0.25 until 2026-12-10). It only gates the startup.
 - Starting the server swaps (often 4-15 GB in), but generation does not.
@@ -622,32 +628,51 @@ every N steps: host tasks, reads, time reading, copying and queued).
   | B: split K and the fused projections | 21.8, 21.6 t/s | 244 / 20.2, 244 / 20.4 t/s | 252 / 27.3, 252 / 26.9 t/s |
 
   B's draft acceptance was 56.9 % against 56.0 % in both runs: the fused ops round differently (bf16 between the
-  steps), not checked with `quality_http.py` yet.
+  steps). The quality is the same ([below](#quality): the fused ops are within the noise of two unfused runs).
 - **The laptop's state matters more than the kernels**: with the desktop apps closed and
   [`thinkfan`](https://github.com/vmatare/thinkfan) running the fan at level 7 from 70 °C and at full speed (~5100
   instead of ~3250 RPM at level 7) from 80 °C, the same code went from chat 9.5 to 14.5 t/s (+50 %). In the A/B, the
   CPU package averaged 81 °C (max 96 °C), the fan was at full speed in 94 % of the samples, and the GPU (1.7-1.8 GHz)
   was limited by its power limit (PL1, sometimes PL4), not its temperature. The firmware alone ran the fan at ~2000-2300
-  RPM at 50-70 °C. Needs `options thinkpad_acpi fan_control=1`; `/etc/thinkfan.yaml`:
+  RPM at 50-70 °C. The config is [l14/thinkfan.yaml](https://github.com/AgenttiX/overclocking/blob/main/l14/thinkfan.yaml)
+  in the overclocking repository (level auto below 70 °C, level 7 from 70 °C back to auto below 62 °C, full speed from
+  80 °C back to level 7 below 72 °C). Setup, as for the [T480](../vllm-t480/README.md#the-fan-2026-12-10):
 
-  ```yaml
-  sensors:
-    - hwmon: /sys/class/hwmon
-      name: coretemp
-      indices: [1]
-  fans:
-    - tpacpi: /proc/acpi/ibm/fan
-  levels:
-    - ["level auto", 0, 70]
-    - ["level 7", 62, 80]
-    - ["level full-speed", 72, 32767]
+  ```bash
+  sudo apt install thinkfan
+  echo "options thinkpad_acpi fan_control=1" | sudo tee /etc/modprobe.d/thinkfan.conf
+  sudo install -m 644 ../overclocking/l14/thinkfan.yaml /etc/thinkfan.yaml  # git@github.com:AgenttiX/overclocking.git
+  sudo systemctl enable --now thinkfan
   ```
 
-- **An OpenCL C `hc_combine_norm` crashed the engine** (2 of 2 benchmarks, with the two kernels above): once a device
-  assertion in PyTorch's gather ("index out of bounds"), once a segfault in Level Zero's `urEnqueueKernelLaunch`. It
-  was exact to Triton's in every call of a full benchmark (checked by running both), and the step took 105 ms. With
-  either half alone, or a host wait every 256 launches, no crash in one benchmark each. Not used; the cause is not
-  known (timing-dependent: the cross-check's syncs hid it).
+- **An OpenCL C `hc_combine_norm` crashed the engine** (2 of 2 benchmarks, with the two kernels above, on the busy
+  laptop in the morning): once a device assertion in PyTorch's gather ("index out of bounds"), once a segfault in
+  Level Zero's `urEnqueueKernelLaunch`. It was exact to Triton's in every call of a full benchmark (checked by running
+  both), and the step took 105 ms. With either half alone, or a host wait every 256 launches, no crash in one
+  benchmark each. In the evening, on the idle laptop with thinkfan, the same code ran 3 of 3 benchmarks without a crash
+  (two with the experts in RAM, one with them on the SSD, 6 GiB: chat 14.8, 6.4k 13.0, edits 17.4 t/s), and in RAM it
+  was 1-3 % faster (C B C B; draft acceptance 59.6 against 56.9 %):
+
+  | In RAM, idle with thinkfan | Chat | At 6.4k: generation | Edits: generation |
+  |---|---|---|---|
+  | B: the fused projections (the image now) | 21.7, 21.6 t/s | 20.2, 19.9 t/s | 27.1, 27.0 t/s |
+  | C: B + the OpenCL C `hc_combine_norm` | 22.4, 22.3 t/s | 20.8, 20.1 t/s | 27.3, 27.3 t/s |
+
+  So the crash depends on the timing (a busy, hot CPU), and its cause is still not known. The kernel is in
+  [`hc.cl`](../vllm-intel/kernels/hc.cl), off by default (`VLLM_XPU_HC_COMBINE_OCL=1` turns it on); `test_hc.py`
+  checks it against Triton's (within one BF16 ulp: OpenCL C's `exp` and Triton's differ in the last bit of FP32 now
+  and then).
+- **Fewer launches in the Gated DeltaNet layers did not help** (in RAM, idle with thinkfan, G B G B each): each of the
+  28 layers launched `torch.zeros` for its output and two copies of `b` and `a` before `gdn.cl`, which writes every row
+  and reads strided rows. Without them (84 PyTorch launches less per step; now in the patch), chat 21.8 and 21.7 against
+  21.7 and 21.3 t/s, at 6.4k 19.4 and 20.7 against 20.9 and 19.7, edits 27.1 and 27.0 against 27.2 and 26.7, with the
+  same outputs (draft acceptance 56.9 %). The gated RMSNorm after the recurrence (FLA's Triton kernel plus a copy of
+  `z`) in OpenCL C as well (`gdn_norm_gate` in [`gdn.cl`](../vllm-intel/kernels/gdn.cl), Qwen4's gate is a sigmoid):
+  chat 21.9 and 22.8 against 22.2 and 22.6, at 6.4k 21.4 and 21.0 against 20.7 and 21.3, edits 26.9 and 28.4 against
+  27.9 and 28.5; within the noise, and the draft acceptance changed (58.4 %: it rounds differently now and then,
+  though identical to FLA's in `test_gdn.py`). So it is off by default (`VLLM_XPU_OCL_GDN_NORM=1`). PyTorch's own
+  launches are cheap; the +10 % of the fused projections came from 160 Triton launches less, and the combine kernel's
+  1-3 % from 80.
 - **The W4A8 GEMV is near the memory's speed**: Qwen4's shapes at 3 rows read 53-74 GB/s (the in_proj 64, the
   lm_head 73, copying 1 GiB 66.5 GB/s read + write); 1 or 4 rows per subgroup instead of 2 were slower.
 - **The SSD reads are near the device's speed for a layer's parallelism**: 1.5 MiB direct reads at 2.4 GB/s with one
@@ -708,6 +733,19 @@ On 2026-12-11, the implementation and the convolution of Qwen4 changed
 ([above](#qwen4-on-upstreams-xpu-implementation-2026-12-11)). With MTP on, the image before gave 76 of 88 answers
 identical to the new one (mean KLD 0.040, 12 flips of 550), and a repeat of the new one 82 of 88 (0.018, 6 flips of 599).
 So the answers changed a little more than the noise, as they should with a fixed layer; the scores are 81, 79 and 82.
+
+On 2026-12-13, the fused hyper-connection projections and the split-K dense GEMV
+([above](#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)) against the unfused ops (`VLLM_XPU_HC_FUSED=0
+VLLM_XPU_DENSE_GEMV_MIN_SG=0`), experts in RAM, MTP 2, retrieval at 8k and 14k, A B A B, each compared with the first A:
+
+| Run | Retrieval | Answers identical | Mean KLD | Top-token flips |
+|---|---|---|---|---|
+| A1: unfused (reference) | 81/88 | | | |
+| B1: fused | 82/88 | 79/88 | 0.025 | 9 of 551 |
+| A2: unfused again (noise floor) | 82/88 | 77/88 | 0.028 | 11 of 586 |
+| B2: fused | 83/88 | 80/88 | 0.028 | 8 of 631 |
+
+The fused ops are within the noise.
 
 ## Not tried
 

@@ -89,7 +89,49 @@ diff -ruN a/model_executor/layers/fused_moe/oracle/int_wna16.py b/model_executor
 diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
 --- a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
 +++ b/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
-@@ -1862,6 +1862,11 @@
+@@ -1546,7 +1546,13 @@
+         The RMSNormGated + quant sequence is eligible for fusion
+         by the compilation pass when fuse_norm_quant is enabled.
+         """
+-        core_attn_out = self.norm(core_attn_out, z)
++        # agx-ai patch (vllm-intel): the gated RMSNorm in OpenCL C (VLLM_XPU_OCL_GDN_NORM=1; None if off or unsupported).
++        y = None
++        if current_platform.is_xpu():
++            from vllm.agx_intel import xpu_gdn as agx_xpu_gdn
++
++            y = agx_xpu_gdn.norm_gate(self.norm, core_attn_out, z)
++        core_attn_out = y if y is not None else self.norm(core_attn_out, z)
+         output, _ = self.out_proj(core_attn_out.flatten(-2))
+         return output
+ 
+@@ -1753,7 +1759,9 @@
+         # ============================================================
+         # Part 2: Core Attention
+         # ============================================================
+-        core_attn_out = torch.zeros(
++        # agx-ai patch (vllm-intel): empty, not zeros, and b and a as strided views: gdn.cl writes every row (and the
++        # other paths of _forward_core() zero it and copy b and a), which saves three kernels per layer and step.
++        core_attn_out = torch.empty(
+             (num_tokens, self.num_v_heads // self.tp_size, self.head_v_dim),
+             dtype=hidden_states.dtype,
+             device=hidden_states.device,
+@@ -1767,12 +1775,13 @@
+             )
+             torch.ops.vllm.qwen_gdn_attention_core(
+                 mixed_qkv,
+-                b.contiguous(),
+-                a.contiguous(),
++                b,
++                a,
+                 core_attn_out,
+                 layer_name=_encode_layer_name(self.prefix),
+             )
+         else:
++            core_attn_out.zero_()
+             z = torch.empty_like(core_attn_out)
+             torch.ops.vllm.gdn_attention_core_xpu(
+                 core_attn_out,
+@@ -1862,6 +1871,11 @@
              # Size the workspace while profiling; it is locked afterwards.
              current_workspace_manager().get_simultaneous(self._checkpoint_buffer_spec)
  
@@ -101,7 +143,13 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
          device = qkv_or_qkvz.device
          dtype = qkv_or_qkvz.dtype
          num_k_heads = self.num_k_heads // self.tp_size
-@@ -2272,6 +2277,36 @@
+@@ -2267,11 +2281,46 @@
+         if isinstance(attn_metadata_raw, dict):
+             attn_metadata = attn_metadata_raw.get(self.prefix)
+         if attn_metadata is None:
++            core_attn_out.zero_()  # agx-ai patch (vllm-intel): empty in forward_xpu()
+             self._warmup_prefill_kernels(mixed_qkv, 0)
+             return
  
          assert isinstance(attn_metadata, GDNAttentionMetadata)
  
@@ -134,6 +182,10 @@ diff -ruN a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_exec
 +                    causal_conv1d_fn,
 +                    causal_conv1d_update,
 +                )
++
++            # agx-ai patch (vllm-intel): forward_xpu() passes an empty output and b and a as strided views.
++            core_attn_out.zero_()
++            b, a = b.contiguous(), a.contiguous()
 +
          if (
              (self.use_replayssm or self.enable_packed_recurrent_decode)
@@ -309,6 +361,25 @@ diff -ruN a/models/qwen4_exp/xpu/hyperconnection.py b/models/qwen4_exp/xpu/hyper
          gate = self.input_mix_weight_up(lowrank)  # [M, D]
          return hc_gate_mix(xn, gate, self.hc_count)
  
+@@ -171,7 +184,8 @@
+         module's input RMSNorm. A missing injection applies the block output
+         to every stream with unit weight.
+         """
+-        hidden_states, xn = hc_combine_norm(
++        # agx-ai: hc_combine_norm in OpenCL C (VLLM_XPU_HC_COMBINE_OCL=1; None if off or unsupported).
++        args = (
+             hidden_states,
+             prev_block_output,
+             prev_injection,
+@@ -179,6 +193,8 @@
+             self.config.rms_norm_eps,
+             self.hc_count,
+         )
++        fused = xpu_hc.combine_norm(*args)
++        hidden_states, xn = fused if fused is not None else hc_combine_norm(*args)
+ 
+         lowrank, injection = self._down_and_inject(xn)
+         block_input = self._up_gate_mix(lowrank, xn)
 diff -ruN a/models/qwen4_exp/xpu/model.py b/models/qwen4_exp/xpu/model.py
 --- a/models/qwen4_exp/xpu/model.py
 +++ b/models/qwen4_exp/xpu/model.py

@@ -267,3 +267,43 @@ __kernel void gdn_rec(const __global io_t* restrict x, int sx, const __global io
   }
 #endif
 }
+
+// The gated RMSNorm after the recurrence (vLLM's RMSNormGated with norm_before_gate; FLA's Triton layer_norm_fwd
+// before, with the same operations in FP32): y = x rsqrt(mean(x^2) + eps) w * act(z) over the V values of each head,
+// rounded once, with act(z) = z sigmoid(z) (SiLU, Qwen3.5/3.6) or sigmoid(z) with -DGATE_SIGMOID (Qwen4). FLA's wrapper also copied z, a strided view of in_proj's output, so this saves
+// two launches per layer and step. x: [T, HV, V] (token stride sx), z: [T, HV, V] (token stride sz), y: [T, HV, V]
+// (token stride sy), all io_t; w: [V] io_t, or FP32 with -DW_F32. Grid: (HV x 16 lanes, T); a work-group of 16 lanes
+// per head and token.
+#ifdef W_F32
+typedef float w_t;
+#define TOFW(x) (x)
+#else
+typedef io_t w_t;
+#define TOFW(x) TOF(x)
+#endif
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void gdn_norm_gate(const __global io_t* restrict x, int sx, const __global io_t* restrict z, int sz,
+                            const __global w_t* restrict w, __global io_t* restrict y, int sy, float eps) {
+  const size_t t = get_global_id(1);
+  const int c = get_group_id(0) * V + get_sub_group_local_id() * 8;
+  const __global io_t* xp = x + t * sx + c;
+  const __global io_t* zp = z + t * sz + c;
+  __global io_t* yp = y + t * sy + c;
+  float xv[8];
+  float ss = 0.0f;
+  for (int j = 0; j < 8; j++) {
+    xv[j] = TOF(xp[j]);
+    ss += xv[j] * xv[j];
+  }
+  const float rstd = rsqrt(sub_group_reduce_add(ss) / V + eps);
+  const int i = get_sub_group_local_id() * 8;
+  for (int j = 0; j < 8; j++) {
+    const float zz = TOF(zp[j]);
+#ifdef GATE_SIGMOID
+    const float g = 1.0f / (1.0f + exp(-zz));
+#else
+    const float g = zz * (1.0f / (1.0f + exp(-zz)));
+#endif
+    yp[j] = TOIO(xv[j] * rstd * TOFW(w[i + j]) * g);
+  }
+}

@@ -57,7 +57,43 @@ def main():
         dt_up = bench(lambda low=low, xn=xn: xpu_hc.up_gate_mix(low, w_up, xn, HC))
         print(f"M={m}: rel err {e_low:.4f} / {e_inj:.4f} / {e_mix:.4f}, down {dt_down * 1e6:.0f} us, "
               f"up + mix {dt_up * 1e6:.0f} us")
+    combine()
     print("OK")
+
+
+def combine():
+    """hc_combine_norm in OpenCL C (VLLM_XPU_HC_COMBINE_OCL=1) against Triton's, 1-4 and 64 rows."""
+    hc_ops = importlib.import_module("vllm.models.qwen4_exp.xpu.ops.hc")
+    xpu_hc.COMBINE = True
+    w_shared = (torch.randn(H, device="xpu") * 0.1).bfloat16()
+    w_full = (torch.randn(HC * H, device="xpu") * 0.1).bfloat16()
+    for m in (1, 2, 3, 4, 64):
+        res = torch.randn(m, HC * H, device="xpu").bfloat16()
+        # The block output and the injection logits as views into wider tensors, as in the model.
+        wide = torch.randn(m, 2 * H + 8, device="xpu").bfloat16()
+        inj = torch.randn(m, LOWRANK + HC + PAD, device="xpu").bfloat16()[:, LOWRANK : LOWRANK + HC]
+        gated = hc_ops.GatedSharedMoEOutput(
+            routed=wide[:, :H], shared=wide[:, H : 2 * H], shared_gate=torch.randn(m, 1, device="xpu").bfloat16()
+        )
+        for block, w, injection in ((wide[:, :H], w_shared, inj), (gated, w_full, None), (gated, w_shared, inj)):
+            args = (res, block, injection, w, 1e-6, HC)
+            got = xpu_hc.combine_norm(*args)
+            assert got is not None, m
+            ref = hc_ops.hc_combine_norm(*args)
+            # out within one BF16 ulp, y within two: the sigmoids of the gates (OpenCL C's exp against Triton's) and the
+            # sum of squares (another order) may differ in the last bit of FP32, which flips a rounding now and then
+            # (y also inherits out's).
+            for a, b, tol in zip(got, ref, (2**-7, 2**-6), strict=True):
+                ulp = ((a.float() - b.float()).abs() / b.float().abs().clamp_min(1e-30)).max().item()
+                assert ulp <= tol, (m, ulp)
+            same = min((a == b).float().mean().item() for a, b in zip(got, ref, strict=True)) * 100
+        # A row offset that is not 16-byte aligned: not supported (None), the caller uses Triton's.
+        odd = torch.randn(m * HC * H + 1, device="xpu").bfloat16()[1:].view(m, HC * H)
+        assert xpu_hc.combine_norm(odd, wide[:, :H], inj, w_shared, 1e-6, HC) is None
+        dt_ocl = bench(lambda a=args: xpu_hc.combine_norm(*a))
+        dt_tri = bench(lambda a=args: hc_ops.hc_combine_norm(*a))
+        print(f"combine_norm M={m}: {same:.2f} % identical, OpenCL C {dt_ocl * 1e6:.0f} us, "
+              f"Triton {dt_tri * 1e6:.0f} us")
 
 
 if __name__ == "__main__":

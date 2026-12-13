@@ -17,18 +17,22 @@ Open work for this configuration, as of 2026-12-13. The measurements behind it a
   - The vision config with the experts on the SSD (not tried).
   - Under memory pressure (another program holding 14 GiB), chat fell from 10.5 to 6.4 t/s: why, and whether a 2 GiB
     cache does better there.
-- Find why the OpenCL C `hc_combine_norm` crashed the engine (gdb on all threads, ~2 h); with it, a step took
-  105 instead of 112 ms. Then port more of the ~400 Triton launches per step, as fewer launches gave +10 % in RAM.
-- The fused hyper-connection projections change the draft acceptance slightly (56.0 -> 56.9 %): a `quality_http.py`
-  check against the unfused ops (~1 h).
+- The OpenCL C `hc_combine_norm` (`VLLM_XPU_HC_COMBINE_OCL=1`, off by default): it crashed the engine 2 of 2 times on
+  the busy, hot laptop of 2026-12-13 morning, and ran 3 of 3 benchmarks without a crash on the idle laptop with thinkfan
+  that evening (1-3 % faster in RAM, [README](README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)). Try to
+  reproduce the crash under CPU load (e.g. `stress-ng --cpu 2` next to the SSD config, ~30 min), then find the cause
+  with `gdb` on all threads at the crash (~2 h), and a quality check of the kernel before turning it on.
+- The conv1d update of the drafted tokens (Triton, 28 launches per step with MTP) fused into `gdn.cl`'s `-DSPEC`
+  path, as it already is for plain decoding: needs vLLM's conv state layout for drafts (the window starts at the last
+  accepted token), ~2-3 h with a test against `causal_conv1d_update`.
 - Report the [miscompiled convolution](README.md#a-miscompiled-convolution) to Triton's Intel backend and vLLM, with
   [`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) as the start of a reproducer.
 - Decoding is limited by the host's time per kernel (~1850 kernels per step,
   [README](README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)): fewer launches, above all Triton's (~240 per
   step left: `hc_combine_norm`, the conv1d update of the drafted tokens, the gated RMSNorm of the Gated DeltaNet
   layers, mrope and the QSA stores). An OpenCL C `hc_combine_norm` crashed the engine together with the fused
-  projections (not known why; it was exact): find the cause first, e.g. with `gdb` on all threads at the crash, and on
-  the in-RAM config (no host tasks). Also drop the `torch.zeros` and the two `.contiguous()` copies before `gdn.cl` (it takes strided b and a).
+  projections (see above). Dropping the `torch.zeros` and the two `.contiguous()` copies before `gdn.cl` (84
+  PyTorch launches per step) was within the noise (2026-12-13): PyTorch's own launches are cheap, Triton's are not.
 - The in-RAM config's GPU time per step without the profiler (fdinfo), to see how far its decoding is from the GPU's
   limit.
 - Move the qwen4 tag to a release once one has the model (the first one branched after 2026-12-04), and then merge

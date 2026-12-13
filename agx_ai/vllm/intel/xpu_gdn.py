@@ -34,6 +34,10 @@ WG = int(os.environ.get("VLLM_XPU_OCL_GDN_WG", "64"))
 FUSE_CONV = os.environ.get("VLLM_XPU_OCL_GDN_FUSE_CONV", "1") == "1"
 HEAD = 128
 IO_DTYPES = (torch.float16, torch.bfloat16)
+# The gated RMSNorm after the recurrence in OpenCL C (gdn_norm_gate in gdn.cl) instead of FLA's Triton kernel and its
+# copy of z: two launches less per layer and step. Off by default: within the noise for Qwen4-35B-A3B on Meteor Lake
+# (2026-12-13, vllm-l14/README.md), and it rounds differently now and then (the draft acceptance changed).
+NORM_GATE = os.environ.get("VLLM_XPU_OCL_GDN_NORM", "0") == "1"
 
 
 def supported(mixed_qkv: torch.Tensor, ssm_state: torch.Tensor, head_k_dim: int, head_v_dim: int,
@@ -127,9 +131,13 @@ def forward_core(layer: Any, mixed_qkv: torch.Tensor, b: torch.Tensor, a: torch.
     """QwenGatedDeltaNetAttention._forward_core(): conv1d (Triton, or fused when decoding) and gdn.cl."""
     md = attn_metadata
     n_tok = md.num_actual_tokens
+    # The patched forward_xpu() allocates core_attn_out with torch.empty and passes b and a as strided views (columns
+    # of in_proj_ba's output): gdn.cl writes rows [0, n_tok) and reads strided rows; padding rows are zeroed here.
+    if core_attn_out.shape[0] > n_tok:
+        core_attn_out[n_tok:].zero_()
     mixed_qkv = mixed_qkv[:n_tok]
-    a = a[:n_tok]
-    b = b[:n_tok]
+    a = a[:n_tok] if a.stride(-1) == 1 else a[:n_tok].contiguous()
+    b = b[:n_tok] if b.stride(-1) == 1 else b[:n_tok].contiguous()
     conv_w = layer.conv1d.weight.view(layer.conv1d.weight.size(0), layer.conv1d.weight.size(2))
     if md.spec_sequence_masks is not None:  # only speculative sequences (supported())
         n = md.num_spec_decodes
@@ -168,3 +176,41 @@ def forward_core(layer: Any, mixed_qkv: torch.Tensor, b: torch.Tensor, a: torch.
         idx = idx.to(torch.int32)
     recurrence(x, a, b, A_log, dt_bias, core_attn_out[:n_tok], ssm_state, cu, idx, has_init,
                layer.num_k_heads // layer.tp_size, layer.head_k_dim**-0.5, num_seqs, conv)
+
+
+def norm_gate(norm: Any, x: torch.Tensor, z: torch.Tensor | None) -> torch.Tensor | None:
+    """RMSNormGated.forward() of the layer's norm (norm_before_gate, SiLU or sigmoid, a group per head) with gdn.cl.
+
+    x: [T, HV, V] contiguous, z: [T, HV, V] whose tokens may be strided (a view of in_proj's output), or both
+    [T, HV V]. Returns y like x, or None if unsupported (the caller uses FLA's kernel).
+    """
+    w = norm.weight
+    if not (NORM_GATE and z is not None and x.device.type == "xpu" and x.dtype in IO_DTYPES and z.dtype == x.dtype
+            and w.dtype in (x.dtype, torch.float32) and w.numel() == HEAD and w.is_contiguous()
+            and norm.norm_before_gate and norm.activation in ("silu", "swish", "sigmoid")
+            and norm.group_size in (None, HEAD)
+            and x.shape == z.shape and x.dim() in (2, 3) and x.shape[0] > 0 and x.shape[-1] % HEAD == 0
+            and (x.dim() == 2 or x.shape[-1] == HEAD)):
+        return None
+    t = x.shape[0]
+    n = x[0].numel()  # HV V
+    # Both as [T, HV V] with unit inner strides; the token strides are passed to the kernel.
+    if x.dim() == 3 and x.stride(2) == 1 and x.stride(1) == HEAD:
+        x2 = x.as_strided((t, n), (x.stride(0), 1))
+    elif x.dim() == 2 and x.stride(1) == 1:
+        x2 = x
+    else:
+        return None
+    if z.dim() == 3 and z.stride(2) == 1 and z.stride(1) == HEAD:
+        z2 = z.as_strided((t, n), (z.stride(0), 1))
+    elif z.dim() == 2 and z.stride(1) == 1:
+        z2 = z
+    else:
+        return None
+    y = torch.empty(x.shape, dtype=x.dtype, device=x.device)
+    opts = ("-cl-intel-256-GRF-per-thread" + (" -DBF16" if x.dtype == torch.bfloat16 else "")
+            + (" -DW_F32" if w.dtype == torch.float32 else "")
+            + (" -DGATE_SIGMOID" if norm.activation == "sigmoid" else ""))
+    ocl.launch(ocl.kernel("gdn.cl", "gdn_norm_gate", opts), [n // HEAD * 16, t], [16, 1],
+               [x2, x2.stride(0), z2, z2.stride(0), w, y, n, float(norm.eps)])
+    return y

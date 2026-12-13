@@ -1820,12 +1820,15 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   t/s, edits 24.9/24.7 -> 27.3/26.9 t/s); with the experts on the SSD, it was within the noise of the SSD's waits. A
   Triton launch costs the host several times an OpenCL C one (Intel's launcher
   plus Triton's Python). Measure the step without its waits (`AGX_EXPERT_LOG_STEPS`) before and after; a GPU-only
-  microbenchmark says nothing about it.
+  microbenchmark says nothing about it. Only Triton's launches matter much: removing 84 PyTorch launches per step (a
+  `torch.zeros` and two copies in each Gated DeltaNet layer) and replacing 28 Triton launches plus 28 copies with an
+  OpenCL C gated RMSNorm were both within the noise.
 - **An OpenCL C `hc_combine_norm` crashed the engine, cause unknown** (2026-12-13, batched command lists): with the
   fused hyper-connection projections, it gave a gather assertion or a segfault in `urEnqueueKernelLaunch` in 2 of 2
-  benchmarks, although it was exact in every call; alone, the fused projections alone, or with a host wait every 256
-  launches, no crash in one benchmark each. Run a full benchmark, not only single requests, after changing which
-  kernels a step launches.
+  benchmarks on a busy, hot laptop, although it was exact in every call; alone, the fused projections alone, or with a
+  host wait every 256 launches, no crash in one benchmark each. The same code ran 3 of 3 benchmarks without a crash on
+  the idle laptop (1-3 % faster): the crash depends on timing. Run full benchmarks, also under load, after changing
+  which kernels a step launches.
 - **`SYCL_CACHE_PERSISTENT=1`** (with `SYCL_CACHE_DIR` in the cache volume) saves the compilation of PyTorch's SYCL
   kernels on the first request after each start: Qwen4-35B-A3B 124.6 -> 11.6 s for 100 tokens (~1.1 GB on disk).
 - **Cooling and other programs move a thin laptop's results more than kernels do** (ThinkPad L14 Gen 5, 2026-12-13):

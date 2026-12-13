@@ -7,6 +7,7 @@ Run in the vllm-intel image with the GPU: python test_gdn.py [--quick] [--f32-st
 import importlib
 import sys
 import time
+from types import SimpleNamespace
 
 import torch
 
@@ -175,6 +176,32 @@ def check_spec(dtype):
     print("speculative decoding: outputs and states identical to the plain kernel", flush=True)
 
 
+def check_norm_gate(dtype):
+    """gdn_norm_gate (xpu_gdn.norm_gate) against FLA's Triton kernel, with z as a strided view as in the model."""
+    rmsnorm_fn = importlib.import_module("vllm.third_party.flash_linear_attention.ops.layernorm_guard").rmsnorm_fn
+    xpu_gdn.NORM_GATE = True  # off by default (VLLM_XPU_OCL_GDN_NORM)
+    hv, v = 32, xpu_gdn.HEAD
+    # SiLU (Qwen3.5/3.6) and sigmoid (Qwen4) gates; an FP32 weight too
+    cases = [("silu", dtype, 1), ("silu", dtype, 3), ("silu", dtype, 40), ("sigmoid", dtype, 3),
+             ("sigmoid", torch.float32, 3)]
+    for act, wdt, t in cases:
+        w = (1 + 0.1 * torch.randn(v, device="xpu")).to(wdt)
+        norm = SimpleNamespace(weight=w, eps=1e-6, norm_before_gate=True, activation=act, group_size=None)
+        x = torch.randn(t, hv, v, device="xpu").to(dtype)
+        qkvz = torch.randn(t, 3 * hv * v, device="xpu").to(dtype)  # z: the last third of in_proj's output
+        z = qkvz[:, 2 * hv * v :].reshape(t, hv, v)
+        y = xpu_gdn.norm_gate(norm, x, z)
+        assert y is not None
+        assert y.shape == x.shape
+        ref = rmsnorm_fn(x, w, None, z=z, eps=norm.eps, group_size=None, norm_before_gate=True, activation=act)
+        diff = (y.float() - ref.float()).abs()
+        ulp = diff / ref.float().abs().clamp_min(1e-30)
+        same = (y == ref).float().mean().item()
+        assert ulp.max().item() < 2 ** -6, (t, ulp.max().item())
+        print(f"norm_gate {dtype} {act}, weight {wdt}, T={t}: {same * 100:.2f} % identical to FLA's, "
+              f"max rel diff {ulp.max().item():.2g}")
+
+
 def bench(f, n=10):
     """The best of 3 mean times of f() in seconds."""
     f()
@@ -236,6 +263,8 @@ def main():
     check_continuation(dtype)
     check_conv_decode(dtype)
     check_spec(dtype)
+    for io in (torch.float16, torch.bfloat16):
+        check_norm_gate(io)
     timing(dtype)
 
 
