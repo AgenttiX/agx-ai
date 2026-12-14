@@ -1,7 +1,5 @@
 # TODO
 
-- Pin the digest of `vllm-gfx906-base:v0.33.0` in `ARG BASE_IMAGE` of the Dockerfile once
-  `../.github/workflows/deploy-docker-vllm-radeon-vii.yml` has published it (the run's summary shows it).
 - Exllama's path for more than 50 tokens (prompt chunks) of the int4 GPTQ models multiplies the dequantized weights with
   `hipblasHgemm`, which sums in fp16 (relative error 1.3e-2 instead of 1e-3 in a test of 8-bit weights, README.md
   "vLLM v0.33.0"). Measure the quality of Qwen3.8 and Gemma 4 with fp32 sums there (e.g. the dequantization of the

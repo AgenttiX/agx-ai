@@ -19,7 +19,8 @@
 # Built by ../.github/workflows/deploy-docker-vllm-radeon-vii.yml, which overwrites the tag when it rebuilds the same
 # version: pin its digest here once it has been published (the summary of the workflow run shows it, as
 # `:v0.33.0@sha256:...`). The workflow passes the digest of the base image that it has just rebuilt in the same run.
-ARG BASE_IMAGE=ghcr.io/agenttix/agx-ai/vllm-gfx906-base:v0.33.0
+# This digest is that of run 49048896366 (2026-12-13), from which the published v0.33 images were built.
+ARG BASE_IMAGE=ghcr.io/agenttix/agx-ai/vllm-gfx906-base:v0.33.0@sha256:24d9bf7aae44240cf3117fa41bcbc96871e2afd769da099796df45ffa845bdfb
 
 # py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.
 # It is a static binary that reads the memory of the Python process from the outside, so the Python version of this
