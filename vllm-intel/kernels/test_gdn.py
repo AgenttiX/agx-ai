@@ -176,6 +176,41 @@ def check_spec(dtype):
     print("speculative decoding: outputs and states identical to the plain kernel", flush=True)
 
 
+def check_conv_spec(dtype):
+    """The fused conv1d update with drafted tokens (-DCONV -DSPEC) against Triton's and the plain spec kernel.
+
+    vLLM's causal_conv1d_update with num_accepted_tokens, then gdn.cl -DSPEC on its output.
+    """
+    from vllm.model_executor.layers.mamba.ops.causal_conv1d import causal_conv1d_update  # noqa: PLC0415
+
+    torch.manual_seed(4)
+    lines = 8
+    lens, order, acc = [3, 2, 3, 3], [[5, 4, 3], [1, 2, 6], [0, 0, 0], [7, 0, 0]], [2, 3, 1, 1]
+    x_in, a, b, A_log, dt_bias, state, cu = make(lens, dtype, lines)
+    w = (torch.randn(DIM, 4, device="xpu") * 0.5).to(IO)
+    # The conv state with MTP 2: [lines, dim, 3 + 2]
+    cs = (torch.randn(lines, 5, DIM + 64, device="xpu")).to(IO)[:, :, :DIM].transpose(1, 2)
+    idx = torch.tensor(order, dtype=torch.int32, device="xpu")
+    num_acc = torch.tensor(acc, dtype=torch.int32, device="xpu")
+    cs_ref = cs.clone()
+    x = causal_conv1d_update(x_in.clone(), cs_ref, w, None, "silu", conv_state_indices=idx[:, 0],
+                             num_accepted_tokens=num_acc, query_start_loc=cu, max_query_len=3, validate_data=False)
+    n = len(lens)
+    st_ref = torch.empty_strided(state.shape, state.stride(), dtype=state.dtype, device=state.device).copy_(state)
+    o_ref = torch.empty(x.shape[0], HV, V, device="xpu", dtype=IO)
+    xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o_ref, st_ref, cu, idx, None, H, K**-0.5, n, num_accepted=num_acc)
+    st = torch.empty_strided(state.shape, state.stride(), dtype=state.dtype, device=state.device).copy_(state)
+    o = torch.empty(x.shape[0], HV, V, device="xpu", dtype=IO)
+    xpu_gdn.recurrence(x_in, a, b, A_log, dt_bias, o, st, cu, idx, None, H, K**-0.5, n, (w, None, cs),
+                       num_accepted=num_acc)
+    e1, e2, e3 = rel(o, o_ref.float()), rel(st, st_ref.float()), (cs.float() - cs_ref.float()).abs().max().item()
+    print(f"fused conv speculative: o rel diff {e1:.2e}, state rel diff {e2:.2e}, conv state max diff {e3:.1e}",
+          flush=True)
+    assert e1 < TOL, e1
+    assert e2 < TOL, e2
+    assert e3 == 0, e3
+
+
 def check_norm_gate(dtype):
     """gdn_norm_gate (xpu_gdn.norm_gate) against FLA's Triton kernel, with z as a strided view as in the model."""
     rmsnorm_fn = importlib.import_module("vllm.third_party.flash_linear_attention.ops.layernorm_guard").rmsnorm_fn
@@ -232,6 +267,10 @@ def timing(dtype):
     dt = bench(lambda: xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o, state, cu, idx2, None, H, K**-0.5, 1,
                                           num_accepted=acc), 20)
     print(f"timing T=3, speculative: {dt * 1e3:.3f} ms per layer", flush=True)
+    cs5 = torch.randn(8, DIM, 5, device="xpu").to(IO)
+    dt = bench(lambda: xpu_gdn.recurrence(x, a, b, A_log, dt_bias, o, state, cu, idx2, None, H, K**-0.5, 1,
+                                          (w, None, cs5), num_accepted=acc), 20)
+    print(f"timing T=3, speculative with the fused conv1d: {dt * 1e3:.3f} ms per layer", flush=True)
     for lens in ([1], [512], [1516], [2048]):
         x, a, b, A_log, dt_bias, state, cu = make(lens, dtype)
         idx = torch.tensor([1], dtype=torch.int32, device="xpu")
@@ -263,6 +302,7 @@ def main():
     check_continuation(dtype)
     check_conv_decode(dtype)
     check_spec(dtype)
+    check_conv_spec(dtype)
     for io in (torch.float16, torch.bfloat16):
         check_norm_gate(io)
     timing(dtype)

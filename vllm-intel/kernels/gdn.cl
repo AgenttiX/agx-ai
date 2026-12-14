@@ -22,7 +22,7 @@
 // loading the next token's q, k, v before computing the current one (software pipelining) was slower (register
 // pressure: the kernel spilled); 8 partial sums of the dot products instead of 4: ~5 % faster.
 //
-// With -DCONV (decoding: one token per sequence), the causal conv1d update (+ SiLU) is fused too: x is then the
+// With -DCONV (decoding: one token per sequence, or with -DSPEC up to MAXT), the causal conv1d update (+ SiLU) is fused too: x is then the
 // input of the conv1d, and a work-group of HV / H x V lanes owns one key head (its q and k channels and the v channels
 // of its value heads), so that it can read and update their conv states without racing other work-groups. The
 // conv outputs are shared through local memory. This saves vLLM's Triton conv kernel, one launch per layer and step
@@ -81,6 +81,12 @@ typedef half io_t;
 #endif
 
 #define BC(x, l) sub_group_broadcast((x), (l))
+#ifdef CONV
+#ifndef MAXT
+#define MAXT 1  // the most tokens per sequence (1 when decoding; 1 + the drafted tokens with -DSPEC)
+#endif
+#define XS (2 * K + WGC)  // conv outputs per token in local memory
+#endif
 
 // x: [T, 2 H K + HV V] io_t (token stride sx), a, b: [T, HV] io_t (token strides sa, sb), A_log, dt_bias: [HV] fp32,
 // o: [T, HV, V] io_t, state: [lines, HV, V, K] (line stride sline), cu: [N + 1] int32, state_idx: [N] int32 (stride sidx), has_init: [N]
@@ -138,23 +144,37 @@ __kernel void gdn_rec(const __global io_t* restrict x, int sx, const __global io
   float c = 1.0f;
 
 #ifdef CONV
-  // The conv1d update of the work-group's channels (one token per sequence: bos + 1 == eos): q and k of key head hk
-  // (2 K channels), then v of its value heads (the work-group's V HV / H columns), in this order in xs.
-  __local float xs[2 * K + WGC];
-  if (bos < eos) {
-    const int vh0 = 2 * H * K + hk * WGC;  // first v channel of the key head
-    for (int i = get_local_id(0); i < 2 * K + WGC; i += WGC) {
-      const int ch = i < K ? hk * K + i : i < 2 * K ? H * K + hk * K + i - K : vh0 + i - 2 * K;
-      __global io_t* cs = conv_state + (size_t)line * cs_line + (size_t)ch * cs_dim;
-      const float4 w = LOADF4(conv_w + (size_t)ch * 4);
-      const io_t s0 = cs[0], s1 = cs[cs_tap], s2 = cs[2 * cs_tap];
-      const io_t xn = x[(size_t)bos * sx + ch];
+  // The conv1d update of the work-group's channels: q and k of key head hk (2 K channels), then v of its value heads
+  // (the work-group's V HV / H columns), in this order in xs, one row of XS per token (up to MAXT tokens). The conv
+  // state of a channel holds the last inputs: [s0, s1, s2] when decoding, and with -DSPEC (vLLM's causal_conv1d_update
+  // with num_accepted_tokens) the window of token t starts at num_acc[n] - 1 (the last accepted token of the previous
+  // step), in the sequence's line state_idx[n, 0], and the new state is that window's inputs shifted by one and
+  // followed by the step's inputs: [s1, s2, x_0, x_1, ...].
+  __local float xs[MAXT * XS];
+#ifdef SPEC
+  const int cline = state_idx[n * sidx];
+  const int coff = max(num_acc[n] - 1, 0);
+#else
+  const int cline = line;
+  const int coff = 0;
+#endif
+  const int vh0 = 2 * H * K + hk * WGC;  // first v channel of the key head
+  for (int i = get_local_id(0); bos < eos && i < XS; i += WGC) {
+    const int ch = i < K ? hk * K + i : i < 2 * K ? H * K + hk * K + i - K : vh0 + i - 2 * K;
+    __global io_t* cs = conv_state + (size_t)cline * cs_line + (size_t)ch * cs_dim;
+    const float4 w = LOADF4(conv_w + (size_t)ch * 4);
+    io_t s0 = cs[coff * cs_tap], s1 = cs[(coff + 1) * cs_tap], s2 = cs[(coff + 2) * cs_tap];
+    cs[0] = s1;
+    cs[cs_tap] = s2;
+    for (int t = bos; t < eos; ++t) {
+      const io_t xn = x[(size_t)t * sx + ch];
       float y = w.x * TOF(s0) + w.y * TOF(s1) + w.z * TOF(s2) + w.w * TOF(xn);
       if (conv_b) y += TOF(conv_b[ch]);
-      xs[i] = y / (1.0f + exp(-y));  // SiLU
-      cs[0] = s1;
-      cs[cs_tap] = s2;
-      cs[2 * cs_tap] = xn;
+      xs[(t - bos) * XS + i] = y / (1.0f + exp(-y));  // SiLU
+      cs[(2 + t - bos) * cs_tap] = xn;
+      s0 = s1;
+      s1 = s2;
+      s2 = xn;
     }
   }
   barrier(CLK_LOCAL_MEM_FENCE);
@@ -166,12 +186,13 @@ __kernel void gdn_rec(const __global io_t* restrict x, int sx, const __global io
     float q[KPL], k[KPL];
 #ifdef CONV
     // q and k of the key head, then v of its value heads, from the conv outputs in local memory
+    const __local float* xr = xs + (t - bos) * XS;
 #pragma unroll
     for (int j = 0; j < KPL; ++j) {
-      q[j] = xs[lane * KPL + j];
-      k[j] = xs[K + lane * KPL + j];
+      q[j] = xr[lane * KPL + j];
+      k[j] = xr[K + lane * KPL + j];
     }
-    const float v = xs[2 * K + get_local_id(0)];
+    const float v = xr[2 * K + get_local_id(0)];
     const float av = TOF(a[(size_t)t * sa + hv]), bv = TOF(b[(size_t)t * sb + hv]);
 #else
     {
