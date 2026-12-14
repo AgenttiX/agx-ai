@@ -11,4 +11,6 @@
 - Phai-A1 (`config-phai-a1-35b-1m-262k.yaml`) was not tested on v0.33.0: its checkpoint
   (`/models/Phai-A1-35B-1M-W4A16-mtp`, built in ../vllm-rtx3090) is no longer on agx-z2e. Its int8 dense layers (groups
   of 128) now go through `gemv8_kernel` in decode (16-45 us per layer in the microbenchmark, exllama 25-74 us): measure
-  its decode and quality against the v0.30.0 numbers when it is rebuilt.
+  its decode and quality against the v0.30.0 numbers when it is rebuilt. The GEMV needs N % 64 == 0 (and K % 32 == 0):
+  an int8 layer of another width, e.g. an lm_head whose vocabulary is not a multiple of 64, falls back to dequantizing
+  the whole matrix at every step, so check the shapes.

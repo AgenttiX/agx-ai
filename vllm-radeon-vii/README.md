@@ -173,7 +173,7 @@ token count) and `VLLM_GFX906_GEMV4`:
 - `dequant8_kernel` for more tokens: the FP16 matrix in one pass (3 PyTorch kernels before), bit-identical to the
   PyTorch dequantization, then `torch.matmul` as before.
 
-Relative error against FP64 2.6-5.4e-4 for 1-64 tokens, also with activation channels at 1000 (exllama's 8-bit kernel:
+Relative error against FP64 2.6-5.4e-4 for 1-64 tokens (also with `VLLM_GFX906_GEMV4=0`, the PyTorch path), also with activation channels at 1000 (exllama's 8-bit kernel:
 NaN). Time per call in HIP graphs over 40 distinct matrices ([`test_gemv8.py`](test_gemv8.py); the torch column is the
 path before):
 
@@ -186,8 +186,8 @@ path before):
 | 9728 x 2560, 32 | 36 / 55 / 1939 us | 43 / 74 / 1939 us | 1294 / 1940 us |
 
 End to end on the rebuilt image against the v0.33 image, one quick run each back to back with the Qwen4 services
-stopped: the int8 Qwen3-Embedding-4B gave the same embeddings for texts of 1-5 tokens (the GEMV; cosine similarity
-0.999999-1.000000 to the old path) and 2024 t/s for texts of 500 tokens on both (100 MiB less at the peak, 7279 vs
+stopped: the int8 Qwen3-Embedding-4B gave the same embeddings for 8 short texts, 6 of them of 2-5 tokens (the GEMV) and 2
+of 6-7 tokens (cosine similarity 0.999999-1.000000 to the old path) and 2024 t/s for texts of 500 tokens on both (100 MiB less at the peak, 7279 vs
 7379 MiB); Gemma 4 chatted at 167.4 vs 169.4 t/s (acceptance 58.8 vs 58.5 %) and Qwen3.8 at 42.8 vs 42.7 t/s with the
 same peak VRAM (their int4 layers use the same files, unchanged). No model on agx-z2e decodes through int8 layers now:
 Phai-A1's speed with the kernels is untested, as its checkpoint is no longer here (TODO.md).
