@@ -268,7 +268,8 @@ class ExpertCache {
       expert_bytes_ = expert_bytes;
       const char* v = std::getenv("FRAME_QWEN4_EXPERT_CACHE_MB");
       const int64_t mb = v ? std::atoll(v) : 4096;
-      num_slots_ = std::max<int64_t>(mb * 1000000 / expert_bytes, 512);
+      // at least this call's, the last call's and the next layer's prefetched experts of a prompt (~225 each)
+      num_slots_ = std::max<int64_t>(mb * 1000000 / expert_bytes, 768);
       // Anonymous memory, touched only when a slot is first used (KleidiAI's weights need no more than 64-byte
       // alignment; O_DIRECT needs 4096)
       buffer_ = static_cast<uint8_t*>(mmap(nullptr, size_t(num_slots_ * expert_bytes), PROT_READ | PROT_WRITE,
@@ -943,10 +944,10 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
   if (prefetch.numel()) {
     const at::Tensor u = std::get<0>(at::_unique(prefetch.reshape({-1}).to(at::kLong)));
     std::vector<int64_t> next(u.data_ptr<int64_t>(), u.data_ptr<int64_t>() + u.numel());
-    // with the trace, prompts read ahead only with FRAME_QWEN4_PROMPT_PREFETCH=1 (moe.py's default)
+    // with the trace, prompts read ahead only with FRAME_QWEN4_PROMPT_PREFETCH set (moe.py)
     static const bool prompt_prefetch = [] {
       const char* e = std::getenv("FRAME_QWEN4_PROMPT_PREFETCH");
-      return !e || std::string(e) == "1";
+      return e && std::string(e) != "0";
     }();
     if (!tracing || prompt_prefetch) cache.prefetch(layer + 1, next);
     if (tracing) predicted[layer + 1] = std::move(next);

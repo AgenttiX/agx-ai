@@ -9,8 +9,8 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
   `convert_qwen4.py`, one per layer) with `O_DIRECT` on a pool of 16 I/O threads (`FRAME_QWEN4_IO_THREADS`), on the
   CPUs that vLLM's `VLLM_CPU_OMP_THREADS_BIND` leaves free (0-2; `FRAME_QWEN4_IO_CPUS`). The cached
   experts are computed while the others are read; then the next layer's likely experts (`prefetch`, from the next
-  layer's router applied to this layer's input) start being read, for prompts too since 2026-12-14
-  (`FRAME_QWEN4_PROMPT_PREFETCH=0`: not for prompts). `FRAME_QWEN4_MOE_TRACE=FILE` writes a JSON line per prompt
+  layer's router applied to this layer's input) start being read (for prompts only with `FRAME_QWEN4_PROMPT_PREFETCH=router`, or `all` for all of the next layer's
+  experts: neither paid, 2026-12-14). `FRAME_QWEN4_MOE_TRACE=FILE` writes a JSON line per prompt
   call (experts, reads, waits, products, rows per expert, the prediction's hits). The products are KleidiAI's int4 x int8 kernels,
   called directly: for up to 8 rows per expert (decoding) its GEMV micro-kernel on 32-column blocks of all experts,
   which the threads take from a shared counter, with each token's activations quantized once; for more rows

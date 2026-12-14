@@ -63,7 +63,7 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    would need the layers compiled inside the op for decoding (e.g. `torch.compile` per layer, compiled when the server
    starts) or separate graphs for prompts and decoding. **A GPU share of the experts** is possible without a second
    copy (the expert cache in a `memfd` shared with Turnip through `/dev/udmabuf`, tested on 2026-12-07) but needs those
-   pipelined chunks. The reads of the layer before now come ahead (2026-12-14: +2.7 % with a code context, item 6). BF16 matrix instructions in `gdn_prefill`: at most ~4 %, with
+   pipelined chunks. Reading the next layer's experts ahead did not pay with a code context either (2026-12-14, item 6). BF16 matrix instructions in `gdn_prefill`: at most ~4 %, with
    the recurrent state's precision to check.
 4. **Decoding** (chat 9.4 t/s, edits 14.0 t/s at the unit's settings, 2026-12-13; whole-layer C++ ops,
    [README](README.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)):
@@ -95,16 +95,18 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
 6. **A GPU share of the prompts' experts** (measured on 2026-12-14,
    [README](README.md#qwen4-35b-a3b-the-prompts-expert-reads-and-the-experts-gemms-on-the-gpu-2026-12-14)): with a
    16k-token code context, a layer of a 1152-token chunk uses ~225 experts (median 20 rows each), all read from the SSD
-   (~100 ms of SSD time; the 5 GB cache hits 0 % in prompts); the CPU's GEMMs take 68 ms of its 92 ms of products. The
-   prompts now read the next layer's experts ahead (89 % predicted), so they are in the cache when the layer starts.
-   The GPU's GEMM shader with 64- and 32-row tiles would take ~25 ms per layer for them (a lower bound: X shared),
-   unaffected by the SSD's reads: the stage ~95 -> ~50 ms, up to ~15 % faster prompts and ~70 % less CPU work in the
-   experts. To build: the expert cache in Vulkan memory (5 GB > the 128 MiB `maxStorageBufferRange`: per-expert
-   addresses with `VK_KHR_buffer_device_address`, or a descriptor per 128 MiB), a grouped GEMM shader (per workgroup an
-   expert, its weight address and its rows of the gathered, quantized activations), the SiLU and requantization
-   between gate/up and down on the CPU (~5 ms) or in a shader, and the CPU's work on the next layer meanwhile.
-   Also: a cache policy for prompts that keeps part of the cache (any fixed set of ~70 experts per layer would hit
-   ~30 % instead of 0 %) and the decoding's working set.
+   (~100 ms of SSD time; the 5 GB cache hits 0 % in prompts); the CPU's GEMMs take 68 ms of its 92 ms of products,
+   which overlap the reads. The GPU's GEMM shader with 64- and 32-row tiles would take ~25 ms per layer (a lower bound:
+   X shared), unaffected by the SSD's reads, but the stage would then wait for the reads: ~70 % less CPU work in the
+   experts, little speed. Reading the next layer's experts ahead did not pay (`FRAME_QWEN4_PROMPT_PREFETCH=router`:
+   93.3 vs 94.6 t/s, `all`: 91.2). For speed, combine it with fewer reads per token: **chunks of 2304 tokens** (each
+   expert read once per chunk: ~half the reads per token; measure the memory of the larger chunk in the 14 GiB
+   container) and **a cache policy for prompts** that keeps a fixed part of the cache (~70 experts per layer: ~30 % of
+   the reads instead of 0 %, and the decoding's working set survives prompts). To build: the expert cache in Vulkan
+   memory (5 GB > the 128 MiB `maxStorageBufferRange`: per-expert addresses with `VK_KHR_buffer_device_address`, or a
+   descriptor per 128 MiB), a grouped GEMM shader (per workgroup an expert, its weight address and its rows of the
+   gathered, quantized activations), the SiLU and requantization between gate/up and down on the CPU (~5 ms) or in a
+   shader. First: the cache policy and 2304-token chunks on the CPU alone, with the trace.
 5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured again on 2026-12-12:
    chat +2-4 %, code context +7 %, measured with skip 0.15 and a 4.3 GB cache by mistake; edits 13.5 t/s at the
    unit's settings;

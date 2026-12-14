@@ -27,9 +27,10 @@ GROUP = 32
 PREFETCH_K = int(os.environ.get("FRAME_QWEN4_PREFETCH_K", "8"))
 # FRAME_QWEN4_MOE_TRACE: qwen4_ops.cpp writes a line per prompt layer (its reads, waits and products) to this file
 TRACE = bool(os.environ.get("FRAME_QWEN4_MOE_TRACE"))
-# Prompts read the next layer's predicted experts ahead too (2026-12-14: 16k-token code context +2.7 %, the prompt test
-# the same; FRAME_QWEN4_PROMPT_PREFETCH=0: off)
-PROMPT_PREFETCH = os.environ.get("FRAME_QWEN4_PROMPT_PREFETCH", "1") == "1"
+# Prompts read the next layer's experts ahead too (FRAME_QWEN4_PROMPT_PREFETCH): "router" those of its router on this
+# layer's input (89 % of them, precision 95 % with code, but the router's cost ate the gain, 2026-12-14), "all" all of
+# them for chunks of at least 512 tokens (which use ~225 of 256 with code), "0" off
+PROMPT_PREFETCH: str = os.environ.get("FRAME_QWEN4_PROMPT_PREFETCH", "0")
 # The experts in a cache of whole experts in memory of this size (qwen4_ops.cpp's ExpertCache), read with O_DIRECT;
 # 0: memory-mapped through the page cache
 EXPERT_CACHE_MB = int(os.environ.get("FRAME_QWEN4_EXPERT_CACHE_MB", "4096"))
@@ -148,7 +149,9 @@ class Qwen4ExpCPUSparseMoeBlock(nn.Module):
         predicted = torch.empty(0, dtype=torch.long)
         if PREFETCH_K and HAS_OPS and nxt is not None and nxt.experts is not None and x.shape[0] <= 8:
             predicted = torch.topk(torch.ops.frame_qwen4.gemv_bf16(x, nxt.gate.weight), PREFETCH_K, dim=-1).indices
-        elif (TRACE or PROMPT_PREFETCH) and nxt is not None and nxt.experts is not None:
+        elif PROMPT_PREFETCH == "all" and nxt is not None and nxt.experts is not None and x.shape[0] >= 512:
+            predicted = torch.arange(nxt.gate.weight.shape[0])
+        elif (TRACE or PROMPT_PREFETCH == "router") and nxt is not None and nxt.experts is not None:
             # prompts: the next layer's router on this layer's input (BF16) names ~89 % of the experts that it reads,
             # with a precision of ~95 % (code, 2026-12-14); read ahead (PROMPT_PREFETCH) or only recorded in the trace
             predicted = torch.topk(torch.nn.functional.linear(x.to(nxt.gate.weight.dtype), nxt.gate.weight), self.top_k,

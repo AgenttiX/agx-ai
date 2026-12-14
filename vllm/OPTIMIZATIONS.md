@@ -717,8 +717,9 @@ What has given the largest gains, roughly in order:
   1152-token chunk, a code context ~225 (2.4 times the reads). An LRU cache of whole experts smaller than one chunk's
   experts of all layers (5 GB: 2787 of 40 x 90-225) hits 0 % in prompts. Reading the next layer's experts ahead with
   its router on this layer's input (89 % of them at 95 % precision with code) cut the waits per layer from 13 to
-  0.6 ms with the products barely slower (92.0 -> 92.7 ms): +2.7 % with code, +0 % with the repeated paragraph, on
-  which it had been rejected before.
+  0.6 ms with the products barely slower (92.0 -> 92.7 ms), but the router for 1152 rows cost as much: 93.3 vs
+  94.6 t/s (all of the next layer's experts: 91.2). Compare against the configuration as shipped: with a trace that
+  computed the router in both arms, it looked +2.7 %.
 - **Embedding model in RAM** (rtx-a4000): `offload-backend: prefetch`, `offload-group-size: 1`,
   `offload-num-in-group: 1`, `offload-prefetch-step: 2` (step 1/2/3: 5895/7153/7560 t/s).
 
