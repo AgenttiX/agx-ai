@@ -134,6 +134,14 @@ What has given the largest gains, roughly in order:
   unchanged below: on a laptop the CPU threads' extra work takes from the power budget that the CPU experts share.
   A CPU kernel of this kind must flush denormals (3 times slower without) and keep the scores per token for all heads
   of a KV head (one vectorized exp2, values accumulated four tokens at a time).
+  Its profile (2026-12-14, `VLLM_QSA_CPU_PROFILE`, per layer at 6.4k / 32k / 100k tokens): the scores 0.04 / 0.15 /
+  0.45 ms (RAM-bound, ~14 GB/s), the top-k 0.045 / 0.081 / 0.148 ms, the attention over the 2048 selected tokens
+  ~0.37 ms at every depth (bound by the execution ports, not the RAM: the FP32 FMAs are under half of its vector uops,
+  the FP8 decode most of the rest; hyperthreads gain nothing). The top-k's scan of the histograms now starts at the
+  highest score's bin instead of walking ~1000 empty bins of 16 per-thread histograms, and one vectorized pass
+  collects the blocks above the threshold's bin and the candidates in it instead of two scalar passes: 0.026 / 0.036 /
+  0.047 ms. The FP8 decode with an arithmetic shift (3 integer operations instead of 5): attention -2-6 %. Both
+  bit-identical; ~1.2 ms per token at 100k tokens.
   The indexer's prefill scores (2026-12-07): on Pascal, Triton's kernel (FMA loops, 8-row tiles that read every key
   again from RAM) took 1.6 s of a 2048-token chunk at 30k tokens and ~5 s at 98k; a CUDA-core kernel over the keys
   copied to the GPU once (`qsa_idx_logits`, 64 x 64 FP32 tiles) is 7.8 times as fast, the same scores.
