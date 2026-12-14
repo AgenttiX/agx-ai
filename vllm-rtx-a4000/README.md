@@ -26,29 +26,32 @@ The profile `llm` starts stock vLLM with `LLM_CONFIG`, the profile `hyperqwen` H
 |---|---|---|---|---|---|---|
 | 1 | 0+1 | Qwen3.8-27B, TP 2, MTP | - (with 8: CPU) | 229376 | 55 t/s | 56-61 s (1 + 8) |
 | 2 | 0+1 | Gemma 4 26B-A4B QAT, TP 2, MTP | - (with 8: CPU) | 262144 | 198 t/s | 8-11 s without thinking (2 + 8) |
-| 3 | 0+1 | Qwen3.8-27B, HyperQwen, TP 2, DFlash2, images and videos (vision tower on the CPU) | Qwen3-Embedding-4B, TP 2, layers in RAM | 262144 | 104 t/s | 42-50 s, 26-29 s without thinking |
+| 3 | 0+1 | Qwen3.8-27B, HyperQwen, TP 2, DFlash2, images and videos (vision tower on the CPU) | Qwen3-Embedding-4B, TP 2, layers in RAM | 262136 | 104 t/s | 42-50 s, 26-29 s without thinking |
 | 3a | 0+1 | Qwen3.8-27B, TP 2, MTP | Qwen3-Embedding-0.6B, TP 2 | 196608 | 53 t/s | 61-70 s, 31-34 s without thinking |
-| 4 | 0+1 | Gemma 4 26B-A4B QAT, TP 2, MTP | Qwen3-Embedding-4B (FP8), TP 2 | 114688 | 195 t/s | 10-11 s without thinking |
+| 4 | 0+1 | Gemma 4 26B-A4B QAT, TP 2, MTP | Qwen3-Embedding-4B, TP 2, layers in RAM (FP8 until 2026-12-14) | 114688 | 195 t/s | 10-11 s without thinking |
 | 5 | 1 | Qwen3.8-27B (int4 embedding) | - (with 7: GPU 0) | 40960 | 27 t/s | 130-150 s, 53-55 s without thinking (5 + 7) |
 | 6 | 1 | Gemma 4 26B-A4B QAT (int4 embedding) | - (with 7: GPU 0) | 30720 | 125 t/s | 13-15 s without thinking (6 + 7) |
 | 7 | 0 | - | Qwen3-Embedding-4B | 8192 | - | 7000 t/s of embeddings |
 | 8 | CPU | - | Qwen3-Embedding-0.6B (16 threads) | 8192 | - | 1100 t/s of embeddings |
 
-PaperQA2 times: the three test questions below, with the default `PAPERQA_THINKING=low` unless noted. Gemma with
+The speeds and PaperQA2 times are from before 2026-12-14 (vLLM 0.31.0, HyperQwen `ce9615c`, no peer-to-peer copies
+between the GPUs); since then, vLLM 0.35.0, HyperQwen `5db33c8` and peer-to-peer copies were as fast or faster in every
+quick test, e.g. configuration 3 +12 % in chat and +15 % in prompt processing (see
+[the comparison](#vllm-v035-hyperqwen-5db33c8-and-peer-to-peer-2026-12-14)). PaperQA2 times: the three test questions below, with the default `PAPERQA_THINKING=low` unless noted. Gemma with
 thinking took 68-116 s per question and failed one of the three (see [PaperQA2](#paperqa2)). Configuration 3a is the
 stock-vLLM alternative to 3 (block 3a in `.env`, text only), and HyperQwen also runs without the embedding server
 (`COMPOSE_PROFILES=hyperqwen`), faster than 1. With `EMBEDDING_CONFIG=config-embedding-tp2-qwen.yaml`, configuration 3
 uses Qwen3-Embedding-0.6B on the GPUs instead (40-46 s per question; index of the 75 papers in 126 instead of 348 s).
 
 The YAML files for `vllm serve --config` are `config-*.yaml`; each one explains its settings. The compose file sets
-the environment shared by all of them (`NCCL_P2P_DISABLE`, `PYTORCH_CUDA_ALLOC_CONF`, the caches) and memory limits,
+the environment shared by all of them (`PYTORCH_CUDA_ALLOC_CONF`, the caches) and memory limits,
 and the settings of HyperQwen.
 
 ## Hardware
 
 | | |
 |---|---|
-| OS | Ubuntu 24.04.5 LTS (kernel 7.0.0-30-generic), NVIDIA driver 610.57.04 (CUDA 13.3) |
+| OS | Ubuntu 24.04.5 LTS (kernel 7.0.0-44-generic with `iommu=pt` since 2026-12-14), NVIDIA driver 620.70.10 |
 | CPU | AMD Ryzen Threadripper PRO 3975WX (32 cores, 64 threads, Zen 2: AVX2, no AVX-512 or BF16) |
 | Computer | Lenovo ThinkStation P620 (30E0003EMT) |
 | RAM | 192 GB DDR4-3200 registered ECC in 8 channels, one DIMM per channel: 4 x 32 GB Micron 36ASF4G72PZ-3G2R1 and 4 x 16 GB Micron 18ASF2G72PDZ-3G2E1, all dual-rank, running at 3200 MT/s (`dmidecode`) |
@@ -63,8 +66,12 @@ the containers have memory limits (40 GiB for the LLM, 24 GiB and 16 GiB for the
 ## Setup
 
 ```sh
-# Image: vLLM v0.31.0 with ../vllm/v0.34.patch (also built by ../.github/workflows/deploy-docker-vllm-v0.34.yml)
-docker build -t ghcr.io/agenttix/agx-ai/vllm:v0.34 ../vllm
+# Image: vLLM v0.35.0 with ../vllm/v0.35.patch and v0.35-offload.patch (also built by
+# ../.github/workflows/deploy-docker-vllm-v0.35.yml)
+docker pull ghcr.io/agenttix/agx-ai/vllm:v0.35
+# or locally, from the root of the repository (with BuildKit, for COPY --chmod):
+# docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.35 --build-arg VERSION=v0.35.0-x86_64 \
+#     --build-arg PYTHON=3.14 --build-arg CUDA=13-2 --build-arg PATCH="v0.35.patch v0.35-offload.patch" .
 # Checkpoints into the Hugging Face cache
 uvx --from 'huggingface_hub[hf_xet]' hf download cyankiwi/Qwen3.8-27B-AWQ-INT4
 uvx --from 'huggingface_hub[hf_xet]' hf download JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB --revision mtp-int8
@@ -73,14 +80,17 @@ uvx --from 'huggingface_hub[hf_xet]' hf download Qwen/Qwen3-Embedding-4B
 uvx --from 'huggingface_hub[hf_xet]' hf download Qwen/Qwen3-Embedding-0.6B
 # Gemma: the bit-exact QAT checkpoints (~10 min each on the CPU, ~30 GB of RAM), see ../vllm-radeon-vii/README.md
 docker run --rm --memory 40g -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
-    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:v0.34 --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct
+    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:v0.35 --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct
 docker run --rm --memory 40g -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
-    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:v0.34 \
+    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:v0.35 \
     --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct-embed16-head8 --embed-bits 16 --lm-head-bits 8
 # HyperQwen: the image with the vision tower on the CPU (also built by
 # ../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml), and its checkpoints into
 # ~/.cache/vllm-models/hyperqwen (~22 GB of downloads, ~6 min)
-docker build -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen:latest ../vllm-rtx3090-hyperqwen
+docker pull ghcr.io/agenttix/agx-ai/vllm-hyperqwen:5db33c8
+# or locally, from the root of the repository:
+# docker build -f vllm-rtx3090-hyperqwen/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen:5db33c8 \
+#     --build-arg HYPERQWEN=ghcr.io/syv-ai/hyperqwen@sha256:dce64983a0ad12edf2e4d2e5802328b0c15fffb62e6d5f439e477e44c32e7eb8 .
 docker compose run --rm hyperqwen-prepare
 # Select the configuration in .env, stop the llama.cpp server if it uses the same GPUs, and start
 docker compose -f ../llama-cpp-rtx-a4000/docker-compose.yml down
@@ -95,28 +105,50 @@ For a one-off configuration, the variables of `.env` can also be given on the co
 
 ## Images
 
-- The GPU configurations use `ghcr.io/agenttix/agx-ai/vllm:v0.34`: `vllm/vllm-openai:v0.31.0` (CUDA 13.0) with the
-  fixes of [`../vllm/v0.34.patch`](../vllm/v0.34.patch) and the pth-flash-attn kernel, see
+- The GPU configurations use `ghcr.io/agenttix/agx-ai/vllm:v0.35` (since 2026-12-14): `vllm/vllm-openai:v0.35.0`
+  (CUDA 13.2) with the fixes of [`../vllm/v0.35.patch`](../vllm/v0.35.patch) and
+  [`../vllm/v0.35-offload.patch`](../vllm/v0.35-offload.patch) and the pth-flash-attn kernel, see
   [`../vllm/README.md`](../vllm/README.md).
 - HyperQwen uses the image of [`../vllm-rtx3090-hyperqwen`](../vllm-rtx3090-hyperqwen/README.md)
-  (`ghcr.io/agenttix/agx-ai/vllm-hyperqwen:latest`): HyperQwen's image of its commit `ce9615c` (2026-10-22,
-  vLLM 0.31.0) with the vision tower on the CPU.
-- The CPU embedding server uses `vllm/vllm-openai-cpu:v0.31.0` unchanged.
+  (`ghcr.io/agenttix/agx-ai/vllm-hyperqwen:5db33c8`, since 2026-12-14): HyperQwen's image of its commit `5db33c8`
+  (2026-12-14, vLLM 0.34.0) with the vision tower on the CPU. Before: the tag `latest`, its commit `ce9615c`
+  (2026-10-22, vLLM 0.31.0).
+- The CPU embedding server uses `vllm/vllm-openai-cpu:v0.35.0` unchanged (v0.31.0 until 2026-12-14; the same
+  embeddings, identical to sentence-transformers').
 
-## Peer-to-peer copies between the GPUs are broken
+## Peer-to-peer copies between the GPUs (2026-12-14)
 
-`nvidia-smi topo -p2p r` reports peer-to-peer reads as OK and PyTorch's `can_device_access_peer(0, 1)` returns
-`True`, but a GPU-to-GPU copy of 64 MiB arrives with wrong data. Tensor parallelism therefore hung:
+**Before `iommu=pt`**, `nvidia-smi topo -p2p r` reported peer-to-peer reads as OK and PyTorch's
+`can_device_access_peer(0, 1)` returned `True`, but a GPU-to-GPU copy of 64 MiB arrived with wrong data. Tensor
+parallelism therefore hung: NCCL in its initialization (both workers at 100 % CPU for 10+ min), so `NCCL_P2P_DISABLE=1`
+made it communicate through host memory, and vLLM's custom all-reduce, which also uses peer-to-peer writes, after the
+warmup (both GPUs at 100 % utilization at idle power), so the TP configurations have `disable-custom-all-reduce: true`.
+This is typical of the AMD IOMMU translating the peer-to-peer DMA.
 
-- NCCL hung in its initialization (both workers at 100 % CPU for 10+ min after `vLLM is using nccl==2.30.7`).
-  `NCCL_P2P_DISABLE=1` makes NCCL communicate through host memory (in `docker-compose.yml`).
-- vLLM's custom all-reduce also uses peer-to-peer writes: with it, the engine hung after the warmup, both GPUs at
-  100 % utilization at idle power. `disable-custom-all-reduce: true` in the TP configurations.
+**Since 2026-12-14, the kernel has `iommu=pt`** (the IOMMU passes the DMA of the devices through untranslated), and
+peer-to-peer copies work:
 
-This is typical of the AMD IOMMU translating the peer-to-peer DMA. The kernel command line has neither `iommu=pt` nor
-`amd_iommu=off`; with `iommu=pt` (needs root and a reboot), peer-to-peer copies, NCCL P2P and the custom all-reduce
-would likely work and make tensor parallelism faster. Without them, Qwen3.8-27B generates 38 t/s with TP 2 (without
-MTP), while the weights alone would allow ~45 t/s.
+- Copies of 1, 64 and 512 MiB of random bytes in both directions arrive intact, at 26.1-26.3 GB/s (PCIe 4.0 x16).
+- NCCL connects the GPUs `via P2P/CUMEM`, and an all-reduce of random data gives bit-identical sums. Its time per
+  all-reduce (BF16, 2 GPUs, 50 in a CUDA graph, `torchrun` in the vLLM image):
+
+  | Size | Through host memory (`NCCL_P2P_DISABLE=1`) | Peer-to-peer |
+  |---|---|---|
+  | 10 KiB (one token of Qwen3.8-27B) | 20.5 µs | 18.2 µs |
+  | 80 KiB | 37.6 µs | 23.7 µs |
+  | 640 KiB | 120 µs | 72 µs |
+  | 20 MiB (a 2048-token prefill chunk) | 2858 µs | 1126 µs |
+  | 128 MiB | 16256 µs | 6936 µs |
+
+- `NCCL_P2P_DISABLE` is commented out in [`docker-compose.yml`](docker-compose.yml). The answers are bit-identical
+  to those through host memory (HyperQwen and the stock Qwen: mean KLD 0.0 in the retrieval test), prompt processing
+  is 10-25 % faster with tensor parallelism and generation 1-11 % (see
+  [below](#vllm-v035-hyperqwen-5db33c8-and-peer-to-peer-2026-12-14)). All servers use PyNCCL for the all-reduce
+  (FlashInfer's is not supported for 2 GPUs, the symmetric-memory one not on sm_86).
+- **The custom all-reduce works too** (no hang, the same answers): HyperQwen +4 % in chat, code context and edits,
+  Gemma 4 +5-11 %. It stays off for now ([`TODO.md`](TODO.md)): it costs 250-900 MiB per GPU, and on stock vLLM it
+  cannot share buffers of `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` over CUDA IPC
+  (`custom_all_reduce.cuh:166 'invalid argument'`), which the compose file sets for all services.
 
 ## Checkpoints
 
@@ -139,8 +171,12 @@ and Marlin padding (19.2 GB), too large here. EmbeddingGemma 2 is not supported 
 
 ## Memory
 
-- **2 GPUs, LLM alone** (1, 2): `gpu-memory-utilization: 0.95`. Qwen gets 4.46 GiB of KV cache per GPU (int8,
-  256682 tokens, for 229376 of context), Gemma 5.0 GiB (374k tokens, as only its 5 global layers have a full KV cache).
+- **2 GPUs, LLM alone** (1, 2): the KV cache is set explicitly since vLLM 0.35 (`kv-cache-memory-bytes`): Qwen
+  4.6 GB per GPU (int8, 245928 tokens, for 229376 of context), Gemma 3.9 GB (317928 tokens). With
+  `gpu-memory-utilization: 0.95` alone (until vLLM 0.31: Qwen 4.46 GiB, 256682 tokens; Gemma 5.0 GiB, 374k tokens),
+  vLLM 0.34 and 0.35 left ~1.5 GiB per GPU unused and too little KV cache for these contexts: Qwen's prefix cache now
+  keeps the recurrent states at block boundaries in the same pool, and Gemma's sliding-window layers take a share per
+  sequence (see [below](#vllm-v035-hyperqwen-5db33c8-and-peer-to-peer-2026-12-14)).
 - **2 GPUs, LLM and embedding model** (3, 3a, 4): both are split with tensor parallelism, as the LLM gets the same KV
   cache on both GPUs. Both KV caches are set explicitly (`kv-cache-memory-bytes`, HyperQwen's `KV_MEM`). vLLM still
   checks at startup that `gpu-memory-utilization` of the GPU memory is free, and the two servers start at the same
@@ -153,6 +189,8 @@ and Marlin padding (19.2 GB), too large here. EmbeddingGemma 2 is not supported 
   [below](#images-videos-and-qwen3-embedding-4b-2026-10-29)); 3a has 3.9 GB (int8, 209818 tokens) for 196608 tokens. Gemma's KV
   cache is compact, so configuration 4 uses the 4B model and gets 114688 tokens (121k in the KV cache). With 2.1 GB of
   KV cache (131072 tokens), the embedding server ran out of memory under load after both had started at the same time.
+  Since 2026-12-14, configuration 4 uses the 4B model with its layers in RAM too, as the FP8 one takes 4846 MiB per
+  GPU with vLLM 0.34 and 0.35 (see [below](#vllm-v035-hyperqwen-5db33c8-and-peer-to-peer-2026-12-14)).
 - **1 GPU** (5, 6): on GPU 1, which has no desktop session. As on the Radeon VII, the KV cache is set explicitly
   (profiling leaves only 0.16 GiB for Gemma), int8 per token and head, with Triton attention, smaller prefill chunks
   and fewer CUDA graphs. FlashAttention 2, vLLM's default on Ampere, supports no quantized KV cache.
@@ -351,7 +389,101 @@ Other findings:
   prefill chunk settings, MTP 3, FlashInfer and the clock limit of the RTX 3070 were slower or are not needed, and
   HyperQwen's `INT8_ACT` (prompt processing +23-63 % on the RTX 3090, but chat 136 -> 40 t/s, +4 % perplexity) and
   `DFLASH_TOKENS=15` (not with pth-flash-attn) do not fit a generation-bound use. The largest remaining one is
-  `iommu=pt` (see [Peer-to-peer copies](#peer-to-peer-copies-between-the-gpus-are-broken)), which needs root.
+  `iommu=pt` (see [Peer-to-peer copies](#peer-to-peer-copies-between-the-gpus-2026-12-14)), done on 2026-12-14.
+
+## vLLM v0.35, HyperQwen 5db33c8 and peer-to-peer (2026-12-14)
+
+Three changes at once, each measured on its own:
+
+- The stock configurations from the tag `v0.34` to `v0.35` of [`../vllm`](../vllm/README.md) (vLLM 0.35.0, CUDA 13.2).
+  The tag `v0.34` had carried vLLM 0.34.0 since 2026-11-29 without being measured here; the numbers above are from
+  vLLM 0.31.0.
+- HyperQwen from its commit `ce9615c` (vLLM 0.31.0) to `5db33c8` (2026-12-14), the newest, which is still on vLLM
+  0.34.0. Its `MAX_LEN` is now 262136: it refuses a context whose 8 look-ahead positions of DFlash2 would go beyond the
+  drafter's 262144. The CPU embedding server from `vllm/vllm-openai-cpu:v0.31.0` to `v0.35.0`.
+- The kernel has `iommu=pt`, so NCCL uses peer-to-peer copies (see
+  [above](#peer-to-peer-copies-between-the-gpus-2026-12-14)); `NCCL_P2P_DISABLE` is commented out.
+
+Quick comparison: each server started with the old and the new image back to back, with `bench_http.py --tests chat
+depth edit --depth 32000 --long-requests 1 --repeat 1 --chat-n-predict 256` (and `image` for HyperQwen) and the
+retrieval test of `quality_http.py` at 8000 tokens with the old image as the reference; labels "rtx-a4000 update
+2026-12-14, ..." in [`../benchmark/results/big-machine.jsonl`](../benchmark/results/big-machine.jsonl). Not comparable
+with the full benchmarks above. Generation in t/s, prompt processing in parentheses.
+
+**Configuration 3** (HyperQwen and Qwen3-Embedding-4B, started together):
+
+| | Chat | Code context of 32k | Edits | Image 1280x960 | Retrieval (mean KLD) | Peak VRAM |
+|---|---|---|---|---|---|---|
+| `ce9615c`, embedding server v0.34 | 104.9 | 92.8 (1282) | 243.7 (1399) | 7.8 s | 40/44 | 15707 MiB |
+| `5db33c8`, embedding server v0.35 | 107.6 | 101.6 (1297) | 252.2 (1421) | 9.7 s | 41/44 (0.00018) | 15403 MiB |
+| the same with peer-to-peer copies | 112.9 | 106.1 (1473) | 264.0 (1653) | 7.6 s | 41/44 (0.0) | 15551 MiB |
+| and the custom all-reduce (not used) | 117.6 | 110.1 (1474) | 274.7 (1651) | 7.4 s | 41/44 (0.0) | 15809 MiB |
+
+- The new HyperQwen is as fast or faster: the code context differs by the accepted drafts of one sampled text (30.1
+  vs 32.8 %), chats and edits +3 %. The image took 9.7 s in that one run, 7.6 and 7.4 s in the next two with the same
+  image (on the CPU, which other users share). 300 MiB less VRAM. The KV cache holds 274561 instead of 278161 tokens
+  with the same `KV_MEM`, as vLLM 0.34 rounds the block size up to 64 tokens: still 1.05 times the context.
+- The embedding server (v0.35): 8608 instead of 8225 t/s; its embeddings agree with sentence-transformers as before
+  (cosine similarity at least 0.9997 for 32 test texts, with both images).
+- Peer-to-peer copies: prompts +14-16 %, generation +4-5 %, the same answers.
+- As it runs now (`docker compose up -d`, both servers together): a prompt of 260636 tokens at 731 t/s, then 4 and 8
+  concurrent prompts of 30000 tokens with embedding batches at the same time, peak 15199 MiB; an image, a 20-s video
+  (4603 tokens, 25.5 s, previously 35-44 s for the same kind of video) and four images in one request (22.8 s, all
+  four read correctly; the two workers exchange the embeddings of the frames and images over NCCL), peak 15319 MiB.
+
+**The stock configurations with tensor parallelism**, with 4 sequences and a shorter context, because neither image
+started them as they were (see below):
+
+| | Chat | Code context of 32k | Edits | Retrieval (mean KLD) |
+|---|---|---|---|---|
+| Qwen3.8-27B (1), 163840 tokens: v0.34 | 52.9 | 59.6 (1266) | 77.6 (1404) | 42/44 |
+| v0.35 | 54.8 | 55.5 (1267) | 79.2 (1412) | 42/44 (0.0001) |
+| v0.35, peer-to-peer copies | 55.2 | 55.9 (1392) | 79.8 (1569) | 42/44 (0.0) |
+| Gemma 4 26B-A4B (2), 237568 tokens: v0.34 | 199.2 | 147.3 (3681) | 228.9 (4822) | 36/44 |
+| v0.35 | 201.9 | 141.5 (3890) | 229.7 (5384) | 36/44 (0.00026) |
+| v0.35, peer-to-peer copies | 206.2 | 157.2 (4477) | 235.8 (6747) | 36/44 (0.00024) |
+
+- Qwen's code context: the drafts of the sampled text were accepted less often with v0.35 (59.8 vs 70.1 %); per verify
+  step, the new image is not slower (25.3 vs 24.8 steps per second). Gemma's differs by 4 %, within the noise of one
+  sample, and its prompts are 6-12 % faster.
+- **Neither image started configurations 1 and 2 as they were**: with `gpu-memory-utilization: 0.95`, vLLM 0.34 and
+  0.35 left only 2.93 GiB of KV cache per GPU to Qwen's attention layers (229376 tokens need 3.99 GiB) and 2.82 GiB to
+  Gemma's full-attention layers (262144 tokens need 2.99 GiB), while ~1.5 GiB per GPU stayed unused. With prefix
+  caching, vLLM 0.34 keeps Qwen's recurrent states at block boundaries in the KV cache pool (whose blocks are now 832
+  tokens, so that a page holds a recurrent state), and Gemma's sliding-window layers take a share per sequence;
+  `max-num-seqs: 4` alone gained only 0.1 GiB. An explicit `kv-cache-memory-bytes` restores both contexts with 8
+  sequences: Qwen 4.6 GB (245928 tokens; a 227876-token prompt at 776 t/s, peak 15252 MiB), Gemma 3.9 GB (317928
+  tokens; a 260644-token prompt at 1166 t/s, peak 14636 MiB).
+- **Gemma with tensor parallelism crashed with v0.35** ("out of resource: shared memory, Required: 196608, Hardware
+  limit: 101376"): the launch parameters of [`../vllm/v0.35.patch`](../vllm/v0.35.patch) for Gemma 4's full-attention
+  layers on sm_86 were tuned for an int8 KV cache, and these configurations use a 16-bit one. They now apply only to a
+  1-byte KV cache; the table above is with that fix.
+- Configurations 3a and 4 (KV cache set explicitly) start unchanged: 206750 and 121035 tokens. Next to their
+  embedding servers, with prompts of almost the full context and 4 and 8 concurrent prompts with embeddings: peak
+  15665 MiB for 3a (195108 tokens at 831 t/s). **Configuration 4 no longer started**: its FP8 embedding server takes
+  4846 MiB per GPU (README of 2026-10: 3.5 GiB) with both images (vLLM 0.34 and 0.35 quantize the BF16 checkpoint
+  online, and the memory of loading it is not returned), so the 11.24 GiB that Gemma's startup check needs were not
+  free, and Gemma restarted in a loop. It now uses the embedding server of configuration 3 (BF16, layers in RAM,
+  1.7 GiB per GPU): a 113188-token prompt at 2319 t/s, 4 and 8 concurrent prompts with embeddings, peak 13975 MiB
+  (15914 MiB on one GPU while Gemma loads).
+
+**One GPU and the embedding servers:**
+
+| | Chat | Code context (prompt) | Retrieval (mean KLD) | KV cache |
+|---|---|---|---|---|
+| Qwen3.8-27B (5): v0.34 | 27.1 | 22.3 at 32k (640) | 43/44 | 46080 tokens |
+| v0.35 | 27.1 | 23.6 (707) | 43/44 (0.0002) | 42130 tokens |
+| Gemma 4 26B-A4B (6): v0.34 | 122.7 | 67.3 at 24k (2327) | 36/44 | 47568 tokens |
+| v0.35 | 123.6 | **103.3 (3504)** | 36/44 (0.0018) | 47568 tokens |
+
+- Gemma on one GPU: +53 % at 24k tokens of context, from the launch parameters of the Triton attention for Gemma 4 on
+  sm_86 in `v0.35.patch` (its KV cache is int8).
+- Qwen on one GPU: 9 % less KV cache, still 1.03 times its 40960 tokens; a 39460-token prompt at 688 t/s, peak 15635
+  MiB.
+- Embeddings (16 x 1024 tokens; cosine similarity with sentence-transformers' embeddings of 32 test texts, the same
+  with both versions): Qwen3-Embedding-4B on one GPU 6839 / 6809 t/s (at least 0.9998), 0.6B with TP 2 27173 / 31808
+  t/s (0.9999), 4B in FP8 with TP 2 7278 / 7979 t/s (0.9956, from the FP8 weights), 0.6B on the CPU 1003 / 1019 t/s
+  (1.00000).
 
 ## Embedding models
 
@@ -486,7 +618,7 @@ layers in RAM, both with tensor parallelism on both GPUs, the default in [`.env`
 - The better of the tested embedding models for this corpus (the right excerpt among the top 10 for 92 instead of 89 %
   of the questions); the index of all 75 papers is rebuilt in ~6 min. The 0.6B model
   (`EMBEDDING_CONFIG=config-embedding-tp2-qwen.yaml`) rebuilds it in ~2 min, with ~2 s shorter questions.
-- 262144 tokens of context for other clients, at ~87-104 t/s from short chats to 200k tokens of context, and images
+- 262136 tokens of context for other clients, at ~87-104 t/s from short chats to 200k tokens of context, and images
   and videos (the vision tower on the CPU, which pauses the other requests while it computes).
 
 If speed matters more than depth, **configuration 4** with `PAPERQA_THINKING=0`: Gemma 4 answers in ~10 s, with
@@ -515,12 +647,12 @@ uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --embedding-ur
 # PaperQA2 (from ../../phd-research; time each question)
 PAPERQA_THINKING=low uv run python -m phd_code.tools.paperqa_ask ask "What sets the peak frequency of the sound-wave GW spectrum?"
 # A configuration variant on a test server (port 9933); stop the production containers first
-CACHE_VOLUME=vllm-rtx-a4000_vllm-cache GPUS=0,1 DOCKER_ARGS="--memory 40g -e NCCL_P2P_DISABLE=1 \
+CACHE_VOLUME=vllm-rtx-a4000_vllm-cache GPUS=0,1 DOCKER_ARGS="--memory 40g \
     -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True" uv run -m agx_ai.benchmark.vllm.test_server \
-    ghcr.io/agenttix/agx-ai/vllm:v0.34 /tmp/config-variant.yaml ../llama-cpp/llama-cpp.env
+    ghcr.io/agenttix/agx-ai/vllm:v0.35 /tmp/config-variant.yaml ../llama-cpp/llama-cpp.env
 # The CPU image (no GPUs, see docker-compose.yml)
 GPUS=none NAME=vllm-cpu DOCKER_ARGS="--cpus 16 -e VLLM_CPU_OMP_THREADS_BIND=nobind -e OMP_NUM_THREADS=16" \
-    uv run -m agx_ai.benchmark.vllm.test_server vllm/vllm-openai-cpu:v0.31.0 ../vllm-rtx-a4000/config-embedding-cpu.yaml \
+    uv run -m agx_ai.benchmark.vllm.test_server vllm/vllm-openai-cpu:v0.35.0 ../vllm-rtx-a4000/config-embedding-cpu.yaml \
     ../llama-cpp/llama-cpp.env 9935
 # Embedding retrieval test: export the chunks of a PaperQA2 index, write the questions once, then test each model
 cd ../../phd-research && .venv/bin/python -c 'import glob, json, pickle, zlib, pathlib
