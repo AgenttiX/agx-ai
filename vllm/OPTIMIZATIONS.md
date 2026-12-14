@@ -187,8 +187,11 @@ What has given the largest gains, roughly in order:
   activation channels (NaN for short texts); for more tokens it multiplies the dequantized weights with
   `hipblasHgemm`, which sums in fp16 too (relative error 1.3e-2 instead of 1e-3). `../vllm-radeon-vii` dequantizes
   symmetric 8-bit weights in PyTorch and uses `torch.matmul` (fp32 sums): cosine similarity 0.9982-0.9994 ->
-  0.99949-0.99977, 12 % slower than exllama. For decoders this path is slow: it dequantizes the whole matrix for
-  every call, 160-490 us per layer at 1-3 tokens instead of 20-40 us. The int4 models' prompt chunks still go through
+  0.99949-0.99977, 12 % slower than exllama. For decoders this path was slow (160-490 us per layer at 1-3 tokens
+  instead of 20-40 us), so since 2026-12-14 the 8-bit weights stay in GPTQ's layout for an FP32-summing GEMV for 1-5
+  tokens (`gemv8_kernel` of `vllm-radeon-vii/agx_gfx906/gemv.hip`, 16-45 us, faster than exllama's 25-74 us) and a
+  one-pass dequantization for more tokens (64 tokens with the GEMM: 1.5-2.4x faster than with PyTorch's three
+  kernels). The int4 models' prompt chunks still go through
   `hipblasHgemm`: fp32 sums there gave the same retrieval answers and KLD within the noise for Qwen3.8-27B and Gemma 4
   26B-A4B, with 9-30 % slower prompts (2026-12-14), so the fp16 sums are harmless for these int4 models.
 - **The int8 Qwen3-Embedding-4B retrieves like FP16** (2026-12-14, 299 questions on a corpus of this repository and

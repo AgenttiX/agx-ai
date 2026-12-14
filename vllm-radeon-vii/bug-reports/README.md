@@ -8,7 +8,7 @@ while moving [`..`](..) to vLLM v0.33.0 (2026-12-12 to 2026-12-14). They have no
 | [`01-expandable-segments-corruption.md`](01-expandable-segments-corruption.md) | Corrupted weights (NaN answers) and broken MTP drafts with `expandable_segments` | [`../vllm-gfx906.patch`](../vllm-gfx906.patch): no `max_split_size_mb` during the load and the profile, `empty_cache()` a no-op on gfx906 |
 | [`02-gdn-empty-core-out.md`](02-gdn-empty-core-out.md) | Changed answers of Qwen3.8-27B (mean KLD 0.073) | `GFX906_GDN_EMPTY_CORE_OUT=0` |
 | [`03-sort-free-small-k.md`](03-sort-free-small-k.md) | Generation up to 33 % slower with top-k sampling; a crash on an empty batch | `VLLM_GFX906_SORT_FREE_SMALL_K=0`, and an early return in the patch |
-| [`04-exllama-8bit-fp16-overflow.md`](04-exllama-8bit-fp16-overflow.md) | NaN embeddings with 8-bit GPTQ weights | [`../vllm-gfx906.patch`](../vllm-gfx906.patch): 8-bit weights dequantized in PyTorch for `torch.matmul` |
+| [`04-exllama-8bit-fp16-overflow.md`](04-exllama-8bit-fp16-overflow.md) | NaN embeddings with 8-bit GPTQ weights | [`../vllm-gfx906.patch`](../vllm-gfx906.patch): [`../agx_gfx906/gemv.hip`](../agx_gfx906/gemv.hip): an FP32-summing GEMV for 1-5 rows, dequantization + `torch.matmul` for more |
 
 Common environment of all reports:
 

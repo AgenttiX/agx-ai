@@ -13,12 +13,14 @@ end-to-end quality of Qwen3.8-27B and Gemma 4.
 The kernels are exllama's `gptq_gemm` (`csrc/quantization/gptq`); we tested them only on gfx906 in the fork.
 They are reported here as the fork routes gfx906's GPTQ through them.
 
-## Workaround (in [`../vllm-gfx906.patch`](../vllm-gfx906.patch))
+## Workaround (in [`../vllm-gfx906.patch`](../vllm-gfx906.patch), [`../kernels.patch`](../kernels.patch) and [`../agx_gfx906/gemv.hip`](../agx_gfx906/gemv.hip))
 
-The 8-bit weights are dequantized to fp16 in PyTorch at every call and multiplied with `torch.matmul`, whose sums
-are in fp32 (relative error 1e-3 in the same test). The int8 Qwen3-Embedding-4B then matches the FP32 CPU server
-(cosine similarity 0.99965-0.99984) and retrieves like FP16. For a few rows (decode), this is slow: 160-490 µs per
-layer instead of exllama's 20-40 µs.
+- For more than 5 rows, the 8-bit weights are dequantized to fp16 (`dequant8_kernel`) and multiplied with
+  `torch.matmul`, whose sums are in fp32 (relative error 1e-3 in the same test). The int8 Qwen3-Embedding-4B then
+  matches the FP32 CPU server (cosine similarity 0.99965-0.99984) and retrieves like FP16.
+- For 1-5 rows (decode), `gemv8_kernel` sums in fp32 (`v_dot2_f32_f16`, scaled per chunk of 32 values): relative error
+  2.6-5.4e-4, no NaN with activations of 1000, and 16-45 µs per layer against exllama's 25-74 µs (2-16 MiB layers,
+  HIP graphs).
 
 ## Suggested fix
 

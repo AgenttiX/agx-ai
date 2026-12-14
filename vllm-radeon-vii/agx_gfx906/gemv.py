@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""agx-ai: linear layers for 1-5 tokens on gfx906 (gemv.hip): int4 weights in exllama's layout, and FP16 weights.
+"""agx-ai: linear layers for 1-5 tokens on gfx906 (gemv.hip): int4 weights in exllama's layout, int8, and FP16 weights.
 
 A decode step with an MTP drafter runs every linear layer for a few tokens. exllama's kernel for that took ~44 us per
 layer for 3 tokens, whether the layer had 3 or 13 MB: too few workgroups, each reading its part of the weights one
 row after the other. Here, K is split into segments, so that ~500 waves read at the same time, and the last segment
 of each block of 64 columns adds up the partial sums (an atomic counter that it resets, for CUDA graphs).
 VLLM_GFX906_GEMV4=0 turns the kernels off.
+
+Symmetric int8 weights (w8_linear) stay in GPTQ's layout, [K / 4, N] int32. For up to 5 tokens, gemv8_kernel sums
+in FP32 (exllama's 8-bit kernel sums in FP16, which overflowed); for more, dequant8_kernel writes the FP16 matrix in
+one pass for torch.matmul (FP32 sums). VLLM_GFX906_GEMV4=0 dequantizes them in PyTorch instead.
 """
 
 import ctypes
@@ -30,7 +34,7 @@ class _Args(ctypes.Structure):
     """GArgs of gemv.hip."""
 
     _fields_ = [("x", _P), ("x_st", _L), ("w", _P), ("s", _P), ("out", _P), ("o_st", _L), ("part", _P), ("cnt", _P),
-                ("K", _I), ("N", _I), ("M", _I), ("S", _I)]
+                ("K", _I), ("N", _I), ("M", _I), ("S", _I), ("GS", _I)]
 
 
 @functools.cache
@@ -57,14 +61,15 @@ def segments_of(k: int, n: int) -> int:
 
 
 def _launch(
-    kernel: str, x: torch.Tensor, w: torch.Tensor, s: torch.Tensor | None, k: int, n: int, segments: int
+    kernel: str, x: torch.Tensor, w: torch.Tensor, s: torch.Tensor | None, k: int, n: int, segments: int,
+    group: int = GROUP,
 ) -> torch.Tensor:
     """Launch a kernel of gemv.hip for x [M, K] and return its output [M, N]."""
     partial, counters = init(w.device)
     x = x.contiguous()
     out = torch.empty((x.shape[0], n), dtype=torch.float16, device=x.device)
     args = _Args(x.data_ptr(), x.shape[1], w.data_ptr(), None if s is None else s.data_ptr(), out.data_ptr(), n,
-                 partial.data_ptr(), counters.data_ptr(), k, n, x.shape[0], segments)
+                 partial.data_ptr(), counters.data_ptr(), k, n, x.shape[0], segments, group)
     error = getattr(_lib(), kernel)(ctypes.byref(args), _P(torch.cuda.current_stream().cuda_stream))
     if error:
         raise RuntimeError(f"agx_gfx906: HIP error {error} in {kernel}")
@@ -106,6 +111,46 @@ def gptq_linear(
 ) -> torch.Tensor:
     """Call the custom op, which chooses the kernel at run time (torch.compile traces it for any number of tokens)."""
     return torch.ops.vllm.agx_gptq_linear(x, w, zeros, scales, step)
+
+
+def dequant8(w: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
+    """The FP16 matrix [K, N] of symmetric int8 weights w [K / 4, N] (int32) with the scales [K / group, N]."""
+    k, n = w.shape[0] * 4, w.shape[1]
+    group = k // scales.shape[0]
+    if ENABLED and scales.dtype == torch.float16 and group % GROUP == 0:
+        out = torch.empty((k, n), dtype=torch.float16, device=w.device)
+        args = _Args(None, 0, w.data_ptr(), scales.data_ptr(), out.data_ptr(), n, None, None, k, n, 0, 1, group)
+        error = _lib().agx_dequant8(ctypes.byref(args), _P(torch.cuda.current_stream().cuda_stream))
+        if error:
+            raise RuntimeError(f"agx_gfx906: HIP error {error} in agx_dequant8")
+        return out
+    q = w.view(torch.uint8).view(k // 4, n, 4).transpose(1, 2).reshape(k // group, group, n).to(scales.dtype)
+    return q.sub_(128).mul_(scales.unsqueeze(1)).view(k, n)
+
+
+def _w8_linear_impl(x: torch.Tensor, w: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
+    """Multiply x [M, K] by symmetric int8 weights w [K / 4, N] (int32, GPTQ's layout) with FP32 sums."""
+    m, k = x.shape
+    n = w.shape[1]
+    group = k // scales.shape[0]
+    if (ENABLED and m <= MAX_TOKENS and n % 64 == 0 and k % GROUP == 0 and group % GROUP == 0
+            and x.dtype == scales.dtype == torch.float16):
+        return _launch("agx_gemv8", x, w, scales, k, n, segments_of(k, n), group)
+    wd = dequant8(w, scales)
+    return torch.matmul(x.to(wd.dtype), wd)
+
+
+def _w8_linear_fake(x: torch.Tensor, w: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
+    """The shape of the output, for torch.compile."""
+    return x.new_empty((x.shape[0], w.shape[1]), dtype=scales.dtype)
+
+
+direct_register_custom_op(op_name="agx_w8_linear", op_func=_w8_linear_impl, fake_impl=_w8_linear_fake)
+
+
+def w8_linear(x: torch.Tensor, w: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
+    """Call the custom op, which chooses the kernel at run time."""
+    return torch.ops.vllm.agx_w8_linear(x, w, scales)
 
 
 def fp16_linear(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor | None:

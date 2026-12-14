@@ -20,7 +20,7 @@ cache, prefix caching, and images and videos with the vision tower on the CPU, w
 |---|---|---|---|---|---|---|---|
 | [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) (default) | Gemma 4 26B-A4B QAT, int4 bit-exact with Google's Q4_0 (built locally, see below), [int4 MTP drafter, 3 drafted tokens](#gemma-4-kernels-mtp-and-131072-tokens-2026-12-10) | 131072 | 15982 MiB of 16368 | 16.7 GiB (8 GiB of it the KV offloading, 1.4 GiB the embedding) | chat 177 t/s; 151/145/128/101 t/s at 6.4k/16k/36.5k/100k tokens of context; code edits 210 t/s | 1435/1329/1136/781 t/s at 6.4k/16k/36.5k/100k, 686 t/s for 129.5k | better than [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) in everything but images (2026-12-10); an image ~9 s, a video 6 frames |
 | [`config-qwen3.8-27b.yaml`](config-qwen3.8-27b.yaml) | Qwen3.8-27B GPTQ int4 with int4 embedding and lm_head | 33792 | 16125 MiB of 16368 (15681 MiB before 2026-12-13) | 11.6 GiB (8 GiB of it the KV offloading, 0.6 GiB the embedding) | 44 t/s, chat 43 t/s; 37/30/25 t/s at 6.4k/16k/28k | 240/179/136 t/s at 6.4k/16k/28k, 125 t/s for 32.3k | faster than llama.cpp up to ~28k tokens of context, which fits more context; an image ~30 s (llama.cpp: ~14 s), a video ~2000 tokens |
-| [`config-phai-a1-35b-1m-262k.yaml`](config-phai-a1-35b-1m-262k.yaml) | [Phai-A1-35B-1M](#phai-a1-35b-1m-2026-11-22) W4A16 (built locally), 7.2 GiB of the experts in RAM, no MTP | 262144 | 15281 MiB | ~20 GiB (7.2 GiB experts) | chat 36 t/s; 35/32/28 t/s at 6.4k/16k/36.5k | 298/265/212 t/s at 6.4k/16k/36.5k; a 260k prompt did not finish in an hour | [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) is better: 50 t/s, 300 t/s for 260k. Measured on v0.30.0; not tested on v0.33.0, whose int8 path would slow its decode ([8-bit weights](#vllm-v0330-2026-12-12-and-2026-12-13)) |
+| [`config-phai-a1-35b-1m-262k.yaml`](config-phai-a1-35b-1m-262k.yaml) | [Phai-A1-35B-1M](#phai-a1-35b-1m-2026-11-22) W4A16 (built locally), 7.2 GiB of the experts in RAM, no MTP | 262144 | 15281 MiB | ~20 GiB (7.2 GiB experts) | chat 36 t/s; 35/32/28 t/s at 6.4k/16k/36.5k | 298/265/212 t/s at 6.4k/16k/36.5k; a 260k prompt did not finish in an hour | [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) is better: 50 t/s, 300 t/s for 260k. Measured on v0.30.0; not tested on v0.33.0 (its int8 layers now have their own kernels, [8-bit weights](#vllm-v0330-2026-12-12-and-2026-12-13)) |
 
 **Compared with the llama.cpp presets on this GPU:**
 
@@ -158,10 +158,39 @@ for `torch.matmul`; one run each, retrieval at 8k tokens against the quick run o
 The differences are within the noise of a run with MTP (the same image differed by a KLD of 0.0037 from its run of the
 day before), and the prompts were 9-30 % slower, so exllama's path stays. (Qwen3.8's decode fell to 1.9 t/s with the
 overlay, as its branch on the token count was inside the torch-compiled code; this does not matter for the result.)
-This path dequantizes the whole matrix on every call, also for one token: 160-490 us per layer of 2-16 MiB at 1-3
-tokens instead of exllama's 20-40 us (2026-12-14, eager launches). It costs nothing for the embedding batches, but
-would slow down the decode steps of Phai-A1, whose dense layers are int8: its configuration was not tested on v0.33.0,
-as its checkpoint is no longer on agx-z2e (TODO.md).
+This path dequantized the whole matrix on every call, also for one token: 160-490 us per layer of 2-16 MiB at 1-3
+tokens instead of exllama's 20-40 us (2026-12-14, eager launches), which would have slowed down the decode steps of
+Phai-A1, whose dense layers are int8.
+
+**int8 kernels (2026-12-14).** The 8-bit weights now stay in GPTQ's layout (`[K / 4, N]` int32) for two kernels of
+[`agx_gfx906/gemv.hip`](agx_gfx906/gemv.hip), behind the custom op `w8_linear` of
+[`agx_gfx906/gemv.py`](agx_gfx906/gemv.py) (which chooses at run time, so torch.compile does not trace a branch on the
+token count) and `VLLM_GFX906_GEMV4`:
+- `gemv8_kernel` for 1-5 tokens, built like `agx_gemv4` (K in segments for ~500 waves, the last one adding up the
+  partial sums): `v_perm` turns each pair of bytes into exact FP16 values (`0x64` as the exponent byte, minus 1152),
+  `v_dot2_f32_f16` sums them in FP32, and the scale of the group (any multiple of 32; Phai-A1 has 128) multiplies each
+  chunk of 32 values. One chunk per loop iteration was the fastest (2 and 4: up to 30 % slower).
+- `dequant8_kernel` for more tokens: the FP16 matrix in one pass (3 PyTorch kernels before), bit-identical to the
+  PyTorch dequantization, then `torch.matmul` as before.
+
+Relative error against FP64 2.6-5.4e-4 for 1-64 tokens, also with activation channels at 1000 (exllama's 8-bit kernel:
+NaN). Time per call in HIP graphs over 40 distinct matrices ([`test_gemv8.py`](test_gemv8.py); the torch column is the
+path before):
+
+| Shape (K x N, group) | 1 token: gemv8 / exllama / torch | 5 tokens: gemv8 / exllama / torch | 64 tokens: dequant8 + matmul / torch |
+|---|---|---|---|
+| 2048 x 4096, 128 | 16 / 25 / 360 us | 19 / 45 / 360 us | 164 / 388 us |
+| 2048 x 8192, 128 | 24 / 28 / 628 us | 30 / 49 / 628 us | 264 / 686 us |
+| 4096 x 2048, 128 | 16 / 29 / 398 us | 21 / 50 / 398 us | 230 / 450 us |
+| 2560 x 9728, 32 | 34 / 39 / 907 us | 45 / 55 / 899 us | 396 / 1012 us |
+| 9728 x 2560, 32 | 36 / 55 / 1939 us | 43 / 74 / 1939 us | 1294 / 1940 us |
+
+End to end on the rebuilt image against the v0.33 image, one quick run each back to back with the Qwen4 services
+stopped: the int8 Qwen3-Embedding-4B gave the same embeddings for texts of 1-5 tokens (the GEMV; cosine similarity
+0.999999-1.000000 to the old path) and 2024 t/s for texts of 500 tokens on both (100 MiB less at the peak, 7279 vs
+7379 MiB); Gemma 4 chatted at 167.4 vs 169.4 t/s (acceptance 58.8 vs 58.5 %) and Qwen3.8 at 42.8 vs 42.7 t/s with the
+same peak VRAM (their int4 layers use the same files, unchanged). No model on agx-z2e decodes through int8 layers now:
+Phai-A1's speed with the kernels is untested, as its checkpoint is no longer here (TODO.md).
 
 Quick comparison with all four fixes (one run each, back to back on 2026-12-13, `--tests chat depth --repeat 1
 --chat-n-predict 256 --long-requests 1`, retrieval at 8k tokens with speculative decoding on):

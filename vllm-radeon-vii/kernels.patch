@@ -1,7 +1,30 @@
 diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_executor/kernels/linear/mixed_precision/exllama.py
 --- a/model_executor/kernels/linear/mixed_precision/exllama.py
 +++ b/model_executor/kernels/linear/mixed_precision/exllama.py
-@@ -213,6 +213,21 @@
+@@ -183,9 +183,9 @@
+             permute_param_layout_(x, input_dim=0, output_dim=1, packed_dim=0)
+             x_cont = x.data.contiguous()
+             if w8:
+-                # 4 values per int32 along K, the first in the lowest byte
+-                k, n = c.partition_weight_shape
+-                return x_cont.view(torch.uint8).view(k // 4, n, 4).permute(0, 2, 1).reshape(k, n).contiguous()
++                # agx-ai patch: GPTQ's own layout ([K / 4, N], 4 values per int32 along K) for the kernels of
++                # vllm.agx_gfx906.gemv (w8_linear)
++                return x_cont
+             ops.gptq_shuffle(x_cont, c.weight_type.size_bits)
+             return x_cont
+ 
+@@ -204,6 +204,9 @@
+         self._transform_param(layer, self.w_q_name, transform_w_q)
+         self._transform_param(layer, self.w_s_name, transform_w_s)
+         if w8:
++            from vllm.agx_gfx906 import gemv
++
++            gemv.init(getattr(layer, self.w_q_name).device)
+             layer._agx_w8 = True
+             return
+         self._split_columns(layer)
+@@ -213,6 +216,21 @@
          global _max_unchunked_elems
          c = self.config
          k, n = c.partition_weight_shape
@@ -23,7 +46,24 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
          if k * n <= _MAX_SCRATCH_ELEMS:
              _max_unchunked_elems = max(_max_unchunked_elems, k * n)
              return
-@@ -266,6 +281,17 @@
+@@ -244,11 +262,11 @@
+ 
+         w_q, w_s, w_zp = self._get_weight_params(layer)
+         if getattr(layer, "_agx_w8", False):
+-            # agx-ai patch: see process_weights_after_loading; hipBLAS sums in fp32.
+-            k, n = c.partition_weight_shape
+-            w = w_q.view(k // c.group_size, c.group_size, n).to(w_s.dtype)
+-            w = w.sub_(128).mul_(w_s.unsqueeze(1)).view(k, n)
+-            output = torch.matmul(x_2d.to(w.dtype), w)
++            # agx-ai patch: see process_weights_after_loading. A GEMV with FP32 sums for up to 5 tokens, a GEMM with
++            # FP32 sums of the dequantized weights for more (a custom op, which chooses at run time).
++            from vllm.agx_gfx906.gemv import w8_linear
++
++            output = w8_linear(x_2d.to(w_s.dtype), w_q, w_s)
+             if output.dtype != x.dtype:
+                 output = output.to(x.dtype)
+             if bias is not None:
+@@ -266,6 +284,17 @@
              else x_2d
          )
  
