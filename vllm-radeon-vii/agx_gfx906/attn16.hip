@@ -3,12 +3,15 @@
 // ran it at ~4 TFLOPS (~15 % of v_dot2_f32_f16's peak); this is attn.hip's prefill kernel for FP16 values:
 //
 // A wave holds 64 query rows, one per lane (64 / G tokens of the G query heads of a KV head), and the keys are broadcast
-// from scalar registers (s_load straight from the cache), so that no product is summed over the lanes. A workgroup of W
+// from scalar registers (s_load), so that no product is summed over the lanes. A workgroup of W
 // waves computes these 64 rows over tiles of TK keys: Q K^T with TK / W keys per wave (v_dot2_f32_f16, FP32 sums), the
 // softmax online in FP32 (exp2), and P V with D / W columns per wave. As in Triton's kernel, P is rounded to FP16 for
 // P V and summed in FP32 for the denominator. P V needs the values of two keys per word: vt_kernel first writes the V of
 // the step's blocks as [block][KV head][column][key pairs] into a mirror of the cache's blocks (one per GPU, shared by
-// all layers: each layer writes the blocks that it reads, right before it reads them).
+// all layers: each layer writes the blocks that it reads, right before it reads them). It also copies K into a mirror
+// with the keys of a head side by side, [block][KV head][key][column]: in vLLM's cache, the keys of a head are 4 KiB
+// apart (K and V of 8 heads per token), and Q K^T straight from it took 25 instead of 19 ms for 2048 tokens after 6000
+// (the same with K and V in separate tensors of these strides; with 4 KiB + 512 bytes, 19 ms).
 #include <hip/hip_runtime.h>
 #include <cstdint>
 typedef uint32_t u32x4 __attribute__((ext_vector_type(4), aligned(4)));
@@ -31,6 +34,7 @@ struct Args {
   const int* seqk; const int* cuq;  // [seqs] key lengths, [seqs + 1] query offsets
   _Float16* out; int64_t o_t, o_h;
   uint32_t* vt;  // [blocks][Hk][D][bs / 2]: V in words of two keys
+  _Float16* kt;  // [blocks][Hk][bs][D]: K, the keys of a head side by side
   int seqs, Hq, Hk, G, bs, blocks_per_seq;
   float scale_log2;
 };
@@ -51,7 +55,8 @@ constexpr int W = W_, TK = TK_, KB = KB_;  // waves, keys per tile, keys per bat
 constexpr int KW = TK / W, CW = D / W;     // keys and columns per wave
 static_assert(KW % KB == 0 && TK % 32 == 0, "tiles");
 
-// The values of block bi of sequence blockIdx.y (all KV heads) in words of two keys; keys past the end are 0.
+// Block bi of sequence blockIdx.y (all KV heads): the values in words of two keys (keys past the end: 0), and the keys
+// with those of a head side by side.
 __global__ __launch_bounds__(256) void vt_kernel(Args a) {
   const int s = blockIdx.y, bi = blockIdx.x;
   const int ctx = cptr<int>(a.seqk)[s];
@@ -60,6 +65,12 @@ __global__ __launch_bounds__(256) void vt_kernel(Args a) {
   const int blk = cptr<int>(a.bt + s * a.bt_s)[bi], hb = a.bs / 2;
   const _Float16* v = a.vc + (int64_t)blk * a.st_b;
   uint32_t* o = a.vt + (int64_t)blk * a.Hk * D * hb;
+  // K: 16 bytes per thread and step, kt[((blk * Hk + kvh) * bs + j) * D + 8 * c]
+  for (int e = threadIdx.x; e < a.Hk * n * (D / 8); e += 256) {  // in the cache's order: a token's heads together
+    const int c = e % (D / 8), kvh = (e / (D / 8)) % a.Hk, j = e / ((D / 8) * a.Hk);
+    *reinterpret_cast<u32x4*>(a.kt + (((int64_t)blk * a.Hk + kvh) * a.bs + j) * D + 8 * c) =
+        *reinterpret_cast<const u32x4*>(a.kc + (int64_t)blk * a.st_b + j * a.st_s + kvh * a.st_h + 8 * c);
+  }
   // thread: one column pair of a KV head and a key pair; o[(kvh * D + c) * hb + i]
   for (int e = threadIdx.x; e < a.Hk * (D / 2) * hb; e += 256) {
     const int i = e % hb, cp = (e / hb) % (D / 2), kvh = e / (hb * (D / 2));
@@ -116,10 +127,10 @@ void attn16_kernel(Args a) {
     float sv[KW], mt = -INFINITY;
     for (int b = 0; b < KW; b += KB) {
       const int j0 = kb + b;  // KB keys in one block (KB divides BS)
-      const _Float16* k0 = a.kc + (int64_t)(j0 < ctx ? bt[j0 / BS] : 0) * a.st_b + (j0 % BS) * a.st_s + kvh * a.st_h;
+      const _Float16* k0 = a.kt + (((int64_t)(j0 < ctx ? bt[j0 / BS] : 0) * a.Hk + kvh) * BS + j0 % BS) * D;
       const CONST_AS u32x4* kp[KB];
 #pragma unroll
-      for (int n = 0; n < KB; n++) kp[n] = cptr<u32x4>(k0 + n * a.st_s);
+      for (int n = 0; n < KB; n++) kp[n] = cptr<u32x4>(k0 + n * D);
       float si[KB];
 #pragma unroll
       for (int n = 0; n < KB; n++) si[n] = 0;

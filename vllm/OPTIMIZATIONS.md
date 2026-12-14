@@ -783,7 +783,7 @@ What has given the largest gains, roughly in order:
   `hf-overrides: {"matryoshka_dimensions": [...]}`. On the Threadripper 3970X: 4300-4700 t/s, 2x llama.cpp.
 - **Embedding models on the Radeon VII** (gfx906 image of v0.33.0, `../vllm-radeon-vii-embedding`): EmbeddingGemma 2
   28585 t/s in FP16 (6x the Threadripper, cosine 1.000000 with the FP32 CPU server; 13259 t/s before the kernels below), Qwen3-Embedding-4B 1500-1800 t/s
-  in FP16 (7-9x) and 2312-2313 t/s in int8 (2191-2199 with the attention tiles below, 2000-2047 before them; round-to-nearest in groups of 32, cosine 0.99965-0.99984; groups of 128:
+  in FP16 (7-9x) and 2316-2330 t/s in int8 (2191-2199 with the attention tiles below, 2000-2047 before them; round-to-nearest in groups of 32, cosine 0.99965-0.99984; groups of 128:
   0.99949-0.99977), which fits next to Qwen4's expert worker and vision service. Use `attention-backend: TRITON_ATTN`: the fork's gfx906 FA backend pads a batch to its longest text with an
   FP32 query (a 2.62 GiB buffer). An int8 KV cache lowered the 4B model's cosine similarity to 0.9973. Next to another
   GPU user that allocates in bursts (Qwen4's vision tower), test with new inputs every time: a repeated image comes from
@@ -811,7 +811,12 @@ What has given the largest gains, roughly in order:
   `v_dot2_f32_f16` with FP32 sums, V rewritten in words of two keys) for an FP16 cache with heads of 128: 2.1-2.5x faster
   than Triton's unified kernel with the tuned tiles above (~10 TFLOPS of 26.6), the same error. 8 waves per workgroup
   over 32 keys per tile were the fastest; 4 waves were half as fast (two workgroups per CU fit in the shared memory, so
-  that more waves per workgroup meant more waves per SIMD). Qwen3-Embedding-4B +5-6 % (2312-2313 t/s).
+  that more waves per workgroup meant more waves per SIMD). Qwen3-Embedding-4B +6-6.5 % (2316-2330 t/s).
+- **Power-of-two strides of the KV cache on gfx906** (2026-12-14): in the Triton backend's cache, K and V of a token
+  lie side by side for all KV heads, so with 8 heads of 128 in FP16 the keys of a head are 4 KiB apart. attn16.hip's
+  scalar reads of K were 26 % slower there (25 vs 19 ms for 2048 tokens after 6000) than with any stride that is not a
+  power of two (4 KiB + 512, 4352 bytes: as fast, so neither the span nor the block order mattered). Copying K into a
+  mirror with a head's keys side by side (together with the copy of V that the kernel needs anyway) removed it.
 - **int8 activations (W8A8) on gfx906** (2026-12-14, not adopted): `v_dot4_i32_i8` runs at 26.6 TMAC/s, twice
   `v_dot2_f32_f16` and FP16 FMA (13.3), while rocBLAS's FP16 GEMMs reach 19-21 TFLOPS. For Qwen3-Embedding-4B, int8
   activations per token changed the embeddings far too much (cosine similarity down to 0.95: activation channels in the

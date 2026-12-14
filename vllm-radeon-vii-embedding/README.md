@@ -12,7 +12,7 @@ or Qwen4's default 1M configuration, which take the whole GPU. The CPU servers
 | Configuration | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | Single text | Notes |
 |---|---|---|---|---|---|---|---|---|
 | [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) (default) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.9 GiB peak | 3.3 GiB | **28585 t/s** (13421 t/s before the kernels of 2026-12-14) | | 0.04 s (500 tokens) | 6-7 times the CPU server (4260-4700 t/s); attention with GEMMs and tuned rocBLAS solutions ([Kernels](#kernels-2026-12-14)); Radeon VII peak 2888 MiB on the retrieval corpus (2707 before), next to Qwen4's images not measured again |
-| [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2312-2313 t/s** (2191-2199 t/s with Triton's attention tiles, 2000-2047 t/s before them) | | 0.33 s | fits next to Qwen4's images (2026-12-13); 11-14 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit; the attention in a HIP kernel ([Kernels](#kernels-2026-12-14)) |
+| [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2316-2330 t/s** (2191-2199 t/s with Triton's attention tiles, 2000-2047 t/s before them) | | 0.33 s | fits next to Qwen4's images (2026-12-13); 11-14 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit; the attention in a HIP kernel ([Kernels](#kernels-2026-12-14)) |
 
 Both give the embeddings of the FP32 CPU servers: cosine similarity 0.999999-1.000000 (EmbeddingGemma 2), and
 0.99965-0.99984 for the int8 Qwen3-Embedding-4B (FP16: 0.999997-0.999999) for 10 texts of 5 to ~3000 tokens in several languages and code
@@ -205,9 +205,9 @@ tiles, with the chunks embedded in 662 s instead of 754 s.
 **Qwen3-Embedding-4B: a HIP kernel for the attention.** [`agx_gfx906/attn16.hip`](../vllm-radeon-vii/agx_gfx906/attn16.hip)
 of the image computes the causal attention of prompt chunks over the FP16 cache with the structure of the int8 prefill
 kernel of [`attn.hip`](../vllm-radeon-vii/agx_gfx906/attn.hip): a wave holds 64 query rows (16 tokens of the 4 query
-heads of a KV head), one per lane, the keys come from the cache into scalar registers, Q K^T and P V run on
+heads of a KV head), one per lane, the keys are broadcast from scalar registers, Q K^T and P V run on
 `v_dot2_f32_f16` (FP32 sums; P rounded to FP16 as in Triton's kernel), and a small kernel first writes the values of the
-step's blocks in words of two keys. Any number of sequences per launch (query blocks found from `cu_seqlens_q`, as in
+step's blocks in words of two keys (and K, see below). Any number of sequences per launch (query blocks found from `cu_seqlens_q`, as in
 Triton's kernel). 8 waves per workgroup over tiles of 32 keys were the fastest: 4 waves (64 or 128 keys) took 5.2 ms for
 the 17 texts of 480 tokens, 16 waves 3.5-4.9 ms, 8 waves with 64 keys 3.2 ms (the shared memory allows two workgroups
 per CU). `kernels.patch` calls it from `unified_attention()` for prompt chunks (`max_seqlen_q > 1`) with heads of 128,
@@ -215,22 +215,47 @@ an FP16 cache, a block size of 16 and no window, before the tiles above; `VLLM_G
 as Triton's kernel against an FP32 reference ([`test_attn16.py`](../vllm-radeon-vii/test_attn16.py): 420 batches, worst
 1.7e-3 in both), in the cache layout of the Triton backend (K and V side by side):
 
-| Batch (32/8 heads of 128) | Triton, gfx906 tiles | HIP kernel |
+| Batch (32/8 heads of 128) | Triton, gfx906 tiles | HIP kernel, K from the cache | **HIP kernel, K copied per head** |
+|---|---|---|---|
+| 17 texts of 480 tokens | 8.4 ms | 3.3 ms (2.5x) | **3.1 ms** (2.7x; 10 TFLOPS) |
+| 16 texts of 480 and one after 180 tokens of context | 7.9 ms | 3.2 ms | **3.0 ms** |
+| 2048 tokens after 6000 | 54 ms | 25 ms (2.1x) | **18.8 ms** (2.9x) |
+| 8 texts of 100 tokens | 0.33 ms | 0.19 ms | **0.21 ms** |
+| 64 texts of 20 tokens | 0.41 ms | 0.28 ms | **0.27 ms** |
+| 10 tokens | 0.105 ms | 0.027 ms | **0.029 ms** |
+
+**The layout of vLLM's cache.** The first version read K straight from the cache, and was slower there than with K and V
+in separate tensors (25 instead of 20 ms for 2048 tokens after 6000). The Triton backend stores K and V of a token side
+by side for all 8 heads, so that the keys of a head are 4 KiB apart (strides of 64 KiB per block, 4 KiB per token,
+512 bytes per head). Timed with the same data in other layouts (the attention alone, without the copy of V):
+
+| K and V: bytes per head, per token | 17 texts of 480 tokens | 2048 tokens after 6000 |
 |---|---|---|
-| 17 texts of 480 tokens | 8.4 ms | 3.3 ms (2.5x; 10 TFLOPS) |
-| 16 texts of 480 and one after 180 tokens of context | 7.9 ms | 3.2 ms |
-| 2048 tokens after 6000 | 54 ms | 25 ms (2.1x) |
-| 8 texts of 100 tokens | 0.33 ms | 0.19 ms |
-| 64 texts of 20 tokens | 0.41 ms | 0.28 ms |
-| 10 tokens | 0.105 ms | 0.027 ms |
+| 256, 2048 (separate tensors) | 2.92 ms | 20.0 ms |
+| 512, 4096 (vLLM; also with K and V in separate tensors of these strides) | 3.13 ms | 25.2 ms |
+| 256, 4096 | 3.12 ms | 24.7 ms |
+| 512, 4096 + 512 | 2.97 ms | 19.0 ms |
+| 288, 2304 | 2.96 ms | 18.9 ms |
+| 544, 4352 (a larger span than vLLM's) | 2.98 ms | 19.0 ms |
+| 256, 2048 + 256 | 2.93 ms | 18.7 ms |
+
+The order of the blocks (shuffled or in order) did not matter, nor the span of the addresses: the power-of-two stride
+of the keys did (2 KiB a little, 4 KiB a lot), i.e. the reads of a head's keys fell on the same memory channels or cache
+sets. The copy of V into words of two keys now also copies K into a mirror with the keys of a head side by side
+(256 bytes apart; 17 MiB for the 529 blocks of this configuration): 0.27 instead of 0.21 ms for the copies of 17 texts
+of 480 tokens, and every layout is then as fast as the best one. Reading V in the cache's order for its copy was slower
+(the writes scattered instead).
 
 | Qwen3-Embedding-4B int8, Radeon VII alone, same image, alternating | 64 x ~480 tokens, 3 requests | `bench_http` 64 x 500 tokens | Single text | Radeon VII peak |
 |---|---|---|---|---|
-| Triton, gfx906 tiles (`VLLM_GFX906_ATTN16=0`) | 2349-2390 t/s | 2175-2197 t/s | 0.35 s | 8091-8094 MiB |
-| **HIP kernel** | **2470-2505 t/s** (+5 %) | **2312-2313 t/s** (+6 %) | **0.33 s** | 8067 MiB |
+| Triton, gfx906 tiles (`VLLM_GFX906_ATTN16=0`) | 2349-2401 t/s | 2175-2197 t/s | 0.35 s | 7794-8094 MiB |
+| HIP kernel, K from the cache | 2470-2505 t/s (+5 %) | 2312-2313 t/s (+6 %) | 0.33 s | 8067 MiB |
+| **HIP kernel, K copied per head** | **2506-2518 t/s** (+6 %) | **2316-2330 t/s** (+6.5 %) | **0.33-0.34 s** | 7767-8059 MiB |
+
+These texts have no earlier context, so the copy gains ~1 % here; long texts split between prompt chunks gain more.
 
 The embeddings are the same: cosine similarity 0.999995-1.000000 with the tiles for the texts of 1 to 200 words in one
-batch and 0.999998 alone, without NaN. In the retrieval test: R@1 0.492, R@5 0.819, R@10 0.893, MRR 0.631 (with the
+batch and 0.999998 alone, without NaN (both versions). In the retrieval test (K from the cache): R@1 0.492, R@5 0.819, R@10 0.893, MRR 0.631 (with the
 tiles: 0.495 / 0.819 / 0.893 / 0.633, one question of the 299 at R@1, as between int8 and FP16), with the chunks
 embedded in 614 s instead of 662 s.
 

@@ -236,9 +236,10 @@ this directory have an int8 KV cache, so they keep the old tiles.
 
 **FP16 attention of prompt chunks in HIP (2026-12-14).** [`agx_gfx906/attn16.hip`](agx_gfx906/attn16.hip) computes the
 causal attention of prompt chunks over an FP16 cache with heads of 128 (block size 16, no window, any number of
-sequences) like the int8 prefill kernel of `attn.hip`, with `v_dot2_f32_f16`: 2.1-2.5x faster than the tuned tiles
+sequences) like the int8 prefill kernel of `attn.hip`, with `v_dot2_f32_f16`: 2.7-2.9x faster than the tuned tiles
 above, the same error against an FP32 reference ([`test_attn16.py`](test_attn16.py)), Qwen3-Embedding-4B 2175-2197 ->
-2312-2313 t/s ([`../vllm-radeon-vii-embedding/README.md`](../vllm-radeon-vii-embedding/README.md#kernels-2026-12-14)).
+2316-2330 t/s. It reads K from a copy with the keys of a head side by side: in vLLM's cache they are 4 KiB apart, which
+made the kernel 26 % slower at 8k tokens of context ([`../vllm-radeon-vii-embedding/README.md`](../vllm-radeon-vii-embedding/README.md#kernels-2026-12-14)).
 `kernels.patch` calls it before the tiles; `VLLM_GFX906_ATTN16=0` turns it off. The models of this directory have an
 int8 KV cache and are not affected.
 

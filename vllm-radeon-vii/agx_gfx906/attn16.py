@@ -19,8 +19,9 @@ HEAD_SIZE = 128
 BLOCK_SIZE = 16
 ROWS = 64  # query rows per workgroup: 64 / G tokens of the G query heads of a KV head
 _P, _L, _I = ctypes.c_void_p, ctypes.c_int64, ctypes.c_int
-# The values in words of two keys, [blocks][KV heads][128][block size / 2] (one per device and cache shape)
-_vt: dict[tuple[torch.device, int, int, int], torch.Tensor] = {}
+# The values in words of two keys, [blocks][KV heads][128][block size / 2], and the keys, [blocks][KV heads][block size]
+# [128] (one pair per device and cache shape)
+_mirrors: dict[tuple[torch.device, int, int, int], tuple[torch.Tensor, torch.Tensor]] = {}
 
 
 class _Args(ctypes.Structure):
@@ -28,7 +29,8 @@ class _Args(ctypes.Structure):
 
     _fields_ = [
         ("q", _P), ("q_t", _L), ("q_h", _L), ("kc", _P), ("vc", _P), ("st_b", _L), ("st_s", _L), ("st_h", _L),
-        ("bt", _P), ("bt_s", _L), ("seqk", _P), ("cuq", _P), ("out", _P), ("o_t", _L), ("o_h", _L), ("vt", _P),
+        ("bt", _P), ("bt_s", _L), ("seqk", _P), ("cuq", _P), ("out", _P), ("o_t", _L), ("o_h", _L),
+        ("vt", _P), ("kt", _P),
         ("seqs", _I), ("Hq", _I), ("Hk", _I), ("G", _I), ("bs", _I), ("blocks_per_seq", _I),
         ("scale_log2", ctypes.c_float),
     ]
@@ -79,18 +81,22 @@ def attention(
     if v.stride() != k.stride() or out.stride(2) != 1:
         raise ValueError("agx_gfx906: unexpected layout of the KV cache or the output")
     key = (k.device, num_blocks, heads_kv, block_size)
-    vt = _vt.get(key)
-    if vt is None:
+    mirrors = _mirrors.get(key)
+    if mirrors is None:
         # Zeros: blocks that no sequence of a step has written are read only with P = 0
-        vt = torch.zeros(num_blocks * heads_kv * head_size * block_size // 2, dtype=torch.int32, device=k.device)
-        _vt[key] = vt
+        mirrors = (
+            torch.zeros(num_blocks * heads_kv * head_size * block_size // 2, dtype=torch.int32, device=k.device),
+            torch.zeros(num_blocks * heads_kv * block_size * head_size, dtype=torch.float16, device=k.device),
+        )
+        _mirrors[key] = mirrors
+    vt, kt = mirrors
     group = heads_q // heads_kv
     seqs = seqused_k.shape[0]
     st = k.stride()
     args = _Args(
         q.data_ptr(), q.stride(0), q.stride(1), k.data_ptr(), v.data_ptr(), st[0], st[1], st[2],
         block_table.data_ptr(), block_table.stride(0), seqused_k.data_ptr(), cu_seqlens_q.data_ptr(),
-        out.data_ptr(), out.stride(0), out.stride(1), vt.data_ptr(),
+        out.data_ptr(), out.stride(0), out.stride(1), vt.data_ptr(), kt.data_ptr(),
         seqs, heads_q, heads_kv, group, block_size, -(-int(max_seqlen_k) // block_size),
         float(softmax_scale) * 1.4426950408889634,  # log2(e): the kernel uses exp2
     )
