@@ -98,8 +98,10 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    - The stage waits for the SSD again (~92 ms of reads per layer of a 2304-token chunk): 3456-token chunks (memory:
      the container's peak was 11.95 of 14 GiB at 30k tokens with 2304), or a larger cache (the pinned memfd leaves the
      page cache less room: 10 times as many refaults).
-   - One run of the GPU share took 79.3 instead of 119.4 t/s, and the traced run's layers outside the experts were
-     slower: look for what competes (the page cache, the GPU's other work, the clocks) with `power_sample.sh` and
+   - One run of the GPU share took 79.3 instead of 119.4 t/s, and in the first full benchmark of the built image the
+     long contexts and edits were 15-25 % slower than in the second (16k: 78.1 vs 102.0 t/s; not reproduced alone,
+     in a row or after chat, at the same temperature and memory); the traced run's layers outside the experts were
+     slower too: look for what competes (the page cache, the GPU's other work, the clocks) with `power_sample.sh` and
      `/proc/vmstat`.
    - The GPU's power on the expert shapes, and the energy per prompt token with and without the share.
    - 64-row tiles for experts with more than ~56 rows (a second pipeline per phase; ~14 % less GPU time for them).
