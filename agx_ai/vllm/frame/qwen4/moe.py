@@ -20,6 +20,8 @@ from vllm.model_executor.layers.linear import MergedColumnParallelLinear, Replic
 from vllm.model_executor.layers.quantization import QuantizationConfig
 from vllm.model_executor.models.utils import extract_layer_index
 
+import vllm
+
 from .ops import HAS_OPS, readonly_tensor, register_module, run
 
 GROUP = 32
@@ -34,6 +36,21 @@ PROMPT_PREFETCH: str = os.environ.get("FRAME_QWEN4_PROMPT_PREFETCH", "0")
 # The experts in a cache of whole experts in memory of this size (qwen4_ops.cpp's ExpertCache), read with O_DIRECT;
 # 0: memory-mapped through the page cache
 EXPERT_CACHE_MB = int(os.environ.get("FRAME_QWEN4_EXPERT_CACHE_MB", "4096"))
+# A share of the prompts' experts on the GPU (qwen4_ops.cpp, frame_vk's moe_submit): the GPU's speed relative to the
+# CPU's, by which each layer's experts are shared (0: off). The expert cache is then in memory that the GPU reads too
+# (frame_vk's host_buffer: a memfd imported as dma-bufs; needs /dev/udmabuf in the container).
+GPU_EXPERTS = float(os.environ.get("FRAME_QWEN4_GPU_EXPERTS", "0"))
+_cache_memory: list[torch.Tensor] = []
+
+
+def _use_gpu_memory(expert_bytes: int) -> None:
+    """Before the first layer: the expert cache in frame_vk's host_buffer (as many slots as qwen4_ops.cpp makes)."""
+    if _cache_memory or GPU_EXPERTS <= 0:
+        return
+    torch.ops.load_library(str(Path(vllm.__file__).parent / "_C_frame_vk.abi3.so"))
+    slots = max(EXPERT_CACHE_MB * 1000000 // expert_bytes, 768)
+    _cache_memory.append(torch.ops.frame_vk.host_buffer(slots * expert_bytes, expert_bytes))
+    torch.ops.frame_qwen4.expert_cache_use_memory(_cache_memory[0])
 
 
 class MmapExperts:
@@ -53,6 +70,7 @@ class MmapExperts:
         self.layer: int = layer
         self.cached: bool = HAS_OPS and EXPERT_CACHE_MB > 0
         if self.cached:
+            _use_gpu_memory(expert_bytes)
             torch.ops.frame_qwen4.expert_cache_add_layer(layer, str(path), expert_bytes, num_experts)
 
     def __call__(self, x: torch.Tensor, topk_ids: torch.Tensor, topk_weights: torch.Tensor,

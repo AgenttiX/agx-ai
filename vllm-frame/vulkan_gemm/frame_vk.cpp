@@ -15,7 +15,18 @@
 //
 // Batches of FRAME_VK_KAI_MIN_ROWS to FRAME_VK_MIN_TOKENS rows on the CPU (the verification of 4 or more drafted
 // tokens) call KleidiAI's micro-kernel directly (kai_rows()) instead of PyTorch's _dyn_quant_matmul_4bit.
+//
+// The routed experts of Qwen4's prompts (vllm-frame/qwen4): torch.ops.frame_vk.host_buffer(size, unit) allocates the
+// expert cache as a memfd that the GPU imports as dma-bufs (udmabuf), so that the SSD's O_DIRECT reads land where
+// both the CPU and the GPU read them (O_DIRECT into memory that Vulkan allocated fails with EFAULT). moe_begin(x),
+// moe_submit(...) for each batch of experts, and moe_finish(out) compute a share of a layer's experts on the GPU
+// (gemm_q4.comp with GROUPED, moe_act.comp, moe_sum.comp).
 #include <arm_neon.h>
+#include <fcntl.h>
+#include <linux/udmabuf.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include <ATen/Parallel.h>
 #include <torch/all.h>
@@ -160,13 +171,30 @@ class Ctx {
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2};
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR epf{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
-    const char* ext = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+    std::vector<const char*> exts;
     if (shader_stats_) {
       epf.pipelineExecutableInfo = VK_TRUE;
       e13.pNext = &epf;
-      dci.enabledExtensionCount = 1;
-      dci.ppEnabledExtensionNames = &ext;
+      exts.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
     }
+    // dma-buf import, for the expert cache of Qwen4's prompts (host_buffer)
+    {
+      uint32_t ne = 0;
+      vkEnumerateDeviceExtensionProperties(phys_, nullptr, &ne, nullptr);
+      std::vector<VkExtensionProperties> ep(ne);
+      vkEnumerateDeviceExtensionProperties(phys_, nullptr, &ne, ep.data());
+      int found = 0;
+      for (const auto& e : ep)
+        found += !strcmp(e.extensionName, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) ||
+                 !strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+      dmabuf_ = found == 2 && bda_;
+      if (dmabuf_) {
+        exts.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+        exts.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+      }
+    }
+    dci.enabledExtensionCount = uint32_t(exts.size());
+    dci.ppEnabledExtensionNames = exts.data();
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     VK_CHECK(vkCreateDevice(phys_, &dci, nullptr, &dev_));
@@ -207,6 +235,10 @@ class Ctx {
       attn_norm_ = pipeline("attn_norm", attn_norm_spv, attn_norm_spv_len, 4, 2 * 4);
       attn_pv_ = pipeline("attn_pv", attn_pv_spv, attn_pv_spv_len, 4, 7 * 4);
       attn_out_ = pipeline("attn_out", attn_out_spv, attn_out_spv_len, 3, 6 * 4);
+      moe_gu_ = pipeline("moe_gu", moe_gu_spv, moe_gu_spv_len, 5, 16);
+      moe_dn_ = pipeline("moe_dn", moe_dn_spv, moe_dn_spv_len, 4, 16);
+      moe_act_ = pipeline("moe_act", moe_act_spv, moe_act_spv_len, 3, 4);
+      moe_sum_ = pipeline("moe_sum", moe_sum_spv, moe_sum_spv_len, 4, 4);
     }
   }
 
@@ -221,6 +253,47 @@ class Ctx {
   const Pipe& attn_norm() const { return attn_norm_; }
   const Pipe& attn_pv() const { return attn_pv_; }
   const Pipe& attn_out() const { return attn_out_; }
+  bool has_moe() const { return bda_ && dmabuf_; }
+  const Pipe& moe_gu() const { return moe_gu_; }
+  const Pipe& moe_dn() const { return moe_dn_; }
+  const Pipe& moe_act() const { return moe_act_; }
+  const Pipe& moe_sum() const { return moe_sum_; }
+
+  // A buffer over a dma-buf (its fd is owned by Vulkan afterwards), read by the shaders through its address; not
+  // mapped (the CPU uses the memory that the dma-buf was made from).
+  Buf import_dmabuf(int fd, size_t size) {
+    Buf b;
+    b.size = size;
+    VkExternalMemoryBufferCreateInfo ebi{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+    ebi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &ebi};
+    bci.size = size;
+    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    VK_CHECK(vkCreateBuffer(dev_, &bci, nullptr, &b.buf));
+    auto fd_props = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(vkGetDeviceProcAddr(dev_, "vkGetMemoryFdPropertiesKHR"));
+    VkMemoryFdPropertiesKHR fp{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+    VK_CHECK(fd_props(dev_, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fp));
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(dev_, b.buf, &req);
+    const uint32_t types = fp.memoryTypeBits & req.memoryTypeBits;
+    if (!types) throw std::runtime_error("no memory type for the dma-buf");
+    VkImportMemoryFdInfoKHR imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
+    imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    imp.fd = fd;
+    VkMemoryAllocateFlagsInfo mfi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, &imp};
+    mfi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &mfi};
+    mai.allocationSize = size;
+    // the coherent and cached type if allowed (memtype_): the GPU then sees what the CPU wrote and has not yet written
+    // back; with the first type of the dma-buf (not cached), the GPU read stale memory after the CPU's writes
+    mai.memoryTypeIndex = (types >> memtype_ & 1) ? memtype_ : uint32_t(__builtin_ctz(types));
+    VK_CHECK(vkAllocateMemory(dev_, &mai, nullptr, &b.mem));
+    VK_CHECK(vkBindBufferMemory(dev_, b.buf, b.mem, 0));
+    VkBufferDeviceAddressInfo ai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    ai.buffer = b.buf;
+    b.addr = vkGetBufferDeviceAddress(dev_, &ai);
+    return b;
+  }
 
   // device_address: for a buffer that the shaders read through its address (b.addr) rather than a binding, which
   // may then be larger than maxStorageBufferRange.
@@ -503,10 +576,10 @@ class Ctx {
   };
   Cmd cmds_[kSlots];
   VkDescriptorPool dpool_ = VK_NULL_HANDLE;
-  Pipe gemm_, gemm_bf16_, gemv_, attn_qk_, attn_norm_, attn_pv_, attn_out_;
+  Pipe gemm_, gemm_bf16_, gemv_, attn_qk_, attn_norm_, attn_pv_, attn_out_, moe_gu_, moe_dn_, moe_act_, moe_sum_;
   std::string name_;
   size_t max_range_ = 0, bytes_ = 0, peak_ = 0;
-  bool bda_ = false;
+  bool bda_ = false, dmabuf_ = false;
 };
 
 // Recursive: releasing a slot can free an output tensor, whose deleter (release_out) locks it too.
@@ -1302,6 +1375,211 @@ void attention_wait() {
   }
 }
 
+// ---- The routed experts of Qwen4's prompts (vllm-frame/qwen4/qwen4_ops.cpp's moe_experts_cached) ----
+
+// The tiles of the grouped GEMMs (gemm_q4.comp with GROUPED, compiled with these in build.sh)
+constexpr int64_t kMoeBM = 32, kMoeBN = 128;
+// host_buffer's memory: [ptr, ptr + size) is buf on the GPU
+struct HostRegion {
+  const uint8_t* ptr;
+  size_t size;
+  Buf buf;
+};
+std::vector<HostRegion> g_regions;
+
+// The GPU's address of CPU memory in a host_buffer (g_mutex held).
+VkDeviceAddress device_address(const void* p) {
+  const auto* b = static_cast<const uint8_t*>(p);
+  for (const HostRegion& r : g_regions)
+    if (b >= r.ptr && b < r.ptr + r.size) return r.buf.addr + VkDeviceAddress(b - r.ptr);
+  throw std::runtime_error("frame_vk: memory not from host_buffer");
+}
+
+// `size` bytes of memory (a memfd, mapped) that the GPU reads too, through dma-bufs of /dev/udmabuf of at most its
+// size_limit_mb (512 MB here), each a whole number of `unit` bytes (an expert must not straddle two of them). The
+// pages are allocated and pinned at once. Never freed.
+at::Tensor host_buffer(int64_t size, int64_t unit) {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  Ctx* c = ctx();
+  if (!c || !c->has_moe()) throw std::runtime_error("frame_vk: host_buffer needs dma-buf import and device addresses");
+  if (unit <= 0 || unit % 4096 || size % unit) throw std::runtime_error("frame_vk: host_buffer: bad size or unit");
+  int64_t limit_mb = 64;
+  if (FILE* f = fopen("/sys/module/udmabuf/parameters/size_limit_mb", "r")) {
+    if (fscanf(f, "%lld", reinterpret_cast<long long*>(&limit_mb)) != 1) limit_mb = 64;
+    fclose(f);
+  }
+  const int64_t per = std::max<int64_t>(1, (limit_mb << 20) / unit) * unit;
+  const int mfd = memfd_create("frame_vk_host", MFD_ALLOW_SEALING | MFD_CLOEXEC);
+  if (mfd < 0 || ftruncate(mfd, size) || fcntl(mfd, F_ADD_SEALS, F_SEAL_SHRINK))
+    throw std::runtime_error(std::string("frame_vk: memfd: ") + strerror(errno));
+  const int ud = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+  if (ud < 0) {
+    close(mfd);
+    throw std::runtime_error(std::string("frame_vk: /dev/udmabuf: ") + strerror(errno));
+  }
+  // (MAP_POPULATE: the page tables filled now, not by a fault per 4 KiB page during the first prompt)
+  auto* ptr = static_cast<uint8_t*>(
+      mmap(nullptr, size_t(size), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, mfd, 0));
+  if (ptr == MAP_FAILED) throw std::runtime_error("frame_vk: host_buffer: mmap failed");
+  for (int64_t off = 0; off < size; off += per) {
+    udmabuf_create uc{};
+    uc.memfd = uint32_t(mfd);
+    uc.flags = UDMABUF_FLAGS_CLOEXEC;
+    uc.offset = uint64_t(off);
+    uc.size = uint64_t(std::min(per, size - off));
+    const int dfd = ioctl(ud, UDMABUF_CREATE, &uc);
+    if (dfd < 0) throw std::runtime_error(std::string("frame_vk: UDMABUF_CREATE: ") + strerror(errno));
+    g_regions.push_back({ptr + off, size_t(uc.size), c->import_dmabuf(dfd, size_t(uc.size))});
+  }
+  close(ud);
+  close(mfd);
+  fprintf(stderr, "frame_vk: %lld MB of host memory for the GPU, in %zu dma-bufs\n", (long long)(size >> 20),
+          g_regions.size());
+  return at::from_blob(ptr, {size}, [](void*) {}, at::TensorOptions().dtype(at::kByte));
+}
+
+// The CPU-written tables of a slot's moe_submit, and the buffers that only the GPU uses (shared: the batches run one
+// after another)
+struct MoeTables {
+  Buf tg, td, xr, tk, rw;
+};
+MoeTables g_moe_tables[Ctx::kSlots];
+Buf g_moe_xq, g_moe_sx, g_moe_acc, g_moe_h, g_moe_aq, g_moe_asx, g_moe_y;
+int64_t g_moe_T = 0, g_moe_H = 0;
+std::vector<int64_t> g_moe_tickets;
+
+void moe_drain() {
+  for (const int64_t t : g_moe_tickets) release_slot(slot_of(t));
+  g_moe_tickets.clear();
+}
+
+// A layer's input x [T, H] float32: quantized for the gate/up products (quantize_rows), and the GPU's sum zeroed.
+void moe_begin(const at::Tensor& x) {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  Ctx* c = ctx();
+  if (!c || !c->has_moe()) throw std::runtime_error("frame_vk: no MoE on the GPU");
+  moe_drain();
+  const at::Tensor xc = x.contiguous();
+  TORCH_CHECK(xc.scalar_type() == at::kFloat && xc.dim() == 2 && xc.size(1) % 16 == 0);
+  g_moe_T = xc.size(0);
+  g_moe_H = xc.size(1);
+  reserve_shared(g_moe_xq, size_t(g_moe_T * g_moe_H));
+  reserve_shared(g_moe_sx, size_t(g_moe_T * 8));
+  reserve_shared(g_moe_acc, size_t(g_moe_T * g_moe_H * 4));
+  quantize_rows(xc.const_data_ptr<float>(), g_moe_T, g_moe_H, static_cast<uint8_t*>(g_moe_xq.ptr),
+                static_cast<float*>(g_moe_sx.ptr));
+  at::parallel_for(0, g_moe_T, 64, [&](int64_t a, int64_t b) {
+    memset(static_cast<float*>(g_moe_acc.ptr) + a * g_moe_H, 0, size_t((b - a) * g_moe_H) * 4);
+  });
+}
+
+// Queues a batch of experts: expert e (its packed weights at the CPU address ptrs[e], in a host_buffer: gate/up,
+// then down at gate_up_bytes) for the counts[e] next entries of rows, which index the router's [T * k] choices
+// (token = row / k, weight = weights[row]). The GPU adds the weighted outputs to its sum (moe_finish).
+void moe_submit(const at::Tensor& ptrs, const at::Tensor& counts, const at::Tensor& rows, const at::Tensor& weights,
+                int64_t k, int64_t gate_up_bytes, int64_t I) {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  const int64_t E = ptrs.numel(), R = rows.numel(), H = g_moe_H;
+  if (R == 0) return;
+  TORCH_CHECK(g_moe_T > 0 && I % 512 == 0 && H % kMoeBN == 0 && (2 * I) % kMoeBN == 0);
+  TORCH_CHECK(size_t(R) * size_t(std::max(H, 2 * I)) * 4 <= g_ctx->max_range(), "moe_submit: too many rows");
+  const int64_t* pp = ptrs.const_data_ptr<int64_t>();
+  const int64_t* cp = counts.const_data_ptr<int64_t>();
+  const int64_t* rp = rows.const_data_ptr<int64_t>();
+  const float* wp = weights.const_data_ptr<float>();
+  // The tiles: per expert, rows [m, m + kMoeBM) of its rows
+  std::vector<uint32_t> tg, td;
+  int64_t m = 0;
+  for (int64_t e = 0; e < E; ++e) {
+    const VkDeviceAddress a = device_address(reinterpret_cast<const void*>(pp[e]));
+    const VkDeviceAddress d = a + VkDeviceAddress(gate_up_bytes);
+    for (int64_t m0 = m; m0 < m + cp[e]; m0 += kMoeBM) {
+      const uint32_t m1 = uint32_t(std::min(m0 + kMoeBM, m + cp[e]));
+      tg.insert(tg.end(), {uint32_t(a), uint32_t(a >> 32), uint32_t(m0), m1});
+      td.insert(td.end(), {uint32_t(d), uint32_t(d >> 32), uint32_t(m0), m1});
+    }
+    m += cp[e];
+  }
+  TORCH_CHECK(m == R, "moe_submit: counts do not add up to the rows");
+  const uint32_t ntiles = uint32_t(tg.size() / 4);
+  // The rows of each token, for moe_sum.comp
+  std::vector<std::pair<int64_t, int64_t>> order(static_cast<size_t>(R));
+  for (int64_t j = 0; j < R; ++j) order[size_t(j)] = {rp[j] / k, j};
+  std::sort(order.begin(), order.end());
+  std::vector<uint32_t> xr(static_cast<size_t>(R)), tk, rw(static_cast<size_t>(2 * R));
+  for (int64_t j = 0; j < R; ++j) {
+    xr[size_t(j)] = uint32_t(rp[j] / k);
+    const auto [tok, row] = order[size_t(j)];
+    if (j == 0 || order[size_t(j - 1)].first != tok) tk.insert(tk.end(), {uint32_t(tok), uint32_t(j)});
+    rw[size_t(2 * j)] = uint32_t(row);
+    float wv = wp[rp[row]];
+    memcpy(&rw[size_t(2 * j + 1)], &wv, 4);
+  }
+  const uint32_t ntok = uint32_t(tk.size() / 2);
+  tk.insert(tk.end(), {0u, uint32_t(R)});
+  reserve_shared(g_moe_h, size_t(R * 2 * I * 4));
+  reserve_shared(g_moe_aq, size_t(R * I));
+  reserve_shared(g_moe_asx, size_t(R * 8));
+  reserve_shared(g_moe_y, size_t(R * H * 4));
+  // at most 2 batches in flight (the other slots are the prompt pipeline's)
+  while (g_moe_tickets.size() >= 2) {
+    release_slot(slot_of(g_moe_tickets.front()));
+    g_moe_tickets.erase(g_moe_tickets.begin());
+  }
+  const int s = acquire();
+  MoeTables& t = g_moe_tables[s];
+  auto put = [](Buf& b, const std::vector<uint32_t>& v) {
+    g_ctx->reserve(b, std::max<size_t>(v.size() * 4, 64));
+    memcpy(b.ptr, v.data(), v.size() * 4);
+  };
+  put(t.tg, tg);
+  put(t.td, td);
+  put(t.xr, xr);
+  put(t.tk, tk);
+  put(t.rw, rw);
+  Ctx& c = *g_ctx;
+  c.begin(s);
+  const uint32_t pg[4] = {uint32_t(R), uint32_t(2 * I), uint32_t(H), uint32_t(block_stride(H))};
+  c.dispatch(s, c.moe_gu(),
+             c.set(s, c.moe_gu(), {{t.tg.buf, tg.size() * 4}, {g_moe_xq.buf, size_t(g_moe_T * H)},
+                                   {g_moe_sx.buf, size_t(g_moe_T * 8)}, {g_moe_h.buf, size_t(R * 2 * I * 4)},
+                                   {t.xr.buf, xr.size() * 4}}),
+             pg, uint32_t(2 * I / kMoeBN), ntiles);
+  c.barrier(s);
+  const uint32_t pa[1] = {uint32_t(I)};
+  c.dispatch(s, c.moe_act(),
+             c.set(s, c.moe_act(), {{g_moe_h.buf, size_t(R * 2 * I * 4)}, {g_moe_aq.buf, size_t(R * I)},
+                                    {g_moe_asx.buf, size_t(R * 8)}}),
+             pa, uint32_t(R), 1);
+  c.barrier(s);
+  const uint32_t pd[4] = {uint32_t(R), uint32_t(H), uint32_t(I), uint32_t(block_stride(I))};
+  c.dispatch(s, c.moe_dn(),
+             c.set(s, c.moe_dn(), {{t.td.buf, td.size() * 4}, {g_moe_aq.buf, size_t(R * I)},
+                                   {g_moe_asx.buf, size_t(R * 8)}, {g_moe_y.buf, size_t(R * H * 4)}}),
+             pd, uint32_t(H / kMoeBN), ntiles);
+  c.barrier(s);
+  const uint32_t ps[1] = {uint32_t(H)};
+  c.dispatch(s, c.moe_sum(),
+             c.set(s, c.moe_sum(), {{t.tk.buf, tk.size() * 4}, {t.rw.buf, rw.size() * 4},
+                                    {g_moe_y.buf, size_t(R * H * 4)}, {g_moe_acc.buf, size_t(g_moe_T * H * 4)}}),
+             ps, ntok, 1);
+  c.end_submit(s);
+  g_slots[s].inflight = true;
+  g_moe_tickets.push_back(g_slots[s].ticket);
+}
+
+// Waits for the batches and adds the GPU's sum to out [T, H] float32.
+void moe_finish(const at::Tensor& out) {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  moe_drain();
+  TORCH_CHECK(out.is_contiguous() && out.size(0) == g_moe_T && out.size(1) == g_moe_H);
+  float* o = out.data_ptr<float>();
+  const float* a = static_cast<const float*>(g_moe_acc.ptr);
+  at::parallel_for(0, g_moe_T * g_moe_H, 1 << 16, [&](int64_t b, int64_t e) {
+    for (int64_t i = b; i < e; ++i) o[i] += a[i];
+  });
+}
+
 int64_t weight_bytes() {
   std::lock_guard<std::recursive_mutex> lock(g_mutex);
   return int64_t(g_weight_bytes);
@@ -1347,6 +1625,11 @@ TORCH_LIBRARY(frame_vk, m) {
       "Tensor query_start_loc, Tensor seq_lens, Tensor block_table, float scale, int sliding_window, float softcap) "
       "-> int");
   m.def("wait(int ticket) -> ()", &wait_ticket);
+  m.def("host_buffer(int size, int unit) -> Tensor", &host_buffer);
+  m.def("moe_begin(Tensor x) -> ()", &moe_begin);
+  m.def("moe_submit(Tensor ptrs, Tensor counts, Tensor rows, Tensor weights, int k, int gate_up_bytes, int intermediate) -> ()",
+        &moe_submit);
+  m.def("moe_finish(Tensor(a!) out) -> ()", &moe_finish);
 }
 
 TORCH_LIBRARY_IMPL(frame_vk, CPU, m) {

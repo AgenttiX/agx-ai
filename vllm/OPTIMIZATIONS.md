@@ -720,6 +720,17 @@ What has given the largest gains, roughly in order:
   0.6 ms with the products barely slower (92.0 -> 92.7 ms), but the router for 1152 rows cost as much: 93.3 vs
   94.6 t/s (all of the next layer's experts: 91.2). Compare against the configuration as shipped: with a trace that
   computed the router in both arms, it looked +2.7 %.
+- **A cache policy and larger chunks for experts read in prompts** (Steam Frame, Qwen4-35B-A3B, 2026-12-14): with
+  ~225 of 256 experts per layer and chunk, chunks of 2304 instead of 1152 tokens read each expert once for twice the
+  tokens (91 instead of 224 reads per 1152 tokens with the policy), and a policy that streams the prompt's misses
+  through 600 slots while each layer keeps its experts with the most rows in the rest gets 24 % hits instead of 0 %:
+  code context 91.4 -> 101 t/s, the `prompt` test 99.4 -> 106.5.
+- **A GPU share of the experts in prompts, on unified memory** (Steam Frame, Adreno 750, 2026-12-14): the expert
+  cache as a memfd that the CPU fills with `O_DIRECT` and the GPU imports as dma-bufs of /dev/udmabuf (O_DIRECT
+  into Vulkan's own memory fails with EFAULT); grouped int4 GEMMs with 32-row tiles, SiLU and the weighted sums on
+  the GPU; each expert computed where it would be done first: code context 101 -> 119.4 t/s, the `prompt` test
+  106.5 -> 141.7 t/s, the same error against float32 as the CPU. The GPU does not snoop the CPU's caches for the
+  imported memory: only DMA may fill it.
 - **Embedding model in RAM** (rtx-a4000): `offload-backend: prefetch`, `offload-group-size: 1`,
   `offload-num-in-group: 1`, `offload-prefetch-step: 2` (step 1/2/3: 5895/7153/7560 t/s).
 
