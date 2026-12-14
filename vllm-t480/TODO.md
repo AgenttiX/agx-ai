@@ -23,6 +23,3 @@ ideas in its section [Not tried](README.md#not-tried).
 - Drop the sleeping event of [`../vllm/v0.35.patch`](../vllm/v0.35.patch) once vLLM uses PyTorch 2.16,
   which fixes it ([report](../vllm/CUDA_BUSY_WAIT_2026-12-11.md)). Optionally open an issue for vLLM, which has none.
 - Qwen3.6-35B-A3B with vLLM v0.35.0: not tested, as its checkpoint is deleted.
-- Choose the trip point: 69 °C (thinkfan `full-speed` from 66 °C) has prompts +5-10 % and generation -2-3 % against
-  72 °C (2026-12-14); then update the summary table, the hardware section and `structure/generate.py` if the record
-  changes, and the overclocking repo's `t480/thinkfan.yaml`.

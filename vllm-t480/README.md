@@ -36,8 +36,9 @@ only one of them runs at a time.
 
 - ThinkPad T480, Kubuntu 26.04.1 LTS; the CPU at a trip point of 72 °C, a
   long-term power limit of 15 W and an undervolt of 90 mV (core and cache) with throttled
-  ([why](#the-cpus-temperature-limit-and-undervolt-2026-12-10)); the fan at level 7 under load with thinkfan
-  ([why](#the-fan-2026-12-10)). There are [instructions](https://github.com/AgenttiX/overclocking/blob/main/t480/gpu-undervolt.md) for undervolting the GPU, not applied yet
+  ([why](#the-cpus-temperature-limit-and-undervolt-2026-12-10),
+  [other trip points](#trip-points-of-69-and-75-c-with-the-fan-at-full-speed-2026-12-14)); the fan at `full-speed` from
+  66 °C with thinkfan ([why](#the-fan-2026-12-10)). There are [instructions](https://github.com/AgenttiX/overclocking/blob/main/t480/gpu-undervolt.md) for undervolting the GPU, not applied yet
 - CPU: Intel Core i7-8550U (4 cores, 8 threads, Kaby Lake R; AVX2 and F16C, no AVX-512 or AVX-VNNI), no NPU
 - RAM: 32 GB DDR4-2400, dual channel
 - iGPU: Intel UHD Graphics 620 (Gen 9.5), which drives the display
@@ -1298,7 +1299,9 @@ sudo systemctl enable --now thinkfan
 ```
 
 Since 2026-12-13 the fan runs at `full-speed` instead of level 7 under load (the same trip points), for the speed, at the
-cost of its wear ([the full benchmark of 2026-12-13](#the-full-benchmark-of-2026-12-13)).
+cost of its wear ([the full benchmark of 2026-12-13](#the-full-benchmark-of-2026-12-13)). Since 2026-12-14 it switches
+to `full-speed` at 66 °C instead of 70 °C and back below 58 °C instead of 62 °C, which the trip point of 69 °C needed
+([below](#trip-points-of-69-and-75-c-with-the-fan-at-full-speed-2026-12-14)).
 
 #### Trip points of 69 and 75 °C with the fan at `full-speed` (2026-12-14)
 
@@ -1326,6 +1329,9 @@ The full benchmark with the same image (f748331), once at each trip point. The f
   less time than at 72 °C. Chat and edits, with short prompts, are 1-3 % slower.
 - No machine checks with the -90 mV undervolt at 69-77 °C.
 - 78 °C is not worth trying.
+- **Kept at 72 °C**, the balance of the two, with the fan's thresholds of the 69 °C run (`full-speed` from 66 °C, back
+  below 58 °C), so the fan reaches `full-speed` a little earlier in each load than in the 72 °C run above. This
+  combination was not benchmarked separately.
 
 ## vLLM v0.35.0 (2026-12-11)
 

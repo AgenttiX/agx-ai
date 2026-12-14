@@ -123,3 +123,5 @@ If you develop generic scripts, place them in a suitable sub-directory of these 
 - [Linux scripts](https://github.com/AgenttiX/linux-scripts): `../linux-scripts`
   - This includes also OS-independent scripts.
 - [Windows scripts](https://github.com/AgenttiX/windows-scripts): `../windows-scripts`
+- [Overclocking](https://github.com/AgenttiX/overclocking): `../overclocking`
+  - Overclocking, undervolting, power limits and fan control, e.g. `t480/throttled.conf` and `t480/thinkfan.yaml`.
