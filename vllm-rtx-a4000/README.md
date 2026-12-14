@@ -15,6 +15,9 @@ The largest effect is the model and its thinking, though: Gemma 4 26B-A4B withou
 [Recommendation](#recommendation): configuration 3 (Qwen3.8-27B with HyperQwen, with image and video input, and
 Qwen3-Embedding-4B with its layers in RAM, on both GPUs), the default.
 
+Qwen4-35B-A3B (HyperQwen on both GPUs with or without the embedding server, or one GPU) is in
+[`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md), on the same ports: stop this one first.
+
 ## Configurations
 
 The configuration is selected in [`.env`](.env) (`COMPOSE_PROFILES` and the config files), so that a plain

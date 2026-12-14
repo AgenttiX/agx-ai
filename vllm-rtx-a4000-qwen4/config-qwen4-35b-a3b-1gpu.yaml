@@ -1,0 +1,50 @@
+# vllm serve --config for Qwen4-35B-A3B on one RTX A4000 (16 GB, GPU 1) of the Big Machine, with the image of
+# ../vllm-rtx3090-qwen4 (vLLM nightly b94097132 + qwen4.patch, ghcr.io/agenttix/agx-ai/vllm-qwen4). HyperQwen does not
+# fit on one 16 GB card (README.md). Measured 2026-12-15: chat 81 t/s, 79-84 t/s at 6.4k-32k tokens of code context,
+# edits 119 t/s, prompts 2210-2660 t/s. Measurements: README.md
+#
+# processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with its MTP drafter's experts in int4, Qwen's MTP head of 2026-12-07
+# and the lm_head in int8, built locally by ../agx_ai/vllm/quantize/qwen4_mtp_experts.py (README.md, Checkpoint): 18.0
+# GiB of weights on the GPU with the token embedding in RAM, more than the 16 GB of the card, so the experts of the
+# first layers stay in pinned RAM (cpu-offload-gb below).
+model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
+served-model-name: Qwen/Qwen4-35B-A3B
+# The checkpoint's tokenizer is custom code (tokenization_qwen4.py).
+trust-remote-code: true
+# Text only: the vision tower would take VRAM from the context.
+language-model-only: true
+# The KV cache below holds 69532 tokens with 3 drafted tokens (1.06 times the context). Peak 15335 MiB in the
+# benchmark and with a 64036-token prompt (README.md).
+max-model-len: 65536
+# Set explicitly, so that the context does not depend on the profiling. vLLM still checks at startup that
+# gpu-memory-utilization of the GPU memory is free.
+kv-cache-memory-bytes: 1200000000
+gpu-memory-utilization: 0.9
+# FP8 KV cache of the 10 QSA layers, as on the RTX 3090 (quality there within the noise floor; the image supports BF16
+# and FP8 only).
+kv-cache-dtype: fp8
+# Prefill chunks of exactly one prefix-cache block (1152 tokens with the FP16 Gated DeltaNet state), as on the RTX 3090.
+max-num-batched-tokens: 1152
+# Up to 4 requests at once, for PaperQA2's concurrent summaries.
+max-num-seqs: 4
+# The Gated DeltaNet state in FP16 instead of FP32: +20 % KV tokens in the same memory (RTX 3090, quality within the
+# noise).
+mamba-ssm-cache-dtype: float16
+# CUDA graphs for decode only, with the batch sizes of 1-4 requests x (1 + 3 drafted tokens).
+compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4, 8, 12, 16]}
+# The dense int4 projections and the int8 lm_head on humming instead of Marlin (RTX 3090: +1-3 %).
+linear-backend: humming
+# The model's MTP drafter (Qwen's head of 2026-12-07), sharing the target's embedding and lm_head. 3 drafted tokens:
+# chat 80 t/s, edits 119 t/s; 2: chat 82 t/s, edits 105 t/s (within the noise elsewhere, README.md).
+speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
+enable-prefix-caching: true
+reasoning-parser: qwen4
+enable-auto-tool-choice: true
+tool-call-parser: qwen4
+# The token embedding (0.95 GiB, qwen4.patch wraps it for the UVA offloader) and the experts of the first ~13 layers
+# (0.39 GiB per layer) in pinned RAM, read over PCIe (UVA): the GPU reads only the selected experts in decode, all of
+# a layer's experts in each prefill chunk. The offloader takes parameters in order until cpu-offload-gb is reached:
+# 12.84 GiB of weights stay on the GPU. The PLE n-gram table (41.9 GB) is in pinned RAM anyway.
+offload-backend: uva
+cpu-offload-gb: 6.0
+cpu-offload-params: [embed_tokens, experts]
