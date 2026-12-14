@@ -20,16 +20,15 @@ jobs:
   push_to_registry:
     name: Push Docker image to GitHub Container registry (${{ matrix.tag }})
     runs-on: ubuntu-latest
-    # One image per HyperQwen base (the Dockerfile's HYPERQWEN): v0.34 (a174374, the Dockerfile's default) for
-    # agx-z2e, and 5db33c8 for ../../vllm-rtx-a4000, which has not been tested on agx-z2e yet.
+    # One image per HyperQwen base (the Dockerfile's HYPERQWEN): 5db33c8, the Dockerfile's default, for agx-z2e and
+    # ../../vllm-rtx-a4000. The tag v0.34 (a174374, agx-z2e until 2026-12-15) is no longer built: it stays in the
+    # registry as it is. Another base goes in as another entry with its digest as `base`.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - tag: v0.34
-            base: ""
           - tag: 5db33c8
-            base: ghcr.io/syv-ai/hyperqwen@sha256:dce64983a0ad12edf2e4d2e5802328b0c15fffb62e6d5f439e477e44c32e7eb8
+            base: ""
     permissions:
       artifact-metadata: write
       attestations: write
@@ -59,7 +58,7 @@ jobs:
           images: ghcr.io/${{ github.repository }}/vllm-hyperqwen
           # Not latest: that tag is the last build of HyperQwen's commit ce9615c (vLLM 0.31.0), which
           # ../../vllm-rtx-a4000 used until 2026-12-14.
-          flavor: latest=false,suffix=${{ matrix.tag != 'v0.34' && format('-{0}', matrix.tag) || '' }},onlatest=false
+          flavor: latest=false,suffix=-${{ matrix.tag }},onlatest=false
           tags: |
             type=raw,value=${{ matrix.tag }},enable={{is_default_branch}},suffix=
             type=ref,event=branch

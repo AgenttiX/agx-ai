@@ -2,7 +2,7 @@
 
 [HyperQwen](https://github.com/syv-ai/HyperQwen) for Qwen3.8-27B on the RTX 3090 of agx-z2e, tuned for agentic coding
 with one user and one or a few agents. HyperQwen is a patch series for vLLM 0.34.0, a re-quantized checkpoint and two
-drafters (MTP and DFlash2). Its image is used with the settings in the `environment` of
+drafters (MTP and DFlash2). Its image (commit `5db33c8`, [since 2026-12-15](#base-image-of-2026-12-14-tag-5db33c8)) is used with the settings in the `environment` of
 [`docker-compose.yml`](docker-compose.yml), the CPU KV offloading of this repository added, and image and video input
 with the vision tower on the CPU (see [Images and videos](#images-and-videos)). It replaces the
 Qwen3.8-27B configuration of [`../vllm-rtx3090`](../vllm-rtx3090) on the same GPU and port (9931), with the same model
@@ -53,7 +53,7 @@ docker compose up -d
 The image `ghcr.io/agenttix/agx-ai/vllm-hyperqwen` is HyperQwen's image with the vision tower on the CPU, built from
 the [`Dockerfile`](Dockerfile) of this directory by
 [`../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml);
-locally, from the root of the repository (the Python modules are in [`../agx_ai/vllm/hyperqwen`](../agx_ai/vllm/hyperqwen)): `docker build -f vllm-rtx3090-hyperqwen/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen:v0.34 .` (another base: `--build-arg HYPERQWEN=ghcr.io/syv-ai/hyperqwen@sha256:...`, see [below](#base-image-of-2026-12-14-tag-5db33c8-only-on-the-rtx-a4000-so-far)).
+locally, from the root of the repository (the Python modules are in [`../agx_ai/vllm/hyperqwen`](../agx_ai/vllm/hyperqwen)): `docker build -f vllm-rtx3090-hyperqwen/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen:5db33c8 .` (another base: `--build-arg HYPERQWEN=ghcr.io/syv-ai/hyperqwen@sha256:...`, see [below](#base-image-of-2026-12-14-tag-5db33c8)).
 
 `prepare` runs HyperQwen's `docker/prepare.sh` into `~/.cache/vllm-models/hyperqwen`: it downloads
 [`dbirks/Qwen3.8-27B-W4A16-AutoRound`](https://huggingface.co/dbirks/Qwen3.8-27B-W4A16-AutoRound) (19.5 GB),
@@ -426,15 +426,35 @@ Quick comparison, back to back, with the vision tower on the Radeon VII:
 - The Terminal-RSI-27B variant was not tested, as its checkpoint is no longer on the computer. It uses the same image and
   settings.
 
-## Base image of 2026-12-14 (tag `5db33c8`, only on the RTX A4000 so far)
+## Base image of 2026-12-14 (tag `5db33c8`)
 
-The [`Dockerfile`](Dockerfile) takes the base image as the build argument `HYPERQWEN` (default: `a174374`, the tag
-`v0.34` above). The workflow also builds the tag `5db33c8` from HyperQwen's commit `5db33c8` (2026-12-14, still vLLM
-0.34.0; 46 commits after `a174374`, for Qwen3.8 only a fix of the tool-call grammar (xgrammar#1004) and `VISION_IMAGES`),
-which [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#vllm-v035-hyperqwen-5db33c8-and-peer-to-peer-2026-12-14) uses.
-Both patches of this directory apply unchanged. It refuses a `MAX_LEN` whose 8 look-ahead positions of DFlash2 would
-go beyond the drafter's 262144 positions, so a context of 262144 becomes 262136 (139264 here is not affected). Not
-tested on agx-z2e yet; to move there, set the tag in [`docker-compose.yml`](docker-compose.yml) and compare.
+On 2026-12-15, the base image was updated from HyperQwen's commit `a174374` to `5db33c8` (2026-12-14, the newest, still
+vLLM 0.34.0; 46 commits, for Qwen3.8 only a fix of the tool-call grammar (xgrammar#1004) and `VISION_IMAGES`), the tag
+`5db33c8` that [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#vllm-v035-hyperqwen-5db33c8-and-peer-to-peer-2026-12-14)
+has used since 2026-12-14. The [`Dockerfile`](Dockerfile) takes the base image as the build argument `HYPERQWEN`, now
+`5db33c8` by default, and the workflow builds only that tag; the tag `v0.34` (`a174374`) stays in the registry as it is.
+Upstream built `5db33c8` twice on 2026-12-14 (the index digests `dce64983...`, pinned here, and `1f9558ac...`, the tag
+`sha-5db33c8` and `latest` now): their layers are the same, only the metadata differs. Both patches of this directory
+apply unchanged. It refuses a `MAX_LEN` whose 8 look-ahead positions of DFlash2 would go beyond the drafter's 262144
+positions; the 139264 and 262128 tokens here are not affected.
+
+Quick comparison, back to back, with the vision tower on the Radeon VII
+(`bench_http.py --tests chat depth edit image --depth 32000 --long-requests 1 --repeat 1 --chat-n-predict 256`,
+`quality_http.py --tests retrieval --depth 8000 --logprobs 20`):
+
+| KV cache | Image | Chat | Code context of 32k | Edits | Prompt of 32k | Image of 1280x960 | Peak VRAM | Retrieval |
+|---|---|---|---|---|---|---|---|---|
+| int8 | `a174374` | 133.9 | 117.2 | 327.6 | 1688 | 1.77 s | 21250 MiB | 42/44 |
+| | `5db33c8` | 129.5 | 115.4 | 322.9 | 1657 | 1.75 s | 21250 MiB | 42/44, the same answers (mean KLD 0) |
+| int4 | `a174374` | 134.5 | 133.8 | 310.9 | 1643 | 1.75 s | 21266 MiB | 39/44 |
+| | `5db33c8` | 134.4 | 133.1 | 310.7 | 1642 | 1.75 s | 21266 MiB | 39/44, the same answers (mean KLD 0) |
+
+- **The same engine.** The answers and the log-probabilities are identical, the draft acceptance is the same to the
+  decimal, and so are the KV cache (143661 and 279887 tokens) and the peak VRAM. The int8 pair differs by 1.5-3 % (the
+  first run of the session), the int4 pair by under 0.5 %.
+- **Tool calls:** a forced call of a tool without parameters returned `{}` (3 of 3) with both images, and a call with a
+  parameter the right argument: the old image did not invent arguments in this test either.
+- The Terminal-RSI-27B variant uses the same image and settings; not tested, as its checkpoint is not on the computer.
 
 ## Terminal-RSI-27B
 

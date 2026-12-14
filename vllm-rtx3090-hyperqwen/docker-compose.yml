@@ -9,10 +9,10 @@
 # clients work with all of them.
 
 x-hyperqwen: &hyperqwen
-  # HyperQwen's image of its commit a174374 (2026-12-11, vLLM 0.34.0) with the vision tower outside the RTX 3090: the
-  # image of this directory, built by ../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml. See README.md.
-  # The tag latest is an older build for ../vllm-rtx-a4000.
-  image: ghcr.io/agenttix/agx-ai/vllm-hyperqwen:v0.34
+  # HyperQwen's image of its commit 5db33c8 (2026-12-14, vLLM 0.34.0) with the vision tower outside the RTX 3090: the
+  # image of this directory, built by ../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml, shared with
+  # ../vllm-rtx-a4000. See README.md. Until 2026-12-15: the tag v0.34 (a174374), the same speed and answers.
+  image: ghcr.io/agenttix/agx-ai/vllm-hyperqwen:5db33c8
   volumes:
     - /home/mika/.cache/vllm-models/hyperqwen:/app/models
     - cache:/cache
