@@ -383,3 +383,15 @@ values. The GEMM now reaches 3.7 TOPS. The peak is ~9.5 TOPS rather than the ~6 
 ## Not tried
 
 - The power cost of `gpu_power.sh` on the headset's battery.
+
+## The routed experts of Qwen4's prompts (2026-12-14)
+
+`host_buffer`, `moe_begin`, `moe_submit` and `moe_finish` compute a share of Qwen4-35B-A3B's experts in prompt chunks
+on the GPU: `gemm_q4.comp` with `GROUPED` (a weight address and rows per row of workgroups, 32 x 128 tiles; `GATHER`
+for gate/up's rows of the quantized input), [moe_act.comp](moe_act.comp) (SiLU(gate) x up, quantized per row as
+`quantize_rows` does) and [moe_sum.comp](moe_sum.comp) (the router-weighted sums per token). The weights are in the
+expert cache, a memfd imported as dma-bufs of /dev/udmabuf (`O_DIRECT` into Vulkan's own memory fails with EFAULT),
+read through buffer device addresses; the GPU does not see what the CPU wrote but has not written back there.
+`build.sh --shaders DIR` compiles the shaders alone (e.g. with the host's glslang), and `SHADERS_H=DIR/frame_vk_shaders.h
+build.sh OUT` builds the extension from them in the vLLM image (with the host's Vulkan headers mounted). See
+[../README.md](../README.md#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14).

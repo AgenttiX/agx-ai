@@ -1,0 +1,19 @@
+#version 450
+// The routed experts of Qwen4's prompts (frame_vk.cpp's moe_submit), at the end: per token, acc[token] += the sum of
+// router weight * down product output over its rows in this batch. A workgroup per token, 4 columns per thread.
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer Tb { uvec2 tok[]; };  // per token: its index and its first entry in rw; one more
+layout(binding = 1) readonly buffer Rb { uvec2 rw[]; };   // per row: its row of y and its weight's bits
+layout(binding = 2) readonly buffer Yb { vec4 y[]; };
+layout(binding = 3) buffer Ab { vec4 acc[]; };
+layout(push_constant) uniform PC { uint H; } pc;  // H: a multiple of 4
+
+void main() {
+  const uint t = gl_WorkGroupID.x, h4 = pc.H / 4;
+  const uint token = tok[t].x, r0 = tok[t].y, r1 = tok[t + 1].y;
+  for (uint c = gl_LocalInvocationID.x; c < h4; c += 256) {
+    vec4 s = acc[token * h4 + c];
+    for (uint r = r0; r < r1; ++r) s += uintBitsToFloat(rw[r].y) * y[rw[r].x * h4 + c];
+    acc[token * h4 + c] = s;
+  }
+}

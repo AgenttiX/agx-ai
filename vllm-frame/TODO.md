@@ -48,10 +48,11 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
 3. **Prompts** (2026-12-13, [README](README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13): 4096-token prompts ~91 -> ~99 t/s with each token quantized once per
    layer for its experts and the hyper-connections' gates from a table, both bit-identical. Now per 1152-token chunk
    (~11.3-12.4 s): the experts 4.4-4.9 s (per call: gate/up 38 ms, down 22 ms, SiLU 6.8 ms with scalar `std::exp`,
-   waiting for the SSD 10 ms; `kai8::tile` alone reaches ~500 GMAC/s, 12-row tiles 5-8 % faster in a benchmark),
+   waiting for the SSD 10 ms; `kai8::tile` alone reaches ~500 GMAC/s; since 2026-12-14 the SiLU vectorized and
+   12-row tiles, ~2 % each per call, ~+1.6 % in the server),
    the GPU's projections 2.1 s (the GPU idles while the CPU works: a GPU share of the experts, below), the
-   hyper-connections ~1.6 s (their BF16 products 15 ms of 19.5 ms per call; int8 SMMLA products would halve them
-   but quantize the activations), `gdn_prefill` 1.3-1.8 s. Before (see the
+   hyper-connections ~1.6 s (their BF16 products 15 ms of 19.5 ms per call; int8 SMMLA products with the decoding
+   steps' arithmetic were no faster, 2026-12-14, and 20 times less accurate), `gdn_prefill` 1.3-1.8 s. Before (see the
    [README](README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
    per 1152-token chunk (~14 s), the experts ~5.5 s (~115 ms of products per layer at ~250 GMAC/s, KleidiAI's
    arithmetic, while ~150 experts per layer are read from the SSD, ~108 ms), the hyper-connections ~1.8 s, the Gated
@@ -62,8 +63,7 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    would need the layers compiled inside the op for decoding (e.g. `torch.compile` per layer, compiled when the server
    starts) or separate graphs for prompts and decoding. **A GPU share of the experts** is possible without a second
    copy (the expert cache in a `memfd` shared with Turnip through `/dev/udmabuf`, tested on 2026-12-07) but needs those
-   pipelined chunks, and each layer's ~150 reads (~108 ms) bound the experts unless they are read during the layer
-   before, which slowed the products as much as it saved. BF16 matrix instructions in `gdn_prefill`: at most ~4 %, with
+   pipelined chunks. Reading the next layer's experts ahead did not pay with a code context either (2026-12-14, item 6). BF16 matrix instructions in `gdn_prefill`: at most ~4 %, with
    the recurrent state's precision to check.
 4. **Decoding** (chat 9.4 t/s, edits 14.0 t/s at the unit's settings, 2026-12-13; whole-layer C++ ops,
    [README](README.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)):
@@ -84,6 +84,27 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    copying 16 GB/s; the UFS controller is not DMA-coherent; reads split into 16 parts per expert slow them less than
    whole experts, not tried in the server). Greedy outputs without drafts are identical from run to run since the
    whole-layer ops (the compiled graph summed the experts in the order their reads completed).
+   **Energy and bandwidth** (2026-12-14, [README](README.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)):
+   the threads now wait with `wfe` (8 % less energy per token, 6-7 °C cooler, the same speed). A step reads ~2 GB at
+   ~20 GB/s on average; the CPU cluster can read 42-43 GB/s, the GPU 55, both together ~56-62. More than the CPU's
+   share needs the GPU, whose hand-offs (~0.1-0.5 ms) and idle clock rule out a per-layer split; the lm_head on GPU +
+   CPU would gain at most ~3 ms per token, and only with the GPU's clock held up (`gpu_power.sh`, root).
+   **Root-only, to try:** a higher fan cap than Valve's 55 (`fan_max_speed` of
+   `/usr/share/deckard-fan-control/deckard-config.yaml`; prompts lose ~6 % of their clocks at 95 °C), and lower
+   maximum clocks of the A720s while decoding (memory-bound) for less energy per token.
+6. **The prompts' experts** (done on 2026-12-14: a cache policy for prompts, 2304-token chunks and a GPU share,
+   [README](README.md#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14);
+   16k-token code context 91.4 -> 119.4 t/s). Left:
+   - The stage waits for the SSD again (~92 ms of reads per layer of a 2304-token chunk): 3456-token chunks (memory:
+     the container's peak was 11.95 of 14 GiB at 30k tokens with 2304), or a larger cache (the pinned memfd leaves the
+     page cache less room: 10 times as many refaults).
+   - One run of the GPU share took 79.3 instead of 119.4 t/s, and in the first full benchmark of the built image the
+     long contexts and edits were 15-25 % slower than in the second (16k: 78.1 vs 102.0 t/s; not reproduced alone,
+     in a row or after chat, at the same temperature and memory); the traced run's layers outside the experts were
+     slower too: look for what competes (the page cache, the GPU's other work, the clocks) with `power_sample.sh` and
+     `/proc/vmstat`.
+   - The GPU's power on the expert shapes, and the energy per prompt token with and without the share.
+   - 64-row tiles for experts with more than ~56 rows (a second pipeline per phase; ~14 % less GPU time for them).
 5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured again on 2026-12-12:
    chat +2-4 %, code context +7 %, measured with skip 0.15 and a 4.3 GB cache by mistake; edits 13.5 t/s at the
    unit's settings;
@@ -94,8 +115,9 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    ([README](README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13), 2026-12-13): an
    8-token step is ~4 times one token, nearly all of it the drafted tokens' own experts (31-33 distinct per layer)
    and their SSD reads; the shared experts with the GEMM kernel saved ~2.5 %. A higher skip weight for the drafted
-   tokens (`FRAME_QWEN4_DRAFT_SKIP_WEIGHT=0.1`) made edits 9-10 % faster, but its quality cannot be measured with the
-   replay (no drafts with log-probabilities); a replay through verification steps would decide it.
+   tokens (`FRAME_QWEN4_DRAFT_SKIP_WEIGHT=0.1`) made edits 9-10 % faster, but the replay through verification steps
+   (`replay.py --drafts`, 2026-12-14) showed the quality loss (mean KL 0.085 vs 0.057, NLL 0.233 vs 0.202; 0.07:
+   0.058 and 0.209 for no measurable gain): off.
 
 ## Smaller open questions
 

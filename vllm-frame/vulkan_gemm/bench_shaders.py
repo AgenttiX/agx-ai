@@ -41,6 +41,12 @@ GEMMS = {
     "o": (2560, 2048, 512),
     "ple": (256, 2560, 512),
 }
+# Qwen4-35B-A3B's routed experts (hidden 2048, intermediate 512), 64 experts side by side with m rows each: the work of
+# each workgroup is that of a grouped GEMM over the experts of a prompt chunk (m rows per expert), but all experts
+# share the same m rows of X (64 experts' weights fit the 128 MiB of a buffer)
+for _m in (8, 16, 32, 64, 128, 256):
+    GEMMS[f"moe_gu{_m}"] = (64 * 1024, 2048, _m)
+    GEMMS[f"moe_down{_m}"] = (64 * 2048, 512, _m)
 # Tokens of context, query tokens
 ATTENTION = {"attn2k": (2048, 512), "attn16k": (16384, 512), "attn47k": (47104, 512)}
 FREQ = Path("/sys/class/devfreq/3d00000.gpu/cur_freq")

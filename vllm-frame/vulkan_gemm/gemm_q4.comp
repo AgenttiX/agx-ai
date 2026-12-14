@@ -23,7 +23,16 @@
 //   measurement for this code and Mesa version: after changing either, measure both (bench_shaders.py --stats counts
 //   the conflicts).
 // - Addresses are computed once before the loop, and the loop has no branch on g.
+//
+// GROUPED (the routed experts of Qwen4's prompts, frame_vk.cpp's moe_submit): each row of workgroups has its own
+// weight, read through its address, and rows [m0, mend) of X, from a table (binding 0: per row of workgroups the
+// weight's address, m0 and mend). With GATHER, row m of X is row xrow[m] of the quantized input (binding 4; its
+// scales too), so that the tokens are quantized once for all their experts; Y has a row per m.
 #extension GL_EXT_integer_dot_product : require
+#ifdef GROUPED
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#endif
 
 #ifndef BM
 #define BM 64
@@ -56,8 +65,24 @@
 #define WL ((WT + NT - 1) / NT)
 
 layout(local_size_x = NT) in;
+#ifdef GROUPED
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer W4r { uvec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer W1r { uint v[]; };
+layout(binding = 0) readonly buffer Tb { uvec4 tiles[]; };  // per row of workgroups: address (low, high), m0, mend
+#define WLOAD4(i) W4r(waddr).v[i]
+#define WLOAD1(i) W1r(waddr).v[i]
+#else
 layout(binding = 0) readonly buffer Wb { uint w[]; };
 layout(binding = 0) readonly buffer Wb4 { uvec4 w4[]; };
+#define WLOAD4(i) w4[i]
+#define WLOAD1(i) w[i]
+#endif
+#ifdef GATHER
+layout(binding = 4) readonly buffer Rb { uint xrow[]; };
+#define XROW(m) xrow[m]
+#else
+#define XROW(m) (m)
+#endif
 layout(binding = 1) readonly buffer Xb4 { uvec4 xq4[]; };
 layout(binding = 2) readonly buffer Sb { float sx[]; };  // per row: the scale and the zero point
 #ifdef OUT_BF16
@@ -73,7 +98,13 @@ shared uvec4 Ws[2][TN + 1][TX > BN / 8 ? TX : BN / 8];
 
 void main() {
   const uint tid = gl_LocalInvocationID.x;
-  const uint n0 = gl_WorkGroupID.x * BN, m0 = gl_WorkGroupID.y * BM;
+#ifdef GROUPED
+  const uvec4 tile = tiles[gl_WorkGroupID.y];
+  const uint64_t waddr = packUint2x32(tile.xy);
+  const uint n0 = gl_WorkGroupID.x * BN, m0 = tile.z, mend = tile.w;
+#else
+  const uint n0 = gl_WorkGroupID.x * BN, m0 = gl_WorkGroupID.y * BM, mend = pc.M;
+#endif
   const uint tn = tid % TX, tm = tid / TX;
   const uint ngroups = pc.K / 32, nblocks = pc.N / 8;
 
@@ -87,7 +118,7 @@ void main() {
   bool wdo[WL];
   for (uint l = 0; l < XL; ++l) {
     const uint i = min(tid + l * NT, XT - 1);
-    xa[l] = min(m0 + i / 2, pc.M - 1) * (pc.K / 16) + i % 2;
+    xa[l] = XROW(min(m0 + i / 2, mend - 1)) * (pc.K / 16) + i % 2;
   }
   for (uint l = 0; l < WL; ++l) {
     const uint i = min(tid + l * NT, WT - 1), blk = i / 9, q = i % 9, pr = blk * 4 + q % 4;
@@ -99,7 +130,7 @@ void main() {
 
   uvec4 xv[XL], wv[WL];
   for (uint l = 0; l < XL; ++l) xv[l] = xq4[xa[l]];
-  for (uint l = 0; l < WL; ++l) wv[l] = w4[wa[l]];
+  for (uint l = 0; l < WL; ++l) wv[l] = WLOAD4(wa[l]);
   for (uint g = 0; g < ngroups; ++g) {
     const uint b = g & 1u;
     for (uint l = 0; l < XL; ++l) {
@@ -112,7 +143,7 @@ void main() {
     // the next group (or the last one again) into the registers
     const uint gn = min(g + 1, ngroups - 1);
     for (uint l = 0; l < XL; ++l) xv[l] = xq4[xa[l] + gn * 2];
-    for (uint l = 0; l < WL; ++l) wv[l] = w4[wa[l] + gn * 9];
+    for (uint l = 0; l < WL; ++l) wv[l] = WLOAD4(wa[l] + gn * 9);
 
     // For the rows 2 * p (xy) and 2 * p + 1 (zw): 16 * w of k = c * 8 .. + 7
     uvec4 wq[TN / 2][4];
@@ -157,11 +188,11 @@ void main() {
   if (n1 >= pc.N) return;  // N is a multiple of 64
   float rowsum[TN];
   for (uint j = 0; j < TN; ++j)
-    rowsum[j] = uintBitsToFloat(w[((n1 + j) / 8 * pc.wstride + ngroups * 144) / 4 + (n1 + j) % 8]);
+    rowsum[j] = uintBitsToFloat(WLOAD1(((n1 + j) / 8 * pc.wstride + ngroups * 144) / 4 + (n1 + j) % 8));
   for (int i = 0; i < TM; ++i) {
     const uint m = m0 + tm * TM + i;
-    if (m >= pc.M) continue;
-    const float s = sx[2 * m], z = sx[2 * m + 1];
+    if (m >= mend) continue;
+    const float s = sx[2 * XROW(m)], z = sx[2 * XROW(m) + 1];
 #ifdef OUT_BF16
     for (int j = 0; j < TN; j += 2) {
       const uint a = floatBitsToUint(s * (acc[i][j] * 0.0625 - z * rowsum[j]));

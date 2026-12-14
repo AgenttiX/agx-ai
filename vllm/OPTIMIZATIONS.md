@@ -29,7 +29,10 @@ What has given the largest gains, roughly in order:
 
 - **Profiling wastes memory:** with `gpu-memory-utilization` alone, ~0.8 GiB stayed unused on the Radeon VII and
   ~1 GiB on the RTX 3070, and the 1-GPU A4000 Gemma got only 0.16 GiB of KV cache. Every single-GPU configuration
-  sets `kv-cache-memory-bytes` (e.g. 6.4 GB on the RTX 3090 for Qwen3.8-27B at 155648 tokens).
+  sets `kv-cache-memory-bytes` (e.g. 6.4 GB on the RTX 3090 for Qwen3.8-27B at 155648 tokens). Since vLLM 0.34 also
+  with tensor parallelism: on the 2x A4000, vLLM 0.34/0.35 left ~2 GiB per GPU of the profiled KV memory to other
+  layer groups and ~1.5 GiB of the GPU unused, so Qwen3.8-27B (229376 tokens) and Gemma 4 26B-A4B (262144) no longer
+  started; 4.6 GB and 3.9 GB restore them with 8 sequences (2026-12-14).
 - **vLLM still checks at startup** that `gpu-memory-utilization` x the total memory is free. Set it below what the
   desktop or the other servers leave (0.8 on the RTX 3090 with a desktop; hyperqwen `GPU_UTIL=0.85`).
 - **Two servers on the same GPUs** (rtx-a4000 LLM + embedding server): an explicit KV size for both, a small
@@ -131,6 +134,14 @@ What has given the largest gains, roughly in order:
   unchanged below: on a laptop the CPU threads' extra work takes from the power budget that the CPU experts share.
   A CPU kernel of this kind must flush denormals (3 times slower without) and keep the scores per token for all heads
   of a KV head (one vectorized exp2, values accumulated four tokens at a time).
+  Its profile (2026-12-14, `VLLM_QSA_CPU_PROFILE`, per layer at 6.4k / 32k / 100k tokens): the scores 0.04 / 0.15 /
+  0.45 ms (RAM-bound, ~14 GB/s), the top-k 0.045 / 0.081 / 0.148 ms, the attention over the 2048 selected tokens
+  ~0.37 ms at every depth (bound by the execution ports, not the RAM: the FP32 FMAs are under half of its vector uops,
+  the FP8 decode most of the rest; hyperthreads gain nothing). The top-k's scan of the histograms now starts at the
+  highest score's bin instead of walking ~1000 empty bins of 16 per-thread histograms, and one vectorized pass
+  collects the blocks above the threshold's bin and the candidates in it instead of two scalar passes: 0.026 / 0.036 /
+  0.047 ms. The FP8 decode with an arithmetic shift (3 integer operations instead of 5): attention -2-6 %. Both
+  bit-identical; ~1.2 ms per token at 100k tokens.
   The indexer's prefill scores (2026-12-07): on Pascal, Triton's kernel (FMA loops, 8-row tiles that read every key
   again from RAM) took 1.6 s of a 2048-token chunk at 30k tokens and ~5 s at 98k; a CUDA-core kernel over the keys
   copied to the GPU once (`qsa_idx_logits`, 64 x 64 FP32 tiles) is 7.8 times as fast, the same scores.
@@ -170,7 +181,10 @@ What has given the largest gains, roughly in order:
   the context in the same memory for 26B-A4B (47104 -> 86391 tokens on the Radeon VII), and int8 instead of int4 for 31B.
 - **Triton launch parameters for Gemma 4's prompts on sm_86** (2026-12-10, `v0.35.patch`, 512-token chunks at 32k tokens of
   context, 31B): head size 512 with 8 query heads per KV head: 64 rows, tiles of 64 keys, 8 warps, 1 stage: 50 -> 26 ms per
-  layer; head size 256 with 2: 32 rows, tiles of 32, 4 warps, 1 stage: 1.02 -> 0.54 ms. +40 % pp at 36.5k.
+  layer; head size 256 with 2: 32 rows, tiles of 32, 4 warps, 1 stage: 1.02 -> 0.54 ms. +40 % pp at 36.5k. On the A4000,
+  26B-A4B with an int8 KV cache on one GPU: +53 % at 24k. The head-size-512 ones only with a 1-byte KV cache (since
+  2026-12-14): with a 16-bit one, their tiles need 192 KiB of shared memory (sm_86: 99 KiB per block), and the
+  kernel failed to launch for Gemma with TP 2 on the A4000.
 - **HIP attention kernels for gfx906** (2026-12-10, `vllm-radeon-vii/agx_gfx906/attn.hip`, int8 KV cache, head sizes 256 and
   512, one sequence): 13x as fast as Triton's in prefill (31 vs ~417 ms per 26B-A4B global layer and chunk at 32k tokens;
   `v_dot4`, the keys and values broadcast from scalar registers to 64 query rows), so that generation at 32k tokens fell by 14 %
@@ -527,9 +541,16 @@ What has given the largest gains, roughly in order:
 
 ## Tensor parallelism (2x RTX A4000)
 
-- Without working PCIe P2P (no NVLink, AMD IOMMU): `NCCL_P2P_DISABLE=1` (NCCL hung) and
-  `disable-custom-all-reduce: true` (the custom all-reduce spun forever). `iommu=pt` is the probable fix.
-  `NCCL_PROTO=LL` cost 16 % pp.
+- **PCIe P2P needs the IOMMU out of the way** (no NVLink, AMD IOMMU): before `iommu=pt`, P2P copies returned
+  corrupted data, NCCL hung (`NCCL_P2P_DISABLE=1` sent it through host memory) and the custom all-reduce spun
+  forever. With `iommu=pt` (2026-12-14): copies intact at 26 GB/s, NCCL `via P2P/CUMEM`, the same logits, prompts
+  +10-25 % and generation +1-11 % with TP 2 (a 20 MiB all-reduce 2858 -> 1126 us, a 10 KiB one 20.5 -> 18.2 us).
+  Through host memory, `NCCL_PROTO=LL` cost 16 % pp.
+- **The custom all-reduce** works with P2P (+4 % for HyperQwen, +5-11 % for Gemma 4 26B-A4B), but cannot share the
+  buffers of `expandable_segments:True` over CUDA IPC (`custom_all_reduce.cuh:166 'invalid argument'`; HyperQwen's
+  launcher turns that setting off), and costs 250-900 MiB per GPU: off on the A4000 for now.
+- vLLM 0.35 on 2 GPUs uses PyNCCL for the all-reduce: FlashInfer's is not supported for `world_size=2`, the
+  symmetric-memory one not on sm_86.
 - Split an embedding server on the same GPUs with TP too, so that the LLM gets an equal KV cache on both GPUs.
 - TP2 vLLM vs llama.cpp: pp 1.4x, 4 concurrent 8k requests 1.6x; long-context tg better only with int8 + CUSTOM.
 
@@ -720,6 +741,25 @@ What has given the largest gains, roughly in order:
   unloaded speed with the same load, and the cores are free between requests, as the threads sleep. Keep every other
   thread of the serving processes off the real-time threads' CPUs (`taskset`), and make the runtime's single-slot
   queues wait instead of failing (the PLE offload's `put_nowait` killed the engine under load).
+- **Experts read from an SSD during prompts** (Steam Frame, Qwen4-35B-A3B, 2026-12-14): measure the reads with a
+  prompt like real ones: a repeated paragraph (`bench_http`'s `prompt` test) used ~90 of 256 experts per layer and
+  1152-token chunk, a code context ~225 (2.4 times the reads). An LRU cache of whole experts smaller than one chunk's
+  experts of all layers (5 GB: 2787 of 40 x 90-225) hits 0 % in prompts. Reading the next layer's experts ahead with
+  its router on this layer's input (89 % of them at 95 % precision with code) cut the waits per layer from 13 to
+  0.6 ms with the products barely slower (92.0 -> 92.7 ms), but the router for 1152 rows cost as much: 93.3 vs
+  94.6 t/s (all of the next layer's experts: 91.2). Compare against the configuration as shipped: with a trace that
+  computed the router in both arms, it looked +2.7 %.
+- **A cache policy and larger chunks for experts read in prompts** (Steam Frame, Qwen4-35B-A3B, 2026-12-14): with
+  ~225 of 256 experts per layer and chunk, chunks of 2304 instead of 1152 tokens read each expert once for twice the
+  tokens (91 instead of 224 reads per 1152 tokens with the policy), and a policy that streams the prompt's misses
+  through 600 slots while each layer keeps its experts with the most rows in the rest gets 24 % hits instead of 0 %:
+  code context 91.4 -> 101 t/s, the `prompt` test 99.4 -> 106.5.
+- **A GPU share of the experts in prompts, on unified memory** (Steam Frame, Adreno 750, 2026-12-14): the expert
+  cache as a memfd that the CPU fills with `O_DIRECT` and the GPU imports as dma-bufs of /dev/udmabuf (O_DIRECT
+  into Vulkan's own memory fails with EFAULT); grouped int4 GEMMs with 32-row tiles, SiLU and the weighted sums on
+  the GPU; each expert computed where it would be done first: code context 101 -> 119.4 t/s, the `prompt` test
+  106.5 -> 141.7 t/s, the same error against float32 as the CPU. The GPU does not snoop the CPU's caches for the
+  imported memory: only DMA may fill it.
 - **Embedding model in RAM** (rtx-a4000): `offload-backend: prefetch`, `offload-group-size: 1`,
   `offload-num-in-group: 1`, `offload-prefetch-step: 2` (step 1/2/3: 5895/7153/7560 t/s).
 
@@ -765,7 +805,8 @@ What has given the largest gains, roughly in order:
 
 - `runner: pooling`, `max-model-len: 8192`, explicit `kv-cache-memory-bytes`, `max-num-seqs` 8-16. Qwen3-Embedding-4B
   retrieved as well as 8B; 0.6B is 6x faster at R@10 0.892 vs 0.922. vLLM: ~7000 t/s vs ~3200 for one llama.cpp
-  slot.
+  slot. Online FP8 (`quantization: fp8` of a BF16 checkpoint) took 4846 MiB per GPU for the 4B with TP 2 in vLLM
+  0.34/0.35 (3.5 GiB with 0.31): the layers in RAM (`offload-backend: prefetch`, above) need 1.7 GiB in BF16.
 - CPU image (`vllm/vllm-openai-cpu`): `dtype: float32` on CPUs without BF16 (Zen 2: BF16 5x, FP16 6x slower),
   `VLLM_CPU_KVCACHE_SPACE` (1 GiB is enough for bidirectional models, which keep no KV cache); do not give it GPUs.
   Threads: `VLLM_CPU_OMP_THREADS_BIND=nobind` with `OMP_NUM_THREADS` on a machine shared with other users
@@ -1116,8 +1157,10 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     [details](../vllm-frame/README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13)):
     8 tokens cost ~4 times one, almost all in their experts (31-33 distinct per layer instead of 8, read from memory
     and the SSD). The experts that 3 or more tokens share with the 4-row GEMM kernel instead of a GEMV per row: ~2.5 %
-    of an 8-token step. Not on by default: a higher skip weight (0.1) for the drafted tokens only, edits +9-10 %, an
-    unmeasured loss of quality. No gain from reading an expert in 8 or 16 parts instead of 4: its ~500 us are the
+    of an 8-token step. Not on by default: a higher skip weight (0.1) for the drafted tokens only, edits +9-10 %, but
+    a replay through verification steps (2026-12-14: the drafts forced to the reference's tokens, every row's
+    log-probabilities written to a file, as vLLM returns none with drafts) showed a KL divergence 1.5 times the noise
+    floor. **Measure the quality of a draft-only change where the drafts are**, not with one-token steps. No gain from reading an expert in 8 or 16 parts instead of 4: its ~500 us are the
     transfer, not the latency.
   - **Prompts: quantize each token once, not once per expert** (2026-12-13, 4096-token prompts ~91 -> ~99 t/s,
     bit-identical): the int8 rows of a token are packed once per layer and gathered into each expert's tiles; the
@@ -1125,6 +1168,10 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     The hyper-connections' sigmoid of BF16 values from a 65536-entry table: the same values, 2.7 ms less per call.
     A profile of the kernel alone (~500 GMAC/s against ~250 in the server) showed that the overhead around it was
     the target.
+    Then (2026-12-14, ~+1.6 %): the SiLU with a NEON exp (glibc 2.35 has no vector `expf` on aarch64, so the
+    compiler calls the scalar one) and tiles of 12 rows (~2 % each per call). Not kept: int8 `smmla` for the
+    hyper-connections' products (group-32 scales need a float multiply-add per group and block, so it was no faster
+    than oneDNN's BF16 `bfmmla`, and 20 times less accurate).
   - **py-spy's Python profile misattributes small C++ ops:** the Gated DeltaNet's convolution update looked like
     3.5 % of a token, 0.7 % in a native profile (`py-spy --native`), mostly OpenMP's barrier.
   - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are
@@ -1190,6 +1237,16 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
   PyTorch 2.16). `v0.35.patch` restores the CUDA event; on a desktop, the busy
   core only costs power (RTX 3090: 101 instead of 14 % of a core, the same speed). To find such causes, compare the CPU time per thread under load (`/proc/PID/task/*/stat`)
   and the mean clocks and temperatures, not only the speeds.
+- **Custom CPU kernels: wait with `wfe`, not `sched_yield` loops** (Steam Frame, Qwen4-35B-A3B's decoding ops,
+  2026-12-14). A barrier that spun with `isb` for ~0.2 ms and then called `sched_yield` in a loop: five waiting cores
+  took the whole device from 3.2 W to 11.2 W (`isb` 5.6 W, `wfe` 3.5 W). With a short `isb` spin and then `wfe` on the
+  barrier's counter (the exclusive monitor wakes the core when it is written; 0.55 vs 0.34 us per wake-up), decoding
+  took 1-1.2 W and 8 % of the energy per token less, the CPU 6-7 °C cooler, at the same speed. Measure the power rails
+  when a device has them (the Frame's MAX34417, [`../vllm-frame/power_sample.sh`](../vllm-frame/power_sample.sh)): see
+  [`../vllm-frame/README.md`](../vllm-frame/README.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14).
+- **Measure the CPU's own bandwidth limit before calling a kernel bandwidth-bound** (Steam Frame, 2026-12-14): the
+  Snapdragon 8 Gen 3's CPU cluster reads at most 42-43 GB/s (two cores reach it), the GPU 55 GB/s, both together
+  ~56-62 GB/s, of a 76.8 GB/s peak; KleidiAI's GEMVs reach ~85 % of the cluster's limit.
 - **`renderer-num-workers: 1` with few requests at a time** (2026-12-11): v0.35.0 takes 4 by default, each with a deep
   copy of the tokenizer: the API server of [`../vllm-frame`](../vllm-frame/README.md#vllm-v0350-2026-12-11) took 0.2 GiB
   more for a vocabulary of 248-262k tokens, at the same speed.

@@ -8,7 +8,7 @@ CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container]
 [vllm-cpu.patch](vllm-cpu.patch).
 The settings are in [config.yaml](config.yaml) (E4B), [config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)
 (E2B) and [config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml) (Qwen4-35B-A3B, with its own unit
-[vllm-qwen4.container](vllm-qwen4.container)). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06, 2026-12-07, 2026-12-08, 2026-12-09, 2026-12-10, 2026-12-11 and 2026-12-12.
+[vllm-qwen4.container](vllm-qwen4.container)). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06, 2026-12-07, 2026-12-08, 2026-12-09, 2026-12-10, 2026-12-11, 2026-12-12, 2026-12-13 and 2026-12-14.
 Since 2026-12-01, the matrix multiplications of prompts and the attention of their layers without a sliding window run
 on the GPU through Vulkan shaders of this repository ([vulkan_gemm](vulkan_gemm/README.md)); decoding stays on the
 CPU, with speculative decoding by Google's MTP drafter ([MTP](#speculative-decoding-with-the-mtp-drafter-2026-12-01)).
@@ -20,13 +20,33 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 |---|---|---|---|---|---|
 | Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with up to 7 tokens (fewer when it is unsure; since 2026-12-05), vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 36.7 t/s (256 tokens), chat 18.3-18.4 t/s, edits 36.6-36.7 t/s, 15.3-15.4 t/s at 16k, 14.0 t/s at 32k and 12.3 t/s at 47k tokens of context (2026-12-06, up to 3 drafted tokens beyond 24k); with up to 3 drafted tokens 29.2-29.5 t/s, chat 18.3-18.6 t/s, edits 28.2-28.5 t/s, 14.2-14.3 t/s at 16k (on 2026-12-03's evening up to 31.2, 19.2, 30.4 and 16.2 t/s, and 17.6 t/s at 6.4k, 13.9 t/s at 40k) | **556-560 t/s** (2048 tokens, GPU, fast prefill, pipelined; [faster shaders](#faster-vulkan-shaders-2026-12-10) since 2026-12-10); 487-498 t/s at 16k, 413-419 t/s at 40k; an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
 | Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with up to 7 tokens (2 before 2026-12-05), vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 28.1-28.2 t/s, edits 54.5 t/s, 23.5-23.9 t/s at 8k (2026-12-06; up to 3 drafted tokens beyond 8k: 22.7-23.0 t/s at 16k, 19.7 t/s at 32k; with 2 drafted tokens 26.8-27.1, 36.6-37.2 and 21.7-22.1 t/s at 16k); with 2 drafted tokens on 2026-12-02: 21.5 t/s at 6.4k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 1574-1617 t/s (2048 tokens; [faster shaders](#faster-vulkan-shaders-2026-12-10) since 2026-12-10); 1285-1349 t/s at 16k; before the pipelining of 2026-12-03 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
-| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 hyper-connections, the lm_head in int4 with the top 64 logits in int8), text only, adaptive n-gram drafts (up to 7; since 2026-12-09); the routed experts (18.4 GB) read from the SSD into a 5 GB cache (the uncached ones with a router weight below 0.05 skipped while decoding), the n-gram table (41 GB) and the embedding memory-mapped; decoding steps as whole-layer C++ ops (since 2026-12-11; the QSA layers too since 2026-12-12) ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~9.2-9.6 GiB (with the 5 GB expert cache; a steady 3.1-3.4 GiB `MemAvailable` left during the benchmark of 2026-12-13 with 16k-token prompts, 2.31 GiB in one short dip; [memory](#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13)) | 11.4 t/s, **chat 9.4 t/s**, **edits 14.0 t/s**, 8.7 / 8.6 t/s at 6.4k / 16k tokens of context (2026-12-13) | **97.4 t/s** (4096 tokens, 2026-12-13), 88.1-90.7 t/s at 6.4-16k (the int4 projections on the GPU) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07), [BF16 matrix instructions and C++ kernels](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07), [n-gram reads and hyper-connections](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07), [SSD reads, lm_head and pipelined prompts](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08), [skipped experts and n-gram drafts](#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09), [decoding steps without the compiled graph](#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11), [step costs](#qwen4-35b-a3b-n-gram-step-costs-and-the-full-benchmark-2026-12-12), [QSA, PLE and expert selection in C++](#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12), [read-ahead and OpenMP spin](#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12), [verification steps, prompts, memory](#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; ~6x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 80-83/88 at 8-16k (80/88 on 2026-12-12; 79/88 on 2026-12-06, as vLLM with the same checkpoint on a GPU) |
+| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 hyper-connections, the lm_head in int4 with the top 64 logits in int8), text only, adaptive n-gram drafts (up to 7; since 2026-12-09); the routed experts (18.4 GB) read from the SSD into a 5 GB cache (the uncached ones with a router weight below 0.05 skipped while decoding), the n-gram table (41 GB) and the embedding memory-mapped; decoding steps as whole-layer C++ ops (since 2026-12-11; the QSA layers too since 2026-12-12); prompts in 2304-token chunks with a cache policy for their experts and ~half of the experts on the GPU (since 2026-12-14) ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~9.2-9.6 GiB (with the 5 GB expert cache, since 2026-12-14 pinned for the GPU; ~2.0-2.3 GiB `MemAvailable` left during the benchmark of 2026-12-14, 1.6 GiB at the lowest, the container's peak 11.2 GiB, 11.95 GiB with a 30k-token prompt; [memory](#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13)) | 10.5-14.4 t/s (n-gram drafts), **chat 9.5-9.6 t/s**, **edits 14.3-14.5 t/s**, 9.0 / 8.6-9.0 t/s at 6.4k / 16k tokens of context (2026-12-14) | **130-135 t/s** (4096 tokens, 2026-12-14; 97.4 t/s on 2026-12-13), 105 / 102 t/s at 6.4k / 16k in the full benchmark (109-122 t/s alone; once 87 / 78, [not reproduced](#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14)) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07), [BF16 matrix instructions and C++ kernels](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07), [n-gram reads and hyper-connections](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07), [SSD reads, lm_head and pipelined prompts](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08), [skipped experts and n-gram drafts](#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09), [decoding steps without the compiled graph](#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11), [step costs](#qwen4-35b-a3b-n-gram-step-costs-and-the-full-benchmark-2026-12-12), [QSA, PLE and expert selection in C++](#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12), [read-ahead and OpenMP spin](#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12), [verification steps, prompts, memory](#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13), [replay through verification steps](#qwen4-35b-a3b-the-replay-through-verification-steps-the-prompts-silu-and-tiles-2026-12-14), [the prompts' expert reads](#qwen4-35b-a3b-the-prompts-expert-reads-and-the-experts-gemms-on-the-gpu-2026-12-14), [cache policy, 2304-token chunks and the GPU share](#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; ~6x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 80-83/88 at 8-16k (80/88 on 2026-12-12; 39/44 at 8k on 2026-12-14; 79/88 on 2026-12-06, as vLLM with the same checkpoint on a GPU) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
 
 **Summary:**
 
+- 2026-12-14 ([a cache policy for prompts, 2304-token chunks and a GPU share of the experts](#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14)):
+  Qwen4-35B-A3B's prompts keep each layer's most used experts in the cache (24 % hits instead of 0), run in
+  2304-token chunks (91 instead of 224 expert reads per 1152 tokens of code) and give about half of their experts
+  to the GPU, which reads them from the expert cache through dma-bufs: a 4096-token prompt 130-135 instead of
+  97 t/s, a 16k-token code context 116-119 instead of 91 t/s alone (102 in the full benchmark), chat and edits as
+  before, retrieval 39/44 at 8k.
+- 2026-12-14 ([the prompts' expert reads and the experts on the GPU](#qwen4-35b-a3b-the-prompts-expert-reads-and-the-experts-gemms-on-the-gpu-2026-12-14)):
+  Qwen4-35B-A3B's prompts read every expert from the SSD (the 5 GB cache hits 0 %; a 16k-token code context ~225
+  of 256 experts per layer and chunk, the SSD busy ~100 ms per layer, as long as the products); reading the next
+  layer's experts ahead did not pay (94.6 t/s off, 93.3 with its router, 91.2 with all experts). The experts' GEMMs
+  on the GPU would take ~25 ms per layer instead of the CPU's 68 ms, unaffected by the SSD's reads; the speed then
+  needs fewer reads per token (larger chunks, a cache that hits in prompts).
+- 2026-12-14 ([energy, heat and the RAM bandwidth](#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)):
+  Qwen4-35B-A3B's decoding threads wait with `wfe` instead of `sched_yield` loops: 1-1.2 W and 8 % of the energy per
+  token less, the CPU 6-7 °C cooler, the same speed. The RAM delivers ~55-60 GB/s of its 76.8 GB/s peak, the CPU
+  cluster at most 42-43 GB/s (the GPU 55); decoding reads ~2 GB per token at ~20 GB/s on average.
+- 2026-12-14 ([replay through verification steps](#qwen4-35b-a3b-the-replay-through-verification-steps-the-prompts-silu-and-tiles-2026-12-14)):
+  Qwen4-35B-A3B's verification steps measured with the replay: at the noise floor, but a higher skip weight for the
+  drafted tokens costs quality (0.1: KL 0.085 vs 0.057), so it stays off; the prompts' SiLU vectorized and 12-row
+  tiles (~+1.6 %, within the noise).
 - 2026-12-13 ([verification steps, prompts, memory](#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13)): Qwen4-35B-A3B's prompts ~8 % faster (4096 tokens 90.9 ->
   97.4 t/s, 16k 81.8 -> 88.1 t/s) with bit-identical results (each token quantized once per layer for its experts,
   the hyper-connections' gates from a table); verification steps profiled (8 tokens ~4 times one, nearly all their
@@ -1755,7 +1775,7 @@ The remaining items of the section above, in [qwen4/qwen4_ops.cpp](qwen4/qwen4_o
 | `hc_mix`: the RMSNorm, the sigmoid and the mean over the streams vectorized, the normed input kept in BF16 (PyTorch rounds it there too), so that oneDNN takes it as it is | 1152 rows 37 -> 28-30 ms (alone), 46 -> 35 ms in the server; decoding unchanged |
 | `qsa_select`: the indexer's top-512 groups per query in C++ (the scores stay PyTorch's matrix product) | 256 queries 2.3 ms; the same tokens as the Python version on 300 queries |
 | All of these, 8192-token prompts | 44.0-44.1 -> 61.6-62.8 t/s |
-| Not kept: 2304-token chunks (`max-num-batched-tokens` 2304) | 59.2-61.4 t/s: per layer and chunk, the experts take ~115 ms of products (~250 GMAC/s, KleidiAI's arithmetic) and ~18 ms of waiting for ~150 reads, so they are not bound by the SSD |
+| Not kept: 2304-token chunks (`max-num-batched-tokens` 2304) | 59.2-61.4 t/s: per layer and chunk, the experts take ~115 ms of products (~250 GMAC/s, KleidiAI's arithmetic) and ~18 ms of waiting for ~150 reads, so they are not bound by the SSD (with code, which reads more experts, and the cache policy: kept since [2026-12-14](#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14)) |
 
 **Decoding.** The ops' own timers in the server per token: the experts ~1.3 ms per layer with ~1.5 of 8 read from the
 SSD (a benchmark with the same 256 experts of 4 layers in memory: 0.47 ms; with four `dd iflag=direct` streams on the
@@ -1811,7 +1831,7 @@ projections on the GPU ~15 %, the Gated DeltaNet ~14 %, the PLE's n-gram lookup 
 |---|---|
 | The PLE's n-gram rows (18432 random rows of 256 bytes per chunk from the 41 GB table) with `pread` on the 16 I/O threads (`read_rows` of [qwen4/qwen4_ops.cpp](qwen4/qwen4_ops.cpp), `POSIX_FADV_RANDOM`), instead of page faults on the memory map after `posix_fadvise(WILLNEED)` per page | the SSD served ~14k rows/s through the faults, ~110k/s to `pread` from 16 threads (as many as `O_DIRECT` 4 KiB reads: 110-145k/s with 16-32 in flight): ~1.3 -> 0.18 s per chunk; the same bytes; 8192 tokens 64.7 -> 73.7 t/s, generation 182 -> 177 ms per token |
 | `hc_mix` for prompts: the int8 weights dequantized to BF16 in one pass, oneDNN's BF16 outputs used as they are (they were converted to float32 and back), the down projection (8192 -> 256) as `W @ normed^T` (oneDNN: 8.1 vs 10.2 ms for `normed @ W^T`) | 1152 rows 28.8 -> 22.1 ms per call, bit-identical outputs; 8192 tokens 73.7 -> 80.6 t/s |
-| Not kept: the next layer's experts read ahead for prompts too (its router on this layer's input, as for decoding) | waiting per layer 7.5 -> 2.3 ms, but the products 84 -> 88 ms (the concurrent reads): 77.6 vs 76.8 t/s |
+| Not kept: the next layer's experts read ahead for prompts too (its router on this layer's input, as for decoding) | waiting per layer 7.5 -> 2.3 ms, but the products 84 -> 88 ms (the concurrent reads): 77.6 vs 76.8 t/s (with a code context no better either, [2026-12-14](#qwen4-35b-a3b-the-prompts-expert-reads-and-the-experts-gemms-on-the-gpu-2026-12-14)) |
 | Not kept: `OMP_WAIT_POLICY=ACTIVE` | 185-187 vs 189-191 ms per token, within the noise |
 | Not kept (earlier the same day): the Gated DeltaNet's decoding step in C++ | vLLM's `fused_sigmoid_gating_delta_rule_update_cpu` 0.19-0.21 ms per layer, the C++ version no faster with BF16 states |
 
@@ -2386,7 +2406,8 @@ One-token steps are unchanged.
   output comes from drafted positions. The replay cannot measure it (requests with log-probabilities get no
   drafts); skipping at 0.1 for every token cost 1.6 times the noise floor's KL divergence (0.094 vs 0.060,
   [above](#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)), which bounds it from above. Off
-  until it can be measured.
+  until it can be measured (measured on 2026-12-14 with the replay through verification steps, [below](#qwen4-35b-a3b-the-replay-through-verification-steps-the-prompts-silu-and-tiles-2026-12-14): it costs
+  quality, stays off).
 - **The SSD's reads in more parts** (`FRAME_QWEN4_READ_PARTS`, default 4; no drafts, 4 chats each, alternately):
   4 parts 101.1-103.5 ms per token (wait 304-360 us per layer), 8 parts 102.4-103.1 ms (293-343 us), 16 parts
   105.0 ms (365 us). No gain: an expert's ~500 us is its transfer at the SSD's speed, not the latency of a queue.
@@ -2466,6 +2487,244 @@ and 3.39 GiB); the 2.21 GiB of 2026-12-12 may be the same kind of short dip. Its
 server or of another program) was not found. The 1.0-1.28 GiB of the earlier run of 2026-12-12 started from a lower
 level: 2.5 GiB at its first sample, against 4.6-5.2 GiB in the later runs.
 
+## Qwen4-35B-A3B: the replay through verification steps, the prompts' SiLU and tiles (2026-12-14)
+
+**The replay through verification steps** ([qwen4/replay.py](qwen4/replay.py) `--drafts`, with `FRAME_TRACE_DUMP` of
+[cpu_mtp.py](../agx_ai/vllm/frame/cpu_mtp.py)): requests with log-probabilities get no drafts, so in this test mode
+the n-gram proposer drafts the reference's next 7 tokens for requests with `trace_decode_token_ids`, all of them are
+accepted, and the server writes the top-20 log-probabilities of every row of each step to a file, which the replay
+reads instead of the response. So each position is computed in an 8-token step (or a shorter one at the recurrent
+states' block boundaries), as in an edit whose drafts are all accepted, and 1824 of the 2100 positions follow
+drafted tokens. The image of d365179 with the unit's settings; the reference of 2026-12-11 (no drafts):
+
+| `FRAME_QWEN4_DRAFT_SKIP_WEIGHT` | ms per token | Mean KL | Top token changed | NLL of the reference |
+|---|---|---|---|---|
+| 0.05 (as the first token, the default) | 53.6 / 54.0 | 0.0566 / 0.0569 | 5.6 / 5.6 % | 0.2026 / 0.2021 |
+| 0.07 | 54.0 | 0.0582 | 5.9 % | 0.2086 |
+| 0.1 | 47.2 / 47.7 | 0.0854 / 0.0854 | 6.7 / 6.5 % | 0.2336 / 0.2329 |
+
+(no drafts, 2026-12-13: 0.0582, 5.9 %, 0.2019). The verification steps themselves are at the noise floor, and a
+repeated run differs by less than 0.0005. **A higher skip weight for the drafted tokens stays off**: 0.1 costs nearly as
+much as 0.1 for every token did (0.094, 7.8 %, 0.244), also at the steps' first rows (mean KL 0.077 vs 0.046-0.048), whose
+states come from the drafted ones; 0.07 already raises the NLL by 3 % and saved nothing here. The ms per token include
+writing the dump and the steps' fixed size; they are not chat speeds.
+
+**Prompts** (per expert call of a 1152-token chunk, `FRAME_QWEN4_DEBUG_TIMING`, 128 random experts in
+[qwen4/test_moe_prompt.py](qwen4/test_moe_prompt.py)'s setup):
+
+- **Kept: the SiLU of the experts vectorized** (`exp4`, a NEON exp with a polynomial of degree 6, 1-2 ulp; glibc 2.35
+  of the image has no vector `expf` for aarch64): the SiLU stage (with the packing of its output) 2.2-2.6 ms in this
+  test (6.8 ms in the server before, not measured in the same setup); 16 experts: 80.7 -> 77.9 ms per call (medians).
+  The layer's output differs from the old library's by a relative RMS of 5e-9 (1 % of the values in the last bits).
+- **Kept: tiles of 12 rows in `gemm_cols32`** (`kai8::tile<3>`, the rest in 8 and 4; `FRAME_QWEN4_TILE_ROWS=8` for
+  the old ones): gate/up 42.5-43.0 -> 41.8-41.9 ms, down 26.8-27.0 -> 26.2-26.4 ms, bit-identical (each row's sums
+  do not depend on the tile). Less than the tile benchmark's 5-8 %. Decoding is unchanged (at most 8 rows).
+- In the server (the unit's config and settings, alternately, best of 2): 4096-token prompts 100.1 / 97.3 t/s
+  (old) vs 100.2 / 101.1 t/s (new); the mean of all four runs per side 97.9 vs 99.4 t/s, +1.6 %, within the noise.
+- **Not kept: `hc_mix`'s prompt products in int8 with `smmla`** (the decoding steps' arithmetic: the rows quantized in
+  groups of 32, the weights' group-32 scales; blocks of 4 rows x 8 columns): ~330-440 GMAC/s, about oneDNN's BF16
+  (~325), and packing the weights and rows in pairs cost ~2 ms more per call: 29-30 vs 26-28 ms per 1152-row call in
+  [qwen4/test_hc_mix.py](qwen4/test_hc_mix.py), with 20 times the error against the BF16 reference (7.9e-3 vs
+  3.7e-4). Larger blocks do not fit the 32 NEON registers with a float32 accumulator per group; packing the weights
+  once would take ~320 MB.
+- In a chat test with the new library (6 prompts x 2, the unit's settings): 9.2 t/s (median 9.3), as before.
+- With the new library and the committed `cpu_mtp.py` mounted (no trace mode): edits 14.0 t/s (13.8-14.2, 85.8 %
+  accepted, prompt 95.7 t/s), as on 2026-12-13; the retrieval test at 8k 39/44 correct, as the reference of
+  2026-12-12 (whole-layer decoding ops), answers identical 40/44, mean KL divergence 0.039 with 4 flipped top tokens
+  over 291 positions (the prompts' changes of 2026-12-13 and these in it).
+
+**The memory dips** of 2026-12-12/13 (single 5-s samples ~1 GiB below the steady level): `MemAvailable` sampled every
+second through the four prompt runs and the chat test above, with the largest processes logged below 3 GiB, never went
+below 3.15 GiB (steady 3.2-3.4 GiB). Not reproduced; their cause remains unknown.
+
+## Qwen4-35B-A3B: energy, heat and the RAM bandwidth (2026-12-14)
+
+**What can be measured without root.** Three MAX34417 power monitors report the supplies of the CPU clusters
+(`apc0`: CPUs 0-1 and probably the cluster's shared logic, `apc1`: CPUs 5-7, `apc2`: CPUs 2-4, found by loading each
+core set), the GPU (`gfx`) and the whole device (`vph`, behind the charger), as averages that update every ~2 s. With
+the CPUs' clocks (`cpuinfo_cur_freq`), the thermal zones and the fan, [power_sample.sh](power_sample.sh) samples them
+once per second. The fan is driven by Valve's `deckard-fan-control` (`/usr/share/deckard-fan-control`), which ramps
+its PWM from 30 to at most **55** (`fan_max_speed`) with the temperature and the device's power, and logs a warning
+above 95 °C.
+
+**Heat and clocks** (the unit's settings, the image of d365179; means of the 1-s samples during each test; idle 3.2 W):
+
+| Test | Device | CPU rails | Hottest CPU (mean) | Clocks (share of the maximum) | Fan |
+|---|---|---|---|---|---|
+| Prompts (4096 tokens) | 15.2 W | 7.5 W (`gfx` 0.3 W) | 90 °C, 95-98 °C peaks | 0.93-0.94 | at its cap of 55 after ~30 s |
+| Chat (old wait) | 15.7-15.9 W | 6.7-6.9 W | 91-93 °C | 0.94-0.99 | at its cap |
+| Edit (old wait) | 16.2 W | 6.9 W | 93 °C | 0.91-0.95 | at its cap |
+
+The CPU reaches 95 °C within ~6 s of a prompt and stays there with the fan at its cap, and loses ~6 % of its clock
+(less: the governor also lowers the clocks while the threads wait). So the heat costs prompts at most ~6 % here;
+decoding, which is bound by the memory and the SSD, loses less. More cooling (the fan's cap, root) could give back at
+most that.
+
+**Kept: waiting with `wfe` in the decoding steps.** Between the stages of a layer and while an expert is read from the
+SSD (~13 ms per token), the decoding threads spun with `isb` for ~0.2-0.25 ms (20000 spins) and then called
+`sched_yield` in a loop. Five waiting cores (a test program, the whole device): `isb` 5.6 W, **`sched_yield` 11.2 W**
+(the CPU at 92 °C), `wfe` 3.5 W, against 3.2 W idle; a wake-up 0.34, 0.77 and 0.55 us. Now the threads spin with
+`isb` for ~20-25 us (`FRAME_QWEN4_SPINS`, 2000) and then wait with `wfe` on the barrier's or the read's counter
+(`wait_until` of [qwen4/qwen4_ops.cpp](qwen4/qwen4_ops.cpp); `FRAME_QWEN4_WAIT=yield` for the old wait). The same
+library alternately with the old and the new wait (the second run started warmer):
+
+| Test | Old wait | `wfe` |
+|---|---|---|
+| Chat | 9.3 t/s, 15.9 W (1.71 J/token), 91 °C, clocks 0.96-0.99 | 9.5 t/s, 14.9 W (**1.57 J/token**), **85 °C**, clocks 1.00 |
+| Edit | 14.1 t/s, 16.2 W (1.15 J/token), 93 °C, clocks 0.91-0.95 | 14.2 t/s, 15.0 W (**1.06 J/token**), **86 °C**, clocks 0.99 |
+
+About 1-1.2 W and 8 % of the energy per token less, the CPU 6-7 °C cooler and no longer throttled while decoding, at
+the same speed (one pair of runs; the clocks gave back at most 1-2 %: decoding is not bound by them).
+
+**Not kept: decoding on five A720s** (`VLLM_CPU_OMP_THREADS_BIND=2-6`, the I/O threads on CPUs 0, 1 and 7 instead of
+the X4 on the compute threads, with `wfe`): 13.8 instead of 14.9 W in chats, 79 °C, but chat 9.1 vs 9.5 t/s, edits
+13.8 vs 14.2 t/s, prompts 96.7 vs ~99 t/s: 3 % less energy per token for 2-4 % less speed.
+
+**The RAM bandwidth.** The LPDDR5X of the Snapdragon 8 Gen 3 (up to 4800 MHz, 64 bits) has a theoretical peak of
+76.8 GB/s. Measured ([bench_read_bandwidth.c](bench_read_bandwidth.c); the GPU with the GEMV of
+[vulkan_gemm](vulkan_gemm/README.md) on a 380 MB weight):
+
+| Reader | Read speed | Device power (idle 3.3 W) |
+|---|---|---|
+| The X4 alone / an A720 / an A520 | 32.7 / 28.9 / 12.7 GB/s | |
+| Any 2-8 CPU cores (plain, non-temporal, prefetched or 4 interleaved streams: 39.7-42.9) | **42-43 GB/s** | 10.8 W (2 cores), 12.3 W (5) |
+| The GPU | **55.5 GB/s** | 11.8 W (`gfx` 3.3 W) |
+| GPU and CPU together (2 A520s / 2 A720s / 5 big cores) | 62 / 57 / 56 GB/s | |
+
+So the memory delivers ~55-60 GB/s in all (~75 % of the peak), the CPU cluster alone at most 42-43 GB/s (~55 %),
+reached with two cores, and the GPU reads faster and with less energy per byte (6.5 vs 4.5-5.4 GB/s per added watt).
+After 30-120 ms of idle, the memory bus lowers its clock (a 380 MB GEMV on the CPU 15.5-15.9 instead of 7.9 ms); gaps
+of 0.5-3 ms between layers did not slow the experts' GEMVs (below), and a decoding step never idles that long.
+
+A decoding step reads ~2 GB (the 8 routed and the shared expert of 40 layers ~0.64 GB, the Gated DeltaNet's
+projections ~0.52 GB, the hyper-connections ~0.35 GB, the lm_head ~0.29 GB, the attention layers and the rest
+~0.2 GB; an estimate from the shapes) in ~100 ms: **~20 GB/s on average**, half of what the CPU can read. The
+streaming stages themselves run at 27-37 GB/s (experts ~30, the Gated DeltaNet's input projection ~37, the
+hyper-connections ~27, the lm_head ~35); the other ~35 ms are the waits for the SSD (~13 ms), the attention, the
+recurrences and the small operations between them.
+
+- **The experts' GEMVs alone** (KleidiAI's GEMV, 40 layers x 8 experts from DRAM, one token, a test program): 28.6 GB/s
+  on the X4, 27.8 on X4 + A720, 32.3 on 3 cores, 35.4-36.0 on 4 and 34-35 on 5, i.e. ~85 % of the cluster's plain
+  reads; blocks of 2-8 x 32 columns per counter increment instead of 1 gained 0-2 %. In the server, the SSD's
+  concurrent reads slow them to ~30 GB/s. A better kernel could gain at most ~15 % of these stages
+  ([earlier](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29): a prototype did not).
+- **More bandwidth needs the GPU, but not per layer**: each hand-off costs a submission and a fence (~0.1-0.5 ms), and
+  between the steps the GPU drops to 231 MHz and suspends after 66 ms. The lm_head (one GEMV per step,
+  `frame_vk.linear` takes its KleidiAI layout) on GPU and CPU together: 7.2-7.7 vs 7.6-9.3 ms back to back for 380 MB,
+  but 16.5-16.7 vs 15.5-15.9 ms after 60-120 ms of idle, as between the steps of the server: slower without
+  [gpu_power.sh](gpu_power.sh) (root), as for Gemma ([the lm_head on the GPU](#the-lm_head-on-the-gpu-2026-12-03)).
+  At most ~3 ms per token (~3 %) with it. Not done.
+
+**A GPU share of the prompts' experts** would move the work to the more efficient device: the GPU's int8 GEMMs run at
+~2-2.5 TOPS for ~3-4 W, the CPU's `kai8` tiles at ~0.5 TMAC/s for ~7 W of CPU rails, so per operation the GPU needs
+roughly a quarter of the energy. It would lower the CPU's heat during prompts (and so the ~6 % of clock it loses), but
+not the SSD's reads of the layer's uncached experts, which the products now hide (10 ms of waiting per 1152-token
+call); without reading them a layer earlier, the experts' stage would then wait for the SSD instead. (Measured
+[below](#qwen4-35b-a3b-the-prompts-expert-reads-and-the-experts-gemms-on-the-gpu-2026-12-14): with code, the SSD is
+busy ~100 ms per layer, and reading ahead did not pay; full GPU tiles run at 3.3-3.7 TOPS.) It needs the
+expert cache in a `memfd` shared with Turnip through `/dev/udmabuf`
+([tested](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07)), a gathered GEMM shader for the experts'
+shapes and the layer split between the devices: a larger project, in [TODO.md](TODO.md).
+
+## Qwen4-35B-A3B: the prompts' expert reads, and the experts' GEMMs on the GPU (2026-12-14)
+
+Measurements for a GPU share of the prompts' experts ([TODO.md](TODO.md)). `FRAME_QWEN4_MOE_TRACE=FILE` (new) makes
+`moe_experts_cached` write a JSON line per prompt call: the layer's distinct experts, those read from the SSD, the
+waits, the products, the time with a read in flight, the rows per expert, and how many of the experts the next layer's
+router on this layer's input had named (moe.py then passes that prediction; the op only records it, unless it reads
+ahead). Test servers at the unit's settings with the image of d365179 and the new library mounted:
+
+| Per layer of a 1152-token chunk | `prompt` test, 8192 tokens (one paragraph repeated) | `depth` test, 16k-token code context |
+|---|---|---|
+| Distinct experts (of 256) | 85-97 (154 in the first chunk) | 220-229 |
+| Read from the SSD | all after the first chunk (hit rate 0.00) | all (0.00) |
+| SSD busy (1.79 MB per expert) | 40-45 ms (~3.9 GB/s) | 95-104 ms (~4.1 GB/s) |
+| Products (CPU) | 83 ms | 92 ms |
+| Waiting for reads | 9-11 ms | 13-20 ms |
+| The experts in all | 92-95 ms, 3.7-3.8 s of an ~11 s chunk | 106-112 ms, 4.2-4.5 s of a 12-13.5 s chunk |
+| Rows per expert | median 30, mean 93, at most 1149 | median 20, mean 41, 90 % at most 99 |
+| The next layer's experts named by its router on this layer's input | 72 % (precision 80 %) | 89 % (precision 95 %) |
+
+- **The cache never hits in prompts.** A chunk uses 40 x 90-225 experts, more than the 2787 experts of 5 GB, so the
+  least recently used one is always the one needed next. The prompts also leave nothing of the decoding's working set.
+- **The `prompt` test reads 2.4 times fewer experts than real text**, as its repeated paragraph sends up to all
+  tokens of a chunk to the same experts. Its 97-100 t/s overstate prompts with fewer repeats.
+- **With code, the SSD is as busy as the products** (~100 vs ~92 ms per layer), so faster products alone would leave
+  the stage waiting for the SSD. But the SSD idles the other ~200 ms of each ~310 ms layer.
+
+**The read-ahead for prompts: not kept** (`FRAME_QWEN4_PROMPT_PREFETCH`, off). `router`: the next layer's router
+(BF16) on this layer's input, as for decoding, its experts read while this layer's products and the next layer's
+attention run; `all`: all of the next layer's experts for chunks of at least 512 tokens, without a router. Server
+starts one after another, one request each:
+
+| 16k-token code context | Prompt speed | Per layer (trace) |
+|---|---|---|
+| With the trace (its router on every layer): off | 90.4, 91.0 t/s | 223 experts read, waits 12-13 ms, products 92.0 ms, 106 ms in all |
+| With the trace: `router` | 93.2, 93.2 t/s | 30 read, waits 0.6 ms, products 92.7 ms, 95 ms |
+| Without the trace: off | **94.6 t/s** | |
+| Without the trace: `router` | 93.3 t/s | |
+| Without the trace: `all` | 91.2 t/s | |
+
+The `router` mode hides the waits, but its router for 1152 rows costs about as much as it saves (the trace's runs
+paid it in both arms, which made it look +2.7 %); `all` reads ~12 % more and slows the rest. With the `prompt` test:
+off 99.8 / 98.2, `router` 100.3 / 98.2 (with the trace's library), `all` 99.1 / 96.9 t/s. On 2026-12-07 it had been
+rejected with the `prompt` test only. The reads cost the CPU time wherever they overlap its work (the UFS controller
+is not DMA-coherent, [2026-12-08](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)).
+
+The CPU's stages per call (`FRAME_QWEN4_DEBUG_TIMING`, code): the gate/up GEMMs 42 ms, the down GEMMs 26 ms, the
+packing of the activations 4.3 ms, SiLU 5.5 ms; the remaining ~14 ms of the 92 gather the rows and sum the outputs.
+
+**The experts' GEMMs on the GPU** ([bench_shaders.py](vulkan_gemm/bench_shaders.py), new cases `moe_gu*` and
+`moe_down*`): the GEMM shader of the Gemma prompts takes KleidiAI's layout, the same as the expert cache's. A GEMM
+of m rows over 64 experts' weights side by side (N = 64 x 1024 or 64 x 2048, 76 / 39 MB) gives each workgroup the
+work of a grouped GEMM with m rows per expert; only X is shared by the experts and stays cached, so it is a lower
+bound. GPU timestamps, medians of 2 rounds; the control (Gemma's gate + up) took 14.47 ms as on 2026-12-10. The tile
+variants were compiled with glslang 16.2 of another image and give the same outputs:
+
+| ms per 64 experts (gate/up + down) | 8 rows | 16 | 32 | 64 | 128 | 256 |
+|---|---|---|---|---|---|---|
+| Tiles of 64 x 128 (the image's) | 4.62 + 2.37 | 4.63 + 2.39 | 4.65 + 2.46 | **4.71 + 2.56** | 9.43 + 5.18 | 18.66 + 10.22 |
+| 32 x 128 | **2.63 + 1.34** | **2.64 + 1.36** | **2.66 + 1.43** | 5.26 + 2.83 | 10.43 + 5.62 | 20.83 + 11.32 |
+| 16 x 128 | 2.34 + 1.20 | 2.34 + 1.22 | 4.56 + 2.38 | 9.01 + 4.71 | 17.93 + 9.37 | 35.77 + 19.16 |
+| 32 x 64 | 4.04 + 2.10 | 4.04 + 2.11 | 4.06 + 2.14 | 8.03 + 4.25 | 15.98 + 8.44 | 31.90 + 16.90 |
+| 64 x 128 beside 3.8-4.2 GB/s of `O_DIRECT` reads | 4.63 + 2.39 | 4.64 + 2.41 | 4.66 + 2.47 | 4.72 + 2.58 | 9.39 + 5.19 | 18.65 + 10.18 |
+
+- Full tiles run at 3.3-3.7 TOPS (1.65-1.85 TMAC/s), ~3.5 times the CPU's ~0.5 TMAC/s of `kai8` tiles; a tile of 64 rows costs as much for
+  8 rows as for 64. Tiles of 16 rows are slower per row (1.8-1.9 TOPS).
+- **The SSD's reads do not slow the GPU** (unlike the CPU's products, [2026-12-08](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)).
+- With the traced rows per expert and the better of the 64- and 32-row tiles per expert: **~25.5 ms per layer**
+  for the code context (33.4 ms with 64-row tiles only, 26.6 with 32-row tiles only), 20.6 ms for the `prompt` test,
+  against 68 ms of the CPU's GEMMs.
+- How it was run: the image has no glslang, so the variants were compiled in another image and the script's worker
+  was called directly in the vLLM image (`bench_shaders.py --worker --ext .../_C_frame_vk.abi3.so --case moe_gu8 ...
+  --out DIR` with `FRAME_VK_TIMESTAMPS=1`, `FRAME_VK_SHADER_DIR` set to the compiled `gemm_q4_bf16.spv` and
+  `FRAME_VK_GEMM_BM`/`_BN` to its tile, on CPUs 3-7). The reads beside it came from [bench_ssd_read.c](bench_ssd_read.c)
+  (new): 16 threads on CPUs 0-2 reading random 448 KiB parts of the expert files with `O_DIRECT`. The GPU's power
+  for these shapes was not measured.
+
+**What this means for the GPU share.** The GPU would take ~25 ms per layer where the CPU's GEMMs take 68, and the
+CPU would keep the packing, the SiLU between the two GEMMs and the sums (~24 ms). With code, however, the layer's
+~225 reads keep the SSD busy ~100 ms, which the CPU's products now overlap: the stage would then take
+max(~100 ms of reads, ~50 ms of products) instead of ~106 ms, little faster, with ~70 % less CPU work in the experts
+(cooler, [above](#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)). Reading ahead did not pay (above).
+The speed has to come from fewer reads per token:
+
+- **Larger chunks:** a layer reads each of its ~225-240 experts once per chunk, so chunks of 2304 tokens would read
+  ~half as much per token, while the products per token stay the same. On the CPU, 2304-token chunks were no faster
+  (the config's comment), as the products then dominate; with the GPU's ~50 ms per 1152 tokens, a 2304-token chunk's
+  layer would take ~max(~110 ms of reads, ~100 ms of products) instead of ~2 x 106 ms. Needs the memory for the
+  larger chunk's activations (the 14 GiB container).
+- **A cache that hits in prompts:** any fixed ~70 experts per layer (the 5 GB) would serve ~30 % of the reads,
+  instead of 0 %.
+
+Needed for the GPU share itself:
+
+- the expert cache in Vulkan memory: it is 5 GB, more than Turnip's 128 MiB `maxStorageBufferRange`, so the shader
+  needs a table of per-expert addresses (`VK_KHR_buffer_device_address`) or a descriptor per 128 MiB;
+- a grouped GEMM shader: per workgroup an expert, its weight address and its rows (the rows of each expert gathered
+  into one quantized buffer by the packing stage, which exists), and the 64- and 32-row tiles;
+- the outputs of gate/up back to the CPU for the SiLU and the requantization (or a shader for them), then down.
+
 ## Not tried
 
 The open work, including what was not tried, is in [TODO.md](TODO.md).
@@ -2496,3 +2755,97 @@ the CPU below 60 °C before each start. `VLLM_CPU_KVCACHE_SPACE` must be left ou
 
 The core speeds: `_dyn_quant_matmul_4bit` of a 10240 x 2560 int4 matrix (group size 32, BF16 scales) with one FP32
 token, 300 calls, in the image with `taskset`, `OMP_NUM_THREADS` and `GOMP_CPU_AFFINITY`.
+
+## Qwen4-35B-A3B: a cache policy for prompts, 2304-token chunks and a GPU share of the experts (2026-12-14)
+
+Following the measurements above. Test servers at the unit's settings with the image of d365179 and the new
+libraries mounted, the 16k-token code context of `bench_http --tests depth`, one request per server start.
+
+**A cache policy for prompts** (`FRAME_QWEN4_PROMPT_STREAM_SLOTS`, default 600; 0: the old plain LRU). Prompts read
+their missing experts into 600 slots, and the remaining ~2190 slots (~54 per layer) keep each layer's experts with
+the most rows in its recent prompts (a score per expert, halved every 1152 tokens of prompts; chunks below 256 tokens
+change nothing). Decoding still replaces any slot (LRU). Chosen with a simulation over the traced calls: this policy
+got 22 % hits, a static per-layer top 69 of the whole prompt (an oracle) 31 %, LRU 0 %. In the server: **23.7 % hits**
+(171 instead of 223 reads per layer of a 1152-token chunk), the SSD busy 93 instead of 101 ms per layer; the prompt
+speed within the noise (92.7 / 91.9 traced vs 91.4 t/s), as the reads overlapped the products already.
+
+**Chunks of 2304 tokens** (`max-num-batched-tokens: 2304`, was 2048, i.e. 1152-token chunks): a layer reads each of its
+experts once per chunk, and a 2304-token chunk of code uses ~208 instead of 2 x 224. With the policy: **91 reads per
+1152 tokens** (224 before), the SSD busy 51 ms, the waits 3.3 instead of 16 ms per layer:
+
+| Configuration | 16k code context | `prompt` test, 8192 tokens | Chat / edits | 30k-token context |
+|---|---|---|---|---|
+| As shipped (1152-token chunks, plain LRU) | 91.4 t/s | 99.4 t/s | 9.4 / 14.0 t/s | |
+| The policy | 92.7 (91.9 traced) | | | |
+| 2304-token chunks | 99.2 | | | |
+| Both | 100.7 (99.4 traced), 101.1-101.4 | 106.5 | 9.2 / 14.0 | 95.8 t/s, the container's peak 11.95 of 14 GiB, no OOM |
+
+The 2304-token chunks had been no faster on 2026-12-07 with the `prompt` test only, whose repeated paragraph reads
+2.4 times fewer experts. Prefix caching reuses as much as before: a repeated 3420-token prompt took 11.5 s the second
+time (11.8 s with 1152-token chunks; vLLM keeps the states at the 1152-token blocks). The lowest `MemAvailable` during
+the 30k-token prompt: 2.6 GiB. Retrieval at 8k: 39/44, KL divergence 0.042 against the reference of 2026-12-12 (6 flips; 0.039 and 4
+flips for the library of 160f882).
+
+**A GPU share of the experts** (`FRAME_QWEN4_GPU_EXPERTS=3`, [qwen4/README.md](qwen4/README.md)):
+
+- **Memory that the SSD and the GPU share.** `O_DIRECT` into memory that Vulkan allocated fails with EFAULT (its
+  mapping has no struct pages), and Turnip has no `VK_EXT_external_memory_host`. So the expert cache is a memfd: the
+  CPU maps it and reads the experts into it with `O_DIRECT`, and /dev/udmabuf makes dma-bufs of it (at most 512 MB
+  each here: 10 for the 4.8 GB), which Vulkan imports with `VK_EXT_external_memory_dma_buf` and the shaders read
+  through buffer device addresses. The pages are pinned at the start. **The GPU does not see what the CPU wrote but
+  has not written back** (also with the dma-buf imported as the cached, coherent memory type): with experts copied
+  in by the CPU, the first products were wrong until the CPU's caches were evicted. The SSD's DMA writes the memory
+  directly, so the cache is correct, but on tmpfs (where `O_DIRECT` is a CPU copy) it is not:
+  [test_moe_gpu.py](qwen4/test_moe_gpu.py) must run on a disk.
+- **The shaders** ([gemm_q4.comp](vulkan_gemm/gemm_q4.comp) with `GROUPED`, [moe_act.comp](vulkan_gemm/moe_act.comp),
+  [moe_sum.comp](vulkan_gemm/moe_sum.comp)): the GEMM shader of the Gemma prompts with a table per row of workgroups
+  (an expert's weight address and its rows) and 32-row tiles; for gate/up its rows of X are gathered from the layer's
+  input, quantized once per token by `moe_begin`. Then SiLU(gate) x up quantized per row as `quantize_rows` does, the
+  down products, and per token the router-weighted sum of its rows added to a sum that `moe_finish` adds to the
+  CPU's output. The non-grouped shader is unchanged (`compare_versions.py`: 264 cases, 0 differ).
+- **The split:** each expert, cached or as its read completes, goes to the CPU (in batches of 16, as before) or to the
+  GPU (batches of 16 or 8192 rows, up to 2 in flight), wherever it would be done first by the rows on each side and the
+  GPU's relative speed (3; 32-row tiles counted whole).
+- **Exactness** (test_moe_gpu.py, 16 random experts with real row sums): the GPU's output differs from the CPU's by
+  1e-7 to 2.5e-4 (relative RMS), and both differ from float32 (dequantized weights, unquantized activations) by the
+  same 1.75-1.81 %, the int8 activations' error.
+
+In the server (2304-token chunks and the policy in both arms; the same day, alternating):
+
+| | 16k-token code context | Per layer of a 2304-token chunk (trace) |
+|---|---|---|
+| CPU | 101.1, 101.2, 101.4 t/s | 180 ms of experts |
+| GPU share, ratio 3 | **119.4, 119.3, 119.4 t/s** (one run 79.3, unexplained; 102.2 traced) | 115 ms: 100 of 204 experts and 73 % of the rows on the GPU, the GPU's last batch waited for 3.3 ms, the SSD 33 ms |
+| Ratio 5 | 119.4 t/s | |
+
+With the GPU, the stage waits for the SSD again (92 ms busy per 2304 tokens). The traced run lost part of the gain
+between the layers (the trace's router, and the rest of the layer slower for some layers), and file refaults during a
+run were 10 times as many (136-150k vs 12-14k): the 4.8 GB of pinned pages leave the page cache less room for the
+memory-mapped weights. The full set with the GPU share: the `prompt` test **141.7 t/s** (106.5 without), chat 9.3,
+edits 14.2 t/s (prompt 99.3, a single chunk), the lowest `MemAvailable` 1.95 GiB. Retrieval at 8k: 39/44, KL
+divergence 0.056 against the reference of 2026-12-12 (6 flips; 0.042 for the CPU): as the kernels' errors are the
+same, this is how far a difference of 1e-4 grows through 40 layers, not a loss of accuracy.
+
+The config sets 2304-token chunks, the policy is on by default, and the unit sets `FRAME_QWEN4_GPU_EXPERTS=3` and
+`AddDevice=/dev/udmabuf`.
+
+**The full benchmark with the image built from c9f813e** (no mounted libraries, the unit's environment and devices;
+`bench_http` with the defaults and `--prompt-tokens 4096 --depth 6400 16000`, as on 2026-12-13), run twice:
+
+| | 2026-12-13 | First run | Second run |
+|---|---|---|---|
+| Generation (256 tokens; n-gram drafts) | 11.4 t/s | 14.4 t/s (93 % accepted) | 10.5 t/s (41 %) |
+| Prompt, 4096 tokens | 97.4 t/s | **129.9 t/s** | **134.7 t/s** |
+| Chat | 9.4 t/s | 9.6 t/s | 9.5 t/s |
+| 6.4k-token code context: prompt / generation | 90.7 / 8.7 t/s | 87.4 / 9.0 t/s | 105.0 / 9.0 t/s |
+| 16k-token code context: prompt / generation | 88.1 / 8.6 t/s | 78.1 / 8.6 t/s | 102.0 / 9.0 t/s |
+| Edits: prompt / generation | 94.3 / 14.0 t/s | 89.7 / 14.3 t/s | 104.3 / 14.5 t/s |
+| Lowest `MemAvailable`; the container's peak | | 1.60 GiB; 11.0 GiB | 1.67 GiB; 11.2 GiB |
+
+In the first run the long contexts and the edits were 15-25 % slower than in the second, after the `prompt` test had
+been as fast. It did not come back: the same image gave 116.4 t/s for the 16k context alone (three requests), 122.5 /
+109.2 t/s for the 6.4k and 16k contexts in a row, and 103.1 t/s traced after 12 chat requests, with the same reads,
+waits and GPU share per layer as on a fresh server. The temperatures (80-95 °C) and `MemAvailable` were the same,
+and the journal shows nothing else running. With the single 79.3 t/s run above, a server sometimes runs its prompts
+~25-30 % slower for a while; the cause is open ([TODO.md](TODO.md)). In the full runs the long contexts are slower
+than alone (102-105 vs 109-122 t/s), with the device hot from 25 minutes of chat.

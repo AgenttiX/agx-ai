@@ -29,7 +29,9 @@ rejected), which is the same as sampling without drafts.
 
 from collections import defaultdict
 import dataclasses
+import json
 import os
+from pathlib import Path
 from typing import Any
 
 # The module runs in the vLLM image, which has these packages; the development environment does not have them.
@@ -279,6 +281,57 @@ NGRAM_STEP_COSTS: list[float] = [float(c) for c in os.environ.get(
 NGRAM_PRIOR: float = float(os.environ.get("FRAME_NGRAM_PRIOR", "0.5"))
 NGRAM_RATE: float = float(os.environ.get("FRAME_NGRAM_RATE", "0.2"))
 
+# A test of the verification steps' quality (vllm-frame/qwen4/replay.py --drafts): for requests with
+# trace_decode_token_ids (--enable-trace-replay), the n-gram proposer drafts the trace's next TRACE_DRAFTS tokens, all
+# of them are accepted, and the top-20 log-probabilities of every logits row are appended to TRACE_DUMP as JSON lines
+# ({"pos": the position of the row's input token, "lp": {token id: log-probability}}). Requests with logprobs get no
+# drafts, so the replay asks for none and reads this file instead.
+TRACE_DUMP: str = os.environ.get("FRAME_TRACE_DUMP", "")
+TRACE_DRAFTS: int = int(os.environ.get("FRAME_TRACE_DRAFTS", "7"))
+# the sampler's CPUTraceReplayState
+_TRACE: dict[str, Any] = {}
+
+
+def _trace(r: int) -> tuple[torch.Tensor, int, int] | None:
+    """The trace of request index r, its length and the number of tokens generated so far, if it has one."""
+    state = _TRACE.get("state")
+    if state is None:
+        return None
+    n = int(state.trace_len[r])
+    if n == 0:
+        return None
+    req_states = state.req_states
+    return state.trace_token_ids[r], n, int(req_states.total_len[r] - req_states.prompt_len[r])
+
+
+def trace_dump(logits: torch.Tensor, input_batch: Any, cu: np.ndarray | None = None) -> None:
+    """Append the top-20 log-probabilities of each logits row to TRACE_DUMP, with the row's place in its step."""
+    lp = torch.log_softmax(logits.float(), dim=-1)
+    values, ids = lp.topk(20, dim=-1)
+    pos = input_batch.positions[input_batch.logits_indices].tolist()
+    rows = np.zeros(len(pos), dtype=np.int64) if cu is None else np.arange(len(pos)) - np.repeat(cu[:-1], np.diff(cu))
+    with Path(TRACE_DUMP).open("a") as f:
+        for p, k, v, i in zip(pos, rows.tolist(), values.tolist(), ids.tolist(), strict=True):
+            f.write(json.dumps({"pos": p, "row": k, "lp": dict(zip(map(str, i), v, strict=True))}) + "\n")
+
+
+if TRACE_DUMP:
+    from vllm.v1.worker.cpu import sampler as _cpu_sampler  # pyrefly: ignore[missing-import]
+
+    _add_trace = _cpu_sampler.CPUTraceReplayState.add_request
+    _sample = _cpu_sampler.CPUSampler.__call__
+
+    def _add_trace_request(self: Any, req_idx: int, sampling_params: Any) -> None:
+        _TRACE["state"] = self
+        _add_trace(self, req_idx, sampling_params)
+
+    def _sample_and_dump(self: Any, logits: torch.Tensor, input_batch: Any) -> Any:
+        trace_dump(logits, input_batch)
+        return _sample(self, logits, input_batch)
+
+    _cpu_sampler.CPUTraceReplayState.add_request = _add_trace_request
+    _cpu_sampler.CPUSampler.__call__ = _sample_and_dump
+
 
 @dataclasses.dataclass
 class _NgramRequest:
@@ -392,6 +445,16 @@ class CPUNgramProposer:
                 available = min(available, (last // self.block_size + 1) * self.block_size - 1 - last)
             d = self.num_drafts(state.p.get(n, NGRAM_PRIOR), available) if available > 0 else 0
             drafts[i, :d] = torch.from_numpy(proposal[:d].astype(np.int64))
+            trace = _trace(r)
+            if trace is not None:
+                # the trace's next tokens (TRACE_DUMP), within the block of the recurrent states as above
+                ids, n_trace, done = trace
+                available = min(TRACE_DRAFTS, self.num_speculative_steps, n_trace - done)
+                if self.block_size:
+                    available = min(available, ((length - 1) // self.block_size + 1) * self.block_size - length)
+                drafts[i] = -1
+                if available > 0:
+                    drafts[i, :available] = ids[done : done + available].long()
         return drafts
 
 
@@ -544,6 +607,12 @@ def rejection_sample(sampler: Any, logits: torch.Tensor, input_batch: Any, num_d
             top = row_vocab.gather(1, rows.argmax(dim=1, keepdim=True)).squeeze(1)
         p_draft = torch.where(greedy, (top == drafted).float(), p_draft)
         accept[draft_rows] = torch.rand(len(draft_rows)) < p_draft
+    if TRACE_DUMP:
+        # trace replay: the drafts are the trace's tokens, all accepted
+        trace_dump(logits, input_batch, cu)
+        for i in range(num_reqs):
+            if _trace(int(idx_mapping_np[i])) is not None:
+                accept[cu[i] : cu[i + 1] - 1] = True
 
     # The number of leading accepted drafts of each request, and the row sampled after them.
     accept_np = accept.numpy()
@@ -569,6 +638,10 @@ def rejection_sample(sampler: Any, logits: torch.Tensor, input_batch: Any, num_d
     )
     if vocab is not None:
         final = vocab[sample_rows].gather(1, final.long().view(-1, 1)).view(-1)
+    for i in range(num_reqs):
+        trace = _trace(int(idx_mapping_np[i])) if TRACE_DUMP else None
+        if trace is not None and trace[2] + int(num_accepted[i]) < trace[1]:
+            final[i] = trace[0][trace[2] + int(num_accepted[i])]
 
     max_tokens = int(num_drafts.max()) + 1
     sampled = torch.zeros(num_reqs, max_tokens, dtype=torch.int64)

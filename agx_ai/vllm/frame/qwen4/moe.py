@@ -20,14 +20,37 @@ from vllm.model_executor.layers.linear import MergedColumnParallelLinear, Replic
 from vllm.model_executor.layers.quantization import QuantizationConfig
 from vllm.model_executor.models.utils import extract_layer_index
 
+import vllm
+
 from .ops import HAS_OPS, readonly_tensor, register_module, run
 
 GROUP = 32
 # Experts per token that the next layer's router selects for this layer's input, read ahead (0: off)
 PREFETCH_K = int(os.environ.get("FRAME_QWEN4_PREFETCH_K", "8"))
+# FRAME_QWEN4_MOE_TRACE: qwen4_ops.cpp writes a line per prompt layer (its reads, waits and products) to this file
+TRACE = bool(os.environ.get("FRAME_QWEN4_MOE_TRACE"))
+# Prompts read the next layer's experts ahead too (FRAME_QWEN4_PROMPT_PREFETCH): "router" those of its router on this
+# layer's input (89 % of them, precision 95 % with code, but the router's cost ate the gain, 2026-12-14), "all" all of
+# them for chunks of at least 512 tokens (which use ~225 of 256 with code), "0" off
+PROMPT_PREFETCH: str = os.environ.get("FRAME_QWEN4_PROMPT_PREFETCH", "0")
 # The experts in a cache of whole experts in memory of this size (qwen4_ops.cpp's ExpertCache), read with O_DIRECT;
 # 0: memory-mapped through the page cache
 EXPERT_CACHE_MB = int(os.environ.get("FRAME_QWEN4_EXPERT_CACHE_MB", "4096"))
+# A share of the prompts' experts on the GPU (qwen4_ops.cpp, frame_vk's moe_submit): the GPU's speed relative to the
+# CPU's, by which each layer's experts are shared (0: off). The expert cache is then in memory that the GPU reads too
+# (frame_vk's host_buffer: a memfd imported as dma-bufs; needs /dev/udmabuf in the container).
+GPU_EXPERTS = float(os.environ.get("FRAME_QWEN4_GPU_EXPERTS", "0"))
+_cache_memory: list[torch.Tensor] = []
+
+
+def _use_gpu_memory(expert_bytes: int) -> None:
+    """Before the first layer: the expert cache in frame_vk's host_buffer (as many slots as qwen4_ops.cpp makes)."""
+    if _cache_memory or GPU_EXPERTS <= 0:
+        return
+    torch.ops.load_library(str(Path(vllm.__file__).parent / "_C_frame_vk.abi3.so"))
+    slots = max(EXPERT_CACHE_MB * 1000000 // expert_bytes, 768)
+    _cache_memory.append(torch.ops.frame_vk.host_buffer(slots * expert_bytes, expert_bytes))
+    torch.ops.frame_qwen4.expert_cache_use_memory(_cache_memory[0])
 
 
 class MmapExperts:
@@ -47,6 +70,7 @@ class MmapExperts:
         self.layer: int = layer
         self.cached: bool = HAS_OPS and EXPERT_CACHE_MB > 0
         if self.cached:
+            _use_gpu_memory(expert_bytes)
             torch.ops.frame_qwen4.expert_cache_add_layer(layer, str(path), expert_bytes, num_experts)
 
     def __call__(self, x: torch.Tensor, topk_ids: torch.Tensor, topk_weights: torch.Tensor,
@@ -143,4 +167,11 @@ class Qwen4ExpCPUSparseMoeBlock(nn.Module):
         predicted = torch.empty(0, dtype=torch.long)
         if PREFETCH_K and HAS_OPS and nxt is not None and nxt.experts is not None and x.shape[0] <= 8:
             predicted = torch.topk(torch.ops.frame_qwen4.gemv_bf16(x, nxt.gate.weight), PREFETCH_K, dim=-1).indices
+        elif PROMPT_PREFETCH == "all" and nxt is not None and nxt.experts is not None and x.shape[0] >= 512:
+            predicted = torch.arange(nxt.gate.weight.shape[0])
+        elif (TRACE or PROMPT_PREFETCH == "router") and nxt is not None and nxt.experts is not None:
+            # prompts: the next layer's router on this layer's input (BF16) names ~89 % of the experts that it reads,
+            # with a precision of ~95 % (code, 2026-12-14); read ahead (PROMPT_PREFETCH) or only recorded in the trace
+            predicted = torch.topk(torch.nn.functional.linear(x.to(nxt.gate.weight.dtype), nxt.gate.weight), self.top_k,
+                                   dim=-1).indices
         out.copy_(self.experts(x, ids, weights, predicted))

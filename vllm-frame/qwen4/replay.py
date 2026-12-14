@@ -3,9 +3,14 @@
 Greedy reference answers to 7 chat prompts, fed back token by token through decoding steps with vLLM's trace
 replay, compared by their top-20 log-probabilities.
 
-The server needs `--enable-trace-replay` and no speculative decoding (requests with log-probabilities get no drafts).
+The server needs `--enable-trace-replay --enable-scale-out` (for /inference/v1/generate) and no speculative decoding
+(requests with log-probabilities get no drafts).
     python3 replay.py ref [URL]     # make the reference (replay_reference.json; the one of 2026-12-11 is gzipped here)
     python3 replay.py LABEL [URL]   # replay it: ms per token, the mean KL divergence, changed top tokens, the NLL
+    python3 replay.py LABEL [URL] --drafts DUMP  # through verification steps (below)
+With --drafts, the server (n-gram speculative decoding) has FRAME_TRACE_DUMP=DUMP (a path that both see): the
+drafts are the reference's next FRAME_TRACE_DRAFTS tokens, all accepted, and the server writes the log-probabilities
+of every row to DUMP (agx_ai/vllm/frame/cpu_mtp.py). The drafted rows are also reported on their own.
 The reference of 2026-12-11 (old code, nothing skipped) against itself: mean KL 0.059, 5.8 % changed, NLL 0.197.
 """
 
@@ -60,10 +65,32 @@ def kl(a: dict[str, float], b: dict[str, float]) -> float:
     return max(0.0, d + (rest_a * math.log(rest_a / rest_b) if rest_a > 1e-6 else 0.0))
 
 
+def generate_dumped(url: str, ids: list[int], trace: list[int], dump: Path) -> list[tuple[int, dict[str, float]]]:
+    """The rows of the server's dump for the trace (see --drafts): the step's row and the log-probabilities."""
+    dump.write_text("")
+    sp = {"temperature": 0, "max_tokens": len(trace), "ignore_eos": True, "trace_decode_token_ids": trace}
+    c = post(url, "/inference/v1/generate", {"model": MODEL, "token_ids": ids, "sampling_params": sp})["choices"][0]
+    assert c["token_ids"] == trace
+    rows: dict[int, tuple[int, dict[str, float]]] = {}
+    for line in dump.read_text().splitlines():
+        e = json.loads(line)
+        i = e["pos"] - (len(ids) - 1)
+        if 0 <= i < len(trace):
+            rows[i] = (e["row"], e["lp"])
+    assert sorted(rows) == list(range(len(trace))), f"{len(rows)} of {len(trace)} positions dumped"
+    return [rows[i] for i in range(len(trace))]
+
+
 def main() -> None:
     """Make or replay the reference."""
-    label = sys.argv[1]
-    url = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:9941"
+    args = sys.argv[1:]
+    dump = None
+    if "--drafts" in args:
+        k = args.index("--drafts")
+        dump = Path(args[k + 1])
+        del args[k : k + 2]
+    label = args[0]
+    url = args[1] if len(args) > 1 else "http://127.0.0.1:9941"
     path = HERE / "replay_reference.json"
     if label == "ref":
         out = []
@@ -81,14 +108,21 @@ def main() -> None:
     ref = json.loads(path.read_text() if path.exists() else gzip.decompress(
         (HERE / "replay_reference.json.gz").read_bytes()).decode())
     elapsed, kls, changed, nll, ref_nll = 0.0, [], 0, [], []
+    drafted: list[float] = []
     for o in ref:
         generate(url, o["prompt"], o["tokens"][:1], 1)  # warm-up
         t0 = time.time()
-        tokens, lp = generate(url, o["prompt"], o["tokens"], TOKENS)
+        if dump is None:
+            tokens, lp = generate(url, o["prompt"], o["tokens"], TOKENS)
+            assert tokens == o["tokens"]
+            step_rows = [0] * len(lp)
+        else:
+            step_rows, lp = map(list, zip(*generate_dumped(url, o["prompt"], o["tokens"], dump), strict=True))
         elapsed += time.time() - t0
-        assert tokens == o["tokens"]
         for i, (a, b) in enumerate(zip(o["lp"], lp, strict=True)):
             kls.append(kl(a, b))
+            if step_rows[i]:
+                drafted.append(kls[-1])
             changed += max(a, key=a.__getitem__) != max(b, key=b.__getitem__)
             tok = str(o["tokens"][i])
             nll.append(-b.get(tok, min(b.values()) - 0.5))
@@ -98,6 +132,10 @@ def main() -> None:
           f"mean KL {statistics.mean(kls):.4f}, median {s[len(s) // 2]:.1e}, p99 {s[int(0.99 * len(s))]:.3f}, "
           f"top token changed {changed} ({100 * changed / len(kls):.1f} %), "
           f"NLL of the reference text {statistics.mean(nll):.4f} (reference {statistics.mean(ref_nll):.4f})")
+    if drafted:
+        print(f"  rows after drafted tokens: {len(drafted)}, mean KL {statistics.mean(drafted):.4f}; "
+              f"the first rows of the steps: {len(kls) - len(drafted)}, "
+              f"mean KL {(sum(kls) - sum(drafted)) / max(1, len(kls) - len(drafted)):.4f}")
 
 
 if __name__ == "__main__":

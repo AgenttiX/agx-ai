@@ -1514,7 +1514,7 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
      use_per_token_head_scales = kv_quant_mode in (
          KVQuantMode.INT8_PER_TOKEN_HEAD,
          KVQuantMode.FP8_PER_TOKEN_HEAD,
-@@ -1157,6 +1197,39 @@
+@@ -1157,6 +1197,41 @@
          if not is_xpu:
              tuned_prefill_tile = 128
  
@@ -1538,9 +1538,11 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
 +            BLOCK_Q = BLOCK_M // num_queries_per_kv
 +            launch_num_stages = 1
 +    # agx-ai patch: Gemma 4's full-attention layers (head_size 512, 8 query heads per KV head) on sm_86: 50 -> 26 ms per
-+    # 512-token chunk at 32k tokens of context (31B, int8 KV cache).
++    # 512-token chunk at 32k tokens of context (31B, int8 KV cache). Only with a 1-byte KV cache: with a 16-bit one
++    # (Gemma 4 26B-A4B on the RTX A4000), these tiles need 192 KiB of shared memory, and sm_86 has 99 KiB per block.
 +    ampere_head_512 = (
 +        head_size == 512
++        and k.element_size() == 1
 +        and max_seqlen_q > 8
 +        and num_queries_per_kv <= 8
 +        and current_platform.is_device_capability(86)
@@ -1554,7 +1556,7 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
      # gfx1201: prefill / chunked-prefill / mixed launch. It sets BLOCK_Q, so it comes
      # before the grid size and the 2D/3D choice. The default launch is kept for
      # batches with BLOCK_Q > 16 and an average query below 16 tokens, and for configs
-@@ -1213,6 +1286,18 @@
+@@ -1213,6 +1288,18 @@
          TILE_SIZE_PREFILL = tuned_prefill_tile
      elif rdna_prefill_tile is not None:
          TILE_SIZE_PREFILL = rdna_prefill_tile

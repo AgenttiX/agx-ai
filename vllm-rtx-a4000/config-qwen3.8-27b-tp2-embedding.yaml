@@ -6,8 +6,10 @@
 model: cyankiwi/Qwen3.8-27B-AWQ-INT4
 served-model-name: Qwen/Qwen3.8-27B
 tensor-parallel-size: 2
-# Peer-to-peer copies between the GPUs return corrupted data on this machine, so the custom all-reduce (which uses
-# them) spins forever. NCCL without P2P (NCCL_P2P_DISABLE=1 in docker-compose.yml) is used instead.
+# vLLM's custom all-reduce works since the kernel has iommu=pt (peer-to-peer copies were corrupted before, and it
+# spun forever), but it cannot share the buffers of PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True (from
+# docker-compose.yml) over CUDA IPC, and without that setting the memory is distributed differently (README.md). NCCL,
+# which uses the peer-to-peer copies now, does the all-reduce.
 disable-custom-all-reduce: true
 # Do not load the vision tower, which would take memory from the KV cache.
 language-model-only: true

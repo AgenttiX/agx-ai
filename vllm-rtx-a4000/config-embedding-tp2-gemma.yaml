@@ -1,3 +1,5 @@
+# Not used since 2026-12-14: with vLLM 0.34 and 0.35, this FP8 server takes 4846 MiB per GPU (3.5 GiB with vLLM 0.31),
+# which leaves too little for Gemma 4 next to it; configuration 4 uses config-embedding-tp2-qwen-4b.yaml (README.md).
 # vllm serve --config for Qwen3-Embedding-4B (FP8) on both GPUs next to Gemma 4 26B-A4B: the embedding model of
 # configuration 4. FP8 (weight-only, Marlin) halves the memory of the 4B model and retrieved as well as BF16 in the
 # retrieval test (README.md). Tensor parallelism splits it evenly, as the LLM gets the same KV cache on both GPUs.

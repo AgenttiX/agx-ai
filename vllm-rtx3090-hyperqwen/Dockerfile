@@ -6,13 +6,19 @@
 # selects it in the launcher; unset, the KV cache stays int8_per_token_head. See README.md.
 # The build context is the root of the repository (Dockerfile.dockerignore), as cpu_vision.py is in agx_ai/vllm/hyperqwen.
 
+# The base image, pinned by digest: HyperQwen's commit a174374 (2026-12-11, vLLM 0.34.0) for the tag v0.34 (agx-z2e).
+# ../vllm-rtx-a4000 uses the tag 5db33c8, built with
+#   --build-arg HYPERQWEN=ghcr.io/syv-ai/hyperqwen@sha256:dce64983a0ad12edf2e4d2e5802328b0c15fffb62e6d5f439e477e44c32e7eb8
+# (HyperQwen's commit 5db33c8, 2026-12-14, also vLLM 0.34.0), which has not been tested on agx-z2e yet.
+ARG HYPERQWEN=ghcr.io/syv-ai/hyperqwen@sha256:fb08c1dace236a9256264a8980600474a166dde0423e3fb4e7eefbcc3e6475ff
+
 # py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.
 # It is a static binary that reads the memory of the Python process from the outside, so the Python version of this
 # stage does not have to match that of the image. The version of py-spy is the same as in uv.lock.
 FROM docker.io/library/python:3.14-slim AS py-spy
 RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
 
-FROM ghcr.io/syv-ai/hyperqwen@sha256:fb08c1dace236a9256264a8980600474a166dde0423e3fb4e7eefbcc3e6475ff
+FROM ${HYPERQWEN}
 COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
 COPY agx_ai/vllm/hyperqwen/cpu_vision.py /app/venv/lib/python3.12/site-packages/vllm/model_executor/models/qwen3_vl_cpu_vision.py

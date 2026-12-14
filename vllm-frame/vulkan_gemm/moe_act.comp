@@ -1,0 +1,51 @@
+#version 450
+// The routed experts of Qwen4's prompts (frame_vk.cpp's moe_submit), between the two products: per row,
+// a = SiLU(gate) * up of the gate/up product's output [rows, 2 * I] (gate first), quantized to uint8 with a zero point
+// as quantize_rows of frame_vk.cpp does on the CPU (the same rounding), for the down product. A workgroup per row.
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer Hb { float h[]; };
+layout(binding = 1) writeonly buffer Qb { uint aq[]; };  // 4 uint8 each
+layout(binding = 2) writeonly buffer Sb { float sx[]; };  // per row: the scale and the zero point
+layout(push_constant) uniform PC { uint I; } pc;  // I: a multiple of 4 * 128
+
+shared float red_lo[4], red_hi[4];
+
+void main() {
+  const uint r = gl_WorkGroupID.x, tid = gl_LocalInvocationID.x, per = pc.I / 512;
+  const uint base = r * 2 * pc.I;
+  vec4 a[4];
+  float lo = 0.0, hi = 0.0;
+  for (uint c = 0; c < per; ++c) {
+    const uint k = (c * 128 + tid) * 4;
+    const vec4 g = vec4(h[base + k], h[base + k + 1], h[base + k + 2], h[base + k + 3]);
+    const vec4 u = vec4(h[base + pc.I + k], h[base + pc.I + k + 1], h[base + pc.I + k + 2], h[base + pc.I + k + 3]);
+    a[c] = g / (1.0 + exp(-g)) * u;
+    lo = min(lo, min(min(a[c].x, a[c].y), min(a[c].z, a[c].w)));
+    hi = max(hi, max(max(a[c].x, a[c].y), max(a[c].z, a[c].w)));
+  }
+  lo = subgroupMin(lo);
+  hi = subgroupMax(hi);
+  if (subgroupElect()) {
+    red_lo[gl_SubgroupID] = lo;
+    red_hi[gl_SubgroupID] = hi;
+  }
+  barrier();
+  lo = red_lo[0];
+  hi = red_hi[0];
+  for (uint i = 1; i < gl_NumSubgroups; ++i) {
+    lo = min(lo, red_lo[i]);
+    hi = max(hi, red_hi[i]);
+  }
+  const float scale = hi > lo ? (hi - lo) / 255.0 : 1.0;
+  const float zero = clamp(roundEven(-lo / scale), 0.0, 255.0);
+  const float inv = 1.0 / scale;
+  for (uint c = 0; c < per; ++c) {
+    const uvec4 q = uvec4(clamp(roundEven(a[c] * inv) + zero, 0.0, 255.0));
+    aq[(r * pc.I + (c * 128 + tid) * 4) / 4] = q.x | (q.y << 8) | (q.z << 16) | (q.w << 24);
+  }
+  if (tid == 0) {
+    sx[2 * r] = scale;
+    sx[2 * r + 1] = zero;
+  }
+}

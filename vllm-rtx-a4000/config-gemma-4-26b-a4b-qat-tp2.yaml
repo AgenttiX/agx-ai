@@ -7,13 +7,20 @@ served-model-name: google/gemma-4-26b-a4b-qat
 # FP16 like the scales of the Q4_0 GGUF, which BF16 would round.
 dtype: float16
 tensor-parallel-size: 2
-# Peer-to-peer copies between the GPUs return corrupted data on this machine, so the custom all-reduce (which uses
-# them) spins forever. NCCL without P2P (NCCL_P2P_DISABLE=1 in docker-compose.yml) is used instead.
+# vLLM's custom all-reduce works since the kernel has iommu=pt (peer-to-peer copies were corrupted before, and it
+# spun forever), but it cannot share the buffers of PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True (from
+# docker-compose.yml) over CUDA IPC, and without that setting the memory is distributed differently (README.md). NCCL,
+# which uses the peer-to-peer copies now, does the all-reduce.
 disable-custom-all-reduce: true
 # Do not load the vision tower, which would take memory from the KV cache.
 language-model-only: true
-# The model's maximum. The KV cache holds ~370k tokens.
+# The model's maximum.
 max-model-len: 262144
+# The KV cache per GPU, set explicitly: 317928 tokens (vLLM 0.35). With gpu-memory-utilization: 0.95 alone, vLLM 0.34
+# and 0.35 left only 2.82 of the 4.83 GiB that they profiled to the full-attention layers (~244k tokens), and ~1.5 GiB
+# of the GPU unused (README.md). Peak 14636 of 16376 MiB with a 260644-token prompt (5.4 GB: 440k tokens,
+# but 15978 MiB, and with 8 sequences out of memory while capturing the CUDA graphs).
+kv-cache-memory-bytes: 3900000000
 gpu-memory-utilization: 0.95
 # PaperQA2 sends 4 concurrent requests by default (PAPERQA_CONCURRENCY in paperqa_ask.py).
 max-num-seqs: 8

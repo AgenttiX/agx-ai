@@ -44,7 +44,7 @@ three changes in [`docker-compose.yml`](docker-compose.yml), without which the d
   listened on 8080 and the published port 9931 reset every connection.
 - `NCCL_P2P_DISABLE=1` and `shm_size: 2g`: the tensor split now reduces with NCCL
   (`ggml_backend_cuda_comm_allreduce_nccl`). Peer-to-peer copies between the GPUs return corrupted data on this
-  machine (see [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#peer-to-peer-copies-between-the-gpus-are-broken)),
+  machine (see [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#peer-to-peer-copies-between-the-gpus-2026-12-14); since 2026-12-14 the kernel has `iommu=pt` and they work, which vLLM uses, but this setting has not been tested without `NCCL_P2P_DISABLE` yet),
   so NCCL failed with `unhandled cuda error` in `ncclGroupEnd`; without peer-to-peer copies, it communicates through
   `/dev/shm`, whose default of 64 MiB was too small (`unhandled system error`).
 

@@ -53,7 +53,7 @@ docker compose up -d
 The image `ghcr.io/agenttix/agx-ai/vllm-hyperqwen` is HyperQwen's image with the vision tower on the CPU, built from
 the [`Dockerfile`](Dockerfile) of this directory by
 [`../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen.yml);
-locally, from the root of the repository (the Python modules are in [`../agx_ai/vllm/hyperqwen`](../agx_ai/vllm/hyperqwen)): `docker build -f vllm-rtx3090-hyperqwen/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen:v0.34 .`
+locally, from the root of the repository (the Python modules are in [`../agx_ai/vllm/hyperqwen`](../agx_ai/vllm/hyperqwen)): `docker build -f vllm-rtx3090-hyperqwen/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen:v0.34 .` (another base: `--build-arg HYPERQWEN=ghcr.io/syv-ai/hyperqwen@sha256:...`, see [below](#base-image-of-2026-12-14-tag-5db33c8-only-on-the-rtx-a4000-so-far)).
 
 `prepare` runs HyperQwen's `docker/prepare.sh` into `~/.cache/vllm-models/hyperqwen`: it downloads
 [`dbirks/Qwen3.8-27B-W4A16-AutoRound`](https://huggingface.co/dbirks/Qwen3.8-27B-W4A16-AutoRound) (19.5 GB),
@@ -425,6 +425,16 @@ Quick comparison, back to back, with the vision tower on the Radeon VII:
   launcher now keeps the Gated DeltaNet state in BF16 instead of FP16.
 - The Terminal-RSI-27B variant was not tested, as its checkpoint is no longer on the computer. It uses the same image and
   settings.
+
+## Base image of 2026-12-14 (tag `5db33c8`, only on the RTX A4000 so far)
+
+The [`Dockerfile`](Dockerfile) takes the base image as the build argument `HYPERQWEN` (default: `a174374`, the tag
+`v0.34` above). The workflow also builds the tag `5db33c8` from HyperQwen's commit `5db33c8` (2026-12-14, still vLLM
+0.34.0; 46 commits after `a174374`, for Qwen3.8 only a fix of the tool-call grammar (xgrammar#1004) and `VISION_IMAGES`),
+which [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#vllm-v035-hyperqwen-5db33c8-and-peer-to-peer-2026-12-14) uses.
+Both patches of this directory apply unchanged. It refuses a `MAX_LEN` whose 8 look-ahead positions of DFlash2 would
+go beyond the drafter's 262144 positions, so a context of 262144 becomes 262136 (139264 here is not affected). Not
+tested on agx-z2e yet; to move there, set the tag in [`docker-compose.yml`](docker-compose.yml) and compare.
 
 ## Terminal-RSI-27B
 

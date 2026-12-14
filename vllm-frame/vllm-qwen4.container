@@ -57,6 +57,12 @@ Environment=FRAME_QWEN4_PREFETCH_K=8
 # that 0.15 cost much more than the retrieval test did (mean KL divergence 0.23 instead of 0.06 between equal builds,
 # the reference's NLL 0.39 instead of 0.20); 0.05 is within that noise (0.060) at 123 ms per token, 0.1 113 ms (0.094).
 Environment=FRAME_QWEN4_SKIP_WEIGHT=0.05
+# A share of the prompts' experts on the GPU (README.md, 2026-12-14): the expert cache in memory that the GPU reads too
+# (a memfd imported as dma-bufs of /dev/udmabuf), and each expert, as its read completes, computed where it would be
+# done first, the GPU counted 3 times as fast: 16k-token code context 119.4 vs 101.2-101.4 t/s, the prompt test 141.7
+# vs 106.5 t/s; the GPU's error against float32 the same as the CPU's. 0: off.
+Environment=FRAME_QWEN4_GPU_EXPERTS=3
+AddDevice=/dev/udmabuf
 # No swap (zram) for the container: the kernel drops page cache instead of compressing the weights.
 PodmanArgs=--memory=14g --memory-swap=14g
 # Not "localhost" for clients on the Frame itself: Podman's port forwarding (pasta) resets connections to ::1.

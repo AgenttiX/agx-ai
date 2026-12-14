@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
+#include <numeric>
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
@@ -80,6 +81,42 @@ std::vector<int> io_cpus() {
   return free;
 }
 
+// How a decoding thread waits for another core (a barrier, an awaited SSD read): FRAME_QWEN4_SPINS `isb` spins
+// (default 2000, ~20-25 us), then `wfe`, which stops the core until the watched cache line is written (the exclusive
+// monitor's event) or the kernel's 100-us event stream. Waiting on 5 cores (the whole device, 3.2 W idle; 2026-12-14):
+// `isb` 5.6 W, `wfe` 3.5 W, `sched_yield` in a loop 11.2 W; a wake-up 0.34, 0.55 and 0.77 us. FRAME_QWEN4_WAIT=yield:
+// the old wait (`sched_yield` after 20000 spins, ~0.2-0.25 ms), for comparisons.
+const bool kWaitYield = [] {
+  const char* e = std::getenv("FRAME_QWEN4_WAIT");
+  return e && std::string(e) == "yield";
+}();
+const int64_t kWaitSpins = [] {
+  const char* e = std::getenv("FRAME_QWEN4_SPINS");
+  return e ? std::atoll(e) : kWaitYield ? 20000 : 2000;
+}();
+
+// Returns once `done(a)` holds for the value of `a` (an 8-byte atomic).
+template <typename T, typename F>
+inline void wait_until(const std::atomic<T>& a, const F& done) {
+  static_assert(sizeof(T) == 8, "ldaxr of 8 bytes");
+  for (int64_t i = 0; i < kWaitSpins; ++i) {
+    if (done(a.load(std::memory_order_acquire))) return;
+    __asm__ volatile("isb");
+  }
+  if (kWaitYield) {
+    while (!done(a.load(std::memory_order_acquire))) sched_yield();
+    return;
+  }
+  __asm__ volatile("sevl" ::: "memory");  // the first wfe returns at once
+  for (;;) {
+    __asm__ volatile("wfe" ::: "memory");
+    T v;
+    __asm__ volatile("ldaxr %0, [%1]" : "=r"(v) : "r"(&a) : "memory");  // arms the monitor for the next wfe
+    if (done(v)) break;
+  }
+  __asm__ volatile("clrex" ::: "memory");
+}
+
 // A pool of I/O threads for populate(): the SSD needs many reads in flight for its bandwidth, more than the 5 compute
 // threads (FRAME_QWEN4_IO_THREADS, default 16), on CPUs of their own (io_cpus()).
 class IoPool {
@@ -108,9 +145,9 @@ class IoPool {
       std::unique_lock<std::mutex> lock(mutex);
       cv.wait(lock, [this] { return done(); });
     }
-    // Without sleeping (a decoding thread that would otherwise wait at a spinning barrier): no wake-up latency
+    // Without sleeping in the kernel (a decoding thread, whose team waits at the barrier): no wake-up latency
     void spin_wait() const {
-      while (!done()) __asm__ volatile("isb");
+      wait_until(remaining, [](size_t r) { return r == 0; });
     }
     void finish_one() {
       if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
@@ -232,16 +269,24 @@ class ExpertCache {
       expert_bytes_ = expert_bytes;
       const char* v = std::getenv("FRAME_QWEN4_EXPERT_CACHE_MB");
       const int64_t mb = v ? std::atoll(v) : 4096;
-      num_slots_ = std::max<int64_t>(mb * 1000000 / expert_bytes, 512);
-      // Anonymous memory, touched only when a slot is first used (KleidiAI's weights need no more than 64-byte
-      // alignment; O_DIRECT needs 4096)
-      buffer_ = static_cast<uint8_t*>(mmap(nullptr, size_t(num_slots_ * expert_bytes), PROT_READ | PROT_WRITE,
-                                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-      TORCH_CHECK(buffer_ != MAP_FAILED, "expert cache: mmap failed");
+      // at least this call's, the last call's and the next layer's prefetched experts of a prompt (~225 each)
+      num_slots_ = std::max<int64_t>(mb * 1000000 / expert_bytes, 768);
+      if (memory_.defined()) {
+        // memory that the GPU reads too (frame_vk's host_buffer, see use_memory())
+        TORCH_CHECK(memory_.numel() >= num_slots_ * expert_bytes, "expert cache: the memory is too small");
+        buffer_ = memory_.data_ptr<uint8_t>();
+      } else {
+        // Anonymous memory, touched only when a slot is first used (KleidiAI's weights need no more than 64-byte
+        // alignment; O_DIRECT needs 4096)
+        buffer_ = static_cast<uint8_t*>(mmap(nullptr, size_t(num_slots_ * expert_bytes), PROT_READ | PROT_WRITE,
+                                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        TORCH_CHECK(buffer_ != MAP_FAILED, "expert cache: mmap failed");
+      }
       slot_key_.assign(size_t(num_slots_), -1);
       slot_used_.assign(size_t(num_slots_), 0);
       slot_loading_.assign(size_t(num_slots_), nullptr);
       slot_prefetched_.assign(size_t(num_slots_), 0);
+      slot_kept_.assign(size_t(num_slots_), 0);
     }
     TORCH_CHECK(expert_bytes == expert_bytes_ && expert_bytes % 4096 == 0);
     const int fd = open(path.c_str(), O_RDONLY | O_DIRECT);
@@ -250,16 +295,28 @@ class ExpertCache {
     fds_[size_t(layer)] = fd;
     num_experts_ = num_experts;
   }
+  // Before the first add_layer: the slots in this memory instead of anonymous memory (frame_vk's host_buffer, which the
+  // GPU reads too: moe.py, FRAME_QWEN4_GPU_EXPERTS)
+  void use_memory(const at::Tensor& memory) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    TORCH_CHECK(expert_bytes_ == 0, "expert cache: use_memory after add_layer");
+    memory_ = memory;
+  }
+  bool gpu_memory() const { return memory_.defined(); }
   bool enabled() const { return expert_bytes_ != 0; }
   int64_t expert_bytes() const { return expert_bytes_; }
 
   // The slots of the experts of a layer (all of them stay in place until the next call); the experts not in the
   // cache are read on the I/O threads. Their indices are in `missing`, and `wait` holds the loads to wait for
   // (also those of experts that a prefetch is still reading).
+  // With `rows` (prompts of `tokens` tokens: the rows of each expert), the experts are read into the slots that no layer keeps for prompts,
+  // and afterwards the layer keeps its experts with the most rows in prompts (see keep_for_prompts()).
   std::vector<uint8_t*> acquire(int64_t layer, const std::vector<int64_t>& experts, std::vector<size_t>& missing,
-                                std::vector<std::shared_ptr<IoPool::Group>>& wait) {
+                                std::vector<std::shared_ptr<IoPool::Group>>& wait,
+                                const std::vector<int64_t>* rows = nullptr, int64_t tokens = 0) {
     std::lock_guard<std::mutex> lock(mutex_);
     ++clock_;
+    prompt_ = rows != nullptr && prompt_slots_per_layer() > 0;
     demand_.clear();
     std::vector<uint8_t*> ptrs(experts.size());
     for (size_t i = 0; i < experts.size(); ++i) {
@@ -292,6 +349,8 @@ class ExpertCache {
     }
     io_pool().submit(std::move(batch_));
     batch_.clear();
+    if (prompt_) keep_for_prompts(layer, experts, *rows, tokens);
+    prompt_ = false;
     return ptrs;
   }
 
@@ -335,6 +394,7 @@ class ExpertCache {
   int64_t load(int64_t layer, int64_t expert, int64_t key, const std::vector<std::shared_ptr<IoPool::Group>>& after) {
     const int64_t slot = victim();
     if (slot_key_[size_t(slot)] >= 0) slots_.erase(slot_key_[size_t(slot)]);
+    slot_kept_[size_t(slot)] = 0;
     slot_key_[size_t(slot)] = key;
     slot_prefetched_[size_t(slot)] = 0;
     slots_[key] = slot;
@@ -364,12 +424,57 @@ class ExpertCache {
     for (int64_t n = 0; n < 2 * num_slots_; ++n) {
       hand_ = (hand_ + 1) % num_slots_;
       if (slot_key_[size_t(hand_)] < 0) return hand_;
+      // prompts: not one of the experts that the layers keep for prompts
+      if (prompt_ && slot_kept_[size_t(hand_)]) continue;
       // not one of this call's or the last call's experts, nor one being read
       const auto& loading = slot_loading_[size_t(hand_)];
       if (slot_used_[size_t(hand_)] < clock_ - 1 && (!loading || loading->done())) return hand_;
     }
     TORCH_CHECK(false, "expert cache: all slots in use; raise FRAME_QWEN4_EXPERT_CACHE_MB");
   }
+  // FRAME_QWEN4_PROMPT_STREAM_SLOTS (default 600): the slots that prompts read their experts into; the others are
+  // shared out between the layers, which keep their experts with the most rows in prompts there (0: plain LRU, a
+  // prompt's chunk then replaces the whole cache: ~225 experts per layer of 1152 tokens of code, 9000 for 40 layers)
+  int64_t prompt_slots_per_layer() const {
+    static const int64_t stream = [] {
+      const char* e = std::getenv("FRAME_QWEN4_PROMPT_STREAM_SLOTS");
+      return e ? std::atoll(e) : 600;
+    }();
+    const int64_t layers = int64_t(fds_.size());
+    if (stream <= 0 || layers == 0) return 0;
+    return std::max<int64_t>(0, (num_slots_ - std::max<int64_t>(stream, 2 * num_experts_)) / layers);
+  }
+  // After a prompt's call: the layer's score of each expert (its rows, halved every 1152 tokens of prompts; chunks of
+  // fewer than 256 tokens change nothing) and the experts with the highest scores kept (those that are in the cache, i.e. all that this call used). Decoding still
+  // replaces them as any other slot (LRU), only prompts do not.
+  void keep_for_prompts(int64_t layer, const std::vector<int64_t>& experts, const std::vector<int64_t>& rows,
+                        int64_t T) {
+    const int64_t K = prompt_slots_per_layer();
+    if (int64_t(score_.size()) < int64_t(fds_.size()) * num_experts_)
+      score_.resize(size_t(int64_t(fds_.size()) * num_experts_), 0.0f);
+    if (T < 256) return;
+    float* sc = score_.data() + layer * num_experts_;
+    const float decay = std::pow(0.5f, float(T) / 1152.0f);
+    for (int64_t e = 0; e < num_experts_; ++e) sc[e] *= decay;
+    for (size_t i = 0; i < experts.size(); ++i) sc[experts[i]] += float(rows[i]);
+    std::vector<int64_t> order(static_cast<size_t>(num_experts_));
+    std::iota(order.begin(), order.end(), 0);
+    std::partial_sort(order.begin(), order.begin() + std::min(K, num_experts_), order.end(),
+                      [sc](int64_t a, int64_t b) { return sc[a] > sc[b]; });
+    for (int64_t e = 0; e < num_experts_; ++e) {
+      auto it = slots_.find(layer * num_experts_ + e);
+      if (it != slots_.end()) slot_kept_[size_t(it->second)] = 0;
+    }
+    for (int64_t j = 0; j < std::min(K, num_experts_); ++j) {
+      if (sc[order[size_t(j)]] <= 0) break;
+      auto it = slots_.find(layer * num_experts_ + order[size_t(j)]);
+      if (it != slots_.end()) slot_kept_[size_t(it->second)] = 1;
+    }
+  }
+  at::Tensor memory_;
+  bool prompt_ = false;
+  std::vector<float> score_;
+  std::vector<char> slot_kept_;
   std::mutex mutex_;
   uint8_t* buffer_ = nullptr;
   int64_t expert_bytes_ = 0, num_slots_ = 0, num_experts_ = 0, hand_ = 0, clock_ = 0, lookups_ = 0, misses_ = 0;
@@ -420,6 +525,40 @@ ExpertCache& expert_cache() {
 
 void expert_cache_add_layer(int64_t layer, const std::string& path, int64_t expert_bytes, int64_t num_experts) {
   expert_cache().add_layer(layer, path, expert_bytes, num_experts);
+}
+
+void expert_cache_use_memory(const at::Tensor& memory) { expert_cache().use_memory(memory); }
+
+// frame_vk's ops for a GPU share of the prompts' experts (its library is loaded by vLLM's Frame plugin; nullptr if not)
+struct VkMoe {
+  c10::TypedOperatorHandle<void(const at::Tensor&)> begin;
+  c10::TypedOperatorHandle<void(const at::Tensor&, const at::Tensor&, const at::Tensor&, const at::Tensor&, int64_t,
+                                int64_t, int64_t)>
+      submit;
+  c10::TypedOperatorHandle<void(const at::Tensor&)> finish;
+};
+const VkMoe* vk_moe() {
+  static const VkMoe* v = []() -> const VkMoe* {
+    auto& d = c10::Dispatcher::singleton();
+    const auto b = d.findSchema({"frame_vk::moe_begin", ""}), s = d.findSchema({"frame_vk::moe_submit", ""}),
+               f = d.findSchema({"frame_vk::moe_finish", ""});
+    if (!b || !s || !f) return nullptr;
+    return new VkMoe{b->typed<void(const at::Tensor&)>(),
+                     s->typed<void(const at::Tensor&, const at::Tensor&, const at::Tensor&, const at::Tensor&, int64_t,
+                                   int64_t, int64_t)>(),
+                     f->typed<void(const at::Tensor&)>()};
+  }();
+  return v;
+}
+
+// FRAME_QWEN4_GPU_EXPERTS (0: off): the GPU's speed relative to the CPU's in the prompts' experts, by which they are
+// shared (only with the cache in frame_vk's memory, see moe.py)
+double gpu_expert_ratio() {
+  static const double v = [] {
+    const char* e = std::getenv("FRAME_QWEN4_GPU_EXPERTS");
+    return e ? std::atof(e) : 0.0;
+  }();
+  return v;
 }
 
 // Reads the pages of [offset, offset + bytes) of the mapping that are not in the page cache and maps all of them
@@ -586,6 +725,34 @@ void compute_experts_gemv(const at::Tensor& xc, const std::vector<std::vector<in
 // scales, then 8 float row sums and 8 float biases (as ../vulkan_gemm/frame_vk.cpp).
 int64_t block_stride(int64_t K) { return 8 * (16 + 2) * (K / kGroup) + 8 * 4 * 2; }
 
+// exp(x) for 4 floats: 2^n * p(r) with x = n ln2 + r, |r| <= ln2 / 2, p the Taylor polynomial of degree 6 (relative
+// error ~1e-7, 1-2 ulp; std::expf rounds correctly). x is clamped to [-87, 88], where the result is a normal float.
+inline float32x4_t exp4(float32x4_t x) {
+  x = vminq_f32(vmaxq_f32(x, vdupq_n_f32(-87.f)), vdupq_n_f32(88.f));
+  const float32x4_t n = vrndnq_f32(vmulq_n_f32(x, 1.44269504088896341f));
+  float32x4_t r = vfmsq_f32(x, n, vdupq_n_f32(0.693145751953125f));  // ln2's leading bits, exact products
+  r = vfmsq_f32(r, n, vdupq_n_f32(1.42860682030941723e-6f));          // the rest of ln2
+  float32x4_t p = vdupq_n_f32(1.f / 720);
+  p = vfmaq_f32(vdupq_n_f32(1.f / 120), p, r);
+  p = vfmaq_f32(vdupq_n_f32(1.f / 24), p, r);
+  p = vfmaq_f32(vdupq_n_f32(1.f / 6), p, r);
+  p = vfmaq_f32(vdupq_n_f32(0.5f), p, r);
+  p = vfmaq_f32(vdupq_n_f32(1.f), p, r);
+  p = vfmaq_f32(vdupq_n_f32(1.f), p, r);
+  return vreinterpretq_f32_s32(vaddq_s32(vreinterpretq_s32_f32(p), vshlq_n_s32(vcvtq_s32_f32(n), 23)));
+}
+
+// out = SiLU(g) * u = g / (1 + exp(-g)) * u over n values, with exp4 (the prompts' experts)
+inline void silu_mul(const float* g, const float* u, float* out, int64_t n) {
+  int64_t c = 0;
+  const float32x4_t one = vdupq_n_f32(1.f);
+  for (; c + 4 <= n; c += 4) {
+    const float32x4_t x = vld1q_f32(g + c);
+    vst1q_f32(out + c, vmulq_f32(vdivq_f32(x, vaddq_f32(one, exp4(vnegq_f32(x)))), vld1q_f32(u + c)));
+  }
+  for (; c < n; ++c) out[c] = g[c] / (1.0f + std::exp(-g[c])) * u[c];
+}
+
 // Rows packed for KleidiAI's 4 x 8 GEMM layout (tiles of 4 rows), which kai8::tile reads.
 void pack_rows4(const float* x, int64_t rows, int64_t K, std::vector<uint8_t>& out) {
   const size_t mr = KAI_MM(get_mr)(), kr = KAI_MM(get_kr)(), sr = KAI_MM(get_sr)();
@@ -598,17 +765,27 @@ void pack_rows4(const float* x, int64_t rows, int64_t K, std::vector<uint8_t>& o
 // (cols: a multiple of 8)
 void gemm_cols32(const uint8_t* lhs, int64_t rows, int64_t K, const uint8_t* w, int64_t n0, float* dst, int64_t ldd,
                  int64_t cols = kGemvCols) {
+  // Tiles of 12 rows (FRAME_QWEN4_TILE_ROWS=8: of 8), the rest in tiles of 8 and 4; each row's sums are the same.
+  static const int64_t step = [] {
+    const char* e = std::getenv("FRAME_QWEN4_TILE_ROWS");
+    return e && std::atoll(e) == 8 ? 2 : 3;
+  }();
   const int64_t tiles = (rows + 3) / 4, wstride = block_stride(K), lhs_tile = 4 * K + 32;
   for (int64_t n = n0; n < n0 + cols; n += 8)
     for (int h = 0; h < 2; ++h)
-      for (int64_t t = 0; t < tiles; t += 2) {
-        const int r = int(std::min<int64_t>(8, rows - 4 * t));
+      for (int64_t t = 0; t < tiles;) {
+        const int64_t m = std::min(step, tiles - t);
+        const int r = int(std::min<int64_t>(4 * m, rows - 4 * t));
         float* d = dst + 4 * t * ldd + (n - n0) + 4 * h;
-        if (t + 1 < tiles) {
-          kai8::tile<2>(lhs + t * lhs_tile, K, w + n / 8 * wstride, h, d, ldd, r);
+        const uint8_t* l = lhs + t * lhs_tile;
+        if (m == 3) {
+          kai8::tile<3>(l, K, w + n / 8 * wstride, h, d, ldd, r);
+        } else if (m == 2) {
+          kai8::tile<2>(l, K, w + n / 8 * wstride, h, d, ldd, r);
         } else {
-          kai8::tile<1>(lhs + t * lhs_tile, K, w + n / 8 * wstride, h, d, ldd, r);
+          kai8::tile<1>(l, K, w + n / 8 * wstride, h, d, ldd, r);
         }
+        t += m;
       }
 }
 
@@ -698,11 +875,7 @@ void compute_experts_gemm(const at::Tensor& xc, const std::vector<std::vector<in
       const int64_t n = int64_t(rows[size_t(used[i])].size());
       std::vector<float> av(size_t(n * I));
       const float* hp = h[size_t(i)].data();
-      for (int64_t r = 0; r < n; ++r)
-        for (int64_t c = 0; c < I; ++c) {
-          const float g = hp[r * I2 + c];
-          av[size_t(r * I + c)] = g / (1.0f + std::exp(-g)) * hp[r * I2 + I + c];
-        }
+      for (int64_t r = 0; r < n; ++r) silu_mul(hp + r * I2, hp + r * I2 + I, av.data() + r * I, I);
       pack_rows4(av.data(), n, I, act[size_t(i)]);
       std::vector<float>().swap(h[size_t(i)]);
     }
@@ -858,11 +1031,32 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
   }
   std::vector<size_t> missing_idx;
   std::vector<std::shared_ptr<IoPool::Group>> loading;
-  const std::vector<uint8_t*> slots = cache.acquire(layer, experts, missing_idx, loading);
+  std::vector<int64_t> nrows;
+  if (T > gemv_max_rows())
+    for (const auto& r : rows) nrows.push_back(int64_t(r.size()));
+  const std::vector<uint8_t*> slots =
+      cache.acquire(layer, experts, missing_idx, loading, T > gemv_max_rows() ? &nrows : nullptr, T);
+  // FRAME_QWEN4_MOE_TRACE=FILE: a JSON line per prompt call (the reads, waits and products of the layer, the rows per
+  // expert, and how many of its experts the previous layer's prediction named; moe.py passes the prediction of
+  // prompts then, which is only recorded, not read)
+  static FILE* trace = [] {
+    const char* e = std::getenv("FRAME_QWEN4_MOE_TRACE");
+    return e ? std::fopen(e, "a") : nullptr;
+  }();
+  const bool tracing = trace != nullptr && T > gemv_max_rows();
+  static std::unordered_map<int64_t, std::vector<int64_t>> predicted;
+  const double busy0 = tracing ? cache.counters()[5] : 0;
   // The next layer's likely experts (after this layer's reads in the I/O queue)
   if (prefetch.numel()) {
     const at::Tensor u = std::get<0>(at::_unique(prefetch.reshape({-1}).to(at::kLong)));
-    cache.prefetch(layer + 1, std::vector<int64_t>(u.data_ptr<int64_t>(), u.data_ptr<int64_t>() + u.numel()));
+    std::vector<int64_t> next(u.data_ptr<int64_t>(), u.data_ptr<int64_t>() + u.numel());
+    // with the trace, prompts read ahead only with FRAME_QWEN4_PROMPT_PREFETCH set (moe.py)
+    static const bool prompt_prefetch = [] {
+      const char* e = std::getenv("FRAME_QWEN4_PROMPT_PREFETCH");
+      return e && std::string(e) != "0";
+    }();
+    if (!tracing || prompt_prefetch) cache.prefetch(layer + 1, next);
+    if (tracing) predicted[layer + 1] = std::move(next);
   }
   std::vector<bool> is_missing(experts.size(), false);
   for (const size_t i : missing_idx) is_missing[i] = true;
@@ -877,6 +1071,8 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
   const int64_t eb = cache.expert_bytes();
   const auto t1 = std::chrono::steady_clock::now();
   auto t2 = t1, t3 = t1;
+  int64_t gpu_experts = 0, gpu_rows = 0;
+  std::chrono::steady_clock::duration gpu_wait{};
   if (T <= gemv_max_rows()) {
     // Decoding: the cached experts while the others are read, then those
     compute_experts(xc, rows, cached, cached_ptrs, wp, k, eb, gate_up_bytes, intermediate, out);
@@ -895,20 +1091,59 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
     }();
     std::vector<uint8_t> xall;
     if (pack_once && H % kGemvCols == 0) xall = pack_all_rows4(xc.const_data_ptr<float>(), T, H);
-    std::vector<int64_t> batch = cached;
-    std::vector<const uint8_t*> batch_ptrs = cached_ptrs;
+    // A share on the GPU (FRAME_QWEN4_GPU_EXPERTS): each expert, as it is ready, goes where it would be done first by
+    // the rows of each side and the GPU's relative speed (its tiles of 32 rows count whole), in batches of kGpuBatch
+    const VkMoe* vk = cache.gpu_memory() && gpu_expert_ratio() > 0 ? vk_moe() : nullptr;
+    constexpr size_t kGpuBatch = 16;
+    constexpr int64_t kGpuRows = 8192;
+    if (vk) vk->begin.call(xc);
+    double cpu_load = 0, gpu_load = 0;
+    std::vector<int64_t> gbatch, grows;
+    std::vector<int64_t> gptrs, gcounts;
+    const at::Tensor wt = at::from_blob(w.data(), {T * k}, at::TensorOptions().dtype(at::kFloat));
+    auto submit_gpu = [&] {
+      const auto opt = at::TensorOptions().dtype(at::kLong);
+      vk->submit.call(at::from_blob(gptrs.data(), {int64_t(gptrs.size())}, opt),
+                      at::from_blob(gcounts.data(), {int64_t(gcounts.size())}, opt),
+                      at::from_blob(grows.data(), {int64_t(grows.size())}, opt), wt, k, gate_up_bytes, intermediate);
+      gpu_experts += int64_t(gbatch.size());
+      gpu_rows += int64_t(grows.size());
+      gbatch.clear();
+      gptrs.clear();
+      gcounts.clear();
+      grows.clear();
+    };
+    std::vector<int64_t> batch;
+    std::vector<const uint8_t*> batch_ptrs;
+    auto add = [&](int64_t i, const uint8_t* p) {
+      const double r = double(rows[size_t(i)].size()), rg = double((rows[size_t(i)].size() + 31) / 32 * 32);
+      if (vk && (gpu_load + rg) / gpu_expert_ratio() <= cpu_load + r) {
+        gpu_load += rg;
+        gbatch.push_back(i);
+        gptrs.push_back(int64_t(reinterpret_cast<uintptr_t>(p)));
+        gcounts.push_back(int64_t(rows[size_t(i)].size()));
+        grows.insert(grows.end(), rows[size_t(i)].begin(), rows[size_t(i)].end());
+      } else {
+        cpu_load += r;
+        batch.push_back(i);
+        batch_ptrs.push_back(p);
+      }
+    };
+    for (size_t i = 0; i < cached.size(); ++i) add(cached[i], cached_ptrs[i]);
     std::chrono::steady_clock::duration waited{};
     for (size_t next = 0;;) {
       while (next < missing.size() && loading[next]->done()) {
-        batch.push_back(missing[next]);
-        batch_ptrs.push_back(missing_ptrs[next++]);
+        add(missing[next], missing_ptrs[next]);
+        ++next;
       }
-      if (batch.size() >= kBatch || (next == missing.size() && !batch.empty())) {
+      const bool all = next == missing.size();
+      if (!gbatch.empty() && (all || gbatch.size() >= kGpuBatch || int64_t(grows.size()) >= kGpuRows)) submit_gpu();
+      if (batch.size() >= kBatch || (all && !batch.empty())) {
         compute_experts(xc, rows, batch, batch_ptrs, wp, k, eb, gate_up_bytes, intermediate, out,
                         xall.empty() ? nullptr : xall.data());
         batch.clear();
         batch_ptrs.clear();
-      } else if (next == missing.size()) {
+      } else if (all) {
         break;
       } else {
         const auto w0 = std::chrono::steady_clock::now();
@@ -916,8 +1151,41 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
         waited += std::chrono::steady_clock::now() - w0;
       }
     }
+    if (vk) {
+      const auto w0 = std::chrono::steady_clock::now();
+      vk->finish.call(out);
+      gpu_wait = std::chrono::steady_clock::now() - w0;
+    }
     t2 = std::chrono::steady_clock::now() - waited;
     t3 = t2 + waited;
+    if (tracing) {
+      auto ms = [](auto d) { return std::chrono::duration<double>(d).count() * 1e3; };
+      const auto t4 = std::chrono::steady_clock::now();
+      int64_t pred = 0, pred_hit = 0, pred_hit_missing = 0;
+      if (auto it = predicted.find(layer); it != predicted.end()) {
+        pred = int64_t(it->second.size());
+        for (const int64_t e : it->second) {
+          if (auto j = index.find(e); j != index.end()) {
+            ++pred_hit;
+            pred_hit_missing += is_missing[size_t(j->second)];
+          }
+        }
+        predicted.erase(it);
+      }
+      fprintf(trace,
+              "{\"layer\": %lld, \"T\": %lld, \"distinct\": %zu, \"missing\": %zu, \"prep_ms\": %.3f, "
+              "\"products_ms\": %.3f, \"wait_ms\": %.3f, \"total_ms\": %.3f, \"ssd_busy_ms\": %.3f, "
+              "\"pred\": %lld, \"pred_hit\": %lld, \"pred_hit_missing\": %lld, \"gpu_experts\": %lld, "
+              "\"gpu_rows\": %lld, \"gpu_wait_ms\": %.3f, \"t\": %.3f, \"rows\": [",
+              (long long)layer, (long long)T, experts.size(), missing.size(), ms(t1 - t0),
+              ms(t4 - t1 - waited), ms(waited), ms(t4 - t0), (cache.counters()[5] - busy0) * 1e3,
+              (long long)pred, (long long)pred_hit, (long long)pred_hit_missing, (long long)gpu_experts,
+              (long long)gpu_rows, ms(gpu_wait), ms(t0.time_since_epoch()));
+      for (size_t i = 0; i < experts.size(); ++i)
+        fprintf(trace, "%s[%lld, %zu, %d]", i ? ", " : "", (long long)experts[i], rows[i].size(), int(is_missing[i]));
+      fprintf(trace, "]}\n");
+      fflush(trace);
+    }
   }
   if (timing) {
     static double prep_s = 0, cached_s = 0, wait_s = 0, missing_s = 0, nmiss = 0;
@@ -2135,6 +2403,7 @@ TORCH_LIBRARY(frame_qwen4, m) {
   m.def("matmul_i8(Tensor x, Tensor wq, Tensor ws) -> Tensor");
   m.def("expert_cache_add_layer(int layer, str path, int expert_bytes, int num_experts) -> ()",
         &expert_cache_add_layer);
+  m.def("expert_cache_use_memory(Tensor memory) -> ()", &expert_cache_use_memory);
   m.def(
       "moe_experts_cached(Tensor x, Tensor ids, Tensor weights, int layer, int gate_up_bytes, int intermediate, "
       "Tensor prefetch) -> Tensor");

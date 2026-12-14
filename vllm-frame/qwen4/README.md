@@ -9,7 +9,19 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
   `convert_qwen4.py`, one per layer) with `O_DIRECT` on a pool of 16 I/O threads (`FRAME_QWEN4_IO_THREADS`), on the
   CPUs that vLLM's `VLLM_CPU_OMP_THREADS_BIND` leaves free (0-2; `FRAME_QWEN4_IO_CPUS`). The cached
   experts are computed while the others are read; then the next layer's likely experts (`prefetch`, from the next
-  layer's router applied to this layer's input) start being read. The products are KleidiAI's int4 x int8 kernels,
+  layer's router applied to this layer's input) start being read (for prompts only with `FRAME_QWEN4_PROMPT_PREFETCH=router`, or `all` for all of the next layer's
+  experts: neither paid, 2026-12-14). `FRAME_QWEN4_MOE_TRACE=FILE` writes a JSON line per prompt
+  call (experts, reads, waits, products, rows per expert, the prediction's hits, the GPU's share). Prompts read
+  their missing experts into 600 slots (`FRAME_QWEN4_PROMPT_STREAM_SLOTS`, 0: plain LRU); the other slots are shared
+  out between the layers, each keeping the experts with the most rows in its recent prompts (a score per expert,
+  halved every 1152 tokens): ~23 % of a code context's reads hit instead of 0 % (2026-12-14). Decoding replaces any
+  slot (LRU). With `FRAME_QWEN4_GPU_EXPERTS=R` (R: the GPU's speed relative to the CPU's, 0: off), moe.py allocates
+  the cache with frame_vk's `host_buffer` (a memfd that the GPU imports as dma-bufs of /dev/udmabuf, which the
+  container needs), and each expert of a prompt call, as its read completes, goes to the CPU or, in batches of 16, to
+  the GPU (frame_vk's `moe_submit`: grouped GEMMs of 32-row tiles, SiLU and requantization, and the weighted sums on
+  the GPU), whichever would be done first by the rows of each side. The GPU reads the cache without snooping the
+  CPU's caches: the experts must arrive by DMA (`O_DIRECT` from a disk; on tmpfs it is a CPU copy, which the GPU
+  may not see; [test_moe_gpu.py](test_moe_gpu.py)). The products are KleidiAI's int4 x int8 kernels,
   called directly: for up to 8 rows per expert (decoding) its GEMV micro-kernel on 32-column blocks of all experts,
   which the threads take from a shared counter, with each token's activations quantized once; for more rows
   (prompts) [kai8.h](../vulkan_gemm/kai8.h)'s 8 x 4 tiles, the experts computed in batches of 16 as their reads
