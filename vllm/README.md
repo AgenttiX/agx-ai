@@ -17,8 +17,9 @@ Locally, from the root of the repository:
 docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.34 .
 ```
 
-The tag `v0.34` is used by [`../vllm-rtx-a4000`](../vllm-rtx-a4000) and [`../vllm-rtx3070`](../vllm-rtx3070),
-`v0.35` by [`../vllm-rtx3090`](../vllm-rtx3090) and [`../vllm-t550`](../vllm-t550) (since 2026-12-12). For gfx906 (Radeon VII), see
+The tag `v0.34` is used by [`../vllm-rtx3070`](../vllm-rtx3070),
+`v0.35` by [`../vllm-rtx3090`](../vllm-rtx3090) and [`../vllm-t550`](../vllm-t550) (since 2026-12-12) and
+[`../vllm-rtx-a4000`](../vllm-rtx-a4000) (since 2026-12-14). For gfx906 (Radeon VII), see
 [`../vllm-radeon-vii`](../vllm-radeon-vii) instead. [`../vllm-t480`](../vllm-t480) (Pascal) applies the patches
 for v0.35.0 (with `v0.35-offload.patch`, below) to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot
 run on Pascal.
@@ -40,7 +41,10 @@ run on Pascal.
     by [`quantize/gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)), and without allocating the embedding
     that the target's replaces (0.5 GiB while loading),
   - launch parameters of the Triton attention for Gemma 4's prompts on sm_86 (RTX 3090, RTX A4000): +40 % prompt processing
-    for 31B at 36.5k tokens,
+    for 31B at 36.5k tokens; on the RTX A4000, Gemma 4 26B-A4B with an int8 KV cache on one GPU +51 % at 24k tokens. Those
+    of the full-attention layers (head size 512) only with a 1-byte KV cache (since 2026-12-14): with a 16-bit one, as in
+    the A4000's configurations with tensor parallelism, their tiles need 192 KiB of shared memory, and Triton refused to
+    launch the kernel ("out of resource: shared memory, Required: 196608, Hardware limit: 101376"),
   - an engine that sleeps again while it waits for the GPU (2026-12-11): v0.35.0 keeps a CPU core busy, as PyTorch
     2.14.0 ignores `torch.Event(blocking=True)` on CUDA. Measured on the MX150
     ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)) and the RTX 3090 (Qwen3.8-27B: 14 instead of 101 % of a
@@ -49,7 +53,7 @@ run on Pascal.
     [vLLM #70886](https://github.com/vllm-project/vllm/pull/70886) (open) describes it, but fixes it only for the Jetson Thor. Drop this
     part once vLLM uses PyTorch 2.16. Report: [`CUDA_BUSY_WAIT_2026-12-11.md`](CUDA_BUSY_WAIT_2026-12-11.md).
 
-  **Why the Dockerfile's default and the RTX A4000 and RTX 3070 (tag `v0.34`) are still on v0.34.0:** 46 of the 145 hunks of `v0.34.patch` do not apply to v0.35.0, most of them in Qwen4Exp
+  **Why the Dockerfile's default and the RTX 3070 (tag `v0.34`) are still on v0.34.0:** 46 of the 145 hunks of `v0.34.patch` do not apply to v0.35.0, most of them in Qwen4Exp
   (whose attention upstream rewrote), the recurrent Gated DeltaNet prefill and the experts on the CPU, which only the
   T550, the MX150 and the RTX 3070 use. They are ported in [`v0.35-offload.patch`](v0.35-offload.patch) (2026-12-11), which applies on
   top of `v0.35.patch`, tested on the MX150 ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)) and the T550

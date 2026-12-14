@@ -21,8 +21,8 @@
 # The tags v0.35 and latest (vLLM v0.35.0, Python 3.14, CUDA 13.2, x86-64) have the patch ported to v0.35.0:
 # v0.35.patch (Gemma 4, Qwen3.5/3.8) and, on top of it, v0.35-offload.patch (Qwen4Exp, the experts on the CPU, the
 # recurrent Gated DeltaNet prefill), whose parts for small GPUs are active only with their environment variables (see
-# README.md). Used by ../vllm-rtx3090 and ../vllm-t550. The default stays v0.34.0 (tag v0.34) for the configurations
-# that have not been tested with v0.35.0 yet:
+# README.md). Used by ../vllm-rtx3090, ../vllm-t550 and ../vllm-rtx-a4000. The default stays v0.34.0 (tag v0.34) for
+# the configurations that have not been tested with v0.35.0 yet:
 #   docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.35 --build-arg VERSION=v0.35.0-x86_64 \
 #       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 --build-arg PATCH="v0.35.patch v0.35-offload.patch" .
 ARG VERSION=v0.34.0
