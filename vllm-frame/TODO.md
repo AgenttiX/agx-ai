@@ -103,7 +103,6 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
      in a row or after chat, at the same temperature and memory); the traced run's layers outside the experts were
      slower too: look for what competes (the page cache, the GPU's other work, the clocks) with `power_sample.sh` and
      `/proc/vmstat`.
-   - The GPU's power on the expert shapes, and the energy per prompt token with and without the share.
    - 64-row tiles for experts with more than ~56 rows (a second pipeline per phase; ~14 % less GPU time for them).
 5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured again on 2026-12-12:
    chat +2-4 %, code context +7 %, measured with skip 0.15 and a 4.3 GB cache by mistake; edits 13.5 t/s at the

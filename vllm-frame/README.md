@@ -2849,3 +2849,16 @@ waits and GPU share per layer as on a fresh server. The temperatures (80-95 °C)
 and the journal shows nothing else running. With the single 79.3 t/s run above, a server sometimes runs its prompts
 ~25-30 % slower for a while; the cause is open ([TODO.md](TODO.md)). In the full runs the long contexts are slower
 than alone (102-105 vs 109-122 t/s), with the device hot from 25 minutes of chat.
+
+**Energy** (2026-12-15, the built image, [power_sample.sh](power_sample.sh) at 1 s; per server start three 16k-token
+code contexts with 4 generated tokens, alternating; the window from the warm-up to the last answer, so the energies
+per token are slightly high):
+
+| | Prompt | Whole device (vph) | GPU rail | CPU rails (apc0-2) | GPU clock | Energy per prompt token |
+|---|---|---|---|---|---|---|
+| GPU share (ratio 3) | 113.2, 117.5 t/s | 15.2, 15.4 W | 0.71, 0.73 W | 6.91, 6.95 W | 652, 670 MHz | **0.136, 0.132 J** |
+| CPU only (`FRAME_QWEN4_GPU_EXPERTS=0`) | 99.9, 99.8 t/s | 15.1, 15.2 W | 0.31, 0.32 W | 7.49, 7.49 W | 464, 468 MHz | 0.153, 0.153 J |
+
+The GPU's experts cost ~0.4 W on its rail and save ~0.55 W on the CPUs' (the CPUs stay at the same clocks, so they
+wait more), so the device draws the same and the 13-18 % shorter prompts are **11-14 % less energy per token**. The
+GPU stays at 62-64 °C, the CPUs at 89-90 °C.
