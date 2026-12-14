@@ -8,6 +8,7 @@ llama.cpp and vLLM servers.
 | [`bench_http`](bench_http.py) | llama.cpp, vLLM, OpenVINO Model Server |
 | [`quality_http`](quality_http.py) | llama.cpp, vLLM |
 | [`embedding_retrieval_eval`](embedding_retrieval_eval.py) | llama.cpp, vLLM |
+| [`embedding_corpus`](embedding_corpus.py) | none (writes the corpus for `embedding_retrieval_eval`) |
 | [`chat_stream`](chat_stream.py) | any OpenAI-compatible chat server, e.g. llama.cpp, vLLM and OpenVINO Model Server ([`../../openvino-l14-e4b`](../../openvino-l14-e4b)) |
 | [`llama_cpp.bench_container`](llama_cpp/bench_container.py), [`llama_cpp.kld`](llama_cpp/kld.py), [`llama_cpp.test_server`](llama_cpp/test_server.py) | llama.cpp |
 | [`vllm.test_server`](vllm/test_server.py), [`vllm.prefix_return`](vllm/prefix_return.py), [`vllm.concurrent_agents`](vllm/concurrent_agents.py), [`vllm.memprobe`](vllm/memprobe.py) | vLLM |
@@ -173,6 +174,19 @@ source chunk is among the top 1, 5 and 10 (and the MRR). The results go to `benc
 llama.cpp and vLLM servers; the commands, including exporting the chunks of a PaperQA2 index, are in
 [`../../vllm-rtx-a4000/README.md`](../../vllm-rtx-a4000/README.md#commands), and the results for the PaperQA2 corpus in
 [its embedding section](../../vllm-rtx-a4000/README.md#embedding-models).
+
+Without a PaperQA2 index, [`embedding_corpus.py`](embedding_corpus.py) builds a deterministic corpus of this
+repository's Markdown files at a git commit and ten packages of the Python standard library (the same chunks for the
+same commit and Python version; it prints their SHA-256). The corpus and the questions are not stored in the
+repository; they are made again when needed:
+
+```sh
+uv run --python 3.14 -m agx_ai.benchmark.embedding_corpus --commit HEAD --out /tmp/chunks.jsonl
+uv run -m agx_ai.benchmark.embedding_retrieval_eval questions --chunks /tmp/chunks.jsonl --out /tmp/questions.jsonl \
+    --n 300 --url http://localhost:9932 --env-file llama-cpp/llama-cpp.env
+uv run -m agx_ai.benchmark.embedding_retrieval_eval eval --chunks /tmp/chunks.jsonl --questions /tmp/questions.jsonl \
+    --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --label "..."
+```
 
 ## `llama_cpp/bench_container.py`: llama.cpp's own `llama bench` in the running container
 

@@ -108,6 +108,12 @@ checkpoints' configuration as it is; FP16 with `gpu-memory-utilization: 0.95`). 
 - The int8 checkpoints retrieve as well as FP16: they differ by at most one of the 299 questions (0.003) at every k.
 - Qwen3-Embedding-4B finds the right chunk among the top 10 for 9 more questions in 100 than EmbeddingGemma 2, at 5
   times the time.
+- The corpus was made from the working tree, which included 276 chunks of the copies of this repository in
+  `.claude/worktrees` (53 of them identical to other chunks). Near-duplicates lower R@1 for all models alike, so the
+  comparison holds, but the absolute numbers are lower than on a clean corpus. The corpus is now made by
+  [`../agx_ai/benchmark/embedding_corpus.py`](../agx_ai/benchmark/embedding_corpus.py) from a git commit, without
+  them (1774 chunks at commit 243fd95, Python 3.14.4, no duplicates); its chunks are deterministic, the questions
+  depend on the LLM that writes them.
 
 Not tried: an int4 or GPTQ-calibrated checkpoint of Qwen3-Embedding-4B (int8 already matches FP16), FP32 for EmbeddingGemma 2 (FP16 already matches the FP32 CPU server), and a video in Qwen4 next to the embedding server.
 

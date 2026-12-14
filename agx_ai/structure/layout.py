@@ -160,7 +160,8 @@ def build(
     # Right of the line from LiteLLM to the backends
     f.text(
         lx + 76, hw_top + 30,
-        "t/s of a single request: (generation with a short prompt | prompt processing of a 0.7–37k-token prompt)",
+        "t/s of a single request: (generation with a short prompt | prompt processing of a 0.7–37k-token prompt;"
+        " embeddings: texts of 500 tokens)",
         size=14, color=MUTED, style="italic",
     )
 
