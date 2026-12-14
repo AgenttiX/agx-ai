@@ -23,5 +23,5 @@ ideas in its section [Not tried](README.md#not-tried).
 - Drop the sleeping event of [`../vllm/v0.35.patch`](../vllm/v0.35.patch) once vLLM uses PyTorch 2.16,
   which fixes it ([report](../vllm/CUDA_BUSY_WAIT_2026-12-11.md)). Optionally open an issue for vLLM, which has none.
 - Qwen3.6-35B-A3B with vLLM v0.35.0: not tested, as its checkpoint is deleted.
-- Trip points with the fan at `full-speed`: 75 and 78 °C, and 69 °C with thinkfan's `full-speed` from 66 °C (the GPU
-  slows above 70 °C and shares the heat pipe, so a hotter CPU may slow the GPU); needs root to set.
+- Trip point of 69 °C with thinkfan's `full-speed` from 66 °C (75 °C measured 2026-12-14: chat unchanged, generation
+  +1-3 %, prompts -3-7 %, so kept at 72 °C; 78 °C not worth trying); needs root to set.

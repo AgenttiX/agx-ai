@@ -1298,8 +1298,29 @@ sudo systemctl enable --now thinkfan
 ```
 
 Since 2026-12-13 the fan runs at `full-speed` instead of level 7 under load (the same trip points), for the speed, at the
-cost of its wear ([the full benchmark of 2026-12-13](#the-full-benchmark-of-2026-12-13)). Not measured: a higher trip
-point with the faster fan.
+cost of its wear ([the full benchmark of 2026-12-13](#the-full-benchmark-of-2026-12-13)).
+
+#### A trip point of 75 °C with the fan at `full-speed` (2026-12-14, rejected)
+
+The full benchmark with the same image (f748331), once at each trip point, the fan at `full-speed` from 70 °C:
+
+| Test | 72 °C | 75 °C |
+|---|---|---|
+| Generation test | 16.4 t/s | 16.7 t/s |
+| Chat | 15.3 t/s (14.9-15.5) | 15.3 t/s (14.8-15.5) |
+| Generation at 6.4k / 32k / 100k | 14.2 / 14.0 / 13.2 t/s | 14.3 / 14.4 / 13.6 t/s |
+| Prompt at 6.4k / 32k / 100k | 128.2 / 128.8 / 118.2 t/s | 121.8 / 124.3 / 114.5 t/s |
+| Prompt of 129.5k tokens | 118.7 t/s | 118.6 t/s |
+| Edits: generation / prompt | 14.2 / 122.8 t/s | 14.5 / 113.8 t/s |
+| CPU package, mean / max | 71.9 / 74 °C | 74.9 / 77 °C |
+| GPU, mean / max | 69 / 71 °C | 68.9 / 71 °C |
+
+- **Chat is unchanged; generation at depth is 1-3 % faster** (within the noise of single runs) and **prompts of
+  2-100k tokens 3-7 % slower**, consistently at every depth. The GPU ran at the same temperature, so the 3 °C hotter
+  CPU did not slow it measurably; the cause of the slower prompts was not profiled.
+- No machine checks with the -90 mV undervolt at 77 °C.
+- Kept at 72 °C: cooler, with more margin for the undervolt, and faster prompts. 78 °C is not worth trying.
+  Not measured: 69 °C with thinkfan's `full-speed` from 66 °C.
 
 ## vLLM v0.35.0 (2026-12-11)
 
