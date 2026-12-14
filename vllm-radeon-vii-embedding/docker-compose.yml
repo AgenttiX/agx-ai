@@ -21,7 +21,7 @@ services:
     environment:
       - HF_HUB_OFFLINE=1
       # EmbeddingGemma 2's FP16 projections with the fastest rocBLAS solution of each shape, chosen by timing at the
-      # start (~6 s): 24200 -> 28500 t/s (../vllm-radeon-vii/agx_gfx906/rocblas_tuned.py, README.md).
+      # first large request and saved in vllm-cache: 24200 -> 28500 t/s (../vllm-radeon-vii/agx_gfx906/rocblas_tuned.py, README.md).
       - VLLM_GFX906_ROCBLAS_TUNE=1
       # Keep the Triton and Inductor caches, so that a restart does not compile the kernels again.
       - TRITON_CACHE_DIR=/root/.cache/vllm/triton

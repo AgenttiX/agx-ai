@@ -20,9 +20,10 @@ from torch.nn import functional
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 ENABLED: bool = os.environ.get("VLLM_GFX906_ENCODER_SDPA", "1") != "0"
-# Scores (query heads x query rows x keys) per SDPA call: 64 MiB in FP16. The math backend keeps the scores and their
-# softmax, so the peak is ~2-3 times this.
-MAX_SCORES = 1 << 25
+# Scores (query heads x query rows x keys) per SDPA call. The math backend computes in FP32 and keeps the scores and
+# their softmax: with 1 << 25, EmbeddingGemma 2 peaked at 4085 MiB on mixed texts instead of 2707 with Triton's kernel;
+# with 1 << 23 (32 MiB of FP32 scores) at 2888 MiB, 1 % slower.
+MAX_SCORES = 1 << 23
 # Texts are grouped while the group's padded tokens stay within this factor of its tokens.
 MAX_PADDING = 1.25
 
@@ -60,12 +61,15 @@ def groups(lens: list[int], num_heads: int) -> list[list[int]]:
 
 
 def band(rows: torch.Tensor, keys: torch.Tensor, window: tuple[int, int]) -> torch.Tensor:
-    """The sliding-window mask of vLLM's encoder attention: q - k <= window[0] and k - q <= window[1] (-1: none)."""
+    """The sliding-window mask of vLLM's encoder attention: q - k <= window[0] and k - q <= window[1].
+
+    As in Triton's kernel, a side is limited only if its window is positive.
+    """
     d = rows[:, None] - keys[None, :]
     mask = torch.ones_like(d, dtype=torch.bool)
-    if window[0] >= 0:
+    if window[0] > 0:
         mask &= d <= window[0]
-    if window[1] >= 0:
+    if window[1] > 0:
         mask &= -d <= window[1]
     return mask
 
@@ -82,16 +86,16 @@ def _attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, mask: torch.Tenso
 def _single(q, k, v, out, start: int, length: int, window: tuple[int, int], scale: float) -> None:
     """One text, in chunks of query rows if its scores exceed MAX_SCORES."""
     num_heads = q.shape[1]
-    windowed = any(w >= 0 and length - 1 > w for w in window)
+    windowed = any(w > 0 and length - 1 > w for w in window)
     # Each chunk of rows sees at most all keys.
     rows = max(1, MAX_SCORES // (num_heads * length))
     for r0 in range(0, length, rows):
         r1 = min(length, r0 + rows)
         k0, k1 = 0, length
         if windowed:
-            if window[0] >= 0:
+            if window[0] > 0:
                 k0 = max(0, r0 - window[0])
-            if window[1] >= 0:
+            if window[1] > 0:
                 k1 = min(length, r1 + window[1])
         mask = None
         if windowed:
@@ -121,7 +125,7 @@ def _plan(starts: tuple[int, ...], num_heads: int, window: tuple[int, int], devi
         idx = torch.stack([starts[i] + pos.clamp(max=lens[i] - 1) for i in g])
         valid = torch.stack([pos < lens[i] for i in g])
         mask = None if all(lens[i] == longest for i in g) else valid.to(device)[:, None, None, :]
-        if any(w >= 0 and longest - 1 > w for w in window):
+        if any(w > 0 and longest - 1 > w for w in window):
             pos_d = pos.to(device)
             in_window = band(pos_d, pos_d, window)[None, None]
             mask = in_window if mask is None else mask & in_window

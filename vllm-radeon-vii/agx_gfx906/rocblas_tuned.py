@@ -7,21 +7,27 @@ for 8192 tokens, with the same result up to the summation order. PyTorch's Tunab
 exact token count it was tuned for. A solution chosen for one token count also computes the others; it is faster from
 ~2000 tokens, so it is used only from MIN_TOKENS on (prompts, embeddings), never in CUDA graphs.
 
-The first call of each weight shape with at least MIN_TOKENS tokens (in vLLM, the profiling run) times all solutions
-(~1 s per shape) and keeps the best if it is at least MIN_GAIN faster than the default. Opt-in with
-VLLM_GFX906_ROCBLAS_TUNE=1; called by rocm_unquantized_gemm_impl of vLLM (kernels.patch).
+The first call of each weight shape with at least MIN_TOKENS tokens times all ~164 solutions on random inputs of
+TUNE_TOKENS tokens (~1 s per shape), and keeps the best if it is at least MIN_GAIN faster than the default. The choices
+are saved in the vLLM cache directory (CACHE_FILE, per GPU architecture and HIP version), so only the first large
+request after the first start waits for them (EmbeddingGemma 2: 8 shapes). Opt-in with VLLM_GFX906_ROCBLAS_TUNE=1;
+called by rocm_unquantized_gemm_impl of vLLM (kernels.patch).
 """
 
 import ctypes
 import functools
+import json
 import logging
 import os
+from pathlib import Path
 
 import torch
 
 ENABLED: bool = os.environ.get("VLLM_GFX906_ROCBLAS_TUNE", "0") == "1"
 MIN_TOKENS = 2048
 MIN_GAIN = 1.05
+TUNE_TOKENS = 8192
+CACHE_FILE: Path = Path(os.environ.get("VLLM_CACHE_ROOT", "~/.cache/vllm")).expanduser() / "agx_rocblas_tuned.json"
 _OP_N, _OP_T, _F16, _F32 = 111, 112, 150, 151
 _ALGO_STANDARD, _ALGO_SOLUTION_INDEX = 0, 1
 _P, _I = ctypes.c_void_p, ctypes.c_int
@@ -81,19 +87,57 @@ def _time(x: torch.Tensor, w: torch.Tensor, y: torch.Tensor, solution: int | Non
     return start.elapsed_time(end) / reps
 
 
-def _tune(x: torch.Tensor, w: torch.Tensor) -> int | None:
-    y = torch.empty(x.shape[0], w.shape[0], device=x.device, dtype=x.dtype)
-    default = _time(x, w, y, None)
-    best, best_ms = None, default
-    for s in _solutions(x, w, y):
-        ms = _time(x, w, y, s)
-        if ms < best_ms:
-            best, best_ms = s, ms
+def _cache_key(w: torch.Tensor) -> str:
+    props = torch.cuda.get_device_properties(w.device)
+    return f"{props.gcnArchName}|hip {torch.version.hip}|{w.shape[0]}x{w.shape[1]}"
+
+
+def _load_cache() -> dict[str, int | None]:
+    try:
+        return json.loads(CACHE_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_cache(key: str, solution: int | None) -> None:
+    try:
+        cache = _load_cache()
+        cache[key] = solution
+        CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE_FILE.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(cache, indent=1, sort_keys=True))
+        tmp.replace(CACHE_FILE)
+    except OSError as e:
+        logger.warning("agx-ai: could not save the rocBLAS choices to %s: %s", CACHE_FILE, e)
+
+
+def _tune(w: torch.Tensor) -> int | None:
+    """The fastest solution for random inputs of TUNE_TOKENS tokens, or None if not MIN_GAIN faster than the default."""
+    x = torch.randn(TUNE_TOKENS, w.shape[1], device=w.device, dtype=w.dtype)
+    y = torch.empty(TUNE_TOKENS, w.shape[0], device=w.device, dtype=w.dtype)
+    default = min(_time(x, w, y, None), _time(x, w, y, None))
+    # One timed call per solution, then the five fastest again
+    first = sorted((_time(x, w, y, s, reps=1), s) for s in _solutions(x, w, y))
+    timed = sorted((min(ms, _time(x, w, y, s, reps=5)), s) for ms, s in first[:5] if ms != float("inf"))
+    best, best_ms = (timed[0][1], timed[0][0]) if timed else (None, default)
     if best is not None and default < MIN_GAIN * best_ms:
         best = None
-    logger.info("agx-ai: rocBLAS for %d tokens x %s: default %.3f ms, %s", x.shape[0], tuple(w.shape), default,
+    logger.info("agx-ai: rocBLAS for %s: default %.3f ms, %s", tuple(w.shape), default,
                 "kept" if best is None else f"solution {best} {best_ms:.3f} ms")
     return best
+
+
+def _choice(w: torch.Tensor) -> int | None:
+    key = (w.shape[0], w.shape[1])
+    if key not in _best:
+        cache_key = _cache_key(w)
+        cache = _load_cache()
+        if cache_key in cache:
+            _best[key] = cache[cache_key]
+        else:
+            _best[key] = _tune(w)
+            _save_cache(cache_key, _best[key])
+    return _best[key]
 
 
 def linear(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor | None:
@@ -103,10 +147,7 @@ def linear(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor | None:
             or torch.cuda.is_current_stream_capturing()):
         return None
     x2 = x.reshape(-1, x.shape[-1])
-    key = (w.shape[0], w.shape[1])
-    if key not in _best:
-        _best[key] = _tune(x2, w)
-    solution = _best[key]
+    solution = _choice(w)
     if solution is None:
         return None
     y = torch.empty(*x.shape[:-1], w.shape[0], device=x.device, dtype=x.dtype)

@@ -223,7 +223,7 @@ The embedding models of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embe
 bidirectional attention of embedding models (`ENCODER_ONLY` layers of the Triton backend) with PyTorch's SDPA instead of
 Triton's prefill kernel, and [`agx_gfx906/rocblas_tuned.py`](agx_gfx906/rocblas_tuned.py) runs FP16 linear layers of at
 least 2048 tokens with the fastest rocBLAS solution of their shape (opt-in: `VLLM_GFX906_ROCBLAS_TUNE=1`). EmbeddingGemma 2:
-13421 -> 28442 t/s with the same embeddings
+13421 -> 28585 t/s with the same embeddings
 ([`../vllm-radeon-vii-embedding/README.md`](../vllm-radeon-vii-embedding/README.md#kernels-2026-12-14)). The models of
 this directory are decoders and do not set the variable, so they do not use either.
 ## Gemma 4: kernels, MTP and 131072 tokens (2026-12-10)

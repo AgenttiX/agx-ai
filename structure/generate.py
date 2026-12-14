@@ -150,7 +150,7 @@ def machines() -> list[Machine]:
                     (vllm, "Gemma 4 31B QAT", "114", "1403"),
                     pub("Radeon VII (16 GB)"),
                     (vllm, gemma_moe, "177", "1435"),
-                    (vllm, "EmbeddingGemma 2", "–", "28442"),
+                    (vllm, "EmbeddingGemma 2", "–", "28585"),
                     (vllm, "Qwen3-Embedding-4B int8", "–", "2026")
                 ],
                 ["kubuntu.svg"],

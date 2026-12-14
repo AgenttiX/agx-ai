@@ -11,7 +11,7 @@ or Qwen4's default 1M configuration, which take the whole GPU. The CPU servers
 
 | Configuration | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | Single text | Notes |
 |---|---|---|---|---|---|---|---|---|
-| [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) (default) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.4 GiB peak | 3.3 GiB | **28442 t/s** (13421 t/s before the kernels of 2026-12-14) | | 0.04 s (500 tokens) | 6-7 times the CPU server (4260-4700 t/s); attention with GEMMs and tuned rocBLAS solutions ([Kernels](#kernels-2026-12-14)); fits next to Qwen4's images |
+| [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) (default) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.9 GiB peak | 3.3 GiB | **28585 t/s** (13421 t/s before the kernels of 2026-12-14) | | 0.04 s (500 tokens) | 6-7 times the CPU server (4260-4700 t/s); attention with GEMMs and tuned rocBLAS solutions ([Kernels](#kernels-2026-12-14)); Radeon VII peak 2888 MiB on the retrieval corpus (2707 before), next to Qwen4's images not measured again |
 | [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2000-2026 t/s** | | 0.36 s | fits next to Qwen4's images (2026-12-13); 9-12 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit |
 
 Both give the embeddings of the FP32 CPU servers: cosine similarity 0.999999-1.000000 (EmbeddingGemma 2), and
@@ -123,18 +123,18 @@ Profiled with the torch profiler (one request of 64 texts of ~480 tokens, 30518 
 
 | GPU time per batch | EmbeddingGemma 2 before | after | Qwen3-Embedding-4B int8 |
 |---|---|---|---|
-| GEMMs (rocBLAS) | 669 ms (31 %, 11 TFLOPS) | 498 ms with tuned solutions | 11.1 s (80 %, ~20 TFLOPS of ~27) |
+| GEMMs (rocBLAS) | 669 ms (31 %, 11 TFLOPS) | 498 ms with tuned solutions | 11.1 s (80 %, ~20 TFLOPS; 27 in theory) |
 | Attention | 1401 ms (65 %): Triton's prefill kernel, 1.2 TFLOPS | 379 ms: SDPA (FP32 GEMMs 204 ms; softmax, masks and copies 175 ms) | 2.3 s (17 %): Triton's unified attention |
 | Rest (norms, RoPE, dequantization) | 90 ms | 92 ms | 0.4 s |
 | GPU time span of the request | 2243 ms | 1065 ms | 13.9 s |
 
 **EmbeddingGemma 2: attention with GEMMs.** vLLM computes bidirectional attention with the prefill kernel of
 `triton_prefill_attention.py`, slow on gfx906 with Gemma's heads of 256: 1.2 TFLOPS, 2.4 at best with other tiles (a
-sweep of 192 tile sizes). PyTorch's SDPA (on gfx906 only its math backend: rocBLAS GEMMs in FP32 and a softmax) took a
-quarter of the time in a microbenchmark. [`agx_gfx906/encoder_attn.py`](../vllm-radeon-vii/agx_gfx906/encoder_attn.py)
+sweep of 72 tile configurations, some of which did not fit the shared memory). PyTorch's SDPA (on gfx906 only its
+math backend: rocBLAS GEMMs in FP32 and a softmax) took a quarter of the time in a microbenchmark. [`agx_gfx906/encoder_attn.py`](../vllm-radeon-vii/agx_gfx906/encoder_attn.py)
 of the image groups the texts of a step by length (padded with a key mask; at most 25 % padding), splits long texts into
-query chunks so that no call holds more than 32 M scores (64 MiB in FP16), and gives the sliding-window layers only the
-keys within the window. Against Triton's kernel and an FP32 reference
+query chunks so that no call holds more than 8 M scores (32 MiB in FP32; with 32 M the peak on the retrieval corpus
+was 4085 MiB instead of 2888, for 1 % more speed), and gives the sliding-window layers only the keys within the window. Against Triton's kernel and an FP32 reference
 ([`test_encoder_attn.py`](../vllm-radeon-vii/test_encoder_attn.py): 1 to 8192 tokens, mixed lengths, with and without
 the window), its error was the same or smaller, and it was 1.5-3.2 times faster in every case, also for 64 texts of 100
 tokens (once the grouping was cached for all layers of a step). `VLLM_GFX906_ENCODER_SDPA=0` turns it off.
@@ -144,22 +144,25 @@ another of its solutions 16-19 TFLOPS. PyTorch's TunableOp finds them, but only 
 for, while the count changes with every step. A solution chosen for one count also computes the others (up to the
 summation order: the same error as F.linear for 1-8192 tokens), and it is faster from ~2000 tokens:
 [`agx_gfx906/rocblas_tuned.py`](../vllm-radeon-vii/agx_gfx906/rocblas_tuned.py) times all ~164 solutions of each
-weight shape at its first call with at least 2048 tokens (the profiling run at the start, ~17 s in all) and keeps the
-best if it is at least 5 % faster: o_proj 0.77 -> 0.49 ms, gate_up 2.96 -> 1.81 ms, down 1.63 -> 1.05 ms for 8100
-tokens; qkv_proj was already at its best. Opt-in with `VLLM_GFX906_ROCBLAS_TUNE=1` (set in
+weight shape on random inputs of 8192 tokens at its first call with at least 2048 tokens, and keeps the best if it is at
+least 5 % faster. The choices are saved in the compile cache volume (`agx_rocblas_tuned.json`), so only the first large
+request after the first start of the image waits for them: 10.3 s instead of 1.1 s for EmbeddingGemma 2's 8 shapes.
+For 8192 tokens: o_proj 0.79 -> 0.49 ms, gate_up 3.10 -> 1.78 ms, down 1.64 -> 1.05 ms; qkv_proj was already at its best. Opt-in with `VLLM_GFX906_ROCBLAS_TUNE=1` (set in
 [`docker-compose.yml`](docker-compose.yml)): the other configurations of the image were not measured with it.
 
-| EmbeddingGemma 2, Radeon VII alone | 64 x ~480 tokens, 3 requests | `bench_http` 64 x 500 tokens | Single text | Radeon VII peak |
-|---|---|---|---|---|
-| Before | 13380-13550 t/s | 13421 t/s | 0.07 s | 2709 MiB |
-| Attention with GEMMs | 24098-24283 t/s | | | 2378-2394 MiB |
-| **And the tuned rocBLAS solutions (the image)** | **28357-28668 t/s** | **28442 t/s** | **0.04 s** | **2411 MiB** |
+| EmbeddingGemma 2, Radeon VII alone | 64 x ~480 tokens, 2-3 requests | `bench_http` 64 x 500 tokens | Single text | Radeon VII peak (benchmark) | Peak (retrieval corpus) |
+|---|---|---|---|---|---|
+| Before | 13362-13550 t/s | 13421 t/s | 0.07 s | 2709 MiB | 2707 MiB |
+| Attention with GEMMs (32 M scores per call) | 24098-24283 t/s | | | 2378-2394 MiB | |
+| And the tuned rocBLAS solutions | 28357-28817 t/s | 28442 t/s | 0.04 s | 2411 MiB | 4085 MiB |
+| **With 8 M scores per call (the image)** | **28251-28555 t/s** | **28585 t/s** | **0.04 s** | **2104 MiB** | **2888 MiB** |
 
 The embeddings are the same: cosine similarity 0.999999-1.000000 with the old path for the 10 texts of
 `embedding_compare.py` (5 to ~3000 tokens, beyond the window of 512) and 0.999998-1.000000 for texts of every length from
-1 to 200 words (in one batch and alone), without NaN. The retrieval test above gave R@1 0.368, R@5 0.719, R@10 0.803,
-MRR 0.524 (before: 0.361 / 0.719 / 0.799 / 0.520), with the chunks embedded in 66 s instead of 157 s. The peak fell, so
-it still fits next to Qwen4's images (not measured again with them).
+1 to 200 words (in one batch and alone), without NaN. In the retrieval test above, the old path gave R@1 0.351-0.361,
+R@5 0.719, R@10 0.799-0.803, MRR 0.515-0.520 (two runs), the new one 0.361-0.368 / 0.719 / 0.803 / 0.520-0.524 (four),
+with the chunks embedded in 65-67 s instead of 157 s. The texts of mixed lengths need 181 MiB more at the peak; next to
+Qwen4's images (~9 GB left for the embedding server) this was not measured again.
 
 **Qwen3-Embedding-4B: nothing found.** Its GEMMs (dequantized int8 weights) already run at ~20 TFLOPS, and TunableOp
 found only 1-5 % more. The fork's SDPA prefill for decoders (`VLLM_TORCH_SDPA_PREFILL=1`, query chunks of 256 tokens)
