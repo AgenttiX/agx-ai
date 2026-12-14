@@ -29,7 +29,10 @@ What has given the largest gains, roughly in order:
 
 - **Profiling wastes memory:** with `gpu-memory-utilization` alone, ~0.8 GiB stayed unused on the Radeon VII and
   ~1 GiB on the RTX 3070, and the 1-GPU A4000 Gemma got only 0.16 GiB of KV cache. Every single-GPU configuration
-  sets `kv-cache-memory-bytes` (e.g. 6.4 GB on the RTX 3090 for Qwen3.8-27B at 155648 tokens).
+  sets `kv-cache-memory-bytes` (e.g. 6.4 GB on the RTX 3090 for Qwen3.8-27B at 155648 tokens). Since vLLM 0.34 also
+  with tensor parallelism: on the 2x A4000, vLLM 0.34/0.35 left ~2 GiB per GPU of the profiled KV memory to other
+  layer groups and ~1.5 GiB of the GPU unused, so Qwen3.8-27B (229376 tokens) and Gemma 4 26B-A4B (262144) no longer
+  started; 4.6 GB and 3.9 GB restore them with 8 sequences (2026-12-14).
 - **vLLM still checks at startup** that `gpu-memory-utilization` x the total memory is free. Set it below what the
   desktop or the other servers leave (0.8 on the RTX 3090 with a desktop; hyperqwen `GPU_UTIL=0.85`).
 - **Two servers on the same GPUs** (rtx-a4000 LLM + embedding server): an explicit KV size for both, a small
@@ -170,7 +173,10 @@ What has given the largest gains, roughly in order:
   the context in the same memory for 26B-A4B (47104 -> 86391 tokens on the Radeon VII), and int8 instead of int4 for 31B.
 - **Triton launch parameters for Gemma 4's prompts on sm_86** (2026-12-10, `v0.35.patch`, 512-token chunks at 32k tokens of
   context, 31B): head size 512 with 8 query heads per KV head: 64 rows, tiles of 64 keys, 8 warps, 1 stage: 50 -> 26 ms per
-  layer; head size 256 with 2: 32 rows, tiles of 32, 4 warps, 1 stage: 1.02 -> 0.54 ms. +40 % pp at 36.5k.
+  layer; head size 256 with 2: 32 rows, tiles of 32, 4 warps, 1 stage: 1.02 -> 0.54 ms. +40 % pp at 36.5k. On the A4000,
+  26B-A4B with an int8 KV cache on one GPU: +53 % at 24k. The head-size-512 ones only with a 1-byte KV cache (since
+  2026-12-14): with a 16-bit one, their tiles need 192 KiB of shared memory (sm_86: 99 KiB per block), and the
+  kernel failed to launch for Gemma with TP 2 on the A4000.
 - **HIP attention kernels for gfx906** (2026-12-10, `vllm-radeon-vii/agx_gfx906/attn.hip`, int8 KV cache, head sizes 256 and
   512, one sequence): 13x as fast as Triton's in prefill (31 vs ~417 ms per 26B-A4B global layer and chunk at 32k tokens;
   `v_dot4`, the keys and values broadcast from scalar registers to 64 query rows), so that generation at 32k tokens fell by 14 %
@@ -519,9 +525,16 @@ What has given the largest gains, roughly in order:
 
 ## Tensor parallelism (2x RTX A4000)
 
-- Without working PCIe P2P (no NVLink, AMD IOMMU): `NCCL_P2P_DISABLE=1` (NCCL hung) and
-  `disable-custom-all-reduce: true` (the custom all-reduce spun forever). `iommu=pt` is the probable fix.
-  `NCCL_PROTO=LL` cost 16 % pp.
+- **PCIe P2P needs the IOMMU out of the way** (no NVLink, AMD IOMMU): before `iommu=pt`, P2P copies returned
+  corrupted data, NCCL hung (`NCCL_P2P_DISABLE=1` sent it through host memory) and the custom all-reduce spun
+  forever. With `iommu=pt` (2026-12-14): copies intact at 26 GB/s, NCCL `via P2P/CUMEM`, the same logits, prompts
+  +10-25 % and generation +1-11 % with TP 2 (a 20 MiB all-reduce 2858 -> 1126 us, a 10 KiB one 20.5 -> 18.2 us).
+  Through host memory, `NCCL_PROTO=LL` cost 16 % pp.
+- **The custom all-reduce** works with P2P (+4 % for HyperQwen, +5-11 % for Gemma 4 26B-A4B), but cannot share the
+  buffers of `expandable_segments:True` over CUDA IPC (`custom_all_reduce.cuh:166 'invalid argument'`; HyperQwen's
+  launcher turns that setting off), and costs 250-900 MiB per GPU: off on the A4000 for now.
+- vLLM 0.35 on 2 GPUs uses PyNCCL for the all-reduce: FlashInfer's is not supported for `world_size=2`, the
+  symmetric-memory one not on sm_86.
 - Split an embedding server on the same GPUs with TP too, so that the LLM gets an equal KV cache on both GPUs.
 - TP2 vLLM vs llama.cpp: pp 1.4x, 4 concurrent 8k requests 1.6x; long-context tg better only with int8 + CUSTOM.
 
@@ -757,7 +770,8 @@ What has given the largest gains, roughly in order:
 
 - `runner: pooling`, `max-model-len: 8192`, explicit `kv-cache-memory-bytes`, `max-num-seqs` 8-16. Qwen3-Embedding-4B
   retrieved as well as 8B; 0.6B is 6x faster at R@10 0.892 vs 0.922. vLLM: ~7000 t/s vs ~3200 for one llama.cpp
-  slot.
+  slot. Online FP8 (`quantization: fp8` of a BF16 checkpoint) took 4846 MiB per GPU for the 4B with TP 2 in vLLM
+  0.34/0.35 (3.5 GiB with 0.31): the layers in RAM (`offload-backend: prefetch`, above) need 1.7 GiB in BF16.
 - CPU image (`vllm/vllm-openai-cpu`): `dtype: float32` on CPUs without BF16 (Zen 2: BF16 5x, FP16 6x slower),
   `VLLM_CPU_KVCACHE_SPACE` (1 GiB is enough for bidirectional models, which keep no KV cache); do not give it GPUs.
   Threads: `VLLM_CPU_OMP_THREADS_BIND=nobind` with `OMP_NUM_THREADS` on a machine shared with other users

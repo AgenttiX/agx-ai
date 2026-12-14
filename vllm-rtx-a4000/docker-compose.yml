@@ -73,7 +73,7 @@ services:
 
   vllm-llm-hyperqwen:
     # HyperQwen (https://github.com/syv-ai/HyperQwen, see ../vllm-rtx3090-hyperqwen/README.md) for Qwen3.8-27B on
-    # both GPUs: its patched vLLM 0.31.0, re-quantized checkpoint and DFlash2 drafter. Faster than vllm-llm in all
+    # both GPUs: its patched vLLM 0.34.0, re-quantized checkpoint and DFlash2 drafter. Faster than vllm-llm in all
     # tests, e.g. PaperQA2 1.5 times as fast (README.md). Its launcher is configured with the environment below.
     # Once: docker compose run --rm hyperqwen-prepare
     # The image is HyperQwen's image of its commit 5db33c8 (2026-12-14, vLLM 0.34.0) with the vision tower on the CPU,
@@ -115,9 +115,10 @@ services:
       SPEC: dflash2
       CTX: long
       PTH_FA: "1"
-      # The KV cache per GPU: 5.2 GB, 278161 tokens, for the full context of the model (vLLM needs ~1.06 times the
-      # context) next to the embedding server (config-embedding-tp2-qwen-4b.yaml). Peak 15807 of 16376 MiB with a
-      # full-context prompt, concurrent prompts, embeddings and videos.
+      # The KV cache per GPU: 5.2 GB, 274561 tokens (HyperQwen 5db33c8), for the full context of the model (vLLM needs
+      # ~1.05 times the context) next to the embedding server (config-embedding-tp2-qwen-4b.yaml). Peak 15319 of
+      # 16376 MiB (2026-12-14; before: 15807) with a full-context prompt, concurrent prompts, embeddings, images and a
+      # video.
       KV_MEM: "5200000000"
       # 8 tokens less than the model's 262144: HyperQwen refuses a context whose 8 look-ahead positions of DFlash2
       # would go beyond the drafter's 262144 positions (since its commit 5db33c8).
@@ -139,11 +140,11 @@ services:
       QWEN38_VISION_DEVICE: cpu
       QWEN38_VISION_THREADS: "8"
       VLLM_VIDEO_LOADER_BACKEND: qwen3_vl
-      # The custom all-reduce uses peer-to-peer copies, see above. The same model name as vllm-llm. The vision limits
-      # of ../vllm-rtx3090-hyperqwen: up to 64 images per request, scaled down to 1 megapixel each, and 1 video,
-      # sampled at 2 frames per second, at most 64 frames and 12.6 megapixels over all frames (~6000 tokens); no
-      # encoder profiling, which would take minutes on the CPU. No spaces in the values: the launcher splits
-      # EXTRA_ARGS at them.
+      # The custom all-reduce works with the peer-to-peer copies, but is not used yet (README.md, TODO.md). The same
+      # model name as vllm-llm. The vision limits of ../vllm-rtx3090-hyperqwen: up to 64 images per request, scaled
+      # down to 1 megapixel each, and 1 video, sampled at 2 frames per second, at most 64 frames and 12.6 megapixels
+      # over all frames (~6000 tokens); no encoder profiling, which would take minutes on the CPU. No spaces in the
+      # values: the launcher splits EXTRA_ARGS at them.
       EXTRA_ARGS: >-
         --tensor-parallel-size 2 --disable-custom-all-reduce
         --served-model-name Qwen/Qwen3.8-27B

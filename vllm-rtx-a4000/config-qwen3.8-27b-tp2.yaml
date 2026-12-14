@@ -14,9 +14,9 @@ disable-custom-all-reduce: true
 language-model-only: true
 # vLLM needs ~1.05 times the context in the KV cache, and 262144 did not fit.
 max-model-len: 229376
-# The KV cache per GPU, set explicitly: 245928 tokens (int8; vLLM 0.35). Since vLLM 0.34, prefix caching keeps the
-# recurrent states at block boundaries in the same pool, and with gpu-memory-utilization: 0.95 alone the profiling
-# left only 2.93 GiB of it to the attention layers (~165k tokens) and ~1.5 GiB of the GPU unused. Peak 15252 of 16376
+# The KV cache per GPU, set explicitly: 245928 tokens (int8; vLLM 0.35). With gpu-memory-utilization: 0.95 alone,
+# vLLM 0.34 and 0.35 left only 2.93 of the 5.05 GiB that they profiled to the attention layers (~165k tokens), and
+# ~1.5 GiB of the GPU unused (README.md). Peak 15252 of 16376
 # MiB with a 227876-token prompt. vLLM still checks at startup that gpu-memory-utilization of the GPU memory is free.
 kv-cache-memory-bytes: 4600000000
 gpu-memory-utilization: 0.95
