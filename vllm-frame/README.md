@@ -27,6 +27,11 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 **Summary:**
 
+- 2026-12-14 ([the prompts' expert reads and the experts on the GPU](#qwen4-35b-a3b-the-prompts-expert-reads-and-the-experts-gemms-on-the-gpu-2026-12-14)):
+  Qwen4-35B-A3B's prompts read every expert from the SSD (the 5 GB cache hits 0 %; a 16k-token code context ~225
+  of 256 experts per layer and chunk, the SSD busy ~100 ms per layer, as long as the products); they now read the
+  next layer's predicted experts ahead (89 % of them, precision 95 %): 16k code context 93.2 vs 90.4-91.0 t/s. The
+  experts' GEMMs on the GPU would take ~25 ms per layer instead of the CPU's 68 ms, unaffected by the SSD's reads.
 - 2026-12-14 ([energy, heat and the RAM bandwidth](#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)):
   Qwen4-35B-A3B's decoding threads wait with `wfe` instead of `sched_yield` loops: 1-1.2 W and 8 % of the energy per
   token less, the CPU 6-7 °C cooler, the same speed. The RAM delivers ~55-60 GB/s of its 76.8 GB/s peak, the CPU
@@ -2607,10 +2612,88 @@ recurrences and the small operations between them.
 ~2-2.5 TOPS for ~3-4 W, the CPU's `kai8` tiles at ~0.5 TMAC/s for ~7 W of CPU rails, so per operation the GPU needs
 roughly a quarter of the energy. It would lower the CPU's heat during prompts (and so the ~6 % of clock it loses), but
 not the SSD's reads of the layer's uncached experts, which the products now hide (10 ms of waiting per 1152-token
-call); without reading them a layer earlier, the experts' stage would then wait for the SSD instead. It needs the
+call); without reading them a layer earlier, the experts' stage would then wait for the SSD instead. (Measured
+[below](#qwen4-35b-a3b-the-prompts-expert-reads-and-the-experts-gemms-on-the-gpu-2026-12-14): with code, the SSD is
+busy ~100 ms per layer, and the read-ahead is now on; full GPU tiles run at 3.3-3.7 TOPS.) It needs the
 expert cache in a `memfd` shared with Turnip through `/dev/udmabuf`
 ([tested](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07)), a gathered GEMM shader for the experts'
 shapes and the layer split between the devices: a larger project, in [TODO.md](TODO.md).
+
+## Qwen4-35B-A3B: the prompts' expert reads, and the experts' GEMMs on the GPU (2026-12-14)
+
+Measurements for a GPU share of the prompts' experts ([TODO.md](TODO.md)). `FRAME_QWEN4_MOE_TRACE=FILE` (new) makes
+`moe_experts_cached` write a JSON line per prompt call: the layer's distinct experts, those read from the SSD, the
+waits, the products, the time with a read in flight, the rows per expert, and how many of the experts the next layer's
+router on this layer's input had named (moe.py then passes that prediction; the op only records it, unless it reads
+ahead). Test servers at the unit's settings with the image of d365179 and the new library mounted:
+
+| Per layer of a 1152-token chunk | `prompt` test, 8192 tokens (one paragraph repeated) | `depth` test, 16k-token code context |
+|---|---|---|
+| Distinct experts (of 256) | 85-97 (154 in the first chunk) | 220-229 |
+| Read from the SSD | all after the first chunk (hit rate 0.00) | all (0.00) |
+| SSD busy (1.79 MB per expert) | 40-45 ms (~3.9 GB/s) | 95-104 ms (~4.1 GB/s) |
+| Products (CPU) | 83 ms | 92 ms |
+| Waiting for reads | 9-11 ms | 13-20 ms |
+| The experts in all | 92-95 ms, 3.7-3.8 s of an ~11 s chunk | 106-112 ms, 4.2-4.5 s of a 12-13.5 s chunk |
+| Rows per expert | median 30, mean 93, at most 1149 | median 20, mean 41, 90 % at most 99 |
+| The next layer's experts named by its router on this layer's input | 72 % (precision 80 %) | 89 % (precision 95 %) |
+
+- **The cache never hits in prompts.** A chunk uses 40 x 90-225 experts, more than the 2787 experts of 5 GB, so the
+  least recently used one is always the one needed next. The prompts also leave nothing of the decoding's working set.
+- **The `prompt` test reads 2.4 times fewer experts than real text**, as its repeated paragraph sends up to all
+  tokens of a chunk to the same experts. Its 97-100 t/s overstate prompts with fewer repeats.
+- **With code, the SSD is as busy as the products** (~100 vs ~92 ms per layer), so faster products alone would leave
+  the stage waiting for the SSD. But the SSD idles the other ~200 ms of each ~310 ms layer.
+
+**The read-ahead for prompts (now the default; `FRAME_QWEN4_PROMPT_PREFETCH=0`: off).** The next layer's router
+(BF16) on this layer's input, as for decoding; its experts are read while this layer's products and the next layer's
+attention run. Not kept on 2026-12-07, when it was measured with the `prompt` test only. Alternating server starts,
+one request each:
+
+| | Off | On |
+|---|---|---|
+| 16k-token code context | 90.4, 91.0 t/s | **93.2, 93.2 t/s** (+2.7 %) |
+| Per layer (trace) | 223 experts read, waits 12-13 ms, products 92.0 ms, 106 ms in all | 30 read, waits 0.6 ms, products 92.7 ms, 95 ms |
+| 8192-token `prompt` test | 99.8 / 98.2 t/s | 100.3 / 98.2 t/s |
+
+The CPU's stages per call (`FRAME_QWEN4_DEBUG_TIMING`, code): the gate/up GEMMs 42 ms, the down GEMMs 26 ms, the
+packing of the activations 4.3 ms, SiLU 5.5 ms; the remaining ~14 ms of the 92 gather the rows and sum the outputs.
+
+**The experts' GEMMs on the GPU** ([bench_shaders.py](vulkan_gemm/bench_shaders.py), new cases `moe_gu*` and
+`moe_down*`): the GEMM shader of the Gemma prompts takes KleidiAI's layout, the same as the expert cache's. A GEMM
+of m rows over 64 experts' weights side by side (N = 64 x 1024 or 64 x 2048, 76 / 39 MB) gives each workgroup the
+work of a grouped GEMM with m rows per expert; only X is shared by the experts and stays cached, so it is a lower
+bound. GPU timestamps, medians of 2 rounds; the control (Gemma's gate + up) took 14.47 ms as on 2026-12-10. The tile
+variants were compiled with glslang 16.2 of another image and give the same outputs:
+
+| ms per 64 experts (gate/up + down) | 8 rows | 16 | 32 | 64 | 128 | 256 |
+|---|---|---|---|---|---|---|
+| Tiles of 64 x 128 (the image's) | 4.62 + 2.37 | 4.63 + 2.39 | 4.65 + 2.46 | **4.71 + 2.56** | 9.43 + 5.18 | 18.66 + 10.22 |
+| 32 x 128 | **2.63 + 1.34** | **2.64 + 1.36** | **2.66 + 1.43** | 5.26 + 2.83 | 10.43 + 5.62 | 20.83 + 11.32 |
+| 16 x 128 | 2.34 + 1.20 | 2.34 + 1.22 | 4.56 + 2.38 | 9.01 + 4.71 | 17.93 + 9.37 | 35.77 + 19.16 |
+| 32 x 64 | 4.04 + 2.10 | 4.04 + 2.11 | 4.06 + 2.14 | 8.03 + 4.25 | 15.98 + 8.44 | 31.90 + 16.90 |
+| 64 x 128 beside 3.8-4.2 GB/s of `O_DIRECT` reads | 4.63 + 2.39 | 4.64 + 2.41 | 4.66 + 2.47 | 4.72 + 2.58 | 9.39 + 5.19 | 18.65 + 10.18 |
+
+- Full tiles run at 3.3-3.7 TOPS, ~7 times the CPU's ~0.5 TMAC/s of `kai8` tiles; a tile of 64 rows costs as much for
+  8 rows as for 64. Tiles of 16 rows are slower per row (1.8-1.9 TOPS).
+- **The SSD's reads do not slow the GPU** (unlike the CPU's products, [2026-12-08](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)).
+- With the traced rows per expert and the better of the 64- and 32-row tiles per expert: **~25.5 ms per layer**
+  for the code context (33.4 ms with 64-row tiles only, 26.6 with 32-row tiles only), 20.6 ms for the `prompt` test,
+  against 68 ms of the CPU's GEMMs.
+
+**What this means for the GPU share.** With the read-ahead, a layer's experts are mostly in the cache when it starts,
+so they can go to the GPU in one batch (two dispatches per GEMM, for the two tile sizes) instead of in batches of 16
+as reads complete. The GPU then takes ~25 ms where the CPU's GEMMs take 68. If the CPU only packs, applies the
+SiLU between the two GEMMs and sums (~24 ms), the stage would take ~50 ms instead of ~95 per layer, ~1.8 s per
+chunk: up to ~15 % faster prompts and ~70 % less CPU work in the experts. More if the SiLU and the sum also move to
+the GPU, or if the CPU computes the next layer's attention meanwhile. The GPU's own projections already take ~2.3 s
+per chunk, so it would be busy ~3.3 of ~10 s. Needed:
+
+- the expert cache in Vulkan memory: it is 5 GB, more than Turnip's 128 MiB `maxStorageBufferRange`, so the shader
+  needs a table of per-expert addresses (`VK_KHR_buffer_device_address`) or a descriptor per 128 MiB;
+- a grouped GEMM shader: per workgroup an expert, its weight address and its rows (the rows of each expert gathered
+  into one quantized buffer by the packing stage, which exists);
+- the outputs of gate/up back to the CPU for the SiLU and the requantization (or a shader for them), then down.
 
 ## Not tried
 

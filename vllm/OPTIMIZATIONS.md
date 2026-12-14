@@ -712,6 +712,13 @@ What has given the largest gains, roughly in order:
   unloaded speed with the same load, and the cores are free between requests, as the threads sleep. Keep every other
   thread of the serving processes off the real-time threads' CPUs (`taskset`), and make the runtime's single-slot
   queues wait instead of failing (the PLE offload's `put_nowait` killed the engine under load).
+- **Experts read from an SSD during prompts** (Steam Frame, Qwen4-35B-A3B, 2026-12-14): measure the reads with a
+  prompt like real ones: a repeated paragraph (`bench_http`'s `prompt` test) used ~90 of 256 experts per layer and
+  1152-token chunk, a code context ~225 (2.4 times the reads). An LRU cache of whole experts smaller than one chunk's
+  experts of all layers (5 GB: 2787 of 40 x 90-225) hits 0 % in prompts. Reading the next layer's experts ahead with
+  its router on this layer's input (89 % of them at 95 % precision with code) cut the waits per layer from 13 to
+  0.6 ms with the products barely slower (92.0 -> 92.7 ms): +2.7 % with code, +0 % with the repeated paragraph, on
+  which it had been rejected before.
 - **Embedding model in RAM** (rtx-a4000): `offload-backend: prefetch`, `offload-group-size: 1`,
   `offload-num-in-group: 1`, `offload-prefetch-step: 2` (step 1/2/3: 5895/7153/7560 t/s).
 

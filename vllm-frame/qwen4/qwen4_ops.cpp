@@ -929,10 +929,27 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
   std::vector<size_t> missing_idx;
   std::vector<std::shared_ptr<IoPool::Group>> loading;
   const std::vector<uint8_t*> slots = cache.acquire(layer, experts, missing_idx, loading);
+  // FRAME_QWEN4_MOE_TRACE=FILE: a JSON line per prompt call (the reads, waits and products of the layer, the rows per
+  // expert, and how many of its experts the previous layer's prediction named; moe.py passes the prediction of
+  // prompts then, which is only recorded, not read)
+  static FILE* trace = [] {
+    const char* e = std::getenv("FRAME_QWEN4_MOE_TRACE");
+    return e ? std::fopen(e, "a") : nullptr;
+  }();
+  const bool tracing = trace != nullptr && T > gemv_max_rows();
+  static std::unordered_map<int64_t, std::vector<int64_t>> predicted;
+  const double busy0 = tracing ? cache.counters()[5] : 0;
   // The next layer's likely experts (after this layer's reads in the I/O queue)
   if (prefetch.numel()) {
     const at::Tensor u = std::get<0>(at::_unique(prefetch.reshape({-1}).to(at::kLong)));
-    cache.prefetch(layer + 1, std::vector<int64_t>(u.data_ptr<int64_t>(), u.data_ptr<int64_t>() + u.numel()));
+    std::vector<int64_t> next(u.data_ptr<int64_t>(), u.data_ptr<int64_t>() + u.numel());
+    // with the trace, prompts read ahead only with FRAME_QWEN4_PROMPT_PREFETCH=1 (moe.py's default)
+    static const bool prompt_prefetch = [] {
+      const char* e = std::getenv("FRAME_QWEN4_PROMPT_PREFETCH");
+      return !e || std::string(e) == "1";
+    }();
+    if (!tracing || prompt_prefetch) cache.prefetch(layer + 1, next);
+    if (tracing) predicted[layer + 1] = std::move(next);
   }
   std::vector<bool> is_missing(experts.size(), false);
   for (const size_t i : missing_idx) is_missing[i] = true;
@@ -988,6 +1005,33 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
     }
     t2 = std::chrono::steady_clock::now() - waited;
     t3 = t2 + waited;
+    if (tracing) {
+      auto ms = [](auto d) { return std::chrono::duration<double>(d).count() * 1e3; };
+      const auto t4 = std::chrono::steady_clock::now();
+      int64_t pred = 0, pred_hit = 0, pred_hit_missing = 0;
+      if (auto it = predicted.find(layer); it != predicted.end()) {
+        pred = int64_t(it->second.size());
+        for (const int64_t e : it->second) {
+          if (auto j = index.find(e); j != index.end()) {
+            ++pred_hit;
+            pred_hit_missing += is_missing[size_t(j->second)];
+          }
+        }
+        predicted.erase(it);
+      }
+      fprintf(trace,
+              "{\"layer\": %lld, \"T\": %lld, \"distinct\": %zu, \"missing\": %zu, \"prep_ms\": %.3f, "
+              "\"products_ms\": %.3f, \"wait_ms\": %.3f, \"total_ms\": %.3f, \"ssd_busy_ms\": %.3f, "
+              "\"pred\": %lld, \"pred_hit\": %lld, \"pred_hit_missing\": %lld, \"t\": %.3f, \"rows\": [",
+              (long long)layer, (long long)T, experts.size(), missing.size(), ms(t1 - t0),
+              ms(t4 - t1 - waited), ms(waited), ms(t4 - t0), (cache.counters()[5] - busy0) * 1e3,
+              (long long)pred, (long long)pred_hit, (long long)pred_hit_missing,
+              ms(t0.time_since_epoch()));
+      for (size_t i = 0; i < experts.size(); ++i)
+        fprintf(trace, "%s[%lld, %zu, %d]", i ? ", " : "", (long long)experts[i], rows[i].size(), int(is_missing[i]));
+      fprintf(trace, "]}\n");
+      fflush(trace);
+    }
   }
   if (timing) {
     static double prep_s = 0, cached_s = 0, wait_s = 0, missing_s = 0, nmiss = 0;
