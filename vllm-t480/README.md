@@ -1333,6 +1333,35 @@ The full benchmark with the same image (f748331), once at each trip point. The f
   below 58 °C), so the fan reaches `full-speed` a little earlier in each load than in the 72 °C run above. This
   combination was not benchmarked separately.
 
+#### The GPU alone (2026-12-14)
+
+Why the GPU stops at 69-70 °C: a GPU-only load (FP32 matmuls of 2048 x 2048 in PyTorch for 15 min) with the vLLM
+server stopped and the CPU idle, logged once a second with `nvidia-smi` (driver 580.196.11, vBIOS 86.08.3B.00.38):
+
+| Time under load | GPU | SM clock | Reason the driver reports | CPU package (idle) | Fan |
+|---|---|---|---|---|---|
+| 0-13 s | 46 -> 69 °C | 1759-1721 MHz | `SW Power Cap` | 59 -> 73 °C | auto, 2860 -> 3960 rpm |
+| 15 s-1 min | 68-70 °C | 1720 -> 1490 MHz | `SW Thermal Slowdown` | 72 °C | `full-speed` (thinkfan), ~4930 rpm |
+| 1-6 min | 69 °C | 1490 -> 1300 MHz | `SW Thermal Slowdown` (74 % of the samples), none in the rest | 72 °C | ~4940 rpm |
+| 6-15 min | 69 °C | 1250-1300 MHz | the same | 72 °C | ~4950 rpm |
+
+- **The limit is the GPU's temperature target of 70 °C** (`GPU Target Temperature` in `nvidia-smi -q -d TEMPERATURE`),
+  set in the vBIOS: GPU Boost lowers the clock to hold the chip just below it and reports it as `SW Thermal Slowdown`.
+  It is not a limit of the silicon: the hardware slowdown is at 97 °C and the shutdown at 102 °C, and neither was
+  reached. The range of the target is `N/A` (`nvidia-smi -q -d SUPPORTED_GPU_TARGET_TEMP`), so it cannot be raised.
+  Why Lenovo chose 70 °C is not documented; the shared heat pipe and the surface temperature of the chassis are likely
+  reasons.
+- **The cooling cannot carry the GPU's own heat at full clocks, even with the CPU idle and the fan at `full-speed`**:
+  the clock settles at 1250-1300 MHz, 29 % below the 1759 MHz of the first seconds, and the matmuls slow down by as much
+  (1.05 -> 0.79 TFLOP/s). The 1911 MHz of `Max Clocks` was never reached: the power limit (not readable on this GPU)
+  stops it at ~1760 MHz while the chip is still cold.
+- **The GPU heats the idle CPU to its trip point** (72 °C within 10 s), through the shared heat pipe. With the vLLM
+  load, the GPU ran at ~1100-1450 MHz, so the CPU's heat costs the GPU only a little on top of its own.
+- The remaining lever is the GPU's efficiency: an undervolt with a clock offset
+  ([instructions](https://github.com/AgenttiX/overclocking/blob/main/t480/gpu-undervolt.md), not applied yet) would
+  give a higher clock at the same heat. Better cooling (a cleaned heatsink, new thermal paste, a cooling pad) would
+  too.
+
 ## vLLM v0.35.0 (2026-12-11)
 
 The image went from vLLM v0.34.0 to v0.35.0, still with PyTorch 2.14.0 and CUDA 12.6. The generic patch is now
