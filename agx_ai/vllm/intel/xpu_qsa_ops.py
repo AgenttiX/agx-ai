@@ -6,8 +6,11 @@ OpenCL C one (xpu_hc.py). Each QSA layer of Qwen4-35B-A3B stored its cache rows 
 _store_qsa_rows_kernel, pooled its key groups with _compress_qsa_groups_kernel, and rotated its queries and
 compressed keys with triton_mrope (after a gather of cos and sin and two copies), and each full-attention layer
 rotated q and k with triton_mrope too: ~66 Triton launches per step with MTP 2. These functions do the same with the
-same roundings (vllm-intel-qwen4.patch calls them first) and return False or None where unsupported (VLLM_XPU_QSA_OPS=0
-turns them off), so that the Triton kernels run.
+same roundings (vllm-intel-qwen4.patch calls them first) and return False or None where off or unsupported, so that
+the Triton kernels run. Off by default (VLLM_XPU_QSA_OPS=1 turns them on): with them and the fused conv1d of MTP steps
+(xpu_gdn.py), the engine died 1 of 6 times on a gather's device assertion ("index out of bounds") while decoding,
+the same as with hc.cl's hc_combine_norm (xpu_hc.py), and never with the image's Triton kernels; the gain was 0-2 %
+(vllm-l14/README.md).
 """
 
 import os
@@ -16,7 +19,7 @@ import torch
 
 from . import ocl
 
-ENABLED = os.environ.get("VLLM_XPU_QSA_OPS", "1") == "1"
+ENABLED = os.environ.get("VLLM_XPU_QSA_OPS", "0") == "1"
 _INT = {torch.int32: "int", torch.int64: "long"}
 _ELEM = {2: "ushort", 4: "uint", 8: "ulong"}
 

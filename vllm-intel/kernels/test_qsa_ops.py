@@ -77,6 +77,7 @@ def check_mrope(t: int, nq: int, nk: int, hd: int, rd: int, interleaved: bool, n
 
 def main():
     """All checks."""
+    xpu_qsa_ops.ENABLED = True  # off by default in the server
     check_store()
     check_compress(False)
     check_compress(True)

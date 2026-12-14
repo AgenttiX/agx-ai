@@ -8,9 +8,10 @@ recurrence token by token in FP32 registers, for prefill and decoding alike, wit
 gating fused, and the SSM state read from and written to vLLM's state cache in place. The causal conv1d stays
 vLLM's Triton kernel in prefill; in decoding, gdn.cl fuses its update (VLLM_XPU_OCL_GDN_FUSE_CONV=1, the
 default). With -DSPEC, it also decodes sequences with drafted tokens (MTP), writing the state after each token to
-its own slot, and fuses their conv1d update too (VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC=1, the default). Enabled
-with VLLM_XPU_OCL_GDN=1 (the default on XPU in this image); unsupported cases (such sequences in a batch with
-others, other head sizes or dtypes) fall back to the Triton path of QwenGatedDeltaNetAttention._forward_core().
+its own slot, and can fuse their conv1d update too (VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC=1; off by default, see
+xpu_qsa_ops.py). Enabled with VLLM_XPU_OCL_GDN=1 (the default on XPU in this image); unsupported cases (such
+sequences in a batch with others, other head sizes or dtypes) fall back to the Triton path of
+QwenGatedDeltaNetAttention._forward_core().
 The activations are FP16 (Qwen3.5/3.6 here) or BF16 (Qwen4, gdn.cl built with -DBF16); the state FP16 or FP32.
 """
 
@@ -32,8 +33,9 @@ WG = int(os.environ.get("VLLM_XPU_OCL_GDN_WG", "64"))
 # Fuse the conv1d update into gdn.cl when decoding: saves a kernel per layer and step (each kernel costs ~40 us of
 # GPU time on the Meteor Lake iGPU even without work, with the batched command lists of this image).
 FUSE_CONV = os.environ.get("VLLM_XPU_OCL_GDN_FUSE_CONV", "1") == "1"
-# The same for the steps with drafted tokens (MTP): the conv1d's window starts at the last accepted token.
-FUSE_CONV_SPEC = os.environ.get("VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC", "1") == "1"
+# The same for the steps with drafted tokens (MTP): the conv1d's window starts at the last accepted token. Off by
+# default: the engine died 1 of 6 times with it and qsa_ops.cl (a gather's device assertion), see xpu_qsa_ops.py.
+FUSE_CONV_SPEC = os.environ.get("VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC", "0") == "1"
 HEAD = 128
 IO_DTYPES = (torch.float16, torch.bfloat16)
 # The gated RMSNorm after the recurrence in OpenCL C (gdn_norm_gate in gdn.cl) instead of FLA's Triton kernel and its

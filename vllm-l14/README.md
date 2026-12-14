@@ -658,6 +658,8 @@ every N steps: host tasks, reads, time reading, copying and queued).
   | B: the fused projections (the image now) | 21.7, 21.6 t/s | 20.2, 19.9 t/s | 27.1, 27.0 t/s |
   | C: B + the OpenCL C `hc_combine_norm` | 22.4, 22.3 t/s | 20.8, 20.1 t/s | 27.3, 27.3 t/s |
 
+  On 2026-12-14, the CI-built image with it on ran two more full benchmarks in RAM while two busy loops loaded the
+  CPU (chat 19.6 and 19.7 t/s, ~10 % slower from the load), without a crash: 0 of 5 since the morning of 2026-12-13.
   So the crash depends on the timing (a busy, hot CPU), and its cause is still not known. The kernel is in
   [`hc.cl`](../vllm-intel/kernels/hc.cl), off by default (`VLLM_XPU_HC_COMBINE_OCL=1` turns it on); `test_hc.py`
   checks it against Triton's (within one BF16 ulp: OpenCL C's `exp` and Triton's differ in the last bit of FP32 now
@@ -673,6 +675,27 @@ every N steps: host tasks, reads, time reading, copying and queued).
   though identical to FLA's in `test_gdn.py`). So it is off by default (`VLLM_XPU_OCL_GDN_NORM=1`). PyTorch's own
   launches are cheap; the +10 % of the fused projections came from 160 Triton launches less, and the combine kernel's
   1-3 % from 80.
+- **More launches in OpenCL C: 0-2 % faster, and the same crash** (2026-12-14, in RAM, idle with thinkfan, the CI
+  image of 2026-12-13 against the same with bind mounts): Qwen4's QSA cache stores, group compression and mrope (the
+  indexer's and the full-attention layers', cos and sin read from the cache) in OpenCL C
+  ([`qsa_ops.cl`](../vllm-intel/kernels/qsa_ops.cl), bit-identical to Triton's in `test_qsa_ops.py`: Triton's mrope
+  computes in FP32 and rounds once), ~66 Triton launches less per step, and the conv1d update of MTP steps fused into
+  `gdn.cl` (`-DCONV -DSPEC`, 28 less; its outputs stay in FP32, so the draft acceptance moved from 56.9 to 57.9 %).
+  Quality (retrieval at 8k and 14k tokens, MTP 2, against B1): N 83 and 84/88, mean KLD 0.029 and 0.023, 8 and 9
+  top-token flips; B2 83/88, KLD 0.031, 9 flips: within the noise.
+
+  | In RAM, B N B N | Chat | At 6.4k: generation | Edits: generation |
+  |---|---|---|---|
+  | B: the image (first A/B) | 21.5, 21.6 t/s | 19.4, 19.5 t/s | 26.9, 26.9 t/s |
+  | N: without the compression and one store (a stride check) | 21.9, 22.1 t/s | 19.7, 21.1 t/s | 27.1, 27.3 t/s |
+  | B: the image (second A/B) | 22.0, 21.9 t/s | 19.9, 21.5 t/s | 27.4, 27.4 t/s |
+  | N: all of them | 22.1 t/s, crashed | 21.2 t/s | 27.3 t/s |
+
+  The last N died while decoding a chat answer on the same device assertion as the combine kernel ("scatter gather
+  kernel index out of bounds"): 1 crash in 6 benchmarks with these kernels (two A/B arms, two quality runs and the
+  first A/B's two), none in 10+ with the image's Triton kernels. So the race is likely not in one kernel, but in
+  Triton launches replaced by OpenCL C ones; both are off by default (`VLLM_XPU_QSA_OPS=1`,
+  `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC=1`) until its cause is found.
 - **The W4A8 GEMV is near the memory's speed**: Qwen4's shapes at 3 rows read 53-74 GB/s (the in_proj 64, the
   lm_head 73, copying 1 GiB 66.5 GB/s read + write); 1 or 4 rows per subgroup instead of 2 were slower.
 - **The SSD reads are near the device's speed for a layer's parallelism**: 1.5 MiB direct reads at 2.4 GB/s with one

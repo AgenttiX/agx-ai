@@ -1995,7 +1995,11 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   benchmarks on a busy, hot laptop, although it was exact in every call; alone, the fused projections alone, or with a
   host wait every 256 launches, no crash in one benchmark each. The same code ran 3 of 3 benchmarks without a crash on
   the idle laptop (1-3 % faster): the crash depends on timing. Run full benchmarks, also under load, after changing
-  which kernels a step launches.
+  which kernels a step launches. On 2026-12-14, other exact OpenCL C kernels in place of Triton's (Qwen4's QSA stores,
+  group compression and mrope, ~66 launches, and the conv1d of MTP steps fused into `gdn.cl`, 28) gave the same
+  gather assertion while decoding in 1 of 6 benchmarks, and the image's Triton kernels none in 10+; two busy loops on
+  the CPU did not provoke it (combine kernel, 2 benchmarks). So the race is likely not in any one kernel, but in
+  replacing Triton's launches by OpenCL C ones on the same queue; such kernels are off by default until it is found.
 - **`SYCL_CACHE_PERSISTENT=1`** (with `SYCL_CACHE_DIR` in the cache volume) saves the compilation of PyTorch's SYCL
   kernels on the first request after each start: Qwen4-35B-A3B 124.6 -> 11.6 s for 100 tokens (~1.1 GB on disk).
 - **Cooling and other programs move a thin laptop's results more than kernels do** (ThinkPad L14 Gen 5, 2026-12-13):
