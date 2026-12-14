@@ -41,7 +41,7 @@ def main() -> None:
     inj = torch.randn(HC, HC * H, generator=g) * 0.01
     dw = (dq.float().view(R, -1, 32) * ds.unsqueeze(-1)).view(R, -1).bfloat16()
     uw = (uq.float().view(HC * H, -1, 32) * us.unsqueeze(-1)).view(HC * H, R).bfloat16()
-    for t in (1152, 13):
+    for t in (1152, 1151, 13):
         x = torch.randn(t, HC * H, generator=g).bfloat16()
         t0 = time.perf_counter()
         mixed, inject = torch.ops.frame_qwen4.hc_mix(x, nw, dq, ds, uq, us, inj, HC, EPS)

@@ -6,6 +6,8 @@ bytes and so the same output.
 Run it in the image (README.md), in a directory on a disk (the experts are read with O_DIRECT, which tmpfs lacks):
 FRAME_QWEN4_EXPERT_CACHE_MB=100 python3 test_moe_prompt.py /path/to/_C_frame_qwen4.abi3.so
 The setting is read once per process, so each variant runs in a process of its own.
+With a second library (test_moe_prompt.py NEW.so OLD.so), the two libraries' default outputs are compared instead,
+for a change that rounds differently (the vectorized SiLU of 2026-12-14): their relative RMS difference.
 """
 
 import os
@@ -75,17 +77,24 @@ def main() -> None:
     if len(sys.argv) == 4:
         run(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]))
         return
+    two_libs = len(sys.argv) == 3
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as d:
         path = Path(d) / "experts.bin"
         res = {}
-        for once in ("1", "0"):
-            out = Path(d) / f"out{once}.pt"
-            env = {**os.environ, "FRAME_QWEN4_PACK_ONCE": once}
-            subprocess.run([sys.executable, __file__, sys.argv[1], str(path), str(out)], check=True, env=env)
-            res[once] = torch.load(out)
+        for v in ("1", "0"):
+            out = Path(d) / f"out{v}.pt"
+            lib = sys.argv[1 if v == "1" or not two_libs else 2]
+            env = {**os.environ, "FRAME_QWEN4_PACK_ONCE": "1" if two_libs else v}
+            subprocess.run([sys.executable, __file__, lib, str(path), str(out)], check=True, env=env)
+            res[v] = torch.load(out)
         for a, b, t in zip(res["1"], res["0"], (13, 678, 1152), strict=True):
-            assert torch.equal(a, b), f"{t} tokens: differ by up to {(a - b).abs().max().item()}"
-    print("OK: the same outputs")
+            if two_libs:
+                rel = ((a - b).norm() / b.norm()).item()
+                print(f"{t} tokens: relative RMS difference {rel:.2e}, {(a != b).float().mean().item():.1%} differ")
+                assert rel < 1e-3
+            else:
+                assert torch.equal(a, b), f"{t} tokens: differ by up to {(a - b).abs().max().item()}"
+    print("OK" if two_libs else "OK: the same outputs")
 
 
 if __name__ == "__main__":

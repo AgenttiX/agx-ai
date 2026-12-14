@@ -20,13 +20,17 @@ The int8 KV cache, the GPU prompts and MTP need the image built from this reposi
 |---|---|---|---|---|---|
 | Gemma 4 E4B QAT (int4 bit-exact from Google's Q4_0 GGUF, int4 embeddings, W4A8), MTP drafter with up to 7 tokens (fewer when it is unsure; since 2026-12-05), vision and audio towers (BF16; images, audio and video) | 49152 (0.5 GiB int8 KV cache, 55610 tokens) | 8.4-8.7 GiB (two Python processes; the GPU shares the weights; ~1.05-1.1 GiB `MemAvailable` left during a 47k-token prompt; 7.7 GiB without the towers) | 36.7 t/s (256 tokens), chat 18.3-18.4 t/s, edits 36.6-36.7 t/s, 15.3-15.4 t/s at 16k, 14.0 t/s at 32k and 12.3 t/s at 47k tokens of context (2026-12-06, up to 3 drafted tokens beyond 24k); with up to 3 drafted tokens 29.2-29.5 t/s, chat 18.3-18.6 t/s, edits 28.2-28.5 t/s, 14.2-14.3 t/s at 16k (on 2026-12-03's evening up to 31.2, 19.2, 30.4 and 16.2 t/s, and 17.6 t/s at 6.4k, 13.9 t/s at 40k) | **556-560 t/s** (2048 tokens, GPU, fast prefill, pipelined; [faster shaders](#faster-vulkan-shaders-2026-12-10) since 2026-12-10); 487-498 t/s at 16k, 413-419 t/s at 40k; an image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, a 16-frame video ~19 s | Faster than llama.cpp on the GPU ([../llama-cpp-frame](../llama-cpp-frame): chat 14.1 t/s, 133 t/s at 16k, an image 15 s), but **llama.cpp needs ~2 GiB less memory** (64k context and the vision and audio encoder in 6.4 GiB); retrieval 80-86/88 (llama.cpp 85) |
 | Gemma 4 E2B QAT (Google's int4 compressed-tensors checkpoint, int8 embeddings, int4 lm_head, W4A8), MTP drafter with up to 7 tokens (2 before 2026-12-05), vision and audio towers ([config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)) | 131072 (0.43 GiB int8 KV cache, 137696 tokens) | 8.6 GiB (~1.3 GiB `MemAvailable` left during a 129k-token prompt; int4 per-layer embeddings: 1.1-1.4 GiB less) | chat 28.1-28.2 t/s, edits 54.5 t/s, 23.5-23.9 t/s at 8k (2026-12-06; up to 3 drafted tokens beyond 8k: 22.7-23.0 t/s at 16k, 19.7 t/s at 32k; with 2 drafted tokens 26.8-27.1, 36.6-37.2 and 21.7-22.1 t/s at 16k); with 2 drafted tokens on 2026-12-02: 21.5 t/s at 6.4k, 15.3 t/s at 40k and 10.0 t/s at 129k tokens of context | 1574-1617 t/s (2048 tokens; [faster shaders](#faster-vulkan-shaders-2026-12-10) since 2026-12-10); 1285-1349 t/s at 16k; before the pipelining of 2026-12-03 711 t/s at 40k, 400 t/s for 129k; an image 5.2 s | 1.5x E4B's chat speed and 3x its prompt speed, but fewer correct retrieval answers (74-75/88) |
-| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 hyper-connections, the lm_head in int4 with the top 64 logits in int8), text only, adaptive n-gram drafts (up to 7; since 2026-12-09); the routed experts (18.4 GB) read from the SSD into a 5 GB cache (the uncached ones with a router weight below 0.05 skipped while decoding), the n-gram table (41 GB) and the embedding memory-mapped; decoding steps as whole-layer C++ ops (since 2026-12-11; the QSA layers too since 2026-12-12) ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~9.2-9.6 GiB (with the 5 GB expert cache; a steady 3.1-3.4 GiB `MemAvailable` left during the benchmark of 2026-12-13 with 16k-token prompts, 2.31 GiB in one short dip; [memory](#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13)) | 11.4 t/s, **chat 9.4 t/s**, **edits 14.0 t/s**, 8.7 / 8.6 t/s at 6.4k / 16k tokens of context (2026-12-13) | **97.4 t/s** (4096 tokens, 2026-12-13), 88.1-90.7 t/s at 6.4-16k (the int4 projections on the GPU) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07), [BF16 matrix instructions and C++ kernels](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07), [n-gram reads and hyper-connections](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07), [SSD reads, lm_head and pipelined prompts](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08), [skipped experts and n-gram drafts](#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09), [decoding steps without the compiled graph](#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11), [step costs](#qwen4-35b-a3b-n-gram-step-costs-and-the-full-benchmark-2026-12-12), [QSA, PLE and expert selection in C++](#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12), [read-ahead and OpenMP spin](#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12), [verification steps, prompts, memory](#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; ~6x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 80-83/88 at 8-16k (80/88 on 2026-12-12; 79/88 on 2026-12-06, as vLLM with the same checkpoint on a GPU) |
+| Qwen4-35B-A3B ([processreap's GPTQ int4](https://huggingface.co/processreap/Qwen4-35B-A3B-W4A16), converted exactly to W4A8; int8 hyper-connections, the lm_head in int4 with the top 64 logits in int8), text only, adaptive n-gram drafts (up to 7; since 2026-12-09); the routed experts (18.4 GB) read from the SSD into a 5 GB cache (the uncached ones with a router weight below 0.05 skipped while decoding), the n-gram table (41 GB) and the embedding memory-mapped; decoding steps as whole-layer C++ ops (since 2026-12-11; the QSA layers too since 2026-12-12) ([config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [vllm-qwen4.container](vllm-qwen4.container); since 2026-12-06) | 32768 (1 GiB BF16 KV cache, 37941 tokens) | ~9.2-9.6 GiB (with the 5 GB expert cache; a steady 3.1-3.4 GiB `MemAvailable` left during the benchmark of 2026-12-13 with 16k-token prompts, 2.31 GiB in one short dip; [memory](#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13)) | 11.4 t/s, **chat 9.4 t/s**, **edits 14.0 t/s**, 8.7 / 8.6 t/s at 6.4k / 16k tokens of context (2026-12-13) | **97.4 t/s** (4096 tokens, 2026-12-13), 88.1-90.7 t/s at 6.4-16k (the int4 projections on the GPU) | [Qwen4-35B-A3B](#qwen4-35b-a3b-2026-12-06), [faster experts and prompts](#qwen4-35b-a3b-faster-experts-and-prompts-2026-12-07), [BF16 matrix instructions and C++ kernels](#qwen4-35b-a3b-prompts-with-bf16-matrix-instructions-and-c-kernels-2026-12-07), [n-gram reads and hyper-connections](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07), [SSD reads, lm_head and pipelined prompts](#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08), [skipped experts and n-gram drafts](#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09), [decoding steps without the compiled graph](#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11), [step costs](#qwen4-35b-a3b-n-gram-step-costs-and-the-full-benchmark-2026-12-12), [QSA, PLE and expert selection in C++](#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12), [read-ahead and OpenMP spin](#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12), [verification steps, prompts, memory](#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13), [replay through verification steps](#qwen4-35b-a3b-the-replay-through-verification-steps-the-prompts-silu-and-tiles-2026-12-14): vLLM has this model only for CUDA and ROCm, this is a CPU port of this repository; ~6x as fast (generation) as llama.cpp b12977 on the CPU with the GGUF memory-mapped (generation 1.9 t/s, chat 1.0-1.4 t/s, prompts 24 t/s); retrieval 80-83/88 at 8-16k (80/88 on 2026-12-12; 79/88 on 2026-12-06, as vLLM with the same checkpoint on a GPU) |
 
 Measured with [bench_http.py](../agx_ai/benchmark/bench_http.py) (results in `../benchmark/results/agx-frame-vllm.jsonl`).
 The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with SteamVR running) when the server is up.
 
 **Summary:**
 
+- 2026-12-14 ([replay through verification steps](#qwen4-35b-a3b-the-replay-through-verification-steps-the-prompts-silu-and-tiles-2026-12-14)):
+  Qwen4-35B-A3B's verification steps measured with the replay: at the noise floor, but a higher skip weight for the
+  drafted tokens costs quality (0.1: KL 0.085 vs 0.057), so it stays off; the prompts' SiLU vectorized and 12-row
+  tiles (~+1.6 %, within the noise).
 - 2026-12-13 ([verification steps, prompts, memory](#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13)): Qwen4-35B-A3B's prompts ~8 % faster (4096 tokens 90.9 ->
   97.4 t/s, 16k 81.8 -> 88.1 t/s) with bit-identical results (each token quantized once per layer for its experts,
   the hyper-connections' gates from a table); verification steps profiled (8 tokens ~4 times one, nearly all their
@@ -2386,7 +2390,8 @@ One-token steps are unchanged.
   output comes from drafted positions. The replay cannot measure it (requests with log-probabilities get no
   drafts); skipping at 0.1 for every token cost 1.6 times the noise floor's KL divergence (0.094 vs 0.060,
   [above](#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)), which bounds it from above. Off
-  until it can be measured.
+  until it can be measured (measured on 2026-12-14 with the replay through verification steps, [below](#qwen4-35b-a3b-the-replay-through-verification-steps-the-prompts-silu-and-tiles-2026-12-14): it costs
+  quality, stays off).
 - **The SSD's reads in more parts** (`FRAME_QWEN4_READ_PARTS`, default 4; no drafts, 4 chats each, alternately):
   4 parts 101.1-103.5 ms per token (wait 304-360 us per layer), 8 parts 102.4-103.1 ms (293-343 us), 16 parts
   105.0 ms (365 us). No gain: an expert's ~500 us is its transfer at the SSD's speed, not the latency of a queue.
@@ -2465,6 +2470,52 @@ GiB, was a single sample ~1 GiB below the steady level during the chat test (the
 and 3.39 GiB); the 2.21 GiB of 2026-12-12 may be the same kind of short dip. Its cause (a transient allocation of the
 server or of another program) was not found. The 1.0-1.28 GiB of the earlier run of 2026-12-12 started from a lower
 level: 2.5 GiB at its first sample, against 4.6-5.2 GiB in the later runs.
+
+## Qwen4-35B-A3B: the replay through verification steps, the prompts' SiLU and tiles (2026-12-14)
+
+**The replay through verification steps** ([qwen4/replay.py](qwen4/replay.py) `--drafts`, with `FRAME_TRACE_DUMP` of
+[cpu_mtp.py](../agx_ai/vllm/frame/cpu_mtp.py)): requests with log-probabilities get no drafts, so in this test mode
+the n-gram proposer drafts the reference's next 7 tokens for requests with `trace_decode_token_ids`, all of them are
+accepted, and the server writes the top-20 log-probabilities of every row of each step to a file, which the replay
+reads instead of the response. So each position is computed in an 8-token step (or a shorter one at the recurrent
+states' block boundaries), as in an edit whose drafts are all accepted, and 1824 of the 2100 positions follow
+drafted tokens. The image of d365179 with the unit's settings; the reference of 2026-12-11 (no drafts):
+
+| `FRAME_QWEN4_DRAFT_SKIP_WEIGHT` | ms per token | Mean KL | Top token changed | NLL of the reference |
+|---|---|---|---|---|
+| 0.05 (as the first token, the default) | 53.6 / 54.0 | 0.0566 / 0.0569 | 5.6 / 5.6 % | 0.2026 / 0.2021 |
+| 0.07 | 54.0 | 0.0582 | 5.9 % | 0.2086 |
+| 0.1 | 47.2 / 47.7 | 0.0854 / 0.0854 | 6.7 / 6.5 % | 0.2336 / 0.2329 |
+
+(no drafts, 2026-12-13: 0.0582, 5.9 %, 0.2019). The verification steps themselves are at the noise floor, and a
+repeated run differs by less than 0.0005. **A higher skip weight for the drafted tokens stays off**: 0.1 costs as much
+as 0.1 for every token did (0.094, 7.8 %, 0.244), also at the steps' first rows (mean KL 0.077 vs 0.046-0.048), whose
+states come from the drafted ones; 0.07 already raises the NLL by 3 % and saved nothing here. The ms per token include
+writing the dump and the steps' fixed size; they are not chat speeds.
+
+**Prompts** (per expert call of a 1152-token chunk, `FRAME_QWEN4_DEBUG_TIMING`, 128 random experts in
+[qwen4/test_moe_prompt.py](qwen4/test_moe_prompt.py)'s setup):
+
+- **Kept: the SiLU of the experts vectorized** (`exp4`, a NEON exp with a polynomial of degree 6, 1-2 ulp; glibc 2.35
+  of the image has no vector `expf` for aarch64): the SiLU stage (with the packing of its output) 2.2-2.6 ms in this
+  test (6.8 ms in the server before, not measured in the same setup); 16 experts: 80.7 -> 77.9 ms per call (medians).
+  The layer's output differs from the old library's by a relative RMS of 5e-9 (1 % of the values in the last bits).
+- **Kept: tiles of 12 rows in `gemm_cols32`** (`kai8::tile<3>`, the rest in 8 and 4; `FRAME_QWEN4_TILE_ROWS=8` for
+  the old ones): gate/up 42.5-43.0 -> 41.8-41.9 ms, down 26.8-27.0 -> 26.2-26.4 ms, bit-identical (each row's sums
+  do not depend on the tile). Less than the tile benchmark's 5-8 %. Decoding is unchanged (at most 8 rows).
+- In the server (the unit's config and settings, alternately, best of 2): 4096-token prompts 100.1 / 97.3 t/s
+  (old) vs 100.2 / 101.1 t/s (new), ~+1.6 % on average, within the noise.
+- **Not kept: `hc_mix`'s prompt products in int8 with `smmla`** (the decoding steps' arithmetic: the rows quantized in
+  groups of 32, the weights' group-32 scales; blocks of 4 rows x 8 columns): ~330-440 GMAC/s, about oneDNN's BF16
+  (~325), and packing the weights and rows in pairs cost ~2 ms more per call: 29-30 vs 26-28 ms per 1152-row call in
+  [qwen4/test_hc_mix.py](qwen4/test_hc_mix.py), with 20 times the error against the BF16 reference (7.9e-3 vs
+  3.7e-4). Larger blocks do not fit the 32 NEON registers with a float32 accumulator per group; packing the weights
+  once would take ~320 MB.
+- In a chat test with the new library (6 prompts x 2, the unit's settings): 9.2 t/s (median 9.3), as before.
+
+**The memory dips** of 2026-12-12/13 (single 5-s samples ~1 GiB below the steady level): `MemAvailable` sampled every
+second through the four prompt runs and the chat test above, with the largest processes logged below 3 GiB, never went
+below 3.15 GiB (steady 3.2-3.4 GiB). Not reproduced; their cause remains unknown.
 
 ## Not tried
 

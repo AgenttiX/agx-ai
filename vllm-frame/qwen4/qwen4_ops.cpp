@@ -586,6 +586,34 @@ void compute_experts_gemv(const at::Tensor& xc, const std::vector<std::vector<in
 // scales, then 8 float row sums and 8 float biases (as ../vulkan_gemm/frame_vk.cpp).
 int64_t block_stride(int64_t K) { return 8 * (16 + 2) * (K / kGroup) + 8 * 4 * 2; }
 
+// exp(x) for 4 floats: 2^n * p(r) with x = n ln2 + r, |r| <= ln2 / 2, p the Taylor polynomial of degree 6 (relative
+// error ~1e-7, 1-2 ulp; std::expf rounds correctly). x is clamped to [-87, 88], where the result is a normal float.
+inline float32x4_t exp4(float32x4_t x) {
+  x = vminq_f32(vmaxq_f32(x, vdupq_n_f32(-87.f)), vdupq_n_f32(88.f));
+  const float32x4_t n = vrndnq_f32(vmulq_n_f32(x, 1.44269504088896341f));
+  float32x4_t r = vfmsq_f32(x, n, vdupq_n_f32(0.693145751953125f));  // ln2's leading bits, exact products
+  r = vfmsq_f32(r, n, vdupq_n_f32(1.42860682030941723e-6f));          // the rest of ln2
+  float32x4_t p = vdupq_n_f32(1.f / 720);
+  p = vfmaq_f32(vdupq_n_f32(1.f / 120), p, r);
+  p = vfmaq_f32(vdupq_n_f32(1.f / 24), p, r);
+  p = vfmaq_f32(vdupq_n_f32(1.f / 6), p, r);
+  p = vfmaq_f32(vdupq_n_f32(0.5f), p, r);
+  p = vfmaq_f32(vdupq_n_f32(1.f), p, r);
+  p = vfmaq_f32(vdupq_n_f32(1.f), p, r);
+  return vreinterpretq_f32_s32(vaddq_s32(vreinterpretq_s32_f32(p), vshlq_n_s32(vcvtq_s32_f32(n), 23)));
+}
+
+// out = SiLU(g) * u = g / (1 + exp(-g)) * u over n values, with exp4 (the prompts' experts)
+inline void silu_mul(const float* g, const float* u, float* out, int64_t n) {
+  int64_t c = 0;
+  const float32x4_t one = vdupq_n_f32(1.f);
+  for (; c + 4 <= n; c += 4) {
+    const float32x4_t x = vld1q_f32(g + c);
+    vst1q_f32(out + c, vmulq_f32(vdivq_f32(x, vaddq_f32(one, exp4(vnegq_f32(x)))), vld1q_f32(u + c)));
+  }
+  for (; c < n; ++c) out[c] = g[c] / (1.0f + std::exp(-g[c])) * u[c];
+}
+
 // Rows packed for KleidiAI's 4 x 8 GEMM layout (tiles of 4 rows), which kai8::tile reads.
 void pack_rows4(const float* x, int64_t rows, int64_t K, std::vector<uint8_t>& out) {
   const size_t mr = KAI_MM(get_mr)(), kr = KAI_MM(get_kr)(), sr = KAI_MM(get_sr)();
@@ -598,17 +626,27 @@ void pack_rows4(const float* x, int64_t rows, int64_t K, std::vector<uint8_t>& o
 // (cols: a multiple of 8)
 void gemm_cols32(const uint8_t* lhs, int64_t rows, int64_t K, const uint8_t* w, int64_t n0, float* dst, int64_t ldd,
                  int64_t cols = kGemvCols) {
+  // Tiles of 12 rows (FRAME_QWEN4_TILE_ROWS=8: of 8), the rest in tiles of 8 and 4; each row's sums are the same.
+  static const int64_t step = [] {
+    const char* e = std::getenv("FRAME_QWEN4_TILE_ROWS");
+    return e && std::atoll(e) == 8 ? 2 : 3;
+  }();
   const int64_t tiles = (rows + 3) / 4, wstride = block_stride(K), lhs_tile = 4 * K + 32;
   for (int64_t n = n0; n < n0 + cols; n += 8)
     for (int h = 0; h < 2; ++h)
-      for (int64_t t = 0; t < tiles; t += 2) {
-        const int r = int(std::min<int64_t>(8, rows - 4 * t));
+      for (int64_t t = 0; t < tiles;) {
+        const int64_t m = std::min(step, tiles - t);
+        const int r = int(std::min<int64_t>(4 * m, rows - 4 * t));
         float* d = dst + 4 * t * ldd + (n - n0) + 4 * h;
-        if (t + 1 < tiles) {
-          kai8::tile<2>(lhs + t * lhs_tile, K, w + n / 8 * wstride, h, d, ldd, r);
+        const uint8_t* l = lhs + t * lhs_tile;
+        if (m == 3) {
+          kai8::tile<3>(l, K, w + n / 8 * wstride, h, d, ldd, r);
+        } else if (m == 2) {
+          kai8::tile<2>(l, K, w + n / 8 * wstride, h, d, ldd, r);
         } else {
-          kai8::tile<1>(lhs + t * lhs_tile, K, w + n / 8 * wstride, h, d, ldd, r);
+          kai8::tile<1>(l, K, w + n / 8 * wstride, h, d, ldd, r);
         }
+        t += m;
       }
 }
 
@@ -698,11 +736,7 @@ void compute_experts_gemm(const at::Tensor& xc, const std::vector<std::vector<in
       const int64_t n = int64_t(rows[size_t(used[i])].size());
       std::vector<float> av(size_t(n * I));
       const float* hp = h[size_t(i)].data();
-      for (int64_t r = 0; r < n; ++r)
-        for (int64_t c = 0; c < I; ++c) {
-          const float g = hp[r * I2 + c];
-          av[size_t(r * I + c)] = g / (1.0f + std::exp(-g)) * hp[r * I2 + I + c];
-        }
+      for (int64_t r = 0; r < n; ++r) silu_mul(hp + r * I2, hp + r * I2 + I, av.data() + r * I, I);
       pack_rows4(av.data(), n, I, act[size_t(i)]);
       std::vector<float>().swap(h[size_t(i)]);
     }

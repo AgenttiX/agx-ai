@@ -1074,8 +1074,10 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     [details](../vllm-frame/README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13)):
     8 tokens cost ~4 times one, almost all in their experts (31-33 distinct per layer instead of 8, read from memory
     and the SSD). The experts that 3 or more tokens share with the 4-row GEMM kernel instead of a GEMV per row: ~2.5 %
-    of an 8-token step. Not on by default: a higher skip weight (0.1) for the drafted tokens only, edits +9-10 %, an
-    unmeasured loss of quality. No gain from reading an expert in 8 or 16 parts instead of 4: its ~500 us are the
+    of an 8-token step. Not on by default: a higher skip weight (0.1) for the drafted tokens only, edits +9-10 %, but
+    a replay through verification steps (2026-12-14: the drafts forced to the reference's tokens, every row's
+    log-probabilities written to a file, as vLLM returns none with drafts) showed a KL divergence 1.5 times the noise
+    floor. **Measure the quality of a draft-only change where the drafts are**, not with one-token steps. No gain from reading an expert in 8 or 16 parts instead of 4: its ~500 us are the
     transfer, not the latency.
   - **Prompts: quantize each token once, not once per expert** (2026-12-13, 4096-token prompts ~91 -> ~99 t/s,
     bit-identical): the int8 rows of a token are packed once per layer and gathered into each expert's tiles; the
@@ -1083,6 +1085,10 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     The hyper-connections' sigmoid of BF16 values from a 65536-entry table: the same values, 2.7 ms less per call.
     A profile of the kernel alone (~500 GMAC/s against ~250 in the server) showed that the overhead around it was
     the target.
+    Then (2026-12-14, ~+1.6 %): the SiLU with a NEON exp (glibc 2.35 has no vector `expf` on aarch64, so the
+    compiler calls the scalar one) and tiles of 12 rows (~2 % each per call). Not kept: int8 `smmla` for the
+    hyper-connections' products (group-32 scales need a float multiply-add per group and block, so it was no faster
+    than oneDNN's BF16 `bfmmla`, and 20 times less accurate).
   - **py-spy's Python profile misattributes small C++ ops:** the Gated DeltaNet's convolution update looked like
     3.5 % of a token, 0.7 % in a native profile (`py-spy --native`), mostly OpenMP's barrier.
   - **Prefix caching of hybrid models cuts prompts at the state blocks:** with vLLM's 'align' mode the chunks are

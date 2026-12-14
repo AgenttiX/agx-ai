@@ -48,10 +48,11 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
 3. **Prompts** (2026-12-13, [README](README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13): 4096-token prompts ~91 -> ~99 t/s with each token quantized once per
    layer for its experts and the hyper-connections' gates from a table, both bit-identical. Now per 1152-token chunk
    (~11.3-12.4 s): the experts 4.4-4.9 s (per call: gate/up 38 ms, down 22 ms, SiLU 6.8 ms with scalar `std::exp`,
-   waiting for the SSD 10 ms; `kai8::tile` alone reaches ~500 GMAC/s, 12-row tiles 5-8 % faster in a benchmark),
+   waiting for the SSD 10 ms; `kai8::tile` alone reaches ~500 GMAC/s; since 2026-12-14 the SiLU vectorized and
+   12-row tiles, ~2 % each per call, ~+1.6 % in the server),
    the GPU's projections 2.1 s (the GPU idles while the CPU works: a GPU share of the experts, below), the
-   hyper-connections ~1.6 s (their BF16 products 15 ms of 19.5 ms per call; int8 SMMLA products would halve them
-   but quantize the activations), `gdn_prefill` 1.3-1.8 s. Before (see the
+   hyper-connections ~1.6 s (their BF16 products 15 ms of 19.5 ms per call; int8 SMMLA products with the decoding
+   steps' arithmetic were no faster, 2026-12-14, and 20 times less accurate), `gdn_prefill` 1.3-1.8 s. Before (see the
    [README](README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
    per 1152-token chunk (~14 s), the experts ~5.5 s (~115 ms of products per layer at ~250 GMAC/s, KleidiAI's
    arithmetic, while ~150 experts per layer are read from the SSD, ~108 ms), the hyper-connections ~1.8 s, the Gated
@@ -94,8 +95,9 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    ([README](README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13), 2026-12-13): an
    8-token step is ~4 times one token, nearly all of it the drafted tokens' own experts (31-33 distinct per layer)
    and their SSD reads; the shared experts with the GEMM kernel saved ~2.5 %. A higher skip weight for the drafted
-   tokens (`FRAME_QWEN4_DRAFT_SKIP_WEIGHT=0.1`) made edits 9-10 % faster, but its quality cannot be measured with the
-   replay (no drafts with log-probabilities); a replay through verification steps would decide it.
+   tokens (`FRAME_QWEN4_DRAFT_SKIP_WEIGHT=0.1`) made edits 9-10 % faster, but the replay through verification steps
+   (`replay.py --drafts`, 2026-12-14) showed the quality loss (mean KL 0.085 vs 0.057, NLL 0.233 vs 0.202; 0.07:
+   0.058 and 0.209 for no measurable gain): off.
 
 ## Smaller open questions
 
