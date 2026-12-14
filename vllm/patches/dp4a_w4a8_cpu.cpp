@@ -1295,10 +1295,11 @@ int g_attn_ring_pos = 0;
 // The CPU side's work arrays (used by one call at a time: the mailbox serves the calls in order).
 struct AttnWork {
   std::vector<float> logits, part;  // part: per item, G x (2 + dim) floats (m, l, acc)
-  std::vector<int> order, tokens;
+  std::vector<int> order, tokens, cand;  // cand: the blocks of the threshold's bin of the top-k
   std::vector<long> offs;           // the selected tokens' row offsets
   std::vector<float> scores, tmp;   // scores: per item, tokens x 8 heads
   std::vector<int> hist;            // per item of the score pass, kHistBins counts of the scores' top bits
+  std::vector<int> hmax;            // per item, its highest non-empty bin (the scan of the bins starts there)
 };
 AttnWork g_attn_work;
 
@@ -1320,11 +1321,12 @@ AttnProf g_attn_prof;
 
 #if AGX_CPU_MOE_SIMD
 inline __m256 load8h(const uint16_t* p) { return _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))); }
-// 16 FP8 e4m3 bytes -> 16 floats x 2^-8: the e4m3 bits shifted into FP16's (exponent bias 7 read as 15).
+// 16 FP8 e4m3 bytes -> 16 floats x 2^-8: the e4m3 bits shifted into FP16's (exponent bias 7 read as 15). With the
+// byte in the high half of a 16-bit lane, an arithmetic shift right by 1 puts the sign at bits 15 and 14 and the rest
+// at 13..7; clearing bit 14 gives (b & 0x80) << 8 | (b & 0x7F) << 7 in 3 integer operations instead of 5.
 inline void decode16_fp8(const uint8_t* p, __m256& lo, __m256& hi) {
-  const __m256i x = _mm256_cvtepu8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
-  const __m256i h = _mm256_or_si256(_mm256_slli_epi16(_mm256_and_si256(x, _mm256_set1_epi16(0x80)), 8),
-                                    _mm256_slli_epi16(_mm256_and_si256(x, _mm256_set1_epi16(0x7F)), 7));
+  const __m256i x = _mm256_slli_epi16(_mm256_cvtepu8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))), 8);
+  const __m256i h = _mm256_and_si256(_mm256_srai_epi16(x, 1), _mm256_set1_epi16((short)0xBFFF));
   lo = _mm256_cvtph_ps(_mm256_castsi256_si128(h));
   hi = _mm256_cvtph_ps(_mm256_extracti128_si256(h, 1));
 }
@@ -1378,13 +1380,17 @@ void attn_compute(const AttnCall& a) {
   if (V > a.topk_blocks) {
     const int items = std::min(nt * 4, (V + 255) / 256);
     w.hist.assign((size_t)items * kHistBins, 0);
+    w.hmax.assign(items, 0);
     p.run(items, [&](int it) {
       const int c0 = (int)((int64_t)V * it / items), c1 = (int)((int64_t)V * (it + 1) / items);
       int* hist = w.hist.data() + (size_t)it * kHistBins;
-      auto bin = [](float x) {
+      int top = 0;
+      auto bin = [&top](float x) {
         uint32_t u;
         std::memcpy(&u, &x, 4);
-        return (int)(u >> kHistShift);
+        const int b = (int)(u >> kHistShift);
+        top = std::max(top, b);
+        return b;
       };
       for (int c = c0; c < c1; ++c) {
         const int blk = ab.ctab[c / a.cpage];
@@ -1420,33 +1426,62 @@ void attn_compute(const AttnCall& a) {
         w.logits[c] = score;
         ++hist[bin(score)];
       }
+      w.hmax[it] = top;
     });
     t1 = clk::now();
     // The top blocks: the histogram's bin of the nb-th highest score, then the nb-th highest score among that bin's
     // (nth_element) as the threshold; the blocks above it and, of those equal to it, the latest ones (recent context;
     // the GPU's radix select may pick other ones among equal scores).
-    int above = 0, tb = kHistBins - 1;
+    // (The bins above the highest score are empty: the scan starts at it, not at the top of the histograms, whose
+    // ~1000 empty bins cost ~0.1 ms with 16 items.)
+    int above = 0, tb = *std::max_element(w.hmax.begin(), w.hmax.end());
     for (; tb > 0; --tb) {
       int cnt = 0;
       for (int it = 0; it < items; ++it) cnt += w.hist[(size_t)it * kHistBins + tb];
       if (above + cnt >= nb) break;
       above += cnt;
     }
-    w.tmp.clear();
-    for (int c = 0; c < V; ++c) {
-      uint32_t u;
-      std::memcpy(&u, &w.logits[c], 4);
-      if ((int)(u >> kHistShift) == tb) w.tmp.push_back(w.logits[c]);
+    // One pass over the scores (8 at a time; nearly all are below the bin): the blocks of the bins above tb, and
+    // those of bin tb as candidates. The scores are >= 0, so their bits compare like them as signed integers.
+    w.order.clear();
+    w.cand.clear();
+    const int lo = tb << kHistShift, hi = (tb + 1) << kHistShift;  // bits >= lo: bin >= tb; >= hi: bin > tb
+    int c = 0;
+#if AGX_CPU_MOE_SIMD
+    const __m256i lo1 = _mm256_set1_epi32(lo - 1);
+    for (; c + 8 <= V; c += 8) {
+      const __m256i u = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w.logits.data() + c));
+      int mask = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(u, lo1)));
+      while (mask) {
+        const int j = c + __builtin_ctz(mask);
+        mask &= mask - 1;
+        int u1;
+        std::memcpy(&u1, &w.logits[j], 4);
+        (u1 >= hi ? w.order : w.cand).push_back(j);
+      }
     }
+#endif
+    for (; c < V; ++c) {
+      int u1;
+      std::memcpy(&u1, &w.logits[c], 4);
+      if (u1 >= lo) (u1 >= hi ? w.order : w.cand).push_back(c);
+    }
+    w.tmp.resize(w.cand.size());
+    for (size_t i = 0; i < w.cand.size(); ++i) w.tmp[i] = w.logits[w.cand[i]];
     const int need = nb - above;  // 1 <= need <= the bin's count
     std::nth_element(w.tmp.begin(), w.tmp.begin() + (need - 1), w.tmp.end(), std::greater<float>());
     const float thr = w.tmp[need - 1];
-    w.order.clear();
-    for (int c = 0; c < V; ++c) {
-      if (w.logits[c] > thr) w.order.push_back(c);
+    // The blocks above the threshold (bins above tb included, NaN not), then of those equal to it the latest ones.
+    size_t kept = 0;
+    for (const int j : w.order) {
+      if (w.logits[j] > thr) w.order[kept++] = j;
     }
-    for (int c = V - 1; c >= 0 && (int)w.order.size() < nb; --c) {
-      if (w.logits[c] == thr) w.order.push_back(c);
+    w.order.resize(kept);
+    for (const int j : w.cand) {
+      if (w.logits[j] > thr) w.order.push_back(j);
+    }
+    for (int i = (int)w.cand.size() - 1; i >= 0 && (int)w.order.size() < nb; --i) {
+      if (w.logits[w.cand[i]] == thr) w.order.push_back(w.cand[i]);
     }
     std::sort(w.order.begin(), w.order.end());  // in address order within the pages
   } else {

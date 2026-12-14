@@ -18,8 +18,18 @@ concurrency:
   cancel-in-progress: true
 jobs:
   push_to_registry:
-    name: Push Docker image to GitHub Container registry
+    name: Push Docker image to GitHub Container registry (${{ matrix.tag }})
     runs-on: ubuntu-latest
+    # One image per HyperQwen base (the Dockerfile's HYPERQWEN): v0.34 (a174374, the Dockerfile's default) for
+    # agx-z2e, and 5db33c8 for ../../vllm-rtx-a4000, which has not been tested on agx-z2e yet.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: v0.34
+            base: ""
+          - tag: 5db33c8
+            base: ghcr.io/syv-ai/hyperqwen@sha256:dce64983a0ad12edf2e4d2e5802328b0c15fffb62e6d5f439e477e44c32e7eb8
     permissions:
       artifact-metadata: write
       attestations: write
@@ -47,18 +57,20 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}/vllm-hyperqwen
-          # Not latest: ../../vllm-rtx-a4000 uses that tag, an older build (vLLM 0.33.0), until v0.34 is tested there.
-          flavor: latest=false
+          # Not latest: that tag is the last build of HyperQwen's commit ce9615c (vLLM 0.31.0), which
+          # ../../vllm-rtx-a4000 used until 2026-12-14.
+          flavor: latest=false,suffix=${{ matrix.tag != 'v0.34' && format('-{0}', matrix.tag) || '' }},onlatest=false
           tags: |
-            type=raw,value=v0.34,enable={{is_default_branch}}
+            type=raw,value=${{ matrix.tag }},enable={{is_default_branch}},suffix=
             type=ref,event=branch
             type=sha
       - name: Build and push Docker image
         id: build
         uses: docker/build-push-action@v7
         with:
-          cache-from: type=gha
-          cache-to: type=gha
+          build-args: ${{ matrix.base && format('HYPERQWEN={0}', matrix.base) || '' }}
+          cache-from: type=gha,scope=${{ matrix.tag }}
+          cache-to: type=gha,scope=${{ matrix.tag }}
           # The build context is the root of the repository, as cpu_vision.py is in agx_ai/vllm/hyperqwen.
           context: "{{defaultContext}}"
           file: vllm-rtx3090-hyperqwen/Dockerfile

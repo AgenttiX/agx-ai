@@ -73,6 +73,26 @@ def test_installed_versions(monkeypatch: pytest.MonkeyPatch) -> None:
     out = "un \tgdb\t\n"
     assert packages.installed_versions("gdb") == []
     assert not packages.is_installed("gdb")
+    # A held package is installed.
+    out = "hi \tcuda-sanitizer-13-5\t13.5.76-1\n"
+    assert packages.installed_versions("cuda-sanitizer-*") == [("cuda-sanitizer-13-5", "13.5.76-1")]
+
+
+def test_alternatives(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(packages, "installed_versions", lambda p: [(p, "1.0")] if p == "linux-tools-7.0.0-1" else [])
+    assert packages.is_installed("linux-perf|linux-tools-7.0.0-1")
+    assert not packages.is_installed("linux-perf|linux-tools-6.8.0-1")
+    assert packages.PERF_PACKAGE.startswith("linux-perf|linux-tools-")
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        command = args[0]
+        assert isinstance(command, list)
+        out = "linux-tools-7.0.0-1\n" if command[-1].startswith("linux-tools") else ""
+        return subprocess.CompletedProcess([], 0, stdout=out)
+
+    monkeypatch.setattr(packages.subprocess, "run", fake_run)
+    assert packages.install_name("linux-perf|linux-tools-7.0.0-1") == "linux-tools-7.0.0-1"
+    assert packages.install_name("linux-perf|linux-tools-6.8.0-1") == "linux-perf"
 
 
 def test_check_packages(monkeypatch: pytest.MonkeyPatch) -> None:

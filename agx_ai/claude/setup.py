@@ -5,15 +5,21 @@ Links:
 - settings.json -> claude/settings.json
 - CLAUDE.md -> agents/AGENTS.md, which imports ~/.claude/AGENTS.local.md
   (with the full path, since Claude Code resolves imports relative to the real path of a symlinked file)
-- AGENTS.local.md -> agents/local/<computer>.md, if this computer has local instructions
+- AGENTS.local.md -> agents/local/<computer>.md of the private repository (by default ../private-scripts),
+  if this computer has local instructions
 - skills -> agents/skills and agents -> agents/agents (directory junctions on Windows)
 
 Existing files are moved to e.g. settings-old.json.
 The existing skills and agents are copied to the repository first, without overwriting the files there.
 Finally, the language servers (LSP) are installed.
 Uses only the Python standard library, so it can be run with plain `python3`.
+
+Usage: python3 setup.py [LOCAL_REPO]
+where LOCAL_REPO is the name of the repository of the local instructions in the same parent directory as this
+repository, or its absolute path (default: private-scripts).
 """
 
+import argparse
 import hashlib
 import os
 from pathlib import Path
@@ -24,6 +30,7 @@ import sys
 
 REPO_DIR = Path(__file__).resolve().parent.parent.parent
 CLAUDE_DIR = Path.home() / ".claude"
+DEFAULT_LOCAL_REPO = "private-scripts"
 
 # The keys are hostnames or their SHA256 hashes.
 # The hostname of the big machine is not written in this repository, only its hash (see agx_ai/info/hostname.py).
@@ -37,12 +44,24 @@ LINKED_DIRS = ("skills", "agents")
 
 
 def local_instructions(hostname: str) -> str | None:
-    """The file name of the local instructions in agents/local/ for a computer, or None if there are none."""
+    """The file name of the local instructions in agents/local/ of the local repository for a computer.
+
+    None if there are none.
+    """
     hashed = hashlib.sha256(hostname.encode()).hexdigest()
     for host, file_name in LOCAL_INSTRUCTIONS.items():
         if host in (hostname, hashed):
             return file_name
     return None
+
+
+def local_repo_dir(name: str, repo_dir: Path = REPO_DIR) -> Path:
+    """The directory of the repository of the local instructions.
+
+    A relative name is in the same parent directory as this repository.
+    """
+    path = Path(name).expanduser()
+    return path if path.is_absolute() else repo_dir.parent / path
 
 
 def is_link(path: Path) -> bool:
@@ -96,7 +115,7 @@ def create_link(link: Path, target: Path, directory: bool = False) -> None:
     print(f"Linked {link} to {target}.")
 
 
-def configure(claude_dir: Path, repo_dir: Path, hostname: str) -> None:
+def configure(claude_dir: Path, repo_dir: Path, hostname: str, local_repo: Path) -> None:
     """Create the links in the Claude directory."""
     agents_dir = repo_dir / "agents"
     create_link(claude_dir / "settings.json", repo_dir / "claude" / "settings.json")
@@ -105,7 +124,11 @@ def configure(claude_dir: Path, repo_dir: Path, hostname: str) -> None:
     if local is None:
         print("This computer has no local instructions.")
     else:
-        create_link(claude_dir / "AGENTS.local.md", agents_dir / "local" / local)
+        local_path = local_repo / "agents" / "local" / local
+        if local_path.is_file():
+            create_link(claude_dir / "AGENTS.local.md", local_path)
+        else:
+            print(f"The local instructions {local_path} were not found. Clone the repository {local_repo} first.")
     for name in LINKED_DIRS:
         create_link(claude_dir / name, agents_dir / name, directory=True)
 
@@ -124,13 +147,25 @@ def run_optional(command: list[str]) -> None:
         print(f"Warning: the command failed with exit code {e.returncode}: {' '.join(command)}")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Configure Claude Code and install the language servers."""
+    parser = argparse.ArgumentParser(
+        description="Configure Claude Code by linking its configuration to the repositories."
+    )
+    parser.add_argument(
+        "local_repo",
+        nargs="?",
+        default=DEFAULT_LOCAL_REPO,
+        help="The repository of the local instructions (agents/local/): "
+        "its name in the same parent directory as this repository, or its absolute path "
+        f"(default: {DEFAULT_LOCAL_REPO})",
+    )
+    args = parser.parse_args(argv)
     if not CLAUDE_DIR.is_dir():
         print(f"The Claude directory {CLAUDE_DIR} does not exist. Install Claude first.")
         return 1
     try:
-        configure(CLAUDE_DIR, REPO_DIR, socket.gethostname())
+        configure(CLAUDE_DIR, REPO_DIR, socket.gethostname(), local_repo_dir(args.local_repo))
     except OSError as e:
         print(f"Error: {e}")
         if sys.platform == "win32":

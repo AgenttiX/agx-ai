@@ -5,14 +5,20 @@
 model: cyankiwi/Qwen3.8-27B-AWQ-INT4
 served-model-name: Qwen/Qwen3.8-27B
 tensor-parallel-size: 2
-# Peer-to-peer copies between the GPUs return corrupted data on this machine, so the custom all-reduce (which uses
-# them) spins forever. NCCL without P2P (NCCL_P2P_DISABLE=1 in docker-compose.yml) is used instead.
+# vLLM's custom all-reduce works since the kernel has iommu=pt (peer-to-peer copies were corrupted before, and it
+# spun forever), but it cannot share the buffers of PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True (from
+# docker-compose.yml) over CUDA IPC, and without that setting the memory is distributed differently (README.md). NCCL,
+# which uses the peer-to-peer copies now, does the all-reduce.
 disable-custom-all-reduce: true
 # Do not load the vision tower, which would take memory from the KV cache.
 language-model-only: true
-# The KV cache holds 256682 tokens (4.46 GiB per GPU, int8); vLLM needs ~1.05 times the context, and 262144 did not
-# fit.
+# vLLM needs ~1.05 times the context in the KV cache, and 262144 did not fit.
 max-model-len: 229376
+# The KV cache per GPU, set explicitly: 245928 tokens (int8; vLLM 0.35). With gpu-memory-utilization: 0.95 alone,
+# vLLM 0.34 and 0.35 left only 2.93 of the 5.05 GiB that they profiled to the attention layers (~165k tokens), and
+# ~1.5 GiB of the GPU unused (README.md). Peak 15252 of 16376
+# MiB with a 227876-token prompt. vLLM still checks at startup that gpu-memory-utilization of the GPU memory is free.
+kv-cache-memory-bytes: 4600000000
 gpu-memory-utilization: 0.95
 # PaperQA2 sends 4 concurrent requests by default (PAPERQA_CONCURRENCY in paperqa_ask.py).
 max-num-seqs: 8
