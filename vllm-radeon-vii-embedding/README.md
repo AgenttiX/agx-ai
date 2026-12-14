@@ -12,7 +12,7 @@ or Qwen4's default 1M configuration, which take the whole GPU. The CPU servers
 | Configuration | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | Single text | Notes |
 |---|---|---|---|---|---|---|---|---|
 | [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) (default) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.9 GiB peak | 3.3 GiB | **28585 t/s** (13421 t/s before the kernels of 2026-12-14) | | 0.04 s (500 tokens) | 6-7 times the CPU server (4260-4700 t/s); attention with GEMMs and tuned rocBLAS solutions ([Kernels](#kernels-2026-12-14)); Radeon VII peak 2888 MiB on the retrieval corpus (2707 before), next to Qwen4's images not measured again |
-| [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2000-2026 t/s** | | 0.36 s | fits next to Qwen4's images (2026-12-13); 9-12 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit |
+| [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2191-2199 t/s** (2000-2047 t/s before the attention tiles of 2026-12-14) | | 0.34 s | fits next to Qwen4's images (2026-12-13); 10-13 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit; Triton attention with larger tiles ([Kernels](#kernels-2026-12-14)) |
 
 Both give the embeddings of the FP32 CPU servers: cosine similarity 0.999999-1.000000 (EmbeddingGemma 2), and
 0.99965-0.99984 for the int8 Qwen3-Embedding-4B (FP16: 0.999997-0.999999) for 10 texts of 5 to ~3000 tokens in several languages and code
@@ -164,10 +164,43 @@ R@5 0.719, R@10 0.799-0.803, MRR 0.515-0.520 (two runs), the new one 0.361-0.368
 with the chunks embedded in 65-67 s instead of 157 s. The texts of mixed lengths need 181 MiB more at the peak; next to
 Qwen4's images (~9 GB left for the embedding server) this was not measured again.
 
-**Qwen3-Embedding-4B: nothing found.** Its GEMMs (dequantized int8 weights) already run at ~20 TFLOPS, and TunableOp
-found only 1-5 % more. The fork's SDPA prefill for decoders (`VLLM_TORCH_SDPA_PREFILL=1`, query chunks of 256 tokens)
-was 27 % slower (1587 vs 2189 t/s): it computes the full causal square in FP32 for 32 heads. With the image of these
-kernels, 2010 t/s as before (no FP16 projections to tune). The remaining 17 % of attention could give at most ~10 %.
+**Qwen3-Embedding-4B: the GEMMs.** Its GEMMs (dequantized int8 weights) already run at ~20 TFLOPS, and TunableOp
+found only 1-5 % more. With the image of the kernels above, 2010 t/s as before (no FP16 projections to tune).
+
+**Qwen3-Embedding-4B: the tiles of the unified attention.** Its causal attention runs in Triton's unified attention
+kernel, over the paged KV cache (texts split between prompt chunks of 8192 tokens see their first part there). On gfx906
+the fork launches it for prompt chunks with 16 rows per program, i.e. 4 query tokens of a group of 4 heads, 16 keys per
+tile, 4 warps and one stage: 1.9 TFLOPS. A sweep of 144 configurations (16-256 rows, 16-64 keys, 4 or 8 warps, 1 or 2
+stages, `waves_per_eu` 0-2) found 64 rows (16 tokens) with 16 keys and two stages best, for every batch tried; larger
+tiles and 8 warps were slower (register pressure). The patched launcher (`kernels.patch`) uses them on gfx906 for prompt
+chunks (`max_seqlen_q > 1`, the 2D kernel) with 4 query heads per KV head of 128 and an FP16 cache, i.e. not for the
+int8 KV caches of the image's other models. Same error as before against an FP32 reference for every query length
+1-200, with and without earlier context, and in mixed batches ([`test_prefill_tiles.py`](../vllm-radeon-vii/test_prefill_tiles.py),
+worst 1.6-1.7e-3 in both):
+
+| Batch (32/8 heads of 128) | 4 tokens per program | 16 tokens, two stages |
+|---|---|---|
+| 17 texts of 480 tokens | 17.0 ms (1.9 TFLOPS) | 8.3 ms (3.9 TFLOPS) |
+| 16 texts of 480 and one after 180 tokens of context | 16.0 ms | 7.9 ms |
+| 2048 tokens after 6000 | 121 ms | 54 ms (4.4 TFLOPS) |
+| 8 texts of 100 tokens | 0.58 ms | 0.37 ms |
+| 64 texts of 20 tokens | 0.44-0.50 ms | 0.40-0.41 ms |
+| 10 tokens | 0.08 ms | 0.08 ms |
+
+Attention with GEMMs, as for EmbeddingGemma 2, was slower here: 25.7 ms with SDPA (FP32) and 17.5 ms with FP16 batched
+GEMMs and an FP32 softmax for the 17 texts of 480 tokens (the full square for 32 heads, then a mask), and the fork's SDPA
+prefill for decoders (`VLLM_TORCH_SDPA_PREFILL=1`, query chunks of 256 tokens) was 27 % slower served (1587 vs
+2189 t/s).
+
+| Qwen3-Embedding-4B int8, Radeon VII alone, alternating | 64 x ~480 tokens, 3 requests | `bench_http` 64 x 500 tokens | Single text | Radeon VII peak |
+|---|---|---|---|---|
+| 4 tokens per program (before) | 2161-2191 t/s | 2030-2047 t/s | 0.36 s | 8005-8007 MiB |
+| **16 tokens per program, two stages** | **2377-2392 t/s** (+9 %) | **2191-2199 t/s** (+7.5 %) | **0.34 s** | 7796-8089 MiB |
+
+The first request after the first start compiles the new tile (2257 t/s). The embeddings are the same: cosine similarity
+0.999997-1.000000 with the old tiles for texts of every length from 1 to 200 words in one batch (25k tokens, so texts
+split between prompt chunks) and 0.999998 alone, without NaN. In the retrieval test above: R@1 0.495, R@5 0.819, R@10 0.893, MRR 0.633, exactly as with the old
+tiles, with the chunks embedded in 662 s instead of 754 s.
 
 ## Commands
 

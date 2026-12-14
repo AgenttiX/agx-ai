@@ -503,6 +503,39 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
      use_per_token_head_scales = kv_quant_mode in (
          KVQuantMode.INT8_PER_TOKEN_HEAD,
          KVQuantMode.FP8_PER_TOKEN_HEAD,
+@@ -1101,6 +1141,23 @@
+         logger.debug_once("Split-K scratch rows < query tokens; using 2D.")
+         use_3d = False
+ 
++    # agx-ai patch: on gfx906, the 2D path (prompt chunks) with 16 query tokens (64 rows) per program instead of 4,
++    # pipelined in two stages: 2.0-2.3x faster for 32/8 heads of 128 (Qwen3-Embedding-4B), and as fast for 1-20 tokens.
++    # Swept only for this head shape and an FP16 cache; 128 or 256 rows, 32-64 keys per tile and 8 warps were slower.
++    gfx906_prefill_tiles = (
++        on_gfx906()
++        and not use_3d
++        and max_seqlen_q > 1
++        and kv_quant_mode == KVQuantMode.NONE
++        and num_queries_per_kv == 4
++        and head_size == 128
++        and launch_num_warps is None
++    )
++    if gfx906_prefill_tiles:
++        BLOCK_M = 64
++        BLOCK_Q = BLOCK_M // num_queries_per_kv
++        total_num_q_blocks = q.shape[0] // BLOCK_Q + num_seqs
++
+     # The kernel signature is the same for 2D and 3D — only the launch
+     # grid + a handful of constexpr toggles differ.  Per-token-head scale
+     # caches and their strides are passed as ``None`` when the
+@@ -1139,7 +1196,7 @@
+     if launch_num_stages is not None:
+         launch_kwargs["num_stages"] = launch_num_stages
+     if on_gfx906():
+-        launch_kwargs.update(num_warps=4, num_stages=1, waves_per_eu=1)
++        launch_kwargs.update(num_warps=4, num_stages=2 if gfx906_prefill_tiles else 1, waves_per_eu=1)
+ 
+     kernel_unified_attention[grid](
+         output_ptr=out,
 diff -ruN a/v1/core/kv_cache_planning.py b/v1/core/kv_cache_planning.py
 --- a/v1/core/kv_cache_planning.py
 +++ b/v1/core/kv_cache_planning.py

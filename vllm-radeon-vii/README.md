@@ -226,6 +226,14 @@ least 2048 tokens with the fastest rocBLAS solution of their shape (opt-in: `VLL
 13421 -> 28585 t/s with the same embeddings
 ([`../vllm-radeon-vii-embedding/README.md`](../vllm-radeon-vii-embedding/README.md#kernels-2026-12-14)). The models of
 this directory are decoders and do not set the variable, so they do not use either.
+
+**Prefill tiles of the unified attention (2026-12-14).** `kernels.patch` launches Triton's unified attention for prompt
+chunks on gfx906 with 16 query tokens per program instead of 4, in two stages, when a KV head serves 4 query heads of
+128 and the KV cache is FP16: 2.0-2.3x faster attention, Qwen3-Embedding-4B 2030-2047 -> 2191-2199 t/s
+([`test_prefill_tiles.py`](test_prefill_tiles.py),
+[`../vllm-radeon-vii-embedding/README.md`](../vllm-radeon-vii-embedding/README.md#kernels-2026-12-14)). The models of
+this directory have an int8 KV cache, so they keep the old tiles.
+
 ## Gemma 4: kernels, MTP and 131072 tokens (2026-12-10)
 
 Until now, llama.cpp was better for Gemma 4 26B-A4B on this GPU: vLLM fit 47104 tokens without the MTP drafter, and its

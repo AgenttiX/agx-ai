@@ -783,7 +783,7 @@ What has given the largest gains, roughly in order:
   `hf-overrides: {"matryoshka_dimensions": [...]}`. On the Threadripper 3970X: 4300-4700 t/s, 2x llama.cpp.
 - **Embedding models on the Radeon VII** (gfx906 image of v0.33.0, `../vllm-radeon-vii-embedding`): EmbeddingGemma 2
   28585 t/s in FP16 (6x the Threadripper, cosine 1.000000 with the FP32 CPU server; 13259 t/s before the kernels below), Qwen3-Embedding-4B 1500-1800 t/s
-  in FP16 (7-9x) and 2000-2026 t/s in int8 (round-to-nearest in groups of 32, cosine 0.99965-0.99984; groups of 128:
+  in FP16 (7-9x) and 2191-2199 t/s in int8 (2000-2047 before the attention tiles below; round-to-nearest in groups of 32, cosine 0.99965-0.99984; groups of 128:
   0.99949-0.99977), which fits next to Qwen4's expert worker and vision service. Use `attention-backend: TRITON_ATTN`: the fork's gfx906 FA backend pads a batch to its longest text with an
   FP32 query (a 2.62 GiB buffer). An int8 KV cache lowered the 4B model's cosine similarity to 0.9973. Next to another
   GPU user that allocates in bursts (Qwen4's vision tower), test with new inputs every time: a repeated image comes from
@@ -800,6 +800,12 @@ What has given the largest gains, roughly in order:
   TFLOPS, another of its solutions 16-19 (`vllm-radeon-vii/agx_gfx906/rocblas_tuned.py`, `VLLM_GFX906_ROCBLAS_TUNE=1`):
   chosen by timing at one token count, used for all counts from 2048 (TunableOp keys on the exact count, which changes
   every step); EmbeddingGemma 2 +18 %. Large-K GEMMs (Qwen3-Embedding-4B, ~20 TFLOPS) gained only 1-5 % with TunableOp.
+- **Triton's unified attention on gfx906 for prompt chunks** (2026-12-14, `vllm-radeon-vii/kernels.patch`): the fork
+  launches it with 16 rows per program (4 query tokens of a group of 4 heads), 16 keys per tile and one stage: 1.9
+  TFLOPS for 32/8 heads of 128. 64 rows (16 tokens) with two stages: 3.9-4.4 TFLOPS, 2.0-2.3x faster with and without
+  earlier context, as fast for 1-20 tokens; 128-256 rows, 32-64 keys and 8 warps were slower. Qwen3-Embedding-4B +7.5-9 %.
+  Causal attention with GEMMs (SDPA math, or FP16 bmm with a mask) was 2-3x slower than the tuned kernel for these
+  heads: it computes the full square.
 
 ## Arm CPUs (frame)
 
