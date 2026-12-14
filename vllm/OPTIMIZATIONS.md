@@ -783,7 +783,7 @@ What has given the largest gains, roughly in order:
   `hf-overrides: {"matryoshka_dimensions": [...]}`. On the Threadripper 3970X: 4300-4700 t/s, 2x llama.cpp.
 - **Embedding models on the Radeon VII** (gfx906 image of v0.33.0, `../vllm-radeon-vii-embedding`): EmbeddingGemma 2
   28585 t/s in FP16 (6x the Threadripper, cosine 1.000000 with the FP32 CPU server; 13259 t/s before the kernels below), Qwen3-Embedding-4B 1500-1800 t/s
-  in FP16 (7-9x) and 2191-2199 t/s in int8 (2000-2047 before the attention tiles below; round-to-nearest in groups of 32, cosine 0.99965-0.99984; groups of 128:
+  in FP16 (7-9x) and 2312-2313 t/s in int8 (2191-2199 with the attention tiles below, 2000-2047 before them; round-to-nearest in groups of 32, cosine 0.99965-0.99984; groups of 128:
   0.99949-0.99977), which fits next to Qwen4's expert worker and vision service. Use `attention-backend: TRITON_ATTN`: the fork's gfx906 FA backend pads a batch to its longest text with an
   FP32 query (a 2.62 GiB buffer). An int8 KV cache lowered the 4B model's cosine similarity to 0.9973. Next to another
   GPU user that allocates in bursts (Qwen4's vision tower), test with new inputs every time: a repeated image comes from
@@ -806,6 +806,17 @@ What has given the largest gains, roughly in order:
   earlier context, as fast for 1-20 tokens; 128-256 rows, 32-64 keys and 8 warps were slower. Qwen3-Embedding-4B +7.5-9 %.
   Causal attention with GEMMs (SDPA math, or FP16 bmm with a mask) was 2-3x slower than the tuned kernel for these
   heads: it computes the full square.
+- **A HIP kernel for the attention of prompt chunks on gfx906** (2026-12-14, `vllm-radeon-vii/agx_gfx906/attn16.hip`):
+  the structure of the int8 prefill kernel of `attn.hip` (a lane per query row, keys broadcast from scalar registers,
+  `v_dot2_f32_f16` with FP32 sums, V rewritten in words of two keys) for an FP16 cache with heads of 128: 2.1-2.5x faster
+  than Triton's unified kernel with the tuned tiles above (~10 TFLOPS of 26.6), the same error. 8 waves per workgroup
+  over 32 keys per tile were the fastest; 4 waves were half as fast (two workgroups per CU fit in the shared memory, so
+  that more waves per workgroup meant more waves per SIMD). Qwen3-Embedding-4B +5-6 % (2312-2313 t/s).
+- **int8 activations (W8A8) on gfx906** (2026-12-14, not adopted): `v_dot4_i32_i8` runs at 26.6 TMAC/s, twice
+  `v_dot2_f32_f16` and FP16 FMA (13.3), while rocBLAS's FP16 GEMMs reach 19-21 TFLOPS. For Qwen3-Embedding-4B, int8
+  activations per token changed the embeddings far too much (cosine similarity down to 0.95: activation channels in the
+  thousands); with a scale per group of 32 activations, R@1 of the retrieval test fell by 0.013. A prototype GEMM with
+  `v_dot4` and group scales reached 22-23 TFLOPS-equivalent (its loop without tile reloads 30-32), so at most ~1.5x.
 
 ## Arm CPUs (frame)
 

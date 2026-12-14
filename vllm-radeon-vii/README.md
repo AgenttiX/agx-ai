@@ -234,6 +234,14 @@ chunks on gfx906 with 16 query tokens per program instead of 4, in two stages, w
 [`../vllm-radeon-vii-embedding/README.md`](../vllm-radeon-vii-embedding/README.md#kernels-2026-12-14)). The models of
 this directory have an int8 KV cache, so they keep the old tiles.
 
+**FP16 attention of prompt chunks in HIP (2026-12-14).** [`agx_gfx906/attn16.hip`](agx_gfx906/attn16.hip) computes the
+causal attention of prompt chunks over an FP16 cache with heads of 128 (block size 16, no window, any number of
+sequences) like the int8 prefill kernel of `attn.hip`, with `v_dot2_f32_f16`: 2.1-2.5x faster than the tuned tiles
+above, the same error against an FP32 reference ([`test_attn16.py`](test_attn16.py)), Qwen3-Embedding-4B 2175-2197 ->
+2312-2313 t/s ([`../vllm-radeon-vii-embedding/README.md`](../vllm-radeon-vii-embedding/README.md#kernels-2026-12-14)).
+`kernels.patch` calls it before the tiles; `VLLM_GFX906_ATTN16=0` turns it off. The models of this directory have an
+int8 KV cache and are not affected.
+
 ## Gemma 4: kernels, MTP and 131072 tokens (2026-12-10)
 
 Until now, llama.cpp was better for Gemma 4 26B-A4B on this GPU: vLLM fit 47104 tokens without the MTP drafter, and its

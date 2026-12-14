@@ -456,7 +456,7 @@ diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_
 diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/triton_unified_attention.py
 --- a/v1/attention/ops/triton_unified_attention.py
 +++ b/v1/attention/ops/triton_unified_attention.py
-@@ -934,6 +934,46 @@
+@@ -934,6 +934,78 @@
      if sinks is not None:
          assert sinks.shape[0] == q.shape[1], "Sinks must be num_query_heads size"
  
@@ -500,10 +500,42 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
 +        )
 +        return
 +
++    # agx-ai patch: prompt chunks over an FP16 cache with heads of 128 (Qwen3-Embedding-4B) in a HIP kernel on gfx906
++    # (vllm/agx_gfx906/attn16.hip): 2.7 times less time than this file's kernel with the gfx906 tiles below.
++    from vllm.agx_gfx906 import attn16 as agx_attn16
++
++    if on_gfx906() and agx_attn16.supported(
++        q,
++        k,
++        block_table,
++        cu_seqlens_q,
++        seqused_k,
++        max_seqlen_q,
++        kv_quant_mode != KVQuantMode.NONE,
++        causal,
++        window_size,
++        softcap,
++        alibi_slopes=alibi_slopes,
++        output_scale=output_scale,
++        qq_bias=qq_bias,
++        sinks=sinks,
++        mm_prefix_range=mm_prefix_range,
++        rswa_prefix_lens=rswa_prefix_lens,
++        rswa_window=rswa_window,
++        use_alibi_sqrt=use_alibi_sqrt,
++        q_descale=q_descale,
++        use_td=use_td,
++        chunked=chunk_lookback > -1,
++    ):
++        agx_attn16.attention(
++            q, k, v, out, cu_seqlens_q, seqused_k, max_seqlen_k, block_table, softmax_scale
++        )
++        return
++
      use_per_token_head_scales = kv_quant_mode in (
          KVQuantMode.INT8_PER_TOKEN_HEAD,
          KVQuantMode.FP8_PER_TOKEN_HEAD,
-@@ -1101,6 +1141,23 @@
+@@ -1101,6 +1173,23 @@
          logger.debug_once("Split-K scratch rows < query tokens; using 2D.")
          use_3d = False
  
@@ -527,7 +559,7 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
      # The kernel signature is the same for 2D and 3D — only the launch
      # grid + a handful of constexpr toggles differ.  Per-token-head scale
      # caches and their strides are passed as ``None`` when the
-@@ -1139,7 +1196,7 @@
+@@ -1139,7 +1228,7 @@
      if launch_num_stages is not None:
          launch_kwargs["num_stages"] = launch_num_stages
      if on_gfx906():

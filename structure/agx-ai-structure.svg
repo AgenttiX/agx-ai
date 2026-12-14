@@ -193,7 +193,7 @@
 <text x="1191" y="725" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Radeon VII (16 GB)</text>
 <text x="1191" y="743" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (177 | 1435)</tspan></text>
 <text x="1191" y="761" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">EmbeddingGemma 2<tspan font-weight="normal"> (– | 28585)</tspan></text>
-<text x="1191" y="779" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3-Embedding-4B int8<tspan font-weight="normal"> (– | 2199)</tspan></text>
+<text x="1191" y="779" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3-Embedding-4B int8<tspan font-weight="normal"> (– | 2313)</tspan></text>
 <rect x="1073.79" y="799" width="234.424" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="1079.79" y="803" width="22" height="22"/>
 <text x="1107.79" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA + ROCm + CPU</tspan></text>

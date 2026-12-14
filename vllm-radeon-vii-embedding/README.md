@@ -12,7 +12,7 @@ or Qwen4's default 1M configuration, which take the whole GPU. The CPU servers
 | Configuration | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | Single text | Notes |
 |---|---|---|---|---|---|---|---|---|
 | [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) (default) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.9 GiB peak | 3.3 GiB | **28585 t/s** (13421 t/s before the kernels of 2026-12-14) | | 0.04 s (500 tokens) | 6-7 times the CPU server (4260-4700 t/s); attention with GEMMs and tuned rocBLAS solutions ([Kernels](#kernels-2026-12-14)); Radeon VII peak 2888 MiB on the retrieval corpus (2707 before), next to Qwen4's images not measured again |
-| [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2191-2199 t/s** (2000-2047 t/s before the attention tiles of 2026-12-14) | | 0.34 s | fits next to Qwen4's images (2026-12-13); 10-13 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit; Triton attention with larger tiles ([Kernels](#kernels-2026-12-14)) |
+| [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2312-2313 t/s** (2191-2199 t/s with Triton's attention tiles, 2000-2047 t/s before them) | | 0.33 s | fits next to Qwen4's images (2026-12-13); 11-14 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit; the attention in a HIP kernel ([Kernels](#kernels-2026-12-14)) |
 
 Both give the embeddings of the FP32 CPU servers: cosine similarity 0.999999-1.000000 (EmbeddingGemma 2), and
 0.99965-0.99984 for the int8 Qwen3-Embedding-4B (FP16: 0.999997-0.999999) for 10 texts of 5 to ~3000 tokens in several languages and code
@@ -201,6 +201,54 @@ The first request after the first start compiles the new tile (2257 t/s). The em
 0.999997-1.000000 with the old tiles for texts of every length from 1 to 200 words in one batch (25k tokens, so texts
 split between prompt chunks) and 0.999998 alone, without NaN. In the retrieval test above: R@1 0.495, R@5 0.819, R@10 0.893, MRR 0.633, exactly as with the old
 tiles, with the chunks embedded in 662 s instead of 754 s.
+
+**Qwen3-Embedding-4B: a HIP kernel for the attention.** [`agx_gfx906/attn16.hip`](../vllm-radeon-vii/agx_gfx906/attn16.hip)
+of the image computes the causal attention of prompt chunks over the FP16 cache with the structure of the int8 prefill
+kernel of [`attn.hip`](../vllm-radeon-vii/agx_gfx906/attn.hip): a wave holds 64 query rows (16 tokens of the 4 query
+heads of a KV head), one per lane, the keys come from the cache into scalar registers, Q K^T and P V run on
+`v_dot2_f32_f16` (FP32 sums; P rounded to FP16 as in Triton's kernel), and a small kernel first writes the values of the
+step's blocks in words of two keys. Any number of sequences per launch (query blocks found from `cu_seqlens_q`, as in
+Triton's kernel). 8 waves per workgroup over tiles of 32 keys were the fastest: 4 waves (64 or 128 keys) took 5.2 ms for
+the 17 texts of 480 tokens, 16 waves 3.5-4.9 ms, 8 waves with 64 keys 3.2 ms (the shared memory allows two workgroups
+per CU). `kernels.patch` calls it from `unified_attention()` for prompt chunks (`max_seqlen_q > 1`) with heads of 128,
+an FP16 cache, a block size of 16 and no window, before the tiles above; `VLLM_GFX906_ATTN16=0` turns it off. Same error
+as Triton's kernel against an FP32 reference ([`test_attn16.py`](../vllm-radeon-vii/test_attn16.py): 420 batches, worst
+1.7e-3 in both), in the cache layout of the Triton backend (K and V side by side):
+
+| Batch (32/8 heads of 128) | Triton, gfx906 tiles | HIP kernel |
+|---|---|---|
+| 17 texts of 480 tokens | 8.4 ms | 3.3 ms (2.5x; 10 TFLOPS) |
+| 16 texts of 480 and one after 180 tokens of context | 7.9 ms | 3.2 ms |
+| 2048 tokens after 6000 | 54 ms | 25 ms (2.1x) |
+| 8 texts of 100 tokens | 0.33 ms | 0.19 ms |
+| 64 texts of 20 tokens | 0.41 ms | 0.28 ms |
+| 10 tokens | 0.105 ms | 0.027 ms |
+
+| Qwen3-Embedding-4B int8, Radeon VII alone, same image, alternating | 64 x ~480 tokens, 3 requests | `bench_http` 64 x 500 tokens | Single text | Radeon VII peak |
+|---|---|---|---|---|
+| Triton, gfx906 tiles (`VLLM_GFX906_ATTN16=0`) | 2349-2390 t/s | 2175-2197 t/s | 0.35 s | 8091-8094 MiB |
+| **HIP kernel** | **2470-2505 t/s** (+5 %) | **2312-2313 t/s** (+6 %) | **0.33 s** | 8067 MiB |
+
+The embeddings are the same: cosine similarity 0.999995-1.000000 with the tiles for the texts of 1 to 200 words in one
+batch and 0.999998 alone, without NaN. In the retrieval test: R@1 0.492, R@5 0.819, R@10 0.893, MRR 0.631 (with the
+tiles: 0.495 / 0.819 / 0.893 / 0.633, one question of the 299 at R@1, as between int8 and FP16), with the chunks
+embedded in 614 s instead of 662 s.
+
+**Not adopted: int8 activations (W8A8).** gfx906 multiplies int8 values with `v_dot4_i32_i8` at 26.6 TMAC/s, twice
+`v_dot2_f32_f16` (13.3 TMAC/s, measured), and the GEMMs are ~80 % of the GPU time. With the activations rounded to int8
+per token (simulated in the served model), the embeddings changed far too much: cosine similarity down to 0.950 (mean
+0.978) with all projections, 0.990 with only qkv_proj, 0.968 with only down_proj, 0.9994 with only o_proj; the model
+has activation channels in the thousands. With a scale per token and group of 32 activations: 0.9990-0.9993 (mean
+0.99974; the int8 weights themselves cost 0.99965 against FP32), and in the retrieval test R@1 0.482, R@5 0.823, R@10
+0.890, MRR 0.626 against 0.495 / 0.819 / 0.893 / 0.633 (4 of the 299 questions fewer at R@1). The prototype GEMMs with
+`v_dot4` (scales per group of 32 for both the weights and the activations, in the weights' GPTQ layout) reached 22-23
+TFLOPS-equivalent against rocBLAS's 19-21 (the dequantization and `torch.matmul` of the image): 77.7 instead of 81.2 ms
+for the four projections of a layer with 8192 tokens. Without reloading the tiles (no global loads, shared-memory stores
+or barriers), the same loop reached 30 TFLOPS-equivalent, and its bare `v_dot4` loop 32 (60 % of the peak), so even a
+perfectly pipelined kernel would have been at most ~1.5 times faster for a measurable loss of retrieval. Other layouts
+(the activations broadcast from scalar registers; 8 x 8, 8 x 4 and 4 x 8 outputs per thread; two groups per stage) were
+as fast or slower. FP16 GEMMs are at rocBLAS's ceiling: 19-21 TFLOPS for every projection in the layout of the image,
+and none of its 204 solutions was more than 3 % faster.
 
 ## Commands
 

@@ -12,7 +12,8 @@
 # - the sort-free top-k sampler skipped for an empty batch (Gemma 4's MTP crashed the engine),
 # and with kernels.patch: the kernels of agx_gfx906 for attention over the int8 KV cache and for linear layers with a few
 # tokens, bidirectional attention of embedding models with GEMMs, FP16 GEMMs of many tokens with tuned rocBLAS solutions
-# (opt-in), larger tiles of the Triton attention for prompt chunks (FP16 cache, heads of 128), less VRAM (the KV cache
+# (opt-in), attention of prompt chunks over an FP16 cache with heads of 128 (Qwen3-Embedding-4B) in HIP, larger tiles
+# of the Triton attention for the other prompt chunks over an FP16 cache, less VRAM (the KV cache
 # of Gemma 4's full-attention layers, RoPE tables, the embedding in RAM), and Gemma 4's MTP drafter in int4 with a
 # reduced vocabulary.
 # The fork itself now has the earlier fixes for the quantized embedding of the Qwen3.5/3.8 MTP module, the Triton
@@ -63,7 +64,7 @@ COPY kernels.patch /tmp/kernels.patch
 RUN patch -p1 -d /opt/vllm-venv/lib/python3.12/site-packages/vllm < /tmp/kernels.patch \
     && rm /tmp/kernels.patch \
     && cd /opt/vllm-venv/lib/python3.12/site-packages/vllm/agx_gfx906 \
-    && for k in attn gemv; do \
+    && for k in attn attn16 gemv; do \
         hipcc -O3 --offload-arch=gfx906 -std=c++17 -fPIC -shared -ffast-math -fhonor-infinities \
             -o libagx_$k.so $k.hip || exit 1; \
     done \
