@@ -217,7 +217,7 @@ diff -ruN a/model_executor/layers/rotary_embedding/__init__.py b/model_executor/
 diff -ruN a/model_executor/layers/utils.py b/model_executor/layers/utils.py
 --- a/model_executor/layers/utils.py
 +++ b/model_executor/layers/utils.py
-@@ -763,7 +763,12 @@
+@@ -763,7 +763,17 @@
      k = weight.shape[1]
  
      if on_gfx906() and bias is None:
@@ -226,6 +226,11 @@ diff -ruN a/model_executor/layers/utils.py b/model_executor/layers/utils.py
 +        from vllm.agx_gfx906.gemv import fp16_linear
 +
 +        out = fp16_linear(x, weight)
++        if out is None:
++            # agx-ai patch: many tokens with the fastest rocBLAS solution of the shape (VLLM_GFX906_ROCBLAS_TUNE=1)
++            from vllm.agx_gfx906 import rocblas_tuned
++
++            out = rocblas_tuned.linear(x, weight)
 +        if out is None:
 +            out = _gfx906_skinny8(x, weight)
          if out is not None:
@@ -425,6 +430,29 @@ diff -ruN a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_
  
      def fused_output_quant_supported(self, quant_key: QuantKey):
          return quant_key == kFp8StaticTensorSym
+@@ -945,6 +987,22 @@
+         seq_lens = attn_metadata.seq_lens
+         max_query_len = attn_metadata.max_query_len
+ 
++        # agx-ai patch: on gfx906, with GEMMs (agx_gfx906/encoder_attn.py): EmbeddingGemma 2's attention took 1.5-3.2
++        # times less time than with Triton's kernel.
++        from vllm.agx_gfx906 import encoder_attn
++
++        if encoder_attn.supported(query, self.sinks):
++            encoder_attn.forward(
++                query,
++                key,
++                value,
++                output,
++                attn_metadata.query_start_loc_cpu,
++                self.sliding_window,
++                self.scale,
++            )
++            return output
++
+         # Call flash attention directly on Q, K, V tensors
+         context_attention_fwd(
+             q=query,
 diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/triton_unified_attention.py
 --- a/v1/attention/ops/triton_unified_attention.py
 +++ b/v1/attention/ops/triton_unified_attention.py

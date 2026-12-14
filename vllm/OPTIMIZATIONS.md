@@ -782,12 +782,23 @@ What has given the largest gains, roughly in order:
   the fix or the `EncoderOnlyAttention` wrapper. Matryoshka `dimensions` need
   `hf-overrides: {"matryoshka_dimensions": [...]}`. On the Threadripper 3970X: 4300-4700 t/s, 2x llama.cpp.
 - **Embedding models on the Radeon VII** (gfx906 image of v0.33.0, `../vllm-radeon-vii-embedding`): EmbeddingGemma 2
-  13259 t/s in FP16 (3x the Threadripper, cosine 1.000000 with the FP32 CPU server), Qwen3-Embedding-4B 1500-1800 t/s
+  28442 t/s in FP16 (6x the Threadripper, cosine 1.000000 with the FP32 CPU server; 13259 t/s before the kernels below), Qwen3-Embedding-4B 1500-1800 t/s
   in FP16 (7-9x) and 2000-2026 t/s in int8 (round-to-nearest in groups of 32, cosine 0.99965-0.99984; groups of 128:
   0.99949-0.99977), which fits next to Qwen4's expert worker and vision service. Use `attention-backend: TRITON_ATTN`: the fork's gfx906 FA backend pads a batch to its longest text with an
   FP32 query (a 2.62 GiB buffer). An int8 KV cache lowered the 4B model's cosine similarity to 0.9973. Next to another
   GPU user that allocates in bursts (Qwen4's vision tower), test with new inputs every time: a repeated image comes from
   the encoder cache and never allocates, and a refused allocation does not show in a VRAM log.
+- **Bidirectional attention on gfx906 with GEMMs** (2026-12-14, `vllm-radeon-vii/agx_gfx906/encoder_attn.py`):
+  Triton's prefill kernel for `ENCODER_ONLY` layers reached 1.2 TFLOPS with heads of 256 (65 % of EmbeddingGemma 2's
+  GPU time; 2.4 TFLOPS with the best of 192 tile sizes). PyTorch's SDPA (math backend: FP32 rocBLAS GEMMs and a
+  softmax) on texts grouped by length, with query chunks under a score budget and only the keys within a sliding
+  window, was 1.5-3.2x faster at the same error: 13421 -> 24200 t/s. Cache the grouping per step: rebuilding it in each
+  layer made 64 short texts slower than Triton. For causal prefill with a KV cache (Qwen3-Embedding-4B), the fork's
+  per-sequence `VLLM_TORCH_SDPA_PREFILL` was 27 % slower.
+- **rocBLAS's default solution for skinny-K FP16 GEMMs on gfx906** (K = 512-2048, thousands of tokens) reached 11
+  TFLOPS, another of its solutions 16-19 (`vllm-radeon-vii/agx_gfx906/rocblas_tuned.py`, `VLLM_GFX906_ROCBLAS_TUNE=1`):
+  chosen by timing at one token count, used for all counts from 2048 (TunableOp keys on the exact count, which changes
+  every step); EmbeddingGemma 2 +18 %. Large-K GEMMs (Qwen3-Embedding-4B, ~20 TFLOPS) gained only 1-5 % with TunableOp.
 
 ## Arm CPUs (frame)
 

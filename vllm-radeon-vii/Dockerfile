@@ -11,7 +11,8 @@
 #   overflowed (NaN embeddings of the int8 Qwen3-Embedding-4B for short texts) or lost precision,
 # - the sort-free top-k sampler skipped for an empty batch (Gemma 4's MTP crashed the engine),
 # and with kernels.patch: the kernels of agx_gfx906 for attention over the int8 KV cache and for linear layers with a few
-# tokens, less VRAM (the KV cache of Gemma 4's full-attention layers, RoPE tables, the embedding in RAM), and Gemma 4's
+# tokens, bidirectional attention of embedding models with GEMMs, FP16 GEMMs of many tokens with tuned rocBLAS solutions
+# (opt-in), less VRAM (the KV cache of Gemma 4's full-attention layers, RoPE tables, the embedding in RAM), and Gemma 4's
 # MTP drafter in int4 with a reduced vocabulary.
 # The fork itself now has the earlier fixes for the quantized embedding of the Qwen3.5/3.8 MTP module, the Triton
 # attention backend (CommonAttentionMetadata._seq_lens_cpu) and the video loader of transformers 5.19.

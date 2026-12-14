@@ -140,7 +140,8 @@ def machines() -> list[Machine]:
                 # kernels of 2026-12-09.
                 # Embedding models on the Radeon VII: vllm-radeon-vii-embedding/README.md (vLLM v0.33.0, 2026-12-13),
                 # texts of 500 tokens (no generation: an en dash); Qwen3-Embedding-4B with its int8 weights in groups
-                # of 32 (2000-2026 t/s; it retrieves as well as FP16, 2026-12-14)
+                # of 32 (2000-2026 t/s; it retrieves as well as FP16, 2026-12-14); EmbeddingGemma 2 with the attention
+                # with GEMMs and the tuned rocBLAS solutions of 2026-12-14
                 [
                     (vllm, "Qwen4-35B-A3B", "275", "7702"),
                     (vllm, "Qwen3.8-Flash-Next", "74", "2262"),
@@ -149,7 +150,7 @@ def machines() -> list[Machine]:
                     (vllm, "Gemma 4 31B QAT", "114", "1403"),
                     pub("Radeon VII (16 GB)"),
                     (vllm, gemma_moe, "177", "1435"),
-                    (vllm, "EmbeddingGemma 2", "–", "13259"),
+                    (vllm, "EmbeddingGemma 2", "–", "28442"),
                     (vllm, "Qwen3-Embedding-4B int8", "–", "2026")
                 ],
                 ["kubuntu.svg"],
