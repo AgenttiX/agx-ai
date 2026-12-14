@@ -2488,8 +2488,8 @@ drafted tokens. The image of d365179 with the unit's settings; the reference of 
 | 0.1 | 47.2 / 47.7 | 0.0854 / 0.0854 | 6.7 / 6.5 % | 0.2336 / 0.2329 |
 
 (no drafts, 2026-12-13: 0.0582, 5.9 %, 0.2019). The verification steps themselves are at the noise floor, and a
-repeated run differs by less than 0.0005. **A higher skip weight for the drafted tokens stays off**: 0.1 costs as much
-as 0.1 for every token did (0.094, 7.8 %, 0.244), also at the steps' first rows (mean KL 0.077 vs 0.046-0.048), whose
+repeated run differs by less than 0.0005. **A higher skip weight for the drafted tokens stays off**: 0.1 costs nearly as
+much as 0.1 for every token did (0.094, 7.8 %, 0.244), also at the steps' first rows (mean KL 0.077 vs 0.046-0.048), whose
 states come from the drafted ones; 0.07 already raises the NLL by 3 % and saved nothing here. The ms per token include
 writing the dump and the steps' fixed size; they are not chat speeds.
 
@@ -2504,7 +2504,7 @@ writing the dump and the steps' fixed size; they are not chat speeds.
   the old ones): gate/up 42.5-43.0 -> 41.8-41.9 ms, down 26.8-27.0 -> 26.2-26.4 ms, bit-identical (each row's sums
   do not depend on the tile). Less than the tile benchmark's 5-8 %. Decoding is unchanged (at most 8 rows).
 - In the server (the unit's config and settings, alternately, best of 2): 4096-token prompts 100.1 / 97.3 t/s
-  (old) vs 100.2 / 101.1 t/s (new), ~+1.6 % on average, within the noise.
+  (old) vs 100.2 / 101.1 t/s (new); the mean of all four runs per side 97.9 vs 99.4 t/s, +1.6 %, within the noise.
 - **Not kept: `hc_mix`'s prompt products in int8 with `smmla`** (the decoding steps' arithmetic: the rows quantized in
   groups of 32, the weights' group-32 scales; blocks of 4 rows x 8 columns): ~330-440 GMAC/s, about oneDNN's BF16
   (~325), and packing the weights and rows in pairs cost ~2 ms more per call: 29-30 vs 26-28 ms per 1152-row call in
@@ -2512,6 +2512,10 @@ writing the dump and the steps' fixed size; they are not chat speeds.
   3.7e-4). Larger blocks do not fit the 32 NEON registers with a float32 accumulator per group; packing the weights
   once would take ~320 MB.
 - In a chat test with the new library (6 prompts x 2, the unit's settings): 9.2 t/s (median 9.3), as before.
+- With the new library and the committed `cpu_mtp.py` mounted (no trace mode): edits 14.0 t/s (13.8-14.2, 85.8 %
+  accepted, prompt 95.7 t/s), as on 2026-12-13; the retrieval test at 8k 39/44 correct, as the reference of
+  2026-12-12 (whole-layer decoding ops), answers identical 40/44, mean KL divergence 0.039 with 4 flipped top tokens
+  over 291 positions (the prompts' changes of 2026-12-13 and these in it).
 
 **The memory dips** of 2026-12-12/13 (single 5-s samples ~1 GiB below the steady level): `MemAvailable` sampled every
 second through the four prompt runs and the chat test above, with the largest processes logged below 3 GiB, never went
