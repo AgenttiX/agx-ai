@@ -85,6 +85,19 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    copying 16 GB/s; the UFS controller is not DMA-coherent; reads split into 16 parts per expert slow them less than
    whole experts, not tried in the server). Greedy outputs without drafts are identical from run to run since the
    whole-layer ops (the compiled graph summed the experts in the order their reads completed).
+   **Energy and bandwidth** (2026-12-14, [README](README.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)):
+   the threads now wait with `wfe` (8 % less energy per token, 6-7 °C cooler, the same speed). A step reads ~2 GB at
+   ~20 GB/s on average; the CPU cluster can read 42-43 GB/s, the GPU 55, both together ~56-62. More than the CPU's
+   share needs the GPU, whose hand-offs (~0.1-0.5 ms) and idle clock rule out a per-layer split; the lm_head on GPU +
+   CPU would gain at most ~3 ms per token, and only with the GPU's clock held up (`gpu_power.sh`, root).
+   **Root-only, to try:** a higher fan cap than Valve's 55 (`fan_max_speed` of
+   `/usr/share/deckard-fan-control/deckard-config.yaml`; prompts lose ~6 % of their clocks at 95 °C), and lower
+   maximum clocks of the A720s while decoding (memory-bound) for less energy per token.
+6. **A GPU share of the prompts' experts** (2026-12-14, the energy above): the GPU's int8 GEMMs need roughly a quarter of
+   the CPU's energy per operation, so they would cool the CPU (~6 % of its clock during prompts), but the speed stays
+   bound by the SSD's reads of the uncached experts unless those come a layer earlier. Needs the expert cache in a
+   `memfd` shared through `/dev/udmabuf`, a gathered GEMM shader for the experts' shapes, and the layer split between
+   the devices. First measure the reads per layer with the 5 GB cache and a batched expert GEMM with `bench_shaders.py`.
 5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured again on 2026-12-12:
    chat +2-4 %, code context +7 %, measured with skip 0.15 and a 4.3 GB cache by mistake; edits 13.5 t/s at the
    unit's settings;

@@ -80,6 +80,42 @@ std::vector<int> io_cpus() {
   return free;
 }
 
+// How a decoding thread waits for another core (a barrier, an awaited SSD read): FRAME_QWEN4_SPINS `isb` spins
+// (default 2000, ~20-25 us), then `wfe`, which stops the core until the watched cache line is written (the exclusive
+// monitor's event) or the kernel's 100-us event stream. Waiting on 5 cores (the whole device, 3.2 W idle; 2026-12-14):
+// `isb` 5.6 W, `wfe` 3.5 W, `sched_yield` in a loop 11.2 W; a wake-up 0.34, 0.55 and 0.77 us. FRAME_QWEN4_WAIT=yield:
+// the old wait (`sched_yield` after 20000 spins, ~0.2-0.25 ms), for comparisons.
+const bool kWaitYield = [] {
+  const char* e = std::getenv("FRAME_QWEN4_WAIT");
+  return e && std::string(e) == "yield";
+}();
+const int64_t kWaitSpins = [] {
+  const char* e = std::getenv("FRAME_QWEN4_SPINS");
+  return e ? std::atoll(e) : kWaitYield ? 20000 : 2000;
+}();
+
+// Returns once `done(a)` holds for the value of `a` (an 8-byte atomic).
+template <typename T, typename F>
+inline void wait_until(const std::atomic<T>& a, const F& done) {
+  static_assert(sizeof(T) == 8, "ldaxr of 8 bytes");
+  for (int64_t i = 0; i < kWaitSpins; ++i) {
+    if (done(a.load(std::memory_order_acquire))) return;
+    __asm__ volatile("isb");
+  }
+  if (kWaitYield) {
+    while (!done(a.load(std::memory_order_acquire))) sched_yield();
+    return;
+  }
+  __asm__ volatile("sevl" ::: "memory");  // the first wfe returns at once
+  for (;;) {
+    __asm__ volatile("wfe" ::: "memory");
+    T v;
+    __asm__ volatile("ldaxr %0, [%1]" : "=r"(v) : "r"(&a) : "memory");  // arms the monitor for the next wfe
+    if (done(v)) break;
+  }
+  __asm__ volatile("clrex" ::: "memory");
+}
+
 // A pool of I/O threads for populate(): the SSD needs many reads in flight for its bandwidth, more than the 5 compute
 // threads (FRAME_QWEN4_IO_THREADS, default 16), on CPUs of their own (io_cpus()).
 class IoPool {
@@ -108,9 +144,9 @@ class IoPool {
       std::unique_lock<std::mutex> lock(mutex);
       cv.wait(lock, [this] { return done(); });
     }
-    // Without sleeping (a decoding thread that would otherwise wait at a spinning barrier): no wake-up latency
+    // Without sleeping in the kernel (a decoding thread, whose team waits at the barrier): no wake-up latency
     void spin_wait() const {
-      while (!done()) __asm__ volatile("isb");
+      wait_until(remaining, [](size_t r) { return r == 0; });
     }
     void finish_one() {
       if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {

@@ -1154,6 +1154,16 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
   PyTorch 2.16). `v0.35.patch` restores the CUDA event; on a desktop, the busy
   core only costs power (RTX 3090: 101 instead of 14 % of a core, the same speed). To find such causes, compare the CPU time per thread under load (`/proc/PID/task/*/stat`)
   and the mean clocks and temperatures, not only the speeds.
+- **Custom CPU kernels: wait with `wfe`, not `sched_yield` loops** (Steam Frame, Qwen4-35B-A3B's decoding ops,
+  2026-12-14). A barrier that spun with `isb` for ~0.2 ms and then called `sched_yield` in a loop: five waiting cores
+  took the whole device from 3.2 W to 11.2 W (`isb` 5.6 W, `wfe` 3.5 W). With a short `isb` spin and then `wfe` on the
+  barrier's counter (the exclusive monitor wakes the core when it is written; 0.55 vs 0.34 us per wake-up), decoding
+  took 1-1.2 W and 8 % of the energy per token less, the CPU 6-7 °C cooler, at the same speed. Measure the power rails
+  when a device has them (the Frame's MAX34417, [`../vllm-frame/power_sample.sh`](../vllm-frame/power_sample.sh)): see
+  [`../vllm-frame/README.md`](../vllm-frame/README.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14).
+- **Measure the CPU's own bandwidth limit before calling a kernel bandwidth-bound** (Steam Frame, 2026-12-14): the
+  Snapdragon 8 Gen 3's CPU cluster reads at most 42-43 GB/s (two cores reach it), the GPU 55 GB/s, both together
+  ~56-62 GB/s, of a 76.8 GB/s peak; KleidiAI's GEMVs reach ~85 % of the cluster's limit.
 - **`renderer-num-workers: 1` with few requests at a time** (2026-12-11): v0.35.0 takes 4 by default, each with a deep
   copy of the tokenizer: the API server of [`../vllm-frame`](../vllm-frame/README.md#vllm-v0350-2026-12-11) took 0.2 GiB
   more for a vocabulary of 248-262k tokens, at the same speed.

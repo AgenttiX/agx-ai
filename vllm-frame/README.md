@@ -8,7 +8,7 @@ CPU. It runs in rootless Podman as a Quadlet systemd user unit ([vllm.container]
 [vllm-cpu.patch](vllm-cpu.patch).
 The settings are in [config.yaml](config.yaml) (E4B), [config-gemma-4-e2b-qat.yaml](config-gemma-4-e2b-qat.yaml)
 (E2B) and [config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml) (Qwen4-35B-A3B, with its own unit
-[vllm-qwen4.container](vllm-qwen4.container)). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06, 2026-12-07, 2026-12-08, 2026-12-09, 2026-12-10, 2026-12-11 and 2026-12-12.
+[vllm-qwen4.container](vllm-qwen4.container)). Measured on 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06, 2026-12-07, 2026-12-08, 2026-12-09, 2026-12-10, 2026-12-11, 2026-12-12, 2026-12-13 and 2026-12-14.
 Since 2026-12-01, the matrix multiplications of prompts and the attention of their layers without a sliding window run
 on the GPU through Vulkan shaders of this repository ([vulkan_gemm](vulkan_gemm/README.md)); decoding stays on the
 CPU, with speculative decoding by Google's MTP drafter ([MTP](#speculative-decoding-with-the-mtp-drafter-2026-12-01)).
@@ -27,6 +27,10 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
 
 **Summary:**
 
+- 2026-12-14 ([energy, heat and the RAM bandwidth](#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)):
+  Qwen4-35B-A3B's decoding threads wait with `wfe` instead of `sched_yield` loops: 1-1.2 W and 8 % of the energy per
+  token less, the CPU 6-7 °C cooler, the same speed. The RAM delivers ~55-60 GB/s of its 76.8 GB/s peak, the CPU
+  cluster at most 42-43 GB/s (the GPU 55); decoding reads ~2 GB per token at ~20 GB/s on average.
 - 2026-12-14 ([replay through verification steps](#qwen4-35b-a3b-the-replay-through-verification-steps-the-prompts-silu-and-tiles-2026-12-14)):
   Qwen4-35B-A3B's verification steps measured with the replay: at the noise floor, but a higher skip weight for the
   drafted tokens costs quality (0.1: KL 0.085 vs 0.057), so it stays off; the prompts' SiLU vectorized and 12-row
@@ -2520,6 +2524,93 @@ writing the dump and the steps' fixed size; they are not chat speeds.
 **The memory dips** of 2026-12-12/13 (single 5-s samples ~1 GiB below the steady level): `MemAvailable` sampled every
 second through the four prompt runs and the chat test above, with the largest processes logged below 3 GiB, never went
 below 3.15 GiB (steady 3.2-3.4 GiB). Not reproduced; their cause remains unknown.
+
+## Qwen4-35B-A3B: energy, heat and the RAM bandwidth (2026-12-14)
+
+**What can be measured without root.** Three MAX34417 power monitors report the supplies of the CPU clusters
+(`apc0`: CPUs 0-1 and probably the cluster's shared logic, `apc1`: CPUs 5-7, `apc2`: CPUs 2-4, found by loading each
+core set), the GPU (`gfx`) and the whole device (`vph`, behind the charger), as averages that update every ~2 s. With
+the CPUs' clocks (`cpuinfo_cur_freq`), the thermal zones and the fan, [power_sample.sh](power_sample.sh) samples them
+once per second. The fan is driven by Valve's `deckard-fan-control` (`/usr/share/deckard-fan-control`), which ramps
+its PWM from 30 to at most **55** (`fan_max_speed`) with the temperature and the device's power, and logs a warning
+above 95 °C.
+
+**Heat and clocks** (the unit's settings, the image of d365179; means of the 1-s samples during each test; idle 3.2 W):
+
+| Test | Device | CPU rails | Hottest CPU (mean) | Clocks (share of the maximum) | Fan |
+|---|---|---|---|---|---|
+| Prompts (4096 tokens) | 15.2 W | 7.5 W (`gfx` 0.3 W) | 90 °C, 95-98 °C peaks | 0.93-0.94 | at its cap of 55 after ~30 s |
+| Chat (old wait) | 15.7-15.9 W | 6.7-6.9 W | 91-93 °C | 0.94-0.99 | at its cap |
+| Edit (old wait) | 16.2 W | 6.9 W | 93 °C | 0.91-0.95 | at its cap |
+
+The CPU reaches 95 °C within ~6 s of a prompt and stays there with the fan at its cap, and loses ~6 % of its clock
+(less: the governor also lowers the clocks while the threads wait). So the heat costs prompts at most ~6 % here;
+decoding, which is bound by the memory and the SSD, loses less. More cooling (the fan's cap, root) could give back at
+most that.
+
+**Kept: waiting with `wfe` in the decoding steps.** Between the stages of a layer and while an expert is read from the
+SSD (~13 ms per token), the decoding threads spun with `isb` for ~0.2-0.25 ms (20000 spins) and then called
+`sched_yield` in a loop. Five waiting cores (a test program, the whole device): `isb` 5.6 W, **`sched_yield` 11.2 W**
+(the CPU at 92 °C), `wfe` 3.5 W, against 3.2 W idle; a wake-up 0.34, 0.77 and 0.55 us. Now the threads spin with
+`isb` for ~20-25 us (`FRAME_QWEN4_SPINS`, 2000) and then wait with `wfe` on the barrier's or the read's counter
+(`wait_until` of [qwen4/qwen4_ops.cpp](qwen4/qwen4_ops.cpp); `FRAME_QWEN4_WAIT=yield` for the old wait). The same
+library alternately with the old and the new wait (the second run started warmer):
+
+| Test | Old wait | `wfe` |
+|---|---|---|
+| Chat | 9.3 t/s, 15.9 W (1.71 J/token), 91 °C, clocks 0.96-0.99 | 9.5 t/s, 14.9 W (**1.57 J/token**), **85 °C**, clocks 1.00 |
+| Edit | 14.1 t/s, 16.2 W (1.15 J/token), 93 °C, clocks 0.91-0.95 | 14.2 t/s, 15.0 W (**1.06 J/token**), **86 °C**, clocks 0.99 |
+
+About 1-1.2 W and 8 % of the energy per token less, the CPU 6-7 °C cooler and no longer throttled while decoding, at
+the same speed (one pair of runs; the clocks gave back at most 1-2 %: decoding is not bound by them).
+
+**Not kept: decoding on five A720s** (`VLLM_CPU_OMP_THREADS_BIND=2-6`, the I/O threads on CPUs 0, 1 and 7 instead of
+the X4 on the compute threads, with `wfe`): 13.8 instead of 14.9 W in chats, 79 °C, but chat 9.1 vs 9.5 t/s, edits
+13.8 vs 14.2 t/s, prompts 96.7 vs ~99 t/s: 3 % less energy per token for 2-4 % less speed.
+
+**The RAM bandwidth.** The LPDDR5X of the Snapdragon 8 Gen 3 (up to 4800 MHz, 64 bits) has a theoretical peak of
+76.8 GB/s. Measured ([bench_read_bandwidth.c](bench_read_bandwidth.c); the GPU with the GEMV of
+[vulkan_gemm](vulkan_gemm/README.md) on a 380 MB weight):
+
+| Reader | Read speed | Device power (idle 3.3 W) |
+|---|---|---|
+| The X4 alone / an A720 / an A520 | 32.7 / 28.9 / 12.7 GB/s | |
+| Any 2-8 CPU cores (plain, non-temporal, prefetched or 4 interleaved streams: 39.7-42.9) | **42-43 GB/s** | 10.8 W (2 cores), 12.3 W (5) |
+| The GPU | **55.5 GB/s** | 11.8 W (`gfx` 3.3 W) |
+| GPU and CPU together (2 A520s / 2 A720s / 5 big cores) | 62 / 57 / 56 GB/s | |
+
+So the memory delivers ~55-60 GB/s in all (~75 % of the peak), the CPU cluster alone at most 42-43 GB/s (~55 %),
+reached with two cores, and the GPU reads faster and with less energy per byte (6.5 vs 4.5-5.4 GB/s per added watt).
+After 30-120 ms of idle, the memory bus lowers its clock (a 380 MB GEMV on the CPU 15.5-15.9 instead of 7.9 ms); gaps
+of 0.5-3 ms between layers did not slow the experts' GEMVs (below), and a decoding step never idles that long.
+
+A decoding step reads ~2 GB (the 8 routed and the shared expert of 40 layers ~0.64 GB, the Gated DeltaNet's
+projections ~0.52 GB, the hyper-connections ~0.35 GB, the lm_head ~0.29 GB, the attention layers and the rest
+~0.2 GB; an estimate from the shapes) in ~100 ms: **~20 GB/s on average**, half of what the CPU can read. The
+streaming stages themselves run at 27-37 GB/s (experts ~30, the Gated DeltaNet's input projection ~37, the
+hyper-connections ~27, the lm_head ~35); the other ~35 ms are the waits for the SSD (~13 ms), the attention, the
+recurrences and the small operations between them.
+
+- **The experts' GEMVs alone** (KleidiAI's GEMV, 40 layers x 8 experts from DRAM, one token, a test program): 28.6 GB/s
+  on the X4, 27.8 on X4 + A720, 32.3 on 3 cores, 35.4-36.0 on 4 and 34-35 on 5, i.e. ~85 % of the cluster's plain
+  reads; blocks of 2-8 x 32 columns per counter increment instead of 1 gained 0-2 %. In the server, the SSD's
+  concurrent reads slow them to ~30 GB/s. A better kernel could gain at most ~15 % of these stages
+  ([earlier](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29): a prototype did not).
+- **More bandwidth needs the GPU, but not per layer**: each hand-off costs a submission and a fence (~0.1-0.5 ms), and
+  between the steps the GPU drops to 231 MHz and suspends after 66 ms. The lm_head (one GEMV per step,
+  `frame_vk.linear` takes its KleidiAI layout) on GPU and CPU together: 7.2-7.7 vs 7.6-9.3 ms back to back for 380 MB,
+  but 16.5-16.7 vs 15.5-15.9 ms after 60-120 ms of idle, as between the steps of the server: slower without
+  [gpu_power.sh](gpu_power.sh) (root), as for Gemma ([the lm_head on the GPU](#the-lm_head-on-the-gpu-2026-12-03)).
+  At most ~3 ms per token (~3 %) with it. Not done.
+
+**A GPU share of the prompts' experts** would move the work to the more efficient device: the GPU's int8 GEMMs run at
+~2-2.5 TOPS for ~3-4 W, the CPU's `kai8` tiles at ~0.5 TMAC/s for ~7 W of CPU rails, so per operation the GPU needs
+roughly a quarter of the energy. It would lower the CPU's heat during prompts (and so the ~6 % of clock it loses), but
+not the SSD's reads of the layer's uncached experts, which the products now hide (10 ms of waiting per 1152-token
+call); without reading them a layer earlier, the experts' stage would then wait for the SSD instead. It needs the
+expert cache in a `memfd` shared with Turnip through `/dev/udmabuf`
+([tested](#qwen4-35b-a3b-n-gram-reads-and-hyper-connections-2026-12-07)), a gathered GEMM shader for the experts'
+shapes and the layer split between the devices: a larger project, in [TODO.md](TODO.md).
 
 ## Not tried
 

@@ -75,13 +75,7 @@ class Team {
       phase_.store(phase + 1, std::memory_order_release);
       return;
     }
-    for (int64_t spins = 0; phase_.load(std::memory_order_acquire) == phase; ++spins) {
-      if (spins < 20000) {
-        __asm__ volatile("isb");
-      } else {
-        sched_yield();
-      }
-    }
+    wait_until(phase_, [phase](int64_t p) { return p != phase; });  // spins, then wfe (qwen4_ops.cpp)
   }
   void barrier(int tid, int line = __builtin_LINE()) {
     barrier(tid, [] {}, line);
