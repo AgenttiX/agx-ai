@@ -19,6 +19,11 @@ abbreviated as `agx` in the hostnames.
 - Do not run `git push` unless requested by the user.
 - You may install additional tools in the Docker images as needed,
   if the change in the size of the Docker image is not over 30 %.
+- Whenever disk space is low, you may at your discretion:
+  - Remove older local images of the containers of this repository
+    (not those that a container uses, and not base images that a Dockerfile pins and that may no longer be available
+    in their registry)
+  - Clean the Docker build cache
 - Keep the Docker image versions up to date.
   If there is a performance regression, report it, and use the latest version before the regression.
 - If a command is denied by your permission settings, give the user the exact command so that they can run it manually.
