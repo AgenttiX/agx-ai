@@ -88,9 +88,28 @@ attention needs the whole text in one chunk), 13428 t/s with 16384 (+448 MiB at 
 6450 MiB alone and at 8718 MiB while Qwen4 encoded 6 new images (1.4-3.5 s each, on the Radeon VII), with 10400-11400 t/s
 during the images.
 
-Not tried: an int4 or GPTQ-calibrated checkpoint of Qwen3-Embedding-4B, the retrieval benchmark
-([`../agx_ai/benchmark/embedding_retrieval_eval.py`](../agx_ai/benchmark/embedding_retrieval_eval.py)) with the int8
-checkpoint, FP32 for EmbeddingGemma 2 (FP16 already matches the FP32 CPU server), and a video in Qwen4 next to the embedding server.
+## Retrieval (2026-12-14)
+
+[`../agx_ai/benchmark/embedding_retrieval_eval.py`](../agx_ai/benchmark/embedding_retrieval_eval.py) on a corpus of this
+repository's Markdown files and ten packages of the Python 3.14 standard library, as in
+[`../llama-cpp-zen2-qwen3-embedding`](../llama-cpp-zen2-qwen3-embedding/README.md#retrieval-test), in chunks of 2500
+characters: 2063 chunks now (1013 in October, so the numbers are not comparable with those there). Qwen4-35B-A3B wrote
+one question for each of 300 random chunks (299 questions). Each server ran alone on the Radeon VII (the int8
+checkpoints' configuration as it is; FP16 with `gpu-memory-utilization: 0.95`). The results are in
+[`../benchmark/results/agx-z2e-kubuntu-embedding.jsonl`](../benchmark/results/agx-z2e-kubuntu-embedding.jsonl).
+
+| Model | R@1 | R@5 | R@10 | MRR | Time for the 2063 chunks |
+|---|---|---|---|---|---|
+| Qwen3-Embedding-4B FP16 | 0.492 | 0.823 | 0.896 | 0.634 | 869 s |
+| **Qwen3-Embedding-4B int8, groups of 32 (the config)** | **0.495** | **0.819** | **0.893** | **0.633** | **754 s** |
+| Qwen3-Embedding-4B int8, groups of 128 | 0.492 | 0.823 | 0.893 | 0.633 | 753 s |
+| EmbeddingGemma 2 (the default config) | 0.361 | 0.719 | 0.799 | 0.520 | 157 s |
+
+- The int8 checkpoints retrieve as well as FP16: they differ by at most one of the 299 questions (0.003) at every k.
+- Qwen3-Embedding-4B finds the right chunk among the top 10 for 9 more questions in 100 than EmbeddingGemma 2, at 5
+  times the time.
+
+Not tried: an int4 or GPTQ-calibrated checkpoint of Qwen3-Embedding-4B (int8 already matches FP16), FP32 for EmbeddingGemma 2 (FP16 already matches the FP32 CPU server), and a video in Qwen4 next to the embedding server.
 
 ## Commands
 
