@@ -14,8 +14,8 @@ the other image.
 
 | Variant | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
-| **`tp2`** (the default) | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), MTP with 1-8 drafted tokens per step, 8 requests at once, TP 2 | 262144 (KV cache 361333 tokens) | 15102 MiB peak per GPU in the benchmark, 15066 MiB with a 260644-token prompt and 4 and 8 concurrent 30k-token prompts | ~41 GB (32 GiB of it the n-gram table in shared memory) | chat 239 t/s, 208-244 t/s at 6.4k-100k tokens of code context, edits 493 t/s; 1 / 4 / 8 concurrent agents 157 / 492 / 675 t/s in total | 4500-5480 t/s at 6.4k-100k, 4248 t/s over 260644 tokens | Retrieval 83/88 (8k and 32k tokens), as the other image |
-| **`tp2-embedding`** | The same with 1.2 GB of KV cache per GPU; Qwen3-Embedding-4B on both GPUs with its layers in RAM (as configuration 3 of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#configurations)) | 163840 (KV cache 175729 tokens) | 15879 MiB peak on GPU 0 (with the embedding server and the desktop), also with a 162340-token prompt and 8 concurrent 30k-token prompts with embeddings | ~41 GB + the embedding server's | chat 230 t/s, 218-227 t/s at 6.4k-100k, edits 495 t/s; 1 / 4 / 8 concurrent agents 216 / 492 / 658 t/s in total | 4620-5210 t/s, 4786 t/s over 162340 tokens; embeddings 8583-8603 t/s | With 1.4 GB of KV cache (196608 tokens), the embedding server ran out of memory |
+| **`tp2`** | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), MTP with 1-8 drafted tokens per step, 8 requests at once, TP 2 | 262144 (KV cache 361333 tokens) | 15102 MiB peak per GPU in the benchmark, 15066 MiB with a 260644-token prompt and 4 and 8 concurrent 30k-token prompts | ~41 GB (32 GiB of it the n-gram table in shared memory) | chat 239 t/s, 208-244 t/s at 6.4k-100k tokens of code context, edits 493 t/s; 1 / 4 / 8 concurrent agents 157 / 492 / 675 t/s in total | 4500-5480 t/s at 6.4k-100k, 4248 t/s over 260644 tokens | Retrieval 83/88 (8k and 32k tokens), as the other image |
+| **`tp2-embedding`** (the default, `uv run agx-ai start`) | The same with 1.2 GB of KV cache per GPU; Qwen3-Embedding-4B on both GPUs with its layers in RAM (as configuration 3 of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#configurations)) | 163840 (KV cache 175729 tokens) | 15879 MiB peak on GPU 0 (with the embedding server and the desktop), also with a 162340-token prompt and 8 concurrent 30k-token prompts with embeddings | ~41 GB + the embedding server's | chat 230 t/s, 218-227 t/s at 6.4k-100k, edits 495 t/s; 1 / 4 / 8 concurrent agents 216 / 492 / 658 t/s in total | 4620-5210 t/s, 4786 t/s over 162340 tokens; embeddings 8583-8603 t/s | With 1.4 GB of KV cache (196608 tokens), the embedding server ran out of memory |
 | **`1gpu`** | The image of `../vllm-rtx3090-qwen4` (vLLM nightly b94097132 + `qwen4.patch`), processreap/Qwen4-35B-A3B-W4A16 with int4 MTP experts, Qwen's MTP head of 2026-12-07 and an int8 lm_head; the token embedding and the experts of ~12 layers in pinned RAM (5.6 GB), MTP 3, 4 requests at once, GPU 1 ([`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml)) | 65536 (KV cache 69532 tokens) | 15735 MiB peak with a 64036-token prompt and 4 concurrent 16k-token prompts | ~47 GB of process memory (the pinned n-gram table, 41.9 GB) | chat 84 t/s, 83-84 t/s at 6.4k-32k, edits 123 t/s; 4 concurrent requests 148 t/s in total | 2290-2760 t/s, 2860 t/s over 64036 tokens | The experts read over PCIe are the limit. llama.cpp not measured on this machine |
 
 Measured on 2026-12-14/15 with `bench_http.py` (`--repeat 2` for the final rows). See
@@ -27,12 +27,15 @@ Files:
 - [`docker-compose.yml`](docker-compose.yml): the services `qwen4-hyperqwen` (profile `hyperqwen`), `qwen4-1gpu`
   (profile `1gpu`) and `embedding` (profile `embedding`, with
   [`../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml`](../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml)),
-- [`.env`](.env): the variant that `docker compose up -d` starts (`tp2` by default; uncomment another block),
+- [`.env`](.env): the variant that `docker compose up -d` and `uv run agx-ai start` start (`tp2-embedding` by default;
+  uncomment another block),
 - [`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml): the `vllm serve --config` of the `1gpu`
   variant, every setting commented. HyperQwen has no YAML: its launcher (`qwen4/serve.sh` in its image) sets the
   arguments from `MODE`, `MML`, `SEQS`, `KVM` and `KCOPY` (the compose file and [`.env`](.env)).
 
 ```sh
+uv run agx-ai start  # the default configuration of this computer: stops ../vllm-rtx-a4000 and ../llama-cpp-rtx-a4000 first
+# or by hand:
 docker compose -f ../vllm-rtx-a4000/docker-compose.yml down
 docker compose up -d
 ```

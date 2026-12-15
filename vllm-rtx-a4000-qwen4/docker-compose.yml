@@ -4,8 +4,9 @@
 # (docker compose -f ../vllm-rtx-a4000/docker-compose.yml down).
 # The variant is selected in .env (COMPOSE_PROFILES and the KV cache of HyperQwen), so that a plain
 # "docker compose up -d" starts it:
-# - tp2: HyperQwen on both GPUs (profile hyperqwen), the full context
-# - tp2-embedding: the same with less KV cache, and Qwen3-Embedding-4B on both GPUs (profiles hyperqwen,embedding)
+# - tp2-embedding (the default, which "uv run agx-ai start" starts): HyperQwen on both GPUs (profile hyperqwen), and
+#   Qwen3-Embedding-4B on both GPUs (profile embedding)
+# - tp2: HyperQwen alone, with more KV cache
 # - 1gpu: the image of ../vllm-rtx3090-qwen4 on GPU 1, with part of the experts in RAM (profile 1gpu)
 
 services:
@@ -48,6 +49,10 @@ services:
       # The most draft rows of a step that copies from the prompt: the launcher's 63 while KVM has room for them
       # (325 MB per sequence), else the drafter's own count; 24 takes less memory (README.md).
       KCOPY: ${QWEN4_KCOPY:-}
+      # The QSA layers' K/V cache: fp8, or nvfp4 (1.6x the tokens per byte; README.md).
+      KV: ${QWEN4_KV:-fp8}
+      # GiB of pinned host memory for the attention K/V of long contexts (HyperQwen's HiSparse tier; 0: off).
+      HOST_KV: ${QWEN4_HOST_KV:-0}
       PORT: "8000"
       # Only vLLM's startup check of the free memory (the KV cache is KVM): lower next to the embedding server.
       QWEN4_GPU_UTIL: ${QWEN4_GPU_UTIL:-0.9}

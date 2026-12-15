@@ -18,6 +18,7 @@ def test_resolve_directory() -> None:
     assert cli.resolve_directory(None, host="agx-z2e-kubuntu") == QWEN4
     assert cli.resolve_directory("vllm-rtx3090-hyperqwen", host="other") == HYPERQWEN
     assert cli.resolve_directory(str(HYPERQWEN)) == HYPERQWEN
+    assert cli.resolve_directory(None, host="big-machine") == cli.REPO_DIR / "vllm-rtx-a4000-qwen4"
     with pytest.raises(SystemExit):
         cli.resolve_directory(None, host="unknown-host")
     with pytest.raises(SystemExit):
@@ -50,6 +51,26 @@ def test_conflicting_containers() -> None:
     names = [c.name for c in cli.conflicting_containers(QWEN4, {**config, "name": "vllm-rtx3090-qwen4"},
                                                         [*containers, worker])]
     assert names == ["vllm-flash-next", "llama-cpp-rtx3090", "radeon", "vllm-rtx3090", "rvii-experts"]
+
+
+def test_big_machine_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The big machine is recognized by the hash of its hostname, which is not written in the repository."""
+    monkeypatch.setattr(cli, "repo_alias", lambda host: "big-machine" if host == "hashed-host" else None)
+    assert cli.default_directory("hashed-host") == "vllm-rtx-a4000-qwen4"
+    assert cli.default_directory("other-host") is None
+
+
+def test_a4000_conflicts() -> None:
+    """The configurations of the two RTX A4000 stop each other, also llama.cpp on another port."""
+    qwen4 = cli.REPO_DIR / "vllm-rtx-a4000-qwen4"
+    config = {"name": "vllm-rtx-a4000-qwen4", "services": {"s": {"ports": [{"published": "9932"}]}}}
+    containers = [
+        cli.Container("llama", "llama-cpp-rtx-a4000", str(cli.REPO_DIR / "llama-cpp-rtx-a4000"), frozenset({"9931"})),
+        cli.Container("vllm", "vllm-rtx-a4000", str(cli.REPO_DIR / "vllm-rtx-a4000"), frozenset({"9932"})),
+        cli.Container("own", "vllm-rtx-a4000-qwen4", str(qwen4), frozenset({"9932"})),
+        cli.Container("rtx3090", "vllm-rtx3090", str(cli.REPO_DIR / "vllm-rtx3090"), frozenset({"9999"})),
+    ]
+    assert [c.name for c in cli.conflicting_containers(qwen4, config, containers)] == ["llama", "vllm"]
 
 
 def test_no_hugepages_by_default() -> None:

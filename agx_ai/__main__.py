@@ -2,7 +2,8 @@
 
 Run with ``uv run agx-ai {status,start,stop} [DIRECTORY]`` (or ``python -m agx_ai``). DIRECTORY is a configuration
 directory of the repository, e.g. ``vllm-rtx3090-hyperqwen``; the default depends on the computer (agx-z2e:
-``vllm-rtx3090-qwen4``, agx-t480: ``vllm-t480``).
+``vllm-rtx3090-qwen4``, agx-t480: ``vllm-t480``, the big machine: ``vllm-rtx-a4000-qwen4``, whose ``.env`` selects
+its ``tp2-embedding`` variant).
 
 ``start`` pulls the latest images, stops the running containers of other configurations that publish the same
 host ports (only one model fits on a GPU at a time) and those that the configuration lists as conflicts (e.g. the
@@ -29,6 +30,7 @@ import subprocess
 import sys
 
 from agx_ai.info import print_info
+from agx_ai.info.hostname import repo_alias
 
 REPO_DIR: Path = Path(__file__).resolve().parent.parent
 HUGEPAGES_1G_DIR: Path = Path("/sys/kernel/mm/hugepages/hugepages-1048576kB")
@@ -55,7 +57,11 @@ _Z2E_GPU_DIRS: tuple[str, ...] = (
     "llama-cpp-radeon-vii", "vllm-radeon-vii",
 )
 
+#: The configurations of the two RTX A4000 of the big machine (also those on other ports)
+_A4000_GPU_DIRS: tuple[str, ...] = ("llama-cpp-rtx-a4000", "vllm-rtx-a4000", "vllm-rtx-a4000-qwen4")
+
 SETUPS: dict[str, Setup] = {
+    **{d: Setup(conflicts=tuple(o for o in _A4000_GPU_DIRS if o != d)) for d in _A4000_GPU_DIRS},
     "vllm-rtx3090-qwen4": Setup(conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-qwen4")),
     "vllm-rtx3090-flash-next": Setup(
         # The 1 GiB huge pages of the arena of the cold experts (55.3 GiB, i.e. 56 pages) need root, so they are
@@ -65,16 +71,19 @@ SETUPS: dict[str, Setup] = {
         conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-flash-next"),
     ),
 }
-#: The default configuration directory of each computer (by its hostname)
+#: The default configuration directory of each computer (by its hostname, or by its name in the repository for the
+#: computers whose hostname is not written here)
 DEFAULT_DIRS: dict[str, str] = {
     "agx-t480-kubuntu": "vllm-t480",
     "agx-z2e-kubuntu": "vllm-rtx3090-qwen4",
+    "big-machine": "vllm-rtx-a4000-qwen4",
 }
 
 
 def default_directory(host: str | None = None) -> str | None:
     """The name of the default configuration directory of a computer (default: this one), or None."""
-    return DEFAULT_DIRS.get(host or socket.gethostname())
+    host = host or socket.gethostname()
+    return DEFAULT_DIRS.get(host) or DEFAULT_DIRS.get(repo_alias(host) or "")
 
 
 def resolve_directory(name: str | None, host: str | None = None) -> Path:
