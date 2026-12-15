@@ -10,8 +10,8 @@
 - HyperQwen `MODE=dflash` against `MODE=mtp` on PaperQA2's summaries (upstream: slower on prose, faster on code).
 - `tp2-embedding`: `KCOPY=24` with 8 slots (copied drafts for edits) if the memory allows.
 - HyperQwen with the int4 experts of processreap's GPTQ checkpoint (`moe-int4-experts`; upstream 1.45 GB less on
-  one card at the same speed): an adapter from compressed-tensors (static act-order, symmetric, group 128) to the
-  GPTQModel layout that `qwen4/scripts/int4_experts.py` reads, then the quality against NVFP4 and the freed memory
+  one card at the same speed): a conversion from compressed-tensors (symmetric, group 128, static act-order: check whether
+  its layout is permuted) to the GPTQModel tensors that `qwen4/scripts/int4_experts.py` reads, then the quality against NVFP4 and the freed memory
   as KV cache or `KCOPY` rows (README.md, Combining the two images).
 - Retune HyperQwen's hyper-connection kernels (`_down_fused`, `_up_mix`: 15.5 % of a decode step, ~10 µs per call)
   and the rest of its 3090-tuned launch tables for the A4000's 48 SMs (README.md, Decode kernels).
