@@ -105,12 +105,34 @@ def chunk_gated_delta_rule_torch(query: torch.Tensor, key: torch.Tensor, value: 
     return out.unsqueeze(0), initial_state
 
 
+_rearrange_mixed_qkv = QwenGatedDeltaNetAttention.rearrange_mixed_qkv
+
+
+def rearrange_mixed_qkv_views(layer: QwenGatedDeltaNetAttention,
+                              mixed_qkv: torch.Tensor | None) -> tuple[Any, Any, Any]:
+    """The rearrange_mixed_qkv of vLLM without its copy, for prompts.
+
+    Query, key and value are views of the convolution's output [T, (2 Hk + Hv) D], whose rows gdn_prefill reads in
+    place. vLLM concatenates the three into one contiguous buffer, which took ~9 ms per layer of a 2304-token chunk
+    (2026-12-15). Up to 8 rows (decoding and verification steps) and other layouts as vLLM does it.
+    """
+    if mixed_qkv is None or not HAS_OPS or mixed_qkv.shape[0] <= 8 or mixed_qkv.stride(-1) != 1:
+        return _rearrange_mixed_qkv(layer, mixed_qkv)
+    n = mixed_qkv.shape[0]
+    q_dim = k_dim = layer.key_dim // layer.tp_size
+    v_dim = layer.value_dim // layer.tp_size
+    query, key, value = torch.split(mixed_qkv, [q_dim, k_dim, v_dim], dim=-1)
+    return (query.view(1, n, -1, layer.head_k_dim), key.view(1, n, -1, layer.head_k_dim),
+            value.view(1, n, -1, layer.head_v_dim))
+
+
 def patch_cpu_ops() -> None:
-    """Use chunk_gated_delta_rule_torch for vLLM's CPU Gated DeltaNet on Arm."""
+    """Use chunk_gated_delta_rule_torch for vLLM's CPU Gated DeltaNet on Arm, with views of q, k and v."""
     if current_platform.get_cpu_architecture() == CpuArchEnum.ARM:
         import vllm._cpu_ops as ops  # noqa: PLC0415
 
         ops.chunk_gated_delta_rule_cpu = chunk_gated_delta_rule_torch
+        QwenGatedDeltaNetAttention.rearrange_mixed_qkv = rearrange_mixed_qkv_views  # pyrefly: ignore[bad-assignment]
 
 
 def _gpu_linear(layer: torch.nn.Module, x: torch.Tensor, cpu_share: int) -> int:

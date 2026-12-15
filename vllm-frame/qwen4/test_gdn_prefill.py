@@ -52,6 +52,18 @@ def main() -> None:
         eo = ((out.float() - ref.float()).norm() / ref.float().norm()).item()
         es = ((s2 - s1).norm() / s1.norm()).item()
         print(f"sequences {lens}, l2 norm {l2norm}: relative difference of the output {eo:.1e}, of the states {es:.1e}")
+    # q, k and v as views of one [T, (2 HK + HV) D] tensor (gdn.py's rearrange_mixed_qkv): the same bytes as contiguous
+    t = 300
+    mixed = torch.randn(t, (2 * HK + HV) * D).bfloat16()
+    q, k, v = (x.view(t, -1, D) for x in mixed.split([HK * D, HK * D, HV * D], dim=-1))
+    g, beta, cu = -torch.rand(t, HV) * 0.3, torch.rand(t, HV), torch.tensor([0, 120, t])
+    s0 = torch.randn(2, HV, D, D) * 0.05
+    s1, s2 = s0.clone(), s0.clone()
+    a = torch.ops.frame_qwen4.gdn_prefill(q, k, v, g, beta, cu, s1, True)
+    b = torch.ops.frame_qwen4.gdn_prefill(q.contiguous(), k.contiguous(), v.contiguous(), g, beta, cu, s2, True)
+    assert torch.equal(a, b), "views of the token rows: the output differs from contiguous q, k, v"
+    assert torch.equal(s1, s2), "views of the token rows: the states differ from contiguous q, k, v"
+    print("views of the token rows: identical to contiguous q, k, v")
     t = 1152
     q, k = torch.randn(t, HK, D).bfloat16(), torch.randn(t, HK, D).bfloat16()
     v, g, beta = torch.randn(t, HV, D).bfloat16(), -torch.rand(t, HV) * 0.3, torch.rand(t, HV)

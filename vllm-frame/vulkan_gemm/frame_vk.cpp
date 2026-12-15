@@ -901,7 +901,8 @@ int64_t kai_min_rows() {
 // faster X4 core takes more blocks than the A720s: 5-8 rows 2.2-2.4 instead of 2.9-3.1 ms per layer of E4B. Beyond
 // that the micro-kernel is bound by its arithmetic (~350 GMAC/s on the 5 big cores with the weights in the cache),
 // and kai8::tile (8 rows x 4 columns, kai8.h) issues fewer instructions than KleidiAI's 4 x 8: 1.9-2.1 ms.
-at::Tensor kai_rows(const at::Tensor& x, const at::Tensor& w, int64_t K, int64_t N) {
+// With out, the result goes there (M x N float32, contiguous), and an undefined tensor is returned.
+at::Tensor kai_rows(const at::Tensor& x, const at::Tensor& w, int64_t K, int64_t N, float* out = nullptr) {
   constexpr int64_t kCols = 32;
   const int64_t M = x.size(0);
   const size_t mr = KAI_MM(get_mr)(), kr = KAI_MM(get_kr)(), sr = KAI_MM(get_sr)();
@@ -909,10 +910,10 @@ at::Tensor kai_rows(const at::Tensor& x, const at::Tensor& w, int64_t K, int64_t
       {int64_t(kai_get_lhs_packed_size_lhs_quant_pack_qai8dxp_f32(M, K, mr, kr, sr))}, x.options().dtype(at::kByte));
   kai_run_lhs_quant_pack_qai8dxp_f32(M, K, mr, kr, sr, 0, x.const_data_ptr<float>(), K * sizeof(float),
                                      lhs.data_ptr());
-  at::Tensor y = at::empty({M, N}, x.options());
+  at::Tensor y = out ? at::Tensor() : at::empty({M, N}, x.options());
   const auto* lp = lhs.const_data_ptr<uint8_t>();
   const auto* rhs = static_cast<const uint8_t*>(w.const_data_ptr());
-  float* dst = y.data_ptr<float>();
+  float* dst = out ? out : y.data_ptr<float>();
   const int64_t blocks = (N + kCols - 1) / kCols, tiles = (M + 3) / 4, wstride = block_stride(K);
   const int64_t lhs_tile = int64_t(KAI_MM(get_lhs_packed_offset)(4, K));  // 4 * K + 32
   std::atomic<int64_t> next{0};
@@ -938,6 +939,23 @@ at::Tensor kai_rows(const at::Tensor& x, const at::Tensor& w, int64_t K, int64_t
 }
 
 #undef KAI_MM
+
+// y = x w^T for the CPU's share of the rows of a GPU product (y: those rows of the output, float32 or bf16): kai_rows
+// where the weight's layout allows, which gives the same bytes as _dyn_quant_matmul_4bit and is faster for hundreds of
+// rows (448 rows of Qwen4's projections: 25.4 instead of 34.0 ms for 2048 x 13920, 9.0 instead of 10.4 ms for
+// 4096 x 2048; 2026-12-15).
+void cpu_share_rows(const at::Tensor& x, const at::Tensor& w, int64_t group_size, int64_t K, int64_t N, at::Tensor y) {
+  if (kai_min_rows() > 0 && group_size == kGroup && K % kGroup == 0 && N % 8 == 0 &&
+      w.nbytes() == size_t(N / 8 * block_stride(K)) && x.scalar_type() == at::kFloat) {
+    if (y.scalar_type() == at::kFloat && y.is_contiguous()) {
+      kai_rows(x.contiguous(), w, K, N, y.data_ptr<float>());
+    } else {
+      y.copy_(kai_rows(x.contiguous(), w, K, N));
+    }
+    return;
+  }
+  y.copy_(at::_dyn_quant_matmul_4bit(x, w, group_size, K, N));
+}
 
 constexpr int64_t kGemvMaxRows = 4, kGemvMaxK = 2560;  // those of gemv_q4.comp
 
@@ -1053,7 +1071,7 @@ at::Tensor linear(const at::Tensor& x, const at::Tensor& w, int64_t group_size, 
     const auto t1 = Stats::Clock::now();
     at::Tensor y = g_slots[s].y;
     if (mg < M) {
-      y.slice(0, mg).copy_(at::_dyn_quant_matmul_4bit(xc.slice(0, mg), w, group_size, K, N));
+      cpu_share_rows(xc.slice(0, mg), w, group_size, K, N, y.slice(0, mg));
     }
     const auto t2 = Stats::Clock::now();
     release_slot(s);
@@ -1123,7 +1141,7 @@ at::Tensor linear_result(int64_t ticket) {
   at::Tensor y = sl.y;
   if (sl.x.defined()) {
     const int64_t K = sl.x.size(1), N = y.size(1);
-    y.slice(0, sl.mg).copy_(at::_dyn_quant_matmul_4bit(sl.x.slice(0, sl.mg), sl.w, kGroup, K, N));
+    cpu_share_rows(sl.x.slice(0, sl.mg), sl.w, kGroup, K, N, y.slice(0, sl.mg));
   }
   release_slot(s);
   return y;

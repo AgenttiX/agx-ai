@@ -1988,8 +1988,12 @@ at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at:
   TORCH_CHECK(query.scalar_type() == at::kBFloat16 && key.scalar_type() == at::kBFloat16 &&
               value.scalar_type() == at::kBFloat16 && g.scalar_type() == at::kFloat &&
               beta.scalar_type() == at::kFloat && state.scalar_type() == at::kFloat && state.is_contiguous());
-  const at::Tensor q = query.contiguous(), k = key.contiguous(), v = value.contiguous(), gc = g.contiguous(),
-                   bc = beta.contiguous(), cu = cu_seqlens.to(at::kLong).contiguous();
+  // q, k and v may be views of the rows of one [T, (2 Hk + Hv) D] tensor (rearrange_mixed_qkv of gdn.py): each
+  // token's heads must be contiguous, the tokens may be further apart
+  auto rows = [](const at::Tensor& t) { return t.stride(2) == 1 && t.stride(1) == t.size(2) ? t : t.contiguous(); };
+  const at::Tensor q = rows(query), k = rows(key), v = rows(value), gc = g.contiguous(), bc = beta.contiguous(),
+                   cu = cu_seqlens.to(at::kLong).contiguous();
+  const int64_t qst = q.stride(0), kst = k.stride(0), vst = v.stride(0);
   const int64_t T = q.size(0), Hk = q.size(1), Hv = v.size(1), S = cu.numel() - 1;
   TORCH_CHECK(q.size(2) == D && k.size(2) == D && v.size(2) == D && Hv % Hk == 0 && state.size(0) == S);
   const int64_t rep = Hv / Hk;
@@ -2030,9 +2034,9 @@ at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at:
         total += gp[t * Hv + h];
         w.cum[i] = total;
         w.beta[i] = bp[t * Hv + h];
-        const uint16_t* qs = qp + (t * Hk + hk) * D;
-        const uint16_t* ks = kp + (t * Hk + hk) * D;
-        const uint16_t* vs = vp + (t * Hv + h) * D;
+        const uint16_t* qs = qp + t * qst + hk * D;
+        const uint16_t* ks = kp + t * kst + hk * D;
+        const uint16_t* vs = vp + t * vst + h * D;
         float32x4_t sq = vdupq_n_f32(0), sk = vdupq_n_f32(0);
         for (int64_t d = 0; d < D; d += 8) {
           float32x4_t lo, hi;
