@@ -171,9 +171,12 @@ def machines() -> list[Machine]:
         Machine("server", 1718, spec("RTX A4000 server"),
                 [spec("Threadripper PRO 3975WX"), spec("192 GB RAM"), pub("2 × RTX A4000 (16 GB)")],
                 # vllm-rtx-a4000/README.md, configurations 3 (Qwen3.8-27B with HyperQwen) and 2 (Gemma 4 26B-A4B);
+                # Qwen4-35B-A3B: vllm-rtx-a4000-qwen4/README.md, the default tp2-embedding variant (HyperQwen, NVFP4
+                # KV cache, 262144 tokens, chat as the generation test is not valid with MTP, 2026-12-15);
                 # benchmark/results/big-machine.jsonl: 6.4k-token prompt (depth test)
                 [
                     ("", "PaperQA2 RAG", "", ""),
+                    (vllm, "Qwen4-35B-A3B", "230", "4752"),
                     (vllm, "Qwen3.8-27B", "102", "1449"),
                     (vllm, gemma_moe, "254", "4760"),
                     (vllm, "Qwen3-Embedding-4B", "", "")
