@@ -33,7 +33,8 @@ Files:
 
 [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md) serves the same model with HyperQwen's
 image on the RTX 3090 alone: one request at a time, 524288 tokens (the K/V in RAM), no images, and on 2026-12-15 chat
-+37 %, generation at depth +21-32 %, edits +69 % and prompts -10 % against the default configuration below.
++33 %, generation at depth +19-23 %, edits +68 % and prompts 0 to -22 % against the default configuration below
+(against the 129k configuration: chat +10 %, the same at depth, edits +42 %).
 
 This is the default configuration of agx-z2e for `uv run agx-ai start` (from the root of the repository), which pulls
 the images, stops the other configurations of the RTX 3090 and the Radeon VII and starts this one. By hand:

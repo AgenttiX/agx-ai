@@ -64,7 +64,9 @@ services:
       - ../llama-cpp/llama-cpp.env
     environment:
       # HyperQwen's launcher (qwen4/serve.sh) is configured with these; see README.md for the measurements.
-      # One request at a time with the MTP head (1-8 drafted tokens per step).
+      # One request at a time with the MTP head: with HOST_KV up to 6 drafted tokens per step on sm_86, by how the
+      # request's drafts fare. HOST_KV also turns off HyperQwen's drafting from the request's own text (KCOPY, LOOKUP),
+      # which makes edits much faster in its other modes.
       MODE: mtp
       # The checkpoint with int4 routed experts (the int4-experts service above): 18.6 GiB of VRAM instead of 20.0.
       MODEL: /models/Qwen4-35B-A3B-HyperQwen-int4
@@ -78,9 +80,6 @@ services:
       # The card's part of the KV cache: 1.0 GB instead of the launcher's 1.2 GB for HOST_KV, no measurable difference
       # in speed.
       KVM: "1000000000"
-      # At most 8 drafted tokens per step also when a request copies its own text (default: 63). The 63-row ring needs
-      # 896-token blocks: out of memory on the first long prompt next to the desktop. 24: no faster in the edit test.
-      KCOPY: "8"
       # The n-gram table (32 GiB) in RAM, not read from the disk, even if the RAM is still full of another server's
       # pinned memory at the start (the launcher would decide by the free RAM).
       LOW_RAM: "0"
