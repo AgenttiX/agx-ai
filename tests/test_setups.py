@@ -1,4 +1,4 @@
-"""Tests of the agx-ai command (agx_ai.__main__), with the Docker and root commands replaced."""
+"""Tests of agx_ai.setups, agx_ai.docker and the agx-ai command, with the Docker and root commands replaced."""
 
 from __future__ import annotations
 
@@ -7,75 +7,77 @@ import subprocess
 
 import pytest
 
-from agx_ai import __main__ as cli
+from agx_ai import docker, setups
+from agx_ai.__main__ import main
 
-FLASH_NEXT = cli.REPO_DIR / "vllm-rtx3090-flash-next"
-HYPERQWEN = cli.REPO_DIR / "vllm-rtx3090-hyperqwen"
-QWEN4 = cli.REPO_DIR / "vllm-rtx3090-qwen4"
+FLASH_NEXT = setups.REPO_DIR / "vllm-rtx3090-flash-next"
+HYPERQWEN = setups.REPO_DIR / "vllm-rtx3090-hyperqwen"
+QWEN4 = setups.REPO_DIR / "vllm-rtx3090-qwen4"
 
 
 def test_resolve_directory() -> None:
-    assert cli.resolve_directory(None, host="agx-z2e-kubuntu") == QWEN4
-    assert cli.resolve_directory("vllm-rtx3090-hyperqwen", host="other") == HYPERQWEN
-    assert cli.resolve_directory(str(HYPERQWEN)) == HYPERQWEN
-    assert cli.resolve_directory(None, host="big-machine") == cli.REPO_DIR / "vllm-rtx-a4000-qwen4"
+    assert setups.resolve_directory(None, host="agx-z2e-kubuntu") == QWEN4
+    assert setups.resolve_directory("vllm-rtx3090-hyperqwen", host="other") == HYPERQWEN
+    assert setups.resolve_directory(str(HYPERQWEN)) == HYPERQWEN
+    assert setups.resolve_directory(None, host="big-machine") == setups.REPO_DIR / "vllm-rtx-a4000-qwen4"
     with pytest.raises(SystemExit):
-        cli.resolve_directory(None, host="unknown-host")
+        setups.resolve_directory(None, host="unknown-host")
     with pytest.raises(SystemExit):
-        cli.resolve_directory("no-such-configuration")
+        setups.resolve_directory("no-such-configuration")
 
 
 def test_published_ports() -> None:
     config = {"services": {"a": {"ports": [{"published": "9931", "target": 8000}]}, "b": {"ports": None}, "c": {}}}
-    assert cli.published_ports(config) == {"9931"}
+    assert docker.published_ports(config) == {"9931"}
 
 
 def test_conflicting_containers() -> None:
     config = {"name": "vllm-rtx3090-flash-next", "services": {"s": {"ports": [{"published": "9931"}]}}}
     containers = [
-        cli.Container("vllm-flash-next", "vllm-rtx3090-flash-next", str(FLASH_NEXT), frozenset({"9931"})),
-        cli.Container("llama-cpp-rtx3090", "llama-cpp-rtx3090", "/x", frozenset({"9931"})),
-        cli.Container("radeon", "llama-cpp-radeon-vii", str(cli.REPO_DIR / "llama-cpp-radeon-vii"),
+        docker.Container("vllm-flash-next", "vllm-rtx3090-flash-next", str(FLASH_NEXT), frozenset({"9931"})),
+        docker.Container("llama-cpp-rtx3090", "llama-cpp-rtx3090", "/x", frozenset({"9931"})),
+        docker.Container("radeon", "llama-cpp-radeon-vii", str(setups.REPO_DIR / "llama-cpp-radeon-vii"),
                       frozenset({"9932"})),
-        cli.Container("other", "", "", frozenset({"8080"})),
+        docker.Container("other", "", "", frozenset({"8080"})),
         # Another RTX 3090 configuration on another port
-        cli.Container("vllm-rtx3090", "vllm-rtx3090", str(cli.REPO_DIR / "vllm-rtx3090"), frozenset({"9999"})),
+        docker.Container("vllm-rtx3090", "vllm-rtx3090", str(setups.REPO_DIR / "vllm-rtx3090"), frozenset({"9999"})),
     ]
-    names = [c.name for c in cli.conflicting_containers(FLASH_NEXT, config, containers)]
+    names = [c.name for c in setups.conflicting_containers(FLASH_NEXT, config, containers)]
     assert names == ["llama-cpp-rtx3090", "radeon", "vllm-rtx3090"]
     # Only the port for a configuration without listed conflicts
-    names = [c.name for c in cli.conflicting_containers(HYPERQWEN, {**config, "name": "x"}, containers)]
+    names = [c.name for c in setups.conflicting_containers(HYPERQWEN, {**config, "name": "x"}, containers)]
     assert names == ["vllm-flash-next", "llama-cpp-rtx3090"]
     # Qwen4 stops Flash-Next's containers on other ports too (its Radeon VII worker)
-    worker = cli.Container("rvii-experts", "vllm-rtx3090-flash-next", str(FLASH_NEXT), frozenset())
-    names = [c.name for c in cli.conflicting_containers(QWEN4, {**config, "name": "vllm-rtx3090-qwen4"},
+    worker = docker.Container("rvii-experts", "vllm-rtx3090-flash-next", str(FLASH_NEXT), frozenset())
+    names = [c.name for c in setups.conflicting_containers(QWEN4, {**config, "name": "vllm-rtx3090-qwen4"},
                                                         [*containers, worker])]
     assert names == ["vllm-flash-next", "llama-cpp-rtx3090", "radeon", "vllm-rtx3090", "rvii-experts"]
 
 
 def test_big_machine_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """The big machine is recognized by the hash of its hostname, which is not written in the repository."""
-    monkeypatch.setattr(cli, "repo_alias", lambda host: "big-machine" if host == "hashed-host" else None)
-    assert cli.default_directory("hashed-host") == "vllm-rtx-a4000-qwen4"
-    assert cli.default_directory("other-host") is None
+    monkeypatch.setattr(setups, "repo_alias", lambda host: "big-machine" if host == "hashed-host" else None)
+    assert setups.default_directory("hashed-host") == "vllm-rtx-a4000-qwen4"
+    assert setups.default_directory("other-host") is None
 
 
 def test_a4000_conflicts() -> None:
     """The configurations of the two RTX A4000 stop each other, also llama.cpp on another port."""
-    qwen4 = cli.REPO_DIR / "vllm-rtx-a4000-qwen4"
+    qwen4 = setups.REPO_DIR / "vllm-rtx-a4000-qwen4"
     config = {"name": "vllm-rtx-a4000-qwen4", "services": {"s": {"ports": [{"published": "9932"}]}}}
     containers = [
-        cli.Container("llama", "llama-cpp-rtx-a4000", str(cli.REPO_DIR / "llama-cpp-rtx-a4000"), frozenset({"9931"})),
-        cli.Container("vllm", "vllm-rtx-a4000", str(cli.REPO_DIR / "vllm-rtx-a4000"), frozenset({"9932"})),
-        cli.Container("own", "vllm-rtx-a4000-qwen4", str(qwen4), frozenset({"9932"})),
-        cli.Container("rtx3090", "vllm-rtx3090", str(cli.REPO_DIR / "vllm-rtx3090"), frozenset({"9999"})),
+        docker.Container("llama", "llama-cpp-rtx-a4000", str(setups.REPO_DIR / "llama-cpp-rtx-a4000"),
+                         frozenset({"9931"})),
+        docker.Container("vllm", "vllm-rtx-a4000", str(setups.REPO_DIR / "vllm-rtx-a4000"), frozenset({"9932"})),
+        docker.Container("own", "vllm-rtx-a4000-qwen4", str(qwen4), frozenset({"9932"})),
+        docker.Container("rtx3090", "vllm-rtx3090", str(setups.REPO_DIR / "vllm-rtx3090"), frozenset({"9999"})),
     ]
-    assert [c.name for c in cli.conflicting_containers(qwen4, config, containers)] == ["llama", "vllm"]
+    assert [c.name for c in setups.conflicting_containers(qwen4, config, containers)] == ["llama", "vllm"]
 
 
 def test_no_hugepages_by_default() -> None:
     """The huge pages are disabled for all configurations, so that they start without root."""
-    assert all(not setup.hugepages_1g for setup in cli.SETUPS.values())
+    assert all(not setup.hugepages_1g for setup in setups.SETUPS.values())
 
 
 class FakeHost:
@@ -91,7 +93,7 @@ class FakeHost:
 
     def run(self, cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None,
             stdin: str | None = None, quiet: bool = False) -> None:
-        """Record a command (with the signature of cli.run)."""
+        """Record a command (with the signature of docker.run)."""
         del stdin, quiet
         self.cwds.append(cwd)
         self.commands.append(list(cmd))
@@ -112,19 +114,19 @@ class FakeHost:
 def host(monkeypatch: pytest.MonkeyPatch) -> FakeHost:
     fake = FakeHost(available=100)
     # The huge pages of Flash-Next as they were before they were disabled
-    monkeypatch.setitem(cli.SETUPS, "vllm-rtx3090-flash-next", cli.Setup(
+    monkeypatch.setitem(setups.SETUPS, "vllm-rtx3090-flash-next", setups.Setup(
         hugepages_1g=56, hugepages_env="QWEN38_EXPERT_STORE_HUGETLB",
-        conflicts=cli.SETUPS["vllm-rtx3090-flash-next"].conflicts))
-    monkeypatch.setattr(cli, "run", fake.run)
-    monkeypatch.setattr(cli, "write_root", fake.write_root)
-    monkeypatch.setattr(cli, "hugepages", fake.hugepages)
-    monkeypatch.setattr(cli, "compose_config", lambda _: {"name": "p", "services": {}})
-    monkeypatch.setattr(cli, "running_containers", list)
+        conflicts=setups.SETUPS["vllm-rtx3090-flash-next"].conflicts))
+    monkeypatch.setattr(docker, "run", fake.run)
+    monkeypatch.setattr(setups, "write_root", fake.write_root)
+    monkeypatch.setattr(setups, "hugepages", fake.hugepages)
+    monkeypatch.setattr(docker, "compose_config", lambda _: {"name": "p", "services": {}})
+    monkeypatch.setattr(docker, "running_containers", list)
     return fake
 
 
 def test_start_stop_hugepages(host: FakeHost) -> None:
-    cli.start(FLASH_NEXT)
+    setups.start(FLASH_NEXT)
     assert host.pages == 56
     assert ("drop_caches", "3") in host.writes
     assert host.commands[0] == ["docker", "compose", "pull", "--ignore-buildable", "--ignore-pull-failures"]
@@ -133,14 +135,14 @@ def test_start_stop_hugepages(host: FakeHost) -> None:
     env = host.envs[-1]
     assert env is not None
     assert env["QWEN38_EXPERT_STORE_HUGETLB"] == "1G"
-    cli.stop(FLASH_NEXT)
+    setups.stop(FLASH_NEXT)
     assert host.commands[-1] == ["docker", "compose", "stop"]
     assert host.pages == 0
 
 
 def test_start_not_enough_hugepages(host: FakeHost) -> None:
     host.available = 30
-    cli.start(FLASH_NEXT)
+    setups.start(FLASH_NEXT)
     # The partial reservation is released, and the runtime uses transparent huge pages.
     assert host.pages == 0
     env = host.envs[-1]
@@ -149,56 +151,56 @@ def test_start_not_enough_hugepages(host: FakeHost) -> None:
 
 
 def test_start_without_hugepages(host: FakeHost) -> None:
-    cli.main(["start", "vllm-rtx3090-flash-next", "--no-hugepages", "--no-pull", "--keep-orphans"])
+    main(["start", "vllm-rtx3090-flash-next", "--no-hugepages", "--no-pull", "--keep-orphans"])
     assert host.writes == []
     assert host.commands == [["docker", "compose", "up", "-d"]]
     env = host.envs[-1]
     assert env is not None
     assert env["QWEN38_EXPERT_STORE_HUGETLB"] == "0"
-    cli.main(["stop", "vllm-rtx3090-flash-next", "--keep-hugepages"])
+    main(["stop", "vllm-rtx3090-flash-next", "--keep-hugepages"])
     assert host.writes == []
 
 
 def test_other_configuration(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "running_containers", lambda: [
-        cli.Container("vllm-flash-next", "vllm-rtx3090-flash-next", str(FLASH_NEXT), frozenset({"9931"}))])
-    monkeypatch.setattr(cli, "compose_config",
+    monkeypatch.setattr(docker, "running_containers", lambda: [
+        docker.Container("vllm-flash-next", "vllm-rtx3090-flash-next", str(FLASH_NEXT), frozenset({"9931"}))])
+    monkeypatch.setattr(docker, "compose_config",
                         lambda _: {"name": "vllm-rtx3090-hyperqwen",
                                    "services": {"vllm": {"ports": [{"published": "9931"}]}}})
-    cli.main(["start", "vllm-rtx3090-hyperqwen"])
+    main(["start", "vllm-rtx3090-hyperqwen"])
     assert host.commands == [
         ["docker", "compose", "pull", "--ignore-buildable", "--ignore-pull-failures"],
         ["docker", "stop", "vllm-flash-next"],
         ["docker", "compose", "up", "-d", "--remove-orphans"],
     ]
     assert host.writes == []
-    cli.main(["stop", "vllm-rtx3090-hyperqwen"])
+    main(["stop", "vllm-rtx3090-hyperqwen"])
     assert host.writes == []
 
 
 def test_failed_command(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(*_args: object, **_kwargs: object) -> None:
         raise subprocess.CalledProcessError(3, ["docker"])
-    monkeypatch.setattr(cli, "run", fail)
+    monkeypatch.setattr(docker, "run", fail)
     with pytest.raises(SystemExit) as info:
-        cli.main(["stop", "vllm-rtx3090-hyperqwen"])
+        main(["stop", "vllm-rtx3090-hyperqwen"])
     assert info.value.code == 3
 
 
 def test_status(host: FakeHost, capsys: pytest.CaptureFixture[str]) -> None:
     host.pages = 56
-    cli.main(["status", "vllm-rtx3090-flash-next"])
+    main(["status", "vllm-rtx3090-flash-next"])
     assert host.commands == [["docker", "compose", "ps", "-a"]]
     assert "56 reserved, 56 free (the configuration uses 56)" in capsys.readouterr().out
 
 
 def test_running_containers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "capture", lambda *_args, **_kwargs: (
+    monkeypatch.setattr(docker, "capture", lambda *_args, **_kwargs: (
         "vllm-flash-next\tvllm-rtx3090-flash-next\t/repo/vllm-rtx3090-flash-next\t"
         "0.0.0.0:9931->8000/tcp, [::]:9931->8000/tcp\n"
         "plain\t\t\t\n"))
-    assert cli.running_containers() == [
-        cli.Container("vllm-flash-next", "vllm-rtx3090-flash-next", "/repo/vllm-rtx3090-flash-next",
+    assert docker.running_containers() == [
+        docker.Container("vllm-flash-next", "vllm-rtx3090-flash-next", "/repo/vllm-rtx3090-flash-next",
                       frozenset({"9931"})),
-        cli.Container("plain", "", "", frozenset()),
+        docker.Container("plain", "", "", frozenset()),
     ]

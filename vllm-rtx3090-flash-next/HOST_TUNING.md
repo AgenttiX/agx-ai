@@ -137,7 +137,7 @@ cat /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages   # 56
 
 ### Option B: reserve them before starting the server
 
-`uv run agx-ai start` (from the root of the repository, [`../agx_ai/__main__.py`](../agx_ai/__main__.py)) can do this
+`uv run agx-ai start` (from the root of the repository, [`../agx_ai/setups.py`](../agx_ai/setups.py)) can do this
 and the step below, but this is disabled (commented out in its `SETUPS`), so that it starts without root: it reserves the pages with sudo before `docker compose up -d`, sets
 `QWEN38_EXPERT_STORE_HUGETLB=1G` (otherwise `0`; `--no-hugepages` skips them), and if fewer than 56 pages are
 available, releases them and starts with transparent huge pages. `uv run agx-ai stop` gives them back
