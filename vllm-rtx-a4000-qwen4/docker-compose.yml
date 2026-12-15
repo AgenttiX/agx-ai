@@ -42,9 +42,9 @@ services:
       # copied from the prompt for answers that repeat it (spec-lookup).
       MODE: mtp
       MML: ${QWEN4_MML:-262144}
-      SEQS: ${QWEN4_SEQS:-4}
+      SEQS: ${QWEN4_SEQS:-8}
       # KV cache bytes per GPU (README.md: the variants).
-      KVM: ${QWEN4_KVM:-2600000000}
+      KVM: ${QWEN4_KVM:-2400000000}
       # The most draft rows of a step that copies from the prompt: the launcher's 63 while KVM has room for them
       # (325 MB per sequence), else the drafter's own count; 24 takes less memory (README.md).
       KCOPY: ${QWEN4_KCOPY:-}

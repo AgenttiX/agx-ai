@@ -5,16 +5,18 @@ alternative LLM for PaperQA2 and other clients of [`../vllm-rtx-a4000`](../vllm-
 ports and API key (the LLM on 9932, the embedding model on 9934). Two images were compared on both GPUs
 ([below](#hyperqwen-or-the-image-of-vllm-rtx3090-qwen4-2026-12-14)):
 [HyperQwen's Qwen4 track](https://github.com/syv-ai/HyperQwen/tree/main/qwen4) and the image of
-[`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md) (`ghcr.io/agenttix/agx-ai/vllm-qwen4`). HyperQwen generates
-~20 % faster, copies text 3-5 times as fast and serves concurrent requests twice as fast, so the two-GPU variants
-use it; the other image processes prompts ~25 % faster and holds twice the tokens per byte of KV cache. HyperQwen does
-not fit on one 16 GB card, so the one-GPU variant uses the other image.
+[`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md) (`ghcr.io/agenttix/agx-ai/vllm-qwen4`). HyperQwen with 8
+requests at once serves 8 concurrent requests 1.6 times as fast as the other image with 4 (675 vs 429 t/s in total),
+chats 20 % faster (5 % of it its custom all-reduce, which the other image cannot use with `expandable_segments`)
+and copies text from the prompt faster, so the two-GPU variants use it; the other image processes prompts ~25 % faster
+and holds twice the tokens per byte of KV cache. HyperQwen did not fit on one 16 GB card, so the one-GPU variant uses
+the other image.
 
 | Variant | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
-| **`tp2`** (the default) | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), MTP with 1-8 drafted tokens per step, 4 requests at once, TP 2 | 262144 (KV cache 350291 tokens) | 15622 MiB peak per GPU with a 260644-token prompt and 4 concurrent 30k-token prompts | ~41 GB (32 GiB of it the n-gram table in shared memory) | chat 233 t/s, 223-224 t/s at 6.4k-100k tokens of code context, edits 1434 t/s; 4 / 8 concurrent requests 595 / 741 t/s in total | 4600-5440 t/s at 6.4k-100k, 4387 t/s over 260644 tokens | Retrieval 83/88 (8k and 32k tokens), as the other image |
-| **`tp2-embedding`** | The same with 1.6 GB of KV cache per GPU and 24 rows for drafts copied from the prompt; Qwen3-Embedding-4B on both GPUs with its layers in RAM (as configuration 3 of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#configurations)) | 196608 (KV cache 226824 tokens) | 15827 MiB peak per GPU (with the embedding server) | ~41 GB + the embedding server's | chat 231 t/s, 222-225 t/s at 6.4k-100k, edits 977 t/s | 4590-5280 t/s; a 195108-token prompt at 4649 t/s; embeddings 8575 t/s | |
-| **`1gpu`** | The image of `../vllm-rtx3090-qwen4` (vLLM nightly b94097132 + `qwen4.patch`), processreap/Qwen4-35B-A3B-W4A16 with int4 MTP experts, Qwen's MTP head of 2026-12-07 and an int8 lm_head; the token embedding and the experts of ~13 layers in pinned RAM (6 GB), MTP 3, 4 requests at once, GPU 1 ([`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml)) | 65536 (KV cache 69532 tokens) | 15335 MiB peak | ~47 GB of process memory (the pinned n-gram table, 41.9 GB) | chat 81 t/s, 79-84 t/s at 6.4k-32k, edits 119 t/s; 4 concurrent requests 135 t/s in total | 2210-2660 t/s, 2762 t/s over 64036 tokens | The experts read over PCIe are the limit. llama.cpp not measured on this machine |
+| **`tp2`** (the default) | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), MTP with 1-8 drafted tokens per step, 8 requests at once, TP 2 | 262144 (KV cache 361333 tokens) | 15102 MiB peak per GPU in the benchmark, 15066 MiB with a 260644-token prompt and 4 and 8 concurrent 30k-token prompts | ~41 GB (32 GiB of it the n-gram table in shared memory) | chat 239 t/s, 208-244 t/s at 6.4k-100k tokens of code context, edits 493 t/s; 1 / 4 / 8 concurrent agents 157 / 492 / 675 t/s in total | 4500-5480 t/s at 6.4k-100k, 4248 t/s over 260644 tokens | Retrieval 83/88 (8k and 32k tokens), as the other image |
+| **`tp2-embedding`** | The same with 1.2 GB of KV cache per GPU; Qwen3-Embedding-4B on both GPUs with its layers in RAM (as configuration 3 of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#configurations)) | 163840 (KV cache 175729 tokens) | 15879 MiB peak on GPU 0 (with the embedding server and the desktop), also with a 162340-token prompt and 8 concurrent 30k-token prompts with embeddings | ~41 GB + the embedding server's | chat 230 t/s, 218-227 t/s at 6.4k-100k, edits 495 t/s; 1 / 4 / 8 concurrent agents 216 / 492 / 658 t/s in total | 4620-5210 t/s, 4786 t/s over 162340 tokens; embeddings 8583-8603 t/s | With 1.4 GB of KV cache (196608 tokens), the embedding server ran out of memory |
+| **`1gpu`** | The image of `../vllm-rtx3090-qwen4` (vLLM nightly b94097132 + `qwen4.patch`), processreap/Qwen4-35B-A3B-W4A16 with int4 MTP experts, Qwen's MTP head of 2026-12-07 and an int8 lm_head; the token embedding and the experts of ~12 layers in pinned RAM (5.6 GB), MTP 3, 4 requests at once, GPU 1 ([`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml)) | 65536 (KV cache 69532 tokens) | 15735 MiB peak with a 64036-token prompt and 4 concurrent 16k-token prompts | ~47 GB of process memory (the pinned n-gram table, 41.9 GB) | chat 84 t/s, 83-84 t/s at 6.4k-32k, edits 123 t/s; 4 concurrent requests 148 t/s in total | 2290-2760 t/s, 2860 t/s over 64036 tokens | The experts read over PCIe are the limit. llama.cpp not measured on this machine |
 
 Measured on 2026-12-14/15 with `bench_http.py` (`--repeat 2` for the final rows). See
 [`../vllm-rtx-a4000/README.md`](../vllm-rtx-a4000/README.md#hardware) for the hardware: Ubuntu 24.04.5, Threadripper
@@ -75,59 +77,75 @@ Both on both GPUs, 4 requests at once, MTP, quick runs (`--repeat 1`) back to ba
 | Code context 6.4k / 32k / 100k | **226 / 225 / 223 t/s** | 197 / 196 / 207 t/s |
 | Their prompts | 4950 / 4850 / 4620 t/s | **6130 / 5990 / 5740 t/s** |
 | Edits (a 2235-token file sent back) | **1439 t/s** (drafts copied from the prompt) | 295 t/s |
-| 1 / 4 concurrent requests (1024 + 256 tokens) | **623 / 583 t/s** in total | 227 / 318 t/s |
+| 1 / 4 concurrent requests (1024 + 256 tokens; text copied, see below) | 623 / 583 t/s in total | 227 / 318 t/s |
+| 1 / 4 / 8 concurrent agents (`concurrent_agents.py`, 4000-token code contexts, 4 slots) | 271 / 397 / 462 t/s in total (`SEQS=4`, `KVM=2600000000`) | 216 / 407 / 429 t/s |
 | Peak VRAM per GPU | 14550 MiB | 13936 MiB |
 | Retrieval, 8k + 32k tokens | 83/88 | 83/88 |
 | RAM of the container | 43 GB (the n-gram table once, in shared memory) | 48 GB (the BF16 n-gram table pinned once) |
 
-Both images run correctly with TP 2: 8/8 short questions (`chat_stream.py`), the same retrieval score as each other
-and as the RTX 3090 (37-38/44 at 8k there, 40/44 here), and the draft acceptance of the RTX 3090.
-`qwen4.patch` (written for one GPU) needed no change: its draft vocabulary reads the whole lm_head on every rank, and
-the hyper-connection and routing kernels see the full hidden size. HyperQwen used vLLM's custom all-reduce (its
+With TP 2, both images answered 8/8 short questions (`chat_stream.py`) and scored 83/88 in retrieval; the image of
+`vllm-rtx3090-qwen4` scored 40/44 at 8k tokens, where the RTX 3090 (one GPU, the same image and checkpoint) scored
+37-38/44, and its draft acceptance was the same as there. `qwen4.patch` was written for one GPU and ran unchanged; no
+logprob comparison against one GPU was made (TODO.md). Of its kernels, the draft vocabulary reads the whole
+lm_head on every rank (`draft_vocab.py`); the others were not reviewed for TP. HyperQwen used vLLM's custom all-reduce (its
 launcher does not set `expandable_segments`), the other image PyNCCL (`disable-custom-all-reduce`, as the custom
 all-reduce does not work with `expandable_segments`; [`../vllm/OPTIMIZATIONS.md`](../vllm/OPTIMIZATIONS.md#tensor-parallelism-2x-rtx-a4000)).
-HyperQwen's lead in edits comes from the drafts copied from the prompt (`spec-lookup`); in generation, presumably
-from its kernels and adaptive drafting (not profiled here). Its two-GPU setup had been measured upstream too (PR #499 of HyperQwen: MTP prose 177 t/s on 2x
-A4000).
+HyperQwen's lead in edits comes from the drafts copied from the prompt (`spec-lookup`), which also copy the repeated
+text of `bench_http.py`'s concurrency prompts (one request: 1330 t/s, against 235 t/s in chat), so that row overstates
+the difference. With distinct code contexts and questions (`vllm/concurrent_agents.py`), both images served 4 and 8
+agents about equally fast with 4 slots; HyperQwen with 8 slots served 8 agents at 675 t/s
+([below](#hyperqwens-settings-on-two-gpus-2026-12-15); the other image was not tried with 8).
+In chat, HyperQwen's custom all-reduce is worth ~5 % (quick runs with `SEQS=4`: 217 t/s, 207 t/s with
+`--disable-custom-all-reduce`, which took no less memory); the other image runs without it. Its two-GPU setup had
+been measured upstream too (PR #499 of HyperQwen: MTP prose 177 t/s on 2x A4000).
 
 ## HyperQwen's settings on two GPUs (2026-12-15)
 
 HyperQwen's launcher sizes its CUDA graphs and buffers from `SEQS`, `KVM` and `KCOPY` (the most draft rows of a step
 that copies from the prompt: 63 while `KVM` has room for that, 325 MB per sequence, else the drafter's own 8):
 
-| `SEQS` / `KVM` per GPU / `KCOPY` | KV cache | VRAM at rest | Chat | Code context 6.4k / 32k / 100k | Edits | 4 / 8 concurrent | Peak |
+| `SEQS` / `KVM` per GPU / `KCOPY` | KV cache | VRAM at rest | Chat | Code context 6.4k / 32k / 100k | Edits | 1 / 4 / 8 concurrent agents | Peak |
 |---|---|---|---|---|---|---|---|
-| 8 / 2.6 GB / 63 | 350291 tokens | 15880 MiB | - | - / - / 255 t/s | - | - / 143 t/s with 8k prompts | 15950 MiB: too close |
-| 8 / 2.4 GB / 8 (below 8 x 325 MB) | 361333 | 14956 MiB | 239 t/s | 242 / 244 / 208 t/s | 493 t/s | 633 / 629 t/s | 15102 MiB |
-| **4 / 2.6 GB / 63 (`tp2`)** | 350291 | 15044 MiB | 233 t/s | 224 / 224 / 223 t/s | **1434 t/s** | 595 / **741 t/s** | 15622 MiB |
-| 4 / 1.6 GB / 24 + embedding server (`tp2-embedding`) | 226824 | 15601 MiB | 231 t/s | 222 / 223 / 225 t/s | 977 t/s | - | 15827 MiB |
+| 8 / 2.6 GB / 63 | 350291 tokens | 15880 MiB | - | - / - / 255 t/s | - | - | 15950 MiB: too close |
+| **8 / 2.4 GB / 8 (below 8 x 325 MB; `tp2`)** | 361333 | 14956 MiB | 239 t/s | 242 / 244 / 208 t/s | 493 t/s | 157 / 492 / **675 t/s** | 15102 MiB |
+| 4 / 2.6 GB / 63 | 350291 | 15044 MiB | 233 t/s | 224 / 224 / 223 t/s | **1434 t/s** | **271** / 397 / 462 t/s | 15622 MiB |
+| 4 / 1.6 GB / 24 + embedding server | 226824 | 15601 MiB | 231 t/s | 222 / 223 / 225 t/s | 977 t/s | - | 15827 MiB |
+| 8 / 1.4 GB / 8 + embedding server | 207677 | 15731 MiB | - | - | - | 216 / 491 / 662 t/s | the embedding server ran out of memory |
+| **8 / 1.2 GB / 8 + embedding server (`tp2-embedding`)** | 175729 | 15603 MiB | 230 t/s | 218 / 227 / 226 t/s | 495 t/s | 216 / 492 / 658 t/s | 15879 MiB |
 
-With 4 sequences, 8 concurrent requests still ran faster in total than with 8 (the 4 others wait), and the copied
-drafts make edits 3 times as fast, so `tp2` takes 4. The 63 copy rows cost ~0.9 GiB of graphs and buffers per GPU;
-next to the embedding server (1.7 GiB per GPU), 24 rows and 1.6 GB of KV cache fit. Both variants passed the stress
-test with their files as committed: `tp2` a 260644-token prompt (4387 t/s, 59 s) and 4 concurrent 30k-token
-prompts; `tp2-embedding` a 195108-token prompt (4649 t/s) and 4 and 8 concurrent 30k-token prompts with embedding
-batches at the same time.
+The concurrent agents each have their own 4000-token code context and question, so their answers are not copied from
+the prompt. With 8 slots, 8 agents run at once (675 instead of 462 t/s in total, the first token after 0.3-0.8 s
+instead of up to 5 s for the four that waited), so both two-GPU variants take 8, as configurations 1 and 2 of
+`../vllm-rtx-a4000`. Edits are then 493 instead of 1434 t/s: with less than 325 MB of KV cache per sequence, the
+launcher drafts at most the MTP head's 8 tokens per step instead of 63 copied ones (whose CUDA graphs and buffers took
+~0.9 GiB per GPU). A single request with code is faster with 4 slots (271 t/s), for the same reason.
+Next to the embedding server (1.7 GiB per GPU), 1.4 GB of KV cache passed the stress test, but the embedding server
+then ran out of memory in the embedding test after the full benchmark (20 MiB free on GPU 0, which also has the
+desktop); 1.2 GB leaves ~190 MiB more. Stress tests with the files as committed: `tp2` a 260644-token prompt (4248 t/s) and 4 and 8 concurrent 30k-token prompts, peak 15066 MiB; `tp2-embedding` a 162340-token prompt (4786 t/s), 4 and 8 concurrent 30k-token prompts with embedding batches, the embedding test after the full benchmark, peak 15879 MiB, ~100 MiB below what CUDA sees on GPU 0 (as configuration 3 of `../vllm-rtx-a4000`).
 
 ## One GPU (2026-12-15)
 
 The models need ~18 GiB (the GPTQ checkpoint with the token embedding in RAM) or 20.2 GiB (HyperQwen), more than the
 16 GB of a card:
-- **HyperQwen** ran out of memory while loading: its `HQ_MOE_MANAGED=1` (the experts in CUDA managed memory, paged
-  in on demand) moves the experts to managed memory only after they are created on the GPU, which needs all of them
-  there first (`modelopt.py` `create_weights`). Upstream uses it for contexts beyond the card on 24 GB, and two cards
-  for 12-16 GB ones.
-- **The image of `../vllm-rtx3090-qwen4`** with the token embedding and the experts of the first ~13 layers in pinned
-  RAM (UVA, `cpu-offload-gb: 6.0`): 12.84 GiB of weights on the GPU, 69532 KV tokens in 1.2 GB.
+- **HyperQwen** ran out of memory while loading in the one attempt, with `HQ_MOE_MANAGED=1` (the experts in CUDA
+  managed memory, paged in on demand): it moves the experts to managed memory only after they are created on the GPU
+  (`modelopt.py` `create_weights`), so all of them must fit there first. Upstream uses it for contexts beyond the card
+  on 24 GB, and two cards for 12-16 GB ones. Its image with vLLM's UVA offloading of the experts was not tried.
+- **The image of `../vllm-rtx3090-qwen4`** with the token embedding and the experts of the first layers in pinned RAM
+  (UVA): with `cpu-offload-gb: 6.0` (~13 layers), 12.84 GiB of weights on the GPU, 69532 KV tokens in 1.2 GB.
 
-| `num_speculative_tokens` | Chat | Code context 6.4k / 32k | Edits | Prompts (8k) | Peak |
+| `num_speculative_tokens`, `cpu-offload-gb` | Chat | Code context 6.4k / 32k | Edits | Prompts (8k) | Peak |
 |---|---|---|---|---|---|
-| **3** | 80 t/s | 83 / 97 t/s | 119 t/s | 2575 t/s | 15335 MiB |
-| 2 | 82 t/s | 87 / 98 t/s | 105 t/s | 2666 t/s | 15325 MiB |
+| 3, 6.0 (quick) | 80 t/s | 83 / 97 t/s | 119 t/s | 2575 t/s | 15335 MiB |
+| 2, 6.0 (quick) | 82 t/s | 87 / 98 t/s | 105 t/s | 2666 t/s | 15325 MiB |
+| 3, 6.0 | 81 t/s | 79 / 84 t/s | 119 t/s | 2661 t/s | 15335 MiB |
+| **3, 5.6 (`1gpu`)** | **84 t/s** | **84 / 83 t/s** | **123 t/s** | **2758 t/s** | **15735 MiB** |
 
-(Quick runs; the final file with `--repeat 2`: chat 81 t/s, 79 / 84 t/s, edits 119 t/s, prompts 2210-2660 t/s; a 64036-token prompt at 2762 t/s and 4 concurrent 16k-token prompts, peak 15335 MiB.) The decode steps read the experts of 13 layers over PCIe, as on the RTX 3090 (~7 % of generation per
-layer there): generation is ~40 % of the two-GPU variants'. 3 drafted tokens, as on the RTX 3090; 2 are within the
-noise except in edits.
+(The last two with `--repeat 2`.) The decode steps read the experts of ~12-13 layers over PCIe (on the RTX 3090:
+~7 % of generation per layer); generation is ~35-40 % of the two-GPU variants'. 3 drafted tokens, as on the RTX
+3090; 2 are within the noise except in edits. One layer fewer in RAM (5.6 GB, 13.23 GiB of weights on the GPU) gave
++3-5 % and 400 MiB more: the peak (also with a 64036-token prompt, 2860 t/s, and 4 concurrent 16k-token prompts) is
+~240 MiB below the 15.6 GiB that CUDA sees; GPU 1 has no desktop session.
 
 ## Not tried
 

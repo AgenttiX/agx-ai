@@ -554,10 +554,12 @@ What has given the largest gains, roughly in order:
 - Split an embedding server on the same GPUs with TP too, so that the LLM gets an equal KV cache on both GPUs.
 - **Qwen4-35B-A3B with TP 2** (2026-12-14/15, [README](../vllm-rtx-a4000-qwen4/README.md)): HyperQwen's Qwen4 track
   (NVFP4 experts, adaptive MTP, drafts copied from the prompt) against the image of `vllm-rtx3090-qwen4` (GPTQ int4,
-  MTP 3): chat 235 vs 196 t/s, edits 1439 vs 295 t/s, 4 concurrent requests 583 vs 318 t/s in total, prompts 4600-4950
-  vs 5740-6130 t/s, 188k vs 388k KV tokens in 1.6 vs 3.0 GB per GPU, the same retrieval score. `qwen4.patch` works with
-  TP 2 unchanged. HyperQwen's 63 copy rows (`KCOPY`) cost ~0.9 GiB per GPU with 8 sequences; with 4 sequences, 8
-  concurrent requests still ran faster in total (741 vs 629 t/s), and edits 3x.
+  MTP 3): chat 235 vs 196 t/s (~5 % of it HyperQwen's custom all-reduce), edits 1439 vs 295 t/s, prompts 4600-4950 vs
+  5740-6130 t/s, 188k vs 388k KV tokens in 1.6 vs 3.0 GB per GPU, the same retrieval score; with 4 slots, 4 and 8
+  concurrent agents about equally fast (397-462 vs 407-429 t/s), HyperQwen with 8 slots 675 t/s. `qwen4.patch` ran
+  unchanged with TP 2. `bench_http.py`'s concurrency prompts repeat text, which HyperQwen's `spec-lookup` copies
+  (one request 1330 t/s against 235 in chat): compare concurrency with `vllm/concurrent_agents.py` there. HyperQwen's
+  63 copy rows (`KCOPY`, taken while `KVM` >= 325 MB per sequence) cost ~0.9 GiB per GPU.
 - TP2 vLLM vs llama.cpp: pp 1.4x, 4 concurrent 8k requests 1.6x; long-context tg better only with int8 + CUSTOM.
 
 ## MoE and weights on the CPU
@@ -602,10 +604,10 @@ What has given the largest gains, roughly in order:
   32 GB, 2026-12-05: works; the page cache keeps the rows in use), but serves them as stored, so the table must be in
   the model's dtype (`convert_qwen4_gptq_dp4a.py` rewrites it to FP16 in place for Pascal).
 - **Qwen4-35B-A3B on one 16 GB RTX A4000** (2026-12-15, [README](../vllm-rtx-a4000-qwen4/README.md#one-gpu-2026-12-15)):
-  the token embedding and the experts of ~13 layers in pinned RAM (UVA, `cpu-offload-gb: 6.0`): chat 80 t/s,
-  prompts 2200-2580 t/s, 65536 tokens of context. HyperQwen's `HQ_MOE_MANAGED=1` (experts in CUDA managed memory)
-  does not help when the weights exceed the card: the experts are moved to managed memory only after they were
-  created on the GPU, which ran out of memory while loading.
+  the token embedding and the experts of ~12 layers in pinned RAM (UVA, `cpu-offload-gb: 5.6`): chat 84 t/s,
+  prompts 2290-2760 t/s, 65536 tokens of context. HyperQwen's `HQ_MOE_MANAGED=1` (experts in CUDA managed memory)
+  did not help when the weights exceed the card (one attempt): the experts are moved to managed memory only after
+  they were created on the GPU, which ran out of memory while loading.
 - **Qwen4-35B-A3B with experts in RAM** (UVA, RTX 3090, 2026-12-05): each layer of experts in pinned RAM costs ~7 %
   of generation (205 -> 150 t/s with 3 layers, 131 with 5) and more of prompt processing (all of a layer's experts
   over PCIe per chunk: 7300-7980 -> 5240-5670 t/s with 3). 262144 tokens with 3 layers and int8 hyper-connections,

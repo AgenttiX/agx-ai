@@ -1,7 +1,7 @@
 # vllm serve --config for Qwen4-35B-A3B on one RTX A4000 (16 GB, GPU 1) of the Big Machine, with the image of
 # ../vllm-rtx3090-qwen4 (vLLM nightly b94097132 + qwen4.patch, ghcr.io/agenttix/agx-ai/vllm-qwen4). HyperQwen does not
-# fit on one 16 GB card (README.md). Measured 2026-12-15: chat 81 t/s, 79-84 t/s at 6.4k-32k tokens of code context,
-# edits 119 t/s, prompts 2210-2660 t/s. Measurements: README.md
+# fit on one 16 GB card (README.md). Measured 2026-12-15: chat 84 t/s, 83-84 t/s at 6.4k-32k tokens of code context,
+# edits 123 t/s, prompts 2290-2760 t/s. Measurements: README.md
 #
 # processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with its MTP drafter's experts in int4, Qwen's MTP head of 2026-12-07
 # and the lm_head in int8, built locally by ../agx_ai/vllm/quantize/qwen4_mtp_experts.py (README.md, Checkpoint): 18.0
@@ -13,8 +13,8 @@ served-model-name: Qwen/Qwen4-35B-A3B
 trust-remote-code: true
 # Text only: the vision tower would take VRAM from the context.
 language-model-only: true
-# The KV cache below holds 69532 tokens with 3 drafted tokens (1.06 times the context). Peak 15335 MiB in the
-# benchmark and with a 64036-token prompt (README.md).
+# The KV cache below holds 69532 tokens with 3 drafted tokens (1.06 times the context). Peak 15735 MiB in the
+# benchmark and with a 64036-token prompt (README.md), ~240 MiB below the 15.6 GiB that CUDA sees: GPU 1 has no desktop.
 max-model-len: 65536
 # Set explicitly, so that the context does not depend on the profiling. vLLM still checks at startup that
 # gpu-memory-utilization of the GPU memory is free.
@@ -41,10 +41,10 @@ enable-prefix-caching: true
 reasoning-parser: qwen4
 enable-auto-tool-choice: true
 tool-call-parser: qwen4
-# The token embedding (0.95 GiB, qwen4.patch wraps it for the UVA offloader) and the experts of the first ~13 layers
+# The token embedding (0.95 GiB, qwen4.patch wraps it for the UVA offloader) and the experts of the first ~12 layers
 # (0.39 GiB per layer) in pinned RAM, read over PCIe (UVA): the GPU reads only the selected experts in decode, all of
 # a layer's experts in each prefill chunk. The offloader takes parameters in order until cpu-offload-gb is reached:
-# 12.84 GiB of weights stay on the GPU. The PLE n-gram table (41.9 GB) is in pinned RAM anyway.
+# 13.23 GiB of weights stay on the GPU. 6.0 (12.84 GiB on the GPU): chat 81 t/s, prompts 2210-2660 t/s, peak 15335 MiB. The PLE n-gram table (41.9 GB) is in pinned RAM anyway.
 offload-backend: uva
-cpu-offload-gb: 6.0
+cpu-offload-gb: 5.6
 cpu-offload-params: [embed_tokens, experts]
