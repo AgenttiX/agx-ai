@@ -159,6 +159,11 @@ What has given the largest gains, roughly in order:
   Triton, 4.5-5.8x slower on sm_86): 1.95x the tokens of int8 in the same memory (Qwen3.8-27B with DFlash2: 262128
   instead of 139264 tokens of context in 5.95 GB) at the same speed (decode attention 2.2x faster, but the 8-token
   verify is compute-bound). KL divergence 12x the noise floor (retrieval 121 vs 123/132): an opt-in, not the default.
+- **NVFP4 KV for Qwen4's QSA layers** (HyperQwen `KV=nvfp4`, `qsa-nvfp4-sm86`, the format the model was trained
+  for; 2026-12-15, 2x RTX A4000, [README](../vllm-rtx-a4000-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15)):
+  1.62x the tokens of fp8 in the same memory (285262 vs 175729 in 1.2 GB per GPU with TP 2), the same speed and
+  peak; retrieval at 32k/120k 42/44 as the noise floor of fp8 (mean KLD 0.023 vs 0.012, 2 flips each). The QSA
+  indexer's keys in fp8 (`indexer_kv_dtype`) add only 2 %.
 - **Triton split-KV fix** (`v0.34.patch` until v0.31.0, upstream since v0.33.0): the 3D split-KV kernel for speculative-decoding verification batches
   (≤8 query tokens). Qwen MTP at 32k 23.7 -> 64 t/s; Gemma at 100k 16.7 -> 84 t/s; identical answers.
 - **Triton prefill tuning for sm_86** (head size 256): pp at 96k 395 -> 582 t/s. The same tuning on gfx906 was
@@ -560,6 +565,12 @@ What has given the largest gains, roughly in order:
   unchanged with TP 2. `bench_http.py`'s concurrency prompts repeat text, which HyperQwen's `spec-lookup` copies
   (one request 1330 t/s against 235 in chat): compare concurrency with `vllm/concurrent_agents.py` there. HyperQwen's
   63 copy rows (`KCOPY`, taken while `KVM` >= 325 MB per sequence) cost ~0.9 GiB per GPU.
+- **Where a TP 2 decode step goes** (Qwen4-35B-A3B with HyperQwen, MTP, 2026-12-15): routed experts 19 %, int8 GEMVs
+  17 %, hyper-connections 16 %, int4 GDN projections 14 %, the custom all-reduce and the vocabulary all-gather only
+  6 %. Launch configs tuned for one GPU are keyed by the weight's shape, and the halved shapes of TP 2 miss the tables:
+  4 of HyperQwen's 6 per-rank int8 GEMV shapes ran a generic config. Retuned on the A4000, the shared expert's
+  gate_up took 44 % less in isolation but nothing end to end, as the shared expert runs on a side stream next to the
+  routed experts: check the stream in the profile before tuning a kernel.
 - TP2 vLLM vs llama.cpp: pp 1.4x, 4 concurrent 8k requests 1.6x; long-context tg better only with int8 + CUSTOM.
 
 ## MoE and weights on the CPU

@@ -160,6 +160,74 @@ the same at 120k. Upstream measured the next-token NLL over 100k-token texts at 
 149/164 against fp8's 152 (HyperQwen's `docs/serving.md`). For 60 % more context next to the embedding model this
 is the default of `tp2-embedding`; `QWEN4_KV=fp8` with `QWEN4_MML=163840` in [`.env`](.env) restores fp8.
 
+## Decode kernels on the A4000 (2026-12-15)
+
+A torch profile of one 300-token answer (`tp2` settings, MTP; `--profiler-config`, rank 0, summed with
+[`profile_kernels.py`](../agx_ai/benchmark/vllm/profile_kernels.py) over 148 target steps; the profiler slows the
+kernels, so only the shares count):
+
+| Share of the GPU time per step | Kernels |
+|---|---|
+| 18.9 % | the routed experts (Marlin MoE on the NVFP4 experts) |
+| 17.3 % | HyperQwen's Triton int8 GEMV `hq_w8a16` (QSA projections, shared experts, MTP layer) |
+| 15.5 % | the hyper-connections (`_down_fused`, `_up_mix`, `_hc_combine_norm`; ~10 µs per call, 88 calls per step) |
+| 13.5 % | Marlin int4 for the GDN projections (HyperQwen's W4 sidecar) |
+| 5.8 % | tensor parallelism: the custom all-reduce 4.6 %, the vocabulary all-gather 1.2 % |
+| 4.1 % each | the router and gate projections (`_small_linear_fused`), `act_and_mul` |
+| 3.6 % | the LM-head screen |
+| ~4 % | the GDN recurrence and the QSA attention |
+
+HyperQwen's kernels were tuned on one RTX 3090 (82 SMs); the A4000 has 48. The int8 GEMV picks its launch config
+from tables keyed by the weight's shape (`hq_w8a16_op.py`: `_SMALL` for up to 16 rows, i.e. decode and MTP
+verification). With TP 2 the shapes are halved, and four of the six per-rank shapes (logged by an overlay of the
+module) were not in the tables and ran the generic config (BLOCK_N 32, no split-K): 10240x2048, 5248x2048 (the QSA
+q/k/v and indexer projections), 512x2048 and 2048x256 (the shared expert). A sweep on the A4000 (BLOCK_N 16-128,
+split-K 1-8, 2-4 stages; 40 distinct weights per CUDA graph, M = 1, 4 and 9 rows) against the config in use:
+
+| Shape (N x K, per rank) | In use | Best on the A4000 | µs at M = 1 / 4 / 9 |
+|---|---|---|---|
+| 512x2048 (shared expert gate_up) | generic (32, 1, 4, 3) | split-K 8 (32, 8, 4, 2) | 10.9 / 10.9 / 11.0 -> 6.1 / 6.0 / 6.2 |
+| 10240x2048 | generic (32, 1, 4, 3) | (32, 1, 4, 2) | 58.7 / 59.3 / 60.9 -> 56.3 / 56.5 / 57.0 |
+| 5248x2048 (QSA q/k/v + indexer) | generic | (64, 1, 4, 2) | 1 % less: at the memory bandwidth (10.7 MB in 30 µs) |
+| 2048x256 (shared expert down) | generic | - | 4.1 µs, 2 % less |
+| 2048x2048, 1024x2048 (in the 3090 tables) | 3090 | - | 0-2 % less |
+
+The shared expert runs on a side stream next to the routed experts (its gate_up, `act_and_mul` and down took ~47 µs
+of a layer's ~59 µs of routed experts in the profile, 14 and 17 µs instead of 11 and 4 µs alone), so it is not on the
+critical path, and a faster gate_up only leaves the routed experts more of the GPU. End to end (quick runs, `tp2`
+settings, the tables of the 3090 (A) against the two A4000 entries (B), alternating):
+
+| Generation, t/s | Chat | Code context 6.4k | 32k | Edits |
+|---|---|---|---|---|
+| A: the 3090's tables | 214.3, 213.2 | 235.6, 236.0 | 240.3, 240.4 | 496.4, 496.5 |
+| B: + 512x2048 split-K 8, 10240x2048 (32, 1, 4, 2) | 219.0, 215.6 | 233.1, 234.7 | 239.3, 241.0 | 498.6, 493.4 |
+
+No difference (the edit test repeats within ±0.5 %), so the entries were not adopted. What is left on the A4000: the
+routed experts and the GDN projections are Marlin kernels reading the weights; the next candidate is the
+hyper-connection kernels (15.5 %, launch configs from the 3090), which are on the critical path (TODO.md). The sweep is
+[`sweep_hq_w8.py`](sweep_hq_w8.py); the shapes came from a copy of `hq_w8a16_op.py` that prints each new
+(M, N, K) in `_impl`, mounted over the image's.
+
+## Combining the two images? (2026-12-15)
+
+What each image has for Qwen4-35B-A3B, and what moving it to the other would take. The two are built on different
+vLLM commits (HyperQwen: 3a3294feb with the Qwen4 PR #71659 and ~60 patch topics; `vllm-qwen4`: the nightly
+b94097132 with `qwen4.patch`), so a merged image means porting one series onto the other, worth it only for a
+measured gain:
+
+| | `vllm-qwen4` (`qwen4.patch`) | HyperQwen | Verdict on two A4000 |
+|---|---|---|---|
+| KV cache | fp8 | fp8, or NVFP4 (1.6x the tokens) | HyperQwen's NVFP4 is in use (`tp2-embedding`) |
+| KV cache in host memory | `kv_cache_host` (UVA) | `HOST_KV` (vLLM's HiSparse tier, up to the model's 1M tokens) | Both serve one request at a time: not for PaperQA2's 8 |
+| Routed experts | GPTQ int4 (processreap) | NVFP4 (the trained format); int4 through `moe-int4-experts` | The only checkpoint-level combination: upstream, int4 experts took 1.45 GB less of one 3090 at the same speed (QA 64/65 vs 65/65). `int4_experts.py` wants a GPTQModel checkpoint; processreap's is compressed-tensors with static act-order, so it needs a small adapter (TODO.md) |
+| Speculative decoding | MTP 3, drafts from part of the vocabulary | MTP with 1-8 drafts by acceptance, drafts copied from the prompt (edits 3x), DFlash2 | HyperQwen's |
+| All-reduce | PyNCCL (`expandable_segments` rules out the custom one) | custom all-reduce (+5 % in chat) | HyperQwen's |
+| Prompts | of code ~25 % faster (a synthetic 8k-token prompt equally fast: 4672 vs 4617 t/s) | | Not explained; a profile of the prefill of both is the next step |
+| One GPU | fits, with the experts of ~12 layers in RAM | 20.2 GiB, does not fit | `vllm-qwen4` (`1gpu`) |
+
+So on two GPUs, HyperQwen already has the better form of everything but the prompts of code, and the one cheap
+combination is the int4 experts of the GPTQ checkpoint in HyperQwen.
+
 ## One GPU (2026-12-15)
 
 The models need ~18 GiB (the GPTQ checkpoint with the token embedding in RAM) or 20.2 GiB (HyperQwen), more than the

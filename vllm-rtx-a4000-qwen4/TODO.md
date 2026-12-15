@@ -9,6 +9,14 @@
   --reference`): so far only the answers, the retrieval score and the draft acceptance were checked.
 - HyperQwen `MODE=dflash` against `MODE=mtp` on PaperQA2's summaries (upstream: slower on prose, faster on code).
 - `tp2-embedding`: `KCOPY=24` with 8 slots (copied drafts for edits) if the memory allows.
+- HyperQwen with the int4 experts of processreap's GPTQ checkpoint (`moe-int4-experts`; upstream 1.45 GB less on
+  one card at the same speed): an adapter from compressed-tensors (static act-order, symmetric, group 128) to the
+  GPTQModel layout that `qwen4/scripts/int4_experts.py` reads, then the quality against NVFP4 and the freed memory
+  as KV cache or `KCOPY` rows (README.md, Combining the two images).
+- Retune HyperQwen's hyper-connection kernels (`_down_fused`, `_up_mix`: 15.5 % of a decode step, ~10 µs per call)
+  and the rest of its 3090-tuned launch tables for the A4000's 48 SMs (README.md, Decode kernels).
+- A profile of the prefill of both images, to find why `vllm-qwen4` reads prompts of code ~25 % faster.
+- A long-context variant with `HOST_KV` (one request at a time, up to the model's 1M tokens): TP 2 not yet tried.
 - `1gpu`: `--hc-bits 8` (-312 MiB of VRAM, ~-4 % generation on the RTX 3090) for one more layer of experts on the GPU;
   HyperQwen's image with vLLM's UVA offloading of the experts; llama.cpp with `--n-cpu-moe` for the comparison of the
   README's summary table.
