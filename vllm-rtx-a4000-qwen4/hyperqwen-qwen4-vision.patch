@@ -1,0 +1,58 @@
+--- a/vllm/models/qwen4_exp/nvidia/model.py
++++ b/vllm/models/qwen4_exp/nvidia/model.py
+@@ -100,6 +100,8 @@
+ from .ops.cute_dsl.hc_down_silu import request_hc_down_silu_warmup
+ from .ple_layer import Qwen4ExpPLELayer
+ from .qsa import Qwen4ExpQSAAttention
++# agx-ai: the vision tower on the CPU (QWEN38_VISION_DEVICE=cpu), see cpu_vision.py.
++from .cpu_vision import CpuVisionTower, cpu_vision_enabled
+ 
+ # Transformers v5.18 renamed `qwen_sparse_attention` to `indexed_attention`
+ # TODO: Delete qwen_... once Transformers 5.18.0 is the minimum required version.
+@@ -1238,13 +1240,22 @@
+             self._tokenizer = cached_tokenizer_from_config(vllm_config.model_config)
+ 
+             with self._mark_tower_model(vllm_config, {"image", "video"}):
+-                self.visual = Qwen3_VisionTransformer(
+-                    config.vision_config,
+-                    norm_eps=config.text_config.rms_norm_eps,
+-                    quant_config=quant_config,
+-                    input_norm=build_mm_input_norm(self.model_config),
+-                    prefix=maybe_prefix(prefix, "visual"),
+-                )
++                if cpu_vision_enabled():
++                    # agx-ai: the vision tower on the CPU (QWEN38_VISION_DEVICE=cpu), so that it takes no VRAM, see
++                    # cpu_vision.py. Its inputs stay on the CPU too (read by the encoder runner), and so does the
++                    # pixel normalization (mm_device_do_normalize).
++                    with torch.device("cpu"):
++                        input_norm = build_mm_input_norm(self.model_config)
++                    self.visual = CpuVisionTower(config.vision_config, input_norm)
++                    self.mm_encoder_inputs_on_cpu = True
++                else:
++                    self.visual = Qwen3_VisionTransformer(
++                        config.vision_config,
++                        norm_eps=config.text_config.rms_norm_eps,
++                        quant_config=quant_config,
++                        input_norm=build_mm_input_norm(self.model_config),
++                        prefix=maybe_prefix(prefix, "visual"),
++                    )
+ 
+         self.use_deepstack = (
+             not self.language_model_only
+--- a/vllm/v1/worker/gpu/mm/encoder_runner.py
++++ b/vllm/v1/worker/gpu/mm/encoder_runner.py
+@@ -189,8 +189,13 @@
+         # batches as possible. The returned outputs are restored to input order.
+         order = sorted(range(len(mm_kwargs)), key=lambda i: mm_kwargs[i][0])
+         encoder_outputs: list[torch.Tensor] = []
++        # agx-ai: a model whose encoder runs outside the GPU gets its inputs on the
++        # CPU, so that they never take VRAM.
++        on_cpu = getattr(self.model, "mm_encoder_inputs_on_cpu", False)
+         for modality, num_items, mm_kwargs_batch in group_and_batch_mm_kwargs(
+-            [mm_kwargs[i] for i in order], device=self.device, pin_memory=PIN_MEMORY
++            [mm_kwargs[i] for i in order],
++            device="cpu" if on_cpu else self.device,
++            pin_memory=PIN_MEMORY and not on_cpu,
+         ):
+             cg_manager = self.cudagraph_manager
+             cudagraph_output = (

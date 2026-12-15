@@ -11,8 +11,15 @@ model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
 served-model-name: Qwen/Qwen4-35B-A3B
 # The checkpoint's tokenizer is custom code (tokenization_qwen4.py).
 trust-remote-code: true
-# Text only: the vision tower would take VRAM from the context.
-language-model-only: true
+# Images and videos: the vision tower runs on the CPU (FP32, QWEN38_VISION_DEVICE=cpu in docker-compose.yml), so it
+# takes no VRAM of the context (README.md). The limits of ../vllm-rtx3090-qwen4: up to 64 images per request, each
+# scaled down to 1 megapixel (~1000 tokens), and 1 video, sampled at 2 frames per second, at most 64 frames and 12.6
+# megapixels over all frames (~6000 tokens). No encoder profiling, which would run the tower at startup. transformers 5
+# takes the pixel limits as "size".
+limit-mm-per-prompt: {"image": 64, "video": 1}
+mm-processor-kwargs: {"images_kwargs": {"size": {"longest_edge": 1048576, "shortest_edge": 65536}}, "videos_kwargs": {"size": {"longest_edge": 12582912, "shortest_edge": 4096}}}
+media-io-kwargs: {"video": {"max_frames": 64}}
+skip-mm-profiling: true
 # The KV cache below holds 69532 tokens with 3 drafted tokens (1.06 times the context). Peak 15735 MiB in the
 # benchmark and with a 64036-token prompt (README.md), ~240 MiB below the 15.6 GiB that CUDA sees: GPU 1 has no desktop.
 max-model-len: 65536

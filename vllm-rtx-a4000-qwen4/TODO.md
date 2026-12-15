@@ -22,5 +22,6 @@
 - `1gpu`: `--hc-bits 8` (-312 MiB of VRAM, ~-4 % generation on the RTX 3090) for one more layer of experts on the GPU;
   HyperQwen's image with vLLM's UVA offloading of the experts; llama.cpp with `--n-cpu-moe` for the comparison of the
   README's summary table.
-- Images and videos (HyperQwen `VISION=1`, or the CPU vision tower of `qwen4.patch`).
+- Faster images and videos (8-11 s per image on the CPU, during which no other request gets tokens): the tower's weights
+  in pinned RAM and the computation on the GPU, if its activations fit; and why a 1080p video took 31-133 s.
 - Update HyperQwen's image (pinned by digest) and the image of `../vllm-rtx3090-qwen4` with the `update-vllm` skill.

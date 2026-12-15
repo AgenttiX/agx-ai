@@ -15,8 +15,9 @@ services:
   # #71659 and HyperQwen's patch series, NVFP4 experts, the MTP head and its kernels for sm_86. Its launcher
   # (qwen4/serve.sh) sets the vLLM arguments from MODE, MML, SEQS and KVM; the arguments after "serve" are added.
   qwen4-hyperqwen:
-    # The image of HyperQwen's commit 5db33c8 (2026-12-14), pinned by digest (its tag latest moves with every push).
-    image: ghcr.io/syv-ai/hyperqwen-qwen4@sha256:62f0f4a2a0b9d962f15e4bc4606b1646b8013a595d3439c9c1c72ac935bfaf25
+    # The image of HyperQwen's commit 5db33c8 (2026-12-14, pinned by digest) with the vision tower on the CPU
+    # (Dockerfile; built by ../.github/workflows/deploy-docker-vllm-hyperqwen-qwen4.yml).
+    image: ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:5db33c8
     container_name: vllm-qwen4-hyperqwen
     profiles: [hyperqwen]
     # Signals reach the server, and the warm-up's finished child is reaped (as in HyperQwen's compose file).
@@ -38,7 +39,8 @@ services:
       CUDA_VISIBLE_DEVICES: 0,1
       # The checkpoint and the DFlash2 drafter in ~/.cache/vllm-models (README.md, Checkpoint). With MODEL and DRAFT
       # set, the entrypoint serves them as they are and asks the Hub nothing.
-      MODEL: /models/Qwen4-35B-A3B-HyperQwen
+      # The -vision copy has the vision tower's weights too (HyperQwen's qwen4/scripts/add_vision.py, README.md).
+      MODEL: /models/Qwen4-35B-A3B-HyperQwen-vision
       DRAFT: /models/Qwen4-35B-A3B-Dflash2
       # The MTP head, 1-8 drafted tokens per step by the request's acceptance (HyperQwen's spec-adapt-k), and drafts
       # copied from the prompt for answers that repeat it (spec-lookup).
@@ -55,9 +57,22 @@ services:
       KV: ${QWEN4_KV:-fp8}
       # GiB of pinned host memory for the attention K/V of long contexts (HyperQwen's HiSparse tier; 0: off).
       HOST_KV: ${QWEN4_HOST_KV:-0}
+      # Image and video input with the vision tower on the CPU (FP32, no VRAM, so the same context as text only;
+      # ../agx_ai/vllm/hyperqwen/cpu_vision.py) instead of HyperQwen's VISION=1 default, which runs it on the GPU. The
+      # two workers split the frames and the images between them and exchange the embeddings; 8 threads each (16 in
+      # total, as the machine is shared), or 16 for the one that computes alone (a single image). vLLM's Qwen3-VL
+      # video loader decodes only the sampled frames.
+      VISION: "1"
+      QWEN38_VISION_DEVICE: cpu
+      QWEN38_VISION_THREADS: "8"
+      VLLM_VIDEO_LOADER_BACKEND: qwen3_vl
       PORT: "8000"
       # Only vLLM's startup check of the free memory (the KV cache is KVM): lower next to the embedding server.
       QWEN4_GPU_UTIL: ${QWEN4_GPU_UTIL:-0.9}
+    # The media limits of ../vllm-rtx3090-qwen4 replace the launcher's (one image, no video): up to 64 images per
+    # request (agents collect screenshots), each scaled down to 1 megapixel (~1000 tokens), and 1 video, sampled at 2
+    # frames per second, at most 64 frames and 12.6 megapixels over all frames (~6000 tokens); no encoder profiling,
+    # which would run the tower at startup. transformers 5 takes the pixel limits as "size".
     entrypoint:
       - /bin/sh
       - -c
@@ -66,6 +81,10 @@ services:
         --tensor-parallel-size 2 --gpu-memory-utilization $$QWEN4_GPU_UTIL
         $$([ "$$MODE" = conc ] || echo --enable-prefix-caching)
         --served-model-name Qwen/Qwen4-35B-A3B
+        --limit-mm-per-prompt '{"image":64,"video":1}'
+        --mm-processor-kwargs '{"images_kwargs":{"size":{"longest_edge":1048576,"shortest_edge":65536}},"videos_kwargs":{"size":{"longest_edge":12582912,"shortest_edge":4096}}}'
+        --media-io-kwargs '{"video":{"max_frames":64}}'
+        --skip-mm-profiling
     ports:
       - "9932:8000"
     volumes:
@@ -109,6 +128,12 @@ services:
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
       # The MTP drafter drafts from the 49152 most frequent tokens (qwen4.patch, ../vllm-rtx3090-qwen4/README.md).
       QWEN4_DRAFT_VOCAB: /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/draft_vocab.txt:49152
+      # Images and videos with the vision tower on the CPU (FP32, 16 threads, as the machine is shared; cpu_vision.py of
+      # ../agx_ai/vllm/hyperqwen, in the image), so that it takes no VRAM. vLLM's Qwen3-VL video loader decodes only
+      # the sampled frames.
+      QWEN38_VISION_DEVICE: cpu
+      QWEN38_VISION_THREADS: "16"
+      VLLM_VIDEO_LOADER_BACKEND: qwen3_vl
     # The PLE n-gram table (41.9 GB), the token embedding and the experts of ~13 layers in pinned RAM.
     ulimits:
       memlock: -1

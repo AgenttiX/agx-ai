@@ -818,6 +818,10 @@ What has given the largest gains, roughly in order:
   video (64 frames at most, ~5900 tokens) 4.2 s; text speed and VRAM of the RTX 3090 unchanged. vLLM refuses dual
   batch overlap for multimodal models; it is safe without deepstack features (the micro-batches slice the encoder's
   embeddings and the M-RoPE positions), which `qwen4.patch` checks.
+- **Qwen4-35B-A3B in HyperQwen's image with the tower on the CPU** (2026-12-15, `vllm-rtx-a4000-qwen4`): the same
+  `cpu_vision.py` and a two-file patch, also with TP 2, NVFP4 KV and the host KV tier. The same KV cache and text speed as
+  text only; an image 8-11 s, a 20-s 360p video 24-28 s with 16 threads. HyperQwen's own `VISION=1` uses the GPU and has no videos.
+  Verify test videos by decoding them (`agx_ai/vllm/make_test_video.py`): a model describes a blank one confidently.
 - Limits: `limit-mm-per-prompt: {"image": 64, "video": 1}`,
   `mm-processor-kwargs: {"max_pixels": 1048576, "videos_kwargs": {"max_pixels": 12582912}}`,
   `media-io-kwargs: {"video": {"max_frames": 64}}`, `VLLM_VIDEO_LOADER_BACKEND=qwen3_vl`, `skip-mm-profiling: true`.

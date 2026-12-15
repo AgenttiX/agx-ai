@@ -13,6 +13,9 @@ trained for; [below](#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2
 use it; the other image processes prompts of code ~25 % faster (a synthetic 8k-token prompt equally fast). HyperQwen
 did not fit on one 16 GB card, so the one-GPU variant uses the other image.
 
+All variants take images and videos, with the vision tower on the CPU, so that the contexts are the same as without it
+([below](#images-and-videos-2026-12-15)).
+
 | Variant | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
 | **`tp2`** | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), the KV cache in NVFP4 (2.4 GB per GPU), MTP with 1-8 drafted tokens per step and up to 24 copied from the prompt (`KCOPY=24`), 8 requests at once, TP 2 | 524288 (KV cache 581074 tokens) | 15384 MiB peak on GPU 0, also with a 522788-token prompt and 8 concurrent 60k-token prompts | ~41 GB (32 GiB of it the n-gram table in shared memory) | chat 232-235 t/s, 224-263 t/s at 6.4k-100k tokens of code context, edits 972 t/s | 4530-5310 t/s at 6.4k-100k, 3672 t/s over 522788 tokens | With fp8 KV: 262144 tokens, chat 239, 1 / 4 / 8 concurrent agents 157 / 492 / 675 t/s (agents not measured with NVFP4). Retrieval at 500k tokens 5/6 |
@@ -29,6 +32,8 @@ Files:
 - [`docker-compose.yml`](docker-compose.yml): the services `qwen4-hyperqwen` (profile `hyperqwen`), `qwen4-1gpu`
   (profile `1gpu`) and `embedding` (profile `embedding`, with
   [`../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml`](../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml)),
+- [`Dockerfile`](Dockerfile) and [`hyperqwen-qwen4-vision.patch`](hyperqwen-qwen4-vision.patch): HyperQwen's image with
+  the vision tower on the CPU (`ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:5db33c8`),
 - [`.env`](.env): the variant that `docker compose up -d` and `uv run agx-ai start` start (`tp2-embedding` by default;
   comment it out and uncomment the block of `tp2`, `tp2-1m` or `1gpu`),
 - [`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml): the `vllm serve --config` of the `1gpu`
@@ -54,6 +59,16 @@ which only changed the model card) and the DFlash2 drafter (0.8 GB, unused with 
 ```sh
 uvx --from huggingface_hub hf download syvai/Qwen4-35B-A3B-HyperQwen --local-dir ~/.cache/vllm-models/Qwen4-35B-A3B-HyperQwen
 uvx --from huggingface_hub hf download RadixArk/Qwen4-35B-A3B-Dflash2 --local-dir ~/.cache/vllm-models/Qwen4-35B-A3B-Dflash2
+```
+
+The published checkpoint has no vision weights. HyperQwen's script downloads them (0.9 GB) and writes the copy
+`Qwen4-35B-A3B-HyperQwen-vision`, which the compose file serves; its other files are hard links. The container runs as
+root, as the parent directory is root's:
+
+```sh
+docker run --rm -v ~/.cache/vllm-models:/models --entrypoint bash ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:5db33c8 \
+  -c "venv/bin/python qwen4/scripts/add_vision.py /models/Qwen4-35B-A3B-HyperQwen \
+      && chown -R $(id -u):$(id -g) /models/Qwen4-35B-A3B-HyperQwen-vision"
 ```
 
 `1gpu`: the checkpoint view of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint) (links to
@@ -291,12 +306,47 @@ The models need ~18 GiB (the GPTQ checkpoint with the token embedding in RAM) or
 the prefixes of both; [`../vllm-rtx-a4000/README.md`](../vllm-rtx-a4000/README.md#embeddinggemma-2-on-the-gpus-with-its-prefixes-2026-12-15)),
 so it stays the default. Switch with `docker compose up -d embedding` after editing `.env`; Qwen4 keeps running.
 
+## Images and videos (2026-12-15)
+
+The vision tower (27 layers, BF16 in the checkpoint) runs in FP32 on the CPU
+([`cpu_vision.py`](../agx_ai/vllm/hyperqwen/cpu_vision.py)), and only its embeddings are copied to the GPUs. The image of
+`1gpu` had this already. For HyperQwen, whose `VISION=1` runs the tower on the GPU (~0.9 GiB by its own documentation)
+and refuses videos, [`Dockerfile`](Dockerfile) adds the same module and a patch of two files. With two GPUs, the workers split
+the images and frames between them, with 8 threads each; `1gpu` uses 16 threads. The limits: 64 images per request, each scaled
+down to 1 megapixel, and 1 video at 2 frames per second, at most 64 frames and 12.6 megapixels over all frames.
+
+The time of the whole request, with new media, greedy and without thinking:
+
+| Input | Prompt tokens | `tp2-embedding` | `tp2` | `tp2-1m` | `1gpu` |
+|---|---|---|---|---|---|
+| 1280x960 image with text and shapes | 1015 | 8.3 s | 11.0 s | 10.5 s | 8.4 s |
+| The same image again (cached) | 1015 | 0.3 s | 1.3 s | 0.7 s | 1.4 s |
+| 16 1280x960 images with numbers | 15626 | 123 s | 117 s | 126 s | 118 s |
+| 20-s 640x360 video | 4616 | 25-26 s | 27-28 s | 24-26 s | 29-30 s |
+| 30-s 1920x1080 video | 6006 | 31 s | 89 s | 133 s | 44 s |
+| Text to almost the full context, an image and the 1080p video | 259125 / 521269 / 1045557 / 62517 | 98 s | 257 s | 504 s | 70 s |
+| KV cache | | 285262 tokens | 581074 tokens | | 69532 tokens |
+| Peak VRAM (GPU 0; `1gpu`: GPU 1) | | 15755 MiB | 15494 MiB | 13728 MiB | 15715 MiB |
+| RAM of the container after the tests | | 45 GiB | 54 GiB | 55 GiB | 52 GiB |
+
+All answers were correct (the text, colours and numbers of the images, the colour and direction of the square in the
+videos), also with 4 text prompts, a video and 16 images at the same time, and no server restarted. The KV caches are
+as large as without vision. The peak of `tp2` was 110 MiB higher than in its text-only test. The spread of the 1080p video
+(31-133 s, one request each) was not investigated; the machine is shared. Text is as fast as before: `tp2-embedding` chat
+240 t/s, code context 223-231 t/s, edits 493 t/s; `1gpu` chat 82 t/s, 81-90 t/s.
+
+**Media stop the other requests.** The encoder runs within the engine's step, so nobody else gets tokens meanwhile: a
+30k-token text request that arrived with a video and 16 images took 170 s, the others, which were first, 12-26 s.
+
+The test videos are from [`make_test_video.py`](../agx_ai/vllm/make_test_video.py), which checks that the square is in the
+file: with a blank video, the model described a moving blue square.
+
 ## Not tried
 
 - HyperQwen's `MODE=dflash` (DFlash2 drafter): upstream measured it slower than `MODE=mtp` on prose (205 vs 226 t/s on
   the RTX 3090), which is what PaperQA2 generates; faster on code and math.
 - The custom all-reduce for the other image (without `expandable_segments`).
-- Images and videos (the vision tower: HyperQwen's `VISION=1`, or `QWEN38_VISION_DEVICE=cpu` of `qwen4.patch`).
+- The vision tower on the GPU (HyperQwen's `VISION=1`), or its weights in RAM and the computation on the GPU.
 - `1gpu`: fewer experts in RAM with `--hc-bits 8` (-312 MiB), and llama.cpp with `--n-cpu-moe` for comparison.
 - PaperQA2 timings with Qwen4-35B-A3B.
 - HyperQwen's int4 experts from a GPTQ checkpoint (`moe-int4-experts`; [above](#combining-the-two-images-2026-12-15)).
