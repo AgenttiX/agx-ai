@@ -281,6 +281,16 @@ The models need ~18 GiB (the GPTQ checkpoint with the token embedding in RAM) or
 +3-5 % and 400 MiB more: the peak (also with a 64036-token prompt, 2860 t/s, and 4 concurrent 16k-token prompts) is
 ~240 MiB below the 15.6 GiB that CUDA sees; GPU 1 has no desktop session.
 
+## The embedding model (2026-12-15)
+
+`QWEN4_EMBEDDING_CONFIG` in [`.env`](.env) selects the configuration of the embedding service (a file of
+[`../vllm-rtx-a4000`](../vllm-rtx-a4000)): Qwen3-Embedding-4B with its layers in RAM (the default, 1928 MiB per GPU,
+8860 t/s on PaperQA2's chunks), or EmbeddingGemma 2 as one copy per GPU
+([`config-embedding-dp2-gemma2.yaml`](../vllm-rtx-a4000/config-embedding-dp2-gemma2.yaml), 886 MiB per GPU, 142200 t/s;
+~1 GiB less per GPU). Qwen3-Embedding-4B retrieves better on the PaperQA2 corpus (R@10 0.884 vs 0.846 with
+the prefixes of both; [`../vllm-rtx-a4000/README.md`](../vllm-rtx-a4000/README.md#embeddinggemma-2-on-the-gpus-with-its-prefixes-2026-12-15)),
+so it stays the default. Switch with `docker compose up -d embedding` after editing `.env`; Qwen4 keeps running.
+
 ## Not tried
 
 - HyperQwen's `MODE=dflash` (DFlash2 drafter): upstream measured it slower than `MODE=mtp` on prose (205 vs 226 t/s on

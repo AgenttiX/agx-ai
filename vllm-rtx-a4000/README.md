@@ -520,6 +520,45 @@ Recall@k: how often the chunk that the question was written from is among the to
 - The 0.6B model misses the right chunk among the top 10 for 3 more questions in 100, but embeds 6 times as fast.
 - EmbeddingGemma 2 (September 2026, 768 dimensions) is trained with task prefixes (`task: search result | query: `,
   `title: none | text: `), which PaperQA2 does not add; without them, it is far behind. vLLM 0.31 does not support it.
+- See below for EmbeddingGemma 2 with its prefixes on the larger corpus of 2026-12-15.
+
+### EmbeddingGemma 2 on the GPUs with its prefixes (2026-12-15)
+
+The index had grown to 4950 chunks (170 papers, ~6M tokens), so the questions were written again, by Qwen4-35B-A3B
+(241 questions from 300 sampled chunks), and both models were measured on them. The prefixes are the `query` and
+`document` prompts of each model's `config_sentence_transformers.json` (`--query-prefix`, `--doc-prefix`):
+EmbeddingGemma 2 `task: search result | query: ` and `title: none | text: `, Qwen3-Embedding a query instruction
+(`Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:`) and nothing before
+the documents. Both next to Qwen4 in [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4) (`QWEN4_EMBEDDING_CONFIG`).
+Embedding speed: the chunks as requests of 16 from 5 documents at once (as PaperQA2 indexes), and one request of
+64 x 500 tokens (`bench_http.py --tests embedding --embed-texts 64 --embed-tokens 500`).
+
+| Model | Prefixes | R@1 | R@5 | R@10 | MRR | Dimensions | Chunks, PaperQA2-like | 64 x 500 tokens | VRAM per GPU |
+|---|---|---|---|---|---|---|---|---|---|
+| Qwen3-Embedding-4B BF16, layers in RAM, TP 2 | none | 0.519 | 0.797 | 0.880 | 0.639 | 2560 | 8860 t/s | 8704-8869 t/s | 1928 MiB |
+| Qwen3-Embedding-4B BF16, layers in RAM, TP 2 | query instruction | 0.548 | 0.768 | **0.884** | **0.657** | 2560 | | | |
+| EmbeddingGemma 2 BF16, DP 2 ([`config-embedding-dp2-gemma2.yaml`](config-embedding-dp2-gemma2.yaml)) | none | 0.278 | 0.485 | 0.552 | 0.375 | 768 | **142200 t/s** | **125002-125974 t/s** | **886 MiB** |
+| EmbeddingGemma 2 | query + document | 0.461 | 0.768 | 0.846 | 0.594 | 768 | | | |
+| EmbeddingGemma 2 | `task: question answering` + document | 0.456 | 0.768 | 0.838 | 0.587 | 768 | | | |
+| EmbeddingGemma 2 | query only | 0.344 | 0.585 | 0.664 | 0.455 | 768 | | | |
+| EmbeddingGemma 2 | query + `title: <the paper's title> \| text: ` | 0.432 | 0.672 | 0.743 | 0.542 | 768 | | | |
+
+- **The prefixes are essential for EmbeddingGemma 2**: R@10 0.552 without them, 0.846 with both. The document prefix
+  matters as much as the query prefix. Its `QuestionAnswering` prompt is no better than the `query` one. The model
+  card's document prompt has a slot for the title, but the papers' real titles (from PaperQA2's manifest) made it
+  worse than `title: none` (R@10 0.743): every chunk of a paper then starts with the same text, which pulls them
+  together, so the chunk that answers a question stands out less from its neighbours.
+- **Qwen3-Embedding-4B still retrieves best** (R@10 0.884 vs 0.846, MRR 0.657 vs 0.594), so it stays the default.
+  Its query instruction changes little (R@1 +0.03, R@5 -0.03), and as it touches only the queries, the index stays.
+- **EmbeddingGemma 2 is 16 times as fast** and takes less than half the VRAM: the whole index embeds in under a
+  minute instead of ~11 minutes. Its config ([`config-embedding-dp2-gemma2.yaml`](config-embedding-dp2-gemma2.yaml))
+  has the layout measurements: one copy per GPU (`data-parallel-size: 2`) is 1.6 times as fast as tensor parallelism,
+  which costs more over PCIe than this small model gains. The towers for images and audio are not loaded
+  (`limit-mm-per-prompt` 0), so the text model takes 0.28 GiB per GPU.
+- The embeddings of vLLM 0.35 on the GPUs match sentence-transformers 6.3 in FP32 (`embedding_compare.py`, cosine
+  similarity 0.99994-0.99999, also beyond the 512-token sliding window).
+- [`../../phd-research/phd_code/literature/paperqa.py`](../../phd-research/phd_code/literature/paperqa.py) adds the
+  prefixes of the model's `config_sentence_transformers.json` itself (and a separate index for a document prefix).
 - The questions are generated from single chunks, and some could be answered by several chunks or papers, so the
   absolute recall is a lower bound; the comparison between the models is what matters.
 

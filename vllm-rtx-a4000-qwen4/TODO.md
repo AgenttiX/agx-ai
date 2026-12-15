@@ -1,8 +1,9 @@
 # TODO
 
-- PaperQA2 timings with Qwen4-35B-A3B (`tp2` and `tp2-embedding`), compared with configuration 3 of
-  [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md) (Qwen3.8-27B with HyperQwen); this also checks that the client works
-  with the model name `Qwen/Qwen4-35B-A3B`.
+- PaperQA2 timings with Qwen4-35B-A3B on the three questions of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#paperqa2)
+  (`tp2` and `tp2-embedding`), compared with its configuration 3 (Qwen3.8-27B with HyperQwen). Done so far
+  (2026-12-15): the client works with `Qwen/Qwen4-35B-A3B` at reasoning effort `low` (`medium` does not exist for
+  Qwen4), and question 1 takes ~10 s with `tp2-embedding` (9 s with 8 concurrent requests, 10 s with 4).
 - The image of `../vllm-rtx3090-qwen4` with 8 slots on both GPUs (`concurrent_agents.py`), and with the custom
   all-reduce (without `expandable_segments`), for a fair comparison with HyperQwen's 8 slots.
 - A logprob comparison of the image of `../vllm-rtx3090-qwen4` with TP 2 against one GPU (MTP off, `quality_http.py

@@ -851,6 +851,12 @@ What has given the largest gains, roughly in order:
   Check new embedding models against sentence-transformers; the CPU attention only honours `ENCODER_ONLY` through
   the fix or the `EncoderOnlyAttention` wrapper. Matryoshka `dimensions` need
   `hf-overrides: {"matryoshka_dimensions": [...]}`. On the Threadripper 3970X: 4300-4700 t/s, 2x llama.cpp.
+- **EmbeddingGemma 2 on CUDA (2x RTX A4000, vLLM 0.35, 2026-12-15, `../vllm-rtx-a4000/config-embedding-dp2-gemma2.yaml`)**:
+  `limit-mm-per-prompt` 0 for image, video and audio skips its towers (~900 MiB), leaving 0.28 GiB of text weights per
+  GPU. For a model this small, one copy per GPU (`data-parallel-size: 2`) was 1.6x as fast as `tensor-parallel-size: 2`
+  (142200 vs 88600 t/s on PaperQA2's chunks; one GPU 72100), at 886 MiB per GPU: TP's all-reduces over PCIe cost more
+  than they save. `max-num-batched-tokens` 16384 was 2 % slower than 8192, and less than `max-model-len` is refused.
+  Its task prefixes (`config_sentence_transformers.json`) are essential: R@10 0.552 without, 0.846 with them.
 - **Embedding models on the Radeon VII** (gfx906 image of v0.33.0, `../vllm-radeon-vii-embedding`): EmbeddingGemma 2
   28585 t/s in FP16 (6x the Threadripper, cosine 1.000000 with the FP32 CPU server; 13259 t/s before the kernels below), Qwen3-Embedding-4B 1500-1800 t/s
   in FP16 (7-9x) and 2316-2330 t/s in int8 (2191-2199 with the attention tiles below, 2000-2047 before them; round-to-nearest in groups of 32, cosine 0.99965-0.99984; groups of 128:

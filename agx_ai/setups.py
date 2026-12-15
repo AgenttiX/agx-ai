@@ -17,7 +17,10 @@ the configuration is set in its ``.env``. They are read from the resolved Compos
 mounts: the ``served-model-name`` (else ``model``) of a vLLM YAML configuration mounted at ``/etc/vllm/config.yaml``
 (``runner: pooling`` marks an embedding model), the sections of a llama.cpp preset mounted at
 ``/etc/llama.cpp/preset.ini`` (``embedding = 1`` marks an embedding model), or else the ``--served-model-name`` in the
-entrypoint, the command or the environment of the service (e.g. HyperQwen's ``EXTRA_ARGS``).
+entrypoint, the command or the environment of the service (e.g. HyperQwen's ``EXTRA_ARGS``). The most requests that
+a server processes at once are read from the same places: ``max-num-seqs`` of the YAML, ``parallel`` of the preset
+(or of its ``[*]`` section), ``--max-num-seqs`` or ``--parallel`` in the arguments, or else ``SEQS`` of HyperQwen's
+Qwen4 launcher.
 """
 
 import configparser
@@ -41,6 +44,9 @@ VLLM_CONFIG: str = "/etc/vllm/config.yaml"
 LLAMA_CPP_PRESET: str = "/etc/llama.cpp/preset.ini"
 _SERVED_MODEL_NAME_RE = re.compile(r"--served-model-name[ =]+[\"']?([^\s\"']+)")
 _POOLING_RE = re.compile(r"--(?:runner[ =]+pooling|task[ =]+embed|convert[ =]+embed)\b")
+_MAX_NUM_SEQS_RE = re.compile(r"(?:--max-num-seqs|--parallel|-np)[ =]+(\d+)\b")
+#: The environment variables of launchers that set vLLM's max-num-seqs (HyperQwen's qwen4/serve.sh)
+MAX_NUM_SEQS_ENV: tuple[str, ...] = ("SEQS",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +61,8 @@ class Model:
     embedding: bool
     #: The Compose service of the server
     service: str
+    #: The most requests that the server processes at once (vLLM's max-num-seqs, llama.cpp's parallel), if configured
+    max_num_seqs: int | None = None
 
     def url(self, host: str = "localhost") -> str:
         """The OpenAI-compatible base URL of the server on a host."""
@@ -170,8 +178,16 @@ def models(directory: Path) -> list[Model]:
     return served_models(docker.compose_config(directory))
 
 
-def _service_models(service: dict) -> list[tuple[str, bool]]:
-    """The model ids of a resolved Compose service, and whether each is an embedding model."""
+def _int_or_none(value: object) -> int | None:
+    """An integer setting, or None if it is missing or not an integer."""
+    try:
+        return int(str(value).strip()) if value is not None and str(value).strip() else None
+    except ValueError:
+        return None
+
+
+def _service_models(service: dict) -> list[tuple[str, bool, int | None]]:
+    """The model ids of a resolved Compose service, whether each is an embedding model, and its max_num_seqs."""
     mounts = {
         v["target"]: Path(v["source"]) for v in service.get("volumes") or () if v.get("type") == "bind"
         and v.get("source") and v.get("target")
@@ -182,20 +198,26 @@ def _service_models(service: dict) -> list[tuple[str, bool]]:
         if isinstance(name, list):
             name = name[0] if name else None
         embedding = config.get("runner") == "pooling" or "embed" in (config.get("task"), config.get("convert"))
-        return [(str(name), embedding)] if name else []
+        return [(str(name), embedding, _int_or_none(config.get("max-num-seqs")))] if name else []
     if (path := mounts.get(LLAMA_CPP_PRESET)) is not None and path.is_file():
         # The global keys before the first section (e.g. "version = 1") need a section of their own.
         parser = configparser.ConfigParser(interpolation=None, strict=False, inline_comment_prefixes=(";", "#"))
         parser.read_string("[__global__]\n" + path.read_text())
+        default_parallel = parser.get("*", "parallel", fallback=None) if parser.has_section("*") else None
         return [
-            (section, parser.getboolean(section, "embedding", fallback=False))
+            (section, parser.getboolean(section, "embedding", fallback=False),
+             _int_or_none(parser.get(section, "parallel", fallback=default_parallel)))
             for section in parser.sections() if section not in ("__global__", "*")
         ]
+    environment = service.get("environment") or {}
     parts = [*_strings(service.get("entrypoint")), *_strings(service.get("command")),
-             *(str(v) for v in (service.get("environment") or {}).values() if v is not None)]
+             *(str(v) for v in environment.values() if v is not None)]
     text = " ".join(parts)
     embedding = bool(_POOLING_RE.search(text))
-    return [(name, embedding) for name in dict.fromkeys(_SERVED_MODEL_NAME_RE.findall(text))]
+    match = _MAX_NUM_SEQS_RE.search(text)
+    max_num_seqs = int(match.group(1)) if match else next(
+        (n for v in MAX_NUM_SEQS_ENV if (n := _int_or_none(environment.get(v))) is not None), None)
+    return [(name, embedding, max_num_seqs) for name in dict.fromkeys(_SERVED_MODEL_NAME_RE.findall(text))]
 
 
 def _strings(value: str | list | None) -> list[str]:
@@ -216,7 +238,8 @@ def served_models(config: dict) -> list[Model]:
         if not ports:
             continue
         result.extend(
-            Model(name, int(ports[0]), embedding, service_name) for name, embedding in _service_models(service)
+            Model(name, int(ports[0]), embedding, service_name, max_num_seqs)
+            for name, embedding, max_num_seqs in _service_models(service)
         )
     return result
 

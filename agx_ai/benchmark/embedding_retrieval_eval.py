@@ -9,8 +9,10 @@ This script measures how often that happens for a given embedding model, on the 
    in a JSON lines file and reused for every embedding model.
 2. ``eval``: all chunks and all questions are embedded with the model of an embedding server, and the chunks are
    ranked by cosine similarity to each question. The result is the recall at 1, 5 and 10 (how often the chunk that
-   the question was written from is among the top k) and the mean reciprocal rank (MRR). The questions are embedded
-   as they are, without an instruction prefix, as PaperQA2 does.
+   the question was written from is among the top k) and the mean reciprocal rank (MRR). By default, the questions
+   and the chunks are embedded as they are, without an instruction prefix, as PaperQA2 does by itself.
+   ``--query-prefix`` and ``--doc-prefix`` put the prompts of a model before them, e.g. those of EmbeddingGemma 2
+   (``"task: search result | query: "`` and ``"title: none | text: "``, from its ``config_sentence_transformers.json``).
 
 The input chunks are a JSON lines file with a ``text`` field per line. For a PaperQA2 index, they can be exported from
 the pickled documents in ``<index>/docs/`` (see ``vllm-rtx-a4000/README.md``).
@@ -125,9 +127,11 @@ def evaluate(args: argparse.Namespace, api_key: str | None) -> None:
     questions = load_jsonl(args.questions)
     model = args.model or get_model(args.url, api_key)
     start = time.perf_counter()
-    chunk_vecs = embed(args.url, model, [c["text"] for c in chunks], api_key, args.batch, args.concurrency)
+    chunk_vecs = embed(args.url, model, [args.doc_prefix + c["text"] for c in chunks], api_key, args.batch,
+                       args.concurrency)
     chunk_s = time.perf_counter() - start
-    query_vecs = embed(args.url, model, [q["question"] for q in questions], api_key, args.batch, args.concurrency)
+    query_vecs = embed(args.url, model, [args.query_prefix + q["question"] for q in questions], api_key, args.batch,
+                       args.concurrency)
     if args.dims:
         # Matryoshka truncation, re-normalized
         chunk_vecs = chunk_vecs[:, : args.dims] / np.linalg.norm(chunk_vecs[:, : args.dims], axis=1, keepdims=True)
@@ -150,6 +154,8 @@ def evaluate(args: argparse.Namespace, api_key: str | None) -> None:
         "recall_at_10": round(float((ranks < 10).mean()), 3),
         "mrr": round(float((1 / (ranks + 1)).mean()), 3),
         "chunk_embedding_s": round(chunk_s, 1),
+        "query_prefix": args.query_prefix,
+        "doc_prefix": args.doc_prefix,
     }
     output = args.output or RESULTS_DIR / f"{result['host']}-embedding.jsonl"
     with output.open("a", encoding="utf-8") as f:
@@ -180,6 +186,8 @@ def main() -> None:
     e.add_argument("--dims", type=int, help="truncate the embeddings to this dimension (Matryoshka models)")
     e.add_argument("--label", default="", help="free-text label stored with the result")
     e.add_argument("--hostname", help="hostname for the results file (default from agx_ai.utils.hostname)")
+    e.add_argument("--query-prefix", default="", help="prompt before each question (default none)")
+    e.add_argument("--doc-prefix", default="", help="prompt before each chunk (default none)")
     e.add_argument("--output", type=Path, help="JSON lines file to append to (default results/<host>-embedding.jsonl)")
     args = parser.parse_args()
     api_key = args.api_key or (read_env_key(args.env_file) if args.env_file else None)
