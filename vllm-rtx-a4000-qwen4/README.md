@@ -15,7 +15,7 @@ did not fit on one 16 GB card, so the one-GPU variant uses the other image.
 
 | Variant | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
-| **`tp2`** | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), the KV cache in NVFP4 (2.4 GB per GPU), MTP with 1-8 drafted tokens per step, 8 requests at once, TP 2 | 524288 (KV cache 594336 tokens) | 15138 MiB peak per GPU, also with a 522788-token prompt and 4 and 8 concurrent 60k-token prompts | ~41 GB (32 GiB of it the n-gram table in shared memory) | chat 232 t/s, 224-263 t/s at 6.4k-100k tokens of code context, edits 488 t/s | 4530-5310 t/s at 6.4k-100k, 3697 t/s over 522788 tokens | With fp8 KV: 262144 tokens, chat 239, 1 / 4 / 8 concurrent agents 157 / 492 / 675 t/s (agents not measured with NVFP4). Retrieval at 500k tokens 5/6 |
+| **`tp2`** | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), the KV cache in NVFP4 (2.4 GB per GPU), MTP with 1-8 drafted tokens per step and up to 24 copied from the prompt (`KCOPY=24`), 8 requests at once, TP 2 | 524288 (KV cache 581074 tokens) | 15384 MiB peak on GPU 0, also with a 522788-token prompt and 8 concurrent 60k-token prompts | ~41 GB (32 GiB of it the n-gram table in shared memory) | chat 232-235 t/s, 224-263 t/s at 6.4k-100k tokens of code context, edits 972 t/s | 4530-5310 t/s at 6.4k-100k, 3672 t/s over 522788 tokens | With fp8 KV: 262144 tokens, chat 239, 1 / 4 / 8 concurrent agents 157 / 492 / 675 t/s (agents not measured with NVFP4). Retrieval at 500k tokens 5/6 |
 | **`tp2-embedding`** (the default, `uv run agx-ai start`) | The same with 1.2 GB of KV cache per GPU in NVFP4 (`KV=nvfp4`); Qwen3-Embedding-4B on both GPUs with its layers in RAM (as configuration 3 of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#configurations)) | 262144 (KV cache 285262 tokens) | 15869 MiB peak on GPU 0 (with the embedding server and the desktop), also with a 260644-token prompt and 8 concurrent 30k-token prompts with embeddings | ~41 GB + the embedding server's | chat 230 t/s, 205-227 t/s at 6.4k-100k, edits 490 t/s; 1 / 4 / 8 concurrent agents 236 / 501 / 713 t/s in total | 4520-5290 t/s, 4275 t/s over 260644 tokens; embeddings 8403 t/s | As fast as with the fp8 KV cache, which held 163840 tokens (175729). NVFP4 is lossy: retrieval at 32k and 120k tokens 42/44 as fp8's noise floor, but twice its mean KLD at 32k (measured without drafts); fp8 is one `.env` line away |
 | **`1gpu`** | The image of `../vllm-rtx3090-qwen4` (vLLM nightly b94097132 + `qwen4.patch`), processreap/Qwen4-35B-A3B-W4A16 with int4 MTP experts, Qwen's MTP head of 2026-12-07 and an int8 lm_head; the token embedding and the experts of ~12 layers in pinned RAM (5.6 GB), MTP 3, 4 requests at once, GPU 1 ([`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml)) | 65536 (KV cache 69532 tokens) | 15735 MiB peak with a 64036-token prompt and 4 concurrent 16k-token prompts | ~47 GB of process memory (the pinned n-gram table, 41.9 GB) | chat 84 t/s, 83-84 t/s at 6.4k-32k, edits 123 t/s; 4 concurrent requests 148 t/s in total | 2290-2760 t/s, 2860 t/s over 64036 tokens | The experts read over PCIe are the limit. llama.cpp not measured on this machine |
 | `tp2-1m` | HyperQwen with `MODE=conc` (no drafts) and the attention K/V in 11 GiB of pinned host memory (`HOST_KV=11`, fp8), one request at a time | 1048576 (the model's whole context) | 13616 MiB peak with a 1040000-token prompt | ~50 GiB | 150-152 t/s in short chats | 2940 t/s over 1040000 tokens (354 s) | For single very long documents ([below](#524288-and-1048576-tokens-2026-12-15)) |
@@ -158,7 +158,9 @@ fp8, and a noise floor from a change that loses nothing (fp8 with prefill chunks
 | `KV=nvfp4` and the QSA indexer's keys in fp8 (`--attention-config '{"indexer_kv_dtype":"fp8"}'`, 680989 KV tokens: +2 %) | 42/44 | 0.018 (0.029 / 0.007) | 0.42 | 2 |
 
 The score and the flips are those of the noise floor (one run of it); the KL divergence is twice the floor's at 32k
-tokens and the same at 120k, so NVFP4 is a small, measurable loss, measured without drafts (`MODE=conc`), not as served. Upstream measured the next-token NLL over 100k-token texts at +0.0015 against fp8 and HumanEval
+tokens and the same at 120k, so NVFP4 is a small, measurable loss. As served (`uv run agx-ai start`, `MODE=mtp`, the default retrieval test at
+8k and 32k tokens with 44 questions each), against the fp8 `tp2` of the day before (83/88): 84/88, 86/88 answers
+identical, mean KLD 0.023, 2 top-token flips in 572 positions. Upstream measured the next-token NLL over 100k-token texts at +0.0015 against fp8 and HumanEval
 149/164 against fp8's 152 (HyperQwen's `docs/serving.md`). For 60 % more context next to the embedding model this
 is the default of `tp2-embedding`; `QWEN4_KV=fp8` with `QWEN4_MML=163840` in [`.env`](.env) restores fp8.
 
@@ -170,6 +172,13 @@ prompts 4530-5310 t/s; fp8: 239, 242 / 244 / 208, 493) and the same peak (15138 
 522788-token prompt at 3697 t/s (141 s), then 4 and 8 concurrent 60k-token prompts, no restart. Retrieval at 500245
 tokens (`quality_http.py --depth 500000 --lookups 4 --pairs 2`): 4/4 single and 1/2 two-step lookups, the rate of
 32k and 120k.
+
+The launcher gives a step the 63 draft rows that copy from the prompt only when `KVM` has 325 MB per sequence
+(counted in bytes, whatever the KV format), so with 8 slots `tp2` drafted at most the MTP head's 8 tokens. 1.2 GB of
+the cards were still free, and `KCOPY=24` takes 24 rows as asked: edits 972 instead of 488 t/s, chat 235 t/s, code
+context 233 / 244 t/s at 6.4k / 32k (quick runs), 581074 KV tokens (still 1.11x the 524288), and the stress test
+(the 522788-token prompt at 3672 t/s, 8 concurrent 60k-token prompts) peaked at 15384 MiB. So the `tp2` block of
+[`.env`](.env) has `QWEN4_KCOPY=24`. `tp2-embedding` has no room for it (15869 MiB peak).
 
 Past that, HyperQwen's host tier (`HOST_KV`, vLLM's HiSparse connector: the QSA layers' K/V in pinned host memory,
 the card keeps the selection index and the rows a step reads) worked with TP 2 as it is: `MODE=conc HOST_KV=11`

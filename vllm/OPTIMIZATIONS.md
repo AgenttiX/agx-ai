@@ -568,7 +568,8 @@ What has given the largest gains, roughly in order:
   concurrent agents about equally fast (397-462 vs 407-429 t/s), HyperQwen with 8 slots 675 t/s. `qwen4.patch` ran
   unchanged with TP 2. `bench_http.py`'s concurrency prompts repeat text, which HyperQwen's `spec-lookup` copies
   (one request 1330 t/s against 235 in chat): compare concurrency with `vllm/concurrent_agents.py` there. HyperQwen's
-  63 copy rows (`KCOPY`, taken while `KVM` >= 325 MB per sequence) cost ~0.9 GiB per GPU.
+  63 copy rows (`KCOPY`, taken while `KVM` >= 325 MB per sequence, in bytes also with NVFP4) cost ~0.9 GiB per GPU;
+  `KCOPY=24` asked explicitly doubled edits with 8 slots (972 vs 488 t/s, `tp2` with 524288 tokens).
 - **Where a TP 2 decode step goes** (Qwen4-35B-A3B with HyperQwen, MTP, 2026-12-15): routed experts 19 %, int8 GEMVs
   17 %, hyper-connections 16 %, int4 GDN projections 14 %, the custom all-reduce and the vocabulary all-gather only
   6 %. Launch configs tuned for one GPU are keyed by the weight's shape, and the halved shapes of TP 2 miss the tables:
