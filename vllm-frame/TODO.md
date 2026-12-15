@@ -84,7 +84,7 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    ~24 C++ calls per token that start a parallel region wake the OpenMP threads in ~50-63 us each (libgomp sleeps
    after ~0.1-0.2 ms; a longer `GOMP_SPINCOUNT` gained nothing with drafts and slowed prompts 1-3 %): the attention
    layers and the PLE inside `decode_layers` would save ~1 ms per token (the QSA ops would have to become stages of
-   the team instead of `at::parallel_for`). Per step, the lm_head (9-10 ms), sampling (~2 ms) and the runner (~3 ms)
+   the team instead of `at::parallel_for`; not done on 2026-12-15: ~1 % of a step, below the chat test's noise). Per step, the lm_head (9-10 ms), sampling (~2 ms) and the runner (~3 ms)
    come on top of `model.forward` (87-88 ms), ~100 ms per one-token step. The
    SSD's reads slow the products down (2026-12-08: 4 parallel `O_DIRECT` reads make them 38 % slower, as much as
    copying 16 GB/s; the UFS controller is not DMA-coherent; reads split into 16 parts per expert slow them less than
