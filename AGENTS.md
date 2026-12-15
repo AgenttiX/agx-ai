@@ -34,10 +34,11 @@ abbreviated as `agx` in the hostnames.
 - Run the unit tests: `uv run pytest` (add `--run-slow` for the slow tests, such as LaTeX builds)
 - Run all lints and type checks: `./lint.sh`
   - Run this after creating or modifying Python code.
-  - This runs `ruff check`, `pyrefly check` and `pyrefly coverage check`,
-    with the `openvino` extra installed for the converters in `./agx_ai/openvino/`.
-    With `--vllm`, it also type-checks `./agx_ai/vllm/` against vLLM and Triton (the `vllm` extra) in the
-    separate environment `.venv-vllm`, as the `vllm` and `openvino` extras conflict.
+  - This runs `ruff check`, `pyrefly check` and `pyrefly coverage check` in `.venv`,
+    with the `vllm` extra installed (vLLM and Triton for `./agx_ai/vllm/`),
+    and type-checks the converters in `./agx_ai/openvino/` against the `openvino` extra
+    in the separate environment `.venv-openvino`, as the `vllm` and `openvino` extras conflict.
+    (A plain `uv sync` removes the `vllm` extra from `.venv`; `./lint.sh` installs it again.)
     All checks are run even if some of them fail. The exit code is 0 if all checks pass,
     the exit code of the failed check if exactly one check fails, and 100 if multiple checks fail.
 

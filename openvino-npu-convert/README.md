@@ -18,7 +18,9 @@ It is used by these configurations, whose `docker-compose.yml` runs it as a `con
 - The image is based on Ubuntu 26.04 (Python 3.14), with the dependencies installed by uv from [`uv.lock`](uv.lock)
   (OpenVINO, openvino-tokenizers, NNCF, PyTorch for the CPU and transformers, which brings safetensors).
   The same dependencies are in the `openvino` extra of [`../pyproject.toml`](../pyproject.toml), so that the
-  converters can be run, linted and type-checked on the host after `uv sync --extra openvino`.
+  converters can be run, linted and type-checked on the host in their own environment, as the extra conflicts with
+  the `vllm` extra of `.venv`: `UV_PROJECT_ENVIRONMENT=.venv-openvino uv run --extra openvino ...`
+  ([`../lint.sh`](../lint.sh) type-checks them there).
 - OpenVINO and openvino-tokenizers should match the OpenVINO version of the OVMS images,
   so Dependabot does not update them (see [`../.github/dependabot.yml`](../.github/dependabot.yml)).
   The OVMS images are currently a 2026.5 weekly build, which is not on PyPI, so the converter uses 2026.4.1.

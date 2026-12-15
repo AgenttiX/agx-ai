@@ -14,14 +14,14 @@ MULTIPLE_FAILED=100
 
 usage() {
   cat <<EOF
-Usage: $0 [-f|--fast] [--vllm] [-h|--help]
+Usage: $0 [-f|--fast] [-h|--help]
 
-Run pyrefly check, pyrefly coverage check, ruff check and the documentation lint (pttools.docs.lint).
+Run pyrefly check, pyrefly coverage check and ruff check in .venv with the vllm extra (vLLM and Triton for the code
+of agx_ai/vllm), pyrefly check of agx_ai/openvino in .venv-openvino with the openvino extra (the two extras conflict),
+and the documentation lint (pttools.docs.lint).
 
 Options:
   -f, --fast  Skip the documentation lint, which is significantly slower than the other checks.
-  --vllm      Also type-check agx_ai/vllm against vLLM and Triton (the vllm extra), in the separate environment
-              .venv-vllm, as the vllm extra conflicts with the openvino extra (several GB at the first run).
   -h, --help  Show this help.
 
 Exit code: 0 if all checks pass, the exit code of the failed check if exactly one check fails,
@@ -32,11 +32,9 @@ EOF
 # This project does not have Sphinx configured, so fast lint is always enabled.
 FAST=true
 # FAST=false
-VLLM=false
 for arg in "$@"; do
   case "${arg}" in
     -f|--fast) FAST=true ;;
-    --vllm) VLLM=true ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: ${arg}" >&2; usage >&2; exit 64 ;;
   esac
@@ -59,14 +57,14 @@ run() {
   echo
 }
 
-# The openvino extra provides the dependencies of the converters in agx_ai/openvino for the type checks.
-run uv run --extra openvino pyrefly check
-run uv run --extra openvino pyrefly coverage check
-run uv run --extra openvino ruff check
-# The code that runs in the vLLM images, against vLLM and Triton (the vllm extra conflicts with the openvino extra).
-if [ "${VLLM}" = true ]; then
-  run env UV_PROJECT_ENVIRONMENT=.venv-vllm uv run --extra vllm pyrefly check agx_ai/vllm
-fi
+# The vllm extra provides vLLM and Triton for the code that runs in the vLLM images (agx_ai/vllm).
+# "uv run" does not remove the packages of other extras, but "uv sync" without --extra vllm does.
+run uv run --extra vllm pyrefly check
+run uv run --extra vllm pyrefly coverage check
+run uv run --extra vllm ruff check
+# The converters in agx_ai/openvino against OpenVINO and NNCF, in their own environment, as the openvino extra
+# conflicts with the vllm extra (different PyTorch versions).
+run env UV_PROJECT_ENVIRONMENT=.venv-openvino uv run --extra openvino pyrefly check agx_ai/openvino
 if [ "${FAST}" = false ]; then
   run uv run python -m pttools.docs.lint
 fi

@@ -22,7 +22,7 @@ from transformers.models.qwen3_vl.configuration_qwen3_vl import (  # pyrefly: ig
     Qwen3VLVisionConfig,
 )
 from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel  # pyrefly: ignore[missing-import]
-from vllm.model_executor.models import agx_cpu_onednn as cpu_onednn  # pyrefly: ignore[missing-import]
+from vllm.model_executor.models import agx_cpu_onednn as cpu_onednn  # pyrefly: ignore[missing-module-attribute]
 
 DEVICE_ENV = "QWEN38_VISION_DEVICE"
 THREADS_ENV = "QWEN38_VISION_THREADS"

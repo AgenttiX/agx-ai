@@ -21,7 +21,7 @@ from typing import Any
 import torch  # pyrefly: ignore[missing-import]
 from torch import nn  # pyrefly: ignore[missing-import]
 from transformers import AutoModel  # pyrefly: ignore[missing-import]
-from vllm.model_executor.models import agx_cpu_onednn as cpu_onednn  # pyrefly: ignore[missing-import]
+from vllm.model_executor.models import agx_cpu_onednn as cpu_onednn  # pyrefly: ignore[missing-module-attribute]
 
 DEVICE_ENV = "GEMMA4_VISION_DEVICE"
 THREADS_ENV = "GEMMA4_VISION_THREADS"

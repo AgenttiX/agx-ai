@@ -61,7 +61,8 @@ dependencies = [
 ]
 
 # The dependencies of the OpenVINO converters (agx_ai.openvino), which are run in the converter container
-# (openvino-npu-convert, with exact versions). Install them with "uv sync --extra openvino" for linting and type checks.
+# (openvino-npu-convert, with exact versions). lint.sh installs them in .venv-openvino for the type checks
+# ("UV_PROJECT_ENVIRONMENT=.venv-openvino uv sync --extra openvino"), as they conflict with the vllm extra of .venv.
 [project.optional-dependencies]
 openvino = [
     "nncf >= 3.4.0",
@@ -71,7 +72,8 @@ openvino = [
     "transformers >= 5.24.1",
 ]
 # The dependencies of the vLLM runtime code in agx_ai/vllm (e.g. the Flash-Next modules that the images copy into
-# their vLLM), for linting and type checks: "uv sync --extra vllm". The images have their own builds of vLLM.
+# their vLLM), for linting and type checks in .venv: "uv sync --extra vllm". The images have their own builds of
+# vLLM.
 # vLLM pins an older PyTorch than the openvino extra, so the two extras cannot be installed together.
 # llm-compressor and safetensors are for the checkpoint scripts (agx_ai/vllm/quantize). llm-compressor and vLLM pin
 # compressed-tensors exactly, and llm-compressor 0.15.0 matches vLLM 0.35.0.
@@ -202,6 +204,12 @@ replace-imports-with-any = ["torch", "torch.*", "transformers", "transformers.*"
 # The same for the code of agx_ai/vllm, which runs in the images. vLLM and Triton are checked when the vllm extra is
 # installed ("uv sync --extra vllm"); the runtime's own modules (e.g. vllm.models.qwen3_8_flash_next) are only in the
 # images.
+# The OpenVINO converters are type-checked against OpenVINO and NNCF in .venv-openvino (see lint.sh), as the openvino
+# extra conflicts with the vllm extra of .venv.
+[[tool.pyrefly.sub-config]]
+matches = "agx_ai/openvino/**"
+ignore-missing-imports = ["openvino", "openvino.*", "openvino_tokenizers", "openvino_tokenizers.*", "nncf", "nncf.*"]
+
 [[tool.pyrefly.sub-config]]
 matches = "agx_ai/vllm/**"
 replace-imports-with-any = ["torch", "torch.*", "transformers", "transformers.*"]

@@ -123,6 +123,7 @@ class Qwen4ExpCPUSparseMoeBlock(nn.Module):
     def __init__(self, config: Qwen4ExpTextConfig, quant_config: QuantizationConfig | None, experts_path: Path | None,
                  expert_bytes: int, gate_up_bytes: int, prefix: str) -> None:
         super().__init__()
+        self.num_experts: int = int(config.num_experts)
         self.top_k: int = int(config.num_experts_per_tok)
         self.norm_topk_prob: bool = bool(getattr(config, "norm_topk_prob", True))
         hidden = int(config.hidden_size)
@@ -168,7 +169,7 @@ class Qwen4ExpCPUSparseMoeBlock(nn.Module):
         if PREFETCH_K and HAS_OPS and nxt is not None and nxt.experts is not None and x.shape[0] <= 8:
             predicted = torch.topk(torch.ops.frame_qwen4.gemv_bf16(x, nxt.gate.weight), PREFETCH_K, dim=-1).indices
         elif PROMPT_PREFETCH == "all" and nxt is not None and nxt.experts is not None and x.shape[0] >= 512:
-            predicted = torch.arange(nxt.gate.weight.shape[0])
+            predicted = torch.arange(nxt.num_experts)
         elif (TRACE or PROMPT_PREFETCH == "router") and nxt is not None and nxt.experts is not None:
             # prompts: the next layer's router on this layer's input (BF16) names ~89 % of the experts that it reads,
             # with a precision of ~95 % (code, 2026-12-14); read ahead (PROMPT_PREFETCH) or only recorded in the trace
