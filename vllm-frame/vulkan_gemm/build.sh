@@ -15,13 +15,16 @@ for s in gemm_q4 gemv_q4 attn_qk attn_norm attn_pv attn_out moe_act moe_sum; do
     glslangValidator -V --target-env vulkan1.3 "$DIR/$s.comp" -o "$TMP/$s.spv"
 done
 glslangValidator -V --target-env vulkan1.3 -DOUT_BF16 "$DIR/gemm_q4.comp" -o "$TMP/gemm_q4_bf16.spv"
+# Qwen4's hyper-connections (int8 weights)
+glslangValidator -V --target-env vulkan1.3 "$DIR/gemm_q8.comp" -o "$TMP/gemm_q8.spv"
+glslangValidator -V --target-env vulkan1.3 -DOUT_BF16 "$DIR/gemm_q8.comp" -o "$TMP/gemm_q8_bf16.spv"
 # The routed experts of Qwen4's prompts (kMoeBM, kMoeBN of frame_vk.cpp)
 glslangValidator -V --target-env vulkan1.3 -DGROUPED -DGATHER -DBM=32 -DBN=128 "$DIR/gemm_q4.comp" -o "$TMP/moe_gu.spv"
 glslangValidator -V --target-env vulkan1.3 -DGROUPED -DBM=32 -DBN=128 "$DIR/gemm_q4.comp" -o "$TMP/moe_dn.spv"
 # The SPIR-V as C arrays, like `xxd -i`.
 python3 - "$TMP" > "$TMP/frame_vk_shaders.h" <<'EOF'
 import sys
-for name in ("gemm_q4", "gemm_q4_bf16", "gemv_q4", "attn_qk", "attn_norm", "attn_pv", "attn_out", "moe_gu", "moe_dn",
+for name in ("gemm_q4", "gemm_q4_bf16", "gemm_q8", "gemm_q8_bf16", "gemv_q4", "attn_qk", "attn_norm", "attn_pv", "attn_out", "moe_gu", "moe_dn",
              "moe_act", "moe_sum"):
     data = open(f"{sys.argv[1]}/{name}.spv", "rb").read()
     print(f"static const unsigned char {name}_spv[] = {{{','.join(str(b) for b in data)}}};")

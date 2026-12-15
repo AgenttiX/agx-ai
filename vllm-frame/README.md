@@ -2863,6 +2863,13 @@ The GPU's experts cost ~0.4 W on its rail and save ~0.55 W on the CPUs' (the CPU
 wait more), so the device draws the same and the 13-18 % shorter prompts are **11-14 % less energy per token**. The
 GPU stays at 62-64 °C, the CPUs at 89-90 °C.
 
+## Qwen4-35B-A3B: larger chunks, and the hyper-connections' products on the GPU (2026-12-15)
+
+**Where a prompt chunk's time goes now** (the GPU share, a 16k-token code context, `FRAME_QWEN4_DEBUG_TIMING`, per
+2304-token chunk of ~19.4 s): the hyper-connections 81 x ~41 ms = 3.3 s, the experts 40 x ~115 ms = 4.6 s, the Gated
+DeltaNet (`gdn_prefill`) 30 x ~95 ms = 2.9 s, the QSA attention 10 x ~250 ms = 2.5 s (growing with the context), the
+rest (the GPU's projections and PyTorch's ops) ~6 s.
+
 **Not kept: larger chunks** (2026-12-15, the GPU share, test servers with the library mounted, fresh and below 60 °C,
 alternating). The first try failed at the warm-up: `moe_submit` checked a batch's size only after adding every expert
 that was ready, so one batch could take more rows than a buffer holds (128 MiB: 16384 rows of 2048 floats; a layer of a
@@ -2877,3 +2884,33 @@ that was ready, so one batch could take more rows than a buffer holds (128 MiB: 
 
 With the GPU taking half of the experts, the SSD no longer limits the prompts, so fewer reads per token gain nothing,
 while larger chunks take more memory and cause 20-45 % more file refaults.
+
+**The hyper-connections' products on the GPU** (`FRAME_QWEN4_GPU_HC=1`, set in the unit). `hc_mix` of 2304 rows took
+36.6-38.3 ms: the two low-rank products (8192 -> 256 -> 8192, int8 weights dequantized to BF16 for oneDNN) 15.4 + 14.3
+ms, i.e. ~627 GFLOPS, about what the CPU's BF16 matrix instructions can do, and the per-stream norm 2.2, the mix 3.2,
+the injection weights 2.3, SiLU 1.1 and the dequantization 0.6 ms. On the CPU only those ~10 ms were left: computing
+the injection weights in the norm's pass (saving a pass over the 38 MB of normed rows) gained nothing (37.1-37.8 vs
+36.7-37.2 ms; not kept). On the GPU, the existing int4 shader took 2.7 + 3.2 ms for these shapes (`bench_shaders.py
+--case hc_down hc_up`; 6.0 + 4.1 ms with quantizing the input and reading the output), so:
+
+- **Quality first:** the GPU quantizes the activations per row to uint8 (the CPU's decoding steps use int8 in groups
+  of 32 here; int8 products on the CPU had 20 times the BF16 version's error, 2026-12-14). With the hyper-connections'
+  activations rounded that way before the BF16 products (an experiment, since removed): retrieval at 8k 40/44, mean
+  KL divergence 0.047 against the reference of 2026-12-12 with 5 top-token flips, within the GPU share's own 0.056 (6
+  flips) and the CPU's 0.042.
+- **[gemm_q8.comp](vulkan_gemm/gemm_q8.comp)**: `gemm_q4.comp`'s structure for int8 weights as the CPU has them
+  (row-major [N, K], float32 scales per group of 32, row sums for the zero points), so there is one copy:
+  `frame_vk.q8_adopt` moves them into Vulkan memory (coherent and cached, as the projections' weights), where the
+  decoding steps read them too. 128 x 128 tiles: 4.4 ms for the down product, 4.3 ms for the up product of 2304 rows
+  (64 x 128: 5.3 and 4.3 ms; 32-row, 64 x 64, 4 x 8 and 8 x 4 tiles slower; 512 threads per workgroup ten times as
+  slow).
+- **`hc_products_begin` / `_end`** (frame_vk): the normed rows quantized per row, the down product, SiLU (rounded to
+  BF16 as the CPU's version) and quantized per row on the CPU, the up product with BF16 output, in two parts of the
+  rows so that the CPU's quantizing overlaps the GPU's products; `hc_mix` computes the injection weights between begin
+  and end. **16.5 instead of 36.6 ms per call** (8.6 vs 18.0 ms for 1151 rows); the error of the products against
+  float32 1.1e-2 (BF16 on the CPU: 3.9e-3), the mix 9.3e-3 from the CPU's, the injection weights identical
+  ([qwen4/test_hc_gpu.py](qwen4/test_hc_gpu.py)).
+
+In the server (16k-token code context, fresh servers below 60 °C, alternating): **130.7, 130.3 t/s** vs 117.6, 118.5
+t/s without (+10.6 %; the first version without the overlap and with 64-row tiles 130.7, 123.9 vs 119.7, 118.1);
+generation 9.9 / 9.1 vs 9.0 / 9.0 t/s.

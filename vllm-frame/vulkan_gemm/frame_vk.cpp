@@ -76,6 +76,8 @@ constexpr int64_t kGroup = 32;
 // The fewest rows that the GPU computes when the CPU takes a share.
 constexpr int64_t kMinGpuRows = 128;
 const uint32_t kGemmSubgroup = uint32_t(env_int("FRAME_VK_GEMM_SUBGROUP", 0));
+// gemm_q8.comp's tile (its BM and BN)
+const int64_t kQ8BM = env_int("FRAME_VK_Q8_BM", 128), kQ8BN = env_int("FRAME_VK_Q8_BN", 128);
 // The rows per workgroup of attn_qk.comp, with 64 keys.
 const int64_t kQkBM = env_int("FRAME_VK_QK_BM", 128);
 // The tile of attn_pv.comp: BM rows x BN dims per workgroup.
@@ -229,6 +231,8 @@ class Ctx {
 
     gemm_ = pipeline("gemm_q4", gemm_q4_spv, gemm_q4_spv_len, 4, 16, kGemmSubgroup);
     gemm_bf16_ = pipeline("gemm_q4_bf16", gemm_q4_bf16_spv, gemm_q4_bf16_spv_len, 4, 16, kGemmSubgroup);
+    gemm_q8_ = pipeline("gemm_q8", gemm_q8_spv, gemm_q8_spv_len, 6, 16, kGemmSubgroup);
+    gemm_q8_bf16_ = pipeline("gemm_q8_bf16", gemm_q8_bf16_spv, gemm_q8_bf16_spv_len, 6, 16, kGemmSubgroup);
     if (bda_) {
       gemv_ = pipeline("gemv_q4", gemv_q4_spv, gemv_q4_spv_len, 3, 8 + 5 * 4);
       attn_qk_ = pipeline("attn_qk", attn_qk_spv, attn_qk_spv_len, 8, 12 * 4);
@@ -360,9 +364,29 @@ class Ctx {
     end_submit(s);
   }
 
+  // The same for int8 weights as they are in the CPU's memory (gemm_q8.comp): w [N, K], their scales ws [N, K / 32]
+  // and row sums rs [N].
+  // The rows of xq and sx start at row xm0 of these buffers, those of yout at row ym0.
+  void submit_q8(int s, const Buf& w, const Buf& ws, const Buf& rs, uint32_t xm0, uint32_t ym0, uint32_t rows,
+                 uint32_t N, uint32_t K, const Buf& xq, const Buf& sx, const Buf& yout, bool bf16) {
+    begin(s);
+    const uint32_t pcg[4] = {rows, N, K, 0};
+    const Pipe& p = bf16 ? gemm_q8_bf16_ : gemm_q8_;
+    const size_t yb = bf16 ? 2 : 4;
+    const VkDescriptorSet ds = set(s, p, {{w.buf, size_t(N) * K},
+                                          {xq.buf, size_t(rows) * K, size_t(xm0) * K},
+                                          {sx.buf, size_t(rows) * 8, size_t(xm0) * 8},
+                                          {yout.buf, size_t(rows) * N * yb, size_t(ym0) * N * yb},
+                                          {ws.buf, size_t(N) * K / 32 * 4},
+                                          {rs.buf, size_t(N) * 4}});
+    dispatch(s, p, ds, pcg, uint32_t((N + kQ8BN - 1) / kQ8BN), uint32_t((rows + kQ8BM - 1) / kQ8BM));
+    end_submit(s);
+  }
+
   struct Bind {
     VkBuffer buf;
     size_t size;
+    size_t offset = 0;  // a multiple of minStorageBufferOffsetAlignment (64 on the Adreno 750)
   };
 
   // Recording of the command buffer of slot s: begin(s), set() and dispatch() as needed, barrier() between dependent
@@ -390,7 +414,7 @@ class Ctx {
     std::vector<VkDescriptorBufferInfo> infos(binds.size());
     std::vector<VkWriteDescriptorSet> writes(binds.size());
     for (size_t i = 0; i < binds.size(); ++i) {
-      infos[i] = {binds[i].buf, 0, binds[i].size};
+      infos[i] = {binds[i].buf, binds[i].offset, binds[i].size};
       writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
       writes[i].dstSet = ds;
       writes[i].dstBinding = uint32_t(i);
@@ -576,7 +600,7 @@ class Ctx {
   };
   Cmd cmds_[kSlots];
   VkDescriptorPool dpool_ = VK_NULL_HANDLE;
-  Pipe gemm_, gemm_bf16_, gemv_, attn_qk_, attn_norm_, attn_pv_, attn_out_, moe_gu_, moe_dn_, moe_act_, moe_sum_;
+  Pipe gemm_, gemm_bf16_, gemm_q8_, gemm_q8_bf16_, gemv_, attn_qk_, attn_norm_, attn_pv_, attn_out_, moe_gu_, moe_dn_, moe_act_, moe_sum_;
   std::string name_;
   size_t max_range_ = 0, bytes_ = 0, peak_ = 0;
   bool bda_ = false, dmabuf_ = false;
@@ -1580,6 +1604,186 @@ void moe_finish(const at::Tensor& out) {
   });
 }
 
+// Qwen4's hyper-connections in prompts: int8 weights [N, K] with float32 scales per group of 32 [N, K / 32]
+// (quant.py's Int8Linear), moved into Vulkan memory by q8_adopt, where the CPU's decoding steps read them too (one
+// copy), with the row sums of gemm_q8.comp's zero points.
+struct Q8Weight {
+  Buf w, s, rs;
+  int64_t N = 0, K = 0;
+};
+std::map<const void*, Q8Weight> g_q8;
+Buf g_hc_g, g_hc_xq, g_hc_sx;
+
+// The weights in Vulkan memory, as tensors over it ([wq, ws]); the same tensors if the GPU cannot take them.
+std::vector<at::Tensor> q8_adopt(const at::Tensor& wq, const at::Tensor& ws) {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  Ctx* c = ctx();
+  const int64_t N = wq.size(0), K = wq.size(1);
+  if (!c || wq.dim() != 2 || wq.scalar_type() != at::kChar || ws.scalar_type() != at::kFloat || K % 32 ||
+      N % kQ8BN || ws.dim() != 2 || ws.size(0) != N || ws.size(1) != K / 32 || size_t(N) * K > c->max_range())
+    return {wq, ws};
+  const at::Tensor qc = wq.contiguous(), sc = ws.contiguous();
+  Q8Weight q;
+  q.N = N;
+  q.K = K;
+  try {
+    q.w = c->alloc(size_t(N) * K);
+    q.s = c->alloc(size_t(N) * K / 32 * 4);
+    q.rs = c->alloc(size_t(N) * 4);
+  } catch (const std::exception& e) {
+    fprintf(stderr, "frame_vk: int8 weight stays on the CPU: %s\n", e.what());
+    return {wq, ws};
+  }
+  memcpy(q.w.ptr, qc.const_data_ptr(), size_t(N) * K);
+  memcpy(q.s.ptr, sc.const_data_ptr(), size_t(N) * K / 32 * 4);
+  const auto* wp = static_cast<const int8_t*>(q.w.ptr);
+  const auto* sp = static_cast<const float*>(q.s.ptr);
+  auto* rp = static_cast<float*>(q.rs.ptr);
+  for (int64_t n = 0; n < N; ++n) {
+    double sum = 0;
+    for (int64_t g = 0; g < K / 32; ++g) {
+      int32_t t = 0;
+      for (int64_t k = 0; k < 32; ++k) t += wp[n * K + g * 32 + k];
+      sum += double(sp[n * (K / 32) + g]) * t;
+    }
+    rp[n] = float(sum);
+  }
+  g_weight_bytes += q.w.size + q.s.size + q.rs.size;
+  g_q8[q.w.ptr] = q;
+  auto keep = [](void*) {};  // never freed (the model's weights)
+  return {at::from_blob(q.w.ptr, {N, K}, keep, wq.options()), at::from_blob(q.s.ptr, {N, K / 32}, keep, ws.options())};
+}
+
+// quantize_rows for bf16 rows.
+void quantize_rows_bf16(const uint16_t* x, int64_t rows, int64_t K, uint8_t* xq, float* sx) {
+  auto load8 = [](const uint16_t* p, float32x4_t& lo, float32x4_t& hi) {
+    const uint16x8_t v = vld1q_u16(p);
+    lo = vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(v), 16));
+    hi = vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(v), 16));
+  };
+  at::parallel_for(0, rows, 8, [&](int64_t r0, int64_t r1) {
+    for (int64_t r = r0; r < r1; ++r) {
+      const uint16_t* xr = x + r * K;
+      float32x4_t lo4 = vdupq_n_f32(0.0f), hi4 = vdupq_n_f32(0.0f);
+      for (int64_t k = 0; k < K; k += 8) {
+        float32x4_t a, b;
+        load8(xr + k, a, b);
+        lo4 = vminq_f32(lo4, vminq_f32(a, b));
+        hi4 = vmaxq_f32(hi4, vmaxq_f32(a, b));
+      }
+      const float lo = vminvq_f32(lo4), hi = vmaxvq_f32(hi4);
+      const float scale = hi > lo ? (hi - lo) / 255.0f : 1.0f;
+      const float zero = std::min(255.0f, std::max(0.0f, std::nearbyint(-lo / scale)));
+      sx[2 * r] = scale;
+      sx[2 * r + 1] = zero;
+      const float32x4_t inv = vdupq_n_f32(1.0f / scale);
+      const int32x4_t z = vdupq_n_s32(int32_t(zero));
+      uint8_t* qr = xq + r * K;
+      for (int64_t k = 0; k < K; k += 16) {
+        int16x8_t h[2];
+        for (int t = 0; t < 2; ++t) {
+          float32x4_t a, b;
+          load8(xr + k + 8 * t, a, b);
+          const int32x4_t qa = vaddq_s32(vcvtnq_s32_f32(vmulq_f32(a, inv)), z);
+          const int32x4_t qb = vaddq_s32(vcvtnq_s32_f32(vmulq_f32(b, inv)), z);
+          h[t] = vcombine_s16(vqmovn_s32(qa), vqmovn_s32(qb));
+        }
+        vst1q_u8(qr + k, vcombine_u8(vqmovun_s16(h[0]), vqmovun_s16(h[1])));
+      }
+    }
+  });
+}
+
+// A hyper-connection's low-rank products for a prompt chunk (hc_mix of qwen4_ops.cpp): u = up(silu(down(normed) *
+// inv_hc)) [T, N] bf16 for normed [T, K] bf16, with the weights of q8_adopt; the SiLU's outputs rounded to bf16 as the
+// CPU's version rounds them. hc_products_begin starts it (false if the weights are not on the GPU), and the CPU can
+// work meanwhile (hc_mix: the injection weights) until hc_products_end returns u. The rows are done in two parts, so
+// that the CPU quantizes the second part's input while the GPU multiplies the first's, and so on.
+struct HcWork {
+  const Q8Weight *D = nullptr, *U = nullptr;
+  int64_t T = 0, K = 0, R = 0, split = 0;
+  float inv_hc = 1;
+  int slots[2] = {-1, -1};
+  bool active = false;
+};
+HcWork g_hc;
+
+bool hc_products_begin(const at::Tensor& normed, const at::Tensor& down_q, const at::Tensor& up_q, double inv_hc) {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  const auto di = g_q8.find(down_q.data_ptr()), ui = g_q8.find(up_q.data_ptr());
+  if (!g_ctx || g_hc.active || di == g_q8.end() || ui == g_q8.end() || normed.scalar_type() != at::kBFloat16 ||
+      normed.dim() != 2 || !normed.is_contiguous())
+    return false;
+  const Q8Weight &D = di->second, &U = ui->second;
+  const int64_t T = normed.size(0), K = normed.size(1), R = D.N;
+  Ctx& c = *g_ctx;
+  if (D.K != K || U.K != R || U.N != K || K % 16 || R % 16 || size_t(T) * K * 2 > c.max_range() ||
+      size_t(T) * R * 4 > c.max_range())
+    return false;
+  HcWork& h = g_hc;
+  h = HcWork{&D, &U, T, K, R, T >= 2 * kQ8BM ? (T / 2 + kQ8BM - 1) / kQ8BM * kQ8BM : T, float(inv_hc)};
+  reserve_shared(g_hc_g, size_t(T) * R * 4);
+  reserve_shared(g_hc_xq, size_t(T) * R);
+  reserve_shared(g_hc_sx, size_t(T) * 8);
+  const auto* np = reinterpret_cast<const uint16_t*>(normed.const_data_ptr());
+  for (int part = 0; part < 2; ++part) {
+    const int64_t m0 = part ? h.split : 0, rows = (part ? T : h.split) - m0;
+    if (rows <= 0) break;
+    const int s = acquire();
+    h.slots[part] = s;
+    Slot& sl = g_slots[s];
+    c.reserve(sl.xq, size_t(rows) * K);
+    c.reserve(sl.sx, size_t(rows) * 8);
+    quantize_rows_bf16(np + m0 * K, rows, K, static_cast<uint8_t*>(sl.xq.ptr), static_cast<float*>(sl.sx.ptr));
+    c.submit_q8(s, D.w, D.s, D.rs, 0, uint32_t(m0), uint32_t(rows), uint32_t(R), uint32_t(K), sl.xq, sl.sx, g_hc_g,
+                false);
+    sl.inflight = true;
+  }
+  h.active = true;
+  return true;
+}
+
+at::Tensor hc_products_end() {
+  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  HcWork& h = g_hc;
+  if (!h.active) throw std::runtime_error("frame_vk: hc_products_end without hc_products_begin");
+  Ctx& c = *g_ctx;
+  Buf ob;
+  at::Tensor u = out_tensor(h.T, h.K, at::TensorOptions().dtype(at::kBFloat16), ob);
+  const float* gp = static_cast<const float*>(g_hc_g.ptr);
+  for (int part = 0; part < 2; ++part) {
+    const int s = h.slots[part];
+    if (s < 0) break;
+    const int64_t m0 = part ? h.split : 0, rows = (part ? h.T : h.split) - m0, R = h.R;
+    complete(s);
+    // SiLU(g * inv_hc), rounded to bf16, quantized per row
+    std::vector<float> a(size_t(rows * R));
+    at::parallel_for(0, rows, 16, [&](int64_t t0, int64_t t1) {
+      for (int64_t i = t0 * R; i < t1 * R; ++i) {
+        const float v = gp[m0 * R + i] * h.inv_hc, y = v / (1.f + std::exp(-v));
+        uint32_t b;
+        memcpy(&b, &y, 4);
+        b = (b + 0x7fffu + ((b >> 16) & 1u)) & 0xffff0000u;  // to bf16, nearest even
+        memcpy(&a[size_t(i)], &b, 4);
+      }
+    });
+    quantize_rows(a.data(), rows, R, static_cast<uint8_t*>(g_hc_xq.ptr) + m0 * R,
+                  static_cast<float*>(g_hc_sx.ptr) + m0 * 2);
+    c.submit_q8(s, h.U->w, h.U->s, h.U->rs, uint32_t(m0), uint32_t(m0), uint32_t(rows), uint32_t(h.K), uint32_t(R),
+                g_hc_xq, g_hc_sx, ob, true);
+    g_slots[s].inflight = true;
+  }
+  for (const int s : h.slots)
+    if (s >= 0) release_slot(s);
+  h.active = false;
+  return u;
+}
+
+at::Tensor hc_products(const at::Tensor& normed, const at::Tensor& down_q, const at::Tensor& up_q, double inv_hc) {
+  if (!hc_products_begin(normed.contiguous(), down_q, up_q, inv_hc)) return at::Tensor();
+  return hc_products_end();
+}
+
 int64_t weight_bytes() {
   std::lock_guard<std::recursive_mutex> lock(g_mutex);
   return int64_t(g_weight_bytes);
@@ -1630,6 +1834,10 @@ TORCH_LIBRARY(frame_vk, m) {
   m.def("moe_submit(Tensor ptrs, Tensor counts, Tensor rows, Tensor weights, int k, int gate_up_bytes, int intermediate) -> ()",
         &moe_submit);
   m.def("moe_finish(Tensor(a!) out) -> ()", &moe_finish);
+  m.def("q8_adopt(Tensor wq, Tensor ws) -> Tensor[]", &q8_adopt);
+  m.def("hc_products(Tensor normed, Tensor down_q, Tensor up_q, float inv_hc) -> Tensor", &hc_products);
+  m.def("hc_products_begin(Tensor normed, Tensor down_q, Tensor up_q, float inv_hc) -> bool", &hc_products_begin);
+  m.def("hc_products_end() -> Tensor", &hc_products_end);
 }
 
 TORCH_LIBRARY_IMPL(frame_vk, CPU, m) {

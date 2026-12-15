@@ -52,7 +52,13 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    12-row tiles, ~2 % each per call, ~+1.6 % in the server),
    the GPU's projections 2.1 s (the GPU idles while the CPU works: a GPU share of the experts, below), the
    hyper-connections ~1.6 s (their BF16 products 15 ms of 19.5 ms per call; int8 SMMLA products with the decoding
-   steps' arithmetic were no faster, 2026-12-14, and 20 times less accurate), `gdn_prefill` 1.3-1.8 s. Before (see the
+   steps' arithmetic were no faster, 2026-12-14, and 20 times less accurate; since 2026-12-15 on the GPU,
+   `gemm_q8.comp`: 16.5 instead of 36.6 ms per 2304-row call, code context +10.6 %), `gdn_prefill` 1.3-1.8 s.
+   Per 2304-token chunk with the GPU share (2026-12-15, before the hyper-connections on the GPU): the experts 4.6 s,
+   the hyper-connections 3.3 s, `gdn_prefill` 2.9 s, the QSA attention 2.5 s at 16k, the rest ~6 s (not profiled
+   yet: the GPU's projections, PyTorch's ops such as the hyper-connections' combine). Left for the hyper-connections:
+   the norm (2.2 ms) and the mix (3.2 ms) per call on the CPU; the up product's halves could be mixed while the other
+   is computed (~1.5 ms). Before (see the
    [README](README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
    per 1152-token chunk (~14 s), the experts ~5.5 s (~115 ms of products per layer at ~250 GMAC/s, KleidiAI's
    arithmetic, while ~150 experts per layer are read from the SSD, ~108 ms), the hyper-connections ~1.8 s, the Gated

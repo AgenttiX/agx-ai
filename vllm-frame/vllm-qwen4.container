@@ -63,6 +63,9 @@ Environment=FRAME_QWEN4_SKIP_WEIGHT=0.05
 # vs 106.5 t/s; the GPU's error against float32 the same as the CPU's. 0: off.
 Environment=FRAME_QWEN4_GPU_EXPERTS=3
 AddDevice=/dev/udmabuf
+# The hyper-connections' low-rank products of prompts on the GPU too (int8 weights in Vulkan memory, which the decoding
+# steps read as well; README.md, 2026-12-15)
+Environment=FRAME_QWEN4_GPU_HC=1
 # No swap (zram) for the container: the kernel drops page cache instead of compressing the weights.
 PodmanArgs=--memory=14g --memory-swap=14g
 # Not "localhost" for clients on the Frame itself: Podman's port forwarding (pasta) resets connections to ::1.

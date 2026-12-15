@@ -395,3 +395,17 @@ read through buffer device addresses; the GPU does not see what the CPU wrote bu
 `build.sh --shaders DIR` compiles the shaders alone (e.g. with the host's glslang), and `SHADERS_H=DIR/frame_vk_shaders.h
 build.sh OUT` builds the extension from them in the vLLM image (with the host's Vulkan headers mounted). See
 [../README.md](../README.md#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14).
+
+## Qwen4's hyper-connections: int8 weights (2026-12-15)
+
+[gemm_q8.comp](gemm_q8.comp) is `gemm_q4.comp` for int8 weights as Qwen4's `Int8Linear` keeps them on the CPU: row-major
+[N, K] int8, a float32 scale per group of 32 [N, K / 32], and the row sums for the activations' zero points (computed
+by `q8_adopt`, which moves the weights into Vulkan memory and returns tensors over it for the CPU's decoding steps:
+one copy). A thread reads each of its rows as two uvec4s per group (k 0..15 and 16..31) and pairs them with the rows
+of X as they are, without the nibble expansion. 128 x 128 tiles (`FRAME_VK_Q8_BM`, `_BN` for variants loaded with
+`FRAME_VK_SHADER_DIR`) for 2304 rows: the down product (N 256, K 8192) 4.4 ms, the up product (N 8192, K 256) 4.3 ms;
+64 x 128 5.3 / 4.3 ms, 32 x 128 7.7 / 5.2 ms, 64 x 64 7.0 / 4.5 ms, 8 x 4 or 4 x 8 per thread 6.0-6.7 / 5.2-5.6 ms,
+`SWAP=0` 4.6 / 4.2 ms, 512 threads per workgroup (256 x 128, 128 x 256) ~47 ms. The int4 shader takes 2.7 / 3.2 ms
+for the same shapes (half the weight loads). `hc_products_begin` / `_end` run both products with SiLU in between in
+two parts of the rows (descriptor offsets), so that the CPU quantizes one part while the GPU multiplies the other; see
+[../README.md](../README.md#qwen4-35b-a3b-larger-chunks-and-the-hyper-connections-products-on-the-gpu-2026-12-15).

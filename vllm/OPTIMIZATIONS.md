@@ -809,6 +809,15 @@ What has given the largest gains, roughly in order:
   the GPU; each expert computed where it would be done first: code context 101 -> 119.4 t/s, the `prompt` test
   106.5 -> 141.7 t/s, the same error against float32 as the CPU. The GPU does not snoop the CPU's caches for the
   imported memory: only DMA may fill it.
+- **Low-rank products with int8 weights on the GPU, sharing the CPU's copy** (Steam Frame, Adreno 750, 2026-12-15):
+  Qwen4-35B-A3B's hyper-connections (8192 -> 256 -> 8192 per layer twice) ran at ~627 GFLOPS of BF16 on the CPU,
+  its limit; an int8 GEMM shader that reads the weights as the CPU stores them (row-major int8, group scales, row sums
+  added) in Vulkan memory that the CPU's decoding reads too, with the CPU's quantizing and injection weights
+  overlapped: 36.6 -> 16.5 ms per 2304-row call, code context 118 -> 130.5 t/s; quality checked first by rounding the
+  activations the GPU's way on the CPU (KL within the noise). Larger chunks (3456, 4608) gained nothing once the GPU
+  shared the experts.
+- **Not kept: fusing a pass's dot products into a memory-bound norm pass** (same op): the norm pass slowed by as much
+  as the second pass had cost.
 - **Embedding model in RAM** (rtx-a4000): `offload-backend: prefetch`, `offload-group-size: 1`,
   `offload-num-in-group: 1`, `offload-prefetch-step: 2` (step 1/2/3: 5895/7153/7560 t/s).
 

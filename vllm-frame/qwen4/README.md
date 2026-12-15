@@ -81,6 +81,8 @@ podman run --rm -v "$PWD":/src:ro -v /tmp:/out --entrypoint sh ghcr.io/agenttix/
 
 Tests:
 
+- [test_hc_gpu.py](test_hc_gpu.py): the hyper-connections' products on the GPU (`FRAME_QWEN4_GPU_HC`, frame_vk's
+  `hc_products`) and `hc_mix` with them, against float32 and the CPU's BF16 version, and their times.
 - [test_qsa_attention.py](test_qsa_attention.py): `qsa_attention` against PyTorch for decoding-like (any order) and
   prompt-like (groups of 4) selections, and its time.
 - [test_gdn_prefill.py](test_gdn_prefill.py): `gdn_prefill` against the PyTorch version of `gdn.py`, and its time.

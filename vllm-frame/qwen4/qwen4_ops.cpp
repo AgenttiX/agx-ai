@@ -537,6 +537,22 @@ struct VkMoe {
       submit;
   c10::TypedOperatorHandle<void(const at::Tensor&)> finish;
 };
+// frame_vk's hc_products_begin and _end (the hyper-connections' products of prompts on the GPU), if loaded
+struct VkHc {
+  c10::TypedOperatorHandle<bool(const at::Tensor&, const at::Tensor&, const at::Tensor&, double)> begin;
+  c10::TypedOperatorHandle<at::Tensor()> end;
+};
+const VkHc* vk_hc() {
+  static const VkHc* v = []() -> const VkHc* {
+    auto& d = c10::Dispatcher::singleton();
+    const auto b = d.findSchema({"frame_vk::hc_products_begin", ""}), e = d.findSchema({"frame_vk::hc_products_end", ""});
+    if (!b || !e) return nullptr;
+    return new VkHc{b->typed<bool(const at::Tensor&, const at::Tensor&, const at::Tensor&, double)>(),
+                    e->typed<at::Tensor()>()};
+  }();
+  return v;
+}
+
 const VkMoe* vk_moe() {
   static const VkMoe* v = []() -> const VkMoe* {
     auto& d = c10::Dispatcher::singleton();
@@ -2236,7 +2252,42 @@ std::tuple<at::Tensor, at::Tensor> hc_mix(const at::Tensor& x, const at::Tensor&
   const float* up = nullptr;
   const uint16_t* ub = nullptr;
   hstage(0);
+  // The injection weights [T, hc]: their dot products (a matmul with 4 outputs is slow in PyTorch)
+  auto compute_inject = [&]() -> at::Tensor {
+    if (!inject.numel()) return at::empty({0}, x.options().dtype(at::kFloat));
+    at::Tensor inj = at::empty({T, hc}, x.options().dtype(at::kFloat));
+    const at::Tensor ic = inject.contiguous();
+    const float* ip = ic.const_data_ptr<float>();
+    float* op = inj.data_ptr<float>();
+    at::parallel_for(0, T * hc, 1, [&](int64_t a, int64_t b) {
+      for (int64_t i = a; i < b; ++i) {
+        const uint16_t* nr = np_ + (i / hc) * HH;
+        const float* wr = ip + (i % hc) * HH;
+        float32x4_t acc0 = vdupq_n_f32(0), acc1 = vdupq_n_f32(0);
+        for (int64_t d = 0; d < HH; d += 8) {
+          float32x4_t lo, hi;
+          load_bf16x8(nr + d, lo, hi);
+          acc0 = vfmaq_f32(acc0, lo, vld1q_f32(wr + d));
+          acc1 = vfmaq_f32(acc1, hi, vld1q_f32(wr + d + 4));
+        }
+        const float v = vaddvq_f32(vaddq_f32(acc0, acc1)) / float(hc);
+        op[i] = 2.f / (1.f + std::exp(-v));
+      }
+    });
+    return inj;
+  };
+  at::Tensor inj;
+  // On the GPU if the weights are there (frame_vk's q8_adopt, model.py: FRAME_QWEN4_GPU_HC), the injection weights
+  // computed by the CPU meanwhile
   if (T > 8) {
+    if (const VkHc* vk = vk_hc(); vk && vk->begin.call(normed, down_q, up_q, 1.0 / double(hc))) {
+      inj = compute_inject();
+      u = vk->end.call();
+      hstage(4);
+      ub = reinterpret_cast<const uint16_t*>(u.const_data_ptr());
+    }
+  }
+  if (T > 8 && !u.defined()) {
     const at::Tensor dw = dequant_i8_bf16(down_q, down_s);
     hstage(1);
     const at::Tensor gt = at::mm(dw, normed.t());  // [rank, T]
@@ -2258,7 +2309,7 @@ std::tuple<at::Tensor, at::Tensor> hc_mix(const at::Tensor& x, const at::Tensor&
     u = at::linear(gs, uw);
     hstage(4);
     ub = reinterpret_cast<const uint16_t*>(u.const_data_ptr());
-  } else {
+  } else if (T <= 8) {
     at::Tensor g = matmul_i8(normed, down_q, down_s);
     float* gp = g.data_ptr<float>();
     for (int64_t i = 0; i < g.numel(); ++i) {
@@ -2320,27 +2371,7 @@ std::tuple<at::Tensor, at::Tensor> hc_mix(const at::Tensor& x, const at::Tensor&
     }
   });
   hstage(5);
-  if (!inject.numel()) return {mixed, at::empty({0}, x.options().dtype(at::kFloat))};
-  // [T, hc] dot products (a matmul with 4 outputs is slow in PyTorch)
-  at::Tensor inj = at::empty({T, hc}, x.options().dtype(at::kFloat));
-  const at::Tensor ic = inject.contiguous();
-  const float* ip = ic.const_data_ptr<float>();
-  float* op = inj.data_ptr<float>();
-  at::parallel_for(0, T * hc, 1, [&](int64_t a, int64_t b) {
-    for (int64_t i = a; i < b; ++i) {
-      const uint16_t* nr = np_ + (i / hc) * HH;
-      const float* wr = ip + (i % hc) * HH;
-      float32x4_t acc0 = vdupq_n_f32(0), acc1 = vdupq_n_f32(0);
-      for (int64_t d = 0; d < HH; d += 8) {
-        float32x4_t lo, hi;
-        load_bf16x8(nr + d, lo, hi);
-        acc0 = vfmaq_f32(acc0, lo, vld1q_f32(wr + d));
-        acc1 = vfmaq_f32(acc1, hi, vld1q_f32(wr + d + 4));
-      }
-      const float v = vaddvq_f32(vaddq_f32(acc0, acc1)) / float(hc);
-      op[i] = 2.f / (1.f + std::exp(-v));
-    }
-  });
+  if (!inj.defined()) inj = compute_inject();
   hstage(6);
   if (hc_timing && T > 8 && ++hc_calls % hc_timing == 0)
     fprintf(stderr, "hc_mix: %lld calls; ms per call: norm %.2f, dequant %.2f, down %.2f, SiLU %.2f, up %.2f, mix %.2f, inject %.2f\n",

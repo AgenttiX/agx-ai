@@ -1,0 +1,156 @@
+#version 450
+// Y[M, N] = X[M, K] * W[N, K]^T with int8 weights as they are in the CPU's memory (row-major [N, K], one float32 scale
+// per group of 32 values [N, K / 32]), for the products of Qwen4's hyper-connections in prompts (frame_vk.cpp's
+// hc_products): the CPU's decoding steps read the same weights (matmul_i8 of qwen4_ops.cpp), so there is one copy.
+// X is quantized per row to uint8 with a zero point as for gemm_q4.comp (quantize_rows), and with the row sums of W
+// (rowsum[n] = sum over the groups of scale * sum of the values): y = sx * (sum over the groups of scale * dot -
+// z * rowsum). Y is float32, or bf16 (rounded to nearest even) with OUT_BF16.
+//
+// The structure of gemm_q4.comp (README.md#the-gemm-shader-again-2026-12-10): BM x BN outputs per workgroup, TM x TN
+// per thread, one group (32 k) at a time through two stages of shared memory while the next group is loaded into
+// registers. Here a row of W has two uvec4s per group (k 0..15 and 16..31), which a thread reads from shared memory and
+// pairs with the rows of X as they are; the scales of the group are a float per row.
+#extension GL_EXT_integer_dot_product : require
+
+// BM 128 (frame_vk.cpp's kQ8BM): 4.4 instead of 5.3 ms for the down projection of 2304 rows (256 x 8192), whose 256
+// columns make only 2 workgroups per row of them; 64 x 64, 32-row, 4 x 8 and 8 x 4 tiles were slower, 512 threads
+// per workgroup ten times as slow (2026-12-15)
+#ifndef BM
+#define BM 128
+#endif
+#ifndef BN
+#define BN 128
+#endif
+#ifndef TM
+#define TM 8
+#endif
+#ifndef TN
+#define TN 8
+#endif
+#ifndef SWAP
+#define SWAP 1
+#endif
+#if SWAP
+#define SWZ yxwz
+#else
+#define SWZ xyzw
+#endif
+#define NT ((BM / TM) * (BN / TN))
+#define TX (BN / TN)
+#define TY (BM / TM)
+// uvec4s per group: 32 uint8 of each row of X, 32 int8 of each row of W
+#define XT (BM * 2)
+#define WT (BN * 2)
+#define XL ((XT + NT - 1) / NT)
+#define WL ((WT + NT - 1) / NT)
+#define SL ((BN + NT - 1) / NT)
+
+layout(local_size_x = NT) in;
+layout(binding = 0) readonly buffer Wb4 { uvec4 w4[]; };
+layout(binding = 1) readonly buffer Xb4 { uvec4 xq4[]; };
+layout(binding = 2) readonly buffer Sb { float sx[]; };  // per row: the scale and the zero point
+#ifdef OUT_BF16
+layout(binding = 3) writeonly buffer Yb { uint y2[]; };  // 2 bf16 of consecutive n
+#else
+layout(binding = 3) writeonly buffer Yb { float y[]; };
+#endif
+layout(binding = 4) readonly buffer Wsb { float ws[]; };  // [N, K / 32]
+layout(binding = 5) readonly buffer Rsb { float rowsum[]; };  // [N]
+layout(push_constant) uniform PC { uint M, N, K, unused; } pc;
+
+shared uvec4 Xs[2][TM * 2][TY];  // [stage][row of the thread * 2 + half][tm]: the 16 uint8 of k = half * 16 ..
+shared uvec4 Ws[2][TN * 2][TX];  // [stage][row of the thread * 2 + half][tn]: the 16 int8 of k = half * 16 ..
+shared float Ss[2][TN][TX];      // [stage][row of the thread][tn]: the group's scale
+
+void main() {
+  const uint tid = gl_LocalInvocationID.x;
+  const uint n0 = gl_WorkGroupID.x * BN, m0 = gl_WorkGroupID.y * BM, mend = pc.M;
+  const uint tn = tid % TX, tm = tid / TX;
+  const uint ngroups = pc.K / 32;
+
+  float acc[TM][TN];
+  for (int i = 0; i < TM; ++i)
+    for (int j = 0; j < TN; ++j) acc[i][j] = 0.0;
+
+  // The uvec4s (and scales) that the thread loads: their addresses for group 0. Rows past the end are clamped to the
+  // last ones (N is a multiple of BN here, M is not).
+  uint xa[XL], wa[WL], sa[SL];
+  for (uint l = 0; l < XL; ++l) {
+    const uint i = min(tid + l * NT, XT - 1);
+    xa[l] = min(m0 + i / 2, mend - 1) * (pc.K / 16) + i % 2;
+  }
+  for (uint l = 0; l < WL; ++l) {
+    const uint i = min(tid + l * NT, WT - 1);
+    wa[l] = min(n0 + i / 2, pc.N - 1) * (pc.K / 16) + i % 2;
+  }
+  for (uint l = 0; l < SL; ++l) sa[l] = min(n0 + min(tid + l * NT, BN - 1), pc.N - 1) * ngroups;
+
+  uvec4 xv[XL], wv[WL];
+  float sv[SL];
+  for (uint l = 0; l < XL; ++l) xv[l] = xq4[xa[l]];
+  for (uint l = 0; l < WL; ++l) wv[l] = w4[wa[l]];
+  for (uint l = 0; l < SL; ++l) sv[l] = ws[sa[l]];
+  for (uint g = 0; g < ngroups; ++g) {
+    const uint b = g & 1u;
+    for (uint l = 0; l < XL; ++l) {
+      const uint i = tid + l * NT, m = i / 2;
+      if (XL * NT == XT || i < XT) Xs[b][m % TM * 2 + i % 2][m / TM] = xv[l].SWZ;
+    }
+    for (uint l = 0; l < WL; ++l) {
+      const uint i = tid + l * NT, r = i / 2;
+      if (WL * NT == WT || i < WT) Ws[b][r % TN * 2 + i % 2][r / TN] = wv[l].SWZ;
+    }
+    for (uint l = 0; l < SL; ++l) {
+      const uint r = tid + l * NT;
+      if (SL * NT == BN || r < BN) Ss[b][r % TN][r / TN] = sv[l];
+    }
+    barrier();
+    // the next group (or the last one again) into the registers
+    const uint gn = min(g + 1, ngroups - 1);
+    for (uint l = 0; l < XL; ++l) xv[l] = xq4[xa[l] + gn * 2];
+    for (uint l = 0; l < WL; ++l) wv[l] = w4[wa[l] + gn * 2];
+    for (uint l = 0; l < SL; ++l) sv[l] = ws[sa[l] + gn];
+
+    uvec4 w0[TN], w1[TN];
+    float s[TN];
+    for (uint j = 0; j < TN; ++j) {
+      w0[j] = Ws[b][j * 2][tn].SWZ;
+      w1[j] = Ws[b][j * 2 + 1][tn].SWZ;
+      s[j] = Ss[b][j][tn];
+    }
+    for (uint i = 0; i < TM; ++i) {
+      const uvec4 x0 = Xs[b][i * 2][tm].SWZ, x1 = Xs[b][i * 2 + 1][tm].SWZ;
+      for (uint j = 0; j < TN; ++j) {
+        int d = dotPacked4x8EXT(int(w0[j].x), x0.x);
+        d += dotPacked4x8EXT(int(w0[j].y), x0.y);
+        d += dotPacked4x8EXT(int(w0[j].z), x0.z);
+        d += dotPacked4x8EXT(int(w0[j].w), x0.w);
+        d += dotPacked4x8EXT(int(w1[j].x), x1.x);
+        d += dotPacked4x8EXT(int(w1[j].y), x1.y);
+        d += dotPacked4x8EXT(int(w1[j].z), x1.z);
+        d += dotPacked4x8EXT(int(w1[j].w), x1.w);
+        acc[i][j] += float(d) * s[j];
+      }
+    }
+  }
+
+  const uint n1 = n0 + tn * TN;
+  if (n1 >= pc.N) return;
+  float rs[TN];
+  for (uint j = 0; j < TN; ++j) rs[j] = rowsum[n1 + j];
+  for (int i = 0; i < TM; ++i) {
+    const uint m = m0 + tm * TM + i;
+    if (m >= mend) continue;
+    const float sc = sx[2 * m], z = sx[2 * m + 1];
+#ifdef OUT_BF16
+    for (int j = 0; j < TN; j += 2) {
+      const uint a = floatBitsToUint(sc * (acc[i][j] - z * rs[j]));
+      const uint b = floatBitsToUint(sc * (acc[i][j + 1] - z * rs[j + 1]));
+      const uint ra = (a + 0x7fffu + ((a >> 16) & 1u)) >> 16, rb = (b + 0x7fffu + ((b >> 16) & 1u)) & 0xffff0000u;
+      y2[(m * pc.N + n1 + j) / 2] = ra | rb;
+    }
+#else
+    for (int j = 0; j < TN; ++j) y[m * pc.N + n1 + j] = sc * (acc[i][j] - z * rs[j]);
+#endif
+  }
+}

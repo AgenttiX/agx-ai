@@ -47,6 +47,10 @@ GEMMS = {
 for _m in (8, 16, 32, 64, 128, 256):
     GEMMS[f"moe_gu{_m}"] = (64 * 1024, 2048, _m)
     GEMMS[f"moe_down{_m}"] = (64 * 2048, 512, _m)
+# Qwen4-35B-A3B's hyper-connections (4 streams of 2048, rank 256) for a prompt chunk of 2304 tokens: the existing int4
+# shader as a bound for their int8 weights on the GPU (2026-12-15)
+GEMMS["hc_down"] = (256, 8192, 2304)
+GEMMS["hc_up"] = (8192, 256, 2304)
 # Tokens of context, query tokens
 ATTENTION = {"attn2k": (2048, 512), "attn16k": (16384, 512), "attn47k": (47104, 512)}
 FREQ = Path("/sys/class/devfreq/3d00000.gpu/cur_freq")

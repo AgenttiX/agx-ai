@@ -40,6 +40,8 @@ from vllm.models.qwen4_exp.common.hyperconnection import GroupedGemmaRMSNorm, Hy
 from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
 from vllm.v1.kv_cache_interface import MambaSpec
 
+import vllm
+
 from . import spec
 from .decode import MAX_TOKENS, DecodePath
 from .gdn import PIPELINE_TOKENS, patch_cpu_ops, pipelined_forward
@@ -52,6 +54,9 @@ from .quant import Int8Linear, TwoStageLMHead, use_frame_bf16_linears
 # vLLM's prefill kernel of the Gated DeltaNet layers is slow on Arm (gdn.py).
 patch_cpu_ops()
 
+# The hyper-connections' low-rank products of prompts on the GPU (frame_vk's gemm_q8.comp, hc_products): their int8
+# weights are moved into Vulkan memory, where the decoding steps read them too (0: on the CPU)
+GPU_HC = os.environ.get("FRAME_QWEN4_GPU_HC", "0") == "1"
 _QSA_LAYER_TYPES = ("qwen_sparse_attention", "indexed_attention", "full_attention")
 _IGNORED_SUFFIXES = [".bias", "_bias", ".k_scale", "_k_scale", ".v_scale", "_v_scale", "_weight_scale",
                      "_input_scale"]
@@ -108,6 +113,8 @@ class Qwen4ExpCPUGatedResidual(nn.Module):
         if not hasattr(self, "_inject"):
             self._inject = (torch.empty(0) if self.block_inject_weight is None
                             else self.block_inject_weight.weight.data.float())
+            if GPU_HC:
+                self._adopt_for_gpu()
         down, up = self.input_mix_weight_down, self.input_mix_weight_up
         mixed, inject = torch.ops.frame_qwen4.hc_mix(hyper_input, self.hc_norm.weight, down.weight_q, down.weight_s,
                                                       up.weight_q, up.weight_s, self._inject, self.hc_count,
@@ -115,6 +122,14 @@ class Qwen4ExpCPUGatedResidual(nn.Module):
         out[:, : self.hidden_size].copy_(mixed)
         if inject.numel():
             out[:, self.hidden_size :].copy_(inject)
+
+    def _adopt_for_gpu(self) -> None:
+        """The low-rank projections' weights into frame_vk's Vulkan memory (hc_products), in place of the CPU's copy."""
+        torch.ops.load_library(str(Path(vllm.__file__).parent / "_C_frame_vk.abi3.so"))
+        for linear in (self.input_mix_weight_down, self.input_mix_weight_up):
+            wq, ws = torch.ops.frame_vk.q8_adopt(linear.weight_q.data, linear.weight_s.data)
+            linear.weight_q.data = wq
+            linear.weight_s.data = ws
 
     def mix(self, hyper_input: torch.Tensor) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         width = self.hidden_size + (self.hc_count if self.block_inject_weight is not None else 0)
