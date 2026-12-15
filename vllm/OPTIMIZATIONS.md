@@ -51,6 +51,15 @@ What has given the largest gains, roughly in order:
 
 ## Freeing VRAM
 
+- **A second GPU for the vision tower before the experts:** with the attention K/V in RAM (hyperqwen-qwen4), every
+  layer of routed experts moved to the Radeon VII cost speed (prompts ~7000 t/s with none, ~5200 with 20 layers, ~4000
+  with 40; the GPUs wait for each other per layer without micro-batches), while moving only the vision tower there
+  (`cpu_vision.py`, `QWEN38_VISION_DEVICE=rvii`) cost nothing in text and code and left the Radeon VII free for an
+  embedding server. The experts there pay off for the VRAM they free: an on-card KV cache for the model's 1M tokens.
+- **Custom ops that talk to another device in CUDA graphs:** check every step size that the server captures, not only
+  the decode size. HyperQwen captures prefill steps of up to 256 tokens and verify steps of 9, 25 and 64 tokens, and
+  the Radeon VII experts' general path (`rvii.py`, right eagerly) gave wrong answers to short prompts there, while
+  long prompts (eager chunks) and retrieval looked right. Short prompts and tool calls in the smoke test found it.
 - **`hf-overrides: {"text_config": {"max_position_embeddings": <max-model-len>}}`**: the RoPE caches are otherwise
   allocated for the trained maximum (262144): +0.1-0.33 GiB (radeon-vii Gemma 34816 -> 47104 tokens). Use whenever
   the context is below the trained maximum. Since 2026-11-30, `v0.34.patch` caps the tables of the plain RoPE types

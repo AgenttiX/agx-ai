@@ -1,0 +1,32 @@
+# The variant with the routed experts of layers 0-19 on the Radeon VII, which takes the rest of it next to the vision
+# tower (up to ~12.3 GiB): 1048576 tokens of context (the model's maximum) in an NVFP4 KV cache on the RTX 3090, prefix
+# caching on the card; prompts ~30 % slower than the default. Not next to ../vllm-radeon-vii-embedding. See README.md.
+#   docker compose -f docker-compose.yml -f docker-compose.rvii-1m.yml up -d
+services:
+  vllm:
+    environment:
+      # MODE=agent: MODE=mtp (up to 8 drafted tokens per step, and up to 63 from the request's own text) with prefix
+      # caching, one request at a time.
+      MODE: agent
+      # No KV cache in RAM: on the card, in the VRAM of the 20 layers' experts (7.73 GiB).
+      HOST_KV: "0"
+      HOST_CHATS: "0"
+      MML: "1048576"
+      SEQS: "1"
+      # NVFP4 instead of FP8: 1.6 times the tokens per byte, 1065744 tokens in 8 GB. FP8 needs 13.5 GB for 1M, so the
+      # experts of 32 layers on the Radeon VII (prompts 4400 instead of 4950 t/s). 9 GB ran out of memory with a
+      # 120k-token prompt.
+      KV: nvfp4
+      KVM: "8000000000"
+      QWEN4_RVII_LAYERS: "0-19"
+      # CUDA graphs only for steps of up to 8 tokens, at most 7 drafted tokens per step (HyperQwen: 8), and no drafting
+      # from the request's own text (KCOPY <= K; its steps of 24 and 63 drafts are captured as graphs too), so that
+      # every step in a graph takes rvii.py's fused decode routing: captured steps of more tokens gave wrong answers,
+      # and the image refuses them (README.md).
+      K: "7"
+      KCOPY: "7"
+      SERVE_EXTRA: '--compilation-config {"cudagraph_capture_sizes":[1,2,4,8]}'
+
+  rvii-experts:
+    environment:
+      QWEN4_RVII_LAYERS: "0-19"

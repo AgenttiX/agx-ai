@@ -1,8 +1,8 @@
 """Start, stop and show the status of the Docker Compose configurations of this repository.
 
 A configuration is a directory of the repository with a ``docker-compose.yml``, e.g. ``vllm-rtx3090-hyperqwen``; the
-default depends on the computer (agx-z2e: ``vllm-rtx3090-qwen4``, agx-t480: ``vllm-t480``, the big machine:
-``vllm-rtx-a4000-qwen4``, whose ``.env`` selects its ``tp2-embedding`` variant).
+default depends on the computer (agx-z2e: ``vllm-rtx3090-hyperqwen-qwen4``, agx-t480: ``vllm-t480``, the big
+machine: ``vllm-rtx-a4000-qwen4``, whose ``.env`` selects its ``tp2-embedding`` variant).
 
 ``start`` pulls the latest images, stops the running containers of other configurations that publish the same
 host ports (only one model fits on a GPU at a time) and those that the configuration lists as conflicts (e.g. the
@@ -112,7 +112,7 @@ SETUPS: dict[str, Setup] = {
 #: computers whose hostname is not written here)
 DEFAULT_DIRS: dict[str, str] = {
     "agx-t480-kubuntu": "vllm-t480",
-    "agx-z2e-kubuntu": "vllm-rtx3090-qwen4",
+    "agx-z2e-kubuntu": "vllm-rtx3090-hyperqwen-qwen4",
     "big-machine": "vllm-rtx-a4000-qwen4",
 }
 

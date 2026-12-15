@@ -42,5 +42,6 @@ updates:
       - "/vllm-radeon-vii"
       - "/vllm-rtx3090-flash-next"
       - "/vllm-rtx3090-hyperqwen"
+      - "/vllm-rtx3090-hyperqwen-qwen4"
     schedule:
       interval: "weekly"

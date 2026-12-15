@@ -14,10 +14,11 @@ from agx_ai.utils import docker, misc
 FLASH_NEXT = setups.REPO_DIR / "vllm-rtx3090-flash-next"
 HYPERQWEN = setups.REPO_DIR / "vllm-rtx3090-hyperqwen"
 QWEN4 = setups.REPO_DIR / "vllm-rtx3090-qwen4"
+HYPERQWEN_QWEN4 = setups.REPO_DIR / "vllm-rtx3090-hyperqwen-qwen4"
 
 
 def test_resolve_directory() -> None:
-    assert setups.resolve_directory(None, host="agx-z2e-kubuntu") == QWEN4
+    assert setups.resolve_directory(None, host="agx-z2e-kubuntu") == HYPERQWEN_QWEN4
     assert setups.resolve_directory("vllm-rtx3090-hyperqwen", host="other") == HYPERQWEN
     assert setups.resolve_directory(str(HYPERQWEN)) == HYPERQWEN
     assert setups.resolve_directory(None, host="big-machine") == setups.REPO_DIR / "vllm-rtx-a4000-qwen4"

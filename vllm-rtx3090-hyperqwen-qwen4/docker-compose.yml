@@ -1,19 +1,26 @@
 # HyperQwen (https://github.com/syv-ai/HyperQwen, its Qwen4 track): Qwen4-35B-A3B on the RTX 3090 of agx-z2e for one
-# user or agent, with 524288 tokens of context (the attention K/V in RAM). See README.md for the settings and the
-# measurements behind them. The same port and model name as ../vllm-rtx3090-qwen4 (9931, Qwen/Qwen4-35B-A3B): only one
-# of them runs at a time.
+# user or agent, with 524288 tokens of context (the attention K/V in RAM), and images and videos with the vision tower
+# on the Radeon VII, which leaves room there for ../vllm-radeon-vii-embedding. The default of agx-z2e. See README.md for
+# the settings and the measurements behind them. The same port and model name as ../vllm-rtx3090-qwen4 (9931,
+# Qwen/Qwen4-35B-A3B): only one of them runs at a time.
 #
 #   docker compose run --rm prepare       # once: fetch HyperQwen's checkpoint (43 GB) and the DFlash2 drafter
 #   docker compose run --rm int4-experts  # once: its routed experts in int4 from ../vllm-rtx3090-qwen4's checkpoint
 #   docker compose up -d
 #
+# The variant with the routed experts of 32 layers on the Radeon VII, which takes all of it: 1048576 tokens of
+# context and faster edits, slower prompts (README.md):
+#   docker compose -f docker-compose.yml -f docker-compose.rvii-1m.yml up -d
+#
 # The API key is the one of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with all of them.
 
 x-hyperqwen-qwen4: &hyperqwen-qwen4
-  # HyperQwen's Qwen4 image of its commit 5db33c8 (2026-12-14; vLLM 0.35.0rc1.dev241 with its patch series), the tag
-  # sha-5db33c8 and latest of 2026-12-15, pinned by digest. Used as it is, so this directory has no Dockerfile.
-  image: ghcr.io/syv-ai/hyperqwen-qwen4@sha256:7839cab6381c3e42ed8813dc9a44eff52b60213c8314c21346efcc80e4dcbe7d
+  # HyperQwen's Qwen4 image of its commit 5db33c8 (2026-12-14; vLLM 0.35.0rc1.dev241 with its patch series) with the
+  # Radeon VII hooks of this directory (Dockerfile, hyperqwen-rvii.patch), built by
+  # ../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen-qwen4.yml. Locally (from the root of the repository):
+  # docker build -f vllm-rtx3090-hyperqwen-qwen4/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4 .
+  image: ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:latest
   volumes:
     - /home/mika/.cache/vllm-models/hyperqwen-qwen4:/models
     - cache:/cache
@@ -47,11 +54,20 @@ services:
       - /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
       - /models/Qwen4-35B-A3B-HyperQwen-int4
 
+  # The vision tower's weights (0.83 GiB), added to the int4 checkpoint as Qwen4-35B-A3B-HyperQwen-int4-vision
+  # (HyperQwen's add_vision.py: a 0.9 GB download, the other files hard links). vLLM checks that the checkpoint it
+  # serves with VISION=1 has them, although the tower runs on the Radeon VII.
+  add-vision:
+    <<: *hyperqwen-qwen4
+    profiles: [prepare]
+    entrypoint: ["venv/bin/python", "qwen4/scripts/add_vision.py", "/models/Qwen4-35B-A3B-HyperQwen-int4"]
+
   vllm:
     <<: *hyperqwen-qwen4
     container_name: vllm-rtx3090-hyperqwen-qwen4
     init: true
-    # The K/V of the context (HOST_KV) and the n-gram table of the model are in pinned RAM.
+    # The K/V of the context (HOST_KV) and the n-gram table of the model are in pinned RAM; the shared memory of the
+    # Radeon VII's expert worker (/dev/shm/qwen4-rvii) is in the host's /dev/shm.
     ipc: host
     deploy:
       resources:
@@ -68,8 +84,24 @@ services:
       # request's drafts fare. HOST_KV also turns off HyperQwen's drafting from the request's own text (KCOPY, LOOKUP),
       # which makes edits much faster in its other modes.
       MODE: mtp
-      # The checkpoint with int4 routed experts (the int4-experts service above): 18.6 GiB of VRAM instead of 20.0.
-      MODEL: /models/Qwen4-35B-A3B-HyperQwen-int4
+      # The checkpoint with int4 routed experts (the int4-experts service above): 18.6 GiB of VRAM instead of 20.0;
+      # with the vision tower's weights (add-vision).
+      MODEL: /models/Qwen4-35B-A3B-HyperQwen-int4-vision
+      # Images and videos, with the vision tower on the Radeon VII (the rvii-vision service below; cpu_vision.py of
+      # ../agx_ai/vllm/hyperqwen), or on the CPU if that is not running: no VRAM of the RTX 3090. On the RTX 3090
+      # instead (QWEN38_VISION_DEVICE=gpu) it takes 0.9 GiB, which needs the experts of ~5 layers on the Radeon VII.
+      VISION: "1"
+      QWEN38_VISION_DEVICE: rvii
+      QWEN38_VISION_SOCKET: /run/qwen-vision/vision.sock
+      QWEN38_VISION_THREADS: "32"
+      # vLLM's Qwen3-VL video loader decodes only the sampled frames.
+      VLLM_VIDEO_LOADER_BACKEND: qwen3_vl
+      # The layers whose routed experts the Radeon VII computes (the rvii-experts service), none here: each costs
+      # speed (README.md). docker-compose.rvii-1m.yml sets 0-31.
+      QWEN4_RVII_LAYERS: ""
+      # More arguments for vllm serve (docker-compose.rvii-1m.yml), after all the others.
+      SERVE_EXTRA: ""
+
       # The attention K/V of the context in 6 GiB of pinned RAM (vLLM's HiSparse tier): 524288 tokens of context, the
       # most that MODE=mtp takes. The RTX 3090 keeps the index of the sparse attention, the pages being written and the
       # rows read last. An on-card KV cache holds only ~59k tokens next to the desktop (1 GB).
@@ -87,11 +119,21 @@ services:
       - /bin/sh
       - -c
       # Prompts are read in chunks of 2048 tokens instead of the launcher's 4096 for HOST_KV: 506 MiB less VRAM at the
-      # peak (20976 instead of 21482 MiB), prompts 7 % slower. vLLM checks at the start that 0.85 of the GPU is free (the
-      # default of 0.9 would fail next to the desktop); the KV cache has a fixed size.
+      # peak (20976 instead of 21482 MiB), prompts 7 % slower; the Radeon VII's expert worker takes up to 2304. vLLM
+      # checks at the start that 0.85 of the GPU is free (the default of 0.9 would fail next to the desktop); the KV
+      # cache has a fixed size. Media as in ../vllm-rtx3090-qwen4 (instead of HyperQwen's one image of up to 2
+      # megapixels and no video): up to 64 images of up to 1 megapixel each and one video of up to 64 frames and 12.6
+      # megapixels in all (~6000 tokens) per request; no encoder profiling, as the tower is not on the RTX 3090.
       - >-
         VLLM_API_KEY="$$LLAMA_API_KEY" exec bash qwen4/docker-entrypoint.sh serve --host 0.0.0.0
         --served-model-name Qwen/Qwen4-35B-A3B qwen4 --gpu-memory-utilization 0.85 --max-num-batched-tokens 2048
+        --limit-mm-per-prompt '{"image":64,"video":1}'
+        --mm-processor-kwargs '{"images_kwargs":{"size":{"longest_edge":1048576,"shortest_edge":65536}},"videos_kwargs":{"size":{"longest_edge":12582912,"shortest_edge":4096}}}'
+        --media-io-kwargs '{"video":{"max_frames":64}}' --skip-mm-profiling $$SERVE_EXTRA
+    volumes:
+      - /home/mika/.cache/vllm-models/hyperqwen-qwen4:/models
+      - cache:/cache
+      - qwen-vision:/run/qwen-vision
     ports:
       - "9931:8000"
     restart: unless-stopped
@@ -104,5 +146,58 @@ services:
       # The first start compiles kernels for 6.4 min; later ones take ~2 min.
       start_period: 15m
 
+  # The vision tower of Qwen4-35B-A3B on the Radeon VII (FP16), served over a Unix socket in the qwen-vision volume: the
+  # service of ../vllm-rtx3090-qwen4 (the ROCm image of ../vllm-radeon-vii with
+  # ../agx_ai/vllm/hyperqwen/rvii_vision/server.py). ~1.4 GiB of the Radeon VII at rest, up to ~4.7 GiB with a video.
+  rvii-vision:
+    image: ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
+    container_name: hyperqwen-qwen4-rvii-vision
+    entrypoint: ["python", "/opt/rvii-vision/server.py"]
+    environment:
+      # The tower's BF16 weights of ../vllm-rtx3090-qwen4's checkpoint (the same as HyperQwen's).
+      QWEN_VISION_MODEL: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
+      QWEN_VISION_SOCKET: /run/qwen-vision/vision.sock
+      # Return PyTorch's cached memory after each request, for the expert worker or an embedding server next to it.
+      QWEN_VISION_EMPTY_CACHE: "1"
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - video
+    volumes:
+      # The checkpoint view links to the shards with absolute paths, so the cache is mounted at the same path.
+      - /home/mika/.cache/huggingface:/home/mika/.cache/huggingface:ro
+      - /home/mika/.cache/vllm-models:/models:ro
+      - ../agx_ai/vllm/hyperqwen/rvii_vision/server.py:/opt/rvii-vision/server.py:ro
+      - qwen-vision:/run/qwen-vision
+    restart: unless-stopped
+
+  # The Radeon VII expert worker of ../vllm-rtx3090-qwen4 (rvii_experts/README.md there), with the layers of
+  # QWEN4_RVII_LAYERS (docker-compose.rvii-1m.yml); it idles without them. The packed experts (~0.39 GiB per layer) are
+  # in ~/.cache/vllm-models/qwen4-rvii: the int4 experts of the same GPTQ checkpoint as those of the int4 checkpoint here.
+  rvii-experts:
+    image: ghcr.io/agenttix/agx-ai/qwen4-rvii-experts:latest
+    container_name: hyperqwen-qwen4-rvii-experts
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - video
+    # The shared memory with vLLM (/dev/shm/qwen4-rvii).
+    ipc: host
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        if [ -z "$$QWEN4_RVII_LAYERS" ]; then echo "no QWEN4_RVII_LAYERS: idle"; exec sleep infinity; fi;
+        Q4R_LAYERS="$$QWEN4_RVII_LAYERS" exec /opt/q4rvii/entrypoint.sh
+    environment:
+      QWEN4_RVII_LAYERS: ""
+    volumes:
+      - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub:ro
+      - /home/mika/.cache/vllm-models:/root/.cache/vllm-models
+    restart: unless-stopped
+
 volumes:
   cache:
+  qwen-vision:

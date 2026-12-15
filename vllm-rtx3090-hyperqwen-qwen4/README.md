@@ -2,15 +2,17 @@
 
 The Qwen4 track of [HyperQwen](https://github.com/syv-ai/HyperQwen) (a patch series for vLLM 0.35, a re-quantized
 checkpoint with an int8 n-gram table and int4 GDN projections, and its own launcher) for Qwen4-35B-A3B on the RTX 3090,
-for one user or agent at a time. Its image is used as it is, with the settings in the `environment` of
-[`docker-compose.yml`](docker-compose.yml) and the routed experts of the checkpoint replaced with int4 ones, so that it
-fits next to the desktop. It has the same port (9931), model name (`Qwen/Qwen4-35B-A3B`) and API key as
-[`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md), which stays the default of agx-z2e: that one has twice the
-context, images and videos, and two requests at a time, and this one is faster for one request.
+for one user or agent at a time, with the Radeon VII for the vision tower and optionally for routed experts. The image
+of this directory is HyperQwen's with the Radeon VII hooks of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md)
+([The Radeon VII](#the-radeon-vii-2026-12-15)); the routed experts of the checkpoint are replaced with int4 ones, so
+that it fits next to the desktop. The default of agx-z2e for `uv run agx-ai start` since 2026-12-15 (before:
+`../vllm-rtx3090-qwen4`). The same port (9931), model name (`Qwen/Qwen4-35B-A3B`) and API key as `../vllm-rtx3090-qwen4`,
+which still has two requests at a time.
 
-| Model | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
+| Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| Qwen4-35B-A3B, HyperQwen's checkpoint (`syvai/Qwen4-35B-A3B-HyperQwen`) with the int4 routed experts of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint), FP8 KV cache with the attention K/V in 6 GiB of RAM (`HOST_KV`), MTP head with up to 6 drafted tokens per step | 524288 | 21276 MiB with a 522788-token prompt (23595 MiB with the desktop) | ~42 GiB (the container: 33.2 GiB of shared memory, the n-gram table and the K/V pool, and 9.1 GiB of process memory; `docker stats` also counts ~74 GiB of the page cache) | chat 297 t/s; 305 / 322 / 279 t/s at 6.4k / 32k / 100k tokens of context; **edits 583 t/s** | 6250-6580 t/s at 6.4-100k, 4810 t/s over a 522788-token prompt | one request at a time; a returning 50k-token conversation in 0.29 s; text only. Same day as ../vllm-rtx3090-qwen4's default (1M, Radeon VII): chat +33 %, generation at 6.4-100k +19-23 %, edits +68 %, prompts 0 to -22 %; as fast at depth as its 129k configuration, edits +42 % ([Comparison](#comparison-with-vllm-rtx3090-qwen4-2026-12-15)). llama.cpp is much slower ([`../llama-cpp-rtx3090`](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b): chat 103 t/s) |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): Qwen4-35B-A3B, HyperQwen's checkpoint (`syvai/Qwen4-35B-A3B-HyperQwen`) with the int4 routed experts of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint), FP8 KV cache with the attention K/V in 6 GiB of RAM (`HOST_KV`), MTP head with up to 6 drafted tokens per step; images and videos with the vision tower on the Radeon VII | 524288 | RTX 3090: 21312 MiB with a 522788-token prompt (23481 MiB with the desktop); Radeon VII: up to 4.7 GiB (10.4 GiB with Qwen3-Embedding-4B next to it) | ~42 GiB (33.2 GiB of shared memory, the n-gram table and the K/V pool, 9.1 GiB of process memory) | chat 292 t/s; 297 / 316 / 274 t/s at 6.4k / 32k / 100k tokens of context; edits 578 t/s | 6160-7010 t/s at 6.4-100k, 4823 t/s over a 522788-token prompt; an image in 1.3 s, a 10-s video in 5.7 s | one request at a time; a returning 50k-token conversation in 0.29 s; leaves the Radeon VII for [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md) (Qwen3-Embedding-4B int8: 1788 t/s at the same time). Against ../vllm-rtx3090-qwen4's former default (1M, Radeon VII) on 2026-12-15, without vision: chat +33 %, generation at 6.4-100k +19-23 %, edits +68 %, prompts 0 to -22 % ([Comparison](#comparison-with-vllm-rtx3090-qwen4-2026-12-15)). llama.cpp is much slower ([`../llama-cpp-rtx3090`](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b): chat 103 t/s) |
+| **`rvii-1m`** ([`docker-compose.rvii-1m.yml`](docker-compose.rvii-1m.yml)): the same with the routed experts of layers 0-19 on the Radeon VII and an NVFP4 KV cache of 8 GB on the RTX 3090, MTP with up to 7 drafted tokens, prefix caching on the card | 1048576 | RTX 3090: 20112 MiB with a 1047076-token prompt; Radeon VII: up to 12.3 GiB | ~37 GiB (estimated: the n-gram table of 32 GiB and the processes, no K/V pool) | chat 269 t/s; 265 / 264 / 269 t/s at 6.4k / 32k / 100k; edits 538 t/s | 5020-5220 t/s at 6.4-100k, 3625 t/s over a 1047076-token prompt (4.8 min); an image in 1.45 s, a 10-s video in 6.0 s | the model's maximum context; not next to an embedding server on the Radeon VII; retrieval 124/132 (mean KLD 0.018 against the default) |
 
 ## Comparison with `../vllm-rtx3090-qwen4` (2026-12-15)
 
@@ -38,11 +40,79 @@ Same day, the same tests one after the other (`bench_http.py --tests chat depth 
 - **Quality:** the checkpoints differ (NVFP4-derived dense and int8 parts against GPTQ int4), so the log-probabilities
   cannot be compared; retrieval found 84-85 of 88 answers here against 80-81 there (the 12 two-step lookups at 8k
   differ: 8-9 against 6-7). HyperQwen measured QA 64/65 with int4 experts (NVFP4: 65/65).
-- **Not here:** images and videos (HyperQwen's vision tower runs on the RTX 3090, ~0.9 GiB, which is not free next to
-  the desktop; `../vllm-rtx3090-qwen4` runs it on the Radeon VII), more than 524288 tokens (`MODE=mtp` with `HOST_KV`
-  stops there; `MODE=conc` reaches 1M without MTP, ~130-150 t/s by HyperQwen's numbers), two requests at a time, and
+- **Not here at the time:** images and videos (since [the Radeon VII](#the-radeon-vii-2026-12-15): the vision tower
+  there; the comparison above is without it, as G's text speeds are the same), more than 524288 tokens (since then
+  `rvii-1m`) (`MODE=mtp` with `HOST_KV`
+  stops there), two requests at a time, and
   HyperQwen's drafting from the request's own text (`spec-lookup`, edits at 1180-2020 t/s in its own measurements),
   which the launcher turns off with `HOST_KV`.
+
+## The Radeon VII (2026-12-15)
+
+The image of this directory ([`Dockerfile`](Dockerfile)) adds to HyperQwen's image what
+[`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md) uses the Radeon VII for:
+
+- **Routed experts:** `rvii.py` of [`../vllm-rtx3090-qwen4/qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) (taken
+  from there at the build) and a hook in HyperQwen's MoE block ([`hyperqwen-rvii.patch`](hyperqwen-rvii.patch)): for the
+  layers of `QWEN4_RVII_LAYERS`, the RTX 3090 computes the router and the shared expert, and the expert worker of
+  [`../vllm-rtx3090-qwen4/rvii_experts`](../vllm-rtx3090-qwen4/rvii_experts/README.md) (its image unchanged) the routed
+  experts, over shared memory. The worker's packed experts are those of the same GPTQ checkpoint as the int4 experts
+  here. With `QWEN4_RVII_CHECK` the worker's output matched vLLM's own experts to 1.0-1.25e-2 of the output's range in
+  all 40 layers (production: 2e-3 to 1e-2, the 8-bit activations of the worker's prefill). The patch also frees the
+  offloaded experts on the RTX 3090 right after the main model's weights are processed, instead of at the first
+  forward pass: otherwise the conversion of the MTP drafter's NVFP4 experts ran out of memory next to the desktop.
+- **Vision tower:** `cpu_vision.py` of [`../agx_ai/vllm/hyperqwen`](../agx_ai/vllm/hyperqwen) and its hooks (also in
+  `hyperqwen-rvii.patch`): with `QWEN38_VISION_DEVICE=rvii` the tower runs in the `rvii-vision` service on the Radeon VII
+  (as in `../vllm-rtx3090-qwen4`), its inputs stay on the CPU, and it takes no VRAM of the RTX 3090. HyperQwen's own
+  `VISION=1` runs it on the RTX 3090 (0.9 GiB).
+
+Every variant serves images and videos (up to 64 images of 1 megapixel and one video of 64 frames and 12.6 megapixels
+per request, as `../vllm-rtx3090-qwen4`).
+
+**CUDA graphs and the experts on the Radeon VII.** `rvii.py` has two paths: a fused one for steps of up to 8 tokens
+(the router and the request in one launch, then one that waits and copies; production's decode path), and a general
+one (vLLM's router, the request, a poll and a copy). The general path gave wrong outputs when HyperQwen captured it in
+a CUDA graph, while it is right eagerly (`--enforce-eager`): HyperQwen captures prefill steps of up to 256 tokens,
+verify steps of 9 tokens (8 drafts) and of 25 and 64 tokens (drafting from the request's own text, `KCOPY`), where
+`../vllm-rtx3090-qwen4` captures only its 4-token decode steps. Short prompts were then answered as if unseen ("What is
+the capital of Finland? One word." -> a rambling text; tool arguments `"上海"` and `"Berlin"` instead of `"Oulu"`), while
+long prompts, read in eager chunks of 2048 tokens, gave right retrieval answers. Why the captured general path fails is
+not known yet ([`TODO.md`](TODO.md)). The image now refuses to capture it (an error at the start), and
+`docker-compose.rvii-1m.yml` keeps every captured step on the fused path: graphs of up to 8 tokens, at most 7 drafts,
+no drafting from the request's own text. The measurements of the other variants with experts on the Radeon VII
+(below) were made before that and are not valid for generation; their prompt speeds (long prompts, eager) are.
+
+Back to back, `bench_http.py --tests chat depth edit image prompt --depth 6400 32000 100000 --long-requests 1
+--repeat 1 --chat-n-predict 256 --prompt-tokens 120000`, a 10-s 1280x720 video (6048 prompt tokens, after a warm-up
+with another video), `quality_http.py --tests retrieval --depth 8000 32000`:
+
+| Variant | Layers on the Radeon VII | KV cache | Context | Prompts at 6.4k / 32k / 100k / 120k | Image / video | Peak VRAM: RTX 3090 server / Radeon VII |
+|---|---|---|---|---|---|---|
+| **G, the default:** vision on the Radeon VII | none | FP8 in RAM (`HOST_KV=6`) | 524288 | 7027 / 7309 / 6791 / 7022 | 1.35 / 5.7 s | 21064 / 4748 MiB |
+| E: vision on the RTX 3090 | 0-4 | FP8 in RAM | 524288 | 4371 / 6710 / 6272 / 6424 | 0.32 / 1.7 s | 19958 / 2448 MiB |
+| E2: as E, vision on the Radeon VII | 0-4 | FP8 in RAM | 524288 | 6330 / 6686 / 6256 / 6413 | 1.45 / ~5.7 s | 19080 / 6208 MiB |
+| F: vision on the RTX 3090 | 0-19 | FP8 on the card, 7 GB | 524288 | 5294 / 5267 / 5132 / 5327 | 0.34 / 2.0 s | 21594 / 8388 MiB |
+| H: vision on the Radeon VII | 0-19 | NVFP4 on the card, 8 GB | 1048576 | 4963 / 4950 / 4842 / 5042 | 1.48 / 6.1 s | 20860 / 12274 MiB |
+| B: vision on the Radeon VII | 0-31 | FP8 on the card, 13.5 GB | 1048576 | 4561 / 4452 / 4412 / 4423 | 1.4 s | 21430 / 13141 MiB |
+| A: vision on the RTX 3090 | 0-39 | FP8 on the card, 10 GB | 524288 (769506 in the cache) | - / 4129 / 4050 / 3609 (500k) | 0.43 s | 15868 / 16169 MiB |
+
+G: chat 304.6 t/s, generation 277.5 / 368.1 / 250.9 t/s at 6.4k / 32k / 100k, edits 584.8 t/s, retrieval 84/88.
+
+- **Each layer on the Radeon VII costs speed.** The RTX 3090 waits for the worker in every layer (this image has no
+  micro-batches that would overlap the two GPUs, as `../vllm-rtx3090-qwen4` has for prefill). Prompts: ~7000 t/s with
+  no layers, ~6400 with 5, ~5200 with 20, ~4400 with 32 and ~4000 with 40. So the fastest variant for text and code is
+  G, which uses the Radeon VII only for the vision tower: as fast as without the Radeon VII, with images and videos,
+  and with the rest of the Radeon VII free for [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md).
+- **What the experts on the Radeon VII buy is VRAM on the RTX 3090**, 0.39 GiB per layer: a KV cache on the card
+  instead of in RAM, for the model's whole 1M tokens. With NVFP4 (1.6 times the tokens per byte of FP8; HyperQwen
+  measured NLL +0.0013 against FP8 on the RTX 3090), 1M fits with 20 layers on the Radeon VII, against 32 with FP8,
+  whose prompts are slower (4400 against 4950 t/s). Its main advantage would be HyperQwen's drafting from the request's
+  own text (edits at ~1450-1650 t/s in the runs above, against ~580 with `HOST_KV`, which turns it off), but that needs
+  the general path in graphs (above).
+- **Vision on the Radeon VII** costs nothing in text and code: a 1-megapixel image takes 1.35-1.5 s instead of 0.3 s, a
+  10-s video 5.7-6.1 s instead of 1.7-2.0 s (`../vllm-rtx3090-qwen4`: 1.4-1.5 s and 6.2 s). The first image or video
+  after a start takes 20-40 s more (the service's kernels). On the RTX 3090 it needs the experts of ~5 layers on the
+  Radeon VII to fit next to the desktop (E).
 
 ## Hardware
 
@@ -66,19 +136,26 @@ the details.
 docker compose -f ../vllm-rtx3090-qwen4/docker-compose.yml stop
 docker compose run --rm prepare       # once: HyperQwen's checkpoint (43 GB) and the DFlash2 drafter (0.8 GB)
 docker compose run --rm int4-experts  # once: the int4 experts (16 GB of new files, the rest hard links)
-docker compose up -d
+docker compose run --rm add-vision    # once: the vision tower's weights (0.9 GB download)
+docker compose up -d                  # the default, or with 1M tokens and experts on the Radeon VII:
+docker compose -f docker-compose.yml -f docker-compose.rvii-1m.yml up -d
 ```
 
-or `uv run agx-ai start vllm-rtx3090-hyperqwen-qwen4` from the root of the repository, which stops the other
-configurations of the RTX 3090 and the Radeon VII (the expert worker of `../vllm-rtx3090-qwen4` pins RAM too).
+or `uv run agx-ai start` (the default of agx-z2e) from the root of the repository, which stops the other
+configurations of the RTX 3090 and the Radeon VII (the expert worker of `../vllm-rtx3090-qwen4` pins RAM too), but not
+`../vllm-radeon-vii-embedding`. Stop that one before the `rvii-1m` variant.
 
-- **The image** is HyperQwen's `ghcr.io/syv-ai/hyperqwen-qwen4` of its commit `5db33c8` (2026-12-14, vLLM
-  0.35.0rc1.dev241 with HyperQwen's patches), pinned by digest. It needs no changes, so this directory has no
-  Dockerfile or workflow. Its launcher (`qwen4/serve.sh`) is configured with environment variables, and the arguments
-  after `serve` go to `vllm serve` after its own (the later one wins).
+- **The image** `ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4` is HyperQwen's `ghcr.io/syv-ai/hyperqwen-qwen4` of its
+  commit `5db33c8` (2026-12-14, vLLM 0.35.0rc1.dev241 with HyperQwen's patches, pinned by digest in the
+  [`Dockerfile`](Dockerfile)) with [`hyperqwen-rvii.patch`](hyperqwen-rvii.patch), `rvii.py` and `cpu_vision.py`, built by
+  [`../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen-qwen4.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen-qwen4.yml).
+  Without `QWEN4_RVII_LAYERS` and `QWEN38_VISION_DEVICE` it behaves as HyperQwen's. Its launcher (`qwen4/serve.sh`) is
+  configured with environment variables, and the arguments after `serve` go to `vllm serve` after its own (the later
+  one wins). The services `rvii-vision` and `rvii-experts` use the images of `../vllm-rtx3090-qwen4`.
 - **The checkpoint** is in `~/.cache/vllm-models/hyperqwen-qwen4` (owned by root, as the container writes it):
   `Qwen4-35B-A3B-HyperQwen` as fetched (41 GiB, of which the n-gram table `ple-ngram.safetensors` is 19 GiB; 32 GiB in RAM) and
-  `Qwen4-35B-A3B-HyperQwen-int4` with the int4 experts. The fetch took ~40 min at ~20 MB/s without a Hugging Face
+  `Qwen4-35B-A3B-HyperQwen-int4` with the int4 experts and `Qwen4-35B-A3B-HyperQwen-int4-vision` with the vision
+  tower's weights too (served; vLLM checks that they are there). The fetch took ~40 min at ~20 MB/s without a Hugging Face
   token.
 - **The first start** compiles kernels: 6.4 min here with an empty cache volume; with the cache a start took ~2 min.
   Requests without the API key get HTTP 401. The model name is `Qwen/Qwen4-35B-A3B` and
@@ -138,15 +215,16 @@ of memory with its first long prompt; 2048 leaves 1.6 GiB (1.0 GiB with the 5227
 `HOST_CHATS=2` turns on prefix caching and keeps the states of 2 conversations that left the card in RAM. With
 `vllm/prefix_return.py --tokens 50000 --evict 1 --evict-tokens 100000`: a 50042-token conversation took 7.51 s to the
 first token cold, 0.26 s from the GPU's prefix cache and 0.29 s after a 100000-token prompt in between, with the same
-answer each time.
+answer each time. In `rvii-1m` (prefix caching on the card): 9.6-9.8 s cold, 0.11-0.15 s from the prefix cache, also
+after a 100000-token prompt; the cached answers are the same as each other and say the same as the cold one, worded
+differently after ~20 words (a prefix hit computes the last tokens in another grouping, which moves near-ties).
 
 ## Not tried
 
 - The DFlash2 drafter (`MODE=dflash`, downloaded with `prepare`): faster than MTP in code and edits by HyperQwen's
   numbers, but it takes 0.8 GB more VRAM and does not take `HOST_KV`.
-- `KV=nvfp4` (1.6 times the tokens per byte of the KV cache): not with `HOST_KV`.
-- Images and videos with the vision tower on the Radeon VII, as in `../vllm-rtx3090-qwen4`
-  (`agx_ai/vllm/hyperqwen/rvii_vision` serves Qwen3.8's tower; Qwen4's would need a port to HyperQwen's vLLM).
+- Micro-batches that overlap the RTX 3090's attention with the Radeon VII's experts in prefill, as
+  `../vllm-rtx3090-qwen4` does (`dbo-schedule: offload-overlap`, its patches to vLLM's ubatching).
 - `MODE=conc HOST_KV=11` for the model's whole 1M tokens without MTP.
 
 ## Commands

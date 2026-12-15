@@ -32,11 +32,13 @@ Files:
   Not the generic image of [`../vllm`](../vllm): the Qwen4 implementation of v0.35.0 is older than that of both.
 
 [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md) serves the same model with HyperQwen's
-image on the RTX 3090 alone: one request at a time, 524288 tokens (the K/V in RAM), no images, and on 2026-12-15 chat
+image (the default of agx-z2e since 2026-12-15): one request at a time, 524288 tokens (the K/V in RAM), images and
+videos with the vision tower on the Radeon VII, and on 2026-12-15 chat
 +33 %, generation at depth +19-23 %, edits +68 % and prompts 0 to -22 % against the default configuration below
 (against the 129k configuration: chat +10 %, the same at depth, edits +42 %).
 
-This is the default configuration of agx-z2e for `uv run agx-ai start` (from the root of the repository), which pulls
+Until 2026-12-15 this was the default configuration of agx-z2e for `uv run agx-ai start` (now
+[`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md)); `uv run agx-ai start vllm-rtx3090-qwen4` (from the root of the repository) pulls
 the images, stops the other configurations of the RTX 3090 and the Radeon VII and starts this one. By hand:
 
 ```sh

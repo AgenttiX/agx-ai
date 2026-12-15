@@ -1,0 +1,76 @@
+name: Publish vLLM HyperQwen Qwen4 Docker image
+# HyperQwen's Qwen4 image with the Radeon VII hooks (expert worker, vision tower) for Qwen4-35B-A3B,
+# see ../../vllm-rtx3090-hyperqwen-qwen4/README.md.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "vllm-rtx3090-hyperqwen-qwen4/Dockerfile"
+      - "vllm-rtx3090-hyperqwen-qwen4/hyperqwen-rvii.patch"
+      # rvii.py is taken from qwen4.patch.
+      - "vllm-rtx3090-qwen4/qwen4.patch"
+      - "vllm-rtx3090-hyperqwen-qwen4/Dockerfile.dockerignore"
+      - "agx_ai/vllm/hyperqwen/cpu_vision.py"
+      - ".github/workflows/deploy-docker-vllm-rtx3090-hyperqwen-qwen4.yml"
+  workflow_dispatch:
+# A new commit cancels the build of an older one on the same branch, to save GitHub Actions minutes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  push_to_registry:
+    name: Push Docker image to GitHub Container registry
+    runs-on: ubuntu-latest
+    permissions:
+      artifact-metadata: write
+      attestations: write
+      id-token: write
+      contents: read
+      packages: write
+    steps:
+      # The base image is ~11 GB uncompressed.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
+            /usr/local/share/boost /usr/local/.ghcup /usr/share/swift
+          sudo docker image prune --all --force
+          df -h /
+      - name: Log in to GitHub Container registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}/vllm-hyperqwen-qwen4
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha
+      - name: Build and push Docker image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          cache-from: type=gha
+          cache-to: type=gha
+          # The build context is the root of the repository, as cpu_vision.py is in agx_ai/vllm/hyperqwen.
+          context: "{{defaultContext}}"
+          file: vllm-rtx3090-hyperqwen-qwen4/Dockerfile
+          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/amd64
+          provenance: mode=max
+          pull: true
+          push: true
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+      - name: Generate artifact attestation
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/vllm-hyperqwen-qwen4
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

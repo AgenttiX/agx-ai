@@ -1,8 +1,11 @@
 # TODO
 
-- Images and videos: run Qwen4's vision tower on the Radeon VII (as `../vllm-rtx3090-qwen4` does with its
-  `rvii-vision` service) instead of HyperQwen's `VISION=1`, which puts it on the RTX 3090 (~0.9 GiB, not free next to
-  the desktop). Needs a port of the encoder hook to HyperQwen's vLLM.
+- Find why `rvii.py`'s general path (vLLM's router, the request, a poll and a copy) gives wrong outputs when HyperQwen
+  captures it in a CUDA graph (prefill steps of up to 256 tokens, verify steps of 9, 25 and 64 tokens), while it is
+  right eagerly and the fused decode path is right in graphs (README.md, The Radeon VII). Fixed, it would let
+  `rvii-1m` draft from the request's own text again (edits ~1450-1650 instead of ~540 t/s) with 8 drafts.
+- Micro-batches in prefill (as `../vllm-rtx3090-qwen4`'s `dbo-schedule: offload-overlap`), so that the Radeon VII's
+  experts cost less prompt speed (rvii-1m: ~5100 against ~7000 t/s without experts there).
 - The DFlash2 drafter (`MODE=dflash`): HyperQwen measured it faster than MTP in code and edits. It takes 0.8 GB more VRAM
   and does not take `HOST_KV`, so it would need a short on-card context; measure what fits.
 - Two requests at a time (`SEQS=2` with `HOST_KV`, if the launcher allows it), for an agent and a user.
