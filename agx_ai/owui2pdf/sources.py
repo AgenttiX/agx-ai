@@ -40,7 +40,7 @@ def text_content(obj: dict) -> str | None:
     return None
 
 
-@dataclass
+@dataclass(slots=True)
 class Source:
     """A referenced source, such as a note, file or web page."""
 

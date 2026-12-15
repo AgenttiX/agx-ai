@@ -159,7 +159,7 @@ _stage_ple = _compile(_stage_ple)
 _stage_post_ple = _compile(_stage_post_ple)
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=True, slots=True)
 class _Half:
     """The tokens start:end of the chunk, and the attention metadata of each layer for them."""
 

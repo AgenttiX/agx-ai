@@ -333,7 +333,7 @@ if TRACE_DUMP:
     _cpu_sampler.CPUSampler.__call__ = _sample_and_dump
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class _NgramRequest:
     """A request's estimates of the acceptance probability per match length, and its last proposal.
 

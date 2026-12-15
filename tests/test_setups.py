@@ -1,4 +1,4 @@
-"""Tests of agx_ai.setups, agx_ai.docker and the agx-ai command, with the Docker and root commands replaced."""
+"""Tests of agx_ai.setups, agx_ai.utils.docker and the agx-ai command, with the Docker and root commands replaced."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ import subprocess
 
 import pytest
 
-from agx_ai import docker, setups
+from agx_ai import setups
 from agx_ai.__main__ import main
+from agx_ai.utils import docker, misc
 
 FLASH_NEXT = setups.REPO_DIR / "vllm-rtx3090-flash-next"
 HYPERQWEN = setups.REPO_DIR / "vllm-rtx3090-hyperqwen"
@@ -91,13 +92,14 @@ class FakeHost:
         self.cwds: list[Path | None] = []
         self.writes: list[tuple[str, str]] = []
 
-    def run(self, cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None,
-            stdin: str | None = None, quiet: bool = False) -> None:
-        """Record a command (with the signature of docker.run)."""
-        del stdin, quiet
+    def run(self, cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None,
+            stdin: str | None = None, quiet: bool = False, check: bool = True, echo: bool = True) -> int:
+        """Record a command (with the signature of misc.run)."""
+        del stdin, quiet, check, echo
         self.cwds.append(cwd)
         self.commands.append(list(cmd))
         self.envs.append(env)
+        return 0
 
     def write_root(self, path: Path, value: str) -> None:
         """Record a write, and reserve the huge pages that are available."""
@@ -117,8 +119,8 @@ def host(monkeypatch: pytest.MonkeyPatch) -> FakeHost:
     monkeypatch.setitem(setups.SETUPS, "vllm-rtx3090-flash-next", setups.Setup(
         hugepages_1g=56, hugepages_env="QWEN38_EXPERT_STORE_HUGETLB",
         conflicts=setups.SETUPS["vllm-rtx3090-flash-next"].conflicts))
-    monkeypatch.setattr(docker, "run", fake.run)
-    monkeypatch.setattr(setups, "write_root", fake.write_root)
+    monkeypatch.setattr(misc, "run", fake.run)
+    monkeypatch.setattr(misc, "write_root", fake.write_root)
     monkeypatch.setattr(setups, "hugepages", fake.hugepages)
     monkeypatch.setattr(docker, "compose_config", lambda _: {"name": "p", "services": {}})
     monkeypatch.setattr(docker, "running_containers", list)
@@ -181,7 +183,7 @@ def test_other_configuration(host: FakeHost, monkeypatch: pytest.MonkeyPatch) ->
 def test_failed_command(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(*_args: object, **_kwargs: object) -> None:
         raise subprocess.CalledProcessError(3, ["docker"])
-    monkeypatch.setattr(docker, "run", fail)
+    monkeypatch.setattr(misc, "run", fail)
     with pytest.raises(SystemExit) as info:
         main(["stop", "vllm-rtx3090-hyperqwen"])
     assert info.value.code == 3
@@ -195,7 +197,7 @@ def test_status(host: FakeHost, capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_running_containers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(docker, "capture", lambda *_args, **_kwargs: (
+    monkeypatch.setattr(misc, "capture", lambda *_args, **_kwargs: (
         "vllm-flash-next\tvllm-rtx3090-flash-next\t/repo/vllm-rtx3090-flash-next\t"
         "0.0.0.0:9931->8000/tcp, [::]:9931->8000/tcp\n"
         "plain\t\t\t\n"))

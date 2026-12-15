@@ -21,7 +21,7 @@ import urllib.parse
 import pytest
 
 from agx_ai.benchmark import bench_http
-from agx_ai.info.hostname import REPO_DIR
+from agx_ai.utils.hostname import REPO_DIR
 from tests.fake_server import FakeServer
 
 
@@ -41,7 +41,7 @@ DEFAULT_URLS: str = ",".join(f"http://localhost:{port}" for port in range(9931, 
 ENV_FILE: Path = REPO_DIR / "llama-cpp" / "llama-cpp.env"
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Backend:
     """A running LLM server with a loaded chat model."""
 

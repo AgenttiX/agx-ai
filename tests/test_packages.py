@@ -1,4 +1,4 @@
-"""Tests of agx_ai.packages and the NVIDIA profiling check of agx_ai.info."""
+"""Tests of agx_ai.utils.packages and the NVIDIA profiling check of agx_ai.utils.info."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from agx_ai import info, packages
+from agx_ai.utils import info, packages
 
 
 def test_required_packages() -> None:

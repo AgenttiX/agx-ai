@@ -28,7 +28,7 @@ from typing import Any
 GPU_CATEGORIES: tuple[str, ...] = ("kernel", "gpu_memcpy", "gpu_memset")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GpuEvent:
     """One kernel, copy or memset on the GPU (times in µs)."""
 

@@ -1,9 +1,9 @@
-"""Tests of agx_ai.clean (no Docker or sudo: the commands are recorded)."""
+"""Tests of agx_ai.utils.clean (no Docker or sudo: the commands are recorded)."""
 
 from collections.abc import Sequence
 from pathlib import Path
 
-from agx_ai import clean
+from agx_ai.utils import clean
 
 
 def _dumps(tmp_path: Path) -> Path:

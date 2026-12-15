@@ -45,7 +45,7 @@ LOCAL_STDOUT_RE: re.Pattern[str] = re.compile(
 XML_TAG_RE: re.Pattern[str] = re.compile(r"<(/?)([\w-]+)>")
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Event:
     """One item of the conversation, in the order in which it happened.
 
@@ -63,7 +63,7 @@ class Event:
     data: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(slots=True)
 class SessionInfo:
     """Metadata of a session for listing and for the title page."""
 

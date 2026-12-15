@@ -1,10 +1,10 @@
 """Information about this computer, printed by ``uv run agx-ai info``.
 
-This includes the hostname to be used in this repository (see :mod:`agx_ai.info.hostname`), the default
+This includes the hostname to be used in this repository (see :mod:`agx_ai.utils.hostname`), the default
 configuration of ``agx-ai start``, the OS and the kernel, the CPU, the RAM with its type and speed, and whether the
 kernel and the GPU drivers allow profiling (``kernel.perf_event_paranoid``, ``RmProfilingAdminOnly`` of the NVIDIA
 driver and ``dev.xe.observation_paranoid`` of the Intel xe driver, on Linux), and whether the packages of the
-profiling tools are installed (see :mod:`agx_ai.packages`).
+profiling tools are installed (see :mod:`agx_ai.utils.packages`).
 
 Works on Linux and Windows. The Windows code paths have not been tested yet (see the TODO comments).
 """
@@ -19,8 +19,8 @@ import socket
 import subprocess
 import sys
 
-from agx_ai import packages
-from agx_ai.info.hostname import repo_hostname
+from agx_ai.utils import packages
+from agx_ai.utils.hostname import repo_hostname
 
 PERF_EVENT_PARANOID: Path = Path("/proc/sys/kernel/perf_event_paranoid")
 #: The command that allows the profilers (e.g. perf, Nsight Systems and the CPU part of the torch profiler) to read

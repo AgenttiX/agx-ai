@@ -21,7 +21,7 @@ repository root.
 
 Results accumulate in [`benchmark/results/<host>.jsonl`](../../benchmark/results) in the repository root (one JSON
 line per run) so that configurations can be compared later.
-By default, the scripts get the hostname from [`agx_ai.info.hostname`](../info/hostname.py).
+By default, the scripts get the hostname from [`agx_ai.utils.hostname`](../utils/hostname.py).
 On computers whose hostname should not be published (e.g. work computers), give the scripts another name with
 `--hostname NAME`, or set the environment variable `LLAMA_BENCH_HOSTNAME=NAME` once for all of them; the name is then
 used in the stored results and in the file names. `--hash-hostname` replaces the hostname by its SHA-256 hash instead,

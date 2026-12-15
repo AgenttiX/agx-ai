@@ -1,6 +1,6 @@
 """The name of this computer that may be written in this repository.
 
-Run ``uv run -m agx_ai.info.hostname`` to print it (``uv run agx-ai info`` prints it with other information).
+Run ``uv run -m agx_ai.utils.hostname`` to print it (``uv run agx-ai info`` prints it with other information).
 
 Gives "big-machine" for the big machine, "censored" if the hostname is gitignored in ``benchmark/results/``
 and must therefore not be written in this repository, and the hostname otherwise.

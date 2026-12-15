@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from agx_ai.info.hostname import REPO_DIR
+from agx_ai.utils.hostname import REPO_DIR
 from agx_ai.vllm.flash_next.rvii_experts import rank_experts
 
 # The rankings and usage data (the script finds them there too, as its DATA)

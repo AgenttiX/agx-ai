@@ -47,7 +47,7 @@ NUM_SMS = torch.cuda.get_device_properties(0).multi_processor_count
 RESULTS: list[bool] = []
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Setup:
     """A layer's Impl, its cache and the inputs of one launch."""
 

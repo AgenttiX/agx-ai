@@ -19,15 +19,15 @@ from pathlib import Path
 import socket
 import sys
 
-from agx_ai import docker
-from agx_ai.docker import Container
-from agx_ai.info.hostname import repo_alias
+from agx_ai.utils import docker, misc
+from agx_ai.utils.docker import Container
+from agx_ai.utils.hostname import repo_alias
 
 REPO_DIR: Path = Path(__file__).resolve().parent.parent
 HUGEPAGES_1G_DIR: Path = Path("/sys/kernel/mm/hugepages/hugepages-1048576kB")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Setup:
     """What a configuration needs beyond ``docker compose up -d``."""
 
@@ -98,14 +98,6 @@ def setup_of(directory: Path) -> Setup:
     return SETUPS.get(directory.name, Setup())
 
 
-def write_root(path: Path, value: str) -> None:
-    """Write a value to a file of /sys or /proc, with sudo unless running as root."""
-    if os.geteuid() == 0:
-        path.write_text(value)
-    else:
-        docker.run(["sudo", "tee", str(path)], stdin=value, quiet=True)
-
-
 def hugepages() -> tuple[int, int]:
     """The reserved and the free 1 GiB huge pages of the host."""
     try:
@@ -126,16 +118,16 @@ def reserve_hugepages(count: int) -> bool:
         print(f"{total} 1 GiB huge pages are already reserved.")
         return True
     print(f"Reserving {count} 1 GiB huge pages (sudo)")
-    docker.run(["sync"])
-    write_root(Path("/proc/sys/vm/drop_caches"), "3")
-    write_root(Path("/proc/sys/vm/compact_memory"), "1")
-    write_root(HUGEPAGES_1G_DIR / "nr_hugepages", str(count))
+    misc.run(["sync"])
+    misc.write_root(Path("/proc/sys/vm/drop_caches"), "3")
+    misc.write_root(Path("/proc/sys/vm/compact_memory"), "1")
+    misc.write_root(HUGEPAGES_1G_DIR / "nr_hugepages", str(count))
     total, _ = hugepages()
     if total >= count:
         return True
     print(f"Only {total} of {count} huge pages could be reserved (fragmented RAM): releasing them and using "
           "transparent huge pages instead.", file=sys.stderr)
-    write_root(HUGEPAGES_1G_DIR / "nr_hugepages", "0")
+    misc.write_root(HUGEPAGES_1G_DIR / "nr_hugepages", "0")
     return False
 
 
@@ -147,7 +139,7 @@ def release_hugepages() -> None:
     if free < total:
         print(f"{total - free} of the {total} huge pages are still in use; releasing the free ones.", file=sys.stderr)
     print(f"Releasing {total} 1 GiB huge pages (sudo)")
-    write_root(HUGEPAGES_1G_DIR / "nr_hugepages", "0")
+    misc.write_root(HUGEPAGES_1G_DIR / "nr_hugepages", "0")
 
 
 def conflicting_containers(directory: Path, config: dict, containers: list[Container]) -> list[Container]:
@@ -168,24 +160,24 @@ def start(directory: Path, use_hugepages: bool = True, pull: bool = True, remove
     """
     config = docker.compose_config(directory)
     if pull:
-        docker.run(["docker", "compose", "pull", "--ignore-buildable", "--ignore-pull-failures"], cwd=directory)
+        misc.run(["docker", "compose", "pull", "--ignore-buildable", "--ignore-pull-failures"], cwd=directory)
     conflicts = conflicting_containers(directory, config, docker.running_containers())
     if conflicts:
-        docker.run(["docker", "stop", *(c.name for c in conflicts)])
+        misc.run(["docker", "stop", *(c.name for c in conflicts)])
     setup = setup_of(directory)
     env = dict(os.environ)
     if setup.hugepages_1g:
         reserved = use_hugepages and reserve_hugepages(setup.hugepages_1g)
         if setup.hugepages_env:
             env[setup.hugepages_env] = "1G" if reserved else "0"
-    docker.run(["docker", "compose", "up", "-d", *(["--remove-orphans"] if remove_orphans else [])],
+    misc.run(["docker", "compose", "up", "-d", *(["--remove-orphans"] if remove_orphans else [])],
                cwd=directory, env=env)
     print(f"Started {directory.name}; follow it with: docker compose -f {directory / 'docker-compose.yml'} logs -f")
 
 
 def stop(directory: Path, keep_hugepages: bool = False) -> None:
     """Stop the configuration and release its huge pages."""
-    docker.run(["docker", "compose", "stop"], cwd=directory)
+    misc.run(["docker", "compose", "stop"], cwd=directory)
     if setup_of(directory).hugepages_1g and not keep_hugepages:
         release_hugepages()
 
@@ -193,7 +185,7 @@ def stop(directory: Path, keep_hugepages: bool = False) -> None:
 def status(directory: Path) -> None:
     """Print the containers of the configuration, the others on its ports and the huge pages."""
     print(f"{directory.name}:", flush=True)
-    docker.run(["docker", "compose", "ps", "-a"], cwd=directory)
+    misc.run(["docker", "compose", "ps", "-a"], cwd=directory)
     others = conflicting_containers(directory, docker.compose_config(directory), docker.running_containers())
     if others:
         print("Running and conflicting:", ", ".join(f"{c.name} ({c.working_dir or 'no Compose project'})"

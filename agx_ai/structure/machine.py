@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Machine:
     """A device in the figure with its specifications, models and runtimes."""
 

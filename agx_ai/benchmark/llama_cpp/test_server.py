@@ -26,7 +26,7 @@ import subprocess
 import sys
 
 from agx_ai.benchmark import docker
-from agx_ai.info.hostname import REPO_DIR
+from agx_ai.utils.hostname import REPO_DIR
 
 DEFAULT_CONFIG = REPO_DIR / "llama-cpp" / "config.ini"
 # The port of the server in config.ini.

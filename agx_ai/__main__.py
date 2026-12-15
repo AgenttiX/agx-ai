@@ -6,15 +6,15 @@ directory of the repository, e.g. ``vllm-rtx3090-hyperqwen``; the default depend
 
 ``uv run agx-ai info`` prints the hostname, the hostname to be used in this repository, the default configuration,
 the OS, the kernel and whether profiling needs a kernel or GPU driver setting changed first (e.g. ``sudo sysctl
-kernel.perf_event_paranoid=0``, see :mod:`agx_ai.info`).
+kernel.perf_event_paranoid=0``, see :mod:`agx_ai.utils.info`).
 """
 
 import argparse
 from collections.abc import Sequence
 import subprocess
 
-from agx_ai.info import print_info
 from agx_ai.setups import default_directory, resolve_directory, start, status, stop
+from agx_ai.utils.info import print_info
 
 
 def main(argv: Sequence[str] | None = None) -> None:

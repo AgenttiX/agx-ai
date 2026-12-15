@@ -1,6 +1,6 @@
 """Free up disk space on the AI servers: Docker's build cache, dangling images and the core dumps of LLM servers.
 
-Run with ``uv run -m agx_ai.clean`` (``--dry-run`` only lists what would be removed). It removes
+Run with ``uv run -m agx_ai.utils.clean`` (``--dry-run`` only lists what would be removed). It removes
 
 - the whole Docker build cache (``docker builder prune --all --force``; the images rebuild it as needed),
 - dangling Docker images, i.e. untagged layers of older builds and pulls (``docker image prune --force``; tagged
@@ -17,10 +17,12 @@ The free space of the root filesystem is printed before and after.
 
 import argparse
 from collections.abc import Callable, Sequence
+from functools import partial
 import os
 from pathlib import Path
 import shutil
-import subprocess
+
+from agx_ai.utils.misc import gib, run
 
 COREDUMP_DIR: Path = Path("/var/lib/systemd/coredump")
 #: The core dumps to remove (the process name follows "core.")
@@ -32,15 +34,9 @@ DOCKER_COMMANDS: tuple[tuple[str, ...], ...] = (
 )
 
 Runner = Callable[[Sequence[str]], int]
-
-
-def run(cmd: Sequence[str]) -> int:
-    """Run a command with its output on the terminal; a missing program counts as a failure."""
-    try:
-        return subprocess.run(list(cmd), check=False).returncode
-    except FileNotFoundError:
-        print(f"{cmd[0]} not found")
-        return 127
+#: Runs a command with its output on the terminal; a missing program counts as a failure. The commands are printed
+#: by clean(), also in a dry run.
+RUNNER: Runner = partial(run, check=False, echo=False)
 
 
 def coredumps(directory: Path = COREDUMP_DIR, patterns: Sequence[str] = COREDUMP_PATTERNS) -> list[Path]:
@@ -56,13 +52,8 @@ def incomplete_downloads(hf_cache: Path = HF_CACHE) -> list[Path]:
     return sorted(hf_cache.glob("models--*/blobs/*.incomplete")) if hf_cache.is_dir() else []
 
 
-def gib(n_bytes: float) -> str:
-    """A size in GiB with one decimal."""
-    return f"{n_bytes / 2**30:.1f} GiB"
-
-
 def clean(
-    *, docker: bool = True, dumps: bool = True, downloads: bool = True, dry_run: bool = False, runner: Runner = run,
+    *, docker: bool = True, dumps: bool = True, downloads: bool = True, dry_run: bool = False, runner: Runner = RUNNER,
     coredump_dir: Path = COREDUMP_DIR, hf_cache: Path = HF_CACHE,
 ) -> int:
     """Remove the Docker build cache, dangling images, LLM servers' core dumps and partial downloads.

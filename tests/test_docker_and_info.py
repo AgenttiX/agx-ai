@@ -1,4 +1,4 @@
-"""Tests of agx_ai.benchmark.docker and agx_ai.info."""
+"""Tests of agx_ai.benchmark.docker and agx_ai.utils.info."""
 
 from __future__ import annotations
 
@@ -8,10 +8,9 @@ import sys
 
 import pytest
 
-from agx_ai import info
 from agx_ai.__main__ import main
 from agx_ai.benchmark import RESULTS_DIR, docker
-from agx_ai.info import hostname
+from agx_ai.utils import hostname, info
 
 
 def test_matching_lines() -> None:
@@ -57,7 +56,7 @@ def test_repo_hostname_without_git(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_hostname_module() -> None:
-    out = subprocess.run([sys.executable, "-m", "agx_ai.info.hostname"], capture_output=True, text=True, check=True,
+    out = subprocess.run([sys.executable, "-m", "agx_ai.utils.hostname"], capture_output=True, text=True, check=True,
                          cwd=hostname.REPO_DIR).stdout.strip()
     assert out == (hostname.repo_hostname() or "censored")
 
