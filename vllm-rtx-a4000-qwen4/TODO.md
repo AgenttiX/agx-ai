@@ -16,7 +16,8 @@
 - Retune HyperQwen's hyper-connection kernels (`_down_fused`, `_up_mix`: 15.5 % of a decode step, ~10 µs per call)
   and the rest of its 3090-tuned launch tables for the A4000's 48 SMs (README.md, Decode kernels).
 - A profile of the prefill of both images, to find why `vllm-qwen4` reads prompts of code ~25 % faster.
-- A long-context variant with `HOST_KV` (one request at a time, up to the model's 1M tokens): TP 2 not yet tried.
+- `tp2-1m` (`HOST_KV=11`): decode speed deep into the context, retrieval at 1M tokens, and the embedding server next
+  to it (2.3 GB free per GPU).
 - `1gpu`: `--hc-bits 8` (-312 MiB of VRAM, ~-4 % generation on the RTX 3090) for one more layer of experts on the GPU;
   HyperQwen's image with vLLM's UVA offloading of the experts; llama.cpp with `--n-cpu-moe` for the comparison of the
   README's summary table.

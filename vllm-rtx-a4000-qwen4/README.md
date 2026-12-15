@@ -15,9 +15,10 @@ did not fit on one 16 GB card, so the one-GPU variant uses the other image.
 
 | Variant | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
-| **`tp2`** | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), MTP with 1-8 drafted tokens per step, 8 requests at once, TP 2 | 262144 (KV cache 361333 tokens) | 15102 MiB peak per GPU in the benchmark, 15066 MiB with a 260644-token prompt and 4 and 8 concurrent 30k-token prompts | ~41 GB (32 GiB of it the n-gram table in shared memory) | chat 239 t/s, 208-244 t/s at 6.4k-100k tokens of code context, edits 493 t/s; 1 / 4 / 8 concurrent agents 157 / 492 / 675 t/s in total | 4500-5480 t/s at 6.4k-100k, 4248 t/s over 260644 tokens | Retrieval 83/88 (8k and 32k tokens), as the other image |
+| **`tp2`** | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), the KV cache in NVFP4 (2.4 GB per GPU), MTP with 1-8 drafted tokens per step, 8 requests at once, TP 2 | 524288 (KV cache 594336 tokens) | 15138 MiB peak per GPU, also with a 522788-token prompt and 4 and 8 concurrent 60k-token prompts | ~41 GB (32 GiB of it the n-gram table in shared memory) | chat 232 t/s, 224-263 t/s at 6.4k-100k tokens of code context, edits 488 t/s | 4530-5310 t/s at 6.4k-100k, 3697 t/s over 522788 tokens | With fp8 KV: 262144 tokens, chat 239, 1 / 4 / 8 concurrent agents 157 / 492 / 675 t/s. Retrieval at 500k tokens 5/6 |
 | **`tp2-embedding`** (the default, `uv run agx-ai start`) | The same with 1.2 GB of KV cache per GPU in NVFP4 (`KV=nvfp4`); Qwen3-Embedding-4B on both GPUs with its layers in RAM (as configuration 3 of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#configurations)) | 262144 (KV cache 285262 tokens) | 15869 MiB peak on GPU 0 (with the embedding server and the desktop), also with a 260644-token prompt and 8 concurrent 30k-token prompts with embeddings | ~41 GB + the embedding server's | chat 230 t/s, 205-227 t/s at 6.4k-100k, edits 490 t/s; 1 / 4 / 8 concurrent agents 236 / 501 / 713 t/s in total | 4520-5290 t/s, 4275 t/s over 260644 tokens; embeddings 8403 t/s | As fast as with the fp8 KV cache, which held 163840 tokens (175729); retrieval at 32k and 120k tokens 42/44 like the noise floor of fp8 (mean KLD 0.023 vs 0.012) |
 | **`1gpu`** | The image of `../vllm-rtx3090-qwen4` (vLLM nightly b94097132 + `qwen4.patch`), processreap/Qwen4-35B-A3B-W4A16 with int4 MTP experts, Qwen's MTP head of 2026-12-07 and an int8 lm_head; the token embedding and the experts of ~12 layers in pinned RAM (5.6 GB), MTP 3, 4 requests at once, GPU 1 ([`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml)) | 65536 (KV cache 69532 tokens) | 15735 MiB peak with a 64036-token prompt and 4 concurrent 16k-token prompts | ~47 GB of process memory (the pinned n-gram table, 41.9 GB) | chat 84 t/s, 83-84 t/s at 6.4k-32k, edits 123 t/s; 4 concurrent requests 148 t/s in total | 2290-2760 t/s, 2860 t/s over 64036 tokens | The experts read over PCIe are the limit. llama.cpp not measured on this machine |
+| `tp2-1m` | HyperQwen with `MODE=conc` (no drafts) and the attention K/V in 11 GiB of pinned host memory (`HOST_KV=11`, fp8), one request at a time | 1048576 (the model's whole context) | 13616 MiB peak with a 1040000-token prompt | ~50 GiB | 150-152 t/s in short chats | 2940 t/s over 1040000 tokens (354 s) | For single very long documents ([below](#524288-and-1048576-tokens-2026-12-15)) |
 
 Measured on 2026-12-14/15 with `bench_http.py` (`--repeat 2` for the final rows). See
 [`../vllm-rtx-a4000/README.md`](../vllm-rtx-a4000/README.md#hardware) for the hardware: Ubuntu 24.04.5, Threadripper
@@ -29,7 +30,7 @@ Files:
   (profile `1gpu`) and `embedding` (profile `embedding`, with
   [`../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml`](../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml)),
 - [`.env`](.env): the variant that `docker compose up -d` and `uv run agx-ai start` start (`tp2-embedding` by default;
-  uncomment another block),
+  comment it out and uncomment the block of `tp2`, `tp2-1m` or `1gpu`),
 - [`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml): the `vllm serve --config` of the `1gpu`
   variant, every setting commented. HyperQwen has no YAML: its launcher (`qwen4/serve.sh` in its image) sets the
   arguments from `MODE`, `MML`, `SEQS`, `KVM` and `KCOPY` (the compose file and [`.env`](.env)).
@@ -160,6 +161,24 @@ the same at 120k. Upstream measured the next-token NLL over 100k-token texts at 
 149/164 against fp8's 152 (HyperQwen's `docs/serving.md`). For 60 % more context next to the embedding model this
 is the default of `tp2-embedding`; `QWEN4_KV=fp8` with `QWEN4_MML=163840` in [`.env`](.env) restores fp8.
 
+## 524288 and 1048576 tokens (2026-12-15)
+
+`tp2` with NVFP4 (`KV=nvfp4`, `MML=524288`, the same 2.4 GB per GPU): 594336 KV tokens, so twice the context of fp8
+at the same speed (`--repeat 2`: chat 232 t/s, code context 229 / 224 / 263 t/s at 6.4k / 32k / 100k, edits 488 t/s,
+prompts 4530-5310 t/s; fp8: 239, 242 / 244 / 208, 493) and the same peak (15138 vs 15102 MiB). The stress test: a
+522788-token prompt at 3697 t/s (141 s), then 4 and 8 concurrent 60k-token prompts, no restart. Retrieval at 500245
+tokens (`quality_http.py --depth 500000 --lookups 4 --pairs 2`): 4/4 single and 1/2 two-step lookups, the rate of
+32k and 120k.
+
+Past that, HyperQwen's host tier (`HOST_KV`, vLLM's HiSparse connector: the QSA layers' K/V in pinned host memory,
+the card keeps the selection index and the rows a step reads) worked with TP 2 as it is: `MODE=conc HOST_KV=11`
+holds 1153280 tokens (11 GiB per replica, 5.5 GiB pinned per rank), and a 1040000-token prompt was read at 2940 t/s
+(354 s; upstream's RTX 3090: 295 s), with a peak of 13616 MiB per GPU and 50 GiB of the host (the lowest free RAM of
+the host 60 GB). Short chats then ran at 150-152 t/s (`conc` has no drafts), and the 8 short questions of
+`chat_stream.py` were right. It serves one request at a time and keeps fp8 (`KV=nvfp4` is refused), so it is the
+`.env` block `tp2-1m` for single very long documents, not a default; `MODE=mtp` takes `HOST_KV` up to 524288 tokens,
+which `tp2` now has with 8 slots. The embedding server would fit next to it (2.3 GB free per GPU) but was not tried.
+
 ## Decode kernels on the A4000 (2026-12-15)
 
 A torch profile of one 300-token answer (`tp2` settings, MTP; `--profiler-config`, rank 0, summed with
@@ -218,7 +237,7 @@ measured gain:
 | | `vllm-qwen4` (`qwen4.patch`) | HyperQwen | Verdict on two A4000 |
 |---|---|---|---|
 | KV cache | fp8 | fp8, or NVFP4 (1.6x the tokens) | HyperQwen's NVFP4 is in use (`tp2-embedding`) |
-| KV cache in host memory | `kv_cache_host` (UVA) | `HOST_KV` (vLLM's HiSparse tier, up to the model's 1M tokens) | Both serve one request at a time: not for PaperQA2's 8 |
+| KV cache in host memory | `kv_cache_host` (UVA) | `HOST_KV` (vLLM's HiSparse tier, up to the model's 1M tokens) | Both serve one request at a time: not for PaperQA2's 8; HyperQwen's is the `tp2-1m` block |
 | Routed experts | GPTQ int4 (processreap) | NVFP4 (the trained format); int4 through `moe-int4-experts` | The only checkpoint-level combination: upstream, int4 experts took 1.45 GB less of one 3090 at the same speed (QA 64/65 vs 65/65). `int4_experts.py` wants a GPTQModel checkpoint; processreap's is compressed-tensors with static act-order, so it needs a small adapter (TODO.md) |
 | Speculative decoding | MTP 3, drafts from part of the vocabulary | MTP with 1-8 drafts by acceptance, drafts copied from the prompt (edits 3x), DFlash2 | HyperQwen's |
 | All-reduce | PyNCCL (`expandable_segments` rules out the custom one) | custom all-reduce (+5 % in chat) | HyperQwen's |
@@ -256,11 +275,12 @@ The models need ~18 GiB (the GPTQ checkpoint with the token embedding in RAM) or
 
 - HyperQwen's `MODE=dflash` (DFlash2 drafter): upstream measured it slower than `MODE=mtp` on prose (205 vs 226 t/s on
   the RTX 3090), which is what PaperQA2 generates; faster on code and math.
-- HyperQwen with `--disable-custom-all-reduce` (less memory per GPU, more KV cache for `tp2-embedding`).
 - The custom all-reduce for the other image (without `expandable_segments`).
 - Images and videos (the vision tower: HyperQwen's `VISION=1`, or `QWEN38_VISION_DEVICE=cpu` of `qwen4.patch`).
 - `1gpu`: fewer experts in RAM with `--hc-bits 8` (-312 MiB), and llama.cpp with `--n-cpu-moe` for comparison.
 - PaperQA2 timings with Qwen4-35B-A3B.
+- HyperQwen's int4 experts from a GPTQ checkpoint (`moe-int4-experts`; [above](#combining-the-two-images-2026-12-15)).
+- The hyper-connection kernels and HyperQwen's other 3090-tuned launch configs retuned for the A4000.
 
 ## Commands
 

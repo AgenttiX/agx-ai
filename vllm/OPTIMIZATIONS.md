@@ -164,6 +164,9 @@ What has given the largest gains, roughly in order:
   1.62x the tokens of fp8 in the same memory (285262 vs 175729 in 1.2 GB per GPU with TP 2), the same speed and
   peak; retrieval at 32k/120k 42/44 as the noise floor of fp8 (mean KLD 0.023 vs 0.012, 2 flips each). The QSA
   indexer's keys in fp8 (`indexer_kv_dtype`) add only 2 %.
+  With 2.4 GB per GPU and no embedding server: 524288 tokens with 8 slots (594336 KV tokens), a 522788-token prompt at
+  3697 t/s. Past that, HyperQwen's host tier (`HOST_KV=11`, vLLM's HiSparse connector, fp8) works with TP 2: the
+  model's 1048576 tokens, one request at a time, a 1040000-token prompt at 2940 t/s, 13.6 GB peak per GPU.
 - **Triton split-KV fix** (`v0.34.patch` until v0.31.0, upstream since v0.33.0): the 3D split-KV kernel for speculative-decoding verification batches
   (≤8 query tokens). Qwen MTP at 32k 23.7 -> 64 t/s; Gemma at 100k 16.7 -> 84 t/s; identical answers.
 - **Triton prefill tuning for sm_86** (head size 256): pp at 96k 395 -> 582 t/s. The same tuning on gfx906 was

@@ -7,6 +7,7 @@
 # - tp2-embedding (the default, which "uv run agx-ai start" starts): HyperQwen on both GPUs (profile hyperqwen), and
 #   Qwen3-Embedding-4B on both GPUs (profile embedding)
 # - tp2: HyperQwen alone, with more KV cache
+# - tp2-1m: HyperQwen alone with the model's 1M tokens, one request at a time (HOST_KV)
 # - 1gpu: the image of ../vllm-rtx3090-qwen4 on GPU 1, with part of the experts in RAM (profile 1gpu)
 
 services:
@@ -41,7 +42,8 @@ services:
       DRAFT: /models/Qwen4-35B-A3B-Dflash2
       # The MTP head, 1-8 drafted tokens per step by the request's acceptance (HyperQwen's spec-adapt-k), and drafts
       # copied from the prompt for answers that repeat it (spec-lookup).
-      MODE: mtp
+      # conc (no drafts) for HOST_KV with up to the model's 1M tokens, one request at a time (README.md).
+      MODE: ${QWEN4_MODE:-mtp}
       MML: ${QWEN4_MML:-262144}
       SEQS: ${QWEN4_SEQS:-8}
       # KV cache bytes per GPU (README.md: the variants).
@@ -61,7 +63,8 @@ services:
       - -c
       - >-
         VLLM_API_KEY="$$LLAMA_API_KEY" exec bash qwen4/docker-entrypoint.sh serve
-        --tensor-parallel-size 2 --gpu-memory-utilization $$QWEN4_GPU_UTIL --enable-prefix-caching
+        --tensor-parallel-size 2 --gpu-memory-utilization $$QWEN4_GPU_UTIL
+        $$([ "$$MODE" = conc ] || echo --enable-prefix-caching)
         --served-model-name Qwen/Qwen4-35B-A3B
     ports:
       - "9932:8000"
