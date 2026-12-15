@@ -3,8 +3,8 @@
 vLLM for [PaperQA2](https://github.com/Future-House/paper-qa) RAG on a workstation with 2x RTX A4000 (16 GB each),
 as an alternative to [`../llama-cpp-rtx-a4000`](../llama-cpp-rtx-a4000). The LLM is served on port 9932 and the
 embedding model on port 9934, with the API key of the llama.cpp server, so both can run at the same time on different
-GPUs. [`../../phd-research/phd_code/tools/paperqa_ask.py`](../../phd-research/phd_code/tools/paperqa_ask.py) uses
-them with `PAPERQA_BACKEND=vllm`.
+GPUs. [`../../phd-research/phd_code/literature/paperqa.py`](../../phd-research/phd_code/literature/paperqa.py) uses
+them with `PAPERQA_SETUP=vllm-rtx-a4000`, reading the models and the ports with `agx_ai.setups.models`.
 
 **Summary.** For PaperQA2, the time per question is dominated by the generated tokens (the evidence summaries), not
 by prompt processing. With the same model, vLLM answers 2-2.5 times as fast as llama.cpp and builds the index 2-7
@@ -21,7 +21,8 @@ Qwen4-35B-A3B (HyperQwen on both GPUs with or without the embedding server, or o
 ## Configurations
 
 The configuration is selected in [`.env`](.env) (`COMPOSE_PROFILES` and the config files), so that a plain
-`docker compose up -d`, which `paperqa_ask.py` also runs when the server is down, starts it. Context = `max-model-len`.
+`docker compose up -d` (or `uv run agx-ai start vllm-rtx-a4000`, which `paperqa --start` also runs when the server is
+down) starts it. Context = `max-model-len`.
 The profile `llm` starts stock vLLM with `LLM_CONFIG`, the profile `hyperqwen` HyperQwen for Qwen3.8-27B (configured in
 [`docker-compose.yml`](docker-compose.yml)).
 
@@ -524,7 +525,7 @@ Recall@k: how often the chunk that the question was written from is among the to
 
 ## PaperQA2
 
-[`paperqa_ask.py`](../../phd-research/phd_code/tools/paperqa_ask.py) with `PAPERQA_BACKEND=vllm`, a separate index per
+[`paperqa.py`](../../phd-research/phd_code/literature/paperqa.py) (then `paperqa_ask.py`) with `PAPERQA_SETUP=vllm-rtx-a4000`, a separate index per
 embedding model (`PAPERQA_INDEX_DIR`), and three questions:
 
 1. What sets the peak frequency of the sound-wave GW spectrum?
@@ -619,7 +620,7 @@ see its README), with the same benchmark and the same PaperQA2 questions:
 ## Recommendation
 
 For PaperQA2 on this machine: **vLLM, configuration 3** (Qwen3.8-27B with HyperQwen and Qwen3-Embedding-4B with its
-layers in RAM, both with tensor parallelism on both GPUs, the default in [`.env`](.env)), with `PAPERQA_BACKEND=vllm`:
+layers in RAM, both with tensor parallelism on both GPUs, the default in [`.env`](.env)), with `PAPERQA_BACKEND=vllm` (now `PAPERQA_SETUP=vllm-rtx-a4000`):
 
 - ~45 s per question at reasoning effort "low", or ~27 s without thinking (`PAPERQA_THINKING=0`) with answers of
   nearly the same quality. Stock vLLM (3a) needs 1.5 times as long, llama.cpp 2 times as long with the same model.
@@ -653,7 +654,7 @@ uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --embedding-ur
     --concurrency 4 8 --concurrent-prompt-tokens 30000 --mixed --repeat 1 --timeout 3600 \
     --server-config ../vllm-rtx-a4000/docker-compose.yml --label "..."
 # PaperQA2 (from ../../phd-research; time each question)
-PAPERQA_THINKING=low uv run python -m phd_code.tools.paperqa_ask ask "What sets the peak frequency of the sound-wave GW spectrum?"
+PAPERQA_THINKING=low uv run paperqa ask "What sets the peak frequency of the sound-wave GW spectrum?"
 # A configuration variant on a test server (port 9933); stop the production containers first
 CACHE_VOLUME=vllm-rtx-a4000_vllm-cache GPUS=0,1 DOCKER_ARGS="--memory 40g \
     -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True" uv run -m agx_ai.benchmark.vllm.test_server \

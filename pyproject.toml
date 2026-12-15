@@ -57,7 +57,9 @@ dependencies = [
     "numpy >= 2.4.4",
     # As of 2026-05, Orjson does not yet support free-threading.
     "orjson >= 3.13.0",
-    "pandas >= 3.1.0"
+    "pandas >= 3.1.0",
+    # The vLLM configurations of agx_ai.setups.models
+    "pyyaml >= 6.0.3"
 ]
 
 # The dependencies of the OpenVINO converters (agx_ai.openvino), which are run in the converter container

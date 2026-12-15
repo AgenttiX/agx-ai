@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.14"
 resolution-markers = [
     "platform_machine == 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
@@ -34,8 +34,8 @@ dependencies = [
     { name = "psutil" },
     { name = "pyyaml" },
     { name = "safetensors" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/62/dd/14c28a3918ae4d3e40d87e2edcb8737731e52c57f28f0980bb780f50dad6/accelerate-1.16.0.tar.gz", hash = "sha256:43c446b9affb145220946a63fe32e14e968fcfca645d25b5f1f3fdbc375657ae", size = 424969, upload-time = "2026-11-16T21:00:38.494Z" }
 wheels = [
@@ -61,6 +61,7 @@ dependencies = [
     { name = "numpy" },
     { name = "orjson" },
     { name = "pandas" },
+    { name = "pyyaml" },
 ]
 
 [package.optional-dependencies]
@@ -104,6 +105,7 @@ requires-dist = [
     { name = "openvino-tokenizers", marker = "extra == 'openvino'", specifier = ">=2026.4.1.0" },
     { name = "orjson", specifier = ">=3.13.0" },
     { name = "pandas", specifier = ">=3.1.0" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "safetensors", marker = "extra == 'vllm'", specifier = ">=0.8.0" },
     { name = "torch", marker = "extra == 'openvino'", specifier = ">=2.15.0", index = "https://download.pytorch.org/whl/cpu" },
     { name = "transformers", marker = "extra == 'openvino'", specifier = ">=5.24.1" },
@@ -350,8 +352,8 @@ dependencies = [
     { name = "py-cpuinfo" },
     { name = "pydantic" },
     { name = "requests" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "tqdm" },
     { name = "transformers", version = "5.21.0", source = { registry = "https://pypi.org/simple" } },
 ]
@@ -488,7 +490,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "(implementation_name != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (implementation_name != 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino') or (implementation_name != 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "pycparser", marker = "(implementation_name != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (implementation_name != 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino') or (implementation_name != 'PyPy' and sys_platform == 'emscripten' and extra == 'extra-6-agx-ai-vllm') or (implementation_name != 'PyPy' and sys_platform == 'win32' and extra == 'extra-6-agx-ai-vllm') or (implementation_name == 'PyPy' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -671,8 +673,8 @@ dependencies = [
     { name = "loguru" },
     { name = "psutil" },
     { name = "pydantic" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "transformers", version = "5.21.0", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/51/d3/cdbb272f3354aadcb1a9a36128e3097dcd6ef2501a9878a7140b76732755/compressed_tensors-0.20.1.tar.gz", hash = "sha256:d06d475945d27cb1959a53dd9e3005e0d29237897c56ce3335bb220f9f2fa8ae", size = 380198, upload-time = "2026-10-28T16:29:28.831Z" }
@@ -819,7 +821,7 @@ name = "cryptography"
 version = "50.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cffi", marker = "(platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino') or (platform_python_implementation != 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "cffi", marker = "(platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino') or (platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra == 'extra-6-agx-ai-vllm') or (platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra == 'extra-6-agx-ai-vllm') or (platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9d/af/182eb91b0df3fe75c4d9f26fe70684569566745f6ba7e5c9c73a862c5252/cryptography-50.0.2.tar.gz", hash = "sha256:7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5", size = 880623, upload-time = "2026-09-30T15:30:04.884Z" }
 wheels = [
@@ -1306,8 +1308,8 @@ dependencies = [
     { name = "portalocker", extra = ["win32"], marker = "extra == 'extra-6-agx-ai-vllm'" },
     { name = "requests" },
     { name = "tabulate" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "tqdm" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/da/0c/72986fecdeae5f4d447571e921ae80348a2fc9a2726bd393bb2275c1e8b4/flashinfer_python-0.7.6.post1.tar.gz", hash = "sha256:17ba456befb092d4a20a23c2ac52a9b11335ab5c024b15476d69c06c20541f79", size = 106171085, upload-time = "2026-12-04T01:44:23.425Z" }
@@ -1500,8 +1502,8 @@ name = "httpcore2"
 version = "2.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "h11" },
-    { name = "truststore" },
+    { name = "h11", marker = "sys_platform != 'emscripten' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "truststore", marker = "sys_platform != 'emscripten' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/c0/61/afa9d6b7452f9eca73f73d45324eb0bb52f098fd5e6049bf6b8263be9b4e/httpcore2-2.16.0.tar.gz", hash = "sha256:c72cd0413563b17e1cd8354677dff887466f8ec2551679759e93126534428643", size = 69886, upload-time = "2026-10-21T07:09:45.31Z" }
 wheels = [
@@ -1588,11 +1590,11 @@ name = "httpx2"
 version = "2.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "anyio", marker = "sys_platform != 'emscripten'" },
-    { name = "httpcore2", marker = "sys_platform != 'emscripten'" },
-    { name = "httpx2-jsfetch", marker = "sys_platform == 'emscripten'" },
+    { name = "anyio", marker = "sys_platform != 'emscripten' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "httpcore2", marker = "sys_platform != 'emscripten' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "httpx2-jsfetch", marker = "sys_platform == 'emscripten' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "idna" },
-    { name = "truststore", marker = "sys_platform != 'emscripten'" },
+    { name = "truststore", marker = "sys_platform != 'emscripten' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/43/73/5ca2cedf5e4e50423d1c258877865a6b62793633b561c58499f8aeb33b7e/httpx2-2.16.0.tar.gz", hash = "sha256:0d54c98128e8f2ff7fbbde0fca8c359e5f032edeaaaac443cdb7f31f685bcd7f", size = 103116, upload-time = "2026-10-21T07:09:46.348Z" }
 wheels = [
@@ -1616,7 +1618,7 @@ dependencies = [
     { name = "click" },
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "httpx2" },
     { name = "packaging" },
     { name = "pyyaml" },
@@ -1638,8 +1640,8 @@ dependencies = [
     { name = "numpy" },
     { name = "safetensors" },
     { name = "tabulate" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "tqdm" },
     { name = "triton", marker = "sys_platform != 'win32'" },
     { name = "triton-windows", marker = "sys_platform == 'win32'" },
@@ -1659,8 +1661,8 @@ cu13 = [
     { name = "nvidia-cuda-nvcc", version = "13.5.37", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'win32'" },
     { name = "nvidia-cuda-nvrtc", version = "13.5.37", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'win32'" },
     { name = "nvidia-cuda-runtime", version = "13.5.37", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'win32'" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-vllm') or (sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform == 'win32' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 
 [[package]]
@@ -1754,8 +1756,8 @@ name = "instanttensor"
 version = "0.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/fb/53/0029ed50e26b06f1c228a39c576f0c919d1678eb123db04843d515e3b371/instanttensor-0.2.3.tar.gz", hash = "sha256:cca5479c2ef7763c46fc72e0f1bd8dd71f3206d0d2d49c7c3c5d10f2454abc4c", size = 632763, upload-time = "2026-11-08T15:51:03.732Z" }
 wheels = [
@@ -1768,7 +1770,7 @@ name = "jaraco-classes"
 version = "3.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "more-itertools" },
+    { name = "more-itertools", marker = "platform_machine != 's390x' or extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/06/c0/ed4a27bc5571b99e3cff68f8a9fa5b56ff7df1c2251cc715a652ddd26402/jaraco.classes-3.4.0.tar.gz", hash = "sha256:47a024b51d0239c0dd8c8540c6c7f484be3b8fcf0b2d85c13825780d3b3f3acd", size = 11780, upload-time = "2024-03-31T07:27:36.643Z" }
 wheels = [
@@ -1789,7 +1791,7 @@ name = "jaraco-functools"
 version = "4.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "more-itertools" },
+    { name = "more-itertools", marker = "platform_machine != 's390x' or extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/6c/1f/c23395957d41ccf27c4e535c3d334c4051e5395b3752057ba4cbaec35c56/jaraco_functools-4.6.0.tar.gz", hash = "sha256:880c577ec9720b3a052d5bc611fb9f2269b3d87902ef42440df443b88e443280", size = 20837, upload-time = "2026-07-14T01:28:02.544Z" }
 wheels = [
@@ -1933,12 +1935,12 @@ name = "keyring"
 version = "25.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "jaraco-classes" },
-    { name = "jaraco-context" },
-    { name = "jaraco-functools" },
-    { name = "jeepney", marker = "sys_platform == 'linux' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "pywin32-ctypes", marker = "sys_platform == 'win32' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "secretstorage", marker = "sys_platform == 'linux' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "jaraco-classes", marker = "platform_machine != 's390x' or extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "jaraco-context", marker = "platform_machine != 's390x' or extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "jaraco-functools", marker = "platform_machine != 's390x' or extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "jeepney", marker = "(platform_machine != 's390x' and sys_platform == 'linux') or (sys_platform == 'linux' and extra == 'extra-6-agx-ai-openvino') or (sys_platform == 'linux' and extra != 'extra-6-agx-ai-vllm') or (sys_platform != 'linux' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "pywin32-ctypes", marker = "(platform_machine != 's390x' and sys_platform == 'win32') or (sys_platform == 'win32' and extra == 'extra-6-agx-ai-openvino') or (sys_platform == 'win32' and extra != 'extra-6-agx-ai-vllm') or (sys_platform != 'win32' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "secretstorage", marker = "(platform_machine != 's390x' and sys_platform == 'linux') or (sys_platform == 'linux' and extra == 'extra-6-agx-ai-openvino') or (sys_platform == 'linux' and extra != 'extra-6-agx-ai-vllm') or (sys_platform != 'linux' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/43/4b/674af6ef2f97d56f0ab5153bf0bfa28ccb6c3ed4d1babf4305449668807b/keyring-25.7.0.tar.gz", hash = "sha256:fe01bd85eb3f8fb3dd0405defdeac9a5b4f6f0439edbb3149577f244a2e8245b", size = 63516, upload-time = "2025-11-16T16:26:09.482Z" }
 wheels = [
@@ -2066,8 +2068,8 @@ dependencies = [
     { name = "pillow" },
     { name = "pyyaml" },
     { name = "requests" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "tqdm" },
     { name = "transformers", version = "5.21.0", source = { registry = "https://pypi.org/simple" } },
 ]
@@ -3340,7 +3342,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "python-dateutil" },
-    { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32'" },
+    { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/17/ca/24c6bc92aca3d366146358e47f1d374c0e1a50763ef226fc71eff20a63fb/pandas-3.1.1.tar.gz", hash = "sha256:05fed3e3b7c99b226f160e29d7d6cb7ef39638c758cbfe42b3f24ba34f04b859", size = 5936163, upload-time = "2026-11-04T15:08:01.994Z" }
 wheels = [
@@ -4004,7 +4006,7 @@ name = "pytest"
 version = "9.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "iniconfig" },
     { name = "packaging" },
     { name = "pluggy" },
@@ -4197,8 +4199,8 @@ dependencies = [
     { name = "apache-tvm-ffi" },
     { name = "einops" },
     { name = "nvidia-cutlass-dsl" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "torch-c-dlpack-ext" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/5f/18/6c2a20d00dff254f154fb3b951f4e5a0377a60122c17385e5f08d5f5b5e1/quack_kernels-0.6.5.tar.gz", hash = "sha256:dd9405a4a6fa35fc3a5a18fe35b46a14b0bf7e3ad9fe2451903e355047ac471d", size = 846876, upload-time = "2026-09-11T05:08:20.621Z" }
@@ -4650,8 +4652,8 @@ name = "secretstorage"
 version = "3.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cryptography" },
-    { name = "jeepney" },
+    { name = "cryptography", marker = "(platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (platform_machine == 's390x' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-openvino') or (sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (sys_platform == 'emscripten' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform == 'win32' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "jeepney", marker = "(platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32') or (platform_machine == 's390x' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-openvino') or (sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (sys_platform == 'emscripten' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform == 'win32' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1c/03/e834bcd866f2f8a49a85eaff47340affa3bfa391ee9912a952a1faa68c7b/secretstorage-3.5.0.tar.gz", hash = "sha256:f04b8e4689cbce351744d5537bf6b1329c6fc68f91fa666f60a380edddcd11be", size = 19884, upload-time = "2025-11-23T19:02:53.191Z" }
 wheels = [
@@ -4931,8 +4933,8 @@ dependencies = [
     { name = "numpy" },
     { name = "psutil" },
     { name = "setuptools", version = "80.10.2", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "tqdm" },
     { name = "typing-extensions" },
     { name = "z3-solver" },
@@ -5131,8 +5133,8 @@ name = "torch-c-dlpack-ext"
 version = "0.1.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/37/de/921b6491efce5c389a5ef9bbed3d2d6660005840dae488124173180859ab/torch_c_dlpack_ext-0.1.5.tar.gz", hash = "sha256:d06f0357d575d22a168cc77acb9020fc4bae30968ceb6718a055dcbe92bacabe", size = 12913, upload-time = "2026-01-12T11:25:08.484Z" }
 wheels = [
@@ -5147,8 +5149,8 @@ name = "torchaudio"
 version = "2.11.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/95/2a/c2b0f44906f8a4e8d90facdf68bc76bb14e72a0cbb9cc0457ca1c2fcd101/torchaudio-2.11.1-py3-none-macosx_14_0_arm64.whl", hash = "sha256:917667ab3e357d286b0e2405a33dc538e4344d554b72e1b2b03382a4352ca857", size = 699189, upload-time = "2026-10-28T15:21:42.129Z" },
@@ -5178,8 +5180,8 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "pillow" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/ec/ce97c46e5322b588b95be388f2c21878d014ca20838478e7aab59edd128a/torchvision-0.29.2-py3-none-macosx_14_0_arm64.whl", hash = "sha256:d412494ff011f24c884a3cffd33eba1cb45a0299d4e26c1e175113f9d3b3ebc7", size = 1823414, upload-time = "2026-10-28T15:21:31.892Z" },
@@ -5193,7 +5195,7 @@ name = "tqdm"
 version = "4.70.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0d/ea/b2a5bd54b28a324dae8211928b2d730b6547500342c7e6c6dea08bd0a485/tqdm-4.70.1.tar.gz", hash = "sha256:cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4", size = 171846, upload-time = "2026-09-11T07:25:16.601Z" }
 wheels = [
@@ -5293,7 +5295,7 @@ version = "7.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "id" },
-    { name = "keyring", marker = "platform_machine != 'ppc64le' and platform_machine != 's390x'" },
+    { name = "keyring", marker = "(platform_machine != 'ppc64le' and platform_machine != 's390x') or (platform_machine == 'ppc64le' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "packaging" },
     { name = "readme-renderer" },
     { name = "requests" },
@@ -5490,8 +5492,8 @@ dependencies = [
     { name = "tilelang" },
     { name = "tokenizers" },
     { name = "tokenspeed-mla", marker = "sys_platform == 'linux'" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "torchaudio" },
     { name = "torchcodec" },
     { name = "torchvision" },
@@ -5652,8 +5654,8 @@ dependencies = [
     { name = "apache-tvm-ffi" },
     { name = "numpy" },
     { name = "pydantic" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "transformers", version = "5.21.0", source = { registry = "https://pypi.org/simple" } },
     { name = "triton", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "typing-extensions" },

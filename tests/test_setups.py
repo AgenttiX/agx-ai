@@ -206,3 +206,35 @@ def test_running_containers(monkeypatch: pytest.MonkeyPatch) -> None:
                       frozenset({"9931"})),
         docker.Container("plain", "", "", frozenset()),
     ]
+
+
+def test_served_models(tmp_path: Path) -> None:
+    vllm_config = tmp_path / "config.yaml"
+    vllm_config.write_text("model: org/Model-AWQ\nserved-model-name: org/Model\nrunner: pooling\n")
+    preset = tmp_path / "preset.ini"
+    preset.write_text("version = 1\n\n[*]\nctx-size = 4096\n\n[org/Chat]\nhf = x ; comment\n\n"
+                      "[org/Embed]\nembedding = 1\n")
+    config = {"services": {
+        "embedding": {"ports": [{"published": "9934", "target": 8000}],
+                      "volumes": [{"type": "bind", "source": str(vllm_config), "target": setups.VLLM_CONFIG}]},
+        "router": {"ports": [{"published": "9931", "target": 9931}],
+                   "volumes": [{"type": "bind", "source": str(preset), "target": setups.LLAMA_CPP_PRESET}]},
+        "hyperqwen": {"ports": [{"published": "9932", "target": 8000}], "entrypoint": ["/bin/sh", "-c", "serve"],
+                      "environment": {"EXTRA_ARGS": "--tensor-parallel-size 2 --served-model-name org/Hyper"}},
+        "unpublished": {"command": ["--served-model-name", "org/Hidden"]},
+    }}
+    assert setups.served_models(config) == [
+        setups.Model("org/Model", 9934, True, "embedding"),
+        setups.Model("org/Chat", 9931, False, "router"),
+        setups.Model("org/Embed", 9931, True, "router"),
+        setups.Model("org/Hyper", 9932, False, "hyperqwen"),
+    ]
+    assert setups.Model("m", 9932, False, "s").url() == "http://localhost:9932/v1"
+    assert setups.Model("m", 9932, False, "s").url("example.org") == "http://example.org:9932/v1"
+
+
+def test_conflicts_of_a_clone_elsewhere(tmp_path: Path) -> None:
+    directory = tmp_path / "vllm-rtx-a4000"
+    config = {"name": "vllm-rtx-a4000", "services": {}}
+    llama = docker.Container("llama", "llama-cpp-rtx-a4000", str(tmp_path / "llama-cpp-rtx-a4000"), frozenset())
+    assert setups.conflicting_containers(directory, config, [llama]) == [llama]

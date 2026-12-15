@@ -11,13 +11,24 @@ other RTX 3090 and the Radeon VII configurations for Qwen4 and Flash-Next), and 
 runtime to use them, and ``stop`` gives them back after stopping the containers; this is disabled for all
 configurations, so that they start without root (Flash-Next's expert arena uses transparent huge pages instead, see
 ``vllm-rtx3090-flash-next/HOST_TUNING.md``).
+
+``models`` lists the models that a configuration serves through an OpenAI-compatible API, with their host ports, as
+the configuration is set in its ``.env``. They are read from the resolved Compose configuration and the files that it
+mounts: the ``served-model-name`` (else ``model``) of a vLLM YAML configuration mounted at ``/etc/vllm/config.yaml``
+(``runner: pooling`` marks an embedding model), the sections of a llama.cpp preset mounted at
+``/etc/llama.cpp/preset.ini`` (``embedding = 1`` marks an embedding model), or else the ``--served-model-name`` in the
+entrypoint, the command or the environment of the service (e.g. HyperQwen's ``EXTRA_ARGS``).
 """
 
+import configparser
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import socket
 import sys
+
+import yaml
 
 from agx_ai.utils import docker, misc
 from agx_ai.utils.docker import Container
@@ -25,6 +36,29 @@ from agx_ai.utils.hostname import repo_alias
 
 REPO_DIR: Path = Path(__file__).resolve().parent.parent
 HUGEPAGES_1G_DIR: Path = Path("/sys/kernel/mm/hugepages/hugepages-1048576kB")
+#: The mount points of the configuration files of vLLM and of the llama.cpp router in the containers
+VLLM_CONFIG: str = "/etc/vllm/config.yaml"
+LLAMA_CPP_PRESET: str = "/etc/llama.cpp/preset.ini"
+_SERVED_MODEL_NAME_RE = re.compile(r"--served-model-name[ =]+[\"']?([^\s\"']+)")
+_POOLING_RE = re.compile(r"--(?:runner[ =]+pooling|task[ =]+embed|convert[ =]+embed)\b")
+
+
+@dataclass(frozen=True, slots=True)
+class Model:
+    """A model that a configuration serves through an OpenAI-compatible API."""
+
+    #: The model id of the API (``GET /v1/models``)
+    name: str
+    #: The host port of the server
+    port: int
+    #: Whether this is an embedding model (else a chat model)
+    embedding: bool
+    #: The Compose service of the server
+    service: str
+
+    def url(self, host: str = "localhost") -> str:
+        """The OpenAI-compatible base URL of the server on a host."""
+        return f"http://{host}:{self.port}/v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +165,62 @@ def reserve_hugepages(count: int) -> bool:
     return False
 
 
+def models(directory: Path) -> list[Model]:
+    """The models that a configuration serves, as set in its ``.env`` (see the module docstring)."""
+    return served_models(docker.compose_config(directory))
+
+
+def _service_models(service: dict) -> list[tuple[str, bool]]:
+    """The model ids of a resolved Compose service, and whether each is an embedding model."""
+    mounts = {
+        v["target"]: Path(v["source"]) for v in service.get("volumes") or () if v.get("type") == "bind"
+        and v.get("source") and v.get("target")
+    }
+    if (path := mounts.get(VLLM_CONFIG)) is not None and path.is_file():
+        config = {str(k).replace("_", "-"): v for k, v in (yaml.safe_load(path.read_text()) or {}).items()}
+        name = config.get("served-model-name") or config.get("model")
+        if isinstance(name, list):
+            name = name[0] if name else None
+        embedding = config.get("runner") == "pooling" or "embed" in (config.get("task"), config.get("convert"))
+        return [(str(name), embedding)] if name else []
+    if (path := mounts.get(LLAMA_CPP_PRESET)) is not None and path.is_file():
+        # The global keys before the first section (e.g. "version = 1") need a section of their own.
+        parser = configparser.ConfigParser(interpolation=None, strict=False, inline_comment_prefixes=(";", "#"))
+        parser.read_string("[__global__]\n" + path.read_text())
+        return [
+            (section, parser.getboolean(section, "embedding", fallback=False))
+            for section in parser.sections() if section not in ("__global__", "*")
+        ]
+    parts = [*_strings(service.get("entrypoint")), *_strings(service.get("command")),
+             *(str(v) for v in (service.get("environment") or {}).values() if v is not None)]
+    text = " ".join(parts)
+    embedding = bool(_POOLING_RE.search(text))
+    return [(name, embedding) for name in dict.fromkeys(_SERVED_MODEL_NAME_RE.findall(text))]
+
+
+def _strings(value: str | list | None) -> list[str]:
+    """The entrypoint or command of a service as a list of strings."""
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else [str(v) for v in value]
+
+
+def served_models(config: dict) -> list[Model]:
+    """The models of a resolved Compose configuration (``docker compose config --format json``).
+
+    Only the services that publish a host port are included. A server's port is its first published host port.
+    """
+    result = []
+    for service_name, service in (config.get("services") or {}).items():
+        ports = [p["published"] for p in service.get("ports") or () if p.get("published")]
+        if not ports:
+            continue
+        result.extend(
+            Model(name, int(ports[0]), embedding, service_name) for name, embedding in _service_models(service)
+        )
+    return result
+
+
 def release_hugepages() -> None:
     """Release the reserved 1 GiB huge pages."""
     total, free = hugepages()
@@ -143,9 +233,13 @@ def release_hugepages() -> None:
 
 
 def conflicting_containers(directory: Path, config: dict, containers: list[Container]) -> list[Container]:
-    """The running containers of other configurations that would conflict with this one."""
+    """The running containers of other configurations that would conflict with this one.
+
+    The conflicting configurations are the sibling directories of this one, so that this also works for a clone of the
+    repository elsewhere than the installed package.
+    """
     ports = docker.published_ports(config)
-    conflict_dirs = {str((REPO_DIR / name).resolve()) for name in setup_of(directory).conflicts}
+    conflict_dirs = {str((directory.parent / name).resolve()) for name in setup_of(directory).conflicts}
     return [
         c for c in containers
         if c.project != config.get("name") and (c.ports & ports or c.working_dir in conflict_dirs)
