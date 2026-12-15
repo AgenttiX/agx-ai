@@ -30,7 +30,7 @@ ARG VERSION=v0.34.0
 # py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.
 # It is a static binary that reads the memory of the Python process from the outside, so the Python version of this
 # stage does not have to match that of the image. The version of py-spy is the same as in uv.lock.
-FROM docker.io/library/python:3.14-slim AS py-spy
+FROM docker.io/library/python:3.15-slim AS py-spy
 RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
 
 FROM vllm/vllm-openai:${VERSION}
