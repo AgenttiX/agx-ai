@@ -297,7 +297,7 @@ The results are also closer to the exact product (relative error 2e-4 instead of
 | Embedding in pinned RAM (`cpu-offload-params: [embed_tokens]`), there in FP16 instead of int4 | -0.37 GiB |
 | Drafter in int4 ([`quantize/gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)), without its own embedding | -0.6 GiB |
 | Its lm_head for the 28928 most frequent tokens ([`draft_vocab.py`](../agx_ai/vllm/draft_vocab.py)): exllama's scratch buffer for 262144 | -0.5 GiB at the peak |
-| RoPE values computed for the current tokens instead of tables for all positions | -0.25 GiB |
+| RoPE values computed for the current tokens instead of tables for all positions (`VLLM_ROPE_ON_DEMAND`, on by default; since 2026-12-15 also in `get_cos_sin`, whose missing table crashed the vision towers of Qwen2-VL, Qwen2.5-VL and Qwen3-VL at startup: the same image embeddings as with the table, cosine similarity 1.000000) | -0.25 GiB |
 | Buffers of Triton's 128 decoding segments, unused with our kernels | -0.25 GiB |
 | `HSA_SCRATCH_SINGLE_LIMIT` = 32 MiB: less scratch memory kept by ROCm | -0.11 GiB for Gemma, but +60 MiB at the peak for Qwen3.8-27B; not used |
 | Triton's autotuner clears the cache with 32 instead of 256 MiB | needed for the first start |

@@ -1,0 +1,21 @@
+# vllm serve --config for Qwen3-Embedding-8B in int8 on the Radeon VII, next to Qwen4-35B-A3B's vision service
+# (EMBEDDING_CONFIG=config-qwen3-embedding-8b.yaml). See README.md.
+# The checkpoint: as Qwen3-Embedding-4B's, the BF16 weights of the projections rounded to int8 in groups of 32
+# (../agx_ai/vllm/quantize/qwen35_dense_w4a16.py --bits 8 --group-size 32), the token embedding unquantized:
+# 8.1 GB instead of 15.1 GB.
+model: /models/Qwen3-Embedding-8B-W8A16-g32
+served-model-name: Qwen/Qwen3-Embedding-8B
+runner: pooling
+dtype: float16
+max-model-len: 8192
+max-num-seqs: 64
+max-num-batched-tokens: 8192
+# The causal attention keeps a KV cache: 36 layers x 8 heads x 128 x 2 x 2 bytes = 144 KiB per token, 1.13 GiB for
+# 8192 tokens.
+kv-cache-memory-bytes: 1250000000
+gpu-memory-utilization: 0.7
+# No CUDA graphs: their capture takes ~1.6 GiB, which does not fit next to Qwen4's vision service.
+enforce-eager: true
+# Matryoshka truncation with the dimensions parameter of the API (any size up to 4096, see the model card)
+hf-overrides: {"is_matryoshka": true}
+attention-backend: TRITON_ATTN

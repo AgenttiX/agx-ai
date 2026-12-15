@@ -1,0 +1,24 @@
+# vllm serve --config for Qwen3-VL-Embedding-2B (text and images) on the Radeon VII together with Qwen3-VL-Reranker-2B
+# (config-qwen3-vl-reranker-2b.yaml, service "reranker") and Qwen4-35B-A3B's vision service. See README.md.
+# As config-qwen3-vl-embedding-2b.yaml, but with 4096 tokens and no videos: with that one, the Radeon VII was at
+# 14.5 GiB with Qwen4 idle, and Qwen4's images and video fell back to the CPU (4 of 5); with this one, it peaked at
+# 15569 MiB without fallbacks (2026-12-15).
+# The inputs are conversations (the messages of /v1/embeddings) with "add_special_tokens": true, see
+# config-qwen3-vl-embedding-2b.yaml.
+model: Qwen/Qwen3-VL-Embedding-2B
+served-model-name: Qwen/Qwen3-VL-Embedding-2B
+runner: pooling
+dtype: float16
+max-model-len: 4096
+max-num-seqs: 64
+max-num-batched-tokens: 4096
+# 28 layers x 8 heads x 128 x 2 x 2 bytes = 112 KiB per token, 0.44 GiB for 4096 tokens
+kv-cache-memory-bytes: 500000000
+gpu-memory-utilization: 0.35
+# No CUDA graphs: their capture takes ~1.6 GiB (Qwen3-Embedding-4B)
+enforce-eager: true
+hf-overrides: {"is_matryoshka": true}
+# An image per input, of up to ~1.3 megapixels (1280 tokens of 32x32 pixels)
+limit-mm-per-prompt: {"image": 1, "video": 0}
+mm-processor-kwargs: {"max_pixels": 1310720}
+attention-backend: TRITON_ATTN

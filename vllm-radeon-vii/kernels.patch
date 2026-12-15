@@ -110,7 +110,7 @@ diff -ruN a/model_executor/layers/rotary_embedding/base.py b/model_executor/laye
  
  # --8<-- [start:rotary_embedding]
  @CustomOp.register("rotary_embedding")
-@@ -55,7 +67,18 @@
+@@ -55,7 +67,19 @@
                  rocm_aiter_ops.get_triton_rotary_embedding_op()
              )
  
@@ -121,6 +121,7 @@ diff -ruN a/model_executor/layers/rotary_embedding/base.py b/model_executor/laye
 +        self.on_demand = False
 +        if init_cache and _ON_DEMAND and type(self) in _on_demand_types():
 +            self.on_demand = True
++            self.on_demand_dtype = dtype
 +            self.register_buffer("cos_sin_cache", None, persistent=False)
 +            self.cos_sin_cache_bf16 = None
 +            self.register_buffer(
@@ -130,7 +131,7 @@ diff -ruN a/model_executor/layers/rotary_embedding/base.py b/model_executor/laye
              cache = self._compute_cos_sin_cache()
              if not self.use_flashinfer:
                  cache = cache.to(dtype)
-@@ -130,6 +153,11 @@
+@@ -130,8 +154,18 @@
          self.cos_sin_cache = cos_sin_cache
          return cos_sin_cache
  
@@ -140,9 +141,17 @@ diff -ruN a/model_executor/layers/rotary_embedding/base.py b/model_executor/laye
 +        return torch.cat((freqs.cos(), freqs.sin()), dim=-1).to(dtype)
 +
      def get_cos_sin(self, seqlen: int) -> tuple[torch.Tensor, torch.Tensor]:
-         cos_sin = self.cos_sin_cache[:seqlen]
+-        cos_sin = self.cos_sin_cache[:seqlen]
++        if self.on_demand:
++            # agx-ai patch: the first rows of the table (e.g. Qwen3-VL's vision tower)
++            positions = torch.arange(seqlen, device=self.inv_freq_on_demand.device)
++            cos_sin = self._cos_sin_rows(positions, self.on_demand_dtype)
++        else:
++            cos_sin = self.cos_sin_cache[:seqlen]
          cos, sin = cos_sin.chunk(2, dim=-1)
-@@ -207,7 +235,11 @@
+         return cos, sin
+ 
+@@ -207,7 +241,11 @@
          key: torch.Tensor | None = None,
      ) -> tuple[torch.Tensor, torch.Tensor | None]:
          """A PyTorch-native implementation of forward()."""
@@ -155,7 +164,7 @@ diff -ruN a/model_executor/layers/rotary_embedding/base.py b/model_executor/laye
          return self.forward_static(
              positions,
              query,
-@@ -237,7 +269,11 @@
+@@ -237,7 +275,11 @@
  
          from vllm import _custom_ops as ops
  

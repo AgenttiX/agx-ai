@@ -1,23 +1,33 @@
 # Embedding models on the Radeon VII with vLLM
 
-Serves text embeddings on the Radeon VII of agx-z2e on port 9934, next to Qwen4-35B-A3B of agx-z2e's default
-[`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md) (its vision service on the Radeon VII:
-Qwen3-Embedding-4B int8 next to it peaked at 10.4 GiB of the Radeon VII together, 2026-12-15; EmbeddingGemma 2 is not
-tested there but smaller), or of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) in its 262k-rvii configuration
-(`QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml`), whose expert worker and vision service use the rest of the Radeon
-VII. The image is `ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33` (= `latest`) of [`../vllm-radeon-vii`](../vllm-radeon-vii)
-(vLLM v0.33.0 for gfx906, [`../vllm-gfx906`](../vllm-gfx906)). Not next to `../vllm-radeon-vii`, `../llama-cpp-radeon-vii`
-or the 1M configurations of Qwen4 (`../vllm-rtx3090-qwen4`'s and `rvii-1m` of `../vllm-rtx3090-hyperqwen-qwen4`), which take the whole GPU. The CPU servers
-[`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
-[`../vllm-zen2-qwen3-embedding`](../vllm-zen2-qwen3-embedding) serve the same models on port 9933.
+Serves embeddings on the Radeon VII of agx-z2e on port 9934, and optionally a reranker on port 9935 (profile
+`rerank`), next to Qwen4-35B-A3B of agx-z2e's default
+[`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md), whose vision service uses 1.7-4.7 GiB of
+the Radeon VII, or of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) in its 262k-rvii configuration
+(`QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml`), whose expert worker and vision service use more of it (only
+EmbeddingGemma 2 and Qwen3-Embedding-4B were tested there). `EMBEDDING_CONFIG` and `RERANKER_CONFIG` select the YAML
+files. The image is `ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33` (= `latest`) of [`../vllm-radeon-vii`](../vllm-radeon-vii)
+(vLLM v0.33.0 for gfx906, [`../vllm-gfx906`](../vllm-gfx906)); the Qwen3-VL models need its build with the RoPE fix of
+2026-12-15. Not next to `../vllm-radeon-vii`, `../llama-cpp-radeon-vii` or the 1M configurations of Qwen4
+(`../vllm-rtx3090-qwen4`'s and `rvii-1m` of `../vllm-rtx3090-hyperqwen-qwen4`), which take the whole GPU. The CPU
+servers [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
+[`../vllm-zen2-qwen3-embedding`](../vllm-zen2-qwen3-embedding) serve EmbeddingGemma 2 and Qwen3-Embedding on port 9933.
 
 | Configuration | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | Single text | Notes |
 |---|---|---|---|---|---|---|---|---|
-| [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) (default) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.9 GiB peak | 3.3 GiB | **28585 t/s** (13421 t/s before the kernels of 2026-12-14) | | 0.04 s (500 tokens) | 6-7 times the CPU server (4260-4700 t/s); attention with GEMMs and tuned rocBLAS solutions ([Kernels](#kernels-2026-12-14)); Radeon VII peak 2888 MiB on the retrieval corpus (2707 before), next to Qwen4's images not measured again |
-| [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2316-2330 t/s** (2191-2199 t/s with Triton's attention tiles, 2000-2047 t/s before them) | | 0.33 s | fits next to Qwen4's images (2026-12-13); 11-14 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit; the attention in a HIP kernel ([Kernels](#kernels-2026-12-14)) |
+| [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) (default) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.9 GiB peak | 3.3 GiB | **28585 t/s** (13421 t/s before the kernels of 2026-12-14) | | 0.04 s (500 tokens) | retrieval R@1 0.476 ([test](#more-models-next-to-hyperqwens-qwen4-2026-12-15)); 6-7 times the CPU server (4260-4700 t/s); attention with GEMMs and tuned rocBLAS solutions ([Kernels](#kernels-2026-12-14)) |
+| [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2316-2330 t/s** (2191-2199 t/s with Triton's attention tiles, 2000-2047 t/s before them) | | 0.33 s | R@1 0.595; fits next to Qwen4's images (peak 10.4 GiB); 11-14 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit; the attention in a HIP kernel ([Kernels](#kernels-2026-12-14)) |
+| [`config-qwen3-embedding-8b.yaml`](config-qwen3-embedding-8b.yaml) | Qwen3-Embedding-8B, int8 weights in groups of 32 | 8192 | ~10.6 GiB | | 1046 t/s | | 0.67 s | R@1 0.602, within the noise of the 4B at half its speed; fits next to Qwen4's images and videos (peak 14.5 GiB) |
+| [`config-qwen3-vl-embedding-2b.yaml`](config-qwen3-vl-embedding-2b.yaml) | Qwen3-VL-Embedding-2B FP16: text, images and videos | 8192 | ~6.8 GiB | | 3789 t/s | | 0.17 s, an image 1.5-1.8 s | R@1 0.549 with `"add_special_tokens": true` ([why](#more-models-next-to-hyperqwens-qwen4-2026-12-15)); fits next to Qwen4's images and videos (peak 10.8 GiB) |
+| [`config-qwen3-vl-embedding-2b-rerank.yaml`](config-qwen3-vl-embedding-2b-rerank.yaml) + reranker [`config-qwen3-vl-reranker-2b.yaml`](config-qwen3-vl-reranker-2b.yaml) | Qwen3-VL-Embedding-2B (no videos) + Qwen3-VL-Reranker-2B FP16 | 4096 each | ~11.4 GiB together | | 3789 t/s | | 4.3 s per question to rerank 20 chunks | **R@1 0.777** with the top 20 reranked; text and images; fits next to Qwen4's images and videos (peak 15.2 GiB); the reranker needs [`qwen3-vl-reranker.jinja`](qwen3-vl-reranker.jinja) |
+| [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) + reranker [`config-qwen3-reranker-4b.yaml`](config-qwen3-reranker-4b.yaml) | EmbeddingGemma 2 + Qwen3-Reranker-4B int8 | 8192 / 4096 | ~8.0 GiB together | | 28585 t/s | | 8.7 s per question to rerank 20 chunks | R@1 0.763 with the top 20 reranked; text only; fits (peak 12.1 GiB). Next to Qwen3-Embedding-4B instead, the embedding server ran out of memory |
+| [`config-qwen3-vl-embedding-8b.yaml`](config-qwen3-vl-embedding-8b.yaml) | Qwen3-VL-Embedding-8B, int8 weights in groups of 32: text and images | 4096 | ~11.8 GiB | | 1045 t/s | | 0.67 s, an image 3-4 s | R@1 0.584; barely fits next to Qwen4's images and videos (peak 15.6 GiB of 16.0) |
 
-Both give the embeddings of the FP32 CPU servers: cosine similarity 0.999999-1.000000 (EmbeddingGemma 2), and
-0.99965-0.99984 for the int8 Qwen3-Embedding-4B (FP16: 0.999997-0.999999) for 10 texts of 5 to ~3000 tokens in several languages and code
+The VRAM is that of the Radeon VII minus Qwen4's idle vision service (1.7 GiB); "peak" is the whole Radeon VII while
+Qwen4 encoded new images and a video during the load (see the fit test). The embeddings match FP32 CPU servers: cosine
+similarity 0.999999-1.000000 for EmbeddingGemma 2, 0.99965-0.99984 for the int8 Qwen3-Embedding-4B (FP16:
+0.999997-0.999999), 0.99967-0.99984 for the int8 Qwen3-Embedding-8B and 0.99954-0.99984 for the int8
+Qwen3-VL-Embedding-8B, for 10 texts of 5 to ~3000 tokens in several languages and code
 ([`../agx_ai/benchmark/embedding_compare.py`](../agx_ai/benchmark/embedding_compare.py)). On the GPU, EmbeddingGemma 2's
 bidirectional attention is right in v0.33.0 (on the CPU, v0.32.0 and v0.33.0 made it causal).
 
@@ -118,6 +128,114 @@ checkpoints' configuration as it is; FP16 with `gpu-memory-utilization: 0.95`). 
   depend on the LLM that writes them.
 
 Not tried: an int4 or GPTQ-calibrated checkpoint of Qwen3-Embedding-4B (int8 already matches FP16), FP32 for EmbeddingGemma 2 (FP16 already matches the FP32 CPU server), and a video in Qwen4 next to the embedding server.
+
+## More models next to HyperQwen's Qwen4 (2026-12-15)
+
+Qwen4-35B-A3B of [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md) (agx-z2e's default)
+uses the Radeon VII only for its vision service: 1.7 GiB when idle, up to 4.7 GiB while it encodes an image or a video.
+That leaves ~11 GiB for embedding models and rerankers.
+
+**The retrieval test.** [`../agx_ai/benchmark/embedding_retrieval_eval.py`](../agx_ai/benchmark/embedding_retrieval_eval.py)
+on a corpus of this repository at commit f1d48ef and ten packages of the Python 3.14 standard library
+([`embedding_corpus.py`](../agx_ai/benchmark/embedding_corpus.py): 1825 chunks of 224 files). Qwen4 wrote one
+question for each of 1200 random chunks; 898 questions remained after the cleaning, about 3 times as many as on
+2026-12-14, so these numbers are not comparable with the ones above. Every model used the prompt of its model card
+(see [`../agx_ai/benchmark/README.md`](../agx_ai/benchmark/README.md)). The rerankers reordered the top 20 chunks of an
+embedding run. With 898 questions, R@1 of a single run has a standard error of ~1.6 points; `compare` gives the paired
+differences with bootstrap intervals. The servers ran one at a time, next to Qwen4. The results are in
+[`../benchmark/results/agx-z2e-kubuntu-embedding.jsonl`](../benchmark/results/agx-z2e-kubuntu-embedding.jsonl).
+
+| Model | Prompt | R@1 | R@5 | R@10 | MRR | Time for the 1825 chunks (or the reranking) |
+|---|---|---|---|---|---|---|
+| EmbeddingGemma 2 FP16 | none | 0.389 | 0.677 | 0.752 | 0.512 | 138 s |
+| EmbeddingGemma 2 FP16 | card (`task: search result \| query: `, `title: none \| text: `) | 0.476 | 0.763 | 0.832 | 0.603 | 141 s |
+| Qwen3-VL-Embedding-2B FP16 | none, plain text without the chat template | 0.465 | 0.728 | 0.803 | 0.584 | 344 s |
+| Qwen3-VL-Embedding-2B FP16 | card: chat template with the instructions, `add_special_tokens` | 0.549 | 0.802 | 0.856 | 0.664 | 381 s |
+| Qwen3-Embedding-4B int8 | none | 0.533 | 0.771 | 0.827 | 0.639 | 661 s |
+| Qwen3-Embedding-4B int8 | card (`Instruct: Given a web search query, ...\nQuery:`) | 0.595 | 0.816 | 0.859 | 0.692 | 653 s |
+| Qwen3-Embedding-8B int8 | card | 0.602 | 0.837 | 0.876 | 0.701 | 1229 s |
+| Qwen3-VL-Embedding-8B int8 | card, as the 2B | 0.584 | 0.841 | 0.885 | 0.693 | 1438 s |
+| EmbeddingGemma 2 + Qwen3-Reranker-4B int8 | card | 0.763 | 0.876 | 0.878 | 0.815 | 7785 s (8.7 s per question) |
+| Qwen3-Embedding-4B + Qwen3-Reranker-4B int8 | card | **0.765** | **0.886** | 0.890 | **0.821** | 8256 s (9.2 s per question) |
+| Qwen3-Embedding-4B + Qwen3-VL-Reranker-2B FP16 | card | **0.781** | 0.885 | 0.890 | **0.829** | 4023 s (4.5 s per question) |
+| **Qwen3-VL-Embedding-2B + Qwen3-VL-Reranker-2B FP16** | card | 0.777 | 0.884 | 0.889 | 0.827 | 3847 s (4.3 s per question) |
+
+- **The prompts matter more than the model.** The card's prompts raised R@1 by 0.06-0.09 for every model.
+  - A paraphrase of Qwen3-Embedding's instruction ("Given a question, retrieve passages that answer the question")
+    lowered R@1 of the 4B to 0.316.
+  - Qwen3-VL-Embedding through the `messages` of `/v1/embeddings` needs `"add_special_tokens": true`: the tokenizer
+    appends the `<|endoftext|>` that the card's implementation pools, but vLLM leaves it out of conversations. Without it,
+    R@1 was 0.352 (2B) and 0.391 (8B), below plain text. The requests then give the card's input exactly (cosine
+    similarity 1.000000 with the template sent as plain text).
+- **Larger embedding models gain little.** Qwen3-Embedding-8B vs 4B: R@1 +0.008 (-0.017 to +0.032), R@10 +0.018
+  (+0.002 to +0.033), at twice the time. Qwen3-Embedding-4B vs EmbeddingGemma 2: R@1 +0.119 (+0.085 to +0.154).
+  Qwen3-VL-Embedding-8B retrieves text like Qwen3-Embedding-8B and also embeds images.
+- **The reranker gains most.** Qwen3-Reranker-4B raised R@1 by 0.170 (+0.144 to +0.198) after Qwen3-Embedding-4B and
+  by 0.287 after EmbeddingGemma 2; Qwen3-VL-Reranker-2B by 0.186 (+0.155 to +0.217) after Qwen3-Embedding-4B and by
+  0.228 after Qwen3-VL-Embedding-2B. The VL reranker was as good as the 4B text reranker (R@1 +0.016, -0.008 to
+  +0.039) at half the time. After a reranker the embedders were equal (EmbeddingGemma 2 vs Qwen3-Embedding-4B: R@1 +0.002, -0.019 to +0.023;
+  Qwen3-VL-Embedding-2B vs Qwen3-Embedding-4B: -0.003, -0.018 to +0.010):
+  what remains is whether the chunk is in the top 20 at all (88 % for EmbeddingGemma 2, 89 % for the 4B, 90 % for the 8B).
+  The price is the time: 4.3-9 s per question for 20 chunks of ~600 tokens.
+- **The int8 checkpoints** of Qwen3-Embedding-8B, Qwen3-VL-Embedding-8B and Qwen3-Reranker-4B were made as
+  Qwen3-Embedding-4B's (the command above, with their snapshots and `/models/<name>-W8A16-g32`; the vision tower and
+  the token embedding stay FP16), and the files other than the weights (tokenizer, templates, pooling configs) copied
+  from the snapshots.
+- **Checks of the quantized checkpoints** against FP32 CPU servers (`embedding_compare.py`, 10 texts of 5 to ~3000
+  tokens): Qwen3-Embedding-8B int8 0.99967-0.99984 (mean 0.99980), Qwen3-VL-Embedding-8B int8 0.99954-0.99984 (mean
+  0.99974). The rerankers' scores were compared with `/classify` of the reference prompt (see below).
+
+**The rerankers' templates.** vLLM v0.33 builds a wrong prompt for both rerankers unless told otherwise:
+- Qwen3-Reranker-4B: the generic chat template of `tokenizer_config.json` wins over the checkpoint's
+  `chat_template.jinja`, and an irrelevant document scored 0.86 instead of 0.00. The config sets `chat-template`.
+- Qwen3-VL-Reranker-2B: `/rerank` and `/score` render the template without `add_generation_prompt`, so the
+  checkpoint's `additional_chat_templates/reranker.jinja` leaves out `<|im_start|>assistant\n`. The scores were
+  0.987 / 0.209 / 0.429 instead of the reference's 0.855 / 0.133 / 0.351. [`qwen3-vl-reranker.jinja`](qwen3-vl-reranker.jinja)
+  always appends it (then 0.856 / 0.133 / 0.351).
+
+**Speed** (`bench_http.py --tests embedding --embed-texts 64 --embed-tokens 500`, Qwen4 idle):
+
+| Model | 500-token texts | Single text |
+|---|---|---|
+| Qwen3-VL-Embedding-2B FP16 | 3789 t/s | 0.17 s |
+| Qwen3-Embedding-8B int8 | 1046 t/s | 0.67 s |
+| Qwen3-VL-Embedding-8B int8 | 1045 t/s | 0.67 s |
+| Qwen3-Reranker-4B int8 (reranking) | ~1500-1900 t/s of prompts | 9 s per question (20 chunks) |
+| Qwen3-VL-Reranker-2B FP16 (reranking) | ~3500 t/s of prompts | 4.3-4.5 s per question (20 chunks) |
+
+An image (1600x1200 pixels) took 1.5-1.8 s with Qwen3-VL-Embedding-2B, 3-4 s with the 8B.
+
+**Fit next to Qwen4's images and videos.** Each server was loaded with 500-token texts (and with new random images to
+the VL embedding models, and 40 questions of reranking to the rerankers) while Qwen4 encoded 4 new random images and a
+10-s video. A fallback is Qwen4's "Radeon VII vision service failed" (it then encodes on the CPU).
+
+| Servers on the Radeon VII | Radeon VII, Qwen4 idle | Peak | Qwen4's fallbacks to the CPU |
+|---|---|---|---|
+| Qwen3-Embedding-4B int8 (2026-12-15, before) | 7.8 GiB | 10.4 GiB | 0 |
+| Qwen3-Embedding-8B int8 | 12.3 GiB | 14.5 GiB | 0 |
+| Qwen3-VL-Embedding-8B int8, 8192 tokens, videos, 1.16 GiB KV cache | 15.1 GiB | 15.9 GiB | 5 of 5 |
+| **Qwen3-VL-Embedding-8B int8, 4096 tokens, no videos (the config)** | 13.5 GiB | 15.6 GiB | 0 (one image of the embedding server took 34 s) |
+| Qwen3-VL-Embedding-2B FP16 alone (the config, 8192 tokens, videos) | 8.5-8.8 GiB | 10.8 GiB | 0 |
+| Qwen3-VL-Embedding-2B (the config) + Qwen3-VL-Reranker-2B | 14.5 GiB | 15.7 GiB | 4 of 5 |
+| **Qwen3-VL-Embedding-2B, 4096 tokens, no videos ([`config-qwen3-vl-embedding-2b-rerank.yaml`](config-qwen3-vl-embedding-2b-rerank.yaml)) + Qwen3-VL-Reranker-2B** | 13.1 GiB | 15.2 GiB | 0 |
+| Qwen3-Embedding-4B int8 + Qwen3-Reranker-4B int8 | ~14 GiB | | the embedding server ran out of memory under load (HTTP 500, EngineDeadError) |
+| **EmbeddingGemma 2 (the config) + Qwen3-Reranker-4B int8** | 9.7 GiB | 12.1 GiB | 0 |
+
+**Qwen4's speed while the Radeon VII is busy** (Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B embedding texts and
+images and reranking without pause; `bench_http.py --tests chat depth --depth 32000 --long-requests 1`, alternating):
+
+| Radeon VII servers | Chat | Generation at 32k | Prompt of 32k |
+|---|---|---|---|
+| idle | 304.3 / 301.3 t/s | 391.4 / 390.3 t/s | 7058 / 7026 t/s |
+| busy (junction 80 °C instead of 43 °C) | 292.6 / 297.3 t/s | 389.1 / 389.8 t/s | 7013 / 7018 t/s |
+
+The text speeds are the same within the noise (chat -1 to -4 %, the 32k request -0.3 %), as the default runs only
+Qwen4's vision tower on the Radeon VII.
+
+**The RoPE fix.** The image's `VLLM_ROPE_ON_DEMAND` (on by default, [`../vllm-radeon-vii/kernels.patch`](../vllm-radeon-vii/kernels.patch))
+computes the cos/sin values of the current positions instead of keeping a table, but Qwen3-VL's vision tower reads the
+table through `get_cos_sin`, which then crashed at startup (`'NoneType' object is not subscriptable`). `get_cos_sin`
+now computes its rows too; the image embeddings are the same as with the table (cosine similarity 1.000000 for 4 images).
 
 ## Kernels (2026-12-14)
 
@@ -280,12 +398,31 @@ and none of its 204 solutions was more than 3 % faster.
 ## Commands
 
 ```sh
-# Qwen4 in its 262k-rvii configuration, then the embedding server
-(cd ../vllm-rtx3090-qwen4 && QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml docker compose up -d)
+# Qwen4 (agx-z2e's default), then the embedding server (EmbeddingGemma 2)
+(cd ../vllm-rtx3090-hyperqwen-qwen4 && docker compose up -d)
 docker compose up -d
+# Or Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B (port 9935); start the embedding server first
+EMBEDDING_CONFIG=config-qwen3-vl-embedding-2b-rerank.yaml docker compose up -d vllm
+RERANKER_CONFIG=config-qwen3-vl-reranker-2b.yaml docker compose --profile rerank up -d reranker
+# An embedding of Qwen3-VL-Embedding (the instruction as the system message, the tokenizer's <|endoftext|> at the end)
+curl -s http://localhost:9934/v1/embeddings -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" \
+    -d '{"model": "Qwen/Qwen3-VL-Embedding-2B", "add_generation_prompt": true, "add_special_tokens": true,
+         "messages": [{"role": "system", "content": [{"type": "text", "text": "Retrieve text relevant to the user'"'"'s query."}]},
+                      {"role": "user", "content": [{"type": "text", "text": "How do I start the embedding server?"}]}]}'
+# Reranking
+curl -s http://localhost:9935/rerank -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" \
+    -d '{"model": "Qwen/Qwen3-VL-Reranker-2B", "query": "What is the capital of Finland?",
+         "documents": ["Helsinki is the capital of Finland.", "Finland has many lakes."]}'
 # Correctness against the CPU server (saved with --save from ../vllm-zen2-embeddinggemma2 on port 9933)
 uv run -m agx_ai.benchmark.embedding_compare --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env \
     --reference ref-embeddinggemma2.json
+# Retrieval test (see ../agx_ai/benchmark/README.md): embedding, reranking, paired comparison
+uv run -m agx_ai.benchmark.embedding_retrieval_eval eval --chunks chunks.jsonl --questions questions.jsonl \
+    --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --chat --label "..." --candidates-out emb.json
+uv run -m agx_ai.benchmark.embedding_retrieval_eval rerank --chunks chunks.jsonl --questions questions.jsonl \
+    --candidates emb.json --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --rerank-k 20 \
+    --label "..." --candidates-out rerank.json
+uv run -m agx_ai.benchmark.embedding_retrieval_eval compare emb.json rerank.json
 # Speed
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --tests embedding \
     --embed-texts 64 --embed-tokens 500 --server-config vllm-radeon-vii-embedding/config-embeddinggemma2.yaml --label "..."

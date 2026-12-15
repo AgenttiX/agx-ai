@@ -931,6 +931,27 @@ What has given the largest gains, roughly in order:
   activations per token changed the embeddings far too much (cosine similarity down to 0.95: activation channels in the
   thousands); with a scale per group of 32 activations, R@1 of the retrieval test fell by 0.013. A prototype GEMM with
   `v_dot4` and group scales reached 22-23 TFLOPS-equivalent (its loop without tile reloads 30-32), so at most ~1.5x.
+- **Check the prompt that the server builds for embedding models and rerankers** (2026-12-15, `../vllm-radeon-vii-embedding`,
+  retrieval test of 898 questions): the wording and the special tokens moved R@1 by more than any model choice.
+  - Qwen3-Embedding: the query instruction of the model card (`config_sentence_transformers.json`) raised R@1 of the 4B
+    from 0.533 to 0.595; a paraphrase of it ("Given a question, retrieve passages that answer the question") lowered it to 0.316.
+  - Qwen3-VL-Embedding through the `messages` of `/v1/embeddings`: send `"add_special_tokens": true`. vLLM leaves the
+    special tokens out of conversations by default, but the tokenizer appends the `<|endoftext|>` that the model card's
+    implementation pools (R@1 of the 2B: 0.352 without it, 0.549 with it, 0.465 as plain text without the template).
+  - Qwen3-Reranker: v0.33 uses the generic template of `tokenizer_config.json` instead of the checkpoint's
+    `chat_template.jinja`; set `chat-template` to it (otherwise 0.86 instead of 0.00 for an irrelevant document).
+  - Qwen3-VL-Reranker: `/rerank` and `/score` render the template without `add_generation_prompt`, so its
+    `additional_chat_templates/reranker.jinja` scores the wrong token (0.987 instead of 0.857); use a copy that always
+    appends `<|im_start|>assistant\n`.
+  - The checks: `/tokenize` with `messages` (and `/detokenize`), and `/rerank` against `/classify` of the
+    hand-formatted reference prompt; for quantized checkpoints, `embedding_compare.py` against an FP32 CPU server.
+- **A reranker of the top 20 helps more than a larger embedding model** (same test): Qwen3-Reranker-4B in int8 raised
+  R@1 from 0.595 to 0.765 after Qwen3-Embedding-4B and from 0.476 to 0.763 after EmbeddingGemma 2 (the two pairs within
+  the noise), while Qwen3-Embedding-8B gained 0.008 over the 4B. The limit is whether the chunk is in the top 20
+  (88-90 %). On the Radeon VII it costs ~9 s per question (20 chunks of ~600 tokens, eager, int8 dequantized in PyTorch).
+- **Pooling models and CUDA graphs:** vLLM captures PIECEWISE graphs for pooling models too; for Qwen3-Embedding-4B
+  their capture took 1.57 GiB, and Qwen3-Reranker-4B ran out of memory during the capture next to other servers.
+  `enforce-eager: true` saves it on a shared GPU.
 
 ## Arm CPUs (frame)
 

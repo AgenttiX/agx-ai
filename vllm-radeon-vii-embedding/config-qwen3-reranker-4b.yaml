@@ -1,0 +1,28 @@
+# vllm serve --config for Qwen3-Reranker-4B in int8 on the Radeon VII (service "reranker" of docker-compose.yml, port
+# 9935), next to an embedding model of this directory and Qwen4-35B-A3B's vision service. See README.md.
+# The checkpoint: the BF16 weights of the projections rounded to int8 in groups of 32 like Qwen3-Embedding-4B's
+# (../agx_ai/vllm/quantize/qwen35_dense_w4a16.py --bits 8 --group-size 32), the token embedding (tied to the lm_head,
+# whose rows of "no" and "yes" give the score) unquantized.
+model: /models/Qwen3-Reranker-4B-W8A16-g32
+served-model-name: Qwen/Qwen3-Reranker-4B
+runner: pooling
+dtype: float16
+# The original checkpoint is a causal LM: vLLM turns the logits of "no" and "yes" of its last token into the score
+# (the model card).
+hf-overrides: {"architectures": ["Qwen3ForSequenceClassification"], "classifier_from_token": ["no", "yes"], "is_original_qwen3_reranker": true}
+# The reranker's prompt (instruction, <Query>, <Document>, an empty thinking block) from the checkpoint's
+# chat_template.jinja. Without it, vLLM v0.33 took the generic chat template of tokenizer_config.json: "What is the
+# capital of Finland?" gave 0.86 for "Llamas live in the Andes." instead of 0.0000 with the prompt of the model card.
+chat-template: /models/Qwen3-Reranker-4B-W8A16-g32/chat_template.jinja
+# A query and a document of up to ~4000 tokens (a chunk of 2500 characters is ~600-900 tokens)
+max-model-len: 4096
+max-num-seqs: 64
+max-num-batched-tokens: 4096
+kv-cache-memory-bytes: 650000000
+gpu-memory-utilization: 0.4
+# No CUDA graphs: their capture took ~1.6 GiB (as in the embedding configs) and ran out of memory next to
+# Qwen3-Embedding-4B and Qwen4's vision service; the reranker's batches are a query and documents of hundreds of
+# tokens each, beyond the sizes that graphs would cover.
+enforce-eager: true
+# As in the embedding configs: the fork's FA backend pads each batch to its longest sequence
+attention-backend: TRITON_ATTN

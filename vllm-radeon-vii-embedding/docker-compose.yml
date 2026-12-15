@@ -36,9 +36,47 @@ services:
       # Checkpoints built locally (the int8 Qwen3-Embedding-4B, see README.md)
       - /home/mika/.cache/vllm-models:/models:ro
       - vllm-cache:/root/.cache/vllm
-      # Select the model here. Qwen3-Embedding-4B (int8, built locally) is 6-7 times slower (README.md).
-      - ./config-embeddinggemma2.yaml:/etc/vllm/config.yaml:ro
-      # - ./config-qwen3-embedding-4b.yaml:/etc/vllm/config.yaml:ro
+      # The model: EMBEDDING_CONFIG=config-....yaml (README.md), EmbeddingGemma 2 by default.
+      - ./${EMBEDDING_CONFIG:-config-embeddinggemma2.yaml}:/etc/vllm/config.yaml:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15m
+
+  # A reranker on port 9935 (profile "rerank": docker compose --profile rerank up -d), RERANKER_CONFIG=config-....yaml
+  # (README.md). Start it after the embedding server: vLLM checks the free memory against gpu-memory-utilization
+  # at its start.
+  reranker:
+    image: ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33
+    container_name: vllm-radeon-vii-reranker
+    profiles: ["rerank"]
+    entrypoint: ["/bin/sh", "-c", "exec vllm-serve-warm --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    devices:
+      - /dev/dri:/dev/dri
+      - /dev/kfd:/dev/kfd
+    env_file:
+      - ../llama-cpp/llama-cpp.env
+    environment:
+      - HF_HUB_OFFLINE=1
+      - VLLM_GFX906_ROCBLAS_TUNE=1
+      - TRITON_CACHE_DIR=/root/.cache/vllm/triton
+      - TORCHINDUCTOR_CACHE_DIR=/root/.cache/vllm/inductor
+    group_add:
+      - video
+    ipc: host
+    ports:
+      - "9935:8000"
+    volumes:
+      - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
+      - /home/mika/.cache/vllm-models:/models:ro
+      # Its own compile cache: both servers would write the tuned rocBLAS solutions to the same file.
+      - reranker-cache:/root/.cache/vllm
+      - ./${RERANKER_CONFIG:-config-qwen3-reranker-4b.yaml}:/etc/vllm/config.yaml:ro
+      # Qwen3-VL-Reranker's template with the generation prompt (config-qwen3-vl-reranker-2b.yaml)
+      - ./qwen3-vl-reranker.jinja:/etc/vllm/qwen3-vl-reranker.jinja:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -49,3 +87,4 @@ services:
 
 volumes:
   vllm-cache:
+  reranker-cache:

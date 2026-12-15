@@ -176,11 +176,25 @@ class FakeServer:
                     key = "content" if kind == "llama" else "prompt"
                     self.send(200, {key: server.detokenize(payload["tokens"])})
                 elif path == "/v1/embeddings":
-                    texts = payload["input"] if isinstance(payload["input"], list) else [payload["input"]]
+                    if "messages" in payload:
+                        # A conversation: the text of the user's messages (the system message is the instruction)
+                        texts = [" ".join(c["text"] for m in payload["messages"] if m["role"] == "user"
+                                          for c in m["content"])]
+                    else:
+                        texts = payload["input"] if isinstance(payload["input"], list) else [payload["input"]]
                     self.send(200, {
                         "data": [{"index": i, "embedding": embed_text(t)} for i, t in enumerate(texts)],
                         "usage": {"prompt_tokens": sum(len(server.tokenize(t)) for t in texts)},
                     })
+                elif path == "/rerank":
+                    # The relevance is the number of words that the query and the document share.
+                    words = {w.strip(".,?!") for w in payload["query"].lower().split()}
+                    def score(doc: str) -> float:
+                        return float(len(words & {w.strip(".,?!") for w in doc.lower().split()}))
+
+                    self.send(200, {"results": [
+                        {"index": i, "relevance_score": score(d)} for i, d in enumerate(payload["documents"])
+                    ]})
                 elif path == "/completion" and kind == "llama":
                     n = len(server.tokenize(payload["prompt"]))
                     self.send(200, {"content": "".join(REPLY), "timings": server.timings(n, payload["n_predict"])})

@@ -188,6 +188,30 @@ uv run -m agx_ai.benchmark.embedding_retrieval_eval eval --chunks /tmp/chunks.js
     --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --label "..."
 ```
 
+Each model is best evaluated with the prompts of its model card, which the results record (`query_prefix`, `doc_prefix`, and with `--chat` `query_instruction` and `doc_instruction`):
+
+| Model | Options |
+|---|---|
+| Qwen3-Embedding | `--query-prefix $'Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:'` (the prompt of its `config_sentence_transformers.json`; with "Given a question, retrieve passages that answer the question", R@1 of Qwen3-Embedding-4B fell from 0.533 without a prompt to 0.316, with this one it rose to 0.595) |
+| EmbeddingGemma | `--query-prefix "task: search result \| query: " --doc-prefix "title: none \| text: "` |
+| Qwen3-VL-Embedding | `--chat` (each text as a conversation with an instruction as the system message, through the chat template of the server's model and with the tokenizer's special tokens, as the model card's implementation: vLLM leaves them out of conversations by default, and without the `<|endoftext|>` that the model pools, R@1 of Qwen3-VL-Embedding-2B was 0.352 instead of 0.549; `--query-instruction`, `--doc-instruction`) |
+
+Without them, the questions and chunks are embedded as they are, as PaperQA2 does.
+
+**Rerankers.** `--candidates-out` stores the rank of each source chunk and the top 100 chunks of a run; `rerank`
+sends the top `--rerank-k` (default 20) of each question to a reranker server (vLLM's `/rerank`, e.g. Qwen3-Reranker
+with the chat template of its model card) and reports the recall of the reordered list and the time. `compare` gives
+the paired differences of two runs with bootstrap intervals: with ~1000 questions, R@k of a single run has a standard
+error of ~1.5 points, but two models on the same questions differ by less noise than that.
+
+```sh
+uv run -m agx_ai.benchmark.embedding_retrieval_eval eval ... --candidates-out /tmp/emb.json
+uv run -m agx_ai.benchmark.embedding_retrieval_eval rerank --chunks /tmp/chunks.jsonl --questions /tmp/questions.jsonl \
+    --candidates /tmp/emb.json --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --rerank-k 20 \
+    --label "..." --candidates-out /tmp/rerank.json
+uv run -m agx_ai.benchmark.embedding_retrieval_eval compare /tmp/emb.json /tmp/rerank.json
+```
+
 ## `llama_cpp/bench_container.py`: llama.cpp's own `llama bench` in the running container
 
 The server image ships `llama bench` (formerly `llama-bench`), which loads the model itself with the flags you give
