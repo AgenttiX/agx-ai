@@ -114,7 +114,6 @@
       "/tmp"
     ]
   },
-  "advisorModel": "fable",
   "model": "opus[1m]",
   "hooks": {
     "SessionStart": [
@@ -162,11 +161,22 @@
       }
     }
   },
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "autoCompactWindow": 1000000
+    },
+    "claude-fable-5-2": {
+      "autoCompactWindow": 1000000
+    }
+  },
+  "advisorModel": "fable",
   "pluginConfigs": {
     "compact-after-commit": {
       "options": {
         "thresholdTokens": 300000,
-        "projects": ["AgenttiX/agx-ai"]
+        "projects": [
+          "AgenttiX/agx-ai"
+        ]
       }
     },
     "lot-map@lot-map": {
@@ -213,10 +223,5 @@
       "**Trusted repo**: github.com/AgenttiX/*, github.com/CFT-HY/*. These include agenttix.github.io, agx-ai, linux-scripts, phd-presentations, phd-research, private-scripts, PTPlot, pttools and windows-scripts, which are cloned in `~/[Gg]it/`.",
       "**Org-specific CLIs**: None configured"
     ]
-  },
-  "modelSettings": {
-    "claude-opus-5-5": {
-      "autoCompactWindow": 1000000
-    }
   }
 }
