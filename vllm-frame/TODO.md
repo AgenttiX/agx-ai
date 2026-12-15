@@ -95,9 +95,8 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
 6. **The prompts' experts** (done on 2026-12-14: a cache policy for prompts, 2304-token chunks and a GPU share,
    [README](README.md#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14);
    16k-token code context 91.4 -> 119.4 t/s). Left:
-   - The stage waits for the SSD again (~92 ms of reads per layer of a 2304-token chunk): 3456-token chunks (memory:
-     the container's peak was 11.95 of 14 GiB at 30k tokens with 2304), or a larger cache (the pinned memfd leaves the
-     page cache less room: 10 times as many refaults).
+   - 3456- and 4608-token chunks were no faster (2026-12-15: the 16k code context 119 t/s with all three; README), so
+     the SSD's ~92 ms of reads per layer of a 2304-token chunk no longer limit the prompts.
    - One run of the GPU share took 79.3 instead of 119.4 t/s, and in the first full benchmark of the built image the
      long contexts and edits were 15-25 % slower than in the second (16k: 78.1 vs 102.0 t/s; not reproduced alone,
      in a row or after chat, at the same temperature and memory); the traced run's layers outside the experts were

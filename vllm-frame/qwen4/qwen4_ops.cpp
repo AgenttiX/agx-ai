@@ -1118,6 +1118,11 @@ at::Tensor moe_experts_cached(const at::Tensor& x, const at::Tensor& ids, const 
     auto add = [&](int64_t i, const uint8_t* p) {
       const double r = double(rows[size_t(i)].size()), rg = double((rows[size_t(i)].size() + 31) / 32 * 32);
       if (vk && (gpu_load + rg) / gpu_expert_ratio() <= cpu_load + r) {
+        // A batch stays within kGpuBatch experts and kGpuRows rows (frame_vk's buffers: rows x max(H, 2I) floats
+        // within maxStorageBufferRange, 128 MiB), also when many experts are ready at once (the loop below checks only
+        // after it has added all ready ones: 3456-token chunks failed the warm-up)
+        if (!gbatch.empty() && (gbatch.size() >= kGpuBatch || int64_t(grows.size() + rows[size_t(i)].size()) > kGpuRows))
+          submit_gpu();
         gpu_load += rg;
         gbatch.push_back(i);
         gptrs.push_back(int64_t(reinterpret_cast<uintptr_t>(p)));

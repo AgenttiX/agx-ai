@@ -2862,3 +2862,18 @@ per token are slightly high):
 The GPU's experts cost ~0.4 W on its rail and save ~0.55 W on the CPUs' (the CPUs stay at the same clocks, so they
 wait more), so the device draws the same and the 13-18 % shorter prompts are **11-14 % less energy per token**. The
 GPU stays at 62-64 °C, the CPUs at 89-90 °C.
+
+**Not kept: larger chunks** (2026-12-15, the GPU share, test servers with the library mounted, fresh and below 60 °C,
+alternating). The first try failed at the warm-up: `moe_submit` checked a batch's size only after adding every expert
+that was ready, so one batch could take more rows than a buffer holds (128 MiB: 16384 rows of 2048 floats; a layer of a
+2304-token chunk has 18432). Fixed: a batch is submitted before an expert would make it too large;
+[test_moe_gpu.py](qwen4/test_moe_gpu.py) now has a 2304-token case, which the old library fails. Then:
+
+| Chunk | 16k-token code context | 30k-token context (one request) | Container's peak at 30k | Lowest `MemAvailable` at 30k |
+|---|---|---|---|---|
+| 2304 (kept) | 119.5, 118.3 t/s | 114.5 t/s | 11.3 GB | 2.0 GiB |
+| 3456 | 119.6, 118.5 t/s | 116.3 t/s | 12.0 GB | 1.8 GiB |
+| 4608 | 114.3, 119.1 t/s | 111.8 t/s | 12.1 GB | 1.7 GiB |
+
+With the GPU taking half of the experts, the SSD no longer limits the prompts, so fewer reads per token gain nothing,
+while larger chunks take more memory and cause 20-45 % more file refaults.

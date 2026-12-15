@@ -3,7 +3,8 @@ r"""Check the GPU share of the prompts' experts (FRAME_QWEN4_GPU_EXPERTS, frame_
 The same random experts as test_moe_prompt.py, computed by moe_experts_cached on the CPU alone, with all experts on the
 GPU (a ratio of 1e6) and shared (3). The GPU quantizes the activations in its own way (per row, uint8 with a zero
 point, as frame_vk's linear layers), so the outputs differ by rounding: their relative RMS difference is printed and
-must stay below 2 %.
+must stay below 2 %. With 2304 tokens (a prompt chunk), all experts are ready at once: a GPU batch of all of them
+would exceed the 128 MiB of a buffer (frame_vk's "moe_submit: too many rows", fixed on 2026-12-15).
 
 Run it in the image with the GPU and /dev/udmabuf, in a directory on a disk (O_DIRECT):
 podman run --rm --device /dev/dri --device /dev/udmabuf --group-add keep-groups -v .:/w -w /w \
@@ -23,6 +24,9 @@ import torch  # pyrefly: ignore[missing-import]
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_moe_prompt import INTER, E, H, K, block_stride, write_experts
+
+# Tokens per call
+TOKENS = (13, 678, 1152, 2304)
 
 
 def fix_row_sums(path: Path, eb: int, gu: int) -> None:
@@ -85,7 +89,7 @@ def exact(path: Path, eb: int, gu: int, x: torch.Tensor, ids: torch.Tensor, w: t
 
 
 def run(lib: str, vk: str, path: Path, out: Path) -> None:
-    """The outputs for 13, 678 and 1152 tokens, saved to `out`."""
+    """The outputs for TOKENS, saved to `out`."""
     torch.ops.load_library(lib)
     gu = (2 * INTER // 8) * block_stride(H)
     eb = gu + (H // 8) * block_stride(INTER)
@@ -97,7 +101,7 @@ def run(lib: str, vk: str, path: Path, out: Path) -> None:
     torch.ops.frame_qwen4.expert_cache_add_layer(0, str(path), eb, E)
     g = torch.Generator().manual_seed(1)
     outs = []
-    for t in (13, 678, 1152):
+    for t in TOKENS:
         x = torch.randn(t, H, generator=g)
         ids = torch.stack([torch.randperm(E, generator=g)[:K] for _ in range(t)])
         w = torch.rand(t, K, generator=g)
@@ -133,10 +137,10 @@ def main() -> None:
             res[v] = torch.load(out)
         cpu, ref = res["0"][0::2], res["0"][1::2]
         res["0"] = cpu
-        for t, a, r in zip((13, 678, 1152), cpu, ref, strict=True):
+        for t, a, r in zip(TOKENS, cpu, ref, strict=True):
             print(f"CPU, {t} tokens: relative RMS error against float32 {((a - r).norm() / r.norm()).item():.2e}")
         for v in ("1e6", "3"):
-            for a, b, r, t in zip(res[v], cpu, ref, (13, 678, 1152), strict=True):
+            for a, b, r, t in zip(res[v], cpu, ref, TOKENS, strict=True):
                 rel = ((a - b).norm() / b.norm()).item()
                 err = ((a - r).norm() / r.norm()).item()
                 print(f"GPU {v}, {t} tokens: relative RMS difference to the CPU {rel:.2e}, "

@@ -30,7 +30,7 @@ def reference(x: torch.Tensor, nw: torch.Tensor, dw: torch.Tensor, uw: torch.Ten
 
 
 def main() -> None:
-    """1152 rows (a prompt chunk) and 13 rows, random int8 weights."""
+    """2304 and 1152 rows (prompt chunks), 1151 and 13 rows, random int8 weights."""
     torch.ops.load_library(sys.argv[1])
     g = torch.Generator().manual_seed(0)
     nw = (torch.randn(HC * H, generator=g) * 0.1).bfloat16()
@@ -41,11 +41,13 @@ def main() -> None:
     inj = torch.randn(HC, HC * H, generator=g) * 0.01
     dw = (dq.float().view(R, -1, 32) * ds.unsqueeze(-1)).view(R, -1).bfloat16()
     uw = (uq.float().view(HC * H, -1, 32) * us.unsqueeze(-1)).view(HC * H, R).bfloat16()
-    for t in (1152, 1151, 13):
+    for t in (2304, 1152, 1151, 13):
         x = torch.randn(t, HC * H, generator=g).bfloat16()
-        t0 = time.perf_counter()
-        mixed, inject = torch.ops.frame_qwen4.hc_mix(x, nw, dq, ds, uq, us, inj, HC, EPS)
-        ms = (time.perf_counter() - t0) * 1e3
+        ms = float("inf")
+        for _ in range(5):  # the best of 5 calls
+            t0 = time.perf_counter()
+            mixed, inject = torch.ops.frame_qwen4.hc_mix(x, nw, dq, ds, uq, us, inj, HC, EPS)
+            ms = min(ms, (time.perf_counter() - t0) * 1e3)
         ref_m, ref_i = reference(x, nw, dw, uw, inj)
         err_m = ((mixed.float() - ref_m.float()).norm() / ref_m.float().norm()).item()
         err_i = ((inject - ref_i).norm() / ref_i.norm()).item()
