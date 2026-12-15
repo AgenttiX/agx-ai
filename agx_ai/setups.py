@@ -86,8 +86,8 @@ class Setup:
 #: The configurations of the RTX 3090 and the Radeon VII of agx-z2e (also those on other ports): the expert workers
 #: of Qwen4 and Flash-Next need the whole Radeon VII.
 _Z2E_GPU_DIRS: tuple[str, ...] = (
-    "llama-cpp-rtx3090", "vllm-rtx3090", "vllm-rtx3090-hyperqwen", "vllm-rtx3090-flash-next", "vllm-rtx3090-qwen4",
-    "llama-cpp-radeon-vii", "vllm-radeon-vii",
+    "llama-cpp-rtx3090", "vllm-rtx3090", "vllm-rtx3090-hyperqwen", "vllm-rtx3090-hyperqwen-qwen4",
+    "vllm-rtx3090-flash-next", "vllm-rtx3090-qwen4", "llama-cpp-radeon-vii", "vllm-radeon-vii",
 )
 
 #: The configurations of the two RTX A4000 of the big machine (also those on other ports)
@@ -96,6 +96,10 @@ _A4000_GPU_DIRS: tuple[str, ...] = ("llama-cpp-rtx-a4000", "vllm-rtx-a4000", "vl
 SETUPS: dict[str, Setup] = {
     **{d: Setup(conflicts=tuple(o for o in _A4000_GPU_DIRS if o != d)) for d in _A4000_GPU_DIRS},
     "vllm-rtx3090-qwen4": Setup(conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-qwen4")),
+    # Only the RTX 3090, but ~43 GiB of pinned RAM: the expert workers of the others on the Radeon VII are stopped too.
+    "vllm-rtx3090-hyperqwen-qwen4": Setup(
+        conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-hyperqwen-qwen4"),
+    ),
     "vllm-rtx3090-flash-next": Setup(
         # The 1 GiB huge pages of the arena of the cold experts (55.3 GiB, i.e. 56 pages) need root, so they are
         # disabled: the arena uses transparent huge pages. To reserve them again, uncomment these two lines.

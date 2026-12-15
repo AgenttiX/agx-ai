@@ -1,0 +1,109 @@
+# HyperQwen (https://github.com/syv-ai/HyperQwen, its Qwen4 track): Qwen4-35B-A3B on the RTX 3090 of agx-z2e for one
+# user or agent, with 524288 tokens of context (the attention K/V in RAM). See README.md for the settings and the
+# measurements behind them. The same port and model name as ../vllm-rtx3090-qwen4 (9931, Qwen/Qwen4-35B-A3B): only one
+# of them runs at a time.
+#
+#   docker compose run --rm prepare       # once: fetch HyperQwen's checkpoint (43 GB) and the DFlash2 drafter
+#   docker compose run --rm int4-experts  # once: its routed experts in int4 from ../vllm-rtx3090-qwen4's checkpoint
+#   docker compose up -d
+#
+# The API key is the one of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
+# with all of them.
+
+x-hyperqwen-qwen4: &hyperqwen-qwen4
+  # HyperQwen's Qwen4 image of its commit 5db33c8 (2026-12-14; vLLM 0.35.0rc1.dev241 with its patch series), the tag
+  # sha-5db33c8 and latest of 2026-12-15, pinned by digest. Used as it is, so this directory has no Dockerfile.
+  image: ghcr.io/syv-ai/hyperqwen-qwen4@sha256:7839cab6381c3e42ed8813dc9a44eff52b60213c8314c21346efcc80e4dcbe7d
+  volumes:
+    - /home/mika/.cache/vllm-models/hyperqwen-qwen4:/models
+    - cache:/cache
+
+services:
+  prepare:
+    <<: *hyperqwen-qwen4
+    profiles: [prepare]
+    # The checkpoint syvai/Qwen4-35B-A3B-HyperQwen and the drafter RadixArk/Qwen4-35B-A3B-Dflash2 at the revisions
+    # that the image pins, into /models (~20 MB/s without a Hugging Face token: ~40 min).
+    environment:
+      MODE: dflash
+    command: prepare
+
+  # HyperQwen's checkpoint has NVFP4 routed experts (16.9 GiB), which do not fit next to the desktop. This replaces them
+  # with the int4 (GPTQ, group size 128) experts of ../vllm-rtx3090-qwen4's checkpoint (15.5 GiB) by
+  # ../agx_ai/vllm/hyperqwen/qwen4_int4_experts.py; every other file is a hard link (16 GB of new files). That checkpoint
+  # links into the Hugging Face cache, which is mounted at the same path.
+  int4-experts:
+    <<: *hyperqwen-qwen4
+    profiles: [prepare]
+    volumes:
+      - /home/mika/.cache/vllm-models/hyperqwen-qwen4:/models
+      - /home/mika/.cache/vllm-models:/home/mika/.cache/vllm-models:ro
+      - /home/mika/.cache/huggingface:/home/mika/.cache/huggingface:ro
+      - ../agx_ai/vllm/hyperqwen/qwen4_int4_experts.py:/opt/qwen4_int4_experts.py:ro
+    entrypoint:
+      - python
+      - /opt/qwen4_int4_experts.py
+      - /models/Qwen4-35B-A3B-HyperQwen
+      - /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
+      - /models/Qwen4-35B-A3B-HyperQwen-int4
+
+  vllm:
+    <<: *hyperqwen-qwen4
+    container_name: vllm-rtx3090-hyperqwen-qwen4
+    init: true
+    # The K/V of the context (HOST_KV) and the n-gram table of the model are in pinned RAM.
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+    env_file:
+      - ../llama-cpp/llama-cpp.env
+    environment:
+      # HyperQwen's launcher (qwen4/serve.sh) is configured with these; see README.md for the measurements.
+      # One request at a time with the MTP head (1-8 drafted tokens per step).
+      MODE: mtp
+      # The checkpoint with int4 routed experts (the int4-experts service above): 18.6 GiB of VRAM instead of 20.0.
+      MODEL: /models/Qwen4-35B-A3B-HyperQwen-int4
+      # The attention K/V of the context in 6 GiB of pinned RAM (vLLM's HiSparse tier): 524288 tokens of context, the
+      # most that MODE=mtp takes. The RTX 3090 keeps the index of the sparse attention, the pages being written and the
+      # rows read last. An on-card KV cache holds only ~59k tokens next to the desktop (1 GB).
+      HOST_KV: "6"
+      # Prefix caching, with the state of 2 conversations that left the GPU kept in RAM: a returning conversation is
+      # not read again.
+      HOST_CHATS: "2"
+      # The card's part of the KV cache: 1.0 GB instead of the launcher's 1.2 GB for HOST_KV, no measurable difference
+      # in speed.
+      KVM: "1000000000"
+      # At most 8 drafted tokens per step also when a request copies its own text (default: 63). The 63-row ring needs
+      # 896-token blocks: out of memory on the first long prompt next to the desktop. 24: no faster in the edit test.
+      KCOPY: "8"
+      # The n-gram table (32 GiB) in RAM, not read from the disk, even if the RAM is still full of another server's
+      # pinned memory at the start (the launcher would decide by the free RAM).
+      LOW_RAM: "0"
+    entrypoint:
+      - /bin/sh
+      - -c
+      # Prompts are read in chunks of 2048 tokens instead of the launcher's 4096 for HOST_KV: 506 MiB less VRAM at the
+      # peak (20976 instead of 21482 MiB), prompts 7 % slower. vLLM checks at the start that 0.85 of the GPU is free (the
+      # default of 0.9 would fail next to the desktop); the KV cache has a fixed size.
+      - >-
+        VLLM_API_KEY="$$LLAMA_API_KEY" exec bash qwen4/docker-entrypoint.sh serve --host 0.0.0.0
+        --served-model-name Qwen/Qwen4-35B-A3B qwen4 --gpu-memory-utilization 0.85 --max-num-batched-tokens 2048
+    ports:
+      - "9931:8000"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # The first start compiles kernels for 6.4 min; later ones take ~2 min.
+      start_period: 15m
+
+volumes:
+  cache:

@@ -9,7 +9,8 @@ The Claude Code skill [`optimize-vllm`](../.claude/skills/optimize-vllm/SKILL.md
 Abbreviations: tg = generation, pp = prompt processing, TTFT = time to the first token, TP = tensor parallelism.
 Configurations: [vllm](.) (the generic image and [`v0.34.patch`](v0.34.patch)), [radeon-vii](../vllm-radeon-vii),
 [rtx-a4000](../vllm-rtx-a4000), [rtx3070](../vllm-rtx3070), [rtx3090](../vllm-rtx3090),
-[flash-next](../vllm-rtx3090-flash-next), [hyperqwen](../vllm-rtx3090-hyperqwen), [frame](../vllm-frame).
+[flash-next](../vllm-rtx3090-flash-next), [hyperqwen](../vllm-rtx3090-hyperqwen),
+[hyperqwen-qwen4](../vllm-rtx3090-hyperqwen-qwen4), [frame](../vllm-frame).
 
 ## Order of priority
 
@@ -203,6 +204,11 @@ What has given the largest gains, roughly in order:
 
 ## Quantization formats and checkpoints
 
+- **Re-using int4 experts across checkpoints:** compressed-tensors `pack-quantized` W4A16 (symmetric, no `g_idx`) has
+  the layout of ModelOpt's `INT4_PB_WO` and is the transpose of GPTQ's `qweight`, so the experts of one checkpoint can
+  replace the NVFP4 experts of another of the same model without requantizing
+  ([`qwen4_int4_experts.py`](../agx_ai/vllm/hyperqwen/qwen4_int4_experts.py)): hyperqwen-qwen4, 1.45 GiB less VRAM,
+  which made it fit next to the desktop.
 - **Kernels:** W4A16 runs on Marlin on Ampere (`MARLIN` MoE backend for Gemma's intermediate size 704) and on exllama
   on gfx906 (the gfx906 Triton W4A16 kernel is 10x slower).
 - **Exllama sums in fp16 on gfx906:** its kernel for up to 50 tokens adds the products of the integer weights (before
@@ -395,6 +401,11 @@ What has given the largest gains, roughly in order:
 
 ## CPU KV offloading
 
+- **The attention K/V in RAM (HyperQwen's `HOST_KV`, vLLM's HiSparse tier, Qwen4 only):** for a sparse-attention model
+  the card keeps only the selection index, the pages being written and the rows read last. hyperqwen-qwen4: 524288
+  tokens of Qwen4-35B-A3B with MTP in 6 GiB of RAM, where an on-card cache of the same VRAM (~1 GB) held ~59k tokens;
+  generation 285-309 t/s at 6.4-100k, prompts 6100-6950 t/s (4810 t/s over 523k tokens), against 232-259 t/s with
+  the KV cache and experts split between the RTX 3090 and the Radeon VII (rtx3090-qwen4, 1M tokens, same day).
 - `kv-offloading-size: <GiB>` with `kv-offloading-backend: native` (pinned RAM): a 25k-token conversation returned
   after eviction in 1.7-4 s instead of 26 s (RTX 3090 Qwen), 0.2 s instead of 27 s (radeon-vii Gemma), without a
   GPU memory or speed cost on single-GPU setups. Size it by the bytes per token (Qwen3.8-27B ~36 KB; hyperqwen
