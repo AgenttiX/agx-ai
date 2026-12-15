@@ -3,7 +3,10 @@
 - Find why `rvii.py`'s general path (vLLM's router, the request, a poll and a copy) gives wrong outputs when HyperQwen
   captures it in a CUDA graph (prefill steps of up to 256 tokens, verify steps of 9, 25 and 64 tokens), while it is
   right eagerly and the fused decode path is right in graphs (README.md, The Radeon VII). Fixed, it would let
-  `rvii-1m` draft from the request's own text again (edits ~1450-1650 instead of ~540 t/s) with 8 drafts.
+  `rvii-1m` draft from the request's own text again (edits 1180-2020 t/s in HyperQwen's measurements, ~540 now) with
+  8 drafts. Leads: the captured steps are padded (eager ones are not), so check whether a padding row can disturb the
+  real rows in the worker's 8-bit prefill (`bench.py --prefill` with one row of NaN or 1e30); and whether the general
+  path is right in graphs of up to 8 tokens (`QWEN4_RVII_FUSED=0`).
 - Micro-batches in prefill (as `../vllm-rtx3090-qwen4`'s `dbo-schedule: offload-overlap`), so that the Radeon VII's
   experts cost less prompt speed (rvii-1m: ~5100 against ~7000 t/s without experts there).
 - The DFlash2 drafter (`MODE=dflash`): HyperQwen measured it faster than MTP in code and edits. It takes 0.8 GB more VRAM

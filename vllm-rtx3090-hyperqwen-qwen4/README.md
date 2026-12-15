@@ -11,7 +11,7 @@ which still has two requests at a time.
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): Qwen4-35B-A3B, HyperQwen's checkpoint (`syvai/Qwen4-35B-A3B-HyperQwen`) with the int4 routed experts of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint), FP8 KV cache with the attention K/V in 6 GiB of RAM (`HOST_KV`), MTP head with up to 6 drafted tokens per step; images and videos with the vision tower on the Radeon VII | 524288 | RTX 3090: 21312 MiB with a 522788-token prompt (23481 MiB with the desktop); Radeon VII: up to 4.7 GiB (10.4 GiB with Qwen3-Embedding-4B next to it) | ~42 GiB (33.2 GiB of shared memory, the n-gram table and the K/V pool, 9.1 GiB of process memory) | chat 292 t/s; 297 / 316 / 274 t/s at 6.4k / 32k / 100k tokens of context; edits 578 t/s | 6160-7010 t/s at 6.4-100k, 4823 t/s over a 522788-token prompt; an image in 1.3 s, a 10-s video in 5.7 s | one request at a time; a returning 50k-token conversation in 0.29 s; leaves the Radeon VII for [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md) (Qwen3-Embedding-4B int8: 1788 t/s at the same time). Against ../vllm-rtx3090-qwen4's former default (1M, Radeon VII) on 2026-12-15, without vision: chat +33 %, generation at 6.4-100k +19-23 %, edits +68 %, prompts 0 to -22 % ([Comparison](#comparison-with-vllm-rtx3090-qwen4-2026-12-15)). llama.cpp is much slower ([`../llama-cpp-rtx3090`](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b): chat 103 t/s) |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): Qwen4-35B-A3B, HyperQwen's checkpoint (`syvai/Qwen4-35B-A3B-HyperQwen`) with the int4 routed experts of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint), FP8 KV cache with the attention K/V in 6 GiB of RAM (`HOST_KV`), MTP head with up to 6 drafted tokens per step; images and videos with the vision tower on the Radeon VII | 524288 | RTX 3090: 21312 MiB with a 522788-token prompt (23481 MiB with the desktop); Radeon VII: up to 4.7 GiB (10.4 GiB with Qwen3-Embedding-4B next to it) | ~42 GiB (33.2 GiB of shared memory, the n-gram table and the K/V pool, 9.1 GiB of process memory) | chat 292 t/s; 297 / 316 / 274 t/s at 6.4k / 32k / 100k tokens of context; edits 578 t/s | 6160-7010 t/s at 6.4-100k, 4823 t/s over a 522788-token prompt; an image in 1.3 s, a 10-s video in 5.7 s | one request at a time; a returning 50k-token conversation in 0.29 s; leaves the Radeon VII for [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md) (Qwen3-Embedding-4B int8 ran next to it in the benchmark: 1788 t/s for 16 texts of 1024 tokens while Qwen4 was idle). Against ../vllm-rtx3090-qwen4's former default (1M, Radeon VII) on 2026-12-15, without vision: chat +33 %, generation at 6.4-100k +19-23 %, edits +68 %, prompts 0 to -22 % ([Comparison](#comparison-with-vllm-rtx3090-qwen4-2026-12-15)). llama.cpp is much slower ([`../llama-cpp-rtx3090`](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b): chat 103 t/s) |
 | **`rvii-1m`** ([`docker-compose.rvii-1m.yml`](docker-compose.rvii-1m.yml)): the same with the routed experts of layers 0-19 on the Radeon VII and an NVFP4 KV cache of 8 GB on the RTX 3090, MTP with up to 7 drafted tokens, prefix caching on the card | 1048576 | RTX 3090: 20112 MiB with a 1047076-token prompt; Radeon VII: up to 12.3 GiB | ~37 GiB (estimated: the n-gram table of 32 GiB and the processes, no K/V pool) | chat 269 t/s; 265 / 264 / 269 t/s at 6.4k / 32k / 100k; edits 538 t/s | 5020-5220 t/s at 6.4-100k, 3625 t/s over a 1047076-token prompt (4.8 min); an image in 1.45 s, a 10-s video in 6.0 s | the model's maximum context; not next to an embedding server on the Radeon VII; retrieval 124/132 (mean KLD 0.018 against the default) |
 
 ## Comparison with `../vllm-rtx3090-qwen4` (2026-12-15)
@@ -80,7 +80,8 @@ long prompts, read in eager chunks of 2048 tokens, gave right retrieval answers.
 not known yet ([`TODO.md`](TODO.md)). The image now refuses to capture it (an error at the start), and
 `docker-compose.rvii-1m.yml` keeps every captured step on the fused path: graphs of up to 8 tokens, at most 7 drafts,
 no drafting from the request's own text. The measurements of the other variants with experts on the Radeon VII
-(below) were made before that and are not valid for generation; their prompt speeds (long prompts, eager) are.
+(below) were made before that and are not valid for generation (their results were removed from
+`../benchmark/results/`); their prompt speeds (long prompts, eager) are.
 
 Back to back, `bench_http.py --tests chat depth edit image prompt --depth 6400 32000 100000 --long-requests 1
 --repeat 1 --chat-n-predict 256 --prompt-tokens 120000`, a 10-s 1280x720 video (6048 prompt tokens, after a warm-up
@@ -107,8 +108,9 @@ G: chat 304.6 t/s, generation 277.5 / 368.1 / 250.9 t/s at 6.4k / 32k / 100k, ed
   instead of in RAM, for the model's whole 1M tokens. With NVFP4 (1.6 times the tokens per byte of FP8; HyperQwen
   measured NLL +0.0013 against FP8 on the RTX 3090), 1M fits with 20 layers on the Radeon VII, against 32 with FP8,
   whose prompts are slower (4400 against 4950 t/s). Its main advantage would be HyperQwen's drafting from the request's
-  own text (edits at ~1450-1650 t/s in the runs above, against ~580 with `HOST_KV`, which turns it off), but that needs
-  the general path in graphs (above).
+  own text (a file sent back with edits at 1180-2020 t/s in HyperQwen's measurements; the runs above showed 1450-1650
+  t/s, but with the graph bug and unchecked outputs; ~580 with `HOST_KV`, which turns it off), but that needs the
+  general path in graphs (above).
 - **Vision on the Radeon VII** costs nothing in text and code: a 1-megapixel image takes 1.35-1.5 s instead of 0.3 s, a
   10-s video 5.7-6.1 s instead of 1.7-2.0 s (`../vllm-rtx3090-qwen4`: 1.4-1.5 s and 6.2 s). The first image or video
   after a start takes 20-40 s more (the service's kernels). On the RTX 3090 it needs the experts of ~5 layers on the

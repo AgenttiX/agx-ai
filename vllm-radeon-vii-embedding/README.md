@@ -1,11 +1,13 @@
 # Embedding models on the Radeon VII with vLLM
 
-Serves text embeddings on the Radeon VII of agx-z2e on port 9934, next to Qwen4-35B-A3B of
-[`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) in its 262k-rvii configuration
+Serves text embeddings on the Radeon VII of agx-z2e on port 9934, next to Qwen4-35B-A3B of agx-z2e's default
+[`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md) (its vision service on the Radeon VII:
+Qwen3-Embedding-4B int8 next to it peaked at 10.4 GiB of the Radeon VII together, 2026-12-15; EmbeddingGemma 2 is not
+tested there but smaller), or of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) in its 262k-rvii configuration
 (`QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml`), whose expert worker and vision service use the rest of the Radeon
 VII. The image is `ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33` (= `latest`) of [`../vllm-radeon-vii`](../vllm-radeon-vii)
 (vLLM v0.33.0 for gfx906, [`../vllm-gfx906`](../vllm-gfx906)). Not next to `../vllm-radeon-vii`, `../llama-cpp-radeon-vii`
-or Qwen4's default 1M configuration, which take the whole GPU. The CPU servers
+or the 1M configurations of Qwen4 (`../vllm-rtx3090-qwen4`'s and `rvii-1m` of `../vllm-rtx3090-hyperqwen-qwen4`), which take the whole GPU. The CPU servers
 [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
 [`../vllm-zen2-qwen3-embedding`](../vllm-zen2-qwen3-embedding) serve the same models on port 9933.
 
