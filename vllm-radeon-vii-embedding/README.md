@@ -411,6 +411,9 @@ break):
 - Queries: `<|im_start|>system\nRetrieve text relevant to the user's query.<|im_end|>\n<|im_start|>user\n`
 - Documents: `<|im_start|>system\nRepresent the user's input.<|im_end|>\n<|im_start|>user\n`
 
+Clients that can also append text should end both with `<|im_end|>\n<|im_start|>assistant\n`: the embeddings are then
+the same as with `messages` (cosine similarity 0.999998-1.000000 for two texts; 0.951-0.955 with the prefix alone).
+
 | Qwen3-VL-Embedding-2B (the corpus above) | R@1 | R@5 | R@10 | MRR |
 |---|---|---|---|---|
 | `messages` (the whole chat format) | 0.549 | 0.802 | 0.856 | 0.664 |

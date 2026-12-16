@@ -95,7 +95,7 @@ services:
       # them before the request reaches the engine (vision_prefetch.py), so the RTX 3090 goes on with other requests
       # meanwhile. QWEN4_VISION_DEVICE=stream computes them on the RTX 3090 with the weights in RAM
       # (streamed_vision.py): 0.33 instead of 1.3 s per image and 2.0 instead of 5.7 s per video for ~80 MiB of VRAM, but
-      # the other requests wait meanwhile (0.1 s per image, 0.6 s per video), see README.md. HyperQwen's own tower on
+      # the other requests wait meanwhile (first token after 0.36 / 0.76 instead of 0.05 s), see README.md. HyperQwen's own tower on
       # the RTX 3090 (gpu) takes 0.9 GiB, which needs the experts of ~5 layers on the Radeon VII.
       VISION: "1"
       QWEN38_VISION_DEVICE: ${QWEN4_VISION_DEVICE:-rvii}

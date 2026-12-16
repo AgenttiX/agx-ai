@@ -39,7 +39,8 @@ meanwhile" is the time to the first token of a short text request that arrives d
 - The context did not have to be reduced for the streamed tower (23779 MiB of the card in use at the peak, with the desktop).
 - **Which one:** the default never delays text. The RTX 3090 answers questions about images 3-4 times sooner (16-20 times
   when the Radeon VII also embeds or reranks) and leaves all of the Radeon VII to the embedding server (the
-  `rvii-vision` service can then be stopped), for a delay of 0.1 s per image and 0.5 s per video to others: better for
+  `rvii-vision` service can then be stopped), but the encoding holds up other requests (0.10 s per
+  image and 0.54 s per video in the tower; the whole wait is in the table): better for
   one user at a time.
 - In the first minute after a server start, two videos took 6-12 s longer, before the encoding began; not seen in the 26
   videos after that.
