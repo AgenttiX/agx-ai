@@ -1,0 +1,36 @@
+# The variant with 1048576 tokens of context (the model's maximum) next to the embedding model and the reranker of
+# ../vllm-radeon-vii-embedding, with the routed experts of layers 0-3 on the Radeon VII (2.0 GiB): the attention K/V in
+# RAM as in the default, prompts ~5 % slower. See README.md.
+#   docker compose -f docker-compose.yml -f docker-compose.rvii-1m-embedding.yml up -d
+#   docker compose -f ../vllm-radeon-vii-embedding/docker-compose.yml up -d  # if they are not running yet
+# or, to let `uv run agx-ai start` start both, in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.rvii-1m-embedding.yml
+services:
+  vllm:
+    # 50 GiB in use after a 1045036-token prompt (6 GiB more than the default, the larger K/V pool)
+    mem_limit: 68g
+    environment:
+      # 12 GiB of pinned RAM for the attention K/V: 1143744 tokens. The launcher stops at 524288 tokens with MODE=mtp, as
+      # a 1M-token prompt runs out of VRAM with its settings (NVFP4 experts, chunks of 4096 tokens); MML overrides it.
+      HOST_KV: "12"
+      MML: "1048576"
+      # The sparse attention's index of 1M tokens stays on the card in BF16, which needs 1.5 instead of 1.0 GB of KV
+      # cache (1098245 tokens). In FP8 (--attention-config '{"indexer_kv_dtype":"fp8"}') it fits in 1.0 GB, without any
+      # experts on the Radeon VII, but leaves only 0.6 GiB of the card next to the desktop (README.md).
+      KVM: "1500000000"
+      # 4 layers free 1.7 GiB of the RTX 3090: its peak with a 1045036-token prompt is 19992 MiB. 8 layers fit too
+      # (Radeon VII 15374 MiB with the embedding model and the reranker), but prompts are ~7 % slower than with 4.
+      QWEN4_RVII_LAYERS: "0-3"
+      # CUDA graphs only for steps of up to 8 tokens, which take rvii.py's fused decode routing; larger ones gave wrong
+      # answers, and the image refuses them (README.md). A step has at most 7 tokens here (6 drafts).
+      SERVE_EXTRA: '--compilation-config {"cudagraph_capture_sizes":[1,2,4,8]}'
+      # The vision tower on the RTX 3090, as on the Radeon VII it would not fit next to the other servers
+      QWEN38_VISION_DEVICE: stream
+
+  rvii-vision:
+    environment:
+      QWEN4_VISION_DEVICE: stream
+
+  rvii-experts:
+    environment:
+      QWEN4_RVII_LAYERS: "0-3"

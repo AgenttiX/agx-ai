@@ -3,12 +3,22 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md).
 
+## 2026-12-16: vision on the RTX 3090 by default, 1M tokens next to the embedding model and the reranker
+
+- The vision tower runs on the RTX 3090 with its weights in RAM by default (`QWEN4_VISION_DEVICE=stream`, the measurements are
+  in the next section); the service `rvii-vision` idles unless `QWEN4_VISION_DEVICE=rvii`. The Radeon VII's peak with the embedding
+  model and the reranker busy with texts and images fell from 15616 to 11747 MiB of 16368. The largest media (64 images of 1
+  megapixel and a video) in a 511719-token prompt: peak 21344 MiB (23884 MiB with the desktop).
+- `rvii-1m` keeps its vision tower on the Radeon VII, as measured.
+- New: [`docker-compose.rvii-1m-embedding.yml`](docker-compose.rvii-1m-embedding.yml), 1048576 tokens of context next to the
+  embedding model and the reranker ([`README.md`](README.md#1m-tokens-next-to-the-embedding-model-and-the-reranker-2026-12-16)).
+
 ## 2026-12-16: images next to other requests
 
 vLLM runs the vision encoder inside the engine's step, so with the tower on the Radeon VII the RTX 3090 waited idle for
 it, and every other request with it. Two changes:
 
-- **Encoding before the engine** ([`vision_prefetch.py`](../agx_ai/vllm/hyperqwen/vision_prefetch.py), the default): the API
+- **Encoding before the engine** ([`vision_prefetch.py`](../agx_ai/vllm/hyperqwen/vision_prefetch.py), at first the default): the API
   server sends the pixels of new images and videos to the Radeon VII's service in a thread and gives the engine the
   finished embeddings (Qwen's `image_embeds` / `video_embeds` inputs). The engine answers other requests meanwhile. One
   request at a time still runs on the RTX 3090 (`max-num-seqs` 1), but a text request overtakes one whose image is being
@@ -26,7 +36,7 @@ meanwhile" is the time to the first token of a short text request that arrives d
 | Vision tower | Image: first token | Text meanwhile | Video: first token | Text meanwhile | Peak VRAM of the server, 518k-token context with a video |
 |---|---|---|---|---|---|
 | Radeon VII, encoding in the engine (before) | 1.32 s | 1.16 s | 5.63 s | 3.84 s | |
-| **Radeon VII, encoding before the engine (the default)** | 1.31 s | **0.05 s** | 5.68 s | **0.06 s** | 21316 MiB |
+| **Radeon VII, encoding before the engine (the default at first)** | 1.31 s | **0.05 s** | 5.68 s | **0.06 s** | 21316 MiB |
 | The same with the embedding model and the reranker busy | 6.73 s | 0.05 s | 32.3 s | 0.06 s | |
 | **RTX 3090, weights in RAM** | **0.33 s** | 0.36 s | **1.96 s** | 0.76 s | 21384 MiB |
 
@@ -37,7 +47,7 @@ meanwhile" is the time to the first token of a short text request that arrives d
 - Text speed is the same (Radeon VII / RTX 3090): chat 291.8 / 279.7 t/s, generation 285.7 / 283.8 and 372.2 / 368.0 t/s
   at 6.4k and 32k tokens, prompts 6869 / 6902 and 6695 / 6715 t/s.
 - The context did not have to be reduced for the streamed tower (23779 MiB of the card in use at the peak, with the desktop).
-- **Which one:** the default never delays text. The RTX 3090 answers questions about images 3-4 times sooner (16-20 times
+- **Which one:** the Radeon VII never delays text. The RTX 3090 answers questions about images 3-4 times sooner (16-20 times
   when the Radeon VII also embeds or reranks) and leaves all of the Radeon VII to the embedding server (the
   `rvii-vision` service can then be stopped), but the encoding holds up other requests (0.10 s per
   image and 0.54 s per video in the tower; the whole wait is in the table): better for

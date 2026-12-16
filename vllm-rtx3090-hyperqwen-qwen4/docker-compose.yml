@@ -1,15 +1,18 @@
 # HyperQwen (https://github.com/syv-ai/HyperQwen, its Qwen4 track): Qwen4-35B-A3B on the RTX 3090 of agx-z2e for one
 # user or agent, with 524288 tokens of context (the attention K/V in RAM), and images and videos with the vision tower
-# on the Radeon VII, which leaves room there for ../vllm-radeon-vii-embedding (an embedding model and a reranker, which
-# `uv run agx-ai start` starts too). The default of agx-z2e. See README.md for the settings and the measurements behind them. The same port and model name as ../vllm-rtx3090-qwen4 (9931,
-# Qwen/Qwen4-35B-A3B): only one of them runs at a time.
+# on the RTX 3090 (its weights in RAM). The Radeon VII is left to ../vllm-radeon-vii-embedding (an embedding model and a
+# reranker, which `uv run agx-ai start` starts too). The default of agx-z2e. See README.md for the settings and the
+# measurements behind them. The same port and model name as ../vllm-rtx3090-qwen4 (9931, Qwen/Qwen4-35B-A3B): only one
+# of them runs at a time.
 #
 #   docker compose run --rm prepare       # once: fetch HyperQwen's checkpoint (43 GB) and the DFlash2 drafter
 #   docker compose run --rm int4-experts  # once: its routed experts in int4 from ../vllm-rtx3090-qwen4's checkpoint
 #   docker compose up -d
 #
-# The variant with the routed experts of 32 layers on the Radeon VII, which takes all of it: 1048576 tokens of
-# context and faster edits, slower prompts (README.md):
+# The variant with 1048576 tokens of context, also next to the embedding model and the reranker, with the routed experts
+# of 4 layers on the Radeon VII and 6 GiB more RAM (README.md):
+#   docker compose -f docker-compose.yml -f docker-compose.rvii-1m-embedding.yml up -d
+# An older one with those of 20 layers and the K/V on the RTX 3090, which needs the whole Radeon VII:
 #   docker compose -f docker-compose.yml -f docker-compose.rvii-1m.yml up -d
 #
 # The API key is the one of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
@@ -59,7 +62,7 @@ services:
 
   # The vision tower's weights (0.83 GiB), added to the int4 checkpoint as Qwen4-35B-A3B-HyperQwen-int4-vision
   # (HyperQwen's add_vision.py: a 0.9 GB download, the other files hard links). vLLM checks that the checkpoint it
-  # serves with VISION=1 has them, although the tower runs on the Radeon VII.
+  # serves with VISION=1 has them, although the tower's weights are then kept in RAM or on the Radeon VII.
   add-vision:
     <<: *hyperqwen-qwen4
     profiles: [prepare]
@@ -90,15 +93,15 @@ services:
       # The checkpoint with int4 routed experts (the int4-experts service above): 18.6 GiB of VRAM instead of 20.0;
       # with the vision tower's weights (add-vision).
       MODEL: /models/Qwen4-35B-A3B-HyperQwen-int4-vision
-      # Images and videos, with the vision tower on the Radeon VII (the rvii-vision service below; cpu_vision.py of
-      # ../agx_ai/vllm/hyperqwen), or on the CPU if that is not running: no VRAM of the RTX 3090. The API server encodes
-      # them before the request reaches the engine (vision_prefetch.py), so the RTX 3090 goes on with other requests
-      # meanwhile. QWEN4_VISION_DEVICE=stream computes them on the RTX 3090 with the weights in RAM
-      # (streamed_vision.py): 0.33 instead of 1.3 s per image and 2.0 instead of 5.7 s per video for ~80 MiB of VRAM, but
-      # the other requests wait meanwhile (first token after 0.36 / 0.76 instead of 0.05 s), see README.md. HyperQwen's own tower on
-      # the RTX 3090 (gpu) takes 0.9 GiB, which needs the experts of ~5 layers on the Radeon VII.
+      # Images and videos, with the vision tower on the RTX 3090 and its weights in RAM (streamed_vision.py of
+      # ../agx_ai/vllm/hyperqwen): 0.33 s per image and 2.0 s per 10-s video for ~80 MiB of VRAM at the peak. Other
+      # requests wait meanwhile (first token after 0.36 / 0.76 instead of 0.05 s). QWEN4_VISION_DEVICE=rvii runs it on
+      # the Radeon VII (the rvii-vision service below), or on the CPU if that fails: 1.3 s per image and 5.7 s per
+      # video (6.7 / 32 s while the embedding model and the reranker are busy), but the API server encodes them before
+      # the request reaches the engine (vision_prefetch.py), so other requests do not wait. See README.md. HyperQwen's
+      # own tower on the RTX 3090 (gpu) takes 0.9 GiB, which needs the experts of ~5 layers on the Radeon VII.
       VISION: "1"
-      QWEN38_VISION_DEVICE: ${QWEN4_VISION_DEVICE:-rvii}
+      QWEN38_VISION_DEVICE: ${QWEN4_VISION_DEVICE:-stream}
       QWEN38_VISION_SOCKET: /run/qwen-vision/vision.sock
       QWEN38_VISION_THREADS: "32"
       # vLLM's Qwen3-VL video loader decodes only the sampled frames.
@@ -153,15 +156,23 @@ services:
       # The first start compiles kernels for 6.4 min; later ones take ~2 min.
       start_period: 15m
 
-  # The vision tower of Qwen4-35B-A3B on the Radeon VII (FP16), served over a Unix socket in the qwen-vision volume: the
+  # With QWEN4_VISION_DEVICE=rvii (it idles without it, and takes nothing of the Radeon VII):
+  # the vision tower of Qwen4-35B-A3B on the Radeon VII (FP16), served over a Unix socket in the qwen-vision volume: the
   # service of ../vllm-rtx3090-qwen4 (the ROCm image of ../vllm-radeon-vii with
   # ../agx_ai/vllm/hyperqwen/rvii_vision/server.py). ~1.4 GiB of the Radeon VII at rest, up to ~4.7 GiB with a video.
   rvii-vision:
     image: ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
     container_name: hyperqwen-qwen4-rvii-vision
     mem_limit: 8g
-    entrypoint: ["python", "/opt/rvii-vision/server.py"]
+    init: true
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        if [ "$$QWEN4_VISION_DEVICE" != rvii ]; then echo "QWEN4_VISION_DEVICE is not rvii: idle"; exec sleep infinity; fi;
+        exec python /opt/rvii-vision/server.py
     environment:
+      QWEN4_VISION_DEVICE: ${QWEN4_VISION_DEVICE:-stream}
       # The tower's BF16 weights of ../vllm-rtx3090-qwen4's checkpoint (the same as HyperQwen's).
       QWEN_VISION_MODEL: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
       QWEN_VISION_SOCKET: /run/qwen-vision/vision.sock

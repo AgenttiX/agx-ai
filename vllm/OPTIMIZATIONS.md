@@ -853,6 +853,11 @@ What has given the largest gains, roughly in order:
   temporary VRAM (PyTorch's cached memory of the prompts; the server's peak +70 MiB). Compute the frames of a video in
   batches, as the tower attends only within a frame. Try this before a second GPU or the CPU on a card with fast
   BF16 and PCIe.
+- **A second GPU for the context when the K/V is in RAM already** (2026-12-16, `vllm-rtx3090-hyperqwen-qwen4`): HyperQwen's
+  Qwen4 with `HOST_KV=12 MML=1048576 MODE=mtp` reads 1M tokens on an RTX 3090 with int4 experts, chunks of 2048 tokens
+  and the FP8 index (`--attention-config '{"indexer_kv_dtype":"fp8"}'`), 0.6 GiB free next to the desktop. The experts of
+  only 4 layers on the Radeon VII (2 GiB) make room for the BF16 index and 2.2 GiB of headroom, for ~5 % of the
+  prompt speed at 120k tokens.
 - **A vision tower on another device should not run in the engine's step** (2026-12-16, `vision_prefetch.py`): vLLM
   blocks every request during the encoding, also if another device does it. Encode in the API server and give the
   engine `image_embeds` / `video_embeds`: a text request during the encoding got its first token after 0.05 instead of

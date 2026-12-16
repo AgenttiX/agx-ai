@@ -2,14 +2,15 @@
 
 Serves embeddings on port 9934 and a reranker on port 9935 on the Radeon VII of agx-z2e, by default Qwen3-VL-Embedding-2B and
 Qwen3-VL-Reranker-2B (since 2026-12-16, started and stopped with Qwen4 by `uv run agx-ai start` / `stop`), next to Qwen4-35B-A3B of agx-z2e's default
-[`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md), whose vision service uses 1.7-4.7 GiB of
-the Radeon VII, or of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) in its 262k-rvii configuration
+[`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md), which leaves
+the Radeon VII to them since 2026-12-16 (4.5 GiB stay free; the fit tests below were made with its vision service there, 1.7-4.7 GiB), or of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) in its 262k-rvii configuration
 (`QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml`), whose expert worker and vision service use more of it (only
 EmbeddingGemma 2 and Qwen3-Embedding-4B were tested there). `EMBEDDING_CONFIG` and `RERANKER_CONFIG` select the YAML
 files. The image is `ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33` (= `latest`) of [`../vllm-radeon-vii`](../vllm-radeon-vii)
 (vLLM v0.33.0 for gfx906, [`../vllm-gfx906`](../vllm-gfx906)); the Qwen3-VL models need its build with the RoPE fix of
 2026-12-15. Not next to `../vllm-radeon-vii`, `../llama-cpp-radeon-vii` or the 1M configurations of Qwen4
-(`../vllm-rtx3090-qwen4`'s and `rvii-1m` of `../vllm-rtx3090-hyperqwen-qwen4`), which take the whole GPU. The CPU
+(`../vllm-rtx3090-qwen4`'s and `rvii-1m` of `../vllm-rtx3090-hyperqwen-qwen4`), which take the whole GPU;
+`rvii-1m-embedding` of the latter has 1M tokens too and runs next to the default pair here. The CPU
 servers [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
 [`../vllm-zen2-qwen3-embedding`](../vllm-zen2-qwen3-embedding) serve EmbeddingGemma 2 and Qwen3-Embedding on port 9933.
 
@@ -133,7 +134,7 @@ Not tried: an int4 or GPTQ-calibrated checkpoint of Qwen3-Embedding-4B (int8 alr
 ## More models next to HyperQwen's Qwen4 (2026-12-15)
 
 Qwen4-35B-A3B of [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md) (agx-z2e's default)
-uses the Radeon VII only for its vision service: 1.7 GiB when idle, up to 4.7 GiB while it encodes an image or a video.
+used the Radeon VII only for its vision service until 2026-12-16 (now `QWEN4_VISION_DEVICE=rvii`): 1.7 GiB when idle, up to 4.7 GiB while it encodes an image or a video.
 That leaves ~11 GiB for embedding models and rerankers.
 
 **The retrieval test.** [`../agx_ai/benchmark/embedding_retrieval_eval.py`](../agx_ai/benchmark/embedding_retrieval_eval.py)

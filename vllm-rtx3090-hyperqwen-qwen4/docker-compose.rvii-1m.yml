@@ -11,6 +11,8 @@ services:
       # No KV cache in RAM: on the card, in the VRAM of the 20 layers' experts (7.73 GiB).
       HOST_KV: "0"
       HOST_CHATS: "0"
+      # The vision tower on the Radeon VII, as measured; on the RTX 3090 (stream, the default) it was not tested here.
+      QWEN38_VISION_DEVICE: rvii
       MML: "1048576"
       SEQS: "1"
       # NVFP4 instead of FP8: 1.6 times the tokens per byte, 1065744 tokens in 8 GB. FP8 needs 13.5 GB for 1M, so the
@@ -26,6 +28,10 @@ services:
       K: "7"
       KCOPY: "7"
       SERVE_EXTRA: '--compilation-config {"cudagraph_capture_sizes":[1,2,4,8]}'
+
+  rvii-vision:
+    environment:
+      QWEN4_VISION_DEVICE: rvii
 
   rvii-experts:
     environment:

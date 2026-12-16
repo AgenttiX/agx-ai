@@ -139,8 +139,8 @@ def machines() -> list[Machine]:
                 # benchmark/results/agx-z2e-kubuntu.jsonl: 6.4k-token prompt (depth test); Qwen3.8-27B: prompt
                 # processing with the GPU unlock (2026-10-31), generation from 2026-10-26 (the unlock did not change
                 # it); Terminal-RSI-27B: the final DFlash2 configuration of 2026-11-11; Qwen4-35B-A3B:
-                # vllm-rtx3090-hyperqwen-qwen4/README.md, the default (HyperQwen, the K/V in RAM, the vision tower on
-                # the Radeon VII, 2026-12-15; vllm-rtx3090-qwen4's 129024-token configuration: 275 / 7702).
+                # vllm-rtx3090-hyperqwen-qwen4/README.md, the default (HyperQwen, the K/V in RAM, 2026-12-15;
+                # vllm-rtx3090-qwen4's 129024-token configuration: 275 / 7702).
                 # Embedding models on the Radeon VII: vllm-radeon-vii-embedding/README.md (vLLM v0.33.0, 2026-12-13),
                 # texts of 500 tokens (no generation: an en dash); Qwen3-Embedding-4B with its int8 weights in groups
                 # of 32 (2316-2330 t/s with the HIP attention of 2026-12-14; it retrieves as well as FP16);

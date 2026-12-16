@@ -1,6 +1,7 @@
 # TODO
 
-- Decide whether the vision tower should run on the RTX 3090 by default (`QWEN4_VISION_DEVICE=stream`, README.md).
+- `rvii-1m-embedding`: 2-3 instead of 4 layers on the Radeon VII (prompts a little faster, ~0.4 GiB less free per layer), and a
+  repeat of the retrieval test at 900k tokens with both index types (one run each so far).
 - `streamed_vision.py` in the other configurations with the vision tower on the CPU or the Radeon VII
   (`../vllm-rtx3090-qwen4`, `../vllm-rtx3090-hyperqwen`, `../vllm-rtx3090-flash-next`, `../vllm-rtx-a4000-qwen4`).
 - `vision_prefetch.py`: if a request with a new image is cancelled during the encoding while another request with the same

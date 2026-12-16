@@ -2,7 +2,7 @@
 
 The Qwen4 track of [HyperQwen](https://github.com/syv-ai/HyperQwen) (a patch series for vLLM 0.35, a re-quantized
 checkpoint with an int8 n-gram table and int4 GDN projections, and its own launcher) for Qwen4-35B-A3B on the RTX 3090,
-for one user or agent at a time, with the Radeon VII for the vision tower and optionally for routed experts. The image
+for one user or agent at a time, with images and videos, and optionally with routed experts on the Radeon VII. The image
 of this directory is HyperQwen's with the Radeon VII hooks of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md)
 ([The Radeon VII](#the-radeon-vii-2026-12-15)); the routed experts of the checkpoint are replaced with int4 ones, so
 that it fits next to the desktop. The default of agx-z2e for `uv run agx-ai start` since 2026-12-15 (before:
@@ -11,7 +11,8 @@ which still has two requests at a time.
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): Qwen4-35B-A3B, HyperQwen's checkpoint (`syvai/Qwen4-35B-A3B-HyperQwen`) with the int4 routed experts of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint), FP8 KV cache with the attention K/V in 6 GiB of RAM (`HOST_KV`), MTP head with up to 6 drafted tokens per step; images and videos with the vision tower on the Radeon VII | 524288 | RTX 3090: 21312 MiB with a 522788-token prompt (23481 MiB with the desktop); Radeon VII: up to 4.7 GiB (15.3 GiB with the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md), which `uv run agx-ai start` starts too; 6.7 s per image and 32 s per video while those are busy, [below](#images-next-to-other-requests)) | ~42 GiB (33.2 GiB of shared memory, the n-gram table and the K/V pool, 9.1 GiB of process memory) | chat 292 t/s; 297 / 316 / 274 t/s at 6.4k / 32k / 100k tokens of context; edits 578 t/s | 6160-7010 t/s at 6.4-100k, 4823 t/s over a 522788-token prompt; an image in 1.3 s, a 10-s video in 5.7 s | one request at a time; a returning 50k-token conversation in 0.29 s; leaves the Radeon VII for [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md) (Qwen3-Embedding-4B int8 ran next to it in the benchmark: 1788 t/s for 16 texts of 1024 tokens while Qwen4 was idle). Against ../vllm-rtx3090-qwen4's former default (1M, Radeon VII) on 2026-12-15, without vision: chat +33 %, generation at 6.4-100k +19-23 %, edits +68 %, prompts 0 to -22 % ([Comparison](#comparison-with-vllm-rtx3090-qwen4-2026-12-15)). llama.cpp is much slower ([`../llama-cpp-rtx3090`](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b): chat 103 t/s) |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): Qwen4-35B-A3B, HyperQwen's checkpoint (`syvai/Qwen4-35B-A3B-HyperQwen`) with the int4 routed experts of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint), FP8 KV cache with the attention K/V in 6 GiB of RAM (`HOST_KV`), MTP head with up to 6 drafted tokens per step; images and videos with the vision tower on the RTX 3090, its weights in RAM ([below](#images-next-to-other-requests)) | 524288 | RTX 3090: 21344 MiB with a 511719-token prompt of code, 64 images and a video (23884 MiB with the desktop); Radeon VII: nothing (11.5 GiB for the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md), which `uv run agx-ai start` starts too, 4.5 GiB free) | ~42 GiB (33.2 GiB of shared memory, the n-gram table and the K/V pool, 9.1 GiB of process memory) | chat 292 t/s; 297 / 316 / 274 t/s at 6.4k / 32k / 100k tokens of context; edits 578 t/s | 6160-7010 t/s at 6.4-100k, 4823 t/s over a 522788-token prompt; an image in 0.33 s, a 10-s video in 2.0 s | one request at a time; a returning 50k-token conversation in 0.29 s; leaves the Radeon VII to [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md). Against ../vllm-rtx3090-qwen4's former default (1M, Radeon VII) on 2026-12-15, without vision: chat +33 %, generation at 6.4-100k +19-23 %, edits +68 %, prompts 0 to -22 % ([Comparison](#comparison-with-vllm-rtx3090-qwen4-2026-12-15)). llama.cpp is much slower ([`../llama-cpp-rtx3090`](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b): chat 103 t/s) |
+| **`rvii-1m-embedding`** ([`docker-compose.rvii-1m-embedding.yml`](docker-compose.rvii-1m-embedding.yml)): the default with 12 GiB of RAM for the attention K/V and the routed experts of layers 0-3 on the Radeon VII ([below](#1m-tokens-next-to-the-embedding-model-and-the-reranker-2026-12-16)) | 1048576 | RTX 3090: 20134 MiB with a 1031719-token prompt of code, 64 images and a video (22448 MiB with the desktop); Radeon VII: 2.0 GiB (13.5 GiB with the embedding model and the reranker) | ~51 GiB | chat 273 t/s; 290 / 292 / 288 t/s at 6.4k / 32k / 100k; edits 540 t/s; 137 t/s after 1045036 tokens | 6270-6580 t/s at 6.4-100k, 3254 t/s over a 1045036-token prompt (5.4 min); an image in 0.43 s | the model's maximum context next to the embedding model and the reranker; retrieval 125/132 up to 900k tokens |
 | **`rvii-1m`** ([`docker-compose.rvii-1m.yml`](docker-compose.rvii-1m.yml)): the same with the routed experts of layers 0-19 on the Radeon VII and an NVFP4 KV cache of 8 GB on the RTX 3090, MTP with up to 7 drafted tokens, prefix caching on the card | 1048576 | RTX 3090: 20112 MiB with a 1047076-token prompt; Radeon VII: up to 12.3 GiB | ~37 GiB (estimated: the n-gram table of 32 GiB and the processes, no K/V pool) | chat 269 t/s; 265 / 264 / 269 t/s at 6.4k / 32k / 100k; edits 538 t/s | 5020-5220 t/s at 6.4-100k, 3625 t/s over a 1047076-token prompt (4.8 min); an image in 1.45 s, a 10-s video in 6.0 s | the model's maximum context; not next to an embedding server on the Radeon VII; retrieval 124/132 (mean KLD 0.018 against the default) |
 
 ## Comparison with `../vllm-rtx3090-qwen4` (2026-12-15)
@@ -91,7 +92,7 @@ with another video), `quality_http.py --tests retrieval --depth 8000 32000`:
 
 | Variant | Layers on the Radeon VII | KV cache | Context | Prompts at 6.4k / 32k / 100k / 120k | Image / video | Peak VRAM: RTX 3090 server / Radeon VII |
 |---|---|---|---|---|---|---|
-| **G, the default:** vision on the Radeon VII | none | FP8 in RAM (`HOST_KV=6`) | 524288 | 7027 / 7309 / 6791 / 7022 | 1.35 / 5.7 s | 21064 / 4748 MiB |
+| **G, the default until 2026-12-16:** vision on the Radeon VII | none | FP8 in RAM (`HOST_KV=6`) | 524288 | 7027 / 7309 / 6791 / 7022 | 1.35 / 5.7 s | 21064 / 4748 MiB |
 | E: vision on the RTX 3090 | 0-4 | FP8 in RAM | 524288 | 4371 / 6710 / 6272 / 6424 | 0.32 / 1.7 s | 19958 / 2448 MiB |
 | E2: as E, vision on the Radeon VII | 0-4 | FP8 in RAM | 524288 | 6330 / 6686 / 6256 / 6413 | 1.45 / ~5.7 s | 19080 / 6208 MiB |
 | F: vision on the RTX 3090 | 0-19 | FP8 on the card, 7 GB | 524288 | 5294 / 5267 / 5132 / 5327 | 0.34 / 2.0 s | 21594 / 8388 MiB |
@@ -120,18 +121,51 @@ G: chat 304.6 t/s, generation 277.5 / 368.1 / 250.9 t/s at 6.4k / 32k / 100k, ed
 
 ## Images next to other requests
 
-The API server sends new images and videos to the Radeon VII's vision service before the engine gets the request
+The vision tower runs on the RTX 3090 with its weights in RAM
+([`streamed_vision.py`](../agx_ai/vllm/hyperqwen/streamed_vision.py)), the default since 2026-12-16. With
+`QWEN4_VISION_DEVICE=rvii` (in the shell or in `.env`) it runs on the Radeon VII as before; the API server then sends new images and
+videos to the service `rvii-vision` before the engine gets the request
 ([`vision_prefetch.py`](../agx_ai/vllm/hyperqwen/vision_prefetch.py)), so the RTX 3090 answers other requests meanwhile (one
-at a time, `max-num-seqs` 1). `QWEN4_VISION_DEVICE=stream docker compose up -d` runs the tower on the RTX 3090 instead, with its
-weights in RAM ([`streamed_vision.py`](../agx_ai/vllm/hyperqwen/streamed_vision.py)). The time to the first token:
+at a time, `max-num-seqs` 1). Otherwise that service idles and takes nothing of the Radeon VII. The time to the first token:
 
 | Vision tower | Image | Video (10 s) | Text request during an image / a video |
 |---|---|---|---|
-| **Radeon VII (the default)** | 1.31 s; 6.7 s while the embedding model and the reranker are busy | 5.7 s; 32 s | **0.05 / 0.06 s** (as alone) |
-| RTX 3090, weights in RAM | **0.33 s** | **2.0 s** | 0.36 / 0.76 s |
+| **RTX 3090, weights in RAM (the default)** | **0.33 s** | **2.0 s** | 0.36 / 0.76 s |
+| Radeon VII | 1.31 s; 6.7 s while the embedding model and the reranker are busy | 5.7 s; 32 s | **0.05 / 0.06 s** (as alone) |
 
-Text speed, context and VRAM are the same. The RTX 3090 suits one user at a time better; it also leaves all of the Radeon
-VII to the embedding server. The measurements are in [`changelog.md`](changelog.md).
+Text speed, context and VRAM of the RTX 3090 are the same. The default suits one user at a time better, and leaves all of
+the Radeon VII to the embedding model and the reranker: with both busy with texts and images its peak was 11747 of 16368 MiB (up to
+15616 MiB with the vision tower there). The measurements are in [`changelog.md`](changelog.md).
+
+## 1M tokens next to the embedding model and the reranker (2026-12-16)
+
+With the vision tower on the RTX 3090, 4621 MiB of the Radeon VII stay free next to the embedding model and the reranker.
+That does not hold context directly: the attention K/V is in RAM, and the Radeon VII can only take routed experts (~0.39 GiB per
+layer and ~0.45 GiB for the worker), which frees VRAM on the RTX 3090 for what 1M tokens need there. `HOST_KV=12` with
+`MML=1048576` overrides the launcher's limit of 524288 tokens for `MODE=mtp`. `KVM` is the cache on the card; it has to
+hold the sparse attention's index, in BF16 (the default) or FP8. The peaks are with a 1045036-token prompt:
+
+| Experts on the Radeon VII | Index | `KVM` | Prompt of 120k / 1045k | Generation after 120k / 1045k | Peak RTX 3090: server / with the desktop | Peak Radeon VII | Retrieval at 32k / 200k / 900k |
+|---|---|---|---|---|---|---|---|
+| none | FP8 | 1.0 GB | 6051 / 3076 t/s | 254 / 169 t/s | 21442 / 23983 MiB | 11747 MiB | 44 / 41 / 37 of 44 |
+| **layers 0-3** | BF16 | 1.5 GB | 5773 / **3254** t/s | 251 / 137 t/s | **19992 / 22366 MiB** | 13790 MiB | 44 / 41 / **40** of 44 |
+| layers 0-7 | FP8 | 1.0 GB | 5378 / 2897 t/s | 242 / 150 t/s | 17978 / 20624 MiB | 15374 MiB | |
+
+- **1M tokens fit without the Radeon VII too**, with the FP8 index, but with only 0.6 GiB of the card left next to the desktop.
+  Four layers make room for the BF16 index and leave 2.2 GiB. The FP8 index found 3 fewer of the two-step lookups at 900k
+  tokens (one run each, so within the noise; mean KLD 0.012) and read the longest prompt 5 % slower.
+- The generation speeds of this table are from one answer of up to 200 tokens each, with different texts: only a rough
+  comparison.
+- Against the default with the vision tower on the RTX 3090 (a run of the same day): prompts of 6.4k and 32k tokens 3-4 %
+  slower, chat 273 / 280 t/s, generation 290 / 284 t/s at 6.4k and 292 / 368 t/s at 32k (single requests, which vary with the
+  accepted drafts), edits 540 t/s against 578 t/s on 2026-12-15; 6 GiB more RAM. Against
+  `rvii-1m`: prompts ~25 % faster, and the embedding model and the reranker keep running.
+- The largest media at full context (960k tokens of code, 64 images of 1 megapixel and a video) fit while the embedding
+  model and the reranker were busy with texts and images, with the right answer; a returning 50k-token conversation took
+  0.31 s; short prompts and tool calls were right.
+- Start it with `docker compose -f docker-compose.yml -f docker-compose.rvii-1m-embedding.yml up -d`. To make it the one that
+  `uv run agx-ai start` starts, with the embedding model and the reranker, put
+  `COMPOSE_FILE=docker-compose.yml:docker-compose.rvii-1m-embedding.yml` into `.env` in this directory.
 
 ## Hardware
 
@@ -146,7 +180,7 @@ VII to the embedding server. The measurements are in [`changelog.md`](changelog.
 | GPU architecture | Ampere (GA102, sm_86) |
 | VRAM | 24 GB GDDR6X (24576 MiB) |
 
-The Radeon VII of the computer runs the vision tower and `../vllm-radeon-vii-embedding`. See [`../vllm-rtx3090/README.md`](../vllm-rtx3090/README.md#hardware) for
+The Radeon VII of the computer runs `../vllm-radeon-vii-embedding`. See [`../vllm-rtx3090/README.md`](../vllm-rtx3090/README.md#hardware) for
 the details.
 
 ## Setup
