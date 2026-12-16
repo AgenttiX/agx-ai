@@ -778,6 +778,23 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
      use_per_token_head_scales = kv_quant_mode in (
          KVQuantMode.INT8_PER_TOKEN_HEAD,
          KVQuantMode.FP8_PER_TOKEN_HEAD,
+diff -ruN a/v1/sample/ops/topk_topp_sampler.py b/v1/sample/ops/topk_topp_sampler.py
+--- a/v1/sample/ops/topk_topp_sampler.py
++++ b/v1/sample/ops/topk_topp_sampler.py
+@@ -228,6 +228,13 @@
+     ):
+         return apply_top_k_top_p_cpu(logits, k, p)
+ 
++    if 0 < getattr(k, "agx_max_k", 0) <= logits.shape[-1]:
++        # agx-ai patch (vllm-intel): topk() instead of sorting the vocabulary and scattering all of it back.
++        from vllm.agx_intel import xpu_sampler
++
++        if k.agx_max_k <= xpu_sampler.MAX_K:
++            return xpu_sampler.apply_top_k_top_p(logits, k, p, k.agx_max_k)
++
+     is_cpu = current_platform.is_cpu()
+     return apply_top_k_top_p_pytorch(logits, k, p, allow_cpu_sync=is_cpu)
+ 
 diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
 --- a/v1/worker/gpu/async_utils.py
 +++ b/v1/worker/gpu/async_utils.py
@@ -821,3 +838,16 @@ diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
      if not current_platform.is_confidential_compute():
          return torch.Stream(device)
      from vllm.v1.conf_compute_utils import new_external_d2h_stream
+diff -ruN a/v1/worker/gpu/sample/states.py b/v1/worker/gpu/sample/states.py
+--- a/v1/worker/gpu/sample/states.py
++++ b/v1/worker/gpu/sample/states.py
+@@ -140,6 +140,9 @@
+         do_top_p = np.any(top_p_np != 1.0)
+         top_k = self.top_k.gpu[expanded_idx_mapping] if do_top_k else None
+         top_p = self.top_p.gpu[expanded_idx_mapping] if do_top_p else None
++        if top_k is not None and top_k.is_xpu:
++            # agx-ai patch (vllm-intel): for apply_top_k_top_p(), without reading it back from the GPU.
++            top_k.agx_max_k = int(top_k_np.max())
+         return top_k, top_p
+ 
+     def apply_top_k_top_p(

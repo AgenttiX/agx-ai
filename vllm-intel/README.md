@@ -146,6 +146,10 @@ latest tag for Gemma 4 and Qwen3.5/3.6). The patch has the hooks of `vllm-intel.
   gather, two copies and Triton's kernel; `VLLM_XPU_QSA_OPS=1`, off by default).
 - `models/qwen4_exp/xpu/hyperconnection.py`: `dense.cl`'s fused hyper-connection projections and, with
   `VLLM_XPU_HC_COMBINE_OCL=1`, `hc.cl`'s `hc_combine_norm`.
+- `v1/sample/ops/topk_topp_sampler.py` and `v1/worker/gpu/sample/states.py` (only the qwen4 tag): top-k and top-p of
+  requests with a seed with `topk()` ([`xpu_sampler.py`](../agx_ai/vllm/intel/xpu_sampler.py)) instead of sorting the
+  whole vocabulary (1.57 instead of 6.55 ms per step of Qwen4 with MTP 2), for a top-k of up to
+  `VLLM_XPU_SAMPLER_TOPK_MAX` (128; 0: vLLM's sort). Checked by `test_sampler.py`.
 - `v1/worker/gpu/async_utils.py`: the results are copied to the host on the main queue. On a second queue that waits for
   the main one, MTP hung the GPU within a few requests with batched command lists, on i915 and xe
   (`AGX_XPU_COPY_STREAM=1` restores it).

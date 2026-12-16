@@ -9,8 +9,8 @@ rotated q and k with triton_mrope too: ~66 Triton launches per step with MTP 2. 
 same roundings (vllm-intel-qwen4.patch calls them first) and return False or None where off or unsupported, so that
 the Triton kernels run. Off by default (VLLM_XPU_QSA_OPS=1 turns them on): with them and the fused conv1d of MTP steps
 (xpu_gdn.py), the engine died 1 of 6 times on a gather's device assertion ("index out of bounds") while decoding,
-the same as with hc.cl's hc_combine_norm (xpu_hc.py), and never with the image's Triton kernels; the gain was 0-2 %
-(vllm-l14/README.md).
+as with hc.cl's hc_combine_norm (xpu_hc.py). It also died once without these kernels, so they are probably not the
+cause, which is not known; the gain was 0-2 % (vllm-l14/README.md).
 """
 
 import os

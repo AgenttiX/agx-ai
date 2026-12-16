@@ -39,8 +39,10 @@ kv-cache-memory-bytes: 1000000000
 gpu-memory-utilization: 0.05
 # No XPU graphs on this GPU; torch.compile was slower (README.md#launch-overhead-and-level-zero).
 enforce-eager: true
-# The prefill chunk: 1024 saved only 0.18 GiB and processed prompts 3 % slower (README.md#memory).
-max-num-batched-tokens: 2048
+# The prefill chunk: two blocks of the prefix cache (1088 tokens), at which vLLM ends the chunks: 2048 gave chunks of
+# 1088. Prompts of 5.3k / 14.2k tokens 257-258 / 250 t/s against 247-249 / 239 with 2048, for ~0.5 GiB; 3264 was not
+# reliably faster (256-260 / 248-258) (README.md#prompt-chunks-of-two-blocks-2026-12-16).
+max-num-batched-tokens: 2176
 # One request at a time: the RAM holds one full-length request.
 max-num-seqs: 1
 # The Gated DeltaNet layers' fallback (for the cases gdn.cl does not take): FLA's Triton kernels. The upstream SYCL

@@ -31,11 +31,15 @@ logger: Any = init_logger(__name__)
 
 THREADS: int = int(os.environ.get("AGX_EXPERT_THREADS", "8"))
 # The experts per token that the next layer's router predicts, for prompts and for steps of generated tokens (0: no
-# reading ahead). Of those predicted for generated tokens that were not in the cache, only 29 % (8 per token) to 50 %
-# (1 per token) were used: more reads, and useful experts evicted.
+# reading ahead). Prompt chunks of at least PREFETCH_LARGE tokens, which use nearly all experts, predict more: 32
+# instead of 8 cut their waits for the SSD by about two thirds (prompts +2 %). Shorter chunks gained nothing from it.
+# Of those predicted for generated tokens that were not in the cache, only 29 % (8 per token) to 50 % (1 per token)
+# were used: more reads, and useful experts evicted.
 PREFETCH_K: int = int(os.environ.get("AGX_EXPERT_PREFETCH_K", "8"))
+PREFETCH_LARGE: int = int(os.environ.get("AGX_EXPERT_PREFETCH_LARGE", "512"))
+PREFETCH_LARGE_K: int = int(os.environ.get("AGX_EXPERT_PREFETCH_LARGE_K", "32"))
 PREFETCH_DECODE_K: int = int(os.environ.get("AGX_EXPERT_PREFETCH_DECODE_K", "0"))
-# Log the cache's statistics every N steps with generated tokens (0: never).
+# Log the cache's statistics every N steps with generated tokens, and after each prompt chunk (0: never).
 LOG_STEPS: int = int(os.environ.get("AGX_EXPERT_LOG_STEPS", "0"))
 
 _LAYER = re.compile(r"(^|\.)layers\.(\d+)\.")
@@ -120,6 +124,7 @@ class ExpertStore:
         self.buffers: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
         self.serve: int = ctypes.cast(self.cache.lib.expert_cache_serve, ctypes.c_void_p).value or 0
         self.steps: int = 0
+        self.last_chunk: int = 0
         self.last_log: float = 0.0
         logger.info("%d experts of %d layers read from the SSD (%s), a cache of %d (%.1f GiB)",
                     files.num_layers * files.num_experts, files.num_layers,
@@ -134,7 +139,9 @@ class ExpertStore:
         cold = m > xpu_moe.DECODE_MAX_M
         n = m * topk
         ids = topk_ids.reshape(-1).to(torch.int32)
-        ahead_k = PREFETCH_K if cold else PREFETCH_DECODE_K
+        ahead_k = PREFETCH_DECODE_K
+        if cold:
+            ahead_k = PREFETCH_LARGE_K if m >= PREFETCH_LARGE else PREFETCH_K
         gate = _State.gates.get(layer + 1) if ahead_k and layer + 1 != _State.num_layers else None
         ahead: torch.Tensor | None = None
         if gate is not None:
@@ -147,8 +154,8 @@ class ExpertStore:
         check(ocl.ext().serve_experts(self.serve, self.cache.handle, layer, routing, n, slots, cold, n_ahead))
         xpu_moe.moe_impl(x, self.w13, self.s13, self.w2, self.s2, topk_weights, slots[:n].view(m, topk), act, out,
                          max_experts=self.num_experts)
-        if LOG_STEPS and layer == 0 and not cold:
-            self._log()
+        if LOG_STEPS and layer == 0:
+            self._log(m if cold else 0)
 
     def _buffers(self, layer: int, n: int) -> tuple[torch.Tensor, torch.Tensor]:
         """The layer's buffers for at least n experts each."""
@@ -160,17 +167,23 @@ class ExpertStore:
             buffers = self.buffers[layer] = (both[:size], both[size:])
         return buffers
 
-    def _log(self) -> None:
+    def _log(self, chunk: int) -> None:
+        """Log the statistics at the start of a step: of a prompt chunk of that many tokens, or of generated tokens."""
+        last, self.last_chunk = self.last_chunk, chunk
         self.steps += 1
-        if self.steps % LOG_STEPS == 0:
-            used, missed, ahead, wait_s = self.cache.stats()
-            now = time.perf_counter()
-            logger.info("experts per step: %.0f used, %.1f not in the cache, %.1f read ahead; %.1f of %.1f ms waiting "
-                        "for the SSD", used / LOG_STEPS, missed / LOG_STEPS, ahead / LOG_STEPS,
-                        wait_s / LOG_STEPS * 1e3, (now - self.last_log) / LOG_STEPS * 1e3)
-            t = self.cache.timing()
-            logger.info("per step: %.1f host tasks, %.1f ms in them; %.1f reads, %.1f ms reading, %.1f ms copying, "
-                        "%.1f ms queued (summed over the threads)", t["tasks"] / LOG_STEPS,
-                        t["serve_s"] / LOG_STEPS * 1e3, t["reads"] / LOG_STEPS, t["read_s"] / LOG_STEPS * 1e3,
-                        t["copy_s"] / LOG_STEPS * 1e3, t["queue_s"] / LOG_STEPS * 1e3)
-            self.last_log = now
+        # A chunk's own statistics: those before its first step are logged at its start, and its own at the next step.
+        n = self.steps if chunk or last else LOG_STEPS
+        if self.steps < n or not n:
+            return
+        self.steps = 0
+        used, missed, ahead, wait_s = self.cache.stats()
+        now = time.perf_counter()
+        what = f"prompt chunk of {last} tokens" if last else f"{n} steps"
+        logger.info("%s, per step: %.0f experts used, %.1f not in the cache, %.1f read ahead; %.1f of %.1f ms waiting "
+                    "for the SSD", what, used / n, missed / n, ahead / n, wait_s / n * 1e3,
+                    (now - self.last_log) / n * 1e3)
+        t = self.cache.timing()
+        logger.info("per step: %.1f host tasks, %.1f ms in them; %.1f reads, %.1f ms reading, %.1f ms copying, "
+                    "%.1f ms queued (summed over the threads)", t["tasks"] / n, t["serve_s"] / n * 1e3,
+                    t["reads"] / n, t["read_s"] / n * 1e3, t["copy_s"] / n * 1e3, t["queue_s"] / n * 1e3)
+        self.last_log = now

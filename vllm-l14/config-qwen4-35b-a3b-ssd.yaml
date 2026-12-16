@@ -14,7 +14,10 @@ max-model-len: 16384
 kv-cache-memory-bytes: 1000000000
 gpu-memory-utilization: 0.05
 enforce-eager: true
-max-num-batched-tokens: 2048
+# Each chunk reads nearly all experts again, so its size matters more than in RAM. Prompts of 5.3k / 14.2k tokens: 2048
+# (chunks of 1088) 216 / 207 t/s, 2176 240 / 233, and 244-246 / 236-237 with more experts read ahead; 4352 250 /
+# 240-241, but 0.4 GiB more memory (README.md#prompt-chunks-of-two-blocks-2026-12-16).
+max-num-batched-tokens: 2176
 max-num-seqs: 1
 # expert_cache_gib: the RAM for the routed experts (15.8 GiB in all, with the MTP drafter's). The others are read from
 # the checkpoint with direct I/O when a token needs them (../vllm-intel/expert_cache.cpp), without page cache. Choose it
