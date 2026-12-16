@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
+import types
 
 import pytest
 
@@ -71,3 +72,43 @@ def test_reference_with_other_texts(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                                           "--reference", str(ref)])
         with pytest.raises(SystemExit, match="differ"):
             ec.main()
+
+
+def test_sentence_transformers_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--sentence-transformers embeds in FP32 on the CPU without the model's prompts; compared with the fake server."""
+    calls: list[dict] = []
+
+    class FakeEncoder:
+        def __init__(self, model: str, **kwargs: object) -> None:
+            calls.append({"model": model, **kwargs})
+
+        def encode(self, texts: list[str], **kwargs: object) -> list[FakeVector]:
+            calls.append(kwargs)
+            return [FakeVector(embed_text(texts[0]))]
+
+    class FakeVector(list):
+        def tolist(self) -> list[float]:
+            return list(self)
+
+    real_import = ec.importlib.import_module
+
+    def fake_import(name: str) -> object:
+        if name == "sentence_transformers":
+            return types.SimpleNamespace(SentenceTransformer=FakeEncoder)
+        return real_import(name)
+
+    monkeypatch.setattr(ec.importlib, "import_module", fake_import)
+    ref = tmp_path / "ref.json"
+    args = ["embedding_compare", "--sentence-transformers", EMBEDDING_MODEL, "--save", str(ref)]
+    monkeypatch.setattr(sys, "argv", args)
+    ec.main()
+    assert calls[0] == {"model": EMBEDDING_MODEL, "device": "cpu", "model_kwargs": {"dtype": "float32"}}
+    assert calls[1] == {"prompt": "", "normalize_embeddings": True}
+    assert json.loads(ref.read_text(encoding="utf-8"))["model"] == EMBEDDING_MODEL
+    with FakeServer("vllm") as server:
+        monkeypatch.setattr(sys, "argv", ["embedding_compare", "--url", server.url, "--model", EMBEDDING_MODEL,
+                                          "--reference", str(ref)])
+        ec.main()
+    assert "min 1.000000, mean 1.000000" in capsys.readouterr().out

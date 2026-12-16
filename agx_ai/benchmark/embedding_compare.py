@@ -12,9 +12,14 @@ Examples:
         --env-file llama-cpp/llama-cpp.env
     uv run -m agx_ai.benchmark.embedding_compare --url http://localhost:9935 --reference ref-embeddinggemma2.json \
         --env-file llama-cpp/llama-cpp.env
+    # A reference with sentence-transformers in FP32 on the CPU (the "embedding" extra), without a server: the texts
+    # without the model's prompts, as the server gets them
+    uv run --extra embedding -m agx_ai.benchmark.embedding_compare --sentence-transformers google/embeddinggemma-2 \
+        --save ref-embeddinggemma2.json
 """
 
 import argparse
+import importlib
 import json
 import math
 import os
@@ -62,6 +67,16 @@ def embed(url: str, api_key: str | None, model: str | None, inputs: list[str]) -
     return model, vectors
 
 
+def embed_sentence_transformers(model: str, inputs: list[str]) -> list[list[float]]:
+    """The embeddings of sentence-transformers in FP32 on the CPU, one text at a time, without the model's prompts.
+
+    Needs the ``embedding`` extra (``uv run --extra embedding``) and the model in the Hugging Face cache.
+    """
+    st = importlib.import_module("sentence_transformers")
+    encoder = st.SentenceTransformer(model, device="cpu", model_kwargs={"dtype": "float32"})
+    return [encoder.encode([text], prompt="", normalize_embeddings=True)[0].tolist() for text in inputs]
+
+
 def cosine(a: list[float], b: list[float]) -> float:
     """The cosine similarity of two vectors."""
     dot = sum(x * y for x, y in zip(a, b, strict=True))
@@ -80,7 +95,12 @@ def read_api_key(env_file: str | None) -> str | None:
 def main() -> None:
     """Embed the texts and save them or compare them with the reference."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--url", required=True, help="The server to test")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--url", help="The server to test")
+    source.add_argument(
+        "--sentence-transformers", metavar="MODEL",
+        help="Embed with sentence-transformers in FP32 on the CPU instead of a server (the embedding extra)",
+    )
     parser.add_argument("--model", help="The model id (default: the first of /v1/models)")
     parser.add_argument("--env-file", help="A file with LLAMA_API_KEY (default: the environment variable)")
     group = parser.add_mutually_exclusive_group(required=True)
@@ -91,7 +111,10 @@ def main() -> None:
 
     api_key = read_api_key(args.env_file)
     inputs = texts()
-    model, vectors = embed(args.url, api_key, args.model, inputs)
+    if args.sentence_transformers:
+        model, vectors = args.sentence_transformers, embed_sentence_transformers(args.sentence_transformers, inputs)
+    else:
+        model, vectors = embed(args.url, api_key, args.model, inputs)
     if args.save:
         pathlib.Path(args.save).write_text(json.dumps({"model": model, "texts": inputs, "embeddings": vectors}))
         print(f"Saved {len(vectors)} embeddings of {model} ({len(vectors[0])} dimensions) to {args.save}")

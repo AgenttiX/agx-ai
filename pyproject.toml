@@ -79,6 +79,13 @@ openvino = [
 # vLLM pins an older PyTorch than the openvino extra, so the two extras cannot be installed together.
 # llm-compressor and safetensors are for the checkpoint scripts (agx_ai/vllm/quantize). llm-compressor and vLLM pin
 # compressed-tensors exactly, and llm-compressor 0.15.0 matches vLLM 0.35.0.
+# The reference embeddings of agx_ai.benchmark.embedding_compare (--sentence-transformers: FP32 on the CPU, as in the
+# model cards): "uv run --extra embedding ...". Its torch and torchvision come from the PyTorch CPU index (below).
+# torchvision: the processor of EmbeddingGemma 2 (also for text only).
+embedding = [
+    "sentence-transformers >= 6.3.0",
+    "torchvision >= 0.29.0",
+]
 vllm = [
     "llmcompressor >= 0.15.0",
     "safetensors >= 0.8.0",
@@ -114,7 +121,8 @@ dev = [
     "twine >= 7.0.0",
 ]
 
-# Only torch comes from the PyTorch CPU index (for the openvino extra), and everything else from PyPI.
+# Only torch and torchvision come from the PyTorch CPU index (for the openvino and embedding extras), and everything
+# else from PyPI.
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
@@ -122,6 +130,7 @@ explicit = true
 
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
 
 [tool.uv]
 # "uv sync" installs the full development environment, including the tools for building the documentation.
