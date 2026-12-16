@@ -106,11 +106,15 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    16k-token code context 91.4 -> 119.4 t/s). Left:
    - 3456- and 4608-token chunks were no faster (2026-12-15: the 16k code context 119 t/s with all three; README), so
      the SSD's ~92 ms of reads per layer of a 2304-token chunk no longer limit the prompts.
-   - One run of the GPU share took 79.3 instead of 119.4 t/s, and in the first full benchmark of the built image the
+   - **Found on 2026-12-16: memory pressure** ([README](README.md#qwen4-35b-a3b-the-rest-of-a-prompt-chunk-2026-12-16)):
+     with 1.1 GiB `MemAvailable` at the lowest (1.2 GB more in tmpfs), every test was 5-17 % slower, with 9x the
+     major faults and 10-18x the swap-ins; the clean runs had 2.5 GiB. Earlier:
+     one run of the GPU share took 79.3 instead of 119.4 t/s, and in the first full benchmark of the built image the
      long contexts and edits were 15-25 % slower than in the second (16k: 78.1 vs 102.0 t/s; not reproduced alone,
      in a row or after chat, at the same temperature and memory); the traced run's layers outside the experts were
-     slower too: look for what competes (the page cache, the GPU's other work, the clocks) with `power_sample.sh` and
-     `/proc/vmstat`.
+     slower too. Whether those runs were short of memory as well was not recorded; if a slow run recurs with ~2.5 GiB
+     available, run `/proc/vmstat` and the clocks alongside (not the interconnect's debugfs: the diagnostics cost
+     decoding ~5 %).
    - 64-row tiles for experts with more than ~56 rows (a second pipeline per phase; ~10 % less GPU time for 64-128
      rows; ~1 % of a chunk, estimated on 2026-12-16).
 5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured again on 2026-12-12:
