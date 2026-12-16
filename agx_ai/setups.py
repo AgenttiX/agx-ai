@@ -101,16 +101,16 @@ _A4000_GPU_DIRS: tuple[str, ...] = ("llama-cpp-rtx-a4000", "vllm-rtx-a4000", "vl
 SETUPS: dict[str, Setup] = {
     **{d: Setup(conflicts=tuple(o for o in _A4000_GPU_DIRS if o != d)) for d in _A4000_GPU_DIRS},
     "vllm-rtx3090-qwen4": Setup(conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-qwen4")),
-    # ~43 GiB of pinned RAM, so the expert workers of the others on the Radeon VII are stopped too. The Radeon VII is
-    # left to the embedding model and the reranker.
+    # ~43 GiB of pinned RAM, so the expert workers of the others on the Radeon VII are stopped too. The
+    # Radeon VII has room for the embedding model and the reranker next to the experts of 4 layers.
     "vllm-rtx3090-hyperqwen-qwen4": Setup(
         conflicts=tuple(d for d in _Z2E_GPU_DIRS
                         if d not in ("vllm-rtx3090-hyperqwen-qwen4", "vllm-radeon-vii-embedding")),
         companions=("vllm-radeon-vii-embedding",),
     ),
     # The whole Radeon VII
-    "llama-cpp-radeon-vii": Setup(conflicts=("vllm-radeon-vii-embedding",)),
-    "vllm-radeon-vii": Setup(conflicts=("vllm-radeon-vii-embedding",)),
+    "llama-cpp-radeon-vii": Setup(conflicts=("vllm-radeon-vii-embedding", "vllm-rtx3090-hyperqwen-qwen4")),
+    "vllm-radeon-vii": Setup(conflicts=("vllm-radeon-vii-embedding", "vllm-rtx3090-hyperqwen-qwen4")),
     "vllm-rtx3090-flash-next": Setup(
         # The 1 GiB huge pages of the arena of the cold experts (55.3 GiB, i.e. 56 pages) need root, so they are
         # disabled: the arena uses transparent huge pages. To reserve them again, uncomment these two lines.

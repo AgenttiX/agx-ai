@@ -1,0 +1,19 @@
+# The variant with 524288 tokens of context and no experts on the Radeon VII (the default until 2026-12-16): 6 GiB less RAM,
+# prompts 3-4 % faster, and room on the Radeon VII for the vision tower (QWEN4_VISION_DEVICE=rvii). See README.md.
+#   docker compose -f docker-compose.yml -f docker-compose.512k.yml up -d
+# or, for `uv run agx-ai start`, in .env: COMPOSE_FILE=docker-compose.yml:docker-compose.512k.yml
+services:
+  vllm:
+    environment:
+      # The most that the launcher allows with MODE=mtp, in 6 GiB of RAM
+      HOST_KV: "6"
+      MML: "524288"
+      # 1.0 GB instead of the launcher's 1.2 GB: no measurable difference in speed
+      KVM: "1000000000"
+      QWEN4_RVII_LAYERS: ""
+      # The launcher's CUDA graphs, of up to 256 tokens
+      SERVE_EXTRA: ""
+
+  rvii-experts:
+    environment:
+      QWEN4_RVII_LAYERS: ""

@@ -3,15 +3,16 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md).
 
-## 2026-12-16: vision on the RTX 3090 by default, 1M tokens next to the embedding model and the reranker
+## 2026-12-16: vision on the RTX 3090 and 1M tokens of context by default
 
 - The vision tower runs on the RTX 3090 with its weights in RAM by default (`QWEN4_VISION_DEVICE=stream`, the measurements are
   in the next section); the service `rvii-vision` idles unless `QWEN4_VISION_DEVICE=rvii`. The Radeon VII's peak with the embedding
   model and the reranker busy with texts and images fell from 15616 to 11747 MiB of 16368. The largest media (64 images of 1
-  megapixel and a video) in a 511719-token prompt: peak 21344 MiB (23884 MiB with the desktop).
+  megapixel and a video) in a 511719-token prompt (with 524288 tokens of context): peak 21344 MiB (23884 MiB with the desktop).
 - `rvii-1m` keeps its vision tower on the Radeon VII, as measured.
-- New: [`docker-compose.rvii-1m-embedding.yml`](docker-compose.rvii-1m-embedding.yml), 1048576 tokens of context next to the
-  embedding model and the reranker ([`README.md`](README.md#1m-tokens-next-to-the-embedding-model-and-the-reranker-2026-12-16)).
+- 1048576 instead of 524288 tokens of context, next to the embedding model and the reranker: the attention K/V in 12 GiB of
+  RAM, the routed experts of layers 0-3 on the Radeon VII. Prompts 3-4 % slower; chat 273 / 280 t/s, edits 540 / 578 t/s. The
+  former default is [`docker-compose.512k.yml`](docker-compose.512k.yml) ([`README.md`](README.md#1m-tokens-next-to-the-embedding-model-and-the-reranker-2026-12-16)).
 
 ## 2026-12-16: images next to other requests
 
