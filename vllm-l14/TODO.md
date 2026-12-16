@@ -20,8 +20,7 @@ Open work for this configuration, as of 2026-12-16. The measurements behind it a
   image has `intel-cmplr-lib-ur` 2026.2 or newer (with a newer PyTorch), which fixes a double release of events.
 - The sampler without the sort (`xpu_sampler.py`) in the latest image too (Gemma 4, Qwen3.6): v0.35.0's sampling code
   differs, so it needs its own hunks in `vllm-intel.patch`.
-- Prompt chunks of two blocks (2176) for the vision config and Qwen3.6 (2048 now, not tested; check the block size in
-  the log).
+- Prompt chunks of two blocks (2176) for Qwen3.6 (2048 now, not tested; check the block size in the log).
 - Report the [miscompiled convolution](README.md#a-miscompiled-convolution) to Triton's Intel backend and vLLM, with
   [`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) as the start of a reproducer.
 - Decoding is limited by the host's time per kernel (~1850 kernels per step,
@@ -34,7 +33,8 @@ Open work for this configuration, as of 2026-12-16. The measurements behind it a
   the two images.
 - A longer context with the BF16 KV cache (~4-5 GB of RAM are left), or an FP8 KV cache with MTP. FP8 was not tested on the server
   since the move to upstream's XPU implementation (only `qsa.cl` in `test_qsa.py --fp8`).
-- Why images take longer than with i915 and without MTP (9.9 against 8.3 s).
+- Faster images (9.0 s for 1280x960; 8.3 s with i915 and without MTP): about half or more of it is the vision tower
+  ([README](README.md#prompt-chunks-of-two-blocks-2026-12-16)).
 - llama.cpp and OpenVINO on this laptop.
 
 ## Gemma 4 and Qwen3.6

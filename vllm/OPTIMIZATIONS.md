@@ -1872,7 +1872,8 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   Qwen3.6-35B-A3B with FP16 states): `max-num-batched-tokens` should be a multiple of the block size (2048 gave chunks
   of 1088). With the experts copied over PCIe per chunk, 3264 instead of 1088 made prompts 1.1 times as fast, 1.3
   times with the 64-row MoE tiles below. With the experts read from the SSD (ThinkPad L14, Qwen4-35B-A3B, 2026-12-16),
-  2176 instead of 2048 made prompts 11-13 % faster, and 4 % with all of them in RAM.
+  2176 instead of 2048 made prompts 11-13 % faster, and 4 % with all of them in RAM (also with the vision tower; images
+  gained nothing).
 - **MoE tiles for many experts**: the dp4a MoE GEMM pads each expert to a tile, so with 256 experts and a few thousand
   tokens per chunk (~68 rows per expert), 128-row tiles were half padding; 64-row tiles are also faster per row on
   Pascal (1.17 vs. 0.85 TOPS), and now used there up to 256 rows per expert (+17 % prompt processing).

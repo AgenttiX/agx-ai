@@ -48,7 +48,7 @@ context; it depends on the other programs. The xe driver does not count the GPU'
 | Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 5.4 GB | **14.6 / 14.2 / 12.8** t/s (256 tokens: 15.3) | **311-326 / 213 / 151** t/s | Needs ~23 GB: close other large programs. **Faster than OpenVINO** (CPU: 9.4-9.8 t/s, pp 28 t/s at 3.7k) |
 | Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 3.8 GB | **22.0 / 20.8** t/s / - (edits 27.7) | 6.4k: 257, 14.8k: 258 t/s | Needs ~24 GB: close other large programs. Measured idle with thinkfan, 2176-token chunks and the sampler without the sort (2026-12-16, [below](#a-sampler-without-the-sort-2026-12-16); 17.4 / 17.0, edits 22.5 on 2026-12-11). Without MTP (the image of 2026-12-10): chat 11.3, at 6.4k 10.0, edits 10.8 t/s. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
 | The same with the experts on the SSD and a 6 GiB cache of them ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml), [below](#experts-on-the-ssd-2026-12-11)) | 16384 | ~11 GB | **15.9 / 15.6** t/s / - (edits 19.0) | 6.4k: 241, 14.8k: 247 t/s | For using the laptop for other things at the same time: ~7 GB more RAM left. Measured idle with thinkfan (2026-12-16); a 4 GiB cache leaves ~3 GB more RAM but is 20-25 % slower ([below](#cache-size-2026-12-14)). Prompts are 4-12 % slower than in RAM ([below](#prompt-chunks-of-two-blocks-2026-12-16)) |
-| The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 2.2 GB | 17.0 / 16.3 t/s / - | 6.4k: 193 t/s | A 1280x960 image in 9.9 s (8.3 s with i915 and without MTP, 2026-12-08). Video not tested again: 8-10 s for 4 s (64 frames) on 2026-12-07 |
+| The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.0 GB | **22.1 / 20.9** t/s / - (edits 27.6) | 6.4k: 257, 14.8k: 259 t/s | As fast as text only. A 1280x960 image in 9.0 s, a 4-s video (64 frames) in ~6 s. Measured idle with thinkfan (2026-12-16, [below](#prompt-chunks-of-two-blocks-2026-12-16)); 17.0 / 16.3 and 193 t/s on 2026-12-11 |
 
 ## Hardware and software
 
@@ -784,6 +784,25 @@ So with the experts on the SSD, prompts are now within 4-12 % of those with the 
 Quality (retrieval at 8k and 14k tokens, MTP 2, the new sampler, against the first run of 2026-12-14 with 2048): in RAM
 with 2176 80 and 81/88, mean KLD 0.045 and 0.028, 14 and 12 top-token flips; with the SSD 83/88, 0.034, 10 flips. The
 same day with 2048 in RAM: 84 and 81/88, 0.031 and 0.026, 10 and 12 flips. So within the noise.
+
+The vision config (experts in RAM, the new sampler in both arms), alternating 2048 2176 2048 2176, each from a fresh start:
+
+| | 2048 (chunks of 1088) | **2176** |
+|---|---|---|
+| Prompts of 5.3k (mean of 3) / 14.2k tokens | 249, 250 / 238, 240 t/s | **259, 260 / 250, 250** t/s |
+| Two 1280x960 images (2018 tokens), one of them sent before: first token | 12.2, 12.1 s | 12.2, 12.2 s |
+| ~1900 tokens of code and two images (3923 tokens), one of them sent before: first token | 20.2, 20.1 s | 19.6, 19.7 s |
+| A 4-s video (64 frames, 972 tokens), the first time: first token | 6.4, 6.2 s | 6.1, 6.2 s |
+| Least RAM available | 2.9, 2.5 GB | 2.8, 3.0 GB |
+| PyTorch's memory at most | 21.7 GiB | 21.7 GiB |
+
+Prompts are 4 % faster, as without the vision tower, for only 30 MiB more of PyTorch's memory. Images gain nothing: one fits in a
+chunk either way, and about half or more of the time goes to the vision tower (an image sent before, whose output vLLM keeps, took
+3.8 s; new ones 8-10.5 s). Two new images in one request were not timed. The texts in the images, also in those that follow code, and the video's motion were read correctly in all 32 requests; in
+one of them (2048) the model read the text but then rambled instead of answering. 3264 was not tested, as it was not reliably
+faster in RAM. The full benchmark with 2176: chat 22.1, at 6.4k tokens 257 / 20.9, edits 27.6, a 14.8k prompt 259 t/s, an image
+9.0 s, so the vision tower costs no speed, only RAM. Retrieval was not run again, as text takes the same path as in the text
+config.
 
 ### Cache size (2026-12-14)
 
