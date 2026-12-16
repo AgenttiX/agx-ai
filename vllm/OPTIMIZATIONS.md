@@ -1871,7 +1871,8 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
 - **Hybrid models chunk their prefill at the prefix cache's blocks** (`mamba-cache-mode: align`, 1088 tokens for
   Qwen3.6-35B-A3B with FP16 states): `max-num-batched-tokens` should be a multiple of the block size (2048 gave chunks
   of 1088). With the experts copied over PCIe per chunk, 3264 instead of 1088 made prompts 1.1 times as fast, 1.3
-  times with the 64-row MoE tiles below.
+  times with the 64-row MoE tiles below. With the experts read from the SSD (ThinkPad L14, Qwen4-35B-A3B, 2026-12-16),
+  2176 instead of 2048 made prompts 11-13 % faster, and 4 % with all of them in RAM.
 - **MoE tiles for many experts**: the dp4a MoE GEMM pads each expert to a tile, so with 256 experts and a few thousand
   tokens per chunk (~68 rows per expert), 128-row tiles were half padding; 64-row tiles are also faster per row on
   Pascal (1.17 vs. 0.85 TOPS), and now used there up to 256 rows per expert (+17 % prompt processing).
@@ -2065,8 +2066,14 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   which kernels a step launches. On 2026-12-14, other exact OpenCL C kernels in place of Triton's (Qwen4's QSA stores,
   group compression and mrope, ~66 launches, and the conv1d of MTP steps fused into `gdn.cl`, 28) gave the same
   gather assertion while decoding in 1 of 6 benchmarks, and the image's Triton kernels none in 10+; two busy loops on
-  the CPU did not provoke it (combine kernel, 2 benchmarks). So the race is likely not in any one kernel, but in
-  replacing Triton's launches by OpenCL C ones on the same queue; such kernels are off by default until it is found.
+  the CPU did not provoke it (combine kernel, 2 benchmarks). On 2026-12-16 it did not come back in two 45-minute runs
+  with all of these kernels, nor in a stress test of the queue, and a trace showed no difference between Triton's and
+  OpenCL C launches for the runtime, and the engine also died once in a benchmark's chats without them, so they are
+  probably not the cause ([details](../vllm-l14/README.md#the-crash-not-reproduced-2026-12-16)). They stay off for now.
+- **Benchmarks with a seed do not use vLLM's fused XPU sampler** (2026-12-16): it does not take requests with a seed, and
+  vLLM then sorts the whole vocabulary of every row and scatters it back for top-k and top-p: 6.55 ms per step for 3 x
+  248,320 logits on Meteor Lake. `topk()` for the top-k, and the top-p among those, takes 1.57 ms: chat 21.1 -> 22.0 t/s
+  in RAM ([`xpu_sampler.py`](../agx_ai/vllm/intel/xpu_sampler.py)).
 - **`SYCL_CACHE_PERSISTENT=1`** (with `SYCL_CACHE_DIR` in the cache volume) saves the compilation of PyTorch's SYCL
   kernels on the first request after each start: Qwen4-35B-A3B 124.6 -> 11.6 s for 100 tokens (~1.1 GB on disk).
 - **Cooling and other programs move a thin laptop's results more than kernels do** (ThinkPad L14 Gen 5, 2026-12-13):

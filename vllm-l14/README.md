@@ -46,8 +46,8 @@ context; it depends on the other programs. The xe driver does not count the GPU'
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head | 131072 (the model's maximum) | 14.4 GB | **23.7 / 22.8 / 22.0** t/s (256 tokens: 30.1) | **464 / 275 / 131** t/s | Images (1280x960: 2.5 s), video and audio |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head | 131072 (the model's maximum) | 3.9 GB | **15.0 / 14.5 / 13.8** t/s (256 tokens: 16.9) | **244 / 180 / 88** t/s | Images (1280x960: 5.4 s) and video; no audio (the model has no audio tower). Needs ~22 GB: close other large programs. **Faster than llama.cpp** (i915, 50000 tokens: chat 8.1-8.9 t/s, pp 125-129 t/s at 3.5k) and OpenVINO (CPU: 8.3-8.6 t/s, pp 35 t/s at 3.7k) |
 | Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 5.4 GB | **14.6 / 14.2 / 12.8** t/s (256 tokens: 15.3) | **311-326 / 213 / 151** t/s | Needs ~23 GB: close other large programs. **Faster than OpenVINO** (CPU: 9.4-9.8 t/s, pp 28 t/s at 3.7k) |
-| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 3.8 GB | **21.7 / 20.3** t/s / - (edits 27.1) | 6.4k: 244, 14.8k: 217 t/s | Needs ~24 GB: close other large programs. Measured idle with thinkfan and the fused hyper-connection projections (2026-12-13; 17.4 / 17.0, edits 22.5 on 2026-12-11, [below](#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)). Without MTP (the image of 2026-12-10): chat 11.3, at 6.4k 10.0, edits 10.8 t/s. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
-| The same with the experts on the SSD and a 6 GiB cache of them ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml), [below](#experts-on-the-ssd-2026-12-11)) | 16384 | ~11 GB | **13.6 / 13.3** t/s / - (edits 17.1) | 6.4k: 186 t/s | For using the laptop for other things at the same time: ~7 GB more RAM left. Measured idle with thinkfan (2026-12-14); a 4 GiB cache leaves ~3 GB more RAM but is 20-25 % slower (chat 11.4, 6.4k 11.3, edits 13.7 t/s, [below](#cache-size-2026-12-14)). Prompts in a conversation are slower (the cache holds the last answer's experts) |
+| Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 3.8 GB | **22.0 / 20.8** t/s / - (edits 27.7) | 6.4k: 257, 14.8k: 258 t/s | Needs ~24 GB: close other large programs. Measured idle with thinkfan, 2176-token chunks and the sampler without the sort (2026-12-16, [below](#a-sampler-without-the-sort-2026-12-16); 17.4 / 17.0, edits 22.5 on 2026-12-11). Without MTP (the image of 2026-12-10): chat 11.3, at 6.4k 10.0, edits 10.8 t/s. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
+| The same with the experts on the SSD and a 6 GiB cache of them ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml), [below](#experts-on-the-ssd-2026-12-11)) | 16384 | ~11 GB | **15.9 / 15.6** t/s / - (edits 19.0) | 6.4k: 241, 14.8k: 247 t/s | For using the laptop for other things at the same time: ~7 GB more RAM left. Measured idle with thinkfan (2026-12-16); a 4 GiB cache leaves ~3 GB more RAM but is 20-25 % slower ([below](#cache-size-2026-12-14)). Prompts are 4-12 % slower than in RAM ([below](#prompt-chunks-of-two-blocks-2026-12-16)) |
 | The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 2.2 GB | 17.0 / 16.3 t/s / - | 6.4k: 193 t/s | A 1280x960 image in 9.9 s (8.3 s with i915 and without MTP, 2026-12-08). Video not tested again: 8-10 s for 4 s (64 frames) on 2026-12-07 |
 
 ## Hardware and software
@@ -561,7 +561,8 @@ How it works ([`xpu_experts.py`](../agx_ai/vllm/intel/xpu_experts.py),
   test, a MoE layer read from a shared allocation of 5.4 GiB took 1.08 instead of 0.73 ms. Not resolved then; on the idle laptop
   with thinkfan, 6 GiB was 20-25 % faster ([below](#cache-size-2026-12-14)) and is now the default.
 - **Prompts in the middle of a conversation** (the 6.4k and edit tests) are slower than with the experts in RAM, as
-  their first chunks find the cache full of the last answer's experts; long prompts are as fast.
+  their first chunks find the cache full of the last answer's experts; long prompts are as fast. (Not the reason:
+  [2026-12-16](#prompt-chunks-of-two-blocks-2026-12-16).)
 - **Memory:** with the default, the RAM available went from 26.1 to 14.3 GB at the least (during the 14.8k-token
   prompt), ~11.8 GB for the whole server: the 4 GiB cache, the other weights (2.9 GiB), the KV cache (0.9 GiB), the
   processes (~3.5 GiB) and the activations of the prompt. So the server needs about the cache plus ~8 GB. With the
@@ -693,14 +694,96 @@ every N steps: host tasks, reads, time reading, copying and queued).
 
   The last N died while decoding a chat answer on the same device assertion as the combine kernel ("scatter gather
   kernel index out of bounds"): 1 crash in 6 benchmarks with these kernels (two A/B arms, two quality runs and the
-  first A/B's two), none in 10+ with the image's Triton kernels. So the race is likely not in one kernel, but in
-  Triton launches replaced by OpenCL C ones; both are off by default (`VLLM_XPU_QSA_OPS=1`,
-  `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC=1`) until its cause is found.
+  first A/B's two), none in 10+ with the image's Triton kernels. Both are off by default (`VLLM_XPU_QSA_OPS=1`,
+  `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC=1`) until the cause is found ([below](#the-crash-not-reproduced-2026-12-16)).
 - **The W4A8 GEMV is near the memory's speed**: Qwen4's shapes at 3 rows read 53-74 GB/s (the in_proj 64, the
   lm_head 73, copying 1 GiB 66.5 GB/s read + write); 1 or 4 rows per subgroup instead of 2 were slower.
 - **The SSD reads are near the device's speed for a layer's parallelism**: 1.5 MiB direct reads at 2.4 GB/s with one
   thread, 4.7-4.8 GB/s with 4 or 8, 5.3 GB/s with 16 (in the server: ~0.84 ms per read). Reading in parts of 256 KiB
   was slower (waits of 103-124 vs. 82-105 ms per step), and pinning the main thread to the P-cores did not help.
+
+### The crash, not reproduced (2026-12-16)
+
+The crashes of the two items above (2 with a gather assertion, 1 a segfault in `urEnqueueKernelLaunch`) did not come
+back in tests made for them, so the cause is not known. Later that day, the engine died once in the chats of a normal
+benchmark **with all three sets of OpenCL C kernels off** (the SSD config; the same arm repeated without a crash). Its
+log was not saved, so whether it was the same assertion is not known. So the kernels are probably not the cause:
+
+- **Where:** most likely `logits.scatter_()` of the sampler's top-k/top-p for requests with a seed (the benchmark's
+  chats), which takes its indices from a sort of the whole vocabulary: the failing work-items were the 7,724th and
+  11,063rd, the other gathers of a decoding step are far smaller, and both died in chats. Inferred from the sizes.
+- **In the server, all three sets on:** 25,700 sorts checked on the GPU in RAM and 18,000 with the experts on the SSD
+  and four busy loops on the CPU (45 min each), none wrong. The first check waited for the GPU in every step, which may
+  itself have hidden the fault.
+- **Without the model:** ~46,000 steps of 500-1000 launches (PyTorch, OpenCL C and Triton mixed, with a result that
+  depends on their order), the same sort, and a second thread waiting for events, none wrong.
+- **OpenCL C launches are not special to the runtime:** in a trace (`SYCL_UR_TRACE=2`), they and Triton's had the same
+  calls, events and argument sizes. With 3 crashes in 13 benchmarks against 0 in 10, chance alone puts all three on
+  one side about one time in six.
+- **A candidate:** the image's Level Zero adapter (`intel-cmplr-lib-ur` 2026.1.2, pinned by PyTorch 2.15.0) releases
+  the event of a barrier twice, seen in its disassembly. [intel/llvm#21871](https://github.com/intel/llvm/pull/21871)
+  fixed that and describes segfaults and stale reads with in-order queues and barriers, and 2026.2.1 has the fix. It
+  is not shown to be the cause. vLLM's XPU nightly of 2026-12-15 and its main branch still pin PyTorch 2.15.0, so no
+  newer base image has it, and 2026.2.1 needs another version of `umf` than the image has.
+- **What changed:** the sampler no longer sorts and scatters the vocabulary for requests with a seed and a top-k of up
+  to 128 ([below](#a-sampler-without-the-sort-2026-12-16)), so the code where it most likely died runs on 60 values
+  instead of 745,000. That this ends the crashes is not shown: it needs many hours of chats.
+
+### A sampler without the sort (2026-12-16)
+
+vLLM's fused XPU sampler does not take requests with a seed (the benchmarks send one). For those, vLLM sorted all 3 x
+248,320 logits of a step and scattered them back to keep the top 20. [`xpu_sampler.py`](../agx_ai/vllm/intel/xpu_sampler.py)
+finds them with `topk()` and writes only them back: 1.57 instead of 6.55 ms per step, the same logits in
+[`test_sampler.py`](../vllm-intel/kernels/test_sampler.py) with FP32 logits (among equal logits at the cut, BF16 ones
+have many, it may keep another number of them). Requests without a seed are not affected.
+
+| With 2176-token chunks | Chat | At 6.4k: generation | Edits: generation |
+|---|---|---|---|
+| In RAM: the sort | 21.1 t/s | 19.6 t/s | 26.4 t/s |
+| In RAM: `topk()` | **22.0** t/s | **20.8** t/s | **27.7** t/s |
+| SSD, 6 GiB: the sort | 14.9 t/s | 14.4 t/s | 17.9 t/s |
+| SSD, 6 GiB: `topk()` | **15.9** t/s | **15.6** t/s | **19.0** t/s |
+
+One run each. So about 1 t/s of a seeded chat's speed was the sampler's: the earlier numbers of this README have it too.
+
+### Prompt chunks of two blocks (2026-12-16)
+
+The plan was to read the experts of a prompt's first chunk ahead, as prompts in the middle of a conversation were slower
+with the experts on the SSD. The statistics per chunk (`AGX_EXPERT_LOG_STEPS`) showed that the first chunk is not
+special: every chunk waited ~0.3 s of ~4.5 s for the SSD. But the chunks had 1088 tokens, not the 2048 of
+`max-num-batched-tokens`: with prefix caching, vLLM ends the chunks of a hybrid model at the cache's blocks (1088
+tokens; also in [`../vllm/OPTIMIZATIONS.md`](../vllm/OPTIMIZATIONS.md)). A chunk reads nearly all experts again
+(~6000 of 10,500, ~9 GB), whatever its size. So larger chunks help, most of all with the SSD:
+
+| Prompts of 5.3k (mean of 3) / 14.2k tokens | SSD, 6 GiB | In RAM | PyTorch's memory (SSD / RAM) |
+|---|---|---|---|
+| 2048 (chunks of 1088) | 216 / 207 t/s | 247, 249 / 239, 239 t/s | - / 20.7 GiB |
+| **2176 (2 blocks)** | 240 / 233 t/s | **257, 258 / 250, 250** t/s | - / 21.3 GiB |
+| 3264 | 237 / 237 t/s | 260, 256 / 258, 248 t/s | - / 21.1 GiB |
+| 4352 | 247, 245 / 238, 237 t/s | - | - |
+| **2176, 32 experts per token read ahead** | **246, 244 / 236, 237** t/s | | 4.8 GiB / - |
+| 4352, 32 experts per token read ahead | 251, 250 / 240, 241 t/s | | 5.3 GiB / - |
+
+- **Reading more ahead:** from 512 tokens per chunk, the next layer's router now predicts 32 instead of 8 experts per
+  token (`AGX_EXPERT_PREFETCH_LARGE_K`), which cut the waits by about two thirds and made prompts 2 % faster.
+  Shorter chunks gained nothing from it and keep 8.
+- **2176 for both configs:** in RAM, 3264 was not reliably faster. With the SSD, 4352 is 2 % faster for 0.4 GiB more,
+  which that config is meant to save.
+
+`bench_http.py --repeat 2`, the old settings against the new ones (2176, and 32 experts; both with the sort):
+
+| | Prompt, 14.8k | At 6.4k: prompt | Edits: prompt | Chat |
+|---|---|---|---|---|
+| SSD, 6 GiB: before | 229 t/s | 217 t/s | 208 t/s | 15.3 t/s |
+| SSD, 6 GiB: now | **248** t/s | **242** t/s | **238** t/s | 14.9 t/s |
+| In RAM: before | 252 t/s | 247 t/s | 258 t/s | 20.9 t/s |
+| In RAM: now | **258** t/s | **257** t/s | **270** t/s | 21.1 t/s |
+
+So with the experts on the SSD, prompts are now within 4-12 % of those with the experts in RAM (before: 9-19 %).
+
+Quality (retrieval at 8k and 14k tokens, MTP 2, the new sampler, against the first run of 2026-12-14 with 2048): in RAM
+with 2176 80 and 81/88, mean KLD 0.045 and 0.028, 14 and 12 top-token flips; with the SSD 83/88, 0.034, 10 flips. The
+same day with 2048 in RAM: 84 and 81/88, 0.031 and 0.026, 10 and 12 flips. So within the noise.
 
 ### Cache size (2026-12-14)
 
