@@ -1,5 +1,8 @@
 # TODO
 
+- Decide whether the vision tower should run on the RTX 3090 by default (`QWEN4_VISION_DEVICE=stream`, README.md).
+- `streamed_vision.py` in the other configurations with the vision tower on the CPU or the Radeon VII
+  (`../vllm-rtx3090-qwen4`, `../vllm-rtx3090-hyperqwen`, `../vllm-rtx3090-flash-next`, `../vllm-rtx-a4000-qwen4`).
 - Find why `rvii.py`'s general path (vLLM's router, the request, a poll and a copy) gives wrong outputs when HyperQwen
   captures it in a CUDA graph (prefill steps of up to 256 tokens, verify steps of 9, 25 and 64 tokens), while it is
   right eagerly and the fused decode path is right in graphs (README.md, The Radeon VII). Fixed, it would let

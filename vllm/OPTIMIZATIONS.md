@@ -847,6 +847,17 @@ What has given the largest gains, roughly in order:
   video (64 frames at most, ~5900 tokens) 4.2 s; text speed and VRAM of the RTX 3090 unchanged. vLLM refuses dual
   batch overlap for multimodal models; it is safe without deepstack features (the micro-batches slice the encoder's
   embeddings and the M-RoPE positions), which `qwen4.patch` checks.
+- **A vision tower's weights in RAM, streamed block by block** (2026-12-16, `streamed_vision.py`, RTX 3090, PCIe 4.0
+  x16): Qwen4's tower (27 blocks, 0.83 GiB) took 0.10 s for a 1-megapixel image and 0.54 s for a 10-s video, 8-11
+  times faster than on the Radeon VII with the weights there, with two buffers of one block and at most 340 MiB of
+  temporary VRAM (PyTorch's cached memory of the prompts; the server's peak +70 MiB). Compute the frames of a video in
+  batches, as the tower attends only within a frame. Try this before a second GPU or the CPU on a card with fast
+  BF16 and PCIe.
+- **A vision tower on another device should not run in the engine's step** (2026-12-16, `vision_prefetch.py`): vLLM
+  blocks every request during the encoding, also if another device does it. Encode in the API server and give the
+  engine `image_embeds` / `video_embeds`: a text request during the encoding got its first token after 0.05 instead of
+  1.2 s (image) and 3.8 s (video). Keep the requests with media in order (repeated media refer to the engine's
+  cache by hash) and invalidate the sender's cache if a request is cancelled during the encoding.
 - **Qwen4-35B-A3B in HyperQwen's image with the tower on the CPU** (2026-12-15, `vllm-rtx-a4000-qwen4`): the same
   `cpu_vision.py` and a two-file patch, also with TP 2, NVFP4 KV and the host KV tier. The same KV cache and text speed as
   text only; an image 8-11 s, a 20-s 360p video 24-28 s with 16 threads. HyperQwen's own `VISION=1` uses the GPU and has no videos.

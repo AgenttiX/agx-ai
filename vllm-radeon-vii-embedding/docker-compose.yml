@@ -1,15 +1,20 @@
-# An embedding model on the Radeon VII of agx-z2e with vLLM, next to Qwen4-35B-A3B of ../vllm-rtx3090-qwen4 in its
-# 262k-rvii configuration (QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml), whose expert worker and vision tower use
-# at most ~6.2 GiB of the Radeon VII. Not next to ../vllm-radeon-vii or ../llama-cpp-radeon-vii, which take the whole GPU.
-# See README.md.
+# An embedding model and a reranker on the Radeon VII of agx-z2e with vLLM, by default Qwen3-VL-Embedding-2B (port 9934) and
+# Qwen3-VL-Reranker-2B (port 9935), next to Qwen4-35B-A3B of ../vllm-rtx3090-hyperqwen-qwen4, whose vision tower uses
+# up to 4.7 GiB of the Radeon VII. `uv run agx-ai start` starts both. Not next to ../vllm-radeon-vii,
+# ../llama-cpp-radeon-vii or the 1M configurations of Qwen4, which take the whole GPU. See README.md.
+#   docker compose up -d        # both
+#   EMBEDDING_CONFIG=config-embeddinggemma2.yaml docker compose up -d vllm   # another embedding model alone
 # The API key is that of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with both.
 services:
   vllm:
     # The image of ../vllm-radeon-vii (vLLM v0.33.0 for gfx906 with the fixes of its patches, see its Dockerfile).
-    # Built by ../.github/workflows/deploy-docker-vllm-radeon-vii.yml.
-    image: ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33
+    # Built by ../.github/workflows/deploy-docker-vllm-radeon-vii.yml; another one, e.g. a local build, with
+    # VLLM_GFX906_IMAGE. The Qwen3-VL models need the build with the RoPE fix of 2026-12-15 (README.md).
+    image: ${VLLM_GFX906_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33}
     container_name: vllm-radeon-vii-embedding
+    # ~2-3 GiB in use, more while the kernels are compiled at the first start
+    mem_limit: 20g
     # vllm-serve-warm runs the first start of a configuration twice, so that the memory leaked by the compilation of
     # the kernels is freed (see ../vllm-radeon-vii/README.md).
     entrypoint: ["/bin/sh", "-c", "exec vllm-serve-warm --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
@@ -36,8 +41,8 @@ services:
       # Checkpoints built locally (the int8 Qwen3-Embedding-4B, see README.md)
       - /home/mika/.cache/vllm-models:/models:ro
       - vllm-cache:/root/.cache/vllm
-      # The model: EMBEDDING_CONFIG=config-....yaml (README.md), EmbeddingGemma 2 by default.
-      - ./${EMBEDDING_CONFIG:-config-embeddinggemma2.yaml}:/etc/vllm/config.yaml:ro
+      # The model: EMBEDDING_CONFIG=config-....yaml (README.md), Qwen3-VL-Embedding-2B by default.
+      - ./${EMBEDDING_CONFIG:-config-qwen3-vl-embedding-2b-rerank.yaml}:/etc/vllm/config.yaml:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -46,13 +51,15 @@ services:
       retries: 3
       start_period: 15m
 
-  # A reranker on port 9935 (profile "rerank": docker compose --profile rerank up -d), RERANKER_CONFIG=config-....yaml
-  # (README.md). Start it after the embedding server: vLLM checks the free memory against gpu-memory-utilization
-  # at its start.
+  # The reranker on port 9935, RERANKER_CONFIG=config-....yaml (README.md). It starts after the embedding server: vLLM
+  # checks the free memory against gpu-memory-utilization at its start.
   reranker:
-    image: ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33
+    image: ${VLLM_GFX906_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33}
     container_name: vllm-radeon-vii-reranker
-    profiles: ["rerank"]
+    mem_limit: 20g
+    depends_on:
+      vllm:
+        condition: service_healthy
     entrypoint: ["/bin/sh", "-c", "exec vllm-serve-warm --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
     devices:
       - /dev/dri:/dev/dri
@@ -74,7 +81,7 @@ services:
       - /home/mika/.cache/vllm-models:/models:ro
       # Its own compile cache: both servers would write the tuned rocBLAS solutions to the same file.
       - reranker-cache:/root/.cache/vllm
-      - ./${RERANKER_CONFIG:-config-qwen3-reranker-4b.yaml}:/etc/vllm/config.yaml:ro
+      - ./${RERANKER_CONFIG:-config-qwen3-vl-reranker-2b.yaml}:/etc/vllm/config.yaml:ro
       # Qwen3-VL-Reranker's template with the generation prompt (config-qwen3-vl-reranker-2b.yaml)
       - ./qwen3-vl-reranker.jinja:/etc/vllm/qwen3-vl-reranker.jinja:ro
     restart: unless-stopped

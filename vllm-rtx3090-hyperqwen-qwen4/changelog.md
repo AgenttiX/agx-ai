@@ -1,0 +1,48 @@
+# Changelog
+
+The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
+[`README.md`](README.md).
+
+## 2026-12-16: images next to other requests
+
+vLLM runs the vision encoder inside the engine's step, so with the tower on the Radeon VII the RTX 3090 waited idle for
+it, and every other request with it. Two changes:
+
+- **Encoding before the engine** ([`vision_prefetch.py`](../agx_ai/vllm/hyperqwen/vision_prefetch.py), the default): the API
+  server sends the pixels of new images and videos to the Radeon VII's service in a thread and gives the engine the
+  finished embeddings (Qwen's `image_embeds` / `video_embeds` inputs). The engine answers other requests meanwhile. One
+  request at a time still runs on the RTX 3090 (`max-num-seqs` 1), but a text request overtakes one whose image is being
+  encoded, and an image is encoded while a longer answer is generated. If the service fails, the engine encodes the
+  pixels as before, with the CPU as fallback. `QWEN38_VISION_PREFETCH=0` turns it off.
+- **The tower on the RTX 3090 with its weights in RAM** ([`streamed_vision.py`](../agx_ai/vllm/hyperqwen/streamed_vision.py),
+  `QWEN4_VISION_DEVICE=stream docker compose up -d`): the 27 blocks are copied over PCIe 4.0 to two buffers of one
+  block each, one while the other computes, and videos are computed in batches of frames. Alone, 0.10 s for an image
+  of 1 megapixel and 0.54 s for a 10-s video (Radeon VII: 1.09 and 4.15 s), with at most 340 MiB of VRAM, most of which
+  comes from memory that PyTorch has cached for the prompts. Mean cosine similarity with FP32 on the CPU: 0.9997.
+
+[`media_overlap.py`](../agx_ai/benchmark/media_overlap.py), a 1280x960 image or a 10-s 1280x720 video, medians. "Text
+meanwhile" is the time to the first token of a short text request that arrives during the encoding (alone: 0.06 s):
+
+| Vision tower | Image: first token | Text meanwhile | Video: first token | Text meanwhile | Peak VRAM of the server, 518k-token context with a video |
+|---|---|---|---|---|---|
+| Radeon VII, encoding in the engine (before) | 1.32 s | 1.16 s | 5.63 s | 3.84 s | |
+| **Radeon VII, encoding before the engine (the default)** | 1.31 s | **0.05 s** | 5.68 s | **0.06 s** | 21316 MiB |
+| The same with the embedding model and the reranker busy | 6.73 s | 0.05 s | 32.3 s | 0.06 s | |
+| **RTX 3090, weights in RAM** | **0.33 s** | 0.36 s | **1.96 s** | 0.76 s | 21384 MiB |
+
+- On the RTX 3090, the wait of the text request includes the prompt and the 32-token answer of the request with the
+  image, which is ahead of it.
+- With both, the longest pause in an answer that was already being generated was 11-20 ms: a new request waits for its
+  end (one request at a time).
+- Text speed is the same (Radeon VII / RTX 3090): chat 291.8 / 279.7 t/s, generation 285.7 / 283.8 and 372.2 / 368.0 t/s
+  at 6.4k and 32k tokens, prompts 6869 / 6902 and 6695 / 6715 t/s.
+- The context did not have to be reduced for the streamed tower (23779 MiB of the card in use at the peak, with the desktop).
+- **Which one:** the default never delays text. The RTX 3090 answers questions about images 3-4 times sooner (16-20 times
+  when the Radeon VII also embeds or reranks) and leaves all of the Radeon VII to the embedding server (the
+  `rvii-vision` service can then be stopped), for a delay of 0.1 s per image and 0.5 s per video to others: better for
+  one user at a time.
+- In the first minute after a server start, two videos took 6-12 s longer, before the encoding began; not seen in the 26
+  videos after that.
+- Checked in both: repeated images (from the cache), six images in order, a client that leaves during the encoding,
+  two clients with the same new image, the colour and direction of two test videos; and the service stopped (an image
+  took 5.8 s on the CPU).

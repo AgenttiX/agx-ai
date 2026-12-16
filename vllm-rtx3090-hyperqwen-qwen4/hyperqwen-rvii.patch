@@ -84,6 +84,40 @@ diff -ruN a/vllm/v1/worker/gpu/mm/encoder_runner.py b/vllm/v1/worker/gpu/mm/enco
          ):
              cg_manager = self.cudagraph_manager
              cudagraph_output = (
+@@ -206,6 +211,12 @@
+                 else self.model.embed_multimodal(**mm_kwargs_batch)
+             )
+             sanity_check_mm_encoder_outputs(batch_outputs, expected_num_items=num_items)
++            if on_cpu:
++                # agx-ai: embeddings that came with the request (vision_prefetch.py)
++                # are on the CPU.
++                batch_outputs = [
++                    output.to(self.device, self.dtype) for output in batch_outputs
++                ]
+             encoder_outputs.extend(batch_outputs)
+         return [encoder_outputs[i] for i in np.argsort(order)]
+ 
+diff -ruN a/vllm/v1/engine/async_llm.py b/vllm/v1/engine/async_llm.py
+--- a/vllm/v1/engine/async_llm.py
++++ b/vllm/v1/engine/async_llm.py
+@@ -42,6 +42,7 @@
+ from vllm.logger import configure_logging_if_needed, init_logger
+ from vllm.lora.request import LoRARequest
+ from vllm.multimodal import MULTIMODAL_REGISTRY, MultiModalRegistry
++from vllm.multimodal.vision_prefetch import encode_prompt
+ from vllm.outputs import STREAM_FINISHED, PoolingRequestOutput, RequestOutput
+ from vllm.pooling_params import PoolingParams
+ from vllm.profiler.wrapper import TorchProfilerWrapper, create_frontend_profiler
+@@ -512,6 +513,9 @@
+         else:
+             if isinstance(prompt, dict) and "type" in prompt:
+                 # Rendered EngineInput; no blocking preprocessing needed.
++                # agx-ai: new images and videos are encoded on the Radeon VII here, so
++                # that the engine goes on with the other requests meanwhile.
++                prompt = await encode_prompt(prompt, self.renderer, self.vllm_config)
+                 request = self.input_processor.process_inputs(
+                     request_id,
+                     prompt,
 diff -ruN a/vllm/models/qwen4_exp/nvidia/rvii.py b/vllm/models/qwen4_exp/nvidia/rvii.py
 --- a/vllm/models/qwen4_exp/nvidia/rvii.py
 +++ b/vllm/models/qwen4_exp/nvidia/rvii.py

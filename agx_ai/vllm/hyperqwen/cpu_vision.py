@@ -14,7 +14,9 @@ as BF16 there. With mm_device_do_normalize (the default since vLLM v0.32), the p
 model's input normalization (input_norm) is applied here on the CPU too. Selected with QWEN38_VISION_DEVICE=cpu, with
 QWEN38_VISION_THREADS threads (default: PyTorch's). With QWEN38_VISION_DEVICE=rvii, the normalized pixels are sent to
 the Radeon VII service of rvii_vision/server.py over the Unix socket QWEN38_VISION_SOCKET (FP16 there, a fraction of a
-second per image), and the CPU computes only if the service fails. The same module as in ../flash_next, plus tensor
+second per image), and the CPU computes only if the service fails. With QWEN38_VISION_DEVICE=stream (Qwen4's image), the
+tower computes on vLLM's GPU with its weights in pinned RAM (streamed_vision.py). The same
+module as in ../flash_next, plus tensor
 parallelism (../../../vllm-rtx-a4000): the ranks split the frames of the videos and the images between them and exchange
 the embeddings.
 """
@@ -43,8 +45,15 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 
 def cpu_vision_enabled() -> bool:
-    """Whether the vision tower runs outside vLLM's GPU (QWEN38_VISION_DEVICE=cpu, or rvii with the CPU as fallback)."""
-    return os.environ.get(DEVICE_ENV, "gpu").strip().lower() in ("cpu", "rvii")
+    """Whether this module replaces vLLM's vision tower.
+
+    QWEN38_VISION_DEVICE=cpu, rvii (with the CPU as fallback), or stream (vLLM's GPU with the weights in RAM).
+    """
+    return _device() in ("cpu", "rvii", "stream")
+
+
+def _device() -> str:
+    return os.environ.get(DEVICE_ENV, "gpu").strip().lower()
 
 
 def _recv_exact(conn: socket.socket, n: int) -> bytes:
@@ -88,7 +97,7 @@ class CpuVisionTower(nn.Module):
             raise ValueError("The CPU vision tower does not implement deepstack features")
         # vLLM builds the model under a CUDA default device and a BF16 default dtype.
         with torch.device("cpu"):
-            model = Qwen3VLVisionModel(cfg).to(dtype=torch.float32).eval()
+            model = Qwen3VLVisionModel(cfg).to(dtype=torch.bfloat16 if _device() == "stream" else torch.float32).eval()
         # Not a registered submodule: vLLM must neither see these parameters nor move them.
         object.__setattr__(self, "_hf", model)
         # vLLM's pixel normalization with CPU buffers (build_mm_input_norm under torch.device("cpu")), or None. Not
@@ -98,7 +107,9 @@ class CpuVisionTower(nn.Module):
         self.out_hidden_size: int = cfg.out_hidden_size
         self.threads: int | None = int(os.environ.get(THREADS_ENV, "0")) or None
         self.remote: str | None = (os.environ.get(SOCKET_ENV, "/run/qwen-vision/vision.sock")
-                                   if os.environ.get(DEVICE_ENV, "").strip().lower() == "rvii" else None)
+                                   if _device() == "rvii" else None)
+        # The tower on vLLM's GPU with its weights in RAM (streamed_vision.py), after load_weights
+        object.__setattr__(self, "_streamed", None)
 
     @property
     def dtype(self) -> torch.dtype:
@@ -119,11 +130,17 @@ class CpuVisionTower(nn.Module):
             if param is None:
                 raise KeyError(f"unexpected vision tower weight {name!r}")
             with torch.no_grad():
-                param.copy_(tensor.to(device="cpu", dtype=torch.float32))
+                param.copy_(tensor.to(device="cpu", dtype=param.dtype))
             loaded.add(name)
         missing = set(params) - loaded
         if missing:
             raise KeyError(f"vision tower weights missing from the checkpoint: {sorted(missing)[:5]}")
+        if _device() == "stream":
+            # Not in the images that have only this module
+            from .streamed_vision import StreamedVision  # noqa: PLC0415  # pyrefly: ignore[missing-import]
+
+            device = torch.device("cuda", torch.cuda.current_device())
+            object.__setattr__(self, "_streamed", StreamedVision(self._hf, device))
         return loaded
 
     def forward(
@@ -182,6 +199,8 @@ class CpuVisionTower(nn.Module):
                         return _remote_embeddings(self.remote, pixel_values.to(torch.float32), grid)
                     except Exception as exc:  # noqa: BLE001 - the service is down or failed: use the CPU
                         logger.warning("Radeon VII vision service failed (%r); computing on the CPU", exc)
+                if self._streamed is not None:
+                    return self._streamed(pixel_values, grid)
                 out = self._hf(pixel_values.to(torch.float32), grid_thw=grid)
         finally:
             torch.set_num_threads(previous)

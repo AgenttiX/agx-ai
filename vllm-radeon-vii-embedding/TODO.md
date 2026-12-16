@@ -1,7 +1,7 @@
 # TODO
 
-- Add the embedding server (and a reranker) to LiteLLM if the CPU embedding servers on port 9933 are replaced by it.
-  Clients of Qwen3-VL-Embedding must send `"add_special_tokens": true` with `messages` (see README.md).
+- Plain `input` in the chat format on the server (LiteLLM clients): R@1 0.549 instead of 0.465, or 0.513 with the
+  clients' prefixes (README.md), e.g. with a small vLLM middleware.
 - Qwen3-Embedding-4B + Qwen3-Reranker-4B fit only with 0.4 GiB to spare (peak 15.6 GiB): an int4 reranker or a
   smaller prefill chunk would give more room.
 - Rerankers on the Radeon VII take 4.3-9 s per question (top 20): profile them (int8 dequantization in PyTorch,

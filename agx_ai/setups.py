@@ -10,7 +10,8 @@ other RTX 3090 and the Radeon VII configurations for Qwen4 and Flash-Next), and 
 --remove-orphans``. A configuration can also reserve 1 GiB huge pages before the start (needs sudo) and tell the
 runtime to use them, and ``stop`` gives them back after stopping the containers; this is disabled for all
 configurations, so that they start without root (Flash-Next's expert arena uses transparent huge pages instead, see
-``vllm-rtx3090-flash-next/HOST_TUNING.md``).
+``vllm-rtx3090-flash-next/HOST_TUNING.md``). A configuration can have companions, which are started and stopped with it
+(for ``vllm-rtx3090-hyperqwen-qwen4`` the embedding model and the reranker of ``vllm-radeon-vii-embedding``).
 
 ``models`` lists the models that a configuration serves through an OpenAI-compatible API, with their host ports, as
 the configuration is set in its ``.env``. They are read from the resolved Compose configuration and the files that it
@@ -81,6 +82,9 @@ class Setup:
     #: The configuration directories whose running containers are stopped before the start, in addition to those
     #: that publish the same host ports
     conflicts: tuple[str, ...] = ()
+    #: The configuration directories that are started after this one and stopped with it, e.g. an embedding server on
+    #: another GPU
+    companions: tuple[str, ...] = ()
 
 
 #: The configurations of the RTX 3090 and the Radeon VII of agx-z2e (also those on other ports): the expert workers
@@ -88,6 +92,7 @@ class Setup:
 _Z2E_GPU_DIRS: tuple[str, ...] = (
     "llama-cpp-rtx3090", "vllm-rtx3090", "vllm-rtx3090-hyperqwen", "vllm-rtx3090-hyperqwen-qwen4",
     "vllm-rtx3090-flash-next", "vllm-rtx3090-qwen4", "llama-cpp-radeon-vii", "vllm-radeon-vii",
+    "vllm-radeon-vii-embedding",
 )
 
 #: The configurations of the two RTX A4000 of the big machine (also those on other ports)
@@ -96,10 +101,16 @@ _A4000_GPU_DIRS: tuple[str, ...] = ("llama-cpp-rtx-a4000", "vllm-rtx-a4000", "vl
 SETUPS: dict[str, Setup] = {
     **{d: Setup(conflicts=tuple(o for o in _A4000_GPU_DIRS if o != d)) for d in _A4000_GPU_DIRS},
     "vllm-rtx3090-qwen4": Setup(conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-qwen4")),
-    # Only the RTX 3090, but ~43 GiB of pinned RAM: the expert workers of the others on the Radeon VII are stopped too.
+    # ~43 GiB of pinned RAM, so the expert workers of the others on the Radeon VII are stopped too. The Radeon VII has
+    # room for the embedding model and the reranker next to the vision tower.
     "vllm-rtx3090-hyperqwen-qwen4": Setup(
-        conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-hyperqwen-qwen4"),
+        conflicts=tuple(d for d in _Z2E_GPU_DIRS
+                        if d not in ("vllm-rtx3090-hyperqwen-qwen4", "vllm-radeon-vii-embedding")),
+        companions=("vllm-radeon-vii-embedding",),
     ),
+    # The whole Radeon VII
+    "llama-cpp-radeon-vii": Setup(conflicts=("vllm-radeon-vii-embedding",)),
+    "vllm-radeon-vii": Setup(conflicts=("vllm-radeon-vii-embedding",)),
     "vllm-rtx3090-flash-next": Setup(
         # The 1 GiB huge pages of the arena of the cold experts (55.3 GiB, i.e. 56 pages) need root, so they are
         # disabled: the arena uses transparent huge pages. To reserve them again, uncomment these two lines.
@@ -142,6 +153,11 @@ def resolve_directory(name: str | None, host: str | None = None) -> Path:
 def setup_of(directory: Path) -> Setup:
     """The extra settings of a configuration directory."""
     return SETUPS.get(directory.name, Setup())
+
+
+def companions_of(directory: Path) -> list[Path]:
+    """The configuration directories that are started and stopped with this one (its siblings)."""
+    return [directory.parent / name for name in setup_of(directory).companions]
 
 
 def hugepages() -> tuple[int, int]:
@@ -201,6 +217,9 @@ def _service_models(service: dict) -> list[tuple[str, bool, int | None]]:
         name = config.get("served-model-name") or config.get("model")
         if isinstance(name, list):
             name = name[0] if name else None
+        overrides = config.get("hf-overrides") or {}
+        if any("SequenceClassification" in str(a) for a in overrides.get("architectures") or ()):
+            return []  # a reranker, neither a chat nor an embedding model
         embedding = config.get("runner") == "pooling" or "embed" in (config.get("task"), config.get("convert"))
         return [(str(name), embedding, _int_or_none(config.get("max-num-seqs")))] if name else []
     if (path := mounts.get(LLAMA_CPP_PRESET)) is not None and path.is_file():
@@ -277,7 +296,8 @@ def start(directory: Path, use_hugepages: bool = True, pull: bool = True, remove
     """Pull the images, stop the conflicting containers, reserve the huge pages if needed and start the configuration.
 
     The images are pulled before anything is stopped, to keep the downtime short. Images that are built locally are
-    not pulled, and a failed pull (e.g. offline) leaves the local image.
+    not pulled, and a failed pull (e.g. offline) leaves the local image. The companions of the configuration are started
+    after it in the same way.
     """
     config = docker.compose_config(directory)
     if pull:
@@ -294,10 +314,14 @@ def start(directory: Path, use_hugepages: bool = True, pull: bool = True, remove
     misc.run(["docker", "compose", "up", "-d", *(["--remove-orphans"] if remove_orphans else [])],
                cwd=directory, env=env)
     print(f"Started {directory.name}; follow it with: docker compose -f {directory / 'docker-compose.yml'} logs -f")
+    for companion in companions_of(directory):
+        start(companion, use_hugepages, pull, remove_orphans)
 
 
 def stop(directory: Path, keep_hugepages: bool = False) -> None:
-    """Stop the configuration and release its huge pages."""
+    """Stop the companions of the configuration and the configuration, and release its huge pages."""
+    for companion in companions_of(directory):
+        stop(companion, keep_hugepages)
     misc.run(["docker", "compose", "stop"], cwd=directory)
     if setup_of(directory).hugepages_1g and not keep_hugepages:
         release_hugepages()
@@ -316,3 +340,5 @@ def status(directory: Path) -> None:
     if setup.hugepages_1g or total:
         print(f"1 GiB huge pages: {total} reserved, {free} free"
               + (f" (the configuration uses {setup.hugepages_1g})" if setup.hugepages_1g else ""))
+    for companion in companions_of(directory):
+        status(companion)

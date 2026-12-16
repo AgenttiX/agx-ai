@@ -10,6 +10,7 @@ llama.cpp and vLLM servers.
 | [`embedding_retrieval_eval`](embedding_retrieval_eval.py) | llama.cpp, vLLM |
 | [`embedding_corpus`](embedding_corpus.py) | none (writes the corpus for `embedding_retrieval_eval`) |
 | [`chat_stream`](chat_stream.py) | any OpenAI-compatible chat server, e.g. llama.cpp, vLLM and OpenVINO Model Server ([`../../openvino-l14-e4b`](../../openvino-l14-e4b)) |
+| [`media_overlap`](media_overlap.py) | any OpenAI-compatible chat server with image or video input |
 | [`llama_cpp.bench_container`](llama_cpp/bench_container.py), [`llama_cpp.kld`](llama_cpp/kld.py), [`llama_cpp.test_server`](llama_cpp/test_server.py) | llama.cpp |
 | [`vllm.test_server`](vllm/test_server.py), [`vllm.prefix_return`](vllm/prefix_return.py), [`vllm.concurrent_agents`](vllm/concurrent_agents.py), [`vllm.memprobe`](vllm/memprobe.py) | vLLM |
 
@@ -120,6 +121,20 @@ have only 32 tokens. An answer that ends without any text counts as wrong.
 ```sh
 uv run -m agx_ai.benchmark.chat_stream --url http://localhost:9934 --json /tmp/results.json
 uv run -m agx_ai.benchmark.chat_stream --url http://localhost:9932 --env-file llama-cpp/llama-cpp.env --no-thinking
+```
+
+## `media_overlap.py`: how much images and videos delay other requests
+
+One request with a new image or video and a text request at the same time, streamed and timed on the client: the time to
+the first token of each alone, of the text request while the media are encoded, and of the media while a longer answer
+is generated, with the longest pause in that answer. The results go to `benchmark/results/<host>-media.jsonl`. Choose
+`--delay` so that the text request arrives during the encoding: 0.1-0.3 s for an image, later for a video, which is
+decoded first (1.4 s for 10 s of 720p).
+
+```sh
+uv run -m agx_ai.benchmark.media_overlap --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env --label "..."
+uv run -m agx_ai.benchmark.media_overlap --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env --delay 2 \
+    --repeat 1 --video a.mp4 b.mp4 c.mp4 --label "..."  # three new videos per repeat
 ```
 
 ## `vllm/test_server.py`: a temporary vLLM server from another image or configuration

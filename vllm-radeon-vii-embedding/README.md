@@ -1,7 +1,7 @@
 # Embedding models on the Radeon VII with vLLM
 
-Serves embeddings on the Radeon VII of agx-z2e on port 9934, and optionally a reranker on port 9935 (profile
-`rerank`), next to Qwen4-35B-A3B of agx-z2e's default
+Serves embeddings on port 9934 and a reranker on port 9935 on the Radeon VII of agx-z2e, by default Qwen3-VL-Embedding-2B and
+Qwen3-VL-Reranker-2B (since 2026-12-16, started and stopped with Qwen4 by `uv run agx-ai start` / `stop`), next to Qwen4-35B-A3B of agx-z2e's default
 [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md), whose vision service uses 1.7-4.7 GiB of
 the Radeon VII, or of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) in its 262k-rvii configuration
 (`QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml`), whose expert worker and vision service use more of it (only
@@ -15,11 +15,11 @@ servers [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
 
 | Configuration | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | Single text | Notes |
 |---|---|---|---|---|---|---|---|---|
-| [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) (default) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.9 GiB peak | 3.3 GiB | **28585 t/s** (13421 t/s before the kernels of 2026-12-14) | | 0.04 s (500 tokens) | retrieval R@1 0.476 ([test](#more-models-next-to-hyperqwens-qwen4-2026-12-15)); 6-7 times the CPU server (4260-4700 t/s); attention with GEMMs and tuned rocBLAS solutions ([Kernels](#kernels-2026-12-14)) |
+| [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.9 GiB peak | 3.3 GiB | **28585 t/s** (13421 t/s before the kernels of 2026-12-14) | | 0.04 s (500 tokens) | retrieval R@1 0.476 ([test](#more-models-next-to-hyperqwens-qwen4-2026-12-15)); 6-7 times the CPU server (4260-4700 t/s); attention with GEMMs and tuned rocBLAS solutions ([Kernels](#kernels-2026-12-14)) |
 | [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2316-2330 t/s** (2191-2199 t/s with Triton's attention tiles, 2000-2047 t/s before them) | | 0.33 s | R@1 0.595; fits next to Qwen4's images (peak 10.4 GiB); 11-14 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit; the attention in a HIP kernel ([Kernels](#kernels-2026-12-14)) |
 | [`config-qwen3-embedding-8b.yaml`](config-qwen3-embedding-8b.yaml) | Qwen3-Embedding-8B, int8 weights in groups of 32 | 8192 | ~10.6 GiB | | 1046 t/s | | 0.67 s | R@1 0.602, within the noise of the 4B at half its speed; fits next to Qwen4's images and videos (peak 14.5 GiB) |
 | [`config-qwen3-vl-embedding-2b.yaml`](config-qwen3-vl-embedding-2b.yaml) | Qwen3-VL-Embedding-2B FP16: text, images and videos | 8192 | ~6.8 GiB | | 3789 t/s | | 0.17 s, an image 1.5-1.8 s | R@1 0.549 with `"add_special_tokens": true` ([why](#more-models-next-to-hyperqwens-qwen4-2026-12-15)); fits next to Qwen4's images and videos (peak 10.8 GiB) |
-| [`config-qwen3-vl-embedding-2b-rerank.yaml`](config-qwen3-vl-embedding-2b-rerank.yaml) + reranker [`config-qwen3-vl-reranker-2b.yaml`](config-qwen3-vl-reranker-2b.yaml) | Qwen3-VL-Embedding-2B (no videos) + Qwen3-VL-Reranker-2B FP16 | 4096 each | ~11.5 GiB together | | 5607 t/s | | 0.16 s; 4.3 s per question to rerank 20 chunks | **R@1 0.777** with the top 20 reranked; text and images (both servers); fits next to Qwen4's images and videos (peak 15.2-15.3 GiB, also with images to both servers); the reranker needs [`qwen3-vl-reranker.jinja`](qwen3-vl-reranker.jinja) |
+| **Default:** [`config-qwen3-vl-embedding-2b-rerank.yaml`](config-qwen3-vl-embedding-2b-rerank.yaml) + reranker [`config-qwen3-vl-reranker-2b.yaml`](config-qwen3-vl-reranker-2b.yaml) | Qwen3-VL-Embedding-2B (no videos) + Qwen3-VL-Reranker-2B FP16 | 4096 each | ~11.5 GiB together | | 5607 t/s | | 0.16 s; 4.3 s per question to rerank 20 chunks | **R@1 0.777** with the top 20 reranked; text and images (both servers); fits next to Qwen4's images and videos (peak 15.2-15.3 GiB, also with images to both servers); the reranker needs [`qwen3-vl-reranker.jinja`](qwen3-vl-reranker.jinja) |
 | [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) + reranker [`config-qwen3-reranker-4b.yaml`](config-qwen3-reranker-4b.yaml) | EmbeddingGemma 2 + Qwen3-Reranker-4B int8 | 8192 / 4096 | ~8.0 GiB together | | 28585 t/s | | 8.7 s per question to rerank 20 chunks | R@1 0.763 with the top 20 reranked; text only; fits (peak 12.1 GiB) |
 | [`config-qwen3-embedding-4b-rerank.yaml`](config-qwen3-embedding-4b-rerank.yaml) + reranker [`config-qwen3-reranker-4b.yaml`](config-qwen3-reranker-4b.yaml) | Qwen3-Embedding-4B int8 without CUDA graphs + Qwen3-Reranker-4B int8 | 4096 each | ~11.8 GiB together | | 1912 t/s | | 0.42 s; 9.2 s per question to rerank 20 chunks | R@1 0.765 with the top 20 reranked (measured with config-qwen3-embedding-4b.yaml, the same model and chunks of up to ~1000 tokens); text only; barely fits (peak 15.6 GiB); with the 8192-token config and CUDA graphs, the embedding server ran out of memory |
 | [`config-qwen3-vl-embedding-8b.yaml`](config-qwen3-vl-embedding-8b.yaml) | Qwen3-VL-Embedding-8B, int8 weights in groups of 32: text and images | 4096 | ~11.8 GiB | | 1121 t/s | | 0.53 s, an image 2.8-4 s | R@1 0.584; barely fits next to Qwen4's images and videos (peak 15.6 GiB of 16.0) |
@@ -400,15 +400,33 @@ perfectly pipelined kernel would have been at most ~1.5 times faster for a measu
 as fast or slower. FP16 GEMMs are at rocBLAS's ceiling: 19-21 TFLOPS for every projection in the layout of the image,
 and none of its 204 solutions was more than 3 % faster.
 
+## LiteLLM and other clients with plain `input`
+
+Both models are in [`../litellm/config.yaml`](../litellm/config.yaml) as `agx-z2e-rocm/Qwen/Qwen3-VL-Embedding-2B` and
+`agx-z2e-rocm/Qwen/Qwen3-VL-Reranker-2B`. Their credentials `agx-z2e-vllm-embedding` (API base `http://<host>:9934/v1`) and
+`agx-z2e-vllm-reranker` (`http://<host>:9935/v1`) have to be added in LiteLLM's UI. A plain `input` lacks the model's
+chat format, which vLLM applies only to `messages`. Clients with configurable prefixes should use these (`\n` is a line
+break):
+
+- Queries: `<|im_start|>system\nRetrieve text relevant to the user's query.<|im_end|>\n<|im_start|>user\n`
+- Documents: `<|im_start|>system\nRepresent the user's input.<|im_end|>\n<|im_start|>user\n`
+
+| Qwen3-VL-Embedding-2B (the corpus above) | R@1 | R@5 | R@10 | MRR |
+|---|---|---|---|---|
+| `messages` (the whole chat format) | 0.549 | 0.802 | 0.856 | 0.664 |
+| plain `input` with the prefixes | 0.513 | 0.772 | 0.835 | 0.628 |
+| plain `input` | 0.465 | 0.728 | 0.803 | 0.584 |
+
 ## Commands
 
 ```sh
-# Qwen4 (agx-z2e's default), then the embedding server (EmbeddingGemma 2)
-(cd ../vllm-rtx3090-hyperqwen-qwen4 && docker compose up -d)
+# Qwen4 (agx-z2e's default), Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B
+uv run agx-ai start
+# Only the embedding model and the reranker (which waits until the embedding model is ready)
 docker compose up -d
-# Or Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B (port 9935); start the embedding server first
-EMBEDDING_CONFIG=config-qwen3-vl-embedding-2b-rerank.yaml docker compose up -d vllm
-RERANKER_CONFIG=config-qwen3-vl-reranker-2b.yaml docker compose --profile rerank up -d reranker
+# Other models: an embedding model alone, or with a reranker
+docker compose stop reranker; EMBEDDING_CONFIG=config-qwen3-embedding-8b.yaml docker compose up -d vllm
+EMBEDDING_CONFIG=config-embeddinggemma2.yaml RERANKER_CONFIG=config-qwen3-reranker-4b.yaml docker compose up -d
 # An embedding of Qwen3-VL-Embedding (the instruction as the system message, the tokenizer's <|endoftext|> at the end)
 curl -s http://localhost:9934/v1/embeddings -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" \
     -d '{"model": "Qwen/Qwen3-VL-Embedding-2B", "add_generation_prompt": true, "add_special_tokens": true,

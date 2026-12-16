@@ -153,6 +153,23 @@ def test_start_not_enough_hugepages(host: FakeHost) -> None:
     assert env["QWEN38_EXPERT_STORE_HUGETLB"] == "0"
 
 
+def test_companions(host: FakeHost) -> None:
+    """The embedding server is started after the default configuration of agx-z2e, and stopped before it."""
+    embedding = setups.REPO_DIR / "vllm-radeon-vii-embedding"
+    up = ["docker", "compose", "up", "-d", "--remove-orphans"]
+    setups.start(HYPERQWEN_QWEN4, pull=False)
+    assert list(zip(host.cwds, host.commands, strict=True)) == [(HYPERQWEN_QWEN4, up), (embedding, up)]
+    host.cwds.clear()
+    setups.stop(HYPERQWEN_QWEN4)
+    assert host.cwds == [embedding, HYPERQWEN_QWEN4]
+    # Every companion exists, does not conflict with its configuration, and conflicts with the others on its GPU.
+    for name, setup in setups.SETUPS.items():
+        for companion in setup.companions:
+            assert (setups.REPO_DIR / companion / "docker-compose.yml").is_file(), name
+            assert companion not in setup.conflicts
+    assert "vllm-radeon-vii-embedding" in setups.SETUPS["vllm-rtx3090-qwen4"].conflicts
+
+
 def test_start_without_hugepages(host: FakeHost) -> None:
     main(["start", "vllm-rtx3090-flash-next", "--no-hugepages", "--no-pull", "--keep-orphans"])
     assert host.writes == []
@@ -231,6 +248,10 @@ def test_served_models(tmp_path: Path) -> None:
         setups.Model("org/Embed", 9931, True, "router", 2),
         setups.Model("org/Hyper", 9932, False, "hyperqwen", 6),
     ]
+    # A reranker is neither a chat nor an embedding model.
+    vllm_config.write_text("model: org/Reranker\nrunner: pooling\n"
+                           'hf-overrides: {"architectures": ["Qwen3VLForSequenceClassification"]}\n')
+    assert setups.served_models({"services": {"embedding": config["services"]["embedding"]}}) == []
     assert setups.Model("m", 9932, False, "s").url() == "http://localhost:9932/v1"
     assert setups.Model("m", 9932, False, "s").url("example.org") == "http://example.org:9932/v1"
 

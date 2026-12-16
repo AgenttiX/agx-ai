@@ -64,7 +64,9 @@ The image of this directory ([`Dockerfile`](Dockerfile)) adds to HyperQwen's ima
 - **Vision tower:** `cpu_vision.py` of [`../agx_ai/vllm/hyperqwen`](../agx_ai/vllm/hyperqwen) and its hooks (also in
   `hyperqwen-rvii.patch`): with `QWEN38_VISION_DEVICE=rvii` the tower runs in the `rvii-vision` service on the Radeon VII
   (as in `../vllm-rtx3090-qwen4`), its inputs stay on the CPU, and it takes no VRAM of the RTX 3090. HyperQwen's own
-  `VISION=1` runs it on the RTX 3090 (0.9 GiB).
+  `VISION=1` runs it on the RTX 3090 (0.9 GiB). Since 2026-12-16 the API server encodes the media before the engine
+  gets the request, and the tower can also run on the RTX 3090 with its weights in RAM
+  ([below](#images-next-to-other-requests)).
 
 Every variant serves images and videos (up to 64 images of 1 megapixel and one video of 64 frames and 12.6 megapixels
 per request, as `../vllm-rtx3090-qwen4`).
@@ -113,8 +115,23 @@ G: chat 304.6 t/s, generation 277.5 / 368.1 / 250.9 t/s at 6.4k / 32k / 100k, ed
   general path in graphs (above).
 - **Vision on the Radeon VII** costs nothing in text and code: a 1-megapixel image takes 1.35-1.5 s instead of 0.3 s, a
   10-s video 5.7-6.1 s instead of 1.7-2.0 s (`../vllm-rtx3090-qwen4`: 1.4-1.5 s and 6.2 s). The first image or video
-  after a start takes 20-40 s more (the service's kernels). On the RTX 3090 it needs the experts of ~5 layers on the
+  after a start takes 20-40 s more (the service's kernels). Kept in the RTX 3090's VRAM it needs the experts of ~5 layers on the
   Radeon VII to fit next to the desktop (E).
+
+## Images next to other requests
+
+The API server sends new images and videos to the Radeon VII's vision service before the engine gets the request
+([`vision_prefetch.py`](../agx_ai/vllm/hyperqwen/vision_prefetch.py)), so the RTX 3090 answers other requests meanwhile (one
+at a time, `max-num-seqs` 1). `QWEN4_VISION_DEVICE=stream docker compose up -d` runs the tower on the RTX 3090 instead, with its
+weights in RAM ([`streamed_vision.py`](../agx_ai/vllm/hyperqwen/streamed_vision.py)). The time to the first token:
+
+| Vision tower | Image | Video (10 s) | Text request during an image / a video |
+|---|---|---|---|
+| **Radeon VII (the default)** | 1.31 s; 6.7 s while the embedding model and the reranker are busy | 5.7 s; 32 s | **0.05 / 0.06 s** (as alone) |
+| RTX 3090, weights in RAM | **0.33 s** | **2.0 s** | 0.36 / 0.76 s |
+
+Text speed, context and VRAM are the same. The RTX 3090 suits one user at a time better; it also leaves all of the Radeon
+VII to the embedding server. The measurements are in [`changelog.md`](changelog.md).
 
 ## Hardware
 
@@ -129,7 +146,7 @@ G: chat 304.6 t/s, generation 277.5 / 368.1 / 250.9 t/s at 6.4k / 32k / 100k, ed
 | GPU architecture | Ampere (GA102, sm_86) |
 | VRAM | 24 GB GDDR6X (24576 MiB) |
 
-The Radeon VII of the computer is not used. See [`../vllm-rtx3090/README.md`](../vllm-rtx3090/README.md#hardware) for
+The Radeon VII of the computer runs the vision tower and `../vllm-radeon-vii-embedding`. See [`../vllm-rtx3090/README.md`](../vllm-rtx3090/README.md#hardware) for
 the details.
 
 ## Setup
@@ -144,12 +161,13 @@ docker compose -f docker-compose.yml -f docker-compose.rvii-1m.yml up -d
 ```
 
 or `uv run agx-ai start` (the default of agx-z2e) from the root of the repository, which stops the other
-configurations of the RTX 3090 and the Radeon VII (the expert worker of `../vllm-rtx3090-qwen4` pins RAM too), but not
-`../vllm-radeon-vii-embedding`. Stop that one before the `rvii-1m` variant.
+configurations of the RTX 3090 and the Radeon VII (the expert worker of `../vllm-rtx3090-qwen4` pins RAM too) and also
+starts the embedding model and the reranker of `../vllm-radeon-vii-embedding` (all healthy after ~3 min). Stop those
+before the `rvii-1m` variant: `docker compose -f ../vllm-radeon-vii-embedding/docker-compose.yml stop`.
 
 - **The image** `ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4` is HyperQwen's `ghcr.io/syv-ai/hyperqwen-qwen4` of its
   commit `5db33c8` (2026-12-14, vLLM 0.35.0rc1.dev241 with HyperQwen's patches, pinned by digest in the
-  [`Dockerfile`](Dockerfile)) with [`hyperqwen-rvii.patch`](hyperqwen-rvii.patch), `rvii.py` and `cpu_vision.py`, built by
+  [`Dockerfile`](Dockerfile)) with [`hyperqwen-rvii.patch`](hyperqwen-rvii.patch), `rvii.py`, `cpu_vision.py`, `streamed_vision.py` and `vision_prefetch.py`, built by
   [`../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen-qwen4.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen-qwen4.yml).
   Without `QWEN4_RVII_LAYERS` and `QWEN38_VISION_DEVICE` it behaves as HyperQwen's. Its launcher (`qwen4/serve.sh`) is
   configured with environment variables, and the arguments after `serve` go to `vllm serve` after its own (the later

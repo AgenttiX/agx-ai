@@ -147,6 +147,31 @@ model_list:
       supports_vision: true
       supports_video_input: true
 
+  # ../vllm-radeon-vii-embedding, next to Qwen4 of ../vllm-rtx3090-hyperqwen-qwen4: text and images, 4096 tokens. Their
+  # servers are on ports 9934 and 9935, so each has a credential of its own (API base http://<host>:9934/v1 and
+  # http://<host>:9935/v1, the API key of the other servers of agx-z2e).
+  # The embedding model expects its chat format, which LiteLLM's plain input does not have: clients should use the
+  # query and document prefixes of ../vllm-radeon-vii-embedding/README.md (R@1 0.513; without them 0.465, with
+  # vLLM's messages 0.549). The reranker's server applies its own template.
+  - model_name: agx-z2e-rocm/Qwen/Qwen3-VL-Embedding-2B
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen3-VL-Embedding-2B
+      litellm_credential_name: agx-z2e-vllm-embedding
+    model_info:
+      mode: embedding
+      max_input_tokens: 4096
+      output_vector_size: 2048
+      supports_vision: true
+
+  - model_name: agx-z2e-rocm/Qwen/Qwen3-VL-Reranker-2B
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen3-VL-Reranker-2B
+      litellm_credential_name: agx-z2e-vllm-reranker
+    model_info:
+      mode: rerank
+      max_input_tokens: 4096
+      supports_vision: true
+
   # ../vllm-rtx-a4000: text only, both with HyperQwen and with vllm-llm (language-model-only).
   - model_name: big-machine/Qwen/Qwen3.8-27B
     litellm_params:

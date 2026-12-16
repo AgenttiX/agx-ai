@@ -16,6 +16,7 @@ Examples:
 
 import argparse
 import base64
+from collections.abc import Callable
 import json
 import os
 from pathlib import Path
@@ -74,8 +75,9 @@ class ChatClient:
             return None
         return pick_models(models, None, None)[0]
 
-    def stream(self, content: str | list[dict[str, Any]], max_tokens: int) -> dict[str, Any]:
-        """Send a streamed chat request with greedy decoding and time it."""
+    def stream(self, content: str | list[dict[str, Any]], max_tokens: int,
+               on_first: Callable[[], None] | None = None) -> dict[str, Any]:
+        """Send a streamed chat request with greedy decoding and time it; on_first is called at the first token."""
         body: dict[str, Any] = {
             "messages": [{"role": "user", "content": content}],
             "stream": True,
@@ -88,7 +90,8 @@ class ChatClient:
         if not self.thinking:
             body["chat_template_kwargs"] = {"enable_thinking": False}
         t_start = time.perf_counter()
-        t_first = None
+        t_first = t_last = None
+        max_gap = 0.0
         chunks = 0
         text = []
         usage = None
@@ -104,7 +107,13 @@ class ChatClient:
                 for choice in data.get("choices") or []:
                     delta = choice.get("delta") or {}
                     if delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning"):
-                        t_first = t_first or time.perf_counter()
+                        now = time.perf_counter()
+                        if t_first is None:
+                            t_first = now
+                            if on_first is not None:
+                                on_first()
+                        max_gap = max(max_gap, now - (t_last or now))
+                        t_last = now
                         chunks += 1
                     if delta.get("content"):
                         text.append(delta["content"])
@@ -113,7 +122,8 @@ class ChatClient:
             raise RuntimeError("No tokens were generated")
         tokens = (usage or {}).get("completion_tokens") or chunks
         tokens_per_s = (tokens - 1) / (t_end - t_first) if tokens > 1 and t_end > t_first else float("nan")
-        return {"ttft_s": t_first - t_start, "tokens_per_s": tokens_per_s, "usage": usage, "text": "".join(text)}
+        return {"ttft_s": t_first - t_start, "total_s": t_end - t_start, "tokens_per_s": tokens_per_s,
+                "max_gap_s": max_gap, "usage": usage, "text": "".join(text)}
 
 
 def nonce() -> str:
