@@ -77,6 +77,21 @@ def test_a4000_conflicts() -> None:
     assert [c.name for c in setups.conflicting_containers(qwen4, config, containers)] == ["llama", "vllm"]
 
 
+def test_t480_conflicts() -> None:
+    """The embedding server of the MX150 and its LLM servers stop each other, although their ports differ."""
+    embedding = setups.REPO_DIR / "vllm-t480-embedding"
+    config = {"name": "vllm-t480-embedding", "services": {"s": {"ports": [{"published": "9933"}]}}}
+    containers = [
+        docker.Container("vllm", "vllm-t480", str(setups.REPO_DIR / "vllm-t480"), frozenset({"9931"})),
+        docker.Container("other", "openvino-l14", str(setups.REPO_DIR / "openvino-l14"), frozenset({"9999"})),
+    ]
+    assert [c.name for c in setups.conflicting_containers(embedding, config, containers)] == ["vllm"]
+    vllm = setups.REPO_DIR / "vllm-t480"
+    containers = [docker.Container("emb", "vllm-t480-embedding", str(embedding), frozenset({"9933"}))]
+    config = {"name": "vllm-t480", "services": {"s": {"ports": [{"published": "9931"}]}}}
+    assert [c.name for c in setups.conflicting_containers(vllm, config, containers)] == ["emb"]
+
+
 def test_no_hugepages_by_default() -> None:
     """The huge pages are disabled for all configurations, so that they start without root."""
     assert all(not setup.hugepages_1g for setup in setups.SETUPS.values())

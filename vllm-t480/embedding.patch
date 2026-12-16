@@ -1,0 +1,104 @@
+diff -ruN -U3 a/model_executor/models/qwen3.py b/model_executor/models/qwen3.py
+--- a/model_executor/models/qwen3.py
++++ b/model_executor/models/qwen3.py
+@@ -352,12 +352,29 @@
+             or (config.tie_word_embeddings and get_pp_group().is_last_rank)
+             or spec_decode_needs_target_embed(vllm_config)
+         ):
+-            self.embed_tokens = VocabParallelEmbedding(
+-                config.vocab_size,
+-                config.hidden_size,
+-                quant_config=quant_config,
+-                prefix=f"{prefix}.embed_tokens",
++            # agx-ai patch: make_layers() offloads only the decoder layers; the token
++            # embedding is only looked up, so it can be offloaded too (cpu_offload_params:
++            # embed_tokens). With UVA, it is created in host memory, so that it never has
++            # to fit on the GPU (Qwen3-Embedding-0.6B: 296 MiB of its 1.11 GiB on the
++            # 2 GB MX150).
++            from contextlib import nullcontext
++
++            from vllm.model_executor.offloader import get_offloader
++
++            offloader = get_offloader()
++            creates_on_host = getattr(offloader, "creates_on_host", None)
++            embed_on_host = creates_on_host is not None and creates_on_host(
++                f"{prefix}.embed_tokens"
+             )
++            with torch.device("cpu") if embed_on_host else nullcontext():
++                self.embed_tokens = VocabParallelEmbedding(
++                    config.vocab_size,
++                    config.hidden_size,
++                    quant_config=quant_config,
++                    prefix=f"{prefix}.embed_tokens",
++                )
++            self.embed_tokens._vllm_created_on_host = embed_on_host
++            offloader.wrap_modules(iter([self.embed_tokens]), f"{prefix}.embed_tokens")
+         else:
+             self.embed_tokens = PPMissingLayer()
+ 
+diff -ruN -U3 a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_attn.py
+--- a/v1/attention/backends/triton_attn.py
++++ b/v1/attention/backends/triton_attn.py
+@@ -744,6 +744,38 @@
+ 
+         mm_prefix_range_tensor = attn_metadata.mm_prefix_range_tensor
+ 
++        # agx-ai patch: below sm_70, the causal attention with PyTorch's SDPA
++        # (encoder_sdpa.py, VLLM_PREFILL_SDPA=1, for embedding servers): Triton's unified
++        # attention ran at ~0.1 TFLOPS on Pascal (Qwen3-Embedding-0.6B: 78 s for a text
++        # of 8000 tokens). Only with a 16-bit KV cache.
++        if (
++            self.attn_type == AttentionType.DECODER
++            and key is not None
++            and not self._is_per_token_head_quant
++            and not is_quantized_kv_cache(self.kv_cache_dtype)
++            and self.alibi_slopes is None
++            and not self.logits_soft_cap
++            and attn_metadata.causal
++            and mm_prefix_range_tensor is None
++            and current_platform.is_cuda()
++            and not current_platform.has_device_capability(70)
++        ):
++            from vllm.v1.attention.ops import encoder_sdpa
++
++            if encoder_sdpa.PREFILL and encoder_sdpa.supported(query, self.sinks):
++                encoder_sdpa.prefill(
++                    query[:num_actual_tokens],
++                    key[:num_actual_tokens],
++                    value[:num_actual_tokens],
++                    key_cache,
++                    value_cache,
++                    output[:num_actual_tokens],
++                    attn_metadata,
++                    self.sliding_window,
++                    self.scale,
++                )
++                return output
++
+         unified_attention(
+             q=query[:num_actual_tokens],
+             k=key_cache,
+@@ -831,6 +863,23 @@
+         seq_lens = query_start_loc[1:] - query_start_loc[:-1]
+         max_query_len = attn_metadata.max_query_len
+ 
++        # agx-ai patch: below sm_70 with PyTorch's SDPA (encoder_sdpa.py): Triton's prefill kernel does not fit
++        # EmbeddingGemma 2's heads of 512 into Pascal's shared memory.
++        if current_platform.is_cuda() and not current_platform.has_device_capability(70):
++            from vllm.v1.attention.ops import encoder_sdpa
++
++            if encoder_sdpa.supported(query, self.sinks):
++                encoder_sdpa.forward(
++                    query,
++                    key,
++                    value,
++                    output,
++                    query_start_loc,
++                    self.sliding_window,
++                    self.scale,
++                )
++                return output
++
+         # Call flash attention directly on Q, K, V tensors
+         context_attention_fwd(
+             q=query,

@@ -1,0 +1,52 @@
+# An embedding model on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480 with vLLM, in place of the
+# LLM of ../vllm-t480 (which takes the whole GPU): only one of the two fits at a time. Port 9933.
+# See README.md for the models and the measurements behind the settings.
+# The API key is that of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
+# with both.
+# Start: docker compose -f ../vllm-t480/docker-compose.yml stop && docker compose up -d
+services:
+  vllm:
+    # The image of ../vllm-t480: vLLM built from source for Pascal (sm_61) with CUDA 12.6 and the patches of ../vllm.
+    # Built by ../.github/workflows/deploy-docker-vllm-pascal.yml.
+    image: ghcr.io/agenttix/agx-ai/vllm-pascal:latest
+    container_name: vllm-t480-embedding
+    entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    env_file:
+      - ../llama-cpp/llama-cpp.env
+    environment:
+      HF_HUB_OFFLINE: "1"
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+      # The image computes EmbeddingGemma 2's bidirectional attention with PyTorch's SDPA (encoder_sdpa.py), as Triton's
+      # kernel does not fit its heads of 512 on Pascal. VLLM_PREFILL_SDPA=1 does the same for Qwen3-Embedding's causal
+      # attention, also for chunks that continue a text (its keys from the KV cache): texts of 8000 tokens in 52
+      # instead of 78 s, of 500 tokens ~5 % faster, of 100 tokens ~8 % slower than Triton's kernel (README.md).
+      # With 2M scores per SDPA call (VLLM_PREFILL_SDPA_MAX_SCORES, its default), 8M ran out of memory.
+      VLLM_PREFILL_SDPA: "1"
+      # Keep the Triton cache, so that a restart is faster.
+      TRITON_CACHE_DIR: /root/.cache/vllm/triton
+    ipc: host
+    ports:
+      - "9933:8000"
+    volumes:
+      - ~/.cache/huggingface/hub:/root/.cache/huggingface/hub
+      - vllm-cache:/root/.cache/vllm
+      # Select the model here
+      - ./config-embeddinggemma2.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-qwen3-embedding-0.6b.yaml:/etc/vllm/config.yaml:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]
+              count: all
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15m
+
+volumes:
+  vllm-cache:

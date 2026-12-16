@@ -98,10 +98,16 @@ def machines() -> list[Machine]:
                 # chat (15.3 t/s) and a 6.4k-token code context (128.2 t/s).
                 # Qwen3.6-35B-A3B (chat 13 t/s, 93 t/s), whose checkpoint was deleted on 2026-12-05, is superseded by
                 # Qwen4.
+                # Embedding models in place of the LLM: vllm-t480-embedding/README.md (vLLM v0.35.0 with
+                # embedding.patch, 2026-12-16), bench_http.py --tests embedding --embed-texts 64 --embed-tokens 500 as
+                # on the other GPUs (no generation: an en dash; the faster of two runs): EmbeddingGemma 2 1706-1849 t/s,
+                # Qwen3-Embedding-0.6B with its token embedding in RAM 609-621 t/s.
                 [
                     (vllm, "Qwen4-35B-A3B", "15.3", "128"),
                     (vllm, gemma_moe, "11", "78"),
-                    (vllm, "Gemma 4 E2B QAT", "34", "721")
+                    (vllm, "Gemma 4 E2B QAT", "34", "721"),
+                    (vllm, "EmbeddingGemma 2", "–", "1849"),
+                    (vllm, "Qwen3-Embedding-0.6B", "–", "621")
                 ],
                 ["kubuntu.svg"],
                 [(vllm, "vLLM", "CUDA + CPU")]),

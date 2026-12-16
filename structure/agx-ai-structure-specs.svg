@@ -161,6 +161,8 @@
 <text x="668" y="635" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (15.3 | 128)</tspan></text>
 <text x="668" y="653" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (11 | 78)</tspan></text>
 <text x="668" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (34 | 721)</tspan></text>
+<text x="668" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">EmbeddingGemma 2<tspan font-weight="normal"> (– | 1849)</tspan></text>
+<text x="668" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3-Embedding-0.6B<tspan font-weight="normal"> (– | 621)</tspan></text>
 <rect x="580.153" y="799" width="175.694" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="586.153" y="803" width="22" height="22"/>
 <text x="614.153" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA + CPU</tspan></text>

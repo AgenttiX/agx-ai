@@ -7,6 +7,7 @@ on:
       - "vllm-t480/Dockerfile.dockerignore"
       - "vllm-t480/pascal.patch"
       - "vllm-t480/triton-pascal.patch"
+      - "vllm-t480/embedding.patch"
       - "vllm/v0.35.patch"
       - "vllm/v0.35-offload.patch"
       - "vllm/patches/**"

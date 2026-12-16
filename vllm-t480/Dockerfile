@@ -136,6 +136,14 @@ COPY vllm/v0.35.patch vllm/v0.35-offload.patch /tmp/
 RUN patch -p1 -d ${VLLM} < /tmp/v0.35.patch \
     && patch -p1 -d ${VLLM} < /tmp/v0.35-offload.patch \
     && rm /tmp/v0.35.patch /tmp/v0.35-offload.patch
+# The embedding models of ../vllm-t480-embedding (embedding.patch, README.md there): the bidirectional attention of
+# EmbeddingGemma 2 with PyTorch's SDPA below sm_70 (encoder_sdpa.py), as Triton's prefill kernel does not fit its heads
+# of 512 into Pascal's 48 KiB of shared memory, and Qwen3's token embedding in pinned RAM with
+# cpu-offload-params: [embed_tokens] (as Gemma 4's in v0.35.patch).
+COPY ${SRC}/encoder_sdpa.py ${VLLM}/v1/attention/ops/
+COPY vllm-t480/embedding.patch /tmp/
+RUN patch -p1 -d ${VLLM} < /tmp/embedding.patch \
+    && rm /tmp/embedding.patch
 # The checkpoint scripts as commands, named after their directories. The quantize ones import
 # agx_ai.vllm.repack.gemma4_qat, which is therefore also installed as a module.
 COPY --chmod=755 agx_ai/vllm/repack/gemma4_qat.py /usr/local/bin/repack_gemma4_qat.py

@@ -25,7 +25,9 @@ configuration takes images, audio and video. vLLM and llama.cpp use the same por
 only one of them runs at a time.
 
 - [Dockerfile](Dockerfile): vLLM built from source for Pascal, with [pascal.patch](pascal.patch),
-  [triton-pascal.patch](triton-pascal.patch) and the patches of the generic image. Published as
+  [triton-pascal.patch](triton-pascal.patch), the patches of the generic image, and [embedding.patch](embedding.patch)
+  for the embedding models of [`../vllm-t480-embedding`](../vllm-t480-embedding/README.md) (EmbeddingGemma 2 and
+  Qwen3-Embedding-0.6B, in place of the LLM on the GPU). Published as
   `ghcr.io/agenttix/agx-ai/vllm-pascal` by [`../.github/workflows/deploy-docker-vllm-pascal.yml`](../.github/workflows/deploy-docker-vllm-pascal.yml).
 - [docker-compose.yml](docker-compose.yml): the container, and the selection of the configuration
 - [config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml), [config-qwen3.6-35b-a3b.yaml](config-qwen3.6-35b-a3b.yaml),

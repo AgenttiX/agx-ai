@@ -1,0 +1,30 @@
+# vllm serve --config for Qwen3-Embedding-0.6B on the MX150 (2 GB, Pascal) of the ThinkPad T480.
+# See README.md for the measurements behind these settings.
+model: Qwen/Qwen3-Embedding-0.6B
+served-model-name: Qwen/Qwen3-Embedding-0.6B
+runner: pooling
+# FP16 (Pascal has no BF16): cosine similarity 0.999997-1.000000 with sentence-transformers in FP32 on the CPU (10 texts
+# of 5 to ~3000 tokens, ../agx_ai/benchmark/embedding_compare.py). FP32 weights (2.2 GiB) do not fit.
+dtype: float16
+# Inputs of up to 8192 tokens, as on the other Qwen3-Embedding servers (the model supports 32768). A longer text is
+# rejected with HTTP 400.
+max-model-len: 8192
+max-num-seqs: 32
+# Prefill chunks of 1024 tokens: 512 was as fast; 2048 was 6 % slower for 500-token texts, and 4096 peaked at 1969 MiB.
+# 8192 (whole texts in one step) ran out of memory next to the KV cache of 8192 tokens.
+max-num-batched-tokens: 1024
+# Matryoshka truncation with the dimensions parameter of the API (any size up to 1024, see the model card)
+hf-overrides: {"is_matryoshka": true}
+gpu-memory-utilization: 0.9
+# One text of 8192 tokens (FP16, 112 KiB per token): 8320 tokens in the log. With 500 MB (4352 tokens), the context
+# was 4096 tokens. The GPU then peaks at 1981 MiB of 2048 (a text of 8000 tokens and 64 texts of 500 tokens).
+kv-cache-memory-bytes: 960000000
+# The token embedding (296 MiB in FP16) in pinned RAM: only the rows of the tokens of a step are read over PCIe, at no
+# measurable cost (533-542 vs. 527-534 t/s for 500-token texts). It freed the VRAM for the 8192-token KV cache
+# (embedding.patch of the image; vLLM itself offloads only the decoder layers). 1 GiB is only an upper limit.
+offload-backend: uva
+cpu-offload-gb: 1
+cpu-offload-params: [embed_tokens]
+# PyTorch's compiler (Inductor) refuses GPUs below sm_70, and an embedding step has no decode for CUDA graphs.
+compilation-config: {"mode": 0, "cudagraph_mode": "NONE"}
+# vLLM enables the prefix cache for this causal model; the benchmark sends a random cache_salt, so it is not hit there.

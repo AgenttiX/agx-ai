@@ -925,6 +925,18 @@ What has given the largest gains, roughly in order:
   FP32 query (a 2.62 GiB buffer). An int8 KV cache lowered the 4B model's cosine similarity to 0.9973. Next to another
   GPU user that allocates in bursts (Qwen4's vision tower), test with new inputs every time: a repeated image comes from
   the encoder cache and never allocates, and a refused allocation does not show in a VRAM log.
+- **Embedding models on Pascal** (MX150, 2 GB, `../vllm-t480-embedding`, 2026-12-16): Triton's prefill kernel of
+  `ENCODER_ONLY` layers does not fit EmbeddingGemma 2's heads of 512 into sm_6x's 48 KiB of shared memory (vLLM's tile
+  estimate assumes 2-byte elements; Triton's FMA dots on sm_6x use FP32 tiles). PyTorch's SDPA with the math backend
+  in FP32 instead (`agx_ai/vllm/patches/encoder_sdpa.py`, the approach of gfx906's `encoder_attn.py`): 0.5-0.8 TFLOPS,
+  the memory-efficient backend in FP16 0.03 (Pascal's FP16 rate). EmbeddingGemma 2 1650-1910 t/s, cosine 0.999998
+  with sentence-transformers. Fold the query heads of each KV head into rows instead of `enable_gqa`, which copies the
+  keys and values for every query head (2 x 64 MiB in FP32 for 8000 tokens of Qwen3-Embedding-0.6B: out of memory).
+  For causal embedding models (`VLLM_PREFILL_SDPA=1`), the same with the earlier keys of a continued chunk gathered
+  from the paged KV cache: 8000-token texts 1.45x as fast as Triton's unified attention (~0.1 TFLOPS on Pascal), short
+  texts 8 % slower. The token embedding of Qwen3 in pinned RAM (`cpu-offload-params: [embed_tokens]`, `embedding.patch`;
+  vLLM's offloader otherwise moves only the decoder layers): 296 MiB, no speed cost, room for an 8192-token context.
+  FP32 weights did not fit for either model, and FP16 matches FP32 (cuBLAS sums FP16 GEMMs in FP32).
 - **Bidirectional attention on gfx906 with GEMMs** (2026-12-14, `vllm-radeon-vii/agx_gfx906/encoder_attn.py`):
   Triton's prefill kernel for `ENCODER_ONLY` layers reached 1.2 TFLOPS with heads of 256 (65 % of EmbeddingGemma 2's
   GPU time; 2.4 TFLOPS with the best of 72 tile configurations). PyTorch's SDPA (math backend: FP32 rocBLAS GEMMs and a

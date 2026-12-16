@@ -1,0 +1,26 @@
+# vllm serve --config for EmbeddingGemma 2 (text only) on the MX150 (2 GB, Pascal) of the ThinkPad T480.
+# See README.md for the measurements behind these settings.
+model: google/embeddinggemma-2
+served-model-name: google/embeddinggemma-2
+runner: pooling
+# FP16 (Pascal has no BF16): cosine similarity 0.999998-1.000000 with sentence-transformers in FP32 on the CPU (10 texts
+# of 5 to ~3000 tokens, ../agx_ai/benchmark/embedding_compare.py). cuBLAS sums the FP16 GEMMs in FP32, and the attention
+# runs in FP32 (encoder_sdpa.py of the image). FP32 weights (1.03 GiB) ran out of memory at the first batch, even with
+# the token embedding in pinned RAM (offload-backend: uva, which this model ignores: its embedding is not offloaded).
+dtype: float16
+# The context of the model card
+max-model-len: 8192
+max-num-seqs: 32
+# The bidirectional attention takes each text in one piece, so this must be at least max-model-len (vLLM refuses
+# less). 16384 with 64 sequences was as fast (within the noise) and peaked 344 MiB higher.
+max-num-batched-tokens: 8192
+# Text only: the vision and audio towers are not created.
+limit-mm-per-prompt: {"image": 0, "video": 0, "audio": 0}
+# Matryoshka truncation with the dimensions parameter of the API (the dimensions of the model card); vLLM renormalizes.
+hf-overrides: {"matryoshka_dimensions": [128, 256, 512, 768]}
+# The GPU is this server's alone (../vllm-t480 is stopped). The bidirectional attention keeps no KV cache between
+# steps; vLLM still wants a size, and 100 MB are plenty.
+gpu-memory-utilization: 0.9
+kv-cache-memory-bytes: 100000000
+# PyTorch's compiler (Inductor) refuses GPUs below sm_70, and an embedding step has no decode for CUDA graphs.
+compilation-config: {"mode": 0, "cudagraph_mode": "NONE"}

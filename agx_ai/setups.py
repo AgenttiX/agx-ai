@@ -98,8 +98,13 @@ _Z2E_GPU_DIRS: tuple[str, ...] = (
 #: The configurations of the two RTX A4000 of the big machine (also those on other ports)
 _A4000_GPU_DIRS: tuple[str, ...] = ("llama-cpp-rtx-a4000", "vllm-rtx-a4000", "vllm-rtx-a4000-qwen4")
 
+#: The configurations of the MX150 (2 GB) of the T480: the embedding server is on another port than the LLMs, but only
+#: one of them fits on the GPU.
+_T480_GPU_DIRS: tuple[str, ...] = ("llama-cpp-t480", "vllm-t480", "vllm-t480-embedding")
+
 SETUPS: dict[str, Setup] = {
     **{d: Setup(conflicts=tuple(o for o in _A4000_GPU_DIRS if o != d)) for d in _A4000_GPU_DIRS},
+    **{d: Setup(conflicts=tuple(o for o in _T480_GPU_DIRS if o != d)) for d in _T480_GPU_DIRS},
     "vllm-rtx3090-qwen4": Setup(conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-qwen4")),
     # ~43 GiB of pinned RAM, so the expert workers of the others on the Radeon VII are stopped too. The
     # Radeon VII has room for the embedding model and the reranker next to the experts of 4 layers.
