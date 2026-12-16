@@ -66,8 +66,10 @@ def api_key() -> str | None:
 def is_loaded_chat_model(model: dict[str, Any]) -> bool:
     """Whether the model is a chat model that is loaded (always true for servers without a router)."""
     status = model.get("status")
-    is_embedding = "embed" in model["id"].lower() or "--embeddings" in ((status or {}).get("args") or [])
-    return not is_embedding and (status is None or status.get("value") == "loaded")
+    # Embedding models and rerankers (e.g. Qwen3-Reranker on port 9935 of agx-z2e) serve no chat completions
+    is_pooling = (any(k in model["id"].lower() for k in ("embed", "rerank"))
+                  or "--embeddings" in ((status or {}).get("args") or []))
+    return not is_pooling and (status is None or status.get("value") == "loaded")
 
 
 def listens(url: str) -> bool:

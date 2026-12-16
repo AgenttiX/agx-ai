@@ -19,9 +19,10 @@ servers [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
 | [`config-qwen3-embedding-4b.yaml`](config-qwen3-embedding-4b.yaml) | Qwen3-Embedding-4B, int8 weights in groups of 32 (built locally, see below) | 8192 | ~6.3 GiB, 7.5 GiB peak | | **2316-2330 t/s** (2191-2199 t/s with Triton's attention tiles, 2000-2047 t/s before them) | | 0.33 s | R@1 0.595; fits next to Qwen4's images (peak 10.4 GiB); 11-14 times the CPU server (170-215 t/s); the FP16 checkpoint (1504-1808 t/s) did not fit; the attention in a HIP kernel ([Kernels](#kernels-2026-12-14)) |
 | [`config-qwen3-embedding-8b.yaml`](config-qwen3-embedding-8b.yaml) | Qwen3-Embedding-8B, int8 weights in groups of 32 | 8192 | ~10.6 GiB | | 1046 t/s | | 0.67 s | R@1 0.602, within the noise of the 4B at half its speed; fits next to Qwen4's images and videos (peak 14.5 GiB) |
 | [`config-qwen3-vl-embedding-2b.yaml`](config-qwen3-vl-embedding-2b.yaml) | Qwen3-VL-Embedding-2B FP16: text, images and videos | 8192 | ~6.8 GiB | | 3789 t/s | | 0.17 s, an image 1.5-1.8 s | R@1 0.549 with `"add_special_tokens": true` ([why](#more-models-next-to-hyperqwens-qwen4-2026-12-15)); fits next to Qwen4's images and videos (peak 10.8 GiB) |
-| [`config-qwen3-vl-embedding-2b-rerank.yaml`](config-qwen3-vl-embedding-2b-rerank.yaml) + reranker [`config-qwen3-vl-reranker-2b.yaml`](config-qwen3-vl-reranker-2b.yaml) | Qwen3-VL-Embedding-2B (no videos) + Qwen3-VL-Reranker-2B FP16 | 4096 each | ~11.4 GiB together | | 3789 t/s | | 4.3 s per question to rerank 20 chunks | **R@1 0.777** with the top 20 reranked; text and images; fits next to Qwen4's images and videos (peak 15.2 GiB); the reranker needs [`qwen3-vl-reranker.jinja`](qwen3-vl-reranker.jinja) |
-| [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) + reranker [`config-qwen3-reranker-4b.yaml`](config-qwen3-reranker-4b.yaml) | EmbeddingGemma 2 + Qwen3-Reranker-4B int8 | 8192 / 4096 | ~8.0 GiB together | | 28585 t/s | | 8.7 s per question to rerank 20 chunks | R@1 0.763 with the top 20 reranked; text only; fits (peak 12.1 GiB). Next to Qwen3-Embedding-4B instead, the embedding server ran out of memory |
-| [`config-qwen3-vl-embedding-8b.yaml`](config-qwen3-vl-embedding-8b.yaml) | Qwen3-VL-Embedding-8B, int8 weights in groups of 32: text and images | 4096 | ~11.8 GiB | | 1045 t/s | | 0.67 s, an image 3-4 s | R@1 0.584; barely fits next to Qwen4's images and videos (peak 15.6 GiB of 16.0) |
+| [`config-qwen3-vl-embedding-2b-rerank.yaml`](config-qwen3-vl-embedding-2b-rerank.yaml) + reranker [`config-qwen3-vl-reranker-2b.yaml`](config-qwen3-vl-reranker-2b.yaml) | Qwen3-VL-Embedding-2B (no videos) + Qwen3-VL-Reranker-2B FP16 | 4096 each | ~11.5 GiB together | | 5607 t/s | | 0.16 s; 4.3 s per question to rerank 20 chunks | **R@1 0.777** with the top 20 reranked; text and images (both servers); fits next to Qwen4's images and videos (peak 15.2-15.3 GiB, also with images to both servers); the reranker needs [`qwen3-vl-reranker.jinja`](qwen3-vl-reranker.jinja) |
+| [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) + reranker [`config-qwen3-reranker-4b.yaml`](config-qwen3-reranker-4b.yaml) | EmbeddingGemma 2 + Qwen3-Reranker-4B int8 | 8192 / 4096 | ~8.0 GiB together | | 28585 t/s | | 8.7 s per question to rerank 20 chunks | R@1 0.763 with the top 20 reranked; text only; fits (peak 12.1 GiB) |
+| [`config-qwen3-embedding-4b-rerank.yaml`](config-qwen3-embedding-4b-rerank.yaml) + reranker [`config-qwen3-reranker-4b.yaml`](config-qwen3-reranker-4b.yaml) | Qwen3-Embedding-4B int8 without CUDA graphs + Qwen3-Reranker-4B int8 | 4096 each | ~11.8 GiB together | | 1912 t/s | | 0.42 s; 9.2 s per question to rerank 20 chunks | R@1 0.765 with the top 20 reranked (measured with config-qwen3-embedding-4b.yaml, the same model and chunks of up to ~1000 tokens); text only; barely fits (peak 15.6 GiB); with the 8192-token config and CUDA graphs, the embedding server ran out of memory |
+| [`config-qwen3-vl-embedding-8b.yaml`](config-qwen3-vl-embedding-8b.yaml) | Qwen3-VL-Embedding-8B, int8 weights in groups of 32: text and images | 4096 | ~11.8 GiB | | 1121 t/s | | 0.53 s, an image 2.8-4 s | R@1 0.584; barely fits next to Qwen4's images and videos (peak 15.6 GiB of 16.0) |
 
 The VRAM is that of the Radeon VII minus Qwen4's idle vision service (1.7 GiB); "peak" is the whole Radeon VII while
 Qwen4 encoded new images and a video during the load (see the fit test). The embeddings match FP32 CPU servers: cosine
@@ -157,7 +158,7 @@ differences with bootstrap intervals. The servers ran one at a time, next to Qwe
 | Qwen3-VL-Embedding-8B int8 | card, as the 2B | 0.584 | 0.841 | 0.885 | 0.693 | 1438 s |
 | EmbeddingGemma 2 + Qwen3-Reranker-4B int8 | card | 0.763 | 0.876 | 0.878 | 0.815 | 7785 s (8.7 s per question) |
 | Qwen3-Embedding-4B + Qwen3-Reranker-4B int8 | card | **0.765** | **0.886** | 0.890 | **0.821** | 8256 s (9.2 s per question) |
-| Qwen3-Embedding-4B + Qwen3-VL-Reranker-2B FP16 | card | **0.781** | 0.885 | 0.890 | **0.829** | 4023 s (4.5 s per question) |
+| Qwen3-Embedding-4B + Qwen3-VL-Reranker-2B FP16 | card | **0.781** | 0.885 | 0.890 | **0.829** | 4023 s (4.5 s per question; the unit tests ran against the server for ~30 s of it) |
 | **Qwen3-VL-Embedding-2B + Qwen3-VL-Reranker-2B FP16** | card | 0.777 | 0.884 | 0.889 | 0.827 | 3847 s (4.3 s per question) |
 
 - **The prompts matter more than the model.** The card's prompts raised R@1 by 0.06-0.09 for every model.
@@ -169,7 +170,8 @@ differences with bootstrap intervals. The servers ran one at a time, next to Qwe
     similarity 1.000000 with the template sent as plain text).
 - **Larger embedding models gain little.** Qwen3-Embedding-8B vs 4B: R@1 +0.008 (-0.017 to +0.032), R@10 +0.018
   (+0.002 to +0.033), at twice the time. Qwen3-Embedding-4B vs EmbeddingGemma 2: R@1 +0.119 (+0.085 to +0.154).
-  Qwen3-VL-Embedding-8B retrieves text like Qwen3-Embedding-8B and also embeds images.
+  Qwen3-VL-Embedding-8B retrieves text like Qwen3-Embedding-8B (R@1 -0.019, -0.046 to +0.008; R@10 +0.009, -0.006 to
+  +0.023) and also embeds images.
 - **The reranker gains most.** Qwen3-Reranker-4B raised R@1 by 0.170 (+0.144 to +0.198) after Qwen3-Embedding-4B and
   by 0.287 after EmbeddingGemma 2; Qwen3-VL-Reranker-2B by 0.186 (+0.155 to +0.217) after Qwen3-Embedding-4B and by
   0.228 after Qwen3-VL-Embedding-2B. The VL reranker was as good as the 4B text reranker (R@1 +0.016, -0.008 to
@@ -197,9 +199,11 @@ differences with bootstrap intervals. The servers ran one at a time, next to Qwe
 
 | Model | 500-token texts | Single text |
 |---|---|---|
-| Qwen3-VL-Embedding-2B FP16 | 3789 t/s | 0.17 s |
+| Qwen3-VL-Embedding-2B FP16 (8192 tokens) | 3789 t/s | 0.17 s |
+| Qwen3-VL-Embedding-2B FP16 (`-rerank`: 4096 tokens, next to the idle reranker) | 5607 t/s | 0.16 s |
+| Qwen3-Embedding-4B int8 (`-rerank`: eager, 4096 tokens, next to the idle reranker) | 1912 t/s (2316-2330 with CUDA graphs) | 0.42 s |
 | Qwen3-Embedding-8B int8 | 1046 t/s | 0.67 s |
-| Qwen3-VL-Embedding-8B int8 | 1045 t/s | 0.67 s |
+| Qwen3-VL-Embedding-8B int8 (the config: 4096 tokens; 1045 t/s with 8192) | 1121 t/s | 0.53 s |
 | Qwen3-Reranker-4B int8 (reranking) | ~1500-1900 t/s of prompts | 9 s per question (20 chunks) |
 | Qwen3-VL-Reranker-2B FP16 (reranking) | ~3500 t/s of prompts | 4.3-4.5 s per question (20 chunks) |
 
@@ -217,8 +221,9 @@ the VL embedding models, and 40 questions of reranking to the rerankers) while Q
 | **Qwen3-VL-Embedding-8B int8, 4096 tokens, no videos (the config)** | 13.5 GiB | 15.6 GiB | 0 (one image of the embedding server took 34 s) |
 | Qwen3-VL-Embedding-2B FP16 alone (the config, 8192 tokens, videos) | 8.5-8.8 GiB | 10.8 GiB | 0 |
 | Qwen3-VL-Embedding-2B (the config) + Qwen3-VL-Reranker-2B | 14.5 GiB | 15.7 GiB | 4 of 5 |
-| **Qwen3-VL-Embedding-2B, 4096 tokens, no videos ([`config-qwen3-vl-embedding-2b-rerank.yaml`](config-qwen3-vl-embedding-2b-rerank.yaml)) + Qwen3-VL-Reranker-2B** | 13.1 GiB | 15.2 GiB | 0 |
-| Qwen3-Embedding-4B int8 + Qwen3-Reranker-4B int8 | ~14 GiB | | the embedding server ran out of memory under load (HTTP 500, EngineDeadError) |
+| **Qwen3-VL-Embedding-2B, 4096 tokens, no videos ([`config-qwen3-vl-embedding-2b-rerank.yaml`](config-qwen3-vl-embedding-2b-rerank.yaml)) + Qwen3-VL-Reranker-2B** | 13.1 GiB | 15.2 GiB; 15.3 GiB with images to the reranker too | 0 |
+| Qwen3-Embedding-4B int8 (8192 tokens, CUDA graphs) + Qwen3-Reranker-4B int8 | ~14 GiB | | the embedding server ran out of memory under load (HTTP 500, EngineDeadError) |
+| Qwen3-Embedding-4B int8 ([`config-qwen3-embedding-4b-rerank.yaml`](config-qwen3-embedding-4b-rerank.yaml): eager, 4096 tokens) + Qwen3-Reranker-4B int8 | 13.5 GiB | 15.6 GiB | 0 |
 | **EmbeddingGemma 2 (the config) + Qwen3-Reranker-4B int8** | 9.7 GiB | 12.1 GiB | 0 |
 
 **Qwen4's speed while the Radeon VII is busy** (Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B embedding texts and

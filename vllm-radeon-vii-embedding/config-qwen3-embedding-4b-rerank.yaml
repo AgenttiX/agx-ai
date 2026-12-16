@@ -1,0 +1,17 @@
+# vllm serve --config for Qwen3-Embedding-4B (int8, see config-qwen3-embedding-4b.yaml) on the Radeon VII together with
+# Qwen3-Reranker-4B (config-qwen3-reranker-4b.yaml, service "reranker") and Qwen4-35B-A3B's vision service. See
+# README.md. As config-qwen3-embedding-4b.yaml, but without CUDA graphs (their capture took 1.57 GiB) and with 4096
+# tokens: with that one, the embedding server ran out of memory under load next to the reranker (2026-12-15).
+model: /models/Qwen3-Embedding-4B-W8A16-g32
+served-model-name: Qwen/Qwen3-Embedding-4B
+runner: pooling
+dtype: float16
+max-model-len: 4096
+max-num-seqs: 64
+max-num-batched-tokens: 4096
+# 36 layers x 8 heads x 128 x 2 x 2 bytes = 144 KiB per token, 0.56 GiB for 4096 tokens
+kv-cache-memory-bytes: 650000000
+gpu-memory-utilization: 0.6
+enforce-eager: true
+hf-overrides: {"is_matryoshka": true}
+attention-backend: TRITON_ATTN

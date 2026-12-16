@@ -17,7 +17,7 @@ This script measures how often that happens for a given embedding model, on the 
 3. ``rerank``: a reranker server reorders the top ``--rerank-k`` chunks of an ``eval`` run (``--candidates-out``)
    for each question, as a second stage would. The recall is that of the reranked list (chunks below the top k keep
    their order), and the time is that of the reranking.
-4. ``compare``: the paired difference of two runs with ``--ranks-out`` (or ``--candidates-out``) on the same
+4. ``compare``: the paired difference of two runs with ``--candidates-out`` on the same
    questions, with a bootstrap confidence interval: the standard error of R@k with a few hundred questions is 2-3
    points, more than most differences between models, but the questions that both get right do not vary.
 

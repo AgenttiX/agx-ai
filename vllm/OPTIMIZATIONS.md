@@ -947,8 +947,10 @@ What has given the largest gains, roughly in order:
     hand-formatted reference prompt; for quantized checkpoints, `embedding_compare.py` against an FP32 CPU server.
 - **A reranker of the top 20 helps more than a larger embedding model** (same test): Qwen3-Reranker-4B in int8 raised
   R@1 from 0.595 to 0.765 after Qwen3-Embedding-4B and from 0.476 to 0.763 after EmbeddingGemma 2 (the two pairs within
-  the noise), while Qwen3-Embedding-8B gained 0.008 over the 4B. The limit is whether the chunk is in the top 20
-  (88-90 %). On the Radeon VII it costs ~9 s per question (20 chunks of ~600 tokens, eager, int8 dequantized in PyTorch).
+  the noise), while Qwen3-Embedding-8B gained 0.008 over the 4B. Qwen3-VL-Reranker-2B in FP16 was as good (R@1
+  0.777-0.781, +0.016 over the 4B, -0.008 to +0.039) at half the time. The limit is whether the chunk is in the top 20
+  (88-90 %). On the Radeon VII it costs 4.3-4.5 s per question with the VL 2B and ~9 s with the int8 4B (20 chunks of
+  ~600 tokens, eager; the 4B's int8 weights dequantized in PyTorch).
 - **Pooling models and CUDA graphs:** vLLM captures PIECEWISE graphs for pooling models too; for Qwen3-Embedding-4B
   their capture took 1.57 GiB, and Qwen3-Reranker-4B ran out of memory during the capture next to other servers.
   `enforce-eager: true` saves it on a shared GPU.
