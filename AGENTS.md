@@ -28,6 +28,8 @@ abbreviated as `agx` in the hostnames.
   If there is a performance regression, report it, and use the latest version before the regression.
 - If a command is denied by your permission settings, give the user the exact command so that they can run it manually.
   Give the command to the user straight away, so that they can run it while you are still working on other things.
+- Set a RAM limit for Docker containers to avoid unexpected RAM use,
+  both in `docker-compose.yml` and when starting containers manually, e.g. with `docker run`.
 
 
 ## Commands
@@ -68,11 +70,22 @@ abbreviated as `agx` in the hostnames.
   For each model in the configuration, include the model, context size, VRAM use, RAM use,
   token generation speed, prompt processing speed, and notes (if there are any significant remarks).
   If the same model works significantly better on the same hardware with a different backend, mention this.
-- Keep `./llama-cpp/OPTIMIZATIONS.md` up to date with all llama.cpp optimizations, and `./vllm/OPTIMIZATIONS.md` with all vLLM optimizations.
 - When achieving a new performance record, check whether the computer is listed in `./structure/generate.py`, and whether it has the LLM model listed.
   If yes, then update the performance numbers in it.
   If the computer is listed but the LLM model is not, then mention this to the user.
-- Keep the `TODO.md` of the configuration up to date.
+- If you encounter a bug in the LLM backend or its libraries,
+  investigate whether the bug has been reported or fixed upstream.
+  If it has been fixed, check whether there is a newer tag of the Docker base image (including beta and nightly versions) that includes the fix.
+  If yes, then update the base image to it. In the case of vLLM, use the `update-vllm` skill for the update.
+  If the bug has not yet been reported upstream, then create a bug report as a Markdown file in this repository.
+- Update the documentation as needed
+  - Repository-wide files
+    - `llama-cpp/OPTIMIZATIONS.md` with llama.cpp optimizations
+    - `vllm/OPTIMIZATIONS.md` with vLLM optimizations
+  - Per-configuration files (create them if they don't exist yet)
+    - `README.md` with the current configuration
+    - `TODO.md` with next tasks and improvement ideas in order of priority
+    - `changelog.md` with performance results and notes of each major change
 
 
 ## Benchmarking
