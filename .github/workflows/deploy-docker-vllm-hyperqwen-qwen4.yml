@@ -1,4 +1,4 @@
-name: Publish vLLM HyperQwen Qwen4 Docker image
+name: Publish vLLM HyperQwen Qwen4 Docker image for the RTX A4000
 # HyperQwen's Qwen4 image (syv-ai/HyperQwen, qwen4/) for Qwen4-35B-A3B with image and video input (the vision tower on
 # the CPU), see ../../vllm-rtx-a4000-qwen4/README.md.
 on:
