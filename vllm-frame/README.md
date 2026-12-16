@@ -2924,7 +2924,7 @@ generation 9.9 / 9.1 vs 9.0 / 9.0 t/s.
 **Retrieval at 8k with the built image**: 40/44, mean KL divergence 0.057 against the reference of 2026-12-12 with 5
 top-token flips, as the GPU share alone (0.056, 6 flips).
 
-**The full benchmark with the image built from cf7646f** (the unit's settings, no mounts; as on 2026-12-14), twice:
+**The full benchmark with the image built from 16c9df9** (the unit's settings, no mounts; as on 2026-12-14), twice:
 
 | | 2026-12-14 (second run) | First run | Second run |
 |---|---|---|---|
@@ -2940,3 +2940,68 @@ top-token flips, as the GPU share alone (0.056, 6 flips).
 parallel region cost ~50-63 us each to wake the threads, of which moving the attention layers and the PLE into
 `decode_layers` would save ~1 ms of ~100 ms per step, below the chat test's noise (9.4-9.6 t/s), and it needs the QSA
 ops rewritten as stages of the decoding team.
+
+## Qwen4-35B-A3B: the rest of a prompt chunk (2026-12-16)
+
+**The torch profile of a 2304-token chunk** (the first 2304 tokens of a 4096-token prompt, the GPU share of the experts
+and of the hyper-connections, vLLM's torch profiler with shapes; 14.55 s under the profiler, the prompt 157.6 instead
+of 164.4 t/s without it), by op, the self time on the engine core's thread:
+
+| Op | Per chunk |
+|---|---|
+| The routed experts (`moe_experts_cached`, with the GPU's share) | 3.5 s |
+| `gdn_prefill` (30 layers) | 2.8 s |
+| The GPU's projections (`frame_vk::linear`), of which the CPU's 20 % of the rows (PyTorch's KleidiAI GEMM) | 2.25 s, 1.91 s |
+| The hyper-connections (`hc_mix`, of it waiting in `hc_products_end` 0.76 s) | 1.65 s |
+| The compiled graph's own code (Inductor's kernels and Python) | 1.0 s |
+| The QSA attention (10 layers, 16k context) | 0.95 s |
+| Copies (`aten::copy_`) / BF16 `aten::mm` (the routers 0.16 s, the shared experts and their gates) | 0.64 / 0.47 s |
+| vLLM's convolution of the Gated DeltaNet (`causal_conv1d_fwd_cpu`) / the copy of its q, k and v (`aten::cat`) | 0.47 / 0.34 s |
+
+The CPU's share of the GPU's projections took longer than the GPU's 80 %: the GPU waited little (the linear's own time
+besides the share, quantizing and waiting, 0.28 s).
+
+**Kept: the CPU's share with `kai_rows`** (frame_vk.cpp; `kai8::tile` on KleidiAI's packed weights, until now only for
+5-127 rows): the same bytes as PyTorch's `_dyn_quant_matmul_4bit` (`compare_versions.py`: 264 cases, 0 differ), and
+faster: 448 rows of the input projection (2048 x 13920) 25.4 instead of 34.0 ms, of the output projection (4096 x
+2048) 9.0 instead of 10.4 ms. 16k-token code context (test servers, fresh and below 60 °C, alternating): **137.0,
+133.7 t/s** vs 127.6, 131.1 t/s (+4.6 %); a 25 % share 133.6, 133.4 t/s, so 20 % stays. Gemma's prompts use it only
+for chunks of 128-255 tokens (from 256 the pipelined prefill, without a CPU share): 26-51 rows of E4B's projections
+20-170 % faster (e.g. 26 rows of qkv 0.5 instead of 1.3 ms), the same bytes.
+
+**Kept: q, k and v as views of the convolution's output** (`rearrange_mixed_qkv_views` of
+[gdn.py](../agx_ai/vllm/frame/qwen4/gdn.py)): vLLM concatenated them into one contiguous buffer before the recurrence
+(~9 ms per layer); the convolution's output is already row-major [T, 8192], and `gdn_prefill` now reads strided token
+rows (the same bytes, [test_gdn_prefill.py](qwen4/test_gdn_prefill.py)). Up to 8 rows (verification steps) as before.
+**134.0, 135.3 t/s** vs 131.9, 132.3 t/s (+2 %).
+
+**Quality**: both are the same bytes in the kernels' tests, but the server is not deterministic between runs (the
+skipped uncached experts depend on the cache's history): retrieval at 8k with the GPU share of the experts off, the old
+libraries against themselves (a second server) mean KL 0.032, 6 flips; `kai_rows` 0.033, 7 flips; with the views too
+0.036, 7 flips, all 37-38/44. The lower generation speed and draft acceptance of the views' runs in the A/B
+(8.5-9.4 vs 9.2-9.7 t/s) follow the generated text, which differs from run to run.
+
+A second profile with the stacks (with both): the chunk 13.35 s instead of 14.55 s under the profiler, the 4096-token
+prompt 171.1 t/s without it (164.4 before).
+
+**Not kept** (each below what an A/B of 2 x 2 servers resolves, ~3 % between runs of the same arm):
+
+- **A row-major convolution** (`conv_prefill`: 32 channels x 128 tokens per item, BFDOT on the packed weight's tap
+  pairs, SiLU with `fexp_u20` as vLLM's kernel: the same bytes, also the states): 5.9 instead of 7.3 ms per layer of
+  2304 tokens in a test program. In the server's profile vLLM's op took 15.7 ms per layer (the other threads' work,
+  not explained); at most ~0.04-0.1 s per chunk, not measured in the server.
+- **The experts' output written in place** (`moe_experts_cached_into`: zeroed in parallel in the op's output buffer,
+  instead of `at::zeros` and a copy, ~5.6 ms per layer in the profile): 134.4, 129.7 vs 132.9, 134.3 t/s.
+- **Not tried**, estimated: mixing the first half of the hyper-connections' rows while the GPU computes the second
+  half's up product (~1.5 ms of ~17 ms per call, ~0.12 s per chunk, ~1 %); 64-row tiles for the experts with more
+  than ~56 rows (in 2304-token chunks an expert has ~72 rows on average; 64-row tiles take ~10 % less GPU time for
+  64-128 rows, so the experts' stage would gain a few percent of the GPU's share, ~1 % of a chunk). Both would need
+  more pairs of servers to measure.
+
+**Left**: `gdn_prefill` (2.8 s, now the largest op after the experts; ~72 % of it float32 matrix products, see
+[TODO](TODO.md)), the compiled graph's own 1.0 s (Inductor's kernels: the norms, residuals and the hyper-connections'
+combine; `TORCHINDUCTOR_CPP_ENABLE_KERNEL_PROFILE=1` would name them), and the routers' and shared experts' BF16
+products (0.47 s).
+
+The root-only levers (a higher fan cap, lower A720 clocks while decoding, `gpu_power.sh`, the UFS controller's
+minimum clock) are in [ROOT_LEVERS.md](ROOT_LEVERS.md), with the commands to apply, undo and measure them.

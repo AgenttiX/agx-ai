@@ -409,3 +409,11 @@ of X as they are, without the nibble expansion. 128 x 128 tiles (`FRAME_VK_Q8_BM
 for the same shapes (half the weight loads). `hc_products_begin` / `_end` run both products with SiLU in between in
 two parts of the rows (descriptor offsets), so that the CPU quantizes one part while the GPU multiplies the other; see
 [../README.md](../README.md#qwen4-35b-a3b-larger-chunks-and-the-hyper-connections-products-on-the-gpu-2026-12-15).
+
+## The CPU's share of the prompts' GEMMs with kai_rows (2026-12-16)
+
+`linear` and `linear_result` compute the CPU's share of the rows (`FRAME_VK_CPU_SHARE`, 20 %; the pipelined prefill's
+`FRAME_VK_PIPELINE_CPU_SHARE`, 0) with `kai_rows()` (`cpu_share_rows`) instead of PyTorch's `_dyn_quant_matmul_4bit`:
+the same bytes (`compare_versions.py`: 264 cases, 0 differ), 25.4 instead of 34.0 ms for 448 rows of Qwen4's
+2048 x 13920 input projection, 20-170 % faster for 26-51 rows of E4B's projections. Qwen4's 16k code context +4.6 %;
+see [../README.md](../README.md#qwen4-35b-a3b-the-rest-of-a-prompt-chunk-2026-12-16).

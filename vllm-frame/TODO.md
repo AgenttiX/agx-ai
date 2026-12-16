@@ -55,10 +55,13 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    steps' arithmetic were no faster, 2026-12-14, and 20 times less accurate; since 2026-12-15 on the GPU,
    `gemm_q8.comp`: 16.5 instead of 36.6 ms per 2304-row call, code context +10.6 %), `gdn_prefill` 1.3-1.8 s.
    Per 2304-token chunk with the GPU share (2026-12-15, before the hyper-connections on the GPU): the experts 4.6 s,
-   the hyper-connections 3.3 s, `gdn_prefill` 2.9 s, the QSA attention 2.5 s at 16k, the rest ~6 s (not profiled
-   yet: the GPU's projections, PyTorch's ops such as the hyper-connections' combine). Left for the hyper-connections:
-   the norm (2.2 ms) and the mix (3.2 ms) per call on the CPU; the up product's halves could be mixed while the other
-   is computed (~1.5 ms). Before (see the
+   the hyper-connections 3.3 s, `gdn_prefill` 2.9 s, the QSA attention 2.5 s at 16k, the rest ~6 s. Profiled on
+   2026-12-16 ([README](README.md#qwen4-35b-a3b-the-rest-of-a-prompt-chunk-2026-12-16)): the CPU's share of the GPU's
+   projections now with `kai_rows` (+4.6 %) and q, k and v as views of the convolution's output (+2 %). Left, each
+   ~1 % or less (below what 2 x 2 servers resolve): the up product's halves mixed while the other is computed
+   (~1.5 ms per call), 64-row tiles for the experts, a row-major convolution (5.9 vs 7.3 ms per layer, the same
+   bytes), the experts' output in place; larger: `gdn_prefill` (2.8 s per chunk), the compiled graph's own 1.0 s
+   (name its kernels with `TORCHINDUCTOR_CPP_ENABLE_KERNEL_PROFILE=1`), the BF16 routers and shared experts (0.47 s). Before (see the
    [README](README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
    per 1152-token chunk (~14 s), the experts ~5.5 s (~115 ms of products per layer at ~250 GMAC/s, KleidiAI's
    arithmetic, while ~150 experts per layer are read from the SSD, ~108 ms), the hyper-connections ~1.8 s, the Gated
@@ -95,9 +98,9 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    ~20 GB/s on average; the CPU cluster can read 42-43 GB/s, the GPU 55, both together ~56-62. More than the CPU's
    share needs the GPU, whose hand-offs (~0.1-0.5 ms) and idle clock rule out a per-layer split; the lm_head on GPU +
    CPU would gain at most ~3 ms per token, and only with the GPU's clock held up (`gpu_power.sh`, root).
-   **Root-only, to try:** a higher fan cap than Valve's 55 (`fan_max_speed` of
-   `/usr/share/deckard-fan-control/deckard-config.yaml`; prompts lose ~6 % of their clocks at 95 °C), and lower
-   maximum clocks of the A720s while decoding (memory-bound) for less energy per token.
+   **Root-only, to try:** see [ROOT_LEVERS.md](ROOT_LEVERS.md) (a higher fan cap than Valve's 55: prompts lose ~6 %
+   of their clocks at 95 °C; lower maximum clocks of the A720s while decoding; `gpu_power.sh`; the UFS controller's
+   minimum clock).
 6. **The prompts' experts** (done on 2026-12-14: a cache policy for prompts, 2304-token chunks and a GPU share,
    [README](README.md#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14);
    16k-token code context 91.4 -> 119.4 t/s). Left:
@@ -108,7 +111,8 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
      in a row or after chat, at the same temperature and memory); the traced run's layers outside the experts were
      slower too: look for what competes (the page cache, the GPU's other work, the clocks) with `power_sample.sh` and
      `/proc/vmstat`.
-   - 64-row tiles for experts with more than ~56 rows (a second pipeline per phase; ~14 % less GPU time for them).
+   - 64-row tiles for experts with more than ~56 rows (a second pipeline per phase; ~10 % less GPU time for 64-128
+     rows; ~1 % of a chunk, estimated on 2026-12-16).
 5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured again on 2026-12-12:
    chat +2-4 %, code context +7 %, measured with skip 0.15 and a 4.3 GB cache by mistake; edits 13.5 t/s at the
    unit's settings;

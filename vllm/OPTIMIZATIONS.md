@@ -818,6 +818,14 @@ What has given the largest gains, roughly in order:
   shared the experts.
 - **Not kept: fusing a pass's dot products into a memory-bound norm pass** (same op): the norm pass slowed by as much
   as the second pass had cost.
+- **Profile what the op timers miss, and check the CPU's share of a CPU + GPU split** (Steam Frame, Qwen4-35B-A3B
+  prompts, 2026-12-16): vLLM's torch profiler with shapes and stacks on one prompt chunk showed the CPU's 20 % of the
+  GPU's projections taking longer than the GPU's 80 % (PyTorch's KleidiAI GEMM at ~375 GMAC/s); the repository's
+  own `kai8::tile` GEMM on the same packed weights gives the same bytes at ~500 GMAC/s (+4.6 % prompts). Also a
+  transposing `torch.cat` in vLLM's CPU Gated DeltaNet (`rearrange_mixed_qkv`) that strided reads avoid (+2 %).
+- **Reproducing a vLLM CPU kernel bit for bit** (same, `causal_conv1d_fwd_cpu`): its packed weight pairs the taps for
+  BFDOT, and its SiLU uses `Vectorized<float>::fexp_u20`; emulating the sum in float64 first showed that only the
+  SiLU differed. A row-major version was faster in a test program but too small a share of a chunk to keep.
 - **Embedding model in RAM** (rtx-a4000): `offload-backend: prefetch`, `offload-group-size: 1`,
   `offload-num-in-group: 1`, `offload-prefetch-step: 2` (step 1/2/3: 5895/7153/7560 t/s).
 
