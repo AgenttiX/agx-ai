@@ -172,6 +172,7 @@ class Figure:
     ) -> None:
         """Draw a box with a logo, a title and an optional subtitle."""
         self.rect(x, y, w, h, fill=fill, stroke=stroke)
+        logo_size = min(logo_size, h - 10)
         pad = (h - logo_size) / 2
         if callable(logo):
             logo(x + 12, y + pad, logo_size)

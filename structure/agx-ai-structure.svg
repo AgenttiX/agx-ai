@@ -27,61 +27,61 @@
 <rect x="196" y="12" width="904" height="355" rx="16" fill="#eef4fb" stroke="#7b9cc4" stroke-width="2"/>
 <use href="#logo-docker" x="214" y="24" width="117.793" height="28"/>
 <text x="343.793" y="46" font-size="20" font-weight="bold" fill="#1f2933" text-anchor="start">docker-compose.yml</text>
-<rect x="1140" y="12" width="448" height="204.333" rx="16" fill="#fdf3ea" stroke="#e0a36f" stroke-width="2" stroke-dasharray="8 6"/>
+<rect x="1140" y="12" width="448" height="195.5" rx="16" fill="#fdf3ea" stroke="#e0a36f" stroke-width="2" stroke-dasharray="8 6"/>
 <text x="1158" y="46" font-size="20" font-weight="bold" fill="#1f2933" text-anchor="start">Internet</text>
 <rect x="12" y="197" width="150" height="170" rx="16" fill="#fdf3ea" stroke="#e0a36f" stroke-width="2" stroke-dasharray="8 6"/>
 <text x="87" y="222" font-size="17" font-weight="bold" fill="#1f2933" text-anchor="middle">Research</text>
-<circle cx="78" cy="71.68" r="11.2" fill="#52606d"/>
-<path d="M55.6,109.2 C55.6,86.8 100.4,86.8 100.4,109.2 Z" fill="#52606d"/>
-<text x="78" y="136" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">Users</text>
-<text x="78" y="154" font-size="13" font-weight="normal" fill="#52606d" text-anchor="middle">browser,</text>
-<text x="78" y="170" font-size="13" font-weight="normal" fill="#52606d" text-anchor="middle">Conduit app,</text>
-<text x="78" y="186" font-size="13" font-weight="normal" fill="#52606d" text-anchor="middle">OpenCode harness</text>
-<rect x="222" y="64" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<rect x="234" y="79" width="40" height="32" rx="6" fill="#1f2933" stroke="#1f2933" stroke-width="1.5"/>
-<path d="M241.2,87.8 L249.2,95 L241.2,102.2" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M252,103 L265.2,103" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round"/>
-<text x="286" y="92" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">Open Terminal</text>
-<text x="286" y="111" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">shell for the LLMs</text>
-<rect x="222" y="138.333" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<use href="#logo-open-webui" x="234" y="149.333" width="40" height="40"/>
-<text x="286" y="166.333" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">Open WebUI</text>
-<text x="286" y="185.333" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">chat UI</text>
-<rect x="222" y="212.667" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<use href="#logo-gptr" x="234" y="223.667" width="40" height="40"/>
-<text x="286" y="240.667" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">GPT Researcher</text>
-<text x="286" y="259.667" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">web UI</text>
-<rect x="222" y="287" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<use href="#logo-gptr" x="234" y="298" width="40" height="40"/>
-<text x="286" y="315" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">GPT Researcher</text>
-<text x="286" y="334" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">research agent</text>
-<rect x="534" y="148.5" width="250" height="116" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="2.5"/>
-<use href="#logo-litellm-icon" x="548" y="172.5" width="68" height="68"/>
-<text x="628" y="199.5" font-size="24" font-weight="bold" fill="#1f2933" text-anchor="start">LiteLLM</text>
-<text x="628" y="221.5" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start">LLM proxy and router</text>
-<text x="628" y="239.5" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start">OpenAI API</text>
-<rect x="850" y="64" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<use href="#logo-claude-symbol" x="862" y="77" width="36" height="36"/>
-<text x="910" y="92" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">LiteLLM Claude</text>
-<text x="910" y="111" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">subscription → API</text>
-<rect x="850" y="175.5" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<use href="#logo-postgresql" x="862" y="186.5" width="40" height="40"/>
-<text x="914" y="203.5" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">PostgreSQL</text>
-<text x="914" y="222.5" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">LiteLLM database</text>
-<rect x="850" y="287" width="230" height="62" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
-<circle cx="874" cy="318" r="8" fill="none" stroke="#1f2933" stroke-width="4"/>
-<path d="M882,318 L898.8,318 M894,318 L894,324.8 M889.2,318 L889.2,323.2" fill="none" stroke="#1f2933" stroke-width="4" stroke-linecap="round"/>
-<text x="914" y="315" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">SSH tunnel</text>
-<text x="914" y="334" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">to the remote server</text>
-<rect x="1160" y="64" width="410" height="62" rx="10" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
-<use href="#logo-claude-symbol" x="1172" y="77" width="36" height="36"/>
-<text x="1220" y="92" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">Claude</text>
-<text x="1220" y="111" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">Anthropic, Pro/Max subscription</text>
-<rect x="1160" y="138.333" width="410" height="62" rx="10" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
-<circle cx="1184" cy="169.333" r="8" fill="none" stroke="#1f2933" stroke-width="4"/>
-<path d="M1192,169.333 L1208.8,169.333 M1204,169.333 L1204,176.133 M1199.2,169.333 L1199.2,174.533" fill="none" stroke="#1f2933" stroke-width="4" stroke-linecap="round"/>
-<text x="1224" y="166.333" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">SSH jump host</text>
-<text x="1224" y="185.333" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">to the network of the remote server</text>
+<circle cx="78" cy="29.44" r="9.6" fill="#52606d"/>
+<path d="M58.8,61.6 C58.8,42.4 97.2,42.4 97.2,61.6 Z" fill="#52606d"/>
+<text x="78" y="84" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">Users</text>
+<text x="78" y="101" font-size="13" font-weight="normal" fill="#52606d" text-anchor="middle">browser,</text>
+<text x="78" y="116" font-size="13" font-weight="normal" fill="#52606d" text-anchor="middle">Conduit app,</text>
+<text x="78" y="131" font-size="13" font-weight="normal" fill="#52606d" text-anchor="middle">OpenCode harness</text>
+<rect x="222" y="60" width="230" height="52.75" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<rect x="234" y="70.375" width="40" height="32" rx="6" fill="#1f2933" stroke="#1f2933" stroke-width="1.5"/>
+<path d="M241.2,79.175 L249.2,86.375 L241.2,93.575" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M252,94.375 L265.2,94.375" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round"/>
+<text x="286" y="83.375" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">Open Terminal</text>
+<text x="286" y="102.375" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">shell for the LLMs</text>
+<rect x="222" y="138.75" width="230" height="52.75" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<use href="#logo-open-webui" x="234" y="145.125" width="40" height="40"/>
+<text x="286" y="162.125" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">Open WebUI</text>
+<text x="286" y="181.125" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">chat UI</text>
+<rect x="222" y="217.5" width="230" height="52.75" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<use href="#logo-gptr" x="234" y="223.875" width="40" height="40"/>
+<text x="286" y="240.875" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">GPT Researcher</text>
+<text x="286" y="259.875" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">web UI</text>
+<rect x="222" y="296.25" width="230" height="52.75" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<use href="#logo-gptr" x="234" y="302.625" width="40" height="40"/>
+<text x="286" y="319.625" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">GPT Researcher</text>
+<text x="286" y="338.625" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">research agent</text>
+<rect x="534" y="146.5" width="250" height="116" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="2.5"/>
+<use href="#logo-litellm-icon" x="548" y="170.5" width="68" height="68"/>
+<text x="628" y="197.5" font-size="24" font-weight="bold" fill="#1f2933" text-anchor="start">LiteLLM</text>
+<text x="628" y="219.5" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start">LLM proxy and router</text>
+<text x="628" y="237.5" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start">OpenAI API</text>
+<rect x="850" y="60" width="230" height="52.75" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<use href="#logo-claude-symbol" x="862" y="68.375" width="36" height="36"/>
+<text x="910" y="83.375" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">LiteLLM Claude</text>
+<text x="910" y="102.375" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">subscription → API</text>
+<rect x="850" y="178.125" width="230" height="52.75" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<use href="#logo-postgresql" x="862" y="184.5" width="40" height="40"/>
+<text x="914" y="201.5" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">PostgreSQL</text>
+<text x="914" y="220.5" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">LiteLLM database</text>
+<rect x="850" y="296.25" width="230" height="52.75" rx="10" fill="#ffffff" stroke="#7b9cc4" stroke-width="1.5"/>
+<circle cx="874" cy="322.625" r="8" fill="none" stroke="#1f2933" stroke-width="4"/>
+<path d="M882,322.625 L898.8,322.625 M894,322.625 L894,329.425 M889.2,322.625 L889.2,327.825" fill="none" stroke="#1f2933" stroke-width="4" stroke-linecap="round"/>
+<text x="914" y="319.625" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">SSH tunnel</text>
+<text x="914" y="338.625" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">to the remote server</text>
+<rect x="1160" y="60" width="410" height="52.75" rx="10" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
+<use href="#logo-claude-symbol" x="1172" y="68.375" width="36" height="36"/>
+<text x="1220" y="83.375" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">Claude</text>
+<text x="1220" y="102.375" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">Anthropic, Pro/Max subscription</text>
+<rect x="1160" y="138.75" width="410" height="52.75" rx="10" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
+<circle cx="1184" cy="165.125" r="8" fill="none" stroke="#1f2933" stroke-width="4"/>
+<path d="M1192,165.125 L1208.8,165.125 M1204,165.125 L1204,171.925 M1199.2,165.125 L1199.2,170.325" fill="none" stroke="#1f2933" stroke-width="4" stroke-linecap="round"/>
+<text x="1224" y="162.125" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="start">SSH jump host</text>
+<text x="1224" y="181.125" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start">to the network of the remote server</text>
 <rect x="24" y="233" width="126" height="36" rx="8" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
 <use href="#logo-tavily" x="34" y="239" width="24" height="24"/>
 <text x="68" y="257" font-size="17" font-weight="bold" fill="#1f2933" text-anchor="start">Tavily</text>
@@ -90,21 +90,21 @@
 <rect x="24" y="317" width="126" height="36" rx="8" fill="#ffffff" stroke="#e0a36f" stroke-width="1.5"/>
 <use href="#logo-gemini-icon" x="34" y="323" width="24" height="24"/>
 <text x="68" y="341" font-size="17" font-weight="bold" fill="#1f2933" text-anchor="start">Gemini</text>
-<path d="M106,90 L180,90 L180,169.333 L222,169.333" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M180,169.333 L180,243.667 L222,243.667" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M180,206.5 L534,206.5" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<text x="486" y="200.5" font-size="13" font-weight="normal" fill="#52606d" text-anchor="middle" font-style="italic">OpenCode</text>
-<path d="M337,138.333 L337,126" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<text x="345" y="131.333" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">tools</text>
-<path d="M337,274.667 L337,287" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M222,318 L162,318" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M452,169.333 L534,169.333" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M452,318 L494,318 L494,244.5 L534,244.5" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M724,148.5 L724,95 L850,95" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M784,206.5 L850,206.5" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M784,244.5 L820,244.5 L820,318 L850,318" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M1080,95 L1160,95" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M1080,318 L1120,318 L1120,169.333 L1160,169.333" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M102,42 L180,42 L180,165.125 L222,165.125" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M180,165.125 L180,243.875 L222,243.875" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M180,204.5 L534,204.5" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="486" y="198.5" font-size="13" font-weight="normal" fill="#52606d" text-anchor="middle" font-style="italic">OpenCode</text>
+<path d="M337,138.75 L337,112.75" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="345" y="131.75" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">tools</text>
+<path d="M337,270.25 L337,296.25" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M222,322.625 L162,322.625" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M452,165.125 L534,165.125" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M452,322.625 L494,322.625 L494,242.5 L534,242.5" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M724,146.5 L724,86.375 L850,86.375" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M784,204.5 L850,204.5" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M784,242.5 L820,242.5 L820,322.625 L850,322.625" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M1080,86.375 L1160,86.375" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M1080,322.625 L1120,322.625 L1120,165.125 L1160,165.125" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
 </g>
 <text x="34" y="409" font-size="20" font-weight="bold" fill="#1f2933" text-anchor="start">LLM backends</text>
 <text x="240" y="409" font-size="14" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">OpenAI-compatible API in the LAN</text>
@@ -270,7 +270,7 @@
 <rect x="1621.79" y="799" width="192.41" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="1627.79" y="803" width="22" height="22"/>
 <text x="1655.79" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA (2 GPUs)</tspan></text>
-<path d="M782,264.5 L782,422 M154,422 L1476,422" stroke="#52606d" stroke-width="2" fill="none"/>
+<path d="M782,262.5 L782,422 M154,422 L1476,422" stroke="#52606d" stroke-width="2" fill="none"/>
 <circle cx="782" cy="422.0" r="4" fill="#52606d"/>
 <path d="M154,422 L154,479" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
 <path d="M416,422 L416,479" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
@@ -278,6 +278,6 @@
 <path d="M920,422 L920,479" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
 <path d="M1191,422 L1191,479" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
 <path d="M1476,422 L1476,479" fill="none" stroke="#52606d" stroke-width="2" marker-end="url(#arrow)"/>
-<path d="M1718,200.333 L1718,479" fill="none" stroke="#52606d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
-<text x="1728" y="294.667" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">SSH tunnel</text>
+<path d="M1718,191.5 L1718,479" fill="none" stroke="#52606d" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+<text x="1728" y="290.25" font-size="13" font-weight="normal" fill="#52606d" text-anchor="start" font-style="italic">SSH tunnel</text>
 </svg>

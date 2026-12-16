@@ -42,13 +42,16 @@ def build(
     machines_height = Figure.machine_height(text_lines, max(len(m.runtimes) for m in machines))
 
     # The backends box at the bottom gets the height that the machines need, and the top half gets the rest.
-    cw, ch = 230, 62  # Card size
-    first_row = 64
+    first_row = 60
     margin = 24  # Between the machines and the bottom of the group boxes
     group_header = 36  # Between the top of a group box and the top of the devices
     hw_header = 56  # Between the top of the backends box and the top of the group boxes
     hw_top = HEIGHT - 24 - margin - machines_height - group_header - hw_header
-    row_spacing = min(100, (hw_top - 12 - 18 - ch - first_row) / 3)
+    # The cards get lower (down to 50 px) if needed to leave a gap of at least 26 px between the rows for the arrows
+    # and their labels.
+    rows_height = hw_top - 12 - 18 - first_row  # From the top of the first row to the bottom of the last one
+    cw, ch = 230, max(50, min(62, (rows_height - 3 * 26) / 4))  # Card size
+    row_spacing = min(100, (rows_height - ch) / 3)
     rows = tuple(first_row + i * row_spacing for i in range(4))  # Card rows of the top half
 
     def mid(y):
@@ -79,12 +82,15 @@ def build(
     f.rect(12, hw_top, WIDTH - 24, HEIGHT - 12 - hw_top, fill=HW_FILL, stroke=HW_STROKE, rx=16, width=2)
     hw_end = len(f.parts)
 
-    # Users
-    f.person_icon(50, 56, 56)
-    f.text(78, 136, "Users", size=18, weight="bold", anchor="middle")
-    f.text(78, 154, "browser,", size=13, color=MUTED, anchor="middle")
-    f.text(78, 170, "Conduit app,", size=13, color=MUTED, anchor="middle")
-    f.text(78, 186, "OpenCode harness", size=13, color=MUTED, anchor="middle")
+    # Users, compact and at the top, as the top of the Research box rises with the height of the machines
+    users_y = 16
+    f.person_icon(54, users_y, 48)
+    f.text(78, users_y + 68, "Users", size=18, weight="bold", anchor="middle")
+    for i, line in enumerate(("browser,", "Conduit app,", "OpenCode harness")):
+        f.text(78, users_y + 85 + i * 15, line, size=13, color=MUTED, anchor="middle")
+    users_bottom = users_y + 85 + 2 * 15 + 4
+    if users_bottom > research[1] - 8:
+        raise ValueError(f"The Users caption (bottom {users_bottom}) overlaps the Research box (top {research[1]}).")
 
     # Stack
     col_a = 222
@@ -127,7 +133,7 @@ def build(
 
     # Arrows in the top half
     users_x = 180
-    f.arrow([(106, 90), (users_x, 90), (users_x, mid(rows[1])), (col_a, mid(rows[1]))])
+    f.arrow([(102, users_y + 26), (users_x, users_y + 26), (users_x, mid(rows[1])), (col_a, mid(rows[1]))])
     f.arrow([(users_x, mid(rows[1])), (users_x, mid(rows[2])), (col_a, mid(rows[2]))])
     # OpenCode uses the API of LiteLLM directly, between the Open WebUI and GPT Researcher cards.
     gap_y = (rows[1] + ch + rows[2]) / 2
