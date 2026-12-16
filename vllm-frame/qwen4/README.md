@@ -49,7 +49,14 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
   without AMX or AVX-512): transformers' chunked algorithm (64 tokens) in float32 NEON, one value head of a sequence
   per thread: 108 -> 40-43 ms per layer for 1152 tokens (the PyTorch version of `gdn.py`, ~40 % of it in copies);
   each decay factor `exp(cum_i - cum_j)` computed once instead of twice: 46.2 -> 44.9 ms in the test, the same
-  values. ~72 % of it is in its float32 matrix products (`gemm_f32`, `perf`).
+  values. ~72 % of it is in its float32 matrix products (`gemm_f32`, `perf`). Since 2026-12-16 (2304 tokens, the
+  server's 5 threads): the products' zero triangles skipped, the forward substitution with 64 columns in registers
+  and k transposed in 4 x 4 blocks (83 -> 68 ms, the same bytes), the products with the state and of the output with
+  BF16 operands (BFMMLA, float32 sums and state, as fla's chunked kernels of vLLM's GPU backends: 68 -> 34 ms), the
+  decay factors with `exp4` (-> 32 ms). Its error against a float64 recurrence over 4096 tokens: the output 2.9e-3
+  instead of 1.7e-3 (the BF16 rounding of the exact output alone), the state 2.4e-3 instead of 5e-7, not growing
+  with the length (8192 tokens: the same). `FRAME_QWEN4_GDN_BF16=0`: the float32 products; `=2`: also q k^T and
+  k k^T (-> 28 ms, the output's error 3.7e-3; not the default).
 - `hc_mix`: the mix of a hyper-connection (RMSNorm per stream, the low-rank gate, the mean over the streams and the
   injection weights) in one op, with its projections in int8 (`matmul_i8`); the normed input in BF16 (as PyTorch
   rounds it), so that oneDNN takes it as it is for prompts. For prompts, the weights dequantized to BF16 in one pass,

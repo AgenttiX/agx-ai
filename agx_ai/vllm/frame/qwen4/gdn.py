@@ -4,7 +4,8 @@ vLLM's C++ kernel (`torch.ops._C.chunk_gated_delta_rule_cpu`) is fast with AMX o
 CPU it took 5.2 s per layer for 1024 tokens (156 of 172 s of a 1024-token prompt of Qwen4-35B-A3B). This is
 transformers' `torch_chunk_gated_delta_rule` (chunks of 64 tokens, the work in matrix products), for vLLM's packed
 sequences (`cu_seqlens`) and its recurrent states (`initial_state[initial_state_indices]`, updated in place): in C++
-(`gdn_prefill` of qwen4_ops.cpp, 108 -> ~35 ms per layer for 1152 tokens) if the ops are built, else in PyTorch.
+(`gdn_prefill` of qwen4_ops.cpp, 108 -> ~16 ms per layer for 1152 tokens, with BF16 products since 2026-12-16)
+if the ops are built, else in PyTorch.
 `patch_cpu_ops()` makes vLLM's CPU Gated DeltaNet use it on Arm.
 """
 

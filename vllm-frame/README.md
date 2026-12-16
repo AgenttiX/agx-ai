@@ -1921,7 +1921,9 @@ C++ since 2026-12-07; the rest is reading the weights. Not changed.
 
 `gdn_prefill` spends ~72 % of its time in its float32 matrix products (`perf`; ~84 GMAC/s). BF16 matrix instructions
 would speed those up, but several of them feed the recurrent state, which carries their rounding errors from chunk to
-chunk across a long prompt, for at most ~4 % of a prompt: not tried. A GPU share of the experts (TODO.md) would need
+chunk across a long prompt, for at most ~4 % of a prompt: not tried. (Done on 2026-12-16, +16 % at a 16k code
+context: the state's error does not grow with the length, see
+[below](#qwen4-35b-a3b-gdn_prefill-in-bf16-the-routers-gate-2026-12-16).) A GPU share of the experts (TODO.md) would need
 the pipelined chunks above, and still waits for the SSD.
 
 **Result** (`bench_http.py --repeat 2`, the image of [Dockerfile](Dockerfile),

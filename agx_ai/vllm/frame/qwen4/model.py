@@ -57,6 +57,8 @@ patch_cpu_ops()
 # The hyper-connections' low-rank products of prompts on the GPU (frame_vk's gemm_q8.comp, hc_products): their int8
 # weights are moved into Vulkan memory, where the decoding steps read them too (0: on the CPU)
 GPU_HC = os.environ.get("FRAME_QWEN4_GPU_HC", "0") == "1"
+# The router and the shared expert's gate of each layer as one product in prompts (Qwen4ExpCPUSparseMoeBlock.fuse_gates)
+FUSE_GATES = os.environ.get("FRAME_QWEN4_FUSE_GATES", "1") == "1"
 _QSA_LAYER_TYPES = ("qwen_sparse_attention", "indexed_attention", "full_attention")
 _IGNORED_SUFFIXES = [".bias", "_bias", ".k_scale", "_k_scale", ".v_scale", "_v_scale", "_weight_scale",
                      "_input_scale"]
@@ -417,6 +419,10 @@ class Qwen4ExpCPUForCausalLM(nn.Module, HasInnerState, SupportsMRoPE, IsHybrid):
             orig_to_new_prefix={"mtp.": None, "model.visual.": None})
         loader = AutoWeightsLoader(self, ignore_unexpected_suffixes=_IGNORED_SUFFIXES.copy())
         loaded = loader.load_weights(weights, mapper=mapper)
+        if FUSE_GATES:
+            for layer in self.model.layers:
+                if isinstance(layer.mlp, Qwen4ExpCPUSparseMoeBlock):
+                    layer.mlp.fuse_gates()
         files = _frame_files(self.vllm_config)
         self.lm_head.finish_loading(None if files is None else _tensor_file(files["root"], "lm_head.weight_q"))
         return loaded

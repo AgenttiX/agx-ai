@@ -11,6 +11,7 @@ instead (slower: README.md).
 import mmap
 import os
 from pathlib import Path
+from typing import cast
 
 import torch
 from torch import nn
@@ -134,6 +135,8 @@ class Qwen4ExpCPUSparseMoeBlock(nn.Module):
             hidden, int(config.shared_expert_intermediate_size), quant_config, f"{prefix}.shared_expert")
         self.shared_expert_gate: ReplicatedLinear = ReplicatedLinear(hidden, 1, bias=False, quant_config=None,
                                                                      prefix=f"{prefix}.shared_expert_gate")
+        # The router and the shared expert's gate as one product, from fuse_gates (None until the weights are loaded)
+        self.gates: torch.Tensor | None = None
         self.op_name: str = prefix
         register_module(self, prefix)
         # The next layer's block (in a tuple, not a submodule), for prefetching its experts
@@ -142,14 +145,35 @@ class Qwen4ExpCPUSparseMoeBlock(nn.Module):
             experts_path, extract_layer_index(prefix), int(config.num_experts), expert_bytes, gate_up_bytes, hidden,
             int(config.moe_intermediate_size))
 
+    def fuse_gates(self) -> None:
+        """Puts the router's and the shared expert's gate's weights into one tensor, of which they become views.
+
+        PyTorch's BF16 product with a single column (the gate) was ~100 times slower per MAC than the router's (prompt
+        chunks of 2304 tokens: 1.9 ms per layer for the gate, 4.0 ms for the router), and the graph made a copy of the
+        input for it; the padding rows (zeros) keep the product's width a multiple of 16.
+        """
+        n = self.num_experts
+        router, gate = cast("nn.Parameter", self.gate.weight), cast("nn.Parameter", self.shared_expert_gate.weight)
+        fused = torch.zeros((n + 16) // 16 * 16, router.shape[1], dtype=router.dtype)
+        fused[:n] = router.data
+        fused[n] = gate.data[0]
+        router.data = fused[:n]
+        gate.data = fused[n : n + 1]
+        self.gates = fused
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        logits, _ = self.gate(x)
+        if self.gates is not None:
+            both = (torch.ops.frame_qwen4.gemv_bf16(x, self.gates) if HAS_OPS
+                    else torch.nn.functional.linear(x, self.gates))
+            logits, gate = both[:, : self.num_experts], both[:, self.num_experts : self.num_experts + 1]
+        else:
+            logits, _ = self.gate(x)
+            gate, _ = self.shared_expert_gate(x)
         probs = torch.softmax(logits, dim=-1, dtype=torch.float32)
         weights, ids = torch.topk(probs, self.top_k, dim=-1)
         if self.norm_topk_prob:
             weights = weights / weights.sum(dim=-1, keepdim=True)
         shared = self.shared_expert(x)
-        gate, _ = self.shared_expert_gate(x)
         out = torch.sigmoid(gate) * shared
         if self.experts is not None:
             routed = run(self.op_name, x.new_empty(x.shape, dtype=torch.float32), x.float(), ids,

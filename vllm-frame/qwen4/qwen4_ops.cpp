@@ -1933,13 +1933,16 @@ at::Tensor qsa_attention(const at::Tensor& q, const at::Tensor& key_cache, const
 
 // C (M x N) = (accumulate ? C : 0) + alpha * A (M x K) B (K x N), float32, row-major with leading dimensions; M a
 // multiple of 4, N of 16, K of 4. Tiles of 4 x 16 outputs in registers, 4 values of a row of A per load.
+// tri 1: only the tiles of columns that meet the lower triangle (j <= i + 3), for a C of which only that is used;
+// tri 2: A lower triangular (zero above the diagonal), so the rows i..i+3 need only k < i + 4.
 void gemm_f32(int64_t M, int64_t N, int64_t K, const float* A, int64_t lda, const float* B, int64_t ldb, float* C,
-              int64_t ldc, float alpha, bool accumulate) {
-  for (int64_t i = 0; i < M; i += 4)
-    for (int64_t j = 0; j < N; j += 16) {
+              int64_t ldc, float alpha, bool accumulate, int tri = 0) {
+  for (int64_t i = 0; i < M; i += 4) {
+    const int64_t jend = tri == 1 ? std::min(N, (i + 4 + 15) / 16 * 16) : N, kend = tri == 2 ? std::min(K, i + 4) : K;
+    for (int64_t j = 0; j < jend; j += 16) {
       float32x4_t acc[4][4];
       for (auto& r : acc) r[0] = r[1] = r[2] = r[3] = vdupq_n_f32(0.f);
-      for (int64_t k = 0; k < K; k += 4) {
+      for (int64_t k = 0; k < kend; k += 4) {
         float32x4_t a[4];
         for (int r = 0; r < 4; ++r) a[r] = vld1q_f32(A + (i + r) * lda + k);
         for (int kk = 0; kk < 4; ++kk) {
@@ -1974,12 +1977,89 @@ void gemm_f32(int64_t M, int64_t N, int64_t K, const float* A, int64_t lda, cons
           vst1q_f32(cp, accumulate ? vaddq_f32(vld1q_f32(cp), v) : v);
         }
     }
+  }
+}
+
+// BF16 operands for BFMMLA (2 x 4 by 4 x 2 per instruction, float32 sums), packed in blocks of 8 rows (A) or 8 columns
+// (B): A [M/8][K/4][4 row pairs][2 rows x 4 k], B [N/8][K/4][4 column pairs][2 columns x 4 k]. M, N, K multiples of 8.
+void pack_a_bf16(const float* A, int64_t lda, int64_t M, int64_t K, uint16_t* out) {
+  for (int64_t i = 0; i < M; i += 8)
+    for (int64_t k = 0; k < K; k += 4)
+      for (int64_t p = 0; p < 4; ++p, out += 8) {
+        const float* a = A + (i + 2 * p) * lda + k;
+        vst1q_u16(out, vreinterpretq_u16_bf16(vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(vld1q_f32(a)), vld1q_f32(a + lda))));
+      }
+}
+
+void pack_b_bf16(const float* B, int64_t ldb, int64_t K, int64_t N, uint16_t* out) {
+  for (int64_t j = 0; j < N; j += 8)
+    for (int64_t k = 0; k < K; k += 4) {
+      for (int64_t h = 0; h < 8; h += 4) {  // 4 x 4 blocks transposed: the columns j + h .. j + h + 3 as 4 k each
+        const float* b = B + k * ldb + j + h;
+        const float32x4_t r0 = vld1q_f32(b), r1 = vld1q_f32(b + ldb), r2 = vld1q_f32(b + 2 * ldb),
+                          r3 = vld1q_f32(b + 3 * ldb);
+        const float32x4_t t01l = vtrn1q_f32(r0, r1), t01h = vtrn2q_f32(r0, r1), t23l = vtrn1q_f32(r2, r3),
+                          t23h = vtrn2q_f32(r2, r3);
+        const float32x4_t c0 = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(t01l), vreinterpretq_f64_f32(t23l)));
+        const float32x4_t c1 = vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(t01h), vreinterpretq_f64_f32(t23h)));
+        const float32x4_t c2 = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t01l), vreinterpretq_f64_f32(t23l)));
+        const float32x4_t c3 = vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t01h), vreinterpretq_f64_f32(t23h)));
+        vst1q_u16(out, vreinterpretq_u16_bf16(vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(c0), c1)));
+        vst1q_u16(out + 8, vreinterpretq_u16_bf16(vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(c2), c3)));
+        out += 16;
+      }
+    }
+}
+
+// C (M x N, float32) = (accumulate ? cscale C : 0) + alpha * A B from the packed operands; tri 1: only the column blocks
+// that meet the lower triangle (j <= i + 7); tri 2: A lower triangular, so the
+// rows i..i+7 need only k < i + 8.
+void gemm_bf16(int64_t M, int64_t N, int64_t K, const uint16_t* pa, const uint16_t* pb, float* C, int64_t ldc,
+               float alpha, bool accumulate, int tri = 0, float cscale = 1.f) {
+  for (int64_t i = 0; i < M; i += 8) {
+    const int64_t kend = tri == 2 ? std::min(K, i + 8) : K, jend = tri == 1 ? std::min(N, i + 8) : N;
+    const uint16_t* ai = pa + i * K;
+    for (int64_t j = 0; j < jend; j += 8) {
+      const uint16_t* bj = pb + j * K;
+      float32x4_t acc[4][4];
+      for (auto& r : acc) r[0] = r[1] = r[2] = r[3] = vdupq_n_f32(0.f);
+      for (int64_t k = 0; k < kend; k += 4) {
+        const uint16_t* a = ai + k * 8;
+        const uint16_t* b = bj + k * 8;
+        bfloat16x8_t av[4], bv[4];
+        for (int p = 0; p < 4; ++p) av[p] = bf16x8(a + 8 * p), bv[p] = bf16x8(b + 8 * p);
+        for (int p = 0; p < 4; ++p)
+          for (int c = 0; c < 4; ++c) acc[p][c] = vbfmmlaq_f32(acc[p][c], av[p], bv[c]);
+      }
+      for (int p = 0; p < 4; ++p) {
+        float* r0 = C + (i + 2 * p) * ldc + j;
+        float* r1 = r0 + ldc;
+        for (int c = 0; c < 4; c += 2) {
+          const float64x2_t x = vreinterpretq_f64_f32(acc[p][c]), y = vreinterpretq_f64_f32(acc[p][c + 1]);
+          float32x4_t lo = vmulq_n_f32(vreinterpretq_f32_f64(vzip1q_f64(x, y)), alpha);
+          float32x4_t hi = vmulq_n_f32(vreinterpretq_f32_f64(vzip2q_f64(x, y)), alpha);
+          if (accumulate)
+            lo = vaddq_f32(vmulq_n_f32(vld1q_f32(r0 + 2 * c), cscale), lo),
+            hi = vaddq_f32(vmulq_n_f32(vld1q_f32(r1 + 2 * c), cscale), hi);
+          vst1q_f32(r0 + 2 * c, lo), vst1q_f32(r1 + 2 * c, hi);
+        }
+      }
+    }
+  }
+}
+
+// FRAME_QWEN4_GDN_BF16=0: the float32 products (read at each call)
+int gdn_bf16() {
+  const char* e = std::getenv("FRAME_QWEN4_GDN_BF16");
+  return e ? std::atoi(e) : 1;
 }
 
 // The prompt part of a Gated DeltaNet layer (vLLM's chunk_gated_delta_rule_cpu, whose kernel is slow on Arm without
 // AMX or AVX-512): the chunked algorithm of transformers' torch_chunk_gated_delta_rule (chunks of 64 tokens; the
 // PyTorch version of ../../agx_ai/vllm/frame/qwen4/gdn.py, 108 ms per layer for 1152 tokens, ~40 % of it in copies),
-// in float32, per value head and sequence on a thread. q, k [T, Hk, Dk] and v [T, Hv, Dv] bf16 (Dk = Dv = 128); g, beta
+// per value head and sequence on a thread. In float32, except (FRAME_QWEN4_GDN_BF16, default 1) the products with the
+// state and of the output with BF16 operands and float32 sums (BFMMLA, as fla's chunked kernels on vLLM's GPU
+// backends; 2.6x faster in all) for more than 8 tokens; 2: also q k^T and k k^T; 0: none. q, k [T, Hk, Dk] and v [T, Hv, Dv] bf16 (Dk = Dv = 128); g, beta
 // [T, Hv] float32; cu_seqlens [n + 1] int64; state [n, Hv, Dk, Dv] float32, updated in place. Returns [T, Hv, Dv] bf16.
 at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at::Tensor& value, const at::Tensor& g,
                        const at::Tensor& beta, const at::Tensor& cu_seqlens, at::Tensor& state, bool l2norm) {
@@ -2007,12 +2087,14 @@ at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at:
   at::Tensor out = at::empty({T, Hv, D}, v.options());
   auto* op = reinterpret_cast<uint16_t*>(out.data_ptr());
   const float qscale = 1.f / std::sqrt(float(D));
+  const int bf16 = T > 8 ? gdn_bf16() : 0;  // verification steps as before
   for_blocks(S * Hv, [&](int64_t item) {
     const int64_t s = item / Hv, h = item % Hv, hk = h / rep, a = cp[s], b = cp[s + 1];
     float* st = sp + (s * Hv + h) * D * D;  // [Dk, Dv]
     struct Buffers {
       float qd[C * D], kn[C * D], kT[D * C], kdT[D * C], xy[C * 2 * D], qk[C * C], kk[C * C], vnew[C * D], o[C * D];
-      float cum[C], beta[C], decay[C];
+      float cum[C], beta[C], decay[C], arow[C];
+      uint16_t ps[D * D], pv[C * D], pa[D * D], pk[C * D];
     };
     thread_local std::unique_ptr<Buffers> buf;
     if (!buf) buf = std::make_unique<Buffers>();
@@ -2053,27 +2135,61 @@ at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at:
         const float rk = l2norm ? 1.f / std::sqrt(vaddvq_f32(sk) + 1e-6f) : 1.f;
         for (int64_t d = 0; d < D; ++d) qr[d] *= rq * qscale, kr[d] *= rk;
       }
+      float ed[C];
       for (int64_t i = 0; i < C; ++i) {
-        const float e = std::exp(w.cum[i]), ed = std::exp(total - w.cum[i]);
+        const float e = std::exp(w.cum[i]);
+        ed[i] = std::exp(total - w.cum[i]);
         float* xr = w.xy + i * 2 * D + D;
-        for (int64_t d = 0; d < D; ++d) {
-          xr[d] = w.kn[i * D + d] * w.beta[i] * e;
-          w.kT[d * C + i] = w.kn[i * D + d];
-          w.kdT[d * C + i] = w.kn[i * D + d] * ed;
+        const float* kr = w.kn + i * D;
+        for (int64_t d = 0; d < D; d += 4) vst1q_f32(xr + d, vmulq_n_f32(vmulq_n_f32(vld1q_f32(kr + d), w.beta[i]), e));
+      }
+      // k transposed, and scaled by exp(total - cum) per token, in blocks of 4 x 4
+      for (int64_t i = 0; i < C; i += 4) {
+        const float32x4_t e4 = vld1q_f32(ed + i);
+        for (int64_t d = 0; d < D; d += 4) {
+          const float32x4_t r0 = vld1q_f32(w.kn + i * D + d), r1 = vld1q_f32(w.kn + (i + 1) * D + d),
+                            r2 = vld1q_f32(w.kn + (i + 2) * D + d), r3 = vld1q_f32(w.kn + (i + 3) * D + d);
+          const float32x4_t t01l = vtrn1q_f32(r0, r1), t01h = vtrn2q_f32(r0, r1), t23l = vtrn1q_f32(r2, r3),
+                            t23h = vtrn2q_f32(r2, r3);
+          const float32x4_t c[4] = {
+              vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(t01l), vreinterpretq_f64_f32(t23l))),
+              vreinterpretq_f32_f64(vtrn1q_f64(vreinterpretq_f64_f32(t01h), vreinterpretq_f64_f32(t23h))),
+              vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t01l), vreinterpretq_f64_f32(t23l))),
+              vreinterpretq_f32_f64(vtrn2q_f64(vreinterpretq_f64_f32(t01h), vreinterpretq_f64_f32(t23h)))};
+          for (int r = 0; r < 4; ++r) {
+            vst1q_f32(w.kT + (d + r) * C + i, c[r]);
+            vst1q_f32(w.kdT + (d + r) * C + i, vmulq_f32(c[r], e4));
+          }
         }
       }
-      gemm_f32(C, C, D, w.qd, D, w.kT, C, w.qk, C, 1.f, false);
-      gemm_f32(C, C, D, w.kn, D, w.kT, C, w.kk, C, 1.f, false);
+      if (bf16 >= 2) {
+        // k packed as A is k^T packed as B
+        pack_a_bf16(w.kn, D, C, D, w.pk);
+        pack_a_bf16(w.qd, D, C, D, w.pa);
+        gemm_bf16(C, C, D, w.pa, w.pk, w.qk, C, 1.f, false, 1);
+        gemm_bf16(C, C, D, w.pk, w.pk, w.kk, C, 1.f, false, 1);
+      } else {
+        gemm_f32(C, C, D, w.qd, D, w.kT, C, w.qk, C, 1.f, false, 1);
+        gemm_f32(C, C, D, w.kn, D, w.kT, C, w.kk, C, 1.f, false, 1);
+      }
       // Forward substitution with the strictly lower A[i][j] = beta_i k_i.k_j exp(cum_i - cum_j): (I + A) [X | Y] =
       // [v beta | k beta exp(cum)]; the decayed q.k (j <= i) for the output
       for (int64_t i = 0; i < C; ++i) {
         float* xi = w.xy + i * 2 * D;
-        // exp(cum_i - cum_j) once for both uses
-        for (int64_t j = 0; j <= i; ++j) w.decay[j] = std::exp(w.cum[i] - w.cum[j]);
-        for (int64_t j = 0; j < i; ++j) {
-          const float aij = w.beta[i] * w.kk[i * C + j] * w.decay[j];
-          const float* xj = w.xy + j * 2 * D;
-          for (int64_t d = 0; d < 2 * D; d += 4) vst1q_f32(xi + d, vfmsq_n_f32(vld1q_f32(xi + d), vld1q_f32(xj + d), aij));
+        // exp(cum_i - cum_j) once for both uses (exp4: within 1-2 ulp of std::exp)
+        const float32x4_t ci = vdupq_n_f32(w.cum[i]);
+        for (int64_t j = 0; j <= i; j += 4) vst1q_f32(w.decay + j, exp4(vsubq_f32(ci, vld1q_f32(w.cum + j))));
+        for (int64_t j = 0; j < i; ++j) w.arow[j] = w.beta[i] * w.kk[i * C + j] * w.decay[j];
+        // 64 columns of row i in registers over all j (the same order of operations as one column at a time)
+        for (int64_t d0 = 0; d0 < 2 * D; d0 += 64) {
+          float32x4_t x[16];
+          for (int r = 0; r < 16; ++r) x[r] = vld1q_f32(xi + d0 + 4 * r);
+          for (int64_t j = 0; j < i; ++j) {
+            const float* xj = w.xy + j * 2 * D + d0;
+            const float aij = w.arow[j];
+            for (int r = 0; r < 16; ++r) x[r] = vfmsq_n_f32(x[r], vld1q_f32(xj + 4 * r), aij);
+          }
+          for (int r = 0; r < 16; ++r) vst1q_f32(xi + d0 + 4 * r, x[r]);
         }
         for (int64_t j = 0; j < C; ++j) w.qk[i * C + j] = j <= i ? w.qk[i * C + j] * w.decay[j] : 0.f;
         const float e = std::exp(w.cum[i]);
@@ -2081,12 +2197,26 @@ at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at:
       }
       // v_new = X - Y S; out = (q exp(cum)) S + intra v_new; S = S exp(cum_last) + (k exp(cum_last - cum))^T v_new
       for (int64_t i = 0; i < C; ++i) std::memcpy(w.vnew + i * D, w.xy + i * 2 * D, D * sizeof(float));
-      gemm_f32(C, D, D, w.xy + D, 2 * D, st, D, w.vnew, D, -1.f, true);
-      gemm_f32(C, D, D, w.qd, D, st, D, w.o, D, 1.f, false);
-      gemm_f32(C, D, C, w.qk, C, w.vnew, D, w.o, D, 1.f, true);
       const float decay = std::exp(total);
-      for (int64_t i = 0; i < D * D; i += 4) vst1q_f32(st + i, vmulq_n_f32(vld1q_f32(st + i), decay));
-      gemm_f32(D, D, C, w.kdT, C, w.vnew, D, st, D, 1.f, true);
+      if (bf16) {
+        // BF16 operands, float32 sums and state (as fla's chunked kernels of vLLM's GPU backends)
+        pack_b_bf16(st, D, D, D, w.ps);
+        pack_a_bf16(w.xy + D, 2 * D, C, D, w.pa);
+        gemm_bf16(C, D, D, w.pa, w.ps, w.vnew, D, -1.f, true);
+        pack_a_bf16(w.qd, D, C, D, w.pa);
+        gemm_bf16(C, D, D, w.pa, w.ps, w.o, D, 1.f, false);
+        pack_b_bf16(w.vnew, D, C, D, w.pv);
+        pack_a_bf16(w.qk, C, C, C, w.pa);
+        gemm_bf16(C, D, C, w.pa, w.pv, w.o, D, 1.f, true, 2);
+        pack_a_bf16(w.kdT, C, D, C, w.pa);
+        gemm_bf16(D, D, C, w.pa, w.pv, st, D, 1.f, true, 0, decay);  // S exp(cum_last) + ...
+      } else {
+        gemm_f32(C, D, D, w.xy + D, 2 * D, st, D, w.vnew, D, -1.f, true);
+        gemm_f32(C, D, D, w.qd, D, st, D, w.o, D, 1.f, false);
+        gemm_f32(C, D, C, w.qk, C, w.vnew, D, w.o, D, 1.f, true, 2);
+        for (int64_t i = 0; i < D * D; i += 4) vst1q_f32(st + i, vmulq_n_f32(vld1q_f32(st + i), decay));
+        gemm_f32(D, D, C, w.kdT, C, w.vnew, D, st, D, 1.f, true);
+      }
       for (int64_t i = 0; i < L; ++i) {
         uint16_t* dst = op + ((c0 + i) * Hv + h) * D;
         const float* src = w.o + i * D;
