@@ -60,8 +60,14 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    projections now with `kai_rows` (+4.6 %) and q, k and v as views of the convolution's output (+2 %). Left, each
    ~1 % or less (below what 2 x 2 servers resolve): the up product's halves mixed while the other is computed
    (~1.5 ms per call), 64-row tiles for the experts, a row-major convolution (5.9 vs 7.3 ms per layer, the same
-   bytes), the experts' output in place; larger: `gdn_prefill` (2.8 s per chunk), the compiled graph's own 1.0 s
-   (name its kernels with `TORCHINDUCTOR_CPP_ENABLE_KERNEL_PROFILE=1`), the BF16 routers and shared experts (0.47 s). Before (see the
+   bytes), the experts' output in place. Since 2026-12-16
+   ([README](README.md#qwen4-35b-a3b-gdn_prefill-in-bf16-the-routers-gate-2026-12-16)): `gdn_prefill` 83 -> 32 ms
+   per layer of 2304 tokens (BF16 products as fla's GPU kernels, 16k code context +16 %), the router and the shared
+   expert's gate as one product (the N=1 gate was 74 ms of PyTorch per chunk; the routers themselves already ran at
+   ~300 GMAC/s). Left: the compiled graph's Inductor kernels, 0.86 s per chunk (the Gated DeltaNet's gated norm
+   0.20 s, which needs vLLM's `_cpu_gdn_attention_nonspec` replaced to fuse; the MoE's input copies 0.15 s; the
+   split and zeros of the Gated DeltaNet 0.11 s; the hyper-connections' kernels 0.18 s); q k^T and k k^T in BF16 too
+   (`FRAME_QWEN4_GDN_BF16=2`, 32 -> 28 ms, ~1 %, not tried in the server). Before (see the
    [README](README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
    per 1152-token chunk (~14 s), the experts ~5.5 s (~115 ms of products per layer at ~250 GMAC/s, KleidiAI's
    arithmetic, while ~150 experts per layer are read from the SSD, ~108 ms), the hyper-connections ~1.8 s, the Gated
@@ -72,8 +78,7 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    would need the layers compiled inside the op for decoding (e.g. `torch.compile` per layer, compiled when the server
    starts) or separate graphs for prompts and decoding. **A GPU share of the experts** is possible without a second
    copy (the expert cache in a `memfd` shared with Turnip through `/dev/udmabuf`, tested on 2026-12-07) but needs those
-   pipelined chunks. Reading the next layer's experts ahead did not pay with a code context either (2026-12-14, item 6). BF16 matrix instructions in `gdn_prefill`: at most ~4 %, with
-   the recurrent state's precision to check.
+   pipelined chunks. Reading the next layer's experts ahead did not pay with a code context either (2026-12-14, item 6).
 4. **Decoding** (chat 9.4 t/s, edits 14.0 t/s at the unit's settings, 2026-12-13; whole-layer C++ ops,
    [README](README.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)):
    the uncached experts with a router weight below 0.05 are skipped (`FRAME_QWEN4_SKIP_WEIGHT`; 0.15 cost 4x the noise

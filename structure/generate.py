@@ -47,10 +47,10 @@ def machines() -> list[Machine]:
                 # with the MTP drafter (chat, as the generation test is not valid with MTP), Qwen4-35B-A3B with its
                 # experts read from the SSD (n-gram drafts: chat as well; v0.35.0, whole-layer decoding ops, the unit's
                 # settings, 4096-token prompt, 2026-12-15: a cache policy for the prompts' experts, 2304-token
-                # chunks, a GPU share of the experts and the hyper-connections' products on the GPU; chat 9.4,
-                # prompt 152.7-160.4 t/s in two runs); 2048-token prompts
+                # chunks, a GPU share of the experts and the hyper-connections' products on the GPU; 2026-12-16:
+                # gdn_prefill with BF16 products; chat 9.4, prompt 184.6-192.8 t/s in two runs); 2048-token prompts
                 [
-                    (vllm, "Qwen4-35B-A3B", "9.4", "153"),
+                    (vllm, "Qwen4-35B-A3B", "9.4", "185"),
                     (vllm, "Gemma 4 E4B QAT", "19.5", "557"),
                     (vllm, "Gemma 4 E2B QAT", "29.5", "1574")
                 ],

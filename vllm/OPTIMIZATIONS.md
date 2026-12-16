@@ -823,6 +823,10 @@ What has given the largest gains, roughly in order:
   GPU's projections taking longer than the GPU's 80 % (PyTorch's KleidiAI GEMM at ~375 GMAC/s); the repository's
   own `kai8::tile` GEMM on the same packed weights gives the same bytes at ~500 GMAC/s (+4.6 % prompts). Also a
   transposing `torch.cat` in vLLM's CPU Gated DeltaNet (`rearrange_mixed_qkv`) that strided reads avoid (+2 %).
+- **Fuse a one-row product into its neighbor** (same, the router and the shared expert's gate): PyTorch's BF16
+  `linear` with N=1 took 74 ms per 2304-token chunk, as much as the 256-row router; one [272, 2048] weight (the
+  router's rows, the gate's row, zero padding) through the repository's `gemv_bf16` gives the same bytes in 3.6
+  instead of 5.1 ms per layer.
 - **Reproducing a vLLM CPU kernel bit for bit** (same, `causal_conv1d_fwd_cpu`): its packed weight pairs the taps for
   BFDOT, and its SiLU uses `Vectorized<float>::fexp_u20`; emulating the sum in float64 first showed that only the
   SiLU differed. A row-major version was faster in a test program but too small a share of a chunk to keep.
@@ -1190,6 +1194,10 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     same algorithm in C++ (float32 NEON, a value head per thread; `gdn_prefill` of
     [qwen4_ops.cpp](../vllm-frame/qwen4/qwen4_ops.cpp)) 108 -> 40-45 ms for 1152 tokens: ~40 % of the PyTorch version
     was copies of transposed slices. Its convolution also crashed on one-token prompts (fixed in vllm-cpu.patch).
+    Since 2026-12-16, 83 -> 32 ms per layer of 2304 tokens: the zero triangles skipped, the forward substitution's
+    row in registers, and the products with BFMMLA on BF16 operands (as fla's GPU kernels round them; float32 sums
+    and state; output error 3e-3 vs 1.7e-3 against float64, not growing with the length), 16k code context +16 %
+    ([details](../vllm-frame/README.md#qwen4-35b-a3b-gdn_prefill-in-bf16-the-routers-gate-2026-12-16)).
   - **vLLM turns torch.compile off for some architectures** ("Auto-enabling VLLM_USE_BREAKABLE_CUDAGRAPH", then
     `CompilationMode.NONE`, also on the CPU): `VLLM_USE_BREAKABLE_CUDAGRAPH=0` and the untraceable parts as custom
     ops: -10-20 % per token.
