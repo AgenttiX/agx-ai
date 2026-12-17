@@ -114,6 +114,7 @@ abbreviated as `agx` in the hostnames.
     stop the leftover processes and containers that you started.
     Fix the cause of the issue, and then restart the benchmark.
   - Keep the memory pressure of the clients low, or `systemd-oomd` kills terminals with other agents in them:
+    set `NUMPY_MADVISE_HUGEPAGE=0` for programs with large NumPy arrays (also test suites of other repositories),
     in loops, reuse large buffers such as NumPy arrays instead of allocating new ones, and generate large inputs
     (e.g. videos) before starting the server (`./agx_ai/benchmark/README.md`).
     To check image and video input, use `agx_ai.benchmark.media_check` with `--save` and `--load`.

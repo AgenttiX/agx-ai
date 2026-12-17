@@ -157,7 +157,13 @@ The servers run in containers, but the clients run in your terminal. `systemd-oo
 used but at how long the processes of a user *wait* for it: above 50 % for 20 s, it kills whole terminals (each tmux
 tab is a systemd scope), and not necessarily the one that waits. On 2026-12-16 this killed two tabs with `claude rc`
 on the big machine, with ~90 GB of RAM available: a client made a 1080p video with two new 6 MB blocks per frame next
-to Qwen4, and the kernel compacted the fragmented RAM for huge pages. So, for clients in this package:
+to Qwen4, and the kernel compacted the fragmented RAM for huge pages. On 2026-12-17, the test suite of another repository
+(NumPy and JAX in many processes) did the same. So, for clients next to a loaded model:
+- Set `NUMPY_MADVISE_HUGEPAGE=0` before NumPy is imported. NumPy asks for huge pages for arrays of 4 MB and more, and the
+  kernel then compacts the RAM during the allocation. The test suite waited for memory for up to 38 % of the time with huge
+  pages, and for 0 s in 217 s without.
+- To be safe, run heavy programs in a systemd scope of their own (`systemd-run --user --scope COMMAND`), so that at worst
+  `systemd-oomd` kills only them.
 - Reuse large buffers (above all NumPy arrays of 4 MB and more) instead of allocating them in a loop, as
   `agx_ai/vllm/make_test_video.py` does now (the same file, 60 times fewer page faults in Python).
 - Make large inputs before the server starts: while the model was loading, the same video still took 23 s instead of 2.
