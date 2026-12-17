@@ -11,12 +11,13 @@ llama.cpp and vLLM servers.
 | [`embedding_corpus`](embedding_corpus.py) | none (writes the corpus for `embedding_retrieval_eval`) |
 | [`chat_stream`](chat_stream.py) | any OpenAI-compatible chat server, e.g. llama.cpp, vLLM and OpenVINO Model Server ([`../../openvino-l14-e4b`](../../openvino-l14-e4b)) |
 | [`media_overlap`](media_overlap.py) | any OpenAI-compatible chat server with image or video input |
+| [`media_check`](media_check.py) | any OpenAI-compatible chat server with image or video input |
 | [`llama_cpp.bench_container`](llama_cpp/bench_container.py), [`llama_cpp.kld`](llama_cpp/kld.py), [`llama_cpp.test_server`](llama_cpp/test_server.py) | llama.cpp |
 | [`vllm.test_server`](vllm/test_server.py), [`vllm.prefix_return`](vllm/prefix_return.py), [`vllm.concurrent_agents`](vllm/concurrent_agents.py), [`vllm.memprobe`](vllm/memprobe.py) | vLLM |
 
 Run them as modules with `uv run -m agx_ai.benchmark.<module>`, which works in any directory of the repository,
 so that relative paths in the arguments are relative to the current directory. The commands below are run from the
-repository root. Except for `embedding_retrieval_eval` (NumPy), the modules need only the Python standard library
+repository root. Except for `embedding_retrieval_eval` (NumPy) and `media_check` (NumPy, Pillow and ffmpeg), the modules need only the Python standard library
 (Python 3.11+), so on a computer without uv they can also be run with `python3 -m agx_ai.benchmark.<module>` from the
 repository root.
 
@@ -136,6 +137,32 @@ uv run -m agx_ai.benchmark.media_overlap --url http://localhost:9931 --env-file 
 uv run -m agx_ai.benchmark.media_overlap --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env --delay 2 \
     --repeat 1 --video a.mp4 b.mp4 c.mp4 --label "..."  # three new videos per repeat
 ```
+
+## `media_check.py`: are images and videos read correctly, and does the server survive them?
+
+Numbers in images and the colour and direction of a moving square in videos, which a model cannot guess, also with
+many images, at almost the full context and next to other requests; with the time of each request and the peak VRAM.
+Make the media *before* starting a server on the same computer:
+
+```sh
+uv run -m agx_ai.benchmark.media_check --save benchmark/scratch/media.json \
+    image repeat video video1080 images=16 full=185000,64 mixed=5,30000
+docker compose up -d  # in the directory of the configuration; wait until it is healthy
+uv run -m agx_ai.benchmark.media_check --load benchmark/scratch/media.json --env-file llama-cpp/llama-cpp.env
+```
+
+### Clients next to a large model, and systemd-oomd
+
+The servers run in containers, but the clients run in your terminal. `systemd-oomd` does not look at how much memory is
+used but at how long the processes of a user *wait* for it: above 50 % for 20 s, it kills whole terminals (each tmux
+tab is a systemd scope), and not necessarily the one that waits. On 2026-12-16 this killed two tabs with `claude rc`
+on the big machine, with ~90 GB of RAM available: a client made a 1080p video with two new 6 MB blocks per frame next
+to Qwen4, and the kernel compacted the fragmented RAM for huge pages. So, for clients in this package:
+- Reuse large buffers (above all NumPy arrays of 4 MB and more) instead of allocating them in a loop, as
+  `agx_ai/vllm/make_test_video.py` does now (the same file, 60 times fewer page faults in Python).
+- Make large inputs before the server starts: while the model was loading, the same video still took 23 s instead of 2.
+- Look at the waiting time with `cat /proc/pressure/memory` and, for your own processes,
+  `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/memory.pressure` (`full avg10` in %).
 
 ## `vllm/test_server.py`: a temporary vLLM server from another image or configuration
 

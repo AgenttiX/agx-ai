@@ -63,8 +63,16 @@ def make_video(
         stdin=subprocess.PIPE,
     ) as process:
         assert process.stdin is not None
+        # One buffer for all frames, in which only the square is redrawn. A new array per frame (6 MB for 1080p, and as
+        # much for its bytes) makes the kernel look for huge pages every time, and with fragmented RAM, e.g. next to a
+        # server with a large model, the process then waits for memory so much that systemd-oomd may kill its terminal.
+        image = frame(width, height, 0, side, (255, 255, 255))
+        top = (height - side) // 2
         for i in range(frames):
-            process.stdin.write(frame(width, height, square_x(i, frames, width, side, direction), side, rgb).tobytes())
+            x = square_x(i, frames, width, side, direction)
+            image[top:top + side, x:x + side] = rgb
+            process.stdin.write(image.data)
+            image[top:top + side, x:x + side] = 255
         process.stdin.close()
         if process.wait() != 0:
             raise RuntimeError(f"ffmpeg failed with exit code {process.returncode}")

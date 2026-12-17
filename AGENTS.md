@@ -113,6 +113,10 @@ abbreviated as `agx` in the hostnames.
   - If a benchmark gets stuck, save the logs, and find out the cause (e.g. `docker logs`, `journalctl`),
     stop the leftover processes and containers that you started.
     Fix the cause of the issue, and then restart the benchmark.
+  - Keep the memory pressure of the clients low, or `systemd-oomd` kills terminals with other agents in them:
+    in loops, reuse large buffers such as NumPy arrays instead of allocating new ones, and generate large inputs
+    (e.g. videos) before starting the server (`./agx_ai/benchmark/README.md`).
+    To check image and video input, use `agx_ai.benchmark.media_check` with `--save` and `--load`.
   - Run only one benchmark at a time on the same hardware, and discard the results of disturbed runs.
 - When starting benchmarks, provide a time estimate on how long they will take, if that information is easily available.
 
