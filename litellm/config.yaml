@@ -8,39 +8,39 @@
 # Neither reports the input modalities, so they are set here as well. max_output_tokens is lower for the models with
 # little context, as clients such as OpenCode reserve it from the context.
 
-x-llama-cpp: &llama-cpp
+x-without-vision: &without-vision
+  mode: chat
+  max_output_tokens: 32768
+  supports_function_calling: true
+  supports_reasoning: true
+
+x-with-vision: &with-vision
   mode: chat
   max_output_tokens: 32768
   supports_function_calling: true
   supports_reasoning: true
   supports_vision: true
 
-x-vllm-qwen: &vllm-qwen
+x-with-video: &with-video
   mode: chat
   max_output_tokens: 32768
   supports_function_calling: true
   supports_reasoning: true
+  supports_vision: true
+  supports_video_input: true
+
 
 model_list:
+  # -----
   # llama.cpp
-
-  - model_name: agx-z2e-rocm/google/gemma-4-26b-a4b-qat
-    litellm_params:
-      model: openai/google/gemma-4-26b-a4b-qat
-      litellm_credential_name: agx-z2e-llama-cpp-rocm
-    model_info:
-      <<: *llama-cpp
-      # ../llama-cpp-radeon-vii/preset-gemma-4-26b-a4b-qat.ini
-      max_input_tokens: 88064
-      # Tested with llama.cpp and with ../vllm-radeon-vii on the same port.
-      supports_video_input: true
+  # -----
 
   - model_name: agx-ai/google/gemma-4-26b-a4b-qat
     litellm_params:
       model: openai/google/gemma-4-26b-a4b-qat
       litellm_credential_name: agx-ai-llama-cpp
     model_info:
-      <<: *llama-cpp
+      <<: *with-vision
       # ../llama-cpp-rtx3070/preset.ini
       max_input_tokens: 122880
 
@@ -49,72 +49,127 @@ model_list:
       model: openai/llmfan46/gemma-4-26B-A4B-it-qat-q4_0-uncensored-heretic-GGUF
       litellm_credential_name: agx-ai-llama-cpp
     model_info:
-      <<: *llama-cpp
+      <<: *with-vision
       # ../llama-cpp-rtx3070/preset.ini
       max_input_tokens: 131072
-
-  - model_name: agx-l14/google/gemma-4-26b-a4b-qat/laptop
-    litellm_params:
-      model: openai/google/gemma-4-26b-a4b-qat
-      litellm_credential_name: agx-l14-llama-cpp
-    model_info:
-      <<: *llama-cpp
-      # ../llama-cpp-l14/preset.ini
-      max_input_tokens: 50000
-      max_output_tokens: 16384
 
   - model_name: agx-z2e/HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF
     litellm_params:
       model: openai/HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF
       litellm_credential_name: agx-z2e-llama-cpp
     model_info:
-      <<: *llama-cpp
+      <<: *with-vision
       # ../llama-cpp-rtx3090/preset-qwen3.8-27b-uncensored.ini
       max_input_tokens: 118784
 
-  - model_name: agx-z2e/Qwen/Qwen4-35B-A3B
-    litellm_params:
-      model: openai/Qwen/Qwen4-35B-A3B
-      litellm_credential_name: agx-z2e-llama-cpp
-    model_info:
-      <<: *llama-cpp
-      # ../vllm-rtx3090-hyperqwen-qwen4 (the default of agx-z2e; docker-compose.512k.yml: 524288). The same name and port
-      # as ../vllm-rtx3090-qwen4 (1048576 or 129024) and ../llama-cpp-rtx3090 (preset-qwen4-35b-a3b.ini: 262144,
-      # preset-qwen4-35b-a3b-512k.ini: 524288): set their context size here when they are used instead.
-      max_input_tokens: 1048576
-
-  - model_name: agx-z2e-rocm/PhaiModelLab/Phai-A1-35B-1M
-    litellm_params:
-      model: openai/PhaiModelLab/Phai-A1-35B-1M
-      litellm_credential_name: agx-z2e-llama-cpp-rocm
-    model_info:
-      <<: *llama-cpp
-      # ../llama-cpp-radeon-vii/preset-phai-a1-35b-1m.ini (preset-phai-a1-35b-1m-262k.ini: 262144)
-      max_input_tokens: 112640
-
-  # ../llama-cpp-rtx3090/docker-compose-inkling.yml (preset-inkling-2-mini.ini). ../vllm-inkling serves the same model
-  # name on the same port, faster, with 98304 tokens of context (57344 with its drafter, 131072 or 262144 with experts
-  # in RAM) and no videos.
+  # ../llama-cpp-rtx3090/docker-compose-inkling.yml
   - model_name: agx-z2e/thinkingmachines/Inkling-2-Mini
     litellm_params:
       model: openai/thinkingmachines/Inkling-2-Mini
       litellm_credential_name: agx-z2e-llama-cpp
     model_info:
-      <<: *llama-cpp
+      <<: *with-vision
       max_input_tokens: 118784
       supports_video_input: true
 
-  # ../llama-cpp-radeon-vii/docker-compose-inkling.yml (preset-inkling-2-mini.ini)
-  - model_name: agx-z2e-rocm/thinkingmachines/Inkling-2-Mini
-    litellm_params:
-      model: openai/thinkingmachines/Inkling-2-Mini
-      litellm_credential_name: agx-z2e-llama-cpp-rocm
-    model_info:
-      <<: *llama-cpp
-      max_input_tokens: 90112
-      supports_video_input: true
+#  - model_name: agx-z2e-rocm/google/gemma-4-26b-a4b-qat
+#    litellm_params:
+#      model: openai/google/gemma-4-26b-a4b-qat
+#      litellm_credential_name: agx-z2e-llama-cpp-rocm
+#    model_info:
+#      <<: *with-vision
+#      # ../llama-cpp-radeon-vii/preset-gemma-4-26b-a4b-qat.ini
+#      max_input_tokens: 88064
+#      # Tested with llama.cpp and with ../vllm-radeon-vii on the same port.
+#      supports_video_input: true
 
+#  - model_name: agx-z2e-rocm/PhaiModelLab/Phai-A1-35B-1M
+#    litellm_params:
+#      model: openai/PhaiModelLab/Phai-A1-35B-1M
+#      litellm_credential_name: agx-z2e-llama-cpp-rocm
+#    model_info:
+#      <<: *with-vision
+#      # ../llama-cpp-radeon-vii/preset-phai-a1-35b-1m.ini
+#      max_input_tokens: 112640
+
+#  # ../llama-cpp-radeon-vii/docker-compose-inkling.yml (preset-inkling-2-mini.ini)
+#  - model_name: agx-z2e-rocm/thinkingmachines/Inkling-2-Mini
+#    litellm_params:
+#      model: openai/thinkingmachines/Inkling-2-Mini
+#      litellm_credential_name: agx-z2e-llama-cpp-rocm
+#    model_info:
+#      <<: *with-vision
+#      max_input_tokens: 90112
+#      supports_video_input: true
+
+  # -----
   # vLLM
+  # -----
+
+  # ../vllm-rtx3070
+  - model_name: agx-ai/Qwen/Qwen3.8-Flash-Next
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen3.8-Flash-Next
+      litellm_credential_name: agx-ai-llama-cpp
+    model_info:
+      <<: *with-video
+      # 57344 tokens of context
+      max_output_tokens: 16384
+
+  - model_name: agx-frame/Qwen/Qwen4-35B-A3B
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen4-35B-A3B
+      litellm_credential_name: agx-frame-llama-cpp
+    model_info:
+      <<: *without-vision
+
+  - model_name: agx-l14/google/gemma-4-26b-a4b-qat/laptop
+    litellm_params:
+      model: hosted_vllm/google/gemma-4-26b-a4b-qat
+      litellm_credential_name: agx-l14-llama-cpp
+    model_info:
+      <<: *with-vision
+      # max_input_tokens: 50000
+      max_output_tokens: 16384
+
+  - model_name: agx-l14/Qwen/Qwen4-35B-A3B/laptop
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen4-35B-A3B
+      litellm_credential_name: agx-l14-llama-cpp
+    model_info:
+      <<: *without-vision
+
+  - model_name: agx-t480/google/gemma-4-26b-a4b-qat/laptop
+    litellm_params:
+      model: hosted_vllm/google/gemma-4-26b-a4b-qat
+      litellm_credential_name: agx-t480-llama-cpp
+    model_info:
+      <<: *without-vision
+      max_output_tokens: 8192
+
+  - model_name: agx-t480/google/gemma-4-e2b-qat/laptop
+    litellm_params:
+      model: hosted_vllm/google/gemma-4-e2b-qat
+      litellm_credential_name: agx-t480-llama-cpp
+    model_info:
+      <<: *with-video
+      max_output_tokens: 16384
+      supports_audio_input: true
+
+  # The T480 runs either ../vllm-t480 or ../llama-cpp-t480 on the same port.
+  # ../vllm-t480 (the default since 2026-12-06): Qwen4-35B-A3B (the default, 131072 tokens of context with the KV cache
+  # in RAM), Gemma 4 26B-A4B QAT (16384 tokens) or Gemma 4 E2B QAT (65536 tokens), selected in its docker-compose.yml;
+  # Qwen and 26B text only, E2B with images, audio and video. It generates Qwen4 1.8 times and 26B about twice as fast
+  # as llama.cpp, and processes Qwen4's prompts 1.35 times as fast.
+  # ../llama-cpp-t480: Qwen4-35B-A3B (41984 tokens of context) or Gemma 4 26B-A4B QAT (26624 tokens), both with
+  # images. With it, use model openai/qwen/qwen4-35b-a3b, <<: *llama-cpp and max_input_tokens: 41984 below.
+  - model_name: agx-t480/Qwen/Qwen4-35B-A3B/laptop
+    litellm_params:
+      model: hosted_vllm/qwen/qwen4-35b-a3b
+      litellm_credential_name: agx-t480-llama-cpp
+    model_info:
+      # ../vllm-t480/config-qwen4-35b-a3b.yaml (131072 tokens of context, reported by vLLM), text only
+      <<: *without-vision
 
   # ../vllm-rtx3090-flash-next
   - model_name: agx-z2e/Qwen/Qwen3.8-Flash-Next
@@ -122,9 +177,7 @@ model_list:
       model: hosted_vllm/Qwen/Qwen3.8-Flash-Next
       litellm_credential_name: agx-z2e-llama-cpp
     model_info:
-      <<: *vllm-qwen
-      supports_vision: true
-      supports_video_input: true
+      <<: *with-video
 
   # ../vllm-rtx3090-hyperqwen: images and videos with the vision tower on the CPU.
   - model_name: agx-z2e/Qwen/Qwen3.8-27B
@@ -132,21 +185,21 @@ model_list:
       model: hosted_vllm/Qwen/Qwen3.8-27B
       litellm_credential_name: agx-z2e-llama-cpp
     model_info:
-      <<: *vllm-qwen
-      supports_vision: true
-      supports_video_input: true
+      <<: *with-video
 
-  # ../vllm-rtx3090/config-phai-a1-35b-1m.yaml: 98304 tokens of context, images and videos with the vision tower on
-  # the CPU (config-phai-a1-35b-1m-262k.yaml: 262144 tokens). ../llama-cpp-rtx3090/preset-phai-a1-35b-1m.ini serves
-  # the same model name on the same port with 151552 tokens of context and images (the -262k preset: 262144).
+  - model_name: agx-z2e/Qwen/Qwen4-35B-A3B
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen4-35B-A3B
+      litellm_credential_name: agx-z2e-llama-cpp
+    model_info:
+      <<: *with-vision
+
   - model_name: agx-z2e/PhaiModelLab/Phai-A1-35B-1M
     litellm_params:
       model: hosted_vllm/PhaiModelLab/Phai-A1-35B-1M
       litellm_credential_name: agx-z2e-llama-cpp
     model_info:
-      <<: *vllm-qwen
-      supports_vision: true
-      supports_video_input: true
+      <<: *with-video
 
   # ../vllm-radeon-vii-embedding, next to Qwen4 of ../vllm-rtx3090-hyperqwen-qwen4: text and images, 4096 tokens. Their
   # servers are on ports 9934 and 9935, so each has a credential of its own (API base http://<host>:9934/v1 and
@@ -173,99 +226,55 @@ model_list:
       max_input_tokens: 4096
       supports_vision: true
 
-  # ../vllm-rtx-a4000: text only, both with HyperQwen and with vllm-llm (language-model-only).
+  # ../vllm-rtx-a4000
   - model_name: big-machine/Qwen/Qwen3.8-27B
     litellm_params:
       model: hosted_vllm/Qwen/Qwen3.8-27B
       litellm_credential_name: big-machine-llama-cpp
     model_info:
-      <<: *vllm-qwen
+      <<: *without-vision
 
-  # ../vllm-rtx3070
-  - model_name: agx-ai/Qwen/Qwen3.8-Flash-Next
+  - model_name: big-machine/Qwen/Qwen4-35B-A3B
     litellm_params:
-      model: hosted_vllm/Qwen/Qwen3.8-Flash-Next
-      litellm_credential_name: agx-ai-llama-cpp
+      model: hosted_vllm/Qwen/Qwen4-35B-A3B
+      litellm_credential_name: big-machine-llama-cpp
     model_info:
-      <<: *vllm-qwen
-      # 57344 tokens of context
-      max_output_tokens: 16384
-      supports_vision: true
-      supports_video_input: true
-
-  # The T480 runs either ../vllm-t480 or ../llama-cpp-t480 on the same port.
-  # ../vllm-t480 (the default since 2026-12-06): Qwen4-35B-A3B (the default, 131072 tokens of context with the KV cache
-  # in RAM), Gemma 4 26B-A4B QAT (16384 tokens) or Gemma 4 E2B QAT (65536 tokens), selected in its docker-compose.yml;
-  # Qwen and 26B text only, E2B with images, audio and video. It generates Qwen4 1.8 times and 26B about twice as fast
-  # as llama.cpp, and processes Qwen4's prompts 1.35 times as fast.
-  # ../llama-cpp-t480: Qwen4-35B-A3B (41984 tokens of context) or Gemma 4 26B-A4B QAT (26624 tokens), both with
-  # images. With it, use model openai/qwen/qwen4-35b-a3b, <<: *llama-cpp and max_input_tokens: 41984 below.
-  - model_name: agx-t480/qwen/qwen4-35b-a3b/laptop
-    litellm_params:
-      model: hosted_vllm/qwen/qwen4-35b-a3b
-      litellm_credential_name: agx-t480-llama-cpp
-    model_info:
-      # ../vllm-t480/config-qwen4-35b-a3b.yaml (131072 tokens of context, reported by vLLM), text only
-      <<: *vllm-qwen
-
-  # Qwen3.6-35B-A3B (../vllm-t480, or ../llama-cpp-t480 with its preset section uncommented): its model files were
-  # deleted on 2026-12-05, as Qwen4-35B-A3B supersedes it.
-  # - model_name: agx-t480/qwen/qwen3.6-35b-a3b/laptop
-  #   litellm_params:
-  #     model: hosted_vllm/qwen/qwen3.6-35b-a3b
-  #     litellm_credential_name: agx-t480-llama-cpp
-  #   model_info:
-  #     <<: *vllm-qwen
-  #     max_output_tokens: 8192
-
-  - model_name: agx-t480/google/gemma-4-26b-a4b-qat/laptop
-    litellm_params:
-      model: hosted_vllm/google/gemma-4-26b-a4b-qat
-      litellm_credential_name: agx-t480-llama-cpp
-    model_info:
-      <<: *llama-cpp
-      max_output_tokens: 8192
-      supports_vision: false
-
-  - model_name: agx-t480/google/gemma-4-e2b-qat/laptop
-    litellm_params:
-      model: hosted_vllm/google/gemma-4-e2b-qat
-      litellm_credential_name: agx-t480-llama-cpp
-    model_info:
-      <<: *llama-cpp
-      max_output_tokens: 16384
-      supports_audio_input: true
-      supports_video_input: true
+      <<: *with-video
 
   # ../vllm-t550: Gemma 4 E4B QAT (the default), E2B QAT or 26B-A4B QAT, selected in its docker-compose.yml, one at a
   # time on the same port as ../llama-cpp-t550, which serves E4B under the same model name.
-  - model_name: t550/google/gemma-4-e4b-qat
-    litellm_params:
-      model: hosted_vllm/google/gemma-4-e4b-qat
-      litellm_credential_name: t550-llama-cpp
-    model_info:
-      <<: *llama-cpp
-      # 65536 tokens of context
-      max_output_tokens: 16384
-      supports_audio_input: true
-      supports_video_input: true
-
   - model_name: t550/google/gemma-4-e2b-qat
     litellm_params:
       model: hosted_vllm/google/gemma-4-e2b-qat
       litellm_credential_name: t550-llama-cpp
     model_info:
-      <<: *llama-cpp
+      <<: *with-video
       supports_audio_input: true
-      supports_video_input: true
+
+  - model_name: t550/google/gemma-4-e4b-qat
+    litellm_params:
+      model: hosted_vllm/google/gemma-4-e4b-qat
+      litellm_credential_name: t550-llama-cpp
+    model_info:
+      <<: *with-video
+      # 65536 tokens of context
+      max_output_tokens: 16384
+      supports_audio_input: true
 
   - model_name: t550/google/gemma-4-26b-a4b-qat
     litellm_params:
       model: hosted_vllm/google/gemma-4-26b-a4b-qat
       litellm_credential_name: t550-llama-cpp
     model_info:
-      <<: *llama-cpp
+      <<: *with-vision
       max_output_tokens: 16384
+
+  - model_name: t550/Qwen/Qwen4-35B-A3B
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen4-35B-A3B
+      litellm_credential_name: t550-llama-cpp
+    model_info:
+      <<: *without-vision
 
   # Claude via the litellm-claude container, which is a LiteLLM proxy itself (./litellm-claude.yaml).
   # Its Claude Agent SDK provider runs the model with allowed_tools=[], so function calling is not enabled here.
