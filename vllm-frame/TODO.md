@@ -64,10 +64,13 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    ([README](README.md#qwen4-35b-a3b-gdn_prefill-in-bf16-the-routers-gate-2026-12-16)): `gdn_prefill` 83 -> 32 ms
    per layer of 2304 tokens (BF16 products as fla's GPU kernels, 16k code context +16 %), the router and the shared
    expert's gate as one product (the N=1 gate was 74 ms of PyTorch per chunk; the routers themselves already ran at
-   ~300 GMAC/s). Left: the compiled graph's Inductor kernels, 0.86 s per chunk (the Gated DeltaNet's gated norm
-   0.20 s, which needs vLLM's `_cpu_gdn_attention_nonspec` replaced to fuse; the MoE's input copies 0.15 s; the
-   split and zeros of the Gated DeltaNet 0.11 s; the hyper-connections' kernels 0.18 s); q k^T and k k^T in BF16 too
-   (`FRAME_QWEN4_GDN_BF16=2`, 32 -> 28 ms, ~1 %, not tried in the server). Before (see the
+   ~300 GMAC/s). The compiled graph's Inductor kernels, 0.86 s per chunk: since 2026-12-17 the
+   Gated DeltaNet's gated norm inside `gdn_prefill` (no zeroed buffer either; +0.6 %, within the noise, and closer to
+   float64; [README](README.md#qwen4-35b-a3b-the-gated-norm-inside-gdn_prefill-2026-12-17)). Left, each below what a
+   server A/B resolves: the float32 -> bf16 conversion of the Gated DeltaNet's input projection (~3.8 ms per layer;
+   a bf16 output of the GPU would need vLLM's convolution to read strided rows), one float32 copy of the MoE input
+   for the routed and the shared experts (~0.02 s per chunk), the hyper-connections' kernels (0.18 s).
+   `FRAME_QWEN4_GDN_BF16=2` (q k^T and k k^T in BF16 too): no gain in the server. Before (see the
    [README](README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
    per 1152-token chunk (~14 s), the experts ~5.5 s (~115 ms of products per layer at ~250 GMAC/s, KleidiAI's
    arithmetic, while ~150 experts per layer are read from the SSD, ~108 ms), the hyper-connections ~1.8 s, the Gated
@@ -119,7 +122,10 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
      in a row or after chat, at the same temperature and memory); the traced run's layers outside the experts were
      slower too. Whether those runs were short of memory as well was not recorded; if a slow run recurs with ~2.5 GiB
      available, run `/proc/vmstat` and the clocks alongside (not the interconnect's debugfs: the diagnostics cost
-     decoding ~5 %).
+     decoding ~5 %). On 2026-12-16/17, runs with 1.6-2.5 GiB at the lowest were equally fast; nothing grows over a run
+     (the engine's anonymous memory +0.4 GB during the 16k-token prompts, then back), and the start depends on the
+     rest of the system ([README](README.md#qwen4-35b-a3b-the-gated-norm-inside-gdn_prefill-2026-12-17)). Samplers
+     that call `podman` every few seconds made the prompts 20-27 % slower: none during benchmarks.
    - 64-row tiles for experts with more than ~56 rows (a second pipeline per phase; ~10 % less GPU time for 64-128
      rows; ~1 % of a chunk, estimated on 2026-12-16).
 5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured again on 2026-12-12:

@@ -827,6 +827,14 @@ What has given the largest gains, roughly in order:
   `linear` with N=1 took 74 ms per 2304-token chunk, as much as the 256-row router; one [272, 2048] weight (the
   router's rows, the gate's row, zero padding) through the repository's `gemv_bf16` gives the same bytes in 3.6
   instead of 5.1 ms per layer.
+- **Fuse a norm into the kernel that produces its input, on the unrounded rows** (same, the Gated DeltaNet's gated
+  RMSNorm in `gdn_prefill`, 2026-12-17): the norm of each head's row while it is in the cache, written straight into
+  vLLM's output buffer (a copy onto the same memory, which PyTorch skips), through an op that replaces vLLM's
+  attention op and passes `z`; closer to float64 than the separate norm on the bf16 output (1.66e-3, the rounding
+  floor, vs 2.33e-3), but only +0.6 % in the server. A rounding-sized change in 30 layers still moved retrieval's
+  log-probabilities by a mean KL of 0.046 (the same server twice: 0.0016).
+- **Keep the CPU cores of a benchmark free of short processes** (same): samplers that ran `podman inspect` / `podman
+  top` every 5-30 s made the prompts 20-27 % slower: the OpenMP threads on the server's cores wait for each other.
 - **Reproducing a vLLM CPU kernel bit for bit** (same, `causal_conv1d_fwd_cpu`): its packed weight pairs the taps for
   BFDOT, and its SiLU uses `Vectorized<float>::fexp_u20`; emulating the sum in float64 first showed that only the
   SiLU differed. A row-major version was faster in a test program but too small a share of a chunk to keep.
