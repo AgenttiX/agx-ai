@@ -3203,3 +3203,17 @@ server). The runs of 2026-12-16 with 1.6-1.8 GiB were as fast as those with 2.1-
 - The MoE block's input: since the fused gates, one bf16 copy (the router and the gate) and two float32 copies (the
   routed experts' op and the shared expert's GPU projection) of the same values; one float32 copy for both would save
   ~0.02 s per chunk but change the shared expert's activation to float32.
+
+**Tried afterwards, not kept:** `mixed_qkv` made contiguous in `forward_cpu_norm` ([gdn.py](../agx_ai/vllm/frame/qwen4/gdn.py)).
+The graph's conversion wrote it as a view with the row stride of the whole projection (12288), so vLLM's
+`.contiguous()` copied it once more (2.3 ms per layer of 2304 tokens in a test program on cpu3-7, ~0.07 s per
+chunk). With `.contiguous()` in the traced code, Inductor writes it contiguous in the same pass, and the graph differs
+from before in nothing else. Still, the 16k-token code context (one request, the image `localhost/vllm-frame:norm`
+with `gdn.py` mounted, base and changed alternating, each from below 60 °C) was slower: 158.5 / 158.6 t/s before,
+155.9 / 156.1 t/s with it (-1.6 %). The cause is unknown. (The first run after the recompilation measured 142.2 t/s.)
+
+**Not implemented: the hyper-connections' combinations in `hc_mix`.** Of the two kernels, the MLP's combination is
+already fused with the next layer's PLE work (one Inductor kernel). The attention's combination
+(`residual + out * inject`, 38 MB read and written per layer of 2304 tokens) could be folded into the MLP's `hc_mix`,
+which reads the same rows for its norm: one read of 38 MB less per layer, ~0.05 s per chunk (~0.4 %). That is less
+than the change above, which was predicted to gain more and measured a loss instead.

@@ -69,7 +69,9 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    float64; [README](README.md#qwen4-35b-a3b-the-gated-norm-inside-gdn_prefill-2026-12-17)). Left, each below what a
    server A/B resolves: the float32 -> bf16 conversion of the Gated DeltaNet's input projection (~3.8 ms per layer;
    a bf16 output of the GPU would need vLLM's convolution to read strided rows), one float32 copy of the MoE input
-   for the routed and the shared experts (~0.02 s per chunk), the hyper-connections' kernels (0.18 s).
+   for the routed and the shared experts (~0.02 s per chunk), the hyper-connections' kernels (0.18 s; folding the
+   attention's combination into `hc_mix` would save ~0.05 s). Making `mixed_qkv` contiguous in the graph, to save
+   vLLM's copy of it (~0.07 s per chunk), measured -1.6 % (2 x 2, 2026-12-17), cause unknown; not kept.
    `FRAME_QWEN4_GDN_BF16=2` (q k^T and k k^T in BF16 too): no gain in the server. Before (see the
    [README](README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
    per 1152-token chunk (~14 s), the experts ~5.5 s (~115 ms of products per layer at ~250 GMAC/s, KleidiAI's
