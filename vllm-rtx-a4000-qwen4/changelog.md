@@ -13,6 +13,8 @@ The changes of this configuration with their measurements, newest first. Those b
   context 222-232 t/s, edits 490 t/s, as before. Peak 15831 MiB under the stress test, ~150 instead of ~10 MiB free.
 - Qwen3-Embedding-4B is in the profile `embedding-text` and needs `QWEN4_KVM=1120000000`: with 1.2 GB, its server crashed
   while PaperQA2 indexed papers with images.
+- `mm-processor-cache-gb: 0.5` instead of 4 for the two servers, and a RAM limit of 20 instead of 16 GiB: with many images, the
+  embedding server's RAM had grown to its limit. After thousands of images, it now uses 12.7 GB without the file cache.
 
 ## 2026-12-17: the vision tower on the GPUs with its weights in RAM
 

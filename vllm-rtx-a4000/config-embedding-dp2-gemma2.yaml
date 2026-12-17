@@ -16,7 +16,7 @@
 # The embeddings match sentence-transformers 6.3 in FP32 (cosine similarity >= 0.99994, also beyond the 512-token
 # sliding window). Use the task prefixes of the model card (from its config_sentence_transformers.json: queries
 # "task: search result | query: ", documents "title: none | text: "); PaperQA2 does not add them by itself, but
-# ../../phd-research/phd_code/literature/paperqa.py does.
+# ../../phd-research/phd_code/literature/paperqa/ does.
 model: google/embeddinggemma-2
 served-model-name: google/embeddinggemma-2
 runner: pooling

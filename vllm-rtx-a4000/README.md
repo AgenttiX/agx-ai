@@ -3,7 +3,7 @@
 vLLM for [PaperQA2](https://github.com/Future-House/paper-qa) RAG on a workstation with 2x RTX A4000 (16 GB each),
 as an alternative to [`../llama-cpp-rtx-a4000`](../llama-cpp-rtx-a4000). The LLM is served on port 9932 and the
 embedding model on port 9934, with the API key of the llama.cpp server, so both can run at the same time on different
-GPUs. [`../../phd-research/phd_code/literature/paperqa.py`](../../phd-research/phd_code/literature/paperqa.py) uses
+GPUs. [`../../phd-research/phd_code/literature/paperqa/`](../../phd-research/phd_code/literature/paperqa/) uses
 them with `PAPERQA_SETUP=vllm-rtx-a4000`, reading the models and the ports with `agx_ai.setups.models`.
 
 **Summary.** For PaperQA2, the time per question is dominated by the generated tokens (the evidence summaries), not
@@ -557,14 +557,14 @@ Embedding speed: the chunks as requests of 16 from 5 documents at once (as Paper
   (`limit-mm-per-prompt` 0), so the text model takes 0.28 GiB per GPU.
 - The embeddings of vLLM 0.35 on the GPUs match sentence-transformers 6.3 in FP32 (`embedding_compare.py`, cosine
   similarity 0.99994-0.99999, also beyond the 512-token sliding window).
-- [`../../phd-research/phd_code/literature/paperqa.py`](../../phd-research/phd_code/literature/paperqa.py) adds the
+- [`../../phd-research/phd_code/literature/paperqa/`](../../phd-research/phd_code/literature/paperqa/) adds the
   prefixes of the model's `config_sentence_transformers.json` itself (and a separate index for a document prefix).
 - The questions are generated from single chunks, and some could be answered by several chunks or papers, so the
   absolute recall is a lower bound; the comparison between the models is what matters.
 
 ## PaperQA2
 
-[`paperqa.py`](../../phd-research/phd_code/literature/paperqa.py) (then `paperqa_ask.py`) with `PAPERQA_SETUP=vllm-rtx-a4000`, a separate index per
+[`paperqa`](../../phd-research/phd_code/literature/paperqa/) (then `paperqa_ask.py`) with `PAPERQA_SETUP=vllm-rtx-a4000`, a separate index per
 embedding model (`PAPERQA_INDEX_DIR`), and three questions:
 
 1. What sets the peak frequency of the sound-wave GW spectrum?

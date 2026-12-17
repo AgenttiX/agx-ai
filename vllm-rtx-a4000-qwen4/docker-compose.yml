@@ -186,7 +186,8 @@ services:
       VLLM_EMBED_TOKENS_UVA: "1"
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
-    mem_limit: 16g
+    # 8 GB of pinned weights, and up to ~5 GB more after many images
+    mem_limit: 20g
     ports:
       - "9934:8000"
     volumes:
