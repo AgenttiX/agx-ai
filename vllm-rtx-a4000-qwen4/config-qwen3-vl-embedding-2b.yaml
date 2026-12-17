@@ -32,6 +32,5 @@ hf-overrides: {"is_matryoshka": true}
 limit-mm-per-prompt: {"image": 8, "video": 0}
 mm-processor-kwargs: {"max_pixels": 1048576}
 skip-mm-profiling: true
-# The processed images that are kept for repeated requests: with the default 4 GiB, the RAM of the server grew by 7 GB with
-# many images.
+# The processed images that are kept for repeated requests (default 4 GiB of RAM), which PaperQA2 does not need.
 mm-processor-cache-gb: 0.5
