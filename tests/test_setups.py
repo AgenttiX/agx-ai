@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import grp
+import os
 from pathlib import Path
 import subprocess
 
@@ -140,6 +142,8 @@ def host(monkeypatch: pytest.MonkeyPatch) -> FakeHost:
     monkeypatch.setattr(setups, "hugepages", fake.hugepages)
     monkeypatch.setattr(docker, "compose_config", lambda _: {"name": "p", "services": {}})
     monkeypatch.setattr(docker, "running_containers", list)
+    # As run by an AI agent, so that the RAM is not defragmented (see test_compact_memory)
+    monkeypatch.setenv("AI_AGENT", "test")
     return fake
 
 
@@ -282,3 +286,53 @@ def test_max_num_seqs_in_arguments() -> None:
     config = {"services": {"s": {"ports": [{"published": "9932"}],
                                  "command": ["--served-model-name", "org/M", "--max-num-seqs", "12"]}}}
     assert setups.served_models(config) == [setups.Model("org/M", 9932, False, "s", 12)]
+
+
+@pytest.mark.parametrize(("agent", "sudo", "compacts"), [(None, True, True), ("claude", True, False),
+                                                       ("", True, True), (None, False, False)])
+def test_compact_memory(host: FakeHost, monkeypatch: pytest.MonkeyPatch,
+                        agent: str | None, sudo: bool, compacts: bool) -> None:
+    """The RAM is defragmented once, after the conflicts are stopped, if a person in the group sudo starts."""
+    if agent is None:
+        monkeypatch.delenv("AI_AGENT")
+    else:
+        monkeypatch.setenv("AI_AGENT", agent)
+    monkeypatch.setattr(setups, "in_sudo_group", lambda: sudo)
+    compact = ["sudo", "sysctl", "vm.compact_memory=1"]
+    up = ["docker", "compose", "up", "-d", "--remove-orphans"]
+    setups.start(HYPERQWEN_QWEN4, pull=False)
+    assert host.commands == ([compact] if compacts else []) + [up, up]
+    host.commands.clear()
+    main(["start", "vllm-rtx3090-hyperqwen", "--no-pull", "--no-compact-memory"])
+    assert host.commands == [up]
+
+
+def test_compact_memory_failure(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed sudo (e.g. a wrong password) does not stop the start."""
+    monkeypatch.delenv("AI_AGENT")
+    monkeypatch.setattr(setups, "in_sudo_group", lambda: True)
+
+    def run(cmd: list[str], **kwargs: object) -> int:
+        host.run(cmd)
+        if cmd[0] == "sudo":
+            assert kwargs.get("check") is False
+            return 1
+        return 0
+    monkeypatch.setattr(misc, "run", run)
+    setups.start(HYPERQWEN, pull=False)
+    assert host.commands[-1] == ["docker", "compose", "up", "-d", "--remove-orphans"]
+
+
+def test_in_sudo_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    def getgrnam(name: str) -> grp.struct_group:
+        if name != "sudo":
+            raise KeyError(name)
+        return grp.struct_group(("sudo", "x", 27, []))
+    monkeypatch.setattr(grp, "getgrnam", getgrnam)
+    monkeypatch.setattr(os, "getgid", lambda: 1000)
+    monkeypatch.setattr(os, "getgroups", lambda: [1000, 27])
+    assert setups.in_sudo_group()
+    monkeypatch.setattr(os, "getgroups", lambda: [1000])
+    assert not setups.in_sudo_group()
+    monkeypatch.setattr(grp, "getgrnam", lambda name: (_ for _ in ()).throw(KeyError(name)))
+    assert not setups.in_sudo_group()

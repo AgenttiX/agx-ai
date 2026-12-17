@@ -6,8 +6,9 @@ machine: ``vllm-rtx-a4000-qwen4``, whose ``.env`` selects its ``tp2-embedding`` 
 
 ``start`` pulls the latest images, stops the running containers of other configurations that publish the same
 host ports (only one model fits on a GPU at a time) and those that the configuration lists as conflicts (e.g. the
-other RTX 3090 and the Radeon VII configurations for Qwen4 and Flash-Next), and then runs ``docker compose up -d
---remove-orphans``. A configuration can also reserve 1 GiB huge pages before the start (needs sudo) and tell the
+other RTX 3090 and the Radeon VII configurations for Qwen4 and Flash-Next), defragments the RAM (see
+:func:`compact_memory`), and then runs ``docker compose up -d --remove-orphans``.
+A configuration can also reserve 1 GiB huge pages before the start (needs sudo) and tell the
 runtime to use them, and ``stop`` gives them back after stopping the containers; this is disabled for all
 configurations, so that they start without root (Flash-Next's expert arena uses transparent huge pages instead, see
 ``vllm-rtx3090-flash-next/HOST_TUNING.md``). A configuration can have companions, which are started and stopped with it
@@ -26,6 +27,7 @@ Qwen4 launcher.
 
 import configparser
 from dataclasses import dataclass
+import grp
 import os
 from pathlib import Path
 import re
@@ -297,12 +299,38 @@ def conflicting_containers(directory: Path, config: dict, containers: list[Conta
     ]
 
 
-def start(directory: Path, use_hugepages: bool = True, pull: bool = True, remove_orphans: bool = True) -> None:
-    """Pull the images, stop the conflicting containers, reserve the huge pages if needed and start the configuration.
+def in_sudo_group() -> bool:
+    """Whether this process belongs to the group ``sudo`` (False if there is no such group)."""
+    try:
+        gid = grp.getgrnam("sudo").gr_gid
+    except KeyError:
+        return False
+    return gid in os.getgroups() or gid == os.getgid()
+
+
+def compact_memory() -> None:
+    """Defragment the RAM with ``sudo sysctl vm.compact_memory=1``, if a person in the group ``sudo`` runs this.
+
+    The models and other programs then get more 2 MiB blocks: transparent huge pages, and programs that wait for them
+    (e.g. NumPy's large arrays) stall less once the models fill the RAM. It is skipped when ``AI_AGENT`` is set (an AI
+    agent cannot enter the sudo password) and for users outside the group ``sudo``. It takes seconds, and other
+    processes may pause briefly. A failure (e.g. a wrong password) is reported and does not stop the start.
+    """
+    if os.environ.get("AI_AGENT") or not in_sudo_group():
+        return
+    print("Defragmenting the RAM (sudo)")
+    if misc.run(["sudo", "sysctl", "vm.compact_memory=1"], quiet=True, check=False):
+        print("Defragmenting the RAM failed; starting anyway.", file=sys.stderr)
+
+
+def start(directory: Path, use_hugepages: bool = True, pull: bool = True, remove_orphans: bool = True,
+          compact: bool = True) -> None:
+    """Pull, stop the conflicts, defragment the RAM, reserve the huge pages if needed and start the configuration.
 
     The images are pulled before anything is stopped, to keep the downtime short. Images that are built locally are
-    not pulled, and a failed pull (e.g. offline) leaves the local image. The companions of the configuration are started
-    after it in the same way.
+    not pulled, and a failed pull (e.g. offline) leaves the local image. The RAM is defragmented after the conflicting
+    containers have released theirs (:func:`compact_memory`). The companions of the configuration are started after it
+    in the same way, without defragmenting the RAM again.
     """
     config = docker.compose_config(directory)
     if pull:
@@ -310,6 +338,8 @@ def start(directory: Path, use_hugepages: bool = True, pull: bool = True, remove
     conflicts = conflicting_containers(directory, config, docker.running_containers())
     if conflicts:
         misc.run(["docker", "stop", *(c.name for c in conflicts)])
+    if compact:
+        compact_memory()
     setup = setup_of(directory)
     env = dict(os.environ)
     if setup.hugepages_1g:
@@ -320,7 +350,7 @@ def start(directory: Path, use_hugepages: bool = True, pull: bool = True, remove
                cwd=directory, env=env)
     print(f"Started {directory.name}; follow it with: docker compose -f {directory / 'docker-compose.yml'} logs -f")
     for companion in companions_of(directory):
-        start(companion, use_hugepages, pull, remove_orphans)
+        start(companion, use_hugepages, pull, remove_orphans, compact=False)
 
 
 def stop(directory: Path, keep_hugepages: bool = False) -> None:

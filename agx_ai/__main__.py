@@ -31,6 +31,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         if name == "start":
             sub.add_argument("--no-hugepages", action="store_true", help="do not reserve 1 GiB huge pages")
             sub.add_argument("--no-pull", action="store_true", help="do not pull the latest images")
+            sub.add_argument("--no-compact-memory", action="store_true",
+                             help="do not defragment the RAM (sudo sysctl vm.compact_memory=1) before the start")
             sub.add_argument("--keep-orphans", action="store_true",
                              help="keep the containers of services that are no longer in the compose file")
         elif name == "stop":
@@ -43,7 +45,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         if args.command == "start":
             start(directory, use_hugepages=not args.no_hugepages, pull=not args.no_pull,
-                  remove_orphans=not args.keep_orphans)
+                  remove_orphans=not args.keep_orphans, compact=not args.no_compact_memory)
         elif args.command == "stop":
             stop(directory, keep_hugepages=args.keep_hugepages)
         else:
