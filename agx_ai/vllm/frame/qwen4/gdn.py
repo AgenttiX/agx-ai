@@ -11,6 +11,7 @@ if the ops are built, else in PyTorch.
 
 import dataclasses
 import os
+import threading
 from typing import Any
 
 import torch
@@ -18,6 +19,7 @@ from torch.nn import functional
 from vllm.forward_context import get_forward_context
 from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import QwenGatedDeltaNetAttention, _encode_layer_name
 from vllm.platforms import CpuArchEnum, current_platform
+from vllm.utils.torch_utils import LayerNameType, _resolve_layer_name, direct_register_custom_op
 
 from .ops import HAS_OPS
 
@@ -28,6 +30,23 @@ CHUNK = 64
 PIPELINE_TOKENS = int(os.environ.get("FRAME_QWEN4_GDN_PIPELINE_TOKENS", "0"))
 # The CPU's share of the rows of the last output projection, which nothing else overlaps (frame_vk's CPU share)
 LAST_CPU_SHARE = int(os.environ.get("FRAME_VK_CPU_SHARE", "20"))
+# The gated RMSNorm after the recurrence inside gdn_prefill, written into vLLM's output buffer (forward_cpu_norm)
+FUSE_NORM = os.environ.get("FRAME_QWEN4_GDN_NORM", "1") == "1"
+
+
+@dataclasses.dataclass
+class _NormJob:
+    """The norm and the output rows for the gdn_prefill call of the prompt tokens of one layer's batch."""
+
+    z: torch.Tensor  # [n, Hv, D] bf16, a view of the input projection's output
+    weight: torch.Tensor  # [D] float32
+    eps: float
+    sigmoid: bool
+    out: torch.Tensor  # [n, Hv, D] bf16, rows of vLLM's core_attn_out
+    done: bool = False
+
+
+_norm_job = threading.local()
 
 
 def _l2norm(x: torch.Tensor, eps: float) -> torch.Tensor:
@@ -82,6 +101,16 @@ def chunk_gated_delta_rule_torch(query: torch.Tensor, key: torch.Tensor, value: 
     if HAS_OPS and query.dtype == key.dtype == value.dtype == torch.bfloat16:
         slots = initial_state_indices[: cu_seqlens.numel() - 1].long()
         states = initial_state[slots].float()
+        job: _NormJob | None = getattr(_norm_job, "job", None)
+        if job is not None and not job.done and job.out.shape[0] == query.shape[1]:
+            # the output normed and in place: vLLM's copy into core_attn_out is then a copy onto the same memory,
+            # which PyTorch skips
+            torch.ops.frame_qwen4.gdn_prefill_norm(query[0], key[0], value[0], g[0].float(), beta[0].float(),
+                                                   cu_seqlens, states, use_qk_l2norm_in_kernel, job.z, job.weight,
+                                                   job.eps, job.sigmoid, job.out)
+            job.done = True
+            initial_state[slots] = states.to(initial_state.dtype)
+            return job.out.unsqueeze(0), initial_state
         out = torch.ops.frame_qwen4.gdn_prefill(query[0], key[0], value[0], g[0].float(), beta[0].float(), cu_seqlens,
                                                 states, use_qk_l2norm_in_kernel)
         initial_state[slots] = states.to(initial_state.dtype)
@@ -127,13 +156,89 @@ def rearrange_mixed_qkv_views(layer: QwenGatedDeltaNetAttention,
             value.view(1, n, -1, layer.head_v_dim))
 
 
+def gdn_attention_core_norm(mixed_qkv: torch.Tensor, b: torch.Tensor, a: torch.Tensor, z: torch.Tensor,
+                            core_attn_out: torch.Tensor, layer_name: LayerNameType) -> None:
+    """The cpu_gdn_attention_core of vLLM and the layer's gated RMSNorm: core_attn_out = norm(attention, z).
+
+    The prompt tokens of a batch without draft tokens get the norm inside gdn_prefill (chunk_gated_delta_rule_torch,
+    through _NormJob); the other rows (decoding steps, which the whole-layer decoding ops normally take, and batches
+    with drafts) get vLLM's RMSNormGated afterwards. core_attn_out need not be zeroed: rows without tokens (padding)
+    are set to 0, as norm(0) is.
+    """
+    from vllm.model_executor.layers.mamba.ops.cpu.gdn_attention import cpu_gdn_attention_core  # noqa: PLC0415
+
+    context = get_forward_context()
+    layer: Any = context.no_compile_layers[_resolve_layer_name(layer_name)]
+    metadata = context.attn_metadata
+    meta: Any = metadata.get(layer.prefix) if isinstance(metadata, dict) else None
+    if meta is None or meta.num_actual_tokens == 0:
+        core_attn_out.zero_()
+        return
+    lo = hi = 0
+    if meta.spec_sequence_masks is None and meta.num_prefills > 0 and core_attn_out.dtype == torch.bfloat16:
+        lo, hi = meta.num_decode_tokens, meta.num_decode_tokens + meta.num_prefill_tokens
+        _norm_job.job = _NormJob(z[lo:hi], layer.norm.weight.float(), float(layer.norm.eps),
+                                 layer.norm.activation == "sigmoid", core_attn_out[lo:hi])
+    try:
+        cpu_gdn_attention_core(mixed_qkv, b, a, core_attn_out, layer_name)
+    finally:
+        job: _NormJob | None = getattr(_norm_job, "job", None)
+        _norm_job.job = None
+    if job is None or not job.done:
+        lo = hi = 0
+    n = meta.num_actual_tokens
+    for r0, r1 in ((0, lo), (hi, n)) if hi else ((0, n),):
+        if r1 > r0:
+            core_attn_out[r0:r1] = layer.norm(core_attn_out[r0:r1], z[r0:r1])
+    core_attn_out[n:] = 0
+
+
+def _gdn_attention_core_norm_fake(mixed_qkv: torch.Tensor, b: torch.Tensor, a: torch.Tensor, z: torch.Tensor,
+                                  core_attn_out: torch.Tensor, layer_name: LayerNameType) -> None:
+    return None
+
+
+_forward_cpu = QwenGatedDeltaNetAttention.forward_cpu
+
+
+def forward_cpu_norm(self: QwenGatedDeltaNetAttention, hidden_states: torch.Tensor) -> torch.Tensor:
+    """The forward_cpu of vLLM with the gated RMSNorm in the attention op (gdn_attention_core_norm).
+
+    The compiled graph ran the norm as its own kernel (two passes over the bf16 output, ~6.5 ms per layer of a
+    2304-token chunk) after zeroing the output buffer for the op.
+    """
+    if self.gqa_interleaved_layout:
+        return _forward_cpu(self, hidden_states)
+    mixed_qkvz, _ = self.in_proj_qkvz(hidden_states)
+    ba, _ = self.in_proj_ba(hidden_states)
+    qkv_size = (self.key_dim * 2 + self.value_dim) // self.tp_size
+    z_size = self.value_dim // self.tp_size
+    mixed_qkv, z = mixed_qkvz.split([qkv_size, z_size], dim=-1)
+    z = z.reshape(z.size(0), -1, self.head_v_dim)
+    b, a = ba.chunk(2, dim=-1)
+    core_attn_out = torch.empty((hidden_states.size(0), self.num_v_heads // self.tp_size, self.head_v_dim),
+                                dtype=hidden_states.dtype, device=hidden_states.device)
+    torch.ops.vllm.frame_qwen4_gdn_attention_core_norm(mixed_qkv, b, a, z, core_attn_out,
+                                                       _encode_layer_name(self.prefix))
+    output, _ = self.out_proj(core_attn_out.flatten(-2))
+    return output
+
+
 def patch_cpu_ops() -> None:
-    """Use chunk_gated_delta_rule_torch for vLLM's CPU Gated DeltaNet on Arm, with views of q, k and v."""
+    """Use chunk_gated_delta_rule_torch for vLLM's CPU Gated DeltaNet on Arm, with views of q, k and v.
+
+    With the ops, FRAME_QWEN4_GDN_NORM also moves the gated RMSNorm into it (forward_cpu_norm). Call it before the
+    layers are built: they bind forward_cpu in __init__.
+    """
     if current_platform.get_cpu_architecture() == CpuArchEnum.ARM:
         import vllm._cpu_ops as ops  # noqa: PLC0415
 
         ops.chunk_gated_delta_rule_cpu = chunk_gated_delta_rule_torch
         QwenGatedDeltaNetAttention.rearrange_mixed_qkv = rearrange_mixed_qkv_views  # pyrefly: ignore[bad-assignment]
+        if HAS_OPS and FUSE_NORM:
+            direct_register_custom_op(op_name="frame_qwen4_gdn_attention_core_norm", op_func=gdn_attention_core_norm,
+                                      mutates_args=["core_attn_out"], fake_impl=_gdn_attention_core_norm_fake)
+            QwenGatedDeltaNetAttention.forward_cpu = forward_cpu_norm  # pyrefly: ignore[bad-assignment]
 
 
 def _gpu_linear(layer: torch.nn.Module, x: torch.Tensor, cpu_share: int) -> int:

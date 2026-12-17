@@ -2061,9 +2061,20 @@ int gdn_bf16() {
 // state and of the output with BF16 operands and float32 sums (BFMMLA, as fla's chunked kernels on vLLM's GPU
 // backends; 2.6x faster in all) for more than 8 tokens; 2: also q k^T and k k^T; 0: none. q, k [T, Hk, Dk] and v [T, Hv, Dv] bf16 (Dk = Dv = 128); g, beta
 // [T, Hv] float32; cu_seqlens [n + 1] int64; state [n, Hv, Dk, Dv] float32, updated in place. Returns [T, Hv, Dv] bf16.
-at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at::Tensor& value, const at::Tensor& g,
-                       const at::Tensor& beta, const at::Tensor& cu_seqlens, at::Tensor& state, bool l2norm) {
-  OpTimer timer("gdn_prefill", query.size(0));
+// The gated RMSNorm after the recurrence (vLLM's RMSNormGated with norm_before_gate): each output row x of a head times
+// rsqrt(mean(x^2) + eps) * weight * act(z), act = sigmoid or SiLU, on the float32 row while it is in the cache
+struct GdnNorm {
+  const uint16_t* z = nullptr;  // [T, Hv, D] bf16, rows zst apart
+  int64_t zst = 0;
+  const float* weight = nullptr;  // [D]
+  float eps = 1e-6f;
+  bool sigmoid = true;
+};
+
+void gdn_prefill_impl(const at::Tensor& query, const at::Tensor& key, const at::Tensor& value, const at::Tensor& g,
+                      const at::Tensor& beta, const at::Tensor& cu_seqlens, at::Tensor& state, bool l2norm,
+                      at::Tensor& out, const GdnNorm* norm) {
+  OpTimer timer(norm ? "gdn_prefill_norm" : "gdn_prefill", query.size(0));
   constexpr int64_t C = 64, D = 128;
   TORCH_CHECK(query.scalar_type() == at::kBFloat16 && key.scalar_type() == at::kBFloat16 &&
               value.scalar_type() == at::kBFloat16 && g.scalar_type() == at::kFloat &&
@@ -2084,7 +2095,7 @@ at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at:
   const float* bp = bc.const_data_ptr<float>();
   const int64_t* cp = cu.const_data_ptr<int64_t>();
   float* sp = state.data_ptr<float>();
-  at::Tensor out = at::empty({T, Hv, D}, v.options());
+  TORCH_CHECK(out.scalar_type() == at::kBFloat16 && out.is_contiguous() && out.numel() == T * Hv * D);
   auto* op = reinterpret_cast<uint16_t*>(out.data_ptr());
   const float qscale = 1.f / std::sqrt(float(D));
   const int bf16 = T > 8 ? gdn_bf16() : 0;  // verification steps as before
@@ -2219,14 +2230,60 @@ at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at:
       }
       for (int64_t i = 0; i < L; ++i) {
         uint16_t* dst = op + ((c0 + i) * Hv + h) * D;
-        const float* src = w.o + i * D;
+        float* src = w.o + i * D;
+        if (norm) {
+          float32x4_t ss = vdupq_n_f32(0);
+          for (int64_t d = 0; d < D; d += 4) {
+            const float32x4_t x = vld1q_f32(src + d);
+            ss = vfmaq_f32(ss, x, x);
+          }
+          const float r = 1.f / std::sqrt(vaddvq_f32(ss) / float(D) + norm->eps);
+          const uint16_t* zr = norm->z + (c0 + i) * norm->zst + h * D;
+          const float32x4_t one = vdupq_n_f32(1.f);
+          for (int64_t d = 0; d < D; d += 8) {
+            float32x4_t zl, zh;
+            load_bf16x8(zr + d, zl, zh);
+            const float32x4_t al = norm->sigmoid ? vdivq_f32(one, vaddq_f32(one, exp4(vnegq_f32(zl))))
+                                                 : vdivq_f32(zl, vaddq_f32(one, exp4(vnegq_f32(zl))));
+            const float32x4_t ah = norm->sigmoid ? vdivq_f32(one, vaddq_f32(one, exp4(vnegq_f32(zh))))
+                                                 : vdivq_f32(zh, vaddq_f32(one, exp4(vnegq_f32(zh))));
+            vst1q_f32(src + d, vmulq_f32(vmulq_f32(vmulq_n_f32(vld1q_f32(src + d), r), vld1q_f32(norm->weight + d)), al));
+            vst1q_f32(src + d + 4,
+                      vmulq_f32(vmulq_f32(vmulq_n_f32(vld1q_f32(src + d + 4), r), vld1q_f32(norm->weight + d + 4)), ah));
+          }
+        }
         for (int64_t d = 0; d < D; d += 8)
           vst1q_u16(dst + d, vreinterpretq_u16_bf16(
                                  vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(vld1q_f32(src + d)), vld1q_f32(src + d + 4))));
       }
     }
   });
+}
+
+at::Tensor gdn_prefill(const at::Tensor& query, const at::Tensor& key, const at::Tensor& value, const at::Tensor& g,
+                       const at::Tensor& beta, const at::Tensor& cu_seqlens, at::Tensor& state, bool l2norm) {
+  at::Tensor out = at::empty({query.size(0), value.size(1), value.size(2)}, value.options());
+  gdn_prefill_impl(query, key, value, g, beta, cu_seqlens, state, l2norm, out, nullptr);
   return out;
+}
+
+// gdn_prefill with the gated RMSNorm (GdnNorm), into out [T, Hv, D] (e.g. rows of vLLM's core_attn_out). z [T, Hv, D]
+// bf16 with contiguous heads (a view of the input projection's output), weight [D] float32.
+void gdn_prefill_norm(const at::Tensor& query, const at::Tensor& key, const at::Tensor& value, const at::Tensor& g,
+                      const at::Tensor& beta, const at::Tensor& cu_seqlens, at::Tensor& state, bool l2norm,
+                      const at::Tensor& z, const at::Tensor& weight, double eps, bool sigmoid, at::Tensor& out) {
+  TORCH_CHECK(z.scalar_type() == at::kBFloat16 && z.dim() == 3 && z.size(0) == query.size(0) &&
+              z.size(1) == value.size(1) && z.size(2) == value.size(2) && z.stride(2) == 1 &&
+              z.stride(1) == z.size(2));
+  const at::Tensor wf = weight.to(at::kFloat).contiguous();
+  TORCH_CHECK(wf.numel() == value.size(2));
+  GdnNorm norm;
+  norm.z = reinterpret_cast<const uint16_t*>(z.const_data_ptr());
+  norm.zst = z.stride(0);
+  norm.weight = wf.const_data_ptr<float>();
+  norm.eps = float(eps);
+  norm.sigmoid = sigmoid;
+  gdn_prefill_impl(query, key, value, g, beta, cu_seqlens, state, l2norm, out, &norm);
 }
 
 // Rows of x quantized to int8 in groups of 32 (as llama.cpp's Q8_0): the scale amax / 127 and the values rounded to
@@ -2591,6 +2648,9 @@ TORCH_LIBRARY(frame_qwen4, m) {
       "gdn_prefill(Tensor query, Tensor key, Tensor value, Tensor g, Tensor beta, Tensor cu_seqlens, Tensor(a!) state, "
       "bool l2norm) -> Tensor");
   m.def(
+      "gdn_prefill_norm(Tensor query, Tensor key, Tensor value, Tensor g, Tensor beta, Tensor cu_seqlens, "
+      "Tensor(a!) state, bool l2norm, Tensor z, Tensor weight, float eps, bool sigmoid, Tensor(b!) out) -> ()");
+  m.def(
       "decode_register_layer(int layer, Tensor[] hc, Tensor[] gdn, Tensor[] attn, Tensor[] moe, int gate_up_bytes, "
       "int intermediate, int top_k) -> ()");
   m.def("decode_layers(Tensor(a!) hyper, int first, int[] slots) -> ()");
@@ -2623,6 +2683,7 @@ TORCH_LIBRARY_IMPL(frame_qwen4, CPU, m) {
   m.impl("hc_combine", &hc_combine);
   m.impl("gemv_bf16", &gemv_bf16);
   m.impl("gdn_prefill", &gdn_prefill);
+  m.impl("gdn_prefill_norm", &gdn_prefill_norm);
   m.impl("qsa_select", &qsa_select);
   m.impl("qsa_prepare", &qsa_prepare);
   m.impl("read_rows", &read_rows);

@@ -89,6 +89,62 @@ def check_precision() -> None:
     print("8 tokens: the float32 products at level 1 too")
 
 
+def gated_norm(x: torch.Tensor, z: torch.Tensor, weight: torch.Tensor, eps: float, sigmoid: bool) -> torch.Tensor:
+    """The RMSNormGated of vLLM (norm_before_gate, the weight as given) in float32, bf16 out."""
+    x = x.float()
+    x = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps) * weight.float()
+    act = torch.sigmoid(z.float()) if sigmoid else torch.nn.functional.silu(z.float())
+    return (x * act).bfloat16()
+
+
+def check_norm() -> None:
+    """gdn_prefill_norm (the gated RMSNorm on the float32 rows, into a view) against gdn_prefill and the norm.
+
+    The same up to the rounding of the output to bf16 before the norm (the separate norm's input).
+    """
+    t = 300
+    mixed = torch.randn(t, (2 * HK + 2 * HV) * D).bfloat16()
+    q, k, v, z = (x.view(t, -1, D) for x in mixed.split([HK * D, HK * D, HV * D, HV * D], dim=-1))
+    g, beta, cu = -torch.rand(t, HV) * 0.3, torch.rand(t, HV), torch.tensor([0, 120, t])
+    weight = (1 + 0.1 * torch.randn(D)).bfloat16()
+    s0 = torch.randn(2, HV, D, D) * 0.05
+    for sigmoid in (True, False):
+        s1, s2 = s0.clone(), s0.clone()
+        ref = gated_norm(torch.ops.frame_qwen4.gdn_prefill(q, k, v, g, beta, cu, s1, True), z, weight, 1e-6, sigmoid)
+        buf = torch.full((t + 5, HV, D), float("nan"), dtype=torch.bfloat16)
+        torch.ops.frame_qwen4.gdn_prefill_norm(q, k, v, g, beta, cu, s2, True, z, weight, 1e-6, sigmoid, buf[2:t + 2])
+        out = buf[2:t + 2]
+        err = ((out.float() - ref.float()).norm() / ref.float().norm()).item()
+        print(f"gated norm (sigmoid {sigmoid}): relative difference {err:.1e}")
+        assert err < 3e-3, "gdn_prefill_norm differs from gdn_prefill and the norm by more than the rounding"
+        assert torch.equal(s1, s2), "gdn_prefill_norm: the states differ from gdn_prefill's"
+        assert buf[:2].isnan().all(), "gdn_prefill_norm wrote before its rows"
+        assert buf[t + 2:].isnan().all(), "gdn_prefill_norm wrote after its rows"
+    # Against float64 (the recurrence and the norm): the fused norm skips the rounding of its input, so its error is
+    # the bf16 rounding of the exact result with the float32 products (separate: 2.3e-3) and 2.8e-3 at level 1 (3.2e-3)
+    t = 512
+    q, k = torch.randn(t, HK, D).bfloat16(), torch.randn(t, HK, D).bfloat16()
+    v, g, beta = torch.randn(t, HV, D).bfloat16(), -torch.rand(t, HV) * 0.3, torch.rand(t, HV)
+    z, cu = torch.randn(t, HV, D).bfloat16() * 2, torch.tensor([0, t])
+    ref, _ = recurrence64(q, k, v, g, beta)
+    exact = ref * torch.rsqrt(ref.pow(2).mean(-1, keepdim=True) + 1e-6) * weight.double() * torch.sigmoid(z.double())
+    floor = ((exact.bfloat16().double() - exact).norm() / exact.norm()).item()
+    for level in ("0", "1"):
+        os.environ["FRAME_QWEN4_GDN_BF16"] = level
+        plain = torch.ops.frame_qwen4.gdn_prefill(q, k, v, g, beta, cu, torch.zeros(1, HV, D, D), True)
+        separate = gated_norm(plain, z, weight, 1e-6, True)
+        fused = torch.empty(t, HV, D, dtype=torch.bfloat16)
+        torch.ops.frame_qwen4.gdn_prefill_norm(q, k, v, g, beta, cu, torch.zeros(1, HV, D, D), True, z, weight, 1e-6,
+                                               True, fused)
+        es, ef = (((x.double() - exact).norm() / exact.norm()).item() for x in (separate, fused))
+        print(f"FRAME_QWEN4_GDN_BF16={level}, against float64: the separate norm {es:.2e}, the fused norm {ef:.2e} "
+              f"(the bf16 rounding of the exact result {floor:.2e})")
+        assert ef < es, "the fused norm is less accurate than the separate one"
+        if level == "0":
+            assert ef < 1.05 * floor, "the fused norm with the float32 products: more than the bf16 rounding"
+    os.environ["FRAME_QWEN4_GDN_BF16"] = "0"
+
+
 def main() -> None:
     """Compare on random data, then time one layer of a 1152-token chunk."""
     torch.ops.load_library(sys.argv[1])
@@ -121,6 +177,7 @@ def main() -> None:
     assert torch.equal(a, b), "views of the token rows: the output differs from contiguous q, k, v"
     assert torch.equal(s1, s2), "views of the token rows: the states differ from contiguous q, k, v"
     print("views of the token rows: identical to contiguous q, k, v")
+    check_norm()
     del os.environ["FRAME_QWEN4_GDN_BF16"]
     check_precision()
     t = 1152
@@ -132,6 +189,15 @@ def main() -> None:
     for _ in range(10):
         torch.ops.frame_qwen4.gdn_prefill(q, k, v, g, beta, cu, states, True)
     print(f"1152 tokens: {(time.time() - start) / 10 * 1e3:.1f} ms per layer")
+    z, weight, out = torch.randn(t, HV, D).bfloat16(), torch.ones(D), torch.empty(t, HV, D, dtype=torch.bfloat16)
+    start = time.time()
+    for _ in range(10):
+        gated_norm(torch.ops.frame_qwen4.gdn_prefill(q, k, v, g, beta, cu, states, True), z, weight, 1e-6, True)
+    print(f"1152 tokens and the norm in PyTorch: {(time.time() - start) / 10 * 1e3:.1f} ms per layer")
+    start = time.time()
+    for _ in range(10):
+        torch.ops.frame_qwen4.gdn_prefill_norm(q, k, v, g, beta, cu, states, True, z, weight, 1e-6, True, out)
+    print(f"1152 tokens with the norm: {(time.time() - start) / 10 * 1e3:.1f} ms per layer")
 
 
 if __name__ == "__main__":
