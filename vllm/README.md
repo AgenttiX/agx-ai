@@ -6,7 +6,7 @@ The vLLM optimizations tried in this repository are collected in [`OPTIMIZATIONS
 machine, for x86-64 and ARM64 (the patch applied to both variants of the v0.31.0 base image, checked on 2026-10-11; for v0.33.0 and
 v0.34.0, only x86-64 was checked). Two tags (since 2026-12-11; before, `latest` was the v0.34.0 build):
 
-- `latest` and `v0.35`: vLLM v0.35.0, x86-64 only, with `v0.35.patch` and `v0.35-offload.patch`, built by
+- `latest` and `v0.35`: vLLM v0.35.0, x86-64 only, with `v0.35.patch`, `v0.35-offload.patch` and `v0.35-streamed-tower.patch`, built by
   [`../.github/workflows/deploy-docker-vllm-v0.35.yml`](../.github/workflows/deploy-docker-vllm-v0.35.yml) (see below),
 - `v0.34`: vLLM v0.34.0, x86-64 and ARM64, the Dockerfile's defaults, built by
   [`../.github/workflows/deploy-docker-vllm-v0.34.yml`](../.github/workflows/deploy-docker-vllm-v0.34.yml).
@@ -135,6 +135,13 @@ run on Pascal.
       long-context retrieval answers (88 questions at 17k and 61k tokens) are identical to the unpatched image.
       The greedy outputs diverge after 35 % of their length on average, as the floating-point sums are reordered;
       changing only the prefill chunk size of the unpatched image (2048 -> 1024) gives a similar divergence (49 %).
+  - Qwen3-VL and Qwen3 embedding and reranker models with most weights in RAM (2026-12-17, only in v0.35:
+    `v0.35-streamed-tower.patch`, `model_executor/models/streamed_tower.py`), for
+    [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#qwen3-vl-embedding-2b-and-qwen3-vl-reranker-2b-2026-12-17), in
+    addition to vLLM's prefetch offloading, which covers only the decoder layers. `VLLM_STREAM_VISION_TOWER=1`: the
+    weights of Qwen3-VL's vision tower stay in pinned RAM and are copied to the GPU module by module while it computes
+    (`VLLM_STREAM_VISION_PATCHES`, default 4096 patches at once). `VLLM_EMBED_TOKENS_UVA=1`: the token embedding
+    stays in pinned RAM, from which the GPU reads the rows of a batch. One GPU per server (tensor parallelism was not tested).
   - UVA weight offloading (`offload-backend: uva` with `cpu-offload-params`), added on 2026-10-13 for
     Qwen3.8-Flash-Next with its experts in RAM on the 8 GB RTX 3070 of [`../vllm-rtx3070`](../vllm-rtx3070):
     - Pinned host memory is allocated with exactly its size (`empty_pinned` and `pin_memory_exact` in

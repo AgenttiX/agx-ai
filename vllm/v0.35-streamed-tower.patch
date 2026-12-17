@@ -1,0 +1,41 @@
+diff -ruN a/model_executor/models/qwen3.py b/model_executor/models/qwen3.py
+--- a/model_executor/models/qwen3.py
++++ b/model_executor/models/qwen3.py
+@@ -65,6 +65,7 @@
+     SupportsPP,
+     SupportsQuant,
+ )
++from .streamed_tower import token_embedding_in_ram
+ from .utils import (
+     AutoWeightsLoader,
+     PPMissingLayer,
+@@ -358,6 +359,8 @@
+                 quant_config=quant_config,
+                 prefix=f"{prefix}.embed_tokens",
+             )
++            # agx-ai patch: in pinned RAM with VLLM_EMBED_TOKENS_UVA=1
++            token_embedding_in_ram(self.embed_tokens)
+         else:
+             self.embed_tokens = PPMissingLayer()
+ 
+diff -ruN a/model_executor/models/qwen3_vl.py b/model_executor/models/qwen3_vl.py
+--- a/model_executor/models/qwen3_vl.py
++++ b/model_executor/models/qwen3_vl.py
+@@ -161,6 +161,7 @@
+     _create_qwen2vl_field_factory,
+ )
+ from .qwen3 import Qwen3DecoderLayer, Qwen3ForCausalLM, Qwen3Model
++from .streamed_tower import stream_tower
+ from .utils import (
+     AutoWeightsLoader,
+     PPMissingLayer,
+@@ -2010,6 +2011,9 @@
+                 prefix=maybe_prefix(prefix, "visual"),
+             )
+ 
++        # agx-ai patch: the weights in pinned RAM with VLLM_STREAM_VISION_TOWER=1
++        stream_tower(self.visual)
++
+         self.use_deepstack = hasattr(
+             config.vision_config, "deepstack_visual_indexes"
+         ) and not isinstance(self.visual, StageMissingLayer)

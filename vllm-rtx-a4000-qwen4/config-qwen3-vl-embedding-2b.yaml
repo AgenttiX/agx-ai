@@ -1,0 +1,34 @@
+# vllm serve --config for Qwen3-VL-Embedding-2B (text and images) on GPU 1 next to Qwen4-35B-A3B (tp2-embedding), with
+# Qwen3-VL-Reranker-2B on GPU 0 (config-qwen3-vl-reranker-2b.yaml). See README.md.
+# The inputs are conversations (the messages of /v1/embeddings): the instruction as the system message, the text or image
+# as the user message, with "add_generation_prompt": true and "add_special_tokens": true, so that the tokenizer appends the
+# <|endoftext|> whose state is the embedding. Plain strings skip the chat template: PaperQA2's client sends them with the
+# text of the template around them, which gives the same embeddings.
+model: Qwen/Qwen3-VL-Embedding-2B
+served-model-name: Qwen/Qwen3-VL-Embedding-2B
+runner: pooling
+# A chunk of PaperQA2 (5000 characters, with the descriptions of its figures) is up to ~3500 tokens for 97 % of the chunks;
+# its client cuts the rest.
+max-model-len: 4096
+max-num-seqs: 32
+max-num-batched-tokens: 4096
+# 28 layers x 8 heads x 128 x 2 x 2 bytes = 112 KiB per token: one input of 4096 tokens, or several short ones
+kv-cache-memory-bytes: 480000000
+# vLLM requires this fraction of the GPU memory to be free at startup, even with kv-cache-memory-bytes, and Qwen4 may have
+# taken its memory already.
+gpu-memory-utilization: 0.05
+# No CUDA graphs: they take memory, and the batches are longer than what graphs would cover.
+enforce-eager: true
+# The 28 layers (2.8 GB in BF16) in pinned RAM, copied to the GPU one by one, 2 layers ahead (as
+# ../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml). The token embedding (0.6 GB) and the vision tower (0.8 GB) are in
+# RAM too, with VLLM_EMBED_TOKENS_UVA and VLLM_STREAM_VISION_TOWER of docker-compose.yml.
+offload-backend: prefetch
+offload-group-size: 1
+offload-num-in-group: 1
+offload-prefetch-step: 2
+# Matryoshka truncation with the dimensions parameter of the API (up to 2048)
+hf-overrides: {"is_matryoshka": true}
+# Up to 8 images per input, each scaled down to 1 megapixel (~1000 tokens); no videos, and no run of the tower at startup
+limit-mm-per-prompt: {"image": 8, "video": 0}
+mm-processor-kwargs: {"max_pixels": 1048576}
+skip-mm-profiling: true

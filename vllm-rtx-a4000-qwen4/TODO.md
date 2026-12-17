@@ -1,5 +1,7 @@
 # TODO
 
+- PaperQA2: its keyword search of the papers limits the answers more than the retrieval now (`phd-research`,
+  `literature/paperqa.md`, Evaluation): try a larger `agent.search_count`.
 - PaperQA2 timings with Qwen4-35B-A3B on the three questions of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#paperqa2)
   (`tp2` and `tp2-embedding`), compared with its configuration 3 (Qwen3.8-27B with HyperQwen). Done so far
   (2026-12-15): the client works with `Qwen/Qwen4-35B-A3B` at reasoning effort `low` (`medium` does not exist for
@@ -9,7 +11,7 @@
 - A logprob comparison of the image of `../vllm-rtx3090-qwen4` with TP 2 against one GPU (MTP off, `quality_http.py
   --reference`): so far only the answers, the retrieval score and the draft acceptance were checked.
 - HyperQwen `MODE=dflash` against `MODE=mtp` on PaperQA2's summaries (upstream: slower on prose, faster on code).
-- `tp2-embedding`: `KCOPY=24` with 8 slots (copied drafts for edits) if the memory allows.
+- `tp2-embedding`: `KCOPY=24` with 8 slots (copied drafts for edits), with a smaller KV cache.
 - HyperQwen with the int4 experts of processreap's GPTQ checkpoint (`moe-int4-experts`; upstream 1.45 GB less on
   one card at the same speed): a conversion from compressed-tensors (symmetric, group 128, static act-order: check whether
   its layout is permuted) to the GPTQModel tensors that `qwen4/scripts/int4_experts.py` reads, then the quality against NVFP4 and the freed memory
@@ -22,8 +24,9 @@
 - `1gpu`: `--hc-bits 8` (-312 MiB of VRAM, ~-4 % generation on the RTX 3090) for one more layer of experts on the GPU;
   HyperQwen's image with vLLM's UVA offloading of the experts; llama.cpp with `--n-cpu-moe` for the comparison of the
   README's summary table.
-- `tp2-embedding`: more headroom than ~10 MiB at the peak, e.g. `QWEN4_KVM=1120000000` (README.md, Fitting next to the
-  embedding model), or a smaller peak of the embedding server.
+- `tp2-embedding`: ~150 MiB are free at the peak. `offload-prefetch-step: 1` of the two VL servers would give ~100 MiB more per
+  GPU, e.g. for more KV cache or `KCOPY=24`, at some cost in their speed.
+- LiteLLM: add the embedding model and the reranker of this machine to `../litellm/config.yaml` (as those of agx-z2e).
 - `tp2-1m`: a control with `QWEN4_VISION_DEVICE=cpu` of the 1033435-token prompt whose answer left out the number in the last
   image.
 - Update HyperQwen's image (pinned by digest) and the image of `../vllm-rtx3090-qwen4` with the `update-vllm` skill.

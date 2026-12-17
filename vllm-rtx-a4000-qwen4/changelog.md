@@ -3,6 +3,17 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-17 are in
 [`README.md`](README.md).
 
+## 2026-12-17: Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B, 327680 tokens
+
+- `tp2-embedding` (the default) has Qwen3-VL-Embedding-2B on GPU 1 (port 9934) and Qwen3-VL-Reranker-2B on GPU 0 (port 9935)
+  instead of Qwen3-Embedding-4B on both, with their layers, token embeddings and vision towers in RAM (the new
+  `v0.35-streamed-tower.patch` of `../vllm`): ~1.0 instead of 1.6-1.9 GiB per GPU. Embeddings 14819 instead of 8403 t/s. With
+  PaperQA2, the right chunk is among the first 5 for 92 instead of 81 % of the questions.
+- The freed VRAM is KV cache of Qwen4: 1.6 instead of 1.2 GB per GPU, 327680 instead of 262144 tokens of context. Chat 235 t/s, code
+  context 222-232 t/s, edits 490 t/s, as before. Peak 15831 MiB under the stress test, ~150 instead of ~10 MiB free.
+- Qwen3-Embedding-4B is in the profile `embedding-text` and needs `QWEN4_KVM=1120000000`: with 1.2 GB, its server crashed
+  while PaperQA2 indexed papers with images.
+
 ## 2026-12-17: the vision tower on the GPUs with its weights in RAM
 
 - All variants compute the vision tower on the GPUs (`QWEN4_VISION_DEVICE=stream`, the default) instead of the CPU (`cpu`): an

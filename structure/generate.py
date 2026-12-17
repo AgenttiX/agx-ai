@@ -178,18 +178,21 @@ def machines() -> list[Machine]:
                 [spec("Threadripper PRO 3975WX"), spec("192 GB RAM"), pub("2 × RTX A4000 (16 GB)")],
                 # vllm-rtx-a4000/README.md, configurations 3 (Qwen3.8-27B with HyperQwen) and 2 (Gemma 4 26B-A4B);
                 # Qwen4-35B-A3B: vllm-rtx-a4000-qwen4/README.md, the default tp2-embedding variant (HyperQwen, NVFP4
-                # KV cache, 262144 tokens, chat as the generation test is not valid with MTP, 2026-12-15);
+                # KV cache, chat as the generation test is not valid with MTP, 2026-12-15);
                 # benchmark/results/big-machine.jsonl: 6.4k-token prompt (depth test).
                 # Embedding models (vllm-rtx-a4000/README.md, Embedding models, 2026-12-15), next to Qwen4, with
                 # bench_http.py --tests embedding --embed-texts 64 --embed-tokens 500 as on the Radeon VII (no
                 # generation: an en dash; "k" for thousands, to fit): EmbeddingGemma 2 as one copy per GPU
                 # (config-embedding-dp2-gemma2.yaml) 125002-125974 t/s, Qwen3-Embedding-4B with its layers in RAM
-                # 8704-8869 t/s.
+                # 8704-8869 t/s. Qwen3-VL-Embedding-2B, the default with Qwen3-VL-Reranker-2B since 2026-12-17, with its
+                # weights in RAM: 14819 t/s (vllm-rtx-a4000-qwen4/README.md).
                 [
                     ("", "PaperQA2 RAG", "", ""),
                     (vllm, "Qwen4-35B-A3B", "230", "4752"),
                     (vllm, "Qwen3.8-27B", "102", "1449"),
                     (vllm, gemma_moe, "254", "4760"),
+                    (vllm, "Qwen3-VL-Embedding-2B", "–", "14.8k"),
+                    (vllm, "Qwen3-VL-Reranker-2B", "–", "16k"),
                     (vllm, "Qwen3-Embedding-4B", "–", "8.9k"),
                     (vllm, "EmbeddingGemma 2", "–", "126k")
                 ],

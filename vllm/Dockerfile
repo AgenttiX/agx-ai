@@ -20,11 +20,12 @@
 #
 # The tags v0.35 and latest (vLLM v0.35.0, Python 3.14, CUDA 13.2, x86-64) have the patch ported to v0.35.0:
 # v0.35.patch (Gemma 4, Qwen3.5/3.8) and, on top of it, v0.35-offload.patch (Qwen4Exp, the experts on the CPU, the
-# recurrent Gated DeltaNet prefill), whose parts for small GPUs are active only with their environment variables (see
-# README.md). Used by ../vllm-rtx3090, ../vllm-t550 and ../vllm-rtx-a4000. The default stays v0.34.0 (tag v0.34) for
+# recurrent Gated DeltaNet prefill), whose parts for small GPUs are active only with their environment variables, and
+# v0.35-streamed-tower.patch (Qwen3-VL's vision tower and token embedding in RAM, also only with theirs; see README.md). Used by ../vllm-rtx3090, ../vllm-t550 and ../vllm-rtx-a4000. The default stays v0.34.0 (tag v0.34) for
 # the configurations that have not been tested with v0.35.0 yet:
 #   docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.35 --build-arg VERSION=v0.35.0-x86_64 \
-#       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 --build-arg PATCH="v0.35.patch v0.35-offload.patch" .
+#       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 \
+#       --build-arg PATCH="v0.35.patch v0.35-offload.patch v0.35-streamed-tower.patch" .
 ARG VERSION=v0.34.0
 
 # py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.
@@ -80,6 +81,9 @@ COPY ${SRC}/gdn_rec.py vllm/patches/gdn_rec.cu ${SRC}/gdn_state_cache.py ${VLLM}
 COPY ${SRC}/cpu_vision.py ${VLLM}/models/qwen4_exp/nvidia/
 COPY ${SRC}/cpu_vision_gemma4.py ${VLLM}/model_executor/models/gemma4_cpu_vision.py
 COPY ${SRC}/cc_tower.py vllm/patches/cc_gemm.cu ${VLLM}/model_executor/models/
+# Qwen3-VL's vision tower with its weights in RAM (VLLM_STREAM_VISION_TOWER) and the token embedding in RAM
+# (VLLM_EMBED_TOKENS_UVA), used by v0.35-streamed-tower.patch.
+COPY ${SRC}/streamed_tower.py ${VLLM}/model_executor/models/
 # The direct-I/O reader of Qwen4's PLE n-gram table on the SSD (VLLM_PLE_DIRECT_IO, compiles ple_rows.cpp and
 # ple_rows_gpu.cu next to it).
 COPY ${SRC}/ple_rows.py vllm/patches/ple_rows.cpp vllm/patches/ple_rows_gpu.cu ${VLLM}/models/qwen4_exp/nvidia/

@@ -7,6 +7,7 @@ on:
       - "vllm/Dockerfile.dockerignore"
       - "vllm/v0.35.patch"
       - "vllm/v0.35-offload.patch"
+      - "vllm/v0.35-streamed-tower.patch"
       - "vllm/patches/**"
       - "agx_ai/vllm/patches/*.py"
       - "agx_ai/vllm/repack/gemma4_qat.py"
@@ -72,7 +73,7 @@ jobs:
             VERSION=v0.35.0-x86_64
             PYTHON=3.14
             CUDA=13-2
-            PATCH=v0.35.patch v0.35-offload.patch
+            PATCH=v0.35.patch v0.35-offload.patch v0.35-streamed-tower.patch
           platforms: linux/amd64
           provenance: mode=max
           pull: true

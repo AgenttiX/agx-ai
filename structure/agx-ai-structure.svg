@@ -123,7 +123,7 @@
 <path d="M94,577 L98,589 L138,589 Q154,579 170,589 L210,589 L214,577 Z" fill="#616e7c" stroke="#1f2933" stroke-width="2" stroke-linejoin="round"/>
 <use href="#logo-steam-frame" x="132" y="518" width="44" height="44"/>
 <text x="154" y="617" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">Steam Frame</text>
-<text x="154" y="635" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (9.4 | 153)</tspan></text>
+<text x="154" y="635" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (9.4 | 185)</tspan></text>
 <text x="154" y="653" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (19.5 | 557)</tspan></text>
 <text x="154" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (29.5 | 1574)</tspan></text>
 <rect x="42.8079" y="799" width="222.384" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
@@ -265,8 +265,10 @@
 <text x="1718" y="653" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (230 | 4752)</tspan></text>
 <text x="1718" y="671" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3.8-27B<tspan font-weight="normal"> (102 | 1449)</tspan></text>
 <text x="1718" y="689" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 26B A4B QAT<tspan font-weight="normal"> (254 | 4760)</tspan></text>
-<text x="1718" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3-Embedding-4B<tspan font-weight="normal"> (– | 8.9k)</tspan></text>
-<text x="1718" y="725" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">EmbeddingGemma 2<tspan font-weight="normal"> (– | 126k)</tspan></text>
+<text x="1718" y="707" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3-VL-Embedding-2B<tspan font-weight="normal"> (– | 14.8k)</tspan></text>
+<text x="1718" y="725" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3-VL-Reranker-2B<tspan font-weight="normal"> (– | 16k)</tspan></text>
+<text x="1718" y="743" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen3-Embedding-4B<tspan font-weight="normal"> (– | 8.9k)</tspan></text>
+<text x="1718" y="761" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">EmbeddingGemma 2<tspan font-weight="normal"> (– | 126k)</tspan></text>
 <rect x="1621.79" y="799" width="192.41" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="1627.79" y="803" width="22" height="22"/>
 <text x="1655.79" y="819" font-size="14" fill="#1f2933"><tspan font-weight="bold">vLLM</tspan> <tspan fill="#52606d">CUDA (2 GPUs)</tspan></text>

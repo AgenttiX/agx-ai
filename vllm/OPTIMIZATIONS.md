@@ -840,6 +840,10 @@ What has given the largest gains, roughly in order:
   SiLU differed. A row-major version was faster in a test program but too small a share of a chunk to keep.
 - **Embedding model in RAM** (rtx-a4000): `offload-backend: prefetch`, `offload-group-size: 1`,
   `offload-num-in-group: 1`, `offload-prefetch-step: 2` (step 1/2/3: 5895/7153/7560 t/s).
+- **Small VL embedding models and rerankers almost entirely in RAM** (rtx-a4000-qwen4, 2026-12-17): the same for the layers,
+  plus `VLLM_STREAM_VISION_TOWER=1` and `VLLM_EMBED_TOKENS_UVA=1` (`vllm/README.md`): Qwen3-VL-Embedding-2B and
+  Qwen3-VL-Reranker-2B take ~1.0 GiB of VRAM each instead of ~5 GiB, at 14800-16600 t/s and 0.1-0.4 s per image. One
+  model per GPU instead of both split with tensor parallelism saves the overhead of a process per GPU.
 
 ## Multimodal
 

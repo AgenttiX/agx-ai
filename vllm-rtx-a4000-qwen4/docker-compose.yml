@@ -5,7 +5,7 @@
 # The variant is selected in .env (COMPOSE_PROFILES and the KV cache of HyperQwen), so that a plain
 # "docker compose up -d" starts it:
 # - tp2-embedding (the default, which "uv run agx-ai start" starts): HyperQwen on both GPUs (profile hyperqwen), and
-#   Qwen3-Embedding-4B on both GPUs (profile embedding)
+#   Qwen3-VL-Embedding-2B on GPU 1 and Qwen3-VL-Reranker-2B on GPU 0 (profile embedding)
 # - tp2: HyperQwen alone, with more KV cache
 # - tp2-1m: HyperQwen alone with the model's 1M tokens, one request at a time (HOST_KV)
 # - 1gpu: the image of ../vllm-rtx3090-qwen4 on GPU 1, with part of the experts in RAM (profile 1gpu)
@@ -160,13 +160,70 @@ services:
       retries: 3
       start_period: 20m
 
-  # Qwen3-Embedding-4B on both GPUs with its layers in pinned RAM (1.7 GiB per GPU), as configuration 3 of
-  # ../vllm-rtx-a4000, or EmbeddingGemma 2 as one copy per GPU (QWEN4_EMBEDDING_CONFIG=config-embedding-dp2-gemma2.yaml
-  # in .env).
-  embedding:
+  # Qwen3-VL-Embedding-2B on GPU 1 (port 9934) and Qwen3-VL-Reranker-2B on GPU 0 (port 9935), for text and images. Their
+  # layers (vLLM's prefetch offloading), vision towers and token embeddings stay in pinned RAM
+  # (../agx_ai/vllm/patches/streamed_tower.py), so that they fit next to Qwen4 (README.md).
+  embedding: &vl
     image: ghcr.io/agenttix/agx-ai/vllm:v0.35
     container_name: vllm-qwen4-embedding
     profiles: [embedding]
+    entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    env_file:
+      - ../llama-cpp/llama-cpp.env
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]
+              count: all
+    environment: &vl-environment
+      CUDA_VISIBLE_DEVICES: "1"
+      HF_HUB_OFFLINE: "1"
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+      VLLM_STREAM_VISION_TOWER: "1"
+      VLLM_EMBED_TOKENS_UVA: "1"
+      TRITON_CACHE_DIR: /root/.cache/vllm/triton
+      TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
+    mem_limit: 16g
+    ports:
+      - "9934:8000"
+    volumes:
+      - /home/makimika/.cache/huggingface/hub:/root/.cache/huggingface/hub
+      - vllm-cache:/root/.cache/vllm
+      - ./config-qwen3-vl-embedding-2b.yaml:/etc/vllm/config.yaml:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15m
+
+  reranker:
+    <<: *vl
+    container_name: vllm-qwen4-reranker
+    environment:
+      <<: *vl-environment
+      CUDA_VISIBLE_DEVICES: "0"
+    ports:
+      - "9935:8000"
+    volumes:
+      - /home/makimika/.cache/huggingface/hub:/root/.cache/huggingface/hub
+      - vllm-cache:/root/.cache/vllm
+      - ./config-qwen3-vl-reranker-2b.yaml:/etc/vllm/config.yaml:ro
+      # The template of the checkpoint with the generation prompt, as in ../vllm-radeon-vii-embedding
+      - ./qwen3-vl-reranker.jinja:/etc/vllm/qwen3-vl-reranker.jinja:ro
+
+  # The alternative without a reranker (profile embedding-text): Qwen3-Embedding-4B on both GPUs with its layers in pinned
+  # RAM (1.9 GiB per GPU, the default until 2026-12-17), as configuration 3 of
+  # ../vllm-rtx-a4000, or EmbeddingGemma 2 as one copy per GPU (QWEN4_EMBEDDING_CONFIG=config-embedding-dp2-gemma2.yaml
+  # in .env).
+  embedding-text:
+    image: ghcr.io/agenttix/agx-ai/vllm:v0.35
+    container_name: vllm-qwen4-embedding-text
+    profiles: [embedding-text]
     entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
     env_file:
       - ../llama-cpp/llama-cpp.env

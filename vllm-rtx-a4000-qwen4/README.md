@@ -2,7 +2,7 @@
 
 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) on the Big Machine (2x RTX A4000, 16 GB each), as an
 alternative LLM for PaperQA2 and other clients of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md), with the same
-ports and API key (the LLM on 9932, the embedding model on 9934). Two images were compared on both GPUs
+ports and API key (the LLM on 9932, the embedding model on 9934, the reranker on 9935). Two images were compared on both GPUs
 ([below](#hyperqwen-or-the-image-of-vllm-rtx3090-qwen4-2026-12-14)):
 [HyperQwen's Qwen4 track](https://github.com/syv-ai/HyperQwen/tree/main/qwen4) and the image of
 [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md) (`ghcr.io/agenttix/agx-ai/vllm-qwen4`). HyperQwen with 8
@@ -19,7 +19,7 @@ same as without it: an image in 0.5-1.2 s ([below](#images-and-videos-2026-12-17
 | Variant | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
 | **`tp2`** | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), the KV cache in NVFP4 (2.4 GB per GPU), MTP with 1-8 drafted tokens per step and up to 24 copied from the prompt (`KCOPY=24`), 8 requests at once, TP 2 | 524288 (KV cache 581074 tokens) | 15384 MiB peak on GPU 0, also with a 522788-token prompt and 8 concurrent 60k-token prompts | ~41 GB (32 GiB of it the n-gram table in shared memory) | chat 232-235 t/s, 224-263 t/s at 6.4k-100k tokens of code context, edits 972 t/s | 4530-5310 t/s at 6.4k-100k, 3672 t/s over 522788 tokens | With fp8 KV: 262144 tokens, chat 239, 1 / 4 / 8 concurrent agents 157 / 492 / 675 t/s (agents not measured with NVFP4). Retrieval at 500k tokens 5/6 |
-| **`tp2-embedding`** (the default, `uv run agx-ai start`) | The same with 1.2 GB of KV cache per GPU in NVFP4 (`KV=nvfp4`); Qwen3-Embedding-4B on both GPUs with its layers in RAM (as configuration 3 of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#configurations)) | 262144 (KV cache 285262 tokens) | 15869 MiB peak on GPU 0 (with the embedding server and the desktop), also with a 260644-token prompt and 8 concurrent 30k-token prompts with embeddings | ~41 GB + the embedding server's | chat 230 t/s, 205-227 t/s at 6.4k-100k, edits 490 t/s; 1 / 4 / 8 concurrent agents 236 / 501 / 713 t/s in total | 4520-5290 t/s, 4275 t/s over 260644 tokens; embeddings 8403 t/s | As fast as with the fp8 KV cache, which held 163840 tokens (175729). NVFP4 is lossy: retrieval at 32k and 120k tokens 42/44 as fp8's noise floor, but twice its mean KLD at 32k (measured without drafts); fp8 is one `.env` line away |
+| **`tp2-embedding`** (the default, `uv run agx-ai start`) | The same with 1.6 GB of KV cache per GPU in NVFP4 (`KV=nvfp4`) and without `KCOPY`; Qwen3-VL-Embedding-2B on GPU 1 and Qwen3-VL-Reranker-2B on GPU 0, for text and images, with their layers, vision towers and token embeddings in RAM ([below](#qwen3-vl-embedding-2b-and-qwen3-vl-reranker-2b-2026-12-17)) | 327680 (KV cache 386838 tokens); the VL models 4096 | 15831 MiB peak on GPU 0, with a 313246-token prompt, images, videos and 5 concurrent 50k-token prompts while both VL servers were busy; the VL servers ~1.0 GiB per GPU at rest | ~41 GB + the VL servers' | chat 235 t/s, 222-232 t/s at 6.4k-100k, edits 490 t/s | 4490-5090 t/s; embeddings 14819 t/s (64 x 500 tokens); 20 chunks reranked in 1.2 s (19k tokens) to 3 s (with descriptions of figures) | NVFP4 is lossy: retrieval at 32k and 120k tokens 42/44 as fp8's noise floor, but twice its mean KLD at 32k (measured without drafts); fp8 is one `.env` line away. Until 2026-12-17 with Qwen3-Embedding-4B instead (now the profile `embedding-text`) and 262144 tokens |
 | **`1gpu`** | The image of `../vllm-rtx3090-qwen4` (vLLM nightly b94097132 + `qwen4.patch`), processreap/Qwen4-35B-A3B-W4A16 with int4 MTP experts, Qwen's MTP head of 2026-12-07 and an int8 lm_head; the token embedding and the experts of ~12 layers in pinned RAM (5.6 GB), MTP 3, 4 requests at once, GPU 1 ([`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml)) | 65536 (KV cache 69532 tokens) | 15735 MiB peak with a 64036-token prompt and 4 concurrent 16k-token prompts | ~47 GB of process memory (the pinned n-gram table, 41.9 GB) | chat 84 t/s, 83-84 t/s at 6.4k-32k, edits 123 t/s; 4 concurrent requests 148 t/s in total | 2290-2760 t/s, 2860 t/s over 64036 tokens | The experts read over PCIe are the limit. llama.cpp not measured on this machine |
 | `tp2-1m` | HyperQwen with `MODE=conc` (no drafts) and the attention K/V in 11 GiB of pinned host memory (`HOST_KV=11`, fp8), one request at a time | 1048576 (the model's whole context) | 13616 MiB peak with a 1040000-token prompt | ~50 GiB | 150-152 t/s in short chats | 2940 t/s over 1040000 tokens (354 s) | For single very long documents ([below](#524288-and-1048576-tokens-2026-12-15)) |
 
@@ -30,7 +30,10 @@ PCIe 4.0 x16, no NVLink, peer-to-peer copies between them), no NPU.
 
 Files:
 - [`docker-compose.yml`](docker-compose.yml): the services `qwen4-hyperqwen` (profile `hyperqwen`), `qwen4-1gpu`
-  (profile `1gpu`) and `embedding` (profile `embedding`, with
+  (profile `1gpu`), `embedding` and `reranker` (profile `embedding`, with
+  [`config-qwen3-vl-embedding-2b.yaml`](config-qwen3-vl-embedding-2b.yaml) and
+  [`config-qwen3-vl-reranker-2b.yaml`](config-qwen3-vl-reranker-2b.yaml)), and `embedding-text` (profile
+  `embedding-text`, with
   [`../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml`](../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml)),
 - [`Dockerfile`](Dockerfile) and [`hyperqwen-qwen4-vision.patch`](hyperqwen-qwen4-vision.patch): HyperQwen's image with
   the vision tower on the GPUs with its weights in RAM, or on the CPU (`ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:5db33c8`),
@@ -296,7 +299,56 @@ The models need ~18 GiB (the GPTQ checkpoint with the token embedding in RAM) or
 +3-5 % and 400 MiB more: the peak (also with a 64036-token prompt, 2860 t/s, and 4 concurrent 16k-token prompts) is
 ~240 MiB below the 15.6 GiB that CUDA sees; GPU 1 has no desktop session.
 
+## Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B (2026-12-17)
+
+The default has these two models instead of Qwen3-Embedding-4B, one on each GPU: one server per GPU has less overhead
+than two servers split over both. With everything that is not needed at the moment in pinned RAM, each takes ~1.0 GiB at rest
+(Qwen3-Embedding-4B: 1.6 GiB, 1.9 GiB under load), although each has 4.3 GB of weights:
+
+| Part | In VRAM | How |
+|---|---|---|
+| The 28 decoder layers, 2.8 GB | 2 layers, 0.2 GB | vLLM's prefetch offloading, as for Qwen3-Embedding-4B |
+| The token embedding, 0.6 GB | - | `VLLM_EMBED_TOKENS_UVA=1`: the GPU reads the rows of a batch from pinned RAM (4 KB per token) |
+| The vision tower, 0.8 GB | only during an image: two buffers of 50 MB and the activations | `VLLM_STREAM_VISION_TOWER=1`: copied module by module while vLLM's own tower computes, with its deepstack features |
+| KV cache | 480 MB, 4160 tokens | one input of the longest length |
+
+The last two settings are new in the image ([`streamed_tower.py`](../agx_ai/vllm/patches/streamed_tower.py),
+[`../vllm/README.md`](../vllm/README.md)).
+
+**Correct.** Against transformers in FP32 on the CPU: cosine similarity of the embeddings 0.9998 for texts, 0.998-0.999 for
+images; the scores of the reranker for two texts and two images differ by at most 0.006 (0.870 / 0.084 / 0.147 / 0.468
+against 0.869 / 0.085 / 0.147 / 0.473).
+
+**Speed.** Embeddings 14819 t/s with 64 x 500 tokens and 16600 t/s with requests of 16 x 700 tokens, 4 at once
+(Qwen3-Embedding-4B: 8700-8900 t/s); a single text 0.11 s, an image of 1060x255 to 1060x515 pixels 0.12-0.37 s. Reranking
+~16000 t/s: 10 / 20 / 30 documents of ~900 tokens in 0.6 / 1.2 / 1.7 s.
+
+**With PaperQA2** (details and method in `phd-research`, `literature/paperqa.md`): 397 questions on the 5010 chunks of 173
+papers, and 80 complete answers.
+
+| | R@1 | R@5 | R@10 | Answers judged correct | Time per question |
+|---|---|---|---|---|---|
+| Qwen3-Embedding-4B | 0.574 | 0.806 | 0.877 | 0.725 | 15.1 s |
+| Qwen3-VL-Embedding-2B alone | 0.569 | 0.831 | 0.892 | | |
+| **+ Qwen3-VL-Reranker-2B, the best 10 of 20 chunks** | 0.786 | 0.924 | 0.932 | 0.763 | 17.9 s |
+| the same, the best 5 | | | | 0.763 | 13.9 s |
+
+The retrieval is clearly better (R@5 +0.118, 95 % interval +0.083 to +0.156), the answers within the noise (+0.037, -0.050 to
++0.125), probably as PaperQA2 selects the papers with a keyword search before.
+
+**The stress test:** a 313246-token prompt with 64 images and a video, then twice 5 concurrent prompts of 30k and 50k tokens
+with 16 images, a video and an image, while both VL servers got texts and images without a pause: 550 requests to them, no
+failure, no restart, peak 15831 MiB. All answers of Qwen4 were right, except that it left out the number in the last of the 64 images
+([as before](#images-and-videos-2026-12-17)). With `KVM=1300000000` and 262144 tokens, the peak was 15469 MiB.
+
+**Why not Qwen3-Embedding-4B with 1.2 GB of KV cache any more:** its ~10 MiB of free VRAM were not enough. While PaperQA2
+indexed papers with images, the embedding server crashed with a `CUBLAS_STATUS_INTERNAL_ERROR` at 15983 MiB. With
+`KVM=1120000000` (266272 tokens of KV cache, still the 262144 tokens of context), the whole index was built without an error,
+peak 15947 MiB. Use that with the profile `embedding-text` ([`.env`](.env)).
+
 ## The embedding model (2026-12-15)
+
+(Since 2026-12-17 the alternative in the profile `embedding-text`, without a reranker.)
 
 `QWEN4_EMBEDDING_CONFIG` in [`.env`](.env) selects the configuration of the embedding service (a file of
 [`../vllm-rtx-a4000`](../vllm-rtx-a4000)): Qwen3-Embedding-4B with its layers in RAM (the default, 1928 MiB per GPU,
@@ -364,9 +416,8 @@ MiB failed), and, with HyperQwen, `VLLM_ENCODER_OUTPUTS_CPU=1` keeps the finishe
 64 images) in RAM until their part of the prompt is computed. The test that failed before then passed: 93 rounds of
 embedding batches without a pause next to images, videos, a 253435-token prompt with 64 images and a video, and 5 concurrent 30k-token
 prompts with 16 images and a video; no error and no restart. **The margin is small:** the peak was 15973 MiB of the ~15985 that CUDA
-sees (also with the tower on the CPU, under a lighter load). If the embedding server or Qwen4 ever runs out of memory, set
-`QWEN4_KVM=1120000000`: ~76 MiB more per GPU for ~7 % of the KV cache, which then still holds the 262144 tokens (estimated, not
-tried).
+sees (also with the tower on the CPU, under a lighter load). The embedding server did crash with it on
+2026-12-17; the default now has smaller models ([above](#qwen3-vl-embedding-2b-and-qwen3-vl-reranker-2b-2026-12-17)).
 
 Make the test media before starting a server ([why](../agx_ai/benchmark/README.md#clients-next-to-a-large-model-and-systemd-oomd)).
 

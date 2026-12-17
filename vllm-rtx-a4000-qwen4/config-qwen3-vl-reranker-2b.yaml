@@ -1,0 +1,33 @@
+# vllm serve --config for Qwen3-VL-Reranker-2B (text and images) on GPU 0 next to Qwen4-35B-A3B (tp2-embedding), with
+# Qwen3-VL-Embedding-2B on GPU 1 (config-qwen3-vl-embedding-2b.yaml). See README.md.
+model: Qwen/Qwen3-VL-Reranker-2B
+served-model-name: Qwen/Qwen3-VL-Reranker-2B
+runner: pooling
+# A chunk of PaperQA2 (5000 characters, with the descriptions of its figures) is up to ~3500 tokens for 97 % of the chunks;
+# its client cuts the rest.
+max-model-len: 4096
+max-num-seqs: 32
+max-num-batched-tokens: 4096
+# 28 layers x 8 heads x 128 x 2 x 2 bytes = 112 KiB per token: one input of 4096 tokens, or several short ones
+kv-cache-memory-bytes: 480000000
+# vLLM requires this fraction of the GPU memory to be free at startup, even with kv-cache-memory-bytes, and Qwen4 may have
+# taken its memory already.
+gpu-memory-utilization: 0.05
+# No CUDA graphs: they take memory, and the batches are longer than what graphs would cover.
+enforce-eager: true
+# The 28 layers (2.8 GB in BF16) in pinned RAM, copied to the GPU one by one, 2 layers ahead (as
+# ../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml). The token embedding (0.6 GB) and the vision tower (0.8 GB) are in
+# RAM too, with VLLM_EMBED_TOKENS_UVA and VLLM_STREAM_VISION_TOWER of docker-compose.yml.
+offload-backend: prefetch
+offload-group-size: 1
+offload-num-in-group: 1
+offload-prefetch-step: 2
+# The original checkpoint is a causal LM: vLLM turns the logits of "no" and "yes" of its last token into the score.
+hf-overrides: {"architectures": ["Qwen3VLForSequenceClassification"], "classifier_from_token": ["no", "yes"], "is_original_qwen3_reranker": true}
+# The checkpoint's reranker template with the generation prompt always appended, as vLLM renders it without
+# (../vllm-radeon-vii-embedding/README.md): the scores are then those of the reference implementation.
+chat-template: /etc/vllm/qwen3-vl-reranker.jinja
+# Up to 8 images per input, each scaled down to 1 megapixel (~1000 tokens); no videos, and no run of the tower at startup
+limit-mm-per-prompt: {"image": 8, "video": 0}
+mm-processor-kwargs: {"max_pixels": 1048576}
+skip-mm-profiling: true
