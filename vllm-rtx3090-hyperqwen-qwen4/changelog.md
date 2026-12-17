@@ -3,6 +3,15 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md).
 
+## 2026-12-17: the image of GitHub Actions, with the smaller streamed vision tower
+
+- The published image (`7b0055a`) has the `streamed_vision.py` of [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md), which takes
+  less temporary VRAM. `media_check.py`: all images and videos right, also next to three 30k-token prompts: an image 0.5-0.7 s,
+  16 images 5.1 s, a 20-s 640x360 video 1.6 s, a 30-s 1080p video 2.8-2.9 s (the first one after the start 19.5 s).
+  Not measured again: 64 images and a video at the full context.
+- Text as before within the noise: chat 265 t/s, edits 545 t/s, prompts 6346 t/s at 32k; 1 / 2 / 4 agents 237 / 329 / 479 t/s (mean of
+  three runs).
+
 ## 2026-12-17: up to 4 requests at once
 
 - `SEQS=4` instead of 1: 1 / 2 / 3 / 4 concurrent agents get 245 / 344 / 417 / 508 t/s in total (before: 2 agents 250 t/s, one after the

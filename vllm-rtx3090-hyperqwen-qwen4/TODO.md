@@ -1,7 +1,5 @@
 # TODO
 
-- Measure images and videos again with the `streamed_vision.py` of 2026-12-17, which takes 193 instead of 362 MiB of
-  temporary VRAM for a 1280x960 image (measured only on the RTX A4000, [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#fitting-next-to-the-embedding-model)).
 - A repeat of the retrieval test at 900k tokens with both index types (one run each so far), and with several requests at
   once.
 - More than 4 requests at once, if needed: each takes ~50 MB of the card's cache, and 16 tokens per step leave 1-2 drafts each.
