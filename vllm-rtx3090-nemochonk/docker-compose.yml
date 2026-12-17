@@ -1,0 +1,91 @@
+# Mistral 5 Nano (NemoChonk 95B-A7B, https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) on the RTX 3090 of
+# agx-z2e with Mistral's vLLM fork: the most used routed experts of each block on the RTX 3090, the next ones on the whole
+# Radeon VII (the rvii-experts service), the rest in RAM, computed by the CPU in decode and streamed to the RTX 3090 in
+# prompts. See README.md for the settings and the measurements behind them.
+#
+#   uv run agx-ai start vllm-rtx3090-nemochonk   # or: docker compose up -d (after stopping the others)
+#
+# The same port as the other configurations of the RTX 3090 (9931): only one of them runs at a time. The Radeon VII is
+# needed whole, so ../vllm-radeon-vii-embedding (the embedding model and the reranker) is stopped meanwhile. The API key
+# is the one of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env).
+
+# The experts per block on the RTX 3090; the Radeon VII takes the next ones of the same ranking.
+x-hot: &hot "80"
+
+services:
+  vllm:
+    # Mistral's vLLM fork on the nightly vLLM image of its upstream commit, with the Ampere kernels and the experts outside
+    # the VRAM (Dockerfile), built by ../.github/workflows/deploy-docker-vllm-rtx3090-nemochonk.yml. Locally (from the root
+    # of the repository): docker build -f vllm-rtx3090-nemochonk/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-nemochonk .
+    image: ${NEMOCHONK_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-nemochonk:latest}
+    container_name: vllm-rtx3090-nemochonk
+    init: true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - VLLM_API_KEY="$$LLAMA_API_KEY" exec vllm serve --config /etc/vllm/config.yaml
+    env_file:
+      - ../llama-cpp/llama-cpp.env
+    environment:
+      NEMOCHONK_HOT: *hot
+      # The CPU threads of the experts: one per core of 16 cores (the serving processes use the others)
+      NEMOCHONK_CPUS: "1-16"
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+    # The segment of the Radeon VII's worker is in the host's /dev/shm.
+    ipc: host
+    ulimits:
+      memlock: -1
+    # The cold experts in pinned RAM (~38 GiB with 80 per block on the RTX 3090), the token embedding (1.5 GiB) and the
+    # serving processes. The checkpoint's shards are memory-mapped (page cache, reclaimable).
+    mem_limit: 64g
+    memswap_limit: 64g
+    ports:
+      - "9931:8000"
+    volumes:
+      - ./config.yaml:/etc/vllm/config.yaml:ro
+      - /home/mika/.cache/huggingface/hub:/home/mika/.cache/huggingface/hub:ro
+      # Kernel caches (Triton, Humming): the first start compiles kernels, later starts reuse them.
+      - triton-cache:/root/.triton
+      - humming-cache:/root/.humming
+      - cache:/root/.cache
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20m
+
+  # The Radeon VII's expert worker (rvii_experts/): as many experts per block as fit in its VRAM (~170), after the hot
+  # ones of the RTX 3090. The CPU expert server of vLLM finds it over /dev/shm and computes its experts itself while it
+  # is not running.
+  rvii-experts:
+    # Built by ../.github/workflows/deploy-docker-nemochonk-rvii-experts.yml. Locally (from the root of the repository):
+    # docker build -f vllm-rtx3090-nemochonk/rvii_experts/Dockerfile -t ghcr.io/agenttix/agx-ai/nemochonk-rvii-experts .
+    image: ${NEMOCHONK_RVII_IMAGE:-ghcr.io/agenttix/agx-ai/nemochonk-rvii-experts:latest}
+    container_name: nemochonk-rvii-experts
+    environment:
+      RVII_CHECKPOINT: /home/mika/.cache/huggingface/hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots/9cd610c3f4de49ebdaed5ca745acee74757713d6
+      RVII_HOT: *hot
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+    ipc: host
+    mem_limit: 8g
+    volumes:
+      - /home/mika/.cache/huggingface/hub:/home/mika/.cache/huggingface/hub:ro
+    restart: unless-stopped
+
+volumes:
+  triton-cache:
+  humming-cache:
+  cache:

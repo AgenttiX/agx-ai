@@ -93,8 +93,8 @@ class Setup:
 #: of Qwen4 and Flash-Next need the whole Radeon VII.
 _Z2E_GPU_DIRS: tuple[str, ...] = (
     "llama-cpp-rtx3090", "vllm-rtx3090", "vllm-rtx3090-hyperqwen", "vllm-rtx3090-hyperqwen-qwen4",
-    "vllm-rtx3090-flash-next", "vllm-rtx3090-qwen4", "llama-cpp-radeon-vii", "vllm-radeon-vii",
-    "vllm-radeon-vii-embedding",
+    "vllm-rtx3090-flash-next", "vllm-rtx3090-qwen4", "vllm-rtx3090-nemochonk", "llama-cpp-radeon-vii",
+    "vllm-radeon-vii", "vllm-radeon-vii-embedding",
 )
 
 #: The configurations of the two RTX A4000 of the big machine (also those on other ports)
@@ -118,6 +118,9 @@ SETUPS: dict[str, Setup] = {
     # The whole Radeon VII
     "llama-cpp-radeon-vii": Setup(conflicts=("vllm-radeon-vii-embedding", "vllm-rtx3090-hyperqwen-qwen4")),
     "vllm-radeon-vii": Setup(conflicts=("vllm-radeon-vii-embedding", "vllm-rtx3090-hyperqwen-qwen4")),
+    # Mistral 5 Nano: its experts' worker needs the whole Radeon VII (README.md: 51-56 instead of 37-47 t/s with the
+    # free part next to the embedding model and the reranker), so they are stopped too.
+    "vllm-rtx3090-nemochonk": Setup(conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-nemochonk")),
     "vllm-rtx3090-flash-next": Setup(
         # The 1 GiB huge pages of the arena of the cold experts (55.3 GiB, i.e. 56 pages) need root, so they are
         # disabled: the arena uses transparent huge pages. To reserve them again, uncomment these two lines.

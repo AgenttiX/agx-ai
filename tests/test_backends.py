@@ -44,7 +44,8 @@ def test_prompt_processing(backend: Backend) -> None:
 
 
 def test_quality_chat(backend: Backend) -> None:
-    out = quality_http.chat(backend.server, backend.model, "What is 2 + 3? Reply with only the number.", 8,
+    # 64 tokens: Mistral's models reason briefly even without thinking (reasoning_effort "low").
+    out = quality_http.chat(backend.server, backend.model, "What is 2 + 3? Reply with only the number.", 64,
                             thinking=False, cache=False, logprobs=3)
     assert "5" in out["content"]
     assert out["tokens"]
@@ -53,7 +54,7 @@ def test_quality_chat(backend: Backend) -> None:
 
 def test_chat_stream(backend: Backend) -> None:
     client = chat_stream.ChatClient(backend.server.url, backend.api_key, backend.model, thinking=False, timeout=120)
-    out = client.stream(chat_stream.nonce() + "What is the capital of Finland? Answer with the city name only.", 16)
+    out = client.stream(chat_stream.nonce() + "What is the capital of Finland? Answer with the city name only.", 64)
     assert "Helsinki" in out["text"]
     assert out["tokens_per_s"] > 0
 

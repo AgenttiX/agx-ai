@@ -1,0 +1,35 @@
+# vllm serve --config of Mistral 5 Nano (NemoChonk 95B-A7B) on the RTX 3090 of agx-z2e, with the experts outside its
+# VRAM (docker-compose.yml, README.md). The measurements behind the settings are in README.md.
+# The checkpoint's snapshot in the Hugging Face cache, mounted at the same path (the experts are read from its shards)
+model: /home/mika/.cache/huggingface/hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots/9cd610c3f4de49ebdaed5ca745acee74757713d6
+served-model-name: mistralai/NemoChonk-Nano-95B-A7B-Preview
+# Mistral's formats, as in the model card
+tokenizer-mode: mistral
+config-format: mistral
+load-format: mistral
+reasoning-parser: mistral
+tool-call-parser: mistral
+enable-auto-tool-choice: true
+# The routed experts in MXFP4 (outside the VRAM, agx_experts.py), every other weight in BF16: Ampere has no FP8, and the
+# fork's MXFP8 linear layers need Hopper. (The checkpoint stores them in BF16 with FP8 scales for quantization.)
+quantization: mistral_bf16_mxfp4_mxfp8_routed_experts
+# The sparse attention's K/V and the indexer's keys in int8 with a scale per 128 values (agx_ampere.py: the fork's FP8
+# layout with int8 values): ~6 KB per token for the 8 attention layers and the MTP layer's.
+kv-cache-dtype: fp8_ds_mla
+# Text only for now: the vision tower (Pixtral, 30 layers, 1.6 GiB) would need VRAM or a CPU tower (TODO.md).
+language-model-only: true
+max-model-len: 262144
+max-num-seqs: 1
+# Prompt chunks: the cold experts are streamed to the RTX 3090 once per chunk (~1.5 s), so larger chunks read prompts
+# faster.
+max-num-batched-tokens: 4096
+kv-cache-memory-bytes: 1900000000
+gpu-memory-utilization: 0.75
+# The model's own MTP head drafts 3 tokens (the model card's setting)
+speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
+# No torch.compile (the experts and the indexer call compiled libraries), CUDA graphs for decode steps of 1 request: the
+# target's 4 tokens and the drafter's 1.
+compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 4]}
+# vLLM's JIT warm-up would compile the FP8 variants of kernels, which Triton cannot on Ampere; the kernels compile at
+# their first use instead (and are kept in the Triton cache volume).
+kernel-config: {"enable_jit_warmup": false}

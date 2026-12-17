@@ -28,7 +28,7 @@ import urllib.request
 import uuid
 import zlib
 
-from agx_ai.benchmark.bench_http import pick_models, read_env_key
+from agx_ai.benchmark.bench_http import MISTRAL_TEMPLATE_ERROR, mistral_payload, pick_models, read_env_key
 
 PARAGRAPH = (
     "The quick brown fox jumps over the lazy dog while the river flows quietly past the old mill, "
@@ -58,6 +58,7 @@ class ChatClient:
         self.model: str | None = model
         self.thinking: bool = thinking
         self.timeout: float = timeout
+        self.mistral_template: bool = False
 
     def _request(self, path: str, body: dict[str, Any] | None = None) -> urllib.request.Request:
         headers = {"Content-Type": "application/json"}
@@ -89,13 +90,23 @@ class ChatClient:
             body["model"] = self.model
         if not self.thinking:
             body["chat_template_kwargs"] = {"enable_thinking": False}
+        if self.mistral_template:
+            body = mistral_payload(body)
         t_start = time.perf_counter()
         t_first = t_last = None
         max_gap = 0.0
         chunks = 0
         text = []
         usage = None
-        with urllib.request.urlopen(self._request("/v1/chat/completions", body), timeout=self.timeout) as resp:
+        try:
+            resp = urllib.request.urlopen(self._request("/v1/chat/completions", body), timeout=self.timeout)
+        except urllib.error.HTTPError as e:
+            error = e.read().decode(errors="replace")
+            if e.code == 400 and not self.mistral_template and MISTRAL_TEMPLATE_ERROR in error:
+                self.mistral_template = True  # the model has Mistral's tokenizer: see bench_http.mistral_payload
+                return self.stream(content, max_tokens, on_first)
+            raise
+        with resp:
             for raw in resp:
                 line = raw.decode().strip()
                 if not line.startswith("data:") or line == "data: [DONE]":

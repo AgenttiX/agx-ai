@@ -11,8 +11,13 @@
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
 #include "bridge.h"
 #include "expert_kernel.h"
+#include "rvii.h"
 
 using namespace nemo;
 
@@ -41,6 +46,69 @@ struct HostWork {
   int n_experts, tokens;
 };
 
+// The Radeon VII's expert worker (rvii.h), if it runs: it computes the experts that it has of a decode step while the
+// CPU computes the others.
+class Rvii {
+ public:
+  // Whether the worker is ready and alive (its heartbeat has changed in the last 100 ms). The segment is looked for
+  // once a second until the worker has created it, as the worker may start after vLLM.
+  bool up() {
+    if (!seg_) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now - tried_ < std::chrono::seconds(1)) return false;
+      tried_ = now;
+      const int fd = shm_open(nemo_rvii::SHM_NAME, O_RDWR, 0);
+      if (fd < 0) return false;
+      void* p = mmap(nullptr, sizeof(nemo_rvii::Segment), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      close(fd);
+      if (p == MAP_FAILED) return false;
+      seg_ = static_cast<nemo_rvii::Segment*>(p);
+      std::fprintf(stderr, "nemo: found the Radeon VII's expert worker's segment\n");
+    }
+    if (seg_->magic != nemo_rvii::MAGIC || seg_->version != nemo_rvii::VERSION ||
+        !__atomic_load_n(&seg_->ready, __ATOMIC_ACQUIRE))
+      return false;
+    const auto now = std::chrono::steady_clock::now();
+    const uint64_t beat = __atomic_load_n(&seg_->heartbeat, __ATOMIC_RELAXED);
+    if (beat != beat_) {
+      beat_ = beat;
+      beat_time_ = now;
+    }
+    return now - beat_time_ < std::chrono::milliseconds(100);
+  }
+
+  int slot(int block, int expert) const { return seg_->slot_of[block][expert]; }
+
+  void send(const std::vector<nemo_rvii::Job>& jobs, const float* x, int tokens) {
+    seg_->tokens = tokens;
+    seg_->jobs = static_cast<int>(jobs.size());
+    std::memcpy(seg_->job, jobs.data(), sizeof(nemo_rvii::Job) * jobs.size());
+    std::memcpy(seg_->x, x, sizeof(float) * tokens * LATENT);
+    number_ = __atomic_load_n(&seg_->req_number, __ATOMIC_RELAXED) + 1;
+    __atomic_store_n(&seg_->req_number, number_, __ATOMIC_RELEASE);
+  }
+
+  // Add the worker's answer to y. Returns false if it has not answered within 50 ms.
+  bool receive(float* y, int tokens) {
+    const auto start = std::chrono::steady_clock::now();
+    while (__atomic_load_n(&seg_->resp_number, __ATOMIC_ACQUIRE) != number_) {
+      _mm_pause();
+      if (std::chrono::steady_clock::now() - start > std::chrono::milliseconds(50)) {
+        std::fprintf(stderr, "nemo: the Radeon VII's worker has not answered: computing its experts on the CPU\n");
+        beat_time_ = {};
+        return false;
+      }
+    }
+    for (int i = 0; i < tokens * LATENT; ++i) y[i] += (&seg_->y[0][0])[i];
+    return true;
+  }
+
+ private:
+  nemo_rvii::Segment* seg_ = nullptr;
+  uint64_t beat_ = 0, number_ = 0;
+  std::chrono::steady_clock::time_point beat_time_{}, tried_{};
+};
+
 class Server {
  public:
   Server(Shared* shared, const uint8_t* const* experts, const int* cpus, int n_cpus)
@@ -62,7 +130,16 @@ class Server {
     for (auto* s : scratch_) ::operator delete(s, std::align_val_t(64));
   }
 
-  uint64_t stats[4] = {}, last_[4] = {};
+  uint64_t stats[4] = {}, last_[4] = {}, rvii_experts_ = 0;
+  Rvii rvii_;
+  std::vector<nemo_rvii::Job> rvii_jobs_;
+  // The costs that split a decode step between the CPU and the Radeon VII (NEMOCHONK_CPU_US, NEMOCHONK_RVII_US ...)
+  double cpu_us_ = env_double("NEMOCHONK_CPU_US", 50), rvii_us_ = env_double("NEMOCHONK_RVII_US", 16),
+         rvii_fixed_us_ = env_double("NEMOCHONK_RVII_FIXED_US", 45);
+  static double env_double(const char* name, double fallback) {
+    const char* v = std::getenv(name);
+    return v ? std::atof(v) : fallback;
+  }
   uint64_t stats_every_ = std::getenv("NEMOCHONK_STATS") ? std::strtoull(std::getenv("NEMOCHONK_STATS"), nullptr, 10) : 0;
   std::chrono::steady_clock::time_point last_time_ = std::chrono::steady_clock::now();  // of the GPU's requests: number, expert calls, tokens x experts, ns
 
@@ -109,12 +186,9 @@ class Server {
     int count[EXPERTS] = {}, at[EXPERTS], pairs = 0;
     for (int i = 0; i < tokens * TOP_K; ++i)
       if (r.ids[i] >= 0) ++count[r.ids[i]];
-    jobs_.clear();
+    int first[EXPERTS];
     for (int e = 0; e < EXPERTS; ++e) {
-      if (!count[e]) continue;
-      at[e] = pairs;
-      for (int part = 0; part < 2; ++part)
-        jobs_.push_back(Job{experts_[block * EXPERTS + e], pair_tokens_ + pairs, pair_weights_ + pairs, count[e], part});
+      first[e] = at[e] = pairs;
       pairs += count[e];
     }
     for (int i = 0; i < tokens * TOP_K; ++i) {
@@ -127,10 +201,53 @@ class Server {
       const uint32_t bits = static_cast<uint32_t>(r.x[i]) << 16;
       std::memcpy(&x_[i], &bits, 4);
     }
+    // The Radeon VII takes the experts that it has, as many as it computes in the time that the CPU needs for the rest
+    // (CPU ~cpu_us_ per expert with all threads, the Radeon VII ~rvii_us_ per job and rvii_fixed_us_ per request).
+    rvii_jobs_.clear();
+    std::vector<int> mine, its;
+    const bool rvii = rvii_.up();
+    for (int e = 0; e < EXPERTS; ++e)
+      if (count[e]) (rvii && rvii_.slot(block, e) >= 0 ? its : mine).push_back(e);
+    while (!its.empty()) {
+      const double cpu = cpu_us_ * mine.size();
+      int jobs = 0;
+      for (int e : its) jobs += (count[e] + nemo_rvii::JOB_TOKENS - 1) / nemo_rvii::JOB_TOKENS;
+      if (rvii_fixed_us_ + rvii_us_ * jobs <= cpu + cpu_us_) break;
+      mine.push_back(its.back());  // the CPU takes some of them too
+      its.pop_back();
+    }
+    for (int e : its)
+      for (int k = 0; k < count[e]; k += nemo_rvii::JOB_TOKENS) {
+        nemo_rvii::Job job{rvii_.slot(block, e), std::min(nemo_rvii::JOB_TOKENS, count[e] - k), {}, {}};
+        for (int j = 0; j < job.n; ++j) {
+          job.token[j] = pair_tokens_[first[e] + k + j];
+          job.weight[j] = pair_weights_[first[e] + k + j];
+        }
+        rvii_jobs_.push_back(job);
+      }
+    jobs_.clear();
+    for (int e : mine)
+      for (int part = 0; part < 2; ++part)
+        jobs_.push_back(
+            Job{experts_[block * EXPERTS + e], pair_tokens_ + first[e], pair_weights_ + first[e], count[e], part});
+    if (!rvii_jobs_.empty()) rvii_.send(rvii_jobs_, x_, tokens);
     compute(x_, tokens, out.y);
+    if (!rvii_jobs_.empty() && !rvii_.receive(out.y, tokens)) {
+      // The worker has failed: compute its experts too
+      static thread_local std::vector<float> extra;
+      extra.resize(static_cast<size_t>(tokens) * LATENT);
+      jobs_.clear();
+      for (int e : its)
+        for (int part = 0; part < 2; ++part)
+          jobs_.push_back(
+            Job{experts_[block * EXPERTS + e], pair_tokens_ + first[e], pair_weights_ + first[e], count[e], part});
+      compute(x_, tokens, extra.data());
+      for (size_t i = 0; i < extra.size(); ++i) out.y[i] += extra[i];
+    }
+    rvii_experts_ += its.size();
     __atomic_store_n(&out.number, number, __ATOMIC_RELEASE);
     ++stats[0];
-    stats[1] += jobs_.size() / 2;
+    stats[1] += jobs_.size() / 2 + its.size();
     stats[2] += pairs;
     const auto end = std::chrono::steady_clock::now();
     stats[3] += std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
@@ -139,9 +256,10 @@ class Server {
     if (stats_every_ && stats[0] % stats_every_ == 0) {
       const double n = static_cast<double>(stats[0] - last_[0]);
       const double wall = std::chrono::duration<double>(end - last_time_).count();
-      std::fprintf(stderr, "nemo cpu: %.0f us per request (%.1f experts, %.1f pairs), %.0f us between requests\n",
-                   (stats[3] - last_[3]) / n / 1e3, (stats[1] - last_[1]) / n, (stats[2] - last_[2]) / n,
-                   wall / n * 1e6 - (stats[3] - last_[3]) / n / 1e3);
+      std::fprintf(stderr, "nemo cpu: %.0f us per request (%.1f experts, %.1f of them on the Radeon VII, %.1f pairs), "
+                   "%.0f us between requests\n", (stats[3] - last_[3]) / n / 1e3, (stats[1] - last_[1]) / n,
+                   rvii_experts_ / n, (stats[2] - last_[2]) / n, wall / n * 1e6 - (stats[3] - last_[3]) / n / 1e3);
+      rvii_experts_ = 0;
       std::copy(stats, stats + 4, last_);
       last_time_ = end;
     }

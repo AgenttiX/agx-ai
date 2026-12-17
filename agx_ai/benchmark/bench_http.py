@@ -114,6 +114,23 @@ EDIT_REQUESTS = [
 # HTTP helpers
 # ---------------------------------------------------------------------------
 
+#: vLLM's answer to ``chat_template_kwargs`` for a model with Mistral's tokenizer (mistral_common), which has no chat
+#: template (e.g. Mistral 5 Nano)
+MISTRAL_TEMPLATE_ERROR: str = "chat_template is not supported for Mistral tokenizers"
+
+
+def mistral_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """The payload without ``chat_template_kwargs``, with its thinking switch as Mistral's ``reasoning_effort``.
+
+    Mistral's models always reason; "low" (their least) stands for thinking off, "high" for on.
+    """
+    out = dict(payload)
+    kwargs = out.pop("chat_template_kwargs", None) or {}
+    if "enable_thinking" in kwargs and "reasoning_effort" not in out:
+        out["reasoning_effort"] = "high" if kwargs["enable_thinking"] else "low"
+    return out
+
+
 class Server:
     """A llama-server HTTP client with the endpoints used by the benchmark."""
 
@@ -121,9 +138,21 @@ class Server:
         self.url: str = url.rstrip("/")
         self.api_key: str | None = api_key
         self.timeout: float = timeout
+        #: Set when the server rejects ``chat_template_kwargs`` (MISTRAL_TEMPLATE_ERROR): they are sent as Mistral's
+        #: ``reasoning_effort`` instead
+        self.mistral_template: bool = False
+
+    def _rejects_template(self, error: urllib.error.HTTPError, body: str, payload: dict[str, Any] | None) -> bool:
+        """Whether a request failed only for its chat_template_kwargs (and is to be sent again without them)."""
+        if error.code != 400 or MISTRAL_TEMPLATE_ERROR not in body or not payload or self.mistral_template:
+            return False
+        self.mistral_template = True
+        return "chat_template_kwargs" in payload or "chat_template" in body
 
     def request(self, path: str, payload: dict[str, Any] | None = None) -> Any:
         """Send a GET (or a POST with a JSON payload) request and return the decoded JSON response."""
+        if payload is not None and self.mistral_template:
+            payload = mistral_payload(payload)
         data = json.dumps(payload).encode() if payload is not None else None
         req = urllib.request.Request(self.url + path, data=data, method="POST" if data else "GET")
         req.add_header("Content-Type", "application/json")
@@ -134,6 +163,8 @@ class Server:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as e:
             body = e.read().decode(errors="replace")[:300]
+            if self._rejects_template(e, body, payload):
+                return self.request(path, payload)
             raise SystemExit(f"HTTP {e.code} for {path}: {body}") from e
         except urllib.error.URLError as e:
             raise SystemExit(f"Cannot reach {self.url}{path}: {e.reason}") from e
@@ -250,6 +281,8 @@ class StreamingServer(Server):
                    "stream_options": {"include_usage": True}}
         if self.drop_sampling_params:
             payload = {k: v for k, v in payload.items() if k not in UNSUPPORTED_DIFFUSION_PARAMS}
+        if self.mistral_template:
+            payload = mistral_payload(payload)
         draft0, accepted0 = self.spec_counters()
         req = urllib.request.Request(self.url + path, data=json.dumps(payload).encode(), method="POST")
         req.add_header("Content-Type", "application/json")
@@ -283,7 +316,10 @@ class StreamingServer(Server):
                             last = time.perf_counter()
                             first = first or last
         except urllib.error.HTTPError as e:
-            raise SystemExit(f"HTTP {e.code} for {path}: {e.read().decode(errors='replace')[:300]}") from e
+            body = e.read().decode(errors="replace")[:300]
+            if self._rejects_template(e, body, payload):
+                return self.stream(path, payload)
+            raise SystemExit(f"HTTP {e.code} for {path}: {body}") from e
         prompt_n = usage.get("prompt_tokens", 0)
         predicted_n = usage.get("completion_tokens", 0)
         first = first or time.perf_counter()

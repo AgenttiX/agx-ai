@@ -55,6 +55,7 @@ These are the configurations that run the local LLMs.
   - [NVIDIA RTX 3090 (24 GB): HyperQwen (Qwen3.8-27B)](vllm-rtx3090-hyperqwen/README.md)
   - [NVIDIA RTX 3090 (24 GB): HyperQwen (Qwen4-35B-A3B)](vllm-rtx3090-hyperqwen-qwen4/README.md)
   - [NVIDIA RTX 3090 (24 GB): Qwen3.8-Flash-Next with custom container](vllm-rtx3090-flash-next)
+  - [NVIDIA RTX 3090 (24 GB) + AMD Radeon VII: Mistral 5 Nano (NemoChonk 95B-A7B) with Mistral's vLLM fork](vllm-rtx3090-nemochonk/README.md)
   - [NVIDIA RTX A4000 (2x 16 GB): PaperQA2 RAG](vllm-rtx-a4000/README.md)
   - [ThinkPad T480 (NVIDIA GeForce MX150 2 GB, Pascal): custom container, MoE experts in RAM](vllm-t480/README.md)
   - [ThinkPad T480 (NVIDIA GeForce MX150 2 GB, Pascal): embedding models](vllm-t480-embedding/README.md)
