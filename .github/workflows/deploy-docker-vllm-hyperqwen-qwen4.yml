@@ -1,6 +1,6 @@
 name: Publish vLLM HyperQwen Qwen4 Docker image for the RTX A4000
 # HyperQwen's Qwen4 image (syv-ai/HyperQwen, qwen4/) for Qwen4-35B-A3B with image and video input (the vision tower on
-# the CPU), see ../../vllm-rtx-a4000-qwen4/README.md.
+# the GPUs with its weights in RAM, or on the CPU), see ../../vllm-rtx-a4000-qwen4/README.md.
 on:
   push:
     branches: [main]
@@ -9,6 +9,7 @@ on:
       - "vllm-rtx-a4000-qwen4/Dockerfile.dockerignore"
       - "vllm-rtx-a4000-qwen4/hyperqwen-qwen4-vision.patch"
       - "agx_ai/vllm/hyperqwen/cpu_vision.py"
+      - "agx_ai/vllm/hyperqwen/streamed_vision.py"
       - ".github/workflows/deploy-docker-vllm-hyperqwen-qwen4.yml"
   workflow_dispatch:
 # A new commit cancels the build of an older one on the same branch, to save GitHub Actions minutes.

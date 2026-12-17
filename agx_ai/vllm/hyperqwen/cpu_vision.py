@@ -221,9 +221,10 @@ def _split_frames(grid: torch.Tensor, parts: int) -> list[tuple[slice, torch.Ten
     frame = row = 0
     for part in range(parts):
         first_frame, first_row = frame, row
-        # A frame goes to this share if its middle is before the share's end.
+        # A frame goes to this share if its middle is before the share's end. A single image goes to the last rank, as
+        # the first GPU has the desktop.
         end = total * (part + 1) / parts
-        while frame < len(frames) and (part == parts - 1 or row + frames[frame][0] * frames[frame][1] / 2 <= end):
+        while frame < len(frames) and (part == parts - 1 or row + frames[frame][0] * frames[frame][1] / 2 < end):
             row += frames[frame][0] * frames[frame][1]
             frame += 1
         share_grid: list[list[int]] = []

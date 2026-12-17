@@ -11,8 +11,8 @@ model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
 served-model-name: Qwen/Qwen4-35B-A3B
 # The checkpoint's tokenizer is custom code (tokenization_qwen4.py).
 trust-remote-code: true
-# Images and videos: the vision tower runs on the CPU (FP32, QWEN38_VISION_DEVICE=cpu in docker-compose.yml), so it
-# takes no VRAM of the context (README.md). The limits of ../vllm-rtx3090-qwen4: up to 64 images per request, each
+# Images and videos: the vision tower runs on the GPU with its weights in RAM (QWEN38_VISION_DEVICE=stream in
+# docker-compose.yml), so it takes VRAM only while it computes (README.md). The limits of ../vllm-rtx3090-qwen4: up to 64 images per request, each
 # scaled down to 1 megapixel (~1000 tokens), and 1 video, sampled at 2 frames per second, at most 64 frames and 12.6
 # megapixels over all frames (~6000 tokens). No encoder profiling, which would run the tower at startup. transformers 5
 # takes the pixel limits as "size".

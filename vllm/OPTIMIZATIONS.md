@@ -865,6 +865,13 @@ What has given the largest gains, roughly in order:
   temporary VRAM (PyTorch's cached memory of the prompts; the server's peak +70 MiB). Compute the frames of a video in
   batches, as the tower attends only within a frame. Try this before a second GPU or the CPU on a card with fast
   BF16 and PCIe.
+- **The same on two nearly full 16 GB cards** (2026-12-17, `vllm-rtx-a4000-qwen4`, TP 2): an image 0.5 instead of 8-11 s, 16
+  images 7 instead of 120 s, with the KV cache and the text speed unchanged. The tower's temporary memory was 362 MiB for a
+  1280x960 image, most of it avoidable: compute the rotary embedding, the MLPs and the position embeddings for 512
+  patches at a time (193 MiB, the same speed). Also return PyTorch's cached memory around the tower (`VLLM_ENCODER_EMPTY_CACHE=1`;
+  what prompts leave reserved is too fragmented for it) and keep the finished embeddings in RAM
+  (`VLLM_ENCODER_OUTPUTS_CPU=1`, 4 KB per token of every cached image). Test with the neighbours on the GPU busy *all the
+  time*: with embedding batches that had ended before the long prompt, a configuration without room passed.
 - **A second GPU for the context when the K/V is in RAM already** (2026-12-16, `vllm-rtx3090-hyperqwen-qwen4`): HyperQwen's
   Qwen4 with `HOST_KV=12 MML=1048576 MODE=mtp` reads 1M tokens on an RTX 3090 with int4 experts, chunks of 2048 tokens
   and the FP8 index (`--attention-config '{"indexer_kv_dtype":"fp8"}'`), 0.6 GiB free next to the desktop. The experts of

@@ -15,8 +15,8 @@ services:
   # #71659 and HyperQwen's patch series, NVFP4 experts, the MTP head and its kernels for sm_86. Its launcher
   # (qwen4/serve.sh) sets the vLLM arguments from MODE, MML, SEQS and KVM; the arguments after "serve" are added.
   qwen4-hyperqwen:
-    # The image of HyperQwen's commit 5db33c8 (2026-12-14, pinned by digest) with the vision tower on the CPU
-    # (Dockerfile; built by ../.github/workflows/deploy-docker-vllm-hyperqwen-qwen4.yml).
+    # The image of HyperQwen's commit 5db33c8 (2026-12-14, pinned by digest) with the vision tower on the GPUs
+    # and its weights in RAM (Dockerfile; built by ../.github/workflows/deploy-docker-vllm-hyperqwen-qwen4.yml).
     image: ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:5db33c8
     container_name: vllm-qwen4-hyperqwen
     profiles: [hyperqwen]
@@ -57,14 +57,19 @@ services:
       KV: ${QWEN4_KV:-fp8}
       # GiB of pinned host memory for the attention K/V of long contexts (HyperQwen's HiSparse tier; 0: off).
       HOST_KV: ${QWEN4_HOST_KV:-0}
-      # Image and video input with the vision tower on the CPU (FP32, no VRAM, so the same context as text only;
-      # ../agx_ai/vllm/hyperqwen/cpu_vision.py) instead of HyperQwen's VISION=1 default, which runs it on the GPU. The
-      # two workers split the frames and the images between them and exchange the embeddings; 8 threads each (16 in
-      # total, as the machine is shared), or 16 for the one that computes alone (a single image). vLLM's Qwen3-VL
-      # video loader decodes only the sampled frames.
+      # Image and video input with the vision tower on the GPUs and its weights in pinned RAM (stream;
+      # ../agx_ai/vllm/hyperqwen/streamed_vision.py), so that it takes VRAM only while it computes and the context is the
+      # same as text only. QWEN4_VISION_DEVICE=cpu computes it on the CPU (FP32, cpu_vision.py; 8-15 s per image
+      # instead of ~0.5 s). The two workers split the frames and the images between them and exchange the embeddings;
+      # 8 CPU threads each, also for the pixels. The finished embeddings (4 KB per token) stay in RAM until the prompt is
+      # computed (VLLM_ENCODER_OUTPUTS_CPU). vLLM's Qwen3-VL video loader decodes only the sampled frames.
       VISION: "1"
-      QWEN38_VISION_DEVICE: cpu
+      QWEN38_VISION_DEVICE: ${QWEN4_VISION_DEVICE:-stream}
       QWEN38_VISION_THREADS: "8"
+      VLLM_ENCODER_OUTPUTS_CPU: "1"
+      # Return PyTorch's cached memory to the driver before and after the tower, so that its memory does not add to what
+      # the prompts left reserved.
+      VLLM_ENCODER_EMPTY_CACHE: "1"
       VLLM_VIDEO_LOADER_BACKEND: qwen3_vl
       PORT: "8000"
       # Only vLLM's startup check of the free memory (the KV cache is KVM): lower next to the embedding server.
@@ -128,11 +133,12 @@ services:
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
       # The MTP drafter drafts from the 49152 most frequent tokens (qwen4.patch, ../vllm-rtx3090-qwen4/README.md).
       QWEN4_DRAFT_VOCAB: /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/draft_vocab.txt:49152
-      # Images and videos with the vision tower on the CPU (FP32, 16 threads, as the machine is shared; cpu_vision.py of
-      # ../agx_ai/vllm/hyperqwen, in the image), so that it takes no VRAM. vLLM's Qwen3-VL video loader decodes only
-      # the sampled frames.
-      QWEN38_VISION_DEVICE: cpu
+      # Images and videos with the vision tower on the GPU and its weights in pinned RAM, or on the CPU with
+      # QWEN4_VISION_DEVICE=cpu (16 threads, as the machine is shared), as in the service above. vLLM's Qwen3-VL video
+      # loader decodes only the sampled frames.
+      QWEN38_VISION_DEVICE: ${QWEN4_VISION_DEVICE:-stream}
       QWEN38_VISION_THREADS: "16"
+      VLLM_ENCODER_EMPTY_CACHE: "1"
       VLLM_VIDEO_LOADER_BACKEND: qwen3_vl
     # The PLE n-gram table (41.9 GB), the token embedding and the experts of ~13 layers in pinned RAM.
     ulimits:

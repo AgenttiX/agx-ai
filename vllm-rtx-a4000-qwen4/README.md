@@ -13,8 +13,8 @@ trained for; [below](#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2
 use it; the other image processes prompts of code ~25 % faster (a synthetic 8k-token prompt equally fast). HyperQwen
 did not fit on one 16 GB card, so the one-GPU variant uses the other image.
 
-All variants take images and videos, with the vision tower on the CPU, so that the contexts are the same as without it
-([below](#images-and-videos-2026-12-15)).
+All variants take images and videos, with the vision tower on the GPUs and its weights in RAM, so that the contexts are the
+same as without it: an image in 0.5-1.2 s ([below](#images-and-videos-2026-12-17)).
 
 | Variant | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
@@ -33,7 +33,7 @@ Files:
   (profile `1gpu`) and `embedding` (profile `embedding`, with
   [`../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml`](../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml)),
 - [`Dockerfile`](Dockerfile) and [`hyperqwen-qwen4-vision.patch`](hyperqwen-qwen4-vision.patch): HyperQwen's image with
-  the vision tower on the CPU (`ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:5db33c8`),
+  the vision tower on the GPUs with its weights in RAM, or on the CPU (`ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:5db33c8`),
 - [`.env`](.env): the variant that `docker compose up -d` and `uv run agx-ai start` start (`tp2-embedding` by default;
   comment it out and uncomment the block of `tp2`, `tp2-1m` or `1gpu`),
 - [`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml): the `vllm serve --config` of the `1gpu`
@@ -306,47 +306,77 @@ The models need ~18 GiB (the GPTQ checkpoint with the token embedding in RAM) or
 the prefixes of both; [`../vllm-rtx-a4000/README.md`](../vllm-rtx-a4000/README.md#embeddinggemma-2-on-the-gpus-with-its-prefixes-2026-12-15)),
 so it stays the default. Switch with `docker compose up -d embedding` after editing `.env`; Qwen4 keeps running.
 
-## Images and videos (2026-12-15)
+## Images and videos (2026-12-17)
 
-The vision tower (27 layers, BF16 in the checkpoint) runs in FP32 on the CPU
-([`cpu_vision.py`](../agx_ai/vllm/hyperqwen/cpu_vision.py)), and only its embeddings are copied to the GPUs. The image of
-`1gpu` had this already. For HyperQwen, whose `VISION=1` runs the tower on the GPU (~0.9 GiB by its own documentation)
-and refuses videos, [`Dockerfile`](Dockerfile) adds the same module and a patch of two files. With two GPUs, the workers split
-the images and frames between them, with 8 threads each; `1gpu` uses 16 threads. The limits: 64 images per request, each scaled
-down to 1 megapixel, and 1 video at 2 frames per second, at most 64 frames and 12.6 megapixels over all frames.
+The vision tower (27 layers, 0.83 GiB in BF16) computes on the GPUs with its weights in pinned RAM
+(`QWEN38_VISION_DEVICE=stream`, [`streamed_vision.py`](../agx_ai/vllm/hyperqwen/streamed_vision.py)): each block is copied
+over PCIe while the one before it computes, so it takes VRAM only while it computes, and the KV caches and contexts are as
+large as without vision. With two GPUs, the workers split the images and frames between them, and a single image goes to
+GPU 1, as GPU 0 has the desktop. `QWEN4_VISION_DEVICE=cpu` (in the shell or in `.env`) computes it on the CPU in FP32 as
+before. The limits: 64 images per request, each scaled down to 1 megapixel, and 1 video at 2 frames per second, at most 64
+frames and 12.6 megapixels over all frames.
 
-The time of the whole request, with new media, greedy and without thinking:
+The time of the whole request, with new media, greedy and without thinking
+([`media_check.py`](../agx_ai/benchmark/media_check.py), after a warm-up; in parentheses on the CPU, 2026-12-15):
 
 | Input | Prompt tokens | `tp2-embedding` | `tp2` | `tp2-1m` | `1gpu` |
 |---|---|---|---|---|---|
-| 1280x960 image with text and shapes | 1015 | 8.3 s | 11.0 s | 10.5 s | 8.4 s |
-| The same image again (cached) | 1015 | 0.3 s | 1.3 s | 0.7 s | 1.4 s |
-| 16 1280x960 images with numbers | 15626 | 123 s | 117 s | 126 s | 118 s |
-| 20-s 640x360 video | 4616 | 25-26 s | 27-28 s | 24-26 s | 29-30 s |
-| 30-s 1920x1080 video | 6006 | 31 s | 89 s | 133 s | 44 s |
-| Text to almost the full context, an image and the 1080p video | 259125 / 521269 / 1045557 / 62517 | 98 s | 257 s | 504 s | 70 s |
-| KV cache | | 285262 tokens | 581074 tokens | | 69532 tokens |
-| Peak VRAM (GPU 0; `1gpu`: GPU 1) | | 15755 MiB | 15494 MiB | 13728 MiB | 15715 MiB |
-| RAM of the container after the tests | | 45 GiB | 54 GiB | 55 GiB | 52 GiB |
+| 1280x960 image with text and shapes | 1012 | **0.5 s** (8.3) | **0.5 s** (11.0) | **0.6 s** (10.5) | **1.2 s** (8.4) |
+| 16 1280x960 images with numbers | 15624 | 7.4 s (123) | 7.1 s (117) | 5.6 s (126) | 10.9 s (118) |
+| 64 images | 62376 | 28 s | 29 s | 22 s | 49 s |
+| 20-s 640x360 video | 4620 | 1.6 s (25-26) | 1.6 s (27-28) | 1.7 s (24-26) | 3.0 s (29-30) |
+| 30-s 1920x1080 video | 6010 | 3.6 s (31) | 3.0 s (89) | 3.0 s (133) | 5.1 s (44) |
+| Text to almost the full context, 64 images (`1gpu`: 16) and the 1080p video | 253435 / 513246 / 1033435 / 59683 | 137 s, with embeddings | 153 s | 361 s | 41 s |
+| Peak VRAM (GPU 0; `1gpu`: GPU 1) | | 15973 MiB with embeddings all the time, 15777 MiB without | 15516 MiB | 13770 MiB | 15779 MiB |
+| RAM of the container after the tests (processes and shared memory) | | 44 GiB | 45 GiB | 54 GiB | 50 GiB |
 
-All answers were correct (the text, colours and numbers of the images, the colour and direction of the square in the
-videos), also with 4 text prompts, a video and 16 images at the same time, and no server restarted. The KV caches are
-as large as without vision. The peak of `tp2` was 110 MiB higher than in its text-only test. The spread of the 1080p video
-(31-133 s, one request each) was not investigated; the machine is shared. Text is as fast as before: `tp2-embedding` chat
-240 t/s, code context 223-231 t/s, edits 493 t/s; `1gpu` chat 82 t/s, 81-90 t/s.
+The first image after a start takes 1.5-9 s. The text is as fast as before: `tp2-embedding` chat 236 t/s, code context
+222-232 t/s, edits 492 t/s; `tp2` chat 234 t/s, code context 212-291 t/s, edits 944 t/s; `1gpu` in an A/B of the same
+night with the tower on the GPU and on the CPU (two quick runs each): chat 82-86 and 85-86 t/s, code context 83-88 and 82-88
+t/s, edits 123 t/s and prompts 2290-2430 t/s with both.
 
-**Media stop the other requests.** The encoder runs within the engine's step, so nobody else gets tokens meanwhile: a
-30k-token text request that arrived with a video and 16 images took 170 s, the others, which were first, 12-26 s.
+**Other requests wait for less than a second** ([`media_overlap.py`](../agx_ai/benchmark/media_overlap.py),
+`tp2-embedding`), as the encoder still runs within the engine's step: the longest pause of an answer that is being
+generated is 0.38 s for an image and 0.73 s for a 10-s 720p video. On the CPU the engine stood still for the whole encoding.
 
-The test videos are from [`make_test_video.py`](../agx_ai/vllm/make_test_video.py), which checks that the square is in the
-file: with a blank video, the model described a moving blue square.
+**Quality.** On the same pixels, the mean cosine similarity of the embeddings with FP32 on the CPU is 0.9996-0.9997 (the
+lowest of a token 0.938; noise as input). All the answers of the tests above were right (numbers, colours, directions; 64 of
+64 numbers in order) except for one number at the end of two prompts: at 59683 tokens (`1gpu`) the model gave the number of image
+15 instead of 16, with the tower on the CPU too, so this is the model's; at 1033435 tokens (`tp2-1m`) it left the number
+out (no control on the CPU). Other prompts of the same kind failed at 253k and 513k tokens during the development, the former
+with the same answer on the CPU.
+
+### Fitting next to the embedding model
+
+`tp2-embedding` had ~110 MiB free on GPU 0. As written for the RTX 3090, the tower took 362 MiB for an image, and the
+embedding server ran out of memory (2026-12-16). Now it takes ~200 MiB, with the same accuracy and speed (0.22 s for an
+image of 1280x960 on one GPU, 0.75 s for 18432 patches of video):
+
+| Change | Temporary VRAM for a 1280x960 image |
+|---|---|
+| As for the RTX 3090 | 362 MiB |
+| The rotary embedding (FP32 copies of the queries and keys) and the MLPs for 512 patches at a time; the merger's weights (61 MB) in place of the blocks' buffers | 205 MiB |
+| The position embeddings for 512 patches at a time | 193 MiB, and no allocation of 64-75 MB |
+
+Two settings in [`docker-compose.yml`](docker-compose.yml) do the rest: `VLLM_ENCODER_EMPTY_CACHE=1` returns PyTorch's
+cached memory to the driver before and after the tower (without it, 407 MiB were reserved but in too small pieces when 64
+MiB failed), and, with HyperQwen, `VLLM_ENCODER_OUTPUTS_CPU=1` keeps the finished embeddings (4 KB per token, 250 MB for
+64 images) in RAM until their part of the prompt is computed. The test that failed before then passed: 93 rounds of
+embedding batches without a pause next to images, videos, a 253435-token prompt with 64 images and a video, and 5 concurrent 30k-token
+prompts with 16 images and a video; no error and no restart. **The margin is small:** the peak was 15973 MiB of the ~15985 that CUDA
+sees (also with the tower on the CPU, under a lighter load). If the embedding server or Qwen4 ever runs out of memory, set
+`QWEN4_KVM=1120000000`: ~76 MiB more per GPU for ~7 % of the KV cache, which then still holds the 262144 tokens (estimated, not
+tried).
+
+Make the test media before starting a server ([why](../agx_ai/benchmark/README.md#clients-next-to-a-large-model-and-systemd-oomd)).
 
 ## Not tried
 
 - HyperQwen's `MODE=dflash` (DFlash2 drafter): upstream measured it slower than `MODE=mtp` on prose (205 vs 226 t/s on
   the RTX 3090), which is what PaperQA2 generates; faster on code and math.
 - The custom all-reduce for the other image (without `expandable_segments`).
-- The vision tower on the GPU (HyperQwen's `VISION=1`), or its weights in RAM and the computation on the GPU.
+- HyperQwen's own `VISION=1` (the tower's weights in VRAM, no videos), and encoding in the API server instead of the engine's
+  step (`vision_prefetch.py` of `../vllm-rtx3090-hyperqwen-qwen4`, for a service on another device).
 - `1gpu`: fewer experts in RAM with `--hc-bits 8` (-312 MiB), and llama.cpp with `--n-cpu-moe` for comparison.
 - PaperQA2 timings with Qwen4-35B-A3B.
 - HyperQwen's int4 experts from a GPTQ checkpoint (`moe-int4-experts`; [above](#combining-the-two-images-2026-12-15)).
@@ -356,6 +386,10 @@ file: with a blank video, the model described a moving blue square.
 
 ```sh
 cd ..
+# Images and videos: make them before starting the server, then send them
+uv run -m agx_ai.benchmark.media_check --save benchmark/scratch/media.json \
+    image repeat images=16 video video1080 full=185000,64 mixed=5,30000
+uv run -m agx_ai.benchmark.media_check --load benchmark/scratch/media.json --env-file llama-cpp/llama-cpp.env
 # Speed, with the embedding server (tp2-embedding)
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --embedding-url http://localhost:9934 \
     --env-file llama-cpp/llama-cpp.env --tests generation prompt concurrency embedding chat depth edit \

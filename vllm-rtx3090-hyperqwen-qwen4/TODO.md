@@ -1,9 +1,12 @@
 # TODO
 
+- Measure images and videos again with the `streamed_vision.py` of 2026-12-17, which takes 193 instead of 362 MiB of
+  temporary VRAM for a 1280x960 image (measured only on the RTX A4000, [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#fitting-next-to-the-embedding-model)).
+
 - The default: 2-3 instead of 4 layers on the Radeon VII (prompts a little faster, ~0.4 GiB less free per layer), and a
   repeat of the retrieval test at 900k tokens with both index types (one run each so far).
 - `streamed_vision.py` in the other configurations with the vision tower on the CPU or the Radeon VII
-  (`../vllm-rtx3090-qwen4`, `../vllm-rtx3090-hyperqwen`, `../vllm-rtx3090-flash-next`, `../vllm-rtx-a4000-qwen4`).
+  (`../vllm-rtx3090-qwen4`, `../vllm-rtx3090-hyperqwen`, `../vllm-rtx3090-flash-next`).
 - `vision_prefetch.py`: if a request with a new image is cancelled during the encoding while another request with the same
   image waits behind it, the second one probably gets a cache-miss error once (not tested).
 - Find why `rvii.py`'s general path (vLLM's router, the request, a poll and a copy) gives wrong outputs when HyperQwen

@@ -1,9 +1,11 @@
 # HyperQwen's Qwen4 track (https://github.com/syv-ai/HyperQwen/tree/main/qwen4, the image of its commit 5db33c8) with
-# image and video input: the vision tower of Qwen4-35B-A3B runs on the CPU (cpu_vision.py of ../agx_ai/vllm/hyperqwen,
-# FP32; with tensor parallelism the two workers split the frames and images), and its inputs stay on the CPU
-# (hyperqwen-qwen4-vision.patch), so that it takes no VRAM and the context stays as large as without it. HyperQwen's
-# own VISION=1 runs the tower on the GPU (~0.9 GiB more per card and no video). See README.md.
-# The build context is the root of the repository (Dockerfile.dockerignore), as cpu_vision.py is in
+# image and video input: the vision tower of Qwen4-35B-A3B runs on the GPUs with its weights in pinned RAM
+# (QWEN38_VISION_DEVICE=stream; streamed_vision.py of ../agx_ai/vllm/hyperqwen) or on the CPU in FP32 (cpu;
+# cpu_vision.py); with tensor parallelism the two workers split the frames and images. Its inputs stay on the CPU until
+# they are computed (hyperqwen-qwen4-vision.patch), and it keeps no VRAM between the images, so that the context stays
+# as large as without it. HyperQwen's own VISION=1 keeps the weights on the GPU (~0.9 GiB more per card and no video).
+# See README.md.
+# The build context is the root of the repository (Dockerfile.dockerignore), as the modules are in
 # agx_ai/vllm/hyperqwen. Built by ../.github/workflows/deploy-docker-vllm-hyperqwen-qwen4.yml; locally, from the root:
 #   docker build -f vllm-rtx-a4000-qwen4/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:5db33c8 .
 
@@ -19,10 +21,12 @@ RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
 FROM ${HYPERQWEN}
 COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 
-COPY agx_ai/vllm/hyperqwen/cpu_vision.py /app/venv/lib/python3.12/site-packages/vllm/models/qwen4_exp/nvidia/
+COPY agx_ai/vllm/hyperqwen/cpu_vision.py agx_ai/vllm/hyperqwen/streamed_vision.py \
+    /app/venv/lib/python3.12/site-packages/vllm/models/qwen4_exp/nvidia/
 COPY vllm-rtx-a4000-qwen4/hyperqwen-qwen4-vision.patch /tmp/
 RUN patch -p1 --fuzz 0 -d /app/venv/lib/python3.12/site-packages < /tmp/hyperqwen-qwen4-vision.patch \
     && rm /tmp/hyperqwen-qwen4-vision.patch \
     && cd /app/venv/lib/python3.12/site-packages \
     && /app/venv/bin/python -m compileall -q vllm/models/qwen4_exp/nvidia/model.py \
-       vllm/models/qwen4_exp/nvidia/cpu_vision.py vllm/v1/worker/gpu/mm/encoder_runner.py
+       vllm/models/qwen4_exp/nvidia/cpu_vision.py vllm/models/qwen4_exp/nvidia/streamed_vision.py \
+       vllm/v1/worker/gpu/mm/encoder_runner.py

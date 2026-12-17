@@ -41,7 +41,14 @@
              not self.language_model_only
 --- a/vllm/v1/worker/gpu/mm/encoder_runner.py
 +++ b/vllm/v1/worker/gpu/mm/encoder_runner.py
-@@ -189,8 +189,13 @@
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++import os
+ import threading
+ import time
+ from collections.abc import Collection
+@@ -189,8 +190,13 @@
          # batches as possible. The returned outputs are restored to input order.
          order = sorted(range(len(mm_kwargs)), key=lambda i: mm_kwargs[i][0])
          encoder_outputs: list[torch.Tensor] = []
@@ -56,3 +63,32 @@
          ):
              cg_manager = self.cudagraph_manager
              cudagraph_output = (
+@@ -207,6 +213,18 @@
+             )
+             sanity_check_mm_encoder_outputs(batch_outputs, expected_num_items=num_items)
+             encoder_outputs.extend(batch_outputs)
++        # agx-ai: with VLLM_ENCODER_OUTPUTS_CPU=1, the outputs are kept in pinned RAM
++        # until a prefill needs them (gather_mm_embeddings copies the rows of each step
++        # to the GPU). The encoder cache holds up to 4 KB per token of every image.
++        if os.environ.get("VLLM_ENCODER_OUTPUTS_CPU", "0") == "1":
++            pinned = []
++            for out in encoder_outputs:
++                host = torch.empty(
++                    out.shape, dtype=out.dtype, device="cpu", pin_memory=PIN_MEMORY
++                )
++                host.copy_(out)
++                pinned.append(host)
++            encoder_outputs = pinned
+         return [encoder_outputs[i] for i in np.argsort(order)]
+ 
+     @contextmanager
+@@ -319,6 +337,9 @@
+                     mm_embeds_item = encoder_output[curr_embeds_start:curr_embeds_end]
+                 else:
+                     mm_embeds_item = encoder_output[start_idx:end_idx]
++                # agx-ai: outputs kept in pinned RAM (VLLM_ENCODER_OUTPUTS_CPU=1).
++                if mm_embeds_item.device != self.device:
++                    mm_embeds_item = mm_embeds_item.to(self.device, non_blocking=True)
+ 
+                 req_start_pos = int(query_start_loc[i]) + start_pos - cur_query_start
+                 # Attach modality and placement for the Omni interleaved merge.
