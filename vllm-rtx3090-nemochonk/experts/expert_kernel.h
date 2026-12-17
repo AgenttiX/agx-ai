@@ -1,0 +1,264 @@
+// The routed experts of Mistral 5 Nano on the CPU (AVX2), from MXFP4 weights.
+//
+//   y = w2 @ relu(16 * tanh(w1 @ x / 16))^2        x, y: 768, w1: 4096 x 768, w2: 768 x 4096
+//
+// MXFP4 values (E2M1: 0, 0.5, 1, 1.5, 2, 3, 4, 6 with a sign) are integers when doubled (0, 1, 2, 3, 4, 6, 8, 12), with a
+// power-of-two scale per 32 inputs of an output row. The activations are quantized to 8 bits with one scale per 32 values
+// (the model was trained with FP8 activations in the same blocks), and the products are summed exactly in integers.
+//
+// Layouts of an expert in RAM:
+// - w1 [4096][384], s1 [4096][24]: as in the checkpoint (rows of outputs, the even input in the low nibble).
+// - w2 [4096][384], s2 [128][768]: transposed, i.e. one row of 768 output weights per neuron, so that the rows of the
+//   neurons with a zero activation are not read from the RAM.
+#pragma once
+#include <immintrin.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+namespace nemo {
+
+constexpr int H = 768;    // latent size of the experts' input and output
+constexpr int I = 4096;   // neurons
+constexpr int BLOCK = 32; // values per scale
+constexpr int HB = H / BLOCK, IB = I / BLOCK;
+constexpr int MAX_TOKENS = 4;  // per call of the kernels
+constexpr size_t W_BYTES = static_cast<size_t>(I) * H / 2;  // of w1 and w2 each
+constexpr size_t S_BYTES = static_cast<size_t>(I) * HB;     // of s1 and s2 each
+constexpr size_t EXPERT_BYTES = 2 * (W_BYTES + S_BYTES);    // 3342336
+
+// The float 2^(e - 127 - 1) of an E8M0 scale: halved, as the weights are doubled. e >= 2 in practice.
+static inline float scale_value(uint8_t e) {
+  const int32_t bits = static_cast<int32_t>(e - 1) << 23;
+  float f;
+  std::memcpy(&f, &bits, 4);
+  return f;
+}
+
+static const __m256i kMagnitudes = _mm256_setr_epi8(0, 1, 2, 3, 4, 6, 8, 12, 0, 1, 2, 3, 4, 6, 8, 12,
+                                                    0, 1, 2, 3, 4, 6, 8, 12, 0, 1, 2, 3, 4, 6, 8, 12);
+static const __m256i kValues = _mm256_setr_epi8(0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12,
+                                                0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12);
+
+// 16 bytes -> 32 nibbles in the order of the values.
+static inline __m256i nibbles(const uint8_t* p) {
+  const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+  const __m128i mask = _mm_set1_epi8(15);
+  const __m128i lo = _mm_and_si128(b, mask), hi = _mm_and_si128(_mm_srli_epi16(b, 4), mask);
+  return _mm256_set_m128i(_mm_unpackhi_epi8(lo, hi), _mm_unpacklo_epi8(lo, hi));
+}
+
+static inline float hsum(__m256 v) {
+  __m128 s = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+  s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+  return _mm_cvtss_f32(_mm_add_ss(s, _mm_shuffle_ps(s, s, 1)));
+}
+
+// Quantize signed values to int8 (-127..127) with one scale per block.
+static inline void quantize_signed(const float* x, int n, int8_t* q, float* scale) {
+  for (int b = 0; b < n / BLOCK; ++b) {
+    float m = 0.f;
+    for (int i = 0; i < BLOCK; ++i) m = std::max(m, std::fabs(x[b * BLOCK + i]));
+    const float inv = m > 0.f ? 127.f / m : 0.f;
+    for (int i = 0; i < BLOCK; ++i) q[b * BLOCK + i] = static_cast<int8_t>(std::lrintf(x[b * BLOCK + i] * inv));
+    scale[b] = m / 127.f;
+  }
+}
+
+// h[t][rows] = w1[rows] @ x[t] for T tokens, with qx and xs from quantize_signed.
+template <int T>
+static void gemv_w1(const uint8_t* __restrict w, const uint8_t* __restrict s, const int8_t* __restrict qx,
+                    const float* __restrict xs, float* __restrict h) {
+  const __m256i ones = _mm256_set1_epi16(1);
+  for (int r = 0; r < I; ++r) {
+    const uint8_t* row = w + static_cast<size_t>(r) * (H / 2);
+    const uint8_t* sr = s + static_cast<size_t>(r) * HB;
+    _mm_prefetch(reinterpret_cast<const char*>(row + 2048), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(row + 2048 + 64), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(row + 2048 + 128), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(row + 2048 + 192), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(row + 2048 + 256), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(row + 2048 + 320), _MM_HINT_T0);
+    __m256 acc[T];
+    for (int t = 0; t < T; ++t) acc[t] = _mm256_setzero_ps();
+    for (int b = 0; b < HB; ++b) {
+      const __m256i n = nibbles(row + b * 16);
+      const __m256i mag = _mm256_shuffle_epi8(kMagnitudes, n), val = _mm256_shuffle_epi8(kValues, n);
+      const __m256 sw = _mm256_set1_ps(scale_value(sr[b]));
+      for (int t = 0; t < T; ++t) {
+        // |w| * (x with w's sign): at most 12 * 127 * 2 per int16. The sign of a zero weight does not matter.
+        const __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(qx + t * H + b * BLOCK));
+        const __m256i p = _mm256_madd_epi16(_mm256_maddubs_epi16(mag, _mm256_sign_epi8(x, val)), ones);
+        acc[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(p),
+                                 _mm256_mul_ps(sw, _mm256_broadcast_ss(xs + t * HB + b)), acc[t]);
+      }
+    }
+    for (int t = 0; t < T; ++t) h[t * I + r] = hsum(acc[t]);
+  }
+}
+
+// exp(x) for 0 <= x < 80 (Cephes' polynomial, relative error ~1e-7)
+static inline __m256 exp_ps(__m256 x) {
+  const __m256 n = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504088896341f)),
+                                   _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  x = _mm256_fnmadd_ps(n, _mm256_set1_ps(0.693359375f), x);
+  x = _mm256_fnmadd_ps(n, _mm256_set1_ps(-2.12194440e-4f), x);
+  __m256 p = _mm256_set1_ps(1.9875691500e-4f);
+  p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(1.3981999507e-3f));
+  p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(8.3334519073e-3f));
+  p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(4.1665795894e-2f));
+  p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(1.6666665459e-1f));
+  p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(5.0000001201e-1f));
+  p = _mm256_fmadd_ps(_mm256_mul_ps(p, x), x, _mm256_add_ps(x, _mm256_set1_ps(1.f)));
+  return _mm256_castsi256_ps(_mm256_add_epi32(_mm256_castps_si256(p), _mm256_slli_epi32(_mm256_cvtps_epi32(n), 23)));
+}
+
+// relu(16 * tanh(h / 16))^2 of one token's neurons, quantized to uint8 per block. Returns the number of nonzero values.
+static int activate(const float* h, uint8_t* q, float* scale) {
+  const __m256 one = _mm256_set1_ps(1.f), two = _mm256_set1_ps(2.f), c16 = _mm256_set1_ps(16.f);
+  int nonzero = 0;
+  for (int b = 0; b < IB; ++b) {
+    __m256 a[4], m = _mm256_setzero_ps();
+    for (int v = 0; v < 4; ++v) {
+      // tanh(x) = 1 - 2 / (exp(2x) + 1), for x = h / 16 in [0, 30]
+      const __m256 x = _mm256_min_ps(_mm256_max_ps(_mm256_loadu_ps(h + b * BLOCK + v * 8), _mm256_setzero_ps()),
+                                     _mm256_set1_ps(480.f));
+      const __m256 e = exp_ps(_mm256_mul_ps(x, _mm256_set1_ps(0.125f)));
+      const __m256 t = _mm256_mul_ps(c16, _mm256_sub_ps(one, _mm256_div_ps(two, _mm256_add_ps(e, one))));
+      a[v] = _mm256_mul_ps(t, t);
+      m = _mm256_max_ps(m, a[v]);
+    }
+    alignas(32) float ms[8];
+    _mm256_store_ps(ms, m);
+    const float top = *std::max_element(ms, ms + 8);
+    scale[b] = top / 255.f;
+    const __m256 inv = _mm256_set1_ps(top > 0.f ? 255.f / top : 0.f);
+    __m256i i[4];
+    for (int v = 0; v < 4; ++v) i[v] = _mm256_cvtps_epi32(_mm256_mul_ps(a[v], inv));
+    const __m256i packed = _mm256_permutevar8x32_epi32(
+        _mm256_packus_epi16(_mm256_packus_epi32(i[0], i[1]), _mm256_packus_epi32(i[2], i[3])),
+        _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(q + b * BLOCK), packed);
+    nonzero += BLOCK - _mm_popcnt_u32(_mm256_movemask_epi8(_mm256_cmpeq_epi8(packed, _mm256_setzero_si256())));
+  }
+  return nonzero;
+}
+
+// y[t] += weight[t] * w2 @ a[t] for T tokens, with qa and as from activate.
+template <int T>
+static void gemv_w2(const uint8_t* __restrict w, const uint8_t* __restrict s, const uint8_t* __restrict qa,
+                    const float* __restrict as, const float* weight, float* __restrict y) {
+  constexpr int V = H / 32;  // vectors of 32 weights per neuron
+  alignas(32) int32_t sum[T][H];
+  for (int b = 0; b < IB; ++b) {
+    // The neurons of the block that any token needs, and those of the next blocks for the prefetch
+    int idx[BLOCK + 1], n = 0;
+    for (int i = 0; i < BLOCK; ++i) {
+      int any = 0;
+      for (int t = 0; t < T; ++t) any |= qa[t * I + b * BLOCK + i];
+      if (any) idx[n++] = b * BLOCK + i;
+    }
+    if (b + 2 < IB)
+      for (int i = 0; i < BLOCK; ++i) {
+        int any = 0;
+        for (int t = 0; t < T; ++t) any |= qa[t * I + (b + 2) * BLOCK + i];
+        if (any)
+          for (int c = 0; c < H / 2; c += 64)
+            _mm_prefetch(reinterpret_cast<const char*>(w + ((b + 2) * BLOCK + i) * static_cast<size_t>(H / 2) + c),
+                         _MM_HINT_T0);
+      }
+    if (!n) continue;
+    if (n & 1) { idx[n] = idx[n - 1]; }
+    std::memset(sum, 0, sizeof(sum));
+    for (int k = 0; k < n; k += 2) {
+      const uint8_t* w0 = w + idx[k] * static_cast<size_t>(H / 2);
+      const bool pair = k + 1 < n;
+      const uint8_t* w1 = w + idx[k + 1] * static_cast<size_t>(H / 2);
+      __m256i a[T];
+      for (int t = 0; t < T; ++t)
+        a[t] = _mm256_set1_epi16(static_cast<int16_t>(qa[t * I + idx[k]] | (pair ? qa[t * I + idx[k + 1]] << 8 : 0)));
+      for (int v = 0; v < V; ++v) {
+        const __m256i v0 = _mm256_shuffle_epi8(kValues, nibbles(w0 + v * 16));
+        const __m256i v1 = _mm256_shuffle_epi8(kValues, nibbles(w1 + v * 16));
+        // Pairs (w0[j], w1[j]): lo has j = 0-7 and 16-23, hi 8-15 and 24-31
+        const __m256i lo = _mm256_unpacklo_epi8(v0, v1), hi = _mm256_unpackhi_epi8(v0, v1);
+        for (int t = 0; t < T; ++t) {
+          const __m256i pl = _mm256_maddubs_epi16(a[t], lo), ph = _mm256_maddubs_epi16(a[t], hi);
+          __m256i* d = reinterpret_cast<__m256i*>(sum[t] + v * 32);
+          const __m256i s0 = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(pl));
+          const __m256i s1 = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(ph));
+          const __m256i s2 = _mm256_cvtepi16_epi32(_mm256_extracti128_si256(pl, 1));
+          const __m256i s3 = _mm256_cvtepi16_epi32(_mm256_extracti128_si256(ph, 1));
+          _mm256_store_si256(d, _mm256_add_epi32(_mm256_load_si256(d), s0));
+          _mm256_store_si256(d + 1, _mm256_add_epi32(_mm256_load_si256(d + 1), s1));
+          _mm256_store_si256(d + 2, _mm256_add_epi32(_mm256_load_si256(d + 2), s2));
+          _mm256_store_si256(d + 3, _mm256_add_epi32(_mm256_load_si256(d + 3), s3));
+        }
+      }
+    }
+    const uint8_t* sb = s + static_cast<size_t>(b) * H;
+    for (int j = 0; j < H; j += 8) {
+      const __m256i e = _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(sb + j)));
+      const __m256 sw = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_sub_epi32(e, _mm256_set1_epi32(1)), 23));
+      for (int t = 0; t < T; ++t) {
+        const __m256 f = _mm256_mul_ps(sw, _mm256_set1_ps(as[t * IB + b] * weight[t]));
+        _mm256_storeu_ps(y + t * H + j,
+                         _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_load_si256(reinterpret_cast<__m256i*>(sum[t] + j))),
+                                         f, _mm256_loadu_ps(y + t * H + j)));
+      }
+    }
+  }
+}
+
+// One expert in RAM: w1, s1, w2 (transposed), s2 (transposed), one after another.
+struct Expert {
+  const uint8_t* base;
+  const uint8_t* w1() const { return base; }
+  const uint8_t* s1() const { return base + W_BYTES; }
+  const uint8_t* w2() const { return base + W_BYTES + S_BYTES; }
+  const uint8_t* s2() const { return base + 2 * W_BYTES + S_BYTES; }
+};
+
+// Scratch of one thread
+struct Scratch {
+  alignas(64) float h[MAX_TOKENS * I];
+  alignas(64) uint8_t qa[MAX_TOKENS * I];
+  alignas(64) float as[MAX_TOKENS * IB];
+  alignas(64) int8_t qx[MAX_TOKENS * H];
+  alignas(64) float xs[MAX_TOKENS * HB];
+  alignas(64) float y[MAX_TOKENS * H];
+};
+
+template <int T>
+static void expert_tokens(const Expert& e, const float* weight, Scratch& s) {
+  gemv_w1<T>(e.w1(), e.s1(), s.qx, s.xs, s.h);
+  for (int t = 0; t < T; ++t) activate(s.h + t * I, s.qa + t * I, s.as + t * IB);
+  gemv_w2<T>(e.w2(), e.s2(), s.qa, s.as, weight, s.y);
+}
+
+// out[tokens[i]] += weight[i] * expert(x[tokens[i]]) for n tokens, with x quantized before (qx, xs of all tokens).
+static void expert_forward(const Expert& e, const int* tokens, const float* weight, int n, const int8_t* qx,
+                           const float* xs, float* out, Scratch& s) {
+  for (int at = 0; at < n; at += MAX_TOKENS) {
+    const int T = std::min(MAX_TOKENS, n - at);
+    for (int t = 0; t < T; ++t) {
+      std::memcpy(s.qx + t * H, qx + static_cast<size_t>(tokens[at + t]) * H, H);
+      std::memcpy(s.xs + t * HB, xs + static_cast<size_t>(tokens[at + t]) * HB, HB * sizeof(float));
+    }
+    std::memset(s.y, 0, sizeof(float) * T * H);
+    switch (T) {
+      case 1: expert_tokens<1>(e, weight + at, s); break;
+      case 2: expert_tokens<2>(e, weight + at, s); break;
+      case 3: expert_tokens<3>(e, weight + at, s); break;
+      default: expert_tokens<4>(e, weight + at, s); break;
+    }
+    for (int t = 0; t < T; ++t) {
+      float* o = out + static_cast<size_t>(tokens[at + t]) * H;
+      for (int j = 0; j < H; ++j) o[j] += s.y[t * H + j];
+    }
+  }
+}
+
+}  // namespace nemo

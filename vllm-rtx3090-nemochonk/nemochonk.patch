@@ -1,0 +1,295 @@
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/indexer.py b/vllm/models/mistral/mistral_large5/nvidia/indexer.py
+index 716b516..9a678e0 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/indexer.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/indexer.py
+@@ -38,6 +38,11 @@ from vllm.utils.torch_utils import (
+     _resolve_layer_name,
+     direct_register_custom_op,
+ )
++from vllm.models.mistral.mistral_large5.nvidia import agx_indexer  # agx-ai
++from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # agx-ai
++    CACHE_DTYPE,
++    INT8,
++)
+ from vllm.v1.attention.backend import AttentionBackend
+ from vllm.v1.attention.backends.mla.indexer import DeepseekV32IndexerBackend
+ from vllm.v1.attention.ops.common import pack_ue8m0_x4
+@@ -272,13 +277,19 @@ def _fp8_quant_and_cache_write(
+     MX_SCALE: tl.constexpr,
+     FP8_MAX: tl.constexpr,
+     USE_FNUZ: tl.constexpr,
++    INT8: tl.constexpr,
+ ) -> None:
+     vals = vals.to(tl.float32)
+     scale, quant_scale = _ue8m0_scale_from_amax(
+         tl.max(tl.abs(vals)), amax_floor, FP8_MAX
+     )
+-    fp8_dtype = tl.float8e4b8 if USE_FNUZ else tl.float8e4nv
+-    k_fp8 = tl.clamp(vals * quant_scale, -FP8_MAX, FP8_MAX).to(fp8_dtype)
++    if INT8:  # agx-ai: Ampere has no FP8
++        scale = tl.maximum(tl.max(tl.abs(vals)), amax_floor.to(tl.float32)) / 127.0
++        inv = tl.where(scale == 0.0, 0.0, 1.0 / scale)
++        k_fp8 = tl.floor(vals * inv + 0.5).to(tl.int8)
++    else:
++        fp8_dtype = tl.float8e4b8 if USE_FNUZ else tl.float8e4nv
++        k_fp8 = tl.clamp(vals * quant_scale, -FP8_MAX, FP8_MAX).to(fp8_dtype)
+ 
+     slot_idx = slot_idx.to(tl.int64)
+     block_idx = slot_idx // cache_block_size
+@@ -315,6 +326,7 @@ def _fused_indexer_k_norm_cache_kernel(
+     INDEXER_CACHE_MX_SCALE: tl.constexpr,
+     FP8_MAX: tl.constexpr,
+     USE_FNUZ: tl.constexpr,
++    INT8: tl.constexpr,
+ ) -> None:
+     tok_idx = tl.program_id(0).to(tl.int64)
+     slot_idx = tl.load(
+@@ -358,6 +370,7 @@ def _fused_indexer_k_norm_cache_kernel(
+         INDEXER_CACHE_MX_SCALE,
+         FP8_MAX,
+         USE_FNUZ,
++        INT8,
+     )
+ 
+ 
+@@ -391,7 +404,7 @@ def _ml5_indexer_k_norm_cache_write(
+ 
+     use_mx_scale = mqa_logits_use_mx_scales()
+     cache_fp8_ptr = (
+-        indexer_k_cache.view(current_platform.fp8_dtype())
++        indexer_k_cache.view(CACHE_DTYPE)
+         if indexer_k_cache.dtype == torch.uint8
+         else indexer_k_cache
+     )
+@@ -416,6 +429,7 @@ def _ml5_indexer_k_norm_cache_write(
+         INDEXER_CACHE_MX_SCALE=use_mx_scale,
+         FP8_MAX=float(get_fp8_min_max()[1]),
+         USE_FNUZ=current_platform.is_fp8_fnuz(),
++        INT8=INT8,
+         num_warps=1,
+     )
+ 
+@@ -661,6 +675,25 @@ class MistralLarge5Indexer(nn.Module):
+         kw, _ = self.wk_weights_proj(hidden_states)
+         k, weights = kw.split([self.head_dim, self.n_heads], dim=-1)
+ 
++        if INT8:  # agx-ai
++            assert self.use_fused_fp8
++            torch.ops.vllm.mistral_large5_indexer_k_norm_cache_write(
++                k,
++                self.k_norm.weight,
++                self.k_norm.bias,
++                float(self.k_norm.eps),
++                self.k_cache.kv_cache,
++                _encode_layer_name(self.k_cache.prefix),
++                self.k_amax_floor,
++            )
++            agx_indexer.indexer(
++                q,
++                weights.float() * self.weights_scale,
++                self.k_cache.kv_cache,
++                self.k_cache.prefix,
++                self.topk_indices_buffer,
++            )
++            return self.topk_indices_buffer
+         if self.use_fused_fp8:
+             q_fp8, weights = torch.ops.vllm.mistral_large5_indexer_q_quant_scale(
+                 q,
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mistral/mistral_large5/nvidia/model.py
+index 9aec288..557f3a0 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/model.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/model.py
+@@ -73,6 +73,7 @@ from vllm.models.mistral.common.layer_pattern import (
+     blocks_of_sublayers,
+     get_ml5_layer_specs,
+ )
++from vllm.models.mistral.mistral_large5.nvidia import agx_experts  # agx-ai
+ from vllm.models.mistral.mistral_large5.nvidia.all_reduce_wide_residual import (
+     is_fused_allreduce_wide_residual_enabled,
+     warmup_fused_allreduce_wide_residual,
+@@ -730,7 +731,11 @@ class MistralLarge5Model(nn.Module):
+                 num_streams=self.num_residual_streams,
+                 has_mxfp8=vllm_config.quant_config is not None,
+             )
+-        moe_side_stream = make_routed_moe_stream(vllm_config)
++        moe_side_stream = (
++            None  # agx-ai: the offloaded experts overlap by themselves
++            if agx_experts.enabled()
++            else make_routed_moe_stream(vllm_config)
++        )
+ 
+         self.start_layer, self.end_layer, self.layers = make_layers(
+             len(self.layer_specs),
+@@ -931,6 +936,8 @@ def prepare_ml5_weights(
+     pending_bf16_scales: dict[str, torch.Tensor] = {}
+ 
+     for raw_name, tensor in weights:
++        if agx_experts.skips(raw_name):  # agx-ai: read by agx_experts itself
++            continue
+         mapped_name = map_name(raw_name)
+         if mapped_name is None:
+             continue
+@@ -1083,7 +1090,7 @@ class MistralLarge5ForCausalLM(
+         for layer in self.model.layers:
+             if isinstance(layer, MistralLarge5DecoderLayer) and isinstance(
+                 layer.mlp, MistralLatentMoE
+-            ):
++            ) and not agx_experts.enabled():  # agx-ai
+                 example_moe = layer.mlp
+                 self.moe_layers.append(layer.mlp.experts)
+         self.num_moe_layers = len(self.moe_layers)
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/moe.py b/vllm/models/mistral/mistral_large5/nvidia/moe.py
+index 629bfe1..c04ce9a 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/moe.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/moe.py
+@@ -37,6 +37,7 @@ from vllm.model_executor.layers.layernorm import RMSNorm
+ from vllm.model_executor.layers.linear import ReplicatedLinear
+ from vllm.model_executor.layers.quantization import QuantizationConfig
+ from vllm.model_executor.layers.quantization.utils.quant_utils import kMxfp8Dynamic
++from vllm.models.mistral.mistral_large5.nvidia import agx_experts  # agx-ai
+ from vllm.models.mistral.mistral_large5.nvidia.mlp import ClampedReLU2FeedForward
+ from vllm.models.mistral.mistral_large5.nvidia.sp_residual import local_router_logits
+ from vllm.models.mistral.mistral_large5.nvidia.wide_residual import WideResidualReadout
+@@ -349,7 +350,13 @@ class MistralLatentMoE(nn.Module):
+             assert bias_space == "score", f"{bias_space=} needs sigmoid scores"
+             score_bias, routing_function = self.router_biases, None
+ 
+-        self.experts = FusedMoEFactory(
++        self.experts = agx_experts.make_experts(  # agx-ai: outside the VRAM
++            vllm_config=vllm_config,
++            config=config,
++            prefix=prefix,
++            is_mtp=not uses_wide_residual,
++            router=routing_function,
++        ) or FusedMoEFactory(
+             num_experts=num_experts,
+             top_k=config.num_experts_per_tok,
+             hidden_size=latent_size,
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py b/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py
+index e4a370f..6dfaa57 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py
+@@ -457,7 +457,7 @@ class MistralModelOptMxfp4Mxfp8RoutedExpertsConfig(ModelOptMxFp8Config):
+ 
+     @classmethod
+     def get_min_capability(cls) -> int:
+-        return 90
++        return 80  # agx-ai: 90; the offloaded experts run on Ampere
+ 
+     @classmethod
+     def from_config(  # type: ignore[override]
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
+index e545bc6..3d95b84 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
+@@ -225,7 +225,7 @@ class MistralSparseMQABackend(AttentionBackend):
+ 
+     @classmethod
+     def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
+-        return capability.major in (9, 10)
++        return capability.major in (8, 9, 10)  # agx-ai: 8 (Triton kernels)
+ 
+     @classmethod
+     def is_sparse(cls) -> bool:
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
+index 9401c60..6b80b00 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
+@@ -11,6 +11,7 @@ import math
+ 
+ import torch
+ 
++from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import INT8  # agx-ai
+ from vllm.triton_utils import tl, triton
+ 
+ FP8_ROW_BYTES = 528
+@@ -32,6 +33,7 @@ def _write_fp8_rows_kernel(
+     HEAD_SIZE: tl.constexpr,
+     GROUP: tl.constexpr,
+     ROW_BYTES: tl.constexpr,
++    INT8: tl.constexpr,
+ ) -> None:
+     token = tl.program_id(0).to(tl.int64)
+     slot = tl.load(slot_mapping_ptr + token).to(tl.int64)
+@@ -52,6 +54,16 @@ def _write_fp8_rows_kernel(
+         for group in tl.static_range(HEAD_SIZE // GROUP):
+             x = tl.load(src + group * GROUP + cols).to(tl.float32)
+             amax = tl.maximum(tl.max(tl.abs(x), axis=0), amax_floor.to(tl.float32))
++            if INT8:  # agx-ai: Ampere has no FP8
++                scale = amax / 127.0
++                inv = tl.where(scale == 0.0, 0.0, 1.0 / scale)
++                quant = tl.floor(x * inv + 0.5).to(tl.int8)
++                tl.store(
++                    row + part * HEAD_SIZE + group * GROUP + cols,
++                    quant.to(tl.uint8, bitcast=True),
++                )
++                tl.store(scales + part * (HEAD_SIZE // GROUP) + group, scale)
++                continue
+             scale = amax / 448.0
+             tl.static_assert(scale.dtype == tl.float32)
+             scale = ((scale.to(tl.uint32, bitcast=True) + 0x7FFFFF) & 0x7F800000).to(
+@@ -109,5 +121,6 @@ def write_fp8_rows(
+         HEAD_SIZE=_HEAD_SIZE,
+         GROUP=_GROUP,
+         ROW_BYTES=FP8_ROW_BYTES,
++        INT8=INT8,
+         num_warps=1,
+     )
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py
+index 8382332..a17d172 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py
+@@ -22,6 +22,9 @@ import torch
+ from vllm.models.mistral.mistral_large5.nvidia.sparse_mqa_fp8_cache import (
+     FP8_ROW_BYTES,
+ )
++from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # agx-ai
++    CACHE_DTYPE,
++)
+ from vllm.triton_utils import LOG2E, LOGE2, tl, triton
+ from vllm.utils.platform_utils import num_compute_units
+ 
+@@ -828,7 +831,7 @@ def _run_sparse_mqa(
+         if is_fp8:
+             _sparse_mqa_fp8_final_kernel[grid](
+                 q,
+-                kv.view(torch.float8_e4m3fn),
++                kv.view(CACHE_DTYPE),
+                 kv,
+                 indices,
+                 topk_len_arg,
+@@ -895,7 +898,7 @@ def _run_sparse_mqa(
+     if is_fp8:
+         _sparse_mqa_fp8_split_kernel[split_grid](
+             q,
+-            kv.view(torch.float8_e4m3fn),
++            kv.view(CACHE_DTYPE),
+             kv,
+             indices,
+             topk_len_arg,
+@@ -1068,7 +1071,7 @@ def triton_sparse_mqa_fp8_gather_bf16(
+     if num_rows == 0:
+         return out
+     _gather_mqa_fp8_rows_kernel[(num_rows,)](
+-        kv.view(torch.float8_e4m3fn),
++        kv.view(CACHE_DTYPE),
+         kv,
+         kv.stride(0),
+         kv.shape[0],
+diff --git a/vllm/utils/deep_gemm.py b/vllm/utils/deep_gemm.py
+index 2e453f8..e79d810 100644
+--- a/vllm/utils/deep_gemm.py
++++ b/vllm/utils/deep_gemm.py
+@@ -837,6 +837,12 @@ def get_paged_mqa_logits_metadata(
+         return _missing()
+     next_n = context_lens.shape[1] if context_lens.dim() == 2 else 1
+     num_slots = _paged_mqa_logits_schedule_slots(num_sms, next_n)
++    if not current_platform.has_device_capability(90):
++        # agx-ai: DeepGEMM has no kernels for Ampere, and the indexer that replaces
++        # them (agx_indexer.py) needs no schedule.
++        return torch.zeros(
++            num_slots + 1, 2, dtype=torch.int32, device=context_lens.device
++        )
+     kwargs = {} if indices is None else {"indices": indices}
+     return _get_paged_mqa_logits_metadata_impl(
+         context_lens, block_size, num_slots, **kwargs
