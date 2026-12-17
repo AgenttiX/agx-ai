@@ -62,7 +62,9 @@ class Server {
     for (auto* s : scratch_) ::operator delete(s, std::align_val_t(64));
   }
 
-  uint64_t stats[4] = {};  // of the GPU's requests: number, expert calls, tokens x experts, ns
+  uint64_t stats[4] = {}, last_[4] = {};
+  uint64_t stats_every_ = std::getenv("NEMOCHONK_STATS") ? std::strtoull(std::getenv("NEMOCHONK_STATS"), nullptr, 10) : 0;
+  std::chrono::steady_clock::time_point last_time_ = std::chrono::steady_clock::now();  // of the GPU's requests: number, expert calls, tokens x experts, ns
 
   // Start work of the host (one at a time, and only while the GPU sends no requests), and wait for its end.
   void start(const HostWork& work) {
@@ -129,7 +131,19 @@ class Server {
     ++stats[0];
     stats[1] += jobs_.size();
     stats[2] += pairs;
-    stats[3] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+    const auto end = std::chrono::steady_clock::now();
+    stats[3] += std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
+    // NEMOCHONK_STATS=n: the CPU's share of the decode steps every n requests (the time between two requests is the
+    // GPU's work, mostly)
+    if (stats_every_ && stats[0] % stats_every_ == 0) {
+      const double n = static_cast<double>(stats[0] - last_[0]);
+      const double wall = std::chrono::duration<double>(end - last_time_).count();
+      std::fprintf(stderr, "nemo cpu: %.0f us per request (%.1f experts, %.1f pairs), %.0f us between requests\n",
+                   (stats[3] - last_[3]) / n / 1e3, (stats[1] - last_[1]) / n, (stats[2] - last_[2]) / n,
+                   wall / n * 1e6 - (stats[3] - last_[3]) / n / 1e3);
+      std::copy(stats, stats + 4, last_);
+      last_time_ = end;
+    }
   }
 
   void serve_host() {

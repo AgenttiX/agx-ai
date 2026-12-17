@@ -157,8 +157,8 @@ LAYERS: dict[int, OffloadedExperts] = {}
 @functools.cache
 def offload() -> Any:
     """The fast kernels, set up for all blocks at the first call (after all models are built)."""
-    from vllm.models.mistral.mistral_large5.nvidia import agx_offload  # noqa: PLC0415  # pyrefly: ignore[missing-import]
-    path = Path(os.environ.get("NEMOCHONK_RANKINGS") or agx_offload.DIRECTORY / "rankings.json")
+    from vllm.models.mistral.mistral_large5.nvidia import agx_ampere, agx_offload  # noqa: PLC0415  # pyrefly: ignore[missing-import]
+    path = Path(os.environ.get("NEMOCHONK_RANKINGS") or agx_ampere.DIRECTORY / "rankings.json")
     rankings = {int(b): experts for b, experts in json.loads(path.read_text()).items()} if path.exists() else {}
     return agx_offload.Offload(
         {b: [[m.ckpt.tensor(f"{m.prefix}.{e}.{name}") for name, _ in PARTS] for e in range(NUM_EXPERTS)]

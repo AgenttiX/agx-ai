@@ -22,6 +22,12 @@ import numpy as np
 import torch
 from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
 from vllm.model_executor.layers.fused_moe.moe_fused_mul_sum import moe_fused_mul_sum
+from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: ignore[missing-import]
+    check,
+    library,
+    pointer,
+    stream,
+)
 
 logger: logging.Logger = logging.getLogger("vllm.nemochonk")
 
@@ -37,28 +43,6 @@ MAX_PAIRS: int = 12288
 #: Experts per group streamed to the GPU, and per copy
 GROUP: int = 48
 COPY: int = 12
-DIRECTORY: Path = Path(os.environ.get("NEMOCHONK_DIR", "/opt/nemochonk"))
-
-
-def _library() -> ctypes.CDLL:
-    lib = ctypes.CDLL(str(DIRECTORY / "libexperts.so"))
-    lib.nemo_expert_bytes.restype = ctypes.c_size_t
-    lib.nemo_shared_bytes.restype = ctypes.c_size_t
-    lib.nemo_server_start.restype = ctypes.c_void_p
-    return lib
-
-
-def _check(code: int) -> None:
-    if code:
-        raise RuntimeError(f"CUDA error {code} in libexperts.so")
-
-
-def _ptr(x: torch.Tensor | int) -> ctypes.c_void_p:
-    return ctypes.c_void_p(x if isinstance(x, int) else x.data_ptr())
-
-
-def _stream() -> ctypes.c_void_p:
-    return ctypes.c_void_p(torch.cuda.current_stream().cuda_stream)
 
 
 def cpu_list(spec: str) -> list[int]:
@@ -89,7 +73,7 @@ class Pool:
 
     def pointers(self, slot: int) -> list[ctypes.c_void_p]:
         """The addresses of w1, s1, w2 and s2 of a slot."""
-        return [_ptr(t.data_ptr() + slot * t[0].numel() * t.element_size())
+        return [pointer(t.data_ptr() + slot * t[0].numel() * t.element_size())
                 for layer in self.layers for t in (layer.weight, layer.weight_scale)]
 
     def forward(self, x: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
@@ -153,7 +137,7 @@ class Offload:
             rankings: the experts of each block, the most used first
         """
         start = time.monotonic()
-        self.lib: ctypes.CDLL = _library()
+        self.lib: ctypes.CDLL = library()
         self.bytes: int = self.lib.nemo_expert_bytes()
         self.hot: int = int(os.environ.get("NEMOCHONK_HOT", "96"))
         self.cpu_share: bool = os.environ.get("NEMOCHONK_CPU_PREFILL", "1") == "1"
@@ -169,7 +153,7 @@ class Offload:
         for i, (b, e) in enumerate(cold):
             self.address[b, e] = base + i * self.bytes
         self._read([tensors[b][e] for b, e in cold], [int(self.address[b, e]) for b, e in cold])
-        _check(self.lib.nemo_pin(_ptr(base), ctypes.c_size_t(len(self.arena))))
+        check(self.lib.nemo_pin(pointer(base), ctypes.c_size_t(len(self.arena))))
 
         # Two sets of buffers for streaming: one is filled while the other one is used.
         self.raw: list[torch.Tensor] = [torch.empty(COPY * self.bytes, dtype=torch.uint8, device="cuda")
@@ -202,7 +186,7 @@ class Offload:
         self.counter: torch.Tensor = torch.zeros(1, dtype=torch.int64, device="cuda")
         cpus = cpu_list(os.environ.get("NEMOCHONK_CPUS", "1-16"))
         self.server: ctypes.c_void_p = ctypes.c_void_p(self.lib.nemo_server_start(
-            _ptr(self.shared), self.address.ctypes.data_as(ctypes.c_void_p), (ctypes.c_int * len(cpus))(*cpus),
+            pointer(self.shared), self.address.ctypes.data_as(ctypes.c_void_p), (ctypes.c_int * len(cpus))(*cpus),
             len(cpus)))
         self.usage: np.ndarray = np.zeros((BLOCKS, EXPERTS), dtype=np.int64)
         self.usage_path: str = os.environ.get("NEMOCHONK_USAGE", "")
@@ -215,8 +199,8 @@ class Offload:
         self.lib.nemo_load(src.ctypes.data_as(ctypes.c_void_p), dst.ctypes.data_as(ctypes.c_void_p), len(dst), 32)
 
     def _convert(self, raw: torch.Tensor, pool: Pool, slot: int, experts: int) -> None:
-        _check(self.lib.nemo_convert(_ptr(raw), *pool.pointers(slot), _ptr(self.table), _ptr(self.scale_table),
-                                     experts, _stream()))
+        check(self.lib.nemo_convert(pointer(raw), *pool.pointers(slot), pointer(self.table), pointer(self.scale_table),
+                                     experts, stream()))
 
     def forward(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
         """The weighted sum ``[tokens, 768]`` of the experts ids ``[tokens, 10]`` for the BF16 inputs x."""
@@ -229,12 +213,14 @@ class Offload:
         tokens = x.shape[0]
         x, weights, ids = x.contiguous(), weights.contiguous(), ids.contiguous()
         local = torch.empty_like(ids)
-        _check(self.lib.nemo_submit(_ptr(x), _ptr(ids), _ptr(weights), _ptr(self.slots[block]), _ptr(local), tokens,
-                                    block, _ptr(self.shared), _ptr(self.counter), _stream()))
+        check(self.lib.nemo_submit(pointer(x), pointer(ids), pointer(weights), pointer(self.slots[block]),
+                                   pointer(local), tokens, block, pointer(self.shared), pointer(self.counter),
+                                   stream()))
         out = torch.zeros_like(x)
         if block in self.pools:
             moe_fused_mul_sum(self.pools[block].forward(x, local), weights, outputs=out, topk_ids=local)
-        _check(self.lib.nemo_wait_add(_ptr(out), tokens, block, _ptr(self.shared), _ptr(self.counter), _stream()))
+        check(self.lib.nemo_wait_add(pointer(out), tokens, block, pointer(self.shared), pointer(self.counter),
+                                     stream()))
         return out
 
     def chunk(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
@@ -293,8 +279,8 @@ class Offload:
             buffer = i % 2
             with torch.cuda.stream(self.copy_stream):
                 self.copy_stream.wait_event(self.converted[buffer])
-                _check(self.lib.nemo_copy(_ptr(self.raw[buffer]), part.ctypes.data_as(ctypes.c_void_p), len(part),
-                                          _stream()))
+                check(self.lib.nemo_copy(pointer(self.raw[buffer]), part.ctypes.data_as(ctypes.c_void_p), len(part),
+                                          stream()))
                 self.copied[buffer].record(self.copy_stream)
             current = torch.cuda.current_stream()
             current.wait_event(self.copied[buffer])
@@ -324,7 +310,7 @@ class Offload:
             x.float().cpu().numpy(),
         )
         result = torch.empty((x.shape[0], LATENT), dtype=torch.float32, pin_memory=True)
-        self.lib.nemo_server_run(self.server, *(a.ctypes.data_as(ctypes.c_void_p) for a in self._host), _ptr(result),
+        self.lib.nemo_server_run(self.server, *(a.ctypes.data_as(ctypes.c_void_p) for a in self._host), pointer(result),
                                  len(experts), x.shape[0])
         return result
 

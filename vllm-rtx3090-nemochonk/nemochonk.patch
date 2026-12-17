@@ -192,7 +192,7 @@ index e545bc6..3d95b84 100644
      @classmethod
      def is_sparse(cls) -> bool:
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
-index 9401c60..6b80b00 100644
+index 9401c60..198693b 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
 @@ -11,6 +11,7 @@ import math
@@ -211,24 +211,42 @@ index 9401c60..6b80b00 100644
  ) -> None:
      token = tl.program_id(0).to(tl.int64)
      slot = tl.load(slot_mapping_ptr + token).to(tl.int64)
-@@ -52,6 +54,16 @@ def _write_fp8_rows_kernel(
+@@ -52,17 +54,23 @@ def _write_fp8_rows_kernel(
          for group in tl.static_range(HEAD_SIZE // GROUP):
              x = tl.load(src + group * GROUP + cols).to(tl.float32)
              amax = tl.maximum(tl.max(tl.abs(x), axis=0), amax_floor.to(tl.float32))
+-            scale = amax / 448.0
+-            tl.static_assert(scale.dtype == tl.float32)
+-            scale = ((scale.to(tl.uint32, bitcast=True) + 0x7FFFFF) & 0x7F800000).to(
+-                tl.float32, bitcast=True
+-            )
+-            quant_scale = tl.where(scale == 0.0, 0.0, 1.0 / scale)
+-            quant = tl.clamp(x * quant_scale, -448.0, 448.0).to(tl.float8e4nv)
+-            tl.store(
+-                row + part * HEAD_SIZE + group * GROUP + cols,
+-                quant.to(tl.uint8, bitcast=True),
+-            )
 +            if INT8:  # agx-ai: Ampere has no FP8
 +                scale = amax / 127.0
 +                inv = tl.where(scale == 0.0, 0.0, 1.0 / scale)
-+                quant = tl.floor(x * inv + 0.5).to(tl.int8)
-+                tl.store(
-+                    row + part * HEAD_SIZE + group * GROUP + cols,
-+                    quant.to(tl.uint8, bitcast=True),
++                quant = tl.floor(x * inv + 0.5).to(tl.int8).to(tl.uint8, bitcast=True)
++            else:
++                scale = amax / 448.0
++                tl.static_assert(scale.dtype == tl.float32)
++                scale = (
++                    (scale.to(tl.uint32, bitcast=True) + 0x7FFFFF) & 0x7F800000
++                ).to(tl.float32, bitcast=True)
++                quant_scale = tl.where(scale == 0.0, 0.0, 1.0 / scale)
++                quant = (
++                    tl.clamp(x * quant_scale, -448.0, 448.0)
++                    .to(tl.float8e4nv)
++                    .to(tl.uint8, bitcast=True)
 +                )
-+                tl.store(scales + part * (HEAD_SIZE // GROUP) + group, scale)
-+                continue
-             scale = amax / 448.0
-             tl.static_assert(scale.dtype == tl.float32)
-             scale = ((scale.to(tl.uint32, bitcast=True) + 0x7FFFFF) & 0x7F800000).to(
-@@ -109,5 +121,6 @@ def write_fp8_rows(
++            tl.store(row + part * HEAD_SIZE + group * GROUP + cols, quant)
+             tl.store(scales + part * (HEAD_SIZE // GROUP) + group, scale)
+ 
+ 
+@@ -109,5 +117,6 @@ def write_fp8_rows(
          HEAD_SIZE=_HEAD_SIZE,
          GROUP=_GROUP,
          ROW_BYTES=FP8_ROW_BYTES,
