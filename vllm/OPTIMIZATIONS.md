@@ -877,6 +877,15 @@ What has given the largest gains, roughly in order:
   and the FP8 index (`--attention-config '{"indexer_kv_dtype":"fp8"}'`), 0.6 GiB free next to the desktop. The experts of
   only 4 layers on the Radeon VII (2 GiB) make room for the BF16 index and 2.2 GiB of headroom, for ~5 % of the
   prompt speed at 120k tokens.
+- **Several requests with the context in RAM and drafts** (2026-12-17, `vllm-rtx3090-hyperqwen-qwen4`): HyperQwen's
+  `HOST_KV` serves several requests (`SEQS=4`), although it is documented for one: 4 agents got 508 instead of 250 t/s in total,
+  and a single one is as fast as before. Limit the tokens of a decode step rather than the drafts, so that fewer requests
+  draft more and every step has a CUDA graph (`step_budget.py`: 16 tokens; HyperQwen's acceptance-based count below that).
+- **A long prompt starves the other requests**, which get one step per chunk (8-16 t/s with chunks of 2048 tokens):
+  `--prefill-schedule-interval 8` (with HyperQwen also `HQ_PREFILL_DEFER_CHUNKS=1`, else only short prompts wait) gave them
+  77-91 t/s for 8 % more time for the prompt, and costs nothing without other requests.
+- **Padding rows of CUDA graphs can hold NaN:** what is computed from them must not affect the other rows, e.g. an
+  invalid expert number for which a worker drops the whole request.
 - **A vision tower on another device should not run in the engine's step** (2026-12-16, `vision_prefetch.py`): vLLM
   blocks every request during the encoding, also if another device does it. Encode in the API server and give the
   engine `image_embeds` / `video_embeds`: a text request during the encoding got its first token after 0.05 instead of

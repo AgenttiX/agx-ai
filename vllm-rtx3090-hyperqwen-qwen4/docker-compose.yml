@@ -1,6 +1,6 @@
-# HyperQwen (https://github.com/syv-ai/HyperQwen, its Qwen4 track): Qwen4-35B-A3B on the RTX 3090 of agx-z2e for one
-# user or agent, with 1048576 tokens of context (the model's maximum, the attention K/V in RAM), and images and videos
-# with the vision tower on the RTX 3090 (its weights in RAM). The Radeon VII computes the routed experts of 4 layers, next to
+# HyperQwen (https://github.com/syv-ai/HyperQwen, its Qwen4 track): Qwen4-35B-A3B on the RTX 3090 of agx-z2e for up
+# to 4 requests at once, with 1048576 tokens of context (the model's maximum, the attention K/V in RAM), and images and videos
+# with the vision tower on the RTX 3090 (its weights in RAM). The Radeon VII computes the routed experts of 5 layers, next to
 # ../vllm-radeon-vii-embedding (an embedding model and a reranker, which `uv run agx-ai start` starts too). The default
 # of agx-z2e. See README.md for the settings and the measurements behind them. The same port and model name as
 # ../vllm-rtx3090-qwen4 (9931, Qwen/Qwen4-35B-A3B): only one of them runs at a time.
@@ -86,9 +86,17 @@ services:
       - ../llama-cpp/llama-cpp.env
     environment:
       # HyperQwen's launcher (qwen4/serve.sh) is configured with these; see README.md for the measurements.
-      # One request at a time with the MTP head: with HOST_KV up to 6 drafted tokens per step on sm_86, by how the
-      # request's drafts fare. HOST_KV also turns off HyperQwen's drafting from the request's own text (KCOPY, LOOKUP),
-      # which makes edits much faster in its other modes.
+      # Up to 4 requests at once, which share the 1.1M tokens of the KV cache; more wait in the queue. The MTP head drafts up
+      # to 6 tokens per request and step with HOST_KV on sm_86, by how the requests' drafts fare, and
+      # AGX_SPEC_STEP_TOKENS (step_budget.py) limits a step to 16 tokens in all: up to 6 drafts each for 1-2 requests, 4
+      # for 3 and 3 for 4. 8 tokens (6 / 3 / 1 / 1) and 28 (6 each) were no faster. HOST_KV also turns off HyperQwen's
+      # drafting from the request's own text (KCOPY, LOOKUP), which makes edits much faster in its other modes.
+      SEQS: "4"
+      AGX_SPEC_STEP_TOKENS: "16"
+      # While other requests generate, a prompt is read only in every 8th step (--prefill-schedule-interval below), also a
+      # long one (this switch): the others go on at 77-91 instead of 8-16 t/s, and the prompt takes ~8 % longer. A
+      # prompt without other requests is read in every step.
+      HQ_PREFILL_DEFER_CHUNKS: "1"
       MODE: mtp
       # The checkpoint with int4 routed experts (the int4-experts service above): 18.6 GiB of VRAM instead of 20.0;
       # with the vision tower's weights (add-vision).
@@ -108,14 +116,14 @@ services:
       # vLLM's Qwen3-VL video loader decodes only the sampled frames.
       VLLM_VIDEO_LOADER_BACKEND: qwen3_vl
       # The layers whose routed experts the Radeon VII computes (the rvii-experts service below, the same
-      # layers there). 4 layers free 1.7 GiB of the RTX 3090 for ~5 % of the prompt speed: the peak with a 1031719-token
-      # prompt with 64 images and a video is 20134 MiB. 8 layers fit too (Radeon VII 15374 MiB with the embedding model
-      # and the reranker), but prompts are ~7 % slower than with 4.
-      QWEN4_RVII_LAYERS: "0-3"
-      # More arguments for vllm serve, after all the others. CUDA graphs only for steps of up to 8 tokens, which take
-      # rvii.py's fused decode routing; larger ones gave wrong answers with experts on the Radeon VII, and the image refuses
-      # them (README.md). A step has at most 7 tokens here (6 drafts).
-      SERVE_EXTRA: '--compilation-config {"cudagraph_capture_sizes":[1,2,4,8]}'
+      # layers there): ~0.4 GiB of the RTX 3090 for ~1 % of the prompt speed each. 8 layers fit too (Radeon VII 15374 MiB
+      # with the embedding model and the reranker).
+      QWEN4_RVII_LAYERS: "0-4"
+      # More arguments for vllm serve, after all the others. CUDA graphs for steps of up to 256 tokens (with experts on the
+      # Radeon VII in slices of 8 tokens, rvii.py): without them, a short prompt starts after 0.12 instead of 0.07 s. The
+      # launcher's list has 5 sizes more, for 0.2 GiB of VRAM.
+      SERVE_EXTRA: >-
+        --compilation-config {"cudagraph_capture_sizes":[1,2,4,8,16,32,64,128,256]} --prefill-schedule-interval 8
 
       # The attention K/V of the context in 12 GiB of pinned RAM (vLLM's HiSparse tier): 1143744 tokens. The RTX 3090
       # keeps the index of the sparse attention, the pages being written and the rows read last. The launcher stops at
@@ -129,7 +137,7 @@ services:
       # The card's part of the KV cache, 1098245 tokens: it holds the sparse attention's index in BF16. With the index in
       # FP8 (--attention-config '{"indexer_kv_dtype":"fp8"}') 1.0 GB is enough, also without experts on the Radeon VII, but
       # with only 0.6 GiB of the card left next to the desktop (README.md).
-      KVM: "1500000000"
+      KVM: "1700000000"
       # The n-gram table (32 GiB) in RAM, not read from the disk, even if the RAM is still full of another server's
       # pinned memory at the start (the launcher would decide by the free RAM).
       LOW_RAM: "0"
@@ -220,7 +228,7 @@ services:
         if [ -z "$$QWEN4_RVII_LAYERS" ]; then echo "no QWEN4_RVII_LAYERS: idle"; exec sleep infinity; fi;
         Q4R_LAYERS="$$QWEN4_RVII_LAYERS" exec /opt/q4rvii/entrypoint.sh
     environment:
-      QWEN4_RVII_LAYERS: "0-3"
+      QWEN4_RVII_LAYERS: "0-4"
     volumes:
       - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub:ro
       - /home/mika/.cache/vllm-models:/root/.cache/vllm-models

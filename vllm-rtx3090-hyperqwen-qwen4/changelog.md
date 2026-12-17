@@ -3,6 +3,19 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md).
 
+## 2026-12-17: up to 4 requests at once
+
+- `SEQS=4` instead of 1: 1 / 2 / 3 / 4 concurrent agents get 245 / 344 / 417 / 508 t/s in total (before: 2 agents 250 t/s, one after the
+  other). A single user's speeds are the same within the noise: chat 267 / 267 t/s, edits 540 / 555 t/s, prompts 6460 / 6620 t/s at 6.4k
+  (with a fifth layer on the Radeon VII).
+- The draft tokens depend on the number of requests (`AGX_SPEC_STEP_TOKENS=16`, [`step_budget.py`](../agx_ai/vllm/hyperqwen/step_budget.py)).
+- CUDA graphs of up to 256 instead of 8 tokens with experts on the Radeon VII: a short prompt starts after 0.07 instead of 0.12 s.
+- A prompt is read in every 8th step while other requests generate, so that they go on at 77-91 instead of 8-16 t/s.
+- Layers 0-4 instead of 0-3 on the Radeon VII and `KVM` 1.7 instead of 1.5 GB. Peak 20536 MiB (before: 20134).
+- `512k` and `rvii-1m` still have one request at a time. `512k` ran out of memory at the start next to a desktop that took 3.1 GiB,
+  also with its files and image from before this change.
+- Details: [`README.md`](README.md#several-requests-at-once-2026-12-17).
+
 ## 2026-12-16: vision on the RTX 3090 and 1M tokens of context by default
 
 - The vision tower runs on the RTX 3090 with its weights in RAM by default (`QWEN4_VISION_DEVICE=stream`, the measurements are

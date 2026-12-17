@@ -20,6 +20,8 @@ COPY vllm-rtx3090-qwen4/qwen4.patch vllm-rtx3090-hyperqwen-qwen4/hyperqwen-rvii.
 COPY agx_ai/vllm/hyperqwen/cpu_vision.py agx_ai/vllm/hyperqwen/streamed_vision.py \
     /app/venv/lib/python3.12/site-packages/vllm/models/qwen4_exp/nvidia/
 COPY agx_ai/vllm/hyperqwen/vision_prefetch.py /app/venv/lib/python3.12/site-packages/vllm/multimodal/
+# Fewer draft tokens per request with more requests at once (AGX_SPEC_STEP_TOKENS)
+COPY agx_ai/vllm/hyperqwen/step_budget.py /app/venv/lib/python3.12/site-packages/vllm/v1/core/sched/
 # Only the new file rvii.py of qwen4.patch (the rest of it is for vLLM's nightly), then the hook.
 RUN cd /app/venv/lib/python3.12/site-packages \
     && awk '/^diff /{f = ($0 ~ /nvidia\/rvii\.py/)} f' /tmp/qwen4.patch > /tmp/rvii.patch \
@@ -27,4 +29,5 @@ RUN cd /app/venv/lib/python3.12/site-packages \
     && patch -p1 --fuzz 0 < /tmp/hyperqwen-rvii.patch \
     && rm /tmp/*.patch \
     && /app/venv/bin/python -m compileall -q vllm/models/qwen4_exp/nvidia vllm/v1/worker/gpu/mm/encoder_runner.py \
-        vllm/v1/engine/async_llm.py vllm/multimodal/vision_prefetch.py
+        vllm/v1/engine/async_llm.py vllm/multimodal/vision_prefetch.py vllm/v1/core/sched/scheduler.py \
+        vllm/v1/core/sched/step_budget.py vllm/config/vllm.py

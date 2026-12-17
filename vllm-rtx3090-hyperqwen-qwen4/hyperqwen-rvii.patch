@@ -118,10 +118,89 @@ diff -ruN a/vllm/v1/engine/async_llm.py b/vllm/v1/engine/async_llm.py
                  request = self.input_processor.process_inputs(
                      request_id,
                      prompt,
+diff -ruN a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -62,6 +62,7 @@
+     SchedulingPolicy,
+     create_request_queue,
+ )
++from vllm.v1.core.sched.step_budget import step_limit, step_tokens
+ from vllm.v1.core.sched.utils import check_stop, remove_all
+ from vllm.v1.core.single_type_kv_cache_manager import MambaManager
+ from vllm.v1.engine import (
+@@ -387,6 +388,7 @@
+         from vllm.v1.core.sched.hq_spec_adapt import controller as hq_spec_adapt
+ 
+         self._hq_spec_adapt = hq_spec_adapt(vllm_config)
++        self._agx_step_tokens = step_tokens()
+         if self._hq_spec_adapt is not None:
+             self.dynamic_sd_lookup = [0] + [self._hq_spec_adapt.most] * (
+                 self.scheduler_config.max_num_seqs
+@@ -1837,8 +1839,17 @@
+             ]
+             if self._hq_spec_adapt is not None:
+                 # HyperQwen (spec-adapt-k)
++                # agx-ai: fewer drafts with more requests, so that the step stays within
++                # the CUDA graphs (step_budget.py).
+                 num_spec_tokens_to_schedule = self._hq_spec_adapt.choose(
+-                    num_spec_tokens_to_schedule, num_scheduled_tokens, self.requests
++                    step_limit(
++                        num_scheduled_tokens,
++                        self.requests,
++                        num_spec_tokens_to_schedule,
++                        self._agx_step_tokens,
++                    ),
++                    num_scheduled_tokens,
++                    self.requests,
+                 )
+ 
+         scheduler_output = SchedulerOutput(
+diff -ruN a/vllm/config/vllm.py b/vllm/config/vllm.py
+--- a/vllm/config/vllm.py
++++ b/vllm/config/vllm.py
+@@ -800,7 +800,17 @@
+ 
+             hq_counts = adapt_range(self)
+             if hq_counts is not None:
+-                return {k + num_new_sampled_tokens: max_num_seqs for k in hq_counts}
++                # agx-ai: the batches that the scheduler's step budget allows
++                from vllm.v1.core.sched.step_budget import (
++                    graph_query_lens,
++                    step_tokens,
++                )
++
++                return graph_query_lens(
++                    [k + num_new_sampled_tokens for k in hq_counts],
++                    max_num_seqs,
++                    step_tokens(),
++                )
+         if (
+             speculative_config is None
+             or not speculative_config.uses_dynamic_speculative_decoding()
 diff -ruN a/vllm/models/qwen4_exp/nvidia/rvii.py b/vllm/models/qwen4_exp/nvidia/rvii.py
 --- a/vllm/models/qwen4_exp/nvidia/rvii.py
 +++ b/vllm/models/qwen4_exp/nvidia/rvii.py
-@@ -390,10 +390,15 @@
+@@ -79,6 +79,8 @@
+ # Decode requests (up to MAXT tokens, no microbatch) in two launches: _route_commit (the router, its top-k and the
+ # request) and _wait_copy (the response). QWEN4_RVII_FUSED=0: vLLM's router and the separate copies and kernels.
+ FUSED: bool = os.environ.get("QWEN4_RVII_FUSED", "1") != "0"
++# The most tokens of a CUDA graph, whose requests are sent in slices of MAXT tokens (~0.2 ms each)
++GRAPH_MAXT = 256
+ # _route_commit's split-K of the router GEMV (E / RC_BLOCK_E x RC_SPLIT programs)
+ RC_SPLIT, RC_BLOCK_E, RC_BLOCK_K = 8, 32, 256
+ _LAYER_RE = re.compile(r"(?<![a-z_])model\.layers\.(\d+)\.mlp$")
+@@ -182,6 +184,9 @@
+                               cache_modifier=".cg")
+         if ROUND_LOGITS:
+             logits = logits.to(gw_ptr.dtype.element_ty).to(tl.float32)
++        # agx-ai (the HyperQwen image): a padding row of a CUDA graph may hold anything. NaN logits gave the invalid
++        # expert E, for which the worker answers the whole request with zeros.
++        logits = tl.where(tl.abs(logits) < 1e30, logits, 0.0)
+         mx = tl.max(logits, axis=1)
+         p = tl.exp(logits - mx[:, None])
+         p = p / tl.sum(p, axis=1)[:, None]
+@@ -390,10 +395,15 @@
  
  _client: Client | None = None
  _blocks: dict[str, torch.nn.Module] = {}
@@ -137,22 +216,34 @@ diff -ruN a/vllm/models/qwen4_exp/nvidia/rvii.py b/vllm/models/qwen4_exp/nvidia/
      keep = set()
      for block in _blocks.values():
          for name in ("gate", "shared_expert", "shared_expert_gate"):
-@@ -445,6 +450,14 @@
+@@ -444,10 +454,22 @@
+         if ubatch is not None:
              dbo_yield()
          return torch.zeros_like(x)
-     fused = _fused_route(block, runner, x) if ubatch is None and T <= MAXT else None
-+    if fused is None and torch.cuda.is_current_stream_capturing():
-+        # agx-ai (the HyperQwen image): the separate route-and-commit path gave wrong outputs when captured in a CUDA
-+        # graph (steps of more than MAXT tokens, e.g. HyperQwen's prefill graphs of up to 256 tokens or 9-token verify
-+        # steps), while it is right eagerly; only the fused decode path is safe in graphs. Refuse instead.
+-    fused = _fused_route(block, runner, x) if ubatch is None and T <= MAXT else None
+-    if fused is not None:
+-        _client.route_commit(block.rvii_layer, x, *fused)
+-        y = _client.wait_decode(T, torch.empty_like(x))
++    # agx-ai (the HyperQwen image): the separate route-and-commit path gave wrong outputs when captured in a CUDA graph,
++    # while it is right eagerly. So larger graphs (up to GRAPH_MAXT tokens: short prompts and the decode steps of several
++    # requests) take the fused decode path too, in slices of MAXT tokens, one after the other.
++    capturing = torch.cuda.is_current_stream_capturing()
++    fused = _fused_route(block, runner, x) if ubatch is None and T <= GRAPH_MAXT else None
++    if capturing and fused is None:
 +        raise RuntimeError(
 +            f"qwen4_rvii: a CUDA graph of {T} tokens: the Radeon VII's experts are only safe in graphs of up to "
-+            f"{MAXT} tokens with the fused decode routing (cudagraph_capture_sizes <= {MAXT}, K <= {MAXT - 1})"
++            f"{GRAPH_MAXT} tokens with the fused decode routing (cudagraph_capture_sizes, AGX_SPEC_STEP_TOKENS)"
 +        )
-     if fused is not None:
-         _client.route_commit(block.rvii_layer, x, *fused)
-         y = _client.wait_decode(T, torch.empty_like(x))
-@@ -521,3 +534,28 @@
++    if fused is not None and (capturing or T <= MAXT):
++        y = torch.empty_like(x)
++        for t in range(0, T, MAXT):
++            part = x[t : t + MAXT]
++            _client.route_commit(block.rvii_layer, part, *fused)
++            _client.wait_decode(part.shape[0], y[t : t + MAXT])
+     else:
+         logits, _ = runner.gate(x)
+         w, ids = runner.router.select_experts(hidden_states=x, router_logits=logits)
+@@ -521,3 +543,28 @@
  
  
  direct_register_custom_op(op_name="qwen4_rvii_moe", op_func=_moe, fake_impl=_moe_fake)

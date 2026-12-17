@@ -107,7 +107,7 @@ SETUPS: dict[str, Setup] = {
     **{d: Setup(conflicts=tuple(o for o in _T480_GPU_DIRS if o != d)) for d in _T480_GPU_DIRS},
     "vllm-rtx3090-qwen4": Setup(conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-qwen4")),
     # ~43 GiB of pinned RAM, so the expert workers of the others on the Radeon VII are stopped too. The
-    # Radeon VII has room for the embedding model and the reranker next to the experts of 4 layers.
+    # Radeon VII has room for the embedding model and the reranker next to the experts of 5 layers.
     "vllm-rtx3090-hyperqwen-qwen4": Setup(
         conflicts=tuple(d for d in _Z2E_GPU_DIRS
                         if d not in ("vllm-rtx3090-hyperqwen-qwen4", "vllm-radeon-vii-embedding")),

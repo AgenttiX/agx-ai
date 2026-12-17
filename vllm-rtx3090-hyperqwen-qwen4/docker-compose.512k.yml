@@ -11,6 +11,9 @@ services:
       # 1.0 GB instead of the launcher's 1.2 GB: no measurable difference in speed
       KVM: "1000000000"
       QWEN4_RVII_LAYERS: ""
+      # One request at a time, as the experts of all layers leave little room on the RTX 3090: out of memory at the start next
+      # to a desktop that took 3.1 GiB (2026-12-17), also with one request.
+      SEQS: "1"
       # The launcher's CUDA graphs, of up to 256 tokens
       SERVE_EXTRA: ""
 

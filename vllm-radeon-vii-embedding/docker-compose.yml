@@ -1,6 +1,6 @@
 # An embedding model and a reranker on the Radeon VII of agx-z2e with vLLM, by default Qwen3-VL-Embedding-2B (port 9934) and
 # Qwen3-VL-Reranker-2B (port 9935), next to Qwen4-35B-A3B of ../vllm-rtx3090-hyperqwen-qwen4, which uses
-# 2.0 GiB of the Radeon VII for the experts of 4 layers. `uv run agx-ai start` starts both. Not next to ../vllm-radeon-vii,
+# 2.4 GiB of the Radeon VII for the experts of 5 layers. `uv run agx-ai start` starts both. Not next to ../vllm-radeon-vii,
 # ../llama-cpp-radeon-vii or the other 1M configurations of Qwen4, which take the whole GPU. See README.md.
 #   docker compose up -d        # both
 #   EMBEDDING_CONFIG=config-embeddinggemma2.yaml docker compose up -d vllm   # another embedding model alone
