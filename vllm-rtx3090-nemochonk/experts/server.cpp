@@ -29,7 +29,7 @@ struct Job {
   const uint8_t* expert;
   const int* tokens;
   const float* weights;
-  int n;
+  int n, part;  // the half of the neurons: one expert is two jobs, for an even load on the threads
 };
 
 // Work from the host instead of the GPU (a prompt chunk): the pairs of expert j are offsets[j]..offsets[j + 1].
@@ -113,7 +113,8 @@ class Server {
     for (int e = 0; e < EXPERTS; ++e) {
       if (!count[e]) continue;
       at[e] = pairs;
-      jobs_.push_back(Job{experts_[block * EXPERTS + e], pair_tokens_ + pairs, pair_weights_ + pairs, count[e]});
+      for (int part = 0; part < 2; ++part)
+        jobs_.push_back(Job{experts_[block * EXPERTS + e], pair_tokens_ + pairs, pair_weights_ + pairs, count[e], part});
       pairs += count[e];
     }
     for (int i = 0; i < tokens * TOP_K; ++i) {
@@ -129,7 +130,7 @@ class Server {
     compute(x_, tokens, out.y);
     __atomic_store_n(&out.number, number, __ATOMIC_RELEASE);
     ++stats[0];
-    stats[1] += jobs_.size();
+    stats[1] += jobs_.size() / 2;
     stats[2] += pairs;
     const auto end = std::chrono::steady_clock::now();
     stats[3] += std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
@@ -150,7 +151,8 @@ class Server {
     jobs_.clear();
     for (int j = 0; j < work_.n_experts; ++j) {
       const int from = work_.offsets[j];
-      jobs_.push_back(Job{work_.experts[j], work_.pairs + from, work_.weights + from, work_.offsets[j + 1] - from});
+      for (int part = 0; part < 2; ++part)
+        jobs_.push_back(Job{work_.experts[j], work_.pairs + from, work_.weights + from, work_.offsets[j + 1] - from, part});
     }
     compute(work_.x, work_.tokens, work_.y);
     work_done_.store(true, std::memory_order_release);
@@ -199,7 +201,7 @@ class Server {
       }
       const Job& j = jobs_[i];
       expert_forward(Expert{j.expert}, j.tokens, j.weights, j.n, qx_.data(), xs_.data(), outputs_[id].data(),
-                     *scratch_[id]);
+                     *scratch_[id], j.part * (I / 2), (j.part + 1) * (I / 2));
     }
   }
 

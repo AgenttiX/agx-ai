@@ -189,6 +189,8 @@ class Offload:
             pointer(self.shared), self.address.ctypes.data_as(ctypes.c_void_p), (ctypes.c_int * len(cpus))(*cpus),
             len(cpus)))
         self.usage: np.ndarray = np.zeros((BLOCKS, EXPERTS), dtype=np.int64)
+        #: The (token, expert) pairs of the decode steps, counted by the GPU
+        self.decode_usage: torch.Tensor = torch.zeros((BLOCKS, EXPERTS), dtype=torch.int32, device="cuda")
         self.usage_path: str = os.environ.get("NEMOCHONK_USAGE", "")
         logger.warning("Experts: %d per block on the GPU, %d (%.1f GiB) in RAM, %d CPU threads, loaded in %.0f s",
                        self.hot, len(cold), len(self.arena) / 2**30, len(cpus), time.monotonic() - start)
@@ -215,7 +217,7 @@ class Offload:
         local = torch.empty_like(ids)
         check(self.lib.nemo_submit(pointer(x), pointer(ids), pointer(weights), pointer(self.slots[block]),
                                    pointer(local), tokens, block, pointer(self.shared), pointer(self.counter),
-                                   stream()))
+                                   pointer(self.decode_usage), stream()))
         out = torch.zeros_like(x)
         if block in self.pools:
             moe_fused_mul_sum(self.pools[block].forward(x, local), weights, outputs=out, topk_ids=local)
@@ -315,8 +317,9 @@ class Offload:
         return result
 
     def _count(self, block: int, counts: np.ndarray) -> None:
+        """Count the experts of a prompt chunk, and write them and those of the decode steps (NEMOCHONK_USAGE)."""
         self.usage[block] += counts
         if block == 0:
             tmp = self.usage_path + ".tmp.npz"
-            np.savez(tmp, tokens=self.usage)
+            np.savez(tmp, prefill=self.usage, decode=self.decode_usage.cpu().numpy())
             Path(tmp).replace(self.usage_path)

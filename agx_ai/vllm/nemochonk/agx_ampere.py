@@ -44,3 +44,33 @@ def pointer(x: torch.Tensor | int) -> ctypes.c_void_p:
 def stream() -> ctypes.c_void_p:
     """The current CUDA stream for the library."""
     return ctypes.c_void_p(torch.cuda.current_stream().cuda_stream)
+
+
+class HostEmbedding(torch.nn.Module):
+    """A token embedding in pinned RAM, read by the GPU over PCIe (NEMOCHONK_EMBED_RAM=1): 1.5 GiB less VRAM."""
+
+    def __init__(self, weight: torch.Tensor) -> None:
+        super().__init__()
+        self.rows: int = weight.shape[0]
+        self.table: torch.Tensor = weight.detach().to("cpu").pin_memory()
+
+    def forward(self, ids: torch.Tensor) -> torch.Tensor:
+        """The rows of the ids (0 for those out of range)."""
+        flat = ids.reshape(-1).long()
+        out = torch.empty((flat.shape[0], self.table.shape[1]), dtype=self.table.dtype, device=ids.device)
+        check(library().nemo_gather(pointer(self.table), pointer(flat), pointer(out), flat.shape[0],
+                                    self.table.shape[1] * self.table.element_size(), ctypes.c_longlong(self.rows),
+                                    stream()))
+        return out.view(*ids.shape, -1)
+
+
+def embedding_to_ram(module: torch.nn.Module) -> None:
+    """Move a VocabParallelEmbedding's weight to pinned RAM (once), and read its rows from there."""
+    if os.environ.get("NEMOCHONK_EMBED_RAM", "1") != "1" or getattr(module, "agx_host", None) is not None:
+        return
+    host = HostEmbedding(module.weight)
+    module.agx_host = host
+    module.forward = host.forward
+    del module.weight
+    module.register_buffer("weight", torch.empty(0, dtype=host.table.dtype, device="cuda"), persistent=False)
+    torch.cuda.empty_cache()

@@ -13,7 +13,7 @@ namespace {
 // (slot numbers, -1 for the others).
 __global__ void submit_kernel(const uint4* __restrict__ x, const int* __restrict__ ids, const float* __restrict__ w,
                               const int* __restrict__ slots, int* __restrict__ local_ids, int tokens, int block,
-                              Shared* shared, unsigned long long* counter) {
+                              Shared* shared, unsigned long long* counter, int* __restrict__ usage) {
   Request* r = &shared->requests[block];
   for (int i = threadIdx.x; i < STEP_TOKENS * TOP_K; i += blockDim.x) {
     int send = -1;
@@ -21,6 +21,7 @@ __global__ void submit_kernel(const uint4* __restrict__ x, const int* __restrict
       const int e = ids[i];
       const int slot = e >= 0 ? slots[e] : -1;
       local_ids[i] = slot;
+      if (usage && e >= 0) atomicAdd(&usage[block * EXPERTS + e], 1);
       if (e >= 0 && slot < 0) send = e;
     }
     r->ids[i] = send;
@@ -112,9 +113,30 @@ __global__ void convert_scales_kernel(const unsigned char* __restrict__ raw, uns
                                                 : src[static_cast<size_t>(n) * (LATENT / 32) + k];
 }
 
+// out[i] = table[ids[i]] for rows of 3072 BF16 values in pinned RAM (read over PCIe, 6 KiB per row)
+__global__ void gather_kernel(const uint4* __restrict__ table, const long long* __restrict__ ids, uint4* __restrict__ out,
+                              int row_vectors, long long rows) {
+  const long long id = ids[blockIdx.x];
+  if (id < 0 || id >= rows) {
+    for (int i = threadIdx.x; i < row_vectors; i += blockDim.x) out[blockIdx.x * row_vectors + i] = make_uint4(0, 0, 0, 0);
+    return;
+  }
+  for (int i = threadIdx.x; i < row_vectors; i += blockDim.x)
+    out[static_cast<size_t>(blockIdx.x) * row_vectors + i] = table[id * row_vectors + i];
+}
+
 }  // namespace
 
 extern "C" {
+
+// Embedding rows from pinned RAM: ids int64 [n], rows of row_bytes (a multiple of 16).
+int nemo_gather(const void* table, const void* ids, void* out, int n, int row_bytes, long long rows, void* stream) {
+  if (n > 0)
+    gather_kernel<<<n, 128, 0, static_cast<cudaStream_t>(stream)>>>(
+        static_cast<const uint4*>(table), static_cast<const long long*>(ids), static_cast<uint4*>(out), row_bytes / 16,
+        rows);
+  return cudaGetLastError();
+}
 
 // Copy n experts from pinned RAM to consecutive places of a buffer on the GPU.
 int nemo_copy(void* dst, const void* const* src, int n, void* stream) {
@@ -141,10 +163,10 @@ int nemo_pin(void* p, size_t bytes) { return cudaHostRegister(p, bytes, cudaHost
 
 // All pointers are device pointers, except shared (pinned host memory). Returns the CUDA error code.
 int nemo_submit(const void* x, const int* ids, const float* weights, const int* slots, int* local_ids, int tokens,
-                int block, void* shared, void* counter, void* stream) {
+                int block, void* shared, void* counter, int* usage, void* stream) {
   submit_kernel<<<1, 256, 0, static_cast<cudaStream_t>(stream)>>>(
       static_cast<const uint4*>(x), ids, weights, slots, local_ids, tokens, block, static_cast<Shared*>(shared),
-      static_cast<unsigned long long*>(counter));
+      static_cast<unsigned long long*>(counter), usage);
   return cudaGetLastError();
 }
 

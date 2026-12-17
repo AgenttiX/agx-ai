@@ -150,6 +150,8 @@ def usage_log() -> Usage | None:
     return Usage(path) if REFERENCE and path else None
 
 
+#: The model's token embedding (VocabParallelEmbedding), set by the patched model, moved to RAM at the first step
+EMBEDDING: Any = None
 #: The experts' modules by block number
 LAYERS: dict[int, OffloadedExperts] = {}
 
@@ -160,6 +162,8 @@ def offload() -> Any:
     from vllm.models.mistral.mistral_large5.nvidia import agx_ampere, agx_offload  # noqa: PLC0415  # pyrefly: ignore[missing-import]
     path = Path(os.environ.get("NEMOCHONK_RANKINGS") or agx_ampere.DIRECTORY / "rankings.json")
     rankings = {int(b): experts for b, experts in json.loads(path.read_text()).items()} if path.exists() else {}
+    if EMBEDDING is not None:
+        agx_ampere.embedding_to_ram(EMBEDDING)
     return agx_offload.Offload(
         {b: [[m.ckpt.tensor(f"{m.prefix}.{e}.{name}") for name, _ in PARTS] for e in range(NUM_EXPERTS)]
          for b, m in LAYERS.items()},

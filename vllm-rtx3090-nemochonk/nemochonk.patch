@@ -96,7 +96,7 @@ index 716b516..9a678e0 100644
              q_fp8, weights = torch.ops.vllm.mistral_large5_indexer_q_quant_scale(
                  q,
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mistral/mistral_large5/nvidia/model.py
-index 9aec288..557f3a0 100644
+index 9aec288..e9b1ec0 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/model.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/model.py
 @@ -73,6 +73,7 @@ from vllm.models.mistral.common.layer_pattern import (
@@ -107,7 +107,15 @@ index 9aec288..557f3a0 100644
  from vllm.models.mistral.mistral_large5.nvidia.all_reduce_wide_residual import (
      is_fused_allreduce_wide_residual_enabled,
      warmup_fused_allreduce_wide_residual,
-@@ -730,7 +731,11 @@ class MistralLarge5Model(nn.Module):
+@@ -705,6 +706,7 @@ class MistralLarge5Model(nn.Module):
+                 config.hidden_size,
+                 prefix=maybe_prefix(prefix, "embed_tokens"),
+             )
++            agx_experts.EMBEDDING = self.embed_tokens  # agx-ai: moved to RAM
+         else:
+             self.embed_tokens = PPMissingLayer()
+ 
+@@ -730,7 +732,11 @@ class MistralLarge5Model(nn.Module):
                  num_streams=self.num_residual_streams,
                  has_mxfp8=vllm_config.quant_config is not None,
              )
@@ -120,7 +128,7 @@ index 9aec288..557f3a0 100644
  
          self.start_layer, self.end_layer, self.layers = make_layers(
              len(self.layer_specs),
-@@ -931,6 +936,8 @@ def prepare_ml5_weights(
+@@ -931,6 +937,8 @@ def prepare_ml5_weights(
      pending_bf16_scales: dict[str, torch.Tensor] = {}
  
      for raw_name, tensor in weights:
@@ -129,7 +137,7 @@ index 9aec288..557f3a0 100644
          mapped_name = map_name(raw_name)
          if mapped_name is None:
              continue
-@@ -1083,7 +1090,7 @@ class MistralLarge5ForCausalLM(
+@@ -1083,7 +1091,7 @@ class MistralLarge5ForCausalLM(
          for layer in self.model.layers:
              if isinstance(layer, MistralLarge5DecoderLayer) and isinstance(
                  layer.mlp, MistralLatentMoE

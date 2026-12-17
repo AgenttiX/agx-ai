@@ -67,12 +67,12 @@ static inline void quantize_signed(const float* x, int n, int8_t* q, float* scal
   }
 }
 
-// h[t][rows] = w1[rows] @ x[t] for T tokens, with qx and xs from quantize_signed.
+// h[t][r] = w1[r] @ x[t] for the neurons r0 <= r < r1 of T tokens, with qx and xs from quantize_signed.
 template <int T>
 static void gemv_w1(const uint8_t* __restrict w, const uint8_t* __restrict s, const int8_t* __restrict qx,
-                    const float* __restrict xs, float* __restrict h) {
+                    const float* __restrict xs, float* __restrict h, int r0, int r1) {
   const __m256i ones = _mm256_set1_epi16(1);
-  for (int r = 0; r < I; ++r) {
+  for (int r = r0; r < r1; ++r) {
     const uint8_t* row = w + static_cast<size_t>(r) * (H / 2);
     const uint8_t* sr = s + static_cast<size_t>(r) * HB;
     _mm_prefetch(reinterpret_cast<const char*>(row + 2048), _MM_HINT_T0);
@@ -115,11 +115,12 @@ static inline __m256 exp_ps(__m256 x) {
   return _mm256_castsi256_ps(_mm256_add_epi32(_mm256_castps_si256(p), _mm256_slli_epi32(_mm256_cvtps_epi32(n), 23)));
 }
 
-// relu(16 * tanh(h / 16))^2 of one token's neurons, quantized to uint8 per block. Returns the number of nonzero values.
-static int activate(const float* h, uint8_t* q, float* scale) {
+// relu(16 * tanh(h / 16))^2 of the neurons in blocks b0 <= b < b1 of one token, quantized to uint8 per block. Returns the
+// number of nonzero values.
+static int activate(const float* h, uint8_t* q, float* scale, int b0, int b1) {
   const __m256 one = _mm256_set1_ps(1.f), two = _mm256_set1_ps(2.f), c16 = _mm256_set1_ps(16.f);
   int nonzero = 0;
-  for (int b = 0; b < IB; ++b) {
+  for (int b = b0; b < b1; ++b) {
     __m256 a[4], m = _mm256_setzero_ps();
     for (int v = 0; v < 4; ++v) {
       // tanh(x) = 1 - 2 / (exp(2x) + 1), for x = h / 16 in [0, 30]
@@ -146,13 +147,13 @@ static int activate(const float* h, uint8_t* q, float* scale) {
   return nonzero;
 }
 
-// y[t] += weight[t] * w2 @ a[t] for T tokens, with qa and as from activate.
+// y[t] += weight[t] * w2 @ a[t] for the neurons in blocks b0 <= b < b1 of T tokens, with qa and as from activate.
 template <int T>
 static void gemv_w2(const uint8_t* __restrict w, const uint8_t* __restrict s, const uint8_t* __restrict qa,
-                    const float* __restrict as, const float* weight, float* __restrict y) {
+                    const float* __restrict as, const float* weight, float* __restrict y, int b0, int b1) {
   constexpr int V = H / 32;  // vectors of 32 weights per neuron
   alignas(32) int32_t sum[T][H];
-  for (int b = 0; b < IB; ++b) {
+  for (int b = b0; b < b1; ++b) {
     // The neurons of the block that any token needs, and those of the next blocks for the prefetch
     int idx[BLOCK + 1], n = 0;
     for (int i = 0; i < BLOCK; ++i) {
@@ -160,7 +161,7 @@ static void gemv_w2(const uint8_t* __restrict w, const uint8_t* __restrict s, co
       for (int t = 0; t < T; ++t) any |= qa[t * I + b * BLOCK + i];
       if (any) idx[n++] = b * BLOCK + i;
     }
-    if (b + 2 < IB)
+    if (b + 2 < b1)
       for (int i = 0; i < BLOCK; ++i) {
         int any = 0;
         for (int t = 0; t < T; ++t) any |= qa[t * I + (b + 2) * BLOCK + i];
@@ -232,15 +233,16 @@ struct Scratch {
 };
 
 template <int T>
-static void expert_tokens(const Expert& e, const float* weight, Scratch& s) {
-  gemv_w1<T>(e.w1(), e.s1(), s.qx, s.xs, s.h);
-  for (int t = 0; t < T; ++t) activate(s.h + t * I, s.qa + t * I, s.as + t * IB);
-  gemv_w2<T>(e.w2(), e.s2(), s.qa, s.as, weight, s.y);
+static void expert_tokens(const Expert& e, const float* weight, Scratch& s, int r0, int r1) {
+  gemv_w1<T>(e.w1(), e.s1(), s.qx, s.xs, s.h, r0, r1);
+  for (int t = 0; t < T; ++t) activate(s.h + t * I, s.qa + t * I, s.as + t * IB, r0 / BLOCK, r1 / BLOCK);
+  gemv_w2<T>(e.w2(), e.s2(), s.qa, s.as, weight, s.y, r0 / BLOCK, r1 / BLOCK);
 }
 
-// out[tokens[i]] += weight[i] * expert(x[tokens[i]]) for n tokens, with x quantized before (qx, xs of all tokens).
+// out[tokens[i]] += weight[i] * expert(x[tokens[i]]) for n tokens, with x quantized before (qx, xs of all tokens), for
+// the neurons r0 <= r < r1 (multiples of 32).
 static void expert_forward(const Expert& e, const int* tokens, const float* weight, int n, const int8_t* qx,
-                           const float* xs, float* out, Scratch& s) {
+                           const float* xs, float* out, Scratch& s, int r0 = 0, int r1 = I) {
   for (int at = 0; at < n; at += MAX_TOKENS) {
     const int T = std::min(MAX_TOKENS, n - at);
     for (int t = 0; t < T; ++t) {
@@ -249,10 +251,10 @@ static void expert_forward(const Expert& e, const int* tokens, const float* weig
     }
     std::memset(s.y, 0, sizeof(float) * T * H);
     switch (T) {
-      case 1: expert_tokens<1>(e, weight + at, s); break;
-      case 2: expert_tokens<2>(e, weight + at, s); break;
-      case 3: expert_tokens<3>(e, weight + at, s); break;
-      default: expert_tokens<4>(e, weight + at, s); break;
+      case 1: expert_tokens<1>(e, weight + at, s, r0, r1); break;
+      case 2: expert_tokens<2>(e, weight + at, s, r0, r1); break;
+      case 3: expert_tokens<3>(e, weight + at, s, r0, r1); break;
+      default: expert_tokens<4>(e, weight + at, s, r0, r1); break;
     }
     for (int t = 0; t < T; ++t) {
       float* o = out + static_cast<size_t>(tokens[at + t]) * H;
