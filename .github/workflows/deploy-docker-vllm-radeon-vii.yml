@@ -217,9 +217,9 @@ jobs:
           cache-to: type=gha
           # The Dockerfile is in a subdirectory of the repository.
           context: "{{defaultContext}}:vllm-radeon-vii"
-          # streamed_tower.py (the Dockerfile's COPY --from=patches)
+          # streamed_tower.py (the Dockerfile's COPY --from=patches), from the same commit as a Git context
           build-contexts: |
-            patches={{defaultContext}}:agx_ai/vllm/patches
+            patches=https://github.com/${{ github.repository }}.git#${{ github.sha }}:agx_ai/vllm/patches
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
           provenance: mode=max

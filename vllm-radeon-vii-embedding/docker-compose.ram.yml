@@ -1,6 +1,6 @@
 # The variant with the weights of both servers in pinned RAM (README.md): Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B
 # take ~2.8 GiB of the Radeon VII instead of ~11.5 GiB, as fast, so that Mistral 5 Nano's experts
-# (../vllm-rtx3090-nemochonk) get the rest; ~6-9 GiB of RAM each. `uv run agx-ai start vllm-rtx3090-nemochonk` starts
+# (../vllm-rtx3090-nemochonk) get the rest; 7-8.5 GB of RAM each. `uv run agx-ai start vllm-rtx3090-nemochonk` starts
 # it before Mistral; by hand:
 #   docker compose -f docker-compose.yml -f docker-compose.ram.yml up -d
 # (or COMPOSE_FILE=docker-compose.yml:docker-compose.ram.yml). It needs the image with streamed_tower.py

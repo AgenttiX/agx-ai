@@ -9,11 +9,12 @@ the RAM. The same port (9931) and API key as the other configurations of the RTX
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 104 per block on the RTX 3090, 132 on the Radeon VII next to the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18) (their weights in RAM), the rest in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the dense layers in int8, the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM; MTP with 2 drafted tokens from the 32768 most frequent tokens; text and images (the vision tower streamed from RAM) | 1048576 | RTX 3090: 21532 MiB idle (with the desktop, ~0.6 GiB), 22608 MiB in the benchmark, 22957 MiB during a 1045046-token prompt; Radeon VII: 11.5 GiB (15.5-15.8 GiB with the embedding pair) | ~52 GiB (37 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 3.3 GiB of the vision tower, 1.5 GiB of token embedding) | chat 92.1 t/s; 91.7 / 94.7 t/s at 6.4k / 32k; edits 101 t/s ([shared Radeon VII](#next-to-the-embedding-pair-with-its-weights-in-ram-2026-12-18): 6-8 % slower than with the whole card, 76 t/s while the embedding pair works without a pause); 73.0 t/s at 200k before the kernels of part 2 | 1621 / 2130 t/s at 6.4k / 32k; an image of 1280 x 960 pixels (1667 tokens) 2.0 s; 1606 t/s at 200k and ~1000 t/s at 200-400k before part 2; 1M tokens in 31 min (563 t/s on average) | one request at a time; retrieval 88/88 at 9k and 33k tokens, needles right up to 1037380 tokens; the first request after a start compiles kernels for ~1 min; no llama.cpp support for the model |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 104 per block on the RTX 3090, 132 on the Radeon VII next to the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18) (their weights in RAM), the rest in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the dense layers in int8, the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM; MTP with 2 drafted tokens from the 32768 most frequent tokens; text and images (the vision tower streamed from RAM) | 1048576 | RTX 3090: 21532-21774 MiB idle (with the desktop, ~0.6-0.9 GiB), 22608 MiB in the benchmark, 23475 MiB during a 1043105-token prompt with an image at its end; Radeon VII: 11.5 GiB (15.5-15.8 GiB with the embedding pair) | ~52 GiB (37 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 3.3 GiB of the vision tower, 1.5 GiB of token embedding) | chat 92.1 t/s; 91.7 / 94.7 t/s at 6.4k / 32k; edits 101 t/s ([shared Radeon VII](#next-to-the-embedding-pair-with-its-weights-in-ram-2026-12-18): 6-8 % slower than with the whole card, 76 t/s while the embedding pair works without a pause); 73.0 t/s at 200k before the kernels of part 2 | 1621 / 2130 t/s at 6.4k / 32k; an image of 1280 x 960 pixels (1667 tokens) 2.0 s; 1606 t/s at 200k and ~1000 t/s at 200-400k before part 2; 1M tokens in 27 min (639 t/s on average) | one request at a time; retrieval 88/88 at 9k and 33k tokens, needles right up to 1037380 tokens; the first request after a start compiles kernels for ~1 min; no llama.cpp support for the model |
 
 `bench_http.py --tests chat depth edit image --depth 6400 32000 --repeat 2 --long-requests 1 --chat-n-predict 256`,
 2026-12-18, with the embedding pair idle (generation varies by ±10 % with the draft acceptance); the 1M-token prompt
-(text only, before the images) with `long.py`-style file contents and the peak VRAM sampled every 2 s. The whole
+with `long.py`-style file contents and a 1540 x 1540 image at its end, the peak VRAM sampled every second (text only,
+before the images: 22957 MiB from 21510 MiB idle, 31 min). The whole
 Radeon VII (`NEMOCHONK_RVII_PER_BLOCK=`, the embedding pair stopped): chat 99.2-99.6 t/s, 89.8-94.3 / 103.4-105.2 t/s at
 6.4k / 32k.
 
@@ -328,7 +329,10 @@ request (`limit-mm-per-prompt`) and does not run the tower at startup.
   a start compiles kernels (~10 s).
 - **VRAM:** 21544 MiB at rest (21510 MiB text only), 22764 MiB at the peak of three 1540 x 1540 images, below the
   22957 MiB of a 1M-token prompt (the tower's buffers are freed before the prompt's chunks); also 22764 MiB for a
-  1540 x 1540 image after 203118 tokens of text, which it read right.
+  1540 x 1540 image after 203118 tokens of text and 22756 MiB for 8 images in one request (4 of 1540 x 1540 pixels,
+  14082 tokens), all read right. A 1540 x 1540 image after 1041000 tokens of text was read right too: 1043105 tokens
+  in 27 min, peak 23475 MiB (from 21774 MiB idle with a larger desktop), at ~26 min in the prompt's deep chunks, not
+  at the image; at least 38 GB of RAM stayed available.
 - **RAM:** the tower's 3.3 GB pinned with exactly its size (`agx_ampere.empty_pinned`; PyTorch's `pin_memory` rounds
   each buffer up to the next power of two), as is now the token embedding (1.5 GiB, which took 2 GiB).
 
@@ -343,7 +347,10 @@ the data, so the decode steps run in CUDA graphs.
 ## Commands
 
 ```sh
-# The embedding pair with its weights in RAM first, then Mistral 5 Nano with 132 experts per block on the Radeon VII
+# The embedding pair with its weights in RAM first, then Mistral 5 Nano with 132 experts per block on the Radeon VII.
+# Both images need the changes of 2026-12-18 (agx_vision.py, weights-in-ram.patch): until the workflows have published
+# them, build them locally (below and ../vllm-radeon-vii/README.md) and add --no-pull, as the registry's older images
+# would put both vision towers in VRAM, which does not fit.
 uv run agx-ai start vllm-rtx3090-nemochonk
 # The whole Radeon VII instead (6-8 % faster generation, no embedding model and reranker)
 docker compose -f ../vllm-radeon-vii-embedding/docker-compose.yml stop
@@ -356,7 +363,9 @@ The weights (63 GB) are downloaded once into the Hugging Face cache:
 `hf download mistralai/NemoChonk-Nano-95B-A7B-Preview --revision 9cd610c3f4de49ebdaed5ca745acee74757713d6`.
 
 Requests take `reasoning_effort` (`low`, the default, `high` or `max`); the model card recommends `temperature=1.0`,
-`top_p=1.0` and `min_p=0.005`.
+`top_p=1.0` and `min_p=0.005`. The model reasons briefly even then, so the retrieval test needs room for it:
+`uv run -m agx_ai.benchmark.quality_http --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env --tests retrieval
+--depth 8000 --answer-tokens 400` (with the default 24 tokens, 1/44 answers, all of them cut off while reasoning).
 
 Environment of the vLLM container: `NEMOCHONK_HOT` (experts per block on the RTX 3090), `NEMOCHONK_CPUS` (the CPU
 threads), `NEMOCHONK_STATS=n` (the CPU server's times every n requests), `NEMOCHONK_USAGE=file` (expert counts),

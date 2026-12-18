@@ -62,20 +62,6 @@ def image_batches(grid: list[list[int]], max_patches: int) -> list[tuple[int, in
     return batches
 
 
-def _empty_host(numel: int, dtype: torch.dtype, pin: bool) -> torch.Tensor:
-    """A CPU buffer, pinned with exactly its size where vLLM has empty_pinned (the v0.35 image, the gfx906 one).
-
-    PyTorch's pin_memory rounds it up to the next power of two.
-    """
-    if pin:
-        from vllm.utils import torch_utils  # noqa: PLC0415  # pyrefly: ignore[missing-import]
-
-        empty_pinned = getattr(torch_utils, "empty_pinned", None)
-        if empty_pinned is not None:
-            return empty_pinned((numel,), dtype)
-    return torch.empty(numel, dtype=dtype, pin_memory=pin)
-
-
 class HostModule:
     """The parameters of a module in one pinned buffer in RAM."""
 
@@ -88,7 +74,9 @@ class HostModule:
         dtypes = {param.dtype for param, _, _ in self.params}
         if len(dtypes) != 1:
             raise ValueError(f"the parameters of {type(module).__name__} have several types: {dtypes}")
-        self.host: torch.Tensor = _empty_host(offset, dtypes.pop(), pin)
+        # Not vLLM's exactly sized empty_pinned: on CUDA that took 0.8 GB more RAM for the 2B models (PyTorch's caching
+        # allocator reuses blocks that the loading had pinned).
+        self.host: torch.Tensor = torch.empty(offset, dtype=dtypes.pop(), pin_memory=pin)
         for param, start, shape in self.params:
             self.host[start:start + shape.numel()].copy_(param.data.reshape(-1))
         self.bind(self.host)
