@@ -9,6 +9,7 @@ on:
       - "vllm-rtx3090-nemochonk/Dockerfile.dockerignore"
       - "vllm-rtx3090-nemochonk/nemochonk.patch"
       - "vllm-rtx3090-nemochonk/experts/**"
+      - "vllm-rtx3090-nemochonk/draft_vocab.txt"
       - "agx_ai/vllm/nemochonk/**"
       - ".github/workflows/deploy-docker-vllm-rtx3090-nemochonk.yml"
   workflow_dispatch:

@@ -22,6 +22,8 @@ COPY vllm-rtx3090-nemochonk/nemochonk.patch /tmp/
 COPY agx_ai/vllm/nemochonk/ /tmp/nemochonk/
 # The CPU experts and their CUDA bridge (AVX2 for the Zen 2 CPU, sm_86 for the RTX 3090), and the ranking of the experts
 COPY vllm-rtx3090-nemochonk/experts/ /opt/nemochonk/
+# The token ids of the MTP head's drafts, the most frequent first (agx_draft.py)
+COPY vllm-rtx3090-nemochonk/draft_vocab.txt /opt/nemochonk/
 RUN cd /opt/nemochonk && g++ -std=c++20 -O3 -march=znver2 -fPIC -c server.cpp -o /tmp/server.o \
     && nvcc -std=c++20 -O3 -shared -Xcompiler -fPIC -arch=sm_86 bridge.cu indexer.cu /tmp/server.o -o libexperts.so \
     && rm /tmp/server.o

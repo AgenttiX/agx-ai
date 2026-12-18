@@ -30,9 +30,10 @@ import json
 import os
 from pathlib import Path
 import sys
+import urllib.error
 import urllib.request
 
-from agx_ai.benchmark.bench_http import read_env_key
+from agx_ai.benchmark.bench_http import MISTRAL_TEMPLATE_ERROR, mistral_payload, read_env_key
 
 PROMPTS = [
     "Write a Python asyncio web crawler with rate limiting and retries.",
@@ -113,8 +114,15 @@ def post(url: str, path: str, body: dict, api_key: str | None, timeout: float = 
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url.rstrip("/") + path, json.dumps(body).encode(), headers)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        # A model with Mistral's tokenizer has no chat template: its reasoning_effort instead (bench_http)
+        error = e.read().decode(errors="replace")
+        if e.code == 400 and "chat_template_kwargs" in body and MISTRAL_TEMPLATE_ERROR in error:
+            return post(url, path, mistral_payload(body), api_key, timeout)
+        raise
 
 
 def generated_ids(url: str, model: str, api_key: str | None, seed: int, max_tokens: int) -> Iterator[list[int]]:

@@ -22,6 +22,7 @@ Environment:
 from collections.abc import Callable
 import functools
 import json
+import logging
 import mmap
 import os
 from pathlib import Path
@@ -152,6 +153,8 @@ def usage_log() -> Usage | None:
 
 #: The model's token embedding (VocabParallelEmbedding), set by the patched model, moved to RAM at the first step
 EMBEDDING: Any = None
+#: The models (the target and the MTP drafter) whose dense layers are converted to int8 at the first step (agx_int8.py)
+MODELS: list[Any] = []
 #: The experts' modules by block number
 LAYERS: dict[int, OffloadedExperts] = {}
 
@@ -159,11 +162,16 @@ LAYERS: dict[int, OffloadedExperts] = {}
 @functools.cache
 def offload() -> Any:
     """The fast kernels, set up for all blocks at the first call (after all models are built)."""
-    from vllm.models.mistral.mistral_large5.nvidia import agx_ampere, agx_offload  # noqa: PLC0415  # pyrefly: ignore[missing-import]
+    from vllm.models.mistral.mistral_large5.nvidia import agx_ampere, agx_int8, agx_offload  # noqa: PLC0415  # pyrefly: ignore[missing-import]
     path = Path(os.environ.get("NEMOCHONK_RANKINGS") or agx_ampere.DIRECTORY / "rankings.json")
     rankings = {int(b): experts for b, experts in json.loads(path.read_text()).items()} if path.exists() else {}
     if EMBEDDING is not None:
         agx_ampere.embedding_to_ram(EMBEDDING)
+    if agx_int8.enabled():
+        for model in MODELS:
+            layers, saved = agx_int8.convert(model)
+            logging.getLogger("vllm.nemochonk").warning("int8 weights: %d layers of %s, %.2f GiB less VRAM", layers,
+                                                        type(model).__name__, saved / 2**30)
     return agx_offload.Offload(
         {b: [[m.ckpt.tensor(f"{m.prefix}.{e}.{name}") for name, _ in PARTS] for e in range(NUM_EXPERTS)]
          for b, m in LAYERS.items()},

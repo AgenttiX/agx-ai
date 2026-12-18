@@ -47,9 +47,10 @@ services:
     ulimits:
       memlock: -1
     # The cold experts in pinned RAM (~40 GiB with 64 per block on the RTX 3090), the K/V (4.75 GiB at 1M tokens), the token
-    # embedding (1.5 GiB) and the serving processes. The checkpoint's shards are memory-mapped (page cache, reclaimable).
-    mem_limit: 72g
-    memswap_limit: 72g
+    # embedding (1.5 GiB) and the serving processes, ~60 GiB after the start; the checkpoint's shards are memory-mapped (page
+    # cache), and the loading took more than 72 GiB once (stuck in reclaim).
+    mem_limit: 80g
+    memswap_limit: 80g
     ports:
       - "9931:8000"
     volumes:

@@ -2,3 +2,4 @@
 !vllm-rtx3090-nemochonk/nemochonk.patch
 !vllm-rtx3090-nemochonk/experts/*
 !agx_ai/vllm/nemochonk/*.py
+!vllm-rtx3090-nemochonk/draft_vocab.txt

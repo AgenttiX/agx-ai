@@ -1,3 +1,19 @@
+diff --git a/vllm/model_executor/layers/logits_processor.py b/vllm/model_executor/layers/logits_processor.py
+index 4be952a..e0b139b 100644
+--- a/vllm/model_executor/layers/logits_processor.py
++++ b/vllm/model_executor/layers/logits_processor.py
+@@ -144,6 +144,11 @@ class LogitsProcessor(PluggableLayer):
+         embedding_bias: torch.Tensor | None,
+     ) -> torch.Tensor:
+         """Project hidden states through the lm_head, honoring head_dtype."""
++        if getattr(lm_head, "agx_q", None) is not None:
++            # agx-ai: the lm_head in int8 (Mistral 5 Nano's agx_int8.py), FP32 sums
++            from vllm.models.mistral.mistral_large5.nvidia.agx_int8 import linear
++
++            return linear(hidden_states, lm_head.agx_q, lm_head.agx_scale, self.head_dtype)
+         if self.head_dtype is None or self.head_dtype == hidden_states.dtype:
+             return lm_head.quant_method.apply(
+                 lm_head, hidden_states, bias=embedding_bias
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/indexer.py b/vllm/models/mistral/mistral_large5/nvidia/indexer.py
 index 716b516..9a678e0 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/indexer.py
@@ -96,7 +112,7 @@ index 716b516..9a678e0 100644
              q_fp8, weights = torch.ops.vllm.mistral_large5_indexer_q_quant_scale(
                  q,
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mistral/mistral_large5/nvidia/model.py
-index 9aec288..e9b1ec0 100644
+index 9aec288..04f4edf 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/model.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/model.py
 @@ -73,6 +73,7 @@ from vllm.models.mistral.common.layer_pattern import (
@@ -137,7 +153,15 @@ index 9aec288..e9b1ec0 100644
          mapped_name = map_name(raw_name)
          if mapped_name is None:
              continue
-@@ -1083,7 +1091,7 @@ class MistralLarge5ForCausalLM(
+@@ -1075,6 +1083,7 @@ class MistralLarge5ForCausalLM(
+             self.model.make_empty_intermediate_tensors
+         )
+         self._init_moe_metadata()
++        agx_experts.MODELS.append(self)  # agx-ai: int8 dense layers (agx_int8.py)
+ 
+     def _init_moe_metadata(self) -> None:
+         self.expert_weights = []
+@@ -1083,7 +1092,7 @@ class MistralLarge5ForCausalLM(
          for layer in self.model.layers:
              if isinstance(layer, MistralLarge5DecoderLayer) and isinstance(
                  layer.mlp, MistralLatentMoE
@@ -173,6 +197,37 @@ index 629bfe1..c04ce9a 100644
              num_experts=num_experts,
              top_k=config.num_experts_per_tok,
              hidden_size=latent_size,
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/mtp.py b/vllm/models/mistral/mistral_large5/nvidia/mtp.py
+index 526b95a..9523949 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/mtp.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/mtp.py
+@@ -32,6 +32,7 @@ from vllm.model_executor.models.utils import (
+     get_draft_quant_config,
+     maybe_prefix,
+ )
++from vllm.models.mistral.mistral_large5.nvidia import agx_draft, agx_experts  # agx-ai
+ from vllm.models.mistral.mistral_large5.nvidia.fp8_scales import (
+     exclude_ml5_draft_latent_projections_without_fp8_scales,
+ )
+@@ -368,6 +369,7 @@ class MistralLarge5MTP(nn.Module, SupportsMultiModalEmbeddings):
+             draft_hf_config.vocab_size,
+             soft_cap=getattr(draft_hf_config, "softmax_tanh_gating", None),
+         )
++        agx_experts.MODELS.append(self)  # agx-ai: int8 dense layers (agx_int8.py)
+ 
+     def embed_input_ids(
+         self,
+@@ -397,6 +399,10 @@ class MistralLarge5MTP(nn.Module, SupportsMultiModalEmbeddings):
+         return self.model(input_ids, positions, hidden_states, inputs_embeds)
+ 
+     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
++        # agx-ai: drafts from the most frequent tokens (agx_draft.py)
++        logits = agx_draft.draft_logits(self, self.lm_head, hidden_states)
++        if logits is not None:
++            return logits
+         return self.logits_processor(self.lm_head, hidden_states)
+ 
+     def is_checkpoint_tensor_used(self, name: str) -> bool:
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py b/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py
 index e4a370f..6dfaa57 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py
