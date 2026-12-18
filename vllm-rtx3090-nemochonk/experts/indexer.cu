@@ -10,6 +10,10 @@ namespace {
 
 constexpr int PAGE = 64, DIM = 128, HEADS = 4, MAX_ROWS = 4;
 constexpr int CHUNK = 4096, THREADS = 256, PER_THREAD = CHUNK / THREADS, BINS = 2048;
+// Rows of at least GATHER_WIDTH scores keep the positions of the first pass's threshold bin (up to CANDIDATES of them),
+// so that the second and third passes read only those: 3 reads of all scores instead of 5. A row with more falls back to
+// reading all scores in those passes; the selection is the same either way.
+constexpr int GATHER_WIDTH = 131072, CANDIDATES = 32768;
 
 // scores[r * n + j][p] = sum_h w[h] * relu(q[h] . k[p]) for the n tokens of request r and the positions of its pages.
 // A page of the cache is [64][128] int8 and 64 FP32 scales.
@@ -52,6 +56,7 @@ __device__ unsigned key_of(float f) {
 struct Row {
   unsigned prefix;  // the bits found so far
   int above;        // scores with a larger key than all keys with this prefix
+  int candidates;   // positions in the first pass's threshold bin (gather_kernel)
 };
 
 __device__ int bin_of(unsigned key, unsigned prefix, int pass) {
@@ -105,14 +110,94 @@ __global__ void find_kernel(int* __restrict__ bins, const int* __restrict__ lens
     for (; i > 0 && above + suffix[i] < topk; --i) above += suffix[i];
     rows[r].above = above;
     rows[r].prefix = pass ? rows[r].prefix << (pass == 1 ? 11 : 10) | i : i;
+    if (pass == 0) rows[r].candidates = 0;
+  }
+}
+
+// After the first pass: per chunk, the scores above the threshold bin (counts[0], and counts[1] = 0), and the positions
+// in the bin (cand, in no particular order; counted beyond the capacity, which then marks the row as overflowing)
+__global__ void gather_kernel(const float* __restrict__ scores, size_t width, const int* __restrict__ lens, int topk,
+                              Row* __restrict__ rows, int* __restrict__ counts, int* __restrict__ cand) {
+  const int row = blockIdx.y, t = threadIdx.x, start = blockIdx.x * CHUNK, len = lens[row];
+  if (len <= topk) return;
+  __shared__ int sum;
+  if (t == 0) sum = 0;
+  __syncthreads();
+  const unsigned bin = rows[row].prefix;
+  const float* s = scores + row * width;
+  int* c = cand + static_cast<size_t>(row) * CANDIDATES;
+  int above = 0;
+  for (int base = start; base < start + CHUNK && base < len; base += THREADS) {
+    const int i = base + t;
+    const unsigned b = i < len ? key_of(s[i]) >> 21 : 0;
+    above += i < len && b > bin;
+    const bool in = i < len && b == bin;
+    const unsigned mask = __ballot_sync(0xffffffffu, in);  // one atomic per warp
+    if (mask) {
+      const int lane = t & 31, leader = __ffs(mask) - 1;
+      int at = 0;
+      if (lane == leader) at = atomicAdd(&rows[row].candidates, __popc(mask));
+      at = __shfl_sync(0xffffffffu, at, leader) + __popc(mask & ((1u << lane) - 1));
+      if (in && at < CANDIDATES) c[at] = i;
+    }
+  }
+  if (above) atomicAdd(&sum, above);
+  __syncthreads();
+  if (t == 0) {
+    int* out = counts + 2 * (static_cast<size_t>(row) * gridDim.x + blockIdx.x);
+    out[0] = sum;
+    out[1] = 0;
+  }
+}
+
+// The second and third passes over the candidates (block x: candidates x * CHUNK ...), or over all scores of an
+// overflowing row (block x: chunk x)
+__global__ void candidate_histogram_kernel(const float* __restrict__ scores, size_t width, const int* __restrict__ lens,
+                                           int topk, const Row* __restrict__ rows, int* __restrict__ bins,
+                                           const int* __restrict__ cand, int pass) {
+  __shared__ int local[BINS];
+  const int row = blockIdx.y, t = threadIdx.x, len = lens[row], n = rows[row].candidates;
+  if (len <= topk) return;
+  const bool all = n > CANDIDATES;
+  const int start = blockIdx.x * CHUNK, end = min(start + CHUNK, all ? len : n);
+  if (start >= end) return;
+  for (int i = t; i < BINS; i += THREADS) local[i] = 0;
+  __syncthreads();
+  const unsigned prefix = rows[row].prefix;
+  const float* s = scores + row * width;
+  const int* c = cand + static_cast<size_t>(row) * CANDIDATES;
+  for (int i = start + t; i < end; i += THREADS) {
+    const int b = bin_of(key_of(s[all ? i : c[i]]), prefix, pass);
+    if (b >= 0) atomicAdd(&local[b], 1);
+  }
+  __syncthreads();
+  for (int i = t; i < BINS; i += THREADS)
+    if (local[i]) atomicAdd(&bins[static_cast<size_t>(row) * BINS + i], local[i]);
+}
+
+// The candidates above and equal to the threshold, added to their chunks' counts (rows that did not overflow)
+__global__ void candidate_count_kernel(const float* __restrict__ scores, size_t width, const int* __restrict__ lens,
+                                       int topk, const Row* __restrict__ rows, int* __restrict__ counts,
+                                       const int* __restrict__ cand, int chunks) {
+  const int row = blockIdx.y, n = rows[row].candidates;
+  if (lens[row] <= topk || n > CANDIDATES) return;
+  const unsigned threshold = rows[row].prefix;
+  const float* s = scores + row * width;
+  const int* c = cand + static_cast<size_t>(row) * CANDIDATES;
+  int* out = counts + 2 * static_cast<size_t>(row) * chunks;
+  for (int j = blockIdx.x * THREADS + threadIdx.x; j < n; j += gridDim.x * THREADS) {
+    const int i = c[j];
+    const unsigned k = key_of(s[i]);
+    if (k > threshold) atomicAdd(&out[2 * (i / CHUNK)], 1);
+    else if (k == threshold) atomicAdd(&out[2 * (i / CHUNK) + 1], 1);
   }
 }
 
 // Scores above the threshold and equal to it in each chunk
 __global__ void count_kernel(const float* __restrict__ scores, size_t width, const int* __restrict__ lens, int topk,
-                             const Row* __restrict__ rows, int* __restrict__ counts) {
+                             const Row* __restrict__ rows, int* __restrict__ counts, bool gathered) {
   const int row = blockIdx.y, t = threadIdx.x, start = blockIdx.x * CHUNK, len = lens[row];
-  if (len <= topk) return;
+  if (len <= topk || (gathered && rows[row].candidates <= CANDIDATES)) return;  // gather_kernel counted
   int* c = counts + 2 * (static_cast<size_t>(row) * gridDim.x + blockIdx.x);
   __shared__ int sum[2];
   if (t == 0) sum[0] = sum[1] = 0;
@@ -181,7 +266,8 @@ extern "C" {
 
 // Bytes of the workspace of nemo_topk
 size_t nemo_topk_bytes(int rows, int width) {
-  return static_cast<size_t>(rows) * (sizeof(Row) + BINS * 4 + 8 * static_cast<size_t>((width + CHUNK - 1) / CHUNK));
+  return static_cast<size_t>(rows) * (sizeof(Row) + BINS * 4 + 8 * static_cast<size_t>((width + CHUNK - 1) / CHUNK) +
+                                      (width >= GATHER_WIDTH ? 4 * static_cast<size_t>(CANDIDATES) : 0));
 }
 
 int nemo_score(const void* q, const void* w, const void* cache, size_t page_stride, const void* pages,
@@ -205,14 +291,28 @@ int nemo_topk(const void* scores, int rows, int width, const void* lens, int top
   auto* bins = reinterpret_cast<int*>(state + rows);
   int* counts = bins + static_cast<size_t>(rows) * BINS;
   const int chunks = (width + CHUNK - 1) / CHUNK;
+  int* cand = counts + 2 * static_cast<size_t>(rows) * chunks;
   const dim3 grid(chunks, rows);
-  if (width > topk) {
+  if (width >= GATHER_WIDTH && width > topk) {  // chunks >= CANDIDATES / CHUNK: the grid covers the candidates
+    clear_kernel<<<min(rows * BINS / THREADS, 1024), THREADS, 0, st>>>(bins, rows * BINS);
+    histogram_kernel<<<grid, THREADS, 0, st>>>(s, width, l, topk, state, bins, 0);
+    find_kernel<<<rows, THREADS, 0, st>>>(bins, l, topk, state, 0);
+    gather_kernel<<<grid, THREADS, 0, st>>>(s, width, l, topk, state, counts, cand);
+    for (int pass = 1; pass < 3; ++pass) {
+      candidate_histogram_kernel<<<grid, THREADS, 0, st>>>(s, width, l, topk, state, bins, cand, pass);
+      find_kernel<<<rows, THREADS, 0, st>>>(bins, l, topk, state, pass);
+    }
+    count_kernel<<<grid, THREADS, 0, st>>>(s, width, l, topk, state, counts, true);
+    candidate_count_kernel<<<dim3(CANDIDATES / THREADS, rows), THREADS, 0, st>>>(s, width, l, topk, state, counts, cand,
+                                                                                  chunks);
+    prefix_kernel<<<rows, 2, 0, st>>>(counts, chunks);
+  } else if (width > topk) {
     clear_kernel<<<min(rows * BINS / THREADS, 1024), THREADS, 0, st>>>(bins, rows * BINS);
     for (int pass = 0; pass < 3; ++pass) {
       histogram_kernel<<<grid, THREADS, 0, st>>>(s, width, l, topk, state, bins, pass);
       find_kernel<<<rows, THREADS, 0, st>>>(bins, l, topk, state, pass);
     }
-    count_kernel<<<grid, THREADS, 0, st>>>(s, width, l, topk, state, counts);
+    count_kernel<<<grid, THREADS, 0, st>>>(s, width, l, topk, state, counts, false);
     prefix_kernel<<<rows, 2, 0, st>>>(counts, chunks);
   }
   emit_kernel<<<grid, THREADS, 0, st>>>(s, width, l, topk, state, counts, static_cast<int*>(out), out_stride);

@@ -35,9 +35,10 @@ services:
       NEMOCHONK_HOT: ${NEMOCHONK_HOT:-52}
       # The sparse attention's K/V in pinned RAM (config.yaml)
       NEMOCHONK_KV_RAM: "1"
-      # The CPU threads of each GPU's experts (GPU 0; GPU 1): one per core, 16 of the 32 cores in all (6 or 4 per GPU,
-      # 12 per GPU or 8 over two CCDs were not faster: the RAM's bandwidth limits them; README.md)
-      NEMOCHONK_CPUS: "1-8;9-16"
+      # The CPU threads of each GPU's experts (GPU 0; GPU 1), one per core: one CCX of two CCDs per GPU, so that the two
+      # servers read RAM through all four CCDs' links (~42 GB/s each); 1-8;9-16 (mostly CCDs 0-1) was 3.6 % slower in
+      # the edit test. The first CCX of each CCD stays free for the serving processes and other users (README.md).
+      NEMOCHONK_CPUS: "4-7,12-15;20-23,28-31"
       # No PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: vLLM's custom all-reduce cannot share such buffers ('invalid
       # argument' at the capture of the CUDA graphs).
     ipc: host

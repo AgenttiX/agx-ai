@@ -1,7 +1,10 @@
 # TODO
 
 - Measure the shared indexer kernels of 2026-12-18 here (a 1M-token prompt took 31 min before; 16 min on the two RTX
-  A4000 with them), and the top-k of prompt chunks, which now takes about as long as the fused scores.
+  A4000 with them), including the top-k with the gathered threshold bin (identical selections, 1.25-1.6x on the RTX
+  A4000): `bench_http.py --tests depth --depth 1040000`, and `NEMOCHONK_FUSED_INDEXER=0` for the old scores.
+- The CPU threads by CCX: `bench_server.cpp` with `NEMOCHONK_CPUS` candidates (on the RTX A4000 server one CCX of two
+  CCDs per GPU read 83 instead of 73 GB/s; the 3970X here has 8 CCXs of 4 cores on 4 CCDs).
 - The retrieval test at 100k+ tokens (`--answer-tokens 400`).
 - Decode step (profile in README.md, "MTP drafts ..."): the waiting for the CPU and the Radeon VII (~4.9 ms per step with
   MTP 3, less with 2), the int8 layers with N = 3072 (96 programs, ~550 GB/s: narrower tiles), the BF16 output and

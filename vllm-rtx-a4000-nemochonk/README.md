@@ -10,11 +10,11 @@ The same ports and API key as `../vllm-rtx-a4000-qwen4` (the LLM on 9931, the em
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, its 52 most used in its VRAM and the rest in its pinned RAM (CPU in decode, 8 threads per GPU; streamed to the GPU in prompts); the dense layers in int8 (split between the GPUs), the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM; the indexer's scores on the tensor cores; MTP with 2 drafted tokens from the 32768 most frequent tokens; text only; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1105606 tokens); the VL models 4096 | 12461 / 12394 MiB idle with the VL servers; 14683 / 14868 MiB during a 1040032-token prompt (the VL servers idle) | Mistral 55.5 GiB at rest (2 x 18.4 GiB of pinned experts, 2 x ~5 GB of K/V) + ~8 GiB for each VL server: ~72 GiB in all | chat 63.0 t/s; 64.8 / 62.3 t/s at 6.4k / 32k; 35.1 t/s at 1M | 1730 / 2102 t/s at 6.4k / 32k; 1M tokens in 16 min (1081 t/s on average) | one request at a time; retrieval 88/88 at 10k and 34k tokens, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, its 52 most used in its VRAM and the rest in its pinned RAM (CPU in decode, 8 threads per GPU on one CCX of two CCDs each; streamed to the GPU in prompts); the dense layers in int8 (split between the GPUs), the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM; the indexer's scores on the tensor cores; MTP with 2 drafted tokens from the 32768 most frequent tokens (their int8 rows split evenly between the GPUs); text only; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1105606 tokens); the VL models 4096 | 12461 / 12394 MiB idle with the VL servers; 14683 / 14868 MiB during a 1040032-token prompt (the VL servers idle; 13768 / 13757 MiB without them after the drafter's head of the same day) | Mistral 55.5 GiB at rest (2 x 18.4 GiB of pinned experts, 2 x ~5 GB of K/V) + ~8 GiB for each VL server: ~72 GiB in all | chat 67.6-67.9 t/s; 66.0-71.1 / 70.7-72.2 t/s at 6.4k / 32k; edits 82.6-83.1 t/s; 43.2 t/s at 1M | 1742-1780 / 2146-2148 t/s at 6.4k / 32k; 1989 t/s at 300k; 1M tokens in 15.1 min (1146.5 t/s on average) | one request at a time; retrieval 88/88 at 10k and 34k tokens, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)), in the newer 44-question test at 300k 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
 
-Measured on 2026-12-18 with `bench_http.py --tests chat depth --depth 6400 32000 --repeat 2 --long-requests 1
---chat-n-predict 256` and `--tests depth --depth 1040000 --repeat 1 --long-requests 1`, both VL servers running and
-idle. The configuration before 1M tokens (327680 tokens, 80 experts per block per GPU) had chat 70.2 t/s and prompts of
+Measured on 2026-12-18 (late) with `bench_http.py --tests chat depth edit --depth 6400 32000 --repeat 2 --long-requests
+1 --chat-n-predict 256` (two runs: the ranges), `--tests depth --depth 300000` and `--tests depth --depth 1040000
+--repeat 1 --long-requests 1 --timeout 3600`, without the VL servers (the earlier VRAM numbers are with them). The configuration before 1M tokens (327680 tokens, 80 experts per block per GPU) had chat 70.2 t/s and prompts of
 1766 / 2007 t/s at 6.4k / 32k ([below](#experts-per-block-in-the-vram)).
 
 ## Hardware
@@ -88,33 +88,86 @@ The decode step's indexer of 9 layers (3 tokens, in a CUDA graph, RTX A4000), wi
 | 262144 | 6.0 ms | | 3.1 ms | **2.06 ms** |
 | 1048576 | 18.8 ms | 13.6 ms | 7.39 ms | **6.65 ms** |
 
+Later the same day, **the top-k with fewer reads**: the radix selection read the FP32 scores five times (three
+histogram passes of 11, 11 and 10 bits, a count and the output). Now, in rows of at least 131072 positions, the second
+read keeps the positions in the first pass's threshold bin (up to 32768 per row; usually a small fraction), so that the
+second and third histograms and the counts read only those: three reads of all scores. A row with more candidates
+reads all scores in those passes, as before. The output is the same position for position (36 cases against the old
+kernel: normal, ReLU-like with many zeros, fewer than 2048 positive scores, integers with many ties, all in one bin,
+heavy tails; 131072 to 1105664 positions, 3 to 64 rows), in a CUDA graph on an RTX A4000:
+
+| Scores | Old | New |
+|---|---|---|
+| 1048576 x 64 rows (a prompt chunk's tile), normal / ReLU-like | 3.54 / 3.46 ms | 2.32 / 2.16 ms (1.52 / 1.60x) |
+| 1048576 x 64, all in one quarter-octave (falls back) | 3.46 ms | 4.95 ms (0.70x) |
+| 262144 x 256 / 131072 x 512 | 3.47 / 3.54 ms | 2.76 / 2.83 ms (1.26 / 1.25x) |
+| 1105664 x 3 (a decode step, per layer) | 0.246 ms | 0.182 ms (1.35x) |
+| 32768 x 3 (below 131072: unchanged) | 0.047 ms | 0.046 ms |
+
+Served (all else the same): a 300032-token prompt at 1989 instead of 1957 t/s (+1.6 %; the top-k is a small part of a
+chunk at that depth), the 300k retrieval test in 223 instead of 235 s with 38/44 and 34/44 right (5 answers differed
+between the two runs, in both directions, although the test decodes greedily and the selections are identical:
+a repeat with the new kernel differed from its first run in 3 answers, 37/44; the runs are not bit-for-bit repeatable).
+A 1040032-token prompt: 1146.5 instead of 1081 t/s (15.1 instead of 16 min), generation there 43.2 instead of 35.1
+t/s, with the other changes of the day (the CPU threads, the drafter's head below).
+
 ### The CPU threads and the RAM's bandwidth
 
-A decode step sends each GPU's cold experts of each MoE block to its CPU server: ~5.5 experts and ~7 (token, expert)
-pairs per block and GPU, ~420-500 µs, against ~650 µs of the GPU's own work between two blocks, i.e. ~40 % of a step.
-`bench_http.py` as above, `NEMOCHONK_STATS=500`, 52 per block per GPU, 1M tokens:
+A decode step sends each GPU's cold experts of each MoE block to its CPU server: ~7-8 experts and ~9-11 (token,
+expert) pairs per block and GPU in these tests, ~500-630 µs, against ~600 µs of the GPU's own work between two blocks.
+First tests, `bench_http.py` as above, `NEMOCHONK_STATS=500`, 52 per block per GPU, 1M tokens:
 
 | `NEMOCHONK_CPUS` | CPU kernel | Chat | Prompt 6.4k / 32k | Generation 6.4k / 32k | CPU per block (µs per expert) |
 |---|---|---|---|---|---|
-| **`1-8;9-16`** (8 per GPU, mostly one CCD each; default) | before | 63.4 t/s | 1681 / 2093 t/s | 62.4 / 63.5 t/s | 409-434 µs (75) |
+| `1-8;9-16` (8 per GPU, mostly one CCD each; the default then) | before | 63.4 t/s | 1681 / 2093 t/s | 62.4 / 63.5 t/s | 409-434 µs (75) |
 | `4-7,16-19;8-11,24-27` (8 per GPU over two CCDs) | before | 60.8 t/s | 1681 / 2084 t/s | 58.2 / 59.4 t/s | 391-530 µs (80) |
 | `2-7,16-21;10-15,24-29` (12 per GPU over two CCDs) | before | 63.3 t/s | 1692 / 2064 t/s | 59.5 / 63.5 t/s | 446-544 µs (83) |
-| **`1-8;9-16`** (default) | new w1 | 62.6 t/s | 1746 / 2114 t/s | 60.8 / 66.2 t/s | 473-512 µs (79) |
+| `1-8;9-16` (the default then) | new w1 | 62.6 t/s | 1746 / 2114 t/s | 60.8 / 66.2 t/s | 473-512 µs (79) |
 | `1-6;9-14` (6 per GPU) | new w1 | 61.0 t/s | 1643 / 2041 t/s | 58.3 / 57.0 t/s | 459-521 µs (82) |
 | `1-4;9-12` (4 per GPU) | new w1 | 56.4 t/s | 1565 / 1851 t/s | 55.0 / 56.2 t/s | 531-675 µs (92) |
 
 One run each (chat and generation vary by ±5-10 % with the draft acceptance); the rows with the same kernel ran back
 to back.
 
-Neither more threads nor other CCDs shorten the CPU's share: the experts are bound by the RAM's read bandwidth. A plain
-read test (64 MiB per thread) reached 21.8 GB/s on one core, 39-45 GB/s on the 8 cores of one CCD, ~61 GB/s on 8
-cores over two CCDs, and only ~50-56 GB/s on 16-31 cores over all four CCDs, while 8 channels of DDR4-3200 would allow
-far more. These are single samples on the shared machine while other users' processes ran (load average ~5-6). The
-DIMMs run at 3200 MT/s (`dmidecode`: 4 x 32 GB and 4 x 16 GB, dual-rank RDIMMs). A possible cause, not verified: with
-the mixed sizes, only part of the RAM can be interleaved over all 8 channels, and the rest over the 4 channels of the
-larger DIMMs. Both GPUs' servers read
-at the same time: ~11 experts of ~2.5 MB per block, ~29 MB, i.e. ~0.5 ms at ~60 GB/s, which is the measured time.
-Prompts still gain from 8 threads (their CPU share is larger), so the default stays.
+That first conclusion ("neither more threads nor other CCDs help: the socket's bandwidth is ~55-62 GB/s") was
+wrong. Its read tests were single samples on the loaded machine, the CPU timings went through the prompt path's
+sleeping wait, and the 4-CCD row above (`4-7,16-19;...`) included core 17, where another user's single-threaded job
+usually ran. Measured again on the idle machine (98 % idle) with the read test of
+[`bench_server.cpp`](../vllm-rtx3090-nemochonk/experts/bench_server.cpp) (64 MiB per thread, best of three):
+
+| Cores | 0 | 0-3 (one CCX) | 0-7 (one CCD) | 0-15 (two CCDs) | 0-1,8-9,16-17,24-25 | 0-3,8-11,16-19,24-27 | 0-31 |
+|---|---|---|---|---|---|---|---|
+| Read bandwidth | 22.5 GB/s | 41.8 GB/s | 42.3 GB/s | 76.1 GB/s | 84.3 GB/s | 90.6 GB/s | 89.3 GB/s |
+
+The limit is each CCD's link to the I/O die (~42 GB/s, reached by the 4 cores of one CCX already), and ~90 GB/s for
+the socket. The DIMMs (`dmidecode`: 4 x 32 GB and 4 x 16 GB dual-rank RDIMMs at 3200 MT/s) are not what limits a
+CCD; whether the mixed sizes cap the socket's ~90 GB/s (8 channels of DDR4-3200 would give ~205 GB/s in theory) is
+not known, and it does not matter here: the two servers together reach ~83 GB/s. The old default `1-8;9-16` puts both
+servers mostly on CCDs 0 and 1, i.e. on two links.
+
+`bench_server.cpp` with both servers in one process, rung together as the GPUs reach a block together and timed by the
+slower one (6 experts of 3 tokens per server and request, 600 µs of GPU work between requests, two rounds):
+
+| `NEMOCHONK_CPUS` | 1 token per expert | 2 tokens per expert |
+|---|---|---|
+| `1-8;9-16` (old default: CCDs 0-1, 0-2) | 550-562 µs (73 GB/s of weights) | 698-702 µs |
+| `0-7;8-15` (one CCD each) | 552-554 µs | |
+| `4-7,16-19;8-11,24-27` | 530-532 µs | |
+| `0-3,20-23;8-11,24-27`, `0-3,8-11;20-23,24-27` | 483 µs | |
+| **`4-7,12-15;20-23,28-31`** (one CCX of two CCDs per GPU, all four CCDs) | **482 µs (83 GB/s)** | **639 µs** |
+
+Experts shared by tokens are slower (the kernel's compute grows with the tokens): the CPU's share is not only
+bandwidth. The served model, `bench_http.py --tests chat depth edit --depth 6400 32000 --repeat 2 --long-requests 1
+--chat-n-predict 256`, alternating (A1, P1, A2, P2):
+
+| `NEMOCHONK_CPUS` | Chat | Prompt 6.4k / 32k | Generation 6.4k / 32k | Edit | CPU per request (µs per expert) |
+|---|---|---|---|---|---|
+| `1-8;9-16` | 63.6 / 64.4 t/s | 1774 / 2132, 1685 / 2087 t/s | 62.0 / 66.7, 61.0 / 65.5 t/s | 76.7 / 76.3 t/s | 523-631 µs (~77) |
+| **`4-7,12-15;20-23,28-31`** (default) | **64.1 / 65.7 t/s** | 1750 / 2141, 1725 / 2130 t/s | 65.2 / 73.1, 65.3 / 67.5 t/s | **78.1 / 80.2 t/s** | 501-635 µs (~74.5) |
+
+The edit test repeats within ±0.5 %: +3.6 %. The served gain is smaller than in the benchmark, as the step also waits
+for the slower GPU's server (below). The first CCX of each CCD (cores 0, 8, 16, 24 and their neighbours) stays free
+for the serving processes, the VL servers and other users.
 
 ### The CPU kernel
 
@@ -141,6 +194,43 @@ Through the doorbell, as the GPU sends them (8 threads, 6 experts of 3 tokens): 
 The new w1 is as fast here (bandwidth-bound) and faster where the CPU computes (the RTX 3090's machine, fewer threads);
 w2 in pairs is slower here, as it reads more.
 
+### A decode step's profile
+
+The torch profiler on both GPUs (`agx_ai.benchmark.vllm.capture_profile`, 80 steps of a 200-token answer, the CPU
+threads `4-7,12-15;20-23,28-31`), summed by `profile_kernels.py` per MoE block (29 per step: 28 and the drafter's),
+GPU 0 (GPU 1 alike):
+
+| Kernel | µs per block | Share | What |
+|---|---|---|---|
+| `wait_add_kernel` | 225 | 25 % | waiting for the CPU's experts (beyond the hot experts' GPU time) |
+| `_w8_kernel` | 187 | 21 % | the int8 dense layers (TP-halved): the large ones at ~450 GB/s, the A4000's bandwidth |
+| `cross_device_reduce_1stage` | 83 | 9 % | the all-reduces: ~5 µs each, but ~41 µs for the one after the MoE, which waits for the other GPU's slower CPU server |
+| `humming` | 78 | 9 % | the hot experts (MXFP4) |
+| `cutlass`, BF16 and FP32 GEMMs | 103 | 11 % | the small BF16 layers, the FP32 router |
+| `gemv2T_kernel_val` | 27 (395 per call) | 3 % | the drafter's head (below) |
+| `score_kernel` and the top-k | 30 | 3 % | the indexer (at ~37 tokens of context) |
+| Memcpy HtoD | 36 | 4 % | the K/V rows from RAM |
+
+Under the profiler kernels run a bit slower. What is left: the CPU (its wait, and the imbalance between the two servers
+that the all-reduce after each MoE block absorbs, ~1.2 ms per step), and the int8 GEMVs, already at the bandwidth.
+
+### The drafter's head
+
+The MTP drafter computes the logits of the 32768 most frequent tokens (`agx_draft.py`). With TP 2 each GPU computed
+those in its half of the lm_head, padded to the larger count: the frequent tokens have low ids, so both GPUs computed
+~30000 rows of 3072 in BF16 (~184 MB) in a cuBLAS GEMV: 395 µs per draft, ~0.8 ms per step. Now the GPUs exchange
+their drafted rows once (from the int8 lm_head, `agx_int8.py`) and each keeps every second one in int8: 16384 x 3072
+int8 per GPU through the int8 kernel, and the all-gather as before. The same served A/B (N1, N2 against P1, P2 above,
+all with `4-7,12-15;20-23,28-31`):
+
+| Drafter's head | Chat | Prompt 6.4k / 32k | Generation 6.4k / 32k | Edit (draft acceptance) | Peak VRAM |
+|---|---|---|---|---|---|
+| BF16, split by the lm_head's halves | 64.1 / 65.7 t/s | 1750 / 2141, 1725 / 2130 t/s | 65.2 / 73.1, 65.3 / 67.5 t/s | 78.1 / 80.2 t/s (85-88 %) | 13204 / 13359 MiB |
+| **int8, balanced** (default) | **67.6 / 67.9 t/s** | 1742 / 2146, 1780 / 2148 t/s | 71.1 / 72.2, 66.0 / 70.7 t/s | **83.1 / 82.6 t/s** (87-88 %) | 13106 / 13261 MiB |
+
+The same draft acceptance (the drafted logits differ only in the rounding of the BF16 rows' products), +4.5 % in the
+edit test, 98 MiB less VRAM per GPU. With one GPU (`../vllm-rtx3090-nemochonk`) the head is unchanged.
+
 ## Tensor parallelism (2026-12-18)
 
 The port of [`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md) ran on one CUDA GPU. With
@@ -151,7 +241,7 @@ shared code (the RTX 3090's single GPU behaves as before):
 
 - **The experts** ([`agx_offload.py`](../agx_ai/vllm/nemochonk/agx_offload.py)): GPU r owns the experts at positions r,
   r + 2, ... of each block's ranking, so that both get equally used ones. Its first `NEMOCHONK_HOT` are in its VRAM, the
-  rest in its own pinned RAM with its own CPU server (`NEMOCHONK_CPUS=1-8;9-16`: one list per GPU). In decode steps, the
+  rest in its own pinned RAM with its own CPU server (`NEMOCHONK_CPUS=4-7,12-15;20-23,28-31`: one list per GPU). In decode steps, the
   experts of the other GPU are neither computed nor sent to the CPU (the slot -2 of
   [`bridge.cu`](../vllm-rtx3090-nemochonk/experts/bridge.cu)); in prompt chunks, each GPU streams only its own cold
   experts, so the PCIe copies are split between the two links. Each GPU adds its own experts' outputs (prompt chunks in

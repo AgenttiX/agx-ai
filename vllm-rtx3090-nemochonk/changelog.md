@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-18 (shared code, measured on the RTX A4000, 3)
+
+- The indexer's top-k: in rows of at least 131072 positions, the positions of the first pass's threshold bin are kept
+  (up to 32768), so that the second and third passes and the counts read only those: three reads of the scores instead
+  of five, identical selections, 1.25-1.6x in prompt chunks and 1.35x per decode layer at 1M positions (RTX A4000). Not
+  yet measured here.
+- `experts/bench_server.cpp`: the CPU server through the decode steps' doorbell (the old timing through
+  `nemo_server_wait` included its 20 µs sleeps), one server per GPU with `;`.
+- `agx_draft.py`: with TP, the drafted rows balanced between the GPUs in int8 (one GPU: unchanged).
+
 ## 2026-12-18 (shared code, measured on the RTX A4000)
 
 - The indexer: prompt chunks and the decode steps of one request scored by a Triton kernel on the tensor cores straight

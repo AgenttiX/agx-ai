@@ -5,6 +5,23 @@
 - The LLM on port 9931 instead of 9932, the embedding model on 9933 instead of 9934, the reranker on 9934 instead of
   9935 (the scheme of `AGENTS.md`).
 
+## 2026-12-18 (3)
+
+- The CPU threads by CCX: `NEMOCHONK_CPUS=4-7,12-15;20-23,28-31` (one CCX of two CCDs per GPU) instead of `1-8;9-16`:
+  each CCD's link reads ~42 GB/s, the socket ~90 GB/s (measured again on the idle machine; the earlier ~55-62 GB/s and
+  "threads and CCDs do not matter" came from single samples on the loaded machine and a timing through the prompt
+  path's sleeping wait). 482 instead of 550-562 µs per block for both servers in `bench_server.cpp`, served: edits
+  76.3-76.7 -> 78.1-80.2 t/s, chat 63.6-64.4 -> 64.1-65.7 t/s.
+- The drafter's head balanced between the GPUs in int8 (shared code, TP only): 395 µs -> ~70 µs per draft; chat
+  67.6-67.9 t/s, edits 82.6-83.1 t/s, the same draft acceptance, 98 MiB less VRAM per GPU.
+- The indexer's top-k with three reads of the scores instead of five (shared code; identical selections): 1.25-1.6x
+  in prompt chunks, 1.35x per decode layer at 1M positions; a 300k-token prompt 1957 -> 1989 t/s. With all of these, a 1040032-token
+  prompt in 15.1 min (1146.5 instead of 1081 t/s), generation there 43.2 instead of 35.1 t/s.
+- A profile of a decode step with TP 2 (README.md): 25 % waiting for the CPU's experts, 21 % int8 GEMVs at the
+  bandwidth, the all-reduce after each MoE block waiting ~41 µs for the slower CPU server.
+- `experts/bench_server.cpp` (the CPU server through the doorbell, both GPUs' servers together) and
+  `agx_ai.benchmark.vllm.capture_profile`.
+
 ## 2026-12-18 (2)
 
 - 1M tokens of context (`max-model-len: 1048576`, `kv-cache-memory-bytes: 1600000000`, KV cache for ~1.1M tokens) with

@@ -195,11 +195,11 @@ def machines() -> list[Machine]:
                 # weights in RAM: 14819 t/s (vllm-rtx-a4000-qwen4/README.md).
                 # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx-a4000-nemochonk/README.md, TP 2 with 52
                 # experts per block on each GPU and the rest in RAM, 1M tokens of context, next to the VL servers
-                # (2026-12-18: chat 63.0 t/s, 6.4k-token prompt 1730 t/s; 70.2 and 1766 t/s with 80 per block and 327680
-                # tokens).
+                # (2026-12-18, the CPU threads by CCX and the balanced int8 drafter's head: chat 67.6-67.9 t/s,
+                # 6.4k-token prompt 1742-1780 t/s; 70.2 and 1766 t/s with 80 per block and 327680 tokens).
                 [
                     ("", "PaperQA2 RAG", "", ""),
-                    (vllm, "Mistral 5 Nano", "63", "1730"),
+                    (vllm, "Mistral 5 Nano", "68", "1761"),
                     (vllm, "Qwen4-35B-A3B", "234", "4321"),
                     (vllm, "Qwen3.8-27B", "102", "1449"),
                     (vllm, gemma_moe, "254", "4760"),

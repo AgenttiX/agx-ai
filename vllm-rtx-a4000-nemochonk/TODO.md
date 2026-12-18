@@ -1,17 +1,22 @@
 # TODO
 
-- The decode step's CPU share (~420-500 µs per MoE block, ~40 % of a step) is set by the RAM's read bandwidth: ~55-62
-  GB/s for the whole socket in a plain read test, shared by both GPUs' servers. More threads, other CCDs or a faster
-  kernel did not help (README.md). Fewer bytes per step would: more experts in the VRAM (the VRAM is full at 1M tokens of
-  context), re-ranking the experts from more usage, or the rarely used experts' w2 in a more compact form. Check
-  whether the mixed DIMMs (4 x 32 GB and 4 x 16 GB) leave part of the RAM interleaved over only 4 channels (a hypothesis),
-  and the bandwidth on an idle machine.
-- The remaining decode-step GPU time (~650 µs per MoE block): a torch profile with TP 2 (all-reduces, int8 layers with
-  the halved shapes of TP 2, the attention reading the K/V from RAM).
-- Prompts deep in the context: the indexer's top-k now takes about as long as its scores (each reads the FP32 scores
-  five times); a selection with fewer passes over them.
+- The two GPUs' CPU servers each compute only their own GPU's cold experts, and the all-reduce after each MoE block
+  waits for the slower one: ~41 µs per block instead of ~5 (the profile in README.md), ~1.2 ms per step. Cold experts
+  in shared memory that both servers can read, and each step's cold experts split evenly between them (by count and
+  tokens, decided identically on both GPUs from the replicated router output), would remove most of it. A simulation
+  from the usage corpus gave ~14 % fewer experts on the slower server.
+- The CPU's share is partly compute: experts used by 2 of 3 tokens took ~30 % longer in `bench_server.cpp`. w1's rows
+  are read whole for every token (only w2's zero rows are skipped).
+- Re-rank the experts from more usage, checked out of sample (rank on some conversations, measure the coverage on
+  others: `usage/corpus-2026-12-18.npz` has only the sums, so record the usage per conversation with
+  `NEMOCHONK_USAGE`). `rankings.json` is shared with `../vllm-rtx3090-nemochonk`.
+- The top-k with the gathered threshold bin falls back to full reads when more than 32768 positions fall into the
+  first pass's bin (0.70x then, in a test with all scores in one quarter-octave): count how often real rows overflow.
+- The int8 GEMVs with few programs (N = 3072: 96 programs on 48 SMs) below the bandwidth: narrower tiles or split-K.
 - Prompts with the VL servers busy: their layers are streamed over the same PCIe links as the experts (a 300k-token
   prompt at 499 instead of 1040 t/s while both got texts without a pause).
 - Images: the vision tower (1.6 GiB, split by TP) on the CPU or streamed from RAM, as on the RTX 3090.
 - The quality measurement with the whole vocabulary and more text (the top 20 of 1641 tokens so far).
-- Everything in the TODO of `../vllm-rtx3090-nemochonk` that applies (drafts by content, re-ranking the experts).
+- Whether the socket's ~90 GB/s is capped by the mixed DIMMs (4 x 32 GB and 4 x 16 GB); it does not limit the two
+  servers now (~83 GB/s together).
+- Everything in the TODO of `../vllm-rtx3090-nemochonk` that applies (drafts by content).

@@ -867,15 +867,23 @@ What has given the largest gains, roughly in order:
 - **CPU expert threads across all CCDs of a Threadripper** (3970X, 16 threads, Mistral 5 Nano, 2026-12-18): 2 per CCX
   instead of cores 1-16 (2 CCDs) made the experts' share 12 % shorter, but the decode speed stayed the same and prompts
   were 3-4 % slower (the serving processes share the CCXs); 24 threads were no faster.
-- **Measure the RAM's read bandwidth before tuning CPU expert threads** (Threadripper PRO 3975WX, two GPUs' servers,
-  Mistral 5 Nano with TP 2, 2026-12-18): a plain read test gave 21.8 GB/s on one core, 39-45 GB/s per CCD and only
-  ~50-62 GB/s for the socket (single samples on a loaded shared machine; mixed 32 and 16 GB DIMMs, which may leave part
-  of the RAM interleaved over only 4 of the 8 channels: not verified). The
-  decode step's ~11 cold experts of ~2.5 MB per block then take ~0.5 ms whatever the threads: 8, 12, 6 per GPU and 8
-  over two CCDs were all within noise (4 were slower). A kernel that computes faster but reads more loses there: w2 in
-  pairs of neurons (one 32-byte load for 32 outputs of two neurons) was 1.3x faster per thread but read the pairs with
-  one active neuron (16 % more bytes) and was slower served; w1 with two blocks per load (same bytes) was 1.37x per
-  thread and as fast served.
+- **Measure the RAM's read bandwidth per CCD before tuning CPU expert threads, on an idle machine** (Threadripper PRO
+  3975WX, two GPUs' servers, Mistral 5 Nano with TP 2, 2026-12-18): each CCD's link to the I/O die reads ~42 GB/s (one
+  CCX of 4 cores already reaches it), two CCDs ~76-84, the socket ~90 GB/s; one core 22.5. Servers on cores 1-8 and
+  9-16 (mostly two CCDs) read ~73 GB/s together; one CCX of two CCDs per GPU (`4-7,12-15;20-23,28-31`) ~83 GB/s: 12 %
+  less CPU time per block in a synchronized benchmark, +3.6 % in the served edit test. Single read samples on a loaded
+  shared machine (another user's job on one of the cores) had suggested ~55-62 GB/s for the socket and "threads and
+  CCDs do not matter"; that was wrong. Time the servers together (both GPUs reach a block at the same moment, the
+  all-reduce waits for the slower) and through the decode path's doorbell, not through a wait that sleeps
+  (`experts/bench_server.cpp`). Experts used by 2 of 3 tokens cost ~30 % more: the CPU's share is partly compute. A
+  kernel that computes faster but reads more still loses: w2 in pairs of neurons (one 32-byte load for 32 outputs of two
+  neurons) was 1.3x faster per thread but read the pairs with one active neuron (16 % more bytes) and was slower served;
+  w1 with two blocks per load (same bytes) was 1.37x per thread and as fast served.
+- **Balance a reduced draft vocabulary across tensor-parallel ranks** (Mistral 5 Nano, TP 2, 2026-12-18): the most
+  frequent tokens have low ids, so splitting the drafted rows by the lm_head's vocabulary halves put ~30000 of 32768 on
+  one GPU and both computed that many (padded): 395 µs per draft in a BF16 cuBLAS GEMV. Exchange the rows once at the
+  start and give each GPU every second one, in int8 through the int8 GEMV: chat +4-5 %, edits +4.5 %, the same draft
+  acceptance, 98 MiB less VRAM per GPU.
 - **Indexers of sparse attention (DSA) on Ampere** (Mistral 5 Nano, RTX A4000, 2026-12-18): score from the paged int8
   keys in place on the tensor cores (Triton `tl.dot`, 16-row tiles for a decode step's 3 tokens; FP32 accumulation of
   the exact int8 values and the scale after gives the same selections as an FP32 CUDA kernel) instead of a BF16 copy of
