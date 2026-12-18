@@ -13,10 +13,14 @@ services:
       # with vLLM's prefetch offloading of the YAML file.
       - VLLM_STREAM_VISION_TOWER=1
       - VLLM_EMBED_TOKENS_UVA=1
-      # 40 of the 60 compute units, so that Mistral's expert worker gets the other 20 at once: while both servers
-      # worked without a pause, Mistral generated 76 instead of 41-44 t/s (92 t/s with them idle), and they embedded
-      # 4384 instead of 5567-5579 t/s (README.md). EMBEDDING_CU_LAST=59: all of them.
-      - HSA_CU_MASK=0:0-${EMBEDDING_CU_LAST:-39}
+      # 40 of the 60 compute units while Mistral 5 Nano generates, so that its expert worker gets the other 20 at once,
+      # all 60 otherwise (../vllm-radeon-vii/cu_switch.c: Mistral's CPU expert server counts its requests in
+      # /nemochonk-busy). With 40 units all the time (HSA_CU_MASK), Mistral generated 76 instead of 41-44 t/s while
+      # both servers worked without a pause, and they embedded 4384 instead of 5567-5579 t/s (README.md).
+      # EMBEDDING_CU_LAST=59: all of them always.
+      - LD_PRELOAD=/usr/local/lib/libvram_guard.so /usr/local/lib/libcu_switch.so
+      - CU_SWITCH_SHM=/nemochonk-busy
+      - CU_SWITCH_BUSY=0-${EMBEDDING_CU_LAST:-39}
     volumes:
       - ./config-qwen3-vl-embedding-2b-ram.yaml:/etc/vllm/config.yaml:ro
 
@@ -24,6 +28,8 @@ services:
     environment:
       - VLLM_STREAM_VISION_TOWER=1
       - VLLM_EMBED_TOKENS_UVA=1
-      - HSA_CU_MASK=0:0-${EMBEDDING_CU_LAST:-39}
+      - LD_PRELOAD=/usr/local/lib/libvram_guard.so /usr/local/lib/libcu_switch.so
+      - CU_SWITCH_SHM=/nemochonk-busy
+      - CU_SWITCH_BUSY=0-${EMBEDDING_CU_LAST:-39}
     volumes:
       - ./config-qwen3-vl-reranker-2b-ram.yaml:/etc/vllm/config.yaml:ro

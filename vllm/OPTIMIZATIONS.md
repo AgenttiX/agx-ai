@@ -970,7 +970,17 @@ What has given the largest gains, roughly in order:
   (power-of-two rounding); `empty_pinned` (mmap + `hipHostRegister`/`cudaHostRegister`) works on ROCm too.
 - **Two processes on one AMD GPU:** a compute-bound server (embeddings) delays a latency-bound neighbour (MoE expert
   kernels) by its long kernels: Mistral 5 Nano fell from 92 to 41-44 t/s while the embedding pair worked. `HSA_CU_MASK=0:0-39`
-  for the servers (40 of 60 compute units): 76 t/s, the servers 21-27 % slower.
+  for the servers (40 of 60 compute units): 76 t/s, the servers 21-27 % slower. The mask can change at run time:
+  `hsa_amd_queue_cu_set_mask` on the queues of the process, which a preloaded library records by interposing
+  `hsa_queue_create` (`vllm-radeon-vii/cu_switch.c`, ~0.1-0.3 ms per switch). The runtime ANDs it with `HSA_CU_MASK`,
+  so that must not be set. Switched by the neighbour's load (40 units while Mistral generates, 60 otherwise), the
+  servers keep their full speed while it is idle at no measurable cost to it. A library that keeps a `getenv` pointer
+  must copy the string: vLLM changes its environment, and the pointer went stale (the library never found its segment).
+- **Splitting work between a CPU and a shared GPU by measured times:** the GPU's latency while a neighbour computes rises
+  in its fixed part (waiting behind the neighbour's kernels: 50 -> 150-210 µs), not per unit of work. Lines fitted to the
+  recent requests (with fixed costs as prior, and a decay back to it when the GPU got no work) gave the CPU ~1 more of
+  ~10 experts and Mistral 5 Nano 6-7 % more under load (`vllm-rtx3090-nemochonk/experts/server.cpp`). The GPU's latency
+  has to come from the GPU's side (a completion time stamp): the CPU's wait after its own part only bounds it.
 - CPU image (`vllm/vllm-openai-cpu`): `dtype: float32` on CPUs without BF16 (Zen 2: BF16 5x, FP16 6x slower),
   `VLLM_CPU_KVCACHE_SPACE` (1 GiB is enough for bidirectional models, which keep no KV cache); do not give it GPUs.
   Threads: `VLLM_CPU_OMP_THREADS_BIND=nobind` with `OMP_NUM_THREADS` on a machine shared with other users

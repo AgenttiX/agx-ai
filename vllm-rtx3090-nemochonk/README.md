@@ -9,7 +9,7 @@ the RAM. The same port (9931) and API key as the other configurations of the RTX
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 104 per block on the RTX 3090, 132 on the Radeon VII next to the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18) (their weights in RAM), the rest in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the dense layers in int8, the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM; MTP with 2 drafted tokens from the 32768 most frequent tokens; text and images (the vision tower streamed from RAM) | 1048576 | RTX 3090: 21532-21774 MiB idle (with the desktop, ~0.6-0.9 GiB), 22608 MiB in the benchmark, 23475 MiB during a 1043105-token prompt with an image at its end; Radeon VII: 11.5 GiB (15.5-15.8 GiB with the embedding pair) | ~52 GiB (37 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 3.3 GiB of the vision tower, 1.5 GiB of token embedding) | chat 92.1 t/s; 91.7 / 94.7 t/s at 6.4k / 32k; edits 101 t/s ([shared Radeon VII](#next-to-the-embedding-pair-with-its-weights-in-ram-2026-12-18): 6-8 % slower than with the whole card, 76 t/s while the embedding pair works without a pause); 73.0 t/s at 200k before the kernels of part 2 | 1621 / 2130 t/s at 6.4k / 32k; an image of 1280 x 960 pixels (1667 tokens) 2.0 s; 1606 t/s at 200k and ~1000 t/s at 200-400k before part 2; 1M tokens in 27 min (639 t/s on average) | one request at a time; retrieval 88/88 at 9k and 33k tokens, needles right up to 1037380 tokens; the first request after a start compiles kernels for ~1 min; no llama.cpp support for the model |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 104 per block on the RTX 3090, 132 on the Radeon VII next to the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18) (their weights in RAM), the rest in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the dense layers in int8, the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM; MTP with 2 drafted tokens from the 32768 most frequent tokens; text and images (the vision tower streamed from RAM) | 1048576 | RTX 3090: 21532-21774 MiB idle (with the desktop, ~0.6-0.9 GiB), 22608 MiB in the benchmark, 23475 MiB during a 1043105-token prompt with an image at its end; Radeon VII: 11.5 GiB (15.5-15.8 GiB with the embedding pair) | ~52 GiB (37 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 3.3 GiB of the vision tower, 1.5 GiB of token embedding) | chat 92.1 t/s; 91.7 / 94.7 t/s at 6.4k / 32k; edits 101 t/s ([shared Radeon VII](#next-to-the-embedding-pair-with-its-weights-in-ram-2026-12-18): 6-8 % slower than with the whole card; 77-82 t/s while the embedding pair works without a pause, [split by measured times](#split-by-measured-times-and-compute-units-by-load-2026-12-18)); 73.0 t/s at 200k before the kernels of part 2 | 1621 / 2130 t/s at 6.4k / 32k; an image of 1280 x 960 pixels (1667 tokens) 2.0 s; 1606 t/s at 200k and ~1000 t/s at 200-400k before part 2; 1M tokens in 27 min (639 t/s on average) | one request at a time; retrieval 88/88 at 9k and 33k tokens, needles right up to 1037380 tokens; the first request after a start compiles kernels for ~1 min; no llama.cpp support for the model |
 
 `bench_http.py --tests chat depth edit image --depth 6400 32000 --repeat 2 --long-requests 1 --chat-n-predict 256`,
 2026-12-18, with the embedding pair idle (generation varies by ±10 % with the draft acceptance); the 1M-token prompt
@@ -144,9 +144,48 @@ The whole card is 6-8 % faster (20-30 % next to the pair with its weights in VRA
 `uv run agx-ai start vllm-rtx3090-nemochonk` starts the pair first, then this configuration with 132 experts per block
 (`NEMOCHONK_RVII_PER_BLOCK`): with 136, the Radeon VII peaked at 16234 of 16368 MiB while both servers worked without
 a pause; with 132 at 15752 MiB under four image streams. While both servers work without a pause, their long kernels
-delay the worker's: chat 41-44 t/s, 76 t/s with the pair on 40 of the 60 compute units (`HSA_CU_MASK`, the default of
-the variant; the pair is then 21-27 % slower, table in its README). For the whole card: stop the pair and start this
-one with `NEMOCHONK_RVII_PER_BLOCK=` (empty).
+delay the worker's: chat 41-44 t/s, 76 t/s with the pair on 40 of the 60 compute units (`HSA_CU_MASK`; the pair is
+then 21-27 % slower, table in its README). Since then, the pair gets 40 compute units only while Mistral generates, and
+the experts are split by measured times ([below](#split-by-measured-times-and-compute-units-by-load-2026-12-18)). For
+the whole card: stop the pair and start this one with `NEMOCHONK_RVII_PER_BLOCK=` (empty).
+
+### Split by measured times and compute units by load (2026-12-18)
+
+Two changes for the time when both work:
+
+- **The split between the CPU and the Radeon VII by measured times** (`experts/server.cpp`, `NEMOCHONK_SPLIT`): the
+  CPU expert server gave the Radeon VII as many of its experts in a decode step as it computes in the time that the CPU
+  needs for the rest, by fixed costs (50 µs per expert on the CPU, 45 µs + 10 µs per job of up to 4 tokens on the
+  Radeon VII). Now it fits both as straight lines to the last ~100 requests: the CPU's time of its part of each request,
+  and the Radeon VII's time from the request to its answer (the worker writes the time of its answer, `done_ns` in
+  `rvii.h`, protocol version 2, as the CPU's own wait would only bound it). The fixed costs are the prior of the fits,
+  and a request without work for the Radeon VII lets its fit return to them, so that it gets work again after a busy
+  phase. With the pair idle, the fits are close to the old costs (CPU 24-36 + 41-44 µs per expert, Radeon VII 53-59 +
+  11-12 µs per job); while the pair computes, the Radeon VII's fixed part rises to 150-210 µs (waiting behind the pair's
+  kernels, rather than slower kernels: 18-19 µs per job), and the CPU takes ~1 more of the ~10 experts per request.
+  `NEMOCHONK_SPLIT=fixed`: the old split; `NEMOCHONK_STATS=n` logs the fitted lines every n requests.
+- **The pair's compute units by Mistral's load** ([`../vllm-radeon-vii/cu_switch.c`](../vllm-radeon-vii/cu_switch.c),
+  preloaded in the pair's containers): the CPU expert server counts its requests in `/dev/shm/nemochonk-busy`, and the
+  library sets the compute-unit mask of the pair's queues at run time (`hsa_amd_queue_cu_set_mask`, ~0.1-0.3 ms per
+  switch) to 40 units while the counter changed in the last 300 ms, and to all 60 otherwise. A probe kernel ran 4.81 ms
+  on all units and 6.93 ms on 40, switching back and forth with the counter.
+
+Same session, each variant started anew, the pair under load as [before](#next-to-the-embedding-pair-with-its-weights-in-ram-2026-12-18)
+(2 threads of embeddings, 2 of reranking, 1 of images, without a pause), chat test with 6 requests each (±10 %):
+
+| Split | Pair's compute units | Mistral, pair idle | Mistral, pair under load | Pair alone: embeddings, 64 x 500 tokens / rerank 20 chunks |
+|---|---|---|---|---|
+| fixed (before) | 40 always (`HSA_CU_MASK`) | 94.1 / 94.4 t/s | 79.0 / 78.6 t/s | 4356 / 4371 t/s, 2.09-2.13 s |
+| measured | 40 always | 92.2 / 90.7 t/s | 84.3 / 84.5 t/s | (the same) |
+| fixed | 40 while Mistral generates | 93.0 t/s | 82.5 t/s | 5526-5574 t/s, 1.66-1.72 s |
+| **measured** (default) | **40 while Mistral generates** | 95.4 / 96.7 t/s | 82.1 / 77.3 t/s (one request at 56 t/s) | 5526-5574 t/s, 1.66-1.72 s |
+
+The measured split gave 6-7 % more under load with the fixed mask, and nothing measurable with the pair idle. The
+switch gives the pair its full speed back whenever Mistral is idle (27 % more embeddings, reranking 2.1 -> 1.7 s), at
+no cost to Mistral beyond the noise of this test (77-82 t/s under load against 79-85). The default has both; with it,
+the retrieval test gave 44/44 at 9151 tokens, as before. To keep
+the pair at 40 units always (e.g. if Mistral is used at the same time as heavy embedding jobs), set `HSA_CU_MASK=0:0-39`
+and `CU_SWITCH_SHM=` (empty) for both services of the pair in an override file.
 
 ## Context: the K/V in RAM (2026-12-18)
 
@@ -376,7 +415,8 @@ threads), `NEMOCHONK_STATS=n` (the CPU server's times every n requests), `NEMOCH
 `NEMOCHONK_EMBED_RAM=0` (the embedding on the GPU), `NEMOCHONK_KV_RAM` (the K/V in RAM, 1 in the compose file), `NEMOCHONK_CPU_PREFILL=0` (prompts stream all cold experts),
 `NEMOCHONK_REFERENCE=1` (the PyTorch reference), `NEMOCHONK_INT8=0` (the dense layers in BF16),
 `NEMOCHONK_DRAFT_VOCAB=file:n` (empty: the whole vocabulary for drafts), `NEMOCHONK_GDP=0` (FLA's recurrence in decode
-steps), `NEMOCHONK_THP=1` (huge pages for the host buffers), `NEMOCHONK_CPU_US` / `NEMOCHONK_RVII_US` (the costs per
-expert for the split between the CPU and the Radeon VII), `NEMOCHONK_VISION_STREAM=0` (the vision tower in VRAM, 3.3 GB),
+steps), `NEMOCHONK_THP=1` (huge pages for the host buffers), `NEMOCHONK_SPLIT=fixed` (the split between the CPU and the
+Radeon VII by fixed costs instead of measured times), `NEMOCHONK_CPU_US` / `NEMOCHONK_RVII_US` /
+`NEMOCHONK_RVII_FIXED_US` (those costs, and the prior of the measured split), `NEMOCHONK_VISION_STREAM=0` (the vision tower in VRAM, 3.3 GB),
 `NEMOCHONK_VISION_PATCHES` (patches encoded at once, 16384). Of the compose file: `NEMOCHONK_RVII_PER_BLOCK` (experts per
 block on the Radeon VII, 132; empty: as many as fit).

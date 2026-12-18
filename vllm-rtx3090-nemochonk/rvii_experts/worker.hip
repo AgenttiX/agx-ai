@@ -348,6 +348,8 @@ int main(int argc, char** argv) {
     }
     CK(hipMemcpyAsync(seg->y, y, sizeof(float) * tokens * H, hipMemcpyDeviceToHost, st));
     CK(hipStreamSynchronize(st));
+    seg->done_ns = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     __atomic_store_n(&seg->resp_number, n, __ATOMIC_RELEASE);
     if (profile && count) {
       float a = 0, b = 0;

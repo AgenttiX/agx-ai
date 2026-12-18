@@ -2,6 +2,14 @@
 
 ## 2026-12-18
 
+- The cold experts of a decode step split between the CPU and the Radeon VII by measured times (straight lines fitted
+  to the last ~100 requests, the old fixed costs as their prior; `NEMOCHONK_SPLIT=fixed` for the old split), and the
+  embedding pair's compute units switched by Mistral's load (40 of 60 while it generates, all otherwise:
+  `../vllm-radeon-vii/cu_switch.c`, counter `/dev/shm/nemochonk-busy`). Chat with the pair under load 79 -> 84 t/s
+  with the measured split and the fixed mask, 77-82 t/s with both; with the pair idle 91-97 t/s in all variants; the
+  pair alone 4356-4371 -> 5526-5574 t/s (64 x 500 tokens), reranking 2.1 -> 1.7 s. The worker's protocol is version 2
+  (`done_ns`): both images together.
+- The default reasoning effort is `high` (the checkpoint's `tekken.json`), not `low` as the README said.
 - Images: the Pixtral tower with the weights of its 30 layers in pinned RAM (`agx_vision.py`), copied to the RTX 3090
   layer by layer; 16 images per request, ~0.6 s of tower for 1540 x 1540 pixels, 34 MiB more VRAM at rest, peak 22764
   MiB with the largest images. The model has no video input. Pinned buffers of exactly their size (the token embedding:

@@ -48,6 +48,10 @@ services:
       NEMOCHONK_KV_RAM: "1"
       # The CPU threads of the experts: one per core of 16 cores (the serving processes use the others)
       NEMOCHONK_CPUS: "1-16"
+      # The split of a decode step's cold experts between the CPU and the Radeon VII by their measured times (empty:
+      # measured, experts/server.cpp), or by fixed costs (fixed); NEMOCHONK_STATS=n logs the split every n requests.
+      NEMOCHONK_SPLIT: ${NEMOCHONK_SPLIT-}
+      NEMOCHONK_STATS: ${NEMOCHONK_STATS-}
       PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
     # The segment of the Radeon VII's worker is in the host's /dev/shm.
     ipc: host

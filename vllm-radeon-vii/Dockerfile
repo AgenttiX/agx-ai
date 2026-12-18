@@ -103,6 +103,12 @@ COPY weights-in-ram.patch /tmp/weights-in-ram.patch
 RUN patch -p1 --fuzz 0 -d /opt/vllm-venv/lib/python3.12/site-packages/vllm < /tmp/weights-in-ram.patch \
     && rm /tmp/weights-in-ram.patch
 
+# The compute units of a process switched at run time by a neighbour's load (cu_switch.c, preloaded only where it is
+# configured: ../vllm-radeon-vii-embedding/docker-compose.ram.yml, next to Mistral 5 Nano's experts).
+COPY cu_switch.c /tmp/cu_switch.c
+RUN gcc -O2 -Wall -shared -fPIC -I/opt/rocm/include -o /usr/local/lib/libcu_switch.so /tmp/cu_switch.c -ldl -lpthread \
+    && rm /tmp/cu_switch.c
+
 # The first start of a configuration compiles the kernels in a process of its own (README.md), once per image build.
 COPY --chmod=755 vllm_serve_warm.py /usr/local/bin/vllm-serve-warm
 RUN date +%s%N > /usr/local/share/agx-build-id

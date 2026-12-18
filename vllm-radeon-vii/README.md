@@ -471,6 +471,10 @@ The fixes:
   memory after the kernels have been compiled, which is fine.
 - [`vram_guard.c`](vram_guard.c) (preloaded) refuses allocations that would leave less than 48 MiB (`VRAM_GUARD_MIB`) by
   the driver's count, so that a full GPU causes an out-of-memory error instead of wrong answers.
+- [`cu_switch.c`](cu_switch.c) (in the image, preloaded only where configured: `CU_SWITCH_SHM`, `CU_SWITCH_BUSY`) sets
+  the compute-unit mask of the process's queues at run time by a neighbour's load: the embedding pair of
+  [`../vllm-radeon-vii-embedding/docker-compose.ram.yml`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18)
+  uses 40 of the 60 units while Mistral 5 Nano generates, all of them otherwise. Without its variables it does nothing.
 - Qwen's embedding is in RAM (`cpu-offload-params`, as for Gemma), as it had only ~65 MiB of headroom: -0.6 GiB of VRAM
   at the same speed. The context could be larger now, which has not been tried.
 

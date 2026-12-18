@@ -10,7 +10,9 @@ writes where they are in the checkpoint, and the worker copies them from the mem
 The CPU expert server of vLLM ([`../experts/server.cpp`](../experts/server.cpp)) sends it, for each decode step, the jobs
 of the experts that it has (up to 4 tokens each) over the segment of [`../experts/rvii.h`](../experts/rvii.h)
 (`/dev/shm/nemochonk-rvii`, `ipc: host`), as many as it computes while the CPU computes the others, and computes them
-itself if the worker does not answer within 50 ms or its heartbeat stops.
+itself if the worker does not answer within 50 ms or its heartbeat stops. The worker writes the time of each answer
+(`done_ns`), from which the server measures its latency for the split (protocol version 2: the worker and the vLLM
+image have to be from the same version, or the server does not use the worker).
 
 Kernels: `k_w1` (32 rows per workgroup, all loads of a thread issued first, the activation), `k_w2` (64 rows and 512
 neurons per workgroup, the words whose 8 neurons are all zero for the job's tokens skipped and not read), and `k_sum`
