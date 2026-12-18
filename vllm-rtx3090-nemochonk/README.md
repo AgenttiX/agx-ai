@@ -15,6 +15,9 @@ the RAM. The same port (9931) and API key as the other configurations of the RTX
 (generation varies by ±10 % with the draft acceptance); the 1M-token prompt with `long.py`-style file contents and the
 peak VRAM sampled every 2 s.
 
+The same image and code run Mistral 5 Nano with tensor parallelism on the two RTX A4000 of the big machine
+([`../vllm-rtx-a4000-nemochonk`](../vllm-rtx-a4000-nemochonk/README.md)): with one GPU, as here, they behave as before.
+
 ## Hardware
 
 | | |

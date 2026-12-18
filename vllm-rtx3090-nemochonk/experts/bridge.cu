@@ -9,8 +9,9 @@ using namespace nemo;
 
 namespace {
 
-// where[e] = 0: the expert is on this GPU, else it is sent. The ids kept for this GPU are written to local_ids
-// (slot numbers, -1 for the others).
+// slots[e] >= 0: the expert is in that slot on this GPU; -1: it is sent to the CPU; -2: another GPU of the tensor
+// parallel group computes it (neither). The ids kept for this GPU are written to local_ids (slot numbers, -1 for the
+// others).
 __global__ void submit_kernel(const uint4* __restrict__ x, const int* __restrict__ ids, const float* __restrict__ w,
                               const int* __restrict__ slots, int* __restrict__ local_ids, int tokens, int block,
                               Shared* shared, unsigned long long* counter, int* __restrict__ usage) {
@@ -20,9 +21,9 @@ __global__ void submit_kernel(const uint4* __restrict__ x, const int* __restrict
     if (i < tokens * TOP_K) {
       const int e = ids[i];
       const int slot = e >= 0 ? slots[e] : -1;
-      local_ids[i] = slot;
+      local_ids[i] = slot < 0 ? -1 : slot;
       if (usage && e >= 0) atomicAdd(&usage[block * EXPERTS + e], 1);
-      if (e >= 0 && slot < 0) send = e;
+      if (e >= 0 && slot == -1) send = e;
     }
     r->ids[i] = send;
     r->weights[i] = send >= 0 ? w[i] : 0.f;

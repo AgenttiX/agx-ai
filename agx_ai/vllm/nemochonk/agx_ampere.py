@@ -64,20 +64,32 @@ def stream() -> ctypes.c_void_p:
 
 
 class HostEmbedding(torch.nn.Module):
-    """A token embedding in pinned RAM, read by the GPU over PCIe (NEMOCHONK_EMBED_RAM=1): 1.5 GiB less VRAM."""
+    """A token embedding in pinned RAM, read by the GPU over PCIe (NEMOCHONK_EMBED_RAM=1): 1.5 GiB less VRAM.
 
-    def __init__(self, weight: torch.Tensor) -> None:
+    With tensor parallelism, each GPU has the rows of its part of the vocabulary (from ``start``, ``rows`` of them,
+    zeros for the other ids), and the parts are summed with an all-reduce, as in VocabParallelEmbedding.
+    """
+
+    def __init__(self, weight: torch.Tensor, start: int = 0, rows: int | None = None, ranks: int = 1) -> None:
         super().__init__()
-        self.rows: int = weight.shape[0]
-        self.table: torch.Tensor = weight.detach().to("cpu").pin_memory()
+        self.rows: int = weight.shape[0] if rows is None else rows
+        self.start: int = start
+        self.ranks: int = ranks
+        self.table: torch.Tensor = weight.detach()[:self.rows].to("cpu").pin_memory()
 
     def forward(self, ids: torch.Tensor) -> torch.Tensor:
         """The rows of the ids (0 for those out of range)."""
         flat = ids.reshape(-1).long()
+        if self.start:
+            flat = flat - self.start
         out = torch.empty((flat.shape[0], self.table.shape[1]), dtype=self.table.dtype, device=ids.device)
         check(library().nemo_gather(pointer(self.table), pointer(flat), pointer(out), flat.shape[0],
                                     self.table.shape[1] * self.table.element_size(), ctypes.c_longlong(self.rows),
                                     stream()))
+        if self.ranks > 1:
+            from vllm.distributed import tensor_model_parallel_all_reduce  # noqa: PLC0415
+
+            out = tensor_model_parallel_all_reduce(out)
         return out.view(*ids.shape, -1)
 
 
@@ -85,7 +97,12 @@ def embedding_to_ram(module: torch.nn.Module) -> None:
     """Move a VocabParallelEmbedding's weight to pinned RAM (once), and read its rows from there."""
     if os.environ.get("NEMOCHONK_EMBED_RAM", "1") != "1" or getattr(module, "agx_host", None) is not None:
         return
-    host = HostEmbedding(module.weight)
+    ranks = getattr(module, "tp_size", 1)
+    if ranks > 1:
+        shard = module.shard_indices
+        host = HostEmbedding(module.weight, shard.org_vocab_start_index, shard.num_org_elements, ranks)
+    else:
+        host = HostEmbedding(module.weight)
     module.agx_host = host
     module.forward = host.forward
     del module.weight

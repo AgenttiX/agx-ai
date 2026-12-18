@@ -98,7 +98,9 @@ _Z2E_GPU_DIRS: tuple[str, ...] = (
 )
 
 #: The configurations of the two RTX A4000 of the big machine (also those on other ports)
-_A4000_GPU_DIRS: tuple[str, ...] = ("llama-cpp-rtx-a4000", "vllm-rtx-a4000", "vllm-rtx-a4000-qwen4")
+_A4000_GPU_DIRS: tuple[str, ...] = (
+    "llama-cpp-rtx-a4000", "vllm-rtx-a4000", "vllm-rtx-a4000-qwen4", "vllm-rtx-a4000-nemochonk",
+)
 
 #: The configurations of the MX150 (2 GB) of the T480: the embedding server is on another port than the LLMs, but only
 #: one of them fits on the GPU.

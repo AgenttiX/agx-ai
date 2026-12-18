@@ -1,0 +1,85 @@
+# Mistral 5 Nano (NemoChonk 95B-A7B, https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) on the two RTX
+# A4000 of the big machine with tensor parallelism and the image of ../vllm-rtx3090-nemochonk: each GPU owns every second
+# expert of each block's ranking, the most used of them in its VRAM and the others in pinned RAM, computed by its own CPU
+# threads in decode and streamed to it in prompts. Qwen3-VL-Embedding-2B (GPU 1, port 9934) and Qwen3-VL-Reranker-2B
+# (GPU 0, port 9935) run next to it as in ../vllm-rtx-a4000-qwen4 (profile embedding, .env). See README.md.
+#
+#   uv run agx-ai start vllm-rtx-a4000-nemochonk   # or: docker compose up -d (after stopping the others)
+#
+# The same ports and API key as ../vllm-rtx-a4000-qwen4 (the LLM on 9932, LLAMA_API_KEY of ../llama-cpp/llama-cpp.env).
+
+services:
+  nemochonk:
+    # Built by ../.github/workflows/deploy-docker-vllm-rtx3090-nemochonk.yml. Locally (from the root of the repository):
+    # docker build -f vllm-rtx3090-nemochonk/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-nemochonk .
+    image: ${NEMOCHONK_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-nemochonk:latest}
+    container_name: vllm-a4000-nemochonk
+    init: true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0", "1"]
+              capabilities: [gpu]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - VLLM_API_KEY="$$LLAMA_API_KEY" exec vllm serve --config /etc/vllm/config.yaml $$NEMOCHONK_ARGS
+    env_file:
+      - ../llama-cpp/llama-cpp.env
+    environment:
+      # Extra arguments of vllm serve, e.g. for tests
+      NEMOCHONK_ARGS: ${NEMOCHONK_ARGS:-}
+      # The experts per block in the VRAM of each GPU (README.md)
+      NEMOCHONK_HOT: ${NEMOCHONK_HOT:-80}
+      # The sparse attention's K/V in pinned RAM (config.yaml)
+      NEMOCHONK_KV_RAM: "1"
+      # The CPU threads of each GPU's experts (GPU 0; GPU 1): one per core, 16 of the 32 cores in all
+      NEMOCHONK_CPUS: "1-8;9-16"
+      # No PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: vLLM's custom all-reduce cannot share such buffers ('invalid
+      # argument' at the capture of the CUDA graphs).
+    ipc: host
+    ulimits:
+      memlock: -1
+    # The cold experts in pinned RAM, the K/V of each GPU's process (~1.5 GiB each at 327680 tokens), the token embedding
+    # and the serving processes (README.md); the checkpoint's shards are memory-mapped while loading.
+    mem_limit: 72g
+    memswap_limit: 72g
+    ports:
+      - "9932:8000"
+    volumes:
+      - ./config.yaml:/etc/vllm/config.yaml:ro
+      - /home/makimika/.cache/huggingface/hub:/home/makimika/.cache/huggingface/hub:ro
+      # Kernel caches (Triton, Humming): the first start compiles kernels, later starts reuse them.
+      - triton-cache:/root/.triton
+      - humming-cache:/root/.humming
+      - cache:/root/.cache
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20m
+
+  # The VL servers of ../vllm-rtx-a4000-qwen4, unchanged (their streamed layers take ~1 GiB of each GPU)
+  embedding:
+    extends:
+      file: ../vllm-rtx-a4000-qwen4/docker-compose.yml
+      service: embedding
+    container_name: vllm-nemochonk-embedding
+
+  reranker:
+    extends:
+      file: ../vllm-rtx-a4000-qwen4/docker-compose.yml
+      service: reranker
+    container_name: vllm-nemochonk-reranker
+
+volumes:
+  triton-cache:
+  humming-cache:
+  cache:
+  # The compile caches of the VL servers, shared with ../vllm-rtx-a4000-qwen4
+  vllm-cache:
+    name: vllm-rtx-a4000-qwen4-cache

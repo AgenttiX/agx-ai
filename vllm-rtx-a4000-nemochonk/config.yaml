@@ -1,0 +1,40 @@
+# vllm serve --config of Mistral 5 Nano (NemoChonk 95B-A7B) on the two RTX A4000 of the big machine with tensor
+# parallelism, next to Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B (docker-compose.yml, README.md). The code and
+# the image are those of ../vllm-rtx3090-nemochonk; the measurements behind the settings are in README.md.
+# The checkpoint's snapshot in the Hugging Face cache, mounted at the same path (the experts are read from its shards)
+model: /home/makimika/.cache/huggingface/hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots/9cd610c3f4de49ebdaed5ca745acee74757713d6
+served-model-name: mistralai/NemoChonk-Nano-95B-A7B-Preview
+# Mistral's formats, as in the model card
+tokenizer-mode: mistral
+config-format: mistral
+load-format: mistral
+reasoning-parser: mistral
+tool-call-parser: mistral
+enable-auto-tool-choice: true
+# Both GPUs: the dense layers split between them, and each GPU owns every second expert of each block's ranking (its hot
+# ones in its VRAM, its cold ones in its pinned RAM with its own CPU threads; agx_offload.py).
+tensor-parallel-size: 2
+# The routed experts in MXFP4 (outside the VRAM, agx_experts.py), the dense layers in int8 (agx_int8.py), the rest in BF16
+quantization: mistral_bf16_mxfp4_mxfp8_routed_experts
+# The sparse attention's K/V and the indexer's keys in int8 with a scale per 128 values (agx_ampere.py); the K/V rows
+# (528 bytes per token and layer) in pinned RAM (NEMOCHONK_KV_RAM=1 in docker-compose.yml), on each GPU's process.
+kv-cache-dtype: fp8_ds_mla
+# Text only, as on the RTX 3090
+language-model-only: true
+# As the default Qwen4 configuration of this machine: the indexer's keys and the Gated DeltaProduct states in VRAM
+# (~1.6 KB per token), and the K/V in RAM (~1.5 GB per GPU at 327680 tokens).
+max-model-len: 327680
+max-num-seqs: 1
+# Prompt chunks: each GPU streams its cold experts that a chunk uses (~1.5 s per chunk on the RTX 3090 for all of them).
+max-num-batched-tokens: 4096
+# Per GPU: 367k tokens at ~1.6 KB
+kv-cache-memory-bytes: 600000000
+# vLLM requires this fraction of the VRAM to be free at the start; the VL servers take ~1 GiB of each GPU.
+gpu-memory-utilization: 0.85
+# The model's own MTP head drafts 2 tokens, as on the RTX 3090
+speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
+# No torch.compile (the experts and the indexer call compiled libraries), CUDA graphs for decode steps of 1 request: the
+# target's 3 tokens and the drafter's 1.
+compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 3]}
+# vLLM's JIT warm-up would compile the FP8 variants of kernels, which Triton cannot on Ampere.
+kernel-config: {"enable_jit_warmup": false}
