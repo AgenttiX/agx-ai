@@ -40,7 +40,8 @@ class Segment(ctypes.Structure):
                 ("slot_of", ctypes.c_int32 * EXPERTS * BLOCKS), ("_a", ctypes.c_byte * 0),
                 ("req_number", ctypes.c_uint64), ("tokens", ctypes.c_int32), ("jobs", ctypes.c_int32),
                 ("job", Job * MAX_JOBS), ("x", ctypes.c_float * LATENT * MAX_TOKENS),
-                ("resp_number", ctypes.c_uint64), ("y", ctypes.c_float * LATENT * MAX_TOKENS))
+                ("resp_number", ctypes.c_uint64), ("done_ns", ctypes.c_uint64),
+                ("y", ctypes.c_float * LATENT * MAX_TOKENS))
 
 
 def offsets() -> dict[str, int]:

@@ -974,7 +974,8 @@ What has given the largest gains, roughly in order:
   `hsa_amd_queue_cu_set_mask` on the queues of the process, which a preloaded library records by interposing
   `hsa_queue_create` (`vllm-radeon-vii/cu_switch.c`, ~0.1-0.3 ms per switch). The runtime ANDs it with `HSA_CU_MASK`,
   so that must not be set. Switched by the neighbour's load (40 units while Mistral generates, 60 otherwise), the
-  servers keep their full speed while it is idle at no measurable cost to it. A library that keeps a `getenv` pointer
+  servers keep their full speed while it is idle, and Mistral lost ~3 % under load against the fixed mask (80.0 vs
+  82.4 t/s, within the noise of single runs). A library that keeps a `getenv` pointer
   must copy the string: vLLM changes its environment, and the pointer went stale (the library never found its segment).
 - **Splitting work between a CPU and a shared GPU by measured times:** the GPU's latency while a neighbour computes rises
   in its fixed part (waiting behind the neighbour's kernels: 50 -> 150-210 µs), not per unit of work. Lines fitted to the

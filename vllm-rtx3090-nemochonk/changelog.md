@@ -5,8 +5,9 @@
 - The cold experts of a decode step split between the CPU and the Radeon VII by measured times (straight lines fitted
   to the last ~100 requests, the old fixed costs as their prior; `NEMOCHONK_SPLIT=fixed` for the old split), and the
   embedding pair's compute units switched by Mistral's load (40 of 60 while it generates, all otherwise:
-  `../vllm-radeon-vii/cu_switch.c`, counter `/dev/shm/nemochonk-busy`). Chat with the pair under load 79 -> 84 t/s
-  with the measured split and the fixed mask, 77-82 t/s with both; with the pair idle 91-97 t/s in all variants; the
+  `../vllm-radeon-vii/cu_switch.c`, counter `/dev/shm/nemochonk-busy`). Chat with the pair under load 79 -> 82.4 t/s
+  on average with the measured split and the fixed mask, 80.0 t/s with both (4 runs each, ±5 %); with the pair idle
+  91-97 t/s in all variants; the
   pair alone 4356-4371 -> 5526-5574 t/s (64 x 500 tokens), reranking 2.1 -> 1.7 s. The worker's protocol is version 2
   (`done_ns`): both images together.
 - The default reasoning effort is `high` (the checkpoint's `tekken.json`), not `low` as the README said.
