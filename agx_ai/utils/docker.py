@@ -1,5 +1,6 @@
 """Query Docker: the Compose configuration of a directory and the running containers."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -8,9 +9,9 @@ import re
 from agx_ai.utils import misc
 
 
-def compose_config(directory: Path) -> dict:
-    """The resolved Docker Compose configuration of a directory."""
-    return json.loads(misc.capture(["docker", "compose", "config", "--format", "json"], cwd=directory))
+def compose_config(directory: Path, env: Mapping[str, str] | None = None) -> dict:
+    """The resolved Docker Compose configuration of a directory (env: e.g. COMPOSE_FILE for a variant)."""
+    return json.loads(misc.capture(["docker", "compose", "config", "--format", "json"], cwd=directory, env=env))
 
 
 def published_ports(config: dict) -> set[str]:

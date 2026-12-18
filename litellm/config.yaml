@@ -201,19 +201,20 @@ model_list:
     model_info:
       <<: *with-video
 
-  # ../vllm-rtx3090-nemochonk: Mistral 5 Nano, text only, 1048576 tokens of context; uses the whole Radeon VII, so the
-  # embedding model and the reranker below are stopped while it runs. Requests take reasoning_effort (low, high, max).
+  # ../vllm-rtx3090-nemochonk: Mistral 5 Nano, text and images (up to 16 per request; the model has no video input),
+  # 1048576 tokens of context; the embedding model and the reranker below run next to it with their weights in RAM.
+  # Requests take reasoning_effort (low, high, max).
   - model_name: agx-z2e/mistralai/NemoChonk-Nano-95B-A7B-Preview
     litellm_params:
       model: hosted_vllm/mistralai/NemoChonk-Nano-95B-A7B-Preview
       litellm_credential_name: agx-z2e-llama-cpp
     model_info:
-      <<: *without-vision
+      <<: *with-vision
       max_input_tokens: 1048576
 
-  # ../vllm-radeon-vii-embedding, next to Qwen4 of ../vllm-rtx3090-hyperqwen-qwen4: text and images, 4096 tokens. Their
-  # servers are on ports 9934 and 9935, so each has a credential of its own (API base http://<host>:9934/v1 and
-  # http://<host>:9935/v1, the API key of the other servers of agx-z2e).
+  # ../vllm-radeon-vii-embedding, next to Qwen4 of ../vllm-rtx3090-hyperqwen-qwen4 or Mistral 5 Nano (weights in RAM): text
+  # and images, 4096 tokens. Their servers are on ports 9934 and 9935, so each has a credential of its own (API base
+  # http://<host>:9934/v1 and http://<host>:9935/v1, the API key of the other servers of agx-z2e).
   # The embedding model expects its chat format, which LiteLLM's plain input does not have: clients should use the
   # query and document prefixes (and the suffix, if they can) of ../vllm-radeon-vii-embedding/README.md (R@1 0.513; without them 0.465, with
   # vLLM's messages 0.549). The reranker's server applies its own template.

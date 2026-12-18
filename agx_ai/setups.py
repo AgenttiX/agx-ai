@@ -12,7 +12,8 @@ A configuration can also reserve 1 GiB huge pages before the start (needs sudo) 
 runtime to use them, and ``stop`` gives them back after stopping the containers; this is disabled for all
 configurations, so that they start without root (Flash-Next's expert arena uses transparent huge pages instead, see
 ``vllm-rtx3090-flash-next/HOST_TUNING.md``). A configuration can have companions, which are started and stopped with it
-(for ``vllm-rtx3090-hyperqwen-qwen4`` the embedding model and the reranker of ``vllm-radeon-vii-embedding``).
+(for ``vllm-rtx3090-hyperqwen-qwen4`` the embedding model and the reranker of ``vllm-radeon-vii-embedding``; for
+``vllm-rtx3090-nemochonk`` the same pair in its variant with the weights in RAM, started first).
 
 ``models`` lists the models that a configuration serves through an OpenAI-compatible API, with their host ports, as
 the configuration is set in its ``.env``. They are read from the resolved Compose configuration and the files that it
@@ -26,7 +27,7 @@ Qwen4 launcher.
 """
 
 import configparser
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import grp
 import os
 from pathlib import Path
@@ -87,6 +88,11 @@ class Setup:
     #: The configuration directories that are started after this one and stopped with it, e.g. an embedding server on
     #: another GPU
     companions: tuple[str, ...] = ()
+    #: Environment variables for the ``docker compose`` of the companions, e.g. ``COMPOSE_FILE`` for a variant of theirs
+    companion_env: dict[str, str] = field(default_factory=dict)
+    #: Whether the companions are started before this configuration instead of after it, e.g. when this one takes the
+    #: VRAM that they leave
+    companions_first: bool = False
 
 
 #: The configurations of the RTX 3090 and the Radeon VII of agx-z2e (also those on other ports): the expert workers
@@ -118,9 +124,15 @@ SETUPS: dict[str, Setup] = {
     # The whole Radeon VII
     "llama-cpp-radeon-vii": Setup(conflicts=("vllm-radeon-vii-embedding", "vllm-rtx3090-hyperqwen-qwen4")),
     "vllm-radeon-vii": Setup(conflicts=("vllm-radeon-vii-embedding", "vllm-rtx3090-hyperqwen-qwen4")),
-    # Mistral 5 Nano: its experts' worker needs the whole Radeon VII (README.md: 51-56 instead of 37-47 t/s with the
-    # free part next to the embedding model and the reranker), so they are stopped too.
-    "vllm-rtx3090-nemochonk": Setup(conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-nemochonk")),
+    # Mistral 5 Nano: its experts' worker takes the Radeon VII next to the embedding model and the reranker with their
+    # weights in RAM (docker-compose.ram.yml of vllm-radeon-vii-embedding, ~2.8 GiB), which are started (or switched to
+    # that variant) first.
+    "vllm-rtx3090-nemochonk": Setup(
+        conflicts=tuple(d for d in _Z2E_GPU_DIRS if d not in ("vllm-rtx3090-nemochonk", "vllm-radeon-vii-embedding")),
+        companions=("vllm-radeon-vii-embedding",),
+        companion_env={"COMPOSE_FILE": "docker-compose.yml:docker-compose.ram.yml"},
+        companions_first=True,
+    ),
     "vllm-rtx3090-flash-next": Setup(
         # The 1 GiB huge pages of the arena of the cold experts (55.3 GiB, i.e. 56 pages) need root, so they are
         # disabled: the arena uses transparent huge pages. To reserve them again, uncomment these two lines.
@@ -327,24 +339,29 @@ def compact_memory() -> None:
 
 
 def start(directory: Path, use_hugepages: bool = True, pull: bool = True, remove_orphans: bool = True,
-          compact: bool = True) -> None:
+          compact: bool = True, extra_env: dict[str, str] | None = None) -> None:
     """Pull, stop the conflicts, defragment the RAM, reserve the huge pages if needed and start the configuration.
 
     The images are pulled before anything is stopped, to keep the downtime short. Images that are built locally are
     not pulled, and a failed pull (e.g. offline) leaves the local image. The RAM is defragmented after the conflicting
     containers have released theirs (:func:`compact_memory`). The companions of the configuration are started after it
-    in the same way, without defragmenting the RAM again.
+    (or before it, see :attr:`Setup.companions_first`) in the same way, with :attr:`Setup.companion_env`, without
+    defragmenting the RAM again.
     """
-    config = docker.compose_config(directory)
+    env = dict(os.environ) | (extra_env or {})
+    config = docker.compose_config(directory, env)
     if pull:
-        misc.run(["docker", "compose", "pull", "--ignore-buildable", "--ignore-pull-failures"], cwd=directory)
+        misc.run(["docker", "compose", "pull", "--ignore-buildable", "--ignore-pull-failures"], cwd=directory,
+                 env=env)
     conflicts = conflicting_containers(directory, config, docker.running_containers())
     if conflicts:
         misc.run(["docker", "stop", *(c.name for c in conflicts)])
     if compact:
         compact_memory()
     setup = setup_of(directory)
-    env = dict(os.environ)
+    if setup.companions_first:
+        for companion in companions_of(directory):
+            start(companion, use_hugepages, pull, remove_orphans, compact=False, extra_env=setup.companion_env)
     if setup.hugepages_1g:
         reserved = use_hugepages and reserve_hugepages(setup.hugepages_1g)
         if setup.hugepages_env:
@@ -352,8 +369,9 @@ def start(directory: Path, use_hugepages: bool = True, pull: bool = True, remove
     misc.run(["docker", "compose", "up", "-d", *(["--remove-orphans"] if remove_orphans else [])],
                cwd=directory, env=env)
     print(f"Started {directory.name}; follow it with: docker compose -f {directory / 'docker-compose.yml'} logs -f")
-    for companion in companions_of(directory):
-        start(companion, use_hugepages, pull, remove_orphans, compact=False)
+    if not setup.companions_first:
+        for companion in companions_of(directory):
+            start(companion, use_hugepages, pull, remove_orphans, compact=False, extra_env=setup.companion_env)
 
 
 def stop(directory: Path, keep_hugepages: bool = False) -> None:

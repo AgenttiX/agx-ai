@@ -2,6 +2,13 @@
 
 ## 2026-12-18
 
+- Images: the Pixtral tower with the weights of its 30 layers in pinned RAM (`agx_vision.py`), copied to the RTX 3090
+  layer by layer; 16 images per request, ~0.6 s of tower for 1540 x 1540 pixels, 34 MiB more VRAM at rest, peak 22764
+  MiB with the largest images. The model has no video input. Pinned buffers of exactly their size (the token embedding:
+  1.5 instead of 2 GiB of locked RAM).
+- The Radeon VII shared with the embedding pair in its variant with the weights in RAM (`uv run agx-ai start` starts it
+  first): 132 experts per block instead of 172, chat 92.1 t/s (99.2-99.6 with the whole card), 76 t/s while the pair works
+  without a pause on its 40 compute units.
 - MTP with 2 drafted tokens instead of 3: chat 91.5-93.0 -> 98.9-101.2 t/s, prompts at 32k 1985 -> 2201-2205 t/s (fewer
   cold experts per step, 40-42 % instead of 29 % accepted); the edit test 3 % slower. Not adopted: the CPU's threads
   spread over the four CCDs (no faster, prompts 3-4 % slower), one copy per request on the Radeon VII (4-token requests

@@ -17,8 +17,13 @@ quantization: mistral_bf16_mxfp4_mxfp8_routed_experts
 # layout with int8 values): ~6 KB per token for the 8 attention layers and the MTP layer's, of which the K/V rows (528
 # bytes per layer) are in RAM.
 kv-cache-dtype: fp8_ds_mla
-# Text only for now: the vision tower (Pixtral, 30 layers, 1.6 GiB) would need VRAM or a CPU tower (TODO.md).
-language-model-only: true
+# Text and images (the model has no video or audio input): the vision tower (Pixtral, 30 layers, 3.3 GB in BF16) with the
+# weights of its layers in pinned RAM, copied to the RTX 3090 layer by layer while it computes (agx_vision.py; ~0.6 s
+# for an image of 1540 x 1540 pixels, the largest that the model takes, 3080 tokens). Up to 16 images per request; no
+# run of the tower at startup; the processed images that are kept for repeated requests in 1 GiB of RAM (default 4).
+limit-mm-per-prompt: {"image": 16}
+skip-mm-profiling: true
+mm-processor-cache-gb: 1
 # The model's maximum context: the sparse attention's K/V in pinned RAM (NEMOCHONK_KV_RAM=1 in docker-compose.yml, 4.75 GiB
 # at 1M tokens), the indexer's keys and the Gated DeltaProduct states in VRAM. As fast as 262144 tokens with the K/V in
 # VRAM, and faster than 1M tokens in VRAM, which leaves room for only 22 experts per block on the RTX 3090 (README.md).

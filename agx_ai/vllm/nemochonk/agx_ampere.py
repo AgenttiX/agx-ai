@@ -63,13 +63,33 @@ def stream() -> ctypes.c_void_p:
     return ctypes.c_void_p(torch.cuda.current_stream().cuda_stream)
 
 
+_PINNED: list[mmap.mmap] = []
+
+
+def empty_pinned(numel: int, dtype: torch.dtype) -> torch.Tensor:
+    """A pinned CPU tensor of exactly this size, kept for the process.
+
+    pin_memory=True rounds every buffer up to the next power of two (PyTorch's caching host allocator): the token
+    embedding (1.5 GiB) took 2 GiB of locked RAM, a layer of the vision tower (109 MB) 128 MiB.
+    """
+    size = numel * dtype.itemsize
+    memory = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+    if huge_pages():
+        memory.madvise(mmap.MADV_HUGEPAGE)
+    address = ctypes.addressof(ctypes.c_char.from_buffer(memory))
+    check(library().nemo_pin(pointer(address), ctypes.c_size_t(size)))
+    _PINNED.append(memory)
+    return torch.frombuffer(memory, dtype=dtype)
+
+
 class HostEmbedding(torch.nn.Module):
     """A token embedding in pinned RAM, read by the GPU over PCIe (NEMOCHONK_EMBED_RAM=1): 1.5 GiB less VRAM."""
 
     def __init__(self, weight: torch.Tensor) -> None:
         super().__init__()
         self.rows: int = weight.shape[0]
-        self.table: torch.Tensor = weight.detach().to("cpu").pin_memory()
+        self.table: torch.Tensor = empty_pinned(weight.numel(), weight.dtype).view(weight.shape)
+        self.table.copy_(weight.detach())
 
     def forward(self, ids: torch.Tensor) -> torch.Tensor:
         """The rows of the ids (0 for those out of range)."""
