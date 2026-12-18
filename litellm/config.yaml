@@ -201,6 +201,16 @@ model_list:
     model_info:
       <<: *with-video
 
+  # ../vllm-rtx3090-nemochonk: Mistral 5 Nano, text only, 1048576 tokens of context; uses the whole Radeon VII, so the
+  # embedding model and the reranker below are stopped while it runs. Requests take reasoning_effort (low, high, max).
+  - model_name: agx-z2e/mistralai/NemoChonk-Nano-95B-A7B-Preview
+    litellm_params:
+      model: hosted_vllm/mistralai/NemoChonk-Nano-95B-A7B-Preview
+      litellm_credential_name: agx-z2e-llama-cpp
+    model_info:
+      <<: *without-vision
+      max_input_tokens: 1048576
+
   # ../vllm-radeon-vii-embedding, next to Qwen4 of ../vllm-rtx3090-hyperqwen-qwen4: text and images, 4096 tokens. Their
   # servers are on ports 9934 and 9935, so each has a credential of its own (API base http://<host>:9934/v1 and
   # http://<host>:9935/v1, the API key of the other servers of agx-z2e).
