@@ -10,11 +10,13 @@
 - The number of drafts by the content: 3 for edits of copied code (3 % faster there), 2 otherwise.
 - The Radeon VII's kernels: still ~2 times slower than its bandwidth (10 experts: ~100 µs of kernels against 42 µs to
   read them), and ~57 µs fixed per request (fewer copies did not help: README.md): one kernel for w1 and w2 per job.
+  Only half of w1's time is its loads (39 of 73 µs for ~12 jobs); x in registers and a decode without the table were
+  slower (README.md, "The worker's wait under load").
 - The CPU: w1's rows are read whole (only w2's zero rows are skipped).
-- Next to the embedding pair: while it works without a pause, chat still falls from ~92-97 to 77-84 t/s (the split by
-  measured times and the switched compute units, README.md). The Radeon VII's worker then waits 150-210 µs per request
-  behind the pair's kernels: a high-priority queue for the worker (`hipStreamCreateWithPriority`) or the pair's long
-  GEMMs split into shorter kernels.
+- Next to the embedding pair: while it works without a pause, chat still falls from ~92-97 to ~84 t/s. The worker's
+  kernels then take ~2.3 times as long, as they get only the 20 units that the pair leaves free (README.md, "The
+  worker's wait under load": queue and wave priorities, blit copies and other tiles did not help; 30 units for the pair
+  gave Mistral ~2.5 % for a quarter of the pair's speed). Left: kernels that need fewer units per byte (above).
 - Images: the tower in CUDA graphs or with int8 weights (~0.6 s for 1540 x 1540 pixels, the copies over PCIe overlap);
   several images of a request in one batch are already encoded together (up to `NEMOCHONK_VISION_PATCHES`).
 - The layers that stayed in BF16 (the Gated DeltaProduct's output projections, 3072 x 1536: int8 was slower there) in a

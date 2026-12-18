@@ -94,9 +94,12 @@ __device__ __forceinline__ float sum32(float v) {
   return v;
 }
 
-// One workgroup: 32 rows of w1 of one job (4 per half-wave of 32 lanes). h[job][t][row]. All loads of a thread are
+// One workgroup: 16 rows of w1 of one job (2 per half-wave of 32 lanes). h[job][t][row]. All loads of a thread are
 // issued before the arithmetic, so that the HBM's latency is hidden. x in FP16 in LDS, FP32 sums per block of 32.
-constexpr int W1_ROWS = 32, W2_ROWS = 64, CHUNK = 512;
+// The tiles (16 rows here, 32 in k_w2; 2026-12-18): 9-12 % faster than 32 and 64 rows (fewer registers, 8 instead of
+// 4-5 waves per SIMD); larger tiles, x in registers instead of LDS, a decode without the table, s_setprio and higher
+// occupancy targets were slower or the same (README.md, "The worker's wait under load").
+constexpr int W1_ROWS = 16, W2_ROWS = 32, CHUNK = 512;
 __global__ void __launch_bounds__(256) k_w1(const uint8_t* __restrict__ arena, const Job* __restrict__ jobs,
                                            const float* __restrict__ x, float* __restrict__ h) {
   __shared__ uint32_t xs[JOB_TOKENS][H / 2];  // FP16 pairs
@@ -141,7 +144,7 @@ __global__ void __launch_bounds__(256) k_w1(const uint8_t* __restrict__ arena, c
   }
 }
 
-// One workgroup: 64 rows (outputs) of w2 and 512 neurons of one job (grid: row blocks x chunks x jobs), with h in LDS as
+// One workgroup: 32 rows (outputs) of w2 and 512 neurons of one job (grid: row blocks x chunks x jobs), with h in LDS as
 // FP16. part[job][chunk][t][row] = (w2 h)[row] of the chunk's neurons. (gfx906 has no float atomics in global memory.)
 __global__ void __launch_bounds__(256) k_w2(const uint8_t* __restrict__ arena, const Job* __restrict__ jobs,
                                            const float* __restrict__ h, float* __restrict__ part) {

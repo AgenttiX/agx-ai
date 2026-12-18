@@ -12,6 +12,12 @@
 
 ## 2026-12-18
 
+- The Radeon VII's wait under the embedding pair's load: not a wait in front of the pair's kernels, but the worker's own
+  kernels ~2.3 times as long on the 20 units that the pair leaves free (the stages timed with HIP events). Queue and
+  wave priorities, blit copies, registers instead of LDS and a decode without the table did not help; smaller tiles
+  (16 rows of w1, 32 of w2 per workgroup) are 9-12 % faster in the worker's benchmark, with the same results, but no
+  faster end to end (83.1 / 86.1 vs 82.7 / 83.9 t/s under load). The pair on 30 instead of 40 units while Mistral
+  generates: Mistral ~2.5 % faster (within the noise), the pair ~24 % slower, so it stays at 40.
 - The cold experts of a decode step split between the CPU and the Radeon VII by measured times (straight lines fitted
   to the last ~100 requests, the old fixed costs as their prior; `NEMOCHONK_SPLIT=fixed` for the old split), and the
   embedding pair's compute units switched by Mistral's load (40 of 60 while it generates, all otherwise:

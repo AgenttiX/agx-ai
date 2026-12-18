@@ -161,8 +161,9 @@ Two changes for the time when both work:
   `rvii.h`, protocol version 2, as the CPU's own wait would only bound it). The fixed costs are the prior of the fits,
   and a request without work for the Radeon VII lets its fit return to them, so that it gets work again after a busy
   phase. With the pair idle, the fits are close to the old costs (CPU 24-36 + 41-44 µs per expert, Radeon VII 53-59 +
-  11-12 µs per job); while the pair computes, the Radeon VII's fixed part rises to 150-210 µs (waiting behind the pair's
-  kernels, rather than slower kernels: 18-19 µs per job), and the CPU takes ~1 more of the ~10 experts per request.
+  11-12 µs per job); while the pair computes, the Radeon VII's fixed part rises to 150-210 µs and its part per job to
+  18-19 µs (its own kernels run longer: [below](#the-workers-wait-under-load-2026-12-18)), and the CPU takes ~1 more of
+  the ~10 experts per request.
   `NEMOCHONK_SPLIT=fixed`: the old split; `NEMOCHONK_STATS=n` logs the fitted lines every n requests.
 - **The pair's compute units by Mistral's load** ([`../vllm-radeon-vii/cu_switch.c`](../vllm-radeon-vii/cu_switch.c),
   preloaded in the pair's containers): the CPU expert server counts its requests in `/dev/shm/nemochonk-busy`, and the
@@ -192,6 +193,54 @@ speed otherwise. With it, the retrieval test gave 44/44 at 9151 tokens, as befor
 rerank scores were identical with Mistral idle and while it generated (the mask switching 30 times in the test). To keep
 the pair at 40 units always (e.g. if Mistral is used at the same time as heavy embedding jobs), set `HSA_CU_MASK=0:0-39`
 and `CU_SWITCH_SHM=` (empty) for both services of the pair in an override file.
+
+### The worker's wait under load (2026-12-18)
+
+Where the Radeon VII's longer answers under the pair's load come from. The worker alone (Mistral stopped), with the
+time of each stage from HIP events, requests of 4 tokens as in the decode steps (each with 3 or 10 random experts, ~12
+or ~40 jobs), the client counting its requests in `/nemochonk-busy` like the CPU expert server, so that the pair is on
+its 40 units; under load as above. Medians of 400 requests, µs:
+
+| Worker | Pair idle: 4 x 3 / 4 x 10 | Pair under load: 4 x 3 / 4 x 10 |
+|---|---|---|
+| Before | 181 / 427 (copies 14, w1 189, w2 201, copy back 9 for 4 x 10) | 411-465 / 900-997 (copies 19-44, w1 397-439, w2 433-484, copy back 11-16) |
+| Highest queue priority (`hipStreamCreateWithPriority`) | 181 / 427 | 403 / 944 |
+| Copies by blit kernels (`HSA_ENABLE_SDMA=0`) | 181 / 426 | 411 / 988 |
+| Only on the 20 units that the pair leaves free (`hipExtStreamCreateWithCUMask`) | 378 / 978 | 424 / 1100 |
+| Wave priority in the kernels (`s_setprio 3`) | 182 / 427 | 415 / 996 |
+| w1 without its arithmetic (only the loads; w1 alone, 4 x 3 / 4 x 10) | w1 39 / 84 instead of 73 / 189 | w1 95 / 187 instead of 181 / 434 |
+| **Smaller tiles: 16 rows of w1 and 32 of w2 per workgroup** (adopted) | **165 / 391** | **370-375 / 870-872** |
+| Larger tiles (64-128 rows) or a chunk of 1024 or 256 neurons | 208-521 / 520-1209 | 1.1-3.0 times as long |
+| x and h in registers instead of LDS | 206 / 516 | 510 / 1323 |
+| E2M1 decoded without the table (the nibble's bits as an FP16 subnormal or normal times 2^14) | 192 / 473 | 442 / 1061 |
+| The pair on 30 units while Mistral generates | 182 / 427 | 389 / 713 |
+| The pair on 20 units while Mistral generates | 181 / 427 | 356 / 613 |
+
+So the worker does not wait in front of the pair's kernels: its own kernels take ~2.3 times as long. They are limited
+by the compute units, not by the HBM: on the 20 free units alone, the pair's load costs them only ~10 % (378 -> 424,
+978 -> 1100 µs), and they are almost as fast there as on all 60 units under load, so the waves that land on the
+pair's 40 units add little. Even the loads alone slow down as much. Priorities of the queue or the waves do not help
+(the pair's waves keep their units), and neither do the copies (the blit kernels only shorten them from ~42 to ~19 µs,
+and the copies are ~5 % of the time). Smaller tiles give the kernels more waves per unit (27 instead of 53 registers
+in w1: 8 instead of 4 waves per SIMD), 9-12 % faster idle and under load, with the same results (each row's sum is
+unchanged). What else is left: fewer units for the pair while Mistral generates, or kernels that need fewer units per
+byte (the TODO's single kernel per job).
+
+The pair on 30 instead of 40 units while Mistral generates, alternating, the new worker (chat test under load as above;
+the pair's tests while Mistral generates requests of 400 tokens without a pause):
+
+| Pair's units while Mistral generates | Mistral chat, pair under load | Pair: embeddings 64 x 500 tokens | Pair: rerank 20 chunks |
+|---|---|---|---|
+| **40** (default) | 83.7 / 84.8 t/s | 4317 / 4324 t/s | 2.06-2.26 s (once 2.90 s) |
+| 30 | 87.1 / 85.7 t/s | 3320 / 3295 t/s | 2.68-2.94 s |
+
+Mistral would gain ~2.5 %, within the noise of single runs, for a quarter of the pair's speed, so the pair keeps 40
+units (`EMBEDDING_CU_LAST` of the pair's compose file sets it).
+
+The smaller tiles end to end, alternating with the old worker image (chat under the pair's load, 40 units): 75.5
+(after the pair's start; one request at 57 t/s), 83.1 and 86.1 t/s against 82.7 and 83.9 t/s with the old tiles, with
+the pair idle 91.4 t/s. No difference beyond the noise: the split by measured times gives the faster Radeon VII only a
+little more work.
 
 ## Context: the K/V in RAM (2026-12-18)
 

@@ -994,10 +994,17 @@ What has given the largest gains, roughly in order:
   82.4 t/s, within the noise of single runs). A library that keeps a `getenv` pointer
   must copy the string: vLLM changes its environment, and the pointer went stale (the library never found its segment).
 - **Splitting work between a CPU and a shared GPU by measured times:** the GPU's latency while a neighbour computes rises
-  in its fixed part (waiting behind the neighbour's kernels: 50 -> 150-210 µs), not per unit of work. Lines fitted to the
+  mostly in its fixed part (50 -> 150-210 µs), less per unit of work. Lines fitted to the
   recent requests (with fixed costs as prior, and a decay back to it when the GPU got no work) gave the CPU ~1 more of
   ~10 experts and Mistral 5 Nano 6-7 % more under load (`vllm-rtx3090-nemochonk/experts/server.cpp`). The GPU's latency
   has to come from the GPU's side (a completion time stamp): the CPU's wait after its own part only bounds it.
+- **A small latency-bound kernel next to a neighbour's long kernels on gfx906:** it does not wait in front of them, but
+  runs ~2.3 times as long, as its waves get only the compute units that the neighbour leaves free (Mistral 5 Nano's
+  expert worker next to the embedding pair on 40 of 60 units: as fast as when restricted to the other 20 units, and
+  there the neighbour's HBM traffic cost only ~10 %). A higher queue priority (`hipStreamCreateWithPriority`), wave
+  priority (`s_setprio`) and blit instead of SDMA copies (`HSA_ENABLE_SDMA=0`) did not help. What helps: fewer
+  registers per thread (more waves per unit: 9-12 % from smaller tiles) and fewer units for the neighbour
+  (`vllm-rtx3090-nemochonk/README.md`, "The worker's wait under load").
 - CPU image (`vllm/vllm-openai-cpu`): `dtype: float32` on CPUs without BF16 (Zen 2: BF16 5x, FP16 6x slower),
   `VLLM_CPU_KVCACHE_SPACE` (1 GiB is enough for bidirectional models, which keep no KV cache); do not give it GPUs.
   Threads: `VLLM_CPU_OMP_THREADS_BIND=nobind` with `OMP_NUM_THREADS` on a machine shared with other users

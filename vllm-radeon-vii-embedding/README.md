@@ -461,6 +461,10 @@ queues at run time to 40 units while that counter changed in the last 300 ms, to
 then as fast as on all units (5526-5574 t/s, reranking 1.66-1.72 s), and Mistral generates 77-83 t/s while the pair
 works (78-85 t/s with the fixed mask, ~3 % more on average; same session, table in
 [`../vllm-rtx3090-nemochonk/README.md`](../vllm-rtx3090-nemochonk/README.md#split-by-measured-times-and-compute-units-by-load-2026-12-18)).
+With the switch, 30 instead of 40 units while Mistral generates gave Mistral 87.1 / 85.7 instead of 83.7 / 84.8 t/s
+under load (within the noise), and the pair 3295-3320 instead of 4317-4324 t/s and reranking 2.7-2.9 instead of 2.1-2.3 s
+while Mistral generated, so the pair keeps 40
+([why the worker needs the units](../vllm-rtx3090-nemochonk/README.md#the-workers-wait-under-load-2026-12-18)).
 The log shows `cu_switch: watching /nemochonk-busy` once Mistral has started. For the fixed mask instead: set
 `HSA_CU_MASK=0:0-39` and an empty `CU_SWITCH_SHM` for both services in an override file.
 
