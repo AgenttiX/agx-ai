@@ -559,7 +559,9 @@ run on Pascal.
     per plane looks the rows up in a direct-mapped cache (`VLLM_PLE_CACHE_MIB`, default 64), reads each distinct
     missing row once with `O_DIRECT` (its one or two 512-byte sectors) from up to `VLLM_PLE_THREADS` threads (32, at
     least `VLLM_PLE_ROWS_PER_THREAD` rows each, 4) and writes them into the step's host buffer, holding the GIL for
-    decode-sized calls (`VLLM_PLE_GIL_ROWS`, 256). Without `O_DIRECT`, buffered `pread` with `POSIX_FADV_RANDOM`. On the
+    decode-sized calls (`VLLM_PLE_GIL_ROWS`, 256). Without `O_DIRECT` (or with `VLLM_PLE_BUFFERED=1`, e.g. on ZFS, whose ARC
+    then caches the records), buffered `pread` with `POSIX_FADV_RANDOM`. HyperQwen's image of
+    [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#the-threaded-reader-2026-12-18) uses it too. On the
     T550: the rows of a 2176-token prefill chunk in 0.23 instead of 1.04 s, of a decode step in 4.0 instead of 4.5 ms,
     and the page cache no longer grows by the 128 KiB that each missing row read ahead
     ([`../vllm-t550/README.md`](../vllm-t550/README.md#the-n-gram-rows-2026-12-09)). The rows are identical to

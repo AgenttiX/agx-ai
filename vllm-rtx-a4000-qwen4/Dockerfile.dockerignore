@@ -3,3 +3,7 @@
 !agx_ai/vllm/hyperqwen/cpu_vision.py
 !agx_ai/vllm/hyperqwen/streamed_vision.py
 !vllm-rtx-a4000-qwen4/hyperqwen-qwen4-vision.patch
+!agx_ai/vllm/patches/ple_rows.py
+!vllm/patches/ple_rows.cpp
+!vllm/patches/ple_rows_gpu.cu
+!vllm-rtx-a4000-qwen4/hyperqwen-qwen4-ple-rows.patch

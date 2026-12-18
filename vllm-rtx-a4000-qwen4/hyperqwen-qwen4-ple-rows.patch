@@ -1,0 +1,169 @@
+HyperQwen's Qwen4 track: the PLE n-gram table's disk offload (LOW_RAM=1) reads its rows with ple_rows.py
+(VLLM_PLE_DIRECT_IO=1), on the AsyncStage's thread while the layers before the PLE layer run. The PLE hunks of
+../vllm/v0.35-offload.patch, on top of hyperqwen-qwen4-vision.patch. See README.md.
+
+--- a/vllm/models/qwen4_exp/nvidia/model.py
++++ b/vllm/models/qwen4_exp/nvidia/model.py
+@@ -679,6 +679,18 @@
+         block_output = None
+         injection = None
+         last_layer = None
++        # agx-ai patch: the step's PLE rows read on the disk offload's thread while the layers before run.
++        if (
++            input_ids is not None
++            and query_start_loc is not None
++            and ngram_context is not None
++        ):
++            for layer in islice(self.layers, self.start_layer, self.end_layer):
++                ple = getattr(layer, "ple", None)
++                if ple is not None:
++                    ple.ple_embedding.post_rows(
++                        input_ids.reshape(-1), query_start_loc, ngram_context
++                    )
+         if self.start_layer < self.end_layer:
+             self._start_layer_ple_prefetch(
+                 self.layers[self.start_layer],
+--- a/vllm/models/qwen4_exp/nvidia/model_state.py
++++ b/vllm/models/qwen4_exp/nvidia/model_state.py
+@@ -15,6 +15,7 @@
+ 
+ from .ngram_embedding import (
+     Qwen4ExpNGramEmbedding,
++    Qwen4ExpPLEDiskOffloadEmbedding,
+     Qwen4ExpPLEHostStagedEmbedding,
+     stage_host_rows,
+ )
+@@ -111,7 +112,13 @@
+         # Represent unused capacity as trailing zero-length requests.
+         query_start_loc[num_reqs_padded + 1 :].copy_(input_batch.query_start_loc[-1])
+         ngram_context = self._prepare_ngram_context(input_batch, req_states)
+-        if self.host_staged_modules:
++        # agx-ai patch: steps on the disk offload's thread (VLLM_PLE_ASYNC_TOKENS) post their ids in the forward instead.
++        num_tokens = input_batch.input_ids.shape[0]
++        if self.host_staged_modules and not all(
++            isinstance(embedding, Qwen4ExpPLEDiskOffloadEmbedding)
++            and embedding.async_rows(num_tokens)
++            for _, embedding in self.host_staged_modules
++        ):
+             stage_host_rows(
+                 self.host_staged_modules,
+                 input_batch.input_ids,
+--- a/vllm/models/qwen4_exp/nvidia/ngram_embedding.py
++++ b/vllm/models/qwen4_exp/nvidia/ngram_embedding.py
+@@ -5,6 +5,7 @@
+ import mmap
+ import os
+ from collections.abc import Iterable
++from typing import Any
+ 
+ import torch
+ from torch import nn
+@@ -36,6 +37,7 @@
+     Qwen4ExpPLEUnquantizedEmbeddingMethod,
+ )
+ from ..common.ops.ple import ple_ngram_ids
++from . import ple_rows  # agx-ai patch
+ from .host_staged_embedding import (
+     Qwen4ExpPLEHostMemoryEmbedding,
+     Qwen4ExpPLEHostStagedEmbedding,
+@@ -89,6 +91,11 @@
+         self._bound = False
+         self._fds: dict[str, int] = {}
+         self._sources: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
++        # agx-ai patch: per plane, the direct-I/O reader with its row cache (VLLM_PLE_DIRECT_IO, ple_rows.py), and
++        # the thread that reads each step's rows while the GPU runs the layers before (VLLM_PLE_ASYNC_TOKENS).
++        self._readers: dict[str, Any] = {}
++        self._stage: Any = None
++        self._async_tokens = 0
+ 
+     def allocate_embedding_weight(
+         self,
+@@ -144,15 +151,54 @@
+                     self._fds[path] = os.open(path, os.O_RDONLY)
+                 fds[index], bases[index] = self._fds[path], offset
+             self._sources[name] = (fds, bases)
++            if ple_rows.ENABLED:
++                plane = getattr(self, name)
++                self._readers[name] = ple_rows.RowReader(
++                    fds,
++                    bases,
++                    self._shard_size,
++                    self.org_vocab_size,
++                    plane.shape[1] * plane.element_size(),
++                )
++        if self._readers and ple_rows.ASYNC_TOKENS > 0 and self.weight.is_cuda:
++            self._async_tokens = min(ple_rows.ASYNC_TOKENS, self._host_ids.shape[0])
++            self._stage = ple_rows.AsyncStage(
++                [self._readers[name] for name in self._planes],
++                self._async_tokens * self._host_ids.shape[1],
++            )
+         self._shards.clear()
+         self._bound = True
+ 
++    def async_rows(self, num_tokens: int) -> bool:
++        """Whether a step of num_tokens tokens reads its rows on the AsyncStage's thread (agx-ai patch)."""
++        return self._stage is not None and num_tokens <= self._async_tokens
++
++    def post_rows(self, ids: torch.Tensor) -> None:
++        """Hand this step's ids (CUDA [num_tokens, heads]) to the AsyncStage's thread, in stream order."""
++        self._stage.post(ids)
++
++    def wait_rows(self, num_tokens: int) -> None:
++        """Wait for the rows of the posted ids and copy them to staging, in stream order."""
++        self._stage.wait(
++            [
++                staging[:num_tokens].view(torch.uint8).flatten()
++                for staging, _ in self._planes.values()
++            ]
++        )
++
+     def _gather_host_rows(self, ids: torch.Tensor) -> None:
+         num_tokens = ids.shape[0]
+         if not self._fds:
+             for _, host in self._planes.values():
+                 host[:num_tokens].view(torch.uint8).zero_()
+             return
++        if self._readers:
++            # agx-ai patch: one call per plane (repeated ids, the range check and the row cache in C++, ple_rows.py).
++            for name, (_, host) in self._planes.items():
++                self._readers[name].read(
++                    ids.flatten(), host[:num_tokens].flatten(0, 1).view(torch.uint8)
++                )
++            return
+         ids, inverse = ids.flatten().unique(return_inverse=True)
+         if ids.numel() and not 0 <= ids[0] <= ids[-1] < self.org_vocab_size:
+             raise IndexError(f"PLE id out of range for {self.org_vocab_size} rows")
+@@ -640,6 +686,10 @@
+             # Prefetch contains full tokens even when hidden states are sharded.
+             embeddings = embedding.finalize_prefetch(total_tokens=input_ids.shape[0])
+         elif isinstance(embedding, Qwen4ExpPLEHostStagedEmbedding):
++            if isinstance(
++                embedding, Qwen4ExpPLEDiskOffloadEmbedding
++            ) and embedding.async_rows(input_ids.shape[0]):
++                embedding.wait_rows(input_ids.shape[0])
+             embeddings = embedding.staged_rows(input_ids.shape[0])
+         else:
+             ngram_ids = self.compute_ngram_ids(
+@@ -668,6 +718,22 @@
+         )
+         embedding.start_prefetch(ngram_ids)
+ 
++    def post_rows(
++        self,
++        input_ids: torch.Tensor,
++        query_start_loc: torch.Tensor,
++        ngram_context: torch.Tensor,
++    ) -> None:
++        """agx-ai patch: post this step's ids to the disk offload's AsyncStage at the start of the step."""
++        embedding = self.ngram_embedding
++        if not isinstance(
++            embedding, Qwen4ExpPLEDiskOffloadEmbedding
++        ) or not embedding.async_rows(input_ids.numel()):
++            return
++        embedding.post_rows(
++            self.compute_ngram_ids(input_ids, query_start_loc, ngram_context)
++        )
++
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+         """Load hash buffers and checkpoint-split embedding rows."""
+         persistent_buffers = {

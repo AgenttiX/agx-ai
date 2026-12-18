@@ -30,3 +30,17 @@ RUN patch -p1 --fuzz 0 -d /app/venv/lib/python3.12/site-packages < /tmp/hyperqwe
     && /app/venv/bin/python -m compileall -q vllm/models/qwen4_exp/nvidia/model.py \
        vllm/models/qwen4_exp/nvidia/cpu_vision.py vllm/models/qwen4_exp/nvidia/streamed_vision.py \
        vllm/v1/worker/gpu/mm/encoder_runner.py
+# The threaded reader of the PLE n-gram table on the SSD (LOW_RAM=1 with VLLM_PLE_DIRECT_IO=1; ple_rows.py of
+# ../agx_ai/vllm/patches, as in ../vllm): many rows read at once by C++ threads, and those of a step read while the GPU
+# computes the layers before the PLE layer, instead of one os.preadv per row from Python in the step. The extension
+# compiles on the first start (TORCH_EXTENSIONS_DIR). hyperqwen-qwen4-ple-rows.patch has the hunks of
+# ../vllm/v0.35-offload.patch that call it.
+COPY agx_ai/vllm/patches/ple_rows.py vllm/patches/ple_rows.cpp vllm/patches/ple_rows_gpu.cu \
+    /app/venv/lib/python3.12/site-packages/vllm/models/qwen4_exp/nvidia/
+COPY vllm-rtx-a4000-qwen4/hyperqwen-qwen4-ple-rows.patch /tmp/
+RUN patch -p1 --fuzz 0 -d /app/venv/lib/python3.12/site-packages < /tmp/hyperqwen-qwen4-ple-rows.patch \
+    && rm /tmp/hyperqwen-qwen4-ple-rows.patch \
+    && cd /app/venv/lib/python3.12/site-packages \
+    && /app/venv/bin/python -m compileall -q vllm/models/qwen4_exp/nvidia/model.py \
+       vllm/models/qwen4_exp/nvidia/model_state.py vllm/models/qwen4_exp/nvidia/ngram_embedding.py \
+       vllm/models/qwen4_exp/nvidia/ple_rows.py

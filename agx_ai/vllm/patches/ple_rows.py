@@ -9,8 +9,9 @@ into swap (vllm-t550/README.md#the-n-gram-rows-2026-12-09). Here the rows come f
 (``VLLM_PLE_CACHE_MIB``, 64 by default: 0.5M rows of 128 bytes) or are read with ``O_DIRECT`` from up to
 ``VLLM_PLE_THREADS`` threads (32). Opt-in with ``VLLM_PLE_DIRECT_IO=1``; models/qwen4_exp/nvidia/ngram_embedding.py
 (../../../vllm/v0.34.patch) calls it. Compiled on first use with torch's JIT extension loader (cached in
-TORCH_EXTENSIONS_DIR). Without direct I/O (a file system that refuses ``O_DIRECT``), the rows are read with buffered
-``pread`` and no read-ahead (``POSIX_FADV_RANDOM``).
+TORCH_EXTENSIONS_DIR). Without direct I/O (a file system that refuses ``O_DIRECT``, or ``VLLM_PLE_BUFFERED=1``), the
+rows are read with buffered ``pread`` and no read-ahead (``POSIX_FADV_RANDOM``). On ZFS, buffered reads are cached in
+its ARC, whereas a direct read fetches the row's whole record (128 KiB by default) from the disk every time.
 
 AsyncStage (``VLLM_PLE_ASYNC_TOKENS``: steps of up to that many tokens, all by default; 0 for none): the rows of a
 step are read by a thread of the extension while the GPU computes the layers before the PLE layer (Qwen4's layer 2),
@@ -31,6 +32,8 @@ logger: logging.Logger = init_logger(__name__)
 
 ENABLED = os.environ.get("VLLM_PLE_DIRECT_IO", "0") == "1"
 CACHE_MIB = int(os.environ.get("VLLM_PLE_CACHE_MIB", "64"))
+# Buffered reads even where the file system takes O_DIRECT (e.g. ZFS, whose ARC then caches the records).
+BUFFERED = os.environ.get("VLLM_PLE_BUFFERED", "0") == "1"
 THREADS = int(os.environ.get("VLLM_PLE_THREADS", "32"))
 # At least this many missing rows per thread: a decode step's 16 rows on 4 threads.
 ROWS_PER_THREAD = int(os.environ.get("VLLM_PLE_ROWS_PER_THREAD", "4"))
@@ -74,9 +77,9 @@ class RowReader:
         self.num_rows: int = num_rows
         self.bases: torch.Tensor = bases.clone()
         # The same files opened again for direct I/O (one fd per file).
-        self.direct: bool = True
+        self.direct: bool = not BUFFERED
         direct_fds: dict[int, int] = {}
-        for fd in sorted(set(fds.tolist())):
+        for fd in sorted(set(fds.tolist())) if self.direct else ():
             path = str(Path(f"/proc/self/fd/{fd}").readlink())
             dfd = ext.open_direct(path)
             if dfd < 0:

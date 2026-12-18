@@ -1,10 +1,8 @@
 # TODO
 
-- The n-gram table on the SSD (README.md, 2026-12-18) halves the speed of prompts of real text and costs 13-20 % of
-  generation: HyperQwen reads each row with one `os.preadv` from Python, in the step. Port `../agx_ai/vllm/patches/ple_rows.py`
-  (threaded reads with `O_DIRECT`, a row cache, overlapped with the layers before the PLE layer) to
-  `Qwen4ExpPLEDiskOffloadEmbedding` in `hyperqwen-qwen4-vision.patch`. On ZFS (128K records), compare buffered reads through
-  the ARC with direct I/O, and measure a cold ARC.
+- The n-gram table on the SSD with a cold ZFS ARC (the file evicted): each missing row then reads a 128K record; measure
+  it, and if it is slow, a copy of `ple-ngram.safetensors` on a dataset with a small `recordsize` (needs sudo).
+- `tp2` with the threaded reader of the n-gram table (measured only with HyperQwen's reader: -13 to -17 %).
 - `tp2-1m` with the n-gram table on the SSD (the default since 2026-12-18; not measured: `QWEN4_MEM_LIMIT=32g` is a guess
   from upstream's 15.4 GiB).
 - `1gpu`: the image of `../vllm-rtx3090-qwen4` keeps the 41.9 GB n-gram table pinned; try `engram-config: {"disk_offload":

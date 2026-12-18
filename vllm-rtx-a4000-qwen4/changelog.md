@@ -3,6 +3,15 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-17 are in
 [`README.md`](README.md).
 
+## 2026-12-18: the threaded reader of the n-gram table
+
+- The disk offload of the n-gram table reads its rows with `ple_rows.py` of `../vllm` (`hyperqwen-qwen4-ple-rows.patch`,
+  `VLLM_PLE_DIRECT_IO=1`, buffered through the ZFS ARC: `VLLM_PLE_BUFFERED=1`, new) instead of one `os.preadv` per row
+  from Python: `tp2-embedding` chats at 234 instead of 191 t/s (239 with the table in memory), generates at 207-222
+  instead of 182-188 t/s with code context (223-233), edits at 491 instead of 398 t/s (491), and reads prompts of code at
+  4285-4387 instead of 2062-2225 t/s (4515-4770). The same 10.5 GiB of memory; retrieval 84/88 as before
+  ([`README.md`](README.md#the-threaded-reader-2026-12-18)).
+
 ## 2026-12-18: the n-gram table on the SSD
 
 - The HyperQwen variants read the PLE n-gram table from the checkpoint's file on the SSD (`QWEN4_LOW_RAM=1`, HyperQwen's

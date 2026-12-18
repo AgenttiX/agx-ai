@@ -179,7 +179,8 @@ def machines() -> list[Machine]:
                 # vllm-rtx-a4000/README.md, configurations 3 (Qwen3.8-27B with HyperQwen) and 2 (Gemma 4 26B-A4B);
                 # Qwen4-35B-A3B: vllm-rtx-a4000-qwen4/README.md, the default tp2-embedding variant (HyperQwen, NVFP4
                 # KV cache, chat as the generation test is not valid with MTP; since 2026-12-18 with the n-gram table on
-                # the SSD: chat 191 t/s, a 6.4k-token code prompt 2062 t/s; in memory 230 and 4752 t/s);
+                # the SSD with the threaded reader: chat 234 t/s, a 6.4k-token code prompt 4321 t/s; in memory 230 and
+                # 4752 t/s);
                 # benchmark/results/big-machine.jsonl: 6.4k-token prompt (depth test).
                 # Embedding models (vllm-rtx-a4000/README.md, Embedding models, 2026-12-15), next to Qwen4, with
                 # bench_http.py --tests embedding --embed-texts 64 --embed-tokens 500 as on the Radeon VII (no
@@ -189,7 +190,7 @@ def machines() -> list[Machine]:
                 # weights in RAM: 14819 t/s (vllm-rtx-a4000-qwen4/README.md).
                 [
                     ("", "PaperQA2 RAG", "", ""),
-                    (vllm, "Qwen4-35B-A3B", "191", "2062"),
+                    (vllm, "Qwen4-35B-A3B", "234", "4321"),
                     (vllm, "Qwen3.8-27B", "102", "1449"),
                     (vllm, gemma_moe, "254", "4760"),
                     (vllm, "Qwen3-VL-Embedding-2B", "–", "14.8k"),

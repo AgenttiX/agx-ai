@@ -18,13 +18,13 @@ same as without it: an image in 0.5-1.2 s ([below](#images-and-videos-2026-12-17
 
 | Variant | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
-| **`tp2`** | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), the KV cache in NVFP4 (2.4 GB per GPU), MTP with 1-8 drafted tokens per step and up to 24 copied from the prompt (`KCOPY=24`), 8 requests at once, TP 2 | 524288 (KV cache 581074 tokens) | 15384 MiB peak on GPU 0, also with a 522788-token prompt and 8 concurrent 60k-token prompts | ~11 GiB (8.4 GiB of process and 2.3 GiB of shared memory; the n-gram table read from the SSD, [below](#the-n-gram-table-on-the-ssd-2026-12-18)); 41 GB with the table in memory | **from the SSD: chat 191 t/s, 188-203 t/s at 6.4k-32k, edits 816 t/s**; in memory: chat 230-235 t/s, 216-263 t/s at 6.4k-100k tokens of code context, edits 954-972 t/s | from the SSD: 2940-3020 t/s of code at 6.4k-32k; in memory: 4390-5310 t/s at 6.4k-100k, 3672 t/s over 522788 tokens | With fp8 KV: 262144 tokens, chat 239, 1 / 4 / 8 concurrent agents 157 / 492 / 675 t/s (agents not measured with NVFP4). Retrieval at 500k tokens 5/6 |
-| **`tp2-embedding`** (the default, `uv run agx-ai start`) | The same with 1.6 GB of KV cache per GPU in NVFP4 (`KV=nvfp4`) and without `KCOPY`; Qwen3-VL-Embedding-2B on GPU 1 and Qwen3-VL-Reranker-2B on GPU 0, for text and images, with their layers, vision towers and token embeddings in RAM ([below](#qwen3-vl-embedding-2b-and-qwen3-vl-reranker-2b-2026-12-17)) | 327680 (KV cache 386838 tokens); the VL models 4096 | 15831 MiB peak on GPU 0, with a 313246-token prompt, images, videos and 5 concurrent 50k-token prompts while both VL servers were busy; the VL servers ~1.0 GiB per GPU at rest | ~10.4 GiB (11.0 at the peak; the n-gram table read from the SSD, [below](#the-n-gram-table-on-the-ssd-2026-12-18); ~39 GiB with it in memory) + ~12.7 GB for each of the two VL servers | **from the SSD: chat 191 t/s, 182-188 t/s at 6.4k-100k, edits 398 t/s**; in memory: chat 235-239 t/s, 222-233 t/s, edits 490 t/s | from the SSD: 2060-2220 t/s of code at 6.4k-100k, 4180 t/s over 260644 tokens of repeated text; in memory: 4490-5090 t/s; embeddings 14819 t/s (64 x 500 tokens); 20 chunks reranked in 1.2 s (19k tokens) to 3 s (with descriptions of figures) | NVFP4 is lossy: retrieval at 32k and 120k tokens 42/44 as fp8's noise floor, but twice its mean KLD at 32k (measured without drafts); fp8 is one `.env` line away. Until 2026-12-17 with Qwen3-Embedding-4B instead (now the profile `embedding-text`) and 262144 tokens |
+| **`tp2`** | HyperQwen 5db33c8, [syvai/Qwen4-35B-A3B-HyperQwen](https://huggingface.co/syvai/Qwen4-35B-A3B-HyperQwen) (NVFP4 experts, int8 dense layers), the KV cache in NVFP4 (2.4 GB per GPU), MTP with 1-8 drafted tokens per step and up to 24 copied from the prompt (`KCOPY=24`), 8 requests at once, TP 2 | 524288 (KV cache 581074 tokens) | 15384 MiB peak on GPU 0, also with a 522788-token prompt and 8 concurrent 60k-token prompts | ~11 GiB (8.4 GiB of process and 2.3 GiB of shared memory; the n-gram table read from the SSD, [below](#the-n-gram-table-on-the-ssd-2026-12-18)); 41 GB with the table in memory | from the SSD with HyperQwen's reader (the threaded reader not measured with `tp2`): chat 191 t/s, 188-203 t/s at 6.4k-32k, edits 816 t/s; in memory: chat 230-235 t/s, 216-263 t/s at 6.4k-100k tokens of code context, edits 954-972 t/s | from the SSD: 2940-3020 t/s of code at 6.4k-32k; in memory: 4390-5310 t/s at 6.4k-100k, 3672 t/s over 522788 tokens | With fp8 KV: 262144 tokens, chat 239, 1 / 4 / 8 concurrent agents 157 / 492 / 675 t/s (agents not measured with NVFP4). Retrieval at 500k tokens 5/6 |
+| **`tp2-embedding`** (the default, `uv run agx-ai start`) | The same with 1.6 GB of KV cache per GPU in NVFP4 (`KV=nvfp4`) and without `KCOPY`; Qwen3-VL-Embedding-2B on GPU 1 and Qwen3-VL-Reranker-2B on GPU 0, for text and images, with their layers, vision towers and token embeddings in RAM ([below](#qwen3-vl-embedding-2b-and-qwen3-vl-reranker-2b-2026-12-17)) | 327680 (KV cache 386838 tokens); the VL models 4096 | 15831 MiB peak on GPU 0, with a 313246-token prompt, images, videos and 5 concurrent 50k-token prompts while both VL servers were busy; the VL servers ~1.0 GiB per GPU at rest | ~10.5 GiB (11.0 at the peak; the n-gram table read from the SSD, [below](#the-n-gram-table-on-the-ssd-2026-12-18); ~39 GiB with it in memory) + ~12.7 GB for each of the two VL servers | chat 234 t/s, 207-222 t/s at 6.4k-100k, edits 491 t/s (in memory: chat 235-239 t/s, 222-233 t/s, edits 490 t/s) | 4285-4387 t/s of code at 6.4k-100k, 4381 t/s over 260644 tokens of repeated text (in memory: 4490-5090 t/s); embeddings 14819 t/s (64 x 500 tokens); 20 chunks reranked in 1.2 s (19k tokens) to 3 s (with descriptions of figures) | NVFP4 is lossy: retrieval at 32k and 120k tokens 42/44 as fp8's noise floor, but twice its mean KLD at 32k (measured without drafts); fp8 is one `.env` line away. Until 2026-12-17 with Qwen3-Embedding-4B instead (now the profile `embedding-text`) and 262144 tokens |
 | **`1gpu`** | The image of `../vllm-rtx3090-qwen4` (vLLM nightly b94097132 + `qwen4.patch`), processreap/Qwen4-35B-A3B-W4A16 with int4 MTP experts, Qwen's MTP head of 2026-12-07 and an int8 lm_head; the token embedding and the experts of ~12 layers in pinned RAM (5.6 GB), MTP 3, 4 requests at once, GPU 1 ([`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml)) | 65536 (KV cache 69532 tokens) | 15735 MiB peak with a 64036-token prompt and 4 concurrent 16k-token prompts | ~47 GB of process memory (the pinned n-gram table, 41.9 GB) | chat 84 t/s, 83-84 t/s at 6.4k-32k, edits 123 t/s; 4 concurrent requests 148 t/s in total | 2290-2760 t/s, 2860 t/s over 64036 tokens | The experts read over PCIe are the limit. llama.cpp not measured on this machine |
 | `tp2-1m` | HyperQwen with `MODE=conc` (no drafts) and the attention K/V in 11 GiB of pinned host memory (`HOST_KV=11`, fp8), one request at a time | 1048576 (the model's whole context) | 13616 MiB peak with a 1040000-token prompt | ~50 GiB | 150-152 t/s in short chats | 2940 t/s over 1040000 tokens (354 s) | For single very long documents ([below](#524288-and-1048576-tokens-2026-12-15)) |
 
-Since 2026-12-18 the HyperQwen variants read the PLE n-gram table from the SSD (`QWEN4_LOW_RAM=1`, the default): ~29 GiB
-less memory that cannot be reclaimed, for 13-20 % of the generation speed and about half that of prompts of code.
+Since 2026-12-18 the HyperQwen variants read the PLE n-gram table from the SSD (`QWEN4_LOW_RAM=1`, the default) with
+the threaded reader of `../vllm` (`ple_rows.py`): ~29 GiB less memory that cannot be reclaimed, at 0-7 % of the speed.
 `QWEN4_LOW_RAM=0 QWEN4_MEM_LIMIT=64g` keeps it in memory ([below](#the-n-gram-table-on-the-ssd-2026-12-18)).
 
 Measured on 2026-12-14/15 with `bench_http.py` (`--repeat 2` for the final rows). See
@@ -459,7 +459,7 @@ So generation loses less than the 30 % that was the limit for the default, but *
 as fast** (PaperQA2's prompts too). Repeated text loses little, as it has few distinct n-grams. The reader is the
 cause: it reads each distinct row with one `os.preadv` from Python, one after the other, in the step, so the GPU waits
 (a 1024-token chunk has up to 16384 rows). `../vllm`'s `ple_rows.py` (threaded direct reads into a row cache,
-overlapped with the GPU's first layers) would remove most of it (TODO.md).
+overlapped with the GPU's first layers) removes most of it ([below](#the-threaded-reader-2026-12-18), now the default).
 
 **Memory.** The saving is memory that cannot be reclaimed: the table was pinned shared memory, and now the rows go
 through ZFS's ARC (the file's 128K records, compressed), which is outside the container's cgroup and shrinks under
@@ -468,6 +468,38 @@ the pool read up to 3820 operations/s (10-s samples, ~200/s on average): part of
 9100 PRO). Generation with a cold ARC (the whole file evicted) was not measured. The 260644-token stress prompt (4182
 t/s, repeated text), images (0.73 s; 16 images 7.8 s; a video 1.9 s) and retrieval (84/88 at 8k + 32k tokens;
 83/88 with the table in memory and the fp8 KV cache on 2026-12-14) worked with the table on the SSD, at most 11.0 GiB of process and shared memory, under the 24 GiB limit.
+
+### The threaded reader (2026-12-18)
+
+The slow part was HyperQwen's reader, so the disk offload now uses the reader of `../vllm` instead
+(`../agx_ai/vllm/patches/ple_rows.py` with `ple_rows.cpp` and `ple_rows_gpu.cu`, `VLLM_PLE_DIRECT_IO=1`): C++ threads (32)
+read the rows of a step, repeated ids once, through a 64 MiB row cache, and a step's rows are read on the extension's
+thread while the GPU computes the layers before the PLE layer (`AsyncStage`: posted and awaited by two kernels in the
+step's stream, so also in CUDA graphs). `hyperqwen-qwen4-ple-rows.patch` has the hunks of `../vllm/v0.35-offload.patch`
+that call it; they applied unchanged to HyperQwen's files. The reader compiles on the first start
+(`TORCH_EXTENSIONS_DIR=/cache/torch_extensions`, in the cache volume). `VLLM_PLE_BUFFERED=1` (new, the default here) reads
+buffered, through ZFS's ARC; `QWEN4_PLE_READER=0` restores HyperQwen's reader.
+
+`tp2-embedding`, `bench_http.py --repeat 2`, both VL servers running:
+
+| | In memory | SSD, HyperQwen's reader | SSD, threaded reader | Threaded against in memory |
+|---|---|---|---|---|
+| Generation, 256 tokens | 217.2 t/s | 188.2 t/s | **218.5 t/s** | +1 % |
+| Chat | 238.8 t/s | 190.7 t/s | **234.0 t/s** | -2 % |
+| Code context 6.4k / 32k / 100k: generation | 230.9 / 222.9 / 232.6 t/s | 186.1 / 182.2 / 187.9 t/s | **215.2 / 207.0 / 221.7 t/s** | -5 to -7 % |
+| Code context 6.4k / 32k / 100k: prompt | 4770 / 4612 / 4515 t/s | 2062 / 2225 / 2216 t/s | **4321 / 4387 / 4285 t/s** | -5 to -9 % |
+| Edits: generation / prompt | 490.6 / 4765 t/s | 398.4 / 1996 t/s | **490.6 / 4546 t/s** | 0 / -5 % |
+| Prompt of 8192 tokens of repeated text | 5339 t/s | 5012 t/s | 5342 t/s | 0 % |
+| 4 / 8 concurrent requests | 124.7 / 63.6 t/s | 118.0 / 62.1 t/s | 125.0 / 63.7 t/s | 0 % |
+| Process + shared memory of the container | 5.0 + 34.3 GiB | 8.1 + 2.3 GiB | 8.3 + 2.3 GiB (11.0 at the peak) | -29 GiB |
+
+The 260644-token stress prompt took 4381 t/s (4182 with HyperQwen's reader), images and videos worked (0.67 s, 16 images
+7.75 s, a video 1.83 s), retrieval scored 84/88 with the same answers per context as HyperQwen's reader (9/12 and 11/12
+two-step lookups), and `tests/test_vllm_ple_rows.py` passed in the image. With `O_DIRECT` (`QWEN4_PLE_BUFFERED=0`, `--repeat 1`)
+the speeds were the same within the noise (chat 229.7, code context 215-225, prompts 4261-4430, edits 490.2 t/s), and
+the pool read only ~4 operations/s: ZFS 2.4 served these direct reads from the ARC too. Buffered reads are the default,
+as they use the ARC by design. With the file evicted from the ARC (not measured), each missing row reads a 128K record
+from the NVMe SSD.
 
 ## Not tried
 
