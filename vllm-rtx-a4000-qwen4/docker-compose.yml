@@ -30,9 +30,10 @@ services:
             - driver: nvidia
               capabilities: [gpu]
               count: all
-    # 8.5 GiB of process memory and the n-gram table (32 GiB of shared memory, one copy for both GPUs); the page cache
-    # of the checkpoint counts too, but is reclaimed at the limit.
-    mem_limit: 64g
+    # ~10.4 GiB of process and shared memory with the n-gram table on the SSD (LOW_RAM=1, the default); with it in
+    # memory (QWEN4_LOW_RAM=0), ~39 GiB (the table 32 GiB of shared memory, one copy for both GPUs): QWEN4_MEM_LIMIT=64g.
+    # The page cache of the checkpoint counts too, but is reclaimed at the limit.
+    mem_limit: ${QWEN4_MEM_LIMIT:-24g}
     env_file:
       - ../llama-cpp/llama-cpp.env
     environment:
@@ -57,6 +58,11 @@ services:
       KV: ${QWEN4_KV:-fp8}
       # GiB of pinned host memory for the attention K/V of long contexts (HyperQwen's HiSparse tier; 0: off).
       HOST_KV: ${QWEN4_HOST_KV:-0}
+      # The PLE n-gram table: 1 (the default) reads the rows of each step from the checkpoint's file on the SSD
+      # (HyperQwen's LOW_RAM: --engram-config.disk_offload=true; ~29 GiB less memory that cannot be reclaimed, generation
+      # 13-20 % and prompts ~2x slower, README.md), 0 keeps it in shared memory (32 GiB; then QWEN4_MEM_LIMIT=64g). Set
+      # explicitly, as the launcher would otherwise choose by the container's memory limit.
+      LOW_RAM: ${QWEN4_LOW_RAM:-1}
       # Image and video input with the vision tower on the GPUs and its weights in pinned RAM (stream;
       # ../agx_ai/vllm/hyperqwen/streamed_vision.py), so that it takes VRAM only while it computes and the context is the
       # same as text only. QWEN4_VISION_DEVICE=cpu computes it on the CPU (FP32, cpu_vision.py; 8-15 s per image

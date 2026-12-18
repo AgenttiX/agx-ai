@@ -3,6 +3,17 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-17 are in
 [`README.md`](README.md).
 
+## 2026-12-18: the n-gram table on the SSD
+
+- The HyperQwen variants read the PLE n-gram table from the checkpoint's file on the SSD (`QWEN4_LOW_RAM=1`, HyperQwen's
+  `LOW_RAM` / `--engram-config.disk_offload=true`) instead of keeping it in 32 GiB of pinned shared memory: the container
+  takes 10.4 GiB (11.0 at the peak) instead of 39 GiB of memory that cannot be reclaimed, and its limit is 24 instead
+  of 64 GiB (`QWEN4_MEM_LIMIT`). The rows go through the ZFS ARC, which can be reclaimed.
+- `tp2-embedding`: chat 191 instead of 239 t/s (-20 %), code context 182-188 instead of 223-233 t/s, edits 398 instead
+  of 491 t/s; prompts of code 2060-2220 instead of 4510-4770 t/s (about half); retrieval 84/88. `tp2`: -13 to -17 %,
+  prompts -33 to -36 %. Generation loses less than 30 %, the limit set for the default; `QWEN4_LOW_RAM=0
+  QWEN4_MEM_LIMIT=64g` restores the table in memory ([`README.md`](README.md#the-n-gram-table-on-the-ssd-2026-12-18)).
+
 ## 2026-12-17: Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B, 327680 tokens
 
 - `tp2-embedding` (the default) has Qwen3-VL-Embedding-2B on GPU 1 (port 9934) and Qwen3-VL-Reranker-2B on GPU 0 (port 9935)

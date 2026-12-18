@@ -1,5 +1,15 @@
 # TODO
 
+- The n-gram table on the SSD (README.md, 2026-12-18) halves the speed of prompts of real text and costs 13-20 % of
+  generation: HyperQwen reads each row with one `os.preadv` from Python, in the step. Port `../agx_ai/vllm/patches/ple_rows.py`
+  (threaded reads with `O_DIRECT`, a row cache, overlapped with the layers before the PLE layer) to
+  `Qwen4ExpPLEDiskOffloadEmbedding` in `hyperqwen-qwen4-vision.patch`. On ZFS (128K records), compare buffered reads through
+  the ARC with direct I/O, and measure a cold ARC.
+- `tp2-1m` with the n-gram table on the SSD (the default since 2026-12-18; not measured: `QWEN4_MEM_LIMIT=32g` is a guess
+  from upstream's 15.4 GiB).
+- `1gpu`: the image of `../vllm-rtx3090-qwen4` keeps the 41.9 GB n-gram table pinned; try `engram-config: {"disk_offload":
+  true}` with `VLLM_PLE_DIRECT_IO=1` as in `../vllm-t480`, if the image has them.
+
 - PaperQA2: its keyword search of the papers limits the answers more than the retrieval now (`phd-research`,
   `literature/paperqa.md`, Evaluation): try a larger `agent.search_count`.
 - PaperQA2 timings with Qwen4-35B-A3B on the three questions of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#paperqa2)
