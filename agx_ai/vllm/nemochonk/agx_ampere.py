@@ -6,8 +6,10 @@ scales are not rounded to powers of two, as the kernels multiply with them in FP
 
 import ctypes
 import functools
+import mmap
 import os
 from pathlib import Path
+from typing import Any
 
 import torch
 from vllm.platforms import current_platform
@@ -16,6 +18,11 @@ from vllm.platforms import current_platform
 INT8: bool = current_platform.is_cuda() and not current_platform.has_device_capability(89)
 #: The dtype of the values of the key-value and the indexer's caches
 CACHE_DTYPE: torch.dtype = torch.int8 if INT8 else torch.float8_e4m3fn
+#: Whether the sparse attention's K/V rows are in pinned RAM (NEMOCHONK_KV_RAM=1): the VRAM keeps the indexer's keys
+#: and the Gated DeltaProduct states, so that the context can be much longer
+KV_RAM: bool = os.environ.get("NEMOCHONK_KV_RAM", "0") == "1"
+#: Bytes per token that the attention layers keep in the shared VRAM blocks with KV_RAM (unused; the smallest aligned)
+KV_RAM_STUB_BYTES: int = 16
 #: The compiled kernels and the ranking of the experts (vllm-rtx3090-nemochonk/experts)
 DIRECTORY: Path = Path(os.environ.get("NEMOCHONK_DIR", "/opt/nemochonk"))
 
@@ -74,3 +81,35 @@ def embedding_to_ram(module: torch.nn.Module) -> None:
     del module.weight
     module.register_buffer("weight", torch.empty(0, dtype=host.table.dtype, device="cuda"), persistent=False)
     torch.cuda.empty_cache()
+
+
+class _CudaArray:
+    """An address as a CUDA array (``__cuda_array_interface__``), for a tensor of the GPU over pinned host memory."""
+
+    def __init__(self, address: int, shape: tuple[int, ...]) -> None:
+        self.__cuda_array_interface__: dict[str, Any] = {
+            "shape": shape, "typestr": "|u1", "data": (address, False), "version": 3, "strides": None}
+
+
+_HOST_KV: dict[int, tuple[mmap.mmap, torch.Tensor]] = {}
+
+
+def host_kv(stub: torch.Tensor, row_bytes: int) -> torch.Tensor:
+    """The K/V rows in pinned RAM of an attention layer whose VRAM page ``[blocks, block_size, stub]`` is a stub.
+
+    ``[blocks, block_size, row_bytes]`` on the GPU, at the address of the host memory (read over PCIe), allocated at the
+    first call (outside CUDA graph capture) and kept for the layer's cache tensor.
+    """
+    key = stub.data_ptr()
+    if key not in _HOST_KV:
+        if torch.cuda.is_current_stream_capturing():
+            raise RuntimeError("The host K/V must be allocated before the CUDA graphs are captured")
+        blocks, block_size = stub.shape[0], stub.shape[1]
+        size = blocks * block_size * row_bytes
+        memory = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        memory.madvise(mmap.MADV_HUGEPAGE)
+        address = ctypes.addressof(ctypes.c_char.from_buffer(memory))
+        check(library().nemo_pin(pointer(address), ctypes.c_size_t(size)))
+        view = torch.as_tensor(_CudaArray(address, (blocks, block_size, row_bytes)), device=stub.device)
+        _HOST_KV[key] = (memory, view)
+    return _HOST_KV[key][1]

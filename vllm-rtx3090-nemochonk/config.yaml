@@ -14,16 +14,21 @@ enable-auto-tool-choice: true
 # fork's MXFP8 linear layers need Hopper. (The checkpoint stores them in BF16 with FP8 scales for quantization.)
 quantization: mistral_bf16_mxfp4_mxfp8_routed_experts
 # The sparse attention's K/V and the indexer's keys in int8 with a scale per 128 values (agx_ampere.py: the fork's FP8
-# layout with int8 values): ~6 KB per token for the 8 attention layers and the MTP layer's.
+# layout with int8 values): ~6 KB per token for the 8 attention layers and the MTP layer's, of which the K/V rows (528
+# bytes per layer) are in RAM.
 kv-cache-dtype: fp8_ds_mla
 # Text only for now: the vision tower (Pixtral, 30 layers, 1.6 GiB) would need VRAM or a CPU tower (TODO.md).
 language-model-only: true
-max-model-len: 262144
+# The model's maximum context: the sparse attention's K/V in pinned RAM (NEMOCHONK_KV_RAM=1 in docker-compose.yml, 4.75 GiB
+# at 1M tokens), the indexer's keys and the Gated DeltaProduct states in VRAM. As fast as 262144 tokens with the K/V in
+# VRAM, and faster than 1M tokens in VRAM, which leaves room for only 22 experts per block on the RTX 3090 (README.md).
+max-model-len: 1048576
 max-num-seqs: 1
 # Prompt chunks: the cold experts are streamed to the RTX 3090 once per chunk (~1.5 s), so larger chunks read prompts
 # faster.
 max-num-batched-tokens: 4096
-kv-cache-memory-bytes: 1900000000
+# 1420501 tokens (~1.6 KB of VRAM per token)
+kv-cache-memory-bytes: 2300000000
 gpu-memory-utilization: 0.75
 # The model's own MTP head drafts 3 tokens (the model card's setting)
 speculative-config: {"method": "mtp", "num_speculative_tokens": 3}

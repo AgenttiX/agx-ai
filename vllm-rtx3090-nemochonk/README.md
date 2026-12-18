@@ -9,10 +9,10 @@ the RAM. The same port (9931) and API key as the other configurations of the RTX
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 80 per block on the RTX 3090, 172 on the Radeon VII (the whole card), the rest in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the rest of the model in BF16; int8 KV cache; MTP with 3 drafted tokens; text only | 262144 | RTX 3090: 23161 MiB with a 125710-token prompt (with the desktop, ~0.6 GiB); Radeon VII: 15.5 GiB | ~45 GiB (39 GiB of pinned experts, 1.5 GiB of token embedding) | chat 53-58 t/s, 64 t/s at 126k tokens of context (one request, `reasoning_effort: low`) | ~1200 t/s at 5k, ~1700 t/s at 126k | one request at a time; the first request after a start compiles kernels for ~1 min; stops [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md) (the Radeon VII is needed whole, [below](#the-radeon-vii-2026-12-18)); no llama.cpp support for the model |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 64 per block on the RTX 3090, 172 on the Radeon VII (the whole card), the rest in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the rest of the model in BF16; int8 KV cache with the sparse attention's K/V in RAM; MTP with 3 drafted tokens; text only | 1048576 | RTX 3090: 21713 MiB after the benchmark (with the desktop, ~0.6 GiB); 23852 MiB during a 1045018-token prompt with 80 experts per block (~1.5 GiB less with 64); Radeon VII: 15.5 GiB | ~50 GiB (40 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 1.5 GiB of token embedding) | chat 57.1 t/s; 59.5 / 58.0 / 65.7 t/s at 6.4k / 32k / 100k; ~40 t/s at 1M | 2411 t/s at 32k; 1665 / 1942 / 1805 t/s at 6.4k / 32k / 100k; ~1000 t/s at 200-400k; ~425 t/s from 400k to 1M (1M tokens in ~40 min) | one request at a time; retrieval 88/88 at 9k and 33k tokens, needles right up to 1037380 tokens; the first request after a start compiles kernels for ~1 min; stops [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md) (the Radeon VII is needed whole, [below](#the-radeon-vii-2026-12-18)); no llama.cpp support for the model |
 
-Quick numbers of `speed.py`-like requests (streaming, temperature 0), 2026-12-18; the full benchmark is a next task
-([`TODO.md`](TODO.md)).
+`bench_http.py --tests chat depth prompt --depth 6400 32000 100000 --repeat 1 --long-requests 1 --chat-n-predict 256
+--prompt-tokens 32000`, 2026-12-18 (one run each: generation varies by ±10 % with the draft acceptance).
 
 ## Hardware
 
@@ -69,7 +69,7 @@ the RTX 3090's work between two MoE blocks 0.73-0.76 ms (29 blocks: ~22 ms), the
 
 ## The experts
 
-- **RTX 3090**: the `NEMOCHONK_HOT` (80) most used experts of each block, converted to Humming's MXFP4 layout (Humming's
+- **RTX 3090**: the `NEMOCHONK_HOT` (64) most used experts of each block, converted to Humming's MXFP4 layout (Humming's
   indexed MoE GEMMs, which run on Ampere: 95 TFLOPS in large batches, exact up to BF16 rounding).
 - **Radeon VII** ([`rvii_experts/`](rvii_experts/README.md)): the next ~172 per block in its VRAM, FP32 kernels.
 - **RAM**: all other experts in pinned RAM in the CPU kernel's layout (w2 transposed, so that the rows of the neurons that
@@ -113,6 +113,39 @@ card (172 per block), 64 experts per block on the RTX 3090, 32768 tokens of cont
 The whole card is 20-30 % faster than the shared part, so `uv run agx-ai start vllm-rtx3090-nemochonk` stops the
 embedding model and the reranker ([`../agx_ai/setups.py`](../agx_ai/setups.py)).
 
+## Context: the K/V in RAM (2026-12-18)
+
+The sparse attention reads only 2048 rows of K/V per token and layer, so with `NEMOCHONK_KV_RAM=1` those rows (528 bytes
+per token and layer: 4.75 GiB at 1M tokens for the 8 layers and the MTP layer) are in pinned RAM, read over PCIe by the
+attention kernels and written there by the cache writer (`agx_ampere.host_kv`: a CUDA tensor over the host memory, with
+the same row numbers), while the VRAM pages of those layers shrink to a 16-byte stub. The indexer's keys (which it
+scans in full every step) and the Gated DeltaProduct states stay in VRAM: ~1.6 KB per token, 1.42M tokens in 2.3 GB.
+A random read of 73728 rows (a decode step's worst case) takes 2.6 ms over PCIe; in practice the 4 tokens of a step
+share most of their rows. The prefill workspace of the sparse attention is one request's context (`max-model-len` rows,
+1 KiB each) instead of 5 times that (1.3 GiB less at 262144 tokens).
+
+The setups back to back (same day, the same tests, the Radeon VII whole):
+
+| Setup | Experts per block on the RTX 3090 | Prompt, 32k | Chat | Generation at 6.4k / 32k / 100k | Peak VRAM |
+|---|---|---|---|---|---|
+| 262144 tokens, K/V in VRAM | 80 | 2463 t/s | 58.9 t/s | 59.3 / 66.9 / 61.9 t/s | 21989 MiB |
+| 262144 tokens, K/V in RAM | 80 | 2438 t/s | 56.7 t/s | 68.3 / 59.9 / 60.1 t/s | 22043 MiB |
+| 1048576 tokens, K/V in RAM | 80 | 2431 t/s | 58.7 t/s | 53.0 / 61.0 / 68.5 t/s | 23167 MiB |
+| 1048576 tokens, K/V in VRAM (7 GB) | 22 | 2361 t/s | 51.5 t/s | 61.3 / 62.5 / 57.8 t/s | 22299 MiB |
+| **Default**: 1048576 tokens, K/V in RAM | 64 | 2411 t/s | 57.1 t/s | 59.5 / 58.0 / 65.7 t/s | 21713 MiB |
+
+The K/V in RAM costs nothing measurable (within the ±10 % of generation that the draft acceptance causes), and 1M tokens
+in VRAM would leave room for only 22 experts per block (chat -12 %). The default keeps 64 instead of 80 experts per block
+on the RTX 3090 (1-3 % slower), so that a desktop of ~2 GiB still fits next to a 1M-token prompt (the peak was 23852 MiB
+with 80 and a desktop of 0.6 GiB).
+
+Long contexts (needles in repeated code, fresh or partly from the prefix cache): the right answer at 23k, 90k, 151k, 301k,
+411k, 731k, 774k, 819k and 1037380 tokens. Two prompts whose text was cut off at an arbitrary place (654k and 1045018
+tokens) got no reasoning and a continuation of the document instead of an answer; the same depths with other cuts were
+right, so it is the prompt, not the context length. Prompt speed falls with the depth (the indexer scores every earlier
+position): ~1700-2400 t/s up to 100k, ~1000 t/s at 200-400k, ~425 t/s from 400k to 1M; generation ~60 t/s up to 100k,
+42 t/s at 400k, 40 t/s at 1M.
+
 ## Indexer on Ampere
 
 DeepGEMM's FP8 MQA-logits kernels need Hopper. [`agx_indexer.py`](../agx_ai/vllm/nemochonk/agx_indexer.py) scores
@@ -137,5 +170,5 @@ Requests take `reasoning_effort` (`low`, the default, `high` or `max`); the mode
 
 Environment of the vLLM container: `NEMOCHONK_HOT` (experts per block on the RTX 3090), `NEMOCHONK_CPUS` (the CPU
 threads), `NEMOCHONK_STATS=n` (the CPU server's times every n requests), `NEMOCHONK_USAGE=file` (expert counts),
-`NEMOCHONK_EMBED_RAM=0` (the embedding on the GPU), `NEMOCHONK_CPU_PREFILL=0` (prompts stream all cold experts),
+`NEMOCHONK_EMBED_RAM=0` (the embedding on the GPU), `NEMOCHONK_KV_RAM` (the K/V in RAM, 1 in the compose file), `NEMOCHONK_CPU_PREFILL=0` (prompts stream all cold experts),
 `NEMOCHONK_REFERENCE=1` (the PyTorch reference).

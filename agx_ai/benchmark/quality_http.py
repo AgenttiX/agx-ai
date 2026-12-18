@@ -182,7 +182,7 @@ def chat(server: Server, model: str, content: str, max_tokens: int, thinking: bo
 
 
 def test_retrieval(server: Server, model: str, depths: list[int], seed: int, n_lookup: int, n_pairs: int,
-                   logprobs: int, prefill: bool = False) -> list[dict[str, Any]]:
+                   logprobs: int, prefill: bool = False, answer_tokens: int = 24) -> list[dict[str, Any]]:
     """Run the needle retrieval test at each depth; returns the answers and the correct counts per depth."""
     out = []
     for depth in depths:
@@ -192,7 +192,7 @@ def test_retrieval(server: Server, model: str, depths: list[int], seed: int, n_l
         answers: list[dict[str, Any]] = []
         t0 = time.perf_counter()
         for q in questions:
-            r = chat(server, model, haystack + "\n\n" + q["question"], 24, thinking=False, cache=True,
+            r = chat(server, model, haystack + "\n\n" + q["question"], answer_tokens, thinking=False, cache=True,
                      logprobs=logprobs, prefill=prefill)
             answer = r["content"].strip()
             answers.append({**q, "answer": answer, "correct": q["expected"] in re.findall(r"[A-Za-z0-9-]+", answer),
@@ -348,6 +348,9 @@ def main() -> int:
     parser.add_argument("--answer-prefill", action="store_true",
                         help="start each retrieval answer with an empty assistant message, for models that think "
                              "although thinking is disabled (Inkling 2)")
+    parser.add_argument("--answer-tokens", type=int, default=24,
+                        help="most tokens of a retrieval answer, including reasoning, e.g. 400 for Mistral's models, "
+                             "which reason briefly even with reasoning_effort low (default %(default)s)")
     parser.add_argument("--logprobs", type=int, default=20,
                         help="top log-probabilities recorded per retrieval answer token, 0 = none "
                              "(default %(default)s)")
@@ -404,6 +407,7 @@ def main() -> int:
     if "retrieval" in args.tests:
         result["retrieval"] = test_retrieval(
             server, model, args.depth, args.seed, args.lookups, args.pairs, args.logprobs, args.answer_prefill,
+            args.answer_tokens,
         )
     if "agreement" in args.tests:
         result["agreement"] = test_agreement(server, model, args.agreement_depth, args.agreement_n_predict)

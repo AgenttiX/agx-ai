@@ -1,10 +1,9 @@
 # TODO
 
-- The context in RAM (the user's request of 2026-12-18): the sparse attention's K/V (528 bytes per token and layer, of
-  which each token reads only 2048 rows) in pinned RAM, the indexer's keys (132 bytes) in VRAM, for 1M tokens; measure
-  against a VRAM-only 1M context (~6 GB: ~65 fewer experts per block on the RTX 3090).
-- The full benchmark (`bench_http.py --tests chat depth edit prompt`, `quality_http.py --tests retrieval`) and a
-  prompt of `max-model-len - 1500` tokens for the peak VRAM.
+- Prompt speed deep in the context: the indexer's prompt chunks (BF16 matrix products of each query block over all
+  earlier keys, then the top-k) take most of the time beyond ~200k tokens (~425 t/s from 400k to 1M): a fused kernel
+  (score and select without the FP32 scores in memory).
+- The edit test (`bench_http.py --tests edit`) and the retrieval test at 100k+ tokens (`--answer-tokens 400`).
 - The RTX 3090's time between the MoE blocks (0.75 ms, ~22 ms per decode step): profile it (Gated DeltaProduct on FLA's
   kernels, the BF16 dense layers: ~7 GB read per step).
 - The Radeon VII's kernels: 2-3 times slower than its bandwidth (10 experts: 120 µs of kernels against 42 µs to read them),

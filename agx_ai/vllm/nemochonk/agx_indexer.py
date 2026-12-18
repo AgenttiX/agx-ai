@@ -33,7 +33,8 @@ def keys(cache: torch.Tensor, pages: torch.Tensor) -> torch.Tensor:
     raw = cache.view(torch.uint8).reshape(cache.shape[0], PAGE * (DIM + 4))[pages.long()]
     values = raw[:, :PAGE * DIM].contiguous().view(torch.int8).view(-1, DIM)
     scales = raw[:, PAGE * DIM:].contiguous().view(torch.float32).view(-1, 1)
-    return (values.float() * scales).to(torch.bfloat16)
+    # In BF16 (int8 values are exact in it): 0.5 GiB for 1M tokens instead of 1.5 with an FP32 copy on the way
+    return values.to(torch.bfloat16) * scales.to(torch.bfloat16)
 
 
 def topk(scores: torch.Tensor, lens: torch.Tensor, out: torch.Tensor) -> None:

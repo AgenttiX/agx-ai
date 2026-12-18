@@ -2,6 +2,11 @@
 
 ## 2026-12-18
 
+- The context: 1048576 tokens with the sparse attention's K/V in pinned RAM (as fast as 262144 in VRAM; 1M in VRAM: chat
+  -12 %), 64 experts per block on the RTX 3090 for the desktop's headroom; retrieval 88/88 at 9k and 33k, needles right
+  up to 1037380 tokens.
+- Benchmarks: Mistral's `reasoning_effort` instead of `chat_template_kwargs`, `quality_http.py --answer-tokens`.
+
 - The configuration: Mistral's fork on Ampere, the experts outside the VRAM (CPU, RAM, Radeon VII), the indexer's CUDA
   kernels, int8 KV cache, CUDA graphs, the token embedding in RAM.
 - The exact reference (PyTorch, experts dequantized on the GPU): ~1 s per token; the fast path: mean KLD 0.0004-0.001

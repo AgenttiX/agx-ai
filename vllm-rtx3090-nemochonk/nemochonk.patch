@@ -187,10 +187,46 @@ index e4a370f..6dfaa57 100644
      @classmethod
      def from_config(  # type: ignore[override]
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
-index e545bc6..3d95b84 100644
+index e545bc6..7003cf8 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
-@@ -225,7 +225,7 @@ class MistralSparseMQABackend(AttentionBackend):
+@@ -44,6 +44,12 @@ from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivati
+ from vllm.model_executor.layers.linear import QKVParallelLinear, RowParallelLinear
+ from vllm.models.mistral.mistral_large5.nvidia.indexer import MistralLarge5Indexer
+ from vllm.models.mistral.mistral_large5.nvidia.sp_residual import call_row_parallel
++from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # agx-ai
++    INT8,
++    KV_RAM,
++    KV_RAM_STUB_BYTES,
++    host_kv,
++)
+ from vllm.models.mistral.mistral_large5.nvidia.sparse_mqa_fp8_cache import (
+     FP8_ROW_BYTES,
+     write_fp8_rows,
+@@ -128,6 +134,9 @@ def num_fp8_prefills(
+ 
+ def _prefill_workspace_rows(vllm_config: VllmConfig) -> int:
+     """Rows of the bf16 prefill workspace, sized as sparse MLA's."""
++    if INT8 and vllm_config.scheduler_config.max_num_seqs == 1:
++        # agx-ai: one request's context at most (1 KiB per token)
++        return vllm_config.model_config.max_model_len
+     factor = vllm_config.attention_config.sparse_mla_prefill_workspace_factor
+     assert factor is not None
+     return vllm_config.model_config.max_model_len * factor
+@@ -215,7 +224,11 @@ class MistralSparseMQABackend(AttentionBackend):
+     @classmethod
+     def customize_spec(cls, spec: AttentionSpec) -> AttentionSpec:
+         if spec.dtype == torch.uint8:  # fp8_ds_mla: FP8 K and V, and 4 scales
+-            spec = replace(spec, state_content_bytes=FP8_ROW_BYTES)
++            # agx-ai: with KV_RAM, the rows are in pinned RAM and the VRAM page a stub
++            spec = replace(
++                spec,
++                state_content_bytes=KV_RAM_STUB_BYTES if KV_RAM else FP8_ROW_BYTES,
++            )
+         # The kernel reads the cache as flat [K | V] rows.
+         return align_blocks_to_rows(spec)
+ 
+@@ -225,7 +238,7 @@ class MistralSparseMQABackend(AttentionBackend):
  
      @classmethod
      def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
@@ -199,6 +235,27 @@ index e545bc6..3d95b84 100644
  
      @classmethod
      def is_sparse(cls) -> bool:
+@@ -540,7 +553,7 @@ class SparseMQAImpl(AttentionImpl[SparseMQAMetadata]):
+             write_fp8_rows(
+                 key,
+                 value,
+-                kv_cache[:, 0],
++                host_kv(kv_cache[:, 0], FP8_ROW_BYTES) if KV_RAM else kv_cache[:, 0],
+                 slot_mapping,
+                 scale_floor=self.fp8_kv_cache_scale_floor,
+             )
+@@ -577,7 +590,10 @@ class SparseMQAImpl(AttentionImpl[SparseMQAMetadata]):
+         query, output = query[:num_tokens], output[:num_tokens]
+         topk_indices = cast("Any", layer).topk_indices_buffer[:num_tokens]
+         page_size = kv_cache.shape[2]
+-        rows, block_stride_rows = flat_kv_row_view(kv_cache[:, 0], page_size)
++        rows, block_stride_rows = flat_kv_row_view(
++            host_kv(kv_cache[:, 0], FP8_ROW_BYTES) if KV_RAM else kv_cache[:, 0],
++            page_size,
++        )
+         if self.dcp_world_size > 1:
+             output.copy_(
+                 self._forward_dcp(
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
 index 9401c60..198693b 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
