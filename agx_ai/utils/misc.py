@@ -1,14 +1,14 @@
 """Generic helpers: run commands, capture their output, write to the files of /sys and /proc, and format sizes."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import os
 from pathlib import Path
 import subprocess
 
 
-def capture(cmd: Sequence[str], cwd: Path | None = None) -> str:
+def capture(cmd: Sequence[str], cwd: Path | None = None, env: Mapping[str, str] | None = None) -> str:
     """The standard output of a command, which must succeed."""
-    return subprocess.run(list(cmd), check=True, text=True, capture_output=True, cwd=cwd).stdout
+    return subprocess.run(list(cmd), check=True, text=True, capture_output=True, cwd=cwd, env=env).stdout
 
 
 def gib(n_bytes: float) -> str:

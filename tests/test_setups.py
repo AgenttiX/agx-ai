@@ -140,7 +140,7 @@ def host(monkeypatch: pytest.MonkeyPatch) -> FakeHost:
     monkeypatch.setattr(misc, "run", fake.run)
     monkeypatch.setattr(misc, "write_root", fake.write_root)
     monkeypatch.setattr(setups, "hugepages", fake.hugepages)
-    monkeypatch.setattr(docker, "compose_config", lambda _: {"name": "p", "services": {}})
+    monkeypatch.setattr(docker, "compose_config", lambda *_: {"name": "p", "services": {}})
     monkeypatch.setattr(docker, "running_containers", list)
     # As run by an AI agent, so that the RAM is not defragmented (see test_compact_memory)
     monkeypatch.setenv("AI_AGENT", "test")
@@ -189,6 +189,27 @@ def test_companions(host: FakeHost) -> None:
     assert "vllm-radeon-vii-embedding" in setups.SETUPS["vllm-rtx3090-qwen4"].conflicts
 
 
+def test_companions_first(host: FakeHost) -> None:
+    """The embedding pair is started before Mistral 5 Nano, in its RAM variant (COMPOSE_FILE), and stopped first.
+
+    Mistral's experts take the part of the Radeon VII that the pair leaves.
+    """
+    nemochonk = setups.REPO_DIR / "vllm-rtx3090-nemochonk"
+    embedding = setups.REPO_DIR / "vllm-radeon-vii-embedding"
+    up = ["docker", "compose", "up", "-d", "--remove-orphans"]
+    setups.start(nemochonk, pull=False)
+    assert list(zip(host.cwds, host.commands, strict=True)) == [(embedding, up), (nemochonk, up)]
+    embedding_env, nemochonk_env = host.envs[-2:]
+    assert embedding_env is not None
+    assert nemochonk_env is not None
+    assert embedding_env["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.ram.yml"
+    assert (embedding / "docker-compose.ram.yml").is_file()
+    assert nemochonk_env.get("COMPOSE_FILE") == os.environ.get("COMPOSE_FILE")
+    host.cwds.clear()
+    setups.stop(nemochonk)
+    assert host.cwds == [embedding, nemochonk]
+
+
 def test_start_without_hugepages(host: FakeHost) -> None:
     main(["start", "vllm-rtx3090-flash-next", "--no-hugepages", "--no-pull", "--keep-orphans"])
     assert host.writes == []
@@ -204,7 +225,7 @@ def test_other_configuration(host: FakeHost, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(docker, "running_containers", lambda: [
         docker.Container("vllm-flash-next", "vllm-rtx3090-flash-next", str(FLASH_NEXT), frozenset({"9931"}))])
     monkeypatch.setattr(docker, "compose_config",
-                        lambda _: {"name": "vllm-rtx3090-hyperqwen",
+                        lambda *_: {"name": "vllm-rtx3090-hyperqwen",
                                    "services": {"vllm": {"ports": [{"published": "9931"}]}}})
     main(["start", "vllm-rtx3090-hyperqwen"])
     assert host.commands == [

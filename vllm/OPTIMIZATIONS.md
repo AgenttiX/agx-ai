@@ -891,6 +891,11 @@ What has given the largest gains, roughly in order:
 - **Gemma 4 26B-A4B's vision tower on the CPU** (2026-12-03, i7-8550U): ~42-48 s per image, the same text speed and
   VRAM, but up to 6.7 GiB more RAM (26.3 GiB for the container), so the T480 config stays text only. No video with
   512-token chunks: vLLM samples 6 frames of 168 tokens for it, which must fit in one chunk.
+- **Vision tower streamed from RAM** (2026-12-18, Mistral 5 Nano's Pixtral tower, 30 layers, 3.3 GB in BF16, on an RTX
+  3090 with ~1.6 GiB left at the peak of a 1M-token prompt): its layers in pinned RAM, copied to two buffers of one layer
+  each while vLLM's own tower computes (`agx_vision.py` of `../agx_ai/vllm/nemochonk`, like `streamed_tower.py` for
+  Qwen3-VL): 34 MiB more VRAM at rest, a peak of 1.1 GiB above it for a 1540 x 1540 image (3116 tokens, ~0.6 s for the
+  tower over PCIe 4.0), the text speed unchanged.
 - **Vision tower on a second GPU** (hyperqwen, 2026-11-23): `QWEN38_VISION_DEVICE=rvii` sends the normalized pixels
   to a service on the Radeon VII (FP16, `rvii_vision/server.py`, Unix socket), with the CPU as fallback: 1.1 instead
   of 5.9 s for a 1-megapixel image, no VRAM of the main GPU. On gfx906, compute Qwen3-VL's patch embedding (a
@@ -956,6 +961,16 @@ What has given the largest gains, roughly in order:
   retrieved as well as 8B; 0.6B is 6x faster at R@10 0.892 vs 0.922. vLLM: ~7000 t/s vs ~3200 for one llama.cpp
   slot. Online FP8 (`quantization: fp8` of a BF16 checkpoint) took 4846 MiB per GPU for the 4B with TP 2 in vLLM
   0.34/0.35 (3.5 GiB with 0.31): the layers in RAM (`offload-backend: prefetch`, above) need 1.7 GiB in BF16.
+- **Weights in RAM on a shared GPU** (2026-12-18, Radeon VII next to Mistral 5 Nano's experts): Qwen3-VL-Embedding-2B
+  and -Reranker-2B with `offload-backend: prefetch` (1 layer per group, 2 ahead), the token embedding read over UVA
+  and the vision tower streamed module by module (`streamed_tower.py`) took 2.8 GiB for both instead of ~11.5 GiB,
+  with identical embeddings and scores and the same speed over PCIe 3.0 (5579 vs 5607 t/s for 64 x 500 tokens): a
+  4096-token batch computes for ~0.7 s, longer than the 2.8 GB of weights take over the link. A short single text
+  0.21 instead of 0.16 s. The prefetch offloader's `pin_memory=True` locked 8.9 GB for 4.2 GB of weights per server
+  (power-of-two rounding); `empty_pinned` (mmap + `hipHostRegister`/`cudaHostRegister`) works on ROCm too.
+- **Two processes on one AMD GPU:** a compute-bound server (embeddings) delays a latency-bound neighbour (MoE expert
+  kernels) by its long kernels: Mistral 5 Nano fell from 92 to 41-44 t/s while the embedding pair worked. `HSA_CU_MASK=0:0-39`
+  for the servers (40 of 60 compute units): 76 t/s, the servers 21-27 % slower.
 - CPU image (`vllm/vllm-openai-cpu`): `dtype: float32` on CPUs without BF16 (Zen 2: BF16 5x, FP16 6x slower),
   `VLLM_CPU_KVCACHE_SPACE` (1 GiB is enough for bidirectional models, which keep no KV cache); do not give it GPUs.
   Threads: `VLLM_CPU_OMP_THREADS_BIND=nobind` with `OMP_NUM_THREADS` on a machine shared with other users

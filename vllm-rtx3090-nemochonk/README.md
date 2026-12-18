@@ -9,11 +9,13 @@ the RAM. The same port (9931) and API key as the other configurations of the RTX
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 104 per block on the RTX 3090, 172 on the Radeon VII (the whole card), the rest in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the dense layers in int8, the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM; MTP with 2 drafted tokens from the 32768 most frequent tokens; text only | 1048576 | RTX 3090: 21510 MiB idle (with the desktop, ~0.6 GiB), 22957 MiB during a 1045046-token prompt; Radeon VII: 15.5 GiB | ~48 GiB (37 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 1.5 GiB of token embedding) | chat 98.9-101.2 t/s; 94.8-97.4 / 95.5-101.9 t/s at 6.4k / 32k ([2 drafts](#mtp-drafts-cpu-threads-and-the-radeon-viis-copies-2026-12-18)); 73.0 t/s at 200k before the kernels of part 2 | 1679-1695 / 2201-2205 t/s at 6.4k / 32k; 1606 t/s at 200k and ~1000 t/s at 200-400k before part 2; 1M tokens in 31 min (563 t/s on average) | one request at a time; retrieval 88/88 at 9k and 33k tokens, needles right up to 1037380 tokens; the first request after a start compiles kernels for ~1 min; stops [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md) (the Radeon VII is needed whole, [below](#the-radeon-vii-2026-12-18)); no llama.cpp support for the model |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 104 per block on the RTX 3090, 132 on the Radeon VII next to the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18) (their weights in RAM), the rest in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the dense layers in int8, the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM; MTP with 2 drafted tokens from the 32768 most frequent tokens; text and images (the vision tower streamed from RAM) | 1048576 | RTX 3090: 21532 MiB idle (with the desktop, ~0.6 GiB), 22608 MiB in the benchmark, 22957 MiB during a 1045046-token prompt; Radeon VII: 11.5 GiB (15.5-15.8 GiB with the embedding pair) | ~52 GiB (37 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 3.3 GiB of the vision tower, 1.5 GiB of token embedding) | chat 92.1 t/s; 91.7 / 94.7 t/s at 6.4k / 32k; edits 101 t/s ([shared Radeon VII](#next-to-the-embedding-pair-with-its-weights-in-ram-2026-12-18): 6-8 % slower than with the whole card, 76 t/s while the embedding pair works without a pause); 73.0 t/s at 200k before the kernels of part 2 | 1621 / 2130 t/s at 6.4k / 32k; an image of 1280 x 960 pixels (1667 tokens) 2.0 s; 1606 t/s at 200k and ~1000 t/s at 200-400k before part 2; 1M tokens in 31 min (563 t/s on average) | one request at a time; retrieval 88/88 at 9k and 33k tokens, needles right up to 1037380 tokens; the first request after a start compiles kernels for ~1 min; no llama.cpp support for the model |
 
-`bench_http.py --tests chat depth --depth 6400 32000 --repeat 2 --long-requests 1 --chat-n-predict 256`, 2026-12-18
-(generation varies by ±10 % with the draft acceptance); the 1M-token prompt with `long.py`-style file contents and the
-peak VRAM sampled every 2 s.
+`bench_http.py --tests chat depth edit image --depth 6400 32000 --repeat 2 --long-requests 1 --chat-n-predict 256`,
+2026-12-18, with the embedding pair idle (generation varies by ±10 % with the draft acceptance); the 1M-token prompt
+(text only, before the images) with `long.py`-style file contents and the peak VRAM sampled every 2 s. The whole
+Radeon VII (`NEMOCHONK_RVII_PER_BLOCK=`, the embedding pair stopped): chat 99.2-99.6 t/s, 89.8-94.3 / 103.4-105.2 t/s at
+6.4k / 32k.
 
 The same image and code run Mistral 5 Nano with tensor parallelism on the two RTX A4000 of the big machine
 ([`../vllm-rtx-a4000-nemochonk`](../vllm-rtx-a4000-nemochonk/README.md)): with one GPU, as here, they behave as before.
@@ -61,6 +63,7 @@ the RTX 3090's work between two MoE blocks 0.73-0.76 ms (29 blocks: ~22 ms), the
     FP8 in the KV cache writer and reader and in the indexer's key cache (Triton has no E4M3 on Ampere), the indexer of
     `agx_indexer.py` instead of DeepGEMM's, no DeepGEMM schedule on Ampere;
   - the token embedding registered for `agx_ampere.py`, which moves it to pinned RAM (1.5 GiB less VRAM);
+  - the vision tower registered for `agx_vision.py`, which keeps the weights of its layers in pinned RAM;
   - the models registered for `agx_int8.py` (`logits_processor.py`: the int8 lm_head's FP32 logits), the MTP head's
     logits through `agx_draft.py`, the decode steps' recurrence through `agx_gdp.py`.
 - [`../agx_ai/vllm/nemochonk`](../agx_ai/vllm/nemochonk) (copied next to the fork's model):
@@ -69,7 +72,8 @@ the RTX 3090's work between two MoE blocks 0.73-0.76 ms (29 blocks: ~22 ms), the
   - `agx_offload.py`: the fast path ([below](#the-experts));
   - `agx_indexer.py`, `agx_ampere.py`: the indexer and the int8 stand-in for FP8;
   - `agx_int8.py`, `agx_draft.py`, `agx_gdp.py`: the int8 dense layers, the draft vocabulary and the recurrence of
-    decode steps ([below](#kernels-2026-12-18)).
+    decode steps ([below](#kernels-2026-12-18));
+  - `agx_vision.py`: the vision tower streamed from RAM ([below](#images-2026-12-18)).
 - [`experts/`](experts) (compiled into `/opt/nemochonk/libexperts.so` at the build): the CPU kernel
   ([`expert_kernel.h`](experts/expert_kernel.h)), the CPU server ([`server.cpp`](experts/server.cpp)), the CUDA bridge
   ([`bridge.cu`](experts/bridge.cu)), the indexer's kernels ([`indexer.cu`](experts/indexer.cu)), the expert ranking
@@ -119,8 +123,29 @@ card (172 per block), 64 experts per block on the RTX 3090, 32768 tokens of cont
 | shared with the embedding model and the reranker | 3.6-3.8 of 15-17 | 652-725 µs | 37.4 / 44.2 / 46.6 |
 | **whole card** | 9.8-10.3 of 15-16 | 378-385 µs | **51.3 / 56.4 / 55.2** |
 
-The whole card is 20-30 % faster than the shared part, so `uv run agx-ai start vllm-rtx3090-nemochonk` stops the
-embedding model and the reranker ([`../agx_ai/setups.py`](../agx_ai/setups.py)).
+The whole card is 20-30 % faster than the shared part, so `uv run agx-ai start vllm-rtx3090-nemochonk` stopped the
+embedding model and the reranker until they got their variant with the weights in RAM ([below](#next-to-the-embedding-pair-with-its-weights-in-ram-2026-12-18)).
+
+### Next to the embedding pair with its weights in RAM (2026-12-18)
+
+With Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B in their variant with the weights in pinned RAM
+([`../vllm-radeon-vii-embedding/docker-compose.ram.yml`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18)),
+the pair takes 2.8 GiB of the Radeon VII instead of ~11.5 GiB, and the worker 136 experts per block instead of 45. Same
+session, alternating, 104 experts per block on the RTX 3090, MTP 2, the pair idle (`--long-requests 1`, so one request
+per depth):
+
+| Radeon VII | Chat | Generation 6.4k / 32k | Prompts 6.4k / 32k |
+|---|---|---|---|
+| whole card, 172 per block (the pair stopped) | 99.2 / 99.6 t/s | 89.8, 94.3 / 103.4, 105.2 t/s | 1587, 1653 / 2115, 2215 t/s |
+| shared, 136 per block | 92.0 / 94.5 / 88.6 t/s | 84.7, 67.9, 85.3 / 100.2, 96.6, 93.1 t/s | 1559, 1348, 1478 / 2114, 2131, 2124 t/s |
+
+The whole card is 6-8 % faster (20-30 % next to the pair with its weights in VRAM), so the default shares it:
+`uv run agx-ai start vllm-rtx3090-nemochonk` starts the pair first, then this configuration with 132 experts per block
+(`NEMOCHONK_RVII_PER_BLOCK`): with 136, the Radeon VII peaked at 16234 of 16368 MiB while both servers worked without
+a pause; with 132 at 15752 MiB under four image streams. While both servers work without a pause, their long kernels
+delay the worker's: chat 41-44 t/s, 76 t/s with the pair on 40 of the 60 compute units (`HSA_CU_MASK`, the default of
+the variant; the pair is then 21-27 % slower, table in its README). For the whole card: stop the pair and start this
+one with `NEMOCHONK_RVII_PER_BLOCK=` (empty).
 
 ## Context: the K/V in RAM (2026-12-18)
 
@@ -287,6 +312,26 @@ A profile of the default with MTP 3 (78 steps, under the profiler): the wait for
 step (170 µs per block), the int8 layers ~4.5 ms (`wqkv_gate` at ~780 GB/s), Humming 2.1 ms, BF16 GEMMs ~1.2 ms, the
 lm_head ~1.0 ms, the FP32 router 0.4 ms (14.6 µs per block, ~430 GB/s).
 
+## Images (2026-12-18)
+
+The model takes text and images (no video or audio): a Pixtral tower of 30 layers (3.3 GB in BF16), up to 1540 x 1540
+pixels in patches of 14 x 14, merged 2 x 2 into up to 3080 tokens. The RTX 3090 has ~1.6 GiB left at the peak of a 1M-token
+prompt, so the tower's layers stay in pinned RAM and are copied to two buffers of one layer each while vLLM's own tower
+computes ([`agx_vision.py`](../agx_ai/vllm/nemochonk/agx_vision.py), `NEMOCHONK_VISION_STREAM=1` by default); the patch
+embedding, the norms, the patch merger and the adapter (68 MB) stay on the GPU. `config.yaml` allows 16 images per
+request (`limit-mm-per-prompt`) and does not run the tower at startup.
+
+- **Answers:** test cards with text, a number and a shape (640 x 480 to 1540 x 1540 pixels) were read right every time:
+  the text, the number of each card, "red rectangle" or "red square".
+- **Speed:** a 1540 x 1540 image (3116 prompt tokens) 2.9-3.0 s to the first token, a text prompt of 2516-4261 tokens
+  2.2-2.5 s, so ~0.6 s for the tower; a 640 x 480 image (468 tokens) 2.0 s for the whole answer. The first image after
+  a start compiles kernels (~10 s).
+- **VRAM:** 21544 MiB at rest (21510 MiB text only), 22764 MiB at the peak of three 1540 x 1540 images, below the
+  22957 MiB of a 1M-token prompt (the tower's buffers are freed before the prompt's chunks); also 22764 MiB for a
+  1540 x 1540 image after 203118 tokens of text, which it read right.
+- **RAM:** the tower's 3.3 GB pinned with exactly its size (`agx_ampere.empty_pinned`; PyTorch's `pin_memory` rounds
+  each buffer up to the next power of two), as is now the token embedding (1.5 GiB, which took 2 GiB).
+
 ## Indexer on Ampere
 
 DeepGEMM's FP8 MQA-logits kernels need Hopper. [`agx_indexer.py`](../agx_ai/vllm/nemochonk/agx_indexer.py) scores
@@ -298,7 +343,11 @@ the data, so the decode steps run in CUDA graphs.
 ## Commands
 
 ```sh
+# The embedding pair with its weights in RAM first, then Mistral 5 Nano with 132 experts per block on the Radeon VII
 uv run agx-ai start vllm-rtx3090-nemochonk
+# The whole Radeon VII instead (6-8 % faster generation, no embedding model and reranker)
+docker compose -f ../vllm-radeon-vii-embedding/docker-compose.yml stop
+NEMOCHONK_RVII_PER_BLOCK= docker compose up -d --force-recreate
 docker build -f vllm-rtx3090-nemochonk/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-nemochonk .
 docker build -f vllm-rtx3090-nemochonk/rvii_experts/Dockerfile -t ghcr.io/agenttix/agx-ai/nemochonk-rvii-experts .
 ```
@@ -315,4 +364,6 @@ threads), `NEMOCHONK_STATS=n` (the CPU server's times every n requests), `NEMOCH
 `NEMOCHONK_REFERENCE=1` (the PyTorch reference), `NEMOCHONK_INT8=0` (the dense layers in BF16),
 `NEMOCHONK_DRAFT_VOCAB=file:n` (empty: the whole vocabulary for drafts), `NEMOCHONK_GDP=0` (FLA's recurrence in decode
 steps), `NEMOCHONK_THP=1` (huge pages for the host buffers), `NEMOCHONK_CPU_US` / `NEMOCHONK_RVII_US` (the costs per
-expert for the split between the CPU and the Radeon VII).
+expert for the split between the CPU and the Radeon VII), `NEMOCHONK_VISION_STREAM=0` (the vision tower in VRAM, 3.3 GB),
+`NEMOCHONK_VISION_PATCHES` (patches encoded at once, 16384). Of the compose file: `NEMOCHONK_RVII_PER_BLOCK` (experts per
+block on the Radeon VII, 132; empty: as many as fit).

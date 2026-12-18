@@ -15,6 +15,10 @@ with its vision service (now its `512k` variant with `QWEN4_VISION_DEVICE=rvii`)
 servers [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
 [`../vllm-zen2-qwen3-embedding`](../vllm-zen2-qwen3-embedding) serve EmbeddingGemma 2 and Qwen3-Embedding on port 9933.
 
+Next to Mistral 5 Nano ([`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md), whose experts take the rest
+of the Radeon VII), the same pair runs with its weights in pinned RAM ([`docker-compose.ram.yml`](docker-compose.ram.yml),
+[below](#weights-in-ram-next-to-mistral-5-nano-2026-12-18)): `uv run agx-ai start vllm-rtx3090-nemochonk` starts it so.
+
 | Configuration | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | Single text | Notes |
 |---|---|---|---|---|---|---|---|---|
 | [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) | EmbeddingGemma 2 (BF16 checkpoint in FP16), up to 64 sequences per step | 8192 | ~2.1 GiB, 2.9 GiB peak | 3.3 GiB | **28585 t/s** (13421 t/s before the kernels of 2026-12-14) | | 0.04 s (500 tokens) | retrieval R@1 0.476 ([test](#more-models-next-to-hyperqwens-qwen4-2026-12-15)); 6-7 times the CPU server (4260-4700 t/s); attention with GEMMs and tuned rocBLAS solutions ([Kernels](#kernels-2026-12-14)) |
@@ -22,6 +26,7 @@ servers [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
 | [`config-qwen3-embedding-8b.yaml`](config-qwen3-embedding-8b.yaml) | Qwen3-Embedding-8B, int8 weights in groups of 32 | 8192 | ~10.6 GiB | | 1046 t/s | | 0.67 s | R@1 0.602, within the noise of the 4B at half its speed; fits next to Qwen4's images and videos (peak 14.5 GiB) |
 | [`config-qwen3-vl-embedding-2b.yaml`](config-qwen3-vl-embedding-2b.yaml) | Qwen3-VL-Embedding-2B FP16: text, images and videos | 8192 | ~6.8 GiB | | 3789 t/s | | 0.17 s, an image 1.5-1.8 s | R@1 0.549 with `"add_special_tokens": true` ([why](#more-models-next-to-hyperqwens-qwen4-2026-12-15)); fits next to Qwen4's images and videos (peak 10.8 GiB) |
 | **Default:** [`config-qwen3-vl-embedding-2b-rerank.yaml`](config-qwen3-vl-embedding-2b-rerank.yaml) + reranker [`config-qwen3-vl-reranker-2b.yaml`](config-qwen3-vl-reranker-2b.yaml) | Qwen3-VL-Embedding-2B (no videos) + Qwen3-VL-Reranker-2B FP16 | 4096 each | ~11.5 GiB together | | 5607 t/s | | 0.16 s; 4.3 s per question to rerank 20 chunks | **R@1 0.777** with the top 20 reranked; text and images (both servers); fits next to Qwen4's images and videos (peak 15.2-15.3 GiB, also with images to both servers); the reranker needs [`qwen3-vl-reranker.jinja`](qwen3-vl-reranker.jinja) |
+| **Next to Mistral 5 Nano:** [`docker-compose.ram.yml`](docker-compose.ram.yml) with [`config-qwen3-vl-embedding-2b-ram.yaml`](config-qwen3-vl-embedding-2b-ram.yaml) + reranker [`config-qwen3-vl-reranker-2b-ram.yaml`](config-qwen3-vl-reranker-2b-ram.yaml) | the same pair, the weights in pinned RAM, 40 of the 60 compute units | 4096 each | ~2.8 GiB together, 3.3 GiB peak | 6.4 + 8.9 GiB (containers) | 4384 t/s (5567-5579 t/s on all compute units) | | 0.21 s; 2.1 s to rerank 20 chunks of ~500 tokens (1.65 s on all) | the same embeddings and scores as in VRAM; Mistral keeps 76 of 92 t/s while both work without a pause (41-44 t/s on all compute units) ([below](#weights-in-ram-next-to-mistral-5-nano-2026-12-18)) |
 | [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) + reranker [`config-qwen3-reranker-4b.yaml`](config-qwen3-reranker-4b.yaml) | EmbeddingGemma 2 + Qwen3-Reranker-4B int8 | 8192 / 4096 | ~8.0 GiB together | | 28585 t/s | | 8.7 s per question to rerank 20 chunks | R@1 0.763 with the top 20 reranked; text only; fits (peak 12.1 GiB) |
 | [`config-qwen3-embedding-4b-rerank.yaml`](config-qwen3-embedding-4b-rerank.yaml) + reranker [`config-qwen3-reranker-4b.yaml`](config-qwen3-reranker-4b.yaml) | Qwen3-Embedding-4B int8 without CUDA graphs + Qwen3-Reranker-4B int8 | 4096 each | ~11.8 GiB together | | 1912 t/s | | 0.42 s; 9.2 s per question to rerank 20 chunks | R@1 0.765 with the top 20 reranked (measured with config-qwen3-embedding-4b.yaml, the same model and chunks of up to ~1000 tokens); text only; barely fits (peak 15.6 GiB); with the 8192-token config and CUDA graphs, the embedding server ran out of memory |
 | [`config-qwen3-vl-embedding-8b.yaml`](config-qwen3-vl-embedding-8b.yaml) | Qwen3-VL-Embedding-8B, int8 weights in groups of 32: text and images | 4096 | ~11.8 GiB | | 1121 t/s | | 0.53 s, an image 2.8-4 s | R@1 0.584; barely fits next to Qwen4's images and videos (peak 15.6 GiB of 16.0) |
@@ -402,6 +407,55 @@ perfectly pipelined kernel would have been at most ~1.5 times faster for a measu
 as fast or slower. FP16 GEMMs are at rocBLAS's ceiling: 19-21 TFLOPS for every projection in the layout of the image,
 and none of its 204 solutions was more than 3 % faster.
 
+## Weights in RAM next to Mistral 5 Nano (2026-12-18)
+
+Mistral 5 Nano ([`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md)) generates faster the more of its
+experts the Radeon VII holds instead of the CPU (on the whole card 20-30 % faster than in the 4.6 GiB that the pair
+left with its weights in VRAM), so the default pair takes as little of it as possible there
+([`docker-compose.ram.yml`](docker-compose.ram.yml)), as on the RTX A4000s
+([`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#qwen3-vl-embedding-2b-and-qwen3-vl-reranker-2b-2026-12-17)):
+
+| Part (each server) | In VRAM | How |
+|---|---|---|
+| The 28 decoder layers, 2.8 GB | 2 layers, 0.2 GB | vLLM's prefetch offloading (`offload-backend: prefetch` in the YAML files) |
+| The token embedding, 0.6 GB | - | `VLLM_EMBED_TOKENS_UVA=1`: the GPU reads the rows of a batch from pinned RAM |
+| The vision tower, 0.8 GB | only during an image | `VLLM_STREAM_VISION_TOWER=1`: copied module by module while it computes |
+| KV cache | 0.47 / 0.51 GiB | 4352 / 4784 tokens, as before |
+
+The image of [`../vllm-radeon-vii`](../vllm-radeon-vii) has v0.33.0, which had the prefetch offloading but not the rest:
+`weights-in-ram.patch` adds the hooks of [`streamed_tower.py`](../agx_ai/vllm/patches/streamed_tower.py) to Qwen3-VL, and
+pinned RAM of exactly each weight's size (`empty_pinned` of v0.35, here with `hipHostRegister`): PyTorch's pinned
+allocator rounds every block up to the next power of two, and each server locked 8.9 GB for 4.2 GB of weights (now 4.4 GB).
+
+**Same results, same speed.** Against the servers with the weights in VRAM (2026-12-18, both on the Radeon VII at
+once): cosine similarity 1.000000 for 10 texts of 5 to ~3000 tokens and 3 images, the same reranker scores (0.8553 /
+0.3522 / 0.1407 / 0.4569 / 0.3591 for three texts and two images), 5579 instead of 5607 t/s for 64 x 500 tokens, 1.65-1.72 s
+for 20 chunks to rerank (9986 tokens) both ways. The PCIe 3.0 link (~12 GB/s) carries the 2.8 GB of a forward pass in
+~0.25 s, hidden behind ~0.7 s of computing for a batch of 4096 tokens. A single short text takes 0.21 instead of 0.16 s.
+
+**VRAM.** 1.36 GiB for the embedding server, 2.8 GiB for both at rest, 3.3 GiB at their peak: with Mistral's worker
+at 136 experts per block, the Radeon VII peaked at 16055-16234 MiB of 16368 while both servers embedded texts and images
+and reranked without a pause, so the worker has 132 per block (the peak then 15752 MiB with four image streams at once,
+next to two 1540 x 1540 images to Mistral).
+
+**Compute units.** While the servers compute, their long GEMMs occupy the Radeon VII and Mistral's expert kernels
+wait behind them. ROCm's `HSA_CU_MASK` limits the queues of a process to some compute units. With Mistral generating
+(chat test, 6 requests) and both servers loaded without a pause (2 threads of 32 texts of 500-3000 tokens, 2 of 20
+chunks to rerank, 1 of images):
+
+| Compute units of the pair | Embeddings, 64 x 500 tokens (Mistral idle) | Rerank 20 chunks | Mistral's chat while the pair works |
+|---|---|---|---|
+| all 60 | 5567-5579 t/s | 1.66 s | 41.1 / 43.8 t/s |
+| 48 | 4682 t/s | 1.89 s | 70.2 t/s |
+| **40** | 4384 t/s | 2.09 s | 76.3 / 76.6 t/s |
+| 30 | 3250 t/s | 2.79 s | 84.6 t/s |
+
+With the pair idle, Mistral generates 89-95 t/s in the chat test. 40 compute units (`EMBEDDING_CU_LAST=39`) cost the
+pair 21-27 % and keep 83 % of Mistral's speed while it works; its own speed does not depend on Mistral (the same requests
+per second with Mistral generating as alone).
+
+**RAM.** ~6.4 and ~8.9 GiB for the two containers (the reranker more after images), ~4.4 GB of it pinned per server.
+
 ## LiteLLM and other clients with plain `input`
 
 Both models are in [`../litellm/config.yaml`](../litellm/config.yaml) as `agx-z2e-rocm/Qwen/Qwen3-VL-Embedding-2B` and
@@ -423,6 +477,12 @@ the same as with `messages` (cosine similarity 0.999998-1.000000 for two texts; 
 | plain `input` | 0.465 | 0.728 | 0.803 | 0.584 |
 
 ## Commands
+
+The pair next to Mistral 5 Nano, with the weights in RAM (`uv run agx-ai start vllm-rtx3090-nemochonk` does this first):
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.ram.yml up -d
+```
 
 ```sh
 # Qwen4 (agx-z2e's default), Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B

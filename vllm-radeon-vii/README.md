@@ -90,6 +90,14 @@ docker compose -f ../llama-cpp-radeon-vii/docker-compose.yml stop
 docker compose up -d
 ```
 
+The image is built from the repository's root context too (`streamed_tower.py`):
+`docker build --build-context patches=agx_ai/vllm/patches -t ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33 vllm-radeon-vii`.
+Since 2026-12-18 it has `weights-in-ram.patch` for the variant of
+[`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18)
+with the weights in RAM: Qwen3-VL's vision tower and token embedding in pinned RAM (`VLLM_STREAM_VISION_TOWER=1`,
+`VLLM_EMBED_TOKENS_UVA=1`, off by default) and pinned RAM of exactly each weight's size for vLLM's prefetch offloading
+(PyTorch's allocator rounds up to the next power of two).
+
 The first start of a configuration compiles its kernels in a temporary server and takes 6-9 min
 ([why](#first-starts-damaged-the-weights-2026-12-10)); later starts take ~1.5-3 min (the compile caches are in the
 `vllm-cache` volume). The model ids, the port and the API key (`LLAMA_API_KEY` of

@@ -1,0 +1,36 @@
+# vllm serve --config for Qwen3-VL-Reranker-2B on the Radeon VII (service "reranker", port 9935) with its weights in pinned
+# RAM, next to Qwen3-VL-Embedding-2B (config-qwen3-vl-embedding-2b-ram.yaml) and the experts of Mistral 5 Nano
+# (../vllm-rtx3090-nemochonk). As config-qwen3-vl-reranker-2b.yaml, but only what a step computes is in VRAM (README.md).
+model: Qwen/Qwen3-VL-Reranker-2B
+served-model-name: Qwen/Qwen3-VL-Reranker-2B
+runner: pooling
+dtype: float16
+# The original checkpoint is a causal LM: vLLM turns the logits of "no" and "yes" of its last token into the score.
+hf-overrides: {"architectures": ["Qwen3VLForSequenceClassification"], "classifier_from_token": ["no", "yes"], "is_original_qwen3_reranker": true}
+# The checkpoint's reranker template (the prompt of its reference implementation: "<Instruct>: ...<Query>:...
+# <Document>:..." in the user message), with the generation prompt always appended (qwen3-vl-reranker.jinja): vLLM
+# renders it without add_generation_prompt, and the score then differs from the reference (0.987 instead of 0.857 for
+# a relevant document); the default chat template would not build the prompt at all.
+chat-template: /etc/vllm/qwen3-vl-reranker.jinja
+# A question and a chunk of up to ~3500 tokens
+max-model-len: 4096
+max-num-seqs: 64
+max-num-batched-tokens: 4096
+# 28 layers x 8 heads x 128 x 2 x 2 bytes = 112 KiB per token, 0.44 GiB for 4096 tokens
+kv-cache-memory-bytes: 550000000
+# Only vLLM's check of the free memory at the start (the KV cache is set above)
+gpu-memory-utilization: 0.05
+# No CUDA graphs: they take memory, and the batches are longer than what graphs would cover.
+enforce-eager: true
+# The decoder layers, the token embedding and the vision tower in pinned RAM, as config-qwen3-vl-embedding-2b-ram.yaml
+offload-backend: prefetch
+offload-group-size: 1
+offload-num-in-group: 1
+offload-prefetch-step: 2
+# An image per pair (in the query or the document), no videos (with 2 images and a video, the Radeon VII was at the
+# same 14.5 GiB next to config-qwen3-vl-embedding-2b.yaml; the trimmed embedding server made the room)
+limit-mm-per-prompt: {"image": 1, "video": 0}
+mm-processor-kwargs: {"max_pixels": 1310720}
+skip-mm-profiling: true
+mm-processor-cache-gb: 0.5
+attention-backend: TRITON_ATTN

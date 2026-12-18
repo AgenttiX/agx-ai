@@ -1,0 +1,29 @@
+# The variant with the weights of both servers in pinned RAM (README.md): Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B
+# take ~2.8 GiB of the Radeon VII instead of ~11.5 GiB, as fast, so that Mistral 5 Nano's experts
+# (../vllm-rtx3090-nemochonk) get the rest; ~6-9 GiB of RAM each. `uv run agx-ai start vllm-rtx3090-nemochonk` starts
+# it before Mistral; by hand:
+#   docker compose -f docker-compose.yml -f docker-compose.ram.yml up -d
+# (or COMPOSE_FILE=docker-compose.yml:docker-compose.ram.yml). It needs the image with streamed_tower.py
+# (../vllm-radeon-vii/Dockerfile, 2026-12-18).
+services:
+  vllm:
+    environment:
+      # The vision tower (0.8 GB) copied to the GPU layer by layer while it computes, and the token embedding (0.6 GB)
+      # read by the GPU from pinned RAM (../agx_ai/vllm/patches/streamed_tower.py); the decoder layers are in RAM
+      # with vLLM's prefetch offloading of the YAML file.
+      - VLLM_STREAM_VISION_TOWER=1
+      - VLLM_EMBED_TOKENS_UVA=1
+      # 40 of the 60 compute units, so that Mistral's expert worker gets the other 20 at once: while both servers
+      # worked without a pause, Mistral generated 76 instead of 41-44 t/s (92 t/s with them idle), and they embedded
+      # 4384 instead of 5567-5579 t/s (README.md). EMBEDDING_CU_LAST=59: all of them.
+      - HSA_CU_MASK=0:0-${EMBEDDING_CU_LAST:-39}
+    volumes:
+      - ./config-qwen3-vl-embedding-2b-ram.yaml:/etc/vllm/config.yaml:ro
+
+  reranker:
+    environment:
+      - VLLM_STREAM_VISION_TOWER=1
+      - VLLM_EMBED_TOKENS_UVA=1
+      - HSA_CU_MASK=0:0-${EMBEDDING_CU_LAST:-39}
+    volumes:
+      - ./config-qwen3-vl-reranker-2b-ram.yaml:/etc/vllm/config.yaml:ro

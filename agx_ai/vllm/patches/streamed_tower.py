@@ -62,6 +62,20 @@ def image_batches(grid: list[list[int]], max_patches: int) -> list[tuple[int, in
     return batches
 
 
+def _empty_host(numel: int, dtype: torch.dtype, pin: bool) -> torch.Tensor:
+    """A CPU buffer, pinned with exactly its size where vLLM has empty_pinned (the v0.35 image, the gfx906 one).
+
+    PyTorch's pin_memory rounds it up to the next power of two.
+    """
+    if pin:
+        from vllm.utils import torch_utils  # noqa: PLC0415  # pyrefly: ignore[missing-import]
+
+        empty_pinned = getattr(torch_utils, "empty_pinned", None)
+        if empty_pinned is not None:
+            return empty_pinned((numel,), dtype)
+    return torch.empty(numel, dtype=dtype, pin_memory=pin)
+
+
 class HostModule:
     """The parameters of a module in one pinned buffer in RAM."""
 
@@ -74,7 +88,7 @@ class HostModule:
         dtypes = {param.dtype for param, _, _ in self.params}
         if len(dtypes) != 1:
             raise ValueError(f"the parameters of {type(module).__name__} have several types: {dtypes}")
-        self.host: torch.Tensor = torch.empty(offset, dtype=dtypes.pop(), pin_memory=pin)
+        self.host: torch.Tensor = _empty_host(offset, dtypes.pop(), pin)
         for param, start, shape in self.params:
             self.host[start:start + shape.numel()].copy_(param.data.reshape(-1))
         self.bind(self.host)
@@ -189,13 +203,12 @@ def token_embedding_in_ram(embed_tokens: nn.Module) -> None:
     """Move the token embedding to pinned RAM, from which the GPU reads the rows (VLLM_EMBED_TOKENS_UVA=1)."""
     if not embedding_enabled():
         return
-    from vllm.utils.torch_utils import (  # noqa: PLC0415  # pyrefly: ignore[missing-import]
-        get_accelerator_view_from_cpu_tensor,
-        pin_memory_exact,
-    )
+    from vllm.utils import torch_utils  # noqa: PLC0415  # pyrefly: ignore[missing-import]
 
+    # vLLM v0.33 (the gfx906 image of ../../../vllm-radeon-vii) has no pin_memory_exact.
+    pin = getattr(torch_utils, "pin_memory_exact", lambda t: t.cpu().pin_memory())
     for param in embed_tokens.parameters():
-        param.data = get_accelerator_view_from_cpu_tensor(pin_memory_exact(param.data))
+        param.data = torch_utils.get_accelerator_view_from_cpu_tensor(pin(param.data))
         # As vLLM's UVA offloader marks its parameters, so that the weight loader leaves them in place
         param._vllm_is_uva_offloaded = True  # noqa: SLF001
     torch.cuda.empty_cache()

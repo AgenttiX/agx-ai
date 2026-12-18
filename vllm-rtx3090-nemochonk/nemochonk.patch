@@ -142,7 +142,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
 index 9aec288..04f4edf 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/model.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/model.py
-@@ -73,6 +73,7 @@ from vllm.models.mistral.common.layer_pattern import (
+@@ -73,6 +73,7 @@
      blocks_of_sublayers,
      get_ml5_layer_specs,
  )
@@ -150,7 +150,7 @@ index 9aec288..04f4edf 100644
  from vllm.models.mistral.mistral_large5.nvidia.all_reduce_wide_residual import (
      is_fused_allreduce_wide_residual_enabled,
      warmup_fused_allreduce_wide_residual,
-@@ -705,6 +706,7 @@ class MistralLarge5Model(nn.Module):
+@@ -705,6 +706,7 @@
                  config.hidden_size,
                  prefix=maybe_prefix(prefix, "embed_tokens"),
              )
@@ -158,7 +158,7 @@ index 9aec288..04f4edf 100644
          else:
              self.embed_tokens = PPMissingLayer()
  
-@@ -730,7 +732,11 @@ class MistralLarge5Model(nn.Module):
+@@ -730,7 +732,11 @@
                  num_streams=self.num_residual_streams,
                  has_mxfp8=vllm_config.quant_config is not None,
              )
@@ -171,7 +171,7 @@ index 9aec288..04f4edf 100644
  
          self.start_layer, self.end_layer, self.layers = make_layers(
              len(self.layer_specs),
-@@ -931,6 +937,8 @@ def prepare_ml5_weights(
+@@ -931,6 +937,8 @@
      pending_bf16_scales: dict[str, torch.Tensor] = {}
  
      for raw_name, tensor in weights:
@@ -180,7 +180,7 @@ index 9aec288..04f4edf 100644
          mapped_name = map_name(raw_name)
          if mapped_name is None:
              continue
-@@ -1075,6 +1083,7 @@ class MistralLarge5ForCausalLM(
+@@ -1075,6 +1083,7 @@
              self.model.make_empty_intermediate_tensors
          )
          self._init_moe_metadata()
@@ -188,7 +188,7 @@ index 9aec288..04f4edf 100644
  
      def _init_moe_metadata(self) -> None:
          self.expert_weights = []
-@@ -1083,7 +1092,7 @@ class MistralLarge5ForCausalLM(
+@@ -1083,7 +1092,7 @@
          for layer in self.model.layers:
              if isinstance(layer, MistralLarge5DecoderLayer) and isinstance(
                  layer.mlp, MistralLatentMoE
@@ -197,6 +197,17 @@ index 9aec288..04f4edf 100644
                  example_moe = layer.mlp
                  self.moe_layers.append(layer.mlp.experts)
          self.num_moe_layers = len(self.moe_layers)
+@@ -1251,6 +1260,10 @@
+                 vllm_config.model_config.hf_text_config.rms_norm_eps
+             )
+         self._sync_moe_metadata_from_language_model()
++        # agx-ai: the weights of the vision tower's layers in pinned RAM (agx_vision.py)
++        from vllm.models.mistral.mistral_large5.nvidia import agx_vision
++
++        agx_vision.stream_tower(self)
+ 
+     def _sync_moe_metadata_from_language_model(self) -> None:
+         lm = self.language_model
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/moe.py b/vllm/models/mistral/mistral_large5/nvidia/moe.py
 index 629bfe1..c04ce9a 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/moe.py

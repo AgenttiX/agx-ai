@@ -3,6 +3,17 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md).
 
+## 2026-12-18: the weights in RAM next to Mistral 5 Nano
+
+- `docker-compose.ram.yml` with `config-qwen3-vl-embedding-2b-ram.yaml` and `config-qwen3-vl-reranker-2b-ram.yaml`: the
+  decoder layers (vLLM's prefetch offloading), the token embeddings and the vision towers in pinned RAM; 2.8 GiB of the
+  Radeon VII for both instead of ~11.5 GiB, the same embeddings and scores, 5579 instead of 5607 t/s.
+- The image of `../vllm-radeon-vii` with `weights-in-ram.patch` (streamed_tower.py's hooks, exactly sized pinned RAM:
+  4.4 instead of 8.9 GB locked per server).
+- 40 of the 60 compute units (`HSA_CU_MASK`): Mistral 5 Nano generates 76 instead of 41-44 t/s while both servers work
+  without a pause; embeddings 4384 instead of 5567 t/s.
+- `uv run agx-ai start vllm-rtx3090-nemochonk` starts this variant before Mistral (before: it stopped the pair).
+
 ## 2026-12-16: the default is Qwen3-VL-Embedding-2B + Qwen3-VL-Reranker-2B
 
 - `docker compose up -d` starts both (before: EmbeddingGemma 2, the reranker with `--profile rerank`), the reranker after

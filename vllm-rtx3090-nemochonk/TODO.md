@@ -13,7 +13,11 @@
   read them), and ~57 µs fixed per request (fewer copies did not help: README.md): one kernel for w1 and w2 per job.
 - The CPU: the split between the CPU and the Radeon VII by a fixed cost per expert (`NEMOCHONK_CPU_US`,
   `NEMOCHONK_RVII_US`) instead of measured times; w1's rows are read whole (only w2's zero rows are skipped).
-- Images: the vision tower (1.6 GiB) on the CPU or streamed from RAM.
+- Next to the embedding pair: while it works without a pause, chat falls from ~92 to 76 t/s even with its 40 compute
+  units (41-44 t/s without the mask). The split between the CPU and the Radeon VII by the Radeon VII's measured
+  latency (it is slow while the pair computes), or the pair's compute units switched by Mistral's load.
+- Images: the tower in CUDA graphs or with int8 weights (~0.6 s for 1540 x 1540 pixels, the copies over PCIe overlap);
+  several images of a request in one batch are already encoded together (up to `NEMOCHONK_VISION_PATCHES`).
 - The layers that stayed in BF16 (the Gated DeltaProduct's output projections, 3072 x 1536: int8 was slower there) in a
   kernel tuned for their shape.
 - Several requests at once (`max-num-seqs`), and CUDA graphs for larger decode steps.
