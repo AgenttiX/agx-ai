@@ -767,7 +767,7 @@ GPUS=amd DOCKER_ARGS="-e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e VLL
     -e VLLM_TRITON_ATTN_NUM_PAR_SOFTMAX_SEGMENTS=128" \
     uv run -m agx_ai.benchmark.vllm.test_server ghcr.io/agenttix/agx-ai/vllm-gfx906:latest /tmp/config-variant.yaml \
     ../llama-cpp/llama-cpp.env
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
     --tests chat depth --repeat 1 --depth 6400 16000 --server-config /tmp/config-variant.yaml --label "..."
 docker rm -f vllm-test && docker compose -f ../vllm-radeon-vii/docker-compose.yml start
 ```

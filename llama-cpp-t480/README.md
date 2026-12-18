@@ -174,14 +174,14 @@ the code context is 6.4k tokens; the first base run was a fast outlier, so it wa
   work per token and per ubatch), with up to 41984 instead of 24576 tokens of context. Qwen3.6 is commented out in
   the preset.
 
-Commands (test server on port 9933 with a copy of the preset; `llama bench` in a fresh container):
+Commands (test server on port 9935 with a copy of the preset; `llama bench` in a fresh container):
 ```sh
 DOCKER_ARGS="--gpus all -v llama-cpp-t480_cuda-cache:/root/.nv -e CUDA_CACHE_MAXSIZE=4294967296" \
   uv run -m agx_ai.benchmark.llama_cpp.test_server ghcr.io/ggml-org/llama.cpp:server-cuda12-v1.1.1 \
   preset-copy.ini llama-cpp/config.ini llama-cpp/llama-cpp.env
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --no-embedding \
   --tests generation prompt chat depth edit image --repeat 2 --depth 6400 16000 --prompt-tokens 23076 --label "..."
-uv run -m agx_ai.benchmark.quality_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
   --tests retrieval --depth 12000 --logprobs 20 --label "..." --reference "<label of the f16 run>"
 uv run -m agx_ai.benchmark.llama_cpp.bench_container --url http://localhost:9 \
   --image ghcr.io/ggml-org/llama.cpp:server-cuda12-v1.1.1 --docker-arg=--gpus=all \

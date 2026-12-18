@@ -24,7 +24,7 @@ Measure each setting on its own against the same image, in alternating order and
 ```sh
 docker stop vllm-flash-next
 ./test_server.sh ghcr.io/agenttix/agx-ai/vllm-flash-next:latest
-cd .. && uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+cd .. && uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
   --no-embedding --tests chat depth edit --repeat 2 --depth 6400 32000 --edit-depth 0 --label "z2e Flash-Next <setting>"
 docker rm -f fn-test && docker start vllm-flash-next
 ```

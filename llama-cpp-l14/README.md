@@ -161,12 +161,12 @@ The model is hybrid: 24 Gated DeltaNet (recurrent) layers and 8 full-attention l
 - OpenVINO Model Server runs the same model over twice as fast on the iGPU (tg 12.2-12.7 t/s, pp 149 t/s, INT4,
   [../openvino-l14](../openvino-l14)), so it is the better choice for Qwen3.5-9B on this laptop.
 
-Commands, from the repository root (the test server runs on port 9933):
+Commands, from the repository root (the test server runs on port 9935):
 ```bash
 DOCKER_ARGS="--group-add 992" uv run -m agx_ai.benchmark.llama_cpp.test_server \
   ghcr.io/ggml-org/llama.cpp@sha256:4e88890069ad09665bf3b8f430f49b308198b5326329693022fef8abc25d2930 \
   llama-cpp-l14/preset.ini llama-cpp/config.ini llama-cpp/llama-cpp.env
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
   --model qwen/qwen3.5-9b --no-embedding --repeat 1 --tests generation prompt chat depth image \
   --prompt-tokens 3500 --depth 3500 16000 --label "L14 b12723: Qwen3.5-9B final (UD-Q4_K_XL, MTP 2)"
 ```
@@ -210,7 +210,7 @@ would make each GPU job longer, which risks the i915 GPU-hang resets described a
 
 ```sh
 # Test server, as in the Qwen3.5-9B section, with a preset of the configurations above:
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
   --model <section> --no-embedding --repeat 1 --tests generation prompt --prompt-tokens 3500
 # llama bench in a new container:
 docker run --rm --device /dev/dri --group-add 992 -v ~/.cache/huggingface/hub:/hub:ro --entrypoint /app/llama \

@@ -63,7 +63,7 @@ Environment=FRAME_MTP_LONG_MAX_LEN=24576
 # The weights and the KV cache in transparent huge pages (madvise MADV_COLLAPSE): 1.9 of 5 GiB collapsed, no faster.
 # Environment=VLLM_CPU_HUGE_PAGES=1
 # Not "localhost" for clients on the Frame itself: Podman's port forwarding (pasta) resets connections to ::1.
-PublishPort=9933:8000
+PublishPort=9932:8000
 Volume=%h/.cache/huggingface/hub:/root/.cache/huggingface/hub
 Volume=%h/.cache/vllm-models:/models:ro
 Volume=vllm-frame-cache:/root/.cache/vllm

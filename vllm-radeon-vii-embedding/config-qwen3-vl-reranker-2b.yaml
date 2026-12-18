@@ -1,4 +1,4 @@
-# vllm serve --config for Qwen3-VL-Reranker-2B on the Radeon VII (service "reranker", port 9935), next to
+# vllm serve --config for Qwen3-VL-Reranker-2B on the Radeon VII (service "reranker", port 9934), next to
 # Qwen3-VL-Embedding-2B (config-qwen3-vl-embedding-2b-rerank.yaml) and Qwen4-35B-A3B's vision service. See README.md.
 model: Qwen/Qwen3-VL-Reranker-2B
 served-model-name: Qwen/Qwen3-VL-Reranker-2B

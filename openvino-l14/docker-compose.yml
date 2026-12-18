@@ -67,7 +67,7 @@ services:
       - "992"
     restart: unless-stopped
     ports:
-      - "9933:8000"
+      - "9931:8000"
     # Run as the host user, so that the downloaded models are not owned by root.
     user: "1000:1000"
     volumes:
@@ -84,7 +84,8 @@ services:
       retries: 3
       start_period: 900s
 
-  # Qwen3-8B on the NPU, the previous configuration. Start it instead of ovms-qwen35 (it uses the same port).
+  # Qwen3-8B on the NPU, the previous configuration. Start it instead of ovms-qwen35 (port 9932
+  # instead of 9931; both together were not tested, 7.6 + 13.6 GB of RAM).
   ovms-qwen3-npu:
     profiles: [ "npu" ]
     image: openvino/model_server@sha256:9b750a5cc0cf23190830bdfb6b5ad07997b6cb69a42bf8d2e774cbaaa1d1588f
@@ -110,7 +111,7 @@ services:
       - "992"
     restart: unless-stopped
     ports:
-      - "9933:8000"
+      - "9932:8000"
     user: "1000:1000"
     volumes:
       - /home/mika/.cache/ovms:/models

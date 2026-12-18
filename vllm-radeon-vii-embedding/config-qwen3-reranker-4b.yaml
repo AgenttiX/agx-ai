@@ -1,5 +1,5 @@
 # vllm serve --config for Qwen3-Reranker-4B in int8 on the Radeon VII (service "reranker" of docker-compose.yml, port
-# 9935), next to an embedding model of this directory and Qwen4-35B-A3B's vision service. See README.md.
+# 9934), next to an embedding model of this directory and Qwen4-35B-A3B's vision service. See README.md.
 # The checkpoint: the BF16 weights of the projections rounded to int8 in groups of 32 like Qwen3-Embedding-4B's
 # (../agx_ai/vllm/quantize/qwen35_dense_w4a16.py --bits 8 --group-size 32), the token embedding (tied to the lm_head,
 # whose rows of "no" and "yes" give the score) unquantized.

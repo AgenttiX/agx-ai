@@ -12,7 +12,7 @@ Stop the production container first if the GPU memory is needed, and remove this
 Example (Vulkan on the Radeon VII with a preset variant):
     uv run -m agx_ai.benchmark.llama_cpp.test_server ghcr.io/ggml-org/llama.cpp:full-vulkan \\
         /tmp/preset-variant.ini llama-cpp/config.ini llama-cpp/llama-cpp.env
-    uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \\
+    uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \\
         --no-embedding --tests chat depth --repeat 2 --depth 6400 16000 36500 --label "Vulkan"
 """
 
@@ -81,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("config", type=Path, nargs="?", default=DEFAULT_CONFIG,
                         help="server config.ini (default llama-cpp/config.ini of this repository)")
     parser.add_argument("env_file", type=Path, nargs="?", help="env file with LLAMA_API_KEY (default: none)")
-    parser.add_argument("port", type=int, nargs="?", default=9933, help="host port (default %(default)s)")
+    parser.add_argument("port", type=int, nargs="?", default=9935, help="host port (default %(default)s)")
     parser.add_argument("--name", default=os.environ.get("NAME", "llama-test"),
                         help="container name (default: $NAME or llama-test)")
     parser.add_argument("--docker-args", default=os.environ.get("DOCKER_ARGS", ""),

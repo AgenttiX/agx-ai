@@ -1,10 +1,10 @@
 #!/bin/bash
-# Start a test server of Qwen3.8-Flash-Next as in docker-compose.yml, with another image and/or settings, on port 9933
+# Start a test server of Qwen3.8-Flash-Next as in docker-compose.yml, with another image and/or settings, on port 9935
 # (container fn-test), and wait until it answers. Stop the production container first (the VRAM is needed):
 #
 #   docker stop vllm-flash-next
 #   ./test_server.sh IMAGE [KEY=VALUE ...]   # environment overrides, e.g. QWEN38_INT8_SKINNY=0
-#   cd .. && uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+#   cd .. && uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
 #       --no-embedding --tests chat depth edit --repeat 2 --depth 6400 32000 --edit-depth 0 --label "..."
 #   docker rm -f fn-test && docker start vllm-flash-next
 #
@@ -26,7 +26,7 @@ trap 'rm -f "$OVERRIDE"' EXIT
   echo "    container_name: fn-test"
   echo "    restart: 'no'"
   echo "    ports: !override"
-  echo "      - \"9933:8000\""
+  echo "      - \"9935:8000\""
   if [ $# -gt 0 ]; then
     echo "    environment:"
     # (quotes and backslashes escaped for YAML, e.g. QWEN38_COMPILATION_CONFIG={"mode":3})
@@ -48,7 +48,7 @@ trap 'rm -f "$OVERRIDE"' EXIT
 docker rm -f fn-test >/dev/null 2>&1 || true
 docker compose -p vllm-rtx3090-flash-next -f docker-compose.yml -f "$OVERRIDE" up -d --no-deps vllm-flash-next 2>&1 | tail -1
 t0=$(date +%s)
-until curl -sf localhost:9933/health >/dev/null; do
+until curl -sf localhost:9935/health >/dev/null; do
   sleep 10
   if ! docker ps --format '{{.Names}}' | grep -qx fn-test; then
     echo "The container exited:"; docker logs fn-test 2>&1 | tail -20; exit 1

@@ -1,15 +1,15 @@
 # Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B on the CPU of agx-ai with vLLM
 
-Serves [Qwen3-VL-Embedding-2B](https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B) on port 9934 and
-[Qwen3-VL-Reranker-2B](https://huggingface.co/Qwen/Qwen3-VL-Reranker-2B) on port 9935 on the EPYC 7302 (Zen 2) of the
+Serves [Qwen3-VL-Embedding-2B](https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B) on port 9933 and
+[Qwen3-VL-Reranker-2B](https://huggingface.co/Qwen/Qwen3-VL-Reranker-2B) on port 9934 on the EPYC 7302 (Zen 2) of the
 `agx-ai` LXC container, with the CPU build of vLLM, so that the RTX 3070 stays free for the LLMs. The ports, the
 models and the API are those of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md), which serves
 the same pair on the Radeon VII of agx-z2e ~15 times as fast; clients work with both.
 
 | Server | Model | Context | RAM | Speed | Notes |
 |---|---|---|---|---|---|
-| [`config-qwen3-vl-embedding-2b.yaml`](config-qwen3-vl-embedding-2b.yaml), port 9934 | Qwen3-VL-Embedding-2B (BF16 checkpoint in FP32), text and images, up to 64 sequences and 16384 tokens per step | 8192 | 20-21.5 GiB (9.2 GiB of it the weights, 6 GiB the KV cache) | **347 t/s** for 500-token texts (1.6 s for one), 362 t/s for 100-token texts, 230 t/s for 8000-token texts (35 s for one); an image of 1600x1200 pixels 10.3-11.1 s | the embeddings of transformers in FP32: cosine similarity 1.000000 for texts of 30-3112 tokens and an image |
-| [`config-qwen3-vl-reranker-2b.yaml`](config-qwen3-vl-reranker-2b.yaml), port 9935 | Qwen3-VL-Reranker-2B (BF16 checkpoint in FP32), text and images | 4096 | 20-21.5 GiB | ~340 t/s of prompts (measured with vLLM's default 15 threads): 65 s per question for 20 documents of ~1080 tokens (estimated ~35 s for 20 of ~600 tokens, the size of the retrieval test's chunks) | the scores of transformers in FP32 (within 2e-6); needs [`qwen3-vl-reranker.jinja`](qwen3-vl-reranker.jinja) |
+| [`config-qwen3-vl-embedding-2b.yaml`](config-qwen3-vl-embedding-2b.yaml), port 9933 | Qwen3-VL-Embedding-2B (BF16 checkpoint in FP32), text and images, up to 64 sequences and 16384 tokens per step | 8192 | 20-21.5 GiB (9.2 GiB of it the weights, 6 GiB the KV cache) | **347 t/s** for 500-token texts (1.6 s for one), 362 t/s for 100-token texts, 230 t/s for 8000-token texts (35 s for one); an image of 1600x1200 pixels 10.3-11.1 s | the embeddings of transformers in FP32: cosine similarity 1.000000 for texts of 30-3112 tokens and an image |
+| [`config-qwen3-vl-reranker-2b.yaml`](config-qwen3-vl-reranker-2b.yaml), port 9934 | Qwen3-VL-Reranker-2B (BF16 checkpoint in FP32), text and images | 4096 | 20-21.5 GiB | ~340 t/s of prompts (measured with vLLM's default 15 threads): 65 s per question for 20 documents of ~1080 tokens (estimated ~35 s for 20 of ~600 tokens, the size of the retrieval test's chunks) | the scores of transformers in FP32 (within 2e-6); needs [`qwen3-vl-reranker.jinja`](qwen3-vl-reranker.jinja) |
 
 Both servers use the same 16 cores: they are fast enough in turn (embed the question, then rerank its candidates), but
 not at the same time (see [Both at once](#both-at-once)). No faster setting is left on this CPU: the
@@ -53,12 +53,12 @@ docker compose up -d
 - **The startup takes ~7 min per server**, and the reranker starts only when the embedding server is healthy (both
   would compete for the same cores): ~15 min in all. Most of it is the profiling run of the vision tower with 12
   images of the maximum size and the compilation of the language model (see [Startup](#startup)).
-- Embeddings: http://localhost:9934/v1/embeddings, model id `Qwen/Qwen3-VL-Embedding-2B`, 2048 dimensions (any smaller
+- Embeddings: http://localhost:9933/v1/embeddings, model id `Qwen/Qwen3-VL-Embedding-2B`, 2048 dimensions (any smaller
   size with `dimensions`), normalized. Send conversations as the model card does, the instruction as the system
   message and `"add_special_tokens": true` (otherwise vLLM leaves out the `<|endoftext|>` that the model pools, and
   R@1 fell from 0.549 to 0.352 on the Radeon VII); see the commands at the end and
   [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md). Plain strings skip the chat template.
-- Reranking: http://localhost:9935/rerank (or `/score`), model id `Qwen/Qwen3-VL-Reranker-2B`, a query and documents of
+- Reranking: http://localhost:9934/rerank (or `/score`), model id `Qwen/Qwen3-VL-Reranker-2B`, a query and documents of
   up to 4096 tokens together. The score is the probability of "yes".
 - Images: one per input (image URLs or data URLs), scaled to at most 1.31 megapixels (`max_pixels`, ~1280 tokens).
 
@@ -170,12 +170,12 @@ cores (TODO.md).
 
 ```sh
 # An embedding (the instruction as the system message, the tokenizer's <|endoftext|> at the end)
-curl -s http://localhost:9934/v1/embeddings -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" \
+curl -s http://localhost:9933/v1/embeddings -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" \
     -d '{"model": "Qwen/Qwen3-VL-Embedding-2B", "add_generation_prompt": true, "add_special_tokens": true,
          "messages": [{"role": "system", "content": [{"type": "text", "text": "Retrieve text relevant to the user'"'"'s query."}]},
                       {"role": "user", "content": [{"type": "text", "text": "How do I start the embedding server?"}]}]}'
 # Reranking
-curl -s http://localhost:9935/rerank -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" \
+curl -s http://localhost:9934/rerank -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" \
     -d '{"model": "Qwen/Qwen3-VL-Reranker-2B", "query": "What is the capital of Finland?",
          "documents": ["Helsinki is the capital of Finland.", "Finland has many lakes."]}'
 # Correctness against transformers in FP32 (the second command in the vLLM image, with the servers idle)
@@ -189,10 +189,10 @@ docker run --rm --memory 8g --cpuset-cpus 14,16-29,31 -e OMP_NUM_THREADS=16 \
     -v $PWD/vllm-zen2-epyc-qwen3-embedding:/s:ro --entrypoint python3 vllm/vllm-openai-cpu:v0.35.0-x86_64 \
     -I /s/gemm_threads.py 16
 # Speed (one server at a time)
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --tests embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --tests embedding \
     --embed-texts 64 --embed-tokens 500 --server-config vllm-zen2-epyc-qwen3-embedding/config-qwen3-vl-embedding-2b.yaml \
     --label "..."
-uv run -m agx_ai.benchmark.bench_rerank --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.bench_rerank --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env \
     --questions 6 --docs 20 --doc-tokens 600 --label "..."
 ```
 

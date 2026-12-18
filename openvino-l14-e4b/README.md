@@ -73,14 +73,15 @@ docker compose up -d
   `docker compose up -d` restarts OVMS when the converter has run again (`depends_on` with `restart: true`).
   Update the converter image with `docker compose pull`.
 - The NPU variant is started instead with `docker compose pull` and `docker compose up -d ovms-gemma4-npu`
-  (stop the other one first, as they use the same port). It starts the `convert` container first, which converts the
+  (stop the other one first: they use different ports, but both together were not tested). It starts the `convert` container first, which converts the
   QAT version as `convert-qat` does (the same downloads), but with a group size of 128, to the same Docker volume
   (6.0 GB; ~4 min and up to 19 GB of RAM) and exits.
   OVMS starts after it and compiles the model for the NPU in ~3.5 min (cached in the same volume, 4.4 GB),
   and later starts take 6-8 s; the answers from the cached model were the same (unlike on the iGPU).
   Later starts skip the conversion, as long as the revisions, the settings and the library versions are the same
   (`export.json`).
-- The API is OpenAI-compatible at http://localhost:9934/v3 (also `/v1`, e.g. `/v1/chat/completions`).
+- The API is OpenAI-compatible at http://localhost:9931/v3 on the iGPU and http://localhost:9932/v3 on the NPU
+  (also `/v1`, e.g. `/v1/chat/completions`).
   The model id is `google/gemma-4-e4b-it` (`google/gemma-4-e4b-it-npu` on the NPU).
 - Thinking is off by default and can be enabled per request with `"chat_template_kwargs": {"enable_thinking": true}`.
   Thinking and tool calls are returned in the separate `reasoning_content` and `tool_calls` fields (tested on both).

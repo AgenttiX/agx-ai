@@ -49,7 +49,7 @@ services:
         restart: true
     restart: unless-stopped
     ports:
-      - "9937:8000"
+      - "9932:8000"
     # Run as the host user, so that the downloaded models are not owned by root.
     user: "1000:1000"
     volumes:

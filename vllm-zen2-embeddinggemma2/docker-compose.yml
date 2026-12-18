@@ -1,5 +1,5 @@
 # EmbeddingGemma 2 on the CPU of agx-z2e (Threadripper 3970X) with vLLM. See README.md.
-# The same port as ../llama-cpp-zen2-embeddinggemma2 (9933): run only one of the two.
+# The same port as ../llama-cpp-zen2-embeddinggemma2 and ../vllm-radeon-vii-embedding (9933): run only one of them.
 # The API key is that of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with both.
 services:

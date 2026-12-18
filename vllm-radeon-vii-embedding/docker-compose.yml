@@ -1,5 +1,5 @@
-# An embedding model and a reranker on the Radeon VII of agx-z2e with vLLM, by default Qwen3-VL-Embedding-2B (port 9934) and
-# Qwen3-VL-Reranker-2B (port 9935), next to Qwen4-35B-A3B of ../vllm-rtx3090-hyperqwen-qwen4, which uses
+# An embedding model and a reranker on the Radeon VII of agx-z2e with vLLM, by default Qwen3-VL-Embedding-2B (port 9933) and
+# Qwen3-VL-Reranker-2B (port 9934), next to Qwen4-35B-A3B of ../vllm-rtx3090-hyperqwen-qwen4, which uses
 # 2.4 GiB of the Radeon VII for the experts of 5 layers. `uv run agx-ai start` starts both. Not next to ../vllm-radeon-vii,
 # ../llama-cpp-radeon-vii or the other 1M configurations of Qwen4, which take the whole GPU. See README.md.
 #   docker compose up -d        # both
@@ -35,7 +35,7 @@ services:
       - video
     ipc: host
     ports:
-      - "9934:8000"
+      - "9933:8000"
     volumes:
       - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       # Checkpoints built locally (the int8 Qwen3-Embedding-4B, see README.md)
@@ -51,7 +51,7 @@ services:
       retries: 3
       start_period: 15m
 
-  # The reranker on port 9935, RERANKER_CONFIG=config-....yaml (README.md). It starts after the embedding server: vLLM
+  # The reranker on port 9934, RERANKER_CONFIG=config-....yaml (README.md). It starts after the embedding server: vLLM
   # checks the free memory against gpu-memory-utilization at its start.
   reranker:
     image: ${VLLM_GFX906_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33}
@@ -75,7 +75,7 @@ services:
       - video
     ipc: host
     ports:
-      - "9935:8000"
+      - "9934:8000"
     volumes:
       - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       - /home/mika/.cache/vllm-models:/models:ro

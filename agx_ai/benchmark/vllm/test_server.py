@@ -19,7 +19,7 @@ Example:
     uv run -m agx_ai.benchmark.vllm.test_server \\
         aiinfos/vllm-gfx906-mobydick:v0.30.0.x-rocm7.14-pytorch2.13.0-260726fedb27 \\
         /tmp/config-variant.yaml llama-cpp/llama-cpp.env -- --max-model-len 32768
-    uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \\
+    uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \\
         --no-embedding --tests chat depth --repeat 2 --depth 6400 16000 --server-config /tmp/config-variant.yaml
 """
 
@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("config", type=Path, help="YAML file for vllm serve --config")
     parser.add_argument("env_file", type=Path, nargs="?",
                         help="env file with LLAMA_API_KEY, used as the API key (default: none)")
-    parser.add_argument("port", type=int, nargs="?", default=9933, help="host port (default %(default)s)")
+    parser.add_argument("port", type=int, nargs="?", default=9935, help="host port (default %(default)s)")
     parser.add_argument("--name", default=os.environ.get("NAME", "vllm-test"),
                         help="container name (default: $NAME or vllm-test)")
     parser.add_argument("--gpus", default=os.environ.get("GPUS", ""),

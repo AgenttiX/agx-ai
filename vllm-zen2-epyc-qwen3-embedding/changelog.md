@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-19: ports
+
+- The embedding model on port 9933 instead of 9934, the reranker on 9934 instead of 9935 (the scheme of `AGENTS.md`).
+
 ## 2026-12-17/18: the configuration
 
 Qwen3-VL-Embedding-2B (port 9934) and Qwen3-VL-Reranker-2B (port 9935) on the EPYC 7302 of `agx-ai`, with

@@ -34,7 +34,7 @@ docker compose up -d
   (`/home/mika/.cache/ovms/.ov_cache_qwen36_35b`), as for Qwen3.5-9B in
   [../openvino-l14](../openvino-l14#igpu-settings), where the compiled model loaded from the cache gave wrong answers.
   Whether the CPU has the same problem was not tested.
-- The API is OpenAI-compatible at http://localhost:9937/v3 (also `/v1`). The model id is `qwen/qwen3.6-35b-a3b`.
+- The API is OpenAI-compatible at http://localhost:9932/v3 (also `/v1`). The model id is `qwen/qwen3.6-35b-a3b`.
 - The sampling defaults are in the model's own `generation_config.json` (temperature 1.0, top_k 20, top_p 0.95).
 - Thinking can be disabled per request with `"chat_template_kwargs": {"enable_thinking": false}`; thinking is returned
   in `reasoning_content` (the `qwen3` parser), and tool calls in `tool_calls` (the `qwen3coder` parser, as for

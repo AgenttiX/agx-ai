@@ -17,7 +17,7 @@ def main() -> None:
     """Request the prompt logprobs and compare them."""
     ids = json.load(open(sys.argv[1]))  # noqa: PTH123, SIM115
     ref = torch.load(sys.argv[2])
-    port = sys.argv[3] if len(sys.argv) > 3 else "9940"
+    port = sys.argv[3] if len(sys.argv) > 3 else "9935"
     n = int(sys.argv[4]) if len(sys.argv) > 4 else len(ids)
     ids = ids[:n]
     url = f"http://localhost:{port}/v1"

@@ -5,8 +5,8 @@ active, MXFP4 routed experts) on both RTX A4000 with tensor parallelism (TP 2), 
 Qwen3-VL-Reranker-2B as in the default Qwen4 configuration ([`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md)).
 The image, the Ampere port of Mistral's vLLM fork and the experts outside the VRAM are those of
 [`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md); this configuration adds tensor parallelism to them.
-The same ports and API key as `../vllm-rtx-a4000-qwen4` (the LLM on 9932, the embedding model on 9934, the reranker on
-9935); the model name is `mistralai/NemoChonk-Nano-95B-A7B-Preview`.
+The same ports and API key as `../vllm-rtx-a4000-qwen4` (the LLM on 9931, the embedding model on 9933, the reranker on
+9934); the model name is `mistralai/NemoChonk-Nano-95B-A7B-Preview`.
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|

@@ -27,6 +27,8 @@ services:
     restart: unless-stopped
     ports:
       - "9931:9931"
+      # The same router on the repository's port for embedding models (AGENTS.md): both ports serve both models.
+      - "9933:9931"
     volumes:
       - /home/makimika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       - ./config.ini:/etc/llama.cpp/config.ini:ro

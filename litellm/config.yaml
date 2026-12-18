@@ -213,8 +213,8 @@ model_list:
       max_input_tokens: 1048576
 
   # ../vllm-radeon-vii-embedding, next to Qwen4 of ../vllm-rtx3090-hyperqwen-qwen4 or Mistral 5 Nano (weights in RAM): text
-  # and images, 4096 tokens. Their servers are on ports 9934 and 9935, so each has a credential of its own (API base
-  # http://<host>:9934/v1 and http://<host>:9935/v1, the API key of the other servers of agx-z2e).
+  # and images, 4096 tokens. Their servers are on ports 9933 and 9934, so each has a credential of its own (API base
+  # http://<host>:9933/v1 and http://<host>:9934/v1, the API key of the other servers of agx-z2e).
   # The embedding model expects its chat format, which LiteLLM's plain input does not have: clients should use the
   # query and document prefixes (and the suffix, if they can) of ../vllm-radeon-vii-embedding/README.md (R@1 0.513; without them 0.465, with
   # vLLM's messages 0.549). The reranker's server applies its own template.

@@ -23,7 +23,7 @@ systemd-oomd kills the terminals of a user whose processes wait for more than ha
     uv run -m agx_ai.benchmark.media_check --save benchmark/scratch/media.json \\
         image repeat video video1080 images=16 full=185000,64 mixed=5,30000
     docker compose up -d  # and wait until the server is healthy
-    uv run -m agx_ai.benchmark.media_check --load benchmark/scratch/media.json --url http://localhost:9932 \\
+    uv run -m agx_ai.benchmark.media_check --load benchmark/scratch/media.json --url http://localhost:9931 \\
         --env-file llama-cpp/llama-cpp.env
 """
 
@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     """Command-line interface."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("tests", nargs="*", type=valid_test, help="the tests, see above")
-    parser.add_argument("--url", default="http://localhost:9932", help="server base URL (default %(default)s)")
+    parser.add_argument("--url", default="http://localhost:9931", help="server base URL (default %(default)s)")
     parser.add_argument("--env-file", type=Path, help="file with LLAMA_API_KEY=... for the API key")
     parser.add_argument("--model", help="model id (default: the server's chat model)")
     parser.add_argument("--seed", type=int, help="for the same media and texts as in another run")

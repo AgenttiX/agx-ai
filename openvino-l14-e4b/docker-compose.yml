@@ -92,7 +92,7 @@ services:
       - "992"
     restart: unless-stopped
     ports:
-      - "127.0.0.1:9934:8000"
+      - "127.0.0.1:9931:8000"
     user: "1000:1000"
     volumes:
       - models:/models
@@ -104,7 +104,8 @@ services:
       # The first start waits for the conversion and compiles the model.
       start_period: 900s
 
-  # The NPU variant. Start it instead of ovms-gemma4 (it uses the same port).
+  # The NPU variant. Start it instead of ovms-gemma4 (port 9932 instead of 9931; both together were not
+  # tested).
   ovms-gemma4-npu:
     profiles: [ "npu" ]
     # 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0). Its prefill is 1.7x faster than in 2026.4.1 (see README.md).
@@ -140,7 +141,7 @@ services:
       - "992"
     restart: unless-stopped
     ports:
-      - "127.0.0.1:9934:8000"
+      - "127.0.0.1:9932:8000"
     # The converted model and the compilation cache are writable by any user, see ../openvino-npu-convert/Dockerfile.
     user: "1000:1000"
     volumes:

@@ -8,7 +8,7 @@ token (long if its context had to be computed again). Only for vLLM (``cache_sal
 only the Python standard library.
 
 Example:
-    uv run -m agx_ai.benchmark.vllm.concurrent_agents --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \\
+    uv run -m agx_ai.benchmark.vllm.concurrent_agents --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \\
         --depth 16000 --agents 1 2 4
 """
 
@@ -75,7 +75,7 @@ def run_agents(server: VllmServer, model: str, depth: int, n: int, max_tokens: i
 def main() -> int:
     """Run the test for each number of agents and print a Markdown table."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--url", default="http://localhost:9933", help="vLLM base URL (default %(default)s)")
+    parser.add_argument("--url", default="http://localhost:9935", help="vLLM base URL (default %(default)s)")
     parser.add_argument("--api-key", help="API key, if the server was started with one")
     parser.add_argument("--env-file", type=Path, help="read the key from LLAMA_API_KEY=... in this file")
     parser.add_argument("--model", help="model id (default: the first one of /v1/models)")

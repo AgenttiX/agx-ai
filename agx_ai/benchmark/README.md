@@ -107,7 +107,7 @@ OVMS has no `/detokenize`, so the texts are cut to the token count at word bound
 It does not report its version or arguments, so give them with `--label` or `--server-config`.
 
 ```sh
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --tests embedding --embed-texts 16 --embed-tokens 500
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --tests embedding --embed-texts 16 --embed-tokens 500
 ```
 
 ## `chat_stream.py`: a quick check of any OpenAI-compatible chat server
@@ -120,7 +120,7 @@ server that was used there before, for which it was written. For thinking models
 have only 32 tokens. An answer that ends without any text counts as wrong.
 
 ```sh
-uv run -m agx_ai.benchmark.chat_stream --url http://localhost:9934 --json /tmp/results.json
+uv run -m agx_ai.benchmark.chat_stream --url http://localhost:9931 --json /tmp/results.json
 uv run -m agx_ai.benchmark.chat_stream --url http://localhost:9932 --env-file llama-cpp/llama-cpp.env --no-thinking
 ```
 
@@ -172,7 +172,7 @@ to Qwen4, and the kernel compacted the fragmented RAM for huge pages. On 2026-12
 
 ## `vllm/test_server.py`: a temporary vLLM server from another image or configuration
 
-The vLLM counterpart of `llama_cpp/test_server.py` below: starts a container named `vllm-test` on port 9933 with a
+The vLLM counterpart of `llama_cpp/test_server.py` below: starts a container named `vllm-test` on port 9935 with a
 YAML file for `vllm serve --config`, mounted like in [`../../vllm-radeon-vii`](../../vllm-radeon-vii), and waits until it
 answers. Extra `vllm serve` arguments go after `--`, extra docker arguments in `DOCKER_ARGS`. On NVIDIA, the GPUs are
 selected with `GPUS` (default all; `GPUS=none` for the CPU image), and the compile cache volume with `CACHE_VOLUME`
@@ -182,7 +182,7 @@ selected with `GPUS` (default all; `GPUS=none` for the CPU image), and the compi
 DOCKER_ARGS="-e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e VLLM_USE_V2_MODEL_RUNNER=0" \
     uv run -m agx_ai.benchmark.vllm.test_server ghcr.io/agenttix/agx-ai/vllm-gfx906:latest /tmp/config-variant.yaml \
     llama-cpp/llama-cpp.env -- --max-model-len 16384
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --no-embedding \
     --tests chat depth --repeat 2 --server-config /tmp/config-variant.yaml --label "..."
 docker rm -f vllm-test
 ```
@@ -231,9 +231,9 @@ repository; they are made again when needed:
 ```sh
 uv run --python 3.14 -m agx_ai.benchmark.embedding_corpus --commit HEAD --out /tmp/chunks.jsonl
 uv run -m agx_ai.benchmark.embedding_retrieval_eval questions --chunks /tmp/chunks.jsonl --out /tmp/questions.jsonl \
-    --n 300 --url http://localhost:9932 --env-file llama-cpp/llama-cpp.env
+    --n 300 --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env
 uv run -m agx_ai.benchmark.embedding_retrieval_eval eval --chunks /tmp/chunks.jsonl --questions /tmp/questions.jsonl \
-    --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --label "..."
+    --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --label "..."
 ```
 
 Each model is best evaluated with the prompts of its model card, which the results record (`query_prefix`, `doc_prefix`, and with `--chat` `query_instruction` and `doc_instruction`):
@@ -255,7 +255,7 @@ error of ~1.5 points, but two models on the same questions differ by less noise 
 ```sh
 uv run -m agx_ai.benchmark.embedding_retrieval_eval eval ... --candidates-out /tmp/emb.json
 uv run -m agx_ai.benchmark.embedding_retrieval_eval rerank --chunks /tmp/chunks.jsonl --questions /tmp/questions.jsonl \
-    --candidates /tmp/emb.json --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --rerank-k 20 \
+    --candidates /tmp/emb.json --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --rerank-k 20 \
     --label "..." --candidates-out /tmp/rerank.json
 uv run -m agx_ai.benchmark.embedding_retrieval_eval compare /tmp/emb.json /tmp/rerank.json
 ```
@@ -297,17 +297,17 @@ model's plain speed.
 
 ## `llama_cpp/test_server.py`: a temporary server from another image or preset
 
-Starts a llama-server router named `llama-test` on port 9933 from any image with a given preset and `config.ini`,
+Starts a llama-server router named `llama-test` on port 9935 from any image with a given preset and `config.ini`,
 mounted like in the compose files, and waits until the model has loaded. It is for comparing the *serving*
 speed of images, backends or preset variants (e.g. `spec-draft-n-max`) with `bench_http.py` without
 editing the production files. Stop the production container first if the GPU memory is needed. For a CUDA image,
 pass `DOCKER_ARGS="--gpus all"`; to run test servers on two GPUs at the same time, give the second one another
-container name and port (`NAME=llama-test-cuda ... 9934`).
+container name and port (`NAME=llama-test-cuda ... 9936`).
 
 ```sh
 uv run -m agx_ai.benchmark.llama_cpp.test_server ghcr.io/ggml-org/llama.cpp:full-vulkan llama-cpp-radeon-vii/preset-gemma-4-26b-a4b-qat.ini \
     llama-cpp/config.ini llama-cpp/llama-cpp.env
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --no-embedding \
     --tests chat depth --repeat 2 --label "Vulkan"
 docker rm -f llama-test
 ```
@@ -324,8 +324,8 @@ decoding (temperature 0), so runs are repeatable:
 | Agreement (`agreement`): the chat prompts and long-context code questions of `bench_http.py`, greedy | with `--reference`: identical outputs and the mean common prefix compared with the reference run |
 
 ```sh
-uv run -m agx_ai.benchmark.quality_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --label "f16 KV"
-uv run -m agx_ai.benchmark.quality_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --label "f16 KV"
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
     --label "V q8_0" --reference "f16 KV"
 ```
 

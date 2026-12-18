@@ -8,7 +8,7 @@ other threads give way on the pool's CPUs, and this moves them (and the interrup
 
 It has to run as root on the host (``systemctl set-property`` and ``/proc/irq``), e.g. as a systemd service:
 
-    sudo python3 agx_ai/vllm/flash_next/isolate_cpus.py --url http://localhost:9932 \
+    sudo python3 agx_ai/vllm/flash_next/isolate_cpus.py --url http://localhost:9931 \
         --cpus 1-2,5-6,9-10,13-14,17-18,21-22,25-26,29-30,33-34,37-38,41-42,45-46,49-50,53-54,57-58,61-62
     python3 agx_ai/vllm/flash_next/isolate_cpus.py --dry-run ...   # without root: print what it would do
 
@@ -106,7 +106,7 @@ class Isolation:
 def main() -> int:
     """Command line interface."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--url", default="http://localhost:9932", help="the vLLM server")
+    parser.add_argument("--url", default="http://localhost:9931", help="the vLLM server")
     parser.add_argument("--cpus", default=DEFAULT_CPUS, help="the CPUs to reserve during requests")
     parser.add_argument("--interval", type=float, default=0.25, help="seconds between checks")
     parser.add_argument("--idle", type=float, default=5.0, help="seconds without requests before releasing")

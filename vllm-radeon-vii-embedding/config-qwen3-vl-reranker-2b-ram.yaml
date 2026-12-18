@@ -1,4 +1,4 @@
-# vllm serve --config for Qwen3-VL-Reranker-2B on the Radeon VII (service "reranker", port 9935) with its weights in pinned
+# vllm serve --config for Qwen3-VL-Reranker-2B on the Radeon VII (service "reranker", port 9934) with its weights in pinned
 # RAM, next to Qwen3-VL-Embedding-2B (config-qwen3-vl-embedding-2b-ram.yaml) and the experts of Mistral 5 Nano
 # (../vllm-rtx3090-nemochonk). As config-qwen3-vl-reranker-2b.yaml, but only what a step computes is in VRAM (README.md).
 model: Qwen/Qwen3-VL-Reranker-2B

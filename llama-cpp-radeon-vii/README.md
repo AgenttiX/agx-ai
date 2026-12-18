@@ -753,7 +753,7 @@ uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --env-file ../
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
     --tests generation prompt chat depth image --prompt-tokens 45604 --repeat 2 --depth 6400 16000 30000 43000 --label "..."
 # Output quality compared with a reference run (on a test server; see ../agx_ai/benchmark/README.md)
-uv run -m agx_ai.benchmark.quality_http --url http://localhost:9933 --env-file ../llama-cpp/llama-cpp.env --label "..." \
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9935 --env-file ../llama-cpp/llama-cpp.env --label "..." \
     --reference "Radeon VII ctx 77824 f16 KV, n-cpu-moe 1, ub 512 (reference)"
 # Raw model speed in the running container
 uv run -m agx_ai.benchmark.llama_cpp.bench_container --container llama-cpp-radeon-vii --url http://localhost:9932 \
@@ -766,7 +766,7 @@ docker compose -f ../llama-cpp-radeon-vii/docker-compose.yml stop
 # (for a preset variant, edit a copy of the preset and pass it instead)
 uv run -m agx_ai.benchmark.llama_cpp.test_server ghcr.io/ggml-org/llama.cpp:full-vulkan ../llama-cpp-radeon-vii/preset-gemma-4-26b-a4b-qat.ini \
     ../llama-cpp/config.ini ../llama-cpp/llama-cpp.env
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
     --tests chat depth --repeat 2 --depth 6400 16000 36500 70000 --label "..."
 docker rm -f llama-test && docker compose -f ../llama-cpp-radeon-vii/docker-compose.yml start
 ```

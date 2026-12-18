@@ -51,6 +51,12 @@ abbreviated as `agx` in the hostnames.
   use the naming convention of `BACKEND-HOSTNAME`,
   unless `uv run agx-ai info` shows the repository hostname as "censored".
   (Many of the existing configurations intentionally deviate from these naming conventions.)
+- Publish the servers of llama.cpp, vLLM and OpenVINO on these host ports:
+  - 9931: LLM on the primary GPU (also an iGPU, or all GPUs together)
+  - 9932: LLM on a secondary GPU (e.g. the Radeon VII), the CPU or the NPU
+  - 9933: embedding model
+  - 9934: reranker
+  - 9935: test servers (the default of the `test_server.py` scripts), so that they don't collide with the above
 - Create `README.md` and `TODO.md` in the configuration directory.
 - Document at least the following: OS name and version, CPU model, RAM size, RAM type, RAM frequency, NPU model (if any), GPU model, GPU architecture, VRAM size, VRAM type.
   For laptops with a discrete GPU (dGPU), also document the following: specifications of both iGPU and dGPU, dGPU power limit, dGPU PCIe link width.

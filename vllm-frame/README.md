@@ -212,7 +212,7 @@ journalctl --user -u vllm -f
 ```
 
 The W4A8 checkpoint stores the int4 values unpacked (one per int8, 4.0 GiB for the linear layers), with symlinks to
-the embeddings of the source checkpoint, so keep both directories. The server listens on port 9933 (llama.cpp:
+the embeddings of the source checkpoint, so keep both directories. The server listens on port 9932 (llama.cpp:
 9931) with the API key of `../llama-cpp/llama-cpp.env`; on the Frame itself, use `127.0.0.1` instead of `localhost`.
 It starts in ~3.5 min (`torch.compile`; the compile cache is in the `vllm-frame-cache` volume).
 
@@ -220,7 +220,7 @@ Benchmarks, as in the other vLLM configurations (the test server with the patch 
 [Methods](#methods)):
 
 ```sh
-uv run -m agx_ai.benchmark.bench_http --url http://127.0.0.1:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://127.0.0.1:9932 --env-file llama-cpp/llama-cpp.env --no-embedding \
     --tests generation prompt chat --prompt-tokens 2048 --server-config vllm-frame/config.yaml \
     --output benchmark/results/agx-frame-vllm.jsonl
 ```
@@ -1702,9 +1702,9 @@ podman run --rm -v ~/.cache/huggingface/hub:/hub:ro -v ~/.cache/vllm-models:/mod
 podman run --rm -v ~/.cache:/cache -v "$PWD/qwen4":/t --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-frame:latest \
     /t/reference.py /cache/huggingface/hub/models--processreap--Qwen4-35B-A3B-W4A16/snapshots/<rev> 4 \
     /t/tokens.json /t/ref4.pt /cache/vllm-models/q4-test4
-# a server of /models/q4-test4 (config-qwen4-35b-a3b.yaml with its model and tokenizer paths) on port 9940, then:
+# a server of /models/q4-test4 (config-qwen4-35b-a3b.yaml with its model and tokenizer paths) on port 9935, then:
 podman run --rm --network host -v "$PWD/qwen4":/t --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-frame:latest \
-    /t/compare_reference.py /t/tokens.json /t/ref4.pt 9940
+    /t/compare_reference.py /t/tokens.json /t/ref4.pt 9935
 ```
 
 ## Qwen4-35B-A3B: faster experts and prompts (2026-12-07)
@@ -2747,7 +2747,7 @@ out of the image, [vllm-cpu.patch](vllm-cpu.patch) applied, and `_C_cpu_attn_qua
 ```sh
 GPUS=none CACHE_VOLUME=vllm-frame-cache DOCKER_ARGS="-v $PWD/patched/vllm:/opt/venv/lib/python3.14/site-packages/vllm:ro \
     -e VLLM_CPU_KVCACHE_SPACE=1 -e VLLM_CPU_OMP_THREADS_BIND=3-7 -e TCMALLOC_AGGRESSIVE_DECOMMIT=true" \
-    uv run -m agx_ai.benchmark.vllm.test_server docker.io/vllm/vllm-openai-cpu:v0.35.0 config.yaml llama-cpp/llama-cpp.env 9933
+    uv run -m agx_ai.benchmark.vllm.test_server docker.io/vllm/vllm-openai-cpu:v0.35.0 config.yaml llama-cpp/llama-cpp.env
 ```
 
 or with the built image (`podman build -t vllm-frame -f vllm-frame/Dockerfile .` in the root of the repository) and without the mount

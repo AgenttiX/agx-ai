@@ -52,10 +52,11 @@ docker compose up -d
 - The default sampling parameters (for requests that do not set them) are in
   [generation_config.json](generation_config.json), which is mounted over the downloaded file: Qwen's recommendation for thinking mode (temperature 1.0, top_p 0.95,
   top_k 20) without its `presence_penalty` 1.5 (see below). The downloaded file has no sampling parameters.
-- The API is OpenAI-compatible at http://localhost:9933/v3 (also `/v1`, e.g. `/v1/chat/completions`).
+- The API is OpenAI-compatible at http://localhost:9931/v3 on the iGPU and http://localhost:9932/v3 on the NPU
+  (also `/v1`, e.g. `/v1/chat/completions`).
   The model id is `qwen/qwen3.5-9b` (`qwen/qwen3-8b-npu` on the NPU).
-- The NPU variant is started instead with `docker compose up -d ovms-qwen3-npu` (stop the other one first, as they use
-  the same port).
+- The NPU variant is started instead with `docker compose up -d ovms-qwen3-npu` (stop the other one first:
+  they use different ports, but both together were not tested and would take ~21 GB of RAM).
 - Thinking can be disabled per request with `"chat_template_kwargs": {"enable_thinking": false}`.
   This is recommended for interactive use, as Qwen3 and Qwen3.5 often think for over 1000 tokens.
 - Thinking and tool calls are returned in the separate `reasoning_content` and `tool_calls` fields (tested with both

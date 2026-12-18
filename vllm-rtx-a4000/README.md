@@ -1,10 +1,10 @@
 # vLLM on 2x RTX A4000
 
 vLLM for [PaperQA2](https://github.com/Future-House/paper-qa) RAG on a workstation with 2x RTX A4000 (16 GB each),
-as an alternative to [`../llama-cpp-rtx-a4000`](../llama-cpp-rtx-a4000). The LLM is served on port 9932 and the
-embedding model on port 9934, with the API key of the llama.cpp server, so both can run at the same time on different
-GPUs. [`../../phd-research/phd_code/literature/paperqa/`](../../phd-research/phd_code/literature/paperqa/) uses
-them with `PAPERQA_SETUP=vllm-rtx-a4000`, reading the models and the ports with `agx_ai.setups.models`.
+as an alternative to [`../llama-cpp-rtx-a4000`](../llama-cpp-rtx-a4000). The LLM is served on port 9931 and the
+embedding model on port 9933, with the API key of the llama.cpp server. Until 2026-12-19 they were on 9932 and 9934;
+llama.cpp uses 9931 and 9933 too, so only one of the two runs at a time.
+[`../../phd-research/phd_code/literature/paperqa/`](../../phd-research/phd_code/literature/paperqa/) uses them with `PAPERQA_SETUP=vllm-rtx-a4000`, reading the models and the ports with `agx_ai.setups.models`.
 
 **Summary.** For PaperQA2, the time per question is dominated by the generated tokens (the evidence summaries), not
 by prompt processing. With the same model, vLLM answers 2-2.5 times as fast as llama.cpp and builds the index 2-7
@@ -26,7 +26,7 @@ down) starts it. Context = `max-model-len`.
 The profile `llm` starts stock vLLM with `LLM_CONFIG`, the profile `hyperqwen` HyperQwen for Qwen3.8-27B (configured in
 [`docker-compose.yml`](docker-compose.yml)).
 
-| # | GPUs | LLM (port 9932) | Embedding model (port 9934) | Context | LLM chat | PaperQA2 per question |
+| # | GPUs | LLM (port 9931) | Embedding model (port 9933) | Context | LLM chat | PaperQA2 per question |
 |---|---|---|---|---|---|---|
 | 1 | 0+1 | Qwen3.8-27B, TP 2, MTP | - (with 8: CPU) | 229376 | 55 t/s | 56-61 s (1 + 8) |
 | 2 | 0+1 | Gemma 4 26B-A4B QAT, TP 2, MTP | - (with 8: CPU) | 262144 | 198 t/s | 8-11 s without thinking (2 + 8) |
@@ -683,18 +683,18 @@ at long contexts), or for switching between many models on one port.
 ```sh
 cd ../benchmark
 # Serving speed of the LLM, with the embedding server (--mixed: embedding batches during the concurrent requests)
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --embedding-url http://localhost:9934 \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9931 --embedding-url http://localhost:9933 \
     --env-file ../llama-cpp/llama-cpp.env --tests generation prompt concurrency embedding chat depth edit \
     --prompt-tokens 16000 --concurrency 1 4 8 --concurrent-prompt-tokens 8000 --depth 6400 32000 80000 --repeat 1 \
     --chat-n-predict 256 --mixed --server-config ../vllm-rtx-a4000/config-qwen3.8-27b-tp2.yaml --label "..."
 # Stress test of the memory: a prompt of almost the full context, then concurrent long prompts with embeddings
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --embedding-url http://localhost:9934 \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9931 --embedding-url http://localhost:9933 \
     --env-file ../llama-cpp/llama-cpp.env --tests prompt concurrency --prompt-tokens 255000 \
     --concurrency 4 8 --concurrent-prompt-tokens 30000 --mixed --repeat 1 --timeout 3600 \
     --server-config ../vllm-rtx-a4000/docker-compose.yml --label "..."
 # PaperQA2 (from ../../phd-research; time each question)
 PAPERQA_THINKING=low uv run paperqa ask "What sets the peak frequency of the sound-wave GW spectrum?"
-# A configuration variant on a test server (port 9933); stop the production containers first
+# A configuration variant on a test server (port 9935); stop the production containers first
 CACHE_VOLUME=vllm-rtx-a4000_vllm-cache GPUS=0,1 DOCKER_ARGS="--memory 40g \
     -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True" uv run -m agx_ai.benchmark.vllm.test_server \
     ghcr.io/agenttix/agx-ai/vllm:v0.35 /tmp/config-variant.yaml ../llama-cpp/llama-cpp.env
@@ -711,7 +711,7 @@ for f in sorted(glob.glob("literature/index/pqa_index_*/docs/*")):
     for t in pickle.loads(d).texts: print(json.dumps({"name": t.name, "text": t.text}))' > /tmp/chunks.jsonl
 cd ../agx-ai/benchmark
 uv run -m agx_ai.benchmark.embedding_retrieval_eval questions --chunks /tmp/chunks.jsonl --out /tmp/questions.jsonl --n 300 \
-    --url http://localhost:9932 --env-file ../llama-cpp/llama-cpp.env --concurrency 8
+    --url http://localhost:9931 --env-file ../llama-cpp/llama-cpp.env --concurrency 8
 uv run -m agx_ai.benchmark.embedding_retrieval_eval eval --chunks /tmp/chunks.jsonl --questions /tmp/questions.jsonl \
-    --url http://localhost:9934 --env-file ../llama-cpp/llama-cpp.env --label "..."
+    --url http://localhost:9933 --env-file ../llama-cpp/llama-cpp.env --label "..."
 ```

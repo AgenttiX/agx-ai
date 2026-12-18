@@ -999,16 +999,16 @@ generation (23 % in edits) and ~40 % slower in prompts (results above); use it o
 
 ```sh
 cd ../benchmark
-# Stop the production server, then start a test server on port 9934 with a preset or a variant of it
+# Stop the production server, then start a test server on port 9935 with a preset or a variant of it
 docker compose -f ../llama-cpp-rtx3090/docker-compose.yml stop
 NAME=llama-test-cuda DOCKER_ARGS="--gpus all" uv run -m agx_ai.benchmark.llama_cpp.test_server ghcr.io/ggml-org/llama.cpp:server-cuda13-b12973 \
-    ../llama-cpp-rtx3090/preset-qwen4-35b-a3b.ini ../llama-cpp/config.ini ../llama-cpp/llama-cpp.env 9934
+    ../llama-cpp-rtx3090/preset-qwen4-35b-a3b.ini ../llama-cpp/config.ini ../llama-cpp/llama-cpp.env 9935
 # Serving speed with a full-context prompt, chat, depth and an image
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9934 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
     --tests generation prompt chat depth image --prompt-tokens 100900 --repeat 2 --depth 6400 16000 36500 60000 100000 \
     --label "..."
 # Output quality of a KV cache type (on test servers without MTP, see ../agx_ai/benchmark/README.md)
-uv run -m agx_ai.benchmark.quality_http --url http://localhost:9934 --env-file ../llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9935 --env-file ../llama-cpp/llama-cpp.env \
     --tests retrieval --label "..." --reference "z2e Qwen3.8-27B quality f16 ub 512 (reference)"
 docker rm -f llama-test-cuda && docker compose -f ../llama-cpp-rtx3090/docker-compose.yml start
 # Raw model speed (llama bench) of a GGUF with the same build
@@ -1033,8 +1033,8 @@ docker run --rm --user 1000:1000 -v ~/.cache:$HOME/.cache --entrypoint /app/llam
 hf download bartowski/Qwen3.5-4B-Qwen3.8-27B-Draft-GGUF Qwen3.5-4B-Qwen3.8-27B-Draft-IQ4_XS.gguf
 docker build --build-arg CUDA_ARCHITECTURES=86 -t ghcr.io/agenttix/agx-ai/llama-cpp-draft:latest ../llama-cpp-draft
 NAME=llama-test-cuda DOCKER_ARGS="--gpus all" uv run -m agx_ai.benchmark.llama_cpp.test_server ghcr.io/agenttix/agx-ai/llama-cpp-draft:latest \
-    ../llama-cpp-rtx3090/preset-qwen3.8-27b-draft-4b.ini ../llama-cpp/config.ini ../llama-cpp/llama-cpp.env 9934
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9934 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
+    ../llama-cpp-rtx3090/preset-qwen3.8-27b-draft-4b.ini ../llama-cpp/config.ini ../llama-cpp/llama-cpp.env 9935
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
     --tests generation prompt chat depth edit image --prompt-tokens 39460 --repeat 2 --depth 6400 16000 36500 --label "..."
 # The raw speed of the draft on the CPU and on the Radeon VII (stop llama-cpp-radeon-vii first)
 uv run -m agx_ai.benchmark.llama_cpp.bench_container --image ghcr.io/ggml-org/llama.cpp:server-cuda13-b12627 \

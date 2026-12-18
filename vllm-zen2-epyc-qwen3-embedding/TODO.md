@@ -9,7 +9,7 @@ In order of priority:
 - `skip-mm-profiling: true` with a fixed `VLLM_CPU_KVCACHE_SPACE` (the encoder cache then needs its own room): the
   profiling run of 12 images of the maximum size takes ~1.5 min of each start. Check the peak RAM with many images.
 - Add both servers to [`../litellm/config.yaml`](../litellm/config.yaml) (as for the Radeon VII pair, with credentials
-  for ports 9934 and 9935) if clients should reach them through LiteLLM.
+  for ports 9933 and 9934) if clients should reach them through LiteLLM.
 - Smaller images (`max_pixels` of e.g. 0.65 megapixels instead of 1.31) would take ~4 instead of ~10.5 s, as the
   attention of the vision tower grows with the square of the patches. Measure the retrieval of images first (the
   embeddings would no longer match the Radeon VII server's).

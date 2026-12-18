@@ -206,17 +206,17 @@ twice the context, or the same with fewer experts in RAM.
 
 ```sh
 cd ../benchmark
-# A configuration variant on a test server (port 9934; stop the production container first)
+# A configuration variant on a test server (port 9935; stop the production container first)
 CACHE_VOLUME=vllm-inkling_vllm-cache \
     DOCKER_ARGS="-e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e INKLING2_VISION_DEVICE=cpu -e INKLING2_VISION_THREADS=16" \
     uv run -m agx_ai.benchmark.vllm.test_server ghcr.io/agenttix/agx-ai/vllm-inkling:latest \
-    ../vllm-inkling/config-inkling-2-mini.yaml ../llama-cpp/llama-cpp.env 9934
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9934 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
+    ../vllm-inkling/config-inkling-2-mini.yaml ../llama-cpp/llama-cpp.env 9935
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
     --tests generation chat edit --repeat 1 --server-config ../vllm-inkling/config-inkling-2-mini.yaml --label "..."
 docker rm -f vllm-test
 # A decoding profile (add to a configuration variant:
 # profiler-config: {"profiler": "torch", "torch_profiler_dir": "/prof", "torch_profiler_with_stack": false}
 # and mount a directory with DOCKER_ARGS="... -v /tmp/prof:/prof"), then:
-curl -X POST -H "Authorization: Bearer $LLAMA_API_KEY" http://localhost:9934/start_profile  # then a request
-curl -X POST -H "Authorization: Bearer $LLAMA_API_KEY" http://localhost:9934/stop_profile
+curl -X POST -H "Authorization: Bearer $LLAMA_API_KEY" http://localhost:9935/start_profile  # then a request
+curl -X POST -H "Authorization: Bearer $LLAMA_API_KEY" http://localhost:9935/stop_profile
 ```

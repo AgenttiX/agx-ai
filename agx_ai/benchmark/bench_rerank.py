@@ -9,9 +9,9 @@ second (the query, the documents and the template, as counted by the server's ``
 many questions at once, as several users or agents would.
 
 Examples:
-    uv run -m agx_ai.benchmark.bench_rerank --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
+    uv run -m agx_ai.benchmark.bench_rerank --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env \
         --questions 8 --docs 20 --doc-tokens 600 --label "Qwen3-VL-Reranker-2B CPU"
-    uv run -m agx_ai.benchmark.bench_rerank --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
+    uv run -m agx_ai.benchmark.bench_rerank --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env \
         --concurrency 4
 
 The results are appended to ``results/<hostname>-embedding.jsonl``, with those of ``embedding_retrieval_eval.py``.

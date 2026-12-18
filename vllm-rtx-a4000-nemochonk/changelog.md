@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-19: ports
+
+- The LLM on port 9931 instead of 9932, the embedding model on 9933 instead of 9934, the reranker on 9934 instead of
+  9935 (the scheme of `AGENTS.md`).
+
 ## 2026-12-18 (2)
 
 - 1M tokens of context (`max-model-len: 1048576`, `kv-cache-memory-bytes: 1600000000`, KV cache for ~1.1M tokens) with

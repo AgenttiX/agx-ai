@@ -13,7 +13,7 @@ line. The image is
 OpenCL C kernels written for this GPU (int4 linear layers and MoE experts with DP4A, attention over the int8 KV cache,
 the Gated DeltaNet recurrence). The benchmark results of this computer are saved with the hostname `agx-l14-kubuntu`.
 
-The same port as [`../llama-cpp-l14`](../llama-cpp-l14/README.md) and OpenVINO Model Server (9931): only one of them
+The same port as [`../llama-cpp-l14`](../llama-cpp-l14/README.md) and OpenVINO Model Server on the iGPU (9931): only one of them
 fits in the 32 GB of RAM at a time. **vLLM is the fastest of the three on this laptop for the Gemma 4 models and
 Qwen3.6**, with the models' full contexts (Qwen3.6: 65536 tokens) and images, video and audio for Gemma 4. llama.cpp
 and OpenVINO were measured with the i915 driver and not again with xe, which made vLLM's generation 1.3-1.6 times as

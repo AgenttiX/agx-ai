@@ -2,7 +2,7 @@
 
 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) on the Big Machine (2x RTX A4000, 16 GB each), as an
 alternative LLM for PaperQA2 and other clients of [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md), with the same
-ports and API key (the LLM on 9932, the embedding model on 9934, the reranker on 9935). Two images were compared on both GPUs
+ports and API key (the LLM on 9931, the embedding model on 9933, the reranker on 9934). Two images were compared on both GPUs
 ([below](#hyperqwen-or-the-image-of-vllm-rtx3090-qwen4-2026-12-14)):
 [HyperQwen's Qwen4 track](https://github.com/syv-ai/HyperQwen/tree/main/qwen4) and the image of
 [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md) (`ghcr.io/agenttix/agx-ai/vllm-qwen4`). HyperQwen with 8
@@ -522,16 +522,16 @@ uv run -m agx_ai.benchmark.media_check --save benchmark/scratch/media.json \
     image repeat images=16 video video1080 full=185000,64 mixed=5,30000
 uv run -m agx_ai.benchmark.media_check --load benchmark/scratch/media.json --env-file llama-cpp/llama-cpp.env
 # Speed, with the embedding server (tp2-embedding)
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --embedding-url http://localhost:9934 \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9931 --embedding-url http://localhost:9933 \
     --env-file llama-cpp/llama-cpp.env --tests generation prompt concurrency embedding chat depth edit \
     --prompt-tokens 8192 --concurrency 1 4 8 --concurrent-prompt-tokens 8000 --depth 6400 32000 100000 --repeat 2 \
     --mixed --server-config vllm-rtx-a4000-qwen4/docker-compose.yml --label "..."
 # Stress test: a prompt of almost the full context (tp2-embedding: 260644; tp2: 522788), then concurrent long
 # prompts (with embeddings: --mixed)
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --env-file llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env --no-embedding \
     --tests prompt concurrency --prompt-tokens 260644 --concurrency 4 --concurrent-prompt-tokens 30000 --repeat 1 \
     --timeout 3600 --server-config vllm-rtx-a4000-qwen4/docker-compose.yml --label "..."
 # Retrieval quality
-uv run -m agx_ai.benchmark.quality_http --url http://localhost:9932 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env \
     --tests retrieval --depth 8000 32000 --logprobs 20 --label "..."
 ```

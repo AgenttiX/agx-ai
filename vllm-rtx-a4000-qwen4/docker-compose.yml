@@ -1,5 +1,5 @@
 # Qwen4-35B-A3B with vLLM on 2x RTX A4000 (16 GB each). See README.md for the configurations and results.
-# The same ports and API key as ../vllm-rtx-a4000 (the LLM on 9932, the embedding model on 9934, LLAMA_API_KEY of
+# The same ports and API key as ../vllm-rtx-a4000 (the LLM on 9931, the embedding model on 9933, LLAMA_API_KEY of
 # ../llama-cpp/llama-cpp.env), so that PaperQA2 and other clients work with both: stop that one first
 # (docker compose -f ../vllm-rtx-a4000/docker-compose.yml down).
 # The variant is selected in .env (COMPOSE_PROFILES and the KV cache of HyperQwen), so that a plain
@@ -104,7 +104,7 @@ services:
         --media-io-kwargs '{"video":{"max_frames":64}}'
         --skip-mm-profiling
     ports:
-      - "9932:8000"
+      - "9931:8000"
     volumes:
       - /home/makimika/.cache/vllm-models:/models:ro
       # FlashInfer's sampling module and the compile caches.
@@ -158,7 +158,7 @@ services:
       memlock: -1
     mem_limit: 72g
     ports:
-      - "9932:8000"
+      - "9931:8000"
     volumes:
       # The checkpoint view links to the shards with absolute paths, so the cache is mounted at the same path.
       - /home/makimika/.cache/huggingface:/home/makimika/.cache/huggingface:ro
@@ -173,7 +173,7 @@ services:
       retries: 3
       start_period: 20m
 
-  # Qwen3-VL-Embedding-2B on GPU 1 (port 9934) and Qwen3-VL-Reranker-2B on GPU 0 (port 9935), for text and images. Their
+  # Qwen3-VL-Embedding-2B on GPU 1 (port 9933) and Qwen3-VL-Reranker-2B on GPU 0 (port 9934), for text and images. Their
   # layers (vLLM's prefetch offloading), vision towers and token embeddings stay in pinned RAM
   # (../agx_ai/vllm/patches/streamed_tower.py), so that they fit next to Qwen4 (README.md).
   embedding: &vl
@@ -202,7 +202,7 @@ services:
     # 8 GB of pinned weights, and up to ~5 GB more after many images
     mem_limit: 20g
     ports:
-      - "9934:8000"
+      - "9933:8000"
     volumes:
       - /home/makimika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       - vllm-cache:/root/.cache/vllm
@@ -222,7 +222,7 @@ services:
       <<: *vl-environment
       CUDA_VISIBLE_DEVICES: "0"
     ports:
-      - "9935:8000"
+      - "9934:8000"
     volumes:
       - /home/makimika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       - vllm-cache:/root/.cache/vllm
@@ -257,7 +257,7 @@ services:
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
     mem_limit: 24g
     ports:
-      - "9934:8000"
+      - "9933:8000"
     volumes:
       - /home/makimika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       - vllm-cache:/root/.cache/vllm

@@ -1,6 +1,6 @@
 # Embedding models on the Radeon VII with vLLM
 
-Serves embeddings on port 9934 and a reranker on port 9935 on the Radeon VII of agx-z2e, by default Qwen3-VL-Embedding-2B and
+Serves embeddings on port 9933 and a reranker on port 9934 on the Radeon VII of agx-z2e, by default Qwen3-VL-Embedding-2B and
 Qwen3-VL-Reranker-2B (since 2026-12-16, started and stopped with Qwen4 by `uv run agx-ai start` / `stop`), next to Qwen4-35B-A3B of agx-z2e's default
 [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md), which also
 uses 2.4 GiB of the Radeon VII for the experts of 5 layers (2.2 GiB stay free; the fit tests below were made with its vision service there, 1.7-4.7 GiB), or of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) in its 262k-rvii configuration
@@ -13,7 +13,8 @@ files. The image is `ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33` (= `latest`) of 
 of the latter has 1M tokens too and runs next to the default pair here, but the larger models below were tested only
 with its vision service (now its `512k` variant with `QWEN4_VISION_DEVICE=rvii`). The CPU
 servers [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
-[`../vllm-zen2-qwen3-embedding`](../vllm-zen2-qwen3-embedding) serve EmbeddingGemma 2 and Qwen3-Embedding on port 9933.
+[`../vllm-zen2-qwen3-embedding`](../vllm-zen2-qwen3-embedding) serve EmbeddingGemma 2 and Qwen3-Embedding on the
+same port (9933), so only one of them runs at a time.
 
 Next to Mistral 5 Nano ([`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md), whose experts take the rest
 of the Radeon VII), the same pair runs with its weights in pinned RAM ([`docker-compose.ram.yml`](docker-compose.ram.yml),
@@ -475,8 +476,8 @@ for them on CUDA (the allocator reuses blocks that the loading had pinned).
 ## LiteLLM and other clients with plain `input`
 
 Both models are in [`../litellm/config.yaml`](../litellm/config.yaml) as `agx-z2e-rocm/Qwen/Qwen3-VL-Embedding-2B` and
-`agx-z2e-rocm/Qwen/Qwen3-VL-Reranker-2B`. Their credentials `agx-z2e-vllm-embedding` (API base `http://<host>:9934/v1`) and
-`agx-z2e-vllm-reranker` (`http://<host>:9935/v1`) have to be added in LiteLLM's UI. A plain `input` lacks the model's
+`agx-z2e-rocm/Qwen/Qwen3-VL-Reranker-2B`. Their credentials `agx-z2e-vllm-embedding` (API base `http://<host>:9933/v1`) and
+`agx-z2e-vllm-reranker` (`http://<host>:9934/v1`) have to be added in LiteLLM's UI. A plain `input` lacks the model's
 chat format, which vLLM applies only to `messages`. Clients with configurable prefixes should use these (`\n` is a line
 break):
 
@@ -510,26 +511,26 @@ docker compose up -d
 docker compose stop reranker; EMBEDDING_CONFIG=config-qwen3-embedding-8b.yaml docker compose up -d vllm
 EMBEDDING_CONFIG=config-embeddinggemma2.yaml RERANKER_CONFIG=config-qwen3-reranker-4b.yaml docker compose up -d
 # An embedding of Qwen3-VL-Embedding (the instruction as the system message, the tokenizer's <|endoftext|> at the end)
-curl -s http://localhost:9934/v1/embeddings -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" \
+curl -s http://localhost:9933/v1/embeddings -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" \
     -d '{"model": "Qwen/Qwen3-VL-Embedding-2B", "add_generation_prompt": true, "add_special_tokens": true,
          "messages": [{"role": "system", "content": [{"type": "text", "text": "Retrieve text relevant to the user'"'"'s query."}]},
                       {"role": "user", "content": [{"type": "text", "text": "How do I start the embedding server?"}]}]}'
 # Reranking
-curl -s http://localhost:9935/rerank -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" \
+curl -s http://localhost:9934/rerank -H "Authorization: Bearer $LLAMA_API_KEY" -H "Content-Type: application/json" \
     -d '{"model": "Qwen/Qwen3-VL-Reranker-2B", "query": "What is the capital of Finland?",
          "documents": ["Helsinki is the capital of Finland.", "Finland has many lakes."]}'
 # Correctness against the CPU server (saved with --save from ../vllm-zen2-embeddinggemma2 on port 9933)
-uv run -m agx_ai.benchmark.embedding_compare --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.embedding_compare --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
     --reference ref-embeddinggemma2.json
 # Retrieval test (see ../agx_ai/benchmark/README.md): embedding, reranking, paired comparison
 uv run -m agx_ai.benchmark.embedding_retrieval_eval eval --chunks chunks.jsonl --questions questions.jsonl \
-    --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --chat --label "..." --candidates-out emb.json
+    --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --chat --label "..." --candidates-out emb.json
 uv run -m agx_ai.benchmark.embedding_retrieval_eval rerank --chunks chunks.jsonl --questions questions.jsonl \
-    --candidates emb.json --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --rerank-k 20 \
+    --candidates emb.json --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --rerank-k 20 \
     --label "..." --candidates-out rerank.json
 uv run -m agx_ai.benchmark.embedding_retrieval_eval compare emb.json rerank.json
 # Speed
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --tests embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --tests embedding \
     --embed-texts 64 --embed-tokens 500 --server-config vllm-radeon-vii-embedding/config-embeddinggemma2.yaml --label "..."
 ```
 

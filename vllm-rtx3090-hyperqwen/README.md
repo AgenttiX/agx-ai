@@ -70,7 +70,7 @@ The measurements were made on 2026-10-26 with the tools in [`../agx_ai/benchmark
 one identifier renamed, without thinking, as a coding agent's edit), all with the server's sampling settings
 (temperature 1.0, top-k 20, top-p 0.95). The results are in
 [`../benchmark/results/agx-z2e-kubuntu.jsonl`](../benchmark/results/agx-z2e-kubuntu.jsonl) (labels starting with
-"z2e HyperQwen", "z2e vllm-rtx3090-hyperqwen" and "z2e vLLM Qwen3.8-27B"). The test servers ran on port 9933 with the
+"z2e HyperQwen", "z2e vllm-rtx3090-hyperqwen" and "z2e vLLM Qwen3.8-27B"). The test servers ran with the
 production containers stopped. VRAM figures are those of the vLLM processes, i.e. without the desktop, which used
 1.0-1.3 GiB.
 

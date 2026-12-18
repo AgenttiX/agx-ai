@@ -1,4 +1,4 @@
-# Qwen3-VL-Embedding-2B (port 9934) and Qwen3-VL-Reranker-2B (port 9935) on the CPU of agx-ai (EPYC 7302, Zen 2)
+# Qwen3-VL-Embedding-2B (port 9933) and Qwen3-VL-Reranker-2B (port 9934) on the CPU of agx-ai (EPYC 7302, Zen 2)
 # with vLLM. See README.md. The ports are those of ../vllm-radeon-vii-embedding, which serves the same pair on agx-z2e.
 # The API key is that of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with both.
@@ -33,7 +33,7 @@ services:
       VLLM_CPU_NUM_OF_RESERVED_CPU: "0"
     mem_limit: 32g
     ports:
-      - "9934:8000"
+      - "9933:8000"
     volumes:
       - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       - vllm-cache:/root/.cache/vllm
@@ -52,7 +52,7 @@ services:
       VLLM_CPU_NUM_OF_RESERVED_CPU: "0"
     mem_limit: 32g
     ports:
-      - "9935:8000"
+      - "9934:8000"
     volumes:
       - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       - vllm-cache:/root/.cache/vllm

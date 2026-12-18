@@ -1994,10 +1994,10 @@ CACHE_VOLUME=vllm-t480_vllm-cache DOCKER_ARGS="-e HF_HUB_OFFLINE=1 -e PYTORCH_CU
     -e GEMMA4_VISION_DEVICE=cpu -e GEMMA4_VISION_THREADS=4" \
     uv run -m agx_ai.benchmark.vllm.test_server ghcr.io/agenttix/agx-ai/vllm-pascal:latest \
     vllm-t480/config-gemma-4-e2b-qat.yaml llama-cpp/llama-cpp.env
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --no-embedding \
     --tests generation prompt chat depth edit --depth 6400 16000 32000 --prompt-tokens 64000 --timeout 3600 \
     --server-config vllm-t480/config-gemma-4-e2b-qat.yaml
-uv run -m agx_ai.benchmark.quality_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
     --tests retrieval --depth 4000 12000 --label "..."
 ```
 
@@ -2009,10 +2009,10 @@ Qwen4-35B-A3B, also with `-e VLLM_DP4A_CPU_MOE=1 -e VLLM_GDN_RECURRENT_PREFILL=1
 VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=16` (the context in RAM: `--depth 6400 32000 100000 --prompt-tokens 129500`, ~1.5 h):
 
 ```sh
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --no-embedding \
     --tests generation prompt chat depth edit --depth 6400 32000 --prompt-tokens 6700 --timeout 7200 \
     --server-config vllm-t480/config-qwen4-35b-a3b.yaml
-uv run -m agx_ai.benchmark.quality_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
     --tests retrieval --depth 6000 60000 --logprobs 20 --timeout 7200 --label "..." \
     --reference "vLLM Qwen4 Pascal: int4 hyper-connections, chunks 512"
 ```
@@ -2021,22 +2021,22 @@ Qwen3.6-35B-A3B needs the CPU experts and the recurrent Gated DeltaNet prefill t
 `-e VLLM_DP4A_CPU_MOE=1 -e VLLM_GDN_RECURRENT_PREFILL=1` to `DOCKER_ARGS`):
 
 ```sh
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --no-embedding \
     --tests generation prompt chat depth edit --depth 6400 14000 --prompt-tokens 34300 --timeout 3600 \
     --server-config vllm-t480/config-qwen3.6-35b-a3b.yaml
-uv run -m agx_ai.benchmark.vllm.prefix_return --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.vllm.prefix_return --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
     --tokens 8000 --evict 2 --evict-tokens 7000
-uv run -m agx_ai.benchmark.quality_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
     --tests retrieval --depth 12000 --label "..."
 ```
 
 Qwen4-35B-A3B (`-e VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=16` as well):
 
 ```sh
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --no-embedding \
     --tests generation prompt chat depth edit --depth 6400 --prompt-tokens 6700 --repeat 2 \
     --server-config vllm-t480/config-qwen4-35b-a3b.yaml
-uv run -m agx_ai.benchmark.quality_http --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \
+uv run -m agx_ai.benchmark.quality_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
     --tests retrieval --depth 6000 --logprobs 20 --label "..." --reference "..."
 ```
 

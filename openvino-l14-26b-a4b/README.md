@@ -32,7 +32,7 @@ docker compose up -d
   Whether the CPU has the same problem was not tested.
 - `ovms-gemma4-26b` is restarted by `docker compose up -d` when the options of `pull-gemma4-26b` have changed
   (`depends_on` with `restart: true`).
-- The API is OpenAI-compatible at http://localhost:9936/v3 (also `/v1`). The model id is `google/gemma-4-26b-a4b-it`.
+- The API is OpenAI-compatible at http://localhost:9932/v3 (also `/v1`). The model id is `google/gemma-4-26b-a4b-it`.
 - The sampling defaults (temperature 1.0, top_k 64, top_p 0.95, Google's recommendation) are in the model's
   `generation_config.json`.
 - As with Gemma 4 E4B ([../openvino-l14-e4b](../openvino-l14-e4b)), thinking should be off by default and enabled per

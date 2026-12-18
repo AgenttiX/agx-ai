@@ -3,6 +3,11 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-17 are in
 [`README.md`](README.md).
 
+## 2026-12-19: ports
+
+- The LLM on port 9931 instead of 9932, the embedding model on 9933 instead of 9934, the reranker on 9934 instead of
+  9935 (the scheme of `AGENTS.md`).
+
 ## 2026-12-18: the threaded reader of the n-gram table
 
 - The disk offload of the n-gram table reads its rows with `ple_rows.py` of `../vllm` (`hyperqwen-qwen4-ple-rows.patch`,

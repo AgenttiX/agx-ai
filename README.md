@@ -92,6 +92,8 @@ To be a bit poetic, these are both aliens, intricate clockwork, and children we 
 
 
 ## Notes
+- Host ports of the llama.cpp, vLLM and OpenVINO servers: 9931 for the LLM on the primary GPU, 9932 for the LLM on a
+  secondary GPU, the CPU or the NPU, 9933 for the embedding model, 9934 for the reranker, and 9935 for temporary test servers.
 - Start, stop and check a configuration with `uv run agx-ai {start,stop,status} [DIRECTORY]`
   ([`agx_ai/setups.py`](agx_ai/setups.py)), e.g. `uv run agx-ai start vllm-rtx3090-hyperqwen`.
   The default directory depends on the computer (agx-z2e: [`vllm-rtx3090-hyperqwen-qwen4`](vllm-rtx3090-hyperqwen-qwen4) with the embedding model and the reranker of

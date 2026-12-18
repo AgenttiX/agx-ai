@@ -1,7 +1,8 @@
 """Fixtures for the unit tests.
 
 The tests marked ``backend`` use the LLM servers running on this computer. The URLs are taken from the environment
-variable ``AGX_AI_TEST_URLS`` (comma-separated, default: the ports 9931-9935 of localhost) and the API key from
+variable ``AGX_AI_TEST_URLS`` (comma-separated, default: the ports of the LLMs, 9931 and 9932, and of the test servers,
+9935, of localhost) and the API key from
 ``LLAMA_API_KEY`` or ``llama-cpp/llama-cpp.env``. Only servers with a loaded chat model are used, so that the tests
 do not load models (which would be slow and could evict the production models of a llama.cpp router). If no such
 server is found, the tests are skipped.
@@ -37,7 +38,7 @@ def _can_symlink() -> bool:
 
 requires_symlinks: pytest.MarkDecorator = pytest.mark.skipif(not _can_symlink(), reason="symlinks are not available")
 
-DEFAULT_URLS: str = ",".join(f"http://localhost:{port}" for port in range(9931, 9936))
+DEFAULT_URLS: str = ",".join(f"http://localhost:{port}" for port in (9931, 9932, 9935))
 ENV_FILE: Path = REPO_DIR / "llama-cpp" / "llama-cpp.env"
 
 
@@ -66,7 +67,7 @@ def api_key() -> str | None:
 def is_loaded_chat_model(model: dict[str, Any]) -> bool:
     """Whether the model is a chat model that is loaded (always true for servers without a router)."""
     status = model.get("status")
-    # Embedding models and rerankers (e.g. Qwen3-Reranker on port 9935 of agx-z2e) serve no chat completions
+    # Embedding models and rerankers (e.g. of a llama.cpp router) serve no chat completions
     is_pooling = (any(k in model["id"].lower() for k in ("embed", "rerank"))
                   or "--embeddings" in ((status or {}).get("args") or []))
     return not is_pooling and (status is None or status.get("value") == "loaded")

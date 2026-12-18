@@ -1,12 +1,12 @@
 # Mistral 5 Nano (NemoChonk 95B-A7B, https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) on the two RTX
 # A4000 of the big machine with tensor parallelism and the image of ../vllm-rtx3090-nemochonk: each GPU owns every second
 # expert of each block's ranking, the most used of them in its VRAM and the others in pinned RAM, computed by its own CPU
-# threads in decode and streamed to it in prompts. Qwen3-VL-Embedding-2B (GPU 1, port 9934) and Qwen3-VL-Reranker-2B
-# (GPU 0, port 9935) run next to it as in ../vllm-rtx-a4000-qwen4 (profile embedding, .env). See README.md.
+# threads in decode and streamed to it in prompts. Qwen3-VL-Embedding-2B (GPU 1, port 9933) and Qwen3-VL-Reranker-2B
+# (GPU 0, port 9934) run next to it as in ../vllm-rtx-a4000-qwen4 (profile embedding, .env). See README.md.
 #
 #   uv run agx-ai start vllm-rtx-a4000-nemochonk   # or: docker compose up -d (after stopping the others)
 #
-# The same ports and API key as ../vllm-rtx-a4000-qwen4 (the LLM on 9932, LLAMA_API_KEY of ../llama-cpp/llama-cpp.env).
+# The same ports and API key as ../vllm-rtx-a4000-qwen4 (the LLM on 9931, LLAMA_API_KEY of ../llama-cpp/llama-cpp.env).
 
 services:
   nemochonk:
@@ -49,7 +49,7 @@ services:
     mem_limit: 72g
     memswap_limit: 72g
     ports:
-      - "9932:8000"
+      - "9931:8000"
     volumes:
       - ./config.yaml:/etc/vllm/config.yaml:ro
       - /home/makimika/.cache/huggingface/hub:/home/makimika/.cache/huggingface/hub:ro

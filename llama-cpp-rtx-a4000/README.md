@@ -2,7 +2,8 @@
 
 llama.cpp for [PaperQA2](https://github.com/Future-House/paper-qa) RAG on a workstation with 2x RTX A4000 (16 GB each).
 One `llama-server` router ([`docker-compose.yml`](docker-compose.yml), [`config.ini`](config.ini) and a preset)
-serves an LLM and an embedding model on port 9931. Both models are loaded at the same time.
+serves an LLM and an embedding model on port 9931, and also on port 9933, where the other configurations serve their
+embedding models. Both models are loaded at the same time.
 They are unloaded from VRAM after 10 minutes of inactivity and reloaded on the next request.
 The preset is selected in [`docker-compose.yml`](docker-compose.yml):
 

@@ -10,7 +10,7 @@ Examples:
     # The CPU server of vllm-zen2-embeddinggemma2 (matches sentence-transformers) as the reference
     uv run -m agx_ai.benchmark.embedding_compare --url http://localhost:9933 --save ref-embeddinggemma2.json \
         --env-file llama-cpp/llama-cpp.env
-    uv run -m agx_ai.benchmark.embedding_compare --url http://localhost:9935 --reference ref-embeddinggemma2.json \
+    uv run -m agx_ai.benchmark.embedding_compare --url http://localhost:9933 --reference ref-embeddinggemma2.json \
         --env-file llama-cpp/llama-cpp.env
     # A reference with sentence-transformers in FP32 on the CPU (the "embedding" extra), without a server: the texts
     # without the model's prompts, as the server gets them

@@ -14,7 +14,7 @@ hit differs from the cold answer). Only for vLLM (``cache_salt`` keeps the reque
 the Python standard library.
 
 Example:
-    uv run -m agx_ai.benchmark.vllm.prefix_return --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env \\
+    uv run -m agx_ai.benchmark.vllm.prefix_return --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \\
         --tokens 25000 --evict 2 --evict-tokens 100000
 """
 
@@ -50,7 +50,7 @@ def ask(server: VllmServer, model: str, content: str, salt: str, max_tokens: int
 def main() -> int:
     """Run the test and print the times as a Markdown table."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--url", default="http://localhost:9933", help="vLLM base URL (default %(default)s)")
+    parser.add_argument("--url", default="http://localhost:9935", help="vLLM base URL (default %(default)s)")
     parser.add_argument("--api-key", help="API key, if the server was started with one")
     parser.add_argument("--env-file", type=Path, help="read the key from LLAMA_API_KEY=... in this file")
     parser.add_argument("--model", help="model id (default: the first one of /v1/models)")

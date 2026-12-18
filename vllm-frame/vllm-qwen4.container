@@ -69,7 +69,7 @@ Environment=FRAME_QWEN4_GPU_HC=1
 # No swap (zram) for the container: the kernel drops page cache instead of compressing the weights.
 PodmanArgs=--memory=14g --memory-swap=14g
 # Not "localhost" for clients on the Frame itself: Podman's port forwarding (pasta) resets connections to ::1.
-PublishPort=9933:8000
+PublishPort=9932:8000
 Volume=%h/.cache/huggingface/hub:/root/.cache/huggingface/hub:ro
 Volume=%h/.cache/vllm-models:/models:ro
 Volume=vllm-frame-qwen4-cache:/root/.cache/vllm

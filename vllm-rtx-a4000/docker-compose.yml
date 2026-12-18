@@ -4,7 +4,7 @@
 # - COMPOSE_PROFILES: llm (stock vLLM) or hyperqwen (HyperQwen for Qwen3.8-27B), embedding (GPU) and/or embedding-cpu
 # - LLM_CONFIG, LLM_GPUS: the vllm serve --config file of the LLM and its GPUs
 # - EMBEDDING_CONFIG, EMBEDDING_GPUS: the same for the embedding model on the GPU
-# vLLM serves one model per server: the LLM is on port 9932 and the embedding model on port 9934, both with the
+# vLLM serves one model per server: the LLM is on port 9931 and the embedding model on port 9933, both with the
 # API key of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with both.
 
@@ -58,7 +58,7 @@ services:
     # The CPU KV offloading of the configurations takes 8 GiB of pinned memory.
     mem_limit: 40g
     ports:
-      - "9932:8000"
+      - "9931:8000"
     volumes:
       - /home/makimika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       # Checkpoints built locally by ../agx_ai/vllm/repack/gemma4_qat.py
@@ -154,7 +154,7 @@ services:
     # The API key is that of the llama.cpp server, so that clients work with both.
     entrypoint: ["/bin/sh", "-c", "VLLM_API_KEY=\"$$LLAMA_API_KEY\" exec bash docker/entrypoint.sh single"]
     ports:
-      - "9932:8000"
+      - "9931:8000"
     volumes:
       - /home/makimika/.cache/vllm-models/hyperqwen:/app/models
       - hyperqwen-cache:/cache
@@ -195,7 +195,7 @@ services:
       CUDA_VISIBLE_DEVICES: ${EMBEDDING_GPUS:-0,1}
     mem_limit: 24g
     ports:
-      - "9934:8000"
+      - "9933:8000"
     volumes:
       - /home/makimika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       - vllm-cache:/root/.cache/vllm
@@ -228,7 +228,7 @@ services:
     ipc: host
     restart: unless-stopped
     ports:
-      - "9934:8000"
+      - "9933:8000"
     volumes:
       - /home/makimika/.cache/huggingface/hub:/root/.cache/huggingface/hub
       - vllm-cpu-cache:/root/.cache/vllm

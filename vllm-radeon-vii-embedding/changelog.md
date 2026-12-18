@@ -3,6 +3,11 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md).
 
+## 2026-12-19: ports
+
+- The embedding model on port 9933 instead of 9934, the reranker on 9934 instead of 9935 (the scheme of `AGENTS.md`).
+  LiteLLM's credentials `agx-z2e-vllm-embedding` and `agx-z2e-vllm-reranker` need the new ports.
+
 ## 2026-12-18: the weights in RAM next to Mistral 5 Nano
 
 - `docker-compose.ram.yml` with `config-qwen3-vl-embedding-2b-ram.yaml` and `config-qwen3-vl-reranker-2b-ram.yaml`: the

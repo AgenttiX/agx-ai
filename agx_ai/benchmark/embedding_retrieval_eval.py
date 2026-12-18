@@ -26,12 +26,12 @@ the pickled documents in ``<index>/docs/`` (see ``vllm-rtx-a4000/README.md``).
 
 Examples:
     uv run -m agx_ai.benchmark.embedding_retrieval_eval questions --chunks chunks.jsonl --out questions.jsonl --n 200 \
-        --url http://localhost:9932 --env-file llama-cpp/llama-cpp.env
+        --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env
     uv run -m agx_ai.benchmark.embedding_retrieval_eval eval --chunks chunks.jsonl --questions questions.jsonl \
-        --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --label "Qwen3-Embedding-8B FP8" \
+        --url http://localhost:9933 --env-file llama-cpp/llama-cpp.env --label "Qwen3-Embedding-8B FP8" \
         --candidates-out emb8b.json
     uv run -m agx_ai.benchmark.embedding_retrieval_eval rerank --chunks chunks.jsonl --questions questions.jsonl \
-        --candidates emb8b.json --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env --rerank-k 20 \
+        --candidates emb8b.json --url http://localhost:9934 --env-file llama-cpp/llama-cpp.env --rerank-k 20 \
         --label "Qwen3-Embedding-8B FP8 + Qwen3-Reranker-4B" --candidates-out rerank.json
     uv run -m agx_ai.benchmark.embedding_retrieval_eval compare emb8b.json rerank.json
 

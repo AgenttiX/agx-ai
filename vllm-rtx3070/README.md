@@ -521,18 +521,18 @@ cd ../benchmark
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9931 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
     --tests generation prompt chat depth --prompt-tokens 96000 --depth 6400 36500 --repeat 1 \
     --server-config ../vllm-rtx3070/config-gemma-4-26b-a4b-qat.yaml --label "..."
-# A configuration variant on a test server (port 9933; stop the production container first)
+# A configuration variant on a test server (port 9935; stop the production container first)
 docker compose -f ../vllm-rtx3070/docker-compose.yml stop
 CACHE_VOLUME=vllm-rtx3070_vllm-cache DOCKER_ARGS="-e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
     -e TORCHINDUCTOR_COMPILE_THREADS=1 -e VLLM_SPARSE_INDEXER_MAX_LOGITS_MB=128" uv run -m agx_ai.benchmark.vllm.test_server ghcr.io/agenttix/agx-ai/vllm:v0.34 /tmp/config-variant.yaml
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --no-embedding --tests chat depth --repeat 1 --depth 6400 \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --no-embedding --tests chat depth --repeat 1 --depth 6400 \
     --server-config /tmp/config-variant.yaml --label "..."
 docker rm -f vllm-test && docker compose -f ../vllm-rtx3070/docker-compose.yml start
-# The flash-next service: a variant as a test server on port 9933 (e.g. with -e QWEN38_CPU_EXPERTS_STATS=64)
+# The flash-next service: a variant as a test server on port 9935 (e.g. with -e QWEN38_CPU_EXPERTS_STATS=64)
 docker compose -f ../vllm-rtx3070/docker-compose.yml stop flash-next
-docker compose -f ../vllm-rtx3070/docker-compose.yml run -d --name flash-next-test -p 9933:8000 \
+docker compose -f ../vllm-rtx3070/docker-compose.yml run -d --name flash-next-test -p 9935:8000 \
     -e QWEN38_CPU_EXPERTS_STATS=64 flash-next
-uv run -m agx_ai.benchmark.bench_http --url http://localhost:9933 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
+uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file ../llama-cpp/llama-cpp.env --no-embedding \
     --tests chat depth edit --depth 6400 55000 --repeat 1 --label "..."
 docker rm -f flash-next-test && docker compose -f ../vllm-rtx3070/docker-compose.yml start flash-next
 ```

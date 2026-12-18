@@ -46,7 +46,7 @@ docker compose up -d
   OVMS starts after it and compiles the model for the NPU in ~15 s (cached in the same volume, 0.5 GB).
   Later starts skip the export, as long as the revision, the export settings and the library versions are the same
   (`export.json`).
-- The API is OpenAI-compatible at http://localhost:9935/v3/embeddings (also `/v1/embeddings`).
+- The API is OpenAI-compatible at http://localhost:9933/v3/embeddings (also `/v1/embeddings`).
   The model id is `google/embeddinggemma-2-npu` (`google/embeddinggemma-2` on the iGPU).
   The embeddings have 768 dimensions and are normalized.
 - The iGPU variant is started instead with `docker compose up -d ovms-embeddinggemma2-gpu` (stop the other one first,

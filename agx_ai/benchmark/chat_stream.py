@@ -9,7 +9,7 @@ an unambiguous answer are checked as well; use ``--no-thinking`` for thinking mo
 tokens.
 
 Examples:
-    uv run -m agx_ai.benchmark.chat_stream --url http://localhost:9934 --json results.json
+    uv run -m agx_ai.benchmark.chat_stream --url http://localhost:9931 --json results.json
     uv run -m agx_ai.benchmark.chat_stream --url http://localhost:9932 --env-file llama-cpp/llama-cpp.env \\
         --no-thinking
 """
@@ -182,7 +182,7 @@ def summary(name: str, runs: list[dict[str, Any]]) -> None:
 def main(argv: list[str] | None = None) -> None:
     """Run the benchmark."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--url", default="http://localhost:9934", help="server base URL (default %(default)s)")
+    parser.add_argument("--url", default="http://localhost:9931", help="server base URL (default %(default)s)")
     parser.add_argument("--api-key", help="API key, if the server was started with one")
     parser.add_argument("--env-file", type=Path, help="read the key from LLAMA_API_KEY=... in this file")
     parser.add_argument("--model", help="model id (default: the first loaded chat model of /v1/models, if listed)")
