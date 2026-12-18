@@ -150,8 +150,13 @@ def machines() -> list[Machine]:
                 # Embedding models on the Radeon VII: vllm-radeon-vii-embedding/README.md (vLLM v0.33.0, 2026-12-13),
                 # texts of 500 tokens (no generation: an en dash); Qwen3-Embedding-4B with its int8 weights in groups
                 # of 32 (2316-2330 t/s with the HIP attention of 2026-12-14; it retrieves as well as FP16);
-                # EmbeddingGemma 2 with the attention with GEMMs and the tuned rocBLAS solutions of 2026-12-14
+                # EmbeddingGemma 2 with the attention with GEMMs and the tuned rocBLAS solutions of 2026-12-14.
+                # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx3090-nemochonk/README.md, its experts on
+                # the RTX 3090, the whole Radeon VII and the CPU, 1M tokens of context (the kernels of 2026-12-18 with
+                # 104 experts per block on the RTX 3090 and MTP 2: chat 98.9-101.2 t/s, 6.4k-token prompt
+                # 1679-1695 t/s).
                 [
+                    (vllm, "Mistral 5 Nano", "100", "1687"),
                     (vllm, "Qwen4-35B-A3B", "297", "7014"),
                     (vllm, "Qwen3.8-Flash-Next", "74", "2262"),
                     (vllm, "Qwen3.8-27B", "128", "1713"),
