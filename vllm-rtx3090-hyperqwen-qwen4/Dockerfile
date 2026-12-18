@@ -10,7 +10,7 @@
 ARG HYPERQWEN_QWEN4=ghcr.io/syv-ai/hyperqwen-qwen4@sha256:7839cab6381c3e42ed8813dc9a44eff52b60213c8314c21346efcc80e4dcbe7d
 
 # py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.
-FROM docker.io/library/python:3.14-slim AS py-spy
+FROM docker.io/library/python:3.15-slim AS py-spy
 RUN pip install --no-cache-dir --root-user-action=ignore py-spy==0.4.4
 
 FROM ${HYPERQWEN_QWEN4}
