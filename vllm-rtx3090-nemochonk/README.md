@@ -362,8 +362,12 @@ docker build -f vllm-rtx3090-nemochonk/rvii_experts/Dockerfile -t ghcr.io/agentt
 The weights (63 GB) are downloaded once into the Hugging Face cache:
 `hf download mistralai/NemoChonk-Nano-95B-A7B-Preview --revision 9cd610c3f4de49ebdaed5ca745acee74757713d6`.
 
-Requests take `reasoning_effort` (`low`, the default, `high` or `max`); the model card recommends `temperature=1.0`,
-`top_p=1.0` and `min_p=0.005`. The model reasons briefly even then, so the retrieval test needs room for it:
+Requests take `reasoning_effort` (`low`, `high` or `max`). Without it, the prompt gets `high`: the default of
+`model_settings_builder` in the checkpoint's `tekken.json`, which mistral_common renders as
+`[MODEL_SETTINGS]{"reasoning_effort": "high"}` (checked with `/tokenize`). The benchmarks send `low` where they
+turn thinking off (`enable_thinking: false`, e.g. the edit and retrieval tests, `bench_http.mistral_payload`) and
+nothing, so `high`, otherwise. The model card recommends `temperature=1.0`,
+`top_p=1.0` and `min_p=0.005`. The model reasons briefly even with `low`, so the retrieval test needs room for it:
 `uv run -m agx_ai.benchmark.quality_http --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env --tests retrieval
 --depth 8000 --answer-tokens 400` (with the default 24 tokens, 1/44 answers, all of them cut off while reasoning).
 
