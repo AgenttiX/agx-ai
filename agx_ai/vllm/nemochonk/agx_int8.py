@@ -140,7 +140,7 @@ def convert(model: nn.Module) -> tuple[int, int]:
             continue
         weight = getattr(module, "weight", None)
         if (weight is None or weight.dtype != torch.bfloat16 or weight.dim() != 2 or weight.numel() < MIN_ELEMENTS
-                or weight.shape[1] % GROUP or "gate" in name.split(".")[-1] or "conv1d" in name
+                or weight.shape[1] % GROUP or name.split(".")[-1] == "gate" or "conv1d" in name
                 # Small layers (e.g. the Gated DeltaProduct's output projection, 3072 x 1536) are faster in BF16
                 or (weight.shape[0] <= 3072 and weight.shape[1] <= 1536)):
             continue

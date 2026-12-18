@@ -28,6 +28,16 @@ DIRECTORY: Path = Path(os.environ.get("NEMOCHONK_DIR", "/opt/nemochonk"))
 
 
 @functools.cache
+def huge_pages() -> bool:
+    """Whether the large host buffers (the experts, the K/V) ask for transparent huge pages (NEMOCHONK_THP=1).
+
+    Off by default: with the RAM fragmented (the checkpoint in the page cache, earlier starts), each 2 MiB fault waits
+    for the kernel's direct compaction, and the load took over 10 min instead of 84 s and once
+    failed to pin the experts.
+    """
+    return os.environ.get("NEMOCHONK_THP", "0") == "1"
+
+
 def library() -> ctypes.CDLL:
     """The compiled kernels."""
     lib = ctypes.CDLL(str(DIRECTORY / "libexperts.so"))
@@ -107,7 +117,8 @@ def host_kv(stub: torch.Tensor, row_bytes: int) -> torch.Tensor:
         blocks, block_size = stub.shape[0], stub.shape[1]
         size = blocks * block_size * row_bytes
         memory = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
-        memory.madvise(mmap.MADV_HUGEPAGE)
+        if huge_pages():
+            memory.madvise(mmap.MADV_HUGEPAGE)
         address = ctypes.addressof(ctypes.c_char.from_buffer(memory))
         check(library().nemo_pin(pointer(address), ctypes.c_size_t(size)))
         view = torch.as_tensor(_CudaArray(address, (blocks, block_size, row_bytes)), device=stub.device)

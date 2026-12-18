@@ -458,6 +458,10 @@ What has given the largest gains, roughly in order:
   `has_own_embed_tokens`/`has_own_lm_head` to false. Check the startup log for a shared embedding with new models.
 - **Qwen4-35B-A3B (RTX 3090):** MTP 2 chat 205 t/s, MTP 1 199, MTP 3 192 (edits 262 / 220 / 258); MTP 3 also needs
   more KV cache per request.
+- **Fewer drafts with experts outside the GPU** (Mistral 5 Nano, cold experts on the CPU and a second GPU, 2026-12-18):
+  every drafted token adds (token, expert) pairs to each MoE block that the CPU computes while the GPU waits. MTP 2
+  instead of the model card's 3: the CPU's share 270 -> 222 µs per block, acceptance 29 -> 41 %, chat +6-10 %, prompts at
+  32k +11 %; edits 3 % slower.
 - **Quantize the drafter** (Gemma 4, 2026-12-10, [`quantize/gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)):
   Google's QAT assistants are trained for Q4_0, so int4 drafts as well as BF16 (31B: acceptance 57 % with both) with 250
   instead of 900 MiB; with the lm_head's rows of 28928 frequent tokens
@@ -851,6 +855,20 @@ What has given the largest gains, roughly in order:
   GEMV-like kernel for 1-16 rows (16-row tiles, 32-64 columns, 128 inputs, 5 stages, no split-K) and a dequantized
   BF16 copy + cuBLAS for prompt chunks: 1.1-1.9x as fast as BF16 for weights of >= 3072 x 3072 (in CUDA graphs over
   40 distinct weights), 0.55x for 3072 x 1536 (kept BF16). 86 layers: chat +8 %, 1.9 GiB less VRAM, KL unchanged.
+- **No huge pages for large pinned host buffers next to a large checkpoint** (Mistral 5 Nano, 2026-12-18): a 38 GiB
+  arena of experts with `MADV_HUGEPAGE` (THP `defrag` = madvise) loaded in 84 s on fresh RAM, but after a few starts,
+  with the 63 GB checkpoint in the page cache, each 2 MiB fault waited for direct compaction: over 10 min (1600 s of
+  system time in 6 min), and once the driver failed to pin it (`Cannot map memory`). Without the advice: 14-22 s, and the
+  CPU kernels that read the arena were not slower.
+- **A decode kernel for the recurrence of linear attention with several updates per token** (Mistral 5 Nano's Gated
+  DeltaProduct, 3 Householder updates per token, RTX 3090): FLA's generic `fused_recurrent_gated_delta_rule` used 1 warp
+  per 32 rows of a 64 x 128 state (48 programs for 24 heads) and stored the state after every update; 4 rows per
+  program and stores only after a token's last update: bit-exact, 41.3 -> 19.5 µs per layer for 4 tokens.
+- **CPU expert threads across all CCDs of a Threadripper** (3970X, 16 threads, Mistral 5 Nano, 2026-12-18): 2 per CCX
+  instead of cores 1-16 (2 CCDs) made the experts' share 12 % shorter, but the decode speed stayed the same and prompts
+  were 3-4 % slower (the serving processes share the CCXs); 24 threads were no faster.
+- **Check what a name-based skip rule catches**: "gate" in a layer's name, meant for the MoE router, also kept the
+  largest projection (`wqkv_gate`, 18432 x 3072, 4.3 ms per decode step) in BF16. Print the converted layers.
 - **Embedding model in RAM** (rtx-a4000): `offload-backend: prefetch`, `offload-group-size: 1`,
   `offload-num-in-group: 1`, `offload-prefetch-step: 2` (step 1/2/3: 5895/7153/7560 t/s).
 - **Small VL embedding models and rerankers almost entirely in RAM** (rtx-a4000-qwen4, 2026-12-17): the same for the layers,

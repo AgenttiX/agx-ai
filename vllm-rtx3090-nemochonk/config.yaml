@@ -30,11 +30,15 @@ max-num-batched-tokens: 4096
 # 1420501 tokens (~1.6 KB of VRAM per token)
 kv-cache-memory-bytes: 2300000000
 gpu-memory-utilization: 0.75
-# The model's own MTP head drafts 3 tokens (the model card's setting)
-speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
+# The model's own MTP head drafts 2 tokens: every drafted token adds cold experts to each MoE block of a step (the CPU and
+# the Radeon VII: 222-225 instead of 270-273 us per block), and 2 are accepted more often (40-42 % instead of 29 %). Against
+# 3 (the model card's setting, 2026-12-18, alternating runs): chat 98.9-101.2 vs 91.5-93.0 t/s, generation at 6.4k
+# 94.8-97.4 vs 87.3-89.6 t/s, prompts at 32k 2201-2205 vs 1985 t/s; the edit test 112 vs 115 t/s. 1: 99.3 t/s chat,
+# 91.6 t/s at 32k, slower prompts at 6.4k.
+speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
 # No torch.compile (the experts and the indexer call compiled libraries), CUDA graphs for decode steps of 1 request: the
-# target's 4 tokens and the drafter's 1.
-compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 4]}
+# target's 3 tokens and the drafter's 1.
+compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 3]}
 # vLLM's JIT warm-up would compile the FP8 variants of kernels, which Triton cannot on Ampere; the kernels compile at
 # their first use instead (and are kept in the Triton cache volume).
 kernel-config: {"enable_jit_warmup": false}

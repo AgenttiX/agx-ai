@@ -14,6 +14,33 @@ index 4be952a..e0b139b 100644
          if self.head_dtype is None or self.head_dtype == hidden_states.dtype:
              return lm_head.quant_method.apply(
                  lm_head, hidden_states, bias=embedding_bias
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/gdp.py b/vllm/models/mistral/mistral_large5/nvidia/gdp.py
+index da61d1d..d7ea3f1 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/gdp.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/gdp.py
+@@ -58,6 +58,7 @@ from vllm.models.mistral.mistral_large5.nvidia.gdp_decode_prep import (
+ from vllm.models.mistral.mistral_large5.nvidia.gdp_log_decay import (
+     bounded_log_decay,
+ )
++from vllm.models.mistral.mistral_large5.nvidia import agx_gdp  # agx-ai
+ from vllm.models.mistral.mistral_large5.nvidia.sp_residual import call_row_parallel
+ from vllm.platforms import current_platform
+ from vllm.third_party.flash_linear_attention.ops import (
+@@ -487,6 +488,14 @@ def gated_delta_net_decode(
+     """
+     num_householder = k.shape[2]
+     q, k, v, g, beta = _expand_householder_updates(q, k, v, g, beta)
++    if agx_gdp.enabled() and ssm_state.dtype == torch.float32:  # agx-ai: the decode kernel of agx_gdp.py
++        output = agx_gdp.fused_recurrent(
++            q, k, v, g, beta, ssm_state, query_start_loc * num_householder,
++            state_indices.repeat_interleave(num_householder, dim=1),
++            None if num_accepted_tokens is None else num_accepted_tokens * num_householder,
++            num_householder,
++        )
++        return output[0].unflatten(0, (-1, num_householder))[:, -1]
+     # The recurrent kernel stores the state after every step, at the step's index:
+     # repeat each token's slot over its Householder steps so that the slot ends
+     # with the state after the token's last update.
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/indexer.py b/vllm/models/mistral/mistral_large5/nvidia/indexer.py
 index 716b516..9a678e0 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/indexer.py

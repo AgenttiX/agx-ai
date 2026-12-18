@@ -115,7 +115,7 @@ def main() -> None:
         ref = (h @ w2.T) * np.array([[0.5], [1.0], [2.0]])
         worst = max(worst, float(np.abs(y - ref).max() / np.abs(ref).max()))
     print(f"max |y - ref| / max |ref| = {worst:.1e}")
-    for tokens, per_token in ((1, 10), (4, 10), (4, 3), (16, 3)):
+    for tokens, per_token in ((1, 1), (1, 10), (4, 10), (4, 3), (16, 3)):
         times = []
         for _ in range(args.repeat):
             jobs: dict[int, list] = {}

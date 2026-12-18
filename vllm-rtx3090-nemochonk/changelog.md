@@ -2,6 +2,15 @@
 
 ## 2026-12-18
 
+- MTP with 2 drafted tokens instead of 3: chat 91.5-93.0 -> 98.9-101.2 t/s, prompts at 32k 1985 -> 2201-2205 t/s (fewer
+  cold experts per step, 40-42 % instead of 29 % accepted); the edit test 3 % slower. Not adopted: the CPU's threads
+  spread over the four CCDs (no faster, prompts 3-4 % slower), one copy per request on the Radeon VII (4-token requests
+  ~20 µs slower).
+- Kernels, part 2: the Gated DeltaProduct's `wqkv_gate` in int8 too (the router rule had skipped it; 3.46 GiB less VRAM
+  in all), the decode steps' recurrence in a kernel of its own (bit-exact, 2.1x as fast), no huge pages for the host
+  buffers (starts of over 10 min with fragmented RAM, now 14-22 s for the experts), 104 experts per block on the RTX 3090:
+  chat 80.2 -> 93.3 t/s, generation at 32k 85.6 -> 94.5 t/s (same session); a 1045046-token prompt in 31 min (563 t/s)
+  with a peak of 22957 MiB of VRAM (23283 MiB before with 88 experts per block).
 - Kernels: the dense layers in int8 (Triton for decode steps, 1.9 GiB less VRAM), MTP drafts from the 32768 most
   frequent tokens, 88 instead of 64 experts per block on the RTX 3090, the Radeon VII's kernels with FP16 dot products
   (20-25 % faster), the CPU's experts in 2-16 parts: chat 64.7 -> 81.0 t/s, generation at 32k 65.4 -> 86.8 t/s (same day,

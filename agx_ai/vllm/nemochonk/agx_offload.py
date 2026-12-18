@@ -24,6 +24,7 @@ from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_
 from vllm.model_executor.layers.fused_moe.moe_fused_mul_sum import moe_fused_mul_sum
 from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: ignore[missing-import]
     check,
+    huge_pages,
     library,
     pointer,
     stream,
@@ -147,7 +148,8 @@ class Offload:
         cold = [(b, e) for b in sorted(tensors) for e in sorted(rankings[b][self.hot:])]
         self.arena: mmap.mmap = mmap.mmap(-1, max(1, len(cold)) * self.bytes,
                                           flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
-        self.arena.madvise(mmap.MADV_HUGEPAGE)
+        if huge_pages():
+            self.arena.madvise(mmap.MADV_HUGEPAGE)
         base = ctypes.addressof(ctypes.c_char.from_buffer(self.arena))
         self.address: np.ndarray = np.zeros((BLOCKS, EXPERTS), dtype=np.uint64)
         for i, (b, e) in enumerate(cold):

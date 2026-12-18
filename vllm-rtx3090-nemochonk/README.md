@@ -9,10 +9,11 @@ the RAM. The same port (9931) and API key as the other configurations of the RTX
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 88 per block on the RTX 3090, 172 on the Radeon VII (the whole card), the rest in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the dense layers in int8, the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM; MTP with 3 drafted tokens from the 32768 most frequent tokens; text only | 1048576 | RTX 3090: 21668 MiB idle (with the desktop, ~0.6 GiB); 22518 MiB during a 200k prompt, 23283 MiB during a 1045031-token prompt; Radeon VII: 15.5 GiB | ~50 GiB (40 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 1.5 GiB of token embedding) | chat 81.0 t/s; 81.1 / 86.8 / 73.0 t/s at 6.4k / 32k / 200k ([kernels](#kernels-2026-12-18)) | 1671 / 1983 / 1606 t/s at 6.4k / 32k / 200k; ~1000 t/s at 200-400k; 1M tokens in 31 min (567 t/s on average) | one request at a time; retrieval 88/88 at 9k and 33k tokens, needles right up to 1037380 tokens; the first request after a start compiles kernels for ~1 min; stops [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md) (the Radeon VII is needed whole, [below](#the-radeon-vii-2026-12-18)); no llama.cpp support for the model |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 104 per block on the RTX 3090, 172 on the Radeon VII (the whole card), the rest in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the dense layers in int8, the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM; MTP with 2 drafted tokens from the 32768 most frequent tokens; text only | 1048576 | RTX 3090: 21510 MiB idle (with the desktop, ~0.6 GiB), 22957 MiB during a 1045046-token prompt; Radeon VII: 15.5 GiB | ~48 GiB (37 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 1.5 GiB of token embedding) | chat 98.9-101.2 t/s; 94.8-97.4 / 95.5-101.9 t/s at 6.4k / 32k ([2 drafts](#mtp-drafts-cpu-threads-and-the-radeon-viis-copies-2026-12-18)); 73.0 t/s at 200k before the kernels of part 2 | 1679-1695 / 2201-2205 t/s at 6.4k / 32k; 1606 t/s at 200k and ~1000 t/s at 200-400k before part 2; 1M tokens in 31 min (563 t/s on average) | one request at a time; retrieval 88/88 at 9k and 33k tokens, needles right up to 1037380 tokens; the first request after a start compiles kernels for ~1 min; stops [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md) (the Radeon VII is needed whole, [below](#the-radeon-vii-2026-12-18)); no llama.cpp support for the model |
 
-`bench_http.py --tests chat depth prompt --depth 6400 32000 100000 --repeat 1 --long-requests 1 --chat-n-predict 256
---prompt-tokens 32000`, 2026-12-18 (one run each: generation varies by ±10 % with the draft acceptance).
+`bench_http.py --tests chat depth --depth 6400 32000 --repeat 2 --long-requests 1 --chat-n-predict 256`, 2026-12-18
+(generation varies by ±10 % with the draft acceptance); the 1M-token prompt with `long.py`-style file contents and the
+peak VRAM sampled every 2 s.
 
 ## Hardware
 
@@ -56,12 +57,16 @@ the RTX 3090's work between two MoE blocks 0.73-0.76 ms (29 blocks: ~22 ms), the
   - Ampere: sparse MQA on capability 8 (the Triton kernels), the MXFP4 config's minimum capability 80, int8 instead of
     FP8 in the KV cache writer and reader and in the indexer's key cache (Triton has no E4M3 on Ampere), the indexer of
     `agx_indexer.py` instead of DeepGEMM's, no DeepGEMM schedule on Ampere;
-  - the token embedding registered for `agx_ampere.py`, which moves it to pinned RAM (1.5 GiB less VRAM).
+  - the token embedding registered for `agx_ampere.py`, which moves it to pinned RAM (1.5 GiB less VRAM);
+  - the models registered for `agx_int8.py` (`logits_processor.py`: the int8 lm_head's FP32 logits), the MTP head's
+    logits through `agx_draft.py`, the decode steps' recurrence through `agx_gdp.py`.
 - [`../agx_ai/vllm/nemochonk`](../agx_ai/vllm/nemochonk) (copied next to the fork's model):
   - `agx_experts.py`: the experts' module, the loading from the checkpoint's shards (memory-mapped), and a reference in
     PyTorch (`NEMOCHONK_REFERENCE=1`: slow, exact);
   - `agx_offload.py`: the fast path ([below](#the-experts));
-  - `agx_indexer.py`, `agx_ampere.py`: the indexer and the int8 stand-in for FP8.
+  - `agx_indexer.py`, `agx_ampere.py`: the indexer and the int8 stand-in for FP8;
+  - `agx_int8.py`, `agx_draft.py`, `agx_gdp.py`: the int8 dense layers, the draft vocabulary and the recurrence of
+    decode steps ([below](#kernels-2026-12-18)).
 - [`experts/`](experts) (compiled into `/opt/nemochonk/libexperts.so` at the build): the CPU kernel
   ([`expert_kernel.h`](experts/expert_kernel.h)), the CPU server ([`server.cpp`](experts/server.cpp)), the CUDA bridge
   ([`bridge.cu`](experts/bridge.cu)), the indexer's kernels ([`indexer.cu`](experts/indexer.cu)), the expert ranking
@@ -69,9 +74,10 @@ the RTX 3090's work between two MoE blocks 0.73-0.76 ms (29 blocks: ~22 ms), the
 
 ## The experts
 
-- **RTX 3090**: the `NEMOCHONK_HOT` (64) most used experts of each block, converted to Humming's MXFP4 layout (Humming's
+- **RTX 3090**: the `NEMOCHONK_HOT` (104) most used experts of each block, converted to Humming's MXFP4 layout (Humming's
   indexed MoE GEMMs, which run on Ampere: 95 TFLOPS in large batches, exact up to BF16 rounding).
-- **Radeon VII** ([`rvii_experts/`](rvii_experts/README.md)): the next ~172 per block in its VRAM, FP32 kernels.
+- **Radeon VII** ([`rvii_experts/`](rvii_experts/README.md)): the next ~172 per block in its VRAM, FP16 dot products
+  with FP32 sums.
 - **RAM**: all other experts in pinned RAM in the CPU kernel's layout (w2 transposed, so that the rows of the neurons that
   the squared ReLU zeroes, 83 % of them, are not read).
 - **Decode steps** (up to 16 tokens): a CUDA kernel writes the cold experts' requests to pinned memory; the CPU server's
@@ -201,6 +207,83 @@ token changed for 0.9-3.0 % of the tokens (the same as before the changes); agai
 Prompt log-probabilities of ~2000 tokens over the whole vocabulary (~2 GiB of FP32 logits) no longer fit next to 88
 experts per block (the engine dies with an out-of-memory error): the quality was measured with 64.
 
+## Kernels, part 2 (2026-12-18)
+
+Profile of a decode step after the changes above (81 steps of ~2.5 tokens, ~24.5 ms of GPU time each, 88 experts per
+block):
+
+| Part | ms per step | Note |
+|---|---|---|
+| A BF16 GEMM of 18432 x 3072, 32 per step | 4.3 | the Gated DeltaProduct's `wqkv_gate`: the int8 conversion skipped every layer with "gate" in its name (meant for the router) |
+| Waiting for the CPU and the Radeon VII | 4.0 | 29 blocks |
+| Other int8 layers | ~2.2 | ~550-700 GB/s |
+| Humming MoE GEMMs | 2.2 | |
+| Gated DeltaProduct recurrence | 1.1 | FLA's generic kernel |
+| BF16 output and decay/beta projections | 1.2 | |
+| lm_head (int8) | 0.96 | 838 GB/s: at the bandwidth |
+| Indexer scores and sparse attention | 0.8 | |
+
+The changes:
+
+- **`wqkv_gate` in int8**: the router (`gate`, FP32) is matched by its exact name now; 113 instead of 81 layers, 3.46
+  instead of 1.83 GiB less VRAM.
+- **The recurrence of decode steps** ([`agx_gdp.py`](../agx_ai/vllm/nemochonk/agx_gdp.py), `NEMOCHONK_GDP`): FLA's
+  kernel ran 1 warp per 32 rows of a head's 64 x 128 state (48 programs) and stored the whole state after each of the 12
+  updates of 4 tokens (3 Householder steps each, the same slot 3 times). With 4 rows per program (384 programs), the
+  state stored and the output computed only after a token's last update (q is zero in the others, and their outputs
+  are not used): bit-exact, 19.5 instead of 41.3 µs per layer (32 layers in a CUDA graph). 2 rows: the same; 2-4 warps:
+  slower and not bit-exact.
+- **No transparent huge pages for the experts' and the K/V's host memory** (`NEMOCHONK_THP=0`): with the RAM fragmented
+  (the checkpoint in the page cache, several starts), each 2 MiB fault of the 38 GiB arena waited for the kernel's direct
+  compaction (over 1600 s of system time in 6 min): starts took over 10 min, and one failed to pin the experts
+  (`Cannot map memory ... size of 0x991980 pages` in the kernel log). Without: the experts load in 14-22 s, with the
+  same speed (huge pages: chat 92.4, generation 87.7 / 88.9 t/s; without: 88.6, 85.7 / 97.9 t/s; the CPU 304 µs per
+  block without).
+- **104 experts per block on the RTX 3090** in the freed VRAM: 21510 MiB idle after a start, a peak of 22957 MiB during a
+  1045046-token prompt (31 min, 563 t/s; 23283 MiB before with 88 per block), at least 60 GB of RAM available
+  throughout; 88 per block were 3-10 % slower.
+
+| Variant (same session) | Chat | Generation at 6.4k / 32k | Prompt at 6.4k / 32k | CPU + Radeon VII per block |
+|---|---|---|---|---|
+| Before (commit 405d5fd, 88 per block) | 80.2 t/s | 75.5 / 85.6 t/s | 1645 / 1936 t/s | 312 µs |
+| `wqkv_gate` in int8 + the recurrence kernel, 88 per block | 88.6-90.2 t/s | 81.0-85.7 / 86.2-97.9 t/s | 1605 / 1934-1941 t/s | 304-324 µs |
+| **The same, 104 per block** (default) | **93.3 t/s** | **84.0 / 94.5 t/s** | 1671 / 1973 t/s | 273 µs |
+
+Quality against the exact reference: mean KLD 0.0006-0.0017 (0.0005-0.0011 before; English rose the most, 0.0011 ->
+0.0017), the top token changed for 1.1-3.0 % of the tokens, as before.
+
+## MTP drafts, CPU threads and the Radeon VII's copies (2026-12-18)
+
+Same session, the default above with 104 experts per block, `bench_http.py --tests chat depth --depth 6400 32000
+--repeat 2 --long-requests 1 --chat-n-predict 256`, the variants alternating:
+
+| Variant | Chat | Generation at 6.4k / 32k | Prompt at 6.4k / 32k | Draft acceptance | CPU + Radeon VII per block |
+|---|---|---|---|---|---|
+| MTP 3 (before) | 93.0 / 91.5 t/s | 87.3 / 89.6, 98.0 / 83.6 t/s | 1672 / 1657, 1986 / 1985 t/s | 29 % | 270-273 µs |
+| **MTP 2** (default) | **98.9 / 101.2 t/s** | **94.8 / 97.4, 101.9 / 95.5 t/s** | 1679 / 1695, 2201 / 2205 t/s | 40-42 % | 222-225 µs |
+| MTP 1 | 99.3 t/s | 94.5 / 91.6 t/s | 1403 / 2170 t/s | 56 % | 194 µs |
+
+Every drafted token adds (token, expert) pairs to each MoE block of a step, which the CPU and the Radeon VII compute
+while the RTX 3090 waits (19.3 pairs per block with 3 drafts, 14.5 with 2), and the third draft is accepted rarely. The
+edit test (a file copied with a change, `--tests edit`, two runs each) favors 3 slightly: 115.4 / 115.3 against
+112.2 / 111.8 t/s. The output is the same (the target verifies every token); the CUDA graph of 3 tokens is smaller
+(21359 instead of 21363 MiB after a start), and prompts do not depend on it.
+
+Not adopted:
+
+- **The CPU's 16 threads spread over the four CCDs** (2 per CCX, `NEMOCHONK_CPUS=1-2,4-5,...,28-29` instead of `1-16`,
+  which uses 2 CCDs): the CPU's share 12 % shorter (243-290 instead of 286-323 µs per block), but in three alternating
+  runs each chat 95.3 vs 92.5 t/s, generation 87.7 / 98.3 vs 90.0 / 99.7 t/s and prompts 3-4 % slower (1590 / 1889 vs
+  1640 / 1965 t/s). 24 threads (spread or `1-24`): no faster (93.4-94.5 t/s chat, prompts 5-8 % slower).
+- **One copy per request on the Radeon VII** (the jobs and x in one copy instead of two, y written by the kernel into the
+  mapped segment instead of copied back): `rvii_bench.py` 1 token x 1 expert 49-50 instead of 57 µs, 16 tokens 885 instead
+  of 947 µs, but 4 tokens, as in the decode steps, ~20 µs slower (378-385 vs 356 µs for 4 x 10, 161-165 vs 140 µs for
+  4 x 3); the same with y copied back. A request has ~57 µs of fixed cost.
+
+A profile of the default with MTP 3 (78 steps, under the profiler): the wait for the CPU and the Radeon VII ~4.9 ms per
+step (170 µs per block), the int8 layers ~4.5 ms (`wqkv_gate` at ~780 GB/s), Humming 2.1 ms, BF16 GEMMs ~1.2 ms, the
+lm_head ~1.0 ms, the FP32 router 0.4 ms (14.6 µs per block, ~430 GB/s).
+
 ## Indexer on Ampere
 
 DeepGEMM's FP8 MQA-logits kernels need Hopper. [`agx_indexer.py`](../agx_ai/vllm/nemochonk/agx_indexer.py) scores
@@ -226,4 +309,7 @@ Requests take `reasoning_effort` (`low`, the default, `high` or `max`); the mode
 Environment of the vLLM container: `NEMOCHONK_HOT` (experts per block on the RTX 3090), `NEMOCHONK_CPUS` (the CPU
 threads), `NEMOCHONK_STATS=n` (the CPU server's times every n requests), `NEMOCHONK_USAGE=file` (expert counts),
 `NEMOCHONK_EMBED_RAM=0` (the embedding on the GPU), `NEMOCHONK_KV_RAM` (the K/V in RAM, 1 in the compose file), `NEMOCHONK_CPU_PREFILL=0` (prompts stream all cold experts),
-`NEMOCHONK_REFERENCE=1` (the PyTorch reference).
+`NEMOCHONK_REFERENCE=1` (the PyTorch reference), `NEMOCHONK_INT8=0` (the dense layers in BF16),
+`NEMOCHONK_DRAFT_VOCAB=file:n` (empty: the whole vocabulary for drafts), `NEMOCHONK_GDP=0` (FLA's recurrence in decode
+steps), `NEMOCHONK_THP=1` (huge pages for the host buffers), `NEMOCHONK_CPU_US` / `NEMOCHONK_RVII_US` (the costs per
+expert for the split between the CPU and the Radeon VII).
