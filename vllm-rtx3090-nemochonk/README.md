@@ -78,7 +78,9 @@ the RTX 3090's work between two MoE blocks 0.73-0.76 ms (29 blocks: ~22 ms), the
 - [`experts/`](experts) (compiled into `/opt/nemochonk/libexperts.so` at the build): the CPU kernel
   ([`expert_kernel.h`](experts/expert_kernel.h)), the CPU server ([`server.cpp`](experts/server.cpp)), the CUDA bridge
   ([`bridge.cu`](experts/bridge.cu)), the indexer's kernels ([`indexer.cu`](experts/indexer.cu)), the expert ranking
-  ([`rankings.json`](experts/rankings.json), from [`usage/`](usage)).
+  ([`rankings.json`](experts/rankings.json), from [`usage/`](usage)), and a benchmark of the CPU server through the
+  decode steps' doorbell ([`bench_server.cpp`](experts/bench_server.cpp), not in the image: its header has the build
+  command; one server per GPU with `;` as in `NEMOCHONK_CPUS`).
 
 ## The experts
 

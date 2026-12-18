@@ -31,8 +31,11 @@ guesswork. The worked example is `vllm-rtx3090-qwen4` ([README](../../../vllm-rt
    `/prof`. Mount everything the production compose file mounts (e.g. the Hugging Face cache at its host path when a
    checkpoint view links to it by absolute path).
 2. Warm up with a request or two, then `POST /start_profile`, one request of ~100-300 tokens (`temperature: 0`),
-   `POST /stop_profile`. The trace (`*.pt.trace.json.gz`) contains the kernels inside the CUDA graphs with their
-   grids and streams.
+   `POST /stop_profile`: `uv run -m agx_ai.benchmark.vllm.capture_profile --url URL --env-file llama-cpp/llama-cpp.env`.
+   The trace (`*.pt.trace.json.gz`, one per GPU with tensor parallelism) contains the kernels inside the CUDA graphs
+   with their grids and streams. Add `"torch_profiler_with_stack": false, "ignore_frontend": true, "max_iterations": 80`
+   to the profiler config, and mount `/prof` on a disk with space (not `/tmp`): with the defaults the traces grew to
+   gigabytes and filled the root volume of the big machine.
 3. Sum the kernel time (`cat` `kernel`, `gpu_memcpy`, `gpu_memset`) by name and grid, divided by the number of
    decode steps. Count the steps by a kernel that runs once per layer and step (e.g. the recurrent-state kernel of
    one layer type: count / number of such layers). The profiler's own step annotations are CPU-side and misattribute
