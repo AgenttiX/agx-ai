@@ -2,6 +2,10 @@
 
 ## 2026-12-18
 
+- Kernels: the dense layers in int8 (Triton for decode steps, 1.9 GiB less VRAM), MTP drafts from the 32768 most
+  frequent tokens, 88 instead of 64 experts per block on the RTX 3090, the Radeon VII's kernels with FP16 dot products
+  (20-25 % faster), the CPU's experts in 2-16 parts: chat 64.7 -> 81.0 t/s, generation at 32k 65.4 -> 86.8 t/s (same day,
+  [README](README.md#kernels-2026-12-18)); quality unchanged against the exact reference.
 - The context: 1048576 tokens with the sparse attention's K/V in pinned RAM (as fast as 262144 in VRAM; 1M in VRAM: chat
   -12 %), 64 experts per block on the RTX 3090 for the desktop's headroom; retrieval 88/88 at 9k and 33k, needles right
   up to 1037380 tokens.

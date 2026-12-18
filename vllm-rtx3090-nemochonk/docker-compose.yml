@@ -10,9 +10,9 @@
 # is the one of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env).
 
 # The experts per block on the RTX 3090; the Radeon VII takes the next ones of the same ranking.
-# 64: the peak VRAM of a 1M-token prompt is ~22.4 GiB with a small desktop (0.6 GiB), so that a desktop of ~2 GiB still
-# fits; 80 per block were 1-5 % faster (README.md).
-x-hot: &hot "64"
+# 88: with the dense layers in int8 (2.3 GiB less VRAM), 21.7 GiB of VRAM idle with a small desktop (0.6 GiB),
+# 23.3 GiB peak during a 1M-token prompt (README.md); 64 were 3-4 % slower.
+x-hot: &hot "88"
 
 services:
   vllm:
@@ -46,7 +46,7 @@ services:
     ipc: host
     ulimits:
       memlock: -1
-    # The cold experts in pinned RAM (~40 GiB with 64 per block on the RTX 3090), the K/V (4.75 GiB at 1M tokens), the token
+    # The cold experts in pinned RAM (~38 GiB with 88 per block on the RTX 3090), the K/V (4.75 GiB at 1M tokens), the token
     # embedding (1.5 GiB) and the serving processes, ~60 GiB after the start; the checkpoint's shards are memory-mapped (page
     # cache), and the loading took more than 72 GiB once (stuck in reclaim).
     mem_limit: 80g

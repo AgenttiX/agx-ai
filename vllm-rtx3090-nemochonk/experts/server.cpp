@@ -34,7 +34,7 @@ struct Job {
   const uint8_t* expert;
   const int* tokens;
   const float* weights;
-  int n, part;  // the half of the neurons: one expert is two jobs, for an even load on the threads
+  int n, r0, r1;  // the expert's neurons r0..r1: an expert is split into parts, for an even load on the threads
 };
 
 // Work from the host instead of the GPU (a prompt chunk): the pairs of expert j are offsets[j]..offsets[j + 1].
@@ -134,7 +134,7 @@ class Server {
   Rvii rvii_;
   std::vector<nemo_rvii::Job> rvii_jobs_;
   // The costs that split a decode step between the CPU and the Radeon VII (NEMOCHONK_CPU_US, NEMOCHONK_RVII_US ...)
-  double cpu_us_ = env_double("NEMOCHONK_CPU_US", 50), rvii_us_ = env_double("NEMOCHONK_RVII_US", 16),
+  double cpu_us_ = env_double("NEMOCHONK_CPU_US", 50), rvii_us_ = env_double("NEMOCHONK_RVII_US", 10),
          rvii_fixed_us_ = env_double("NEMOCHONK_RVII_FIXED_US", 45);
   static double env_double(const char* name, double fallback) {
     const char* v = std::getenv(name);
@@ -227,9 +227,8 @@ class Server {
       }
     jobs_.clear();
     for (int e : mine)
-      for (int part = 0; part < 2; ++part)
-        jobs_.push_back(
-            Job{experts_[block * EXPERTS + e], pair_tokens_ + first[e], pair_weights_ + first[e], count[e], part});
+      add_jobs(experts_[block * EXPERTS + e], pair_tokens_ + first[e], pair_weights_ + first[e], count[e],
+               parts(mine.size()));
     if (!rvii_jobs_.empty()) rvii_.send(rvii_jobs_, x_, tokens);
     compute(x_, tokens, out.y);
     if (!rvii_jobs_.empty() && !rvii_.receive(out.y, tokens)) {
@@ -238,16 +237,15 @@ class Server {
       extra.resize(static_cast<size_t>(tokens) * LATENT);
       jobs_.clear();
       for (int e : its)
-        for (int part = 0; part < 2; ++part)
-          jobs_.push_back(
-            Job{experts_[block * EXPERTS + e], pair_tokens_ + first[e], pair_weights_ + first[e], count[e], part});
+        add_jobs(experts_[block * EXPERTS + e], pair_tokens_ + first[e], pair_weights_ + first[e], count[e],
+                 parts(its.size()));
       compute(x_, tokens, extra.data());
       for (size_t i = 0; i < extra.size(); ++i) out.y[i] += extra[i];
     }
     rvii_experts_ += its.size();
     __atomic_store_n(&out.number, number, __ATOMIC_RELEASE);
     ++stats[0];
-    stats[1] += jobs_.size() / 2 + its.size();
+    stats[1] += mine.size() + its.size();
     stats[2] += pairs;
     const auto end = std::chrono::steady_clock::now();
     stats[3] += std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
@@ -265,12 +263,24 @@ class Server {
     }
   }
 
+  // Parts per expert: the few experts of a decode step are split further, so that all threads have work (one thread
+  // reads ~4-5 GB/s, 16 threads ~70 GB/s together). 2 to 16 parts of whole blocks of 32 neurons.
+  int parts(size_t experts) const {
+    int p = 2;
+    while (p < 16 && experts * p < static_cast<size_t>(2 * n_)) p *= 2;
+    return p;
+  }
+
+  void add_jobs(const uint8_t* expert, const int* tokens, const float* weights, int n, int parts) {
+    for (int i = 0; i < parts; ++i) jobs_.push_back(Job{expert, tokens, weights, n, I * i / parts, I * (i + 1) / parts});
+  }
+
   void serve_host() {
     jobs_.clear();
     for (int j = 0; j < work_.n_experts; ++j) {
       const int from = work_.offsets[j];
-      for (int part = 0; part < 2; ++part)
-        jobs_.push_back(Job{work_.experts[j], work_.pairs + from, work_.weights + from, work_.offsets[j + 1] - from, part});
+      add_jobs(work_.experts[j], work_.pairs + from, work_.weights + from, work_.offsets[j + 1] - from,
+               parts(work_.n_experts));
     }
     compute(work_.x, work_.tokens, work_.y);
     work_done_.store(true, std::memory_order_release);
@@ -319,7 +329,7 @@ class Server {
       }
       const Job& j = jobs_[i];
       expert_forward(Expert{j.expert}, j.tokens, j.weights, j.n, qx_.data(), xs_.data(), outputs_[id].data(),
-                     *scratch_[id], j.part * (I / 2), (j.part + 1) * (I / 2));
+                     *scratch_[id], j.r0, j.r1);
     }
   }
 

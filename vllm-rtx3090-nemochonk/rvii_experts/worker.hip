@@ -6,7 +6,10 @@
 //
 // An expert is kept in the checkpoint's layout: w1 [4096][384] MXFP4 (the even input in the low nibble), s1 [4096][24],
 // w2 [768][2048], s2 [768][128] E8M0 scales. The kernels compute in FP32 from the dequantized weights (exact, unlike the
-// CPU's 8-bit activations): k_w1 = h = relu(16 tanh(w1 x / 16))^2 for each job, k_w2 = y += weight * w2 h.
+// CPU's 8-bit activations): k_w1 = h = relu(16 tanh(w1 x / 16))^2 for each job, k_w2 = y += weight * w2 h. The
+// products are FP16 dot products (v_dot2_f32_f16: the weights are exact in FP16, the activations rounded to it) summed in
+// FP32, with the weights' FP16 pairs from a table of the 256 bytes in LDS (2026-12-18: 2-3 times as fast as FP32 FMAs
+// of single E2M1 values).
 #include <hip/hip_runtime.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -44,16 +47,46 @@ constexpr size_t W1 = static_cast<size_t>(I) * H / 2, S1 = static_cast<size_t>(I
 constexpr size_t EXPERT_BYTES = 2 * (W1 + S1);
 constexpr size_t RESERVE = 400ull << 20;  // VRAM for the HIP runtime and the buffers
 
-// The E2M1 values: in LDS, as the lanes index them differently (a constant-memory table serializes those loads)
-__device__ __forceinline__ void load_table(float* lut) {
-  if (threadIdx.x < 16) {
-    const int c = threadIdx.x & 7;
-    const float m = c == 4 ? 2.f : c == 5 ? 3.f : c == 6 ? 4.f : c == 7 ? 6.f : 0.5f * c;
-    lut[threadIdx.x] = threadIdx.x & 8 ? -m : m;
+__device__ __forceinline__ float scale_of(uint8_t e) { return __uint_as_float(static_cast<uint32_t>(e) << 23); }
+
+// The E2M1 values of a byte's two nibbles as an FP16 pair (exact: multiples of 0.5 up to 6), in LDS, for v_dot2_f32_f16
+__device__ __forceinline__ void load_pairs(uint32_t* pairs) {
+  const float v[16] = {0, .5f, 1, 1.5f, 2, 3, 4, 6, -0.f, -.5f, -1, -1.5f, -2, -3, -4, -6};
+  for (int i = threadIdx.x; i < 256; i += blockDim.x) {
+    const _Float16 lo = static_cast<_Float16>(v[i & 15]), hi = static_cast<_Float16>(v[i >> 4]);
+    uint16_t a, b;
+    __builtin_memcpy(&a, &lo, 2);
+    __builtin_memcpy(&b, &hi, 2);
+    pairs[i] = a | static_cast<uint32_t>(b) << 16;
   }
 }
 
-__device__ __forceinline__ float scale_of(uint8_t e) { return __uint_as_float(static_cast<uint32_t>(e) << 23); }
+typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
+
+__device__ __forceinline__ float dot2(uint32_t w, uint32_t x, float acc) {
+  half2_t a, b;
+  __builtin_memcpy(&a, &w, 4);
+  __builtin_memcpy(&b, &x, 4);
+  return __builtin_amdgcn_fdot2(a, b, acc, false);
+}
+
+// The 8 weights of a word as 4 FP16 pairs
+__device__ __forceinline__ uint4 decode(const uint32_t* pairs, uint32_t v) {
+  return make_uint4(pairs[v & 255], pairs[(v >> 8) & 255], pairs[(v >> 16) & 255], pairs[v >> 24]);
+}
+
+// 8 weights (4 FP16 pairs) times 8 FP16 activations (4 pairs)
+__device__ __forceinline__ float dot8(uint4 w, uint4 x) {
+  return dot2(w.w, x.w, dot2(w.z, x.z, dot2(w.y, x.y, dot2(w.x, x.x, 0.f))));
+}
+
+__device__ __forceinline__ uint32_t pack_half2(float a, float b) {
+  const _Float16 x = static_cast<_Float16>(a), y = static_cast<_Float16>(b);
+  uint16_t u, w;
+  __builtin_memcpy(&u, &x, 2);
+  __builtin_memcpy(&w, &y, 2);
+  return u | static_cast<uint32_t>(w) << 16;
+}
 
 // The sum over the 32 lanes of a half-wave
 __device__ __forceinline__ float sum32(float v) {
@@ -62,13 +95,13 @@ __device__ __forceinline__ float sum32(float v) {
 }
 
 // One workgroup: 32 rows of w1 of one job (4 per half-wave of 32 lanes). h[job][t][row]. All loads of a thread are
-// issued before the arithmetic, so that the HBM's latency is hidden.
+// issued before the arithmetic, so that the HBM's latency is hidden. x in FP16 in LDS, FP32 sums per block of 32.
 constexpr int W1_ROWS = 32, W2_ROWS = 64, CHUNK = 512;
 __global__ void __launch_bounds__(256) k_w1(const uint8_t* __restrict__ arena, const Job* __restrict__ jobs,
                                            const float* __restrict__ x, float* __restrict__ h) {
-  __shared__ float xs[JOB_TOKENS][H];
-  __shared__ float E2M1[16];
-  load_table(E2M1);
+  __shared__ uint32_t xs[JOB_TOKENS][H / 2];  // FP16 pairs
+  __shared__ uint32_t pairs[256];
+  load_pairs(pairs);
   const Job& job = jobs[blockIdx.y];
   const int n = job.n, t = threadIdx.x, lane = t % 32, half = t / 32;
   const uint8_t* e = arena + static_cast<size_t>(job.slot) * EXPERT_BYTES;
@@ -84,22 +117,19 @@ __global__ void __launch_bounds__(256) k_w1(const uint8_t* __restrict__ arena, c
       sc[r][k] = s[(lane + 32 * k) / 4];
     }
   }
-  for (int i = t; i < n * H; i += 256) xs[i / H][i % H] = x[job.token[i / H] * H + i % H];
+  for (int i = t; i < n * H / 2; i += 256) {
+    const float* xi = x + job.token[i / (H / 2)] * H + 2 * (i % (H / 2));
+    xs[i / (H / 2)][i % (H / 2)] = pack_half2(xi[0], xi[1]);
+  }
   __syncthreads();
   for (int r = 0; r < R; ++r) {
     float acc[JOB_TOKENS] = {};
     for (int k = 0; k < 3; ++k) {
-      const int i = lane + 32 * k;
-      float wq[8];
-      for (int q = 0; q < 8; ++q) wq[q] = E2M1[(v[r][k] >> (4 * q)) & 15];
+      const int i = lane + 32 * k;  // word i: inputs 8i..8i+7
       const float f = scale_of(sc[r][k]);
+      const uint4 w = decode(pairs, v[r][k]);
       for (int j = 0; j < JOB_TOKENS; ++j)
-        if (j < n) {
-          const float4 a = *reinterpret_cast<const float4*>(&xs[j][8 * i]);
-          const float4 b = *reinterpret_cast<const float4*>(&xs[j][8 * i + 4]);
-          acc[j] += f * (wq[0] * a.x + wq[1] * a.y + wq[2] * a.z + wq[3] * a.w + wq[4] * b.x + wq[5] * b.y +
-                         wq[6] * b.z + wq[7] * b.w);
-        }
+        if (j < n) acc[j] += f * dot8(w, *reinterpret_cast<const uint4*>(&xs[j][4 * i]));
     }
     for (int j = 0; j < n; ++j) {
       const float d = sum32(acc[j]);
@@ -111,14 +141,14 @@ __global__ void __launch_bounds__(256) k_w1(const uint8_t* __restrict__ arena, c
   }
 }
 
-// One workgroup: 64 rows (outputs) of w2 and 512 neurons of one job (grid: row blocks x chunks x jobs), with h in LDS.
-// part[job][chunk][t][row] = (w2 h)[row] of the chunk's neurons. (gfx906 has no float atomics in global memory.)
+// One workgroup: 64 rows (outputs) of w2 and 512 neurons of one job (grid: row blocks x chunks x jobs), with h in LDS as
+// FP16. part[job][chunk][t][row] = (w2 h)[row] of the chunk's neurons. (gfx906 has no float atomics in global memory.)
 __global__ void __launch_bounds__(256) k_w2(const uint8_t* __restrict__ arena, const Job* __restrict__ jobs,
                                            const float* __restrict__ h, float* __restrict__ part) {
-  __shared__ float hs[JOB_TOKENS][CHUNK];
+  __shared__ uint32_t hs[JOB_TOKENS][CHUNK / 2];  // FP16 pairs
   __shared__ int nonzero[CHUNK / 8];  // whether a word's 8 neurons are nonzero for any token
-  __shared__ float E2M1[16];
-  load_table(E2M1);
+  __shared__ uint32_t pairs[256];
+  load_pairs(pairs);
   const int c = blockIdx.x % (I / CHUNK), rows = blockIdx.x / (I / CHUNK) * W2_ROWS;
   const Job& job = jobs[blockIdx.y];
   const int n = job.n, t = threadIdx.x, lane = t % 32, half = t / 32;
@@ -126,10 +156,10 @@ __global__ void __launch_bounds__(256) k_w2(const uint8_t* __restrict__ arena, c
   const float* hj = h + static_cast<size_t>(blockIdx.y) * JOB_TOKENS * I + c * CHUNK;
   if (t < CHUNK / 8) nonzero[t] = 0;
   __syncthreads();
-  for (int i = t; i < n * CHUNK; i += 256) {
-    const float v = hj[(i / CHUNK) * I + i % CHUNK];
-    hs[i / CHUNK][i % CHUNK] = v;
-    if (v != 0.f) nonzero[(i % CHUNK) / 8] = 1;
+  for (int i = t; i < n * CHUNK / 2; i += 256) {
+    const float* hi = hj + (i / (CHUNK / 2)) * I + 2 * (i % (CHUNK / 2));
+    hs[i / (CHUNK / 2)][i % (CHUNK / 2)] = pack_half2(hi[0], hi[1]);
+    if (hi[0] != 0.f || hi[1] != 0.f) nonzero[(i % (CHUNK / 2)) / 4] = 1;
   }
   __syncthreads();
   constexpr int R = W2_ROWS / 8;
@@ -148,20 +178,13 @@ __global__ void __launch_bounds__(256) k_w2(const uint8_t* __restrict__ arena, c
   }
   for (int r = 0; r < R; ++r) {
     float acc[JOB_TOKENS] = {};
-    for (int j = n; j < JOB_TOKENS; ++j) acc[j] = 0.f;
     for (int k = 0; k < 2; ++k) {
       if (!use[k]) continue;
       const int local = lane + 32 * k;
-      float wq[8];
-      for (int q = 0; q < 8; ++q) wq[q] = E2M1[(v[r][k] >> (4 * q)) & 15];
       const float f = scale_of(sc[r][k]);
+      const uint4 w = decode(pairs, v[r][k]);
       for (int j = 0; j < JOB_TOKENS; ++j)
-        if (j < n) {
-          const float4 a = *reinterpret_cast<const float4*>(&hs[j][8 * local]);
-          const float4 b = *reinterpret_cast<const float4*>(&hs[j][8 * local + 4]);
-          acc[j] += f * (wq[0] * a.x + wq[1] * a.y + wq[2] * a.z + wq[3] * a.w + wq[4] * b.x + wq[5] * b.y +
-                         wq[6] * b.z + wq[7] * b.w);
-        }
+        if (j < n) acc[j] += f * dot8(w, *reinterpret_cast<const uint4*>(&hs[j][4 * local]));
     }
     for (int j = 0; j < n; ++j) {
       const float d = sum32(acc[j]);

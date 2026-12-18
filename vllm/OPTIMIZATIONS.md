@@ -838,6 +838,19 @@ What has given the largest gains, roughly in order:
 - **Reproducing a vLLM CPU kernel bit for bit** (same, `causal_conv1d_fwd_cpu`): its packed weight pairs the taps for
   BFDOT, and its SiLU uses `Vectorized<float>::fexp_u20`; emulating the sum in float64 first showed that only the
   SiLU differed. A row-major version was faster in a test program but too small a share of a chunk to keep.
+- **Split a decode step's few CPU experts finely enough for all threads** (Mistral 5 Nano, Threadripper 3970X, 16
+  threads, 2026-12-18): one thread reads only ~4-5 GB/s of the ~70 GB/s that 16 threads get, so an expert as 2 jobs (half
+  its neurons each) left 4 of 16 threads idle with a step's ~6 CPU experts. Splitting into 2-16 parts of whole 32-neuron
+  blocks (at least 2 jobs per thread): 388 -> 324 µs per block, chat +9 %.
+- **E2M1 weights as FP16 dot products on gfx906** (same, the Radeon VII's expert worker): a 256-entry table of FP16
+  pairs in LDS turns a word of 8 MXFP4 weights into 4 operands of `v_dot2_f32_f16` (`__builtin_amdgcn_fdot2`, FP32
+  sums), with the activations rounded to FP16 in LDS: 20-25 % faster than FP32 FMAs of single values, error 3e-4.
+  Decode the word once for all tokens: with the lookups inside the token loop, 4 tokens x 10 experts took 835
+  instead of 486 µs.
+- **Dense BF16 layers as int8 (W8A16) on Ampere** (same, RTX 3090): one FP32 scale per row and 128 inputs, a Triton
+  GEMV-like kernel for 1-16 rows (16-row tiles, 32-64 columns, 128 inputs, 5 stages, no split-K) and a dequantized
+  BF16 copy + cuBLAS for prompt chunks: 1.1-1.9x as fast as BF16 for weights of >= 3072 x 3072 (in CUDA graphs over
+  40 distinct weights), 0.55x for 3072 x 1536 (kept BF16). 86 layers: chat +8 %, 1.9 GiB less VRAM, KL unchanged.
 - **Embedding model in RAM** (rtx-a4000): `offload-backend: prefetch`, `offload-group-size: 1`,
   `offload-num-in-group: 1`, `offload-prefetch-step: 2` (step 1/2/3: 5895/7153/7560 t/s).
 - **Small VL embedding models and rerankers almost entirely in RAM** (rtx-a4000-qwen4, 2026-12-17): the same for the layers,
