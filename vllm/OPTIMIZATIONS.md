@@ -943,6 +943,19 @@ What has given the largest gains, roughly in order:
   Threads: `VLLM_CPU_OMP_THREADS_BIND=nobind` with `OMP_NUM_THREADS` on a machine shared with other users
   (rtx-a4000); on a dedicated machine the default `auto` (one thread per physical core) was 5-12 % faster than
   `nobind` with 32 threads (zen2-embeddinggemma2). Keep `torch.compile` (`enforce-eager` -25 %).
+  `auto` reserves one core for the engine: `VLLM_CPU_NUM_OF_RESERVED_CPU=0` binds a thread to every core (the engine
+  runs on the free SMT siblings), 7-12 % faster with 16 cores (EPYC 7302, zen2-epyc-qwen3-embedding), and it follows
+  a cpuset that changes at each boot (Proxmox LXC), unlike a fixed `VLLM_CPU_OMP_THREADS_BIND` list. Threads on both
+  SMT siblings of a core were 27-37 % slower in GEMMs.
+- **No faster number format on Zen 2:** W8A8 int8 (oneDNN without VNNI) was slower than FP32 (0.48-0.77 TOPS vs
+  0.69-0.88 TFLOPS for a 2B model's shapes), and zentorch (vLLM's `ZenCpuPlatform`, not in the image) was as fast as
+  oneDNN in FP32 linears, and its SDPA refuses FP32 without AVX-512. FP32 GEMMs and SDPA reach 1.0-1.2 TFLOPS of ~1.5
+  on 16 cores, so a 2B model (Qwen3-VL-Embedding-2B) embeds ~350 t/s and an image of 1.3 megapixels takes ~10 s
+  (zen2-epyc-qwen3-embedding).
+- **Qwen3-VL embedding and reranker on the CPU:** the startup profiles the vision tower with images of the maximum
+  size filling `max-num-batched-tokens` (12 images for 16384 tokens, ~1.5 min, ~3 GiB of RAM on top of the 9 GiB of
+  FP32 weights): a 20 GiB container limit was too little for a 6 GiB KV cache. Two CPU servers on the same cores
+  should start one after the other (`depends_on: service_healthy`).
 - **Causal pooling models (Qwen3-Embedding) get the prefix cache by default:** repeated benchmark texts are then served
   from it (4B: 175 -> 1030 t/s), so `bench_http.py` sends a random `cache_salt` with vLLM embedding requests.
   The cache costs nothing on the CPU. The KV cache (`VLLM_CPU_KVCACHE_SPACE`, FP32: 224 KiB per token for 0.6B,

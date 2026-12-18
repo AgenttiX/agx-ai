@@ -1,0 +1,63 @@
+# Qwen3-VL-Embedding-2B (port 9934) and Qwen3-VL-Reranker-2B (port 9935) on the CPU of agx-ai (EPYC 7302, Zen 2)
+# with vLLM. See README.md. The ports are those of ../vllm-radeon-vii-embedding, which serves the same pair on agx-z2e.
+# The API key is that of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
+# with both.
+x-vllm-cpu: &vllm-cpu
+  # The CPU build of vLLM, unchanged: the same version as ../vllm-zen2-qwen3-embedding.
+  # No GPUs: with them (and libcuda), Triton would select its CUDA driver instead of the CPU one.
+  image: vllm/vllm-openai-cpu:v0.35.0-x86_64
+  entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+  env_file:
+    - ../llama-cpp/llama-cpp.env
+  ipc: host
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+    interval: 10s
+    timeout: 5s
+    retries: 3
+    # The startup takes ~7-9 min (the profiling and compilation, README.md), and the reranker waits for this one.
+    start_period: 20m
+
+services:
+  embedding:
+    <<: *vllm-cpu
+    container_name: vllm-zen2-epyc-qwen3-vl-embedding
+    environment:
+      HF_HUB_OFFLINE: "1"
+      # GiB of RAM for the KV cache in FP32 (224 KiB per token): it has to hold max-num-batched-tokens (16384), 3.5 GiB.
+      VLLM_CPU_KVCACHE_SPACE: "6"
+      # One OpenMP thread on each physical core of the container's cpuset (16 cores; Proxmox picks the 24 CPUs at each
+      # boot, sometimes both threads of a core), without the core that vLLM reserves for the engine by default: 16
+      # threads were 7-12 % faster than the 15 of the default, and 24 (with the SMT siblings) 27-37 % slower in GEMMs.
+      VLLM_CPU_NUM_OF_RESERVED_CPU: "0"
+    mem_limit: 32g
+    ports:
+      - "9934:8000"
+    volumes:
+      - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
+      - vllm-cache:/root/.cache/vllm
+      - ./config-qwen3-vl-embedding-2b.yaml:/etc/vllm/config.yaml:ro
+
+  reranker:
+    <<: *vllm-cpu
+    # Started after the embedding model: both use the same cores, and their startups would compete.
+    depends_on:
+      embedding:
+        condition: service_healthy
+    container_name: vllm-zen2-epyc-qwen3-vl-reranker
+    environment:
+      HF_HUB_OFFLINE: "1"
+      VLLM_CPU_KVCACHE_SPACE: "6"
+      VLLM_CPU_NUM_OF_RESERVED_CPU: "0"
+    mem_limit: 32g
+    ports:
+      - "9935:8000"
+    volumes:
+      - /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub
+      - vllm-cache:/root/.cache/vllm
+      - ./config-qwen3-vl-reranker-2b.yaml:/etc/vllm/config.yaml:ro
+      - ./qwen3-vl-reranker.jinja:/etc/vllm/qwen3-vl-reranker.jinja:ro
+
+volumes:
+  vllm-cache:

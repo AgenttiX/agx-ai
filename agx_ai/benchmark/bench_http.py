@@ -557,7 +557,10 @@ class GpuSampler:
             except (json.JSONDecodeError, KeyError, TypeError, ValueError):
                 return []
         out = self._run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"])
-        return [int(x) for x in out.split()]
+        try:
+            return [int(x) for x in out.split()]
+        except ValueError:  # e.g. "NVIDIA-SMI has failed": nvidia-smi without a driver (an LXC container)
+            return []
 
     def _names_tool(self, tool: str) -> list[str]:
         if tool == "amd-smi":
@@ -567,6 +570,8 @@ class GpuSampler:
             except (json.JSONDecodeError, KeyError, TypeError):
                 return []
         out = self._run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"])
+        if "NVIDIA-SMI has failed" in out:
+            return []
         return [line.strip() for line in out.splitlines() if line.strip()]
 
     def _query(self) -> list[int]:

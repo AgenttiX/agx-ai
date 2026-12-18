@@ -194,7 +194,8 @@ class FakeServer:
 
                     self.send(200, {"results": [
                         {"index": i, "relevance_score": score(d)} for i, d in enumerate(payload["documents"])
-                    ]})
+                    ], "usage": {"total_tokens": sum(len(server.tokenize(payload["query"] + " " + d))
+                                                     for d in payload["documents"])}})
                 elif path == "/completion" and kind == "llama":
                     n = len(server.tokenize(payload["prompt"]))
                     self.send(200, {"content": "".join(REPLY), "timings": server.timings(n, payload["n_predict"])})

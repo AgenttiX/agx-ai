@@ -1,0 +1,21 @@
+# vllm serve --config for Qwen3-VL-Reranker-2B (text and images) on the CPU of agx-ai (EPYC 7302, Zen 2).
+# The threads and the KV cache size are set in docker-compose.yml. See README.md for the measurements behind these
+# settings.
+model: Qwen/Qwen3-VL-Reranker-2B
+served-model-name: Qwen/Qwen3-VL-Reranker-2B
+runner: pooling
+# FP32, as for the embedding model (no BF16 instructions on Zen 2)
+dtype: float32
+# The original checkpoint is a causal LM: vLLM turns the logits of "no" and "yes" of its last token into the score.
+hf-overrides: {"architectures": ["Qwen3VLForSequenceClassification"], "classifier_from_token": ["no", "yes"], "is_original_qwen3_reranker": true}
+# The checkpoint's reranker template with the generation prompt always appended (see the comment in the file and
+# ../vllm-radeon-vii-embedding/README.md): without it, the score differs from the reference implementation.
+chat-template: /etc/vllm/qwen3-vl-reranker.jinja
+# A question and a chunk of up to ~3500 tokens
+max-model-len: 4096
+max-num-seqs: 64
+# As the embedding model (16384 tokens per step); the KV cache (VLLM_CPU_KVCACHE_SPACE) must hold them.
+max-num-batched-tokens: 16384
+# An image per pair (in the query or the document)
+limit-mm-per-prompt: {"image": 1, "video": 0}
+mm-processor-kwargs: {"max_pixels": 1310720}

@@ -295,3 +295,12 @@ def test_main_without_chat_model(fake_llama: FakeServer, results_dir: Path, monk
     with pytest.raises(SystemExit, match="No chat model"):
         bench_http.main()
     assert not list(results_dir.iterdir())
+
+
+def test_gpu_sampler_nvidia_smi_without_driver(monkeypatch: pytest.MonkeyPatch) -> None:
+    """nvidia-smi in a container without the driver prints an error instead of numbers: no GPUs, no crash."""
+    failed = "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.\n"
+    monkeypatch.setattr(bench_http.GpuSampler, "_run", staticmethod(lambda _cmd: failed))
+    sampler = bench_http.GpuSampler.__new__(bench_http.GpuSampler)
+    assert sampler._query_tool("nvidia-smi") == []  # noqa: SLF001
+    assert sampler._names_tool("nvidia-smi") == []  # noqa: SLF001
