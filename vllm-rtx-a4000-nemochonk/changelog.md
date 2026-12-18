@@ -12,7 +12,8 @@
   "threads and CCDs do not matter" came from single samples on the loaded machine and a timing through the prompt
   path's sleeping wait). 482 instead of 550-562 µs per block for both servers in `bench_server.cpp`, served: edits
   76.3-76.7 -> 78.1-80.2 t/s, chat 63.6-64.4 -> 64.1-65.7 t/s.
-- The drafter's head balanced between the GPUs in int8 (shared code, TP only): 395 µs -> ~70 µs per draft; chat
+- The drafter's head balanced between the GPUs in int8 (shared code, TP only): 395 µs per draft before, ~50 instead of
+  ~184 MB read per draft now (not profiled); chat
   67.6-67.9 t/s, edits 82.6-83.1 t/s, the same draft acceptance, 98 MiB less VRAM per GPU.
 - The indexer's top-k with three reads of the scores instead of five (shared code; identical selections): 1.25-1.6x
   in prompt chunks, 1.35x per decode layer at 1M positions; a 300k-token prompt 1957 -> 1989 t/s. With all of these, a 1040032-token

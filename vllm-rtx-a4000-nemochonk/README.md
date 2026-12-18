@@ -14,7 +14,9 @@ The same ports and API key as `../vllm-rtx-a4000-qwen4` (the LLM on 9931, the em
 
 Measured on 2026-12-18 (late) with `bench_http.py --tests chat depth edit --depth 6400 32000 --repeat 2 --long-requests
 1 --chat-n-predict 256` (two runs: the ranges), `--tests depth --depth 300000` and `--tests depth --depth 1040000
---repeat 1 --long-requests 1 --timeout 3600`, without the VL servers (the earlier VRAM numbers are with them). The configuration before 1M tokens (327680 tokens, 80 experts per block per GPU) had chat 70.2 t/s and prompts of
+--repeat 1 --long-requests 1 --timeout 3600`, without the VL servers (the earlier VRAM numbers are with them). The
+whole default with the VL servers running and idle, after the build: chat 68.5 t/s and edits 82.8 t/s (one round),
+peak 14161 / 14160 MiB in that test, retrieval 88/88 at 9k and 33k tokens. The configuration before 1M tokens (327680 tokens, 80 experts per block per GPU) had chat 70.2 t/s and prompts of
 1766 / 2007 t/s at 6.4k / 32k ([below](#experts-per-block-in-the-vram)).
 
 ## Hardware
@@ -131,8 +133,8 @@ to back.
 
 That first conclusion ("neither more threads nor other CCDs help: the socket's bandwidth is ~55-62 GB/s") was
 wrong. Its read tests were single samples on the loaded machine, the CPU timings went through the prompt path's
-sleeping wait, and the 4-CCD row above (`4-7,16-19;...`) included core 17, where another user's single-threaded job
-usually ran. Measured again on the idle machine (98 % idle) with the read test of
+sleeping wait, and the 4-CCD row above (`4-7,16-19;...`) included cores 16-19, where another user's single-threaded
+job was seen (on cores 16, 17 and 49 at different times; possibly the reason, not verified). Measured again on the idle machine (98 % idle) with the read test of
 [`bench_server.cpp`](../vllm-rtx3090-nemochonk/experts/bench_server.cpp) (64 MiB per thread, best of three):
 
 | Cores | 0 | 0-3 (one CCX) | 0-7 (one CCD) | 0-15 (two CCDs) | 0-1,8-9,16-17,24-25 | 0-3,8-11,16-19,24-27 | 0-31 |
@@ -203,7 +205,7 @@ GPU 0 (GPU 1 alike):
 | Kernel | µs per block | Share | What |
 |---|---|---|---|
 | `wait_add_kernel` | 225 | 25 % | waiting for the CPU's experts (beyond the hot experts' GPU time) |
-| `_w8_kernel` | 187 | 21 % | the int8 dense layers (TP-halved): the large ones at ~450 GB/s, the A4000's bandwidth |
+| `_w8_kernel` | 187 | 21 % | the int8 dense layers (TP-halved; the largest call, 288 programs, 83 µs) |
 | `cross_device_reduce_1stage` | 83 | 9 % | the all-reduces: ~5 µs each, but ~41 µs for the one after the MoE, which waits for the other GPU's slower CPU server |
 | `humming` | 78 | 9 % | the hot experts (MXFP4) |
 | `cutlass`, BF16 and FP32 GEMMs | 103 | 11 % | the small BF16 layers, the FP32 router |
@@ -212,7 +214,8 @@ GPU 0 (GPU 1 alike):
 | Memcpy HtoD | 36 | 4 % | the K/V rows from RAM |
 
 Under the profiler kernels run a bit slower. What is left: the CPU (its wait, and the imbalance between the two servers
-that the all-reduce after each MoE block absorbs, ~1.2 ms per step), and the int8 GEMVs, already at the bandwidth.
+that the all-reduce after each MoE block absorbs, ~1.2 ms per step), and the int8 GEMVs (whether they are at the
+bandwidth needs their shapes: the profile recorded no shapes).
 
 ### The drafter's head
 
@@ -220,7 +223,8 @@ The MTP drafter computes the logits of the 32768 most frequent tokens (`agx_draf
 those in its half of the lm_head, padded to the larger count: the frequent tokens have low ids, so both GPUs computed
 ~30000 rows of 3072 in BF16 (~184 MB) in a cuBLAS GEMV: 395 µs per draft, ~0.8 ms per step. Now the GPUs exchange
 their drafted rows once (from the int8 lm_head, `agx_int8.py`) and each keeps every second one in int8: 16384 x 3072
-int8 per GPU through the int8 kernel, and the all-gather as before. The same served A/B (N1, N2 against P1, P2 above,
+int8 per GPU through the int8 kernel (~50 MB instead of ~184 MB per draft; its time was not profiled), and the
+all-gather as before. The same served A/B (N1, N2 against P1, P2 above,
 all with `4-7,12-15;20-23,28-31`):
 
 | Drafter's head | Chat | Prompt 6.4k / 32k | Generation 6.4k / 32k | Edit (draft acceptance) | Peak VRAM |

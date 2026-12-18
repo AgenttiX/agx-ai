@@ -872,7 +872,7 @@ What has given the largest gains, roughly in order:
   CCX of 4 cores already reaches it), two CCDs ~76-84, the socket ~90 GB/s; one core 22.5. Servers on cores 1-8 and
   9-16 (mostly two CCDs) read ~73 GB/s together; one CCX of two CCDs per GPU (`4-7,12-15;20-23,28-31`) ~83 GB/s: 12 %
   less CPU time per block in a synchronized benchmark, +3.6 % in the served edit test. Single read samples on a loaded
-  shared machine (another user's job on one of the cores) had suggested ~55-62 GB/s for the socket and "threads and
+  shared machine (another user's job was seen on one of the tested cores) had suggested ~55-62 GB/s for the socket and "threads and
   CCDs do not matter"; that was wrong. Time the servers together (both GPUs reach a block at the same moment, the
   all-reduce waits for the slower) and through the decode path's doorbell, not through a wait that sleeps
   (`experts/bench_server.cpp`). Experts used by 2 of 3 tokens cost ~30 % more: the CPU's share is partly compute. A
