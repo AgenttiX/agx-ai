@@ -193,12 +193,13 @@ def machines() -> list[Machine]:
                 # (config-embedding-dp2-gemma2.yaml) 125002-125974 t/s, Qwen3-Embedding-4B with its layers in RAM
                 # 8704-8869 t/s. Qwen3-VL-Embedding-2B, the default with Qwen3-VL-Reranker-2B since 2026-12-17, with its
                 # weights in RAM: 14819 t/s (vllm-rtx-a4000-qwen4/README.md).
-                # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx-a4000-nemochonk/README.md, TP 2 with 80
-                # experts per block on each GPU and the rest in RAM, next to the VL servers (2026-12-18: chat 70.2 t/s,
-                # 6.4k-token prompt 1766 t/s).
+                # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx-a4000-nemochonk/README.md, TP 2 with 52
+                # experts per block on each GPU and the rest in RAM, 1M tokens of context, next to the VL servers
+                # (2026-12-18: chat 63.0 t/s, 6.4k-token prompt 1730 t/s; 70.2 and 1766 t/s with 80 per block and 327680
+                # tokens).
                 [
                     ("", "PaperQA2 RAG", "", ""),
-                    (vllm, "Mistral 5 Nano", "70", "1766"),
+                    (vllm, "Mistral 5 Nano", "63", "1730"),
                     (vllm, "Qwen4-35B-A3B", "234", "4321"),
                     (vllm, "Qwen3.8-27B", "102", "1449"),
                     (vllm, gemma_moe, "254", "4760"),

@@ -6,14 +6,27 @@ Each layer with attention selects the 2048 most relevant earlier tokens for each
 
 The fork computes it with DeepGEMM's FP8 kernels (Hopper, Blackwell). Here the cache has the same layout, with int8
 values instead of FP8 ones (``agx_ampere.py``): pages of 64 tokens, ``[64 x 128 int8 | 64 FP32 scales]``. Decode steps
-are scored by a kernel that reads the pages in place, prompt chunks with BF16 matrix products over a copy of the keys,
-and the exact top-k of both is selected by the kernels of ``experts/indexer.cu``.
+are scored by a kernel that reads the pages in place, prompt chunks by a Triton kernel that reads them in place too
+(``NEMOCHONK_FUSED_INDEXER=1``, the default; with 0, BF16 matrix products over a copy of the keys), which also scores
+the decode steps of one request on the tensor cores, and the exact top-k of both is selected by the kernels of
+``experts/indexer.cu``.
+
+With tensor parallelism, q, the weights and the keys are the same on all GPUs (the indexer is not split), so each GPU
+selects the positions of every n-th token of a prompt chunk, and an all-gather joins them.
 """
 
 import ctypes
+import os
 from typing import Any
 
 import torch
+import triton
+import triton.language as tl
+from vllm.distributed import (
+    get_tensor_model_parallel_rank,
+    get_tensor_model_parallel_world_size,
+    tensor_model_parallel_all_gather,
+)
 from vllm.forward_context import get_forward_context
 from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: ignore[missing-import]
     check,
@@ -24,8 +37,67 @@ from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: i
 
 PAGE: int = 64
 DIM: int = 128
-#: The most scores of a prompt chunk at once (FP32)
-MAX_SCORES: int = 32 * 1024 * 1024
+#: The most scores of a prompt chunk at once (FP32): 256 MiB, 64 tokens at 1M positions
+MAX_SCORES: int = 64 * 1024 * 1024
+#: The prompt chunks' scores by the fused kernel (NEMOCHONK_FUSED_INDEXER=1), else by matrix products over a key copy
+FUSED: bool = os.environ.get("NEMOCHONK_FUSED_INDEXER", "1") == "1"
+#: Tokens x pages of a program of the fused kernel (32 x 1 page and 4 warps were the fastest on the RTX A4000 at
+#: 128k-1M positions)
+BLOCK_M: int = 32
+BLOCK_PAGES: int = 1
+
+
+@triton.jit
+def _score_kernel(q_ptr, w_ptr, cache_ptr, page_stride, pages_ptr, lens_ptr, out_ptr, out_stride, width, n_q,
+                  HEADS: tl.constexpr, BM: tl.constexpr, PAGES: tl.constexpr, EXACT: tl.constexpr):
+    """out[i, p] = sum_h w[i, h] * relu(q[i, h] . k[p]) for the positions p < width of the pages.
+
+    EXACT=False (prompt chunks): the keys are rounded to BF16 (int8 value x BF16 scale) and each head's dot product to
+    BF16, as in the matrix products of the unfused path. EXACT=True (decode steps): the int8 values (exact in BF16) are
+    multiplied with q in FP32, and the scale applied after, as in the CUDA kernel of indexer.cu. The sums are in FP32.
+    Programs past the last query's length store nothing (the top-k reads only the first lens[i] scores of row i).
+    """
+    BN: tl.constexpr = PAGES * 64
+    rows = tl.program_id(0) * BM + tl.arange(0, BM)
+    in_rows = rows < n_q
+    start = tl.program_id(1) * BN
+    if start >= tl.max(tl.load(lens_ptr + rows, mask=in_rows, other=0)):
+        return
+    cols = tl.arange(0, BN)
+    in_cols = start + cols < width
+    d = tl.arange(0, 128)
+    page = tl.load(pages_ptr + start // 64 + cols // 64, mask=in_cols, other=0).to(tl.int64)
+    base = cache_ptr + page * page_stride  # a page: [64 x 128 int8 | 64 FP32 scales]
+    k = tl.load(base[:, None] + ((cols % 64) * 128)[:, None] + d[None, :]).to(tl.int8, bitcast=True)
+    scale = tl.load((base + 64 * 128).to(tl.pointer_type(tl.float32)) + cols % 64)
+    if EXACT:
+        kb = k.to(tl.bfloat16)
+    else:
+        kb = (k.to(tl.float32) * scale.to(tl.bfloat16).to(tl.float32)[:, None]).to(tl.bfloat16)
+    acc = tl.zeros((BM, BN), dtype=tl.float32)
+    for h in tl.static_range(HEADS):
+        qh = tl.load(q_ptr + rows[:, None] * (HEADS * 128) + h * 128 + d[None, :], mask=in_rows[:, None], other=0.0)
+        if EXACT:
+            s = tl.dot(qh, tl.trans(kb)) * scale[None, :]
+        else:
+            s = tl.dot(qh, tl.trans(kb)).to(tl.bfloat16).to(tl.float32)
+        acc += tl.maximum(s, 0.0) * tl.load(w_ptr + rows * HEADS + h, mask=in_rows, other=0.0)[:, None]
+    tl.store(out_ptr + rows[:, None].to(tl.int64) * out_stride + start + cols[None, :], acc,
+             mask=in_rows[:, None] & in_cols[None, :])
+
+
+_SCORE: Any = _score_kernel  # launched with a grid (untyped)
+
+
+def fused_scores(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, pages: torch.Tensor, lens: torch.Tensor,
+                 out: torch.Tensor, exact: bool = False) -> None:
+    """The scores ``out [queries, width]`` of q ``[queries, heads, 128]`` over the positions of the pages (int32)."""
+    n, heads, _ = q.shape
+    width = out.shape[1]
+    block = BLOCK_M if n > 16 else 16  # decode steps: the 16 rows of tl.dot's smallest tile
+    grid = (triton.cdiv(n, block), triton.cdiv(width, BLOCK_PAGES * PAGE))
+    _SCORE[grid](q, weights, cache, cache.stride(0) * cache.element_size(), pages, lens, out, out.stride(0),
+                 width, n, HEADS=heads, BM=block, PAGES=BLOCK_PAGES, EXACT=exact, num_warps=4, num_stages=2)
 
 
 def keys(cache: torch.Tensor, pages: torch.Tensor) -> torch.Tensor:
@@ -68,6 +140,50 @@ def score_chunk(q: torch.Tensor, weights: torch.Tensor, k: torch.Tensor, lens: t
         topk(scores, lens[part], out[part])
 
 
+def select_chunk(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, pages: torch.Tensor, positions: int,
+                 lens: torch.Tensor, out: torch.Tensor) -> None:
+    """Select the positions of a request's tokens in a prompt chunk with the fused kernel.
+
+    Args:
+        q: ``[queries, heads, 128]``
+        weights: ``[queries, heads]`` (FP32)
+        cache: the indexer's key cache ``[pages, ...]``
+        pages: int32, the request's pages
+        positions: the request's positions in the pages (the last query sees all of them)
+        lens: int32 ``[queries]``, the positions that each query sees (those from 0)
+        out: int32 ``[queries, top-k]``
+    """
+    lens = lens.contiguous()
+    if positions <= out.shape[1]:  # all positions are selected
+        topk(torch.empty((q.shape[0], 1), dtype=torch.float32, device=q.device), lens, out)
+        return
+    q, weights, pages = q.contiguous(), weights.contiguous(), pages.int().contiguous()
+    width = pages.shape[0] * PAGE
+    rows = max(1, MAX_SCORES // width)
+    scores = torch.empty((min(rows, q.shape[0]), width), dtype=torch.float32, device=q.device)
+    for start in range(0, q.shape[0], rows):
+        part = slice(start, start + rows)
+        block = scores[:q[part].shape[0]]
+        fused_scores(q[part], weights[part], cache, pages, lens[part], block)
+        topk(block, lens[part], out[part])
+
+
+def split_chunk(select: Any, q: torch.Tensor, weights: torch.Tensor, lens: torch.Tensor, out: torch.Tensor) -> None:
+    """select(q, weights, lens, out) for every n-th token on each of the n GPUs, joined with an all-gather."""
+    ranks = get_tensor_model_parallel_world_size()
+    if ranks == 1 or q.shape[0] < ranks:
+        select(q, weights, lens, out)
+        return
+    rank = get_tensor_model_parallel_rank()
+    rows = (q.shape[0] + ranks - 1) // ranks
+    mine = torch.full((rows, out.shape[1]), -1, dtype=out.dtype, device=out.device)
+    count = len(range(rank, q.shape[0], ranks))
+    select(q[rank::ranks], weights[rank::ranks], lens[rank::ranks], mine[:count])
+    joined = tensor_model_parallel_all_gather(mine, dim=0)
+    for r in range(ranks):
+        out[r::ranks] = joined[r * rows:r * rows + len(range(r, q.shape[0], ranks))]
+
+
 def step(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, decode: Any, out: torch.Tensor) -> None:
     """Select the positions of the tokens of a decode step (in CUDA graphs)."""
     pages = decode.block_table
@@ -78,6 +194,10 @@ def step(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, decode: An
     lens = decode.seq_lens.reshape(requests, -1).expand(requests, n).contiguous()
     width = pages.shape[1] * PAGE
     scores = torch.empty((q.shape[0], width), dtype=torch.float32, device=q.device)
+    if FUSED and requests == 1:  # the tensor cores: 5.2 instead of 10.6 ms for 9 layers at 1M positions (RTX A4000)
+        fused_scores(q, weights, cache, pages[0], lens, scores, exact=True)
+        topk(scores, lens, out)
+        return
     check(library().nemo_score(
         pointer(q), pointer(weights), pointer(cache), ctypes.c_size_t(cache.stride(0) * cache.element_size()),
         pointer(pages), ctypes.c_size_t(pages.stride(0)), pointer(lens), requests, n, pointer(scores), width, stream()))
@@ -105,8 +225,17 @@ def indexer(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, prefix:
                     continue
                 pages = (total[r + 1] - total[r] + PAGE - 1) // PAGE
                 picked = torch.full((len(mine), out.shape[1]), -1, dtype=torch.int32, device=q.device)
-                k = keys(cache, chunk.block_table[r, :pages])
-                score_chunk(q[rows][mine], weights[rows][mine], k, ends[mine], picked)
+                table = chunk.block_table[r, :pages]
+                if FUSED:
+                    positions = total[r + 1] - total[r]
+
+                    def select(qs: torch.Tensor, ws: torch.Tensor, ls: torch.Tensor, o: torch.Tensor,
+                               table: torch.Tensor = table, positions: int = positions) -> None:
+                        select_chunk(qs, ws, cache, table, positions, ls, o)
+
+                    split_chunk(select, q[rows][mine], weights[rows][mine], ends[mine], picked)
+                else:
+                    score_chunk(q[rows][mine], weights[rows][mine], keys(cache, table), ends[mine], picked)
                 out[rows.start + mine] = picked
     if meta.num_decodes > 0 and meta.decode is not None:
         n = meta.num_decode_tokens

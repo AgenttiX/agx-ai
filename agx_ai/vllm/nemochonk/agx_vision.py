@@ -149,5 +149,8 @@ def stream_tower(model: Any) -> None:
     tower = getattr(model, "vision_encoder", None)
     if not enabled() or tower is None or not hasattr(tower, "transformer"):  # no tower with language-model-only
         return
-    StreamedPixtral(tower, next(tower.parameters()).device)
+    weight = next(iter(tower.parameters()), None)
+    if weight is None:  # language-model-only: the tower has no weights
+        return
+    StreamedPixtral(tower, weight.device)
     torch.cuda.empty_cache()

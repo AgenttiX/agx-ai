@@ -31,19 +31,21 @@ services:
     environment:
       # Extra arguments of vllm serve, e.g. for tests
       NEMOCHONK_ARGS: ${NEMOCHONK_ARGS:-}
-      # The experts per block in the VRAM of each GPU (README.md)
-      NEMOCHONK_HOT: ${NEMOCHONK_HOT:-80}
+      # The experts per block in the VRAM of each GPU: 52 leave ~1.5 GiB next to a 1M-token prompt (README.md)
+      NEMOCHONK_HOT: ${NEMOCHONK_HOT:-52}
       # The sparse attention's K/V in pinned RAM (config.yaml)
       NEMOCHONK_KV_RAM: "1"
-      # The CPU threads of each GPU's experts (GPU 0; GPU 1): one per core, 16 of the 32 cores in all
+      # The CPU threads of each GPU's experts (GPU 0; GPU 1): one per core, 16 of the 32 cores in all (6 or 4 per GPU,
+      # 12 per GPU or 8 over two CCDs were not faster: the RAM's bandwidth limits them; README.md)
       NEMOCHONK_CPUS: "1-8;9-16"
       # No PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: vLLM's custom all-reduce cannot share such buffers ('invalid
       # argument' at the capture of the CUDA graphs).
     ipc: host
     ulimits:
       memlock: -1
-    # The cold experts in pinned RAM, the K/V of each GPU's process (~1.5 GiB each at 327680 tokens), the token embedding
-    # and the serving processes (README.md); the checkpoint's shards are memory-mapped while loading.
+    # The cold experts in pinned RAM (2 x 18.4 GiB), the K/V of each GPU's process (~5 GB each at 1M tokens), the token
+    # embedding and the serving processes: 55.5 GiB at rest (README.md); the checkpoint's shards are memory-mapped while
+    # loading.
     mem_limit: 72g
     memswap_limit: 72g
     ports:

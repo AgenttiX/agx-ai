@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-18 (2)
+
+- 1M tokens of context (`max-model-len: 1048576`, `kv-cache-memory-bytes: 1600000000`, KV cache for ~1.1M tokens) with
+  52 experts per block per GPU instead of 80: a 1040032-token prompt in 16 min (1081 t/s, generation 35.1 t/s there),
+  peak 14868 MiB; chat 63.0 t/s, prompts at 6.4k / 32k 1730 / 2102 t/s, retrieval 88/88 at 9k and 33k, 7/8 lookups
+  and 7/12 two-step ones at 300k and 1M tokens (the same answers with the unfused indexer at 300k).
+- The indexer of the sparse attention (shared code): prompt chunks scored by a Triton kernel straight from the paged
+  int8 keys (no BF16 copy of all keys per chunk and layer; 4.6x as fast at 1M positions; the same selections except one position at the threshold in 1 of 512 rows at 1M,
+  from BF16 rounding in another summation order), the
+  tokens of a chunk split between the two GPUs (an all-gather of the selections); decode steps scored on the tensor
+  cores with the exact numerics of the CUDA kernel (identical selections), the CUDA kernel's shared memory padded (32-way
+  bank conflicts), the top-k's bin search in two levels: 18.8 -> 6.7 ms per step at 1M positions, 2.3 -> 1.0 ms at 32k.
+- The CPU threads: 8 per GPU (`1-8;9-16`) stay; 6 and 4 per GPU, 8 over two CCDs and 12 per GPU were not faster: the
+  decode step's experts are bound by the RAM's read bandwidth (~55-62 GB/s for the socket).
+- The CPU kernel's w1 (shared code): two blocks per load with x reordered once per token, 1.37-1.49x per thread in
+  isolation, the same speed here (bandwidth). Not adopted: w2 in pairs of neurons (faster per thread, but it reads the
+  rows of pairs with one active neuron: 16 % more bytes, slower here).
+- `agx_vision.stream_tower` with `language-model-only` (no tower weights): the start failed after the images' merge.
+
 ## 2026-12-18
 
 - The configuration: Mistral 5 Nano on both RTX A4000 with tensor parallelism and the image of

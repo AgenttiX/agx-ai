@@ -389,6 +389,16 @@ chunks with BF16 matrix products, and selects the exact top 2048 with a radix se
 11/11/10 bits, ties by position; 0.3 ms for 16 rows of 262144, 0.5 ms for 64 rows). All kernel sizes are independent of
 the data, so the decode steps run in CUDA graphs.
 
+Since the work on the RTX A4000 ([`../vllm-rtx-a4000-nemochonk`](../vllm-rtx-a4000-nemochonk/README.md#the-indexer),
+2026-12-18), prompt chunks and the decode steps of one request are scored by a Triton kernel on the tensor cores that
+reads the key pages in place (`NEMOCHONK_FUSED_INDEXER=1`; prompt chunks with the rounding of the matrix products,
+decode steps exactly as the CUDA kernel: the same selections in the decode tests, and in prompts but for one position
+at the threshold in 1 of 512 rows at 1M), the CUDA kernel's shared memory is padded
+(it had 32-way bank conflicts), and the top-k's bin search walks 256 partial sums instead of 2048 bins. On the RTX A4000:
+a prompt chunk's indexer 3.6-4.6x as fast at 1M positions, the decode step's 18.8 -> 6.7 ms at 1M and 2.7 -> 1.0 ms at
+32k positions (9 layers). Not measured on the RTX 3090 yet. The CPU kernel's w1 loads two blocks at once (1.37x per
+thread in isolation, as fast on the A4000's machine, whose RAM bandwidth limits it).
+
 ## Commands
 
 ```sh

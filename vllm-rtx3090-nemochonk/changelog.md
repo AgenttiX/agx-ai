@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-18 (shared code, measured on the RTX A4000)
+
+- The indexer: prompt chunks and the decode steps of one request scored by a Triton kernel on the tensor cores straight
+  from the int8 key pages (no BF16 copy of all keys per chunk and layer; the same selections but for rare swaps at the threshold), the CUDA
+  decode kernel
+  without its 32-way bank conflicts, the top-k's bin search in two levels: 3.6-4.6x for prompt chunks at 1M positions,
+  18.8 -> 6.7 ms per decode step at 1M positions (RTX A4000, ../vllm-rtx-a4000-nemochonk). Not yet measured here.
+- The CPU kernel's w1: two blocks of inputs per load (1.37-1.49x per thread in isolation).
+- `agx_vision.stream_tower` returns when the tower has no weights (`language-model-only`).
+
 ## 2026-12-18
 
 - The cold experts of a decode step split between the CPU and the Radeon VII by measured times (straight lines fitted

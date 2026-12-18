@@ -867,6 +867,22 @@ What has given the largest gains, roughly in order:
 - **CPU expert threads across all CCDs of a Threadripper** (3970X, 16 threads, Mistral 5 Nano, 2026-12-18): 2 per CCX
   instead of cores 1-16 (2 CCDs) made the experts' share 12 % shorter, but the decode speed stayed the same and prompts
   were 3-4 % slower (the serving processes share the CCXs); 24 threads were no faster.
+- **Measure the RAM's read bandwidth before tuning CPU expert threads** (Threadripper PRO 3975WX, two GPUs' servers,
+  Mistral 5 Nano with TP 2, 2026-12-18): a plain read test gave 21.8 GB/s on one core, 39-45 GB/s per CCD and only
+  ~50-62 GB/s for the socket (single samples on a loaded shared machine; mixed 32 and 16 GB DIMMs, which may leave part
+  of the RAM interleaved over only 4 of the 8 channels: not verified). The
+  decode step's ~11 cold experts of ~2.5 MB per block then take ~0.5 ms whatever the threads: 8, 12, 6 per GPU and 8
+  over two CCDs were all within noise (4 were slower). A kernel that computes faster but reads more loses there: w2 in
+  pairs of neurons (one 32-byte load for 32 outputs of two neurons) was 1.3x faster per thread but read the pairs with
+  one active neuron (16 % more bytes) and was slower served; w1 with two blocks per load (same bytes) was 1.37x per
+  thread and as fast served.
+- **Indexers of sparse attention (DSA) on Ampere** (Mistral 5 Nano, RTX A4000, 2026-12-18): score from the paged int8
+  keys in place on the tensor cores (Triton `tl.dot`, 16-row tiles for a decode step's 3 tokens; FP32 accumulation of
+  the exact int8 values and the scale after gives the same selections as an FP32 CUDA kernel) instead of a BF16 copy of
+  all keys per chunk and layer (3.6-4.6x at 1M positions); a shared-memory tile of 64 rows of 32 ints read by row per
+  thread is a 32-way bank conflict (pad to 33: 15.8 -> 10.6 ms per step at 1M); a radix top-k's bin search on one
+  thread over 2048 bins cost ~0.1 ms per layer at any depth (two levels: 2.3 -> 1.0 ms per step at 32k). With TP the
+  indexer is not split: each GPU scores every second token of a prompt chunk, and an all-gather joins the selections.
 - **Check what a name-based skip rule catches**: "gate" in a layer's name, meant for the MoE router, also kept the
   largest projection (`wqkv_gate`, 18432 x 3072, 4.3 ms per decode step) in BF16. Print the converted layers.
 - **Embedding model in RAM** (rtx-a4000): `offload-backend: prefetch`, `offload-group-size: 1`,

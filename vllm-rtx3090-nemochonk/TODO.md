@@ -1,8 +1,7 @@
 # TODO
 
-- Prompt speed deep in the context: the indexer's prompt chunks (BF16 matrix products of each query block over all
-  earlier keys, then the top-k) take most of the time beyond ~200k tokens (~425 t/s from 400k to 1M): a fused kernel
-  (score and select without the FP32 scores in memory).
+- Measure the shared indexer kernels of 2026-12-18 here (a 1M-token prompt took 31 min before; 16 min on the two RTX
+  A4000 with them), and the top-k of prompt chunks, which now takes about as long as the fused scores.
 - The retrieval test at 100k+ tokens (`--answer-tokens 400`).
 - Decode step (profile in README.md, "MTP drafts ..."): the waiting for the CPU and the Radeon VII (~4.9 ms per step with
   MTP 3, less with 2), the int8 layers with N = 3072 (96 programs, ~550 GB/s: narrower tiles), the BF16 output and

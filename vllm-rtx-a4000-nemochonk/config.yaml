@@ -21,14 +21,14 @@ quantization: mistral_bf16_mxfp4_mxfp8_routed_experts
 kv-cache-dtype: fp8_ds_mla
 # Text only, as on the RTX 3090
 language-model-only: true
-# As the default Qwen4 configuration of this machine: the indexer's keys and the Gated DeltaProduct states in VRAM
-# (~1.6 KB per token), and the K/V in RAM (~1.5 GB per GPU at 327680 tokens).
-max-model-len: 327680
+# The model's 1M tokens: the indexer's keys and the Gated DeltaProduct states in VRAM (~1.45 KB per token on each GPU),
+# the K/V in RAM (~5 GB per GPU). A 1040032-token prompt took 16 min with a peak of 14868 MiB (README.md).
+max-model-len: 1048576
 max-num-seqs: 1
 # Prompt chunks: each GPU streams its cold experts that a chunk uses (~1.5 s per chunk on the RTX 3090 for all of them).
 max-num-batched-tokens: 4096
-# Per GPU: 367k tokens at ~1.6 KB
-kv-cache-memory-bytes: 600000000
+# Per GPU: 1105606 tokens (1M and the drafts)
+kv-cache-memory-bytes: 1600000000
 # vLLM requires this fraction of the VRAM to be free at the start; the VL servers take ~1 GiB of each GPU.
 gpu-memory-utilization: 0.85
 # The model's own MTP head drafts 2 tokens, as on the RTX 3090

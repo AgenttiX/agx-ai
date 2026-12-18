@@ -18,7 +18,7 @@ __global__ void score_kernel(const __nv_bfloat16* __restrict__ q, const float* _
                              size_t pages_stride, const int* __restrict__ lens, int n, float* __restrict__ scores,
                              size_t width) {
   __shared__ float qs[MAX_ROWS][HEADS][DIM];
-  __shared__ int ks[PAGE][DIM / 4];
+  __shared__ int ks[PAGE][DIM / 4 + 1];  // + 1: thread p reads row p, without bank conflicts
   const int page = blockIdx.x, r = blockIdx.y, t = threadIdx.x;
   if (page * PAGE >= lens[r * n + n - 1]) return;  // the last token sees the most positions
   const signed char* k = cache + static_cast<size_t>(pages[r * pages_stride + page]) * page_stride;
@@ -82,17 +82,26 @@ __global__ void clear_kernel(int* bins, int n) {
   for (int i = blockIdx.x * THREADS + threadIdx.x; i < n; i += gridDim.x * THREADS) bins[i] = 0;
 }
 
-// The bin with the k-th largest score. Clears the bins for the next pass.
+// The bin with the k-th largest score. Clears the bins for the next pass. The bins are summed in THREADS parts first, so
+// that one thread walks down the parts and then the bins of one part (not all 2048 bins one by one).
 __global__ void find_kernel(int* __restrict__ bins, const int* __restrict__ lens, int topk, Row* __restrict__ rows,
                             int pass) {
   __shared__ int suffix[BINS];
+  __shared__ int parts[THREADS];
   const int r = blockIdx.x, t = threadIdx.x;
   if (lens[r] <= topk) return;
   int* b = bins + static_cast<size_t>(r) * BINS;
   for (int i = t; i < BINS; i += THREADS) { suffix[i] = b[i]; b[i] = 0; }
   __syncthreads();
+  const int n = pass == 2 ? 1024 : BINS, per = n / THREADS;
+  int sum = 0;
+  for (int k = 0; k < per; ++k) sum += suffix[t * per + k];
+  parts[t] = sum;
+  __syncthreads();
   if (t == 0) {
-    int above = pass ? rows[r].above : 0, i = (pass == 2 ? 1024 : BINS) - 1;
+    int above = pass ? rows[r].above : 0, p = THREADS - 1;
+    for (; p > 0 && above + parts[p] < topk; --p) above += parts[p];
+    int i = (p + 1) * per - 1;
     for (; i > 0 && above + suffix[i] < topk; --i) above += suffix[i];
     rows[r].above = above;
     rows[r].prefix = pass ? rows[r].prefix << (pass == 1 ? 11 : 10) | i : i;
