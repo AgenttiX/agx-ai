@@ -17,6 +17,8 @@ on:
       - "vllm-radeon-vii/agx_gfx906/**"
       - "vllm-radeon-vii/cpu_onednn.py"
       - "vllm-radeon-vii/cpu_vision_*.py"
+      - "vllm-radeon-vii/weights-in-ram.patch"
+      - "agx_ai/vllm/patches/streamed_tower.py"
       - ".github/workflows/deploy-docker-vllm-radeon-vii.yml"
   workflow_dispatch:
     inputs:
@@ -215,6 +217,9 @@ jobs:
           cache-to: type=gha
           # The Dockerfile is in a subdirectory of the repository.
           context: "{{defaultContext}}:vllm-radeon-vii"
+          # streamed_tower.py (the Dockerfile's COPY --from=patches)
+          build-contexts: |
+            patches={{defaultContext}}:agx_ai/vllm/patches
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
           provenance: mode=max

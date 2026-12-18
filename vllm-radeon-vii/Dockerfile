@@ -15,7 +15,9 @@
 # (opt-in), attention of prompt chunks over an FP16 cache with heads of 128 (Qwen3-Embedding-4B) in HIP, larger tiles
 # of the Triton attention for the other prompt chunks over an FP16 cache, less VRAM (the KV cache
 # of Gemma 4's full-attention layers, RoPE tables, the embedding in RAM), and Gemma 4's MTP drafter in int4 with a
-# reduced vocabulary.
+# reduced vocabulary; and with weights-in-ram.patch: Qwen3-VL's vision tower and token embedding in pinned RAM (opt-in)
+# and exactly sized pinned RAM for the prefetch offloading.
+# The build context is this directory, with ../agx_ai/vllm/patches as the context "patches".
 # The fork itself now has the earlier fixes for the quantized embedding of the Qwen3.5/3.8 MTP module, the Triton
 # attention backend (CommonAttentionMetadata._seq_lens_cpu) and the video loader of transformers 5.19.
 
@@ -89,6 +91,17 @@ ENV GFX906_GDN_EMPTY_CORE_OUT=0
 # made Gemma 4 26B-A4B with its default top-k 64 generate at 111 instead of 163 t/s; vLLM's Triton top-k (as in v0.30)
 # is as fast as greedy decoding. See README.md.
 ENV VLLM_GFX906_SORT_FREE_SMALL_K=0
+
+# Weights in RAM (weights-in-ram.patch): the vision tower and the token embedding of Qwen3-VL's embedding and reranker
+# models in pinned RAM (VLLM_STREAM_VISION_TOWER=1, VLLM_EMBED_TOKENS_UVA=1; ../vllm-radeon-vii-embedding/config-*-ram.yaml)
+# with streamed_tower.py of ../agx_ai/vllm/patches (the build context "patches": docker build --build-context
+# patches=agx_ai/vllm/patches vllm-radeon-vii), and pinned RAM of exactly the size of each weight for vLLM's prefetch
+# offloading (empty_pinned of v0.35; PyTorch's allocator rounds up to the next power of two: 8.9 instead of ~4.3 GB for
+# a 2B model).
+COPY --from=patches streamed_tower.py /opt/vllm-venv/lib/python3.12/site-packages/vllm/model_executor/models/
+COPY weights-in-ram.patch /tmp/weights-in-ram.patch
+RUN patch -p1 --fuzz 0 -d /opt/vllm-venv/lib/python3.12/site-packages/vllm < /tmp/weights-in-ram.patch \
+    && rm /tmp/weights-in-ram.patch
 
 # The first start of a configuration compiles the kernels in a process of its own (README.md), once per image build.
 COPY --chmod=755 vllm_serve_warm.py /usr/local/bin/vllm-serve-warm

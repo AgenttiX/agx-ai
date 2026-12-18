@@ -14,3 +14,5 @@
   (the prototype: 22-23 TFLOPS-equivalent, 30 without reloads).
 - Measure the Radeon VII peak with EmbeddingGemma 2's new kernels next to Qwen4's images (alone, on the retrieval
   corpus: 2888 MiB, 181 MiB more than before).
+- Next to Mistral 5 Nano (`docker-compose.ram.yml`): the compute units by load instead of a fixed mask (40 of 60 cost the
+  pair 21-27 % also while Mistral is idle), e.g. a mask that the servers switch when Mistral's worker is busy.

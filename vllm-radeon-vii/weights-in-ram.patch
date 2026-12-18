@@ -1,0 +1,141 @@
+diff -ruN a/model_executor/models/qwen3_vl.py b/model_executor/models/qwen3_vl.py
+--- a/model_executor/models/qwen3_vl.py
++++ b/model_executor/models/qwen3_vl.py
+@@ -151,6 +151,7 @@
+     _create_qwen2vl_field_factory,
+ )
+ from .qwen3 import Qwen3DecoderLayer, Qwen3ForCausalLM, Qwen3Model
++from .streamed_tower import stream_tower, token_embedding_in_ram
+ from .utils import (
+     AutoWeightsLoader,
+     PPMissingLayer,
+@@ -1949,6 +1950,8 @@
+         self.model = Qwen3LLMModel(
+             vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model")
+         )
++        # agx-ai patch: in pinned RAM with VLLM_EMBED_TOKENS_UVA=1
++        token_embedding_in_ram(self.model.embed_tokens)
+ 
+         if get_pp_group().is_last_rank:
+             self.lm_head = ParallelLMHead(
+@@ -2055,6 +2058,9 @@
+                 prefix=maybe_prefix(prefix, "visual"),
+             )
+ 
++        # agx-ai patch: the weights in pinned RAM with VLLM_STREAM_VISION_TOWER=1
++        stream_tower(self.visual)
++
+         self.use_deepstack = hasattr(
+             config.vision_config, "deepstack_visual_indexes"
+         ) and not isinstance(self.visual, StageMissingLayer)
+diff -ruN a/model_executor/offloader/prefetch.py b/model_executor/offloader/prefetch.py
+--- a/model_executor/offloader/prefetch.py
++++ b/model_executor/offloader/prefetch.py
+@@ -21,6 +21,7 @@
+ import vllm.model_executor.offloader.prefetch_ops  # noqa: F401
+ from vllm.logger import init_logger
+ from vllm.model_executor.offloader.base import BaseOffloader, should_pin_memory
++from vllm.utils.torch_utils import pin_memory_exact
+ from vllm.utils.torch_utils import get_dtype_size
+ 
+ logger = init_logger(__name__)
+@@ -658,15 +659,20 @@
+         pin_memory = should_pin_memory()
+ 
+         # Create pinned CPU storage and copy current GPU data
+-        self._cpu_storage = torch.empty_strided(
+-            size=param.data.size(),
+-            stride=param.data.stride(),
+-            dtype=param.data.dtype,
+-            layout=param.data.layout,
+-            device="cpu",
+-            pin_memory=pin_memory,
+-        )
+-        self._cpu_storage.copy_(param.data)
++        if pin_memory and param.data.is_contiguous():
++            # agx-ai patch: of exactly its size (PyTorch's allocator rounds up to
++            # the next power of two)
++            self._cpu_storage = pin_memory_exact(param.data)
++        else:
++            self._cpu_storage = torch.empty_strided(
++                size=param.data.size(),
++                stride=param.data.stride(),
++                dtype=param.data.dtype,
++                layout=param.data.layout,
++                device="cpu",
++                pin_memory=pin_memory,
++            )
++            self._cpu_storage.copy_(param.data)
+ 
+         self.offloaded_bytes = (
+             self._cpu_storage.numel() * self._cpu_storage.element_size()
+@@ -692,7 +698,14 @@
+         param = self._param
+ 
+         if param.data.device.type == "cpu":
+-            if should_pin_memory() and not param.data.is_pinned():
++            if (
++                should_pin_memory()
++                and not param.data.is_pinned()
++                and param.data.is_contiguous()
++            ):
++                # agx-ai patch: of exactly its size
++                self._cpu_storage = pin_memory_exact(param.data)
++            elif should_pin_memory() and not param.data.is_pinned():
+                 pinned = torch.empty_strided(
+                     size=param.data.size(),
+                     stride=param.data.stride(),
+diff -ruN a/utils/torch_utils.py b/utils/torch_utils.py
+--- a/utils/torch_utils.py
++++ b/utils/torch_utils.py
+@@ -1,10 +1,13 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import contextlib
++import math
++import mmap
+ import os
+ import random
+ import sys
+ import threading
++import weakref
+ from collections.abc import Callable, Collection
+ from typing import TYPE_CHECKING, Any, TypeVar
+ 
+@@ -901,6 +904,36 @@
+     raise ValueError("Invalid type for tensors")
+ 
+ 
++def empty_pinned(shape: Collection[int], dtype: torch.dtype) -> torch.Tensor:
++    """Allocate a pinned CPU tensor of exactly its size (agx-ai patch, from v0.35).
++
++    pin_memory=True uses PyTorch's caching host allocator, which rounds every
++    block up to the next power of two (e.g. a decoder layer's 50 MB projection
++    to 64 MiB, the 0.62 GB token embedding of a 2B model to 1 GiB). Tensors of
++    1 MiB or more are instead backed by their own anonymous memory mapping,
++    registered with hipHostRegister/cudaHostRegister and unregistered before
++    the mapping is released with the tensor.
++    """
++    nbytes = math.prod(shape) * dtype.itemsize
++    if nbytes < 1 << 20 or not torch.cuda.is_available():
++        return torch.empty(tuple(shape), dtype=dtype, device="cpu", pin_memory=True)
++    buf = mmap.mmap(-1, nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
++    host = torch.frombuffer(buf, dtype=torch.uint8)
++    cudart = torch.cuda.cudart()
++    ptr = host.data_ptr()
++    if cudart.cudaHostRegister(ptr, nbytes, 0) != cudart.cudaError.success:
++        return torch.empty(tuple(shape), dtype=dtype, device="cpu", pin_memory=True)
++    weakref.finalize(buf, cudart.cudaHostUnregister, ptr)
++    return host.view(dtype).view(tuple(shape))
++
++
++def pin_memory_exact(tensor: torch.Tensor) -> torch.Tensor:
++    """Copy a tensor to pinned CPU memory of exactly its size (see empty_pinned)."""
++    out = empty_pinned(tensor.shape, tensor.dtype)
++    out.copy_(tensor)
++    return out
++
++
+ def get_accelerator_view_from_cpu_tensor(cpu_tensor: torch.Tensor) -> torch.Tensor:
+     """Get an accelerator view of a CPU tensor via Unified Virtual Addressing."""
+     from vllm.platforms import current_platform
