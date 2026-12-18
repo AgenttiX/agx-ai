@@ -1002,9 +1002,10 @@ What has given the largest gains, roughly in order:
   runs ~2.3 times as long, as its waves get only the compute units that the neighbour leaves free (Mistral 5 Nano's
   expert worker next to the embedding pair on 40 of 60 units: as fast as when restricted to the other 20 units, and
   there the neighbour's HBM traffic cost only ~10 %). A higher queue priority (`hipStreamCreateWithPriority`), wave
-  priority (`s_setprio`) and blit instead of SDMA copies (`HSA_ENABLE_SDMA=0`) did not help. What helps: fewer
-  registers per thread (more waves per unit: 9-12 % from smaller tiles) and fewer units for the neighbour
-  (`vllm-rtx3090-nemochonk/README.md`, "The worker's wait under load").
+  priority (`s_setprio`) and blit instead of SDMA copies (`HSA_ENABLE_SDMA=0`) did not help. Fewer registers per
+  thread (more waves per unit: 9-12 % from smaller tiles) and fewer units for the neighbour (24 % less latency) helped
+  the kernel, but Mistral's speed by at most ~2.5 % (`vllm-rtx3090-nemochonk/README.md`, "The worker's wait under
+  load").
 - CPU image (`vllm/vllm-openai-cpu`): `dtype: float32` on CPUs without BF16 (Zen 2: BF16 5x, FP16 6x slower),
   `VLLM_CPU_KVCACHE_SPACE` (1 GiB is enough for bidirectional models, which keep no KV cache); do not give it GPUs.
   Threads: `VLLM_CPU_OMP_THREADS_BIND=nobind` with `OMP_NUM_THREADS` on a machine shared with other users

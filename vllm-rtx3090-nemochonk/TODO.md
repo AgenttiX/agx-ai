@@ -16,7 +16,9 @@
 - Next to the embedding pair: while it works without a pause, chat still falls from ~92-97 to ~84 t/s. The worker's
   kernels then take ~2.3 times as long, as they get only the 20 units that the pair leaves free (README.md, "The
   worker's wait under load": queue and wave priorities, blit copies and other tiles did not help; 30 units for the pair
-  gave Mistral ~2.5 % for a quarter of the pair's speed). Left: kernels that need fewer units per byte (above).
+  gave Mistral ~2.5 % for a quarter of the pair's speed). Kernels that need fewer units per byte (above) would help the
+  worker, but expect little for Mistral: 10-24 % less latency of the worker moved chat by at most ~2.5 %. What else
+  limits it under load is open (a profile of a decode step with the pair working).
 - Images: the tower in CUDA graphs or with int8 weights (~0.6 s for 1540 x 1540 pixels, the copies over PCIe overlap);
   several images of a request in one batch are already encoded together (up to `NEMOCHONK_VISION_PATCHES`).
 - The layers that stayed in BF16 (the Gated DeltaProduct's output projections, 3072 x 1536: int8 was slower there) in a

@@ -96,9 +96,9 @@ __device__ __forceinline__ float sum32(float v) {
 
 // One workgroup: 16 rows of w1 of one job (2 per half-wave of 32 lanes). h[job][t][row]. All loads of a thread are
 // issued before the arithmetic, so that the HBM's latency is hidden. x in FP16 in LDS, FP32 sums per block of 32.
-// The tiles (16 rows here, 32 in k_w2; 2026-12-18): 9-12 % faster than 32 and 64 rows (fewer registers, 8 instead of
-// 4-5 waves per SIMD); larger tiles, x in registers instead of LDS, a decode without the table, s_setprio and higher
-// occupancy targets were slower or the same (README.md, "The worker's wait under load").
+// The tiles (16 rows here, 32 in k_w2; 2026-12-18): 9-12 % faster than 32 and 64 rows (28 and 30 instead of 53 and 46
+// registers: 9 and 8 instead of 4 and 5 waves per SIMD); larger tiles, x in registers instead of LDS, a decode without
+// the table and s_setprio were slower or the same (README.md, "The worker's wait under load").
 constexpr int W1_ROWS = 16, W2_ROWS = 32, CHUNK = 512;
 __global__ void __launch_bounds__(256) k_w1(const uint8_t* __restrict__ arena, const Job* __restrict__ jobs,
                                            const float* __restrict__ x, float* __restrict__ h) {

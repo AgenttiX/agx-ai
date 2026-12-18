@@ -14,7 +14,7 @@ itself if the worker does not answer within 50 ms or its heartbeat stops. The wo
 (`done_ns`), from which the server measures its latency for the split (protocol version 2: the worker and the vLLM
 image have to be from the same version, or the server does not use the worker).
 
-Kernels: `k_w1` (32 rows per workgroup, all loads of a thread issued first, the activation), `k_w2` (64 rows and 512
+Kernels: `k_w1` (16 rows per workgroup, all loads of a thread issued first, the activation), `k_w2` (32 rows and 512
 neurons per workgroup, the words whose 8 neurons are all zero for the job's tokens skipped and not read), and `k_sum`
 (gfx906 has no float atomics in global memory; with the CAS loops of `atomicAdd`, `k_w2` was twice as slow). The
 products are FP16 dot products (`v_dot2_f32_f16`, sums in FP32): a table of the 256 bytes as FP16 pairs in LDS turns a

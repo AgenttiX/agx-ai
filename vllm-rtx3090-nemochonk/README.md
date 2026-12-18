@@ -220,10 +220,10 @@ So the worker does not wait in front of the pair's kernels: its own kernels take
 by the compute units, not by the HBM: on the 20 free units alone, the pair's load costs them only ~10 % (378 -> 424,
 978 -> 1100 µs), and they are almost as fast there as on all 60 units under load, so the waves that land on the
 pair's 40 units add little. Even the loads alone slow down as much. Priorities of the queue or the waves do not help
-(the pair's waves keep their units), and neither do the copies (the blit kernels only shorten them from ~42 to ~19 µs,
-and the copies are ~5 % of the time). Smaller tiles give the kernels more waves per unit (27 instead of 53 registers
-in w1: 8 instead of 4 waves per SIMD), 9-12 % faster idle and under load, with the same results (each row's sum is
-unchanged). What else is left: fewer units for the pair while Mistral generates, or kernels that need fewer units per
+(the pair's waves keep their units), and neither do the copies (14-48 µs under load, varying between runs with either
+setting, ~5 % of the time). Smaller tiles are 9-12 % faster idle and under load, with the same results (each row's
+sum is unchanged); they need fewer registers (28 instead of 53 in w1, 30 instead of 46 in w2), so that 9 and 8 instead
+of 4 and 5 waves fit per SIMD, which probably hides more of the loads' latency. What else is left: fewer units for the pair while Mistral generates, or kernels that need fewer units per
 byte (the TODO's single kernel per job).
 
 The pair on 30 instead of 40 units while Mistral generates, alternating, the new worker (chat test under load as above;
@@ -237,10 +237,12 @@ the pair's tests while Mistral generates requests of 400 tokens without a pause)
 Mistral would gain ~2.5 %, within the noise of single runs, for a quarter of the pair's speed, so the pair keeps 40
 units (`EMBEDDING_CU_LAST` of the pair's compose file sets it).
 
-The smaller tiles end to end, alternating with the old worker image (chat under the pair's load, 40 units): 75.5
-(after the pair's start; one request at 57 t/s), 83.1 and 86.1 t/s against 82.7 and 83.9 t/s with the old tiles, with
-the pair idle 91.4 t/s. No difference beyond the noise: the split by measured times gives the faster Radeon VII only a
-little more work.
+The smaller tiles end to end, alternating with the old worker image (chat under the pair's load, 40 units): 75.5 (one
+request at 57 t/s), 83.1 and 86.1 t/s against 82.7 and 83.9 t/s with the old tiles. With the pair idle, alternating too:
+93.2 and 94.0 against 91.6 and 92.4 t/s (the worker's request counter checked in each run). No difference beyond the
+noise: the split by measured times gives the faster Radeon VII only a little more work. Neither 10 % (tiles) nor 24 %
+(30 units for the pair) less latency of the worker under load moved chat by more than ~2.5 %, so the worker's latency is
+no longer what limits Mistral there.
 
 ## Context: the K/V in RAM (2026-12-18)
 
