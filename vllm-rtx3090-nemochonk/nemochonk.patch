@@ -1,3 +1,24 @@
+diff --git a/vllm/config/vllm.py b/vllm/config/vllm.py
+--- a/vllm/config/vllm.py
++++ b/vllm/config/vllm.py
+@@ -836,6 +836,17 @@
+         max_num_seqs = self.scheduler_config.max_num_seqs
+         speculative_config = self.speculative_config
+         num_new_sampled_tokens = decode_query_len - self.num_speculative_tokens
++        # agx-ai: the number of drafts follows the acceptance
++        from vllm.v1.spec_decode.dynamic import agx_draft_count
++
++        drafts = agx_draft_count.choices()
++        if drafts and speculative_config is not None and num_new_sampled_tokens > 0:
++            if drafts[1] != self.num_speculative_tokens or max_num_seqs != 1:
++                raise ValueError(
++                    "NEMOCHONK_DRAFTS needs max_num_seqs 1 and its larger number as "
++                    "num_speculative_tokens"
++                )
++            return {k + num_new_sampled_tokens: max_num_seqs for k in drafts}
+         if (
+             speculative_config is None
+             or not speculative_config.uses_dynamic_speculative_decoding()
 diff --git a/vllm/model_executor/layers/logits_processor.py b/vllm/model_executor/layers/logits_processor.py
 --- a/vllm/model_executor/layers/logits_processor.py
 +++ b/vllm/model_executor/layers/logits_processor.py
@@ -781,3 +802,45 @@ diff --git a/vllm/utils/deep_gemm.py b/vllm/utils/deep_gemm.py
      kwargs = {} if indices is None else {"indices": indices}
      return _get_paged_mqa_logits_metadata_impl(
          context_lens, block_size, num_slots, **kwargs
+diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -93,6 +93,7 @@
+ )
+ from vllm.v1.outputs import DraftTokenIds, KVConnectorOutput, ModelRunnerOutput
+ from vllm.v1.request import Request, RequestStatus, StreamingUpdate
++from vllm.v1.spec_decode.dynamic import agx_draft_count  # agx-ai
+ from vllm.v1.spec_decode.dynamic.utils import build_dynamic_sd_schedule_lookup
+ from vllm.v1.spec_decode.metrics import SpecDecodingStats
+ from vllm.v1.structured_output import StructuredOutputManager
+@@ -370,6 +371,7 @@
+         # lookahead slots.
+         self.can_skip_drafts = self.num_lookahead_tokens > 0
+         self.dynamic_sd_lookup: list[int] | None = None
++        self.agx_drafts = agx_draft_count.make()  # agx-ai
+         if (
+             speculative_config is not None
+             and speculative_config.num_speculative_tokens_per_batch_size
+@@ -1959,6 +1961,11 @@
+                 len(num_scheduled_tokens)
+             ]
+ 
++        if self.agx_drafts is not None and len(num_scheduled_tokens) == 1:  # agx-ai
++            num_spec_tokens_to_schedule = self.agx_drafts.next(
++                next(iter(num_scheduled_tokens))
++            )
++
+         scheduler_output = SchedulerOutput(
+             scheduled_new_reqs=new_reqs_data,
+             scheduled_cached_reqs=cached_reqs_data,
+@@ -2778,6 +2785,10 @@
+                 num_sampled = self.num_sampled_tokens_per_step
+                 num_accepted = max(len(generated_token_ids) - num_sampled, 0)
+                 num_rejected = len(scheduled_spec_token_ids) - num_accepted
++                if self.agx_drafts is not None:  # agx-ai
++                    self.agx_drafts.update(
++                        req_id, len(scheduled_spec_token_ids), num_accepted
++                    )
+                 # Rejections roll back num_computed_tokens (and, under async
+                 # scheduling, num_output_placeholders, which covers the spec
+                 # tokens). A stale rejection count predates the preemption

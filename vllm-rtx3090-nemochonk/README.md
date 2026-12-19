@@ -575,6 +575,7 @@ steps), `NEMOCHONK_THP=1` (huge pages for the host buffers), `NEMOCHONK_SPLIT=fi
 Radeon VII by fixed costs instead of measured times), `NEMOCHONK_CPU_US` / `NEMOCHONK_RVII_US` /
 `NEMOCHONK_RVII_FIXED_US` (those costs, and the prior of the measured split), `NEMOCHONK_VISION_STREAM=0` (the vision tower in VRAM, 3.3 GB),
 `NEMOCHONK_VISION_PATCHES` (patches encoded at once, 16384), `NEMOCHONK_OVERLAP=0` (the cold experts after the mixer),
-`NEMOCHONK_ADAPT=0` (the fixed ranking, 9.4 GiB less RAM), `NEMOCHONK_ADAPT_HALF_LIFE` (steps, 300), `NEMOCHONK_KV_VRAM`
+`NEMOCHONK_ADAPT=0` (the fixed ranking, 9.4 GiB less RAM), `NEMOCHONK_ADAPT_HALF_LIFE` (steps, 300) and the other
+constants of the scores (`placement.cu`), `NEMOCHONK_DRAFTS` (the number of drafts by the acceptance, `agx_draft_count.py`), `NEMOCHONK_KV_VRAM`
 (tokens whose K/V are in the VRAM too, 64512; 0: none). Of the compose file: `NEMOCHONK_RVII_PER_BLOCK` (experts per
 block on the Radeon VII, 132; empty: as many as fit).

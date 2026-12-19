@@ -23,6 +23,11 @@ contexts, i.e. exactly where a lossy KV cache matters. Tokens accepted from spec
 have no probabilities, so disable speculative decoding on the test server for this (it does not change the main
 model's distributions); the coverage is reported.
 
+The third test, ``prompts`` (only vLLM), gives many more positions per minute: the top ``--logprobs`` tokens at every
+position of ``--prompt-files`` (default: Python code of the standard library and ``vllm/OPTIMIZATIONS.md``), the
+perplexity of the texts, and with ``--reference`` the KL divergence. vLLM computes the logits of a whole prompt chunk at
+once, so the test server needs a small ``max-num-batched-tokens`` (e.g. 256) with a large vocabulary.
+
 The needles and questions are generated from ``--seed``, so different runs with the same arguments are comparable.
 llama-perplexity's KL divergence (``llama_cpp/kld.py``) is the more precise method, but it is not usable for all
 models: with Gemma 4 26B-A4B on raw text, even a different ubatch size flips ~30 % of the top tokens.
@@ -221,6 +226,51 @@ def test_agreement(server: Server, model: str, depths: list[int], max_tokens: in
     return out
 
 
+def test_prompts(server: Server, model: str, files: list[Path], max_tokens: int, logprobs: int) -> list[dict[str, Any]]:
+    """The log-probabilities of the tokens of some texts (up to max_tokens each) and of the top tokens there."""
+    texts = {f.name: f.read_text(encoding="utf-8") for f in files}
+    out = []
+    for name, text in texts.items():
+        print(f"prompts: {name}...", file=sys.stderr)
+        n_tokens = min(max_tokens, len(server.tokenize(model, text[:max_tokens * 5])))
+        r = server.request("/v1/completions", {
+            "model": model, "prompt": head_tokens(server, model, text, n_tokens, name), "max_tokens": 1,
+            "temperature": 0.0, "prompt_logprobs": logprobs, "cache_salt": os.urandom(8).hex()})
+        # Per token: {token id: {"logprob", "rank", ...}} of the top tokens and the token itself; nothing for the first
+        tops = [{t: (v["rank"], round(v["logprob"], 5)) for t, v in p.items()}
+                for p in r["choices"][0]["prompt_logprobs"] if p]
+        out.append({"id": name, "nll": [-prompt_token(p) for p in tops],
+                    "tops": [{t: lp for t, (rank, lp) in p.items() if rank <= logprobs} for p in tops]})
+    return out
+
+
+def prompt_token(entry: dict[str, tuple[int, float]]) -> float:
+    """The log-probability of the prompt's own token, which vLLM puts first among the top tokens of a position."""
+    return next(iter(entry.values()))[1]
+
+
+def compare_prompts(result: dict[str, Any], ref: dict[str, Any]) -> list[dict[str, Any]]:
+    """The KL divergence, the changed top tokens and the perplexities of the texts that both runs have."""
+    old = {t["id"]: t for t in ref.get("prompts", [])}
+    rows = []
+    for t in result.get("prompts", []):
+        b = old.get(t["id"])
+        if b is None or len(b["tops"]) != len(t["tops"]):
+            continue
+        klds = sorted(token_kld(y, x) for x, y in zip(t["tops"], b["tops"], strict=True))
+        flips = sum(max(x, key=x.__getitem__) != max(y, key=y.__getitem__)
+                    for x, y in zip(t["tops"], b["tops"], strict=True))
+        rows.append({"id": t["id"], "positions": len(klds), "mean_kld": round(sum(klds) / len(klds), 6),
+                     "median_kld": round(klds[len(klds) // 2], 6), "p99_kld": round(klds[int(len(klds) * 0.99)], 5),
+                     "top_token_flips": flips, "perplexity": perplexity(t), "reference_perplexity": perplexity(b)})
+    return rows
+
+
+def perplexity(text: dict[str, Any]) -> float:
+    """The perplexity of a text of test_prompts()."""
+    return round(math.exp(sum(text["nll"]) / len(text["nll"])), 4)
+
+
 def common_prefix(a: str, b: str) -> int:
     """Return the length of the common prefix of the two strings."""
     n = min(len(a), len(b))
@@ -303,6 +353,8 @@ def compare(result: dict[str, Any], ref: dict[str, Any]) -> dict[str, Any]:
             a, b = g["reasoning"] + "\n" + g["content"], rg[g["id"]]
             rows.append({"id": g["id"], "identical": a == b, "common_prefix_chars": common_prefix(a, b),
                          "length": len(b)})
+    if prompts := compare_prompts(result, ref):
+        cmp["prompts"] = prompts
     if rows:
         cmp["agreement_identical"] = f"{sum(r['identical'] for r in rows)}/{len(rows)}"
         cmp["agreement_mean_common_prefix_fraction"] = round(
@@ -320,6 +372,9 @@ def compact(result: dict[str, Any]) -> dict[str, Any]:
             {**d, "answers": [{k: a[k] for k in ("kind", "expected", "answer", "correct")} for a in d["answers"]]}
             for d in out["retrieval"]
         ]
+    if "prompts" in out:
+        out["prompts"] = [{"id": t["id"], "positions": len(t["nll"]), "perplexity": perplexity(t)}
+                          for t in out["prompts"]]
     if "agreement" in out:
         out["agreement"] = [
             {"id": g["id"], "length": len(g["reasoning"] + "\n" + g["content"])} for g in out["agreement"]
@@ -334,7 +389,8 @@ def main() -> int:
     parser.add_argument("--api-key", help="API key, if the server was started with one")
     parser.add_argument("--env-file", type=Path, help="read the key from LLAMA_API_KEY=... in this file")
     parser.add_argument("--model", help="chat model id (default: first loaded non-embedding model)")
-    parser.add_argument("--tests", nargs="+", choices=["retrieval", "agreement"], default=["retrieval", "agreement"])
+    parser.add_argument("--tests", nargs="+", choices=["retrieval", "agreement", "prompts"],
+                        default=["retrieval", "agreement"])
     parser.add_argument("--depth", type=int, nargs="+", default=[8000, 32000, 60000, 75000],
                         help="context lengths in tokens for the retrieval test (default %(default)s)")
     parser.add_argument("--lookups", type=int, default=32,
@@ -345,6 +401,12 @@ def main() -> int:
                              "(default %(default)s)")
     parser.add_argument("--agreement-n-predict", type=int, default=512,
                         help="tokens per agreement output (default %(default)s)")
+    parser.add_argument("--prompt-files", type=Path, nargs="+",
+                        default=[Path(json.__file__).with_name("decoder.py"),
+                                 Path(__file__).parents[2] / "vllm" / "OPTIMIZATIONS.md"],
+                        help="texts of the prompts test (default: Python code and Markdown)")
+    parser.add_argument("--prompt-tokens", type=int, default=2000,
+                        help="most tokens of each text of the prompts test (default %(default)s)")
     parser.add_argument("--answer-prefill", action="store_true",
                         help="start each retrieval answer with an empty assistant message, for models that think "
                              "although thinking is disabled (Inkling 2)")
@@ -411,6 +473,8 @@ def main() -> int:
         )
     if "agreement" in args.tests:
         result["agreement"] = test_agreement(server, model, args.agreement_depth, args.agreement_n_predict)
+    if "prompts" in args.tests:
+        result["prompts"] = test_prompts(server, model, args.prompt_files, args.prompt_tokens, args.logprobs)
     if ref:
         result["comparison"] = compare(result, ref)
     full_output.parent.mkdir(parents=True, exist_ok=True)
@@ -429,7 +493,13 @@ def main() -> int:
         total = sum(d["lookup_correct"] + d["two-step_correct"] for d in result["retrieval"])
         n = sum(d["lookup_total"] + d["two-step_total"] for d in result["retrieval"])
         print(f"| **All** | | **{total}/{n}** | |")
+    for t in result.get("prompts", []):
+        print(f"{t['id']}: {len(t['nll'])} positions, perplexity {perplexity(t)}")
     if c := result.get("comparison"):
+        for t in c.get("prompts", []):
+            print(f"{t['id']}: mean KLD {t['mean_kld']}, median {t['median_kld']}, 99 % {t['p99_kld']}, top token "
+                  f"changed at {t['top_token_flips']} of {t['positions']}, perplexity {t['perplexity']} "
+                  f"(reference {t['reference_perplexity']})")
         print(f"\nCompared with `{c['reference_label']}` ({c['reference_date']}): retrieval answers identical "
               f"{c.get('retrieval_same_answer', '-')}, greedy outputs identical {c.get('agreement_identical', '-')}, "
               f"mean common prefix {c.get('agreement_mean_common_prefix_fraction', '-')} of the reference length.")

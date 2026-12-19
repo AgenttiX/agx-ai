@@ -126,3 +126,21 @@ def test_main_with_reference(fake_llama: FakeServer, results_dir: Path, monkeypa
     monkeypatch.setattr("sys.argv", [*base, "--label", "third", "--reference", "missing"])
     with pytest.raises(SystemExit, match="No run labelled"):
         quality_http.main()
+
+
+def test_prompts(fake_vllm: FakeServer, tmp_path: Path) -> None:
+    server = bench_http.connect(fake_vllm.url, None, 5)
+    text = tmp_path / "text.txt"
+    text.write_text("one two three four five six seven eight nine ten " * 20)
+    result = {"prompts": quality_http.test_prompts(server, CHAT_MODEL, [text], 50, 20)}
+    run = result["prompts"][0]
+    assert set(run["nll"]) == {1.0}
+    assert quality_http.perplexity(run) == pytest.approx(math.e, abs=1e-3)
+    same = quality_http.compare_prompts(result, result)[0]
+    assert (same["positions"], same["mean_kld"], same["top_token_flips"]) == (len(run["nll"]), 0.0, 0)
+    other = {"prompts": [{**run, "tops": [{"5": -0.5, "7": -1.0}, *run["tops"][1:]]}]}
+    changed = quality_http.compare_prompts(other, result)[0]
+    assert changed["top_token_flips"] == 1
+    assert changed["mean_kld"] > 0
+    assert quality_http.compact(result)["prompts"] == [
+        {"id": "text.txt", "positions": len(run["nll"]), "perplexity": quality_http.perplexity(run)}]

@@ -43,6 +43,21 @@ int main() {
   s.add_steps(steps.data(), 8);
   r = choose();
   CHECK(r.size() == 3 && r[0].block == 6 && r[0].in == 401 && r[1].block == 3 && r[2].block == 5);
+  // Batches that depend on each other: 1 replaces 0, then 2 replaces 1. Only in this order do they fit.
+  std::vector<int> slots(BLOCKS * EXPERTS, -1);
+  slots[0] = 7;
+  const std::vector<Replacement> first{{0, 1, 0, 1.f}}, second{{0, 2, 1, 1.f}};
+  CHECK(fits(slots.data(), first) && !fits(slots.data(), second));
+  slots[0] = -1;
+  slots[1] = 7;
+  CHECK(!fits(slots.data(), first) && fits(slots.data(), second));
+  // The second batch is in the first buffer
+  uint64_t number[2] = {2, 1};
+  CHECK(oldest(number, 2) == 1);
+  number[1] = 0;
+  CHECK(oldest(number, 2) == 0);
+  number[0] = 0;
+  CHECK(oldest(number, 2) == -1);
   // Old usage fades
   const float before = s.at(6, 401);
   std::fill(steps.begin(), steps.end(), 0);

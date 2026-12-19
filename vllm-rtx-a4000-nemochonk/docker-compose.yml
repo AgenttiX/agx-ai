@@ -41,6 +41,9 @@ services:
       NEMOCHONK_ADAPT: ${NEMOCHONK_ADAPT:-1}
       # The latest n tokens' K/V rows in the VRAM too, 528 bytes for each of 9 layers (306 MB per GPU); 0: none
       NEMOCHONK_KV_VRAM: ${NEMOCHONK_KV_VRAM:-64512}
+      # The numbers of drafted tokens: the larger one while the latest drafts were accepted often enough (edits 193 instead
+      # of 182 t/s, chat the same); empty: always num_speculative_tokens of config.yaml
+      NEMOCHONK_DRAFTS: ${NEMOCHONK_DRAFTS-2,3}
       # The CPU threads of each GPU's experts (GPU 0; GPU 1), one per core: one CCX of two CCDs per GPU, so that the two
       # servers read RAM through all four CCDs' links (~42 GB/s each); 1-8;9-16 (mostly CCDs 0-1) was 3.6 % slower in
       # the edit test. The first CCX of each CCD stays free for the serving processes and other users (README.md).

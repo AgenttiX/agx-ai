@@ -462,6 +462,11 @@ What has given the largest gains, roughly in order:
   every drafted token adds (token, expert) pairs to each MoE block that the CPU computes while the GPU waits. MTP 2
   instead of the model card's 3: the CPU's share 270 -> 222 µs per block, acceptance 29 -> 41 %, chat +6-10 %, prompts at
   32k +11 %; edits 3 % slower.
+- **Let the number of drafts follow the acceptance** (Mistral 5 Nano on two RTX A4000, 2026-12-19): 3 drafts instead of 2
+  make a step ~16 % longer there: edits +5 %, chat -5 %. vLLM's runner can change the number from step to step (its
+  `num_speculative_tokens_per_batch_size`), but chooses it by the batch size only. With the scheduler choosing it from the
+  averages of the last ~16 steps ([`agx_draft_count.py`](../agx_ai/vllm/nemochonk/agx_draft_count.py), for one request at
+  a time): edits 193 instead of 182 t/s, chat and long answers unchanged.
 - **Quantize the drafter** (Gemma 4, 2026-12-10, [`quantize/gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)):
   Google's QAT assistants are trained for Q4_0, so int4 drafts as well as BF16 (31B: acceptance 57 % with both) with 250
   instead of 900 MiB; with the lm_head's rows of 28928 frequent tokens
@@ -854,6 +859,17 @@ What has given the largest gains, roughly in order:
   long answers. Do it outside Python (its main thread launches the steps), and copy from the RAM, not from the disk.
   With TP 2 on two RTX A4000 (48 of 256 own experts per block on each GPU, the others on the CPU): 22 % less time per step in
   edits, 11 % in long answers. Short answers on changing topics gain little.
+  Put batches of replacements in place in the order in which they were chosen: a later one can replace an expert that an
+  earlier one is still bringing in. Out of order, the weights went to slot -1, over other data in the VRAM, and all later
+  answers were broken. Fewer cold experts are not always faster: other constants of the scores cut them by 17 % (3.5 instead
+  of 4.2 per block and GPU) with more replacements, and the steps took as long as before (three starts each).
+- **Fewer than 8 bits for dense layers in decode** (Mistral 5 Nano, RTX A4000, 2026-12-19): not adopted. Int4 with a scale per
+  32 values had a mean KLD of 0.006 (the recurrence's input projections) to 0.02 (the shared experts) against int8, at a
+  noise floor of 0.0017. 6 bits (a nibble and a 2-bit plane) took 16-31 % longer than int8 in a Triton GEMV on the tensor
+  cores, as unpacking costs more than the bytes save.
+- **Larger prompt chunks with experts streamed over PCIe** (Mistral 5 Nano, TP 2 on two RTX A4000, 2026-12-19): a chunk uses
+  nearly all experts whatever its size, so their copies are shared by more tokens: 2899 / 3082 / 3149 t/s at 100k tokens
+  with chunks of 4096 / 6144 / 8192 tokens.
 - **Cast integer arguments of Triton kernels to int64 before address arithmetic** (2026-12-19): Triton passes a Python integer
   that fits as an int32, so `ptr + offset * 16` overflowed with an offset below 2^31, and whether it did depended on the
   addresses of the buffers: an illegal memory access on one machine, none on another. `offset.to(tl.int64) * 16`.

@@ -32,6 +32,7 @@ RUN cd / && SITE="$(python3 -c 'import importlib.util as u; print(u.find_spec("v
     && cp -r /tmp/fork/vllm/. "$SITE/" \
     && patch -p1 --fuzz 0 -d "$SITE/.." < /tmp/nemochonk.patch \
     && cp /tmp/nemochonk/*.py "$SITE/models/mistral/mistral_large5/nvidia/" \
+    && mv "$SITE/models/mistral/mistral_large5/nvidia/agx_draft_count.py" "$SITE/v1/spec_decode/dynamic/" \
     && python3 -m compileall -q "$SITE/models/mistral" \
     && rm -r /tmp/fork /tmp/nemochonk /tmp/nemochonk.patch \
     && (uv pip install --system --no-cache "mistral_common[image]==2.0.0rc1" \

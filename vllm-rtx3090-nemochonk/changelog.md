@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-19 (3)
+
+None of this has been run on this machine yet.
+
+- Fixed: with `NEMOCHONK_ADAPT` (on by default), replacements of experts in the VRAM could be put in place in the wrong order,
+  which wrote weights over other data in the VRAM and broke all later answers until a restart. Seen once on the RTX A4000s
+  with more frequent replacements (`../vllm-rtx-a4000-nemochonk/README.md`).
+- New, off by default here: `NEMOCHONK_DRAFTS=2,3`, a third drafted token while nearly all are accepted (TODO.md).
+
 ## 2026-12-19 (2)
 
 - Fixed: a possible crash at the first request with `NEMOCHONK_KV_VRAM` (on by default): the kernel that writes the K/V rows

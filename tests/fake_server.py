@@ -218,8 +218,13 @@ class FakeServer:
                 max_tokens = payload.get("max_tokens", 16)
                 if not payload.get("stream"):
                     reply = "".join(REPLY)
+                    choice: dict[str, Any] = {"index": 0, "message": {"role": "assistant", "content": reply}}
+                    if payload.get("prompt_logprobs"):  # the prompt's own token first, nothing for the first one
+                        choice["prompt_logprobs"] = [None] + [
+                            {"5": {"logprob": -1.0, "rank": 2}, "7": {"logprob": -0.5, "rank": 1}}
+                            for _ in range(prompt_n - 1)]
                     self.send(200, {
-                        "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}}],
+                        "choices": [choice],
                         "usage": {"prompt_tokens": prompt_n, "completion_tokens": len(REPLY)},
                         "timings": server.timings(prompt_n, len(REPLY)),
                     })

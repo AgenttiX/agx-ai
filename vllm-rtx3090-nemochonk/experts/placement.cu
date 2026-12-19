@@ -32,7 +32,13 @@ size_t nemo_expert_bytes();
 
 namespace {
 
-constexpr int BATCH = 12, BUFFERS = 2, RVII_BATCH = 16, INTERVAL = 8;
+constexpr int BATCH = 12, BUFFERS = 2, RVII_BATCH = 16;
+
+// A number from the environment, if it is set
+template <typename T>
+void setting(const char* name, T& value) {
+  if (const char* v = std::getenv(name)) value = static_cast<T>(std::atof(v));
+}
 
 struct Block {
   char *w1, *s1, *second;  // the hot experts' places: Humming's w1 and its scales, w2 with its scales (hot.cu)
@@ -46,7 +52,13 @@ class Placement {
       : server_(server), address_(address), slots_(host_slots), scores_(prior), usage_(usage), table_(table),
         scale_table_(scale_table), w1_bytes_(w1_bytes), s1_bytes_(s1_bytes) {
     std::copy(blocks, blocks + BLOCKS, blocks_);
-    if (const char* v = std::getenv("NEMOCHONK_ADAPT_HALF_LIFE")) scores_.half_life = std::atof(v);
+    setting("NEMOCHONK_ADAPT_HALF_LIFE", scores_.half_life);
+    setting("NEMOCHONK_ADAPT_CARRY", scores_.carry);
+    setting("NEMOCHONK_ADAPT_PRIOR", scores_.prior_pairs);
+    setting("NEMOCHONK_ADAPT_PROMPT", scores_.prompt_pairs);
+    setting("NEMOCHONK_ADAPT_FACTOR", factor_);
+    setting("NEMOCHONK_ADAPT_MARGIN", margin_);
+    setting("NEMOCHONK_ADAPT_INTERVAL", interval_);
     cudaGetDevice(&device_);
     cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking);
     cudaHostAlloc(&counts_, sizeof(int) * BLOCKS * EXPERTS, 0);
@@ -82,10 +94,12 @@ class Placement {
       scores_.start_answer();
       choose_ = true;
     }
-    for (auto& b : buffers_)
-      if (b.state == ARRIVED)
-        if (const int e = promote(b, stream)) return e;
-    if (++steps_ - counted_at_ >= INTERVAL && !counting_) {
+    // In the order of the copies: choose() takes the earlier batches as in place
+    for (int i; (i = oldest(number_, BUFFERS)) >= 0 && buffers_[i].state == ARRIVED;) {
+      number_[i] = 0;
+      if (const int e = promote(buffers_[i], stream)) return e;
+    }
+    if (++steps_ - counted_at_ >= interval_ && !counting_) {
       cudaMemcpyAsync(counts_, usage_, sizeof(int) * BLOCKS * EXPERTS, cudaMemcpyDeviceToHost, stream);
       cudaEventRecord(counted_, stream);
       counted_steps_ = steps_ - counted_at_;
@@ -104,9 +118,11 @@ class Placement {
     cudaEvent_t copied, converted;
   };
 
-  bool hot(int b, int e) const { return slots_[b * EXPERTS + e] >= 0; }
-
   int promote(Buffer& b, cudaStream_t stream) {
+    if (!fits(slots_, b.experts)) {
+      std::fprintf(stderr, "nemo placement: a batch of replacements does not fit the experts in the VRAM\n");
+      return cudaErrorUnknown;  // never write outside the slots
+    }
     long long places[BATCH][7];
     for (size_t i = 0; i < b.experts.size(); ++i) {
       const Replacement& r = b.experts[i];
@@ -135,11 +151,12 @@ class Placement {
     const auto apply = [&in](const std::vector<Replacement>& all) {
       for (const auto& r : all) { in[r.block * EXPERTS + r.in] = 1; in[r.block * EXPERTS + r.out] = 0; }
     };
-    for (const auto& b : buffers_)
-      if (b.state == COPYING || b.state == ARRIVED) apply(b.experts);
+    uint64_t waiting[BUFFERS];
+    std::copy(number_, number_ + BUFFERS, waiting);
+    for (int i; (i = oldest(waiting, BUFFERS)) >= 0; waiting[i] = 0) apply(buffers_[i].experts);
     const auto score = [this](int b, int e) { return scores_.at(b, e); };
     queue_ = Scores::replacements([&in](int b, int e) { return in[b * EXPERTS + e]; },
-                                  [this](int b, int e) { return scores_.owned(b, e); }, score, 1.3f, 2.f);
+                                  [this](int b, int e) { return scores_.owned(b, e); }, score, factor_, margin_);
     apply(queue_);
     next_ = 0;
     // The Radeon VII: the experts in the RTX 3090's VRAM are of no use there
@@ -160,6 +177,7 @@ class Placement {
     nemo_copy(b.raw, sources.data(), static_cast<int>(sources.size()), stream_);
     cudaEventRecord(b.copied, stream_);
     b.state = COPYING;
+    number_[&b - buffers_] = ++copies_;
   }
 
   void run() {
@@ -224,6 +242,7 @@ class Placement {
   cudaStream_t stream_;
   std::mutex mutex_;
   Buffer buffers_[BUFFERS];
+  uint64_t number_[BUFFERS] = {}, copies_ = 0;  // the batches that are not in their places yet, in the order of the copies
   std::vector<Replacement> queue_, rvii_queue_;
   size_t next_ = 0, rvii_next_ = 0, replaced_ = 0, rvii_replaced_ = 0;
   bool prompt_ = false, chunk_ = false;  // a prompt is being computed; its last step was a chunk
@@ -232,7 +251,8 @@ class Placement {
   std::vector<int> last_;
   cudaEvent_t counted_;
   std::atomic<uint64_t> steps_{0};
-  uint64_t counted_at_ = 0;
+  uint64_t counted_at_ = 0, interval_ = 8;  // the pairs are counted every interval_ steps
+  float factor_ = 1.3f, margin_ = 2.f;
   int counted_steps_ = 0;
 };
 

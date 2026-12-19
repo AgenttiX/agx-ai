@@ -36,7 +36,7 @@ def post(url: str, path: str, api_key: str | None, timeout: float) -> None:
 def main() -> None:
     """Warm up, then profile one chat request."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--url", default="http://localhost:8000")
+    parser.add_argument("--url", default="http://localhost:9931")
     parser.add_argument("--env-file", help="read the key from LLAMA_API_KEY=... in this file")
     parser.add_argument("--tokens", type=int, default=200, help="tokens of the profiled request")
     parser.add_argument("--warmup", type=int, default=2, help="requests before the profiled one")

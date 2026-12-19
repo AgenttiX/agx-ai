@@ -20,6 +20,24 @@ struct Replacement {
   float gain;
 };
 
+// Whether a batch of replacements fits a slot table [BLOCKS][EXPERTS] (the slot of an expert in the VRAM, negative for the
+// others): each old expert has a slot, and each new one has none. A batch is chosen as if all earlier ones were in place,
+// so it only fits after them: out of order, it can replace an expert that has no slot yet, and its weights would be
+// written in front of the first slot.
+inline bool fits(const int* slots, const std::vector<Replacement>& batch) {
+  return std::all_of(batch.begin(), batch.end(), [slots](const Replacement& r) {
+    return slots[r.block * EXPERTS + r.out] >= 0 && slots[r.block * EXPERTS + r.in] < 0;
+  });
+}
+
+// The buffer with the oldest batch that is not in its place yet, or -1. Number: the batches' numbers, 0 for a buffer without
+inline int oldest(const uint64_t* number, int buffers) {
+  int best = -1;
+  for (int i = 0; i < buffers; ++i)
+    if (number[i] && (best < 0 || number[i] < number[best])) best = i;
+  return best;
+}
+
 class Scores {
  public:
   double half_life = 300, carry = 1500, prior_pairs = 700, prompt_pairs = 1500;

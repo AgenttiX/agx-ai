@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-19: drafts by acceptance, larger prompt chunks
+
+With the VL servers idle: edits 190-195 t/s (182 before, on the same day), 1M tokens in 8.6 min (11), prompts of 100k tokens at
+2971-3054 t/s (2725-2899); chat unchanged (117-120). README.md, "Drafts by acceptance and larger prompt chunks".
+
+- `NEMOCHONK_DRAFTS=2,3`: a third drafted token while nearly all are accepted.
+- `max-num-batched-tokens` 8192 instead of 4096.
+- Fixed: replacements of experts in the VRAM could be put in place in the wrong order, which overwrote other data and broke
+  all later answers (rare with the default settings; shared code).
+- Not adopted: other constants of the experts' scores, int4 to 6-bit dense layers, one all-reduce per MoE block.
+
 ## 2026-12-19: the experts follow the conversation
 
 With the VL servers idle: edits 167-168 t/s (117-123 before), long answers 117-119 t/s (101-106), chat 107-111 t/s (102-111),
