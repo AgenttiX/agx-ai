@@ -10,11 +10,11 @@ The same ports and API key as `../vllm-rtx-a4000-qwen4` (the LLM on 9931, the em
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, its 52 most used in its VRAM and the rest in its pinned RAM (in decode the CPU, 8 threads per GPU on one CCX of two CCDs each, during the block's mixer; streamed to the GPU in prompts), the most used ones in the fastest places of the RAM; the dense layers in int8 (split between the GPUs), the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM; the indexer's scores on the tensor cores; MTP with 2 drafted tokens from the 32768 most frequent tokens (their int8 rows split evenly between the GPUs); text and images, the vision tower streamed from RAM; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1105606 tokens); the VL models 4096 | 12721 / 12658 MiB idle with the VL servers; 14345 / 14648 MiB with prompts of 32k; 14491 / 14522 MiB during a 1040032-token prompt before the merge | Mistral ~65 GiB after images (2 x 18.4 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower) + 8-11 GiB for each VL server: ~85 GiB in all | chat 107-111 t/s; 97-107 / 102-105 t/s at 6.4k / 32k; edits 122 t/s; 44.8 t/s at 1M before the merge | 2006-2044 / 2550-2752 t/s at 6.4k / 32k; before the merge 2129 t/s at 300k and 1M tokens in 15.5 min (1117 t/s on average) | one request at a time; retrieval 88/88 at 10k and 34k tokens, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)), in the newer 44-question test at 300k 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, 48 in its VRAM, which follow the conversation, and all of them in its pinned RAM (the cold ones computed in decode by the CPU, 8 threads per GPU on one CCX of two CCDs each, during the block's mixer; streamed to the GPU in prompts), the most used ones in the fastest places of the RAM; the dense layers in int8 (split between the GPUs), the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM, those of the latest 64k tokens in VRAM too; the indexer's scores on the tensor cores; MTP with 2 drafted tokens from the 32768 most frequent tokens (their int8 rows split evenly between the GPUs); text and images, the vision tower streamed from RAM; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1105606 tokens); the VL models 4096 | 12727 / 12664 MiB idle with the VL servers; 14967 / 15436 MiB with text (prompts up to 1M tokens); 15307 / 15550 MiB with images on all three servers | Mistral 70-75 GiB (2 x 23.1 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower; up to 85 GiB at the start) + 8-11 GiB for each VL server: ~90 GiB in all | chat 107-111 t/s, long answers 117-119 t/s; 107-109 / 116-117 / 126-130 t/s at 6.4k / 32k / 100k; edits 167-168 t/s; 75 t/s at 1M | 2136-2192 / 2794-2868 / 2725-2895 t/s at 6.4k / 32k / 100k; 1M tokens in 11 min (1575 t/s on average) | one request at a time; retrieval 88/88 at 10k and 34k tokens, 42/44 at 100k, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)), in the newer 44-question test at 300k 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
 
-Measured on 2026-12-19 after the merge with the RTX 3090's changes ([below](#the-cold-experts-before-the-mixer-2026-12-19)),
-with the VL servers running and idle and the first command below (two starts). Not measured since the merge: 300k and 1M
-tokens, images.
+Measured on 2026-12-19 with the experts that follow the conversation
+([below](#the-experts-follow-the-conversation-2026-12-19)), with the VL servers running and idle, two starts; the commands
+are there. Not measured since: 300k tokens.
 
 Before the merge, on the same day, with the whole default, the VL servers running and idle, `bench_http.py --tests chat depth edit
 --depth 6400 32000 --repeat 2 --long-requests 1 --chat-n-predict 256`, and `--tests depth --depth 1040000 --repeat 1
@@ -271,7 +271,61 @@ row a new start, in this order:
 The direct experts filled a wait that is now mostly gone, and they take RAM bandwidth from the CPU and compute from the
 mixer. Quality: retrieval 88/88 with the same answers as the image before that day, mean KLD 0.0010 (3892 positions, with
 drafts) at the noise floor of 0.0010. Without drafts, which gave garbage before the merge (the recurrence in steps of one
-token), 44/44 at 9k tokens. `NEMOCHONK_ADAPT` and `NEMOCHONK_KV_VRAM` are still off here (TODO.md).
+token), 44/44 at 9k tokens. 
+
+### The experts follow the conversation (2026-12-19)
+
+Two features of the RTX 3090's configuration ([`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md)), now on here
+too: `NEMOCHONK_ADAPT=1` exchanges the experts in the VRAM while the model generates, so that the ones that the
+conversation uses are there, and `NEMOCHONK_KV_VRAM=64512` keeps the latest 64k tokens' K/V rows in the VRAM as well. With TP,
+each GPU exchanges only its own experts, on its own. `bench_http.py --tests chat depth edit --depth 6400 32000 100000
+--repeat 2 --long-requests 1 --chat-n-predict 256`, then `--tests chat --repeat 1 --chat-n-predict 1500` (the long answers);
+with the VL servers idle. Generation in t/s, in brackets the ms per decode step (from the speed and the draft acceptance, so
+without the luck of the drafts); means of two or three starts, in mixed order:
+
+| `ADAPT` | `KV_VRAM` | `HOT` | Chat | Long answers | 6.4k | 32k | 100k | Edit | Cold experts per block and GPU | Peak VRAM in this test |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | 0 | 52 | 107 (17.6) | 103 (18.6) | 100 (20.0) | 107 (19.2) | 108 (21.3) | 120 (22.7) | 6.0 | 14841 / 14958 MiB |
+| 0 | 64512 | 52 | 103 (18.0) | 102 (19.0) | 108 (18.8) | 108 (18.2) | 113 (21.4) | 124 (22.5) | 6.1 | 15147 / 15262 MiB (one start) |
+| 1 | 0 | 52 | 113 (16.7) | 116 (16.5) | 109 (18.1) | 115 (18.0) | 123 (19.3) | 157 (17.7) | 4.0 | 15129 / 15442 MiB |
+| 1 | 64512 | 52 | 111 (17.1) | 118 (16.3) | 116 (17.2) | 120 (16.6) | 128 (18.7) | 171 (16.2) | 4.0 | 15441 / 15840 MiB |
+| **1** | **64512** | **48** | **109 (17.3)** | **118 (16.5)** | **108 (17.2)** | **116 (16.8)** | **128 (19.0)** | **167 (16.5)** | 4.3 | 14963 / 15436 MiB |
+| 1 | 64512 | 44 | 106 (17.8) | 113 (17.0) | 110 (17.6) | 117 (17.3) | 121 (19.3) | 163 (16.9) | 4.6 | 14941 / 15390 MiB |
+
+- **The experts** are the large gain: 22 % less time per step in edits, 11 % in long answers, little in short answers on
+  changing topics (the chat test). The prompts' speed did not change by more than the spread between starts.
+- **The K/V** shorten the steps by another 3-9 % beyond 2048 tokens of context, where the sparse attention selects its rows.
+- **48 instead of 52 experts per block**: 1-2 % slower and 392 MiB less when idle. CUDA can use ~15985 MiB, and one start with 52
+  peaked at 15840 MiB, without any images. With 48 and images on all servers at once (1540 x 1540 to Mistral, 1536 x 1536 to
+  both VL servers, `bench_rerank.py --image-size`), the peak was 15307 / 15550 MiB, without errors. In another
+  start, with 4 reranker and 16 embedding requests with images at once: 14773 / 15308 MiB. The margin is thus at least ~430 MiB.
+- **1040032 tokens:** 11 min (1574.8 t/s), generation 75.2 t/s there, peak 14967 / 15302 MiB (after the other tests in the same
+  start). Before the merge: 15.5 min and 44.8 t/s; which of the day's changes gave how much was not measured.
+- **RAM:** all experts are in the RAM (2 x 23.1 instead of 2 x 18.4 GiB), as the ones in the VRAM can become cold: 70-75 GiB in
+  the container, up to 85 GiB at the start (with `NEMOCHONK_PLACE_EXTRA`), so `mem_limit` is 92g instead of 80g.
+- **Quality:** retrieval 88/88 at 9k and 33k tokens with the same answers as the configuration before, mean KLD 0.0011 (3796
+  positions; noise floor 0.0010). At 101k tokens, where the K/V rows in the VRAM wrap around, 42/44 with both features and
+  without them, the same 44 answers (mean KLD 0.0014).
+
+**A crash fixed on the way:** with `NEMOCHONK_KV_VRAM` on, the first request ended in an illegal memory access. The kernel that
+writes the K/V rows multiplied the distance between the copies by 16, and Triton passes a Python integer that fits as an int32:
+if the buffers are 2-32 GiB apart, as all 18 were here, the product overflows. Now in 64 bits (`nemochonk.patch`). The RTX 3090's
+configuration has the same code; whether it can crash depends on the addresses that it gets.
+
+**A new profile of a decode step** (as [below](#a-decode-steps-profile), 400 tokens after a short prompt, GPU 0; with the
+profiler 19.2 ms per step, 17.7 of them busy):
+
+| Part | ms per step | Share |
+|---|---|---|
+| the int8 dense layers (`_split_kernel`), incl. 1.0 for the lm_head | 7.0 | 38 % |
+| `finish_kernel`: the wait for the CPU's experts and the sum | 2.9 | 16 % |
+| the all-reduces | 1.5 | 8 % |
+| the hot experts (`humming` w1 1.3, `hot_kernel` w2 0.6) | 1.9 | 10 % |
+| the copies of experts and K/V from the RAM (on other streams) | 1.1 | 6 % |
+| the GPU idle | 1.5 | |
+
+The wait is short in most blocks (median 12 µs) and long in a few (a tenth above 298 µs), evenly spread over the 29 blocks: it
+depends on how many of a step's experts are cold. It was 225 µs per block before, and is 98 now.
 
 ### The CPU kernel
 

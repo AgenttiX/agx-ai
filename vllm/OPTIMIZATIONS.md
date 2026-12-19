@@ -852,6 +852,11 @@ What has given the largest gains, roughly in order:
   104, the answer's own most used ones 83 %, and a ranking from other topics is no better. With decaying counts of the
   decode steps and the prompt's usage, and replacements copied in the background: 13.7 instead of 18.7 ms per step in
   long answers. Do it outside Python (its main thread launches the steps), and copy from the RAM, not from the disk.
+  With TP 2 on two RTX A4000 (48 of 256 own experts per block on each GPU, the others on the CPU): 22 % less time per step in
+  edits, 11 % in long answers. Short answers on changing topics gain little.
+- **Cast integer arguments of Triton kernels to int64 before address arithmetic** (2026-12-19): Triton passes a Python integer
+  that fits as an int32, so `ptr + offset * 16` overflowed with an offset below 2^31, and whether it did depended on the
+  addresses of the buffers: an illegal memory access on one machine, none on another. `offset.to(tl.int64) * 16`.
 - **Skip the zero neurons of hot experts too** (squared ReLU, 83 % zeros, RTX 3090, 2026-12-19): w2 stored with a row per
   neuron and a CUDA kernel that reads only the nonzero ones took ~27 instead of ~47 µs per block. For w1, the
   tensor cores stay faster (decoding 4-bit values on the CUDA cores: 78 against 41 µs for 12 experts).

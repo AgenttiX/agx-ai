@@ -44,3 +44,16 @@ def test_main_appends_result(fake_vllm: FakeServer, tmp_path: Path, monkeypatch:
     assert len({r["cache_salt"] for r in reranks}) == 4
     assert len({r["documents"][0] for r in reranks}) == 4  # other documents for every question
     assert "| x | 5 x ~40 tokens, concurrency 2 |" in capsys.readouterr().out
+
+
+def test_images(fake_vllm: FakeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    common = ["br", "--url", fake_vllm.url, "--questions", "1", "--warmup", "0", "--docs", "2", "--doc-tokens", "5",
+              "--image-size", "16x8", "--hostname", "test-host", "--output", str(tmp_path / "out.jsonl")]
+    for extra in ([], ["--embed"]):
+        monkeypatch.setattr("sys.argv", common + extra)
+        br.main()
+    documents = next(p for _, path, p in fake_vllm.requests if path == "/rerank")["documents"]
+    embedded = [p["messages"][0]["content"] for _, path, p in fake_vllm.requests if path == "/v1/embeddings"]
+    assert [d["content"] for d in documents] == embedded
+    assert [part["type"] for part in embedded[0]] == ["image_url", "text"]
+    assert embedded[0][0] != embedded[1][0]  # another image for each document

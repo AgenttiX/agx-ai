@@ -31,14 +31,16 @@ services:
     environment:
       # Extra arguments of vllm serve, e.g. for tests
       NEMOCHONK_ARGS: ${NEMOCHONK_ARGS:-}
-      # The experts per block in the VRAM of each GPU: 52 leave ~1.5 GiB next to a 1M-token prompt (README.md)
-      NEMOCHONK_HOT: ${NEMOCHONK_HOT:-52}
+      # The experts per block in the VRAM of each GPU: with 48, the peak was 15550 MiB with images on all three
+      # servers; with 52, 15840 MiB without any (README.md)
+      NEMOCHONK_HOT: ${NEMOCHONK_HOT:-48}
       # The sparse attention's K/V in pinned RAM (config.yaml)
       NEMOCHONK_KV_RAM: "1"
-      # Off until they are tested with tensor parallelism here (TODO.md): the experts in the VRAM that follow the usage
-      # (+10 GiB of RAM), and the latest K/V rows in the VRAM too (~306 MB per GPU)
-      NEMOCHONK_ADAPT: "0"
-      NEMOCHONK_KV_VRAM: "0"
+      # The experts in the VRAM follow the usage (+9.4 GiB of RAM: all experts are there too): 4.3 instead of 6.0 cold
+      # experts per block and GPU (README.md, "The experts follow the conversation")
+      NEMOCHONK_ADAPT: ${NEMOCHONK_ADAPT:-1}
+      # The latest n tokens' K/V rows in the VRAM too, 528 bytes for each of 9 layers (306 MB per GPU); 0: none
+      NEMOCHONK_KV_VRAM: ${NEMOCHONK_KV_VRAM:-64512}
       # The CPU threads of each GPU's experts (GPU 0; GPU 1), one per core: one CCX of two CCDs per GPU, so that the two
       # servers read RAM through all four CCDs' links (~42 GB/s each); 1-8;9-16 (mostly CCDs 0-1) was 3.6 % slower in
       # the edit test. The first CCX of each CCD stays free for the serving processes and other users (README.md).
@@ -57,11 +59,11 @@ services:
     ipc: host
     ulimits:
       memlock: -1
-    # The cold experts in pinned RAM (2 x 18.4 GiB), the K/V of each GPU's process (~5 GB each at 1M tokens), the token
-    # embedding, the vision tower and the serving processes: ~65 GiB after images (README.md); the checkpoint's shards are
-    # memory-mapped while loading.
-    mem_limit: 80g
-    memswap_limit: 80g
+    # The cold experts in pinned RAM (2 x 23.1 GiB), the K/V of each GPU's process (~5 GB each at 1M tokens), the token
+    # embedding, the vision tower and the serving processes: 70-75 GiB, up to 85 at the start (README.md); the
+    # checkpoint's shards are memory-mapped while loading.
+    mem_limit: 92g
+    memswap_limit: 92g
     ports:
       - "9931:8000"
     volumes:

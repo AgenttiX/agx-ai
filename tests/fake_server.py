@@ -178,7 +178,7 @@ class FakeServer:
                 elif path == "/v1/embeddings":
                     if "messages" in payload:
                         # A conversation: the text of the user's messages (the system message is the instruction)
-                        texts = [" ".join(c["text"] for m in payload["messages"] if m["role"] == "user"
+                        texts = [" ".join(c.get("text", "") for m in payload["messages"] if m["role"] == "user"
                                           for c in m["content"])]
                     else:
                         texts = payload["input"] if isinstance(payload["input"], list) else [payload["input"]]
@@ -189,13 +189,16 @@ class FakeServer:
                 elif path == "/rerank":
                     # The relevance is the number of words that the query and the document share.
                     words = {w.strip(".,?!") for w in payload["query"].lower().split()}
+                    # Documents with images are objects with content parts: only their texts count
+                    documents = [d if isinstance(d, str) else " ".join(c.get("text", "") for c in d["content"])
+                                 for d in payload["documents"]]
                     def score(doc: str) -> float:
                         return float(len(words & {w.strip(".,?!") for w in doc.lower().split()}))
 
                     self.send(200, {"results": [
-                        {"index": i, "relevance_score": score(d)} for i, d in enumerate(payload["documents"])
+                        {"index": i, "relevance_score": score(d)} for i, d in enumerate(documents)
                     ], "usage": {"total_tokens": sum(len(server.tokenize(payload["query"] + " " + d))
-                                                     for d in payload["documents"])}})
+                                                     for d in documents)}})
                 elif path == "/completion" and kind == "llama":
                     n = len(server.tokenize(payload["prompt"]))
                     self.send(200, {"content": "".join(REPLY), "timings": server.timings(n, payload["n_predict"])})

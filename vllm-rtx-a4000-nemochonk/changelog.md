@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-19: the experts follow the conversation
+
+With the VL servers idle: edits 167-168 t/s (117-123 before), long answers 117-119 t/s (101-106), chat 107-111 t/s (102-111),
+1M tokens in 11 min (15.5 before the merge). README.md, "The experts follow the conversation".
+
+- `NEMOCHONK_ADAPT=1` and `NEMOCHONK_KV_VRAM=64512` by default, as on the RTX 3090, and 48 instead of 52 experts per block per GPU
+  to make room for them. `mem_limit` 92g instead of 80g (9.4 GiB more of experts in RAM).
+- Fixed: a crash at the first request with `NEMOCHONK_KV_VRAM` (an int32 overflow in the kernel that writes the K/V rows; shared
+  code).
+- A new profile of a decode step, and the optimizations that follow from it (TODO.md).
+
 ## 2026-12-19: merged with the RTX 3090's changes
 
 With the VL servers idle: chat 107-111 t/s and edits 122 t/s (81.4 and 97-100 before). README.md, "The cold experts before

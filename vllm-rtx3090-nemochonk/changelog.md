@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-19 (2)
+
+- Fixed: a possible crash at the first request with `NEMOCHONK_KV_VRAM` (on by default): the kernel that writes the K/V rows
+  overflowed an int32 if the copy in the VRAM was 2-32 GiB from the rows in the RAM. Seen on the RTX A4000s
+  (`../vllm-rtx-a4000-nemochonk/README.md`), not here. The change has not been run on this machine.
+
 ## 2026-12-19
 
 - The cold experts start before the block's mixer (the latent MoE reads the block's input): chat 90.0 -> 121.3 t/s, edits

@@ -499,7 +499,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py b
 +        first = tl.load(slot_mapping_ptr + token - offset, mask=offset <= token, other=-1)
 +        in_vram = (first.to(tl.int64) == slot - offset) | (tl.load(tag_ptr).to(tl.int64) == block)
 +        tl.store(tag_ptr, block.to(tl.int32), mask=offset == 0)
-+        vram = cache_ptr + mirror_offset * 16 + ((block % FRAMES) * block_size + offset) * ROW_BYTES
++        vram = cache_ptr + mirror_offset.to(tl.int64) * 16 + ((block % FRAMES) * block_size + offset) * ROW_BYTES
 +    vram_scales = (vram + 2 * HEAD_SIZE).to(tl.pointer_type(tl.float32))
      cols = tl.arange(0, GROUP)
      for part in tl.static_range(2):
