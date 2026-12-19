@@ -1,8 +1,7 @@
 diff --git a/vllm/model_executor/layers/logits_processor.py b/vllm/model_executor/layers/logits_processor.py
-index 4be952a..e0b139b 100644
 --- a/vllm/model_executor/layers/logits_processor.py
 +++ b/vllm/model_executor/layers/logits_processor.py
-@@ -144,6 +144,11 @@ class LogitsProcessor(PluggableLayer):
+@@ -144,6 +144,11 @@
          embedding_bias: torch.Tensor | None,
      ) -> torch.Tensor:
          """Project hidden states through the lm_head, honoring head_dtype."""
@@ -15,10 +14,9 @@ index 4be952a..e0b139b 100644
              return lm_head.quant_method.apply(
                  lm_head, hidden_states, bias=embedding_bias
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/gdp.py b/vllm/models/mistral/mistral_large5/nvidia/gdp.py
-index da61d1d..d7ea3f1 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/gdp.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/gdp.py
-@@ -58,6 +58,7 @@ from vllm.models.mistral.mistral_large5.nvidia.gdp_decode_prep import (
+@@ -58,6 +58,7 @@
  from vllm.models.mistral.mistral_large5.nvidia.gdp_log_decay import (
      bounded_log_decay,
  )
@@ -26,26 +24,44 @@ index da61d1d..d7ea3f1 100644
  from vllm.models.mistral.mistral_large5.nvidia.sp_residual import call_row_parallel
  from vllm.platforms import current_platform
  from vllm.third_party.flash_linear_attention.ops import (
-@@ -487,6 +488,14 @@ def gated_delta_net_decode(
-     """
-     num_householder = k.shape[2]
-     q, k, v, g, beta = _expand_householder_updates(q, k, v, g, beta)
-+    if agx_gdp.enabled() and ssm_state.dtype == torch.float32:  # agx-ai: the decode kernel of agx_gdp.py
-+        output = agx_gdp.fused_recurrent(
-+            q, k, v, g, beta, ssm_state, query_start_loc * num_householder,
-+            state_indices.repeat_interleave(num_householder, dim=1),
-+            None if num_accepted_tokens is None else num_accepted_tokens * num_householder,
-+            num_householder,
-+        )
-+        return output[0].unflatten(0, (-1, num_householder))[:, -1]
-     # The recurrent kernel stores the state after every step, at the step's index:
-     # repeat each token's slot over its Householder steps so that the slot ends
-     # with the state after the token's last update.
+@@ -1103,7 +1104,8 @@
+             return False
+         return (
+             self.conv_kernel_size == 4
+-            and (1 + self.num_spec) in self.cake_windows
++            # agx-ai: the fused convolution and gates also without Cake
++            and (agx_gdp.enabled() or (1 + self.num_spec) in self.cake_windows)
+             and self.local_v_heads * (1 + self.num_householder) <= MAX_NUM_LOGITS
+             and not isinstance(self.w_decay_beta, BaseLayerWithLoRA)
+             and not envs.VLLM_BATCH_INVARIANT
+@@ -1379,6 +1381,23 @@
+                 window_slots,
+             )
+             return
++        if agx_gdp.enabled() and ssm_state.dtype == torch.float32 and kv_out is None:
++            # agx-ai: from the projections themselves (agx_gdp.py)
++            agx_gdp.decode(
++                mixed_qkv,
++                decay,
++                beta_logits,
++                self.A_log,
++                self.dt_bias,
++                self.decay_lower_bound,
++                ssm_state,
++                state_indices,
++                query_start_loc,
++                num_accepted_tokens,
++                self.local_k_heads,
++                output,
++            )
++            return
+         g, beta = self._gates(decay, beta_logits)
+         output.copy_(
+             gated_delta_net_decode(
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/indexer.py b/vllm/models/mistral/mistral_large5/nvidia/indexer.py
-index 716b516..9a678e0 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/indexer.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/indexer.py
-@@ -38,6 +38,11 @@ from vllm.utils.torch_utils import (
+@@ -38,6 +38,11 @@
      _resolve_layer_name,
      direct_register_custom_op,
  )
@@ -57,7 +73,7 @@ index 716b516..9a678e0 100644
  from vllm.v1.attention.backend import AttentionBackend
  from vllm.v1.attention.backends.mla.indexer import DeepseekV32IndexerBackend
  from vllm.v1.attention.ops.common import pack_ue8m0_x4
-@@ -272,13 +277,19 @@ def _fp8_quant_and_cache_write(
+@@ -272,13 +277,19 @@
      MX_SCALE: tl.constexpr,
      FP8_MAX: tl.constexpr,
      USE_FNUZ: tl.constexpr,
@@ -79,7 +95,7 @@ index 716b516..9a678e0 100644
  
      slot_idx = slot_idx.to(tl.int64)
      block_idx = slot_idx // cache_block_size
-@@ -315,6 +326,7 @@ def _fused_indexer_k_norm_cache_kernel(
+@@ -315,6 +326,7 @@
      INDEXER_CACHE_MX_SCALE: tl.constexpr,
      FP8_MAX: tl.constexpr,
      USE_FNUZ: tl.constexpr,
@@ -87,7 +103,7 @@ index 716b516..9a678e0 100644
  ) -> None:
      tok_idx = tl.program_id(0).to(tl.int64)
      slot_idx = tl.load(
-@@ -358,6 +370,7 @@ def _fused_indexer_k_norm_cache_kernel(
+@@ -358,6 +370,7 @@
          INDEXER_CACHE_MX_SCALE,
          FP8_MAX,
          USE_FNUZ,
@@ -95,7 +111,7 @@ index 716b516..9a678e0 100644
      )
  
  
-@@ -391,7 +404,7 @@ def _ml5_indexer_k_norm_cache_write(
+@@ -391,7 +404,7 @@
  
      use_mx_scale = mqa_logits_use_mx_scales()
      cache_fp8_ptr = (
@@ -104,7 +120,7 @@ index 716b516..9a678e0 100644
          if indexer_k_cache.dtype == torch.uint8
          else indexer_k_cache
      )
-@@ -416,6 +429,7 @@ def _ml5_indexer_k_norm_cache_write(
+@@ -416,6 +429,7 @@
          INDEXER_CACHE_MX_SCALE=use_mx_scale,
          FP8_MAX=float(get_fp8_min_max()[1]),
          USE_FNUZ=current_platform.is_fp8_fnuz(),
@@ -112,7 +128,16 @@ index 716b516..9a678e0 100644
          num_warps=1,
      )
  
-@@ -661,6 +675,25 @@ class MistralLarge5Indexer(nn.Module):
+@@ -603,6 +617,8 @@
+                 DEFAULT_DSA_FP8_INDEXER_K_AMAX_FLOOR,
+             )
+         )
++        # agx-ai: the tokens of a speculative step share their pages
++        agx_indexer.ONE_REQUEST = vllm_config.scheduler_config.max_num_seqs == 1
+         eps = getattr(config, "indexer_norm_eps", 1e-6)
+ 
+         self.q_input_norm = LayerNorm(hidden_size, eps=eps)
+@@ -661,6 +677,25 @@
          kw, _ = self.wk_weights_proj(hidden_states)
          k, weights = kw.split([self.head_dim, self.n_heads], dim=-1)
  
@@ -139,7 +164,6 @@ index 716b516..9a678e0 100644
              q_fp8, weights = torch.ops.vllm.mistral_large5_indexer_q_quant_scale(
                  q,
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mistral/mistral_large5/nvidia/model.py
-index 9aec288..04f4edf 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/model.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/model.py
 @@ -73,6 +73,7 @@
@@ -150,7 +174,28 @@ index 9aec288..04f4edf 100644
  from vllm.models.mistral.mistral_large5.nvidia.all_reduce_wide_residual import (
      is_fused_allreduce_wide_residual_enabled,
      warmup_fused_allreduce_wide_residual,
-@@ -705,6 +706,7 @@
+@@ -521,6 +522,12 @@
+                 layer_name,
+             )
+ 
++        begun = None
++        if gather is None and overlap is None and isinstance(self.mlp, MistralLatentMoE):
++            # agx-ai: the routed experts read the block's input: start them before the mixer
++            assert block_input[1][0] is not None
++            begun = self.mlp.agx_begin(block_input[1][0])
++
+         if isinstance(self.self_attn, MistralGDPAttention):
+             assert normed is not None
+             mixer_output = self.self_attn(
+@@ -656,6 +663,7 @@
+                         down_proj_input,
+                         scatter=scatter,
+                         gather_routed=gather if use_local_moe else None,
++                        begun=begun,
+                     )
+                     if scatter is not None:
+                         shared_output = maybe_scatter_sublayer(
+@@ -705,6 +713,7 @@
                  config.hidden_size,
                  prefix=maybe_prefix(prefix, "embed_tokens"),
              )
@@ -158,7 +203,7 @@ index 9aec288..04f4edf 100644
          else:
              self.embed_tokens = PPMissingLayer()
  
-@@ -730,7 +732,11 @@
+@@ -730,7 +739,11 @@
                  num_streams=self.num_residual_streams,
                  has_mxfp8=vllm_config.quant_config is not None,
              )
@@ -171,7 +216,7 @@ index 9aec288..04f4edf 100644
  
          self.start_layer, self.end_layer, self.layers = make_layers(
              len(self.layer_specs),
-@@ -931,6 +937,8 @@
+@@ -931,6 +944,8 @@
      pending_bf16_scales: dict[str, torch.Tensor] = {}
  
      for raw_name, tensor in weights:
@@ -180,7 +225,7 @@ index 9aec288..04f4edf 100644
          mapped_name = map_name(raw_name)
          if mapped_name is None:
              continue
-@@ -1075,6 +1083,7 @@
+@@ -1075,6 +1090,7 @@
              self.model.make_empty_intermediate_tensors
          )
          self._init_moe_metadata()
@@ -188,7 +233,7 @@ index 9aec288..04f4edf 100644
  
      def _init_moe_metadata(self) -> None:
          self.expert_weights = []
-@@ -1083,7 +1092,7 @@
+@@ -1083,7 +1099,7 @@
          for layer in self.model.layers:
              if isinstance(layer, MistralLarge5DecoderLayer) and isinstance(
                  layer.mlp, MistralLatentMoE
@@ -197,7 +242,7 @@ index 9aec288..04f4edf 100644
                  example_moe = layer.mlp
                  self.moe_layers.append(layer.mlp.experts)
          self.num_moe_layers = len(self.moe_layers)
-@@ -1251,6 +1260,10 @@
+@@ -1251,6 +1267,10 @@
                  vllm_config.model_config.hf_text_config.rms_norm_eps
              )
          self._sync_moe_metadata_from_language_model()
@@ -209,18 +254,17 @@ index 9aec288..04f4edf 100644
      def _sync_moe_metadata_from_language_model(self) -> None:
          lm = self.language_model
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/moe.py b/vllm/models/mistral/mistral_large5/nvidia/moe.py
-index 629bfe1..c04ce9a 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/moe.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/moe.py
-@@ -37,6 +37,7 @@ from vllm.model_executor.layers.layernorm import RMSNorm
+@@ -37,6 +37,7 @@
  from vllm.model_executor.layers.linear import ReplicatedLinear
  from vllm.model_executor.layers.quantization import QuantizationConfig
  from vllm.model_executor.layers.quantization.utils.quant_utils import kMxfp8Dynamic
-+from vllm.models.mistral.mistral_large5.nvidia import agx_experts  # agx-ai
++from vllm.models.mistral.mistral_large5.nvidia import agx_experts, agx_int8  # agx-ai
  from vllm.models.mistral.mistral_large5.nvidia.mlp import ClampedReLU2FeedForward
  from vllm.models.mistral.mistral_large5.nvidia.sp_residual import local_router_logits
  from vllm.models.mistral.mistral_large5.nvidia.wide_residual import WideResidualReadout
-@@ -349,7 +350,13 @@ class MistralLatentMoE(nn.Module):
+@@ -349,7 +350,13 @@
              assert bias_space == "score", f"{bias_space=} needs sigmoid scores"
              score_bias, routing_function = self.router_biases, None
  
@@ -235,11 +279,47 @@ index 629bfe1..c04ce9a 100644
              num_experts=num_experts,
              top_k=config.num_experts_per_tok,
              hidden_size=latent_size,
+@@ -428,21 +435,35 @@
+         routed_output, _ = self.routed_expert_up_proj(routed_output)
+         return routed_output
+ 
++    def agx_begin(self, shortcut: torch.Tensor) -> object | None:
++        """agx-ai: start the routed experts before the block's mixer (agx_experts.py)."""
++        if not agx_experts.overlap():
++            return None
++        router_logits = agx_int8.route(self.gate, shortcut)
++        routed_input, _ = self.routed_expert_down_proj(shortcut)
++        return self.experts.begin(routed_input, router_logits)
++
+     def forward(
+         self,
+         ffn_input: torch.Tensor | QuantizedActivation,
+         router_input: torch.Tensor,
+         down_proj_input: torch.Tensor | QuantizedActivation,
+         *,
++        begun: object | None = None,
+         scatter: Callable[[torch.Tensor], torch.Tensor] | None = None,
+         gather_routed: Callable[[torch.Tensor], torch.Tensor] | None = None,
+     ) -> tuple[torch.Tensor, torch.Tensor]:
++        if begun is not None:  # agx-ai: the shared experts before the wait for the cold experts
++            shared_output = self.shared_experts(ffn_input)
++            routed_output = self.routed_expert_norm(self.experts.finish(begun))
++            routed_output, _ = self.routed_expert_up_proj(routed_output)
++            return routed_output, shared_output
+         if gather_routed is not None:
+             router_logits = local_router_logits(self.gate, router_input)
+             routed_input, _ = self.routed_expert_down_proj(down_proj_input)
+             routed_input = gather_routed(routed_input)
+         else:
+-            router_logits, _ = self.gate(router_input)
++            router_logits = agx_int8.route(self.gate, router_input)  # agx-ai
+             routed_input, _ = self.routed_expert_down_proj(down_proj_input)
+         routed_output = self.experts(routed_input, router_logits)
+         if scatter is not None:
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/mtp.py b/vllm/models/mistral/mistral_large5/nvidia/mtp.py
-index 526b95a..9523949 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/mtp.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/mtp.py
-@@ -32,6 +32,7 @@ from vllm.model_executor.models.utils import (
+@@ -32,6 +32,7 @@
      get_draft_quant_config,
      maybe_prefix,
  )
@@ -247,7 +327,34 @@ index 526b95a..9523949 100644
  from vllm.models.mistral.mistral_large5.nvidia.fp8_scales import (
      exclude_ml5_draft_latent_projections_without_fp8_scales,
  )
-@@ -368,6 +369,7 @@ class MistralLarge5MTP(nn.Module, SupportsMultiModalEmbeddings):
+@@ -176,16 +177,24 @@
+             normed_attn, residual = self.input_layernorm(hidden_states, residual)
+ 
+         shortcut_in = residual if self.has_shortcut else None
++        begun = None
++        if shortcut_in is not None and isinstance(self.mlp, MistralLatentMoE):
++            # agx-ai: the routed experts read the block's input: start them before the attention
++            assert self.mlp.shortcut_norm is not None
++            routed_in = self.mlp.shortcut_norm(shortcut_in)
++            begun = self.mlp.agx_begin(routed_in)
+         attn_out = self.self_attn(normed_attn)
+         normed_ffn, residual = self.post_attention_layernorm(attn_out, residual)
+ 
+         if isinstance(self.mlp, MistralLatentMoE):
+-            if self.has_shortcut:
++            if begun is not None:
++                pass
++            elif self.has_shortcut:
+                 assert shortcut_in is not None and self.mlp.shortcut_norm is not None
+                 routed_in = self.mlp.shortcut_norm(shortcut_in)
+             else:
+                 routed_in = normed_ffn
+-            routed_out, shared_out = self.mlp(normed_ffn, routed_in, routed_in)
++            routed_out, shared_out = self.mlp(normed_ffn, routed_in, routed_in, begun=begun)
+             ffn_out = routed_out + shared_out
+         else:
+             ffn_out = self.mlp(normed_ffn)
+@@ -368,6 +377,7 @@
              draft_hf_config.vocab_size,
              soft_cap=getattr(draft_hf_config, "softmax_tanh_gating", None),
          )
@@ -255,7 +362,7 @@ index 526b95a..9523949 100644
  
      def embed_input_ids(
          self,
-@@ -397,6 +399,10 @@ class MistralLarge5MTP(nn.Module, SupportsMultiModalEmbeddings):
+@@ -397,6 +407,10 @@
          return self.model(input_ids, positions, hidden_states, inputs_embeds)
  
      def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
@@ -267,10 +374,9 @@ index 526b95a..9523949 100644
  
      def is_checkpoint_tensor_used(self, name: str) -> bool:
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py b/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py
-index e4a370f..6dfaa57 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/mxfp4_routed_experts.py
-@@ -457,7 +457,7 @@ class MistralModelOptMxfp4Mxfp8RoutedExpertsConfig(ModelOptMxFp8Config):
+@@ -457,7 +457,7 @@
  
      @classmethod
      def get_min_capability(cls) -> int:
@@ -280,10 +386,9 @@ index e4a370f..6dfaa57 100644
      @classmethod
      def from_config(  # type: ignore[override]
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
-index e545bc6..7003cf8 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
-@@ -44,6 +44,12 @@ from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivati
+@@ -44,6 +44,12 @@
  from vllm.model_executor.layers.linear import QKVParallelLinear, RowParallelLinear
  from vllm.models.mistral.mistral_large5.nvidia.indexer import MistralLarge5Indexer
  from vllm.models.mistral.mistral_large5.nvidia.sp_residual import call_row_parallel
@@ -296,7 +401,7 @@ index e545bc6..7003cf8 100644
  from vllm.models.mistral.mistral_large5.nvidia.sparse_mqa_fp8_cache import (
      FP8_ROW_BYTES,
      write_fp8_rows,
-@@ -128,6 +134,9 @@ def num_fp8_prefills(
+@@ -128,6 +134,9 @@
  
  def _prefill_workspace_rows(vllm_config: VllmConfig) -> int:
      """Rows of the bf16 prefill workspace, sized as sparse MLA's."""
@@ -306,7 +411,7 @@ index e545bc6..7003cf8 100644
      factor = vllm_config.attention_config.sparse_mla_prefill_workspace_factor
      assert factor is not None
      return vllm_config.model_config.max_model_len * factor
-@@ -215,7 +224,11 @@ class MistralSparseMQABackend(AttentionBackend):
+@@ -215,7 +224,11 @@
      @classmethod
      def customize_spec(cls, spec: AttentionSpec) -> AttentionSpec:
          if spec.dtype == torch.uint8:  # fp8_ds_mla: FP8 K and V, and 4 scales
@@ -319,7 +424,7 @@ index e545bc6..7003cf8 100644
          # The kernel reads the cache as flat [K | V] rows.
          return align_blocks_to_rows(spec)
  
-@@ -225,7 +238,7 @@ class MistralSparseMQABackend(AttentionBackend):
+@@ -225,7 +238,7 @@
  
      @classmethod
      def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
@@ -328,7 +433,7 @@ index e545bc6..7003cf8 100644
  
      @classmethod
      def is_sparse(cls) -> bool:
-@@ -540,7 +553,7 @@ class SparseMQAImpl(AttentionImpl[SparseMQAMetadata]):
+@@ -540,7 +553,7 @@
              write_fp8_rows(
                  key,
                  value,
@@ -337,7 +442,7 @@ index e545bc6..7003cf8 100644
                  slot_mapping,
                  scale_floor=self.fp8_kv_cache_scale_floor,
              )
-@@ -577,7 +590,10 @@ class SparseMQAImpl(AttentionImpl[SparseMQAMetadata]):
+@@ -577,7 +590,10 @@
          query, output = query[:num_tokens], output[:num_tokens]
          topk_indices = cast("Any", layer).topk_indices_buffer[:num_tokens]
          page_size = kv_cache.shape[2]
@@ -350,10 +455,9 @@ index e545bc6..7003cf8 100644
              output.copy_(
                  self._forward_dcp(
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
-index 9401c60..198693b 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
-@@ -11,6 +11,7 @@ import math
+@@ -11,6 +11,7 @@
  
  import torch
  
@@ -361,7 +465,7 @@ index 9401c60..198693b 100644
  from vllm.triton_utils import tl, triton
  
  FP8_ROW_BYTES = 528
-@@ -32,6 +33,7 @@ def _write_fp8_rows_kernel(
+@@ -32,6 +33,7 @@
      HEAD_SIZE: tl.constexpr,
      GROUP: tl.constexpr,
      ROW_BYTES: tl.constexpr,
@@ -369,7 +473,7 @@ index 9401c60..198693b 100644
  ) -> None:
      token = tl.program_id(0).to(tl.int64)
      slot = tl.load(slot_mapping_ptr + token).to(tl.int64)
-@@ -52,17 +54,23 @@ def _write_fp8_rows_kernel(
+@@ -52,17 +54,23 @@
          for group in tl.static_range(HEAD_SIZE // GROUP):
              x = tl.load(src + group * GROUP + cols).to(tl.float32)
              amax = tl.maximum(tl.max(tl.abs(x), axis=0), amax_floor.to(tl.float32))
@@ -404,7 +508,7 @@ index 9401c60..198693b 100644
              tl.store(scales + part * (HEAD_SIZE // GROUP) + group, scale)
  
  
-@@ -109,5 +117,6 @@ def write_fp8_rows(
+@@ -109,5 +117,6 @@
          HEAD_SIZE=_HEAD_SIZE,
          GROUP=_GROUP,
          ROW_BYTES=FP8_ROW_BYTES,
@@ -412,10 +516,9 @@ index 9401c60..198693b 100644
          num_warps=1,
      )
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py
-index 8382332..a17d172 100644
 --- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py
-@@ -22,6 +22,9 @@ import torch
+@@ -22,6 +22,9 @@
  from vllm.models.mistral.mistral_large5.nvidia.sparse_mqa_fp8_cache import (
      FP8_ROW_BYTES,
  )
@@ -425,7 +528,7 @@ index 8382332..a17d172 100644
  from vllm.triton_utils import LOG2E, LOGE2, tl, triton
  from vllm.utils.platform_utils import num_compute_units
  
-@@ -828,7 +831,7 @@ def _run_sparse_mqa(
+@@ -828,7 +831,7 @@
          if is_fp8:
              _sparse_mqa_fp8_final_kernel[grid](
                  q,
@@ -434,7 +537,7 @@ index 8382332..a17d172 100644
                  kv,
                  indices,
                  topk_len_arg,
-@@ -895,7 +898,7 @@ def _run_sparse_mqa(
+@@ -895,7 +898,7 @@
      if is_fp8:
          _sparse_mqa_fp8_split_kernel[split_grid](
              q,
@@ -443,7 +546,7 @@ index 8382332..a17d172 100644
              kv,
              indices,
              topk_len_arg,
-@@ -1068,7 +1071,7 @@ def triton_sparse_mqa_fp8_gather_bf16(
+@@ -1068,7 +1071,7 @@
      if num_rows == 0:
          return out
      _gather_mqa_fp8_rows_kernel[(num_rows,)](
@@ -453,10 +556,9 @@ index 8382332..a17d172 100644
          kv.stride(0),
          kv.shape[0],
 diff --git a/vllm/utils/deep_gemm.py b/vllm/utils/deep_gemm.py
-index 2e453f8..e79d810 100644
 --- a/vllm/utils/deep_gemm.py
 +++ b/vllm/utils/deep_gemm.py
-@@ -837,6 +837,12 @@ def get_paged_mqa_logits_metadata(
+@@ -837,6 +837,12 @@
          return _missing()
      next_n = context_lens.shape[1] if context_lens.dim() == 2 else 1
      num_slots = _paged_mqa_logits_schedule_slots(num_sms, next_n)

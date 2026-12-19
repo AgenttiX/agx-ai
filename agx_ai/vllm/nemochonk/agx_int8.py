@@ -3,13 +3,14 @@
 The fork serves every linear layer outside the routed experts in BF16 on Ampere (its MXFP8 kernels need Hopper). Their
 weights (~6 GiB with the lm_head) are read in every decode step. Here they are converted after loading to int8 with one
 FP32 scale per output row and 128 inputs (int8 -> BF16 is exact, the products are summed in FP32), and computed by one
-Triton kernel: 16-row tiles and narrow column blocks for decode steps (enough programs without split-K), larger tiles
-for prompt chunks a BF16 copy of the weight in a workspace and cuBLAS. The router (FP32), the Gated DeltaProduct's
-convolution, decay/beta and output projections and other small layers stay as they are.
+Triton kernel in decode steps (16-row tiles, narrow blocks of outputs, the inputs split for small weights), and with a
+BF16 copy of the weight in a workspace and cuBLAS in prompt chunks. The layers that were trained without FP8 weights
+stay in BF16: the router, the latent projections of the routed experts and the indexer's small projection, which use
+the same kernel in decode steps, and the Gated DeltaProduct's convolution, decay and beta (gdp_decode_prep.py).
 """
 
 import os
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 from torch import nn
@@ -27,29 +28,44 @@ def enabled() -> bool:
 
 
 @triton.jit
-def _w8_kernel(x_ptr, w_ptr, s_ptr, out_ptr, M, N, K, K_SPLIT, stride_xm, stride_wn, stride_sn, stride_om, stride_os,
-               BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr, GROUP_K: tl.constexpr,
-               STAGES: tl.constexpr):
-    """out[split] = x[:, split's K] @ w[:, split's K].T (one split: the output itself)."""
-    pid_n = tl.program_id(0)
-    pid_s = tl.program_id(1)
+def _split_kernel(x_ptr, w_ptr, s_ptr, out_ptr, part_ptr, done_ptr, M, stride_xm, N: tl.constexpr, K: tl.constexpr,
+                  SPLITS: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
+                  INT8: tl.constexpr, STAGES: tl.constexpr):
+    """The product x @ w.T for up to BLOCK_M rows; w ``[N, K]`` in BF16, or in int8 with a scale per row and 128 inputs.
+
+    Each block of outputs is computed by SPLITS programs, one per part of the inputs, so that a small weight is read by
+    enough programs. They store FP32 partial sums, and the last one to finish (done_ptr counts them, and it resets the
+    count, so that CUDA graphs can replay the kernel) adds them up, in their order.
+    """
+    pid = tl.program_id(0)
+    block, split = pid // SPLITS, pid % SPLITS
     offs_m = tl.arange(0, BLOCK_M)
-    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+    offs_n = block * BLOCK_N + tl.arange(0, BLOCK_N)
     m_mask = offs_m < M
     n_mask = offs_n < N
+    PART: tl.constexpr = K // SPLITS
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
-    k_start = pid_s * K_SPLIT
-    for k0 in tl.range(k_start, tl.minimum(k_start + K_SPLIT, K), BLOCK_K, num_stages=STAGES):
+    for k0 in tl.range(split * PART, (split + 1) * PART, BLOCK_K, num_stages=STAGES):
         offs_k = k0 + tl.arange(0, BLOCK_K)
-        k_mask = offs_k < K
-        w = tl.load(w_ptr + offs_n[:, None].to(tl.int64) * stride_wn + offs_k[None, :],
-                    mask=n_mask[:, None] & k_mask[None, :], other=0).to(tl.bfloat16)
-        x = tl.load(x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :], mask=m_mask[:, None] & k_mask[None, :],
-                    other=0.0)
-        scale = tl.load(s_ptr + offs_n.to(tl.int64) * stride_sn + k0 // GROUP_K, mask=n_mask, other=0.0)
-        acc += tl.dot(x, tl.trans(w)) * scale[None, :]
-    tl.store(out_ptr + pid_s * stride_os + offs_m[:, None] * stride_om + offs_n[None, :],
-             acc.to(out_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
+        w = tl.load(w_ptr + offs_n[:, None].to(tl.int64) * K + offs_k[None, :], mask=n_mask[:, None], other=0)
+        x = tl.load(x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :], mask=m_mask[:, None], other=0.0)
+        y = tl.dot(x, tl.trans(w.to(tl.bfloat16)))
+        if INT8:
+            y *= tl.load(s_ptr + offs_n * (K // 128) + k0 // 128, mask=n_mask, other=0.0)[None, :]
+        acc += y
+    mask = m_mask[:, None] & n_mask[None, :]
+    if SPLITS > 1:
+        parts = part_ptr + block * SPLITS * (BLOCK_M * BLOCK_N) + offs_m[:, None] * BLOCK_N \
+            + tl.arange(0, BLOCK_N)[None, :]
+        tl.store(parts + split * (BLOCK_M * BLOCK_N), acc, mask=mask)
+        tl.debug_barrier()
+        if tl.atomic_add(done_ptr + block, 1, sem="acq_rel") != SPLITS - 1:
+            return
+        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+        for i in tl.static_range(SPLITS):
+            acc += tl.load(parts + i * (BLOCK_M * BLOCK_N), mask=mask, other=0.0, cache_modifier=".cg")
+        tl.store(done_ptr + block, 0)
+    tl.store(out_ptr + offs_m[:, None] * N + offs_n[None, :], acc.to(out_ptr.dtype.element_ty), mask=mask)
 
 
 @triton.jit
@@ -64,7 +80,7 @@ def _dequant_kernel(w_ptr, s_ptr, out_ptr, N, K, stride_sn, BLOCK_N: tl.constexp
 
 
 # The kernels, typed for launching with constexpr and launch options (Triton's stubs do not take them)
-_W8: Any = _w8_kernel
+_SPLIT: Any = _split_kernel
 _DEQUANT: Any = _dequant_kernel
 
 
@@ -93,24 +109,70 @@ def dequantize(q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     return out
 
 
+class Tiles(NamedTuple):
+    """The tiles of _split_kernel."""
+
+    splits: int
+    block_n: int
+    block_k: int
+    warps: int
+    stages: int
+
+
+def tiles(n: int, k: int, int8: bool) -> Tiles:
+    """The fastest tiles for 3 rows from sweeps on the RTX 3090 with 40 distinct weights (README.md).
+
+    Large weights are read by enough programs without splits.
+    """
+    if not int8:
+        out = Tiles(1, 16, 64, 2, 4) if n > 1024 else Tiles(6, 16, 64, 2, 4) if n <= 512 else Tiles(4, 16, 128, 2, 2)
+    elif n <= 1024:
+        out = Tiles(6, 32, 64, 4, 4)
+    elif n <= 4096:
+        out = Tiles(4 if k > 3072 else 3, 32, 128, 4, 2)
+    else:
+        out = Tiles(1, 64 if 8192 <= n < 65536 else 32, 128, 4, 5)
+    part = k // out.splits
+    if k % out.splits or part % out.block_k:
+        return out._replace(splits=1)
+    return out
+
+
+#: Counters of the finished splits per block of outputs, zero between the launches (made by convert(), as they must not
+#: be in a CUDA graph's memory pool)
+_DONE: dict[torch.device, torch.Tensor] = {}
+
+
+def small_linear(x: torch.Tensor, w: torch.Tensor, scale: torch.Tensor | None = None,
+                 out_dtype: torch.dtype | None = None) -> torch.Tensor:
+    """``x @ w.T`` for up to 16 rows of BF16 x ``[M, K]``, w in BF16 or in int8 with its scales (contiguous)."""
+    if x.stride(-1) != 1:
+        x = x.contiguous()
+    m, k = x.shape
+    n = w.shape[0]
+    tile = tiles(n, k, scale is not None)
+    blocks = triton.cdiv(n, tile.block_n)
+    done = _DONE[x.device]
+    out = torch.empty((m, n), dtype=out_dtype or x.dtype, device=x.device)
+    parts = out if tile.splits == 1 else torch.empty(blocks * tile.splits * 16 * tile.block_n, dtype=torch.float32,
+                                                     device=x.device)
+    assert tile.splits == 1 or blocks <= done.numel()
+    _SPLIT[(blocks * tile.splits,)](
+        x, w, w if scale is None else scale, out, parts, done, m, x.stride(0), N=n, K=k, SPLITS=tile.splits, BLOCK_M=16,
+        BLOCK_N=tile.block_n, BLOCK_K=tile.block_k, INT8=scale is not None, STAGES=tile.stages, num_warps=tile.warps)
+    return out
+
+
 def linear(x: torch.Tensor, q: torch.Tensor, scale: torch.Tensor, out_dtype: torch.dtype | None = None) -> torch.Tensor:
     """``x @ dequantized(q).T`` for BF16 x ``[..., K]``: the int8 kernel up to 16 rows, cuBLAS on a BF16 copy above."""
     shape = x.shape
     x2 = x.reshape(-1, shape[-1])
     if x2.stride(-1) != 1:
         x2 = x2.contiguous()
-    m, k = x2.shape
     n = q.shape[0]
-    dtype = out_dtype or x.dtype
-    if m > 16:
-        return torch.mm(x2, dequantize(q, scale).t(), out_dtype=dtype).view(*shape[:-1], n)
-    # Tiles from a sweep on the RTX 3090 with 40 distinct weights (README.md); split-K was never faster.
-    block_n = 64 if 16384 <= n < 65536 else 32
-    out = torch.empty((m, n), dtype=dtype, device=x.device)
-    _W8[(triton.cdiv(n, block_n), 1)](x2, q, scale, out, m, n, k, k, x2.stride(0), q.stride(0), scale.stride(0),
-                                      n, 0, BLOCK_M=16, BLOCK_N=block_n, BLOCK_K=GROUP, GROUP_K=GROUP, STAGES=5,
-                                      num_warps=4)
-    return out.view(*shape[:-1], n)
+    if x2.shape[0] > 16:
+        return torch.mm(x2, dequantize(q, scale).t(), out_dtype=out_dtype or x.dtype).view(*shape[:-1], n)
+    return small_linear(x2, q, scale, out_dtype).view(*shape[:-1], n)
 
 
 class Int8Method:
@@ -128,21 +190,70 @@ class Int8Method:
         return getattr(self.original, name)
 
 
+class SmallMethod:
+    """A stand-in for a small layer's UnquantizedLinearMethod: its BF16 weight with the split kernel up to 16 rows."""
+
+    def __init__(self, original: Any) -> None:
+        self.original: Any = original
+
+    def apply(self, layer: nn.Module, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
+        """The layer's output."""
+        if x.dim() != 2 or x.shape[0] > 16 or x.dtype != torch.bfloat16 or bias is not None:
+            return self.original.apply(layer, x, bias)
+        return small_linear(x, layer.weight)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.original, name)
+
+
+#: Small layers in BF16, as in the training (the others were trained with FP8 weights)
+SMALL: tuple[str, ...] = ("routed_expert_down_proj", "routed_expert_up_proj", "wk_weights_proj")
+#: Layers below MIN_ELEMENTS that are converted too
+SMALL_INT8: tuple[str, ...] = ("wq_b",)
+
+
+def route(gate: nn.Module, x: torch.Tensor) -> torch.Tensor:
+    """The FP32 logits of the router (a GateLinear, see convert()).
+
+    The fork multiplies in FP32. The checkpoint's weights are BF16, as is x, so the products with the BF16 weights are
+    the same: the logits differ only by the order of the FP32 sum.
+    """
+    w = getattr(gate, "agx_w", None)
+    if w is None or x.dtype != torch.bfloat16:
+        return gate(x)[0]
+    if x.shape[0] > 16:
+        return torch.mm(x, w.t(), out_dtype=torch.float32)
+    return small_linear(x, w, out_dtype=torch.float32)
+
+
 def convert(model: nn.Module) -> tuple[int, int]:
     """Convert the large BF16 linear layers of a model (once). Returns the layers and the bytes saved."""
     from vllm.model_executor.layers.linear import LinearBase, UnquantizedLinearMethod  # noqa: PLC0415
     from vllm.model_executor.layers.vocab_parallel_embedding import ParallelLMHead  # noqa: PLC0415
 
     layers, saved = 0, 0
+    device = next(model.parameters()).device
+    if device not in _DONE:
+        _DONE[device] = torch.zeros(4096, dtype=torch.int32, device=device)
     for name, module in model.named_modules():
         method = getattr(module, "quant_method", None)
         if not isinstance(module, LinearBase | ParallelLMHead) or not isinstance(method, UnquantizedLinearMethod):
             continue
         weight = getattr(module, "weight", None)
-        if (weight is None or weight.dtype != torch.bfloat16 or weight.dim() != 2 or weight.numel() < MIN_ELEMENTS
-                or weight.shape[1] % GROUP or name.split(".")[-1] == "gate" or "conv1d" in name
-                # Small layers (e.g. the Gated DeltaProduct's output projection, 3072 x 1536) are faster in BF16
-                or (weight.shape[0] <= 3072 and weight.shape[1] <= 1536)):
+        leaf = name.split(".")[-1]
+        if leaf == "gate" and weight is not None and weight.dtype == torch.float32:
+            half = weight.data.to(torch.bfloat16).contiguous()
+            if torch.equal(half.float(), weight.data):  # as in the checkpoint: FP32 only for the fork's FP32 products
+                module.register_buffer("agx_w", half, persistent=False)
+                saved += weight.numel() * 2
+                weight.data = torch.empty((0, weight.shape[1]), dtype=torch.float32, device=weight.device)
+            continue
+        if leaf in SMALL and weight is not None and weight.dtype == torch.bfloat16 and weight.is_contiguous():
+            small: Any = module
+            small.quant_method = SmallMethod(method)
+            continue
+        if (weight is None or weight.dtype != torch.bfloat16 or weight.dim() != 2 or weight.shape[1] % GROUP
+                or (weight.numel() < MIN_ELEMENTS and leaf not in SMALL_INT8) or leaf == "gate" or "conv1d" in name):
             continue
         q, scale = quantize(weight.data)
         module.register_buffer("agx_q", q, persistent=False)

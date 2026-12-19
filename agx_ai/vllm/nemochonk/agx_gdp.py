@@ -4,13 +4,14 @@
 # Yu Zhang), reduced to the case of Mistral 5 Nano's decode steps.
 """The Gated DeltaProduct's recurrence in decode steps (NEMOCHONK_GDP=1).
 
-The fork runs the Householder updates of a decode step (4 tokens x 3 updates) through FLA's generic recurrent kernel:
-one warp per 32 rows of a head's state (48 programs for 24 heads of 64 x 128), and the whole state stored after every
-update, although the slot of a token is written 3 times in a row (the slot index is repeated over the token's updates).
-Here the state is split into rows blocks of 4 (384 programs for the 82 SMs), and the state and the output are computed
-and stored only after a token's last update (q is zero in the others, and their outputs are not used). The arithmetic
-is the same, in the same order: bit-exact, and 2.1 times as fast (4 tokens: 19.5 instead of 41.3 µs per layer, 32 layers
-in a CUDA graph).
+The fork runs the Householder updates of a decode step (3 tokens x 3 updates) through FLA's generic recurrent kernel,
+whose layout needs q, k, v, the decays and the betas expanded to one row per update: 18 small kernels before and after
+it, ~32 µs per layer. FLA's kernel also runs one warp per 32 rows of a head's state (48 programs for 24 heads of
+64 x 128), and stores the whole state after every update. Here the kernel reads the convolved projections and the
+gates' logits where they are, the state is split into blocks of 4 rows (384 programs for the 82 SMs), and the output
+and the state are computed and stored once per token. The arithmetic is the same, in the same order: the same outputs
+and states (up to 1 ulp of FP32), 6.5 instead of 38.6 µs per layer (3 tokens, 32 layers in a CUDA graph; with an earlier
+version that still had the expansion).
 """
 
 import os
@@ -32,13 +33,16 @@ def enabled() -> bool:
 
 
 @triton.jit
-def _kernel(q, k, v, g, beta, o, h, cu_seqlens, indices, accepted, scale, stride_state, stride_indices,
-            H: tl.constexpr, HV: tl.constexpr, K: tl.constexpr, V: tl.constexpr, BV_: tl.constexpr,
-            UPDATES: tl.constexpr, SPEC: tl.constexpr):
-    """One sequence's updates for BV_ rows of one head's state.
+def _gdp_kernel(x, stride_x, decay, stride_decay, beta, stride_beta_t, stride_beta_h, stride_beta_u, a_log, dt_bias,
+                  lower_bound, o, stride_o, h, cu_seqlens, indices, accepted, scale, stride_state, stride_indices,
+                  H: tl.constexpr, HV: tl.constexpr, K: tl.constexpr, V: tl.constexpr, BV_: tl.constexpr,
+                  UPDATES: tl.constexpr, SPEC: tl.constexpr):
+    """One sequence's tokens for BV_ rows of one head's state, each token UPDATES Householder updates and an output.
 
-    q, k: [updates, H, K]; v: [updates, HV, V]; g, beta: [updates, HV]; h: [slots, HV, V, K] FP32 or BF16, updated in
-    place; the state is stored after every UPDATES-th update, at that update's slot.
+    h: [slots, HV, V, K], updated in place: the state after each token is stored in the token's slot.
+    x: [tokens, q | k | v] after the convolution, q [H, K], k [H, UPDATES, K], v [HV, UPDATES, V].
+    decay [tokens, HV] and beta [tokens, HV, UPDATES]: logits. cu_seqlens, indices [sequences, window] and accepted
+    count tokens.
     """
     i_v, i_nh = tl.program_id(0), tl.program_id(1)
     i_n, i_hv = i_nh // HV, i_nh % HV
@@ -55,62 +59,58 @@ def _kernel(q, k, v, g, beta, o, h, cu_seqlens, indices, accepted, scale, stride
         return
     p_state = o_v[:, None] * K + o_k[None, :] + i_hv * V * K
     b_h = tl.load(h + slot * stride_state + p_state).to(tl.float32)
-    p_q = q + (bos * H + i_h) * K + o_k
-    p_k = k + (bos * H + i_h) * K + o_k
-    p_v = v + (bos * HV + i_hv) * V + o_v
-    p_g = g + bos * HV + i_hv
-    p_beta = beta + bos * HV + i_hv
-    p_o = o + (bos * HV + i_hv) * V + o_v
+    rate = -tl.exp(tl.load(a_log + i_hv).to(tl.float32))
+    bias = tl.load(dt_bias + i_hv).to(tl.float32)
     for i_t in range(T):
-        b_k = tl.load(p_k).to(tl.float32)
-        b_v = tl.load(p_v).to(tl.float32)
-        b_k = b_k / tl.sqrt(tl.sum(b_k * b_k) + 1e-6)
-        b_h *= tl.exp(tl.load(p_g).to(tl.float32))
-        b_v -= tl.sum(b_h * b_k[None, :], 1)
-        b_v *= tl.load(p_beta).to(tl.float32)
-        b_h += b_v[:, None] * b_k[None, :]
-        if i_t % UPDATES == UPDATES - 1:  # pyrefly: ignore[unsupported-operation]
-            # A token's last update: the output (q is zero in the others, whose outputs are not used) and the state
-            b_q = tl.load(p_q).to(tl.float32)
-            b_q = b_q / tl.sqrt(tl.sum(b_q * b_q) + 1e-6) * scale
-            b_o = tl.sum(b_h * b_q[None, :], 1)
-            tl.store(p_o, b_o.to(p_o.dtype.element_ty))
-            out = tl.load(indices + i_n * stride_indices + i_t).to(tl.int64)
-            if out > 0:
-                tl.store(h + out * stride_state + p_state, b_h.to(h.dtype.element_ty))
-        p_q += H * K
-        p_k += H * K
-        p_v += HV * V
-        p_g += HV
-        p_beta += HV
-        p_o += HV * V
+        row = x + (bos + i_t) * stride_x
+        d = tl.load(decay + (bos + i_t) * stride_decay + i_hv).to(tl.float32) + bias
+        # F.softplus: linear above 20
+        g = rate * tl.where(d <= 20.0, tl.log(1.0 + tl.exp(d)), d)
+        b_h *= tl.exp(tl.maximum(g, lower_bound))  # pyrefly: ignore[unsupported-operation]
+        for u in tl.static_range(UPDATES):
+            b_k = tl.load(row + H * K + (i_h * UPDATES + u) * K + o_k).to(tl.float32)
+            b_v = tl.load(row + H * K * (1 + UPDATES) + (i_hv * UPDATES + u) * V + o_v).to(tl.float32)
+            b_k = b_k / tl.sqrt(tl.sum(b_k * b_k) + 1e-6)
+            b_v -= tl.sum(b_h * b_k[None, :], 1)
+            b = tl.load(beta + (bos + i_t) * stride_beta_t + i_hv * stride_beta_h + u * stride_beta_u).to(tl.float32)
+            b_v *= 1.0 / (1.0 + tl.exp(-b))
+            b_h += b_v[:, None] * b_k[None, :]
+        b_q = tl.load(row + i_h * K + o_k).to(tl.float32)
+        b_q = b_q / tl.sqrt(tl.sum(b_q * b_q) + 1e-6) * scale
+        b_o = tl.sum(b_h * b_q[None, :], 1)
+        tl.store(o + (bos + i_t) * stride_o + i_hv * V + o_v, b_o.to(o.dtype.element_ty))
+        out = tl.load(indices + i_n * stride_indices + i_t).to(tl.int64)
+        if out > 0:
+            tl.store(h + out * stride_state + p_state, b_h.to(h.dtype.element_ty))
 
 
-_KERNEL: Any = _kernel
+_KERNEL: Any = _gdp_kernel
 
 
-def fused_recurrent(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.Tensor, beta: torch.Tensor,
-                    initial_state: torch.Tensor, cu_seqlens: torch.Tensor, ssm_state_indices: torch.Tensor,
-                    num_accepted_tokens: torch.Tensor | None, updates: int,
-                    scale: float | None = None) -> torch.Tensor:
-    """As fused_recurrent_gated_delta_rule(..., inplace_final_state=True, use_qk_l2norm_in_kernel=True).
+def decode(x: torch.Tensor, decay: torch.Tensor, beta: torch.Tensor, a_log: torch.Tensor, dt_bias: torch.Tensor,
+           lower_bound: float | None, state: torch.Tensor, indices: torch.Tensor, starts: torch.Tensor,
+           accepted: torch.Tensor | None, heads: int, output: torch.Tensor) -> None:
+    """The delta rule over the windows of a decode step, in place.
 
-    The updates' slots are repeated `updates` times per token: q, k [1, T, H, K], v [1, T, HV, V], g and beta
-    [1, T, HV]. Returns o [1, T, HV, V], only the tokens' last updates written; their states are stored in
-    initial_state.
+    Args:
+        x: ``[tokens, q | k | v]``, the convolved projections
+        decay: logits ``[tokens, value heads]``
+        beta: logits ``[tokens, value heads, updates]``
+        a_log: ``[value heads]``
+        dt_bias: ``[value heads]``
+        lower_bound: the smallest log decay
+        state: ``[slots, value heads, V, K]``, updated
+        indices: the states' slots ``[sequences, window]``
+        starts: the sequences' first tokens ``[sequences + 1]``
+        accepted: the accepted tokens of the previous step ``[sequences]``, or None without speculative decoding
+        heads: query and key heads
+        output: ``[tokens, value heads, V]``, written
     """
-    _, _, H, K = k.shape
-    HV, V = v.shape[2], v.shape[3]
-    N = cu_seqlens.numel() - 1
-    assert beta.ndim == 3
-    assert g.ndim == 3
-    assert triton.next_power_of_2(K) == K
-    assert V % BV == 0
-    o = torch.empty_like(v)
-    indices = ssm_state_indices
-    _KERNEL[(V // BV, N * HV)](
-        q, k, v, g, beta, o, initial_state, cu_seqlens, indices, num_accepted_tokens,
-        K ** -0.5 if scale is None else scale, initial_state.stride(0), indices.stride(0),
-        H=H, HV=HV, K=K, V=V, BV_=BV, UPDATES=updates, SPEC=num_accepted_tokens is not None,
-        num_warps=WARPS, num_stages=3)
-    return o
+    _, HV, V, K = state.shape
+    sequences = starts.numel() - 1
+    _KERNEL[(V // BV, sequences * HV)](
+        x, x.stride(0), decay, decay.stride(0), beta, *beta.stride(), a_log, dt_bias,
+        float("-inf") if lower_bound is None else lower_bound, output, output.stride(0), state, starts, indices,
+        accepted, K ** -0.5, state.stride(0), indices.stride(0),
+        H=heads, HV=HV, K=K, V=V, BV_=BV, UPDATES=beta.shape[2], SPEC=accepted is not None, num_warps=WARPS,
+        num_stages=3)

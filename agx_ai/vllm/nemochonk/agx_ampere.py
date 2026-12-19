@@ -41,7 +41,7 @@ def huge_pages() -> bool:
 def library() -> ctypes.CDLL:
     """The compiled kernels."""
     lib = ctypes.CDLL(str(DIRECTORY / "libexperts.so"))
-    for name in ("nemo_expert_bytes", "nemo_shared_bytes", "nemo_topk_bytes"):
+    for name in ("nemo_expert_bytes", "nemo_hot_bytes", "nemo_shared_bytes", "nemo_topk_bytes"):
         getattr(lib, name).restype = ctypes.c_size_t
     lib.nemo_server_start.restype = ctypes.c_void_p
     return lib

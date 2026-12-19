@@ -215,11 +215,28 @@ __global__ void count_kernel(const float* __restrict__ scores, size_t width, con
   if (t == 0) { c[0] = sum[0]; c[1] = sum[1]; }
 }
 
-__global__ void prefix_kernel(int* counts, int chunks) {  // exclusive sums over the chunks of a row
-  if (threadIdx.x > 1) return;
-  int* c = counts + 2 * static_cast<size_t>(blockIdx.x) * chunks + threadIdx.x;
-  int sum = 0;
-  for (int i = 0; i < chunks; ++i) { const int v = c[2 * i]; c[2 * i] = sum; sum += v; }
+// Exclusive sums over the chunks of a row, in SEGMENTS segments per count (above, equal) at once
+__global__ void prefix_kernel(int* counts, int chunks, const int* __restrict__ lens, int topk) {
+  constexpr int SEGMENTS = THREADS / 2;
+  __shared__ int sums[2][SEGMENTS];
+  const int row = blockIdx.x, kind = threadIdx.x & 1, segment = threadIdx.x >> 1, len = lens[row];
+  if (len <= topk) return;
+  const int used = min(chunks, (len + CHUNK - 1) / CHUNK);  // the chunks after the row's length are not read
+  int* c = counts + 2 * static_cast<size_t>(row) * chunks + kind;
+  const int from = static_cast<long long>(used) * segment / SEGMENTS;
+  const int to = static_cast<long long>(used) * (segment + 1) / SEGMENTS;
+  int own = 0;
+  for (int i = from; i < to; ++i) own += c[2 * i];
+  sums[kind][segment] = own;
+  __syncthreads();
+  for (int step = 1; step < SEGMENTS; step *= 2) {  // inclusive sums of the segments (Hillis-Steele)
+    const int v = segment >= step ? sums[kind][segment - step] : 0;
+    __syncthreads();
+    sums[kind][segment] += v;
+    __syncthreads();
+  }
+  int sum = sums[kind][segment] - own;
+  for (int i = from; i < to; ++i) { const int v = c[2 * i]; c[2 * i] = sum; sum += v; }
 }
 
 // The positions, ordered: those above the threshold, then those equal to it until there are k.
@@ -305,7 +322,7 @@ int nemo_topk(const void* scores, int rows, int width, const void* lens, int top
     count_kernel<<<grid, THREADS, 0, st>>>(s, width, l, topk, state, counts, true);
     candidate_count_kernel<<<dim3(CANDIDATES / THREADS, rows), THREADS, 0, st>>>(s, width, l, topk, state, counts, cand,
                                                                                   chunks);
-    prefix_kernel<<<rows, 2, 0, st>>>(counts, chunks);
+    prefix_kernel<<<rows, THREADS, 0, st>>>(counts, chunks, l, topk);
   } else if (width > topk) {
     clear_kernel<<<min(rows * BINS / THREADS, 1024), THREADS, 0, st>>>(bins, rows * BINS);
     for (int pass = 0; pass < 3; ++pass) {
@@ -313,7 +330,7 @@ int nemo_topk(const void* scores, int rows, int width, const void* lens, int top
       find_kernel<<<rows, THREADS, 0, st>>>(bins, l, topk, state, pass);
     }
     count_kernel<<<grid, THREADS, 0, st>>>(s, width, l, topk, state, counts, false);
-    prefix_kernel<<<rows, 2, 0, st>>>(counts, chunks);
+    prefix_kernel<<<rows, THREADS, 0, st>>>(counts, chunks, l, topk);
   }
   emit_kernel<<<grid, THREADS, 0, st>>>(s, width, l, topk, state, counts, static_cast<int*>(out), out_stride);
   return cudaGetLastError();

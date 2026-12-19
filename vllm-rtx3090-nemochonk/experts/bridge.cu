@@ -1,5 +1,6 @@
-// The GPU's side of the CPU experts (bridge.h): submit a decode step's cold experts, and wait for and add their sum.
-// The kernels are launched on the caller's stream through raw pointers, so they can be captured in CUDA graphs.
+// The GPU's side of the CPU experts (bridge.h): submit a decode step's cold experts (hot.cu waits for their sum), and
+// convert experts streamed from the RAM to Humming's layout. The kernels are launched on the caller's stream through raw
+// pointers, so they can be captured in CUDA graphs.
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
@@ -44,45 +45,22 @@ __global__ void submit_kernel(const uint4* __restrict__ x, const int* __restrict
   }
 }
 
-__global__ void wait_add_kernel(__nv_bfloat16* out, int tokens, const Response* r, const unsigned long long* counter) {
-  if (threadIdx.x == 0) {
-    const unsigned long long expected = *reinterpret_cast<const volatile unsigned long long*>(counter);
-    unsigned long long v;
-    for (;;) {
-      asm volatile("ld.acquire.sys.global.u64 %0, [%1];" : "=l"(v) : "l"(&r->number) : "memory");
-      if (v == expected) break;
-      __nanosleep(128);
-    }
-  }
-  __syncthreads();
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (4 * i < tokens * LATENT) {
-    // Uncached: a replayed graph reads the same address again
-    const float4 y = __ldcv(reinterpret_cast<const float4*>(r->y) + i);
-    __nv_bfloat16* o = out + 4 * i;
-    o[0] = __float2bfloat16(__bfloat162float(o[0]) + y.x);
-    o[1] = __float2bfloat16(__bfloat162float(o[1]) + y.y);
-    o[2] = __float2bfloat16(__bfloat162float(o[2]) + y.z);
-    o[3] = __float2bfloat16(__bfloat162float(o[3]) + y.w);
-  }
-}
-
 constexpr int I = 4096, K_BLOCK = 16, N_BLOCK = 64, NIBBLES = K_BLOCK * N_BLOCK;
 constexpr size_t W_BYTES = static_cast<size_t>(I) * LATENT / 2, S_BYTES = static_cast<size_t>(I) * LATENT / 32;
 constexpr size_t EXPERT_BYTES = 2 * (W_BYTES + S_BYTES);
 
 // Experts in the CPU's layout (expert_kernel.h) to Humming's: the weights [K / 16][N / 64][16 * 64 nibbles] with the
 // nibbles of a block permuted (table: n * 16 + k of each place), and the scales [K / 32][N] with N permuted in blocks of
-// 64 (scale_table). Both tables are read from Humming at startup (agx_offload.py).
+// 64 (scale_table). Both tables are read from Humming at startup (agx_offload.py). Without w1: raw has only w2 and s2.
 __global__ void convert_weights_kernel(const unsigned char* __restrict__ raw, unsigned* __restrict__ w1,
                                        unsigned* __restrict__ w2, const unsigned short* __restrict__ table, int experts) {
   constexpr size_t WORDS = W_BYTES / 4;
-  const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i >= 2 * WORDS * experts) return;
-  const size_t e = i / (2 * WORDS), j = i % (2 * WORDS);
-  const bool second = j >= WORDS;
-  const size_t word = second ? j - WORDS : j;
-  const unsigned char* src = raw + e * EXPERT_BYTES + (second ? W_BYTES + S_BYTES : 0);
+  const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x, matrices = w1 ? 2 : 1;
+  if (i >= matrices * WORDS * experts) return;
+  const size_t e = i / (matrices * WORDS), j = i % (matrices * WORDS);
+  const bool second = !w1 || j >= WORDS;
+  const size_t word = j % WORDS;
+  const unsigned char* src = raw + (e * matrices + (w1 && second)) * (W_BYTES + S_BYTES);
   const int n_size = second ? LATENT : I;
   const size_t nibble = word * 8;
   const int k0 = nibble / (static_cast<size_t>(n_size) * K_BLOCK) * K_BLOCK;
@@ -102,13 +80,13 @@ __global__ void convert_weights_kernel(const unsigned char* __restrict__ raw, un
 __global__ void convert_scales_kernel(const unsigned char* __restrict__ raw, unsigned char* __restrict__ s1,
                                       unsigned char* __restrict__ s2, const unsigned short* __restrict__ scale_table,
                                       int experts) {
-  const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i >= 2 * S_BYTES * experts) return;
-  const size_t e = i / (2 * S_BYTES), j = i % (2 * S_BYTES);
-  const bool second = j >= S_BYTES;
-  const int at = second ? j - S_BYTES : j, n_size = second ? LATENT : I;
+  const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x, matrices = s1 ? 2 : 1;
+  if (i >= matrices * S_BYTES * experts) return;
+  const size_t e = i / (matrices * S_BYTES), j = i % (matrices * S_BYTES);
+  const bool second = !s1 || j >= S_BYTES;
+  const int at = j % S_BYTES, n_size = second ? LATENT : I;
   const int k = at / n_size, n = at % n_size / N_BLOCK * N_BLOCK + scale_table[at % N_BLOCK];
-  const unsigned char* src = raw + e * EXPERT_BYTES + W_BYTES + (second ? S_BYTES + W_BYTES : 0);
+  const unsigned char* src = raw + (e * matrices + (s1 && second)) * (W_BYTES + S_BYTES) + W_BYTES;
   // s1 is stored as [4096 outputs][24], s2 as [128 inputs][768 outputs]
   (second ? s2 : s1)[e * S_BYTES + at] = second ? src[static_cast<size_t>(k) * LATENT + n]
                                                 : src[static_cast<size_t>(n) * (LATENT / 32) + k];
@@ -148,13 +126,15 @@ int nemo_copy(void* dst, const void* const* src, int n, void* stream) {
   return 0;
 }
 
+// w1 = s1 = null: raw has only w2 and s2 of each expert.
 int nemo_convert(const void* raw, void* w1, void* s1, void* w2, void* s2, const void* table, const void* scale_table,
                  int experts, void* stream) {
   const auto s = static_cast<cudaStream_t>(stream);
-  convert_weights_kernel<<<(2 * W_BYTES / 4 * experts + 255) / 256, 256, 0, s>>>(
+  const size_t matrices = w1 ? 2 : 1;
+  convert_weights_kernel<<<(matrices * W_BYTES / 4 * experts + 255) / 256, 256, 0, s>>>(
       static_cast<const unsigned char*>(raw), static_cast<unsigned*>(w1), static_cast<unsigned*>(w2),
       static_cast<const unsigned short*>(table), experts);
-  convert_scales_kernel<<<(2 * S_BYTES * experts + 255) / 256, 256, 0, s>>>(
+  convert_scales_kernel<<<(matrices * S_BYTES * experts + 255) / 256, 256, 0, s>>>(
       static_cast<const unsigned char*>(raw), static_cast<unsigned char*>(s1), static_cast<unsigned char*>(s2),
       static_cast<const unsigned short*>(scale_table), experts);
   return cudaGetLastError();
@@ -168,13 +148,6 @@ int nemo_submit(const void* x, const int* ids, const float* weights, const int* 
   submit_kernel<<<1, 256, 0, static_cast<cudaStream_t>(stream)>>>(
       static_cast<const uint4*>(x), ids, weights, slots, local_ids, tokens, block, static_cast<Shared*>(shared),
       static_cast<unsigned long long*>(counter), usage);
-  return cudaGetLastError();
-}
-
-int nemo_wait_add(void* out, int tokens, int block, void* shared, const void* counter, void* stream) {
-  wait_add_kernel<<<(tokens * LATENT / 4 + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(
-      static_cast<__nv_bfloat16*>(out), tokens, &static_cast<Shared*>(shared)->responses[block],
-      static_cast<const unsigned long long*>(counter));
   return cudaGetLastError();
 }
 

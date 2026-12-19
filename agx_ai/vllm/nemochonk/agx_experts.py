@@ -11,6 +11,7 @@ tensors, copied to the GPU in groups and dequantized there, which is slow but ex
 Environment:
 - ``NEMOCHONK_OFFLOAD=0``: the fork's own experts, all on the GPU.
 - ``NEMOCHONK_REFERENCE=1``: the reference.
+- ``NEMOCHONK_OVERLAP=0``: the experts after the block's mixer, instead of the cold ones started before it.
 - ``NEMOCHONK_RANKINGS=file``: the experts of each block, the most used first (JSON; default: rankings.json of the
   image).
 - ``NEMOCHONK_CHECKPOINT``: the directory of the checkpoint (default: the model path).
@@ -203,9 +204,28 @@ class OffloadedExperts(nn.Module):
             out.append(host.to(device))
         return out
 
+    def begin(self, hidden_states: torch.Tensor, router_logits: torch.Tensor) -> Any:
+        """Route the tokens, and start the cold experts: the CPU's and the Radeon VII's, the copies of a prompt chunk.
+
+        The routed experts of a block read the block's input (the latent MoE's shortcut), so they can start before this
+        GPU computes the block's mixer and shared experts. finish() returns the sum.
+        """
+        weights, ids = self.router(hidden_states, router_logits, self.top_k, True)
+        if REFERENCE:
+            return hidden_states, weights, ids
+        return offload().begin(self.layer, hidden_states, weights, ids)
+
+    def finish(self, sent: Any) -> torch.Tensor:
+        """The weighted sum of the routed experts of each token, from what begin() returned."""
+        return self.compute(*sent) if REFERENCE else offload().finish(sent)
+
     def forward(self, hidden_states: torch.Tensor, router_logits: torch.Tensor) -> torch.Tensor:
         """The weighted sum of the routed experts of each token."""
         weights, ids = self.router(hidden_states, router_logits, self.top_k, True)
+        return self.compute(hidden_states, weights, ids)
+
+    def compute(self, hidden_states: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
+        """The weighted sum of the experts ids of each token."""
         if not REFERENCE:
             return offload().forward(self.layer, hidden_states, weights, ids)
         x = hidden_states.float()
@@ -241,6 +261,11 @@ _EXPERT_TENSOR: re.Pattern[str] = re.compile(r"(?:^|\.)(?:mtp_)?layers\.\d+\.exp
 def enabled() -> bool:
     """Whether the routed experts are kept outside the VRAM (``NEMOCHONK_OFFLOAD``, on by default)."""
     return os.environ.get("NEMOCHONK_OFFLOAD", "1") == "1"
+
+
+def overlap() -> bool:
+    """Whether the cold experts are started before the block's mixer (``NEMOCHONK_OVERLAP``, on by default)."""
+    return enabled() and os.environ.get("NEMOCHONK_OVERLAP", "1") == "1"
 
 
 def skips(name: str) -> bool:
