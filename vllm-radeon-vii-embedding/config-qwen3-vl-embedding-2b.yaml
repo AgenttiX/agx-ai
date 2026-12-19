@@ -17,7 +17,10 @@ gpu-memory-utilization: 0.35
 # No CUDA graphs: their capture takes ~1.6 GiB (Qwen3-Embedding-4B)
 enforce-eager: true
 hf-overrides: {"is_matryoshka": true}
-# An image or a video per input; images of up to ~1.3 megapixels (1280 tokens of 32x32 pixels)
-limit-mm-per-prompt: {"image": 1, "video": 1}
-mm-processor-kwargs: {"max_pixels": 1310720}
+# Up to 8 images per input, each scaled down to 1 megapixel (up to 1024 tokens of 32x32 pixels), as on big-machine
+# (../vllm-rtx-a4000-qwen4), with which LiteLLM balances the load. A step encodes at most max-num-batched-tokens
+# tokens of images, so several images per input take no more VRAM than several inputs with one image (README.md).
+# One video per input.
+limit-mm-per-prompt: {"image": 8, "video": 1}
+mm-processor-kwargs: {"max_pixels": 1048576}
 attention-backend: TRITON_ATTN

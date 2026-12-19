@@ -289,7 +289,7 @@ model_list:
   # of the same name (simple-shuffle), and retries a failed request on the other one (router_settings).
   # The timeout (s) is for a computer that is off and does not answer at all, instead of the 6000 s of router_settings.
   # Both serve the same checkpoints, so their embeddings can be mixed in one index.
-  # Requests with more than one image per input work only on big-machine (limit-mm-per-prompt: 8, on agx-z2e 1).
+  # Both take up to 8 images per input (limit-mm-per-prompt), each scaled down to 1 megapixel.
   - model_name: Qwen/Qwen3-VL-Embedding-2B
     litellm_params:
       model: hosted_vllm/Qwen/Qwen3-VL-Embedding-2B

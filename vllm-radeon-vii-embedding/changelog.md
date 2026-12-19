@@ -3,6 +3,12 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md).
 
+## 2026-12-19: several images per input
+
+- Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B take up to 8 images per input instead of 1, each scaled down to 1 instead
+  of 1.25 megapixels, as on big-machine, with which LiteLLM balances the load. As close to transformers as with one image,
+  no more VRAM (README.md).
+
 ## 2026-12-19: ports
 
 - The embedding model on port 9933 instead of 9934, the reranker on 9934 instead of 9935 (the scheme of `AGENTS.md`).

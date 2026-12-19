@@ -179,6 +179,7 @@ curl -s http://localhost:9934/rerank -H "Authorization: Bearer $LLAMA_API_KEY" -
     -d '{"model": "Qwen/Qwen3-VL-Reranker-2B", "query": "What is the capital of Finland?",
          "documents": ["Helsinki is the capital of Finland.", "Finland has many lakes."]}'
 # Correctness against transformers in FP32 (the second command in the vLLM image, with the servers idle)
+# (--multi-image: also inputs with 2 to 8 images, for servers that take them)
 uv run vllm-zen2-epyc-qwen3-embedding/check_reference.py query /tmp/server.json --env-file llama-cpp/llama-cpp.env
 docker run --rm --memory 24g -e HF_HUB_OFFLINE=1 -v /home/mika/.cache/huggingface/hub:/root/.cache/huggingface/hub \
     -v $PWD/vllm-zen2-epyc-qwen3-embedding:/s:ro -v /tmp:/data --entrypoint python3 \
