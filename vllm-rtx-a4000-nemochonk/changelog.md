@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-19: merged with the RTX 3090's changes
+
+With the VL servers idle: chat 107-111 t/s and edits 122 t/s (81.4 and 97-100 before). README.md, "The cold experts before
+the mixer".
+
+- The shared code of `../vllm-rtx3090-nemochonk` (changelog.md there): the cold experts start before the block's mixer,
+  the kernels of part 3, and prompts whose copies overlap with the mixer. This replaces the shared expert during the wait
+  (below) and needs ~225 MiB more VRAM per GPU when idle.
+- `NEMOCHONK_DIRECT` is 0 by default again: 3 direct experts per block are now slower (chat 98-101 t/s, edits 115 t/s).
+- Fixed by the merge: the garbage without drafts (the recurrence in steps of one token): 44/44 in the retrieval test.
+- Not turned on: `NEMOCHONK_ADAPT` and `NEMOCHONK_KV_VRAM` (TODO.md).
+
 ## 2026-12-19: the wait for the CPU's experts
 
 With the VL servers idle: chat 81.4 t/s and edits 97.4 t/s (68.5 and 82.8 the day before). README.md, "One CPU pool, the
@@ -14,7 +26,7 @@ fast part of the RAM, and work during the wait".
 - Images (up to 16 per request), the vision tower streamed from RAM as on the RTX 3090.
 - Real scores almost never overflow the top-k's candidates: 1 of ~1.8 million rows in a 300k-token prompt.
 - Not adopted: other tiles for the int8 dense layers (already at 335-385 of 448 GB/s), a ranking from more usage.
-- Found: garbage without drafts (older than these changes, TODO.md).
+- Found: garbage without drafts (older than these changes; fixed by the merge above).
 
 ## 2026-12-19: ports
 

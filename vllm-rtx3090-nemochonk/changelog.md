@@ -1,14 +1,29 @@
 # Changelog
 
+## 2026-12-19
+
+- The cold experts start before the block's mixer (the latent MoE reads the block's input): chat 90.0 -> 121.3 t/s, edits
+  101.3 -> 140.8 t/s.
+- The experts on both GPUs follow the conversation (`NEMOCHONK_ADAPT`, `experts/placement.cu`): 13.7 instead of 18.7 ms per
+  step in long answers. All experts in the RAM (+9.4 GiB, `mem_limit` 92g), shared with the Radeon VII's worker (protocol
+  version 3: both images have to be updated together).
+- Kernels, part 3 (README.md): the recurrence with the kernels around it 38.6 -> 6.5 µs per layer, split-K for the small
+  projections, only the nonzero neurons' rows of the hot experts' w2, the indexer's scores and top-k, the K/V of the latest
+  64k tokens in the VRAM too. Prompts: the copies of the cold experts overlap with the mixer.
+- Fixed: the recurrence in steps of one token (only without drafts) was wrong since 2026-12-18.
+- vLLM's threads stay off the expert threads' cores, which are on all four CCDs now.
+- All together: chat 141-147 t/s, edits 222 t/s, 166-180 t/s at 32k, prompts 2808-2841 t/s at 32k, 1M tokens in 642 s instead
+  of 27-31 min; the quality as before.
+
 ## 2026-12-19 (shared code, measured on the RTX A4000)
 
-Not yet measured here; details in `../vllm-rtx-a4000-nemochonk/README.md`.
+Developed at the same time as the above and merged with it; not yet measured here. Details in
+`../vllm-rtx-a4000-nemochonk/README.md`.
 
-- The shared expert runs during the wait for the CPU's and the Radeon VII's experts, and during the copies in prompts
-  (`NEMOCHONK_OVERLAP=0`: as before). On by default; the same operations, 3-6 % faster decoding on the RTX A4000.
 - The CPU kernel's w2: bit-identical, 1.3-1.7x as fast from the L3 cache.
 - Off by default here: experts computed by the GPU straight from RAM (`NEMOCHONK_DIRECT`), the measured places in RAM
-  (`NEMOCHONK_PLACE`). Only with tensor parallelism: CPU servers that share their jobs (`NEMOCHONK_STEAL`).
+  (`NEMOCHONK_PLACE`; the Radeon VII's experts then do not follow the conversation, as its worker expects the experts in
+  order). Only with tensor parallelism: CPU servers that share their jobs (`NEMOCHONK_STEAL`).
 - `agx_ai.benchmark.vllm.expert_usage`: the experts' usage per conversation, and rankings judged on unseen ones.
 
 ## 2026-12-18 (shared code, measured on the RTX A4000, 3)

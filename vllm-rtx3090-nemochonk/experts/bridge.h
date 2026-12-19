@@ -34,6 +34,17 @@ struct alignas(64) Shared {
   Response responses[BLOCKS];
 };
 
+// The cold experts that the GPU computes itself in a decode step, in VRAM (bridge.cu: submit_kernel, direct_kernel)
+constexpr int DIRECT_TOKENS = 4;  // only in steps of up to this many tokens
+constexpr int DIRECT_MAX = 8;     // experts per step and GPU
+
+struct Direct {
+  int n;
+  int expert[DIRECT_MAX];
+  float weight[DIRECT_MAX][DIRECT_TOKENS];
+  float sum[DIRECT_TOKENS * LATENT];  // of their outputs
+};
+
 // Tensor parallelism: the jobs of one GPU's CPU server, in memory that the servers of the other GPUs can read and claim
 // from (server.cpp, "Board"). A job is a range of neurons of one expert.
 constexpr int BOARD_JOBS = 1000;

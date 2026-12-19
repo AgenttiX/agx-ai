@@ -9,7 +9,7 @@ import functools
 import mmap
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 from vllm.platforms import current_platform
@@ -41,10 +41,10 @@ def huge_pages() -> bool:
 def library() -> ctypes.CDLL:
     """The compiled kernels."""
     lib = ctypes.CDLL(str(DIRECTORY / "libexperts.so"))
-    for name in ("nemo_expert_bytes", "nemo_shared_bytes", "nemo_topk_bytes", "nemo_board_bytes",
+    for name in ("nemo_expert_bytes", "nemo_hot_bytes", "nemo_shared_bytes", "nemo_topk_bytes", "nemo_board_bytes",
                  "nemo_direct_bytes"):
         getattr(lib, name).restype = ctypes.c_size_t
-    lib.nemo_server_start.restype = ctypes.c_void_p
+    lib.nemo_server_start.restype = lib.nemo_place_start.restype = lib.nemo_arena.restype = ctypes.c_void_p
     return lib
 
 
@@ -140,7 +140,33 @@ class _CudaArray:
             "shape": shape, "typestr": "|u1", "data": (address, False), "version": 3, "strides": None}
 
 
+#: The positions whose K/V rows are kept in the VRAM too (NEMOCHONK_KV_VRAM; 528 bytes each for each of the 9 layers)
+KV_VRAM: int = int(os.environ.get("NEMOCHONK_KV_VRAM", "64512"))
+
+
+class Mirror(NamedTuple):
+    """The latest blocks of a layer's K/V rows in the VRAM, a write-through copy of those in the RAM.
+
+    Block b is in frame b % frames, if the frame's tag is b. The writer claims a frame when it writes a block's first
+    row, so that a frame never has only some of its block's rows.
+    """
+
+    #: ``[frames, block_size, row_bytes]``
+    rows: torch.Tensor
+    #: int32 ``[frames]``: the block in each frame, -1 for none
+    tags: torch.Tensor
+    #: From the address of the rows in the RAM to the one of those in the VRAM, in units of 16 bytes: a kernel that does
+    #: not know that its addresses are multiples of 16 loads the rows byte by byte (450 instead of 23 µs per layer)
+    offset: int
+
+
 _HOST_KV: dict[int, tuple[mmap.mmap, torch.Tensor]] = {}
+_MIRRORS: dict[int, Mirror] = {}
+
+
+def mirror(rows: torch.Tensor) -> Mirror | None:
+    """The mirror of a layer's rows in the RAM (from host_kv), if it has one."""
+    return _MIRRORS.get(rows.data_ptr())
 
 
 def host_kv(stub: torch.Tensor, row_bytes: int) -> torch.Tensor:
@@ -162,4 +188,9 @@ def host_kv(stub: torch.Tensor, row_bytes: int) -> torch.Tensor:
         check(library().nemo_pin(pointer(address), ctypes.c_size_t(size)))
         view = torch.as_tensor(_CudaArray(address, (blocks, block_size, row_bytes)), device=stub.device)
         _HOST_KV[key] = (memory, view)
+        frames = min(blocks, (KV_VRAM + block_size - 1) // block_size)
+        if frames:
+            copy = torch.empty((frames, block_size, row_bytes), dtype=torch.uint8, device=stub.device)
+            tags = torch.full((frames,), -1, dtype=torch.int32, device=stub.device)
+            _MIRRORS[address] = Mirror(copy, tags, (copy.data_ptr() - address) // 16)
     return _HOST_KV[key][1]

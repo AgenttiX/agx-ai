@@ -86,7 +86,48 @@ def _score_kernel(q_ptr, w_ptr, cache_ptr, page_stride, pages_ptr, lens_ptr, out
              mask=in_rows[:, None] & in_cols[None, :])
 
 
+@triton.jit
+def _score_step_kernel(q_ptr, w_ptr, cache_ptr, page_stride, pages_ptr, lens_ptr, out_ptr, out_stride, programs, n_q,
+                       HEADS: tl.constexpr, BM: tl.constexpr):
+    """The scores of _score_kernel with EXACT=True for a decode step, each program over every programs-th page.
+
+    The grid of a captured decode step covers the whole context. With one program per page, those past the length only
+    exit, but starting 16422 programs took ~20 µs; here a short context takes as long as its own pages need.
+    """
+    rows = tl.arange(0, BM)
+    in_rows = rows < n_q
+    used = tl.cdiv(tl.max(tl.load(lens_ptr + rows, mask=in_rows, other=0)), 64)
+    cols = tl.arange(0, 64)
+    d = tl.arange(0, 128)
+    for p in tl.range(tl.program_id(0), used, programs):
+        base = cache_ptr + tl.load(pages_ptr + p).to(tl.int64) * page_stride
+        kb = tl.load(base + cols[:, None] * 128 + d[None, :]).to(tl.int8, bitcast=True).to(tl.bfloat16)
+        scale = tl.load((base + 64 * 128).to(tl.pointer_type(tl.float32)) + cols)
+        acc = tl.zeros((BM, 64), dtype=tl.float32)
+        for h in tl.static_range(HEADS):
+            qh = tl.load(q_ptr + rows[:, None] * (HEADS * 128) + h * 128 + d[None, :], mask=in_rows[:, None], other=0.0)
+            s = tl.dot(qh, tl.trans(kb)) * scale[None, :]
+            acc += tl.maximum(s, 0.0) * tl.load(w_ptr + rows * HEADS + h, mask=in_rows, other=0.0)[:, None]
+        tl.store(out_ptr + rows[:, None].to(tl.int64) * out_stride + p * 64 + cols[None, :], acc, mask=in_rows[:, None])
+
+
 _SCORE: Any = _score_kernel  # launched with a grid (untyped)
+_SCORE_STEP: Any = _score_step_kernel
+#: The most programs of a decode step's scores (the RTX 3090 has 82 SMs)
+PROGRAMS: int = int(os.environ.get("NEMOCHONK_SCORE_PROGRAMS", "656"))
+#: Whether the server runs one request at a time (max-num-seqs 1, set by the patched model). The indexer's decode
+#: metadata of a speculative step has one entry per token (each with a copy of the request's pages), so this is how a
+#: step knows that its tokens share the pages.
+ONE_REQUEST: bool = False
+
+
+def step_scores(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, pages: torch.Tensor, lens: torch.Tensor,
+                out: torch.Tensor) -> None:
+    """The scores ``out [tokens, width]`` of a decode step of one request, exactly as nemo_score's."""
+    n, heads, _ = q.shape
+    programs = min(PROGRAMS, triton.cdiv(out.shape[1], PAGE))
+    _SCORE_STEP[(programs,)](q, weights, cache, cache.stride(0) * cache.element_size(), pages, lens, out, out.stride(0),
+                             programs, n, HEADS=heads, BM=16, num_warps=4)
 
 
 def fused_scores(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, pages: torch.Tensor, lens: torch.Tensor,
@@ -187,15 +228,18 @@ def split_chunk(select: Any, q: torch.Tensor, weights: torch.Tensor, lens: torch
 def step(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, decode: Any, out: torch.Tensor) -> None:
     """Select the positions of the tokens of a decode step (in CUDA graphs)."""
     pages = decode.block_table
-    requests = decode.decode_lens.shape[0]
+    requests = 1 if ONE_REQUEST else decode.decode_lens.shape[0]
     n = q.shape[0] // requests
     if n * requests != q.shape[0]:
         raise NotImplementedError("Decode steps with different numbers of tokens per request")
-    lens = decode.seq_lens.reshape(requests, -1).expand(requests, n).contiguous()
+    lens = decode.seq_lens.reshape(-1)
+    if lens.shape[0] != q.shape[0]:
+        lens = lens.reshape(requests, -1).expand(requests, n)
+    lens = lens.contiguous().view(-1)
     width = pages.shape[1] * PAGE
     scores = torch.empty((q.shape[0], width), dtype=torch.float32, device=q.device)
-    if FUSED and requests == 1:  # the tensor cores: 5.2 instead of 10.6 ms for 9 layers at 1M positions (RTX A4000)
-        fused_scores(q, weights, cache, pages[0], lens, scores, exact=True)
+    if FUSED and requests == 1:  # the tokens share the pages: read once, on the tensor cores
+        step_scores(q, weights, cache, pages[0], lens, scores)
         topk(scores, lens, out)
         return
     check(library().nemo_score(

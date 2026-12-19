@@ -19,6 +19,7 @@
 
 #include "bridge.h"
 #include "expert_kernel.h"
+#include "layout.h"
 #include "rvii.h"
 
 using namespace nemo;
@@ -111,6 +112,12 @@ class Rvii {
     if (seg_->magic != nemo_rvii::MAGIC || seg_->version != nemo_rvii::VERSION ||
         !__atomic_load_n(&seg_->ready, __ATOMIC_ACQUIRE))
       return false;
+    if (pid_ != seg_->worker_pid) {  // a new worker: its experts, once it has no swaps under way
+      if (__atomic_load_n(&seg_->swap_done, __ATOMIC_ACQUIRE) != seg_->swap_number) return false;
+      std::memcpy(slot_, seg_->slot_of, sizeof(slot_));
+      swapping_ = false;
+      pid_ = seg_->worker_pid;
+    }
     const auto now = std::chrono::steady_clock::now();
     const uint64_t beat = __atomic_load_n(&seg_->heartbeat, __ATOMIC_RELAXED);
     if (beat != beat_) {
@@ -120,7 +127,39 @@ class Rvii {
     return now - beat_time_ < std::chrono::milliseconds(100);
   }
 
-  int slot(int block, int expert) const { return seg_->slot_of[block][expert]; }
+  int slot(int block, int expert) const { return slot_[block][expert]; }
+
+  // Replace experts: n times (block, new expert, old expert). Called by the thread that also sends the jobs, between two
+  // requests, so that no job uses an old expert any more. Ignored while a batch is under way.
+  void replace(const int* swaps, int n) {
+    if (swapping_ || !up() || !__atomic_load_n(&seg_->can_swap, __ATOMIC_ACQUIRE)) return;
+    int count = 0;
+    for (int i = 0; i < n && count < nemo_rvii::MAX_SWAPS; ++i, swaps += 3) {
+      const int block = swaps[0], slot = slot_[block][swaps[2]];
+      if (slot < 0 || slot_[block][swaps[1]] >= 0) continue;
+      slot_[block][swaps[2]] = -1;
+      seg_->swap[count++] = nemo_rvii::Swap{slot, block, swaps[1]};
+    }
+    if (!count) return;
+    seg_->swaps = count;
+    swapping_ = true;
+    __atomic_store_n(&seg_->swap_number, seg_->swap_number + 1, __ATOMIC_RELEASE);
+  }
+
+  // Use the new experts of a finished batch
+  void finish_swaps() {
+    if (!swapping_ || __atomic_load_n(&seg_->swap_done, __ATOMIC_ACQUIRE) != seg_->swap_number) return;
+    for (int i = 0; i < seg_->swaps; ++i) slot_[seg_->swap[i].block][seg_->swap[i].expert] = seg_->swap[i].slot;
+    swapping_ = false;
+  }
+
+  // The slots of the experts (-1: not on the worker, as are the new ones of a batch under way). Returns whether the
+  // worker runs and has no swaps under way. May be called by another thread: the slots may then be slightly old.
+  bool slots(int* out) const {
+    if (pid_ < 0 || swapping_ || !__atomic_load_n(&seg_->can_swap, __ATOMIC_ACQUIRE)) return false;
+    std::memcpy(out, slot_, sizeof(slot_));
+    return true;
+  }
 
   void send(const std::vector<nemo_rvii::Job>& jobs, const float* x, int tokens) {
     sent_ = std::chrono::steady_clock::now();
@@ -156,6 +195,9 @@ class Rvii {
   nemo_rvii::Segment* seg_ = nullptr;
   uint64_t beat_ = 0, number_ = 0;
   std::chrono::steady_clock::time_point beat_time_{}, tried_{}, sent_{};
+  int pid_ = -1;
+  std::atomic<bool> swapping_{false};
+  int32_t slot_[nemo_rvii::BLOCKS][nemo_rvii::EXPERTS] = {};
   double latency_us_ = 0;
 };
 
@@ -231,6 +273,13 @@ class Server {
     work_done_.store(false, std::memory_order_relaxed);
     work_ready_.store(true, std::memory_order_release);
   }
+  // Replace experts of the Radeon VII (agx_offload.py), at the next moment without a request. False: one is waiting.
+  bool replace(const int* swaps, int n) {
+    if (swaps_ready_.load(std::memory_order_acquire)) return false;
+    swaps_.assign(swaps, swaps + 3 * n);
+    swaps_ready_.store(true, std::memory_order_release);
+    return true;
+  }
   void wait() {
     while (!work_done_.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::microseconds(20));
   }
@@ -247,6 +296,13 @@ class Server {
         last = std::chrono::steady_clock::now();
       }
       if (bell == seen) {
+        if (spins % 64 == 0) {
+          rvii_.finish_swaps();
+          if (swaps_ready_.load(std::memory_order_acquire)) {
+            rvii_.replace(swaps_.data(), static_cast<int>(swaps_.size() / 3));
+            swaps_ready_.store(false, std::memory_order_release);
+          }
+        }
         // Between the blocks of a step: spin. Without requests for 50 ms: sleep, so that an idle server takes no core.
         if (++spins % 1024 == 0 && std::chrono::steady_clock::now() - last > std::chrono::milliseconds(50))
           std::this_thread::sleep_for(std::chrono::microseconds(50));
@@ -558,23 +614,16 @@ class Server {
   HostWork work_{};
   alignas(64) std::atomic<bool> work_ready_{false};
   std::atomic<bool> work_done_{true};
+  std::vector<int> swaps_;
+  std::atomic<bool> swaps_ready_{false};
   alignas(64) std::atomic<uint64_t> epoch_{0};
   alignas(64) std::atomic<size_t> next_{0};
   alignas(64) std::atomic<int> done_{0};
   std::atomic<bool> stop_{false};
 };
 
-// The checkpoint's w2 [768][2048] (the even neuron in the low nibble) and s2 [768][128], transposed.
-void transpose_w2(const uint8_t* w, const uint8_t* s, uint8_t* wt, uint8_t* st) {
-  for (int j = 0; j < H; j += 2)
-    for (int n = 0; n < I; n += 2) {
-      const uint8_t a = w[j * static_cast<size_t>(I / 2) + n / 2], b = w[(j + 1) * static_cast<size_t>(I / 2) + n / 2];
-      wt[n * static_cast<size_t>(H / 2) + j / 2] = static_cast<uint8_t>((a & 15) | (b << 4));
-      wt[(n + 1) * static_cast<size_t>(H / 2) + j / 2] = static_cast<uint8_t>((a >> 4) | (b & 0xf0));
-    }
-  for (int j = 0; j < H; ++j)
-    for (int b = 0; b < IB; ++b) st[b * static_cast<size_t>(H) + j] = s[j * static_cast<size_t>(IB) + b];
-}
+int g_arena_fd = -1;
+size_t g_arena_bytes = 0;
 
 }  // namespace
 
@@ -591,7 +640,7 @@ void nemo_load(const uint8_t* const* src, uint8_t* const* dst, int n, int thread
       for (int i; (i = next.fetch_add(1)) < n;) {
         std::memcpy(dst[i], src[4 * i], W_BYTES);
         std::memcpy(dst[i] + W_BYTES, src[4 * i + 1], S_BYTES);
-        transpose_w2(src[4 * i + 2], src[4 * i + 3], dst[i] + W_BYTES + S_BYTES, dst[i] + 2 * W_BYTES + S_BYTES);
+        nemo_layout::transpose_w2(src[4 * i + 2], src[4 * i + 3], dst[i] + W_BYTES + S_BYTES, dst[i] + 2 * W_BYTES + S_BYTES);
       }
     });
   for (auto& t : pool) t.join();
@@ -650,6 +699,36 @@ void nemo_slot_speeds(uint8_t* base, int n, const int* cpus, int n_cpus, float* 
   for (auto& t : threads) t.join();
 }
 
+// Anonymous shared memory for all experts (layout.h). The address, or null.
+void* nemo_arena(size_t bytes) {
+  const int fd = memfd_create("nemochonk-experts", MFD_CLOEXEC);
+  if (fd < 0 || ftruncate(fd, static_cast<off_t>(bytes)) != 0) return nullptr;
+  void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if (p == MAP_FAILED) return nullptr;
+  g_arena_fd = fd;
+  g_arena_bytes = bytes;
+  return p;
+}
+
+// Pass the arena to the Radeon VII's worker whenever it connects. Call it once the experts are loaded.
+int nemo_share_arena() {
+  const sockaddr_un address = nemo_layout::socket_address();
+  const int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  unlink(address.sun_path);
+  if (listener < 0 || bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+      listen(listener, 1) != 0)
+    return -1;
+  std::thread([listener] {
+    int connection = -1;
+    for (int next; (next = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC)) >= 0;) {
+      if (connection >= 0) close(connection);
+      connection = next;  // kept open: the worker unmaps the arena when it closes
+      nemo_layout::send_file(connection, g_arena_fd, g_arena_bytes);
+    }
+  }).detach();
+  return 0;
+}
+
 void* nemo_server_start(void* shared, const uint8_t* const* experts, const int* cpus, int n_cpus) {
   return new Server(static_cast<Shared*>(shared), experts, cpus, n_cpus);
 }
@@ -662,6 +741,11 @@ void nemo_server_run(void* server, const uint8_t* const* experts, const int* off
   static_cast<Server*>(server)->start(HostWork{experts, offsets, pairs, weights, x, y, n_experts, tokens});
 }
 void nemo_server_wait(void* server) { static_cast<Server*>(server)->wait(); }
+// The Radeon VII's slots of all experts (int [BLOCKS][EXPERTS], -1: none). Returns 0 if its worker does not run or is busy
+// replacing experts.
+int nemo_rvii_slots(void* server, int* out) { return static_cast<Server*>(server)->rvii_.slots(out); }
+// Replace experts of the Radeon VII: n times (block, new expert, old expert)
+int nemo_rvii_replace(void* server, const int* swaps, int n) { return static_cast<Server*>(server)->replace(swaps, n); }
 void nemo_server_stop(void* server) { delete static_cast<Server*>(server); }
 void nemo_server_stats(void* server, uint64_t* out) {
   std::memcpy(out, static_cast<Server*>(server)->stats, sizeof(uint64_t) * 4);

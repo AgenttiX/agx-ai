@@ -104,7 +104,8 @@ To be a bit poetic, these are both aliens, intricate clockwork, and children we 
   `sudo sysctl vm.compact_memory=1` (only for users in the group `sudo` and without `AI_AGENT` set, as AI agents cannot
   enter the password), and starts the configuration with `--remove-orphans`
   (`--no-pull`, `--no-compact-memory` and `--keep-orphans` turn these off).
-  For Flash-Next, it also reserves the 1 GiB huge pages of the expert arena (with sudo), which `stop` releases.
+  `uv run agx-ai compact` only defragments the RAM, with the same conditions.
+  For Flash-Next, `start` also reserves the 1 GiB huge pages of the expert arena (with sudo), which `stop` releases.
 - Free up the disk space of leftovers from LLM work with `uv run -m agx_ai.utils.clean` ([`agx_ai/utils/clean.py`](agx_ai/utils/clean.py),
   `--dry-run` to only list): Docker's build cache and dangling images, the core dumps of crashed llama.cpp and vLLM
   servers (`sudo rm`; one llama-server dump was 23.5 GB) and partial Hugging Face downloads.

@@ -326,10 +326,17 @@ def test_compact_memory(host: FakeHost, monkeypatch: pytest.MonkeyPatch,
     host.commands.clear()
     main(["start", "vllm-rtx3090-hyperqwen", "--no-pull", "--no-compact-memory"])
     assert host.commands == [up]
+    host.commands.clear()
+    if compacts:
+        main(["compact"])
+    else:
+        with pytest.raises(SystemExit, match="not defragmented"):
+            main(["compact"])
+    assert host.commands == ([compact] if compacts else [])
 
 
 def test_compact_memory_failure(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A failed sudo (e.g. a wrong password) does not stop the start."""
+    """A failed sudo (e.g. a wrong password) does not stop the start, but fails the compact command."""
     monkeypatch.delenv("AI_AGENT")
     monkeypatch.setattr(setups, "in_sudo_group", lambda: True)
 
@@ -342,6 +349,8 @@ def test_compact_memory_failure(host: FakeHost, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(misc, "run", run)
     setups.start(HYPERQWEN, pull=False)
     assert host.commands[-1] == ["docker", "compose", "up", "-d", "--remove-orphans"]
+    with pytest.raises(SystemExit, match="not defragmented"):
+        main(["compact"])
 
 
 def test_in_sudo_group(monkeypatch: pytest.MonkeyPatch) -> None:

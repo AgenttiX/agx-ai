@@ -325,19 +325,23 @@ def in_sudo_group() -> bool:
     return gid in os.getgroups() or gid == os.getgid()
 
 
-def compact_memory() -> None:
+def compact_memory() -> bool:
     """Defragment the RAM with ``sudo sysctl vm.compact_memory=1``, if a person in the group ``sudo`` runs this.
 
     The models and other programs then get more 2 MiB blocks: transparent huge pages, and programs that wait for them
     (e.g. NumPy's large arrays) stall less once the models fill the RAM. It is skipped when ``AI_AGENT`` is set (an AI
     agent cannot enter the sudo password) and for users outside the group ``sudo``. It takes seconds, and other
     processes may pause briefly. A failure (e.g. a wrong password) is reported and does not stop the start.
+
+    :return: whether the RAM was defragmented (False if it was skipped or failed)
     """
     if os.environ.get("AI_AGENT") or not in_sudo_group():
-        return
+        return False
     print("Defragmenting the RAM (sudo)")
     if misc.run(["sudo", "sysctl", "vm.compact_memory=1"], quiet=True, check=False):
-        print("Defragmenting the RAM failed; starting anyway.", file=sys.stderr)
+        print("Defragmenting the RAM failed.", file=sys.stderr)
+        return False
+    return True
 
 
 def start(directory: Path, use_hugepages: bool = True, pull: bool = True, remove_orphans: bool = True,

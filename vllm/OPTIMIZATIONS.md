@@ -842,6 +842,22 @@ What has given the largest gains, roughly in order:
 - **Reproducing a vLLM CPU kernel bit for bit** (same, `causal_conv1d_fwd_cpu`): its packed weight pairs the taps for
   BFDOT, and its SiLU uses `Vectorized<float>::fexp_u20`; emulating the sum in float64 first showed that only the
   SiLU differed. A row-major version was faster in a test program but too small a share of a chunk to keep.
+- **Start offloaded experts before the mixer, if the model allows it** (Mistral 5 Nano, 2026-12-19): its routed experts read
+  the block's input (a latent MoE with a shortcut), so the CPU and the second GPU compute them while the GPU computes the
+  attention or recurrence and the shared experts. The wait was 3.4 of 18.5 ms per step; chat 90 -> 121 t/s, edits 101 ->
+  141 t/s (with int8 drafts, no other new kernel). Also in prompts: the experts' copies over PCIe run during the mixer (+24-30 % at 32k).
+  Check what each part of a block reads before optimizing its kernels.
+- **Let the experts in the VRAM follow the conversation** (Mistral 5 Nano, 104 + 132 of 512 experts per block on two GPUs,
+  2026-12-19): a fixed ranking of the experts covers 24-60 % of an answer's (token, expert) pairs with the first GPU's
+  104, the answer's own most used ones 83 %, and a ranking from other topics is no better. With decaying counts of the
+  decode steps and the prompt's usage, and replacements copied in the background: 13.7 instead of 18.7 ms per step in
+  long answers. Do it outside Python (its main thread launches the steps), and copy from the RAM, not from the disk.
+- **Skip the zero neurons of hot experts too** (squared ReLU, 83 % zeros, RTX 3090, 2026-12-19): w2 stored with a row per
+  neuron and a CUDA kernel that reads only the nonzero ones took ~27 instead of ~47 µs per block. For w1, the
+  tensor cores stay faster (decoding 4-bit values on the CUDA cores: 78 against 41 µs for 12 experts).
+- **Keep vLLM's threads off spinning expert threads and their SMT siblings** (Threadripper 3970X, 2026-12-19): the
+  scheduler ran the main thread on the sibling of a spinning thread in most samples; 9 % less time per step with
+  an affinity for the other cores.
 - **Split a decode step's few CPU experts finely enough for all threads** (Mistral 5 Nano, Threadripper 3970X, 16
   threads, 2026-12-18): one thread reads only ~4-5 GB/s of the ~70 GB/s that 16 threads get, so an expert as 2 jobs (half
   its neurons each) left 4 of 16 threads idle with a step's ~6 CPU experts. Splitting into 2-16 parts of whole 32-neuron
@@ -855,6 +871,10 @@ What has given the largest gains, roughly in order:
   GEMV-like kernel for 1-16 rows (16-row tiles, 32-64 columns, 128 inputs, 5 stages, no split-K) and a dequantized
   BF16 copy + cuBLAS for prompt chunks: 1.1-1.9x as fast as BF16 for weights of >= 3072 x 3072 (in CUDA graphs over
   40 distinct weights), 0.55x for 3072 x 1536 (kept BF16). 86 layers: chat +8 %, 1.9 GiB less VRAM, KL unchanged.
+- **K/V rows in RAM behind PCIe are not free once the rest is fast** (sparse attention with 2048 of the rows per token and
+  layer, RTX 3090, 2026-12-19): 216 µs per layer for 3 tokens, 2.0 of 14 ms per step. A write-through copy of the latest
+  64k tokens in the VRAM (306 MB, a tag per block of 1344 tokens) made it 13-24 µs. In Triton, compute such addresses in
+  units of 16 bytes: with an offset whose alignment the compiler does not know, it loads single bytes (450 µs).
 - **No huge pages for large pinned host buffers next to a large checkpoint** (Mistral 5 Nano, 2026-12-18): a 38 GiB
   arena of experts with `MADV_HUGEPAGE` (THP `defrag` = madvise) loaded in 84 s on fresh RAM, but after a few starts,
   with the 63 GB checkpoint in the page cache, each 2 MiB fault waited for direct compaction: over 10 min (1600 s of
@@ -879,7 +899,9 @@ What has given the largest gains, roughly in order:
   identical decisions on both GPUs), (2) GPU work that does not need the routed experts (the shared expert) moved into
   the wait, +3-6 %, with the same operations, (3) a few cold experts computed by the GPU straight from pinned RAM (a CUDA kernel
   that reads over PCIe, as a copy with a data-dependent address cannot be in a CUDA graph). The RAM's bandwidth is shared: 2 of
-  ~7 experts per GPU were faster, 3 slower.
+~7 experts per GPU were faster, 3 slower.
+  Once the experts start before the mixer (above), (2) is included in it and (3) costs speed: chat 98-101 t/s with it,
+  107-111 without, edits 115 and 122 t/s.
 - **Give each server of a multi-server benchmark its own random share of the work.** With the same number of experts for
   both CPU servers, the benchmark could not show that one waits for the other.
 - **Measure the RAM's read bandwidth per CCD before tuning CPU expert threads, on an idle machine** (Threadripper PRO

@@ -158,8 +158,10 @@ def draft_logits(module: torch.nn.Module, lm_head: torch.nn.Module, hidden: torc
             head = sharded_head(lm_head, ids, module.logits_processor.org_vocab_size)
         else:
             rows = torch.tensor(ids, dtype=torch.long, device=lm_head.weight.device)
-            # the lm_head in int8 (agx_int8.py): the subset's rows in BF16
-            vocab = lm_head.agx_q.shape[0] if getattr(lm_head, "agx_q", None) is not None else lm_head.weight.shape[0]
-            head = DraftHead(rows_of(lm_head, rows), rows, vocab)
+            if getattr(lm_head, "agx_q", None) is not None:  # the lm_head in int8 (agx_int8.py): the subset's rows too
+                head = DraftHead(None, rows, lm_head.agx_q.shape[0],
+                                 int8=(lm_head.agx_q[rows], lm_head.agx_scale[rows]))
+            else:
+                head = DraftHead(lm_head.weight[rows], rows, lm_head.weight.shape[0])
         module.agx_draft_head = head
     return head.logits(hidden)

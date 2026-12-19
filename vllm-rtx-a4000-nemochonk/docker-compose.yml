@@ -35,6 +35,10 @@ services:
       NEMOCHONK_HOT: ${NEMOCHONK_HOT:-52}
       # The sparse attention's K/V in pinned RAM (config.yaml)
       NEMOCHONK_KV_RAM: "1"
+      # Off until they are tested with tensor parallelism here (TODO.md): the experts in the VRAM that follow the usage
+      # (+10 GiB of RAM), and the latest K/V rows in the VRAM too (~306 MB per GPU)
+      NEMOCHONK_ADAPT: "0"
+      NEMOCHONK_KV_VRAM: "0"
       # The CPU threads of each GPU's experts (GPU 0; GPU 1), one per core: one CCX of two CCDs per GPU, so that the two
       # servers read RAM through all four CCDs' links (~42 GB/s each); 1-8;9-16 (mostly CCDs 0-1) was 3.6 % slower in
       # the edit test. The first CCX of each CCD stays free for the serving processes and other users (README.md).
@@ -44,9 +48,10 @@ services:
       # given back) and the most used experts get the fastest ones.
       NEMOCHONK_PLACE: "1"
       NEMOCHONK_PLACE_EXTRA: ${NEMOCHONK_PLACE_EXTRA:-8}
-      # Each GPU computes up to 3 of its ~5-8 cold experts of a decode step's block itself, read from RAM over PCIe. More
-      # were slower: the RAM's bandwidth is shared with the CPU.
-      NEMOCHONK_DIRECT: ${NEMOCHONK_DIRECT:-3}
+      # Up to n of the ~5-8 cold experts of a decode step's block computed by each GPU itself, read from RAM over PCIe. Off:
+      # since the CPU's experts start before the block's mixer, 3 were slower (README.md): the kernels and the RAM's
+      # bandwidth are shared with the rest.
+      NEMOCHONK_DIRECT: ${NEMOCHONK_DIRECT:-0}
       # No PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: vLLM's custom all-reduce cannot share such buffers ('invalid
       # argument' at the capture of the CUDA graphs).
     ipc: host

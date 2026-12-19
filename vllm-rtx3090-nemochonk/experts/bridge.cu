@@ -1,5 +1,6 @@
-// The GPU's side of the CPU experts (bridge.h): submit a decode step's cold experts, and wait for and add their sum.
-// The kernels are launched on the caller's stream through raw pointers, so they can be captured in CUDA graphs.
+// The GPU's side of the CPU experts (bridge.h): submit a decode step's cold experts (hot.cu waits for their sum), and
+// convert experts streamed from the RAM to Humming's layout. The kernels are launched on the caller's stream through raw
+// pointers, so they can be captured in CUDA graphs.
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
@@ -14,17 +15,9 @@ constexpr size_t W_BYTES = static_cast<size_t>(I) * LATENT / 2, S_BYTES = static
 constexpr size_t EXPERT_BYTES = 2 * (W_BYTES + S_BYTES);
 
 // Cold experts that the GPU computes itself in a decode step, read from the pinned RAM over PCIe ("direct"), while the CPU
-// computes the others: the most used of the step, as each more token costs the CPU ~40 % of an expert and the GPU little.
-constexpr int DIRECT_TOKENS = 4;  // only in steps of up to this many tokens
-constexpr int DIRECT_MAX = 8;     // experts per step and GPU
-
-struct Direct {
-  int n;
-  int expert[DIRECT_MAX];
-  float weight[DIRECT_MAX][DIRECT_TOKENS];
-  float sum[DIRECT_TOKENS * LATENT];  // of their outputs
-};
-
+// computes the others: the most used of the step, as each more token costs the CPU ~40 % of an expert and the GPU little
+// (Direct in bridge.h).
+//
 // slots[e] >= 0: the expert is in that slot on this GPU; -1: it is sent to the CPU; -2: another GPU of the tensor
 // parallel group computes it (neither). The ids kept for this GPU are written to local_ids (slot numbers, -1 for the
 // others).
@@ -201,47 +194,18 @@ __global__ void direct_kernel(const __nv_bfloat16* __restrict__ x, int tokens, c
     if (weight[i / LATENT] != 0.f) atomicAdd(&direct->sum[i], (&y[0][0])[i]);
 }
 
-// direct: the sum of the experts that the GPU has computed from RAM, or null
-__global__ void wait_add_kernel(__nv_bfloat16* out, int tokens, const Response* r, const unsigned long long* counter,
-                                const Direct* direct) {
-  if (threadIdx.x == 0) {
-    const unsigned long long expected = *reinterpret_cast<const volatile unsigned long long*>(counter);
-    unsigned long long v;
-    for (;;) {
-      asm volatile("ld.acquire.sys.global.u64 %0, [%1];" : "=l"(v) : "l"(&r->number) : "memory");
-      if (v == expected) break;
-      __nanosleep(128);
-    }
-  }
-  __syncthreads();
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (4 * i < tokens * LATENT) {
-    // Uncached: a replayed graph reads the same address again
-    float4 y = __ldcv(reinterpret_cast<const float4*>(r->y) + i);
-    if (direct) {
-      const float4 z = make_float4(direct->sum[4 * i], direct->sum[4 * i + 1], direct->sum[4 * i + 2], direct->sum[4 * i + 3]);
-      y = make_float4(y.x + z.x, y.y + z.y, y.z + z.z, y.w + z.w);
-    }
-    __nv_bfloat16* o = out + 4 * i;
-    o[0] = __float2bfloat16(__bfloat162float(o[0]) + y.x);
-    o[1] = __float2bfloat16(__bfloat162float(o[1]) + y.y);
-    o[2] = __float2bfloat16(__bfloat162float(o[2]) + y.z);
-    o[3] = __float2bfloat16(__bfloat162float(o[3]) + y.w);
-  }
-}
-
 // Experts in the CPU's layout (expert_kernel.h) to Humming's: the weights [K / 16][N / 64][16 * 64 nibbles] with the
 // nibbles of a block permuted (table: n * 16 + k of each place), and the scales [K / 32][N] with N permuted in blocks of
-// 64 (scale_table). Both tables are read from Humming at startup (agx_offload.py).
+// 64 (scale_table). Both tables are read from Humming at startup (agx_offload.py). Without w1: raw has only w2 and s2.
 __global__ void convert_weights_kernel(const unsigned char* __restrict__ raw, unsigned* __restrict__ w1,
                                        unsigned* __restrict__ w2, const unsigned short* __restrict__ table, int experts) {
   constexpr size_t WORDS = W_BYTES / 4;
-  const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i >= 2 * WORDS * experts) return;
-  const size_t e = i / (2 * WORDS), j = i % (2 * WORDS);
-  const bool second = j >= WORDS;
-  const size_t word = second ? j - WORDS : j;
-  const unsigned char* src = raw + e * EXPERT_BYTES + (second ? W_BYTES + S_BYTES : 0);
+  const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x, matrices = w1 ? 2 : 1;
+  if (i >= matrices * WORDS * experts) return;
+  const size_t e = i / (matrices * WORDS), j = i % (matrices * WORDS);
+  const bool second = !w1 || j >= WORDS;
+  const size_t word = j % WORDS;
+  const unsigned char* src = raw + (e * matrices + (w1 && second)) * (W_BYTES + S_BYTES);
   const int n_size = second ? LATENT : I;
   const size_t nibble = word * 8;
   const int k0 = nibble / (static_cast<size_t>(n_size) * K_BLOCK) * K_BLOCK;
@@ -261,16 +225,58 @@ __global__ void convert_weights_kernel(const unsigned char* __restrict__ raw, un
 __global__ void convert_scales_kernel(const unsigned char* __restrict__ raw, unsigned char* __restrict__ s1,
                                       unsigned char* __restrict__ s2, const unsigned short* __restrict__ scale_table,
                                       int experts) {
-  const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i >= 2 * S_BYTES * experts) return;
-  const size_t e = i / (2 * S_BYTES), j = i % (2 * S_BYTES);
-  const bool second = j >= S_BYTES;
-  const int at = second ? j - S_BYTES : j, n_size = second ? LATENT : I;
+  const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x, matrices = s1 ? 2 : 1;
+  if (i >= matrices * S_BYTES * experts) return;
+  const size_t e = i / (matrices * S_BYTES), j = i % (matrices * S_BYTES);
+  const bool second = !s1 || j >= S_BYTES;
+  const int at = j % S_BYTES, n_size = second ? LATENT : I;
   const int k = at / n_size, n = at % n_size / N_BLOCK * N_BLOCK + scale_table[at % N_BLOCK];
-  const unsigned char* src = raw + e * EXPERT_BYTES + W_BYTES + (second ? S_BYTES + W_BYTES : 0);
+  const unsigned char* src = raw + (e * matrices + (s1 && second)) * (W_BYTES + S_BYTES) + W_BYTES;
   // s1 is stored as [4096 outputs][24], s2 as [128 inputs][768 outputs]
   (second ? s2 : s1)[e * S_BYTES + at] = second ? src[static_cast<size_t>(k) * LATENT + n]
                                                 : src[static_cast<size_t>(n) * (LATENT / 32) + k];
+}
+
+// Replace hot experts (agx_offload.py): expert i of raw (the RAM's layout) goes to the places to[i]: w1 and s1 in Humming's
+// layout, w2 and s2 as they are (hot.cu). The slot table of its block is changed with it, so that the kernels after this
+// one on the stream see both.
+constexpr int PROMOTE = 12;
+struct Place {
+  unsigned* w1;
+  unsigned char *s1, *second;
+  int *slots;  // of the block: [EXPERTS]
+  int slot, in, out;
+};
+struct Places { Place at[PROMOTE]; };
+
+__global__ void promote_kernel(const unsigned char* __restrict__ raw, const unsigned short* __restrict__ table,
+                               const unsigned short* __restrict__ scale_table, Places places, int experts) {
+  constexpr size_t WORDS = W_BYTES / 4;
+  const Place& to = places.at[blockIdx.y];
+  const unsigned char* src = raw + blockIdx.y * EXPERT_BYTES;
+  const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < WORDS) {
+    const size_t nibble = i * 8;
+    const int k0 = nibble / (static_cast<size_t>(I) * K_BLOCK) * K_BLOCK;
+    const int n0 = nibble % (static_cast<size_t>(I) * K_BLOCK) / NIBBLES * N_BLOCK;
+    unsigned out = 0;
+    for (int q = 0; q < 8; ++q) {
+      const int t = table[nibble % NIBBLES + q], n = n0 + t / K_BLOCK, k = k0 + t % K_BLOCK;
+      const unsigned b = src[static_cast<size_t>(n) * (LATENT / 2) + k / 2];
+      out |= ((k & 1) ? b >> 4 : b & 15) << (4 * q);
+    }
+    to.w1[i] = out;
+  }
+  if (i < S_BYTES) {
+    const int k = i / I, n = i % I / N_BLOCK * N_BLOCK + scale_table[i % N_BLOCK];
+    to.s1[i] = src[W_BYTES + static_cast<size_t>(n) * (LATENT / 32) + k];
+  }
+  if (i < (W_BYTES + S_BYTES) / 16)
+    reinterpret_cast<uint4*>(to.second)[i] = reinterpret_cast<const uint4*>(src + W_BYTES + S_BYTES)[i];
+  if (i == 0) {
+    to.slots[to.out] = -1;
+    to.slots[to.in] = to.slot;
+  }
 }
 
 // out[i] = table[ids[i]] for rows of 3072 BF16 values in pinned RAM (read over PCIe, 6 KiB per row)
@@ -307,15 +313,32 @@ int nemo_copy(void* dst, const void* const* src, int n, void* stream) {
   return 0;
 }
 
+// w1 = s1 = null: raw has only w2 and s2 of each expert.
 int nemo_convert(const void* raw, void* w1, void* s1, void* w2, void* s2, const void* table, const void* scale_table,
                  int experts, void* stream) {
   const auto s = static_cast<cudaStream_t>(stream);
-  convert_weights_kernel<<<(2 * W_BYTES / 4 * experts + 255) / 256, 256, 0, s>>>(
+  const size_t matrices = w1 ? 2 : 1;
+  convert_weights_kernel<<<(matrices * W_BYTES / 4 * experts + 255) / 256, 256, 0, s>>>(
       static_cast<const unsigned char*>(raw), static_cast<unsigned*>(w1), static_cast<unsigned*>(w2),
       static_cast<const unsigned short*>(table), experts);
-  convert_scales_kernel<<<(2 * S_BYTES * experts + 255) / 256, 256, 0, s>>>(
+  convert_scales_kernel<<<(matrices * S_BYTES * experts + 255) / 256, 256, 0, s>>>(
       static_cast<const unsigned char*>(raw), static_cast<unsigned char*>(s1), static_cast<unsigned char*>(s2),
       static_cast<const unsigned short*>(scale_table), experts);
+  return cudaGetLastError();
+}
+
+// Up to 12 experts; places: 7 values of 64 bits each (w1, s1, w2 and slot table addresses, slot, new and old expert)
+int nemo_promote(const void* raw, const void* table, const void* scale_table, const long long* places, int experts,
+                 void* stream) {
+  if (experts > PROMOTE) return -1;
+  Places p{};
+  for (int i = 0; i < experts; ++i, places += 7)
+    p.at[i] = Place{reinterpret_cast<unsigned*>(places[0]), reinterpret_cast<unsigned char*>(places[1]),
+                    reinterpret_cast<unsigned char*>(places[2]), reinterpret_cast<int*>(places[3]),
+                    static_cast<int>(places[4]), static_cast<int>(places[5]), static_cast<int>(places[6])};
+  promote_kernel<<<dim3(W_BYTES / 4 / 256, experts), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      static_cast<const unsigned char*>(raw), static_cast<const unsigned short*>(table),
+      static_cast<const unsigned short*>(scale_table), p, experts);
   return cudaGetLastError();
 }
 
@@ -343,14 +366,6 @@ int nemo_submit(const void* x, const int* ids, const float* weights, const int* 
       static_cast<const uint4*>(x), ids, weights, slots, local_ids, tokens, block, static_cast<Shared*>(shared),
       static_cast<unsigned long long*>(counter), usage, static_cast<Direct*>(direct), min(direct_max, DIRECT_MAX),
       direct_share, direct_offset);
-  return cudaGetLastError();
-}
-
-int nemo_wait_add(void* out, int tokens, int block, void* shared, const void* counter, const void* direct, void* stream) {
-  if (tokens > DIRECT_TOKENS) direct = nullptr;
-  wait_add_kernel<<<(tokens * LATENT / 4 + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(
-      static_cast<__nv_bfloat16*>(out), tokens, &static_cast<Shared*>(shared)->responses[block],
-      static_cast<const unsigned long long*>(counter), static_cast<const Direct*>(direct));
   return cudaGetLastError();
 }
 
