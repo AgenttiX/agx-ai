@@ -5,21 +5,28 @@ The worker ([`worker.hip`](worker.hip)) keeps the next experts of each MoE block
 ([`../experts/rankings.json`](../experts/rankings.json)), as many as fit (`RVII_PER_BLOCK`, default: the free VRAM minus
 400 MiB; 172 per block on the whole card, 15.5 GiB). [`rvii_prepare.py`](../../agx_ai/vllm/nemochonk/rvii_prepare.py)
 writes where they are in the checkpoint, and the worker copies them from the memory-mapped shards (no copy on disk;
-10 s for 4988 experts from the page cache).
+3 s for 3828 experts from the page cache). Later, the vLLM container replaces them by those that the conversation uses
+([`../README.md`](../README.md#experts-that-follow-the-conversation-2026-12-19)): the worker connects to the vLLM
+process, which shares the memory of its experts, and a thread copies the new ones from there (16 in ~10 ms) while the worker
+serves.
 
 The CPU expert server of vLLM ([`../experts/server.cpp`](../experts/server.cpp)) sends it, for each decode step, the jobs
 of the experts that it has (up to 4 tokens each) over the segment of [`../experts/rvii.h`](../experts/rvii.h)
 (`/dev/shm/nemochonk-rvii`, `ipc: host`), as many as it computes while the CPU computes the others, and computes them
 itself if the worker does not answer within 50 ms or its heartbeat stops. The worker writes the time of each answer
-(`done_ns`), from which the server measures its latency for the split (protocol version 2: the worker and the vLLM
+(`done_ns`), from which the server measures its latency for the split (protocol version 3: the worker and the vLLM
 image have to be from the same version, or the server does not use the worker).
 
-Kernels: `k_w1` (16 rows per workgroup, all loads of a thread issued first, the activation), `k_w2` (32 rows and 512
-neurons per workgroup, the words whose 8 neurons are all zero for the job's tokens skipped and not read), and `k_sum`
-(gfx906 has no float atomics in global memory; with the CAS loops of `atomicAdd`, `k_w2` was twice as slow). The
-products are FP16 dot products (`v_dot2_f32_f16`, sums in FP32): a table of the 256 bytes as FP16 pairs in LDS turns a
-word of 8 weights into 4 pairs (the E2M1 values are exact in FP16), and the activations are rounded to FP16 in LDS
-(error 3e-4 against a float64 reference, 1.5e-7 with FP32).
+Kernels: `k_w1` (16 rows per workgroup, all loads of a thread issued first, the activation; FP16 dot products,
+`v_dot2_f32_f16`, with a table of the 256 bytes as FP16 pairs in LDS), `k_w2` (256 neurons per workgroup, w2 with one row
+per neuron as in the RAM, only the rows of the nonzero neurons read, FP32), and `k_sum` (gfx906 has no float atomics in
+global memory; with the CAS loops of `atomicAdd`, `k_w2` was twice as slow). Error 2.8e-4 against a float64 reference.
+
+With 400 requests recorded from the served model (6.1 jobs on average, 2026-12-19), a request takes 57 + 8.4 µs per job,
+against 48 + 8.4 µs with w2 in the checkpoint's layout before. The layout of the RAM is kept anyway: the replaced experts
+need no conversion, and the requests mostly run while the RTX 3090 has other work. With random inputs, where only half of the
+neurons are zero, the new `k_w2` is clearly slower (4 tokens x 10 experts 509 instead of 324 µs, before the last tuning), so
+`rvii_bench.py` is no measure for it. The kernels before:
 
 | Request (random experts and tokens, `rvii_bench.py`, 2026-12-18) | FP32 FMAs | FP16 dot products |
 |---|---|---|

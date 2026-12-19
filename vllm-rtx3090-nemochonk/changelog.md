@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-19
+
+- The cold experts start before the block's mixer (the latent MoE reads the block's input): chat 90.0 -> 121.3 t/s, edits
+  101.3 -> 140.8 t/s.
+- The experts on both GPUs follow the conversation (`NEMOCHONK_ADAPT`, `experts/placement.cu`): 13.7 instead of 18.7 ms per
+  step in long answers. All experts in the RAM (+9.4 GiB, `mem_limit` 92g), shared with the Radeon VII's worker (protocol
+  version 3: both images have to be updated together).
+- Kernels, part 3 (README.md): the recurrence with the kernels around it 38.6 -> 6.5 µs per layer, split-K for the small
+  projections, only the nonzero neurons' rows of the hot experts' w2, the indexer's scores and top-k, the K/V of the latest
+  64k tokens in the VRAM too. Prompts: the copies of the cold experts overlap with the mixer.
+- Fixed: the recurrence in steps of one token (only without drafts) was wrong since 2026-12-18.
+- vLLM's threads stay off the expert threads' cores, which are on all four CCDs now.
+- All together: chat 141-147 t/s, edits 222 t/s, 166-180 t/s at 32k, prompts 2808-2841 t/s at 32k, 1M tokens in 642 s instead
+  of 27-31 min; the quality as before.
+
 ## 2026-12-18 (shared code, measured on the RTX A4000, 3)
 
 - The indexer's top-k: in rows of at least 131072 positions, the positions of the first pass's threshold bin are kept

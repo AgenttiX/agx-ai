@@ -1,5 +1,11 @@
 # TODO
 
+- Test the shared code of 2026-12-19 (`../vllm-rtx3090-nemochonk/README.md`, "Kernels, part 3"), which was only run on one
+  GPU: the cold experts sent before the mixer (which should also hide most of the wait in the profile), the new kernels
+  and the second staging pool (~260 MB more VRAM per GPU, ~100 MB less from the router). Then turn on `NEMOCHONK_ADAPT` (the
+  experts in the VRAM follow the conversation; ~10 GiB more RAM, so check `mem_limit`) and `NEMOCHONK_KV_VRAM` (306 MB per
+  GPU), both off in `docker-compose.yml` until then.
+
 - The two GPUs' CPU servers each compute only their own GPU's cold experts, and the all-reduce after each MoE block
   waits for the slower one: ~41 µs per block instead of ~5 (the profile in README.md), ~1.2 ms per step. Cold experts
   in shared memory that both servers can read, and each step's cold experts split evenly between them (by count and

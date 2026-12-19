@@ -63,18 +63,21 @@ class Placement {
 
   bool failed() const { return failed_; }
 
-  // The pairs of a block in a prompt chunk
+  // The pairs of a block in a prompt chunk. Until the answer starts, nothing is replaced: the copies would compete with
+  // those of the prompt, and the next chunk would choose other experts.
   void chunk(int block, const int64_t* pairs) {
     std::lock_guard<std::mutex> lock(mutex_);
-    prompt_ = true;
+    prompt_ = chunk_ = true;
     scores_.add_prompt(block, pairs);
   }
 
   // After each step, on the model's stream. Returns the CUDA error.
   int step(cudaStream_t stream) {
     std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
-    if (!lock) return 0;  // the thread is choosing: at the next step
-    if (prompt_) {
+    if (!lock) return 0;  // the thread is choosing: at the next step (a prompt's end is then noticed a step later)
+    if (chunk_) {
+      chunk_ = false;  // the chunk's own step: another chunk may follow
+    } else if (prompt_) {
       prompt_ = false;
       scores_.start_answer();
       choose_ = true;
@@ -223,7 +226,8 @@ class Placement {
   Buffer buffers_[BUFFERS];
   std::vector<Replacement> queue_, rvii_queue_;
   size_t next_ = 0, rvii_next_ = 0, replaced_ = 0, rvii_replaced_ = 0;
-  bool prompt_ = false, choose_ = false, counting_ = false;
+  bool prompt_ = false, chunk_ = false;  // a prompt is being computed; its last step was a chunk
+  bool choose_ = false, counting_ = false;
   int* counts_ = nullptr;
   std::vector<int> last_;
   cudaEvent_t counted_;

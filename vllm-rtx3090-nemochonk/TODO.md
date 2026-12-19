@@ -1,31 +1,24 @@
 # TODO
 
-- Measure the shared indexer kernels of 2026-12-18 here (a 1M-token prompt took 31 min before; 16 min on the two RTX
-  A4000 with them), including the top-k with the gathered threshold bin (identical selections, 1.25-1.6x on the RTX
-  A4000): `bench_http.py --tests depth --depth 1040000`, and `NEMOCHONK_FUSED_INDEXER=0` for the old scores.
-- The CPU threads by CCX: `bench_server.cpp` with `NEMOCHONK_CPUS` candidates (on the RTX A4000 server one CCX of two
-  CCDs per GPU read 83 instead of 73 GB/s; the 3970X here has 8 CCXs of 4 cores on 4 CCDs).
+- The dense layers take 6.6 of ~12.9 ms per step, and the largest run at ~800 GB/s: only fewer bytes would help (e.g.
+  int4 weights for `wqkv_gate`, 2.3 ms, with a quality check: it was trained with FP8 weights).
+- The wait for the cold experts: still ~1 ms per step, mostly at the start of an answer on a new topic. The scores'
+  constants (half-life 300 steps, the weights of the old scores, the ranking and the prompt: `experts/placement.h`) come
+  from the usage of 37 answers, not from a sweep of the speed.
+- vLLM's main thread works ~8 ms per step in Python (block tables and metadata of the 32 recurrent layers, one by one).
+  It overlaps with the GPU's work, but it would be the next limit: in the profiles the GPU was idle for 0.9 ms per step.
+- The whole Radeon VII (`NEMOCHONK_RVII_PER_BLOCK=`) and more experts per block on the RTX 3090 with the present code.
+- Humming's w1 of the hot experts (1.1 ms per step, ~41 µs per block for 12 experts against ~24 µs for the bytes): a
+  kernel of its own on the tensor cores.
 - The retrieval test at 100k+ tokens (`--answer-tokens 400`).
-- Decode step (profile in README.md, "MTP drafts ..."): the waiting for the CPU and the Radeon VII (~4.9 ms per step with
-  MTP 3, less with 2), the int8 layers with N = 3072 (96 programs, ~550 GB/s: narrower tiles), the BF16 output and
-  decay/beta projections of the Gated DeltaProduct (1.2 ms), the FP32 router (14.6 µs per block, ~430 GB/s), the
-  recurrence (still 9-12 serial updates per layer).
-- The number of drafts by the content: 3 for edits of copied code (3 % faster there), 2 otherwise.
-- The Radeon VII's kernels: still ~2 times slower than its bandwidth (10 experts: ~100 µs of kernels against 42 µs to
-  read them), and ~57 µs fixed per request (fewer copies did not help: README.md): one kernel for w1 and w2 per job.
-  Only half of w1's time is its loads (39 of 73 µs for ~12 jobs); x in registers and a decode without the table were
-  slower (README.md, "The worker's wait under load").
+- The number of drafts by the content: 3 for edits of copied code (6 % faster there), 2 otherwise.
+- The Radeon VII's kernels: 57 µs fixed per request and 8.4 µs per job (`rvii_experts/README.md`).
 - The CPU: w1's rows are read whole (only w2's zero rows are skipped).
-- Next to the embedding pair: while it works without a pause, chat still falls from ~92-97 to ~84 t/s. The worker's
-  kernels then take ~2.3 times as long, as they get only the 20 units that the pair leaves free (README.md, "The
-  worker's wait under load": queue and wave priorities, blit copies and other tiles did not help; 30 units for the pair
-  gave Mistral ~2.5 % for a quarter of the pair's speed). Kernels that need fewer units per byte (above) would help the
-  worker, but expect little for Mistral: 10-24 % less latency of the worker moved chat by at most ~2.5 %. What else
-  limits it under load is open (a profile of a decode step with the pair working).
+- Next to the embedding pair while it works without a pause (77-83 t/s in chat before the changes of 2026-12-19): not
+  measured since.
 - Images: the tower in CUDA graphs or with int8 weights (~0.6 s for 1540 x 1540 pixels, the copies over PCIe overlap);
   several images of a request in one batch are already encoded together (up to `NEMOCHONK_VISION_PATCHES`).
-- The layers that stayed in BF16 (the Gated DeltaProduct's output projections, 3072 x 1536: int8 was slower there) in a
-  kernel tuned for their shape.
-- Several requests at once (`max-num-seqs`), and CUDA graphs for larger decode steps.
-- Re-rank the experts from more usage (the MTP head's ranking from its own decode steps).
-- The Radeon VII in prompt chunks (its experts are streamed to the RTX 3090 like the others now).
+- Prompts: the copies over PCIe still take longer than the GPU's work (3.3 s against 2.6 s for 12.7k tokens). The hot experts
+  could be chosen for the prompt's own usage between its chunks.
+- Several requests at once (`max-num-seqs`), and CUDA graphs for larger decode steps. The indexer's decode path takes
+  the tokens of a step as one request's (`agx_indexer.ONE_REQUEST`, set with `max-num-seqs: 1`).
