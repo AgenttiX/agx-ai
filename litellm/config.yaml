@@ -252,6 +252,17 @@ model_list:
     model_info:
       <<: *with-video
 
+  # ../vllm-rtx-a4000-nemochonk: Mistral 5 Nano, text and images (up to 16 per request; the model has no video input),
+  # 1048576 tokens of context, one request at a time. On the same port as Qwen4 above, so only one of them runs at a time.
+  # Requests take reasoning_effort (low, high, max).
+  - model_name: big-machine/mistralai/NemoChonk-Nano-95B-A7B-Preview
+    litellm_params:
+      model: hosted_vllm/mistralai/NemoChonk-Nano-95B-A7B-Preview
+      litellm_credential_name: big-machine-vllm
+    model_info:
+      <<: *with-vision
+      max_input_tokens: 1048576
+
   # The embedding model and the reranker of ../vllm-rtx-a4000-qwen4 and ../vllm-rtx-a4000-nemochonk, next to the LLM: text
   # and images, 4096 tokens. As on agx-z2e, each has a credential of its own (API base http://<host>:9933/v1 and
   # http://<host>:9934/v1, the API key of the other servers of big-machine).
