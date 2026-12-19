@@ -332,6 +332,29 @@ model_list:
       max_input_tokens: 4096
       supports_vision: true
 
+  # Mistral 5 Nano on whichever of agx-z2e and big-machine is online. A session stays on the backend that served its first
+  # request (session_affinity in router_settings), so that vLLM can reuse the computed prefix of the conversation.
+  # The session is the x-litellm-session-id header (or litellm_session_id in the body), or a client's own session header:
+  # OpenCode sends X-Session-Id and x-opencode-session-id, and Open WebUI its chat ID, if configured to
+  # (FORWARD_SESSION_INFO_HEADER_CHAT_ID). Requests without a session are balanced per request.
+  # New sessions go to the backend with fewer requests in flight (routing_groups), so two agents usually get one each.
+  # No short timeout, unlike the groups above: prefilling a long context takes minutes.
+  - model_name: mistralai/NemoChonk-Nano-95B-A7B-Preview
+    litellm_params:
+      model: hosted_vllm/mistralai/NemoChonk-Nano-95B-A7B-Preview
+      litellm_credential_name: agx-z2e-vllm
+    model_info:
+      <<: *with-vision
+      max_input_tokens: 1048576
+
+  - model_name: mistralai/NemoChonk-Nano-95B-A7B-Preview
+    litellm_params:
+      model: hosted_vllm/mistralai/NemoChonk-Nano-95B-A7B-Preview
+      litellm_credential_name: big-machine-vllm
+    model_info:
+      <<: *with-vision
+      max_input_tokens: 1048576
+
   # ../vllm-t550: Gemma 4 E4B QAT (the default), E2B QAT or 26B-A4B QAT, selected in its docker-compose.yml, one at a
   # time on the same port as ../llama-cpp-t550, which serves E4B under the same model name.
   - model_name: t550/google/gemma-4-e2b-qat
@@ -421,6 +444,15 @@ router_settings:
   enable_pre_call_checks: true
   enable_weighted_failover: true
   routing_strategy: simple-shuffle
+  routing_groups:
+    - group_name: nemochonk
+      models: ["mistralai/NemoChonk-Nano-95B-A7B-Preview"]
+      routing_strategy: least-busy
+  # Keep a session on the deployment that served it (by its session ID, see the NemoChonk group above) for
+  # deployment_affinity_ttl_seconds after its last request, and move it for good if that deployment fails.
+  optional_pre_call_checks: ["session_affinity"]
+  deployment_affinity_ttl_seconds: 86400
+  session_affinity_repin_on_failover: true
   # max_fallbacks: 5
   num_retries: 1
   timeout: 6000
