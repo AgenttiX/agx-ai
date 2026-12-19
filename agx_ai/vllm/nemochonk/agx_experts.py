@@ -15,6 +15,7 @@ Environment:
   image).
 - ``NEMOCHONK_CHECKPOINT``: the directory of the checkpoint (default: the model path).
 - ``NEMOCHONK_ACT_QUANT=1``: the activations quantized to MXFP8 as in training (default: BF16).
+- ``NEMOCHONK_OVERLAP=0``: the shared expert after the routed ones instead of during the wait for the CPU's.
 - ``NEMOCHONK_USAGE=file``: write the number of tokens per expert (int64 ``[layers, 512]``) and the share of nonzero
   activations to this .npz file after every step.
 """
@@ -136,6 +137,8 @@ class Usage:
 
 #: Whether the experts are computed by the reference
 REFERENCE: bool = os.environ.get("NEMOCHONK_REFERENCE", "0") == "1"
+#: Whether the shared expert runs during the wait for the CPU's experts
+OVERLAP: bool = os.environ.get("NEMOCHONK_OVERLAP", "1") == "1"
 
 
 @functools.cache
@@ -202,6 +205,20 @@ class OffloadedExperts(nn.Module):
                 view[i] = self.ckpt.tensor(f"{self.prefix}.{e}.{name}")
             out.append(host.to(device))
         return out
+
+    def forward_with(self, hidden_states: torch.Tensor, router_logits: torch.Tensor,
+                     other: Callable[[], torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        """The weighted sum of the routed experts of each token, and the result of other.
+
+        Other GPU work of the block that does not need the routed experts (the shared expert) runs while the GPU would
+        wait for the CPU's experts (NEMOCHONK_OVERLAP=0: after them, as in the fork).
+        """
+        if REFERENCE or not OVERLAP:
+            return self.forward(hidden_states, router_logits), other()
+        weights, ids = self.router(hidden_states, router_logits, self.top_k, True)
+        results: list[torch.Tensor] = []
+        out = offload().forward(self.layer, hidden_states, weights, ids, lambda: results.append(other()))
+        return out, results[0]
 
     def forward(self, hidden_states: torch.Tensor, router_logits: torch.Tensor) -> torch.Tensor:
         """The weighted sum of the routed experts of each token."""

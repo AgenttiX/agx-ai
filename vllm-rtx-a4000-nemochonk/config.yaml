@@ -19,8 +19,12 @@ quantization: mistral_bf16_mxfp4_mxfp8_routed_experts
 # The sparse attention's K/V and the indexer's keys in int8 with a scale per 128 values (agx_ampere.py); the K/V rows
 # (528 bytes per token and layer) in pinned RAM (NEMOCHONK_KV_RAM=1 in docker-compose.yml), on each GPU's process.
 kv-cache-dtype: fp8_ds_mla
-# Text only, as on the RTX 3090
-language-model-only: true
+# Text and images (the model has no video or audio input), as on the RTX 3090: the vision tower with the weights of its
+# layers in pinned RAM, copied to the GPUs layer by layer while it computes (agx_vision.py). Up to 16 images per request;
+# no run of the tower at startup; 1 GiB of RAM for the processed images of repeated requests (default 4).
+limit-mm-per-prompt: {"image": 16}
+skip-mm-profiling: true
+mm-processor-cache-gb: 1
 # The model's 1M tokens: the indexer's keys and the Gated DeltaProduct states in VRAM (~1.45 KB per token on each GPU),
 # the K/V in RAM (~5 GB per GPU). A 1040032-token prompt took 16 min with a peak of 14868 MiB (README.md).
 max-model-len: 1048576

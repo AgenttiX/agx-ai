@@ -867,6 +867,21 @@ What has given the largest gains, roughly in order:
 - **CPU expert threads across all CCDs of a Threadripper** (3970X, 16 threads, Mistral 5 Nano, 2026-12-18): 2 per CCX
   instead of cores 1-16 (2 CCDs) made the experts' share 12 % shorter, but the decode speed stayed the same and prompts
   were 3-4 % slower (the serving processes share the CCXs); 24 threads were no faster.
+- **RAM with DIMMs of different sizes is not equally fast everywhere** (Threadripper PRO 3975WX, 4 x 32 GB and 4 x 16 GB,
+  2026-12-19): with 16 cores reading, about half of the 2 MiB pieces of an allocation gave a constant ~45 GB/s, others
+  up to 110-140 GB/s; which ones a process gets depends on the free memory, so that the same configuration differs
+  between starts. Measure the pieces at the start (flush, read with all threads, ~3 s for 18 GB) and put the most used
+  weights in the fastest ones (`nemo_slot_speeds`, `NEMOCHONK_PLACE` of `../agx_ai/vllm/nemochonk/agx_offload.py`): 392
+  µs in the fastest against 476-491 in arbitrary and 640-671 in the slowest places for the same experts.
+- **What fills the wait for CPU experts** (Mistral 5 Nano, TP 2 on two RTX A4000, 2026-12-19): chat 68 -> 77 t/s, edits
+  82 -> 92 t/s in alternating runs, from (1) the CPU servers of the GPUs claiming each other's jobs from a board in shared
+  memory (the all-reduce adds the answers, so it does not matter whose answer a job is in; a static split would need
+  identical decisions on both GPUs), (2) GPU work that does not need the routed experts (the shared expert) moved into
+  the wait, +3-6 %, with the same operations, (3) a few cold experts computed by the GPU straight from pinned RAM (a CUDA kernel
+  that reads over PCIe, as a copy with a data-dependent address cannot be in a CUDA graph). The RAM's bandwidth is shared: 2 of
+  ~7 experts per GPU were faster, 3 slower.
+- **Give each server of a multi-server benchmark its own random share of the work.** With the same number of experts for
+  both CPU servers, the benchmark could not show that one waits for the other.
 - **Measure the RAM's read bandwidth per CCD before tuning CPU expert threads, on an idle machine** (Threadripper PRO
   3975WX, two GPUs' servers, Mistral 5 Nano with TP 2, 2026-12-18): each CCD's link to the I/O die reads ~42 GB/s (one
   CCX of 4 cores already reaches it), two CCDs ~76-84, the socket ~90 GB/s; one core 22.5. Servers on cores 1-8 and

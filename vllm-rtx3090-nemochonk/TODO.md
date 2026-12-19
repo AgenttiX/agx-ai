@@ -1,5 +1,7 @@
 # TODO
 
+- Measure the shared changes of 2026-12-19 here: `NEMOCHONK_OVERLAP=0` against the default, and `NEMOCHONK_DIRECT=2`
+  (the GPU computes cold experts from RAM; its split does not know about the Radeon VII's experts, which are cold too).
 - Measure the shared indexer kernels of 2026-12-18 here (a 1M-token prompt took 31 min before; 16 min on the two RTX
   A4000 with them), including the top-k with the gathered threshold bin (identical selections, 1.25-1.6x on the RTX
   A4000): `bench_http.py --tests depth --depth 1040000`, and `NEMOCHONK_FUSED_INDEXER=0` for the old scores.
@@ -7,7 +9,8 @@
   CCDs per GPU read 83 instead of 73 GB/s; the 3970X here has 8 CCXs of 4 cores on 4 CCDs).
 - The retrieval test at 100k+ tokens (`--answer-tokens 400`).
 - Decode step (profile in README.md, "MTP drafts ..."): the waiting for the CPU and the Radeon VII (~4.9 ms per step with
-  MTP 3, less with 2), the int8 layers with N = 3072 (96 programs, ~550 GB/s: narrower tiles), the BF16 output and
+  MTP 3, less with 2), the int8 layers with N = 3072 (96 programs, ~550 GB/s; on the RTX A4000, narrower tiles
+  and split-K did not help), the BF16 output and
   decay/beta projections of the Gated DeltaProduct (1.2 ms), the FP32 router (14.6 µs per block, ~430 GB/s), the
   recurrence (still 9-12 serial updates per layer).
 - The number of drafts by the content: 3 for edits of copied code (3 % faster there), 2 otherwise.

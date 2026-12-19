@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-19 (shared code, measured on the RTX A4000)
+
+Not yet measured here; details in `../vllm-rtx-a4000-nemochonk/README.md`.
+
+- The shared expert runs during the wait for the CPU's and the Radeon VII's experts, and during the copies in prompts
+  (`NEMOCHONK_OVERLAP=0`: as before). On by default; the same operations, 3-6 % faster decoding on the RTX A4000.
+- The CPU kernel's w2: bit-identical, 1.3-1.7x as fast from the L3 cache.
+- Off by default here: experts computed by the GPU straight from RAM (`NEMOCHONK_DIRECT`), the measured places in RAM
+  (`NEMOCHONK_PLACE`). Only with tensor parallelism: CPU servers that share their jobs (`NEMOCHONK_STEAL`).
+- `agx_ai.benchmark.vllm.expert_usage`: the experts' usage per conversation, and rankings judged on unseen ones.
+
 ## 2026-12-18 (shared code, measured on the RTX A4000, 3)
 
 - The indexer's top-k: in rows of at least 131072 positions, the positions of the first pass's threshold bin are kept

@@ -9,8 +9,18 @@
 - With tensor parallelism (``vllm-rtx-a4000-nemochonk``), each of the n GPUs owns every n-th expert of each block's
   ranking: the first ``NEMOCHONK_HOT`` of its own in its VRAM, the rest in its own pinned RAM with its own CPU server
   (``NEMOCHONK_CPUS`` per GPU, separated by ``;``). Each GPU adds its own experts' outputs, and an all-reduce sums them.
+  In decode steps, the CPU servers take work from each other (``NEMOCHONK_STEAL=0`` turns it off), as the all-reduce
+  waits for the slower one: the cold experts are in memory that all GPUs' processes map.
+- In decode steps of up to 4 tokens, the GPU can compute up to ``NEMOCHONK_DIRECT=n`` (default 0) of its cold experts
+  itself, read from the pinned RAM over PCIe by a CUDA kernel on a second stream, while the CPU computes the others:
+  round(``NEMOCHONK_DIRECT_SHARE`` * cold experts of the step - ``NEMOCHONK_DIRECT_OFFSET``) of them.
+- With DIMMs of different sizes, a part of the RAM is interleaved over fewer channels and read at less than half of the
+  speed of the rest. ``NEMOCHONK_PLACE=1`` measures the places of the cold experts in the RAM at the start, and puts the
+  most used ones in the fastest places. ``NEMOCHONK_PLACE_EXTRA=n`` allocates n GiB more on each GPU's process for the
+  measurement, and gives the slowest places back.
 """
 
+from collections.abc import Callable
 import ctypes
 import json
 import logging
@@ -26,6 +36,7 @@ import torch
 from vllm.distributed import (
     get_tensor_model_parallel_rank,
     get_tensor_model_parallel_world_size,
+    get_tp_group,
     tensor_model_parallel_all_reduce,
 )
 from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
@@ -37,6 +48,7 @@ from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: i
     pointer,
     stream,
 )
+from vllm.models.mistral.mistral_large5.nvidia.agx_places import runs  # pyrefly: ignore[missing-import]
 
 logger: logging.Logger = logging.getLogger("vllm.nemochonk")
 
@@ -47,11 +59,15 @@ TOP_K: int = 10
 #: MoE blocks: the model's 28 and the MTP drafter's
 BLOCKS: int = 29
 STEP_TOKENS: int = 16
+#: The most tokens of a step in which the GPU computes cold experts from the RAM (bridge.cu)
+DIRECT_TOKENS: int = 4
 #: (token, expert) pairs per run of the experts in a prompt chunk: 8 KiB of VRAM each for the neurons
 MAX_PAIRS: int = 12288
 #: Experts per group streamed to the GPU, and per copy
 GROUP: int = 48
 COPY: int = 12
+#: Not in Python's mmap: map the pages of a range now (Linux 5.14)
+MADV_POPULATE_READ: int = 22
 #: Slot of an expert that this GPU's CPU server computes, and of one that another GPU of the tensor parallel group owns
 CPU: int = -1
 OTHER: int = -2
@@ -64,6 +80,35 @@ def cpu_list(spec: str) -> list[int]:
         first, _, last = part.partition("-")
         out += range(int(first), int(last or first) + 1)
     return out
+
+
+def shared_memory(size: int) -> tuple[mmap.mmap, int]:
+    """Memory that other processes of the container can map (peer_memory), and its file descriptor.
+
+    An anonymous file instead of one in /dev/shm: with ``ipc: host`` that is the host's, where a killed container would
+    leave the experts behind.
+    """
+    fd = os.memfd_create("nemochonk-experts")
+    os.ftruncate(fd, size)
+    return mmap.mmap(fd, size, flags=mmap.MAP_SHARED), fd
+
+
+def peer_memory(pid: int, fd: int, parts: list[tuple[int, int]]) -> mmap.mmap:
+    """Map the shared_memory of another process.
+
+    Only the pages of the parts (the first byte and the end of each) are mapped at once, so that the decode steps have
+    no page faults. The others must not be touched, as that would allocate those that the other process has given back.
+    """
+    with Path(f"/proc/{pid}/fd/{fd}").open("r+b") as f:
+        memory = mmap.mmap(f.fileno(), 0, flags=mmap.MAP_SHARED)
+    for start, end in parts:
+        memory.madvise(MADV_POPULATE_READ, start, end - start)
+    return memory
+
+
+def address_of(memory: mmap.mmap) -> int:
+    """The address of a memory map."""
+    return ctypes.addressof(ctypes.c_char.from_buffer(memory))
 
 
 class Pool:
@@ -160,17 +205,29 @@ class Offload:
         self.table: torch.Tensor
         self.scale_table: torch.Tensor
         self.table, self.scale_table = layout_tables()
-        cold = [(b, e) for b in sorted(tensors) for e in sorted(rankings[b][self.hot:])]
-        self.arena: mmap.mmap = mmap.mmap(-1, max(1, len(cold)) * self.bytes,
-                                          flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        # The most used cold experts of all blocks first
+        cold = [(b, rankings[b][i]) for i in range(self.hot, max(map(len, rankings.values()))) for b in sorted(tensors)
+                if i < len(rankings[b])]
+        self.place: bool = os.environ.get("NEMOCHONK_PLACE", "0") == "1" and bool(cold)
+        extra = int(float(os.environ.get("NEMOCHONK_PLACE_EXTRA", "0")) * 2**30 / self.bytes) if self.place else 0
+        size = max(1, len(cold) + extra) * self.bytes
+        self.steal: bool = self.ranks > 1 and os.environ.get("NEMOCHONK_STEAL", "1") == "1"
+        fd = -1
+        self.arena: mmap.mmap
+        if self.steal:
+            self.arena, fd = shared_memory(size)
+        else:
+            self.arena = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
         if huge_pages():
             self.arena.madvise(mmap.MADV_HUGEPAGE)
-        base = ctypes.addressof(ctypes.c_char.from_buffer(self.arena))
+        base = address_of(self.arena)
         self.address: np.ndarray = np.zeros((BLOCKS, EXPERTS), dtype=np.uint64)
-        for i, (b, e) in enumerate(cold):
+        places = self._places(len(cold), extra, base, fd)
+        for i, (b, e) in zip(places, cold, strict=True):
             self.address[b, e] = base + i * self.bytes
         self._read([tensors[b][e] for b, e in cold], [int(self.address[b, e]) for b, e in cold])
-        check(self.lib.nemo_pin(pointer(base), ctypes.c_size_t(len(self.arena))))
+        for first, end in runs(places):
+            check(self.lib.nemo_pin(pointer(base + first * self.bytes), ctypes.c_size_t((end - first) * self.bytes)))
 
         # Two sets of buffers for streaming: one is filled while the other one is used.
         self.raw: list[torch.Tensor] = [torch.empty(COPY * self.bytes, dtype=torch.uint8, device="cuda")
@@ -208,13 +265,90 @@ class Offload:
         self.server: ctypes.c_void_p = ctypes.c_void_p(self.lib.nemo_server_start(
             pointer(self.shared), self.address.ctypes.data_as(ctypes.c_void_p), (ctypes.c_int * len(cpus))(*cpus),
             len(cpus)))
+        if self.steal:
+            self._share({(b, e): int(i) for i, (b, e) in zip(places, cold, strict=True)}, fd)
+        # The cold experts that the GPU computes from the RAM in decode steps
+        self.direct: int = int(os.environ.get("NEMOCHONK_DIRECT", "0"))
+        self.direct_share: float = float(os.environ.get("NEMOCHONK_DIRECT_SHARE", "0.35"))
+        self.direct_offset: float = float(os.environ.get("NEMOCHONK_DIRECT_OFFSET", "0.5"))
+        self.direct_work: torch.Tensor = torch.zeros(self.lib.nemo_direct_bytes(), dtype=torch.uint8, device="cuda")
+        self.direct_stream: torch.cuda.Stream = torch.cuda.Stream()
+        # This GPU's process has pinned only its own experts, which are the only ones that it computes
+        self.gpu_address: torch.Tensor = torch.from_numpy(self.address.astype(np.int64)).cuda()
         self.usage: np.ndarray = np.zeros((BLOCKS, EXPERTS), dtype=np.int64)
         #: The (token, expert) pairs of the decode steps, counted by the GPU
         self.decode_usage: torch.Tensor = torch.zeros((BLOCKS, EXPERTS), dtype=torch.int32, device="cuda")
         self.usage_path: str = os.environ.get("NEMOCHONK_USAGE", "") if self.rank == 0 else ""
         logger.warning("Experts of GPU %d of %d: %d per block on the GPU, %d (%.1f GiB) in RAM, CPU threads %s, "
-                       "loaded in %.0f s", self.rank, self.ranks, self.hot, len(cold), len(self.arena) / 2**30, cpus,
+                       "loaded in %.0f s", self.rank, self.ranks, self.hot, len(cold), len(cold) * self.bytes / 2**30,
+                       cpus,
                        time.monotonic() - start)
+
+    def _places(self, n: int, extra: int, base: int, fd: int) -> list[int]:
+        """Choose n of the n + extra places for experts in the arena, the fastest ones first (with NEMOCHONK_PLACE=1).
+
+        Args:
+            n: the number of experts
+            extra: the places that are given back, the slowest ones
+            base: the address of the arena
+            fd: its file descriptor, or -1 if it is private memory
+        """
+        if not self.place:
+            return list(range(n))
+        speeds = np.zeros(n + extra, dtype=np.float32)
+        # One GPU's process after another, on the cores of all of them
+        cpus = [c for spec in os.environ.get("NEMOCHONK_CPUS", "1-16").split(";")[:self.ranks] for c in cpu_list(spec)]
+        for rank in range(self.ranks):
+            if rank == self.rank:
+                self.lib.nemo_slot_speeds(pointer(base), n + extra, (ctypes.c_int * len(cpus))(*cpus), len(cpus),
+                                          speeds.ctypes.data_as(ctypes.c_void_p))
+            if self.ranks > 1:
+                get_tp_group().barrier()
+        order = np.argsort(-speeds, kind="stable").tolist()
+        places = order[:n]
+        logger.warning("The RAM of the experts of GPU %d reads at %s GB/s (the 10 %%, 25 %%, 50 %%, 75 %% and 90 %% "
+                       "quantiles of the places, the %d slowest given back)", self.rank,
+                       ", ".join(f"{q:.0f}" for q in np.quantile(speeds[places], [0.1, 0.25, 0.5, 0.75, 0.9])), extra)
+        for first, end in runs(order[n:]):
+            if fd < 0:
+                self.arena.madvise(mmap.MADV_DONTNEED, first * self.bytes, (end - first) * self.bytes)
+            elif ctypes.CDLL(None, use_errno=True).fallocate(  # punch a hole, keep the size
+                    fd, 3, ctypes.c_long(first * self.bytes), ctypes.c_long((end - first) * self.bytes)):
+                raise OSError(ctypes.get_errno(), "Cannot give back the slow places of the experts")
+        return places
+
+    def _share(self, cold: dict[tuple[int, int], int], fd: int) -> None:
+        """Let the CPU servers of all GPUs take work from each other.
+
+        Args:
+            cold: the place of each cold expert (block, expert) of this GPU in its arena
+            fd: the file descriptor of the arena
+        """
+        group = get_tp_group()
+        # The boards of the jobs, one after another, in the memory of the first GPU's process
+        board_bytes = -(-self.lib.nemo_board_bytes() // mmap.PAGESIZE) * mmap.PAGESIZE
+        boards, boards_fd = shared_memory(self.ranks * board_bytes) if self.rank == 0 else (None, -1)
+        everyone: list[Any] = [None] * self.ranks
+        torch.distributed.all_gather_object(everyone, (os.getpid(), fd, boards_fd, cold), group=group.cpu_group)
+        if boards is None:
+            boards = peer_memory(everyone[0][0], everyone[0][2], [(0, self.ranks * board_bytes)])
+        self.peers: list[mmap.mmap] = [boards]
+        for rank, (pid, peer_fd, _, places) in enumerate(everyone):
+            if rank == self.rank or not places:
+                continue
+            memory = peer_memory(pid, peer_fd,
+                                 [(i * self.bytes, j * self.bytes) for i, j in runs(list(places.values()))])
+            self.peers.append(memory)
+            base = address_of(memory)
+            for (b, e), i in places.items():
+                self.address[b, e] = base + i * self.bytes
+        pointers = (ctypes.c_void_p * self.ranks)(*(address_of(boards) + i * board_bytes for i in range(self.ranks)))
+        self.lib.nemo_server_share(self.server, pointers, self.ranks, self.rank)
+        # Nobody closes its files or sends a request before all have mapped them.
+        group.barrier()
+        os.close(fd)
+        if boards_fd >= 0:
+            os.close(boards_fd)
 
     def _read(self, sources: list[list[np.ndarray]], targets: list[int]) -> None:
         src = np.array([part.ctypes.data for expert in sources for part in expert], dtype=np.uint64)
@@ -225,29 +359,48 @@ class Offload:
         check(self.lib.nemo_convert(pointer(raw), *pool.pointers(slot), pointer(self.table), pointer(self.scale_table),
                                      experts, stream()))
 
-    def forward(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
-        """The weighted sum ``[tokens, 768]`` of the experts ids ``[tokens, 10]`` for the BF16 inputs x."""
-        out = self.step(block, x, weights, ids) if x.shape[0] <= STEP_TOKENS else self.chunk(block, x, weights, ids)
+    def forward(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor,
+                meanwhile: Callable[[], None] = lambda: None) -> torch.Tensor:
+        """The weighted sum ``[tokens, 768]`` of the experts ids ``[tokens, 10]`` for the BF16 inputs x.
+
+        meanwhile is called once, when the CPU and the copies of experts work and the GPU would only wait for them.
+        """
+        run = self.step if x.shape[0] <= STEP_TOKENS else self.chunk
+        out = run(block, x, weights, ids, meanwhile)
         if self.ranks > 1:  # each GPU has added its own experts
             out = tensor_model_parallel_all_reduce(out)
         return out.to(x.dtype)
 
-    def step(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
+    def step(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor,
+             meanwhile: Callable[[], None]) -> torch.Tensor:
         """A decode step."""
         tokens = x.shape[0]
         x, weights, ids = x.contiguous(), weights.contiguous(), ids.contiguous()
         local = torch.empty_like(ids)
+        direct = self.direct > 0 and tokens <= DIRECT_TOKENS
         check(self.lib.nemo_submit(pointer(x), pointer(ids), pointer(weights), pointer(self.slots[block]),
                                    pointer(local), tokens, block, pointer(self.shared), pointer(self.counter),
-                                   pointer(self.decode_usage), stream()))
+                                   pointer(self.decode_usage), pointer(self.direct_work) if direct else None,
+                                   self.direct, ctypes.c_float(self.direct_share), ctypes.c_float(self.direct_offset),
+                                   stream()))
+        current = torch.cuda.current_stream()
+        if direct:  # next to the hot experts and meanwhile()
+            self.direct_stream.wait_stream(current)
+            with torch.cuda.stream(self.direct_stream):
+                check(self.lib.nemo_direct(pointer(x), tokens, pointer(self.gpu_address[block]),
+                                           pointer(self.direct_work), self.direct, stream()))
         out = torch.zeros_like(x)
         if block in self.pools:
             moe_fused_mul_sum(self.pools[block].forward(x, local), weights, outputs=out, topk_ids=local)
+        meanwhile()
+        if direct:
+            current.wait_stream(self.direct_stream)
         check(self.lib.nemo_wait_add(pointer(out), tokens, block, pointer(self.shared), pointer(self.counter),
-                                     stream()))
+                                     pointer(self.direct_work) if direct else None, stream()))
         return out
 
-    def chunk(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
+    def chunk(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor,
+              meanwhile: Callable[[], None]) -> torch.Tensor:
         """A prompt chunk (not in CUDA graphs), the sum in FP32."""
         # The pairs sorted by expert, those without an expert (padding) last
         flat = torch.where(ids >= 0, ids, EXPERTS).flatten()
@@ -268,6 +421,7 @@ class Offload:
         prepared = self._stream_group(block, streamed[:GROUP]) if len(streamed) else None
         hot = used[self.host_slots[block, used] >= 0]
         self._run(self.pools.get(block), hot, self.host_slots[block, hot], x, order, flat_weights, offsets, out)
+        meanwhile()
         for at in range(0, len(streamed), GROUP):
             group = streamed[at:at + GROUP]
             if at:

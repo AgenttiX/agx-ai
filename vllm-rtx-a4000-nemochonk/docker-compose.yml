@@ -39,16 +39,24 @@ services:
       # servers read RAM through all four CCDs' links (~42 GB/s each); 1-8;9-16 (mostly CCDs 0-1) was 3.6 % slower in
       # the edit test. The first CCX of each CCD stays free for the serving processes and other users (README.md).
       NEMOCHONK_CPUS: "4-7,12-15;20-23,28-31"
+      # The machine's DIMMs have two sizes, so that a part of the RAM is interleaved over fewer channels: ~45 GB/s instead
+      # of 70-110. The places of the cold experts are measured at the start (8 GiB more per GPU for ~10 s, the slowest
+      # given back) and the most used experts get the fastest ones.
+      NEMOCHONK_PLACE: "1"
+      NEMOCHONK_PLACE_EXTRA: ${NEMOCHONK_PLACE_EXTRA:-8}
+      # Each GPU computes up to 3 of its ~5-8 cold experts of a decode step's block itself, read from RAM over PCIe. More
+      # were slower: the RAM's bandwidth is shared with the CPU.
+      NEMOCHONK_DIRECT: ${NEMOCHONK_DIRECT:-3}
       # No PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: vLLM's custom all-reduce cannot share such buffers ('invalid
       # argument' at the capture of the CUDA graphs).
     ipc: host
     ulimits:
       memlock: -1
     # The cold experts in pinned RAM (2 x 18.4 GiB), the K/V of each GPU's process (~5 GB each at 1M tokens), the token
-    # embedding and the serving processes: 55.5 GiB at rest (README.md); the checkpoint's shards are memory-mapped while
-    # loading.
-    mem_limit: 72g
-    memswap_limit: 72g
+    # embedding, the vision tower and the serving processes: ~65 GiB after images (README.md); the checkpoint's shards are
+    # memory-mapped while loading.
+    mem_limit: 80g
+    memswap_limit: 80g
     ports:
       - "9931:8000"
     volumes:

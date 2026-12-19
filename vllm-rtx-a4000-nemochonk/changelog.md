@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-19: the wait for the CPU's experts
+
+With the VL servers idle: chat 81.4 t/s and edits 97.4 t/s (68.5 and 82.8 the day before). README.md, "One CPU pool, the
+fast part of the RAM, and work during the wait".
+
+- The two GPUs' CPU servers take jobs from each other (`NEMOCHONK_STEAL`), the experts' arenas in shared memory.
+- The CPU kernel's w2 sums 4 pairs in int16 (bit-identical, 1.3-1.7x).
+- The shared expert runs during the wait for the CPU's experts (`NEMOCHONK_OVERLAP`).
+- The most used cold experts in the fastest places of the RAM (`NEMOCHONK_PLACE`): about half of this machine's RAM
+  reads at only ~45 GB/s.
+- Each GPU computes up to 3 cold experts per block itself, read from RAM over PCIe (`NEMOCHONK_DIRECT`).
+- Images (up to 16 per request), the vision tower streamed from RAM as on the RTX 3090.
+- Real scores almost never overflow the top-k's candidates: 1 of ~1.8 million rows in a 300k-token prompt.
+- Not adopted: other tiles for the int8 dense layers (already at 335-385 of 448 GB/s), a ranking from more usage.
+- Found: garbage without drafts (older than these changes, TODO.md).
+
 ## 2026-12-19: ports
 
 - The LLM on port 9931 instead of 9932, the embedding model on 9933 instead of 9934, the reranker on 9934 instead of

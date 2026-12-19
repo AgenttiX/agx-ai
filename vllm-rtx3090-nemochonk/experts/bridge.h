@@ -34,4 +34,23 @@ struct alignas(64) Shared {
   Response responses[BLOCKS];
 };
 
+// Tensor parallelism: the jobs of one GPU's CPU server, in memory that the servers of the other GPUs can read and claim
+// from (server.cpp, "Board"). A job is a range of neurons of one expert.
+constexpr int BOARD_JOBS = 1000;
+
+struct BoardJob {
+  int32_t expert;         // of the request's block
+  int16_t first, n;       // its pairs in pair_tokens and pair_weights
+  int16_t r0, r1;         // its neurons
+};
+
+struct alignas(64) Board {
+  // The request (its doorbell) * 2^20 + the number of jobs * 2^10 + the next job that nobody has claimed
+  uint64_t state;
+  uint64_t pad[7];
+  BoardJob jobs[BOARD_JOBS];
+  int32_t pair_tokens[STEP_TOKENS * TOP_K];
+  float pair_weights[STEP_TOKENS * TOP_K];
+};
+
 }  // namespace nemo

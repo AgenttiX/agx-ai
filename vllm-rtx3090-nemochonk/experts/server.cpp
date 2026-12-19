@@ -211,6 +211,20 @@ class Server {
   uint64_t stats_every_ = std::getenv("NEMOCHONK_STATS") ? std::strtoull(std::getenv("NEMOCHONK_STATS"), nullptr, 10) : 0;
   std::chrono::steady_clock::time_point last_time_ = std::chrono::steady_clock::now();  // of the GPU's requests: number, expert calls, tokens x experts, ns
 
+  // Tensor parallelism: the servers of the GPUs help each other in decode steps. The all-reduce after each MoE block adds
+  // the GPUs' outputs, so a job counts the same in any server's answer. Each server publishes its jobs on its board
+  // (shared memory); every thread claims jobs from its own server's board and then from the others', by a
+  // compare-and-swap on the board's state, so that each job is computed exactly once. The state contains the doorbell:
+  // a server only claims jobs of the request that it is answering itself. A board's jobs stay valid until all claimed
+  // ones are done, as no GPU sends its next request before the all-reduce has got every server's answer.
+  // All servers must have the same x (the input is replicated) and the addresses of all GPUs' cold experts.
+  // Called before the first request.
+  void share(Board* const* boards, int n, int own) {
+    for (int i = 0; i < n; ++i)
+      if (i != own) others_.push_back(boards[i]);
+    board_ = boards[own];
+  }
+
   // Start work of the host (one at a time, and only while the GPU sends no requests), and wait for its end.
   void start(const HostWork& work) {
     work_ = work;
@@ -296,12 +310,14 @@ class Server {
         rvii_jobs_.push_back(job);
       }
     jobs_.clear();
+    const int split = parts(mine.size());
     for (int e : mine)
-      add_jobs(experts_[block * EXPERTS + e], pair_tokens_ + first[e], pair_weights_ + first[e], count[e],
-               parts(mine.size()));
+      add_jobs(experts_[block * EXPERTS + e], pair_tokens_ + first[e], pair_weights_ + first[e], count[e], split);
+    if (board_) publish(block, number, mine, first, count, pairs, split);
     if (!rvii_jobs_.empty()) rvii_.send(rvii_jobs_, x_, tokens);
     const auto cpu_start = std::chrono::steady_clock::now();
     compute(x_, tokens, out.y);
+    bell_ = 0;
     const double cpu_time = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - cpu_start).count();
     const bool answered = !rvii_jobs_.empty() && rvii_.receive(out.y, tokens);
     if (measured_) {
@@ -341,6 +357,9 @@ class Server {
                    (stats[3] - last_[3]) / n / 1e3, (stats[1] - last_[1]) / n, rvii_experts_ / n,
                    (stats[2] - last_[2]) / n, wall / n * 1e6 - (stats[3] - last_[3]) / n / 1e3, fit_sum_[0] / n,
                    fit_sum_[1] / n, fit_sum_[2] / n, fit_sum_[3] / n);
+      if (board_)
+        std::fprintf(stderr, "nemo cpu: %.1f jobs per request taken from the other GPUs' servers, %.3f waits timed out\n",
+                     stolen_.exchange(0) / n, timeouts_.exchange(0) / n);
       rvii_experts_ = 0;
       std::fill(fit_sum_, fit_sum_ + 4, 0.0);
       std::copy(stats, stats + 4, last_);
@@ -352,8 +371,74 @@ class Server {
   // reads ~4-5 GB/s, 16 threads ~70 GB/s together). 2 to 16 parts of whole blocks of 32 neurons.
   int parts(size_t experts) const {
     int p = 2;
-    while (p < 16 && experts * p < static_cast<size_t>(2 * n_)) p *= 2;
+    // With tensor parallelism, smaller jobs, so that the servers finish together
+    const double jobs = jobs_per_thread_ > 0 ? jobs_per_thread_ : board_ ? 8 : 2;
+    while (p < 16 && experts * p < static_cast<size_t>(jobs * n_)) p *= 2;
+    while (board_ && experts * p > BOARD_JOBS) p /= 2;
     return p;
+  }
+
+  // Put the request's jobs on the board, those with the most tokens first (as compute() sorts them)
+  void publish(int block, uint64_t number, const std::vector<int>& mine, const int* first, const int* count, int pairs,
+               int split) {
+    int n = 0;
+    order_ = mine;
+    std::stable_sort(order_.begin(), order_.end(), [&](int a, int b) { return count[a] > count[b]; });
+    for (int e : order_)
+      for (int i = 0; i < split; ++i)
+        board_->jobs[n++] = BoardJob{e, static_cast<int16_t>(first[e]), static_cast<int16_t>(count[e]),
+                                     static_cast<int16_t>(I * i / split), static_cast<int16_t>(I * (i + 1) / split)};
+    std::memcpy(board_->pair_tokens, pair_tokens_, sizeof(int) * pairs);
+    std::memcpy(board_->pair_weights, pair_weights_, sizeof(float) * pairs);
+    block_ = block;
+    bell_ = number * 64 + block;
+    __atomic_store_n(&board_->state, bell_ << 20 | static_cast<uint64_t>(n) << 10, __ATOMIC_RELEASE);
+  }
+
+  // The next job of a board for the current request, or -1 if none is left. late: the board has an older request.
+  int claim(Board* board, bool* late = nullptr) {
+    uint64_t s = __atomic_load_n(&board->state, __ATOMIC_ACQUIRE);
+    for (;;) {
+      if (late) *late = s >> 20 < bell_;
+      const uint64_t next = s & 1023;
+      if (s >> 20 != bell_ || next >= (s >> 10 & 1023)) return -1;
+      if (__atomic_compare_exchange_n(&board->state, &s, s + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return static_cast<int>(next);
+    }
+  }
+
+  void run_board_job(int id, const Board* board, int i) {
+    const BoardJob& j = board->jobs[i];
+    if (!used_[id]) {
+      std::memset(outputs_[id].data(), 0, static_cast<size_t>(tokens_) * LATENT * sizeof(float));
+      used_[id] = true;
+    }
+    expert_forward(Expert{experts_[block_ * EXPERTS + j.expert]}, board->pair_tokens + j.first,
+                   board->pair_weights + j.first, j.n, qx_.data(), xs_.data(), outputs_[id].data(), *scratch_[id],
+                   j.r0, j.r1);
+  }
+
+  void work_boards(int id) {
+    for (int i; (i = claim(board_)) >= 0;) run_board_job(id, board_, i);
+    for (Board* other : others_) {
+      // The other GPU's request may arrive a little later. Its all-reduce waits for it anyway, so waiting costs nothing;
+      // the limit is for a server that gets no such request at all.
+      const auto start = std::chrono::steady_clock::now();
+      for (bool late = true; late;) {
+        const int i = claim(other, &late);
+        if (i >= 0) {
+          run_board_job(id, other, i);
+          stolen_.fetch_add(1, std::memory_order_relaxed);
+          late = true;
+        } else if (late) {
+          if (std::chrono::steady_clock::now() - start > std::chrono::microseconds(200)) {
+            timeouts_.fetch_add(1, std::memory_order_relaxed);
+            break;
+          }
+          _mm_pause();
+        }
+      }
+    }
   }
 
   void add_jobs(const uint8_t* expert, const int* tokens, const float* weights, int n, int parts) {
@@ -374,7 +459,7 @@ class Server {
   // y = the sum of all jobs for the tokens x
   void compute(const float* x, int tokens, float* y) {
     const size_t values = static_cast<size_t>(tokens) * LATENT;
-    if (jobs_.empty()) {
+    if (jobs_.empty() && !bell_) {
       std::memset(y, 0, values * sizeof(float));
       return;
     }
@@ -405,6 +490,7 @@ class Server {
 
   void work(int id) {
     used_[id] = false;
+    if (bell_) return work_boards(id);
     for (;;) {
       const size_t i = next_.fetch_add(1, std::memory_order_relaxed);
       if (i >= jobs_.size()) return;
@@ -454,6 +540,13 @@ class Server {
   std::vector<Scratch*> scratch_;
   std::vector<Job> jobs_;
   bool used_[256] = {};
+  Board* board_ = nullptr;  // with tensor parallelism: this server's, and the other servers'
+  std::vector<Board*> others_;
+  std::vector<int> order_;
+  uint64_t bell_ = 0;  // the request on the board that is being computed, 0 for other work
+  int block_ = 0;
+  std::atomic<uint64_t> stolen_{0}, timeouts_{0};
+  double jobs_per_thread_ = env_double("NEMOCHONK_JOBS_PER_THREAD", 0);
   int tokens_ = 0;
   float* y_ = nullptr;
   std::function<void(int)> fn_;
@@ -504,8 +597,65 @@ void nemo_load(const uint8_t* const* src, uint8_t* const* dst, int n, int thread
   for (auto& t : pool) t.join();
 }
 
+// The read bandwidth (GB/s) of each of n slots of EXPERT_BYTES, read by all of the server's cores together, out of the
+// caches (the median of 3). The slots' pages are allocated first. With DIMMs of different sizes, a part of the physical
+// memory is interleaved over fewer channels, so the speed depends on the pages that a slot has got (agx_offload.py).
+void nemo_slot_speeds(uint8_t* base, int n, const int* cpus, int n_cpus, float* out) {
+  std::atomic<size_t> page{0};
+  const size_t pages = n * EXPERT_BYTES / 4096;
+  std::vector<std::thread> threads;
+  for (int t = 0; t < n_cpus; ++t)
+    threads.emplace_back([&] {
+      for (size_t from; (from = page.fetch_add(512)) < pages;)
+        for (size_t i = from; i < std::min(pages, from + 512); ++i) base[i * 4096] = 0;
+    });
+  for (auto& t : threads) t.join();
+  threads.clear();
+  std::atomic<int> phase{0}, arrived{0};
+  std::atomic<int> sink{0};
+  const auto barrier = [&](int& mine) {
+    ++mine;
+    if (arrived.fetch_add(1) == n_cpus - 1) {
+      arrived.store(0);
+      phase.store(mine);
+    } else {
+      while (phase.load(std::memory_order_acquire) != mine) _mm_pause();
+    }
+  };
+  for (int t = 0; t < n_cpus; ++t)
+    threads.emplace_back([&, t] {
+      pin(cpus[t]);
+      int mine = 0;
+      __m256i acc = _mm256_setzero_si256();
+      for (int slot = 0; slot < n; ++slot) {
+        const uint8_t* p = base + slot * EXPERT_BYTES;
+        float speed[3];
+        for (int rep = 0; rep < 3; ++rep) {
+          const size_t from = EXPERT_BYTES / 4096 * t / n_cpus * 4096, to = EXPERT_BYTES / 4096 * (t + 1) / n_cpus * 4096;
+          for (size_t i = from; i < to; i += 64) _mm_clflushopt(const_cast<uint8_t*>(p) + i);
+          _mm_mfence();
+          barrier(mine);
+          const auto start = std::chrono::steady_clock::now();
+          for (size_t i = from; i < to; i += 64)
+            acc = _mm256_xor_si256(acc, _mm256_load_si256(reinterpret_cast<const __m256i*>(p + i)));
+          barrier(mine);
+          const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
+          speed[rep] = static_cast<float>(EXPERT_BYTES / took.count() / 1e9);
+        }
+        std::sort(speed, speed + 3);
+        if (t == 0) out[slot] = speed[1];
+      }
+      sink += _mm256_extract_epi32(acc, 0);
+    });
+  for (auto& t : threads) t.join();
+}
+
 void* nemo_server_start(void* shared, const uint8_t* const* experts, const int* cpus, int n_cpus) {
   return new Server(static_cast<Shared*>(shared), experts, cpus, n_cpus);
+}
+size_t nemo_board_bytes() { return sizeof(Board); }
+void nemo_server_share(void* server, void* const* boards, int n, int own) {
+  static_cast<Server*>(server)->share(reinterpret_cast<Board* const*>(boards), n, own);
 }
 void nemo_server_run(void* server, const uint8_t* const* experts, const int* offsets, const int* pairs,
                      const float* weights, const float* x, float* y, int n_experts, int tokens) {

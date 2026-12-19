@@ -42,14 +42,6 @@ static const __m256i kMagnitudes = _mm256_setr_epi8(0, 1, 2, 3, 4, 6, 8, 12, 0, 
 static const __m256i kValues = _mm256_setr_epi8(0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12,
                                                 0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12);
 
-// 16 bytes -> 32 nibbles in the order of the values.
-static inline __m256i nibbles(const uint8_t* p) {
-  const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
-  const __m128i mask = _mm_set1_epi8(15);
-  const __m128i lo = _mm_and_si128(b, mask), hi = _mm_and_si128(_mm_srli_epi16(b, 4), mask);
-  return _mm256_set_m128i(_mm_unpackhi_epi8(lo, hi), _mm_unpacklo_epi8(lo, hi));
-}
-
 static inline float hsum(__m256 v) {
   __m128 s = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
   s = _mm_add_ps(s, _mm_movehl_ps(s, s));
@@ -171,15 +163,66 @@ static int activate(const float* h, uint8_t* q, float* scale, int b0, int b1) {
   return nonzero;
 }
 
-// y[t] += weight[t] * w2 @ a[t] for the neurons in blocks b0 <= b < b1 of T tokens, with qa and as from activate.
+// sum[t] += the products of P pairs of neurons (rows w[0..2P-1] of w2) with the activations a[t][p] (both of a pair in the
+// bytes of each int16), for all outputs. 64 outputs per load: the low nibbles are the even ones, the high ones the odd, and
+// each is in the order of the unpacked pairs (kW2Order). A pair's products are at most 2 * 255 * 12, so the sums of up to
+// 4 pairs fit in int16 before they are widened.
+template <int T, int P>
+static inline void w2_pairs(const uint8_t* const* __restrict w, const __m256i (*__restrict a)[4],
+                            int32_t (*__restrict sum)[H]) {
+  const __m256i low = _mm256_set1_epi8(15);
+  for (int c = 0; c < H / 2; c += 32) {
+    __m256i acc[T][4];
+    for (int p = 0; p < P; ++p) {
+      const __m256i v0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w[2 * p] + c));
+      const __m256i v1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w[2 * p + 1] + c));
+      const __m256i e0 = _mm256_shuffle_epi8(kValues, _mm256_and_si256(v0, low));
+      const __m256i e1 = _mm256_shuffle_epi8(kValues, _mm256_and_si256(v1, low));
+      const __m256i o0 = _mm256_shuffle_epi8(kValues, _mm256_and_si256(_mm256_srli_epi16(v0, 4), low));
+      const __m256i o1 = _mm256_shuffle_epi8(kValues, _mm256_and_si256(_mm256_srli_epi16(v1, 4), low));
+      const __m256i u[4] = {_mm256_unpacklo_epi8(e0, e1), _mm256_unpackhi_epi8(e0, e1), _mm256_unpacklo_epi8(o0, o1),
+                            _mm256_unpackhi_epi8(o0, o1)};
+      for (int t = 0; t < T; ++t)
+        for (int q = 0; q < 4; ++q) {
+          const __m256i m = _mm256_maddubs_epi16(a[t][p], u[q]);
+          acc[t][q] = p ? _mm256_add_epi16(acc[t][q], m) : m;
+        }
+    }
+    for (int t = 0; t < T; ++t)
+      for (int q = 0; q < 4; ++q) {
+        __m256i* d = reinterpret_cast<__m256i*>(sum[t] + c * 2 + q * 16);
+        _mm256_store_si256(d, _mm256_add_epi32(_mm256_load_si256(d),
+                                               _mm256_cvtepi16_epi32(_mm256_castsi256_si128(acc[t][q]))));
+        _mm256_store_si256(d + 1, _mm256_add_epi32(_mm256_load_si256(d + 1),
+                                                   _mm256_cvtepi16_epi32(_mm256_extracti128_si256(acc[t][q], 1))));
+      }
+  }
+}
+
+// The output (of 64) at each place of w2_pairs' sums: 16 int32 for each of the four unpacked vectors
+struct W2Order {
+  uint8_t at[64];
+  constexpr W2Order() : at() {
+    for (int q = 0; q < 4; ++q)
+      for (int i = 0; i < 16; ++i)
+        // unpacklo / unpackhi: the bytes 0-7 / 8-15 of each 128-bit lane; byte j of the even half is output 2 j
+        at[q * 16 + i] = static_cast<uint8_t>(2 * ((i / 8) * 16 + (q & 1) * 8 + i % 8) + q / 2);
+  }
+};
+static constexpr W2Order kW2Order;
+
+// y[t] += weight[t] * w2 @ a[t] for the neurons in blocks b0 <= b < b1 of T tokens, with qa and as from activate. The
+// outputs of y are in the order of kW2Order (in each 64), which expert_forward undoes.
 template <int T>
 static void gemv_w2(const uint8_t* __restrict w, const uint8_t* __restrict s, const uint8_t* __restrict qa,
                     const float* __restrict as, const float* weight, float* __restrict y, int b0, int b1) {
-  constexpr int V = H / 32;  // vectors of 32 weights per neuron
   alignas(32) int32_t sum[T][H];
+  // Scales in the order of the sums: the even (then the odd) outputs of 32 bytes, and those of two lanes of 16 bytes
+  const __m256i evens = _mm256_setr_epi8(0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15,
+                                         0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15);
   for (int b = b0; b < b1; ++b) {
     // The neurons of the block that any token needs, and those of the next blocks for the prefetch
-    int idx[BLOCK + 1], n = 0;
+    int idx[BLOCK], n = 0;
     for (int i = 0; i < BLOCK; ++i) {
       int any = 0;
       for (int t = 0; t < T; ++t) any |= qa[t * I + b * BLOCK + i];
@@ -195,43 +238,46 @@ static void gemv_w2(const uint8_t* __restrict w, const uint8_t* __restrict s, co
                          _MM_HINT_T0);
       }
     if (!n) continue;
-    if (n & 1) { idx[n] = idx[n - 1]; }
     std::memset(sum, 0, sizeof(sum));
-    for (int k = 0; k < n; k += 2) {
-      const uint8_t* w0 = w + idx[k] * static_cast<size_t>(H / 2);
-      const bool pair = k + 1 < n;
-      const uint8_t* w1 = w + idx[k + 1] * static_cast<size_t>(H / 2);
-      __m256i a[T];
-      for (int t = 0; t < T; ++t)
-        a[t] = _mm256_set1_epi16(static_cast<int16_t>(qa[t * I + idx[k]] | (pair ? qa[t * I + idx[k + 1]] << 8 : 0)));
-      for (int v = 0; v < V; ++v) {
-        const __m256i v0 = _mm256_shuffle_epi8(kValues, nibbles(w0 + v * 16));
-        const __m256i v1 = _mm256_shuffle_epi8(kValues, nibbles(w1 + v * 16));
-        // Pairs (w0[j], w1[j]): lo has j = 0-7 and 16-23, hi 8-15 and 24-31
-        const __m256i lo = _mm256_unpacklo_epi8(v0, v1), hi = _mm256_unpackhi_epi8(v0, v1);
-        for (int t = 0; t < T; ++t) {
-          const __m256i pl = _mm256_maddubs_epi16(a[t], lo), ph = _mm256_maddubs_epi16(a[t], hi);
-          __m256i* d = reinterpret_cast<__m256i*>(sum[t] + v * 32);
-          const __m256i s0 = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(pl));
-          const __m256i s1 = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(ph));
-          const __m256i s2 = _mm256_cvtepi16_epi32(_mm256_extracti128_si256(pl, 1));
-          const __m256i s3 = _mm256_cvtepi16_epi32(_mm256_extracti128_si256(ph, 1));
-          _mm256_store_si256(d, _mm256_add_epi32(_mm256_load_si256(d), s0));
-          _mm256_store_si256(d + 1, _mm256_add_epi32(_mm256_load_si256(d + 1), s1));
-          _mm256_store_si256(d + 2, _mm256_add_epi32(_mm256_load_si256(d + 2), s2));
-          _mm256_store_si256(d + 3, _mm256_add_epi32(_mm256_load_si256(d + 3), s3));
-        }
+    for (int k = 0; k < n; k += 8) {
+      const int pairs = std::min(4, (n - k + 1) / 2);
+      const uint8_t* rows[8];
+      __m256i a[T][4];
+      for (int p = 0; p < pairs; ++p) {
+        const int i0 = idx[k + 2 * p];
+        const bool both = k + 2 * p + 1 < n;
+        const int i1 = both ? idx[k + 2 * p + 1] : i0;
+        rows[2 * p] = w + i0 * static_cast<size_t>(H / 2);
+        rows[2 * p + 1] = w + i1 * static_cast<size_t>(H / 2);
+        for (int t = 0; t < T; ++t)
+          a[t][p] = _mm256_set1_epi16(static_cast<int16_t>(qa[t * I + i0] | (both ? qa[t * I + i1] << 8 : 0)));
+      }
+      switch (pairs) {
+        case 1: w2_pairs<T, 1>(rows, a, sum); break;
+        case 2: w2_pairs<T, 2>(rows, a, sum); break;
+        case 3: w2_pairs<T, 3>(rows, a, sum); break;
+        default: w2_pairs<T, 4>(rows, a, sum); break;
       }
     }
     const uint8_t* sb = s + static_cast<size_t>(b) * H;
-    for (int j = 0; j < H; j += 8) {
-      const __m256i e = _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(sb + j)));
-      const __m256 sw = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_sub_epi32(e, _mm256_set1_epi32(1)), 23));
-      for (int t = 0; t < T; ++t) {
-        const __m256 f = _mm256_mul_ps(sw, _mm256_set1_ps(as[t * IB + b] * weight[t]));
-        _mm256_storeu_ps(y + t * H + j,
-                         _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_load_si256(reinterpret_cast<__m256i*>(sum[t] + j))),
-                                         f, _mm256_loadu_ps(y + t * H + j)));
+    for (int j = 0; j < H; j += 64) {
+      const __m256i s0 = _mm256_shuffle_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(sb + j)), evens);
+      const __m256i s1 = _mm256_shuffle_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(sb + j + 32)), evens);
+      // 8-byte groups: s0 = [even 0-7, odd 0-7, even 8-15, odd 8-15] of outputs 0-31 (in halves), s1 of outputs 32-63
+      const __m256i even = _mm256_unpacklo_epi64(s0, s1), odd = _mm256_unpackhi_epi64(s0, s1);
+      // even = [e 0-7, e 16-23, e 8-15, e 24-31]: the order of the sums is e 0-7, 16-23 (unpacklo), 8-15, 24-31
+      alignas(32) uint8_t sc[64];
+      _mm256_store_si256(reinterpret_cast<__m256i*>(sc), even);
+      _mm256_store_si256(reinterpret_cast<__m256i*>(sc + 32), odd);
+      for (int i = 0; i < 64; i += 8) {
+        const __m256i e = _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(sc + i)));
+        const __m256 sw = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_sub_epi32(e, _mm256_set1_epi32(1)), 23));
+        for (int t = 0; t < T; ++t) {
+          const __m256 f = _mm256_mul_ps(sw, _mm256_set1_ps(as[t * IB + b] * weight[t]));
+          float* o = y + t * H + j + i;
+          _mm256_storeu_ps(o, _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_load_si256(
+                                                  reinterpret_cast<__m256i*>(sum[t] + j + i))), f, _mm256_loadu_ps(o)));
+        }
       }
     }
   }
@@ -253,7 +299,7 @@ struct Scratch {
   alignas(64) float as[MAX_TOKENS * IB];
   alignas(64) int8_t qx[MAX_TOKENS * H];  // in the order of permute_x
   alignas(64) float xs[MAX_TOKENS * HB / 2 * 8];
-  alignas(64) float y[MAX_TOKENS * H];
+  alignas(64) float y[MAX_TOKENS * H];  // in the order of kW2Order
 };
 
 template <int T>
@@ -282,7 +328,9 @@ static void expert_forward(const Expert& e, const int* tokens, const float* weig
     }
     for (int t = 0; t < T; ++t) {
       float* o = out + static_cast<size_t>(tokens[at + t]) * H;
-      for (int j = 0; j < H; ++j) o[j] += s.y[t * H + j];
+      const float* y = s.y + t * H;
+      for (int j = 0; j < H; j += 64)
+        for (int i = 0; i < 64; ++i) o[j + kW2Order.at[i]] += y[j + i];
     }
   }
 }

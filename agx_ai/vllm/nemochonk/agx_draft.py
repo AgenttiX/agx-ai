@@ -11,8 +11,8 @@ tokens), and the other logits are -inf.
 With tensor parallelism, the lm_head is split by vocabulary, and the frequent tokens are mostly in the first GPU's
 part. With the lm_head in int8 (agx_int8.py), the GPUs exchange their drafted rows once and each keeps every second of
 them in int8: each computes half of the drafted logits with the int8 kernel (16384 x 3072 int8 instead of ~30000 x 3072
-BF16 padded on both GPUs, which took 395 µs per draft on an RTX A4000), and an all-gather joins them. Without int8, each GPU
-computes the drafted tokens of its own part in BF16, padded to the same number on all GPUs.
+BF16 padded on both GPUs, which took 395 µs per draft on an RTX A4000), and an all-gather joins them. Without int8, each
+GPU computes the drafted tokens of its own part in BF16, padded to the same number on all GPUs.
 """
 
 import functools
