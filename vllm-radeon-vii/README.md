@@ -97,6 +97,8 @@ Since 2026-12-18 it has `weights-in-ram.patch` for the variant of
 with the weights in RAM: Qwen3-VL's vision tower and token embedding in pinned RAM (`VLLM_STREAM_VISION_TOWER=1`,
 `VLLM_EMBED_TOKENS_UVA=1`, off by default) and pinned RAM of exactly each weight's size for vLLM's prefetch offloading
 (PyTorch's allocator rounds up to the next power of two).
+Since 2026-12-19, `score-order.patch` keeps the order of the images and texts in `/rerank` and `/score`
+([details](../vllm-radeon-vii-embedding/README.md#several-images-per-input-2026-12-19)).
 
 The first start of a configuration compiles its kernels in a temporary server and takes 6-9 min
 ([why](#first-starts-damaged-the-weights-2026-12-10)); later starts take ~1.5-3 min (the compile caches are in the

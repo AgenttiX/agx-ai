@@ -1,0 +1,48 @@
+diff -ruN a/entrypoints/pooling/scoring/utils.py b/entrypoints/pooling/scoring/utils.py
+--- a/entrypoints/pooling/scoring/utils.py
++++ b/entrypoints/pooling/scoring/utils.py
+@@ -198,7 +198,9 @@
+         parts=parts,
+         mm_tracker=mm_tracker,
+         wrap_dicts=False,
+-        interleave_strings=False,
++        # agx-ai patch: the images of /rerank and /score stay between the texts as in the request; v0.33 put them all
++        # before the texts. vLLM v0.35.0 keeps the order too (vllm-project/vllm#67058).
++        interleave_strings=True,
+         multimodal_content_part_separator="",
+     )
+ 
+diff -ruN a/renderers/chat_utils/chat_message.py b/renderers/chat_utils/chat_message.py
+--- a/renderers/chat_utils/chat_message.py
++++ b/renderers/chat_utils/chat_message.py
+@@ -121,8 +121,9 @@
+ }
+ 
+ 
++# agx-ai patch: the separator of the caller (a line break for chats, as before; none for scoring)
+ def _get_interleaved_text_prompt(
+-    placeholder_storage: dict[str, list], texts: list[str]
++    placeholder_storage: dict[str, list], texts: list[str], separator: str = "\n"
+ ) -> str:
+     for idx, elem in enumerate(texts):
+         if elem in placeholder_storage:
+@@ -134,7 +135,7 @@
+                 )
+             texts[idx] = slots.pop(0)
+ 
+-    return "\n".join(texts)
++    return separator.join(texts)
+ 
+ 
+ # TODO: Let user specify how to insert multimodal tokens into prompt
+@@ -156,7 +157,9 @@
+     )
+ 
+     if interleave_strings:
+-        text_prompt = _get_interleaved_text_prompt(placeholder_storage, texts)
++        text_prompt = _get_interleaved_text_prompt(
++            placeholder_storage, texts, multimodal_content_part_separator
++        )
+     else:
+         text_prompt = "\n".join(texts)
+ 

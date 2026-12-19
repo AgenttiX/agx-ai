@@ -7,7 +7,9 @@ The changes of this configuration with their measurements, newest first. Those b
 
 - Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B take up to 8 images per input instead of 1, each scaled down to 1 instead
   of 1.25 megapixels, as on big-machine, with which LiteLLM balances the load. As close to transformers as with one image,
-  no more VRAM (README.md).
+  about the same VRAM (README.md).
+- The reranker keeps the order of the images and texts of a document (`../vllm-radeon-vii/score-order.patch`, in the image
+  since 2026-12-19): vLLM v0.33 put all images first.
 
 ## 2026-12-19: ports
 

@@ -19,7 +19,7 @@ max-num-seqs: 64
 max-num-batched-tokens: 16384
 # Matryoshka truncation with the dimensions parameter of the API (any size up to 2048)
 hf-overrides: {"is_matryoshka": true}
-# An image per input, of up to ~1.3 megapixels (1280 tokens of 32x32 pixels), as on the Radeon VII server: ~10.5 s per
+# An image per input, of up to ~1.3 megapixels (1280 tokens of 32x32 pixels; the Radeon VII server: 8 of up to 1): ~10.5 s per
 # image on this CPU, of which ~3 s the vision tower's attention (it grows with the square of the pixels)
 limit-mm-per-prompt: {"image": 1, "video": 0}
 mm-processor-kwargs: {"max_pixels": 1310720}

@@ -109,6 +109,12 @@ COPY cu_switch.c /tmp/cu_switch.c
 RUN gcc -O2 -Wall -shared -fPIC -I/opt/rocm/include -o /usr/local/lib/libcu_switch.so /tmp/cu_switch.c -ldl -lpthread \
     && rm /tmp/cu_switch.c
 
+# /rerank and /score keep the order of the images and texts of a document (score-order.patch): v0.33 put all images before
+# the texts. vLLM v0.35.0 has a fix of its own (vllm-project/vllm#67058), so this patch can go with the update.
+COPY score-order.patch /tmp/score-order.patch
+RUN patch -p1 --fuzz 0 -d /opt/vllm-venv/lib/python3.12/site-packages/vllm < /tmp/score-order.patch \
+    && rm /tmp/score-order.patch
+
 # The first start of a configuration compiles the kernels in a process of its own (README.md), once per image build.
 COPY --chmod=755 vllm_serve_warm.py /usr/local/bin/vllm-serve-warm
 RUN date +%s%N > /usr/local/share/agx-build-id

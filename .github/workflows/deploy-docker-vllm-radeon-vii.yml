@@ -19,6 +19,7 @@ on:
       - "vllm-radeon-vii/cpu_onednn.py"
       - "vllm-radeon-vii/cpu_vision_*.py"
       - "vllm-radeon-vii/weights-in-ram.patch"
+      - "vllm-radeon-vii/score-order.patch"
       - "agx_ai/vllm/patches/streamed_tower.py"
       - ".github/workflows/deploy-docker-vllm-radeon-vii.yml"
   workflow_dispatch:

@@ -487,9 +487,16 @@ the query and one document together. More give HTTP 400.
 - **Correct:** against transformers in FP32 on the CPU
   ([`check_reference.py --multi-image`](../vllm-zen2-epyc-qwen3-embedding/check_reference.py)), inputs with 2 to 8 images
   have a cosine similarity of 0.9984-0.9996 (one image: 0.9979; texts: 0.999998), 0.9949 with an image that is scaled
-  down, and the reranker's scores 0.455 / 0.584 instead of 0.465 / 0.583 for 2 and 8 images. The weights in RAM and in
+  down, and the reranker's scores are 0.467 / 0.583 instead of 0.465 / 0.583 for 2 and 8 images. The weights in RAM and in
   VRAM give the same embeddings (cosine similarity 1.000000), and images of up to 1 megapixel and texts the same as before.
-- **No more VRAM:** a step encodes at most `max-num-batched-tokens` tokens of images, from one input or from several.
+- **The order of images and texts counts**, for the reranker only since the image of 2026-12-19: vLLM v0.33's `/rerank` and
+  `/score` put all images before the texts, so a caption between two images scored the same as one after them (0.456;
+  now 0.497 / 0.465 / 0.456 with the caption first, between and last, transformers 0.498 / 0.465 / 0.457).
+  [`score-order.patch`](../vllm-radeon-vii/score-order.patch) keeps the order of the request; vLLM v0.35.0, which
+  big-machine runs, has its own fix ([vllm-project/vllm#67058](https://github.com/vllm-project/vllm/pull/67058)).
+- **The VRAM hardly changes:** a step encodes at most `max-num-batched-tokens` tokens of images, from one input or from
+  several. At least 427 MiB of the 16368 stayed free next to Mistral 5 Nano (not tested with images to Mistral at the
+  same time).
 
 | Radeon VII with 4 streams of embeddings and 3 of reranking, 40 s each | Images per input | Peak | Images per second |
 |---|---|---|---|
