@@ -1,5 +1,28 @@
 name: agx-ai
 services:
+  arxiv-mcp:
+    build: ./arxiv-mcp
+    container_name: arxiv-mcp
+    environment:
+      TRANSPORT: http
+      HOST: 0.0.0.0
+      PORT: 8000
+      # The server rejects requests with other Host headers.
+      ALLOWED_HOSTS: arxiv-mcp:8000
+    mem_limit: 2g
+    # The server has no authentication, so its port is not published on the host.
+    # The URL for Open WebUI is http://arxiv-mcp:8000/mcp
+    restart: unless-stopped
+    volumes:
+      - ./arxiv-mcp/papers:/papers
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
   gptr:
     image: gptresearcher/gpt-researcher
     container_name: gpt-researcher

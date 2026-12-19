@@ -8,6 +8,7 @@
 *.rmp
 !structure/logos/*.png
 __pycache__/
+arxiv-mcp/papers/
 # Open WebUI Tether skills
 agents/skills/owui
 # Skills synced from claude.ai
