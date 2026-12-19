@@ -110,7 +110,7 @@ model_list:
   - model_name: agx-ai/Qwen/Qwen3.8-Flash-Next
     litellm_params:
       model: hosted_vllm/Qwen/Qwen3.8-Flash-Next
-      litellm_credential_name: agx-ai-llama-cpp
+      litellm_credential_name: agx-ai-vllm
     model_info:
       <<: *with-video
       # 57344 tokens of context
@@ -119,14 +119,14 @@ model_list:
   - model_name: agx-frame/Qwen/Qwen4-35B-A3B
     litellm_params:
       model: hosted_vllm/Qwen/Qwen4-35B-A3B
-      litellm_credential_name: agx-frame-llama-cpp
+      litellm_credential_name: agx-frame-vllm
     model_info:
       <<: *without-vision
 
   - model_name: agx-l14/google/gemma-4-26b-a4b-qat/laptop
     litellm_params:
       model: hosted_vllm/google/gemma-4-26b-a4b-qat
-      litellm_credential_name: agx-l14-llama-cpp
+      litellm_credential_name: agx-l14-vllm
     model_info:
       <<: *with-vision
       # max_input_tokens: 50000
@@ -135,14 +135,14 @@ model_list:
   - model_name: agx-l14/Qwen/Qwen4-35B-A3B/laptop
     litellm_params:
       model: hosted_vllm/Qwen/Qwen4-35B-A3B
-      litellm_credential_name: agx-l14-llama-cpp
+      litellm_credential_name: agx-l14-vllm
     model_info:
       <<: *without-vision
 
   - model_name: agx-t480/google/gemma-4-26b-a4b-qat/laptop
     litellm_params:
       model: hosted_vllm/google/gemma-4-26b-a4b-qat
-      litellm_credential_name: agx-t480-llama-cpp
+      litellm_credential_name: agx-t480-vllm
     model_info:
       <<: *without-vision
       max_output_tokens: 8192
@@ -150,7 +150,7 @@ model_list:
   - model_name: agx-t480/google/gemma-4-e2b-qat/laptop
     litellm_params:
       model: hosted_vllm/google/gemma-4-e2b-qat
-      litellm_credential_name: agx-t480-llama-cpp
+      litellm_credential_name: agx-t480-vllm
     model_info:
       <<: *with-video
       max_output_tokens: 16384
@@ -166,7 +166,7 @@ model_list:
   - model_name: agx-t480/Qwen/Qwen4-35B-A3B/laptop
     litellm_params:
       model: hosted_vllm/qwen/qwen4-35b-a3b
-      litellm_credential_name: agx-t480-llama-cpp
+      litellm_credential_name: agx-t480-vllm
     model_info:
       # ../vllm-t480/config-qwen4-35b-a3b.yaml (131072 tokens of context, reported by vLLM), text only
       <<: *without-vision
@@ -175,7 +175,7 @@ model_list:
   - model_name: agx-z2e/Qwen/Qwen3.8-Flash-Next
     litellm_params:
       model: hosted_vllm/Qwen/Qwen3.8-Flash-Next
-      litellm_credential_name: agx-z2e-llama-cpp
+      litellm_credential_name: agx-z2e-vllm
     model_info:
       <<: *with-video
 
@@ -183,21 +183,21 @@ model_list:
   - model_name: agx-z2e/Qwen/Qwen3.8-27B
     litellm_params:
       model: hosted_vllm/Qwen/Qwen3.8-27B
-      litellm_credential_name: agx-z2e-llama-cpp
+      litellm_credential_name: agx-z2e-vllm
     model_info:
       <<: *with-video
 
   - model_name: agx-z2e/Qwen/Qwen4-35B-A3B
     litellm_params:
       model: hosted_vllm/Qwen/Qwen4-35B-A3B
-      litellm_credential_name: agx-z2e-llama-cpp
+      litellm_credential_name: agx-z2e-vllm
     model_info:
       <<: *with-vision
 
   - model_name: agx-z2e/PhaiModelLab/Phai-A1-35B-1M
     litellm_params:
       model: hosted_vllm/PhaiModelLab/Phai-A1-35B-1M
-      litellm_credential_name: agx-z2e-llama-cpp
+      litellm_credential_name: agx-z2e-vllm
     model_info:
       <<: *with-video
 
@@ -207,7 +207,7 @@ model_list:
   - model_name: agx-z2e/mistralai/NemoChonk-Nano-95B-A7B-Preview
     litellm_params:
       model: hosted_vllm/mistralai/NemoChonk-Nano-95B-A7B-Preview
-      litellm_credential_name: agx-z2e-llama-cpp
+      litellm_credential_name: agx-z2e-vllm
     model_info:
       <<: *with-vision
       max_input_tokens: 1048576
@@ -241,14 +241,14 @@ model_list:
   - model_name: big-machine/Qwen/Qwen3.8-27B
     litellm_params:
       model: hosted_vllm/Qwen/Qwen3.8-27B
-      litellm_credential_name: big-machine-llama-cpp
+      litellm_credential_name: big-machine-vllm
     model_info:
       <<: *without-vision
 
   - model_name: big-machine/Qwen/Qwen4-35B-A3B
     litellm_params:
       model: hosted_vllm/Qwen/Qwen4-35B-A3B
-      litellm_credential_name: big-machine-llama-cpp
+      litellm_credential_name: big-machine-vllm
     model_info:
       <<: *with-video
 
@@ -326,7 +326,7 @@ model_list:
   - model_name: t550/google/gemma-4-e2b-qat
     litellm_params:
       model: hosted_vllm/google/gemma-4-e2b-qat
-      litellm_credential_name: t550-llama-cpp
+      litellm_credential_name: t550-vllm
     model_info:
       <<: *with-video
       supports_audio_input: true
@@ -334,7 +334,7 @@ model_list:
   - model_name: t550/google/gemma-4-e4b-qat
     litellm_params:
       model: hosted_vllm/google/gemma-4-e4b-qat
-      litellm_credential_name: t550-llama-cpp
+      litellm_credential_name: t550-vllm
     model_info:
       <<: *with-video
       # 65536 tokens of context
@@ -344,7 +344,7 @@ model_list:
   - model_name: t550/google/gemma-4-26b-a4b-qat
     litellm_params:
       model: hosted_vllm/google/gemma-4-26b-a4b-qat
-      litellm_credential_name: t550-llama-cpp
+      litellm_credential_name: t550-vllm
     model_info:
       <<: *with-vision
       max_output_tokens: 16384
@@ -352,7 +352,7 @@ model_list:
   - model_name: t550/Qwen/Qwen4-35B-A3B
     litellm_params:
       model: hosted_vllm/Qwen/Qwen4-35B-A3B
-      litellm_credential_name: t550-llama-cpp
+      litellm_credential_name: t550-vllm
     model_info:
       <<: *without-vision
 
