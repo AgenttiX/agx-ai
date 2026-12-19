@@ -252,6 +252,75 @@ model_list:
     model_info:
       <<: *with-video
 
+  # The embedding model and the reranker of ../vllm-rtx-a4000-qwen4 and ../vllm-rtx-a4000-nemochonk, next to the LLM: text
+  # and images, 4096 tokens. As on agx-z2e, each has a credential of its own (API base http://<host>:9933/v1 and
+  # http://<host>:9934/v1, the API key of the other servers of big-machine).
+  - model_name: big-machine/Qwen/Qwen3-VL-Embedding-2B
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen3-VL-Embedding-2B
+      litellm_credential_name: big-machine-vllm-embedding
+    model_info:
+      mode: embedding
+      max_input_tokens: 4096
+      output_vector_size: 2048
+      supports_vision: true
+
+  - model_name: big-machine/Qwen/Qwen3-VL-Reranker-2B
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen3-VL-Reranker-2B
+      litellm_credential_name: big-machine-vllm-reranker
+    model_info:
+      mode: rerank
+      max_input_tokens: 4096
+      supports_vision: true
+
+  # The same two models on whichever of big-machine and agx-z2e is online: LiteLLM balances the load between the deployments
+  # of the same name (simple-shuffle), and retries a failed request on the other one (router_settings).
+  # The timeout (s) is for a computer that is off and does not answer at all, instead of the 6000 s of router_settings.
+  # Both serve the same checkpoints, so their embeddings can be mixed in one index.
+  # Requests with more than one image per input work only on big-machine (limit-mm-per-prompt: 8, on agx-z2e 1).
+  - model_name: Qwen/Qwen3-VL-Embedding-2B
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen3-VL-Embedding-2B
+      litellm_credential_name: big-machine-vllm-embedding
+      timeout: 60
+    model_info:
+      mode: embedding
+      max_input_tokens: 4096
+      output_vector_size: 2048
+      supports_vision: true
+
+  - model_name: Qwen/Qwen3-VL-Embedding-2B
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen3-VL-Embedding-2B
+      litellm_credential_name: agx-z2e-vllm-embedding
+      timeout: 60
+    model_info:
+      mode: embedding
+      max_input_tokens: 4096
+      output_vector_size: 2048
+      supports_vision: true
+
+  - model_name: Qwen/Qwen3-VL-Reranker-2B
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen3-VL-Reranker-2B
+      litellm_credential_name: big-machine-vllm-reranker
+      timeout: 60
+    model_info:
+      mode: rerank
+      max_input_tokens: 4096
+      supports_vision: true
+
+  - model_name: Qwen/Qwen3-VL-Reranker-2B
+    litellm_params:
+      model: hosted_vllm/Qwen/Qwen3-VL-Reranker-2B
+      litellm_credential_name: agx-z2e-vllm-reranker
+      timeout: 60
+    model_info:
+      mode: rerank
+      max_input_tokens: 4096
+      supports_vision: true
+
   # ../vllm-t550: Gemma 4 E4B QAT (the default), E2B QAT or 26B-A4B QAT, selected in its docker-compose.yml, one at a
   # time on the same port as ../llama-cpp-t550, which serves E4B under the same model name.
   - model_name: t550/google/gemma-4-e2b-qat
