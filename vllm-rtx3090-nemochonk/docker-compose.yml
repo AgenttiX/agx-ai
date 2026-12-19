@@ -46,22 +46,26 @@ services:
       NEMOCHONK_HOT: *hot
       # The sparse attention's K/V in pinned RAM (config.yaml)
       NEMOCHONK_KV_RAM: "1"
-      # The CPU threads of the experts: one per core of 16 cores (the serving processes use the others)
-      NEMOCHONK_CPUS: "1-16"
+      # The CPU threads of the experts: 2 per CCX, on all four CCDs (2 % faster than 1-16, on two CCDs). vLLM's own threads
+      # stay off these cores (agx_offload.py).
+      NEMOCHONK_CPUS: "1-2,4-5,8-9,12-13,16-17,20-21,24-25,28-29"
       # The split of a decode step's cold experts between the CPU and the Radeon VII by their measured times (empty:
       # measured, experts/server.cpp), or by fixed costs (fixed); NEMOCHONK_STATS=n logs the split every n requests.
       NEMOCHONK_SPLIT: ${NEMOCHONK_SPLIT-}
       NEMOCHONK_STATS: ${NEMOCHONK_STATS-}
+      # The experts in the VRAM and on the Radeon VII follow the usage (README.md, "Experts that follow the
+      # conversation"); 0: the fixed ranking, with 9.4 GiB less RAM
+      NEMOCHONK_ADAPT: ${NEMOCHONK_ADAPT-1}
       PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
     # The segment of the Radeon VII's worker is in the host's /dev/shm.
     ipc: host
     ulimits:
       memlock: -1
-    # The cold experts in pinned RAM (~37 GiB with 104 per block on the RTX 3090), the K/V (4.75 GiB at 1M tokens), the
-    # vision tower (3.3 GB), the token embedding (1.5 GiB) and the serving processes, ~65 GiB after the start; the
-    # checkpoint's shards are memory-mapped (page cache), and the loading took more than 72 GiB once (stuck in reclaim).
-    mem_limit: 80g
-    memswap_limit: 80g
+    # All routed experts in pinned RAM (46.2 GiB), the K/V (4.75 GiB at 1M tokens), the vision tower (3.3 GB), the token
+    # embedding (1.5 GiB) and the serving processes, ~68 GiB after the start; the checkpoint's shards are memory-mapped
+    # (page cache), so the loading needs more.
+    mem_limit: 92g
+    memswap_limit: 92g
     ports:
       - "9931:8000"
     volumes:

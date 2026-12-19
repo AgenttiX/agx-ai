@@ -11,10 +11,12 @@
   (``NEMOCHONK_CPUS`` per GPU, separated by ``;``). Each GPU adds its own experts' outputs, and an all-reduce sums them.
 """
 
+from __future__ import annotations
+
+import contextlib
 import ctypes
 import json
 import logging
-import mmap
 import os
 from pathlib import Path
 import time
@@ -31,7 +33,6 @@ from vllm.distributed import (
 from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
 from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: ignore[missing-import]
     check,
-    huge_pages,
     library,
     pointer,
     stream,
@@ -99,6 +100,30 @@ def cpu_list(spec: str) -> list[int]:
         first, _, last = part.partition("-")
         out += range(int(first), int(last or first) + 1)
     return out
+
+
+def cpu_siblings(cpus: list[int], root: Path = Path("/sys/devices/system/cpu")) -> set[int]:
+    """These CPUs and those that share a core with them (SMT)."""
+    out = set(cpus)
+    for cpu in cpus:
+        path = root / f"cpu{cpu}" / "topology" / "thread_siblings_list"
+        if path.exists():
+            out.update(cpu_list(path.read_text().strip()))
+    return out
+
+
+def leave_cores(cpus: list[int]) -> None:
+    """Keep this process's threads (and the ones that they start) off the cores of the expert threads.
+
+    Those spin between the blocks. The scheduler often ran vLLM's main thread on the second hardware thread of one of
+    these cores: a step took 9 % longer (README.md).
+    """
+    others = os.sched_getaffinity(0) - cpu_siblings(cpus)
+    if len(others) < 4:  # too few cores for both
+        return
+    for task in Path("/proc/self/task").iterdir():
+        with contextlib.suppress(OSError):  # a thread that has just ended
+            os.sched_setaffinity(int(task.name), others)
 
 
 class Weights:
@@ -221,17 +246,21 @@ class Offload:
         self.table: torch.Tensor
         self.scale_table: torch.Tensor
         self.table, self.scale_table = layout_tables()
-        cold = [(b, e) for b in sorted(tensors) for e in sorted(rankings[b][self.hot:])]
-        self.arena: mmap.mmap = mmap.mmap(-1, max(1, len(cold)) * self.bytes,
-                                          flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
-        if huge_pages():
-            self.arena.madvise(mmap.MADV_HUGEPAGE)
-        base = ctypes.addressof(ctypes.c_char.from_buffer(self.arena))
+        self.adapt: bool = os.environ.get("NEMOCHONK_ADAPT", "1") == "1"
+        # With ADAPT, the hot experts are in the RAM too, as they can become cold ones
+        cold = [(b, e) for b in sorted(tensors) for e in sorted(rankings[b][0 if self.adapt else self.hot:])]
+        arena_bytes = max(1, len(cold)) * self.bytes
+        # Shared memory, for the Radeon VII's worker (experts/layout.h)
+        base = self.lib.nemo_arena(ctypes.c_size_t(arena_bytes))
+        if not base:
+            raise RuntimeError(f"No memory for the experts ({arena_bytes / 2**30:.1f} GiB)")
         self.address: np.ndarray = np.zeros((BLOCKS, EXPERTS), dtype=np.uint64)
         for i, (b, e) in enumerate(cold):
             self.address[b, e] = base + i * self.bytes
         self._read([tensors[b][e] for b, e in cold], [int(self.address[b, e]) for b, e in cold])
-        check(self.lib.nemo_pin(pointer(base), ctypes.c_size_t(len(self.arena))))
+        check(self.lib.nemo_pin(pointer(base), ctypes.c_size_t(arena_bytes)))
+        if len(cold) == BLOCKS * EXPERTS and self.lib.nemo_share_arena():
+            logger.warning("The experts are not shared: those of the Radeon VII will not follow the usage")
 
         # Streaming: copies to the raw buffers on one stream, conversions to the staging pools on another one, both
         # during the GPU's other work on the main stream.
@@ -247,8 +276,8 @@ class Offload:
         self.convert_stream: torch.cuda.Stream = torch.cuda.Stream()
 
         self.slots: torch.Tensor = torch.full((BLOCKS, EXPERTS), CPU if self.ranks == 1 else OTHER, dtype=torch.int32)
-        for b, e in cold:
-            self.slots[b, e] = CPU
+        for b, ranking in rankings.items():
+            self.slots[b, torch.tensor(ranking[self.hot:], dtype=torch.long)] = CPU
         self.pools: dict[int, Hot] = {}
         staged = torch.empty(COPY * self.bytes, dtype=torch.uint8, pin_memory=True)
         for b in sorted(tensors):
@@ -275,6 +304,7 @@ class Offload:
         self.counter: torch.Tensor = torch.zeros(1, dtype=torch.int64, device="cuda")
         spec = os.environ.get("NEMOCHONK_CPUS", "1-16").split(";")
         cpus = cpu_list(spec[self.rank % len(spec)])
+        leave_cores(cpus)
         self.server: ctypes.c_void_p = ctypes.c_void_p(self.lib.nemo_server_start(
             pointer(self.shared), self.address.ctypes.data_as(ctypes.c_void_p), (ctypes.c_int * len(cpus))(*cpus),
             len(cpus)))
@@ -282,9 +312,32 @@ class Offload:
         #: The (token, expert) pairs of the decode steps, counted by the GPU
         self.decode_usage: torch.Tensor = torch.zeros((BLOCKS, EXPERTS), dtype=torch.int32, device="cuda")
         self.usage_path: str = os.environ.get("NEMOCHONK_USAGE", "") if self.rank == 0 else ""
+        self.placement: ctypes.c_void_p | None = self._start_placement(rankings) if self.adapt and self.hot else None
         logger.warning("Experts of GPU %d of %d: %d per block on the GPU, %d (%.1f GiB) in RAM, CPU threads %s, "
-                       "loaded in %.0f s", self.rank, self.ranks, self.hot, len(cold), len(self.arena) / 2**30, cpus,
+                       "loaded in %.0f s", self.rank, self.ranks, self.hot, len(cold), arena_bytes / 2**30, cpus,
                        time.monotonic() - start)
+
+    def _start_placement(self, rankings: dict[int, list[int]]) -> ctypes.c_void_p | None:
+        """Let the experts in the VRAM and on the Radeon VII follow the usage (``experts/placement.cu``)."""
+        prior = np.zeros((BLOCKS, EXPERTS), dtype=np.float32)
+        places = np.zeros((BLOCKS, 4), dtype=np.int64)
+        sizes = (0, 0)
+        for b, ranking in rankings.items():
+            # About the corpus's shares of the pairs: half of them for the first 104 experts
+            prior[b, ranking] = np.exp(-np.arange(len(ranking)) / 150)
+            first, second = self.pools[b].first.layer, self.pools[b].second
+            places[b] = [t.data_ptr() for t in (first.weight, first.weight_scale, second, self.slots[b])]
+            sizes = tuple(t[0].numel() * t.element_size() for t in (first.weight, first.weight_scale))
+        return ctypes.c_void_p(self.lib.nemo_place_start(
+            self.server, self.address.ctypes.data_as(ctypes.c_void_p),
+            self.host_slots.ctypes.data_as(ctypes.c_void_p), prior.ctypes.data_as(ctypes.c_void_p),
+            places.ctypes.data_as(ctypes.c_void_p), pointer(self.decode_usage), pointer(self.table),
+            pointer(self.scale_table), *(ctypes.c_size_t(size) for size in sizes))) or None
+
+    def after_step(self) -> None:
+        """Called after each step, outside CUDA graphs: put the new hot experts that have arrived in their places."""
+        if self.placement is not None:
+            check(self.lib.nemo_place_step(self.placement, stream()))
 
     def _read(self, sources: list[list[np.ndarray]], targets: list[int]) -> None:
         src = np.array([part.ctypes.data for expert in sources for part in expert], dtype=np.uint64)
@@ -338,6 +391,9 @@ class Offload:
         counts = torch.bincount(flat, minlength=EXPERTS + 1)[:EXPERTS].cpu().numpy()
         if self.usage_path:
             self._count(block, counts)
+        if self.placement is not None:
+            pairs = counts.astype(np.int64)
+            self.lib.nemo_place_chunk(self.placement, block, pairs.ctypes.data_as(ctypes.c_void_p))
         offsets = np.concatenate(([0], np.cumsum(counts)))
         flat_weights = weights.flatten()
         used = np.nonzero(counts)[0]

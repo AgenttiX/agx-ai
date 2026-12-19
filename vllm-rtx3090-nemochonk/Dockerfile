@@ -25,7 +25,7 @@ COPY vllm-rtx3090-nemochonk/experts/ /opt/nemochonk/
 # The token ids of the MTP head's drafts, the most frequent first (agx_draft.py)
 COPY vllm-rtx3090-nemochonk/draft_vocab.txt /opt/nemochonk/
 RUN cd /opt/nemochonk && g++ -std=c++20 -O3 -march=znver2 -fPIC -c server.cpp -o /tmp/server.o \
-    && nvcc -std=c++20 -O3 -shared -Xcompiler -fPIC -arch=sm_86 bridge.cu indexer.cu hot.cu /tmp/server.o -o libexperts.so \
+    && nvcc -std=c++20 -O3 -shared -Xcompiler -fPIC -arch=sm_86 bridge.cu indexer.cu hot.cu placement.cu /tmp/server.o -o libexperts.so \
     && rm /tmp/server.o
 # The package directory is looked up, as the working directory of the image may have a source checkout.
 RUN cd / && SITE="$(python3 -c 'import importlib.util as u; print(u.find_spec("vllm").submodule_search_locations[0])')" \

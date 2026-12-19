@@ -242,7 +242,15 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
                  example_moe = layer.mlp
                  self.moe_layers.append(layer.mlp.experts)
          self.num_moe_layers = len(self.moe_layers)
-@@ -1251,6 +1267,10 @@
+@@ -1160,6 +1176,7 @@
+         return self.model(input_ids, positions, intermediate_tensors, inputs_embeds)
+ 
+     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
++        agx_experts.step()  # agx-ai: the experts in the VRAM follow the usage
+         return self.logits_processor(self.lm_head, hidden_states)
+ 
+     def _packed_weights_mapper(self) -> WeightsMapper:
+@@ -1251,6 +1268,10 @@
                  vllm_config.model_config.hf_text_config.rms_norm_eps
              )
          self._sync_moe_metadata_from_language_model()
@@ -457,23 +465,46 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py b/vllm/mode
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
 --- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py
-@@ -11,6 +11,7 @@
+@@ -11,6 +11,8 @@
  
  import torch
  
++from vllm.models.mistral.mistral_large5.nvidia import agx_ampere  # agx-ai
 +from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import INT8  # agx-ai
  from vllm.triton_utils import tl, triton
  
  FP8_ROW_BYTES = 528
-@@ -32,6 +33,7 @@
+@@ -32,6 +34,10 @@
      HEAD_SIZE: tl.constexpr,
      GROUP: tl.constexpr,
      ROW_BYTES: tl.constexpr,
 +    INT8: tl.constexpr,
++    tags_ptr: tl.tensor,
++    mirror_offset: tl.tensor,
++    FRAMES: tl.constexpr,
  ) -> None:
      token = tl.program_id(0).to(tl.int64)
      slot = tl.load(slot_mapping_ptr + token).to(tl.int64)
-@@ -52,17 +54,23 @@
+@@ -43,6 +49,18 @@
+         + (slot % block_size) * ROW_BYTES
+     )
+     scales = (row + 2 * HEAD_SIZE).to(tl.pointer_type(tl.float32))
++    # agx-ai: the same row in the VRAM (agx_ampere.Mirror), if its block is there, or comes with its first row now
++    in_vram = tl.full([], False, tl.int1)
++    vram = row
++    if FRAMES > 0:
++        block = slot // block_size
++        offset = slot % block_size
++        tag_ptr = tags_ptr + block % FRAMES
++        first = tl.load(slot_mapping_ptr + token - offset, mask=offset <= token, other=-1)
++        in_vram = (first.to(tl.int64) == slot - offset) | (tl.load(tag_ptr).to(tl.int64) == block)
++        tl.store(tag_ptr, block.to(tl.int32), mask=offset == 0)
++        vram = cache_ptr + mirror_offset * 16 + ((block % FRAMES) * block_size + offset) * ROW_BYTES
++    vram_scales = (vram + 2 * HEAD_SIZE).to(tl.pointer_type(tl.float32))
+     cols = tl.arange(0, GROUP)
+     for part in tl.static_range(2):
+         if part == 0:
+@@ -52,18 +70,27 @@
          for group in tl.static_range(HEAD_SIZE // GROUP):
              x = tl.load(src + group * GROUP + cols).to(tl.float32)
              amax = tl.maximum(tl.max(tl.abs(x), axis=0), amax_floor.to(tl.float32))
@@ -506,29 +537,184 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_fp8_cache.py b
 +                )
 +            tl.store(row + part * HEAD_SIZE + group * GROUP + cols, quant)
              tl.store(scales + part * (HEAD_SIZE // GROUP) + group, scale)
++            if FRAMES > 0:
++                tl.store(vram + part * HEAD_SIZE + group * GROUP + cols, quant, mask=in_vram)
++                tl.store(vram_scales + part * (HEAD_SIZE // GROUP) + group, scale, mask=in_vram)
  
  
-@@ -109,5 +117,6 @@
+ def write_fp8_rows(
+@@ -96,6 +123,7 @@
+     num_tokens = slot_mapping.shape[0]
+     if num_tokens == 0:
+         return
++    mirror = agx_ampere.mirror(cache)  # agx-ai
+     _write_fp8_rows_kernel[(num_tokens,)](
+         key,
+         value,
+@@ -109,5 +137,9 @@
          HEAD_SIZE=_HEAD_SIZE,
          GROUP=_GROUP,
          ROW_BYTES=FP8_ROW_BYTES,
 +        INT8=INT8,
++        tags_ptr=cache if mirror is None else mirror.tags,
++        mirror_offset=0 if mirror is None else mirror.offset,
++        FRAMES=0 if mirror is None else mirror.tags.shape[0],
          num_warps=1,
      )
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py
 --- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py
-@@ -22,6 +22,9 @@
+@@ -22,6 +22,10 @@
  from vllm.models.mistral.mistral_large5.nvidia.sparse_mqa_fp8_cache import (
      FP8_ROW_BYTES,
  )
++from vllm.models.mistral.mistral_large5.nvidia import agx_ampere  # agx-ai
 +from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # agx-ai
 +    CACHE_DTYPE,
 +)
  from vllm.triton_utils import LOG2E, LOGE2, tl, triton
  from vllm.utils.platform_utils import num_compute_units
  
-@@ -828,7 +831,7 @@
+@@ -120,6 +124,31 @@
+     return acc, e_max, e_sum
+ 
+ 
++ROW_BYTES = tl.constexpr(528)  # agx-ai
++
++
++@triton.jit
++def _row_offsets(
++    indices: tl.tensor,
++    mask: tl.tensor,
++    row_stride: tl.tensor,
++    tags_ptr: tl.tensor,
++    mirror_offset: tl.tensor,
++    MIRROR_BLOCK: tl.constexpr,
++    FRAMES: tl.constexpr,
++) -> tl.tensor:
++    """agx-ai: the offsets of cache rows: in the VRAM if their block is there (agx_ampere.Mirror), else in the RAM."""
++    if FRAMES == 0:
++        return indices.to(tl.int64) * row_stride
++    # In 32 bits and units of 16 bytes: the divisions are fast, and the loads are known to be aligned
++    block = indices // MIRROR_BLOCK
++    frame = block % FRAMES
++    hit = tl.load(tags_ptr + frame, mask=mask, other=-1) == block
++    in_vram = (frame * MIRROR_BLOCK + indices % MIRROR_BLOCK) * (ROW_BYTES // 16)
++    in_ram = indices * (ROW_BYTES // 16)
++    return (tl.where(hit, in_vram, in_ram).to(tl.int64) + tl.where(hit, mirror_offset, 0)) * 16
++
++
+ @triton.jit
+ def _compute_fp8_tile(
+     q_ptr: tl.tensor,
+@@ -140,6 +169,10 @@
+     BLOCK_H: tl.constexpr,
+     BLOCK_N: tl.constexpr,
+     GROUP_SIZE: tl.constexpr,
++    tags_ptr: tl.tensor,
++    mirror_offset: tl.tensor,
++    MIRROR_BLOCK: tl.constexpr,
++    FRAMES: tl.constexpr,
+ ) -> tuple[tl.tensor, tl.tensor, tl.tensor, tl.tensor]:
+     """Direct FP8 `fp8_ds_mla` sparse MQA loop.
+ 
+@@ -166,7 +199,9 @@
+         mask_n = offs_n < loop_end
+         indices = tl.load(idx_base + offs_n, mask=mask_n, other=-1)
+         mask_kv = mask_n & (indices >= 0) & (indices < seq_kv)
+-        row_offs = indices.to(tl.int64) * stride_kv_token
++        row_offs = _row_offsets(
++            indices, mask_kv, stride_kv_token, tags_ptr, mirror_offset, MIRROR_BLOCK, FRAMES
++        )
+ 
+         scale_base = kv_u8_ptr + row_offs + 4 * GROUP_SIZE
+         sk0 = tl.load(
+@@ -421,6 +456,10 @@
+     GROUP_SIZE: tl.constexpr,
+     HAS_TOPK_LENGTH: tl.constexpr,
+     LOGE2_VAL: tl.constexpr,
++    tags_ptr: tl.tensor,
++    mirror_offset: tl.tensor,
++    MIRROR_BLOCK: tl.constexpr,
++    FRAMES: tl.constexpr,
+ ) -> None:
+     cur_q = tl.program_id(0).to(tl.int64)
+     cur_head_group = tl.program_id(1)
+@@ -450,6 +489,10 @@
+         BLOCK_H=BLOCK_H,
+         BLOCK_N=BLOCK_N,
+         GROUP_SIZE=GROUP_SIZE,
++        tags_ptr=tags_ptr,
++        mirror_offset=mirror_offset,
++        MIRROR_BLOCK=MIRROR_BLOCK,
++        FRAMES=FRAMES,
+     )
+ 
+     has_valid = e_sum > 0.0
+@@ -515,6 +558,10 @@
+     GROUP_SIZE: tl.constexpr,
+     HAS_TOPK_LENGTH: tl.constexpr,
+     LOGE2_VAL: tl.constexpr,
++    tags_ptr: tl.tensor,
++    mirror_offset: tl.tensor,
++    MIRROR_BLOCK: tl.constexpr,
++    FRAMES: tl.constexpr,
+ ) -> None:
+     cur_q = tl.program_id(0).to(tl.int64)
+     cur_head_group = tl.program_id(1)
+@@ -550,6 +597,10 @@
+         BLOCK_H=BLOCK_H,
+         BLOCK_N=BLOCK_N,
+         GROUP_SIZE=GROUP_SIZE,
++        tags_ptr=tags_ptr,
++        mirror_offset=mirror_offset,
++        MIRROR_BLOCK=MIRROR_BLOCK,
++        FRAMES=FRAMES,
+     )
+ 
+     has_valid = e_sum > 0.0
+@@ -685,13 +736,19 @@
+     out_ptr: tl.tensor,
+     out_row_stride: tl.tensor,
+     GROUP_SIZE: tl.constexpr,
++    tags_ptr: tl.tensor,
++    mirror_offset: tl.tensor,
++    MIRROR_BLOCK: tl.constexpr,
++    FRAMES: tl.constexpr,
+ ) -> None:
+     row = tl.program_id(0).to(tl.int64)
+     if row >= num_rows:
+         return
+     idx = tl.load(rows_ptr + row)
+     valid = (idx >= 0) & (idx < s_kv)
+-    src_off = idx.to(tl.int64) * kv_row_stride
++    src_off = _row_offsets(
++        idx, valid, kv_row_stride, tags_ptr, mirror_offset, MIRROR_BLOCK, FRAMES
++    )
+     dst_base = out_ptr + row * out_row_stride
+     cols = tl.arange(0, GROUP_SIZE)
+     scale_base = kv_u8_ptr + src_off + 4 * GROUP_SIZE
+@@ -712,6 +769,19 @@
+         )
+ 
+ 
++def mirror_args(kv: torch.Tensor) -> dict[str, object]:
++    """agx-ai: the kernels' arguments for the copy of the latest rows in the VRAM."""
++    mirror = agx_ampere.mirror(kv)
++    if mirror is None:
++        return {"tags_ptr": kv, "mirror_offset": 0, "MIRROR_BLOCK": 1, "FRAMES": 0}
++    return {
++        "tags_ptr": mirror.tags,
++        "mirror_offset": mirror.offset,
++        "MIRROR_BLOCK": mirror.rows.shape[1],
++        "FRAMES": mirror.tags.shape[0],
++    }
++
++
+ @functools.lru_cache(maxsize=256)
+ def _choose_num_kv_splits(
+     num_tokens: int, num_head_groups: int, index_topk: int, sm_count: int
+@@ -828,7 +898,7 @@
          if is_fp8:
              _sparse_mqa_fp8_final_kernel[grid](
                  q,
@@ -537,7 +723,15 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py b/vl
                  kv,
                  indices,
                  topk_len_arg,
-@@ -895,7 +898,7 @@
+@@ -852,6 +922,7 @@
+                 GROUP_SIZE=_GROUP_SIZE,
+                 HAS_TOPK_LENGTH=has_topk_length,
+                 LOGE2_VAL=LOGE2,
++                **mirror_args(kv),
+                 num_warps=num_warps,
+                 num_stages=2,
+             )
+@@ -895,7 +966,7 @@
      if is_fp8:
          _sparse_mqa_fp8_split_kernel[split_grid](
              q,
@@ -546,7 +740,15 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py b/vl
              kv,
              indices,
              topk_len_arg,
-@@ -1068,7 +1071,7 @@
+@@ -922,6 +993,7 @@
+             GROUP_SIZE=_GROUP_SIZE,
+             HAS_TOPK_LENGTH=has_topk_length,
+             LOGE2_VAL=LOGE2,
++            **mirror_args(kv),
+             num_warps=num_warps,
+             num_stages=2,
+         )
+@@ -1068,7 +1140,7 @@
      if num_rows == 0:
          return out
      _gather_mqa_fp8_rows_kernel[(num_rows,)](
@@ -555,6 +757,14 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa_triton.py b/vl
          kv,
          kv.stride(0),
          kv.shape[0],
+@@ -1076,6 +1148,7 @@
+         num_rows,
+         out,
+         out.stride(0),
++        **mirror_args(kv),
+         GROUP_SIZE=_GROUP_SIZE,
+         num_warps=2,
+     )
 diff --git a/vllm/utils/deep_gemm.py b/vllm/utils/deep_gemm.py
 --- a/vllm/utils/deep_gemm.py
 +++ b/vllm/utils/deep_gemm.py

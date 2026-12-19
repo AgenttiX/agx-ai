@@ -88,11 +88,12 @@ __global__ void clear_kernel(int* bins, int n) {
 }
 
 // The bin with the k-th largest score. Clears the bins for the next pass. The bins are summed in THREADS parts first, so
-// that one thread walks down the parts and then the bins of one part (not all 2048 bins one by one).
+// that one thread walks down the groups of 16 parts, the parts and then the bins of one part (not all 2048 bins).
 __global__ void find_kernel(int* __restrict__ bins, const int* __restrict__ lens, int topk, Row* __restrict__ rows,
                             int pass) {
   __shared__ int suffix[BINS];
   __shared__ int parts[THREADS];
+  __shared__ int groups[THREADS / 16];
   const int r = blockIdx.x, t = threadIdx.x;
   if (lens[r] <= topk) return;
   int* b = bins + static_cast<size_t>(r) * BINS;
@@ -103,8 +104,16 @@ __global__ void find_kernel(int* __restrict__ bins, const int* __restrict__ lens
   for (int k = 0; k < per; ++k) sum += suffix[t * per + k];
   parts[t] = sum;
   __syncthreads();
+  if (t < THREADS / 16) {
+    int group = 0;
+    for (int k = 0; k < 16; ++k) group += parts[t * 16 + k];
+    groups[t] = group;
+  }
+  __syncthreads();
   if (t == 0) {
-    int above = pass ? rows[r].above : 0, p = THREADS - 1;
+    int above = pass ? rows[r].above : 0, g = THREADS / 16 - 1;
+    for (; g > 0 && above + groups[g] < topk; --g) above += groups[g];
+    int p = 16 * g + 15;
     for (; p > 0 && above + parts[p] < topk; --p) above += parts[p];
     int i = (p + 1) * per - 1;
     for (; i > 0 && above + suffix[i] < topk; --i) above += suffix[i];
@@ -243,7 +252,7 @@ __global__ void prefix_kernel(int* counts, int chunks, const int* __restrict__ l
 __global__ void emit_kernel(const float* __restrict__ scores, size_t width, const int* __restrict__ lens, int topk,
                             const Row* __restrict__ rows, const int* __restrict__ counts, int* __restrict__ out,
                             size_t out_stride) {
-  __shared__ int sums[2][THREADS + 1];
+  __shared__ unsigned sums[THREADS];  // the scores above the threshold, and those equal to it in the high half
   const int row = blockIdx.y, t = threadIdx.x, start = blockIdx.x * CHUNK, len = lens[row];
   int* o = out + row * out_stride;
   if (len <= topk) {
@@ -261,16 +270,18 @@ __global__ void emit_kernel(const float* __restrict__ scores, size_t width, cons
     above |= static_cast<unsigned>(k > threshold) << (i - from);
     equal |= static_cast<unsigned>(k == threshold) << (i - from);
   }
-  sums[0][t] = __popc(above);
-  sums[1][t] = __popc(equal);
+  const unsigned own = __popc(above) | __popc(equal) << 16;  // at most CHUNK each in a chunk
+  sums[t] = own;
   __syncthreads();
-  if (t < 2) {
-    int sum = 0;
-    for (int i = 0; i < THREADS; ++i) { const int v = sums[t][i]; sums[t][i] = sum; sum += v; }
+  for (int step = 1; step < THREADS; step *= 2) {  // inclusive sums (Hillis-Steele)
+    const unsigned v = t >= step ? sums[t - step] : 0;
+    __syncthreads();
+    sums[t] += v;
+    __syncthreads();
   }
-  __syncthreads();
+  const unsigned before = sums[t] - own;
   const int* c = counts + 2 * (static_cast<size_t>(row) * gridDim.x + blockIdx.x);
-  int a = c[0] + sums[0][t], e = rows[row].above + c[1] + sums[1][t];
+  int a = c[0] + (before & 0xffff), e = rows[row].above + c[1] + (before >> 16);
   for (int i = from; i < to; ++i) {
     if (above >> (i - from) & 1) o[a++] = i;
     if (equal >> (i - from) & 1) { if (e < topk) o[e] = i; ++e; }

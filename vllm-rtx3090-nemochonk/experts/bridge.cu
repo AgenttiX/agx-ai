@@ -92,6 +92,48 @@ __global__ void convert_scales_kernel(const unsigned char* __restrict__ raw, uns
                                                 : src[static_cast<size_t>(n) * (LATENT / 32) + k];
 }
 
+// Replace hot experts (agx_offload.py): expert i of raw (the RAM's layout) goes to the places to[i]: w1 and s1 in Humming's
+// layout, w2 and s2 as they are (hot.cu). The slot table of its block is changed with it, so that the kernels after this
+// one on the stream see both.
+constexpr int PROMOTE = 12;
+struct Place {
+  unsigned* w1;
+  unsigned char *s1, *second;
+  int *slots;  // of the block: [EXPERTS]
+  int slot, in, out;
+};
+struct Places { Place at[PROMOTE]; };
+
+__global__ void promote_kernel(const unsigned char* __restrict__ raw, const unsigned short* __restrict__ table,
+                               const unsigned short* __restrict__ scale_table, Places places, int experts) {
+  constexpr size_t WORDS = W_BYTES / 4;
+  const Place& to = places.at[blockIdx.y];
+  const unsigned char* src = raw + blockIdx.y * EXPERT_BYTES;
+  const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < WORDS) {
+    const size_t nibble = i * 8;
+    const int k0 = nibble / (static_cast<size_t>(I) * K_BLOCK) * K_BLOCK;
+    const int n0 = nibble % (static_cast<size_t>(I) * K_BLOCK) / NIBBLES * N_BLOCK;
+    unsigned out = 0;
+    for (int q = 0; q < 8; ++q) {
+      const int t = table[nibble % NIBBLES + q], n = n0 + t / K_BLOCK, k = k0 + t % K_BLOCK;
+      const unsigned b = src[static_cast<size_t>(n) * (LATENT / 2) + k / 2];
+      out |= ((k & 1) ? b >> 4 : b & 15) << (4 * q);
+    }
+    to.w1[i] = out;
+  }
+  if (i < S_BYTES) {
+    const int k = i / I, n = i % I / N_BLOCK * N_BLOCK + scale_table[i % N_BLOCK];
+    to.s1[i] = src[W_BYTES + static_cast<size_t>(n) * (LATENT / 32) + k];
+  }
+  if (i < (W_BYTES + S_BYTES) / 16)
+    reinterpret_cast<uint4*>(to.second)[i] = reinterpret_cast<const uint4*>(src + W_BYTES + S_BYTES)[i];
+  if (i == 0) {
+    to.slots[to.out] = -1;
+    to.slots[to.in] = to.slot;
+  }
+}
+
 // out[i] = table[ids[i]] for rows of 3072 BF16 values in pinned RAM (read over PCIe, 6 KiB per row)
 __global__ void gather_kernel(const uint4* __restrict__ table, const long long* __restrict__ ids, uint4* __restrict__ out,
                               int row_vectors, long long rows) {
@@ -137,6 +179,21 @@ int nemo_convert(const void* raw, void* w1, void* s1, void* w2, void* s2, const 
   convert_scales_kernel<<<(matrices * S_BYTES * experts + 255) / 256, 256, 0, s>>>(
       static_cast<const unsigned char*>(raw), static_cast<unsigned char*>(s1), static_cast<unsigned char*>(s2),
       static_cast<const unsigned short*>(scale_table), experts);
+  return cudaGetLastError();
+}
+
+// Up to 12 experts; places: 7 values of 64 bits each (w1, s1, w2 and slot table addresses, slot, new and old expert)
+int nemo_promote(const void* raw, const void* table, const void* scale_table, const long long* places, int experts,
+                 void* stream) {
+  if (experts > PROMOTE) return -1;
+  Places p{};
+  for (int i = 0; i < experts; ++i, places += 7)
+    p.at[i] = Place{reinterpret_cast<unsigned*>(places[0]), reinterpret_cast<unsigned char*>(places[1]),
+                    reinterpret_cast<unsigned char*>(places[2]), reinterpret_cast<int*>(places[3]),
+                    static_cast<int>(places[4]), static_cast<int>(places[5]), static_cast<int>(places[6])};
+  promote_kernel<<<dim3(W_BYTES / 4 / 256, experts), 256, 0, static_cast<cudaStream_t>(stream)>>>(
+      static_cast<const unsigned char*>(raw), static_cast<const unsigned short*>(table),
+      static_cast<const unsigned short*>(scale_table), p, experts);
   return cudaGetLastError();
 }
 

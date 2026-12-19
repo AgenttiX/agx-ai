@@ -35,6 +35,10 @@ services:
       NEMOCHONK_HOT: ${NEMOCHONK_HOT:-52}
       # The sparse attention's K/V in pinned RAM (config.yaml)
       NEMOCHONK_KV_RAM: "1"
+      # Off until they are tested with tensor parallelism here (TODO.md): the experts in the VRAM that follow the usage
+      # (+10 GiB of RAM), and the latest K/V rows in the VRAM too (~306 MB per GPU)
+      NEMOCHONK_ADAPT: "0"
+      NEMOCHONK_KV_VRAM: "0"
       # The CPU threads of each GPU's experts (GPU 0; GPU 1), one per core: one CCX of two CCDs per GPU, so that the two
       # servers read RAM through all four CCDs' links (~42 GB/s each); 1-8;9-16 (mostly CCDs 0-1) was 3.6 % slower in
       # the edit test. The first CCX of each CCD stays free for the serving processes and other users (README.md).

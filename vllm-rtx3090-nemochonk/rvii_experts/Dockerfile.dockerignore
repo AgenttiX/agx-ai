@@ -1,6 +1,7 @@
 # The build context is the root of the repository (see Dockerfile), of which only these files are needed.
 *
 !vllm-rtx3090-nemochonk/experts/rvii.h
+!vllm-rtx3090-nemochonk/experts/layout.h
 !vllm-rtx3090-nemochonk/experts/rankings.json
 !vllm-rtx3090-nemochonk/rvii_experts/worker.hip
 !vllm-rtx3090-nemochonk/rvii_experts/entrypoint.sh

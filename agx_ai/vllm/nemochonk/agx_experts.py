@@ -179,6 +179,12 @@ def offload() -> Any:
         {b: rankings.get(b, list(range(NUM_EXPERTS))) for b in LAYERS})
 
 
+def step() -> None:
+    """Called by the patched model after each step (compute_logits, outside the CUDA graphs)."""
+    if offload.cache_info().currsize and not torch.cuda.is_current_stream_capturing():
+        offload().after_step()
+
+
 class OffloadedExperts(nn.Module):
     """The routed experts of one MoE block, with their weights outside the VRAM."""
 
