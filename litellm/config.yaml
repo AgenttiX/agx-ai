@@ -178,6 +178,8 @@ model_list:
       litellm_credential_name: agx-z2e-vllm
     model_info:
       <<: *with-video
+      # The model's maximum (MAX_MODEL_LEN of ../vllm-rtx3090-flash-next/docker-compose.yml)
+      max_input_tokens: 262144
 
   # ../vllm-rtx3090-hyperqwen: images and videos with the vision tower on the CPU.
   - model_name: agx-z2e/Qwen/Qwen3.8-27B
@@ -193,6 +195,9 @@ model_list:
       litellm_credential_name: agx-z2e-vllm
     model_info:
       <<: *with-vision
+      # The model's maximum, in ../vllm-rtx3090-hyperqwen-qwen4 (the default). Its docker-compose.512k.yml,
+      # ../vllm-rtx3090-qwen4 and ../llama-cpp-rtx3090 serve less on the same port: remove this line when they run.
+      max_input_tokens: 1048576
 
   - model_name: agx-z2e/PhaiModelLab/Phai-A1-35B-1M
     litellm_params:
@@ -363,6 +368,8 @@ model_list:
       litellm_credential_name: t550-vllm
     model_info:
       <<: *with-video
+      # The model's maximum (../vllm-t550/config-gemma-4-e2b-qat.yaml)
+      max_input_tokens: 131072
       supports_audio_input: true
 
   - model_name: t550/google/gemma-4-e4b-qat
