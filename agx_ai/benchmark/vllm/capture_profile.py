@@ -8,7 +8,7 @@ mount for ``/prof`` on a disk with space; each GPU's worker writes its own ``*.p
 ``profile_kernels`` summarizes. The request's text is fixed and thinking is off, so that runs are comparable.
 
 Example:
-    uv run -m agx_ai.benchmark.vllm.capture_profile --url http://localhost:9932 --env-file llama-cpp/llama-cpp.env
+    uv run -m agx_ai.benchmark.vllm.capture_profile --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env
 """
 
 from __future__ import annotations

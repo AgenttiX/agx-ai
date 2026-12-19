@@ -129,7 +129,7 @@ class Maker:
         numbers = [self.number() for _ in range(count)]
         question = "List the number in each image, in order, separated by spaces, nothing else."
         return Request(f"images={count}", [*map(self.image, numbers), text_part(question)], numbers,
-                       max_tokens=8 * count + 16, ordered=True)
+                       max_tokens=24 * count + 64, ordered=True)
 
     def video_request(self, name: str) -> Request:
         """The ``video`` and ``video1080`` tests."""
