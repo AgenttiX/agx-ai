@@ -1,5 +1,15 @@
 # TODO
 
+- **Find out why an answer generated for nearly two hours without any visible text** (2026-12-20, image of `0f26bf7`, an agent
+  in Open WebUI): ~478,000 tokens at ~70 t/s after a prompt of ~42,000 tokens (~3,400 of them new). It was the
+  answer after the result of a tool call (~1500 tokens of plain numbers), and the client showed neither text nor reasoning.
+  The drafts were accepted as usual for the first seconds, then almost none of ~1 million. The
+  client had to stop it; the next answers were normal without a restart, so the weights were intact. The tokens are not
+  known. A possible cause is `<unk>` (token 0), which the server removes from the text, e.g. from NaN logits after a wrong
+  value in the K/V or the recurrent state of this answer. To do: log or stop an answer with NaN logits or a long run of
+  `<unk>`, and limit the length of an answer (the context of 1M tokens allows hours; `max-num-seqs: 1` blocks all others).
+- The expert server's polling thread takes 20 % of a core while idle (2026-12-20): `poll()` in `experts/server.cpp` spins 1024 times
+  between sleeps of 50 µs. Sleep after each look once nothing came for 50 ms, as the Radeon VII's worker does (4 %).
 - Measure the merge with the RTX A4000's changes of 2026-12-19 here (changelog.md): the CPU kernel's new w2 (on by
   default). `NEMOCHONK_DIRECT` (the GPU computes cold experts from RAM) was slower on the RTX A4000 since the cold experts
   start before the mixer, so it is probably not worth testing here.
