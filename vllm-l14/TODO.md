@@ -4,6 +4,11 @@ Open work for this configuration, as of 2026-12-20. The measurements behind it a
 
 ## Qwen4-35B-A3B
 
+- **1048576 tokens** need a KV cache of more than 4 GiB, which corrupts the model's activations
+  ([README](README.md#1048576-tokens-a-kv-cache-above-4-gib-corrupts-the-model-2026-12-20)). Next: checksum the
+  embedding and the hyper-connection mixer of layer 0 per step, 4.2 against 4.4 GB, and find the first kernel whose
+  output differs; or allocate the cache as several tensors below 4 GiB each (vLLM's KV cache allocation).
+  A ~524288-token config fits below the limit (not made yet).
 - Experts on the SSD ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml),
   [README](README.md#experts-on-the-ssd-2026-12-11)):
   - Reading ahead while decoding into staging slots, which only a hit commits: a step waits 21-41 ms for the SSD

@@ -6,7 +6,9 @@
 - qsa.cl -DNVFP4 (xpu_qsa.sparse_paged_attention) over a cache written by upstream's store must match a PyTorch
   reference over the dequantized rows and upstream's Triton qsa_sparse_paged_attention.
 
-Run in the vllm-intel image with the GPU, next to test_qsa.py: python test_qsa_nvfp4.py [--time] [ROWS ...]
+- Both also with a cache whose blocks lie above 2^32 bytes in one tensor, as in the server with 1048576 tokens.
+
+Run in the vllm-intel image with the GPU, next to test_qsa.py: python test_qsa_nvfp4.py [--time] [--no-high] [ROWS ...]
 The shapes are Qwen4-35B-A3B's: 16 query heads, 2 KV heads, head dimension 256, a selection of 2048 tokens.
 """
 
@@ -24,13 +26,25 @@ test_qsa = importlib.import_module("test_qsa")
 
 HEADS, KV_HEADS, HD, TOPK, PAGE = 16, 2, 256, 2048, 16
 ROW = xpu_qsa.nvfp4_row_bytes(HD)
+# Blocks 232 MiB apart: from block 9 past 2^31 bytes and from block 18 past 2^32, as with 1048576 tokens (the store
+# check: 20 blocks, 4.3 GiB; the attention check: 24 blocks, 5.2 GiB).
+HIGH_BLOCK_BYTES = 232 << 20
+HIGH = " (blocks above 4 GiB)"
 E2M1 = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6, -0.0, -0.5, -1, -1.5, -2, -3, -4, -6])
 
 
-def new_cache(blocks):
-    """K and V caches [blocks, PAGE, KV_HEADS, ROW] as the model's views of one uint8 tensor (nvfp4)."""
-    kv = torch.zeros(blocks, KV_HEADS, PAGE, 2 * ROW, dtype=torch.uint8, device="xpu")
-    return kv.transpose(1, 2).split(ROW, dim=-1)
+def new_cache(blocks, block_bytes=0):
+    """K and V caches [blocks, PAGE, KV_HEADS, ROW] as the model's views of one uint8 tensor (nvfp4).
+
+    block_bytes: the blocks that far apart in one larger tensor, as in the server, whose single KV cache tensor also
+    holds the other layers' blocks (with 1048576 tokens, 8 GB: offsets above 2^32).
+    """
+    if not block_bytes:
+        kv = torch.zeros(blocks, KV_HEADS, PAGE, 2 * ROW, dtype=torch.uint8, device="xpu")
+        return kv.transpose(1, 2).split(ROW, dim=-1)
+    buf = torch.zeros((blocks - 1) * block_bytes + PAGE * KV_HEADS * 2 * ROW, dtype=torch.uint8, device="xpu")
+    shape, strides = (blocks, PAGE, KV_HEADS, ROW), (block_bytes, 2 * ROW, PAGE * 2 * ROW, 1)
+    return buf.as_strided(shape, strides), buf.as_strided(shape, strides, ROW)
 
 
 def dequantize(cache):
@@ -65,7 +79,7 @@ def special_rows(n):
     return x.view(n, KV_HEADS, HD).to(torch.bfloat16).to("xpu")
 
 
-def check_store():
+def check_store(block_bytes=0):
     """Bit-identity of the store with upstream's, with skipped slots (-1) and strided rows (a slice of q/k/v)."""
     blocks = 20
     for n in [1, 3, 37, 200]:
@@ -76,16 +90,19 @@ def check_store():
             key, value = qkv[:, 1], qkv[:, 2]
             slots = torch.randperm(blocks * PAGE)[:n].long()
             slots[torch.rand(n) < 0.1] = -1
+            if block_bytes:
+                slots[0] = blocks * PAGE - 1  # the last block, above 2^32 bytes
             slots = slots.to("xpu")
             ref_k, ref_v = new_cache(blocks)
             upstream_store(ref_k, slots, key)
             upstream_store(ref_v, slots, value)
-            k, v = new_cache(blocks)
+            k, v = new_cache(blocks, block_bytes)
             assert xpu_qsa.store_nvfp4(k, v, slots, key, value)
             ocl.wait()
-            bad = (k != ref_k).sum().item() + (v != ref_v).sum().item()
+            bad = (k.cpu() != ref_k.cpu()).sum().item() + (v.cpu() != ref_v.cpu()).sum().item()
             assert bad == 0, f"store: {bad} bytes differ (rows {n})"
-    print("store: bit-identical")
+            del k, v
+    print(f"store: bit-identical{HIGH if block_bytes else ''}")
 
 
 def kv_rows(n, wide):
@@ -96,12 +113,14 @@ def kv_rows(n, wide):
     return x.view(n, KV_HEADS, HD).to(torch.bfloat16).to("xpu")
 
 
-def case(rows, ctx, ratio, wide=False):
+def case(rows, ctx, ratio, wide=False, block_bytes=0):
     """Random queries, an NVFP4 cache of ctx tokens written by upstream's store, QSA block IDs and positions."""
     pages = (ctx + PAGE - 1) // PAGE
     nb = pages + 5
-    k_cache, v_cache = new_cache(nb)
+    k_cache, v_cache = new_cache(nb, block_bytes)
     block_table = torch.randperm(nb, device="xpu")[:pages].to(torch.int32)[None]
+    if block_bytes:  # the last block (above 2^32 bytes) among the selected ones
+        block_table[0, 0] = nb - 1 if (block_table != nb - 1).all() else block_table[0, 0]
     tok = torch.arange(ctx, device="xpu")
     slots = (block_table[0, tok // PAGE].long() * PAGE + tok % PAGE)
     upstream_store(k_cache, slots, kv_rows(ctx, wide))
@@ -122,9 +141,10 @@ def case(rows, ctx, ratio, wide=False):
     return q, k_cache, v_cache, blocks, indices, block_table, token_to_req, positions, gate
 
 
-def check_attention(rows, ctx, ratio=4, wide=False):
+def check_attention(rows, ctx, ratio=4, wide=False, block_bytes=0):
     """qsa.cl -DNVFP4 against the dequantized reference and upstream's Triton kernel."""
-    q, k_cache, v_cache, blocks, indices, block_table, token_to_req, positions, gate = case(rows, ctx, ratio, wide)
+    q, k_cache, v_cache, blocks, indices, block_table, token_to_req, positions, gate = case(rows, ctx, ratio, wide,
+                                                                                            block_bytes)
     out = torch.empty_like(q)
     assert xpu_qsa.sparse_paged_attention(q, k_cache, v_cache, blocks, block_table, token_to_req, out,
                                           positions=positions, compress_ratio=ratio, output_gate=gate)
@@ -138,7 +158,7 @@ def check_attention(rows, ctx, ratio=4, wide=False):
     err = ((out - ref).norm() / ref.norm()).item()
     err_up = ((up - ref).norm() / ref.norm()).item()
     diff = ((out - up).norm() / up.norm()).item()
-    name = f"rows {rows} ctx {ctx}{' (wide scales)' if wide else ''}"
+    name = f"rows {rows} ctx {ctx}{' (wide scales)' if wide else ''}{HIGH if block_bytes else ''}"
     print(f"{name}: rel err {err:.4f} (upstream's Triton {err_up:.4f}), vs Triton {diff:.4f}")
     assert err < 0.01, err
     assert diff < 0.01, diff
@@ -199,12 +219,15 @@ def main():
     """Check the store and the attention, then time Qwen4-35B-A3B's prefill and decode shapes."""
     torch.manual_seed(0)
     check_store()
-    args = [a for a in sys.argv[1:] if a != "--time"]
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
     if "--time" not in sys.argv:  # --time: only the timing
         for rows, ctx in [(5, 300), (3, 3001), (1, 3), (2, 2051), (3, 4098), (1, 9000), (64, 2600)]:
             check_attention(rows, ctx)
         for rows, ctx in [(3, 3001), (1, 9000)]:
             check_attention(rows, ctx, wide=True)
+        if "--no-high" not in sys.argv:  # needs ~5 GB of free RAM
+            check_store(HIGH_BLOCK_BYTES)
+            check_attention(3, 300, block_bytes=HIGH_BLOCK_BYTES)
     for rows in [int(a) for a in args] or [2048, 3, 1]:
         timing(rows)
     print("OK")

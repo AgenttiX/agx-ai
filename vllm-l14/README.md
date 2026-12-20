@@ -971,6 +971,46 @@ prompt (`--repeat 1`) in 19.6 min, 221 t/s (FP8 with 8 GiB: 204 t/s); retrieval 
 two-step lookups (20/22, as FP8), in 20.5 min with the prompt. At least 3.1 GB of RAM stayed available in these runs,
 and the server logged no errors.
 
+## 1048576 tokens: a KV cache above 4 GiB corrupts the model (2026-12-20)
+
+Qwen4-35B-A3B takes 1048576 tokens. With the NVFP4 cache, 8.0 GB hold 1104589 tokens (1.05 times; 8.4 GB 1159483),
+which fit next to an 8 GiB expert cache with ~3.4 GB of RAM left idle. The server started and ran without errors,
+but its output was wrong: the 6.4k-token code test generated with **0 % draft acceptance** (10.5 t/s instead of
+~20), and the 1080p video was answered with "Register Register ...". Edits (one prompt chunk, output copied from the
+prompt) and chat looked nearly normal (99.6 % and 52 % acceptance), so only a test with a long prompt shows it.
+
+The same server with other settings, the 6.4k code test once each:
+
+| KV cache | Context | Vision | Acceptance at 6.4k |
+|---|---|---|---|
+| 2.4 GB (the 262k config) | 262144 | no | 61-64 % |
+| 4.2 GB (535685 tokens) | 262144 | no | 59-67 % (3 runs) |
+| **4.4 GB** (561589 tokens) | 262144 | no | **0 %** (4 runs) |
+| 8.0 GB | 262144 | no / yes | **0 %** / **0 %** |
+| 8.0 GB | 1048576 | yes | **0 %** |
+
+So the cache tensor (one allocation for all layers, blocks of 8.1 MB) breaks the model once it is larger than 2^32
+bytes, whatever the context and the vision tower; the requests used only its first ~40 blocks (< 0.3 GB). Logged in
+the server (4.2 against 4.4 GB, the same prompt): the startup's dummy step and the 23-token warm-up were
+bit-identical, but in the first 2304-token chunk of the code prompt **the input of layer 0's first linear layer**
+already differed (checksums 2.04e6 against 1.63e6), the second chunk had NaN in 31 rows, and a 1152-token chunk
+was identical again. The input of layer 0 comes from the embedding (staged on the host) and the hyper-connections,
+before any kernel reads the KV cache in that step.
+
+Not the cause, each checked against the same code in a small allocation or below 4.2 GB:
+- the QSA kernels with the cache's blocks above 2^32 bytes (`test_qsa_nvfp4.py`, now part of the test), gdn.cl's
+  states, Triton's `causal_conv1d_fn` with the conv states, the indexer (`test_qsa_index.py`), the compressor and the
+  other QSA ops (`test_qsa_ops.py`) in a 4.4 GB allocation;
+- the dense, W4A8, MoE and hyper-connection kernels with their tensors above a 4.4 GB allocation;
+- overlapping addresses (a 4.4 GB tensor and 2 GB of others, filled and checked; in the server, the cache at
+  `0x...57b7000000-0x...58bd008000`, layer 0's input 0.9 GB below it);
+- the OpenCL C kernels built with `-cl-intel-greater-than-4GB-buffer-required`, and
+  `PYTORCH_XPU_ALLOC_CONF=expandable_segments:True` (both still 0 % at 4.4 GB);
+- vLLM's Mamba state copies (int64 addresses and strides).
+
+The cause is not found. Under 2^32 bytes the cache holds ~548k tokens, so the largest context that works is
+~524288 tokens; 1048576 tokens need at least ~6.6 GB of cache (MTP's layer included).
+
 ## Quality
 
 [`quality_http.py`](../agx_ai/benchmark/README.md) retrieval at 8k and 32k tokens (44 questions each, the top 20
