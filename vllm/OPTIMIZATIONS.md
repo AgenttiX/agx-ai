@@ -178,6 +178,13 @@ What has given the largest gains, roughly in order:
   With 2.4 GB per GPU and no embedding server: 524288 tokens with 8 slots (594336 KV tokens), a 522788-token prompt at
   3697 t/s. Past that, HyperQwen's host tier (`HOST_KV=11`, vLLM's HiSparse connector, fp8) works with TP 2: the
   model's 1048576 tokens, one request at a time, a 1040000-token prompt at 2940 t/s, 13.6 GB peak per GPU.
+- **262144 tokens of Qwen4 on a 32 GB laptop iGPU** (vllm-intel, Meteor Lake, 2026-12-20,
+  [README](../vllm-l14/README.md#262144-tokens-2026-12-20)): an FP8 KV cache of the QSA layers (`qsa.cl`) and the
+  Gated DeltaNet state in FP16 hold 280333 tokens in 3.62 GB (BF16 with the FP32 state: 155585). The FP16 state halves
+  the hybrid blocks (2176 -> 1152 tokens), so `max-num-batched-tokens` has to follow (2304, two blocks; 2176 gave
+  chunks of one block, 2-4 % slower prompts). Retrieval at 8-100k 122 vs. 120/132, mean KLD 0.034 vs. a noise floor of
+  0.028. With the shared RAM, the KV cache comes out of the expert cache: experts on the SSD with 13 GiB of 15.8 in
+  RAM gave 89-94 % of the all-in-RAM speed (8 GiB: ~75-80 %).
 - **Triton split-KV fix** (`v0.34.patch` until v0.31.0, upstream since v0.33.0): the 3D split-KV kernel for speculative-decoding verification batches
   (≤8 query tokens). Qwen MTP at 32k 23.7 -> 64 t/s; Gemma at 100k 16.7 -> 84 t/s; identical answers.
 - **Triton prefill tuning for sm_86** (head size 256): pp at 96k 395 -> 582 t/s. The same tuning on gfx906 was

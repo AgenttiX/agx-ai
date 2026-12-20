@@ -1,6 +1,6 @@
 # TODO: vLLM on the ThinkPad L14 Gen 5
 
-Open work for this configuration, as of 2026-12-16. The measurements behind it are in the [README](README.md).
+Open work for this configuration, as of 2026-12-20. The measurements behind it are in the [README](README.md).
 
 ## Qwen4-35B-A3B
 
@@ -31,8 +31,12 @@ Open work for this configuration, as of 2026-12-16. The measurements behind it a
   limit.
 - Move the qwen4 tag to a release once one has the model (the first one branched after 2026-12-04), and then merge
   the two images.
-- A longer context with the BF16 KV cache (~4-5 GB of RAM are left), or an FP8 KV cache with MTP. FP8 was not tested on the server
-  since the move to upstream's XPU implementation (only `qsa.cl` in `test_qsa.py --fp8`).
+- 262144 tokens ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [README](README.md#262144-tokens-2026-12-20)), next steps:
+  - An NVFP4 K/V path in `qsa.cl` (E2M1 values with FP8 block scales): ~1.3 GB less KV cache at 262144 tokens, for a
+    larger expert cache (~+3-4 % per GiB near 13 GiB), or 1M tokens; NVFP4 is a small measurable loss on the RTX A4000s.
+  - The FP8 KV cache and the FP16 state measured apart (only together so far), and `kv-cache-memory-bytes` trimmed
+    to ~1.03 times the context (~0.1 GB).
+  - The SSD (6 GiB) and vision configs with 262144 tokens too (+2.6 GB of RAM each with FP8; not measured).
 - Faster images (9.0 s for 1280x960; 8.3 s with i915 and without MTP): about half or more of it is the vision tower
   ([README](README.md#prompt-chunks-of-two-blocks-2026-12-16)).
 - llama.cpp and OpenVINO on this laptop.

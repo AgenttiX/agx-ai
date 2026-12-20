@@ -6,7 +6,8 @@ vLLM configurations for Gemma 4 E4B, E2B and 26B-A4B QAT, Qwen3.6-35B-A3B and Qw
 [`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml),
 [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) or
 [`config-qwen3.6-35b-a3b.yaml`](config-qwen3.6-35b-a3b.yaml), or, with the image's qwen4 tag,
-[`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml) (text) or
+[`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml) (text),
+[`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml) (text, 262144 tokens) or
 [`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml) (images and video), selected with its volume
 line. The image is
 [`../vllm-intel`](../vllm-intel/README.md)'s: vLLM's XPU image (no CUDA) with the patches of the generic image and
@@ -49,6 +50,7 @@ context; it depends on the other programs. The xe driver does not count the GPU'
 | Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 3.8 GB | **22.0 / 20.8** t/s / - (edits 27.7) | 6.4k: 257, 14.8k: 258 t/s | Needs ~24 GB: close other large programs. Measured idle with thinkfan, 2176-token chunks and the sampler without the sort (2026-12-16, [below](#a-sampler-without-the-sort-2026-12-16); 17.4 / 17.0, edits 22.5 on 2026-12-11). Without MTP (the image of 2026-12-10): chat 11.3, at 6.4k 10.0, edits 10.8 t/s. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
 | The same with the experts on the SSD and a 6 GiB cache of them ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml), [below](#experts-on-the-ssd-2026-12-11)) | 16384 | ~11 GB | **15.9 / 15.6** t/s / - (edits 19.0) | 6.4k: 241, 14.8k: 247 t/s | For using the laptop for other things at the same time: ~7 GB more RAM left. Measured idle with thinkfan (2026-12-16); a 4 GiB cache leaves ~3 GB more RAM but is 20-25 % slower ([below](#cache-size-2026-12-14)). Prompts are 4-12 % slower than in RAM ([below](#prompt-chunks-of-two-blocks-2026-12-16)) |
 | The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.0 GB | **22.1 / 20.9** t/s / - (edits 27.6) | 6.4k: 257, 14.8k: 259 t/s | As fast as text only. A 1280x960 image in 9.0 s, a 4-s video (64 frames) in ~6 s. Measured idle with thinkfan (2026-12-16, [below](#prompt-chunks-of-two-blocks-2026-12-16)); 17.0 / 16.3 and 193 t/s on 2026-12-11 |
+| **Qwen4-35B-A3B with 262144 tokens**: the same with an FP8 KV cache, the Gated DeltaNet state in FP16 and the experts on the SSD with a 13 GiB cache of them ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [below](#262144-tokens-2026-12-20)) | 262144 (KV cache 280333 tokens) | 2.2-3.4 GB | **20.9 / 19.7 / 18.8** t/s / - (edits 27.1) | 6.4k: 246, 14.8k: 259, at 32k: 236, at 100k: 235, 260644 tokens: 204 t/s | For long contexts: 6-11 % slower than the 16384-token configs, with about as much RAM left (measured with the desktop and the Claude app open, 2026-12-20; the 16384-token config: chat 23.6, 6.4k 21.0, edits 29.5 t/s, 2.6 GB). Retrieval as with BF16 K/V (122 vs. 120/132 at 8-100k), mean KLD 0.034 against a noise floor of 0.028; 20/22 at 250k tokens |
 
 ## Hardware and software
 
@@ -818,6 +820,75 @@ The arms barely varied, so the difference of 2026-12-13 (missing half as many ex
 otherwise busy. 6 GiB needs ~2 GB more RAM: ~11 GB stayed available at the least on 2026-12-11 (4 GiB: 14.3 GB). On a
 laptop with less RAM free, 4 GiB is still the choice (`"expert_cache_gib": 4`).
 
+## 262144 tokens (2026-12-20)
+
+[`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml) gives Qwen4-35B-A3B 262144 tokens of context
+instead of 16384. Measured with a local build of the qwen4 image of 31aed37 (the registry's tag was a357621, as the
+build of 2026-12-16 failed to log in to ghcr.io). Measured with the desktop, the Claude app and opencode open, so with ~1.3 GB
+less RAM available than in the earlier sections' runs.
+
+**The memory:** the K/V of the 10 QSA layers in BF16 with the FP32 Gated DeltaNet state held 155585 tokens in 3.62 GB,
+so 262144 tokens would need ~6.1 GB, and the in-RAM config ([`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml))
+left only 2.6 GB available at 16384 tokens. With `kv-cache-dtype: fp8` and `mamba-ssm-cache-dtype: float16`, the
+same 3.62 GB hold 280333 tokens (1.07 times the context, with MTP 2): the FP16 state makes the attention blocks 1152
+instead of 2176 tokens (as on the RTX 3090, [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md)). That is
+still 2.6 GB more than the in-RAM config's 1.0 GB, which leaves nothing next to the desktop, so the experts are on
+the SSD with a cache of them in RAM ([above](#experts-on-the-ssd-2026-12-11)), and the cache takes what is left.
+
+**A prompt of the full context:** 260644 tokens (with an 8 GiB cache and chunks of 2176) in 21.3 min, 204 t/s,
+without errors; the RAM available stayed at 8.3 GB at the least, 0.1 GB below the shorter prompts' minimum, so the
+activations of a long prompt cost little.
+
+`bench_http.py --repeat 2` (prompt of 14.8k tokens, chat, 6.4k-token code context, edits), the KV cache in FP8 and
+the state in FP16 except in the first row:
+
+| Configuration | Context | Chat | At 6.4k: prompt / generation | Edits: prompt / generation | Prompt, 14.8k | Least RAM available |
+|---|---|---|---|---|---|---|
+| In RAM, BF16 KV, FP32 state (config-qwen4-35b-a3b.yaml) | 16384 | 23.6 t/s | 258 / 21.0 t/s | 271 / 29.5 t/s | 267 t/s | 2.6 GB |
+| SSD, 8 GiB cache, chunks of 2176 | 262144 | 17.8 t/s | 231 / 17.6 t/s | 245 / 23.1 t/s | 244 t/s | 8.4 GB |
+| SSD, 8 GiB cache, chunks of 2304 (`--tests prompt depth`) | 262144 | | 240 / 18.3 t/s | | 250 t/s | |
+| **SSD, 13 GiB cache, chunks of 2304 (the config)** | **262144** | **20.9 t/s** | **246 / 19.7 t/s** | **256 / 27.1 t/s** | **259 t/s** | **3.4 GB** |
+
+- **Chunks of 2304** (two of the new blocks): 2176 now gave chunks of one block (1152 tokens). 2-4 % faster prompts.
+- **The cache:** 13 GiB of the 15.8 GiB of experts is 17 % faster in chat than 8 GiB, for 5 GB of RAM, and within
+  6-11 % of all experts in RAM, while it leaves about as much RAM (2.2-3.4 GB) as the in-RAM config with 16384
+  tokens (2.6 GB). Each GiB more leaves ~1 GB less (8 -> 13 GiB: 8.4 -> 3.4 GB), so all 15.8 GiB would leave too
+  little next to a desktop (not tried). Lower it when other programs need the RAM.
+- **At depth** (`--tests depth --depth 32000 100000 --repeat 1`): at 32k tokens prompt 236 / generation 18.8 t/s,
+  at 100k 235 / 20.0 t/s (draft acceptance 59 and 66 %), so the speed stays flat: only the indexer's scores grow with
+  the context, and the attention reads 2048 selected blocks.
+- **The RAM left available** varies between starts of the same config: 3.4 GB at the least in the benchmark above,
+  2.2-2.3 GB in the run at depth, where it was already 2.3 GB right after the start and stayed flat through the
+  100k-token prompts (3.2 GB of other memory was in swap by then). So the context costs no RAM beyond its KV cache,
+  and what is left depends on the other programs and the xe driver's pool ([above](#memory-with-the-xe-driver)).
+- **Retrieval at 250k tokens** (`quality_http.py --depth 250000 --lookups 16 --pairs 6`, MTP 2): 250722 tokens,
+  15/16 single and 5/6 two-step lookups (20/22), in 20.7 min with the prompt; no errors in the log. At 100k, the
+  single lookups were 32/32 and the two-step ones 7/12, so the full depth works as well as the shorter ones.
+- **NVFP4**, which the RTX A4000s use for 1.6 times the tokens of FP8 ([`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15)),
+  is not read by [`qsa.cl`](../vllm-intel/kernels/qsa.cl), and upstream's Triton kernels for it run as slow loops on
+  this GPU (no XMX). FP8 already gives the context; NVFP4 would leave ~1.3 GB more RAM for the cache at a measurable
+  loss (twice FP8's KL divergence at 32k there), so it was not implemented.
+- **The draft length** was not measured again (MTP 2 was the best of 1-3 on 2026-12-10); a third drafted token needs
+  another state block per request.
+
+### Quality of the FP8 KV cache and the FP16 state
+
+`quality_http.py --tests retrieval --depth 8000 32000 100000 --logprobs 20`, MTP off, the 13 GiB cache, against BF16
+K/V and the FP32 state (the context limited to 110000 tokens), with a noise floor from prefill chunks of 1152 instead
+of 2304 (in this model's prefill, a lossless change in principle):
+
+| Run | Retrieval | Answers identical | Mean KLD (8k / 32k / 100k) | 99 % KLD | Top-token flips |
+|---|---|---|---|---|---|
+| BF16 K/V, FP32 state (reference) | 120/132 | | | | |
+| Noise floor: the same with chunks of 1152 | 120/132 | 121/132 | 0.028 (0.065 / 0.017 / 0.005) | 0.70 | 11 of 896 |
+| **FP8 K/V, FP16 state** | **122/132** | 113/132 | 0.034 (0.068 / 0.026 / 0.010) | 0.81 | 19 of 841 |
+
+The retrieval is the same (all 96 single lookups right in each run; the two-step lookups vary). The KL divergence is
+at the noise floor at 8k and 1.5-2 times it at 32k and 100k, small in absolute terms: like FP8 on the RTX 3090 (mean
+KLD 0.021 against a floor of 0.018), a small, measurable loss, which the context needs (BF16 does not fit). The two
+settings were not measured apart. Each of the three runs took 17-18 min (prompts of 9.4k, 33k and 101k tokens:
+210-220, 310-325 and 520-560 s with their questions).
+
 ## Quality
 
 [`quality_http.py`](../agx_ai/benchmark/README.md) retrieval at 8k and 32k tokens (44 questions each, the top 20
@@ -904,4 +975,12 @@ uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-em
 uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-embedding \
   --tests generation prompt chat depth edit --depth 6400 --prompt-tokens 14800 --repeat 2 \
   --server-config vllm-l14/config-qwen4-35b-a3b.yaml --label "..."
+# Qwen4-35B-A3B with 262144 tokens (config-qwen4-35b-a3b-262k.yaml): also at depth, a prompt of the full context and
+# retrieval at 250k tokens (each of the last two takes ~20-25 min)
+uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-embedding \
+  --tests depth --depth 32000 100000 --timeout 3000 --server-config vllm-l14/config-qwen4-35b-a3b-262k.yaml --label "..."
+uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-embedding \
+  --tests prompt --prompt-tokens 260644 --timeout 5000 --server-config vllm-l14/config-qwen4-35b-a3b-262k.yaml --label "..."
+uv run -m agx_ai.benchmark.quality_http --env-file llama-cpp/llama-cpp.env --tests retrieval --depth 250000 \
+  --lookups 16 --pairs 6 --timeout 3000 --label "..."
 ```

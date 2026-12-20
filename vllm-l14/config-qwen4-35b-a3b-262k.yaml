@@ -1,0 +1,52 @@
+# vllm serve --config for Qwen4-35B-A3B (text only) with 262144 tokens of context on the Meteor Lake iGPU of the
+# ThinkPad L14 Gen 5: config-qwen4-35b-a3b-ssd.yaml with an FP8 KV cache, an FP16 Gated DeltaNet state and a 13 GiB
+# cache of the experts. Chat 20.9, 6.4k 19.7, edits 27.1 t/s, prompts 246-259 t/s and 204 t/s over a 260644-token
+# prompt; generation stays flat at 32k and 100k tokens (18.8, 20.0 t/s); 2.2-3.4 GB of RAM left available. The
+# 16384-token config-qwen4-35b-a3b.yaml (all experts in RAM) on the same day: 23.6 / 21.0 / 29.5 t/s, 258-267 t/s and
+# 2.6 GB (README.md#262144-tokens-2026-12-20).
+# The comments of the settings that the configs share are in config-qwen4-35b-a3b.yaml and
+# config-qwen4-35b-a3b-ssd.yaml.
+#
+# Needs the qwen4 tag of the image, measured with a local build of 31aed37 (the registry's tag of a357621 lacks its
+# faster read-ahead of experts in prompts), and the checkpoint on a fast SSD (here ~6 GB/s). Close other large programs.
+model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4
+served-model-name: Qwen/Qwen4-35B-A3B
+trust-remote-code: true
+language-model-only: true
+
+# The KV cache below holds 280333 tokens (1.07 times the context) with MTP 2. A 260644-token prompt ran without errors
+# (with an 8 GiB expert cache, at least 8.3 GB of RAM left; 0.1 GB less than with the shorter prompts).
+max-model-len: 262144
+kv-cache-memory-bytes: 3620000000
+# FP8 (e4m3) K/V of the 10 QSA layers, read by qsa.cl: ~12.9 KB per token in all with the state blocks, against BF16's
+# 155585 tokens in the same 3.62 GB (~6.1 GB for this context, which does not fit next to the experts). Retrieval at
+# 8k/32k/100k without MTP: 122/132 against BF16 and the FP32 state's 120/132, mean KLD 0.034 against a noise floor of
+# 0.028 (README.md#quality-of-the-fp8-kv-cache-and-the-fp16-state).
+# NVFP4 (the format the model was trained for, 1.6x the tokens of fp8 on the RTX A4000s, twice fp8's KL divergence
+# at 32k) is not read by qsa.cl, and upstream's Triton kernels for it run as slow loops on this GPU: not needed for
+# this context.
+kv-cache-dtype: fp8
+# The Gated DeltaNet state in FP16 instead of the checkpoint's FP32 (gdn.cl reads both): the attention blocks are
+# sized to one state, so 1152-token blocks instead of 2176, and more KV tokens in the same memory (as on the RTX 3090).
+mamba-ssm-cache-dtype: float16
+gpu-memory-utilization: 0.05
+enforce-eager: true
+# The prefill chunk: two blocks of the prefix cache (2 x 1152 with the FP16 state). Against 2176 (one block per
+# chunk, 1152 tokens), prompts of 14.8k / 6.4k tokens 250 / 240 t/s instead of 244 / 231 (8 GiB expert cache).
+max-num-batched-tokens: 2304
+max-num-seqs: 1
+# expert_cache_gib: the routed experts (15.8 GiB in all) kept in RAM; the others are read from the checkpoint when a
+# token needs them (see config-qwen4-35b-a3b-ssd.yaml). Measured with the 262144-token KV cache, the desktop and the
+# Claude app open (2026-12-20):
+#   8 GiB: chat 17.8, 6.4k 17.6 (chunks of 2304: 18.3), edits 23.1 t/s, prompts 244 t/s; at least 8.4 GB available
+#  13 GiB: chat 20.9, 6.4k 19.7, edits 27.1 t/s, prompts 246-259 t/s; at least 3.4 GB available (2.2 GB in another
+#          run, from the start: it depends on the other programs and the xe driver's pool)
+# Larger caches approach the speed of all experts in RAM (config-qwen4-35b-a3b.yaml: chat 23.6 t/s) but leave
+# ~1 GB less per GiB (all 15.8 GiB: too little next to a desktop, not tried). Lower it if other programs need the RAM.
+additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 13}
+# MTP 2 (README.md#the-xe-driver-and-mtp-2026-12-10: 1 and 3 drafted tokens were slower in chat).
+speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
+
+reasoning-parser: qwen4
+enable-auto-tool-choice: true
+tool-call-parser: qwen4
