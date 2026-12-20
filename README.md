@@ -106,6 +106,11 @@ To be a bit poetic, these are both aliens, intricate clockwork, and children we 
   (`--no-pull`, `--no-compact-memory` and `--keep-orphans` turn these off).
   `uv run agx-ai compact` only defragments the RAM, with the same conditions.
   For Flash-Next, `start` also reserves the 1 GiB huge pages of the expert arena (with sudo), which `stop` releases.
+  `stop` without a directory stops all configurations that run on the computer, except on agx-z2e those of the
+  Radeon VII (the embedding model and the reranker of [`vllm-radeon-vii-embedding`](vllm-radeon-vii-embedding),
+  `vllm-radeon-vii` and `llama-cpp-radeon-vii`); `--all` stops them too.
+  With a directory, `stop` also leaves those companions running (e.g. the embedding pair of Mistral 5 Nano), unless
+  `--all`; the expert workers of the RTX 3090 configurations on the Radeon VII are stopped with their configuration.
 - Free up the disk space of leftovers from LLM work with `uv run -m agx_ai.utils.clean` ([`agx_ai/utils/clean.py`](agx_ai/utils/clean.py),
   `--dry-run` to only list): Docker's build cache and dangling images, the core dumps of crashed llama.cpp and vLLM
   servers (`sudo rm`; one llama-server dump was 23.5 GB) and partial Hugging Face downloads.
