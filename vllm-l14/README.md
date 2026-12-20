@@ -50,7 +50,7 @@ context; it depends on the other programs. The xe driver does not count the GPU'
 | Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 3.8 GB | **22.0 / 20.8** t/s / - (edits 27.7) | 6.4k: 257, 14.8k: 258 t/s | Needs ~24 GB: close other large programs. Measured idle with thinkfan, 2176-token chunks and the sampler without the sort (2026-12-16, [below](#a-sampler-without-the-sort-2026-12-16); 17.4 / 17.0, edits 22.5 on 2026-12-11). Without MTP (the image of 2026-12-10): chat 11.3, at 6.4k 10.0, edits 10.8 t/s. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
 | The same with the experts on the SSD and a 6 GiB cache of them ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml), [below](#experts-on-the-ssd-2026-12-11)) | 16384 | ~11 GB | **15.9 / 15.6** t/s / - (edits 19.0) | 6.4k: 241, 14.8k: 247 t/s | For using the laptop for other things at the same time: ~7 GB more RAM left. Measured idle with thinkfan (2026-12-16); a 4 GiB cache leaves ~3 GB more RAM but is 20-25 % slower ([below](#cache-size-2026-12-14)). Prompts are 4-12 % slower than in RAM ([below](#prompt-chunks-of-two-blocks-2026-12-16)) |
 | The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.0 GB | **22.1 / 20.9** t/s / - (edits 27.6) | 6.4k: 257, 14.8k: 259 t/s | As fast as text only. A 1280x960 image in 9.0 s, a 4-s video (64 frames) in ~6 s. Measured idle with thinkfan (2026-12-16, [below](#prompt-chunks-of-two-blocks-2026-12-16)); 17.0 / 16.3 and 193 t/s on 2026-12-11 |
-| **Qwen4-35B-A3B with 262144 tokens**: the same with an NVFP4 KV cache (`qsa.cl`), the Gated DeltaNet state in FP16 and the experts on the SSD with a 14 GiB cache of them ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [below](#nvfp4-kv-cache-2026-12-20)) | 262144 (KV cache 305661 tokens) | 2.8-3.5 GB | **21.9 / 20.6 / 19.7** t/s / - (edits 27.2) | 6.4k: 246, 14.8k: 261, at 32k: 237, at 100k: 238, 260644 tokens: 221 t/s | For long contexts: 2-8 % slower in generation than the 16384-token configs, with about as much RAM left (measured with the desktop and the Claude app open, 2026-12-20; the 16384-token config: chat 23.6, 6.4k 21.0, edits 29.5 t/s, 2.6 GB). Retrieval at 8-100k 120/132 as with BF16 K/V, mean KLD 0.042 against a noise floor of 0.028; 20/22 at 250k tokens. With the FP8 cache before it (3.62 GB, 13 GiB of experts): chat 20.6, 6.4k 19.8, edits 26.6 t/s |
+| **Qwen4-35B-A3B with 262144 tokens**: the same with an NVFP4 KV cache (`qsa.cl`), the Gated DeltaNet state in FP16 and the experts on the SSD with a 14 GiB cache of them ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [below](#nvfp4-kv-cache-2026-12-20)) | 262144 (KV cache 305661 tokens) | 2.2-3.5 GB | **21.6-21.9 / 19.8-20.6 / 19.7** t/s / - (edits 26.9-27.2) | 6.4k: 246, 14.8k: 261, at 32k: 237, at 100k: 238, 260644 tokens: 221 t/s | For long contexts: 2-9 % slower in generation than the 16384-token configs, with about as much RAM left (measured with the desktop and the Claude app open, 2026-12-20; the 16384-token config: chat 23.6, 6.4k 21.0, edits 29.5 t/s, 2.6 GB). Retrieval at 8-100k 120/132 as with BF16 K/V, mean KLD 0.042 against a noise floor of 0.028; 20/22 at 250k tokens. With the FP8 cache before it (3.62 GB, 13 GiB of experts): chat 20.5-20.6, 6.4k 18.7-19.8, edits 26.3-26.6 t/s |
 
 ## Hardware and software
 
@@ -919,7 +919,7 @@ GPU (6.4k prompts 56 instead of 246 t/s, [above](#262144-tokens-2026-12-20)), so
 [`test_qsa_nvfp4.py`](../vllm-intel/kernels/test_qsa_nvfp4.py) writes the cache with upstream's store and checks
 both kernels: the store bit-identical (with ties at the midpoints, -0.0, groups of zeros, subnormal and clamped
 scales, inf and NaN, strided rows and skipped slots), the attention against a PyTorch reference over the dequantized
-rows (relative error 0.0016-0.0017, upstream's Triton kernel 0.0024-0.0027, as it rounds to BF16 for `tl.dot`). Per
+rows (relative error 0.0016-0.0017, upstream's Triton kernel 0.0024-0.0027). Per
 layer of Qwen4-35B-A3B (16 query and 2 KV heads, 2048 selected tokens, 5 interleaved rounds, medians):
 
 | | NVFP4 | FP8 | BF16 |
@@ -932,18 +932,23 @@ layer of Qwen4-35B-A3B (16 query and 2 KV heads, 2048 selected tokens, 5 interle
 `torch.xpu.synchronize()` does not wait for the OpenCL C kernels (Level Zero's batched command lists): a timing with
 it alone gave 0.2-193 ms for the same 2048-row kernel. `ocl.wait()` does.
 
-**Serving** (`bench_http.py --repeat 2`, as [above](#262144-tokens-2026-12-20), one after another on the same
-server image with the kernels mounted):
+**Serving** (`bench_http.py --repeat 2`, as [above](#262144-tokens-2026-12-20); the first three rows one after
+another with the kernels mounted, the last two alternating on the rebuilt image):
 
 | KV cache | KV tokens | Expert cache | Chat | At 6.4k: prompt / generation | Edits: prompt / generation | Prompt, 14.8k | Least RAM available |
 |---|---|---|---|---|---|---|---|
 | FP8, 3.62 GB (the config before) | 280333 | 13 GiB | 20.6 t/s | 243 / 19.8 t/s | 253 / 26.6 t/s | 259 t/s | 3.8 GB |
 | NVFP4, 3.62 GB | 462119 | 13 GiB | 20.7 t/s | 243 / 19.4 t/s | 253 / 26.2 t/s | 260 t/s | 2.2 GB |
 | **NVFP4, 2.4 GB (the config)** | **305661** | **14 GiB** | **21.9 t/s** | **246 / 20.6 t/s** | **255 / 27.2 t/s** | **261 t/s** | **2.8 GB** |
+| NVFP4, 2.4 GB, again | 305661 | 14 GiB | 21.6 t/s | 244 / 19.8 t/s | 252 / 26.9 t/s | 259 t/s | 3.3 GB |
+| FP8, 3.62 GB, again | 280333 | 13 GiB | 20.5 t/s | 244 / 18.7 t/s | 253 / 26.3 t/s | 260 t/s | 3.8 GB |
 
 So NVFP4 is as fast as FP8 with the same memory, and with the 1.22 GB that it saves for this context in the expert
-cache, 2-6 % faster in generation. The RAM left available differs between starts by more than the 0.07 GB that the
-two last rows differ in (the same KV and expert cache: 3.8 and 2.2 GB in the first two rows).
+cache, faster in generation: over the two runs of each, chat +6 % (21.8 against 20.6 t/s), at 6.4k +5 % (20.2
+against 19.3), edits +2 %, prompts the same. The least RAM available was lower in the NVFP4 runs (2.2-3.5 GB in all of
+them, the runs at depth and of the full context below included, against FP8's 3.8 GB today and 2.2-3.4 GB this
+morning). Idle after the start, alternating, the two left the same (FP8 4.4 and 3.6 GB, NVFP4 4.3 and 3.6 GB: ~0.9
+GB less from each start to the next), so NVFP4 has no fixed cost; under load, the difference was not pinned down.
 
 **Quality** (as [above](#quality-of-the-fp8-kv-cache-and-the-fp16-state): retrieval at 8k/32k/100k, MTP off, the
 FP16 state, against BF16 K/V and the FP32 state):

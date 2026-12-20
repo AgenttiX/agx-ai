@@ -202,8 +202,8 @@ What has given the largest gains, roughly in order:
   per row: E2M1 pairs, an E4M3 scale per 16) as halves with the same bits (a few bit operations per value, the
   2^22 applied once), and `qsa_ops.cl` stores K and V in one launch bit-identically to upstream's two Triton ones
   (2048 rows 0.13 vs 0.67 ms). Attention as fast as FP8 for prompts (2048 rows 83.5 ms per layer) and faster for
-  decoding (1 row 1.10 vs 1.41 ms); end to end as fast as FP8 in the same memory, and 2-6 % faster in generation with
-  the 1.22 GB that 262144 tokens save given to the expert cache. Quality: retrieval 120/132 and the answers identical
+  decoding (1 row 1.10 vs 1.41 ms); end to end as fast as FP8 in the same memory, and with the 1.22 GB that 262144
+  tokens save given to the expert cache, chat +6 %, 6.4k +5 %, edits +2 % (two alternating runs each). Quality: retrieval 120/132 and the answers identical
   to BF16's in 120/132 (FP8: 113/132), mean KLD 0.042 vs FP8's 0.034 and a floor of 0.028. Gotchas: a NaN by
   comparison and select for the 0x7F scale made the attention 25 % slower (by bit operations: 2 %), and
   `torch.xpu.synchronize()` does not wait for OpenCL C launches (time with `ocl.wait()`).

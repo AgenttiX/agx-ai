@@ -1,10 +1,10 @@
 # vllm serve --config for Qwen4-35B-A3B (text only) with 262144 tokens of context on the Meteor Lake iGPU of the
 # ThinkPad L14 Gen 5: config-qwen4-35b-a3b-ssd.yaml with an NVFP4 KV cache, an FP16 Gated DeltaNet state and a 14 GiB
-# cache of the experts. Chat 21.9, 6.4k 20.6, edits 27.2 t/s, prompts 246-261 t/s and 221 t/s over a 260644-token
-# prompt; generation at 32k and 100k tokens 19.7, 20.8 t/s; 2.8-3.5 GB of RAM left available
+# cache of the experts. Chat 21.6-21.9, 6.4k 19.8-20.6, edits 26.9-27.2 t/s, prompts 244-261 t/s and 221 t/s over a
+# 260644-token prompt; generation at 32k and 100k tokens 19.7, 20.8 t/s; 2.2-3.5 GB of RAM left available
 # (README.md#nvfp4-kv-cache-2026-12-20). With the FP8 KV cache of 3.62 GB and a 13 GiB expert cache before it on the
-# same day: 20.6 / 19.8 / 26.6 t/s and 243-259 t/s; the 16384-token config-qwen4-35b-a3b.yaml (all experts in RAM):
-# 23.6 / 21.0 / 29.5 t/s, 258-267 t/s and 2.6 GB (README.md#262144-tokens-2026-12-20).
+# same day: 20.5-20.6 / 18.7-19.8 / 26.3-26.6 t/s and 243-260 t/s; the 16384-token config-qwen4-35b-a3b.yaml (all
+# experts in RAM): 23.6 / 21.0 / 29.5 t/s, 258-267 t/s and 2.6 GB (README.md#262144-tokens-2026-12-20).
 # The comments of the settings that the configs share are in config-qwen4-35b-a3b.yaml and
 # config-qwen4-35b-a3b-ssd.yaml.
 #
@@ -43,8 +43,9 @@ max-num-seqs: 1
 #   8 GiB: chat 17.8, 6.4k 17.6 (chunks of 2304: 18.3), edits 23.1 t/s, prompts 244 t/s; at least 8.4 GB available
 #  13 GiB: chat 20.9, 6.4k 19.7, edits 27.1 t/s, prompts 246-259 t/s; at least 3.4 GB available (2.2 GB in another
 #          run, from the start: it depends on the other programs and the xe driver's pool)
-#  14 GiB with the NVFP4 cache (1.22 GB smaller): chat 21.9, 6.4k 20.6, edits 27.2 t/s, prompts 246-261 t/s; at least
-#          2.8 GB available (the FP8 config in the same series: 3.8 GB, the NVFP4 one with 3.62 GB and 13 GiB: 2.2 GB)
+#  14 GiB with the NVFP4 cache (1.22 GB smaller), two runs: chat 21.9, 21.6, 6.4k 20.6, 19.8, edits 27.2, 26.9 t/s
+#          (FP8 with 13 GiB alternating with them: 20.6, 20.5 / 19.8, 18.7 / 26.6, 26.3); at least 2.8 and 3.3 GB
+#          available (FP8: 3.8 GB; idle after the start both the same, README.md#nvfp4-kv-cache-2026-12-20)
 # Larger caches approach the speed of all experts in RAM (config-qwen4-35b-a3b.yaml: chat 23.6 t/s) but leave
 # ~1 GB less per GiB (all 15.8 GiB: too little next to a desktop, not tried). Lower it if other programs need the RAM.
 additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 14}

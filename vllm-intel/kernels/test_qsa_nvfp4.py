@@ -88,7 +88,15 @@ def check_store():
     print("store: bit-identical")
 
 
-def case(rows, ctx, ratio):
+def kv_rows(n, wide):
+    """BF16 K/V rows [n, KV_HEADS, HD]; wide: each group of 16 times 2^-20 to 2^14 (subnormal and clamped scales)."""
+    x = torch.randn(n, KV_HEADS, HD // 16, 16)
+    if wide:
+        x *= torch.exp2(torch.randint(-20, 15, (n, KV_HEADS, HD // 16, 1)).float())
+    return x.view(n, KV_HEADS, HD).to(torch.bfloat16).to("xpu")
+
+
+def case(rows, ctx, ratio, wide=False):
     """Random queries, an NVFP4 cache of ctx tokens written by upstream's store, QSA block IDs and positions."""
     pages = (ctx + PAGE - 1) // PAGE
     nb = pages + 5
@@ -96,8 +104,8 @@ def case(rows, ctx, ratio):
     block_table = torch.randperm(nb, device="xpu")[:pages].to(torch.int32)[None]
     tok = torch.arange(ctx, device="xpu")
     slots = (block_table[0, tok // PAGE].long() * PAGE + tok % PAGE)
-    upstream_store(k_cache, slots, torch.randn(ctx, KV_HEADS, HD, device="xpu").to(torch.bfloat16))
-    upstream_store(v_cache, slots, torch.randn(ctx, KV_HEADS, HD, device="xpu").to(torch.bfloat16))
+    upstream_store(k_cache, slots, kv_rows(ctx, wide))
+    upstream_store(v_cache, slots, kv_rows(ctx, wide))
     q = torch.randn(rows, HEADS, HD, device="xpu").to(torch.bfloat16)
     positions = torch.arange(ctx - rows, ctx, device="xpu")
     blocks = torch.full((rows, TOPK // ratio), -1, dtype=torch.int32, device="xpu")
@@ -114,9 +122,9 @@ def case(rows, ctx, ratio):
     return q, k_cache, v_cache, blocks, indices, block_table, token_to_req, positions, gate
 
 
-def check_attention(rows, ctx, ratio=4):
+def check_attention(rows, ctx, ratio=4, wide=False):
     """qsa.cl -DNVFP4 against the dequantized reference and upstream's Triton kernel."""
-    q, k_cache, v_cache, blocks, indices, block_table, token_to_req, positions, gate = case(rows, ctx, ratio)
+    q, k_cache, v_cache, blocks, indices, block_table, token_to_req, positions, gate = case(rows, ctx, ratio, wide)
     out = torch.empty_like(q)
     assert xpu_qsa.sparse_paged_attention(q, k_cache, v_cache, blocks, block_table, token_to_req, out,
                                           positions=positions, compress_ratio=ratio, output_gate=gate)
@@ -130,7 +138,8 @@ def check_attention(rows, ctx, ratio=4):
     err = ((out - ref).norm() / ref.norm()).item()
     err_up = ((up - ref).norm() / ref.norm()).item()
     diff = ((out - up).norm() / up.norm()).item()
-    print(f"rows {rows} ctx {ctx}: rel err {err:.4f} (upstream's Triton {err_up:.4f}), vs Triton {diff:.4f}")
+    name = f"rows {rows} ctx {ctx}{' (wide scales)' if wide else ''}"
+    print(f"{name}: rel err {err:.4f} (upstream's Triton {err_up:.4f}), vs Triton {diff:.4f}")
     assert err < 0.01, err
     assert diff < 0.01, diff
 
@@ -194,6 +203,8 @@ def main():
     if "--time" not in sys.argv:  # --time: only the timing
         for rows, ctx in [(5, 300), (3, 3001), (1, 3), (2, 2051), (3, 4098), (1, 9000), (64, 2600)]:
             check_attention(rows, ctx)
+        for rows, ctx in [(3, 3001), (1, 9000)]:
+            check_attention(rows, ctx, wide=True)
     for rows in [int(a) for a in args] or [2048, 3, 1]:
         timing(rows)
     print("OK")
