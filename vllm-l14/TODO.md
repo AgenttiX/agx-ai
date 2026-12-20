@@ -32,13 +32,15 @@ Open work for this configuration, as of 2026-12-20. The measurements behind it a
 - Move the qwen4 tag to a release once one has the model (the first one branched after 2026-12-04), and then merge
   the two images.
 - 262144 tokens ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [README](README.md#262144-tokens-2026-12-20)), next steps:
-  - An NVFP4 K/V path in `qsa.cl` (E2M1 values with FP8 block scales): 462119 instead of 280333 tokens in 3.62 GB,
-    ~1 GB more RAM for the expert cache (~+3-4 % per GiB near 13 GiB) or more context. With upstream's Triton QSA
-    kernel it ran, but 6.4k prompts at 56 t/s (FP8: 246) and generation 12.9 t/s (19.7). Then its quality against
-    FP8 (on the RTX A4000s: twice FP8's KL divergence at 32k).
-  - The FP8 KV cache and the FP16 state measured apart (only together so far), and `kv-cache-memory-bytes` trimmed
-    to ~1.03 times the context (~0.1 GB).
-  - The SSD (6 GiB) and vision configs with 262144 tokens too (+2.6 GB of RAM each with FP8; not measured).
+  - With the NVFP4 cache ([README](README.md#nvfp4-kv-cache-2026-12-20)): its 1.22 GB saved went to the expert cache
+    (13 -> 14 GiB). A 15 GiB cache with `kv-cache-memory-bytes` trimmed to ~1.05 times the context (~2.25 GB), if the
+    RAM left available allows it (2.2-3.8 GB between starts of the same config), or more context: the model takes
+    1048576 tokens, and the FP8 config's 3.62 GB hold 462119 in NVFP4 (e.g. 393216 with a 13 GiB expert cache).
+  - Decoding in `qsa.cl` runs 2-6 work-groups (one per query row and KV head) over the 2048 selected tokens: a split
+    of the selection over more work-groups (as upstream's split-K) for 1-3 rows, for all cache types (NVFP4 1.10 ms,
+    FP8 1.41 ms per layer for one row).
+  - The NVFP4 KV cache and the FP16 state measured apart (only together so far).
+  - The SSD (6 GiB) and vision configs with 262144 tokens too (+1.4 GB of RAM each with NVFP4; not measured).
 - Faster images (9.0 s for 1280x960; 8.3 s with i915 and without MTP): about half or more of it is the vision tower
   ([README](README.md#prompt-chunks-of-two-blocks-2026-12-16)).
 - llama.cpp and OpenVINO on this laptop.

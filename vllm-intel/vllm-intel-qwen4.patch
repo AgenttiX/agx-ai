@@ -598,7 +598,20 @@ diff -ruN a/models/qwen4_exp/xpu/qsa.py b/models/qwen4_exp/xpu/qsa.py
  from collections.abc import Callable, Iterable
  from dataclasses import dataclass
  from typing import ClassVar, cast
-@@ -369,6 +370,26 @@
+@@ -261,6 +262,12 @@
+             self.cache_head_size, dim=-1
+         )
+         if self.is_nvfp4:
++            # agx-ai patch (vllm-intel): qsa_ops.cl stores K and V in one OpenCL C launch instead of two Triton ones
++            # (agx_intel/xpu_qsa.py).
++            from vllm.agx_intel import xpu_qsa
++
++            if xpu_qsa.store_nvfp4(key_cache, value_cache, slot_mapping, key, value):
++                return
+             qsa_store_nvfp4_cache(key_cache, slot_mapping, key)
+             qsa_store_nvfp4_cache(value_cache, slot_mapping, value)
+             return
+@@ -369,6 +376,26 @@
                  "or BF16 Q and NVFP4 K/V"
              )
  
@@ -625,7 +638,7 @@ diff -ruN a/models/qwen4_exp/xpu/qsa.py b/models/qwen4_exp/xpu/qsa.py
          from .ops.qsa import qsa_sparse_paged_attention
  
          qsa_sparse_paged_attention(
-@@ -536,6 +557,8 @@
+@@ -536,6 +563,8 @@
          self.q_dtype = (
              torch.float8_e4m3fn
              if self.kv_cache_dtype in ("fp8", "fp8_e4m3")

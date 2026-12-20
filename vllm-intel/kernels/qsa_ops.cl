@@ -148,3 +148,56 @@ __kernel void mrope(__global io_t* q, int sq, int nq, __global io_t* k, int sk, 
   }
 }
 #endif
+
+#ifdef NVFP4_HD
+// The NVFP4 cache store of both K and V (kv-cache-dtype nvfp4), bit-identical to upstream's _store_nvfp4_kernel
+// (models/qwen4_exp/xpu/ops/qsa_nvfp4.py), which is launched once for K and once for V. Each row of NVFP4_HD BF16
+// values becomes NVFP4_HD / 2 bytes of E2M1 pairs (element 2j in the low nibble of byte j) and an E4M3 scale per 16
+// elements: amax / 6 clamped to [2^-9, 448] and rounded to nearest even (0x7F if the group has an inf or a NaN).
+// Grid: (rows x NVFP4_HD / 8, KV heads, 2: K and V); 8 elements per lane, two lanes per group (subgroups of 16).
+inline uint f32_to_e4m3(const float x) {  // x in [2^-9, 448], to nearest even
+  if (x < 0.015625f) return (uint)rint(x * 512.0f);  // subnormals (8: the smallest normal, 0x08)
+  const uint u = as_uint(x);
+  const uint r = u + 0x7FFFFu + ((u >> 20) & 1u);
+  return ((((r >> 23) - 120u) << 3) | ((r >> 20) & 7u)) & 0x7Fu;
+}
+inline float e4m3_to_f32(const uint b) {
+  const uint e = (b >> 3) & 15u, m = b & 7u;
+  return e ? as_float(((e + 120u) << 23) | (m << 20)) : (float)m * 0.001953125f;
+}
+
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void qsa_store_nvfp4(__global uchar* kc, __global uchar* vc, int c_block, int c_token, int c_head,
+                              const __global long* slots, const __global ushort* key, const __global ushort* value,
+                              int k_row, int k_head, int v_row, int v_head, int num_rows, int num_blocks, int page) {
+  const int r = get_group_id(0), head = get_group_id(1), side = get_group_id(2);
+  const int lane = get_local_id(0);  // elements 8 lane to 8 lane + 7: half a group
+  const long slot = slots[r];
+  if (r >= num_rows || slot < 0 || slot / page >= num_blocks) return;
+  __global uchar* dst = (side ? vc : kc) + (slot / page) * (long)c_block + (slot % page) * (long)c_token
+                        + (long)head * c_head;
+  const __global ushort* src = side ? value + (long)r * v_row + (long)head * v_head
+                                    : key + (long)r * k_row + (long)head * k_head;
+  const ushort8 u = vload8(lane, src);
+  const ushort xs[8] = {u.s0, u.s1, u.s2, u.s3, u.s4, u.s5, u.s6, u.s7};
+  float x[8];
+  float amax = 0.0f;
+  __attribute__((opencl_unroll_hint)) for (int i = 0; i < 8; i++) {
+    x[i] = as_float((uint)xs[i] << 16);
+    const float a = fabs(x[i]);
+    amax = fmax(amax, a == a ? a : INFINITY);
+  }
+  amax = fmax(amax, intel_sub_group_shuffle_xor(amax, 1u));  // the other half of the group
+  const uint sbyte = f32_to_e4m3(clamp(amax * 0.16666667f, 0.001953125f, 448.0f));
+  const float s = e4m3_to_f32(sbyte);
+  uint packed = 0u;
+  __attribute__((opencl_unroll_hint)) for (int i = 0; i < 8; i++) {
+    const float a = fabs(x[i]);
+    const uint code = (uint)(a > 0.25f * s) + (uint)(a >= 0.75f * s) + (uint)(a > 1.25f * s) +
+                      (uint)(a >= 1.75f * s) + (uint)(a > 2.5f * s) + (uint)(a >= 3.5f * s) + (uint)(a > 5.0f * s);
+    packed |= (code | ((as_uint(x[i]) >> 28) & 8u)) << (4 * i);
+  }
+  ((__global uint*)dst)[lane] = packed;
+  if (!(lane & 1)) dst[NVFP4_HD / 2 + lane / 2] = (uchar)(amax < INFINITY ? sbyte : 0x7Fu);
+}
+#endif

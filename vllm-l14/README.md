@@ -50,7 +50,7 @@ context; it depends on the other programs. The xe driver does not count the GPU'
 | Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 3.8 GB | **22.0 / 20.8** t/s / - (edits 27.7) | 6.4k: 257, 14.8k: 258 t/s | Needs ~24 GB: close other large programs. Measured idle with thinkfan, 2176-token chunks and the sampler without the sort (2026-12-16, [below](#a-sampler-without-the-sort-2026-12-16); 17.4 / 17.0, edits 22.5 on 2026-12-11). Without MTP (the image of 2026-12-10): chat 11.3, at 6.4k 10.0, edits 10.8 t/s. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
 | The same with the experts on the SSD and a 6 GiB cache of them ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml), [below](#experts-on-the-ssd-2026-12-11)) | 16384 | ~11 GB | **15.9 / 15.6** t/s / - (edits 19.0) | 6.4k: 241, 14.8k: 247 t/s | For using the laptop for other things at the same time: ~7 GB more RAM left. Measured idle with thinkfan (2026-12-16); a 4 GiB cache leaves ~3 GB more RAM but is 20-25 % slower ([below](#cache-size-2026-12-14)). Prompts are 4-12 % slower than in RAM ([below](#prompt-chunks-of-two-blocks-2026-12-16)) |
 | The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.0 GB | **22.1 / 20.9** t/s / - (edits 27.6) | 6.4k: 257, 14.8k: 259 t/s | As fast as text only. A 1280x960 image in 9.0 s, a 4-s video (64 frames) in ~6 s. Measured idle with thinkfan (2026-12-16, [below](#prompt-chunks-of-two-blocks-2026-12-16)); 17.0 / 16.3 and 193 t/s on 2026-12-11 |
-| **Qwen4-35B-A3B with 262144 tokens**: the same with an FP8 KV cache, the Gated DeltaNet state in FP16 and the experts on the SSD with a 13 GiB cache of them ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [below](#262144-tokens-2026-12-20)) | 262144 (KV cache 280333 tokens) | 2.2-3.4 GB | **20.9 / 19.7 / 18.8** t/s / - (edits 27.1) | 6.4k: 246, 14.8k: 259, at 32k: 236, at 100k: 235, 260644 tokens: 204 t/s | For long contexts: 6-11 % slower than the 16384-token configs, with about as much RAM left (measured with the desktop and the Claude app open, 2026-12-20; the 16384-token config: chat 23.6, 6.4k 21.0, edits 29.5 t/s, 2.6 GB). Retrieval as with BF16 K/V (122 vs. 120/132 at 8-100k), mean KLD 0.034 against a noise floor of 0.028; 20/22 at 250k tokens |
+| **Qwen4-35B-A3B with 262144 tokens**: the same with an NVFP4 KV cache (`qsa.cl`), the Gated DeltaNet state in FP16 and the experts on the SSD with a 14 GiB cache of them ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [below](#nvfp4-kv-cache-2026-12-20)) | 262144 (KV cache 305661 tokens) | 2.8-3.5 GB | **21.9 / 20.6 / 19.7** t/s / - (edits 27.2) | 6.4k: 246, 14.8k: 261, at 32k: 237, at 100k: 238, 260644 tokens: 221 t/s | For long contexts: 2-8 % slower in generation than the 16384-token configs, with about as much RAM left (measured with the desktop and the Claude app open, 2026-12-20; the 16384-token config: chat 23.6, 6.4k 21.0, edits 29.5 t/s, 2.6 GB). Retrieval at 8-100k 120/132 as with BF16 K/V, mean KLD 0.042 against a noise floor of 0.028; 20/22 at 250k tokens. With the FP8 cache before it (3.62 GB, 13 GiB of experts): chat 20.6, 6.4k 19.8, edits 26.6 t/s |
 
 ## Hardware and software
 
@@ -823,7 +823,8 @@ laptop with less RAM free, 4 GiB is still the choice (`"expert_cache_gib": 4`).
 ## 262144 tokens (2026-12-20)
 
 [`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml) gives Qwen4-35B-A3B 262144 tokens of context
-instead of 16384. Measured with a local build of the qwen4 image of 31aed37 (the registry's tag was a357621, as the
+instead of 16384. This section measured it with an FP8 KV cache; it now uses NVFP4
+([below](#nvfp4-kv-cache-2026-12-20)). Measured with a local build of the qwen4 image of 31aed37 (the registry's tag was a357621, as the
 build of 2026-12-16 failed to log in to ghcr.io). Measured with the desktop, the Claude app and opencode open, so with ~1.3 GB
 less RAM available than in the earlier sections' runs.
 
@@ -871,8 +872,8 @@ the state in FP16 except in the first row:
   the same 3.62 GB hold 462119 tokens (1.65 times FP8's 280333), and at least 4.1 GB of RAM stayed available. But
   [`qsa.cl`](../vllm-intel/kernels/qsa.cl) does not read its packed rows (144 bytes per head, which `xpu_qsa.py`
   declines), so upstream's Triton QSA kernel runs: `--repeat 1`, chat 18.3 t/s, at 6.4k prompt **56** / generation
-  **12.9** t/s, against FP8's 20.9 and 246 / 19.7. Not worth it without an NVFP4 path in `qsa.cl` ([TODO](TODO.md));
-  its quality was not measured here (on the RTX A4000s, twice FP8's KL divergence at 32k).
+  **12.9** t/s, against FP8's 20.9 and 246 / 19.7. With the NVFP4 path in `qsa.cl` written after it, the config uses
+  NVFP4 ([below](#nvfp4-kv-cache-2026-12-20)).
 - **The draft length** was not measured again (MTP 2 was the best of 1-3 on 2026-12-10); a third drafted token needs
   another state block per request.
 
@@ -893,6 +894,77 @@ at the noise floor at 8k and 1.5-2 times it at 32k and 100k, small in absolute t
 KLD 0.021 against a floor of 0.018), a small, measurable loss, which the context needs (BF16 does not fit). The two
 settings were not measured apart. Each of the three runs took 17-18 min (prompts of 9.4k, 33k and 101k tokens:
 210-220, 310-325 and 520-560 s with their questions).
+
+## NVFP4 KV cache (2026-12-20)
+
+[`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml) now keeps the K/V of the QSA layers in NVFP4
+(`kv-cache-dtype: nvfp4`, the format the model was trained for): rows of 144 bytes per head instead of 256 (FP8), the
+256 values as E2M1 pairs (element 2j in the low nibble of byte j) and an E4M3 scale per 16 values, as upstream's XPU
+implementation writes them (`qwen4_exp/xpu/ops/qsa_nvfp4.py`). Upstream's Triton QSA kernel reads them slowly on this
+GPU (6.4k prompts 56 instead of 246 t/s, [above](#262144-tokens-2026-12-20)), so the image has two kernels for them
+([`../vllm-intel`](../vllm-intel/README.md)):
+
+- **[`qsa.cl`](../vllm-intel/kernels/qsa.cl) `-DNVFP4`**, the attention: each lane scores one key per 16-byte load of
+  32 values, each group's partial dot product times its scale, and reads its 2 V values from one byte. The nibbles and
+  scales become halves with the same bits (an E2M1 nibble as 2^-14 times its value, an E4M3 scale as 2^-8 times), so
+  the conversion is a few bit operations and the factor 2^22 is applied once to the scores and the output. A 0x7F
+  scale (a group with an inf or a NaN) reads as a NaN, as upstream's: with a comparison and a select, the kernel was
+  25 % slower (2048 rows: 104 ms per layer), with bit operations only 2 % (83.3 against 81.5 ms without NaNs). One
+  group per load was 5 % slower, and 64 values per step with the 4 scales in one load the same.
+- **`qsa_ops.cl`'s `qsa_store_nvfp4`**, the store of each step's K and V in one launch instead of upstream's two
+  Triton launches per layer, bit-identical to them: 8 values per lane, the group's maximum from the neighbouring lane
+  by a subgroup shuffle, the scale rounded to nearest even and the values by upstream's comparisons with the
+  midpoints.
+
+[`test_qsa_nvfp4.py`](../vllm-intel/kernels/test_qsa_nvfp4.py) writes the cache with upstream's store and checks
+both kernels: the store bit-identical (with ties at the midpoints, -0.0, groups of zeros, subnormal and clamped
+scales, inf and NaN, strided rows and skipped slots), the attention against a PyTorch reference over the dequantized
+rows (relative error 0.0016-0.0017, upstream's Triton kernel 0.0024-0.0027, as it rounds to BF16 for `tl.dot`). Per
+layer of Qwen4-35B-A3B (16 query and 2 KV heads, 2048 selected tokens, 5 interleaved rounds, medians):
+
+| | NVFP4 | FP8 | BF16 |
+|---|---|---|---|
+| Prompt chunk, 2048 rows | 83.5 ms | 83.5 ms | 76.6 ms |
+| Decoding with MTP 2, 3 rows | 0.95 ms | 1.05 ms | 0.97 ms |
+| Decoding, 1 row | 1.10 ms | 1.41 ms | 1.33 ms |
+| Store of 2048 rows (upstream's Triton: 0.67 ms) | 0.13 ms | | |
+
+`torch.xpu.synchronize()` does not wait for the OpenCL C kernels (Level Zero's batched command lists): a timing with
+it alone gave 0.2-193 ms for the same 2048-row kernel. `ocl.wait()` does.
+
+**Serving** (`bench_http.py --repeat 2`, as [above](#262144-tokens-2026-12-20), one after another on the same
+server image with the kernels mounted):
+
+| KV cache | KV tokens | Expert cache | Chat | At 6.4k: prompt / generation | Edits: prompt / generation | Prompt, 14.8k | Least RAM available |
+|---|---|---|---|---|---|---|---|
+| FP8, 3.62 GB (the config before) | 280333 | 13 GiB | 20.6 t/s | 243 / 19.8 t/s | 253 / 26.6 t/s | 259 t/s | 3.8 GB |
+| NVFP4, 3.62 GB | 462119 | 13 GiB | 20.7 t/s | 243 / 19.4 t/s | 253 / 26.2 t/s | 260 t/s | 2.2 GB |
+| **NVFP4, 2.4 GB (the config)** | **305661** | **14 GiB** | **21.9 t/s** | **246 / 20.6 t/s** | **255 / 27.2 t/s** | **261 t/s** | **2.8 GB** |
+
+So NVFP4 is as fast as FP8 with the same memory, and with the 1.22 GB that it saves for this context in the expert
+cache, 2-6 % faster in generation. The RAM left available differs between starts by more than the 0.07 GB that the
+two last rows differ in (the same KV and expert cache: 3.8 and 2.2 GB in the first two rows).
+
+**Quality** (as [above](#quality-of-the-fp8-kv-cache-and-the-fp16-state): retrieval at 8k/32k/100k, MTP off, the
+FP16 state, against BF16 K/V and the FP32 state):
+
+| Run | Retrieval | Answers identical | Mean KLD (8k / 32k / 100k) | 99 % KLD | Top-token flips |
+|---|---|---|---|---|---|
+| Noise floor | 120/132 | 121/132 | 0.028 (0.065 / 0.017 / 0.005) | 0.70 | 11 of 896 |
+| FP8 K/V | 122/132 | 113/132 | 0.034 (0.068 / 0.026 / 0.010) | 0.81 | 19 of 841 |
+| **NVFP4 K/V** | **120/132** | **120/132** | 0.042 (0.085 / 0.031 / 0.009) | 1.34 | 12 of 873 |
+
+The answers agree with BF16's as often as the noise floor's, with fewer flips of the top token than FP8, while the
+mean KL divergence is 1.5 times the floor (FP8 1.2 times), mostly at 8k: a small, measurable loss, like FP8's (on the
+RTX A4000s, HyperQwen's NVFP4 cache: 42/44, mean KLD 0.023,
+[`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15)).
+
+**The config** on the rebuilt image ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), the
+kernels from the image instead of mounted): at depth (`--tests depth --depth 32000 100000`, 3 prompts each) at 32k
+prompt 237 / generation 19.7 t/s, at 100k 238 / 20.8 t/s (FP8 with 13 GiB: 236 / 18.8 and 235 / 20.0); a 260644-token
+prompt (`--repeat 1`) in 19.6 min, 221 t/s (FP8 with 8 GiB: 204 t/s); retrieval at 250722 tokens 15/16 single and 5/6
+two-step lookups (20/22, as FP8), in 20.5 min with the prompt. At least 3.1 GB of RAM stayed available in these runs,
+and the server logged no errors.
 
 ## Quality
 
@@ -980,12 +1052,19 @@ uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-em
 uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-embedding \
   --tests generation prompt chat depth edit --depth 6400 --prompt-tokens 14800 --repeat 2 \
   --server-config vllm-l14/config-qwen4-35b-a3b.yaml --label "..."
-# Qwen4-35B-A3B with 262144 tokens (config-qwen4-35b-a3b-262k.yaml): also at depth, a prompt of the full context and
-# retrieval at 250k tokens (each of the last two takes ~20-25 min)
+# Qwen4-35B-A3B with 262144 tokens (config-qwen4-35b-a3b-262k.yaml): also at depth (3 prompts each, ~30 min), a prompt
+# of the full context and retrieval at 250k tokens (each ~20-25 min; without --repeat 1, the prompt runs 3 times)
 uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-embedding \
   --tests depth --depth 32000 100000 --timeout 3000 --server-config vllm-l14/config-qwen4-35b-a3b-262k.yaml --label "..."
 uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-embedding \
-  --tests prompt --prompt-tokens 260644 --timeout 5000 --server-config vllm-l14/config-qwen4-35b-a3b-262k.yaml --label "..."
+  --tests prompt --prompt-tokens 260644 --repeat 1 --timeout 5000 --server-config vllm-l14/config-qwen4-35b-a3b-262k.yaml \
+  --label "..."
 uv run -m agx_ai.benchmark.quality_http --env-file llama-cpp/llama-cpp.env --tests retrieval --depth 250000 \
   --lookups 16 --pairs 6 --timeout 3000 --label "..."
+# The QSA kernels of the NVFP4 cache against upstream's (from the root of the repository; README.md of ../vllm-intel)
+V=/opt/venv/lib/python3.14/site-packages/vllm/agx_intel
+docker run --rm -m 12g --device /dev/dri --group-add $(getent group render | cut -d: -f3) -v vllm-intel-cache:/root/.cache \
+  -e SYCL_CACHE_PERSISTENT=1 -e SYCL_CACHE_DIR=/root/.cache/sycl_cache -e TRITON_CACHE_DIR=/root/.cache/vllm/triton \
+  -e TORCH_EXTENSIONS_DIR=/root/.cache/torch_extensions -w $V --entrypoint python \
+  ghcr.io/agenttix/agx-ai/vllm-intel:qwen4 test_qsa_nvfp4.py
 ```

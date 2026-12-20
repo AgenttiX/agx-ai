@@ -5,6 +5,7 @@ vLLM's Triton kernels (models/qwen4_exp/{amd,xpu}/ops/qsa.py) run their tl.dot a
 of a 78 s prefill step of 2048 tokens of Qwen4-35B-A3B. Qwen4ExpQSAImpl.attend of the XPU implementation calls
 sparse_paged_attention() (vllm-intel-qwen4.patch), which runs qsa.cl for at least MIN_ROWS query rows and returns False
 otherwise (the Triton kernel then runs). index_scores() computes the scores of the QSA indexer (qsa_index.cl).
+The cache is BF16, FP8 e4m3 or NVFP4 (kv-cache-dtype nvfp4); store_nvfp4() writes an NVFP4 one (qsa_ops.cl).
 """
 
 import os
@@ -29,25 +30,40 @@ FP8_KEYS: str = os.environ.get("VLLM_XPU_OCL_QSA_FP8_KEYS", "half")
 _FP8 = (torch.float8_e4m3fn, torch.uint8)
 
 
+def nvfp4_row_bytes(hd: int) -> int:
+    """The bytes per row of an NVFP4 cache (kv-cache-dtype nvfp4): packed E2M1 data, then an E4M3 scale per 16."""
+    return hd // 2 + hd // 16
+
+
+def is_nvfp4(k_cache: torch.Tensor, hd: int) -> bool:
+    """Whether the cache holds NVFP4 rows (uint8 like an FP8 one, told apart by the row length)."""
+    return k_cache.dtype == torch.uint8 and k_cache.shape[-1] == nvfp4_row_bytes(hd) != hd
+
+
 def supported(q: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tensor, indices: torch.Tensor) -> bool:
-    """Whether sparse_paged_attention() can run these shapes (q [rows, heads, HD], caches [blocks, page, kv, HD])."""
+    """Whether sparse_paged_attention() can run these shapes (q [rows, heads, HD], caches [blocks, page, kv, HD]).
+
+    An NVFP4 cache has rows of nvfp4_row_bytes(HD) bytes and needs 2, 4, 8 or 16 V dimensions per lane (HD / NSG / 16).
+    """
     if not (ENABLED and q.device.type == "xpu" and q.dim() == 3 and k_cache.dim() == 4):
         return False
     hd = q.shape[2]
-    # Elements per 16-byte load of K.
-    per_load = 16 if k_cache.dtype in _FP8 else 8
+    nvfp4 = is_nvfp4(k_cache, hd)
+    dpl = hd // (NSG * 16)
     return (
         q.dtype == torch.bfloat16
         and k_cache.dtype == v_cache.dtype
         and k_cache.dtype in (torch.bfloat16, *_FP8)
         and q.shape[0] >= MIN_ROWS
         and q.shape[1] % k_cache.shape[2] == 0
-        and k_cache.shape[3] == hd
+        and v_cache.shape[3] == k_cache.shape[3] == (nvfp4_row_bytes(hd) if nvfp4 else hd)
         and hd % (NSG * 16) == 0
+        and (not nvfp4 or (dpl % 2 == 0 and 16 % dpl == 0))
         and q.stride(2) == k_cache.stride(3) == v_cache.stride(3) == 1
-        and k_cache.stride(2) % per_load == 0
-        and k_cache.stride(1) % per_load == 0
-        and k_cache.stride(0) % per_load == 0
+        # 16-byte loads of K
+        and k_cache.stride(2) * k_cache.element_size() % 16 == 0
+        and k_cache.stride(1) * k_cache.element_size() % 16 == 0
+        and k_cache.stride(0) * k_cache.element_size() % 16 == 0
         and k_cache.data_ptr() % 16 == 0
         and indices.dtype == torch.int32
         and indices.stride(1) == 1
@@ -71,8 +87,8 @@ def sparse_paged_attention(
     """Write the attention of q over its selected K/V rows to out, as vLLM's qsa_sparse_paged_attention().
 
     :param q: the queries [rows, heads, HD] (BF16)
-    :param k_cache: the keys [blocks, page size, KV heads, HD] (a strided view of the paged cache; BF16, or FP8
-        e4m3 with unit scales)
+    :param k_cache: the keys [blocks, page size, KV heads, HD] (a strided view of the paged cache; BF16, FP8 e4m3
+        with unit scales, or NVFP4 rows of nvfp4_row_bytes(HD) uint8)
     :param v_cache: the values, like k_cache
     :param indices: the selected logical token positions of each row [rows, top-k] (int32, -1: none), or with
         positions, the IDs of its selected compressed blocks [rows, block top-k] (valid ones first)
@@ -84,7 +100,7 @@ def sparse_paged_attention(
     :param compress_ratio: the tokens per compressed block (with positions)
     :param output_gate: the logits of the gate, whose sigmoid multiplies the output [rows, heads * HD] (BF16; with
         positions)
-    :param k_scale: the scale of FP8 keys (None: 1)
+    :param k_scale: the scale of FP8 keys (None: 1; NVFP4 rows carry their own scales)
     :param v_scale: the scale of FP8 values (None: 1)
     :return: whether it ran (False: unsupported, nothing written)
     """
@@ -93,7 +109,10 @@ def sparse_paged_attention(
     rows, heads, hd = q.shape
     kv_heads = k_cache.shape[2]
     group = heads // kv_heads
-    fp8 = (" -DFP8_HALF" if FP8_KEYS == "half" else " -DFP8") if k_cache.dtype in _FP8 else ""
+    if is_nvfp4(k_cache, hd):
+        fp8 = " -DNVFP4"
+    else:
+        fp8 = (" -DFP8_HALF" if FP8_KEYS == "half" else " -DFP8") if k_cache.dtype in _FP8 else ""
     blocks: list[torch.Tensor | int] = []
     if positions is not None:
         if output_gate is None or compress_ratio <= 0:
@@ -168,4 +187,45 @@ def index_scores(
          q.stride(0), q.stride(1), k_cache.stride(0), k_cache.stride(1), page_table.stride(0), logits.stride(0),
          rows, query_offset, query_len, k_cache.shape[1], page_table.shape[1], width],
     )
+    return True
+
+
+# The NVFP4 cache store in OpenCL C (qsa_ops.cl) instead of upstream's two Triton launches per layer.
+STORE_NVFP4 = os.environ.get("VLLM_XPU_OCL_QSA_STORE", "1") == "1"
+
+
+def store_nvfp4(
+    key_cache: torch.Tensor, value_cache: torch.Tensor, slot_mapping: torch.Tensor, key: torch.Tensor,
+    value: torch.Tensor,
+) -> bool:
+    """Write key and value to their NVFP4 caches as upstream's qsa_store_nvfp4_cache() of each, bit-identically.
+
+    key and value: [rows, KV heads, HD] (BF16); the caches: [blocks, page size, KV heads, row bytes]; slot_mapping:
+    the slot of each row (int64, < 0: skipped).
+
+    :return: whether it ran (False: unsupported, nothing written)
+    """
+    hd = key.shape[-1]
+    if not (
+        ENABLED and STORE_NVFP4 and key.device.type == "xpu" and key.dim() == value.dim() == 3
+        and key_cache.dim() == 4 and is_nvfp4(key_cache, hd) and value_cache.shape == key_cache.shape
+        and value_cache.stride() == key_cache.stride() and key_cache.stride(3) == 1
+        and key.dtype == value.dtype == torch.bfloat16 and key.shape == value.shape and hd % 128 == 0 and hd <= 1024
+        and key.shape[1] == key_cache.shape[2] and key.stride(2) == value.stride(2) == 1
+        and slot_mapping.dtype == torch.int64 and slot_mapping.dim() == 1 and slot_mapping.stride(0) == 1
+        and slot_mapping.shape[0] <= key.shape[0]
+        and all(x.data_ptr() % 8 == 0 and x.stride(0) % 8 == x.stride(1) % 8 == x.stride(2) % 8 == 0
+                for x in (key_cache, value_cache))
+    ):
+        return False
+    rows = slot_mapping.shape[0]
+    if rows:
+        ocl.launch(
+            ocl.kernel("qsa_ops.cl", "qsa_store_nvfp4", f"-DNVFP4_HD={hd}"),
+            [rows * (hd // 8), key.shape[1], 2],
+            [hd // 8, 1, 1],
+            [key_cache, value_cache, key_cache.stride(0), key_cache.stride(1), key_cache.stride(2), slot_mapping, key,
+             value, key.stride(0), key.stride(1), value.stride(0), value.stride(1), rows, key_cache.shape[0],
+             key_cache.shape[1]],
+        )
     return True

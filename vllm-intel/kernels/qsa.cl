@@ -14,6 +14,7 @@
 // Without it, the tokens themselves and no gate.
 //
 // -DFP8: the cache holds FP8 e4m3 bytes (kv-cache-dtype fp8, unit scales, as the ROCm path requires) instead of BF16.
+// -DNVFP4: rows of packed E2M1 values and an E4M3 scale per 16 (kv-cache-dtype nvfp4, 144 bytes per row of 256).
 
 #define SG 16
 #ifndef NSG
@@ -45,7 +46,33 @@ inline float2 fp8x2(const uint w) {
 }
 #define FP8
 #endif
-#ifdef FP8
+#ifdef NVFP4
+#pragma OPENCL EXTENSION cl_khr_fp16 : enable
+// Each row: HD / 2 bytes of E2M1 pairs (element 2j in the low nibble of byte j, 2j + 1 in the high one), then an E4M3
+// scale per 16 elements (kv-cache-dtype nvfp4, upstream's qsa_nvfp4.qsa_store_nvfp4_cache). Both are read as halves
+// with the same bits: E2M1 as 2^-14 times its value, E4M3 as 2^-8 times (NaN for 0x7F, as upstream's reader), so the
+// scores and the output are multiplied by 2^22 at the end.
+typedef uchar kv_t;
+#define KV_PER_LOAD 32
+#define NV_SCALE 4194304.0f
+#if DPL % 2 || 16 % DPL
+#error "NVFP4 needs an even number of V dimensions per lane within a group of 16"
+#endif
+inline float e4m3h(const uint b) {
+  // 0x7F: the exponent all ones, a NaN (((b & 0x7F) + 1) >> 7 is 1 only for it). A comparison and a select instead
+  // made the attention 25 % slower (2048 rows: 104 instead of 83 ms per layer; without NaNs: 81.5 ms).
+  return (float)as_half((ushort)(((b & 0x7Fu) << 7) | ((b & 0x80u) << 8) | ((((b & 0x7Fu) + 1u) >> 7) * 0x7C00u)));
+}
+// The two nibbles of byte b (bits 0-7) as a half2: (low, high).
+inline float2 e2m1x2(const uint b) {
+  return convert_float2(as_half2(((b & 7u) << 9) | ((b & 8u) << 12) | ((b & 0x70u) << 21) | ((b & 0x80u) << 24)));
+}
+// Of the 4 bytes of w (elements 0-7): elements (0, 4), (2, 6), (1, 5) and (3, 7).
+#define E2M1_04(w) convert_float2(as_half2((((w) & 0x00070007u) << 9) | (((w) & 0x00080008u) << 12)))
+#define E2M1_26(w) convert_float2(as_half2((((w) & 0x07000700u) << 1) | (((w) & 0x08000800u) << 4)))
+#define E2M1_15(w) convert_float2(as_half2((((w) & 0x00700070u) << 5) | (((w) & 0x00800080u) << 8)))
+#define E2M1_37(w) convert_float2(as_half2((((w) & 0x70007000u) >> 3) | ((w) & 0x80008000u)))
+#elif defined(FP8)
 typedef uchar kv_t;
 #define KV(x) lut[x]  // the conversion by a table in local memory
 #define KV_PER_LOAD 16
@@ -134,6 +161,38 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
     if (valid) {
       const long off = tok % page_size;
       const __global uint4* kp = (const __global uint4*)(kc + (long)phys * k_block + off * k_token + (long)kvh * k_head);
+#ifdef NVFP4
+      // 32 elements per load: two groups of 16, each dot product times its scale (a group per load: 2048 rows 5 %
+      // slower; 64 elements per step with the 4 scales in one load: the same).
+      const __global ushort* ks = (const __global ushort*)((const __global uchar*)kp + HD / 2);
+      for (int c = 0; c < HD / KV_PER_LOAD; c++) {
+        const uint4 v = kp[c];
+        const uint sb = ks[c];
+        const float sc0 = e4m3h(sb & 0xFFu), sc1 = e4m3h(sb >> 8);
+        const uint w[4] = {v.x, v.y, v.z, v.w};
+        float k8[32];
+        __attribute__((opencl_unroll_hint)) for (int i = 0; i < 4; i++) {
+          const float2 a = E2M1_04(w[i]), b = E2M1_26(w[i]), e = E2M1_15(w[i]), f = E2M1_37(w[i]);
+          k8[8 * i] = a.x;
+          k8[8 * i + 4] = a.y;
+          k8[8 * i + 2] = b.x;
+          k8[8 * i + 6] = b.y;
+          k8[8 * i + 1] = e.x;
+          k8[8 * i + 5] = e.y;
+          k8[8 * i + 3] = f.x;
+          k8[8 * i + 7] = f.y;
+        }
+        __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) {
+          const __local float* qp = &qs[h][c * KV_PER_LOAD];
+          float d0 = 0.0f, d1 = 0.0f;
+          __attribute__((opencl_unroll_hint)) for (int i = 0; i < 16; i++) {
+            d0 += qp[i] * k8[i];
+            d1 += qp[16 + i] * k8[16 + i];
+          }
+          s[h] += sc0 * d0 + sc1 * d1;
+        }
+      }
+#else
       for (int c = 0; c < HD / KV_PER_LOAD; c++) {
         const uint4 v = kp[c];
 #ifdef FP8
@@ -160,11 +219,17 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
           s[h] += d;
         }
       }
+#endif
       vrow[lid] = (long)phys * v_block + off * v_token + (long)kvh * v_head;
     } else {
       vrow[lid] = -1;
     }
-    __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) S[h][lid] = valid ? s[h] * scale_log2 : -1.0e20f;
+#ifdef NVFP4
+    const float k_scale = scale_log2 * NV_SCALE;
+#else
+    const float k_scale = scale_log2;
+#endif
+    __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) S[h][lid] = valid ? s[h] * k_scale : -1.0e20f;
     const int sg_any = sub_group_any(valid);
     if (lane == 0) any_valid[sg] = sg_any;
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -193,7 +258,16 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
         const long vr = vrow[i];
         if (vr < 0) continue;
         float v[DPL];
+#ifdef NVFP4
+        const float vs = e4m3h(vc[vr + HD / 2 + d0 / 16]);
+        __attribute__((opencl_unroll_hint)) for (int j = 0; j < DPL / 2; j++) {
+          const float2 f = e2m1x2(vc[vr + d0 / 2 + j]) * vs;
+          v[2 * j] = f.x;
+          v[2 * j + 1] = f.y;
+        }
+#else
         __attribute__((opencl_unroll_hint)) for (int j = 0; j < DPL; j++) v[j] = KV(vc[vr + d0 + j]);
+#endif
         __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) {
           const float p = S[h][i];
           l[h] += p;
@@ -204,7 +278,10 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
     barrier(CLK_LOCAL_MEM_FENCE);  // the tile's local memory is reused
   }
   __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) {
-    const float inv = l[h] > 0.0f ? 1.0f / fmax(l[h], 1.0e-20f) : 0.0f;
+    float inv = l[h] > 0.0f ? 1.0f / fmax(l[h], 1.0e-20f) : 0.0f;
+#ifdef NVFP4
+    inv *= NV_SCALE;
+#endif
 #ifdef BLOCKS
     const __global ushort* gp = gate + (long)row * g_row + (long)(kvh * G + h) * g_head + d0;
 #endif
