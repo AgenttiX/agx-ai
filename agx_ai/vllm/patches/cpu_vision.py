@@ -36,6 +36,8 @@ def cpu_vision_enabled() -> bool:
 class CpuVisionTower(nn.Module):
     """Drop-in replacement for vLLM's Qwen3_VisionTransformer that computes on the CPU."""
 
+    input_norm: nn.Module | None
+
     def __init__(self, vision_config: Any, input_norm: nn.Module | None = None) -> None:
         super().__init__()
         cfg_dict = vision_config.to_dict() if hasattr(vision_config, "to_dict") else dict(vision_config)

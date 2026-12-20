@@ -118,12 +118,13 @@ def main() -> None:
     print(f"max |y - ref| / max |ref| = {worst:.1e}")
     for tokens, per_token in ((1, 1), (1, 10), (4, 10), (4, 3), (16, 3)):
         times = []
+        flat: list[tuple[int, list[int], list[float]]] = []
         for _ in range(args.repeat):
             jobs: dict[int, list] = {}
             for t in range(tokens):
                 for slot in rng.choice(len(lines), per_token, replace=False):
                     jobs.setdefault(int(slot), []).append(t)
-            flat = []
+            flat.clear()
             for slot, toks in jobs.items():
                 for at in range(0, len(toks), JOB_TOKENS):
                     part = toks[at:at + JOB_TOKENS]
