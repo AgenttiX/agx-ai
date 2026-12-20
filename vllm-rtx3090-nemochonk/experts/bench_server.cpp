@@ -18,6 +18,8 @@
 // same number for every server, a benchmark cannot show the servers waiting for each other), and STEAL=1 lets the servers
 // claim each other's jobs, as NEMOCHONK_STEAL=1 does (the default with tensor parallelism).
 // The main thread stands in for the GPUs and spins on the answers: it takes the first allowed core outside CPUS (here 0).
+// To compare two versions, set POOL_GB=6 PLACE=fast (and -m 10g): each run gets another part of the RAM, whose speed differs, and
+// without it the same kernel took 271-302 us, with it the same within ~1 %.
 // The arena of 400 random experts (1.3 GB) is larger than the L3 caches, so that the weights come from RAM.
 #include <immintrin.h>
 

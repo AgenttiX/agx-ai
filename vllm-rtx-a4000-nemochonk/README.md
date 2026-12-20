@@ -10,11 +10,11 @@ The same ports and API key as `../vllm-rtx-a4000-qwen4` (the LLM on 9931, the em
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, 48 in its VRAM, which follow the conversation, and all of them in its pinned RAM (the cold ones computed in decode by the CPU, 8 threads per GPU on one CCX of two CCDs each, during the block's mixer, with the next block's read into the L3 caches in advance; streamed to the GPU in prompts), the most used ones in the fastest places of the RAM; the dense layers in int8 (split between the GPUs), the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM, those of the latest 64k tokens in VRAM too; the indexer's scores on the tensor cores; MTP with 2 drafted tokens, or 3 while nearly all are accepted, from the 32768 most frequent tokens (their int8 rows split evenly between the GPUs); text and images, the vision tower streamed from RAM; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1084164 tokens); the VL models 4096 | 12727 / 12664 MiB idle with the VL servers; 15235 / 14992 MiB with text (prompts up to 1M tokens); 14953 / 15166 MiB with four requests and images on all three servers (up to 15307 / 15550 MiB in an earlier start with one request) | Mistral 70-75 GiB (2 x 23.1 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower; up to 85 GiB at the start) + 8-11 GiB for each VL server: ~90 GiB in all | chat 118 t/s, long answers 125 t/s; 120 / 120 / 134 t/s at 6.4k / 32k / 100k; edits 187-195 t/s; 77 t/s at 1M; four requests at once 157-165 t/s in total | 2477 / 3549 / 3572 t/s at 6.4k / 32k / 100k; 1M tokens in 8.5 min (2033 t/s on average) | up to 4 requests at once, which share the context; retrieval 88/88 at 10k and 34k tokens, 42/44 at 100k, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)), in the newer 44-question test at 300k 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, 48 in its VRAM, which follow the conversation, and all of them in its pinned RAM (the cold ones computed in decode by the CPU, 8 threads per GPU on one CCX of two CCDs each, during the block's mixer, with the next block's read into the L3 caches in advance; streamed to the GPU in prompts), the most used ones in the fastest places of the RAM; the dense layers in int8 (split between the GPUs), the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM, those of the latest 64k tokens in VRAM too; the indexer's scores on the tensor cores; MTP with 2 drafted tokens, or 3 while nearly all are accepted, from the 32768 most frequent tokens (their int8 rows split evenly between the GPUs); text and images, the vision tower streamed from RAM; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1084164 tokens); the VL models 4096 | 12727 / 12664 MiB idle with the VL servers; 15235 / 14992 MiB with text (prompts up to 1M tokens; 15403 / 15198 MiB in another start, up to 100k); 14953 / 15166 MiB with four requests and images on all three servers (up to 15307 / 15550 MiB in an earlier start with one request) | Mistral 70-75 GiB (2 x 23.1 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower; up to 85 GiB at the start) + 8-11 GiB for each VL server: ~90 GiB in all | chat 123 t/s, long answers 129 t/s; 132 / 119 / 136 t/s at 6.4k / 32k / 100k; edits 195 t/s; 77 t/s at 1M; four requests at once 159-167 t/s in total | 2772 / 3581 / 3561 t/s at 6.4k / 32k / 100k; 1M tokens in 8.5 min (2033 t/s on average) | up to 4 requests at once, which share the context; retrieval 88/88 at 10k and 34k tokens, 42/44 at 100k, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)), in the newer 44-question test at 300k 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
 
-The speeds and the VRAM: 2026-12-20, with [the next block's experts in the L3 caches](#the-next-blocks-experts-in-the-l3-caches-and-several-requests-2026-12-20),
-the VL servers running and idle, one start (edits: the range of the day). The tokens per second vary with the drafts; the time per step is compared there.
-Not measured since: 300k tokens.
+The speeds and the VRAM: 2026-12-20, with [the faster CPU kernel](#the-cpu-kernel-part-2-2026-12-20), the VL servers running and idle, one start. The tokens
+per second vary with the drafts; the time per step is compared there. Measured just before that kernel: 1M tokens and the VRAM with images. Not
+measured since 2026-12-19: 300k tokens.
 
 The numbers of the sections below are from the days in their titles.
 
@@ -335,6 +335,63 @@ prediction only changes which thread computes what, i.e. the order of sums.
 **Not worth it:** the experts' sums of prompt chunks in BF16 instead of FP32 in the all-reduce (half of the bytes): 3481-3510 against 3456-3495 t/s at
 32k, within the spread. Kept, as decode steps did so already.
 
+### The CPU kernel, part 2 (2026-12-20)
+
+Since the next block's experts are read into the L3 caches in advance, a part of them no longer waits for the RAM, and there the
+kernel's arithmetic counts. [`expert_kernel.h`](../vllm-rtx3090-nemochonk/experts/expert_kernel.h) again, with the weights' layout in the
+RAM and all results unchanged: bit-identical to the kernel before in 420 comparisons of whole experts (1-12 tokens, random and
+extreme weights and inputs). Only blocks of inputs that are all below 2^-64 now count as zeros, so that the added exponents cannot
+wrap around.
+
+**Where the limit is**, µs per expert. One thread with the weights in its L3 cache, and all 16 threads with them in the RAM:
+
+| Tokens per expert | 1 thread, L3: before | after | reading the same bytes | 16 threads, RAM: before | after | reading |
+|---|---|---|---|---|---|---|
+| 1 | 210 | **138** | 28 | 48.9 | 47.7 | 47.1 |
+| 2 | 324 | **250** | 34 | 54.6 | 53.7 | 51.3 |
+| 3 | 451 | **358** | 37 | 58.6 | 56.8 | 53.0 |
+
+So a faster kernel can gain almost nothing for experts that come from the RAM, and up to a third for those in the caches. The changes:
+
+- **w1** (122 -> 82 µs for one token): the weights are decoded once with their signs, and x's sign is applied to them (before: their
+  magnitudes and their signed values, i.e. two lookups each); the scales, powers of two, are added to the exponents of x's scales instead
+  of being multiplied; two rows at a time, as each row's sum is a chain of dependent additions. Four rows were 11 % faster in the caches,
+  but 1.5 times as slow from the RAM; without the software prefetch, w1 took about twice as long from the RAM.
+- **w2** (83 -> 52 µs for one token, 219 -> 154 for three): the active neurons from a bit mask instead of a loop over all; one function
+  compiled for each number of active pairs (1-16), chosen once per block of neurons, as loops of varying lengths cost more in
+  mispredicted branches than the arithmetic; two int16 sums at a time are widened to int32, and they go to the output without
+  an array in between; each token reads only its own neurons' rows, not those of the other tokens.
+- **The server** prepares x once per request instead of once per job (up to 16 jobs per expert), and puts the outputs in order once.
+
+`bench_server.cpp`, both servers, µs for the slower one (4 runs each, alternating, the same within ~1 %; `POOL_GB=6 PLACE=fast`, as otherwise
+each run gets another part of the RAM, and the same kernel took 271-302 µs):
+
+| Experts per server x tokens per expert | With the prediction: before | after | Without it: before | after |
+|---|---|---|---|---|
+| 5 x 1 | 265 | **234** (-12 %) | 332 | 318 (-4 %) |
+| 5 x 2 | 353 | **294** (-17 %) | 418 | 371 (-11 %) |
+| 6 x 4 | 642 | **521** (-19 %) | 682 | 580 (-15 %) |
+
+**The served model**, with both kernels in one library for this test and switched between the requests of one start, as two starts differ by more
+than the gain (4 rounds in alternating order; the same kernel twice: 15.72 and 15.74 ms):
+
+| | Chat | Long answers | Edits | 32k of context | Prompts of 32k |
+|---|---|---|---|---|---|
+| Before, ms per step | 15.86-15.93 (15.89) | 15.51-15.63 (15.57) | 17.33-17.50 (17.41) | 16.09-16.90 (16.51) | 3509-3537 t/s |
+| **After** | 15.55-15.72 (**15.66**) | 15.30-15.40 (**15.34**) | 17.07-17.20 (**17.13**) | 15.61-16.63 (**16.16**) | **3578-3602 t/s** |
+| | -1.5 % | -1.5 % | -1.6 % | -2.2 % | +2 % |
+
+The CPU answers a request in 212-250 instead of 232-274 µs, but in most blocks the GPU has other work meanwhile. With 1 / 2 / 4
+agents (16k tokens of context each, 4 runs of each kernel) the mean total rose from 96 / 132 / 158 to 99 / 140 / 163 t/s; single runs overlap.
+
+**The whole** (the built image before that check for tiny inputs, which costs no measurable time; one start): chat 123, long answers 129, edits 195 t/s; 132 / 119 / 136 t/s at 6.4k / 32k / 100k, prompts there 2772 / 3581 /
+3561 t/s (the tokens per second of single starts vary with the drafts; the table above is the fair comparison); retrieval 130/132 (130-132 before);
+`parallel_check` with 4 clients: 177 answers, all right; peak VRAM 15403 / 15198 MiB. 1M tokens were not measured again.
+
+**Not done:** a transposed layout of w1 (32 neurons at a time, so that the scales are applied once per 32 inputs). By the count of the
+instructions it would save another ~15-30 % of w1, i.e. less than 1 % of a step, but the kernels of the GPUs and of the Radeon VII read
+the same layout.
+
 ### Prompts without the wait for the CPU (2026-12-20)
 
 A trace with the kernels' names (Nsight Systems in the container, `nsys launch --trace=cuda --cuda-graph-trace=node` around `vllm
@@ -535,6 +592,8 @@ The wait is short in most blocks (median 12 µs) and long in a few (a tenth abov
 depends on how many of a step's experts are cold. It was 225 µs per block before, and is 98 now.
 
 ### The CPU kernel
+
+(Both matrices have newer versions: [part 2](#the-cpu-kernel-part-2-2026-12-20).)
 
 In isolation (one thread, random weights with 46 % of the neurons active), an expert for one token took 476 µs: w1
 193 µs, w2 278 µs, i.e. ~5 GB/s, compute-bound. Two changes, in `expert_kernel.h` of `../vllm-rtx3090-nemochonk`:

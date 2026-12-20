@@ -1955,6 +1955,12 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     Software prefetch 2-8 rows ahead made it 13-27 % slower (the hardware prefetchers keep up), and pinning the threads
     inside the WSL 2 VM 8-20 % slower (the vCPUs still float over P- and E-cores). Measure the cached speed before
     optimizing a CPU kernel's inner loop.
+  - **An AVX2 kernel for MXFP4 experts in the caches** (2026-12-20, Zen 2, `../vllm-rtx-a4000-nemochonk/README.md`, "The CPU kernel,
+    part 2"): 20-35 % less time, bit-identical. What helped: one function compiled per number of active neuron pairs (varying
+    loop lengths cost more in mispredicted branches than the arithmetic), power-of-two scales added to the exponent of the
+    input's scale, two rows at a time (the chain of `fmadd`), inputs prepared once per request instead of per job. Experts
+    that come from the RAM gained 2-3 %, and a decode step 1.5-2 %. To measure so little, switch between both versions within
+    one start of the server: two starts differ by up to 6 %.
   - **Not used: pre-gating the CPU experts** (2026-12-13, `../vllm-t550/README.md#pre-gating-and-the-profilers-2026-12-13`):
     the next layer's router applied to the current MoE input predicted 56-66 % of its 8 experts, and the pool read them
     while the GPU computed; decode 4-12 % slower in one server (16.2-17.6 vs. 18.2-18.4 t/s, the more read the slower),

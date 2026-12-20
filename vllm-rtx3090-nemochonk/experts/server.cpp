@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <new>
 #include <string>
 #include <thread>
@@ -648,8 +649,7 @@ class Server {
       used_[id] = true;
     }
     expert_forward(Expert{experts_[block_ * EXPERTS + j.expert]}, board->pair_tokens + j.first,
-                   board->pair_weights + j.first, j.n, qx_.data(), xs_.data(), outputs_[id].data(), *scratch_[id],
-                   j.r0, j.r1);
+                   board->pair_weights + j.first, j.n, inputs_.get(), outputs_[id].data(), *scratch_[id], j.r0, j.r1);
   }
 
   void work_boards(int id) {
@@ -706,12 +706,12 @@ class Server {
     }
     // The experts with the most tokens first, as they take the longest
     std::stable_sort(jobs_.begin(), jobs_.end(), [](const Job& a, const Job& b) { return a.n > b.n; });
-    if (qx_.size() < values) {
-      qx_.resize(values);
-      xs_.resize(values / BLOCK);
+    if (max_tokens_ < tokens) {
+      max_tokens_ = tokens;
+      inputs_ = std::make_unique<Input[]>(tokens);
       for (auto& o : outputs_) o.resize(values);
     }
-    quantize_signed(x, static_cast<int>(values), qx_.data(), xs_.data());
+    for (int t = 0; t < tokens; ++t) prepare_input(x + static_cast<size_t>(t) * LATENT, inputs_[t]);
     tokens_ = tokens;
     y_ = y;
     run([this](int id) { work(id); });
@@ -740,20 +740,19 @@ class Server {
         used_[id] = true;
       }
       const Job& j = jobs_[i];
-      expert_forward(Expert{j.expert}, j.tokens, j.weights, j.n, qx_.data(), xs_.data(), outputs_[id].data(),
-                     *scratch_[id], j.r0, j.r1);
+      expert_forward(Expert{j.expert}, j.tokens, j.weights, j.n, inputs_.get(), outputs_[id].data(), *scratch_[id],
+                     j.r0, j.r1);
     }
   }
 
   void merge(int id) {
-    const size_t values = static_cast<size_t>(tokens_) * LATENT, part = (values / n_ + 15) / 16 * 16;
+    const size_t values = static_cast<size_t>(tokens_) * LATENT, part = (values / n_ + 63) / 64 * 64;
     const size_t from = std::min(values, part * id), to = std::min(values, from + part);
     if (from == to) return;
     std::memset(y_ + from, 0, (to - from) * sizeof(float));
     for (int w = 0; w < n_; ++w) {
       if (!used_[w]) continue;
-      const float* o = outputs_[w].data();
-      for (size_t i = from; i < to; ++i) y_[i] += o[i];
+      add_outputs(outputs_[w].data() + from, y_ + from, to - from);
     }
   }
 
@@ -799,8 +798,8 @@ class Server {
   int pair_tokens_[STEP_TOKENS * TOP_K];
   float pair_weights_[STEP_TOKENS * TOP_K];
   alignas(64) float x_[STEP_TOKENS * LATENT];
-  std::vector<int8_t> qx_;
-  std::vector<float> xs_;
+  std::unique_ptr<Input[]> inputs_;  // of the tokens
+  int max_tokens_ = 0;
   HostWork work_{};
   double work_end_ = 0;
   alignas(64) std::atomic<bool> work_ready_{false};
@@ -960,12 +959,15 @@ void nemo_server_stats(void* server, uint64_t* out) {
 // The kernel alone, for tests: out += weights * expert(x) for n tokens of FP32 x.
 void nemo_expert_forward(const uint8_t* expert, const float* x, const float* weights, int n, float* out) {
   auto* s = new (std::align_val_t(64)) Scratch;
-  std::vector<int8_t> q(static_cast<size_t>(n) * H);
-  std::vector<float> scale(static_cast<size_t>(n) * HB);
+  const auto in = std::make_unique<Input[]>(n);
+  std::vector<float> y(static_cast<size_t>(n) * H);
   std::vector<int> tokens(n);
-  for (int i = 0; i < n; ++i) tokens[i] = i;
-  quantize_signed(x, n * H, q.data(), scale.data());
-  expert_forward(Expert{expert}, tokens.data(), weights, n, q.data(), scale.data(), out, *s);
+  for (int i = 0; i < n; ++i) {
+    tokens[i] = i;
+    prepare_input(x + static_cast<size_t>(i) * H, in[i]);
+  }
+  expert_forward(Expert{expert}, tokens.data(), weights, n, in.get(), y.data(), *s);
+  add_outputs(y.data(), out, y.size());
   ::operator delete(s, std::align_val_t(64));
 }
 }

@@ -45,6 +45,8 @@ Measured here; the image is shared with `../vllm-rtx-a4000-nemochonk`, where it 
 - Not run on this machine yet, and not in the numbers above: in prompts, the CPU gets only the tokens of a chunk that its
   experts need, and its share follows measured costs (`agx_share.py`, corrected by the measured times on each machine).
   +12-15 % at 32k-100k tokens on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/README.md`).
+- Not run on this machine yet: the CPU kernel is bit-identical and takes 20-35 % less time per expert in the L3 cache
+  (`../vllm-rtx-a4000-nemochonk/README.md`, "The CPU kernel, part 2").
 - Not run on this machine yet: the jobs of the CPU server are in lists per L3 cache (`BoardList`). Only with tensor parallelism
   (`NEMOCHONK_PREDICT`, off by default); with one GPU, the server's path has not changed.
 

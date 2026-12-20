@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-20: a faster CPU kernel
+
+Decode steps 1.5-2.2 % shorter (chat 15.66 instead of 15.89 ms, edits 17.13 instead of 17.41), prompts of 32k tokens 2 % faster, both
+kernels alternating in one start. README.md, "The CPU kernel, part 2".
+
+- The CPU kernel of the experts: 20-35 % less time per expert in the L3 cache, bit-identical, the same layout in the RAM. Experts that
+  come from the RAM are limited by its bandwidth as before.
+
 ## 2026-12-20: the next block's experts in the L3 caches, several requests
 
 Decode steps 3-8 % shorter (chat 16.1 instead of 17.0 ms, edits 17.6 instead of 18.3, 32k of context 17.0 instead of 18.5; 6 and 5

@@ -2,7 +2,7 @@
 
 ## Optimizations, by the expected gain
 
-A step takes ~16 ms in chat and ~17.6 in edits (README.md, "The next block's experts in the L3 caches, and several requests"). Tested
+A step takes ~15.7 ms in chat and ~17.1 in edits (README.md, "The CPU kernel, part 2"). Tested
 and not adopted: int4 to 6-bit dense layers, other constants of the experts' scores, one all-reduce per MoE block, cold experts on the
 GPUs (always, or only in heavy blocks), both hardware threads of the CPU servers' cores, the experts' projections in int8. vLLM's own
 work leaves the GPU idle for only 0.1 ms per step.
@@ -17,7 +17,8 @@ Decode:
 2. **The hot experts' w1** (1.3 ms in edits; a kernel of its own instead of Humming's, perhaps 0.5 ms less, about half of which counts, as
    it overlaps with the CPU's work).
 3. **The exchange of the logits** (0.2-0.4 ms): only the candidates of the sampler instead of the whole vocabulary.
-4. **The CPU kernel's w1** reads its rows whole for every token (~130 of ~213 µs for one token).
+4. **The CPU kernel's w1** (82 of 138 µs for one token in the L3 cache): a transposed layout, so that the scales are applied once per
+   32 inputs, perhaps 15-30 % less. Less than 1 % of a step, and the GPUs' and the Radeon VII's kernels read the same layout.
 
 Prompts and memory:
 
