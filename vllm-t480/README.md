@@ -2,7 +2,8 @@
 
 vLLM v0.35.0 built for the NVIDIA GeForce MX150 (2 GB, Pascal GP108, sm_61) of the ThinkPad T480, with the patches
 of the generic image ([`../vllm`](../vllm/README.md)), for Qwen4-35B-A3B
-([`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml), the default since 2026-12-05), Qwen3.6-35B-A3B
+([`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml), the default since 2026-12-05; with an NVFP4 KV cache for
+twice the context, [`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml)), Qwen3.6-35B-A3B
 ([`config-qwen3.6-35b-a3b.yaml`](config-qwen3.6-35b-a3b.yaml), its checkpoint deleted on 2026-12-05), Gemma 4 26B-A4B QAT
 ([`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml)) and E2B QAT
 ([`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml)).
@@ -10,6 +11,7 @@ of the generic image ([`../vllm`](../vllm/README.md)), for Qwen4-35B-A3B
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
 | `qwen/qwen4-35b-a3b`: Qwen4-35B-A3B, processreap's GPTQ int4 regrouped to group 32 for the dp4a kernels, int4 lm_head, embedding, hyper-connections and PLE and indexer projections, PLE table read from the disk, experts and **KV cache in RAM**, FP8 KV cache, no MTP | **131072** | 1979 MiB the whole GPU (with 32k-129.5k tokens, [below](#decode-kernels-2026-12-12)) | 21.1 GiB, +0.47 GiB with the compact scales of the CPU experts (~19 GiB of it pinned: the experts, the embedding and the 1.58 GiB KV cache; the rest mostly the page cache of the 41 GB PLE file) | chat **15.3 t/s**, 16.4 t/s (generation test), edits 14.2 t/s, **14.2 / 14.0 / 13.2 t/s at 6.4k / 32k / 100k tokens** ([full benchmark of 2026-12-14](#the-full-benchmark-of-2026-12-14); 2026-12-13, before the compact scales of the CPU experts: chat 14.8, 13.4 / 13.7 / 12.8 t/s) | **128-129 t/s** (6.4k-32k), 118.2 t/s (100k), 118.7 t/s (129.5k: 18 min) (2026-12-12: 116 / 118 / 108.5 / 114.5 t/s) | Measured on a warm laptop with the CPU limited to 72 °C and undervolted ([below](#the-cpus-temperature-limit-and-undervolt-2026-12-10)) and the fan at `full-speed` since 2026-12-13 (level 7 before, [below](#the-fan-2026-12-10)), both of which made the earlier configurations faster. Chunks of 3264 tokens since 2026-12-12 ([below](#3264-token-prefill-chunks-2026-12-12): the hyper-connection combine in place, the MoE's SiLU in its GEMM and a 128 KiB cuBLAS workspace made room for them; 48 MiB of KV page copies), decode kernels of 2026-12-12 ([below](#decode-kernels-2026-12-12): a GEMV for rows of K <= 512, the hyper-connection mix in one kernel, the convolution states on the GPU), the CPU experts' rows in pairs with software prefetches and the sampling parameters on the GPU since 2026-12-13, their compact scales in the image since 2026-12-14 ([below](#the-cpu-experts-compact-scales-2026-12-13)), the n-gram rows read with direct I/O since 2026-12-11 ([below](#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11)), and the int4 PLE and indexer projections, which make room for larger copies of the KV pages ([below](#vram-for-larger-copies-of-the-kv-pages-2026-12-11)). Decode: the experts and the QSA attention on the CPU ([below](#qsa-decode-attention-on-the-cpu-2026-12-07)), a GPU copy of the Gated DeltaNet states ([below](#the-gated-deltanet-states-on-the-gpu-2026-12-06)); prefill: the experts copied over PCIe, the QSA attention and its indexer on CUDA cores over GPU copies of the KV pages and keys ([below](#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06), [below](#where-the-time-goes-now-2026-12-07)), 3264-token chunks. The KV cache in pinned RAM (`kv_cache_host`, [below](#context-in-ram-2026-12-06)): 16 times the context of the KV cache on the GPU at the same chat speed. Needs `v0.34.patch` of 2026-12-06 and `triton-pascal.patch` ([below](#qwen4-35b-a3b)). The int4 hyper-connections cost a little quality (mean KLD 1.4 times the noise floor, [below](#quality-1)). **Generates about twice and processes prompts 1.7 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen4-35b-a3b-2026-12-05): chat 5.7-5.9 t/s, prompts 60 t/s, before the CPU's temperature limit, with which llama.cpp has not been measured) **with 3 times the context** (41984 tokens) |
+| `qwen/qwen4-35b-a3b` with an **NVFP4 KV cache** ([`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml)): as above, the QSA layers' K/V in Qwen4's QAT NVFP4 format instead of FP8 | **262144** | 1979 MiB the whole GPU (as FP8, also with a 255k-token context) | ~21.7 GiB (0.14 GiB more pinned than FP8: 1.72 GiB of KV cache for 267185 tokens); 22.6-22.8 GiB in the container with the page cache of the PLE file | chat 15.4 t/s, 16.4 t/s (generation test), edits 14.1 t/s, 14.4 / 13.9 / 13.5 / 12.3 t/s at 6.4k / 32k / 100k / 255k tokens ([2026-12-20](#nvfp4-kv-cache-2026-12-20)) | 128-129 t/s (6.4k-32k), **126.0 t/s (100k)**, 109.9 t/s (255k: 39 min) | **Twice the context at the speed of the FP8 configuration** (prompts at 100k tokens 7 % faster), with CUDA-core and AVX2 kernels for the NVFP4 rows ([below](#nvfp4-kv-cache-2026-12-20)). Needs an image with `v0.35-offload.patch` of 2026-12-20 (measured with the patched files mounted into the image of 2026-12-14). Retrieval as FP8 (39/44 at 9.4k tokens, 38/44 at 61k), mean KLD 0.039 against FP8, 2-3 times the noise floor: a small loss, as on the RTX A4000. One stall in the first benchmark, not reproduced ([below](#nvfp4-kv-cache-2026-12-20)) |
 | `google/gemma-4-26b-a4b-qat`: Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 16384 | 1941 MiB peak (whole GPU) | 16.1 GiB (12.4 GiB of it the pinned experts and embedding) + 4 GiB of CPU KV cache | **11.1 t/s** (generation test), chat **10.1 t/s**, 8.6-8.8 t/s at 6.4k tokens | 78.3 t/s (4k-token prompt), 72.2 t/s (6.4k), 64.8 t/s (14.8k) | Decode: the experts on the CPU (4 threads); prefill: the experts copied to the GPU over PCIe. A conversation evicted from the GPU comes back from RAM in 2.4 s instead of 84 s (6k tokens). Text only; images (~42 s each, +6.7 GiB of RAM) and async scheduling (+2-4 %, 9216 tokens) as [alternatives](#images-2026-12-03). **Generates 1.5-1.9 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md): 7.4 t/s, chat 5.4 t/s), which processes 4k-token prompts ~6 % faster (83 t/s) and holds 26624 tokens |
 | `google/gemma-4-e2b-qat`: Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill of the KV-shared layers | 65536 | 1923 MiB peak | 9.4 GiB (2.7 GiB of it the pinned embeddings, 3.5 GiB the vision and audio towers on the CPU) + 2 GiB of CPU KV cache | chat **34.0-35.2 t/s**, **27.3-28.2 / 21.2-21.7 / 16.3-16.6 t/s** at 6.4k / 16k / 32k tokens | **658-720 t/s (4k), 578-619 t/s (6.4k), 399-422 t/s (16k), 271 t/s (32k), 164 t/s (64k)** | The KV-shared layers skip the prompt tokens ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02)). Images (10.6 s for 1280x960), audio and video with the vision and audio towers on the CPU ([below](#images-audio-and-video-2026-12-02)). A conversation evicted from the GPU comes back from RAM in 0.7 s instead of 62 s (12k tokens). MTP 1 or 3 [as alternatives](#draft-tokens-2026-12-03) (MTP 3: edits +14 %). Prompt processing as fast as llama.cpp (658 t/s at 4k, 344 at 16k), which holds 32768 tokens; vLLM generates 15-30 % faster (llama.cpp with MTP: chat 26.6 t/s, 22.7 / 19.0 t/s at 6.4k / 16k), [below](#vllm-or-llamacpp) |
 | `qwen/qwen3.6-35b-a3b`: Qwen3.6-35B-A3B, int4 (group 32) from BF16 for the dp4a kernels, experts in RAM, no MTP (the checkpoint deleted on 2026-12-05, superseded by Qwen4) | 35840 | 1943 MiB peak | 21.3 GB (17.4 GiB of it the pinned experts and embedding) + 2 GiB of CPU KV cache | chat **12.2-13.1 t/s**, 11.0-11.4 / 9.9-10.3 t/s at 6.4k / 14k tokens | 93-94 t/s (6.4k), 83 t/s (14k), 63 t/s (34k) | Decode: the experts on the CPU; prefill: the experts copied over PCIe, the Gated DeltaNet layers with the recurrent kernel of `v0.34.patch`. A conversation evicted from the GPU comes back from RAM in 8.7 s instead of 68 s (8k tokens). **Generates 1.8 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen36-35b-a3b-2026-12-01): chat 7.2 t/s), processes prompts about as fast, and holds 46 % more tokens (35840 with 1088-token prefill chunks; 26624 or 16384 with faster prompts, [below](#a-smaller-activation-peak-and-1088-token-chunks-2026-12-03)) |
@@ -1911,6 +1913,99 @@ The phases of `qsa_decode_cpu` ([above](#qsa-decode-attention-on-the-cpu-2026-12
   queries, the latter two with many equal scores; the decode for all 256 bytes). They save ~1.2 ms per token at 100k
   tokens and ~0.4 ms at 6.4k, within the noise of the generation speed of single runs. Needs the next image.
 
+### NVFP4 KV cache (2026-12-20)
+
+[`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml): the K/V of the 10 QSA layers in NVFP4 instead
+of FP8, for **262144 tokens of context** (the FP8 configuration holds 131072) in about the same RAM. Qwen4 was trained
+with this cache (QAT): per head and token, 128 bytes of E2M1 pairs and 16 E4M3 scales (one per 16 values, no global
+scale), 288 bytes for K and V instead of 512. With the indexer's keys and the Gated DeltaNet states, the KV cache now
+takes 6.9 instead of 11.8 KB per token: 1.85 GB (1.72 GiB) hold 267185 tokens, where the FP8 cache's 1.7 GB held
+144179.
+
+vLLM v0.35.0 has no NVFP4 cache for Qwen4 (upstream added it later, read only through FlashInfer on sm_89+, and
+HyperQwen's Triton kernel for sm_80/86 needs tensor cores to be fast), so
+[`../vllm/v0.35-offload.patch`](../vllm/v0.35-offload.patch) adds `kv-cache-dtype: nvfp4` for GPUs without tensor
+cores, with three new kernels:
+
+- **The store** (`qsa_store_nvfp4` in [`../vllm/patches/qsa_cc.cu`](../vllm/patches/qsa_cc.cu)): one warp per token
+  and head, each lane 8 values (half a scale group: the group's maximum with one shuffle); the E4M3 scale rounded to
+  nearest even in integer arithmetic (Pascal has no FP8 conversion), the E2M1 codes through the scaled midpoints of
+  upstream's `_store_qat_row`. Bit-identical to that reference, also for zero, tiny, NaN and infinite groups. It
+  writes the rows over PCIe into the cache in pinned RAM.
+- **The prefill attention** (the CUDA-core kernel of [QSA prefill](#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06),
+  now also for NVFP4 rows): each lane reads one 32-bit word of the row (its 8 dimensions: nibble k is dimension k) and
+  its scale byte, and decodes two nibbles per `half2` with integer bit moves (magnitude to FP16 bits 11-9, sign to bit
+  15: exact values x 2^-14, 0.5 included as a subnormal) and one exact conversion to FP32. The lane's 8 dimensions
+  share one scale, so it multiplies the partial dot product (and the probability for P V) instead of the values; the
+  host folds the 2^22 of the decode into the scales. The same kernel reads the pages from their GPU copies or from
+  RAM; it also takes fewer than 16 query rows and runs in CUDA graphs, as no other kernel reads the format here.
+- **The CPU decode attention** (`decode16_nv` in [`../vllm/patches/dp4a_w4a8_cpu.cpp`](../vllm/patches/dp4a_w4a8_cpu.cpp)):
+  8 bytes give 16 nibbles in dimension order (mask, shift, interleave), one `pshufb` maps them to their values x 2 as
+  signed bytes, two widening conversions to FP32 and one multiply by the scale (x 2^-1).
+
+[`../tests/test_vllm_qsa_nvfp4.py`](../tests/test_vllm_qsa_nvfp4.py) checks them in the image against a PyTorch
+reference: the store bit for bit (8192 rows); the prefill attention, with the cache in VRAM or in pinned RAM and with
+all, some or none of the pages copied to the GPU, in each variant, and the CPU decode, both within two FP16 steps of
+FP32 attention over the dequantized rows. Standalone, with the rows on the GPU, the prefill kernel takes 327 instead
+of 310 ms per layer for a 3264-token chunk over 2048 keys (+5 %: the nibbles take a few more integer operations than
+the FP8 bytes); it reads 44 % fewer bytes, which matters where the pages are read from RAM.
+
+The full benchmark (the same tests as [on 2026-12-14](#the-full-benchmark-of-2026-12-14), a test container with the
+patched files mounted, fan at `full-speed`):
+
+| | FP8, 131072 tokens (2026-12-14) | **NVFP4, 262144 tokens** |
+|---|---|---|
+| KV cache | 1.58 GiB, 144179 tokens | 1.72 GiB, **267185 tokens** |
+| Generation (256 tokens) | 16.4 t/s | 16.4 t/s |
+| Chat | 15.3 t/s (14.9-15.5) | 15.4 t/s (15.0-15.5) |
+| Prompt / generation after 6.4k tokens | 128.2 / 14.2 t/s | 127.9 / 14.4 t/s |
+| After 32k tokens | 128.8 / 14.0 t/s | 129.0 / 13.9 t/s |
+| After 100k tokens | 118.2 / 13.2 t/s | **126.0** / 13.5 t/s |
+| After 255k tokens (one request: 39 min) | (129.5k-token prompt: 118.7 t/s) | 109.9 / 12.3 t/s |
+| 6.7k-token prompt | | 134.7 t/s |
+| Edits | 14.2 t/s (prompt 122.8 t/s) | 14.1 t/s (prompt 125.3 t/s) |
+| Peak VRAM (the GPU) | 1979 MiB | 1979 MiB |
+
+- **The same speed** up to 32k tokens, within the run-to-run spread.
+- **Prompts at 100k tokens are 7 % faster**: the 48 MiB of KV page copies on the GPU (`VLLM_QSA_STAGE_MAX_MB`) now
+  hold 80 pages (87k tokens) instead of 45 (49k), so fewer of the selected keys are read from RAM.
+- **Generation at depth** is unchanged: decode reads 44 % fewer bytes of the 2048 selected tokens, but its time at
+  depth goes to the indexer's FP16 compressed keys (256 bytes per 4 tokens and layer, read at the RAM's speed,
+  [above](#the-cpus-qsa-decode-attention-at-depth-2026-12-14)), which NVFP4 does not change. At 255k tokens they take
+  an estimated ~12 ms of a token's 81 ms (from the 100k profile): 12.3 t/s ([TODO](TODO.md): FP8 indexer keys).
+- **The full context works**: a 255038-token code context (the KV cache 91 % full) at 109.9 t/s and then 12.3 t/s,
+  the VRAM peak as at 6.4k tokens. Prompts slow down past the ~87k tokens that the GPU copies of the pages hold, as
+  more of the selected keys are read from RAM over PCIe.
+- **The VRAM** peaked as before (1979 MiB the GPU, 1938 MiB the server's processes), although the RoPE table on the
+  GPU doubles with the context (16 -> 32 MiB for 262144 positions): it took most of the ~16 MiB that were left
+  ([TODO](TODO.md)). No buffer on the GPU depends on the KV format. The block size stays 1088 tokens (vLLM sizes it
+  with 512 bytes per head and token, as for FP8; with the block-outermost layout this only pads the Gated DeltaNet
+  pages of each block, it does not make them overlap), so the prefill chunks stay at 3264 tokens.
+
+Quality (`quality_http.py --tests retrieval --depth 8000 60000 --logprobs 20`), against the FP8 configuration of
+2026-12-12 (routers on cuBLAS, the last full quality run, [above](#decode-kernels-2026-12-12)):
+
+| | Retrieval at 9.4k tokens | At 61k tokens | Same answers (9.4k) | Mean KLD | 99 % KLD | Top-token flips |
+|---|---|---|---|---|---|---|
+| FP8 (reference) | 39/44 (32/32, 7/12) | | | | | |
+| Noise floor: FP8 runs that change nothing or only FP16 rounding | | | 39-40/44 | 0.013-0.019 (0.047) | 0.47-0.48 (1.19) | 4-5 (8) |
+| **NVFP4** | 39/44 (32/32, 7/12) | 38/44 (32/32, 6/12) | 40/44 | 0.039 | 1.00 | 4 of 278 |
+
+The same retrieval score, and the answers' distributions 2-3 times as far from FP8 as the noise floor of runs that
+change nothing, but closer than the fused QSA prepare, which changes only the rounding of some FP16 values: a small,
+measurable loss, as on the RTX A4000 ([`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15):
+mean KLD 2 times the floor at 32k tokens, equal at 120k). Upstream measured the next-token NLL over 100k-token texts
+at +0.0015 against FP8 (HyperQwen). The two-step lookups at 61k tokens are hard for this model in any format
+([above](#context-in-ram-2026-12-06): 4/12 with FP8 in the configuration of 2026-12-06).
+
+**A stall.** In the first run of the full benchmark, the server stopped making progress in the prefill of the second
+32k-token context (after the generation, prompt, chat and 6.4k tests): the GPU at 100 % for over 15 min, the engine's
+main thread blocked in a kernel launch (the GPU's queue full), the CPU MoE's mailbox thread idle. Two more passes of
+the same tests (the 32k test alone, then the full benchmark) and the quality and long-context tests did not stall.
+The GPU's two wait kernels that poll pinned memory for a CPU thread (the CPU MoE's mailbox, the PLE rows read from
+the SSD with direct I/O) are the suspects; the FP8 configuration uses the same ones. The next stall gets a diagnosis:
+the thread states, their kernel wait channels and a native `py-spy dump` (as in [Commands](#commands)).
+
 ## The Intel iGPU (not used)
 
 Measured on 2026-12-01 with the probe of [`../vllm-t550/igpu`](../vllm-t550/igpu/README.md), to see whether the UHD
@@ -2015,6 +2110,19 @@ uv run -m agx_ai.benchmark.bench_http --url http://localhost:9935 --env-file lla
 uv run -m agx_ai.benchmark.quality_http --url http://localhost:9935 --env-file llama-cpp/llama-cpp.env \
     --tests retrieval --depth 6000 60000 --logprobs 20 --timeout 7200 --label "..." \
     --reference "vLLM Qwen4 Pascal: int4 hyper-connections, chunks 512"
+```
+
+The NVFP4 kernels' tests (in the image, ~3 min to compile the first time; `--run-slow -s` adds the prefill kernel's
+time per layer against FP8 rows), and a stalled server's diagnosis (the engine's threads with their kernel wait
+channels, and its Python and native stacks from a sidecar container that may trace it):
+
+```sh
+docker run --rm --gpus all -m 8g -v .:/w:ro -w /w --entrypoint sh ghcr.io/agenttix/agx-ai/vllm-pascal:latest -c \
+    "uv pip install -q pytest && python3 -m pytest -p no:cacheprovider -o addopts= tests/test_vllm_qsa_nvfp4.py"
+pid=$(pgrep -f "VLLM::EngineCor" | head -1)
+for t in /proc/$pid/task/*; do echo "$(basename $t) $(awk '{print $3}' $t/stat) $(cat $t/wchan) $(cat $t/comm)"; done
+docker run --rm --pid=container:vllm-t480 --cap-add SYS_PTRACE --entrypoint /usr/local/bin/py-spy \
+    ghcr.io/agenttix/agx-ai/vllm-pascal:latest dump --native --pid "$(docker exec vllm-t480 pgrep -f EngineCore | head -1)"
 ```
 
 Qwen3.6-35B-A3B needs the CPU experts and the recurrent Gated DeltaNet prefill too (add

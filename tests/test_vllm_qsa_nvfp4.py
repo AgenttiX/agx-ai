@@ -1,0 +1,301 @@
+"""Tests of the NVFP4 K/V cache kernels of the CUDA-core QSA attention (vllm/patches/qsa_cc.cu, dp4a_w4a8_cpu.cpp).
+
+Qwen4's QAT NVFP4 cache (kv-cache-dtype nvfp4 with v0.35-offload.patch;
+../vllm-t480/README.md#nvfp4-kv-cache-2026-12-20) against a PyTorch reference:
+
+- the store (qsa_store_nvfp4) bit for bit against the quantization of vLLM's _store_qat_row (an E4M3 scale per 16
+  values, round to nearest even), random rows plus all-zero, tiny and NaN groups;
+- the prefill attention (qsa_cc with NVFP4 rows) against FP32 attention over the dequantized rows, with the pages read
+  from the cache in VRAM or in pinned host memory, and from GPU copies of all or some of them, in each variant;
+- the CPU decode attention (qsa_decode_cpu) likewise for one query row;
+- (slow) the prefill kernel's time per layer with NVFP4 and FP8 rows.
+
+They need PyTorch with CUDA, nvcc, a GPU and vLLM, and are skipped otherwise. In the vllm-pascal image (which has
+no pytest, and none of the coverage plugins of pyproject.toml's options):
+``docker run --rm --gpus all -m 8g -v .:/w:ro -w /w --entrypoint sh IMAGE -c "uv pip install -q pytest &&
+python3 -m pytest -p no:cacheprovider -o addopts= tests/test_vllm_qsa_nvfp4.py"`` (add ``--run-slow -s`` for the
+timings).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import shutil
+import sys
+import time
+import types
+
+import pytest
+
+torch: types.ModuleType = pytest.importorskip("torch")
+cpp_extension: types.ModuleType = pytest.importorskip("torch.utils.cpp_extension")
+
+REPO = Path(__file__).parents[1]
+D: int = 256  # head size
+G: int = 8  # query heads per KV head
+HKV: int = 2  # KV heads
+RATIO: int = 4  # the indexer's compression ratio
+TOPK: int = 2048  # selected tokens per query
+NVW: int = D // 2 + D // 16  # bytes of an NVFP4 row
+E2M1: torch.Tensor = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
+
+
+def _load_module(name: str, path: Path) -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def workdir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The patch modules next to their kernel sources, as in the image."""
+    if shutil.which("c++") is None or cpp_extension.CUDA_HOME is None or not torch.cuda.is_available():
+        pytest.skip("no C++ compiler, CUDA toolkit or GPU")
+    pytest.importorskip("vllm")
+    work = tmp_path_factory.mktemp("qsa_nvfp4")
+    for f in ("qsa_cc.py", "dp4a_w4a8.py"):
+        (work / f).write_text((REPO / "agx_ai" / "vllm" / "patches" / f).read_text())
+    for f in ("qsa_cc.cu", "dp4a_w4a8.cu", "dp4a_w4a8_cpu.cpp"):
+        (work / f).write_text((REPO / "vllm" / "patches" / f).read_text())
+    return work
+
+
+@pytest.fixture(scope="module")
+def cc(workdir: Path) -> types.ModuleType:
+    """qsa_cc.py (compiles qsa_cc.cu on first use)."""
+    module = _load_module("agx_test_qsa_cc", workdir / "qsa_cc.py")
+    if not module.cuda_cores_only(torch.cuda.current_device()):
+        pytest.skip("the CUDA-core QSA kernels are for GPUs without tensor cores")
+    return module
+
+
+@pytest.fixture(scope="module")
+def uva() -> types.FunctionType:
+    """The get_accelerator_view_from_cpu_tensor of vLLM (a GPU view of pinned host memory, as kv_cache_host)."""
+    return pytest.importorskip("vllm.utils.torch_utils").get_accelerator_view_from_cpu_tensor
+
+
+@pytest.fixture(scope="module")
+def dp4a(workdir: Path) -> types.ModuleType:
+    """dp4a_w4a8.py (compiles dp4a_w4a8.cu and dp4a_w4a8_cpu.cpp on first use)."""
+    return _load_module("agx_test_dp4a", workdir / "dp4a_w4a8.py")
+
+
+def quantize_ref(x: torch.Tensor) -> torch.Tensor:
+    """[n, 256] float -> [n, 144] uint8 NVFP4 rows, as vLLM's _store_qat_row."""
+    groups = x.float().reshape(x.shape[0], D // 16, 16)
+    a = groups.abs()
+    amax = torch.where(a == a, a, torch.inf).amax(-1)  # noqa: PLR0124 (NaN test)
+    scale = (amax * torch.tensor(1.0 / 6.0, dtype=torch.float32)).clamp(2.0**-9, 448.0).to(torch.float8_e4m3fn)
+    scale_bytes = torch.where(amax < torch.inf, scale.view(torch.uint8), torch.tensor(0x7F, dtype=torch.uint8))
+    s = scale.float()[..., None]
+    code = (
+        (a > 0.25 * s).int()
+        + (a >= 0.75 * s).int()
+        + (a > 1.25 * s).int()
+        + (a >= 1.75 * s).int()
+        + (a > 2.5 * s).int()
+        + (a >= 3.5 * s).int()
+        + (a > 5.0 * s).int()
+    )
+    sign = (groups.view(torch.int32) >> 31) & 1
+    nib = (code | (sign << 3)).reshape(x.shape[0], D // 2, 2)
+    packed = (nib[..., 0] | (nib[..., 1] << 4)).to(torch.uint8)
+    return torch.cat([packed, scale_bytes.to(torch.uint8)], dim=1)
+
+
+def dequantize_ref(rows: torch.Tensor) -> torch.Tensor:
+    """[..., 144] uint8 -> [..., 256] float32."""
+    packed = rows[..., : D // 2].long()
+    nib = torch.stack([packed & 15, packed >> 4], dim=-1).flatten(-2)
+    value = E2M1.to(rows.device)[nib & 7] * torch.where(nib >= 8, -1.0, 1.0)
+    scale = rows[..., D // 2 :].contiguous().view(torch.float8_e4m3fn).float()
+    return (value.unflatten(-1, (D // 16, 16)) * scale[..., None]).flatten(-2)
+
+
+def test_store(cc: types.ModuleType) -> None:
+    torch.manual_seed(0)
+    n = 4096
+    magnitudes = torch.logspace(-6, 3, n, device="cuda")[:, None, None]
+    x = (torch.randn(n, HKV, D, dtype=torch.float16, device="cuda") * magnitudes).half()
+    x[0] = 0
+    x[1, 0, :16] = 1e-7
+    x[2, 1, 5] = float("nan")
+    x[3, 0, 40] = float("inf")
+    x[4, :, :] = -0.0
+    pages, page = 8, 1024
+    cache = torch.zeros(pages, page, HKV, 2 * NVW, dtype=torch.uint8, device="cuda")
+    k_cache = cache[..., :NVW]
+    slots = torch.randperm(pages * page, device="cuda")[:n]
+    slots[7] = -1
+    cc.store_nvfp4(x, slots, k_cache)
+    got = cache.view(-1, HKV, 2 * NVW)[slots[slots >= 0], :, :NVW].cpu()
+    want = quantize_ref(x[slots >= 0].reshape(-1, D).cpu()).view(-1, HKV, NVW)
+    bad = (got != want).any(-1)
+    assert not bad.any(), f"store: {bad.sum().item()} rows differ, e.g. {got[bad][0]} != {want[bad][0]}"
+    assert (cache[..., NVW:] == 0).all(), "store: wrote the V half"
+    # The int32 slots too.
+    cache.zero_()
+    cc.store_nvfp4(x, slots.int(), k_cache)
+    assert (cache.view(-1, HKV, 2 * NVW)[slots[slots >= 0], :, :NVW].cpu() == want).all()
+    print(f"store: {n * HKV} rows bit-exact")
+
+
+def max_excess(got: torch.Tensor, want: torch.Tensor) -> float:
+    """The largest error beyond ~2 FP16 steps (the output is rounded to FP16 before and after the gate): <= 0 passes."""
+    got, want = got.float().cpu(), want.float().cpu()
+    return ((got - want).abs() - (1e-3 + 2.0**-9 * want.abs())).max().item()
+
+
+def reference_attention(
+    q: torch.Tensor,
+    kv: torch.Tensor,
+    indices: torch.Tensor,
+    table: torch.Tensor,
+    token_to_req: torch.Tensor,
+    gate: torch.Tensor,
+    page: int,
+    scale: float,
+) -> torch.Tensor:
+    """FP32 attention of each row over its selected tokens' dequantized rows, gated as the kernels."""
+    out = torch.empty(q.shape, dtype=torch.float16)
+    k_all = dequantize_ref(kv[..., :NVW].cpu())
+    v_all = dequantize_ref(kv[..., NVW:].cpu())
+    qf, gf = q.float().cpu(), gate.float().cpu()
+    for r in range(q.shape[0]):
+        count = int(indices[r, -1])
+        tok = indices[r, :count].long().cpu()
+        req = int(token_to_req[r])
+        phys = table[req].cpu()[tok // page]
+        k = k_all[phys, tok % page]  # [n, HKV, D]
+        v = v_all[phys, tok % page]
+        for h in range(HKV):
+            s = qf[r, h * G : (h + 1) * G] @ k[:, h].T * scale
+            p = torch.softmax(s, dim=-1)
+            o = (p @ v[:, h]).half().float()
+            out[r, h * G : (h + 1) * G] = (o * torch.sigmoid(gf[r, h * G : (h + 1) * G])).half()
+    return out
+
+
+def make_case(
+    rows: int, ctx: int, page: int
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Queries, a cache of NVFP4 rows on the CPU, the block table of 2 requests, token_to_req, gates, selections."""
+    torch.manual_seed(1)
+    pages_per_req = (ctx + page - 1) // page
+    num_blocks = 2 * pages_per_req + 3
+    kv_rows = torch.randn(num_blocks * page, HKV, 2, D, device="cuda") * 2
+    kv = torch.empty(num_blocks, page, HKV, 2 * NVW, dtype=torch.uint8)
+    flat = kv_rows.reshape(-1, D).cpu()
+    q8 = quantize_ref(flat).view(num_blocks, page, HKV, 2, NVW)
+    kv[..., :NVW] = q8[:, :, :, 0]
+    kv[..., NVW:] = q8[:, :, :, 1]
+    table = torch.randperm(num_blocks - 1, dtype=torch.int32)[: 2 * pages_per_req].view(2, pages_per_req)
+    q = (torch.randn(rows, HKV * G, D, device="cuda") * 2).half()
+    gate = torch.randn(rows, HKV * G, D, device="cuda").half()
+    token_to_req = (torch.arange(rows, device="cuda") % 2).int()
+    indices = torch.full((rows, TOPK + 1), -1, dtype=torch.int32)
+    for r in range(rows):
+        pos = ctx - rows + r
+        n = min(TOPK, pos + 1)
+        indices[r, :n] = torch.randperm(pos + 1)[:n].sort().values.int()
+        indices[r, TOPK] = n
+    return q, kv, table, token_to_req, gate, indices
+
+
+def test_prefill(cc: types.ModuleType, uva: types.FunctionType) -> None:
+    page, ctx, rows = 512, 6000, 96
+    q, kv, table, token_to_req, gate, indices = make_case(rows, ctx, page)
+    scale = D**-0.5
+    want = reference_attention(q, kv, indices, table, token_to_req, gate, page, scale)
+    kv_host = kv.pin_memory()
+    kv_uva = uva(kv_host)
+    for name, cache in (("GPU", kv.cuda()), ("host", kv_uva)):
+        k_cache, v_cache = cache[..., :NVW], cache[..., NVW:]
+        for stage_pages in (None, table.shape[1], 3):
+            stage = None
+            if stage_pages is not None:
+                width = table.shape[1]
+                rows_ = table[:, width - stage_pages :].cuda()
+                staged = cache.index_select(0, rows_.reshape(-1).long())
+                stage_map = torch.full_like(table, -1).cuda()
+                copies = torch.arange(2 * stage_pages, dtype=torch.int32).view(2, -1)
+                stage_map[:, width - stage_pages :] = copies.cuda()
+                stage = (staged[..., :NVW], staged[..., NVW:], stage_map)
+            for variant in (0, 2, 4, 6):
+                out = torch.empty_like(q)
+                setattr(cc, "_VARIANT", variant)  # noqa: B010 (a module's private setting)
+                cc.attention(
+                    q, k_cache, v_cache, indices.cuda(), table.cuda(), token_to_req, gate, out, scale, 1.0, stage
+                )
+                err = (out.float().cpu() - want.float()).abs().max().item()
+                excess = max_excess(out, want)
+                assert excess <= 0, f"prefill {name} stage {stage_pages} variant {variant}: max error {err}"
+            print(f"prefill ({name}, staged pages {stage_pages}): max abs error {err:.2e}, within 2 FP16 steps")
+    setattr(cc, "_VARIANT", -1)  # noqa: B010
+
+
+@pytest.mark.slow
+def test_prefill_speed(cc: types.ModuleType) -> None:
+    """One QSA layer of a 3264-token chunk over 2048 selected keys each, NVFP4 against FP8 rows on the GPU."""
+    torch.manual_seed(2)
+    rows, page, ctx = 3264, 1088, 32768
+    blocks = ctx // page + 2
+    q = torch.randn(rows, HKV * G, D, device="cuda").half()
+    gate = torch.randn_like(q)
+    table = torch.arange(blocks - 1, dtype=torch.int32, device="cuda")[None]
+    token_to_req = torch.zeros(rows, dtype=torch.int32, device="cuda")
+    indices = torch.sort(torch.randint(0, ctx - rows, (rows, TOPK), device="cuda", dtype=torch.int32)).values
+    indices = torch.cat([indices, torch.full((rows, 1), TOPK, dtype=torch.int32, device="cuda")], dim=1)
+    out = torch.empty_like(q)
+    for name, width in (("fp8", D), ("nvfp4", NVW)):
+        cache = torch.randint(0, 256, (blocks, page, HKV, 2 * width), dtype=torch.uint8, device="cuda")
+        if width == D:
+            cache &= 0x77  # finite FP8
+        k, v = cache[..., :width], cache[..., width:]
+        for _ in range(2):
+            cc.attention(q, k, v, indices, table, token_to_req, gate, out, D**-0.5, 1.0, None)
+        torch.cuda.synchronize()
+        t = time.perf_counter()
+        for _ in range(3):
+            cc.attention(q, k, v, indices, table, token_to_req, gate, out, D**-0.5, 1.0, None)
+        torch.cuda.synchronize()
+        print(f"prefill kernel, {name}: {(time.perf_counter() - t) / 3 * 1e3:.1f} ms per layer (3264 rows)")
+        del cache
+
+
+def test_cpu_decode(dp4a: types.ModuleType, uva: types.FunctionType) -> None:
+    """One decode row at position ctx - 1, attending to all of its blocks (fewer than the top-k) and the tail."""
+    torch.manual_seed(3)
+    page, ctx = 1024, 1803  # all 450 blocks (< 512) and a tail of 3 tokens: no top-k
+    pages = (ctx + page - 1) // page
+    q, kv, table, _, gate, _ = make_case(1, ctx, page)
+    kv_host = kv.pin_memory()
+    kv_uva = uva(kv_host)
+    # The indexer's compressed keys: [blocks, cpage, 1, 128] fp16, all blocks visible.
+    cpage = page // RATIO
+    ckc_host = torch.randn(pages + 1, cpage, 1, 128).half().pin_memory()
+    ckc = uva(ckc_host)
+    ctab = torch.arange(pages, dtype=torch.int32, device="cuda")[None]
+    visible = torch.tensor([ctx // RATIO], dtype=torch.int32, device="cuda")
+    pos = torch.tensor([ctx - 1], dtype=torch.int64, device="cuda")
+    qi = torch.randn(1, 4, 128, device="cuda").half()
+    out = torch.zeros_like(q)
+    mtab = table[:1].cuda()
+    dp4a.qsa_decode_cpu(
+        qi, ckc, ctab, visible, pos, q, gate, kv_uva[..., :NVW], kv_uva[..., NVW:], mtab, out,
+        D**-0.5 * 1.4426950408889634, 1.0, TOPK // RATIO, RATIO,
+    )
+    torch.cuda.synchronize()
+    indices = torch.full((1, TOPK + 1), -1, dtype=torch.int32)
+    indices[0, :ctx] = torch.arange(ctx, dtype=torch.int32)
+    indices[0, TOPK] = ctx
+    want = reference_attention(q, kv, indices, table[:1], torch.zeros(1), gate, page, D**-0.5)
+    err = (out.float().cpu() - want.float()).abs().max().item()
+    assert max_excess(out, want) <= 0, f"CPU decode: max error {err}"
+    print(f"CPU decode: max abs error {err:.2e}, within 2 FP16 steps")

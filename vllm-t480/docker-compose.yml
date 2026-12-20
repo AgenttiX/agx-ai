@@ -94,6 +94,8 @@ services:
       - vllm-cache:/root/.cache/vllm
       # Select the LLM model here
       - ./config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro
+      # Qwen4-35B-A3B with an NVFP4 KV cache: 262144 tokens of context (README.md#nvfp4-kv-cache-2026-12-20)
+      # - ./config-qwen4-35b-a3b-nvfp4.yaml:/etc/vllm/config.yaml:ro
       # - ./config-qwen3.6-35b-a3b.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-e2b-qat.yaml:/etc/vllm/config.yaml:ro

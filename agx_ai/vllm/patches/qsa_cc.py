@@ -13,6 +13,8 @@ there and 0 below; see qsa_cc.cu): 55 instead of 62 ms per layer on the T550.
 The indexer's prefill scores likewise (index_logits(), from qsa_select_paged_prefill() in
 models/qwen4_exp/nvidia/ops/qsa_indexer.py): Triton's kernel takes 8-row tiles on Pascal, which read every compressed
 key again for every 8 rows (from RAM with kv_cache_host). VLLM_QSA_INDEX_CUDA_CORE=0 turns that off.
+An NVFP4 KV cache (Qwen4's QAT format, kv-cache-dtype nvfp4; 2026-12-20): store_nvfp4() writes it and attention()
+reads it, at any number of rows and in CUDA graphs (vLLM's Triton kernel reads it only on sm_89+ through FlashInfer).
 Compiled on first use with torch's JIT extension loader (cached in TORCH_EXTENSIONS_DIR).
 """
 
@@ -73,8 +75,31 @@ def _device_index(t: torch.Tensor) -> int:
     return t.device.index if t.device.index is not None else torch.cuda.current_device()
 
 
+NVFP4_ROW = 256 // 2 + 256 // 16  # bytes per head and token of an NVFP4 K or V row (head size 256)
+
+
+def supported_nvfp4(q: torch.Tensor, k_cache: torch.Tensor) -> bool:
+    """Whether attention() takes an NVFP4 cache: any number of rows, also in CUDA graphs (no other kernel reads it)."""
+    return (
+        q.is_cuda
+        and cuda_cores_only(_device_index(q))
+        and q.dtype == torch.float16
+        and k_cache.dtype == torch.uint8
+        and q.shape[2] == 256
+        and k_cache.shape[3] == NVFP4_ROW
+        and q.shape[1] == 8 * k_cache.shape[2]
+    )
+
+
+def store_nvfp4(x: torch.Tensor, slots: torch.Tensor, cache: torch.Tensor) -> None:
+    """Write K or V rows x [rows, heads, 256] fp16 to an NVFP4 cache [blocks, page, heads, 144] at slots (< 0: skip)."""
+    _load().qsa_store_nvfp4(x, slots, cache)
+
+
 def supported(q: torch.Tensor, k_cache: torch.Tensor) -> bool:
     """Whether the kernel takes these arguments of qsa_sparse_paged_attention()."""
+    if k_cache.dim() == 4 and k_cache.shape[3] == NVFP4_ROW:
+        return supported_nvfp4(q, k_cache)
     return (
         ENABLED
         and q.shape[0] >= MIN_ROWS

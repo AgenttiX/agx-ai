@@ -26,7 +26,12 @@
 //   per layer: 62 (31) ms for the original (0), 63 (30) half2, 66 (38) 4 heads, 55.5 (29.5) both (3, the default on
 //   sm_70+), and 59-96 (33-53) with prefetch (spills). The same outputs within 1e-4 (Triton's: 410 (223) ms).
 //
-// Inputs: q [rows, Hq, 256] fp16, k/v cache [blocks, page, Hkv, 256] uint8 (FP8 e4m3 bytes, strides given), the
+// - NVFP4 (2026-12-20): the K/V cache in Qwen4's QAT NVFP4 format instead of FP8 (rows of 144 instead of 256 bytes,
+//   so 1.7 times the tokens in the same memory), decoded with integer bit moves (decode_nv, scale_nv: Pascal has no
+//   FP4/FP8 conversion) and FP32 products; qsa_store_nvfp4 below writes it.
+//
+// Inputs: q [rows, Hq, 256] fp16, k/v cache [blocks, page, Hkv, 256] uint8 (FP8 e4m3 bytes, strides given; or
+// [blocks, page, Hkv, 144] NVFP4 rows), the
 // packed selection [rows, topk + 1] int32 (logical token indices, the last column the count of valid entries),
 // block_table [requests, width] int32, token_to_req [rows] int32, gate [rows, Hq, 256] fp16. Output: out like q.
 
@@ -75,6 +80,29 @@ __device__ __forceinline__ void decode8h(uint2 w, half2 (&h)[DPL / 2]) {
   }
 }
 
+// NVFP4 (QAT, the format Qwen4 was trained with; nv variants): a row of 256 values is 128 bytes of E2M1 pairs (byte j
+// holds dimension 2j in its low and 2j+1 in its high nibble, so nibble k of a 32-bit word is dimension k) and 16 E4M3
+// scales, one per 16 values; no global scale. A lane's 8 dimensions are one 32-bit word and half a scale group.
+constexpr int NVW = D / 2 + D / 16;  // bytes per row
+
+// 8 E2M1 nibbles -> 8 floats x 2^-14: each nibble's magnitude bits go to FP16 bits 11..9 (0.5 lands on the subnormal
+// 2^-15) and its sign to bit 15, two nibbles (k, k + 4) per half2, then converted exactly to FP32.
+__device__ __forceinline__ void decode_nv(uint32_t x, float (&f)[DPL]) {
+#pragma unroll
+  for (int k = 0; k < 4; ++k) {
+    const uint32_t y = x >> (4 * k);
+    const uint32_t w = ((y & 0x00070007u) << 9) | ((y & 0x00080008u) << 12);
+    const float2 v = __half22float2(*reinterpret_cast<const __half2*>(&w));
+    f[k] = v.x;
+    f[k + 4] = v.y;
+  }
+}
+
+// A positive E4M3 scale byte -> float x 2^-8 (exact: its bits shifted into FP16's, subnormals included).
+__device__ __forceinline__ float scale_nv(uint32_t b) {
+  return __half2float(__ushort_as_half(static_cast<unsigned short>((b & 0x7Fu) << 7)));
+}
+
 // One round of the reduce-scatter: lanes with the bit OFF keep the upper half of their HALF partial sums, the others
 // the lower half, and each adds its partner's copy of the half it keeps.
 template <int OFF, int HALF, int N>
@@ -90,7 +118,9 @@ __device__ __forceinline__ void reduce_scatter_step(float (&p)[N], int lane) {
 // H2: half2 products (see the top). GH: query heads per warp, 8 (the whole group) or 4 (two warps per group, which
 // halves the registers of the queries, accumulators and partial scores: twice the warps per SM). PF: the next tile's
 // keys and values are loaded before the current tile is computed.
-template <bool H2, int GH, bool PF>
+// NV: an NVFP4 cache (FP32 products only, H2 false); its values decode to x 2^-22, which the host folds into
+// score_scale and output_scale.
+template <bool H2, int GH, bool PF, bool NV = false>
 __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     const half* __restrict__ q, const uint8_t* __restrict__ kc, const uint8_t* __restrict__ vc,
     const int* __restrict__ indices, const int* __restrict__ block_table, const int* __restrict__ token_to_req,
@@ -102,6 +132,7 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
   constexpr int NP = GH * KT;   // partial scores per lane and tile
   constexpr int SPL = NP / 32;  // complete scores per lane after the reduce-scatter
   constexpr int SPLIT = G / GH;  // warps per (row, KV head)
+  static_assert(!(H2 && NV), "NVFP4 has FP32 products only");
   __shared__ float4 smem[WPB][2][NP / 4];
   const int lane = threadIdx.x & 31;
   const int warp = threadIdx.x >> 5;
@@ -158,7 +189,8 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
   const long safe_request = max(min(request, num_requests - 1), 0);
   const int* table = block_table + safe_request * s_table;
   const int* map_row = stage_map ? stage_map + safe_request * s_map : nullptr;
-  const long lane_offset = lane * DPL;
+  const long lane_offset = NV ? lane * 4 : lane * DPL;
+  const long scale_offset = D / 2 + (lane >> 1);  // NV: this lane's scale byte
 
   // Lanes 0-7 resolve the 8 keys of the tile at j0 to byte offsets in the cache; all lanes then load their 8 bytes of
   // each key and value row (a coalesced 256-byte row per warp).
@@ -188,9 +220,15 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     valid_mask = __ballot_sync(FULL, valid) & ((1u << KT) - 1);
 #pragma unroll
     for (int t = 0; t < KT; ++t) {
-      const long o = __shfl_sync(FULL, offset, t) + lane_offset;
-      kraw[t] = *reinterpret_cast<const uint2*>(kc + o);
-      vraw[t] = *reinterpret_cast<const uint2*>(vc + o);
+      const long base = __shfl_sync(FULL, offset, t);
+      if constexpr (NV) {
+        // The 4 bytes of this lane's 8 dimensions (a coalesced 128-byte row per warp) and its scale byte.
+        kraw[t] = make_uint2(*reinterpret_cast<const uint32_t*>(kc + base + lane_offset), kc[base + scale_offset]);
+        vraw[t] = make_uint2(*reinterpret_cast<const uint32_t*>(vc + base + lane_offset), vc[base + scale_offset]);
+      } else {
+        kraw[t] = *reinterpret_cast<const uint2*>(kc + base + lane_offset);
+        vraw[t] = *reinterpret_cast<const uint2*>(vc + base + lane_offset);
+      }
     }
   };
   if constexpr (PF) {
@@ -229,13 +267,19 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
         }
       } else {
         float kf[DPL];
-        decode8(kcur[t], kf);
+        float ks = 1.f;
+        if constexpr (NV) {
+          decode_nv(kcur[t].x, kf);
+          ks = scale_nv(kcur[t].y);  // the lane's 8 dimensions share one scale: applied to its partial sums
+        } else {
+          decode8(kcur[t], kf);
+        }
 #pragma unroll
         for (int h = 0; h < GH; ++h) {
           float s = 0.f;
 #pragma unroll
           for (int d = 0; d < DPL; ++d) s = fmaf(qr[h][d], kf[d], s);
-          p[h * KT + t] = s;
+          p[h * KT + t] = NV ? s * ks : s;
         }
       }
     }
@@ -306,7 +350,13 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
 #pragma unroll
       for (int t = 0; t < KT; ++t) {
         float vf[DPL];
-        decode8(vcur[t], vf);
+        float vs = 1.f;
+        if constexpr (NV) {
+          decode_nv(vcur[t].x, vf);
+          vs = scale_nv(vcur[t].y);
+        } else {
+          decode8(vcur[t], vf);
+        }
         float w[GH];
 #pragma unroll
         for (int h4 = 0; h4 < GH / 4; ++h4) {
@@ -316,8 +366,9 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
 #pragma unroll
         for (int h = 0; h < GH; ++h) {
           l[h] += w[h];
+          const float wv = NV ? w[h] * vs : w[h];
 #pragma unroll
-          for (int d = 0; d < DPL; ++d) acc[h][d] = fmaf(w[h], vf[d], acc[h][d]);
+          for (int d = 0; d < DPL; ++d) acc[h][d] = fmaf(wv, vf[d], acc[h][d]);
         }
       }
     }
@@ -353,7 +404,15 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
             double score_scale, double output_scale, std::optional<torch::Tensor> staged_k,
             std::optional<torch::Tensor> staged_v, std::optional<torch::Tensor> stage_map, int64_t variant) {
   TORCH_CHECK(q.dim() == 3 && q.size(2) == D && q.scalar_type() == at::kHalf && q.stride(2) == 1);
-  TORCH_CHECK(k_cache.dim() == 4 && k_cache.size(3) == D && k_cache.scalar_type() == at::kByte);
+  TORCH_CHECK(k_cache.dim() == 4 && (k_cache.size(3) == D || k_cache.size(3) == NVW) &&
+              k_cache.scalar_type() == at::kByte);
+  // An NVFP4 cache (rows of NVW bytes): its values decode to x 2^-22 (decode_nv, scale_nv).
+  const bool nv = k_cache.size(3) == NVW;
+  if (nv) {
+    score_scale *= 4194304.0;
+    output_scale *= 4194304.0;
+  }
+  const int align = nv ? 4 : 8;  // 4- or 8-byte loads of the cache rows
   TORCH_CHECK(v_cache.sizes() == k_cache.sizes() && v_cache.strides() == k_cache.strides());
   TORCH_CHECK(k_cache.stride(3) == 1 && v_cache.stride(3) == 1);
   TORCH_CHECK(q.size(1) == k_cache.size(2) * G, "QSA CUDA-core kernel: 8 query heads per KV head");
@@ -364,7 +423,7 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
   // 16-byte loads of q, the gate and out, 8-byte loads of the cache rows.
   TORCH_CHECK(q.stride(1) % 8 == 0 && q.stride(0) % 8 == 0 && gate.stride(1) % 8 == 0 && gate.stride(0) % 8 == 0);
   TORCH_CHECK(out.stride(1) % 8 == 0 && out.stride(0) % 8 == 0);
-  TORCH_CHECK(k_cache.stride(0) % 8 == 0 && k_cache.stride(1) % 8 == 0 && k_cache.stride(2) % 8 == 0);
+  TORCH_CHECK(k_cache.stride(0) % align == 0 && k_cache.stride(1) % align == 0 && k_cache.stride(2) % align == 0);
   const int rows = q.size(0);
   const int kv_heads = k_cache.size(2);
   if (rows == 0) return;
@@ -376,7 +435,8 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
     const auto& sv = *staged_v;
     const auto& sm = *stage_map;
     TORCH_CHECK(sk.scalar_type() == at::kByte && sk.dim() == 4 && sk.sizes().slice(1) == k_cache.sizes().slice(1));
-    TORCH_CHECK(sk.stride(3) == 1 && sk.stride(0) % 8 == 0 && sk.stride(1) % 8 == 0 && sk.stride(2) % 8 == 0);
+    TORCH_CHECK(sk.stride(3) == 1 && sk.stride(0) % align == 0 && sk.stride(1) % align == 0 &&
+                sk.stride(2) % align == 0);
     TORCH_CHECK(sv.strides() == sk.strides());
     TORCH_CHECK(static_cast<const uint8_t*>(sv.data_ptr()) - static_cast<const uint8_t*>(sk.data_ptr()) ==
                     static_cast<const uint8_t*>(v_cache.data_ptr()) - static_cast<const uint8_t*>(k_cache.data_ptr()),
@@ -397,10 +457,16 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
       qsa_cc_kernel<false, G, false>, qsa_cc_kernel<true, G, false>, qsa_cc_kernel<false, 4, false>,
       qsa_cc_kernel<true, 4, false>,  qsa_cc_kernel<false, G, true>, qsa_cc_kernel<true, G, true>,
       qsa_cc_kernel<false, 4, true>,  qsa_cc_kernel<true, 4, true>};
+  // NVFP4: the FP32 products of each variant (bit 0 ignored).
+  static constexpr Kernel nv_kernels[8] = {
+      qsa_cc_kernel<false, G, false, true>, qsa_cc_kernel<false, G, false, true>,
+      qsa_cc_kernel<false, 4, false, true>, qsa_cc_kernel<false, 4, false, true>,
+      qsa_cc_kernel<false, G, true, true>,  qsa_cc_kernel<false, G, true, true>,
+      qsa_cc_kernel<false, 4, true, true>,  qsa_cc_kernel<false, 4, true, true>};
   TORCH_CHECK(variant >= 0 && variant < 8);
   const int split = (variant & 2) ? G / 4 : 1;
   const int blocks = (rows * kv_heads * split + WPB - 1) / WPB;
-  auto kernel = kernels[variant];
+  auto kernel = nv ? nv_kernels[variant] : kernels[variant];
   kernel<<<blocks, WPB * 32, 0, c10::cuda::getCurrentCUDAStream()>>>(
       reinterpret_cast<const half*>(q.data_ptr()), k_cache.data_ptr<uint8_t>(), v_cache.data_ptr<uint8_t>(),
       indices.data_ptr<int>(), block_table.data_ptr<int>(), token_to_req.data_ptr<int>(),
@@ -553,7 +619,107 @@ void qsa_idx_logits(torch::Tensor q, torch::Tensor keys, torch::Tensor query_sta
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The NVFP4 K or V cache write (Qwen4's QAT format, as vLLM's _store_qat_row of models/qwen4_exp/nvidia/ops/qsa_nvfp4.py
+// in later versions, with the E4M3 scale rounded in integer arithmetic as HyperQwen's qsa-nvfp4-sm86 for GPUs without
+// FP8 conversions): per 16 values, the scale clamp(amax / 6, 2^-9, 448) rounded to the nearest even E4M3 (0x7F for a
+// group with a NaN or an infinity), and each value's E2M1 code rounded to the nearest even through scaled midpoints.
+// One warp per (row, head): lane l holds dimensions 8l..8l+7, half of scale group l / 2.
+
+namespace {
+
+// The E4M3 code of a positive float in [2^-9, 448], rounded to the nearest even.
+__device__ __forceinline__ uint32_t e4m3_rne_code(float v) {
+  const uint32_t bits = __float_as_uint(v);
+  const int exp = (bits >> 23) & 0xFF;
+  const uint32_t mant = bits & 0x7FFFFFu;
+  uint32_t r = mant >> 20;
+  const uint32_t rem = mant & 0xFFFFFu;
+  r += (rem > 0x80000u) || (rem == 0x80000u && (r & 1u));
+  if (exp >= 121) return ((static_cast<uint32_t>(exp - 120) + (r >> 3)) << 3) | (r & 7u);
+  // Subnormal E4M3 (below 2^-6): multiples of 2^-9.
+  const float t = v * 512.f;
+  const float m = floorf(t);
+  const float f = t - m;
+  uint32_t mi = static_cast<uint32_t>(m);
+  mi += (f > 0.5f) || (f == 0.5f && (mi & 1u));
+  return mi;
+}
+
+// The float value of a positive E4M3 code.
+__device__ __forceinline__ float e4m3_value(uint32_t code) {
+  const uint32_t c = code & 0x7Fu, e = c >> 3, m = c & 7u;
+  return e == 0 ? static_cast<float>(m) * (1.f / 512.f) : __uint_as_float(((e + 120u) << 23) | (m << 20));
+}
+
+template <typename SlotT>
+__global__ void __launch_bounds__(WPB * 32) qsa_store_nvfp4_kernel(
+    const half* __restrict__ x, const SlotT* __restrict__ slots, uint8_t* __restrict__ cache, int rows, int heads,
+    long sx_row, long sx_head, int page_size, int num_blocks, long s_block, long s_token, long s_head) {
+  const int lane = threadIdx.x & 31;
+  const int unit = blockIdx.x * WPB + (threadIdx.x >> 5);
+  if (unit >= rows * heads) return;
+  const int row = unit / heads, head = unit % heads;
+  const long slot = static_cast<long>(slots[row]);
+  const long page = slot / page_size;
+  if (slot < 0 || page >= num_blocks) return;
+  const half* src = x + row * sx_row + head * sx_head + lane * DPL;
+  float v[DPL];
+  float amax = 0.f;
+#pragma unroll
+  for (int d = 0; d < DPL; ++d) {
+    v[d] = __half2float(src[d]);
+    const float a = fabsf(v[d]);
+    amax = fmaxf(amax, a == a ? a : INFINITY);  // NaN counts as infinite (fmaxf would drop it)
+  }
+  amax = fmaxf(amax, __shfl_xor_sync(FULL, amax, 1));
+  const uint32_t code = e4m3_rne_code(fminf(fmaxf(amax * (1.0f / 6.0f), 0.001953125f), 448.f));
+  const float sc = e4m3_value(code);
+  uint32_t packed = 0;
+#pragma unroll
+  for (int d = 0; d < DPL; ++d) {
+    const float a = fabsf(v[d]);
+    const uint32_t c = (a > 0.25f * sc) + (a >= 0.75f * sc) + (a > 1.25f * sc) + (a >= 1.75f * sc) + (a > 2.5f * sc) +
+                       (a >= 3.5f * sc) + (a > 5.f * sc);
+    packed |= (c | ((__float_as_uint(v[d]) >> 31) << 3)) << (4 * d);
+  }
+  uint8_t* dst = cache + page * s_block + (slot - page * page_size) * s_token + head * s_head;
+  *reinterpret_cast<uint32_t*>(dst + lane * 4) = packed;
+  if ((lane & 1) == 0) dst[D / 2 + (lane >> 1)] = static_cast<uint8_t>(amax < INFINITY ? code : 0x7Fu);
+}
+
+}  // namespace
+
+// x [rows, heads, 256] fp16 (K or V, dimension stride 1); slots [>= rows] int32 or int64 (negative: skipped); cache
+// [blocks, page, heads, 144] uint8 (the K or V half of the NVFP4 cache, 4-byte aligned rows).
+void qsa_store_nvfp4(torch::Tensor x, torch::Tensor slots, torch::Tensor cache) {
+  TORCH_CHECK(x.dim() == 3 && x.size(2) == D && x.scalar_type() == at::kHalf && x.stride(2) == 1);
+  TORCH_CHECK(cache.dim() == 4 && cache.size(3) == NVW && cache.scalar_type() == at::kByte && cache.stride(3) == 1);
+  TORCH_CHECK(cache.size(2) == x.size(1), "NVFP4 store: one cache head per K/V head");
+  TORCH_CHECK(cache.stride(0) % 4 == 0 && cache.stride(1) % 4 == 0 && cache.stride(2) % 4 == 0);
+  TORCH_CHECK(reinterpret_cast<uintptr_t>(cache.data_ptr()) % 4 == 0);
+  TORCH_CHECK(slots.dim() == 1 && slots.size(0) >= x.size(0) && slots.is_contiguous() &&
+              (slots.scalar_type() == at::kLong || slots.scalar_type() == at::kInt));
+  const int rows = x.size(0), heads = x.size(1);
+  if (rows == 0) return;
+  const c10::cuda::OptionalCUDAGuard guard(device_of(x));
+  const int blocks = (rows * heads + WPB - 1) / WPB;
+  auto st = c10::cuda::getCurrentCUDAStream();
+  const half* xp = reinterpret_cast<const half*>(x.data_ptr());
+  if (slots.scalar_type() == at::kLong) {
+    qsa_store_nvfp4_kernel<int64_t><<<blocks, WPB * 32, 0, st>>>(
+        xp, slots.data_ptr<int64_t>(), cache.data_ptr<uint8_t>(), rows, heads, x.stride(0), x.stride(1),
+        cache.size(1), cache.size(0), cache.stride(0), cache.stride(1), cache.stride(2));
+  } else {
+    qsa_store_nvfp4_kernel<int32_t><<<blocks, WPB * 32, 0, st>>>(
+        xp, slots.data_ptr<int32_t>(), cache.data_ptr<uint8_t>(), rows, heads, x.stride(0), x.stride(1),
+        cache.size(1), cache.size(0), cache.stride(0), cache.stride(1), cache.stride(2));
+  }
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("qsa_store_nvfp4", &qsa_store_nvfp4, "QSA NVFP4 K/V cache write");
   m.def("qsa_cc", &qsa_cc, "QSA sparse attention on CUDA cores");
   m.def("qsa_idx_logits", &qsa_idx_logits, "QSA indexer prefill scores on CUDA cores");
 }

@@ -1259,7 +1259,8 @@ int64_t w4a8_cpu_moe_max_tokens() { return g_max_tokens; }
 //   (expand_qsa_block_indices);
 // - the sparse attention over those tokens per KV head with its 8 query heads, FP8 e4m3 K/V decoded as qsa_cc.cu does
 //   (x 2^-8, folded into the scales), softmax in exp2 units, the output rounded to FP16 and multiplied by
-//   sigmoid(gate) in FP32.
+//   sigmoid(gate) in FP32. Or an NVFP4 K/V cache (Qwen4's QAT format, 2026-12-20: rows of 128 bytes of E2M1 pairs and
+//   16 E4M3 scales, one per 16 values), its nibbles mapped to signed bytes with one shuffle (decode16_nv).
 // Ties in the top-k may pick other blocks than the GPU's radix select among equal scores.
 
 namespace {
@@ -1287,6 +1288,7 @@ struct AttnCall {
   int cpage, iheads, idim, topk_blocks, ratio, cw, mw;
   float score_scale, output_scale;  // the softmax scale x log2(e) and the K scale; V's scale
   int blocks, cblocks;  // the caches' block counts (out-of-range block ids, e.g. of a dummy batch, read nothing)
+  int nv;               // an NVFP4 cache (rows of dim / 2 + dim / 16 bytes) instead of FP8
 };
 constexpr int kAttnRing = 1024;
 AttnCall g_attn_ring[kAttnRing];
@@ -1330,6 +1332,21 @@ inline void decode16_fp8(const uint8_t* p, __m256& lo, __m256& hi) {
   lo = _mm256_cvtph_ps(_mm256_castsi256_si128(h));
   hi = _mm256_cvtph_ps(_mm256_extracti128_si256(h, 1));
 }
+// 16 values of an NVFP4 row from dimension d (a multiple of 16): 8 bytes of E2M1 pairs (dimension 2j in the low,
+// 2j + 1 in the high nibble of byte j) and the group's E4M3 scale at half_dim + d / 16. The nibbles in dimension
+// order index a table of their values x 2 as signed bytes; the scale (x 2^-8 from fp8_scalar's decode) times 2^7
+// undoes both factors.
+inline void decode16_nv(const uint8_t* row, int d, int half_dim, __m256& lo, __m256& hi) {
+  const __m128i lut = _mm_setr_epi8(0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12);
+  const __m128i x = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + d / 2));
+  const __m128i m = _mm_set1_epi8(0x0F);
+  const __m128i nib = _mm_unpacklo_epi8(_mm_and_si128(x, m), _mm_and_si128(_mm_srli_epi16(x, 4), m));
+  const __m128i v = _mm_shuffle_epi8(lut, nib);
+  const uint8_t b = row[half_dim + d / 16];
+  const __m256 s = _mm256_set1_ps(h2f((uint16_t)((b & 0x7F) << 7)) * 128.f);
+  lo = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(v)), s);
+  hi = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(v, 8))), s);
+}
 #endif
 #if AGX_CPU_MOE_SIMD
 // The sums of 8 vectors: lane g of the result is the sum of the lanes of s[g].
@@ -1358,6 +1375,12 @@ inline __m256 exp2_ps(__m256 x) {
 }
 #endif
 inline float fp8_scalar(uint8_t b) { return h2f((uint16_t)(((b & 0x80) << 8) | ((b & 0x7F) << 7))); }
+// Dimension d of an NVFP4 row (see decode16_nv).
+inline float nv_scalar(const uint8_t* row, int d, int half_dim) {
+  static constexpr float kE2m1[16] = {0.f, 0.5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f, -0.f, -0.5f, -1.f, -1.5f, -2.f, -3.f, -4.f, -6.f};
+  const uint8_t b = row[d / 2];
+  return kE2m1[d & 1 ? b >> 4 : b & 15] * h2f((uint16_t)((row[half_dim + d / 16] & 0x7F) << 7)) * 256.f;
+}
 
 void attn_compute(const AttnCall& a) {
   using clk = std::chrono::steady_clock;
@@ -1543,8 +1566,18 @@ void attn_compute(const AttnCall& a) {
     const int nl = t1 - t0;
 #if AGX_CPU_MOE_SIMD
     if (G == kAttnGroup && D % 16 == 0) {
+      const int row_bytes = a.nv ? D / 2 + D / 16 : D;
       auto prefetch_row = [&](const uint8_t* r) {
-        for (int o = 0; o < D; o += 64) _mm_prefetch(reinterpret_cast<const char*>(r + o), _MM_HINT_T0);
+        for (int o = 0; o < row_bytes; o += 64) _mm_prefetch(reinterpret_cast<const char*>(r + o), _MM_HINT_T0);
+        _mm_prefetch(reinterpret_cast<const char*>(r + row_bytes - 1), _MM_HINT_T0);
+      };
+      const bool nv = a.nv;
+      auto decode16 = [nv, D](const uint8_t* r, int d, __m256& lo, __m256& hi) {
+        if (nv) {
+          decode16_nv(r, d, D / 2, lo, hi);
+        } else {
+          decode16_fp8(r + d, lo, hi);
+        }
       };
       for (int t = t0; t < std::min(t0 + 4, t1); ++t) prefetch_row(kb + offs[t]);
       // Q K^T, one token at a time (8 accumulators, the queries as memory operands)
@@ -1555,7 +1588,7 @@ void attn_compute(const AttnCall& a) {
         for (int g = 0; g < kAttnGroup; ++g) s[g] = _mm256_setzero_ps();
         for (int d = 0; d < D; d += 16) {
           __m256 k0, k1;
-          decode16_fp8(k + d, k0, k1);
+          decode16(k, d, k0, k1);
           for (int g = 0; g < kAttnGroup; ++g) {
             s[g] = _mm256_fmadd_ps(k0, _mm256_load_ps(qf + g * D + d), s[g]);
             s[g] = _mm256_fmadd_ps(k1, _mm256_load_ps(qf + g * D + d + 8), s[g]);
@@ -1586,10 +1619,10 @@ void attn_compute(const AttnCall& a) {
         const float* P = sc + (t - t0) * kAttnGroup;
         for (int d = 0; d < D; d += 16) {
           __m256 a0, b0, a1, b1, a2, b2, a3, b3;
-          decode16_fp8(v0 + d, a0, b0);
-          decode16_fp8(v1 + d, a1, b1);
-          decode16_fp8(v2 + d, a2, b2);
-          decode16_fp8(v3 + d, a3, b3);
+          decode16(v0, d, a0, b0);
+          decode16(v1, d, a1, b1);
+          decode16(v2, d, a2, b2);
+          decode16(v3, d, a3, b3);
           for (int g = 0; g < kAttnGroup; ++g) {
             float* ag = acc + g * D + d;
             __m256 x = _mm256_loadu_ps(ag), y = _mm256_loadu_ps(ag + 8);
@@ -1611,7 +1644,7 @@ void attn_compute(const AttnCall& a) {
         const float* P = sc + (t - t0) * kAttnGroup;
         for (int d = 0; d < D; d += 16) {
           __m256 a0, b0;
-          decode16_fp8(v + d, a0, b0);
+          decode16(v, d, a0, b0);
           for (int g = 0; g < kAttnGroup; ++g) {
             float* ag = acc + g * D + d;
             const __m256 pb = _mm256_broadcast_ss(P + g);
@@ -1627,7 +1660,7 @@ void attn_compute(const AttnCall& a) {
       const uint8_t* k = kb + offs[t];
       for (int g = 0; g < G; ++g) {
         float s = 0.f;
-        for (int d = 0; d < D; ++d) s += fp8_scalar(k[d]) * qf[g * D + d];
+        for (int d = 0; d < D; ++d) s += (a.nv ? nv_scalar(k, d, D / 2) : fp8_scalar(k[d])) * qf[g * D + d];
         sc[(t - t0) * kAttnGroup + g] = s;
       }
     }
@@ -1641,7 +1674,7 @@ void attn_compute(const AttnCall& a) {
       const uint8_t* v = vb + offs[t];
       for (int g = 0; g < G; ++g) {
         const float pv = sc[(t - t0) * kAttnGroup + g];
-        for (int d = 0; d < D; ++d) acc[g * D + d] += pv * fp8_scalar(v[d]);
+        for (int d = 0; d < D; ++d) acc[g * D + d] += pv * (a.nv ? nv_scalar(v, d, D / 2) : fp8_scalar(v[d]));
       }
     }
   });
@@ -1730,7 +1763,7 @@ AttnBuffers* attn_buffers(int qi_n, int q_n, int cw, int mw) {
 // qi [1, IH, ID] fp16: the indexer's query (RMSNorm and RoPE applied); ckc [blocks, cpage, 1, ID] fp16: its
 // compressed key cache; ctab [>= 1, cw] int32: its block table (row 0); visible [>= 1] int32: the complete
 // compressed blocks visible to the row; pos [>= 1] int32 or int64: the row's position. q, gate [1, H, D] fp16; kc, vc
-// [blocks, page, KVH, D] uint8 (FP8 e4m3 bytes) with equal strides; mtab [>= 1, mw] int32: their block table (row 0);
+// [blocks, page, KVH, D] uint8 (FP8 e4m3 bytes; or [blocks, page, KVH, D / 2 + D / 16], NVFP4 rows) with equal strides; mtab [>= 1, mw] int32: their block table (row 0);
 // out [1, H, D] fp16. score_scale: softmax scale x log2(e) x K scale x 256; output_scale: V scale x 256.
 void qsa_decode_cpu(torch::Tensor qi, torch::Tensor ckc, torch::Tensor ctab, torch::Tensor visible, torch::Tensor pos,
                     torch::Tensor q, torch::Tensor gate, torch::Tensor kc, torch::Tensor vc, torch::Tensor mtab,
@@ -1742,12 +1775,13 @@ void qsa_decode_cpu(torch::Tensor qi, torch::Tensor ckc, torch::Tensor ctab, tor
   TORCH_CHECK(ckc.scalar_type() == at::kHalf && ckc.dim() == 4 && ckc.size(2) == 1 && ckc.stride(3) == 1 &&
               ckc.size(3) == qi.size(2));
   TORCH_CHECK(kc.scalar_type() == at::kByte && vc.scalar_type() == at::kByte && kc.dim() == 4 &&
-              kc.strides() == vc.strides() && kc.stride(3) == 1 && kc.size(3) == q.size(2));
+              kc.strides() == vc.strides() && kc.stride(3) == 1 &&
+              (kc.size(3) == q.size(2) || kc.size(3) == q.size(2) / 2 + q.size(2) / 16));
   TORCH_CHECK(ctab.scalar_type() == at::kInt && mtab.scalar_type() == at::kInt && ctab.stride(1) == 1 &&
               mtab.stride(1) == 1);
   TORCH_CHECK(visible.scalar_type() == at::kInt && (pos.scalar_type() == at::kInt || pos.scalar_type() == at::kLong));  // int64: its low word
   const int IH = qi.size(1), ID = qi.size(2), H = q.size(1), D = q.size(2), KVH = kc.size(2);
-  TORCH_CHECK(IH * ID <= 4 * 128 && D <= kAttnDimMax && H <= kAttnHeadsMax && H % KVH == 0 &&
+  TORCH_CHECK((kc.size(3) == D || D % 16 == 0) && IH * ID <= 4 * 128 && D <= kAttnDimMax && H <= kAttnHeadsMax && H % KVH == 0 &&
                   H / KVH <= kAttnGroup && topk_blocks > 0 && ratio > 0,
               "QSA CPU decode: unsupported shape");
   for (const torch::Tensor* t : {&qi, &q, &gate, &out}) {
@@ -1772,7 +1806,8 @@ void qsa_decode_cpu(torch::Tensor qi, torch::Tensor ckc, torch::Tensor ctab, tor
                 (int)kc.size(1), KVH, H, D,
                 reinterpret_cast<const uint16_t*>(host_view(ckc)), (long)ckc.stride(0), (long)ckc.stride(1),
                 (int)ckc.size(1), IH, ID, (int)topk_blocks, (int)ratio, cw, mw,
-                (float)score_scale, (float)output_scale, (int)kc.size(0), (int)ckc.size(0)};
+                (float)score_scale, (float)output_scale, (int)kc.size(0), (int)ckc.size(0),
+                (int)(kc.size(3) != D)};
   Call* c = captured ? new Call : &g_ring[g_ring_pos++ % kRing];
   *c = Call{};
   c->b = b;

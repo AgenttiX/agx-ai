@@ -525,7 +525,17 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
 diff -ruN -U3 a/model_executor/warmup/qwen4_exp_qsa_warmup.py b/model_executor/warmup/qwen4_exp_qsa_warmup.py
 --- a/model_executor/warmup/qwen4_exp_qsa_warmup.py
 +++ b/model_executor/warmup/qwen4_exp_qsa_warmup.py
-@@ -100,6 +100,7 @@
+@@ -93,6 +93,9 @@
+         warmup_qsa_sparse_paged_attention,
+     )
+ 
++    if owner.impl.is_nvfp4:
++        # agx-ai: an NVFP4 cache is read by qsa_cc.py's CUDA kernel (no Triton specializations to warm).
++        return
+     kv_cache = owner.kv_cache
+     assert kv_cache.numel()
+     attention_profiles = warmup_qsa_sparse_paged_attention(
+@@ -100,6 +103,7 @@
          block_table_for(owner.layer_name),
          num_query_heads=owner.num_heads,
          selection_width=indexer.output_width,
@@ -1625,7 +1635,17 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
  @dataclass
  class Qwen4ExpQSAHiSparsePrefillMetadata:
      host_staging_plan: HiSparsePrefillStagingPlan
-@@ -366,13 +385,14 @@
+@@ -275,7 +294,8 @@
+         num_heads = vllm_config.model_config.get_num_attention_heads(
+             vllm_config.parallel_config
+         )
+-        self.use_flashinfer = is_flashinfer_qsa_supported(
++        # agx-ai: an NVFP4 cache is read by the CUDA-core kernel of qsa_cc.py only (Qwen4ExpQSAImpl).
++        self.use_flashinfer = not kv_cache_spec.kv_quant_mode.is_nvfp4 and is_flashinfer_qsa_supported(
+             kv_cache_spec.dtype,
+             self.block_size,
+             block_topk,
+@@ -366,15 +386,17 @@
  class Qwen4ExpQSABackend(AttentionBackend):
      """Full-attention backend used by the merged QSA owner."""
  
@@ -1640,17 +1660,68 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
 +        "float16",
          "fp8",
          "fp8_e4m3",
++        "nvfp4",
      ]
-@@ -431,7 +451,7 @@
+ 
+     # The owner writes K/V before calling the sparse attention implementation.
+@@ -431,20 +453,38 @@
              raise NotImplementedError(
                  "Qwen4Exp QSA does not support decode context parallelism"
              )
 -        if kv_cache_dtype not in ("auto", "bfloat16", "fp8", "fp8_e4m3"):
-+        if kv_cache_dtype not in ("auto", "bfloat16", "float16", "fp8", "fp8_e4m3"):
++        if kv_cache_dtype not in ("auto", "bfloat16", "float16", "fp8", "fp8_e4m3", "nvfp4"):
              raise NotImplementedError(
-                 "Qwen4Exp QSA requires a BF16 or FP8-e4m3 main KV cache"
+-                "Qwen4Exp QSA requires a BF16 or FP8-e4m3 main KV cache"
++                "Qwen4Exp QSA requires a BF16, FP8-e4m3 or NVFP4 main KV cache"
              )
-@@ -482,6 +502,7 @@
+         self.num_heads = num_heads
+         self.head_size = head_size
+         self.scale = float(scale)
+         self.num_kv_heads = num_kv_heads
+         self.kv_cache_dtype = kv_cache_dtype
++        # agx-ai: the NVFP4 cache of Qwen4's QAT (rows of head_size / 2 bytes of E2M1 pairs and head_size / 16 E4M3
++        # scales, no global scale) on GPUs without tensor cores, written and read by the CUDA-core kernels of qsa_cc.py
++        # (upstream reads it only on sm_89+ through FlashInfer, in later versions).
++        self.is_nvfp4 = kv_cache_dtype == "nvfp4"
++        if self.is_nvfp4:
++            from .ops.qsa import agx_qsa_cc
++
++            if head_size != 256 or num_heads != 8 * num_kv_heads:
++                raise NotImplementedError("QSA NVFP4 requires head_dim=256 and 8 query heads per KV head")
++            if index_group is not None:
++                raise NotImplementedError("QSA NVFP4 does not support HiSparse")
++            if agx_qsa_cc is None or not agx_qsa_cc.ENABLED or not agx_qsa_cc.cuda_cores_only(
++                torch.cuda.current_device()
++            ):
++                raise NotImplementedError(
++                    "QSA NVFP4 is implemented here for GPUs without tensor cores only (qsa_cc.py, VLLM_QSA_CUDA_CORE)"
++                )
++        self.cache_head_size = head_size // 2 + head_size // 16 if self.is_nvfp4 else head_size
+         self.index_group = index_group
+ 
+     def kv_view(self, rows: torch.Tensor) -> torch.Tensor:
+         """View `[blocks, block_size, row_width]` rows as this impl's KV cache."""
+-        return rows.unflatten(-1, (self.num_kv_heads, 2 * self.head_size)).transpose(
++        return rows.unflatten(-1, (self.num_kv_heads, 2 * self.cache_head_size)).transpose(
+             1, 2
+         )
+ 
+@@ -457,6 +497,14 @@
+         slot_mapping: torch.Tensor,
+     ) -> None:
+         """Scatter K/V using the same layout and scales as the fused writer."""
++        if self.is_nvfp4:
++            from .ops.qsa import agx_qsa_cc
++
++            assert agx_qsa_cc is not None
++            key_cache, value_cache = kv_cache.transpose(1, 2).split(self.cache_head_size, dim=-1)
++            agx_qsa_cc.store_nvfp4(key, slot_mapping, key_cache)
++            agx_qsa_cc.store_nvfp4(value, slot_mapping, value_cache)
++            return
+         key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
+         ops.reshape_and_cache_flash(
+             key,
+@@ -482,6 +530,7 @@
          output_gate: torch.Tensor,
          block_indices: torch.Tensor,
          positions: torch.Tensor,
@@ -1658,7 +1729,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
      ) -> torch.Tensor:
          """Run sparse attention over the owner's indexer-selected K/V rows."""
          num_tokens = attn_metadata.num_actual_tokens
-@@ -511,6 +532,7 @@
+@@ -511,6 +560,7 @@
                  False,
                  out[:num_decode_tokens],
                  output_gate[:num_decode_tokens],
@@ -1666,7 +1737,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
              )
              if num_decode_tokens == num_tokens:
                  return output
-@@ -527,6 +549,7 @@
+@@ -527,6 +577,7 @@
                      True,
                      out[prefill_rows],
                      output_gate[prefill_rows],
@@ -1674,7 +1745,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
                  )
              else:
                  k_scale = v_scale = 1.0
-@@ -628,8 +651,10 @@
+@@ -628,10 +679,12 @@
          output: torch.Tensor,
          output_gate: torch.Tensor,
          valid_counts: torch.Tensor | None = None,
@@ -1684,9 +1755,12 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
 +        num_tokens = query.shape[0]
 +        if num_tokens == 0:
              return
-         key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
+-        key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
++        key_cache, value_cache = kv_cache.transpose(1, 2).split(self.cache_head_size, dim=-1)
          k_scale = v_scale = None
-@@ -646,6 +671,7 @@
+         if self.kv_cache_dtype in ("fp8", "fp8_e4m3"):
+             # The cache is allocated as uint8; on sm_89+ reinterpret the e4m3
+@@ -646,6 +699,7 @@
              v_scale = layer._v_scale_float
          if query.dtype != layer.q_dtype or key_cache.dtype not in (
              torch.bfloat16,
@@ -1694,13 +1768,13 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
              torch.float8_e4m3fn,
              torch.uint8,
          ):
-@@ -653,7 +679,30 @@
+@@ -653,8 +707,50 @@
                  "Qwen4Exp QSA requires BF16 Q and K/V, or FP8-e4m3 Q and K/V"
              )
  
 -        from .ops.qsa import qsa_sparse_paged_attention
 +        from .ops.qsa import agx_qsa_cc, agx_stage_host_kv, qsa_sparse_paged_attention
-+
+ 
 +        agx_stage = None
 +        if getattr(layer, "_agx_kv_host", False) and num_tokens >= 16 and max_seq_len is not None:
 +            # The KV cache in pinned host memory: copy the pages to the GPU first (agx_stage_host_kv).
@@ -1716,17 +1790,37 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
 +            )
 +            if staged is not None:
 +                staged_kv, stage_map, _ = staged
-+                staged_k, staged_v = staged_kv.transpose(1, 2).split(self.head_size, dim=-1)
++                staged_k, staged_v = staged_kv.transpose(1, 2).split(self.cache_head_size, dim=-1)
 +                staged_k = staged_k.view(key_cache.dtype)
 +                staged_v = staged_v.view(value_cache.dtype)
 +                if cc:
 +                    agx_stage = (staged_k, staged_v, stage_map)
 +                else:
 +                    key_cache, value_cache, block_table = staged_k, staged_v, stage_map
- 
++
++        if self.is_nvfp4:
++            # The CUDA-core kernel at any number of rows (its NVFP4 values decode exactly: no scales to fold in).
++            assert agx_qsa_cc is not None and valid_counts is None
++            if not agx_qsa_cc.supported_nvfp4(query, key_cache):
++                raise NotImplementedError("QSA NVFP4: unsupported query or cache for qsa_cc")
++            agx_qsa_cc.attention(
++                query,
++                key_cache,
++                value_cache,
++                selected_indices,
++                block_table,
++                token_to_req,
++                output_gate.view_as(query),
++                output,
++                self.head_size**-0.5,
++                1.0,
++                agx_stage,
++            )
++            return
          qsa_sparse_paged_attention(
              query,
-@@ -668,6 +717,7 @@
+             key_cache,
+@@ -668,6 +764,7 @@
              v_scale=v_scale,
              output_gate=output_gate,
              valid_counts=valid_counts,
@@ -1734,7 +1828,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          )
  
  
-@@ -692,8 +742,8 @@
+@@ -692,16 +789,17 @@
          model_config = vllm_config.model_config
          if cache_config is None:
              raise ValueError("Qwen4Exp QSA requires a paged KV cache")
@@ -1745,7 +1839,17 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          if cache_config.cache_dtype not in (
              "auto",
              "bfloat16",
-@@ -728,6 +778,22 @@
+             "fp8",
+             "fp8_e4m3",
++            "nvfp4",
+         ):
+             raise NotImplementedError(
+-                "Qwen4Exp QSA requires a BF16 or FP8-e4m3 main KV cache"
++                "Qwen4Exp QSA requires a BF16, FP8-e4m3 or NVFP4 main KV cache"
+             )
+         if getattr(quant_config, "kv_cache_scheme", None) is not None:
+             raise NotImplementedError("Qwen4Exp QSA does not support KV quantization")
+@@ -728,6 +826,22 @@
          # config table. Shorter batches take the decode profile — harmless,
          # the difference is tile-shape tuning, not correctness.
          self._max_decode_query_len = 1 + vllm_config.num_speculative_tokens
@@ -1768,7 +1872,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          self.total_num_kv_heads = int(config.num_key_value_heads)
          if self.total_num_kv_heads >= tp_size:
              if self.total_num_kv_heads % tp_size:
-@@ -766,6 +832,7 @@
+@@ -766,6 +880,7 @@
              rope_parameters=config.rope_parameters,
              mrope_positions_factor=mrope_positions_factor(vllm_config),
          )
@@ -1776,16 +1880,23 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          self.q_norm = GemmaRMSNorm(self.head_dim, eps=config.rms_norm_eps)
          self.k_norm = GemmaRMSNorm(self.head_dim, eps=config.rms_norm_eps)
  
-@@ -797,7 +864,7 @@
+@@ -797,12 +912,12 @@
          )
          # uint8 storage must hold e4m3 bytes (not, e.g., fp8_e5m2): Q and the
          # kernels assume e4m3.
 -        if self.kv_cache_torch_dtype not in (torch.bfloat16, torch.uint8) or (
 +        if self.kv_cache_torch_dtype not in (torch.bfloat16, torch.float16, torch.uint8) or (
              self.kv_cache_torch_dtype == torch.uint8
-             and self.kv_cache_dtype not in ("fp8", "fp8_e4m3")
+-            and self.kv_cache_dtype not in ("fp8", "fp8_e4m3")
++            and self.kv_cache_dtype not in ("fp8", "fp8_e4m3", "nvfp4")
          ):
-@@ -844,10 +911,12 @@
+             raise NotImplementedError(
+-                "Qwen4Exp QSA requires BF16 or FP8-e4m3 (uint8) cache storage"
++                "Qwen4Exp QSA requires BF16, FP8-e4m3 or NVFP4 (uint8) cache storage"
+             )
+         self.kv_sharing_target_layer_name = None
+         self.kv_cache = torch.tensor([])
+@@ -844,13 +959,16 @@
          )
          self.block_topk = self.indexer.token_topk // self.indexer.compress_ratio
          # An FP8 cache (uint8 storage) takes FP8 Q, with unit scale.
@@ -1795,12 +1906,16 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
              torch.float8_e4m3fn
 -            if self.kv_cache_torch_dtype == torch.uint8
 -            else torch.bfloat16
-+            if self.kv_cache_torch_dtype == torch.uint8 and model_config.dtype == torch.bfloat16
++            if self.kv_cache_dtype in ("fp8", "fp8_e4m3") and model_config.dtype == torch.bfloat16
 +            else model_config.dtype
          )
          self.flashinfer_qsa_supported = (
              index_group is None
-@@ -864,12 +933,20 @@
++            and not self.impl.is_nvfp4
+             and is_flashinfer_qsa_supported(
+                 self.kv_cache_torch_dtype,
+                 self.indexer.compress_ratio,
+@@ -864,12 +982,22 @@
          # the main K/V cache write (see QSAIndexer.forward); otherwise all of
          # them take the separate kernels. The fused writer receives an fp8
          # pointer, which Triton cannot lower below sm_89.
@@ -1808,8 +1923,11 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
 +        # qsa_prepare's _agx_e4m3_bits instead (VLLM_QSA_FUSED_PREPARE=1, default 0): one launch of 13 us instead of ~30
 +        # of 136 us per layer on the MX150, but no measurable gain in tokens/s (the CPU's experts set the pace), and
 +        # 1-3 in ~10^4 values of the main Q one FP16 step apart (the RMSNorm's sum in another order).
++        # (Not with an NVFP4 cache, which qsa_cc.py writes: the fused writer writes BF16 or FP8.)
          self.use_fused_qsa_prepare = (
-             self.use_fused_qk_norm_rope_gate
+-            self.use_fused_qk_norm_rope_gate
++            not self.impl.is_nvfp4
++            and self.use_fused_qk_norm_rope_gate
              and self.indexer.use_fused_pre_indexer
              and (
                  self.kv_cache_torch_dtype != torch.uint8
@@ -1821,7 +1939,16 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
              )
          )
          # Without a quant config here (BF16, or ModelOpt FP4, which keeps
-@@ -1000,6 +1077,7 @@
+@@ -927,6 +1055,8 @@
+             cache_role=SparseCacheRole.SPARSE,
+             topk_buffer_width=self.indexer.output_width,
+             is_index_group_leader=True,
++            # agx-ai: NVFP4 rows of K and V per head (the default counts head_size bytes each).
++            state_content_bytes=2 * self.impl.cache_head_size if self.impl.is_nvfp4 else None,
+         )
+         return FullAttentionManager.layer_config(spec)
+ 
+@@ -1000,6 +1130,7 @@
              QSAIndexerMetadata,
              metadata[self.indexer.raw_key_cache.prefix],
          )
@@ -1829,7 +1956,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          main_kv_cache = self.kv_cache
          slot_mapping = main_metadata.slot_mapping
          block_indices = torch.empty(
-@@ -1023,6 +1101,7 @@
+@@ -1023,6 +1154,7 @@
              slot_mapping=slot_mapping,
              main_kv_cache=main_kv_cache,
              block_indices=block_indices,
@@ -1837,7 +1964,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          )
          if selected.shape != (num_tokens, self.indexer.packed_output_width):
              raise RuntimeError("QSA indexer returned an invalid selection shape")
-@@ -1043,6 +1122,9 @@
+@@ -1043,6 +1175,9 @@
          if self.index_group is not None:
              self.index_group.cache(0).finish_kv_update()
          assert query is not None and output_gate is not None
@@ -1847,7 +1974,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          self.impl.forward(
              self,
              query,
-@@ -1054,6 +1136,44 @@
+@@ -1054,6 +1189,49 @@
              output_gate=output_gate,
              block_indices=block_indices,
              positions=indexer_metadata.logical_positions,
@@ -1870,8 +1997,13 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
 +        from vllm.model_executor.kernels.linear.mixed_precision import dp4a_w4a8 as agx_dp4a
 +
 +        compressed = cast(QSAIndexerMetadata, metadata[self.indexer.compressed_key_cache.prefix])
-+        key_cache, value_cache = self.kv_cache.transpose(1, 2).split(self.head_dim, dim=-1)
-+        softmax_scale = (self.head_dim**-0.5) * float(self._k_scale_float) * 256.0
++        key_cache, value_cache = self.kv_cache.transpose(1, 2).split(self.impl.cache_head_size, dim=-1)
++        if self.impl.is_nvfp4:
++            # NVFP4 rows decode exactly (no per-tensor scales).
++            softmax_scale, output_scale = self.head_dim**-0.5, 1.0
++        else:
++            softmax_scale = (self.head_dim**-0.5) * float(self._k_scale_float) * 256.0
++            output_scale = float(self._v_scale_float) * 256.0
 +        ratio = self.indexer.compress_ratio
 +        agx_dp4a.qsa_decode_cpu(
 +            self.indexer.agx_q[:1].contiguous(),
@@ -1886,7 +2018,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
 +            main_metadata.block_table,
 +            output[:1],
 +            softmax_scale * 1.4426950408889634,
-+            float(self._v_scale_float) * 256.0,
++            output_scale,
 +            self.indexer.token_topk // ratio,
 +            ratio,
          )

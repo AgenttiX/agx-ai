@@ -1,7 +1,21 @@
 # TODO: vLLM on the ThinkPad T480
 
-Open work for this configuration, as of 2026-12-14. The measurements behind it are in the [README](README.md), and more
+Open work for this configuration, as of 2026-12-20. The measurements behind it are in the [README](README.md), and more
 ideas in its section [Not tried](README.md#not-tried).
+
+- The NVFP4 KV cache (README.md#nvfp4-kv-cache-2026-12-20, `config-qwen4-35b-a3b-nvfp4.yaml`): build the image with
+  the new `v0.35-offload.patch` and kernels (tested with the files mounted), then decide whether it replaces the FP8
+  configuration as the default (twice the context at the same speed, [quality](README.md#nvfp4-kv-cache-2026-12-20)).
+  Watch for the one stall of the first benchmark (a prefill of a 32k-token context after earlier requests; not
+  reproduced in two passes of the same tests, see the README): if it recurs, the GPU's wait kernels (the CPU MoE's
+  mailbox, the PLE rows) are the suspects.
+- The indexer's compressed keys in FP8 instead of FP16: at long contexts, decode time goes to the CPU's scoring of
+  these keys at the RAM's speed (~0.45 ms per layer at 100k tokens, ~1.2 ms at 262k: ~12 ms of a ~70 ms token).
+  Halving them needs an FP8 writer without Triton's FP8 (Pascal), FP8 variants of `qsa_idx_logits` and of the CPU's
+  scores, and the Triton decode warmup skipped. ~+7 % generation at 262k tokens, ~+3 % at 100k; on the RTX A4000 the
+  FP8 indexer keys did not lose quality (../vllm-rtx-a4000-qwen4/README.md).
+- With NVFP4, `VLLM_QSA_STAGE_MAX_MB=32` would cover more tokens (58k) than 48 did with FP8 (49k) and give back 16 MiB
+  of VRAM (the RoPE table for 262144 positions took 16 MiB more).
 
 - VRAM for Qwen4-35B-A3B (README.md#decode-kernels-2026-12-12): 15-17 MiB are left with 3264-token chunks and 48 MiB of
   KV page copies (64 ran out of memory). Candidates: the QSA top-k buffer (25.5 MiB at 3264 tokens; the QSA layers'

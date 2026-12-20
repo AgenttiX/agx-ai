@@ -130,8 +130,8 @@ COPY ${SRC}/cc_tower.py vllm/patches/cc_gemm.cu ${VLLM}/model_executor/models/
 COPY ${SRC}/ple_rows.py vllm/patches/ple_rows.cpp vllm/patches/ple_rows_gpu.cu ${VLLM}/models/qwen4_exp/nvidia/
 COPY ${SRC}/malloc_trim.py ${VLLM}/../agx_malloc_trim.py
 RUN echo "import agx_malloc_trim" > ${VLLM}/../agx_malloc_trim.pth
-# v0.35-offload.patch (Qwen4Exp in FP16 with its KV cache in RAM, the experts on the CPU, the recurrent Gated DeltaNet
-# prefill) applies on top of v0.35.patch, which the other images with vLLM v0.35.0 use without it.
+# v0.35-offload.patch (Qwen4Exp in FP16 with its KV cache in RAM, also in NVFP4, the experts on the CPU, the recurrent
+# Gated DeltaNet prefill) applies on top of v0.35.patch, which the other images with vLLM v0.35.0 use without it.
 COPY vllm/v0.35.patch vllm/v0.35-offload.patch /tmp/
 RUN patch -p1 -d ${VLLM} < /tmp/v0.35.patch \
     && patch -p1 -d ${VLLM} < /tmp/v0.35-offload.patch \

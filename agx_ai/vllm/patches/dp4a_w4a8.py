@@ -82,9 +82,11 @@ def qsa_decode_cpu(
 
     qi [1, IH, ID]: the indexer's query; ckc: its compressed key cache [blocks, page, 1, ID] (pinned host memory);
     ctab: its block table (row 0); visible: the complete compressed blocks visible to the row; pos: the row's
-    position; q, gate [1, H, D] fp16; kc, vc: the FP8 K/V caches [blocks, page, KVH, D] as uint8 (pinned host memory);
+    position; q, gate [1, H, D] fp16; kc, vc: the FP8 K/V caches [blocks, page, KVH, D] as uint8 (pinned host memory),
+    or NVFP4 ones [blocks, page, KVH, D / 2 + D / 16] (Qwen4's QAT format, decoded exactly);
     mtab: their block table (row 0). score_scale: the softmax scale x log2(e) x the K scale x 256 (FP8 bytes decoded
-    x 2^-8); output_scale: the V scale x 256. topk_blocks: the compressed blocks to attend to (2048 tokens / ratio).
+    x 2^-8; NVFP4: the softmax scale x log2(e)); output_scale: the V scale x 256 (NVFP4: 1).
+    topk_blocks: the compressed blocks to attend to (2048 tokens / ratio).
     """
     _load_ext().qsa_decode_cpu(
         qi, ckc, ctab, visible, pos, q, gate, kc, vc, mtab, out, score_scale, output_scale, topk_blocks, ratio

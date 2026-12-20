@@ -186,6 +186,14 @@ What has given the largest gains, roughly in order:
   120/132, mean KLD 0.034 vs. a noise floor of 0.028; 20/22 at 250k. With the shared RAM, the KV cache comes out of
   the expert cache: experts on the SSD with 13 GiB of 15.8 in RAM gave 89-94 % of the all-in-RAM speed (8 GiB:
   ~75-80 %). NVFP4 (462119 tokens) fell back to upstream's Triton QSA kernel: 6.4k prompts 4.4x as slow.
+- **NVFP4 KV for Qwen4's QSA layers without tensor cores** (`kv-cache-dtype: nvfp4` with `v0.35-offload.patch`;
+  2026-12-20, MX150, [README](../vllm-t480/README.md#nvfp4-kv-cache-2026-12-20)): the same QAT format, written by a
+  CUDA store kernel (E4M3 scales rounded in integer arithmetic, bit-identical to upstream's `_store_qat_row`) and read
+  by the CUDA-core prefill kernel of `qsa_cc.cu` (two nibbles per `half2` with integer bit moves, the lane's scale on
+  its partial dot product) and by the AVX2 decode attention on the CPU (one `pshufb` maps 16 nibbles to signed
+  bytes). With the KV cache in pinned RAM: 267185 instead of 144179 tokens in 1.85 instead of 1.7 GB, so 262144 tokens
+  of context instead of 131072, at the same chat and generation speed and +7 % prompt speed at 100k tokens (the
+  GPU copies of the pages hold 1.8 times the tokens).
 - **Triton split-KV fix** (`v0.34.patch` until v0.31.0, upstream since v0.33.0): the 3D split-KV kernel for speculative-decoding verification batches
   (≤8 query tokens). Qwen MTP at 32k 23.7 -> 64 t/s; Gemma at 100k 16.7 -> 84 t/s; identical answers.
 - **Triton prefill tuning for sm_86** (head size 256): pp at 96k 395 -> 582 t/s. The same tuning on gfx906 was
@@ -2191,6 +2199,9 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   - **The KV cache in pinned RAM** (2026-12-06, see Freeing VRAM): **131072 tokens** in 1.7 GB of RAM, 1024-token
     chunks (the activations got the KV cache's VRAM), chat 8.6-9.1 t/s, 7.2 t/s at 100k tokens, prompts 42-45 t/s
     (a 129.5k-token prompt in 51 min).
+  - **NVFP4 KV cache** (2026-12-20, see KV cache dtype): **262144 tokens** in 1.85 GB of RAM (267185 KV tokens), at
+    the speed of the FP8 cache (chat 15.4 t/s, 13.5 t/s at 100k tokens, prompts 126-129 t/s), with CUDA-core and AVX2
+    kernels for Qwen4's QAT NVFP4 rows.
   - **Where a decode step goes** (2026-12-07, torch profiler without CUDA graphs, 48 steps): the dp4a GEMVs of the
     1.32 GiB of GPU weights 36.5 ms (~38 GB/s of 48; 42.5 GB/s with the Pascal tile above), waiting for the CPU (the
     experts, ~0.9 ms per layer, and the QSA attention) ~34 ms, the FP16 layers the checkpoint leaves unquantized 3.7
