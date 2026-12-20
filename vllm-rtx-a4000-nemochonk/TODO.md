@@ -2,24 +2,30 @@
 
 ## Optimizations, by the expected gain
 
-A decode step takes ~15-16 ms. The gains are upper bounds from the profile of 2026-12-19 (README.md, "The experts follow the
-conversation"), not measurements. Tested since, and not adopted (README.md, "Drafts by acceptance and larger prompt chunks"):
-int4 to 6-bit dense layers, other constants of the experts' scores, one all-reduce per MoE block. The lm_head already reads at
-~400 GB/s.
+A step with 3 drafts takes ~19 ms: ~5 ms of waiting for the CPU, ~14 ms of kernels, of which 8.7 ms would be enough for the bytes
+read (README.md, "Where the time goes, without a tracing profiler"). The gains are upper bounds, not measurements. Tested
+before, and not adopted (README.md, "Drafts by acceptance and larger prompt chunks"): int4 to 6-bit dense layers, other constants
+of the experts' scores, one all-reduce per MoE block. vLLM's own work leaves the GPU idle for only 0.1 ms per step.
+
+First: repeat the counters with the present image (2 or 3 drafts), and trace the kernels' names with Nsight Systems
+(`--cuda-graph-trace=node`, needs a restart of the server with `nsys`).
 
 Decode:
 
-1. **The GPU's idle time** (1.5 ms per step under the profiler, which exaggerates it): vLLM's main thread prepares the
-   metadata of the recurrent layers one by one. First measure it without the profiler (Nsight Systems).
-2. **The hot experts' w1** (1.3 ms): a kernel of its own instead of Humming's, perhaps 0.5 ms.
-3. **The wait for the CPU** (up to 2.5 ms): 17 % fewer cold experts did not make the steps shorter, so first find out which
-   blocks wait and for what (the slowest expert, the slow part of the RAM, or the other GPU).
+1. **The long waits for the CPU** (~5 ms per step; half of them would be ~12 % more speed): three quarters are waits of more than
+   200 µs. Let the GPUs compute some experts only in the blocks with many cold ones: `NEMOCHONK_DIRECT=3` with a larger
+   `NEMOCHONK_DIRECT_OFFSET`, which needs no new code. (With the default offset it was slower, perhaps as it
+   also took experts in blocks without a wait.) Then both hardware threads of the CPU servers' 8 cores (476 instead of 507 µs per request in
+   isolation).
+2. **The kernels that do not use the memory's bandwidth** (up to ~5 ms): find them in the trace. One candidate is the hot
+   experts' w1 (1.3 ms; a kernel of its own instead of Humming's, perhaps 0.5 ms less).
+3. **The exchange of the logits** (0.2-0.4 ms): only the candidates of the sampler instead of the whole vocabulary.
 4. **The CPU kernel's w1** reads its rows whole for every token (~130 of ~213 µs for one token).
 
 Prompts and memory:
 
-5. **Even larger prompt chunks** (above 8192 tokens): check the peak of the VRAM. The copies of the experts over PCIe are the
-   limit, and a chunk uses nearly all of them. Choosing the hot experts for the prompt between its chunks would thus save little.
+5. **The third of a prompt's time in which the cores are nearly idle without a fast copy**: find out in the trace whether these are
+   the all-reduces between the GPUs. If so, overlap them with other work or send fewer bytes.
 6. **A smaller peak of the VRAM**: partly PyTorch's cache. If it were limited, 52 experts per block would fit (1-2 % faster).
 7. **The places of the experts in the RAM** (`NEMOCHONK_PLACE`): the experts that start in the VRAM get the slowest places, though
    they can become cold now. The places of the K/V rows and of the VL servers' weights are not chosen by speed.

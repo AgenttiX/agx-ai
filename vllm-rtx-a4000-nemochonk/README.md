@@ -272,6 +272,40 @@ mixer. Quality: retrieval 88/88 with the same answers as the image before that d
 drafts) at the noise floor of 0.0010. Without drafts, which gave garbage before the merge (the recurrence in steps of one
 token), 44/44 at 9k tokens. 
 
+### Where the time goes, without a tracing profiler (2026-12-20)
+
+The GPUs' hardware counters, sampled every 10 µs by Nsight Systems from outside the container, so that the server runs at its
+normal speed: `nsys profile --trace=none --sample=none --cpuctxsw=none --gpu-metrics-devices=all
+--gpu-metrics-frequency=100000 sleep 25` during `bench_http.py`. A step is the time between two lm_heads (~1 ms at 97 % of
+the memory's bandwidth). GPU 0, ms per step; GPU 1 is within 0.15 ms. **With the image of commit `882d378`, which always drafts 3 tokens** (the
+published image had not been rebuilt when the server started), so the chat steps are longer than with the present default:
+
+| What the GPU does | Edit (597 steps) | Chat (909) | 32k of context (147) |
+|---|---|---|---|
+| **waits, mostly for the CPU's experts**: cores nearly idle, no memory reads, for 40 µs or longer | **4.9** | **5.3** | **5.4** |
+| the same for less than 40 µs (also all-reduces and the starts of kernels) | 0.9 | 0.8 | 0.8 |
+| the lm_head | 1.0 | 1.0 | 1.0 |
+| other kernels at 80 % or more of the memory's bandwidth | 5.1 | 5.0 | 4.9 |
+| kernels at 40-80 % of it | 3.3 | 3.3 | 3.6 |
+| kernels below 40 % of it | 3.5 | 3.2 | 4.1 |
+| cores nearly idle with PCIe traffic (one place per step, after the lm_head: probably the exchange of the logits) | 0.2 | 0.3 | 0.4 |
+| nothing in flight on the GPU | 0.1 | 0.1 | 0.1 |
+| **Step** | **19.0** | **18.9** | **20.2** |
+
+- The steps explain the whole time per token: 3.51 tokens per 19.03 ms are 184 t/s, as measured by the client.
+- **The wait is 26-28 % of a step.** 76 % of it is in waits of more than 200 µs (median 170, the longest tenth above
+  490 µs). Both GPUs wait at the same time (27 % of the time, against 4 % for each alone), so it is the shared CPU pool and not
+  an imbalance. Across the steps, 1 ms less wait goes with a 0.85 ms shorter step in edits (a correlation, not an experiment);
+  without any wait it would be ~14.9 ms.
+- **The kernels:** a step reads 3.8 GB on each GPU, 8.7 ms at 97 % of the bandwidth, but the GPU is busy for ~14 ms. Which
+  kernels the other ~5 ms are needs a trace with their names.
+- **vLLM's own work costs nothing here:** the 1.5 ms of idle time in the [earlier profile](#the-experts-follow-the-conversation-2026-12-19)
+  came from the torch profiler.
+- **Prompts** (7.5 s of a 32k prompt): the cores compute without a copy for 47-50 % of the time, and during a copy of experts for 14-15 %; they
+  are nearly idle during a copy for 5 %, and nearly idle without a fast copy for 31-34 %, most of that with slower PCIe traffic, perhaps the
+  all-reduces of the chunk's hidden states between the GPUs. The links are used at 29 % on average, so the copies of the
+  experts are not the main limit, as was assumed below.
+
 ### Drafts by acceptance and larger prompt chunks (2026-12-19)
 
 The optimizations of TODO.md that could be tested without other hardware. Generation in t/s, in brackets the ms per decode
@@ -297,7 +331,7 @@ was reverted.)
   Changing the number within an answer does not change the output beyond the noise: in six greedy edits of Python files
   (1000-6200 tokens each, two runs), the KLD against always 3 drafts was 0.0007-0.0011 over the ~16300 tokens that the answers
   have in common, against 0.0005-0.0007 between two runs with 3 drafts, without growing along the text. All files were complete.
-- **Prompt chunks of 8192 tokens (adopted):** the copies of the experts over PCIe limit the prompts, and a chunk uses
+- **Prompt chunks of 8192 tokens (adopted):** the copies of the experts over PCIe are a part of the time, and a chunk uses
   nearly all experts whatever its size. 4096 / 6144 / 8192 tokens: 2924 / 3057 / 3081 t/s at 32k and 2899 / 3082 / 3149 t/s at
   100k (one start each, two prompts), the same at 6.4k. 1040032 tokens took 8.6 min, against 11 min
   earlier the same day (not alternated; 5-9 % is what the comparison above shows), without more VRAM.
