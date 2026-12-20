@@ -28,22 +28,30 @@ mm-processor-cache-gb: 1
 # at 1M tokens), the indexer's keys and the Gated DeltaProduct states in VRAM. As fast as 262144 tokens with the K/V in
 # VRAM, and faster than 1M tokens in VRAM, which leaves room for only 22 experts per block on the RTX 3090 (README.md).
 max-model-len: 1048576
-max-num-seqs: 1
-# Prompt chunks: the cold experts are streamed to the RTX 3090 once per chunk (~1.5 s), so larger chunks read prompts
-# faster.
-max-num-batched-tokens: 4096
-# 1420501 tokens (~1.6 KB of VRAM per token)
+# Up to 4 requests at once (2026-12-20): two agents generate ~144 and four ~184 t/s in total, with the prompts, against ~102
+# one after another. One request is as fast as with 1. The RAM's bandwidth is the limit: a step of 4 requests needs ~27
+# cold experts per block, one of a single request 8-10. The requests share the context below.
+max-num-seqs: 4
+# While other requests generate, a prompt gets a chunk only every 32nd step: the answers go on at ~26 t/s instead of 4.5 t/s
+# during a prompt of ~90k tokens. A prompt alone is read without pauses.
+prefill-schedule-interval: 32
+# Prompt chunks: the cold experts are streamed to the RTX 3090 once per chunk, so larger chunks read prompts faster:
+# 14-17 % more than 4096 at 32k-100k tokens. They need the VRAM of 12 experts per block (NEMOCHONK_HOT in
+# docker-compose.yml); with 104, the server ran out of VRAM.
+max-num-batched-tokens: 8192
+# 1420501 tokens for all requests together (~1.6 KB of VRAM per token)
 kv-cache-memory-bytes: 2300000000
 gpu-memory-utilization: 0.75
-# The model's own MTP head drafts 2 tokens: every drafted token adds cold experts to each MoE block of a step (the CPU and
-# the Radeon VII: 222-225 instead of 270-273 us per block), and 2 are accepted more often (40-42 % instead of 29 %). Against
-# 3 (the model card's setting, 2026-12-18, alternating runs): chat 98.9-101.2 vs 91.5-93.0 t/s, generation at 6.4k
-# 94.8-97.4 vs 87.3-89.6 t/s, prompts at 32k 2201-2205 vs 1985 t/s; the edit test 112 vs 115 t/s. 1: 99.3 t/s chat,
-# 91.6 t/s at 32k, slower prompts at 6.4k.
-speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
-# No torch.compile (the experts and the indexer call compiled libraries), CUDA graphs for decode steps of 1 request: the
-# target's 3 tokens and the drafter's 1.
-compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 3]}
+# The model's own MTP head drafts 2 tokens, or 3 while one request runs and nearly all of its drafts are accepted, as in
+# edits (NEMOCHONK_DRAFTS in docker-compose.yml: edits +6 %, chat as before). Not always 3: every drafted token adds
+# cold experts to each MoE block of a step (the CPU and the Radeon VII: 222-225 instead of 270-273 us per block), and 2
+# are accepted more often (40-42 % instead of 29 %). Against 3 (the model card's setting, 2026-12-18, alternating runs):
+# chat 98.9-101.2 vs 91.5-93.0 t/s, generation at 6.4k 94.8-97.4 vs 87.3-89.6 t/s, prompts at 32k 2201-2205 vs 1985 t/s;
+# the edit test 112 vs 115 t/s. 1: 99.3 t/s chat, 91.6 t/s at 32k, slower prompts at 6.4k.
+speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
+# No torch.compile (the experts and the indexer call compiled libraries), CUDA graphs for decode steps of 1-4
+# requests: the target's 3 tokens for each of them, or 4 for a single one, and the drafter's 1 for each.
+compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4, 6, 9, 12]}
 # vLLM's JIT warm-up would compile the FP8 variants of kernels, which Triton cannot on Ampere; the kernels compile at
 # their first use instead (and are kept in the Triton cache volume).
 kernel-config: {"enable_jit_warmup": false}

@@ -9,11 +9,11 @@ the RAM. The same port (9931) and API key as the other configurations of the RTX
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 104 per block on the RTX 3090 and 132 on the Radeon VII, which [follow the conversation](#experts-that-follow-the-conversation-2026-12-19), next to the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18) (their weights in RAM), all of them in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the dense layers in int8, the small ones in BF16; int8 KV cache with the sparse attention's K/V in RAM and the latest 64k tokens of them in VRAM too; MTP with 2 drafted tokens from the 32768 most frequent tokens; text and images (the vision tower streamed from RAM) | 1048576 | RTX 3090: 21873 MiB idle with a desktop of ~2.6 GiB, 23025 MiB in the benchmark, 23091 MiB during a 1037450-token prompt; the server's processes 20362 MiB at most in the benchmark; Radeon VII: 11.9 GiB (15.3 GiB with the embedding pair) | ~68 GiB (46.2 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 3.3 GiB of the vision tower, 1.5 GiB of token embedding) | chat 141-147 t/s; 138-158 / 166-180 / 145-186 t/s at 6.4k / 32k / 100k; edits 222-223 t/s | 1837-1873 / 2808-2841 / 2677-2927 t/s at 6.4k / 32k / 100k; an image of 1280 x 960 pixels (1667 tokens) 1.8-3.4 s; 1M tokens in 642 s (1616 t/s on average) | one request at a time; retrieval 88/88 at 9k and 33k tokens, 3 facts in 1037450 tokens right; the first request after a start compiles kernels for ~1 min; no llama.cpp support for the model |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 92 per block on the RTX 3090 and 132 on the Radeon VII, which [follow the conversation](#experts-that-follow-the-conversation-2026-12-19), next to the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18) (their weights in RAM), all of them in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the dense layers in int8, the small ones in BF16; int8 KV cache with the sparse attention's K/V in RAM and the latest 64k tokens of them in VRAM too; MTP with 2 drafted tokens (3 while nearly all are accepted) from the 32768 most frequent tokens; text and images (the vision tower streamed from RAM) | 1048576 per request, 1420501 for all together | RTX 3090: 23461 MiB in the benchmark and 23462 MiB during a 1.04M-token prompt, with a desktop of ~2.5 GiB; the server's processes 20946 MiB at most; Radeon VII: 11.9 GiB (15.3 GiB with the embedding pair) | ~68 GiB (46.2 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 3.3 GiB of the vision tower, 1.5 GiB of token embedding) | chat 138-139 t/s; 160-174 / 175-179 / 165-166 t/s at 6.4k / 32k / 100k; edits 233-234 t/s; [2 and 4 requests at once](#parallel-requests-2026-12-20): 2 x 106 and 4 x 71 t/s | 2287-2297 / 3114-3116 / 3151-3258 t/s at 6.4k / 32k / 100k; an image of 1280 x 960 pixels (1667 tokens) 2.1-2.8 s; 1.04M tokens in 512 s (~2030 t/s on average) | up to 4 requests at once; retrieval 88/88 at 9k and 33k tokens, a fact in 1.04M tokens right; the first request after a start compiles kernels for ~1 min; no llama.cpp support for the model |
 
-`bench_http.py --tests chat depth edit image --depth 6400 32000 100000 --repeat 2 --long-requests 1 --chat-n-predict 256`,
-three runs on 2026-12-19, with the embedding pair idle (the generation at depth is one answer per run and varies with
-its draft acceptance); the 1M-token prompt of Python files with the peak VRAM sampled every second. The whole Radeon VII
+`bench_http.py --tests chat depth edit image --depth 6400 32000 100000 --long-requests 1 --chat-n-predict 256`, two runs
+on 2026-12-20, with the embedding pair idle (the generation at depth is one answer per run and varies with its draft
+acceptance); the 1.04M-token prompt of Python files with the peak VRAM sampled every second. The whole Radeon VII
 (`NEMOCHONK_RVII_PER_BLOCK=`, the embedding pair stopped) was 6-8 % faster on 2026-12-18; not measured since.
 
 The same image and code run Mistral 5 Nano with tensor parallelism on the two RTX A4000 of the big machine
@@ -82,7 +82,7 @@ recurrence), so they can be computed at the same time as the mixer and the share
 
 ## The experts
 
-- **RTX 3090**: `NEMOCHONK_HOT` (104) experts of each block, w1 in Humming's MXFP4 layout (its indexed MoE GEMMs, which
+- **RTX 3090**: `NEMOCHONK_HOT` (92) experts of each block, w1 in Humming's MXFP4 layout (its indexed MoE GEMMs, which
   run on Ampere), w2 with one row per neuron.
 - **Radeon VII** ([`rvii_experts/`](rvii_experts/README.md)): the next 132 per block in its VRAM.
 - **RAM**: all experts in pinned RAM in the CPU kernel's layout (w2 with one row per neuron, so that the rows of the
@@ -499,6 +499,75 @@ Short answers on changing topics (the chat test) gain little.
 - The first version chose the experts in Python, in vLLM's main thread: the GPU then waited ~3.5 ms per step for the
   next launches.
 
+## Parallel requests (2026-12-20)
+
+Up to 4 requests at once (`max-num-seqs: 4`), which share the context of 1420501 tokens. Agents with a cached context of
+16k tokens each, all asking at once (`agx_ai.benchmark.vllm.concurrent_agents --depth 16000`, 400 tokens per answer; the
+total includes the time to the first token):
+
+| Agents | One request at a time (before): per agent, in total | Up to 4 at once (two runs): per agent, in total |
+|---|---|---|
+| 1 | 138 t/s, 97 t/s | 151-152 t/s, 107-108 t/s |
+| 2 | 141 t/s, 102 t/s (the second one waits 5 s) | 106 t/s, 142-146 t/s |
+| 4 | 141 t/s, 102 t/s (the last one waits 13 s) | 71-72 t/s, 182-186 t/s |
+
+- **The limit is the RAM's bandwidth.** The requests share few experts: a block needs ~27 cold experts with 4 requests
+  and 8-10 with one, of which the CPU computes ~10 and ~4. 16, 24 and 31 threads all take ~43 µs per expert, as they
+  read at the 65 GB/s that the RAM gives (`experts/bench_server.cpp`).
+- **One request is as fast as with `max-num-seqs: 1`** (alternating, two starts each: chat 143.1 and 142.9 against 142.8
+  and 141.2 t/s). A start can be ~10 % slower than another one with the same settings, as the CPU then needs longer per
+  expert, so compare several starts.
+- **A prompt next to answers** gets a chunk only every 32nd step (`prefill-schedule-interval`, an option of vLLM), as a
+  step with a chunk takes 1.5-2.5 s. The prompt of ~90k tokens came while another request generated:
+
+  | Chunk, interval | The answer meanwhile | The prompt's first token after |
+  |---|---|---|
+  | 4096 tokens, every step | 4.5 t/s | 36.1 s |
+  | 4096 tokens, every 16th step | 22 t/s | 41.8 s |
+  | 4096 tokens, every 32nd step | 41 t/s | 44.2 s |
+  | **8192 tokens, every 32nd step** (default) | **26 t/s** | **34.4 s** |
+
+- **The indexer** scores a step's tokens by request, each request's pages read once: exactly the CUDA kernel's scores up
+  to 1e-5 of ~80, and the same positions. Decode steps of 1-4 requests have CUDA graphs.
+- **The prompts' workspace** stays at one context (1 GiB). vLLM computes prompts that do not fit together one after
+  another.
+- **Quality**: 32 prompts of 800-6500 tokens, alone and 4 at once, at temperature 0: all answers right, the
+  log-probabilities up to the first different token 0.015-0.016 apart on average, against 0.014-0.015 between two runs
+  alone (the experts move between the GPUs and the CPU, so even identical runs differ). Retrieval 88/88 at 9151 and
+  33144 tokens. Two prompts of 537k tokens at once, more than the workspace holds, and one of 1.04M: the fact in each
+  was found. Images of three requests at once, next to a text: 12 of 12 answers right.
+
+Two bugs found on the way, both in our own code:
+
+- **Mixed rows in the VRAM's copy of the K/V** (since 2026-12-19, also with one request): if two blocks of one prompt
+  chunk had the same frame, or a block went on while a new one took its frame, rows of both ended up in it, and the
+  attention read wrong K/V from there. Now the blocks claim their frames before any row is written. This may have caused
+  the answer without visible text of 2026-12-20 ([`TODO.md`](TODO.md)), which is not proven.
+- **Tokens taken for another request's** in chunks with several prompts (it needs several requests, so it was never in
+  use): the indexer took `token_to_seq` of vLLM's metadata as the request of each token, but it is the one of each
+  context position. The top-k then wrote outside its workspace: an illegal memory access, or a damaged server that
+  answered everything with "appe appe". A test with long prompts did not show it, as each of them filled its chunks
+  alone.
+
+## Larger chunks, drafts by acceptance (2026-12-20)
+
+| Change | Before | After |
+|---|---|---|
+| Prompt chunks of 8192 instead of 4096 tokens, with 92 instead of 104 experts per block in the VRAM | 1769 / 2753 / 2919 t/s at 6.4k / 32k / 100k | 2010 / 3211 / 3335 t/s; 12.1-12.3 instead of 12.0-12.2 ms per decode step |
+| 3 drafts while one request runs and nearly all are accepted, else 2 (`NEMOCHONK_DRAFTS=2,3`, [`agx_draft_count.py`](../agx_ai/vllm/nemochonk/agx_draft_count.py)) | edits 218 t/s | edits 228-236 t/s |
+| The CPU server's polling thread sleeps after each look while idle | 20 % of a core | 3 % |
+
+- **104 experts per block with chunks of 8192** ran out of VRAM next to a desktop of ~2.5 GiB. The experts follow the
+  conversation, so 12 fewer cost little.
+- **The threshold of the third draft** (`NEMOCHONK_DRAFT_COST`) is 0.21 instead of the RTX A4000s' 0.16, with which chat
+  was ~3 % slower (137 against 142 t/s; 140 with 0.21, within the noise).
+- **vLLM's Python work per step is not the limit.** In samples of the main thread (py-spy), it seemed busy all the time,
+  a sixth of it with the state indices of the 32 recurrent layers. With one copy for all of them, and all drafts in one
+  CUDA graph, it waited for the GPU ~24 % of the time, but a step took as long as before with one request and with four.
+  Both were removed again. The GPU's idle time in the torch profiler's traces comes from the profiler.
+- **The grammar that `mistral_common` adds to each chat request** costs nothing measurable either: 12.1 ms per step with
+  and without it.
+
 ## Images (2026-12-18)
 
 The model takes text and images (no video or audio): a Pixtral tower of 30 layers (3.3 GB in BF16), up to 1540 x 1540
@@ -576,6 +645,6 @@ Radeon VII by fixed costs instead of measured times), `NEMOCHONK_CPU_US` / `NEMO
 `NEMOCHONK_RVII_FIXED_US` (those costs, and the prior of the measured split), `NEMOCHONK_VISION_STREAM=0` (the vision tower in VRAM, 3.3 GB),
 `NEMOCHONK_VISION_PATCHES` (patches encoded at once, 16384), `NEMOCHONK_OVERLAP=0` (the cold experts after the mixer),
 `NEMOCHONK_ADAPT=0` (the fixed ranking, 9.4 GiB less RAM), `NEMOCHONK_ADAPT_HALF_LIFE` (steps, 300) and the other
-constants of the scores (`placement.cu`), `NEMOCHONK_DRAFTS` (the number of drafts by the acceptance, `agx_draft_count.py`), `NEMOCHONK_KV_VRAM`
+constants of the scores (`placement.cu`), `NEMOCHONK_DRAFTS` and `NEMOCHONK_DRAFT_COST` (the number of drafts by the acceptance, `agx_draft_count.py`), `NEMOCHONK_KV_VRAM`
 (tokens whose K/V are in the VRAM too, 64512; 0: none). Of the compose file: `NEMOCHONK_RVII_PER_BLOCK` (experts per
 block on the Radeon VII, 132; empty: as many as fit).

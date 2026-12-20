@@ -287,6 +287,7 @@ class Server {
  private:
   void poll() {
     uint64_t seen = 0;
+    bool idle = false;
     auto last = std::chrono::steady_clock::now();
     for (uint64_t spins = 0; !stop_.load(std::memory_order_relaxed);) {
       const uint64_t bell = __atomic_load_n(&shared_->doorbell, __ATOMIC_ACQUIRE);
@@ -294,25 +295,29 @@ class Server {
         work_ready_.store(false, std::memory_order_relaxed);
         serve_host();
         last = std::chrono::steady_clock::now();
+        idle = false;
       }
       if (bell == seen) {
-        if (spins % 64 == 0) {
+        if (idle || spins % 64 == 0) {
           rvii_.finish_swaps();
           if (swaps_ready_.load(std::memory_order_acquire)) {
             rvii_.replace(swaps_.data(), static_cast<int>(swaps_.size() / 3));
             swaps_ready_.store(false, std::memory_order_release);
           }
         }
-        // Between the blocks of a step: spin. Without requests for 50 ms: sleep, so that an idle server takes no core.
-        if (++spins % 1024 == 0 && std::chrono::steady_clock::now() - last > std::chrono::milliseconds(50))
-          std::this_thread::sleep_for(std::chrono::microseconds(50));
-        _mm_pause();
+        // Between the blocks of a step: spin. Without requests for 50 ms: sleep after each look, so that an idle server
+        // takes no core.
+        if (!idle && ++spins % 1024 == 0)
+          idle = std::chrono::steady_clock::now() - last > std::chrono::milliseconds(50);
+        if (idle) std::this_thread::sleep_for(std::chrono::microseconds(50));
+        else _mm_pause();
         continue;
       }
       seen = bell;
       serve(static_cast<int>(bell % 64), bell / 64);
       last = std::chrono::steady_clock::now();
       spins = 0;
+      idle = false;
     }
   }
 

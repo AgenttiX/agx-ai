@@ -289,6 +289,9 @@ def make_experts(*, vllm_config: Any, config: Any, prefix: str, is_mtp: bool,
     if config.n_routed_experts != NUM_EXPERTS or config.moe_latent_size != LATENT \
             or config.moe_intermediate_size != HIDDEN or config.activation_tanh_clamp_scale != CLAMP:
         raise ValueError("The offloaded experts support only Mistral 5 Nano")
+    from vllm.models.mistral.mistral_large5.nvidia import agx_offload  # noqa: PLC0415  # pyrefly: ignore[missing-import]
+
+    agx_offload.PROMPT_INTERVAL = vllm_config.scheduler_config.prefill_schedule_interval
     root = vllm_config.model_config.model_weights or vllm_config.model_config.model
     if is_mtp:
         layer, name = len(MOE_LAYERS), "mtp_layers.0.experts"

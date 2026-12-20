@@ -38,6 +38,7 @@ def huge_pages() -> bool:
     return os.environ.get("NEMOCHONK_THP", "0") == "1"
 
 
+@functools.cache
 def library() -> ctypes.CDLL:
     """The compiled kernels."""
     lib = ctypes.CDLL(str(DIRECTORY / "libexperts.so"))

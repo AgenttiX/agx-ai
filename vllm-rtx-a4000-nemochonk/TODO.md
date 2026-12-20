@@ -37,6 +37,10 @@ Hardware (needs the administrator):
 
 ## Measurements
 
+- The shared code's changes of 2026-12-20 (`../vllm-rtx3090-nemochonk/changelog.md`): first that the fixed copy of the
+  K/V in the VRAM (`NEMOCHONK_KV_VRAM`, a bug here too) costs nothing.
+- Several requests at once, as on the RTX 3090 (`max-num-seqs: 4`, `prefill-schedule-interval: 32`, graphs for 3, 6, 9
+  and 12 tokens; `../vllm-rtx3090-nemochonk/README.md`, "Parallel requests"). Not tested with tensor parallelism.
 - `NEMOCHONK_KV_VRAM` between 0 and 64512, and 300k tokens with the present defaults.
 - Prompts with the VL servers busy: their layers are streamed over the same PCIe links as the experts (a 300k-token
   prompt at 499 instead of 1040 t/s while both got texts without a pause).
