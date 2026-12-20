@@ -827,10 +827,11 @@ instead of 16384. Measured with a local build of the qwen4 image of 31aed37 (the
 build of 2026-12-16 failed to log in to ghcr.io). Measured with the desktop, the Claude app and opencode open, so with ~1.3 GB
 less RAM available than in the earlier sections' runs.
 
-**The memory:** the K/V of the 10 QSA layers in BF16 with the FP32 Gated DeltaNet state held 155585 tokens in 3.62 GB,
-so 262144 tokens would need ~6.1 GB, and the in-RAM config ([`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml))
-left only 2.6 GB available at 16384 tokens. With `kv-cache-dtype: fp8` and `mamba-ssm-cache-dtype: float16`, the
-same 3.62 GB hold 280333 tokens (1.07 times the context, with MTP 2): the FP16 state makes the attention blocks 1152
+**The memory:** without MTP (the servers of the quality runs below), 3.62 GB held 155585 tokens with the K/V of the 10
+QSA layers in BF16 and the FP32 Gated DeltaNet state, and 319815 tokens with `kv-cache-dtype: fp8` and
+`mamba-ssm-cache-dtype: float16` (2.06 times as many). So BF16 would need at least ~6.1 GB for 262144 tokens, while
+the in-RAM config ([`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml)) left only 2.6 GB available at 16384
+tokens. With MTP 2, which needs more state blocks, the FP8 cache holds 280333 tokens (1.07 times the context): the FP16 state makes the attention blocks 1152
 instead of 2176 tokens (as on the RTX 3090, [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md)). That is
 still 2.6 GB more than the in-RAM config's 1.0 GB, which leaves nothing next to the desktop, so the experts are on
 the SSD with a cache of them in RAM ([above](#experts-on-the-ssd-2026-12-11)), and the cache takes what is left.
@@ -855,8 +856,9 @@ the state in FP16 except in the first row:
   tokens (2.6 GB). Each GiB more leaves ~1 GB less (8 -> 13 GiB: 8.4 -> 3.4 GB), so all 15.8 GiB would leave too
   little next to a desktop (not tried). Lower it when other programs need the RAM.
 - **At depth** (`--tests depth --depth 32000 100000 --repeat 1`): at 32k tokens prompt 236 / generation 18.8 t/s,
-  at 100k 235 / 20.0 t/s (draft acceptance 59 and 66 %), so the speed stays flat: only the indexer's scores grow with
-  the context, and the attention reads 2048 selected blocks.
+  at 100k 235 / 20.0 t/s (draft acceptance 59 and 66 %), so the speed stays flat up to 100k: only the indexer's scores
+  grow with the context, and the attention reads 2048 selected blocks. Generation deeper than 100k was not timed (the
+  250k retrieval below ran on this config, but it times only whole requests).
 - **The RAM left available** varies between starts of the same config: 3.4 GB at the least in the benchmark above,
   2.2-2.3 GB in the run at depth, where it was already 2.3 GB right after the start and stayed flat through the
   100k-token prompts (3.2 GB of other memory was in swap by then). So the context costs no RAM beyond its KV cache,
@@ -864,10 +866,13 @@ the state in FP16 except in the first row:
 - **Retrieval at 250k tokens** (`quality_http.py --depth 250000 --lookups 16 --pairs 6`, MTP 2): 250722 tokens,
   15/16 single and 5/6 two-step lookups (20/22), in 20.7 min with the prompt; no errors in the log. At 100k, the
   single lookups were 32/32 and the two-step ones 7/12, so the full depth works as well as the shorter ones.
-- **NVFP4**, which the RTX A4000s use for 1.6 times the tokens of FP8 ([`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15)),
-  is not read by [`qsa.cl`](../vllm-intel/kernels/qsa.cl), and upstream's Triton kernels for it run as slow loops on
-  this GPU (no XMX). FP8 already gives the context; NVFP4 would leave ~1.3 GB more RAM for the cache at a measurable
-  loss (twice FP8's KL divergence at 32k there), so it was not implemented.
+- **NVFP4** (`kv-cache-dtype: nvfp4`; the RTX A4000s use it for 1.6 times the tokens of FP8,
+  [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15)):
+  the same 3.62 GB hold 462119 tokens (1.65 times FP8's 280333), and at least 4.1 GB of RAM stayed available. But
+  [`qsa.cl`](../vllm-intel/kernels/qsa.cl) does not read its packed rows (144 bytes per head, which `xpu_qsa.py`
+  declines), so upstream's Triton QSA kernel runs: `--repeat 1`, chat 18.3 t/s, at 6.4k prompt **56** / generation
+  **12.9** t/s, against FP8's 20.9 and 246 / 19.7. Not worth it without an NVFP4 path in `qsa.cl` ([TODO](TODO.md));
+  its quality was not measured here (on the RTX A4000s, twice FP8's KL divergence at 32k).
 - **The draft length** was not measured again (MTP 2 was the best of 1-3 on 2026-12-10); a third drafted token needs
   another state block per request.
 

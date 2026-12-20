@@ -32,8 +32,10 @@ Open work for this configuration, as of 2026-12-20. The measurements behind it a
 - Move the qwen4 tag to a release once one has the model (the first one branched after 2026-12-04), and then merge
   the two images.
 - 262144 tokens ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [README](README.md#262144-tokens-2026-12-20)), next steps:
-  - An NVFP4 K/V path in `qsa.cl` (E2M1 values with FP8 block scales): ~1.3 GB less KV cache at 262144 tokens, for a
-    larger expert cache (~+3-4 % per GiB near 13 GiB), or 1M tokens; NVFP4 is a small measurable loss on the RTX A4000s.
+  - An NVFP4 K/V path in `qsa.cl` (E2M1 values with FP8 block scales): 462119 instead of 280333 tokens in 3.62 GB,
+    ~1 GB more RAM for the expert cache (~+3-4 % per GiB near 13 GiB) or more context. With upstream's Triton QSA
+    kernel it ran, but 6.4k prompts at 56 t/s (FP8: 246) and generation 12.9 t/s (19.7). Then its quality against
+    FP8 (on the RTX A4000s: twice FP8's KL divergence at 32k).
   - The FP8 KV cache and the FP16 state measured apart (only together so far), and `kv-cache-memory-bytes` trimmed
     to ~1.03 times the context (~0.1 GB).
   - The SSD (6 GiB) and vision configs with 262144 tokens too (+2.6 GB of RAM each with FP8; not measured).
