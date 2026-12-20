@@ -7,6 +7,8 @@
 # size in a form LiteLLM reads, so max_input_tokens is the ctx-size of the model's llama.cpp preset.
 # Neither reports the input modalities, so they are set here as well. max_output_tokens is lower for the models with
 # little context, as clients such as OpenCode reserve it from the context.
+#
+# Each template builds upon the one before it.
 
 x-without-vision: &without-vision
   mode: chat
@@ -15,18 +17,11 @@ x-without-vision: &without-vision
   supports_reasoning: true
 
 x-with-vision: &with-vision
-  mode: chat
-  max_output_tokens: 32768
-  supports_function_calling: true
-  supports_reasoning: true
+  <<: *without-vision
   supports_vision: true
 
 x-with-video: &with-video
-  mode: chat
-  max_output_tokens: 32768
-  supports_function_calling: true
-  supports_reasoning: true
-  supports_vision: true
+  <<: *with-vision
   supports_video_input: true
 
 
