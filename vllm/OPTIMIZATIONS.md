@@ -387,6 +387,19 @@ What has given the largest gains, roughly in order:
   with `max-num-seqs: 1`; the KV cache is shared, so one request can still use all of it.
   Fewer MTP drafts for two requests (`num_speculative_tokens_per_batch_size: [[1, 1, 2], [2, 2, 1]]`) were 2-3 %
   slower in total: not adopted.
+- **Space out prompts next to answers with `prefill-schedule-interval`** (Mistral 5 Nano, experts streamed per chunk,
+  2026-12-20): if a chunk takes 1.5-2.5 s, an answer gets one step per chunk while another request's prompt is read (4.5
+  t/s). With a chunk only every 16th / 32nd step: 22 / 41 t/s, and the 90k-token prompt 16 / 22 % longer. Without other
+  requests, it has no effect.
+- **Parallel requests with cold experts on the CPU are bound by the RAM** (Mistral 5 Nano, 2026-12-20): 4 requests need
+  ~27 cold experts per block instead of 8-10, so a step takes ~2.5 times as long: 283 instead of 138 t/s while all
+  generate. More CPU threads did not help, as 16 already read at the RAM's 65 GB/s.
+- **Test parallel requests with prompts that share a chunk** (2026-12-20): tests with long prompts passed, as each
+  prompt filled its chunks alone, while several short ones in one chunk broke the server for good within seconds. Cause:
+  `token_to_seq` of the DSA indexer's prompt metadata is the request of each *context position*, not of each query token
+  (that is where `cu_seqlen_ks` equals the request's start in `cu_seq_lens`). With one request both are 0. Random
+  prompts of 300-16000 characters from 4 clients, each with a fact to find, showed it in 5-40 s
+  ([`parallel_check`](../agx_ai/benchmark/vllm/parallel_check.py)), and `CUDA_LAUNCH_BLOCKING=1` the kernel.
 
 ## Prefix caching
 
@@ -467,6 +480,7 @@ What has given the largest gains, roughly in order:
   `num_speculative_tokens_per_batch_size`), but chooses it by the batch size only. With the scheduler choosing it from the
   averages of the last ~16 steps ([`agx_draft_count.py`](../agx_ai/vllm/nemochonk/agx_draft_count.py), for one request at
   a time): edits 193 instead of 182 t/s, chat and long answers unchanged.
+  On the RTX 3090 (2026-12-20): edits +6 %, with a threshold of 0.21 instead of 0.16 (else chat -3 %).
 - **Quantize the drafter** (Gemma 4, 2026-12-10, [`quantize/gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)):
   Google's QAT assistants are trained for Q4_0, so int4 drafts as well as BF16 (31B: acceptance 57 % with both) with 250
   instead of 900 MiB; with the lm_head's rows of 28928 frequent tokens
@@ -867,14 +881,25 @@ What has given the largest gains, roughly in order:
   32 values had a mean KLD of 0.006 (the recurrence's input projections) to 0.02 (the shared experts) against int8, at a
   noise floor of 0.0017. 6 bits (a nibble and a 2-bit plane) took 16-31 % longer than int8 in a Triton GEMV on the tensor
   cores, as unpacking costs more than the bytes save.
-- **Larger prompt chunks with experts streamed over PCIe** (Mistral 5 Nano, TP 2 on two RTX A4000, 2026-12-19): a chunk uses
-  nearly all experts whatever its size, so their copies are shared by more tokens: 2899 / 3082 / 3149 t/s at 100k tokens
-  with chunks of 4096 / 6144 / 8192 tokens.
-- **Give the CPU only the tokens that it needs in prompt chunks** (the same model and machine, 2026-12-20): the CPU computed the least
+- **Larger prompt chunks with experts streamed over PCIe** (Mistral 5 Nano, TP 2 on two RTX A4000, 2026-12-19): a chunk
+  uses nearly all experts whatever its size, so their copies are shared by more tokens: 2899 / 3082 / 3149 t/s at 100k
+  tokens with chunks of 4096 / 6144 / 8192 tokens. On one RTX 3090 (2026-12-20): 2919 -> 3335 t/s with 8192 instead of
+  4096. The VRAM for it came from 12 of 104 experts per block, which cost < 1 % in decode, as the experts in the VRAM
+  follow the conversation.
+- **Give the CPU only the tokens that it needs in prompt chunks** (Mistral 5 Nano, two RTX A4000,
+  2026-12-20): the CPU computed the least
   used experts of a chunk, but each thread cleared and summed an output for all 8192 tokens (25 MB), so the GPUs waited ~18 ms per
   block, 20 % of the prompt, whatever the CPU's share. With the ~1400 tokens that occur, and a split by measured costs
   of both sides (including the GPU's work per token): 3012-3030 -> 3476-3493 t/s at 32k. Look for gaps without any GPU activity in a trace
   (Nsight Systems, `--cuda-graph-trace=node`) before tuning a split, and test small chunks too.
+- **A direct-mapped copy of cache blocks in the VRAM: claim the frames before writing** (Mistral 5 Nano's K/V in RAM
+  with the latest blocks in the VRAM too, 2026-12-20): a kernel that writes a step's rows and claims the frames at the
+  same time mixes the rows of two blocks with the same frame. With one program per token, some see the old tag and some
+  the new one. Claim in a kernel of its own first.
+- **A busy main thread is not yet the limit** (Mistral 5 Nano, 2026-12-20): py-spy showed vLLM's main thread at 100 %,
+  but removing a sixth of its work (32 per-layer copies of the recurrent states' indices) left the step time unchanged:
+  it only waited for the GPU more. The torch profiler also makes the GPU look idle between the steps. Measure the time
+  per step over a long answer without any profiler (within 1 % between runs) before optimizing either.
 - **Cast integer arguments of Triton kernels to int64 before address arithmetic** (2026-12-19): Triton passes a Python integer
   that fits as an int32, so `ptr + offset * 16` overflowed with an offset below 2^31, and whether it did depended on the
   addresses of the buffers: an illegal memory access on one machine, none on another. `offset.to(tl.int64) * 16`.

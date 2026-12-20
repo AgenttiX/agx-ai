@@ -218,7 +218,8 @@ model_list:
       <<: *with-video
 
   # ../vllm-rtx3090-nemochonk: Mistral 5 Nano, text and images (up to 16 per request; the model has no video input),
-  # 1048576 tokens of context; the embedding model and the reranker below run next to it with their weights in RAM.
+  # 1048576 tokens of context, up to 4 requests at once (which share 1420501 tokens); the embedding model and the reranker
+  # below run next to it with their weights in RAM.
   # Requests take reasoning_effort (low, high, max); without it, high (the default of the checkpoint's tekken.json).
   - model_name: agx-z2e/mistralai/NemoChonk-Nano-95B-A7B-Preview
     litellm_params:

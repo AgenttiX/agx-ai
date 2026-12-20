@@ -2,15 +2,28 @@
 
 ## 2026-12-20
 
-Not run on this machine yet.
+Measured here; the image is shared with `../vllm-rtx-a4000-nemochonk`, where none of it has been run yet. Details in
+README.md.
 
-- Prompts: the CPU gets only the tokens of a chunk that its experts need, and its share follows measured costs (`agx_share.py`,
-  corrected by the measured times on each machine). +12-15 % at 32k-100k tokens on the RTX A4000s
-  (`../vllm-rtx-a4000-nemochonk/README.md`).
+- Up to 4 requests at once (`max-num-seqs: 4`): four agents 182-186 instead of 102 t/s in total, one request as fast as
+  before. A prompt next to answers gets a chunk every 32nd step (`prefill-schedule-interval`).
+- Fixed: rows of two cache blocks mixed in the VRAM's copy of the K/V (since 2026-12-19, also with one request).
+- Everything together: chat 138-139 t/s, edits 233-234 t/s, prompts 3114-3116 t/s at 32k, 1.04M tokens in 512 s (642 s
+  before).
+- Prompt chunks of 8192 tokens and 92 instead of 104 experts per block in the VRAM: prompts 14-17 % faster (3211 t/s at
+  32k, 3335 t/s at 100k), decode steps less than 1 % longer.
+- `NEMOCHONK_DRAFTS=2,3` with `NEMOCHONK_DRAFT_COST=0.21`: edits 218 -> 228-236 t/s. Works next to several requests now:
+  the third draft only while one runs.
+- The polling thread of the idle CPU server: 20 -> 3 % of a core.
+- Measured: no effect of less Python work per step in vLLM (removed again), of more than 16 CPU threads, also with 4
+  requests, or of `mistral_common`'s grammar.
+- Not run on this machine yet, and not in the numbers above: in prompts, the CPU gets only the tokens of a chunk that its
+  experts need, and its share follows measured costs (`agx_share.py`, corrected by the measured times on each machine).
+  +12-15 % at 32k-100k tokens on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/README.md`).
 
 ## 2026-12-19 (3)
 
-None of this has been run on this machine yet.
+Not run on this machine until 2026-12-20.
 
 - Fixed: with `NEMOCHONK_ADAPT` (on by default), replacements of experts in the VRAM could be put in place in the wrong order,
   which wrote weights over other data in the VRAM and broke all later answers until a restart. Seen once on the RTX A4000s

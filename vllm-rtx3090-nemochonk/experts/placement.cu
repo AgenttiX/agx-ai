@@ -77,9 +77,13 @@ class Placement {
 
   // The pairs of a block in a prompt chunk. Until the answer starts, nothing is replaced: the copies would compete with
   // those of the prompt, and the next chunk would choose other experts.
-  void chunk(int block, const int64_t* pairs) {
+  //
+  // gap: the most steps without a chunk before the prompt's next one (1 for a prompt alone; more while other requests
+  // generate between its chunks).
+  void chunk(int block, const int64_t* pairs, int gap) {
     std::lock_guard<std::mutex> lock(mutex_);
     prompt_ = chunk_ = true;
+    gap_ = gap;
     scores_.add_prompt(block, pairs);
   }
 
@@ -89,7 +93,8 @@ class Placement {
     if (!lock) return 0;  // the thread is choosing: at the next step (a prompt's end is then noticed a step later)
     if (chunk_) {
       chunk_ = false;  // the chunk's own step: another chunk may follow
-    } else if (prompt_) {
+      since_chunk_ = 0;
+    } else if (prompt_ && ++since_chunk_ >= gap_) {
       prompt_ = false;
       scores_.start_answer();
       choose_ = true;
@@ -246,6 +251,7 @@ class Placement {
   std::vector<Replacement> queue_, rvii_queue_;
   size_t next_ = 0, rvii_next_ = 0, replaced_ = 0, rvii_replaced_ = 0;
   bool prompt_ = false, chunk_ = false;  // a prompt is being computed; its last step was a chunk
+  int gap_ = 1, since_chunk_ = 0;
   bool choose_ = false, counting_ = false;
   int* counts_ = nullptr;
   std::vector<int> last_;
@@ -269,8 +275,8 @@ void* nemo_place_start(void* server, const void* const* address, int* host_slots
                           w1_bytes, s1_bytes);
   return p->failed() ? nullptr : p;
 }
-void nemo_place_chunk(void* placement, int block, const int64_t* pairs) {
-  static_cast<Placement*>(placement)->chunk(block, pairs);
+void nemo_place_chunk(void* placement, int block, const int64_t* pairs, int gap) {
+  static_cast<Placement*>(placement)->chunk(block, pairs, gap);
 }
 int nemo_place_step(void* placement, void* stream) {
   return static_cast<Placement*>(placement)->step(static_cast<cudaStream_t>(stream));

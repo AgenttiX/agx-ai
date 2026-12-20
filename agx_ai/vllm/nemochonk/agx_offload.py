@@ -41,6 +41,7 @@ from vllm.distributed import (
     get_tp_group,
     tensor_model_parallel_all_reduce,
 )
+from vllm.forward_context import get_forward_context
 from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
 from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: ignore[missing-import]
     check,
@@ -80,6 +81,10 @@ CPU: int = -1
 OTHER: int = -2
 
 
+#: Every how many steps a prompt gets a chunk while other requests generate (prefill-schedule-interval, set by
+#: agx_experts.make_experts)
+PROMPT_INTERVAL: int = 1
+
 #: Humming's kernels for the rows of a list of experts
 COMPUTE: str = json.dumps({"gemm_type": "indexed"})
 
@@ -111,6 +116,13 @@ class Chunk(NamedTuple):
     groups: list[np.ndarray]
     #: The tokens of the CPU's experts, and the sums of these experts, once it has finished
     pending: tuple[torch.Tensor, torch.Tensor] | None
+
+
+def other_requests_generate() -> bool:
+    """Whether the present step has decode tokens of other requests next to a prompt's chunk."""
+    metadata = get_forward_context().attn_metadata
+    return isinstance(metadata, dict) and any(
+        getattr(m, "num_decodes", 0) > 0 and getattr(m, "num_prefills", 0) > 0 for m in metadata.values())
 
 
 def cpu_list(spec: str) -> list[int]:
@@ -391,6 +403,8 @@ class Offload:
         #: The (token, expert) pairs of the decode steps, counted by the GPU
         self.decode_usage: torch.Tensor = torch.zeros((BLOCKS, EXPERTS), dtype=torch.int32, device="cuda")
         self.usage_path: str = os.environ.get("NEMOCHONK_USAGE", "") if self.rank == 0 else ""
+        #: The steps from a chunk of the present prompt to the next one at most
+        self.gap: int = 1
         self.placement: ctypes.c_void_p | None = self._start_placement(rankings) if self.adapt and self.hot else None
         logger.warning("Experts of GPU %d of %d: %d per block on the GPU, %d (%.1f GiB) in RAM, CPU threads %s, "
                        "loaded in %.0f s", self.rank, self.ranks, self.hot, len(cold), len(cold) * self.bytes / 2**30,
@@ -551,7 +565,9 @@ class Offload:
             self._count(block, counts)
         if self.placement is not None:
             pairs = counts.astype(np.int64)
-            self.lib.nemo_place_chunk(self.placement, block, pairs.ctypes.data_as(ctypes.c_void_p))
+            if block == 0:
+                self.gap = PROMPT_INTERVAL if other_requests_generate() else 1
+            self.lib.nemo_place_chunk(self.placement, block, pairs.ctypes.data_as(ctypes.c_void_p), self.gap)
         offsets = np.concatenate(([0], np.cumsum(counts)))
         flat_weights = weights.flatten()
         used = np.nonzero(counts)[0]

@@ -3,11 +3,13 @@
 A third drafted token makes a step ~16 % longer on the two RTX A4000, as the experts of one more token have to be
 computed. It is worth it where nearly all drafts are accepted (edits of copied code), and not in chat. vLLM's dynamic
 speculative decoding can change the number of drafts from step to step, but chooses it by the batch size only. With
-``NEMOCHONK_DRAFTS``, the scheduler asks this module instead (nemochonk.patch), for one request at a time.
+``NEMOCHONK_DRAFTS``, the scheduler asks this module instead (nemochonk.patch) while one request runs. Several requests
+at once always get the smaller number.
 
 Environment:
 - ``NEMOCHONK_DRAFTS=few,many``: the two numbers of drafts (empty: always ``num_speculative_tokens``). ``many`` has to
-  be ``num_speculative_tokens``, and the ``cudagraph_capture_sizes`` need both numbers + 1.
+  be ``num_speculative_tokens``. ``cudagraph_capture_sizes`` needs ``many`` + 1, and ``few`` + 1 times the numbers of
+  requests.
 - ``NEMOCHONK_DRAFT_COST``: the time of the additional drafts as a share of the shorter step (default 0.16).
 """
 
