@@ -515,8 +515,8 @@ total includes the time to the first token):
   and 8-10 with one, of which the CPU computes ~10 and ~4. 16, 24 and 31 threads all take ~43 µs per expert, as they
   read at the 65 GB/s that the RAM gives (`experts/bench_server.cpp`).
 - **One request is as fast as with `max-num-seqs: 1`** (alternating, two starts each: chat 143.1 and 142.9 against 142.8
-  and 141.2 t/s). A start can be ~10 % slower than another one with the same settings, as the CPU then needs longer per
-  expert, so compare several starts.
+  and 141.2 t/s). One start was ~10 % slower than the others with the same settings, with a longer wait for the CPU's experts
+  (perhaps from the places of the experts in the RAM), so compare several starts.
 - **A prompt next to answers** gets a chunk only every 32nd step (`prefill-schedule-interval`, an option of vLLM), as a
   step with a chunk takes 1.5-2.5 s. The prompt of ~90k tokens came while another request generated:
 
@@ -537,6 +537,10 @@ total includes the time to the first token):
   33144 tokens. Two prompts of 537k tokens at once, more than the workspace holds, and one of 1.04M: the fact in each
   was found. Images of three requests at once, next to a text: 12 of 12 answers right.
 
+- **VRAM**: the peaks of several requests do not add up to more than that of the longest prompt (23462 MiB): 23122 MiB with
+  four requests of 4 images of 1540 x 1540 pixels each, 22848 MiB with images and text next to a 537k-token prompt, and
+  23413 MiB with three 537k-token prompts, which do not fit the cache together (all answers right, 631 s).
+
 Two bugs found on the way, both in our own code:
 
 - **Mixed rows in the VRAM's copy of the K/V** (since 2026-12-19, also with one request): if two blocks of one prompt
@@ -547,7 +551,10 @@ Two bugs found on the way, both in our own code:
   use): the indexer took `token_to_seq` of vLLM's metadata as the request of each token, but it is the one of each
   context position. The top-k then wrote outside its workspace: an illegal memory access, or a damaged server that
   answered everything with "appe appe". A test with long prompts did not show it, as each of them filled its chunks
-  alone.
+  alone; [`parallel_check`](../agx_ai/benchmark/vllm/parallel_check.py) does within seconds.
+
+[`check_kernels.py`](../agx_ai/vllm/nemochonk/check_kernels.py) checks the copy of the K/V and the indexer's scores in the
+image, without the model.
 
 ## Larger chunks, drafts by acceptance (2026-12-20)
 

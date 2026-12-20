@@ -20,7 +20,7 @@ README.md.
 
 ## 2026-12-19 (3)
 
-None of this has been run on this machine yet.
+Not run on this machine until 2026-12-20.
 
 - Fixed: with `NEMOCHONK_ADAPT` (on by default), replacements of experts in the VRAM could be put in place in the wrong order,
   which wrote weights over other data in the VRAM and broke all later answers until a restart. Seen once on the RTX A4000s

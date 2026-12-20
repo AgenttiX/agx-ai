@@ -398,8 +398,8 @@ What has given the largest gains, roughly in order:
   prompt filled its chunks alone, while several short ones in one chunk broke the server for good within seconds. Cause:
   `token_to_seq` of the DSA indexer's prompt metadata is the request of each *context position*, not of each query token
   (that is where `cu_seqlen_ks` equals the request's start in `cu_seq_lens`). With one request both are 0. Random
-  prompts of 300-16000 characters from 4 clients, each with a fact to find, showed it in 5-40 s, and
-  `CUDA_LAUNCH_BLOCKING=1` the kernel.
+  prompts of 300-16000 characters from 4 clients, each with a fact to find, showed it in 5-40 s
+  ([`parallel_check`](../agx_ai/benchmark/vllm/parallel_check.py)), and `CUDA_LAUNCH_BLOCKING=1` the kernel.
 
 ## Prefix caching
 

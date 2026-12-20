@@ -7,6 +7,8 @@
   requests"), also with one request. Whether it was this one is not known. If it happens again: log or stop an answer
   with NaN logits or a long run of `<unk>` (token 0, which the server removes from the text). LiteLLM limits the answers
   to 32768 tokens now, and up to 3 other requests go on meanwhile.
+- Edits were slower on 2026-12-20 than on 2026-12-19 with 2 drafts (209-220 against 222-223 t/s), also with the image of then: another
+  start or day, or the changes merged from the RTX A4000s on 2026-12-19. Not investigated.
 - The dense layers take 6.6 of ~12.9 ms per step, and the largest run at ~800 GB/s: only fewer bytes would help, but
   int4 was too inaccurate and 6 bits slower than int8 on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/README.md`).
 - The wait for the cold experts: still ~1 ms per step, mostly at the start of an answer on a new topic. The scores'

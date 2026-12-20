@@ -53,7 +53,7 @@ requires-python = ">= 3.14"
 dependencies = [
     "huggingface-hub >= 2.4.0",
     "matplotlib >= 3.11.2",
-    # nncf 3.4 (in the openvino extra) requires NumPy < 2.5, and the lock file is shared by all the extras.
+    # The lock file is shared by all the extras, some of which limit the version of NumPy.
     "numpy >= 2.4.4",
     # As of 2026-05, Orjson does not yet support free-threading.
     "orjson >= 3.13.0",

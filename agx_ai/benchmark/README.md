@@ -13,7 +13,7 @@ llama.cpp and vLLM servers.
 | [`media_overlap`](media_overlap.py) | any OpenAI-compatible chat server with image or video input |
 | [`media_check`](media_check.py) | any OpenAI-compatible chat server with image or video input |
 | [`llama_cpp.bench_container`](llama_cpp/bench_container.py), [`llama_cpp.kld`](llama_cpp/kld.py), [`llama_cpp.test_server`](llama_cpp/test_server.py) | llama.cpp |
-| [`vllm.test_server`](vllm/test_server.py), [`vllm.prefix_return`](vllm/prefix_return.py), [`vllm.concurrent_agents`](vllm/concurrent_agents.py), [`vllm.memprobe`](vllm/memprobe.py) | vLLM |
+| [`vllm.test_server`](vllm/test_server.py), [`vllm.prefix_return`](vllm/prefix_return.py), [`vllm.concurrent_agents`](vllm/concurrent_agents.py), [`vllm.parallel_check`](vllm/parallel_check.py), [`vllm.memprobe`](vllm/memprobe.py) | vLLM |
 
 Run them as modules with `uv run -m agx_ai.benchmark.<module>`, which works in any directory of the repository,
 so that relative paths in the arguments are relative to the current directory. The commands below are run from the
@@ -212,6 +212,14 @@ uv run -m agx_ai.benchmark.vllm.prefix_return --url http://localhost:9931 --env-
     --tokens 25000 --evict 2 --evict-tokens 100000
 uv run -m agx_ai.benchmark.vllm.concurrent_agents --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env \
     --depth 32000 --agents 1 2 3
+```
+
+`vllm/parallel_check.py` checks the answers instead of the speed: `--clients` requests at once with prompts of random
+lengths, each with a number to find, until one is wrong. Run it after changing kernels of a configuration with
+`max-num-seqs` > 1:
+
+```sh
+uv run -m agx_ai.benchmark.vllm.parallel_check --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env
 ```
 
 ## `embedding_retrieval_eval.py`: retrieval quality of embedding models on your own corpus
