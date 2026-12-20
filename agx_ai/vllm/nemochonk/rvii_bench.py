@@ -1,7 +1,8 @@
 """Test and benchmark the Radeon VII's expert worker (vllm-rtx3090-nemochonk/rvii_experts) while vLLM does not use it.
 
 Plays the CPU server's side of experts/rvii.h: sends jobs of random experts and tokens, compares y with a float64
-reference from the checkpoint, and measures the time from the request to the answer. Needs NumPy:
+reference from the checkpoint, and measures the time from the request to the answer. With random inputs, half of the
+neurons are nonzero, against 14-25 % in the served model: use rvii_replay.py to compare kernels. Needs NumPy:
 
     docker exec nemochonk-rvii-experts python /opt/nemochonk-rvii/rvii_bench.py --checkpoint SNAPSHOT
 """

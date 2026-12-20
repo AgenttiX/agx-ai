@@ -1102,8 +1102,27 @@ What has given the largest gains, roughly in order:
   recent requests (with fixed costs as prior, and a decay back to it when the GPU got no work) gave the CPU ~1 more of
   ~10 experts and Mistral 5 Nano 6-7 % more under load (`vllm-rtx3090-nemochonk/experts/server.cpp`). The GPU's latency
   has to come from the GPU's side (a completion time stamp): the CPU's wait after its own part only bounds it.
-- **A small latency-bound kernel next to a neighbour's long kernels on gfx906:** it does not wait in front of them, but
-  runs ~2.3 times as long, as its waves get only the compute units that the neighbour leaves free (Mistral 5 Nano's
+- **One queue per compute pipe on a shared gfx906** (Mistral 5 Nano's expert worker next to the embedding pair,
+  2026-12-20): the GPU has 4 compute pipes, each launching from one queue at a time. Queues on the pipes of a busy
+  neighbour waited ~300 µs per request, the others not at all (380 against 73 µs), also with the highest queue priority, and
+  the order in which the processes create their queues decides who shares a pipe. The worker creates 4 queues and leaves one
+  whose requests wait: 70 µs instead of 3.6 ms per request with HIP streams, Mistral +37 % (four agents +58 %) while the
+  pair works. 16 queues gave rare waits of milliseconds. Measurements of two servers on one AMD GPU vary with this from
+  start to start.
+- **Launch small kernels without the HIP runtime** (same): an empty kernel takes 11 µs from the CPU's request to its answer
+  with the request written into the VRAM by the CPU (`hipDeviceMallocFinegrained`, the whole VRAM visible, an HDP flush), one
+  AQL packet in an own HSA queue, and a flag in the host's memory written by the kernel. Two copies, three launches and a copy
+  back by HIP had ~50 µs of fixed cost. The packet needs the system's acquire scope, or the L2 cache returns old requests.
+  HIP leaves out this invalidation between its own launches, so a kernel launched by HIP cannot read such a request safely.
+- **One kernel per small request instead of one per stage** (same): each workgroup does all stages for a part of the rows,
+  so that no stage waits for the slowest workgroup of the one before, and the last one to finish sums up (64-bit
+  fixed-point atomics on gfx906). Together with the launches 2.1-2.9 times as fast as three kernels.
+- **What made the waves wait on gfx906** (same): shuffles over lanes go through the LDS unit (`ds_bpermute`, ~64 cycles
+  each): DPP moves (`__builtin_amdgcn_mov_dpp`) sum 8 lanes in 3 additions. Lookups with random indices collide in the LDS's 32
+  banks, so decoding half of the weights with bit operations was the fastest. Loads in strides of 4 KiB had half the
+  bandwidth of 1 KiB in a row per wave. Measure with recorded inputs: 14-25 % of the neurons were nonzero, not 50 %.
+- **A small latency-bound kernel next to a neighbour's long kernels on gfx906,** if it does not share a pipe with them
+  (above), runs ~2.3 times as long, as its waves get only the compute units that the neighbour leaves free (Mistral 5 Nano's
   expert worker next to the embedding pair on 40 of 60 units: as fast as when restricted to the other 20 units, and
   there the neighbour's HBM traffic cost only ~10 %). A higher queue priority (`hipStreamCreateWithPriority`), wave
   priority (`s_setprio`) and blit instead of SDMA copies (`HSA_ENABLE_SDMA=0`) did not help. Fewer registers per

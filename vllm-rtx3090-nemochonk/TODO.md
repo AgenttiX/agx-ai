@@ -18,10 +18,13 @@
 - Humming's w1 of the hot experts (1.1 ms per step, ~41 µs per block for 12 experts against ~24 µs for the bytes): a
   kernel of its own on the tensor cores, at most ~4 % per step.
 - The retrieval test at 100k+ tokens (`--answer-tokens 400`).
-- The Radeon VII's kernels: 57 µs fixed per request and 8.4 µs per job (`rvii_experts/README.md`).
+- The Radeon VII's kernel: 25-40 µs fixed per request and 3.6-4.0 µs per job, at most ~2 times as fast is left
+  (`rvii_experts/README.md`). It waits for the CPU now, which takes ~4 times as long. After overclocking the CPU and the
+  RAM, measure the split again (`NEMOCHONK_STATS=2000`), and then also a kernel for jobs of 2 tokens (four agents: 24 % more
+  jobs than needed now).
+- The Radeon VII has ~150 µs per block to spare: in prompts it does nothing yet. Its 132 experts per block are streamed to
+  the RTX 3090 with the others; computing them there would save up to a third of the copies over PCIe. Not investigated.
 - The CPU: w1's rows are read whole (only w2's zero rows are skipped).
-- Next to the embedding pair while it works without a pause (77-83 t/s in chat before the changes of 2026-12-19): not
-  measured since.
 - Images: the tower in CUDA graphs or with int8 weights (~0.6 s for 1540 x 1540 pixels, the copies over PCIe overlap);
   several images of a request in one batch are already encoded together (up to `NEMOCHONK_VISION_PATCHES`).
 - Prompts: with chunks of 4096 tokens, the copies over PCIe took longer than the GPU's work (3.3 s against 2.6 s for

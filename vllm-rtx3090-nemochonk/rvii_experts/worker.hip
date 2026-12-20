@@ -4,18 +4,22 @@
 //   worker --max-per-block               print how many experts per block fit in the free VRAM
 //   worker INDEX                         load the experts of INDEX (from rvii_prepare.py) and serve
 //
-// An expert is kept in the layout of the RAM (../experts/layout.h): w1 [4096][384] MXFP4 (the even input in the low
-// nibble), s1 [4096][24] E8M0 scales, and w2 [4096][384], s2 [128][768] transposed. The kernels compute in FP32 from the dequantized weights (exact, unlike the
-// CPU's 8-bit activations): k_w1 = h = relu(16 tanh(w1 x / 16))^2 for each job, k_w2 = y += weight * w2 h. The
-// products are FP16 dot products (v_dot2_f32_f16: the weights are exact in FP16, the activations rounded to it) summed in
-// FP32, with the weights' FP16 pairs from a table of the 256 bytes in LDS (2026-12-18: 2-3 times as fast as FP32 FMAs
-// of single E2M1 values).
+// An expert is kept in the layout of the RAM (../experts/layout.h): w1 [4096][384] MXFP4 (the even input in the low nibble),
+// s1 [4096][24] E8M0 scales, and w2 [4096][384], s2 [128][768] transposed.
+//
+// A request takes one launch of one kernel (kernels.hip) without the HIP runtime (Launcher below), as the runtime's copies
+// and launches took most of its time before.
 #include <hip/hip_runtime.h>
+#include <hsa/hsa.h>
+#include <hsa/hsa_ext_amd.h>
+#include <immintrin.h>
+
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -27,9 +31,11 @@
 #include <vector>
 
 #include "layout.h"
+#include "request.h"
 #include "rvii.h"
 
 using namespace nemo_rvii;
+using nemo_request::EXPERT_BYTES, nemo_request::Request, nemo_request::S1, nemo_request::W1;
 
 #define CK(x)                                                                              \
   do {                                                                                     \
@@ -41,200 +47,236 @@ using namespace nemo_rvii;
   }                                                                                        \
   while (0)
 
+#define HK(x)                                                                              \
+  do {                                                                                     \
+    hsa_status_t e_ = (x);                                                                 \
+    if (e_ != HSA_STATUS_SUCCESS) {                                                        \
+      const char* text_ = "unknown error";                                                 \
+      hsa_status_string(e_, &text_);                                                       \
+      std::fprintf(stderr, "rvii: %s at %s:%d\n", text_, __FILE__, __LINE__);              \
+      std::exit(1);                                                                        \
+    }                                                                                      \
+  }                                                                                        \
+  while (0)
+
+#ifndef __HIP_DEVICE_COMPILE__
+// The code object of kernels.hip
+asm(".pushsection .rodata\n.balign 4096\nnemo_kernels:\n.incbin \"kernels.hsaco\"\nnemo_kernels_end:\n.popsection");
+#endif
+extern "C" const uint8_t nemo_kernels[], nemo_kernels_end[];
+
 namespace {
 
-constexpr int I = 4096, H = LATENT;
-constexpr size_t W1 = static_cast<size_t>(I) * H / 2, S1 = static_cast<size_t>(I) * H / 32;
-constexpr size_t EXPERT_BYTES = 2 * (W1 + S1);
 constexpr size_t RESERVE = 400ull << 20;  // VRAM for the HIP runtime and the buffers
 
-__device__ __forceinline__ float scale_of(uint8_t e) { return __uint_as_float(static_cast<uint32_t>(e) << 23); }
-
-// The E2M1 values of a byte's two nibbles as an FP16 pair (exact: multiples of 0.5 up to 6), in LDS, for v_dot2_f32_f16
-__device__ __forceinline__ void load_pairs(uint32_t* pairs) {
-  const float v[16] = {0, .5f, 1, 1.5f, 2, 3, 4, 6, -0.f, -.5f, -1, -1.5f, -2, -3, -4, -6};
-  for (int i = threadIdx.x; i < 256; i += blockDim.x) {
-    const _Float16 lo = static_cast<_Float16>(v[i & 15]), hi = static_cast<_Float16>(v[i >> 4]);
-    uint16_t a, b;
-    __builtin_memcpy(&a, &lo, 2);
-    __builtin_memcpy(&b, &hi, 2);
-    pairs[i] = a | static_cast<uint32_t>(b) << 16;
-  }
-}
-
-typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
-
-__device__ __forceinline__ float dot2(uint32_t w, uint32_t x, float acc) {
-  half2_t a, b;
-  __builtin_memcpy(&a, &w, 4);
-  __builtin_memcpy(&b, &x, 4);
-  return __builtin_amdgcn_fdot2(a, b, acc, false);
-}
-
-// The 8 weights of a word as 4 FP16 pairs
-__device__ __forceinline__ uint4 decode(const uint32_t* pairs, uint32_t v) {
-  return make_uint4(pairs[v & 255], pairs[(v >> 8) & 255], pairs[(v >> 16) & 255], pairs[v >> 24]);
-}
-
-// 8 weights (4 FP16 pairs) times 8 FP16 activations (4 pairs)
-__device__ __forceinline__ float dot8(uint4 w, uint4 x) {
-  return dot2(w.w, x.w, dot2(w.z, x.z, dot2(w.y, x.y, dot2(w.x, x.x, 0.f))));
-}
-
-__device__ __forceinline__ uint32_t pack_half2(float a, float b) {
-  const _Float16 x = static_cast<_Float16>(a), y = static_cast<_Float16>(b);
-  uint16_t u, w;
-  __builtin_memcpy(&u, &x, 2);
-  __builtin_memcpy(&w, &y, 2);
-  return u | static_cast<uint32_t>(w) << 16;
-}
-
-// The sum over the 32 lanes of a half-wave
-__device__ __forceinline__ float sum32(float v) {
-  for (int o = 16; o; o >>= 1) v += __shfl_xor(v, o, 32);
-  return v;
-}
-
-// One workgroup: 16 rows of w1 of one job (2 per half-wave of 32 lanes). h[job][t][row]. All loads of a thread are
-// issued before the arithmetic, so that the HBM's latency is hidden. x in FP16 in LDS, FP32 sums per block of 32.
-// The tiles (16 rows here, 32 in k_w2; 2026-12-18): 9-12 % faster than 32 and 64 rows (28 and 30 instead of 53 and 46
-// registers: 9 and 8 instead of 4 and 5 waves per SIMD); larger tiles, x in registers instead of LDS, a decode without
-// the table and s_setprio were slower or the same (README.md, "The worker's wait under load").
-constexpr int W1_ROWS = 16, CHUNK = 256;
-__global__ void __launch_bounds__(256) k_w1(const uint8_t* __restrict__ arena, const Job* __restrict__ jobs,
-                                           const float* __restrict__ x, float* __restrict__ h) {
-  __shared__ uint32_t xs[JOB_TOKENS][H / 2];  // FP16 pairs
-  __shared__ uint32_t pairs[256];
-  load_pairs(pairs);
-  const Job& job = jobs[blockIdx.y];
-  const int n = job.n, t = threadIdx.x, lane = t % 32, half = t / 32;
-  const uint8_t* e = arena + static_cast<size_t>(job.slot) * EXPERT_BYTES;
-  constexpr int R = W1_ROWS / 8;
-  uint32_t v[R][3];
-  uint8_t sc[R][3];
-  for (int r = 0; r < R; ++r) {
-    const int row = blockIdx.x * W1_ROWS + half + 8 * r;
-    const uint32_t* w = reinterpret_cast<const uint32_t*>(e + static_cast<size_t>(row) * (H / 2));
-    const uint8_t* s = e + W1 + static_cast<size_t>(row) * (H / 32);
-    for (int k = 0; k < 3; ++k) {
-      v[r][k] = w[lane + 32 * k];
-      sc[r][k] = s[(lane + 32 * k) / 4];
+// Launches the kernels from its own HSA queues. The CPU writes the request straight into the VRAM (the whole of it is in the
+// CPU's address space with "Above 4G decoding"), then one AQL packet; the kernel writes y and then a flag, which the CPU
+// polls, to the host's memory.
+//
+// The GPU has 4 compute pipes, each of which launches from one of its queues at a time: behind the long kernels of a
+// neighbour (the embedding pair) on the same pipe, a request takes ~300 us longer, also with a high queue priority. The
+// driver puts queues on the pipes in turn, so there is one queue per pipe here, and the worker goes to another one when the
+// requests take too long.
+class Launcher {
+ public:
+  // y: where the kernels write, as the GPU sees it
+  Launcher(const uint8_t* arena, float* y) {
+    HK(hsa_init());  // counted: the HIP runtime has done it too
+    hsa_iterate_agents(
+        [](hsa_agent_t agent, void* out) {
+          hsa_device_type_t type;
+          hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &type);
+          if (type != HSA_DEVICE_TYPE_GPU) return HSA_STATUS_SUCCESS;
+          *static_cast<hsa_agent_t*>(out) = agent;
+          return HSA_STATUS_INFO_BREAK;
+        },
+        &gpu_);
+    int visible = 0;
+    CK(hipDeviceGetAttribute(&visible, hipDeviceAttributeIsLargeBar, 0));
+    if (std::getenv("RVII_HOST_REQUESTS")) visible = 0;
+    uint8_t* arguments = nullptr;
+    if (visible) {
+      CK(hipExtMallocWithFlags(reinterpret_cast<void**>(&request_), sizeof(Request), hipDeviceMallocFinegrained));
+      CK(hipExtMallocWithFlags(reinterpret_cast<void**>(&arguments), 4096, hipDeviceMallocFinegrained));
+      hsa_amd_hdp_flush_t flush;
+      HK(hsa_agent_get_info(gpu_, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_HDP_FLUSH), &flush));
+      flush_ = flush.HDP_MEM_FLUSH_CNTL;
+    } else {
+      std::fprintf(stderr, "rvii: the CPU does not see the whole VRAM (Above 4G decoding or resizable BAR off in the "
+                   "firmware?): the requests stay in the RAM, which is slower\n");
+      CK(hipHostMalloc(&request_, sizeof(Request), hipHostMallocCoherent));
+      CK(hipHostMalloc(&arguments, 4096, hipHostMallocCoherent));
     }
+    uint32_t table[256];
+    const float e2m1[16] = {0, .5f, 1, 1.5f, 2, 3, 4, 6, -0.f, -.5f, -1, -1.5f, -2, -3, -4, -6};
+    for (int i = 0; i < 256; ++i)
+      table[i] = _cvtss_sh(e2m1[i & 15], 0) | static_cast<uint32_t>(_cvtss_sh(e2m1[i >> 4], 0)) << 16;
+    std::memcpy(request_->table, table, sizeof(table));
+
+    long long* sums;
+    int* finished;
+    CK(hipMalloc(&sums, sizeof(*sums) * MAX_TOKENS * LATENT));
+    CK(hipMemset(sums, 0, sizeof(*sums) * MAX_TOKENS * LATENT));
+    CK(hipMalloc(&finished, 64));
+    CK(hipMemset(finished, 0, 64));
+    CK(hipHostMalloc(&flag_, 64, hipHostMallocCoherent));
+    *flag_ = 0;
+
+    hsa_code_object_reader_t reader;
+    hsa_executable_t program;
+    HK(hsa_code_object_reader_create_from_memory(nemo_kernels, nemo_kernels_end - nemo_kernels, &reader));
+    HK(hsa_executable_create_alt(HSA_PROFILE_FULL, HSA_DEFAULT_FLOAT_ROUNDING_MODE_DEFAULT, nullptr, &program));
+    HK(hsa_executable_load_agent_code_object(program, gpu_, reader, nullptr, nullptr));
+    HK(hsa_executable_freeze(program, nullptr));
+    const struct {
+      const uint8_t* arena;
+      const Request* request;
+      long long* sums;
+      int* finished;
+      float* y;
+      uint64_t* flag;
+    } values{arena, request_, sums, finished, y, flag_};
+    small_ = kernel(program, "experts128.kd", 128, sizeof(values));
+    large_ = kernel(program, "experts256.kd", 256, sizeof(values));
+    std::memcpy(arguments, &values, sizeof(values));
+    arguments_ = arguments;
+    visible_to_gpu();
+
+    for (Queue& q : queues_)
+      HK(hsa_queue_create(
+          gpu_, 64, HSA_QUEUE_TYPE_SINGLE,
+          [](hsa_status_t status, hsa_queue_t*, void*) {
+            const char* text = "unknown error";
+            hsa_status_string(status, &text);
+            std::fprintf(stderr, "rvii: a queue has failed: %s\n", text);
+            std::_Exit(1);  // restarted by Docker; the CPU computes the experts meanwhile
+          },
+          nullptr, 0, 0, &q.queue));
   }
-  for (int i = t; i < n * H / 2; i += 256) {
-    const float* xi = x + job.token[i / (H / 2)] * H + 2 * (i % (H / 2));
-    xs[i / (H / 2)][i % (H / 2)] = pack_half2(xi[0], xi[1]);
-  }
-  __syncthreads();
-  for (int r = 0; r < R; ++r) {
-    float acc[JOB_TOKENS] = {};
-    for (int k = 0; k < 3; ++k) {
-      const int i = lane + 32 * k;  // word i: inputs 8i..8i+7
-      const float f = scale_of(sc[r][k]);
-      const uint4 w = decode(pairs, v[r][k]);
-      for (int j = 0; j < JOB_TOKENS; ++j)
-        if (j < n) acc[j] += f * dot8(w, *reinterpret_cast<const uint4*>(&xs[j][4 * i]));
-    }
-    for (int j = 0; j < n; ++j) {
-      const float d = sum32(acc[j]);
-      if (lane == 0) {
-        const float c = d > 0.f ? 16.f * tanhf(d * (1.f / 16.f)) : 0.f;
-        h[(static_cast<size_t>(blockIdx.y) * JOB_TOKENS + j) * I + blockIdx.x * W1_ROWS + half + 8 * r] = c * c;
+
+  // Compute a request, and return when y is complete
+  void run(const Job* jobs, int count, const float* x, int tokens) {
+    nemo_request::Pair pairs[nemo_request::MAX_PAIRS];
+    int n = 0;
+    for (int i = 0; i < count; ++i)
+      for (int k = 0; k < jobs[i].n; ++k) pairs[n++] = {jobs[i].slot, jobs[i].token[k], jobs[i].weight[k]};
+    const Kernel& kernel = n < LARGE_FROM ? small_ : large_;
+    const int32_t head[2] = {n * (nemo_request::NEURONS / kernel.neurons), tokens};
+    ++number_;
+    std::memcpy(&request_->groups, head, sizeof(head));
+    std::memcpy(&request_->number, &number_, sizeof(number_));
+    std::memcpy(request_->pair, pairs, sizeof(pairs[0]) * n);
+    for (int t = 0; t < tokens; ++t) write_input(request_->x[t], x + t * LATENT);
+    visible_to_gpu();
+
+    const auto start = std::chrono::steady_clock::now();
+    hsa_queue_t* queue = queues_[current_].queue;
+    const uint64_t at = hsa_queue_add_write_index_relaxed(queue, 1);
+    auto* packet = static_cast<hsa_kernel_dispatch_packet_t*>(queue->base_address) + at % queue->size;
+    packet->workgroup_size_x = GROUP;
+    packet->workgroup_size_y = packet->workgroup_size_z = 1;
+    packet->grid_size_x = head[0] * GROUP;
+    packet->grid_size_y = packet->grid_size_z = 1;
+    packet->private_segment_size = kernel.scratch;
+    packet->group_segment_size = kernel.lds;
+    packet->kernel_object = kernel.object;
+    packet->kernarg_address = const_cast<void*>(arguments_);
+    packet->completion_signal = {0};
+    // The system scope invalidates the L2 cache, which sees neither the CPU's writes of the request nor the copies of new
+    // experts (with the agent scope, the kernels got old requests). It costs ~1 us.
+    const uint16_t header = HSA_PACKET_TYPE_KERNEL_DISPATCH << HSA_PACKET_HEADER_TYPE | 1 << HSA_PACKET_HEADER_BARRIER |
+                            HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE |
+                            HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE;
+    __atomic_store_n(reinterpret_cast<uint32_t*>(packet), header | 1u << 16, __ATOMIC_RELEASE);  // 1 dimension
+    hsa_signal_store_screlease(queue->doorbell_signal, at);
+
+    for (uint64_t spins = 1; __atomic_load_n(flag_, __ATOMIC_ACQUIRE) != number_; ++spins) {
+      _mm_pause();
+      if (spins % 4096 == 0 && std::chrono::steady_clock::now() - start > std::chrono::seconds(5)) {
+        std::fprintf(stderr, "rvii: no answer from the GPU\n");
+        std::_Exit(1);
       }
     }
+    choose_queue(std::chrono::duration<float, std::micro>(std::chrono::steady_clock::now() - start).count(), n);
   }
-}
 
-// An E2M1 value (nibble k of v) times 2^-126: the bits of an FP32 number with the exponents 0-3, where 0 means a subnormal
-// number in both formats. h is multiplied by UNSCALE, and the sums by the rest (as in ../experts/hot.cu).
-constexpr float UNSCALE = 0x1p63f;
-__device__ __forceinline__ float weight(uint32_t v, int k) {
-  const uint32_t magnitude = k <= 5 ? v << (22 - 4 * k) : v >> (4 * k - 22);
-  return __uint_as_float((magnitude & 0x01c00000u) | ((v << (28 - 4 * k)) & 0x80000000u));
-}
+  long queue_changes() const { return queue_changes_; }
 
-// One workgroup: CHUNK neurons of one job (grid: chunks x jobs). w2 has a row of 96 words of 8 outputs per neuron; two
-// groups of 96 threads take every second block of 32 neurons, and read only the rows of those that are nonzero for any
-// of the job's tokens, AHEAD loads in flight together. part[job][chunk][t][output] = the chunk's sum.
-// (gfx906 has no float atomics in global memory.)
-constexpr int AHEAD = 8, WORDS = H / 8;
-__global__ void __launch_bounds__(256) k_w2(const uint8_t* __restrict__ arena, const Job* __restrict__ jobs,
-                                           const float* __restrict__ h, float* __restrict__ part) {
-  __shared__ float hs[JOB_TOKENS][CHUNK];
-  __shared__ float other[JOB_TOKENS][H];
-  __shared__ uint32_t nonzero[CHUNK / 32];
-  const int c = blockIdx.x, t = threadIdx.x;
-  const Job& job = jobs[blockIdx.y];
-  const int n = job.n;
-  const uint8_t* e = arena + static_cast<size_t>(job.slot) * EXPERT_BYTES + W1 + S1;
-  const float* hj = h + static_cast<size_t>(blockIdx.y) * JOB_TOKENS * I + c * CHUNK;
-  if (t < CHUNK / 32) nonzero[t] = 0;
-  __syncthreads();
-  bool any = false;
-  for (int j = 0; j < n; ++j) {
-    const float v = hj[j * I + t];
-    hs[j][t] = v * UNSCALE;
-    any |= v != 0.f;
+ private:
+  struct Queue {
+    hsa_queue_t* queue = nullptr;
+    float waits = 0;  // the mean time that its latest requests waited, in us
+  };
+
+  // Leave the present queue if its requests wait. A request of n pairs takes ~30 + 4 n us on an idle GPU, and up to twice as
+  // long next to a neighbour's kernels on another pipe.
+  void choose_queue(float us, int n) {
+    for (Queue& q : queues_) q.waits *= 1 - 1.f / 1024;  // the others get another chance after some time
+    float& waits = queues_[current_].waits;
+    waits += (std::clamp(us - 2 * (30.f + 4 * n), 0.f, 400.f) - waits) / 8;  // one long wait alone changes nothing
+    if (waits < 60) return;
+    const auto best = std::min_element(std::begin(queues_), std::end(queues_),
+                                       [](const Queue& a, const Queue& b) { return a.waits < b.waits; });
+    const int next = static_cast<int>(best - std::begin(queues_));
+    queue_changes_ += next != current_;
+    current_ = next;
   }
-  if (any) atomicOr(&nonzero[t / 32], 1u << (t % 32));
-  __syncthreads();
-  const int word = t % WORDS, group = t / WORDS;
-  float out[JOB_TOKENS][8] = {};
-  if (group < 2)
-    for (int b = group; b < CHUNK / 32; b += 2) {
-      uint32_t mask = nonzero[b];
-      if (!mask) continue;
-      const int block = c * (CHUNK / 32) + b;
-      const uint2 q = reinterpret_cast<const uint2*>(e + W1 + static_cast<size_t>(block) * H)[word];
-      const uint32_t* w2 = reinterpret_cast<const uint32_t*>(e + static_cast<size_t>(block) * 32 * (H / 2)) + word;
-      float acc[JOB_TOKENS][8] = {};
-      while (mask) {
-        int at[AHEAD];
-        uint32_t w[AHEAD];
-        for (int i = 0; i < AHEAD; ++i) {
-          at[i] = mask ? __ffs(mask) - 1 : -1;
-          mask &= mask - 1;
-          w[i] = at[i] >= 0 ? w2[at[i] * WORDS] : 0u;
+
+  struct Kernel {
+    uint64_t object;
+    uint32_t lds, scratch;
+    int neurons;  // per workgroup
+  };
+  static constexpr int GROUP = 192, LARGE_FROM = 8;
+
+  Kernel kernel(hsa_executable_t program, const char* name, int neurons, size_t arguments) {
+    hsa_executable_symbol_t symbol;
+    HK(hsa_executable_get_symbol_by_name(program, name, &gpu_, &symbol));
+    Kernel k{};
+    uint32_t bytes = 0;
+    HK(hsa_executable_symbol_get_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_OBJECT, &k.object));
+    HK(hsa_executable_symbol_get_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_GROUP_SEGMENT_SIZE, &k.lds));
+    HK(hsa_executable_symbol_get_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_PRIVATE_SEGMENT_SIZE, &k.scratch));
+    HK(hsa_executable_symbol_get_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE, &bytes));
+    if (bytes != arguments) {  // e.g. hidden arguments of the compiler, which nothing would fill in
+      std::fprintf(stderr, "rvii: %s has %u bytes of arguments instead of %zu\n", name, bytes, arguments);
+      std::exit(1);
+    }
+    k.neurons = neurons;
+    return k;
+  }
+
+  // A token's x in FP16, in the order of the kernels (BIT_WORDS of request.h)
+  static void write_input(uint16_t* to, const float* x) {
+    alignas(32) uint16_t h[LATENT], out[LATENT];
+    for (int i = 0; i < LATENT; i += 8)
+      _mm_store_si128(reinterpret_cast<__m128i*>(h + i), _mm256_cvtps_ph(_mm256_loadu_ps(x + i), 0));
+    std::memcpy(out, h, sizeof(h));
+    for (int b = 0; b < LATENT; b += 32)
+      for (int i = b; i < b + 8 * nemo_request::BIT_WORDS; i += 8)
+        for (int k = 0; k < 4; ++k) {
+          out[i + 2 * k] = h[i + k];
+          out[i + 2 * k + 1] = h[i + k + 4];
         }
-        for (int i = 0; i < AHEAD && at[i] >= 0; ++i)
-          for (int j = 0; j < JOB_TOKENS; ++j)
-            if (j < n) {
-              const float a = hs[j][b * 32 + at[i]];
-              for (int k = 0; k < 8; ++k) acc[j][k] = fmaf(weight(w[i], k), a, acc[j][k]);
-            }
-      }
-      for (int k = 0; k < 8; ++k) {
-        const float f = scale_of(((k & 4 ? q.y : q.x) >> (8 * (k & 3))) & 255) * UNSCALE;
-        for (int j = 0; j < n; ++j) out[j][k] = fmaf(acc[j][k], f, out[j][k]);
-      }
-    }
-  if (group == 1)
-    for (int j = 0; j < n; ++j)
-      for (int k = 0; k < 8; ++k) other[j][8 * word + k] = out[j][k];
-  __syncthreads();
-  if (group == 0)
-    for (int j = 0; j < n; ++j)
-      for (int k = 0; k < 8; ++k)
-        part[((static_cast<size_t>(blockIdx.y) * (I / CHUNK) + c) * JOB_TOKENS + j) * H + 8 * word + k] =
-            out[j][k] + other[j][8 * word + k];
-}
+    std::memcpy(to, out, sizeof(out));
+  }
 
-// y[token][row] = the sum of weight * part over the jobs' tokens and the chunks. One thread per (token, row).
-__global__ void __launch_bounds__(256) k_sum(const Job* __restrict__ jobs, int count, const float* __restrict__ part,
-                                            float* __restrict__ y, int tokens) {
-  const int i = blockIdx.x * 256 + threadIdx.x;
-  if (i >= tokens * H) return;
-  const int token = i / H, row = i % H;
-  float sum = 0.f;
-  for (int b = 0; b < count; ++b)
-    for (int j = 0; j < jobs[b].n; ++j)
-      if (jobs[b].token[j] == token) {
-        float s = 0.f;
-        for (int c = 0; c < I / CHUNK; ++c) s += part[((static_cast<size_t>(b) * (I / CHUNK) + c) * JOB_TOKENS + j) * H + row];
-        sum += s * jobs[b].weight[j];
-      }
-  y[i] = sum;
-}
+  // The CPU's writes to the VRAM are combined and buffered on the way
+  void visible_to_gpu() const {
+    _mm_sfence();
+    if (flush_) *static_cast<volatile uint32_t*>(flush_) = 1;
+  }
+
+  hsa_agent_t gpu_{};
+  Queue queues_[4];  // one per pipe
+  int current_ = 0;
+  long queue_changes_ = 0;
+  Kernel small_{}, large_{};
+  Request* request_ = nullptr;
+  const void* arguments_ = nullptr;
+  uint64_t *flag_ = nullptr, number_ = 0;
+  uint32_t* flush_ = nullptr;
+};
 
 struct Index {
   int block, expert;
@@ -424,15 +466,9 @@ int main(int argc, char** argv) {
     for (int e = 0; e < EXPERTS; ++e) seg->slot_of[b][e] = -1;
   for (int i = 0; i < slots; ++i) seg->slot_of[index[i].block][index[i].expert] = i;
 
-  Job* jobs;
-  float *h, *y, *x, *part;
-  CK(hipMalloc(&part, sizeof(float) * MAX_JOBS * (I / CHUNK) * JOB_TOKENS * H));
-  CK(hipMalloc(&jobs, sizeof(Job) * MAX_JOBS));
-  CK(hipMalloc(&h, sizeof(float) * MAX_JOBS * JOB_TOKENS * I));
-  CK(hipMalloc(&y, sizeof(float) * MAX_TOKENS * H));
-  CK(hipMalloc(&x, sizeof(float) * MAX_TOKENS * H));
-  hipStream_t st;
-  CK(hipStreamCreateWithFlags(&st, hipStreamNonBlocking));
+  float* y;  // the GPU's address of the segment's y
+  CK(hipHostGetDevicePointer(reinterpret_cast<void**>(&y), seg->y, 0));
+  Launcher launcher(arena, y);
 
   seg->magic = MAGIC;
   seg->version = VERSION;
@@ -453,12 +489,8 @@ int main(int argc, char** argv) {
   });
   const char* stats = std::getenv("RVII_STATS");
   const long every = stats ? std::atol(stats) : 0;
-  long served = 0;
+  long served = 0, sent = 0;
   double busy = 0;
-  float kernel[2] = {};
-  const bool profile = every > 0;
-  hipEvent_t ev[3];
-  for (auto& e : ev) CK(hipEventCreate(&e));
   auto last = std::chrono::steady_clock::now();
   for (;;) {
     const uint64_t n = __atomic_load_n(&seg->req_number, __ATOMIC_ACQUIRE);
@@ -471,35 +503,18 @@ int main(int argc, char** argv) {
     seen = n;
     const auto t0 = std::chrono::steady_clock::now();
     const int tokens = seg->tokens, count = seg->jobs;
-    CK(hipMemcpyAsync(jobs, seg->job, sizeof(Job) * count, hipMemcpyHostToDevice, st));
-    CK(hipMemcpyAsync(x, seg->x, sizeof(float) * tokens * H, hipMemcpyHostToDevice, st));
-    if (!count) CK(hipMemsetAsync(y, 0, sizeof(float) * tokens * H, st));
-    if (profile) CK(hipEventRecord(ev[0], st));
-    if (count) {
-      k_w1<<<dim3(I / W1_ROWS, count), 256, 0, st>>>(arena, jobs, x, h);
-      if (profile) CK(hipEventRecord(ev[1], st));
-      k_w2<<<dim3(I / CHUNK, count), 256, 0, st>>>(arena, jobs, h, part);
-      k_sum<<<(tokens * H + 255) / 256, 256, 0, st>>>(jobs, count, part, y, tokens);
-      if (profile) CK(hipEventRecord(ev[2], st));
-    }
-    CK(hipMemcpyAsync(seg->y, y, sizeof(float) * tokens * H, hipMemcpyDeviceToHost, st));
-    CK(hipStreamSynchronize(st));
+    if (count) launcher.run(seg->job, count, &seg->x[0][0], tokens);
+    else std::memset(seg->y, 0, sizeof(float) * tokens * LATENT);
     seg->done_ns = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     __atomic_store_n(&seg->resp_number, n, __ATOMIC_RELEASE);
-    if (profile && count) {
-      float a = 0, b = 0;
-      CK(hipEventElapsedTime(&a, ev[0], ev[1]));
-      CK(hipEventElapsedTime(&b, ev[1], ev[2]));
-      kernel[0] += a;
-      kernel[1] += b;
-    }
     last = std::chrono::steady_clock::now();
     busy += std::chrono::duration<double>(last - t0).count();
+    sent += count;
     if (every && ++served % every == 0) {
-      std::fprintf(stderr, "rvii: %.0f us per request (w1 %.0f us, w2 %.0f us)\n", busy / every * 1e6,
-                   kernel[0] / every * 1e3, kernel[1] / every * 1e3);
-      busy = kernel[0] = kernel[1] = 0;
+      std::fprintf(stderr, "rvii: %.0f us per request, %.1f jobs, %ld changes of the queue\n", busy / every * 1e6,
+                   static_cast<double>(sent) / every, launcher.queue_changes());
+      busy = sent = 0;
     }
   }
 }

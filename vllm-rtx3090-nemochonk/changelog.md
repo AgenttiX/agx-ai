@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-20 (2)
+
+Only the Radeon VII's worker (`rvii_experts/`); the same protocol, so the vLLM image stays.
+
+- One kernel per request instead of three, launched from the worker's own HSA queues: 45 instead of 96 µs for the requests of
+  one answer, 115 instead of 328 µs for those of four agents.
+- One queue per compute pipe, and the worker leaves a pipe on which its requests wait for the embedding pair: 70 µs instead
+  of 3.6 ms while the pair works. Mistral next to the working pair: 13.9 instead of 19.1 ms per step, four agents 184-209
+  instead of 118-131 t/s.
+- With the pair idle, no difference: the CPU takes ~4 times as long as the Radeon VII now.
+- New: `agx_ai/vllm/nemochonk/rvii_replay.py` records the served model's requests and replays them on a worker.
+
 ## 2026-12-20
 
 Measured here; the image is shared with `../vllm-rtx-a4000-nemochonk`, where none of it has been run yet. Details in

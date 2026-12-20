@@ -198,6 +198,9 @@ and `CU_SWITCH_SHM=` (empty) for both services of the pair in an override file.
 
 ### The worker's wait under load (2026-12-18)
 
+Superseded by the [next section](#one-kernel-per-request-on-the-radeon-vii-2026-12-20): the worker did also wait in front of
+the pair's kernels, on two of the four compute pipes.
+
 Where the Radeon VII's longer answers under the pair's load come from. The worker alone (Mistral stopped), with the
 time of each stage from HIP events, requests of 4 tokens as in the decode steps (each with 3 or 10 random experts, ~12
 or ~40 jobs), the client counting its requests in `/nemochonk-busy` like the CPU expert server, so that the pair is on
@@ -245,6 +248,36 @@ request at 57 t/s), 83.1 and 86.1 t/s against 82.7 and 83.9 t/s with the old til
 noise: the split by measured times gives the faster Radeon VII only a little more work. Neither 10 % (tiles) nor 24 %
 (30 units for the pair) less latency of the worker under load moved chat by more than ~2.5 %, so the worker's latency is
 no longer what limits Mistral there.
+
+### One kernel per request on the Radeon VII (2026-12-20)
+
+The worker computes a request with one kernel instead of three and launches it without the HIP runtime
+([`rvii_experts/README.md`](rvii_experts/README.md#the-kernel-2026-12-20)): 45 instead of 96 µs for the requests of one
+answer, 115 instead of 328 µs for those of four agents, and 70 µs instead of 3.6 ms next to the working embedding pair,
+whose kernels it waited for on two of the GPU's four compute pipes.
+
+In the served model, the worker's containers swapped under one running server, warmed up after each swap; milliseconds per
+step as the mean of four answers of 500 tokens (chat, code, an edit, LaTeX), and 4 agents with 16k tokens of context:
+
+| Embedding pair | Worker | One request | 4 agents in total |
+|---|---|---|---|
+| idle | before | 13.0-13.8 ms per step (5 runs) | 185-221 t/s |
+| idle | one kernel | 13.2-13.5 ms per step (6 runs) | 187-228 t/s |
+| working without a pause | before | 19.4 / 18.8 ms per step | 118-131 t/s |
+| **working without a pause** | **one kernel** | **13.8 / 14.0 ms per step** | **184-209 t/s** |
+
+Three of the 14 runs with the pair idle (14.4-15.2 ms) were left out: the Radeon VII's fitted times were higher in them, so
+something else used it. So with the pair idle, nothing changes yet, as **the CPU is the longer side**: of the ~9 cold experts of a
+block, it computes the ~4 that the Radeon VII does not have, ~215 µs, while the Radeon VII needs ~60 instead of ~110 µs for
+its 5 (with four agents ~550 against ~140 µs). It has 132 of the 420 cold experts per block, so faster kernels cannot take
+more work from the CPU, only more experts in its VRAM could. Delays added to the worker's answers show the margin: +50 µs
+cost one request 0-3 %, +100 µs 3-4 % and +200 µs ~10 %. Even the old kernels would be the longer side only if the CPU and the RAM
+were about twice as fast, so overclocking them changes little here; the gain is next to the working pair, and the room for
+more experts in the Radeon VII's VRAM.
+
+Checks with the default configuration: retrieval 88/88 at 9k and 33k tokens; `parallel_check` with 4 clients 68 answers with
+the pair idle and 65 with it working, all right; chat 138.0 t/s, edits 232 t/s, prompts 2284 / 3061 t/s at 6.4k / 32k, as
+before. The Radeon VII peaked at 15732 MiB with the pair working (15752 MiB before).
 
 ## Context: the K/V in RAM (2026-12-18)
 

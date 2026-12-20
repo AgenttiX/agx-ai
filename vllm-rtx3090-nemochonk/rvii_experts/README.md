@@ -17,31 +17,69 @@ itself if the worker does not answer within 50 ms or its heartbeat stops. The wo
 (`done_ns`), from which the server measures its latency for the split (protocol version 3: the worker and the vLLM
 image have to be from the same version, or the server does not use the worker).
 
-Kernels: `k_w1` (16 rows per workgroup, all loads of a thread issued first, the activation; FP16 dot products,
-`v_dot2_f32_f16`, with a table of the 256 bytes as FP16 pairs in LDS), `k_w2` (256 neurons per workgroup, w2 with one row
-per neuron as in the RAM, only the rows of the nonzero neurons read, FP32), and `k_sum` (gfx906 has no float atomics in
-global memory; with the CAS loops of `atomicAdd`, `k_w2` was twice as slow). Error 2.8e-4 against a float64 reference.
+## The kernel (2026-12-20)
 
-With 400 requests recorded from the served model (6.1 jobs on average, 2026-12-19), a request takes 57 + 8.4 µs per job,
-against 48 + 8.4 µs with w2 in the checkpoint's layout before. The layout of the RAM is kept anyway: the replaced experts
-need no conversion, and the requests mostly run while the RTX 3090 has other work. With random inputs, where only half of the
-neurons are zero, the new `k_w2` is clearly slower (4 tokens x 10 experts 509 instead of 324 µs, before the last tuning), so
-`rvii_bench.py` is no measure for it. The kernels before:
+One launch of one kernel per request ([`kernels.hip`](kernels.hip)), from the worker's own HSA queues instead of the HIP
+runtime. A workgroup computes 128 (below 8 (token, expert) pairs) or 256 of the 4096 neurons of one pair: its rows of w1,
+the activation, and the rows of w2 of its nonzero neurons. Only 14 % of the neurons are nonzero with one request, 25 % with
+four. It adds its part of y to 64-bit fixed-point sums (gfx906 has no float atomics in global memory), and the last
+workgroup writes y and a flag, which the CPU polls, to the host's memory. Largest error 2.5e-4 against a float64 reference
+(2.8e-4 before), 3.3e-4 against the old kernels.
 
-| Request (random experts and tokens, `rvii_bench.py`, 2026-12-18) | FP32 FMAs | FP16 dot products |
-|---|---|---|
-| 1 token x 10 experts | 173 µs | 141 µs |
-| 4 tokens x 10 experts (37 jobs) | 486 µs | 363 µs |
-| 4 tokens x 3 experts (11 jobs) | 195 µs | 155 µs |
-| 16 tokens x 3 experts (43 jobs) | 1209 µs | 929 µs |
+500 requests each, recorded from the served model and replayed on the worker with the same experts
+([`rvii_replay.py`](../../agx_ai/vllm/nemochonk/rvii_replay.py)), mean time from the request to the answer, two starts:
 
-The table lookups were first inside the loop over the tokens (157 / 835 µs for the first two rows, slower than FP32
-for 4 tokens): a word has to be decoded once for all tokens. Not kept: 64 or 128 rows per `k_w1` workgroup (FP32, 1 token x 10
-experts: 88 and 170 µs instead of 61 µs, by the worker's own timing), and `w2` transposed to the CPU's layout with
-one output per thread and whole zero neurons skipped (187 µs for `k_w2` of 1 x 10 against 90 µs). A plain read of 10
-experts takes 42 µs on this card, and ~40 µs of a request are fixed (launches, the doorbell), so the kernels are still
-~2 times slower than the bandwidth (TODO).
+| Requests recorded from | Pair of embedding model and reranker | Three kernels (2026-12-19) | One kernel |
+|---|---|---|---|
+| one request (5.0 jobs) | idle | 96 µs (49 + 9.4 µs per job) | **45 µs** (25 + 4.0 µs per job) |
+| four agents (21.2 jobs) | idle | 328 µs (87 + 11.4 µs per job) | **115 µs** (40 + 3.6 µs per job) |
+| one request | working without a pause | 3560-3580 µs | **69-70 µs** |
+| four agents | working without a pause | 4010-4170 µs | **223-247 µs** |
+
+While the pair works, the old worker's time depended on the pipes (below) that its queues got at the start: 3.6 ms in every
+start on this day, 0.4-1.0 ms on 2026-12-18. The new one was right in all of 62000 answers, half of them while the pair
+worked, and changed its queue 2-65 times in them.
+
+Steps on the way (same recordings, pair idle, one request / four agents, µs):
+
+| Step | Mean |
+|---|---|
+| w1, w2 and the sum as three kernels, copies of x and y by the HIP runtime | 97 / 331 |
+| One kernel, the request written into the VRAM by the CPU, one AQL packet, y and a flag written by the kernel | 56 / 159 |
+| w2 with FP16 dot products of two neurons at a time | 54 / 152 |
+| A thread has whole blocks of 32 inputs (16 bytes, one scale) instead of 3 single words; 192 threads | 52 / 139 |
+| Sums over lanes with DPP instead of shuffles, w2's loads by a list of the nonzero neurons, the table read instead of computed | 47 / 123 |
+| Half of w1's weights decoded with bit operations instead of the table in LDS, whose banks collide | 46 / 118 |
+
+- **An empty kernel takes 11 µs** from writing the request to the flag, 13 µs with y; a plain read of w1 1.8-3.8 µs per
+  expert, depending on the pattern (worst with strides of 4 KiB). So at most ~2 times as fast is left, mostly the chain of
+  waits within a workgroup (~17 µs for a single job).
+- **The packet needs the system's acquire scope** (~1 µs): the L2 cache sees neither the CPU's writes to the VRAM nor the
+  copies of new experts. With the agent's scope, the kernel computed old requests. 400 swaps of experts, each directly
+  before a request for the new one: all right.
+- **The 4 compute pipes.** Each pipe launches from one of its queues at a time. With the pair working, queues on two of the
+  pipes answered in 73 µs and on the other two in ~380 µs, also with the highest queue priority, and which pipe a queue gets
+  depends on the order of their creation. The worker has one queue per pipe and leaves one whose requests wait
+  (`choose_queue` in [`worker.hip`](worker.hip)). 16 queues instead of 4 gave rare waits of milliseconds.
+- **Above 4G decoding** (or resizable BAR) has to be on in the firmware, so that the CPU sees the whole VRAM. Without it, the
+  requests stay in the RAM (67 and 182 instead of 45 and 115 µs; `RVII_HOST_REQUESTS=1` tests that), and the log says so.
+- Not faster: workgroups of 64 or 512 neurons, 2, 6 or 8 rows of w1 in flight, all weights by bit operations, the outputs
+  added without first summing the two groups of threads. A job of several tokens is computed as several jobs of one
+  (12 % more of them with one request, 24 % with four): a kernel for up to 2 tokens, used for all jobs, was slower.
+
+With random inputs, half of the neurons are nonzero, so [`rvii_bench.py`](../../agx_ai/vllm/nemochonk/rvii_bench.py) tests
+the exactness but is no measure of the speed. To compare kernels:
 
 ```sh
+uv run python -m agx_ai.vllm.nemochonk.rvii_replay --help            # record, index, replay
 docker exec nemochonk-rvii-experts python /opt/nemochonk-rvii/rvii_bench.py --checkpoint <snapshot>  # vLLM stopped
 ```
+
+The replay needs write access to the worker's segment, so it runs in a container (docstring of the script). `RVII_STATS=n` logs the mean time every n requests.
+
+## Before (2026-12-18 and 2026-12-19)
+
+Three kernels: `k_w1`, `k_w2` and `k_sum`, 57 + 8.4 µs per job with other recorded requests. What was learned then: FP16 dot
+products (`v_dot2_f32_f16`) with a table of the 256 bytes as FP16 pairs in LDS were 20-25 % faster than FP32 FMAs, if a word
+is decoded once for all tokens. 64 or 128 rows of w1 per workgroup were slower with those kernels. The layout of the RAM,
+with w2 transposed, costs the kernels nothing to convert when experts are replaced.
