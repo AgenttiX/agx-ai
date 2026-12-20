@@ -1560,6 +1560,11 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
   PyTorch 2.16). `v0.35.patch` restores the CUDA event; on a desktop, the busy
   core only costs power (RTX 3090: 101 instead of 14 % of a core, the same speed). To find such causes, compare the CPU time per thread under load (`/proc/PID/task/*/stat`)
   and the mean clocks and temperatures, not only the speeds.
+- **ROCm 7.14 keeps a CPU core busy per PyTorch process, also while idle** (Radeon VII, 2026-12-20): ROCm's profiler, which
+  PyTorch registers at each start, leaves signals without an interrupt in the HSA runtime's event loop, which then polls
+  ([ROCm/rocm-systems#12674](https://github.com/ROCm/rocm-systems/issues/12674)). `ROCPROFILER_REGISTER_ENABLED=0`: 1.01 ->
+  0.01 cores per idle server, the same speed ([`../vllm-radeon-vii/README.md`](../vllm-radeon-vii/README.md#fixes-in-the-image)).
+  `py-spy` does not show such native threads: list the threads with `top -H -p PID`, and find the library with gdb.
 - **Custom CPU kernels: wait with `wfe`, not `sched_yield` loops** (Steam Frame, Qwen4-35B-A3B's decoding ops,
   2026-12-14). A barrier that spun with `isb` for ~0.2 ms and then called `sched_yield` in a loop: five waiting cores
   took the whole device from 3.2 W to 11.2 W (`isb` 5.6 W, `wfe` 3.5 W). With a short `isb` spin and then `wfe` on the

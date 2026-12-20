@@ -1,9 +1,5 @@
 # TODO
 
-- Each server's engine process has a thread that uses a full CPU core from the start, also while idle (found on 2026-12-19,
-  with the weights in RAM and in VRAM). It is a native thread without Python code (`py-spy` does not list it), in user
-  space; perhaps ROCm's event thread. Find the cause: it takes power, and next to Mistral 5 Nano perhaps the cores of
-  its expert threads.
 - Plain `input` in the chat format on the server (LiteLLM clients): R@1 0.549 instead of 0.465, or 0.513 with the
   clients' prefixes (README.md), e.g. with a small vLLM middleware.
 - Qwen3-Embedding-4B + Qwen3-Reranker-4B fit only with 0.4 GiB to spare (peak 15.6 GiB): an int4 reranker or a

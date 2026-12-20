@@ -3,6 +3,19 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md).
 
+## 2026-12-20: no busy CPU core while idle
+
+Each server kept a CPU core at 100 %, also while idle: ROCm's profiler, which PyTorch registers at each start. Now off in the
+image ([`../vllm-radeon-vii/README.md`](../vllm-radeon-vii/README.md#fixes-in-the-image)). Measured with the weights in RAM
+next to Mistral 5 Nano, which was generating a long answer all the time; medians, the starts in the order on, off, on:
+
+| ROCm's profiler | CPU cores per idle server | Mistral, pair idle | Embeddings, 1 x 10 / 64 x 400 words | Rerank 1 x 10 / 20 x 300 words |
+|---|---|---|---|---|
+| Registered (before) | 1.01 / 1.01 | 67.6 / 67.9 t/s | 0.20 / 5.68, 5.66 s | 0.20 / 1.61, 1.67 s |
+| Off | 0.01 | 67.2 t/s | 0.20 / 5.67 s | 0.20 / 1.61 s |
+
+The embeddings are the same (cosine > 0.999997), the scores within 0.002, as between two identical requests.
+
 ## 2026-12-19: several images per input
 
 - Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B take up to 8 images per input instead of 1, each scaled down to 1 instead

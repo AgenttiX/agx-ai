@@ -519,6 +519,19 @@ After the fix, all tensors of Qwen are the same as in the reference. Phai-A1 was
 [`cpu-vision.patch`](cpu-vision.patch) and the modules it imports run the vision towers on the CPU, see
 [images and videos](#images-and-videos-2026-10-29).
 
+Settings of the image:
+
+- **`ROCPROFILER_REGISTER_ENABLED=0`: no busy CPU core while idle** (2026-12-20). Every PyTorch process on ROCm 7.14 kept a
+  core at 100 % from its first use of the GPU to its end. PyTorch's profiler library (Kineto) registers with ROCm's profiler
+  (`rocprofiler-sdk`) at each start, also if nothing is profiled. The profiler then leaves handlers on signals without an
+  interrupt in the event loop of the HSA runtime (`Runtime::AsyncEventsLoop`), which polls without a pause as long as there
+  is one. Known upstream: [ROCm/rocm-systems#12674](https://github.com/ROCm/rocm-systems/issues/12674); a fix
+  ([#15086](https://github.com/ROCm/rocm-systems/pull/15086)) was
+  [reverted](https://github.com/ROCm/rocm-systems/pull/16248), as it delayed the handlers. Measurements with the embedding
+  pair: [`../vllm-radeon-vii-embedding/changelog.md`](../vllm-radeon-vii-embedding/changelog.md).
+  **For the torch profiler, set it to 1** (`DOCKER_ARGS="-e ROCPROFILER_REGISTER_ENABLED=1"` for a test server):
+  without it, a profile has no GPU kernels.
+
 ## Images and videos (2026-10-29)
 
 Both checkpoints have their vision towers (Gemma 1.1 GiB, Qwen 0.86 GiB in 16 bits), but on the GPU they and their

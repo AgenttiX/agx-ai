@@ -92,6 +92,11 @@ ENV GFX906_GDN_EMPTY_CORE_OUT=0
 # is as fast as greedy decoding. See README.md.
 ENV VLLM_GFX906_SORT_FREE_SMALL_K=0
 
+# ROCm's profiler hooks into every PyTorch process, and leaves signals without an interrupt in the event loop of ROCm 7.14's
+# HSA runtime, which then polls with a full CPU core from the start, also while idle (ROCm/rocm-systems#12674; README.md).
+# The torch profiler needs it for the GPU's kernels: ROCPROFILER_REGISTER_ENABLED=1.
+ENV ROCPROFILER_REGISTER_ENABLED=0
+
 # Weights in RAM (weights-in-ram.patch): the vision tower and the token embedding of Qwen3-VL's embedding and reranker
 # models in pinned RAM (VLLM_STREAM_VISION_TOWER=1, VLLM_EMBED_TOKENS_UVA=1; ../vllm-radeon-vii-embedding/config-*-ram.yaml)
 # with streamed_tower.py of ../agx_ai/vllm/patches (the build context "patches": docker build --build-context
