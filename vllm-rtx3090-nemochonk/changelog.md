@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-20 (3)
+
+Both images. A worker of the version before serves only the decode steps of the new vLLM image, and the other way round.
+
+- The Radeon VII computes its experts of prompt chunks too, with batched kernels of its own (`rvii_experts/prompt.h`,
+  `experts/rvii_prompt.h`): prompts 3298 instead of 2662 t/s at 6.4k tokens, 4575 instead of 3839 t/s at 32k, 4489 instead of
+  3947 t/s at 100k; 9-25 % faster next to the working embedding pair.
+- `agx_share.py` splits the experts of a chunk between the CPU, the Radeon VII and the copies to the GPU by the measured
+  times of all of them. Also used on the RTX A4000s (without the Radeon VII), where it has not been run yet.
+- An image of 1280 x 960 pixels: 1.4 s for the whole answer on a warm server (2.1-2.8 s before).
+- Fixed: after a restart of the worker, the CPU server used the old table of its experts, so that answers could be wrong.
+- First run here with the CPU's share of 2026-12-20 (below): prompts 21-25 % faster at 32k-100k tokens than before it.
+
 ## 2026-12-20 (2)
 
 Only the Radeon VII's worker (`rvii_experts/`); the same protocol, so the vLLM image stays.

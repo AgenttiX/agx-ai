@@ -37,7 +37,7 @@ class Segment(ctypes.Structure):
     """The segment of the protocol (experts/rvii.h)."""
 
     _fields_ = (("magic", ctypes.c_uint64), ("version", ctypes.c_int32), ("ready", ctypes.c_int32),
-                ("heartbeat", ctypes.c_uint64), ("worker_pid", ctypes.c_int32), ("slots", ctypes.c_int32),
+                ("heartbeat", ctypes.c_uint64), ("worker", ctypes.c_int32), ("slots", ctypes.c_int32),
                 ("slot_of", ctypes.c_int32 * EXPERTS * BLOCKS), ("_a", ctypes.c_byte * 0),
                 ("req_number", ctypes.c_uint64), ("tokens", ctypes.c_int32), ("jobs", ctypes.c_int32),
                 ("job", Job * MAX_JOBS), ("x", ctypes.c_float * LATENT * MAX_TOKENS),

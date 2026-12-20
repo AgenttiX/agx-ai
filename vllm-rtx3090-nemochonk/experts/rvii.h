@@ -35,7 +35,7 @@ struct alignas(64) Segment {
   uint64_t magic;
   int32_t version, ready;  // ready: 1 once slot_of and the experts are in place
   uint64_t heartbeat;      // increased by the worker every 10 ms
-  int32_t worker_pid, slots;
+  int32_t worker, slots;   // a number of its own for each start of the worker (its PID is always 1 in a container)
   int32_t slot_of[BLOCKS][EXPERTS];  // the worker's slot of an expert, -1 if it does not have it
   alignas(64) uint64_t req_number;
   int32_t tokens, jobs;

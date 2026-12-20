@@ -46,6 +46,9 @@ def library() -> ctypes.CDLL:
                  "nemo_direct_bytes"):
         getattr(lib, name).restype = ctypes.c_size_t
     lib.nemo_server_start.restype = lib.nemo_place_start.restype = lib.nemo_arena.restype = ctypes.c_void_p
+    lib.nemo_prompt_begin.restype = ctypes.c_void_p
+    lib.nemo_prompt_send.restype = ctypes.c_uint64
+    lib.nemo_prompt_wait.restype = lib.nemo_server_wait.restype = ctypes.c_double
     return lib
 
 

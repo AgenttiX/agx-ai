@@ -271,7 +271,7 @@ row a new start, in this order:
 The direct experts filled a wait that is now mostly gone, and they take RAM bandwidth from the CPU and compute from the
 mixer. Quality: retrieval 88/88 with the same answers as the image before that day, mean KLD 0.0010 (3892 positions, with
 drafts) at the noise floor of 0.0010. Without drafts, which gave garbage before the merge (the recurrence in steps of one
-token), 44/44 at 9k tokens. 
+token), 44/44 at 9k tokens.
 
 ### Prompts without the wait for the CPU (2026-12-20)
 
@@ -288,6 +288,7 @@ chunk. The GPUs waited for the CPU, which computes the least used of a chunk's c
    of the chunk (median error 8 %), the CPU 0.11 ms + 0.041 per expert + 0.016 per pair (15 %; ~17 % more while the GPU copies). Both
    are corrected by the measured times. A first version learned one factor for each block from the large chunks, which made prompts of 2200 tokens 26 %
    slower.
+   (Since 2026-12-20 the time of the CPU is measured itself, instead of only how long the GPU waited for it; not run here yet.)
 
 Two starts each in alternating order (`bench_http.py --tests chat depth edit`, the VL servers running and idle):
 

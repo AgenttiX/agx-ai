@@ -1,7 +1,7 @@
 # Mistral 5 Nano (NemoChonk 95B-A7B, https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) on the RTX 3090 of
 # agx-z2e with Mistral's vLLM fork: the most used routed experts of each block on the RTX 3090, the next ones on the
-# Radeon VII (the rvii-experts service), the rest in RAM, computed by the CPU in decode and streamed to the RTX 3090 in
-# prompts; 1M tokens of context with the sparse attention's K/V in RAM; text and images. See README.md for the settings
+# Radeon VII (the rvii-experts service), the rest in RAM, computed by the CPU in decode, and by the CPU or streamed to the
+# RTX 3090 in prompts; 1M tokens of context with the sparse attention's K/V in RAM; text and images. See README.md for the settings
 # and the measurements behind them.
 #
 #   uv run agx-ai start vllm-rtx3090-nemochonk
@@ -98,8 +98,9 @@ services:
       RVII_CHECKPOINT: /home/mika/.cache/huggingface/hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots/9cd610c3f4de49ebdaed5ca745acee74757713d6
       RVII_HOT: *hot
       # 132 per block (11.5 GiB) next to the embedding pair with its weights in RAM: with 136, the Radeon VII peaked at
-      # 16234 of 16368 MiB while both servers embedded texts and images without a pause; 132 leave ~490 MiB (README.md).
-      # Empty: as many as fit in the free VRAM (172 on the whole Radeon VII).
+      # 16234 of 16368 MiB while both servers embedded texts and images without a pause; 132 leave ~590 MiB,
+      # with the buffers for prompts (README.md).
+      # Empty: as many as fit in the free VRAM (171 on the whole Radeon VII).
       RVII_PER_BLOCK: ${NEMOCHONK_RVII_PER_BLOCK-132}
     devices:
       - /dev/kfd:/dev/kfd

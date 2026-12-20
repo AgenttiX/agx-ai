@@ -771,6 +771,14 @@ What has given the largest gains, roughly in order:
     stream), and write the kernels for the hardware: rocBLAS reached only ~7 TFLOPS on gfx906 at expert sizes, an
     own kernel (int4 weights converted to FP16 in registers, `v_dot2_f32_f16`, activations as scalar loads, 8 tokens
     per wave for occupancy) 10-13.
+  - **The same for Mistral 5 Nano** (2026-12-20, [`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md#prompts-on-the-radeon-vii-2026-12-20)):
+    its MXFP4 experts with 16 tokens per batch, 1.1 µs per (token, expert) pair with the copies; prompts +14 % at 100k to
+    +24 % at 6.4k and +31 % at 2.2k tokens. Measure the limit first by leaving the second GPU's experts out (the answers
+    are wrong, the time per block is right), and split by measured times, so that the second GPU gets less while
+    another server works on it.
+  - **Tell a restarted worker by a number of its own, not by its PID**: in a container, that is always 1. The server kept
+    the old table of the worker's experts after a restart, and the outputs were wrong without any error (2026-12-20,
+    found by comparing every block with the main GPU while killing the worker).
   - **Re-rank the placement automatically** (2026-11-25, `RVII_AUTO_RERANK=1`, `agx_ai/vllm/flash_next/rvii_experts/rerank.py`): the
     runtime counts the decode requests per expert all the time (`QWEN38_EXPERT_USAGE` in `/dev/shm`, negligible cost);
     the worker's supervisor decays them (72-hour half-life), and when another set would serve 2 % more of the

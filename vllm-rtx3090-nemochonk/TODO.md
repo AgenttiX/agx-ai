@@ -22,13 +22,12 @@
   (`rvii_experts/README.md`). It waits for the CPU now, which takes ~4 times as long. After overclocking the CPU and the
   RAM, measure the split again (`NEMOCHONK_STATS=2000`), and then also a kernel for jobs of 2 tokens (four agents: 24 % more
   jobs than needed now).
-- The Radeon VII has ~150 µs per block to spare: in prompts it does nothing yet. Its 132 experts per block are streamed to
-  the RTX 3090 with the others; computing them there would save up to a third of the copies over PCIe. Not investigated.
 - The CPU: w1's rows are read whole (only w2's zero rows are skipped).
 - Images: the tower in CUDA graphs or with int8 weights (~0.6 s for 1540 x 1540 pixels, the copies over PCIe overlap);
   several images of a request in one batch are already encoded together (up to `NEMOCHONK_VISION_PATCHES`).
-- Prompts: with chunks of 4096 tokens, the copies over PCIe took longer than the GPU's work (3.3 s against 2.6 s for
-  12.7k tokens). Not profiled since the chunks have 8192 tokens.
+- Prompts: with chunks of 8192 tokens, the RTX 3090's own work is the limit now (40 fewer copied experts per block: 1 % less
+  time), with 1500-4000 tokens still partly the copies (README.md, "Prompts on the Radeon VII"). Not profiled by kernels since
+  the chunks have 8192 tokens.
 - Several requests: the RAM's bandwidth limits them (README.md, "Parallel requests"), so only more experts on the GPUs
   or fewer bytes per expert would help. While a prompt is read next to an answer, its tokens could get chunks of a size
   that follows the waiting time, instead of every 32nd step.

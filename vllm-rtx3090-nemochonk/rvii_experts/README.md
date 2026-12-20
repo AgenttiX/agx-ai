@@ -3,7 +3,7 @@
 The worker ([`worker.hip`](worker.hip)) keeps the next experts of each MoE block after the RTX 3090's
 (`RVII_HOT`, the same as `NEMOCHONK_HOT`) in the Radeon VII's VRAM, by the same ranking
 ([`../experts/rankings.json`](../experts/rankings.json)), as many as fit (`RVII_PER_BLOCK`, default: the free VRAM minus
-400 MiB; 172 per block on the whole card, 15.5 GiB). [`rvii_prepare.py`](../../agx_ai/vllm/nemochonk/rvii_prepare.py)
+500 MiB; 171 per block on the whole card, 15.4 GiB). [`rvii_prepare.py`](../../agx_ai/vllm/nemochonk/rvii_prepare.py)
 writes where they are in the checkpoint, and the worker copies them from the memory-mapped shards (no copy on disk;
 3 s for 3828 experts from the page cache). Later, the vLLM container replaces them by those that the conversation uses
 ([`../README.md`](../README.md#experts-that-follow-the-conversation-2026-12-19)): the worker connects to the vLLM
@@ -76,6 +76,32 @@ docker exec nemochonk-rvii-experts python /opt/nemochonk-rvii/rvii_bench.py --ch
 ```
 
 The replay needs write access to the worker's segment, so it runs in a container (docstring of the script). `RVII_STATS=n` logs the mean time every n requests.
+
+## Prompt chunks (2026-12-20)
+
+In prompts, the worker computes its experts of each block for up to 8192 tokens at once, over a segment of its own
+([`../experts/rvii_prompt.h`](../experts/rvii_prompt.h)): the vLLM process writes the (token, expert) pairs in batches of one
+expert and 16 tokens, the RTX 3090 copies the inputs there as FP16, and the worker writes the sums of the outputs. The
+experts are not replaced meanwhile. The kernels are in [`prompt.h`](prompt.h), launched by the HIP runtime, as a block takes
+5-27 ms.
+
+Hundreds of tokens share an expert, so its weights are decoded once per 16 tokens and stay in the vector registers, while
+the tokens' inputs, the same for all 64 threads of a wave, come from scalar registers: 73-77 % of the inner loops'
+instructions are dot products, without LDS and barriers. The zero activations are not skipped, as nearly every neuron is
+nonzero for one of 16 tokens.
+
+1184 batches (a block of 8192 tokens, ~18000 pairs), random weights, best of 10:
+
+| Step | Time |
+|---|---|
+| The inputs to the VRAM / next to each other by batches | 0.9 / 0.3 ms |
+| w1 and the activation | 8.3 ms (13.5 ms with the batches in random order: those of an expert share its weights in the L2 cache) |
+| w2 and the sums | 7.5 ms (9.3 ms if each of the 16 values in scalar registers is waited for alone, instead of 4 at a time) |
+| The outputs to the host's memory | 2.8 ms |
+
+Largest relative error of a token's output against float64: 2.2e-4. Right after experts were replaced, one block each: 1600 of 1600
+right, half of them next to the working embedding pair. 103 MB of VRAM. `RVII_PROMPT=0` turns it off. `RVII_STATS`
+logs the mean time per block every 100 blocks.
 
 ## Before (2026-12-18 and 2026-12-19)
 

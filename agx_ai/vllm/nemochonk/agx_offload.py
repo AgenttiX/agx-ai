@@ -5,7 +5,8 @@
 - Decode steps (up to 16 tokens) send the cold experts' inputs to a CPU thread pool (``experts/server.cpp``) with a CUDA
   kernel, compute the hot ones, and add the CPU's result (``experts/bridge.cu``). Nothing of it needs Python, so CUDA
   graphs can replay it.
-- Prompt chunks stream the cold experts that they use to the GPU, while the CPU computes the least used of them.
+- Prompt chunks stream the cold experts that they use to the GPU, while the CPU computes the least used of them and the
+  Radeon VII's worker, if it runs, those that it has (``experts/rvii_prompt.h``; ``NEMOCHONK_RVII_PREFILL=0``: none).
 - With tensor parallelism (``vllm-rtx-a4000-nemochonk``), each of the n GPUs owns every n-th expert of each block's
   ranking: the first ``NEMOCHONK_HOT`` of its own in its VRAM, the rest in its own pinned RAM with its own CPU server
   (``NEMOCHONK_CPUS`` per GPU, separated by ``;``). Each GPU adds its own experts' outputs, and an all-reduce sums them.
@@ -51,7 +52,7 @@ from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: i
     stream,
 )
 from vllm.models.mistral.mistral_large5.nvidia.agx_places import runs  # pyrefly: ignore[missing-import]
-from vllm.models.mistral.mistral_large5.nvidia.agx_share import CpuShare  # pyrefly: ignore[missing-import]
+from vllm.models.mistral.mistral_large5.nvidia.agx_share import BATCH, Split, fill_batches  # pyrefly: ignore[missing-import]
 
 logger: logging.Logger = logging.getLogger("vllm.nemochonk")
 
@@ -116,6 +117,8 @@ class Chunk(NamedTuple):
     groups: list[np.ndarray]
     #: The tokens of the CPU's experts, and the sums of these experts, once it has finished
     pending: tuple[torch.Tensor, torch.Tensor] | None
+    #: The experts that the Radeon VII computes
+    radeon: np.ndarray | None
 
 
 def other_requests_generate() -> bool:
@@ -185,6 +188,77 @@ def leave_cores(cpus: list[int]) -> None:
     for task in Path("/proc/self/task").iterdir():
         with contextlib.suppress(OSError):  # a thread that has just ended
             os.sched_setaffinity(int(task.name), others)
+
+
+class RadeonPrompts:
+    """The Radeon VII's part of prompt chunks: the segment that its worker shares (``experts/rvii_prompt.h``)."""
+
+    def __init__(self, lib: ctypes.CDLL, server: ctypes.c_void_p) -> None:
+        self.lib: ctypes.CDLL = lib
+        self.server: ctypes.c_void_p = server
+        layout = (ctypes.c_size_t * 9)()
+        lib.nemo_prompt_layout(layout)
+        self.bytes: int = layout[0]
+        self.offsets: list[int] = layout[1:7]
+        self.max_tokens: int = layout[7]
+        self.max_batches: int = layout[8]
+        self.base: int = 0
+        self.slots: np.ndarray = np.full((BLOCKS, EXPERTS), -1, dtype=np.int32)
+        #: For the copy of x, next to the GPU's other work
+        self.stream: torch.cuda.Stream = torch.cuda.Stream()
+
+    def _part(self, index: int, dtype: torch.dtype, *shape: int) -> torch.Tensor:
+        """A part of the segment."""
+        size = int(np.prod(shape)) * dtype.itemsize
+        memory = (ctypes.c_char * size).from_address(self.base + self.offsets[index])
+        return torch.frombuffer(memory, dtype=dtype).view(shape)
+
+    def begin(self, tokens: int) -> np.ndarray | None:
+        """The slots of all experts on the Radeon VII, which keep them until finish(), or None if it cannot compute."""
+        if tokens > self.max_tokens:
+            return None
+        base = self.lib.nemo_prompt_begin(self.server, self.slots.ctypes.data_as(ctypes.c_void_p))
+        if not base:
+            return None
+        if not self.base:  # the server maps it once
+            check(self.lib.nemo_pin(pointer(base), ctypes.c_size_t(self.bytes)))
+            self.base = base
+            rows = (self.max_batches, BATCH)
+            self.slot: np.ndarray = self._part(0, torch.int32, self.max_batches).numpy()
+            self.token: np.ndarray = self._part(1, torch.int32, *rows).numpy()
+            self.weight: np.ndarray = self._part(2, torch.float32, *rows).numpy()
+            self.x: torch.Tensor = self._part(3, torch.float16, self.max_tokens, LATENT)
+            self.y: torch.Tensor = self._part(4, torch.float32, self.max_tokens, LATENT)
+            self.number: torch.Tensor = self._part(5, torch.int64, 1)
+        return self.slots
+
+    def release(self) -> None:
+        """Let the worker replace experts again, without having sent anything after begin()."""
+        self.lib.nemo_prompt_cancel(self.server)
+
+    def send(self, block: int, experts: np.ndarray, x: torch.Tensor, pairs: np.ndarray, weights: np.ndarray,
+             offsets: np.ndarray) -> None:
+        """Let the worker compute some experts of a chunk.
+
+        Args:
+            block: the MoE block
+            experts: its experts
+            x: the inputs of the chunk's tokens
+            pairs: the chunk's pairs sorted by expert (token * TOP_K + k)
+            weights: the weight of each pair (in the order of the tokens)
+            offsets: where each expert's pairs start
+        """
+        batches = fill_batches(experts, self.slots[block, experts], pairs, weights, offsets, TOP_K, self.max_tokens,
+                               (self.slot, self.token, self.weight))
+        number = self.lib.nemo_prompt_send(self.server, x.shape[0], batches)
+        self.stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(self.stream):  # the number after x
+            self.x[:x.shape[0]].copy_(x.to(torch.float16), non_blocking=True)
+            self.number.copy_(torch.full((1,), number, dtype=torch.int64, device=x.device), non_blocking=True)
+
+    def finish(self) -> float:
+        """Wait until y is complete. Returns the time (of time.perf_counter), or 0 if the worker has failed."""
+        return self.lib.nemo_prompt_wait(self.server)
 
 
 class Weights:
@@ -303,8 +377,8 @@ class Offload:
         self.ranks: int = get_tensor_model_parallel_world_size()
         # The experts of this GPU: every ranks-th of each ranking, so that the GPUs get equally used ones
         rankings = {b: ranking[self.rank::self.ranks] for b, ranking in rankings.items()}
-        self.share: CpuShare | None = CpuShare() if os.environ.get("NEMOCHONK_CPU_PREFILL", "1") == "1" else None
-        self.cpu_start: float = 0.0  # of the CPU's part of a prompt chunk's block
+        self.split: Split | None = Split() if os.environ.get("NEMOCHONK_CPU_PREFILL", "1") == "1" else None
+        self.chunk_start: float = 0.0  # of the work on a prompt chunk's block
         self.table: torch.Tensor
         self.scale_table: torch.Tensor
         self.table, self.scale_table = layout_tables()
@@ -389,6 +463,9 @@ class Offload:
         self.server: ctypes.c_void_p = ctypes.c_void_p(self.lib.nemo_server_start(
             pointer(self.shared), self.address.ctypes.data_as(ctypes.c_void_p), (ctypes.c_int * len(cpus))(*cpus),
             len(cpus)))
+        self.radeon: RadeonPrompts | None = None
+        if self.split and self.arena is None and os.environ.get("NEMOCHONK_RVII_PREFILL", "1") == "1":
+            self.radeon = RadeonPrompts(self.lib, self.server)
         if self.steal:
             self._share({(b, e): int(i) for i, (b, e) in zip(places, cold, strict=True)}, fd)
         # The cold experts that the GPU computes from the RAM in decode steps
@@ -573,14 +650,28 @@ class Offload:
         used = np.nonzero(counts)[0]
         cold = used[self.host_slots[block, used] == CPU]
         cold = cold[np.argsort(counts[cold])]  # the least used first: the CPU's share
-        share = self.share.choose(x.shape[0], counts[cold]) if self.share else 0
-        streamed = cold[share:]
-        groups = [streamed[at:at + GROUP] for at in range(0, len(streamed), GROUP)]
+        self.chunk_start = time.perf_counter()
+        slots = self.radeon.begin(x.shape[0]) if self.radeon else None
+        pending = radeon = None
+        cpu = its = cold[:0]
+        if self.split:
+            cpu, its, streamed = self.split.choose(x.shape[0], counts[cold],
+                                                   None if slots is None else slots[block, cold] >= 0)
+            cpu, its, cold = cold[cpu], cold[its], cold[streamed]
+        groups = [cold[at:at + GROUP] for at in range(0, len(cold), GROUP)]
         for pool, group in enumerate(groups[:POOLS]):
             self._stream_group(block, group, pool)
-        pending = self._start_cpu(block, cold[:share], x, order, flat_weights, offsets) if share else None
+        if len(cpu) or len(its):
+            pairs, host_weights = order.cpu().numpy(), flat_weights.float().cpu().numpy()
+            if self.radeon and len(its):
+                self.radeon.send(block, its, x, pairs, host_weights, offsets)
+                radeon = its
+            if len(cpu):
+                pending = self._start_cpu(block, cpu, x, pairs, host_weights, offsets)
+        if self.radeon and slots is not None and radeon is None:
+            self.radeon.release()
         hot = used[self.host_slots[block, used] >= 0]
-        return Chunk(block, x, flat_weights, order, offsets, hot, groups, pending)
+        return Chunk(block, x, flat_weights, order, offsets, hot, groups, pending, radeon)
 
     def _finish_chunk(self, chunk: Chunk) -> torch.Tensor:
         """The experts of a prompt chunk, the sum in FP32."""
@@ -597,26 +688,38 @@ class Offload:
                                         pointer(self.table), pointer(self.scale_table), count, stream()))
             self._run(pool.first, self.hot_second, at, chunk.hot[mine], hot_slots[mine], chunk, out)
         main = torch.cuda.current_stream()
-        for i, group in enumerate(chunk.groups):
+        self._run_streamed(chunk, chunk.groups, POOLS, out)
+        if chunk.pending is None and chunk.radeon is None:
+            return out
+        # The GPU has nothing else to do until the others' parts are there, so waiting for all of them costs nothing.
+        main.synchronize()
+        ready = [time.perf_counter(), None, None]
+        if chunk.pending is not None:
+            ready[1] = self.lib.nemo_server_wait(self.server)
+            rows, result = chunk.pending
+            out.index_add_(0, rows, result.to(out.device, non_blocking=True))
+        if self.radeon and chunk.radeon is not None:
+            ready[2] = self.radeon.finish()
+            if ready[2]:
+                out += self.radeon.y[:x.shape[0]].to(out.device, non_blocking=True)
+            else:  # the worker has failed: the GPU computes its experts too
+                ready[2] = None
+                groups = [chunk.radeon[at:at + GROUP] for at in range(0, len(chunk.radeon), GROUP)]
+                self._run_streamed(chunk, groups, 0, out)
+        if self.split:
+            self.split.update(*((t - self.chunk_start) * 1e3 if t else None for t in ready))
+        return out
+
+    def _run_streamed(self, chunk: Chunk, groups: list[np.ndarray], begun: int, out: torch.Tensor) -> None:
+        """Add the outputs of groups of experts from the RAM to out. The first ones (begun) are being copied already."""
+        main = torch.cuda.current_stream()
+        for i, group in enumerate(groups):
             pool = i % POOLS
-            if i >= POOLS:
-                self._stream_group(block, group, pool)
+            if i >= begun:
+                self._stream_group(chunk.block, group, pool)
             main.wait_event(self.ready[pool])
             self._run(self.staging[pool].first, self.staging[pool].second, 0, group, np.arange(len(group)), chunk, out)
             self.used[pool].record(main)
-        if chunk.pending is not None:
-            # The GPU has nothing else to do until the CPU's part is there, so waiting for both here costs nothing.
-            main.synchronize()
-            ready = time.perf_counter()
-            self.lib.nemo_server_wait(self.server)
-            end = time.perf_counter()
-            if self.share:
-                # Less than 0.1 ms is the polling of the wait
-                late = end - ready
-                self.share.update((ready - self.cpu_start) * 1e3, late * 1e3 if late > 1e-4 else 0.0)
-            rows, result = chunk.pending
-            out.index_add_(0, rows, result.to(out.device, non_blocking=True))
-        return out
 
     def _run(self, first: Weights, second: Weights, offset: int, experts: np.ndarray, slots: np.ndarray, chunk: Chunk,
              out: torch.Tensor) -> None:
@@ -657,11 +760,9 @@ class Offload:
                 self.converted[raw].record(self.convert_stream)
         self.ready[pool].record(self.convert_stream)
 
-    def _start_cpu(self, block: int, experts: np.ndarray, x: torch.Tensor, order: torch.Tensor, weights: torch.Tensor,
+    def _start_cpu(self, block: int, experts: np.ndarray, x: torch.Tensor, pairs: np.ndarray, weights: np.ndarray,
                    offsets: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
         """Let the CPU compute some experts of a prompt chunk. Returns the tokens that they have, and their sums."""
-        pairs = order.cpu().numpy()
-        host_weights = weights.cpu().numpy()
         index = np.concatenate([pairs[offsets[e]:offsets[e + 1]] for e in experts])
         # Only the tokens that these experts have: each CPU thread clears and adds up an output for all tokens that it
         # gets, and the least used experts have few of the chunk's.
@@ -671,11 +772,10 @@ class Offload:
             self.address[block, experts].copy(),
             np.concatenate(([0], np.cumsum(offsets[experts + 1] - offsets[experts]))).astype(np.int32),
             places.astype(np.int32),
-            host_weights[index].astype(np.float32),
+            weights[index],
             x[rows].float().cpu().numpy(),
         )
         result = torch.empty((len(used), LATENT), dtype=torch.float32, pin_memory=True)
-        self.cpu_start = time.perf_counter()
         self.lib.nemo_server_run(self.server, *(a.ctypes.data_as(ctypes.c_void_p) for a in self._host), pointer(result),
                                  len(experts), len(used))
         return rows, result

@@ -21,6 +21,7 @@
 #include "expert_kernel.h"
 #include "layout.h"
 #include "rvii.h"
+#include "rvii_prompt.h"
 
 using namespace nemo;
 
@@ -112,11 +113,11 @@ class Rvii {
     if (seg_->magic != nemo_rvii::MAGIC || seg_->version != nemo_rvii::VERSION ||
         !__atomic_load_n(&seg_->ready, __ATOMIC_ACQUIRE))
       return false;
-    if (pid_ != seg_->worker_pid) {  // a new worker: its experts, once it has no swaps under way
+    if (worker_ != seg_->worker) {  // a new worker: its experts, once it has no swaps under way
       if (__atomic_load_n(&seg_->swap_done, __ATOMIC_ACQUIRE) != seg_->swap_number) return false;
       std::memcpy(slot_, seg_->slot_of, sizeof(slot_));
       swapping_ = false;
-      pid_ = seg_->worker_pid;
+      worker_ = seg_->worker;
     }
     const auto now = std::chrono::steady_clock::now();
     const uint64_t beat = __atomic_load_n(&seg_->heartbeat, __ATOMIC_RELAXED);
@@ -130,9 +131,19 @@ class Rvii {
   int slot(int block, int expert) const { return slot_[block][expert]; }
 
   // Replace experts: n times (block, new expert, old expert). Called by the thread that also sends the jobs, between two
-  // requests, so that no job uses an old expert any more. Ignored while a batch is under way.
-  void replace(const int* swaps, int n) {
-    if (swapping_ || !up() || !__atomic_load_n(&seg_->can_swap, __ATOMIC_ACQUIRE)) return;
+  // requests, so that no job uses an old expert any more. Ignored while a batch is under way. Returns false if a prompt
+  // chunk uses the experts (prompt_begin()): try again.
+  bool replace(const int* swaps, int n) {
+    if (swapping_) return true;
+    swapping_ = true;  // before the look at held_, as prompt_begin() does it the other way round
+    if (held_) {
+      swapping_ = false;
+      return false;
+    }
+    if (!up() || !__atomic_load_n(&seg_->can_swap, __ATOMIC_ACQUIRE)) {
+      swapping_ = false;
+      return true;
+    }
     int count = 0;
     for (int i = 0; i < n && count < nemo_rvii::MAX_SWAPS; ++i, swaps += 3) {
       const int block = swaps[0], slot = slot_[block][swaps[2]];
@@ -140,10 +151,13 @@ class Rvii {
       slot_[block][swaps[2]] = -1;
       seg_->swap[count++] = nemo_rvii::Swap{slot, block, swaps[1]};
     }
-    if (!count) return;
+    if (!count) {
+      swapping_ = false;
+      return true;
+    }
     seg_->swaps = count;
-    swapping_ = true;
     __atomic_store_n(&seg_->swap_number, seg_->swap_number + 1, __ATOMIC_RELEASE);
+    return true;
   }
 
   // Use the new experts of a finished batch
@@ -156,7 +170,7 @@ class Rvii {
   // The slots of the experts (-1: not on the worker, as are the new ones of a batch under way). Returns whether the
   // worker runs and has no swaps under way. May be called by another thread: the slots may then be slightly old.
   bool slots(int* out) const {
-    if (pid_ < 0 || swapping_ || !__atomic_load_n(&seg_->can_swap, __ATOMIC_ACQUIRE)) return false;
+    if (worker_ < 0 || swapping_ || !__atomic_load_n(&seg_->can_swap, __ATOMIC_ACQUIRE)) return false;
     std::memcpy(out, slot_, sizeof(slot_));
     return true;
   }
@@ -191,11 +205,71 @@ class Rvii {
   // The worker's time for the last request that receive() got: from send() to its answer
   double latency_us() const { return latency_us_; }
 
+  // A block of a prompt chunk (rvii_prompt.h), by the thread that computes the chunk, while no decode step is under way:
+  // the segment for its batches and the slots of the experts, which stay there until prompt_wait(). Null if the worker does
+  // not run, has no such kernels, or is replacing experts.
+  nemo_prompt::Segment* prompt_begin(int* slots) {
+    held_ = true;
+    if (!swapping_ && up() && worker_ != failed_worker_ && prompt_up()) {
+      std::memcpy(slots, slot_, sizeof(slot_));
+      return prompt_;
+    }
+    held_ = false;
+    return nullptr;
+  }
+
+  // The batches are complete, and x follows: the number that has to be written after it
+  uint64_t prompt_send(int tokens, int batches) {
+    prompt_->tokens = tokens;
+    prompt_->batches = batches;
+    return prompt_number_ = std::max(prompt_number_, __atomic_load_n(&prompt_->number, __ATOMIC_ACQUIRE)) + 1;
+  }
+
+  void prompt_cancel() { held_ = false; }
+
+  // Wait for y. Returns the time when it was complete (CLOCK_MONOTONIC, s), or 0 if the worker has failed.
+  double prompt_wait() {
+    const auto start = std::chrono::steady_clock::now();
+    bool answered;
+    while (!(answered = __atomic_load_n(&prompt_->done, __ATOMIC_ACQUIRE) == prompt_number_)) {
+      if (!up()) break;
+      if (std::chrono::steady_clock::now() - start > std::chrono::seconds(5)) {
+        failed_worker_ = worker_;  // alive, but stuck: not again before it has been restarted
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::microseconds(20));
+    }
+    if (!answered) std::fprintf(stderr, "nemo: the Radeon VII's worker has not answered a prompt chunk\n");
+    held_ = false;
+    return answered ? static_cast<double>(prompt_->done_ns) / 1e9 : 0;
+  }
+
  private:
+  // Whether the worker serves prompt chunks
+  bool prompt_up() {
+    if (!prompt_) {
+      const int fd = shm_open(nemo_prompt::SHM_NAME, O_RDWR, 0);
+      if (fd < 0) return false;
+      struct stat st {};
+      void* p = fstat(fd, &st) == 0 && st.st_size == sizeof(nemo_prompt::Segment)
+                    ? mmap(nullptr, sizeof(nemo_prompt::Segment), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
+                    : MAP_FAILED;
+      close(fd);
+      if (p == MAP_FAILED) return false;
+      prompt_ = static_cast<nemo_prompt::Segment*>(p);
+    }
+    return __atomic_load_n(&prompt_->ready, __ATOMIC_ACQUIRE) && prompt_->magic == nemo_prompt::MAGIC &&
+           prompt_->version == nemo_prompt::VERSION && prompt_->worker == worker_;
+  }
+
   nemo_rvii::Segment* seg_ = nullptr;
+  nemo_prompt::Segment* prompt_ = nullptr;
+  uint64_t prompt_number_ = 0;
+  int failed_worker_ = -1;
+  std::atomic<bool> held_{false};  // a prompt chunk uses the experts: no swaps, and up() belongs to its thread
   uint64_t beat_ = 0, number_ = 0;
   std::chrono::steady_clock::time_point beat_time_{}, tried_{}, sent_{};
-  int pid_ = -1;
+  int worker_ = -1;
   std::atomic<bool> swapping_{false};
   int32_t slot_[nemo_rvii::BLOCKS][nemo_rvii::EXPERTS] = {};
   double latency_us_ = 0;
@@ -280,8 +354,15 @@ class Server {
     swaps_ready_.store(true, std::memory_order_release);
     return true;
   }
-  void wait() {
+  // Wait for the end of the host's work. Returns its time (CLOCK_MONOTONIC, s).
+  double wait() {
     while (!work_done_.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::microseconds(20));
+    return work_end_;
+  }
+
+  uint64_t prompt_send(int tokens, int batches) {
+    if (busy_) __atomic_fetch_add(busy_, 1, __ATOMIC_RELAXED);
+    return rvii_.prompt_send(tokens, batches);
   }
 
  private:
@@ -301,8 +382,8 @@ class Server {
         if (idle || spins % 64 == 0) {
           rvii_.finish_swaps();
           if (swaps_ready_.load(std::memory_order_acquire)) {
-            rvii_.replace(swaps_.data(), static_cast<int>(swaps_.size() / 3));
-            swaps_ready_.store(false, std::memory_order_release);
+            if (rvii_.replace(swaps_.data(), static_cast<int>(swaps_.size() / 3)))
+              swaps_ready_.store(false, std::memory_order_release);
           }
         }
         // Between the blocks of a step: spin. Without requests for 50 ms: sleep after each look, so that an idle server
@@ -514,6 +595,7 @@ class Server {
                parts(work_.n_experts));
     }
     compute(work_.x, work_.tokens, work_.y);
+    work_end_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     work_done_.store(true, std::memory_order_release);
   }
 
@@ -617,6 +699,7 @@ class Server {
   std::vector<int8_t> qx_;
   std::vector<float> xs_;
   HostWork work_{};
+  double work_end_ = 0;
   alignas(64) std::atomic<bool> work_ready_{false};
   std::atomic<bool> work_done_{true};
   std::vector<int> swaps_;
@@ -745,7 +828,22 @@ void nemo_server_run(void* server, const uint8_t* const* experts, const int* off
                      const float* weights, const float* x, float* y, int n_experts, int tokens) {
   static_cast<Server*>(server)->start(HostWork{experts, offsets, pairs, weights, x, y, n_experts, tokens});
 }
-void nemo_server_wait(void* server) { static_cast<Server*>(server)->wait(); }
+double nemo_server_wait(void* server) { return static_cast<Server*>(server)->wait(); }
+// The Radeon VII's part of a block of a prompt chunk (Rvii::prompt_begin and the following ones)
+void* nemo_prompt_begin(void* server, int* slots) { return static_cast<Server*>(server)->rvii_.prompt_begin(slots); }
+uint64_t nemo_prompt_send(void* server, int tokens, int batches) {
+  return static_cast<Server*>(server)->prompt_send(tokens, batches);
+}
+void nemo_prompt_cancel(void* server) { static_cast<Server*>(server)->rvii_.prompt_cancel(); }
+double nemo_prompt_wait(void* server) { return static_cast<Server*>(server)->rvii_.prompt_wait(); }
+// The size of the segment, the offsets of its parts, and its limits
+void nemo_prompt_layout(size_t* out) {
+  using nemo_prompt::Segment;
+  const size_t values[] = {sizeof(Segment), offsetof(Segment, slot), offsetof(Segment, token), offsetof(Segment, weight),
+                           offsetof(Segment, x), offsetof(Segment, y), offsetof(Segment, number),
+                           nemo_prompt::MAX_TOKENS, nemo_prompt::MAX_BATCHES};
+  std::copy(std::begin(values), std::end(values), out);
+}
 // The Radeon VII's slots of all experts (int [BLOCKS][EXPERTS], -1: none). Returns 0 if its worker does not run or is busy
 // replacing experts.
 int nemo_rvii_slots(void* server, int* out) { return static_cast<Server*>(server)->rvii_.slots(out); }

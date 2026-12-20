@@ -9,11 +9,12 @@ the RAM. The same port (9931) and API key as the other configurations of the RTX
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 92 per block on the RTX 3090 and 132 on the Radeon VII, which [follow the conversation](#experts-that-follow-the-conversation-2026-12-19), next to the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18) (their weights in RAM), all of them in pinned RAM (CPU in decode, streamed to the RTX 3090 in prompts); the dense layers in int8, the small ones in BF16; int8 KV cache with the sparse attention's K/V in RAM and the latest 64k tokens of them in VRAM too; MTP with 2 drafted tokens (3 while nearly all are accepted) from the 32768 most frequent tokens; text and images (the vision tower streamed from RAM) | 1048576 per request, 1420501 for all together | RTX 3090: 23461 MiB in the benchmark and 23462 MiB during a 1.04M-token prompt, with a desktop of ~2.5 GiB; the server's processes 20946 MiB at most; Radeon VII: 11.9 GiB (15.3 GiB with the embedding pair) | ~68 GiB (46.2 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 3.3 GiB of the vision tower, 1.5 GiB of token embedding) | chat 138-139 t/s; 160-174 / 175-179 / 165-166 t/s at 6.4k / 32k / 100k; edits 233-234 t/s; [2 and 4 requests at once](#parallel-requests-2026-12-20): 2 x 106 and 4 x 71 t/s | 2287-2297 / 3114-3116 / 3151-3258 t/s at 6.4k / 32k / 100k; an image of 1280 x 960 pixels (1667 tokens) 2.1-2.8 s; 1.04M tokens in 512 s (~2030 t/s on average) | up to 4 requests at once; retrieval 88/88 at 9k and 33k tokens, a fact in 1.04M tokens right; the first request after a start compiles kernels for ~1 min; no llama.cpp support for the model |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 92 per block on the RTX 3090 and 132 on the Radeon VII, which [follow the conversation](#experts-that-follow-the-conversation-2026-12-19), next to the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18) (their weights in RAM), all of them in pinned RAM (the rest: CPU in decode; CPU and streamed to the RTX 3090 in prompts); the dense layers in int8, the small ones in BF16; int8 KV cache with the sparse attention's K/V in RAM and the latest 64k tokens of them in VRAM too; MTP with 2 drafted tokens (3 while nearly all are accepted) from the 32768 most frequent tokens; text and images (the vision tower streamed from RAM) | 1048576 per request, 1420501 for all together | RTX 3090: 23461 MiB in the benchmark and 23462 MiB during a 1.04M-token prompt, with a desktop of ~2.5 GiB; the server's processes 20946 MiB at most; Radeon VII: 11.9 GiB (15.3 GiB with the embedding pair) | ~68 GiB (46.2 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 3.3 GiB of the vision tower, 1.5 GiB of token embedding) | chat 138-139 t/s; 160-174 / 175-179 / 165-166 t/s at 6.4k / 32k / 100k; edits 233-234 t/s; [2 and 4 requests at once](#parallel-requests-2026-12-20): 2 x 106 and 4 x 71 t/s | 3256-3326 / 4575-4625 / 4489 t/s at 6.4k / 32k / 100k; an image of 1280 x 960 pixels (1667 tokens) 1.4 s (the first one after a start ~10 s); 1.03M tokens in 450 s (~2280 t/s on average) | up to 4 requests at once; retrieval 88/88 at 9k and 33k tokens, three facts in 1.03M tokens right; the first request after a start compiles kernels for ~1 min; no llama.cpp support for the model |
 
 `bench_http.py --tests chat depth edit image --depth 6400 32000 100000 --long-requests 1 --chat-n-predict 256`, two runs
 on 2026-12-20, with the embedding pair idle (the generation at depth is one answer per run and varies with its draft
-acceptance); the 1.04M-token prompt of Python files with the peak VRAM sampled every second. The whole Radeon VII
+acceptance); the prompts' speeds and the 1.03M-token prompt with the Radeon VII computing in prompts too
+([below](#prompts-on-the-radeon-vii-2026-12-20)), which took 22 MiB more of the RTX 3090's VRAM in the benchmark. The whole Radeon VII
 (`NEMOCHONK_RVII_PER_BLOCK=`, the embedding pair stopped) was 6-8 % faster on 2026-12-18; not measured since.
 
 The same image and code run Mistral 5 Nano with tensor parallelism on the two RTX A4000 of the big machine
@@ -96,7 +97,8 @@ recurrence), so they can be computed at the same time as the mixer and the share
   vLLM, so it is captured in the CUDA graphs.
 - **Prompt chunks**: the cold experts that the chunk uses are copied to the RTX 3090 in groups of 48, also before and
   during the mixer, into two staging pools (one is filled while the other one is used; the conversions to Humming's
-  layout run on a stream of their own), while the CPU computes the least used of them.
+  layout run on a stream of their own), while the CPU computes the least used of them and the Radeon VII those that it has
+  ([Prompts on the Radeon VII](#prompts-on-the-radeon-vii-2026-12-20)).
 - **Quality**: against the exact PyTorch reference (BF16 activations), the log-probabilities of 7000 tokens of code, prose,
   Finnish and LaTeX: mean KLD 0.0004-0.001, top token changed for 0.7-2.5 % of the tokens.
 
@@ -608,6 +610,60 @@ image, without the model.
 - **The grammar that `mistral_common` adds to each chat request** costs nothing measurable either: 12.1 ms per step with
   and without it.
 
+## Prompts on the Radeon VII (2026-12-20)
+
+Of a prompt chunk of 8192 tokens, each block uses ~460 of the 512 experts, ~370 of them not in the RTX 3090's VRAM. The
+CPU computed ~190, and ~180 were copied to the RTX 3090, also those that the Radeon VII has. Now it computes them: a batched
+kernel of its own ([`rvii_experts/`](rvii_experts/README.md#prompt-chunks-2026-12-20)), ~1.1 µs per (token, expert) pair
+with the copies of the inputs and outputs, against ~4 µs of the kernel for decode steps.
+
+Before and after with the standard benchmark (`--tests chat depth edit --long-requests 2`, the embedding pair idle, one server
+start each, the same code otherwise):
+
+| Prompt tokens | Without | With the Radeon VII | |
+|---|---|---|---|
+| 2032 | 1098 t/s | 1273 t/s | +16 % |
+| 2202 (the edit test) | 1252 t/s | 1643 t/s | +31 % |
+| 6432 | 2662 t/s | 3298 t/s | +24 % |
+| 32031 | 3839 t/s | 4575 t/s | +19 % |
+| 100032 | 3947 t/s | 4489 t/s | +14 % |
+
+Chat (137.2 and 139.4 t/s) and edits (234 and 232 t/s) as before. The numbers without it are higher than the earlier ones
+of this README, as the CPU's share of the experts had been changed on the RTX A4000s meanwhile
+([`agx_share.py`](../agx_ai/vllm/nemochonk/agx_share.py), +21-25 % at 32k-100k here).
+
+Prompts of the same texts in turn on one server, the medians per block (the 8192-token chunks of 32k prompts):
+
+| Tokens of the chunk | Experts copied | Time per block | Prompts next to the working embedding pair |
+|---|---|---|---|
+| ~500 | 78 -> 44 | 18.3 -> 11.9 ms | |
+| ~1500 | 120 -> 70 | 25.0 -> 16.8 ms | 949 -> 1190 t/s |
+| ~4000 | 166 -> 92 | 42.9 -> 33.5 ms | 2002 -> 2486 t/s |
+| 8192 | 175 -> 96 | 57.4 -> 46.9 ms | 3607 -> 3928 t/s (32k tokens) |
+
+- **The split** follows the measured times of all three ([`agx_share.py`](../agx_ai/vllm/nemochonk/agx_share.py)): the Radeon
+  VII gets all its experts of the chunk as long as it is ready before the RTX 3090 (27 of 35 ms with 8192 tokens), else the
+  least used of them. Next to the working embedding pair it is ~2.5 times as slow and gets 100 instead of 125 experts per
+  block. The CPU's time is measured now too, instead of only whether it was late. Margins of 0.85, 0.95 and 1.0 were
+  equally fast.
+- **The pair** is slowed down meanwhile: in 66 s of prompts without a pause, 5 and 8 rounds of embeddings and reranking
+  instead of 7 and 10 (too few to be exact). A prompt of 1M tokens takes 7.5 minutes.
+- **Exactness:** the Radeon VII's sums of 2631 blocks against the same experts computed by the RTX 3090, with experts being
+  replaced between the prompts and the worker killed during three of them: 0.3 % apart, at most 0.5 %, which is the
+  rounding of the RTX 3090's BF16 outputs.
+- **Answers:** retrieval 88/88 at 9151 and 33144 tokens; `parallel_check` 63 answers with the embedding pair idle and 50 with
+  it working, all right; three facts in 1025849 tokens of whole files right, the first token after 450 s. A prompt of 1.05M
+  tokens cut off at an arbitrary place was continued instead of answered, also without the Radeon VII (as
+  [above](#context-the-kv-in-ram-2026-12-18)).
+- **VRAM** of the Radeon VII: 103 MB more, at most 15774 of 16368 MiB with the pair working.
+- **If the worker fails** during a chunk, the RTX 3090 computes its experts after all; a worker of an older version serves
+  only the decode steps. `NEMOCHONK_RVII_PREFILL=0` (vLLM) turns it off.
+- **Found on the way:** after a restart of the worker, the CPU server went on with the old table of its experts, also in
+  decode steps, so the answers could be wrong until vLLM was restarted too. It told a new worker by its PID, which is always 1
+  in a container. Now each start has a number of its own. The fix is in the worker's image.
+- **What is left:** copying more experts to the Radeon VII over its own PCIe link while it has time. Without 40 of the copied
+  experts at all, blocks of 8192 tokens took only 1 % less time, ~1500-4000 tokens 11-15 %, so it would gain less than that.
+
 ## Images (2026-12-18)
 
 The model takes text and images (no video or audio): a Pixtral tower of 30 layers (3.3 GB in BF16), up to 1540 x 1540
@@ -677,7 +733,8 @@ nothing, so `high`, otherwise. The model card recommends `temperature=1.0`,
 
 Environment of the vLLM container: `NEMOCHONK_HOT` (experts per block on the RTX 3090), `NEMOCHONK_CPUS` (the CPU
 threads), `NEMOCHONK_STATS=n` (the CPU server's times every n requests), `NEMOCHONK_USAGE=file` (expert counts),
-`NEMOCHONK_EMBED_RAM=0` (the embedding on the GPU), `NEMOCHONK_KV_RAM` (the K/V in RAM, 1 in the compose file), `NEMOCHONK_CPU_PREFILL=0` (prompts stream all cold experts),
+`NEMOCHONK_EMBED_RAM=0` (the embedding on the GPU), `NEMOCHONK_KV_RAM` (the K/V in RAM, 1 in the compose file), `NEMOCHONK_CPU_PREFILL=0` (prompts stream all cold experts), `NEMOCHONK_RVII_PREFILL=0` (the
+Radeon VII computes nothing of prompts),
 `NEMOCHONK_REFERENCE=1` (the PyTorch reference), `NEMOCHONK_INT8=0` (the dense layers in BF16),
 `NEMOCHONK_DRAFT_VOCAB=file:n` (empty: the whole vocabulary for drafts), `NEMOCHONK_GDP=0` (FLA's recurrence in decode
 steps), `NEMOCHONK_THP=1` (huge pages for the host buffers), `NEMOCHONK_SPLIT=fixed` (the split between the CPU and the
