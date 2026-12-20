@@ -870,6 +870,11 @@ What has given the largest gains, roughly in order:
 - **Larger prompt chunks with experts streamed over PCIe** (Mistral 5 Nano, TP 2 on two RTX A4000, 2026-12-19): a chunk uses
   nearly all experts whatever its size, so their copies are shared by more tokens: 2899 / 3082 / 3149 t/s at 100k tokens
   with chunks of 4096 / 6144 / 8192 tokens.
+- **Give the CPU only the tokens that it needs in prompt chunks** (the same model and machine, 2026-12-20): the CPU computed the least
+  used experts of a chunk, but each thread cleared and summed an output for all 8192 tokens (25 MB), so the GPUs waited ~18 ms per
+  block, 20 % of the prompt, whatever the CPU's share. With the ~1400 tokens that occur, and a split by measured costs
+  of both sides (including the GPU's work per token): 3012-3030 -> 3476-3493 t/s at 32k. Look for gaps without any GPU activity in a trace
+  (Nsight Systems, `--cuda-graph-trace=node`) before tuning a split, and test small chunks too.
 - **Cast integer arguments of Triton kernels to int64 before address arithmetic** (2026-12-19): Triton passes a Python integer
   that fits as an int32, so `ptr + offset * 16` overflowed with an offset below 2^31, and whether it did depended on the
   addresses of the buffers: an illegal memory access on one machine, none on another. `offset.to(tl.int64) * 16`.

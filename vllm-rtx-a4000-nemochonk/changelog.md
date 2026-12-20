@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-20: prompts without the wait for the CPU
+
+Prompts of 32k tokens at 3476-3493 t/s (3012-3030 before, alternating), 100k at 3521 t/s (3114-3179); short prompts and generation
+unchanged. README.md, "Prompts without the wait for the CPU".
+
+- The CPU gets only the tokens of a prompt chunk that its experts need, and its share of the experts follows measured costs of
+  the CPU and the GPU (`agx_share.py`).
+- Not adopted: cold experts on the GPUs in heavy blocks, both hardware threads per core, the experts' projections in int8.
+
 ## 2026-12-19: drafts by acceptance, larger prompt chunks
 
 With the VL servers idle: edits 190-195 t/s (182 before, on the same day), 1M tokens in 8.6 min (11), prompts of 100k tokens at

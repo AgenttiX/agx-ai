@@ -50,6 +50,7 @@ from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: i
     stream,
 )
 from vllm.models.mistral.mistral_large5.nvidia.agx_places import runs  # pyrefly: ignore[missing-import]
+from vllm.models.mistral.mistral_large5.nvidia.agx_share import CpuShare  # pyrefly: ignore[missing-import]
 
 logger: logging.Logger = logging.getLogger("vllm.nemochonk")
 
@@ -108,8 +109,8 @@ class Chunk(NamedTuple):
     #: The experts of the chunk in the VRAM, and those streamed from the RAM in groups
     hot: np.ndarray
     groups: list[np.ndarray]
-    #: The sum of the CPU's experts, once it has finished
-    pending: torch.Tensor | None
+    #: The tokens of the CPU's experts, and the sums of these experts, once it has finished
+    pending: tuple[torch.Tensor, torch.Tensor] | None
 
 
 def cpu_list(spec: str) -> list[int]:
@@ -290,7 +291,8 @@ class Offload:
         self.ranks: int = get_tensor_model_parallel_world_size()
         # The experts of this GPU: every ranks-th of each ranking, so that the GPUs get equally used ones
         rankings = {b: ranking[self.rank::self.ranks] for b, ranking in rankings.items()}
-        self.cpu_share: bool = os.environ.get("NEMOCHONK_CPU_PREFILL", "1") == "1"
+        self.share: CpuShare | None = CpuShare() if os.environ.get("NEMOCHONK_CPU_PREFILL", "1") == "1" else None
+        self.cpu_start: float = 0.0  # of the CPU's part of a prompt chunk's block
         self.table: torch.Tensor
         self.scale_table: torch.Tensor
         self.table, self.scale_table = layout_tables()
@@ -555,7 +557,7 @@ class Offload:
         used = np.nonzero(counts)[0]
         cold = used[self.host_slots[block, used] == CPU]
         cold = cold[np.argsort(counts[cold])]  # the least used first: the CPU's share
-        share = self._cpu_share(counts[cold]) if self.cpu_share else 0
+        share = self.share.choose(x.shape[0], counts[cold]) if self.share else 0
         streamed = cold[share:]
         groups = [streamed[at:at + GROUP] for at in range(0, len(streamed), GROUP)]
         for pool, group in enumerate(groups[:POOLS]):
@@ -587,8 +589,17 @@ class Offload:
             self._run(self.staging[pool].first, self.staging[pool].second, 0, group, np.arange(len(group)), chunk, out)
             self.used[pool].record(main)
         if chunk.pending is not None:
+            # The GPU has nothing else to do until the CPU's part is there, so waiting for both here costs nothing.
+            main.synchronize()
+            ready = time.perf_counter()
             self.lib.nemo_server_wait(self.server)
-            out += chunk.pending.to(out.device, non_blocking=True)
+            end = time.perf_counter()
+            if self.share:
+                # Less than 0.1 ms is the polling of the wait
+                late = end - ready
+                self.share.update((ready - self.cpu_start) * 1e3, late * 1e3 if late > 1e-4 else 0.0)
+            rows, result = chunk.pending
+            out.index_add_(0, rows, result.to(out.device, non_blocking=True))
         return out
 
     def _run(self, first: Weights, second: Weights, offset: int, experts: np.ndarray, slots: np.ndarray, chunk: Chunk,
@@ -630,31 +641,28 @@ class Offload:
                 self.converted[raw].record(self.convert_stream)
         self.ready[pool].record(self.convert_stream)
 
-    @staticmethod
-    def _cpu_share(counts: np.ndarray) -> int:
-        """How many of the cold experts (the least used first) the CPU computes while the GPU streams the others."""
-        stream_ms = 0.15  # per expert
-        cpu_ms = 0.04 + 0.022 * counts  # per expert and token
-        total = np.cumsum(cpu_ms)
-        remaining = stream_ms * (len(counts) - 1 - np.arange(len(counts)))
-        return int(np.searchsorted(total > remaining, True))
-
     def _start_cpu(self, block: int, experts: np.ndarray, x: torch.Tensor, order: torch.Tensor, weights: torch.Tensor,
-                   offsets: np.ndarray) -> torch.Tensor:
+                   offsets: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
+        """Let the CPU compute some experts of a prompt chunk. Returns the tokens that they have, and their sums."""
         pairs = order.cpu().numpy()
         host_weights = weights.cpu().numpy()
         index = np.concatenate([pairs[offsets[e]:offsets[e + 1]] for e in experts])
+        # Only the tokens that these experts have: each CPU thread clears and adds up an output for all tokens that it
+        # gets, and the least used experts have few of the chunk's.
+        used, places = np.unique(index // TOP_K, return_inverse=True)
+        rows = torch.from_numpy(used).to(x.device)
         self._host = (  # kept until the CPU has finished
             self.address[block, experts].copy(),
             np.concatenate(([0], np.cumsum(offsets[experts + 1] - offsets[experts]))).astype(np.int32),
-            (index // TOP_K).astype(np.int32),
+            places.astype(np.int32),
             host_weights[index].astype(np.float32),
-            x.float().cpu().numpy(),
+            x[rows].float().cpu().numpy(),
         )
-        result = torch.empty((x.shape[0], LATENT), dtype=torch.float32, pin_memory=True)
+        result = torch.empty((len(used), LATENT), dtype=torch.float32, pin_memory=True)
+        self.cpu_start = time.perf_counter()
         self.lib.nemo_server_run(self.server, *(a.ctypes.data_as(ctypes.c_void_p) for a in self._host), pointer(result),
-                                 len(experts), x.shape[0])
-        return result
+                                 len(experts), len(used))
+        return rows, result
 
     def _count(self, block: int, counts: np.ndarray) -> None:
         """Count the experts of a prompt chunk, and write them and those of the decode steps (NEMOCHONK_USAGE)."""

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-20
+
+Not run on this machine yet.
+
+- Prompts: the CPU gets only the tokens of a chunk that its experts need, and its share follows measured costs (`agx_share.py`,
+  corrected by the measured times on each machine). +12-15 % at 32k-100k tokens on the RTX A4000s
+  (`../vllm-rtx-a4000-nemochonk/README.md`).
+
 ## 2026-12-19 (3)
 
 None of this has been run on this machine yet.
