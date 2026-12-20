@@ -230,19 +230,46 @@ int main(int argc, char** argv) {
     for (int g = 1; g < servers; ++g) experts[g] = experts[0];
     for (int g = 0; g < servers; ++g) nemo_server_share(handles[g], boards.data(), servers, g);
   }
+  // NEMOCHONK_PREDICT=1 (with STEAL=1): the requests come with a prediction of the next one's experts. RECALL of them are
+  // in it, and wrong ones so that PRECISION of it are right (by default as in the model's answers).
+  const auto option = [](const char* name, double value) {
+    return std::getenv(name) ? std::atof(std::getenv(name)) : value;
+  };
+  const bool predict = option("NEMOCHONK_PREDICT", 0) > 0;
+  const double recall = option("RECALL", 0.56), precision = option("PRECISION", 0.47);
+  std::mt19937 guess(2);
+  std::uniform_real_distribution<double> uniform;
   std::mt19937 split(1);
-  std::vector<double> times;
-  std::vector<std::vector<double>> each(servers);
-  std::vector<double> took(servers);
-  for (int it = 1; it <= requests + warmup; ++it) {
-    const int block = it % BLOCKS;
+  const auto draw = [&] {
     std::vector<int> share(servers, n_experts);
     if (uneven) {
       std::fill(share.begin(), share.end(), 0);
       for (int k = 0; k < servers * n_experts; ++k) ++share[split() % servers];
       for (int& n : share) n = std::min(n, tokens * TOP_K / shared_by);
     }
+    return share;
+  };
+  const auto expert_of = [&](int it, int k, int g) {
+    return ((it * 13 + k * 37) * servers + g) % (EXPERTS / servers * servers);
+  };
+  std::vector<int> next_share = draw();
+  std::vector<double> times;
+  std::vector<std::vector<double>> each(servers);
+  std::vector<double> took(servers);
+  for (int it = 1; it <= requests + warmup; ++it) {
+    const int block = it % BLOCKS;
+    const std::vector<int> share = next_share;
+    next_share = draw();
     for (int g = 0; g < servers; ++g) {
+      Prediction& p = shared[g]->predictions[block];
+      p.block = (it + 1) % BLOCKS;
+      p.n = 0;
+      for (int k = 0; predict && k < next_share[g]; ++k) {
+        if (uniform(guess) < recall && p.n < PREDICTED) p.ids[p.n++] = expert_of(it + 1, k, g);
+        if (uniform(guess) < recall * (1 / precision - 1) && p.n < PREDICTED)
+          p.ids[p.n++] = expert_of(it + 1, k + 100, g);
+      }
+      if (predict) __atomic_store_n(&p.bell, static_cast<uint64_t>(it) * 64 + block, __ATOMIC_RELEASE);
       Request& r = shared[g]->requests[block];
       r.tokens = tokens;
       r.block = block;
@@ -253,7 +280,7 @@ int main(int argc, char** argv) {
           int t = (k + j) % tokens;
           while (used[t] == TOP_K) t = (t + 1) % tokens;
           const int slot = t * TOP_K + used[t]++;
-          r.ids[slot] = ((it * 13 + k * 37) * servers + g) % (EXPERTS / servers * servers);
+          r.ids[slot] = expert_of(it, k, g);
           r.weights[slot] = 0.1f;
         }
       for (int i = 0; i < tokens * LATENT; ++i) {

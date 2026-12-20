@@ -27,8 +27,8 @@ Only the Radeon VII's worker (`rvii_experts/`); the same protocol, so the vLLM i
 
 ## 2026-12-20
 
-Measured here; the image is shared with `../vllm-rtx-a4000-nemochonk`, where none of it has been run yet. Details in
-README.md.
+Measured here; the image is shared with `../vllm-rtx-a4000-nemochonk`, where it was tested the same day, with
+`max-num-seqs: 4`. Details in README.md.
 
 - Up to 4 requests at once (`max-num-seqs: 4`): four agents 182-186 instead of 102 t/s in total, one request as fast as
   before. A prompt next to answers gets a chunk every 32nd step (`prefill-schedule-interval`).
@@ -45,6 +45,8 @@ README.md.
 - Not run on this machine yet, and not in the numbers above: in prompts, the CPU gets only the tokens of a chunk that its
   experts need, and its share follows measured costs (`agx_share.py`, corrected by the measured times on each machine).
   +12-15 % at 32k-100k tokens on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/README.md`).
+- Not run on this machine yet: the jobs of the CPU server are in lists per L3 cache (`BoardList`). Only with tensor parallelism
+  (`NEMOCHONK_PREDICT`, off by default); with one GPU, the server's path has not changed.
 
 ## 2026-12-19 (3)
 

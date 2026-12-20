@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-20: the next block's experts in the L3 caches, several requests
+
+Decode steps 3-8 % shorter (chat 16.1 instead of 17.0 ms, edits 17.6 instead of 18.3, 32k of context 17.0 instead of 18.5; 6 and 5
+starts). README.md, "The next block's experts in the L3 caches, and several requests".
+
+- `NEMOCHONK_PREDICT=1`: while they wait, the CPU threads read the cold experts that the next block probably needs, predicted by its
+  router from this block's input.
+- Up to 4 requests at once (`max-num-seqs: 4`, `prefill-schedule-interval: 32`): four agents 157-165 t/s in total; one after another, they got what a single one gets (92-108).
+- The shared code's changes of the day (`../vllm-rtx3090-nemochonk/changelog.md`) tested here: the fixed copy of the K/V costs nothing.
+
 ## 2026-12-20: prompts without the wait for the CPU
 
 Prompts of 32k tokens at 3476-3493 t/s (3012-3030 before, alternating), 100k at 3521 t/s (3114-3179); short prompts and generation

@@ -2,6 +2,7 @@
 #include <pthread.h>
 #include <sched.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -278,7 +279,7 @@ class Rvii {
 class Server {
  public:
   Server(Shared* shared, const uint8_t* const* experts, const int* cpus, int n_cpus)
-      : shared_(shared), experts_(experts), n_(n_cpus) {
+      : shared_(shared), experts_(experts), n_(n_cpus), cpus_(cpus, cpus + n_cpus) {
     outputs_.resize(n_);
     for (int i = 0; i < n_; ++i) {
       scratch_.push_back(new (std::align_val_t(64)) Scratch);
@@ -339,6 +340,7 @@ class Server {
     for (int i = 0; i < n; ++i)
       if (i != own) others_.push_back(boards[i]);
     board_ = boards[own];
+    if (env_double("NEMOCHONK_PREDICT", 0) > 0) group_by_cache();
   }
 
   // Start work of the host (one at a time, and only while the GPU sends no requests), and wait for its end.
@@ -366,8 +368,69 @@ class Server {
   }
 
  private:
+  // The threads that share an L3 cache: the jobs of a part of each expert's neurons go to the same ones every time,
+  // which read their weights in advance (prefetch).
+  void group_by_cache() {
+    std::vector<std::string> caches;
+    std::vector<int> group(n_);
+    for (int i = 0; i < n_; ++i) {
+      char path[96], line[256] = {};
+      std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cache/index3/shared_cpu_list", cpus_[i]);
+      if (FILE* f = std::fopen(path, "r")) {
+        if (!std::fgets(line, sizeof(line), f)) line[0] = 0;
+        std::fclose(f);
+      }
+      const auto at = std::find(caches.begin(), caches.end(), line);
+      group[i] = static_cast<int>(at - caches.begin());
+      if (at == caches.end()) caches.push_back(line);
+    }
+    const int n = static_cast<int>(caches.size());
+    if (n != 1 && n != 2 && n != BOARD_LISTS) {
+      std::fprintf(stderr, "nemo: NEMOCHONK_PREDICT is off: the CPUs have %d L3 caches instead of 1, 2 or 4\n", n);
+      return;
+    }
+    for (int i = 0; i < n_; ++i) {
+      place_in_group_[i] = static_cast<int>(std::count(group.begin(), group.begin() + i, group[i]));
+      group_size_[i] = static_cast<int>(std::count(group.begin(), group.end(), group[i]));
+    }
+    std::copy(group.begin(), group.end(), group_);
+    groups_ = n;
+    predict_ = true;
+  }
+
+  // Read the experts that the next block probably needs, until its request comes. Each group of threads reads the neurons
+  // whose jobs it gets in publish().
+  void prefetch(uint64_t bell) {
+    const Prediction& p = shared_->predictions[bell % 64];
+    const int n = std::min(std::max(p.n, 0), PREDICTED), block = p.block;
+    if (block < 0 || block >= BLOCKS) return;
+    run([this, &p, n, block, bell](int id) {
+      const int parts = groups_ * group_size_[id], part = group_[id] * group_size_[id] + place_in_group_[id];
+      const size_t from = static_cast<size_t>(I) * part / parts, to = static_cast<size_t>(I) * (part + 1) / parts;
+      __m256i sum = _mm256_setzero_si256();
+      const auto read = [&sum](const uint8_t* at, size_t bytes) {
+        for (size_t k = 0; k < bytes; k += 64)
+          sum = _mm256_xor_si256(sum, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(at + k)));
+      };
+      for (int i = 0; i < n; ++i) {
+        const int expert = p.ids[i];
+        if (expert < 0 || expert >= EXPERTS) continue;
+        const Expert e{experts_[block * EXPERTS + expert]};
+        read(e.s1() + from * (LATENT / 32), (to - from) * (LATENT / 32));
+        for (const uint8_t* w : {e.w1(), e.w2()})
+          for (size_t row = from; row < to; row += 8) {  // 3 KiB
+            if (__atomic_load_n(&shared_->doorbell, __ATOMIC_RELAXED) != bell) return;
+            read(w + row * (LATENT / 2), 8 * LATENT / 2);
+          }
+      }
+      asm volatile("" : : "x"(sum));  // the reads are not optimized away
+    });
+    ++prefetches_;
+    prefetched_whole_ += __atomic_load_n(&shared_->doorbell, __ATOMIC_RELAXED) == bell;
+  }
+
   void poll() {
-    uint64_t seen = 0;
+    uint64_t seen = 0, prefetched = 0;
     bool idle = false;
     auto last = std::chrono::steady_clock::now();
     for (uint64_t spins = 0; !stop_.load(std::memory_order_relaxed);) {
@@ -379,6 +442,12 @@ class Server {
         idle = false;
       }
       if (bell == seen) {
+        if (predict_ && bell != prefetched && bell &&
+            __atomic_load_n(&shared_->predictions[bell % 64].bell, __ATOMIC_ACQUIRE) == bell) {
+          prefetched = bell;
+          prefetch(bell);
+          continue;
+        }
         if (idle || spins % 64 == 0) {
           rvii_.finish_swaps();
           if (swaps_ready_.load(std::memory_order_acquire)) {
@@ -451,6 +520,15 @@ class Server {
         }
         rvii_jobs_.push_back(job);
       }
+    if (predict_ && number > 1) {  // how good the prediction was, for NEMOCHONK_STATS
+      const Prediction& p = shared_->predictions[(block + BLOCKS - 1) % BLOCKS];
+      if (p.block == block && p.bell / 64 == number - 1) {
+        for (int i = 0; i < std::min(p.n, PREDICTED); ++i)
+          predicted_right_ += p.ids[i] >= 0 && count[p.ids[i] % EXPERTS] > 0;
+        predicted_ += p.n;
+        predictable_ += mine.size();
+      }
+    }
     jobs_.clear();
     const int split = parts(mine.size());
     for (int e : mine)
@@ -502,6 +580,12 @@ class Server {
       if (board_)
         std::fprintf(stderr, "nemo cpu: %.1f jobs per request taken from the other GPUs' servers, %.3f waits timed out\n",
                      stolen_.exchange(0) / n, timeouts_.exchange(0) / n);
+      if (predict_)
+        std::fprintf(stderr, "nemo cpu: predicted %.2f of the cold experts, %.2f of the predicted ones right, %.2f prefetches "
+                     "per request, %.2f of them complete\n", predicted_right_ / std::max(1.0, 1.0 * predictable_),
+                     predicted_right_ / std::max(1.0, 1.0 * predicted_), prefetches_ / n,
+                     prefetched_whole_ / std::max(1.0, 1.0 * prefetches_));
+      prefetches_ = prefetched_whole_ = predicted_ = predicted_right_ = predictable_ = 0;
       rvii_experts_ = 0;
       std::fill(fit_sum_, fit_sum_ + 4, 0.0);
       std::copy(stats, stats + 4, last_);
@@ -517,6 +601,7 @@ class Server {
     const double jobs = jobs_per_thread_ > 0 ? jobs_per_thread_ : board_ ? 8 : 2;
     while (p < 16 && experts * p < static_cast<size_t>(jobs * n_)) p *= 2;
     while (board_ && experts * p > BOARD_JOBS) p /= 2;
+    p = std::max(p, groups_);
     return p;
   }
 
@@ -526,26 +611,33 @@ class Server {
     int n = 0;
     order_ = mine;
     std::stable_sort(order_.begin(), order_.end(), [&](int a, int b) { return count[a] > count[b]; });
-    for (int e : order_)
-      for (int i = 0; i < split; ++i)
-        board_->jobs[n++] = BoardJob{e, static_cast<int16_t>(first[e]), static_cast<int16_t>(count[e]),
-                                     static_cast<int16_t>(I * i / split), static_cast<int16_t>(I * (i + 1) / split)};
+    int first_job[BOARD_LISTS + 1] = {};
+    for (int g = 0; g < BOARD_LISTS; first_job[++g] = n)  // the lists after the first groups_ stay empty
+      for (int e : order_)
+        for (int i = std::min(split, split * g / groups_); i < std::min(split, split * (g + 1) / groups_); ++i)
+          board_->jobs[n++] = BoardJob{e, static_cast<int16_t>(first[e]), static_cast<int16_t>(count[e]),
+                                       static_cast<int16_t>(I * i / split), static_cast<int16_t>(I * (i + 1) / split)};
     std::memcpy(board_->pair_tokens, pair_tokens_, sizeof(int) * pairs);
     std::memcpy(board_->pair_weights, pair_weights_, sizeof(float) * pairs);
     block_ = block;
     bell_ = number * 64 + block;
-    __atomic_store_n(&board_->state, bell_ << 20 | static_cast<uint64_t>(n) << 10, __ATOMIC_RELEASE);
+    for (int g = 0; g < BOARD_LISTS; ++g) {
+      board_->lists[g].first = first_job[g];
+      const uint64_t jobs = first_job[g + 1] - first_job[g];
+      __atomic_store_n(&board_->lists[g].state, bell_ << 20 | jobs << 10, __ATOMIC_RELEASE);
+    }
   }
 
-  // The next job of a board for the current request, or -1 if none is left. late: the board has an older request.
-  int claim(Board* board, bool* late = nullptr) {
-    uint64_t s = __atomic_load_n(&board->state, __ATOMIC_ACQUIRE);
+  // The next job of a board's list for the current request, or -1 if none is left. late: the list has an older request.
+  int claim(Board* board, int list, bool* late = nullptr) {
+    BoardList& l = board->lists[list];
+    uint64_t s = __atomic_load_n(&l.state, __ATOMIC_ACQUIRE);
     for (;;) {
       if (late) *late = s >> 20 < bell_;
       const uint64_t next = s & 1023;
       if (s >> 20 != bell_ || next >= (s >> 10 & 1023)) return -1;
-      if (__atomic_compare_exchange_n(&board->state, &s, s + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-        return static_cast<int>(next);
+      if (__atomic_compare_exchange_n(&l.state, &s, s + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return l.first + static_cast<int>(next);
     }
   }
 
@@ -561,24 +653,30 @@ class Server {
   }
 
   void work_boards(int id) {
-    for (int i; (i = claim(board_)) >= 0;) run_board_job(id, board_, i);
-    for (Board* other : others_) {
-      // The other GPU's request may arrive a little later. Its all-reduce waits for it anyway, so waiting costs nothing;
-      // the limit is for a server that gets no such request at all.
-      const auto start = std::chrono::steady_clock::now();
-      for (bool late = true; late;) {
-        const int i = claim(other, &late);
-        if (i >= 0) {
-          run_board_job(id, other, i);
-          stolen_.fetch_add(1, std::memory_order_relaxed);
-          late = true;
-        } else if (late) {
-          if (std::chrono::steady_clock::now() - start > std::chrono::microseconds(200)) {
-            timeouts_.fetch_add(1, std::memory_order_relaxed);
-            break;
-          }
-          _mm_pause();
+    // The list of this thread's L3 cache first
+    for (int k = 0; k < groups_; ++k)
+      for (int i; (i = claim(board_, (group_[id] + k) % groups_)) >= 0;) run_board_job(id, board_, i);
+    for (Board* other : others_)
+      for (int k = 0; k < groups_; ++k) help(id, other, (group_[id] + k) % groups_);
+  }
+
+  // Jobs of another GPU's list
+  void help(int id, Board* other, int list) {
+    // The other GPU's request may arrive a little later. Its all-reduce waits for it anyway, so waiting costs nothing;
+    // the limit is for a server that gets no such request at all.
+    const auto start = std::chrono::steady_clock::now();
+    for (bool late = true; late;) {
+      const int i = claim(other, list, &late);
+      if (i >= 0) {
+        run_board_job(id, other, i);
+        stolen_.fetch_add(1, std::memory_order_relaxed);
+        late = true;
+      } else if (late) {
+        if (std::chrono::steady_clock::now() - start > std::chrono::microseconds(200)) {
+          timeouts_.fetch_add(1, std::memory_order_relaxed);
+          break;
         }
+        _mm_pause();
       }
     }
   }
@@ -678,6 +776,11 @@ class Server {
   uint64_t* busy_ = nullptr;
   const uint8_t* const* experts_;  // [BLOCKS * EXPERTS]
   int n_;
+  std::vector<int> cpus_;
+  // NEMOCHONK_PREDICT: the groups of threads that share an L3 cache, each thread's group, its place in it and its size
+  bool predict_ = false;
+  int groups_ = 1, group_[256] = {}, place_in_group_[256] = {}, group_size_[256] = {};
+  uint64_t prefetches_ = 0, prefetched_whole_ = 0, predicted_ = 0, predicted_right_ = 0, predictable_ = 0;
   std::vector<std::thread> threads_;
   std::vector<std::vector<float>> outputs_;
   std::vector<Scratch*> scratch_;

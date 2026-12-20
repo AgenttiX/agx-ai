@@ -27,11 +27,22 @@ struct alignas(64) Response {
   float y[STEP_TOKENS * LATENT];
 };
 
+// The cold experts that the next block probably needs (NEMOCHONK_PREDICT, predict.cu), the most probable first. The CPU
+// reads them into its L3 caches until the next request comes.
+constexpr int PREDICTED = 60;
+
+struct alignas(64) Prediction {
+  uint64_t bell;  // of the request that it belongs to
+  int32_t block, n;
+  int32_t ids[PREDICTED];
+};
+
 struct alignas(64) Shared {
   uint64_t doorbell;  // number * 64 + block
   uint64_t pad[7];
   Request requests[BLOCKS];
   Response responses[BLOCKS];
+  Prediction predictions[BLOCKS];  // by the block of the request
 };
 
 // The cold experts that the GPU computes itself in a decode step, in VRAM (bridge.cu: submit_kernel, direct_kernel)
@@ -48,6 +59,7 @@ struct Direct {
 // Tensor parallelism: the jobs of one GPU's CPU server, in memory that the servers of the other GPUs can read and claim
 // from (server.cpp, "Board"). A job is a range of neurons of one expert.
 constexpr int BOARD_JOBS = 1000;
+constexpr int BOARD_LISTS = 4;
 
 struct BoardJob {
   int32_t expert;         // of the request's block
@@ -55,10 +67,15 @@ struct BoardJob {
   int16_t r0, r1;         // its neurons
 };
 
-struct alignas(64) Board {
+// The jobs of a board for the cores of one L3 cache (all jobs are in the first list without NEMOCHONK_PREDICT)
+struct alignas(64) BoardList {
   // The request (its doorbell) * 2^20 + the number of jobs * 2^10 + the next job that nobody has claimed
   uint64_t state;
-  uint64_t pad[7];
+  int32_t first;  // its first job
+};
+
+struct alignas(64) Board {
+  BoardList lists[BOARD_LISTS];
   BoardJob jobs[BOARD_JOBS];
   int32_t pair_tokens[STEP_TOKENS * TOP_K];
   float pair_weights[STEP_TOKENS * TOP_K];

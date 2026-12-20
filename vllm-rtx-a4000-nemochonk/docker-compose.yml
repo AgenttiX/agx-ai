@@ -57,6 +57,9 @@ services:
       # since the CPU's experts start before the block's mixer, 3 were slower (README.md): the kernels and the RAM's
       # bandwidth are shared with the rest.
       NEMOCHONK_DIRECT: ${NEMOCHONK_DIRECT:-0}
+      # While they wait, the CPU threads read the next block's cold experts, predicted by its router from this block's input,
+      # into their L3 caches: 3-8 % shorter decode steps (README.md)
+      NEMOCHONK_PREDICT: ${NEMOCHONK_PREDICT:-1}
       # No PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: vLLM's custom all-reduce cannot share such buffers ('invalid
       # argument' at the capture of the CUDA graphs).
     ipc: host

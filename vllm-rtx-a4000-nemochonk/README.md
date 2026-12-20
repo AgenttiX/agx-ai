@@ -10,13 +10,15 @@ The same ports and API key as `../vllm-rtx-a4000-qwen4` (the LLM on 9931, the em
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, 48 in its VRAM, which follow the conversation, and all of them in its pinned RAM (the cold ones computed in decode by the CPU, 8 threads per GPU on one CCX of two CCDs each, during the block's mixer; streamed to the GPU in prompts), the most used ones in the fastest places of the RAM; the dense layers in int8 (split between the GPUs), the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM, those of the latest 64k tokens in VRAM too; the indexer's scores on the tensor cores; MTP with 2 drafted tokens, or 3 while nearly all are accepted, from the 32768 most frequent tokens (their int8 rows split evenly between the GPUs); text and images, the vision tower streamed from RAM; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1084164 tokens); the VL models 4096 | 12727 / 12664 MiB idle with the VL servers; 15151 / 14874 MiB with text (prompts up to 1M tokens); 15155 / 14880 MiB with images on all three servers (up to 15307 / 15550 MiB in an earlier start) | Mistral 70-75 GiB (2 x 23.1 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower; up to 85 GiB at the start) + 8-11 GiB for each VL server: ~90 GiB in all | chat 117-120 t/s, long answers 124-126 t/s; 126-130 / 115-119 / 128-134 t/s at 6.4k / 32k / 100k; edits 190-195 t/s; 82 t/s at 1M | 2458 / 3476-3502 / 3521-3534 t/s at 6.4k / 32k / 100k; 1M tokens in 8.5 min (2032 t/s on average) | one request at a time; retrieval 88/88 at 10k and 34k tokens, 42/44 at 100k, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)), in the newer 44-question test at 300k 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, 48 in its VRAM, which follow the conversation, and all of them in its pinned RAM (the cold ones computed in decode by the CPU, 8 threads per GPU on one CCX of two CCDs each, during the block's mixer, with the next block's read into the L3 caches in advance; streamed to the GPU in prompts), the most used ones in the fastest places of the RAM; the dense layers in int8 (split between the GPUs), the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM, those of the latest 64k tokens in VRAM too; the indexer's scores on the tensor cores; MTP with 2 drafted tokens, or 3 while nearly all are accepted, from the 32768 most frequent tokens (their int8 rows split evenly between the GPUs); text and images, the vision tower streamed from RAM; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1084164 tokens); the VL models 4096 | 12727 / 12664 MiB idle with the VL servers; 15235 / 14992 MiB with text (prompts up to 1M tokens); 14953 / 15166 MiB with four requests and images on all three servers (up to 15307 / 15550 MiB in an earlier start with one request) | Mistral 70-75 GiB (2 x 23.1 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower; up to 85 GiB at the start) + 8-11 GiB for each VL server: ~90 GiB in all | chat 118 t/s, long answers 125 t/s; 120 / 120 / 134 t/s at 6.4k / 32k / 100k; edits 187-195 t/s; 77 t/s at 1M; four requests at once 157-165 t/s in total | 2477 / 3549 / 3572 t/s at 6.4k / 32k / 100k; 1M tokens in 8.5 min (2033 t/s on average) | up to 4 requests at once, which share the context; retrieval 88/88 at 10k and 34k tokens, 42/44 at 100k, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)), in the newer 44-question test at 300k 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
 
-The generation and the VRAM: measured on 2026-12-19 with the image of that day's [latest changes](#drafts-by-acceptance-and-larger-prompt-chunks-2026-12-19), with
-the VL servers running and idle, two starts (the images: one). The prompts: 2026-12-20, with
-[the CPU's smaller part](#prompts-without-the-wait-for-the-cpu-2026-12-20) (6.4k and 1M tokens: one start); the generation did not change. Not measured since: 300k tokens.
+The speeds and the VRAM: 2026-12-20, with [the next block's experts in the L3 caches](#the-next-blocks-experts-in-the-l3-caches-and-several-requests-2026-12-20),
+the VL servers running and idle, one start (edits: the range of the day). The tokens per second vary with the drafts; the time per step is compared there.
+Not measured since: 300k tokens.
 
-Before the merge, on the same day, with the whole default, the VL servers running and idle, `bench_http.py --tests chat depth edit
+The numbers of the sections below are from the days in their titles.
+
+On 2026-12-19, before the merge, with the whole default, the VL servers running and idle, `bench_http.py --tests chat depth edit
 --depth 6400 32000 --repeat 2 --long-requests 1 --chat-n-predict 256`, and `--tests depth --depth 1040000 --repeat 1
 --long-requests 1 --timeout 3600` (one round; the speed depends on which part of the RAM a start gets,
 [below](#one-cpu-pool-the-fast-part-of-the-ram-and-work-during-the-wait-2026-12-19)); images: 16 of 16 numbers in 16
@@ -272,6 +274,66 @@ The direct experts filled a wait that is now mostly gone, and they take RAM band
 mixer. Quality: retrieval 88/88 with the same answers as the image before that day, mean KLD 0.0010 (3892 positions, with
 drafts) at the noise floor of 0.0010. Without drafts, which gave garbage before the merge (the recurrence in steps of one
 token), 44/44 at 9k tokens.
+
+### The next block's experts in the L3 caches, and several requests (2026-12-20)
+
+**The idea** was the first one of TODO.md: the decode steps wait for the CPU, whose speed the RAM's bandwidth limits, but the RAM is
+idle between two blocks. The residual changes slowly from block to block, so the router of block b + 1, applied to the input
+of block b, predicts which experts block b + 1 will use. With `NEMOCHONK_PREDICT=1`, a GPU kernel posts those of
+them that are cold ([`predict.cu`](../vllm-rtx3090-nemochonk/experts/predict.cu)), and the 16 expert threads read their weights into their
+L3 caches (4 x 16 MB) until the next request comes ([`server.cpp`](../vllm-rtx3090-nemochonk/experts/server.cpp), `prefetch`). This needs no VRAM
+and no copies over PCIe, and a wrong or late prediction changes nothing in the output. An L3 cache belongs to 4 cores, so each half of an
+expert's neurons now has its own list of jobs, which the cores that have read it take first.
+
+**How good is the prediction?** Offline, on the router inputs of 15000 tokens of real answers (45 topics, steps of 3 tokens, 96 hot experts):
+
+| Predictor | Cold experts found | Predicted ones that are used |
+|---|---|---|
+| the experts of the step before in the same block | 15 % | 15 % |
+| **the next block's router, its top 10** (adopted) | 63 % | 57 % |
+| the same with a correction fitted to recorded inputs (42 MB of weights) | 70 % | 69 % |
+
+In the served model: 56 % found, 47 % used. A linear map fitted to code and documentation looked as good on
+text of the same kind (62 % / 64 %), but found 42-46 % with only 16-19 % used in the served chats: test such a fit on the model's own answers.
+
+**Decode steps**, ms per step from the server's counters (the time of the decode steps / their number, so without the luck of the drafts;
+the VL servers running and idle, starts in alternating order; range and mean):
+
+| | Chat | Long answers | Edits | 32k of context |
+|---|---|---|---|---|
+| Without (5 starts) | 16.6-17.7 (17.0) | 15.9-16.8 (16.2) | 18.1-18.9 (18.3) | 18.2-19.1 (18.5) |
+| **With** (6 starts) | 15.9-16.2 (**16.1**) | 15.5-15.8 (**15.6**) | 17.4-17.8 (**17.6**) | 16.8-17.3 (**17.0**) |
+| | -5 % | -3 % | -4 % | -8 % |
+
+- The CPU answers a request in ~280 instead of ~350 µs (4.8 experts). Only a part of it shortens the step, as in most blocks the GPU has
+  other work for ~260 µs. Only 20-35 % of the preloads are complete when the next request comes.
+- With the two kernels of the prediction on the GPU's main stream, the gain was nearly lost (chat 16.7, edits 18.4 ms): they
+  now run next to the block's mixer, and nothing waits for them.
+- `bench_server.cpp` with `NEMOCHONK_PREDICT=1` shows the CPU's part without the GPUs (`RECALL`, `PRECISION`).
+
+**Up to 4 requests at once** (`max-num-seqs: 4`, from the RTX 3090's configuration, now also with tensor parallelism). Agents with 16k tokens of
+cached context each (`concurrent_agents --depth 16000 --max-tokens 400`), tokens per second in total, including the time to the first token:
+
+| Agents | Without the prediction (3 runs; 2 agents: 2) | With it (4 runs) |
+|---|---|---|
+| 1 (also the total of several with `max-num-seqs: 1`, as they take turns) | 92-100 | 95-108 |
+| 2 | 127-128 | 124-138 |
+| 4 | 151-156 | **157-165** |
+
+A single request is as fast as before (chat 16.1, edits 17.5-17.7 ms per step with both). `parallel_check` (4 clients, prompts of random lengths):
+207 answers with the prediction and 199 without it, all right. It costs 200-300 MiB of VRAM per GPU. With four requests of 60k tokens
+next to images of 1540 x 1540 to Mistral and of 1536 x 1536 to both VL servers, the peak was 14953 / 15166 MiB (~800 MiB below the
+limit), without errors. An image then took 21-35 s instead of 3.8 s alone, as the copies from the RAM share the PCIe links.
+
+**The published image against the one before** (`60354d7` with the fixed copy of the K/V in the VRAM against `0f26bf7`): edits 193-195
+against 196 t/s, chat 117-122 against 117, so the fix costs nothing measurable. Retrieval 130/132 (132 and 130 before).
+
+**The whole** (this section's default): retrieval 131/132 at 9k, 33k and 101k tokens; 1040032 tokens in 8.5 min (2033 t/s, as before),
+generation there 77 t/s, peak VRAM 15235 / 14992 MiB (after the other tests in the same start). The KLD was not measured: the
+prediction only changes which thread computes what, i.e. the order of sums.
+
+**Not worth it:** the experts' sums of prompt chunks in BF16 instead of FP32 in the all-reduce (half of the bytes): 3481-3510 against 3456-3495 t/s at
+32k, within the spread. Kept, as decode steps did so already.
 
 ### Prompts without the wait for the CPU (2026-12-20)
 

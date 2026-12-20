@@ -2,17 +2,18 @@
 
 ## Optimizations, by the expected gain
 
-A step takes ~16 ms in chat and ~18 in edits (README.md, "Prompts without the wait for the CPU"). Tested and not adopted: int4 to
-6-bit dense layers, other constants of the experts' scores, one all-reduce per MoE block, cold experts on the GPUs (always, or only in heavy
-blocks), both hardware threads of the CPU servers' cores, the experts' projections in int8. vLLM's own work leaves the GPU
-idle for only 0.1 ms per step. No known change of the settings makes the steps shorter by more than 1-2 %.
+A step takes ~16 ms in chat and ~17.6 in edits (README.md, "The next block's experts in the L3 caches, and several requests"). Tested
+and not adopted: int4 to 6-bit dense layers, other constants of the experts' scores, one all-reduce per MoE block, cold experts on the
+GPUs (always, or only in heavy blocks), both hardware threads of the CPU servers' cores, the experts' projections in int8. vLLM's own
+work leaves the GPU idle for only 0.1 ms per step.
 
 Decode:
 
-1. **The wait for the CPU** (3.4-5 ms per step), limited by the RAM's bandwidth: fewer cold experts or faster RAM (8).
-   An idea that needs new code: predict the next block's cold experts from this block's input (the residual changes slowly) and copy
-   them to the VRAM in advance, as the PCIe links are mostly idle in decode. First measure with the recorded
-   usage how often the prediction is right.
+1. **The wait for the CPU**, now with the next block's experts in its L3 caches (`NEMOCHONK_PREDICT`): 20-35 % of the preloads are
+   complete when the next request comes, and 47 % of the preloaded experts are used.
+   - A correction of the router fitted to the model's own answers finds 70 instead of 63 % of the cold experts, with 69 instead of
+     57 % of the predicted ones used (offline). It needs 42 MB of weights (too large for the repository), made by a fitting script.
+   - The first block of a step and the drafter's have no prediction (2 of 29).
 2. **The hot experts' w1** (1.3 ms in edits; a kernel of its own instead of Humming's, perhaps 0.5 ms less, about half of which counts, as
    it overlaps with the CPU's work).
 3. **The exchange of the logits** (0.2-0.4 ms): only the candidates of the sampler instead of the whole vocabulary.
@@ -33,10 +34,7 @@ Hardware (needs the administrator):
 
 ## Measurements
 
-- The shared code's changes of 2026-12-20 (`../vllm-rtx3090-nemochonk/changelog.md`): first that the fixed copy of the
-  K/V in the VRAM (`NEMOCHONK_KV_VRAM`, a bug here too) costs nothing.
-- Several requests at once, as on the RTX 3090 (`max-num-seqs: 4`, `prefill-schedule-interval: 32`, graphs for 3, 6, 9
-  and 12 tokens; `../vllm-rtx3090-nemochonk/README.md`, "Parallel requests"). Not tested with tensor parallelism.
+- Several requests at once with long prompts of different users, and `prefill-schedule-interval` other than 32.
 - `NEMOCHONK_KV_VRAM` between 0 and 64512, and 300k tokens with the present defaults.
 - Prompts with the VL servers busy: their layers are streamed over the same PCIe links as the experts (a 300k-token
   prompt at 499 instead of 1040 t/s while both got texts without a pause).

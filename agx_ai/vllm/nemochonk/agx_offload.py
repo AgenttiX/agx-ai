@@ -19,6 +19,9 @@
   speed of the rest. ``NEMOCHONK_PLACE=1`` measures the places of the cold experts in the RAM at the start, and puts the
   most used ones in the fastest places. ``NEMOCHONK_PLACE_EXTRA=n`` allocates n GiB more on each GPU's process for the
   measurement, and gives the slowest places back.
+- With ``NEMOCHONK_PREDICT=1`` (default 0, only with tensor parallelism), the CPU reads the next block's cold experts
+  into its L3 caches while it waits for the request. The residual changes slowly from block to block, so the next
+  block's router predicts them from this block's input (``experts/predict.cu``). The output does not depend on it.
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ from vllm.distributed import (
 )
 from vllm.forward_context import get_forward_context
 from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
+from vllm.models.mistral.mistral_large5.nvidia import agx_int8  # pyrefly: ignore[missing-import]
 from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: ignore[missing-import]
     check,
     huge_pages,
@@ -362,12 +366,14 @@ def layout_tables() -> tuple[torch.Tensor, torch.Tensor]:
 class Offload:
     """The experts of all blocks, the CPU server and the buffers for streaming."""
 
-    def __init__(self, tensors: dict[int, list[list[np.ndarray]]], rankings: dict[int, list[int]]) -> None:
+    def __init__(self, tensors: dict[int, list[list[np.ndarray]]], rankings: dict[int, list[int]],
+                 routers: dict[int, tuple[Any, torch.Tensor | None]]) -> None:
         """Load the experts from the checkpoint and start the CPU server.
 
         Args:
             tensors: the checkpoint's w1, s1, w2 and s2 of each expert of each block
             rankings: the experts of each block, the most used first
+            routers: the target model's routers by block, and the biases of their scores
         """
         start = time.monotonic()
         self.lib: ctypes.CDLL = library()
@@ -482,6 +488,11 @@ class Offload:
         self.usage_path: str = os.environ.get("NEMOCHONK_USAGE", "") if self.rank == 0 else ""
         #: The steps from a chunk of the present prompt to the next one at most
         self.gap: int = 1
+        self.predict_stream: torch.cuda.Stream = torch.cuda.Stream()
+        self.predicting: bool = False
+        #: Each block's router and the biases of its scores, if the next block's experts are predicted
+        self.routers: dict[int, tuple[Any, torch.Tensor | None]] = (
+            routers if self.steal and os.environ.get("NEMOCHONK_PREDICT", "0") == "1" else {})
         self.placement: ctypes.c_void_p | None = self._start_placement(rankings) if self.adapt and self.hot else None
         logger.warning("Experts of GPU %d of %d: %d per block on the GPU, %d (%.1f GiB) in RAM, CPU threads %s, "
                        "loaded in %.0f s", self.rank, self.ranks, self.hot, len(cold), len(cold) * self.bytes / 2**30,
@@ -590,16 +601,35 @@ class Offload:
         """Start the cold experts: the CPU's, and the copies of the others. One block at a time, until finish()."""
         return (self._submit if x.shape[0] <= STEP_TOKENS else self._begin_chunk)(block, x, weights, ids)
 
+    def predict(self, block: int, router_input: torch.Tensor) -> None:
+        """After begin() of a decode step: tell the CPU server which cold experts the next block probably needs."""
+        if block + 1 not in self.routers or block not in self.routers or router_input.shape[0] > STEP_TOKENS:
+            return
+        gate, bias = self.routers[block + 1]
+        # Next to the block's other work. The GPU never waits for it: if the next request comes first, or the input's
+        # memory is used again, the prediction is only useless.
+        self.predict_stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(self.predict_stream):
+            logits = agx_int8.route(gate, router_input).contiguous()
+            check(self.lib.nemo_predict(pointer(logits), None if bias is None else pointer(bias),
+                                        pointer(self.slots[block + 1]), logits.shape[0], block, block + 1,
+                                        pointer(self.counter), pointer(self.shared), stream()))
+        self.predicting = True
+
     def finish(self, sent: Submitted | Chunk) -> torch.Tensor:
         """The weighted sum ``[tokens, 768]`` of all experts."""
         out = self._finish_step(sent) if isinstance(sent, Submitted) else self._finish_chunk(sent)
+        out = out.to(sent.x.dtype)  # before the all-reduce: half of the bytes of a prompt chunk
         if self.ranks > 1:  # each GPU has added its own experts
             out = tensor_model_parallel_all_reduce(out)
-        return out.to(sent.x.dtype)
+        return out
 
     def _submit(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor) -> Submitted:
         """Send a decode step's cold experts to the CPU server."""
         tokens = x.shape[0]
+        if self.predicting:  # the last block's prediction, finished long ago: CUDA graphs need all streams joined
+            torch.cuda.current_stream().wait_stream(self.predict_stream)
+            self.predicting = False
         x, weights, ids = x.contiguous(), weights.contiguous(), ids.contiguous()
         local = torch.empty_like(ids)
         direct = self.direct > 0 and tokens <= DIRECT_TOKENS

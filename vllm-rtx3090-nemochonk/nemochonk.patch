@@ -321,7 +321,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/moe.py b/vllm/models/mist
 +            return None
 +        router_logits = agx_int8.route(self.gate, shortcut)
 +        routed_input, _ = self.routed_expert_down_proj(shortcut)
-+        return self.experts.begin(routed_input, router_logits)
++        return self.experts.begin(routed_input, router_logits, shortcut)
 +
      def forward(
          self,

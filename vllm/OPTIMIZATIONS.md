@@ -908,6 +908,13 @@ What has given the largest gains, roughly in order:
   block, 20 % of the prompt, whatever the CPU's share. With the ~1400 tokens that occur, and a split by measured costs
   of both sides (including the GPU's work per token): 3012-3030 -> 3476-3493 t/s at 32k. Look for gaps without any GPU activity in a trace
   (Nsight Systems, `--cuda-graph-trace=node`) before tuning a split, and test small chunks too.
+- **Read the next layer's experts into the CPU's L3 caches while it waits** (Mistral 5 Nano, two RTX A4000 and a Threadripper PRO
+  3975WX, 2026-12-20): the CPU experts are bound by the RAM's bandwidth, which is idle between two blocks. The router of the
+  next block, applied to this block's input, finds 56-63 % of its cold experts (47-57 % of the predicted ones are used), without any training.
+  Decode steps 3-8 % shorter, without VRAM. The jobs have to go to the cores whose L3 cache has the weights (4 cores on Zen 2), and the
+  prediction's kernels to a second CUDA stream: on the main one they cost nearly the whole gain.
+- **Test a fitted predictor on the model's own answers** (the same, 2026-12-20): a linear map fitted to code and documentation found 62 % of the
+  experts on held-out text of the same kind, with 64 % of its predictions used, but only 16-19 % of them in the served chats.
 - **A direct-mapped copy of cache blocks in the VRAM: claim the frames before writing** (Mistral 5 Nano's K/V in RAM
   with the latest blocks in the VRAM too, 2026-12-20): a kernel that writes a step's rows and claims the frames at the
   same time mixes the rows of two blocks with the same frame. With one program per token, some see the old tag and some

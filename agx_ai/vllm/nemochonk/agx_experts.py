@@ -176,7 +176,9 @@ def offload() -> Any:
     return agx_offload.Offload(
         {b: [[m.ckpt.tensor(f"{m.prefix}.{e}.{name}") for name, _ in PARTS] for e in range(NUM_EXPERTS)]
          for b, m in LAYERS.items()},
-        {b: rankings.get(b, list(range(NUM_EXPERTS))) for b in LAYERS})
+        {b: rankings.get(b, list(range(NUM_EXPERTS))) for b in LAYERS},
+        {m.experts.layer: (m.gate, m.router_biases) for model in MODELS for m in model.modules()
+         if isinstance(getattr(m, "experts", None), OffloadedExperts) and m.experts.layer < len(MOE_LAYERS)})
 
 
 def step() -> None:
@@ -210,16 +212,21 @@ class OffloadedExperts(nn.Module):
             out.append(host.to(device))
         return out
 
-    def begin(self, hidden_states: torch.Tensor, router_logits: torch.Tensor) -> Any:
+    def begin(self, hidden_states: torch.Tensor, router_logits: torch.Tensor,
+              router_input: torch.Tensor | None = None) -> Any:
         """Route the tokens, and start the cold experts: the CPU's and the Radeon VII's, the copies of a prompt chunk.
 
         The routed experts of a block read the block's input (the latent MoE's shortcut), so they can start before this
-        GPU computes the block's mixer and shared experts. finish() returns the sum.
+        GPU computes the block's mixer and shared experts. finish() returns the sum. The
+        next block's experts are predicted from router_input, the router's input (agx_offload.py).
         """
         weights, ids = self.router(hidden_states, router_logits, self.top_k, True)
         if REFERENCE:
             return hidden_states, weights, ids
-        return offload().begin(self.layer, hidden_states, weights, ids)
+        sent = offload().begin(self.layer, hidden_states, weights, ids)
+        if router_input is not None:
+            offload().predict(self.layer, router_input)
+        return sent
 
     def finish(self, sent: Any) -> torch.Tensor:
         """The weighted sum of the routed experts of each token, from what begin() returned."""
