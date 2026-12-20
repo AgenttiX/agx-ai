@@ -153,10 +153,10 @@ def machines() -> list[Machine]:
                 # EmbeddingGemma 2 with the attention with GEMMs and the tuned rocBLAS solutions of 2026-12-14.
                 # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx3090-nemochonk/README.md, its experts on
                 # the RTX 3090, the Radeon VII (next to the embedding pair) and the CPU, 1M tokens of context (up
-                # to 4 requests at once and prompt chunks of 8192 tokens, 2026-12-20: chat 138-139 t/s, 6.4k-token
-                # prompt 2287-2297 t/s).
+                # to 4 requests at once and prompt chunks of 8192 tokens, 2026-12-20: chat 138-139 t/s; 6.4k-token
+                # prompt 3298 t/s with the Radeon VII computing its experts in prompts too).
                 [
-                    (vllm, "Mistral 5 Nano", "139", "2292"),
+                    (vllm, "Mistral 5 Nano", "139", "3298"),
                     (vllm, "Qwen4-35B-A3B", "297", "7014"),
                     (vllm, "Qwen3.8-Flash-Next", "74", "2262"),
                     (vllm, "Qwen3.8-27B", "128", "1713"),
