@@ -7,6 +7,10 @@
 # size in a form LiteLLM reads, so max_input_tokens is the ctx-size of the model's llama.cpp preset.
 # Neither reports the input modalities, so they are set here as well. max_output_tokens is lower for the models with
 # little context, as clients such as OpenCode reserve it from the context.
+# The model_info only describes the model. max_tokens in litellm_params limits the answers (with their reasoning) of the
+# requests that do not set a limit themselves; without it, vLLM generates until the context is full, e.g. for hours with
+# 1M tokens. The models with little context do not need it. It must not be larger than the context, or vLLM rejects the
+# requests.
 #
 # Each template builds upon the one before it.
 
@@ -34,6 +38,7 @@ model_list:
     litellm_params:
       model: openai/google/gemma-4-26b-a4b-qat
       litellm_credential_name: agx-ai-llama-cpp
+      max_tokens: 32768
     model_info:
       <<: *with-vision
       # ../llama-cpp-rtx3070/preset.ini
@@ -43,6 +48,7 @@ model_list:
     litellm_params:
       model: openai/llmfan46/gemma-4-26B-A4B-it-qat-q4_0-uncensored-heretic-GGUF
       litellm_credential_name: agx-ai-llama-cpp
+      max_tokens: 32768
     model_info:
       <<: *with-vision
       # ../llama-cpp-rtx3070/preset.ini
@@ -52,6 +58,7 @@ model_list:
     litellm_params:
       model: openai/HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF
       litellm_credential_name: agx-z2e-llama-cpp
+      max_tokens: 32768
     model_info:
       <<: *with-vision
       # ../llama-cpp-rtx3090/preset-qwen3.8-27b-uncensored.ini
@@ -62,6 +69,7 @@ model_list:
     litellm_params:
       model: openai/thinkingmachines/Inkling-2-Mini
       litellm_credential_name: agx-z2e-llama-cpp
+      max_tokens: 32768
     model_info:
       <<: *with-vision
       max_input_tokens: 118784
@@ -71,6 +79,7 @@ model_list:
 #    litellm_params:
 #      model: openai/google/gemma-4-26b-a4b-qat
 #      litellm_credential_name: agx-z2e-llama-cpp-rocm
+#      max_tokens: 32768
 #    model_info:
 #      <<: *with-vision
 #      # ../llama-cpp-radeon-vii/preset-gemma-4-26b-a4b-qat.ini
@@ -82,6 +91,7 @@ model_list:
 #    litellm_params:
 #      model: openai/PhaiModelLab/Phai-A1-35B-1M
 #      litellm_credential_name: agx-z2e-llama-cpp-rocm
+#      max_tokens: 32768
 #    model_info:
 #      <<: *with-vision
 #      # ../llama-cpp-radeon-vii/preset-phai-a1-35b-1m.ini
@@ -92,6 +102,7 @@ model_list:
 #    litellm_params:
 #      model: openai/thinkingmachines/Inkling-2-Mini
 #      litellm_credential_name: agx-z2e-llama-cpp-rocm
+#      max_tokens: 32768
 #    model_info:
 #      <<: *with-vision
 #      max_input_tokens: 90112
@@ -162,6 +173,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/qwen/qwen4-35b-a3b
       litellm_credential_name: agx-t480-vllm
+      max_tokens: 32768
     model_info:
       # ../vllm-t480/config-qwen4-35b-a3b.yaml (131072 tokens of context, reported by vLLM), text only
       <<: *without-vision
@@ -171,6 +183,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/Qwen/Qwen3.8-Flash-Next
       litellm_credential_name: agx-z2e-vllm
+      max_tokens: 32768
     model_info:
       <<: *with-video
       # The model's maximum (MAX_MODEL_LEN of ../vllm-rtx3090-flash-next/docker-compose.yml)
@@ -181,6 +194,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/Qwen/Qwen3.8-27B
       litellm_credential_name: agx-z2e-vllm
+      max_tokens: 32768
     model_info:
       <<: *with-video
 
@@ -188,6 +202,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/Qwen/Qwen4-35B-A3B
       litellm_credential_name: agx-z2e-vllm
+      max_tokens: 32768
     model_info:
       <<: *with-vision
       # The model's maximum, in ../vllm-rtx3090-hyperqwen-qwen4 (the default). Its docker-compose.512k.yml,
@@ -198,6 +213,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/PhaiModelLab/Phai-A1-35B-1M
       litellm_credential_name: agx-z2e-vllm
+      max_tokens: 32768
     model_info:
       <<: *with-video
 
@@ -208,6 +224,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/mistralai/NemoChonk-Nano-95B-A7B-Preview
       litellm_credential_name: agx-z2e-vllm
+      max_tokens: 32768
     model_info:
       <<: *with-vision
       max_input_tokens: 1048576
@@ -242,6 +259,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/Qwen/Qwen3.8-27B
       litellm_credential_name: big-machine-vllm
+      max_tokens: 32768
     model_info:
       <<: *without-vision
 
@@ -249,6 +267,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/Qwen/Qwen4-35B-A3B
       litellm_credential_name: big-machine-vllm
+      max_tokens: 32768
     model_info:
       <<: *with-video
 
@@ -259,6 +278,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/mistralai/NemoChonk-Nano-95B-A7B-Preview
       litellm_credential_name: big-machine-vllm
+      max_tokens: 32768
     model_info:
       <<: *with-vision
       max_input_tokens: 1048576
@@ -343,6 +363,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/mistralai/NemoChonk-Nano-95B-A7B-Preview
       litellm_credential_name: agx-z2e-vllm
+      max_tokens: 32768
     model_info:
       <<: *with-vision
       max_input_tokens: 1048576
@@ -351,6 +372,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/mistralai/NemoChonk-Nano-95B-A7B-Preview
       litellm_credential_name: big-machine-vllm
+      max_tokens: 32768
     model_info:
       <<: *with-vision
       max_input_tokens: 1048576
@@ -361,6 +383,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/google/gemma-4-e2b-qat
       litellm_credential_name: t550-vllm
+      max_tokens: 32768
     model_info:
       <<: *with-video
       # The model's maximum (../vllm-t550/config-gemma-4-e2b-qat.yaml)
@@ -389,6 +412,7 @@ model_list:
     litellm_params:
       model: hosted_vllm/Qwen/Qwen4-35B-A3B
       litellm_credential_name: t550-vllm
+      max_tokens: 32768
     model_info:
       <<: *without-vision
 
