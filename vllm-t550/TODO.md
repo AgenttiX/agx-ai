@@ -1,8 +1,10 @@
 # TODO
 
-- The compact scales of the CPU experts (`../vllm-t480/README.md#the-cpu-experts-compact-scales-2026-12-13`, on by
-  default where the scales repeat, as in the Qwen4-35B-A3B checkpoint converted from GPTQ): measure them on the
-  i7-1260P with the next image.
+- Qwen4-35B-A3B from processreap's GPTQ, as on the T480
+  ([`../agx_ai/vllm/convert_qwen4_gptq_dp4a.py`](../agx_ai/vllm/convert_qwen4_gptq_dp4a.py)): calibrated, and its scales
+  repeat, so the CPU experts would read the compact scales (8 % fewer bytes, chat +3 % on the T480), which this
+  checkpoint cannot use ([changelog](changelog.md#the-compact-scales-do-not-apply-here-2026-12-22)). Needs a large
+  download, and a quality comparison with the current checkpoint.
 - The CPU experts' decode kernel of 2026-12-13 (`../vllm/patches/dp4a_w4a8_cpu.cpp`: an expert's gate and up row in one
   loop, the down rows in pairs, bit-identical; [`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13):
   0.63 -> 0.50 ms per Qwen4 MoE layer with `VLLM_DP4A_CPU_MOE_PREFETCH=1024`, which is off by default): measure it here

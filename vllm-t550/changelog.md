@@ -3,6 +3,15 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The compact scales do not apply here (2026-12-22)
+
+The CPU experts can read a copy of their scales with one per 128 values where the checkpoint repeats each scale 4 times
+([`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-compact-scales-2026-12-13): 8 % fewer bytes, chat +3 %). This
+computer's Qwen4-35B-A3B checkpoint has its own least-squares scale for every 32 values (`qwen4_dp4a.py`): in 12 expert
+tensors spread over the layers, none of the groups of 4 scales are equal. So the kernel keeps the full scales, and
+`VLLM_DP4A_CPU_MOE_COMPACT_SCALES` changes nothing. Only the T480's checkpoint (GPTQ with one scale per 128 values)
+would gain.
+
 ## The README's summary until 2026-12-22
 
 The overview and the summary table of `README.md` with the earlier results of each model, before they were moved here.
