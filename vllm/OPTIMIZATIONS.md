@@ -2405,6 +2405,16 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   made vLLM's kernel launching (~130 ms per step), the GPU and the SSD take turns (~300 ms per step); a SYCL host task
   between the routing and the experts' kernels lets Python launch on (~220 ms). PyTorch's pinned memory rounds up to a
   power of two; host USM failed above 4 GiB; imported CPU memory was read 2.3x as slowly by the GPU.
+  With an 11 GiB cache (the 512k config, 2026-12-21), a decoding step waits only 6.7 % of its time for the SSD (mean
+  7.8 of 116 ms, ~6 of ~750 experts missing), so reading ahead while decoding (29-50 % of the predicted experts used)
+  would gain ~1-2 %: not built.
+- **The token embedding by rows from a memory map, in a host task** (Qwen4-35B-A3B, 2026-12-21,
+  [`../vllm-l14`](../vllm-l14/changelog.md#the-token-embedding-on-the-ssd-2026-12-21)): a step needs one 4 KiB row of
+  the 0.95 GiB BF16 embedding per token. A SYCL host task on PyTorch's queue (as for the experts) copies them from a
+  memory map of the checkpoint (`MADV_RANDOM`: one or two pages per missing row; the rows in use stay in reclaimable
+  page cache) into shared USM, after the kernel that wrote the ids: no host synchronization, unlike reading them in
+  Python (the MTP drafter embeds its tokens too). vLLM's model memory 3.76 -> 2.81 GiB, speed the same within the noise.
+  For a table of mostly random rows (the PLE table), use direct I/O instead (above).
 - **The SYCL runtime keeps PyTorch's decompressed kernel images** (~1.76 GiB of `libtorch_xpu.so`, private heap, for
   the life of the process). [`../vllm-intel/sycl_image_cache.c`](../vllm-intel/sycl_image_cache.c), preloaded, keeps
   them as memory-mapped cache files with only the device's members (`generic_ir` on Meteor Lake): the engine core

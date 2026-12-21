@@ -3,6 +3,39 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The token embedding on the SSD (2026-12-21)
+
+The experts-on-the-SSD items of [`TODO.md`](TODO.md):
+
+- **The token embedding read by rows from the checkpoint file** (`{"embedding_on_ssd": true}` in `additional-config`,
+  [`disk_embedding.py`](../agx_ai/vllm/intel/disk_embedding.py), now in the 512k and 1M configs): the 248320 x 2048 BF16
+  rows (0.95 GiB) stay in their file, and a SYCL host task on PyTorch's queue copies the rows of each call from a memory
+  map of it, after the kernel that wrote the token ids and before the one that reads the rows, so that Python never
+  waits for the GPU (unlike the PLE table's lookups, which read the ids in Python). `test_disk_embedding.py`: rows
+  bit-identical to plain file reads for 1-2304 tokens, also for 8 calls queued without waiting and for ids computed by a
+  GPU kernel just before; 2304 rows in 6-12 ms, a 3-token call 0.03-0.05 ms to launch. vLLM's "Model loading took"
+  2.81 instead of 3.76 GiB.
+
+  | 512k config, the published image (`9682145`) | Chat (acceptance) | 6.4k: prompt / generation (acceptance) | Edits | Prompt, 14.8k | Least RAM available |
+  |---|---|---|---|---|---|
+  | Without (with the expert cache's step log) | 19.9 t/s (59 %) | 238 / 19.3 t/s (68.5 %) | 25.3 t/s | 252 t/s | 4.1 GB |
+  | **With the embedding on the SSD** | 19.9 t/s (59 %) | 244 / 18.0 t/s (58.1 %) | 25.6 t/s | 258 t/s | 5.0 GB |
+  | Without | 19.4 t/s (59 %) | 243 / 18.3 t/s (66.6 %) | 25.1 t/s | 256 t/s | 2.7 GB |
+  | **With the embedding on the SSD** | 19.4 t/s (59 %) | 244 / 17.7 t/s (60.1 %) | 25.0 t/s | 253 t/s | 3.4 GB |
+
+  The same speed within the noise. The 6.4k test's draft acceptance was lower in both runs with it, but within the
+  range of the same config without it on other days (59.5-68.5 %), and the rows are bit-identical; chat and edits,
+  with more tokens, have the same acceptance. The least RAM available depends on the desktop's programs (it fell from
+  run to run); paired with the run before it, 0.7-1.0 GB more were left with the embedding on the SSD. Images and video
+  ([`media_check.py`](../agx_ai/benchmark/README.md)): 5/5 right (an image 11.7 s, the 1080p video 42 s). The 1M
+  config with it (one run of the 6.4k and edit tests): 6.4k 16.4 t/s (62.3 %), edits 21.5 t/s (before: 16.0 and 21.5),
+  "Model loading took" 2.81 GiB, at least 4.65 GB of RAM left during these tests.
+- **Reading experts ahead while decoding, into staging slots: not built.** With the 11 GiB cache of the 512k config, a
+  decoding step missed a median of 6 of ~750 experts and waited 6.1 ms of 114 ms for the SSD (mean 7.8 of 116 ms,
+  6.7 %; 90th percentile 14 ms, after prompts), over 279 logs of 20 steps (`AGX_EXPERT_LOG_STEPS=20`). The 21-41 ms of
+  the TODO were with 6 GiB. With 29-50 % of the predicted experts used, reading ahead could save ~1-2 % here.
+- **The vision config with the experts on the SSD:** the 512k and 1M configs are that (5/5 in the media check).
+
 ## The published qwen4 image and a report of the 4 GiB bug (2026-12-21)
 
 - The qwen4 tag on ghcr.io (revision `9682145`, built by `deploy-docker-vllm-intel-qwen4.yml`) has the NVFP4 kernels

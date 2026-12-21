@@ -270,12 +270,17 @@ diff -ruN a/model_executor/model_loader/ep_weight_filter.py b/model_executor/mod
  import regex as re
  
  # Matches per-expert weight names like ".experts.42.gate_proj.weight".
-@@ -105,6 +107,9 @@
+@@ -105,6 +107,14 @@
  ) -> bool:
      """Return `True` if *weight_name* is an expert weight that does not
      belong to the local rank and should be skipped during loading."""
 +    # agx-ai patch (vllm-intel): experts that are read from the SSD while serving (agx_intel/xpu_experts.py).
 +    if (experts := sys.modules.get("vllm.agx_intel.xpu_experts")) is not None and experts.skip_weight(weight_name):
++        return True
++    # agx-ai patch (vllm-intel): the token embedding read from the checkpoint file (agx_intel/disk_embedding.py).
++    if (embedding := sys.modules.get("vllm.agx_intel.disk_embedding")) is not None and embedding.skip_weight(
++        weight_name
++    ):
 +        return True
      if local_expert_ids is None:
          return False
@@ -459,6 +464,23 @@ diff -ruN a/models/qwen4_exp/xpu/model.py b/models/qwen4_exp/xpu/model.py
  
      def _ungated_shared_expert(
          self, x: torch.Tensor
+@@ -506,7 +521,15 @@
+         else:
+             self.topk_indices_buffer = None
+         self.embed_tokens: VocabParallelEmbedding | PPMissingLayer
+-        if get_pp_group().is_first_rank or spec_decode_needs_target_embed(vllm_config):
++        # agx-ai patch (vllm-intel): the token embedding read by rows from the checkpoint file, if
++        # additional-config has embedding_on_ssd (agx_intel/disk_embedding.py).
++        from vllm.agx_intel import disk_embedding
++
++        if disk_embedding.enabled():
++            self.embed_tokens = disk_embedding.DiskTokenEmbedding(  # type: ignore[assignment]
++                self.vocab_size, config.hidden_size
++            )
++        elif get_pp_group().is_first_rank or spec_decode_needs_target_embed(vllm_config):
+             self.embed_tokens = VocabParallelEmbedding(
+                 self.vocab_size, config.hidden_size
+             )
 diff -ruN a/models/qwen4_exp/xpu/mtp.py b/models/qwen4_exp/xpu/mtp.py
 --- a/models/qwen4_exp/xpu/mtp.py
 +++ b/models/qwen4_exp/xpu/mtp.py

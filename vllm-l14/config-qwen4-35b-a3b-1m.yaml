@@ -34,7 +34,9 @@ enforce-eager: true
 max-num-batched-tokens: 2304
 max-num-seqs: 1
 # 8 GiB of the 15.8 GiB of experts in RAM: the KV cache takes 3.75 GB more than in the 512k config.
-additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 8}
+# embedding_on_ssd as in config-qwen4-35b-a3b-512k.yaml (0.95 GiB less memory; here 6.4k 16.4 and edits 21.5 t/s with
+# it against 16.0 and 21.5 without, one run each; changelog.md#the-token-embedding-on-the-ssd-2026-12-21).
+additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 8, "embedding_on_ssd": true}
 speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
 
 reasoning-parser: qwen4

@@ -10,8 +10,10 @@
 #include <torch/extension.h>
 
 #include <atomic>
+#include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace syclex = sycl::ext::oneapi::experimental;
@@ -122,6 +124,47 @@ int serve_experts(int64_t fn, int64_t handle, int64_t layer, const at::Tensor& r
   return g_serve_error;
 }
 
+// Copies the rows ids[0..n) of a table of num_rows rows of row_bytes bytes at the address base (a memory map of the
+// checkpoint, disk_embedding.py) into out, as a host task on the current XPU stream (as serve_experts): after the
+// kernel that wrote ids, before the one that reads out, without blocking the caller. ids and out are in
+// shared_memory(). Missing pages are read from the file by the page faults of the copies; more than 64 rows are split
+// between 8 threads. An id out of range gives a row of zeros, and an error at the next call (returned, then cleared).
+std::atomic<int> g_gather_error{0};
+
+int gather_rows(int64_t base, int64_t num_rows, int64_t row_bytes, const at::Tensor& ids, int64_t n,
+                const at::Tensor& out) {
+  const char* src = reinterpret_cast<const char*>(base);
+  const int32_t* id = ids.data_ptr<int32_t>();
+  char* dst = static_cast<char*>(out.data_ptr());
+  const size_t bytes = static_cast<size_t>(row_bytes);
+  c10::xpu::getCurrentXPUStream().queue().submit([&](sycl::handler& cgh) {
+    cgh.host_task([=] {
+      const auto copy = [=](int64_t lo, int64_t hi) {
+        for (int64_t i = lo; i < hi; i++) {
+          const int64_t r = id[i];
+          if (r < 0 || r >= num_rows) {
+            std::memset(dst + i * bytes, 0, bytes);
+            g_gather_error = 1;
+          } else {
+            std::memcpy(dst + i * bytes, src + r * bytes, bytes);
+          }
+        }
+      };
+      if (n <= 64) {
+        copy(0, n);
+        return;
+      }
+      constexpr int64_t kThreads = 8;
+      std::vector<std::thread> threads;
+      for (int64_t t = 0; t < kThreads; t++) {
+        threads.emplace_back(copy, n * t / kThreads, n * (t + 1) / kThreads);
+      }
+      for (auto& t : threads) t.join();
+    });
+  });
+  return g_gather_error.exchange(0);
+}
+
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
@@ -129,5 +172,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("kernel", &kernel, "A kernel of a program; returns a kernel id");
   m.def("shared_memory", &shared_memory, "Bytes of memory that the CPU and the kernels use in place");
   m.def("serve_experts", &serve_experts, "Queue a host task that reads the experts of a layer");
+  m.def("gather_rows", &gather_rows, "Queue a host task that copies rows of a memory-mapped table");
   m.def("launch", &launch, "Launch a kernel on the current XPU stream");
 }

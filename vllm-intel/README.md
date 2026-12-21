@@ -130,6 +130,13 @@ latest tag for Gemma 4 and Qwen3.5/3.6). The patch has the hooks of `vllm-intel.
     kernels of each MoE layer, a host task on PyTorch's queue (`serve_experts` of `ocl.cpp`) has the missing experts read
     with direct I/O and writes their slots. `AGX_EXPERT_THREADS` (8), `AGX_EXPERT_PREFETCH_K` (8, prompts),
     `AGX_EXPERT_PREFETCH_DECODE_K` (0), `AGX_EXPERT_LOG_STEPS` (0: no statistics).
+  - The token embedding read by rows from its checkpoint file instead of 0.95 GiB in memory, with
+    `{"embedding_on_ssd": true}` in `additional-config` ([`disk_embedding.py`](../agx_ai/vllm/intel/disk_embedding.py),
+    [`../vllm-l14`](../vllm-l14/changelog.md#the-token-embedding-on-the-ssd-2026-12-21)): `model.py` creates it instead of
+    `VocabParallelEmbedding` (the MTP drafter shares it), and `ep_weight_filter.py` skips the weight when loading. A
+    kernel copies the token ids into shared USM, a host task (`gather_rows` of `ocl.cpp`) copies their rows from a
+    memory map of the file (`MADV_RANDOM`; more than 64 rows from 8 threads), and a kernel of `rows.cl` copies them to
+    the output, all on PyTorch's queue without a host synchronization. Checked by `test_disk_embedding.py`.
   - `model.py`: the shared expert's gate and sum fused into the next hyper-connection kernel, as upstream does on
     NVIDIA GPUs (`AGX_QWEN4_DEFER_SHARED=0`: off).
   - `mtp.py`: the drafter's logits only for the most frequent tokens

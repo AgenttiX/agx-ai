@@ -37,7 +37,12 @@ max-num-seqs: 1
 # 11 GiB of the 15.8 GiB of experts in RAM: the KV cache (+1.85 GB) and the vision tower (+0.85 GiB) take 3 GiB from
 # the 14 GiB of the 262k config, for about as much RAM left (idle 4.4 GB, at least 3.8 GB under load). Lower it if
 # other programs need the RAM (config-qwen4-35b-a3b-262k.yaml lists the speed per cache size).
-additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 11}
+# embedding_on_ssd: the token embedding read by rows from the checkpoint file (disk_embedding.py of the image of
+# 2026-12-21 or newer; older images ignore it): 0.95 GiB less memory (vLLM's "Model loading took" 2.81 instead of
+# 3.76 GiB), at the same speed within the noise (alternating starts: chat 19.9 / 19.4 t/s with it and 19.9 / 19.4 without,
+# edits 25.6 / 25.0 and 25.3 / 25.1, prompts 258 / 253 and 252 / 256 t/s;
+# changelog.md#the-token-embedding-on-the-ssd-2026-12-21).
+additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 11, "embedding_on_ssd": true}
 speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
 
 reasoning-parser: qwen4
