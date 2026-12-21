@@ -1,6 +1,6 @@
 ---
 name: optimize-vllm-kernel-cuda
-description: Speed up the compute kernels of a model served with vLLM in this repository (mostly the decode step of small batches) by profiling the served model with the torch profiler, attributing the GPU time per step to kernels by name and grid, and replacing the slow parts with Triton kernels, vLLM settings or algorithmic shortcuts (e.g. drafting from part of the vocabulary), each checked for exactness, speed in CUDA graphs and end-to-end quality. Use when asked to optimize, profile or write the kernels of a vLLM configuration, or when a configuration is already tuned (see optimize-vllm) and more speed has to come from the kernels.
+description: Speed up the compute kernels of a model served with vLLM in this repository (mostly the decode step of small batches) by profiling the served model with the torch profiler, attributing the GPU time per step to kernels by name and grid, and replacing the slow parts with Triton kernels, vLLM settings or algorithmic shortcuts (e.g. drafting from part of the vocabulary), each checked for exactness, speed in CUDA graphs and end-to-end quality. Use when asked to optimize, profile or write the kernels of a vLLM configuration, or when a configuration is already tuned (see optimize-vllm) and more speed has to come from the kernels. For CPU kernels (experts in RAM, vLLM's CPU backend) use optimize-vllm-kernel-cpu, for Vulkan shaders optimize-vllm-kernel-vulkan.
 ---
 
 # Optimize the CUDA kernels of a vLLM configuration

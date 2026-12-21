@@ -1,6 +1,6 @@
 ---
 name: optimize-vllm-kernel-vulkan
-description: Speed up the Vulkan compute shaders (GLSL) that vLLM configurations of this repository run on GPUs without a vLLM backend, such as the int4 GEMMs and the int8 attention of prompt chunks on the Adreno 750 (vllm-frame/vulkan_gemm), by timing each dispatch with GPU timestamps, reading the compiled loop in the driver's disassembly (issue cycles, shared-memory loads, register conflicts), measuring the GPU's limits with small probes, and checking each variant for exactness and end-to-end speed. Use when asked to optimize, profile or write Vulkan shaders or kernels for vLLM, or the GPU part of vllm-frame. For CUDA and Triton kernels use optimize-vllm-kernel-cuda.
+description: Speed up the Vulkan compute shaders (GLSL) that vLLM configurations of this repository run on GPUs without a vLLM backend, such as the int4 GEMMs and the int8 attention of prompt chunks on the Adreno 750 (vllm-frame/vulkan_gemm), by timing each dispatch with GPU timestamps, reading the compiled loop in the driver's disassembly (issue cycles, shared-memory loads, register conflicts), measuring the GPU's limits with small probes, and checking each variant for exactness and end-to-end speed. Use when asked to optimize, profile or write Vulkan shaders or kernels for vLLM, or the GPU part of vllm-frame. For CUDA and Triton kernels use optimize-vllm-kernel-cuda, for CPU kernels optimize-vllm-kernel-cpu.
 ---
 
 # Optimize the Vulkan kernels of a vLLM configuration
