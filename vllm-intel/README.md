@@ -221,3 +221,7 @@ over 4.29 GB, even for short prompts ([`../vllm-l14`](../vllm-l14/changelog.md#1
 - [`test_large_buffers.py`](kernels/test_large_buffers.py) checks `hc_silu` with its output in that tail (with
   `VLLM_XPU_LARGE_BUFFERS=0` and an empty Triton cache, it fails as before), and `test_qsa_nvfp4.py` the QSA kernels
   with the cache's blocks above 2^32 bytes.
+- [`bug-reports/repro_triton_4gb.py`](bug-reports/repro_triton_4gb.py) reproduces it with PyTorch and Triton alone:
+  without the flag, the same kernel also writes nothing through a view 4.3 GB into one 4.4 GB tensor (FP32 and FP16),
+  so the flag matters for the cache's own blocks above 2^32 bytes too, not only for the allocator's tail. Not
+  reported upstream yet; the draft is [`bug-reports/01-triton-4gb-buffers.md`](bug-reports/01-triton-4gb-buffers.md).

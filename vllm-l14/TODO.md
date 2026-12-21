@@ -4,12 +4,9 @@ Open work for this configuration, as of 2026-12-21. The measurements behind it a
 
 ## Qwen4-35B-A3B
 
-- **Rebuild the qwen4 image** with the kernels for buffers over 4 GiB (`triton_bf16.py`, `ocl.py`,
-  `vllm-intel-qwen4.patch` of 2026-12-21) and the NVFP4 kernels: the GHCR image has neither (the push of
-  2026-12-20 failed; rerun `deploy-docker-vllm-intel-qwen4.yml`). Until then, the 1M config needs a local build, and
-  the 512k config with a pulled image runs upstream's Triton QSA kernel (prompts 4.4 times as slow).
-- Report the compiler's 4 GiB assumption with `hc_silu` to Intel's Triton backend (or vLLM: one KV cache tensor
-  over 4 GiB on XPU), with [`test_large_buffers.py`](../vllm-intel/kernels/test_large_buffers.py) as the reproducer.
+- Submit the drafted report of Triton kernels and buffers over 4 GiB
+  ([`01-triton-4gb-buffers.md`](../vllm-intel/bug-reports/01-triton-4gb-buffers.md), with a standalone reproducer) to
+  intel/intel-xpu-backend-for-triton (not submitted yet).
 - Experts on the SSD ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml),
   [README](changelog.md#experts-on-the-ssd-2026-12-11)):
   - Reading ahead while decoding into staging slots, which only a hit commits: a step waits 21-41 ms for the SSD

@@ -3,6 +3,19 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The published qwen4 image and a report of the 4 GiB bug (2026-12-21)
+
+- The qwen4 tag on ghcr.io (revision `9682145`, built by `deploy-docker-vllm-intel-qwen4.yml`) has the NVFP4 kernels
+  and the fix for buffers over 4 GiB, so the 512k and 1M configs no longer need a local build. Checked in the pulled
+  image without mounted files: `test_large_buffers.py` and `test_qsa_nvfp4.py` pass.
+- A standalone reproducer ([`repro_triton_4gb.py`](../vllm-intel/bug-reports/repro_triton_4gb.py), PyTorch and Triton
+  only) and a draft report for Intel's Triton backend
+  ([`01-triton-4gb-buffers.md`](../vllm-intel/bug-reports/01-triton-4gb-buffers.md)); no existing issue was found.
+  New: without the flag, `hc_silu` also writes nothing through a view 4.3 GB into one 4.4 GB tensor, not only in the
+  allocator's tail, so the flag matters for the KV cache's own blocks above 2^32 bytes too.
+- `test_large_buffers.py`'s control (a 4.2 GB allocation) had its output outside the allocator's tail; it is now a tail
+  that ends below 2^32 bytes (4194336768-4196401152), and both checks fail unless the output is in the tail.
+
 ## 1048576 tokens (2026-12-21)
 
 **The cause:** logged further (4.2 against 4.4 GB, the same prompt), the embedding, its copy to the 4 streams and the
