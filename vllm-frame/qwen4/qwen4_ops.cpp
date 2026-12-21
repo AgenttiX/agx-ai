@@ -1906,21 +1906,21 @@ bool qsa_mmla_on() {
   return v;
 }
 
-// The fewest query rows that qsa_attention_mmla() takes (FRAME_QWEN4_QSA_MMLA_MIN_ROWS; 9: prompts only, as before
-// 2026-12-21). Default 1: decoding and verification steps (1-8 rows) too, which select aligned groups as prompts do.
-// The pack runs on all threads and is shared by the rows, and BFMMLA outruns attend_chunk's float32 FMAs: over 2051
-// tokens per layer, 1 row 0.71 instead of 1.26 ms (bf16 cache; NVFP4 1.12 instead of 1.49 ms), 8 rows 2.95 instead of
-// 7.78 ms (NVFP4 3.51 instead of 9.37 ms), test_qsa_nvfp4.py.
+// The fewest query rows that qsa_attention_mmla() takes (FRAME_QWEN4_QSA_MMLA_MIN_ROWS, default 9: prompts only;
+// decoding and verification steps, 1-8 rows, with attend_chunk). In test_qsa_nvfp4.py the BFMMLA kernel was faster for
+// them too (over 2051 tokens per layer, 1 row 0.71 instead of 1.26 ms with a bf16 cache, 8 rows 2.95 instead of
+// 7.78 ms), but in the server it was slower (2026-12-22, 16k-token code context without drafts: 7.2 t/s with 1, 7.6
+// with its pack buffers kept between calls, 7.9 t/s with 9; README.md).
 int64_t qsa_mmla_min_rows() {
   static const int64_t v = [] {
     const char* e = std::getenv("FRAME_QWEN4_QSA_MMLA_MIN_ROWS");
-    return e == nullptr ? int64_t(1) : std::max<int64_t>(1, std::atoll(e));
+    return e == nullptr ? int64_t(9) : std::max<int64_t>(1, std::atoll(e));
   }();
   return v;
 }
 
 
-// qsa_attention (prompts; since 2026-12-21 also decoding) with BF16 matrix instructions (BFMMLA: 2 x 4 times 4 x 2
+// qsa_attention for prompts (FRAME_QWEN4_QSA_MMLA_MIN_ROWS) with BF16 matrix instructions (BFMMLA: 2 x 4 times 4 x 2
 // values per instruction) on bf16 queries and probabilities (attend_chunk: float32 FMAs, ~45 GMAC/s). The indexer selects aligned groups of 4
 // tokens (the last one may be partial: the query's own group), so the keys and values of each request's positions are
 // first copied into the layouts of the instructions, per group of 4 tokens: the keys as 2 pairs of tokens with 4 dims
