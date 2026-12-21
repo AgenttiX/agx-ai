@@ -864,3 +864,19 @@ diff -ruN a/v1/worker/gpu/sample/states.py b/v1/worker/gpu/sample/states.py
          return top_k, top_p
  
      def apply_top_k_top_p(
+diff -ruN a/v1/worker/utils.py b/v1/worker/utils.py
+--- a/v1/worker/utils.py
++++ b/v1/worker/utils.py
+@@ -675,6 +675,12 @@
+         buf_size = ((raw_size + page_size - 1) // page_size) * page_size
+     else:
+         buf_size = raw_size
++    if current_platform.is_xpu():
++        # agx-ai patch (vllm-intel): the whole 2 MiB unit of PyTorch's caching allocator, so that no other tensor is
++        # placed in the tail of the KV cache's allocation, more than 4 GiB from its start with long contexts, where
++        # kernels built without -cl-intel-greater-than-4GB-buffer-required did not write (../vllm-l14/README.md).
++        unit = 2 << 20
++        buf_size = (buf_size + unit - 1) // unit * unit
+     return torch.zeros(buf_size, dtype=torch.int8, device=device)
+ 
+ 

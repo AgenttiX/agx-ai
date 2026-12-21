@@ -46,6 +46,8 @@ if os.environ.get("VLLM_XPU_TRITON_EVENT_SUBMIT", "1") == "1":
     except ImportError:
         pass
 
+# Build the OpenCL C kernels for buffers larger than 4 GiB (see triton_bf16.LARGE_BUFFERS; 0: the driver's default).
+LARGE_BUFFERS = os.environ.get("VLLM_XPU_LARGE_BUFFERS", "1") == "1"
 _ext: Any = None
 _lock = threading.RLock()
 # Every MALLOC_TRIM_INTERVAL seconds, return the free memory of glibc's heaps to the system (malloc_trim): the
@@ -123,7 +125,9 @@ def kernel(file: str, name: str, options: str = "") -> int:
             k = _kernels.get(key)
             if k is None:
                 src = (KERNEL_DIR / file).read_text()
-                opts = f"-cl-std=CL3.0 -cl-mad-enable {options}".strip()
+                # For buffers above 4 GiB (the KV cache of long contexts), as Triton's (triton_bf16.LARGE_BUFFERS).
+                large = " -cl-intel-greater-than-4GB-buffer-required" if LARGE_BUFFERS else ""
+                opts = f"-cl-std=CL3.0 -cl-mad-enable{large} {options}".strip()
                 pkey = (file, hashlib.sha1(src.encode()).hexdigest(), opts)
                 prog = _programs.get(pkey)
                 if prog is None:
