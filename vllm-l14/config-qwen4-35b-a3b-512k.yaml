@@ -1,0 +1,44 @@
+# vllm serve --config for Qwen4-35B-A3B with 524288 tokens of context, images and video on the Meteor Lake iGPU of the
+# ThinkPad L14 Gen 5: config-qwen4-35b-a3b-262k.yaml with twice the KV cache, the vision tower of
+# config-qwen4-35b-a3b-vision.yaml and an 11 GiB cache of the experts. Chat 20.1, 6.4k 18.9, edits 25.8 t/s, prompts
+# 246-255 t/s; generation at 32k and 100k tokens 18.9 t/s (prompts 240 and 231 t/s); a 1280x960 image in 10 s; at
+# least 3.8 GB of RAM left available with the desktop and the Claude app open
+# (README.md#524288-tokens-with-images-and-video-2026-12-21). Against the text-only config-qwen4-35b-a3b-262k.yaml:
+# 5-8 % slower in generation, from the 3 GiB smaller expert cache.
+# The comments of the settings that the configs share are in config-qwen4-35b-a3b.yaml,
+# config-qwen4-35b-a3b-ssd.yaml, config-qwen4-35b-a3b-262k.yaml and config-qwen4-35b-a3b-vision.yaml.
+#
+# Needs the qwen4 tag of the image with qsa.cl's NVFP4 path (2026-12-20), and the checkpoint on a fast SSD (here
+# ~6 GB/s). Close other large programs.
+model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4
+served-model-name: Qwen/Qwen4-35B-A3B
+trust-remote-code: true
+
+# Images and video as in config-qwen4-35b-a3b-vision.yaml.
+limit-mm-per-prompt: {"image": 2, "video": 1}
+mm-processor-kwargs: {"images_kwargs": {"size": {"longest_edge": 1048576, "shortest_edge": 65536}}, "videos_kwargs": {"size": {"longest_edge": 12582912, "shortest_edge": 4096}}}
+media-io-kwargs: {"video": {"max_frames": 64}}
+skip-mm-profiling: true
+mm-encoder-attn-backend: TORCH_SDPA
+mm-processor-cache-gb: 0
+
+# The largest power of two whose KV cache stays below 2^32 bytes: a larger cache (4.4 GB and up) corrupts the
+# model's output (README.md#1048576-tokens-a-kv-cache-above-4-gib-corrupts-the-model-2026-12-20), so the model's
+# 1048576 tokens do not work yet. 4.25 GB hold 571157 tokens (1.09 times the context) with MTP 2.
+max-model-len: 524288
+kv-cache-memory-bytes: 4250000000
+kv-cache-dtype: nvfp4
+mamba-ssm-cache-dtype: float16
+gpu-memory-utilization: 0.05
+enforce-eager: true
+max-num-batched-tokens: 2304
+max-num-seqs: 1
+# 11 GiB of the 15.8 GiB of experts in RAM: the KV cache (+1.85 GB) and the vision tower (+0.85 GiB) take 3 GiB from
+# the 14 GiB of the 262k config, for about as much RAM left (idle 4.4 GB, at least 3.8 GB under load). Lower it if
+# other programs need the RAM (config-qwen4-35b-a3b-262k.yaml lists the speed per cache size).
+additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 11}
+speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
+
+reasoning-parser: qwen4
+enable-auto-tool-choice: true
+tool-call-parser: qwen4

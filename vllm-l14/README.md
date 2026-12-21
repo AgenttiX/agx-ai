@@ -2,14 +2,15 @@
 
 vLLM configurations for Gemma 4 E4B, E2B and 26B-A4B QAT, Qwen3.6-35B-A3B and Qwen4-35B-A3B on the Intel Meteor Lake iGPU
 (Xe-LPG, no XMX) of the ThinkPad L14 Gen 5: [`docker-compose.yml`](docker-compose.yml) with
-[`config-gemma-4-e4b-qat.yaml`](config-gemma-4-e4b-qat.yaml) (the default),
+[`config-gemma-4-e4b-qat.yaml`](config-gemma-4-e4b-qat.yaml),
 [`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml),
 [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) or
 [`config-qwen3.6-35b-a3b.yaml`](config-qwen3.6-35b-a3b.yaml), or, with the image's qwen4 tag,
 [`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml) (text),
-[`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml) (text, 262144 tokens) or
-[`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml) (images and video), selected with its volume
-line. The image is
+[`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml) (text, 262144 tokens),
+[`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml) (images and video) or
+[`config-qwen4-35b-a3b-512k.yaml`](config-qwen4-35b-a3b-512k.yaml) (**the default**: 524288 tokens, images and
+video), selected with its volume line and the image tag. The image is
 [`../vllm-intel`](../vllm-intel/README.md)'s: vLLM's XPU image (no CUDA) with the patches of the generic image and
 OpenCL C kernels written for this GPU (int4 linear layers and MoE experts with DP4A, attention over the int8 KV cache,
 the Gated DeltaNet recurrence). The benchmark results of this computer are saved with the hostname `agx-l14-kubuntu`.
@@ -51,6 +52,7 @@ context; it depends on the other programs. The xe driver does not count the GPU'
 | The same with the experts on the SSD and a 6 GiB cache of them ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml), [below](#experts-on-the-ssd-2026-12-11)) | 16384 | ~11 GB | **15.9 / 15.6** t/s / - (edits 19.0) | 6.4k: 241, 14.8k: 247 t/s | For using the laptop for other things at the same time: ~7 GB more RAM left. Measured idle with thinkfan (2026-12-16); a 4 GiB cache leaves ~3 GB more RAM but is 20-25 % slower ([below](#cache-size-2026-12-14)). Prompts are 4-12 % slower than in RAM ([below](#prompt-chunks-of-two-blocks-2026-12-16)) |
 | The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.0 GB | **22.1 / 20.9** t/s / - (edits 27.6) | 6.4k: 257, 14.8k: 259 t/s | As fast as text only. A 1280x960 image in 9.0 s, a 4-s video (64 frames) in ~6 s. Measured idle with thinkfan (2026-12-16, [below](#prompt-chunks-of-two-blocks-2026-12-16)); 17.0 / 16.3 and 193 t/s on 2026-12-11 |
 | **Qwen4-35B-A3B with 262144 tokens**: the same with an NVFP4 KV cache (`qsa.cl`), the Gated DeltaNet state in FP16 and the experts on the SSD with a 14 GiB cache of them ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [below](#nvfp4-kv-cache-2026-12-20)) | 262144 (KV cache 305661 tokens) | 2.2-3.5 GB | **21.6-21.9 / 19.8-20.6 / 19.7** t/s / - (edits 26.9-27.2) | 6.4k: 246, 14.8k: 261, at 32k: 237, at 100k: 238, 260644 tokens: 221 t/s | For long contexts: 2-9 % slower in generation than the 16384-token configs, with about as much RAM left (measured with the desktop and the Claude app open, 2026-12-20; the 16384-token config: chat 23.6, 6.4k 21.0, edits 29.5 t/s, 2.6 GB). Retrieval at 8-100k 120/132 as with BF16 K/V, mean KLD 0.042 against a noise floor of 0.028; 20/22 at 250k tokens. With the FP8 cache before it (3.62 GB, 13 GiB of experts): chat 20.5-20.6, 6.4k 18.7-19.8, edits 26.3-26.6 t/s |
+| **Qwen4-35B-A3B with 524288 tokens, images and video (the default)**: the 262k config with a 4.25 GB NVFP4 KV cache, the vision tower and an 11 GiB cache of the experts ([`config-qwen4-35b-a3b-512k.yaml`](config-qwen4-35b-a3b-512k.yaml), [below](#524288-tokens-with-images-and-video-2026-12-21)) | 524288 (KV cache 571157 tokens; the model's 1048576 [do not work yet](#1048576-tokens-a-kv-cache-above-4-gib-corrupts-the-model-2026-12-20)) | 3.5-3.8 GB | **20.1 / 18.9 / 18.9** t/s, at 100k: 18.9 (edits 25.8) | 14.8k: 255, 6.4k: 246, at 32k: 240, at 100k: 231, 515713 tokens: ~192 t/s | A 1280x960 image in 10 s, a 4-s video in 36 s (5080 tokens). Retrieval at 515713 tokens 19/22 (16/16 single, 3/6 two-step; the 262k config at 250k: 20/22). 5-8 % slower in generation than the 262k config (3 GiB fewer experts in RAM). Measured with the desktop and the Claude app open (2026-12-21) |
 
 ## Hardware and software
 
@@ -971,6 +973,32 @@ prompt (`--repeat 1`) in 19.6 min, 221 t/s (FP8 with 8 GiB: 204 t/s); retrieval 
 two-step lookups (20/22, as FP8), in 20.5 min with the prompt. At least 3.1 GB of RAM stayed available in these runs,
 and the server logged no errors.
 
+## 524288 tokens with images and video (2026-12-21)
+
+The largest context below the [4 GiB limit of the KV cache](#1048576-tokens-a-kv-cache-above-4-gib-corrupts-the-model-2026-12-20),
+with the vision tower: [`config-qwen4-35b-a3b-512k.yaml`](config-qwen4-35b-a3b-512k.yaml), now the default of
+[`docker-compose.yml`](docker-compose.yml). It is the 262k config with 4.25 GB of NVFP4 KV cache (571157 tokens, 1.09
+times the context, 524 blocks of 8.1 MB = 4.25e9 bytes < 2^32), the vision keys of
+[`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml), and the expert cache lowered from 14 to 11
+GiB, so that the 1.85 GB of extra KV cache and the 0.85 GiB of the vision tower leave about as much RAM as before.
+Measured with the desktop and the Claude app open, the local image of 2026-12-20 (with the NVFP4 kernels):
+
+| Test | Result |
+|---|---|
+| Idle after the start | 4.4 GB available |
+| Prompt 14.8k / 6.4k tokens | 254.8 / 246.2 t/s |
+| Chat (12 requests) | 20.1 t/s, 59.0 % draft acceptance |
+| At 6.4k / 32k / 100k tokens | 18.9 / 18.9 / 18.9 t/s (63.8 / 63.6 / 66.5 %), prompts 246 / 240 / 231 t/s |
+| Edits | 25.8 t/s, 99.6 % |
+| Image 1280x960 (1003 tokens) | 8.4 s to the first token, 10.0 s in all |
+| Media check (image, repeated image, 4-s video, 1080p video, 2 images) | all 5 OK; the video 36 s (5080 tokens), the 1080p video 44 s (6012 tokens) |
+| Retrieval at 515713 tokens (`--depth 515000 --lookups 16 --pairs 6`) | 16/16 single, 3/6 two-step lookups (19/22; the 262k config at 250k: 20/22); the first request with the whole prompt ~2690 s (~192 t/s) |
+| RAM left available | at least 3.8 GB in the benchmarks, 3.5 GB in the retrieval |
+
+Against the text-only 262k config (14 GiB of experts): chat 20.1 vs 21.6-21.9, 6.4k 18.9 vs 19.8-20.6, edits 25.8
+vs 26.9-27.2 t/s, i.e. 5-8 % slower, from the smaller expert cache (8 GiB with the 262k cache: chat 17.8 t/s).
+Generation stays flat with depth, and prompts slow from 255 t/s to ~192 t/s over the whole context.
+
 ## 1048576 tokens: a KV cache above 4 GiB corrupts the model (2026-12-20)
 
 Qwen4-35B-A3B takes 1048576 tokens. With the NVFP4 cache, 8.0 GB hold 1104589 tokens (1.05 times; 8.4 GB 1159483),
@@ -1106,6 +1134,14 @@ uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-em
   --label "..."
 uv run -m agx_ai.benchmark.quality_http --env-file llama-cpp/llama-cpp.env --tests retrieval --depth 250000 \
   --lookups 16 --pairs 6 --timeout 3000 --label "..."
+# The default, Qwen4-35B-A3B with 524288 tokens (config-qwen4-35b-a3b-512k.yaml): as the 262k config, plus images and
+# media (media_check.py --save once, then --load; see ../agx_ai/benchmark/README.md) and retrieval over the whole
+# context (~50 min)
+uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-embedding \
+  --tests prompt chat depth edit image --depth 6400 --prompt-tokens 14800 --repeat 2 \
+  --server-config vllm-l14/config-qwen4-35b-a3b-512k.yaml --label "..."
+uv run -m agx_ai.benchmark.quality_http --env-file llama-cpp/llama-cpp.env --tests retrieval --depth 515000 \
+  --lookups 16 --pairs 6 --timeout 5400 --label "..."
 # The QSA kernels of the NVFP4 cache against upstream's (from the root of the repository; README.md of ../vllm-intel)
 V=/opt/venv/lib/python3.14/site-packages/vllm/agx_intel
 docker run --rm -m 12g --device /dev/dri --group-add $(getent group render | cut -d: -f3) -v vllm-intel-cache:/root/.cache \

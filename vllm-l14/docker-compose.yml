@@ -10,10 +10,11 @@ services:
     # vLLM's XPU image (PyTorch XPU, Level Zero, no CUDA) with ../vllm/v0.35.patch and the OpenCL C kernels of
     # ../vllm-intel for GPUs without XMX: int4 linear layers and MoE experts with DP4A, and attention over the FP16 or
     # int8 KV cache. Built by ../.github/workflows/deploy-docker-vllm-intel.yml.
-    # Qwen4-35B-A3B needs the qwen4 tag instead (a vLLM nightly with its model code, see ../vllm-intel/README.md),
-    # built by ../.github/workflows/deploy-docker-vllm-intel-qwen4.yml.
-    image: ghcr.io/agenttix/agx-ai/vllm-intel:latest
-    # image: ghcr.io/agenttix/agx-ai/vllm-intel:qwen4
+    # Qwen4-35B-A3B (the default) needs the qwen4 tag (a vLLM nightly with its model code, see
+    # ../vllm-intel/README.md), built by ../.github/workflows/deploy-docker-vllm-intel-qwen4.yml; the Gemma 4 and
+    # Qwen3.6 configs need the latest tag.
+    # image: ghcr.io/agenttix/agx-ai/vllm-intel:latest
+    image: ghcr.io/agenttix/agx-ai/vllm-intel:qwen4
     container_name: vllm-l14
     entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
     env_file:
@@ -61,7 +62,9 @@ services:
       - /home/mika/.cache/huggingface/hub:/home/mika/.cache/huggingface/hub:ro
       - vllm-cache:/root/.cache
       # Select the LLM model here
-      - ./config-gemma-4-e4b-qat.yaml:/etc/vllm/config.yaml:ro
+      # Qwen4-35B-A3B with 524288 tokens, images and video (the default): close other large programs
+      - ./config-qwen4-35b-a3b-512k.yaml:/etc/vllm/config.yaml:ro
+      # - ./config-gemma-4-e4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-e2b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-qwen3.6-35b-a3b.yaml:/etc/vllm/config.yaml:ro
