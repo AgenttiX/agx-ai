@@ -2,14 +2,14 @@
 # iGPU of the ThinkPad L14 Gen 5: config-qwen4-35b-a3b-512k.yaml with an 8.0 GB KV cache and an 8 GiB cache of the
 # experts. Chat 16.8, 6.4k 16.0, edits 21.5 t/s, prompts 243-250 t/s; retrieval over 1040719 tokens: 16/16 single
 # lookups, the whole prompt in ~6560 s (~159 t/s); media check 5/5; at least 2.7 GB of RAM left available with the
-# desktop and the Claude app open (README.md#1048576-tokens-2026-12-21). 16-17 % slower in generation than the 512k
+# desktop and the Claude app open (changelog.md#1048576-tokens-2026-12-21). 16-17 % slower in generation than the 512k
 # config (3 GiB fewer experts in RAM): use it for contexts beyond ~520k tokens.
 # The comments of the settings that the configs share are in config-qwen4-35b-a3b.yaml,
 # config-qwen4-35b-a3b-ssd.yaml, config-qwen4-35b-a3b-262k.yaml, config-qwen4-35b-a3b-vision.yaml and
 # config-qwen4-35b-a3b-512k.yaml.
 #
 # Needs an image with the fix for a KV cache larger than 4 GiB (vllm-intel-qwen4.patch and VLLM_XPU_LARGE_BUFFERS,
-# 2026-12-21; with older images the output is garbage, README.md#1048576-tokens-2026-12-21), the qwen4 tag with
+# 2026-12-21; with older images the output is garbage, changelog.md#1048576-tokens-2026-12-21), the qwen4 tag with
 # qsa.cl's NVFP4 path, and the checkpoint on a fast SSD (here ~6 GB/s). Takes nearly all of the RAM: close other
 # large programs.
 model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4

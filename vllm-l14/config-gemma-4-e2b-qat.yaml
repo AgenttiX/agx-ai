@@ -7,7 +7,7 @@ model: /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
 served-model-name: google/gemma-4-e2b-qat
 # The QAT checkpoint is bit-exact in FP16 (../agx_ai/vllm/repack/gemma4_qat.py); the OpenCL C kernels take FP16.
 dtype: float16
-# Images, video and audio: the vision and audio towers run on the iGPU (README.md#images-video-and-audio).
+# Images, video and audio: the vision and audio towers run on the iGPU (changelog.md#images-video-and-audio).
 limit-mm-per-prompt: {"image": 4, "video": 1, "audio": 1}
 # No cache of processed images in the API server (it would take RAM; the prefix cache still skips the towers for an
 # image that is already in the context).
@@ -20,17 +20,17 @@ kv-cache-memory-bytes: 550000000
 # vLLM only checks at startup that this fraction of the 28.56 GiB that Level Zero offers is free; with the KV cache
 # set explicitly, it does not limit the memory used. The xe driver keeps the freed pages of earlier GPU programs in a
 # pool until something else needs them, so a restarted server sees as little as 6.8 GiB as free: the value is low, and
-# the check says nothing (README.md#memory-with-the-xe-driver).
+# the check says nothing (changelog.md#memory-with-the-xe-driver).
 gpu-memory-utilization: 0.05
 # The int8 KV cache with its fp32 scale per token and head, read by the attention kernel of ../vllm-intel (attn.cl,
 # DP4A for Q K^T): half the memory of FP16, the same retrieval (E2B: mean KLD 0.00045 against FP16,
-# README.md#quality).
+# changelog.md#quality).
 kv-cache-dtype: int8_per_token_head
 # The Triton backend, whose unified_attention() calls attn.cl (vllm-intel.patch): Triton's own kernel needs more
 # shared memory than the 64 KiB of this GPU for the head size of 512, and its tl.dot is slow without XMX.
 attention-backend: TRITON_ATTN
 # No XPU graphs on this GPU (UR_DEVICE_INFO_GRAPH_RECORD_AND_REPLAY_SUPPORT_EXP is not supported), and
-# torch.compile without them was slower (README.md#launch-overhead-and-level-zero).
+# torch.compile without them was slower (changelog.md#launch-overhead-and-level-zero).
 enforce-eager: true
 # The prefill chunk: also the largest image or video that fits in one step (a 1280x960 image is ~280 tokens, the
 # 16-frame test video 1178). Not tuned on this GPU (the prefill kernels reach their speed at ~512 rows).
@@ -39,11 +39,11 @@ max-num-batched-tokens: 2048
 max-num-seqs: 1
 # Returning conversations (and images already in the context) skip their cached prefix.
 enable-prefix-caching: true
-# Not kv-sharing-fast-prefill: it gave garbled text on XPU (README.md#fast-prefill-of-the-kv-shared-layers).
+# Not kv-sharing-fast-prefill: it gave garbled text on XPU (changelog.md#fast-prefill-of-the-kv-shared-layers).
 
 # Thinking and tool calls in Gemma 4's format.
 reasoning-parser: gemma4
 enable-auto-tool-choice: true
 tool-call-parser: gemma4
 # No MTP drafter: with the batched command lists of the image, it hung the engine; with immediate command lists, E2B
-# with MTP generated 17.5 t/s against 22.9 t/s without it with batched command lists (README.md#mtp).
+# with MTP generated 17.5 t/s against 22.9 t/s without it with batched command lists (changelog.md#mtp-1).

@@ -4,7 +4,7 @@ The n-gram ids are computed on the CPU as by ``ple_ngram_ids`` (Triton) of vLLM'
 dense id 0); the rows are read from a cold page cache of the table (each method first drops the file's pages), as
 prefill chunks of 2048 tokens and then as decoding steps of one token. Run it in the vllm-intel:qwen4 image, in a
 container whose ``--memory`` is the page cache that the server leaves (Docker's limit counts page cache), from the
-root of the repository (README.md#the-n-gram-table-on-the-ssd)::
+root of the repository (changelog.md#the-n-gram-table-on-the-ssd)::
 
     docker run --rm --memory 3500m -v ~/.cache:/home/mika/.cache:ro -v $PWD:/work:ro -e HF_HUB_OFFLINE=1 \
       --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-intel:qwen4 /work/vllm-l14/ple_replay.py \

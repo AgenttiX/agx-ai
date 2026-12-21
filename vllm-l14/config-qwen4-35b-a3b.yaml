@@ -1,6 +1,6 @@
 # vllm serve --config for Qwen4-35B-A3B (text only) on the Meteor Lake iGPU of the ThinkPad L14 Gen 5. Benchmarks:
-# README.md#qwen4-35b-a3b-2026-12-06-to-2026-12-07, README.md#further-optimizations-of-qwen4-35b-a3b-2026-12-07-to-2026-12-08
-# README.md#the-xe-driver-and-mtp-2026-12-10 and README.md#qwen4-on-upstreams-xpu-implementation-2026-12-11.
+# changelog.md#qwen4-35b-a3b-2026-12-06-to-2026-12-07, changelog.md#further-optimizations-of-qwen4-35b-a3b-2026-12-07-to-2026-12-08
+# changelog.md#the-xe-driver-and-mtp-2026-12-10 and changelog.md#qwen4-on-upstreams-xpu-implementation-2026-12-11.
 # With images and video, as fast since 2026-12-08: config-qwen4-35b-a3b-vision.yaml.
 #
 # Needs the qwen4 tag of the image (../vllm-intel/Dockerfile.qwen4: a nightly of vLLM's XPU image, whose Qwen4 code
@@ -12,7 +12,7 @@
 # the original shards in the Hugging Face cache, and the MTP head is Qwen's updated one of 2026-12-07. The 39 GiB table
 # of the per-layer n-gram embeddings (PLE) stays on the SSD and is read with direct I/O into a 256 MiB row cache
 # (agx_ai/vllm/intel/ple_table.py; no page cache, which would count against mem_limit;
-# README.md#the-n-gram-table-on-the-ssd).
+# changelog.md#the-n-gram-table-on-the-ssd).
 model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4
 # The same name as ../vllm-rtx3090-qwen4, so that clients work with both.
 served-model-name: Qwen/Qwen4-35B-A3B
@@ -27,7 +27,7 @@ language-model-only: true
 # block of Gated DeltaNet states per drafted token: 1.0 GB holds 19362 tokens with MTP 2 (without MTP, 0.7 GB held
 # 19660). Without MTP, an FP8 cache held 28912 tokens in 0.7 GB with a quality loss within this model's noise floor, but
 # processed the 9.4k- and 15.4k-token prompts of quality_http.py 1.3-1.6x as slowly
-# (README.md#an-fp8-kv-cache-for-the-qsa-layers). For ~27k tokens (not tested with MTP):
+# (changelog.md#an-fp8-kv-cache-for-the-qsa-layers). For ~27k tokens (not tested with MTP):
 # kv-cache-dtype: fp8
 # max-model-len: 27648
 max-model-len: 16384
@@ -35,13 +35,13 @@ kv-cache-memory-bytes: 1000000000
 # vLLM only checks at startup that this fraction of the 28.56 GiB that Level Zero offers is free; with the KV cache
 # set explicitly, it does not limit the memory used. The xe driver keeps the freed pages of earlier GPU programs in a
 # pool until something else needs them, so a restarted server sees as little as 6.8 GiB as free: the value is low, and
-# the check says nothing. Close other large programs before starting (README.md#memory-with-the-xe-driver).
+# the check says nothing. Close other large programs before starting (changelog.md#memory-with-the-xe-driver).
 gpu-memory-utilization: 0.05
-# No XPU graphs on this GPU; torch.compile was slower (README.md#launch-overhead-and-level-zero).
+# No XPU graphs on this GPU; torch.compile was slower (changelog.md#launch-overhead-and-level-zero).
 enforce-eager: true
 # The prefill chunk: two blocks of the prefix cache (1088 tokens), at which vLLM ends the chunks: 2048 gave chunks of
 # 1088. Prompts of 5.3k / 14.2k tokens 257-258 / 250 t/s against 247-249 / 239 with 2048, for ~0.5 GiB; 3264 was not
-# reliably faster (256-260 / 248-258) (README.md#prompt-chunks-of-two-blocks-2026-12-16).
+# reliably faster (256-260 / 248-258) (changelog.md#prompt-chunks-of-two-blocks-2026-12-16).
 max-num-batched-tokens: 2176
 # One request at a time: the RAM holds one full-length request.
 max-num-seqs: 1

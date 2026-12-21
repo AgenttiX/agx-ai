@@ -65,7 +65,7 @@ def rewrite_llir(llir: str) -> str:
 # 32-bit offset from the start of its allocation. PyTorch's caching allocator gives one allocation to the KV cache
 # (more than 4 GiB from ~550k tokens of Qwen4-35B-A3B on), and a tensor placed in the allocator's 2 MiB tail of it,
 # or the cache's own blocks above 4 GiB, were then silently not written (hc_silu: all zeros; the model's output
-# garbage; vllm-l14/README.md#1048576-tokens-2026-12-21). VLLM_XPU_LARGE_BUFFERS=0: the driver's default.
+# garbage; vllm-l14/changelog.md#1048576-tokens-2026-12-21). VLLM_XPU_LARGE_BUFFERS=0: the driver's default.
 LARGE_BUFFERS = os.environ.get("VLLM_XPU_LARGE_BUFFERS", "1") == "1"
 LARGE_BUFFER_FLAG = "-cl-intel-greater-than-4GB-buffer-required"
 

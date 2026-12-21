@@ -5,7 +5,7 @@ Qwen4-35B-A3B's NVFP4 cache, from ~550k tokens on it is larger than 2^32 bytes, 
 before vLLM's allocation was rounded up, other tensors placed in the allocator's tail of it) lie more than 4 GiB from
 the start of their allocation. The driver's compiler addressed pointer arguments as 32-bit offsets from the
 allocation's start unless the kernel is built with -cl-intel-greater-than-4GB-buffer-required: Qwen4's hc_silu
-(Triton) then wrote nothing, and the model's output was garbage (vllm-l14/README.md#1048576-tokens-2026-12-21).
+(Triton) then wrote nothing, and the model's output was garbage (vllm-l14/changelog.md#1048576-tokens-2026-12-21).
 triton_bf16.py and ocl.py add the flag (VLLM_XPU_LARGE_BUFFERS, default 1).
 
 Checks Qwen4's hc_silu (models/qwen4_exp/xpu/ops/hc.py, Triton), the kernel that failed in the server, against its

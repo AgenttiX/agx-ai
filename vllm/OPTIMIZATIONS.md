@@ -179,7 +179,7 @@ What has given the largest gains, roughly in order:
   3697 t/s. Past that, HyperQwen's host tier (`HOST_KV=11`, vLLM's HiSparse connector, fp8) works with TP 2: the
   model's 1048576 tokens, one request at a time, a 1040000-token prompt at 2940 t/s, 13.6 GB peak per GPU.
 - **262144 tokens of Qwen4 on a 32 GB laptop iGPU** (vllm-intel, Meteor Lake, 2026-12-20,
-  [README](../vllm-l14/README.md#262144-tokens-2026-12-20)): an FP8 KV cache of the QSA layers (`qsa.cl`) and the
+  [README](../vllm-l14/changelog.md#262144-tokens-2026-12-20)): an FP8 KV cache of the QSA layers (`qsa.cl`) and the
   Gated DeltaNet state in FP16 hold 319815 tokens in 3.62 GB without MTP (BF16 with the FP32 state: 155585), 280333
   with MTP 2. The FP16 state halves the hybrid blocks (2176 -> 1152 tokens), so `max-num-batched-tokens` has to
   follow (2304, two blocks; 2176 gave chunks of one block, 2-4 % slower prompts). Retrieval at 8-100k 122 vs.
@@ -198,7 +198,7 @@ What has given the largest gains, roughly in order:
   as E4M3 bytes from PyTorch (saturated to +-448; Triton has no FP8 there) and read by the CUDA-core prefill scores
   and the CPU decode with the query in FP16; 278091 instead of 267185 tokens, retrieval and KLD as before.
 - **NVFP4 KV of Qwen4's QSA layers on an iGPU without XMX** (vllm-intel, Meteor Lake, 2026-12-20,
-  [README](../vllm-l14/README.md#nvfp4-kv-cache-2026-12-20)): `qsa.cl -DNVFP4` reads upstream's XPU layout (144 bytes
+  [README](../vllm-l14/changelog.md#nvfp4-kv-cache-2026-12-20)): `qsa.cl -DNVFP4` reads upstream's XPU layout (144 bytes
   per row: E2M1 pairs, an E4M3 scale per 16) as halves with the same bits (a few bit operations per value, the
   2^22 applied once), and `qsa_ops.cl` stores K and V in one launch bit-identically to upstream's two Triton ones
   (2048 rows 0.13 vs 0.67 ms). Attention as fast as FP8 for prompts (2048 rows 83.5 ms per layer) and faster for
@@ -2321,7 +2321,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   images and video.
 - **vLLM v0.34.0 -> v0.35.0, and the nightly of 2026-12-05 -> 2026-12-10** (PyTorch 2.15, Triton 3.9): the same speed
   and quality within the noise for all five models, with the same kernels of this repository
-  ([README](../vllm-l14/README.md#vllm-v0350-and-a-newer-nightly-2026-12-10-to-2026-12-11)).
+  ([README](../vllm-l14/changelog.md#vllm-v0350-and-a-newer-nightly-2026-12-10-to-2026-12-11)).
 - **Qwen4-35B-A3B** (2026-12-06/07, the image's qwen4 tag): Triton's QSA kernel and FLA's Gated DeltaNet kernels
   are unusable without XMX (QSA ~6400 ms per layer for 2048 rows); OpenCL C replacements (`qsa.cl`, `gdn.cl` in BF16)
   and a GEMV for the BF16 linear layers took prompts from 78.7 to ~200 t/s at 14.8k tokens, chat 8.3 t/s, 16384
@@ -2336,7 +2336,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   1.3-1.6 times, prompts are the same or up to ~17 % slower, and i915's kernel panic ([report](../vllm-l14/KERNEL_PANIC_2026-12-09.md)) is avoided. But GPU memory is not counted in the container, so
   Docker's memory limit does not bound it, and freed pages stay in the driver's pool: `gpu-memory-utilization` must be
   low (0.05), or a restarted server fails its check of the free memory
-  ([README](../vllm-l14/README.md#the-xe-driver-and-mtp-2026-12-10)).
+  ([README](../vllm-l14/changelog.md#the-xe-driver-and-mtp-2026-12-10)).
 - **MTP on the iGPU pays once the extra tokens are cheap** (Qwen4-35B-A3B, 2026-12-10): 2 drafted tokens took a step from
   79 to 153 ms of GPU time at first, 18 ms of the increase in FLA's Triton kernels for the Gated DeltaNet states.
   `gdn.cl` with a state per token and the draft vocabulary of 49152 tokens: edits 17.2 -> 20.2-20.5 t/s, after a code
@@ -2347,7 +2347,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   wrong place for prompts (2026-12-11; in FP16 two taps), and before with a runtime flag in a mask, the placeholder
   memory instead of the default value (2026-12-08). Test such a kernel with one tap at a time, large values in the
   memory that it must not read, and several lengths; explicit branches in OpenCL C are safe
-  ([README](../vllm-l14/README.md#a-miscompiled-convolution)). NaN fails every `>` comparison: count NaNs when
+  ([README](../vllm-l14/changelog.md#a-miscompiled-convolution)). NaN fails every `>` comparison: count NaNs when
   comparing tensors.
 - **A retrieval score does not show a broken layer:** with garbage for all prompts of 65-80 tokens, Qwen4 still got 38/44.
   Better: the draft acceptance per request (0 % for garbage), prompts of every length from 1 to 200 tokens, reading the
@@ -2365,9 +2365,9 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   page cache at the container's limit. `O_DIRECT` reads of 512-byte sectors from 8 threads into a row cache in the
   process: 0.1 ms per token, no page cache. On the server: prompts after a code context 163 -> 211-224 t/s, edits
   6.8 -> 8.8 t/s, and the vision tower no longer slows generation (edits 1.4 -> 8.7 t/s)
-  ([`../vllm-l14`](../vllm-l14/README.md#the-n-gram-table-on-the-ssd)).
+  ([`../vllm-l14`](../vllm-l14/changelog.md#the-n-gram-table-on-the-ssd)).
 - **MoE experts on the SSD, with the host waiting on the GPU's queue, not in Python** (Qwen4-35B-A3B, 2026-12-11,
-  [`../vllm-l14`](../vllm-l14/README.md#experts-on-the-ssd-2026-12-11)): a 4 GiB cache of the 15.8 GiB of experts in
+  [`../vllm-l14`](../vllm-l14/changelog.md#experts-on-the-ssd-2026-12-11)): a 4 GiB cache of the 15.8 GiB of experts in
   shared USM (the kernels read the experts by slot), the missing ones read with direct I/O from the original shards,
   least recently used ones evicted, prompts' experts inserted as the oldest. ~10 GB more RAM left; chat 10.5 vs. 16.5
   t/s, long prompts as fast (the next layer's router predicts its experts). Waiting for each layer's routing in Python
@@ -2410,7 +2410,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   the CPU did not provoke it (combine kernel, 2 benchmarks). On 2026-12-16 it did not come back in two 45-minute runs
   with all of these kernels, nor in a stress test of the queue, and a trace showed no difference between Triton's and
   OpenCL C launches for the runtime, and the engine also died once in a benchmark's chats without them, so they are
-  probably not the cause ([details](../vllm-l14/README.md#the-crash-not-reproduced-2026-12-16)). They stay off for now.
+  probably not the cause ([details](../vllm-l14/changelog.md#the-crash-not-reproduced-2026-12-16)). They stay off for now.
 - **Benchmarks with a seed do not use vLLM's fused XPU sampler** (2026-12-16): it does not take requests with a seed, and
   vLLM then sorts the whole vocabulary of every row and scatters it back for top-k and top-p: 6.55 ms per step for 3 x
   248,320 logits on Meteor Lake. `topk()` for the top-k, and the top-p among those, takes 1.57 ms: chat 21.1 -> 22.0 t/s
@@ -2421,7 +2421,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   the same code gave chat 9.5 t/s with desktop apps busy and the firmware's fan curve (~2000-2300 RPM, the CPU at
   98 °C), and 14.5 t/s idle with `thinkfan` running the fan at full speed from 80 °C (the CPU 81 °C on average, the
   GPU then held by its power limit). Benchmark A/B arms alternately on an idle machine, and log the temperature, fan
-  and throttle reasons ([`../vllm-l14`](../vllm-l14/README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)).
+  and throttle reasons ([`../vllm-l14`](../vllm-l14/changelog.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)).
 - **The NPU (3720) does not help vLLM on Meteor Lake**: 1-1.9 TFLOPS FP16 and 0.6-2.3 TOPS int4 against 2.3-2.7 TOPS
   of the iGPU's DP4A, on the same memory bandwidth, with fixed shapes and a second copy of the weights.
 

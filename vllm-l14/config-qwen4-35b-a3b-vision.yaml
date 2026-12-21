@@ -1,9 +1,9 @@
 # vllm serve --config for Qwen4-35B-A3B with images and video on the Meteor Lake iGPU of the ThinkPad L14 Gen 5:
 # config-qwen4-35b-a3b.yaml (see its comments) with the vision tower. Benchmarks:
-# README.md#qwen4-35b-a3b-2026-12-06-to-2026-12-07.
+# changelog.md#qwen4-35b-a3b-2026-12-06-to-2026-12-07.
 #
 # The vision tower's 0.85 GiB of weights fit only since the engine core keeps PyTorch's SYCL kernels memory-mapped
-# (README.md#memory); before that, the container reached its limit and generation fell to 0.1 t/s, as the PLE table
+# (changelog.md#memory); before that, the container reached its limit and generation fell to 0.1 t/s, as the PLE table
 # was read from the SSD for every token. Since the PLE rows are read with direct I/O (no page cache; 2026-12-08), it
 # is as fast as text only (chat 9.2 t/s, at 6.4k tokens 224 / 8.0 t/s, edits 8.7 t/s, a 1280x960 image 8.3 s), and
 # leaves 3.2 GB of RAM available (text only: 4.8 GB). Now (2026-12-16, MTP, the xe driver, 2176-token chunks, the sampler
@@ -31,12 +31,12 @@ kv-cache-memory-bytes: 1000000000
 # vLLM only checks at startup that this fraction of the 28.56 GiB that Level Zero offers is free; with the KV cache
 # set explicitly, it does not limit the memory used. The xe driver keeps the freed pages of earlier GPU programs in a
 # pool until something else needs them, so a restarted server sees as little as 6.8 GiB as free: the value is low, and
-# the check says nothing. Close other large programs before starting (README.md#memory-with-the-xe-driver).
+# the check says nothing. Close other large programs before starting (changelog.md#memory-with-the-xe-driver).
 gpu-memory-utilization: 0.05
 enforce-eager: true
 # Two blocks of the prefix cache (1088 tokens), at which vLLM ends the chunks: 2048 gave chunks of 1088. Prompts of
 # 5.3k / 14.2k tokens 259-260 / 250 t/s against 249-250 / 238-240 with 2048; images as fast and described as well, and
-# no less RAM left (README.md#prompt-chunks-of-two-blocks-2026-12-16).
+# no less RAM left (changelog.md#prompt-chunks-of-two-blocks-2026-12-16).
 max-num-batched-tokens: 2176
 max-num-seqs: 1
 additional-config: {"gdn_prefill_backend": "triton"}

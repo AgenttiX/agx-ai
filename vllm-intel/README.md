@@ -42,11 +42,11 @@ thread and run-time specialization by build options (`-DD=512 ...`) without a de
 | [`gdn.cl`](kernels/gdn.cl) | [`xpu_gdn.py`](../agx_ai/vllm/intel/xpu_gdn.py) | FLA's Triton kernels | The Gated DeltaNet recurrence token by token in FP32 registers, prefill and decoding (~8000 tokens/s for Qwen3.6's 30 layers vs. ~120), with the conv1d update fused when decoding. With drafted tokens (`-DSPEC`), it writes a state per token (3 tokens: 0.22 vs. 0.74 ms per layer) and can fuse their conv1d update too (`-DCONV -DSPEC`, the window starting at the last accepted token: 0.18 ms, and no Triton launch; off by default, `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC=1`, see `qsa_ops.cl`). FP16 or (`-DBF16`, Qwen4) BF16 activations |
 | [`qsa.cl`](kernels/qsa.cl) | [`xpu_qsa.py`](../agx_ai/vllm/intel/xpu_qsa.py) | Qwen4's Triton QSA kernel (`qwen4_exp/xpu/ops/qsa.py`) | Qwen4's sparse attention over the 2048 tokens that its indexer selects (`-DBLOCKS`: given as blocks of 4, with the output gate applied), from the paged BF16 cache: a work-group per query row and KV head, the 8 query heads of the group scored together, online softmax. 2048 rows: 77 ms per layer vs. ~6400 ms (Triton's `tl.dot` as FMA loops); one row: 1.2 vs. ~4 ms. Also an FP8 e4m3 cache (`kv-cache-dtype: fp8`, `-DFP8`; keys converted via `half2`, `VLLM_XPU_OCL_QSA_FP8_KEYS`) and an NVFP4 cache (`kv-cache-dtype: nvfp4`, `-DNVFP4`: rows of 144 bytes, E2M1 pairs and an E4M3 scale per 16 values, read as halves with the same bits; 1.65x the tokens of FP8): 2048 rows 83.5 ms per layer as with FP8, one row 1.10 vs. 1.41 ms ([`test_qsa_nvfp4.py`](kernels/test_qsa_nvfp4.py); upstream's Triton kernel made 6.4k prompts 4.4x as slow) |
 | [`qsa_index.cl`](kernels/qsa_index.cl) | [`xpu_qsa.py`](../agx_ai/vllm/intel/xpu_qsa.py) (`index_scores`) | Triton's scores of Qwen4's QSA indexer (`qwen4_exp/xpu/ops/qsa_indexer.py`) | Each query row against all compressed keys. 4096 keys: 0.04 ms for 3 rows (Triton ~0.8 ms), 9.4 ms for 2048 rows (Triton's needs 160 KiB of shared local memory, and Meteor Lake has 64) |
-| [`qsa_ops.cl`](kernels/qsa_ops.cl) | [`xpu_qsa_ops.py`](../agx_ai/vllm/intel/xpu_qsa_ops.py) | Qwen4's Triton `_store_qsa_rows_kernel` and `_compress_qsa_groups_kernel`, vLLM's `triton_mrope` | The QSA cache stores, the pooling of the indexer's key groups and the multimodal RoPE (QSA indexer and full-attention layers, cos and sin read from the cache without a gather and copies), bit-identical to Triton's: ~66 Triton launches less per step of Qwen4-35B-A3B with MTP 2, 0-2 % faster. Off by default (`VLLM_XPU_QSA_OPS=1`): the engine died on a gather's device assertion in 1 of 6 benchmarks with it, as with `hc.cl` ([`../vllm-l14`](../vllm-l14/README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)). Its `qsa_store_nvfp4` (`xpu_qsa.store_nvfp4`, on by default, `VLLM_XPU_OCL_QSA_STORE=0` turns it off) writes K and V of an NVFP4 cache in one launch, bit-identical to upstream's two Triton launches of `qsa_store_nvfp4_cache`: 2048 rows 0.13 vs. 0.67 ms per layer |
-| [`ple_conv.cl`](kernels/ple_conv.cl) | [`xpu_ple.py`](../agx_ai/vllm/intel/xpu_ple.py) | Triton's short convolution of Qwen4's PLE layer (`qwen4_exp/common/ops/ple.py`) | For correctness: Triton's Intel backend miscompiled it for prompts ([`../vllm-l14`](../vllm-l14/README.md#a-miscompiled-convolution)). No switch |
+| [`qsa_ops.cl`](kernels/qsa_ops.cl) | [`xpu_qsa_ops.py`](../agx_ai/vllm/intel/xpu_qsa_ops.py) | Qwen4's Triton `_store_qsa_rows_kernel` and `_compress_qsa_groups_kernel`, vLLM's `triton_mrope` | The QSA cache stores, the pooling of the indexer's key groups and the multimodal RoPE (QSA indexer and full-attention layers, cos and sin read from the cache without a gather and copies), bit-identical to Triton's: ~66 Triton launches less per step of Qwen4-35B-A3B with MTP 2, 0-2 % faster. Off by default (`VLLM_XPU_QSA_OPS=1`): the engine died on a gather's device assertion in 1 of 6 benchmarks with it, as with `hc.cl` ([`../vllm-l14`](../vllm-l14/changelog.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)). Its `qsa_store_nvfp4` (`xpu_qsa.store_nvfp4`, on by default, `VLLM_XPU_OCL_QSA_STORE=0` turns it off) writes K and V of an NVFP4 cache in one launch, bit-identical to upstream's two Triton launches of `qsa_store_nvfp4_cache`: 2048 rows 0.13 vs. 0.67 ms per layer |
+| [`ple_conv.cl`](kernels/ple_conv.cl) | [`xpu_ple.py`](../agx_ai/vllm/intel/xpu_ple.py) | Triton's short convolution of Qwen4's PLE layer (`qwen4_exp/common/ops/ple.py`) | For correctness: Triton's Intel backend miscompiled it for prompts ([`../vllm-l14`](../vllm-l14/changelog.md#a-miscompiled-convolution)). No switch |
 | [`dense.cl`](kernels/dense.cl) | [`xpu_dense.py`](../agx_ai/vllm/intel/xpu_dense.py) | oneDNN's BF16/FP16 GEMM for 1-4 rows | The unquantized BF16 linear layers of Qwen4 when decoding: oneDNN read their weights at ~4.5 GB/s. Few long rows are split along K (`-DKS`, up to 16 subgroups per 2 rows): Qwen4's hyper-connection down projection (272 x 8192) 222 -> 92 us |
-| [`dense.cl`](kernels/dense.cl) (`-DSILU_N`, `gemv_gate_mix`) | [`xpu_hc.py`](../agx_ai/vllm/intel/xpu_hc.py) | Qwen4's `hc_silu` and `hc_gate_mix` (Triton) | Fused into the hyper-connections' down and up projections when decoding: 160 Triton launches less per step, whose host time limits decoding on Meteor Lake ([`../vllm-l14`](../vllm-l14/README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)) |
-| [`hc.cl`](kernels/hc.cl) | [`xpu_hc.py`](../agx_ai/vllm/intel/xpu_hc.py) | Qwen4's `hc_combine_norm` (Triton) | The hyper-connection combine with the next input norm, 80 Triton launches less per step, 1-3 % faster in RAM. Off by default (`VLLM_XPU_HC_COMBINE_OCL=1`): it crashed the engine on a busy, hot laptop, for an unknown reason ([`../vllm-l14`](../vllm-l14/README.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)) |
+| [`dense.cl`](kernels/dense.cl) (`-DSILU_N`, `gemv_gate_mix`) | [`xpu_hc.py`](../agx_ai/vllm/intel/xpu_hc.py) | Qwen4's `hc_silu` and `hc_gate_mix` (Triton) | Fused into the hyper-connections' down and up projections when decoding: 160 Triton launches less per step, whose host time limits decoding on Meteor Lake ([`../vllm-l14`](../vllm-l14/changelog.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)) |
+| [`hc.cl`](kernels/hc.cl) | [`xpu_hc.py`](../agx_ai/vllm/intel/xpu_hc.py) | Qwen4's `hc_combine_norm` (Triton) | The hyper-connection combine with the next input norm, 80 Triton launches less per step, 1-3 % faster in RAM. Off by default (`VLLM_XPU_HC_COMBINE_OCL=1`): it crashed the engine on a busy, hot laptop, for an unknown reason ([`../vllm-l14`](../vllm-l14/changelog.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)) |
 
 Each module has a switch (`VLLM_XPU_W4A8`, `VLLM_XPU_OCL_ATTN`, `VLLM_XPU_OCL_GDN`, `VLLM_XPU_OCL_QSA`,
 `VLLM_XPU_DENSE_GEMV`, `VLLM_XPU_HC_FUSED`, all on by default) and falls back
@@ -120,11 +120,11 @@ latest tag for Gemma 4 and Qwen3.5/3.6). The patch has the hooks of `vllm-intel.
     ([`qwen4_ple.py`](../agx_ai/vllm/intel/qwen4_ple.py)) instead of 41 GB of pinned RAM, with direct I/O into a row
     cache ([`ple_table.py`](../agx_ai/vllm/intel/ple_table.py); `AGX_QWEN4_PLE_IO=mmap` for a memory map,
     `AGX_QWEN4_PLE_CACHE_MIB` 256, `AGX_QWEN4_PLE_THREADS` 8, `AGX_QWEN4_PLE_TRACE` a directory for a trace of the
-    lookups; [`../vllm-l14`](../vllm-l14/README.md#the-n-gram-table-on-the-ssd)). Upstream's own `disk_offload` (engram
+    lookups; [`../vllm-l14`](../vllm-l14/changelog.md#the-n-gram-table-on-the-ssd)). Upstream's own `disk_offload` (engram
     config) is used if it is set.
   - The routed experts on the SSD instead of in RAM, with `{"expert_cache_gib": N}` in `additional-config`
     ([`xpu_experts.py`](../agx_ai/vllm/intel/xpu_experts.py), [`expert_cache.cpp`](expert_cache.cpp),
-    [`../vllm-l14`](../vllm-l14/README.md#experts-on-the-ssd-2026-12-11)): `compressed_tensors_moe_wna16.py` allocates no
+    [`../vllm-l14`](../vllm-l14/changelog.md#experts-on-the-ssd-2026-12-11)): `compressed_tensors_moe_wna16.py` allocates no
     experts, `ep_weight_filter.py` skips them when loading, and `model.py` registers each layer's router for reading the
     next layer's experts ahead. A cache of N GiB in shared USM, which the kernels of `moe.cl` read by slot; between the
     kernels of each MoE layer, a host task on PyTorch's queue (`serve_experts` of `ocl.cpp`) has the missing experts read
@@ -157,7 +157,7 @@ latest tag for Gemma 4 and Qwen3.5/3.6). The patch has the hooks of `vllm-intel.
 
 MTP works since 2026-12-10, without additional host waits (`VLLM_XPU_OCL_WAIT_EVERY_ALL`, default 0: off): 2 drafted
 tokens generate ~1.4 times as fast in chat and ~1.9 times in edits
-([`../vllm-l14`](../vllm-l14/README.md#the-xe-driver-and-mtp-2026-12-10)).
+([`../vllm-l14`](../vllm-l14/changelog.md#the-xe-driver-and-mtp-2026-12-10)).
 
 ### Memory: the SYCL device images (2026-12-07)
 
@@ -172,7 +172,7 @@ volume), keeps only the members for `SYCL_IMAGE_CACHE_DEVICE` (a comma list such
 or unset: all), memory-maps the file and hands the runtime an uncompressed table that points at the mapping. The
 pages are then page cache, shared and reclaimable, instead of private heap. On Meteor Lake, only `generic_ir` is used
 (the driver JIT-compiles it; the 12.70/12.71/12.74 AOT members were rejected), so the configuration of
-[`../vllm-l14`](../vllm-l14/README.md#memory) keeps only it (a 0.45 GiB cache instead of 9 GiB).
+[`../vllm-l14`](../vllm-l14/changelog.md#memory) keeps only it (a 0.45 GiB cache instead of 9 GiB).
 `SYCL_IMAGE_CACHE_DIR=0` turns it off, and `SYCL_IMAGE_CACHE_VERBOSE=1` logs each table.
 
 `VLLM_XPU_MALLOC_TRIM_INTERVAL` (seconds, default 0: off) starts a thread in [`ocl.py`](../agx_ai/vllm/intel/ocl.py)
@@ -195,7 +195,7 @@ launches ~400 Triton kernels per decoding step: ~100 KB per token, ~3 GiB per da
 shared memory. [`ocl.py`](../agx_ai/vllm/intel/ocl.py) makes Triton build the launcher of the LTS line (an event per
 launch; the flag is part of the key of Triton's launcher cache), which leaves nothing and launches as fast (8.0-8.3
 vs. 8.6 us). `VLLM_XPU_TRITON_EVENT_SUBMIT=0` restores Triton's default. Details:
-[`../vllm-l14`](../vllm-l14/README.md#a-leak-of-gpu-memory-in-tritons-launcher).
+[`../vllm-l14`](../vllm-l14/changelog.md#a-leak-of-gpu-memory-in-tritons-launcher).
 
 `SYCL_CACHE_PERSISTENT` (the runtime's cache of JIT-compiled binaries) did not reduce the memory: the decompressed
 images are kept either way.
@@ -207,7 +207,7 @@ Intel's GPU compiler assumes by default that no buffer is larger than 4 GiB: it 
 tensor, which is larger than 2^32 bytes from ~550k tokens of Qwen4-35B-A3B on (NVFP4), and PyTorch's caching allocator
 rounds that allocation up to 2 MiB and placed other tensors in the tail. Qwen4's `hc_silu` (Triton) then wrote nothing
 to its output 4.396 GB from the start of the cache's allocation, and the model's output was garbage with any cache
-over 4.29 GB, even for short prompts ([`../vllm-l14`](../vllm-l14/README.md#1048576-tokens-2026-12-21)). Since
+over 4.29 GB, even for short prompts ([`../vllm-l14`](../vllm-l14/changelog.md#1048576-tokens-2026-12-21)). Since
 2026-12-21:
 - `vllm-intel-qwen4.patch` rounds vLLM's KV cache allocation up to the allocator's 2 MiB on XPU, so that no other
   tensor lands in its tail. This alone fixed the server (4.4 GB and 1048576 tokens).

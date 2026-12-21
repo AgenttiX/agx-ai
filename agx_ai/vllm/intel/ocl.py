@@ -37,7 +37,7 @@ except ImportError:  # no Triton (the kernel tests) or a Triton without knobs
 # objects, system RAM on an iGPU) that are never freed: ~100 KB per token of Qwen4-35B-A3B (~400 Triton kernels per
 # decoding step), 3+ GiB per day of serving. With the launcher of the LTS line (an event per launch), none, and a
 # launch takes the same time (8.0-8.3 vs. 8.6 us). The flag is part of the key of Triton's launcher cache
-# (vllm-l14/README.md#memory; 0: Triton's default).
+# (vllm-l14/changelog.md#memory; 0: Triton's default).
 if os.environ.get("VLLM_XPU_TRITON_EVENT_SUBMIT", "1") == "1":
     try:
         import triton.backends.intel.driver as _triton_driver
@@ -52,13 +52,13 @@ _ext: Any = None
 _lock = threading.RLock()
 # Every MALLOC_TRIM_INTERVAL seconds, return the free memory of glibc's heaps to the system (malloc_trim): the
 # engine's heap keeps the freed buffers of loading the model and of the driver's kernel compilations, which glibc
-# does not return by itself as they lie between live allocations (0: never; vllm-l14/README.md#memory).
+# does not return by itself as they lie between live allocations (0: never; vllm-l14/changelog.md#memory).
 MALLOC_TRIM_INTERVAL = float(os.environ.get("VLLM_XPU_MALLOC_TRIM_INTERVAL", "0"))
 
 
 # At the first step after one of at least this many tokens (a prompt chunk), return the blocks that PyTorch's caching
 # allocator keeps to the driver (torch.xpu.empty_cache): the activations of a 2048-token chunk stay reserved as GPU
-# memory, which is system RAM on an iGPU (0: never; vllm-l14/README.md#memory). Called by the model (step_tokens).
+# memory, which is system RAM on an iGPU (0: never; vllm-l14/changelog.md#memory). Called by the model (step_tokens).
 EMPTY_CACHE_AFTER_PREFILL = int(os.environ.get("VLLM_XPU_EMPTY_CACHE_AFTER_PREFILL", "0"))
 _last_step_tokens = 0
 _steps = 0

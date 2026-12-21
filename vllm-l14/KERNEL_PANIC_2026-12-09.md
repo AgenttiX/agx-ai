@@ -10,7 +10,7 @@ The ThinkPad L14 Gen 5 froze with a black screen and a blinking Caps Lock light 
   driver bug, whatever vLLM or its kernels did.
 - **Status:** not fixed in i915: the installed kernel was the newest that Ubuntu offered. Since 2026-12-10, the laptop
   runs the xe driver, with no panic in a night of the same benchmarks
-  ([README.md](README.md#the-xe-driver-and-mtp-2026-12-10)).
+  ([README.md](changelog.md#the-xe-driver-and-mtp-2026-12-10)).
 
 ## System
 
@@ -130,7 +130,7 @@ not specific to MTP or to vLLM: the journal has the same "Fence expiration time 
 
 **Update (2026-12-10):** the MTP hangs also occurred with the xe driver. They came from vLLM's second queue for the
 copies of the results, and stopped when the copies moved to the main queue
-([README.md](README.md#the-gpu-hangs-a-second-queue)). The cause of the other programs' fence timeouts is not known.
+([README.md](changelog.md#the-gpu-hangs-a-second-queue)). The cause of the other programs' fence timeouts is not known.
 
 ## The xe driver
 
@@ -146,7 +146,7 @@ i915. The plan for testing xe was:
 
 1. `lspci -nnk -s 00:02.0` shows `Kernel driver in use: xe`, and the display, external monitors and suspend work.
 2. The configuration without MTP: correct output, and the speed and memory against i915
-   ([README.md](README.md#further-optimizations-of-qwen4-35b-a3b-2026-12-07-to-2026-12-08)).
+   ([README.md](changelog.md#further-optimizations-of-qwen4-35b-a3b-2026-12-07-to-2026-12-08)).
 3. MTP 2 with no additional host waits (`VLLM_XPU_OCL_WAIT_EVERY_ALL=0`), which hung within a few requests on i915.
 4. The full benchmark, and then 1 and 3 drafted tokens.
 

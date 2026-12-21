@@ -19,7 +19,7 @@ kv-cache-memory-bytes: 850000000
 # vLLM only checks at startup that this fraction of the 28.56 GiB that Level Zero offers is free; with the KV cache
 # set explicitly, it does not limit the memory used. The xe driver keeps the freed pages of earlier GPU programs in a
 # pool until something else needs them, so a restarted server sees as little as 6.8 GiB as free: the value is low, and
-# the check says nothing. Close other large programs before starting (README.md#memory-with-the-xe-driver).
+# the check says nothing. Close other large programs before starting (changelog.md#memory-with-the-xe-driver).
 gpu-memory-utilization: 0.05
 # int8 KV with attn.cl (DP4A for Q K^T), called by the Triton backend (vllm-intel.patch).
 kv-cache-dtype: int8_per_token_head
@@ -27,7 +27,7 @@ kv-cache-dtype: int8_per_token_head
 # by gdn.cl.
 mamba-ssm-cache-dtype: float16
 attention-backend: TRITON_ATTN
-# No XPU graphs on this GPU; torch.compile was slower (README.md#launch-overhead-and-level-zero).
+# No XPU graphs on this GPU; torch.compile was slower (changelog.md#launch-overhead-and-level-zero).
 enforce-eager: true
 # The prefill chunk (not tuned on this GPU), and one request at a time: the RAM holds one full-length request.
 max-num-batched-tokens: 2048

@@ -3,7 +3,7 @@
 # config-qwen4-35b-a3b-vision.yaml and an 11 GiB cache of the experts. Chat 20.1, 6.4k 18.9, edits 25.8 t/s, prompts
 # 246-255 t/s; generation at 32k and 100k tokens 18.9 t/s (prompts 240 and 231 t/s); a 1280x960 image in 10 s; at
 # least 3.8 GB of RAM left available with the desktop and the Claude app open
-# (README.md#524288-tokens-with-images-and-video-2026-12-21). Against the text-only config-qwen4-35b-a3b-262k.yaml:
+# (changelog.md#524288-tokens-with-images-and-video-2026-12-21). Against the text-only config-qwen4-35b-a3b-262k.yaml:
 # 5-8 % slower in generation, from the 3 GiB smaller expert cache.
 # The comments of the settings that the configs share are in config-qwen4-35b-a3b.yaml,
 # config-qwen4-35b-a3b-ssd.yaml, config-qwen4-35b-a3b-262k.yaml and config-qwen4-35b-a3b-vision.yaml.
@@ -23,7 +23,7 @@ mm-encoder-attn-backend: TORCH_SDPA
 mm-processor-cache-gb: 0
 
 # The largest power of two whose KV cache stays below 2^32 bytes, which images built before 2026-12-21 need (a larger
-# cache corrupted the output: README.md#1048576-tokens-2026-12-21). With 3 GiB more of experts in RAM than the
+# cache corrupted the output: changelog.md#1048576-tokens-2026-12-21). With 3 GiB more of experts in RAM than the
 # model's 1048576 tokens (config-qwen4-35b-a3b-1m.yaml) leave, 16-17 % faster in generation. 4.25 GB hold 571157
 # tokens (1.09 times the context) with MTP 2.
 max-model-len: 524288

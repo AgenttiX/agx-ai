@@ -8,7 +8,7 @@ model: /models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
 served-model-name: google/gemma-4-26b-a4b-qat
 # Bit-exact in FP16 (as the QAT checkpoints); the OpenCL C kernels take FP16.
 dtype: float16
-# Images and video: the vision tower runs on the iGPU (README.md#images-video-and-audio). The 26B has no audio tower.
+# Images and video: the vision tower runs on the iGPU (changelog.md#images-video-and-audio). The 26B has no audio tower.
 limit-mm-per-prompt: {"image": 4, "video": 1}
 # No cache of processed images in the API server (RAM).
 mm-processor-cache-gb: 0
@@ -21,13 +21,13 @@ kv-cache-memory-bytes: 2200000000
 # vLLM only checks at startup that this fraction of the 28.56 GiB that Level Zero offers is free; with the KV cache
 # set explicitly, it does not limit the memory used. The xe driver keeps the freed pages of earlier GPU programs in a
 # pool until something else needs them, so a restarted server sees as little as 6.8 GiB as free: the value is low, and
-# the check says nothing. Close other large programs before starting (README.md#memory-with-the-xe-driver).
+# the check says nothing. Close other large programs before starting (changelog.md#memory-with-the-xe-driver).
 gpu-memory-utilization: 0.05
-# As in config-gemma-4-e2b-qat.yaml: int8 KV with attn.cl (DP4A, README.md#quality), called by the Triton
+# As in config-gemma-4-e2b-qat.yaml: int8 KV with attn.cl (DP4A, changelog.md#quality), called by the Triton
 # backend (vllm-intel.patch).
 kv-cache-dtype: int8_per_token_head
 attention-backend: TRITON_ATTN
-# No XPU graphs on this GPU; torch.compile was slower (README.md#launch-overhead-and-level-zero).
+# No XPU graphs on this GPU; torch.compile was slower (changelog.md#launch-overhead-and-level-zero).
 enforce-eager: true
 # The prefill chunk: also the largest image or video that fits in one step (a 1280x960 image is ~280 tokens, the
 # 16-frame test video 1178). Not tuned on this GPU (the prefill kernels reach their speed at ~512 rows).
