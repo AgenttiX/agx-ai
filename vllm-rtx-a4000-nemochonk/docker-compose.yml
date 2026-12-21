@@ -60,6 +60,13 @@ services:
       # While they wait, the CPU threads read the next block's cold experts, predicted by its router from this block's input,
       # into their L3 caches: 3-8 % shorter decode steps (README.md)
       NEMOCHONK_PREDICT: ${NEMOCHONK_PREDICT:-1}
+      # The hot experts of a decode step's block start on another stream when the CPU's do, next to the block's mixer,
+      # whose small kernels and all-reduces leave the VRAM's bandwidth idle: with the GDP's o_proj in int8 (by default),
+      # 2.4-3.5 % shorter steps (README.md, "The GPU's work in decode steps")
+      NEMOCHONK_HOT_EARLY: ${NEMOCHONK_HOT_EARLY:-1}
+      # The routed experts' latent projections in int8 too, which lie between the MoE blocks: chat and edits another 2 %
+      # faster, KLD at the noise floor, 32 MiB less VRAM
+      NEMOCHONK_INT8_LATENT: ${NEMOCHONK_INT8_LATENT:-1}
       # No PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: vLLM's custom all-reduce cannot share such buffers ('invalid
       # argument' at the capture of the CUDA graphs).
     ipc: host

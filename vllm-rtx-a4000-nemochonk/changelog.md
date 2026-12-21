@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-21: the GPU's work in decode steps
+
+Decode steps ~5 % shorter in chat and edits, ~2 % at 32k tokens (chat 14.68 instead of 15.52 ms, edits 15.93 instead of 16.89, in two
+comparisons of 8 and 6 starts in alternating order); prompts unchanged. README.md, "The GPU's work in decode steps".
+
+- The GDP's `o_proj` in int8 (with TP 2 it was below the size that `agx_int8.py` converts, and went through cuBLAS in BF16).
+- `NEMOCHONK_HOT_EARLY=1`: the hot experts start on another stream with the request to the CPU, next to the block's mixer.
+- `NEMOCHONK_INT8_LATENT=1`: the routed experts' latent projections in int8, between the MoE blocks (32 MiB less idle VRAM, the same
+  peaks; the 225 MiB more of an earlier test did not reproduce).
+- Fixed: the router of the prediction shared the split kernel's counters with the kernels of the main stream, and ran at the same time
+  as some of them (the sparse attention's qkv) in the published image; no wrong answers were seen.
+- Not adopted: a CUDA-core GEMV for the dense layers (faster only for one token), other tiles of Humming's w1 (3-5 µs per block).
+
 ## 2026-12-20: a faster CPU kernel
 
 Decode steps 1.5-2.2 % shorter (chat 15.66 instead of 15.89 ms, edits 17.13 instead of 17.41), prompts of 32k tokens 2 % faster, both

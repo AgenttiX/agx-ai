@@ -347,6 +347,15 @@ What has given the largest gains, roughly in order:
     layers). One `fence.sc.sys` in the program that publishes the request is enough when it has acquired the other
     programs' writes through an atomic counter (one in every program: 26 µs). Poll the response from one program and
     hand it on through GPU memory: 8 programs polling host memory slowed the kernels beside them up to 10 times.
+  - **Side streams once the CPU experts are fast** (Mistral 5 Nano, 2x RTX A4000, 2026-12-21,
+    [README](../vllm-rtx-a4000-nemochonk/README.md#the-gpus-work-in-decode-steps-2026-12-21)): when the CPU answers before the GPU
+    needs it in most layers, the GPU's work between the CPU request and its wait is on the critical path again. Starting
+    the GPU's own (hot) experts on a side stream with the request, next to the mixer's small kernels and all-reduces, made
+    the window 30 µs shorter (278 -> 248 µs) although each kernel took longer; with a layer that was below the size
+    threshold of the int8 conversion (cuBLAS BF16 21 µs -> Triton int8 9 µs) 3-3.5 % shorter steps; the int8 latent
+    projections between the blocks another 2 %. A hand-written CUDA-core GEMV (16 B per lane, rows sharing the loads of x) beat the Triton
+    tensor-core split kernel only for one token, not for the 3-4 that MTP verifies. Split-K kernels that count their
+    finished parts in a shared buffer must not share it with a kernel on another stream.
   - **Linear layers for a few tokens on gfx906** (2026-12-10, `vllm-radeon-vii/agx_gfx906/gemv.hip`): exllama's kernel took
     ~44 us for 3 tokens whatever the matrix, 5 times the time to read it. K split into segments for ~500 waves, with the
     last one adding up the partial sums: 15-21 us; a 128 x 2816 FP16 router 120 -> 12 us. Gemma 4 26B-A4B with MTP: +33 %.

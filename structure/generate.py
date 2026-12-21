@@ -198,10 +198,11 @@ def machines() -> list[Machine]:
                 # the VL servers
                 # (2026-12-19, the CPU servers sharing their jobs, experts in the fast part of the RAM, started
                 # before the block's mixer, 2-3 drafts: chat 117-120 t/s; 2026-12-20, with a faster CPU
-                # kernel: chat 123 t/s, 6.4k-token prompt 2772 t/s, up to 4 requests at once).
+                # kernel: chat 123 t/s, 6.4k-token prompt 2772 t/s, up to 4 requests at once; 2026-12-21, the hot
+                # experts next to the mixer and more layers in int8: chat 126 t/s, 2778 t/s).
                 [
                     ("", "PaperQA2 RAG", "", ""),
-                    (vllm, "Mistral 5 Nano", "123", "2772"),
+                    (vllm, "Mistral 5 Nano", "126", "2778"),
                     (vllm, "Qwen4-35B-A3B", "234", "4321"),
                     (vllm, "Qwen3.8-27B", "102", "1449"),
                     (vllm, gemma_moe, "254", "4760"),

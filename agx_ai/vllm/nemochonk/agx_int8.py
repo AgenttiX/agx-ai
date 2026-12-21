@@ -7,6 +7,8 @@ Triton kernel in decode steps (16-row tiles, narrow blocks of outputs, the input
 BF16 copy of the weight in a workspace and cuBLAS in prompt chunks. The layers that were trained without FP8 weights
 stay in BF16: the router, the latent projections of the routed experts and the indexer's small projection, which use
 the same kernel in decode steps, and the Gated DeltaProduct's convolution, decay and beta (gdp_decode_prep.py).
+NEMOCHONK_INT8_LATENT=1 converts the latent projections too, which lie on the critical path between the MoE blocks
+(../../../vllm-rtx-a4000-nemochonk/README.md, "The GPU's work in decode steps").
 """
 
 import os
@@ -139,20 +141,25 @@ def tiles(n: int, k: int, int8: bool) -> Tiles:
 
 
 #: Counters of the finished splits per block of outputs, zero between the launches (made by convert(), as they must not
-#: be in a CUDA graph's memory pool)
+#: be in a CUDA graph's memory pool). Kernels that can run at the same time on other streams (the prediction of the next
+#: block's experts, agx_offload.py) need their own: they would add to the counts of the other kernel's blocks.
 _DONE: dict[torch.device, torch.Tensor] = {}
+_SIDE_DONE: dict[torch.device, torch.Tensor] = {}
 
 
 def small_linear(x: torch.Tensor, w: torch.Tensor, scale: torch.Tensor | None = None,
-                 out_dtype: torch.dtype | None = None) -> torch.Tensor:
-    """``x @ w.T`` for up to 16 rows of BF16 x ``[M, K]``, w in BF16 or in int8 with its scales (contiguous)."""
+                 out_dtype: torch.dtype | None = None, side: bool = False) -> torch.Tensor:
+    """``x @ w.T`` for up to 16 rows of BF16 x ``[M, K]``, w in BF16 or in int8 with its scales (contiguous).
+
+    side: on a stream next to the model's, with counters of its own.
+    """
     if x.stride(-1) != 1:
         x = x.contiguous()
     m, k = x.shape
     n = w.shape[0]
     tile = tiles(n, k, scale is not None)
     blocks = triton.cdiv(n, tile.block_n)
-    done = _DONE[x.device]
+    done = (_SIDE_DONE if side else _DONE)[x.device]
     out = torch.empty((m, n), dtype=out_dtype or x.dtype, device=x.device)
     parts = out if tile.splits == 1 else torch.empty(blocks * tile.splits * 16 * tile.block_n, dtype=torch.float32,
                                                      device=x.device)
@@ -208,12 +215,25 @@ class SmallMethod:
 
 #: Small layers in BF16, as in the training (the others were trained with FP8 weights)
 SMALL: tuple[str, ...] = ("routed_expert_down_proj", "routed_expert_up_proj", "wk_weights_proj")
-#: Layers below MIN_ELEMENTS that are converted too
+#: Layers below MIN_ELEMENTS that are converted too: the indexer's wq_b, and the Gated DeltaProduct's o_proj (3072 x 768
+#: with TP 2: 8.9 instead of 20.9 us in cuBLAS, 30 times per decode step; NEMOCHONK_INT8_OPROJ=0: BF16)
 SMALL_INT8: tuple[str, ...] = ("wq_b",)
+#: The latent projections of the routed experts in int8 too (NEMOCHONK_INT8_LATENT=1), between the MoE blocks
+LATENT: tuple[str, ...] = ("routed_expert_down_proj", "routed_expert_up_proj")
 
 
-def route(gate: nn.Module, x: torch.Tensor) -> torch.Tensor:
-    """The FP32 logits of the router (a GateLinear, see convert()).
+def small_int8() -> tuple[str, ...]:
+    """The layers below MIN_ELEMENTS that are converted, by the environment variables."""
+    out = SMALL_INT8
+    if os.environ.get("NEMOCHONK_INT8_OPROJ", "1") == "1":
+        out += ("o_proj",)
+    if os.environ.get("NEMOCHONK_INT8_LATENT", "0") == "1":
+        out += LATENT
+    return out
+
+
+def route(gate: nn.Module, x: torch.Tensor, side: bool = False) -> torch.Tensor:
+    """The FP32 logits of the router (a GateLinear, see convert()); side: on another stream (small_linear()).
 
     The fork multiplies in FP32. The checkpoint's weights are BF16, as is x, so the products with the BF16 weights are
     the same: the logits differ only by the order of the FP32 sum.
@@ -223,7 +243,7 @@ def route(gate: nn.Module, x: torch.Tensor) -> torch.Tensor:
         return gate(x)[0]
     if x.shape[0] > 16:
         return torch.mm(x, w.t(), out_dtype=torch.float32)
-    return small_linear(x, w, out_dtype=torch.float32)
+    return small_linear(x, w, out_dtype=torch.float32, side=side)
 
 
 def convert(model: nn.Module) -> tuple[int, int]:
@@ -232,9 +252,11 @@ def convert(model: nn.Module) -> tuple[int, int]:
     from vllm.model_executor.layers.vocab_parallel_embedding import ParallelLMHead  # noqa: PLC0415
 
     layers, saved = 0, 0
+    converted = small_int8()
     device = next(model.parameters()).device
     if device not in _DONE:
         _DONE[device] = torch.zeros(4096, dtype=torch.int32, device=device)
+        _SIDE_DONE[device] = torch.zeros(4096, dtype=torch.int32, device=device)
     for name, module in model.named_modules():
         method = getattr(module, "quant_method", None)
         if not isinstance(module, LinearBase | ParallelLMHead) or not isinstance(method, UnquantizedLinearMethod):
@@ -248,12 +270,13 @@ def convert(model: nn.Module) -> tuple[int, int]:
                 saved += weight.numel() * 2
                 weight.data = torch.empty((0, weight.shape[1]), dtype=torch.float32, device=weight.device)
             continue
-        if leaf in SMALL and weight is not None and weight.dtype == torch.bfloat16 and weight.is_contiguous():
+        if (leaf in SMALL and leaf not in converted and weight is not None and weight.dtype == torch.bfloat16
+                and weight.is_contiguous()):
             small: Any = module
             small.quant_method = SmallMethod(method)
             continue
         if (weight is None or weight.dtype != torch.bfloat16 or weight.dim() != 2 or weight.shape[1] % GROUP
-                or (weight.numel() < MIN_ELEMENTS and leaf not in SMALL_INT8) or leaf == "gate" or "conv1d" in name):
+                or (weight.numel() < MIN_ELEMENTS and leaf not in converted) or leaf == "gate" or "conv1d" in name):
             continue
         q, scale = quantize(weight.data)
         module.register_buffer("agx_q", q, persistent=False)

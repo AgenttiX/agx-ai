@@ -104,6 +104,8 @@ class Submitted(NamedTuple):
     local: torch.Tensor
     #: Whether the GPU computes some of the cold experts from the RAM
     direct: bool
+    #: The sums of the hot experts, computed on another stream since begin() (NEMOCHONK_HOT_EARLY), or None
+    part: torch.Tensor | None = None
 
 
 class Chunk(NamedTuple):
@@ -490,6 +492,10 @@ class Offload:
         self.gap: int = 1
         self.predict_stream: torch.cuda.Stream = torch.cuda.Stream()
         self.predicting: bool = False
+        #: The hot experts of a decode step's block start with the CPU's, next to the block's mixer: the mixer's small
+        #: kernels and all-reduces leave the memory's bandwidth idle (../../../vllm-rtx-a4000-nemochonk/README.md)
+        self.hot_early: bool = os.environ.get("NEMOCHONK_HOT_EARLY", "0") == "1"
+        self.hot_stream: torch.cuda.Stream = torch.cuda.Stream()
         #: Each block's router and the biases of its scores, if the next block's experts are predicted
         self.routers: dict[int, tuple[Any, torch.Tensor | None]] = (
             routers if self.steal and os.environ.get("NEMOCHONK_PREDICT", "0") == "1" else {})
@@ -610,7 +616,7 @@ class Offload:
         # memory is used again, the prediction is only useless.
         self.predict_stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(self.predict_stream):
-            logits = agx_int8.route(gate, router_input).contiguous()
+            logits = agx_int8.route(gate, router_input, side=True).contiguous()
             check(self.lib.nemo_predict(pointer(logits), None if bias is None else pointer(bias),
                                         pointer(self.slots[block + 1]), logits.shape[0], block, block + 1,
                                         pointer(self.counter), pointer(self.shared), stream()))
@@ -643,18 +649,32 @@ class Offload:
             with torch.cuda.stream(self.direct_stream):
                 check(self.lib.nemo_direct(pointer(x), tokens, pointer(self.gpu_address[block]),
                                            pointer(self.direct_work), self.direct, stream()))
-        return Submitted(block, x, weights, local, direct)
+        part = None
+        if self.hot_early:  # next to the mixer until finish()
+            self.hot_stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(self.hot_stream):
+                part = self._hot(block, x, local)
+        return Submitted(block, x, weights, local, direct, part)
 
-    def _finish_step(self, sent: Submitted) -> torch.Tensor:
-        """Compute the hot experts of a decode step, then wait for the cold ones and add them."""
-        block, x, weights, local, direct = sent
+    def _hot(self, block: int, x: torch.Tensor, local: torch.Tensor) -> torch.Tensor:
+        """The sums of the hot experts of a decode step's block, per pair and slice of neurons (hot.cu)."""
         tokens = x.shape[0]
-        out = torch.empty_like(x)
         part = torch.empty(self.lib.nemo_hot_bytes(tokens), dtype=torch.uint8, device=x.device)
         if block in self.pools:
             pool = self.pools[block]
             h = pool.first.gemm(x, local, {}, False)
             check(self.lib.nemo_hot(pointer(pool.second), pointer(h), pointer(local), pointer(part), tokens, stream()))
+        return part
+
+    def _finish_step(self, sent: Submitted) -> torch.Tensor:
+        """Compute the hot experts of a decode step, then wait for the cold ones and add them."""
+        block, x, weights, local, direct, part = sent
+        tokens = x.shape[0]
+        out = torch.empty_like(x)
+        if part is None:
+            part = self._hot(block, x, local)
+        else:
+            torch.cuda.current_stream().wait_stream(self.hot_stream)
         if direct:
             torch.cuda.current_stream().wait_stream(self.direct_stream)
         check(self.lib.nemo_finish(pointer(part), pointer(local), pointer(weights), pointer(out), tokens, block,

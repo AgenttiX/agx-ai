@@ -10,10 +10,10 @@ The same ports and API key as `../vllm-rtx-a4000-qwen4` (the LLM on 9931, the em
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, 48 in its VRAM, which follow the conversation, and all of them in its pinned RAM (the cold ones computed in decode by the CPU, 8 threads per GPU on one CCX of two CCDs each, during the block's mixer, with the next block's read into the L3 caches in advance; streamed to the GPU in prompts), the most used ones in the fastest places of the RAM; the dense layers in int8 (split between the GPUs), the rest in BF16; int8 KV cache with the sparse attention's K/V in RAM, those of the latest 64k tokens in VRAM too; the indexer's scores on the tensor cores; MTP with 2 drafted tokens, or 3 while nearly all are accepted, from the 32768 most frequent tokens (their int8 rows split evenly between the GPUs); text and images, the vision tower streamed from RAM; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1084164 tokens); the VL models 4096 | 12727 / 12664 MiB idle with the VL servers; 15235 / 14992 MiB with text (prompts up to 1M tokens; 15403 / 15198 MiB in another start, up to 100k); 14953 / 15166 MiB with four requests and images on all three servers (up to 15307 / 15550 MiB in an earlier start with one request) | Mistral 70-75 GiB (2 x 23.1 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower; up to 85 GiB at the start) + 8-11 GiB for each VL server: ~90 GiB in all | chat 123 t/s, long answers 129 t/s; 132 / 119 / 136 t/s at 6.4k / 32k / 100k; edits 195 t/s; 77 t/s at 1M; four requests at once 159-167 t/s in total | 2772 / 3581 / 3561 t/s at 6.4k / 32k / 100k; 1M tokens in 8.5 min (2033 t/s on average) | up to 4 requests at once, which share the context; retrieval 88/88 at 10k and 34k tokens, 42/44 at 100k, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)), in the newer 44-question test at 300k 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, 48 in its VRAM, which follow the conversation, and all of them in its pinned RAM (the cold ones computed in decode by the CPU, 8 threads per GPU on one CCX of two CCDs each, during the block's mixer, with the next block's read into the L3 caches in advance; streamed to the GPU in prompts), the most used ones in the fastest places of the RAM; the dense layers in int8 (split between the GPUs), also the GDP's output projection and the experts' latent projections, the rest in BF16; the hot experts on another stream next to the mixer; int8 KV cache with the sparse attention's K/V in RAM, those of the latest 64k tokens in VRAM too; the indexer's scores on the tensor cores; MTP with 2 drafted tokens, or 3 while nearly all are accepted, from the 32768 most frequent tokens (their int8 rows split evenly between the GPUs); text and images, the vision tower streamed from RAM; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1084164 tokens); the VL models 4096 | 13103 / 13040 MiB idle with the VL servers (13055 / 12992 before the int8 projections, measured the same way; 12727 / 12664 in an earlier measurement); 15295 / 15222 MiB with text up to 100k (14795 / 14732 MiB in a start with only a 1M-token prompt); 14953 / 15166 MiB with four requests and images on all three servers (up to 15307 / 15550 MiB in an earlier start with one request) | Mistral 70-75 GiB (2 x 23.1 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower; up to 85 GiB at the start) + 8-11 GiB for each VL server: ~90 GiB in all | chat 126 t/s, long answers 134 t/s; 137 / 125 / 133 t/s at 6.4k / 32k / 100k; edits 201 t/s; 84 t/s at 1M; four requests at once 159-167 t/s in total | 2778 / 3569 / 3568 t/s at 6.4k / 32k / 100k; 1M tokens in 8.5 min (2045 t/s on average) | up to 4 requests at once, which share the context; retrieval 88/88 at 10k and 34k tokens, 42/44 at 100k, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)), in the newer 44-question test at 300k 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
 
-The speeds and the VRAM: 2026-12-20, with [the faster CPU kernel](#the-cpu-kernel-part-2-2026-12-20), the VL servers running and idle, one start. The tokens
-per second vary with the drafts; the time per step is compared there. Measured just before that kernel: 1M tokens and the VRAM with images. Not
+The speeds and the VRAM: 2026-12-21, with [the GPU's changes of that day](#the-gpus-work-in-decode-steps-2026-12-21), the VL servers running and idle, one start. The tokens
+per second vary with the drafts; the time per step is compared there. Measured before the changes of 2026-12-20 and 2026-12-21: the VRAM with images. Not
 measured since 2026-12-19: 300k tokens.
 
 The numbers of the sections below are from the days in their titles.
@@ -392,6 +392,96 @@ agents (16k tokens of context each, 4 runs of each kernel) the mean total rose f
 instructions it would save another ~15-30 % of w1, i.e. less than 1 % of a step, but the kernels of the GPUs and of the Radeon VII read
 the same layout.
 
+### The GPU's work in decode steps (2026-12-21)
+
+**Where the time goes now.** A trace with the kernels' names (Nsight Systems in the container, as [below](#prompts-without-the-wait-for-the-cpu-2026-12-20)),
+the edit test with the published image of 2026-12-20, GPU 0, 610 steps of 16.6 ms under the tracer, ms per step:
+
+| Kernels | ms per step |
+|---|---|
+| the split GEMV of `agx_int8.py` (the int8 dense layers, the BF16 latent projections and routers) | 7.88 |
+| the hot experts: Humming's w1 1.39, `hot.cu`'s w2 0.73, `moe_align_block_size` 0.21 | 2.33 |
+| `finish_kernel`: the wait for the CPU's experts, and the sum | 1.65 |
+| the all-reduces and all-gathers | 1.21 |
+| the GDP's `o_proj` in BF16 through cuBLAS (below `MIN_ELEMENTS` with TP 2) | 0.63 |
+| other kernels (norms, the GDP's recurrence, the indexer, the sparse attention, top-k, ...) | 2.80 |
+| (`predict_kernel` on its own stream, one program next to the rest) | (2.45) |
+
+Since the [faster CPU kernel](#the-cpu-kernel-part-2-2026-12-20) and the [preloaded experts](#the-next-blocks-experts-in-the-l3-caches-and-several-requests-2026-12-20),
+the CPU's experts are usually there first: the GPU computes for 278 µs (median) between a block's request to the CPU and
+`finish_kernel`, and waits there for more than 5 µs in only 30 % of the blocks. So the GPU's own kernels set the pace now. A block's
+work between `finish_kernel` and the next request (the latent up-projection, the residual, the next router and down-projection; 63 µs in
+the median) is always on the critical path; the work before `finish_kernel` only where the CPU is faster.
+
+**The kernels near their limit (not changed):**
+
+- **The dense layers.** `torch.sum` reads 404 GB/s from 400 MB on an RTX A4000 (of 448), 366 GB/s from 28 MB and 268 GB/s from 6 MB; the
+  split kernel reads 320-365 GB/s from 3-28 MB and 386 GB/s for the lm_head (403 MB). A CUDA-core GEMV (16 bytes per lane and load, the
+  loads of x shared by 1-4 rows per warp, the inputs split between 1-8 warps; 16 variants per shape), in CUDA graphs over distinct
+  weights, µs:
+
+  | Weight (per GPU) | 1 token: Triton | CUDA | 3 tokens: Triton | CUDA | 4 tokens: Triton | CUDA |
+  |---|---|---|---|---|---|---|
+  | GDP in_proj 9216 x 3072 int8 | 84.8 | 73.5 | 77.7 | 76.2 | 77.7 | 79.1 |
+  | shared expert w1 2048 x 3072 int8 | 19.4 | 17.9 | 19.5 | 19.9 | 19.5 | 22.0 |
+  | shared expert w2 3072 x 2048 int8 | 19.1 | 17.9 | 19.2 | 22.3 | 19.2 | 23.9 |
+  | router 512 x 3072 BF16 (FP32 out) | 7.1 | 5.8 | 7.1 | 7.0 | 7.1 | 7.5 |
+  | latent down-projection 768 x 3072 BF16 | 14.5 | 13.5 | 14.5 | 13.7 | 14.5 | 14.0 |
+
+  Faster only for one token; decode steps verify 3-4 (the drafts), where the arithmetic of the CUDA cores costs more than the tensor
+  cores' `tl.dot`. **Not adopted.**
+- **Humming's w1 of the hot experts**: ~30 µs + ~5 µs per expert for 4 tokens (~280 GB/s). Of 75 tile variants, the best
+  (`block_shape` 8 x 128 x 64, 4 CTAs per SM) took 3-5 µs less per call (45.1 instead of 48.1 µs for 8 experts). **Not adopted**: ~0.1 ms
+  per step, another order of the sums, and the change below hides most of this kernel.
+
+**The changes** ([`agx_int8.py`](../agx_ai/vllm/nemochonk/agx_int8.py), [`agx_offload.py`](../agx_ai/vllm/nemochonk/agx_offload.py)):
+
+1. **The GDP's `o_proj` in int8** (`NEMOCHONK_INT8_OPROJ`, on by default): 3072 x 768 per GPU with TP 2, below `MIN_ELEMENTS`, so it
+   stayed in BF16 and went through cuBLAS (21 µs in the trace). In int8 with the split kernel 8.9 µs, 30 times per step. With one GPU
+   (`../vllm-rtx3090-nemochonk`, 3072 x 1536) it was converted already.
+2. **The hot experts next to the mixer** (`NEMOCHONK_HOT_EARLY=1` in [`docker-compose.yml`](docker-compose.yml); off in the code, as
+   the RTX 3090's configuration has not been tested with it): Humming's w1 and `hot.cu`'s w2 start on another stream right after the
+   request to the CPU, as they need only the block's input and the experts' slots, and `finish_kernel` waits for that stream. They read
+   ~15 MB per block while the mixer runs its small kernels and all-reduces, which leave the VRAM's bandwidth idle.
+3. **The latent projections in int8** (`NEMOCHONK_INT8_LATENT=1` in `docker-compose.yml`, off in the code): the routed experts'
+   down- and up-projections (768 x 3072 and 3072 x 768, on both GPUs), which lie between the MoE blocks: ~9 instead of ~14 µs each.
+   [Tested before](#prompts-without-the-wait-for-the-cpu-2026-12-20) together with `NEMOCHONK_DIRECT=3`, with 225 MiB more VRAM; this did not
+   reproduce: alone, the idle VRAM is 32 MiB less, and the peaks are the same.
+4. **A fix:** the next block's router on the prediction's stream used the same counters of the split kernel's parts as the kernels of
+   the main stream, so that two kernels at the same time could add up each other's parts. It now has its own. This could happen before:
+   in the trace of the published image, the router ran at the same time as split kernels with parts 7205 times in 610 steps (5213 times
+   the sparse attention's qkv, 3 parts). No wrong answers were seen in the tests before or after (retrieval, `parallel_check`), so whether
+   it ever hit is not known.
+
+**Served** (starts in alternating order, as two starts differ by up to 6 %; ms per decode step from the metrics; the VL servers running and
+idle):
+
+| | Chat | Edits | 32k of context | Prompts of 32k | VRAM idle |
+|---|---|---|---|---|---|
+| Before (4 starts; the published image with the fix of item 4 and the switches off) | 15.35-15.87 (15.52) | 16.79-17.15 (16.89) | 16.02-16.45 (16.15) | 3574 t/s | 13055 / 12992 MiB |
+| **1 and 2** (4 starts) | 14.79-15.35 (**15.05**, -3.0 %) | 16.03-16.66 (**16.31**, -3.5 %) | 15.46-15.99 (**15.76**, -2.4 %) | 3573 t/s | 13135 / 13072 MiB |
+| 1 and 2 (3 more starts) | 14.82-15.16 (14.98) | 16.14-16.38 (16.23) | 15.41-15.60 (15.53) | | |
+| **1, 2 and 3** (3 starts, alternating with the line above) | 14.57-14.76 (**14.68**, -2.0 %) | 15.84-16.12 (**15.93**, -1.8 %) | 15.39-15.70 (15.56, +0.2 %) | | 13103 / 13040 MiB |
+
+Together about 5 % shorter steps in chat and edits (the products of the two comparisons), and ~2 % at 32k, where the CPU limits more often. The CPU answered in 242 µs on
+average (per request) in the starts before and 251-255 µs in the others, so the gain is not a faster CPU. The peaks of the VRAM in these tests
+were 14.8-15.2 GB per GPU in all variants.
+
+**Quality:** retrieval 88/88 at 9k and 33k tokens before and with each change; the mean KLD of the answers against those before was 0.0011
+with 1 and 2, and 0.0010 with 1, 2 and 3 (the noise floor between two runs of the same image: 0.0009-0.0011). `parallel_check` with 4
+clients: 138 answers, all right.
+
+**What changed in the step** (the trace with 1 and 2): the GPU computes for 248 instead of 278 µs between the request to the CPU and
+`finish_kernel` (median), and now waits for the CPU in 48 % of the blocks instead of 30 %. The kernels beside each other take longer
+each (Humming's w1 1.95 instead of 1.39 ms per step), but less of them is on the critical path. So in half of the blocks the CPU is the
+limit again; the work between the blocks (63 µs in the median, item 3) is not.
+
+**The whole** (the published image with the two changed modules mounted, i.e. the files that the next build copies; the VL servers
+running and idle; one start): chat 126 t/s, long answers 134, edits 201; 137 / 125 / 133 t/s at 6.4k / 32k / 100k, prompts there
+2778 / 3569 / 3568 t/s (single starts vary with the drafts; the tables above compare the steps); retrieval 131/132 at 9k, 33k and 101k tokens
+(130-132 before); `parallel_check` with 4 clients: 175 answers, all right; peak VRAM 15295 / 15222 MiB (15403 / 15198 before). In another
+start, a prompt of 1040032 tokens: 2045 t/s (2033 before), generation there 84 t/s (77), peak VRAM 14795 / 14732 MiB.
+
 ### Prompts without the wait for the CPU (2026-12-20)
 
 A trace with the kernels' names (Nsight Systems in the container, `nsys launch --trace=cuda --cuda-graph-trace=node` around `vllm
@@ -435,7 +525,8 @@ for ~260; the slowest tenth takes more than 637 µs and the slowest hundredth mo
 - The first looked 3-5 % faster in its first two starts and not in the next two: the starts differ by as much, as they get
   other places in the RAM.
 - int8 projections: 9 instead of 14 µs each in isolation, KLD at the noise floor (0.0024 against 0.0023), ~1 % faster steps, but 225 MiB more VRAM
-  per GPU for a reason that was not found. Not worth the smaller margin.
+  per GPU for a reason that was not found. Not worth the smaller margin. (Adopted on 2026-12-21, alone and with the VRAM unchanged:
+  [The GPU's work in decode steps](#the-gpus-work-in-decode-steps-2026-12-21).)
 
 ### Where the time goes, without a tracing profiler (2026-12-20)
 

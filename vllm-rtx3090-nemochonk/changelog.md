@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-21
+
+The vLLM image (`agx_int8.py`, `agx_offload.py`); tested only on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/changelog.md`).
+
+- Fixed: the router of the next block's prediction (`NEMOCHONK_PREDICT`) used the same counters of the split kernel's parts as the
+  kernels of the main stream, and on the RTX A4000s it ran at the same time as some of them (the sparse attention's qkv), so that their
+  sums could be wrong; it has its own now. No wrong answers were seen. The prediction is off in this configuration.
+- New switches, off by default here: `NEMOCHONK_HOT_EARLY=1` (the hot experts on another stream next to the mixer) and
+  `NEMOCHONK_INT8_LATENT=1` (the latent projections in int8). `NEMOCHONK_INT8_OPROJ` changes nothing with one GPU, whose GDP `o_proj`
+  was converted already.
+
 ## 2026-12-20 (3)
 
 Both images. A worker of the version before serves only the decode steps of the new vLLM image, and the other way round.
