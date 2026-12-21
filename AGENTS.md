@@ -79,6 +79,8 @@ abbreviated as `agx` in the hostnames.
 - When achieving a new performance record, check whether the computer is listed in `./structure/generate.py`, and whether it has the LLM model listed.
   If yes, then update the performance numbers in it.
   If the computer is listed but the LLM model is not, then mention this to the user.
+- When changing the input types of a model (e.g. images, video, audio), update its entry in the LiteLLM configuration
+  (`./litellm/config.yaml`) accordingly, if the model is included there.
 - If you encounter a bug in the LLM backend or its libraries,
   investigate whether the bug has been reported or fixed upstream.
   If it has been fixed, check whether there is a newer tag of the Docker base image (including beta and nightly versions) that includes the fix.

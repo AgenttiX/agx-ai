@@ -10,6 +10,12 @@ embeddings (2560 values per token in BF16) are copied to the GPU. Zen 2 has no f
 as BF16 there. With mm_device_do_normalize (the default since vLLM v0.33), the processor sends raw uint8 pixels,
 and the model's input normalization (input_norm) is applied here on the CPU too. The same module is used by the
 qwen38-flash-next-3090 runtime image of ../vllm-rtx3090-flash-next.
+
+QWEN38_VISION_GPU_ATTENTION=1 (default 0): the tower's attention on the GPU (PyTorch's SDPA in FP32, the queries, keys
+and values copied over PCIe), the rest on the CPU. On the ThinkPad T480 (4 cores, MX150; 2026-12-21) the attention took
+42 % of the tower's 29 s for a 1-megapixel image on the CPU; with it on the GPU, 23 s, with 72 MiB of VRAM at most
+(the whole tower streamed to the GPU in FP32: 13.6 s but 334 MiB, more than the server leaves free) and outputs within
+3e-6 of the CPU's (../vllm-t480/README.md#images-and-video-2026-12-21).
 """
 
 from collections.abc import Iterable
@@ -26,11 +32,35 @@ from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel  #
 
 DEVICE_ENV = "QWEN38_VISION_DEVICE"
 THREADS_ENV = "QWEN38_VISION_THREADS"
+GPU_ATTENTION_ENV = "QWEN38_VISION_GPU_ATTENTION"
+#: The name of the attention implementation below in transformers' registry
+GPU_ATTENTION = "agx_gpu_sdpa"
 
 
 def cpu_vision_enabled() -> bool:
     """Whether the vision tower should run on the CPU (QWEN38_VISION_DEVICE=cpu)."""
     return os.environ.get(DEVICE_ENV, "gpu").strip().lower() == "cpu"
+
+
+def _register_gpu_attention() -> None:
+    """Register transformers' SDPA attention on the GPU for CPU tensors as GPU_ATTENTION."""
+    from transformers import AttentionInterface  # noqa: PLC0415  # pyrefly: ignore[missing-import]
+    from transformers.integrations.sdpa_attention import (  # noqa: PLC0415  # pyrefly: ignore[missing-import]
+        sdpa_attention_forward,
+    )
+
+    def gpu_sdpa(
+        module: nn.Module, query: torch.Tensor, key: torch.Tensor, value: torch.Tensor,
+        attention_mask: torch.Tensor | None, **kwargs: Any,
+    ) -> tuple[torch.Tensor, Any]:
+        device = torch.device("cuda", torch.cuda.current_device())
+        mask = None if attention_mask is None else attention_mask.to(device)
+        out, weights = sdpa_attention_forward(
+            module, query.to(device), key.to(device), value.to(device), mask, **kwargs
+        )
+        return out.to("cpu"), weights
+
+    AttentionInterface.register(GPU_ATTENTION, gpu_sdpa)
 
 
 class CpuVisionTower(nn.Module):
@@ -42,7 +72,11 @@ class CpuVisionTower(nn.Module):
         super().__init__()
         cfg_dict = vision_config.to_dict() if hasattr(vision_config, "to_dict") else dict(vision_config)
         cfg_dict.pop("model_type", None)
-        cfg = Qwen3VLVisionConfig(**cfg_dict, attn_implementation="sdpa")
+        attention = "sdpa"
+        if os.environ.get(GPU_ATTENTION_ENV, "0") == "1" and torch.cuda.is_available():
+            _register_gpu_attention()
+            attention = GPU_ATTENTION
+        cfg = Qwen3VLVisionConfig(**cfg_dict, attn_implementation=attention)
         if cfg.deepstack_visual_indexes:
             raise ValueError("The CPU vision tower does not implement deepstack features")
         # vLLM builds the model under a CUDA default device and a BF16 default dtype.

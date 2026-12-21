@@ -12,7 +12,8 @@ On sm_70+, its products in FP16 with half2 FMAs and 4 of the 8 query heads per w
 there and 0 below; see qsa_cc.cu): 55 instead of 62 ms per layer on the T550.
 The indexer's prefill scores likewise (index_logits(), from qsa_select_paged_prefill() in
 models/qwen4_exp/nvidia/ops/qsa_indexer.py): Triton's kernel takes 8-row tiles on Pascal, which read every compressed
-key again for every 8 rows (from RAM with kv_cache_host). VLLM_QSA_INDEX_CUDA_CORE=0 turns that off.
+key again for every 8 rows (from RAM with kv_cache_host). VLLM_QSA_INDEX_CUDA_CORE=0 turns that off. It also reads
+FP8 keys (indexer_kv_dtype "fp8", written as E4M3 bytes by qsa_indexer.py below sm_89; 2026-12-21).
 An NVFP4 KV cache (Qwen4's QAT format, kv-cache-dtype nvfp4; 2026-12-20): store_nvfp4() writes it and attention()
 reads it, at any number of rows and in CUDA graphs (vLLM's Triton kernel reads it only on sm_89+ through FlashInfer).
 Compiled on first use with torch's JIT extension loader (cached in TORCH_EXTENSIONS_DIR).
@@ -150,13 +151,16 @@ def attention(
 
 
 def index_supported(q: torch.Tensor, k_cache: torch.Tensor) -> bool:
-    """Whether index_logits() takes these arguments of qsa_select_paged_prefill(): FP16, 4 heads x 128, below sm_70."""
+    """Whether index_logits() takes these arguments of qsa_select_paged_prefill().
+
+    FP16 queries, FP16 or FP8 (E4M3) keys, 4 heads x 128, below sm_70.
+    """
     return (
         INDEX_ENABLED
         and q.is_cuda
         and torch.cuda.get_device_capability(q.device)[0] < 7
         and q.dtype == torch.float16
-        and k_cache.dtype == torch.float16
+        and k_cache.dtype in (torch.float16, torch.float8_e4m3fn, torch.uint8)
         and q.dim() == 3
         and q.shape[1:] == (4, 128)
         and k_cache.dim() == 4
@@ -169,7 +173,12 @@ def index_supported(q: torch.Tensor, k_cache: torch.Tensor) -> bool:
 
 
 def stage_index_keys(k_cache: torch.Tensor, page_table: torch.Tensor, pages: int) -> torch.Tensor:
-    """The compressed keys of the first `pages` logical pages of each request, contiguous on the GPU: [R, cols, 128]."""
+    """The compressed keys of the first `pages` logical pages of each request, contiguous on the GPU: [R, cols, 128].
+
+    FP8 keys as their bytes.
+    """
+    if k_cache.dtype == torch.float8_e4m3fn:
+        k_cache = k_cache.view(torch.uint8)
     idx = page_table[:, :pages].clamp(0, k_cache.shape[0] - 1).long()
     return k_cache[idx].reshape(page_table.shape[0], pages * k_cache.shape[1], k_cache.shape[3])
 

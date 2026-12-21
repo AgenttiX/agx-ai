@@ -14,8 +14,18 @@ model: /models/Qwen4-35B-A3B-int4-g32
 served-model-name: qwen/qwen4-35b-a3b
 # Pascal has no BF16.
 dtype: float16
-# The vision tower (0.9 GiB) does not fit.
-language-model-only: true
+# Images and video: the vision tower (0.42 B parameters, 0.85 GiB in BF16) does not fit on the GPU, so it runs on the
+# CPU in FP32 (QWEN38_VISION_DEVICE=cpu in docker-compose.yml, cpu_vision.py of ../vllm): 1.7 GB of RAM, no VRAM.
+# Up to 2 images and 1 video per request, as on the L14 (../vllm-l14): images scaled to at most 1 megapixel (~1000
+# tokens), video frames to at most 12.6 megapixels in total and 64 frames (sampled at 2 per second).
+# transformers 5 takes the pixel limits as "size".
+limit-mm-per-prompt: {"image": 2, "video": 1}
+mm-processor-kwargs: {"images_kwargs": {"size": {"longest_edge": 1048576, "shortest_edge": 65536}}, "videos_kwargs": {"size": {"longest_edge": 12582912, "shortest_edge": 4096}}}
+media-io-kwargs: {"video": {"max_frames": 64}}
+# No profiling run with the largest image at startup (on the CPU, it would only take time).
+skip-mm-profiling: true
+# No cache of processed images in the API server (up to 4 GiB by default): the RAM is tight.
+mm-processor-cache-gb: 0
 # The experts and the token embedding in pinned RAM (UVA). cpu-offload-gb is only an upper limit.
 offload-backend: uva
 cpu-offload-gb: 30
@@ -51,6 +61,10 @@ gpu-memory-utilization: 0.96
 # the FP8 cache, prompts at 100k tokens 7 % faster; retrieval as FP8, mean KLD 0.039 against it (2-3 times the noise
 # floor), as on the RTX A4000 (README.md#nvfp4-kv-cache-2026-12-20).
 kv-cache-dtype: nvfp4
+# The indexer's compressed keys (128 values per 4 tokens and QSA layer, which decode scores over the whole context) as
+# FP8 E4M3 bytes instead of FP16 (README.md#fp8-indexer-keys-2026-12-21), written from PyTorch and read by the CPU
+# decode and the CUDA-core prefill kernel of ../vllm/v0.35-offload.patch, with the queries in FP16.
+attention-config: {"indexer_kv_dtype": "fp8"}
 # Half the memory of the FP32 states that the model's config asks for (as for Qwen3.6).
 mamba-ssm-cache-dtype: float16
 # Every prefill chunk copies all experts over PCIe (~5 s), so larger chunks are faster, but their activations (4

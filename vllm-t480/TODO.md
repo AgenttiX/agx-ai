@@ -1,19 +1,25 @@
 # TODO: vLLM on the ThinkPad T480
 
-Open work for this configuration, as of 2026-12-20. The measurements behind it are in the [README](README.md), and more
+Open work for this configuration, as of 2026-12-21. The measurements behind it are in the [README](README.md), and more
 ideas in its section [Not tried](README.md#not-tried).
 
-- The NVFP4 KV cache (README.md#nvfp4-kv-cache-2026-12-20, `config-qwen4-35b-a3b-nvfp4.yaml`): build the image with
-  the new `v0.35-offload.patch` and kernels (tested with the files mounted), then decide whether it replaces the FP8
-  configuration as the default (twice the context at the same speed, [quality](README.md#nvfp4-kv-cache-2026-12-20)).
-  Watch for the one stall of the first benchmark (a prefill of a 32k-token context after earlier requests; not
-  reproduced in two passes of the same tests, see the README): if it recurs, the GPU's wait kernels (the CPU MoE's
-  mailbox, the PLE rows) are the suspects.
-- The indexer's compressed keys in FP8 instead of FP16: at long contexts, decode time goes to the CPU's scoring of
-  these keys at the RAM's speed (~0.45 ms per layer at 100k tokens, ~1.2 ms at 262k: ~12 ms of a ~70 ms token).
-  Halving them needs an FP8 writer without Triton's FP8 (Pascal), FP8 variants of `qsa_idx_logits` and of the CPU's
-  scores, and the Triton decode warmup skipped. ~+7 % generation at 262k tokens, ~+3 % at 100k; on the RTX A4000 the
-  FP8 indexer keys did not lose quality (../vllm-rtx-a4000-qwen4/README.md).
+- Rebuild the image with the `v0.35-offload.patch` and kernels of 2026-12-20 and 2026-12-21 (the NVFP4 KV cache, the
+  FP8 indexer keys, the CPU's two-key score loop, the vision tower's attention on the GPU; measured with the files
+  mounted into the image of 2026-12-20): `config-qwen4-35b-a3b-nvfp4.yaml`, now the default, needs it. Then restart
+  the server (`agx-ai start`) and run the 255k-token depth test with the image.
+  Watch for the one stall of 2026-12-20 (a prefill of a 32k-token context after earlier requests; not reproduced in
+  four full passes since): if it recurs, the GPU's wait kernels (the CPU MoE's mailbox, the PLE rows) are the suspects.
+- The CPU's decode attention over the 2048 selected tokens now takes more than its indexer scores: 0.45-0.53 ms per
+  layer with NVFP4 rows (FP8: 0.37 ms), ~4.5 ms per token at any depth. Its NVFP4 decode (`decode16_nv`) costs more µops
+  than FP8's; a decode to FP32 bits without the int-to-float conversions, or P V with the scale applied per group
+  after the sums, could win ~1-2 % of a token.
+- The prefill GEMMs (README.md#the-prefill-gemms-2026-12-21-not-adopted) are bound by instruction issue (44 % dp4a);
+  removing `I2F` or the weights' unpacking from the loop was slower. Next to try: 2 blocks of K per inner step with
+  the scales applied once per 2 blocks where the activations' scales allow it, or a register-blocked 8 x 4 tile with
+  the loads of the next stage overlapped (double buffering).
+- The vision tower: the whole tower streamed to the GPU in FP32 took 13.6 s per image instead of 23 s, but needs 334
+  MiB of VRAM; with its MLP and attention in slices (as `../agx_ai/vllm/hyperqwen/streamed_vision.py`) and FP16
+  weights converted per block, it might fit in ~200 MiB.
 - With NVFP4, `VLLM_QSA_STAGE_MAX_MB=32` would cover more tokens (58k) than 48 did with FP8 (49k) and give back 16 MiB
   of VRAM (the RoPE table for 262144 positions took 16 MiB more).
 

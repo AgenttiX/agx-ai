@@ -163,10 +163,11 @@ model_list:
       supports_audio_input: true
 
   # The T480 runs either ../vllm-t480 or ../llama-cpp-t480 on the same port.
-  # ../vllm-t480 (the default since 2026-12-06): Qwen4-35B-A3B (the default, 131072 tokens of context with the KV cache
-  # in RAM), Gemma 4 26B-A4B QAT (16384 tokens) or Gemma 4 E2B QAT (65536 tokens), selected in its docker-compose.yml;
-  # Qwen and 26B text only, E2B with images, audio and video. It generates Qwen4 1.8 times and 26B about twice as fast
-  # as llama.cpp, and processes Qwen4's prompts 1.35 times as fast.
+  # ../vllm-t480 (the default since 2026-12-06): Qwen4-35B-A3B (the default; since 2026-12-21 with an NVFP4 KV cache in
+  # RAM, 262144 tokens of context, images and video with the vision tower on the CPU; before, 131072 tokens, text only),
+  # Gemma 4 26B-A4B QAT (16384 tokens) or Gemma 4 E2B QAT (65536 tokens), selected in its docker-compose.yml; 26B text
+  # only, E2B with images, audio and video. It generates Qwen4 1.8 times and 26B about twice as fast as llama.cpp, and
+  # processes Qwen4's prompts 1.35 times as fast.
   # ../llama-cpp-t480: Qwen4-35B-A3B (41984 tokens of context) or Gemma 4 26B-A4B QAT (26624 tokens), both with
   # images. With it, use model openai/qwen/qwen4-35b-a3b, <<: *llama-cpp and max_input_tokens: 41984 below.
   - model_name: agx-t480/Qwen/Qwen4-35B-A3B/laptop
@@ -175,8 +176,10 @@ model_list:
       litellm_credential_name: agx-t480-vllm
       max_tokens: 32768
     model_info:
-      # ../vllm-t480/config-qwen4-35b-a3b.yaml (131072 tokens of context, reported by vLLM), text only
-      <<: *without-vision
+      # ../vllm-t480/config-qwen4-35b-a3b-nvfp4.yaml (262144 tokens of context, reported by vLLM): up to 2 images
+      # (1 megapixel each, ~35 s per image on the CPU) and 1 video (64 frames, 12.6 megapixels in total) per request.
+      # With config-qwen4-35b-a3b.yaml (131072 tokens), text only: use *without-vision.
+      <<: *with-video
 
   # ../vllm-rtx3090-flash-next
   - model_name: agx-z2e/Qwen/Qwen3.8-Flash-Next

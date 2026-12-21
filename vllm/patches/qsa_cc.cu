@@ -492,8 +492,11 @@ namespace {
 
 constexpr int IR = 64, IC = 64, IH = 4, ID = 128, IDC = 16, ITH = 256;
 
+// F8: the keys as E4M3 bytes (indexer_kv_dtype "fp8"), each decoded to FP16 bits x 2^-8 with integer bit moves (sign
+// to bit 15, exponent and mantissa to bits 13-7; exact, subnormals included) and the 2^8 applied to the sums.
+template <bool F8>
 __global__ void __launch_bounds__(ITH) qsa_idx_kernel(
-    const half* __restrict__ q, const half* __restrict__ keys, const int* __restrict__ qsl,
+    const half* __restrict__ q, const void* __restrict__ keys, const int* __restrict__ qsl,
     const int* __restrict__ visible, float* __restrict__ logits, int query_offset, int num_rows, int cols,
     long sq_row, long sq_head, long sk_req, long sl_row) {
   __shared__ __align__(16) float Qs[IDC][IR * IH];
@@ -513,7 +516,8 @@ __global__ void __launch_bounds__(ITH) qsa_idx_kernel(
   if (col0 >= min(max_vis, cols)) return;
   const int t = threadIdx.x;
   const int tx = t % 16, ty = t / 16;  // columns tx*4.., rows ty*4..
-  const half* kreq = keys + req * sk_req;
+  const half* kreq = static_cast<const half*>(keys) + req * sk_req;
+  const uint8_t* kreq8 = static_cast<const uint8_t*>(keys) + req * sk_req;
   float acc[4][IH][4];
 #pragma unroll
   for (int i = 0; i < 4; ++i)
@@ -549,10 +553,19 @@ __global__ void __launch_bounds__(ITH) qsa_idx_kernel(
       const int c = col0 + t / 4, dd = (t % 4) * 4;
       float v[4] = {0.f, 0.f, 0.f, 0.f};
       if (c < cols) {
-        const uint2 a = *reinterpret_cast<const uint2*>(kreq + (long)c * ID + d0 + dd);
-        const half2* ha = reinterpret_cast<const half2*>(&a);
-        const float2 f0 = __half22float2(ha[0]), f1 = __half22float2(ha[1]);
-        v[0] = f0.x, v[1] = f0.y, v[2] = f1.x, v[3] = f1.y;
+        if constexpr (F8) {
+          const uint32_t x = *reinterpret_cast<const uint32_t*>(kreq8 + (long)c * ID + d0 + dd);
+          const uint32_t lo = ((x & 0x00800080u) << 8) | ((x & 0x007F007Fu) << 7);  // bytes 0 and 2
+          const uint32_t hi = (x & 0x80008000u) | ((x & 0x7F007F00u) >> 1);        // bytes 1 and 3
+          const float2 f0 = __half22float2(*reinterpret_cast<const half2*>(&lo));
+          const float2 f1 = __half22float2(*reinterpret_cast<const half2*>(&hi));
+          v[0] = f0.x, v[1] = f1.x, v[2] = f0.y, v[3] = f1.y;
+        } else {
+          const uint2 a = *reinterpret_cast<const uint2*>(kreq + (long)c * ID + d0 + dd);
+          const half2* ha = reinterpret_cast<const half2*>(&a);
+          const float2 f0 = __half22float2(ha[0]), f1 = __half22float2(ha[1]);
+          v[0] = f0.x, v[1] = f0.y, v[2] = f1.x, v[3] = f1.y;
+        }
       }
 #pragma unroll
       for (int i = 0; i < 4; ++i) Ks[dd + i][t / 4] = v[i];
@@ -587,22 +600,23 @@ __global__ void __launch_bounds__(ITH) qsa_idx_kernel(
       float s = 0.f;
 #pragma unroll
       for (int h = 0; h < IH; ++h) s += fmaxf(acc[i][h][j], 0.f);
-      out[c] = s;
+      out[c] = F8 ? s * 256.f : s;
     }
   }
 }
 
 }  // namespace
 
-// q [rows, 4, 128] fp16 (the indexer's queries of all prefill rows); keys [requests, cols, 128] fp16 contiguous (each
-// request's compressed keys in logical order); query_start_loc [requests + 1] int32; visible [rows] int32; logits
+// q [rows, 4, 128] fp16 (the indexer's queries of all prefill rows); keys [requests, cols, 128] fp16 or uint8 (E4M3
+// bytes) contiguous (each request's compressed keys in logical order); query_start_loc [requests + 1] int32; visible [rows] int32; logits
 // [num_rows, >= cols] fp32 for the rows [query_offset, query_offset + num_rows). Columns at or past a row's visible
 // count are not written.
 void qsa_idx_logits(torch::Tensor q, torch::Tensor keys, torch::Tensor query_start_loc, torch::Tensor visible,
                     torch::Tensor logits, int64_t query_offset, int64_t num_rows, int64_t max_query_len) {
   TORCH_CHECK(q.dim() == 3 && q.size(1) == IH && q.size(2) == ID && q.scalar_type() == at::kHalf && q.stride(2) == 1);
   TORCH_CHECK(q.stride(0) % 8 == 0 && q.stride(1) % 8 == 0, "QSA indexer CUDA-core kernel: 16-byte rows of q");
-  TORCH_CHECK(keys.dim() == 3 && keys.size(2) == ID && keys.scalar_type() == at::kHalf && keys.is_contiguous());
+  TORCH_CHECK(keys.dim() == 3 && keys.size(2) == ID && keys.is_contiguous() &&
+              (keys.scalar_type() == at::kHalf || keys.scalar_type() == at::kByte));
   TORCH_CHECK(query_start_loc.scalar_type() == at::kInt && query_start_loc.is_contiguous());
   TORCH_CHECK(query_start_loc.size(0) == keys.size(0) + 1);
   TORCH_CHECK(visible.scalar_type() == at::kInt && visible.is_contiguous() && visible.size(0) >= q.size(0));
@@ -612,8 +626,9 @@ void qsa_idx_logits(torch::Tensor q, torch::Tensor keys, torch::Tensor query_sta
   if (num_rows == 0 || cols == 0) return;
   const c10::cuda::OptionalCUDAGuard guard(device_of(q));
   const dim3 grid(keys.size(0), (std::min(max_query_len, num_rows) + IR - 1) / IR, (cols + IC - 1) / IC);
-  qsa_idx_kernel<<<grid, ITH, 0, c10::cuda::getCurrentCUDAStream()>>>(
-      reinterpret_cast<const half*>(q.data_ptr()), reinterpret_cast<const half*>(keys.data_ptr()),
+  auto* kernel = keys.scalar_type() == at::kByte ? qsa_idx_kernel<true> : qsa_idx_kernel<false>;
+  kernel<<<grid, ITH, 0, c10::cuda::getCurrentCUDAStream()>>>(
+      reinterpret_cast<const half*>(q.data_ptr()), keys.data_ptr(),
       query_start_loc.data_ptr<int>(), visible.data_ptr<int>(), logits.data_ptr<float>(), (int)query_offset,
       (int)num_rows, cols, q.stride(0), q.stride(1), keys.stride(0), logits.stride(0));
   C10_CUDA_KERNEL_LAUNCH_CHECK();

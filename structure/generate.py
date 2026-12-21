@@ -94,8 +94,10 @@ def machines() -> list[Machine]:
                 # with direct I/O, on a warm laptop; 2026-12-12: chunks of 3264 tokens and the decode kernels, the
                 # full benchmark of the published image; 2026-12-13: the CPU experts' rows in pairs with prefetches
                 # and the sampling parameters on the GPU, the full benchmark of the published image with the fan at
-                # full speed; 2026-12-14: the CPU experts' compact scales, the full benchmark of the published image):
-                # chat (15.3 t/s) and a 6.4k-token code context (128.2 t/s).
+                # full speed; 2026-12-14: the CPU experts' compact scales, the full benchmark of the published image;
+                # 2026-12-21: the NVFP4 KV cache with FP8 indexer keys, 262144 tokens, images and video, the CPU's
+                # two-key indexer scores, the full benchmark with the files mounted into the image of 2026-12-20):
+                # chat (15.5 t/s) and a 6.4k-token code context (135.2 t/s).
                 # Qwen3.6-35B-A3B (chat 13 t/s, 93 t/s), whose checkpoint was deleted on 2026-12-05, is superseded by
                 # Qwen4.
                 # Embedding models in place of the LLM: vllm-t480-embedding/README.md (vLLM v0.35.0 with
@@ -103,7 +105,7 @@ def machines() -> list[Machine]:
                 # on the other GPUs (no generation: an en dash; the faster of two runs): EmbeddingGemma 2 1706-1849 t/s,
                 # Qwen3-Embedding-0.6B with its token embedding in RAM 609-621 t/s.
                 [
-                    (vllm, "Qwen4-35B-A3B", "15.3", "128"),
+                    (vllm, "Qwen4-35B-A3B", "15.5", "135"),
                     (vllm, gemma_moe, "11", "78"),
                     (vllm, "Gemma 4 E2B QAT", "34", "721"),
                     (vllm, "EmbeddingGemma 2", "–", "1849"),

@@ -1,8 +1,9 @@
 # vLLM on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480. See README.md for the configurations
-# and results: Qwen4-35B-A3B (the default, experts in RAM), Qwen3.6-35B-A3B, Gemma 4 26B-A4B QAT (both experts in
-# RAM) or E2B QAT, selected below. The default server of the laptop (again since 2026-12-06, after ../llama-cpp-t480 on
-# 2026-12-05): with the KV cache in RAM, it holds 131072 tokens of Qwen4-35B-A3B instead of llama.cpp's 41984,
-# generates it about twice as fast and processes its prompts 1.7 times as fast (README.md#qwen4-35b-a3b).
+# and results: Qwen4-35B-A3B (the default, experts in RAM; since 2026-12-21 with an NVFP4 KV cache, 262144 tokens,
+# images and video), Qwen3.6-35B-A3B, Gemma 4 26B-A4B QAT (both experts in RAM) or E2B QAT, selected below. The default
+# server of the laptop (again since 2026-12-06, after ../llama-cpp-t480 on 2026-12-05): with the KV cache in RAM, it
+# holds 262144 tokens of Qwen4-35B-A3B instead of llama.cpp's 41984, generates it about twice as fast and processes its
+# prompts 1.7 times as fast (README.md#qwen4-35b-a3b).
 # The same port as ../llama-cpp-t480 (9931): only one of the two fits on the GPU at a time.
 # The API key is the one of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with both.
@@ -41,6 +42,13 @@ services:
       # configurations.
       GEMMA4_VISION_DEVICE: cpu
       GEMMA4_VISION_THREADS: "4"
+      # Qwen4-35B-A3B (config-qwen4-35b-a3b-nvfp4.yaml): its vision tower on the CPU in FP32 (cpu_vision.py of
+      # ../vllm), as it does not fit on the GPU either. Ignored by the text-only configurations.
+      QWEN38_VISION_DEVICE: cpu
+      QWEN38_VISION_THREADS: "4"
+      # Its attention on the GPU (72 MiB of VRAM): a 1-megapixel image in 23 instead of 29 s
+      # (README.md#images-and-video-2026-12-21).
+      QWEN38_VISION_GPU_ATTENTION: "1"
       # glibc keeps freed blocks of up to 32 MiB (its maximum) and 256 MiB per heap. By default it adapts these limits to
       # what a process frees, and with vLLM v0.35.0, the towers on the CPU returned their buffers to the system after each
       # operation and faulted them in again: an image in 8.5 instead of 7.9 s (README.md#vllm-v0350-2026-12-11).
@@ -93,9 +101,11 @@ services:
       - ~/.cache/vllm-models:/models:ro
       - vllm-cache:/root/.cache/vllm
       # Select the LLM model here
-      - ./config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro
-      # Qwen4-35B-A3B with an NVFP4 KV cache: 262144 tokens of context (README.md#nvfp4-kv-cache-2026-12-20)
-      # - ./config-qwen4-35b-a3b-nvfp4.yaml:/etc/vllm/config.yaml:ro
+      # Qwen4-35B-A3B with an NVFP4 KV cache, 262144 tokens of context and images and video (the default since
+      # 2026-12-21, README.md#nvfp4-kv-cache-2026-12-20)
+      - ./config-qwen4-35b-a3b-nvfp4.yaml:/etc/vllm/config.yaml:ro
+      # Qwen4-35B-A3B with an FP8 KV cache, 131072 tokens, text only (the default from 2026-12-06 to 2026-12-20)
+      # - ./config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro
       # - ./config-qwen3.6-35b-a3b.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-e2b-qat.yaml:/etc/vllm/config.yaml:ro

@@ -194,6 +194,9 @@ What has given the largest gains, roughly in order:
   bytes). With the KV cache in pinned RAM: 267185 instead of 144179 tokens in 1.85 instead of 1.7 GB, so 262144 tokens
   of context instead of 131072, at the same chat and generation speed and +7 % prompt speed at 100k tokens (the
   GPU copies of the pages hold 1.8 times the tokens).
+  The indexer's keys in FP8 too (`attention-config: {"indexer_kv_dtype": "fp8"}`; 2026-12-21): below sm_89, written
+  as E4M3 bytes from PyTorch (saturated to +-448; Triton has no FP8 there) and read by the CUDA-core prefill scores
+  and the CPU decode with the query in FP16; 278091 instead of 267185 tokens, retrieval and KLD as before.
 - **Triton split-KV fix** (`v0.34.patch` until v0.31.0, upstream since v0.33.0): the 3D split-KV kernel for speculative-decoding verification batches
   (≤8 query tokens). Qwen MTP at 32k 23.7 -> 64 t/s; Gemma at 100k 16.7 -> 84 t/s; identical answers.
 - **Triton prefill tuning for sm_86** (head size 256): pp at 96k 395 -> 582 t/s. The same tuning on gfx906 was
@@ -2217,6 +2220,9 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   - **NVFP4 KV cache** (2026-12-20, see KV cache dtype): **262144 tokens** in 1.85 GB of RAM (267185 KV tokens), at
     the speed of the FP8 cache (chat 15.4 t/s, 13.5 t/s at 100k tokens, prompts 126-129 t/s), with CUDA-core and AVX2
     kernels for Qwen4's QAT NVFP4 rows.
+  - **The default since 2026-12-21**, with FP8 indexer keys (278091 KV tokens in the same 1.85 GB) and images and
+    video (the vision tower on the CPU, its attention on the GPU: ~33-35 s to the first token for a 1-megapixel
+    image).
   - **Where a decode step goes** (2026-12-07, torch profiler without CUDA graphs, 48 steps): the dp4a GEMVs of the
     1.32 GiB of GPU weights 36.5 ms (~38 GB/s of 48; 42.5 GB/s with the Pascal tile above), waiting for the CPU (the
     experts, ~0.9 ms per layer, and the QSA attention) ~34 ms, the FP16 layers the checkpoint leaves unquantized 3.7
@@ -2244,7 +2250,24 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   and 171 µs instead of 49 and 86. A GPU copy (`on_gpu=True`), refreshed when the requests change, gives the same
   samples. Check a profile for kernels over the vocabulary that take far longer than reading the logits does.
 - **Nsight Compute does not support Pascal** (2025.3: Turing and newer): on the MX150, the torch profiler's kernel
-  times are the tool (`agx_ai/benchmark/vllm/profile_kernels.py`).
+  times are the tool (`agx_ai/benchmark/vllm/profile_kernels.py`). For a kernel's limit, count the instruction types of
+  its loop in the SASS (`cuobjdump -sass` of the extension's `.so` in the `TORCH_EXTENSIONS_DIR` volume): the dp4a GEMM
+  of the prefill (2026-12-21, [`../vllm-t480`](../vllm-t480/README.md#the-prefill-gemms-2026-12-21-not-adopted)) has
+  44 % `IDP` among ~1160 instructions per 4 blocks, which at one instruction per scheduler and clock is its measured
+  2.1 TOPS: it is bound by instruction issue. Removing `I2F` (an exact integer add and float subtraction instead) or
+  the weights' masks and shifts (unpacked once into shared memory) did not help: each added an instruction or shared-
+  memory loads elsewhere (2-10 % slower, bit-identical).
+- **A "RAM-bound" CPU loop may not be** (2026-12-21, the i7-8550U): the QSA decode's indexer scores were assumed to
+  read their keys at the RAM's speed (14 GB/s); FP8 keys (half the bytes) left them at 0.45 ms per layer at 100k
+  tokens. A harness with the keys in the L3 cache took as long: 4 chains of 16 dependent FMAs per key, all 64 query
+  vectors loaded again per key, 4 horizontal sums and an integer division. Two keys per pass (each query vector loaded
+  once for both, 8 independent chains, the 8 dot products reduced together, one lookup per page): 0.26 ms. Before
+  shrinking the bytes, check that the loop runs equally fast from the cache.
+- **A vision tower on a 4-core CPU** (2026-12-21, Qwen4's, FP32, MKL): 29 s for a 1-megapixel image, its GEMMs at ~240
+  GFLOPS and its attention (42 % of the time) at ~165. Its attention alone on the MX150 (PyTorch's SDPA in FP32, the
+  tensors copied over PCIe, `QWEN38_VISION_GPU_ATTENTION=1` of `cpu_vision.py`): 23 s, with 72 MiB of VRAM. The whole
+  tower streamed to the GPU in FP32: 13.6 s (SGEMM ~440 GFLOPS), but 334 MiB of VRAM, more than the 2 GB card leaves
+  next to the language model.
 
 ## Intel iGPU without XMX (Meteor Lake)
 

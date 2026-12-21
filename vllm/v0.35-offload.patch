@@ -525,7 +525,36 @@ diff -ruN -U3 a/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py b/model_
 diff -ruN -U3 a/model_executor/warmup/qwen4_exp_qsa_warmup.py b/model_executor/warmup/qwen4_exp_qsa_warmup.py
 --- a/model_executor/warmup/qwen4_exp_qsa_warmup.py
 +++ b/model_executor/warmup/qwen4_exp_qsa_warmup.py
-@@ -93,6 +93,9 @@
+@@ -51,16 +51,18 @@
+ 
+     k_cache = indexer.compressed_key_cache.kv_cache
+     assert k_cache.numel()
+-    profiles = warmup_qsa_mqa_paged_decode(
+-        k_cache,
+-        block_table_for(indexer.compressed_key_cache.prefix),
+-        num_heads=indexer.index_n_heads,
+-        head_dim=indexer.index_head_dim,
+-        max_decode_query_len=runner.decode_query_len,
+-        max_num_reqs=runner.max_num_reqs,
+-        max_num_batched_tokens=runner.max_num_tokens,
+-    )
+-    logger.info("Warmed up Qwen4Exp QSA decode kernels: %s.", profiles)
++    # agx-ai: FP8 indexer keys below sm_89 are read by the CPU decode and qsa_cc.py's prefill kernel, not by Triton.
++    if not getattr(indexer, "agx_fp8_keys", False):
++        profiles = warmup_qsa_mqa_paged_decode(
++            k_cache,
++            block_table_for(indexer.compressed_key_cache.prefix),
++            num_heads=indexer.index_n_heads,
++            head_dim=indexer.index_head_dim,
++            max_decode_query_len=runner.decode_query_len,
++            max_num_reqs=runner.max_num_reqs,
++            max_num_batched_tokens=runner.max_num_tokens,
++        )
++        logger.info("Warmed up Qwen4Exp QSA decode kernels: %s.", profiles)
+ 
+     # Pre-compile gvr_2 so neither CUDA-graph capture nor serving compiles it.
+     block_topk = indexer.token_topk // indexer.compress_ratio
+@@ -93,6 +95,9 @@
          warmup_qsa_sparse_paged_attention,
      )
  
@@ -535,7 +564,7 @@ diff -ruN -U3 a/model_executor/warmup/qwen4_exp_qsa_warmup.py b/model_executor/w
      kv_cache = owner.kv_cache
      assert kv_cache.numel()
      attention_profiles = warmup_qsa_sparse_paged_attention(
-@@ -100,6 +103,7 @@
+@@ -100,6 +105,7 @@
          block_table_for(owner.layer_name),
          num_query_heads=owner.num_heads,
          selection_width=indexer.output_width,
@@ -1406,7 +1435,19 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/ops/qsa_indexer.py b/models/qwen4_exp/nv
      K_TILES = 16
      grid = (
          page_table.shape[0],
-@@ -752,21 +760,40 @@
+@@ -734,7 +742,10 @@
+     """
+     assert token_topk % compress_ratio == 0
+     assert block_indices.shape == (q.shape[0], token_topk // compress_ratio)
+-    assert q.dtype == k_cache.dtype, "Q and the compressed K cache must match"
++    # agx-ai: qsa_cc.py's kernel also takes FP16 queries with FP8 keys (agx_fp8_keys of qsa_indexer.py)
++    assert q.dtype == k_cache.dtype or (
++        agx_qsa_cc is not None and agx_qsa_cc.index_supported(q, k_cache)
++    ), "Q and the compressed K cache must match"
+     rows = q.shape[0]
+     logits_width = qsa_prefill_logits_width(
+         max_seq_len, compress_ratio, page_table.shape[1] * k_cache.shape[1]
+@@ -752,21 +763,40 @@
          (_TOPK_WORKSPACE_BYTES,), dtype=torch.uint8, device=q.device
      )
  
@@ -1896,8 +1937,16 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
              )
          self.kv_sharing_target_layer_name = None
          self.kv_cache = torch.tensor([])
-@@ -844,13 +959,16 @@
+@@ -842,15 +957,24 @@
+             quant_config=quant_config,
+             prefix=f"{prefix}.indexer",
          )
++        if self.indexer.agx_fp8_keys and not (self._agx_cpu_decode and vllm_config.scheduler_config.max_num_seqs == 1):
++            # agx-ai: below sm_89 only the CPU decode reads FP8 indexer keys in decode (Triton's kernels need FP8).
++            raise ValueError(
++                "indexer_kv_dtype 'fp8' below sm_89 needs the QSA decode on the CPU (kv_cache_host, "
++                "VLLM_DP4A_CPU_MOE=1, VLLM_QSA_CPU_DECODE=1) and max-num-seqs 1"
++            )
          self.block_topk = self.indexer.token_topk // self.indexer.compress_ratio
          # An FP8 cache (uint8 storage) takes FP8 Q, with unit scale.
 +        # agx-ai: FP16 models keep their query in FP16 (the kernels of qsa_cc.py and the CPU decode take it, and below
@@ -1915,7 +1964,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
              and is_flashinfer_qsa_supported(
                  self.kv_cache_torch_dtype,
                  self.indexer.compress_ratio,
-@@ -864,12 +982,22 @@
+@@ -864,12 +988,23 @@
          # the main K/V cache write (see QSAIndexer.forward); otherwise all of
          # them take the separate kernels. The fused writer receives an fp8
          # pointer, which Triton cannot lower below sm_89.
@@ -1927,6 +1976,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          self.use_fused_qsa_prepare = (
 -            self.use_fused_qk_norm_rope_gate
 +            not self.impl.is_nvfp4
++            and not self.indexer.agx_fp8_keys
 +            and self.use_fused_qk_norm_rope_gate
              and self.indexer.use_fused_pre_indexer
              and (
@@ -1939,7 +1989,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
              )
          )
          # Without a quant config here (BF16, or ModelOpt FP4, which keeps
-@@ -927,6 +1055,8 @@
+@@ -927,6 +1062,8 @@
              cache_role=SparseCacheRole.SPARSE,
              topk_buffer_width=self.indexer.output_width,
              is_index_group_leader=True,
@@ -1948,7 +1998,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          )
          return FullAttentionManager.layer_config(spec)
  
-@@ -1000,6 +1130,7 @@
+@@ -1000,6 +1137,7 @@
              QSAIndexerMetadata,
              metadata[self.indexer.raw_key_cache.prefix],
          )
@@ -1956,7 +2006,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          main_kv_cache = self.kv_cache
          slot_mapping = main_metadata.slot_mapping
          block_indices = torch.empty(
-@@ -1023,6 +1154,7 @@
+@@ -1023,6 +1161,7 @@
              slot_mapping=slot_mapping,
              main_kv_cache=main_kv_cache,
              block_indices=block_indices,
@@ -1964,7 +2014,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          )
          if selected.shape != (num_tokens, self.indexer.packed_output_width):
              raise RuntimeError("QSA indexer returned an invalid selection shape")
-@@ -1043,6 +1175,9 @@
+@@ -1043,6 +1182,9 @@
          if self.index_group is not None:
              self.index_group.cache(0).finish_kv_update()
          assert query is not None and output_gate is not None
@@ -1974,7 +2024,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
          self.impl.forward(
              self,
              query,
-@@ -1054,6 +1189,49 @@
+@@ -1054,6 +1196,51 @@
              output_gate=output_gate,
              block_indices=block_indices,
              positions=indexer_metadata.logical_positions,
@@ -2005,9 +2055,11 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa.py b/models/qwen4_exp/nvidia/qsa.py
 +            softmax_scale = (self.head_dim**-0.5) * float(self._k_scale_float) * 256.0
 +            output_scale = float(self._v_scale_float) * 256.0
 +        ratio = self.indexer.compress_ratio
++        index_keys = self.indexer.compressed_key_cache.kv_cache
 +        agx_dp4a.qsa_decode_cpu(
 +            self.indexer.agx_q[:1].contiguous(),
-+            self.indexer.compressed_key_cache.kv_cache,
++            # FP8 keys (agx_fp8_keys) as their E4M3 bytes
++            index_keys.view(torch.uint8) if self.indexer.agx_fp8_keys else index_keys,
 +            compressed.block_table,
 +            compressed.visible_blocks,
 +            compressed.logical_positions,
@@ -2047,7 +2099,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa_indexer.py b/models/qwen4_exp/nvidia
  
          self.layer_id = int(layer_id)
          self.index_n_heads = int(config.indexer_n_heads)
-@@ -170,7 +172,8 @@
+@@ -170,16 +172,24 @@
          if self.indexer_kv_dtype == "fp8":
              indexer_dtype = torch.float8_e4m3fn
          elif self.indexer_kv_dtype == "bf16":
@@ -2057,8 +2109,16 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa_indexer.py b/models/qwen4_exp/nvidia
          else:
              raise NotImplementedError(
                  f"indexer_kv_dtype={self.indexer_kv_dtype!r} is not supported "
-@@ -179,7 +182,7 @@
+                 "by the Qwen4Exp QSA indexer (only 'bf16' or 'fp8')."
+             )
          self.indexer_dtype = indexer_dtype
++        # agx-ai patch: FP8 keys below sm_89, where Triton has no FP8 (indexer_kv_dtype "fp8"): the compressed keys are
++        # written as E4M3 bytes from PyTorch, and read by qsa_cc.py's prefill kernel and the CPU decode
++        # (dp4a_w4a8_cpu.cpp), which take the query in the activation dtype (not rounded to FP8 as upstream's FP8 x FP8
++        # dot products).
++        self.agx_fp8_keys = (
++            indexer_dtype == torch.float8_e4m3fn and not current_platform.has_device_capability(89)
++        )
          self.raw_key_cache = QSARawKeyCache(
              head_size=self.index_head_dim,
 -            dtype=torch.bfloat16,
@@ -2066,7 +2126,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa_indexer.py b/models/qwen4_exp/nvidia
              cache_rope_positions=vllm_config.model_config.uses_mrope,
              prefix=f"{cache_prefix}raw_key_cache",
              cache_config=cache_config,
-@@ -233,6 +236,7 @@
+@@ -233,6 +243,7 @@
          attn: "Qwen4ExpQSAAttention",
          qkv: torch.Tensor | None = None,
          slot_mapping: torch.Tensor | None = None,
@@ -2074,7 +2134,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa_indexer.py b/models/qwen4_exp/nvidia
          main_kv_cache: torch.Tensor | None = None,
          block_indices: torch.Tensor,
      ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
-@@ -254,6 +258,9 @@
+@@ -254,6 +265,9 @@
          the selected compressed blocks before expansion: each row's leading
          min(top-k, visible) entries, then -1. Not written on `skip_topk`
          steps.
@@ -2084,7 +2144,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa_indexer.py b/models/qwen4_exp/nvidia
          """
          metadata = self._metadata()
          if metadata is None:
-@@ -308,7 +315,8 @@
+@@ -308,7 +322,8 @@
                  dtype=self.indexer_dtype,
              )
              main_kv_cache = main_kv_cache.transpose(1, 2)
@@ -2094,7 +2154,7 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa_indexer.py b/models/qwen4_exp/nvidia
                  main_kv_cache = main_kv_cache.view(torch.float8_e4m3fn)
              main_outputs = qsa_prepare(
                  projected_q,
-@@ -342,6 +350,7 @@
+@@ -342,13 +357,15 @@
                  main_slot_mapping=slot_mapping[:num_tokens],
                  main_k_scale=attn._k_scale_float,
                  main_v_scale=attn._v_scale_float,
@@ -2102,7 +2162,42 @@ diff -ruN -U3 a/models/qwen4_exp/nvidia/qsa_indexer.py b/models/qwen4_exp/nvidia
              )
          else:
              # Unfused reference path
-@@ -401,6 +410,9 @@
+             q = projected_q.reshape(-1, self.index_n_heads, self.index_head_dim)
+             q = self.q_layernorm(q.reshape(-1, self.index_head_dim)).reshape_as(q)
+             q = apply_qsa_rope(self.rotary_emb, positions, q)
+-            q = q.to(self.indexer_dtype)
++            if not self.agx_fp8_keys:
++                q = q.to(self.indexer_dtype)
+ 
+             raw_key_cache = raw_key_state_cache.key_cache
+             rope_position_cache = raw_key_state_cache.rope_position_cache
+@@ -384,11 +401,20 @@
+                 first_positions,
+                 compressed_keys,
+             )
+-            qsa_store_cache_rows(
+-                compressed_key_cache,
+-                compressed_metadata.slot_mapping,
+-                compressed_keys,
+-            )
++            if self.agx_fp8_keys:
++                # agx-ai: saturated as Triton's FP8 conversions (PyTorch's gives NaN past 464).
++                compressed_keys = compressed_keys.clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
++                qsa_store_cache_rows(
++                    compressed_key_cache.view(torch.uint8),
++                    compressed_metadata.slot_mapping,
++                    compressed_keys.view(torch.uint8),
++                )
++            else:
++                qsa_store_cache_rows(
++                    compressed_key_cache,
++                    compressed_metadata.slot_mapping,
++                    compressed_keys,
++                )
+             qsa_store_cache_rows(
+                 raw_key_cache,
+                 raw_metadata.slot_mapping,
+@@ -401,6 +427,9 @@
                      position_rows,
                  )
  

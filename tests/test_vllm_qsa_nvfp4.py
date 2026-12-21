@@ -8,6 +8,8 @@ Qwen4's QAT NVFP4 cache (kv-cache-dtype nvfp4 with v0.35-offload.patch;
 - the prefill attention (qsa_cc with NVFP4 rows) against FP32 attention over the dequantized rows, with the pages read
   from the cache in VRAM or in pinned host memory, and from GPU copies of all or some of them, in each variant;
 - the CPU decode attention (qsa_decode_cpu) likewise for one query row;
+- FP8 indexer keys (indexer_kv_dtype "fp8"): the prefill scores (qsa_idx_logits) and the CPU decode equal those from
+  FP16 keys of the same values, bit for bit;
 - (slow) the prefill kernel's time per layer with NVFP4 and FP8 rows.
 
 They need PyTorch with CUDA, nvcc, a GPU and vLLM, and are skipped otherwise. In the vllm-pascal image (which has
@@ -299,3 +301,85 @@ def test_cpu_decode(dp4a: types.ModuleType, uva: types.FunctionType) -> None:
     err = (out.float().cpu() - want.float()).abs().max().item()
     assert max_excess(out, want) <= 0, f"CPU decode: max error {err}"
     print(f"CPU decode: max abs error {err:.2e}, within 2 FP16 steps")
+
+
+def _fp8_keys(n: int, scale: float = 3.0) -> tuple[torch.Tensor, torch.Tensor]:
+    """Random indexer keys [n, 128] as E4M3 bytes and as FP16 with the same values (E4M3 is exact in FP16)."""
+    x = torch.randn(n, 128) * scale
+    x[0, :4] = torch.tensor([448.0, -448.0, 2.0**-9, 0.0])  # the extremes and a subnormal
+    f8 = x.clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    return f8.view(torch.uint8), f8.half()
+
+
+def test_index_fp8_prefill(cc: types.ModuleType) -> None:
+    """The indexer's prefill scores from FP8 keys equal those from FP16 keys of the same values, bit for bit.
+
+    (The kernel's 2^-8 and 2^8 are exact.) The keys are gathered by stage_index_keys from an FP8 cache.
+    """
+    torch.manual_seed(5)
+    page, pages, rows = 64, 40, 300  # 2 requests of 150 query rows over up to 2560 columns
+    k8, k16 = _fp8_keys(2 * pages * page)
+    cache8 = k8.view(2 * pages, page, 1, 128).view(torch.float8_e4m3fn).cuda()
+    cache16 = k16.view(2 * pages, page, 1, 128).cuda()
+    table = torch.randperm(2 * pages, dtype=torch.int32).view(2, pages).cuda()
+    q = torch.randn(rows, 4, 128, device="cuda").half()
+    qsl = torch.tensor([0, rows // 2, rows], dtype=torch.int32, device="cuda")
+    visible = torch.randint(1, pages * page + 1, (rows,), dtype=torch.int32, device="cuda")
+    assert cc.index_supported(q, cache8)
+    logits = {}
+    for name, cache in (("fp8", cache8), ("fp16", cache16)):
+        keys = cc.stage_index_keys(cache, table, pages)
+        out = torch.full((rows, pages * page), -1.0, device="cuda")
+        cc.index_logits(q, keys, qsl, visible, out, 0, rows, rows // 2)
+        logits[name] = out
+    assert cc.stage_index_keys(cache8, table, pages).dtype == torch.uint8
+    assert torch.equal(logits["fp8"], logits["fp16"])
+    # And against PyTorch: sum over heads of relu(q_h . k) for the visible columns.
+    keys = cache16[table.long()].reshape(2, pages * page, 128).float()
+    want = torch.einsum("rhd,rcd->rhc", q.float(), keys[(torch.arange(rows, device="cuda") >= rows // 2).long()])
+    want = want.clamp_min(0).sum(1)
+    mask = torch.arange(pages * page, device="cuda")[None] < visible[:, None]
+    assert torch.allclose(logits["fp8"][mask], want[mask], rtol=1e-4, atol=1e-3)
+
+
+def test_index_fp8_cpu_decode(dp4a: types.ModuleType, uva: types.FunctionType) -> None:
+    """The CPU decode with FP8 indexer keys gives the output of FP16 keys of the same values, with a top-k.
+
+    The scores are bit-identical, so the same 512 of 2000 blocks are selected; both are checked against PyTorch.
+    """
+    torch.manual_seed(6)
+    # 2000 blocks: the top 512 are selected. Pages of 4096 tokens: block tables no wider than test_cpu_decode's (the
+    # CPU decode sizes its buffers on the first call of a process).
+    page, ctx = 4096, 8003
+    pages = (ctx + page - 1) // page
+    q, kv, table, _, gate, _ = make_case(1, ctx, page)
+    kv_uva = uva(kv.pin_memory())
+    cpage = page // RATIO
+    k8, k16 = _fp8_keys((pages + 1) * cpage, scale=0.5)
+    ck8 = uva(k8.view(pages + 1, cpage, 1, 128).pin_memory())
+    ck16 = uva(k16.view(pages + 1, cpage, 1, 128).pin_memory())
+    ctab = torch.arange(pages, dtype=torch.int32, device="cuda")[None]
+    visible = torch.tensor([ctx // RATIO], dtype=torch.int32, device="cuda")
+    pos = torch.tensor([ctx - 1], dtype=torch.int64, device="cuda")
+    qi = torch.randn(1, 4, 128, device="cuda").half()
+    mtab = table[:1].cuda()
+    outs = []
+    for ckc in (ck8, ck16):
+        out = torch.zeros_like(q)
+        dp4a.qsa_decode_cpu(
+            qi, ckc, ctab, visible, pos, q, gate, kv_uva[..., :NVW], kv_uva[..., NVW:], mtab, out,
+            D**-0.5 * 1.4426950408889634, 1.0, TOPK // RATIO, RATIO,
+        )
+        torch.cuda.synchronize()
+        outs.append(out)
+    assert outs[0].abs().sum() > 0
+    assert torch.equal(outs[0], outs[1])
+    # Against PyTorch: the top 512 of the 2000 blocks by sum_h relu(qi_h . k), their tokens and the open group's tail.
+    keys = k16.float().view(pages + 1, cpage, 128)[:pages].reshape(-1, 128)[: ctx // RATIO]
+    scores = (qi[0].float().cpu() @ keys.T).clamp_min(0).sum(0)
+    blocks = scores.topk(TOPK // RATIO).indices.sort().values
+    tail = torch.arange(ctx // RATIO * RATIO, ctx)
+    tokens = torch.cat([(blocks[:, None] * RATIO + torch.arange(RATIO)).flatten(), tail])
+    indices = torch.cat([tokens, torch.tensor([tokens.numel()])]).int()[None]
+    want = reference_attention(q, kv, indices, table[:1], torch.zeros(1), gate, page, D**-0.5)
+    assert max_excess(outs[0], want) <= 0

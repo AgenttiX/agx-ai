@@ -1254,7 +1254,8 @@ int64_t w4a8_cpu_moe_max_tokens() { return g_max_tokens; }
 // indexer's compressed keys (256 bytes per 4 tokens, ~6.4 MB per layer at 100k tokens) and the 2048 selected tokens'
 // K/V (2 MB). The CPU reads the same RAM at ~15-20 GB/s and is idle during the attention (its MoE comes after), so the
 // step posts the layer's queries to the mailbox and the CPU computes, as the GPU kernels would for one query row:
-// - the indexer's scores of the visible compressed blocks: the sum over its heads of relu(q_h . k), FP16 keys;
+// - the indexer's scores of the visible compressed blocks: the sum over its heads of relu(q_h . k), FP16 keys, or
+//   FP8 E4M3 keys (indexer_kv_dtype "fp8", 2026-12-21: half the bytes to read), decoded as the K/V below;
 // - the top-k blocks (all of them if there are no more), expanded to their tokens plus the open group's tail
 //   (expand_qsa_block_indices);
 // - the sparse attention over those tokens per KV head with its 8 query heads, FP8 e4m3 K/V decoded as qsa_cc.cu does
@@ -1285,6 +1286,7 @@ struct AttnCall {
   int page, kv_heads, heads, dim;
   const uint16_t* ckc;      // the indexer's compressed key cache (FP16) host pointer
   long cs_block, cs_token;  // its strides in elements
+  int ck8;                  // its keys as FP8 E4M3 bytes instead (ckc then points to bytes)
   int cpage, iheads, idim, topk_blocks, ratio, cw, mw;
   float score_scale, output_scale;  // the softmax scale x log2(e) and the K scale; V's scale
   int blocks, cblocks;  // the caches' block counts (out-of-range block ids, e.g. of a dummy batch, read nothing)
@@ -1396,8 +1398,10 @@ void attn_compute(const AttnCall& a) {
   const int G = a.heads / a.kv_heads, D = a.dim, IH = a.iheads, ID = a.idim;
 
   // The indexer's scores of the visible compressed blocks.
+  // FP8 keys decode to their values x 2^-8 (decode16_fp8): the 2^8 goes into the query (exact).
   float qi[4 * 128];
-  for (int i = 0; i < IH * ID; ++i) qi[i] = h2f(reinterpret_cast<const uint16_t*>(ab.qi)[i]);
+  const float qs = a.ck8 ? 256.f : 1.f;
+  for (int i = 0; i < IH * ID; ++i) qi[i] = h2f(reinterpret_cast<const uint16_t*>(ab.qi)[i]) * qs;
   if ((int)w.logits.size() < V) w.logits.resize(V);
   const int nb = std::min(V, a.topk_blocks);
   if (V > a.topk_blocks) {
@@ -1415,39 +1419,114 @@ void attn_compute(const AttnCall& a) {
         top = std::max(top, b);
         return b;
       };
-      for (int c = c0; c < c1; ++c) {
-        const int blk = ab.ctab[c / a.cpage];
+      // Page by page (one block-table lookup per page), two keys per pass: each of the query's vectors is loaded once
+      // for both, into 8 independent FMA chains, and the 2 x 4 dot products reduced together. (One key per pass with
+      // 4 chains of 16 dependent FMAs, its 72 loads and 4 horizontal sums took ~0.43 ms per layer at 100k tokens for
+      // FP16 and FP8 keys alike, bound by the core, not by the RAM.)
+      for (int c = c0; c < c1;) {
+        const int pg = c / a.cpage, r0 = c % a.cpage, n = std::min(c1 - c, a.cpage - r0);
+        const int blk = ab.ctab[pg];
         if (blk < 0 || blk >= a.cblocks) {
-          w.logits[c] = 0.f;
-          ++hist[0];
+          for (int i = 0; i < n; ++i) w.logits[c + i] = 0.f;
+          hist[0] += n;
+          c += n;
           continue;
         }
-        const uint16_t* row = a.ckc + (long)blk * a.cs_block + (long)(c % a.cpage) * a.cs_token;
-        float score = 0.f;
+        const long off = (long)blk * a.cs_block + (long)r0 * a.cs_token;
 #if AGX_CPU_MOE_SIMD
-        if (IH == 4 && ID % 8 == 0) {
-          __m256 s0 = _mm256_setzero_ps(), s1 = s0, s2 = s0, s3 = s0;
-          for (int d = 0; d < ID; d += 8) {
-            const __m256 k = load8h(row + d);
-            s0 = _mm256_fmadd_ps(k, _mm256_loadu_ps(qi + d), s0);
-            s1 = _mm256_fmadd_ps(k, _mm256_loadu_ps(qi + ID + d), s1);
-            s2 = _mm256_fmadd_ps(k, _mm256_loadu_ps(qi + 2 * ID + d), s2);
-            s3 = _mm256_fmadd_ps(k, _mm256_loadu_ps(qi + 3 * ID + d), s3);
+        if (IH == 4 && ID % 16 == 0) {
+          auto key16 = [&a](long o, __m256& k0, __m256& k1) {
+            if (a.ck8) {
+              decode16_fp8(reinterpret_cast<const uint8_t*>(a.ckc) + o, k0, k1);
+            } else {
+              k0 = load8h(a.ckc + o);
+              k1 = load8h(a.ckc + o + 8);
+            }
+          };
+          int i = 0;
+          for (; i + 2 <= n; i += 2) {
+            const long oa = off + (long)i * a.cs_token, ob = oa + a.cs_token;
+            __m256 a0 = _mm256_setzero_ps(), a1 = a0, a2 = a0, a3 = a0, b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+            for (int d = 0; d < ID; d += 16) {
+              __m256 ka0, ka1, kb0, kb1, qv;
+              key16(oa + d, ka0, ka1);
+              key16(ob + d, kb0, kb1);
+              qv = _mm256_loadu_ps(qi + d);
+              a0 = _mm256_fmadd_ps(ka0, qv, a0), b0 = _mm256_fmadd_ps(kb0, qv, b0);
+              qv = _mm256_loadu_ps(qi + ID + d);
+              a1 = _mm256_fmadd_ps(ka0, qv, a1), b1 = _mm256_fmadd_ps(kb0, qv, b1);
+              qv = _mm256_loadu_ps(qi + 2 * ID + d);
+              a2 = _mm256_fmadd_ps(ka0, qv, a2), b2 = _mm256_fmadd_ps(kb0, qv, b2);
+              qv = _mm256_loadu_ps(qi + 3 * ID + d);
+              a3 = _mm256_fmadd_ps(ka0, qv, a3), b3 = _mm256_fmadd_ps(kb0, qv, b3);
+              qv = _mm256_loadu_ps(qi + d + 8);
+              a0 = _mm256_fmadd_ps(ka1, qv, a0), b0 = _mm256_fmadd_ps(kb1, qv, b0);
+              qv = _mm256_loadu_ps(qi + ID + d + 8);
+              a1 = _mm256_fmadd_ps(ka1, qv, a1), b1 = _mm256_fmadd_ps(kb1, qv, b1);
+              qv = _mm256_loadu_ps(qi + 2 * ID + d + 8);
+              a2 = _mm256_fmadd_ps(ka1, qv, a2), b2 = _mm256_fmadd_ps(kb1, qv, b2);
+              qv = _mm256_loadu_ps(qi + 3 * ID + d + 8);
+              a3 = _mm256_fmadd_ps(ka1, qv, a3), b3 = _mm256_fmadd_ps(kb1, qv, b3);
+            }
+            // Per key [h0 h1 h2 h3] in each 128-bit half; then [key a: 4 heads | key b: 4 heads], relu, the sums.
+            const __m256 ta = _mm256_hadd_ps(_mm256_hadd_ps(a0, a1), _mm256_hadd_ps(a2, a3));
+            const __m256 tb = _mm256_hadd_ps(_mm256_hadd_ps(b0, b1), _mm256_hadd_ps(b2, b3));
+            __m256 u = _mm256_max_ps(_mm256_add_ps(_mm256_permute2f128_ps(ta, tb, 0x20),
+                                                   _mm256_permute2f128_ps(ta, tb, 0x31)),
+                                     _mm256_setzero_ps());
+            u = _mm256_hadd_ps(u, u);
+            u = _mm256_hadd_ps(u, u);
+            const float sa = _mm_cvtss_f32(_mm256_castps256_ps128(u)), sb = _mm_cvtss_f32(_mm256_extractf128_ps(u, 1));
+            w.logits[c + i] = sa;
+            ++hist[bin(sa)];
+            w.logits[c + i + 1] = sb;
+            ++hist[bin(sb)];
           }
-          score = std::max(hsum_ps(s0), 0.f) + std::max(hsum_ps(s1), 0.f) + std::max(hsum_ps(s2), 0.f) +
-                  std::max(hsum_ps(s3), 0.f);
-          w.logits[c] = score;
-          ++hist[bin(score)];
+          for (; i < n; ++i) {
+            const long o = off + (long)i * a.cs_token;
+            __m256 s00 = _mm256_setzero_ps(), s10 = s00, s20 = s00, s30 = s00;
+            // The pair's arithmetic for one key (the same sums in the same order).
+            for (int d = 0; d < ID; d += 16) {
+              __m256 k0, k1;
+              key16(o + d, k0, k1);
+              s00 = _mm256_fmadd_ps(k0, _mm256_loadu_ps(qi + d), s00);
+              s10 = _mm256_fmadd_ps(k0, _mm256_loadu_ps(qi + ID + d), s10);
+              s20 = _mm256_fmadd_ps(k0, _mm256_loadu_ps(qi + 2 * ID + d), s20);
+              s30 = _mm256_fmadd_ps(k0, _mm256_loadu_ps(qi + 3 * ID + d), s30);
+              s00 = _mm256_fmadd_ps(k1, _mm256_loadu_ps(qi + d + 8), s00);
+              s10 = _mm256_fmadd_ps(k1, _mm256_loadu_ps(qi + ID + d + 8), s10);
+              s20 = _mm256_fmadd_ps(k1, _mm256_loadu_ps(qi + 2 * ID + d + 8), s20);
+              s30 = _mm256_fmadd_ps(k1, _mm256_loadu_ps(qi + 3 * ID + d + 8), s30);
+            }
+            const __m256 t = _mm256_hadd_ps(_mm256_hadd_ps(s00, s10), _mm256_hadd_ps(s20, s30));
+            __m128 h = _mm_max_ps(_mm_add_ps(_mm256_castps256_ps128(t), _mm256_extractf128_ps(t, 1)),
+                                  _mm_setzero_ps());
+            h = _mm_add_ps(h, _mm_movehl_ps(h, h));
+            h = _mm_add_ss(h, _mm_movehdup_ps(h));
+            const float score = _mm_cvtss_f32(h);
+            w.logits[c + i] = score;
+            ++hist[bin(score)];
+          }
+          c += n;
           continue;
         }
 #endif
-        for (int h = 0; h < IH; ++h) {
-          float s = 0.f;
-          for (int d = 0; d < ID; ++d) s += h2f(row[d]) * qi[h * ID + d];
-          score += std::max(s, 0.f);
+        for (int i = 0; i < n; ++i) {
+          const long o = off + (long)i * a.cs_token;
+          float score = 0.f;
+          for (int h = 0; h < IH; ++h) {
+            float sum = 0.f;
+            for (int d = 0; d < ID; ++d) {
+              const uint8_t b = reinterpret_cast<const uint8_t*>(a.ckc)[o + d];
+              const uint16_t k = a.ck8 ? (uint16_t)(((b & 0x80) << 8) | ((b & 0x7F) << 7)) : a.ckc[o + d];
+              sum += h2f(k) * qi[h * ID + d];
+            }
+            score += std::max(sum, 0.f);
+          }
+          w.logits[c + i] = score;
+          ++hist[bin(score)];
         }
-        w.logits[c] = score;
-        ++hist[bin(score)];
+        c += n;
       }
       w.hmax[it] = top;
     });
@@ -1760,8 +1839,8 @@ AttnBuffers* attn_buffers(int qi_n, int q_n, int cw, int mw) {
 }  // namespace
 
 // One query row's QSA attention on the CPU, written to out asynchronously on the current stream (capturable).
-// qi [1, IH, ID] fp16: the indexer's query (RMSNorm and RoPE applied); ckc [blocks, cpage, 1, ID] fp16: its
-// compressed key cache; ctab [>= 1, cw] int32: its block table (row 0); visible [>= 1] int32: the complete
+// qi [1, IH, ID] fp16: the indexer's query (RMSNorm and RoPE applied); ckc [blocks, cpage, 1, ID] fp16 or uint8 (FP8
+// E4M3 bytes): its compressed key cache; ctab [>= 1, cw] int32: its block table (row 0); visible [>= 1] int32: the complete
 // compressed blocks visible to the row; pos [>= 1] int32 or int64: the row's position. q, gate [1, H, D] fp16; kc, vc
 // [blocks, page, KVH, D] uint8 (FP8 e4m3 bytes; or [blocks, page, KVH, D / 2 + D / 16], NVFP4 rows) with equal strides; mtab [>= 1, mw] int32: their block table (row 0);
 // out [1, H, D] fp16. score_scale: softmax scale x log2(e) x K scale x 256; output_scale: V scale x 256.
@@ -1772,7 +1851,7 @@ void qsa_decode_cpu(torch::Tensor qi, torch::Tensor ckc, torch::Tensor ctab, tor
   TORCH_CHECK(q.scalar_type() == at::kHalf && q.is_contiguous() && q.dim() == 3 && q.size(0) == 1);
   TORCH_CHECK(gate.scalar_type() == at::kHalf && gate.is_contiguous() && gate.numel() == q.numel());
   TORCH_CHECK(out.scalar_type() == at::kHalf && out.is_contiguous() && out.numel() == q.numel());
-  TORCH_CHECK(ckc.scalar_type() == at::kHalf && ckc.dim() == 4 && ckc.size(2) == 1 && ckc.stride(3) == 1 &&
+  TORCH_CHECK((ckc.scalar_type() == at::kHalf || ckc.scalar_type() == at::kByte) && ckc.dim() == 4 && ckc.size(2) == 1 && ckc.stride(3) == 1 &&
               ckc.size(3) == qi.size(2));
   TORCH_CHECK(kc.scalar_type() == at::kByte && vc.scalar_type() == at::kByte && kc.dim() == 4 &&
               kc.strides() == vc.strides() && kc.stride(3) == 1 &&
@@ -1805,6 +1884,7 @@ void qsa_decode_cpu(torch::Tensor qi, torch::Tensor ckc, torch::Tensor ctab, tor
                 (long)kc.stride(0), (long)kc.stride(1), (long)kc.stride(2),
                 (int)kc.size(1), KVH, H, D,
                 reinterpret_cast<const uint16_t*>(host_view(ckc)), (long)ckc.stride(0), (long)ckc.stride(1),
+                (int)(ckc.scalar_type() == at::kByte),
                 (int)ckc.size(1), IH, ID, (int)topk_blocks, (int)ratio, cw, mw,
                 (float)score_scale, (float)output_scale, (int)kc.size(0), (int)ckc.size(0),
                 (int)(kc.size(3) != D)};

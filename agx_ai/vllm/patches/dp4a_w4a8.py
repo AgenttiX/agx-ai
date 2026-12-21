@@ -80,7 +80,8 @@ def qsa_decode_cpu(
 ) -> None:
     """One query row's QSA attention on the CPU into out [1, H, D], asynchronously on the current stream.
 
-    qi [1, IH, ID]: the indexer's query; ckc: its compressed key cache [blocks, page, 1, ID] (pinned host memory);
+    qi [1, IH, ID]: the indexer's query; ckc: its compressed key cache [blocks, page, 1, ID] (pinned host memory), FP16
+    or FP8 E4M3 as uint8 (indexer_kv_dtype "fp8");
     ctab: its block table (row 0); visible: the complete compressed blocks visible to the row; pos: the row's
     position; q, gate [1, H, D] fp16; kc, vc: the FP8 K/V caches [blocks, page, KVH, D] as uint8 (pinned host memory),
     or NVFP4 ones [blocks, page, KVH, D / 2 + D / 16] (Qwen4's QAT format, decoded exactly);
