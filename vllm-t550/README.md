@@ -339,6 +339,11 @@ In the server (one Qwen4 server, the path toggled before each chat, 12 rounds of
 18.58 t/s** (median; mean 19.04 vs. 18.39), the one-call path faster in 9 of 12 rounds. A layer still takes
 ~0.53 ms against a plain 0.40 ms read of its 14 MB.
 
+These measurements had software prefetches 1 KiB ahead in both arms (20d91e0), which are off by default since
+(`VLLM_DP4A_CPU_MOE_PREFETCH`). Repeated offline without them on 2026-12-21 (lag 6): 0.43-0.69 vs. 0.44-0.74 ms per
+layer, 5-7 % less in 8 of 9 blocks of 4000 calls (2 % in the first). The one-call path reads the compact scales too;
+bit-identical with and without them, not measured in the server.
+
 ## Pre-gating and the profilers (2026-12-13)
 
 With the image of c219904 (the debugging tools of [`../vllm/Dockerfile`](../vllm/Dockerfile)), Qwen4-35B-A3B's decode
