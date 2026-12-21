@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-_ROOT = Path(__file__).resolve().parents[1]
+_ROOT = Path(__file__).resolve().parents[3]
 _SPEC = importlib.util.spec_from_file_location("expert_cache", _ROOT / "agx_ai" / "vllm" / "intel" / "expert_cache.py")
 assert _SPEC is not None
 assert _SPEC.loader is not None

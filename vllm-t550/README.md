@@ -1497,7 +1497,7 @@ longer outputs (the chat test) is slower than in a short profile (21 t/s): the C
 ### Prefix caching and rounding
 
 With 26B-A4B, a greedy request answered "the first module provided in the text is", and the same request again,
-with its prefix from the cache, "... in your text is" (`test_vllm_prefix_cache` of `../tests/test_backends.py`
+with its prefix from the cache, "... in your text is" (`test_vllm_prefix_cache` of `../tests/benchmark/test_backends.py`
 expected the same text). The prefix cache hits whole blocks of 128 tokens here (`effective_attention_block_size`), so
 the warm request recomputes the last 123 of its 1019 tokens, with kernels for fewer tokens: the MoE GEMM with 64
 instead of 128 rows, and the dense MLP overlapped with the experts (`VLLM_GEMMA4_SHARED_MLP`, up to 256 tokens). The

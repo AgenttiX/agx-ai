@@ -12,7 +12,7 @@ from agx_ai.structure.layout import build
 from agx_ai.structure.machine import Machine, pub, spec
 from agx_ai.structure.png import crop_png_height, render_png
 
-LOGOS = Path(__file__).resolve().parent.parent / "structure" / "logos"
+LOGOS = Path(__file__).resolve().parents[2] / "structure" / "logos"
 
 
 def _machines() -> list[Machine]:

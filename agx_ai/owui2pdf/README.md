@@ -153,7 +153,7 @@ side effects of the tools it calls are worth knowing:
 
 ## Tests
 
-The unit tests are in [`../../tests/test_owui2pdf.py`](../../tests/test_owui2pdf.py) (`uv run pytest tests/test_owui2pdf.py`).
+The unit tests are in [`../../tests/owui2pdf/test_owui2pdf.py`](../../tests/owui2pdf/test_owui2pdf.py) (`uv run pytest tests/owui2pdf/test_owui2pdf.py`).
 They run pandoc but replace latexmk with a stub, as a LuaLaTeX build takes tens of seconds.
 The real PDF build of `example.json` (about 30 s) runs only with `uv run pytest --run-slow`,
 and is skipped if pandoc, latexmk, LuaLaTeX or biber is missing.

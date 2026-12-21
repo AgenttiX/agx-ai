@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
-    "ple_table", Path(__file__).parents[1] / "agx_ai" / "vllm" / "intel" / "ple_table.py")
+    "ple_table", Path(__file__).parents[3] / "agx_ai" / "vllm" / "intel" / "ple_table.py")
 assert _SPEC is not None
 assert _SPEC.loader is not None
 ple_table: types.ModuleType = importlib.util.module_from_spec(_SPEC)

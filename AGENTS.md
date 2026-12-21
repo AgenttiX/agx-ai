@@ -106,6 +106,9 @@ abbreviated as `agx` in the hostnames.
   and in `./agx_ai/benchmark/` itself if they work with both.
   However, if they are specific to a particular backend configuration, store them in its directory instead.
 - Write unit tests for the code in `./agx_ai/` in `./tests/`, and keep them fast.
+  The subdirectories of `./tests/` correspond to those of `./agx_ai/`, e.g. the tests of `agx_ai/vllm/intel/` are in
+  `tests/vllm/intel/` (each with an `__init__.py`). The tests of `agx_ai`'s top-level modules and of code outside
+  `./agx_ai/` are in `./tests/` itself.
   The tests that need an LLM backend use the local servers and are skipped if there are none.
 - Run benchmarks and other commands that may take more than ~2 minutes as background commands,
   so that the user can chat with you in the meantime if needed.

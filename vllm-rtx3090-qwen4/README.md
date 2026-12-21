@@ -545,7 +545,7 @@ it, as they never returned to a prefix after other content had used its blocks.
 Unlike the stale state, the remaining differences between a cold and a warm answer are noise: identical cold requests
 (other cache salts) already move the top first-token log-probabilities by 0.1-0.5, also with the RTX 3090 alone
 (`config-qwen4-35b-a3b.yaml`, no micro-batches) and with the image of before these changes, and flip near-ties ("The"
-vs "Based" at -0.5 / -0.9). So `test_vllm_prefix_cache` of `../tests/test_backends.py` now checks that the top first
+vs "Based" at -0.5 / -0.9). So `test_vllm_prefix_cache` of `../tests/benchmark/test_backends.py` now checks that the top first
 tokens with and without the cached prefix are among each other's top 5, not that the first words are equal.
 
 ## The final run (2026-12-06)

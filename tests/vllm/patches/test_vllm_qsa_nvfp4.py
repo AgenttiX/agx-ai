@@ -15,8 +15,8 @@ Qwen4's QAT NVFP4 cache (kv-cache-dtype nvfp4 with v0.35-offload.patch;
 They need PyTorch with CUDA, nvcc, a GPU and vLLM, and are skipped otherwise. In the vllm-pascal image (which has
 no pytest, and none of the coverage plugins of pyproject.toml's options):
 ``docker run --rm --gpus all -m 8g -v .:/w:ro -w /w --entrypoint sh IMAGE -c "uv pip install -q pytest &&
-python3 -m pytest -p no:cacheprovider -o addopts= tests/test_vllm_qsa_nvfp4.py"`` (add ``--run-slow -s`` for the
-timings).
+python3 -m pytest -p no:cacheprovider -o addopts= tests/vllm/patches/test_vllm_qsa_nvfp4.py"``
+(add ``--run-slow -s`` for the timings).
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ import pytest
 torch: types.ModuleType = pytest.importorskip("torch")
 cpp_extension: types.ModuleType = pytest.importorskip("torch.utils.cpp_extension")
 
-REPO = Path(__file__).parents[1]
+REPO = Path(__file__).parents[3]
 D: int = 256  # head size
 G: int = 8  # query heads per KV head
 HKV: int = 2  # KV heads

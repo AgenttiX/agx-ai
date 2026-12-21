@@ -109,7 +109,7 @@ A text of 8000 tokens took 77-78 s (103 t/s): Triton's unified attention reaches
 heads of 128 (the attention of 8000 tokens is ~7 TFLOP). With `VLLM_PREFILL_SDPA=1`, `embedding.patch` computes the
 causal attention with `encoder_sdpa.prefill()` instead: whole texts in groups as above, and a chunk that continues a text
 reads the keys and values of the whole text from the paged KV cache (vLLM has already written those of the step). The
-module's unit tests compare both paths with a plain reference ([`../tests/test_encoder_sdpa.py`](../tests/test_encoder_sdpa.py));
+module's unit tests compare both paths with a plain reference ([`../tests/vllm/patches/test_encoder_sdpa.py`](../tests/vllm/patches/test_encoder_sdpa.py));
 on the MX150 the error was within FP16 rounding (6e-5 for the paged path).
 
 | Causal attention (chunks of 1024 tokens) | 500-token texts | 100-token texts | 8000-token texts | Peak VRAM |

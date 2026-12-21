@@ -1,7 +1,8 @@
 """Tests of the PLE row reader of the CUDA vLLM image (vllm/patches/ple_rows*) and of agx_malloc_trim.
 
 They need Linux, PyTorch with CUDA, nvcc and a GPU, and are skipped otherwise. E.g. in the vLLM image:
-``docker run --rm --gpus all -v .:/w -w /w --entrypoint python3 IMAGE -m pytest tests/test_vllm_ple_rows.py``.
+``docker run --rm --gpus all -v .:/w -w /w --entrypoint python3 IMAGE -m pytest
+tests/vllm/patches/test_vllm_ple_rows.py``.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ if not sys.platform.startswith("linux"):
 torch: types.ModuleType = pytest.importorskip("torch")
 cpp_extension: types.ModuleType = pytest.importorskip("torch.utils.cpp_extension")
 
-REPO = Path(__file__).parents[1]
+REPO = Path(__file__).parents[3]
 ROW_BYTES = 128
 SHARD_ROWS = 300
 

@@ -495,7 +495,7 @@ buffered, through ZFS's ARC; `QWEN4_PLE_READER=0` restores HyperQwen's reader.
 
 The 260644-token stress prompt took 4381 t/s (4182 with HyperQwen's reader), images and videos worked (0.67 s, 16 images
 7.75 s, a video 1.83 s), retrieval scored 84/88 with the same answers per context as HyperQwen's reader (9/12 and 11/12
-two-step lookups), and `tests/test_vllm_ple_rows.py` passed in the image. With `O_DIRECT` (`QWEN4_PLE_BUFFERED=0`, `--repeat 1`)
+two-step lookups), and `tests/vllm/patches/test_vllm_ple_rows.py` passed in the image. With `O_DIRECT` (`QWEN4_PLE_BUFFERED=0`, `--repeat 1`)
 the speeds were the same within the noise (chat 229.7, code context 215-225, prompts 4261-4430, edits 490.2 t/s), and
 the pool read only ~4 operations/s: ZFS 2.4 served these direct reads from the ARC too. Buffered reads are the default,
 as they use the ARC by design. With the file evicted from the ARC (not measured), each missing row reads a 128K record

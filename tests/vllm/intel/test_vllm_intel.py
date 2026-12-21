@@ -146,7 +146,9 @@ def test_draft_vocab_ids(intel: types.SimpleNamespace, tmp_path: Path) -> None:
 def test_draft_head(intel: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """The subset's logits are those of the whole lm_head, and the other tokens can never be drafted."""
     monkeypatch.setattr(intel.draft.xpu_w4a8, "linear_impl", lambda x, wq, _: x @ wq.T)
-    w, x = torch.randn(10, 4), torch.randn(3, 4)
+    gen = torch.Generator().manual_seed(0)
+    w, x = torch.randn(10, 4, generator=gen), torch.randn(3, 4, generator=gen)
     out = intel.draft.DraftHead([1, 4, 5, 8], w, w).logits(x)
-    assert torch.allclose(out[:, [1, 4, 5, 8]], (x @ w.T)[:, [1, 4, 5, 8]])
+    # The GEMM of the 4 rows may round differently from that of all 10: an absolute tolerance for logits near 0.
+    assert torch.allclose(out[:, [1, 4, 5, 8]], (x @ w.T)[:, [1, 4, 5, 8]], atol=1e-6)
     assert torch.isinf(out[:, [0, 2, 3, 6, 7, 9]]).all()

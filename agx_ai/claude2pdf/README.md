@@ -92,6 +92,6 @@ and final reports are part of the main session as tool calls and results.
 
 ## Tests
 
-The unit tests are in [`../../tests/test_claude2pdf.py`](../../tests/test_claude2pdf.py)
-(`uv run pytest tests/test_claude2pdf.py`). They use a synthetic transcript and run pandoc
+The unit tests are in [`../../tests/claude2pdf/test_claude2pdf.py`](../../tests/claude2pdf/test_claude2pdf.py)
+(`uv run pytest tests/claude2pdf/test_claude2pdf.py`). They use a synthetic transcript and run pandoc
 with a stub in place of latexmk.

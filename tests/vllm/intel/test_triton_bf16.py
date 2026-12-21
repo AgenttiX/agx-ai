@@ -9,7 +9,7 @@ import types
 import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
-    "triton_bf16", Path(__file__).parents[1] / "agx_ai" / "vllm" / "intel" / "triton_bf16.py")
+    "triton_bf16", Path(__file__).parents[3] / "agx_ai" / "vllm" / "intel" / "triton_bf16.py")
 assert _SPEC is not None
 assert _SPEC.loader is not None
 triton_bf16: types.ModuleType = importlib.util.module_from_spec(_SPEC)

@@ -1944,7 +1944,7 @@ cores, with three new kernels:
   8 bytes give 16 nibbles in dimension order (mask, shift, interleave), one `pshufb` maps them to their values x 2 as
   signed bytes, two widening conversions to FP32 and one multiply by the scale (x 2^-1).
 
-[`../tests/test_vllm_qsa_nvfp4.py`](../tests/test_vllm_qsa_nvfp4.py) checks them in the image against a PyTorch
+[`../tests/vllm/patches/test_vllm_qsa_nvfp4.py`](../tests/vllm/patches/test_vllm_qsa_nvfp4.py) checks them in the image against a PyTorch
 reference: the store bit for bit (8192 rows); the prefill attention, with the cache in VRAM or in pinned RAM and with
 all, some or none of the pages copied to the GPU, in each variant, and the CPU decode, both within two FP16 steps of
 FP32 attention over the dequantized rows. Standalone, with the rows on the GPU, the prefill kernel takes 327 instead
@@ -2054,7 +2054,7 @@ sm_89, where Triton has no FP8, [`../vllm/v0.35-offload.patch`](../vllm/v0.35-of
 
 The query stays FP16 (upstream rounds it to FP8 too for its FP8 x FP8 dot products). Both kernels give scores
 bit-identical to those of FP16 keys holding the same values
-([`../tests/test_vllm_qsa_nvfp4.py`](../tests/test_vllm_qsa_nvfp4.py), which also checks the CPU's top-k and output
+([`../tests/vllm/patches/test_vllm_qsa_nvfp4.py`](../tests/vllm/patches/test_vllm_qsa_nvfp4.py), which also checks the CPU's top-k and output
 against PyTorch). The KV cache now holds **278091 instead of 267185 tokens** in the same 1.85 GB.
 
 **But decode was not faster**: at 100k tokens the CPU's scores still took 0.45-0.46 ms per layer
@@ -2243,7 +2243,7 @@ channels, and its Python and native stacks from a sidecar container that may tra
 
 ```sh
 docker run --rm --gpus all -m 8g -v .:/w:ro -w /w --entrypoint sh ghcr.io/agenttix/agx-ai/vllm-pascal:latest -c \
-    "uv pip install -q pytest && python3 -m pytest -p no:cacheprovider -o addopts= tests/test_vllm_qsa_nvfp4.py"
+    "uv pip install -q pytest && python3 -m pytest -p no:cacheprovider -o addopts= tests/vllm/patches/test_vllm_qsa_nvfp4.py"
 pid=$(pgrep -f "VLLM::EngineCor" | head -1)
 for t in /proc/$pid/task/*; do echo "$(basename $t) $(awk '{print $3}' $t/stat) $(cat $t/wchan) $(cat $t/comm)"; done
 docker run --rm --pid=container:vllm-t480 --cap-add SYS_PTRACE --entrypoint /usr/local/bin/py-spy \
