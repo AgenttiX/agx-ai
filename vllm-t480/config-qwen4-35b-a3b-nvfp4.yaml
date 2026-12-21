@@ -14,15 +14,16 @@ model: /models/Qwen4-35B-A3B-int4-g32
 served-model-name: qwen/qwen4-35b-a3b
 # Pascal has no BF16.
 dtype: float16
-# Images and video: the vision tower (0.42 B parameters, 0.85 GiB in BF16) does not fit on the GPU, so it runs on the
-# CPU in FP32 (QWEN38_VISION_DEVICE=cpu in docker-compose.yml, cpu_vision.py of ../vllm): 1.7 GB of RAM, no VRAM.
+# Images and video: the vision tower (0.42 B parameters, 0.85 GB in BF16) does not fit on the GPU, so its weights stay
+# in RAM and are streamed to the GPU (QWEN38_VISION_DEVICE=stream in docker-compose.yml, cpu_vision.py of ../vllm;
+# ~120 MiB of VRAM while it computes, README.md#the-streamed-towers-kernels-2026-12-22).
 # Up to 2 images and 1 video per request, as on the L14 (../vllm-l14): images scaled to at most 1 megapixel (~1000
 # tokens), video frames to at most 12.6 megapixels in total and 64 frames (sampled at 2 per second).
 # transformers 5 takes the pixel limits as "size".
 limit-mm-per-prompt: {"image": 2, "video": 1}
 mm-processor-kwargs: {"images_kwargs": {"size": {"longest_edge": 1048576, "shortest_edge": 65536}}, "videos_kwargs": {"size": {"longest_edge": 12582912, "shortest_edge": 4096}}}
 media-io-kwargs: {"video": {"max_frames": 64}}
-# No profiling run with the largest image at startup (on the CPU, it would only take time).
+# No profiling run with the largest image at startup (the tower has a memory pool of its own).
 skip-mm-profiling: true
 # No cache of processed images in the API server (up to 4 GiB by default): the RAM is tight.
 mm-processor-cache-gb: 0

@@ -2333,6 +2333,14 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   in PyTorch's main pool, its freed tensors left 20 MiB pages (the MX150's mapping granularity with expandable
   segments) partly in use, and a video's next prefill chunk ran out of memory (92-108 MiB cached, a 52 MiB allocation
   failed), which stopped the engine, also with the cache emptied before and after the tower.
+- **An FP32 tower on the CUDA cores with BF16 weights** (2026-12-22, `cc_gemm_bf16w` and `cc_attn_fp32` of
+  `cc_gemm.cu`): cuBLAS's SGEMM ran at 400-520 GFLOPS on the MX150 and PyTorch's FP32 attention at 390-440; a GEMM with
+  128 x 128 tiles and 8 x 8 outputs per thread reached 850-970 with the same error, and an attention with 8 x 4 scores per
+  thread (instead of 4 x 2) 530-550. In such loops, count the shared-memory reads per FMA: they are the limit until the
+  register tile is large. FP32 activations with BF16 weights lose nothing (the checkpoint's weights are BF16) and
+  halve the weights' RAM, copies and buffers; softmax probabilities fit in 24-bit fixed point without a visible error,
+  while FP16 gave 25 times PyTorch's. The streamed tower above: 13.2 -> 8.2 s per image, 148 -> 118 MiB
+  ([`../vllm-t480`](../vllm-t480/README.md#the-streamed-towers-kernels-2026-12-22)).
 - **Decode the scales of a row once** (2026-12-21, the CPU attention over NVFP4 rows): converting each group's E4M3
   scale inside the loop (a scalar F16C conversion, a multiply and a broadcast per 16 values) cost 9 % of the attention;
   one vector decode of the row's 16 scales and a broadcast load per group are bit-identical.

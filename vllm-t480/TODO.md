@@ -3,10 +3,6 @@
 Open work for this configuration, as of 2026-12-22. The measurements behind it are in the [README](README.md), and more
 ideas in its section [Not tried](README.md#not-tried).
 
-- The streamed vision tower (README.md#the-streamed-vision-tower-2026-12-21): its SGEMMs take 7.7 of its 13.2 s per
-  image at ~440 GFLOPS (cuBLAS); `cc_gemm` of `cc_tower.py` (FP16 inputs, FP32 sums) was 4.4-4.8 times cuBLAS on the
-  T550 but has not been measured on Pascal, and would need FP16 weights (the error against the CPU's FP32 to be
-  checked, as `cc_attn`'s FP16 inputs gave 80 times the error for 6 %).
 - A RAM limit for the container (AGENTS.md): `docker-compose.yml` has none; it uses ~23.5 GiB of the 31 GiB. The page
   cache of the PLE file counts towards a limit, so measure the speed with one (e.g. 27 GiB) first.
 - With NVFP4, `VLLM_QSA_STAGE_MAX_MB=32` would cover more tokens (58k) than 48 did with FP8 (49k) and give back 16 MiB

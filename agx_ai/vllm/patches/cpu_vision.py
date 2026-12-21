@@ -17,8 +17,12 @@ and values copied over PCIe), the rest on the CPU. On the ThinkPad T480 (4 cores
 and outputs within 3e-6 of the CPU's (../vllm-t480/README.md#the-default-with-images-and-video-2026-12-21).
 
 QWEN38_VISION_DEVICE=stream: the whole tower on the GPU in FP32, its weights in pinned RAM (StreamedTower below),
-with the CPU tower as the fallback if the GPU has no memory for it. On the T480, a 1-megapixel image in 13.2 s with at
-most 148 MiB of VRAM, outputs within 2e-5 of the CPU's (../vllm-t480/README.md#the-streamed-vision-tower-2026-12-21).
+with the CPU tower as the fallback if the GPU has no memory for it
+(../vllm-t480/README.md#the-streamed-vision-tower-2026-12-21). The weights stay in the checkpoint's BF16 (0.85 instead
+of 1.7 GB of RAM for Qwen4's), and the GEMMs and the attention run on the kernels of cc_gemm.cu (cc_gemm_bf16w: FP32
+activations and sums, BF16 weights; cc_attn_fp32) instead of cuBLAS's and PyTorch's
+(../vllm-t480/README.md#the-streamed-towers-kernels-2026-12-22). On the T480, a 1-megapixel image in 8.2 s with at most
+118 MiB of VRAM, outputs within 2e-5 of the CPU's (29 s).
 """
 
 from collections.abc import Iterable
@@ -83,6 +87,8 @@ STREAM_SLICE = 512
 STREAM_HEADS = 4
 #: The GPU buffers of the streamed weights (a block's MLP needs two at once, the third takes the next copy)
 STREAM_BUFFERS = 3
+#: The head size of cc_attn_fp32
+KERNEL_HEAD_DIM = 72
 
 
 def frame_batches(grid: list[list[int]], max_patches: int) -> list[tuple[int, int, list[list[int]]]]:
@@ -112,6 +118,38 @@ def frame_batches(grid: list[list[int]], max_patches: int) -> list[tuple[int, in
     return batches
 
 
+def _load_kernels() -> Any:
+    """The module cc_tower.py with cc_gemm_bf16w and cc_attn_fp32 (compiled here on the first start), or None."""
+    try:
+        from vllm.model_executor.models import (  # noqa: PLC0415  # pyrefly: ignore[missing-import]
+            cc_tower,
+        )
+
+        ext = cc_tower._load_ext()  # noqa: SLF001
+    except (ImportError, RuntimeError) as error:
+        logger.warning("No CUDA-core kernels for the streamed vision tower (%s); using PyTorch's", error)
+        return None
+    return cc_tower if hasattr(ext, "cc_gemm_bf16w") else None
+
+
+def _upcast_in_forward(module: nn.Module) -> None:
+    """Give the module FP32 copies of its parameters (BF16 in RAM) for the time of each forward."""
+    saved: list[tuple[nn.Parameter, torch.Tensor]] = []
+
+    def pre_hook(mod: nn.Module, args: object) -> None:
+        for p in mod.parameters():
+            saved.append((p, p.data))
+            p.data = p.data.float()
+
+    def post_hook(mod: nn.Module, args: object, output: object) -> None:
+        for p, data in saved:
+            p.data = data
+        saved.clear()
+
+    module.register_forward_pre_hook(pre_hook)
+    module.register_forward_hook(post_hook, always_call=True)
+
+
 class _Pieces:
     """Weights in pinned RAM, copied to the GPU piece by piece into a ring of buffers ahead of their use."""
 
@@ -121,7 +159,7 @@ class _Pieces:
         self.device: torch.device = device
         self.n: int = buffers
         size = max(self.sizes)
-        arena = torch.empty(buffers * size, dtype=torch.float32, device=device)
+        arena = torch.empty(buffers * size, dtype=pieces[0][0].dtype, device=device)
         self.buffers: list[torch.Tensor] = [arena[i * size:(i + 1) * size] for i in range(buffers)]
         self.stream: Any = torch.cuda.Stream(device)
         self.ready: list[Any] = [None] * len(pieces)
@@ -157,12 +195,13 @@ class _Pieces:
 class StreamedTower:
     """Transformers' Qwen3-VL vision tower computed on the GPU in FP32, its weights streamed from pinned RAM.
 
-    QWEN38_VISION_DEVICE=stream. The model's parameters move into one pinned buffer in RAM (the CPU tower uses the same
-    memory). Per frame batch, the small parameters (norms, biases, the patch and position embeddings) are copied to the
-    GPU, and the large matrices piece by piece through STREAM_BUFFERS buffers of a block's MLP matrix each (20 MB for
-    Qwen4): the next pieces are copied while the current ones compute. The attention computes STREAM_HEADS heads at a
-    time (their rows of the qkv matrix are one piece), the MLPs and the position embeddings STREAM_SLICE rows at a
-    time, and the merger's matrices in slices of output rows. The arithmetic is that of transformers' model.
+    QWEN38_VISION_DEVICE=stream. The model's parameters move into one pinned buffer in RAM in BF16, the format of the
+    checkpoints' towers. (The CPU tower uses the same memory: hooks give each block FP32 copies while it computes.) Per
+    frame batch, the small parameters (norms, biases, the patch and position embeddings) are copied to the GPU, and the
+    large matrices piece by piece through STREAM_BUFFERS buffers of a block's MLP matrix each (10 MB for Qwen4): the
+    next pieces are copied while the current ones compute. The attention computes STREAM_HEADS heads at a time (their
+    rows of the qkv matrix are one piece), the MLPs and the position embeddings STREAM_SLICE rows at a time, and the
+    merger's matrices in slices of output rows. The arithmetic is that of transformers' model in FP32.
     """
 
     def __init__(self, model: nn.Module) -> None:
@@ -170,18 +209,20 @@ class StreamedTower:
         params = list(model.parameters())
         total = sum((p.numel() + 63) // 64 * 64 for p in params)
         # (vLLM builds the model under a CUDA default device)
-        self.host: torch.Tensor = torch.empty(total, dtype=torch.float32, device="cpu", pin_memory=True)
+        self.host: torch.Tensor = torch.empty(total, dtype=torch.bfloat16, device="cpu", pin_memory=True)
         offset = 0
         for p in params:
             view = self.host[offset:offset + p.numel()].view(p.shape)
             view.copy_(p.data)
             p.data = view
             offset += (p.numel() + 63) // 64 * 64
-        # The parameters' first copies (1.7 GB for Qwen4) are free now, but glibc keeps the blocks below its mmap
-        # threshold (32 MiB in ../vllm-t480) in its heaps; malloc_trim returns their pages (on the T480, the engine's
-        # RSS is then that of the CPU tower: 23.58 instead of 23.66 GB, the buffer counted as shared memory).
+        # The parameters' first copies (FP32, 1.7 GB for Qwen4) are free now, but glibc keeps the blocks below its mmap
+        # threshold (32 MiB in ../vllm-t480) in its heaps; malloc_trim returns their pages.
         if sys.platform.startswith("linux"):
             ctypes.CDLL("libc.so.6").malloc_trim(0)
+        for module in (model.patch_embed, model.pos_embed, *model.blocks, model.merger):
+            _upcast_in_forward(module)
+        self.kernels: Any = _load_kernels()
         cfg = model.config
         self.dim: int = cfg.hidden_size
         self.heads: int = cfg.num_heads
@@ -210,6 +251,21 @@ class StreamedTower:
         self.small: list[tuple[str, torch.Tensor]] = [
             (name, p.data) for name, p in model.named_parameters() if id(p) not in streamed]
 
+    def _linear(self, x: torch.Tensor, w: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
+        """F.linear for FP32 x [M, K] and bias and BF16 w [N, K]."""
+        if self.kernels is not None and w.shape[1] % 8 == 0:
+            return self.kernels.cc_gemm_bf16w(x, w, bias)
+        return nn.functional.linear(x, w.float(), bias)
+
+    def _attention(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, scale: float, out: torch.Tensor) -> None:
+        """The attention of the heads of one frame, all [patches, heads, head size] in FP32, into out."""
+        if self.kernels is not None and self.head_dim == KERNEL_HEAD_DIM:
+            self.kernels.cc_attn_fp32(q, k, v, out, scale)
+            return
+        out.copy_(nn.functional.scaled_dot_product_attention(
+            q.transpose(0, 1).unsqueeze(0), k.transpose(0, 1).unsqueeze(0), v.transpose(0, 1).unsqueeze(0),
+            scale=scale)[0].transpose(0, 1))
+
     def __call__(self, pixels: torch.Tensor, grid: torch.Tensor, device: torch.device) -> torch.Tensor:
         """The embeddings (merged patches) in FP32 on the GPU for normalized FP32 pixel patches on the CPU."""
         out = [self._run(pixels[start:stop], torch.tensor(part, device="cpu"), device)
@@ -228,7 +284,7 @@ class StreamedTower:
         m = self.model
         cfg = m.config
         c, hd, g, heads = self.dim, self.head_dim, self.group, self.heads
-        small = {name: t.to(device, non_blocking=True) for name, t in self.small}
+        small = {name: t.to(device, non_blocking=True).float() for name, t in self.small}
         weights = _Pieces(self.pieces, device, STREAM_BUFFERS)
         try:
             indices, interp = get_vision_interpolation_indices_and_weights(
@@ -259,25 +315,23 @@ class StreamedTower:
                 qkv_bias = small[p + "attn.qkv.bias"].view(3, heads, hd)
                 for h in range(0, heads, g):
                     w = weights.get(j).view(3 * g * hd, c)
-                    qkv = f.linear(xn, w, qkv_bias[:, h:h + g].reshape(-1)).view(n, 3, g, hd)
+                    qkv = self._linear(xn, w, qkv_bias[:, h:h + g].reshape(-1)).view(n, 3, g, hd)
                     weights.release(j)
                     j += 1
                     q, k, v = qkv.unbind(1)
                     q, k = apply_rotary_pos_emb_vision(q, k, cos, sin)
                     for a, b in frames:
-                        att_heads[a:b, h:h + g] = f.scaled_dot_product_attention(
-                            q[a:b].transpose(0, 1).unsqueeze(0), k[a:b].transpose(0, 1).unsqueeze(0),
-                            v[a:b].transpose(0, 1).unsqueeze(0), scale=block.attn.scaling)[0].transpose(0, 1)
+                        self._attention(q[a:b], k[a:b], v[a:b], block.attn.scaling, att_heads[a:b, h:h + g])
                     del qkv, q, k, v
                 del xn
-                x += f.linear(att, weights.get(j).view(c, c), small[p + "attn.proj.bias"])
+                x += self._linear(att, weights.get(j).view(c, c), small[p + "attn.proj.bias"])
                 weights.release(j)
                 del att, att_heads
                 fc1 = weights.get(j + 1).view(-1, c)
                 fc2 = weights.get(j + 2).view(c, -1)
                 for s in range(0, n, STREAM_SLICE):
                     part = slice(s, s + STREAM_SLICE)
-                    x[part] += f.linear(block.mlp.act_fn(f.linear(
+                    x[part] += self._linear(block.mlp.act_fn(self._linear(
                         f.layer_norm(x[part], (c,), small[p + "norm2.weight"], small[p + "norm2.bias"],
                                      block.norm2.eps),
                         fc1, small[p + "mlp.linear_fc1.bias"])), fc2, small[p + "mlp.linear_fc2.bias"])
@@ -292,7 +346,7 @@ class StreamedTower:
                 y = torch.empty(x.shape[0], lin.weight.shape[0], dtype=torch.float32, device=device)
                 bias = small[f"merger.linear_{name}.bias"]
                 for r0, r1 in pairwise(rows):
-                    y[:, r0:r1] = f.linear(x, weights.get(j).view(r1 - r0, -1), bias[r0:r1])
+                    y[:, r0:r1] = self._linear(x, weights.get(j).view(r1 - r0, -1), bias[r0:r1])
                     weights.release(j)
                     j += 1
                 x = merger.act_fn(y) if name == "fc1" else y
@@ -330,7 +384,7 @@ class CpuVisionTower(nn.Module):
         self.spatial_merge_size: int = cfg.spatial_merge_size
         self.out_hidden_size: int = cfg.out_hidden_size
         self.threads: int | None = int(os.environ.get(THREADS_ENV, "0")) or None
-        # QWEN38_VISION_DEVICE=stream: on the GPU, with the CPU as the fallback (the same weights in pinned RAM)
+        # QWEN38_VISION_DEVICE=stream: on the GPU, with the CPU as the fallback (the same BF16 weights in pinned RAM)
         streamed = StreamedTower(model) if _device() == "stream" and torch.cuda.is_available() else None
         object.__setattr__(self, "_streamed", streamed)
 
@@ -353,7 +407,7 @@ class CpuVisionTower(nn.Module):
             if param is None:
                 raise KeyError(f"unexpected vision tower weight {name!r}")
             with torch.no_grad():
-                param.copy_(tensor.to(device="cpu", dtype=torch.float32))
+                param.copy_(tensor.to(device="cpu", dtype=param.dtype))
             loaded.add(name)
         missing = set(params) - loaded
         if missing:

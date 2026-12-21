@@ -15,6 +15,8 @@ against an FP32 reference:
   FP32 SDPA for head size 72, 1.1 for 64; the tower 9-10 % faster) and otherwise in FP32 (PyTorch's SDPA: 0.9-1.0
   TFLOPS in FP32, 0.42 in FP16).
 
+cc_gemm_bf16w() and cc_attn_fp32() are for a tower computed in FP32 with BF16 weights (cpu_vision.py's StreamedTower).
+
 stage_offloaded_weights() copies the weights of towers in pinned RAM (UVA offloading) to the GPU per module.
 
 With VLLM_CUDA_CORE_LINEAR=1 (all models) or a comma-separated list of model types (e.g. qwen4_exp_text, the
@@ -87,6 +89,16 @@ def cc_gemv(x: torch.Tensor, w: torch.Tensor, bias: torch.Tensor | None = None) 
 def cc_gemm(x: torch.Tensor, w: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
     """X [M, K] times w [N, K]^T (+ bias [N]), all FP16 and contiguous, K a multiple of 8: [M, N] FP16."""
     return _load_ext().cc_gemm(x, w, bias, _use_fp32())
+
+
+def cc_gemm_bf16w(x: torch.Tensor, w: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
+    """X [M, K] in FP32 times w [N, K]^T in BF16 (+ bias [N] in FP32), contiguous, K a multiple of 8: [M, N] FP32."""
+    return _load_ext().cc_gemm_bf16w(x, w, bias)
+
+
+def cc_attn_fp32(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, out: torch.Tensor, scale: float) -> None:
+    """Bidirectional FP32 attention into out: q and out [N, H, 72], k and v [Nk, H, 72], any strides of N and H."""
+    _load_ext().cc_attn_fp32(q, k, v, out, scale)
 
 
 class CudaCoreLinearMethod(UnquantizedLinearMethod):

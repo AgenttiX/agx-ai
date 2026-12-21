@@ -5,6 +5,11 @@ section with dates.
 
 ## 2026-12-22
 
+- The streamed vision tower on kernels of its own (`cc_gemm_bf16w` and `cc_attn_fp32` in
+  [`cc_gemm.cu`](../vllm/patches/cc_gemm.cu), FP32 as before) and with its weights in BF16 in RAM: a 1-megapixel image in
+  8.2 instead of 13.2 s, at most 118 instead of 148 MiB of VRAM, 0.85 instead of 1.7 GB of RAM, the same error against
+  the CPU tower (1.6e-5); in the server an image 18.0 s (22.5) and a 20-s video 69.9 s (81.1) to the first token
+  ([README](README.md#the-streamed-towers-kernels-2026-12-22)).
 - The image of `6adeecd` (the streamed vision tower, the CPU attention's row scales): an image 22.5 s and a 20-s video
   81.1 s to the first token, peak VRAM 1981 MiB, as with the mounted files
   ([README](README.md#the-image-of-the-evening-of-2026-12-21)).
