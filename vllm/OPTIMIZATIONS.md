@@ -377,6 +377,24 @@ What has given the largest gains, roughly in order:
     projections between the blocks another 2 %. A hand-written CUDA-core GEMV (16 B per lane, rows sharing the loads of x) beat the Triton
     tensor-core split kernel only for one token, not for the 3-4 that MTP verifies. Split-K kernels that count their
     finished parts in a shared buffer must not share it with a kernel on another stream.
+  - **Hot experts per layer by the router's spread** (Mistral 5 Nano, 2x RTX A4000, 2026-12-21,
+    [README](../vllm-rtx-a4000-nemochonk/README.md#the-wait-for-the-cpu-by-block-and-the-rest-of-todomd-2026-12-21-evening)):
+    with a fixed number of experts in the VRAM per layer, the CPU's share is very uneven when the routers of the first layers
+    spread the tokens over more experts (~400 effective experts of 512 in the first layer, ~250-300 later): 70 % of the
+    GPU's wait for the CPU was in 6 of 29 MoE layers. Per-conversation usage counts give each layer's cold share as a
+    function of its number of hot experts; moving slots from the late layers to the first ones, with the same total, made
+    decode steps 2-3 % shorter. Keep the numbers to a few values: with 21 different numbers the first prompts of a start were
+    3-7 % slower, with 3 not (probably the first use of kernels: Humming caches them by a configuration string that includes
+    the number of experts).
+  - **An all-gather next to a memory-bound kernel** (2x RTX A4000 over PCIe, 2026-12-21): the 2 MB of FP32 logits took 146 µs
+    alone. Overlapping the first half's all-gather with the second half of the lm_head needed a high-priority stream (else
+    NCCL's 4 blocks waited for the GEMV's 2048 programs), and then the all-gather took 271 instead of 88 µs: 22 µs saved in
+    all, not worth it. The router and the next GEMV of the same input in one launch (each part with its own tiles, so that
+    the sums stay the same) saved ~2 µs per layer.
+  - **PyTorch's cache and the VRAM's peak in prompts**: logging `max_memory_allocated`, `max_memory_reserved` and the
+    segments of `torch.cuda.memory_snapshot()` (the CUDA graphs' pools have a `segment_pool_id`) showed the cause of the peak:
+    a 32k prompt allocated up to 11.6 GB and reserved 13.1-13.7 GB, of which the graphs' pools were only 150 MiB.
+    `torch.cuda.empty_cache()` after the prompt chunks lowered the idle VRAM by 1.6 GB but not the peaks.
   - **Linear layers for a few tokens on gfx906** (2026-12-10, `vllm-radeon-vii/agx_gfx906/gemv.hip`): exllama's kernel took
     ~44 us for 3 tokens whatever the matrix, 5 times the time to read it. K split into segments for ~500 waves, with the
     last one adding up the partial sums: 15-21 us; a 128 x 2816 FP16 router 120 -> 12 us. Gemma 4 26B-A4B with MTP: +33 %.

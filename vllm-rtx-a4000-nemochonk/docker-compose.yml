@@ -34,6 +34,12 @@ services:
       # The experts per block in the VRAM of each GPU: with 48, the peak was 15550 MiB with images on all three
       # servers; with 52, 15840 MiB without any (README.md)
       NEMOCHONK_HOT: ${NEMOCHONK_HOT:-48}
+      # ... but not the same in each block: the routers of the first six blocks and the drafter's spread the tokens over
+      # more experts, and the GPU waited for the CPU there most. 64 in those (and block 8, 18), fewer in later ones, the
+      # same total as 48 each: decode steps 2-3 % shorter (README.md, "The wait for the CPU by block"). Only 32, 48 and
+      # 64: with 21 different numbers, the first prompts of a start were 3-7 % slower (probably the first use of Humming's
+      # kernels for each number of experts); empty: NEMOCHONK_HOT in all blocks.
+      NEMOCHONK_HOT_BLOCKS: ${NEMOCHONK_HOT_BLOCKS-64,64,64,64,64,64,48,48,64,32,48,48,48,32,48,32,48,32,64,48,48,32,32,32,32,32,48,48,64}
       # The sparse attention's K/V in pinned RAM (config.yaml)
       NEMOCHONK_KV_RAM: "1"
       # The experts in the VRAM follow the usage (+9.4 GiB of RAM: all experts are there too): 4.3 instead of 6.0 cold
@@ -67,6 +73,9 @@ services:
       # The routed experts' latent projections in int8 too, which lie between the MoE blocks: chat and edits another 2 %
       # faster, KLD at the noise floor, 32 MiB less VRAM
       NEMOCHONK_INT8_LATENT: ${NEMOCHONK_INT8_LATENT:-1}
+      # The next block's router and latent down-projection, which read the same input, in one launch: ~2 us less per
+      # block, the same sums (README.md)
+      NEMOCHONK_FUSE: ${NEMOCHONK_FUSE:-1}
       # No PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: vLLM's custom all-reduce cannot share such buffers ('invalid
       # argument' at the capture of the CUDA graphs).
     ipc: host

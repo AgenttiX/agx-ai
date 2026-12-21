@@ -311,7 +311,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/moe.py b/vllm/models/mist
              num_experts=num_experts,
              top_k=config.num_experts_per_tok,
              hidden_size=latent_size,
-@@ -428,21 +435,35 @@
+@@ -428,21 +435,39 @@
          routed_output, _ = self.routed_expert_up_proj(routed_output)
          return routed_output
  
@@ -319,8 +319,12 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/moe.py b/vllm/models/mist
 +        """agx-ai: start the routed experts before the block's mixer (agx_experts.py)."""
 +        if not agx_experts.overlap():
 +            return None
-+        router_logits = agx_int8.route(self.gate, shortcut)
-+        routed_input, _ = self.routed_expert_down_proj(shortcut)
++        both = agx_int8.route_down(self.gate, self.routed_expert_down_proj, shortcut)  # one launch, or None
++        if both is None:
++            router_logits = agx_int8.route(self.gate, shortcut)
++            routed_input, _ = self.routed_expert_down_proj(shortcut)
++        else:
++            router_logits, routed_input = both
 +        return self.experts.begin(routed_input, router_logits, shortcut)
 +
      def forward(

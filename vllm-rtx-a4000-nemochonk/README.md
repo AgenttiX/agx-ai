@@ -10,11 +10,12 @@ The same ports and API key as `../vllm-rtx-a4000-qwen4` (the LLM on 9931, the em
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, 48 in its VRAM, which follow the conversation, and all of them in its pinned RAM (the cold ones computed in decode by the CPU, 8 threads per GPU on one CCX of two CCDs each, during the block's mixer, with the next block's read into the L3 caches in advance; streamed to the GPU in prompts), the most used ones in the fastest places of the RAM; the dense layers in int8 (split between the GPUs), also the GDP's output projection and the experts' latent projections, the rest in BF16; the hot experts on another stream next to the mixer; int8 KV cache with the sparse attention's K/V in RAM, those of the latest 64k tokens in VRAM too; the indexer's scores on the tensor cores; MTP with 2 drafted tokens, or 3 while nearly all are accepted, from the 32768 most frequent tokens (their int8 rows split evenly between the GPUs); text and images, the vision tower streamed from RAM; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1084164 tokens); the VL models 4096 | 13103 / 13040 MiB idle with the VL servers (13055 / 12992 before the int8 projections, measured the same way; 12727 / 12664 in an earlier measurement); 15295 / 15222 MiB with text up to 100k (14795 / 14732 MiB in a start with only a 1M-token prompt); 14953 / 15166 MiB with four requests and images on all three servers (up to 15307 / 15550 MiB in an earlier start with one request) | Mistral 70-75 GiB (2 x 23.1 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower; up to 85 GiB at the start) + 8-11 GiB for each VL server: ~90 GiB in all | chat 126 t/s, long answers 134 t/s; 137 / 125 / 133 t/s at 6.4k / 32k / 100k; edits 201 t/s; 84 t/s at 1M; four requests at once 159-167 t/s in total | 2778 / 3569 / 3568 t/s at 6.4k / 32k / 100k; 1M tokens in 8.5 min (2045 t/s on average) | up to 4 requests at once, which share the context; retrieval 88/88 at 10k and 34k tokens, 42/44 at 100k, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)), in the newer 44-question test at 300k 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): TP 2; each GPU owns every second expert of each block's ranking, 48 per block on average in its VRAM (64 in the first six blocks and the drafter's, where the routers spread the tokens over more experts; 32-64 in the others), which follow the conversation, and all of them in its pinned RAM (the cold ones computed in decode by the CPU, 8 threads per GPU on one CCX of two CCDs each, during the block's mixer, with the next block's read into the L3 caches in advance; streamed to the GPU in prompts), the most used ones in the fastest places of the RAM; the dense layers in int8 (split between the GPUs), also the GDP's output projection and the experts' latent projections, the rest in BF16; the hot experts on another stream next to the mixer; the next block's router and latent down-projection in one launch; int8 KV cache with the sparse attention's K/V in RAM, those of the latest 64k tokens in VRAM too; the indexer's scores on the tensor cores; MTP with 2 drafted tokens, or 3 while nearly all are accepted, from the 32768 most frequent tokens (their int8 rows split evenly between the GPUs); text and images, the vision tower streamed from RAM; Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0) with their weights in RAM | 1048576 (KV cache 1084164 tokens); the VL models 4096 | 13247 / 13182 MiB idle with the VL servers (13103 / 13040 with 48 in each block); 14923 / 14804 MiB with text up to 100k, up to 15155 / 15452 MiB in other starts (PyTorch's cache differs between starts); 15425 / 15224 MiB with four requests of 60k tokens and images on all three servers after the other tests (up to 15307 / 15550 MiB in an earlier start with one request and 48 in each block) | Mistral 70-75 GiB (2 x 23.1 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower; up to 85 GiB at the start) + 8-11 GiB for each VL server: ~90 GiB in all | chat 135 t/s, long answers 136 t/s; 137 / 133 / 137 t/s at 6.4k / 32k / 100k; edits 211 t/s; 80-84 t/s at 1M; four requests at once 159-167 t/s in total (with 16k tokens each, 2026-12-20) | 2799 / 3582 / 3565 t/s at 6.4k / 32k / 100k; 1M tokens in 8.5 min (2039 t/s on average) | up to 4 requests at once, which share the context; retrieval 88/88 at 10k and 34k tokens, 44/44 at 100k, at 300k and 1M tokens 7/8 lookups and 7/12 two-step ones ([deep retrieval](#deep-retrieval)), in the newer 44-question test at 300k 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality), measured with 80 per block and 327680 tokens); the first request after a start compiles kernels for ~1 min |
 
-The speeds and the VRAM: 2026-12-21, with [the GPU's changes of that day](#the-gpus-work-in-decode-steps-2026-12-21), the VL servers running and idle, one start. The tokens
-per second vary with the drafts; the time per step is compared there. Measured before the changes of 2026-12-20 and 2026-12-21: the VRAM with images. Not
-measured since 2026-12-19: 300k tokens.
+The speeds and the VRAM: 2026-12-21 (evening), with [the hot experts per block](#the-wait-for-the-cpu-by-block-and-the-rest-of-todomd-2026-12-21-evening)
+and the image of commit `e73c230` (also the RTX 3090's order of the prefetch), the VL servers running and idle, one start. The
+tokens per second vary with the drafts; the time per step is compared there. Measured before the changes of 2026-12-20 and
+2026-12-21: four requests at once (the speed). Not measured since 2026-12-19: 300k tokens.
 
 The numbers of the sections below are from the days in their titles.
 
@@ -481,6 +482,107 @@ running and idle; one start): chat 126 t/s, long answers 134, edits 201; 137 / 1
 2778 / 3569 / 3568 t/s (single starts vary with the drafts; the tables above compare the steps); retrieval 131/132 at 9k, 33k and 101k tokens
 (130-132 before); `parallel_check` with 4 clients: 175 answers, all right; peak VRAM 15295 / 15222 MiB (15403 / 15198 before). In another
 start, a prompt of 1040032 tokens: 2045 t/s (2033 before), generation there 84 t/s (77), peak VRAM 14795 / 14732 MiB.
+
+### The wait for the CPU by block, and the rest of TODO.md (2026-12-21, evening)
+
+The items 1-6 of TODO.md of that morning, with the image of commit `e73c230` (the GPU's changes above, and the RTX 3090's order of the
+prefetch). Traces as [above](#the-gpus-work-in-decode-steps-2026-12-21); A/B tests with starts in alternating order, ms per decode
+step from the server's counters, the VL servers running and idle.
+
+**1. The wait for the CPU is in the first blocks.** In a trace of the edit test (602 steps; a step is 3 passes of the drafter's block
+and the 28 blocks of the model), the GPU waited for the CPU for 1.81 ms per step, of which 1.25 ms in the model's first six blocks
+and 0.16 ms in the drafter's first pass:
+
+| Block | Drafter | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9-27 (each) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Wait, µs per block (48 hot experts per GPU in each block) | 159 | 287 | 321 | 205 | 96 | 188 | 149 | 32 | 12 | 44 | 3-30 |
+| Cold share of the pairs with the 96 most used experts of each conversation (offline, 96 conversations) | 0.35 | 0.48 | 0.49 | 0.47 | 0.38 | 0.47 | 0.39 | 0.23 | 0.20 | 0.27 | 0.05-0.26 |
+
+The routers of the first blocks spread the tokens over more experts (~400 effective experts of 512 in block 0, ~250-300 later), so
+that the same number of hot experts leaves twice as many pairs to the CPU there. **`NEMOCHONK_HOT_BLOCKS`** (`agx_offload.py`)
+gives each block its own number of hot experts, with the same total. A list fitted to the offline data (a hinge model: a block
+waits ~900 µs x (cold share - 0.17)) moved slots from the late blocks to the first six and the drafter's:
+
+- **hb1** (24-65 per block, 21 different numbers): waits 1.46 instead of 1.81 ms per step in a trace (with the router and the
+  down-projection in one launch, below; blocks 0-5: 0.98 instead of 1.25 ms; the later blocks wait a little more); edit steps with
+  3 drafts 15.20 instead of 15.48 ms. Served, 2 + 2 starts: chat -1.8 %, edits -2.7 %, 32k -2.2 %. A more extreme list (21-75 per
+  block) was not better (-0, -1.5, -0.8 %).
+- **The first prompts of a start were slower:** 32k prompts at 3363, 3467 and 3647 t/s in one start (3625-3632 with 48 everywhere),
+  100k prompts the same. In the trace of a first 32k prompt, the GPU was idle for 0.5-0.65 s more, in gaps of up to 18 ms before
+  Humming's GEMMs, in the first and the last (shorter) chunk, with module loads (`cuModuleLoadData`) among the host's calls.
+  Probably the cause: Humming caches its kernels by a configuration that includes the number of experts, so each of the 21 numbers
+  needs its own at its first use. The tiles of a common number of experts for all pools (0.53 instead of 0.65 s of gaps) and pinned
+  copies of the prompt path's indices (no change of the GPU's idle time) did not remove it; three numbers (below) did.
+- **hb3** (the default now, the same total: 64 in blocks 0-5, 8, 18 and the drafter's, 48 or 32 in the others; only 32, 48 and 64,
+  as 48 is also the size of the prompts' staging pools), with the router and the down-projection in one launch, 3 + 3 starts:
+
+  | | Chat | Edits | 32k (first / second prompt of the start) | Prompts of 32k (first / second) |
+  |---|---|---|---|---|
+  | 48 in each block | 14.63-15.39 (median 14.76) | 15.96-16.51 (16.04) | 15.06-16.52 (15.49) / 14.48-15.12 (14.64) | 3569 / 3585 t/s |
+  | **hb3** | 14.17-14.60 (**14.59**, -1.2 %) | 15.30-15.75 (**15.61**, -2.7 %) | 14.82-15.20 (**15.02**, -3.0 %) / 14.26-14.69 (14.50, -1.0 %) | 3574 / 3598 t/s |
+
+  One start with 48 was ~5 % slower in every test (the means would say -3 to -4 %). With the two comparisons of hb1: **decode
+  steps 2-3 % shorter**, edits the most clearly (-2.7 % in all three comparisons).
+
+  The idle VRAM is 144 MiB higher (13247 / 13182 MiB), and PyTorch reserved more at the peak of a 32k prompt on GPU 1 (13.6-13.7
+  instead of 13.1 GB, the same 11.6 GB allocated): the benchmark's peaks were up to 15155 / 15452 MiB (15029 / 14804 with 48). With
+  four agents of 60k tokens and images of 1540 x 1540 to Mistral and of 1536 x 1536 to both VL servers at once
+  (`concurrent_agents --depth 60000 --agents 4`, with `bench_http --tests image --image-size 1540x1540` and `bench_rerank
+  --image-size 1536x1536 --concurrency 4` on both VL servers three times meanwhile): 15057 / 14980 MiB, no errors; in another start,
+  after the A/B's tests had brought it to 15149 / 15216 MiB, 15425 / 15224 MiB, no errors (15307 / 15550 MiB with 48 in an earlier
+  start; a start with 48 reached 15157 / 15404 MiB with the A/B's tests alone). Quality: retrieval 88/88 (87/88 with 48 in the same comparison), mean KLD 0.00099 against 48
+  (the noise floor 0.0009-0.0011; hot and cold experts round differently, so moving an expert changes its output slightly);
+  `parallel_check` with 4 clients: 179 answers, all right. Four agents with 16k tokens of context each (`concurrent_agents
+  --depth 16000 --agents 4 --max-tokens 400`), where the late blocks' fewer hot experts serve four conversations: 158-181 t/s in
+  total (mean 171.0, 5 runs in 3 starts) against 165-183 t/s (172.7) with 48 in each block, the same within the spread.
+
+Not adopted: **the drafter's block predicted from the model's last block** (its router on block 27's input, `NEMOCHONK_PREDICT_MTP`
+in a test build): the drafter's first pass waited 153 instead of 106 µs in two otherwise equal traces, and the other blocks too
+(1.96 against 1.46 ms per step: two starts differ by as much, as they get other places in the RAM), so no gain was visible. The
+offline correction of the router (70 % of the cold experts found instead of 63 %) was not tried: it needs a recorded fit and 42 MB
+of weights, and the first blocks, where the time goes, are the ones that the allocation above addresses.
+
+**2. The work between the MoE blocks:** 46.6 µs in the median (trace), always on the critical path: the all-reduce of the experts'
+latent sum 6.9 µs, its norm 2.1, the up-projection 8.6, the residual and the next block's reads 4.9, the next router 10.8 (BF16,
+FP32 out) and down-projection 9.6, the top-k 3.4. The three products run at 280-300 GB/s; the all-reduce (4.6 KB over PCIe) is
+latency.
+
+- **The router and the down-projection in one launch** (`NEMOCHONK_FUSE=1` in `docker-compose.yml`, `_dual_kernel` in
+  `agx_int8.py`): both read the same input; the programs of both products in one grid, each with the tiles of its own kernel, so that
+  the sums are the same (bit-identical in tests with 1-16 rows, int8 and BF16). 17.7 instead of 19.5 µs in CUDA graphs over 30
+  distinct weights (18.7 instead of 20.4 in the trace): ~0.06 ms per step. Other tiles took 16.5 µs, with sums in another order.
+- Not adopted: **the latent norm in the up-projection's kernel**: each program computing the norms itself cost as much as the
+  norm's own kernel (10.9 against 11.1 µs), and its sum of squares in another order than vLLM's CUDA kernel's changed a few
+  outputs by one rounding step in 11 of 200 tests.
+
+**3. The exchange of the logits:** the logits are FP32 (`unemb_logits_in_fp32`) over a vocabulary of 262144, so each GPU sends 2 MB
+per step, 146 µs in NCCL's all-gather (~14 GB/s over PCIe). The lm_head in 2 parts, the first part's all-gather on another stream
+while the second part is computed: with a stream of normal priority the all-gather waited until the second part had left the SMs
+(1245 instead of 1216 µs from the lm_head to the sampler); with a high priority it overlapped, but took 271 instead of 88 µs next
+to the lm_head's reads, for 1194 µs in all (-22 µs per step); 4 parts took 1266 µs. **Not adopted.** Sending only the sampler's
+candidates is exact only for greedy requests without grammars, penalties or log-probabilities, and was not tried.
+
+**4. The CPU kernel's w1 in a transposed layout:** not tried. The layout of the RAM is shared with the GPUs' conversions (`hot.cu`,
+`bridge.cu`) and the Radeon VII's worker of `../vllm-rtx3090-nemochonk`, and the estimate of TODO.md was less than 1 % of a step.
+
+**5. Prompts.** A 32k-token prompt (trace, GPU 0, 9.9 s): the GPU computes 84 % of the time; dense GEMMs 1.83 s, the experts'
+Humming GEMMs 1.21 s, NCCL's all-reduces 1.13 s, the sparse attention 0.73 s, the conversions of streamed experts 0.57 s. The
+idle 1.5 s are mostly gaps of each block, while the host sorts the pairs, splits the cold experts between the CPU and the copies,
+and waits for the CPU's share: the host waits 1.9 s in copies of indices to the GPU from pageable memory and 1.8 s in copies back.
+Pinned copies of the indices did not change the GPU's idle time (1.60 against 1.50 s), so the copies are not the limit (what fills
+the gaps instead, the host's Python per block or its waits for the CPU's share, was not measured further). The all-reduces could
+overlap with the next work only by splitting the chunks into two halves in the model's code.
+**1M tokens:** in a 15 s window ~5 min into a 1040032-token prompt (~600k positions), the indexer's scores took 3.2 s and its top-k
+(`indexer.cu`'s histograms, candidates, gather and emit) 2.9 s of 15.2 s: 40 % of the GPU's time, growing with the depth; the
+sparse attention 1.2 s, the dense GEMMs 1.6 s. The whole prompt: 2039 t/s (2045 before), generation there 80 t/s (in a start with
+Nsight Systems attached; 84 before), peak VRAM 15005 / 14940 MiB.
+
+**6. The peak of the VRAM** (`NEMOCHONK_MEMORY=s` logs PyTorch's peaks every s seconds): idle 10.54 GB allocated; in a 32k prompt up
+to 11.6 GB allocated and 13.1 GB reserved by PyTorch's cache, of which the CUDA graphs' pools are only 150 MiB. After the prompts,
+~1.5 GB of the cache is free blocks. Returning them after each step with a prompt chunk (`torch.cuda.empty_cache()`) left 13.3
+instead of 14.9 GB in use when idle, but the peaks during prompts were the same (14.97 against 14.91 GB), as the chunk's own
+activations and the fragmentation within it make them; and it may have made prompts slower. **Not adopted**, and so no room for
+more hot experts in all: the allocation of item 1 moves them between the blocks instead.
 
 ### Prompts without the wait for the CPU (2026-12-20)
 

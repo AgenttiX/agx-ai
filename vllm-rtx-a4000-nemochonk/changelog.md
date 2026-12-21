@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-21 (2): the wait for the CPU by block
+
+Decode steps 2-3 % shorter (medians of 3 + 3 starts in alternating order: chat 14.59 instead of 14.76 ms, edits 15.61 instead of
+16.04, 32k 15.02 instead of 15.49; edits 2.7 % shorter in all three comparisons), prompts unchanged. README.md, "The wait for the CPU
+by block, and the rest of TODO.md".
+
+- `NEMOCHONK_HOT_BLOCKS`: the hot experts per block, 64 in the first six blocks, block 8, 18 and the drafter's, 32 or 48 in the
+  others, the same total as 48 each. 70 % of the GPU's wait for the CPU was in those blocks, whose routers spread the tokens
+  over more experts. Only three numbers: with a list of 21 numbers, the first prompts of a start were 3-7 % slower (probably the
+  first use of Humming's kernels for each number of experts).
+- `NEMOCHONK_FUSE=1`: the router and the latent down-projection in one launch, with the same sums (~2 µs per block).
+- `NEMOCHONK_MEMORY=s`: PyTorch's peaks of the VRAM in the log every s seconds.
+- Not adopted: the drafter's block predicted from the model's last one, the latent norm in the up-projection's kernel, the lm_head
+  in parts with overlapped all-gathers of the logits (22 µs per step at best), pinned copies of the prompt path's indices,
+  returning PyTorch's cache after prompt chunks (the idle VRAM 1.6 GB lower, the peaks the same). Not tried: the CPU kernel's w1
+  in another layout.
+- The whole (one start, the VL servers running and idle; with the image of `e73c230`, so also with the RTX 3090's order of the
+  prefetch, which this configuration had not run before): chat 135 t/s, long answers 136, edits 211; 137 / 133 / 137 t/s at 6.4k /
+  32k / 100k, prompts 2799 / 3582 / 3565 t/s; retrieval 132/132; peak VRAM 14923 / 14804 MiB, with four agents of 60k tokens and
+  images on all three servers 15057 / 14980 MiB (15425 / 15224 MiB in a start after the A/B's tests); 1M tokens at 2039 t/s.
+
 ## 2026-12-21: the GPU's work in decode steps
 
 Decode steps ~5 % shorter in chat and edits, ~2 % at 32k tokens (chat 14.68 instead of 15.52 ms, edits 15.93 instead of 16.89, in two

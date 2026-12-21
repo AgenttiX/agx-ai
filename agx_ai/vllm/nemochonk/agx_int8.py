@@ -8,7 +8,8 @@ BF16 copy of the weight in a workspace and cuBLAS in prompt chunks. The layers t
 stay in BF16: the router, the latent projections of the routed experts and the indexer's small projection, which use
 the same kernel in decode steps, and the Gated DeltaProduct's convolution, decay and beta (gdp_decode_prep.py).
 NEMOCHONK_INT8_LATENT=1 converts the latent projections too, which lie on the critical path between the MoE blocks
-(../../../vllm-rtx-a4000-nemochonk/README.md, "The GPU's work in decode steps").
+(../../../vllm-rtx-a4000-nemochonk/README.md, "The GPU's work in decode steps"). NEMOCHONK_FUSE=1 computes the router
+and the latent down-projection, which read the same input, in one launch.
 """
 
 import os
@@ -81,8 +82,66 @@ def _dequant_kernel(w_ptr, s_ptr, out_ptr, N, K, stride_sn, BLOCK_N: tl.constexp
              mask=mask)
 
 
+@triton.jit
+def _part(x_ptr, w_ptr, s_ptr, out_ptr, part_ptr, done_ptr, pid, M, stride_xm, N: tl.constexpr, K: tl.constexpr,
+          SPLITS: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr, INT8: tl.constexpr,
+          STAGES: tl.constexpr):
+    """One program of _split_kernel (program pid), for _dual_kernel."""
+    block, split = pid // SPLITS, pid % SPLITS
+    offs_m = tl.arange(0, BLOCK_M)
+    offs_n = block * BLOCK_N + tl.arange(0, BLOCK_N)
+    m_mask = offs_m < M
+    n_mask = offs_n < N
+    PART: tl.constexpr = K // SPLITS
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+    for k0 in tl.range(split * PART, (split + 1) * PART, BLOCK_K, num_stages=STAGES):
+        offs_k = k0 + tl.arange(0, BLOCK_K)
+        w = tl.load(w_ptr + offs_n[:, None].to(tl.int64) * K + offs_k[None, :], mask=n_mask[:, None], other=0)
+        x = tl.load(x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :], mask=m_mask[:, None], other=0.0)
+        y = tl.dot(x, tl.trans(w.to(tl.bfloat16)))
+        if INT8:
+            y *= tl.load(s_ptr + offs_n * (K // 128) + k0 // 128, mask=n_mask, other=0.0)[None, :]
+        acc += y
+    mask = m_mask[:, None] & n_mask[None, :]
+    if SPLITS > 1:
+        parts = part_ptr + block * SPLITS * (BLOCK_M * BLOCK_N) + offs_m[:, None] * BLOCK_N \
+            + tl.arange(0, BLOCK_N)[None, :]
+        tl.store(parts + split * (BLOCK_M * BLOCK_N), acc, mask=mask)
+        tl.debug_barrier()
+        if tl.atomic_add(done_ptr + block, 1, sem="acq_rel") == SPLITS - 1:
+            acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+            for i in tl.static_range(SPLITS):
+                acc += tl.load(parts + i * (BLOCK_M * BLOCK_N), mask=mask, other=0.0, cache_modifier=".cg")
+            tl.store(done_ptr + block, 0)
+            tl.store(out_ptr + offs_m[:, None] * N + offs_n[None, :], acc.to(out_ptr.dtype.element_ty), mask=mask)
+    else:
+        tl.store(out_ptr + offs_m[:, None] * N + offs_n[None, :], acc.to(out_ptr.dtype.element_ty), mask=mask)
+
+
+@triton.jit
+def _dual_kernel(x_ptr, wa_ptr, sa_ptr, outa_ptr, parta_ptr, wb_ptr, sb_ptr, outb_ptr, partb_ptr, done_ptr, M,
+                 stride_xm, K: tl.constexpr, BLOCK_M: tl.constexpr, NA: tl.constexpr, SPLITS_A: tl.constexpr,
+                 BLOCK_NA: tl.constexpr, BLOCK_KA: tl.constexpr, INT8_A: tl.constexpr, STAGES_A: tl.constexpr,
+                 NB: tl.constexpr, SPLITS_B: tl.constexpr, BLOCK_NB: tl.constexpr, BLOCK_KB: tl.constexpr,
+                 INT8_B: tl.constexpr, STAGES_B: tl.constexpr):
+    """Two products of the same x in one launch (the router and the latent down-projection).
+
+    The first programs compute x @ wa.T, the others x @ wb.T, each as _split_kernel with the same tiles, so that the
+    results are the same sum by sum (other tiles were 1.3 us faster, with sums in another order).
+    """
+    pid = tl.program_id(0)
+    BLOCKS_A: tl.constexpr = (NA + BLOCK_NA - 1) // BLOCK_NA
+    if pid < BLOCKS_A * SPLITS_A:
+        _part(x_ptr, wa_ptr, sa_ptr, outa_ptr, parta_ptr, done_ptr, pid, M, stride_xm, NA, K, SPLITS_A, BLOCK_M,
+              BLOCK_NA, BLOCK_KA, INT8_A, STAGES_A)
+    else:
+        _part(x_ptr, wb_ptr, sb_ptr, outb_ptr, partb_ptr, done_ptr + BLOCKS_A, pid - BLOCKS_A * SPLITS_A, M,
+              stride_xm, NB, K, SPLITS_B, BLOCK_M, BLOCK_NB, BLOCK_KB, INT8_B, STAGES_B)
+
+
 # The kernels, typed for launching with constexpr and launch options (Triton's stubs do not take them)
 _SPLIT: Any = _split_kernel
+_DUAL: Any = _dual_kernel
 _DEQUANT: Any = _dequant_kernel
 
 
@@ -244,6 +303,55 @@ def route(gate: nn.Module, x: torch.Tensor, side: bool = False) -> torch.Tensor:
     if x.shape[0] > 16:
         return torch.mm(x, w.t(), out_dtype=torch.float32)
     return small_linear(x, w, out_dtype=torch.float32, side=side)
+
+
+def fused() -> bool:
+    """Whether the router and the latent down-projection share a launch (NEMOCHONK_FUSE=1, off by default)."""
+    return os.environ.get("NEMOCHONK_FUSE", "0") == "1"
+
+
+def _weight(layer: nn.Module) -> tuple[torch.Tensor, torch.Tensor | None] | None:
+    """A small layer's weight for the split kernel: int8 with its scales (Int8Method), or BF16 (SmallMethod)."""
+    method = getattr(layer, "quant_method", None)
+    if isinstance(method, Int8Method):
+        return layer.agx_q, layer.agx_scale
+    weight = getattr(layer, "weight", None)
+    if isinstance(method, SmallMethod) and weight is not None and getattr(layer, "bias", None) is None:
+        return weight, None
+    return None
+
+
+def route_down(gate: nn.Module, down: nn.Module, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """The router's FP32 logits and the latent down-projection of the same x in one launch, or None.
+
+    For decode steps; None where the fused kernel does not apply. The same results as route() and the layer, sum by sum.
+    """
+    w = getattr(gate, "agx_w", None)
+    down_weight = _weight(down)
+    if (not fused() or w is None or down_weight is None or x.dim() != 2 or x.shape[0] > 16
+            or x.dtype != torch.bfloat16):
+        return None
+    if x.stride(-1) != 1:
+        x = x.contiguous()
+    m, k = x.shape
+    wb, sb = down_weight
+    na, nb = w.shape[0], wb.shape[0]
+    ta, tb = tiles(na, k, False), tiles(nb, k, sb is not None)
+    blocks_a, blocks_b = triton.cdiv(na, ta.block_n), triton.cdiv(nb, tb.block_n)
+    done = _DONE[x.device]
+    assert blocks_a + blocks_b <= done.numel()
+    logits = torch.empty((m, na), dtype=torch.float32, device=x.device)
+    routed = torch.empty((m, nb), dtype=x.dtype, device=x.device)
+    part_a = logits if ta.splits == 1 else torch.empty(blocks_a * ta.splits * 16 * ta.block_n, dtype=torch.float32,
+                                                       device=x.device)
+    part_b = routed if tb.splits == 1 else torch.empty(blocks_b * tb.splits * 16 * tb.block_n, dtype=torch.float32,
+                                                       device=x.device)
+    _DUAL[(blocks_a * ta.splits + blocks_b * tb.splits,)](
+        x, w, w, logits, part_a, wb, wb if sb is None else sb, routed, part_b, done, m, x.stride(0), K=k, BLOCK_M=16,
+        NA=na, SPLITS_A=ta.splits, BLOCK_NA=ta.block_n, BLOCK_KA=ta.block_k, INT8_A=False, STAGES_A=ta.stages,
+        NB=nb, SPLITS_B=tb.splits, BLOCK_NB=tb.block_n, BLOCK_KB=tb.block_k, INT8_B=sb is not None,
+        STAGES_B=tb.stages, num_warps=max(ta.warps, tb.warps))
+    return logits, routed
 
 
 def convert(model: nn.Module) -> tuple[int, int]:

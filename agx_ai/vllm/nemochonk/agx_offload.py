@@ -1,7 +1,12 @@
 """The routed experts of Mistral 5 Nano split between the RTX 3090, the CPU and the RAM (the fast path of agx_experts).
 
 - The most used experts of each block (``NEMOCHONK_HOT``) are in the VRAM, in the layout of Humming's MXFP4 kernels. The
-  others are in pinned RAM, in the layout of the CPU kernel (``experts/expert_kernel.h``).
+  others are in pinned RAM, in the layout of the CPU kernel (``experts/expert_kernel.h``). ``NEMOCHONK_HOT_BLOCKS``
+  gives each block a number of its own (a list of BLOCKS numbers separated by commas), e.g. more for the first blocks,
+  whose routers spread the tokens over more experts. Few different numbers are better than many: with 21, the first
+  prompts of a start were 3-7 % slower (probably the first use of Humming's kernels, which it caches by a configuration
+  that includes the number of experts), with three not.
+  The Radeon VII's worker (``rvii_prepare.py``) assumes ``NEMOCHONK_HOT`` in all blocks.
 - Decode steps (up to 16 tokens) send the cold experts' inputs to a CPU thread pool (``experts/server.cpp``) with a CUDA
   kernel, compute the hot ones, and add the CPU's result (``experts/bridge.cu``). Nothing of it needs Python, so CUDA
   graphs can replay it.
@@ -315,6 +320,16 @@ class Pool:
         return self.first.pointers(slot) + self.second.pointers(slot)
 
 
+def hot_counts(default: int, spec: str) -> list[int]:
+    """The hot experts of each block: default, or those of spec (BLOCKS numbers separated by commas)."""
+    if not spec.strip():
+        return [default] * BLOCKS
+    counts = [int(n) for n in spec.split(",")]
+    if len(counts) != BLOCKS or min(counts) < 1:  # the placement (NEMOCHONK_ADAPT) needs a pool in each block
+        raise ValueError(f"NEMOCHONK_HOT_BLOCKS needs {BLOCKS} numbers of at least 1, got {spec!r}")
+    return counts
+
+
 class Hot:
     """The most used experts of a block: w1 in Humming's layout, w2 in that of the RAM (one row per neuron).
 
@@ -382,6 +397,8 @@ class Offload:
         self.lib: ctypes.CDLL = library()
         self.bytes: int = self.lib.nemo_expert_bytes()
         self.hot: int = int(os.environ.get("NEMOCHONK_HOT", "96"))
+        #: The hot experts of each block (NEMOCHONK_HOT, or NEMOCHONK_HOT_BLOCKS)
+        self.hots: list[int] = hot_counts(self.hot, os.environ.get("NEMOCHONK_HOT_BLOCKS", ""))
         self.rank: int = get_tensor_model_parallel_rank()
         self.ranks: int = get_tensor_model_parallel_world_size()
         # The experts of this GPU: every ranks-th of each ranking, so that the GPUs get equally used ones
@@ -396,10 +413,13 @@ class Offload:
         self.steal: bool = self.ranks > 1 and os.environ.get("NEMOCHONK_STEAL", "1") == "1"
         # With ADAPT, the hot experts are in the RAM too, as they can become cold ones
         if self.place:  # the most used cold experts of all blocks first, the hot ones last
-            order = [*range(self.hot, max(map(len, rankings.values()))), *range(self.hot if self.adapt else 0)]
-            cold = [(b, rankings[b][i]) for i in order for b in sorted(tensors) if i < len(rankings[b])]
+            ranks = range(max(map(len, rankings.values())))
+            cold = [(b, rankings[b][i]) for i in ranks for b in sorted(tensors) if self.hots[b] <= i < len(rankings[b])]
+            if self.adapt:
+                cold += [(b, rankings[b][i]) for i in ranks for b in sorted(tensors) if i < min(self.hots[b],
+                                                                                              len(rankings[b]))]
         else:  # in the order that the Radeon VII's worker expects (experts/layout.h)
-            cold = [(b, e) for b in sorted(tensors) for e in sorted(rankings[b][0 if self.adapt else self.hot:])]
+            cold = [(b, e) for b in sorted(tensors) for e in sorted(rankings[b][0 if self.adapt else self.hots[b]:])]
         extra = int(float(os.environ.get("NEMOCHONK_PLACE_EXTRA", "0")) * 2**30 / self.bytes) if self.place else 0
         arena_bytes = max(1, len(cold) + extra) * self.bytes
         fd = -1
@@ -441,11 +461,11 @@ class Offload:
 
         self.slots: torch.Tensor = torch.full((BLOCKS, EXPERTS), CPU if self.ranks == 1 else OTHER, dtype=torch.int32)
         for b, ranking in rankings.items():
-            self.slots[b, torch.tensor(ranking[self.hot:], dtype=torch.long)] = CPU
+            self.slots[b, torch.tensor(ranking[self.hots[b]:], dtype=torch.long)] = CPU
         self.pools: dict[int, Hot] = {}
         staged = torch.empty(COPY * self.bytes, dtype=torch.uint8, pin_memory=True)
         for b in sorted(tensors):
-            hot = rankings[b][:self.hot]
+            hot = rankings[b][:self.hots[b]]
             self.slots[b, torch.tensor(hot, dtype=torch.long)] = torch.arange(len(hot), dtype=torch.int32)
             if not hot:
                 continue
@@ -501,12 +521,17 @@ class Offload:
         #: kernels and all-reduces leave the memory's bandwidth idle (../../../vllm-rtx-a4000-nemochonk/README.md)
         self.hot_early: bool = os.environ.get("NEMOCHONK_HOT_EARLY", "0") == "1"
         self.hot_stream: torch.cuda.Stream = torch.cuda.Stream()
+        self.memory_every: float = float(os.environ.get("NEMOCHONK_MEMORY", "0"))
+        self.memory_at: float = 0.0
         #: Each block's router and the biases of its scores, if the next block's experts are predicted
         self.routers: dict[int, tuple[Any, torch.Tensor | None]] = (
             routers if predict and (self.steal or self.ranks == 1) else {})
-        self.placement: ctypes.c_void_p | None = self._start_placement(rankings) if self.adapt and self.hot else None
-        logger.warning("Experts of GPU %d of %d: %d per block on the GPU, %d (%.1f GiB) in RAM, CPU threads %s, "
-                       "loaded in %.0f s", self.rank, self.ranks, self.hot, len(cold), len(cold) * self.bytes / 2**30,
+        self.placement: ctypes.c_void_p | None = (self._start_placement(rankings) if self.adapt and any(self.hots)
+                                                   else None)
+        logger.warning("Experts of GPU %d of %d: %s per block on the GPU, %d (%.1f GiB) in RAM, CPU threads %s, "
+                       "loaded in %.0f s", self.rank, self.ranks,
+                       self.hot if len(set(self.hots)) == 1 else ",".join(map(str, self.hots)), len(cold),
+                       len(cold) * self.bytes / 2**30,
                        cpus,
                        time.monotonic() - start)
 
@@ -598,6 +623,28 @@ class Offload:
         """Called after each step, outside CUDA graphs: put the new hot experts that have arrived in their places."""
         if self.placement is not None:
             check(self.lib.nemo_place_step(self.placement, stream()))
+        if self.memory_every and time.monotonic() >= self.memory_at:
+            self._log_memory()
+
+    def _log_memory(self) -> None:
+        """NEMOCHONK_MEMORY=s: PyTorch's peaks of the VRAM every s seconds, and what the GPU has in use.
+
+        The peaks since the last time: allocated, and reserved by PyTorch's cache, to see how much of the peak is the
+        cache's.
+        """
+        free, total = torch.cuda.mem_get_info()
+        # Now: the segments of the CUDA graphs' pools and the others, and how much of each is in use
+        sizes = np.zeros((2, 2))
+        for segment in torch.cuda.memory_snapshot():
+            graph = int(tuple(segment.get("segment_pool_id", (0, 0))) != (0, 0))
+            sizes[graph] += segment["total_size"], segment["active_size"]
+        logger.warning("VRAM of GPU %d: peak %.0f MiB allocated, %.0f MiB reserved (now %.0f: %.0f MiB of it in use, "
+                       "and the CUDA graphs' pools %.0f MiB, %.0f of it in use); %.0f MiB in use on the GPU", self.rank,
+                       torch.cuda.max_memory_allocated() / 2**20, torch.cuda.max_memory_reserved() / 2**20,
+                       torch.cuda.memory_reserved() / 2**20, sizes[0, 1] / 2**20, sizes[1, 0] / 2**20,
+                       sizes[1, 1] / 2**20, (total - free) / 2**20)
+        torch.cuda.reset_peak_memory_stats()
+        self.memory_at = time.monotonic() + self.memory_every
 
     def _read(self, sources: list[list[np.ndarray]], targets: list[int]) -> None:
         src = np.array([part.ctypes.data for expert in sources for part in expert], dtype=np.uint64)
@@ -733,7 +780,7 @@ class Offload:
         block, x = chunk.block, chunk.x
         out = torch.zeros((x.shape[0], LATENT), dtype=torch.float32, device=x.device)
         hot_slots = self.host_slots[block, chunk.hot]
-        for at in range(0, self.hot, HOT_GROUP):
+        for at in range(0, self.pools[block].second.shape[0] if block in self.pools else 0, HOT_GROUP):
             mine = (hot_slots >= at) & (hot_slots < at + HOT_GROUP)
             if not mine.any():
                 continue

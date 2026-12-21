@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-21 (3): from the RTX A4000s again
+
+The vLLM image (`agx_int8.py`, `agx_offload.py`, `nemochonk.patch`'s `moe.py`); tested only on the RTX A4000s
+(`../vllm-rtx-a4000-nemochonk/changelog.md`). Nothing changes here by default.
+
+- New switches, off by default: `NEMOCHONK_HOT_BLOCKS` (the hot experts per block; not with the Radeon VII's worker, whose
+  `rvii_prepare.py` assumes `NEMOCHONK_HOT` in all blocks), `NEMOCHONK_FUSE=1` (the router and the latent down-projection in one
+  launch, the same sums) and `NEMOCHONK_MEMORY=s` (PyTorch's peaks of the VRAM in the log).
+- The test of the split kernel's counters used `torch.device("cuda")` as the key, which the kernels look up as `cuda:0`; it was
+  skipped on computers without CUDA in the test environment, and would have failed with it.
+
 ## 2026-12-21 (2): the GPU's side, from the RTX A4000s
 
 The vLLM image (`agx_int8.py`, `agx_offload.py`); tested only on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/changelog.md`).
