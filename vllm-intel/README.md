@@ -199,3 +199,25 @@ vs. 8.6 us). `VLLM_XPU_TRITON_EVENT_SUBMIT=0` restores Triton's default. Details
 
 `SYCL_CACHE_PERSISTENT` (the runtime's cache of JIT-compiled binaries) did not reduce the memory: the decompressed
 images are kept either way.
+
+### Buffers larger than 4 GiB (2026-12-21)
+
+Intel's GPU compiler assumes by default that no buffer is larger than 4 GiB: it may address a pointer argument as a
+32-bit offset from the start of the allocation that contains it. vLLM allocates the KV cache of all layers as one
+tensor, which is larger than 2^32 bytes from ~550k tokens of Qwen4-35B-A3B on (NVFP4), and PyTorch's caching allocator
+rounds that allocation up to 2 MiB and placed other tensors in the tail. Qwen4's `hc_silu` (Triton) then wrote nothing
+to its output 4.396 GB from the start of the cache's allocation, and the model's output was garbage with any cache
+over 4.29 GB, even for short prompts ([`../vllm-l14`](../vllm-l14/README.md#1048576-tokens-2026-12-21)). Since
+2026-12-21:
+- `vllm-intel-qwen4.patch` rounds vLLM's KV cache allocation up to the allocator's 2 MiB on XPU, so that no other
+  tensor lands in its tail. This alone fixed the server (4.4 GB and 1048576 tokens).
+- [`triton_bf16.py`](../agx_ai/vllm/intel/triton_bf16.py)'s stage hook builds every Triton kernel, and
+  [`ocl.py`](../agx_ai/vllm/intel/ocl.py) every OpenCL C kernel, with `-cl-intel-greater-than-4GB-buffer-required`
+  (`VLLM_XPU_LARGE_BUFFERS=0`: the compiler's default), for the cache's own blocks above 4 GiB (they were read
+  correctly without it in the 1M retrieval, but whether the compiler uses 32-bit offsets depends on the kernel). The
+  flag is in the hook's cache key (its first value: Triton's disk cache ignores the second), so the first start
+  recompiles the Triton kernels. No measurable cost: the 512k config of `../vllm-l14` ran chat 19.9 / 6.4k 18.3 /
+  edits 25.6 t/s with it and 20.1 / 18.9 / 25.8 without (one run each).
+- [`test_large_buffers.py`](kernels/test_large_buffers.py) checks `hc_silu` with its output in that tail (with
+  `VLLM_XPU_LARGE_BUFFERS=0` and an empty Triton cache, it fails as before), and `test_qsa_nvfp4.py` the QSA kernels
+  with the cache's blocks above 2^32 bytes.

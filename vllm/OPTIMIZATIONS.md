@@ -207,6 +207,14 @@ What has given the largest gains, roughly in order:
   to BF16's in 120/132 (FP8: 113/132), mean KLD 0.042 vs FP8's 0.034 and a floor of 0.028. Gotchas: a NaN by
   comparison and select for the 0x7F scale made the attention 25 % slower (by bit operations: 2 %), and
   `torch.xpu.synchronize()` does not wait for OpenCL C launches (time with `ocl.wait()`).
+- **A KV cache over 4 GiB on Intel GPUs** (vllm-intel, Meteor Lake, 2026-12-21,
+  [README](../vllm-intel/README.md#buffers-larger-than-4-gib-2026-12-21)): Intel's GPU compiler may address a
+  pointer as a 32-bit offset from the start of its allocation unless the kernel is built with
+  `-cl-intel-greater-than-4GB-buffer-required`. vLLM's single KV cache tensor and the tensors that PyTorch's
+  allocator placed in its 2 MiB tail lay beyond that: a Triton kernel wrote nothing there, and Qwen4's output was
+  garbage with any cache over 4.29 GB while the server ran without errors (draft acceptance 0 % was the only sign).
+  Fixed by rounding the cache allocation up to 2 MiB (nothing else in its tail), plus the flag for all Triton and
+  OpenCL C kernels (no measurable cost): Qwen4 with 1048576 tokens on the 32 GB laptop.
 - **Triton split-KV fix** (`v0.34.patch` until v0.31.0, upstream since v0.33.0): the 3D split-KV kernel for speculative-decoding verification batches
   (≤8 query tokens). Qwen MTP at 32k 23.7 -> 64 t/s; Gemma at 100k 16.7 -> 84 t/s; identical answers.
 - **Triton prefill tuning for sm_86** (head size 256): pp at 96k 395 -> 582 t/s. The same tuning on gfx906 was

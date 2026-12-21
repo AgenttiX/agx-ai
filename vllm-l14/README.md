@@ -10,6 +10,7 @@ vLLM configurations for Gemma 4 E4B, E2B and 26B-A4B QAT, Qwen3.6-35B-A3B and Qw
 [`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml) (text, 262144 tokens),
 [`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml) (images and video) or
 [`config-qwen4-35b-a3b-512k.yaml`](config-qwen4-35b-a3b-512k.yaml) (**the default**: 524288 tokens, images and
+video) or [`config-qwen4-35b-a3b-1m.yaml`](config-qwen4-35b-a3b-1m.yaml) (the model's 1048576 tokens, images and
 video), selected with its volume line and the image tag. The image is
 [`../vllm-intel`](../vllm-intel/README.md)'s: vLLM's XPU image (no CUDA) with the patches of the generic image and
 OpenCL C kernels written for this GPU (int4 linear layers and MoE experts with DP4A, attention over the int8 KV cache,
@@ -52,7 +53,8 @@ context; it depends on the other programs. The xe driver does not count the GPU'
 | The same with the experts on the SSD and a 6 GiB cache of them ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml), [below](#experts-on-the-ssd-2026-12-11)) | 16384 | ~11 GB | **15.9 / 15.6** t/s / - (edits 19.0) | 6.4k: 241, 14.8k: 247 t/s | For using the laptop for other things at the same time: ~7 GB more RAM left. Measured idle with thinkfan (2026-12-16); a 4 GiB cache leaves ~3 GB more RAM but is 20-25 % slower ([below](#cache-size-2026-12-14)). Prompts are 4-12 % slower than in RAM ([below](#prompt-chunks-of-two-blocks-2026-12-16)) |
 | The same with images and video ([`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml)) | 16384 | 3.0 GB | **22.1 / 20.9** t/s / - (edits 27.6) | 6.4k: 257, 14.8k: 259 t/s | As fast as text only. A 1280x960 image in 9.0 s, a 4-s video (64 frames) in ~6 s. Measured idle with thinkfan (2026-12-16, [below](#prompt-chunks-of-two-blocks-2026-12-16)); 17.0 / 16.3 and 193 t/s on 2026-12-11 |
 | **Qwen4-35B-A3B with 262144 tokens**: the same with an NVFP4 KV cache (`qsa.cl`), the Gated DeltaNet state in FP16 and the experts on the SSD with a 14 GiB cache of them ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [below](#nvfp4-kv-cache-2026-12-20)) | 262144 (KV cache 305661 tokens) | 2.2-3.5 GB | **21.6-21.9 / 19.8-20.6 / 19.7** t/s / - (edits 26.9-27.2) | 6.4k: 246, 14.8k: 261, at 32k: 237, at 100k: 238, 260644 tokens: 221 t/s | For long contexts: 2-9 % slower in generation than the 16384-token configs, with about as much RAM left (measured with the desktop and the Claude app open, 2026-12-20; the 16384-token config: chat 23.6, 6.4k 21.0, edits 29.5 t/s, 2.6 GB). Retrieval at 8-100k 120/132 as with BF16 K/V, mean KLD 0.042 against a noise floor of 0.028; 20/22 at 250k tokens. With the FP8 cache before it (3.62 GB, 13 GiB of experts): chat 20.5-20.6, 6.4k 18.7-19.8, edits 26.3-26.6 t/s |
-| **Qwen4-35B-A3B with 524288 tokens, images and video (the default)**: the 262k config with a 4.25 GB NVFP4 KV cache, the vision tower and an 11 GiB cache of the experts ([`config-qwen4-35b-a3b-512k.yaml`](config-qwen4-35b-a3b-512k.yaml), [below](#524288-tokens-with-images-and-video-2026-12-21)) | 524288 (KV cache 571157 tokens; the model's 1048576 [do not work yet](#1048576-tokens-a-kv-cache-above-4-gib-corrupts-the-model-2026-12-20)) | 3.5-3.8 GB | **20.1 / 18.9 / 18.9** t/s, at 100k: 18.9 (edits 25.8) | 14.8k: 255, 6.4k: 246, at 32k: 240, at 100k: 231, 515713 tokens: ~192 t/s | A 1280x960 image in 10 s, a 4-s video in 36 s (5080 tokens). Retrieval at 515713 tokens 19/22 (16/16 single, 3/6 two-step; the 262k config at 250k: 20/22). 5-8 % slower in generation than the 262k config (3 GiB fewer experts in RAM). Measured with the desktop and the Claude app open (2026-12-21) |
+| **Qwen4-35B-A3B with 524288 tokens, images and video (the default)**: the 262k config with a 4.25 GB NVFP4 KV cache, the vision tower and an 11 GiB cache of the experts ([`config-qwen4-35b-a3b-512k.yaml`](config-qwen4-35b-a3b-512k.yaml), [below](#524288-tokens-with-images-and-video-2026-12-21)) | 524288 (KV cache 571157 tokens) | 3.5-3.8 GB | **20.1 / 18.9 / 18.9** t/s, at 100k: 18.9 (edits 25.8) | 14.8k: 255, 6.4k: 246, at 32k: 240, at 100k: 231, 515713 tokens: ~192 t/s | A 1280x960 image in 10 s, a 4-s video in 36 s (5080 tokens). Retrieval at 515713 tokens 19/22 (16/16 single, 3/6 two-step; the 262k config at 250k: 20/22). 5-8 % slower in generation than the 262k config (3 GiB fewer experts in RAM). Measured with the desktop and the Claude app open (2026-12-21) |
+| Qwen4-35B-A3B with its **1048576 tokens**, images and video: the same with an 8.0 GB KV cache and 8 GiB of experts ([`config-qwen4-35b-a3b-1m.yaml`](config-qwen4-35b-a3b-1m.yaml), [below](#1048576-tokens-2026-12-21)) | 1048576 (KV cache 1104589 tokens) | 2.7-3.4 GB | **16.8 / 16.0** t/s / - (edits 21.5) | 14.8k: 250, 6.4k: 243 t/s | Needs an image with the fix for buffers over 4 GiB (2026-12-21). Retrieval at 1040719 tokens: 16/16 single lookups (two-step: no answer within 24 tokens); the whole prompt in ~6560 s (~159 t/s). 16-17 % slower in generation than the 512k config (3 GiB fewer experts in RAM). Measured with the desktop and the Claude app open (2026-12-21) |
 
 ## Hardware and software
 
@@ -975,8 +977,8 @@ and the server logged no errors.
 
 ## 524288 tokens with images and video (2026-12-21)
 
-The largest context below the [4 GiB limit of the KV cache](#1048576-tokens-a-kv-cache-above-4-gib-corrupts-the-model-2026-12-20),
-with the vision tower: [`config-qwen4-35b-a3b-512k.yaml`](config-qwen4-35b-a3b-512k.yaml), now the default of
+The largest context below the [4 GiB limit of the KV cache](#1048576-tokens-a-kv-cache-above-4-gib-corrupts-the-model-2026-12-20)
+(fixed the same day, [below](#1048576-tokens-2026-12-21)), with the vision tower: [`config-qwen4-35b-a3b-512k.yaml`](config-qwen4-35b-a3b-512k.yaml), now the default of
 [`docker-compose.yml`](docker-compose.yml). It is the 262k config with 4.25 GB of NVFP4 KV cache (571157 tokens, 1.09
 times the context, 524 blocks of 8.1 MB = 4.25e9 bytes < 2^32), the vision keys of
 [`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml), and the expert cache lowered from 14 to 11
@@ -1036,8 +1038,56 @@ Not the cause, each checked against the same code in a small allocation or below
   `PYTORCH_XPU_ALLOC_CONF=expandable_segments:True` (both still 0 % at 4.4 GB);
 - vLLM's Mamba state copies (int64 addresses and strides).
 
-The cause is not found. Under 2^32 bytes the cache holds ~548k tokens, so the largest context that works is
-~524288 tokens; 1048576 tokens need at least ~6.6 GB of cache (MTP's layer included).
+Under 2^32 bytes the cache holds ~548k tokens, so the largest context that works is ~524288 tokens; 1048576 tokens
+need at least ~7.6 GB of cache (MTP's layer included; ~7.3 KB per token at the margin). The cause was found the
+next day: [below](#1048576-tokens-2026-12-21).
+
+## 1048576 tokens (2026-12-21)
+
+**The cause:** logged further (4.2 against 4.4 GB, the same prompt), the embedding, its copy to the 4 streams and the
+hyper-connections' input norm were identical, but the output of `hc_silu` (Triton; the SiLU of the low-rank down
+projection) was all zeros at 4.4 GB, and garbage in the next chunk. It lay at `0x...58c0608000`, in the 2 MiB tail
+of the KV cache's allocation: PyTorch's caching allocator rounds the 4395663360-byte cache up to 2 MiB
+(`torch.xpu.memory_snapshot()`: one segment of 4397727744 bytes, the cache and an inactive 2064384-byte block), and
+gave that block to the next tensors that fit, 4.396 GB from the start of the allocation. Intel's GPU compiler assumes
+by default that no buffer is larger than 4 GiB and may address a pointer argument as a 32-bit offset from the start
+of its allocation: `hc_silu` alone, with its output in such a tail, wrote nothing, and with
+`-cl-intel-greater-than-4GB-buffer-required` it was correct. At 4.2 GB, the tail began 4.25 GB from the start, below
+2^32. A simple Triton copy kernel wrote correctly to the same place: whether the compiler uses the 32-bit offset
+depends on the kernel.
+
+**The fix** ([`../vllm-intel`](../vllm-intel/README.md#buffers-larger-than-4-gib-2026-12-21)): vLLM's KV cache
+allocation rounded up to 2 MiB on XPU, so that nothing else lands in its tail, and all Triton and OpenCL C kernels
+built with that flag (`VLLM_XPU_LARGE_BUFFERS`, on by default), for the cache's own blocks above 4 GiB.
+[`test_large_buffers.py`](../vllm-intel/kernels/test_large_buffers.py) checks `hc_silu` in the tail of a 4.4 GB
+allocation. The server measurements below ran with the rounding and the OpenCL C kernels' flag, but with the Triton
+kernels still from the cache without the flag: the hook's first version changed only the part of its cache key that
+Triton's disk cache ignores (found by `test_large_buffers.py`, fixed before the commit). So the rounding alone fixed
+the corruption, and Triton's kernels read and wrote the cache's blocks above 4 GiB correctly even without the flag
+(the 1M retrieval below). With it, 4.4 GB: the checksums of layer 0 over three prompt chunks bit-identical to
+4.2 GB's (were different from `hc_silu` on), the 6.4k code test 65.4 and 57.6 % draft acceptance (was 0 %).
+With the Triton kernels also built with the flag, the 512k config ran within the noise of one run: chat 19.9,
+6.4k 18.3, edits 25.6 t/s, prompts 242-258 t/s, an image 10.2 s (OpenCL C flag only: 20.0 / 19.2 / 25.7, 243-259;
+without the fix: 20.1 / 18.9 / 25.8, 246-255), and the 1M config gave 63.9 % draft acceptance at 6.4k and the media
+check 5/5 (the 1080p video 69 instead of 44 s, probably Triton compiling for its shapes after the new cache key).
+
+**The 1M config** ([`config-qwen4-35b-a3b-1m.yaml`](config-qwen4-35b-a3b-1m.yaml)): the 512k config with 8.0 GB of
+KV cache (1104589 tokens, 1.05 times 1048576) and 8 GiB of experts in RAM, with images and video. Measured with the
+desktop and the Claude app open, the local image with the fix's files mounted:
+
+| Test | Result |
+|---|---|
+| Idle after the start | 4.8 GB available |
+| 6.4k code test (the check that showed the corruption) | 65.7 % draft acceptance (16.7 t/s); without the fix 0 % |
+| Media check (image, repeated image, 4-s video, 1080p video, 2 images) | all 5 OK (without the fix, the 1080p video: "Register Register ...") |
+| Prompt 14.8k / 6.4k tokens | 249.7 / 243.4 t/s |
+| Chat (12 requests) | 16.8 t/s, 58.0 % draft acceptance |
+| 6.4k / edits | 16.0 / 21.5 t/s |
+| Retrieval at 1040719 tokens (`--depth 1040000 --lookups 16 --pairs 6`) | 16/16 single lookups; the 6 two-step lookups unanswered: the model began to reason ("Let me search for it ...") instead of answering, and the 24 answer tokens ran out (at 515k it answered and found 3/6). The first request with the whole prompt ~6560 s (~159 t/s); at least 2.7 GB of RAM left |
+| RAM left available | at least 3.4 GB in the benchmarks |
+
+Against the 512k config, 16-17 % slower in generation (chat 16.8 vs 20.0, 6.4k 16.0 vs 19.2, edits 21.5 vs 25.7),
+from the 8 instead of 11 GiB of experts in RAM; prompts as fast. Use it for contexts beyond ~520k tokens.
 
 ## Quality
 
@@ -1142,6 +1192,9 @@ uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --no-em
   --server-config vllm-l14/config-qwen4-35b-a3b-512k.yaml --label "..."
 uv run -m agx_ai.benchmark.quality_http --env-file llama-cpp/llama-cpp.env --tests retrieval --depth 515000 \
   --lookups 16 --pairs 6 --timeout 5400 --label "..."
+# The 1M config (config-qwen4-35b-a3b-1m.yaml): retrieval over the whole context (~2 h)
+uv run -m agx_ai.benchmark.quality_http --env-file llama-cpp/llama-cpp.env --tests retrieval --depth 1040000 \
+  --lookups 16 --pairs 6 --timeout 10000 --label "..."
 # The QSA kernels of the NVFP4 cache against upstream's (from the root of the repository; README.md of ../vllm-intel)
 V=/opt/venv/lib/python3.14/site-packages/vllm/agx_intel
 docker run --rm -m 12g --device /dev/dri --group-add $(getent group render | cut -d: -f3) -v vllm-intel-cache:/root/.cache \

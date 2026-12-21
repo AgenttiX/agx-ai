@@ -84,7 +84,8 @@ def _with_large_buffers(make_spv: Any) -> Any:
 def _hook(*args: Any) -> Any:
     """Triton's add_stages_inspection_hook: the cache key without arguments, else wraps the llir and spv stages."""
     if not args:
-        return "agx_bf16_as_i16", "1-4gb" if LARGE_BUFFERS else "1"
+        # Triton's disk cache keys on the first value only (compiler.py), so the flag is part of it.
+        return ("agx_bf16_as_i16_4gb" if LARGE_BUFFERS else "agx_bf16_as_i16"), "1"
     stages = args[1]
     make_llir = stages["llir"]
     stages["llir"] = lambda src, metadata: rewrite_llir(make_llir(src, metadata))

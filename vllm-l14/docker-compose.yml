@@ -64,6 +64,8 @@ services:
       # Select the LLM model here
       # Qwen4-35B-A3B with 524288 tokens, images and video (the default): close other large programs
       - ./config-qwen4-35b-a3b-512k.yaml:/etc/vllm/config.yaml:ro
+      # The model's 1048576 tokens, images and video (8 GiB of experts in RAM: 16-17 % slower): close other large programs
+      # - ./config-qwen4-35b-a3b-1m.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-e4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-e2b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro

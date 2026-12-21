@@ -22,9 +22,10 @@ skip-mm-profiling: true
 mm-encoder-attn-backend: TORCH_SDPA
 mm-processor-cache-gb: 0
 
-# The largest power of two whose KV cache stays below 2^32 bytes: a larger cache (4.4 GB and up) corrupts the
-# model's output (README.md#1048576-tokens-a-kv-cache-above-4-gib-corrupts-the-model-2026-12-20), so the model's
-# 1048576 tokens do not work yet. 4.25 GB hold 571157 tokens (1.09 times the context) with MTP 2.
+# The largest power of two whose KV cache stays below 2^32 bytes, which images built before 2026-12-21 need (a larger
+# cache corrupted the output: README.md#1048576-tokens-2026-12-21). With 3 GiB more of experts in RAM than the
+# model's 1048576 tokens (config-qwen4-35b-a3b-1m.yaml) leave, 16-17 % faster in generation. 4.25 GB hold 571157
+# tokens (1.09 times the context) with MTP 2.
 max-model-len: 524288
 kv-cache-memory-bytes: 4250000000
 kv-cache-dtype: nvfp4
