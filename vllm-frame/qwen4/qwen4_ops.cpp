@@ -24,6 +24,9 @@
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
+#include <array>
+#include <functional>
+#include <type_traits>
 #include <numeric>
 #include <atomic>
 #include <condition_variable>
@@ -1352,6 +1355,17 @@ at::Tensor moe_experts(const at::Tensor& x, const at::Tensor& data, const at::Te
   return out;
 }
 
+inline uint16_t to_bf16(float f) {  // to nearest even, as PyTorch
+  return vget_lane_u16(vreinterpret_u16_bf16(vcvt_bf16_f32(vdupq_n_f32(f))), 0);
+}
+
+inline float from_bf16(uint16_t v) {
+  const uint32_t u = uint32_t(v) << 16;
+  float f;
+  std::memcpy(&f, &u, 4);
+  return f;
+}
+
 // 8 bf16 values -> 2 x 4 float32
 inline void load_bf16x8(const uint16_t* p, float32x4_t& lo, float32x4_t& hi) {
   const uint16x8_t v = vld1q_u16(p);
@@ -1359,11 +1373,138 @@ inline void load_bf16x8(const uint16_t* p, float32x4_t& lo, float32x4_t& hi) {
   hi = vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(v), 16));
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The NVFP4 K/V cache (kv-cache-dtype nvfp4; Qwen4's QAT format, as ../../vllm/patches/qsa_cc.cu writes it for the
+// T480 and vLLM's _store_qat_row): a row of D values is D / 2 bytes of E2M1 pairs (byte j: dimension 2j in the low
+// nibble, 2j + 1 in the high one; bit 3 the sign) and D / 16 E4M3 scales, one per 16 values, clamp(amax / 6, 2^-9, 448)
+// rounded to the nearest even (0x7F, NaN, for a group with a NaN or an infinity). Each value's E2M1 code is rounded to
+// the nearest even through scaled midpoints. The products of an E2M1 value (at most 2 significant bits) and an E4M3
+// scale (4) are exact in BF16 (8) and float32.
+
+// The E4M3 code of a positive float in [2^-9, 448], rounded to the nearest even (qsa_cc.cu's e4m3_rne_code).
+inline uint32_t e4m3_rne_code(float v) {
+  uint32_t bits;
+  std::memcpy(&bits, &v, 4);
+  const int exp = int((bits >> 23) & 0xFF);
+  const uint32_t mant = bits & 0x7FFFFFu;
+  uint32_t r = mant >> 20;
+  const uint32_t rem = mant & 0xFFFFFu;
+  r += (rem > 0x80000u) || (rem == 0x80000u && (r & 1u));
+  if (exp >= 121) return ((uint32_t(exp - 120) + (r >> 3)) << 3) | (r & 7u);
+  // Subnormal E4M3 (below 2^-6): multiples of 2^-9.
+  const float t = v * 512.f, m = std::floor(t), f = t - m;
+  uint32_t mi = uint32_t(m);
+  mi += (f > 0.5f) || (f == 0.5f && (mi & 1u));
+  return mi;
+}
+
+// The float values of the 256 E4M3 codes, halved (the E2M1 table below is doubled); NaN for 0x7F and 0xFF.
+const float* e4m3_half_table() {
+  static const auto table = [] {
+    std::array<float, 256> t{};
+    for (uint32_t c = 0; c < 256; ++c) {
+      const uint32_t e = (c >> 3) & 15u, m = c & 7u;
+      float v = e == 0 ? float(m) / 512.f : std::ldexp(1.f + float(m) / 8.f, int(e) - 7);
+      if ((c & 0x7Fu) == 0x7Fu) v = NAN;
+      t[c] = (c & 0x80u ? -v : v) * 0.5f;
+    }
+    return t;
+  }();
+  return table.data();
+}
+
+// The E2M1 values x 2 by their 4-bit code (sign in bit 3).
+alignas(16) constexpr int8_t kE2M1x2[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+
+// The NVFP4 row of D values (a multiple of 16) of x (bf16) into dst (D / 2 + D / 16 bytes).
+void nv_quant_row(const uint16_t* x, int64_t D, uint8_t* dst) {
+  for (int64_t g = 0; g < D / 16; ++g) {
+    float v[16];
+    float amax = 0.f;
+    for (int d = 0; d < 16; ++d) {
+      v[d] = from_bf16(x[g * 16 + d]);
+      const float a = std::fabs(v[d]);
+      amax = std::fmax(amax, a == a ? a : INFINITY);  // NaN counts as infinite (fmax would drop it)
+    }
+    const uint32_t code = e4m3_rne_code(std::fmin(std::fmax(amax * (1.0f / 6.0f), 0.001953125f), 448.f));
+    const float sc = 2.f * e4m3_half_table()[code];
+    for (int d = 0; d < 16; d += 2) {
+      uint32_t nib[2];
+      for (int i = 0; i < 2; ++i) {
+        const float a = std::fabs(v[d + i]);
+        uint32_t bits;
+        std::memcpy(&bits, &v[d + i], 4);
+        nib[i] = uint32_t(a > 0.25f * sc) + uint32_t(a >= 0.75f * sc) + uint32_t(a > 1.25f * sc) +
+                 uint32_t(a >= 1.75f * sc) + uint32_t(a > 2.5f * sc) + uint32_t(a >= 3.5f * sc) +
+                 uint32_t(a > 5.f * sc) + ((bits >> 31) << 3);
+      }
+      dst[g * 8 + d / 2] = uint8_t(nib[0] | (nib[1] << 4));
+    }
+    dst[D / 2 + g] = uint8_t(amax < INFINITY ? code : 0x7Fu);
+  }
+}
+
+// The 16 int8 values x 2 of the 8 bytes of E2M1 pairs at q, in dimension order.
+inline int8x16_t nv_codes16(const uint8_t* q) {
+  const uint8x8_t b = vld1_u8(q);
+  const uint8x8_t lo = vand_u8(b, vdup_n_u8(15)), hi = vshr_n_u8(b, 4);
+  return vqtbl1q_s8(vld1q_s8(kE2M1x2), vcombine_u8(vzip1_u8(lo, hi), vzip2_u8(lo, hi)));
+}
+
+// Values d..d+7 (d a multiple of 8) of an NVFP4 row of D values -> 2 x 4 float32
+inline void load_nv8(const uint8_t* row, int64_t D, int64_t d, float32x4_t& lo, float32x4_t& hi) {
+  const uint8x8_t b = vreinterpret_u8_u32(vld1_dup_u32(reinterpret_cast<const uint32_t*>(row + d / 2)));
+  const uint8x8_t idx = vzip1_u8(vand_u8(b, vdup_n_u8(15)), vshr_n_u8(b, 4));
+  const int16x8_t v = vmovl_s8(vqtbl1_s8(vld1q_s8(kE2M1x2), idx));
+  const float s = e4m3_half_table()[row[D / 2 + d / 16]];
+  lo = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(v))), s);
+  hi = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(v))), s);
+}
+
+// A whole NVFP4 row of D values -> float32 (y) or bf16 (yb)
+inline void nv_row_f32(const uint8_t* row, int64_t D, float* y) {
+  const float* tab = e4m3_half_table();
+  for (int64_t g = 0; g < D / 16; ++g) {
+    const int8x16_t v = nv_codes16(row + g * 8);
+    const float s = tab[row[D / 2 + g]];
+    const int16x8_t a = vmovl_s8(vget_low_s8(v)), b = vmovl_s8(vget_high_s8(v));
+    float* o = y + g * 16;
+    vst1q_f32(o, vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(a))), s));
+    vst1q_f32(o + 4, vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(a))), s));
+    vst1q_f32(o + 8, vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(b))), s));
+    vst1q_f32(o + 12, vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(b))), s));
+  }
+}
+
+inline void nv_row_bf16(const uint8_t* row, int64_t D, uint16_t* y) {
+  const float* tab = e4m3_half_table();
+  for (int64_t g = 0; g < D / 16; ++g) {
+    const int8x16_t v = nv_codes16(row + g * 8);
+    const float s = tab[row[D / 2 + g]];
+    const int16x8_t a = vmovl_s8(vget_low_s8(v)), b = vmovl_s8(vget_high_s8(v));
+    // exact: the conversion to bf16 does not round
+    const bfloat16x8_t x0 = vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(a))), s)),
+                                                vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(a))), s));
+    const bfloat16x8_t x1 = vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(b))), s)),
+                                                vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(b))), s));
+    vst1q_u16(y + g * 16, vreinterpretq_u16_bf16(x0));
+    vst1q_u16(y + g * 16 + 8, vreinterpretq_u16_bf16(x1));
+  }
+}
+
+// The cache element of a row: bf16 (uint16_t) or NVFP4 bytes (uint8_t); strides in these elements.
+template <typename T>
+inline void load_row8(const T* row, int64_t D, int64_t d, float32x4_t& lo, float32x4_t& hi) {
+  if constexpr (std::is_same_v<T, uint8_t>) load_nv8(row, D, d, lo, hi);
+  else load_bf16x8(row + d, lo, hi);
+}
+
 // The query rows of one KV head (G x D) against keys rows[j0:j1]: partial softmax (max, sum) and the weighted sum of
-// the values (acc, G x D, unnormalized) of these rows.
+// the values (acc, G x D, unnormalized) of these rows. T: the cache's element (see load_row8).
+template <typename T>
 void attend_chunk(const float* qt, int64_t G, int64_t D, const int32_t* rows, int64_t j0, int64_t j1,
-                  const int32_t* table, int64_t bs, const uint16_t* kp, int64_t ks0, int64_t ks1,
-                  const uint16_t* vp, int64_t vs0, int64_t vs1, float sc, float* mx, float* sum, float* acc,
+                  const int32_t* table, int64_t bs, const T* kp, int64_t ks0, int64_t ks1,
+                  const T* vp, int64_t vs0, int64_t vs1, float sc, float* mx, float* sum, float* acc,
                   std::vector<float>& s) {
   using Vec = at::vec::Vectorized<float>;
   const int64_t m = j1 - j0;
@@ -1373,12 +1514,16 @@ void attend_chunk(const float* qt, int64_t G, int64_t D, const int32_t* rows, in
   float k[512];
   for (int64_t j = 0; j < m; ++j) {
     const int64_t pos = rows[j0 + j];
-    const uint16_t* kr = kp + int64_t(table[pos / bs]) * ks0 + (pos % bs) * ks1;
-    for (int64_t d = 0; d < D; d += 8) {
-      float32x4_t lo, hi;
-      load_bf16x8(kr + d, lo, hi);
-      vst1q_f32(k + d, lo);
-      vst1q_f32(k + d + 4, hi);
+    const T* kr = kp + int64_t(table[pos / bs]) * ks0 + (pos % bs) * ks1;
+    if constexpr (std::is_same_v<T, uint8_t>) {
+      nv_row_f32(kr, D, k);
+    } else {
+      for (int64_t d = 0; d < D; d += 8) {
+        float32x4_t lo, hi;
+        load_bf16x8(kr + d, lo, hi);
+        vst1q_f32(k + d, lo);
+        vst1q_f32(k + d + 4, hi);
+      }
     }
     for (int64_t g = 0; g < G; ++g) {
       const float* qg = qt + g * D;
@@ -1421,7 +1566,7 @@ void attend_chunk(const float* qt, int64_t G, int64_t D, const int32_t* rows, in
       for (int64_t j = jb; j < je; ++j) {
         const int64_t pos = rows[j0 + j];
         float32x4_t lo, hi;
-        load_bf16x8(vp + int64_t(table[pos / bs]) * vs0 + (pos % bs) * vs1 + d, lo, hi);
+        load_row8(vp + int64_t(table[pos / bs]) * vs0 + (pos % bs) * vs1, D, d, lo, hi);
         const float32x4_t p0 = vld1q_f32(s.data() + j * G), p1 = vld1q_f32(s.data() + j * G + 4);
         o[0][0] = vfmaq_laneq_f32(o[0][0], lo, p0, 0), o[0][1] = vfmaq_laneq_f32(o[0][1], hi, p0, 0);
         o[1][0] = vfmaq_laneq_f32(o[1][0], lo, p0, 1), o[1][1] = vfmaq_laneq_f32(o[1][1], hi, p0, 1);
@@ -1481,6 +1626,7 @@ std::tuple<at::Tensor, at::Tensor> qsa_select(const at::Tensor& scores, const at
   int32_t* cp = count.data_ptr<int32_t>();
   at::parallel_for(0, m, 16, [&](int64_t a, int64_t b) {
     std::vector<int32_t> idx;
+    std::vector<uint64_t> keys;
     for (int64_t i = a; i < b; ++i) {
       const int64_t vb = vp[i];
       TORCH_CHECK(std::min(vb, block_topk) * ratio + std::max<int64_t>(0, pp[i] + 1 - vb * ratio) <= width,
@@ -1494,11 +1640,27 @@ std::tuple<at::Tensor, at::Tensor> qsa_select(const at::Tensor& scores, const at
         TORCH_CHECK(sc.numel() && vb <= sc.size(1), "qsa_select: no scores for a query");
         const float* s = sc.const_data_ptr<float>() + i * sc.size(1);
         idx.resize(size_t(vb));
-        for (int64_t g = 0; g < vb; ++g) idx[size_t(g)] = int32_t(g);
-        // the block_topk largest (ties to the lower group, as a stable order)
-        std::nth_element(idx.begin(), idx.begin() + block_topk, idx.end(), [s](int32_t x, int32_t y) {
-          return s[x] > s[y] || (s[x] == s[y] && x < y);
-        });
+        // The block_topk largest (ties to the lower group, as a stable order). The scores are sums of ReLUs (>= 0),
+        // whose float bits order as integers: keys (bits << 32 | ~group) select them without indirection, ~3 times
+        // as fast as comparing through the scores (0.19 s per layer of 2304 queries over 32768 groups).
+        bool nonneg = true;
+        keys.resize(size_t(vb));
+        for (int64_t g = 0; g < vb; ++g) {
+          const float x = s[g] + 0.f;  // -0 -> +0
+          uint32_t bits;
+          std::memcpy(&bits, &x, 4);
+          nonneg &= (bits >> 31) == 0;
+          keys[size_t(g)] = (uint64_t(bits) << 32) | uint64_t(~uint32_t(g));
+        }
+        if (nonneg) {
+          std::nth_element(keys.begin(), keys.begin() + block_topk, keys.end(), std::greater<uint64_t>());
+          for (int64_t j = 0; j < block_topk; ++j) idx[size_t(j)] = int32_t(~uint32_t(keys[size_t(j)]));
+        } else {
+          for (int64_t g = 0; g < vb; ++g) idx[size_t(g)] = int32_t(g);
+          std::nth_element(idx.begin(), idx.begin() + block_topk, idx.end(), [s](int32_t x, int32_t y) {
+            return s[x] > s[y] || (s[x] == s[y] && x < y);
+          });
+        }
         std::sort(idx.begin(), idx.begin() + block_topk);
         for (int64_t j = 0; j < block_topk; ++j) add_group(idx[size_t(j)]);
       } else {
@@ -1509,17 +1671,6 @@ std::tuple<at::Tensor, at::Tensor> qsa_select(const at::Tensor& scores, const at
     }
   });
   return {rows, count};
-}
-
-inline uint16_t to_bf16(float f) {  // to nearest even, as PyTorch
-  return vget_lane_u16(vreinterpret_u16_bf16(vcvt_bf16_f32(vdupq_n_f32(f))), 0);
-}
-
-inline float from_bf16(uint16_t v) {
-  const uint32_t u = uint32_t(v) << 16;
-  float f;
-  std::memcpy(&f, &u, 4);
-  return f;
 }
 
 // Gemma's RMSNorm of n bf16 values x (strided by 1) into y, rounded to bf16 as vLLM's GemmaRMSNorm: x / rms * (1 + w)
@@ -1561,8 +1712,14 @@ at::Tensor qsa_prepare(const at::Tensor& k, const at::Tensor& v, at::Tensor& key
                        at::Tensor& compressed, const at::Tensor& comp_block_table, int64_t ratio, int64_t nh) {
   OpTimer timer("qsa_prepare", k.size(0));
   const int64_t n = k.size(0), Hkv = k.size(1), D = k.size(2), hd = ring.size(2), half = cos_sin.size(1) / 2;
+  // The K/V cache in bf16, or NVFP4 rows (uint8, D / 2 + D / 16 bytes per head)
+  const bool nv = key_cache.scalar_type() == at::kByte;
+  TORCH_CHECK(nv ? value_cache.scalar_type() == at::kByte && D % 16 == 0 && key_cache.size(3) == D / 2 + D / 16 &&
+                       value_cache.size(3) == D / 2 + D / 16
+                 : key_cache.scalar_type() == at::kBFloat16 && value_cache.scalar_type() == at::kBFloat16,
+              "qsa_prepare: a bf16 or NVFP4 K/V cache");
   TORCH_CHECK(k.scalar_type() == at::kBFloat16 && v.scalar_type() == at::kBFloat16 &&
-              key_cache.scalar_type() == at::kBFloat16 && projected_qk.scalar_type() == at::kBFloat16 &&
+              projected_qk.scalar_type() == at::kBFloat16 &&
               ring.scalar_type() == at::kBFloat16 && compressed.scalar_type() == at::kBFloat16 &&
               cos_sin.scalar_type() == at::kFloat && cos_sin.is_contiguous());
   TORCH_CHECK(k.stride(2) == 1 && v.stride(2) == 1 && key_cache.stride(3) == 1 && value_cache.stride(3) == 1 &&
@@ -1575,11 +1732,26 @@ at::Tensor qsa_prepare(const at::Tensor& k, const at::Tensor& v, at::Tensor& key
                    kw = k_norm.to(at::kFloat).contiguous();
   const auto* kp = reinterpret_cast<const uint16_t*>(k.const_data_ptr());
   const auto* vp = reinterpret_cast<const uint16_t*>(v.const_data_ptr());
-  auto* kc = reinterpret_cast<uint16_t*>(key_cache.data_ptr());
-  auto* vc = reinterpret_cast<uint16_t*>(value_cache.data_ptr());
   const int64_t bs = key_cache.size(1);
   const int64_t* smp = sm.const_data_ptr<int64_t>();
-  for (int64_t i = 0; i < n; ++i) {
+  if (nv) {
+    auto* kc = reinterpret_cast<uint8_t*>(key_cache.data_ptr());
+    auto* vc = reinterpret_cast<uint8_t*>(value_cache.data_ptr());
+    at::parallel_for(0, n * Hkv, 16, [&](int64_t a, int64_t b) {
+      for (int64_t j = a; j < b; ++j) {
+        const int64_t i = j / Hkv, h = j % Hkv, slot = smp[i];
+        if (slot < 0) continue;
+        const int64_t blk = slot / bs, off = slot % bs;
+        nv_quant_row(kp + i * k.stride(0) + h * k.stride(1), D,
+                     kc + blk * key_cache.stride(0) + off * key_cache.stride(1) + h * key_cache.stride(2));
+        nv_quant_row(vp + i * v.stride(0) + h * v.stride(1), D,
+                     vc + blk * value_cache.stride(0) + off * value_cache.stride(1) + h * value_cache.stride(2));
+      }
+    });
+  }
+  auto* kc = reinterpret_cast<uint16_t*>(key_cache.data_ptr());
+  auto* vc = reinterpret_cast<uint16_t*>(value_cache.data_ptr());
+  for (int64_t i = 0; i < (nv ? 0 : n); ++i) {
     const int64_t slot = smp[i];
     if (slot < 0) continue;
     const int64_t blk = slot / bs, off = slot % bs;
@@ -1644,6 +1816,87 @@ at::Tensor qsa_prepare(const at::Tensor& k, const at::Tensor& v, at::Tensor& key
   return iq;
 }
 
+inline bfloat16x8_t bf16x8(const uint16_t* p) { return vreinterpretq_bf16_u16(vld1q_u16(p)); }
+
+// The QSA indexer's scores of prompt queries (QSAIndexerCPU._scores of ../../agx_ai/vllm/frame/qwen4/qsa.py, which
+// took 0.87 s per layer of a 2304-token chunk over 32768 groups (131072 tokens) with a float32 einsum and its
+// [rows, heads, groups] intermediate): the sum over the 4 heads of relu(q . key), with BF16 matrix instructions
+// (BFMMLA) on the queries rounded to bf16 and the keys as cached (bf16), float32 sums; the ReLU and the sum over the
+// heads in registers. q [n, 4, hd] float32, keys [m, hd] bf16 (both contiguous, hd a multiple of 4, at most 256).
+// Returns [n, m] float32. A tile is 2 queries (4 pairs of heads) x 8 keys: 16 accumulators of 2 x 2 values.
+at::Tensor qsa_scores_mmla(const at::Tensor& q, const at::Tensor& keys) {
+  OpTimer timer("qsa_scores_mmla", q.size(0));
+  const int64_t n = q.size(0), nh = q.size(1), hd = q.size(2), m = keys.size(0);
+  TORCH_CHECK(q.is_contiguous() && q.scalar_type() == at::kFloat && nh == 4 && hd % 4 == 0 && hd <= 256 &&
+                  keys.is_contiguous() && keys.scalar_type() == at::kBFloat16 && keys.size(1) == hd,
+              "qsa_scores_mmla: q [n, 4, hd] float32, keys [m, hd] bf16");
+  at::Tensor out = at::empty({n, m}, q.options());
+  if (n == 0 || m == 0) return out;
+  const int64_t D4 = hd / 4, np = (n + 1) / 2, mb = (m + 7) / 8;
+  // The queries as [token][pair of heads][D4][2 heads x 4 dims] bf16 (a zero token after an odd last one)
+  std::vector<uint16_t> qa(size_t(2 * np * 2 * D4 * 8), 0);
+  const float* qp = q.const_data_ptr<float>();
+  at::parallel_for(0, n, 64, [&](int64_t a, int64_t b) {
+    for (int64_t t = a; t < b; ++t)
+      for (int64_t hp = 0; hp < 2; ++hp)
+        for (int64_t d4 = 0; d4 < D4; ++d4) {
+          const float* h0 = qp + (t * 4 + 2 * hp) * hd + 4 * d4;
+          vst1q_u16(qa.data() + ((t * 2 + hp) * D4 + d4) * 8,
+                    vreinterpretq_u16_bf16(vcombine_bf16(vcvt_bf16_f32(vld1q_f32(h0)), vcvt_bf16_f32(vld1q_f32(h0 + hd)))));
+        }
+  });
+  // The last keys padded to 8 with zeros (their scores are not stored)
+  const auto* kp = reinterpret_cast<const uint16_t*>(keys.const_data_ptr());
+  std::vector<uint16_t> tail(size_t(8 * hd), 0);
+  std::memcpy(tail.data(), kp + (mb - 1) * 8 * hd, size_t((m - (mb - 1) * 8) * hd) * 2);
+  float* op = out.data_ptr<float>();
+  // Work items: 64 keys x 32 token pairs (the keys' 16 KiB stay in L1 for the token pairs)
+  constexpr int64_t KB = 8, TB = 32;
+  const int64_t kchunks = (mb + KB - 1) / KB, tchunks = (np + TB - 1) / TB;
+  for_blocks(kchunks * tchunks, [&](int64_t item) {
+    const int64_t kc = item % kchunks, tc = item / kchunks;
+    for (int64_t tpi = tc * TB; tpi < std::min(np, tc * TB + TB); ++tpi) {
+      const uint16_t* a = qa.data() + tpi * 2 * 2 * D4 * 8;  // tokens 2 tpi, 2 tpi + 1
+      for (int64_t kb = kc * KB; kb < std::min(mb, kc * KB + KB); ++kb) {
+        const uint16_t* kr = kb == mb - 1 ? tail.data() : kp + kb * 8 * hd;
+        float32x4_t acc[2][2][4];
+        for (auto& x : acc)
+          for (auto& y : x) y[0] = y[1] = y[2] = y[3] = vdupq_n_f32(0.f);
+        for (int64_t d4 = 0; d4 < D4; ++d4) {
+          bfloat16x8_t bv[4];
+          for (int c = 0; c < 4; ++c)
+            bv[c] = vreinterpretq_bf16_u16(vcombine_u16(vld1_u16(kr + (2 * c) * hd + 4 * d4),
+                                                        vld1_u16(kr + (2 * c + 1) * hd + 4 * d4)));
+          for (int t = 0; t < 2; ++t)
+            for (int hp = 0; hp < 2; ++hp) {
+              const bfloat16x8_t av = bf16x8(a + ((t * 2 + hp) * D4 + d4) * 8);
+              for (int c = 0; c < 4; ++c) acc[t][hp][c] = vbfmmlaq_f32(acc[t][hp][c], av, bv[c]);
+            }
+        }
+        // acc[t][hp][c] = (head 2hp . key 2c, . key 2c+1, head 2hp+1 . key 2c, . key 2c+1)
+        const float32x4_t zero = vdupq_n_f32(0.f);
+        for (int t = 0; t < 2; ++t) {
+          const int64_t tok = 2 * tpi + t;
+          if (tok >= n) break;
+          float v[8];
+          for (int c = 0; c < 4; ++c) {
+            const float32x4_t r = vaddq_f32(vmaxq_f32(acc[t][0][c], zero), vmaxq_f32(acc[t][1][c], zero));
+            vst1_f32(v + 2 * c, vadd_f32(vget_low_f32(r), vget_high_f32(r)));
+          }
+          float* o = op + tok * m + kb * 8;
+          if (kb < mb - 1) {
+            vst1q_f32(o, vld1q_f32(v));
+            vst1q_f32(o + 4, vld1q_f32(v + 4));
+          } else {
+            for (int64_t j = 0; j < m - kb * 8; ++j) o[j] = v[j];
+          }
+        }
+      }
+    }
+  });
+  return out;
+}
+
 // FRAME_QWEN4_QSA_MMLA=0: prompts with attend_chunk() instead of qsa_attention_mmla()
 bool qsa_mmla_on() {
   static const bool v = [] {
@@ -1653,24 +1906,37 @@ bool qsa_mmla_on() {
   return v;
 }
 
-inline bfloat16x8_t bf16x8(const uint16_t* p) { return vreinterpretq_bf16_u16(vld1q_u16(p)); }
+// The fewest query rows that qsa_attention_mmla() takes (FRAME_QWEN4_QSA_MMLA_MIN_ROWS; 9: prompts only, as before
+// 2026-12-21). Default 1: decoding and verification steps (1-8 rows) too, which select aligned groups as prompts do.
+// The pack runs on all threads and is shared by the rows, and BFMMLA outruns attend_chunk's float32 FMAs: over 2051
+// tokens per layer, 1 row 0.71 instead of 1.26 ms (bf16 cache; NVFP4 1.12 instead of 1.49 ms), 8 rows 2.95 instead of
+// 7.78 ms (NVFP4 3.51 instead of 9.37 ms), test_qsa_nvfp4.py.
+int64_t qsa_mmla_min_rows() {
+  static const int64_t v = [] {
+    const char* e = std::getenv("FRAME_QWEN4_QSA_MMLA_MIN_ROWS");
+    return e == nullptr ? int64_t(1) : std::max<int64_t>(1, std::atoll(e));
+  }();
+  return v;
+}
 
-// qsa_attention for prompts, with BF16 matrix instructions (BFMMLA: 2 x 4 times 4 x 2 values per instruction) on
-// bf16 queries and probabilities (attend_chunk: float32 FMAs, ~45 GMAC/s). The indexer selects aligned groups of 4
+
+// qsa_attention (prompts; since 2026-12-21 also decoding) with BF16 matrix instructions (BFMMLA: 2 x 4 times 4 x 2
+// values per instruction) on bf16 queries and probabilities (attend_chunk: float32 FMAs, ~45 GMAC/s). The indexer selects aligned groups of 4
 // tokens (the last one may be partial: the query's own group), so the keys and values of each request's positions are
 // first copied into the layouts of the instructions, per group of 4 tokens: the keys as 2 pairs of tokens with 4 dims
 // of each interleaved, the values as 4 tokens of 2 dims, in blocks of 8 dims. Returns false if the selection is not in
 // such groups (then attend_chunk is used).
-bool qsa_attention_mmla(const float* qp, const uint16_t* kp, int64_t ks0, int64_t ks1, int64_t ks2,
-                        const uint16_t* vp, int64_t vs0, int64_t vs1, int64_t vs2, const int32_t* btp, int64_t maxb,
+template <typename T>
+bool qsa_attention_mmla(const float* qp, const T* kp, int64_t ks0, int64_t ks1, int64_t ks2,
+                        const T* vp, int64_t vs0, int64_t vs1, int64_t vs2, const int32_t* btp, int64_t maxb,
                         int64_t bs, const int32_t* tp, const int32_t* sp, int64_t W, const int32_t* cp, int64_t n,
                         int64_t Hq, int64_t Hkv, int64_t D, float sc, float* op) {
   const int64_t G = Hq / Hkv;
-  if (G != 8 || D % 8 != 0) return false;
+  if (G != 8 || D % 8 != 0 || D > 512) return false;
   // The requests of the batch and the groups of positions that their queries select
   std::unordered_map<int32_t, int64_t> req_index;
   std::vector<int32_t> reqs;
-  std::vector<int64_t> groups;
+  std::vector<int64_t> top_group;
   for (int64_t t = 0; t < n; ++t) {
     const int32_t* rows = sp + t * W;
     const int64_t m = cp[t];
@@ -1685,183 +1951,224 @@ bool qsa_attention_mmla(const float* qp, const uint16_t* kp, int64_t ks0, int64_
     auto [it, added] = req_index.emplace(tp[t], int64_t(reqs.size()));
     if (added) {
       reqs.push_back(tp[t]);
-      groups.push_back(0);
+      top_group.push_back(0);
     }
-    groups[size_t(it->second)] = std::max(groups[size_t(it->second)], top);
+    top_group[size_t(it->second)] = std::max(top_group[size_t(it->second)], top);
   }
-  // Per request: keys [Hkv][groups][2 pairs][D / 4][8], values [Hkv][D / 8][groups][4 pairs of dims][8] (bf16)
+  // Only the groups that some query selects are packed (at long contexts, a chunk's queries select a part of them):
+  // slot[r][group] is the group's index in the packed buffers of request r, ids[r] the groups by index.
   const int64_t R = int64_t(reqs.size()), gsize = 4 * D;
-  std::vector<std::vector<uint16_t>> kk(static_cast<size_t>(R)), vv(static_cast<size_t>(R));
-  for (int64_t r = 0; r < R; ++r) {
-    kk[size_t(r)].assign(size_t(Hkv * groups[size_t(r)] * gsize), 0);
-    vv[size_t(r)].assign(size_t(Hkv * groups[size_t(r)] * gsize), 0);
-  }
-  std::vector<std::pair<int64_t, int64_t>> work;  // (request, group)
-  for (int64_t r = 0; r < R; ++r)
-    for (int64_t g = 0; g < groups[size_t(r)]; ++g) work.emplace_back(r, g);
-  for_blocks(int64_t(work.size() + 63) / 64, [&](int64_t b) {
-    for (size_t w = size_t(b * 64); w < std::min(work.size(), size_t(b * 64 + 64)); ++w) {
-      const auto [r, g] = work[w];
-      const int32_t* table = btp + int64_t(reqs[size_t(r)]) * maxb;
-      const int64_t ng = groups[size_t(r)];
-      for (int64_t h = 0; h < Hkv; ++h) {
-        const uint16_t* krow[4];
-        const uint16_t* vrow[4];
-        for (int64_t i = 0; i < 4; ++i) {
-          const int64_t pos = g * 4 + i, blk = table[pos / bs];
-          krow[i] = kp + blk * ks0 + (pos % bs) * ks1 + h * ks2;
-          vrow[i] = vp + blk * vs0 + (pos % bs) * vs1 + h * vs2;
-        }
-        uint16_t* kd = kk[size_t(r)].data() + (h * ng + g) * gsize;
-        for (int64_t pair = 0; pair < 2; ++pair)
-          for (int64_t d = 0; d < D; d += 4) {
-            uint16_t* dst = kd + pair * 2 * D + d * 2;
-            vst1_u16(dst, vld1_u16(krow[2 * pair] + d));
-            vst1_u16(dst + 4, vld1_u16(krow[2 * pair + 1] + d));
-          }
-        for (int64_t db = 0; db < D / 8; ++db) {
-          // 4 tokens x 8 dims -> per pair of dims (d, d + 1): the 4 tokens' d, then their d + 1
-          const uint32x4_t a = vreinterpretq_u32_u16(vld1q_u16(vrow[0] + db * 8));
-          const uint32x4_t b = vreinterpretq_u32_u16(vld1q_u16(vrow[1] + db * 8));
-          const uint32x4_t c = vreinterpretq_u32_u16(vld1q_u16(vrow[2] + db * 8));
-          const uint32x4_t e = vreinterpretq_u32_u16(vld1q_u16(vrow[3] + db * 8));
-          // 4 x 4 transpose of the 32-bit pairs: t[p] = (token 0..3 of dims 2p, 2p + 1)
-          const uint32x4_t ab0 = vtrn1q_u32(a, b), ab1 = vtrn2q_u32(a, b);
-          const uint32x4_t ce0 = vtrn1q_u32(c, e), ce1 = vtrn2q_u32(c, e);
-          const uint16x8_t t0 = vreinterpretq_u16_u64(
-              vtrn1q_u64(vreinterpretq_u64_u32(ab0), vreinterpretq_u64_u32(ce0)));
-          const uint16x8_t t1 = vreinterpretq_u16_u64(
-              vtrn1q_u64(vreinterpretq_u64_u32(ab1), vreinterpretq_u64_u32(ce1)));
-          const uint16x8_t t2 = vreinterpretq_u16_u64(
-              vtrn2q_u64(vreinterpretq_u64_u32(ab0), vreinterpretq_u64_u32(ce0)));
-          const uint16x8_t t3 = vreinterpretq_u16_u64(
-              vtrn2q_u64(vreinterpretq_u64_u32(ab1), vreinterpretq_u64_u32(ce1)));
-          // (t0 d, t0 d+1, t1 d, t1 d+1, ...) -> (t0 d, t1 d, t2 d, t3 d, t0 d+1, ...)
-          uint16_t* vd = vv[size_t(r)].data() + ((h * (D / 8) + db) * ng + g) * 32;
-          const uint16x8_t ts[4] = {t0, t1, t2, t3};
-          for (int p = 0; p < 4; ++p) vst1q_u16(vd + p * 8, vcombine_u16(vuzp1_u16(vget_low_u16(ts[p]), vget_high_u16(ts[p])),
-                                                                         vuzp2_u16(vget_low_u16(ts[p]), vget_high_u16(ts[p]))));
-        }
-      }
-    }
-  });
-
-  using Vec = at::vec::Vectorized<float>;
-  static_assert(32 % Vec::size() == 0);
-  const int64_t D4 = D / 4;
-  for_blocks(n * Hkv, [&](int64_t item) {
-    const int64_t t = item / Hkv, h = item % Hkv, m = cp[t];
-    float* out = op + (t * Hq + h * G) * D;
-    if (m == 0) {
-      std::fill(out, out + G * D, 0.f);
-      return;
-    }
-    const int64_t r = req_index.at(tp[t]), ng = groups[size_t(r)], nq = (m + 3) / 4;
+  std::vector<std::vector<int32_t>> slot(static_cast<size_t>(R)), ids(static_cast<size_t>(R));
+  for (int64_t r = 0; r < R; ++r) slot[size_t(r)].assign(size_t(top_group[size_t(r)]), 0);
+  for (int64_t t = 0; t < n; ++t) {
+    int32_t* sl = slot[size_t(req_index.at(tp[t]))].data();
     const int32_t* rows = sp + t * W;
-    const uint16_t* kbase = kk[size_t(r)].data() + h * ng * gsize;
-    const uint16_t* vbase = vv[size_t(r)].data() + h * (D / 8) * ng * 32;
-    thread_local std::vector<uint16_t> q2, pb;
-    thread_local std::vector<float> s;
-    // The queries as 4 pairs of heads, 4 dims of each interleaved
-    q2.resize(size_t(4 * D4 * 8));
-    const float* qh = qp + (t * Hq + h * G) * D;
-    for (int64_t gp = 0; gp < 4; ++gp)
-      for (int64_t d4 = 0; d4 < D4; ++d4) {
-        const bfloat16x4_t lo = vcvt_bf16_f32(vld1q_f32(qh + 2 * gp * D + 4 * d4));
-        const bfloat16x4_t hi = vcvt_bf16_f32(vld1q_f32(qh + (2 * gp + 1) * D + 4 * d4));
-        vst1q_u16(q2.data() + (gp * D4 + d4) * 8, vreinterpretq_u16_bf16(vcombine_bf16(lo, hi)));
+    for (int64_t j = 0; j < cp[t]; j += 4) sl[rows[j] / 4] = 1;
+  }
+  std::vector<int64_t> groups(static_cast<size_t>(R));
+  for (int64_t r = 0; r < R; ++r) {
+    auto& sl = slot[size_t(r)];
+    for (size_t g = 0; g < sl.size(); ++g)
+      if (sl[g]) {
+        sl[g] = int32_t(ids[size_t(r)].size());
+        ids[size_t(r)].push_back(int32_t(g));
       }
-    // Scores [groups][4 pairs of heads][2 heads][4 tokens]
-    s.resize(size_t(nq * 32));
-    for (int64_t j = 0; j < nq; ++j) {
-      const uint16_t* kb = kbase + int64_t(rows[4 * j] / 4) * gsize;
-      float32x4_t acc[4][2];
-      for (auto& a : acc) a[0] = a[1] = vdupq_n_f32(0.f);
-      for (int64_t d4 = 0; d4 < D4; ++d4) {
-        const bfloat16x8_t b0 = bf16x8(kb + d4 * 8), b1 = bf16x8(kb + 2 * D + d4 * 8);
-        for (int gp = 0; gp < 4; ++gp) {
-          const bfloat16x8_t a = bf16x8(q2.data() + (gp * D4 + d4) * 8);
-          acc[gp][0] = vbfmmlaq_f32(acc[gp][0], a, b0);
-          acc[gp][1] = vbfmmlaq_f32(acc[gp][1], a, b1);
+    groups[size_t(r)] = int64_t(ids[size_t(r)].size());
+  }
+  if (static const bool debug = std::getenv("FRAME_QWEN4_DEBUG_TIMING") != nullptr; debug) {
+    static std::atomic<int64_t> calls{0};
+    if (++calls % 10 == 0)
+      fprintf(stderr, "qsa_attention_mmla: %lld queries packed %lld of %lld groups (%.0f MiB)\n", (long long)n,
+              (long long)groups[0], (long long)top_group[0], double(2 * groups[0] * gsize * 2) / 1048576.);
+  }
+  // One KV head at a time (at long contexts, the queries of a chunk select nearly all groups, so the packed copy is
+  // about the whole context: ~128 MiB per head at 131072 tokens).
+  for (int64_t hh = 0; hh < Hkv; ++hh) {
+    // Per request: keys [groups][2 pairs][D / 4][8], values [D / 8][groups][4 pairs of dims][8] (bf16) of head hh
+    std::vector<std::vector<uint16_t>> kk(static_cast<size_t>(R)), vv(static_cast<size_t>(R));
+    for (int64_t r = 0; r < R; ++r) {
+      kk[size_t(r)].resize(size_t(groups[size_t(r)] * gsize));
+      vv[size_t(r)].resize(size_t(groups[size_t(r)] * gsize));
+    }
+    std::vector<std::pair<int64_t, int64_t>> work;  // (request, packed group)
+    for (int64_t r = 0; r < R; ++r)
+      for (int64_t g = 0; g < groups[size_t(r)]; ++g) work.emplace_back(r, g);
+    for_blocks(int64_t(work.size() + 63) / 64, [&](int64_t b) {
+      // NVFP4 rows decoded to bf16 here (exact)
+      alignas(16) uint16_t dec[8][512];
+      for (size_t w = size_t(b * 64); w < std::min(work.size(), size_t(b * 64 + 64)); ++w) {
+        const auto [r, g] = work[w];
+        const int32_t* table = btp + int64_t(reqs[size_t(r)]) * maxb;
+        const int64_t ng = groups[size_t(r)], first = int64_t(ids[size_t(r)][size_t(g)]) * 4;
+        for (int64_t h = hh; h <= hh; ++h) {
+          const uint16_t* krow[4];
+          const uint16_t* vrow[4];
+          for (int64_t i = 0; i < 4; ++i) {
+            const int64_t pos = first + i, blk = table[pos / bs];
+            const T* kr = kp + blk * ks0 + (pos % bs) * ks1 + h * ks2;
+            const T* vr = vp + blk * vs0 + (pos % bs) * vs1 + h * vs2;
+            if constexpr (std::is_same_v<T, uint8_t>) {
+              nv_row_bf16(kr, D, dec[i]);
+              nv_row_bf16(vr, D, dec[4 + i]);
+              krow[i] = dec[i], vrow[i] = dec[4 + i];
+            } else {
+              krow[i] = kr, vrow[i] = vr;
+            }
+          }
+          uint16_t* kd = kk[size_t(r)].data() + ((h - hh) * ng + g) * gsize;
+          for (int64_t pair = 0; pair < 2; ++pair)
+            for (int64_t d = 0; d < D; d += 4) {
+              uint16_t* dst = kd + pair * 2 * D + d * 2;
+              vst1_u16(dst, vld1_u16(krow[2 * pair] + d));
+              vst1_u16(dst + 4, vld1_u16(krow[2 * pair + 1] + d));
+            }
+          for (int64_t db = 0; db < D / 8; ++db) {
+            // 4 tokens x 8 dims -> per pair of dims (d, d + 1): the 4 tokens' d, then their d + 1
+            const uint32x4_t a = vreinterpretq_u32_u16(vld1q_u16(vrow[0] + db * 8));
+            const uint32x4_t b = vreinterpretq_u32_u16(vld1q_u16(vrow[1] + db * 8));
+            const uint32x4_t c = vreinterpretq_u32_u16(vld1q_u16(vrow[2] + db * 8));
+            const uint32x4_t e = vreinterpretq_u32_u16(vld1q_u16(vrow[3] + db * 8));
+            // 4 x 4 transpose of the 32-bit pairs: t[p] = (token 0..3 of dims 2p, 2p + 1)
+            const uint32x4_t ab0 = vtrn1q_u32(a, b), ab1 = vtrn2q_u32(a, b);
+            const uint32x4_t ce0 = vtrn1q_u32(c, e), ce1 = vtrn2q_u32(c, e);
+            const uint16x8_t t0 = vreinterpretq_u16_u64(
+                vtrn1q_u64(vreinterpretq_u64_u32(ab0), vreinterpretq_u64_u32(ce0)));
+            const uint16x8_t t1 = vreinterpretq_u16_u64(
+                vtrn1q_u64(vreinterpretq_u64_u32(ab1), vreinterpretq_u64_u32(ce1)));
+            const uint16x8_t t2 = vreinterpretq_u16_u64(
+                vtrn2q_u64(vreinterpretq_u64_u32(ab0), vreinterpretq_u64_u32(ce0)));
+            const uint16x8_t t3 = vreinterpretq_u16_u64(
+                vtrn2q_u64(vreinterpretq_u64_u32(ab1), vreinterpretq_u64_u32(ce1)));
+            // (t0 d, t0 d+1, t1 d, t1 d+1, ...) -> (t0 d, t1 d, t2 d, t3 d, t0 d+1, ...)
+            uint16_t* vd = vv[size_t(r)].data() + (((h - hh) * (D / 8) + db) * ng + g) * 32;
+            const uint16x8_t ts[4] = {t0, t1, t2, t3};
+            for (int p = 0; p < 4; ++p) vst1q_u16(vd + p * 8, vcombine_u16(vuzp1_u16(vget_low_u16(ts[p]), vget_high_u16(ts[p])),
+                                                                           vuzp2_u16(vget_low_u16(ts[p]), vget_high_u16(ts[p]))));
+          }
         }
       }
-      // acc[gp][pair] = (h0 t0, h0 t1, h1 t0, h1 t1) of the pair's tokens
-      for (int gp = 0; gp < 4; ++gp) {
-        const float64x2_t x = vreinterpretq_f64_f32(acc[gp][0]), y = vreinterpretq_f64_f32(acc[gp][1]);
-        vst1q_f32(s.data() + j * 32 + gp * 8, vmulq_n_f32(vreinterpretq_f32_f64(vzip1q_f64(x, y)), sc));
-        vst1q_f32(s.data() + j * 32 + gp * 8 + 4, vmulq_n_f32(vreinterpretq_f32_f64(vzip2q_f64(x, y)), sc));
+    });
+
+    using Vec = at::vec::Vectorized<float>;
+    static_assert(32 % Vec::size() == 0);
+    const int64_t D4 = D / 4;
+    for_blocks(n, [&](int64_t item) {
+      const int64_t t = item, h = hh, m = cp[t];
+      float* out = op + (t * Hq + h * G) * D;
+      if (m == 0) {
+        std::fill(out, out + G * D, 0.f);
+        return;
       }
-    }
-    const int64_t valid = m - 4 * (nq - 1);  // tokens of the last group
-    float* last = s.data() + (nq - 1) * 32;
-    for (int64_t g = 0; g < 8; ++g)
-      for (int64_t i = valid; i < 4; ++i) last[g * 4 + i] = -INFINITY;
-    // Softmax: the maximum per head, then the probabilities in bf16 (their sum from the rounded values)
-    float32x4_t mx[8];
-    for (auto& v : mx) v = vdupq_n_f32(-INFINITY);
-    for (int64_t j = 0; j < nq; ++j)
-      for (int g = 0; g < 8; ++g) mx[g] = vmaxq_f32(mx[g], vld1q_f32(s.data() + j * 32 + g * 4));
-    alignas(16) float mxs[32];
-    for (int g = 0; g < 8; ++g) vst1q_f32(mxs + g * 4, vdupq_n_f32(vmaxvq_f32(mx[g])));
-    alignas(16) float sums[32] = {};
-    pb.resize(size_t(nq * 32));
-    for (int64_t j = 0; j < nq; ++j) {
-      float* sj = s.data() + j * 32;
-      for (int64_t o = 0; o < 32; o += Vec::size()) (Vec::loadu(sj + o) - Vec::loadu(mxs + o)).exp_u20().store(sj + o);
-      if (j == nq - 1)
-        for (int64_t g = 0; g < 8; ++g)
-          for (int64_t i = valid; i < 4; ++i) sj[g * 4 + i] = 0.f;
-      for (int o = 0; o < 32; o += 8) {
-        const bfloat16x8_t p = vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(vld1q_f32(sj + o)), vld1q_f32(sj + o + 4));
-        vst1q_u16(pb.data() + j * 32 + o, vreinterpretq_u16_bf16(p));
-        vst1q_f32(sums + o, vaddq_f32(vld1q_f32(sums + o), vcvtq_low_f32_bf16(p)));
-        vst1q_f32(sums + o + 4, vaddq_f32(vld1q_f32(sums + o + 4), vcvtq_high_f32_bf16(p)));
-      }
-    }
-    float inv[8];
-    for (int g = 0; g < 8; ++g) inv[g] = 1.f / vaddvq_f32(vld1q_f32(sums + g * 4));
-    // P V per block of 8 dims: 4 pairs of heads x 4 pairs of dims in registers
-    for (int64_t db = 0; db < D / 8; ++db) {
-      float32x4_t acc[4][4];
-      for (auto& a : acc) a[0] = a[1] = a[2] = a[3] = vdupq_n_f32(0.f);
-      const uint16_t* vb = vbase + db * ng * 32;
+      const int64_t r = req_index.at(tp[t]), ng = groups[size_t(r)], nq = (m + 3) / 4;
+      const int32_t* sl = slot[size_t(r)].data();
+      const int32_t* rows = sp + t * W;
+      const uint16_t* kbase = kk[size_t(r)].data();
+      const uint16_t* vbase = vv[size_t(r)].data();
+      thread_local std::vector<uint16_t> q2, pb;
+      thread_local std::vector<float> s;
+      // The queries as 4 pairs of heads, 4 dims of each interleaved
+      q2.resize(size_t(4 * D4 * 8));
+      const float* qh = qp + (t * Hq + h * G) * D;
+      for (int64_t gp = 0; gp < 4; ++gp)
+        for (int64_t d4 = 0; d4 < D4; ++d4) {
+          const bfloat16x4_t lo = vcvt_bf16_f32(vld1q_f32(qh + 2 * gp * D + 4 * d4));
+          const bfloat16x4_t hi = vcvt_bf16_f32(vld1q_f32(qh + (2 * gp + 1) * D + 4 * d4));
+          vst1q_u16(q2.data() + (gp * D4 + d4) * 8, vreinterpretq_u16_bf16(vcombine_bf16(lo, hi)));
+        }
+      // Scores [groups][4 pairs of heads][2 heads][4 tokens]
+      s.resize(size_t(nq * 32));
       for (int64_t j = 0; j < nq; ++j) {
-        const uint16_t* vg = vb + int64_t(rows[4 * j] / 4) * 32;
-        const bfloat16x8_t b0 = bf16x8(vg), b1 = bf16x8(vg + 8), b2 = bf16x8(vg + 16), b3 = bf16x8(vg + 24);
+        const uint16_t* kb = kbase + int64_t(sl[rows[4 * j] / 4]) * gsize;
+        float32x4_t acc[4][2];
+        for (auto& a : acc) a[0] = a[1] = vdupq_n_f32(0.f);
+        for (int64_t d4 = 0; d4 < D4; ++d4) {
+          const bfloat16x8_t b0 = bf16x8(kb + d4 * 8), b1 = bf16x8(kb + 2 * D + d4 * 8);
+          for (int gp = 0; gp < 4; ++gp) {
+            const bfloat16x8_t a = bf16x8(q2.data() + (gp * D4 + d4) * 8);
+            acc[gp][0] = vbfmmlaq_f32(acc[gp][0], a, b0);
+            acc[gp][1] = vbfmmlaq_f32(acc[gp][1], a, b1);
+          }
+        }
+        // acc[gp][pair] = (h0 t0, h0 t1, h1 t0, h1 t1) of the pair's tokens
         for (int gp = 0; gp < 4; ++gp) {
-          const bfloat16x8_t a = bf16x8(pb.data() + j * 32 + gp * 8);
-          acc[gp][0] = vbfmmlaq_f32(acc[gp][0], a, b0);
-          acc[gp][1] = vbfmmlaq_f32(acc[gp][1], a, b1);
-          acc[gp][2] = vbfmmlaq_f32(acc[gp][2], a, b2);
-          acc[gp][3] = vbfmmlaq_f32(acc[gp][3], a, b3);
+          const float64x2_t x = vreinterpretq_f64_f32(acc[gp][0]), y = vreinterpretq_f64_f32(acc[gp][1]);
+          vst1q_f32(s.data() + j * 32 + gp * 8, vmulq_n_f32(vreinterpretq_f32_f64(vzip1q_f64(x, y)), sc));
+          vst1q_f32(s.data() + j * 32 + gp * 8 + 4, vmulq_n_f32(vreinterpretq_f32_f64(vzip2q_f64(x, y)), sc));
         }
       }
-      // acc[gp][p] = (h0 d, h0 d+1, h1 d, h1 d+1) for the dims d = db * 8 + 2p
-      for (int gp = 0; gp < 4; ++gp) {
-        float* o0 = out + (2 * gp) * D + db * 8;
-        float* o1 = o0 + D;
-        vst1q_f32(o0, vmulq_n_f32(vcombine_f32(vget_low_f32(acc[gp][0]), vget_low_f32(acc[gp][1])), inv[2 * gp]));
-        vst1q_f32(o0 + 4, vmulq_n_f32(vcombine_f32(vget_low_f32(acc[gp][2]), vget_low_f32(acc[gp][3])), inv[2 * gp]));
-        vst1q_f32(o1, vmulq_n_f32(vcombine_f32(vget_high_f32(acc[gp][0]), vget_high_f32(acc[gp][1])), inv[2 * gp + 1]));
-        vst1q_f32(o1 + 4,
-                  vmulq_n_f32(vcombine_f32(vget_high_f32(acc[gp][2]), vget_high_f32(acc[gp][3])), inv[2 * gp + 1]));
+      const int64_t valid = m - 4 * (nq - 1);  // tokens of the last group
+      float* last = s.data() + (nq - 1) * 32;
+      for (int64_t g = 0; g < 8; ++g)
+        for (int64_t i = valid; i < 4; ++i) last[g * 4 + i] = -INFINITY;
+      // Softmax: the maximum per head, then the probabilities in bf16 (their sum from the rounded values)
+      float32x4_t mx[8];
+      for (auto& v : mx) v = vdupq_n_f32(-INFINITY);
+      for (int64_t j = 0; j < nq; ++j)
+        for (int g = 0; g < 8; ++g) mx[g] = vmaxq_f32(mx[g], vld1q_f32(s.data() + j * 32 + g * 4));
+      alignas(16) float mxs[32];
+      for (int g = 0; g < 8; ++g) vst1q_f32(mxs + g * 4, vdupq_n_f32(vmaxvq_f32(mx[g])));
+      alignas(16) float sums[32] = {};
+      pb.resize(size_t(nq * 32));
+      for (int64_t j = 0; j < nq; ++j) {
+        float* sj = s.data() + j * 32;
+        for (int64_t o = 0; o < 32; o += Vec::size()) (Vec::loadu(sj + o) - Vec::loadu(mxs + o)).exp_u20().store(sj + o);
+        if (j == nq - 1)
+          for (int64_t g = 0; g < 8; ++g)
+            for (int64_t i = valid; i < 4; ++i) sj[g * 4 + i] = 0.f;
+        for (int o = 0; o < 32; o += 8) {
+          const bfloat16x8_t p = vcvtq_high_bf16_f32(vcvtq_low_bf16_f32(vld1q_f32(sj + o)), vld1q_f32(sj + o + 4));
+          vst1q_u16(pb.data() + j * 32 + o, vreinterpretq_u16_bf16(p));
+          vst1q_f32(sums + o, vaddq_f32(vld1q_f32(sums + o), vcvtq_low_f32_bf16(p)));
+          vst1q_f32(sums + o + 4, vaddq_f32(vld1q_f32(sums + o + 4), vcvtq_high_f32_bf16(p)));
+        }
       }
-    }
-  });
+      float inv[8];
+      for (int g = 0; g < 8; ++g) inv[g] = 1.f / vaddvq_f32(vld1q_f32(sums + g * 4));
+      // P V per block of 8 dims: 4 pairs of heads x 4 pairs of dims in registers
+      for (int64_t db = 0; db < D / 8; ++db) {
+        float32x4_t acc[4][4];
+        for (auto& a : acc) a[0] = a[1] = a[2] = a[3] = vdupq_n_f32(0.f);
+        const uint16_t* vb = vbase + db * ng * 32;
+        for (int64_t j = 0; j < nq; ++j) {
+          const uint16_t* vg = vb + int64_t(sl[rows[4 * j] / 4]) * 32;
+          const bfloat16x8_t b0 = bf16x8(vg), b1 = bf16x8(vg + 8), b2 = bf16x8(vg + 16), b3 = bf16x8(vg + 24);
+          for (int gp = 0; gp < 4; ++gp) {
+            const bfloat16x8_t a = bf16x8(pb.data() + j * 32 + gp * 8);
+            acc[gp][0] = vbfmmlaq_f32(acc[gp][0], a, b0);
+            acc[gp][1] = vbfmmlaq_f32(acc[gp][1], a, b1);
+            acc[gp][2] = vbfmmlaq_f32(acc[gp][2], a, b2);
+            acc[gp][3] = vbfmmlaq_f32(acc[gp][3], a, b3);
+          }
+        }
+        // acc[gp][p] = (h0 d, h0 d+1, h1 d, h1 d+1) for the dims d = db * 8 + 2p
+        for (int gp = 0; gp < 4; ++gp) {
+          float* o0 = out + (2 * gp) * D + db * 8;
+          float* o1 = o0 + D;
+          vst1q_f32(o0, vmulq_n_f32(vcombine_f32(vget_low_f32(acc[gp][0]), vget_low_f32(acc[gp][1])), inv[2 * gp]));
+          vst1q_f32(o0 + 4, vmulq_n_f32(vcombine_f32(vget_low_f32(acc[gp][2]), vget_low_f32(acc[gp][3])), inv[2 * gp]));
+          vst1q_f32(o1, vmulq_n_f32(vcombine_f32(vget_high_f32(acc[gp][0]), vget_high_f32(acc[gp][1])), inv[2 * gp + 1]));
+          vst1q_f32(o1 + 4,
+                    vmulq_n_f32(vcombine_f32(vget_high_f32(acc[gp][2]), vget_high_f32(acc[gp][3])), inv[2 * gp + 1]));
+        }
+      }
+    });
+  }
   return true;
 }
 
 // Sparse attention of QSA: each query row t attends to the tokens selected[t, :count[t]] (positions in its request,
 // any order) of the paged K/V cache, all query heads of a KV head together. With few rows (decoding), the selected
 // tokens of a row are split into chunks for the threads, whose partial softmaxes are merged.
-// q [n, Hq, D] float32; key_cache, value_cache [blocks, block_size, Hkv, D] bf16 (strided views of vLLM's cache);
+// q [n, Hq, D] float32; key_cache, value_cache [blocks, block_size, Hkv, D] bf16 (strided views of vLLM's cache), or
+// [blocks, block_size, Hkv, D / 2 + D / 16] uint8 NVFP4 rows (decoded exactly: in the BFMMLA kernel to bf16 when
+// packed, in attend_chunk to float32 per row);
 // block_table [requests, max_blocks] int32; token_to_req [n] int32; selected [n, W] int32; count [n] int32.
 // Returns [n, Hq, D] float32.
-at::Tensor qsa_attention(const at::Tensor& q, const at::Tensor& key_cache, const at::Tensor& value_cache,
-                         const at::Tensor& block_table, const at::Tensor& token_to_req, const at::Tensor& selected,
-                         const at::Tensor& count, double scale) {
-  OpTimer timer("qsa_attention", q.size(0));
-  TORCH_CHECK(q.scalar_type() == at::kFloat && key_cache.scalar_type() == at::kBFloat16);
+// T: the cache's element, uint16_t (bf16) or uint8_t (NVFP4 rows of D / 2 + D / 16 bytes).
+template <typename T>
+at::Tensor qsa_attention_t(const at::Tensor& q, const at::Tensor& key_cache, const at::Tensor& value_cache,
+                           const at::Tensor& block_table, const at::Tensor& token_to_req, const at::Tensor& selected,
+                           const at::Tensor& count, double scale) {
   TORCH_CHECK(key_cache.stride(3) == 1 && value_cache.stride(3) == 1 && q.size(2) % 8 == 0);
   const at::Tensor qc = q.contiguous(), bt = block_table.contiguous(), ttr = token_to_req.contiguous(),
                    sel = selected.contiguous(), cnt = count.contiguous();
@@ -1869,8 +2176,8 @@ at::Tensor qsa_attention(const at::Tensor& q, const at::Tensor& key_cache, const
   const int64_t G = Hq / Hkv, W = sel.size(1), maxb = bt.size(1);
   const int64_t ks0 = key_cache.stride(0), ks1 = key_cache.stride(1), ks2 = key_cache.stride(2);
   const int64_t vs0 = value_cache.stride(0), vs1 = value_cache.stride(1), vs2 = value_cache.stride(2);
-  const auto* kp = reinterpret_cast<const uint16_t*>(key_cache.const_data_ptr());
-  const auto* vp = reinterpret_cast<const uint16_t*>(value_cache.const_data_ptr());
+  const auto* kp = reinterpret_cast<const T*>(key_cache.const_data_ptr());
+  const auto* vp = reinterpret_cast<const T*>(value_cache.const_data_ptr());
   at::Tensor out = at::empty({n, Hq, D}, q.options());
   const float* qp = qc.const_data_ptr<float>();
   float* op = out.data_ptr<float>();
@@ -1879,7 +2186,7 @@ at::Tensor qsa_attention(const at::Tensor& q, const at::Tensor& key_cache, const
   const int32_t* sp = sel.const_data_ptr<int32_t>();
   const int32_t* cp = cnt.const_data_ptr<int32_t>();
   const float sc = float(scale);
-  if (n > 8 && qsa_mmla_on() &&
+  if (n >= qsa_mmla_min_rows() && qsa_mmla_on() &&
       qsa_attention_mmla(qp, kp, ks0, ks1, ks2, vp, vs0, vs1, vs2, btp, maxb, bs, tp, sp, W, cp, n, Hq, Hkv, D, sc, op))
     return out;
   // Chunks per row: enough work items for 4 per thread
@@ -1928,6 +2235,21 @@ at::Tensor qsa_attention(const at::Tensor& q, const at::Tensor& key_cache, const
     }
   });
   return out;
+}
+
+at::Tensor qsa_attention(const at::Tensor& q, const at::Tensor& key_cache, const at::Tensor& value_cache,
+                         const at::Tensor& block_table, const at::Tensor& token_to_req, const at::Tensor& selected,
+                         const at::Tensor& count, double scale) {
+  OpTimer timer("qsa_attention", q.size(0));
+  TORCH_CHECK(q.scalar_type() == at::kFloat && key_cache.scalar_type() == value_cache.scalar_type());
+  if (key_cache.scalar_type() == at::kByte) {
+    const int64_t D = q.size(2);
+    TORCH_CHECK(D % 16 == 0 && key_cache.size(3) == D / 2 + D / 16 && value_cache.size(3) == D / 2 + D / 16,
+                "qsa_attention: NVFP4 rows of D / 2 + D / 16 bytes");
+    return qsa_attention_t<uint8_t>(q, key_cache, value_cache, block_table, token_to_req, selected, count, scale);
+  }
+  TORCH_CHECK(key_cache.scalar_type() == at::kBFloat16, "qsa_attention: a bf16 or NVFP4 K/V cache");
+  return qsa_attention_t<uint16_t>(q, key_cache, value_cache, block_table, token_to_req, selected, count, scale);
 }
 
 
@@ -2642,6 +2964,8 @@ TORCH_LIBRARY(frame_qwen4, m) {
       "Tensor raw_query_start_loc, Tensor raw_seq_lens, Tensor raw_block_table, Tensor raw_slot_mapping, int raw_tokens, "
       "Tensor(d!) compressed, Tensor comp_block_table, int ratio, int nh) -> Tensor");
   m.def(
+      "qsa_scores_mmla(Tensor q, Tensor keys) -> Tensor");
+  m.def(
       "qsa_select(Tensor scores, Tensor visible, Tensor positions, int block_topk, int ratio, int width) -> (Tensor, "
       "Tensor)");
   m.def(
@@ -2685,6 +3009,7 @@ TORCH_LIBRARY_IMPL(frame_qwen4, CPU, m) {
   m.impl("gdn_prefill", &gdn_prefill);
   m.impl("gdn_prefill_norm", &gdn_prefill_norm);
   m.impl("qsa_select", &qsa_select);
+  m.impl("qsa_scores_mmla", &qsa_scores_mmla);
   m.impl("qsa_prepare", &qsa_prepare);
   m.impl("read_rows", &read_rows);
   m.impl("read_rows_start", &read_rows_start);

@@ -1134,8 +1134,9 @@ at::Tensor qsa_scores(const at::Tensor& q, const at::Tensor& compressed, const a
 // A QSA layer's decoding step of one request, in place: decode_attn_input, then Qwen4ExpCPUQSAAttention._attend
 // (qsa_prepare, the indexer's scores and qsa_select, qsa_attention), then decode_attn_output (with the MoE half). The
 // Python between these ops took ~0.4 ms per layer. The caches as qsa.py has them: kv_cache [blocks, Hkv, block_size,
-// 2 D], ring [blocks, capacity, 1, hd], compressed [blocks, rows, 1, hd]; the metadata of the main cache (slot_mapping,
-// block_table), of the ring (raw_*) and of the compressed keys (comp_block_table, visible, logical_positions).
+// 2 D] (bf16; or 2 (D / 2 + D / 16) bytes of NVFP4 rows), ring [blocks, capacity, 1, hd], compressed [blocks, rows, 1,
+// hd]; the metadata of the main cache (slot_mapping, block_table), of the ring (raw_*) and of the compressed keys
+// (comp_block_table, visible, logical_positions).
 void decode_attn(at::Tensor& hyper, int64_t layer, const at::Tensor& positions, at::Tensor& kv_cache, at::Tensor& ring,
                  at::Tensor& compressed, const at::Tensor& slot_mapping, const at::Tensor& block_table,
                  const at::Tensor& raw_query_start_loc, const at::Tensor& raw_seq_lens,
@@ -1147,8 +1148,11 @@ void decode_attn(at::Tensor& hyper, int64_t layer, const at::Tensor& positions, 
   const int64_t n = hyper.size(0);
   auto [q, k, v, gate, pq] = decode_attn_input(hyper, layer, positions, l.cos_sin, l.eps_q);
   const int64_t D = q.size(2);
-  const at::Tensor kv = kv_cache.transpose(1, 2);  // [blocks, block_size, Hkv, 2 D]
-  at::Tensor key_cache = kv.narrow(3, 0, D), value_cache = kv.narrow(3, D, D);
+  // [blocks, block_size, Hkv, 2 C]: C = D (bf16) or D / 2 + D / 16 bytes (NVFP4 rows)
+  const at::Tensor kv = kv_cache.transpose(1, 2);
+  const int64_t C = kv.size(3) / 2;
+  TORCH_CHECK(C == (kv_cache.scalar_type() == at::kByte ? D / 2 + D / 16 : D), "decode_attn: the K/V cache's rows");
+  at::Tensor key_cache = kv.narrow(3, 0, C), value_cache = kv.narrow(3, C, C);
   at::Tensor rv = ring.select(2, 0), cv = compressed.select(2, 0);
   const at::Tensor iq = qsa_prepare(k, v, key_cache, value_cache, slot_mapping.narrow(0, 0, n), pq,
                                     positions.narrow(0, 0, n), l.cos_sin, l.index_q_norm, l.index_k_norm, l.eps_index,

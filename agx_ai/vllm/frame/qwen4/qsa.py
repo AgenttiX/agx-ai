@@ -11,6 +11,7 @@ attention with PyTorch and the ops of `torch.ops.frame_qwen4` where they exist (
 """
 
 from collections.abc import Iterable
+import dataclasses
 from typing import ClassVar, NoReturn, cast
 
 import torch
@@ -34,20 +35,45 @@ from vllm.models.qwen4_exp.common.qsa_indexer import (
 )
 from vllm.v1.attention.backend import AttentionBackend, AttentionType, MultipleOf
 from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
-from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheLayerConfig, KVCacheSpec
+from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheLayerConfig, KVCacheSpec, get_kv_quant_mode
 
 from .ops import HAS_OPS, run
 
-# Rows of queries scored against the compressed keys at once in prompts (bounds the score matrix).
+# Rows of queries scored against the compressed keys at once in prompts (bounds the score matrix [rows, groups]).
 _SCORE_ROWS = 256
+
+# The rotary embedding's cos_sin_cache in float32, by the id of the cache: the layers share one rotary embedding
+# (get_rope caches it), and the table has max_model_len rows (64 floats each for Qwen4-35B-A3B: 32 MiB at 131072).
+_COS_SIN_F32: dict[int, torch.Tensor] = {}
+
+
+def nvfp4_row_bytes(head_size: int) -> int:
+    """Bytes of an NVFP4 K or V row of one head (kv-cache-dtype nvfp4).
+
+    head_size / 2 bytes of E2M1 pairs and an E4M3 scale per 16 values (Qwen4's QAT format, written and read by
+    qwen4_ops.cpp).
+    """
+    return head_size // 2 + head_size // 16
 
 
 class Qwen4ExpCPUQSABackend(AttentionBackend):
-    """The main K/V cache of a QSA layer on the CPU (BF16)."""
+    """The main K/V cache of a QSA layer on the CPU: BF16, or NVFP4 rows (kv-cache-dtype nvfp4; nvfp4_row_bytes)."""
 
     supported_dtypes: ClassVar[list[torch.dtype]] = [torch.bfloat16]
-    supported_kv_cache_dtypes: ClassVar[list[CacheDType]] = ["auto", "bfloat16"]
+    supported_kv_cache_dtypes: ClassVar[list[CacheDType]] = ["auto", "bfloat16", "nvfp4"]
     forward_includes_kv_cache_update: bool = False
+
+    @classmethod
+    def customize_spec(cls, spec: AttentionSpec) -> AttentionSpec:
+        """NVFP4 pages hold rows of nvfp4_row_bytes for K and V (vLLM sizes them as FP8 bytes otherwise).
+
+        The hybrid block size of the attention layers is set from this page per token (the Gated DeltaNet's state
+        fills one page), so with NVFP4 a block holds ~3.6 times as many tokens as with BF16.
+        """
+        if spec.kv_quant_mode.is_nvfp4 and spec.state_content_bytes is None:
+            return dataclasses.replace(
+                spec, state_content_bytes=nvfp4_row_bytes(spec.head_size) + nvfp4_row_bytes(spec.head_size_v))
+        return spec
 
     @staticmethod
     def get_name() -> str:
@@ -55,6 +81,10 @@ class Qwen4ExpCPUQSABackend(AttentionBackend):
 
     @staticmethod
     def get_supported_kernel_block_sizes(kv_cache_spec: KVCacheSpec | None = None) -> list[int | MultipleOf]:  # noqa: ARG004
+        # vLLM's hybrid block is then a multiple of 128 tokens (its default block size on the CPU), the smallest that
+        # holds a Gated DeltaNet page: 1152 with BF16, 3840 with NVFP4 (customize_spec). The indexer's ring of raw keys
+        # (4 tokens + the drafted ones, rounded up to groups of 4: 12 with up to 7 n-gram drafts) must divide it.
+        # (MultipleOf(48) gave blocks of 1056 and 3744 tokens: BF16 prompts in chunks of 2112 instead of 2304.)
         return [MultipleOf(16)]
 
     @staticmethod
@@ -175,14 +205,17 @@ class QSAIndexerCPU(nn.Module):
             t = u
         return runs
 
-    def _scores(self, q: torch.Tensor, comp: QSAIndexerMetadata, r: int, max_visible: int) -> torch.Tensor:
-        """[queries, max_visible] scores of the queries q [queries, heads, 128] of request r.
-
-        The sum over the heads of relu(q . compressed key).
-        """
+    def _keys(self, comp: QSAIndexerMetadata, r: int, max_visible: int) -> torch.Tensor:
+        """The compressed keys of groups 0..max_visible of request r, bf16 [max_visible, 128] (contiguous)."""
         compressed = self.compressed_key_cache.kv_cache[:, :, 0]
-        keys = _gather_rows(compressed, comp.block_table[r], torch.arange(max_visible), compressed.shape[1]).float()
-        return torch.relu(torch.einsum("thd,bd->thb", q.float(), keys)).sum(1)
+        return _gather_rows(compressed, comp.block_table[r], torch.arange(max_visible), compressed.shape[1])
+
+    def _scores(self, q: torch.Tensor, keys: torch.Tensor, max_visible: int) -> torch.Tensor:
+        """[queries, max_visible] scores of the queries q [queries, heads, 128] against keys (_keys).
+
+        The sum over the heads of relu(q . compressed key) over the first max_visible keys.
+        """
+        return torch.relu(torch.einsum("thd,bd->thb", q.float(), keys[:max_visible].float())).sum(1)
 
     def select_rows(self, q: torch.Tensor, comp: QSAIndexerMetadata) -> tuple[torch.Tensor, torch.Tensor]:
         """The tokens that each query attends to, as qsa_attention takes them (qsa_select of qwen4_ops.cpp).
@@ -194,10 +227,17 @@ class QSAIndexerCPU(nn.Module):
         count = torch.empty(n, dtype=torch.int32)
         visible = comp.visible_blocks[:n]
         positions = comp.logical_positions[:n]
+        keys: dict[int, torch.Tensor] = {}  # by request, gathered once for all its runs
+        token_to_req = comp.token_to_req[:n]
         for t, u, r in self._runs(comp):
             max_visible = int(visible[t:u].max())
-            scores = (self._scores(q[t:u], comp, r, max_visible) if max_visible > self.block_topk
-                      else torch.empty(0))
+            scores = torch.empty(0)
+            if max_visible > self.block_topk:
+                if r not in keys:
+                    keys[r] = self._keys(comp, r, int(visible[token_to_req == r].max()))
+                # BF16 matrix instructions with the ReLU and the sum over the heads fused (qwen4_ops.cpp; the
+                # float32 einsum of _scores took ~6 times as long, 0.62 s per layer of 2304 queries x 32768 groups)
+                scores = torch.ops.frame_qwen4.qsa_scores_mmla(q[t:u].contiguous(), keys[r][:max_visible])
             rows[t:u], count[t:u] = torch.ops.frame_qwen4.qsa_select(
                 scores, visible[t:u], positions[t:u], self.block_topk, self.compress_ratio, self.output_width)
         return rows, count
@@ -212,7 +252,8 @@ class QSAIndexerCPU(nn.Module):
         offsets = torch.arange(ratio)
         for t, u, r in self._runs(comp):
             max_visible = max(visible[t:u])
-            scores = self._scores(q[t:u], comp, r, max_visible) if max_visible > self.block_topk else None
+            scores = (self._scores(q[t:u], self._keys(comp, r, max_visible), max_visible)
+                      if max_visible > self.block_topk else None)
             for i in range(t, u):
                 vb = visible[i]
                 if vb > self.block_topk:
@@ -264,31 +305,42 @@ class Qwen4ExpCPUQSAAttention(Qwen3NextAttention, AttentionLayerBase):
         self.attn_type: AttentionType = AttentionType.DECODER
         self.kv_sharing_target_layer_name: str | None = None
         self.kv_cache: torch.Tensor = torch.tensor([])
-        self.indexer: QSAIndexerCPU = QSAIndexerCPU(vllm_config=vllm_config, config=config, prefix=f"{prefix}.indexer")
+        # Registered before the indexer's caches: vLLM sizes the hybrid block from the first attention backend in this
+        # order (Qwen4ExpCPUQSABackend.customize_spec), and the indexer's would size NVFP4 rows as FP8 bytes.
         static_context = vllm_config.compilation_config.static_forward_context
         if self.layer_name in static_context:
             raise ValueError(f"Duplicate layer name: {self.layer_name}")
         static_context[self.layer_name] = self
+        self.indexer: QSAIndexerCPU = QSAIndexerCPU(vllm_config=vllm_config, config=config, prefix=f"{prefix}.indexer")
 
     def get_attn_backend(self) -> type[AttentionBackend]:
         return Qwen4ExpCPUQSABackend
 
     def get_kv_cache_config(self, vllm_config: VllmConfig) -> KVCacheLayerConfig:
-        return FullAttentionManager.layer_config(AttentionSpec(
-            block_size=vllm_config.cache_config.block_size, num_kv_heads=self.num_kv_heads,
-            head_size=self.head_dim, head_size_v=self.head_dim, dtype=torch.bfloat16))
+        cache_config = vllm_config.cache_config
+        if cache_config.cache_dtype == "nvfp4":
+            spec = Qwen4ExpCPUQSABackend.customize_spec(AttentionSpec(
+                block_size=cache_config.block_size, num_kv_heads=self.num_kv_heads, head_size=self.head_dim,
+                head_size_v=self.head_dim, dtype=torch.uint8, kv_quant_mode=get_kv_quant_mode("nvfp4")))
+        elif cache_config.cache_dtype in ("auto", "bfloat16"):
+            spec = AttentionSpec(
+                block_size=cache_config.block_size, num_kv_heads=self.num_kv_heads, head_size=self.head_dim,
+                head_size_v=self.head_dim, dtype=torch.bfloat16)
+        else:
+            raise ValueError(f"Qwen4's QSA on the CPU has a bf16 or nvfp4 K/V cache, not {cache_config.cache_dtype}")
+        return FullAttentionManager.layer_config(spec)
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         return AutoWeightsLoader(self).load_weights(weights)
 
     def _cos_sin_f32(self) -> torch.Tensor:
-        """The rotary embedding's cos_sin_cache in float32 (for qsa_prepare)."""
+        """The rotary embedding's cos_sin_cache in float32 (for qsa_prepare), one copy for all layers."""
         cache = self.rotary_emb.cos_sin_cache
         if cache.dtype != torch.float32:
-            if getattr(self, "_cos_sin", None) is None:
-                self._cos_sin: torch.Tensor | None = cache.float().contiguous()
-            assert self._cos_sin is not None
-            return self._cos_sin
+            f32 = _COS_SIN_F32.get(id(cache))
+            if f32 is None or f32.shape != cache.shape:
+                f32 = _COS_SIN_F32[id(cache)] = cache.float().contiguous()
+            return f32
         return cache
 
     def _positions(self, positions: torch.Tensor) -> torch.Tensor:
@@ -326,8 +378,10 @@ class Qwen4ExpCPUQSAAttention(Qwen3NextAttention, AttentionLayerBase):
         comp = cast(QSAIndexerMetadata, metadata[self.indexer.compressed_key_cache.prefix])
         n = main.num_actual_tokens
         indexer = self.indexer
-        # [blocks, heads, block_size, 2 * head_dim] -> [blocks, block_size, heads, head_dim] each
-        key_cache, value_cache = self.kv_cache.transpose(1, 2).split(self.head_dim, dim=-1)
+        # [blocks, heads, block_size, 2 * row] -> [blocks, block_size, heads, row] each: row = head_dim bf16 values, or
+        # nvfp4_row_bytes(head_dim) bytes
+        row = self.kv_cache.shape[-1] // 2
+        key_cache, value_cache = self.kv_cache.transpose(1, 2).split(row, dim=-1)
         if HAS_OPS:
             # The caches and the indexer's queries in one op (~0.7 ms per layer in PyTorch while decoding)
             iq = torch.ops.frame_qwen4.qsa_prepare(
@@ -343,6 +397,8 @@ class Qwen4ExpCPUQSAAttention(Qwen3NextAttention, AttentionLayerBase):
                 raw.token_to_req[:n].to(torch.int32), rows, count, self.scaling)
             output[:n] = out.to(output.dtype)
             return
+        if key_cache.dtype == torch.uint8:
+            raise NotImplementedError("the NVFP4 K/V cache needs the ops of qwen4_ops.cpp")
         block_size = key_cache.shape[1]
         slots = main.slot_mapping[:n]
         keep = slots >= 0
