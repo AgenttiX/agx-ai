@@ -2,15 +2,17 @@
 
 ## 2026-12-21: the CPU's experts in the L3 caches
 
-The vLLM image, shared with `../vllm-rtx-a4000-nemochonk`; the Radeon VII's worker is unchanged.
-README.md, "The CPU's experts in the L3 caches".
+The vLLM image, shared with `../vllm-rtx-a4000-nemochonk`; the Radeon VII's worker is unchanged. README.md, "The CPU's experts in
+the L3 caches".
 
 - First run here of the CPU kernel of 2026-12-20 (part 2): 266 instead of 320 µs per expert and token on one thread, a decode step's
-  request at the RAM's bandwidth (4 experts x 3 tokens: 203 instead of 215 µs).
-- The prediction of the next block's experts (`NEMOCHONK_PREDICT=1`, the default here now) also with one GPU: the server gets a
-  board of its own with lists per L3 cache (8 instead of 4 lists, for the 8 CCXs of the 3970X), and leaves out the Radeon VII's
-  experts. Decode steps 1-4 % shorter (chat 13.32 instead of 13.85 ms, edits 13.87 instead of 14.02, 32k of context 14.43 instead
-  of 14.86), with the prefetch switched between the requests of one start; the same quality (retrieval 88/88, identical answers).
+  request at the RAM's bandwidth (4 experts x 3 tokens: 203 instead of 215 µs). Edits 13.56 instead of 13.74 ms per step (3 and 4
+  starts), chat the same.
+- The prediction of the next block's experts (`NEMOCHONK_PREDICT=1`) also works with one GPU: the server gets a board of its own with
+  lists per L3 cache (8 instead of 4 lists, for the 8 CCXs of the 3970X), and leaves out the Radeon VII's experts. Within one start,
+  the CPU's prefetch made decode steps 1-4 % shorter; across starts, with the GPU's part of the prediction, edits were 2 % slower
+  (13.83 against 13.56 ms over 7 and 3 starts) and chat the same. **Off by default.** The same quality (retrieval 88/88, identical
+  answers).
 - The prefetch reads w1 of all predicted experts first, then their w2: more of it is used when the next request comes early
   (offline 2-9 % less time per request at 150-250 µs of idle time, the same at 400 µs; with two servers 1-3 %).
 - `NEMOCHONK_STATS`: the prediction's hit rates count only the CPU's experts, not the Radeon VII's.

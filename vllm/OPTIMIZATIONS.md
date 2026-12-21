@@ -921,10 +921,12 @@ What has given the largest gains, roughly in order:
   next block, applied to this block's input, finds 56-63 % of its cold experts (47-57 % of the predicted ones are used), without any training.
   Decode steps 3-8 % shorter, without VRAM. The jobs have to go to the cores whose L3 cache has the weights (4 cores on Zen 2), and the
   prediction's kernels to a second CUDA stream: on the main one they cost nearly the whole gain.
-  With one GPU too (RTX 3090 and a Threadripper 3970X, 2026-12-21): 1-4 % shorter decode steps, though the GPU's work between two
-  requests (~240-430 µs) ends most prefetches early. Then read the first matrix (w1) of all predicted experts before their second:
-  all of w1 is used, of w2 only the active neurons' rows (~46 %), so w1 saves more per byte read (2-9 % less time per request
-  offline at 150-250 µs of idle time).
+  Only where the CPU's wait is long: with one RTX 3090 and a Threadripper 3970X (2026-12-21), where a decode step waits ~1.1 of ~13 ms
+  for the cold experts, the prefetch made the CPU's part 1-4 % shorter within one start, but the GPU's part of the prediction cost as
+  much (edits 2 % slower over 7 and 3 starts): off there. Compare such a change across starts too, as a switch within one start
+  cannot remove what is captured in the CUDA graphs. If the GPU's work between two requests is short (~240-430 µs there), read the
+  first matrix (w1) of all predicted experts before their second: all of w1 is used, of w2 only the active neurons' rows (~46 %),
+  so w1 saves more per byte read (2-9 % less time per request offline at 150-250 µs of idle time).
 - **Test a fitted predictor on the model's own answers** (the same, 2026-12-20): a linear map fitted to code and documentation found 62 % of the
   experts on held-out text of the same kind, with 64 % of its predictions used, but only 16-19 % of them in the served chats.
 - **A direct-mapped copy of cache blocks in the VRAM: claim the frames before writing** (Mistral 5 Nano's K/V in RAM
