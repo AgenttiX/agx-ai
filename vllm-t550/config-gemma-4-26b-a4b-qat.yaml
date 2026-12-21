@@ -1,24 +1,24 @@
 # vllm serve --config for Gemma 4 26B-A4B QAT on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) with its MoE experts
-# in RAM. Benchmarks: README.md#gemma-4-26b-a4b-qat-2026-11-28 and
-# README.md#vllm-v0340-and-the-prefill-optimizations-2026-11-30
+# in RAM. Benchmarks: changelog.md#gemma-4-26b-a4b-qat-2026-11-28 and
+# changelog.md#vllm-v0340-and-the-prefill-optimizations-2026-11-30
 #
 # The experts (11.2 GiB) do not fit in the 4 GB of VRAM: they are in pinned RAM, with the dp4a MoE kernels of
 # ../vllm/v0.35-offload.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml). Prefill copies all experts to the GPU over PCIe 4.0 x4
 # (6.2 GB/s) with the copy engines, overlapped with the GEMMs; decode computes the 8 selected experts of each layer
 # (~27 MB per layer and token) on the CPU, straight from RAM (VLLM_DP4A_CPU_MOE=1), which reads it faster than PCIe
 # carries it. Prefills of up to 512 tokens, e.g. a chat's next turn, split each layer's experts between the GPU (copied)
-# and the CPU, computed at the same time (VLLM_DP4A_CPU_MOE_SPLIT, README.md#prefills-split-between-the-gpu-and-the-cpu).
+# and the CPU, computed at the same time (VLLM_DP4A_CPU_MOE_SPLIT, changelog.md#prefills-split-between-the-gpu-and-the-cpu).
 # Images through the vision tower (in pinned RAM, copied to the GPU per module, on the CUDA cores with
 # VLLM_CUDA_CORE_TOWER=1): a 1280x960 image in 5.8 s, with the same context and speed as text only
-# (README.md#vision-for-gemma-4-26b-a4b-2026-12-04). Pins 12.6 GiB of RAM: needs the WSL 2 VM's 18 GB of ./.wslconfig
+# (changelog.md#vision-for-gemma-4-26b-a4b-2026-12-04). Pins 12.6 GiB of RAM: needs the WSL 2 VM's 18 GB of ./.wslconfig
 # (install-wslconfig.ps1; 15.5 GiB by default); for text only within the default, language-model-only: true and
 # vision_tower out of cpu-offload-params. Do not run other containers at the same time.
 #
-# Built by ../agx_ai/vllm/repack/gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint-1): all linear
+# Built by ../agx_ai/vllm/repack/gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#gemma-4-26b-a4b): all linear
 # weights bit-exact from Google's QAT Q4_0 GGUF; the embedding (in RAM) and the lm_head in int4 (group size 32,
 # round-to-nearest). The int4 embedding leaves 0.37 GB more RAM than int8.
 
-# From the Docker volume vllm-t550-models (docker-compose.yml, README.md#checkpoint-1): read in ~25 s instead of 154 s
+# From the Docker volume vllm-t550-models (docker-compose.yml, README.md#gemma-4-26b-a4b): read in ~25 s instead of 154 s
 # from the Windows bind mount (9P, ~100 MB/s).
 model: /models-vol/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
 served-model-name: google/gemma-4-26b-a4b-qat
@@ -27,7 +27,7 @@ dtype: float16
 # Videos of at most 24 frames (2026-12-05): a video's tokens must fit in one prefill chunk (max-num-batched-tokens
 # below, 2048), which vLLM's default of 32 frames (up to 2496 tokens) did not; 24 frames take up to 1872 tokens. The
 # frames are sampled evenly over the video (media-io-kwargs), and the vision tower encodes them in batches that fit
-# the free VRAM (README.md#video-for-gemma-4-26b-a4b-2026-12-05).
+# the free VRAM (changelog.md#video-for-gemma-4-26b-a4b-2026-12-05).
 limit-mm-per-prompt: {"image": 4, "video": {"count": 1, "num_frames": 24}}
 media-io-kwargs: {"video": {"num_frames": 24}}
 # Without the processor cache, which would take RAM.
@@ -42,7 +42,7 @@ cpu-offload-params: [experts, embed_tokens, vision_tower]
 # 1.69 GiB of weights on the GPU. The 5 full-attention layers take 10.4 KB of int8 KV per token (with the KV page fix
 # of ../vllm/v0.35.patch; 20.8 KB without it), the 25 sliding-window layers their window plus one prefill chunk, or two
 # with async scheduling (below). 1.45 GB is the limit: with 1.5 GB, prefill goes past the VRAM budget of the Windows
-# driver, and prompt processing fell to 141 t/s (README.md#prefill-memory). 1.45 GB fit once the MoE workspaces and the
+# driver, and prompt processing fell to 141 t/s (changelog.md#prefill-memory). 1.45 GB fit once the MoE workspaces and the
 # norms of the MoE layer took less memory during prefill (1.4 GB before).
 max-model-len: 86016
 kv-cache-memory-bytes: 1450000000
@@ -54,7 +54,7 @@ attention-backend: TRITON_ATTN
 # Every prefill chunk copies all experts over PCIe (11.2 GiB, ~1.9 s), so larger chunks are faster: 2048 tokens.
 max-num-batched-tokens: 2048
 # Prefill chunks of 4096 tokens halve the expert copies per token, but their activations need more VRAM and the
-# sliding-window layers reserve the larger chunk. Measured slower on this GPU (README.md#context-and-ram), even with
+# sliding-window layers reserve the larger chunk. Measured slower on this GPU (changelog.md#context-and-ram), even with
 # 0.3 GB less KV cache: pp4096 250 vs. 361 t/s, at 16k 205 vs. 266 t/s, and 49152 tokens of context. To try them,
 # replace max-model-len, kv-cache-memory-bytes and max-num-batched-tokens above with:
 # max-model-len: 49152
@@ -63,17 +63,17 @@ max-num-batched-tokens: 2048
 # Prefill chunks of 1024 tokens free VRAM for the KV cache instead: 1.55 GB of it held 109184 tokens (102149 with 1.45
 # GB), but prompts were 25 % slower in two runs (pp4096 281-282 vs. 378 t/s, at 16k 242 vs. 318 t/s), as each chunk
 # copies all experts over PCIe, and videos must fit in one chunk (2026-12-06,
-# README.md#drafts-for-e4b-and-context-for-26b-a4b-2026-12-06). For ~104k tokens with them, replace max-model-len,
+# changelog.md#drafts-for-e4b-and-context-for-26b-a4b-2026-12-06). For ~104k tokens with them, replace max-model-len,
 # kv-cache-memory-bytes and max-num-batched-tokens above with:
 # max-model-len: 104448
 # kv-cache-memory-bytes: 1550000000
 # max-num-batched-tokens: 1024
-# Up to 4 requests at once (README.md#parallel-requests): 15.6 t/s in total with 4, the decode steps in CUDA graphs
+# Up to 4 requests at once (changelog.md#parallel-requests): 15.6 t/s in total with 4, the decode steps in CUDA graphs
 # for 1, 2 and 4 sequences (decode_cudagraph_capture_request_sizes below; the CPU experts take up to 4 tokens).
 max-num-seqs: 4
 enable-prefix-caching: true
 # Async scheduling: the host prepares the next decode step while the GPU computes the current one (the GPU waited
-# ~4.8 ms per step): chat 16.3 instead of 14.9 t/s, at 16k 16.0 instead of 14.5 t/s (README.md#async-scheduling). The
+# ~4.8 ms per step): chat 16.3 instead of 14.9 t/s, at 16k 16.0 instead of 14.5 t/s (changelog.md#async-scheduling). The
 # sliding-window layers then reserve two prefill chunks instead of one. For 106496 tokens of context (1.45 GB of KV hold
 # 107682 tokens without async scheduling), replace max-model-len above and the line below with:
 # max-model-len: 106496

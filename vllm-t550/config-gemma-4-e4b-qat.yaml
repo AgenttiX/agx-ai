@@ -7,9 +7,9 @@
 # PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True (README.md#gpu-memory-under-windows).
 #
 # Built by ../agx_ai/vllm/quantize/gemma4_ct_embedding.py with --embed-bits 8 --lm-head-bits 4 --ple-bits 8
-# (README.md#checkpoint): the int4 lm_head (group size 32) uses the dp4a kernel too and leaves 0.32 GiB more for the
+# (README.md#gemma-4-e2b-and-e4b): the int4 lm_head (group size 32) uses the dp4a kernel too and leaves 0.32 GiB more for the
 # KV cache than int8.
-# From the Docker volume vllm-t550-models (docker-compose.yml, README.md#checkpoint): read in 17-28 s instead of ~97 s
+# From the Docker volume vllm-t550-models (docker-compose.yml, README.md#gemma-4-e2b-and-e4b): read in 17-28 s instead of ~97 s
 # from the Windows bind mount (9P, ~100 MB/s).
 model: /models-vol/gemma-4-E4B-it-qat-w4a16-ct-embed8-head4-ple8
 served-model-name: google/gemma-4-e4b-qat
@@ -20,8 +20,8 @@ dtype: float16
 # CUDA cores (VLLM_CUDA_CORE_TOWER=1, 2026-12-04), an image of 1280x960 takes 1.6-1.7 s to the first token (3.4-3.6 s
 # before), 6 s of speech 1.2-1.9 s, a 4-second video (16 frames) 5.6-7.1 s (12-14 s before); chat 47.9-48.8 t/s.
 # Needs ../vllm/v0.35.patch (gemma4_mm.py: the towers in FP16 and offloadable) and VLLM_ENCODER_EMPTY_CACHE=1
-# (docker-compose.yml), without which Windows froze (README.md#images-video-and-audio-2026-12-02,
-# README.md#vision-for-gemma-4-26b-a4b-2026-12-04). language-model-only: true leaves the towers out.
+# (docker-compose.yml), without which Windows froze (changelog.md#images-video-and-audio-2026-12-02,
+# changelog.md#vision-for-gemma-4-26b-a4b-2026-12-04). language-model-only: true leaves the towers out.
 limit-mm-per-prompt: {"image": 4, "video": 1, "audio": 1}
 # No cache of processed images in the API server (it would take RAM; the prefix cache still skips the towers for an
 # image that is already in the context).
@@ -36,7 +36,7 @@ cpu-offload-params: [embed_tokens, embed_tokens_per_layer, vision_tower, audio_t
 # The model takes 2.83 GiB on the GPU (with the drafter); with prefill chunks of 256 tokens (below), 0.64 GB of int8 KV
 # hold 72036 tokens: 71680 tokens of context, peak 3817 MiB through the media tests and a 64k-token prompt
 # (2026-12-06; 0.63 GB, 69632 tokens: 3811 MiB), with the towers' outputs in RAM (VLLM_ENCODER_OUTPUTS_CPU=1 in docker-compose.yml,
-# README.md#vram-after-images-2026-12-05). With chunks of 512 tokens, the same bytes held 67584 tokens (peak
+# changelog.md#vram-after-images-2026-12-05). With chunks of 512 tokens, the same bytes held 67584 tokens (peak
 # 3821-3825 MiB), and 0.65 GB (69632 tokens) peaked at 3867 MiB, at 3871-3889 MiB without the outputs in RAM, above
 # the 3870 MiB at which a watchdog stopped the server: WDDM pages to system RAM there, and Windows froze once. Do not
 # raise the KV cache.
@@ -45,7 +45,7 @@ cpu-offload-params: [embed_tokens, embed_tokens_per_layer, vision_tower, audio_t
 # async scheduling) in pages of the global layers' size. Prefill chunks of 512 instead of 2048 tokens therefore left
 # room for 13k more tokens of context, and prompt processing was not slower (403 vs. 380 t/s at 4096 tokens); 256
 # instead of 512 left 2048 more, with prompts 2-3 % slower (751 / 651 / 569 / 463 vs. 778 / 670 / 587 / 474 t/s at
-# 4096 tokens / 16k / 32k / 64k, README.md#prefill-chunks-and-startup-2026-12-05). For those 3 % faster prompts with
+# 4096 tokens / 16k / 32k / 64k, changelog.md#prefill-chunks-and-startup-2026-12-05). For those 3 % faster prompts with
 # 67584 tokens, replace the three lines below and max-num-batched-tokens with:
 # max-model-len: 67584
 # kv-cache-memory-bytes: 630000000
@@ -62,7 +62,7 @@ max-num-seqs: 1
 enable-prefix-caching: true
 # The last 18 of the 42 layers read the KV cache of earlier layers and write none, so a prefill needs them only for
 # the sampled token: with fast prefill they skip the other prompt tokens, as llama.cpp does (prune_shared). Allowed
-# with Gemma 4's MTP drafter by ../vllm/v0.35.patch (README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02).
+# with Gemma 4's MTP drafter by ../vllm/v0.35.patch (changelog.md#fast-prefill-of-the-kv-shared-layers-2026-12-02).
 # Prompts 1.66 times as fast (706 vs. 426 t/s at 4096 tokens), generation unchanged.
 kv-sharing-fast-prefill: true
 
@@ -71,13 +71,13 @@ enable-auto-tool-choice: true
 tool-call-parser: gemma4
 
 # 3 draft tokens: chat 51-53 vs. 48 t/s with 2 drafts and 41 t/s with 1 draft, prompts 1-3 % faster, generation at
-# 16k-64k tokens within 1 % (two A/B rounds, 2026-12-06, README.md#drafts-for-e4b-and-context-for-26b-a4b-2026-12-06);
-# acceptance 46 % in chat. The drafter from the Docker volume vllm-t550-models (README.md#checkpoint).
+# 16k-64k tokens within 1 % (two A/B rounds, 2026-12-06, changelog.md#drafts-for-e4b-and-context-for-26b-a4b-2026-12-06);
+# acceptance 46 % in chat. The drafter from the Docker volume vllm-t550-models (README.md#gemma-4-e2b-and-e4b).
 # The torch.compile cache in the volume vllm-cache ignores the draft count and the adaptive verification below: clear
 # its torch_compile_cache directory after changing either, or the server crashes ("incorrect fake kernel").
 # Not faster: vLLM's adaptive verification (speculative_config.enable_adaptive_verification, which trims each step's
 # drafts by the estimated acceptance) with 3 drafts: chat 51-53 vs. 49-50 t/s with 2 drafts, but prompts 6-10 % and
-# generation at 16k-64k tokens 2-5 % slower (2026-12-06, README.md#adaptive-verification-2026-12-06).
+# generation at 16k-64k tokens 2-5 % slower (2026-12-06, changelog.md#adaptive-verification-2026-12-06).
 speculative-config: {"method": "mtp", "model": "/models-vol/gemma-4-E4B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 3}
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4]}
 # One renderer worker, as before v0.35.0, which takes 4 by default: each keeps a copy of the tokenizer in RAM.

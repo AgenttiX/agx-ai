@@ -6,11 +6,11 @@
 #
 # Google's int4 QAT checkpoint (google/gemma-4-E2B-it-qat-w4a16-ct) with its BF16 embedding and per-layer embedding
 # (PLE) quantized to int8 and its lm_head to int4 (group size 32) by ../agx_ai/vllm/quantize/gemma4_ct_embedding.py
-# (README.md#checkpoint): 4.68 GiB instead of 7.9 GiB. The int4 lm_head (0.19 GiB instead of 0.38 GiB of int8 on the
+# (README.md#gemma-4-e2b-and-e4b): 4.68 GiB instead of 7.9 GiB. The int4 lm_head (0.19 GiB instead of 0.38 GiB of int8 on the
 # exllama kernel) generates ~5 % faster at short contexts and peaks 206 MiB lower, with the same retrieval answers
-# (174/176 identical, mean KL divergence 0.00023; README.md#int4-lm_head-for-e2b-2026-12-02). The int8 checkpoint
+# (174/176 identical, mean KL divergence 0.00023; changelog.md#int4-lm_head-for-e2b-2026-12-02). The int8 checkpoint
 # (gemma-4-E2B-it-qat-w4a16-ct-embed8-head8-ple8) still works with this file.
-# From the Docker volume vllm-t550-models (docker-compose.yml, README.md#checkpoint): read in 17-20 s instead of ~58 s
+# From the Docker volume vllm-t550-models (docker-compose.yml, README.md#gemma-4-e2b-and-e4b): read in 17-20 s instead of ~58 s
 # from the Windows bind mount.
 model: /models-vol/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
 served-model-name: google/gemma-4-e2b-qat
@@ -21,7 +21,7 @@ dtype: float16
 # the audio tower crashed without it), and VLLM_ENCODER_EMPTY_CACHE=1 (docker-compose.yml). With the towers on the
 # CUDA cores (VLLM_CUDA_CORE_TOWER=1, 2026-12-04), an image of 1280x960 takes 1.2 s to the first token (3.0-3.2 s
 # before; llama.cpp: 6.0 s), 6 s of speech 1.1 s, a 4-second video (16 frames) 3.7-5.3 s
-# (README.md#vision-for-gemma-4-26b-a4b-2026-12-04). language-model-only: true leaves the towers out.
+# (changelog.md#vision-for-gemma-4-26b-a4b-2026-12-04). language-model-only: true leaves the towers out.
 limit-mm-per-prompt: {"image": 4, "video": 1, "audio": 1}
 # No cache of processed images in the API server (it would take RAM; the prefix cache still skips the towers for an
 # image that is already in the context).
@@ -54,7 +54,7 @@ max-num-seqs: 1
 enable-prefix-caching: true
 # The last 20 of the 35 layers read the KV cache of earlier layers and write none, so a prefill needs them only for
 # the sampled token: with fast prefill they skip the other prompt tokens, as llama.cpp does (prune_shared). Allowed
-# with Gemma 4's MTP drafter by ../vllm/v0.35.patch (README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02).
+# with Gemma 4's MTP drafter by ../vllm/v0.35.patch (changelog.md#fast-prefill-of-the-kv-shared-layers-2026-12-02).
 # Prompts 2.4-2.9 times as fast, generation and retrieval answers unchanged (mean KLD 6.4e-5).
 kv-sharing-fast-prefill: true
 
@@ -63,10 +63,10 @@ enable-auto-tool-choice: true
 tool-call-parser: gemma4
 
 # Chat 55.6 t/s with 2 draft tokens (acceptance 50 %), 56.5 with 3 (more variance), 49.4 with 1, 40.9 without the
-# drafter (12 chat requests at 20 W). The drafter from the Docker volume vllm-t550-models (README.md#checkpoint).
+# drafter (12 chat requests at 20 W). The drafter from the Docker volume vllm-t550-models (README.md#gemma-4-e2b-and-e4b).
 # Not faster: vLLM's adaptive verification (speculative_config.enable_adaptive_verification, which trims each step's
 # drafts by the estimated acceptance) with 3 drafts: the same chat speed (74-77 t/s), and generation at 16k-64k
-# tokens within the variation (2026-12-06, README.md#adaptive-verification-2026-12-06). If you try it, clear the
+# tokens within the variation (2026-12-06, changelog.md#adaptive-verification-2026-12-06). If you try it, clear the
 # volume vllm-cache, whose torch.compile cache ignores that setting.
 speculative-config: {"method": "mtp", "model": "/models-vol/gemma-4-E2B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 2}
 # CUDA graphs only for decode (1 token + up to 2 drafts, 4 for headroom): fewer graphs, less VRAM.

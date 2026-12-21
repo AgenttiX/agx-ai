@@ -4,7 +4,7 @@ Installed in the image as the top-level module ``agx_malloc_trim``, which ``agx_
 of every Python process (the API server, the engine core and their helpers), so no file of vLLM needs a change.
 glibc returns free memory by itself only from the top of a heap, so the buffers freed after loading the model and
 serving the first requests stay in the processes while live allocations lie above them; ``malloc_trim(0)`` also
-releases the free pages inside the heaps (vllm-t550/README.md#ram-of-qwen4-35b-a3b-2026-12-09). 0 or unset: never
+releases the free pages inside the heaps (vllm-t550/changelog.md#ram-of-qwen4-35b-a3b-2026-12-09). 0 or unset: never
 (the default).
 """
 

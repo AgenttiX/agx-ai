@@ -11,7 +11,7 @@ services:
     # W4A8 linear layers, attention over the int8 KV cache, compiled on the first start) are needed here, and
     # ../vllm/v0.35-offload.patch (the experts on the CPU, Qwen4Exp on Turing, the recurrent Gated DeltaNet prefill),
     # see ../vllm/README.md. Their parts for this GPU are active only with the variables below. v0.34.0 (tag v0.34)
-    # until 2026-12-12 (README.md#vllm-v0350-2026-12-12).
+    # until 2026-12-12 (changelog.md#vllm-v0350-2026-12-12).
     # Built by ../.github/workflows/deploy-docker-vllm-v0.35.yml.
     image: ghcr.io/agenttix/agx-ai/vllm:v0.35
     container_name: vllm-t550
@@ -27,17 +27,17 @@ services:
       # VRAM, which E4B needs (README.md#gpu-memory-under-windows).
       # The int4 layers (group size 32) with int8 activations and dp4a on CUDA cores instead of FP16 (exllama) or
       # tensor cores (Marlin): prompt processing 2-2.7 times as fast as exllama, decoding as fast or faster
-      # (README.md#cuda-core-kernels). Also the MoE experts of 26B-A4B (README.md#gemma-4-26b-a4b-qat-2026-11-28).
+      # (changelog.md#cuda-core-kernels-2026-11-27). Also the MoE experts of 26B-A4B (changelog.md#gemma-4-26b-a4b-qat-2026-11-28).
       VLLM_DP4A_W4A8: "1"
       # 26B-A4B: decode computes the selected experts on the CPU, straight from RAM, instead of copying them over PCIe;
       # 8 threads (more were faster offline, but vLLM's own threads need cores too). Only for MoE experts in RAM. Also
       # prefills of up to VLLM_DP4A_CPU_MOE_MAX_TOKENS tokens (default 512), split between the GPU and the CPU
-      # (README.md#prefills-split-between-the-gpu-and-the-cpu). The experts that cpu-offload-params puts in RAM are
+      # (changelog.md#prefills-split-between-the-gpu-and-the-cpu). The experts that cpu-offload-params puts in RAM are
       # also created there, so that a layer's experts never have to fit on the GPU.
       VLLM_DP4A_CPU_MOE: "1"
       VLLM_DP4A_CPU_MOE_THREADS: "8"
       # Qwen4-35B-A3B: at most 13.5 GiB of the weights in RAM pinned, the rest of its experts in pageable RAM: Windows
-      # lets the WSL 2 VM pin only ~15 GiB in all, less than its experts (16.9 GiB; README.md#pinned-ram-under-windows).
+      # lets the WSL 2 VM pin only ~15 GiB in all, less than its experts (16.9 GiB; changelog.md#pinned-ram-under-windows).
       # Below the other configurations' pinned RAM (26B-A4B: 12.6 GiB).
       VLLM_UVA_PIN_MAX_GB: "13.5"
       # Qwen4-35B-A3B: the prefill of the Gated DeltaNet layers as a recurrence on the CUDA cores instead of FLA's
@@ -45,7 +45,7 @@ services:
       # instead of 134 t/s, 166 MiB less VRAM at the peak, and ready after 416 instead of 683 s (Triton autotuning).
       # It also emits vLLM's internal prefix-cache checkpoints (VLLM_GDN_RECURRENT_PREFILL_CHECKPOINTS, default 1),
       # which saves a prefill chunk for about half of all prompt lengths
-      # (README.md#internal-prefill-checkpoints-2026-12-08).
+      # (changelog.md#internal-prefill-checkpoints-2026-12-08).
       # Other models have no Gated DeltaNet layers.
       VLLM_GDN_RECURRENT_PREFILL: "1"
       # Qwen4-35B-A3B: its unquantized linear layers (the router, the Gated DeltaNet's a/b projections, the QSA
@@ -56,14 +56,14 @@ services:
       # Qwen4-35B-A3B: the rows of its n-gram (PLE) table on the SSD read with direct I/O from a few threads into a
       # row cache of 64 MiB, instead of one buffered read per row from Python: prefill chunks 0.8 s faster (the rows of
       # a 2176-token chunk in 0.23 instead of 1.04 s), decode steps 0.5 ms, and no page cache that grows by gigabytes
-      # (README.md#the-n-gram-rows-2026-12-09). Since 2026-12-10, a thread reads each step's rows while the GPU computes
+      # (changelog.md#the-n-gram-rows-2026-12-09). Since 2026-12-10, a thread reads each step's rows while the GPU computes
       # the layers before the PLE layer (VLLM_PLE_ASYNC_TOKENS, all steps by default), instead of the host reading them
-      # after a stream sync: decode 5 % faster (README.md#decode-steps-without-host-syncs-2026-12-10). Other models
+      # after a stream sync: decode 5 % faster (changelog.md#decode-steps-without-host-syncs-2026-12-10). Other models
       # have no such table.
       VLLM_PLE_DIRECT_IO: "1"
       # RAM: the API server keeps one deep copy of the tokenizer for its renderer thread instead of two (57 MiB each
       # for Qwen4's 248k tokens), and every process returns the free memory inside glibc's heaps every 30 s
-      # (README.md#ram-of-qwen4-35b-a3b-2026-12-09). Measured with Qwen4 only.
+      # (changelog.md#ram-of-qwen4-35b-a3b-2026-12-09). Measured with Qwen4 only.
       VLLM_RENDERER_TOKENIZER_COPIES: "1"
       VLLM_MALLOC_TRIM_INTERVAL: "30"
       # Attention over the int8 KV cache on CUDA cores instead of Triton's tensor-core instructions: 4-20 times as fast.
@@ -72,20 +72,20 @@ services:
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
       # Gemma 4 E2B/E4B: return the memory that PyTorch caches to the driver before and after the vision and audio
       # towers, so that their activations do not stay reserved on top of a long prompt
-      # (README.md#images-video-and-audio-2026-12-02).
+      # (changelog.md#images-video-and-audio-2026-12-02).
       VLLM_ENCODER_EMPTY_CACHE: "1"
       # The towers' outputs (an image's or a video's embeddings) in pinned RAM until a prefill takes them: in the VRAM,
       # each took a 20 MiB segment of PyTorch's allocator that empty_cache() cannot free while vLLM's encoder cache
-      # holds it (README.md#vram-after-images-2026-12-05).
+      # holds it (changelog.md#vram-after-images-2026-12-05).
       VLLM_ENCODER_OUTPUTS_CPU: "1"
       # The vision and audio towers' linear layers on a CUDA-core GEMM and their attention on a CUDA-core kernel (both
       # with FP32 sums): cuBLAS ran their FP16 GEMMs at 0.37 TFLOPS on this GPU, the CUDA-core GEMM at 1.6-2.0. A
       # 1280x960 image through 26B-A4B's vision tower: 2.7 instead of 9.6 s
-      # (README.md#vision-for-gemma-4-26b-a4b-2026-12-04, README.md#tower-attention-and-half2-gemm-2026-12-05).
+      # (changelog.md#vision-for-gemma-4-26b-a4b-2026-12-04, changelog.md#tower-attention-and-half2-gemm-2026-12-05).
       VLLM_CUDA_CORE_TOWER: "1"
       # The towers' GEMM with half2 products (FP32 sums of each 64-value step): an image of 1280x960 to the first token
       # in 5.4 instead of 6.4 s with 26B-A4B, 1.47 instead of 1.70 s with E4B and 0.93 instead of 1.21 s with E2B,
-      # with equally correct answers to 7 questions about 4 images (README.md#the-half2-gemm-for-all-towers-2026-12-06).
+      # with equally correct answers to 7 questions about 4 images (changelog.md#the-half2-gemm-for-all-towers-2026-12-06).
       VLLM_CC_GEMM_HALF2: "1"
       # For the layers that the dp4a kernel does not take (only int8 ones, such as the int8 lm_head of E2B's older
       # checkpoint; all default checkpoints are int4 since 2026-12-02): Marlin relies on tensor cores, which
@@ -97,7 +97,7 @@ services:
       VLLM_EXLLAMA_ROW_CHUNK: "50"
       # A cuBLAS workspace of 128 KiB per stream instead of 8 MiB (PyTorch's default below Ampere), each in its own
       # memory segment, as on the T480: Qwen4's peak 3789 instead of 3825 MiB at the same speed, which made room for its
-      # 3264-token prefill chunks (README.md#3264-token-prefill-chunks-2026-12-12). The FP16 GEMMs left on cuBLAS are small.
+      # 3264-token prefill chunks (changelog.md#3264-token-prefill-chunks-2026-12-12). The FP16 GEMMs left on cuBLAS are small.
       CUBLAS_WORKSPACE_CONFIG: ":16:8"
       # Keep the Triton and Inductor caches, so that a restart is faster.
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
@@ -107,10 +107,10 @@ services:
       - "9931:8000"
     volumes:
       - ~/.cache/huggingface/hub:/root/.cache/huggingface/hub
-      # Checkpoints built locally, see README.md#checkpoint
+      # Checkpoints built locally, see README.md#checkpoints
       - ~/.cache/vllm-models:/models:ro
       # The checkpoints copied into a Docker volume (ext4 in the WSL 2 VM), which is read 3-6 times as fast as the bind
-      # mount above (README.md#checkpoint, README.md#checkpoint-1).
+      # mount above (README.md#gemma-4-e2b-and-e4b, README.md#gemma-4-26b-a4b).
       - models:/models-vol:ro
       - vllm-cache:/root/.cache/vllm
       # Select the LLM model here

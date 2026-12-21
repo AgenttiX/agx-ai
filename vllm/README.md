@@ -57,7 +57,7 @@ run on Pascal.
   (whose attention upstream rewrote), the recurrent Gated DeltaNet prefill and the experts on the CPU, which only the
   T550, the MX150 and the RTX 3070 use. They are ported in [`v0.35-offload.patch`](v0.35-offload.patch) (2026-12-11), which applies on
   top of `v0.35.patch`, tested on the MX150 ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)) and the T550
-  ([`../vllm-t550`](../vllm-t550/README.md#vllm-v0350-2026-12-12): all four models as fast as with v0.34.0); the RTX 3070 can move to
+  ([`../vllm-t550`](../vllm-t550/changelog.md#vllm-v0350-2026-12-12): all four models as fast as with v0.34.0); the RTX 3070 can move to
   v0.35.0 once it is tested there. It is a separate patch, as `../vllm-intel/vllm-intel.patch` changes some of
   the same places of `v0.35.patch`. Not in `v0.35.patch`:
   `offloading/scheduler.py` (upstream restores Gemma 4 with MTP from RAM by itself now: tested on the RTX 3090),
@@ -105,7 +105,7 @@ run on Pascal.
     tokens as in llama.cpp: E2B's prompt processing 2.4-2.6 times as fast on the MX150 of
     [`../vllm-t480`](../vllm-t480/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), with the same draft
     acceptance and generation speed; on the T550 of
-    [`../vllm-t550`](../vllm-t550/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), E2B's 2.4-2.9 times
+    [`../vllm-t550`](../vllm-t550/changelog.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), E2B's 2.4-2.9 times
     and E4B's 1.6-1.7 times as fast.
   - The vision and audio towers of Gemma 4 in the model's dtype, and offloadable (2026-12-02,
     `model_executor/models/gemma4_mm.py`): transformers creates them in the checkpoint's BF16 and vLLM replaces only
@@ -113,7 +113,7 @@ run on Pascal.
     FP16 linear layer and every audio request crashed the engine. Their other parameters and BF16 buffers are now cast
     too, and a tower named in `cpu-offload-params` (`vision_tower`, `audio_tower`) is offloaded like the embeddings
     (UVA: computed on the GPU, weights in pinned RAM), which gives Gemma 4 E4B images, video and audio on the 4 GB GPU
-    of [`../vllm-t550`](../vllm-t550/README.md#images-video-and-audio-2026-12-02). Not for the towers on the CPU
+    of [`../vllm-t550`](../vllm-t550/changelog.md#images-video-and-audio-2026-12-02). Not for the towers on the CPU
     (`GEMMA4_VISION_DEVICE=cpu`), which stay in FP32 and outside the offloader. Since 2026-12-04, the offloaded weights
     are copied to the GPU per module for its forward (`cc_tower.stage_offloaded_weights`, `GEMMA4_TOWER_STAGE=0`
     reads them in place), as a GEMM otherwise reads its weights over PCIe once per tile of output rows.
@@ -240,7 +240,7 @@ run on Pascal.
       added on 2026-11-27, both compiled with `nvcc` on first use by torch's JIT extension loader (cached in
       `TORCH_EXTENSIONS_DIR`; the image has `nvcc`) and opt-in. With both, E4B on the T550 is faster than llama.cpp
       (chat 47.1 vs. 39.5 t/s, prompt processing 374 vs. 262 t/s) with the same context; the retrieval answers are
-      identical to those with vLLM's own kernels (see [`../vllm-t550/README.md`](../vllm-t550/README.md#cuda-core-kernels-2026-11-27)):
+      identical to those with vLLM's own kernels (see [`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#cuda-core-kernels-2026-11-27)):
       - `VLLM_DP4A_W4A8=1`: `Dp4aW4A8LinearKernel` (`model_executor/kernels/linear/mixed_precision/dp4a_w4a8.py` and
         `.cu`, first in the CUDA kernel list of `model_executor/kernels/linear/__init__.py`) for symmetric int4 weights
         with a group size of 32. The weights are repacked into llama.cpp's q4_0 layout, the activations quantized to
@@ -299,7 +299,7 @@ run on Pascal.
         graphs; during a capture the zero-copy GEMV is used), prefill copies all experts in double-buffered groups
         of 8, overlapped with the GEMMs. Zero-copy reads by kernels drop from ~6 to ~3.5-4 GB/s once more than ~8 GiB
         are pinned, copies do not (see
-        [`../vllm-t550/README.md`](../vllm-t550/README.md#gemma-4-26b-a4b-qat-2026-11-28)). The dense kernel now
+        [`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#gemma-4-26b-a4b-qat-2026-11-28)). The dense kernel now
         takes input features that are multiples of 64 instead of 128 (the shared MLP of 26B-A4B has K = 2112).
         Since 2026-11-29, the second GEMM adds the top-k results of each token atomically in FP32, instead of writing
         them for `moe_sum`, and `workspace_shapes` reserves only what the kernels use: 69 instead of 184 MB for a
@@ -331,13 +331,13 @@ run on Pascal.
         `slot_lo`, `_apply_slot_split` in `dp4a_moe.py`; capturable). Qwen4-35B-A3B on the T550: 0.33 ms per expert
         on the GPU (5.4 GB/s); 31 layers in a CUDA graph offline 2-14 % faster with g = 1 (g = 2 slower), but in the
         server decode stayed within the variation between runs
-        ([`../vllm-t550/README.md`](../vllm-t550/README.md#decode-steps-without-host-syncs-2026-12-10)).
+        ([`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#decode-steps-without-host-syncs-2026-12-10)).
         Since 2026-12-13, a decode step's experts run in one call of the thread pool without a barrier between the
         gate_up and the down projections (`VLLM_DP4A_CPU_MOE_PIPELINE=0`: the two calls before): each expert's down
         items, of 128 contiguous rows, follow its gate_up items `VLLM_DP4A_CPU_MOE_PIPELINE_LAG` experts later
         (default 6) and wait only for them, and the thread ending a chunk of rows sums the slots' outputs;
         bit-identical. Qwen4-35B-A3B on the T550: a MoE layer 7-9 % faster offline, decode 3 % faster
-        ([`../vllm-t550/README.md`](../vllm-t550/README.md#the-cpu-experts-without-the-barrier-2026-12-13)).
+        ([`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#the-cpu-experts-without-the-barrier-2026-12-13)).
         For measurements: `VLLM_DP4A_CPU_MOE_STATS=FILE` writes how often each expert of each layer was selected
         (one line per layer, every 3000 calls), `VLLM_DP4A_CPU_MOE_PROFILE=N` the time of the phases (of the pipelined decode only the total).
         Since 2026-12-13, decode computes the gate and the up row of an expert in one loop and the down rows in pairs
@@ -460,7 +460,7 @@ run on Pascal.
     ([`../vllm-t480`](../vllm-t480/README.md#context-in-ram-2026-12-06)). Not for dense attention, which reads the whole
     cache every token. Off by default.
   - Qwen4-35B-A3B on the T550 (Turing, 4 GB, 2026-12-06), see
-    [`../vllm-t550`](../vllm-t550/README.md#qwen4-35b-a3b-2026-12-06):
+    [`../vllm-t550`](../vllm-t550/changelog.md#qwen4-35b-a3b-2026-12-06):
     - `VLLM_UVA_PIN_MAX_GB` (`model_executor/offloader/uva.py`): at most this many GiB of the UVA-offloaded modules in
       pinned RAM; the modules past it stay in pageable RAM as CPU tensors (`_vllm_host_pageable`, kept pageable by the
       re-offloading of `model_loader/utils.py`). Windows lets the WSL 2 VM pin only ~15 GiB in all (16 GiB failed),
@@ -573,7 +573,7 @@ run on Pascal.
     [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#the-threaded-reader-2026-12-18) uses it too. On the
     T550: the rows of a 2176-token prefill chunk in 0.23 instead of 1.04 s, of a decode step in 4.0 instead of 4.5 ms,
     and the page cache no longer grows by the 128 KiB that each missing row read ahead
-    ([`../vllm-t550/README.md`](../vllm-t550/README.md#the-n-gram-rows-2026-12-09)). The rows are identical to
+    ([`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#the-n-gram-rows-2026-12-09)). The rows are identical to
     vLLM's reads (23k random ids, read and cached).
   - The same rows read while the GPU computes the layers before the PLE layer (2026-12-10, `VLLM_PLE_ASYNC_TOKENS`,
     default all steps, 0 for none; with `VLLM_PLE_DIRECT_IO=1`): `Qwen4ExpModel.forward` posts the step's n-gram ids
@@ -586,7 +586,7 @@ run on Pascal.
     step's rows. Plain kernels, so a decode step stays one CUDA graph. Only block 0 of the wait kernel polls the
     mailbox over PCIe, which the expert copies of a prefill need. On the T550: decode 5 % faster (A/B in one server;
     decode with no rows at all, the upper bound, 6 %), prompts within the variation (A/B in one server)
-    ([`../vllm-t550/README.md`](../vllm-t550/README.md#decode-steps-without-host-syncs-2026-12-10)).
+    ([`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#decode-steps-without-host-syncs-2026-12-10)).
   - VRAM for larger prefill chunks on a 2 GB GPU (2026-12-12, [`../vllm-t480`](../vllm-t480/README.md#3264-token-prefill-chunks-2026-12-12)):
     `hc_combine_norm` (`models/qwen4_exp/nvidia/ops/hc.py`) writes the combined hyper-connection streams over its
     residual input (each program reads its row's stream before writing it, and the callers replace the residual with
@@ -608,7 +608,7 @@ run on Pascal.
     few main-Q values one FP16 step apart (mean KLD 0.047), so off
     ([`../vllm-t480`](../vllm-t480/README.md#the-qsa-prepare-in-one-kernel-2026-12-12)).
 - Less RAM in the API server and every process (2026-12-09, for all models,
-  [`../vllm-t550/README.md`](../vllm-t550/README.md#ram-of-qwen4-35b-a3b-2026-12-09)):
+  [`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#ram-of-qwen4-35b-a3b-2026-12-09)):
   - The renderer loads the HF processor uncached (`renderers/hf.py`): it only reads its chat template, and the
     cached processor kept its own copy of the tokenizer for the life of the API server (57 MiB for Qwen4's 248k
     tokens). `VLLM_RENDERER_TOKENIZER_COPIES` sets the number of deep copies in the renderer's tokenizer pool (default
@@ -667,7 +667,7 @@ Gemma 4 QAT checkpoints for vLLM, built locally into `~/.cache/vllm-models` and 
 Compose configurations. The image includes the Gemma 4 scripts as the commands `repack_gemma4_qat.py`,
 `quantize_gemma4_ct_embedding.py` and `quantize_gemma4_assistant.py` in `/usr/local/bin` (they run on the CPU;
 `repack/gemma4_qat.py` writes shards of 2 GiB, `--shard-gib`, and fits in the 15.5 GiB WSL 2 VM of
-[`../vllm-t550`](../vllm-t550/README.md#checkpoint-1); before 2026-11-28 it needed ~30 GB of RAM), e.g.:
+[`../vllm-t550`](../vllm-t550/README.md#gemma-4-26b-a4b); before 2026-11-28 it needed ~30 GB of RAM), e.g.:
 
 ```sh
 docker run --rm --memory 40g -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \

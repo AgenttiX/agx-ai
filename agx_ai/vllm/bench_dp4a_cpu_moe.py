@@ -6,7 +6,7 @@ caches). For each batch size: the relative error of the batched CPU kernel (comp
 more than 4 tokens), of the GPU path and of the GPU/CPU split against the decode kernel (4 tokens at a time), and the
 time per layer of each. The GPU path copies all experts over PCIe for batches of more than 16 tokens; the split
 computes some experts on the CPU meanwhile, as many as the extension's balance chooses (the GPU's experts are shown),
-or with --gpu-experts, each of the given numbers (vllm-t550/README.md#prefills-split-between-the-gpu-and-the-cpu).
+or with --gpu-experts, each of the given numbers (vllm-t550/changelog.md#prefills-split-between-the-gpu-and-the-cpu).
 
     docker run --rm --gpus all --ipc host -e VLLM_WSL2_ENABLE_PIN_MEMORY=1 -e VLLM_DP4A_W4A8=1 -e VLLM_DP4A_CPU_MOE=1 \
         -e VLLM_DP4A_CPU_MOE_THREADS=8 -v ./agx_ai/vllm:/bench:ro \

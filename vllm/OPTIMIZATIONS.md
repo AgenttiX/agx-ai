@@ -1756,7 +1756,7 @@ natively supported by vLLM 0.33.0:
 ## Turing without tensor cores, 4 GB under Windows (T550)
 
 Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) under Docker Desktop with WSL 2,
-[`../vllm-t550`](../vllm-t550/README.md), 2026-11-26/30:
+[`../vllm-t550`](../vllm-t550/changelog.md), 2026-11-26/30:
 
 - **Do not use `expandable_segments` under Windows (WDDM) near the memory limit.** CUDA reports only ~3.2 GiB of the
   4 GiB as free (natively and in WSL 2, with nothing else on the GPU): the driver's budget, not a limit. `cudaMalloc`
@@ -1894,7 +1894,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   caps the pinned memory of all devices together at half the RAM (the experts pinned for CUDA count again: 5 of 30
   layers fit), the iGPU took ~60-70 ms to wake up after the idle rest of each step (chat 17.5 -> 11.5-13.1 t/s), and
   the CPU computes a layer in ~1.0 ms in the server anyway. Details:
-  [`vllm-t550/README.md`](../vllm-t550/README.md#the-intel-igpu-not-used). On the T480 (UHD 620, Gen 9.5, Linux;
+  [`vllm-t550/changelog.md`](../vllm-t550/changelog.md#the-intel-igpu-not-used). On the T480 (UHD 620, Gen 9.5, Linux;
   2026-12-01, measured), neither problem appeared, but the iGPU shares the package's 25 W with the CPU: a layer
   split between them (5 experts on the CPU, 3 on the iGPU) took 1.5-2.2 ms, more than the CPU alone (1.3-1.9 ms),
   as the cores fell to 1.5-1.6 GHz while the iGPU computed. Gen 9 has no DP4A (16-bit multiply-adds instead), and
@@ -1905,7 +1905,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   only 20 % (16.8 -> 20.1 t/s), while chat fell from 17.3 to 6.5-7.2 t/s: vLLM 0.34's V2 model runner implements
   `ngram` and `ngram_gpu` with one Triton kernel that always proposes all drafts (unmatched slots repeat the last
   token), so every step verifies 1 + k tokens. FULL graphs for 1-token steps without async scheduling did not help.
-  Details: [`vllm-t550/README.md`](../vllm-t550/README.md#speculative-decoding-not-used).
+  Details: [`vllm-t550/changelog.md`](../vllm-t550/changelog.md#speculative-decoding-not-used).
 - **Checkpoints in a Docker volume under Docker Desktop:** bind mounts of Windows folders are served over 9P at
   ~100 MB/s; a 14.7 GiB checkpoint took 154 s to load, 22-30 s from a named volume (ext4 in the VM).
 - **Check cuBLAS, too, on a GPU without tensor cores** (2026-12-04, `VLLM_CUDA_CORE_TOWER=1`): the TU117's cuBLAS ran
@@ -1997,7 +1997,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   of 1024 instead of 2048 tokens gave 109k instead of 87k tokens of KV cache, but prompts 25 % slower (281 vs. 378
   t/s); kept at 2048, the alternative commented out. Not worth caching repacked experts on disk either: the repack
   takes ~15 s of a 218-s start.
-- **Qwen4-35B-A3B on 4 GB under Windows** (2026-12-06, `../vllm-t550/README.md#qwen4-35b-a3b-2026-12-06`):
+- **Qwen4-35B-A3B on 4 GB under Windows** (2026-12-06, `../vllm-t550/changelog.md#qwen4-35b-a3b-2026-12-06`):
   - **Windows caps the pinned RAM of the WSL 2 VM at ~15 GiB** (15 GiB pinned, 16 GiB failed, with 24 GB in the VM):
     less than Qwen4's int4 experts (16.9 GiB). `VLLM_UVA_PIN_MAX_GB=13.5` leaves the last layers' experts (9 of 40)
     in pageable RAM; decode computes them on the CPU like the pinned ones, and prefill copies them to the GPU in groups
@@ -2011,10 +2011,10 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   - **Larger prefill chunks again after VRAM savings** (2026-12-12): 3264-token chunks had been slower than 2176 on
     2026-12-08; with the fused MoE activation, the hyper-connection combine in place and a 128 KiB cuBLAS workspace
     (`CUBLAS_WORKSPACE_CONFIG=:16:8`, -36 MiB at the same speed), prompts of 16k-32k tokens 294-305 instead of
-    259-290 t/s, at a peak 164 MiB lower (`../vllm-t550/README.md#3264-token-prefill-chunks-2026-12-12`). Retest a
+    259-290 t/s, at a peak 164 MiB lower (`../vllm-t550/changelog.md#3264-token-prefill-chunks-2026-12-12`). Retest a
     rejected chunk size after kernel changes.
   - **The CPU experts wait for the RAM, not for their arithmetic** (2026-12-12, i7-1260P,
-    `../vllm-t550/README.md#the-cpu-experts-on-the-i7-1260p-2026-12-12`): offline, a decode call of 8 threads takes
+    `../vllm-t550/changelog.md#the-cpu-experts-on-the-i7-1260p-2026-12-12`): offline, a decode call of 8 threads takes
     0.58-0.61 ms from RAM (~24 GB/s of weights) but 0.19 ms with the weights in the caches; one thread 1.02 vs. 0.83 ms.
     Software prefetch 2-8 rows ahead made it 13-27 % slower (the hardware prefetchers keep up), and pinning the threads
     inside the WSL 2 VM 8-20 % slower (the vCPUs still float over P- and E-cores). Measure the cached speed before
@@ -2025,7 +2025,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     input's scale, two rows at a time (the chain of `fmadd`), inputs prepared once per request instead of per job. Experts
     that come from the RAM gained 2-3 %, and a decode step 1.5-2 %. To measure so little, switch between both versions within
     one start of the server: two starts differ by up to 6 %.
-  - **Not used: pre-gating the CPU experts** (2026-12-13, `../vllm-t550/README.md#pre-gating-and-the-profilers-2026-12-13`):
+  - **Not used: pre-gating the CPU experts** (2026-12-13, `../vllm-t550/changelog.md#pre-gating-and-the-profilers-2026-12-13`):
     the next layer's router applied to the current MoE input predicted 56-66 % of its 8 experts, and the pool read them
     while the GPU computed; decode 4-12 % slower in one server (16.2-17.6 vs. 18.2-18.4 t/s, the more read the slower),
     the experts' own time 0.73 instead of 0.65 ms per layer although the reads had finished. Prefetching the next work
@@ -2033,7 +2033,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     that plus its compute, so the loss is in the overlap, not the bandwidth, and the "cached" time of a microbenchmark
     that repeats one layer is not reachable by prefetching.
   - **The CPU experts in one pool call, without the barrier between gate_up and down** (2026-12-13,
-    `../vllm-t550/README.md#the-cpu-experts-without-the-barrier-2026-12-13`): each expert's down items (128 contiguous
+    `../vllm-t550/changelog.md#the-cpu-experts-without-the-barrier-2026-12-13`): each expert's down items (128 contiguous
     rows of the one expert instead of 32 rows of all 8) are claimed 6 experts after its gate_up items and wait only for
     those; a decode MoE layer of Qwen4-35B-A3B 7-9 % faster offline on the i7-1260P (8 threads), decode 19.1 instead
     of 18.6 t/s in one server, bit-identical. Two traps on the way: a lag of one expert was 25 % slower (the down items

@@ -9,7 +9,7 @@ experts are FP8 (blocks of 128 x 128, `weight_scale_inv`) and whose other linear
 - int4, group size 32, the scale with the smallest squared error (`quant_sym(..., "mse")`): the routed experts
   (dequantized from FP8; also those of the MTP layer), the attention, Gated DeltaNet and shared-expert projections,
   the MTP's fc_embedding and fc_hidden, the hyper-connection projections (vLLM's FP16 GEMMs of their BF16 weights
-  took ~12 % of a prefill on the T550, README.md#qwen4-35b-a3b-2026-12-06; ../../../vllm/v0.34.patch passes the
+  took ~12 % of a prefill on the T550, vllm-t550/changelog.md#prefill-on-turing; ../../../vllm/v0.34.patch passes the
   quantization config to them), the lm_head and the token embedding,
 - unchanged (BF16): the router gates, the shared-expert gates, the small in_proj_a/in_proj_b of the Gated DeltaNet
   layers, the QSA indexer's projection (it selects the attended blocks), the hyper-connections' norms, the PLE layer's

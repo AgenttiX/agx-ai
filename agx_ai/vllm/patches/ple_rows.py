@@ -5,7 +5,7 @@
 For the disk offload of the table (engram-config ``{"disk_offload": true}``), whose rows vLLM reads with one buffered
 ``preadv`` per row from Python: 4.5 ms per decode step and 1.0 s per prefill chunk of ~2k tokens on the T550, while
 each missing row read ahead 128 KiB into the page cache, which grew by gigabytes and pushed the processes' memory
-into swap (vllm-t550/README.md#the-n-gram-rows-2026-12-09). Here the rows come from a direct-mapped cache in RAM
+into swap (vllm-t550/changelog.md#the-n-gram-rows-2026-12-09). Here the rows come from a direct-mapped cache in RAM
 (``VLLM_PLE_CACHE_MIB``, 64 by default: 0.5M rows of 128 bytes) or are read with ``O_DIRECT`` from up to
 ``VLLM_PLE_THREADS`` threads (32). Opt-in with ``VLLM_PLE_DIRECT_IO=1``; models/qwen4_exp/nvidia/ngram_embedding.py
 (../../../vllm/v0.34.patch) calls it. Compiled on first use with torch's JIT extension loader (cached in

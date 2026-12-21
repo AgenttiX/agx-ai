@@ -1100,7 +1100,7 @@ The CPU's prefill kernel (`compute_layer_big` in `cpu_moe.cpp`) now uses the dec
 
 ### The split prefill (`QWEN38_CPU_PREFILL_SPLIT=1`)
 
-As on the T550 ([`../vllm-t550/README.md`](../vllm-t550/README.md), `vllm/OPTIMIZATIONS.md`): in chunks of
+As on the T550 ([`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#prefills-split-between-the-gpu-and-the-cpu), `vllm/OPTIMIZATIONS.md`): in chunks of
 `QWEN38_CPU_PREFILL_MAX`+1 to `QWEN38_CPU_PREFILL_SPLIT_MAX` (4096) tokens, the RTX 3090 streams the cold experts as
 before, except for some of each layer that the CPU computes meanwhile (`stream_v2.py`; the CPU's request slot now
 takes up to 4096 tokens, computed in batches of experts whose (token, expert) pairs fit a 32768-row buffer). The CPU

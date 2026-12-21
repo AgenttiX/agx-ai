@@ -243,7 +243,7 @@ UD-Q4_K_XL (Q8_0 attention), llama.cpp reached only chat 6.5 t/s and 51-54 t/s f
 
 ## Gemma 4 26B-A4B QAT
 
-The configuration of the T550 ([`../vllm-t550`](../vllm-t550/README.md#gemma-4-26b-a4b-qat-2026-11-28)) on 2 GB:
+The configuration of the T550 ([`../vllm-t550`](../vllm-t550/changelog.md#gemma-4-26b-a4b-qat-2026-11-28)) on 2 GB:
 the experts (11.2 GiB) and the embedding in pinned RAM; decode computes the 8 selected experts of each layer on the
 CPU straight from RAM (`VLLM_DP4A_CPU_MOE=1`, AVX2), prefill copies the experts of each layer to the GPU over PCIe
 3.0 x4 for the dp4a MoE GEMM.

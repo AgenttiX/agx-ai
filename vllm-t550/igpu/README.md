@@ -2,7 +2,7 @@
 
 Measurements of whether an integrated GPU could compute the experts of Gemma 4 26B-A4B's decode steps instead of (or
 together with) the CPU cores: the T550's Intel Iris Xe (96 EUs, in the i7-1260P) from a Docker Desktop container
-under WSL 2 ([`../README.md`](../README.md#the-intel-igpu-not-used) has the results and the conclusion), and the
+under WSL 2 ([`../changelog.md`](../changelog.md#the-intel-igpu-not-used) has the results and the conclusion), and the
 T480's Intel UHD 620 (Gen 9.5, 24 EUs) under Linux ([`../../vllm-t480/README.md`](../../vllm-t480/README.md#the-intel-igpu-not-used)).
 
 - [`Dockerfile`](Dockerfile): Ubuntu 26.04 with Intel's OpenCL runtimes, `clinfo`, gcc and the OpenCL headers:

@@ -69,7 +69,7 @@ context; it depends on the other programs. The xe driver does not count the GPU'
 
 ## Checkpoints
 
-The Gemma 4 checkpoints are those of [`../vllm-t550`](../vllm-t550/README.md#checkpoint): the QAT models repacked
+The Gemma 4 checkpoints are those of [`../vllm-t550`](../vllm-t550/README.md#gemma-4-e2b-and-e4b): the QAT models repacked
 bit-exactly to compressed-tensors int4 (group size 32) with quantized embeddings and lm_head by
 [`quantize/gemma4_ct_embedding.py`](../agx_ai/vllm/quantize/gemma4_ct_embedding.py), and the 26B-A4B from Google's
 q4_0 GGUF. They are in `~/.cache/vllm-models` (mounted at `/models`). Qwen3.6-35B-A3B was quantized from the BF16

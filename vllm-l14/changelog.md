@@ -1066,7 +1066,7 @@ vLLM's XPU kernels assume XMX (Arc and Xe2+ GPUs): on this iGPU, oneDNN's int4 G
 the MoE kernels of vllm-xpu-kernels do not run at all, and Triton's `tl.dot` (attention, MoE, FLA's Gated DeltaNet)
 compiles to slow FMA loops. [`../vllm-intel`](../vllm-intel/README.md) replaces them with OpenCL C kernels launched
 on PyTorch's XPU queue; see its README for the design and the kernel measurements. The code of
-[`../vllm-t550/igpu`](../vllm-t550/README.md#the-intel-igpu-not-used) (OpenCL through PyOpenCL with copies between
+[`../vllm-t550/igpu`](../vllm-t550/changelog.md#the-intel-igpu-not-used) (OpenCL through PyOpenCL with copies between
 the APIs) was the starting point; launching on PyTorch's own SYCL queue avoids the copies and host waits.
 
 ### Images, video and audio
