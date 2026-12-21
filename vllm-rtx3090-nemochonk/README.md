@@ -9,14 +9,13 @@ the RAM. The same port (9931) and API key as the other configurations of the RTX
 
 | Configuration | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 92 per block on the RTX 3090 and 132 on the Radeon VII, which [follow the conversation](#experts-that-follow-the-conversation-2026-12-19), next to the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18) (their weights in RAM), all of them in pinned RAM (the rest: CPU in decode; CPU and streamed to the RTX 3090 in prompts); the dense layers in int8, the small ones in BF16; int8 KV cache with the sparse attention's K/V in RAM and the latest 64k tokens of them in VRAM too; MTP with 2 drafted tokens (3 while nearly all are accepted) from the 32768 most frequent tokens; text and images (the vision tower streamed from RAM) | 1048576 per request, 1420501 for all together | RTX 3090: 23461 MiB in the benchmark and 23462 MiB during a 1.04M-token prompt, with a desktop of ~2.5 GiB; the server's processes 20946 MiB at most; Radeon VII: 11.9 GiB (15.3 GiB with the embedding pair) | ~68 GiB (46.2 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 3.3 GiB of the vision tower, 1.5 GiB of token embedding) | chat 136-141 t/s (13.5 ms per step); 140-156 / 173-184 / 151-162 t/s at 6.4k / 32k / 100k; edits 232-249 t/s (13.6 ms per step); [2 and 4 requests at once](#parallel-requests-2026-12-20): 2 x 106 and 4 x 71 t/s | 2761-3096 / 4639-4663 / 4582-4601 t/s at 6.4k / 32k / 100k; an image of 1280 x 960 pixels (1667 tokens) 1.4 s (the first one after a start 5-10 s); 1.03M tokens in 450 s (~2280 t/s on average) | up to 4 requests at once; retrieval 88/88 at 9k and 33k tokens, three facts in 1.03M tokens right; the first request after a start compiles kernels for ~1 min; no llama.cpp support for the model |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)): the checkpoint's MXFP4 routed experts, 92 per block on the RTX 3090 and 132 on the Radeon VII, which [follow the conversation](#experts-that-follow-the-conversation-2026-12-19), next to the embedding model and the reranker of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18) (their weights in RAM), all of them in pinned RAM (the rest: CPU in decode; CPU and streamed to the RTX 3090 in prompts); the dense layers in int8, the small ones in BF16; int8 KV cache with the sparse attention's K/V in RAM and the latest 64k tokens of them in VRAM too; MTP with 2 drafted tokens (3 while nearly all are accepted) from the 32768 most frequent tokens; text and images (the vision tower streamed from RAM) | 1048576 per request, 1420501 for all together | RTX 3090: 23461 MiB in the benchmark and 23462 MiB during a 1.04M-token prompt, with a desktop of ~2.5 GiB; the server's processes 20946 MiB at most; Radeon VII: 11.9 GiB (15.3 GiB with the embedding pair) | ~68 GiB (46.2 GiB of pinned experts, 4.75 GiB of K/V at 1M tokens, 3.3 GiB of the vision tower, 1.5 GiB of token embedding) | chat 136-141 t/s (13.5 ms per step); 140-156 / 173-184 / 151-162 t/s at 6.4k / 32k / 100k; edits 232-249 t/s (13.6 ms per step); [2 and 4 requests at once](#parallel-requests-2026-12-20): 2 x 106 and 4 x 71 t/s | 3369-3464 / 4645-4759 / 4582-4601 t/s at 6.4k / 32k / 100k; an image of 1280 x 960 pixels (1667 tokens) 1.4 s (the first one after a start 5-10 s); 1.03M tokens in 450 s (~2280 t/s on average) | up to 4 requests at once; retrieval 88/88 at 9k and 33k tokens, three facts in 1.03M tokens right; the first request after a start compiles kernels for ~1 min; no llama.cpp support for the model |
 
 `bench_http.py --tests chat depth edit image --depth 6400 32000 100000 --long-requests 1 --chat-n-predict 256`, two runs
 on 2026-12-21 (the first after a start, and a warm one) with `NEMOCHONK_PREDICT=1`, the chat and edits also from 3 starts
 without it ([across starts](#across-starts)), with the embedding pair idle (the generation at depth is one answer per run and varies
-with its draft acceptance; the RAM as before, 68 GB/s for the CPU's 16 threads). The prompts of 6.4k tokens
-were faster on 2026-12-20 (3256-3326 t/s in two warm runs; one prompt per run, not investigated; the prefetch of 2026-12-21
-does not run in prompts); the 1.03M-token prompt and the VRAM's peak from 2026-12-20, with the Radeon VII computing in prompts
+with its draft acceptance; the RAM as before, 68 GB/s for the CPU's 16 threads); the prompts of 6.4k and 32k tokens warm, from
+4 starts ([across starts](#across-starts); the first prompt of 6.4k tokens after a start took 2761 t/s); the 1.03M-token prompt and the VRAM's peak from 2026-12-20, with the Radeon VII computing in prompts
 too ([below](#prompts-on-the-radeon-vii-2026-12-20)), which took 22 MiB more of the RTX 3090's VRAM in the benchmark (21921 MiB
 on 2026-12-21 with a smaller desktop). The whole Radeon VII
 (`NEMOCHONK_RVII_PER_BLOCK=`, the embedding pair stopped) was 6-8 % faster on 2026-12-18; not measured since.
@@ -676,7 +675,8 @@ prediction of the next block's experts ([there](../vllm-rtx-a4000-nemochonk/READ
 ran only with tensor parallelism. Both on the Threadripper 3970X here, the RAM at 68 GB/s for the 16 threads (65 GB/s on
 2026-12-20; `agx-ai info` shows the DIMMs' 2666 MT/s from the firmware's tables).
 
-**In short:** the new kernel is in the image (edits 13.56 instead of 13.74 ms per step over 3 and 4 starts, chat the same);
+**In short:** the new kernel is in the image (edits 13.56 instead of 13.74 ms per step over 3 and 4 starts, but in two batches of
+starts one after another, not alternated; chat 13.48 against 13.42 ms, no gain), about 1 % on edits at most;
 the prediction works with one GPU too and makes the CPU's part shorter, but costs the GPU about as much, so it is off
 (`NEMOCHONK_PREDICT=0`, [below](#across-starts)).
 
@@ -752,12 +752,13 @@ the mean of a start's two rounds; t/s of the measured rounds):
 |---|---|---|---|---|---|
 | The image before | 4 | 13.27-13.53 (13.42) | 13.68-13.89 (13.74) | 140-144 | 240-248 |
 | **New, `NEMOCHONK_PREDICT=0`** (the default) | 3 | 13.46-13.50 (13.48) | 13.54-13.59 (**13.56**) | 136-140 | 247-249 |
-| New, `NEMOCHONK_PREDICT=1` | 7 | 13.02-14.06 (13.41) | 13.68-14.21 (13.83) | 134-145 | 231-246 |
+| New, `NEMOCHONK_PREDICT=1` (alternated with both) | 7 | 13.02-14.06 (13.41) | 13.68-14.21 (13.83) | 134-145 | 231-246 |
 
 - With the prediction, edits were 2 % slower than without it, and chat was the same within the spread: the GPU's part costs about
   as much as the CPU saves. Here the decode step waits for the cold experts only ~1.1 ms of ~13 (profile of 2026-12-19), against ~3.4 of ~17 ms on
   the RTX A4000s, where the prediction gained 3-8 %.
-- The new kernel (no prediction against the image before): edits 1.3 % faster, chat the same.
+- The new kernel (no prediction against the image before): edits 1.3 % faster, chat no faster (13.48 against 13.42 ms). These two
+  ran in different batches (starts 1-8 and 9-14), not alternated with each other, so take this as at most ~1 %.
 - Prompts (starts of the image before and of the new one with the prediction, which prompt chunks do not use): warm 6.4k
   3223-3446 against 3369-3464 t/s, 32k 4666-4702 against 4645-4759 t/s. The peak VRAM of the server's processes: 20516 and
   20530 MiB.
