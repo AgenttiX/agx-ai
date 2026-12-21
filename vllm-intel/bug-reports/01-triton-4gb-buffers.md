@@ -18,10 +18,13 @@ and the model answered garbage for every prompt. A cache of 4.2 GB (tail below 2
 
 ## Cause
 
-Intel's compute-runtime documents that a kernel must be compiled in stateless mode to use an allocation over 4 GB
-([Allocations greater than 4GB](https://github.com/intel/compute-runtime/blob/master/programmers-guide/ALLOCATIONS_GREATER_THAN_4GB.md)):
-without `-cl-intel-greater-than-4GB-buffer-required` (`-ze-opt-greater-than-4GB-buffer-required`), the compiler may
-address a pointer argument as a 32-bit offset from the start of its allocation. Triton's Intel backend (3.9.0,
+Intel's compute-runtime documents that a kernel must be compiled in the stateless addressing model to use an
+allocation over 4 GB, with `-ze-opt-greater-than-4GB-buffer-required` (Level Zero, `zeModuleCreate`) or
+`-cl-intel-greater-than-4GB-buffer-required` (OpenCL, `clBuildProgram`), since the default stateful addressing model
+limits an allocation to 4 GB
+([Allocations greater than 4GB](https://github.com/intel/compute-runtime/blob/master/programmers-guide/ALLOCATIONS_GREATER_THAN_4GB.md)).
+We infer that without the flag, the compiler addresses some pointer arguments relative to the start of their
+allocation with 32-bit offsets, so that accesses beyond 4 GiB from it are lost. Triton's Intel backend (3.9.0,
 `backends/intel/compiler.py`) builds kernels with `metadata["build_flags"]` that never contain this flag (only the GRF
 modes, `-cl-fp32-correctly-rounded-divide-sqrt` and `-cl-opt-disable`), and PyTorch allows the allocations.
 

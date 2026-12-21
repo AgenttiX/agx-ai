@@ -23,9 +23,17 @@ The experts-on-the-SSD items of [`TODO.md`](TODO.md):
   | Without | 19.4 t/s (59 %) | 243 / 18.3 t/s (66.6 %) | 25.1 t/s | 256 t/s | 2.7 GB |
   | **With the embedding on the SSD** | 19.4 t/s (59 %) | 244 / 17.7 t/s (60.1 %) | 25.0 t/s | 253 t/s | 3.4 GB |
 
-  The same speed within the noise. The 6.4k test's draft acceptance was lower in both runs with it, but within the
-  range of the same config without it on other days (59.5-68.5 %), and the rows are bit-identical; chat and edits,
-  with more tokens, have the same acceptance. The least RAM available depends on the desktop's programs (it fell from
+  The same speed within the noise. The 6.4k test's draft acceptance was lower in both runs with it, so the 6.4k test
+  was repeated on one image (the local build with `disk_embedding.py`, nothing mounted), toggling only the key, with
+  6 prompts per start:
+
+  | Start (alternating) | 1: without | 2: with | 3: without | 4: with |
+  |---|---|---|---|---|
+  | 6.4k generation (acceptance) | 17.7 t/s (65.0 %) | 18.1 t/s (61.2 %) | 17.6 t/s (58.1 %) | 18.6 t/s (64.9 %) |
+  | 6.4k prompt | 234 t/s | 237 t/s | 237 t/s | 237 t/s |
+
+  The acceptance varies as much without it (58.1-68.5 %) as with it (58.1-64.9 %): noise, and the rows are
+  bit-identical. The least RAM available depends on the desktop's programs (it fell from
   run to run); paired with the run before it, 0.7-1.0 GB more were left with the embedding on the SSD. Images and video
   ([`media_check.py`](../agx_ai/benchmark/README.md)): 5/5 right (an image 11.7 s, the 1080p video 42 s). The 1M
   config with it (one run of the 6.4k and edit tests): 6.4k 16.4 t/s (62.3 %), edits 21.5 t/s (before: 16.0 and 21.5),
