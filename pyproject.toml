@@ -211,6 +211,8 @@ project-excludes = [
 [[tool.pyrefly.sub-config]]
 matches = "vllm*/**"
 replace-imports-with-any = ["torch", "torch.*", "transformers", "transformers.*"]
+# The vllm extra cannot be installed on Windows, as Triton has only Linux wheels.
+ignore-missing-imports = ["vllm", "vllm.*"]
 
 # The same for the code of agx_ai/vllm, which runs in the images. vLLM and Triton are checked when the vllm extra is
 # installed ("uv sync --extra vllm"); the runtime's own modules (e.g. vllm.models.qwen3_8_flash_next) are only in the
@@ -224,7 +226,7 @@ ignore-missing-imports = ["openvino", "openvino.*", "openvino_tokenizers", "open
 [[tool.pyrefly.sub-config]]
 matches = "agx_ai/vllm/**"
 replace-imports-with-any = ["torch", "torch.*", "transformers", "transformers.*"]
-ignore-missing-imports = ["vllm", "vllm.*", "triton", "triton.*"]
+ignore-missing-imports = ["vllm", "vllm.*", "triton", "triton.*", "humming", "humming.*"]
 
 [tool.pytest.ini_options]
 # On clusters "--numprocesses=auto" creates processes according to the total number of CPU cores
