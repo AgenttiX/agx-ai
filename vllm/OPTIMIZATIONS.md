@@ -2407,7 +2407,7 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   power of two; host USM failed above 4 GiB; imported CPU memory was read 2.3x as slowly by the GPU.
   With an 11 GiB cache (the 512k config, 2026-12-21), a decoding step waits only 6.7 % of its time for the SSD (mean
   7.8 of 116 ms, ~6 of ~750 experts missing), so reading ahead while decoding (29-50 % of the predicted experts used)
-  would gain ~1-2 %: not built.
+  would gain ~1-2 %: not built. With a 6 GiB cache, the wait is 30 % of a step (45.8 of 154 ms, 59 experts missing).
 - **The token embedding by rows from a memory map, in a host task** (Qwen4-35B-A3B, 2026-12-21,
   [`../vllm-l14`](../vllm-l14/changelog.md#the-token-embedding-on-the-ssd-2026-12-21)): a step needs one 4 KiB row of
   the 0.95 GiB BF16 embedding per token. A SYCL host task on PyTorch's queue (as for the experts) copies them from a

@@ -38,10 +38,12 @@ The experts-on-the-SSD items of [`TODO.md`](TODO.md):
   ([`media_check.py`](../agx_ai/benchmark/README.md)): 5/5 right (an image 11.7 s, the 1080p video 42 s). The 1M
   config with it (one run of the 6.4k and edit tests): 6.4k 16.4 t/s (62.3 %), edits 21.5 t/s (before: 16.0 and 21.5),
   "Model loading took" 2.81 GiB, at least 4.65 GB of RAM left during these tests.
-- **Reading experts ahead while decoding, into staging slots: not built.** With the 11 GiB cache of the 512k config, a
+- **Reading experts ahead while decoding, into staging slots: not built for the default configs.** With the 11 GiB cache of the 512k config, a
   decoding step missed a median of 6 of ~750 experts and waited 6.1 ms of 114 ms for the SSD (mean 7.8 of 116 ms,
-  6.7 %; 90th percentile 14 ms, after prompts), over 279 logs of 20 steps (`AGX_EXPERT_LOG_STEPS=20`). The 21-41 ms of
-  the TODO were with 6 GiB. With 29-50 % of the predicted experts used, reading ahead could save ~1-2 % here.
+  6.7 %; 90th percentile 14 ms, after prompts), over 279 logs of 20 steps (`AGX_EXPERT_LOG_STEPS=20`). With 29-50 % of
+  the predicted experts used, reading ahead could save ~1-2 % here. The SSD config (6 GiB, 16384 tokens) in the same
+  way: a median of 59 missing experts and 45.8 of 154 ms waiting per step (mean 47.5 of 157 ms, 30 %; 286 logs; chat
+  15.0, 6.4k 14.1, edits 17.9 t/s in that run), so there it could pay (left in the TODO).
 - **The vision config with the experts on the SSD:** the 512k and 1M configs are that (5/5 in the media check).
 
 ## The published qwen4 image and a report of the 4 GiB bug (2026-12-21)

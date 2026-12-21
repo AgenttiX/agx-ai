@@ -12,9 +12,10 @@ Open work for this configuration, as of 2026-12-21. The measurements behind it a
 - `embedding_on_ssd` in the 262k and SSD configs too (0.95 GiB less memory; not measured there).
 - Experts on the SSD ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml),
   [changelog](changelog.md#experts-on-the-ssd-2026-12-11)):
-  - Reading ahead while decoding into staging slots, which only a hit commits: not worth it with the 11 GiB cache of
-    the 512k config (6.7 % of a step waiting for the SSD; [changelog](changelog.md#the-token-embedding-on-the-ssd-2026-12-21)),
-    possibly with the 6 GiB of the SSD config (21-41 ms per step on 2026-12-11).
+  - Reading ahead while decoding into staging slots, which only a hit commits, for the SSD config: with its 6 GiB a
+    step waits 30 % of its time for the SSD (45.8 of 154 ms, 59 experts missing), against 6.7 % with the 11 GiB of the
+    512k config, where it is not worth it ([changelog](changelog.md#the-token-embedding-on-the-ssd-2026-12-21)). The
+    prediction (the next layer's router on this layer's input) used only 29-50 % of its experts in 2026-12-11.
   - Under memory pressure (another program holding 14 GiB), chat fell from 10.5 to 6.4 t/s: why, and whether a 2 GiB
     cache does better there (the default is now 6 GiB: 20-25 % faster than 4 on the idle laptop). Needs the desktop
     starved of RAM on purpose: run it when the laptop is not in use.
