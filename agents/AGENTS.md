@@ -15,4 +15,4 @@ such as the command to run or the text to add to `AGENTS.md`.
 Report it immediately if it blocks the work or affects the results.
 Leave out one-off errors that are unlikely to recur. If there were no obstacles, omit the section.
 
-@/.claude/AGENTS.local.md
+@~/.claude/AGENTS.local.md
