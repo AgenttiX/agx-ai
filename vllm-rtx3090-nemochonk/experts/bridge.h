@@ -57,9 +57,10 @@ struct Direct {
 };
 
 // Tensor parallelism: the jobs of one GPU's CPU server, in memory that the servers of the other GPUs can read and claim
-// from (server.cpp, "Board"). A job is a range of neurons of one expert.
+// from (server.cpp, "Board"). A job is a range of neurons of one expert. With one GPU and NEMOCHONK_PREDICT, the server
+// has a board of its own, for its lists per L3 cache.
 constexpr int BOARD_JOBS = 1000;
-constexpr int BOARD_LISTS = 4;
+constexpr int BOARD_LISTS = 8;  // L3 caches: 8 CCXs of the 3970X with 2 threads each (agx-z2e), 4 on the 3975WX's
 
 struct BoardJob {
   int32_t expert;         // of the request's block

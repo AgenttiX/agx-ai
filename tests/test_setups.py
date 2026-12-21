@@ -179,7 +179,7 @@ def test_companions(host: FakeHost) -> None:
     setups.start(HYPERQWEN_QWEN4, pull=False)
     assert list(zip(host.cwds, host.commands, strict=True)) == [(HYPERQWEN_QWEN4, up), (embedding, up)]
     host.cwds.clear()
-    setups.stop(HYPERQWEN_QWEN4)
+    setups.stop(HYPERQWEN_QWEN4, stop_all=True)
     assert host.cwds == [embedding, HYPERQWEN_QWEN4]
     # Every companion exists, does not conflict with its configuration, and conflicts with the others on its GPU.
     for name, setup in setups.SETUPS.items():
@@ -206,8 +206,95 @@ def test_companions_first(host: FakeHost) -> None:
     assert (embedding / "docker-compose.ram.yml").is_file()
     assert nemochonk_env.get("COMPOSE_FILE") == os.environ.get("COMPOSE_FILE")
     host.cwds.clear()
-    setups.stop(nemochonk)
+    setups.stop(nemochonk, stop_all=True)
     assert host.cwds == [embedding, nemochonk]
+
+
+def test_stop_companion_kept(host: FakeHost) -> None:
+    """On agx-z2e, the embedding pair on the Radeon VII stays running when Mistral 5 Nano is stopped, unless --all."""
+    nemochonk = setups.REPO_DIR / "vllm-rtx3090-nemochonk"
+    embedding = setups.REPO_DIR / "vllm-radeon-vii-embedding"
+    setups.stop(nemochonk, host="agx-z2e-kubuntu")
+    assert host.cwds == [nemochonk]
+    host.cwds.clear()
+    setups.stop(nemochonk, stop_all=True, host="agx-z2e-kubuntu")
+    assert host.cwds == [embedding, nemochonk]
+    # A configuration of the Radeon VII that is named itself is stopped.
+    host.cwds.clear()
+    setups.stop(embedding, host="agx-z2e-kubuntu")
+    assert host.cwds == [embedding]
+
+
+def _z2e_containers() -> list[docker.Container]:
+    """Running containers of agx-z2e: Mistral 5 Nano with its Radeon VII worker, the embedding pair, and others."""
+    def container(name: str, directory: str) -> docker.Container:
+        return docker.Container(name, directory, str(setups.REPO_DIR / directory), frozenset())
+    return [
+        container("vllm-rtx3090-nemochonk", "vllm-rtx3090-nemochonk"),
+        container("nemochonk-rvii-experts", "vllm-rtx3090-nemochonk"),
+        container("vllm-radeon-vii-embedding", "vllm-radeon-vii-embedding"),
+        container("vllm-radeon-vii-reranker", "vllm-radeon-vii-embedding"),
+        container("llama-cpp-radeon-vii", "llama-cpp-radeon-vii"),
+        docker.Container("open-webui", "open-webui", "/srv/open-webui", frozenset({"8080"})),
+        docker.Container("plain", "", "", frozenset()),
+        # A directory of the repository that is not a configuration
+        docker.Container("misc", "agx_ai", str(setups.REPO_DIR / "agx_ai"), frozenset()),
+    ]
+
+
+def test_stop_all_configurations(host: FakeHost, monkeypatch: pytest.MonkeyPatch,
+                                 capsys: pytest.CaptureFixture[str]) -> None:
+    """Without a directory, all configurations of the repository are stopped, on agx-z2e except the Radeon VII's."""
+    monkeypatch.setattr(docker, "running_containers", _z2e_containers)
+    setups.stop_all_configurations(host="agx-z2e-kubuntu")
+    assert host.commands == [["docker", "stop", "vllm-rtx3090-nemochonk", "nemochonk-rvii-experts"]]
+    out = capsys.readouterr().out
+    assert "Leaving llama-cpp-radeon-vii running" in out
+    assert "Leaving vllm-radeon-vii-embedding running" in out
+    host.commands.clear()
+    setups.stop_all_configurations(stop_all=True, host="agx-z2e-kubuntu")
+    assert host.commands == [["docker", "stop", "vllm-rtx3090-nemochonk", "nemochonk-rvii-experts",
+                              "vllm-radeon-vii-embedding", "vllm-radeon-vii-reranker", "llama-cpp-radeon-vii"]]
+    # Other computers keep nothing running.
+    host.commands.clear()
+    setups.stop_all_configurations(host="other-host")
+    assert len(host.commands) == 1
+    assert len(host.commands[0]) == 2 + 5
+    # Nothing to stop
+    host.commands.clear()
+    monkeypatch.setattr(docker, "running_containers", lambda: _z2e_containers()[2:])
+    setups.stop_all_configurations(host="agx-z2e-kubuntu")
+    assert host.commands == []
+    assert "No configuration of this repository is running apart from those." in capsys.readouterr().out
+
+
+def test_stop_all_command(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``agx-ai stop`` without a directory stops all configurations, also on a computer without a default one."""
+    monkeypatch.setattr(docker, "running_containers", _z2e_containers)
+    monkeypatch.setattr(setups.socket, "gethostname", lambda: "agx-z2e-kubuntu")
+    main(["stop"])
+    assert host.commands == [["docker", "stop", "vllm-rtx3090-nemochonk", "nemochonk-rvii-experts"]]
+    host.commands.clear()
+    main(["stop", "--all"])
+    assert host.commands[0][-1] == "llama-cpp-radeon-vii"
+    host.commands.clear()
+    main(["stop", "vllm-rtx3090-nemochonk"])
+    assert host.cwds[-1:] == [setups.REPO_DIR / "vllm-rtx3090-nemochonk"]
+    assert host.commands == [["docker", "compose", "stop"]]
+    monkeypatch.setattr(setups.socket, "gethostname", lambda: "unknown-host")
+    host.commands.clear()
+    main(["stop"])
+    assert host.commands[0][-1] == "llama-cpp-radeon-vii"
+
+
+def test_kept_on_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert setups.kept_on_stop("agx-z2e-kubuntu") == (
+        "llama-cpp-radeon-vii", "vllm-radeon-vii", "vllm-radeon-vii-embedding")
+    monkeypatch.setattr(setups, "repo_alias", lambda host: "agx-z2e-kubuntu" if host == "hashed" else None)
+    assert setups.kept_on_stop("hashed") == setups.kept_on_stop("agx-z2e-kubuntu")
+    assert setups.kept_on_stop("other-host") == ()
+    for name in setups.kept_on_stop("agx-z2e-kubuntu"):
+        assert (setups.REPO_DIR / name / "docker-compose.yml").is_file()
 
 
 def test_start_without_hugepages(host: FakeHost) -> None:

@@ -53,6 +53,10 @@ services:
       # measured, experts/server.cpp), or by fixed costs (fixed); NEMOCHONK_STATS=n logs the split every n requests.
       NEMOCHONK_SPLIT: ${NEMOCHONK_SPLIT-}
       NEMOCHONK_STATS: ${NEMOCHONK_STATS-}
+      # 1: while they wait for the next block, the CPU threads read its cold experts (not the Radeon VII's), predicted by
+      # its router from this block's input, into their L3 caches. Off: the CPU's part got 1-4 % shorter, but the GPU's
+      # prediction costs as much, and edits were 2 % slower over 10 starts (README.md, "The CPU's experts in the L3 caches").
+      NEMOCHONK_PREDICT: ${NEMOCHONK_PREDICT-0}
       # The experts in the VRAM and on the Radeon VII follow the usage (README.md, "Experts that follow the
       # conversation"); 0: the fixed ranking, with 9.4 GiB less RAM
       NEMOCHONK_ADAPT: ${NEMOCHONK_ADAPT-1}

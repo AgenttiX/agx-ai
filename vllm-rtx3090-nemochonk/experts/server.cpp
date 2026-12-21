@@ -337,11 +337,30 @@ class Server {
   // ones are done, as no GPU sends its next request before the all-reduce has got every server's answer.
   // All servers must have the same x (the input is replicated) and the addresses of all GPUs' cold experts.
   // Called before the first request.
+  // With one GPU (n = 1, NEMOCHONK_PREDICT only), the board holds the decode steps' jobs in lists per L3 cache, so that
+  // the threads compute the neurons that they have read in advance (prefetch()); prompt chunks keep the server's own list.
   void share(Board* const* boards, int n, int own) {
     for (int i = 0; i < n; ++i)
       if (i != own) others_.push_back(boards[i]);
     board_ = boards[own];
+    tp_ = n > 1;
     if (env_double("NEMOCHONK_PREDICT", 0) > 0) group_by_cache();
+    // NEMOCHONK_PREDICT_SWITCH=1 (tests): /dev/shm/nemochonk-predict switches the prefetch of one GPU's server between
+    // requests (its first 8 bytes: 0 off, else on), for comparisons within one start
+    if (!tp_ && std::getenv("NEMOCHONK_PREDICT_SWITCH") && std::string(std::getenv("NEMOCHONK_PREDICT_SWITCH")) == "1") {
+      const int fd = shm_open("/nemochonk-predict", O_CREAT | O_RDWR, 0666);
+      if (fd >= 0) {
+        fchmod(fd, 0666);
+        if (ftruncate(fd, 64) == 0) {
+          void* p = mmap(nullptr, 64, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+          if (p != MAP_FAILED) {
+            switch_ = static_cast<uint64_t*>(p);
+            __atomic_store_n(switch_, 1, __ATOMIC_RELAXED);
+          }
+        }
+        close(fd);
+      }
+    }
   }
 
   // Start work of the host (one at a time, and only while the GPU sends no requests), and wait for its end.
@@ -386,8 +405,9 @@ class Server {
       if (at == caches.end()) caches.push_back(line);
     }
     const int n = static_cast<int>(caches.size());
-    if (n != 1 && n != 2 && n != BOARD_LISTS) {
-      std::fprintf(stderr, "nemo: NEMOCHONK_PREDICT is off: the CPUs have %d L3 caches instead of 1, 2 or 4\n", n);
+    // A power of two: an expert's parts (at least one per cache, parts()) must be whole blocks of 32 neurons
+    if (n > BOARD_LISTS || (n & (n - 1))) {
+      std::fprintf(stderr, "nemo: NEMOCHONK_PREDICT is off: the CPUs have %d L3 caches instead of 1, 2, 4 or 8\n", n);
       return;
     }
     for (int i = 0; i < n_; ++i) {
@@ -405,7 +425,9 @@ class Server {
     const Prediction& p = shared_->predictions[bell % 64];
     const int n = std::min(std::max(p.n, 0), PREDICTED), block = p.block;
     if (block < 0 || block >= BLOCKS) return;
-    run([this, &p, n, block, bell](int id) {
+    // Not those of the Radeon VII, which the GPU sends here too (slot -1)
+    const bool rvii = rvii_.up();
+    run([this, &p, n, block, bell, rvii](int id) {
       const int parts = groups_ * group_size_[id], part = group_[id] * group_size_[id] + place_in_group_[id];
       const size_t from = static_cast<size_t>(I) * part / parts, to = static_cast<size_t>(I) * (part + 1) / parts;
       __m256i sum = _mm256_setzero_si256();
@@ -413,17 +435,20 @@ class Server {
         for (size_t k = 0; k < bytes; k += 64)
           sum = _mm256_xor_si256(sum, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(at + k)));
       };
-      for (int i = 0; i < n; ++i) {
-        const int expert = p.ids[i];
-        if (expert < 0 || expert >= EXPERTS) continue;
-        const Expert e{experts_[block * EXPERTS + expert]};
-        read(e.s1() + from * (LATENT / 32), (to - from) * (LATENT / 32));
-        for (const uint8_t* w : {e.w1(), e.w2()})
+      // First w1 (and s1) of all of them, then w2: the kernel reads all of w1 but only the rows of w2's active neurons
+      // (~46 %), so w1 saves more reads from the RAM per byte, and the next request often comes before the end.
+      for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < n; ++i) {
+          const int expert = p.ids[i];
+          if (expert < 0 || expert >= EXPERTS || (rvii && rvii_.slot(block, expert) >= 0)) continue;
+          const Expert e{experts_[block * EXPERTS + expert]};
+          if (pass == 0) read(e.s1() + from * (LATENT / 32), (to - from) * (LATENT / 32));
+          const uint8_t* w = pass == 0 ? e.w1() : e.w2();
           for (size_t row = from; row < to; row += 8) {  // 3 KiB
             if (__atomic_load_n(&shared_->doorbell, __ATOMIC_RELAXED) != bell) return;
             read(w + row * (LATENT / 2), 8 * LATENT / 2);
           }
-      }
+        }
       asm volatile("" : : "x"(sum));  // the reads are not optimized away
     });
     ++prefetches_;
@@ -443,7 +468,7 @@ class Server {
         idle = false;
       }
       if (bell == seen) {
-        if (predict_ && bell != prefetched && bell &&
+        if (predict_ && predicting() && bell != prefetched && bell &&
             __atomic_load_n(&shared_->predictions[bell % 64].bell, __ATOMIC_ACQUIRE) == bell) {
           prefetched = bell;
           prefetch(bell);
@@ -524,17 +549,25 @@ class Server {
     if (predict_ && number > 1) {  // how good the prediction was, for NEMOCHONK_STATS
       const Prediction& p = shared_->predictions[(block + BLOCKS - 1) % BLOCKS];
       if (p.block == block && p.bell / 64 == number - 1) {
-        for (int i = 0; i < std::min(p.n, PREDICTED); ++i)
-          predicted_right_ += p.ids[i] >= 0 && count[p.ids[i] % EXPERTS] > 0;
-        predicted_ += p.n;
+        // Only the experts that the CPU computes, not the Radeon VII's (which prefetch() leaves out)
+        bool cpu[EXPERTS] = {};
+        for (int e : mine) cpu[e] = true;
+        for (int i = 0; i < std::min(p.n, PREDICTED); ++i) {
+          const int e = p.ids[i];
+          if (e < 0 || e >= EXPERTS || (rvii && rvii_.slot(block, e) >= 0)) continue;
+          ++predicted_;
+          predicted_right_ += cpu[e];
+        }
         predictable_ += mine.size();
       }
     }
     jobs_.clear();
-    const int split = parts(mine.size());
+    // The board: always with tensor parallelism; with one GPU, while the prefetch is on and the jobs fit
+    const bool board = board_ && (tp_ || (predicting() && mine.size() * groups_ <= static_cast<size_t>(BOARD_JOBS)));
+    const int split = parts(mine.size(), board);
     for (int e : mine)
       add_jobs(experts_[block * EXPERTS + e], pair_tokens_ + first[e], pair_weights_ + first[e], count[e], split);
-    if (board_) publish(block, number, mine, first, count, pairs, split);
+    if (board) publish(block, number, mine, first, count, pairs, split);
     if (!rvii_jobs_.empty()) rvii_.send(rvii_jobs_, x_, tokens);
     const auto cpu_start = std::chrono::steady_clock::now();
     compute(x_, tokens, out.y);
@@ -557,7 +590,7 @@ class Server {
       jobs_.clear();
       for (int e : its)
         add_jobs(experts_[block * EXPERTS + e], pair_tokens_ + first[e], pair_weights_ + first[e], count[e],
-                 parts(its.size()));
+                 parts(its.size(), false));
       compute(x_, tokens, extra.data());
       for (size_t i = 0; i < extra.size(); ++i) out.y[i] += extra[i];
     }
@@ -595,16 +628,20 @@ class Server {
   }
 
   // Parts per expert: the few experts of a decode step are split further, so that all threads have work (one thread
-  // reads ~4-5 GB/s, 16 threads ~70 GB/s together). 2 to 16 parts of whole blocks of 32 neurons.
-  int parts(size_t experts) const {
+  // reads ~4-5 GB/s, 16 threads ~70 GB/s together). 2 to 16 parts of whole blocks of 32 neurons. board: the jobs go on
+  // the board (always with tensor parallelism), whose lists per L3 cache need at least one part each.
+  int parts(size_t experts, bool board) const {
     int p = 2;
-    // With tensor parallelism, smaller jobs, so that the servers finish together
-    const double jobs = jobs_per_thread_ > 0 ? jobs_per_thread_ : board_ ? 8 : 2;
+    // On the board, smaller jobs, so that the servers finish together
+    const double jobs = jobs_per_thread_ > 0 ? jobs_per_thread_ : board ? 8 : 2;
     while (p < 16 && experts * p < static_cast<size_t>(jobs * n_)) p *= 2;
-    while (board_ && experts * p > BOARD_JOBS) p /= 2;
-    p = std::max(p, groups_);
+    while (board && experts * p > BOARD_JOBS) p /= 2;
+    if (board) p = std::max(p, groups_);
     return p;
   }
+
+  // Whether the prefetch is on (NEMOCHONK_PREDICT_SWITCH)
+  bool predicting() const { return !switch_ || __atomic_load_n(switch_, __ATOMIC_RELAXED) != 0; }
 
   // Put the request's jobs on the board, those with the most tokens first (as compute() sorts them)
   void publish(int block, uint64_t number, const std::vector<int>& mine, const int* first, const int* count, int pairs,
@@ -690,7 +727,7 @@ class Server {
     for (int j = 0; j < work_.n_experts; ++j) {
       const int from = work_.offsets[j];
       add_jobs(work_.experts[j], work_.pairs + from, work_.weights + from, work_.offsets[j + 1] - from,
-               parts(work_.n_experts));
+               parts(work_.n_experts, tp_));
     }
     compute(work_.x, work_.tokens, work_.y);
     work_end_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -787,6 +824,8 @@ class Server {
   bool used_[256] = {};
   Board* board_ = nullptr;  // with tensor parallelism: this server's, and the other servers'
   std::vector<Board*> others_;
+  bool tp_ = false;              // other GPUs' servers share the boards
+  uint64_t* switch_ = nullptr;  // NEMOCHONK_PREDICT_SWITCH
   std::vector<int> order_;
   uint64_t bell_ = 0;  // the request on the board that is being computed, 0 for other work
   int block_ = 0;

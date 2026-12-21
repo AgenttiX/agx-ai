@@ -13,6 +13,15 @@ comparisons of 8 and 6 starts in alternating order); prompts unchanged. README.m
   as some of them (the sparse attention's qkv) in the published image; no wrong answers were seen.
 - Not adopted: a CUDA-core GEMV for the dense layers (faster only for one token), other tiles of Humming's w1 (3-5 µs per block).
 
+## 2026-12-21: the order of the prefetch (not run here yet)
+
+From `../vllm-rtx3090-nemochonk` (its README.md, "The CPU's experts in the L3 caches"), in the shared image:
+
+- The prefetch reads w1 of all predicted experts first, then their w2. Offline on the 3970X with two servers on this machine's
+  layout of cores: 344-345 instead of 353-354 µs per request at 260 µs of idle time, 317 instead of 321-323 at 400 µs.
+- The boards have 8 lists instead of 4 (for one GPU on the 3970X's 8 CCXs); with tensor parallelism, the servers use as many as
+  before.
+
 ## 2026-12-20: a faster CPU kernel
 
 Decode steps 1.5-2.2 % shorter (chat 15.66 instead of 15.89 ms, edits 17.13 instead of 17.41), prompts of 32k tokens 2 % faster, both

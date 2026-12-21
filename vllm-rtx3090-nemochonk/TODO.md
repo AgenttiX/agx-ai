@@ -22,7 +22,23 @@
   (`rvii_experts/README.md`). It waits for the CPU now, which takes ~4 times as long. After overclocking the CPU and the
   RAM, measure the split again (`NEMOCHONK_STATS=2000`), and then also a kernel for jobs of 2 tokens (four agents: 24 % more
   jobs than needed now).
-- The CPU: w1's rows are read whole (only w2's zero rows are skipped).
+- The CPU: w1's rows are read whole (only w2's zero rows are skipped). A decode step's experts from the RAM are read at its
+  bandwidth (64-66 of 68 GB/s), so only fewer bytes or more of them in the L3 caches help:
+  - **Parallel requests and the prediction:** the default (`NEMOCHONK_PREDICT=0`) was decided on single requests. With four
+    agents the CPU computes ~10 experts per block instead of ~4, and within one start the prefetch gave 217 and 224 against
+    210-211 t/s in total. Compare `concurrent_agents --depth 16000 --agents 4` over 3 + 3 alternating starts.
+  - The prefetch (`NEMOCHONK_PREDICT=1`, README.md, "The CPU's experts in the L3 caches") shortens the CPU's part, but the
+    GPU's part (the next block's router and `experts/predict.cu` on a second stream in the CUDA graphs) costs about as
+    much: edits 2 % slower across starts. Profile what that part costs in the graph (the kernels, the joins of the
+    streams), and make it cheaper, e.g. one kernel for the router's top 10 of the few tokens instead of a GEMM and a
+    ranking of 512 experts on one SM. Only then is the rest of this worth it.
+  - It finds 47-48 % of the CPU's experts, and 33-34 % of the prefetched ones are used. The prediction takes each token's
+    top 10 (`experts/predict.cu`); try fewer or more, and prefer the experts that several tokens share.
+  - With several requests, up to 60 experts are predicted, more than a CCX's L3 cache holds of them (16 MB, ~0.4 MB per
+    expert): the last ones read can push out the most probable ones. Four agents: 198-224 t/s with the prefetch, 210-211
+    without (the first run of each start slower). Limit the prefetch to what the cache holds, and measure more runs.
+  - The split between the CPU and the Radeon VII fits one line to all of the CPU's experts, prefetched or not; it could
+    give the CPU the prefetched ones and the Radeon VII the others.
 - Images: the tower in CUDA graphs or with int8 weights (~0.6 s for 1540 x 1540 pixels, the copies over PCIe overlap);
   several images of a request in one batch are already encoded together (up to `NEMOCHONK_VISION_PATCHES`).
 - Prompts: with chunks of 8192 tokens, the RTX 3090's own work is the limit now (40 fewer copied experts per block: 1 % less

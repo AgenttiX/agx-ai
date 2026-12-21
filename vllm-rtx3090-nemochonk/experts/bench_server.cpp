@@ -17,6 +17,7 @@
 // The last two arguments: UNEVEN=1 draws each cold expert's server at random, as the rankings do in the model (with the
 // same number for every server, a benchmark cannot show the servers waiting for each other), and STEAL=1 lets the servers
 // claim each other's jobs, as NEMOCHONK_STEAL=1 does (the default with tensor parallelism).
+// With one server, STEAL=1 gives it a board of its own, as NEMOCHONK_PREDICT=1 does with one GPU (agx_offload.py).
 // The main thread stands in for the GPUs and spins on the answers: it takes the first allowed core outside CPUS (here 0).
 // To compare two versions, set POOL_GB=6 PLACE=fast (and -m 10g): each run gets another part of the RAM, whose speed differs, and
 // without it the same kernel took 271-302 us, with it the same within ~1 %.

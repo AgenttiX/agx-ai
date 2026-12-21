@@ -15,6 +15,13 @@ configurations, so that they start without root (Flash-Next's expert arena uses 
 (for ``vllm-rtx3090-hyperqwen-qwen4`` the embedding model and the reranker of ``vllm-radeon-vii-embedding``; for
 ``vllm-rtx3090-nemochonk`` the same pair in its variant with the weights in RAM, started first).
 
+``stop`` without a directory stops the running containers of all configurations of this repository on this computer,
+except those that the computer keeps running (:data:`KEEP_ON_STOP`: on agx-z2e the configurations of the Radeon VII,
+i.e. the embedding model and the reranker that other services use, and its LLM servers; the expert workers that the
+RTX 3090 configurations run on the Radeon VII are stopped with them). ``--all`` stops those too, and it also applies to
+the companions when a directory is given: ``stop vllm-rtx3090-nemochonk`` leaves the embedding pair running, while a
+configuration that is named itself is always stopped.
+
 ``models`` lists the models that a configuration serves through an OpenAI-compatible API, with their host ports, as
 the configuration is set in its ``.env``. They are read from the resolved Compose configuration and the files that it
 mounts: the ``served-model-name`` (else ``model``) of a vLLM YAML configuration mounted at ``/etc/vllm/config.yaml``
@@ -103,6 +110,10 @@ _Z2E_GPU_DIRS: tuple[str, ...] = (
     "vllm-radeon-vii", "vllm-radeon-vii-embedding",
 )
 
+#: The configurations of the Radeon VII of agx-z2e that run on it alone (the expert workers of the RTX 3090
+#: configurations are services of those configurations)
+_Z2E_RADEON_VII_DIRS: tuple[str, ...] = ("llama-cpp-radeon-vii", "vllm-radeon-vii", "vllm-radeon-vii-embedding")
+
 #: The configurations of the two RTX A4000 of the big machine (also those on other ports)
 _A4000_GPU_DIRS: tuple[str, ...] = (
     "llama-cpp-rtx-a4000", "vllm-rtx-a4000", "vllm-rtx-a4000-qwen4", "vllm-rtx-a4000-nemochonk",
@@ -150,6 +161,18 @@ DEFAULT_DIRS: dict[str, str] = {
     "agx-z2e-kubuntu": "vllm-rtx3090-hyperqwen-qwen4",
     "big-machine": "vllm-rtx-a4000-qwen4",
 }
+
+#: The configuration directories that ``stop`` leaves running unless ``--all`` is given, per computer (by its hostname,
+#: or by its name in the repository)
+KEEP_ON_STOP: dict[str, tuple[str, ...]] = {
+    "agx-z2e-kubuntu": _Z2E_RADEON_VII_DIRS,
+}
+
+
+def kept_on_stop(host: str | None = None) -> tuple[str, ...]:
+    """The directories that ``stop`` leaves running without ``--all`` on a computer (default: this one)."""
+    host = host or socket.gethostname()
+    return KEEP_ON_STOP.get(host) or KEEP_ON_STOP.get(repo_alias(host) or "") or ()
 
 
 def default_directory(host: str | None = None) -> str | None:
@@ -380,12 +403,50 @@ def start(directory: Path, use_hugepages: bool = True, pull: bool = True, remove
             start(companion, use_hugepages, pull, remove_orphans, compact=False, extra_env=setup.companion_env)
 
 
-def stop(directory: Path, keep_hugepages: bool = False) -> None:
-    """Stop the companions of the configuration and the configuration, and release its huge pages."""
+def stop(directory: Path, keep_hugepages: bool = False, stop_all: bool = False, host: str | None = None) -> None:
+    """Stop the companions of the configuration and the configuration, and release its huge pages.
+
+    The companions that the computer keeps running (:data:`KEEP_ON_STOP`) are left running unless ``stop_all``.
+    """
+    kept = () if stop_all else kept_on_stop(host)
     for companion in companions_of(directory):
-        stop(companion, keep_hugepages)
+        if companion.name not in kept:
+            stop(companion, keep_hugepages, stop_all, host)
     misc.run(["docker", "compose", "stop"], cwd=directory)
     if setup_of(directory).hugepages_1g and not keep_hugepages:
+        release_hugepages()
+
+
+def configuration_containers(containers: list[Container]) -> dict[str, list[Container]]:
+    """The containers of the configurations of this repository, by the name of their configuration directory."""
+    result: dict[str, list[Container]] = {}
+    for c in containers:
+        if not c.working_dir:
+            continue
+        path = Path(c.working_dir)
+        if path.parent == REPO_DIR and (path / "docker-compose.yml").is_file():
+            result.setdefault(path.name, []).append(c)
+    return result
+
+
+def stop_all_configurations(keep_hugepages: bool = False, stop_all: bool = False, host: str | None = None) -> None:
+    """Stop the running containers of all configurations of this repository on this computer.
+
+    Those of the configurations that the computer keeps running (:data:`KEEP_ON_STOP`) are left running unless
+    ``stop_all``. The containers are stopped by name, so that also the services of a variant's extra compose file are
+    stopped, with the stop timeouts that Compose gave them.
+    """
+    kept = () if stop_all else kept_on_stop(host)
+    by_dir = configuration_containers(docker.running_containers())
+    to_stop = {name: cs for name, cs in by_dir.items() if name not in kept}
+    for name in sorted(by_dir.keys() - to_stop.keys()):
+        print(f"Leaving {name} running (stop it with --all or by its directory).")
+    if not to_stop:
+        print("No configuration of this repository is running" + (" apart from those." if by_dir else "."))
+    else:
+        print("Stopping " + ", ".join(sorted(to_stop)))
+        misc.run(["docker", "stop", *(c.name for cs in to_stop.values() for c in cs)])
+    if not keep_hugepages and any(setup_of(REPO_DIR / name).hugepages_1g for name in to_stop):
         release_hugepages()
 
 
