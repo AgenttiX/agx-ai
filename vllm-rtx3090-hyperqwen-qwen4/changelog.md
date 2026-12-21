@@ -1,7 +1,7 @@
 # Changelog
 
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
-[Earlier sections of the README](#earlier-sections-of-the-readme).
+[`README.md`](README.md) and in [Earlier sections of the README](#earlier-sections-of-the-readme).
 
 ## 2026-12-17: the image of GitHub Actions, with the smaller streamed vision tower
 

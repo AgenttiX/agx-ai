@@ -170,54 +170,13 @@ docker run --rm --user 1000:1000 -v ~/.cache:/home/mika/.cache -e HF_HUB_CACHE=/
 
 With the token embedding in pinned RAM, the model takes 18.0 GiB on the GPU.
 
-## The Radeon VII (2026-12-05, evening)
-
-The worker of [`rvii_experts/`](rvii_experts/README.md) keeps the routed experts of all 40 layers (15.47 GiB) in the
-Radeon VII's VRAM, and vLLM sends it the routing and x of the layers in `QWEN4_RVII_LAYERS` (the first ones, a prefix
-is not required) instead of computing their experts, whose weights it releases on the RTX 3090 (0.39 GiB per layer).
-The results of all 40 layers matched vLLM's own experts within 2e-3 to 1e-2 of each output's range (BF16), in prefill
-and decode. Labels "vLLM Qwen4 rvii ..." in the benchmark results.
-
-Quality (as above, MTP off, 80000 tokens, against the same reference), with all 40 layers on the Radeon VII:
-
-| Variant | Correct | Same answers as the reference | Mean KLD | KLD 99 % | Changed top tokens |
-|---|---|---|---|---|---|
-| Noise floor (from above) | 159 | 164 | 0.0182 | 0.462 | 12 |
-| FP16 Gated DeltaNet state (the 129024-token configuration) | 162 | 166 | 0.0110 | 0.331 | 10 |
-| + all 40 layers' experts on the Radeon VII | 161 | 162 | 0.0137 | 0.460 | 14 |
-
-Speed and memory (the prompt `max-model-len - 1500` tokens, unless noted):
-
-| Layers on the Radeon VII | Context | KV tokens | Chat | Code context 6.4k / 32k / 100k | Edits | Prompts | Peak VRAM, server / total |
-|---|---|---|---|---|---|---|---|
-| none (the 129024-token configuration) | 129024 | 136784 | 205 t/s | 201 / 205 / 207 t/s | 260 t/s | 7300-7980 t/s | 21216 / 23506 MiB |
-| 0-39, first version of vLLM's side | 129024 | 136784 | 149 t/s | 146 / 152 / 148 t/s | 193 t/s | 1780-1820 t/s (6k prompt) | 6138 / 8442 MiB |
-| 0-39 | 129024 | 136784 | 164 t/s | 160 / 166 / 166 t/s | 212 t/s | 3200-3320 t/s | 6138 / 8430 MiB |
-| **0-3** | **262144** | **275830** | **189 t/s** | **189 / 195 / 194 t/s** | **247 t/s** | **6490-6930 t/s** | **21282 / 23580 MiB** |
-| 0-31, 14.6 GB of KV cache | 1048576 | 1190336 | - | - | - | 3040 t/s (1047076 tokens) | 21192 / 23498 MiB |
-| 0-29 | 1048576 | 1113830 | 170 t/s | 167 / 168 / 175 t/s | 221 t/s | 3710-3910 t/s; 3120 t/s over 1047076 tokens | 21056 / 23358 MiB |
-| (for comparison: 3 layers in RAM, int8 hyper-connections) | 262144 | 275830 | 150 t/s | 146 / 155 / 148 t/s | 192 t/s | 5240-5670 t/s | 21308 / 23604 MiB |
-
-- **Generation:** each layer on the Radeon VII costs ~0.7 % (the round trip, ~50-100 µs per layer and step for 1-3
-  tokens, minus the RTX 3090's own experts); a layer in RAM ~7 %. The 262k variant no longer needs the int8
-  hyper-connections either (they cost 4 %).
-- **Prompts:** the worker takes ~6 ms per layer and 1152-token chunk (real prompts use 80-220 of a layer's 256
-  experts), while the RTX 3090 waits: ~1.5 % per layer. The first version of vLLM's side polled in every program of
-  the copy kernel with volatile loads (6.7 ms per response of 1152 tokens instead of 0.19 ms); the worker first launched
-  the down projection per expert (14.5 instead of 6.4 ms).
-- **Context:** the model's maximum, 1048576 tokens, needs ~12.3 KB of KV cache per token (FP8 QSA layers, the GDN
-  state per block); 29-30 layers free enough (see below). A 1M-token prompt takes 3.9 min (see the micro-batches below).
-- The worker loads the layers of `QWEN4_RVII_LAYERS` (0.39 GiB each; the measurements above had all 40 loaded, 16.9
-  of 17.2 GB with the prefill buffers of 2304 tokens). The `rvii` variants and Flash-Next's `rvii-experts` exclude
-  each other (the latter fills the Radeon VII).
-
 ## Images and videos (2026-12-06)
 
 Qwen4's vision tower is Qwen3-VL's (27 layers, hidden size 1152, patches of 16, no deepstack; BF16 weights under
 `model.visual.`), so it runs where hyperqwen's does: in the `rvii-vision` service on the Radeon VII (FP16,
 [`../agx_ai/vllm/hyperqwen/rvii_vision/server.py`](../agx_ai/vllm/hyperqwen/rvii_vision/server.py), next to the expert
 worker), with the CPU as fallback when the service is not running (`cpu_vision.py`, FP32, 32 threads). The tower takes
-no VRAM of the RTX 3090, so the context stays at 1048576 tokens; the text speed is unchanged (the final run below).
+no VRAM of the RTX 3090, so the context stays at 1048576 tokens; the text speed is unchanged ([the final run](changelog.md#the-final-run-2026-12-06)).
 With the worker's 29 layers (11.9 GiB) the Radeon VII has ~4.5 GiB left: the service returns PyTorch's cached memory
 after each request (`QWEN_VISION_EMPTY_CACHE=1`) and rests at ~1.4 GiB (peak 15698 of 16368 MiB in the final run, with
 a video).
@@ -233,10 +192,10 @@ for multimodal models, which `qwen4.patch` allows without deepstack (item 11).
 
 ## Not tried
 
-- The MTP layer's experts on the Radeon VII (see above).
+- The MTP layer's experts on the Radeon VII (see [`changelog.md`](changelog.md)).
 - The PLE table on disk (`engram-config: {"disk_offload": true}`) instead of pinned RAM, to free ~41 GB of RAM (~49
   GB are free with everything running, so it is not needed).
-- Tuning Triton's MoE kernel (see above).
+- Tuning Triton's MoE kernel (see [`changelog.md`](changelog.md)).
 - An FP8 indexer cache (`attention-config: {"indexer_kv_dtype": "fp8"}`): half the decode logits' reads (~0.4 ms
   per step at 1M tokens, ~3 %) and ~340 MB of VRAM (almost one layer less on the Radeon VII, ~0.7 % of
   generation). Triton has no `fp8e4nv` on sm_86 at all, so the four kernels that read or write the cache would have

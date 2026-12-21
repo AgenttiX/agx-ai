@@ -1305,7 +1305,7 @@ The large kernels read their weights near the bandwidth; the small ones are what
 `flash-next.patch`; `QWEN38_DECODE_KERNELS=0` turns them off), each timed in CUDA graphs over 40 layers' weights:
 
 - **The hyper-connection mix in two launches** instead of five, the kernels of
-  [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#decode-kernels-2026-12-09) (same architecture): the down
+  [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/changelog.md#decode-kernels-2026-12-09) (same architecture): the down
   projection in 8 split-K slices whose last program per column block adds them up in a fixed order and applies the
   SiLU, then the up projection with the gate mix. 22.0 instead of 24.3 µs per mix (1-8 tokens), within one BF16
   ulp of the runtime's path (0.02-2 % of the elements differ for 1-8 tokens: another summation order).

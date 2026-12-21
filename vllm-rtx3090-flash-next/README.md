@@ -114,7 +114,8 @@ input and a faster CPU expert kernel:
     `flash-next.patch`, the hint kernel in [`bridge_agx_kernels.cuh`](cpu_moe/bridge_agx_kernels.cuh)), see
     [Pre-gating prefetch](changelog.md#pre-gating-prefetch-2026-11-24),
   - (2026-11-25) the bridge kernels of the Radeon VII in prefill ([`bridge_agx_kernels.cuh`](cpu_moe/bridge_agx_kernels.cuh),
-    [`bridge_agx_host.cuh`](cpu_moe/bridge_agx_host.cuh)), see below,
+    [`bridge_agx_host.cuh`](cpu_moe/bridge_agx_host.cuh)), see
+    [Radeon VII in prefill and automatic re-ranking](changelog.md#radeon-vii-in-prefill-and-automatic-re-ranking-2026-11-25),
   - (2026-11-26) the decode requests in BF16 and up to 8 tokens per decode step in the CPU's and the Radeon VII's
     decode path, see [BF16 decode requests and the adaptive MTP depth](changelog.md#bf16-decode-requests-and-the-adaptive-mtp-depth-2026-11-26),
   - (2026-11-30) `QWEN38_CPU_EXPERTS_SKIP_BELOW=w` (off): in decode, the CPU skips the (token, expert) pairs with a
@@ -162,7 +163,7 @@ and `mtp-adaptive.patch` with all of their code); the dated sections of [`change
 The CPU vision tower takes 1.7 GiB of RAM, and a video up to ~1.5 GiB more while it is encoded, so the container
 needs a few GiB more than the expert arena (see the `mem_limit` in [`docker-compose.yml`](docker-compose.yml)). transformers logs once at startup that
 `video_max_pixels` "is not a valid argument for this processor and will be ignored"; the patch removes it before the
-processor calls, and the budget is applied (see the measurements).
+processor calls, and the budget is applied (see the measurements in [`changelog.md`](changelog.md)).
 
 ## Checkpoint with int8 dense layers (2026-10-26)
 
