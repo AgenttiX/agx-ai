@@ -19,9 +19,10 @@
   speed of the rest. ``NEMOCHONK_PLACE=1`` measures the places of the cold experts in the RAM at the start, and puts the
   most used ones in the fastest places. ``NEMOCHONK_PLACE_EXTRA=n`` allocates n GiB more on each GPU's process for the
   measurement, and gives the slowest places back.
-- With ``NEMOCHONK_PREDICT=1`` (default 0, only with tensor parallelism), the CPU reads the next block's cold experts
-  into its L3 caches while it waits for the request. The residual changes slowly from block to block, so the next
-  block's router predicts them from this block's input (``experts/predict.cu``). The output does not depend on it.
+- With ``NEMOCHONK_PREDICT=1`` (default 0), the CPU reads the next block's cold experts into its L3 caches while it
+  waits for the request. The residual changes slowly from block to block, so the next block's router predicts them from
+  this block's input (``experts/predict.cu``). The output does not depend on it. With one GPU, the server then has a
+  board of its own for its lists of jobs per L3 cache (``experts/server.cpp``), and leaves out the Radeon VII's experts.
 """
 
 from __future__ import annotations
@@ -472,8 +473,12 @@ class Offload:
         self.radeon: RadeonPrompts | None = None
         if self.split and self.arena is None and os.environ.get("NEMOCHONK_RVII_PREFILL", "1") == "1":
             self.radeon = RadeonPrompts(self.lib, self.server)
+        predict = os.environ.get("NEMOCHONK_PREDICT", "0") == "1"
         if self.steal:
             self._share({(b, e): int(i) for i, (b, e) in zip(places, cold, strict=True)}, fd)
+        elif predict and self.ranks == 1:  # a board of its own, for the lists per L3 cache
+            self.board: mmap.mmap = mmap.mmap(-1, -(-self.lib.nemo_board_bytes() // mmap.PAGESIZE) * mmap.PAGESIZE)
+            self.lib.nemo_server_share(self.server, (ctypes.c_void_p * 1)(address_of(self.board)), 1, 0)
         # The cold experts that the GPU computes from the RAM in decode steps
         self.direct: int = int(os.environ.get("NEMOCHONK_DIRECT", "0"))
         self.direct_share: float = float(os.environ.get("NEMOCHONK_DIRECT_SHARE", "0.35"))
@@ -492,7 +497,7 @@ class Offload:
         self.predicting: bool = False
         #: Each block's router and the biases of its scores, if the next block's experts are predicted
         self.routers: dict[int, tuple[Any, torch.Tensor | None]] = (
-            routers if self.steal and os.environ.get("NEMOCHONK_PREDICT", "0") == "1" else {})
+            routers if predict and (self.steal or self.ranks == 1) else {})
         self.placement: ctypes.c_void_p | None = self._start_placement(rankings) if self.adapt and self.hot else None
         logger.warning("Experts of GPU %d of %d: %d per block on the GPU, %d (%.1f GiB) in RAM, CPU threads %s, "
                        "loaded in %.0f s", self.rank, self.ranks, self.hot, len(cold), len(cold) * self.bytes / 2**30,
