@@ -1,14 +1,8 @@
 # TODO: vLLM on the ThinkPad T480
 
-Open work for this configuration, as of 2026-12-21. The measurements behind it are in the [README](README.md), and more
+Open work for this configuration, as of 2026-12-22. The measurements behind it are in the [README](README.md), and more
 ideas in its section [Not tried](README.md#not-tried).
 
-- Rebuild the image with `cpu_vision.py` and `dp4a_w4a8_cpu.cpp` of the evening of 2026-12-21 (the streamed vision
-  tower, `QWEN38_VISION_DEVICE=stream`, now set in `docker-compose.yml`; the CPU attention's row scales; measured with
-  the files mounted into the image of `ee9d418`). **Until then, the image's `cpu_vision.py` does not know `stream` and
-  vLLM would build its own vision tower on the GPU**: set `QWEN38_VISION_DEVICE: cpu` in `docker-compose.yml` if the
-  server has to restart before the new image is published. Then `agx-ai start` and `media_check.py image repeat
-  video` with the image.
 - The streamed vision tower (README.md#the-streamed-vision-tower-2026-12-21): its SGEMMs take 7.7 of its 13.2 s per
   image at ~440 GFLOPS (cuBLAS); `cc_gemm` of `cc_tower.py` (FP16 inputs, FP32 sums) was 4.4-4.8 times cuBLAS on the
   T550 but has not been measured on Pascal, and would need FP16 weights (the error against the CPU's FP32 to be
@@ -30,8 +24,6 @@ ideas in its section [Not tried](README.md#not-tried).
   like cuBLAS's `gemv2T_kernel_val<..., 128, 16, 2, 4>` (the CUDA-core GEMV changed some expert choices), `topkGating`
   fused with the post to the CPU, and for sampled requests the top-k and top-p kernel (one block over the vocabulary,
   0.35 ms per token).
-- Rebuild the image with the faster top-k and FP8 decode of the CPU's QSA attention (2026-12-14, measured in a test
-  server with the file mounted); no full benchmark needed (~1.2 ms per token at 100k tokens).
 - The T550 (`../vllm-t550`): measure `VLLM_DP4A_CPU_MOE_PREFETCH` (0 and 1024) with the new kernel; its row pairs are on
   there too (bit-identical, not yet measured on the i7-1260P).
 - Undervolt the GPU with a clock offset ([instructions](https://github.com/AgenttiX/overclocking/blob/main/t480/gpu-undervolt.md)); needs root, not applied yet.

@@ -3,6 +3,12 @@
 Major changes and their results. The earlier history (since 2026-11-30) is in the [README](README.md), section by
 section with dates.
 
+## 2026-12-22
+
+- The image of `6adeecd` (the streamed vision tower, the CPU attention's row scales): an image 22.5 s and a 20-s video
+  81.1 s to the first token, peak VRAM 1981 MiB, as with the mounted files
+  ([README](README.md#the-image-of-the-evening-of-2026-12-21)).
+
 ## 2026-12-21 (evening): the image, the streamed vision tower, the CPU attention's row scales
 
 - The image of `ee9d418` (the NVFP4 default): `agx-ai start`, 255k-token depth test 115.2 / 13.0 t/s, peak VRAM 1979
