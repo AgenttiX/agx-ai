@@ -99,8 +99,11 @@ CPU kernels such as experts in RAM or vLLM's CPU backend:
 1. Run the final configuration once more with the full benchmark and a full-context prompt, and check the logs.
 2. Comment every YAML key with the measured reason and the rejected alternatives.
 3. Update the configuration's README per AGENTS.md: the summary table at the start (model, context, VRAM, RAM, tg,
-   pp, notes, and whether llama.cpp is better for the same model and hardware), the hardware, a dated section per
-   experiment with tables, a "not tried" list, and the exact commands.
+   pp, notes, and whether llama.cpp is better for the same model and hardware), the hardware, the current setup, a
+   "not tried" list, and the exact commands. The README describes only the current configuration: put a dated section
+   per experiment with tables in the configuration's `changelog.md` (newest first), and move the README's results
+   that are no longer current there too (whole sections, with a script, so that no number changes; then fix the
+   links to them).
 4. Add new findings that apply beyond this configuration to `vllm/OPTIMIZATIONS.md`.
 5. Keep the results in `benchmark/results/`, run `./lint.sh` if Python was changed, restart the production
    container, and commit (directly to main is fine).

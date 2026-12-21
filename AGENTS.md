@@ -91,9 +91,11 @@ abbreviated as `agx` in the hostnames.
     - `llama-cpp/OPTIMIZATIONS.md` with llama.cpp optimizations
     - `vllm/OPTIMIZATIONS.md` with vLLM optimizations
   - Per-configuration files (create them if they don't exist yet)
-    - `README.md` with the current configuration
+    - `README.md` with the current configuration only
     - `TODO.md` with next tasks and improvement ideas in order of priority
-    - `changelog.md` with performance results and notes of each major change
+    - `changelog.md` with performance results and notes of each major change, newest first:
+      the dated sections of experiments, and the README's results that are no longer current
+      (move whole sections with a script, so that no number changes, and fix the links to them)
 
 
 ## Benchmarking

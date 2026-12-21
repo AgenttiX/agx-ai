@@ -89,8 +89,10 @@ Stop when the remaining candidates are within the noise. Leave stable, measured 
    for the other vision-encoder choice as a commented-out line).
 3. Update the configuration's README per AGENTS.md: the summary table at the start (model, context, VRAM, RAM, tg,
    pp, notes, and whether vLLM is better for the same model and hardware, see
-   [`vllm/OPTIMIZATIONS.md`](../../../vllm/OPTIMIZATIONS.md)), the hardware, a dated section per experiment with
-   tables, and the exact commands.
+   [`vllm/OPTIMIZATIONS.md`](../../../vllm/OPTIMIZATIONS.md)), the hardware, the current setup and the exact
+   commands. The README describes only the current configuration: put a dated section per experiment with tables
+   in the configuration's `changelog.md` (newest first), and move the README's results that are no longer current
+   there too (whole sections, with a script, so that no number changes; then fix the links to them).
 4. Add new findings that apply beyond this configuration to `llama-cpp/OPTIMIZATIONS.md`.
 5. Keep the results in `benchmark/results/`, run `./lint.sh` if Python was changed, restart the production
    container, and commit (directly to main is fine).

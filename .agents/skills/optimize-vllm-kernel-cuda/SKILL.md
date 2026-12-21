@@ -6,7 +6,7 @@ description: Speed up the compute kernels of a model served with vLLM in this re
 # Optimize the CUDA kernels of a vLLM configuration
 
 The goal: less GPU time per decode step (or prefill chunk) with the same output, found by measurement rather than
-guesswork. The worked example is `vllm-rtx3090-qwen4` ([README](../../../vllm-rtx3090-qwen4/changelog.md#decode-kernels-2026-12-09),
+guesswork. The worked example is `vllm-rtx3090-qwen4` ([changelog](../../../vllm-rtx3090-qwen4/changelog.md#decode-kernels-2026-12-09),
 `qwen4.patch`): Qwen4-35B-A3B on an RTX 3090, generation +23-33 %.
 
 ## Before starting
@@ -108,9 +108,10 @@ only): they show what upstream found worth fusing, and often have a reference im
 1. Regenerate the patch from the base image's files (extract them, apply the committed patch, copy the changed files
    in, `diff -ruN o b`, keep the old headers of unchanged files) and check that it applies to the base image. Add new
    data files to the Dockerfile, its `.dockerignore` and the image workflow's `paths`.
-2. Document in the configuration's README: the profile table, each change with its microbenchmark, the A/B table, the
-   quality table, what was not adopted and what is left per step; update the summary table, the YAML comments, the
-   patch's item list, `vllm/OPTIMIZATIONS.md` (findings that apply beyond this model) and `structure/generate.py`
-   for a new record.
+2. Document in a dated section of the configuration's `changelog.md`: the profile table, each change with its
+   microbenchmark, the A/B table, the quality table, what was not adopted and what is left per step. Update the
+   README's summary table (and its description of the setup if it changed; the README describes only the current
+   configuration), the YAML comments, the patch's item list, `vllm/OPTIMIZATIONS.md` (findings that apply beyond
+   this model) and `structure/generate.py` for a new record.
 3. Run `./lint.sh` and `uv run pytest` for new code in `agx_ai/` (with tests in `tests/`), keep the results in
    `benchmark/results/`, restart the production container, and commit.

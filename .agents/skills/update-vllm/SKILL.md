@@ -173,7 +173,8 @@ changed, or if less than ~1 GiB was left before. It can take longer than the 15-
 ## 6. Finish
 
 1. Update the Dockerfile, the workflow, the compose file, comments that name the old version, the READMEs (summary
-   table, a dated section with the comparison), the `TODO.md`, `vllm/OPTIMIZATIONS.md` and `structure/generate.py` per
+   table and the version; they describe only the current configuration), the `changelog.md` of each configuration (a
+   dated section with the comparison), the `TODO.md`, `vllm/OPTIMIZATIONS.md` and `structure/generate.py` per
    AGENTS.md.
 2. `./lint.sh` and `uv run pytest`, then commit. Push only if the user asks for it. If commits came in meanwhile,
    rebase before the final build: files that the Dockerfiles copy may have moved.

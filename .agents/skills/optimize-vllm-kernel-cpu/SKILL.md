@@ -13,7 +13,7 @@ of Mistral 5 Nano ([`expert_kernel.h`](../../../vllm-rtx3090-nemochonk/experts/e
 server and at most ~1 % (edits; chat unchanged) on the RTX 3090's Threadripper 3970X, as the experts mostly come from
 the RAM and the GPU rarely waits for them. That gap between the kernel and the server is the main lesson. Others:
 flash-next's AVX2 kernel, prefetch and loader threads, +15 % edits
-([README](../../../vllm-rtx3090-flash-next/changelog.md#cpu-kernel-and-prefetch-2026-11-24));
+([changelog](../../../vllm-rtx3090-flash-next/changelog.md#cpu-kernel-and-prefetch-2026-11-24));
 the T480's experts at the RAM's speed, chat +5 %
 ([README](../../../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13)); the Steam Frame's decoding steps as
 whole-layer C++ ops, chat 7.3 -> 10.2 t/s
@@ -184,8 +184,9 @@ start), a second prefetched expert per thread, `-march=znver2` over `-mtune=znve
    configuration that shares the image (`git grep` the image name) and test or name each one.
 2. Build the image, check that the kernel in it is the new one, and run the final benchmark with it, the peak VRAM and
    RAM, and `parallel_check` if the server takes parallel requests.
-3. Document in the configuration's README: the limit table (cache, RAM, read), the offline table, the served table
-   with ranges, what did not help; update the summary table, `vllm/OPTIMIZATIONS.md` (findings beyond this model)
-   and `structure/generate.py` for a record.
+3. Document in a dated section of the configuration's `changelog.md`: the limit table (cache, RAM, read), the
+   offline table, the served table with ranges, what did not help. Update the README's summary table (and its
+   description of the setup if it changed; the README describes only the current configuration),
+   `vllm/OPTIMIZATIONS.md` (findings beyond this model) and `structure/generate.py` for a record.
 4. Run `./lint.sh` and `uv run pytest` if Python changed, keep the results in `benchmark/results/` (remove invalid
    runs, also in `full/`), restore the production containers and remove the test images, and commit.

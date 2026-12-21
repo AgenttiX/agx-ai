@@ -119,5 +119,7 @@ With Turnip of Mesa 27.0.0-devel; measure again for another GPU or a much newer 
    `bench_shaders.py` again, with and without `SWAP`.
 2. Document in `vulkan_gemm/README.md` the budget, each change with its time, and what did not help with its numbers;
    correct earlier explanations that turned out wrong where they stand. Update `vllm-frame/README.md` (summary
-   table), [`vllm/OPTIMIZATIONS.md`](../../../vllm/OPTIMIZATIONS.md) and, for a record, `structure/generate.py`.
+   table; it describes only the current configuration), the end-to-end results in a dated section of
+   `vllm-frame/changelog.md`, [`vllm/OPTIMIZATIONS.md`](../../../vllm/OPTIMIZATIONS.md) and, for a record,
+   `structure/generate.py`.
 3. Run `./lint.sh` and `uv run pytest`, and remove the development images (several GB).
