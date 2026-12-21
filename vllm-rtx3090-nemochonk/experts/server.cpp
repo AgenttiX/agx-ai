@@ -405,8 +405,9 @@ class Server {
       if (at == caches.end()) caches.push_back(line);
     }
     const int n = static_cast<int>(caches.size());
-    if (n > BOARD_LISTS) {
-      std::fprintf(stderr, "nemo: NEMOCHONK_PREDICT is off: the CPUs have %d L3 caches, more than %d\n", n, BOARD_LISTS);
+    // A power of two: an expert's parts (at least one per cache, parts()) must be whole blocks of 32 neurons
+    if (n > BOARD_LISTS || (n & (n - 1))) {
+      std::fprintf(stderr, "nemo: NEMOCHONK_PREDICT is off: the CPUs have %d L3 caches instead of 1, 2, 4 or 8\n", n);
       return;
     }
     for (int i = 0; i < n_; ++i) {
