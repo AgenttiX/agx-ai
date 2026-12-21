@@ -43,7 +43,7 @@ additional-config: {"kv_cache_host": true}
 gpu-memory-utilization: 0.96
 # FP8 KV cache of the 10 QSA layers (the QSA kernels support only BF16 and FP8, and decode the e4m3 bytes with bit
 # operations below sm_89): half the memory of FP16. On the RTX 3090, FP8 was within ~1.1 times the noise floor
-# (../vllm-rtx3090-qwen4/README.md#quality).
+# (../vllm-rtx3090-qwen4/changelog.md#quality).
 kv-cache-dtype: fp8
 # Half the memory of the FP32 states that the model's config asks for (as for Qwen3.6).
 mamba-ssm-cache-dtype: float16

@@ -8,7 +8,7 @@ request of the CPU pool, in parallel with the CPU computing the rest, over the s
 
 | | |
 |---|---|
-| Experts | ranks 24..158 of each layer: 135 per layer, 6480 in total, 15.30 GiB (2.42 MiB each). The compose file of the runtime uses the ranking measured on decode ([`rankings-measured.json`](rankings-measured.json), `RVII_RANKINGS`; see [the runtime's README](../README.md#radeon-vii-experts-2026-11-23)), which the runtime uses for its 24 hot experts too; the default is its static ranking ([`rankings.json`](rankings.json), from `/opt/qwen38-3090/configs/static_hot_cache_rankings.json` of the runtime image) |
+| Experts | ranks 24..158 of each layer: 135 per layer, 6480 in total, 15.30 GiB (2.42 MiB each). The compose file of the runtime uses the ranking measured on decode ([`rankings-measured.json`](rankings-measured.json), `RVII_RANKINGS`; see [the runtime's README](../changelog.md#radeon-vii-experts-2026-11-23)), which the runtime uses for its 24 hot experts too; the default is its static ranking ([`rankings.json`](rankings.json), from `/opt/qwen38-3090/configs/static_hot_cache_rankings.json` of the runtime image) |
 | VRAM | 15.4 GiB used (15.7 GiB with the prefill buffers of 16384 tokens since 2026-11-29), ~250 MiB free with the 135 experts per layer of the compose file (without `RVII_PER_LAYER`, the worker takes as many as leave `RVII_RESERVE_MIB`, default 640 MiB, free for the HIP runtime and the buffers) |
 | Latency, 4 tokens and 8 experts | 71 µs median, 91 µs p99 (from the request's seq to the response's seq, see below) |
 | Tokens per request (2026-11-26) | 1-8 (protocol version 2; 1-4 before), for MTP depths up to 7; a job has at most 4 tokens, and the CPU pool sends an expert with more as two jobs, so that the kernels keep one wave per job token. 8 tokens and 8 jobs: 86 µs median, 116 µs p99; 30 jobs: 256 / 296 µs; error 1e-5 as with 1 and 4 tokens (`bench_rvii.py`) |
@@ -112,7 +112,7 @@ static ranking. To use the new ranking, mount it in `../docker-compose.yml` in p
 in the `rvii-experts` service, mount it too and point `RVII_RANKINGS` to it; the entrypoint packs a new cache for it.
 
 Experts specialize by kind of token (code syntax, prose, language) as much as by subject, so broad domains separate
-better than subjects within them. In the measurements of [the runtime's README](../README.md#radeon-vii-experts-2026-11-23),
+better than subjects within them. In the measurements of [the runtime's README](../changelog.md#radeon-vii-experts-2026-11-23),
 the measured ranking gained 24-28 % in the code tests, of the same kind as part of the collection, and nothing in chats,
 which were in neither.
 
@@ -244,4 +244,4 @@ SGPRs (the compiler hoists the activations of all tokens) and were slower; so we
 instead of copies (+2 ms), and the chunk in 2-4 parts of tokens so that the transfers overlap with the computation
 (+2 to +13 ms: the experts' tiles get smaller). The routing of real prompts is less concentrated on these experts than
 that of decode: with all 135 masked, a 32k-token prompt gave them ~27k pairs per layer (~100 of the experts were
-used), 30 ms. The end-to-end results are in [the runtime's README](../README.md#radeon-vii-in-prefill-and-automatic-re-ranking-2026-11-25).
+used), 30 ms. The end-to-end results are in [the runtime's README](../changelog.md#radeon-vii-in-prefill-and-automatic-re-ranking-2026-11-25).

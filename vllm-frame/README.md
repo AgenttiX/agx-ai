@@ -2006,7 +2006,7 @@ recurrent states needs:
 | Generation (repeated text, temperature 0) | 8.0 t/s | 9.1 t/s (73 %) | |
 
 **Not tried: Qwen's MTP drafter.** Qwen updated the MTP head on 2026-12-07 (see
-[../vllm-rtx3090-qwen4](../vllm-rtx3090-qwen4/README.md#the-updated-mtp-head-2026-12-08); its 3 shards are in the
+[../vllm-rtx3090-qwen4](../vllm-rtx3090-qwen4/changelog.md#the-updated-mtp-head-2026-12-08); its 3 shards are in the
 Hugging Face cache here). It accepts ~61 % of 2 drafts in chats on the RTX 3090, where n-gram drafts find little:
 with the step costs above, 2 drafts at that rate would give (1 + 1.22) / 2.03 = 1.09 times the tokens per time before
 the drafter's own cost (a layer with its own 256 experts, read from the SSD as well, for each drafted token), and it

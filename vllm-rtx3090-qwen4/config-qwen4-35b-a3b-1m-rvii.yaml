@@ -38,7 +38,7 @@ max-model-len: 1048576
 kv-cache-memory-bytes: 12980000000
 gpu-memory-utilization: 0.8
 # FP8 KV cache of the 10 QSA layers (~17.8 KB per token instead of ~35 KB in BF16): retrieval at 8-75k tokens with a
-# mean KLD of 0.0209 vs 0.0182 for the noise floor, about the same answers (README.md, Quality). The image supports
+# mean KLD of 0.0209 vs 0.0182 for the noise floor, about the same answers (changelog.md, Quality). The image supports
 # BF16 and FP8 only.
 kv-cache-dtype: fp8
 # Prefill chunks of two prefix-cache blocks (2304 tokens, see mamba-ssm-cache-dtype; the worker's Q4R_PF_MAXT): the
@@ -78,7 +78,7 @@ linear-backend: humming
 # runs): 2 drafted tokens: chat +8 % over the old head, edits +7 % (acceptance 99.8 % instead of 89 %); 3: chat -3 %
 # (within the noise), code context +4 % and edits +18 % (238 instead of 202 t/s) over 2, for 4524 fewer KV tokens
 # (1054177, still 1.01 times the context) and +22 MiB of peak VRAM. 4 (2026-12-08, 2 alternating runs each): chat -4 %,
-# code context -5 %, edits +10 % (264 instead of 240 t/s), for 4486 fewer KV tokens (README.md, Draft length).
+# code context -5 %, edits +10 % (264 instead of 240 t/s), for 4486 fewer KV tokens (changelog.md, Draft length).
 speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
 enable-prefix-caching: true
 reasoning-parser: qwen4

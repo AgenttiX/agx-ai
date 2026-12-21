@@ -31,7 +31,7 @@ COPY vllm-rtx3090-flash-next/abliteration /opt/qwen38/abliteration
 COPY ${SRC}/mtp_adaptive.py ${VLLM}/v1/core/sched/agx_mtp_adaptive.py
 COPY ${SRC}/host_kv.py ${VLLM}/v1/agx_host_kv.py
 COPY ${SRC}/route_bias.py ${VLLM}/models/qwen3_8_flash_next/nvidia/agx_route_bias.py
-# Fewer launches in decode (QWEN38_DECODE_KERNELS, README.md: Decode kernels): imported by the patched hyperconnection.py
+# Fewer launches in decode (QWEN38_DECODE_KERNELS, changelog.md: Decode kernels): imported by the patched hyperconnection.py
 COPY ${SRC}/decode_kernels.py ${VLLM}/models/qwen3_8_flash_next/nvidia/agx_decode_kernels.py
 COPY ${SRC}/gdn_mtp_triton.py ${VLLM}/model_executor/layers/mamba/gdn/agx_gdn_mtp_triton.py
 COPY vllm-rtx3090-flash-next/rvii_experts/rvii_protocol.h vllm-rtx3090-flash-next/cpu_moe/ ${SRC}/rvii_prefill.py \

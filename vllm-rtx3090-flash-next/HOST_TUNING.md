@@ -2,7 +2,7 @@
 
 These settings change the host and need root, so they are not applied automatically. The decode speed of
 Qwen3.8-Flash-Next is bound by the CPU's expert reads from RAM (~60-70 % of a decode step, see
-[README.md](README.md#cpu-kernel-and-prefetch-2026-11-24)). Each setting below protects that path from something that
+[README.md](changelog.md#cpu-kernel-and-prefetch-2026-11-24)). Each setting below protects that path from something that
 can slow it down. They are not measured yet; expect small gains (estimates below), and keep a setting only if the
 benchmark shows a gain beyond the noise (±1-4 %).
 

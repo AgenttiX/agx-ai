@@ -1,7 +1,7 @@
 # GPU kernel benchmarks of Qwen3.8-Flash-Next (RTX 3090)
 
 Microbenchmarks of the RTX 3090's work in a decode step, run in the runtime's image. See
-[the runtime's README](../README.md#gpu-kernels-the-radeon-vii-and-cpu-isolation-2026-11-24) for the results.
+[the runtime's README](../changelog.md#gpu-kernels-the-radeon-vii-and-cpu-isolation-2026-11-24) for the results.
 
 - [`dense_gemm.py`](../../agx_ai/vllm/flash_next/kernel_bench/dense_gemm.py) (in `agx_ai/vllm/flash_next/kernel_bench`):
   the int8 (W8A16) projections of the Gated DeltaNet and attention layers with vLLM's Marlin kernel against the runtime's int8 skinny Triton kernel, at 4 tokens and in prefill, and the BF16

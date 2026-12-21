@@ -255,7 +255,7 @@ Configurations 3 and 1 (Qwen3.8-27B on both GPUs) with the optimizations of the 
   and CPU vision tower are for Qwen3.8-Flash-Next with its experts in RAM, not for a dense model on two GPUs.
 
 All next to the 0.6B embedding server (TP 2), with the benchmark of [Commands](#commands) (`--depth 6400 32000 80000`,
-plus the `edit` test of [`../vllm-rtx3090-hyperqwen`](../vllm-rtx3090-hyperqwen/README.md#hyperqwens-modes): a
+plus the `edit` test of [`../vllm-rtx3090-hyperqwen`](../vllm-rtx3090-hyperqwen/changelog.md#hyperqwens-modes): a
 2.2k-token file output again with one identifier renamed). The results are in
 [`../benchmark/results/big-machine.jsonl`](../benchmark/results/big-machine.jsonl):
 

@@ -111,7 +111,7 @@ def test_vllm_prefix_cache(vllm_backend: Backend) -> None:
     # differs. In Gemma 4 26B-A4B, such rounding differences moved the top log-probabilities by ~0.2 and flipped a
     # near-tie in the 6th token (vllm-t550/README.md#prefix-caching-and-rounding); in Qwen4-35B-A3B, even identical
     # cold requests move them by up to ~0.5 and flip its near-tie of "The" and "Based" here. A stale cached state
-    # (vllm-rtx3090-qwen4/README.md#a-stale-prefix-cache-state-with-micro-batches-2026-12-06) gave garbage instead.
+    # (vllm-rtx3090-qwen4/changelog.md#a-stale-prefix-cache-state-with-micro-batches-2026-12-06) gave garbage instead.
     salt = os.urandom(8).hex()
     cold_top = _first_token_logprobs(server, vllm_backend.model, content, salt)
     warm_top = _first_token_logprobs(server, vllm_backend.model, content, salt)

@@ -1,7 +1,7 @@
 # Changelog
 
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
-[`README.md`](README.md).
+[Earlier sections of the README](#earlier-sections-of-the-readme).
 
 ## 2026-12-17: the image of GitHub Actions, with the smaller streamed vision tower
 
@@ -80,3 +80,88 @@ meanwhile" is the time to the first token of a short text request that arrives d
 - Checked in both: repeated images (from the cache), six images in order, a client that leaves during the encoding,
   two clients with the same new image, the colour and direction of two test videos; and the service stopped (an image
   took 5.8 s on the CPU).
+
+## Earlier sections of the README
+
+The results of earlier configurations and experiments, moved from [`README.md`](README.md) on 2026-12-21 so that it
+describes only the current configuration. The sections are in the order in which they were in the README.
+
+## Comparison with `../vllm-rtx3090-qwen4` (2026-12-15)
+
+Same day, the same tests one after the other (`bench_http.py --tests chat depth edit prompt --depth 6400 32000 100000
+--long-requests 1 --repeat 1 --chat-n-predict 256 --prompt-tokens 120000`, `quality_http.py --tests retrieval
+--depth 8000 32000 --logprobs 20`), each server alone on the GPUs:
+
+| Configuration | Context | Chat | Generation at 6.4k / 32k / 100k | Edits | Prompt 6.4k / 32k / 100k / 120k | Peak VRAM | Retrieval |
+|---|---|---|---|---|---|---|---|
+| **This one** (prompts in chunks of 2048 tokens; chat with `--repeat 2`, a later run with a 522788-token prompt instead of 120k) | 524288 | **305.2** | **284.8 / 309.2 / 285.4** | **575.8** | 6952 / 6772 / 6117 / - | 21276 MiB (522788 tokens) | **85/88** |
+| This one with the launcher's chunks of 4096 tokens | 524288 | 312.3 | 305.4 / 325.9 / 290.3 | 579.3 | 5064 / 7614 / 7009 / 7137 | 21702 MiB | 84/88 |
+| [`vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md), the default (1M tokens, experts of 29 layers on the Radeon VII) | 1048576 | 228.7 | 231.9 / 259.2 / 240.0 | 343.1 | 6949 / 7790 / 7817 / 7976 | 21204 MiB | 80/88 |
+| [`vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md), 129024 tokens, the RTX 3090 alone | 129024 | 277.4 | 290.0 / 301.9 / 284.4 | 405.4 | 7861 / 7800 / 7617 / 8130 | 21272 MiB | 81/88 |
+
+- **Generation** (the final setting): against the default, +33 % in chat, +19-23 % deep in the context and +68 % in
+  edits; against the 129k configuration, +10 % in chat, the same at depth (-2 to +2 %, within the noise: the two runs of
+  this one differ by 7 % at 6.4k) and +42 % in edits. The MTP head drafts up to 6 tokens a step with `HOST_KV`
+  (3 in `../vllm-rtx3090-qwen4`), adapted to how the drafts fare, with HyperQwen's own kernels (int8 dense layers, int4
+  GDN projections, the sparse attention's decode kernels).
+- **Prompts** are 0-22 % slower than the default's and 12-20 % slower than the 129k configuration's; 7-9 % of it is the
+  chunk of 2048 tokens (below).
+- With the benchmark's default of 3 long requests per depth and `--repeat 2` (the final setting, a separate run): chat
+  297.4, generation 304.6 / 322.4 / 278.9 t/s, edits 582.6 t/s, prompts 6251 / 6579 / 6324 t/s, peak 21108 MiB. The
+  production configurations were measured with 1 long request, so this row is not in the table.
+- **Quality:** the checkpoints differ (NVFP4-derived dense and int8 parts against GPTQ int4), so the log-probabilities
+  cannot be compared; retrieval found 84-85 of 88 answers here against 80-81 there (the 12 two-step lookups at 8k
+  differ: 8-9 against 6-7). HyperQwen measured QA 64/65 with int4 experts (NVFP4: 65/65).
+- **Not here at the time:** images and videos (since [the Radeon VII](README.md#the-radeon-vii-2026-12-15): the vision tower
+  there; the comparison above is without it, as G's text speeds are the same), more than 524288 tokens (since then
+  `rvii-1m`) (`MODE=mtp` with `HOST_KV`
+  stops there), two requests at a time, and
+  HyperQwen's drafting from the request's own text (`spec-lookup`, edits at 1180-2020 t/s in its own measurements),
+  which the launcher turns off with `HOST_KV`.
+
+## Fitting next to the desktop (2026-12-15)
+
+HyperQwen's modes are measured on a dedicated 24 GB card, where `MODE=agent` (98304 tokens, KV cache 2.2 GB) peaks at
+24.1 GiB. Here the desktop takes 1.9-2.3 GiB, and vLLM sees 23.56 GiB in total:
+
+| Checkpoint | Settings | Result |
+|---|---|---|
+| As fetched (NVFP4 experts) | `MODE=agent` (`KVM` 2.2 GB) | out of memory at the start, 21.43 GiB in use |
+| As fetched | `MODE=agent MML=40960 KVM=600000000` | out of memory while loading the weights (20.7 GiB in use) |
+| int4 experts | `MODE=agent` | weights 18.57 GiB (1.45 GiB less), KV cache of 126744 tokens, out of memory in the warm-up |
+| int4 experts | `MODE=agent MML=81920 KVM=1600000000` | out of memory while capturing the CUDA graphs |
+| int4 experts | `MODE=agent MML=32768 KVM=1000000000` | 35435 tokens of KV cache, graphs 0.51 GiB, peak 21454 MiB with a 31k-token prompt; chat 336 t/s (128 tokens) |
+| int4 experts | the same with `KCOPY=8` | 59056 tokens in the same KV cache (blocks of 256 instead of 896 tokens), peak 21164 MiB; chat 330 t/s |
+| int4 experts | `MODE=mtp HOST_KV=6` (card cache 1.2 GB, chunks of 4096 tokens) | one start: out of memory with the first long prompt; the next start with the same effective settings (`KCOPY=8`, which `HOST_KV` ignores): 524288 tokens, 100k-token prompt at 7180 t/s, chat 326 t/s, edits 592 t/s, peak 21700 MiB |
+
+- **int4 experts.** HyperQwen's experts are NVFP4 (16.9 GiB); the checkpoint of `../vllm-rtx3090-qwen4`
+  (`processreap/Qwen4-35B-A3B-W4A16`, GPTQ int4, symmetric, group size 128, no act-order reordering) has them in the
+  layout of HyperQwen's `INT4_PB_WO` path (int32 words of 8 values, value k at bits 4k, stored as q+8; the scales per
+  group), so [`qwen4_int4_experts.py`](../agx_ai/vllm/hyperqwen/qwen4_int4_experts.py) only copies them over. It is
+  HyperQwen's `qwen4/scripts/int4_experts.py` for compressed-tensors instead of GPTQ tensors. HyperQwen measured the
+  int4 experts as fast as NVFP4 on an RTX 3090 and QA 64/65 against 65/65.
+- **`KCOPY`.** When a request repeats its own text (an edit), HyperQwen drafts up to 63 tokens a step from it
+  (`spec-lookup`). Its ring of draft rows makes the KV cache blocks 896 tokens long and takes ~290 MiB more at the peak
+  (the `MODE=agent` rows above). With `HOST_KV` the launcher turns this drafting off, whatever `KCOPY` is: the runs
+  with `KCOPY` 8 and 24 had the same blocks (1472 tokens), 6 drafted tokens and edits at 587 and 571 t/s.
+- **`HOST_KV`** keeps the attention K/V in pinned RAM (vLLM's HiSparse tier, 6 GiB for 524288 tokens with the MTP
+  layer); the RTX 3090 keeps the index of the sparse attention (32 bytes per token and layer), the pages being written
+  and the rows read last. On the card it needs about as much as a KV cache of ~1 GB, which alone would hold only ~59k
+  tokens. Generation deep in the context stays at 285-309 t/s up to 100k.
+- **The card's cache** (`KVM`): 1.0 GB instead of the launcher's 1.2 GB, no difference in speed or peak (the peak is the
+  prefill's activations).
+
+## Prefill chunk (2026-12-15)
+
+The launcher reads prompts in chunks of 4096 tokens with `HOST_KV`. Back to back, `HOST_KV=6` (the two 4096 rows are
+repeats of the same setting, as `KCOPY` makes no difference):
+
+| `--max-num-batched-tokens` | Prompt of 120k | Prompt of 32k | Chat | Generation at 32k | Edits | Peak VRAM (with the desktop) |
+|---|---|---|---|---|---|---|
+| 4096 | 7162 | 7626 | 308.4 | 324.1 | 587.3 | 21482 MiB (23801 MiB) |
+| 4096 (a repeat) | 7137 | 7591 | 304.3 | 321.2 | 570.6 | 21482 MiB (23797 MiB) |
+| **2048** | 6626 (-7 %) | 6922 (-9 %) | 314.2 | 311.3 | 582.1 | **20976 MiB (22900 MiB)** |
+
+With 4096, only 0.75 GiB of the card stayed free next to the desktop, which takes up to 2.3 GiB, and one start ran out
+of memory with its first long prompt; 2048 leaves 1.6 GiB (1.0 GiB with the 522788-token prompt), as for
+`../vllm-rtx3090-qwen4`.

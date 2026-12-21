@@ -13,7 +13,7 @@ of Mistral 5 Nano ([`expert_kernel.h`](../../../vllm-rtx3090-nemochonk/experts/e
 server and at most ~1 % (edits; chat unchanged) on the RTX 3090's Threadripper 3970X, as the experts mostly come from
 the RAM and the GPU rarely waits for them. That gap between the kernel and the server is the main lesson. Others:
 flash-next's AVX2 kernel, prefetch and loader threads, +15 % edits
-([README](../../../vllm-rtx3090-flash-next/README.md#cpu-kernel-and-prefetch-2026-11-24));
+([README](../../../vllm-rtx3090-flash-next/changelog.md#cpu-kernel-and-prefetch-2026-11-24));
 the T480's experts at the RAM's speed, chat +5 %
 ([README](../../../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13)); the Steam Frame's decoding steps as
 whole-layer C++ ops, chat 7.3 -> 10.2 t/s

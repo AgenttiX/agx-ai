@@ -26,7 +26,7 @@ max-model-len: 262144
 kv-cache-memory-bytes: 3620000000
 gpu-memory-utilization: 0.8
 # FP8 KV cache of the 10 QSA layers (~17.8 KB per token instead of ~35 KB in BF16): retrieval at 8-75k tokens with a
-# mean KLD of 0.0209 vs 0.0182 for the noise floor, about the same answers (README.md, Quality). The image supports
+# mean KLD of 0.0209 vs 0.0182 for the noise floor, about the same answers (changelog.md, Quality). The image supports
 # BF16 and FP8 only.
 kv-cache-dtype: fp8
 # Prefill chunks of exactly one prefix-cache block (1152 tokens, see mamba-ssm-cache-dtype): with prefix caching, vLLM
@@ -45,11 +45,11 @@ compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_si
 # slower in prompts; triton (no tuned config for the RTX 3090) three times slower.
 # Marlin also for the dense int4 projections and the int8 mixing projections and lm_head: humming (linear-backend)
 # gave edits 271 instead of 257 t/s, but a peak of 21764 instead of ~21420 MiB, too much next to the desktop
-# (README.md, Decode kernels). The hyper-connections' small-batch kernel of qwen4.patch needs BF16 mixing weights, so
+# (changelog.md, Decode kernels). The hyper-connections' small-batch kernel of qwen4.patch needs BF16 mixing weights, so
 # it does not apply here; the draft vocabulary and the MoE routing do.
 # The model's MTP drafter (Qwen's updated head of 2026-12-07), sharing the target's embedding and lm_head
 # (qwen4.patch). 3 drafted tokens: chat 148 t/s, code context 144-147 t/s, edits 226 t/s; 2: 145, 146-156 and 196 t/s,
-# for 4361 fewer KV tokens (README.md, Draft length). With the original head, 2 were best.
+# for 4361 fewer KV tokens (changelog.md, Draft length). With the original head, 2 were best.
 speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
 enable-prefix-caching: true
 reasoning-parser: qwen4

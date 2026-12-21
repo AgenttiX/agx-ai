@@ -465,7 +465,7 @@ works (78-85 t/s with the fixed mask, ~3 % more on average; same session, table 
 With the switch, 30 instead of 40 units while Mistral generates gave Mistral 87.1 / 85.7 instead of 83.7 / 84.8 t/s
 under load (within the noise), and the pair 3295-3320 instead of 4317-4324 t/s and reranking 2.7-2.9 instead of 2.1-2.3 s
 while Mistral generated, so the pair keeps 40
-([why the worker needs the units](../vllm-rtx3090-nemochonk/README.md#the-workers-wait-under-load-2026-12-18)).
+([why the worker needs the units](../vllm-rtx3090-nemochonk/changelog.md#the-workers-wait-under-load-2026-12-18)).
 Since 2026-12-20, Mistral's worker avoids the compute pipes on which the pair's kernels run
 ([`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md#one-kernel-per-request-on-the-radeon-vii-2026-12-20)):
 next to the working pair, a decode step takes 13.9 instead of 19.1 ms, against 13.3 ms with the pair idle. The pair was as

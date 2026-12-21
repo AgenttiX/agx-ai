@@ -330,7 +330,7 @@ What has given the largest gains, roughly in order:
   faster (0.4 ms of the RTX 3090's ~13.6 ms per step, the KL divergence at the noise floor), but prompt processing
   of 6.4k tokens was ~10 % slower, so it stays off. Its GPU part per layer is mostly weight reads near the bandwidth
   (W8A16 Marlin at 590-770 GB/s, the skinny Triton GEMVs) anyway (see
-  [its README](../vllm-rtx3090-flash-next/README.md#torchcompile-works-off-by-default)).
+  [its README](../vllm-rtx3090-flash-next/changelog.md#torchcompile-works-off-by-default)).
   **Decode-only compilation** (flash-next, 2026-11-30, `QWEN38_TORCH_COMPILE=decode`): a patch of the
   `support_torch_compile` wrapper calls the eager `forward` for batches of more than `QWEN38_COMPILE_MAX_TOKENS`
   tokens, so that only the decode steps use the compiled model. The decode gain stays (+1-3 %), and 32k-token prompts
@@ -338,12 +338,12 @@ What has given the largest gains, roughly in order:
   custom ops (`custom_ops: ["all"]`) did not change that, nor did running the IR ops of the eager prefill (RMSNorm,
   fused add + RMSNorm, whose priority vLLM sets to `["native"]` when Inductor compiles) on their `vllm_c` kernels
   (1706-1870 vs 2246 t/s, reverted). With the adaptive MTP depth (7 drafts, `MAX_NUM_SEQS=1`), the capture of the
-  drafter's prefill CUDA graph fails (`expected size 8==1`). Not the default ([details](../vllm-rtx3090-flash-next/README.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
+  drafter's prefill CUDA graph fails (`expected size 8==1`). Not the default ([details](../vllm-rtx3090-flash-next/changelog.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
 - Measure kernels in CUDA graphs (`torch.cuda.CUDAGraph` with 10-20 calls, replayed), not with launches: small
   decode GEMVs are 3-15 µs, of the order of a launch. A torch profile of a served model (`--profiler-config`)
   shows the kernels inside the graphs with their grids, which identifies them.
 - **Decode kernels of a small batch** (Qwen4-35B-A3B, RTX 3090, 2026-12-09,
-  [README](../vllm-rtx3090-qwen4/README.md#decode-kernels-2026-12-09)): profile a decode step first (the torch
+  [README](../vllm-rtx3090-qwen4/changelog.md#decode-kernels-2026-12-09)): profile a decode step first (the torch
   profile of a served model, kernels per step by name and grid). Whatever is not a weight read near the bandwidth is a
   candidate:
   - BF16 skinny GEMMs through cuBLAS (split-K and a separate reduction, 5 launches per hyper-connection mix, ~45 % of
@@ -362,7 +362,7 @@ What has given the largest gains, roughly in order:
   - The Marlin MoE GEMMs themselves read the selected experts near the bandwidth (4 verified tokens touch ~30
     experts per layer): nothing to gain there but fewer experts.
   - Requests to another GPU through host memory inside CUDA graphs (the experts of Qwen4-35B-A3B on the Radeon VII,
-    [README](../vllm-rtx3090-qwen4/README.md#the-requests-to-the-radeon-vii-2026-12-09)): small `copy_` into
+    [README](../vllm-rtx3090-qwen4/changelog.md#the-requests-to-the-radeon-vii-2026-12-09)): small `copy_` into
     host-registered memory become `Memcpy DtoH` graph nodes with ~10 µs of gap each; write everything from one
     kernel instead (with the routing that precedes it: ~45 to 12 µs per layer, generation +10 % with 29 such
     layers). One `fence.sc.sys` in the program that publishes the request is enough when it has acquired the other
@@ -381,7 +381,7 @@ What has given the largest gains, roughly in order:
     ~44 us for 3 tokens whatever the matrix, 5 times the time to read it. K split into segments for ~500 waves, with the
     last one adding up the partial sums: 15-21 us; a 128 x 2816 FP16 router 120 -> 12 us. Gemma 4 26B-A4B with MTP: +33 %.
   - With the experts on the CPU (Qwen3.8-Flash-Next, RTX 3090 + Radeon VII + Threadripper, 2026-12-09,
-    [README](../vllm-rtx3090-flash-next/README.md#decode-kernels-2026-12-09)), only the GPU's part of each layer up to
+    [README](../vllm-rtx3090-flash-next/changelog.md#decode-kernels-2026-12-09)), only the GPU's part of each layer up to
     the CPU request is on the critical path (~200 µs per layer against ~500 µs of the CPU); the work after the request
     (the GPU's own experts, the shared expert, the next layer's pre-gating hints) is free. There ~25 small launches
     of 1-3 µs each cost ~50 µs per layer: the hyper-connection mix in two launches (the same kernels as Qwen4's), a
@@ -503,7 +503,7 @@ What has given the largest gains, roughly in order:
   pinned RAM, retrieval right at 250k-900k tokens (46/48 questions), decode at 500k as fast as at 6.4k (61 t/s,
   ~85 % of the K/V in RAM), prompts 2066 t/s at 500k; but YaRN moves the output at all lengths (KLD 2.8 times the
   noise floor at 8-75k tokens), so a separate configuration for long documents
-  ([details](../vllm-rtx3090-flash-next/README.md#ideas-from-millie-runtime-kv-in-ram-yarn-and-a-routing-bias-2026-12-04)).
+  ([details](../vllm-rtx3090-flash-next/changelog.md#ideas-from-millie-runtime-kv-in-ram-yarn-and-a-routing-bias-2026-12-04)).
 
 ## Speculative decoding
 
@@ -598,13 +598,13 @@ What has given the largest gains, roughly in order:
   Read the per-position acceptance from vLLM's `SpecDecoding metrics` log lines. With the drafter drafting only the
   chosen number (2026-11-30: the V2 model runner passes `num_spec_tokens_to_schedule` to the speculator, one CUDA
   graph of the fused draft loop per number), it gains +5 % in chats and +9 % in code edits for one request, but needs
-  `MAX_NUM_SEQS=1` there, so it stays off ([details](../vllm-rtx3090-flash-next/README.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
+  `MAX_NUM_SEQS=1` there, so it stays off ([details](../vllm-rtx3090-flash-next/changelog.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
 - **Skipping experts with a small routing weight** (flash-next, 2026-11-30, `QWEN38_CPU_EXPERTS_SKIP_BELOW`): the CPU
   leaves out its (token, expert) pairs below a weight threshold (not renormalized). The CPU's experts mostly have
   weights of 0.06-0.10 (of 1 over a token's 10 experts): 0.03 skipped ~2 pairs per step (no effect), 0.06 skipped
   ~40-125 for +3-12 % in decode at a KL divergence 38 % above the noise floor, and 0.10 skipped ~650 of ~900 for
   +26-56 %, but the output broke down at 60k tokens (a NaN log-probability). Off by default
-  ([details](../vllm-rtx3090-flash-next/README.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
+  ([details](../vllm-rtx3090-flash-next/changelog.md#decode-only-torchcompile-skipped-cpu-experts-and-the-adaptive-mtp-depth-2026-11-30)).
   On the Steam Frame (Qwen4-35B-A3B, uncached experts skipped, 2026-12-11), the retrieval test's short answers did
   not show the loss of a threshold of 0.15, but **replaying long reference answers** through decoding steps did (2100
   tokens, top-20 log-probabilities: 4x the noise floor's KL divergence, twice the NLL of the reference); 0.05 was at
@@ -614,7 +614,7 @@ What has given the largest gains, roughly in order:
   the noise floor's KL divergence (7x at the 99th percentile), more than skipping experts below a weight of 0.06.
   Other 8-level codebooks were not better. The 24 % fewer bytes would also mostly go into unpacking, as the INT4
   kernel is already near the memory bandwidth with 8 threads
-  ([details](../vllm-rtx3090-flash-next/README.md#3-bit-cold-experts-not-adopted-qwen38_cpu_experts_fake_q3-for-measurements)).
+  ([details](../vllm-rtx3090-flash-next/changelog.md#3-bit-cold-experts-not-adopted-qwen38_cpu_experts_fake_q3-for-measurements)).
 - **Split short and medium prefills between the CPU and the streamed experts** (flash-next, 2026-12-02,
   `QWEN38_CPU_PREFILL_SPLIT=1`): streaming the cold experts to the GPU costs ~2.1 s per prefill chunk however short,
   so prompts of 0.4-4k tokens all waited ~2.1 s. In chunks of 65-4096 tokens the CPU now computes the least used of
@@ -626,14 +626,14 @@ What has given the largest gains, roughly in order:
   layer) cost more than it saved (all chunks split: long prompts -30 %). The same idea as the T550's split prefill
   below, with the GPU streaming instead of copying all experts. Also, the CPU's prefill kernel with int8
   activations as in decode: 1.9-2.1x as fast
-  ([details](../vllm-rtx3090-flash-next/README.md#split-prefill-and-int8-cpu-prefill-2026-12-02)).
+  ([details](../vllm-rtx3090-flash-next/changelog.md#split-prefill-and-int8-cpu-prefill-2026-12-02)).
 - **A routing bias toward the experts outside the CPU** (flash-next, 2026-12-04, `QWEN38_ROUTE_BIAS`, after Millie
   Runtime's hot experts): in decode, b is added to the router logits of the experts on the GPUs (24 + 135 per layer),
   and the mixture weights come from the original logits over the selected experts. b = 0.5: edits +35 %, mean KLD
   0.0038; b = 1: edits +81 %, chat +20 %, mean KLD 0.0056 (noise floor 0.0026), the same retrieval answers; from 2 on,
   clearly worse (b = 3: 159 instead of ~166/176 retrieval answers, edits no longer verbatim). The MTP head's own
   routing is unbiased, so its drafts are accepted less often at a large bias. Off by default (it changes the output)
-  ([details](../vllm-rtx3090-flash-next/README.md#routing-bias-toward-the-gpus-and-the-radeon-viis-experts-qwen38_route_bias)).
+  ([details](../vllm-rtx3090-flash-next/changelog.md#routing-bias-toward-the-gpus-and-the-radeon-viis-experts-qwen38_route_bias)).
 - Measure with the `chat`, `depth` and `edit` tests of `bench_http.py`; the raw generation test with
   repeated text gives ~98 % acceptance.
 
@@ -852,7 +852,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
     expert, least squares against the next layer's router logits) raised the used share to 69 % offline and the
     prefetch hits by 11 % in the server, but gained only +0.5-1 % in code edits, while 6.4k-token prompts were 4-6 %
     slower in all 5 pairs of runs (not explained; the correction only runs in decode). Not the default
-    ([details](../vllm-rtx3090-flash-next/README.md#the-nan-the-fitted-pre-gating-hints-and-combinations-2026-11-30)).
+    ([details](../vllm-rtx3090-flash-next/changelog.md#the-nan-the-fitted-pre-gating-hints-and-combinations-2026-11-30)).
   - **Send what the GPU has:** the decode requests were widened from BF16 to FP32 on the GPU, doubling what it
     writes to host memory (~4 GB/s here); BF16 and the widening on the CPU: −0.3 ms per step, bit-identical input.
   - Not better: column slices of an expert for load balance (strided rows halve the RAM bandwidth with 8 threads,
@@ -1703,7 +1703,7 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
 - Temperatures: `bench_http` records the min, mean and max of the GPUs' (with their memory) and the CPU's sensors
   (`agx_ai/benchmark/temps.py`). The RTX 3090's GDDR6X reached 98 °C in Flash-Next decode benchmarks and 108 °C
   with a 260k-token prefill (it throttles at ~110 °C; the core ~80 °C, the Radeon VII at most 46 °C); its power profiles and those of the Radeon VII are in
-  [`../vllm-rtx3090-flash-next/README.md`](../vllm-rtx3090-flash-next/README.md#power-profiles).
+  [`../vllm-rtx3090-flash-next/README.md`](../vllm-rtx3090-flash-next/changelog.md#power-profiles).
 - Host settings for CPU-expert runtimes (need root, not measured yet): L3 cache allocation (resctrl CAT) that keeps
   most of each CCX's L3 for the expert threads, reserved 1 GiB huge pages for the expert arena
   (`QWEN38_EXPERT_STORE_HUGETLB=1G` in flash-next), and the `performance` energy-performance preference; commands in
@@ -1713,7 +1713,7 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
 - GeForce RTX 30 series: [gpu-unlock](../nvidia-unlock/README.md) removes the half-rate cap of FP16/BF16 tensor-core
   math with FP32 accumulation. On the RTX 3090 with HyperQwen (W4A16 Marlin), prompt processing was 40-52 % faster
   and generation unchanged except +11-13 % past 100k tokens of context
-  (see [`../vllm-rtx3090-hyperqwen/README.md`](../vllm-rtx3090-hyperqwen/README.md#gpu-unlock)).
+  (see [`../vllm-rtx3090-hyperqwen/README.md`](../vllm-rtx3090-hyperqwen/changelog.md#gpu-unlock)).
 
 ## Block-diffusion models (DiffusionGemma)
 

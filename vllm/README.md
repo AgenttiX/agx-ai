@@ -623,7 +623,7 @@ run on Pascal.
   Qwen3.8-27B, MTP 2 and the native CPU KV offloading on the RTX 3090 of [`../vllm-rtx3090`](../vllm-rtx3090), it is
   much faster at long contexts than the patched Triton attention above: 69.1 instead of 40.5 t/s at 100k tokens of
   context, 80.4 instead of 66.7 t/s at 32k, and 794 instead of 544 t/s prompt processing at 100k (see
-  [`../vllm-rtx3090-hyperqwen/README.md`](../vllm-rtx3090-hyperqwen/README.md#combining-the-optimizations)).
+  [`../vllm-rtx3090-hyperqwen/README.md`](../vllm-rtx3090-hyperqwen/changelog.md#combining-the-optimizations)).
 
 
 ## Debugging and profiling

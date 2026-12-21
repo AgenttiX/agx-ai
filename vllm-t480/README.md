@@ -934,7 +934,7 @@ The int4 hyper-connections cost a little measurable quality: mean KLD 1.4 times 
 which do not fit on the GPU, and from pinned RAM they make the model about half as fast (the same run took 1685
 instead of 893 s); int8 would take 0.16 GiB more VRAM than int4, 13k tokens of KV cache, more than the whole context.
 The KV cache is FP8, which was within ~1.1 times the noise floor on the RTX 3090
-([`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#quality)).
+([`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/changelog.md#quality)).
 
 ### Context in RAM (2026-12-06)
 
@@ -984,7 +984,7 @@ The KV cache in RAM is the same arithmetic as on the GPU and stays within the no
 bit-identical, e.g. because of the CPU experts' threads). The 1024-token chunks, lossless in principle, move the mean
 KLD to 1.6 times the noise floor, but the 99 % KLD stays below it and the retrieval is better (43/44); kept for the
 5-10 % faster prompts. The two-step lookups at 60k tokens are hard for this model also in BF16 on the RTX 3090
-([`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#quality), and with llama.cpp,
+([`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/changelog.md#quality), and with llama.cpp,
 [`../llama-cpp-rtx3090`](../llama-cpp-rtx3090/README.md)).
 
 ### The Gated DeltaNet states on the GPU (2026-12-06)
