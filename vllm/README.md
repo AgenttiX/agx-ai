@@ -187,7 +187,10 @@ run on Pascal.
     per-modality processor settings (`mm-processor-kwargs: {"max_pixels": ..., "videos_kwargs": {"max_pixels": ...}}`).
     Since v0.33.0, the processor sends raw uint8 pixels and the vision tower normalizes them (`mm_device_do_normalize`,
     on by default for Qwen3-VL-based models), so the model also builds the normalization (`build_mm_input_norm`) with
-    CPU buffers and the CPU tower applies it before transformers' model.
+    CPU buffers and the CPU tower applies it before transformers' model. With `QWEN38_VISION_DEVICE=stream` (2026-12-21,
+    [`../vllm-t480`](../vllm-t480/README.md#the-streamed-vision-tower-2026-12-21)), the same module computes the tower
+    on the GPU in FP32 with its weights in pinned RAM, copied piece by piece ahead of their use (~150 MiB of VRAM for
+    Qwen4's tower and a 1-megapixel image, from a memory pool of its own), and on the CPU if the GPU has no memory for it.
     The same tower is used by Qwen3.5/3.6/3.8 (`model_executor/models/qwen3_5.py`, dense and MoE, e.g.
     Phai-A1-35B-1M in [`../vllm-rtx3090`](../vllm-rtx3090)) with `QWEN38_VISION_DEVICE=cpu`, added on 2026-11-22.
   - Gemma 4's MTP drafter runs only where it drafts (2026-12-03, `v1/worker/gpu/spec_decode/gemma4/speculator.py`):

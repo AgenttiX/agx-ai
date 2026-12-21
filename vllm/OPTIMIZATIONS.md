@@ -2294,7 +2294,11 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   44 % `IDP` among ~1160 instructions per 4 blocks, which at one instruction per scheduler and clock is its measured
   2.1 TOPS: it is bound by instruction issue. Removing `I2F` (an exact integer add and float subtraction instead) or
   the weights' masks and shifts (unpacked once into shared memory) did not help: each added an instruction or shared-
-  memory loads elsewhere (2-10 % slower, bit-identical).
+  memory loads elsewhere (2-10 % slower, bit-identical). Larger tiles run into the register file: 8 x 4 outputs per
+  thread (the weights unpacked once for 8 rows) took 157 registers, so only one block of 256 threads fit on an SM
+  and nothing hid its `__syncthreads`: 25-30 % slower; limited to 128 registers (two blocks), it spilled and was only
+  as fast as 4 x 4. Double buffering the global loads gained nothing, as the second block per SM already hides them
+  (`cuobjdump -res-usage` gives the registers per kernel).
 - **A "RAM-bound" CPU loop may not be** (2026-12-21, the i7-8550U): the QSA decode's indexer scores were assumed to
   read their keys at the RAM's speed (14 GB/s); FP8 keys (half the bytes) left them at 0.45 ms per layer at 100k
   tokens. A harness with the keys in the L3 cache took as long: 4 chains of 16 dependent FMAs per key, all 64 query
@@ -2305,7 +2309,16 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   GFLOPS and its attention (42 % of the time) at ~165. Its attention alone on the MX150 (PyTorch's SDPA in FP32, the
   tensors copied over PCIe, `QWEN38_VISION_GPU_ATTENTION=1` of `cpu_vision.py`): 23 s, with 72 MiB of VRAM. The whole
   tower streamed to the GPU in FP32: 13.6 s (SGEMM ~440 GFLOPS), but 334 MiB of VRAM, more than the 2 GB card leaves
-  next to the language model.
+  next to the language model. In pieces (`QWEN38_VISION_DEVICE=stream`, [`../vllm-t480`](../vllm-t480/README.md#the-streamed-vision-tower-2026-12-21)),
+  the same tower fits in 148 MiB at 13.2 s: each matrix copied from pinned RAM into one of 3 buffers of a block's
+  largest matrix ahead of its use, the attention 4 of 16 heads at a time, the MLPs 512 rows at a time. Give such a
+  tower a memory pool of its own (`torch.cuda.MemPool`, released after it) and bring its output back through the CPU:
+  in PyTorch's main pool, its freed tensors left 20 MiB pages (the MX150's mapping granularity with expandable
+  segments) partly in use, and a video's next prefill chunk ran out of memory (92-108 MiB cached, a 52 MiB allocation
+  failed), which stopped the engine, also with the cache emptied before and after the tower.
+- **Decode the scales of a row once** (2026-12-21, the CPU attention over NVFP4 rows): converting each group's E4M3
+  scale inside the loop (a scalar F16C conversion, a multiply and a broadcast per 16 values) cost 9 % of the attention;
+  one vector decode of the row's 16 scales and a broadcast load per group are bit-identical.
 
 ## Intel iGPU without XMX (Meteor Lake)
 

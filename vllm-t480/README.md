@@ -11,7 +11,7 @@ cache for 262144 tokens, images and video; with an FP8 KV cache, 131072 tokens a
 
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| `qwen/qwen4-35b-a3b` with an **NVFP4 KV cache, FP8 indexer keys, images and video** ([`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml), **the default since 2026-12-21**): as below, the QSA layers' K/V in Qwen4's QAT NVFP4 format and the indexer's keys in FP8, the vision tower on the CPU (its attention on the GPU) | **262144** (278091 KV tokens) | 1981 MiB the whole GPU (1940 MiB the server; 1739 MiB with an image) | 21.7 GiB in the container after the start, 23.5 GiB after the benchmarks (with the page cache of the PLE file; 22.6-22.8 GiB without the vision tower), of which the vision tower 1.7 GB in FP32; 5 GB of the 31 GiB still available | chat **15.5 t/s**, 16.1 t/s (generation test), edits 14.4 t/s, **14.4 / 14.6 / 13.7 t/s at 6.4k / 32k / 100k tokens**, **13.0 t/s** at 255k ([2026-12-21](#the-full-benchmark-of-2026-12-21)) | **135 t/s** (6.4k-32k), 130.8 t/s (100k), 114.1 t/s (255k: 37 min); a 1-megapixel image 33-35 s to the first token, a 20-s video ~2.5 min ([images](#the-default-with-images-and-video-2026-12-21)) | **Twice the context of the FP8 configuration at its speed or faster**, with CUDA-core and AVX2 kernels for the NVFP4 rows and FP8 keys ([NVFP4](#nvfp4-kv-cache-2026-12-20), [FP8 keys](#fp8-indexer-keys-and-the-cpus-indexer-scores-2026-12-21)). Needs an image with `v0.35-offload.patch` and the kernels of 2026-12-21 (measured with the files mounted into the image of 2026-12-20). Retrieval 41/44 at 9.4k tokens, 37/44 at 61k, mean KLD 0.032 against FP8 (noise floor 0.013-0.019). One stall in a benchmark of 2026-12-20, not reproduced since ([NVFP4](#nvfp4-kv-cache-2026-12-20)) |
+| `qwen/qwen4-35b-a3b` with an **NVFP4 KV cache, FP8 indexer keys, images and video** ([`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml), **the default since 2026-12-21**): as below, the QSA layers' K/V in Qwen4's QAT NVFP4 format and the indexer's keys in FP8, the vision tower on the GPU with its weights streamed from RAM (the CPU as its fallback) | **262144** (278091 KV tokens) | 1981-1985 MiB the whole GPU (1940 MiB the server; 1781-1785 MiB with an image) | 21.7 GiB in the container after the start, 23.5 GiB after the benchmarks (with the page cache of the PLE file; 22.6-22.8 GiB without the vision tower), of which the vision tower 1.7 GB in FP32 (pinned since the evening, the engine's resident set unchanged at ~23.6 GB); 5 GB of the 31 GiB still available | chat **15.5 t/s**, 16.1 t/s (generation test), edits 14.4 t/s, **14.4 / 14.6 / 13.7 t/s at 6.4k / 32k / 100k tokens**, **13.0 t/s** at 255k ([2026-12-21](#the-full-benchmark-of-2026-12-21); the same in the image, [evening](#the-full-benchmark-of-the-evening-of-2026-12-21) within the day's spread) | **135 t/s** (6.4k-32k), 130.8 t/s (100k), 114.1-115.2 t/s (255k: 37 min); a 1-megapixel image **23 s** to the first token, a 20-s video 83 s ([streamed vision tower](#the-streamed-vision-tower-2026-12-21); 33-35 s and ~2.5 min with the tower on the CPU) | **Twice the context of the FP8 configuration at its speed or faster**, with CUDA-core and AVX2 kernels for the NVFP4 rows and FP8 keys ([NVFP4](#nvfp4-kv-cache-2026-12-20), [FP8 keys](#fp8-indexer-keys-and-the-cpus-indexer-scores-2026-12-21)). In the image of 2026-12-21 (`ee9d418`), except the streamed vision tower and the CPU attention's row scales of the evening, which need the next image ([TODO](TODO.md)). Retrieval 41/44 at 9.4k tokens, 37/44 at 61k, mean KLD 0.032 against FP8 (noise floor 0.013-0.019). One stall in a benchmark of 2026-12-20, not reproduced since ([NVFP4](#nvfp4-kv-cache-2026-12-20)) |
 | `qwen/qwen4-35b-a3b` with an FP8 KV cache, text only ([`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml), the default from 2026-12-06 to 2026-12-20): Qwen4-35B-A3B, processreap's GPTQ int4 regrouped to group 32 for the dp4a kernels, int4 lm_head, embedding, hyper-connections and PLE and indexer projections, PLE table read from the disk, experts and **KV cache in RAM**, FP8 KV cache, no MTP | **131072** | 1979 MiB the whole GPU (with 32k-129.5k tokens, [below](#decode-kernels-2026-12-12)) | 21.1 GiB, +0.47 GiB with the compact scales of the CPU experts (~19 GiB of it pinned: the experts, the embedding and the 1.58 GiB KV cache; the rest mostly the page cache of the 41 GB PLE file) | chat **15.3 t/s**, 16.4 t/s (generation test), edits 14.2 t/s, **14.2 / 14.0 / 13.2 t/s at 6.4k / 32k / 100k tokens** ([full benchmark of 2026-12-14](#the-full-benchmark-of-2026-12-14); 2026-12-13, before the compact scales of the CPU experts: chat 14.8, 13.4 / 13.7 / 12.8 t/s) | **128-129 t/s** (6.4k-32k), 118.2 t/s (100k), 118.7 t/s (129.5k: 18 min) (2026-12-12: 116 / 118 / 108.5 / 114.5 t/s) | Measured on a warm laptop with the CPU limited to 72 °C and undervolted ([below](#the-cpus-temperature-limit-and-undervolt-2026-12-10)) and the fan at `full-speed` since 2026-12-13 (level 7 before, [below](#the-fan-2026-12-10)), both of which made the earlier configurations faster. Chunks of 3264 tokens since 2026-12-12 ([below](#3264-token-prefill-chunks-2026-12-12): the hyper-connection combine in place, the MoE's SiLU in its GEMM and a 128 KiB cuBLAS workspace made room for them; 48 MiB of KV page copies), decode kernels of 2026-12-12 ([below](#decode-kernels-2026-12-12): a GEMV for rows of K <= 512, the hyper-connection mix in one kernel, the convolution states on the GPU), the CPU experts' rows in pairs with software prefetches and the sampling parameters on the GPU since 2026-12-13, their compact scales in the image since 2026-12-14 ([below](#the-cpu-experts-compact-scales-2026-12-13)), the n-gram rows read with direct I/O since 2026-12-11 ([below](#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11)), and the int4 PLE and indexer projections, which make room for larger copies of the KV pages ([below](#vram-for-larger-copies-of-the-kv-pages-2026-12-11)). Decode: the experts and the QSA attention on the CPU ([below](#qsa-decode-attention-on-the-cpu-2026-12-07)), a GPU copy of the Gated DeltaNet states ([below](#the-gated-deltanet-states-on-the-gpu-2026-12-06)); prefill: the experts copied over PCIe, the QSA attention and its indexer on CUDA cores over GPU copies of the KV pages and keys ([below](#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06), [below](#where-the-time-goes-now-2026-12-07)), 3264-token chunks. The KV cache in pinned RAM (`kv_cache_host`, [below](#context-in-ram-2026-12-06)): 16 times the context of the KV cache on the GPU at the same chat speed. Needs `v0.34.patch` of 2026-12-06 and `triton-pascal.patch` ([below](#qwen4-35b-a3b)). The int4 hyper-connections cost a little quality (mean KLD 1.4 times the noise floor, [below](#quality-1)). **Generates about twice and processes prompts 1.7 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md#qwen4-35b-a3b-2026-12-05): chat 5.7-5.9 t/s, prompts 60 t/s, before the CPU's temperature limit, with which llama.cpp has not been measured) **with 3 times the context** (41984 tokens) |
 | `google/gemma-4-26b-a4b-qat`: Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 16384 | 1941 MiB peak (whole GPU) | 16.1 GiB (12.4 GiB of it the pinned experts and embedding) + 4 GiB of CPU KV cache | **11.1 t/s** (generation test), chat **10.1 t/s**, 8.6-8.8 t/s at 6.4k tokens | 78.3 t/s (4k-token prompt), 72.2 t/s (6.4k), 64.8 t/s (14.8k) | Decode: the experts on the CPU (4 threads); prefill: the experts copied to the GPU over PCIe. A conversation evicted from the GPU comes back from RAM in 2.4 s instead of 84 s (6k tokens). Text only; images (~42 s each, +6.7 GiB of RAM) and async scheduling (+2-4 %, 9216 tokens) as [alternatives](#images-2026-12-03). **Generates 1.5-1.9 times as fast as llama.cpp** ([`../llama-cpp-t480`](../llama-cpp-t480/README.md): 7.4 t/s, chat 5.4 t/s), which processes 4k-token prompts ~6 % faster (83 t/s) and holds 26624 tokens |
 | `google/gemma-4-e2b-qat`: Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2, fast prefill of the KV-shared layers | 65536 | 1923 MiB peak | 9.4 GiB (2.7 GiB of it the pinned embeddings, 3.5 GiB the vision and audio towers on the CPU) + 2 GiB of CPU KV cache | chat **34.0-35.2 t/s**, **27.3-28.2 / 21.2-21.7 / 16.3-16.6 t/s** at 6.4k / 16k / 32k tokens | **658-720 t/s (4k), 578-619 t/s (6.4k), 399-422 t/s (16k), 271 t/s (32k), 164 t/s (64k)** | The KV-shared layers skip the prompt tokens ([below](#fast-prefill-of-the-kv-shared-layers-2026-12-02)). Images (10.6 s for 1280x960), audio and video with the vision and audio towers on the CPU ([below](#images-audio-and-video-2026-12-02)). A conversation evicted from the GPU comes back from RAM in 0.7 s instead of 62 s (12k tokens). MTP 1 or 3 [as alternatives](#draft-tokens-2026-12-03) (MTP 3: edits +14 %). Prompt processing as fast as llama.cpp (658 t/s at 4k, 344 at 16k), which holds 32768 tokens; vLLM generates 15-30 % faster (llama.cpp with MTP: chat 26.6 t/s, 22.7 / 19.0 t/s at 6.4k / 16k), [below](#vllm-or-llamacpp) |
@@ -2024,7 +2024,7 @@ The tower on the CPU, standalone (a 1024 x 1024 image, 4096 patches, in the imag
 | CPU, 4 threads | 29.2 s | GEMMs 14.0 s (~240 GFLOPS, MKL), attention 12.6 s (~165 GFLOPS), GELU 1.7 s |
 | CPU, 8 threads | 30.2 s | the hyperthreads do not help |
 | **CPU, its attention on the GPU** (`QWEN38_VISION_GPU_ATTENTION=1`) | **23.2 s** | PyTorch's SDPA in FP32 (memory-efficient kernel) on the GPU, the queries, keys and values copied over PCIe; 72 MiB of VRAM at most; outputs within 3e-6 of the CPU's |
-| The whole tower on the GPU, its weights streamed from RAM | 13.6 s | FP32 (the MX150's FP16 runs at 1/64 rate): SGEMM 7.7 s (~440 GFLOPS), attention 5.6 s; but 334 MiB of VRAM at its peak, about all that the server leaves free; not used |
+| The whole tower on the GPU, its weights streamed from RAM | 13.6 s | FP32 (the MX150's FP16 runs at 1/64 rate): SGEMM 7.7 s (~440 GFLOPS), attention 5.6 s; but 334 MiB of VRAM at its peak, about all that the server leaves free; in 148 MiB [since the evening](#the-streamed-vision-tower-2026-12-21) |
 
 `QWEN38_VISION_GPU_ATTENTION=1` is set in [docker-compose.yml](docker-compose.yml) (off by default in `cpu_vision.py`,
 as other GPUs may have no room). In the server (`media_check.py`, the first request after a start ~10 s slower as its
@@ -2130,6 +2130,134 @@ instructions, 44 %, which at one instruction per scheduler and clock gives the m
 - the weights unpacked once when they are staged in shared memory (8 instead of 4 words per block): 6-10 % slower, the
   extra shared-memory loads cost more than the masks and shifts.
 
+Three more on the same day, with the image of 2026-12-21 (the standalone benchmark above; all bit-identical; the
+clock varied the base's 12288 x 2048 between 73 and 79 ms, so the 2048 x 4096 GEMM is the better comparison):
+
+| Dense GEMM (3264 rows) | 12288 x 2048 | 2048 x 4096 | Registers | Notes |
+|---|---|---|---|---|
+| The kernel (4 x 4 outputs per thread) | 73.2-79.5 ms | **25.1 ms** | 103 | two blocks of 256 threads per SM |
+| 8 x 4 outputs per thread (128-row tiles), the weights unpacked once per block of K | 99.6 ms | 33.1 ms | 157 | **one** block per SM, whose waits at `__syncthreads` nothing hides |
+| 8 x 4, at most 128 registers (two blocks per SM) | 79.8 ms | 25.7 ms | 128 + 80 bytes of stack | as fast as 4 x 4: fewer instructions per `IDP`, but spills |
+| 4 x 4, the next stage's global loads into registers before the current stage computes (double buffering) | 79.4 ms | 26.1 ms | 123 | the second block per SM already hides the loads |
+| 8 x 4 with double buffering, at most 128 registers | 92.9 ms | 29.7 ms | 128 + 128 bytes of stack | |
+
+So the GEMMs stay as they are. The TODO's other idea, the scales applied once per 2 blocks of K, would sum two blocks'
+integers before their scales, which differ per block (the weights' and the activations'), so it is not exact.
+
+
+### The image of 2026-12-21
+
+The image built from the commit of the NVFP4 default (`ee9d418`, published by the workflow on 2026-12-21) has
+everything that the measurements above took from mounted files. `agx-ai start` with it, then the 255k-token depth test
+(one request, `--long-requests 1`): prompt **115.2 t/s**, generation **13.0 t/s**, peak VRAM 1979 MiB, as with the
+mounted files (114.1 / 13.0 t/s). The stall of 2026-12-20 did not recur.
+
+### The CPU attention's NVFP4 rows (2026-12-21)
+
+The CPU's decode attention over the 2048 selected tokens (`qsa_decode_cpu` in
+[`../vllm/patches/dp4a_w4a8_cpu.cpp`](../vllm/patches/dp4a_w4a8_cpu.cpp)) took more with NVFP4 rows than with FP8 ones.
+In a standalone harness (its items copied, 2 KV heads x 4 splits of 512 tokens, 4 threads, the rows in the cache), FP8
+took 0.235 ms and NVFP4 0.278 ms: the decode of each 16 values also converted the group's E4M3 scale with a scalar F16C
+conversion, a multiply and a broadcast. Now `nv_row_scales` decodes a row's 16 scales once (one vector decode, as the
+FP8 values'), and `decode16_nv` reads its group's scale with a broadcast load: **0.255 ms**, bit-identical (the same
+products, in the same order). Another 1-2 % of a token, as the TODO hoped, is not there:
+
+- the scale cannot be applied after the sums (per group, the 8 heads' partial sums would take 8 FMAs instead of 2
+  multiplies), and the values cannot be decoded without the int-to-float conversions (a table of FP16 or FP32 bit
+  patterns takes as many shuffles);
+- the rows from the RAM: with the caches flushed by reads between the calls, the same items took 0.55-0.7 ms, but the
+  reads alone (one load per cache line of the selected rows) only 0.15 ms. Prefetching the rows 8-64 tokens ahead
+  instead of 4, the V rows during the QK pass, or 2 MiB pages changed nothing.
+
+In the server (`VLLM_QSA_CPU_PROFILE=100`, one 32k-token depth request each, the image of 2026-12-21 against the same
+image with the new file mounted), per layer and token:
+
+| | Scores | Top-k | Attention | Merge | Generation |
+|---|---|---|---|---|---|
+| Image | 0.100-0.104 ms | 0.037-0.038 ms | 0.420-0.445 ms | 0.023 ms | 14.4 t/s |
+| **Row scales** | 0.100-0.107 ms | 0.035-0.040 ms | **0.390-0.421 ms** | 0.023 ms | 14.1 t/s |
+
+-6 % for the attention, ~0.3 ms of a ~70 ms token, below the noise of one request's generation speed.
+
+### The streamed vision tower (2026-12-21)
+
+The whole vision tower on the GPU in FP32 took 13.6 s per 1-megapixel image instead of 23 s on the CPU, but 334 MiB of
+VRAM ([images](#the-default-with-images-and-video-2026-12-21)). `QWEN38_VISION_DEVICE=stream` (new in
+[`../agx_ai/vllm/patches/cpu_vision.py`](../agx_ai/vllm/patches/cpu_vision.py), now set in
+[docker-compose.yml](docker-compose.yml)) runs it there in at most 148 MiB:
+
+- **Weights:** the tower's FP32 parameters move into one pinned buffer in RAM, which the CPU tower uses too (no
+  extra RAM). Each frame batch copies the small parameters (norms, biases, the patch and position embeddings) to the
+  GPU, and the matrices piece by piece through 3 buffers of 20 MB (a block's MLP matrix, the largest piece): the
+  next pieces are copied on a side stream while the current ones compute, so the 1.7 GB per image (0.57 s at 3 GB/s)
+  cost almost nothing. (BF16 copies would halve the bytes, but not the FP32 matrix that the GEMM needs.)
+- **Activations:** the attention takes 4 of the 16 heads at a time (their rows of the qkv matrix are one piece), the
+  MLPs and the position embeddings 512 patches at a time, the merger's matrices slices of output rows. The frames of
+  a video and the images are computed in batches of up to 4096 patches (the tower attends only within a frame).
+- **Memory:** the tower allocates only from a memory pool of its own (`torch.cuda.MemPool`), which is given back to
+  the driver after it, and its embeddings come to the GPU from the CPU in BF16, as the CPU tower's do: the language
+  model's prefill then finds PyTorch's main pool as it would after the CPU tower. In the main pool, the tower's freed
+  tensors left pages partly in use (the expandable segments map 20 MiB pages here), and a 20-s video's next prefill
+  chunk ran out of memory (92-108 MiB cached, a 52 MiB allocation failed), which stopped the engine: once with the
+  tower in the main pool, and once more (in four videos) with the cache emptied before and after the tower. If the
+  tower itself finds no memory, it computes on the CPU (as before, its attention on the GPU).
+
+Standalone (the image, the real weights, random pixels; against the CPU tower in FP32):
+
+| | Streamed tower | Peak VRAM | CPU tower | Error (max abs, outputs up to ~1.2) |
+|---|---|---|---|---|
+| Image, 1024 patches | 2.3 s | 92 MiB | 4.7 s | 8.6e-6 |
+| **Image, 4096 patches (1 megapixel)** | **13.2 s** | **148 MiB** | 29.6 s | 1.6e-5 |
+| Video, 4 frames of 768 patches | 6.9 s | 125 MiB | 15.4 s | 1.7e-5 |
+
+Of the 13.2 s, the SGEMMs take 7.7 s (cuBLAS, ~440 GFLOPS), the attention 5.5 s (PyTorch's memory-efficient FP32
+kernel), the copies 0.57 s (overlapped). The CUDA-core attention of [`../agx_ai/vllm/patches/cc_tower.py`](../agx_ai/vllm/patches/cc_tower.py)
+(FP16 inputs, FP32 sums; 1.4-1.6 times PyTorch's FP32 SDPA on the T550) took 12.4 s here, with 80 times the error
+(1.3e-3): not used. [`../tests/test_vllm_cpu_vision.py`](../tests/test_vllm_cpu_vision.py) checks the streamed tower
+against transformers' tower with a small random model (head size 72, several head groups and merger slices, a video
+split into two batches).
+
+In the server (`media_check.py`, the files mounted into the image of 2026-12-21):
+
+| | Image (1280 x 960, 1012 tokens): time to the first token | Cached image | 20-s video (640 x 360) | Peak VRAM |
+|---|---|---|---|---|
+| Tower on the CPU, its attention on the GPU (before) | 33.0-35.3 s | 9.9 s | 164 s (5078 tokens) | 1739 MiB (image), 1979 MiB (video) |
+| **Streamed tower** | **22.9-24.1 s** | 9.6-9.8 s | **82-91 s** (4620-5307 tokens) | 1781-1985 MiB (image), 1983 MiB (video) |
+
+All answers right. An image now takes 10-12 s less, a video about half the time. With the tower's own memory pool
+(the final version), images and videos passed in two rounds after a start and after a 32k-token prompt.
+
+### The full benchmark of the evening of 2026-12-21
+
+The same tests as in [the morning](#the-full-benchmark-of-2026-12-21), with the streamed vision tower and the row
+scales (the files mounted into the image of 2026-12-21; the generation test overlapped a lint run and is not counted):
+
+| | Morning (image of 2026-12-20, files mounted) | Evening (image of 2026-12-21, files mounted) |
+|---|---|---|
+| Chat | 15.5 t/s (15.1-15.7) | 15.0 t/s (14.3-15.6) |
+| 6.7k-token prompt | 140.4 t/s | 136.5 t/s |
+| Prompt / generation after 6.4k tokens | 135.2 / 14.4 t/s | 132.4 / 13.8 t/s |
+| After 32k tokens | 134.6 / 14.6 t/s | 132.9 / 13.7 t/s |
+| After 100k tokens | 130.8 / 13.7 t/s | 128.9 / 13.8 t/s |
+| Edits | 14.4 t/s (prompt 131.4 t/s) | 14.2 t/s (prompt 128.7 t/s) |
+| Peak VRAM (the GPU) | 1981 MiB | 1985 MiB |
+
+1-6 % less in the evening, also for the prompts, which neither change touches. An A/B of the same evening (the image
+of 2026-12-21 alone, vision on the CPU, against the same image with the new files, in the order A B B A, `--tests
+generation chat edit`) puts this on the day, not on the changes:
+
+| | Generation | Chat | Edits |
+|---|---|---|---|
+| Image | 16.3 t/s | 15.2 t/s | 13.9 t/s |
+| New files | 15.2 t/s | 14.7 t/s | 13.7 t/s |
+| New files | 16.2 t/s | 15.1 t/s | 14.1 t/s |
+| Image | 16.3 t/s | 15.0 t/s | 14.1 t/s |
+
+Equal within the spread of single runs (the first run of the new files was the slowest of all four in every test).
+After the benchmark, `media_check.py image video` passed again (an image 22.9 s to the first token, the video 84 s): the
+tower still found its memory after the 100k-token prompts. (A later video after a start ran out of memory in the
+prefill, which led to the tower's own memory pool, [above](#the-streamed-vision-tower-2026-12-21).) RAM: the engine's resident set is 23.58 GB with the
+streamed tower (its pinned weights counted as shared memory) and 23.66 GB with the CPU tower.
 
 ## The Intel iGPU (not used)
 

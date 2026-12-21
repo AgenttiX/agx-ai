@@ -42,12 +42,13 @@ services:
       # configurations.
       GEMMA4_VISION_DEVICE: cpu
       GEMMA4_VISION_THREADS: "4"
-      # Qwen4-35B-A3B (config-qwen4-35b-a3b-nvfp4.yaml): its vision tower on the CPU in FP32 (cpu_vision.py of
-      # ../vllm), as it does not fit on the GPU either. Ignored by the text-only configurations.
-      QWEN38_VISION_DEVICE: cpu
+      # Qwen4-35B-A3B (config-qwen4-35b-a3b-nvfp4.yaml): its vision tower does not fit on the GPU, so it computes
+      # there in FP32 with its weights streamed from pinned RAM, in at most ~150 MiB of VRAM (cpu_vision.py of ../vllm;
+      # a 1-megapixel image in 13 s; README.md#the-streamed-vision-tower-2026-12-21). If the GPU has no memory for it,
+      # it computes on the CPU with 4 threads, its attention on the GPU (72 MiB; 23 s). Ignored by the text-only
+      # configurations.
+      QWEN38_VISION_DEVICE: stream
       QWEN38_VISION_THREADS: "4"
-      # Its attention on the GPU (72 MiB of VRAM): a 1-megapixel image in 23 instead of 29 s
-      # (README.md#images-and-video-2026-12-21).
       QWEN38_VISION_GPU_ATTENTION: "1"
       # glibc keeps freed blocks of up to 32 MiB (its maximum) and 256 MiB per heap. By default it adapts these limits to
       # what a process frees, and with vLLM v0.35.0, the towers on the CPU returned their buffers to the system after each

@@ -1334,20 +1334,32 @@ inline void decode16_fp8(const uint8_t* p, __m256& lo, __m256& hi) {
   lo = _mm256_cvtph_ps(_mm256_castsi256_si128(h));
   hi = _mm256_cvtph_ps(_mm256_extracti128_si256(h, 1));
 }
+// The scales of an NVFP4 row as floats (see decode16_nv), once per row: decode16_nv reads its group's scale with a
+// broadcast load instead of converting it per 16 values (a scalar F16C conversion, a multiply and a broadcast: the
+// attention 9 % faster, bit-identical). Head size 256: the 16 scale bytes in one vector.
+inline void nv_row_scales(const uint8_t* row, int dim, float* s) {
+  if (dim == 256) {
+    __m256 lo, hi;
+    decode16_fp8(row + 128, lo, hi);  // the scales are >= 0 (the store's E4M3 of a group's maximum)
+    _mm256_store_ps(s, _mm256_mul_ps(lo, _mm256_set1_ps(128.f)));
+    _mm256_store_ps(s + 8, _mm256_mul_ps(hi, _mm256_set1_ps(128.f)));
+  } else {
+    for (int j = 0; j < dim / 16; ++j) s[j] = h2f((uint16_t)((row[dim / 2 + j] & 0x7F) << 7)) * 128.f;
+  }
+}
 // 16 values of an NVFP4 row from dimension d (a multiple of 16): 8 bytes of E2M1 pairs (dimension 2j in the low,
 // 2j + 1 in the high nibble of byte j) and the group's E4M3 scale at half_dim + d / 16. The nibbles in dimension
-// order index a table of their values x 2 as signed bytes; the scale (x 2^-8 from fp8_scalar's decode) times 2^7
-// undoes both factors.
-inline void decode16_nv(const uint8_t* row, int d, int half_dim, __m256& lo, __m256& hi) {
+// order index a table of their values x 2 as signed bytes; the scale s[d / 16] of nv_row_scales (x 2^-8 from
+// fp8_scalar's decode, times 2^7) undoes both factors.
+inline void decode16_nv(const uint8_t* row, int d, const float* s, __m256& lo, __m256& hi) {
   const __m128i lut = _mm_setr_epi8(0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12);
   const __m128i x = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + d / 2));
   const __m128i m = _mm_set1_epi8(0x0F);
   const __m128i nib = _mm_unpacklo_epi8(_mm_and_si128(x, m), _mm_and_si128(_mm_srli_epi16(x, 4), m));
   const __m128i v = _mm_shuffle_epi8(lut, nib);
-  const uint8_t b = row[half_dim + d / 16];
-  const __m256 s = _mm256_set1_ps(h2f((uint16_t)((b & 0x7F) << 7)) * 128.f);
-  lo = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(v)), s);
-  hi = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(v, 8))), s);
+  const __m256 sc = _mm256_broadcast_ss(s + d / 16);
+  lo = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(v)), sc);
+  hi = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(v, 8))), sc);
 }
 #endif
 #if AGX_CPU_MOE_SIMD
@@ -1651,9 +1663,10 @@ void attn_compute(const AttnCall& a) {
         _mm_prefetch(reinterpret_cast<const char*>(r + row_bytes - 1), _MM_HINT_T0);
       };
       const bool nv = a.nv;
-      auto decode16 = [nv, D](const uint8_t* r, int d, __m256& lo, __m256& hi) {
+      alignas(32) float rs[4][kAttnDimMax / 16];  // NVFP4: the scales of the current rows (nv_row_scales)
+      auto decode16 = [&rs, nv](const uint8_t* r, int d, int slot, __m256& lo, __m256& hi) {
         if (nv) {
-          decode16_nv(r, d, D / 2, lo, hi);
+          decode16_nv(r, d, rs[slot], lo, hi);
         } else {
           decode16_fp8(r + d, lo, hi);
         }
@@ -1663,11 +1676,12 @@ void attn_compute(const AttnCall& a) {
       for (int t = t0; t < t1; ++t) {
         if (t + 4 < t1) prefetch_row(kb + offs[t + 4]);
         const uint8_t* k = kb + offs[t];
+        if (nv) nv_row_scales(k, D, rs[0]);
         __m256 s[kAttnGroup];
         for (int g = 0; g < kAttnGroup; ++g) s[g] = _mm256_setzero_ps();
         for (int d = 0; d < D; d += 16) {
           __m256 k0, k1;
-          decode16(k, d, k0, k1);
+          decode16(k, d, 0, k0, k1);
           for (int g = 0; g < kAttnGroup; ++g) {
             s[g] = _mm256_fmadd_ps(k0, _mm256_load_ps(qf + g * D + d), s[g]);
             s[g] = _mm256_fmadd_ps(k1, _mm256_load_ps(qf + g * D + d + 8), s[g]);
@@ -1695,13 +1709,15 @@ void attn_compute(const AttnCall& a) {
         const uint8_t* v1 = vb + offs[t + 1];
         const uint8_t* v2 = vb + offs[t + 2];
         const uint8_t* v3 = vb + offs[t + 3];
+        if (nv) nv_row_scales(v0, D, rs[0]), nv_row_scales(v1, D, rs[1]), nv_row_scales(v2, D, rs[2]),
+                nv_row_scales(v3, D, rs[3]);
         const float* P = sc + (t - t0) * kAttnGroup;
         for (int d = 0; d < D; d += 16) {
           __m256 a0, b0, a1, b1, a2, b2, a3, b3;
-          decode16(v0, d, a0, b0);
-          decode16(v1, d, a1, b1);
-          decode16(v2, d, a2, b2);
-          decode16(v3, d, a3, b3);
+          decode16(v0, d, 0, a0, b0);
+          decode16(v1, d, 1, a1, b1);
+          decode16(v2, d, 2, a2, b2);
+          decode16(v3, d, 3, a3, b3);
           for (int g = 0; g < kAttnGroup; ++g) {
             float* ag = acc + g * D + d;
             __m256 x = _mm256_loadu_ps(ag), y = _mm256_loadu_ps(ag + 8);
@@ -1720,10 +1736,11 @@ void attn_compute(const AttnCall& a) {
       }
       for (; t < t1; ++t) {
         const uint8_t* v = vb + offs[t];
+        if (nv) nv_row_scales(v, D, rs[0]);
         const float* P = sc + (t - t0) * kAttnGroup;
         for (int d = 0; d < D; d += 16) {
           __m256 a0, b0;
-          decode16(v, d, a0, b0);
+          decode16(v, d, 0, a0, b0);
           for (int g = 0; g < kAttnGroup; ++g) {
             float* ag = acc + g * D + d;
             const __m256 pb = _mm256_broadcast_ss(P + g);

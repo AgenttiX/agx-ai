@@ -3,23 +3,18 @@
 Open work for this configuration, as of 2026-12-21. The measurements behind it are in the [README](README.md), and more
 ideas in its section [Not tried](README.md#not-tried).
 
-- Rebuild the image with the `v0.35-offload.patch` and kernels of 2026-12-20 and 2026-12-21 (the NVFP4 KV cache, the
-  FP8 indexer keys, the CPU's two-key score loop, the vision tower's attention on the GPU; measured with the files
-  mounted into the image of 2026-12-20): `config-qwen4-35b-a3b-nvfp4.yaml`, now the default, needs it. Then restart
-  the server (`agx-ai start`) and run the 255k-token depth test with the image.
-  Watch for the one stall of 2026-12-20 (a prefill of a 32k-token context after earlier requests; not reproduced in
-  four full passes since): if it recurs, the GPU's wait kernels (the CPU MoE's mailbox, the PLE rows) are the suspects.
-- The CPU's decode attention over the 2048 selected tokens now takes more than its indexer scores: 0.45-0.53 ms per
-  layer with NVFP4 rows (FP8: 0.37 ms), ~4.5 ms per token at any depth. Its NVFP4 decode (`decode16_nv`) costs more µops
-  than FP8's; a decode to FP32 bits without the int-to-float conversions, or P V with the scale applied per group
-  after the sums, could win ~1-2 % of a token.
-- The prefill GEMMs (README.md#the-prefill-gemms-2026-12-21-not-adopted) are bound by instruction issue (44 % dp4a);
-  removing `I2F` or the weights' unpacking from the loop was slower. Next to try: 2 blocks of K per inner step with
-  the scales applied once per 2 blocks where the activations' scales allow it, or a register-blocked 8 x 4 tile with
-  the loads of the next stage overlapped (double buffering).
-- The vision tower: the whole tower streamed to the GPU in FP32 took 13.6 s per image instead of 23 s, but needs 334
-  MiB of VRAM; with its MLP and attention in slices (as `../agx_ai/vllm/hyperqwen/streamed_vision.py`) and FP16
-  weights converted per block, it might fit in ~200 MiB.
+- Rebuild the image with `cpu_vision.py` and `dp4a_w4a8_cpu.cpp` of the evening of 2026-12-21 (the streamed vision
+  tower, `QWEN38_VISION_DEVICE=stream`, now set in `docker-compose.yml`; the CPU attention's row scales; measured with
+  the files mounted into the image of `ee9d418`). **Until then, the image's `cpu_vision.py` does not know `stream` and
+  vLLM would build its own vision tower on the GPU**: set `QWEN38_VISION_DEVICE: cpu` in `docker-compose.yml` if the
+  server has to restart before the new image is published. Then `agx-ai start` and `media_check.py image repeat
+  video` with the image.
+- The streamed vision tower (README.md#the-streamed-vision-tower-2026-12-21): its SGEMMs take 7.7 of its 13.2 s per
+  image at ~440 GFLOPS (cuBLAS); `cc_gemm` of `cc_tower.py` (FP16 inputs, FP32 sums) was 4.4-4.8 times cuBLAS on the
+  T550 but has not been measured on Pascal, and would need FP16 weights (the error against the CPU's FP32 to be
+  checked, as `cc_attn`'s FP16 inputs gave 80 times the error for 6 %).
+- A RAM limit for the container (AGENTS.md): `docker-compose.yml` has none; it uses ~23.5 GiB of the 31 GiB. The page
+  cache of the PLE file counts towards a limit, so measure the speed with one (e.g. 27 GiB) first.
 - With NVFP4, `VLLM_QSA_STAGE_MAX_MB=32` would cover more tokens (58k) than 48 did with FP8 (49k) and give back 16 MiB
   of VRAM (the RoPE table for 262144 positions took 16 MiB more).
 
