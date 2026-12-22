@@ -3,6 +3,31 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## MTP with Qwen4-35B-A3B (2026-12-22)
+
+One drafted token (`speculative-config: {"method": "mtp", "num_speculative_tokens": 1}`, capture sizes [1, 2], 92160
+tokens of context with the FP8 KV cache) does not pay off, so the configurations stay without MTP:
+
+| | MTP 1 | Without MTP ([below](#nvfp4-kv-cache-2026-12-22)) |
+|---|---|---|
+| Chat | 18.9 t/s (16.4-21.7; 71.9 % of the drafts accepted) | 18.7 t/s (17.4-19.7) |
+| After 16k tokens: prompt / generation | 285 / 18.4 t/s (71.7 % accepted) | 330 / 18.7 t/s |
+| Edit after 18k tokens | 19.9 t/s (100 % accepted) | not measured |
+| Peak VRAM | 3751 MiB | 3625-3789 MiB |
+
+- **A step with a draft takes nearly twice as long**: with all drafts accepted, two tokens took ~100 ms, against ~53 ms
+  for one token without MTP. The draft token selects its own experts, whose work on the CPU grows from 1.0 to 1.8 times
+  ([below](#speculative-decoding-not-used), measured with 26B-A4B's experts), and the drafter's layer has 8 more to
+  compute.
+- **The RAM does not suffice**: the drafter's experts (432 MiB) and the rest of the drafter pushed 1.7 GB of the server
+  into the swap (container limit 23 GiB), and prompts were 14 % slower.
+- On the T480, MTP 1 gained 10-15 % over the same configuration without MTP, but lost against its GPU copy of the states
+  ([`../vllm-t480`](../vllm-t480/README.md#threads-mtp-and-prefill-chunks-2026-12-06)).
+- The checkpoint cannot be served with MTP as it is: `qwen4_dp4a.py` wrote the drafter's hyper-connection mixer in int4,
+  which vLLM's drafter only loads unquantized ("no module or parameter named
+  'hyper_connection_mixer.input_mix_weight_up.weight_packed'"). For the test, its two matrices were converted back to
+  FP16 in a copy.
+
 ## NVFP4 KV cache (2026-12-22)
 
 [`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml): the K/V of Qwen4-35B-A3B's 10 QSA layers in its

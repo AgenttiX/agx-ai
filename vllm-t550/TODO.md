@@ -10,9 +10,8 @@
   port [`../vllm/v0.35-offload.patch`](../vllm/v0.35-offload.patch) to it.
 - Once vLLM uses PyTorch 2.16: drop the sleeping wait of [`../vllm/v0.35.patch`](../vllm/v0.35.patch)
   ([report](../vllm/CUDA_BUSY_WAIT_2026-12-11.md)); here the engine's thread keeps a core busy with both versions.
-- Qwen4-35B-A3B with MTP: not tried on this GPU.
-- The full comparison of v0.35.0 (`--repeat 2`, two depths, retrieval at 32k) for new numbers in the summary table: only
-  the quick comparison was run ([changelog.md](changelog.md#vllm-v0350-2026-12-12)).
+- The full comparison of v0.35.0 with the Gemma 4 models (`--repeat 2`, two depths, retrieval at 32k) for new numbers in
+  the summary table (Qwen4's are new since 2026-12-22): only the quick comparison was run ([changelog.md](changelog.md#vllm-v0350-2026-12-12)).
 - The crash of Qwen4-35B-A3B at a 107-token prefill (`CUDA error: unknown error` at the copy of
   `w4a8_moe_cpu_split_wait`, once in seven runs of the 200-prompt sweep with the image of bb3b4ba;
   [changelog.md](changelog.md#the-image-of-bb3b4ba-2026-12-12-the-t480s-decode-kernels)): if it recurs, run with
@@ -20,7 +19,8 @@
   pinned experts while the CPU computes the others).
 - Why the image of fe11358 (and v0.34.0 of the same day) prefilled the benchmark's 32k-token code context 1.8 times as
   slowly after its chat requests, but not on a fresh server: if it comes back, compare the state of the CPU/GPU split
-  and the PLE row cache after the chats.
+  and the PLE row cache after the chats. It did not with the image of dd00b90, but after chats the prompts of 32k
+  tokens were 6-10 % slower than those of 64k in the three servers that ran both (2026-12-22).
 - The CPU experts of Qwen4-35B-A3B: a layer takes ~0.53 ms against a plain 0.40 ms read. Tried without a gain:
   pre-gating and per-item prefetching ([changelog.md](changelog.md#pre-gating-and-the-profilers-2026-12-13)), the gate and
   up rows interleaved in memory ([changelog.md](changelog.md#the-cpu-experts-prefetches-2026-12-22)).

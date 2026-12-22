@@ -45,7 +45,7 @@ hf-overrides: {"text_config": {"max_position_embeddings": 106496}}
 kv-cache-memory-bytes: 1345000000
 # CUDA reports ~3.19 GiB as free at startup under WSL 2, and vLLM refuses a utilization above that.
 gpu-memory-utilization: 0.78
-# FP8 KV cache: the QSA kernels support only FP8 and 16-bit caches.
+# FP8 KV cache: NVFP4 holds 1.7 times the tokens (config-qwen4-35b-a3b-nvfp4.yaml).
 kv-cache-dtype: fp8
 mamba-ssm-cache-dtype: float16
 # Every prefill chunk copies all experts over PCIe, so larger chunks are faster. With prefix caching, vLLM ends the
@@ -68,6 +68,7 @@ enable-auto-tool-choice: true
 tool-call-parser: qwen3_coder
 
 # Decode steps in one CUDA graph (the CPU experts are handed over through flags in pinned memory); prefill without.
+# No MTP: one drafted token (72 % accepted) gained nothing (changelog.md#mtp-with-qwen4-35b-a3b-2026-12-22).
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1]}
 # One renderer worker, as before v0.35.0, which takes 4 by default: each keeps a copy of the tokenizer in RAM.
 renderer-num-workers: 1
