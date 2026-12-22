@@ -6,7 +6,7 @@ The changes of this configuration with their measurements, newest first. Those b
 ## 2026-12-22: one image with the RTX A4000s
 
 The Dockerfile and the patches are in [`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md) now, shared with
-[`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md), which had an image of its own on the same build of HyperQwen's. New in the image and not
+[`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md), which had an image of its own on the same build of HyperQwen's. New in the image and not
 used here: the threaded reader of the n-gram table on the SSD and `VLLM_ENCODER_OUTPUTS_CPU`. All other files of vLLM are the same as in the
 image before. One run each on this computer, without the embedding model and the reranker (`bench_http.py --tests chat depth edit
 --depth 6400 32000`; `media_check`: images, a video and both next to texts of 8000 tokens, all answers right):
@@ -73,7 +73,7 @@ and reranker (`bench_http.py`, prompts at 6.4k / 32k / 120k tokens; `concurrent_
 
 ## 2026-12-17: the image of GitHub Actions, with the smaller streamed vision tower
 
-- The published image (`7b0055a`) has the `streamed_vision.py` of [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md), which takes
+- The published image (`7b0055a`) has the `streamed_vision.py` of [`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md), which takes
   less temporary VRAM. `media_check.py`: all images and videos right, also next to three 30k-token prompts: an image 0.5-0.7 s,
   16 images 5.1 s, a 20-s 640x360 video 1.6 s, a 30-s 1080p video 2.8-2.9 s (the first one after the start 19.5 s).
   Not measured again: 64 images and a video at the full context.

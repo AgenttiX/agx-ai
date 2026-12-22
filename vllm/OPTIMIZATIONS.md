@@ -167,7 +167,7 @@ What has given the largest gains, roughly in order:
   The top-k over the scores of all positions (Mistral 5 Nano, 2026-12-22, `agx_ai/vllm/nemochonk/agx_indexer.py`): the kernel that
   computes the scores also writes the largest one of each tile of 16 positions. The k-th largest maximum is a lower bound of
   the k-th largest score, so the top-k reads only the tiles that reach it, with the same selections: a prompt of 1M tokens
-  8 % faster ([changelog](../vllm-rtx-a4000-nemochonk/changelog.md#2026-12-22-4-the-indexers-top-k-skips-most-of-the-scores)).
+  8 % faster ([changelog](../vllm-rtx-a4000-mistral5/changelog.md#2026-12-22-4-the-indexers-top-k-skips-most-of-the-scores)).
 
 ## KV cache dtype and attention backend
 
@@ -183,7 +183,7 @@ What has given the largest gains, roughly in order:
   instead of 139264 tokens of context in 5.95 GB) at the same speed (decode attention 2.2x faster, but the 8-token
   verify is compute-bound). KL divergence 12x the noise floor (retrieval 121 vs 123/132): an opt-in, not the default.
 - **NVFP4 KV for Qwen4's QSA layers** (HyperQwen `KV=nvfp4`, `qsa-nvfp4-sm86`, the format the model was trained
-  for; 2026-12-15, 2x RTX A4000, [README](../vllm-rtx-a4000-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15)):
+  for; 2026-12-15, 2x RTX A4000, [README](../vllm-rtx-a4000-hyperqwen-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15)):
   1.62x the tokens of fp8 in the same memory (285262 vs 175729 in 1.2 GB per GPU with TP 2), the same speed and
   peak; lossy but small: retrieval at 32k/120k 42/44 as the noise floor of fp8, 2 flips each, mean KLD 0.023 vs
   0.012 (twice the floor at 32k, equal at 120k). The QSA
@@ -386,7 +386,7 @@ What has given the largest gains, roughly in order:
     programs' writes through an atomic counter (one in every program: 26 µs). Poll the response from one program and
     hand it on through GPU memory: 8 programs polling host memory slowed the kernels beside them up to 10 times.
   - **Side streams once the CPU experts are fast** (Mistral 5 Nano, 2x RTX A4000, 2026-12-21,
-    [README](../vllm-rtx-a4000-nemochonk/changelog.md#the-gpus-work-in-decode-steps-2026-12-21)): when the CPU answers before the GPU
+    [README](../vllm-rtx-a4000-mistral5/changelog.md#the-gpus-work-in-decode-steps-2026-12-21)): when the CPU answers before the GPU
     needs it in most layers, the GPU's work between the CPU request and its wait is on the critical path again. Starting
     the GPU's own (hot) experts on a side stream with the request, next to the mixer's small kernels and all-reduces, made
     the window 30 µs shorter (278 -> 248 µs) although each kernel took longer; with a layer that was below the size
@@ -398,7 +398,7 @@ What has given the largest gains, roughly in order:
     experts a chunk needs, the GPU is idle until the next launch, and gathering the CPU's inputs took ~2 ms per layer. With the hot
     experts launched first and the copies for the CPU on another stream, prompts were 1-3 % faster.
   - **Hot experts per layer by the router's spread** (Mistral 5 Nano, 2x RTX A4000, 2026-12-21,
-    [README](../vllm-rtx-a4000-nemochonk/changelog.md#the-wait-for-the-cpu-by-block-and-the-rest-of-todomd-2026-12-21-evening)):
+    [README](../vllm-rtx-a4000-mistral5/changelog.md#the-wait-for-the-cpu-by-block-and-the-rest-of-todomd-2026-12-21-evening)):
     with a fixed number of experts in the VRAM per layer, the CPU's share is very uneven when the routers of the first layers
     spread the tokens over more experts (~400 effective experts of 512 in the first layer, ~250-300 later): 70 % of the
     GPU's wait for the CPU was in 6 of 29 MoE layers. Per-conversation usage counts give each layer's cold share as a
@@ -686,18 +686,18 @@ What has given the largest gains, roughly in order:
   buffers of `expandable_segments:True` over CUDA IPC (`custom_all_reduce.cuh:166 'invalid argument'`; HyperQwen's
   launcher turns that setting off), and costs 250-900 MiB per GPU: off on the A4000 for now.
 - **Small all-reduces by writing instead of reading** (Mistral 5 Nano, 2026-12-22, `agx_ai/vllm/nemochonk/agx_push.py`,
-  [changelog](../vllm-rtx-a4000-nemochonk/changelog.md#2026-12-22-all-reduces-in-one-crossing-of-the-bus)): the custom
+  [changelog](../vllm-rtx-a4000-mistral5/changelog.md#2026-12-22-all-reduces-in-one-crossing-of-the-bus)): the custom
   all-reduce crosses the bus three times (start flag, read, end flag), which is all of its time for a few KB. Each GPU writing
   its input into an inbox of the other one, with a NaN pattern as the mark of an empty word instead of flags, takes 2.6-3.3
   instead of 5.4-5.9 µs, and an all-gather of a decode step's FP32 logits 80-111 instead of 126-157 µs (NCCL): decode steps
   with ~110 all-reduces 3-4 % shorter. No CUDA graph shares PyTorch's memory between the processes then, so that
   `expandable_segments:True` works with TP 2: 1.3-1.6 GiB less at the peak of a prompt, the same peak in every start, and room for 28 %
   more hot experts (another 3-5 % per step,
-  [changelog](../vllm-rtx-a4000-nemochonk/changelog.md#2026-12-22-2-expandable-segments-and-more-hot-experts)).
+  [changelog](../vllm-rtx-a4000-mistral5/changelog.md#2026-12-22-2-expandable-segments-and-more-hot-experts)).
 - vLLM 0.35 on 2 GPUs uses PyNCCL for the all-reduce: FlashInfer's is not supported for `world_size=2`, the
   symmetric-memory one not on sm_86.
 - Split an embedding server on the same GPUs with TP too, so that the LLM gets an equal KV cache on both GPUs.
-- **Qwen4-35B-A3B with TP 2** (2026-12-14/15, [README](../vllm-rtx-a4000-qwen4/README.md)): HyperQwen's Qwen4 track
+- **Qwen4-35B-A3B with TP 2** (2026-12-14/15, [README](../vllm-rtx-a4000-hyperqwen-qwen4/README.md)): HyperQwen's Qwen4 track
   (NVFP4 experts, adaptive MTP, drafts copied from the prompt) against the image of `vllm-rtx3090-qwen4` (GPTQ int4,
   MTP 3): chat 235 vs 196 t/s (~5 % of it HyperQwen's custom all-reduce), edits 1439 vs 295 t/s, prompts 4600-4950 vs
   5740-6130 t/s, 188k vs 388k KV tokens in 1.6 vs 3.0 GB per GPU, the same retrieval score; with 4 slots, 4 and 8
@@ -757,7 +757,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   `engram-config: {"disk_offload": true}` reads the rows of each step from the checkpoint file instead (the T480,
   32 GB, 2026-12-05: works; the page cache keeps the rows in use), but serves them as stored, so the table must be in
   the model's dtype (`convert_qwen4_gptq_dp4a.py` rewrites it to FP16 in place for Pascal).
-- **Qwen4-35B-A3B on one 16 GB RTX A4000** (2026-12-15, [README](../vllm-rtx-a4000-qwen4/README.md#one-gpu-2026-12-15)):
+- **Qwen4-35B-A3B on one 16 GB RTX A4000** (2026-12-15, [README](../vllm-rtx-a4000-hyperqwen-qwen4/README.md#one-gpu-2026-12-15)):
   the token embedding and the experts of ~12 layers in pinned RAM (UVA, `cpu-offload-gb: 5.6`): chat 84 t/s,
   prompts 2290-2760 t/s, 65536 tokens of context. HyperQwen's `HQ_MOE_MANAGED=1` (experts in CUDA managed memory)
   did not help when the weights exceed the card (one attempt): the experts are moved to managed memory only after
@@ -858,7 +858,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
     stream), and write the kernels for the hardware: rocBLAS reached only ~7 TFLOPS on gfx906 at expert sizes, an
     own kernel (int4 weights converted to FP16 in registers, `v_dot2_f32_f16`, activations as scalar loads, 8 tokens
     per wave for occupancy) 10-13.
-  - **The same for Mistral 5 Nano** (2026-12-20, [`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md#prompts-on-the-radeon-vii-2026-12-20)):
+  - **The same for Mistral 5 Nano** (2026-12-20, [`../vllm-rtx3090-mistral5`](../vllm-rtx3090-mistral5/README.md#prompts-on-the-radeon-vii-2026-12-20)):
     its MXFP4 experts with 16 tokens per batch, 1.1 µs per (token, expert) pair with the copies; prompts +14 % at 100k to
     +24 % at 6.4k and +31 % at 2.2k tokens. Measure the limit first by leaving the second GPU's experts out (the answers
     are wrong, the time per block is right), and split by measured times, so that the second GPU gets less while
@@ -1099,7 +1099,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   largest projection (`wqkv_gate`, 18432 x 3072, 4.3 ms per decode step) in BF16. Print the converted layers.
 - **Embedding model in RAM** (rtx-a4000): `offload-backend: prefetch`, `offload-group-size: 1`,
   `offload-num-in-group: 1`, `offload-prefetch-step: 2` (step 1/2/3: 5895/7153/7560 t/s).
-- **Small VL embedding models and rerankers almost entirely in RAM** (rtx-a4000-qwen4, 2026-12-17): the same for the layers,
+- **Small VL embedding models and rerankers almost entirely in RAM** (rtx-a4000-hyperqwen-qwen4, 2026-12-17): the same for the layers,
   plus `VLLM_STREAM_VISION_TOWER=1` and `VLLM_EMBED_TOKENS_UVA=1` (`vllm/README.md`): Qwen3-VL-Embedding-2B and
   Qwen3-VL-Reranker-2B take ~1.0 GiB of VRAM each instead of ~5 GiB, at 14800-16600 t/s and 0.1-0.4 s per image. One
   model per GPU instead of both split with tensor parallelism saves the overhead of a process per GPU.
@@ -1141,7 +1141,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   temporary VRAM (PyTorch's cached memory of the prompts; the server's peak +70 MiB). Compute the frames of a video in
   batches, as the tower attends only within a frame. Try this before a second GPU or the CPU on a card with fast
   BF16 and PCIe.
-- **The same on two nearly full 16 GB cards** (2026-12-17, `vllm-rtx-a4000-qwen4`, TP 2): an image 0.5 instead of 8-11 s, 16
+- **The same on two nearly full 16 GB cards** (2026-12-17, `vllm-rtx-a4000-hyperqwen-qwen4`, TP 2): an image 0.5 instead of 8-11 s, 16
   images 7 instead of 120 s, with the KV cache and the text speed unchanged. The tower's temporary memory was 362 MiB for a
   1280x960 image, most of it avoidable: compute the rotary embedding, the MLPs and the position embeddings for 512
   patches at a time (193 MiB, the same speed). Also return PyTorch's cached memory around the tower (`VLLM_ENCODER_EMPTY_CACHE=1`;
@@ -1167,7 +1167,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   engine `image_embeds` / `video_embeds`: a text request during the encoding got its first token after 0.05 instead of
   1.2 s (image) and 3.8 s (video). Keep the requests with media in order (repeated media refer to the engine's
   cache by hash) and invalidate the sender's cache if a request is cancelled during the encoding.
-- **Qwen4-35B-A3B in HyperQwen's image with the tower on the CPU** (2026-12-15, `vllm-rtx-a4000-qwen4`): the same
+- **Qwen4-35B-A3B in HyperQwen's image with the tower on the CPU** (2026-12-15, `vllm-rtx-a4000-hyperqwen-qwen4`): the same
   `cpu_vision.py` and a two-file patch, also with TP 2, NVFP4 KV and the host KV tier. The same KV cache and text speed as
   text only; an image 8-11 s, a 20-s 360p video 24-28 s with 16 threads. HyperQwen's own `VISION=1` uses the GPU and has no videos.
   Verify test videos by decoding them (`agx_ai/vllm/make_test_video.py`): a model describes a blank one confidently.
@@ -1235,7 +1235,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   there the neighbour's HBM traffic cost only ~10 %). A higher queue priority (`hipStreamCreateWithPriority`), wave
   priority (`s_setprio`) and blit instead of SDMA copies (`HSA_ENABLE_SDMA=0`) did not help. Fewer registers per
   thread (more waves per unit: 9-12 % from smaller tiles) and fewer units for the neighbour (24 % less latency) helped
-  the kernel, but Mistral's speed by at most ~2.5 % (`vllm-rtx3090-nemochonk/README.md`, "The worker's wait under
+  the kernel, but Mistral's speed by at most ~2.5 % (`vllm-rtx3090-mistral5/README.md`, "The worker's wait under
   load").
 - CPU image (`vllm/vllm-openai-cpu`): `dtype: float32` on CPUs without BF16 (Zen 2: BF16 5x, FP16 6x slower),
   `VLLM_CPU_KVCACHE_SPACE` (1 GiB is enough for bidirectional models, which keep no KV cache); do not give it GPUs.
@@ -2073,7 +2073,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     Software prefetch 2-8 rows ahead made it 13-27 % slower (the hardware prefetchers keep up), and pinning the threads
     inside the WSL 2 VM 8-20 % slower (the vCPUs still float over P- and E-cores). Measure the cached speed before
     optimizing a CPU kernel's inner loop.
-  - **An AVX2 kernel for MXFP4 experts in the caches** (2026-12-20, Zen 2, `../vllm-rtx-a4000-nemochonk/changelog.md`, "The CPU kernel,
+  - **An AVX2 kernel for MXFP4 experts in the caches** (2026-12-20, Zen 2, `../vllm-rtx-a4000-mistral5/changelog.md`, "The CPU kernel,
     part 2"): 20-35 % less time, bit-identical. What helped: one function compiled per number of active neuron pairs (varying
     loop lengths cost more in mispredicted branches than the arithmetic), power-of-two scales added to the exponent of the
     input's scale, two rows at a time (the chain of `fmadd`), inputs prepared once per request instead of per job. Experts

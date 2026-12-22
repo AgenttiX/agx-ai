@@ -8,7 +8,7 @@ BF16 copy of the weight in a workspace and cuBLAS in prompt chunks. The layers t
 stay in BF16: the router, the latent projections of the routed experts and the indexer's small projection, which use
 the same kernel in decode steps, and the Gated DeltaProduct's convolution, decay and beta (gdp_decode_prep.py).
 NEMOCHONK_INT8_LATENT=1 converts the latent projections too, which lie on the critical path between the MoE blocks
-(../../../vllm-rtx-a4000-nemochonk/changelog.md, "The GPU's work in decode steps"). NEMOCHONK_FUSE=1 computes the router
+(../../../vllm-rtx-a4000-mistral5/changelog.md, "The GPU's work in decode steps"). NEMOCHONK_FUSE=1 computes the router
 and the latent down-projection, which read the same input, in one launch.
 """
 

@@ -3,6 +3,20 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-17 are in
 [`README.md`](README.md).
 
+## 2026-12-22: the directory renamed
+
+From `vllm-rtx-a4000-qwen4` to `vllm-rtx-a4000-hyperqwen-qwen4`, and so the name of the Compose project too. The containers of the
+old project keep their names reserved, so the next start fails until they are removed. Once, on the computer with the
+RTX A4000s, from the root of the repository (this stops the servers, but keeps the volumes):
+
+```sh
+docker compose -p vllm-rtx-a4000-qwen4 down
+docker compose -p vllm-rtx-a4000-nemochonk down
+```
+
+The volume of the compile caches is still named `vllm-rtx-a4000-qwen4-cache`, so that the kernels are not compiled again. The
+labels of the benchmark results before this have the old name.
+
 ## 2026-12-22: one image with the RTX 3090
 
 The Dockerfile and the patches are in [`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md) now, shared with

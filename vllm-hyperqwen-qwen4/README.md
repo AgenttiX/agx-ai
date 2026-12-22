@@ -8,7 +8,7 @@ This directory has only the files that these configurations share:
 | Configuration | Hardware |
 |---|---|
 | [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md) | RTX 3090, with the experts of some layers on the Radeon VII |
-| [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md) (`tp2`, `tp2-embedding`, `tp2-1m`) | two RTX A4000 with tensor parallelism |
+| [`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md) (`tp2`, `tp2-embedding`, `tp2-1m`) | two RTX A4000 with tensor parallelism |
 
 Their settings, results and experiments are in their own directories. A change here affects both of them: keep each addition
 off by default, and keep it compatible with one and with two GPUs. Until 2026-12-22 each configuration had a Dockerfile of its
@@ -33,7 +33,8 @@ own.
 Built by
 [`../.github/workflows/deploy-docker-vllm-hyperqwen-qwen4.yml`](../.github/workflows/deploy-docker-vllm-hyperqwen-qwen4.yml)
 with the tags `latest` and `5db33c8` (HyperQwen's commit of the base image; change the tag in the workflow and in
-`../vllm-rtx-a4000-qwen4/docker-compose.yml` together with the base image). Locally, from the root of the repository:
+`../vllm-rtx-a4000-hyperqwen-qwen4/docker-compose.yml` together with the base image).
+Locally, from the root of the repository:
 
 ```sh
 docker build -f vllm-hyperqwen-qwen4/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4 .

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-22 (6): the directory renamed
+
+From `vllm-rtx-a4000-nemochonk` to `vllm-rtx-a4000-mistral5`, and so the name of the Compose project too. Before the next start, remove
+the containers of the old projects ([commands](../vllm-rtx-a4000-hyperqwen-qwen4/changelog.md#2026-12-22-the-directory-renamed)).
+The kernel caches of this configuration are in volumes with the name of the project, so the first start compiles the
+kernels again. The labels of the benchmark results before this have the old name.
+
 ## 2026-12-22 (5): measurements
 
 The list "Measurements" of the TODO.md of 2026-12-21, with all changes of 2026-12-22, one start each. No setting changed.
@@ -235,7 +242,7 @@ to the lm_head's reads, for 1194 µs in all (-22 µs per step); 4 parts took 126
 candidates is exact only for greedy requests without grammars, penalties or log-probabilities, and was not tried.
 
 **4. The CPU kernel's w1 in a transposed layout:** not tried. The layout of the RAM is shared with the GPUs' conversions (`hot.cu`,
-`bridge.cu`) and the Radeon VII's worker of `../vllm-rtx3090-nemochonk`, and the estimate of TODO.md was less than 1 % of a step.
+`bridge.cu`) and the Radeon VII's worker of `../vllm-rtx3090-mistral5`, and the estimate of TODO.md was less than 1 % of a step.
 
 **5. Prompts.** A 32k-token prompt (trace, GPU 0, 9.9 s): the GPU computes 84 % of the time; dense GEMMs 1.83 s, the experts'
 Humming GEMMs 1.21 s, NCCL's all-reduces 1.13 s, the sparse attention 0.73 s, the conversions of streamed experts 0.57 s. The
@@ -315,7 +322,7 @@ the median) is always on the critical path; the work before `finish_kernel` only
 
 1. **The GDP's `o_proj` in int8** (`NEMOCHONK_INT8_OPROJ`, on by default): 3072 x 768 per GPU with TP 2, below `MIN_ELEMENTS`, so it
    stayed in BF16 and went through cuBLAS (21 µs in the trace). In int8 with the split kernel 8.9 µs, 30 times per step. With one GPU
-   (`../vllm-rtx3090-nemochonk`, 3072 x 1536) it was converted already.
+   (`../vllm-rtx3090-mistral5`, 3072 x 1536) it was converted already.
 2. **The hot experts next to the mixer** (`NEMOCHONK_HOT_EARLY=1` in [`docker-compose.yml`](docker-compose.yml); off in the code, as
    the RTX 3090's configuration has not been tested with it): Humming's w1 and `hot.cu`'s w2 start on another stream right after the
    request to the CPU, as they need only the block's input and the experts' slots, and `finish_kernel` waits for that stream. They read
@@ -361,7 +368,7 @@ start, a prompt of 1040032 tokens: 2045 t/s (2033 before), generation there 84 t
 
 ## 2026-12-21: the order of the prefetch (not run here yet)
 
-From `../vllm-rtx3090-nemochonk` (its README.md, "The CPU's experts in the L3 caches"), in the shared image:
+From `../vllm-rtx3090-mistral5` (its README.md, "The CPU's experts in the L3 caches"), in the shared image:
 
 - The prefetch reads w1 of all predicted experts first, then their w2. Offline on the 3970X with two servers on this machine's
   layout of cores: 344-345 instead of 353-354 µs per request at 260 µs of idle time, 317 instead of 321-323 at 400 µs.
@@ -441,7 +448,7 @@ starts). Details below: "The next block's experts in the L3 caches, and several 
 - `NEMOCHONK_PREDICT=1`: while they wait, the CPU threads read the cold experts that the next block probably needs, predicted by its
   router from this block's input.
 - Up to 4 requests at once (`max-num-seqs: 4`, `prefill-schedule-interval: 32`): four agents 157-165 t/s in total; one after another, they got what a single one gets (92-108).
-- The shared code's changes of the day (`../vllm-rtx3090-nemochonk/changelog.md`) tested here: the fixed copy of the K/V costs nothing.
+- The shared code's changes of the day (`../vllm-rtx3090-mistral5/changelog.md`) tested here: the fixed copy of the K/V costs nothing.
 
 ### The next block's experts in the L3 caches, and several requests (2026-12-20)
 
@@ -682,7 +689,7 @@ With the VL servers idle: edits 167-168 t/s (117-123 before), long answers 117-1
 
 ### The experts follow the conversation (2026-12-19)
 
-Two features of the RTX 3090's configuration ([`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md)), now on here
+Two features of the RTX 3090's configuration ([`../vllm-rtx3090-mistral5`](../vllm-rtx3090-mistral5/README.md)), now on here
 too: `NEMOCHONK_ADAPT=1` exchanges the experts in the VRAM while the model generates, so that the ones that the
 conversation uses are there, and `NEMOCHONK_KV_VRAM=64512` keeps the latest 64k tokens' K/V rows in the VRAM as well. With TP,
 each GPU exchanges only its own experts, on its own. `bench_http.py --tests chat depth edit --depth 6400 32000 100000
@@ -745,7 +752,7 @@ images of one request read in order (26352 tokens in 33 s).
 With the VL servers idle: chat 107-111 t/s and edits 122 t/s (81.4 and 97-100 before). Details below: "The cold experts before
 the mixer".
 
-- The shared code of `../vllm-rtx3090-nemochonk` (changelog.md there): the cold experts start before the block's mixer,
+- The shared code of `../vllm-rtx3090-mistral5` (changelog.md there): the cold experts start before the block's mixer,
   the kernels of part 3, and prompts whose copies overlap with the mixer. This replaces the shared expert during the wait
   (below) and needs ~225 MiB more VRAM per GPU when idle.
 - `NEMOCHONK_DIRECT` is 0 by default again: 3 direct experts per block are now slower (chat 98-101 t/s, edits 115 t/s).
@@ -755,7 +762,7 @@ the mixer".
 ### The cold experts before the mixer (2026-12-19)
 
 The changes above were developed at the same time as those for the RTX 3090
-([`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md), "Kernels, part 3"), and then merged. There, the cold
+([`../vllm-rtx3090-mistral5`](../vllm-rtx3090-mistral5/README.md), "Kernels, part 3"), and then merged. There, the cold
 experts start before the block's mixer, as they read the block's input; the CPU computes them during the mixer, the shared
 and the hot experts. With TP, the servers still share their jobs: a GPU's next request comes only after the all-reduce
 that has got every server's answer. vLLM's threads stay off the expert threads' cores of both GPUs. With the VL servers
@@ -868,7 +875,7 @@ an earlier start with slower memory they raised the medians from 55 / 64 to 66 /
 |---|---|---|---|
 | Mistral 5 Nano (2026-12-19, after images) | 23.6 GiB | 40.9 GiB | the cold experts in shared memory now (`memfd`, 2 x 18.4 GiB), the vision tower in pinned RAM; the rest as below |
 | Mistral 5 Nano (2026-12-18) | 55.5 GiB | 0.05 GiB | the cold experts 2 x 18.4 GiB pinned, the K/V of each GPU's process (~5 GB each for the 1105606 tokens of KV cache), the token embedding (2 x 0.75 GiB, pinned in exactly its size since the images' merge), four serving processes; the checkpoint's shards are memory-mapped only while loading (page cache); with 327680 tokens and 80 per block it was 42.9 GiB of anon and 2.0 GiB of shmem |
-| Qwen3-VL-Embedding-2B | 8.0 GiB (anon + shmem; 11.3 GiB with the page cache) | | as in `../vllm-rtx-a4000-qwen4` |
+| Qwen3-VL-Embedding-2B | 8.0 GiB (anon + shmem; 11.3 GiB with the page cache) | | as in `../vllm-rtx-a4000-hyperqwen-qwen4` |
 | Qwen3-VL-Reranker-2B | 8.0 GiB (anon + shmem) | | |
 
 ~72 GiB in all on 2026-12-18, ~81 GiB on 2026-12-19 (~61 GiB with 327680 tokens), against ~34 GiB of the default Qwen4 configuration with its n-gram table
@@ -1047,7 +1054,7 @@ all with `4-7,12-15;20-23,28-31`):
 | **int8, balanced** (default) | **67.6 / 67.9 t/s** | 1742 / 2146, 1780 / 2148 t/s | 71.1 / 72.2, 66.0 / 70.7 t/s | **83.1 / 82.6 t/s** (87-88 %) | 13106 / 13261 MiB |
 
 The same draft acceptance (the drafted logits differ only in the rounding of the BF16 rows' products), +4.5 % in the
-edit test, 98 MiB less VRAM per GPU. With one GPU (`../vllm-rtx3090-nemochonk`) the head is unchanged.
+edit test, 98 MiB less VRAM per GPU. With one GPU (`../vllm-rtx3090-mistral5`) the head is unchanged.
 
 ## 2026-12-18 (2)
 
@@ -1137,7 +1144,7 @@ w2 in pairs is slower here, as it reads more.
 ## 2026-12-18
 
 - The configuration: Mistral 5 Nano on both RTX A4000 with tensor parallelism and the image of
-  `../vllm-rtx3090-nemochonk`, next to Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B of `../vllm-rtx-a4000-qwen4`.
+  `../vllm-rtx3090-mistral5`, next to Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B of `../vllm-rtx-a4000-hyperqwen-qwen4`.
 - Tensor parallelism in the shared code: each GPU owns every second expert of each block's ranking (its hot ones in its
   VRAM, its cold ones in its pinned RAM with its own CPU server; slot -2 in `bridge.cu` for the other GPU's experts),
   the routed outputs summed with an all-reduce; the token embedding in RAM and the drafts from the frequent tokens

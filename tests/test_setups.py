@@ -23,7 +23,7 @@ def test_resolve_directory() -> None:
     assert setups.resolve_directory(None, host="agx-z2e-kubuntu") == HYPERQWEN_QWEN4
     assert setups.resolve_directory("vllm-rtx3090-hyperqwen", host="other") == HYPERQWEN
     assert setups.resolve_directory(str(HYPERQWEN)) == HYPERQWEN
-    assert setups.resolve_directory(None, host="big-machine") == setups.REPO_DIR / "vllm-rtx-a4000-qwen4"
+    assert setups.resolve_directory(None, host="big-machine") == setups.REPO_DIR / "vllm-rtx-a4000-hyperqwen-qwen4"
     with pytest.raises(SystemExit):
         setups.resolve_directory(None, host="unknown-host")
     with pytest.raises(SystemExit):
@@ -61,19 +61,19 @@ def test_conflicting_containers() -> None:
 def test_big_machine_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """The big machine is recognized by the hash of its hostname, which is not written in the repository."""
     monkeypatch.setattr(setups, "repo_alias", lambda host: "big-machine" if host == "hashed-host" else None)
-    assert setups.default_directory("hashed-host") == "vllm-rtx-a4000-qwen4"
+    assert setups.default_directory("hashed-host") == "vllm-rtx-a4000-hyperqwen-qwen4"
     assert setups.default_directory("other-host") is None
 
 
 def test_a4000_conflicts() -> None:
     """The configurations of the two RTX A4000 stop each other, also llama.cpp on another port."""
-    qwen4 = setups.REPO_DIR / "vllm-rtx-a4000-qwen4"
-    config = {"name": "vllm-rtx-a4000-qwen4", "services": {"s": {"ports": [{"published": "9932"}]}}}
+    qwen4 = setups.REPO_DIR / "vllm-rtx-a4000-hyperqwen-qwen4"
+    config = {"name": "vllm-rtx-a4000-hyperqwen-qwen4", "services": {"s": {"ports": [{"published": "9932"}]}}}
     containers = [
         docker.Container("llama", "llama-cpp-rtx-a4000", str(setups.REPO_DIR / "llama-cpp-rtx-a4000"),
                          frozenset({"9931"})),
         docker.Container("vllm", "vllm-rtx-a4000", str(setups.REPO_DIR / "vllm-rtx-a4000"), frozenset({"9932"})),
-        docker.Container("own", "vllm-rtx-a4000-qwen4", str(qwen4), frozenset({"9932"})),
+        docker.Container("own", "vllm-rtx-a4000-hyperqwen-qwen4", str(qwen4), frozenset({"9932"})),
         docker.Container("rtx3090", "vllm-rtx3090", str(setups.REPO_DIR / "vllm-rtx3090"), frozenset({"9999"})),
     ]
     assert [c.name for c in setups.conflicting_containers(qwen4, config, containers)] == ["llama", "vllm"]
@@ -194,7 +194,7 @@ def test_companions_first(host: FakeHost) -> None:
 
     Mistral's experts take the part of the Radeon VII that the pair leaves.
     """
-    nemochonk = setups.REPO_DIR / "vllm-rtx3090-nemochonk"
+    nemochonk = setups.REPO_DIR / "vllm-rtx3090-mistral5"
     embedding = setups.REPO_DIR / "vllm-radeon-vii-embedding"
     up = ["docker", "compose", "up", "-d", "--remove-orphans"]
     setups.start(nemochonk, pull=False)
@@ -212,7 +212,7 @@ def test_companions_first(host: FakeHost) -> None:
 
 def test_stop_companion_kept(host: FakeHost) -> None:
     """On agx-z2e, the embedding pair on the Radeon VII stays running when Mistral 5 Nano is stopped, unless --all."""
-    nemochonk = setups.REPO_DIR / "vllm-rtx3090-nemochonk"
+    nemochonk = setups.REPO_DIR / "vllm-rtx3090-mistral5"
     embedding = setups.REPO_DIR / "vllm-radeon-vii-embedding"
     setups.stop(nemochonk, host="agx-z2e-kubuntu")
     assert host.cwds == [nemochonk]
@@ -230,8 +230,8 @@ def _z2e_containers() -> list[docker.Container]:
     def container(name: str, directory: str) -> docker.Container:
         return docker.Container(name, directory, str(setups.REPO_DIR / directory), frozenset())
     return [
-        container("vllm-rtx3090-nemochonk", "vllm-rtx3090-nemochonk"),
-        container("nemochonk-rvii-experts", "vllm-rtx3090-nemochonk"),
+        container("vllm-rtx3090-mistral5", "vllm-rtx3090-mistral5"),
+        container("nemochonk-rvii-experts", "vllm-rtx3090-mistral5"),
         container("vllm-radeon-vii-embedding", "vllm-radeon-vii-embedding"),
         container("vllm-radeon-vii-reranker", "vllm-radeon-vii-embedding"),
         container("llama-cpp-radeon-vii", "llama-cpp-radeon-vii"),
@@ -247,13 +247,13 @@ def test_stop_all_configurations(host: FakeHost, monkeypatch: pytest.MonkeyPatch
     """Without a directory, all configurations of the repository are stopped, on agx-z2e except the Radeon VII's."""
     monkeypatch.setattr(docker, "running_containers", _z2e_containers)
     setups.stop_all_configurations(host="agx-z2e-kubuntu")
-    assert host.commands == [["docker", "stop", "vllm-rtx3090-nemochonk", "nemochonk-rvii-experts"]]
+    assert host.commands == [["docker", "stop", "vllm-rtx3090-mistral5", "nemochonk-rvii-experts"]]
     out = capsys.readouterr().out
     assert "Leaving llama-cpp-radeon-vii running" in out
     assert "Leaving vllm-radeon-vii-embedding running" in out
     host.commands.clear()
     setups.stop_all_configurations(stop_all=True, host="agx-z2e-kubuntu")
-    assert host.commands == [["docker", "stop", "vllm-rtx3090-nemochonk", "nemochonk-rvii-experts",
+    assert host.commands == [["docker", "stop", "vllm-rtx3090-mistral5", "nemochonk-rvii-experts",
                               "vllm-radeon-vii-embedding", "vllm-radeon-vii-reranker", "llama-cpp-radeon-vii"]]
     # Other computers keep nothing running.
     host.commands.clear()
@@ -273,13 +273,13 @@ def test_stop_all_command(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(docker, "running_containers", _z2e_containers)
     monkeypatch.setattr(setups.socket, "gethostname", lambda: "agx-z2e-kubuntu")
     main(["stop"])
-    assert host.commands == [["docker", "stop", "vllm-rtx3090-nemochonk", "nemochonk-rvii-experts"]]
+    assert host.commands == [["docker", "stop", "vllm-rtx3090-mistral5", "nemochonk-rvii-experts"]]
     host.commands.clear()
     main(["stop", "--all"])
     assert host.commands[0][-1] == "llama-cpp-radeon-vii"
     host.commands.clear()
-    main(["stop", "vllm-rtx3090-nemochonk"])
-    assert host.cwds[-1:] == [setups.REPO_DIR / "vllm-rtx3090-nemochonk"]
+    main(["stop", "vllm-rtx3090-mistral5"])
+    assert host.cwds[-1:] == [setups.REPO_DIR / "vllm-rtx3090-mistral5"]
     assert host.commands == [["docker", "compose", "stop"]]
     monkeypatch.setattr(setups.socket, "gethostname", lambda: "unknown-host")
     host.commands.clear()

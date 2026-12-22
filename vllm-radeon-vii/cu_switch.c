@@ -1,7 +1,7 @@
 // Gives a process all compute units of the GPU while a neighbour is idle, and only some of them while it works.
 //
 // A compute-bound server (e.g. the embedding model) delays a latency-bound neighbour on the same GPU (e.g. the expert
-// kernels of Mistral 5 Nano, ../vllm-rtx3090-nemochonk/rvii_experts) with its long kernels. A fixed HSA_CU_MASK solves
+// kernels of Mistral 5 Nano, ../vllm-rtx3090-mistral5/rvii_experts) with its long kernels. A fixed HSA_CU_MASK solves
 // that at the cost of the server's speed also while the neighbour is idle. This library is preloaded (LD_PRELOAD),
 // records the queues that the process creates (hsa_queue_create), and sets their compute-unit mask at run time
 // (hsa_amd_queue_cu_set_mask): CU_SWITCH_BUSY (e.g. "0-39") while the neighbour's counter in the shared memory

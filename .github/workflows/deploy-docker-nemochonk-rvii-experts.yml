@@ -1,11 +1,11 @@
 name: Publish the Radeon VII expert worker of Mistral 5 Nano (NemoChonk)
 # The Radeon VII's expert worker of Mistral 5 Nano,
-# see ../../vllm-rtx3090-nemochonk/rvii_experts/README.md.
+# see ../../vllm-rtx3090-mistral5/rvii_experts/README.md.
 on:
   push:
     branches: [main]
     paths:
-      - "vllm-rtx3090-nemochonk/rvii_experts/**"
+      - "vllm-rtx3090-mistral5/rvii_experts/**"
       - "vllm-mistral5/experts/rvii.h"
       - "vllm-mistral5/experts/rvii_prompt.h"
       - "vllm-mistral5/experts/layout.h"
@@ -61,7 +61,7 @@ jobs:
           cache-to: type=gha
           # The build context is the root of the repository, as the modules are in agx_ai/vllm/nemochonk.
           context: "{{defaultContext}}"
-          file: vllm-rtx3090-nemochonk/rvii_experts/Dockerfile
+          file: vllm-rtx3090-mistral5/rvii_experts/Dockerfile
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
           provenance: mode=max

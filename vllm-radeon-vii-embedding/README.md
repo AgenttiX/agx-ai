@@ -16,9 +16,9 @@ servers [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
 [`../vllm-zen2-qwen3-embedding`](../vllm-zen2-qwen3-embedding) serve EmbeddingGemma 2 and Qwen3-Embedding on the
 same port (9933), so only one of them runs at a time.
 
-Next to Mistral 5 Nano ([`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md), whose experts take the rest
+Next to Mistral 5 Nano ([`../vllm-rtx3090-mistral5`](../vllm-rtx3090-mistral5/README.md), whose experts take the rest
 of the Radeon VII), the same pair runs with its weights in pinned RAM ([`docker-compose.ram.yml`](docker-compose.ram.yml),
-[below](#weights-in-ram-next-to-mistral-5-nano-2026-12-18)): `uv run agx-ai start vllm-rtx3090-nemochonk` starts it so.
+[below](#weights-in-ram-next-to-mistral-5-nano-2026-12-18)): `uv run agx-ai start vllm-rtx3090-mistral5` starts it so.
 
 | Configuration | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | Single text | Notes |
 |---|---|---|---|---|---|---|---|---|
@@ -410,11 +410,11 @@ and none of its 204 solutions was more than 3 % faster.
 
 ## Weights in RAM next to Mistral 5 Nano (2026-12-18)
 
-Mistral 5 Nano ([`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md)) generates faster the more of its
+Mistral 5 Nano ([`../vllm-rtx3090-mistral5`](../vllm-rtx3090-mistral5/README.md)) generates faster the more of its
 experts the Radeon VII holds instead of the CPU (on the whole card 20-30 % faster than in the 4.6 GiB that the pair
 left with its weights in VRAM), so the default pair takes as little of it as possible there
 ([`docker-compose.ram.yml`](docker-compose.ram.yml)), as on the RTX A4000s
-([`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#qwen3-vl-embedding-2b-and-qwen3-vl-reranker-2b-2026-12-17)):
+([`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md#qwen3-vl-embedding-2b-and-qwen3-vl-reranker-2b-2026-12-17)):
 
 | Part (each server) | In VRAM | How |
 |---|---|---|
@@ -461,13 +461,13 @@ CPU expert server counts its requests in `/dev/shm/nemochonk-busy`, and the libr
 queues at run time to 40 units while that counter changed in the last 300 ms, to all 60 otherwise. The pair alone is
 then as fast as on all units (5526-5574 t/s, reranking 1.66-1.72 s), and Mistral generates 77-83 t/s while the pair
 works (78-85 t/s with the fixed mask, ~3 % more on average; same session, table in
-[`../vllm-rtx3090-nemochonk/README.md`](../vllm-rtx3090-nemochonk/README.md#split-by-measured-times-and-compute-units-by-load-2026-12-18)).
+[`../vllm-rtx3090-mistral5/README.md`](../vllm-rtx3090-mistral5/README.md#split-by-measured-times-and-compute-units-by-load-2026-12-18)).
 With the switch, 30 instead of 40 units while Mistral generates gave Mistral 87.1 / 85.7 instead of 83.7 / 84.8 t/s
 under load (within the noise), and the pair 3295-3320 instead of 4317-4324 t/s and reranking 2.7-2.9 instead of 2.1-2.3 s
 while Mistral generated, so the pair keeps 40
-([why the worker needs the units](../vllm-rtx3090-nemochonk/changelog.md#the-workers-wait-under-load-2026-12-18)).
+([why the worker needs the units](../vllm-rtx3090-mistral5/changelog.md#the-workers-wait-under-load-2026-12-18)).
 Since 2026-12-20, Mistral's worker avoids the compute pipes on which the pair's kernels run
-([`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md#one-kernel-per-request-on-the-radeon-vii-2026-12-20)):
+([`../vllm-rtx3090-mistral5`](../vllm-rtx3090-mistral5/README.md#one-kernel-per-request-on-the-radeon-vii-2026-12-20)):
 next to the working pair, a decode step takes 13.9 instead of 19.1 ms, against 13.3 ms with the pair idle. The pair was as
 fast as before while Mistral generated (the 40 units stay).
 
@@ -482,7 +482,7 @@ for them on CUDA (the allocator reuses blocks that the loading had pinned).
 
 The Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B configurations take up to 8 images per input
 (`limit-mm-per-prompt`, before: 1), with texts between them, each scaled down to 1 megapixel (`max_pixels` 1048576, before:
-1310720), as big-machine ([`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md)): LiteLLM balances the load between
+1310720), as big-machine ([`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md)): LiteLLM balances the load between
 the two, so a request has to work on both, with the same number of tokens. For the reranker, the 8 images are those of
 the query and one document together. More give HTTP 400.
 
@@ -535,7 +535,7 @@ the same as with `messages` (cosine similarity 0.999998-1.000000 for two texts; 
 
 ## Commands
 
-The pair next to Mistral 5 Nano, with the weights in RAM (`uv run agx-ai start vllm-rtx3090-nemochonk` does this first;
+The pair next to Mistral 5 Nano, with the weights in RAM (`uv run agx-ai start vllm-rtx3090-mistral5` does this first;
 until the image with `weights-in-ram.patch` is published, build it locally and start with `--no-pull`):
 
 ```sh

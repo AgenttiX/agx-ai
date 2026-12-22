@@ -1,8 +1,9 @@
-# vllm serve --config for EmbeddingGemma 2 (text only) on both GPUs next to Qwen4-35B-A3B (../vllm-rtx-a4000-qwen4,
-# QWEN4_EMBEDDING_CONFIG in its .env), in place of Qwen3-Embedding-4B. Its text model is ~516 MiB in BF16 (the token
-# embedding 256 MiB, the 24 layers 248 MiB); the vision and audio towers (~900 MiB) are not loaded, as their limits are
-# 0 (0.28 GiB of weights per GPU with TP 2). Measured 2026-12-15 next to Qwen4 with the 4950 chunks of the PaperQA2
-# index (5000 characters, ~1230 tokens each, as requests of 16 from 5 documents at once, as PaperQA2 indexes):
+# vllm serve --config for EmbeddingGemma 2 (text only) on both GPUs next to Qwen4-35B-A3B
+# (../vllm-rtx-a4000-hyperqwen-qwen4, QWEN4_EMBEDDING_CONFIG in its .env), in place of Qwen3-Embedding-4B. Its text
+# model is ~516 MiB in BF16 (the token embedding 256 MiB, the 24 layers 248 MiB); the vision and audio towers (~900 MiB)
+# are not loaded, as their limits are 0 (0.28 GiB of weights per GPU with TP 2). Measured 2026-12-15 next to Qwen4 with
+# the 4950 chunks of the PaperQA2 index (5000 characters, ~1230 tokens each, as requests of 16 from 5 documents at once,
+# as PaperQA2 indexes):
 #
 # | Layout | VRAM per GPU | GPU 0 in total after the load | Embeddings |
 # |---|---|---|---|

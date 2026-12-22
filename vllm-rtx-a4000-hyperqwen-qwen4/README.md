@@ -527,12 +527,12 @@ uv run -m agx_ai.benchmark.media_check --load benchmark/scratch/media.json --env
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9931 --embedding-url http://localhost:9933 \
     --env-file llama-cpp/llama-cpp.env --tests generation prompt concurrency embedding chat depth edit \
     --prompt-tokens 8192 --concurrency 1 4 8 --concurrent-prompt-tokens 8000 --depth 6400 32000 100000 --repeat 2 \
-    --mixed --server-config vllm-rtx-a4000-qwen4/docker-compose.yml --label "..."
+    --mixed --server-config vllm-rtx-a4000-hyperqwen-qwen4/docker-compose.yml --label "..."
 # Stress test: a prompt of almost the full context (tp2-embedding: 260644; tp2: 522788), then concurrent long
 # prompts (with embeddings: --mixed)
 uv run -m agx_ai.benchmark.bench_http --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env --no-embedding \
     --tests prompt concurrency --prompt-tokens 260644 --concurrency 4 --concurrent-prompt-tokens 30000 --repeat 1 \
-    --timeout 3600 --server-config vllm-rtx-a4000-qwen4/docker-compose.yml --label "..."
+    --timeout 3600 --server-config vllm-rtx-a4000-hyperqwen-qwen4/docker-compose.yml --label "..."
 # Retrieval quality
 uv run -m agx_ai.benchmark.quality_http --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env \
     --tests retrieval --depth 8000 32000 --logprobs 20 --label "..."

@@ -1,7 +1,7 @@
 # HyperQwen's Qwen4 image (https://github.com/syv-ai/HyperQwen/tree/main/qwen4, commit 5db33c8, vLLM 0.35.0rc1.dev241 with
 # its patches) for Qwen4-35B-A3B, shared by ../vllm-rtx3090-hyperqwen-qwen4 (one RTX 3090, with a Radeon VII) and
-# ../vllm-rtx-a4000-qwen4 (two RTX A4000 with tensor parallelism). What it adds is off by default and enabled with
-# environment variables; without them it behaves as HyperQwen's image. See README.md.
+# ../vllm-rtx-a4000-hyperqwen-qwen4 (two RTX A4000 with tensor parallelism). What it adds is off by default and enabled
+# with environment variables; without them it behaves as HyperQwen's image. See README.md.
 # - hyperqwen-rvii.patch: the hooks of the modules below.
 #   - The vision tower outside vLLM's memory (QWEN38_VISION_DEVICE): on the GPU with its weights in RAM (stream), on the
 #     Radeon VII's vision service (rvii) or on the CPU (cpu); cpu_vision.py and streamed_vision.py, and vision_prefetch.py

@@ -6,8 +6,8 @@ experts that do not fit in the VRAM in RAM. This directory has only the files th
 
 | Configuration | Hardware |
 |---|---|
-| [`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md) | RTX 3090, with the Radeon VII as a second GPU for the experts |
-| [`../vllm-rtx-a4000-nemochonk`](../vllm-rtx-a4000-nemochonk/README.md) | two RTX A4000 with tensor parallelism |
+| [`../vllm-rtx3090-mistral5`](../vllm-rtx3090-mistral5/README.md) | RTX 3090, with the Radeon VII as a second GPU for the experts |
+| [`../vllm-rtx-a4000-mistral5`](../vllm-rtx-a4000-mistral5/README.md) | two RTX A4000 with tensor parallelism |
 
 Their settings, results and experiments are in their own directories. A change here affects both of them: keep it compatible
 with one and with two GPUs, and with the CPUs of both computers (Zen 2, `-march=znver2`).
@@ -21,7 +21,7 @@ with one and with two GPUs, and with the CPUs of both computers (Zen 2, `-march=
 | [`usage/`](usage) | the expert counts that the ranking comes from (not in the image) |
 | [`../agx_ai/vllm/nemochonk`](../agx_ai/vllm/nemochonk) | the Python modules |
 
-The Radeon VII's worker ([`../vllm-rtx3090-nemochonk/rvii_experts`](../vllm-rtx3090-nemochonk/rvii_experts/README.md)) is an image of its own,
+The Radeon VII's worker ([`../vllm-rtx3090-mistral5/rvii_experts`](../vllm-rtx3090-mistral5/rvii_experts/README.md)) is an image of its own,
 which uses `rvii.h`, `rvii_prompt.h`, `layout.h` and `rankings.json` of `experts/`. Both images have to be of the same version:
 a change of these files builds both.
 
@@ -46,11 +46,11 @@ a change of these files builds both.
 - [`../agx_ai/vllm/nemochonk`](../agx_ai/vllm/nemochonk) (copied next to the fork's model):
   - `agx_experts.py`: the experts' module, the loading from the checkpoint's shards (memory-mapped), and a reference in
     PyTorch (`NEMOCHONK_REFERENCE=1`: slow, exact);
-  - `agx_offload.py`: the fast path ([in the RTX 3090's README](../vllm-rtx3090-nemochonk/README.md#the-experts));
+  - `agx_offload.py`: the fast path ([in the RTX 3090's README](../vllm-rtx3090-mistral5/README.md#the-experts));
   - `agx_indexer.py`, `agx_ampere.py`: the indexer and the int8 stand-in for FP8;
   - `agx_int8.py`, `agx_draft.py`, `agx_gdp.py`: the int8 dense layers, the draft vocabulary and the recurrence of
-    decode steps ([in the RTX 3090's changelog](../vllm-rtx3090-nemochonk/changelog.md#kernels-2026-12-18));
-  - `agx_vision.py`: the vision tower streamed from RAM ([in the RTX 3090's README](../vllm-rtx3090-nemochonk/README.md#images-2026-12-18)).
+    decode steps ([in the RTX 3090's changelog](../vllm-rtx3090-mistral5/changelog.md#kernels-2026-12-18));
+  - `agx_vision.py`: the vision tower streamed from RAM ([in the RTX 3090's README](../vllm-rtx3090-mistral5/README.md#images-2026-12-18)).
 - [`experts/`](experts) (compiled into `/opt/nemochonk/libexperts.so` at the build): the CPU kernel
   ([`expert_kernel.h`](experts/expert_kernel.h)), the CPU server ([`server.cpp`](experts/server.cpp)), the CUDA bridge
   ([`bridge.cu`](experts/bridge.cu)), the indexer's kernels ([`indexer.cu`](experts/indexer.cu)), the expert ranking
@@ -67,4 +67,4 @@ docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral
 ```
 
 The environment variables of the image (`NEMOCHONK_*`) are listed in
-[`../vllm-rtx3090-nemochonk/README.md`](../vllm-rtx3090-nemochonk/README.md#commands).
+[`../vllm-rtx3090-mistral5/README.md`](../vllm-rtx3090-mistral5/README.md#commands).

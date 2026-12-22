@@ -1,8 +1,14 @@
 # Changelog
 
+## 2026-12-22: the directory renamed
+
+From `vllm-rtx3090-nemochonk` to `vllm-rtx3090-mistral5`, as well as the container of vLLM and the Compose project. The kernel caches are
+in volumes with the name of the project, so the first start compiles the kernels again. The labels of the benchmark
+results before this have the old name.
+
 ## 2026-12-22: from the RTX A4000s
 
-The vLLM image; tested only on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/changelog.md`).
+The vLLM image; tested only on the RTX A4000s (`../vllm-rtx-a4000-mistral5/changelog.md`).
 
 - `NEMOCHONK_PUSH=1` (`agx_push.py`, `../vllm-mistral5/experts/push.cu`): small all-reduces and all-gathers between two GPUs. It does nothing with
   one GPU.
@@ -13,7 +19,7 @@ The vLLM image; tested only on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/chan
 ## 2026-12-21 (3): from the RTX A4000s again
 
 The vLLM image (`agx_int8.py`, `agx_offload.py`, `nemochonk.patch`'s `moe.py`); tested only on the RTX A4000s
-(`../vllm-rtx-a4000-nemochonk/changelog.md`). Nothing changes here by default.
+(`../vllm-rtx-a4000-mistral5/changelog.md`). Nothing changes here by default.
 
 - New switches, off by default: `NEMOCHONK_HOT_BLOCKS` (the hot experts per block; not with the Radeon VII's worker, whose
   `rvii_prepare.py` assumes `NEMOCHONK_HOT` in all blocks), `NEMOCHONK_FUSE=1` (the router and the latent down-projection in one
@@ -23,7 +29,7 @@ The vLLM image (`agx_int8.py`, `agx_offload.py`, `nemochonk.patch`'s `moe.py`); 
 
 ## 2026-12-21 (2): the GPU's side, from the RTX A4000s
 
-The vLLM image (`agx_int8.py`, `agx_offload.py`); tested only on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/changelog.md`).
+The vLLM image (`agx_int8.py`, `agx_offload.py`); tested only on the RTX A4000s (`../vllm-rtx-a4000-mistral5/changelog.md`).
 
 - Fixed: the router of the next block's prediction (`NEMOCHONK_PREDICT`) used the same counters of the split kernel's parts as the
   kernels of the main stream, and on the RTX A4000s it ran at the same time as some of them (the sparse attention's qkv), so that their
@@ -34,7 +40,7 @@ The vLLM image (`agx_int8.py`, `agx_offload.py`); tested only on the RTX A4000s 
 
 ## 2026-12-21: the CPU's experts in the L3 caches
 
-The vLLM image, shared with `../vllm-rtx-a4000-nemochonk`; the Radeon VII's worker is unchanged. README.md, "The CPU's experts in
+The vLLM image, shared with `../vllm-rtx-a4000-mistral5`; the Radeon VII's worker is unchanged. README.md, "The CPU's experts in
 the L3 caches".
 
 - First run here of the CPU kernel of 2026-12-20 (part 2): 266 instead of 320 µs per expert and token on one thread, a decode step's
@@ -78,7 +84,7 @@ Only the Radeon VII's worker (`rvii_experts/`); the same protocol, so the vLLM i
 
 ## 2026-12-20
 
-Measured here; the image is shared with `../vllm-rtx-a4000-nemochonk`, where it was tested the same day, with
+Measured here; the image is shared with `../vllm-rtx-a4000-mistral5`, where it was tested the same day, with
 `max-num-seqs: 4`. Details in README.md.
 
 - Up to 4 requests at once (`max-num-seqs: 4`): four agents 182-186 instead of 102 t/s in total, one request as fast as
@@ -95,9 +101,9 @@ Measured here; the image is shared with `../vllm-rtx-a4000-nemochonk`, where it 
   requests, or of `mistral_common`'s grammar.
 - Not run on this machine yet, and not in the numbers above: in prompts, the CPU gets only the tokens of a chunk that its
   experts need, and its share follows measured costs (`agx_share.py`, corrected by the measured times on each machine).
-  +12-15 % at 32k-100k tokens on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/changelog.md`).
+  +12-15 % at 32k-100k tokens on the RTX A4000s (`../vllm-rtx-a4000-mistral5/changelog.md`).
 - Not run on this machine yet: the CPU kernel is bit-identical and takes 20-35 % less time per expert in the L3 cache
-  (`../vllm-rtx-a4000-nemochonk/changelog.md`, "The CPU kernel, part 2").
+  (`../vllm-rtx-a4000-mistral5/changelog.md`, "The CPU kernel, part 2").
 - Not run on this machine yet: the jobs of the CPU server are in lists per L3 cache (`BoardList`). Only with tensor parallelism
   (`NEMOCHONK_PREDICT`, off by default); with one GPU, the server's path has not changed.
 
@@ -107,14 +113,14 @@ Not run on this machine until 2026-12-20.
 
 - Fixed: with `NEMOCHONK_ADAPT` (on by default), replacements of experts in the VRAM could be put in place in the wrong order,
   which wrote weights over other data in the VRAM and broke all later answers until a restart. Seen once on the RTX A4000s
-  with more frequent replacements (`../vllm-rtx-a4000-nemochonk/changelog.md`).
+  with more frequent replacements (`../vllm-rtx-a4000-mistral5/changelog.md`).
 - New, off by default here: `NEMOCHONK_DRAFTS=2,3`, a third drafted token while nearly all are accepted (TODO.md).
 
 ## 2026-12-19 (2)
 
 - Fixed: a possible crash at the first request with `NEMOCHONK_KV_VRAM` (on by default): the kernel that writes the K/V rows
   overflowed an int32 if the copy in the VRAM was 2-32 GiB from the rows in the RAM. Seen on the RTX A4000s
-  (`../vllm-rtx-a4000-nemochonk/changelog.md`), not here. The change has not been run on this machine.
+  (`../vllm-rtx-a4000-mistral5/changelog.md`), not here. The change has not been run on this machine.
 
 ## 2026-12-19
 
@@ -134,7 +140,7 @@ Not run on this machine until 2026-12-20.
 ## 2026-12-19 (shared code, measured on the RTX A4000)
 
 Developed at the same time as the above and merged with it; not yet measured here. Details in
-`../vllm-rtx-a4000-nemochonk/changelog.md`.
+`../vllm-rtx-a4000-mistral5/changelog.md`.
 
 - The CPU kernel's w2: bit-identical, 1.3-1.7x as fast from the L3 cache.
 - Off by default here: experts computed by the GPU straight from RAM (`NEMOCHONK_DIRECT`), the measured places in RAM
@@ -158,7 +164,7 @@ Developed at the same time as the above and merged with it; not yet measured her
   from the int8 key pages (no BF16 copy of all keys per chunk and layer; the same selections but for rare swaps at the threshold), the CUDA
   decode kernel
   without its 32-way bank conflicts, the top-k's bin search in two levels: 3.6-4.6x for prompt chunks at 1M positions,
-  18.8 -> 6.7 ms per decode step at 1M positions (RTX A4000, ../vllm-rtx-a4000-nemochonk). Not yet measured here.
+  18.8 -> 6.7 ms per decode step at 1M positions (RTX A4000, ../vllm-rtx-a4000-mistral5). Not yet measured here.
 - The CPU kernel's w1: two blocks of inputs per load (1.37-1.49x per thread in isolation).
 - `agx_vision.stream_tower` returns when the tower has no weights (`language-model-only`).
 

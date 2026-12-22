@@ -215,7 +215,7 @@ before the `rvii-1m` variant: `docker compose -f ../vllm-radeon-vii-embedding/do
 
 - **The image** `ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4` is HyperQwen's `ghcr.io/syv-ai/hyperqwen-qwen4` of its
   commit `5db33c8` (2026-12-14, vLLM 0.35.0rc1.dev241 with HyperQwen's patches) with the additions of
-  [`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md), shared with [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md).
+  [`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md), shared with [`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md).
   Without `QWEN4_RVII_LAYERS` and `QWEN38_VISION_DEVICE` it behaves as HyperQwen's. Its launcher (`qwen4/serve.sh`) is
   configured with environment variables, and the arguments after `serve` go to `vllm serve` after its own (the later
   one wins). The services `rvii-vision` and `rvii-experts` use the images of `../vllm-rtx3090-qwen4`.

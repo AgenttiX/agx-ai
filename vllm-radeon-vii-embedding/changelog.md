@@ -38,7 +38,7 @@ The embeddings are the same (cosine > 0.999997), the scores within 0.002, as bet
   4.4 instead of 8.9 GB locked per server).
 - 40 of the 60 compute units (`HSA_CU_MASK`): Mistral 5 Nano generates 76 instead of 41-44 t/s while both servers work
   without a pause; embeddings 4384 instead of 5567 t/s.
-- `uv run agx-ai start vllm-rtx3090-nemochonk` starts this variant before Mistral (before: it stopped the pair).
+- `uv run agx-ai start vllm-rtx3090-mistral5` starts this variant before Mistral (before: it stopped the pair).
 
 ## 2026-12-16: the default is Qwen3-VL-Embedding-2B + Qwen3-VL-Reranker-2B
 

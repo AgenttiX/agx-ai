@@ -10,7 +10,7 @@
 - Edits were slower on 2026-12-20 than on 2026-12-19 with 2 drafts (209-220 against 222-223 t/s), also with the image of then: another
   start or day, or the changes merged from the RTX A4000s on 2026-12-19. Not investigated.
 - The dense layers take 6.6 of ~12.9 ms per step, and the largest run at ~800 GB/s: only fewer bytes would help, but
-  int4 was too inaccurate and 6 bits slower than int8 on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/changelog.md`).
+  int4 was too inaccurate and 6 bits slower than int8 on the RTX A4000s (`../vllm-rtx-a4000-mistral5/changelog.md`).
 - The wait for the cold experts: still ~1 ms per step, mostly at the start of an answer on a new topic. The scores'
   constants (half-life 300 steps, the weights of the old scores, the ranking and the prompt: `../vllm-mistral5/experts/placement.h`) come
   from the usage of 37 answers, not from a sweep of the speed.

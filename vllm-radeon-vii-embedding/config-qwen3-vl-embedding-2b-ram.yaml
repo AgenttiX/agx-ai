@@ -1,8 +1,8 @@
-# vllm serve --config for Qwen3-VL-Embedding-2B (text and images) on the Radeon VII with its weights in pinned RAM, next to
-# Qwen3-VL-Reranker-2B (config-qwen3-vl-reranker-2b-ram.yaml) and the experts of Mistral 5 Nano
-# (../vllm-rtx3090-nemochonk, which takes the rest of the Radeon VII). As config-qwen3-vl-embedding-2b-rerank.yaml, but
-# only what a step computes is in VRAM (README.md), as in ../vllm-rtx-a4000-qwen4. With docker-compose.ram.yml, which sets
-# VLLM_STREAM_VISION_TOWER and VLLM_EMBED_TOKENS_UVA.
+# vllm serve --config for Qwen3-VL-Embedding-2B (text and images) on the Radeon VII with its weights in pinned RAM, next
+# to Qwen3-VL-Reranker-2B (config-qwen3-vl-reranker-2b-ram.yaml) and the experts of Mistral 5 Nano
+# (../vllm-rtx3090-mistral5, which takes the rest of the Radeon VII). As config-qwen3-vl-embedding-2b-rerank.yaml, but
+# only what a step computes is in VRAM (README.md), as in ../vllm-rtx-a4000-hyperqwen-qwen4. With
+# docker-compose.ram.yml, which sets VLLM_STREAM_VISION_TOWER and VLLM_EMBED_TOKENS_UVA.
 model: Qwen/Qwen3-VL-Embedding-2B
 served-model-name: Qwen/Qwen3-VL-Embedding-2B
 runner: pooling
@@ -24,8 +24,9 @@ offload-num-in-group: 1
 offload-prefetch-step: 2
 hf-overrides: {"is_matryoshka": true}
 # Up to 8 images per input, each scaled down to 1 megapixel (up to 1024 tokens of 32x32 pixels), as on big-machine
-# (../vllm-rtx-a4000-qwen4), with which LiteLLM balances the load. A step encodes at most max-num-batched-tokens
-# tokens of images, so several images per input take no more VRAM than several inputs with one image (README.md).
+# (../vllm-rtx-a4000-hyperqwen-qwen4), with which LiteLLM balances the load. A step encodes at most
+# max-num-batched-tokens tokens of images, so several images per input take no more VRAM than several inputs with one
+# image (README.md).
 # No videos, and no run of the tower at startup.
 limit-mm-per-prompt: {"image": 8, "video": 0}
 mm-processor-kwargs: {"max_pixels": 1048576}

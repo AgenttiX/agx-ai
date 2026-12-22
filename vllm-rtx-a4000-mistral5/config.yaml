@@ -31,7 +31,7 @@ max-model-len: 1048576
 # Up to 4 requests at once (2026-12-20): four agents generate 157-161 t/s in total, against 95-99 for one. One request is as fast
 # as with 1 (within ~1 %). They share the context below.
 max-num-seqs: 4
-# While other requests generate, a prompt gets a chunk only every 32nd step (as ../vllm-rtx3090-nemochonk)
+# While other requests generate, a prompt gets a chunk only every 32nd step (as ../vllm-rtx3090-mistral5)
 prefill-schedule-interval: 32
 # Prompt chunks: each GPU copies its cold experts that a chunk uses over PCIe, nearly all of them for any size, so larger
 # chunks are faster: 2899 / 3082 / 3149 t/s at 100k tokens with 4096 / 6144 / 8192.

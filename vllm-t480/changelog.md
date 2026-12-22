@@ -658,7 +658,7 @@ Quality (`quality_http.py --tests retrieval --depth 8000 60000 --logprobs 20`), 
 
 The same retrieval score, and the answers' distributions 2-3 times as far from FP8 as the noise floor of runs that
 change nothing, but closer than the fused QSA prepare, which changes only the rounding of some FP16 values: a small,
-measurable loss, as on the RTX A4000 ([`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15):
+measurable loss, as on the RTX A4000 ([`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15):
 mean KLD 2 times the floor at 32k tokens, equal at 120k). Upstream measured the next-token NLL over 100k-token texts
 at +0.0015 against FP8 (HyperQwen). The two-step lookups at 61k tokens are hard for this model in any format
 ([below](#context-in-ram-2026-12-06): 4/12 with FP8 in the configuration of 2026-12-06).

@@ -2,10 +2,10 @@
 
 [Mistral 5 Nano Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) (95.2B parameters, 6.7B
 active, MXFP4 routed experts) on both RTX A4000 with tensor parallelism (TP 2), next to Qwen3-VL-Embedding-2B and
-Qwen3-VL-Reranker-2B as in the default Qwen4 configuration ([`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md)).
+Qwen3-VL-Reranker-2B as in the default Qwen4 configuration ([`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md)).
 The image, with the Ampere port of Mistral's vLLM fork and the experts outside the VRAM, is that of [`../vllm-mistral5`](../vllm-mistral5/README.md),
-shared with [`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md); this configuration adds tensor parallelism to them.
-The same ports and API key as `../vllm-rtx-a4000-qwen4` (the LLM on 9931, the embedding model on 9933, the reranker on
+shared with [`../vllm-rtx3090-mistral5`](../vllm-rtx3090-mistral5/README.md); this configuration adds tensor parallelism to them.
+The same ports and API key as `../vllm-rtx-a4000-hyperqwen-qwen4` (the LLM on 9931, the embedding model on 9933, the reranker on
 9934); the model name is `mistralai/NemoChonk-Nano-95B-A7B-Preview`.
 
 | Configuration | Context | VRAM | RAM | Generation | Prompt processing | Notes |
@@ -49,7 +49,7 @@ them), no NPU. See [`../vllm-rtx-a4000/README.md`](../vllm-rtx-a4000/README.md#h
 
 ## Tensor parallelism (2026-12-18)
 
-The port of [`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md) ran on one CUDA GPU. With
+The port of [`../vllm-rtx3090-mistral5`](../vllm-rtx3090-mistral5/README.md) ran on one CUDA GPU. With
 `tensor-parallel-size: 2`, vLLM splits the attention heads, the Gated DeltaProduct heads, the shared experts and the
 lm_head between the GPUs, keeps the routers, the latent projections of the MoE blocks and the indexer on both, and expects
 each MoE block's routed output to be summed over the GPUs (the fork's `FusedMoE` does an all-reduce). The changes, in the
@@ -116,7 +116,7 @@ The memory of the containers (cgroup), 2026-12-22, during a prompt of 1M tokens:
 | | anon | shmem | Notes |
 |---|---|---|---|
 | Mistral 5 Nano | 19.9 GiB | 50.4 GiB | shmem: all experts in pinned shared memory (`memfd`, 2 x 23.1 GiB); anon: the K/V of each GPU's process (~5 GB each at 1M tokens), the token embedding (2 x 0.75 GiB), the vision tower and the serving processes |
-| Qwen3-VL-Embedding-2B | 1.0 GiB | 7.4 GiB | as in `../vllm-rtx-a4000-qwen4` |
+| Qwen3-VL-Embedding-2B | 1.0 GiB | 7.4 GiB | as in `../vllm-rtx-a4000-hyperqwen-qwen4` |
 | Qwen3-VL-Reranker-2B | 3.8 GiB | 7.4 GiB | |
 
 ~90 GiB in all. The number of hot experts does not change it, as `NEMOCHONK_ADAPT=1` keeps all experts in RAM. The limit of the
@@ -125,7 +125,7 @@ container is 92 GiB (`mem_limit`); it is reached with the page cache of the chec
 ## Commands
 
 ```sh
-uv run agx-ai start vllm-rtx-a4000-nemochonk
+uv run agx-ai start vllm-rtx-a4000-mistral5
 docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5 .
 ```
 
@@ -137,4 +137,4 @@ Requests take `reasoning_effort` (`low`, the default, `high` or `max`); the mode
 `top_p=1.0` and `min_p=0.005`. `.env` selects the VL servers (`COMPOSE_PROFILES=embedding`); `NEMOCHONK_HOT` (experts
 per block per GPU) and `NEMOCHONK_ARGS` (extra arguments of `vllm serve`) can be set in the environment of
 `docker compose`. The other environment variables are those of
-[`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md#commands).
+[`../vllm-rtx3090-mistral5`](../vllm-rtx3090-mistral5/README.md#commands).

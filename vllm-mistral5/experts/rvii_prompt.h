@@ -1,5 +1,5 @@
 // The protocol for prompt chunks between the vLLM process (agx_offload.py, server.cpp) and the Radeon VII's expert worker
-// (../../vllm-rtx3090-nemochonk/rvii_experts/worker.hip): a segment of its own in /dev/shm, next to that of the decode steps (rvii.h), so that a worker
+// (../../vllm-rtx3090-mistral5/rvii_experts/worker.hip): a segment of its own in /dev/shm, next to that of the decode steps (rvii.h), so that a worker
 // without it still serves those.
 //
 // The worker creates it. The vLLM process writes the batches of one block's (token, expert) pairs, the RTX 3090 copies x

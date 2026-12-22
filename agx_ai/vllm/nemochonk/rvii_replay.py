@@ -1,6 +1,6 @@
 """Record the served model's requests to the Radeon VII's expert worker, and replay them on a worker.
 
-The times of the worker's kernels (vllm-rtx3090-nemochonk/rvii_experts) depend on the number of jobs, the tokens per job
+The times of the worker's kernels (vllm-rtx3090-mistral5/rvii_experts) depend on the number of jobs, the tokens per job
 and the share of nonzero activations, so they are compared with real requests and their experts. Needs NumPy. Recording
 only reads the segment (experts/rvii.h) while the model generates; for a replay, the worker runs with the experts of the
 recording, and vLLM must be stopped or idle. The segment belongs to root, so the replay runs in the worker's

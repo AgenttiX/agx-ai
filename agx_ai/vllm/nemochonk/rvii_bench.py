@@ -1,4 +1,4 @@
-"""Test and benchmark the Radeon VII's expert worker (vllm-rtx3090-nemochonk/rvii_experts) while vLLM does not use it.
+"""Test and benchmark the Radeon VII's expert worker (vllm-rtx3090-mistral5/rvii_experts) while vLLM does not use it.
 
 Plays the CPU server's side of experts/rvii.h: sends jobs of random experts and tokens, compares y with a float64
 reference from the checkpoint, and measures the time from the request to the answer. With random inputs, half of the

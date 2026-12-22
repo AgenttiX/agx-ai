@@ -137,7 +137,7 @@ run on Pascal.
       changing only the prefill chunk size of the unpatched image (2048 -> 1024) gives a similar divergence (49 %).
   - Qwen3-VL and Qwen3 embedding and reranker models with most weights in RAM (2026-12-17, only in v0.35:
     `v0.35-streamed-tower.patch`, `model_executor/models/streamed_tower.py`), for
-    [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#qwen3-vl-embedding-2b-and-qwen3-vl-reranker-2b-2026-12-17), in
+    [`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md#qwen3-vl-embedding-2b-and-qwen3-vl-reranker-2b-2026-12-17), in
     addition to vLLM's prefetch offloading, which covers only the decoder layers. `VLLM_STREAM_VISION_TOWER=1`: the
     weights of Qwen3-VL's vision tower stay in pinned RAM and are copied to the GPU module by module while it computes
     (`VLLM_STREAM_VISION_PATCHES`, default 4096 patches at once). `VLLM_EMBED_TOKENS_UVA=1`: the token embedding
@@ -581,7 +581,7 @@ run on Pascal.
     least `VLLM_PLE_ROWS_PER_THREAD` rows each, 4) and writes them into the step's host buffer, holding the GIL for
     decode-sized calls (`VLLM_PLE_GIL_ROWS`, 256). Without `O_DIRECT` (or with `VLLM_PLE_BUFFERED=1`, e.g. on ZFS, whose ARC
     then caches the records), buffered `pread` with `POSIX_FADV_RANDOM`. HyperQwen's image of
-    [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#the-threaded-reader-2026-12-18) uses it too. On the
+    [`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md#the-threaded-reader-2026-12-18) uses it too. On the
     T550: the rows of a 2176-token prefill chunk in 0.23 instead of 1.04 s, of a decode step in 4.0 instead of 4.5 ms,
     and the page cache no longer grows by the 128 KiB that each missing row read ahead
     ([`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#the-n-gram-rows-2026-12-09)). The rows are identical to

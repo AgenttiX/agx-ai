@@ -2,7 +2,7 @@ r"""Whether a vLLM server answers right while it computes several requests at on
 
 Some clients send prompts of random lengths for some time, each with a number hidden in Python source and a question
 about it. The answers are short, so that the prompts of several requests often share a step, also with the decode steps
-of others. Custom kernels can confuse the requests there: in Mistral 5 Nano (``vllm-rtx3090-nemochonk``), tests with
+of others. Custom kernels can confuse the requests there: in Mistral 5 Nano (``vllm-rtx3090-mistral5``), tests with
 long prompts passed, as each of them filled its steps alone, and this test broke the server for good within 5-40 s.
 
 Stops at the first wrong answer, and then asks once more without other requests, which tells a wrong answer from a

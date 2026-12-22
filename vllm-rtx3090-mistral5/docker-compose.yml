@@ -4,7 +4,7 @@
 # RTX 3090 in prompts; 1M tokens of context with the sparse attention's K/V in RAM; text and images. See README.md for the settings
 # and the measurements behind them.
 #
-#   uv run agx-ai start vllm-rtx3090-nemochonk
+#   uv run agx-ai start vllm-rtx3090-mistral5
 #
 # The Radeon VII is shared with the embedding model and the reranker of ../vllm-radeon-vii-embedding in their variant with
 # the weights in RAM (docker-compose.ram.yml, ~2.8 GiB), which `agx-ai start` starts first. By hand, after stopping the
@@ -27,7 +27,7 @@ services:
     # the VRAM (../vllm-mistral5), built by ../.github/workflows/deploy-docker-vllm-mistral5.yml. Locally (from the
     # root of the repository): docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5 .
     image: ${NEMOCHONK_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-mistral5:latest}
-    container_name: vllm-rtx3090-nemochonk
+    container_name: vllm-rtx3090-mistral5
     init: true
     deploy:
       resources:
@@ -95,7 +95,7 @@ services:
   # expert server of vLLM finds it over /dev/shm and computes its experts itself while it is not running.
   rvii-experts:
     # Built by ../.github/workflows/deploy-docker-nemochonk-rvii-experts.yml. Locally (from the root of the repository):
-    # docker build -f vllm-rtx3090-nemochonk/rvii_experts/Dockerfile -t ghcr.io/agenttix/agx-ai/nemochonk-rvii-experts .
+    # docker build -f vllm-rtx3090-mistral5/rvii_experts/Dockerfile -t ghcr.io/agenttix/agx-ai/nemochonk-rvii-experts .
     image: ${NEMOCHONK_RVII_IMAGE:-ghcr.io/agenttix/agx-ai/nemochonk-rvii-experts:latest}
     container_name: nemochonk-rvii-experts
     environment:

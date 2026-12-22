@@ -8,7 +8,7 @@
 #   the Marlin repack,
 # - the vision tower outside the RTX 3090 (QWEN38_VISION_DEVICE=rvii: the Radeon VII's vision service, else the CPU;
 #   cpu_vision.py of ../agx_ai/vllm/hyperqwen), so that images and videos take no VRAM of the context, or on vLLM's GPU
-#   with its weights in RAM (stream, streamed_vision.py; ../vllm-rtx-a4000-qwen4),
+#   with its weights in RAM (stream, streamed_vision.py; ../vllm-rtx-a4000-hyperqwen-qwen4),
 # and the Radeon VII expert worker's side (rvii.py in the patch) and the micro-batches of offload-overlap, and decode
 # kernels for the RTX 3090: the hyper-connections' mixing projections, the MoE routing and the requests to the Radeon
 # VII in fewer launches, and drafting from the 49152 most frequent tokens of draft_vocab.txt (QWEN4_DRAFT_VOCAB, see

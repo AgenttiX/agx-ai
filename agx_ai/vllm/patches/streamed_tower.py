@@ -2,8 +2,8 @@
 """Qwen3-VL's vision tower on the GPU with its weights in pinned RAM, and the token embedding read from RAM.
 
 For small embedding and reranker models (Qwen3-VL-Embedding-2B, Qwen3-VL-Reranker-2B) next to a large language model on
-the same GPU (../../../vllm-rtx-a4000-qwen4/README.md). Their decoder layers can stay in RAM with vLLM's own prefetch
-offloading (offload-backend: prefetch), but it covers only the decoder layers. This module adds the rest:
+the same GPU (../../../vllm-rtx-a4000-hyperqwen-qwen4/README.md). Their decoder layers can stay in RAM with vLLM's own
+prefetch offloading (offload-backend: prefetch), but it covers only the decoder layers. This module adds the rest:
 
 - VLLM_STREAM_VISION_TOWER=1 (StreamedTower): the weights of the vision tower (0.78 GB for the 2B models) are copied to
   the GPU module by module while it computes, the next one while the current one computes, into two buffers that exist

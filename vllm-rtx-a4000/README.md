@@ -16,7 +16,7 @@ The largest effect is the model and its thinking, though: Gemma 4 26B-A4B withou
 Qwen3-Embedding-4B with its layers in RAM, on both GPUs), the default.
 
 Qwen4-35B-A3B (HyperQwen on both GPUs with or without the embedding server, or one GPU) is in
-[`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md), on the same ports: stop this one first.
+[`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md), on the same ports: stop this one first.
 
 ## Configurations
 
@@ -529,7 +529,7 @@ The index had grown to 4950 chunks (170 papers, ~6M tokens), so the questions we
 `document` prompts of each model's `config_sentence_transformers.json` (`--query-prefix`, `--doc-prefix`):
 EmbeddingGemma 2 `task: search result | query: ` and `title: none | text: `, Qwen3-Embedding a query instruction
 (`Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:`) and nothing before
-the documents. Both next to Qwen4 in [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4) (`QWEN4_EMBEDDING_CONFIG`).
+the documents. Both next to Qwen4 in [`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4) (`QWEN4_EMBEDDING_CONFIG`).
 Embedding speed: the chunks as requests of 16 from 5 documents at once (as PaperQA2 indexes), and one request of
 64 x 500 tokens (`bench_http.py --tests embedding --embed-texts 64 --embed-tokens 500`).
 

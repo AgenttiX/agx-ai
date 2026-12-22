@@ -21,9 +21,9 @@ gpu-memory-utilization: 0.3
 # No CUDA graphs: Qwen3-Reranker-4B ran out of memory during their capture next to the embedding server
 enforce-eager: true
 # Up to 8 images per pair (the query and the document together), each scaled down to 1 megapixel (up to 1024 tokens of
-# 32x32 pixels), as on big-machine (../vllm-rtx-a4000-qwen4), with which LiteLLM balances the load; no videos. A step
-# encodes at most max-num-batched-tokens tokens of images, so several images per pair take no more VRAM than several
-# pairs with one image (README.md).
+# 32x32 pixels), as on big-machine (../vllm-rtx-a4000-hyperqwen-qwen4), with which LiteLLM balances the load; no videos.
+# A step encodes at most max-num-batched-tokens tokens of images, so several images per pair take no more VRAM than
+# several pairs with one image (README.md).
 limit-mm-per-prompt: {"image": 8, "video": 0}
 mm-processor-kwargs: {"max_pixels": 1048576}
 attention-backend: TRITON_ATTN

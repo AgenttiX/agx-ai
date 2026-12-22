@@ -21,7 +21,7 @@ on 2026-12-21 with a smaller desktop). The whole Radeon VII
 (`NEMOCHONK_RVII_PER_BLOCK=`, the embedding pair stopped) was 6-8 % faster on 2026-12-18; not measured since.
 
 The same image and code run Mistral 5 Nano with tensor parallelism on the two RTX A4000 of the big machine
-([`../vllm-rtx-a4000-nemochonk`](../vllm-rtx-a4000-nemochonk/README.md)): with one GPU, as here, they behave as before.
+([`../vllm-rtx-a4000-mistral5`](../vllm-rtx-a4000-mistral5/README.md)): with one GPU, as here, they behave as before.
 
 ## Hardware
 
@@ -104,7 +104,7 @@ card (172 per block), 64 experts per block on the RTX 3090, 32768 tokens of cont
 | shared with the embedding model and the reranker | 3.6-3.8 of 15-17 | 652-725 µs | 37.4 / 44.2 / 46.6 |
 | **whole card** | 9.8-10.3 of 15-16 | 378-385 µs | **51.3 / 56.4 / 55.2** |
 
-The whole card is 20-30 % faster than the shared part, so `uv run agx-ai start vllm-rtx3090-nemochonk` stopped the
+The whole card is 20-30 % faster than the shared part, so `uv run agx-ai start vllm-rtx3090-mistral5` stopped the
 embedding model and the reranker until they got their variant with the weights in RAM ([below](#next-to-the-embedding-pair-with-its-weights-in-ram-2026-12-18)).
 
 ### Next to the embedding pair with its weights in RAM (2026-12-18)
@@ -121,7 +121,7 @@ per depth):
 | shared, 136 per block | 92.0 / 94.5 / 88.6 t/s | 84.7, 67.9, 85.3 / 100.2, 96.6, 93.1 t/s | 1559, 1348, 1478 / 2114, 2131, 2124 t/s |
 
 The whole card is 6-8 % faster (20-30 % next to the pair with its weights in VRAM), so the default shares it:
-`uv run agx-ai start vllm-rtx3090-nemochonk` starts the pair first, then this configuration with 132 experts per block
+`uv run agx-ai start vllm-rtx3090-mistral5` starts the pair first, then this configuration with 132 experts per block
 (`NEMOCHONK_RVII_PER_BLOCK`): with 136, the Radeon VII peaked at 16234 of 16368 MiB while both servers worked without
 a pause; with 132 at 15752 MiB under four image streams. While both servers work without a pause, their long kernels
 delay the worker's: chat 41-44 t/s, 76 t/s with the pair on 40 of the 60 compute units (`HSA_CU_MASK`; the pair is
@@ -389,8 +389,8 @@ Prompts of the same texts in turn on one server, the medians per block (the 8192
 ## The CPU's experts in the L3 caches (2026-12-21)
 
 The CPU kernel of [`../vllm-mistral5/experts/expert_kernel.h`](../vllm-mistral5/experts/expert_kernel.h) is shared with the RTX A4000s, where it became faster
-on 2026-12-20 ([part 2](../vllm-rtx-a4000-nemochonk/changelog.md#the-cpu-kernel-part-2-2026-12-20), bit-identical), and their
-prediction of the next block's experts ([there](../vllm-rtx-a4000-nemochonk/changelog.md#the-next-blocks-experts-in-the-l3-caches-and-several-requests-2026-12-20))
+on 2026-12-20 ([part 2](../vllm-rtx-a4000-mistral5/changelog.md#the-cpu-kernel-part-2-2026-12-20), bit-identical), and their
+prediction of the next block's experts ([there](../vllm-rtx-a4000-mistral5/changelog.md#the-next-blocks-experts-in-the-l3-caches-and-several-requests-2026-12-20))
 ran only with tensor parallelism. Both on the Threadripper 3970X here, the RAM at 68 GB/s for the 16 threads (65 GB/s on
 2026-12-20; `agx-ai info` shows the DIMMs' 2666 MT/s from the firmware's tables).
 
@@ -515,7 +515,7 @@ chunks with BF16 matrix products, and selects the exact top 2048 with a radix se
 11/11/10 bits, ties by position; 0.3 ms for 16 rows of 262144, 0.5 ms for 64 rows). All kernel sizes are independent of
 the data, so the decode steps run in CUDA graphs.
 
-Since the work on the RTX A4000 ([`../vllm-rtx-a4000-nemochonk`](../vllm-rtx-a4000-nemochonk/changelog.md#the-indexer),
+Since the work on the RTX A4000 ([`../vllm-rtx-a4000-mistral5`](../vllm-rtx-a4000-mistral5/changelog.md#the-indexer),
 2026-12-18), prompt chunks and the decode steps of one request are scored by a Triton kernel on the tensor cores that
 reads the key pages in place (`NEMOCHONK_FUSED_INDEXER=1`; prompt chunks with the rounding of the matrix products,
 decode steps exactly as the CUDA kernel: the same selections in the decode tests, and in prompts but for one position
@@ -531,13 +531,13 @@ thread in isolation, as fast on the A4000's machine, whose RAM bandwidth limits 
 # The embedding pair with its weights in RAM first, then Mistral 5 Nano with 132 experts per block on the Radeon VII.
 # Both images have to be of the same version (2026-12-19 or later, protocol version 3 of
 # ../vllm-mistral5/experts/rvii.h): until the workflows have published them, build them locally (below) and add --no-pull.
-uv run agx-ai start vllm-rtx3090-nemochonk
+uv run agx-ai start vllm-rtx3090-mistral5
 # The whole Radeon VII instead (no embedding model and reranker; 6-8 % faster with the version of 2026-12-18)
 docker compose -f ../vllm-radeon-vii-embedding/docker-compose.yml stop
 NEMOCHONK_RVII_PER_BLOCK= docker compose up -d --force-recreate
 # From the root of the repository
 docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5 .
-docker build -f vllm-rtx3090-nemochonk/rvii_experts/Dockerfile -t ghcr.io/agenttix/agx-ai/nemochonk-rvii-experts .
+docker build -f vllm-rtx3090-mistral5/rvii_experts/Dockerfile -t ghcr.io/agenttix/agx-ai/nemochonk-rvii-experts .
 ```
 
 The weights (63 GB) are downloaded once into the Hugging Face cache:

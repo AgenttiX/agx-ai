@@ -1,4 +1,4 @@
-"""Choose the experts of the Radeon VII's worker and write where they are in the checkpoint (vllm-rtx3090-nemochonk).
+"""Choose the experts of the Radeon VII's worker and write where they are in the checkpoint (vllm-rtx3090-mistral5).
 
 The worker (``rvii_experts/worker.hip``) keeps the next ``--per-block`` experts of each block after the ``--hot`` ones
 that the RTX 3090 keeps, by the ranking of ``--rankings`` (the same file and NEMOCHONK_HOT as the vLLM container's). One

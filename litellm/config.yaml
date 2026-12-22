@@ -221,7 +221,7 @@ model_list:
     model_info:
       <<: *with-video
 
-  # ../vllm-rtx3090-nemochonk: Mistral 5 Nano, text and images (up to 16 per request; the model has no video input),
+  # ../vllm-rtx3090-mistral5: Mistral 5 Nano, text and images (up to 16 per request; the model has no video input),
   # 1048576 tokens of context, up to 4 requests at once (which share 1420501 tokens); the embedding model and the reranker
   # below run next to it with their weights in RAM.
   # Requests take reasoning_effort (low, high, max); without it, high (the default of the checkpoint's tekken.json).
@@ -276,7 +276,7 @@ model_list:
     model_info:
       <<: *with-video
 
-  # ../vllm-rtx-a4000-nemochonk: Mistral 5 Nano, text and images (up to 16 per request; the model has no video input),
+  # ../vllm-rtx-a4000-mistral5: Mistral 5 Nano, text and images (up to 16 per request; the model has no video input),
   # 1048576 tokens of context, one request at a time. On the same port as Qwen4 above, so only one of them runs at a time.
   # Requests take reasoning_effort (low, high, max).
   - model_name: big-machine/mistralai/NemoChonk-Nano-95B-A7B-Preview
@@ -288,7 +288,7 @@ model_list:
       <<: *with-vision
       max_input_tokens: 1048576
 
-  # The embedding model and the reranker of ../vllm-rtx-a4000-qwen4 and ../vllm-rtx-a4000-nemochonk, next to the LLM: text
+  # The embedding model and the reranker of ../vllm-rtx-a4000-hyperqwen-qwen4 and ../vllm-rtx-a4000-mistral5, next to the LLM: text
   # and images, 4096 tokens. As on agx-z2e, each has a credential of its own (API base http://<host>:9933/v1 and
   # http://<host>:9934/v1, the API key of the other servers of big-machine).
   - model_name: big-machine/Qwen/Qwen3-VL-Embedding-2B

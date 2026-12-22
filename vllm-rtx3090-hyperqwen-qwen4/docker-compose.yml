@@ -20,7 +20,7 @@
 
 x-hyperqwen-qwen4: &hyperqwen-qwen4
   # HyperQwen's Qwen4 image of its commit 5db33c8 (2026-12-14; vLLM 0.35.0rc1.dev241 with its patch series) with the
-  # Radeon VII hooks (../vllm-hyperqwen-qwen4, shared with ../vllm-rtx-a4000-qwen4), built by
+  # Radeon VII hooks (../vllm-hyperqwen-qwen4, shared with ../vllm-rtx-a4000-hyperqwen-qwen4), built by
   # ../.github/workflows/deploy-docker-vllm-hyperqwen-qwen4.yml. Locally (from the root of the repository):
   # docker build -f vllm-hyperqwen-qwen4/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4 .
   # Another image, e.g. a local build: HYPERQWEN_QWEN4_IMAGE.

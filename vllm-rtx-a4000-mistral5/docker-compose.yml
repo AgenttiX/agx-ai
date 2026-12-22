@@ -2,11 +2,12 @@
 # A4000 of the big machine with tensor parallelism and the image of ../vllm-mistral5: each GPU owns every second
 # expert of each block's ranking, the most used of them in its VRAM and the others in pinned RAM, computed by its own CPU
 # threads in decode and streamed to it in prompts. Qwen3-VL-Embedding-2B (GPU 1, port 9933) and Qwen3-VL-Reranker-2B
-# (GPU 0, port 9934) run next to it as in ../vllm-rtx-a4000-qwen4 (profile embedding, .env). See README.md.
+# (GPU 0, port 9934) run next to it as in ../vllm-rtx-a4000-hyperqwen-qwen4 (profile embedding, .env). See README.md.
 #
-#   uv run agx-ai start vllm-rtx-a4000-nemochonk   # or: docker compose up -d (after stopping the others)
+#   uv run agx-ai start vllm-rtx-a4000-mistral5   # or: docker compose up -d (after stopping the others)
 #
-# The same ports and API key as ../vllm-rtx-a4000-qwen4 (the LLM on 9931, LLAMA_API_KEY of ../llama-cpp/llama-cpp.env).
+# The same ports and API key as ../vllm-rtx-a4000-hyperqwen-qwen4 (the LLM on 9931, LLAMA_API_KEY of
+# ../llama-cpp/llama-cpp.env).
 
 services:
   nemochonk:
@@ -108,16 +109,16 @@ services:
       retries: 3
       start_period: 20m
 
-  # The VL servers of ../vllm-rtx-a4000-qwen4, unchanged (their streamed layers take ~1 GiB of each GPU)
+  # The VL servers of ../vllm-rtx-a4000-hyperqwen-qwen4, unchanged (their streamed layers take ~1 GiB of each GPU)
   embedding:
     extends:
-      file: ../vllm-rtx-a4000-qwen4/docker-compose.yml
+      file: ../vllm-rtx-a4000-hyperqwen-qwen4/docker-compose.yml
       service: embedding
     container_name: vllm-nemochonk-embedding
 
   reranker:
     extends:
-      file: ../vllm-rtx-a4000-qwen4/docker-compose.yml
+      file: ../vllm-rtx-a4000-hyperqwen-qwen4/docker-compose.yml
       service: reranker
     container_name: vllm-nemochonk-reranker
 
@@ -125,6 +126,6 @@ volumes:
   triton-cache:
   humming-cache:
   cache:
-  # The compile caches of the VL servers, shared with ../vllm-rtx-a4000-qwen4
+  # The compile caches of the VL servers, shared with ../vllm-rtx-a4000-hyperqwen-qwen4
   vllm-cache:
     name: vllm-rtx-a4000-qwen4-cache

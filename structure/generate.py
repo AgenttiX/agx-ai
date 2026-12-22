@@ -156,7 +156,7 @@ def machines() -> list[Machine]:
                 # texts of 500 tokens (no generation: an en dash); Qwen3-Embedding-4B with its int8 weights in groups
                 # of 32 (2316-2330 t/s with the HIP attention of 2026-12-14; it retrieves as well as FP16);
                 # EmbeddingGemma 2 with the attention with GEMMs and the tuned rocBLAS solutions of 2026-12-14.
-                # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx3090-nemochonk/README.md, its experts on
+                # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx3090-mistral5/README.md, its experts on
                 # the RTX 3090, the Radeon VII (next to the embedding pair) and the CPU, 1M tokens of context (up
                 # to 4 requests at once and prompt chunks of 8192 tokens, 2026-12-20: chat 138-139 t/s; 6.4k-token
                 # prompt 3298 t/s with the Radeon VII computing its experts in prompts too).
@@ -187,18 +187,18 @@ def machines() -> list[Machine]:
         Machine("server", 1718, spec("RTX A4000 server"),
                 [spec("Threadripper PRO 3975WX"), spec("192 GB RAM"), pub("2 × RTX A4000 (16 GB)")],
                 # vllm-rtx-a4000/README.md, configurations 3 (Qwen3.8-27B with HyperQwen) and 2 (Gemma 4 26B-A4B);
-                # Qwen4-35B-A3B: vllm-rtx-a4000-qwen4/README.md, the default tp2-embedding variant (HyperQwen, NVFP4
-                # KV cache, chat as the generation test is not valid with MTP; since 2026-12-18 with the n-gram table on
-                # the SSD with the threaded reader: chat 234 t/s, a 6.4k-token code prompt 4321 t/s; in memory 230 and
-                # 4752 t/s);
+                # Qwen4-35B-A3B: vllm-rtx-a4000-hyperqwen-qwen4/README.md, the default tp2-embedding variant (HyperQwen,
+                # NVFP4 KV cache, chat as the generation test is not valid with MTP; since 2026-12-18 with the n-gram
+                # table on the SSD with the threaded reader: chat 234 t/s, a 6.4k-token code prompt 4321 t/s; in memory
+                # 230 and 4752 t/s);
                 # benchmark/results/big-machine.jsonl: 6.4k-token prompt (depth test).
                 # Embedding models (vllm-rtx-a4000/README.md, Embedding models, 2026-12-15), next to Qwen4, with
                 # bench_http.py --tests embedding --embed-texts 64 --embed-tokens 500 as on the Radeon VII (no
                 # generation: an en dash; "k" for thousands, to fit): EmbeddingGemma 2 as one copy per GPU
                 # (config-embedding-dp2-gemma2.yaml) 125002-125974 t/s, Qwen3-Embedding-4B with its layers in RAM
                 # 8704-8869 t/s. Qwen3-VL-Embedding-2B, the default with Qwen3-VL-Reranker-2B since 2026-12-17, with its
-                # weights in RAM: 14819 t/s (vllm-rtx-a4000-qwen4/README.md).
-                # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx-a4000-nemochonk/README.md, TP 2 with 61
+                # weights in RAM: 14819 t/s (vllm-rtx-a4000-hyperqwen-qwen4/README.md).
+                # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx-a4000-mistral5/README.md, TP 2 with 61
                 # experts per block on each GPU on average (128 in the first blocks) that follow the conversation, all
                 # in RAM, 1M tokens of context, next to the VL servers
                 # (2026-12-19, the CPU servers sharing their jobs, experts in the fast part of the RAM, started

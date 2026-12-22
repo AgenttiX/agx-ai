@@ -410,7 +410,7 @@ FP16 state, against BF16 K/V and the FP32 state):
 The answers agree with BF16's as often as the noise floor's, with fewer flips of the top token than FP8, while the
 mean KL divergence is 1.5 times the floor (FP8 1.2 times), mostly at 8k: a small, measurable loss, like FP8's (on the
 RTX A4000s, HyperQwen's NVFP4 cache: 42/44, mean KLD 0.023,
-[`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15)).
+[`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15)).
 
 **The config** on the rebuilt image ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), the
 kernels from the image instead of mounted): at depth (`--tests depth --depth 32000 100000`, 3 prompts each) at 32k
@@ -467,7 +467,7 @@ the state in FP16 except in the first row:
   15/16 single and 5/6 two-step lookups (20/22), in 20.7 min with the prompt; no errors in the log. At 100k, the
   single lookups were 32/32 and the two-step ones 7/12, so the full depth works as well as the shorter ones.
 - **NVFP4** (`kv-cache-dtype: nvfp4`; the RTX A4000s use it for 1.6 times the tokens of FP8,
-  [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15)):
+  [`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4/README.md#nvfp4-kv-cache-262144-tokens-next-to-the-embedding-model-2026-12-15)):
   the same 3.62 GB hold 462119 tokens (1.65 times FP8's 280333), and at least 4.1 GB of RAM stayed available. But
   [`qsa.cl`](../vllm-intel/kernels/qsa.cl) does not read its packed rows (144 bytes per head, which `xpu_qsa.py`
   declines), so upstream's Triton QSA kernel runs: `--repeat 1`, chat 18.3 t/s, at 6.4k prompt **56** / generation

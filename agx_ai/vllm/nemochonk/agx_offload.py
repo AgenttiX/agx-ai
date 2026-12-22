@@ -12,7 +12,7 @@
   graphs can replay it.
 - Prompt chunks stream the cold experts that they use to the GPU, while the CPU computes the least used of them and the
   Radeon VII's worker, if it runs, those that it has (``experts/rvii_prompt.h``; ``NEMOCHONK_RVII_PREFILL=0``: none).
-- With tensor parallelism (``vllm-rtx-a4000-nemochonk``), each of the n GPUs owns every n-th expert of each block's
+- With tensor parallelism (``vllm-rtx-a4000-mistral5``), each of the n GPUs owns every n-th expert of each block's
   ranking: the first ``NEMOCHONK_HOT`` of its own in its VRAM, the rest in its own pinned RAM with its own CPU server
   (``NEMOCHONK_CPUS`` per GPU, separated by ``;``). Each GPU adds its own experts' outputs, and an all-reduce sums them.
   In decode steps, the CPU servers take work from each other (``NEMOCHONK_STEAL=0`` turns it off), as the all-reduce
@@ -520,7 +520,7 @@ class Offload:
         self.predict_stream: torch.cuda.Stream = torch.cuda.Stream()
         self.predicting: bool = False
         #: The hot experts of a decode step's block start with the CPU's, next to the block's mixer: the mixer's small
-        #: kernels and all-reduces leave the memory's bandwidth idle (../../../vllm-rtx-a4000-nemochonk/changelog.md)
+        #: kernels and all-reduces leave the memory's bandwidth idle (../../../vllm-rtx-a4000-mistral5/changelog.md)
         self.hot_early: bool = os.environ.get("NEMOCHONK_HOT_EARLY", "0") == "1"
         self.hot_stream: torch.cuda.Stream = torch.cuda.Stream()
         self.memory_every: float = float(os.environ.get("NEMOCHONK_MEMORY", "0"))

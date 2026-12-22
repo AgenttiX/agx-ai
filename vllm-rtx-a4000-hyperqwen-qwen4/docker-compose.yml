@@ -275,5 +275,6 @@ services:
 volumes:
   hyperqwen-qwen4-cache:
     name: hyperqwen-qwen4-cache
+  # The name from before this directory was renamed, so that the compiled kernels stay in use
   vllm-cache:
     name: vllm-rtx-a4000-qwen4-cache

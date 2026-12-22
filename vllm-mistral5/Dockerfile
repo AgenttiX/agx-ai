@@ -1,5 +1,5 @@
 # Mistral 5 Nano (NemoChonk 95B-A7B) on Ampere GPUs, with the experts that do not fit in the VRAM in RAM, see README.md.
-# Shared by ../vllm-rtx3090-nemochonk (one RTX 3090) and ../vllm-rtx-a4000-nemochonk (two RTX A4000).
+# Shared by ../vllm-rtx3090-mistral5 (one RTX 3090) and ../vllm-rtx-a4000-mistral5 (two RTX A4000).
 # - Base: vLLM's nightly image of the commit that Mistral's fork is based on (5443de9, 2026-12-15).
 # - Mistral's fork of vLLM (https://github.com/mistral/Mistral5-NemoChonk-Preview), pinned by commit. It differs from its
 #   base only in Python code, mistral_common and the FlashMLA version (whose new kernels are only for Blackwell), so its

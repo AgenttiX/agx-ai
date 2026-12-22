@@ -2,7 +2,7 @@
 
 A configuration is a directory of the repository with a ``docker-compose.yml``, e.g. ``vllm-rtx3090-hyperqwen``; the
 default depends on the computer (agx-z2e: ``vllm-rtx3090-hyperqwen-qwen4``, agx-t480: ``vllm-t480``, the big
-machine: ``vllm-rtx-a4000-qwen4``, whose ``.env`` selects its ``tp2-embedding`` variant).
+machine: ``vllm-rtx-a4000-hyperqwen-qwen4``, whose ``.env`` selects its ``tp2-embedding`` variant).
 
 ``start`` pulls the latest images, stops the running containers of other configurations that publish the same
 host ports (only one model fits on a GPU at a time) and those that the configuration lists as conflicts (e.g. the
@@ -13,13 +13,13 @@ runtime to use them, and ``stop`` gives them back after stopping the containers;
 configurations, so that they start without root (Flash-Next's expert arena uses transparent huge pages instead, see
 ``vllm-rtx3090-flash-next/HOST_TUNING.md``). A configuration can have companions, which are started and stopped with it
 (for ``vllm-rtx3090-hyperqwen-qwen4`` the embedding model and the reranker of ``vllm-radeon-vii-embedding``; for
-``vllm-rtx3090-nemochonk`` the same pair in its variant with the weights in RAM, started first).
+``vllm-rtx3090-mistral5`` the same pair in its variant with the weights in RAM, started first).
 
 ``stop`` without a directory stops the running containers of all configurations of this repository on this computer,
 except those that the computer keeps running (:data:`KEEP_ON_STOP`: on agx-z2e the configurations of the Radeon VII,
 i.e. the embedding model and the reranker that other services use, and its LLM servers; the expert workers that the
 RTX 3090 configurations run on the Radeon VII are stopped with them). ``--all`` stops those too, and it also applies to
-the companions when a directory is given: ``stop vllm-rtx3090-nemochonk`` leaves the embedding pair running, while a
+the companions when a directory is given: ``stop vllm-rtx3090-mistral5`` leaves the embedding pair running, while a
 configuration that is named itself is always stopped.
 
 ``models`` lists the models that a configuration serves through an OpenAI-compatible API, with their host ports, as
@@ -106,7 +106,7 @@ class Setup:
 #: of Qwen4 and Flash-Next need the whole Radeon VII.
 _Z2E_GPU_DIRS: tuple[str, ...] = (
     "llama-cpp-rtx3090", "vllm-rtx3090", "vllm-rtx3090-hyperqwen", "vllm-rtx3090-hyperqwen-qwen4",
-    "vllm-rtx3090-flash-next", "vllm-rtx3090-qwen4", "vllm-rtx3090-nemochonk", "llama-cpp-radeon-vii",
+    "vllm-rtx3090-flash-next", "vllm-rtx3090-qwen4", "vllm-rtx3090-mistral5", "llama-cpp-radeon-vii",
     "vllm-radeon-vii", "vllm-radeon-vii-embedding",
 )
 
@@ -116,7 +116,7 @@ _Z2E_RADEON_VII_DIRS: tuple[str, ...] = ("llama-cpp-radeon-vii", "vllm-radeon-vi
 
 #: The configurations of the two RTX A4000 of the big machine (also those on other ports)
 _A4000_GPU_DIRS: tuple[str, ...] = (
-    "llama-cpp-rtx-a4000", "vllm-rtx-a4000", "vllm-rtx-a4000-qwen4", "vllm-rtx-a4000-nemochonk",
+    "llama-cpp-rtx-a4000", "vllm-rtx-a4000", "vllm-rtx-a4000-hyperqwen-qwen4", "vllm-rtx-a4000-mistral5",
 )
 
 #: The configurations of the MX150 (2 GB) of the T480: the embedding server is on another port than the LLMs, but only
@@ -140,8 +140,8 @@ SETUPS: dict[str, Setup] = {
     # Mistral 5 Nano: its experts' worker takes the Radeon VII next to the embedding model and the reranker with their
     # weights in RAM (docker-compose.ram.yml of vllm-radeon-vii-embedding, ~2.8 GiB), which are started (or switched to
     # that variant) first.
-    "vllm-rtx3090-nemochonk": Setup(
-        conflicts=tuple(d for d in _Z2E_GPU_DIRS if d not in ("vllm-rtx3090-nemochonk", "vllm-radeon-vii-embedding")),
+    "vllm-rtx3090-mistral5": Setup(
+        conflicts=tuple(d for d in _Z2E_GPU_DIRS if d not in ("vllm-rtx3090-mistral5", "vllm-radeon-vii-embedding")),
         companions=("vllm-radeon-vii-embedding",),
         companion_env={"COMPOSE_FILE": "docker-compose.yml:docker-compose.ram.yml"},
         companions_first=True,
@@ -159,7 +159,7 @@ SETUPS: dict[str, Setup] = {
 DEFAULT_DIRS: dict[str, str] = {
     "agx-t480-kubuntu": "vllm-t480",
     "agx-z2e-kubuntu": "vllm-rtx3090-hyperqwen-qwen4",
-    "big-machine": "vllm-rtx-a4000-qwen4",
+    "big-machine": "vllm-rtx-a4000-hyperqwen-qwen4",
 }
 
 #: The configuration directories that ``stop`` leaves running unless ``--all`` is given, per computer (by its hostname,

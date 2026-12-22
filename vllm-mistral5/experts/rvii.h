@@ -1,5 +1,5 @@
 // The protocol between the CPU expert server (server.cpp) and the Radeon VII's expert worker
-// (../../vllm-rtx3090-nemochonk/rvii_experts/worker.hip):
+// (../../vllm-rtx3090-mistral5/rvii_experts/worker.hip):
 // one segment in /dev/shm (both containers use ipc: host).
 //
 // The worker keeps some experts of each block in its VRAM and writes which (slot_of) before it sets ready. The CPU

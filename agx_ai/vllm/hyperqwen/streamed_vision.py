@@ -7,11 +7,12 @@ buffers on the GPU, the next one while the current one computes, and the frames 
 in batches of up to QWEN38_VISION_PATCHES patches, as the tower attends only within a frame. The buffers and the
 activations come from PyTorch's cached memory, which the language model uses for its prompts.
 
-To fit next to a nearly full 16 GB card (../../../vllm-rtx-a4000-qwen4/README.md), the position embeddings, the rotary
-embedding (FP32 copies of the queries and keys) and the MLPs are computed for SLICE patches at a time, and the merger's
-weights (61 MB) replace the blocks' buffers after the last block in the same allocation, with the same arithmetic. With
-VLLM_ENCODER_EMPTY_CACHE=1, PyTorch's cached memory is returned to the driver before and after the tower, as the pieces
-that a prompt left are too small for it (407 MiB were reserved but unused when an allocation of 64 MiB failed).
+To fit next to a nearly full 16 GB card (../../../vllm-rtx-a4000-hyperqwen-qwen4/README.md), the position embeddings,
+the rotary embedding (FP32 copies of the queries and keys) and the MLPs are computed for SLICE patches at a time, and
+the merger's weights (61 MB) replace the blocks' buffers after the last block in the same allocation, with the same
+arithmetic. With VLLM_ENCODER_EMPTY_CACHE=1, PyTorch's cached memory is returned to the driver before and after the
+tower, as the pieces that a prompt left are too small for it (407 MiB were reserved but unused when an allocation of 64
+MiB failed).
 """
 
 from __future__ import annotations
