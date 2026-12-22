@@ -87,6 +87,13 @@ def test_order() -> None:
     assert new.endswith("\n\n# The next section\nrerankers:\n  - model: org/R\n")
 
 
+def test_base_of_base() -> None:
+    """A model that is based on a fine-tuned model follows it."""
+    text = OLD.replace("  # Comment of B\n", "  # Comment of B\n  - model: org/A-tuned-GGUF\n    base: org/A-tuned\n")
+    models = yaml.safe_load(update(progress_page(b=300.0), intelligence_page(), text))["llms"]
+    assert [m["model"] for m in models] == ["org/B", "org/A", "org/A-tuned", "org/A-tuned-GGUF"]
+
+
 def test_same_result() -> None:
     """Models with the same result stay in their order, and the fine-tuned model stays with its base."""
     models = yaml.safe_load(update(progress_page(b=200.0), intelligence_page()))["llms"]
@@ -123,6 +130,7 @@ def test_unexpected_page(progress: str, intelligence: str, message: str) -> None
 @pytest.mark.parametrize(("old", "new", "message"), [
     ("    aa_slug: b\n", "", "org/B needs an aa_slug or a base"),
     ("base: org/A", "base: org/C", "base of org/A-tuned is not in the file"),
+    ("base: org/A", "base: org/A-tuned", "do not lead to an aa_slug: org/A-tuned"),
     ("model: org/B", "model: org/A", "twice"),
     ("    aa_slug: b\n", "    aa_slug: b\n  # Comment\n", "comment without a model"),
     ("updated: ", "changed: ", "one line with updated"),

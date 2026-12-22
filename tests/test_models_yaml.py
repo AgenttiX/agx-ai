@@ -35,16 +35,17 @@ def served_models() -> dict[str, str]:
 
 @pytest.mark.parametrize(("section", "score"), [("llms", "progress_index"), ("embedding_models", "mmteb")])
 def test_sorted(section: str, score: str) -> None:
-    """The models are from the best to the worst, and those without a result directly follow their base."""
+    """The models are from the best to the worst, and those without a result follow their base."""
     models = RANKING[section]
     scores = [m[score] for m in models if score in m]
     assert scores == sorted(scores, reverse=True)
-    previous = None
+    group: set[str] = set()
     for m in models:
         if score in m:
-            previous = m["model"]
+            group = {m["model"]}
         else:
-            assert m["base"] == previous, m["model"]
+            assert m["base"] in group, m["model"]
+            group.add(m["model"])
 
 
 def test_fields() -> None:

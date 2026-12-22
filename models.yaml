@@ -1,6 +1,6 @@
 # The models of the llama.cpp and vLLM configurations of this repository, from the most intelligent to the least.
 # The skills optimize-* use this order (.agents/optimize-scope.md), and tests/test_models_yaml.py checks that the list
-# is sorted and has every model that the configurations serve.
+# is sorted and has every model that the configurations serve. agx_ai/utils/models.py reads it into Python objects.
 #
 # To add an LLM, add its "model" and "aa_slug" (or "base") anywhere in the list "llms". Then run
 # "uv run -m agx_ai.utils.model_index", which updates the results and the release dates and sorts the LLMs.
@@ -9,12 +9,15 @@
 #
 # Fields:
 # - model: the repository of the original model on Hugging Face
+# - name: the human-readable name, if the one that agx_ai/utils/models.py makes from "model" is not suitable
 # - served_names: the names that the configurations serve it with, if they differ from "model" (ignoring the case)
-# - base: the model that this one was fine-tuned from. Without independent results, it is listed right after its base,
-#   which says nothing about which of the two is better.
+# - base: the model that this one was fine-tuned or quantized from. Without independent results, it is listed right
+#   after its base, which says nothing about which of the two is better. Its base can have a base too.
 # - aa_slug: the model on Artificial Analysis: https://artificialanalysis.ai/models/<aa_slug>
 # - release_date: from Artificial Analysis, or for the models without an "aa_slug" the date on which the repository on
-#   Hugging Face was created, which can be a few days before the release
+#   Hugging Face was created, which can be a few days before the release. The QAT versions of Gemma 4 have the date of
+#   their announcement:
+#   https://blog.google/innovation-and-ai/technology/developers-tools/quantization-aware-training-gemma-4/
 # - progress_index: Artificial Analysis Progress Index, by which the LLMs are sorted. It has one scale for old and
 #   new models, whereas the Intelligence Index changes with each version and lacks most of the models here.
 #   https://artificialanalysis.ai/evaluations/artificial-analysis-progress-index
@@ -28,7 +31,8 @@ progress_index_version: "1"
 intelligence_index_version: "5.1"
 
 llms:
-  - model: mistralai/NemoChonk-Nano-95B-A7B-Preview  # Mistral 5 Nano
+  - model: mistralai/NemoChonk-Nano-95B-A7B-Preview
+    name: Mistral 5 Nano
     aa_slug: mistral-5-0-nano
     release_date: 2026-12-17
     progress_index: 323.7
@@ -46,6 +50,7 @@ llms:
     intelligence_index: 23.9
     evaluated_as: xhigh
   - model: thinkingmachines/Inkling-2-Mini
+    name: Inkling 2 Mini
     aa_slug: inkling-2-mini
     release_date: 2026-11-20
     progress_index: 299.5
@@ -61,6 +66,7 @@ llms:
     base: Qwen/Qwen3.8-27B
     release_date: 2026-10-21
   - model: HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF
+    name: Qwen3.8-27B Uncensored (HauhauCS)
     base: Qwen/Qwen3.8-27B
     release_date: 2026-08-17
   - model: Qwen/Qwen3.6-35B-A3B
@@ -73,22 +79,30 @@ llms:
     base: Qwen/Qwen3.6-35B-A3B
     release_date: 2026-11-12
   - model: google/gemma-4-31B-it
-    served_names: [google/gemma-4-31b-qat]
     aa_slug: gemma-4-31b
     release_date: 2026-04-02
     progress_index: 252.9
     evaluated_as: reasoning
-  - model: HauhauCS/Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-MTP
+  - model: google/gemma-4-31B-it-qat-q4_0-unquantized
+    served_names: [google/gemma-4-31b-qat]
     base: google/gemma-4-31B-it
+    release_date: 2026-06-05
+  - model: HauhauCS/Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-MTP
+    name: Gemma 4 31B QAT Uncensored (HauhauCS)
+    base: google/gemma-4-31B-it-qat-q4_0-unquantized
     release_date: 2026-06-24
   - model: google/gemma-4-26B-A4B-it
-    served_names: [google/gemma-4-26b-a4b-qat]
     aa_slug: gemma-4-26b-a4b
     release_date: 2026-04-02
     progress_index: 243.2
     evaluated_as: reasoning
-  - model: llmfan46/gemma-4-26B-A4B-it-qat-q4_0-uncensored-heretic-GGUF
+  - model: google/gemma-4-26B-A4B-it-qat-q4_0-unquantized
+    served_names: [google/gemma-4-26b-a4b-qat]
     base: google/gemma-4-26B-A4B-it
+    release_date: 2026-06-05
+  - model: llmfan46/gemma-4-26B-A4B-it-qat-q4_0-uncensored-heretic-GGUF
+    name: Gemma 4 26B A4B QAT Uncensored (Heretic)
+    base: google/gemma-4-26B-A4B-it-qat-q4_0-unquantized
     release_date: 2026-06-11
   - model: Qwen/Qwen3.5-9B
     aa_slug: qwen3-5-9b
@@ -96,11 +110,14 @@ llms:
     progress_index: 239.5
     evaluated_as: reasoning
   - model: google/gemma-4-12B-it
-    served_names: [google/gemma-4-12b-qat]
     aa_slug: gemma-4-12b
     release_date: 2026-06-03
     progress_index: 232.1
     evaluated_as: reasoning
+  - model: google/gemma-4-12B-it-qat-q4_0-unquantized
+    served_names: [google/gemma-4-12b-qat]
+    base: google/gemma-4-12B-it
+    release_date: 2026-06-05
   - model: Qwen/Qwen3.5-4B
     aa_slug: qwen3-5-4b
     release_date: 2026-03-02
@@ -113,17 +130,23 @@ llms:
     progress_index: 207.2
     evaluated_as: reasoning
   - model: google/gemma-4-E4B-it
-    served_names: [google/gemma-4-e4b-qat, google/gemma-4-e4b-qat-long]
     aa_slug: gemma-4-e4b
     release_date: 2026-04-03
     progress_index: 187.6
     evaluated_as: reasoning
+  - model: google/gemma-4-E4B-it-qat-q4_0-unquantized
+    served_names: [google/gemma-4-e4b-qat, google/gemma-4-e4b-qat-long]
+    base: google/gemma-4-E4B-it
+    release_date: 2026-06-05
   - model: google/gemma-4-E2B-it
-    served_names: [google/gemma-4-e2b-qat]
     aa_slug: gemma-4-e2b
     release_date: 2026-04-02
     progress_index: 165.9
     evaluated_as: reasoning
+  - model: google/gemma-4-E2B-it-qat-q4_0-unquantized
+    served_names: [google/gemma-4-e2b-qat]
+    base: google/gemma-4-E2B-it
+    release_date: 2026-06-05
 
 # Sorted by mmteb: the mean over the tasks of MTEB (multilingual), as reported by the authors of the models.
 # mmeb_v2: with images and videos, for the models that support them.

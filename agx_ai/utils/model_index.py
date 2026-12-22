@@ -3,8 +3,9 @@
 Run with ``uv run -m agx_ai.utils.model_index`` (``--dry-run`` shows the changes without saving them). For every LLM
 with an ``aa_slug`` (the last part of the address of its page, https://artificialanalysis.ai/models/<aa_slug>) this
 updates ``release_date``, ``progress_index``, ``intelligence_index`` and ``evaluated_as``, and then sorts the LLMs by
-the Progress Index, each followed by the models that were fine-tuned from it (``base``). The comments directly above an
-entry move with it. The embedding models and the rerankers have no results there and are left as they are.
+the Progress Index, each followed by the models without own results that are based on it (``base``). The comments
+directly above an entry move with it. The embedding models and the rerankers have no results there and are left as
+they are.
 
 The values are in the data that the web pages embed for their charts, as the API of Artificial Analysis has no Progress
 Index. The format of that data is not documented and can change at any time: if a page or a model is not as expected,
@@ -25,13 +26,15 @@ import urllib.request
 
 import yaml
 
-MODELS_FILE: Path = Path(__file__).resolve().parents[2] / "models.yaml"
+from agx_ai.utils.models import MODELS_FILE
+
 PROGRESS_URL: str = "https://artificialanalysis.ai/evaluations/artificial-analysis-progress-index"
 #: This page has the Intelligence Index of all current models. The page of the index itself has only a selection.
 INTELLIGENCE_URL: str = "https://artificialanalysis.ai/leaderboards/models"
 #: The order of the fields of an LLM in the file
 FIELDS: tuple[str, ...] = (
-    "model", "served_names", "base", "aa_slug", "release_date", "progress_index", "intelligence_index", "evaluated_as")
+    "model", "name", "served_names", "base", "aa_slug", "release_date", "progress_index", "intelligence_index",
+    "evaluated_as")
 
 _NEXT_DATA_RE = re.compile(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)')
 _EFFORT_RE = re.compile(r"\(([^()]+)\)$")
@@ -167,6 +170,12 @@ def split_entries(lines: Sequence[str]) -> dict[str, list[str]]:
     return entries
 
 
+def with_derived(model: str, models: dict[str, dict[str, Any]]) -> list[str]:
+    """A model followed by the models without own results that are based on it, directly or through another model."""
+    derived = [m for m, fields in models.items() if "aa_slug" not in fields and fields.get("base") == model]
+    return [model, *(m for d in derived for m in with_derived(d, models))]
+
+
 def update_text(text: str, results: Results, today: datetime.date) -> str:
     """The text of ``models.yaml`` with the new results. The file is edited as text to keep its comments."""
     parsed = {m["model"]: m for m in yaml.safe_load(text)["llms"]}
@@ -180,8 +189,8 @@ def update_text(text: str, results: Results, today: datetime.date) -> str:
         if slug is None and base is None:
             raise ModelIndexError(f"{model} needs an aa_slug or a base")
         if slug is None:
-            if "aa_slug" not in parsed.get(base, {}):
-                raise ModelIndexError(f"The base of {model} is not in the file with an aa_slug: {base}")
+            if base not in parsed:
+                raise ModelIndexError(f"The base of {model} is not in the file: {base}")
             continue
         result = results.models.get(slug)
         if result is None:
@@ -203,8 +212,10 @@ def update_text(text: str, results: Results, today: datetime.date) -> str:
     # The sort is stable: the models with the same result stay in their order
     ranked = sorted((m for m in entries if "aa_slug" in parsed[m]),
                     key=lambda m: -results.models[parsed[m]["aa_slug"]].progress_index)
-    groups = [[m, *(f for f in entries if "aa_slug" not in parsed[f] and parsed[f]["base"] == m)] for m in ranked]
-    lines[start:end] = [line for group in groups for m in group for line in entries[m]]
+    ordered = [m for r in ranked for m in with_derived(r, parsed)]
+    if missing := entries.keys() - set(ordered):
+        raise ModelIndexError(f"The bases of these models do not lead to an aa_slug: {', '.join(sorted(missing))}")
+    lines[start:end] = [line for m in ordered for line in entries[m]]
 
     for name, value in (("updated", today.isoformat()), ("progress_index_version", f'"{results.progress_version}"'),
                         ("intelligence_index_version", f'"{results.intelligence_version}"')):
