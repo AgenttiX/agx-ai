@@ -35,6 +35,7 @@ DEFAULT_LOCAL_REPO = "private-scripts"
 # The keys are hostnames or their SHA256 hashes.
 # The hostname of the big machine is not written in this repository, only its hash (see agx_ai/utils/hostname.py).
 LOCAL_INSTRUCTIONS = {
+    "6521f0970784a0a429033004e13fd71913eea7f4c288624c3c6e195392f56a61": "vxl-laptop.md",
     "6840565ab99a668b85233d4271338291da04c90517c43ca37382f9fff09d5c91": "big-machine.md",
     "agx-z2e-kubuntu": "agx-z2e.md",
     "agx-l14-kubuntu": "agx-l14.md",
