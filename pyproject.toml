@@ -58,6 +58,8 @@ dependencies = [
     # As of 2026-05, Orjson does not yet support free-threading.
     "orjson >= 3.13.0",
     "pandas >= 3.1.0",
+    # The interactive figures of agx_ai.structure.evolution
+    "plotly >= 7.2.0",
     # The vLLM configurations of agx_ai.setups.models
     "pyyaml >= 6.0.3"
 ]

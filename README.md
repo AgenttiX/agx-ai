@@ -1,6 +1,6 @@
 # AgenttiX AI configs
 
-[Structure of the setup](structure/README.md) as an SVG figure
+[Structure of the setup](structure/README.md) as an SVG figure, and interactive figures of the models by release date
 
 ## Server software stack
 - [Claude Code](https://code.claude.com/)

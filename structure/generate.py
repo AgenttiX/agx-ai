@@ -3,10 +3,13 @@
 
 - agx-ai-structure-specs.svg: with the hostnames and the hardware specifications of the computers
 - agx-ai-structure.svg: without the hostnames and the hardware specifications, except for the GPUs
+- agx-ai-intelligence.html and agx-ai-progress.html: interactive figures of the release dates of the models of
+  ../models.yaml and their Intelligence Index or Progress Index
 
-The logos in ./logos are embedded as data URIs, so that each figure is a single self-contained file
-that works also in an <img> tag (e.g. in reveal.js). The figures are also rendered to PNG
-with headless Firefox, Chrome or Chromium (native or Flatpak). Run with: python3 generate.py
+The logos in ./logos are embedded as data URIs, so that each SVG figure is a single self-contained file
+that works also in an <img> tag (e.g. in reveal.js). The SVG figures are also rendered to PNG
+with headless Firefox, Chrome or Chromium (native or Flatpak). The interactive figures load Plotly from its CDN.
+Run with: uv run structure/generate.py
 
 This file contains the machines and their performance results.
 The drawing code is in ../agx_ai/structure/.
@@ -19,14 +22,18 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from agx_ai.structure.draw import HEIGHT, WIDTH
+from agx_ai.structure.evolution import Index, figure, render_html, title
 from agx_ai.structure.layout import build
 from agx_ai.structure.machine import Machine, pub, spec
 from agx_ai.structure.png import render_png
+from agx_ai.utils.models import read_models
 
 DIR = pathlib.Path(__file__).resolve().parent
 LOGOS = DIR / "logos"
 OUT = DIR / "agx-ai-structure.svg"
 OUT_SPECS = DIR / "agx-ai-structure-specs.svg"
+EVOLUTION: dict[Index, pathlib.Path] = {
+    "intelligence_index": DIR / "agx-ai-intelligence.html", "progress_index": DIR / "agx-ai-progress.html"}
 TITLE = "Structure of the agx-ai local AI server"
 
 
@@ -225,7 +232,11 @@ def machines() -> list[Machine]:
 
 
 def main() -> None:
-    """Generate the SVG and PNG figures with and without the specifications."""
+    """Generate the figures of the structure with and without the specifications, and those of the models."""
+    ranking = read_models()
+    for index, out in EVOLUTION.items():
+        out.write_text(render_html(figure(ranking, index), title(index), out.stem), encoding="utf-8")
+        print(f"Wrote {out} ({out.stat().st_size / 1024:.0f} KiB)")
     for out, specs in ((OUT, False), (OUT_SPECS, True)):
         svg = build(
             machines(), specs, LOGOS, TITLE, host="agx-ai", remote="RTX A4000 server", ssh_host="ssh-rtx-a4000",
