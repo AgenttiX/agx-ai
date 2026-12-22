@@ -8,14 +8,14 @@ model: /models/Qwen3.6-35B-A3B-int4-g32
 served-model-name: qwen/qwen3.6-35b-a3b
 # The OpenCL C kernels take FP16 activations.
 dtype: float16
-# Text only: the RAM left with the model and its KV cache (~3 GB available with a desktop session) is too little
-# for the vision tower and its activations.
+# Text only: with the vision tower (0.85 GiB; settings as in config-qwen4-35b-a3b-vision.yaml), images and videos were read
+# correctly at the same speed, but only 1.5 GB of RAM was left (2026-12-23). For images, use Qwen4-35B-A3B.
 language-model-only: true
 
-# Only the 10 full-attention layers have a KV cache: 0.85 GB of int8 KV holds 71153 tokens (1 GB: 83324). A larger
-# context would take from the ~3.5 GB of RAM that is left during a 64k-token prompt.
+# Only the 10 full-attention layers and the drafter's have a KV cache: 1 GB of int8 KV holds 68229 tokens with MTP 2
+# (without MTP, 0.85 GB: 71153). A larger context would take from the 3.9 GB of RAM that is left during a 64k-token prompt.
 max-model-len: 65536
-kv-cache-memory-bytes: 850000000
+kv-cache-memory-bytes: 1000000000
 # vLLM only checks at startup that this fraction of the 28.56 GiB that Level Zero offers is free; with the KV cache
 # set explicitly, it does not limit the memory used. The xe driver keeps the freed pages of earlier GPU programs in a
 # pool until something else needs them, so a restarted server sees as little as 6.8 GiB as free: the value is low, and
@@ -40,3 +40,8 @@ additional-config: {"gdn_prefill_backend": "triton"}
 reasoning-parser: qwen3
 enable-auto-tool-choice: true
 tool-call-parser: qwen3_coder
+
+# MTP with the drafter in the checkpoint (int4 too), with the v2 Level Zero adapter. Chat / 6.4k / edits (2026-12-22):
+# 15.4 / 14.9 / 15.0 t/s without it, 20.8 / 20.2 / 22.7 with 1 drafted token, 22.6 / 22.6 / 27.9 with 2, 21.9 / 21.7 / 31.4
+# with 3 (changelog.md#mtp-for-qwen36-and-its-vision-tower-2026-12-23).
+speculative-config: {"method": "mtp", "num_speculative_tokens": 2}

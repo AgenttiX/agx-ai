@@ -44,7 +44,7 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
 - The drafters of E2B and E4B in int4 and with a part of the vocabulary
   ([`gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)): faster drafting, perhaps more drafted tokens.
 - Adaptive verification (`enable_adaptive_verification`) for E2B and E4B with 3-4 drafted tokens.
-- Qwen3.6's MTP, and its vision tower (`language-model-only` now; ~5 GB of RAM are left).
+- Adaptive verification for Qwen3.6 with 3 drafted tokens (edits 31.4 instead of 27.9 t/s, but chat slower).
 - Gemma 4 12B and 31B (dense; ~2-4 t/s expected from the memory bandwidth).
 
 ## All models

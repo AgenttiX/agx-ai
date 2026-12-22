@@ -3,6 +3,39 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## MTP for Qwen3.6, and its vision tower (2026-12-23)
+
+The checkpoint has the drafter in int4 already. With the v2 Level Zero adapter and a KV cache of 1.0 instead of 0.85 GB (the
+drafter's layer needs a part of it; 1.08 GB with 3 drafted tokens), two runs of each prompt:
+
+| Drafted tokens | Chat (acceptance) | 6.4k: prompt / generation | Edits | Least RAM available |
+|---|---|---|---|---|
+| none | 15.4 t/s | 383 / 14.9 t/s | 15.0 t/s | 5.4 GB |
+| 1 | 20.8 t/s (79 %) | 381 / 20.2 t/s | 22.7 t/s | 4.5 GB |
+| **2** | 22.6 t/s (69 %) | 366 / 22.6 t/s | 27.9 t/s | 4.2 GB |
+| 3 | 21.9 t/s (57 %) | 361 / 21.7 t/s | 31.4 t/s | 4.1 GB |
+
+After 32k tokens 19.4 t/s (without: 13.4), and a prompt of 64000 tokens at 160 t/s with at least 3.9 GB of RAM available.
+
+**The recurrent state after rejected drafts is right:** 16 greedy answers of 500 tokens per variant, each token then scored by the
+model without MTP (in a prompt, so other kernels than in decoding). A wrong state would make the rest of an answer
+unlikely; the few larger gaps were spread over the answers:
+
+| Answers of | Tokens that are not the most likely one | Mean gap to it | Gaps over 0.5 / 1 nats |
+|---|---|---|---|
+| the model without MTP | 1.0 % | 0.0015 nats | 1 / 0 |
+| MTP 1 | 0.7 % | 0.0014 nats | 3 / 1 |
+| MTP 2, two runs | 1.0 % | 0.0024 nats | 9 / 1, 8 / 1 |
+
+MTP 2 rounds a little more than one token per step does, in about one of 1000 tokens. 14 of its 16 answers were the same in the
+second run (without MTP: 16), and none is the same as without MTP; they differ in the wording.
+
+**The vision tower** (without `language-model-only`, the limits of
+[`config-qwen4-35b-a3b-vision.yaml`](config-qwen4-35b-a3b-vision.yaml), MTP 2) works: a 1280x960 image in 8.5 s, two in 14 s and
+three videos in 27-29 s, all read correctly, and chat 22.3 and 6.4k 22.2 t/s. It takes 0.85 GiB, but only 1.5 GB of RAM
+was left at the least, too little next to a desktop. Not enabled: Qwen4-35B-A3B's default config reads images and videos with
+3.5 GB left, about as fast and with 8 times the context.
+
 ## Reading experts ahead while decoding does not pay (2026-12-22)
 
 The SSD config (7 GiB of experts, v2 adapter), 24 chats each, with the next layer's router predicting N experts per token
@@ -41,8 +74,8 @@ After 32k tokens: E2B 32.7 (without: 29.4), E4B 24.1 t/s (17.5). A prompt of 129
 and differ from those without MTP only in the wording (3 of 12 of E4B's are identical), as from rounding.
 
 One greedy answer of E4B ended in the middle of a sentence, right after the client had given up on a 129500-token prompt.
-It did not come back in 180 greedy answers right after
-aborted requests with MTP (120 of them with a KV cache of only 14847 tokens; 60 more without MTP): all as the reference. Unexplained; the laptop's RAM is a possible cause.
+It did not come back in 180 greedy answers right after aborted requests with MTP (120 of them with a KV cache of only 14847
+tokens; 60 more without MTP): all as the reference. Unexplained; the laptop's RAM is a possible cause.
 
 **The wrong directions in videos are the small models' fault, not the frames' order:** of the same six videos of a moving
 square, the 26B-A4B gave 6 directions right, E4B 4 (it always answers "right") and E2B none (in all 11 videos of this day the

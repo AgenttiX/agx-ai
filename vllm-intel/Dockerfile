@@ -78,9 +78,8 @@ COPY --chmod=755 agx_ai/vllm/quantize/gemma4_ct_embedding.py /usr/local/bin/quan
 #   UR_LOADER_USE_LEVEL_ZERO_V2=0 selects v1, for which the next setting is.
 # - Batched command lists (not immediate ones) in the v1 adapter: generation 22.9 vs. 14.5 t/s for Gemma 4 E2B and
 #   13.4 vs. 9.6 t/s for 26B-A4B. With them, the MTP drafter of Gemma 4 hung the engine at the second request (and
-#   crashed in executeOpenCommandList at startup before the read-back of copy_weight_ in vllm-intel.patch), so the
-#   configurations do not use MTP; with immediate command lists (UR_L0_USE_IMMEDIATE_COMMANDLISTS=1), E2B with MTP
-#   generated 17.5 t/s.
+#   crashed in executeOpenCommandList at startup before the read-back of copy_weight_ in vllm-intel.patch): MTP needs
+#   the v2 adapter.
 # - Relaxed allocation limits: single allocations over 4 GiB (the KV cache, the 26B and 35B models' expert weights).
 ENV UR_LOADER_USE_LEVEL_ZERO_V2=1 \
     UR_L0_USE_IMMEDIATE_COMMANDLISTS=0 \
