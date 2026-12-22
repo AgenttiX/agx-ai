@@ -172,8 +172,11 @@ def main(argv: list[str] | None = None) -> int:
             print("Creating symlinks on Windows requires Developer Mode or administrator privileges.")
         return 1
 
-    print("Installing language servers (LSP)")
+    print("Installing Pyright language server (LSP) for Python.")
     run_optional(["uv", "tool", "install", "--upgrade", "pyright"])
+    print("Installing TypeScript language server (LSP) with npm.")
+    # This will update these packages if they are already installed.
+    # npm itself could be updated by adding it to the command below, but that would take up to a minute.
     run_optional(["npm", "install", "-g", "typescript-language-server", "typescript"])
     print("Claude configured.")
     return 0
