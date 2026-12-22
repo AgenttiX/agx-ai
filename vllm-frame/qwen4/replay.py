@@ -11,12 +11,14 @@ The server needs `--enable-trace-replay --enable-scale-out` (for /inference/v1/g
 With --drafts, the server (n-gram speculative decoding) has FRAME_TRACE_DUMP=DUMP (a path that both see): the
 drafts are the reference's next FRAME_TRACE_DRAFTS tokens, all accepted, and the server writes the log-probabilities
 of every row to DUMP (agx_ai/vllm/frame/cpu_mtp.py). The drafted rows are also reported on their own.
+If the server has an API key, give it in the environment variable LLAMA_API_KEY.
 The reference of 2026-12-11 (old code, nothing skipped) against itself: mean KL 0.059, 5.8 % changed, NLL 0.197.
 """
 
 import gzip
 import json
 import math
+import os
 from pathlib import Path
 import statistics
 import sys
@@ -41,7 +43,10 @@ HERE = Path(__file__).resolve().parent
 
 def post(url: str, path: str, body: dict[str, Any]) -> Any:
     """POST a JSON body, the parsed answer."""
-    req = urllib.request.Request(url + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    if key := os.environ.get("LLAMA_API_KEY"):
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(url + path, json.dumps(body).encode(), headers)
     with urllib.request.urlopen(req, timeout=1800) as r:
         return json.load(r)
 

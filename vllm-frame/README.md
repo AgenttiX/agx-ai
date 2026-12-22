@@ -41,8 +41,9 @@ numbers are from 2026-12-06 to 2026-12-10 with vLLM v0.34.0; v0.35.0 was as fast
 **Quality** (retrieval questions, and the KL divergence of the answers' log-probabilities):
 
 - **Qwen4-35B-A3B:** 79 of 88 questions at 8k and 28k tokens (BF16 KV cache: 80-81), 12 of 12 at 60k and 20 of 20 at
-  120k. The NVFP4 KV cache moves the answers less than a second identical server does (mean KLD 0.030, noise floor
-  0.040; [in the changelog](changelog.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21)). While decoding,
+  120k. In these questions, the NVFP4 KV cache moves the answers no more than a second identical server does. In long
+  answers, it moves them slightly away from the BF16 cache's (mean KLD 0.067-0.072 instead of 0.058-0.061 against a
+  BF16 reference; [in the changelog](changelog.md#qwen4-35b-a3b-the-attention-and-the-indexer-at-long-contexts-2026-12-22)). While decoding,
   uncached experts with a router weight below 0.05 are skipped, which is at the noise floor too
   ([in the changelog](changelog.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)).
 - **Gemma 4 E4B:** 80-86 of 88 (llama.cpp: 85). **Gemma 4 E2B:** 74-75 of 88.

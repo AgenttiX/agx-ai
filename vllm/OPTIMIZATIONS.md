@@ -1755,7 +1755,9 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
   [changelog](../vllm-frame/changelog.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21)):** Qwen4's QAT
   format (an E4M3 scale per 16 E2M1 values, 288 instead of 1024 bytes per head and token for K and V) in the QSA layers
   of the CPU port: 137029 instead of 37941 tokens in ~1 GiB, `max-model-len` 131072 instead of 32768, retrieval within
-  the noise floor of two BF16 servers (mean KL 0.030 vs 0.040). Lessons:
+  the noise floor of two BF16 servers (mean KL 0.030 vs 0.040), but the replay of 2100 tokens of BF16's own answers
+  sees a small difference (mean KL 0.067-0.072 vs 0.058-0.061,
+  [2026-12-22](../vllm-frame/changelog.md#qwen4-35b-a3b-the-attention-and-the-indexer-at-long-contexts-2026-12-22)): retrieval answers are too short to show it. Lessons:
   - **E2M1 times E4M3 is exact in BF16** (2 + 4 significant bits of 8): the kernels decode the rows into the BF16 (or
     float32) layout their BFMMLA (or FMA) loops already read, bit-identical to the BF16 kernels on the dequantized
     cache. A NEON table lookup (`vqtbl1q_s8` of the values x 2 as int8; `vtbl1_s8` has only 8 entries) decodes 16
@@ -1770,12 +1772,22 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     context 343 instead of 737 s, as BF16 (348 s).
   - **At 131072 tokens, the costs that grow with the context are elsewhere:** the indexer's prompt scores (a float32
     einsum with a `[rows, heads, groups]` intermediate: 0.6-0.9 s per layer of a 2304-token chunk; a BFMMLA kernel
-    with the ReLU and the head sum in registers: 0.11 s), and the copy of the selected K/V into the BFMMLA layout,
-    which at depth is the whole context (a chunk's queries select ~98 % of the groups together).
+    with the ReLU and the head sum in registers: 0.11 s), and the attention's reads of its packed copy of the selected
+    K/V, which at depth is the whole context (a chunk's queries select ~98 % of the groups together).
+  - **A sparse attention's memory layout matters more than its arithmetic** (2026-12-22,
+    [changelog](../vllm-frame/changelog.md#qwen4-35b-a3b-the-attention-and-the-indexer-at-long-contexts-2026-12-22)): each query
+    reads its 512 groups in random order from a packed copy of ~128 MiB per KV head. With each group's values
+    contiguous (2 KiB), products over blocks of 4 groups, software prefetches 2 groups ahead and transparent huge pages,
+    the attention at 126k tokens took half the time (847 -> 420 ms per layer of a 2304-token chunk), and prompts at 102k
+    tokens went from 119 to 141 t/s, as fast as at 16k. The format's decoding, suspected first, was not the cost.
+  - **Top-k over many scores:** a threshold estimated from every n-th score (aiming at 1.5 k) and a vectorized filter
+    before `nth_element`, with all scores as the fallback, gives the same selection in a third of the time.
   - **Check a kernel's microbenchmark in the server:** the BFMMLA attention was faster than float32 FMAs per row for
     decoding and verification steps too in a test program (8 rows over 2051 tokens 2.95 instead of 7.78 ms per layer),
     but generation without drafts was 9 % slower with it in the server (7.2 vs 7.9 t/s at 16k; its pack buffers kept
-    between calls: 7.6), so it stays for prompts only. NVFP4 itself cost nothing per decoding step (7.9 t/s, as BF16).
+    between calls: 7.6). And measure each size: without drafts all steps had one row, where it does lose; from 2 rows
+    on (verification steps) it wins with the buffers kept, and has been used there since 2026-12-22. NVFP4 itself cost
+    nothing per decoding step (7.9 t/s, as BF16).
 - **Speculative decoding needs Triton:** on Arm vLLM v0.34.0 uses its standalone CPU model runner (no Triton), which
   has no speculative decoding. `triton-cpu`'s aarch64 wheel (v3.8.0) switches vLLM to the regular runner, but needs a
   `CC` wrapper (GCC's `-mcpu=native` does not know the Snapdragon's cores and rejects LLVM's SVE code), compiles each

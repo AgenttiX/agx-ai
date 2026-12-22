@@ -205,6 +205,78 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)), the NPU, int8 per-layer
   embeddings (not enough memory), and an int8 lm_head (no Arm kernel).
 
+## Qwen4-35B-A3B: the attention and the indexer at long contexts (2026-12-22)
+
+Prompts and edits slowed down with the context since it grew to 131072 tokens. The kernels of the QSA layers
+([qwen4_ops.cpp](qwen4/qwen4_ops.cpp), [decode_step.h](qwen4/decode_step.h)) now keep the prompt speed nearly constant
+up to 102k tokens. `test_qsa_scores.py`, `test_qsa_scores_mmla.py`, `test_qsa_nvfp4.py` and `test_qsa_attention.py`
+pass, the attention of NVFP4 rows still bit-identical to BF16 on the dequantized rows.
+
+**In the server** (the published image against the new library mounted into it, the unit's settings, alternating
+servers; a first run of the old library was discarded, as a type check ran next to it):
+
+| Test | Old | New |
+|---|---|---|
+| Edit after 102k tokens: prompt | 119.3 t/s | **140.8 t/s** (+18 %) |
+| Edit after 102k tokens: generation | 11.7 t/s (11.6-11.8) | **12.4 t/s** (12.3-12.6) |
+| 16k-token code context: prompt | 136.4 / 137.6 t/s | 139.9 / 143.1 t/s |
+| 16k-token code context: generation | 8.5 / 8.2 t/s | 8.2 / 8.3 t/s |
+| Edit (2.3k tokens): generation | 14.1 / 14.3 t/s | 14.7 / 14.8 t/s |
+| Edit (2.3k tokens): prompt | 139.0 / 130.2 t/s | 130.3 / 131.6 t/s |
+| Chat | 8.8 / 9.0 t/s | 8.9 / 9.0 t/s |
+
+At 102k tokens it is one server each with two requests; the others are two servers each. Chat and the generation at 16k
+are unchanged within the noise.
+
+**What changed** (test programs, 2304 query rows for prompts, NVFP4):
+
+- **The prompts' attention read its packed copy in random order.** The loop over a query's 512 selected groups jumped
+  through ~128 MiB per KV head, with the 8 value blocks of a group far apart. Now a group's values are contiguous (2
+  KiB), the products run over blocks of 4 groups, the next groups are prefetched when more than 2048 are packed, and
+  the copy is in transparent huge pages (~10 % of the gain). Per layer and chunk: 847 -> 416-426 ms at 126k tokens,
+  768 -> 354 ms at 60k, 354 -> 214 ms at 18k, 130 -> 135 ms at 4.4k (all in the cache). Blocks of 8 or 16 groups were
+  4-8 % slower at depth. The decoding of NVFP4 into BF16, suspected before, was not the cost.
+- **`qsa_select`** compares only the groups above a threshold estimated from a sample of the scores: 116 -> 36-39 ms at
+  32768 groups, 38 -> 28-30 ms at 8192, the same selection.
+- **The indexer's scores while decoding** (`qsa_scores`) use BFMMLA with the queries rounded to bf16, as the prompts'
+  do. Scores and selection of the 10 layers per step at 129k tokens: 6.9 -> 2.9 ms for 1 token, 48 -> 6.1 ms for 8.
+- **Verification steps use the BFMMLA attention** (`FRAME_QWEN4_QSA_MMLA_MIN_ROWS` 2 instead of 9), with its pack
+  buffers kept between the calls. Per step of 10 layers: 10.3 -> 7.4 ms for 2 tokens, 24.1 -> 7.4 for 5, 42.6 -> 10.7
+  for 8. Single tokens stay on `attend_chunk` (5.5 ms against 7.2): the
+  [comparison of 2026-12-21](#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21) that turned BFMMLA off for
+  all decoding had measured only those.
+
+**The n-gram drafts' step costs again** (random draft lengths, 6000 steps in chats, 16k-token code contexts and edits):
+
+| Tokens per step | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| ms, median | 116 | 169 | 211 | 256 | 306 | 343 | 382 | 418 |
+| Relative cost, now | 1 | 1.46 | 1.81 | 2.20 | 2.63 | 2.95 | 3.29 | 3.59 |
+| Relative cost, 2026-12-12 | 1 | 1.49 | 1.85 | 2.45 | 2.74 | 3.06 | 3.17 | 3.59 |
+
+These are whole steps (from one proposal to the next); the earlier ones were `model.forward` alone. The relative costs
+are about the same at 16k tokens of context as in chats. The new values are the default of `FRAME_NGRAM_STEP_COSTS`. By
+calculation they gain 1-7 % at a few acceptance rates and nothing at the others, so no speedup was measured or is
+claimed.
+
+**Quality: the replay through verification steps** ([qwen4/replay.py](qwen4/replay.py) `--drafts`, 2100 tokens, two
+runs per server):
+
+| Server | Mean KL | Top token changed | NLL of the reference |
+|---|---|---|---|
+| NVFP4, old kernels | 0.0700 / 0.0721 | 6.3 / 6.6 % | 0.2206 / 0.2161 |
+| NVFP4, new kernels | 0.0711 / 0.0671 | 6.7 / 6.0 % | 0.2170 / 0.2019 |
+| BF16, old kernels | 0.0579 / 0.0606 | 6.0 / 6.1 % | 0.2022 / 0.2016 |
+
+- The new kernels cost nothing measurable.
+- **The NVFP4 cache does move the distributions a little**, which the retrieval test of 2026-12-21 did not show. The
+  reference is the BF16 model's own greedy text, so this is the distance from BF16, not a measure of worse answers. For
+  comparison, skipping the drafted tokens' experts below a weight of 0.1, which was rejected, had a mean KL of 0.085.
+
+**Quality: retrieval** (88 questions at 8k and 28k tokens, top-10 log-probabilities, the GPU share of the experts off):
+old kernels 79 right; the new kernels against them 82 right, mean KL 0.0228, 8 top tokens changed; a second server with
+the old kernels 82 right, 0.0223, 7. So the indexer's scores on bf16 queries are at the noise floor.
+
 ## Qwen4-35B-A3B: an NVFP4 KV cache for 131072 tokens (2026-12-21)
 
 The K/V of the 10 QSA layers in Qwen4's QAT NVFP4 format instead of BF16 (`kv-cache-dtype: nvfp4` in
@@ -316,7 +388,9 @@ test servers one after the other):
 R1-R3 ran with BFMMLA decoding (since not kept; the retrieval test's requests carry log-probabilities and get no
 drafts, so their steps had one row each), so R3 against R1 is NVFP4 alone. NVFP4 moves the answers' distributions less
 than a second BF16 server does (0.030 vs 0.040 mean KL, as many flips
-and right answers), as on the T480 (0.039 against FP8, 2-3 times its noise floor) and the RTX A4000. The new kernels
+and right answers), as on the T480 (0.039 against FP8, 2-3 times its noise floor) and the RTX A4000. (**Correction,
+2026-12-22:** the replay test, which is more sensitive, does see NVFP4: mean KL 0.067-0.072 instead of 0.058-0.061
+against the BF16 reference, [above](#qwen4-35b-a3b-the-attention-and-the-indexer-at-long-contexts-2026-12-22).) The new kernels
 (the indexer's queries in bf16 in prompts, BFMMLA decoding) against the image's code: 0.024, also within the noise.
 
 **Prefix caching.** The NVFP4 run took 737 / 1375 s for the 44 questions at 8k / 28k tokens instead of 348 / 629 s:

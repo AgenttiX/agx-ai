@@ -273,10 +273,11 @@ class CPUGemma4MTP:
 
 
 # The relative cost of a step over 1, 2, ... tokens (1 + the drafted ones) for CPUNgramProposer, comma-separated; by
-# default Qwen4-35B-A3B's on the Steam Frame with the whole-layer decoding ops (medians in chats: 96, 143, 178, 235,
-# 263, 294, 304, 345 ms, 2026-12-12; with the compiled graph 1, 1.81, 2.03, 2.19, 2.47, 2.59, 2.81, 3.13)
+# default Qwen4-35B-A3B's on the Steam Frame (medians of whole steps, from one proposal to the next, with random draft
+# lengths in chats, 16k-token code contexts and edits: 116, 169, 211, 256, 306, 343, 382, 418 ms, 2026-12-22; on
+# 2026-12-12, of model.forward alone in chats: 1, 1.49, 1.85, 2.45, 2.74, 3.06, 3.17, 3.59)
 NGRAM_STEP_COSTS: list[float] = [float(c) for c in os.environ.get(
-    "FRAME_NGRAM_STEP_COSTS", "1,1.49,1.85,2.45,2.74,3.06,3.17,3.59").split(",")]
+    "FRAME_NGRAM_STEP_COSTS", "1,1.46,1.81,2.2,2.63,2.95,3.29,3.59").split(",")]
 # The first estimate of the probability that a drafted token is accepted, and the weight of each new observation
 NGRAM_PRIOR: float = float(os.environ.get("FRAME_NGRAM_PRIOR", "0.5"))
 NGRAM_RATE: float = float(os.environ.get("FRAME_NGRAM_RATE", "0.2"))

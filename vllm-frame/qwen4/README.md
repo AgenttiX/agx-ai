@@ -37,11 +37,12 @@ See [../changelog.md#qwen4-35b-a3b-2026-12-06](../changelog.md#qwen4-35b-a3b-202
   decoding: the K/V cache writes, the indexer's queries normed and rotated, and its keys (each completed group of 4
   tokens pooled, normed and rotated into the compressed cache, the open groups' keys into the ring).
 - `qsa_select`: the tokens that each query attends to (the 512 best-scored groups of 4 tokens, or all of them, and the
-  open group), without the Python loop over the queries.
+  open group), without the Python loop over the queries. With many groups, only those above a threshold estimated from
+  a sample of the scores are compared (all of them if fewer than 512 pass): the same selection.
 - `qsa_attention`: the sparse attention of the QSA layers over the selected tokens of the paged K/V cache. For prompts
-  (more than 8 query rows) with BF16 matrix instructions (BFMMLA) on bf16 queries and probabilities, the keys and
+  and verification steps (2 query rows or more, `FRAME_QWEN4_QSA_MMLA_MIN_ROWS`) with BF16 matrix instructions (BFMMLA) on bf16 queries and probabilities, the keys and
   values of the requests first copied into the instructions' layouts per group of 4 tokens (the indexer selects
-  aligned groups): 256 queries x 2051 tokens 88 -> 24 ms, a relative error of 2e-3 (BF16). For decoding with float32
+  aligned groups): 256 queries x 2051 tokens 88 -> 24 ms, a relative error of 2e-3 (BF16). For single tokens with float32
   NEON (all query heads of a KV head together, each key converted once; ATen's vectorized exp; the selected tokens
   split between the threads and the partial softmaxes merged): 0.41 ms per layer for 2051 tokens.
   `FRAME_QWEN4_QSA_MMLA=0`: prompts with the float32 kernel too.
@@ -73,7 +74,8 @@ See [../changelog.md#qwen4-35b-a3b-2026-12-06](../changelog.md#qwen4-35b-a3b-202
   `decode_rollback` ([decode_step.h](decode_step.h)): decoding and verification steps of up to 8 tokens of one request
   as whole-layer ops, see [../README.md](../changelog.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)
   and the [next section](../changelog.md#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12).
-  `qsa_scores`: the QSA indexer's scores of a few queries (relu(q . key) summed over the heads) for `decode_attn`.
+  `qsa_scores`: the QSA indexer's scores of a few queries (relu(q . key) summed over the heads) for `decode_attn`,
+  with BFMMLA on queries rounded to bf16 and the keys read in place, as `qsa_scores_mmla` of the prompts.
 - `matmul_i8`: int8 weights in groups of 32 (as Q8_0) times activations quantized to int8 the same way (SDOT); for
   more than 8 rows, PyTorch's BF16 linear on the dequantized weights.
 - `gemv_bf16`: BF16 weights times up to 8 rows (NEON), for the router and the other small BF16 projections
@@ -95,7 +97,7 @@ Tests:
 - [test_gdn_prefill.py](test_gdn_prefill.py): `gdn_prefill` against the PyTorch version of `gdn.py`, and its time.
 - [test_read_rows.py](test_read_rows.py): `read_rows` and `read_rows_start` against slices of a file.
 - [test_qsa_scores.py](test_qsa_scores.py): `qsa_scores` (the indexer's scores while decoding) against qsa.py's
-  PyTorch version, and the time of both.
+  PyTorch version on bf16 queries, and the time of both.
 - [test_lm_head.py](test_lm_head.py): `TwoStageLMHead` of `quant.py` (the lm_head's int4 copy with the top 64 logits
   in int8) against the int8 lm_head on the converted checkpoint, and the time of both (14.1 vs 8.1 ms per row).
 - [reference.py](reference.py) and [compare_reference.py](compare_reference.py): the first layers of the model in

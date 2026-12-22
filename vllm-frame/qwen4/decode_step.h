@@ -1,6 +1,6 @@
 // The decoding step of Qwen4-35B-A3B's layers (1 to kMaxRows tokens of one request) without PyTorch's compiled graph,
 // included by qwen4_ops.cpp. The graph runs ~20 operations per layer, most of them a parallel region of their own over
-// very little data: ~45 of 130 ms per token were spent between the larger ops (../README.md). Here a layer is one
+// very little data: ~45 of 130 ms per token were spent between the larger ops (../changelog.md). Here a layer is one
 // parallel region (Team) of stages, whose blocks the threads take from a counter, with a spinning barrier between
 // them. The layers' weights are registered once (decode_register_*); the tensors share the parameters' TensorImpl, so
 // they follow frame_vk when it moves weights into Vulkan memory.
@@ -1089,12 +1089,45 @@ void decode_register_qsa(int64_t layer, const at::Tensor& cos_sin, const at::Ten
   l.block_topk = block_topk, l.width = width, l.scale = scale;
 }
 
+// The scores of NT (1 or 2) queries for 8 keys kr[c * stride]: a [NT][2 pairs of heads][D4][2 heads x 4 dims] bf16
+// (as qsa_scores_mmla packs them) -> out[t][8]
+template <int NT>
+inline void score_tile(const uint16_t* a, int64_t D4, const uint16_t* kr, int64_t stride, float (*out)[8]) {
+  float32x4_t acc[NT][2][4];
+#pragma GCC unroll 8
+  for (int i = 0; i < NT * 2 * 4; ++i) acc[i / 8][i / 4 % 2][i % 4] = vdupq_n_f32(0.f);
+  for (int64_t d4 = 0; d4 < D4; ++d4) {
+    bfloat16x8_t bv[4];
+#pragma GCC unroll 4
+    for (int c = 0; c < 4; ++c)
+      bv[c] = vreinterpretq_bf16_u16(
+          vcombine_u16(vld1_u16(kr + 2 * c * stride + 4 * d4), vld1_u16(kr + (2 * c + 1) * stride + 4 * d4)));
+#pragma GCC unroll 2
+    for (int t = 0; t < NT; ++t)
+#pragma GCC unroll 2
+      for (int hp = 0; hp < 2; ++hp) {
+        const bfloat16x8_t av = bf16x8(a + ((t * 2 + hp) * D4 + d4) * 8);
+#pragma GCC unroll 4
+        for (int c = 0; c < 4; ++c) acc[t][hp][c] = vbfmmlaq_f32(acc[t][hp][c], av, bv[c]);
+      }
+  }
+  const float32x4_t zero = vdupq_n_f32(0.f);
+  for (int t = 0; t < NT; ++t)
+    for (int c = 0; c < 4; ++c) {
+      const float32x4_t r = vaddq_f32(vmaxq_f32(acc[t][0][c], zero), vmaxq_f32(acc[t][1][c], zero));
+      vst1_f32(out[t] + 2 * c, vadd_f32(vget_low_f32(r), vget_high_f32(r)));
+    }
+}
+
 // QSAIndexerCPU._scores for a few queries: [n, m] = the sum over the heads of relu(q . key) for the compressed keys
-// of groups 0..m of one request; q [n, heads, hd] float32, compressed [blocks, rows, hd] bf16, block_table: the
-// request's blocks. (PyTorch: a gather of the m keys, their conversion and an einsum, ~10 ops.)
+// of groups 0..m of one request; q [n, 4, hd] float32, compressed [blocks, rows, hd] bf16, block_table: the
+// request's blocks. BF16 matrix instructions on the queries rounded to bf16, as qsa_scores_mmla for the prompts, on
+// the keys where they are in the cache. (2026-12-22; float32 FMAs took,
+// over 32256 groups and ten layers, 5.2 ms for one query and 32 ms for 8, now 2.7 and 5.5 ms: one query reads the
+// 80 MB of keys at ~31 GB/s.)
 at::Tensor qsa_scores(const at::Tensor& q, const at::Tensor& compressed, const at::Tensor& block_table, int64_t m) {
-  const int64_t n = q.size(0), nh = q.size(1), hd = q.size(2), rows = compressed.size(1);
-  TORCH_CHECK(q.is_contiguous() && q.scalar_type() == at::kFloat && hd % 8 == 0 && hd <= 256 &&
+  const int64_t n = q.size(0), hd = q.size(2), rows = compressed.size(1), D4 = hd / 4;
+  TORCH_CHECK(q.is_contiguous() && q.scalar_type() == at::kFloat && q.size(1) == 4 && hd % 4 == 0 && hd <= 256 &&
               compressed.stride(2) == 1 && compressed.scalar_type() == at::kBFloat16 &&
               block_table.numel() * rows >= m);
   const at::Tensor bt = block_table.to(at::kLong).contiguous();
@@ -1104,27 +1137,32 @@ at::Tensor qsa_scores(const at::Tensor& q, const at::Tensor& compressed, const a
   float* op = out.data_ptr<float>();
   const auto* cp = reinterpret_cast<const uint16_t*>(compressed.const_data_ptr());
   const int64_t s0 = compressed.stride(0), s1 = compressed.stride(1);
-  at::parallel_for(0, m, 64, [&](int64_t a, int64_t b) {
-    alignas(16) float k[256];
-    for (int64_t j = a; j < b; ++j) {
-      const uint16_t* kr = cp + table[j / rows] * s0 + (j % rows) * s1;
-      for (int64_t d = 0; d < hd; d += 8) {
-        float32x4_t lo, hi;
-        load_bf16x8(kr + d, lo, hi);
-        vst1q_f32(k + d, lo), vst1q_f32(k + d + 4, hi);
+  std::vector<uint16_t> qa(size_t(n * 4 * hd));
+  for (int64_t t = 0; t < n; ++t)
+    for (int64_t hp = 0; hp < 2; ++hp)
+      for (int64_t d4 = 0; d4 < D4; ++d4) {
+        const float* h0 = qp + (t * 4 + 2 * hp) * hd + 4 * d4;
+        vst1q_u16(qa.data() + ((t * 2 + hp) * D4 + d4) * 8,
+                  vreinterpretq_u16_bf16(vcombine_bf16(vcvt_bf16_f32(vld1q_f32(h0)), vcvt_bf16_f32(vld1q_f32(h0 + hd)))));
       }
-      for (int64_t t = 0; t < n; ++t) {
-        float score = 0;
-        for (int64_t h = 0; h < nh; ++h) {
-          const float* qh = qp + (t * nh + h) * hd;
-          float32x4_t a0 = vdupq_n_f32(0), a1 = vdupq_n_f32(0);
-          for (int64_t d = 0; d < hd; d += 8) {
-            a0 = vfmaq_f32(a0, vld1q_f32(k + d), vld1q_f32(qh + d));
-            a1 = vfmaq_f32(a1, vld1q_f32(k + d + 4), vld1q_f32(qh + d + 4));
-          }
-          score += std::max(vaddvq_f32(vaddq_f32(a0, a1)), 0.f);
-        }
-        op[t * m + j] = score;
+  at::parallel_for(0, (m + 7) / 8, 16, [&](int64_t a, int64_t b) {
+    uint16_t tmp[8 * 256];
+    float v[2][8];
+    for (int64_t kb = a; kb < b; ++kb) {
+      const int64_t j = kb * 8, cnt = std::min<int64_t>(8, m - j);
+      const uint16_t* kr = cp + table[j / rows] * s0 + (j % rows) * s1;
+      int64_t stride = s1;
+      if (cnt < 8 || j % rows + 8 > rows) {  // the last keys, or keys of two blocks: copied, padded with zeros
+        std::fill(tmp, tmp + 8 * hd, uint16_t(0));
+        for (int64_t i = 0; i < cnt; ++i)
+          std::memcpy(tmp + i * hd, cp + table[(j + i) / rows] * s0 + ((j + i) % rows) * s1, size_t(hd) * 2);
+        kr = tmp, stride = hd;
+      }
+      for (int64_t t = 0; t < n; t += 2) {
+        const int64_t nt = std::min<int64_t>(2, n - t);
+        if (nt == 2) score_tile<2>(qa.data() + t * 4 * hd, D4, kr, stride, v);
+        else score_tile<1>(qa.data() + t * 4 * hd, D4, kr, stride, v);
+        for (int64_t i = 0; i < nt; ++i) std::memcpy(op + (t + i) * m + j, v[i], size_t(cnt) * sizeof(float));
       }
     }
   });

@@ -1624,9 +1624,12 @@ std::tuple<at::Tensor, at::Tensor> qsa_select(const at::Tensor& scores, const at
   const int64_t* pp = pos.const_data_ptr<int64_t>();
   int32_t* rp = rows.data_ptr<int32_t>();
   int32_t* cp = count.data_ptr<int32_t>();
-  at::parallel_for(0, m, 16, [&](int64_t a, int64_t b) {
+  // Few queries over many groups (verification steps at long contexts) on several threads too
+  const int64_t grain = scores.numel() && sc.size(1) >= 4096 ? 1 : 16;
+  at::parallel_for(0, m, grain, [&](int64_t a, int64_t b) {
     std::vector<int32_t> idx;
     std::vector<uint64_t> keys;
+    std::vector<float> sample;
     for (int64_t i = a; i < b; ++i) {
       const int64_t vb = vp[i];
       TORCH_CHECK(std::min(vb, block_topk) * ratio + std::max<int64_t>(0, pp[i] + 1 - vb * ratio) <= width,
@@ -1640,20 +1643,54 @@ std::tuple<at::Tensor, at::Tensor> qsa_select(const at::Tensor& scores, const at
         TORCH_CHECK(sc.numel() && vb <= sc.size(1), "qsa_select: no scores for a query");
         const float* s = sc.const_data_ptr<float>() + i * sc.size(1);
         idx.resize(size_t(vb));
-        // The block_topk largest (ties to the lower group, as a stable order). The scores are sums of ReLUs (>= 0),
-        // whose float bits order as integers: keys (bits << 32 | ~group) select them without indirection, ~3 times
-        // as fast as comparing through the scores (0.19 s per layer of 2304 queries over 32768 groups).
-        bool nonneg = true;
-        keys.resize(size_t(vb));
-        for (int64_t g = 0; g < vb; ++g) {
+        const auto key = [&](int64_t g) {
           const float x = s[g] + 0.f;  // -0 -> +0
           uint32_t bits;
           std::memcpy(&bits, &x, 4);
-          nonneg &= (bits >> 31) == 0;
-          keys[size_t(g)] = (uint64_t(bits) << 32) | uint64_t(~uint32_t(g));
+          return (uint64_t(bits) << 32) | uint64_t(~uint32_t(g));
+        };
+        // The block_topk largest (ties to the lower group, as a stable order). The scores are sums of ReLUs (>= 0),
+        // whose float bits order as integers: keys (bits << 32 | ~group) select them without indirection, ~3 times
+        // as fast as comparing through the scores (0.19 s per layer of 2304 queries over 32768 groups). Of many groups,
+        // only those that reach a threshold from a sample (aiming at 1.5 times block_topk) are candidates: if there are
+        // at least block_topk, the best ones are among them, with all their ties. Otherwise all groups are.
+        keys.clear();
+        const int64_t stride = vb / 2048;
+        if (stride >= 2) {
+          sample.clear();
+          for (int64_t g = 0; g < vb; g += stride) sample.push_back(s[g]);
+          const size_t rank = size_t(block_topk * 3 / 2 / stride);
+          std::nth_element(sample.begin(), sample.begin() + rank, sample.end(), std::greater<float>());
+          const float th = sample[rank];
+          if (th > 0.f) {
+            const float32x4_t tv = vdupq_n_f32(th);
+            const int64_t vb16 = vb / 16 * 16;
+            for (int64_t g = 0; g < vb16; g += 16) {
+              const uint16x8_t c0 = vcombine_u16(vmovn_u32(vcgeq_f32(vld1q_f32(s + g), tv)),
+                                                 vmovn_u32(vcgeq_f32(vld1q_f32(s + g + 4), tv)));
+              const uint16x8_t c1 = vcombine_u16(vmovn_u32(vcgeq_f32(vld1q_f32(s + g + 8), tv)),
+                                                 vmovn_u32(vcgeq_f32(vld1q_f32(s + g + 12), tv)));
+              // 4 bits per group
+              uint64_t mask = vget_lane_u64(
+                  vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vcombine_u8(vmovn_u16(c0), vmovn_u16(c1))), 4)), 0);
+              for (; mask; mask &= ~(uint64_t(15) << (__builtin_ctzll(mask) & ~3)))
+                keys.push_back(key(g + __builtin_ctzll(mask) / 4));
+            }
+            for (int64_t g = vb16; g < vb; ++g)
+              if (s[g] >= th) keys.push_back(key(g));
+          }
+        }
+        bool nonneg = true;
+        if (int64_t(keys.size()) < block_topk) {
+          keys.resize(size_t(vb));
+          for (int64_t g = 0; g < vb; ++g) {
+            keys[size_t(g)] = key(g);
+            nonneg &= (keys[size_t(g)] >> 63) == 0;
+          }
         }
         if (nonneg) {
-          std::nth_element(keys.begin(), keys.begin() + block_topk, keys.end(), std::greater<uint64_t>());
+          if (int64_t(keys.size()) > block_topk)
+            std::nth_element(keys.begin(), keys.begin() + block_topk, keys.end(), std::greater<uint64_t>());
           for (int64_t j = 0; j < block_topk; ++j) idx[size_t(j)] = int32_t(~uint32_t(keys[size_t(j)]));
         } else {
           for (int64_t g = 0; g < vb; ++g) idx[size_t(g)] = int32_t(g);
@@ -1906,19 +1943,50 @@ bool qsa_mmla_on() {
   return v;
 }
 
-// The fewest query rows that qsa_attention_mmla() takes (FRAME_QWEN4_QSA_MMLA_MIN_ROWS, default 9: prompts only;
-// decoding and verification steps, 1-8 rows, with attend_chunk). In test_qsa_nvfp4.py the BFMMLA kernel was faster for
-// them too (over 2051 tokens per layer, 1 row 0.71 instead of 1.26 ms with a bf16 cache, 8 rows 2.95 instead of
-// 7.78 ms), but in the server it was slower (2026-12-22, 16k-token code context without drafts: 7.2 t/s with 1, 7.6
-// with its pack buffers kept between calls, 7.9 t/s with 9; README.md).
+// The fewest query rows that qsa_attention_mmla() takes (FRAME_QWEN4_QSA_MMLA_MIN_ROWS, default 2: prompts and
+// verification steps; single tokens with attend_chunk, which splits a KV head's groups over the threads). Ten layers
+// over 2048 of 126000 NVFP4 tokens, attend_chunk / BFMMLA: 1 row 5.5 / 7.2 ms, 2 rows 10.3 / 7.4, 5 rows 24.1 / 7.4,
+// 8 rows 42.6 / 10.7 ms (2026-12-22, with the pack buffers kept between the calls).
 int64_t qsa_mmla_min_rows() {
   static const int64_t v = [] {
     const char* e = std::getenv("FRAME_QWEN4_QSA_MMLA_MIN_ROWS");
-    return e == nullptr ? int64_t(9) : std::max<int64_t>(1, std::atoll(e));
+    return e == nullptr ? int64_t(2) : std::max<int64_t>(1, std::atoll(e));
   }();
   return v;
 }
 
+
+// Uninitialized memory for a packed copy (a std::vector zeroes it on one thread: up to 64 MiB each), first touched by
+// the threads that fill it; in huge pages where the kernel has them
+// (2304 queries x 512 of 30925 random groups: 419 instead of 462 ms).
+class PackBuffer {
+ public:
+  PackBuffer() = default;
+  PackBuffer(const PackBuffer&) = delete;
+  PackBuffer& operator=(const PackBuffer&) = delete;
+  ~PackBuffer() {
+    if (p_) munmap(p_, bytes_);
+  }
+  // small: memory of at least n values to use instead, or null
+  void resize(size_t n, uint16_t* small) {
+    if (small != nullptr) {
+      data_ = small;
+      return;
+    }
+    constexpr size_t kHuge = size_t(2) << 20;
+    bytes_ = (n * 2 + kHuge - 1) / kHuge * kHuge + kHuge;
+    p_ = mmap(nullptr, bytes_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    TORCH_CHECK(p_ != MAP_FAILED, "PackBuffer: mmap failed");
+    data_ = reinterpret_cast<uint16_t*>((reinterpret_cast<uintptr_t>(p_) + kHuge - 1) / kHuge * kHuge);
+    madvise(data_, bytes_ - kHuge, MADV_HUGEPAGE);
+  }
+  uint16_t* data() { return data_; }
+
+ private:
+  void* p_ = nullptr;
+  uint16_t* data_ = nullptr;
+  size_t bytes_ = 0;
+};
 
 // qsa_attention for prompts (FRAME_QWEN4_QSA_MMLA_MIN_ROWS) with BF16 matrix instructions (BFMMLA: 2 x 4 times 4 x 2
 // values per instruction) on bf16 queries and probabilities (attend_chunk: float32 FMAs, ~45 GMAC/s). The indexer selects aligned groups of 4
@@ -1932,6 +2000,7 @@ bool qsa_attention_mmla(const float* qp, const T* kp, int64_t ks0, int64_t ks1, 
                         int64_t bs, const int32_t* tp, const int32_t* sp, int64_t W, const int32_t* cp, int64_t n,
                         int64_t Hq, int64_t Hkv, int64_t D, float sc, float* op) {
   const int64_t G = Hq / Hkv;
+  constexpr size_t kSmallPack = size_t(1) << 21;  // values of 2048 groups
   if (G != 8 || D % 8 != 0 || D > 512) return false;
   // The requests of the batch and the groups of positions that their queries select
   std::unordered_map<int32_t, int64_t> req_index;
@@ -1984,11 +2053,23 @@ bool qsa_attention_mmla(const float* qp, const T* kp, int64_t ks0, int64_t ks1, 
   // One KV head at a time (at long contexts, the queries of a chunk select nearly all groups, so the packed copy is
   // about the whole context: ~128 MiB per head at 131072 tokens).
   for (int64_t hh = 0; hh < Hkv; ++hh) {
-    // Per request: keys [groups][2 pairs][D / 4][8], values [D / 8][groups][4 pairs of dims][8] (bf16) of head hh
-    std::vector<std::vector<uint16_t>> kk(static_cast<size_t>(R)), vv(static_cast<size_t>(R));
+    // Per request: keys [groups][2 pairs][D / 4][8], values [groups][D / 8][4 pairs of dims][8] (bf16) of head hh.
+    // A group's values are contiguous (2 KiB): with the groups inside the blocks of 8 dims, each 64 bytes that a query
+    // read at a long context were on another page (2304 queries x 512 of 30925 random groups: 847 ms, with
+    // contiguous groups, blocks of kVBlock groups and prefetches 426 ms; of 3924 groups 354 -> 215 ms).
+    std::vector<PackBuffer> kk(static_cast<size_t>(R)), vv(static_cast<size_t>(R));
     for (int64_t r = 0; r < R; ++r) {
-      kk[size_t(r)].resize(size_t(groups[size_t(r)] * gsize));
-      vv[size_t(r)].resize(size_t(groups[size_t(r)] * gsize));
+      // The groups of a verification step (~1-2 MiB each for the keys and the values) in memory kept between the calls:
+      // the page faults of new memory took about as long as the attention (1-5 rows: 12-13 -> 7.4 ms for ten layers)
+      static std::unique_ptr<uint16_t[]> kept;
+      const size_t size = size_t(groups[size_t(r)] * gsize);
+      uint16_t* small = nullptr;
+      if (R == 1 && size <= kSmallPack) {
+        if (!kept) kept.reset(new uint16_t[2 * kSmallPack]);
+        small = kept.get();
+      }
+      kk[size_t(r)].resize(size, small);
+      vv[size_t(r)].resize(size, small ? small + kSmallPack : nullptr);
     }
     std::vector<std::pair<int64_t, int64_t>> work;  // (request, packed group)
     for (int64_t r = 0; r < R; ++r)
@@ -2040,7 +2121,7 @@ bool qsa_attention_mmla(const float* qp, const T* kp, int64_t ks0, int64_t ks1, 
             const uint16x8_t t3 = vreinterpretq_u16_u64(
                 vtrn2q_u64(vreinterpretq_u64_u32(ab1), vreinterpretq_u64_u32(ce1)));
             // (t0 d, t0 d+1, t1 d, t1 d+1, ...) -> (t0 d, t1 d, t2 d, t3 d, t0 d+1, ...)
-            uint16_t* vd = vv[size_t(r)].data() + (((h - hh) * (D / 8) + db) * ng + g) * 32;
+            uint16_t* vd = vv[size_t(r)].data() + ((h - hh) * ng + g) * gsize + db * 32;
             const uint16x8_t ts[4] = {t0, t1, t2, t3};
             for (int p = 0; p < 4; ++p) vst1q_u16(vd + p * 8, vcombine_u16(vuzp1_u16(vget_low_u16(ts[p]), vget_high_u16(ts[p])),
                                                                            vuzp2_u16(vget_low_u16(ts[p]), vget_high_u16(ts[p]))));
@@ -2052,6 +2133,14 @@ bool qsa_attention_mmla(const float* qp, const T* kp, int64_t ks0, int64_t ks1, 
     using Vec = at::vec::Vectorized<float>;
     static_assert(32 % Vec::size() == 0);
     const int64_t D4 = D / 4;
+    // Groups prefetched ahead of the keys' loop (1 and 4 were the same), and the groups per block of the values' loop
+    // (8 and 16: 4-8 % slower at long contexts). No prefetches for a copy that fits in the caches (6 % slower).
+    constexpr int64_t kAhead = 2, kVBlock = 4, kPrefetchGroups = 2048;
+    const bool far = *std::max_element(groups.begin(), groups.end()) > kPrefetchGroups;
+    const auto prefetch_group = [&](const uint16_t* p) {
+      if (far)
+        for (int64_t i = 0; i < gsize; i += 32) __builtin_prefetch(p + i, 0, 3);
+    };
     for_blocks(n, [&](int64_t item) {
       const int64_t t = item, h = hh, m = cp[t];
       float* out = op + (t * Hq + h * G) * D;
@@ -2065,7 +2154,7 @@ bool qsa_attention_mmla(const float* qp, const T* kp, int64_t ks0, int64_t ks1, 
       const uint16_t* kbase = kk[size_t(r)].data();
       const uint16_t* vbase = vv[size_t(r)].data();
       thread_local std::vector<uint16_t> q2, pb;
-      thread_local std::vector<float> s;
+      thread_local std::vector<float> s, pv;
       // The queries as 4 pairs of heads, 4 dims of each interleaved
       q2.resize(size_t(4 * D4 * 8));
       const float* qh = qp + (t * Hq + h * G) * D;
@@ -2079,6 +2168,7 @@ bool qsa_attention_mmla(const float* qp, const T* kp, int64_t ks0, int64_t ks1, 
       s.resize(size_t(nq * 32));
       for (int64_t j = 0; j < nq; ++j) {
         const uint16_t* kb = kbase + int64_t(sl[rows[4 * j] / 4]) * gsize;
+        if (j + kAhead < nq) prefetch_group(kbase + int64_t(sl[rows[4 * (j + kAhead)] / 4]) * gsize);
         float32x4_t acc[4][2];
         for (auto& a : acc) a[0] = a[1] = vdupq_n_f32(0.f);
         for (int64_t d4 = 0; d4 < D4; ++d4) {
@@ -2124,22 +2214,39 @@ bool qsa_attention_mmla(const float* qp, const T* kp, int64_t ks0, int64_t ks1, 
       }
       float inv[8];
       for (int g = 0; g < 8; ++g) inv[g] = 1.f / vaddvq_f32(vld1q_f32(sums + g * 4));
-      // P V per block of 8 dims: 4 pairs of heads x 4 pairs of dims in registers
+      // P V per block of 8 dims: 4 pairs of heads x 4 pairs of dims in registers, over blocks of kVBlock groups (whose
+      // values stay in L1 for all dims); the sums of the 8 dims between the blocks in pv
+      pv.assign(size_t(D / 8 * 64), 0.f);
+      for (int64_t jb = 0; jb < nq; jb += kVBlock) {
+        const int64_t je = std::min(nq, jb + kVBlock);
+        const uint16_t* vg[kVBlock];
+        for (int64_t j = jb; j < je; ++j) vg[j - jb] = vbase + int64_t(sl[rows[4 * j] / 4]) * gsize;
+        for (int64_t j = je; j < std::min(nq, je + kVBlock); ++j)
+          prefetch_group(vbase + int64_t(sl[rows[4 * j] / 4]) * gsize);
+        for (int64_t db = 0; db < D / 8; ++db) {
+          float* sv = pv.data() + db * 64;
+          float32x4_t acc[4][4];
+          for (int gp = 0; gp < 4; ++gp)
+            for (int p = 0; p < 4; ++p) acc[gp][p] = vld1q_f32(sv + (gp * 4 + p) * 4);
+          for (int64_t j = jb; j < je; ++j) {
+            const uint16_t* v = vg[j - jb] + db * 32;
+            const bfloat16x8_t b0 = bf16x8(v), b1 = bf16x8(v + 8), b2 = bf16x8(v + 16), b3 = bf16x8(v + 24);
+            for (int gp = 0; gp < 4; ++gp) {
+              const bfloat16x8_t a = bf16x8(pb.data() + j * 32 + gp * 8);
+              acc[gp][0] = vbfmmlaq_f32(acc[gp][0], a, b0);
+              acc[gp][1] = vbfmmlaq_f32(acc[gp][1], a, b1);
+              acc[gp][2] = vbfmmlaq_f32(acc[gp][2], a, b2);
+              acc[gp][3] = vbfmmlaq_f32(acc[gp][3], a, b3);
+            }
+          }
+          for (int gp = 0; gp < 4; ++gp)
+            for (int p = 0; p < 4; ++p) vst1q_f32(sv + (gp * 4 + p) * 4, acc[gp][p]);
+        }
+      }
       for (int64_t db = 0; db < D / 8; ++db) {
         float32x4_t acc[4][4];
-        for (auto& a : acc) a[0] = a[1] = a[2] = a[3] = vdupq_n_f32(0.f);
-        const uint16_t* vb = vbase + db * ng * 32;
-        for (int64_t j = 0; j < nq; ++j) {
-          const uint16_t* vg = vb + int64_t(sl[rows[4 * j] / 4]) * 32;
-          const bfloat16x8_t b0 = bf16x8(vg), b1 = bf16x8(vg + 8), b2 = bf16x8(vg + 16), b3 = bf16x8(vg + 24);
-          for (int gp = 0; gp < 4; ++gp) {
-            const bfloat16x8_t a = bf16x8(pb.data() + j * 32 + gp * 8);
-            acc[gp][0] = vbfmmlaq_f32(acc[gp][0], a, b0);
-            acc[gp][1] = vbfmmlaq_f32(acc[gp][1], a, b1);
-            acc[gp][2] = vbfmmlaq_f32(acc[gp][2], a, b2);
-            acc[gp][3] = vbfmmlaq_f32(acc[gp][3], a, b3);
-          }
-        }
+        for (int gp = 0; gp < 4; ++gp)
+          for (int p = 0; p < 4; ++p) acc[gp][p] = vld1q_f32(pv.data() + db * 64 + (gp * 4 + p) * 4);
         // acc[gp][p] = (h0 d, h0 d+1, h1 d, h1 d+1) for the dims d = db * 8 + 2p
         for (int gp = 0; gp < 4; ++gp) {
           float* o0 = out + (2 * gp) * D + db * 8;

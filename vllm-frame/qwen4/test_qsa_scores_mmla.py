@@ -40,6 +40,25 @@ def check_select() -> None:
             want = [g * ratio + o for g in groups for o in range(ratio)] + tail
             assert rows[i, : int(count[i])].tolist() == want, (name, i)
         print(f"qsa_select, {name}: as the reference")
+    # Many groups: candidates from the threshold of a sample (every 4th group of 9001), or all of them if too few pass
+    m = 9001
+    sampled = torch.arange(m) % 4 == 0
+    cases = {
+        "many groups": torch.rand(3, m),
+        "many groups with ties": (torch.rand(3, m) * 30).floor(),
+        "many groups, mostly zero": torch.rand(3, m) * (torch.rand(3, m) < 0.03),
+        "many groups, the best ones all in the sample": torch.rand(3, m) + 5 * (sampled & (torch.arange(m) < 1200)),
+        "many groups, the best ones outside the sample": torch.rand(3, m) + 5 * ~sampled,
+        "many groups, all equal": torch.ones(3, m),
+        "many groups, negative": torch.randn(3, m) - 9,
+    }
+    visible = torch.tensor([m, m - 7, m - 4000])
+    for name, scores in cases.items():
+        rows, count = torch.ops.frame_qwen4.qsa_select(scores, visible, visible * ratio, topk, ratio, width)
+        for i in range(3):
+            want = [g * ratio + o for g in select_reference(scores[i], int(visible[i]), topk) for o in range(ratio)]
+            assert rows[i, : int(count[i])].tolist() == [*want, int(visible[i]) * ratio], (name, i)
+        print(f"qsa_select, {name}: as the reference")
     for m in (8192, 32768):
         scores = torch.rand(2304, m)
         visible = torch.full((2304,), m)

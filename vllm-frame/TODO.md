@@ -130,9 +130,9 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](changelog.md#up-to-7-drafte
      that call `podman` every few seconds made the prompts 20-27 % slower: none during benchmarks.
    - 64-row tiles for experts with more than ~56 rows (a second pipeline per phase; ~10 % less GPU time for 64-128
      rows; ~1 % of a chunk, estimated on 2026-12-16).
-5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured again on 2026-12-12:
+5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured on 2026-12-12:
    chat +2-4 %, code context +7 %, measured with skip 0.15 and a 4.3 GB cache by mistake; edits 13.5 t/s at the
-   unit's settings;
+   unit's settings; measured again on 2026-12-22, nearly the same;
    [changelog](changelog.md#qwen4-35b-a3b-n-gram-step-costs-and-the-full-benchmark-2026-12-12)). A verification step costs
    1.5 / 2.7 / 3.6 times a decoding step for 2 / 5 / 8 tokens, as each token reads its own experts. Qwen's updated MTP drafter (2026-12-07, its shards downloaded) would draft in chats too, but at its
    ~61 % on the RTX 3090 it would gain ~9 % before its own cost (a layer with 256 more experts) and needs memory that
@@ -146,21 +146,15 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](changelog.md#up-to-7-drafte
 7. **Long contexts** (since 2026-12-21: 131072 tokens with the NVFP4 K/V cache,
    [changelog](changelog.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21); prompts 119 t/s, generation
    7.0 t/s at 129.5k tokens of context). What still grows with the context:
-   - the BFMMLA attention's pack: at depth a chunk's queries select ~98 % of the groups together, so every layer and
-     chunk decodes the whole context into BF16 (~128 MiB per KV head at 131072 tokens; the attention's prompt calls
-     224 ms per layer at ~20k tokens, 326 ms at ~60k). Reading the NVFP4 rows in the BFMMLA loops directly (no pack,
-     but each group decoded once per query instead of once per chunk), or a pack kept from chunk to chunk (memory),
-     are the candidates;
-   - the indexer's scores while decoding (`qsa_scores`, float32, all groups for each of the 1-8 rows: 32768 groups at
-     131072 tokens); `qsa_scores_mmla` of the prompts would take them too;
+   - the prompts' attention: its cost at depth was not the decoding into BF16 (as assumed until 2026-12-22) but the
+     attention loop's reads of a packed copy of ~128 MiB per KV head in random order. Contiguous values per group,
+     prefetches and huge pages halved it (2026-12-22); decoding the NVFP4 rows inside the loop instead would save at
+     most 2-3 % of a chunk (estimated);
    - the indexer's compressed keys in FP8 instead of BF16, as on the T480 (64 -> 32 bytes per 4 tokens and layer,
-     ~3 % more tokens; the scores would read half the bytes);
+     ~3 % more tokens; the scores would read half the bytes, but take < 1 % of a step since 2026-12-22);
    - a prefix-cache miss near the full context (README): one of six requests about a 121k-token context computed it
      again (2026-12-21), not reproduced in 24 more requests (2026-12-22). Log the cache's blocks per request (hits, evictions) at
-     120-129k tokens, and try more KV memory (~22 MiB per 3840-token block) or a smaller `max-model-len`;
-   - BFMMLA for decoding and verification steps was faster in the test program but 9 % slower in the server (half of
-     it the pack buffers' allocation): with one row, the attention runs on one thread per KV head; splitting the
-     selected groups over the threads, as `attend_chunk` does, could make it pay.
+     120-129k tokens, and try more KV memory (~22 MiB per 3840-token block) or a smaller `max-model-len`.
 
 ## Smaller open questions
 
