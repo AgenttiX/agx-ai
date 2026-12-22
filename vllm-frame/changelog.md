@@ -28,5 +28,6 @@ measurements; this file starts with 2026-12-21.
 
 Quality (retrieval at 8k and 28k, 88 questions, against a BF16 server with the new kernels): NVFP4 79/88, mean KL
 0.030 (10 top-token flips); a second BF16 server 80/88, 0.040 (9 flips); the image's old code 80/88, 0.024 (7 flips).
-Retrieval at 60k: 12/12, at 120k: 5/6 (prefix-cache hits of the whole context between the questions). Not settled:
-one cache miss near the full context in an earlier run (README).
+Retrieval at 60k: 12/12, at 120k: 5/6 and 20/20 (the image built from 4c49caf; prefix-cache hits of the whole context
+between the questions). One cache miss near the full context in an earlier run, not reproduced in 24 requests
+(README).

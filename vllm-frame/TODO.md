@@ -156,7 +156,7 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    - the indexer's compressed keys in FP8 instead of BF16, as on the T480 (64 -> 32 bytes per 4 tokens and layer,
      ~3 % more tokens; the scores would read half the bytes);
    - a prefix-cache miss near the full context (README): one of six requests about a 121k-token context computed it
-     again (2026-12-21), another run of six had none. Log the cache's blocks per request (hits, evictions) at
+     again (2026-12-21), not reproduced in 24 more requests (2026-12-22). Log the cache's blocks per request (hits, evictions) at
      120-129k tokens, and try more KV memory (~22 MiB per 3840-token block) or a smaller `max-model-len`;
    - BFMMLA for decoding and verification steps was faster in the test program but 9 % slower in the server (half of
      it the pack buffers' allocation): with one row, the attention runs on one thread per KV head; splitting the

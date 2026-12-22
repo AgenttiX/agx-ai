@@ -3352,19 +3352,24 @@ block would have moved them far more: all but the first question start from such
 |---|---|
 | One request with a 129537-token code context (`bench_http --tests depth --depth 129500 --long-requests 1`) | prompt **119.2 t/s** (18 min), generation **7.0 t/s**, lowest `MemAvailable` 1.65 GiB |
 | Retrieval at 60437 tokens, 12 questions | **12/12**; each question after the first reused 60288 tokens (the 384-token grid), ~5 s each; 595 s in all |
+| Retrieval at 120622 tokens, 20 questions, the image built from 4c49caf (no mounts, the unit's settings) | **20/20**; each question after the first reused 120576 tokens, ~4 s each; 1278 s in all; lowest `MemAvailable` 1.48 GiB |
 | Retrieval at 120247 tokens, 6 questions | **5/6**; the questions reused 120192 tokens each (logged for three; the 1132 s in all leave no room for a recompute); lowest `MemAvailable` 1.70 GiB |
 
 The prompt speed falls from ~125-130 t/s at 6-16k to ~119 t/s on average over 129.5k tokens; the BFMMLA attention's
 pack grows with the context (see the [TODO](TODO.md)).
 
-**Not settled: a prefix-cache miss near the full context.** In a first retrieval run at 120k tokens (2026-12-21, 44
+**A prefix-cache miss near the full context, not reproduced.** In a first retrieval run at 120k tokens (2026-12-21, 44
 questions, with SteamVR and BFMMLA decoding), the cache's counters after six requests (483072 tokens hit = 4 x 120192
 + 2304) showed the first one computing the context, four reusing all of it, and the sixth reusing only its first 2304
 tokens (one prompt chunk): it computed ~119k tokens again (>9 min). The
 pool holds ~137k tokens (36 attention blocks of 3840), and a ~121k-token request takes 32 of them plus the Gated
-DeltaNet's blocks, so a new request's blocks may evict a cached checkpoint of the context. The run above with 6
-questions had no miss. More KV memory (~22 MiB per block of 3840 tokens) or a smaller `max-model-len` would leave more
-room; not measured.
+DeltaNet's blocks, so a new request's blocks may evict a cached checkpoint of the context. The runs above had no miss
+in 24 more requests (5 and 19 reuses of the whole context). If it shows again: more KV memory (~22 MiB per block of
+3840 tokens) or a smaller `max-model-len` would leave more room.
+
+**The image** built from 4c49caf (`podman build -t vllm-frame -f vllm-frame/Dockerfile .`), without mounts and with the
+committed configuration: 137029 KV tokens in blocks of 3840, [qwen4/test_qsa_nvfp4.py](qwen4/test_qsa_nvfp4.py)
+passes against its own library, chat 9.2 t/s, and the 120k retrieval above.
 
 **The full benchmark** (`bench_http --tests generation prompt chat depth edit --repeat 2 --prompt-tokens 4096 --depth
 6400 16000`, the unit's settings, the benchmark and the memory watchdog pinned to the little cores 0-2), the committed
