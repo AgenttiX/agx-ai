@@ -27,7 +27,24 @@ exclude = '(\.(patch|diff)$|^\.claude/skills$)'
 priority = 2
 
 [[repos.hooks]]
+id = "fix-byte-order-marker"
+exclude = '(\.(patch|diff)$|^\.claude/skills$)'
+priority = 3
+
+# The order of the keys and the non-ASCII characters are kept.
+# Generated data is skipped: formatting would put each number of the expert rankings on its own line.
+[[repos.hooks]]
+id = "pretty-format-json"
+args = ["--autofix", "--no-ensure-ascii", "--no-sort-keys"]
+exclude = '(^agx_ai/owui2pdf/example\.json|^vllm-.*/(rankings(-measured)?|orcarouter)\.json)$'
+priority = 4
+
+[[repos.hooks]]
 id = "check-added-large-files"
+priority = 10
+
+[[repos.hooks]]
+id = "check-case-conflict"
 priority = 10
 
 [[repos.hooks]]
@@ -35,7 +52,15 @@ id = "check-executables-have-shebangs"
 priority = 10
 
 [[repos.hooks]]
+id = "check-illegal-windows-names"
+priority = 10
+
+[[repos.hooks]]
 id = "check-json"
+priority = 10
+
+[[repos.hooks]]
+id = "check-jsonc"
 priority = 10
 
 [[repos.hooks]]
@@ -48,6 +73,18 @@ priority = 10
 
 [[repos.hooks]]
 id = "check-yaml"
+priority = 10
+
+# The .env files with API keys are in .gitignore. This is for those that are not, and for "git add --force".
+[[repos.hooks]]
+id = "deny-pattern"
+name = "deny API keys in .env files"
+args = ['^\w*_API_KEY']
+files = '\.env$'
+priority = 10
+
+[[repos.hooks]]
+id = "destroyed-symlinks"
 priority = 10
 
 [[repos]]
