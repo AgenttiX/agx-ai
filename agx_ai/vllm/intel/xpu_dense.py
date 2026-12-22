@@ -25,19 +25,11 @@ GEMV_MAX_KS = int(os.environ.get("VLLM_XPU_DENSE_GEMV_MAX_KS", "16"))
 
 def supported(x: torch.Tensor, weight: torch.Tensor) -> bool:
     """Whether gemv() can multiply x [..., K] by weight [N, K]."""
-    k = x.shape[-1]
-    return (
-        ENABLED
-        and x.device.type == "xpu"
-        and x.dtype in (torch.float16, torch.bfloat16)
-        and weight.dtype == x.dtype
-        and weight.dim() == 2
-        and weight.shape[1] == k
-        and k % 8 == 0
-        and weight.is_contiguous()
-        and weight.data_ptr() % 16 == 0
-        and 0 < x.numel() // k <= GEMV_MAX_M
-    )
+    return ENABLED and ocl.ext().dense_supported(x, weight, GEMV_MAX_M)
+
+
+# The kernel, global and local size of gemv() by rows, N, K, dtype and options.
+_gemv_plans: dict[tuple[int, int, int, torch.dtype, str], tuple[int, int, int]] = {}
 
 
 def gemv(x: torch.Tensor, weight: torch.Tensor, opts: str = "") -> torch.Tensor:
@@ -45,24 +37,21 @@ def gemv(x: torch.Tensor, weight: torch.Tensor, opts: str = "") -> torch.Tensor:
 
     opts: more build options of dense.cl, e.g. an epilogue (xpu_hc.py).
     """
-    k = x.shape[-1]
-    n = weight.shape[0]
-    x2 = x.reshape(-1, k)
-    if x2.stride(1) != 1 or x2.stride(0) % 8 or x2.data_ptr() % 16:
-        x2 = x2.contiguous()
-    m = x2.shape[0]
-    y = torch.empty((m, n), dtype=x.dtype, device=x.device)
-    r = GEMV_ROWS
-    groups = (n + r - 1) // r
-    ks = split_k(groups, k)
-    mr = 1 << (m - 1).bit_length()
-    k_id = ocl.kernel("dense.cl", "gemv", f"-DMR={mr} -DR={r} -DKS={ks} {ocl.dtype_opt(x)} {opts}")
-    if ks > 1:
-        ocl.launch(k_id, [groups * ks * 16], [ks * 16], [weight, x2, x2.stride(0), y, n, m, n, k])
-    else:
-        gws = (groups * 16 + GEMV_LWS - 1) // GEMV_LWS * GEMV_LWS  # uniform work-groups (the kernel skips past N)
-        ocl.launch(k_id, [gws], [GEMV_LWS], [weight, x2, x2.stride(0), y, n, m, n, k])
-    return y.reshape(*x.shape[:-1], n)
+    n, k = weight.shape
+    m = x.numel() // k
+    key = (m, n, k, x.dtype, opts)
+    plan = _gemv_plans.get(key)
+    if plan is None:
+        r = GEMV_ROWS
+        groups = (n + r - 1) // r
+        ks = split_k(groups, k)
+        mr = 1 << (m - 1).bit_length()
+        k_id = ocl.kernel("dense.cl", "gemv", f"-DMR={mr} -DR={r} -DKS={ks} {ocl.dtype_opt(x)} {opts}")
+        lws = ks * 16 if ks > 1 else GEMV_LWS
+        # Uniform work-groups (the kernel skips past N).
+        plan = _gemv_plans[key] = (k_id, (groups * ks * 16 + lws - 1) // lws * lws, lws)
+    k_id, gws, lws = plan
+    return ocl.ext().linear_dense(k_id, x, weight, gws, lws)
 
 
 def split_k(subgroups: int, k: int) -> int:

@@ -49,6 +49,10 @@ TN = int(os.environ.get("VLLM_XPU_MOE_TN", "2"))
 GEMM_OPTS: str = os.environ.get("VLLM_XPU_MOE_GEMM_OPTS", "-cl-intel-256-GRF-per-thread")
 
 
+# The kernels of moe_impl() for a few tokens, by activation, blocks per scale (GR in moe.cl) and dtype.
+_decode_kernels: dict[tuple[int, int, int, torch.dtype], tuple[int, int, int]] = {}
+
+
 def quantize(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Quantize x [M, K] fp16 or bf16 (rows may be strided): the permuted q8 blocks [M, K] int8, (d, d * sum).
 
@@ -91,6 +95,20 @@ def moe_impl(
         out = torch.empty((m, k), dtype=x.dtype, device=x.device)
     if m == 0:
         return out
+    if m <= DECODE_MAX_M:
+        key = (act, k // 32 // s13.shape[2], i_size // 32 // s2.shape[2], x.dtype)
+        kernels = _decode_kernels.get(key)
+        if kernels is None:
+            dt = ocl.dtype_opt(x)
+            kernels = _decode_kernels[key] = (
+                ocl.kernel("moe.cl", "moe_quantize", dt),
+                ocl.kernel("moe.cl", "moe_gate_up_gemv", f"-DACT={act} -DNPS={NPS} -DGR={key[1]} {dt}"),
+                ocl.kernel("moe.cl", "moe_down_gemv", f"-DR={DOWN_R} -DGR={key[2]} {dt}"),
+            )
+        # The allocations and launches in one call of ocl.cpp: decoding is limited by the host's time.
+        ocl.ext().moe_decode(*kernels, x, w13, s13, w2, s2, topk_weights, topk_ids, out, 32 // NPS * 16, DOWN_R,
+                             DOWN_LWS)
+        return out
     ids = topk_ids.reshape(-1).to(torch.int32)
     tw = topk_weights.reshape(-1).to(torch.float32)
     qa, ds = quantize(x)
@@ -99,14 +117,6 @@ def moe_impl(
     gr2 = f"-DGR={i_size // 32 // s2.shape[2]} {ocl.dtype_opt(x)}"
     hq = torch.empty((rows, i_size), dtype=torch.int8, device=x.device)
     hds = torch.empty((rows, i_size // 32, 2), dtype=torch.float32, device=x.device)
-    if m <= DECODE_MAX_M:
-        lws = 32 // NPS * 16
-        k_id = ocl.kernel("moe.cl", "moe_gate_up_gemv", f"-DACT={act} -DNPS={NPS} {gr}")
-        ocl.launch(k_id, [i_size // 32 * lws, rows], [lws, 1], [w13, s13, qa, ds, ids, hq, hds, i_size, k, topk])
-        k_id = ocl.kernel("moe.cl", "moe_down_gemv", f"-DR={DOWN_R} {gr2}")
-        ocl.launch(k_id, [k // DOWN_R * 16, m], [DOWN_LWS, 1],
-                   [w2, s2, hq, hds, ids, tw, out, out.stride(0), i_size, k, topk])
-        return out
     bm = BM
     sorted_rows = torch.empty(rows, dtype=torch.int32, device=x.device)
     cum = torch.empty(2 * (e + 1), dtype=torch.int32, device=x.device)

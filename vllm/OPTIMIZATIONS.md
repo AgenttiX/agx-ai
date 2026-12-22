@@ -2457,6 +2457,11 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   microbenchmark says nothing about it. Only Triton's launches matter much: removing 84 PyTorch launches per step (a
   `torch.zeros` and two copies in each Gated DeltaNet layer) and replacing 28 Triton launches plus 28 copies with an
   OpenCL C gated RMSNorm were both within the noise.
+- **Several launches per call of the C++ extension** (2026-12-22): by then, the host waited ~20-30 % of a step for the GPU
+  (`py-spy --nonblocking --idle`; the default blocking mode hid it), so the two were roughly balanced. The GEMVs, the
+  hyper-connection projections and the MoE step with their allocations and launches in one C++ call each instead of
+  Python: 1.5-3 times less host time per call (e.g. int4 linear 22 -> 7 us), and ~2 % shorter steps (100.3/99.7 ->
+  97.7/98.6 ms) ([`../vllm-l14`](../vllm-l14/changelog.md#the-decoding-steps-launches-in-c-2026-12-22)).
 - **An OpenCL C `hc_combine_norm` crashed the engine, cause unknown** (2026-12-13, batched command lists): with the
   fused hyper-connection projections, it gave a gather assertion or a segfault in `urEnqueueKernelLaunch` in 2 of 2
   benchmarks on a busy, hot laptop, although it was exact in every call; alone, the fused projections alone, or with a

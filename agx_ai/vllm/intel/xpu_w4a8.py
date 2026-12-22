@@ -52,24 +52,41 @@ def linear_impl(x: torch.Tensor, wq: torch.Tensor, wd: torch.Tensor) -> torch.Te
     """
     m, k = x.shape
     n = wq.shape[0]
+    ocl.prefill = m >= PREFILL_MIN_M
+    if 0 < m <= GEMV_MAX_M:
+        return gemv(x, m, wq, wd)
     if x.stride(1) != 1:
         x = x.contiguous()
-    ocl.prefill = m >= PREFILL_MIN_M
     qa, ds = quantize_q8(x)
     y = torch.empty((m, n), dtype=x.dtype, device=x.device)
-    # Blocks of 32 per scale (GR in w4a8.cl): 1 for a group size of 32, 4 for 128; and the activations' dtype.
-    gr = f"-DGR={k // 32 // wd.shape[1]} {ocl.dtype_opt(x)}"
-    if m <= GEMV_MAX_M:
-        mr = 1 << (m - 1).bit_length()
-        r = GEMV_ROWS
-        k_id = ocl.kernel("w4a8.cl", "gemv", f"-DMR={mr} -DR={r} {gr}")
-        ocl.launch(k_id, [(n + r - 1) // r * 16], [GEMV_LWS], [wq, wd, qa, ds, y, n, m, n, k])
-    else:
-        tm, tn = GEMM_TM, GEMM_TN
-        k_id = ocl.kernel("w4a8.cl", "gemm", f"-DTM={tm} -DTN={tn} {gr}")
-        bm, bn = 16 * tm, 16 * tn
-        ocl.launch(k_id, [(n + bn - 1) // bn * 256, (m + bm - 1) // bm], [256, 1], [wq, wd, qa, ds, y, n, m, n, k])
+    tm, tn = GEMM_TM, GEMM_TN
+    k_id = ocl.kernel("w4a8.cl", "gemm", f"-DTM={tm} -DTN={tn} {_group_opts(k // 32 // wd.shape[1], x)}")
+    bm, bn = 16 * tm, 16 * tn
+    ocl.launch(k_id, [(n + bn - 1) // bn * 256, (m + bm - 1) // bm], [256, 1], [wq, wd, qa, ds, y, n, m, n, k])
     return y
+
+
+def _group_opts(gr: int, x: torch.Tensor) -> str:
+    """Build options: the blocks of 32 per scale (1 for a group size of 32, 4 for 128) and the activations' dtype."""
+    return f"-DGR={gr} {ocl.dtype_opt(x)}"
+
+
+# The kernels of gemv() by rows, blocks per scale and dtype.
+_gemv_kernels: dict[tuple[int, int, torch.dtype], tuple[int, int]] = {}
+
+
+def gemv(x: torch.Tensor, m: int, wq: torch.Tensor, wd: torch.Tensor) -> torch.Tensor:
+    """linear_impl for x [..., K] of up to GEMV_MAX_M rows in all (m): [..., N], in one call of ocl.cpp.
+
+    Decoding is limited by the host's time per launch, and Python's part was the larger one.
+    """
+    key = (m, x.shape[-1] // 32 // wd.shape[1], x.dtype)
+    kernels = _gemv_kernels.get(key)
+    if kernels is None:
+        opts = f"-DMR={1 << (m - 1).bit_length()} -DR={GEMV_ROWS} {_group_opts(key[1], x)}"
+        kernels = (ocl.kernel("w4a8.cl", "quantize_q8", ocl.dtype_opt(x)), ocl.kernel("w4a8.cl", "gemv", opts))
+        _gemv_kernels[key] = kernels
+    return ocl.ext().linear_w4a8(*kernels, x, wq, wd, GEMV_ROWS, GEMV_LWS)
 
 
 @torch.library.custom_op("agx::xpu_w4a8_linear", mutates_args=())
@@ -153,8 +170,15 @@ class XpuW4A8LinearKernel(MPLinearKernel):
     def apply_weights(self, layer: torch.nn.Module, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
         """The layer's output for x."""
         w_q, w_s, _ = self._get_weight_params(layer)
-        x_2d = x.reshape(-1, x.shape[-1])
-        out = xpu_w4a8_linear(x_2d, w_q, w_s)
+        rows = x.numel() // x.shape[-1]
+        compiling = torch.compiler.is_compiling()
+        if 0 < rows <= GEMV_MAX_M and not compiling:
+            ocl.prefill = False
+            out = gemv(x, rows, w_q, w_s)
+        else:
+            # The custom op is for torch.compile: its dispatch costs more host time than a launch.
+            linear = xpu_w4a8_linear if compiling else linear_impl
+            out = linear(x.reshape(-1, x.shape[-1]), w_q, w_s).reshape((*x.shape[:-1], w_q.shape[0]))
         if bias is not None:
             out.add_(bias)
-        return out.reshape((*x.shape[:-1], w_q.shape[0]))
+        return out

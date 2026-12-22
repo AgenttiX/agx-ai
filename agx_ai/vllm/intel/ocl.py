@@ -95,6 +95,8 @@ _kernels: dict[tuple[str, str, str], int] = {}
 def ext() -> Any:
     """The launcher extension (compiled on the first call)."""
     global _ext
+    if _ext is not None:  # without the lock: called for every launch
+        return _ext
     with _lock:
         if _ext is None:
             import torch

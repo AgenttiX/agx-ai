@@ -42,30 +42,18 @@ def down_silu(
     return y[:, :lowrank], y[:, lowrank:]
 
 
+# The kernels of up_gate_mix() by rows, streams and dtype.
+_up_kernels: dict[tuple[int, int, torch.dtype], int] = {}
+
+
 def up_gate_mix(lowrank: torch.Tensor, weight: torch.Tensor, xn: torch.Tensor, hc_count: int) -> torch.Tensor:
     """hc_gate_mix(xn, lowrank W^T, hc_count): [M, D / hc_count] for weight [D, K] and xn [M, D]."""
-    m, k = lowrank.shape
-    d = weight.shape[0]
-    hd = d // hc_count
-    if lowrank.stride(1) != 1 or lowrank.stride(0) % 8 or lowrank.data_ptr() % 16:
-        lowrank = lowrank.contiguous()
-    if xn.stride(1) != 1:
-        xn = xn.contiguous()
-    y = torch.empty((m, hd), dtype=xn.dtype, device=xn.device)
-    r = UP_ROWS
-    k_id = ocl.kernel(
-        "dense.cl",
-        "gemv_gate_mix",
-        f"-DMR={1 << (m - 1).bit_length()} -DR={r} -DHC_COUNT={hc_count} {ocl.dtype_opt(xn)}",
-    )
-    groups = (hd + r - 1) // r
-    ocl.launch(
-        k_id,
-        [groups * hc_count * 16],
-        [hc_count * 16],
-        [weight, lowrank, lowrank.stride(0), xn, xn.stride(0), y, y.stride(0), m, hd, k],
-    )
-    return y
+    key = (lowrank.shape[0], hc_count, xn.dtype)
+    k_id = _up_kernels.get(key)
+    if k_id is None:
+        opts = f"-DMR={1 << (key[0] - 1).bit_length()} -DR={UP_ROWS} -DHC_COUNT={hc_count} {ocl.dtype_opt(xn)}"
+        k_id = _up_kernels[key] = ocl.kernel("dense.cl", "gemv_gate_mix", opts)
+    return ocl.ext().up_gate_mix(k_id, lowrank, weight, xn, hc_count, UP_ROWS)
 
 
 def _aligned(t: torch.Tensor | None, dtype: torch.dtype) -> bool:

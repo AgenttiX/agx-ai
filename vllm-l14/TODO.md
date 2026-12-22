@@ -1,14 +1,12 @@
 # TODO: vLLM on the ThinkPad L14 Gen 5
 
-Open work for this configuration, as of 2026-12-21. The measurements behind it are in the [changelog](changelog.md).
+Open work for this configuration, as of 2026-12-22. The measurements behind it are in the [changelog](changelog.md).
 
 ## Qwen4-35B-A3B
 
 - Submit the drafted report of Triton kernels and buffers over 4 GiB
   ([`01-triton-4gb-buffers.md`](../vllm-intel/bug-reports/01-triton-4gb-buffers.md), with a standalone reproducer) to
   intel/intel-xpu-backend-for-triton (not submitted yet).
-- **Push main**, so that the qwen4 image is rebuilt with `disk_embedding.py` (`embedding_on_ssd` in the 512k and 1M
-  configs; the published image of 2026-12-21 ignores the key and holds the embedding in memory).
 - `embedding_on_ssd` in the 262k and SSD configs too (0.95 GiB less memory; not measured there).
 - Experts on the SSD ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml),
   [changelog](changelog.md#experts-on-the-ssd-2026-12-11)):
@@ -30,12 +28,10 @@ Open work for this configuration, as of 2026-12-21. The measurements behind it a
 - Prompt chunks of two blocks (2176) for Qwen3.6 (2048 now, not tested; check the block size in the log).
 - Report the [miscompiled convolution](changelog.md#a-miscompiled-convolution) to Triton's Intel backend and vLLM, with
   [`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) as the start of a reproducer.
-- Decoding is limited by the host's time per kernel (~1850 kernels per step,
-  [changelog](changelog.md#cpu-and-gpu-time-of-the-ssd-config-2026-12-13)): fewer launches, above all Triton's. The OpenCL C
-  replacements so far gave 0-3 % each and stay off because of the crash above. PyTorch's own launches are cheap (84 fewer
-  per step: within the noise).
-- The in-RAM config's GPU time per step without the profiler (fdinfo), to see how far its decoding is from the GPU's
-  limit.
+- Decoding: host and GPU are roughly balanced ([changelog](changelog.md#the-decoding-steps-launches-in-c-2026-12-22)), so
+  both need less work. On the host, Triton's remaining launches (16-20 % of its time) are the largest part; the OpenCL C
+  replacements stay off because of the crash above. PyTorch's own launches are cheap (84 fewer per step: within the
+  noise).
 - Move the qwen4 tag to a release once one has the model (the first one branched after 2026-12-04), and then merge
   the two images.
 - 262144 tokens ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [changelog](changelog.md#262144-tokens-2026-12-20)), next steps:

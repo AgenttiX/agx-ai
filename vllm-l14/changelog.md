@@ -3,6 +3,33 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The decoding step's launches in C++ (2026-12-22)
+
+The TODO item "Decoding is limited by the host's time per kernel", on the 512k config (Qwen4-35B-A3B, MTP 2, ~100 ms
+per step):
+
+- **Host and GPU are roughly balanced, not limited by the host alone.** `py-spy` with `--nonblocking --idle` (without
+  `--nonblocking`, it stops the process for each sample and hid this): the engine's main thread waits ~20 % of a step for
+  the GPU at the PLE table's n-gram ids and ~11.5 % in `sample_tokens`. So less work on either side gives only a part
+  of its size. The rest by category: the Python interpreter 43 %, libtorch_python 12 %, libc 11 %, Level Zero 8 %; by
+  call, Triton's launches 16-20 %, `ocl.launch` 13-14 %, sampling 8 %.
+- fdinfo does not show how far the GPU is from its limit: the compute engine counts as 99.7 % busy, stalls included.
+- **The int4 and dense GEMVs, the hyper-connections' projections and the MoE step** allocate their outputs and launch
+  their kernels in one call of `ocl.cpp`, instead of one Python call per kernel. Bit-identical to the Python versions
+  (BF16 and FP16, group sizes 32 and 128, strided and 3-D inputs). Host time per call: int4 linear 22 -> 7 us, dense GEMV
+  11 -> 4 us, hyper-connection down 13.3 -> 7.3 us and up 7.5 -> 3.9 us, MoE step 33 -> 21 us.
+
+  | Start (alternating; one seeded chat, 4 x 600 tokens) | ms per step, without the waits for the SSD | t/s |
+  |---|---|---|
+  | 1: Python | 100.3 | 17.9-18.3 |
+  | 2: **C++** | 97.7 | 18.4-18.9 |
+  | 3: Python | 99.7 | 18.0-18.5 |
+  | 4: **C++** | 98.6 | 18.3-18.7 |
+
+  About 2 % faster.
+- Not worth it: another Python. uv's build of 3.14 (PGO, LTO, BOLT, tail calls) was only 2-4 % faster than the image's
+  3.14.11 in a microbenchmark of such code on the host, its JIT no faster, and it would add 129 MB to the image.
+
 ## The token embedding on the SSD (2026-12-21)
 
 The experts-on-the-SSD items of [`TODO.md`](TODO.md):
