@@ -5,6 +5,10 @@ section with dates.
 
 ## 2026-12-22
 
+- Full benchmark with all changes of the day: chat 15.5 t/s, 14.7 / 14.5 / 14.1 / 13.3 t/s at 6.4k / 32k / 100k / 255k
+  tokens, prompts 129-141 t/s up to 32k, 131.5 t/s at 100k and 113.8 t/s at 255k, edits 14.5 t/s, peak VRAM 1941 MiB
+  ([README](README.md#the-full-benchmark-of-2026-12-22)). The changes of the day need a new image.
+- The container is limited to 26 GiB of RAM ([README](README.md#the-ram-limit-2026-12-22)).
 - **The routing of a decode token in one kernel** (the router's GEMV, the top-k and the hand-off to the CPU's experts;
   `VLLM_DP4A_CPU_MOE_ROUTE`, default 1): with the chunks below, edits and generation at 32k tokens +2-3 %, chat unchanged
   ([README](README.md#the-decode-routing-in-one-kernel-2026-12-22)). Not adopted: routers in int8 (another set of experts

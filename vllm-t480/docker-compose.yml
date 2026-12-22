@@ -98,6 +98,8 @@ services:
       VLLM_EXLLAMA_ROW_CHUNK: "50"
       # Keep the Triton cache, so that a restart is faster.
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
+    # The page cache of the checkpoint counts too and fills the rest of it (README.md#the-ram-limit-2026-12-22).
+    mem_limit: 26g
     ipc: host
     ports:
       - "9931:8000"
