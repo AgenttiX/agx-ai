@@ -32,6 +32,14 @@ and reranker (`bench_http.py`, prompts at 6.4k / 32k / 120k tokens; `concurrent_
 - The largest request: peak 20766 MiB (before, the same day: 20416), 22879 MiB of the card with the desktop, in 315 s. Its answer
   was the same before and now (one run each): right about the video, without the number in the last image. With a desktop of
   3.1 GiB, 0.6 GiB of the card stay free (before: 0.8).
+- One agent alone got 237-240 t/s in total with the final configuration, 257 with chunks of 2048 the same day, and 238-240 on
+  2026-12-17. Decode steps take the same path as before, so this is probably the answers' draft acceptance.
+- The largest request with chunks of 3072 tokens but without the threshold got no useful answer ("COLOUR, DIRECTION"), in one run.
+- **Limit:** next to two long prompts at once only 128 tokens per step are left. Next to two of 200044 tokens, one of three
+  short prompts waited 65 s (before: two of three, 30 and 35 s).
+- **Retrieval at 200k tokens**, one request at a time, so with the full chunks: 80/88 over two seeds against 83/88 with chunks of
+  2048 the same day, so repeated with 128 two-step lookups (seeds 3-6): 82 against 84 right, 5 right only now and 7 only before: no
+  measurable difference.
 - Retrieval 85/88 at 8k and 32k tokens, small media right, short requests with a number to repeat 199 of 200 (before: 199 and 199).
 - `512k` and `rvii-1m` keep chunks of 2048 tokens, as they have no VRAM to spare.
 

@@ -23,8 +23,8 @@ services:
       QWEN4_RVII_LAYERS: "0-19"
       # CUDA graphs only for steps of up to 8 tokens, at most 7 drafted tokens per step (HyperQwen: 8), and no drafting
       # from the request's own text (KCOPY <= K; its steps of 24 and 63 drafts are captured as graphs too), so that
-      # every step in a graph takes rvii.py's fused decode routing: captured steps of more tokens gave wrong answers,
-      # and the image refuses them (README.md).
+      # every step in a graph takes rvii.py's fused decode routing: captured steps of more tokens gave wrong answers
+      # until the fix of 2026-12-22, and were not tried again here (README.md, TODO.md).
       K: "7"
       KCOPY: "7"
       SERVE_EXTRA: '--compilation-config {"cudagraph_capture_sizes":[1,2,4,8]}'

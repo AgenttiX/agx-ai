@@ -148,7 +148,8 @@ def machines() -> list[Machine]:
                 # processing with the GPU unlock (2026-10-31), generation from 2026-10-26 (the unlock did not change
                 # it); Terminal-RSI-27B: the final DFlash2 configuration of 2026-11-11; Qwen4-35B-A3B:
                 # vllm-rtx3090-hyperqwen-qwen4/README.md, 512k (HyperQwen, the K/V in RAM, 2026-12-15; the default
-                # with 1M tokens of context: 273 / 6579; vllm-rtx3090-qwen4's 129024-token configuration: 275 / 7702).
+                # with 1M tokens of context: 268 / 6813, 2026-12-22; vllm-rtx3090-qwen4's 129024-token configuration:
+                # 275 / 7702).
                 # Embedding models on the Radeon VII: vllm-radeon-vii-embedding/README.md (vLLM v0.33.0, 2026-12-13),
                 # texts of 500 tokens (no generation: an en dash); Qwen3-Embedding-4B with its int8 weights in groups
                 # of 32 (2316-2330 t/s with the HIP attention of 2026-12-14; it retrieves as well as FP16);

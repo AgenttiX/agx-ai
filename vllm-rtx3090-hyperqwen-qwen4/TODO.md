@@ -14,6 +14,8 @@
 - Micro-batches in prefill (as `../vllm-rtx3090-qwen4`'s `dbo-schedule: offload-overlap`) for `rvii-1m` (~5100 against ~7000 t/s
   without experts on the Radeon VII). Not for the default: with 5 layers and chunks of 3072 tokens its prompts are already
   about as fast as without the Radeon VII. Try larger chunks in `rvii-1m` first (rvii.py splits them since 2026-12-22).
+- New prompts next to two or more long ones still wait (128 tokens per step are left, changelog.md, 2026-12-22): the scheduler
+  would have to reserve a part of the step for them.
 - `rvii-1m`: CUDA graphs of up to 256 tokens and more than 7 drafts, as rvii.py's general path is right in graphs since
   2026-12-22 (not tested in `rvii-1m`).
 - HyperQwen's open pull request [579](https://github.com/syv-ai/HyperQwen/pull/579): with `HOST_KV`, `HOST_CHATS` and 2

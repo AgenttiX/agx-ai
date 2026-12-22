@@ -166,7 +166,8 @@ token:
 - **New prompts next to a long one** (2026-12-22): a chunk ends at a block of 1472 tokens, and a new prompt that does not fit into
   the rest of the step gets nothing. With chunks of 2048 tokens, prompts of more than ~576 tokens thus waited until the long one
   was read (up to 294 s). With `--long-prefill-token-threshold 1472` a prompt takes at most one block per step while there are
-  other requests, and 1600 tokens stay for them: a 844-token prompt is answered after 1.0 instead of 40.6 s
+  other requests, and 1600 tokens stay for them: an 844-token prompt is answered after 1.0 instead of 40.6 s. Next to two long
+  prompts, only 128 tokens stay
   ([`changelog.md`](changelog.md#2026-12-22-prompts-in-chunks-of-3072-tokens-new-prompts-next-to-a-long-one)).
 - **The KV cache is shared:** 1142697 tokens for all requests together. Of two 633211-token prompts, the second waited until
   the first was answered (164 s), and both answers were right. When the cache is nearly full, a request can be paused and started
