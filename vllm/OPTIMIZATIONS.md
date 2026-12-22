@@ -1659,6 +1659,31 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     the read-ahead, and not from TLB misses (perf: the walks are mostly in Python and libtorch), but from the SSD's
     reads (above). Also not worth it (2026-12-08): fewer experts read ahead (4: 74 % of them used instead of 63 %,
     but more waiting), another CPU share of the GPU's prompt projections (10-30 %: the same).
+- **An NVFP4 K/V cache for a hybrid model on the CPU (Qwen4-35B-A3B, 2026-12-21,
+  [README](../vllm-frame/README.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21)):** Qwen4's QAT
+  format (an E4M3 scale per 16 E2M1 values, 288 instead of 1024 bytes per head and token for K and V) in the QSA layers
+  of the CPU port: 137029 instead of 37941 tokens in ~1 GiB, `max-model-len` 131072 instead of 32768, retrieval within
+  the noise floor of two BF16 servers (mean KL 0.030 vs 0.040). Lessons:
+  - **E2M1 times E4M3 is exact in BF16** (2 + 4 significant bits of 8): the kernels decode the rows into the BF16 (or
+    float32) layout their BFMMLA (or FMA) loops already read, bit-identical to the BF16 kernels on the dequantized
+    cache. A NEON table lookup (`vqtbl1q_s8` of the values x 2 as int8; `vtbl1_s8` has only 8 entries) decodes 16
+    codes at once.
+  - **vLLM sizes a hybrid model's block from the first attention backend in layer order** (`_align_hybrid_block_size`,
+    `customize_spec` of `backend_classes[0]`): a cache layout that only the model's own backend knows must belong to
+    the layer registered first in `static_forward_context`. Here the indexer's caches came first and counted NVFP4 rows
+    as FP8 bytes. The block holds one page of the Gated DeltaNet's state (2.1 MB per layer), so a smaller K/V means
+    larger blocks: 3840 tokens instead of 1152, which other caches must divide (the QSA indexer's ring of 4 + drafted
+    tokens), and prefix-cache hits only at block boundaries: **`prefix-match-unit: 384`** restores the finer hits
+    (vLLM keeps the Gated DeltaNet's state at the prompt's last boundary of the unit): repeated questions about one
+    context 343 instead of 737 s, as BF16 (348 s).
+  - **At 131072 tokens, the costs that grow with the context are elsewhere:** the indexer's prompt scores (a float32
+    einsum with a `[rows, heads, groups]` intermediate: 0.6-0.9 s per layer of a 2304-token chunk; a BFMMLA kernel
+    with the ReLU and the head sum in registers: 0.11 s), and the copy of the selected K/V into the BFMMLA layout,
+    which at depth is the whole context (a chunk's queries select ~98 % of the groups together).
+  - **Check a kernel's microbenchmark in the server:** the BFMMLA attention was faster than float32 FMAs per row for
+    decoding and verification steps too in a test program (8 rows over 2051 tokens 2.95 instead of 7.78 ms per layer),
+    but generation without drafts was 9 % slower with it in the server (7.2 vs 7.9 t/s at 16k; its pack buffers kept
+    between calls: 7.6), so it stays for prompts only. NVFP4 itself cost nothing per decoding step (7.9 t/s, as BF16).
 - **Speculative decoding needs Triton:** on Arm vLLM v0.34.0 uses its standalone CPU model runner (no Triton), which
   has no speculative decoding. `triton-cpu`'s aarch64 wheel (v3.8.0) switches vLLM to the regular runner, but needs a
   `CC` wrapper (GCC's `-mcpu=native` does not know the Snapdragon's cores and rejects LLVM's SVE code), compiles each

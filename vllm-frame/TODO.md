@@ -143,6 +143,24 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    tokens (`FRAME_QWEN4_DRAFT_SKIP_WEIGHT=0.1`) made edits 9-10 % faster, but the replay through verification steps
    (`replay.py --drafts`, 2026-12-14) showed the quality loss (mean KL 0.085 vs 0.057, NLL 0.233 vs 0.202; 0.07:
    0.058 and 0.209 for no measurable gain): off.
+7. **Long contexts** (since 2026-12-21: 131072 tokens with the NVFP4 K/V cache,
+   [README](README.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21); prompts 119 t/s, generation
+   7.0 t/s at 129.5k tokens of context). What still grows with the context:
+   - the BFMMLA attention's pack: at depth a chunk's queries select ~98 % of the groups together, so every layer and
+     chunk decodes the whole context into BF16 (~128 MiB per KV head at 131072 tokens; the attention's prompt calls
+     224 ms per layer at ~20k tokens, 326 ms at ~60k). Reading the NVFP4 rows in the BFMMLA loops directly (no pack,
+     but each group decoded once per query instead of once per chunk), or a pack kept from chunk to chunk (memory),
+     are the candidates;
+   - the indexer's scores while decoding (`qsa_scores`, float32, all groups for each of the 1-8 rows: 32768 groups at
+     131072 tokens); `qsa_scores_mmla` of the prompts would take them too;
+   - the indexer's compressed keys in FP8 instead of BF16, as on the T480 (64 -> 32 bytes per 4 tokens and layer,
+     ~3 % more tokens; the scores would read half the bytes);
+   - a prefix-cache miss near the full context (README): one of six requests about a 121k-token context computed it
+     again (2026-12-21), another run of six had none. Log the cache's blocks per request (hits, evictions) at
+     120-129k tokens, and try more KV memory (~22 MiB per 3840-token block) or a smaller `max-model-len`;
+   - BFMMLA for decoding and verification steps was faster in the test program but 9 % slower in the server (half of
+     it the pack buffers' allocation): with one row, the attention runs on one thread per KV head; splitting the
+     selected groups over the threads, as `attend_chunk` does, could make it pay.
 
 ## Smaller open questions
 
