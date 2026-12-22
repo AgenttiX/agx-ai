@@ -58,21 +58,22 @@ def machines() -> list[Machine]:
                 [(vllm, "vLLM", "GPU (Vulkan) + CPU")]),
         Machine("laptop", 416, pub("ThinkPad L14 Gen 5"), [spec("Core Ultra 5 125U, 32 GB RAM")],
                 # vllm-l14/README.md (vLLM v0.35.0 with the OpenCL C kernels of vllm-intel on the iGPU, the xe driver,
-                # 2026-12-10): the generation test and the 6.4k-token code context. vLLM replaces llama.cpp
+                # the v2 Level Zero adapter, 2026-12-22): the generation test and the 6.4k-token code context.
+                # vLLM replaces llama.cpp
                 # (llama-cpp-l14: 26B-A4B 8.5-9.2 t/s and 125 t/s, E4B 7.5-7.9 t/s and 288 t/s) and OVMS for 26B A4B
                 # (CPU: 8.0 t/s and 35 t/s), E4B (iGPU: 13.5-14.4 t/s and 149 t/s) and Qwen3.6-35B-A3B (CPU: 9.4-9.8
-                # t/s and 28 t/s), all measured with i915: it generates 1.4-2.6 times as fast.
+                # t/s and 28 t/s), all measured with i915: it generates 1.6-3.0 times as fast.
                 # openvino-l14/README.md: Qwen3.5-9B on the iGPU with OVMS, 3.9k-token prompt;
                 # openvino-l14-embeddinggemma2/README.md: EmbeddingGemma 2 on the NPU (no speeds, as for the other
-                # embedding models); Qwen4-35B-A3B with the qwen4 tag, the xe driver, MTP 2 and the sampler
-                # without the sort, idle with thinkfan (2026-12-16): chat, as the generation test is not
+                # embedding models); Qwen4-35B-A3B with the qwen4 tag, the xe driver, MTP 2
+                # and the v2 adapter (2026-12-22): chat, as the generation test is not
                 # valid with MTP, and the 6.4k-token code context, text only
                 [
-                    (vllm, "Qwen4-35B-A3B", "22.0", "257"),
-                    (vllm, "Qwen3.6-35B-A3B", "15.3", "313"),
-                    (vllm, gemma_moe, "16.9", "237"),
-                    (vllm, "Gemma 4 E4B QAT", "20.4", "202"),
-                    (vllm, "Gemma 4 E2B QAT", "30.1", "409"),
+                    (vllm, "Qwen4-35B-A3B", "22.1", "265"),
+                    (vllm, "Qwen3.6-35B-A3B", "16.1", "383"),
+                    (vllm, gemma_moe, "18.9", "317"),
+                    (vllm, "Gemma 4 E4B QAT", "22.8", "282"),
+                    (vllm, "Gemma 4 E2B QAT", "37.9", "541"),
                     ("openvino.svg", "Qwen3.5-9B", "12.2–12.7", "149"),
                     ("openvino.svg", "EmbeddingGemma 2", "", "")
                 ],

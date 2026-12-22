@@ -12,16 +12,17 @@ first ones with saved stacks):
    kernels off: a segfault in the adapter's `resetCommandLists()`, at a launch of vLLM's own RMSNorm.
 2. The 512k config with the v2 adapter and the replacements on, after ~25 minutes of random seeded chats: a segfault in
    the expert cache (`Cache::distinct()`). The faulting instruction (from `coredumpctl info`) is the jump of the linker's
-   stub for `operator delete`, which reads its target from a table of the library: so the table's entry must have been damaged
-   between two calls (inferred; the value itself is in the core dump).
+   stub for `operator delete`, which reads its target from a table of the library: so the
+   table's entry must have been damaged between two calls (inferred; the value itself is in the core dump).
 
-So neither the adapter nor the replacements nor the cache is the cause by itself: something writes to memory that is not
+So neither the v1 adapter nor the replacements are needed for a crash. The likely explanation is that something writes to memory that is not
 its own, and the earlier gather assertions (indices out of range) fit that too. The first guess after crash 1, the
 double release of events in the v1 adapter ([intel/llvm#21871](https://github.com/intel/llvm/pull/21871)), does not
 explain crash 2. The RAM itself passed ~1040 passes of a pattern over 10 GiB (with the GPU idle).
+A second run of the same chats (43 minutes, 98 requests) did not crash, and a process next to it that kept filling and
+checking freshly freed pages found no foreign writes, so whether the GPU writes to freed memory is not settled either.
 
-**The v2 adapter** (`UR_LOADER_USE_LEVEL_ZERO_V2=1`), which the image has too, does not stop the crash, but is
-faster.
+**The v2 adapter** (`UR_LOADER_USE_LEVEL_ZERO_V2=1`), which the image has too, does not stop the crash, but is faster.
 Qwen4-35B-A3B, 512k config, the same 12 seeded chats per start:
 
 | ms per step, without the waits for the SSD | First round | Second round |
@@ -44,6 +45,22 @@ The standard benchmark, one start each, both with the new kernels below:
 Gemma 4 E2B with v2: chat 34.5 t/s, a 14.8k prompt 446 t/s (not measured with v1 on this day). Qwen4 with a
 100038-token prompt: 248 t/s and then 20.2 t/s. Images and a video were read correctly by Qwen4; E2B read the images,
 but gave the direction of the square in 3 of 3 videos the wrong way round, the same answers with both adapters.
+
+The current configurations with v2 (two runs of each prompt; the 6.4k column is prompt / generation, as is the 32k one):
+
+| | 256 tokens | Chat | 6.4k | 32k | Edits | Prompt |
+|---|---|---|---|---|---|---|
+| Qwen4-35B-A3B, 16384 tokens | - | 22.1 t/s (57.0 %) | 265 / 23.4 t/s | - | 30.6 t/s | 14.8k: 269 t/s |
+| Gemma 4 26B-A4B | 18.9 t/s | 17.7 t/s | 317 / 16.6 t/s | 219 / 15.1 t/s | - | 8k: 301 t/s |
+| Gemma 4 E4B | 22.8 t/s | 21.2 t/s | 282 / 20.3 t/s | 221 / 17.5 t/s | - | 8k: 278 t/s |
+| Gemma 4 E2B | 37.9 t/s | 34.4 t/s | 541 / 32.7 t/s | 333 / 29.4 t/s | - | 8k: 522 t/s |
+| Qwen3.6-35B-A3B | 16.1 t/s | 15.4 t/s | 383 / 14.9 t/s | 249 / 13.4 t/s | - | 8k: 383 t/s |
+
+The README's earlier numbers (2026-12-10 and 2026-12-11, at ~95 °C) were, for 256 tokens, chat / 6.4k / 32k and prompts
+of 8k / 32k: 26B-A4B 16.9, 15.0 / 14.5 / 13.8 and 244 / 180 t/s; E4B 20.4, 16.2 / 15.7 / 15.4 and 227 / 170 t/s; E2B 30.1,
+23.7 / 22.8 / 22.0 and 464 / 275 t/s; Qwen3.6 15.3, 14.6 / 14.2 / 12.8 and 311-326 / 213 t/s. Only a part of the
+difference is the adapter's (about 6 % of generation where both were measured on the same day); the rest, from the
+kernels since then or a cooler laptop, was not separated.
 
 v2 is now the default of both images (`UR_LOADER_USE_LEVEL_ZERO_V2=0` in the container's environment selects v1).
 
