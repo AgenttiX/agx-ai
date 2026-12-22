@@ -5,6 +5,12 @@ section with dates.
 
 ## 2026-12-22
 
+- **Prefill chunks of 4352 instead of 3264 tokens** (`max-num-batched-tokens` of
+  [`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml)): 32k-token prompts 130-131 instead of 126.5-127
+  t/s in an alternating comparison. The VRAM for them comes from tensors that a chunk kept without needing them, the QSA
+  selection and two projections in slices (`VLLM_QWEN4_SLICE_ROWS=1088`), the RoPE table in RAM
+  (`VLLM_ROPE_CACHE_IN_RAM=1`, now without its cost in decode) and the MoE's workspace shared by the layers' other parts:
+  the same results, and ~34 instead of 15-17 MiB left ([README](README.md#vram-for-4352-token-prefill-chunks-2026-12-22)).
 - The streamed vision tower on kernels of its own (`cc_gemm_bf16w` and `cc_attn_fp32` in
   [`cc_gemm.cu`](../vllm/patches/cc_gemm.cu), FP32 as before) and with its weights in BF16 in RAM: a 1-megapixel image in
   8.2 instead of 13.2 s, at most 118 instead of 148 MiB of VRAM, 0.85 instead of 1.7 GB of RAM, the same error against

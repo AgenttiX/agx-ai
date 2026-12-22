@@ -2333,6 +2333,16 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   in PyTorch's main pool, its freed tensors left 20 MiB pages (the MX150's mapping granularity with expandable
   segments) partly in use, and a video's next prefill chunk ran out of memory (92-108 MiB cached, a 52 MiB allocation
   failed), which stopped the engine, also with the cache emptied before and after the tower.
+- **Look for tensors that outlive their use before cutting the chunk size** (2026-12-22, Qwen4-35B-A3B on the 2 GB
+  MX150): a snapshot of the allocator at the out-of-memory error showed projections kept alive by one slice (v, z), a
+  convolution output next to an idle workspace of its size, the caller's old hidden states next to their replacement,
+  and a RoPE table for 262144 positions of which a step reads one row per token. The MoE's workspace, allocated for the
+  whole run, can hold the large temporary tensors of the layer's other parts. Releasing or sharing them changed no
+  result and made room for 4352 instead of 3264 tokens per prefill chunk (each copies 17 GiB of experts over PCIe)
+  ([`../vllm-t480`](../vllm-t480/README.md#vram-for-4352-token-prefill-chunks-2026-12-22)). A table in RAM is fine if its
+  rows are copied once before the kernel, rather than read by the kernel for every head. To find the real margin, limit
+  PyTorch with `per_process_memory_fraction`: the peak VRAM only shows how much its cache could take. Test with a video
+  too, as its embeddings stay on the GPU next to the chunk: text up to 100k tokens passed where a video failed.
 - **An FP32 tower on the CUDA cores with BF16 weights** (2026-12-22, `cc_gemm_bf16w` and `cc_attn_fp32` of
   `cc_gemm.cu`): cuBLAS's SGEMM ran at 400-520 GFLOPS on the MX150 and PyTorch's FP32 attention at 390-440; a GEMM with
   128 x 128 tiles and 8 x 8 outputs per thread reached 850-970 with the same error, and an attention with 8 x 4 scores per

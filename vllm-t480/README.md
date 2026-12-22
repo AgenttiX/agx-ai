@@ -1607,7 +1607,8 @@ The production configuration came within 5 MiB of the 1994 MiB that CUDA has her
 tokens changed: within the noise floor.
 
 Not done: the QSA top-k buffer (25.5 MiB at 3264 tokens: the QSA layers' queries in sub-chunks), chunks of 4352 tokens
-(four blocks; another ~85 MiB), and the routers in int4 or int8 (40 MiB).
+(four blocks; another ~85 MiB), and the routers in int4 or int8 (40 MiB). (The first two since 2026-12-22,
+[below](#vram-for-4352-token-prefill-chunks-2026-12-22).)
 
 ### Decode kernels (2026-12-12)
 
@@ -2312,6 +2313,64 @@ All answers right, peak VRAM 1761 MiB (image) and 1981 MiB (video). Tests:
 [`../tests/test_vllm_cpu_vision.py`](../tests/test_vllm_cpu_vision.py) (both kernels against FP64, the tower with and
 without them, the CPU fallback). Needs the next image; with the present one, the tower runs as on 2026-12-21.
 
+### VRAM for 4352-token prefill chunks (2026-12-22)
+
+With 3264-token chunks, 15-17 MiB of VRAM were left. Snapshots of PyTorch's allocations at the failing allocations of a
+larger chunk ([`memprobe.py`](../agx_ai/benchmark/vllm/memprobe.py)) showed what a chunk keeps in memory without needing
+it. These changes in [`../vllm/v0.35-offload.patch`](../vllm/v0.35-offload.patch) free it, all with the same results:
+
+| | Freed with 4352 tokens per chunk | Peak of |
+|---|---|---|
+| **The QSA selection in slices** (`VLLM_QWEN4_SLICE_ROWS=1088`): the selected token indices, 8 KB per row, expanded from the block indices for 1088 rows at a time, and the attention of these rows | 25.5 MiB, also while idle | QSA |
+| **The RoPE table in RAM** (`VLLM_ROPE_CACHE_IN_RAM=1`): the rows of a step's positions are now copied to the GPU before the fused norm and RoPE kernel, which read them over PCIe for each head and value on 2026-12-12 (89 instead of 4 µs per call) | 32 MiB, also while idle (262144 positions) | all |
+| The QSA layers release their projection (q, gate, k, v and the indexer's part, 82 MiB) after its use; the slices of v and of the indexer's part had kept all of it alive | 72 MiB | QSA |
+| **The MoE's workspace (68 MiB) used by the other parts of a layer**, which leave it idle: the hyper-connections' norm, the PLE's output, the Gated DeltaNet's convolution output and then its z, and the QSA's query and gate | 34-68 MiB | each |
+| The Gated DeltaNet keeps only z, a third of its projection, for its norm and output projection | 68 MiB | Gated DeltaNet |
+| The hyper-connections' gates and the PLE's projections in slices of `VLLM_QWEN4_SLICE_ROWS` rows | 51 and 64 MiB | hyper-connections, PLE |
+| The layer with the PLE combines its streams in place and writes the PLE's output back into them | 68 MiB | PLE, Gated DeltaNet |
+
+[`test_vllm_qsa_nvfp4.py`](../tests/vllm/patches/test_vllm_qsa_nvfp4.py) checks the slices and the RoPE rows bit for
+bit. (The server's own answers cannot show it: the logprobs of two identical runs differ too, the known noise floor.)
+
+**Chunks of 4352 tokens** (four KV blocks) now fit; 5440 ran out of memory. The tightest case is a video, whose
+embeddings stay on the GPU next to the chunk (up to 24 MiB). PyTorch takes whatever memory there is before it gives back
+its cache, so the peak of ~1980 MiB says nothing about the margin. It was measured by limiting PyTorch to 36 MiB less
+(`per_process_memory_fraction:0.92`): images passed, and the video then failed at an allocation of 1 MiB. So about 34 MiB
+are left, twice as much as before.
+
+| One request each, 2026-12-22 (before the workspace was shared by all parts) | Prompt | Generation |
+|---|---|---|
+| 32k tokens | 140.7 t/s | 14.3 t/s |
+| 100k tokens, 48 MiB of KV page copies (**the configuration**) | **134.1 t/s** | 13.9 t/s |
+| 100k tokens, 64 MiB of copies | 134.2 t/s | 14.0 t/s |
+| 100k tokens, 32 MiB of copies | 128.3 t/s | 13.4 t/s |
+
+`VLLM_QSA_STAGE_MAX_MB` stays at 48: 32 MiB (58k NVFP4 tokens) made a 100k-token prompt slower and would free memory that
+is no longer needed, and 64 gained nothing.
+
+**Speed.** The published image (3264-token chunks) and the new version (4352, with the
+[routing](#the-decode-routing-in-one-kernel-2026-12-22) of the next section) in the order image, new, new, new, image,
+new; a new server for each (`--tests generation chat edit depth --depth 32000 --long-requests 1`). In the third and last
+row, the CPU's experts were computed in two calls of the thread pool as before 2026-12-13
+(`VLLM_DP4A_CPU_MOE_PIPELINE=0`) instead of one, which made no difference on this CPU:
+
+| | Generation | Chat | 32k tokens: prompt / generation | Edits |
+|---|---|---|---|---|
+| Image | 16.4 t/s | 15.2 t/s | 126.5 / 14.2 t/s | 14.0 t/s |
+| New | 16.2 t/s | 15.2 t/s | **131.2 / 14.5 t/s** | **14.5 t/s** |
+| New, two calls | 16.0 t/s | 15.2 t/s | **130.6 / 14.4 t/s** | **14.4 t/s** |
+| New | 15.5 t/s | 15.2 t/s | **130.2 / 14.3 t/s** | **14.3 t/s** |
+| Image | 16.3 t/s | 15.2 t/s | 127.0 / 14.0 t/s | 14.1 t/s |
+| New, two calls | 16.5 t/s | 15.5 t/s | **130.2 / 14.3 t/s** | **14.5 t/s** |
+
+Prompts +3 %, generation in long contexts and edits +2-3 %, chat unchanged. (Measured before the workspace was shared by
+all parts, which changes neither the kernels nor their number.)
+
+**Quality** (retrieval, `--depth 8000 60000 --logprobs 20`, against the configuration of 2026-12-21, with both changes):
+the same 78/88 (32/32 and 9/12 at 9.4k tokens, 32/32 and 5/12 at 61k), mean KLD 0.027 and 0.023, a little above the
+noise floor (0.013-0.019). `media_check.py image video repeat images=2 video`: all right, an image 18.5 s, 2 images 35.7 s
+and 20-s videos 68-71 s to the first token.
+
 ## The Intel iGPU (not used)
 
 Measured on 2026-12-01 with the probe of [`../vllm-t550/igpu`](../vllm-t550/igpu/README.md), to see whether the UHD
@@ -2370,7 +2429,7 @@ So the iGPU is not used. It still helps by driving the display, which leaves all
   (3.7 ms per token, [above](#where-the-time-goes-now-2026-12-07); ~1-2 %, the routers and the indexer's projection
   with a quality risk). The CPU attention with fewer threads (less of the power budget at short contexts).
   A clock offset for the GPU (more clock at the same voltage, so less heat per clock): [instructions](https://github.com/AgenttiX/overclocking/blob/main/t480/gpu-undervolt.md).
-  Chunks of 4352 tokens (4 blocks; ~85 MiB more than 3264, see [above](#3264-token-prefill-chunks-2026-12-12)).
+  Chunks of 5440 tokens (5 blocks; 4352 are [in use](#vram-for-4352-token-prefill-chunks-2026-12-22)).
 
 - Qwen3.6-35B-A3B: the vision tower on the CPU (`QWEN38_VISION_DEVICE=cpu`, ~1.8 GB of RAM in FP32, which is
   nearly all pinned already), MTP, and 32-row MoE tiles for the experts that get few rows.

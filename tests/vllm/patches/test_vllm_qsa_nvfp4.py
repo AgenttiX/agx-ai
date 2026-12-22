@@ -10,6 +10,8 @@ Qwen4's QAT NVFP4 cache (kv-cache-dtype nvfp4 with v0.35-offload.patch;
 - the CPU decode attention (qsa_decode_cpu) likewise for one query row;
 - FP8 indexer keys (indexer_kv_dtype "fp8"): the prefill scores (qsa_idx_logits) and the CPU decode equal those from
   FP16 keys of the same values, bit for bit;
+- a prefill chunk's selection and attention in slices of rows, and the fused norm and RoPE with only the positions' rows
+  of the table (VLLM_QWEN4_SLICE_ROWS and VLLM_ROPE_CACHE_IN_RAM of v0.35-offload.patch): as in one piece, bit for bit;
 - (slow) the prefill kernel's time per layer with NVFP4 and FP8 rows.
 
 They need PyTorch with CUDA, nvcc, a GPU and vLLM, and are skipped otherwise. In the vllm-pascal image (which has
@@ -240,6 +242,59 @@ def test_prefill(cc: types.ModuleType, uva: types.FunctionType) -> None:
                 assert excess <= 0, f"prefill {name} stage {stage_pages} variant {variant}: max error {err}"
             print(f"prefill ({name}, staged pages {stage_pages}): max abs error {err:.2e}, within 2 FP16 steps")
     setattr(cc, "_VARIANT", -1)  # noqa: B010
+
+
+def test_prefill_slices(cc: types.ModuleType) -> None:
+    """A chunk's selection expanded and attended in slices of rows (VLLM_QWEN4_SLICE_ROWS) as in one call, bitwise."""
+    ops = pytest.importorskip("vllm.models.qwen4_exp.nvidia.ops.qsa_indexer")
+    page, ctx, rows, width = 512, 9000, 200, TOPK + RATIO
+    q, kv, table, token_to_req, gate, _ = make_case(rows, ctx, page)
+    kv, table = kv.cuda(), table.cuda()
+    positions = torch.arange(ctx - rows, ctx, device="cuda")
+    visible = ((positions + 1) // RATIO).int()
+    blocks = torch.stack([torch.randperm(int(v), device="cuda")[:TOPK // RATIO].sort().values for v in visible]).int()
+
+    def attend(size: int) -> tuple[torch.Tensor, torch.Tensor]:
+        out, selections = torch.empty_like(q), []
+        buffer = torch.empty(size, width, dtype=torch.int32, device="cuda")
+        for start in range(0, rows, size):
+            part = slice(start, min(start + size, rows))
+            selection = buffer[:part.stop - start]
+            ops.expand_qsa_block_indices(blocks[part], positions[part], visible[part], RATIO, TOPK, selection)
+            cc.attention(q[part], kv[..., :NVW], kv[..., NVW:], selection, table, token_to_req[part], gate[part],
+                         out[part], D**-0.5, 1.0, None)
+            selections.append(selection.clone())
+        return out, torch.cat(selections)
+
+    want, want_selection = attend(rows)
+    for size in (64, 100):
+        got, selection = attend(size)
+        assert torch.equal(selection, want_selection)
+        assert torch.equal(got, want), size
+
+
+def test_rope_rows() -> None:
+    """The fused norm and RoPE with only the positions' rows of the table (VLLM_ROPE_CACHE_IN_RAM) as with all of it."""
+    if not torch.cuda.is_available():
+        pytest.skip("needs a GPU")
+    fused = pytest.importorskip("vllm.model_executor.layers.fused_qk_norm_rope").fused_qk_rmsnorm_rope_gate
+    torch.manual_seed(6)
+    rows, rotary = 300, 64
+    angles = torch.arange(20000, device="cuda").float()[:, None] / 10000 ** (
+        torch.arange(0, rotary, 2, device="cuda").float() / rotary)
+    table = torch.cat([angles.cos(), angles.sin()], dim=-1).half()
+    host = table.cpu().pin_memory()
+    q_gate = torch.randn(rows, HKV * G * 2 * D, device="cuda").half()
+    k = torch.randn(rows, HKV * D, device="cuda").half()
+    norm = torch.rand(D, device="cuda").half()
+    for shape, section in (((rows,), None), ((3, rows), [12, 10, 10])):
+        positions = torch.randint(0, table.shape[0], shape, device="cuda")
+        gathered = host[positions.reshape(-1).cpu()].cuda()
+        index = torch.arange(positions.numel(), device="cuda").view(shape)
+        want, got = (
+            fused(q_gate, k, norm, norm, t, p, 1e-6, HKV * G, HKV, D, rotary, mrope_section=section, norm_beta=1.0)
+            for t, p in ((table, positions), (gathered, index)))
+        assert all(torch.equal(a, b) for a, b in zip(want, got, strict=True)), section
 
 
 @pytest.mark.slow

@@ -5,13 +5,6 @@ ideas in its section [Not tried](README.md#not-tried).
 
 - A RAM limit for the container (AGENTS.md): `docker-compose.yml` has none; it uses ~23.5 GiB of the 31 GiB. The page
   cache of the PLE file counts towards a limit, so measure the speed with one (e.g. 27 GiB) first.
-- With NVFP4, `VLLM_QSA_STAGE_MAX_MB=32` would cover more tokens (58k) than 48 did with FP8 (49k) and give back 16 MiB
-  of VRAM (the RoPE table for 262144 positions took 16 MiB more).
-
-- VRAM for Qwen4-35B-A3B (README.md#decode-kernels-2026-12-12): 15-17 MiB are left with 3264-token chunks and 48 MiB of
-  KV page copies (64 ran out of memory). Candidates: the QSA top-k buffer (25.5 MiB at 3264 tokens; the QSA layers'
-  queries in sub-chunks), the routers in int8 (40 -> 20 MiB, with a quality check), the RoPE table in RAM for prefill
-  only (its decode kernel read it over PCIe at 89 instead of 4 µs per call).
 - Decode (README.md#the-cpu-experts-kernel-2026-12-13): the CPU experts' kernel reads at the RAM's speed, and the
   compact scales (README.md#the-cpu-experts-compact-scales-2026-12-13) cut its bytes by 8 %; the next gain there needs
   a smaller weight format, with a quality check. The CPU's QSA decode attention

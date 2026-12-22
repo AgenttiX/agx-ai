@@ -594,8 +594,21 @@ run on Pascal.
     residual input (each program reads its row's stream before writing it, and the callers replace the residual with
     the result; `VLLM_HC_COMBINE_INPLACE=0` for a new buffer): one [tokens, 4 x hidden] buffer less (51 MiB for 3264
     tokens). `VLLM_ROPE_CACHE_IN_RAM=1` keeps the QSA layers' RoPE table (`nvidia/qsa.py`; 16 MiB for 131072
-    positions) in pinned RAM, read over PCIe (UVA); not used, as the fused norm and RoPE kernel then took 89 instead of
-    4 us per call in decode on the MX150.
+    positions) in pinned RAM. Since 2026-12-22, the rows of a step's positions are gathered into a GPU tensor before the
+    fused norm and RoPE kernel (`_project_qkv_gate`), which had read them over PCIe for each head and value (89 instead
+    of 4 us per call in decode on the MX150).
+  - A lower activation peak of Qwen4Exp's prefill chunks (2026-12-22, the same results;
+    [`../vllm-t480`](../vllm-t480/README.md#vram-for-4352-token-prefill-chunks-2026-12-22)):
+    `VLLM_QWEN4_SLICE_ROWS=N` (default 0, off) gives the QSA layers a top-k buffer of N rows (without speculative
+    decoding and HiSparse, below sm_80), in which `Qwen4ExpQSAImpl.attend` expands the selection and attends slice by slice,
+    and computes the PLE projections (`ple_layer.py`) and the
+    hyper-connections' up projection and gates (`_up_gate_mix`) in slices of N rows. Always on in eager prefills: the QSA
+    layers copy v and the indexer's part out of their projection and release it (`qsa.py`); the Gated DeltaNet layers
+    keep only z of theirs after the recurrence; the layer with the PLE combines its streams in place and writes the
+    PLE's result back into them (`model.py`); and the shared MoE workspace, if it is large enough as it is
+    (`workspace_view` in `v1/worker/workspace.py`), takes the hyper-connections' norm, the PLE's output, the Gated
+    DeltaNet's convolution output and then z (with `VLLM_GDN_RECURRENT_PREFILL=1`), and the QSA layers' query and gate
+    (with `VLLM_ROPE_CACHE_IN_RAM=1`) or otherwise their copies of the KV pages, as nothing else uses it at that time.
   - Qwen4Exp's hyper-connection mix of a decode step in one kernel (2026-12-12, `VLLM_HC_UP_MIX`, default 1;
     `_agx_mix_decode` in `models/qwen4_exp/nvidia/hyperconnection.py`, `dp4a_hc_up_mix` of `dp4a_w4a8.py` and `.cu`):
     for one token with the dp4a int4 up projection (4 streams, low rank 256), `hc_silu`, the activation's quantization,

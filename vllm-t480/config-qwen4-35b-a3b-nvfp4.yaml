@@ -77,9 +77,12 @@ mamba-ssm-cache-dtype: float16
 # (README.md#3264-token-prefill-chunks-2026-12-12): the hyper-connection combine in place and the MoE's SiLU in
 # its GEMM (both default) and a cuBLAS workspace of 128 KiB per stream (CUBLAS_WORKSPACE_CONFIG of docker-compose.yml).
 # Without them, 3264 ran out of memory in the first prompt.
+# 4352 (4 blocks, since 2026-12-22) with the VRAM freed by VLLM_QWEN4_SLICE_ROWS and VLLM_ROPE_CACHE_IN_RAM of
+# docker-compose.yml and by the patches (README.md#vram-for-4352-token-prefill-chunks-2026-12-22): a 32k-token prompt 3-4
+# % faster. 5440 ran out of memory by 44 MiB.
 # mamba-ssm-cache-dtype and kv-cache-dtype set the block size: check this value after changing them. (With NVFP4,
 # vLLM still sizes the blocks as for FP8: 1088 tokens.)
-max-num-batched-tokens: 3264
+max-num-batched-tokens: 4352
 max-num-seqs: 1
 # One renderer worker, as before v0.35.0, which takes 4 by default: each keeps a copy of the tokenizer in RAM.
 renderer-num-workers: 1
