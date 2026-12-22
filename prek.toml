@@ -31,11 +31,11 @@ id = "fix-byte-order-marker"
 exclude = '(\.(patch|diff)$|^\.claude/skills$)'
 priority = 3
 
-# The order of the keys and the non-ASCII characters are kept.
+# The keys are sorted, except for the top keys, which come first. The non-ASCII characters are kept.
 # Generated data is skipped: formatting would put each number of the expert rankings on its own line.
 [[repos.hooks]]
 id = "pretty-format-json"
-args = ["--autofix", "--no-ensure-ascii", "--no-sort-keys"]
+args = ["--autofix", "--no-ensure-ascii", "--top-keys", "name,version,description"]
 exclude = '(^agx_ai/owui2pdf/example\.json|^vllm-.*/(rankings(-measured)?|orcarouter)\.json)$'
 priority = 4
 

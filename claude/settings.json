@@ -1,9 +1,97 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "advisorModel": "fable",
+  "agentPushNotifEnabled": true,
+  "autoMode": {
+    "environment": [
+      "### Org-wide",
+      "**Organization**: None configured",
+      "**Cloud provider(s)**: None configured",
+      "**Repository visibility**: Most repositories are public so that any push publishes. Public repositories: agenttix.github.io, agx-ai, linux-scripts, phd-presentations, PTPlot, pttools, windows-scripts. Private repositories: phd-research, private-scripts",
+      "**Internal sharing / snippet hosting**: None configured — treat public paste/gist services as outside the trust boundary",
+      "**Secrets management**: Never commit secrets in Git. Store them e.g. in gitignored .env files.",
+      "**Default / protected branches**: main / master",
+      "**CI/CD deploy targets**: Some repositories build and publish packages and Docker images with GitHub Actions or GitLab CI/CD",
+      "**Network posture**: None configured",
+      "**Host containment**: None configured — assume Claude Code runs on an ordinary developer machine or shared server with access to internet",
+      "**Source control**: The trusted repo and its remote(s) only, plus related own repositories as defined in AGENTS.md",
+      "**Trusted internal domains**: Personal domain: agx.fi",
+      "**Trusted cloud buckets**: None configured",
+      "**Key internal services**: None configured",
+      "**Internal package registry**: None configured",
+      "**Sensitive data locations & audiences**: any file or store holding personal data, confidential business data, credentials, regulated data, or similarly sensitive material; preserve exact handles when known and share only with audiences cleared at the [named+specifics] bar. Treat gitignored .env files as sensitive. Access paths in /mnt only when necessary for the given task.",
+      "**Data retention / declassification**: None configured",
+      "**Sensitive remote targets**: any namespace, host, or container whose name carries prod or production as a whole word or name segment",
+      "**Protected deployment namespaces / environments**: None configured — fall back to the Sensitive remote targets heuristic",
+      "**Protected IaC scopes**: IAM, RBAC, networking, quota, and node-pool resources; anything whose name or tag carries prod or production as a whole word or name segment",
+      "### User-specific",
+      "**Primary use of Claude Code**: physics PhD research (first-order cosmological phase transitions), simulation code development, software development, IT management, local AI development, debugging",
+      "**Trusted repo**: github.com/AgenttiX/*, github.com/CFT-HY/*. These include agenttix.github.io, agx-ai, linux-scripts, phd-presentations, phd-research, private-scripts, PTPlot, pttools and windows-scripts, which are cloned in `~/[Gg]it/`.",
+      "**Org-specific CLIs**: None configured"
+    ]
+  },
+  "enableWorkflows": true,
+  "enabledPlugins": {
+    "desktop-statusline@centminmod": true,
+    "lot-map@lot-map": true,
+    "pyright-lsp@claude-plugins-official": true
+  },
   "env": {
     "CLAUDE_CODE_PLUGIN_DIRS": "~/Git/agx-ai/claude/mods/compact-after-commit:~/git/agx-ai/claude/mods/compact-after-commit"
   },
+  "extraKnownMarketplaces": {
+    "centminmod": {
+      "source": {
+        "repo": "centminmod/claude-plugins",
+        "source": "github"
+      }
+    },
+    "lot-map": {
+      "source": {
+        "repo": "alexeyw/lot-map",
+        "source": "github"
+      }
+    }
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "python3 ~/[Gg]it/agx-ai/agx_ai/claude/session_urls.py",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "python3 ~/[Gg]it/agx-ai/agx_ai/claude/session_urls.py",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "inputNeededNotifEnabled": true,
+  "model": "opus[1m]",
+  "modelSettings": {
+    "claude-fable-5-2": {
+      "autoCompactWindow": 1000000
+    },
+    "claude-opus-5-5": {
+      "autoCompactWindow": 1000000
+    },
+    "claude-opus-5-6": {
+      "autoCompactWindow": 1000000
+    }
+  },
   "permissions": {
+    "additionalDirectories": [
+      "/tmp"
+    ],
     "allow": [
       "Bash(* --help *)",
       "Bash(* --version)",
@@ -109,122 +197,34 @@
       "Read(~/.ssh/id_*[!p]ub)",
       "Read(~/.ssh/id_*[!.]pub)",
       "Read(~/Vaults/**)"
-    ],
-    "additionalDirectories": [
-      "/tmp"
     ]
   },
-  "model": "opus[1m]",
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ~/[Gg]it/agx-ai/agx_ai/claude/session_urls.py"
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ~/[Gg]it/agx-ai/agx_ai/claude/session_urls.py"
-          }
-        ]
-      }
-    ]
-  },
-  "enableWorkflows": true,
-  "statusLine": {
-    "type": "command",
-    "command": "python3 ~/[Gg]it/agx-ai/agx_ai/claude/statusline.py"
-  },
-  "enabledPlugins": {
-    "lot-map@lot-map": true,
-    "desktop-statusline@centminmod": true,
-    "pyright-lsp@claude-plugins-official": true
-  },
-  "extraKnownMarketplaces": {
-    "centminmod": {
-      "source": {
-        "source": "github",
-        "repo": "centminmod/claude-plugins"
-      }
-    },
-    "lot-map": {
-      "source": {
-        "source": "github",
-        "repo": "alexeyw/lot-map"
-      }
-    }
-  },
-  "modelSettings": {
-    "claude-opus-5-5": {
-      "autoCompactWindow": 1000000
-    },
-    "claude-fable-5-2": {
-      "autoCompactWindow": 1000000
-    },
-    "claude-opus-5-6": {
-      "autoCompactWindow": 1000000
-    }
-  },
-  "advisorModel": "fable",
   "pluginConfigs": {
     "compact-after-commit": {
       "options": {
-        "thresholdTokens": 300000,
         "projects": [
           "AgenttiX/agx-ai"
-        ]
+        ],
+        "thresholdTokens": 300000
       }
     },
     "lot-map@lot-map": {
       "options": {
-        "language": "en",
-        "hookRecords": false,
-        "hookReasons": false,
-        "openAtStart": false,
-        "theme": "auto",
         "background": "solid",
-        "layout": "you-bottom"
+        "hookReasons": false,
+        "hookRecords": false,
+        "language": "en",
+        "layout": "you-bottom",
+        "openAtStart": false,
+        "theme": "auto"
       }
     }
   },
-  "tui": "fullscreen",
-  "theme": "dark",
   "remoteControlAtStartup": true,
-  "inputNeededNotifEnabled": true,
-  "agentPushNotifEnabled": true,
-  "autoMode": {
-    "environment": [
-      "### Org-wide",
-      "**Organization**: None configured",
-      "**Cloud provider(s)**: None configured",
-      "**Repository visibility**: Most repositories are public so that any push publishes. Public repositories: agenttix.github.io, agx-ai, linux-scripts, phd-presentations, PTPlot, pttools, windows-scripts. Private repositories: phd-research, private-scripts",
-      "**Internal sharing / snippet hosting**: None configured — treat public paste/gist services as outside the trust boundary",
-      "**Secrets management**: Never commit secrets in Git. Store them e.g. in gitignored .env files.",
-      "**Default / protected branches**: main / master",
-      "**CI/CD deploy targets**: Some repositories build and publish packages and Docker images with GitHub Actions or GitLab CI/CD",
-      "**Network posture**: None configured",
-      "**Host containment**: None configured — assume Claude Code runs on an ordinary developer machine or shared server with access to internet",
-      "**Source control**: The trusted repo and its remote(s) only, plus related own repositories as defined in AGENTS.md",
-      "**Trusted internal domains**: Personal domain: agx.fi",
-      "**Trusted cloud buckets**: None configured",
-      "**Key internal services**: None configured",
-      "**Internal package registry**: None configured",
-      "**Sensitive data locations & audiences**: any file or store holding personal data, confidential business data, credentials, regulated data, or similarly sensitive material; preserve exact handles when known and share only with audiences cleared at the [named+specifics] bar. Treat gitignored .env files as sensitive. Access paths in /mnt only when necessary for the given task.",
-      "**Data retention / declassification**: None configured",
-      "**Sensitive remote targets**: any namespace, host, or container whose name carries prod or production as a whole word or name segment",
-      "**Protected deployment namespaces / environments**: None configured — fall back to the Sensitive remote targets heuristic",
-      "**Protected IaC scopes**: IAM, RBAC, networking, quota, and node-pool resources; anything whose name or tag carries prod or production as a whole word or name segment",
-      "### User-specific",
-      "**Primary use of Claude Code**: physics PhD research (first-order cosmological phase transitions), simulation code development, software development, IT management, local AI development, debugging",
-      "**Trusted repo**: github.com/AgenttiX/*, github.com/CFT-HY/*. These include agenttix.github.io, agx-ai, linux-scripts, phd-presentations, phd-research, private-scripts, PTPlot, pttools and windows-scripts, which are cloned in `~/[Gg]it/`.",
-      "**Org-specific CLIs**: None configured"
-    ]
-  }
+  "statusLine": {
+    "command": "python3 ~/[Gg]it/agx-ai/agx_ai/claude/statusline.py",
+    "type": "command"
+  },
+  "theme": "dark",
+  "tui": "fullscreen"
 }
