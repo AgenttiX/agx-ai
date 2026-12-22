@@ -1,6 +1,6 @@
 ---
 name: update-deps
-description: Update the uv dependencies of this repository - the lock file of the agx-ai package and that of the OpenVINO converter (openvino-npu-convert) - after verifying that the working tree is clean and that the lints and unit tests pass before the update, and then fix the issues found by the lints, the unit tests and the Docker build of the converter, and commit the result. Use when asked to update, upgrade or bump the dependencies, the Python packages or uv.lock, or to fix Dependabot alerts of Python packages. Not for updating vLLM or its images (update-vllm) or the base images of the Dockerfiles.
+description: Update the uv dependencies of this repository - the lock file of the agx-ai package and that of the OpenVINO converter (openvino-npu-convert) - after verifying that the working tree is clean and that the latest commit has passed CI, and then fix the issues found by the lints, the unit tests and the Docker build of the converter, and commit the result. Use when asked to update, upgrade or bump the dependencies, the Python packages or uv.lock, or to fix Dependabot alerts of Python packages. Not for updating vLLM or its images (update-vllm) or the base images of the Dockerfiles.
 ---
 
 # Update the uv dependencies
@@ -24,26 +24,30 @@ The vLLM images are not built from these lock files.
    Do not stash or commit them: they may be the user's unfinished work or that of another session.
 2. Run `git pull --rebase`.
 
-## 2. Check that the lints and the tests pass before the update
+## 2. Check that the latest commit has passed CI
 
-The GitHub Actions of this repository only build Docker images, so there is no CI result to look at.
-Install the current versions and run the lints and the unit tests at the same time,
-so that later failures can be told apart from old ones:
+The CI workflow is [`.github/workflows/main.yml`](../../../.github/workflows/main.yml) with the name `CI`.
+It runs on every push: the build, the lint, the type checks with both extras, and the unit tests.
+The other workflows only build Docker images: their results do not matter here.
 
-```bash
-LOGS=...  # a directory in the scratchpad
-uv sync --extra vllm && UV_PROJECT_ENVIRONMENT=.venv-openvino uv sync --extra openvino || exit 1
-(./lint.sh > "$LOGS/lint.log" 2>&1; echo "lint: exit code $?") &
-(timeout 30m uv run pytest > "$LOGS/pytest.log" 2>&1; echo "pytest: exit code $?") &
-wait
-```
+1. Find the CI run of the latest commit:
+   `gh run list --workflow CI --commit "$(git rev-parse HEAD)" --json databaseId,status,conclusion,url,createdAt`
+2. Act on the most recent run:
+   - `completed` with the conclusion `success`: continue to step 3.
+   - `completed` with any other conclusion: **stop**, and give the user the URL of the run and the names of the
+     failed jobs (`gh run view <id> --json jobs --jq '.jobs[] | select(.conclusion != "success") | .name'`).
+     If the user wants to continue anyway, do not count these failures as caused by the update.
+   - `queued` or `in_progress`: wait for it with `gh run watch <id> --exit-status --interval 30` as a background
+     command, and then act on its conclusion. Do not poll with short sleeps.
+   - No run exists: the commit has most likely not been pushed (`git status -sb`).
+     Ask the user for permission to run `git push` (use AskUserQuestion). List the commits (`git log origin/main..`)
+     and the Docker images that the push would build (the workflows whose `paths` match the changed files).
+     If the user declines, **stop**. If they agree, push, wait for the run to appear and to finish,
+     and act on its conclusion. If no run appears within a few minutes, **stop** and tell the user.
 
-- Sync both environments first, as above. Otherwise the parallel commands would install packages while the others run.
-- This takes about a minute (as of 2026-12, the lints 5 s and the tests 40 s on agx-z2e), plus the installation.
-- Compare the skipped tests too: some tests need a GPU or a running LLM server, and are skipped without them.
-
-If something fails, **stop** and report the failures. Continue only if the user says so,
-and then do not count these failures as caused by the update.
+The CI skips the tests that need a GPU, a CUDA toolkit or a running LLM server. The GPU tests are skipped on the host too,
+as `uv.lock` has the CPU version of PyTorch: they run only in the vLLM images. List the skipped tests for step 5 with
+`gh run view <id> --log | grep SKIPPED`.
 
 ## 3. Update the agx-ai package
 
@@ -106,14 +110,18 @@ They take about a minute, but the Docker build can take longer when it has to do
 so run them as a background command:
 
 ```bash
-LOGS=...  # as in step 2, but another directory, so that the logs can be compared
+LOGS=...  # a directory in the scratchpad
 (./lint.sh > "$LOGS/lint.log" 2>&1; echo "lint: exit code $?") &
-(timeout 30m uv run pytest > "$LOGS/pytest.log" 2>&1; echo "pytest: exit code $?") &
+(timeout 30m uv run pytest -rs > "$LOGS/pytest.log" 2>&1; echo "pytest: exit code $?") &
 (docker build -f openvino-npu-convert/Dockerfile -t openvino-npu-convert:update-deps . > "$LOGS/docker.log" 2>&1; echo "docker: exit code $?") &
 wait
 ```
 
-1. **Lints and unit tests:** compare with step 2, including the number of skipped tests.
+1. **Lints and unit tests:** these passed in the CI before the update (step 2), so a new failure is usually caused by
+   the update. The exception is a test that the CI skips but the host runs, e.g. with a local LLM server.
+   Compare the skipped tests with those of the CI: no new test should be skipped because a package can no longer
+   be imported. (`tests/test_vllm_cpu_vision.py` was already skipped in 2026-12, as torchaudio needs the CUDA version
+   of PyTorch.)
 2. **The converter's image** (only if `openvino-npu-convert/uv.lock` changed). Check that the converters can be imported
    with the new versions, and then remove the image:
    ```bash
@@ -152,9 +160,12 @@ If you changed anything in this step, run all the checks of step 5 again with th
 
 ## 7. Commit and report
 
-Commit the changes to `main` with the title `Update the uv dependencies`, the most important version changes
-and the fixes in the message. If the exact versions of the converter changed, commit them separately.
+Commit the changes to the current branch (which can be `main`) with the title `Update the uv dependencies`,
+the most important version changes and the fixes in the message.
+If the exact versions of the converter changed, commit them separately.
 Do not push unless the user asks you to. Mention that pushing a change in `openvino-npu-convert/` builds its image.
+If the user asks you to push, wait for the CI run of the commit as in step 2, and report its result.
+If it fails although the local checks passed, fix the cause as in step 6.
 
 In addition to the list that [`AGENTS.md`](../../../AGENTS.md) requires, report:
 

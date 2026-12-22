@@ -43,6 +43,9 @@ abbreviated as `agx` in the hostnames.
     (A plain `uv sync` removes the `vllm` extra from `.venv`; `./lint.sh` installs it again.)
     All checks are run even if some of them fail. The exit code is 0 if all checks pass,
     the exit code of the failed check if exactly one check fails, and 100 if multiple checks fail.
+- `./.github/workflows/main.yml` (the workflow `CI`) runs the build, the lints, the type checks and the unit tests
+  on every push. It has no GPU or LLM server, so it skips the tests that need them.
+  Keep its type checks in sync with `./lint.sh`.
 
 
 ## Creating a new LLM backend configuration

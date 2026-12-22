@@ -1,0 +1,134 @@
+name: CI
+# The build, lint, type checks and unit tests of the agx-ai package, based on the CI of PTtools
+# (https://github.com/CFT-HY/pttools/blob/dev/.github/workflows/main.yml).
+# The Docker images are built by the other workflows.
+#
+# Job dependencies:
+# build, lint, typecheck -> test
+on:
+  push:
+  # The push event does not run the CI for pull requests from forks.
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+# A new commit cancels the CI of an older one on the same branch.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+# The Python version is specified in the .python-version file, which uv reads automatically.
+jobs:
+  build:
+    # The pull requests from the branches of this repository are already tested by the push event,
+    # so the pull_request event runs the CI only for pull requests from forks.
+    # The test job depends on this one, and is therefore skipped as well.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build
+        run: uv build
+      - name: Run Twine checks
+        run: uvx twine check dist/*
+      - name: Upload built artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: Python packages
+          path: dist
+          if-no-files-found: error
+  lint:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Run Ruff
+        uses: astral-sh/ruff-action@v4.1.0
+        # The version of Ruff is read from uv.lock, so that the CI uses the same version
+        # as lint.sh and the pre-commit hooks, and new rules of the latest version do not fail the CI.
+        with:
+          version-file: uv.lock
+  typecheck:
+    # These are the type checks of lint.sh. Keep them in sync.
+    # The vllm and openvino extras conflict (different PyTorch versions), so each has a job of its own.
+    name: typecheck (${{ matrix.extra }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    # The vllm extra takes over 6 GB, so ubuntu-slim is not used here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # All the code. vLLM and Triton are for agx_ai/vllm, which runs in the vLLM images.
+          - extra: vllm
+            paths: ""
+            coverage: true
+          # The converters, against OpenVINO and NNCF
+          - extra: openvino
+            paths: agx_ai/openvino
+            coverage: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          activate-environment: true
+      - name: Install requirements
+        run: uv sync --locked --extra "${EXTRA}"
+        env:
+          EXTRA: ${{ matrix.extra }}
+      - name: Run Pyrefly
+        run: |
+          # CHECK_PATHS is intentionally unquoted, so that an empty value gives no argument.
+          # shellcheck disable=SC2086
+          pyrefly check --output-format=full-text-with-github ${CHECK_PATHS}
+        env:
+          CHECK_PATHS: ${{ matrix.paths }}
+      - name: Run Pyrefly coverage
+        if: ${{ !cancelled() && matrix.coverage }}
+        run: pyrefly coverage check --output-format=full-text-with-github
+  test:
+    needs: [build, lint, typecheck]
+    # The tests that need a GPU, a CUDA toolkit or a running LLM server are skipped here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Install apt packages
+        # For the tests of claude2pdf and owui2pdf (Pandoc) and those of the test videos (FFmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg pandoc
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          activate-environment: true
+      - name: Install requirements
+        # The vllm extra is for the tests of agx_ai/vllm, which are skipped without PyTorch.
+        run: uv sync --locked --extra vllm
+      - name: Run tests
+        # "shell: bash" runs the script with "set -o pipefail", so a failure of pytest is not hidden by tee.
+        shell: bash
+        # -rs lists the skipped tests and the reasons.
+        run: pytest -rs 2>&1 | tee pytest.txt
+      - name: Upload results
+        # The results are uploaded also if the tests fail, but not if the workflow is cancelled.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: Test results
+          path: |
+            coverage.json
+            coverage.xml
+            htmlcov
+            pytest.txt
+            test-results
+          if-no-files-found: error
