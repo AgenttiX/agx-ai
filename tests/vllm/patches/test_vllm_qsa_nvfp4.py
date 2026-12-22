@@ -7,6 +7,7 @@ Qwen4's QAT NVFP4 cache (kv-cache-dtype nvfp4 with v0.35-offload.patch;
   values, round to nearest even), random rows plus all-zero, tiny and NaN groups;
 - the prefill attention (qsa_cc with NVFP4 rows) against FP32 attention over the dequantized rows, with the pages read
   from the cache in VRAM or in pinned host memory, and from GPU copies of all or some of them, in each variant;
+- the split-key decode attention (qsa_cc with a few rows), NVFP4 and FP8 rows, also in a CUDA graph;
 - the CPU decode attention (qsa_decode_cpu) likewise for one query row;
 - FP8 indexer keys (indexer_kv_dtype "fp8"): the prefill scores (qsa_idx_logits) and the CPU decode equal those from
   FP16 keys of the same values, bit for bit;
@@ -166,10 +167,12 @@ def reference_attention(
     page: int,
     scale: float,
 ) -> torch.Tensor:
-    """FP32 attention of each row over its selected tokens' dequantized rows, gated as the kernels."""
+    """FP32 attention of each row over its selected tokens' rows (NVFP4, or values in FP32), gated as the kernels."""
     out = torch.empty(q.shape, dtype=torch.float16)
-    k_all = dequantize_ref(kv[..., :NVW].cpu())
-    v_all = dequantize_ref(kv[..., NVW:].cpu())
+    if kv.is_floating_point():
+        k_all, v_all = kv.cpu().split(D, dim=-1)
+    else:
+        k_all, v_all = dequantize_ref(kv[..., :NVW].cpu()), dequantize_ref(kv[..., NVW:].cpu())
     qf, gf = q.float().cpu(), gate.float().cpu()
     for r in range(q.shape[0]):
         count = int(indices[r, -1])
@@ -297,6 +300,35 @@ def test_rope_rows() -> None:
         assert all(torch.equal(a, b) for a, b in zip(want, got, strict=True)), section
 
 
+@pytest.mark.parametrize("rows", [1, 2, 3, 15])
+@pytest.mark.parametrize("ctx", [20, 1803, 6000])  # fewer keys than splits x 8, than the top-k, and more
+def test_split_decode(cc: types.ModuleType, rows: int, ctx: int) -> None:
+    """A few rows with their keys split over warps, called directly and replayed from a CUDA graph."""
+    page = 512
+    q, kv, table, token_to_req, gate, indices = make_case(rows, ctx, page)
+    # The same values as FP8 rows: E4M3 bytes, whose decode's 2^-8 the caller's scales take back.
+    values = torch.cat([dequantize_ref(kv[..., :NVW]), dequantize_ref(kv[..., NVW:])], dim=-1)
+    f8 = values.to(torch.float8_e4m3fn)
+    ind, tab = indices.cuda(), table.cuda()
+    for cache_, width, fold in ((kv, NVW, 1.0), (f8.view(torch.uint8), D, 256.0)):
+        want = reference_attention(
+            q, kv if width == NVW else f8.float(), indices, table, token_to_req, gate, page, D**-0.5
+        )
+        cache = cache_.cuda()
+        k, v = cache[..., :width], cache[..., width:]
+        out = torch.full_like(q, float("nan"))
+        cc.attention(q, k, v, ind, tab, token_to_req, gate, out, D**-0.5 * fold, fold, None)
+        assert max_excess(out, want) <= 0, f"width {width}"
+        replayed = torch.full_like(q, float("nan"))
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            cc.attention(q, k, v, ind, tab, token_to_req, gate, replayed, D**-0.5 * fold, fold, None)
+        replayed.fill_(float("nan"))
+        graph.replay()
+        torch.cuda.synchronize()
+        assert torch.equal(replayed, out), f"width {width}: the CUDA graph's output differs"
+
+
 @pytest.mark.slow
 def test_prefill_speed(cc: types.ModuleType) -> None:
     """One QSA layer of a 3264-token chunk over 2048 selected keys each, NVFP4 against FP8 rows on the GPU."""
@@ -371,6 +403,8 @@ def test_index_fp8_prefill(cc: types.ModuleType) -> None:
 
     (The kernel's 2^-8 and 2^8 are exact.) The keys are gathered by stage_index_keys from an FP8 cache.
     """
+    if torch.cuda.get_device_capability()[0] >= 7:
+        pytest.skip("the indexer's CUDA-core kernel is for GPUs below sm_70")
     torch.manual_seed(5)
     page, pages, rows = 64, 40, 300  # 2 requests of 150 query rows over up to 2560 columns
     k8, k16 = _fp8_keys(2 * pages * page)

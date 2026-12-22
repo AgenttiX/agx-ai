@@ -349,12 +349,12 @@ run on Pascal.
         For measurements: `VLLM_DP4A_CPU_MOE_STATS=FILE` writes how often each expert of each layer was selected
         (one line per layer, every 3000 calls), `VLLM_DP4A_CPU_MOE_PROFILE=N` the time of the phases (of the pipelined decode only the total).
         Since 2026-12-13, decode computes the gate and the up row of an expert in one loop and the down rows in pairs
-        (`multi_row_dot`, bit-identical), and `VLLM_DP4A_CPU_MOE_PREFETCH=BYTES` (default 0, off; the T480 uses 1024)
+        (`multi_row_dot`, bit-identical), and `VLLM_DP4A_CPU_MOE_PREFETCH=BYTES` (default 0, off; the T480 and the T550 use 1024)
         adds software prefetches that many bytes ahead in each weight row: the i7-8550U's L2 prefetcher stops at every
         4 KiB boundary. A MoE layer of Qwen4-35B-A3B on the T480 0.634 -> 0.585 ms with the pairs, 0.499 ms with the
         prefetches too (28 GB/s; a plain read of the RAM reaches 24-31 GB/s), chat +5 % in the server
-        ([`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13)). Not measured on the T550, whose
-        i7-1260P was slower with prefetches 2-8 rows ahead. If every 4 consecutive scales of each row of an expert
+        ([`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13)). On the T550's i7-1260P, 4 % less time
+        per layer and chat +3 % ([`../vllm-t550`](../vllm-t550/changelog.md#the-cpu-experts-prefetches-2026-12-22)). If every 4 consecutive scales of each row of an expert
         tensor are equal (GPTQ's group 128 regrouped to 32, e.g. `convert_qwen4_gptq_dp4a.py`), decode reads a copy
         with one scale per 128 values (`compact_scales`, built on the first call; a quarter of the scales' RAM more,
         0.47 GiB for Qwen4-35B-A3B; `VLLM_DP4A_CPU_MOE_COMPACT_SCALES=0` turns it off): 8 % fewer bytes,
@@ -534,7 +534,10 @@ run on Pascal.
     heads each, half the registers, twice the warps per SM) and half2 products for Q K^T and P V (FP16 runs at twice
     the FP32 rate on sm_70+; scores, softmax and accumulators in FP32) takes 55 ms (`VLLM_QSA_CC_VARIANT`: bit 0
     half2, bit 1 two warps, bit 2 prefetching the next tile, which spilled; default 3 on sm_70+, 0 below). Outputs
-    within 1e-4 of Triton's.
+    within 1e-4 of Triton's. Since 2026-12-22 also in decode (up to 15 rows, also in CUDA graphs), with FP8 on sm_70+
+    and with NVFP4 on all these GPUs: the keys of a row split over 8-32 warps (`VLLM_QSA_CC_SPLITS`), whose sums
+    `qsa_merge_kernel` adds. One row over 2048 keys on the T550: 0.044 ms, Triton with FP8 0.167 ms, the unsplit kernel
+    with NVFP4 0.66 ms ([`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#nvfp4-kv-cache-2026-12-22)).
   - Qwen4Exp's QSA indexer prefill on CUDA cores below sm_70 (2026-12-07, `qsa_idx_logits` in
     [`patches/qsa_cc.cu`](patches/qsa_cc.cu), `index_logits` and `stage_index_keys` in
     [`../agx_ai/vllm/patches/qsa_cc.py`](../agx_ai/vllm/patches/qsa_cc.py), called by `qsa_select_paged_prefill` in

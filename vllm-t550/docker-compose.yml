@@ -121,6 +121,8 @@ services:
       # - ./config-gemma-4-e2b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro
+      # The same with an NVFP4 KV cache: 184320 instead of 106496 tokens
+      # - ./config-qwen4-35b-a3b-nvfp4.yaml:/etc/vllm/config.yaml:ro
       # Nsight Compute and the CUDA sanitizer of the host, for profiling and debugging the kernels: start the server
       # under /opt/ncu/ncu or /opt/compute-sanitizer/compute-sanitizer. The paths are those of the packages
       # nsight-compute-2026.2.1 and cuda-sanitizer-13-3 (adjust the versions to the host).

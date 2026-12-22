@@ -26,6 +26,12 @@
 //   per layer: 62 (31) ms for the original (0), 63 (30) half2, 66 (38) 4 heads, 55.5 (29.5) both (3, the default on
 //   sm_70+), and 59-96 (33-53) with prefetch (spills). The same outputs within 1e-4 (Triton's: 410 (223) ms).
 //
+// - Split keys (2026-12-22, SP) for a few rows (decode): one warp per head group walks the 2048 keys in sequence, 0.58-
+//   0.95 ms for one row on the T550 however idle the GPU is. So `splits` warps each take every splits-th tile of the
+//   keys, and qsa_merge_kernel adds their sums, as Triton's split-K. One row on the T550 with 32 splits: 0.044 ms with
+//   FP8 or NVFP4 rows (Triton with FP8: 0.167 ms); 2 rows 0.078 (16 splits), 4 rows 0.12-0.13 ms (8 splits). Always
+//   with FP32 products and 4 heads per warp, the fastest or within 0.005 ms of it.
+//
 // - NVFP4 (2026-12-20): the K/V cache in Qwen4's QAT NVFP4 format instead of FP8 (rows of 144 instead of 256 bytes,
 //   so 1.7 times the tokens in the same memory), decoded with integer bit moves (decode_nv, scale_nv: Pascal has no
 //   FP4/FP8 conversion) and FP32 products; qsa_store_nvfp4 below writes it.
@@ -120,7 +126,9 @@ __device__ __forceinline__ void reduce_scatter_step(float (&p)[N], int lane) {
 // keys and values are loaded before the current tile is computed.
 // NV: an NVFP4 cache (FP32 products only, H2 false); its values decode to x 2^-22, which the host folds into
 // score_scale and output_scale.
-template <bool H2, int GH, bool PF, bool NV = false>
+// SP: split keys for a few rows (decode): `splits` warps per row and head group, each over every splits-th tile, which
+// write their unnormalized sums to `partial` for qsa_merge_kernel.
+template <bool H2, int GH, bool PF, bool NV = false, bool SP = false>
 __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     const half* __restrict__ q, const uint8_t* __restrict__ kc, const uint8_t* __restrict__ vc,
     const int* __restrict__ indices, const int* __restrict__ block_table, const int* __restrict__ token_to_req,
@@ -128,7 +136,7 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     int topk, int page_size, int table_width, int num_blocks, int num_requests, long sq_row, long sq_head, long s_block,
     long s_token, long s_map, long staged_delta, long s_sblock, long s_stoken, long s_shead,
     long s_head, long s_ind, long s_table, long so_row, long so_head, long sg_row, long sg_head, float score_scale,
-    float output_scale) {
+    float output_scale, float* __restrict__ partial, int splits) {
   constexpr int NP = GH * KT;   // partial scores per lane and tile
   constexpr int SPL = NP / 32;  // complete scores per lane after the reduce-scatter
   constexpr int SPLIT = G / GH;  // warps per (row, KV head)
@@ -136,8 +144,12 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
   __shared__ float4 smem[WPB][2][NP / 4];
   const int lane = threadIdx.x & 31;
   const int warp = threadIdx.x >> 5;
-  const int unit = blockIdx.x * WPB + warp;
-  if (unit >= rows * kv_heads * SPLIT) return;
+  int unit = blockIdx.x * WPB + warp;
+  if (unit >= rows * kv_heads * SPLIT * (SP ? splits : 1)) return;
+  const int split_id = SP ? unit % splits : 0;
+  if constexpr (SP) unit /= splits;
+  const int j_first = split_id * KT;
+  const int j_step = SP ? splits * KT : KT;
   const int row = unit / (kv_heads * SPLIT);
   const int kvh = (unit / SPLIT) % kv_heads;
   const int head0 = kvh * G + (unit % SPLIT) * GH;
@@ -232,17 +244,17 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     }
   };
   if constexpr (PF) {
-    if (count > 0) load_tile(0);
+    if (j_first < count) load_tile(j_first);
   }
 
-  for (int j0 = 0; j0 < count; j0 += KT) {
+  for (int j0 = j_first; j0 < count; j0 += j_step) {
     uint2 kcur[KT], vcur[KT];
     unsigned mask;
     if constexpr (PF) {
 #pragma unroll
       for (int t = 0; t < KT; ++t) kcur[t] = kraw[t], vcur[t] = vraw[t];
       mask = valid_mask;
-      if (j0 + KT < count) load_tile(j0 + KT);
+      if (j0 + j_step < count) load_tile(j0 + j_step);
     } else {
       load_tile(j0);
 #pragma unroll
@@ -375,6 +387,20 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     __syncwarp();
   }
 
+  if constexpr (SP) {
+    // partial: [rows, heads, splits, 256] the sums, then [rows, heads, splits, 2] the maxima and normalizers.
+    const long heads = (long)kv_heads * G;
+#pragma unroll
+    for (int h = 0; h < GH; ++h) {
+      const long i = (row * heads + head0 + h) * splits + split_id;
+      float4* o = reinterpret_cast<float4*>(partial + i * D + lane * DPL);
+      o[0] = make_float4(acc[h][0], acc[h][1], acc[h][2], acc[h][3]);
+      o[1] = make_float4(acc[h][4], acc[h][5], acc[h][6], acc[h][7]);
+      if (lane == 0) reinterpret_cast<float2*>(partial + rows * heads * splits * D)[i] = make_float2(m[h], l[h]);
+    }
+    return;
+  }
+
 #pragma unroll
   for (int h = 0; h < GH; ++h) {
     const float inv = l[h] > 0.f ? output_scale / fmaxf(l[h], 1.0e-20f) : 0.f;
@@ -394,6 +420,49 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
   }
 }
 
+// The splits of qsa_cc_kernel<..., SP> merged into the gated output: a warp per (row, head), lane s weights split s.
+__global__ void __launch_bounds__(WPB * 32) qsa_merge_kernel(const float* __restrict__ partial,
+                                                             const half* __restrict__ gate, half* __restrict__ out,
+                                                             int rows, int heads, int splits, long so_row, long so_head,
+                                                             long sg_row, long sg_head, float output_scale) {
+  const int lane = threadIdx.x & 31;
+  const int unit = blockIdx.x * WPB + (threadIdx.x >> 5);
+  if (unit >= rows * heads) return;
+  const int row = unit / heads, head = unit % heads;
+  const float2* ml = reinterpret_cast<const float2*>(partial + (long)rows * heads * splits * D) + (long)unit * splits;
+  const float2 own = lane < splits ? ml[lane] : make_float2(-1.0e20f, 0.f);
+  float top = own.x;
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) top = fmaxf(top, __shfl_xor_sync(FULL, top, o));
+  const float w = exp2f(own.x - top);
+  float norm = w * own.y;
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) norm += __shfl_xor_sync(FULL, norm, o);
+  float acc[DPL] = {};
+  for (int s = 0; s < splits; ++s) {
+    const float ws = __shfl_sync(FULL, w, s);
+    const float4* p = reinterpret_cast<const float4*>(partial + ((long)unit * splits + s) * D + lane * DPL);
+    const float4 a = p[0], b = p[1];
+    acc[0] = fmaf(ws, a.x, acc[0]), acc[1] = fmaf(ws, a.y, acc[1]);
+    acc[2] = fmaf(ws, a.z, acc[2]), acc[3] = fmaf(ws, a.w, acc[3]);
+    acc[4] = fmaf(ws, b.x, acc[4]), acc[5] = fmaf(ws, b.y, acc[5]);
+    acc[6] = fmaf(ws, b.z, acc[6]), acc[7] = fmaf(ws, b.w, acc[7]);
+  }
+  const float inv = norm > 0.f ? output_scale / fmaxf(norm, 1.0e-20f) : 0.f;
+  const uint4 graw = *reinterpret_cast<const uint4*>(gate + row * sg_row + head * sg_head + lane * DPL);
+  const half2* g2 = reinterpret_cast<const half2*>(&graw);
+  uint4 oraw;
+  half2* o2 = reinterpret_cast<half2*>(&oraw);
+#pragma unroll
+  for (int i = 0; i < DPL / 2; ++i) {
+    // As qsa_cc_kernel: rounded to FP16, then gated in FP32.
+    const float2 a = __half22float2(__floats2half2_rn(acc[2 * i] * inv, acc[2 * i + 1] * inv));
+    const float2 gv = __half22float2(g2[i]);
+    o2[i] = __floats2half2_rn(a.x / (1.f + __expf(-gv.x)), a.y / (1.f + __expf(-gv.y)));
+  }
+  *reinterpret_cast<uint4*>(out + row * so_row + head * so_head + lane * DPL) = oraw;
+}
+
 }  // namespace
 
 // staged_k [n, page, Hkv, 256] (optional): copies of some pages on the GPU, V at the same distance from K as in the
@@ -402,7 +471,8 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
 void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch::Tensor indices,
             torch::Tensor block_table, torch::Tensor token_to_req, torch::Tensor gate, torch::Tensor out,
             double score_scale, double output_scale, std::optional<torch::Tensor> staged_k,
-            std::optional<torch::Tensor> staged_v, std::optional<torch::Tensor> stage_map, int64_t variant) {
+            std::optional<torch::Tensor> staged_v, std::optional<torch::Tensor> stage_map, int64_t variant,
+            int64_t splits) {
   TORCH_CHECK(q.dim() == 3 && q.size(2) == D && q.scalar_type() == at::kHalf && q.stride(2) == 1);
   TORCH_CHECK(k_cache.dim() == 4 && (k_cache.size(3) == D || k_cache.size(3) == NVW) &&
               k_cache.scalar_type() == at::kByte);
@@ -464,10 +534,18 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
       qsa_cc_kernel<false, G, true, true>,  qsa_cc_kernel<false, G, true, true>,
       qsa_cc_kernel<false, 4, true, true>,  qsa_cc_kernel<false, 4, true, true>};
   TORCH_CHECK(variant >= 0 && variant < 8);
-  const int split = (variant & 2) ? G / 4 : 1;
-  const int blocks = (rows * kv_heads * split + WPB - 1) / WPB;
-  auto kernel = nv ? nv_kernels[variant] : kernels[variant];
-  kernel<<<blocks, WPB * 32, 0, c10::cuda::getCurrentCUDAStream()>>>(
+  const int split = splits > 1 || (variant & 2) ? G / 4 : 1;
+  // Split keys (decode): warps per row and head group, merged by qsa_merge_kernel.
+  static constexpr Kernel split_kernels[2] = {qsa_cc_kernel<false, 4, false, false, true>,
+                                              qsa_cc_kernel<false, 4, false, true, true>};
+  TORCH_CHECK(splits >= 1 && splits <= 32, "QSA CUDA-core kernel: 1 to 32 splits");
+  const int heads = kv_heads * G;
+  torch::Tensor partial;  // freed on return: the caching allocator keeps it valid in stream order (also in graphs)
+  if (splits > 1) partial = torch::empty({rows * heads * splits * (D + 2)}, q.options().dtype(at::kFloat));
+  const int blocks = (rows * kv_heads * split * static_cast<int>(splits) + WPB - 1) / WPB;
+  auto kernel = splits > 1 ? split_kernels[nv] : nv ? nv_kernels[variant] : kernels[variant];
+  const auto stream = c10::cuda::getCurrentCUDAStream();
+  kernel<<<blocks, WPB * 32, 0, stream>>>(
       reinterpret_cast<const half*>(q.data_ptr()), k_cache.data_ptr<uint8_t>(), v_cache.data_ptr<uint8_t>(),
       indices.data_ptr<int>(), block_table.data_ptr<int>(), token_to_req.data_ptr<int>(),
       reinterpret_cast<const half*>(gate.data_ptr()), reinterpret_cast<half*>(out.data_ptr()), map_ptr, rows, kv_heads,
@@ -476,6 +554,12 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
       k_cache.stride(2),
       indices.stride(0), block_table.stride(0),
       out.stride(0), out.stride(1), gate.stride(0), gate.stride(1), static_cast<float>(score_scale),
+      static_cast<float>(output_scale), splits > 1 ? partial.data_ptr<float>() : nullptr, static_cast<int>(splits));
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  if (splits == 1) return;
+  qsa_merge_kernel<<<(rows * heads + WPB - 1) / WPB, WPB * 32, 0, stream>>>(
+      partial.data_ptr<float>(), reinterpret_cast<const half*>(gate.data_ptr()), reinterpret_cast<half*>(out.data_ptr()),
+      rows, heads, static_cast<int>(splits), out.stride(0), out.stride(1), gate.stride(0), gate.stride(1),
       static_cast<float>(output_scale));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }

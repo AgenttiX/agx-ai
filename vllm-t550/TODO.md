@@ -27,5 +27,5 @@
 - `VLLM_DP4A_CPU_MOE_PREFETCH=1024` with Gemma 4 26B-A4B: set for all models, but measured only with Qwen4.
 - Compile the kernels of a new image before the weights are loaded (`cc_gemm`, `gdn_rec` and `qsa_cc` are compiled
   after it, which thrashes with Qwen4's experts in RAM; [changelog.md](changelog.md#the-cpu-experts-prefetches-2026-12-22)).
-- More context for Qwen4-35B-A3B: the 3264-token chunks and the cuBLAS workspace lowered the peak to 3625 MiB, so the
-  KV cache (`kv-cache-memory-bytes`) could take ~200 MiB more (~17k tokens), if the peak at 94k-106k tokens allows it.
+- The NVFP4 prefill kernel of Qwen4 with FP16 pair products (`half2`), as the FP8 one: prompts are up to 10 % slower
+  with NVFP4 ([changelog.md](changelog.md#nvfp4-kv-cache-2026-12-22)).

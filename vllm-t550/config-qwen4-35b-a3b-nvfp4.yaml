@@ -1,0 +1,73 @@
+# vllm serve --config for Qwen4-35B-A3B on the NVIDIA T550 Laptop GPU (4 GB, Turing TU117) with its MoE experts in
+# RAM and its n-gram (PLE) table on the SSD, as config-qwen4-35b-a3b.yaml but with an NVFP4 KV cache: 184320 instead of
+# 106496 tokens of context in the same VRAM, for a small loss of quality (changelog.md#nvfp4-kv-cache-2026-12-22). Needs
+# an image with the split-key decode kernel of qsa_cc.cu (2026-12-22): without it, generation at depth is ~15 % slower.
+#
+# The int4 experts (16.9 GiB) do not fit in the 4 GB of VRAM: they are in RAM, with the dp4a MoE kernels of
+# ../vllm/v0.35-offload.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml). Decode computes the 8 selected experts of each layer on
+# the CPU (VLLM_DP4A_CPU_MOE=1); prefill copies the experts to the GPU over PCIe. Windows lets the WSL 2 VM pin only
+# ~15 GiB of RAM, so VLLM_UVA_PIN_MAX_GB=13.5 (docker-compose.yml) leaves the last 9 of the 40 layers' experts in
+# pageable RAM (changelog.md#pinned-ram-under-windows). Needs the WSL 2 VM's 24 GB of ./.wslconfig (install-wslconfig.ps1;
+# ~20.4 GiB used). Text only. Do not run other containers at the same time.
+#
+# Built by ../agx_ai/vllm/quantize/qwen4_dp4a.py from Qwen/Qwen4-35B-A3B-FP8 (README.md#qwen4-35b-a3b): int4
+# with group size 32 (round-to-nearest, least-squares scales) for the experts, the attention, Gated DeltaNet,
+# shared-expert and hyper-connection projections, the lm_head and the embedding; the PLE table kept FP8.
+
+# From the Docker volume vllm-t550-models (docker-compose.yml): read 3-6 times as fast as the Windows bind mount, and
+# the PLE table is read at random during serving.
+model: /models-vol/Qwen4-35B-A3B-int4-g32
+# The checkpoint's transformers-compatible tokenizer, so that no remote code is needed. (vLLM logs that it cannot
+# parse a config in this directory; harmless.)
+tokenizer: /models-vol/Qwen4-35B-A3B-int4-g32/tokenizer-compat
+served-model-name: Qwen/Qwen4-35B-A3B
+# Turing has no BF16; the QSA attention, its indexer and the hyper-connections run in FP16 with ../vllm/v0.35-offload.patch.
+dtype: float16
+# Without the vision tower, which would take VRAM or pinned RAM.
+language-model-only: true
+
+# The experts and the embedding in RAM (UVA; pinned up to VLLM_UVA_PIN_MAX_GB). cpu-offload-gb is only an upper limit.
+offload-backend: uva
+cpu-offload-gb: 30
+cpu-offload-params: [experts, embed_tokens]
+# The n-gram (PLE) table (20.5 GB in FP8) stays in the checkpoint file on the SSD, and each step reads its rows from
+# there: it fits neither in VRAM nor in the RAM (the model's default is pinned RAM). With direct I/O into a row cache
+# (VLLM_PLE_DIRECT_IO=1 in docker-compose.yml): 0.23 instead of 1.04 s per prefill chunk (changelog.md#the-n-gram-rows-2026-12-09).
+engram-config: {"disk_offload": true}
+
+# 1.35 GiB of weights on the GPU. The KV cache takes ~7 KB per token (the QSA layers' K/V in NVFP4 and the indexer's keys
+# in FP16) plus the Gated DeltaNet states: 1.345 GB hold 188220 tokens (FP8: 108414). The peak with a 178k-token prompt
+# is 3561-3773 MiB (the Windows driver fails at ~3870 MiB). vLLM's limit for this cache is 188224 tokens.
+# (max_position_embeddings in hf-overrides as max-model-len; the model takes 1048576.)
+max-model-len: 184320
+hf-overrides: {"text_config": {"max_position_embeddings": 184320}}
+kv-cache-memory-bytes: 1345000000
+# CUDA reports ~3.19 GiB as free at startup under WSL 2, and vLLM refuses a utilization above that.
+gpu-memory-utilization: 0.78
+# Qwen4's QAT NVFP4 format, written and read by the CUDA-core kernels of ../vllm/patches/qsa_cc.cu. FP8 indexer keys as on
+# the T480 (attention-config indexer_kv_dtype) would need the QSA decode on the CPU, with the KV cache in RAM.
+kv-cache-dtype: nvfp4
+mamba-ssm-cache-dtype: float16
+# Every prefill chunk copies all experts over PCIe, so larger chunks are faster. With prefix caching, vLLM ends the
+# chunks at the 1088-token blocks of the hybrid KV cache (mamba-cache-mode 'align'), so 2048 gave chunks of 1088
+# tokens: 2176 (2 blocks) made prompts 15-30 % faster at 4096 tokens and 28-43 % at 16k, with the same VRAM peak; 3264
+# (3 blocks) was not faster at 16k and peaked at 3779 MiB (changelog.md#prefill-chunks-of-2176-tokens-2026-12-07), and
+# with the CUDA-core kernels of 2026-12-08 it was slower at all lengths (pp 4096 310 vs. 343 t/s) and peaked 28 MiB
+# higher (changelog.md#cuda-core-qsa-attention-and-linear-layers-2026-12-08). 3264 since 2026-12-12, with the T480's
+# decode kernels and fused MoE activation and the 128 KiB cuBLAS workspace (CUBLAS_WORKSPACE_CONFIG of
+# docker-compose.yml): prompts of 16k-32k tokens 294-305 instead of 259-290 t/s (two alternating pairs), pp 4096 the same,
+# and a peak of 3625 instead of 3789 MiB (changelog.md#3264-token-prefill-chunks-2026-12-12). The
+# recurrent kernel's internal checkpoints also save the extra chunk that vLLM would split off at the last block
+# boundary of a prompt (changelog.md#internal-prefill-checkpoints-2026-12-08).
+max-num-batched-tokens: 3264
+max-num-seqs: 1
+enable-prefix-caching: true
+
+reasoning-parser: qwen3
+enable-auto-tool-choice: true
+tool-call-parser: qwen3_coder
+
+# Decode steps in one CUDA graph (the CPU experts are handed over through flags in pinned memory); prefill without.
+compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1]}
+# One renderer worker, as before v0.35.0, which takes 4 by default: each keeps a copy of the tokenizer in RAM.
+renderer-num-workers: 1

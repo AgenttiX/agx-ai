@@ -3,6 +3,68 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## NVFP4 KV cache (2026-12-22)
+
+[`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml): the K/V of Qwen4-35B-A3B's 10 QSA layers in its
+QAT NVFP4 format, as [on the T480](../vllm-t480/README.md#nvfp4-kv-cache-2026-12-20). The same 1.345 GB hold 188220
+instead of 108414 tokens, so **184320 instead of 106496 tokens of context**. The indexer's keys stay FP16, as FP8 ones
+need the KV cache in RAM and the QSA decode on the CPU.
+
+**The split-key decode kernel.** At first, NVFP4 generated ~15 % slower at 16k-32k tokens than FP8 (15.0-16.5 and
+14.7-16.0 vs. 18.1 and 16.7-18.0 t/s), at the same speed in chat. The only kernel that reads NVFP4 here
+([`../vllm/patches/qsa_cc.cu`](../vllm/patches/qsa_cc.cu)) was written for prefill: one warp per head group walks the
+2048 selected keys in sequence, however few the rows are. (The T480 does not see this, as its CPU computes that
+attention.) Now up to 15 rows split their keys over 8-32 warps, whose sums a second small kernel adds, as Triton's
+split-K. It is also 3.8 times as fast as Triton's kernel for FP8, so FP8 decode uses it too (on sm_70+). One layer over
+2048 keys of 32k tokens, with the launch:
+
+| | 1 row | 2 rows | 4 rows |
+|---|---|---|---|
+| FP8, Triton (before) | 0.167 ms | 0.306 ms | 0.586 ms |
+| NVFP4, one warp per head group (before) | 0.656 ms | 0.698 ms | 0.721 ms |
+| **FP8, split keys** | **0.044 ms** | 0.078 ms | 0.123 ms |
+| **NVFP4, split keys** | **0.044 ms** | 0.077 ms | 0.129 ms |
+
+The outputs differ from the unsplit kernel's by at most 1e-4, and are within 2 FP16 steps of a PyTorch reference for
+1-15 rows, both formats, called directly and from a CUDA graph
+([`../tests/vllm/patches/test_vllm_qsa_nvfp4.py`](../tests/vllm/patches/test_vllm_qsa_nvfp4.py)).
+
+The full benchmark, with the new kernel mounted into the image of dd00b90 and the CPU experts' prefetches (3 requests
+per depth, one at 178k; the ranges in parentheses):
+
+| | FP8, 106496 tokens | **NVFP4, 184320 tokens** |
+|---|---|---|
+| Chat | 18.7 t/s (17.4-19.7) | 18.6 t/s (18.1-19.2) |
+| Prompt of 4096 tokens | 322 t/s | 321 t/s |
+| After 16k tokens: prompt / generation | 330 / 18.7 t/s (18.5-18.9) | 324 / 17.8 t/s (17.0-18.7) |
+| After 32k tokens | 278 / 18.1 t/s (17.8-18.6) | 256 / 15.7 t/s (14.8-17.5) |
+| After 64k tokens | 295 / 16.3 t/s (16.1-16.7) | 277 / 16.8 t/s (16.1-17.6) |
+| After 178k tokens (one request: 12.5 min) | does not fit | 238 / 15.5 t/s (14.3 with the old kernel) |
+| Peak VRAM | 3625 MiB (3753-3789 in other runs) | 3561 MiB (3625-3773 in other runs) |
+
+- **The generation speeds are close, but NVFP4's vary more.** In a pair with the CPU experts' profile at 16k tokens
+  (18.5 vs. 17.4 t/s), both took 1.33-1.36 ms per MoE layer when undisturbed; NVFP4's slower stretches were those in
+  which the CPU's experts took 0.66-0.75 instead of 0.59-0.60 ms. No cause in the cache format was found: the indexer's
+  selection takes 0.01 ms per layer more with the longer context, the store of a row 0.015 ms more.
+- **Prompts are up to 10 % slower**: the NVFP4 kernel computes with FP32 products, the FP8 one with FP16 pairs.
+- FP8 gained little from the split keys, as Triton's kernel took only ~1.7 of a token's ~54 ms.
+
+Quality (`quality_http --tests retrieval --depth 6000 60000 --logprobs 20`, against FP8 with the same chunks):
+
+| | Retrieval at 7.4k tokens | At 61k tokens | Same answers | Mean KLD | 99 % KLD | Top-token flips |
+|---|---|---|---|---|---|---|
+| FP8 (reference) | 41/44 (32/32, 9/12) | 39/44 (32/32, 7/12) | | | | |
+| Noise floor: FP8 with 2176-token chunks | 40/44 (32/32, 8/12) | 39/44 (32/32, 7/12) | 82/88 | 0.020 | 0.57 | 6 of 558 |
+| **NVFP4** | 40/44 (32/32, 8/12) | 37/44 (31/32, 6/12) | 78/88 | 0.049 | 1.25 | 10 of 536 |
+
+A small, measurable loss: the KLD is 2.4 times the noise floor, as on the T480 (2-3 times). So FP8 stays the
+configuration for up to 106496 tokens, and NVFP4 is a separate one for longer contexts. (The quality was measured with
+the unsplit kernel.)
+
+**The test containers' RAM limit.** With `-m 22g` and no swap, Qwen4 leaves almost no room for the pages of the program
+files, and a start whose kernels were not cached thrashed or died. `-m 23g --memory-swap 28g` had under 1 s
+of memory stalls in each benchmark (`memory.pressure` of the container's cgroup).
+
 ## The CPU experts' prefetches (2026-12-22)
 
 The image of dd00b90 (the kernel of 2026-12-13, which reads an expert's gate and up rows in one loop, and the one-call

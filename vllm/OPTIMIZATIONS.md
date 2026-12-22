@@ -207,6 +207,10 @@ What has given the largest gains, roughly in order:
   bytes). With the KV cache in pinned RAM: 267185 instead of 144179 tokens in 1.85 instead of 1.7 GB, so 262144 tokens
   of context instead of 131072, at the same chat and generation speed and +7 % prompt speed at 100k tokens (the
   GPU copies of the pages hold 1.8 times the tokens).
+  On a T550 (2026-12-22, [changelog](../vllm-t550/changelog.md#nvfp4-kv-cache-2026-12-22)), with the KV cache in VRAM:
+  184320 instead of 106496 tokens of context, at the same chat speed. **A kernel written for prefill needs its keys split
+  in decode**: with one warp per query row and head group, one row took 0.66 ms per layer (generation ~15 % slower at
+  depth); split over 32 warps and merged by a second kernel, 0.044 ms, 3.8 times as fast as Triton's split-K with FP8.
   The indexer's keys in FP8 too (`attention-config: {"indexer_kv_dtype": "fp8"}`; 2026-12-21): below sm_89, written
   as E4M3 bytes from PyTorch (saturated to +-448; Triton has no FP8 there) and read by the CUDA-core prefill scores
   and the CPU decode with the query in FP16; 278091 instead of 267185 tokens, retrieval and KLD as before.

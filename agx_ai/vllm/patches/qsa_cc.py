@@ -6,8 +6,10 @@ On GPUs without tensor cores (Pascal), vLLM's Triton kernel runs its tl.dot as F
 0.38 s per QSA layer for a 1024-token prefill chunk of Qwen4-35B-A3B. Likewise on the Turing GPUs without tensor
 cores (TU116/TU117, e.g. the T550): 410 instead of 64 ms per layer for a 2176-token chunk over 2048 selected keys.
 Used by qsa_sparse_paged_attention() (models/qwen4_exp/nvidia/ops/qsa.py) below sm_70 and on those Turing GPUs (by
-name, _NO_TENSOR_CORES) for an FP8 KV cache (raw bytes), head size 256 and 8 query heads per KV head, from 16 query
-rows (decode keeps the Triton kernel and its split-K). VLLM_QSA_CUDA_CORE=0 turns it off, =2 forces it on any GPU.
+name, _NO_TENSOR_CORES) for an FP8 KV cache (raw bytes), head size 256 and 8 query heads per KV head.
+Fewer than 16 query rows (decode) split their keys over several warps (VLLM_QSA_CC_SPLITS; 2026-12-22): one row on the
+T550 in 0.044 instead of Triton's 0.167 ms per layer. With FP8 only on sm_70+ (Pascal keeps Triton's kernel and its
+split-K, as it was not measured there). VLLM_QSA_CUDA_CORE=0 turns it off, =2 forces it on any GPU.
 On sm_70+, its products in FP16 with half2 FMAs and 4 of the 8 query heads per warp (VLLM_QSA_CC_VARIANT, default 3
 there and 0 below; see qsa_cc.cu): 55 instead of 62 ms per layer on the T550.
 The indexer's prefill scores likewise (index_logits(), from qsa_select_paged_prefill() in
@@ -39,6 +41,8 @@ INDEX_ENABLED = os.environ.get("VLLM_QSA_INDEX_CUDA_CORE", "1") == "1"
 MIN_ROWS = 16
 # The kernel's variant (qsa_cc.cu): bit 0 half2 products, bit 1 four heads per warp, bit 2 prefetch; -1: the default.
 _VARIANT = int(os.environ.get("VLLM_QSA_CC_VARIANT", "-1"))
+# Fewer than MIN_ROWS rows (decode): the warps per row and head group that share its keys (1-32; 0: by the rows).
+_SPLITS = int(os.environ.get("VLLM_QSA_CC_SPLITS", "0"))
 
 _ext = None
 _logged = False
@@ -101,17 +105,21 @@ def supported(q: torch.Tensor, k_cache: torch.Tensor) -> bool:
     """Whether the kernel takes these arguments of qsa_sparse_paged_attention()."""
     if k_cache.dim() == 4 and k_cache.shape[3] == NVFP4_ROW:
         return supported_nvfp4(q, k_cache)
+    if not ENABLED or not q.is_cuda:
+        return False
+    if q.shape[0] < MIN_ROWS:
+        # Decode: with split keys, also in CUDA graphs.
+        if torch.cuda.get_device_capability(q.device)[0] < 7:
+            return False
+    elif torch.cuda.is_current_stream_capturing():
+        return False
     return (
-        ENABLED
-        and q.shape[0] >= MIN_ROWS
-        and q.is_cuda
-        and cuda_cores_only(_device_index(q))
+        cuda_cores_only(_device_index(q))
         and q.dtype == torch.float16
         and k_cache.dtype == torch.uint8
         and q.shape[2] == 256
         and k_cache.shape[3] == 256
         and q.shape[1] == 8 * k_cache.shape[2]
-        and not torch.cuda.is_current_stream_capturing()
     )
 
 
@@ -119,6 +127,15 @@ def _variant(q: torch.Tensor) -> int:
     if _VARIANT >= 0:
         return _VARIANT
     return 3 if torch.cuda.get_device_capability(q.device)[0] >= 7 else 0
+
+
+def _splits(rows: int) -> int:
+    """The splits of the keys: for a few rows, one warp per head group would leave most of the GPU idle."""
+    if rows >= MIN_ROWS:
+        return 1
+    if _SPLITS > 0:
+        return _SPLITS
+    return {1: 32, 2: 16}.get(rows, 8)
 
 
 def attention(
@@ -141,12 +158,12 @@ def attention(
     """
     global _logged
     if not _logged:
-        logger.info("Using the CUDA-core QSA attention kernel for prefill (qsa_cc)")
+        logger.info("Using the CUDA-core QSA attention kernel (qsa_cc)")
         _logged = True
     staged_k, staged_v, stage_map = stage if stage is not None else (None, None, None)
     _load().qsa_cc(
         q, k_cache, v_cache, indices, block_table, token_to_req, gate, out, softmax_scale * 1.4426950408889634,
-        output_scale, staged_k, staged_v, stage_map, _variant(q),
+        output_scale, staged_k, staged_v, stage_map, _variant(q), _splits(q.shape[0]),
     )
 
 
