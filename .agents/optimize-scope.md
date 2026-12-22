@@ -38,10 +38,8 @@ and only for this computer.
 
 ## 3. Order
 
-1. **The models from the most intelligent to the least.** The repository has no ranking, so compare recent independent
-   results (e.g. the Artificial Analysis Intelligence Index) or else the benchmarks of the model cards, for the
-   variants in use. The size of a model or its place as the default of the computer is not a measure of this.
-   Embedding models and rerankers come after the LLMs.
+1. **The models from the most intelligent to the least**, as in [`MODELS.yaml`](../MODELS.yaml): first the LLMs, then
+   the embedding models and the rerankers. If a model is missing there, add it as described at the start of that file.
 2. **For each model, its default configuration first**: the computer's default configuration if it serves the model, or
    else the one that the READMEs recommend for it on this computer, or else what a plain `docker compose up -d` starts.
    Its other configurations follow before the next model.
