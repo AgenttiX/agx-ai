@@ -1,5 +1,37 @@
 # Changelog
 
+## 2026-12-22 (7): the all-reduces of prompt chunks through the copy engines
+
+Prompts 2-4.5 % faster, with the same sums bit by bit (item 6 of the TODO.md of 2026-12-22). In the trace of a 32k prompt, NCCL's
+all-reduces took 1.3 s (GPU 0) and 1.6 s (GPU 1) of ~9 s. A MoE block has two of 48 MB (the outputs of the mixer and of the shared
+experts) and one of 12 MB (the routed experts' latent sum).
+
+- **The copy engine writes the input into the other GPU's memory** in pieces of 2 MB, and a kernel adds each piece that has arrived
+  (`Large` in `../vllm-mistral5/experts/push.cu`). All-reduces of 8192 x 3072 BF16 without a server: NCCL 17.3 GB/s (2.9 ms), vLLM's custom
+  all-reduce 17.7, the kernel of the decode steps in pieces 18.6, this 23.1 GB/s (2.2 ms). It also takes the sizes between: 64 tokens 27
+  instead of 54 µs, 1024 tokens 291 instead of 378.
+- **The experts next to the mixer's all-reduce, and the shared experts' next to the experts** (`Deferred` in `agx_push.py`,
+  `advance()` in `agx_offload.py`): the copies and the sums run on streams of their own.
+- **The projections before the all-reduces in parts of ~1024 tokens** (`reduce_in_parts` in `agx_int8.py`, `NEMOCHONK_PUSH_ROWS`), so that the
+  first parts are sent while the others are computed: 2.2-2.3 instead of 2.7 ms for the mixer's projection and its all-reduce, 2.6-3.0
+  instead of 3.5 for the shared experts'. cuBLAS gives the same bits for parts of 1024 tokens or more, not for 512.
+
+`NEMOCHONK_PUSH_LARGE=0` turns all of it off. 2 + 2 starts in alternating order, two prompts of each length per start (edits: one):
+
+| | 2.2k (edits) | 6.4k | 32k | 100k |
+|---|---|---|---|---|
+| Before | 1680 / 1719 t/s | 2914 / 2914 | 3713 / 3712 | 3648 / 3656 |
+| The first two | 1703 / 1744 | 2909 / 2959 | 3778 / 3778 | 3772 / 3766 |
+| **All three** | 1706 / 1728 (**+1.0 %**) | 2973 / 2982 (**+2.2 %**) | 3830 / 3860 (**+3.6 %**) | 3807 / 3825 (**+4.5 %**) |
+
+("The first two" is from 2 + 2 other starts, with 1688-1710 / 2855-2876 / 3719-3727 / 3663-3669 t/s before.) The peaks of the VRAM: 15109-15111 /
+15046 instead of 15099 / 15034 MiB.
+
+It is less than the all-reduces' time, as the wait for the other GPU is a part of that: in a trace with the first two, the GPUs started
+the mixer's all-reduce 2.6 ms apart on average (gaps on the host, not an uneven split), and 0.17-0.35 s of a 32k prompt were left without
+other work next to it, 0.25-0.31 s next to the shared experts' and 0.14-0.16 s next to the latent sum's. The blocks without MoE have nothing to
+overlap with.
+
 ## 2026-12-22 (6): the directory renamed
 
 From `vllm-rtx-a4000-nemochonk` to `vllm-rtx-a4000-mistral5`, and so the name of the Compose project too. Before the next start, remove

@@ -133,6 +133,8 @@ class Chunk(NamedTuple):
     radeon: np.ndarray | None
     #: The sum of the first hot experts, computed since begin() (NEMOCHONK_HOT_EARLY), or None
     part: torch.Tensor | None = None
+    #: The groups whose outputs advance() has added to part, after those of all hot experts
+    done: int = 0
 
 
 def other_requests_generate() -> bool:
@@ -684,6 +686,19 @@ class Offload:
             out = tensor_model_parallel_all_reduce(out)
         return out
 
+    def advance(self, sent: Submitted | Chunk) -> Submitted | Chunk:
+        """Between begin() and finish() of a prompt chunk: compute the hot experts and the first streamed ones.
+
+        For the time in which the GPU would otherwise wait for an all-reduce. The next group is copied meanwhile.
+        """
+        if isinstance(sent, Submitted):
+            return sent
+        out = self._finish_hot(sent)
+        self._run_streamed(sent, sent.groups[:1], min(POOLS, len(sent.groups)), out)
+        if len(sent.groups) > POOLS:
+            self._stream_group(sent.block, sent.groups[POOLS], 0)
+        return sent._replace(part=out, done=1)
+
     def _submit(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor) -> Submitted:
         """Send a decode step's cold experts to the CPU server."""
         tokens = x.shape[0]
@@ -799,16 +814,21 @@ class Offload:
                                     pointer(self.table), pointer(self.scale_table), count, stream()))
         self._run(pool.first, self.hot_second, at, chunk.hot[mine], hot_slots[mine], chunk, out)
 
-    def _finish_chunk(self, chunk: Chunk) -> torch.Tensor:
-        """The experts of a prompt chunk, the sum in FP32."""
-        block, x = chunk.block, chunk.x
+    def _finish_hot(self, chunk: Chunk) -> torch.Tensor:
+        """The sum of all hot experts of a prompt chunk in FP32, those after the first group computed now."""
         out = chunk.part
         if out is None:
-            out = torch.zeros((x.shape[0], LATENT), dtype=torch.float32, device=x.device)
-        for at in range(0 if chunk.part is None else HOT_GROUP, self.hots[block], HOT_GROUP):
+            out = torch.zeros((chunk.x.shape[0], LATENT), dtype=torch.float32, device=chunk.x.device)
+        for at in range(0 if chunk.part is None else HOT_GROUP, self.hots[chunk.block], HOT_GROUP):
             self._run_hot(chunk, at, out)
+        return out
+
+    def _finish_chunk(self, chunk: Chunk) -> torch.Tensor:
+        """The experts of a prompt chunk, the sum in FP32."""
+        x = chunk.x
+        out = chunk.part if chunk.done and chunk.part is not None else self._finish_hot(chunk)
         main = torch.cuda.current_stream()
-        self._run_streamed(chunk, chunk.groups, POOLS, out)
+        self._run_streamed(chunk, chunk.groups, POOLS + chunk.done, out, chunk.done)
         if chunk.pending is None and chunk.radeon is None:
             return out
         # The GPU has nothing else to do until the others' parts are there, so waiting for all of them costs nothing.
@@ -830,10 +850,14 @@ class Offload:
             self.split.update(*((t - self.chunk_start) * 1e3 if t else None for t in ready))
         return out
 
-    def _run_streamed(self, chunk: Chunk, groups: list[np.ndarray], begun: int, out: torch.Tensor) -> None:
-        """Add the outputs of groups of experts from the RAM to out. The first ones (begun) are being copied already."""
+    def _run_streamed(self, chunk: Chunk, groups: list[np.ndarray], begun: int, out: torch.Tensor,
+                      first: int = 0) -> None:
+        """Add the outputs of groups of experts from the RAM to out, from the group first on.
+
+        Those before begun are being copied already.
+        """
         main = torch.cuda.current_stream()
-        for i, group in enumerate(groups):
+        for i, group in list(enumerate(groups))[first:]:
             pool = i % POOLS
             if i >= begun:
                 self._stream_group(chunk.block, group, pool)

@@ -231,6 +231,10 @@ class OffloadedExperts(nn.Module):
             offload().predict(self.layer, router_input)
         return sent
 
+    def advance(self, sent: Any) -> Any:
+        """Compute some of a prompt chunk's experts now (agx_offload.py), instead of all in finish()."""
+        return sent if REFERENCE else offload().advance(sent)
+
     def finish(self, sent: Any) -> torch.Tensor:
         """The weighted sum of the routed experts of each token, from what begin() returned."""
         return self.compute(*sent) if REFERENCE else offload().finish(sent)

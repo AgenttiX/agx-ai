@@ -28,13 +28,40 @@ def agx_push(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 @pytest.mark.parametrize(("shape", "dtype", "expected"), [
     ((3, 3072), torch.bfloat16, True),
     ((1, 768), torch.bfloat16, True),
-    ((17, 3072), torch.bfloat16, False),  # a prompt chunk
+    ((8192, 3072), torch.bfloat16, True),  # a prompt chunk
     ((3, 3072), torch.float32, False),
     ((3, 3), torch.bfloat16, False),  # not in vectors of 16 bytes
     ((3072,), torch.bfloat16, False),
 ])
 def test_reducible(agx_push: Any, shape: tuple[int, ...], dtype: torch.dtype, *, expected: bool) -> None:
     assert agx_push.reducible(shape, dtype) == expected
+
+
+@pytest.mark.parametrize(("shape", "expected"), [((16, 3072), False), ((1365, 768), False), ((8192, 768), True)])
+def test_is_large(agx_push: Any, shape: tuple[int, ...], *, expected: bool) -> None:
+    assert agx_push.is_large(shape) == expected
+
+
+@pytest.mark.parametrize(("rows", "count"), [(8192, 8), (7744, 8), (1535, 1), (1536, 2), (20, 1)])
+def test_row_ranges(agx_push: Any, rows: int, count: int) -> None:
+    ranges = agx_push.row_ranges(rows, 1024)
+    assert len(ranges) == count
+    assert [r.start for r in ranges[1:]] == [r.stop for r in ranges[:-1]]
+    assert (ranges[0].start, ranges[-1].stop) == (0, rows)
+
+
+def test_deferred(agx_push: Any) -> None:
+    waits: list[int] = []
+    push = SimpleNamespace(wait=waits.append)
+    with agx_push.Deferred() as later:
+        assert agx_push.Deferred.active is later
+        later.started.append((push, 3, None, None))
+        later.started.append((push, 4, None, None))
+    assert agx_push.Deferred.active is None
+    assert waits == []
+    later.join()
+    later.join()
+    assert waits == [3, 4]
 
 
 @pytest.mark.parametrize(("shape", "dtype", "dim", "expected"), [

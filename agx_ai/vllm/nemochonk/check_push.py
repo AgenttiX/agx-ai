@@ -4,8 +4,9 @@ In the image, with no server running (``--gpus all --ipc=private --shm-size 2g``
 
     python3 -m vllm.models.mistral.mistral_large5.nvidia.check_push
 
-The results have to be the same, bit by bit, for changing shapes (also with the NaN that marks an empty word). The times
-are those of 100 calls in a CUDA graph.
+The results have to be the same, bit by bit, for changing shapes (also with the NaN that marks an empty word), also of
+large all-reduces next to other work on the GPUs. The times are those of 100 calls in a CUDA graph, or for the large
+ones those of 10 calls.
 """
 
 from collections.abc import Callable
@@ -44,6 +45,7 @@ def run(rank: int) -> None:
         return out.view(2, *x.shape).movedim(0, 1).reshape(x.shape[0], -1)
 
     torch.manual_seed(rank)
+    shapes = torch.Generator().manual_seed(0)  # the same on both GPUs
     wrong = 0
     for i in range(3000):
         x = (torch.randn(1 + i % 16, (768, 3072, 4096)[i % 3], device=device) * 10 ** (i % 7 - 3)).bfloat16()
@@ -53,6 +55,40 @@ def run(rank: int) -> None:
         if i % 10 == 0:
             x = torch.randn(1 + i // 10 % 4, (16384, 131072)[i // 10 % 2], device=device)
             wrong += not same(push.all_gather(x), gather(x))
+
+    def reference(x: torch.Tensor) -> torch.Tensor:
+        out = x.clone()
+        nccl.all_reduce(out, out)
+        return out
+
+    busy = torch.randn(2048, 2048, device=device)
+    for i in range(400):
+        tokens = int(torch.randint(17, 8193, (1,), generator=shapes))
+        x, y = (torch.randn(tokens, width, device=device).bfloat16() for width in (3072, 768))
+        expected = reference(x), reference(y)
+        if i % 4 == rank:  # the GPUs start at different times
+            for _ in range(i % 20):
+                busy = busy @ busy / 50
+        with agx_push.Deferred() as later:
+            first, second = push.all_reduce(x), push.all_reduce(y)
+        del x
+        z = torch.full((tokens, 3072), 7.0, device=device, dtype=torch.bfloat16)  # must not get the memory of x
+        third = push.all_reduce(y)
+        later.join()
+        wrong += not (same(first, expected[0]) and same(second, expected[1]) and same(third, expected[1]))
+        del z
+
+    def large(f: Callable[[torch.Tensor], torch.Tensor], x: torch.Tensor) -> float:
+        times = []
+        for _ in range(12):
+            torch.cuda.synchronize()
+            dist.barrier(group)
+            start = time.perf_counter()
+            for _ in range(10):
+                f(x)
+            torch.cuda.synchronize()
+            times.append((time.perf_counter() - start) / 10 * 1e6)
+        return sorted(times)[len(times) // 2]
 
     def microseconds(f: Callable[[torch.Tensor], torch.Tensor], x: torch.Tensor) -> float:
         graph, outputs, times = torch.cuda.CUDAGraph(), [], []
@@ -77,6 +113,10 @@ def run(rank: int) -> None:
         x = torch.randn(tokens, width, device=device)
         old, new = microseconds(gather, x), microseconds(push.all_gather, x)
         lines.append(f"all-gather {tokens} x {width} FP32: {old:.2f} -> {new:.2f} us")
+    for tokens, width in ((64, 3072), (300, 3072), (1024, 3072), (8192, 768), (8192, 3072)):
+        x = torch.randn(tokens, width, device=device).bfloat16()
+        old, new = large(reference, x), large(push.all_reduce, x)
+        lines.append(f"all-reduce {tokens} x {width} BF16: {old:.0f} -> {new:.0f} us")
     if rank == 0:
         print("\n".join(lines), flush=True)
     dist.barrier(group)

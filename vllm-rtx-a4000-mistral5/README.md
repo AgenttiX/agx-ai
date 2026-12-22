@@ -33,7 +33,8 @@ balance ([measurements](changelog.md#2026-12-22-5-measurements)). 300k tokens: a
   layers in int8, also the GDP's output projection and the experts' latent projections (`NEMOCHONK_INT8_LATENT`); the next block's
   router and latent down-projection in one launch (`NEMOCHONK_FUSE`).
 - **Between the GPUs:** the all-reduces and all-gathers of decode steps written into the other GPU's memory (`NEMOCHONK_PUSH`), which
-  also makes expandable segments possible (1.3-1.6 GiB less VRAM at the peak of a prompt).
+  also makes expandable segments possible (1.3-1.6 GiB less VRAM at the peak of a prompt); those of prompt chunks by the copy engines,
+  next to the experts' work.
 - **The context:** int8 KV cache with the sparse attention's K/V in RAM, those of the latest 64k tokens in the VRAM too
   (`NEMOCHONK_KV_VRAM`); the indexer's scores on the tensor cores.
 - **MTP** with 2 drafted tokens, or 3 while nearly all are accepted (`NEMOCHONK_DRAFTS`), from the 32768 most frequent tokens (their

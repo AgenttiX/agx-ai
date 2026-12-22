@@ -694,6 +694,12 @@ What has given the largest gains, roughly in order:
   `expandable_segments:True` works with TP 2: 1.3-1.6 GiB less at the peak of a prompt, the same peak in every start, and room for 28 %
   more hot experts (another 3-5 % per step,
   [changelog](../vllm-rtx-a4000-mistral5/changelog.md#2026-12-22-2-expandable-segments-and-more-hot-experts)).
+- **Large all-reduces through the copy engines** (Mistral 5 Nano, 2026-12-22, the same module,
+  [changelog](../vllm-rtx-a4000-mistral5/changelog.md#2026-12-22-7-the-all-reduces-of-prompt-chunks-through-the-copy-engines)): between
+  two RTX A4000, a peer copy into a buffer in the other GPU's memory (`cuStreamWriteValue32` after it, `cuStreamWaitValue32` on the other
+  side) reaches 23 GB/s, where NCCL, vLLM's custom all-reduce and kernels that read or write over PCIe reach 17-19. It
+  needs no SMs, so the model can compute something else meanwhile, and a row-parallel projection can send its first tokens
+  while it computes the others. Prompts 2-4.5 % faster in all.
 - vLLM 0.35 on 2 GPUs uses PyNCCL for the all-reduce: FlashInfer's is not supported for `world_size=2`, the
   symmetric-memory one not on sm_86.
 - Split an embedding server on the same GPUs with TP too, so that the LLM gets an equal KV cache on both GPUs.

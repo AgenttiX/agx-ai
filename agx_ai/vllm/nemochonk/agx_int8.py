@@ -12,6 +12,7 @@ NEMOCHONK_INT8_LATENT=1 converts the latent projections too, which lie on the cr
 and the latent down-projection, which read the same input, in one launch.
 """
 
+from collections.abc import Callable
 import os
 from typing import Any, NamedTuple
 
@@ -256,6 +257,31 @@ class Int8Method:
         return getattr(self.original, name)
 
 
+def reduce_in_parts(layer: Any) -> None:
+    """Let a converted RowParallelLinear send its output to the other GPU in parts while it computes (agx_push.py).
+
+    For prompt chunks between two GPUs with NEMOCHONK_PUSH=1; everything else takes the layer's own forward.
+    """
+    from vllm.models.mistral.mistral_large5.nvidia import agx_push  # noqa: PLC0415  # pyrefly: ignore[missing-import]
+
+    forward: Callable[[torch.Tensor], Any] = layer.forward
+
+    def pipelined(x: torch.Tensor) -> Any:
+        push = agx_push.INSTALLED
+        if (push is None or not layer.reduce_results or not layer.input_is_parallel or layer.bias is not None
+                or not isinstance(x, torch.Tensor) or x.dim() != 2 or x.shape[0] <= 16):
+            return forward(x)
+        shape = (x.shape[0], layer.agx_q.shape[0])
+        if not push.takes_parts(shape, x.dtype):
+            return forward(x)
+        rows_first = x if x.stride(-1) == 1 else x.contiguous()
+        w = dequantize(layer.agx_q, layer.agx_scale).t()
+        out = push.reduce_parts(lambda rows, part: torch.mm(rows_first[rows], w, out=part), shape, x)
+        return (out, None) if layer.return_bias else out
+
+    layer.forward = pipelined
+
+
 class SmallMethod:
     """A stand-in for a small layer's UnquantizedLinearMethod: its BF16 weight with the split kernel up to 16 rows."""
 
@@ -356,7 +382,11 @@ def route_down(gate: nn.Module, down: nn.Module, x: torch.Tensor) -> tuple[torch
 
 def convert(model: nn.Module) -> tuple[int, int]:
     """Convert the large BF16 linear layers of a model (once). Returns the layers and the bytes saved."""
-    from vllm.model_executor.layers.linear import LinearBase, UnquantizedLinearMethod  # noqa: PLC0415
+    from vllm.model_executor.layers.linear import (  # noqa: PLC0415
+        LinearBase,
+        RowParallelLinear,
+        UnquantizedLinearMethod,
+    )
     from vllm.model_executor.layers.vocab_parallel_embedding import ParallelLMHead  # noqa: PLC0415
 
     layers, saved = 0, 0
@@ -394,6 +424,8 @@ def convert(model: nn.Module) -> tuple[int, int]:
         weight.data = torch.empty((0, weight.shape[1]), dtype=torch.bfloat16, device=weight.device)
         layer: Any = module
         layer.quant_method = Int8Method(method)
+        if type(layer).forward is RowParallelLinear.forward:
+            reduce_in_parts(layer)
         layers += 1
     torch.cuda.empty_cache()
     return layers, saved

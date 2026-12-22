@@ -1,4 +1,5 @@
-// All-reduces and all-gathers of decode steps between two GPUs without NVLink (agx_push.py).
+// All-reduces and all-gathers between two GPUs without NVLink (agx_push.py): first those of decode steps, then those of
+// prompt chunks (Large).
 //
 // vLLM's custom all-reduce waits until the other GPU has started, reads the other GPU's input over PCIe, and waits again
 // until the other GPU has read this one's: three crossings of the bus for a few KB. Here each GPU writes its input into
@@ -12,6 +13,7 @@
 //   the same slot.
 // - All calls of a process must be ordered (one after another on a stream, or on streams that wait for each other), and
 //   both GPUs must make the same calls, as with vLLM's custom all-reduce.
+#include <cuda.h>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
@@ -103,6 +105,34 @@ __global__ void gather_kernel(const uint4* __restrict__ in, uint4* __restrict__ 
     out[(i / width * 2 + 1 - rank) * width + i % width] = receive(mine + slot + i);
 }
 
+// The all-reduces of prompt chunks, up to 50 MB. The copy engine writes the input into the other GPU's memory in pieces, at
+// 23 instead of NCCL's 17 GB/s, and a kernel adds each piece that has arrived. Both run on streams of their own, so the
+// caller's stream can compute something else until it needs the sum.
+//
+// - Piece k goes into slot k % SLOTS of the other GPU's inbox, followed by k + 1 in the slot's flag. The stream write
+//   waits until the copy before it is visible (CU_STREAM_WRITE_VALUE_DEFAULT).
+// - This GPU sends piece k after its own sum of piece k - 2, i.e. after the other GPU's piece k - 2 has arrived. The other
+//   GPU sent that after its sum of piece k - 4, so it has read what was in the slot before.
+constexpr int SLOTS = 4, CALLS = 16;
+constexpr size_t FLAG = 128;  // bytes per flag
+
+struct Large {
+  cudaStream_t copies, sums;
+  cudaEvent_t ready, summed[SLOTS], done[CALLS];
+  uint32_t pieces, calls;
+  size_t piece;  // bytes
+  char *theirs, *mine;
+  decltype(&cuStreamWriteValue32) write;
+  decltype(&cuStreamWaitValue32) wait;
+};
+
+__global__ void sum_kernel(const uint4* __restrict__ in, const uint4* __restrict__ other, uint4* __restrict__ out, int n) {
+  for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) {
+    const uint4 a = in[i], b = other[i];
+    out[i] = make_uint4(add(a.x, b.x), add(a.y, b.y), add(a.z, b.z), add(a.w, b.w));
+  }
+}
+
 int blocks(int n, int rounds, int most) { return max(1, min(most, (n + THREADS * rounds - 1) / (THREADS * rounds))); }
 
 }  // namespace
@@ -129,6 +159,61 @@ int nemo_push_gather(const void* in, void* out, int rows, int width, int rank, v
       static_cast<const uint4*>(in), static_cast<uint4*>(out), rows, width, rank, static_cast<uint4*>(theirs),
       static_cast<uint4*>(mine), slot_size, static_cast<State*>(state));
   return cudaGetLastError();
+}
+
+// Bytes of an inbox for nemo_large_new, which has to be zeroed on both GPUs before the first call
+size_t nemo_large_bytes(size_t piece) { return SLOTS * (piece + FLAG); }
+
+int nemo_large_clear(void* inbox, size_t piece) { return cudaMemset(inbox, 0, nemo_large_bytes(piece)); }
+
+// The other GPU's inbox and this one's, for pieces of this many bytes. nullptr: an error
+void* nemo_large_new(void* theirs, void* mine, size_t piece) {
+  Large* l = new Large{};
+  l->piece = piece;
+  l->theirs = static_cast<char*>(theirs);
+  l->mine = static_cast<char*>(mine);
+  cudaDriverEntryPointQueryResult found[2];
+  int error = cudaGetDriverEntryPointByVersion("cuStreamWriteValue32", reinterpret_cast<void**>(&l->write),
+                                               CUDA_VERSION, cudaEnableDefault, &found[0]);
+  error |= cudaGetDriverEntryPointByVersion("cuStreamWaitValue32", reinterpret_cast<void**>(&l->wait), CUDA_VERSION,
+                                            cudaEnableDefault, &found[1]);
+  error |= cudaStreamCreateWithFlags(&l->copies, cudaStreamNonBlocking);
+  error |= cudaStreamCreateWithFlags(&l->sums, cudaStreamNonBlocking);
+  error |= cudaEventCreateWithFlags(&l->ready, cudaEventDisableTiming);
+  for (auto& e : l->summed) error |= cudaEventCreateWithFlags(&e, cudaEventDisableTiming);
+  for (auto& e : l->done) error |= cudaEventCreateWithFlags(&e, cudaEventDisableTiming);
+  return error || !l->write || !l->wait ? nullptr : l;
+}
+
+// Start out = in + the other GPU's in, of BF16 values (a multiple of 16 bytes), when stream gets here. in and out have to
+// stay until nemo_large_wait with the number that this writes to call.
+int nemo_large_start(void* state, const void* in, void* out, size_t bytes, cudaStream_t stream, int* call) {
+  Large* l = static_cast<Large*>(state);
+  int error = cudaEventRecord(l->ready, stream);
+  error |= cudaStreamWaitEvent(l->copies, l->ready, 0);
+  error |= cudaStreamWaitEvent(l->sums, l->ready, 0);
+  for (size_t at = 0; at < bytes; at += l->piece) {
+    const uint32_t k = l->pieces++, slot = k % SLOTS;
+    const size_t size = min(l->piece, bytes - at), flag = SLOTS * l->piece + slot * FLAG;
+    const char* from = static_cast<const char*>(in) + at;
+    if (k >= 2) error |= cudaStreamWaitEvent(l->copies, l->summed[(k - 2) % SLOTS], 0);
+    error |= cudaMemcpyAsync(l->theirs + slot * l->piece, from, size, cudaMemcpyDeviceToDevice, l->copies);
+    error |= l->write(l->copies, reinterpret_cast<CUdeviceptr>(l->theirs + flag), k + 1, CU_STREAM_WRITE_VALUE_DEFAULT);
+    error |= l->wait(l->sums, reinterpret_cast<CUdeviceptr>(l->mine + flag), k + 1, CU_STREAM_WAIT_VALUE_GEQ);
+    const int n = static_cast<int>(size / sizeof(uint4));
+    sum_kernel<<<blocks(n, 4, 96), THREADS, 0, l->sums>>>(
+        reinterpret_cast<const uint4*>(from), reinterpret_cast<const uint4*>(l->mine + slot * l->piece),
+        reinterpret_cast<uint4*>(static_cast<char*>(out) + at), n);
+    error |= cudaEventRecord(l->summed[slot], l->sums);
+  }
+  *call = static_cast<int>(l->calls++ % CALLS);
+  error |= cudaEventRecord(l->done[*call], l->sums);
+  return error ? error : cudaGetLastError();
+}
+
+// Let stream wait for the sum of a call. (After CALLS more calls, it waits for a later one.)
+int nemo_large_wait(void* state, int call, cudaStream_t stream) {
+  return cudaStreamWaitEvent(stream, static_cast<Large*>(state)->done[call], 0);
 }
 
 }  // extern "C"
