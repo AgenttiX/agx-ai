@@ -1,5 +1,38 @@
 # Changelog
 
+## 2026-12-22 (9): 1888 hot experts, in VRAM from the recurrence of prompt chunks
+
+Decode steps another 1.4-2.4 % shorter (item 3 of the TODO.md of 2026-12-22). With the changes below, the GPU waited for the CPU's experts again: in the traces
+of (8) in about half of the blocks, for 0.8 ms (edits) and 1.3 ms (chat) per step. For a typical three tokens per expert, the CPU
+takes about as long as reading the expert from the RAM, so what helps is fewer cold experts, not a faster kernel.
+
+**112 more hot experts per GPU** (1888 instead of 1776, `NEMOCHONK_HOT_BLOCKS`) in the blocks with the longest waits (2, 7, 9, 12, 17 and 20),
+ms per decode step, 3 + 3 starts in alternating order:
+
+| Hot experts per GPU | Chat | Edits | 32k, first / second prompt of the start | Peak VRAM |
+|---|---|---|---|---|
+| 1776 | 13.02 (13.00-13.09) | 13.85 (13.81-13.92) | 13.60 (13.47-13.72) / 13.04 (13.01-13.09) | 15139 / 15074 MiB |
+| **1888** | **12.71** (12.52-12.75, -2.4 %) | **13.59** (13.48-13.60, -1.9 %) | **13.41** (13.37-13.46, -1.4 %) / **12.81** (12.80-12.91, -1.8 %) | 15617 / 15556 |
+
+1984 (32 more in the blocks 4, 5 and 18) gave nothing more in another 3 + 3 starts: 12.52 against 12.59, 13.54 against 13.52, 13.32 against 13.16 and
+12.82 against 12.83 ms, and the worst case came to 15941 MiB of the ~15986 that a process can get.
+
+**The peak of the VRAM was the Gated DeltaProduct's in prompt chunks**, 1 GiB above the rest of a chunk: FLA's chunked kernels expand the
+keys, values and gates to a row per update, and keep them, their normalized copies, the products and the states at once. `prefill()` in `agx_gdp.py`
+runs them over 4096 tokens at a time (`NEMOCHONK_GDP_PART`), each part from the FP32 state after the last one. For one request the outputs and the states are
+the same bit by bit; for several in a chunk, whose 64-update chunks then start elsewhere, they differ by BF16's rounding. FLA's
+kernels cannot have a request without tokens before others in a call (wrong outputs, without an error), so such requests are left out of a part. The
+means of 2 starts each, with 1888 hot experts:
+
+| Tokens at a time | Peak VRAM | 32k | 100k |
+|---|---|---|---|
+| All | 15619 / 15555 MiB | 3878 t/s | 3837 t/s |
+| **4096** | 15318 / 15256 | 3850 (-0.7 %) | 3809 (-0.7 %) |
+| 2048 | 15278 / 15216 | 3827 (-1.3 %) | 3795 (-1.1 %) |
+
+The next peak is at the writes of the residual streams (three copies of 136 MiB). The activation of the experts in prompt chunks is computed in place now, which did
+not change the peak.
+
 ## 2026-12-22 (8): the small kernels of decode steps, and the experts' sum next to the mixer
 
 Decode steps 3-4.5 % shorter (item 1 of the TODO.md of 2026-12-22). Traces of the version of (7) showed that the GPU's chain of kernels

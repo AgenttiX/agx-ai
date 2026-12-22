@@ -64,6 +64,7 @@ from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: i
 )
 from vllm.models.mistral.mistral_large5.nvidia.agx_places import runs  # pyrefly: ignore[missing-import]
 from vllm.models.mistral.mistral_large5.nvidia.agx_share import BATCH, Split, fill_batches  # pyrefly: ignore[missing-import]
+from vllm.models.mistral.mistral_large5.nvidia.mlp import _clamped_relu2_kernel  # pyrefly: ignore[missing-import]
 
 logger: logging.Logger = logging.getLogger("vllm.nemochonk")
 
@@ -352,11 +353,20 @@ class Hot:
         self.second: torch.Tensor = torch.empty((experts, expert_bytes // 2), dtype=torch.uint8, device="cuda")
 
 
+def activate(h: torch.Tensor) -> None:
+    """The fork's clamped squared ReLU in place: 100 MB less at the peak of a prompt (MAX_PAIRS pairs)."""
+    block = 1024
+    kernel: Any = _clamped_relu2_kernel
+    kernel[(-(-h.numel() // block),)](h, h, h.numel(), 16.0, 1.0 / 16.0, BLOCK_SIZE=block, launch_pdl=False,
+                                      num_warps=4)
+
+
 def run_experts(first: Weights, second: Weights, x: torch.Tensor, ids: torch.Tensor,
                 ids2: torch.Tensor) -> torch.Tensor:
     """The outputs ``[pairs, 768]`` of one expert per row of x: slots ids ``[pairs, 1]`` in first, ids2 in second."""
     aligned: dict[int, Any] = {}
-    h = torch.ops.vllm.mistral_large5_clamped_relu2(first.gemm(x, ids, aligned, True), 16.0)
+    h = first.gemm(x, ids, aligned, True)
+    activate(h)
     return second.gemm(h, ids2, aligned if ids2 is ids and first.experts == second.experts else {}, True)
 
 

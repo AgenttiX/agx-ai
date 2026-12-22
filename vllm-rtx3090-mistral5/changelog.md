@@ -8,6 +8,9 @@ The vLLM image; tested only on the RTX A4000s (`../vllm-rtx-a4000-mistral5/chang
   and its LayerNorm), with the same selections, and the Gated DeltaProduct's norm without a copy.
 - With `NEMOCHONK_HOT_EARLY=1` (off here), decode steps also add the CPU's experts and project the sum next to the mixer
   (`NEMOCHONK_HOT_FINISH=1`): 2 % shorter steps there. Worth a test here, with `NEMOCHONK_HOT_EARLY=1`.
+- On by default here too: the Gated DeltaProduct of prompt chunks over 4096 tokens at a time (`NEMOCHONK_GDP_PART`; 0: all at once).
+  There, the peak of the VRAM with chunks of 8192 tokens was 300 MiB lower, and prompts 0.7 % slower. That VRAM could take ~90 more hot
+  experts here.
 - `NEMOCHONK_PUSH=1`: the all-reduces of prompt chunks too. It does nothing with one GPU.
 
 ## 2026-12-22: the directory renamed

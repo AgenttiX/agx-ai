@@ -400,7 +400,13 @@ What has given the largest gains, roughly in order:
     shorter steps. A top-k of 12 launches took 13 µs even when it had nothing to do; one launch whose blocks wait for each other
     (barriers in persistent GPU memory, at most as many blocks as fit on the GPU at once) 1 µs, and 15 instead of 45 µs for 3 rows of
     4k-100k positions. When the CPU's side is limited by the RAM, shorter GPU work also takes away the time in
-    which it reads ahead: a third of the gain was lost to later answers of the CPU.
+    which it reads ahead: most of the gain of the small kernels was lost to later answers of the CPU.
+  - **Find what makes the peak of the VRAM before giving up on more experts** (the same,
+    [changelog](../vllm-rtx-a4000-mistral5/changelog.md#2026-12-22-9-1888-hot-experts-in-vram-from-the-recurrence-of-prompt-chunks)):
+    PyTorch's memory history (`_record_memory_history`, the live tensors at the largest sum) showed that FLA's chunked Gated DeltaNet
+    kernels took 1 GiB more than anything else in a prompt chunk of 8192 tokens. Run over 4096 tokens at a time, each part from the last state, the
+    peak was 300 MiB lower with the same bits, for 0.7 % of the prompt speed. FLA's kernels give wrong outputs without an
+    error if a sequence without tokens comes before others.
   - **Prompt chunks: launch the GPU's own experts before preparing the CPU's** (2026-12-22): after the host has read which
     experts a chunk needs, the GPU is idle until the next launch, and gathering the CPU's inputs took ~2 ms per layer. With the hot
     experts launched first and the copies for the CPU on another stream, prompts were 1-3 % faster.

@@ -48,7 +48,19 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/gdp.py b/vllm/models/mist
  from vllm.models.mistral.mistral_large5.nvidia.sp_residual import call_row_parallel
  from vllm.platforms import current_platform
  from vllm.third_party.flash_linear_attention.ops import (
-@@ -1103,7 +1104,8 @@
+@@ -186,6 +187,11 @@
+         [sequences, value_heads, value_dim, key_dim] in float32.
+ 
+     """
++    parts = agx_gdp.prefill(  # agx-ai: less VRAM
++        gated_delta_net_prefill, (q, k, v, g, beta), initial_state, cu_seqlens
++    )
++    if parts is not None:
++        return parts
+     num_householder = k.shape[2]
+     q, k, v, g, beta = _expand_householder_updates(q, k, v, g, beta)
+     output, final_state = chunk_gated_delta_rule(
+@@ -1103,7 +1109,8 @@
              return False
          return (
              self.conv_kernel_size == 4
@@ -58,7 +70,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/gdp.py b/vllm/models/mist
              and self.local_v_heads * (1 + self.num_householder) <= MAX_NUM_LOGITS
              and not isinstance(self.w_decay_beta, BaseLayerWithLoRA)
              and not envs.VLLM_BATCH_INVARIANT
-@@ -1379,6 +1381,23 @@
+@@ -1379,6 +1386,23 @@
                  window_slots,
              )
              return
@@ -82,7 +94,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/gdp.py b/vllm/models/mist
          g, beta = self._gates(decay, beta_logits)
          output.copy_(
              gated_delta_net_decode(
-@@ -1569,7 +1588,8 @@
+@@ -1569,7 +1593,8 @@
          )
          # In the compiled graph: the norm's custom op still picks its launch
          # configuration from the batch size at run time.

@@ -12,10 +12,16 @@ gates' logits where they are, the state is split into blocks of 4 rows (384 prog
 and the state are computed and stored once per token. The arithmetic is the same, in the same order: the same outputs
 and states (up to 1 ulp of FP32), 6.5 instead of 38.6 µs per layer (3 tokens, 32 layers in a CUDA graph; with an earlier
 version that still had the expansion).
+
+Prompt chunks go through FLA's chunked kernels, whose temporaries (the keys, values and gates expanded to one row per
+update, their products, the states) made the peak of the VRAM: 1 GiB above that of the rest of a chunk. prefill() runs
+them over 4096 tokens at a time (``NEMOCHONK_GDP_PART``; 0: all at once), each part from the state after the last one.
 """
 
+from collections.abc import Callable
+from itertools import pairwise
 import os
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 import triton
@@ -25,6 +31,11 @@ import triton.language as tl
 BV: int = int(os.environ.get("NEMOCHONK_GDP_BV", "4"))
 #: Warps per program (the original: 1)
 WARPS: int = int(os.environ.get("NEMOCHONK_GDP_WARPS", "1"))
+
+
+#: Tokens of a prompt chunk per call of FLA's kernels: a multiple of their chunks of 64 updates, so that a request's
+#: chunks are the same as without parts
+PART: int = int(os.environ.get("NEMOCHONK_GDP_PART", "4096"))
 
 
 def enabled() -> bool:
@@ -126,3 +137,86 @@ def gated_norm(norm: Any, x: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:
 
     return _layer_norm_fn_impl(x, norm.weight, None, gate, norm.eps, norm.group_size, norm.norm_before_gate, True,
                                norm.activation)
+
+
+def part_ranges(tokens: int, part: int) -> list[tuple[int, int]]:
+    """Ranges of part tokens, the last one up to 1.5 times as long."""
+    if part <= 0 or tokens <= part * 3 // 2:
+        return [(0, tokens)]
+    count = max((tokens - part // 2 + part - 1) // part, 1)
+    return [(i * part, tokens if i == count - 1 else (i + 1) * part) for i in range(count)]
+
+
+class Part(NamedTuple):
+    """A range of a prompt chunk's tokens."""
+
+    start: int
+    stop: int
+    #: The requests with tokens in the range, or None for all of them
+    requests: torch.Tensor | None
+    #: Their first tokens within the range, and its length
+    starts: torch.Tensor
+
+
+def requests_of(starts: list[int], start: int, stop: int) -> tuple[list[int], list[int]]:
+    """The requests with tokens in a range, and where they start in it (and its end).
+
+    FLA's kernels cannot have requests without tokens before others: they count the requests by their first chunks.
+    """
+    here = [i for i, (a, b) in enumerate(pairwise(starts)) if max(a, start) < min(b, stop)]
+    return here, [max(starts[i], start) - start for i in here] + [stop - start]
+
+
+class Parts:
+    """The ranges of a prompt chunk's tokens, and where the requests' tokens start in each. The layers share them."""
+
+    latest: Parts | None = None
+
+    def __init__(self, starts: torch.Tensor, tokens: int) -> None:
+        self.starts: torch.Tensor = starts
+        self.tokens: int = tokens
+        ranges = part_ranges(tokens, PART)
+        self.parts: list[Part] = []
+        if len(ranges) > 1:
+            every = starts.tolist()  # waits for the GPU, once per chunk, as FLA does for its indices
+            for a, b in ranges:
+                here, first = requests_of(every, a, b)
+                self.parts.append(Part(
+                    a, b, None if len(here) == len(every) - 1 else torch.tensor(here, device=starts.device),
+                    torch.tensor(first, dtype=starts.dtype, device=starts.device)))
+
+    @classmethod
+    def of(cls, starts: torch.Tensor, tokens: int) -> Parts:
+        """Those of the latest call if it was for the same tensor (FLA caches its indices by the tensor too)."""
+        if cls.latest is None or cls.latest.starts is not starts or cls.latest.tokens != tokens:
+            cls.latest = cls(starts, tokens)
+        return cls.latest
+
+
+def prefill(run: Callable[..., tuple[torch.Tensor, torch.Tensor]], inputs: tuple[torch.Tensor, ...],
+            state: torch.Tensor, starts: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """run(*inputs, state, starts) of the fork (gated_delta_net_prefill) part by part, or None for short chunks.
+
+    Args:
+        run: returns the outputs ``[tokens, value heads, V]`` and the requests' last states in FP32
+        inputs: tensors with a row per token
+        state: the requests' first states
+        starts: the requests' first tokens ``[requests + 1]``
+    """
+    parts = Parts.of(starts, inputs[0].shape[0]).parts
+    if not parts:
+        return None
+    out = None
+    state = state.float()
+    for a, b, requests, first in parts:
+        rows = (x[a:b] for x in inputs)
+        if requests is None:
+            y, state = run(*rows, state, first)
+        else:
+            y, last = run(*rows, state[requests], first)
+            state = state.index_copy(0, requests, last)
+        if out is None:
+            out = y.new_empty((inputs[0].shape[0], *y.shape[1:]))
+        out[a:b] = y
+    assert out is not None
+    return out, state
