@@ -34,7 +34,8 @@ THREADS: int = int(os.environ.get("AGX_EXPERT_THREADS", "8"))
 # reading ahead). Prompt chunks of at least PREFETCH_LARGE tokens, which use nearly all experts, predict more: 32
 # instead of 8 cut their waits for the SSD by about two thirds (prompts +2 %). Shorter chunks gained nothing from it.
 # Of those predicted for generated tokens that were not in the cache, only 29 % (8 per token) to 50 % (1 per token)
-# were used: more reads, and useful experts evicted.
+# were used: more reads, and useful experts evicted. On 2026-12-22, 1-4 per token spared 2-7 of 31 misses per step, but
+# made the steps ~10 ms longer.
 PREFETCH_K: int = int(os.environ.get("AGX_EXPERT_PREFETCH_K", "8"))
 PREFETCH_LARGE: int = int(os.environ.get("AGX_EXPERT_PREFETCH_LARGE", "512"))
 PREFETCH_LARGE_K: int = int(os.environ.get("AGX_EXPERT_PREFETCH_LARGE_K", "32"))

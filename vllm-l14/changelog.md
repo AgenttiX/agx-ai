@@ -3,6 +3,23 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## Reading experts ahead while decoding does not pay (2026-12-22)
+
+The SSD config (7 GiB of experts, v2 adapter), 24 chats each, with the next layer's router predicting N experts per token
+from this layer's input (`AGX_EXPERT_PREFETCH_DECODE_K`). A predicted expert is the first to be evicted until it is used, so
+it takes the place of few useful ones. Medians per step:
+
+| N | Read ahead | Not in the cache when needed | Waiting for the SSD | Step without the waits | Chat |
+|---|---|---|---|---|---|
+| **0 (off, the default)** | - | 31.4 | 27.4 ms | 93.4 ms | 16.7 t/s |
+| 1 | 5.7 | 29.6 | 27.2 ms | 104.0 ms | 15.5 t/s |
+| 2 | 12.7 | 27.9 | 25.9 ms | 101.9 ms | 16.0 t/s |
+| 4 | 32.7 | 23.9 | 22.5 ms | 104.9 ms | 15.9 t/s |
+
+Only 23-32 % of the experts read ahead spare a miss, and the prediction itself (a router and a top-k in each layer) makes the
+step ~10 ms longer, more than it saves. Staging slots, which only a hit commits, would not change that, so they were not
+written.
+
 ## MTP for Gemma 4 E2B and E4B (2026-12-22)
 
 With the v2 Level Zero adapter (and the result copies on the main queue, [below](#the-gpu-hangs-a-second-queue)), Gemma 4's MTP
