@@ -340,6 +340,12 @@ run on Pascal.
         (default 6) and wait only for them, and the thread ending a chunk of rows sums the slots' outputs;
         bit-identical. Qwen4-35B-A3B on the T550: a MoE layer 7-9 % faster offline, decode 3 % faster
         ([`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#the-cpu-experts-without-the-barrier-2026-12-13)).
+        Since 2026-12-22, a decode step of one token runs its routing in the kernel that posts the call to the CPU
+        (`w4a8_moe_cpu_routed`, called by `runner/moe_runner.py` through `Dp4aWNA16Experts.routed_decode`;
+        `VLLM_DP4A_CPU_MOE_ROUTE=0`: cuBLAS's GEMV, `topk_softmax` and the post in three): only for unquantized FP16
+        routers of up to 256 experts with vLLM's softmax top-k. On the MX150 32 instead of 39 us per layer offline,
+        without the post, and the same experts in 2000 of 2000 cases
+        ([`../vllm-t480`](../vllm-t480/README.md#the-decode-routing-in-one-kernel-2026-12-22)). Not measured on the T550.
         For measurements: `VLLM_DP4A_CPU_MOE_STATS=FILE` writes how often each expert of each layer was selected
         (one line per layer, every 3000 calls), `VLLM_DP4A_CPU_MOE_PROFILE=N` the time of the phases (of the pipelined decode only the total).
         Since 2026-12-13, decode computes the gate and the up row of an expert in one loop and the down rows in pairs

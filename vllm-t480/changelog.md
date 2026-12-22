@@ -5,6 +5,11 @@ section with dates.
 
 ## 2026-12-22
 
+- **The routing of a decode token in one kernel** (the router's GEMV, the top-k and the hand-off to the CPU's experts;
+  `VLLM_DP4A_CPU_MOE_ROUTE`, default 1): with the chunks below, edits and generation at 32k tokens +2-3 %, chat unchanged
+  ([README](README.md#the-decode-routing-in-one-kernel-2026-12-22)). Not adopted: routers in int8 (another set of experts
+  in 8 % of the cases), a row-blocked CPU attention and another top-k and top-p kernel (no gain)
+  ([README](README.md#decode-candidates-not-adopted-2026-12-22)).
 - **Prefill chunks of 4352 instead of 3264 tokens** (`max-num-batched-tokens` of
   [`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml)): 32k-token prompts 130-131 instead of 126.5-127
   t/s in an alternating comparison. The VRAM for them comes from tensors that a chunk kept without needing them, the QSA

@@ -199,6 +199,22 @@ def _(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, out, act):
     return None
 
 
+def dp4a_w4a8_moe_cpu_routed(
+    x: torch.Tensor,
+    router: torch.Tensor,
+    w13q: torch.Tensor,
+    w13d: torch.Tensor,
+    w2q: torch.Tensor,
+    w2d: torch.Tensor,
+    out: torch.Tensor,
+    top_k: int,
+    renormalize: bool,
+    act: int,
+) -> None:
+    """One decode token's routing (router [E, K] fp16: GEMV, softmax, top-k) and its experts on the CPU, into out."""
+    _load_ext().w4a8_moe_cpu_routed(x, router, w13q, w13d, w2q, w2d, out, top_k, renormalize, act)
+
+
 def dp4a_w4a8_moe_cpu_post(
     x: torch.Tensor,
     w13q: torch.Tensor,

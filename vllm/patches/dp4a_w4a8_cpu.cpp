@@ -572,6 +572,8 @@ struct Mailbox {  // as CpuMoeMailbox in dp4a_w4a8.cu
 struct Buffers {
   Mailbox* mb = nullptr;              // mapped pinned memory
   unsigned int* seq = nullptr;        // GPU: the sequence number of the last post
+  unsigned int* route_count = nullptr;  // GPU, w4a8_moe_cpu_routed: the finished blocks (0 between calls)
+  half* route_logits = nullptr;         // and the router's logits [kRouteLogits]
   half* x = nullptr;       // [g_max_tokens, K]
   int32_t* ids = nullptr;  // [g_max_tokens, top_k]
   float* tw = nullptr;     // [g_max_tokens, top_k]
@@ -785,8 +787,12 @@ Buffers* mailbox_buffers() {
   Buffers* b = new Buffers;
   TORCH_CHECK(cudaHostAlloc(reinterpret_cast<void**>(&b->mb), 64, cudaHostAllocMapped) == cudaSuccess);
   std::memset(reinterpret_cast<void*>(b->mb), 0, 64);
-  TORCH_CHECK(cudaMalloc(reinterpret_cast<void**>(&b->seq), sizeof(unsigned int)) == cudaSuccess);
-  TORCH_CHECK(cudaMemset(b->seq, 0, sizeof(unsigned int)) == cudaSuccess);
+  constexpr size_t kRouteLogits = 1024;
+  constexpr size_t gpu_bytes = 128 + kRouteLogits * sizeof(half);
+  TORCH_CHECK(cudaMalloc(reinterpret_cast<void**>(&b->seq), gpu_bytes) == cudaSuccess);
+  TORCH_CHECK(cudaMemset(b->seq, 0, gpu_bytes) == cudaSuccess);
+  b->route_count = b->seq + 16;
+  b->route_logits = reinterpret_cast<half*>(b->seq + 32);
   std::thread([b] { waiter(b); }).detach();
   g_buffers = b;
   return b;
@@ -1207,17 +1213,24 @@ void cpu_moe_post(const void* x, const void* ids, const void* tw, void* hx, void
                   int nids, unsigned long long call, void* mb, unsigned int* seq, cudaStream_t st);
 void cpu_moe_wait(void* out, const void* hout, int nx_bytes, void* mb, const unsigned int* seq, cudaStream_t st,
                   int report = 0);
+void cpu_moe_route(const void* x, const void* w, int N, int K, int top_k, bool renorm, void* hx, void* hids, void* htw,
+                   unsigned long long call, void* mb, unsigned int* seq, unsigned int* count, void* logits,
+                   cudaStream_t st);
 
 namespace {
 
-// The checks and the parameter block of a call.
-Call* make_call(const torch::Tensor& x, const torch::Tensor& w13q, const torch::Tensor& w13d, const torch::Tensor& w2q,
-                const torch::Tensor& w2d, const torch::Tensor& topk_ids, const torch::Tensor& topk_weights,
-                const torch::Tensor& out, int64_t act, bool captured) {
-  TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.is_contiguous());
+// The checks of a routing on the GPU; returns top_k.
+int routing_top_k(const torch::Tensor& topk_ids, const torch::Tensor& topk_weights) {
   TORCH_CHECK(topk_ids.scalar_type() == at::kInt && topk_ids.is_contiguous());
   TORCH_CHECK(topk_weights.scalar_type() == at::kFloat && topk_weights.is_contiguous());
-  const int M = x.size(0), K = x.size(1), N13 = w13q.size(1), I = N13 / 2, top_k = topk_ids.size(1);
+  return topk_ids.size(1);
+}
+
+// The checks and the parameter block of a call.
+Call* make_call(const torch::Tensor& x, const torch::Tensor& w13q, const torch::Tensor& w13d, const torch::Tensor& w2q,
+                const torch::Tensor& w2d, int top_k, const torch::Tensor& out, int64_t act, bool captured) {
+  TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.is_contiguous());
+  const int M = x.size(0), K = x.size(1), N13 = w13q.size(1), I = N13 / 2;
   TORCH_CHECK(w13q.size(2) == K / 8 && w2q.size(1) == K && w2q.size(2) == I / 8 && K % 64 == 0 && I % 64 == 0);  // even block counts
   TORCH_CHECK(M <= g_max_tokens && I <= 4096 && K <= 8192 && top_k <= 64);
   TORCH_CHECK(reinterpret_cast<uintptr_t>(x.data_ptr()) % 16 == 0 &&
@@ -1249,7 +1262,7 @@ void w4a8_moe_cpu(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch
   cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
   cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
   cudaStreamIsCapturing(st, &capture);
-  Call* c = make_call(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, out, act,
+  Call* c = make_call(x, w13q, w13d, w2q, w2d, routing_top_k(topk_ids, topk_weights), out, act,
                       capture != cudaStreamCaptureStatusNone);
   Buffers* b = c->b;
   const int nx = M * K * (int)sizeof(half);
@@ -1270,6 +1283,27 @@ void w4a8_moe_cpu(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch
   cpu_moe_wait(out.data_ptr(), b->out, nx, b->mb, b->seq, st);
 }
 
+// One decode token (x [1, K]) with its routing: the router's GEMV (router [E, K] fp16 on the GPU), softmax and top-k in
+// the kernel that posts the call, then as w4a8_moe_cpu. Capturable.
+void w4a8_moe_cpu_routed(torch::Tensor x, torch::Tensor router, torch::Tensor w13q, torch::Tensor w13d,
+                         torch::Tensor w2q, torch::Tensor w2d, torch::Tensor out, int64_t top_k, bool renorm,
+                         int64_t act) {
+  TORCH_CHECK(x.dim() == 2 && x.size(0) == 1 && out.is_contiguous() && out.scalar_type() == at::kHalf);
+  TORCH_CHECK(router.is_cuda() && router.scalar_type() == at::kHalf && router.dim() == 2 && router.is_contiguous() &&
+              router.size(0) == w13q.size(0) && router.size(1) == x.size(1) &&
+              reinterpret_cast<uintptr_t>(router.data_ptr()) % 16 == 0);
+  const c10::cuda::OptionalCUDAGuard guard(x.device());
+  cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
+  cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+  cudaStreamIsCapturing(st, &capture);
+  Call* c = make_call(x, w13q, w13d, w2q, w2d, (int)top_k, out, act, capture != cudaStreamCaptureStatusNone);
+  Buffers* b = c->b;
+  const int K = x.size(1);
+  cpu_moe_route(x.data_ptr(), router.data_ptr(), router.size(0), K, (int)top_k, renorm, b->x, b->ids, b->tw,
+                reinterpret_cast<unsigned long long>(c), b->mb, b->seq, b->route_count, b->route_logits, st);
+  cpu_moe_wait(out.data_ptr(), b->out, K * (int)sizeof(half), b->mb, b->seq, st);
+}
+
 // The GPU/CPU split of a decode step (VLLM_DP4A_CPU_MOE_GPU_SLOTS; capturable): w4a8_moe_cpu_post starts the CPU's
 // share, the slots k >= slot_lo of each token, and returns at once; the caller then computes the slots below slot_lo
 // on the GPU (from the pinned RAM over PCIe), and w4a8_moe_cpu_wait(out) waits for the CPU and writes its share into
@@ -1282,7 +1316,7 @@ void w4a8_moe_cpu_post(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, 
   cudaStream_t st = c10::cuda::getCurrentCUDAStream().stream();
   cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
   cudaStreamIsCapturing(st, &capture);
-  Call* c = make_call(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, torch::Tensor(), act,
+  Call* c = make_call(x, w13q, w13d, w2q, w2d, routing_top_k(topk_ids, topk_weights), torch::Tensor(), act,
                       capture != cudaStreamCaptureStatusNone);
   c->slot_lo = (int)slot_lo;
   Buffers* b = c->b;
@@ -1312,7 +1346,7 @@ void w4a8_moe_cpu_split_post(torch::Tensor x, torch::Tensor w13q, torch::Tensor 
   cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
   cudaStreamIsCapturing(st, &capture);
   TORCH_CHECK(capture == cudaStreamCaptureStatusNone, "dp4a CPU MoE: the split cannot be captured in a CUDA graph");
-  Call* c = make_call(x, w13q, w13d, w2q, w2d, topk_ids, topk_weights, torch::Tensor(), act, false);
+  Call* c = make_call(x, w13q, w13d, w2q, w2d, routing_top_k(topk_ids, topk_weights), torch::Tensor(), act, false);
   c->e_lo = (int)e_lo, c->split = true;
   Buffers* b = c->b;
   TORCH_CHECK(cudaMemcpyAsync(b->x, x.data_ptr(), (size_t)M * K * sizeof(half), cudaMemcpyDeviceToHost, st) ==

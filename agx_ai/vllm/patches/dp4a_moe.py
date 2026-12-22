@@ -10,7 +10,7 @@ use tensor-core instructions (mma.sync), which run at ~0.4 TFLOPS on the TU117; 
 """
 
 import os
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import torch
 from vllm.model_executor.kernels.linear.mixed_precision.dp4a_w4a8 import (
@@ -22,6 +22,7 @@ from vllm.model_executor.kernels.linear.mixed_precision.dp4a_w4a8 import (
     dp4a_w4a8_moe,
     dp4a_w4a8_moe_cpu,
     dp4a_w4a8_moe_cpu_post,
+    dp4a_w4a8_moe_cpu_routed,
     dp4a_w4a8_moe_cpu_split_post,
     dp4a_w4a8_moe_cpu_split_wait,
     dp4a_w4a8_moe_cpu_wait,
@@ -49,6 +50,9 @@ _PAGEABLE_OVERLAP = os.environ.get("VLLM_DP4A_PAGEABLE_OVERLAP", "1") == "1"
 # Decode steps of experts in pinned host memory: the GPU computes the first this many of each token's selected experts
 # (zero-copy over PCIe) while the CPU computes the others (_apply_slot_split; 0: all on the CPU).
 _GPU_SLOTS = int(os.environ.get("VLLM_DP4A_CPU_MOE_GPU_SLOTS", "0"))
+# A decode token with its experts on the CPU: the router's GEMV, the top-k and the post to the CPU in one kernel
+# (Dp4aWNA16Experts.routed_decode).
+_ROUTE = os.environ.get("VLLM_DP4A_CPU_MOE_ROUTE", "1") == "1"
 # The GEMM of a prefill chunk computes silu(gate) * up in its epilogue (dp4a_w4a8_moe's silu_mul): no [M * top_k, N]
 # FP16 buffer for the gate and up outputs (51 MiB for 3264 tokens of Qwen4-35B-A3B) and no activation kernel.
 _SILU_MUL = os.environ.get("VLLM_DP4A_MOE_SILU_MUL", "1") == "1"
@@ -220,6 +224,49 @@ class Dp4aWNA16Experts(TritonWNA16Experts):
         dp4a_w4a8_moe(cache2, w2, self.w2_scale, acc, sorted_ids, expert_ids, num_post, tw, 1, block_size, top_k)
         output.copy_(acc)
 
+    _routed_decode: bool | None = None
+
+    def routed_decode(self, runner: Any, x: torch.Tensor) -> torch.Tensor | None:
+        """The output of one decode token x [1, K] with the routing in the kernel that posts it to the CPU, or None.
+
+        Called by moe_runner.py (v0.35-offload.patch) before the router. None where the plain path has to be taken:
+        only for an unquantized FP16 router of up to 256 experts, vLLM's softmax top-k router without EPLB, and experts
+        in pinned host memory. The logits are FP32 sums rounded to FP16 as cuBLAS's; its sums are in another order.
+        """
+        if self._routed_decode is None:
+            self._routed_decode = self._supports_routed_decode(runner)
+        if not self._routed_decode or runner.router.capture_fn is not None or x.dtype != torch.float16:
+            return None
+        layer = runner.routed_experts
+        out = torch.empty_like(x)
+        dp4a_w4a8_moe_cpu_routed(x.contiguous(), runner.gate.weight, layer.w13_weight, self.w1_scale, layer.w2_weight,
+                                 self.w2_scale, out, runner.router.top_k, runner.router.renormalize,
+                                 _ACT[layer.activation])
+        return out
+
+    def _supports_routed_decode(self, runner: Any) -> bool:
+        from vllm.model_executor.layers.fused_moe.router.fused_topk_router import FusedTopKRouter  # noqa: PLC0415
+        from vllm.model_executor.layers.linear import UnquantizedLinearMethod  # noqa: PLC0415
+
+        router, layer, config = runner.router, runner.routed_experts, runner.moe_config
+        if not (_ROUTE and CPU_MOE and _GPU_SLOTS == 0 and type(router) is FusedTopKRouter
+                and type(runner.gate.quant_method) is UnquantizedLinearMethod):
+            return False
+        w, experts = runner.gate.weight, layer.w13_weight
+        return bool(
+            router.scoring_func == "softmax"
+            and router.top_k <= 32
+            and w.is_cuda and w.dtype == torch.float16 and w.is_contiguous() and w.data_ptr() % 16 == 0
+            and w.shape[0] == experts.shape[0] <= 256 and w.shape[1] % 256 == 0
+            and getattr(runner.gate, "bias", None) is None
+            and layer.activation in _ACT
+            and layer.expert_map is None
+            and not layer.apply_router_weight_on_input
+            and not layer.moe_config.moe_parallel_config.enable_eplb
+            and config.dp_size == 1 and not config.is_sequence_parallel and config.pcp_size == 1
+            and runner.routed_input_transform is None
+            and self._experts_in_host_memory(experts) and experts.device.type != "cpu"
+        )
 
     def _apply_pageable(
         self,

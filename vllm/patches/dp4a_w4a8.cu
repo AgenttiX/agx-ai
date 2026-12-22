@@ -1036,6 +1036,111 @@ __global__ void cpu_moe_post_kernel(const int4* __restrict__ x, const int* __res
   }
 }
 
+// The routing and the post of one decode token in one launch (cpu_moe_route, VLLM_DP4A_CPU_MOE_ROUTE): the router's
+// GEMV (logits = w x with FP32 sums, rounded to FP16 as cuBLAS's output), softmax, top-k and its renormalized
+// probabilities as vLLM's topk_softmax (equal probabilities: the lower expert first), and the hand-off to the CPU as
+// cpu_moe_post_kernel. It replaces three launches in a chain (cuBLAS's GEMV, topkGating, the post), whose small second
+// and third ones mostly waited on their own latencies. A warp computes a row of w; the first blocks copy x to the host;
+// the last block to finish (count, reset by it) does the rest in one warp, 8 logits per lane.
+constexpr int kRouteWarps = 4;
+constexpr int kRouteMaxExperts = 256;
+__global__ void __launch_bounds__(kRouteWarps * 32)
+    cpu_moe_route_kernel(const half* __restrict__ x, const half* __restrict__ w, half* logits, unsigned int* count,
+                         int4* hx, int* hids, float* htw, int N, int K, int top_k, int renorm, unsigned long long call,
+                         CpuMoeMailbox* mb, unsigned int* seq) {
+  __shared__ int last;
+  constexpr int XB = 4;  // blocks that copy x
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  const int4* x16 = reinterpret_cast<const int4*>(x);
+  const int nx16 = K / 8;
+  if (blockIdx.x < XB)
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < nx16; i += XB * blockDim.x) hx[i] = x16[i];
+  const int n = blockIdx.x * kRouteWarps + warp;
+  if (n < N) {
+    const half* wr = w + (int64_t)n * K;
+    float acc = 0.0f;
+#pragma unroll 4
+    for (int i = lane * 8; i < K; i += 256) {
+      const int4 a = __ldg(reinterpret_cast<const int4*>(wr + i)), b = __ldg(reinterpret_cast<const int4*>(x + i));
+      const half2 *ha = reinterpret_cast<const half2*>(&a), *hb = reinterpret_cast<const half2*>(&b);
+#pragma unroll
+      for (int j = 0; j < 4; j++) {
+        const float2 fa = __half22float2(ha[j]), fb = __half22float2(hb[j]);
+        acc = fmaf(fa.x, fb.x, acc);
+        acc = fmaf(fa.y, fb.y, acc);
+      }
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    if (lane == 0) logits[n] = __float2half_rn(acc);
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    if (blockIdx.x < XB) __threadfence_system();
+    else __threadfence();
+    last = atomicAdd(count, 1u) == gridDim.x - 1;
+  }
+  __syncthreads();
+  if (!last || warp != 0) return;
+  __threadfence();
+  if (lane == 0) *count = 0;
+  constexpr int PL = kRouteMaxExperts / 32;
+  const volatile unsigned short* lp = reinterpret_cast<const volatile unsigned short*>(logits);
+  float v[PL], mx = -INFINITY, sum = 0.0f;
+#pragma unroll
+  for (int i = 0; i < PL; i++) {
+    const int e = i * 32 + lane;
+    v[i] = -INFINITY;
+    if (e < N) v[i] = __half2float(__ushort_as_half(lp[e]));
+    mx = fmaxf(mx, v[i]);
+  }
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+#pragma unroll
+  for (int i = 0; i < PL; i++) {
+    v[i] = expf(v[i] - mx);
+    sum += v[i];
+  }
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
+  const float inv = 1.0f / sum;
+#pragma unroll
+  for (int i = 0; i < PL; i++) v[i] *= inv;
+  // The k-th expert is kept by lane k (top_k <= 32)
+  float total = 0.0f, my_p = 0.0f;
+  int my_id = 0;
+  for (int k = 0; k < top_k; k++) {
+    float bv = -1.0f;
+    int be = N;
+#pragma unroll
+    for (int i = 0; i < PL; i++)
+      if (v[i] > bv) bv = v[i], be = i * 32 + lane;
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+      const float ov = __shfl_xor_sync(0xffffffffu, bv, o);
+      const int oe = __shfl_xor_sync(0xffffffffu, be, o);
+      if (ov > bv || (ov == bv && oe < be)) bv = ov, be = oe;
+    }
+    if ((be & 31) == lane) v[be >> 5] = -2.0f;
+    if (lane == k) my_p = bv, my_id = be;
+    total += bv;
+  }
+  if (lane < top_k) {
+    hids[lane] = my_id;
+    htw[lane] = renorm ? my_p / total : my_p;
+  }
+  __threadfence_system();
+  // (A barrier within the warp: the lanes' fences are done before the post.)
+  const unsigned int all = __ballot_sync(0xffffffffu, true);
+  if (lane == 0 && all) {
+    const unsigned int s = *seq + 1;
+    *seq = s;
+    *reinterpret_cast<volatile unsigned long long*>(&mb->call) = call;
+    __threadfence_system();
+    *reinterpret_cast<volatile unsigned int*>(&mb->posted) = s;
+  }
+}
+
 __device__ inline unsigned long long globaltimer() {
   unsigned long long t;
   asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
@@ -1125,6 +1230,18 @@ void cpu_moe_post(const void* x, const void* ids, const void* tw, void* hx, void
                                          nids, call, reinterpret_cast<CpuMoeMailbox*>(mb), seq);
 }
 
+// One decode token routed and posted (dp4a_w4a8_cpu.cpp: w4a8_moe_cpu_routed): x [K], w [N, K] fp16; scratch: a counter
+// (0 between calls) and the logits.
+void cpu_moe_route(const void* x, const void* w, int N, int K, int top_k, bool renorm, void* hx, void* hids, void* htw,
+                   unsigned long long call, void* mb, unsigned int* seq, unsigned int* count, void* logits,
+                   cudaStream_t st) {
+  TORCH_CHECK(N <= kRouteMaxExperts && top_k <= 32 && top_k <= N && K % 256 == 0);
+  cpu_moe_route_kernel<<<(N + kRouteWarps - 1) / kRouteWarps, kRouteWarps * 32, 0, st>>>(
+      reinterpret_cast<const half*>(x), reinterpret_cast<const half*>(w), reinterpret_cast<half*>(logits), count,
+      reinterpret_cast<int4*>(hx), reinterpret_cast<int*>(hids), reinterpret_cast<float*>(htw), N, K, top_k, renorm,
+      call, reinterpret_cast<CpuMoeMailbox*>(mb), seq);
+}
+
 void cpu_moe_wait(void* out, const void* hout, int nx_bytes, void* mb, const unsigned int* seq, cudaStream_t st,
                   int report) {
   cpu_moe_wait_kernel<<<1, 256, 0, st>>>(reinterpret_cast<int4*>(out), reinterpret_cast<const int4*>(hout),
@@ -1141,6 +1258,9 @@ void w4a8_moe_cpu_split_wait(torch::Tensor out);
 void w4a8_moe_cpu_post(torch::Tensor x, torch::Tensor w13q, torch::Tensor w13d, torch::Tensor w2q, torch::Tensor w2d,
                        torch::Tensor topk_ids, torch::Tensor topk_weights, int64_t act, int64_t slot_lo);
 void w4a8_moe_cpu_wait(torch::Tensor out);
+void w4a8_moe_cpu_routed(torch::Tensor x, torch::Tensor router, torch::Tensor w13q, torch::Tensor w13d,
+                         torch::Tensor w2q, torch::Tensor w2d, torch::Tensor out, int64_t top_k, bool renorm,
+                         int64_t act);
 int64_t w4a8_cpu_moe_split(int64_t M, int64_t E, int64_t layer);
 int64_t w4a8_cpu_moe_threads();
 int64_t w4a8_cpu_moe_max_tokens();
@@ -1193,6 +1313,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, mod) {
   mod.def("w4a8_moe_cpu_split_wait", &w4a8_moe_cpu_split_wait);
   mod.def("w4a8_moe_cpu_post", &w4a8_moe_cpu_post);
   mod.def("w4a8_moe_cpu_wait", &w4a8_moe_cpu_wait);
+  mod.def("w4a8_moe_cpu_routed", &w4a8_moe_cpu_routed);
   mod.def("cpu_moe_split", &w4a8_cpu_moe_split);
   mod.def("cpu_moe_threads", &w4a8_cpu_moe_threads);
   mod.def("cpu_moe_max_tokens", &w4a8_cpu_moe_max_tokens);

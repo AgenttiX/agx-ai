@@ -1823,7 +1823,8 @@ Not kept:
   go first, are not used inside CUDA graphs (PyTorch does not instantiate them with node priorities).
 - A bit-identical router GEMV (cuBLAS's `gemv2T_kernel_val<..., 128, 16, 2, 4>` sums each row of 2048 over 16 threads
   in an order a replacement would have to reproduce: ~0.8 ms per step) and `topkGating` fused with the post to the CPU
-  (~0.4 ms): not done, each ~1 % of a step.
+  (~0.4 ms): not done, each ~1 % of a step. (Both in one kernel since 2026-12-22, without the exact order of the sums,
+  [below](#the-decode-routing-in-one-kernel-2026-12-22).)
 
 ### The full benchmark of 2026-12-13
 
@@ -2370,6 +2371,43 @@ all parts, which changes neither the kernels nor their number.)
 the same 78/88 (32/32 and 9/12 at 9.4k tokens, 32/32 and 5/12 at 61k), mean KLD 0.027 and 0.023, a little above the
 noise floor (0.013-0.019). `media_check.py image video repeat images=2 video`: all right, an image 18.5 s, 2 images 35.7 s
 and 20-s videos 68-71 s to the first token.
+
+### The decode routing in one kernel (2026-12-22)
+
+For each MoE layer of a decode step, three launches ran in a chain before the CPU could start on the experts: the router's
+GEMV (cuBLAS), `topkGating`, and the post to the CPU (44, 13 and 13 µs in the server's profile of
+[2026-12-13](#the-cpu-experts-kernel-2026-12-13)). `cpu_moe_route_kernel` of
+[`dp4a_w4a8.cu`](../vllm/patches/dp4a_w4a8.cu) does all of it in one (`VLLM_DP4A_CPU_MOE_ROUTE`, default 1): a warp per
+row of the router, and the last block to finish computes the softmax and the top 8, writes them to the CPU's mailbox and
+posts the call. The first blocks copy the hidden states to the RAM meanwhile.
+
+| 40 real routers in a CUDA graph, random hidden states | µs per layer |
+|---|---|
+| cuBLAS's GEMV | 32.9 |
+| cuBLAS's GEMV and `topk_softmax` (without the post) | 39.0 |
+| **One kernel** (without the post) | **32.0** |
+| One kernel, router in int8 (group 32) | 21.2 |
+
+- **The router stays in FP16.** The sums are in FP32 and rounded to FP16 as cuBLAS's: the same largest error against FP64
+  (4.8e-4), 609 of 512000 logits one FP16 step apart, and the same 8 experts in the same order in 2000 of 2000 cases. The
+  exact order of cuBLAS's sums was not reproduced. That is not needed: two runs of the same server differ more.
+- **Routers in int8** would save 20 MiB, but chose another set of experts in 8 % of the cases (error 4 %): not used.
+- [`test_vllm_dp4a_route.py`](../tests/vllm/patches/test_vllm_dp4a_route.py) compares it with the three kernels, eagerly
+  and in a CUDA graph.
+
+In the server, together with the 4352-token chunks: [above](#vram-for-4352-token-prefill-chunks-2026-12-22).
+
+### Decode candidates not adopted (2026-12-22)
+
+- **The CPU attention with its rows decoded first**: 8 or 12 K or V rows decoded into the L1 cache, then the FMAs in
+  larger register blocks (12 independent chains for Q K^T, 8 accumulators for P V). Bit-identical, but no faster in the
+  harness: 0.26-0.29 ms per layer as before (from the RAM 0.68-0.71 ms, also as before). Another NVFP4 decode (a lookup
+  with `vpermps`) made no difference either.
+- **The sampler's top-k and top-p kernel** (~0.34 ms per sampled token, 0.5 % of a step): PyTorch's `topk` with a softmax
+  and a scatter takes 0.33 ms. A kernel of its own might save ~0.2 ms, 0.3 % of a step: not worth it.
+- **A smaller weight format for the experts** (fewer than 4 bits): not tried. The CPU reads the experts at the RAM's
+  speed, so it would make them faster in proportion to its size, but it needs a new quantization from the original
+  checkpoint and new kernels for the CPU and the GPU.
 
 ## The Intel iGPU (not used)
 

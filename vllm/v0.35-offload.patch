@@ -169,6 +169,49 @@ diff -ruN -U3 a/model_executor/layers/fused_moe/routed_experts.py b/model_execut
  
          loader = self.shared_expert_online_loader
          if loader is not None and loader.stages_shared_experts:
+diff -ruN -U3 a/model_executor/layers/fused_moe/runner/moe_runner.py b/model_executor/layers/fused_moe/runner/moe_runner.py
+--- a/model_executor/layers/fused_moe/runner/moe_runner.py
++++ b/model_executor/layers/fused_moe/runner/moe_runner.py
+@@ -960,6 +960,20 @@
+         else:
+             return hidden_states
+ 
++    def _agx_decode_routed(
++        self, hidden_states: torch.Tensor, shared_experts_overlapping: bool
++    ) -> torch.Tensor | None:
++        """agx-ai patch: the routed experts' output of one token from dp4a_moe.routed_decode, or None if it does not apply."""
++        if hidden_states.shape[0] != 1 or self.gate is None:
++            return None
++        if self._shared_experts is not None and not shared_experts_overlapping:
++            return None
++        experts = getattr(getattr(self._quant_method, "moe_kernel", None), "fused_experts", None)
++        decode = getattr(experts, "routed_decode", None)
++        if decode is None:
++            return None
++        return decode(self, hidden_states)
++
+     def _forward_impl(
+         self,
+         hidden_states: torch.Tensor,
+@@ -995,6 +1009,18 @@
+                 shared_experts_input
+             )
+ 
++        # agx-ai patch: a decode token whose experts the CPU computes (VLLM_DP4A_CPU_MOE=1): the router's GEMV, the top-k
++        # and the hand-off to the CPU in one kernel (dp4a_moe.py).
++        routed = self._agx_decode_routed(hidden_states, shared_experts_overlapping)
++        if routed is not None:
++            if shared_experts_overlapping:
++                assert self._shared_experts is not None
++                self._shared_experts.wait()
++            return self._maybe_combine(
++                self._shared_experts.output if self._shared_experts is not None else None,
++                routed,
++            )
++
+         # If the Runner holds the gate, apply it after the stream sync,
+         # so it can run overlapped with the
+         # NOTE: in future PR, MoE runner will always hold the gate.
 diff -ruN -U3 a/model_executor/layers/fused_qk_norm_rope.py b/model_executor/layers/fused_qk_norm_rope.py
 --- a/model_executor/layers/fused_qk_norm_rope.py
 +++ b/model_executor/layers/fused_qk_norm_rope.py
