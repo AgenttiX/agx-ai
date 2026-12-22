@@ -416,8 +416,8 @@ Prompts of the same texts in turn on one server, the medians per block (the 8192
 ## The CPU's experts in the L3 caches (2026-12-21)
 
 The CPU kernel of [`experts/expert_kernel.h`](experts/expert_kernel.h) is shared with the RTX A4000s, where it became faster
-on 2026-12-20 ([part 2](../vllm-rtx-a4000-nemochonk/README.md#the-cpu-kernel-part-2-2026-12-20), bit-identical), and their
-prediction of the next block's experts ([there](../vllm-rtx-a4000-nemochonk/README.md#the-next-blocks-experts-in-the-l3-caches-and-several-requests-2026-12-20))
+on 2026-12-20 ([part 2](../vllm-rtx-a4000-nemochonk/changelog.md#the-cpu-kernel-part-2-2026-12-20), bit-identical), and their
+prediction of the next block's experts ([there](../vllm-rtx-a4000-nemochonk/changelog.md#the-next-blocks-experts-in-the-l3-caches-and-several-requests-2026-12-20))
 ran only with tensor parallelism. Both on the Threadripper 3970X here, the RAM at 68 GB/s for the 16 threads (65 GB/s on
 2026-12-20; `agx-ai info` shows the DIMMs' 2666 MT/s from the firmware's tables).
 
@@ -542,7 +542,7 @@ chunks with BF16 matrix products, and selects the exact top 2048 with a radix se
 11/11/10 bits, ties by position; 0.3 ms for 16 rows of 262144, 0.5 ms for 64 rows). All kernel sizes are independent of
 the data, so the decode steps run in CUDA graphs.
 
-Since the work on the RTX A4000 ([`../vllm-rtx-a4000-nemochonk`](../vllm-rtx-a4000-nemochonk/README.md#the-indexer),
+Since the work on the RTX A4000 ([`../vllm-rtx-a4000-nemochonk`](../vllm-rtx-a4000-nemochonk/changelog.md#the-indexer),
 2026-12-18), prompt chunks and the decode steps of one request are scored by a Triton kernel on the tensor cores that
 reads the key pages in place (`NEMOCHONK_FUSED_INDEXER=1`; prompt chunks with the rounding of the matrix products,
 decode steps exactly as the CUDA kernel: the same selections in the decode tests, and in prompts but for one position

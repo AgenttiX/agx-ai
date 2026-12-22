@@ -164,6 +164,10 @@ What has given the largest gains, roughly in order:
   The indexer's prefill scores (2026-12-07): on Pascal, Triton's kernel (FMA loops, 8-row tiles that read every key
   again from RAM) took 1.6 s of a 2048-token chunk at 30k tokens and ~5 s at 98k; a CUDA-core kernel over the keys
   copied to the GPU once (`qsa_idx_logits`, 64 x 64 FP32 tiles) is 7.8 times as fast, the same scores.
+  The top-k over the scores of all positions (Mistral 5 Nano, 2026-12-22, `agx_ai/vllm/nemochonk/agx_indexer.py`): the kernel that
+  computes the scores also writes the largest one of each tile of 16 positions. The k-th largest maximum is a lower bound of
+  the k-th largest score, so the top-k reads only the tiles that reach it, with the same selections: a prompt of 1M tokens
+  8 % faster ([changelog](../vllm-rtx-a4000-nemochonk/changelog.md#2026-12-22-4-the-indexers-top-k-skips-most-of-the-scores)).
 
 ## KV cache dtype and attention backend
 
@@ -378,7 +382,7 @@ What has given the largest gains, roughly in order:
     programs' writes through an atomic counter (one in every program: 26 µs). Poll the response from one program and
     hand it on through GPU memory: 8 programs polling host memory slowed the kernels beside them up to 10 times.
   - **Side streams once the CPU experts are fast** (Mistral 5 Nano, 2x RTX A4000, 2026-12-21,
-    [README](../vllm-rtx-a4000-nemochonk/README.md#the-gpus-work-in-decode-steps-2026-12-21)): when the CPU answers before the GPU
+    [README](../vllm-rtx-a4000-nemochonk/changelog.md#the-gpus-work-in-decode-steps-2026-12-21)): when the CPU answers before the GPU
     needs it in most layers, the GPU's work between the CPU request and its wait is on the critical path again. Starting
     the GPU's own (hot) experts on a side stream with the request, next to the mixer's small kernels and all-reduces, made
     the window 30 µs shorter (278 -> 248 µs) although each kernel took longer; with a layer that was below the size
@@ -386,8 +390,11 @@ What has given the largest gains, roughly in order:
     projections between the blocks another 2 %. A hand-written CUDA-core GEMV (16 B per lane, rows sharing the loads of x) beat the Triton
     tensor-core split kernel only for one token, not for the 3-4 that MTP verifies. Split-K kernels that count their
     finished parts in a shared buffer must not share it with a kernel on another stream.
+  - **Prompt chunks: launch the GPU's own experts before preparing the CPU's** (2026-12-22): after the host has read which
+    experts a chunk needs, the GPU is idle until the next launch, and gathering the CPU's inputs took ~2 ms per layer. With the hot
+    experts launched first and the copies for the CPU on another stream, prompts were 1-3 % faster.
   - **Hot experts per layer by the router's spread** (Mistral 5 Nano, 2x RTX A4000, 2026-12-21,
-    [README](../vllm-rtx-a4000-nemochonk/README.md#the-wait-for-the-cpu-by-block-and-the-rest-of-todomd-2026-12-21-evening)):
+    [README](../vllm-rtx-a4000-nemochonk/changelog.md#the-wait-for-the-cpu-by-block-and-the-rest-of-todomd-2026-12-21-evening)):
     with a fixed number of experts in the VRAM per layer, the CPU's share is very uneven when the routers of the first layers
     spread the tokens over more experts (~400 effective experts of 512 in the first layer, ~250-300 later): 70 % of the
     GPU's wait for the CPU was in 6 of 29 MoE layers. Per-conversation usage counts give each layer's cold share as a
@@ -2062,7 +2069,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     Software prefetch 2-8 rows ahead made it 13-27 % slower (the hardware prefetchers keep up), and pinning the threads
     inside the WSL 2 VM 8-20 % slower (the vCPUs still float over P- and E-cores). Measure the cached speed before
     optimizing a CPU kernel's inner loop.
-  - **An AVX2 kernel for MXFP4 experts in the caches** (2026-12-20, Zen 2, `../vllm-rtx-a4000-nemochonk/README.md`, "The CPU kernel,
+  - **An AVX2 kernel for MXFP4 experts in the caches** (2026-12-20, Zen 2, `../vllm-rtx-a4000-nemochonk/changelog.md`, "The CPU kernel,
     part 2"): 20-35 % less time, bit-identical. What helped: one function compiled per number of active neuron pairs (varying
     loop lengths cost more in mispredicted branches than the arithmetic), power-of-two scales added to the exponent of the
     input's scale, two rows at a time (the chain of `fmadd`), inputs prepared once per request instead of per job. Experts

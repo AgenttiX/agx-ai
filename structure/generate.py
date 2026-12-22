@@ -197,18 +197,20 @@ def machines() -> list[Machine]:
                 # (config-embedding-dp2-gemma2.yaml) 125002-125974 t/s, Qwen3-Embedding-4B with its layers in RAM
                 # 8704-8869 t/s. Qwen3-VL-Embedding-2B, the default with Qwen3-VL-Reranker-2B since 2026-12-17, with its
                 # weights in RAM: 14819 t/s (vllm-rtx-a4000-qwen4/README.md).
-                # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx-a4000-nemochonk/README.md, TP 2 with 48
-                # experts per block on each GPU on average (64 in the first blocks) that follow the conversation, all in
-                # RAM, 1M tokens of context, next to the VL servers
+                # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx-a4000-nemochonk/README.md, TP 2 with 61
+                # experts per block on each GPU on average (128 in the first blocks) that follow the conversation, all
+                # in RAM, 1M tokens of context, next to the VL servers
                 # (2026-12-19, the CPU servers sharing their jobs, experts in the fast part of the RAM, started
                 # before the block's mixer, 2-3 drafts: chat 117-120 t/s; 2026-12-20, with a faster CPU
                 # kernel: chat 123 t/s, 6.4k-token prompt 2772 t/s, up to 4 requests at once; 2026-12-21, the hot
                 # experts next to the mixer and more layers in int8: chat 126 t/s, 2778 t/s; later that day, with the
                 # image of e73c230 (also the RTX 3090's order of the prefetch) and the hot experts per block by the
-                # routers' spread: chat 135 t/s, 2799 t/s).
+                # routers' spread: chat 135 t/s, 2799 t/s; 2026-12-22, all-reduces
+                # written into the other GPU's memory, expandable segments and 61 experts per block: chat 150 t/s,
+                # 2859 t/s).
                 [
                     ("", "PaperQA2 RAG", "", ""),
-                    (vllm, "Mistral 5 Nano", "135", "2799"),
+                    (vllm, "Mistral 5 Nano", "150", "2859"),
                     (vllm, "Qwen4-35B-A3B", "234", "4321"),
                     (vllm, "Qwen3.8-27B", "102", "1449"),
                     (vllm, gemma_moe, "254", "4760"),

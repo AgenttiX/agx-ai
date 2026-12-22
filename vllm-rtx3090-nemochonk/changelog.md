@@ -6,6 +6,9 @@ The vLLM image; tested only on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/chan
 
 - `NEMOCHONK_PUSH=1` (`agx_push.py`, `experts/push.cu`): small all-reduces and all-gathers between two GPUs. It does nothing with
   one GPU.
+- The indexer's top-k skips most scores of prompt chunks from 131072 positions on, with the same selections (`NEMOCHONK_TILES=1`, on by
+  default here too): a prompt of 1M tokens 8 % faster there.
+- `NEMOCHONK_HOT_EARLY=1` (off here) also launches the first hot experts of a prompt chunk before the host prepares the CPU's share.
 
 ## 2026-12-21 (3): from the RTX A4000s again
 
@@ -92,9 +95,9 @@ Measured here; the image is shared with `../vllm-rtx-a4000-nemochonk`, where it 
   requests, or of `mistral_common`'s grammar.
 - Not run on this machine yet, and not in the numbers above: in prompts, the CPU gets only the tokens of a chunk that its
   experts need, and its share follows measured costs (`agx_share.py`, corrected by the measured times on each machine).
-  +12-15 % at 32k-100k tokens on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/README.md`).
+  +12-15 % at 32k-100k tokens on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/changelog.md`).
 - Not run on this machine yet: the CPU kernel is bit-identical and takes 20-35 % less time per expert in the L3 cache
-  (`../vllm-rtx-a4000-nemochonk/README.md`, "The CPU kernel, part 2").
+  (`../vllm-rtx-a4000-nemochonk/changelog.md`, "The CPU kernel, part 2").
 - Not run on this machine yet: the jobs of the CPU server are in lists per L3 cache (`BoardList`). Only with tensor parallelism
   (`NEMOCHONK_PREDICT`, off by default); with one GPU, the server's path has not changed.
 
@@ -104,14 +107,14 @@ Not run on this machine until 2026-12-20.
 
 - Fixed: with `NEMOCHONK_ADAPT` (on by default), replacements of experts in the VRAM could be put in place in the wrong order,
   which wrote weights over other data in the VRAM and broke all later answers until a restart. Seen once on the RTX A4000s
-  with more frequent replacements (`../vllm-rtx-a4000-nemochonk/README.md`).
+  with more frequent replacements (`../vllm-rtx-a4000-nemochonk/changelog.md`).
 - New, off by default here: `NEMOCHONK_DRAFTS=2,3`, a third drafted token while nearly all are accepted (TODO.md).
 
 ## 2026-12-19 (2)
 
 - Fixed: a possible crash at the first request with `NEMOCHONK_KV_VRAM` (on by default): the kernel that writes the K/V rows
   overflowed an int32 if the copy in the VRAM was 2-32 GiB from the rows in the RAM. Seen on the RTX A4000s
-  (`../vllm-rtx-a4000-nemochonk/README.md`), not here. The change has not been run on this machine.
+  (`../vllm-rtx-a4000-nemochonk/changelog.md`), not here. The change has not been run on this machine.
 
 ## 2026-12-19
 
@@ -131,7 +134,7 @@ Not run on this machine until 2026-12-20.
 ## 2026-12-19 (shared code, measured on the RTX A4000)
 
 Developed at the same time as the above and merged with it; not yet measured here. Details in
-`../vllm-rtx-a4000-nemochonk/README.md`.
+`../vllm-rtx-a4000-nemochonk/changelog.md`.
 
 - The CPU kernel's w2: bit-identical, 1.3-1.7x as fast from the L3 cache.
 - Off by default here: experts computed by the GPU straight from RAM (`NEMOCHONK_DIRECT`), the measured places in RAM

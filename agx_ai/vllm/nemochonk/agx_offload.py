@@ -520,7 +520,7 @@ class Offload:
         self.predict_stream: torch.cuda.Stream = torch.cuda.Stream()
         self.predicting: bool = False
         #: The hot experts of a decode step's block start with the CPU's, next to the block's mixer: the mixer's small
-        #: kernels and all-reduces leave the memory's bandwidth idle (../../../vllm-rtx-a4000-nemochonk/README.md)
+        #: kernels and all-reduces leave the memory's bandwidth idle (../../../vllm-rtx-a4000-nemochonk/changelog.md)
         self.hot_early: bool = os.environ.get("NEMOCHONK_HOT_EARLY", "0") == "1"
         self.hot_stream: torch.cuda.Stream = torch.cuda.Stream()
         self.memory_every: float = float(os.environ.get("NEMOCHONK_MEMORY", "0"))

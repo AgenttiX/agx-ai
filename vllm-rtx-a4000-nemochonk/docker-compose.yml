@@ -32,7 +32,7 @@ services:
       # Extra arguments of vllm serve, e.g. for tests
       NEMOCHONK_ARGS: ${NEMOCHONK_ARGS:-}
       # The experts per block in the VRAM of each GPU: with 48, the peak was 15550 MiB with images on all three
-      # servers; with 52, 15840 MiB without any (README.md)
+      # servers; with 52, 15840 MiB without any (changelog.md)
       NEMOCHONK_HOT: ${NEMOCHONK_HOT:-48}
       # ... but not the same in each block: the routers of the first six blocks and the drafter's spread the tokens over
       # more experts, and the GPU waited for the CPU there most. 1776 experts per GPU in all, 61 per block on average, in the
@@ -43,7 +43,7 @@ services:
       # The sparse attention's K/V in pinned RAM (config.yaml)
       NEMOCHONK_KV_RAM: "1"
       # The experts in the VRAM follow the usage (+9.4 GiB of RAM: all experts are there too): 4.3 instead of 6.0 cold
-      # experts per block and GPU (README.md, "The experts follow the conversation")
+      # experts per block and GPU (changelog.md, "The experts follow the conversation")
       NEMOCHONK_ADAPT: ${NEMOCHONK_ADAPT:-1}
       # The latest n tokens' K/V rows in the VRAM too, 528 bytes for each of 9 layers (306 MB per GPU); 0: none
       NEMOCHONK_KV_VRAM: ${NEMOCHONK_KV_VRAM:-64512}
@@ -52,7 +52,7 @@ services:
       NEMOCHONK_DRAFTS: ${NEMOCHONK_DRAFTS-2,3}
       # The CPU threads of each GPU's experts (GPU 0; GPU 1), one per core: one CCX of two CCDs per GPU, so that the two
       # servers read RAM through all four CCDs' links (~42 GB/s each); 1-8;9-16 (mostly CCDs 0-1) was 3.6 % slower in
-      # the edit test. The first CCX of each CCD stays free for the serving processes and other users (README.md).
+      # the edit test. The first CCX of each CCD stays free for the serving processes and other users (changelog.md).
       NEMOCHONK_CPUS: "4-7,12-15;20-23,28-31"
       # The machine's DIMMs have two sizes, so that a part of the RAM is interleaved over fewer channels: ~45 GB/s instead
       # of 70-110. The places of the cold experts are measured at the start (8 GiB more per GPU for ~10 s, the slowest
@@ -60,21 +60,21 @@ services:
       NEMOCHONK_PLACE: "1"
       NEMOCHONK_PLACE_EXTRA: ${NEMOCHONK_PLACE_EXTRA:-8}
       # Up to n of the ~5-8 cold experts of a decode step's block computed by each GPU itself, read from RAM over PCIe. Off:
-      # since the CPU's experts start before the block's mixer, 3 were slower (README.md): the kernels and the RAM's
+      # since the CPU's experts start before the block's mixer, 3 were slower (changelog.md): the kernels and the RAM's
       # bandwidth are shared with the rest.
       NEMOCHONK_DIRECT: ${NEMOCHONK_DIRECT:-0}
       # While they wait, the CPU threads read the next block's cold experts, predicted by its router from this block's input,
-      # into their L3 caches: 3-8 % shorter decode steps (README.md)
+      # into their L3 caches: 3-8 % shorter decode steps (changelog.md)
       NEMOCHONK_PREDICT: ${NEMOCHONK_PREDICT:-1}
       # The hot experts of a decode step's block start on another stream when the CPU's do, next to the block's mixer,
       # whose small kernels and all-reduces leave the VRAM's bandwidth idle: with the GDP's o_proj in int8 (by default),
-      # 2.4-3.5 % shorter steps (README.md, "The GPU's work in decode steps")
+      # 2.4-3.5 % shorter steps (changelog.md, "The GPU's work in decode steps")
       NEMOCHONK_HOT_EARLY: ${NEMOCHONK_HOT_EARLY:-1}
       # The routed experts' latent projections in int8 too, which lie between the MoE blocks: chat and edits another 2 %
       # faster, KLD at the noise floor, 32 MiB less VRAM
       NEMOCHONK_INT8_LATENT: ${NEMOCHONK_INT8_LATENT:-1}
       # The next block's router and latent down-projection, which read the same input, in one launch: ~2 us less per
-      # block, the same sums (README.md)
+      # block, the same sums (changelog.md)
       NEMOCHONK_FUSE: ${NEMOCHONK_FUSE:-1}
       # The all-reduces of decode steps and the all-gathers of the logits: each GPU writes into the other one's memory,
       # instead of vLLM's custom all-reduce and NCCL: 3-4 % shorter decode steps, the same results (changelog.md)
