@@ -3,6 +3,37 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The CPU experts' prefetches (2026-12-22)
+
+The image of dd00b90 (the kernel of 2026-12-13, which reads an expert's gate and up rows in one loop, and the one-call
+pipeline) with Qwen4-35B-A3B. Offline, on random int4 weights of its experts' shape in RAM (256 experts per layer, 8
+layers, 8 selected, 8 threads, one token), the variants in alternating blocks of 200 calls (42 blocks each):
+
+| Variant | Median per MoE layer | Difference (median of the pairs, 95 % interval) |
+|---|---|---|
+| No prefetches (the default) | 0.539 ms | |
+| `VLLM_DP4A_CPU_MOE_PREFETCH=512` | 0.527 ms | -2.1 % (-4.4 to -0.2 %) |
+| **`VLLM_DP4A_CPU_MOE_PREFETCH=1024`** | 0.530 ms | **-3.9 %** (-5.5 to -1.3 %) |
+| `VLLM_DP4A_CPU_MOE_PREFETCH=2048` | 0.557 ms | +3.0 % (-0.3 to +4.7 %) |
+| Gate and up rows interleaved in memory | 0.559 ms | +2.7 % (-0.3 to +5.4 %) |
+| Interleaved, prefetches 1024 bytes ahead | 0.524 ms | -3.4 % (-4.1 to +0.5 %) |
+
+- **1 KiB ahead is now set** in [`docker-compose.yml`](docker-compose.yml), as on the T480. In the server, the chat test
+  gained 3 % in both pairs: 18.6 instead of 18.1 t/s with the FP8 KV cache, 18.4 instead of 17.9 t/s with NVFP4 (18
+  requests each, whose ranges overlap). At 16k tokens there was no clear difference. The T480 gained far more (0.63 ->
+  0.50 ms together with the new kernel).
+- **Interleaved gate and up rows gain nothing**, so the experts keep their layout. (Offline only, with a changed copy
+  of the kernel.)
+- **The image is faster than the README's numbers**: chat 18.1 t/s (16.3-16.6 before), 18.1 at 16k tokens (16.3) and
+  16.7-18.0 at 32k (12.8-16.1), prompts 329 t/s for 4096 tokens, 338-339 at 16k and 313-315 at 32k. The slow
+  32k prefill after chat requests did not recur.
+- **The first start of a new image can hang in thrashing.** The image's kernels are compiled again when their sources
+  are newer than the cache, three of them (`cc_gemm`, `gdn_rec`, `qsa_cc`) only after the weights are loaded. With
+  Qwen4's experts in RAM, the CUDA compiler did not fit in the test container's 22 GiB: the compilation did not finish
+  in 70 min and read 676 GB from the SSD, as the pages of its program files were evicted again and again. Compiled in
+  a container without the model (up to 60 s per kernel) before the start, the server was ready in 135-166 s
+  ([README](README.md#after-an-image-update-with-qwen4)).
+
 ## The compact scales do not apply here (2026-12-22)
 
 The CPU experts can read a copy of their scales with one per 128 values where the checkpoint repeats each scale 4 times

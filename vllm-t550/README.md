@@ -72,7 +72,7 @@ the reasons.
   (`VLLM_GDN_RECURRENT_PREFILL`) and FP16 linear layers (`VLLM_CUDA_CORE_LINEAR`)
   ([in the changelog](changelog.md#cuda-core-kernels-2026-11-27)).
 - **The MoE experts in RAM** (26B-A4B, Qwen4): decode computes the selected ones on the CPU with 8 threads
-  (`VLLM_DP4A_CPU_MOE`), prefill copies all of them to the GPU over PCIe, and prefills of up to 512 tokens are split
+  (`VLLM_DP4A_CPU_MOE`, with software prefetches: `VLLM_DP4A_CPU_MOE_PREFETCH`), prefill copies all of them to the GPU over PCIe, and prefills of up to 512 tokens are split
   between the two ([in the changelog](changelog.md#prefills-split-between-the-gpu-and-the-cpu)).
 - **The fast prefill of the KV-shared layers** (`kv-sharing-fast-prefill`; E4B, E2B): prompts 1.6-2.9 times as fast
   ([in the changelog](changelog.md#fast-prefill-of-the-kv-shared-layers-2026-12-02)).
@@ -209,6 +209,16 @@ CUDA reports only ~3.2 GiB of the 4 GiB as free, both natively and in WSL 2. Thi
 - `gpu-memory-utilization` is 0.78, as vLLM refuses to start with its default of 0.9.
 - `expandable_segments`, used by the other vLLM configurations of this repository, must stay off.
 - Keep the peak below ~3870 MiB: above it, WDDM pages to system RAM, and Windows froze once.
+
+### After an image update with Qwen4
+
+Compile the image's kernels before starting Qwen4-35B-A3B with a new image (~2 min; the other models have the RAM for
+it). Three of them are otherwise compiled when its experts already fill the RAM, which can thrash for hours
+([in the changelog](changelog.md#the-cpu-experts-prefetches-2026-12-22)):
+
+```sh
+docker compose run --rm --entrypoint python3 vllm -c "from vllm.model_executor.models import cc_tower; from vllm.model_executor.layers.mamba.ops import gdn_rec; from vllm.v1.attention.ops import qsa_cc; cc_tower._load_ext(); gdn_rec._load(); qsa_cc._load()"
+```
 
 ## Commands
 

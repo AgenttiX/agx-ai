@@ -36,6 +36,9 @@ services:
       # also created there, so that a layer's experts never have to fit on the GPU.
       VLLM_DP4A_CPU_MOE: "1"
       VLLM_DP4A_CPU_MOE_THREADS: "8"
+      # Software prefetches 1 KiB ahead in each row of the CPU experts, as on the T480 (bit-identical): Qwen4's chat 3 %
+      # faster (changelog.md#the-cpu-experts-prefetches-2026-12-22). Not measured with 26B-A4B.
+      VLLM_DP4A_CPU_MOE_PREFETCH: "1024"
       # Qwen4-35B-A3B: at most 13.5 GiB of the weights in RAM pinned, the rest of its experts in pageable RAM: Windows
       # lets the WSL 2 VM pin only ~15 GiB in all, less than its experts (16.9 GiB; changelog.md#pinned-ram-under-windows).
       # Below the other configurations' pinned RAM (26B-A4B: 12.6 GiB).
