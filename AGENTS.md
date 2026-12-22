@@ -34,6 +34,8 @@ abbreviated as `agx` in the hostnames.
 
 ## Commands
 - Run the unit tests: `uv run pytest` (add `--run-slow` for the slow tests, such as LaTeX builds)
+  - The tests of the converters of `./agx_ai/openvino/` need the versions of their container:
+    `uv run --project openvino-npu-convert --isolated --with pytest pytest -o addopts= tests/openvino`
 - Run all lints and type checks: `./lint.sh`
   - Run this after creating or modifying Python code.
   - This runs `ruff check`, `pyrefly check` and `pyrefly coverage check` in `.venv`,

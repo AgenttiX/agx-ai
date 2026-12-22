@@ -4,7 +4,7 @@ name: CI
 # The Docker images are built by the other workflows.
 #
 # Job dependencies:
-# build, lint, typecheck -> test
+# build, lint, typecheck -> test, test-converter
 on:
   push:
   # The push event does not run the CI for pull requests from forks.
@@ -21,7 +21,7 @@ jobs:
   build:
     # The pull requests from the branches of this repository are already tested by the push event,
     # so the pull_request event runs the CI only for pull requests from forks.
-    # The test job depends on this one, and is therefore skipped as well.
+    # The test jobs depend on this one, and are therefore skipped as well.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -132,3 +132,17 @@ jobs:
             pytest.txt
             test-results
           if-no-files-found: error
+  test-converter:
+    # The tests of agx_ai/openvino with the locked versions of the converter container (openvino-npu-convert),
+    # as the test job has no OpenVINO.
+    needs: [build, lint, typecheck]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Run tests
+        # The pytest options of pyproject.toml need plugins that the converter does not have.
+        run: uv run --locked --project openvino-npu-convert --with pytest pytest -o addopts= -rs tests/openvino

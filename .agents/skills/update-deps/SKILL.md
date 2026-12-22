@@ -27,7 +27,8 @@ The vLLM images are not built from these lock files.
 ## 2. Check that the latest commit has passed CI
 
 The CI workflow is [`.github/workflows/main.yml`](../../../.github/workflows/main.yml) with the name `CI`.
-It runs on every push: the build, the lint, the type checks with both extras, and the unit tests.
+It runs on every push: the build, the lint, the type checks with both extras, and the unit tests,
+those of the converters with the versions of `openvino-npu-convert`.
 The other workflows only build Docker images: their results do not matter here.
 
 1. Find the CI run of the latest commit:
@@ -113,6 +114,7 @@ so run them as a background command:
 LOGS=...  # a directory in the scratchpad
 (./lint.sh > "$LOGS/lint.log" 2>&1; echo "lint: exit code $?") &
 (timeout 30m uv run pytest -rs > "$LOGS/pytest.log" 2>&1; echo "pytest: exit code $?") &
+(uv run --locked --project openvino-npu-convert --isolated --with pytest pytest -o addopts= -rs tests/openvino > "$LOGS/converter.log" 2>&1; echo "converter tests: exit code $?") &
 (docker build -f openvino-npu-convert/Dockerfile -t openvino-npu-convert:update-deps . > "$LOGS/docker.log" 2>&1; echo "docker: exit code $?") &
 wait
 ```
@@ -122,7 +124,10 @@ wait
    Compare the skipped tests with those of the CI: no new test should be skipped because a package can no longer
    be imported. (`tests/test_vllm_cpu_vision.py` was already skipped in 2026-12, as torchaudio needs the CUDA version
    of PyTorch.)
-2. **The converter's image** (only if `openvino-npu-convert/uv.lock` changed). Check that the converters can be imported
+2. **The converter's tests** use its own lock file and convert tiny random models, so they find incompatible versions
+   that an import does not (e.g. PyTorch 2.16 with OpenVINO 2026.5). None of them should be skipped.
+   `convert_gemma4_qat` has no such test.
+3. **The converter's image** (only if `openvino-npu-convert/uv.lock` changed). Check that the converters can be imported
    with the new versions, and then remove the image:
    ```bash
    for module in convert_int4_sym convert_gemma4_qat convert_embeddinggemma2; do
@@ -130,8 +135,8 @@ wait
    done
    docker image rm openvino-npu-convert:update-deps
    ```
-   This does not test the conversions themselves. Say so in the report.
-3. **The `embedding` extra** (only if sentence-transformers, torchvision, transformers or its PyTorch changed),
+   The real models and the NPU are not tested here. Say so in the report.
+4. **The `embedding` extra** (only if sentence-transformers, torchvision, transformers or its PyTorch changed),
    which the lints and tests do not install:
    `uv run --isolated --extra embedding python -c "import sentence_transformers, torchvision"`
 
