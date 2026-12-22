@@ -38,7 +38,7 @@ and only for this computer.
 
 ## 3. Order
 
-1. **The models from the most intelligent to the least**, as in [`MODELS.yaml`](../MODELS.yaml): first the LLMs, then
+1. **The models from the most intelligent to the least**, as in [`models.yaml`](../models.yaml): first the LLMs, then
    the embedding models and the rerankers. If a model is missing there, add it as described at the start of that file.
 2. **For each model, its default configuration first**: the computer's default configuration if it serves the model, or
    else the one that the READMEs recommend for it on this computer, or else what a plain `docker compose up -d` starts.

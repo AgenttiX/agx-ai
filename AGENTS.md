@@ -63,7 +63,7 @@ abbreviated as `agx` in the hostnames.
   - 9934: reranker
   - 9935: test servers (the default of the `test_server.py` scripts), so that they don't collide with the above
 - Create `README.md` and `TODO.md` in the configuration directory.
-- If the model is not yet in `./MODELS.yaml` (the ranking of the models by intelligence), add it there.
+- If the model is not yet in `./models.yaml` (the ranking of the models by intelligence), add it there.
 - Document at least the following: OS name and version, CPU model, RAM size, RAM type, RAM frequency, NPU model (if any), GPU model, GPU architecture, VRAM size, VRAM type.
   For laptops with a discrete GPU (dGPU), also document the following: specifications of both iGPU and dGPU, dGPU power limit, dGPU PCIe link width.
   For computers for which `uv run agx-ai info` does not show the repository hostname as "censored", document also the computer/motherboard/laptop model.

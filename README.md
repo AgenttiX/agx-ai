@@ -25,7 +25,7 @@
 These are the configurations that run the local LLMs.
 
 - [Benchmarks](agx_ai/benchmark/README.md): measure the served configuration over HTTP, or run `llama bench` in the container
-- [Ranking of the models by intelligence](MODELS.yaml)
+- [Ranking of the models by intelligence](models.yaml)
 - [llama.cpp](https://llama-cpp.com/)
   - [Shared server settings (config.ini)](llama-cpp/README.md)
   - [Optimizations tried in this repository](llama-cpp/OPTIMIZATIONS.md) (Claude Code skill: `/optimize-llama-cpp`)

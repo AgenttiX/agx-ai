@@ -1,4 +1,4 @@
-"""Tests of the ranking of the models in ``MODELS.yaml``."""
+"""Tests of the ranking of the models in ``models.yaml``."""
 
 from pathlib import Path
 import re
@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 REPO_DIR: Path = Path(__file__).resolve().parent.parent
-RANKING: dict[str, Any] = yaml.safe_load((REPO_DIR / "MODELS.yaml").read_text(encoding="utf-8"))
+RANKING: dict[str, Any] = yaml.safe_load((REPO_DIR / "models.yaml").read_text(encoding="utf-8"))
 _SERVED_NAME_RE = re.compile(
     r"^\s*served-model-name: *[\"']?([^\s\"'#]+)|--served-model-name[ =]+[\"']?([^\s\"'\\]+)", re.M)
 _PRESET_RE = re.compile(r"^\[([^\]*]+/[^\]]+)\]", re.M)
