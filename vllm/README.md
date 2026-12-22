@@ -47,7 +47,7 @@ run on Pascal.
     launch the kernel ("out of resource: shared memory, Required: 196608, Hardware limit: 101376"),
   - an engine that sleeps again while it waits for the GPU (2026-12-11): v0.35.0 keeps a CPU core busy, as PyTorch
     2.14.0 ignores `torch.Event(blocking=True)` on CUDA. Measured on the MX150
-    ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)) and the RTX 3090 (Qwen3.8-27B: 14 instead of 101 % of a
+    ([`../vllm-t480`](../vllm-t480/changelog.md#vllm-v0350-2026-12-11-to-2026-12-14)) and the RTX 3090 (Qwen3.8-27B: 14 instead of 101 % of a
     core while generating, the same speed). **Already known
     upstream:** [PyTorch #189017](https://github.com/pytorch/pytorch/pull/189017) fixes it in PyTorch 2.16 (not released yet), and
     [vLLM #70886](https://github.com/vllm-project/vllm/pull/70886) (open) describes it, but fixes it only for the Jetson Thor. Drop this
@@ -56,7 +56,7 @@ run on Pascal.
   **Why the Dockerfile's default and the RTX 3070 (tag `v0.34`) are still on v0.34.0:** 46 of the 145 hunks of `v0.34.patch` do not apply to v0.35.0, most of them in Qwen4Exp
   (whose attention upstream rewrote), the recurrent Gated DeltaNet prefill and the experts on the CPU, which only the
   T550, the MX150 and the RTX 3070 use. They are ported in [`v0.35-offload.patch`](v0.35-offload.patch) (2026-12-11), which applies on
-  top of `v0.35.patch`, tested on the MX150 ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)) and the T550
+  top of `v0.35.patch`, tested on the MX150 ([`../vllm-t480`](../vllm-t480/changelog.md#vllm-v0350-2026-12-11-to-2026-12-14)) and the T550
   ([`../vllm-t550`](../vllm-t550/changelog.md#vllm-v0350-2026-12-12): all four models as fast as with v0.34.0); the RTX 3070 can move to
   v0.35.0 once it is tested there. It is a separate patch, as `../vllm-intel/vllm-intel.patch` changes some of
   the same places of `v0.35.patch`. Not in `v0.35.patch`:
@@ -67,7 +67,7 @@ run on Pascal.
   `sample/states.py` and `sample/penalties.py`): upstream keeps them in pinned host memory, and every block of the
   sampler's kernels over the vocabulary read them over PCIe; on the MX150's PCIe 3.0 x4 link, the Gumbel sampler took
   0.8 ms per token instead of 21 µs (greedy), the temperature and penalty kernels 146 and 171 instead of 49 and 86 µs
-  ([`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13)).
+  ([`../vllm-t480`](../vllm-t480/changelog.md#the-cpu-experts-kernel-2026-12-13)).
 - The base image of the tag `v0.34` (`latest` until 2026-12-11) is `vllm/vllm-openai:v0.34.0` (CUDA 13.0), pinned in the [`Dockerfile`](Dockerfile) (v0.33.0 until
   2026-11-29, v0.31.0 until 2026-11-11; the `-cu129` tags are the CUDA 12.9 builds). For v0.33.0 and v0.34.0,
   `v0.34.patch` was ported with a three-way merge of each file; the parts that v0.33.0 does upstream were dropped
@@ -103,7 +103,7 @@ run on Pascal.
     cache and writes none), and after a prefill it uses only the hidden state of each request's last token, a logits
     position that fast prefill computes exactly. With it, the KV-shared layers of Gemma 4 E2B/E4B skip the prompt
     tokens as in llama.cpp: E2B's prompt processing 2.4-2.6 times as fast on the MX150 of
-    [`../vllm-t480`](../vllm-t480/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), with the same draft
+    [`../vllm-t480`](../vllm-t480/changelog.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), with the same draft
     acceptance and generation speed; on the T550 of
     [`../vllm-t550`](../vllm-t550/changelog.md#fast-prefill-of-the-kv-shared-layers-2026-12-02), E2B's 2.4-2.9 times
     and E4B's 1.6-1.7 times as fast.
@@ -188,11 +188,11 @@ run on Pascal.
     Since v0.33.0, the processor sends raw uint8 pixels and the vision tower normalizes them (`mm_device_do_normalize`,
     on by default for Qwen3-VL-based models), so the model also builds the normalization (`build_mm_input_norm`) with
     CPU buffers and the CPU tower applies it before transformers' model. With `QWEN38_VISION_DEVICE=stream` (2026-12-21,
-    [`../vllm-t480`](../vllm-t480/README.md#the-streamed-vision-tower-2026-12-21)), the same module computes the tower
+    [`../vllm-t480`](../vllm-t480/changelog.md#the-streamed-vision-tower-2026-12-21)), the same module computes the tower
     on the GPU in FP32 with its weights in pinned RAM, copied piece by piece ahead of their use (~120 MiB of VRAM for
     Qwen4's tower and a 1-megapixel image, from a memory pool of its own), and on the CPU if the GPU has no memory for it.
     Since 2026-12-22 its weights stay in BF16, and its GEMMs and attention run on `cc_gemm_bf16w` and `cc_attn_fp32` of
-    `cc_gemm.cu` ([kernels](../vllm-t480/README.md#the-streamed-towers-kernels-2026-12-22)).
+    `cc_gemm.cu` ([kernels](../vllm-t480/changelog.md#the-streamed-towers-kernels-2026-12-22)).
     The same tower is used by Qwen3.5/3.6/3.8 (`model_executor/models/qwen3_5.py`, dense and MoE, e.g.
     Phai-A1-35B-1M in [`../vllm-rtx3090`](../vllm-rtx3090)) with `QWEN38_VISION_DEVICE=cpu`, added on 2026-11-22.
   - Gemma 4's MTP drafter runs only where it drafts (2026-12-03, `v1/worker/gpu/spec_decode/gemma4/speculator.py`):
@@ -200,7 +200,7 @@ run on Pascal.
     Gemma 4's drafter is Q-only (no KV cache of its own) and uses only each request's last token. The patch skips the
     chunks that draft nothing and runs the last one on the last tokens alone, as a decode step over the target's KV
     cache (`VLLM_GEMMA4_MTP_FULL_PREFILL=1` restores vLLM's behaviour). E2B on the MX150: prompts 4-11 % faster, the
-    same draft acceptance ([`../vllm-t480`](../vllm-t480/README.md#the-drafters-prompt-pass-2026-12-03)).
+    same draft acceptance ([`../vllm-t480`](../vllm-t480/changelog.md#the-drafters-prompt-pass-2026-12-03)).
   - Image ranges only for batches with queries inside an image (2026-12-03, `v1/attention/backends/triton_attn.py`):
     with `use_bidirectional_attention: "vision"` (Gemma 4 26B-A4B and 31B, not E2B and E4B), the Triton backend
     passes the bidirectional ranges of a request's images to the attention for every step of that request, and the
@@ -209,7 +209,7 @@ run on Pascal.
     ranges matter only for query tokens inside an image (for the others the causal mask is exact), so the metadata
     builder now drops the requests whose queries do not overlap any of their images.
   - Gemma 4's vision and audio towers on the CPU (2026-12-02, for E2B on the 2 GB MX150 of
-    [`../vllm-t480`](../vllm-t480/README.md#images-audio-and-video-2026-12-02)): with `GEMMA4_VISION_DEVICE=cpu`
+    [`../vllm-t480`](../vllm-t480/changelog.md#images-audio-and-video-2026-12-02)): with `GEMMA4_VISION_DEVICE=cpu`
     (threads: `GEMMA4_VISION_THREADS`), `gemma4_mm.py` builds transformers' vision and audio models in FP32 on the CPU
     (`model_executor/models/gemma4_cpu_vision.py`, from
     [`../agx_ai/vllm/patches/cpu_vision_gemma4.py`](../agx_ai/vllm/patches/cpu_vision_gemma4.py)) instead of on the GPU,
@@ -253,7 +253,7 @@ run on Pascal.
         (row, block) pair (`gemv_smallk_kernel`, 2026-12-12, `AGX_GEMV_SMALLK_P` rows per lane, default 2, 0 for the
         old kernel), as the general one leaves 32 - K / 32 lanes of a warp idle: Qwen4's hyper-connection up
         projection (8192 x 256) 52.9 -> 31.7 us on the MX150, its shared experts' down projection (2048 x 512) 21.0 ->
-        17.4 us, bit-identical ([`../vllm-t480`](../vllm-t480/README.md#decode-kernels-2026-12-12)).
+        17.4 us, bit-identical ([`../vllm-t480`](../vllm-t480/changelog.md#decode-kernels-2026-12-12)).
       - `VLLM_CUDA_CORE_ATTN=1`: attention over the `int8_per_token_head` KV cache on CUDA cores
         (`v1/attention/ops/attn_i8.py` and `.cu`), called by `unified_attention()` of the Triton backend for FP16
         queries, head size 256 or 512 and causal attention with an optional sliding window, and the Triton kernel
@@ -312,7 +312,7 @@ run on Pascal.
         the activation kernel go, and `workspace_shapes` shrinks by that buffer (51 MiB for a 3264-token chunk of
         Qwen4-35B-A3B). The same roundings as vLLM's `silu_and_mul` of the FP16 output (1 in ~400000 values one FP16
         ulp apart, from another `exp`), and 2-3 % faster than the GEMM and the activation kernel
-        ([`../vllm-t480`](../vllm-t480/README.md#3264-token-prefill-chunks-2026-12-12)).
+        ([`../vllm-t480`](../vllm-t480/changelog.md#3264-token-prefill-chunks-2026-12-12)).
       - `VLLM_DP4A_CPU_MOE=1` (2026-11-28): decode steps of up to 4 tokens compute the selected experts in pinned host
         memory on the CPU instead (`dp4a_w4a8_cpu.cpp`, compiled with `-march=native`: q4_0 x q8_0 with AVX-VNNI or
         AVX2, a thread pool of `VLLM_DP4A_CPU_MOE_THREADS`, default 4, waiting with `umwait` where available), as
@@ -345,7 +345,7 @@ run on Pascal.
         `VLLM_DP4A_CPU_MOE_ROUTE=0`: cuBLAS's GEMV, `topk_softmax` and the post in three): only for unquantized FP16
         routers of up to 256 experts with vLLM's softmax top-k. On the MX150 32 instead of 39 us per layer offline,
         without the post, and the same experts in 2000 of 2000 cases
-        ([`../vllm-t480`](../vllm-t480/README.md#the-decode-routing-in-one-kernel-2026-12-22)). Not measured on the T550.
+        ([`../vllm-t480`](../vllm-t480/changelog.md#the-decode-routing-in-one-kernel-2026-12-22)). Not measured on the T550.
         For measurements: `VLLM_DP4A_CPU_MOE_STATS=FILE` writes how often each expert of each layer was selected
         (one line per layer, every 3000 calls), `VLLM_DP4A_CPU_MOE_PROFILE=N` the time of the phases (of the pipelined decode only the total).
         Since 2026-12-13, decode computes the gate and the up row of an expert in one loop and the down rows in pairs
@@ -353,13 +353,13 @@ run on Pascal.
         adds software prefetches that many bytes ahead in each weight row: the i7-8550U's L2 prefetcher stops at every
         4 KiB boundary. A MoE layer of Qwen4-35B-A3B on the T480 0.634 -> 0.585 ms with the pairs, 0.499 ms with the
         prefetches too (28 GB/s; a plain read of the RAM reaches 24-31 GB/s), chat +5 % in the server
-        ([`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13)). On the T550's i7-1260P, 4 % less time
+        ([`../vllm-t480`](../vllm-t480/changelog.md#the-cpu-experts-kernel-2026-12-13)). On the T550's i7-1260P, 4 % less time
         per layer and chat +3 % ([`../vllm-t550`](../vllm-t550/changelog.md#the-cpu-experts-prefetches-2026-12-22)). If every 4 consecutive scales of each row of an expert
         tensor are equal (GPTQ's group 128 regrouped to 32, e.g. `convert_qwen4_gptq_dp4a.py`), decode reads a copy
         with one scale per 128 values (`compact_scales`, built on the first call; a quarter of the scales' RAM more,
         0.47 GiB for Qwen4-35B-A3B; `VLLM_DP4A_CPU_MOE_COMPACT_SCALES=0` turns it off): 8 % fewer bytes,
         bit-identical, chat +3 % on the T480
-        ([`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-compact-scales-2026-12-13)).
+        ([`../vllm-t480`](../vllm-t480/changelog.md#the-cpu-experts-compact-scales-2026-12-13)).
       - Gemma 4's dense MLP as the shared experts of its MoE layer (`model_executor/models/gemma4.py`, 2026-11-29),
         so that vLLM's MoE runner computes it on its auxiliary stream while the routed experts run, e.g. on the CPU:
         `VLLM_GEMMA4_SHARED_MLP=1/0`, by default on with `VLLM_DP4A_CPU_MOE=1`, not with tensor parallelism. Its
@@ -418,7 +418,7 @@ run on Pascal.
     - The fused input normalization of the multimodal encoders (`layers/fusion/mm_input_norm.py`) uses its PyTorch
       reference on GPUs older than sm_70 (2026-12-03): its Triton kernel loads and stores with `evict_first`, which
       ptxas refuses for sm_61, so Gemma 4's towers on the GPU (`GEMMA4_VISION_DEVICE=gpu`) failed at the first image.
-  - Qwen3.6-35B-A3B on the same GPU (2026-12-01), see [`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b):
+  - Qwen3.6-35B-A3B on the same GPU (2026-12-01), see [`../vllm-t480`](../vllm-t480/changelog.md#qwen36-35b-a3b-2026-12-01-to-2026-12-03):
     - `models/qwen3_5/__init__.py` gives GPUs older than sm_75 the previous implementation of Qwen3.5/3.6
       (`model_executor/models/qwen3_5.py`), as the new NVIDIA one calls FlashInfer kernels (`gemma_rmsnorm`) that need
       sm_75.
@@ -444,7 +444,7 @@ run on Pascal.
       it alive (17 KB per token). Qwen3.6-35B-A3B on the MX150: peak 1921 instead of 1941 MiB with 2176-token chunks,
       the same speed, mean KLD 0.001 (a third of the noise floor).
   - Qwen4-35B-A3B (vLLM's Qwen4Exp, `models/qwen4_exp`) on the same GPU (2026-12-05), see
-    [`../vllm-t480`](../vllm-t480/README.md#qwen4-35b-a3b):
+    [`../vllm-t480`](../vllm-t480/changelog.md#qwen4-35b-a3b-2026-12-05-to-2026-12-14):
     - FP16 in the QSA attention and its indexer (`nvidia/qsa.py`, `nvidia/qsa_indexer.py`, `common/qsa_indexer.py`,
       `nvidia/ops/qsa.py`), which accepted only BF16 activations and a BF16 or FP8 KV cache: the queries, the
       indexer's activations and its key cache now take the model's dtype. On GPUs older than sm_75, the indexer's
@@ -465,7 +465,7 @@ run on Pascal.
     Qwen4's QSA attention reads only the keys that its indexer selects (2048), the indexer its compressed keys (a
     quarter of the tokens), and the Gated DeltaNet states are fixed in size. Qwen4-35B-A3B on the MX150: 131072
     tokens in 1.7 GB of RAM instead of 8192 in 215 MB of VRAM, at 17-20 % slower generation
-    ([`../vllm-t480`](../vllm-t480/README.md#context-in-ram-2026-12-06)). Not for dense attention, which reads the whole
+    ([`../vllm-t480`](../vllm-t480/changelog.md#context-in-ram-2026-12-06)). Not for dense attention, which reads the whole
     cache every token. Off by default.
   - Qwen4-35B-A3B on the T550 (Turing, 4 GB, 2026-12-06), see
     [`../vllm-t550`](../vllm-t550/changelog.md#qwen4-35b-a3b-2026-12-06):
@@ -509,11 +509,11 @@ run on Pascal.
     one in RAM, inside the CUDA graph: the copy is filled from RAM when the request's state block changes, and written
     back before a prefill, a new request, or a block boundary of prefix caching ("align" mode) that copies the state
     to another block. Qwen4-35B-A3B on the MX150: chat 10.6-11.0 instead of 8.6-9.1 t/s for 30 MiB of VRAM
-    ([`../vllm-t480`](../vllm-t480/README.md#the-gated-deltanet-states-on-the-gpu-2026-12-06)). Off with
+    ([`../vllm-t480`](../vllm-t480/changelog.md#the-gated-deltanet-states-on-the-gpu-2026-12-06)). Off with
     `additional-config: {"gdn_state_cache": false}`. Since 2026-12-12 also the convolution states (`kind="conv"`, 1.4
     MiB for Qwen4's 30 layers; their block view may be transposed, so the copy keeps the host's strides): the decode
     convolution 8.7 instead of 36 us per layer on the MX150
-    ([`../vllm-t480`](../vllm-t480/README.md#decode-kernels-2026-12-12)).
+    ([`../vllm-t480`](../vllm-t480/changelog.md#decode-kernels-2026-12-12)).
   - Qwen4Exp's QSA prefill with the KV cache in pinned host memory (2026-12-06, `models/qwen4_exp/nvidia/ops/qsa.py`,
     `nvidia/qsa.py`): with `kv_cache_host`, a prefill chunk copies its requests' pages of each QSA layer to a temporary
     GPU tensor in one gather (`agx_stage_host_kv`, the last of the first `cdiv(max_seq_len, page)` pages of each block
@@ -527,7 +527,7 @@ run on Pascal.
     through FP16 bit operations, for an FP8 cache, head size 256, 8 query heads per KV head and at least 16 rows
     (decode keeps Triton's split-K kernel). Triton's `tl.dot` runs as FMA loops on Pascal: 440 instead of 96 ms per
     layer for 1024 rows on the MX150. With the pages on the GPU and 2048-token chunks, Qwen4-35B-A3B's prompts at 81
-    t/s (6.4-32k) and 72 t/s (129.5k) instead of 42-44 ([`../vllm-t480`](../vllm-t480/README.md#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06)).
+    t/s (6.4-32k) and 72 t/s (129.5k) instead of 42-44 ([`../vllm-t480`](../vllm-t480/changelog.md#qsa-prefill-the-pages-on-the-gpu-and-a-cuda-core-kernel-2026-12-06)).
     `VLLM_QSA_CUDA_CORE=0` turns it off. Since 2026-12-08 also on the Turing GPUs without tensor cores (GTX 16x0,
     MX450/550, T400-T1200, matched by name; `VLLM_QSA_CUDA_CORE=2` forces it), where Triton's 8-warp kernel took 410
     instead of 62 ms per layer for a 2176-token chunk. There a variant with two warps per row and KV head (4 query
@@ -598,7 +598,7 @@ run on Pascal.
     mailbox over PCIe, which the expert copies of a prefill need. On the T550: decode 5 % faster (A/B in one server;
     decode with no rows at all, the upper bound, 6 %), prompts within the variation (A/B in one server)
     ([`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#decode-steps-without-host-syncs-2026-12-10)).
-  - VRAM for larger prefill chunks on a 2 GB GPU (2026-12-12, [`../vllm-t480`](../vllm-t480/README.md#3264-token-prefill-chunks-2026-12-12)):
+  - VRAM for larger prefill chunks on a 2 GB GPU (2026-12-12, [`../vllm-t480`](../vllm-t480/changelog.md#3264-token-prefill-chunks-2026-12-12)):
     `hc_combine_norm` (`models/qwen4_exp/nvidia/ops/hc.py`) writes the combined hyper-connection streams over its
     residual input (each program reads its row's stream before writing it, and the callers replace the residual with
     the result; `VLLM_HC_COMBINE_INPLACE=0` for a new buffer): one [tokens, 4 x hidden] buffer less (51 MiB for 3264
@@ -607,7 +607,7 @@ run on Pascal.
     fused norm and RoPE kernel (`_project_qkv_gate`), which had read them over PCIe for each head and value (89 instead
     of 4 us per call in decode on the MX150).
   - A lower activation peak of Qwen4Exp's prefill chunks (2026-12-22, the same results;
-    [`../vllm-t480`](../vllm-t480/README.md#vram-for-4352-token-prefill-chunks-2026-12-22)):
+    [`../vllm-t480`](../vllm-t480/changelog.md#vram-for-4352-token-prefill-chunks-2026-12-22)):
     `VLLM_QWEN4_SLICE_ROWS=N` (default 0, off) gives the QSA layers a top-k buffer of N rows (without speculative
     decoding and HiSparse, below sm_80), in which `Qwen4ExpQSAImpl.attend` expands the selection and attends slice by slice,
     and computes the PLE projections (`ple_layer.py`) and the
@@ -623,14 +623,14 @@ run on Pascal.
     for one token with the dp4a int4 up projection (4 streams, low rank 256), `hc_silu`, the activation's quantization,
     the up projection and `hc_gate_mix` in one launch instead of four, with the same roundings (Triton's sigmoid as
     `ex2.approx` and `div.full`, the FP16 outputs, the mix's FMAs): bit-identical, 32.0 instead of 35.1-35.8 us per
-    module on the MX150 (80 per token) ([`../vllm-t480`](../vllm-t480/README.md#decode-kernels-2026-12-12)).
+    module on the MX150 (80 per token) ([`../vllm-t480`](../vllm-t480/changelog.md#decode-kernels-2026-12-12)).
   - Qwen4Exp's fused QSA prepare below sm_89 for FP16 models (2026-12-12, `VLLM_QSA_FUSED_PREPARE=1`, **default 0**;
     `models/qwen4_exp/nvidia/ops/qsa_prepare.py`, `qsa.py`, `qsa_indexer.py`): vLLM's one-launch prepare of the indexer
     and the main attention, with the roundings in the activation dtype instead of BF16, the main Q in FP16 and the FP8
     cache's uint8 storage written with bit operations (`_agx_e4m3_bits`, the same bytes as `reshape_and_cache_flash` for
     all finite FP16 values). 12.8 instead of ~136 us per layer on the MX150, but no measurable gain in the server and a
     few main-Q values one FP16 step apart (mean KLD 0.047), so off
-    ([`../vllm-t480`](../vllm-t480/README.md#the-qsa-prepare-in-one-kernel-2026-12-12)).
+    ([`../vllm-t480`](../vllm-t480/changelog.md#the-qsa-prepare-in-one-kernel-2026-12-12)).
 - Less RAM in the API server and every process (2026-12-09, for all models,
   [`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#ram-of-qwen4-35b-a3b-2026-12-09)):
   - The renderer loads the HF processor uncached (`renderers/hf.py`): it only reads its chat template, and the

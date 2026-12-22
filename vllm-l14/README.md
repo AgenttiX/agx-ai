@@ -77,7 +77,7 @@ bit-exactly to compressed-tensors int4 (group size 32) with quantized embeddings
 [`quantize/gemma4_ct_embedding.py`](../agx_ai/vllm/quantize/gemma4_ct_embedding.py), and the 26B-A4B from Google's
 q4_0 GGUF. They are in `~/.cache/vllm-models` (mounted at `/models`). Qwen3.6-35B-A3B was quantized from the BF16
 checkpoint on the CPU by [`quantize/qwen35_moe_dp4a.py`](../agx_ai/vllm/quantize/qwen35_moe_dp4a.py) (the format of
-[`../vllm-t480`](../vllm-t480/README.md#checkpoint-2), 26 shards, 19.5 GiB), from the root of the repository:
+[`../vllm-t480`](../vllm-t480/README.md#qwen36-35b-a3b), 26 shards, 19.5 GiB), from the root of the repository:
 
 ```sh
 docker run -d --name q36quant --memory 12g --cpus 6 -v ~/.cache/vllm-models:/models \

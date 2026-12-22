@@ -2,8 +2,8 @@
 # and results: Qwen4-35B-A3B (the default, experts in RAM; since 2026-12-21 with an NVFP4 KV cache, 262144 tokens,
 # images and video), Qwen3.6-35B-A3B, Gemma 4 26B-A4B QAT (both experts in RAM) or E2B QAT, selected below. The default
 # server of the laptop (again since 2026-12-06, after ../llama-cpp-t480 on 2026-12-05): with the KV cache in RAM, it
-# holds 262144 tokens of Qwen4-35B-A3B instead of llama.cpp's 41984, generates it about twice as fast and processes its
-# prompts 1.7 times as fast (README.md#qwen4-35b-a3b).
+# holds 262144 tokens of Qwen4-35B-A3B instead of llama.cpp's 41984, generates it more than twice as fast and processes
+# its prompts about 2 times as fast (README.md).
 # The same port as ../llama-cpp-t480 (9931): only one of the two fits on the GPU at a time.
 # The API key is the one of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work
 # with both.
@@ -28,23 +28,23 @@ services:
       # copying them over PCIe; 4 threads, one per core (26B-A4B: chat 10.2 t/s, 9.8 with 6 threads, 9.3 with 8;
       # Qwen4-35B-A3B: 3, 4 and 6 threads within the noise).
       # Only for MoE experts in RAM. With it and Qwen4-35B-A3B's KV cache in RAM, decode also computes the QSA attention
-      # on the CPU (VLLM_QSA_CPU_DECODE, default 1: +5-7 % at 32k-100k tokens, README.md#qsa-decode-attention-on-the-cpu-2026-12-07).
+      # on the CPU (VLLM_QSA_CPU_DECODE, default 1: +5-7 % at 32k-100k tokens, changelog.md#qsa-decode-attention-on-the-cpu-2026-12-07).
       # The CPU's share of prefill chunks stays at its default of up to 512 tokens (VLLM_DP4A_CPU_MOE_MAX_TOKENS=2048:
       # prompts 3-6 % slower).
       VLLM_DP4A_CPU_MOE: "1"
       VLLM_DP4A_CPU_MOE_THREADS: "4"
       # Software prefetches 1 KiB ahead in each weight row of the decode experts: the i7-8550U's L2 prefetcher stops at
       # every 4 KiB boundary. A MoE layer of Qwen4-35B-A3B 0.585 -> 0.499 ms offline (the old kernel 0.634), chat +5 %
-      # in the server (README.md#the-cpu-experts-kernel-2026-12-13).
+      # in the server (changelog.md#the-cpu-experts-kernel-2026-12-13).
       VLLM_DP4A_CPU_MOE_PREFETCH: "1024"
       # Gemma 4 E2B: the vision and audio towers on the CPU in FP32 (images, audio, video), as they do not fit on the
-      # GPU; 4 threads were the fastest (README.md#images-audio-and-video-2026-12-02). Ignored by the text-only
+      # GPU; 4 threads were the fastest (changelog.md#images-audio-and-video-2026-12-02). Ignored by the text-only
       # configurations.
       GEMMA4_VISION_DEVICE: cpu
       GEMMA4_VISION_THREADS: "4"
       # Qwen4-35B-A3B (config-qwen4-35b-a3b-nvfp4.yaml): its vision tower does not fit on the GPU, so it computes
       # there in FP32 with its weights streamed from pinned RAM, in at most ~120 MiB of VRAM (cpu_vision.py of ../vllm;
-      # a 1-megapixel image in 8 s; README.md#the-streamed-towers-kernels-2026-12-22). If the GPU has no memory for it,
+      # a 1-megapixel image in 8 s; changelog.md#the-streamed-towers-kernels-2026-12-22). If the GPU has no memory for it,
       # it computes on the CPU with 4 threads, its attention on the GPU (72 MiB; 23 s). Ignored by the text-only
       # configurations.
       QWEN38_VISION_DEVICE: stream
@@ -52,13 +52,13 @@ services:
       QWEN38_VISION_GPU_ATTENTION: "1"
       # glibc keeps freed blocks of up to 32 MiB (its maximum) and 256 MiB per heap. By default it adapts these limits to
       # what a process frees, and with vLLM v0.35.0, the towers on the CPU returned their buffers to the system after each
-      # operation and faulted them in again: an image in 8.5 instead of 7.9 s (README.md#vllm-v0350-2026-12-11).
+      # operation and faulted them in again: an image in 8.5 instead of 7.9 s (changelog.md#vllm-v0350-2026-12-11-to-2026-12-14).
       MALLOC_MMAP_THRESHOLD_: "33554432"
       MALLOC_TRIM_THRESHOLD_: "268435456"
       # Attention over the int8 KV cache on CUDA cores instead of Triton (in FP32 instead of FP16 on Pascal).
       VLLM_CUDA_CORE_ATTN: "1"
       # Qwen3.6-35B-A3B and Qwen4-35B-A3B: the prefill of the Gated DeltaNet layers as a recurrence on CUDA cores instead of FLA's chunked
-      # Triton kernels, whose tl.dot runs as slow FMA loops on Pascal (README.md#gated-deltanet-prefill).
+      # Triton kernels, whose tl.dot runs as slow FMA loops on Pascal (changelog.md#gated-deltanet-prefill).
       VLLM_GDN_RECURRENT_PREFILL: "1"
       # Qwen4-35B-A3B: the workspace of the QSA indexer's logits (default 512 MiB; 64 MiB ran out of memory in a 4000-token
       # prompt); the query rows of a chunk are then scored in several passes (on CUDA cores, VLLM_QSA_INDEX_CUDA_CORE,
@@ -67,27 +67,27 @@ services:
       # Qwen4-35B-A3B with the KV cache in RAM: the prefill copies up to this many MiB of KV pages per QSA layer to the
       # GPU (~49k tokens, the older pages read from RAM). 48 since 2026-12-12: with the 3264-token chunks and the RoPE
       # table and convolution states on the GPU, 64 ran out of memory at ~60k tokens of a 129.5k-token prompt; with 48 it
-      # peaked at 1977 MiB, at 104 t/s (README.md#decode-kernels-2026-12-12). With 2176-token chunks: 32 made a
+      # peaked at 1977 MiB, at 104 t/s (changelog.md#decode-kernels-2026-12-12). With 2176-token chunks: 32 made a
       # 129.5k-token prompt 8 % slower than 64. With NVFP4 (~87k tokens) and 4352-token chunks, a 100k-token prompt: 32
-      # 128.3 t/s, 48 134.1, 64 134.2 (README.md#vram-for-4352-token-prefill-chunks-2026-12-22).
+      # 128.3 t/s, 48 134.1, 64 134.2 (changelog.md#vram-for-4352-token-prefill-chunks-2026-12-22).
       VLLM_QSA_STAGE_MAX_MB: "48"
       # Qwen4-35B-A3B: a thread reads each step's rows of the n-gram table (41 GB on the SSD) with direct I/O while the GPU
       # computes the first layers: chat 13.0-13.1 instead of 12.5 t/s, prompts unchanged
-      # (README.md#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11). Ignored by the other models.
+      # (changelog.md#larger-prefill-chunks-and-the-n-gram-rows-2026-12-11). Ignored by the other models.
       VLLM_PLE_DIRECT_IO: "1"
-      # Qwen4-35B-A3B: VRAM for the prefill chunks of 3264 tokens (README.md#3264-token-prefill-chunks-2026-12-12): a
+      # Qwen4-35B-A3B: VRAM for the prefill chunks of 3264 tokens (changelog.md#3264-token-prefill-chunks-2026-12-12): a
       # cuBLAS workspace of 128 KiB per stream instead of 8 MiB (PyTorch's default below Ampere), each in its own memory
       # segment (the main stream and the side streams of the shared experts and the Gated DeltaNet's in_proj_ba): the
       # idle GPU 1615 instead of 1657 MiB, decode as fast.
       CUBLAS_WORKSPACE_CONFIG: ":16:8"
       # Qwen4-35B-A3B: VRAM for the prefill chunks of 4352 tokens of config-qwen4-35b-a3b-nvfp4.yaml
-      # (README.md#vram-for-4352-token-prefill-chunks-2026-12-22), with the same results: the QSA layers' selected token
+      # (changelog.md#vram-for-4352-token-prefill-chunks-2026-12-22), with the same results: the QSA layers' selected token
       # indices and the PLE projections for 1088 rows at a time, and the RoPE table (32 MiB for 262144 positions) in RAM.
       VLLM_QWEN4_SLICE_ROWS: "1088"
       VLLM_ROPE_CACHE_IN_RAM: "1"
       # Not VLLM_CUDA_CORE_LINEAR=qwen4_exp_text (the routers on the CUDA-core GEMV of ../vllm-t550 instead of cuBLAS's,
       # 45 us per router in decode): ~1 % of decode, but a mean KLD of 0.0186 instead of 0.0126, at the noise floor's
-      # edge, as its sums change some expert choices (README.md#decode-kernels-2026-12-12).
+      # edge, as its sums change some expert choices (changelog.md#decode-kernels-2026-12-12).
       # The two kernels are compiled on the first start and kept in the cache volume.
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
       # For layers that the dp4a kernel does not take (none in these configurations, whose lm_heads are int4): Marlin
@@ -98,19 +98,19 @@ services:
       VLLM_EXLLAMA_ROW_CHUNK: "50"
       # Keep the Triton cache, so that a restart is faster.
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
-    # The page cache of the checkpoint counts too and fills the rest of it (README.md#the-ram-limit-2026-12-22).
+    # The page cache of the checkpoint counts too and fills the rest of it (changelog.md#the-ram-limit-2026-12-22).
     mem_limit: 26g
     ipc: host
     ports:
       - "9931:8000"
     volumes:
       - ~/.cache/huggingface/hub:/root/.cache/huggingface/hub
-      # Checkpoints built locally, see README.md#checkpoint
+      # Checkpoints built locally, see README.md#checkpoints
       - ~/.cache/vllm-models:/models:ro
       - vllm-cache:/root/.cache/vllm
       # Select the LLM model here
       # Qwen4-35B-A3B with an NVFP4 KV cache, 262144 tokens of context and images and video (the default since
-      # 2026-12-21, README.md#nvfp4-kv-cache-2026-12-20)
+      # 2026-12-21, changelog.md#nvfp4-kv-cache-2026-12-20)
       - ./config-qwen4-35b-a3b-nvfp4.yaml:/etc/vllm/config.yaml:ro
       # Qwen4-35B-A3B with an FP8 KV cache, 131072 tokens, text only (the default from 2026-12-06 to 2026-12-20)
       # - ./config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro

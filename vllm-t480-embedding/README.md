@@ -29,7 +29,7 @@ The ThinkPad T480 of [`../vllm-t480`](../vllm-t480/README.md#hardware): Kubuntu 
 (4 cores, 8 threads), 32 GB DDR4-2400 in dual channel, no NPU, the iGPU (Intel UHD Graphics 620, Gen 9.5) for the
 display, and the dGPU NVIDIA GeForce MX150 (Pascal GP108, compute capability 6.1, 384 CUDA cores, 2 GB GDDR5 on a
 64-bit bus, 48 GB/s, PCIe 3.0 x4, no power limit reported; driver 580.196.11). The GPU throttles at its vBIOS target of
-70 °C ([`../vllm-t480`](../vllm-t480/README.md#the-gpu-alone-2026-12-14)), so the speeds of long runs vary by ±5 %.
+70 °C ([`../vllm-t480`](../vllm-t480/changelog.md#the-gpu-alone-2026-12-14)), so the speeds of long runs vary by ±5 %.
 
 ## Usage
 

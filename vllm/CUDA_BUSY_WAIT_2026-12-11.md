@@ -96,7 +96,7 @@ The places with `torch.Event(blocking=True)` in vLLM's main branch (commit `8144
 ## Measurements
 
 ThinkPad T480: Core i7-8550U (4 cores), GeForce MX150 (2 GB, Pascal), driver 580.196.11, PyTorch 2.14.0+cu126 with both versions of
-vLLM. Model: Gemma 4 E2B QAT with MTP, one request at a time ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)).
+vLLM. Model: Gemma 4 E2B QAT with MTP, one request at a time ([`../vllm-t480`](../vllm-t480/changelog.md#vllm-v0350-2026-12-11-to-2026-12-14)).
 
 CPU time while generating for 40 s, as a share of one core:
 

@@ -1,7 +1,7 @@
 """Tests of the NVFP4 K/V cache kernels of the CUDA-core QSA attention (vllm/patches/qsa_cc.cu, dp4a_w4a8_cpu.cpp).
 
 Qwen4's QAT NVFP4 cache (kv-cache-dtype nvfp4 with v0.35-offload.patch;
-../vllm-t480/README.md#nvfp4-kv-cache-2026-12-20) against a PyTorch reference:
+../vllm-t480/changelog.md#nvfp4-kv-cache-2026-12-20) against a PyTorch reference:
 
 - the store (qsa_store_nvfp4) bit for bit against the quantization of vLLM's _store_qat_row (an E4M3 scale per 16
   values, round to nearest even), random rows plus all-zero, tiny and NaN groups;

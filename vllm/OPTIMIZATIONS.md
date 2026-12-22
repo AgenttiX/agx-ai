@@ -200,7 +200,7 @@ What has given the largest gains, roughly in order:
   the expert cache: experts on the SSD with 13 GiB of 15.8 in RAM gave 89-94 % of the all-in-RAM speed (8 GiB:
   ~75-80 %). NVFP4 (462119 tokens) fell back to upstream's Triton QSA kernel: 6.4k prompts 4.4x as slow.
 - **NVFP4 KV for Qwen4's QSA layers without tensor cores** (`kv-cache-dtype: nvfp4` with `v0.35-offload.patch`;
-  2026-12-20, MX150, [README](../vllm-t480/README.md#nvfp4-kv-cache-2026-12-20)): the same QAT format, written by a
+  2026-12-20, MX150, [changelog](../vllm-t480/changelog.md#nvfp4-kv-cache-2026-12-20)): the same QAT format, written by a
   CUDA store kernel (E4M3 scales rounded in integer arithmetic, bit-identical to upstream's `_store_qat_row`) and read
   by the CUDA-core prefill kernel of `qsa_cc.cu` (two nibbles per `half2` with integer bit moves, the lane's scale on
   its partial dot product) and by the AVX2 decode attention on the CPU (one `pshufb` maps 16 nibbles to signed
@@ -432,7 +432,7 @@ What has given the largest gains, roughly in order:
     Profile it with Nsight Systems (`--cuda-graph-trace=node`); its injection needed ~9 GiB more of the container's
     memory limit.
   - With the experts on the CPU on a 2 GB Pascal laptop GPU (Qwen4-35B-A3B on the MX150, 2026-12-12,
-    [README](../vllm-t480/README.md#decode-kernels-2026-12-12),
+    [changelog](../vllm-t480/changelog.md#decode-kernels-2026-12-12),
     [`profile_kernels.py`](../agx_ai/benchmark/vllm/profile_kernels.py)): in a CUDA graph the kernels follow each other
     after ~0.6 µs, so ~1900 launches per step cost only their run time (~6 ms of 77). A layer is ~1.1 ms of GPU work,
     mostly int4 GEMVs at 39-42 of 48 GB/s, then ~0.7 ms of the CPU's experts. Worth fixing: a GEMV whose rows have
@@ -448,7 +448,7 @@ What has given the largest gains, roughly in order:
     shrink. vLLM's fused QSA prepare (one launch for the indexer's and the main attention's norm, RoPE, key pooling
     and cache writes; made to work below sm_89 with an FP8 writer in bit operations) took 12.8 instead of ~136 µs per
     QSA layer, 1408 instead of 1980 launches per step, and gained nothing measurable in tokens/s
-    ([README](../vllm-t480/README.md#the-qsa-prepare-in-one-kernel-2026-12-12)): with the CPU setting the pace, saving
+    ([changelog](../vllm-t480/changelog.md#the-qsa-prepare-in-one-kernel-2026-12-12)): with the CPU setting the pace, saving
     ~1.5 % of the GPU's time is below the noise of a run.
   - Use the edit test (`bench_http` `edit`, draft acceptance ~99 %) for A/B tests of kernels: it repeats within
     ±0.5 %, chat and code context within ±5-10 %.
@@ -1738,12 +1738,12 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
   prompts from 83 to 16-21 t/s; with 15 W, 72 °C and an undervolt of 80 mV, chat rose to 12.4 t/s (prompts 81 t/s). Log
   the GPU's clock and `clocks_event_reasons.active` during a benchmark: its temperature alone looked normal. An undervolt
   of 100 mV crashed the laptop twice, late in a benchmark, so check one with a long run that alternates between load and idle. See
-  [`../vllm-t480/README.md`](../vllm-t480/README.md#the-cpus-temperature-limit-and-undervolt-2026-12-10).
+  [`../vllm-t480/changelog.md`](../vllm-t480/changelog.md#the-cpus-temperature-limit-and-undervolt-2026-12-10).
 - **Laptops: check that the fan runs at its fastest regular level** (T480, 2026-12-10). The firmware left it at 3600 rpm
   with both chips at their temperature limits. Level 7 (4000 rpm, set with thinkfan) gave chat +7 % and prompts +10 %, full speed
   (4900 rpm, outside the fan's specification) +14 % and +23 %. Warm the laptop up for ~10 minutes before each
   comparison: a cool one was 12-16 % faster with the same settings. See
-  [`../vllm-t480/README.md`](../vllm-t480/README.md#the-fan-2026-12-10).
+  [`../vllm-t480/changelog.md`](../vllm-t480/changelog.md#the-fan-2026-12-10).
 - **vLLM v0.35.0 keeps a CPU core busy while it waits for the GPU** (T480, 2026-12-11): it replaced `torch.cuda.Event(blocking=True)`
   by `torch.Event(blocking=True)`, whose `blocking` PyTorch 2.14.0 ignores on CUDA. On a laptop with shared cooling, the GPU
   then probably clocks lower (Gemma 4 E2B: chat -5 %, prompts -7-12 %; [report](CUDA_BUSY_WAIT_2026-12-11.md), known upstream and fixed in
@@ -1771,7 +1771,7 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
 - Towers on the CPU (Gemma 4, `GEMMA4_VISION_DEVICE=cpu`): `MALLOC_MMAP_THRESHOLD_=33554432` and
   `MALLOC_TRIM_THRESHOLD_=268435456` if their threads spend time in the kernel (page faults of buffers that glibc returned):
   an image in 7.9 instead of 8.5 s on the T480 with v0.35.0. See
-  [`../vllm-t480/README.md`](../vllm-t480/README.md#vllm-v0350-2026-12-11).
+  [`../vllm-t480/changelog.md`](../vllm-t480/changelog.md#vllm-v0350-2026-12-11-to-2026-12-14).
 - Temperatures: `bench_http` records the min, mean and max of the GPUs' (with their memory) and the CPU's sensors
   (`agx_ai/benchmark/temps.py`). The RTX 3090's GDDR6X reached 98 °C in Flash-Next decode benchmarks and 108 °C
   with a 260k-token prefill (it throttles at ~110 °C; the core ~80 °C, the Radeon VII at most 46 °C); its power profiles and those of the Radeon VII are in
@@ -1953,7 +1953,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   split between them (5 experts on the CPU, 3 on the iGPU) took 1.5-2.2 ms, more than the CPU alone (1.3-1.9 ms),
   as the cores fell to 1.5-1.6 GHz while the iGPU computed. Gen 9 has no DP4A (16-bit multiply-adds instead), and
   needs `intel-opencl-icd-legacy` (24.35). Details:
-  [`vllm-t480/README.md`](../vllm-t480/README.md#the-intel-igpu-not-used).
+  [`vllm-t480/changelog.md`](../vllm-t480/changelog.md#the-intel-igpu-not-used-2026-12-01).
 - **Prompt lookup with CPU experts does not pay off** (2026-12-01, measured, Gemma 4 26B-A4B): the CPU kernel took
   1.0 / 2.9 ms per layer for 1 / 4 tokens, so even a 2.3k-token verbatim copy (79 % of 3 drafts accepted) gained
   only 20 % (16.8 -> 20.1 t/s), while chat fell from 17.3 to 6.5-7.2 t/s: vLLM 0.34's V2 model runner implements
@@ -2297,7 +2297,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
 - **FP16 Gated DeltaNet states** (`mamba-ssm-cache-dtype: float16`): 29 % more context and 1.5 times the prefill
   chunk (the hybrid blocks halve), retrieval 39/44 vs. 40/44 with FP32 at 13k tokens, mean KLD 1.4 times the noise
   floor (0.0046 vs. 0.0032).
-- **Qwen4-35B-A3B in 2 GB** (2026-12-05, vLLM's Qwen4Exp; [`../vllm-t480`](../vllm-t480/README.md#qwen4-35b-a3b)):
+- **Qwen4-35B-A3B in 2 GB** (2026-12-05, vLLM's Qwen4Exp; [`../vllm-t480`](../vllm-t480/changelog.md#qwen4-35b-a3b-2026-12-05-to-2026-12-14)):
   chat 10.9 t/s, 10.7 t/s at 6.4k tokens, prompts 49-50 t/s, 8192 tokens of context. It needed:
   - **FP16 for the QSA attention and indexer** (BF16 only upstream) and **smaller Triton tiles below sm_70** (48 KiB
     of shared memory per block; the QSA kernel asked for 160 KiB, the indexer for 64-72 KiB). Triton's PTX cache
@@ -2331,7 +2331,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
     decode is ~60 % GPU weight reads near the bandwidth and ~40 % the CPU experts; int4 for the FP16 leftovers would
     gain ~1-2 % (not done).
   - **The CPU experts at the RAM's speed** (2026-12-13, i7-8550U,
-    [`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-kernel-2026-12-13)): `perf` put ~41 % of the gate/up loop
+    [`../vllm-t480`](../vllm-t480/changelog.md#the-cpu-experts-kernel-2026-12-13)): `perf` put ~41 % of the gate/up loop
     on the first load of each weight cache line, and the memory controller's counters showed only the weights' bytes
     read: the streams stalled, as Kaby Lake's L2 prefetcher stops at every 4 KiB boundary (also on huge pages).
     The gate and up row in one loop and the down rows in pairs (bit-identical): 0.634 -> 0.585 ms per MoE layer;
@@ -2352,7 +2352,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
 - **Nsight Compute does not support Pascal** (2025.3: Turing and newer): on the MX150, the torch profiler's kernel
   times are the tool (`agx_ai/benchmark/vllm/profile_kernels.py`). For a kernel's limit, count the instruction types of
   its loop in the SASS (`cuobjdump -sass` of the extension's `.so` in the `TORCH_EXTENSIONS_DIR` volume): the dp4a GEMM
-  of the prefill (2026-12-21, [`../vllm-t480`](../vllm-t480/README.md#the-prefill-gemms-2026-12-21-not-adopted)) has
+  of the prefill (2026-12-21, [`../vllm-t480`](../vllm-t480/changelog.md#the-prefill-gemms-2026-12-21-not-adopted)) has
   44 % `IDP` among ~1160 instructions per 4 blocks, which at one instruction per scheduler and clock is its measured
   2.1 TOPS: it is bound by instruction issue. Removing `I2F` (an exact integer add and float subtraction instead) or
   the weights' masks and shifts (unpacked once into shared memory) did not help: each added an instruction or shared-
@@ -2371,7 +2371,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   GFLOPS and its attention (42 % of the time) at ~165. Its attention alone on the MX150 (PyTorch's SDPA in FP32, the
   tensors copied over PCIe, `QWEN38_VISION_GPU_ATTENTION=1` of `cpu_vision.py`): 23 s, with 72 MiB of VRAM. The whole
   tower streamed to the GPU in FP32: 13.6 s (SGEMM ~440 GFLOPS), but 334 MiB of VRAM, more than the 2 GB card leaves
-  next to the language model. In pieces (`QWEN38_VISION_DEVICE=stream`, [`../vllm-t480`](../vllm-t480/README.md#the-streamed-vision-tower-2026-12-21)),
+  next to the language model. In pieces (`QWEN38_VISION_DEVICE=stream`, [`../vllm-t480`](../vllm-t480/changelog.md#the-streamed-vision-tower-2026-12-21)),
   the same tower fits in 148 MiB at 13.2 s: each matrix copied from pinned RAM into one of 3 buffers of a block's
   largest matrix ahead of its use, the attention 4 of 16 heads at a time, the MLPs 512 rows at a time. Give such a
   tower a memory pool of its own (`torch.cuda.MemPool`, released after it) and bring its output back through the CPU:
@@ -2384,7 +2384,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   and a RoPE table for 262144 positions of which a step reads one row per token. The MoE's workspace, allocated for the
   whole run, can hold the large temporary tensors of the layer's other parts. Releasing or sharing them changed no
   result and made room for 4352 instead of 3264 tokens per prefill chunk (each copies 17 GiB of experts over PCIe)
-  ([`../vllm-t480`](../vllm-t480/README.md#vram-for-4352-token-prefill-chunks-2026-12-22)). A table in RAM is fine if its
+  ([`../vllm-t480`](../vllm-t480/changelog.md#vram-for-4352-token-prefill-chunks-2026-12-22)). A table in RAM is fine if its
   rows are copied once before the kernel, rather than read by the kernel for every head. To find the real margin, limit
   PyTorch with `per_process_memory_fraction`: the peak VRAM only shows how much its cache could take. Test with a video
   too, as its embeddings stay on the GPU next to the chunk: text up to 100k tokens passed where a video failed.
@@ -2395,7 +2395,7 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
   register tile is large. FP32 activations with BF16 weights lose nothing (the checkpoint's weights are BF16) and
   halve the weights' RAM, copies and buffers; softmax probabilities fit in 24-bit fixed point without a visible error,
   while FP16 gave 25 times PyTorch's. The streamed tower above: 13.2 -> 8.2 s per image, 148 -> 118 MiB
-  ([`../vllm-t480`](../vllm-t480/README.md#the-streamed-towers-kernels-2026-12-22)).
+  ([`../vllm-t480`](../vllm-t480/changelog.md#the-streamed-towers-kernels-2026-12-22)).
 - **Decode the scales of a row once** (2026-12-21, the CPU attention over NVFP4 rows): converting each group's E4M3
   scale inside the loop (a scalar F16C conversion, a multiply and a broadcast per 16 values) cost 9 % of the attention;
   one vector decode of the row's 16 scales and a broadcast load per group are bit-identical.

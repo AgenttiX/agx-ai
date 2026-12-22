@@ -1,11 +1,11 @@
 # vllm serve --config for Gemma 4 26B-A4B QAT on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480,
-# with its MoE experts in RAM. Benchmarks: README.md#gemma-4-26b-a4b-qat
+# with its MoE experts in RAM. Benchmarks: README.md
 #
 # The experts (11.2 GiB) are in pinned RAM, with the dp4a MoE kernels of ../vllm/v0.35-offload.patch (VLLM_DP4A_W4A8=1 in
 # docker-compose.yml): decode computes the 8 selected experts of each layer on the CPU straight from RAM
 # (VLLM_DP4A_CPU_MOE=1), prefill copies all experts of a layer to the GPU over PCIe 3.0 x4, overlapped with the GEMMs.
 #
-# Built by ../agx_ai/vllm/repack/gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#checkpoint-1): all linear
+# Built by ../agx_ai/vllm/repack/gemma4_qat.py with --embed-bits 4 --lm-head-bits 4 (README.md#gemma-4-26b-a4b): all linear
 # weights bit-exact from Google's QAT Q4_0 GGUF; the embedding (in RAM) and the lm_head in int4 (group size 32,
 # round-to-nearest).
 model: /models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
@@ -13,7 +13,7 @@ served-model-name: google/gemma-4-26b-a4b-qat
 # Pascal has no BF16; the scales of the Q4_0 GGUF are FP16 anyway.
 dtype: float16
 # Text only by default. The vision tower (1.1 GiB in 16 bits) does not fit on the GPU, but it can run on the CPU in
-# FP32 (GEMMA4_VISION_DEVICE=cpu in docker-compose.yml, as for E2B; README.md#images-2026-12-03): the same VRAM, context
+# FP32 (GEMMA4_VISION_DEVICE=cpu in docker-compose.yml, as for E2B; changelog.md#images-2026-12-03): the same VRAM, context
 # and text speed, ~42 s per image (1280x960), but up to 6.7 GiB more RAM (26.3 instead of 19.6 GiB for the container
 # with the CPU KV cache), which made the laptop swap next to a desktop session. For images, replace the line below
 # with:
@@ -29,7 +29,7 @@ cpu-offload-params: [experts, embed_tokens]
 # 1.3 GiB of weights on the GPU: attention, the dense MLP, the routers and the lm_head (repacked in host memory while
 # loading, ../vllm/v0.35.patch, as both layouts did not fit on the GPU at once). Of the KV cache, the 25 sliding-window
 # layers reserve their window and one prefill chunk (~165 MB), the 5 full-attention layers take ~8 KB per token: 350 MB
-# hold 16966 tokens. Peak 1933 MiB of the 1997 MiB with a 14800-token prompt (README.md#gemma-4-26b-a4b-qat).
+# hold 16966 tokens. Peak 1933 MiB of the 1997 MiB with a 14800-token prompt (changelog.md#gemma-4-26b-a4b-qat-2026-11-30-to-2026-12-03).
 max-model-len: 16384
 kv-cache-memory-bytes: 350000000
 # CUDA reports 1.88 GiB as free at startup, and vLLM refuses a utilization above that.
@@ -48,12 +48,12 @@ renderer-num-workers: 1
 enable-prefix-caching: true
 # Prefix cache blocks evicted from the GPU are kept in 4 GiB of pinned RAM (~28 KB per token, ~150k tokens): a
 # 6031-token conversation that two 12k-token prompts had evicted came back in 2.4 s instead of 84 s, with the same
-# greedy answer (README.md#cpu-kv-cache-offloading-2026-11-30). No measurable cost in VRAM or prefill speed.
+# greedy answer (changelog.md#cpu-kv-cache-offloading-2026-11-30). No measurable cost in VRAM or prefill speed.
 kv-offloading-size: 4
 kv-offloading-backend: native
 # Without async scheduling, the sliding-window layers reserve one prefill chunk instead of two: 350 MB of KV hold 16966
 # instead of 10188 tokens. Async scheduling generates only 2-4 % faster here (10.5 vs. 10.1-10.2 t/s, chat 9.5 vs.
-# 9.2-9.3, 8.2 vs. 7.9-8.0 t/s at 6.4k tokens; ~8 % on the T550; README.md#async-scheduling-2026-12-03), so the
+# 9.2-9.3, 8.2 vs. 7.9-8.0 t/s at 6.4k tokens; ~8 % on the T550; changelog.md#async-scheduling-2026-12-03), so the
 # context wins. For async scheduling with 9216 tokens of context, delete the line below and set
 # max-model-len: 9216
 no-async-scheduling: true

@@ -22,7 +22,7 @@ tokens of context with the FP8 KV cache) does not pay off, so the configurations
 - **The RAM does not suffice**: the drafter's experts (432 MiB) and the rest of the drafter pushed 1.7 GB of the server
   into the swap (container limit 23 GiB), and prompts were 14 % slower.
 - On the T480, MTP 1 gained 10-15 % over the same configuration without MTP, but lost against its GPU copy of the states
-  ([`../vllm-t480`](../vllm-t480/README.md#threads-mtp-and-prefill-chunks-2026-12-06)).
+  ([`../vllm-t480`](../vllm-t480/changelog.md#threads-mtp-and-prefill-chunks-2026-12-06)).
 - The checkpoint cannot be served with MTP as it is: `qwen4_dp4a.py` wrote the drafter's hyper-connection mixer in int4,
   which vLLM's drafter only loads unquantized ("no module or parameter named
   'hyper_connection_mixer.input_mix_weight_up.weight_packed'"). For the test, its two matrices were converted back to
@@ -31,7 +31,7 @@ tokens of context with the FP8 KV cache) does not pay off, so the configurations
 ## NVFP4 KV cache (2026-12-22)
 
 [`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml): the K/V of Qwen4-35B-A3B's 10 QSA layers in its
-QAT NVFP4 format, as [on the T480](../vllm-t480/README.md#nvfp4-kv-cache-2026-12-20). The same 1.345 GB hold 188220
+QAT NVFP4 format, as [on the T480](../vllm-t480/changelog.md#nvfp4-kv-cache-2026-12-20). The same 1.345 GB hold 188220
 instead of 108414 tokens, so **184320 instead of 106496 tokens of context**. The indexer's keys stay FP16, as FP8 ones
 need the KV cache in RAM and the QSA decode on the CPU.
 
@@ -124,7 +124,7 @@ layers, 8 selected, 8 threads, one token), the variants in alternating blocks of
 ## The compact scales do not apply here (2026-12-22)
 
 The CPU experts can read a copy of their scales with one per 128 values where the checkpoint repeats each scale 4 times
-([`../vllm-t480`](../vllm-t480/README.md#the-cpu-experts-compact-scales-2026-12-13): 8 % fewer bytes, chat +3 %). This
+([`../vllm-t480`](../vllm-t480/changelog.md#the-cpu-experts-compact-scales-2026-12-13): 8 % fewer bytes, chat +3 %). This
 computer's Qwen4-35B-A3B checkpoint has its own least-squares scale for every 32 values (`qwen4_dp4a.py`): in 12 expert
 tensors spread over the layers, none of the groups of 4 scales are equal. So the kernel keeps the full scales, and
 `VLLM_DP4A_CPU_MOE_COMPACT_SCALES` changes nothing. Only the T480's checkpoint (GPTQ with one scale per 128 values)
@@ -250,7 +250,7 @@ work) is already at its limit.
 
 Qwen4-35B-A3B prefills in chunks of 3264 tokens (3 KV cache blocks) instead of 2176 since 2026-12-12, and all
 configurations take a cuBLAS workspace of 128 KiB per stream (`CUBLAS_WORKSPACE_CONFIG=:16:8` of
-[docker-compose.yml](docker-compose.yml)), as on the T480 ([`../vllm-t480`](../vllm-t480/README.md#3264-token-prefill-chunks-2026-12-12)).
+[docker-compose.yml](docker-compose.yml)), as on the T480 ([`../vllm-t480`](../vllm-t480/changelog.md#3264-token-prefill-chunks-2026-12-12)).
 3264 had been slower here on 2026-12-08 (pp 4096 310 vs. 343 t/s); with the image of bb3b4ba (the fused MoE activation,
 the hyper-connection combine in place) it is faster at 16k-32k tokens and peaks lower. Alternating runs on the same
 evening (`bench_http.py --tests chat prompt depth --prompt-tokens 4096 --depth 16000 32000`):
@@ -320,7 +320,7 @@ Wrong predictions only cost the bandwidth. Tried the next day: slower ([above](#
 
 The image went from vLLM v0.34.0 (tag `v0.34`) to v0.35.0 (tag `v0.35`: PyTorch 2.14.0, CUDA 13.2, Python 3.14) with
 [`../vllm/v0.35.patch`](../vllm/v0.35.patch) and, on top of it, [`../vllm/v0.35-offload.patch`](../vllm/v0.35-offload.patch),
-ported for the T480 on 2026-12-11 ([`../vllm-t480`](../vllm-t480/README.md#vllm-v0350-2026-12-11)). Both are in the generic
+ported for the T480 on 2026-12-11 ([`../vllm-t480`](../vllm-t480/changelog.md#vllm-v0350-2026-12-11-to-2026-12-14)). Both are in the generic
 image, as their parts for small GPUs are active only with the variables of [docker-compose.yml](docker-compose.yml). The
 sections below name `v0.34.patch`, where these parts were developed. New in the configurations: `renderer-num-workers: 1`
 (v0.35.0 takes 4 by default, each with a copy of the tokenizer).
@@ -381,7 +381,7 @@ RAM on average 0.1-0.2 GiB lower with v0.35.0.
 ### The image of bb3b4ba (2026-12-12): the T480's decode kernels
 
 The v0.35 image built from `bb3b4ba` has the T480's Qwen4 changes of the same day
-([`../vllm-t480`](../vllm-t480/README.md#decode-kernels-2026-12-12)): the int4 GEMV for rows of K <= 512, the
+([`../vllm-t480`](../vllm-t480/changelog.md#decode-kernels-2026-12-12)): the int4 GEMV for rows of K <= 512, the
 hyper-connection mix in one kernel (`VLLM_HC_UP_MIX`), and the MoE's `silu(gate) * up` in the epilogue of its GEMM
 (`VLLM_DP4A_MOE_SILU_MUL`), all on by default. The T550 needs no configuration change: its RoPE table stays on the GPU
 and its KV cache is not in RAM.
@@ -796,7 +796,7 @@ The int4 hyper-connections cost measurable quality at long contexts: the mean KL
 tokens but 6 times at 24k, with 7 more top tokens changed; the retrieval score is within the noise (77 vs. 78 and
 80). They stay in the configuration, as the alternative costs more: in BF16 (0.65 GiB of VRAM), only 32768 tokens of
 context fit, prompts are 1.25 times slower and chat 6-23 % slower ([above](#prefill-on-turing)). The T480 measured
-1.4 times its noise floor for the same change at 7k tokens ([`../vllm-t480`](../vllm-t480/README.md#quality-1)).
+1.4 times its noise floor for the same change at 7k tokens ([`../vllm-t480`](../vllm-t480/changelog.md#quality)).
 Not tried: int8 hyper-connections (0.16 GiB more VRAM than int4). The pageable experts' prefill on the GPU is in all
 three runs (it was 0.0005 apart from the full-tensor GEMM, above).
 
@@ -1201,7 +1201,7 @@ Of Gemma 4 E2B's 35 layers, the last 20 (E4B: 18 of 42) read the KV cache of ear
 prefill needs them only for the sampled token. llama.cpp skips their other rows (`prune_shared`); vLLM's
 `kv-sharing-fast-prefill` does the same, but is off by default and refused with MTP, which
 [`../vllm/v0.34.patch`](../vllm/README.md) allows for Gemma 4's Q-only drafter (first measured on the MX150 of
-[`../vllm-t480`](../vllm-t480/README.md#fast-prefill-of-the-kv-shared-layers-2026-12-02)). Both E2B and E4B have it on.
+[`../vllm-t480`](../vllm-t480/changelog.md#fast-prefill-of-the-kv-shared-layers-2026-12-02)). Both E2B and E4B have it on.
 
 **Speed** with [`bench_http.py`](../agx_ai/benchmark/README.md), MTP 2, 30 W, all in one session (t/s):
 

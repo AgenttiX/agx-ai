@@ -3230,7 +3230,7 @@ than the change above, which was predicted to gain more and measured a loss inst
 The K/V of the 10 QSA layers in Qwen4's QAT NVFP4 format instead of BF16 (`kv-cache-dtype: nvfp4` in
 [config-qwen4-35b-a3b.yaml](config-qwen4-35b-a3b.yaml)): per head and token, 128 bytes of E2M1 pairs and 16 E4M3
 scales (one per 16 values) for K and the same for V, 288 instead of 1024 bytes. This is the format the model was
-trained with, and the one the T480 ([../vllm-t480](../vllm-t480/README.md#nvfp4-kv-cache-2026-12-20)) and the L14
+trained with, and the one the T480 ([../vllm-t480](../vllm-t480/changelog.md#nvfp4-kv-cache-2026-12-20)) and the L14
 ([../vllm-l14](../vllm-l14/README.md)) use. **1088 MiB hold 137029 tokens** (BF16: 1 GiB held 37941), so
 **`max-model-len` is 131072 instead of 32768**, for 64 MiB more memory.
 

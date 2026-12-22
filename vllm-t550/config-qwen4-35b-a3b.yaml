@@ -38,7 +38,7 @@ engram-config: {"disk_offload": true}
 # DeltaNet prefill (../vllm/README.md, on by default) one more block of states (~31 MiB): 1.345 GB hold 108414 tokens,
 # peak 3591 MiB with a 94k-token prompt, 3781 MiB at 32k with the CUDA-core QSA kernel and linear layers of 2026-12-08
 # (the Windows driver fails at ~3870 MiB). Not in pinned RAM (kv_cache_host, as on the T480): that made generation
-# 17-20 % slower there (../vllm-t480/README.md#context-in-ram-2026-12-06), and it would take from the pinned budget of
+# 17-20 % slower there (../vllm-t480/changelog.md#context-in-ram-2026-12-06), and it would take from the pinned budget of
 # the experts. (max_position_embeddings in hf-overrides as max-model-len; the model takes 1048576.)
 max-model-len: 106496
 hf-overrides: {"text_config": {"max_position_embeddings": 106496}}

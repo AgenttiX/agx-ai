@@ -618,7 +618,7 @@ every N steps: host tasks, reads, time reading, copying and queued).
   was limited by its power limit (PL1, sometimes PL4), not its temperature. The firmware alone ran the fan at ~2000-2300
   RPM at 50-70 °C. The config is [l14/thinkfan.yaml](https://github.com/AgenttiX/overclocking/blob/main/l14/thinkfan.yaml)
   in the overclocking repository (level auto below 70 °C, level 7 from 70 °C back to auto below 62 °C, full speed from
-  80 °C back to level 7 below 72 °C). Setup, as for the [T480](../vllm-t480/README.md#the-fan-2026-12-10):
+  80 °C back to level 7 below 72 °C). Setup, as for the [T480](../vllm-t480/changelog.md#the-fan-2026-12-10):
 
   ```bash
   sudo apt install thinkfan

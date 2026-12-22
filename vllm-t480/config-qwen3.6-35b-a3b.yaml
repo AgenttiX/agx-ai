@@ -1,5 +1,5 @@
 # vllm serve --config for Qwen3.6-35B-A3B on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480, with
-# its MoE experts in RAM. Benchmarks: README.md#qwen36-35b-a3b
+# its MoE experts in RAM. Benchmarks: README.md
 #
 # The experts (17.1 GiB) are in pinned RAM, with the dp4a MoE kernels of ../vllm/v0.35-offload.patch (VLLM_DP4A_W4A8=1 in
 # docker-compose.yml): decode computes the 8 selected experts of each layer on the CPU straight from RAM
@@ -7,7 +7,7 @@
 # The 30 Gated DeltaNet layers run their prefill with the recurrent kernel of ../vllm/patches/gdn_rec.cu
 # (VLLM_GDN_RECURRENT_PREFILL=1), as FLA's chunked Triton kernels are slow on Pascal.
 #
-# Built by ../agx_ai/vllm/quantize/qwen35_moe_dp4a.py from the BF16 checkpoint (README.md#checkpoint-2): every linear
+# Built by ../agx_ai/vllm/quantize/qwen35_moe_dp4a.py from the BF16 checkpoint (README.md#qwen36-35b-a3b): every linear
 # weight, the lm_head and the embedding in int4 with group size 32 (round-to-nearest with the scale of least squared
 # error per group), the format of the dp4a kernels.
 model: /models/Qwen3.6-35B-A3B-int4-g32
@@ -23,7 +23,7 @@ cpu-offload-params: [experts, embed_tokens]
 # 1.05 GiB of weights on the GPU: the attention and Gated DeltaNet projections, the shared experts, the routers and the
 # int4 lm_head. The KV cache: 10 full-attention layers in int8 (~10 KB per token) and the Gated DeltaNet states of
 # the 30 others, checkpointed every 1088 tokens for the prefix cache (mamba-cache-mode align): 545 MB hold 44110
-# tokens. Peak 1937 MiB of the 1997 MiB with a 34300-token prompt (README.md#context-2026-12-03), with the smaller
+# tokens. Peak 1937 MiB of the 1997 MiB with a 34300-token prompt (changelog.md#context-2026-12-03), with the smaller
 # activation peak of ../vllm/v0.35-offload.patch of 2026-12-03 (needs an image built with it: 20 MiB more without).
 # Alternatives with larger prefill chunks (below), each with the same headroom:
 #   2176-token chunks: max-model-len 26624, kv-cache-memory-bytes 420000000 (31777 tokens, peak 1941 MiB)
@@ -40,12 +40,12 @@ kv-cache-dtype: int8_per_token_head
 attention-backend: TRITON_ATTN
 # Half the memory of the FP32 states that the model's config asks for: 16384 tokens of context in 0.3 GB instead of
 # 12672, and blocks of 1088 instead of 2112 tokens, so that the prefill chunks can be 3264 tokens (below). Retrieval
-# 39/44 vs. 40/44 with FP32 at 13k tokens, mean KLD 1.4 times the noise floor (README.md#quality).
+# 39/44 vs. 40/44 with FP32 at 13k tokens, mean KLD 1.4 times the noise floor (changelog.md#quality-1).
 mamba-ssm-cache-dtype: float16
 # Every prefill chunk copies all experts over PCIe (17.1 GiB, ~5.8 s at 3.1 GB/s), and the chunks are cut at the
 # 1088-token blocks of the hybrid KV cache, so the limit is a multiple of 1088. The activations of a chunk set the
 # peak (the Gated DeltaNet, full-attention and MoE layers), so smaller chunks hold more context for slower prompts of
-# several chunks (README.md#context-2026-12-03): 1088 tokens: 35840 tokens of context, 6.4k-token prompts 93 t/s;
+# several chunks (changelog.md#context-2026-12-03): 1088 tokens: 35840 tokens of context, 6.4k-token prompts 93 t/s;
 # 2176: 26624 tokens, 101-103 t/s (25k: 80 t/s); 3264: 16384 tokens, 121 t/s. Generation is the same (11.4-11.8 t/s
 # at 6.4k tokens). As the default model is for agents and code, the configuration takes the context; for faster
 # prompts, 2176 or 3264 with the values above. 4352 ran out of memory in a Gated DeltaNet layer.
@@ -57,7 +57,7 @@ enable-prefix-caching: true
 # Prefix cache blocks evicted from the GPU are kept in 2 GiB of pinned RAM: an 8030-token conversation that two
 # 7000-token prompts had evicted came back in 8.7 s instead of 68 s, with the same greedy answer. No cost in generation
 # speed (chat 13.0-13.1 t/s with 0, 1 or 2 GiB; the 12.2 vs. 13.7 t/s of a first test was memory compaction,
-# README.md#decode-speed-cpu-kv-cache-huge-pages-and-threads-2026-12-02).
+# changelog.md#decode-speed-cpu-kv-cache-huge-pages-and-threads-2026-12-02).
 kv-offloading-size: 2
 kv-offloading-backend: native
 reasoning-parser: qwen3

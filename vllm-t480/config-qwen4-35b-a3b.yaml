@@ -1,5 +1,5 @@
 # vllm serve --config for Qwen4-35B-A3B on the NVIDIA GeForce MX150 (2 GB, Pascal GP108) of the ThinkPad T480, with
-# its MoE experts in RAM. Benchmarks: README.md#qwen4-35b-a3b
+# its MoE experts in RAM. Benchmarks: README.md
 #
 # vLLM runs Qwen4-35B-A3B as Qwen4Exp (Qwen3.8-Flash-Next), which has the same architecture with other sizes;
 # ../vllm/v0.35-offload.patch makes its QSA attention, indexer and hyper-connections work in FP16 on Pascal (README.md).
@@ -8,7 +8,7 @@
 #
 # Built by ../agx_ai/vllm/convert_qwen4_gptq_dp4a.py from processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4, group 128),
 # losslessly regrouped to group 32 for the dp4a kernels; the lm_head, the token embedding and the hyper-connection
-# projections quantized to int4 (group 32) there, and the n-gram (PLE) table converted to FP16 (README.md#checkpoint-3).
+# projections quantized to int4 (group 32) there, and the n-gram (PLE) table converted to FP16 (README.md#qwen4-35b-a3b).
 model: /models/Qwen4-35B-A3B-int4-g32
 served-model-name: qwen/qwen4-35b-a3b
 # Pascal has no BF16.
@@ -27,13 +27,13 @@ engram-config: {"disk_offload": true}
 # the routers, the indexer and the int4 lm_head), 0.25 GiB more than Qwen3.6, which leaves little for the KV cache on
 # the GPU: ~12 KB per token (FP8 attention cache and the indexer's FP16 keys), ~100 MB for the Gated DeltaNet states.
 # So the KV cache is in pinned RAM, read and written by the GPU over PCIe (kv_cache_host of ../vllm/v0.35-offload.patch): QSA
-# reads only the selected keys, and the indexer the compressed ones (README.md#context-in-ram-2026-12-06). 1.7 GB hold
+# reads only the selected keys, and the indexer the compressed ones (changelog.md#context-in-ram-2026-12-06). 1.7 GB hold
 # ~144k tokens; 131072 with a 129.5k-token prompt peaked at 1800 MiB (the same as 32k: the VRAM no longer depends on
 # the context). With only the KV cache in RAM, generation was 17-20 % slower than with it on the GPU (215 MB: 8673
 # tokens, max-model-len 8192, chat 10.9 t/s), as each step moved the Gated DeltaNet states over PCIe; the GPU now
 # keeps a copy of the running request's states (gdn_state_cache of ../vllm/v0.35-offload.patch, +30 MiB; additional-config
 # "gdn_state_cache": false turns it off), which wins that back: chat 10.6-11.0 t/s instead of 8.6-9.1
-# (README.md#the-gated-deltanet-states-on-the-gpu-2026-12-06). (max_position_embeddings in hf-overrides as
+# (changelog.md#the-gated-deltanet-states-on-the-gpu-2026-12-06). (max_position_embeddings in hf-overrides as
 # max-model-len; the model takes 1048576.)
 max-model-len: 131072
 hf-overrides: {"text_config": {"max_position_embeddings": 131072}}
@@ -51,9 +51,9 @@ mamba-ssm-cache-dtype: float16
 # hyper-connection streams, 16 KB per token) set the peak. vLLM ends the chunks at the 1088-token blocks of the KV cache
 # ("Setting attention block size to N tokens" in the log), so this has to be a multiple of 1088: 2048 gave chunks of
 # 1088. 3264 (3 blocks, since 2026-12-12): a 32k-token prompt 117 instead of 106 t/s with 2176 (2 blocks) on the same
-# day, at a lower peak (1939 instead of 1989 MiB; 1979 MiB since the decode kernels of README.md#decode-kernels-2026-12-12,
+# day, at a lower peak (1939 instead of 1989 MiB; 1979 MiB since the decode kernels of changelog.md#decode-kernels-2026-12-12,
 # with 48 MiB of KV page copies), as three changes made room for it
-# (README.md#3264-token-prefill-chunks-2026-12-12): the hyper-connection combine in place and the MoE's SiLU in
+# (changelog.md#3264-token-prefill-chunks-2026-12-12): the hyper-connection combine in place and the MoE's SiLU in
 # its GEMM (both default) and a cuBLAS workspace of 128 KiB per stream (CUBLAS_WORKSPACE_CONFIG of docker-compose.yml).
 # Without them, 3264 ran out of memory in the first prompt.
 # mamba-ssm-cache-dtype and kv-cache-dtype set the block size: check this value after changing them.
@@ -69,6 +69,6 @@ tool-call-parser: qwen3_coder
 # CUDA graph. No MTP: each draft token to verify adds the work of its experts on the CPU. MTP 1 (the drafter converted
 # with --mtp, 1.9 GB of KV cache to fit the drafter's blocks, capture sizes [1, 2], without the GPU state copies)
 # accepted 72 % of the drafts in chat, but a step took 177 instead of 111 ms: chat 9.8 t/s, 9.2 t/s at 6.4k
-# (README.md#threads-mtp-and-prefill-chunks-2026-12-06). n-gram drafts (3, prompt_lookup 2-4, kv-cache-memory-bytes
-# 1720000000): edits 11.7 t/s, but chat 4.2 t/s (README.md#where-the-time-goes-now-2026-12-07).
+# (changelog.md#threads-mtp-and-prefill-chunks-2026-12-06). n-gram drafts (3, prompt_lookup 2-4, kv-cache-memory-bytes
+# 1720000000): edits 11.7 t/s, but chat 4.2 t/s (changelog.md#where-the-time-goes-now-2026-12-07).
 compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1]}

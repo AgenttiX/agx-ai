@@ -14,15 +14,15 @@ qwen38-flash-next-3090 runtime image of ../vllm-rtx3090-flash-next.
 QWEN38_VISION_GPU_ATTENTION=1 (default 0): the tower's attention on the GPU (PyTorch's SDPA in FP32, the queries, keys
 and values copied over PCIe), the rest on the CPU. On the ThinkPad T480 (4 cores, MX150; 2026-12-21) the attention took
 42 % of the tower's 29 s for a 1-megapixel image on the CPU; with it on the GPU, 23 s, with 72 MiB of VRAM at most
-and outputs within 3e-6 of the CPU's (../vllm-t480/README.md#the-default-with-images-and-video-2026-12-21).
+and outputs within 3e-6 of the CPU's (../vllm-t480/changelog.md#the-default-with-images-and-video-2026-12-21).
 
 QWEN38_VISION_DEVICE=stream: the whole tower on the GPU in FP32, its weights in pinned RAM (StreamedTower below),
 with the CPU tower as the fallback if the GPU has no memory for it
-(../vllm-t480/README.md#the-streamed-vision-tower-2026-12-21). The weights stay in the checkpoint's BF16 (0.85 instead
-of 1.7 GB of RAM for Qwen4's), and the GEMMs and the attention run on the kernels of cc_gemm.cu (cc_gemm_bf16w: FP32
-activations and sums, BF16 weights; cc_attn_fp32) instead of cuBLAS's and PyTorch's
-(../vllm-t480/README.md#the-streamed-towers-kernels-2026-12-22). On the T480, a 1-megapixel image in 8.2 s with at most
-118 MiB of VRAM, outputs within 2e-5 of the CPU's (29 s).
+(../vllm-t480/changelog.md#the-streamed-vision-tower-2026-12-21). The weights stay in the checkpoint's BF16 (0.85
+instead of 1.7 GB of RAM for Qwen4's), and the GEMMs and the attention run on the kernels of cc_gemm.cu
+(cc_gemm_bf16w: FP32 activations and sums, BF16 weights; cc_attn_fp32) instead of cuBLAS's and PyTorch's
+(../vllm-t480/changelog.md#the-streamed-towers-kernels-2026-12-22). On the T480, a 1-megapixel image in 8.2 s with at
+most 118 MiB of VRAM, outputs within 2e-5 of the CPU's (29 s).
 """
 
 from collections.abc import Iterable
