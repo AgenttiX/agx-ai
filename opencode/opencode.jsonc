@@ -84,6 +84,7 @@
     { "action": "shell", "resource": "uv run python -m compileall *", "effect": "allow" },
     { "action": "shell", "resource": "uv sync *", "effect": "allow" },
     { "action": "shell", "resource": "vulkaninfo *", "effect": "allow" },
+    { "action": "shell", "resource": "whence *", "effect": "allow" },
     { "action": "shell", "resource": "where *", "effect": "allow" },
     { "action": "shell", "resource": "which *", "effect": "allow" },
     { "action": "shell", "resource": "./lint.sh *", "effect": "allow" },
@@ -103,8 +104,6 @@
     { "action": "external_directory", "resource": "C:/tools/*", "effect": "allow" },
     { "action": "external_directory", "resource": "~/.cargo/*", "effect": "allow" },
     { "action": "external_directory", "resource": "~/.zgen/*", "effect": "allow" },
-    { "action": "external_directory", "resource": "~/.zshenv", "effect": "allow" },
-    { "action": "external_directory", "resource": "~/.zshrc", "effect": "allow" },
     { "action": "external_directory", "resource": "~/Git/*", "effect": "allow" },
     { "action": "external_directory", "resource": "~/git/*", "effect": "allow" },
     // Denied edits
@@ -121,6 +120,8 @@
     { "action": "read", "resource": "/mnt/vxl-files/*", "effect": "deny" },
     { "action": "read", "resource": "~/.ssh/id_*", "effect": "deny" },
     { "action": "read", "resource": "~/.ssh/id_*.pub", "effect": "allow" },
+    { "action": "read", "resource": "~/.zshenv", "effect": "allow" },
+    { "action": "read", "resource": "~/.zshrc", "effect": "allow" },
     { "action": "read", "resource": "~/Vaults/*", "effect": "deny" },
     // Tools
     { "action": "webfetch", "resource": "*", "effect": "allow" },
