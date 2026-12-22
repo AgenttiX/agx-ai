@@ -23,7 +23,7 @@ clocks (`f2`, `f5`, `f7`; the compute threads are on CPUs 3-7: policy 2 = CPUs 2
 ## 1. A higher fan cap
 
 **Why:** during prompts the CPU reaches 95 °C within ~6 s with the fan at its cap and loses ~6 % of its clock
-([README](README.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)). Decoding, bound by the memory and the
+([changelog](changelog.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)). Decoding, bound by the memory and the
 SSD, runs at 85-86 °C with `wfe` and is not throttled, so it would gain little. **Expected:** prompts up to ~6 % faster
 (less if the heat sink, not the airflow, limits), for more fan noise and a few hundred mW of fan power.
 
@@ -63,7 +63,7 @@ them, not the CPU.
 
 **Why:** decoding is memory-bound: a step reads ~2 GB at ~20 GB/s on average, the streaming stages run at 27-37 GB/s
 and two cores already reach the cluster's 42-43 GB/s
-([README](README.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)). The clocks gave back at most 1-2 % of
+([changelog](changelog.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)). The clocks gave back at most 1-2 % of
 speed when `wfe` removed the throttling, so lower clocks may cost little speed for less power (voltage falls with the
 clock). **Expected:** a few percent less energy per token in chat and edits at ~the same t/s; prompts, which are bound
 by the CPU's arithmetic and the GPU, would be slower with a static cap.
@@ -94,8 +94,8 @@ Already scripted: [gpu_power.sh](gpu_power.sh) raises the Adreno's minimum clock
 autosuspend delay (66 ms), so that the GPU does not power down between decoding steps. Needed by:
 
 - the lm_head on the GPU and the CPU together during decoding (`FRAME_VK_GEMV_MIN_MB=64`, commented out in the units):
-  at most ~2-3 ms of a ~100-130 ms step (~2-3 %), Gemma ([README](README.md#the-lm_head-on-the-gpu-2026-12-03)) and
-  Qwen4 ([README](README.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14));
+  at most ~2-3 ms of a ~100-130 ms step (~2-3 %), Gemma ([changelog](changelog.md#the-lm_head-on-the-gpu-2026-12-03)) and
+  Qwen4 ([changelog](changelog.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14));
 - probably the first prompt chunk after an idle period (the GPU resumes at 231 MHz), and the GPU share of the
   experts in prompts: not measured.
 

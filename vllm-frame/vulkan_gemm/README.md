@@ -82,7 +82,7 @@ slower, and so were larger or smaller tiles.
 
 ### In vLLM
 
-See [../README.md](../README.md#prompt-processing-on-the-gpu-2026-12-01): with 20 % of the rows on the CPU
+See [../README.md](../changelog.md#prompt-processing-on-the-gpu-2026-12-01): with 20 % of the rows on the CPU
 (`FRAME_VK_CPU_SHARE`, default 20), prompts of 2048 tokens 185 vs 69 t/s on the CPU, 16k tokens 149 vs 63 t/s, 40k
 tokens 116 vs 57 t/s; generation and memory unchanged; KL divergence 0.0027 against the CPU path (noise floor 0.0021).
 
@@ -146,7 +146,7 @@ the GPU timestamps, at 47k tokens Q @ K^T takes 290 ms (~1.4 TOPS) and P @ V 193
   memory, so one barrier per stage suffices instead of two. The down projection (2560 x 10240, 1024 tokens) 31.5-33.8
   instead of 36.7-37.2 ms, the other GEMMs the same or slightly faster; the attention at 47k tokens of context 334
   instead of 343 ms (with the CPU share). In the server, prompts 2-4 % faster (see
-  [../README.md](../README.md#prompt-processing-and-smaller-questions-again-2026-12-01)).
+  [../README.md](../changelog.md#prompt-processing-and-smaller-questions-again-2026-12-01)).
 - **Signed int8 x int8 dot products** in Q @ K^T (`dotPacked4x8EXT(int, int)`, as a test with the offset still in
   place): 2-25 % slower than the mixed-signedness ones with this Turnip (Mesa main of 2026-11-25), so removing the
   offset and the key sums would not pay.
@@ -163,7 +163,7 @@ and the buffers that the CPU writes for its job (quantized activations, queries,
 the GPU uses are shared, and each command buffer starts with a barrier after the shader writes of the ones before it.
 `linear_submit()` and `attention_submit()` start a job and return a ticket, `linear_result()` and `wait()` collect it.
 [frame_prefill.py](../../agx_ai/vllm/frame/frame_prefill.py) uses them to pipeline the two halves of a prompt chunk
-over the CPU and the GPU (see [../README.md](../README.md#pipelined-prompt-chunks-2026-12-03)). The synchronous
+over the CPU and the GPU (see [../README.md](../changelog.md#pipelined-prompt-chunks-2026-12-03)). The synchronous
 `linear()` and `attention()` use the same slots.
 
 **Where a chunk's time went** (`FRAME_VK_STATS=150`, 1024 tokens of a 2048-token prompt, before the pipelining): of
@@ -210,7 +210,7 @@ bf16, rounded to nearest even as PyTorch converts the float32 ones, so the pipel
 ([test_frame_vk.py](test_frame_vk.py) checks that they are equal) in half the memory; every stage of
 [frame_prefill.py](../../agx_ai/vllm/frame/frame_prefill.py) converted them to bf16 anyway. The GEMMs are as fast or
 slightly faster (512 rows: the qkv projection 5.6 vs 6.1 ms, the rest within 0.1 ms). With the intermediate tensors
-released as soon as they are used (see [../README.md](../README.md#memory-of-the-pipelined-prompts-2026-12-03)), the
+released as soon as they are used (see [../README.md](../changelog.md#memory-of-the-pipelined-prompts-2026-12-03)), the
 Vulkan buffers of a chunk's work (the outputs, the quantized activations of the 4 slots and the attention's scratch)
 peak at 230 MiB at 47k tokens of context (`FRAME_VK_PIPELINE_STATS=1` logs it).
 
@@ -231,7 +231,7 @@ after idle gaps too (the memory bus scales its clock as well), which is why the 
 [../gpu_power.sh](../gpu_power.sh) (as root) raises the GPU's minimum clock (default 578 MHz) and the autosuspend
 delay (500 ms), and `--restore` resets both; with it and `FRAME_VK_GEMV_MIN_MB=64` (a commented-out line in
 [../vllm.container](../vllm.container)), the lm_head may save ~2-3 ms per step. Measured on 2026-12-04: alone 10.2-10.5 vs 16-17 ms after idle gaps, but in
-the server with 3 drafted tokens (4 rows) 1-3 % slower ([../README.md](../README.md#the-lm_head-on-the-gpu-2026-12-03)).
+the server with 3 drafted tokens (4 rows) 1-3 % slower ([../README.md](../changelog.md#the-lm_head-on-the-gpu-2026-12-03)).
 A GEMV of the gate and up projections (4 rows, 24 matrices from DRAM) with the clock raised: GPU alone 1.00 ms
 (30 GB/s), with 30 / 45 % of the rows on the CPU 0.75 / 0.66 ms, KleidiAI alone 0.63-0.65 ms (45-47 GB/s).
 
@@ -245,7 +245,7 @@ tokens of context (16k: 73-74 vs 80 ms); additionally without their writes in Q 
 size 512, a fused shader would have to keep the output accumulator (rows x 512 floats) in the registers or the 32 KiB
 of shared memory (Turnip on the Adreno 750 has no cooperative matrices), so far fewer rows per workgroup: more reads
 of K and V and less efficient tiles. Not pursued; instead the CPU computes 25 % of the query tokens in the pipelined
-prefill (see [../README.md](../README.md#attention-of-prompts-again-2026-12-04)).
+prefill (see [../README.md](../changelog.md#attention-of-prompts-again-2026-12-04)).
 
 ## Longer drafts on the CPU, and OpenMP (2026-12-05)
 
@@ -330,7 +330,7 @@ P @ V alone is bit-identical too; Q @ K^T sums the softmax over 8 instead of 16 
 rounding (3e-6 to 1e-5 relative RMS). The errors of [test_frame_vk.py](test_frame_vk.py) against exact products are
 the same to four digits. [compare_versions.py](compare_versions.py) (new) compares two
 builds of the extension at sizes that are not multiples of the tiles. In the server, prompts are 16-26 % faster with
-E4B ([../README.md](../README.md#faster-vulkan-shaders-2026-12-10)).
+E4B ([../README.md](../changelog.md#faster-vulkan-shaders-2026-12-10)).
 
 **What limited the old shader.** Not the latency of the shared memory, as assumed on 2026-12-05. Per group of 32 k, its
 compiled loop (`IR3_SHADER_DEBUG=cs`) took 985 cycles to issue, only 512 of them dot products, and:
@@ -394,7 +394,7 @@ expert cache, a memfd imported as dma-bufs of /dev/udmabuf (`O_DIRECT` into Vulk
 read through buffer device addresses; the GPU does not see what the CPU wrote but has not written back there.
 `build.sh --shaders DIR` compiles the shaders alone (e.g. with the host's glslang), and `SHADERS_H=DIR/frame_vk_shaders.h
 build.sh OUT` builds the extension from them in the vLLM image (with the host's Vulkan headers mounted). See
-[../README.md](../README.md#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14).
+[../README.md](../changelog.md#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14).
 
 ## Qwen4's hyper-connections: int8 weights (2026-12-15)
 
@@ -408,7 +408,7 @@ of X as they are, without the nibble expansion. 128 x 128 tiles (`FRAME_VK_Q8_BM
 `SWAP=0` 4.6 / 4.2 ms, 512 threads per workgroup (256 x 128, 128 x 256) ~47 ms. The int4 shader takes 2.7 / 3.2 ms
 for the same shapes (half the weight loads). `hc_products_begin` / `_end` run both products with SiLU in between in
 two parts of the rows (descriptor offsets), so that the CPU quantizes one part while the GPU multiplies the other; see
-[../README.md](../README.md#qwen4-35b-a3b-larger-chunks-and-the-hyper-connections-products-on-the-gpu-2026-12-15).
+[../README.md](../changelog.md#qwen4-35b-a3b-larger-chunks-and-the-hyper-connections-products-on-the-gpu-2026-12-15).
 
 ## The CPU's share of the prompts' GEMMs with kai_rows (2026-12-16)
 
@@ -416,4 +416,4 @@ two parts of the rows (descriptor offsets), so that the CPU quantizes one part w
 `FRAME_VK_PIPELINE_CPU_SHARE`, 0) with `kai_rows()` (`cpu_share_rows`) instead of PyTorch's `_dyn_quant_matmul_4bit`:
 the same bytes (`compare_versions.py`: 264 cases, 0 differ), 25.4 instead of 34.0 ms for 448 rows of Qwen4's
 2048 x 13920 input projection, 20-170 % faster for 26-51 rows of E4B's projections. Qwen4's 16k code context +4.6 %;
-see [../README.md](../README.md#qwen4-35b-a3b-the-rest-of-a-prompt-chunk-2026-12-16).
+see [../README.md](../changelog.md#qwen4-35b-a3b-the-rest-of-a-prompt-chunk-2026-12-16).

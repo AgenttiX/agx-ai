@@ -2,7 +2,7 @@ r"""Reference for the CPU version of Qwen4: transformers' Qwen4Exp with the firs
 
 The int4 weights are dequantized (the experts lazily, per call); the n-gram table is memory-mapped. For each prompt
 token, it saves the log-probability of the next token and the top tokens to a .pt file, which compare_reference.py
-compares with vLLM's prompt logprobs (../README.md#qwen4-35b-a3b-2026-12-06). FRAME_QWEN4_DEBUG_NO_PLE=1 zeroes the
+compares with vLLM's prompt logprobs (../changelog.md#qwen4-35b-a3b-2026-12-06). FRAME_QWEN4_DEBUG_NO_PLE=1 zeroes the
 n-gram embeddings, as it does in the model.
 
 Run it in the image, with the config of a model directory of convert_qwen4.py with as many layers (`--layers 4`):

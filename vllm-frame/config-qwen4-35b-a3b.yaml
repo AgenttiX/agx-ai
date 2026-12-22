@@ -1,5 +1,5 @@
 # vllm serve --config for Qwen4-35B-A3B on the CPU of the Steam Frame (agx-frame), with the image of ./Dockerfile and
-# the unit vllm-qwen4.container. Measurements: README.md#qwen4-35b-a3b-2026-12-06
+# the unit vllm-qwen4.container. Measurements: changelog.md#qwen4-35b-a3b-2026-12-06
 # kv-cache-dtype nvfp4 (2026-12-21) needs the image built from this repository after 2026-12-21.
 #
 # processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4, groups of 128) converted by ../agx_ai/vllm/frame/convert_qwen4.py
@@ -10,7 +10,7 @@
 model: /models/Qwen4-35B-A3B-W4A8-frame
 served-model-name: qwen/qwen4-35b-a3b
 # The checkpoint's own tokenizer is custom code (tokenization_qwen4.py) without a chat template for vLLM; its Jinja
-# compatibility version gives the same token ids (README.md).
+# compatibility version gives the same token ids (changelog.md).
 tokenizer: /models/Qwen4-35B-A3B-W4A8-frame/tokenizer-compat
 # The non-quantized weights (norms, the router, the n-gram table) and the activations are BF16, as in the checkpoint.
 dtype: bfloat16
@@ -18,13 +18,13 @@ dtype: bfloat16
 language-model-only: true
 # The 10 QSA layers have a KV cache, the 30 Gated DeltaNet layers a constant state. Since 2026-12-21 the QSA layers' K
 # and V are NVFP4 rows (below): 1088 MiB hold 137029 tokens (BF16: 1 GiB held 37941 tokens, 32768 at most). A larger
-# context would take its memory from the expert cache, which sets the generation speed (README.md).
+# context would take its memory from the expert cache, which sets the generation speed (changelog.md).
 max-model-len: 131072
 kv-cache-memory-bytes: 1140850688
 # The K/V of the QSA layers in Qwen4's QAT NVFP4 format (an E4M3 scale per 16 E2M1 values: 144 instead of 512 bytes per
 # head and token for K, the same for V), as on the T480 and the L14 (../vllm-t480, ../vllm-l14): written by qsa_prepare
 # and read by the attention kernels of qwen4/qwen4_ops.cpp, which decode the rows exactly to BF16
-# (README.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21). The indexer's compressed keys stay BF16.
+# (changelog.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21). The indexer's compressed keys stay BF16.
 # "auto" (BF16) still works, with max-model-len 32768 and 1 GiB.
 kv-cache-dtype: nvfp4
 # One request at a time: each one reads its own experts, the cache and the SSD are shared.
@@ -40,19 +40,19 @@ renderer-num-workers: 1
 # was 4-9 % slower (2026-12-06). Since 2026-12-14 2304: with real text (code) a layer of a 1152-token chunk uses ~225 of
 # 256 experts, all read from the SSD (~100 ms per layer), so chunks of 2304 read each of them once for twice the tokens:
 # 16k-token code context 99.2-100.7 vs 91.4-92.7 t/s, the prompt test 106.5 vs 99.4, the same prefix reuse; 30k-token
-# context: 95.8 t/s, the container's peak 11.95 of 14 GiB (README.md, 2026-12-14). With the NVFP4 cache's blocks of 3840
+# context: 95.8 t/s, the container's peak 11.95 of 14 GiB (changelog.md, 2026-12-14). With the NVFP4 cache's blocks of 3840
 # tokens (2026-12-21), the chunks alternate between 2304 and 1536 tokens: 16k-token code context 134.8 t/s, BF16 134.3
 # and 138.3 t/s on the same day; blocks of 4608 (block-size, two chunks of 2304) need 2 % more memory for 131072 tokens.
 max-num-batched-tokens: 2304
 # vLLM caches the Gated DeltaNet's state at block boundaries ('align' mode): a repeated 3000-token prompt reused 2304
 # tokens (97.6 -> 22.8 s), so returning conversations skip most of their prefill. A block holds a page of the Gated
 # DeltaNet's state (2.1 MB per layer), so with NVFP4 it is 3840 tokens instead of 1152 (BF16), and the prompts' chunks
-# alternate between 2304 and 1536 tokens; hits within a block: prefix-match-unit (README.md, 2026-12-21).
+# alternate between 2304 and 1536 tokens; hits within a block: prefix-match-unit (changelog.md, 2026-12-21).
 enable-prefix-caching: true
 # Prefix-cache hits at multiples of 384 tokens inside the 3840-token blocks of NVFP4 (vLLM saves the Gated DeltaNet's
 # state at a prompt's last 384-token boundary): the retrieval test's 44 questions about one 9.4k-token context 343 s
 # (NVFP4 with hits at block boundaries: 737 s, i.e. ~2.5k tokens of each question computed again; BF16 with 1152-token
-# blocks: 348 s), the same answers within the noise floor (README.md, 2026-12-21).
+# blocks: 348 s), the same answers within the noise floor (changelog.md, 2026-12-21).
 prefix-match-unit: 384
 # Qwen4's chat template thinks in <think> tags and calls tools in Qwen3-Coder's XML format, as Qwen3.6.
 reasoning-parser: qwen3
@@ -63,5 +63,5 @@ distributed-executor-backend: uni
 # Drafts copied from the context (n-gram lookup, CPUNgramProposer of ../agx_ai/vllm/frame/cpu_mtp.py), their recurrent
 # states rolled back by ../agx_ai/vllm/frame/qwen4/spec.py: only as many as pay off by the measured cost of verifying
 # them (FRAME_NGRAM_STEP_COSTS, measured again on 2026-12-12) and each request's acceptance so far: edits 14.0 t/s,
-# chat 9.4 t/s (README.md, 2026-12-09 to 2026-12-13). Requests with logprobs get no drafts.
+# chat 9.4 t/s (changelog.md, 2026-12-09 to 2026-12-13). Requests with logprobs get no drafts.
 speculative-config: {"method": "ngram", "num_speculative_tokens": 7, "prompt_lookup_max": 4, "prompt_lookup_min": 2}

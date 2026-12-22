@@ -1,4 +1,4 @@
-// bench_ssd_read.c: a prompt's expert reads as a load (README.md#qwen4-35b-a3b-the-prompts-expert-reads-and-the-experts-gemms-on-the-gpu-2026-12-14).
+// bench_ssd_read.c: a prompt's expert reads as a load (changelog.md#qwen4-35b-a3b-the-prompts-expert-reads-and-the-experts-gemms-on-the-gpu-2026-12-14).
 // Build: gcc -O2 -o bench_ssd_read bench_ssd_read.c -lpthread
 // Random O_DIRECT reads of expert-sized parts (1.79 MB in 4 parts) from the layer files, on T threads pinned to CPUs
 // 0-2, for SECONDS: the load of a prompt's expert reads. usage: bench_ssd_read DIR THREADS SECONDS

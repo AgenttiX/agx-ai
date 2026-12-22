@@ -1,6 +1,6 @@
 #!/bin/sh
 # GPU power settings of the Steam Frame (agx-frame) for the lm_head on the GPU (FRAME_VK_GEMV_MIN_MB in
-# vllm.container; see README.md). Between the speculative steps (~130 ms), the Adreno 750 is idle for longer than its
+# vllm.container; see changelog.md). Between the speculative steps (~130 ms), the Adreno 750 is idle for longer than its
 # runtime-PM autosuspend delay (66 ms), so it powers down and resumes at its lowest clock (231 MHz) for each lm_head
 # product. This keeps it powered for a while after each use (AUTOSUSPEND_MS) and raises its lowest clock (MIN_MHZ).
 # Both cost power on the headset's battery while the GPU is busy or within AUTOSUSPEND_MS of its last use, not while

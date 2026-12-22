@@ -2,7 +2,7 @@
 
 The extension `_C_frame_qwen4` ([qwen4_ops.cpp](qwen4_ops.cpp), built by [build.sh](build.sh) into the image of
 [../Dockerfile](../Dockerfile)) for the CPU version of Qwen4 in [../../agx_ai/vllm/frame/qwen4](../../agx_ai/vllm/frame/qwen4).
-See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-06) for the measurements.
+See [../changelog.md#qwen4-35b-a3b-2026-12-06](../changelog.md#qwen4-35b-a3b-2026-12-06) for the measurements.
 
 - `moe_experts_cached`: the routed experts of a MoE layer (`torch.ops.frame_qwen4`), from a cache of whole experts in
   memory (`ExpertCache`, `FRAME_QWEN4_EXPERT_CACHE_MB`) that reads the missing ones from the SSD (the files of
@@ -29,7 +29,7 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
   (`FRAME_QWEN4_PACK_ONCE=0`: each expert's rows quantized again, the same bytes), and the threads take the
   experts of the packing and SiLU stages one by one. The SSD's reads slow the products down (decoding 0.058 -> 0.081 ms per
   cached expert with 4 parallel `O_DIRECT` reads on the other cores, as much as copying 16 GB/s there), so that the
-  reads, not only the waits, cost time (see [../README.md](../README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)).
+  reads, not only the waits, cost time (see [../README.md](../changelog.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)).
 - `moe_experts`: the same from the memory-mapped files through the page cache (`FRAME_QWEN4_EXPERT_CACHE_MB=0`). The
   kernel evicts single 4 KiB pages, so most experts end up partly cached, and a step waits for many small random reads:
   2.6 ms per layer instead of 1.5 ms (0.65 ms with the prefetch) with the cache.
@@ -71,8 +71,8 @@ See [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-0
   it has reads (one system call; `notify_all` woke all 16 for every expert, ~30 us of the decoding thread per layer).
 - `decode_register_layer`, `decode_register_qsa`, `decode_layers`, `decode_attn`, `decode_ple`, `decode_mixer`,
   `decode_rollback` ([decode_step.h](decode_step.h)): decoding and verification steps of up to 8 tokens of one request
-  as whole-layer ops, see [../README.md](../README.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)
-  and the [next section](../README.md#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12).
+  as whole-layer ops, see [../README.md](../changelog.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)
+  and the [next section](../changelog.md#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12).
   `qsa_scores`: the QSA indexer's scores of a few queries (relu(q . key) summed over the heads) for `decode_attn`.
 - `matmul_i8`: int8 weights in groups of 32 (as Q8_0) times activations quantized to int8 the same way (SDOT); for
   more than 8 rows, PyTorch's BF16 linear on the dequantized weights.
@@ -100,7 +100,7 @@ Tests:
   in int8) against the int8 lm_head on the converted checkpoint, and the time of both (14.1 vs 8.1 ms per row).
 - [reference.py](reference.py) and [compare_reference.py](compare_reference.py): the first layers of the model in
   transformers (dequantized) against vLLM's prompt logprobs (see
-  [../README.md#qwen4-35b-a3b-2026-12-06](../README.md#qwen4-35b-a3b-2026-12-06)).
+  [../changelog.md#qwen4-35b-a3b-2026-12-06](../changelog.md#qwen4-35b-a3b-2026-12-06)).
 
 `FRAME_QWEN4_DEBUG_TIMING=1` prints the time of the phases of `moe_experts_cached` (and its hit rate) every 400 calls
 (`=N`: every N calls), and the time per call of `qsa_attention`, `qsa_prepare`, `hc_mix` and `gdn_prefill`,

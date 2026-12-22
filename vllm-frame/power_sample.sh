@@ -6,7 +6,7 @@
 # other supplies), the current clocks of the CPU policies 0/2/5/7 and the GPU in MHz, temperatures in degrees C
 # (CPUs 7, 2-6 and the GPU, the heat sink), the fan's rpm and its PWM value (deckard-fan-control limits it to 55), and
 # MemAvailable in MB. The rails' values are averages that update every ~2 s (deckard_power_monitor), so sample at 1 s.
-# (README.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)
+# (changelog.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)
 set -u
 out=$1
 iv=${2:-1}

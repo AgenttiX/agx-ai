@@ -1,7 +1,7 @@
 """Compare a vLLM server's prompt logprobs with those of reference.py (transformers).
 
 Per 256 positions: the mean absolute difference of the log-probability of the actual next token, and how often the top
-token is the same (../README.md#qwen4-35b-a3b-2026-12-06).
+token is the same (../changelog.md#qwen4-35b-a3b-2026-12-06).
 
 usage (in the image, for torch): python3 compare_reference.py TOKENS.json REF.pt [PORT] [N]
 """

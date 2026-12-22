@@ -1,4 +1,4 @@
-// Read bandwidth of a set of CPU cores from DRAM (README.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14):
+// Read bandwidth of a set of CPU cores from DRAM (changelog.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14):
 //   gcc -O2 -march=armv8.2-a -o bench_read_bandwidth bench_read_bandwidth.c -lpthread
 //   ./bench_read_bandwidth CPULIST MB_PER_THREAD SECONDS [seq|nt|pf|streams4]
 // Each thread reads its own buffer with 128-bit loads: seq plain, nt non-temporal pairs (ldnp), pf with a software

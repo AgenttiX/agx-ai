@@ -2,11 +2,11 @@
 
 Notes for implementing an int8 KV cache with a scale per token and head (like llama.cpp's `q8_0` KV cache) in vLLM's
 CPU attention, for the Steam Frame (Snapdragon 8 Gen 3, Armv9.2-A with NEON, dot products, I8MM and BF16) and other
-Arm CPUs. Written on 2026-11-29 after the FP8 port (see the [README](README.md#fp8-kv-cache-2026-11-29)), before the
+Arm CPUs. Written on 2026-11-29 after the FP8 port (see the [changelog](changelog.md#fp8-kv-cache-2026-11-29)), before the
 implementation.
 
 **Implemented on 2026-11-30** in [cpu_attn_quant](cpu_attn_quant/README.md) (results:
-[int8 KV cache](README.md#int8-kv-cache-2026-11-30)), with these choices among the options below: int8 queries and
+[int8 KV cache](changelog.md#int8-kv-cache-2026-11-30)), with these choices among the options below: int8 queries and
 `SMMLA` for Q@K^T; uint8 probabilities (times the V scales, per row and KV block) and `USMMLA` for P@V; groups of 16
 tokens with their scales after them; the extension renamed from `_C_cpu_attn_fp8` to `_C_cpu_attn_quant`. The rest of
 this file is the design as written before.

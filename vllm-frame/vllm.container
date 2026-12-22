@@ -3,7 +3,7 @@
 # memory (both with the vision and audio towers); run only one of the two, as both together do not fit in the memory. This unit is therefore not started at
 # login (no [Install] section). The MTP drafter is read from ~/.cache/vllm-models (see config.yaml). For Gemma 4 E2B,
 # mount config-gemma-4-e2b-qat.yaml instead of config.yaml below and set FRAME_MTP_LONG_MAX_LEN=8192
-# (README.md#gemma-4-e2b-qat-2026-12-02).
+# (changelog.md#gemma-4-e2b-qat-2026-12-02).
 #
 # Install (the files stay in /home, so this survives SteamOS upgrades):
 #   mkdir -p ~/.config/containers/systemd
@@ -50,13 +50,13 @@ Environment=FRAME_MTP_LONG_THRESHOLD=0.85
 # No drafts past the 3rd beyond this many tokens of context, where they are slower (E4B: 6 % at 32k; E2B: 8192).
 Environment=FRAME_MTP_LONG_MAX_LEN=24576
 # The lm_head's products in decoding and speculative steps shared between the GPU and the CPU (off; see
-# README.md#the-lm_head-on-the-gpu-2026-12-03). It needs `sudo ./gpu_power.sh` first (a higher minimum clock and a
+# changelog.md#the-lm_head-on-the-gpu-2026-12-03). It needs `sudo ./gpu_power.sh` first (a higher minimum clock and a
 # longer autosuspend delay of the GPU; `sudo ./gpu_power.sh --restore` or a reboot undoes it). Even then 1-3 % slower in
 # the server with 3 drafted tokens (2026-12-04: generation 30.1-30.3 vs 31.1-31.5 t/s, edits 29.4 vs 29.9-30.1 t/s):
 # with 4 rows, the GPU is hardly faster than KleidiAI (8.2 vs 8.4 ms alone). E2B with 2 drafted tokens and the default
 # clocks: chat 23.9 vs 26.8 t/s (2026-12-05).
 # Environment=FRAME_VK_GEMV_MIN_MB=64
-# Options of vllm-cpu.patch that did not help (2026-11-29; see README.md):
+# Options of vllm-cpu.patch that did not help (2026-11-29; see changelog.md):
 # The API server and the engine core process (which polls ~80 % of a core) off the cores of the worker: no faster.
 # With the worker in the engine core (VLLM_CPU_WORKER_IN_ENGINE_CORE), this pins only the API server.
 # Environment=VLLM_CPU_FRONTEND_CPUS=0-2

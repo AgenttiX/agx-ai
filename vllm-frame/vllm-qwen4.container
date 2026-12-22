@@ -1,5 +1,5 @@
 # Podman Quadlet unit of vLLM on the CPU of the Steam Frame (agx-frame), serving Qwen4-35B-A3B with its routed experts
-# read from the SSD. See README.md#qwen4-35b-a3b-2026-12-06. The same port and container name as vllm.container
+# read from the SSD. See changelog.md#qwen4-35b-a3b-2026-12-06. The same port and container name as vllm.container
 # (Gemma 4 E4B) and ../llama-cpp-frame: run only one of them. Not started at login (no [Install] section).
 #
 # The model: download processreap/Qwen4-35B-A3B-W4A16 (64 GB) to the Hugging Face cache and convert it (~4 min; 22 GB
@@ -42,9 +42,9 @@ Environment=VLLM_CPU_WORKER_IN_ENGINE_CORE=1
 # ~10 % faster.
 Environment=VLLM_USE_BREAKABLE_CUDAGRAPH=0
 # The cache of whole routed experts in memory (of 18.4 GB on the SSD): with 4 GB, 88 % of the experts of a step are
-# in it (README.md). 4.3 GB since the two-stage lm_head (2026-12-08) left ~200 MB: 1.32 GiB of `MemAvailable` left at
+# in it (changelog.md). 4.3 GB since the two-stage lm_head (2026-12-08) left ~200 MB: 1.32 GiB of `MemAvailable` left at
 # the end of a 31k-token prompt (1.33 GiB with 4 GB before).
-# 5 GB since 2026-12-11: fewer reads, and less quality lost to skipped experts (README.md).
+# 5 GB since 2026-12-11: fewer reads, and less quality lost to skipped experts (changelog.md).
 Environment=FRAME_QWEN4_EXPERT_CACHE_MB=5000
 # The next layer's router applied to each layer's input, and its 8 most likely experts read ahead: the wait for the
 # SSD per layer 1.5 -> 0.65 ms.
@@ -52,19 +52,19 @@ Environment=FRAME_QWEN4_PREFETCH_K=8
 # While decoding, the experts that are not in the cache and have a router weight below 0.15 are left out (the others'
 # weights scaled to the same sum), so that they are not read: 0.38 instead of 1.7-1.85 reads per layer, 180-203 ->
 # 149-156 ms per token; retrieval 82/88 with a KL divergence of 0.020 (4 flips), within the noise floor (0.061, 12).
-# 0.1: 166-174 ms; 0.2: 147-152 ms (README.md, 2026-12-08). Lossy; 0: off.
+# 0.1: 166-174 ms; 0.2: 147-152 ms (changelog.md, 2026-12-08). Lossy; 0: off.
 # 0.05 since 2026-12-11 (with the decoding ops of decode.py): replaying a reference text through decoding steps showed
 # that 0.15 cost much more than the retrieval test did (mean KL divergence 0.23 instead of 0.06 between equal builds,
 # the reference's NLL 0.39 instead of 0.20); 0.05 is within that noise (0.060) at 123 ms per token, 0.1 113 ms (0.094).
 Environment=FRAME_QWEN4_SKIP_WEIGHT=0.05
-# A share of the prompts' experts on the GPU (README.md, 2026-12-14): the expert cache in memory that the GPU reads too
+# A share of the prompts' experts on the GPU (changelog.md, 2026-12-14): the expert cache in memory that the GPU reads too
 # (a memfd imported as dma-bufs of /dev/udmabuf), and each expert, as its read completes, computed where it would be
 # done first, the GPU counted 3 times as fast: 16k-token code context 119.4 vs 101.2-101.4 t/s, the prompt test 141.7
 # vs 106.5 t/s; the GPU's error against float32 the same as the CPU's. 0: off.
 Environment=FRAME_QWEN4_GPU_EXPERTS=3
 AddDevice=/dev/udmabuf
 # The hyper-connections' low-rank products of prompts on the GPU too (int8 weights in Vulkan memory, which the decoding
-# steps read as well; README.md, 2026-12-15)
+# steps read as well; changelog.md, 2026-12-15)
 Environment=FRAME_QWEN4_GPU_HC=1
 # No swap (zram) for the container: the kernel drops page cache instead of compressing the weights.
 PodmanArgs=--memory=14g --memory-swap=14g

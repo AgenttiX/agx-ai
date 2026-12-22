@@ -18,7 +18,7 @@ flash-next's AVX2 kernel, prefetch and loader threads, +15 % edits
 the T480's experts at the RAM's speed, chat +5 %
 ([changelog](../../../vllm-t480/changelog.md#the-cpu-experts-kernel-2026-12-13)); the Steam Frame's decoding steps as
 whole-layer C++ ops, chat 7.3 -> 10.2 t/s
-([README](../../../vllm-frame/README.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)).
+([changelog](../../../vllm-frame/changelog.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)).
 
 ## Scope
 

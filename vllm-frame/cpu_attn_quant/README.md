@@ -5,8 +5,8 @@ AVX-512 or AMX, and an int8 KV cache with a scale per token and head (`int8_per_
 attention backend. This directory adds both for Arm CPUs with BF16 (Armv8.6+, e.g. the Steam Frame's Snapdragon 8
 Gen 3; int8 also needs I8MM), as a separate PyTorch extension, `vllm/_C_cpu_attn_quant.abi3.so`, built in the image
 of [../Dockerfile](../Dockerfile), so that vLLM itself need not be rebuilt. FP8 was written and measured on
-2026-11-29 ([results](../README.md#fp8-kv-cache-2026-11-29)), int8 on 2026-11-30
-([results](../README.md#int8-kv-cache-2026-11-30)).
+2026-11-29 ([results](../changelog.md#fp8-kv-cache-2026-11-29)), int8 on 2026-11-30
+([results](../changelog.md#int8-kv-cache-2026-11-30)).
 
 ## FP8
 
@@ -62,7 +62,7 @@ cores of the Snapdragon 8 Gen 3), time per call:
 
 FP8 in the BFMMLA kernel is as fast as BF16 although it reads half the bytes: BF16 reads the 192 MB of K and V
 at 47k tokens at ~31 GB/s, about what the big cores get from DRAM (see the
-[profile](../README.md#profile-of-a-decoding-step-2026-11-30)), while FP8 is limited by decoding its values to BF16
+[profile](../changelog.md#profile-of-a-decoding-step-2026-11-30)), while FP8 is limited by decoding its values to BF16
 (this table of 2026-11-29 first read it as computation-bound for both). The first version, which decoded FP8 to FP32
 for the portable `VEC` kernel, was 3-4x slower. The relative RMS error of the output against the FP8-rounded
 reference is 0.53 % for E4M3 (the flushed subnormals and the BF16 queries) and 0.37 % for E5M2, about that of the

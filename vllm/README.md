@@ -719,7 +719,7 @@ of [`../vllm-radeon-vii`](../vllm-radeon-vii), with this repository mounted (fro
   GGUF and its per-layer embeddings (5.6 GB in fp16) quantized like the embedding (or with other bits,
   `--per-layer-embed-bits`); used by [`../vllm-frame`](../vllm-frame). `--rounding mse` chooses the scale of each
   group of the embeddings and the lm_head by the smallest squared error instead of absmax (no measurable difference
-  for E4B on the Frame, see [`../vllm-frame/README.md`](../vllm-frame/README.md#embeddings)). The embeddings are downloaded and quantized in row chunks and written to files of
+  for E4B on the Frame, see [`../vllm-frame/changelog.md`](../vllm-frame/changelog.md#embeddings)). The embeddings are downloaded and quantized in row chunks and written to files of
   their own (`embed_tokens.safetensors`, `embed_tokens_per_layer.safetensors`, `lm_head.safetensors`, listed in the
   index with the 2 GiB shards of the rest), so that E4B can be built on a 16 GB machine.
 - [`quantize/gemma4_ct_embedding.py`](../agx_ai/vllm/quantize/gemma4_ct_embedding.py) quantizes only the embedding and the lm_head

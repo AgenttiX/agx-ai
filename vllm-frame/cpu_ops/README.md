@@ -1,8 +1,8 @@
 # CPU ops for vLLM on the Steam Frame (not used)
 
 Experiments of 2026-11-30, kept for reference; they are not built into the image. See
-[Gated GELU split across the threads](../README.md#gated-gelu-split-across-the-threads-2026-11-30) and
-[A faster GEMV](../README.md#a-faster-gemv-2026-11-30).
+[Gated GELU split across the threads](../changelog.md#gated-gelu-split-across-the-threads-2026-11-30) and
+[A faster GEMV](../changelog.md#a-faster-gemv-2026-11-30).
 
 - [gemv_proto.cpp](gemv_proto.cpp): a standalone int4 x int8 GEMV (group size 32, BF16 scales) over 48 matrices
   larger than the caches, with software prefetching (`DISTS`) and an uneven split of the rows between the threads

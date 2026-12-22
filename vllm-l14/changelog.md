@@ -900,7 +900,7 @@ laptop with less RAM free, 4 GiB is still the choice (`"expert_cache_gib": 4`).
 experts (15.8 GiB of the 19.4 GiB checkpoint, with the MTP drafter's) stay in the checkpoint's files, and only a cache of
 them is in RAM (`{"expert_cache_gib": 4}` in `additional-config`). The answers are the same. The PLE n-gram table was
 already on the SSD ([below](#the-n-gram-table-on-the-ssd)) with only 256 MiB of rows in RAM, so the experts were what
-filled it, as in [`../vllm-frame`](../vllm-frame/README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08),
+filled it, as in [`../vllm-frame`](../vllm-frame/changelog.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08),
 which reads its experts from the SSD in the same way.
 
 How it works ([`xpu_experts.py`](../agx_ai/vllm/intel/xpu_experts.py),

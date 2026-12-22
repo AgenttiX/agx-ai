@@ -658,7 +658,7 @@ What has given the largest gains, roughly in order:
   tokens reads more experts (flash-next on the RTX 3070: edits 1.7x, everything else 2-4x slower). The same for
   Qwen4-35B-A3B on the MX150 (2026-12-07, 3 drafts): edits 11.7 instead of ~10 t/s, chat 4.2 instead of 10.7.
 - **...unless the drafts are adaptive:** on the Steam Frame (Qwen4-35B-A3B with its experts on the SSD, 2026-12-09,
-  [`../vllm-frame`](../vllm-frame/README.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)), a step over
+  [`../vllm-frame`](../vllm-frame/changelog.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)), a step over
   2 / 5 / 8 tokens costs 1.8 / 2.5 / 3.1 decoding steps (1.5 / 2.7 / 3.6 with the whole-layer decoding ops of
   2026-12-11, whose one-token steps got cheaper; re-measuring the costs then gave chats +2-4 % and code context
   +7 %). The CPU runner's n-gram proposer checks every proposal
@@ -705,7 +705,7 @@ What has given the largest gains, roughly in order:
   On the Steam Frame (Qwen4-35B-A3B, uncached experts skipped, 2026-12-11), the retrieval test's short answers did
   not show the loss of a threshold of 0.15, but **replaying long reference answers** through decoding steps did (2100
   tokens, top-20 log-probabilities: 4x the noise floor's KL divergence, twice the NLL of the reference); 0.05 was at
-  the noise floor ([details](../vllm-frame/README.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)).
+  the noise floor ([details](../vllm-frame/changelog.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)).
 - **3-bit cold experts** (flash-next, 2026-11-30, not adopted): requantizing the CPU's INT4 experts (group 128) to
   8 levels (simulated in the INT4 layout, `QWEN38_CPU_EXPERTS_FAKE_Q3`) has a relative weight error of 0.18 and 5x
   the noise floor's KL divergence (7x at the 99th percentile), more than skipping experts below a weight of 0.06.
@@ -1613,7 +1613,7 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
 - **A MoE larger than the memory, experts from the SSD (Qwen4-35B-A3B, 2026-12-06):** vLLM 0.34 has `qwen4_exp`
   only for CUDA and ROCm; vllm-frame has a CPU version ([agx_ai/vllm/frame/qwen4](../agx_ai/vllm/frame/qwen4)) with
   the 18.4 GB of int4 experts on the SSD and the 41 GB n-gram table memory-mapped
-  ([README](../vllm-frame/README.md#qwen4-35b-a3b-2026-12-06)). Lessons:
+  ([changelog](../vllm-frame/changelog.md#qwen4-35b-a3b-2026-12-06)). Lessons:
   - **Do not leave experts to the page cache.** It evicts single 4 KiB pages, so most experts end up partly cached
     and each step waits for many small random reads (memory-mapped with `MADV_RANDOM`: 0.83 s per token; with
     `MADV_POPULATE_READ` in parallel: 0.27 s). A cache of whole experts in anonymous memory, read with `O_DIRECT` in
@@ -1634,7 +1634,7 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     Since 2026-12-16, 83 -> 32 ms per layer of 2304 tokens: the zero triangles skipped, the forward substitution's
     row in registers, and the products with BFMMLA on BF16 operands (as fla's GPU kernels round them; float32 sums
     and state; output error 3e-3 vs 1.7e-3 against float64, not growing with the length), 16k code context +16 %
-    ([details](../vllm-frame/README.md#qwen4-35b-a3b-gdn_prefill-in-bf16-the-routers-gate-2026-12-16)).
+    ([details](../vllm-frame/changelog.md#qwen4-35b-a3b-gdn_prefill-in-bf16-the-routers-gate-2026-12-16)).
   - **vLLM turns torch.compile off for some architectures** ("Auto-enabling VLLM_USE_BREAKABLE_CUDAGRAPH", then
     `CompilationMode.NONE`, also on the CPU): `VLLM_USE_BREAKABLE_CUDAGRAPH=0` and the untraceable parts as custom
     ops: -10-20 % per token.
@@ -1694,12 +1694,12 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     computations. One op per layer (one OpenMP parallel region, blocks taken from an atomic counter, spinning
     barriers between the stages, KleidiAI's GEMV called directly, int8 hyper-connections, a float32 Gated DeltaNet
     recurrence of 77 instead of 179 µs) for steps of up to 8 tokens (verification steps included), the compiled graph
-    for prompts: ~96 ms per token, chat 7.3 -> 10.2 t/s ([details](../vllm-frame/README.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)).
+    for prompts: ~96 ms per token, chat 7.3 -> 10.2 t/s ([details](../vllm-frame/changelog.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)).
     vLLM's CPU Gated DeltaNet kernel computes the gate beta = 1 / (1 + exp(-b)) in BF16 (`std::exp` of a
     `c10::BFloat16` returns one), so a float32 kernel's states differ from it by ~1e-3: compare against a float64
     reference, not against vLLM.
   - **Then the rest of a step's Python and its thread wake-ups** (2026-12-12, chat 8.8 -> 9.2 t/s, a 6.4k-token code
-    context 8.2-8.3 -> 8.7-9.6 t/s at the same quality; [details](../vllm-frame/README.md#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12)):
+    context 8.2-8.3 -> 8.7-9.6 t/s at the same quality; [details](../vllm-frame/changelog.md#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12)):
     the attention layers' ~20 PyTorch calls of slicing and conversion between their ops (~0.4 ms per layer) as one C++
     op; the next layer's router for the experts' read-ahead guessed with an int4 copy (a quarter of the bytes, as many
     experts found); the PLE's n-gram rows read from the start of the step. Waking a sleeping thread costs the waker
@@ -1707,14 +1707,14 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     one `FUTEX_WAKE` for as many threads as reads, 44 us. A spinning I/O thread that wakes the others instead made the
     reads start later (one more wake-up, from a small core) and lost more than it saved.
   - **Then the order of the SSD reads** (2026-12-12, chat 9.2 -> 9.4 t/s, edits 13.4 -> 13.8 t/s in an A/B;
-    [details](../vllm-frame/README.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)):
+    [details](../vllm-frame/changelog.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)):
     the next layer's read-ahead shared the SSD with the reads that the step waited for (~690 us per expert); started
     after them, ~500 us. Not kept: OpenMP's threads spinning ~3-6 ms between the C++ calls (`GOMP_SPINCOUNT`; libgomp
     sleeps after ~0.1-0.2 ms, and each call that starts a parallel region woke them in ~50-63 us): ~1 ms per token in
     a profile, but no gain with drafts beyond the noise and prompts 1-3 % slower. The PLE's projection in int8: 0.4 ms
     per token faster, the replay's KL 17 % higher.
   - **Verification steps** (2026-12-13,
-    [details](../vllm-frame/README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13)):
+    [details](../vllm-frame/changelog.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13)):
     8 tokens cost ~4 times one, almost all in their experts (31-33 distinct per layer instead of 8, read from memory
     and the SSD). The experts that 3 or more tokens share with the 4-row GEMM kernel instead of a GEMV per row: ~2.5 %
     of an 8-token step. Not on by default: a higher skip weight (0.1) for the drafted tokens only, edits +9-10 %, but
@@ -1752,7 +1752,7 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
     reads (above). Also not worth it (2026-12-08): fewer experts read ahead (4: 74 % of them used instead of 63 %,
     but more waiting), another CPU share of the GPU's prompt projections (10-30 %: the same).
 - **An NVFP4 K/V cache for a hybrid model on the CPU (Qwen4-35B-A3B, 2026-12-21,
-  [README](../vllm-frame/README.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21)):** Qwen4's QAT
+  [changelog](../vllm-frame/changelog.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21)):** Qwen4's QAT
   format (an E4M3 scale per 16 E2M1 values, 288 instead of 1024 bytes per head and token for K and V) in the QSA layers
   of the CPU port: 137029 instead of 37941 tokens in ~1 GiB, `max-model-len` 131072 instead of 32768, retrieval within
   the noise floor of two BF16 servers (mean KL 0.030 vs 0.040). Lessons:
@@ -1799,7 +1799,7 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
   tokenizer, and every copy of `CachedTokenizer` recomputes `get_vocab()` (~35 MiB). The engine core loads one more,
   only for structured outputs. Fixed only in
   [`../vllm-frame/vllm-cpu.patch`](../vllm-frame/vllm-cpu.patch) (API server 1.3 -> 0.7 GiB, see
-  [Memory](../vllm-frame/README.md#memory-of-the-python-processes-2026-12-02)); the GPU servers have RAM to spare,
+  [Memory](../vllm-frame/changelog.md#memory-of-the-python-processes-2026-12-02)); the GPU servers have RAM to spare,
   but the same changes would apply to `v0.34.patch`.
 
 ## Power and the host
@@ -1836,12 +1836,12 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
   barrier's counter (the exclusive monitor wakes the core when it is written; 0.55 vs 0.34 us per wake-up), decoding
   took 1-1.2 W and 8 % of the energy per token less, the CPU 6-7 °C cooler, at the same speed. Measure the power rails
   when a device has them (the Frame's MAX34417, [`../vllm-frame/power_sample.sh`](../vllm-frame/power_sample.sh)): see
-  [`../vllm-frame/README.md`](../vllm-frame/README.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14).
+  [`../vllm-frame/changelog.md`](../vllm-frame/changelog.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14).
 - **Measure the CPU's own bandwidth limit before calling a kernel bandwidth-bound** (Steam Frame, 2026-12-14): the
   Snapdragon 8 Gen 3's CPU cluster reads at most 42-43 GB/s (two cores reach it), the GPU 55 GB/s, both together
   ~56-62 GB/s, of a 76.8 GB/s peak; KleidiAI's GEMVs reach ~85 % of the cluster's limit.
 - **`renderer-num-workers: 1` with few requests at a time** (2026-12-11): v0.35.0 takes 4 by default, each with a deep
-  copy of the tokenizer: the API server of [`../vllm-frame`](../vllm-frame/README.md#vllm-v0350-2026-12-11) took 0.2 GiB
+  copy of the tokenizer: the API server of [`../vllm-frame`](../vllm-frame/changelog.md#vllm-v0350-2026-12-11) took 0.2 GiB
   more for a vocabulary of 248-262k tokens, at the same speed.
 - Towers on the CPU (Gemma 4, `GEMMA4_VISION_DEVICE=cpu`): `MALLOC_MMAP_THRESHOLD_=33554432` and
   `MALLOC_TRIM_THRESHOLD_=268435456` if their threads spend time in the kernel (page faults of buffers that glibc returned):

@@ -1,33 +1,33 @@
 # TODO: vLLM on the Steam Frame
 
 Open work for this configuration, roughly in order of the expected gain per effort (as of 2026-12-03; Qwen4-35B-A3B as of 2026-12-09). The
-measurements behind the estimates are in the [README](README.md). With MTP, vLLM generates faster than llama.cpp on the
+measurements behind the estimates are in the [changelog](changelog.md). With MTP, vLLM generates faster than llama.cpp on the
 GPU ([../llama-cpp-frame](../llama-cpp-frame), chat 14.1 t/s), but llama.cpp needs ~2 GiB less memory for a larger
 context (64k tokens and the vision and audio encoder in 6.4 GiB).
 
 ## Optimizations
 
-The [profile](README.md#profile-of-a-decoding-step-2026-11-30) of 2026-11-30 showed that ~76 % of a decoding step is
+The [profile](changelog.md#profile-of-a-decoding-step-2026-11-30) of 2026-11-30 showed that ~76 % of a decoding step is
 reading the int4 weights at the speed the CPU cluster gets from DRAM. Done since: the int8 KV cache, the GEMMs and
 attention of prompts on the GPU, and speculative decoding with the MTP drafter
-([MTP](README.md#speculative-decoding-with-the-mtp-drafter-2026-12-01)), which made chat 66 % faster.
+([MTP](changelog.md#speculative-decoding-with-the-mtp-drafter-2026-12-01)), which made chat 66 % faster.
 
 Since 2026-12-03 also: the two halves of each prompt chunk pipelined over the CPU and the GPU (prompts +15-19 %), a
 faster Q @ K^T on the GPU, and ~3 ms less per speculative step
-([Pipelined prompt chunks](README.md#pipelined-prompt-chunks-2026-12-03),
-[3 drafted tokens](README.md#3-drafted-tokens-and-the-rest-of-a-speculative-step-2026-12-03)).
+([Pipelined prompt chunks](changelog.md#pipelined-prompt-chunks-2026-12-03),
+[3 drafted tokens](changelog.md#3-drafted-tokens-and-the-rest-of-a-speculative-step-2026-12-03)).
 
 Since 2026-12-03's evening: the pipelined prompts in less memory (bf16 GEMM outputs, intermediates released early),
 so **3 drafted tokens are the default**, and the temperature on the top-k logits only
-([Memory of the pipelined prompts](README.md#memory-of-the-pipelined-prompts-2026-12-03)).
+([Memory of the pipelined prompts](changelog.md#memory-of-the-pipelined-prompts-2026-12-03)).
 
 Since 2026-12-06: a GEMM micro-kernel for 8 rows of this repository ([kai8.h](vulkan_gemm/kai8.h); generation and
 edits +8 %) and no long drafts beyond 24k tokens of context
-([A GEMM micro-kernel for 8 rows](README.md#a-gemm-micro-kernel-for-8-rows-and-long-drafts-at-long-contexts-2026-12-06)).
+([A GEMM micro-kernel for 8 rows](changelog.md#a-gemm-micro-kernel-for-8-rows-and-long-drafts-at-long-contexts-2026-12-06)).
 
 Since 2026-12-05: up to 7 drafted tokens, with KleidiAI's micro-kernel called on cache-sized blocks of columns
 for 5-8 rows and a second threshold for the 4th to 7th draft (E4B edits +21 %, E2B +40 %), and OpenMP in the Vulkan
-extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-tokens-and-openmp-in-the-vulkan-extension-2026-12-05)).
+extension (prompts +3-7 %) ([Up to 7 drafted tokens](changelog.md#up-to-7-drafted-tokens-and-openmp-in-the-vulkan-extension-2026-12-05)).
 
 1. **Long drafts at long contexts**: the attention (~77 % of the CPU's peak) makes 5-8 verified rows and each drafted
    token cost more with the context, so they are capped at 24k tokens (E2B 8k, 2026-12-06). A cap that weighs the
@@ -36,16 +36,16 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
 2. **Prompt processing** (days): the pipelined prefill is bound by the GPU, which runs at its top clock (903 MHz)
    while it works (2026-12-05); since 2026-12-04 the CPU computes 25 % of the GPU's attention (47k: +7 %), and it
    still waits ~0.9 s of a 3.6-s chunk at 47k tokens. A fused attention would save at most 4-8 % of the attention
-   ([Attention of prompts, again](README.md#attention-of-prompts-again-2026-12-04)); the attention passes and the
+   ([Attention of prompts, again](changelog.md#attention-of-prompts-again-2026-12-04)); the attention passes and the
    GEMMs all run at ~2-2.5 TOPS of int8 dot products, ~40 % of the GPU's peak (~6 TOPS): the GEMM shader is bound by
    the latency of its shared-memory reads at the occupancy its accumulators allow (up to +30-45 % without them, as
    an upper bound), so only a different structure of the shader could gain much, e.g. fewer accumulators per thread
    with more threads, or subgroup operations instead of shared memory ([Headroom](vulkan_gemm/README.md#headroom-of-the-kernels-2026-12-05)). A CPU share of the GEMMs (10 %) was slower
    again with the multithreaded quantization (2026-12-05).
 
-### Qwen4-35B-A3B ([README](README.md#qwen4-35b-a3b-2026-12-06), 2026-12-06)
+### Qwen4-35B-A3B ([changelog](changelog.md#qwen4-35b-a3b-2026-12-06), 2026-12-06)
 
-3. **Prompts** (2026-12-13, [README](README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13): 4096-token prompts ~91 -> ~99 t/s with each token quantized once per
+3. **Prompts** (2026-12-13, [changelog](changelog.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13): 4096-token prompts ~91 -> ~99 t/s with each token quantized once per
    layer for its experts and the hyper-connections' gates from a table, both bit-identical. Now per 1152-token chunk
    (~11.3-12.4 s): the experts 4.4-4.9 s (per call: gate/up 38 ms, down 22 ms, SiLU 6.8 ms with scalar `std::exp`,
    waiting for the SSD 10 ms; `kai8::tile` alone reaches ~500 GMAC/s; since 2026-12-14 the SiLU vectorized and
@@ -56,24 +56,24 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    `gemm_q8.comp`: 16.5 instead of 36.6 ms per 2304-row call, code context +10.6 %), `gdn_prefill` 1.3-1.8 s.
    Per 2304-token chunk with the GPU share (2026-12-15, before the hyper-connections on the GPU): the experts 4.6 s,
    the hyper-connections 3.3 s, `gdn_prefill` 2.9 s, the QSA attention 2.5 s at 16k, the rest ~6 s. Profiled on
-   2026-12-16 ([README](README.md#qwen4-35b-a3b-the-rest-of-a-prompt-chunk-2026-12-16)): the CPU's share of the GPU's
+   2026-12-16 ([changelog](changelog.md#qwen4-35b-a3b-the-rest-of-a-prompt-chunk-2026-12-16)): the CPU's share of the GPU's
    projections now with `kai_rows` (+4.6 %) and q, k and v as views of the convolution's output (+2 %). Left, each
    ~1 % or less (below what 2 x 2 servers resolve): the up product's halves mixed while the other is computed
    (~1.5 ms per call), 64-row tiles for the experts, a row-major convolution (5.9 vs 7.3 ms per layer, the same
    bytes), the experts' output in place. Since 2026-12-16
-   ([README](README.md#qwen4-35b-a3b-gdn_prefill-in-bf16-the-routers-gate-2026-12-16)): `gdn_prefill` 83 -> 32 ms
+   ([changelog](changelog.md#qwen4-35b-a3b-gdn_prefill-in-bf16-the-routers-gate-2026-12-16)): `gdn_prefill` 83 -> 32 ms
    per layer of 2304 tokens (BF16 products as fla's GPU kernels, 16k code context +16 %), the router and the shared
    expert's gate as one product (the N=1 gate was 74 ms of PyTorch per chunk; the routers themselves already ran at
    ~300 GMAC/s). The compiled graph's Inductor kernels, 0.86 s per chunk: since 2026-12-17 the
    Gated DeltaNet's gated norm inside `gdn_prefill` (no zeroed buffer either; +0.6 %, within the noise, and closer to
-   float64; [README](README.md#qwen4-35b-a3b-the-gated-norm-inside-gdn_prefill-2026-12-17)). Left, each below what a
+   float64; [changelog](changelog.md#qwen4-35b-a3b-the-gated-norm-inside-gdn_prefill-2026-12-17)). Left, each below what a
    server A/B resolves: the float32 -> bf16 conversion of the Gated DeltaNet's input projection (~3.8 ms per layer;
    a bf16 output of the GPU would need vLLM's convolution to read strided rows), one float32 copy of the MoE input
    for the routed and the shared experts (~0.02 s per chunk), the hyper-connections' kernels (0.18 s; folding the
    attention's combination into `hc_mix` would save ~0.05 s). Making `mixed_qkv` contiguous in the graph, to save
    vLLM's copy of it (~0.07 s per chunk), measured -1.6 % (2 x 2, 2026-12-17), cause unknown; not kept.
    `FRAME_QWEN4_GDN_BF16=2` (q k^T and k k^T in BF16 too): no gain in the server. Before (see the
-   [README](README.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
+   [changelog](changelog.md#qwen4-35b-a3b-ssd-reads-lm_head-and-pipelined-prompts-2026-12-08)):
    per 1152-token chunk (~14 s), the experts ~5.5 s (~115 ms of products per layer at ~250 GMAC/s, KleidiAI's
    arithmetic, while ~150 experts per layer are read from the SSD, ~108 ms), the hyper-connections ~1.8 s, the Gated
    DeltaNet ~1.1 s (`gdn_prefill`, ~72 % of it float32 matrix products) and its convolution ~0.3 s, the QSA attention
@@ -85,7 +85,7 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    copy (the expert cache in a `memfd` shared with Turnip through `/dev/udmabuf`, tested on 2026-12-07) but needs those
    pipelined chunks. Reading the next layer's experts ahead did not pay with a code context either (2026-12-14, item 6).
 4. **Decoding** (chat 9.4 t/s, edits 14.0 t/s at the unit's settings, 2026-12-13; whole-layer C++ ops,
-   [README](README.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)):
+   [changelog](changelog.md#qwen4-35b-a3b-the-read-ahead-after-the-awaited-reads-openmps-spin-2026-12-12)):
    the uncached experts with a router weight below 0.05 are skipped (`FRAME_QWEN4_SKIP_WEIGHT`; 0.15 cost 4x the noise
    floor's KL divergence in long answers). Per token (~86 ms without drafts): waiting for the experts' SSD reads ~13 ms
    (~0.3 ms per layer, ~500 us per expert waited for, 0.65 of them per layer; the SSD is busy ~60 % of the time, so
@@ -103,7 +103,7 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    copying 16 GB/s; the UFS controller is not DMA-coherent; reads split into 16 parts per expert slow them less than
    whole experts, not tried in the server). Greedy outputs without drafts are identical from run to run since the
    whole-layer ops (the compiled graph summed the experts in the order their reads completed).
-   **Energy and bandwidth** (2026-12-14, [README](README.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)):
+   **Energy and bandwidth** (2026-12-14, [changelog](changelog.md#qwen4-35b-a3b-energy-heat-and-the-ram-bandwidth-2026-12-14)):
    the threads now wait with `wfe` (8 % less energy per token, 6-7 °C cooler, the same speed). A step reads ~2 GB at
    ~20 GB/s on average; the CPU cluster can read 42-43 GB/s, the GPU 55, both together ~56-62. More than the CPU's
    share needs the GPU, whose hand-offs (~0.1-0.5 ms) and idle clock rule out a per-layer split; the lm_head on GPU +
@@ -112,11 +112,11 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
    of their clocks at 95 °C; lower maximum clocks of the A720s while decoding; `gpu_power.sh`; the UFS controller's
    minimum clock).
 6. **The prompts' experts** (done on 2026-12-14: a cache policy for prompts, 2304-token chunks and a GPU share,
-   [README](README.md#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14);
+   [changelog](changelog.md#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14);
    16k-token code context 91.4 -> 119.4 t/s). Left:
    - 3456- and 4608-token chunks were no faster (2026-12-15: the 16k code context 119 t/s with all three; README), so
      the SSD's ~92 ms of reads per layer of a 2304-token chunk no longer limit the prompts.
-   - **Found on 2026-12-16: memory pressure** ([README](README.md#qwen4-35b-a3b-the-rest-of-a-prompt-chunk-2026-12-16)):
+   - **Found on 2026-12-16: memory pressure** ([changelog](changelog.md#qwen4-35b-a3b-the-rest-of-a-prompt-chunk-2026-12-16)):
      with 1.1 GiB `MemAvailable` at the lowest (1.2 GB more in tmpfs), every test was 5-17 % slower, with 9x the
      major faults and 10-18x the swap-ins; the clean runs had 2.5 GiB. Earlier:
      one run of the GPU share took 79.3 instead of 119.4 t/s, and in the first full benchmark of the built image the
@@ -126,25 +126,25 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
      available, run `/proc/vmstat` and the clocks alongside (not the interconnect's debugfs: the diagnostics cost
      decoding ~5 %). On 2026-12-16/17, runs with 1.6-2.5 GiB at the lowest were equally fast; nothing grows over a run
      (the engine's anonymous memory +0.4 GB during the 16k-token prompts, then back), and the start depends on the
-     rest of the system ([README](README.md#qwen4-35b-a3b-the-gated-norm-inside-gdn_prefill-2026-12-17)). Samplers
+     rest of the system ([changelog](changelog.md#qwen4-35b-a3b-the-gated-norm-inside-gdn_prefill-2026-12-17)). Samplers
      that call `podman` every few seconds made the prompts 20-27 % slower: none during benchmarks.
    - 64-row tiles for experts with more than ~56 rows (a second pipeline per phase; ~10 % less GPU time for 64-128
      rows; ~1 % of a chunk, estimated on 2026-12-16).
 5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured again on 2026-12-12:
    chat +2-4 %, code context +7 %, measured with skip 0.15 and a 4.3 GB cache by mistake; edits 13.5 t/s at the
    unit's settings;
-   [README](README.md#qwen4-35b-a3b-n-gram-step-costs-and-the-full-benchmark-2026-12-12)). A verification step costs
+   [changelog](changelog.md#qwen4-35b-a3b-n-gram-step-costs-and-the-full-benchmark-2026-12-12)). A verification step costs
    1.5 / 2.7 / 3.6 times a decoding step for 2 / 5 / 8 tokens, as each token reads its own experts. Qwen's updated MTP drafter (2026-12-07, its shards downloaded) would draft in chats too, but at its
    ~61 % on the RTX 3090 it would gain ~9 % before its own cost (a layer with 256 more experts) and needs memory that
    the 32k context leaves no room for. A cheaper verification
-   ([README](README.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13), 2026-12-13): an
+   ([changelog](changelog.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13), 2026-12-13): an
    8-token step is ~4 times one token, nearly all of it the drafted tokens' own experts (31-33 distinct per layer)
    and their SSD reads; the shared experts with the GEMM kernel saved ~2.5 %. A higher skip weight for the drafted
    tokens (`FRAME_QWEN4_DRAFT_SKIP_WEIGHT=0.1`) made edits 9-10 % faster, but the replay through verification steps
    (`replay.py --drafts`, 2026-12-14) showed the quality loss (mean KL 0.085 vs 0.057, NLL 0.233 vs 0.202; 0.07:
    0.058 and 0.209 for no measurable gain): off.
 7. **Long contexts** (since 2026-12-21: 131072 tokens with the NVFP4 K/V cache,
-   [README](README.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21); prompts 119 t/s, generation
+   [changelog](changelog.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21); prompts 119 t/s, generation
    7.0 t/s at 129.5k tokens of context). What still grows with the context:
    - the BFMMLA attention's pack: at depth a chunk's queries select ~98 % of the groups together, so every layer and
      chunk decodes the whole context into BF16 (~128 MiB per KV head at 131072 tokens; the attention's prompt calls
@@ -201,7 +201,7 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
 
 - A GEMV kernel closer to the CPU's bandwidth: KleidiAI reads its packed weights (with the scales) at ~37 GB/s, not
   33 GB/s as first counted, and a prototype with software prefetching and a larger share of the rows for the X4 was
-  not faster ([A faster GEMV](README.md#a-faster-gemv-2026-11-30)); at most ~15 % of the GEMVs are left to plain
+  not faster ([A faster GEMV](changelog.md#a-faster-gemv-2026-11-30)); at most ~15 % of the GEMVs are left to plain
   reads (44 GB/s).
 - Signed int8 x int8 dot products in the shaders: slower with this Turnip (2026-12-01).
 - The small per-layer GEMMs on the CPU, prefill chunks of 512 or 2048 tokens: slower (2026-12-01).
@@ -211,16 +211,16 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](README.md#up-to-7-drafted-t
   and prefill was 10-30 % slower ([cpu_attn_quant](cpu_attn_quant/README.md#kernel-measurements)).
 
 - Building vLLM's `cpu_gemm_wna16` for Arm (W4A16 instead of W4A8): it reads the same int4 weights, and decoding is
-  bound by reading them ([Profile](README.md#profile-of-a-decoding-step-2026-11-30)).
+  bound by reading them ([Profile](changelog.md#profile-of-a-decoding-step-2026-11-30)).
 - The small items of the profile (the attention's custom-op wrappers, the BF16 per-layer model projection, the norms):
   the gated GELU, the largest of them in the profile, gained nothing when split across the threads
-  ([Gated GELU](README.md#gated-gelu-split-across-the-threads-2026-11-30)); the profiler inflates small kernels.
+  ([Gated GELU](changelog.md#gated-gelu-split-across-the-threads-2026-11-30)); the profiler inflates small kernels.
 - int8 per-layer embeddings with a smaller KV cache (FP8, 0.5 GiB): they did not fit even while loading with a 1 GiB
-  BF16 cache, and the int8 embedding alone made no measurable difference ([Embeddings](README.md#embeddings)).
+  BF16 cache, and the int8 embedding alone made no measurable difference ([Embeddings](changelog.md#embeddings)).
 - Dynamic scheduling of the threads (PyTorch and vLLM rebuilt) or several threads per big core, to use the little
   cores too: at most a few percent on prompts, nothing on generation (see
-  [Using the little cores too](README.md#using-the-little-cores-too-2026-11-27) and
-  [Offloading](README.md#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)).
+  [Using the little cores too](changelog.md#using-the-little-cores-too-2026-11-27) and
+  [Offloading](changelog.md#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)).
 - The [vllm-vulkan](https://github.com/ericcurtin/vllm-vulkan) plugin: through vLLM it would offload only unquantized
   layers, one operation at a time, and its native engine does not support E4B or the Adreno's 128 MiB buffer limit
-  (see [The vllm-vulkan plugin](README.md#the-vllm-vulkan-plugin-2026-11-29)).
+  (see [The vllm-vulkan plugin](changelog.md#the-vllm-vulkan-plugin-2026-11-29)).

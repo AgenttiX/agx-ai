@@ -1,8 +1,8 @@
 """Check the NVFP4 K/V cache of qwen4_ops.cpp (kv-cache-dtype nvfp4) and time it.
 
 - The store (qsa_prepare with a uint8 cache) bit for bit against the quantization of vLLM's _store_qat_row (the
-  reference of ../../tests/test_vllm_qsa_nvfp4.py: an E4M3 scale per 16 values, codes rounded to the nearest even),
-  random rows plus all-zero, tiny, huge, infinite and NaN groups;
+  reference of ../../tests/vllm/patches/test_vllm_qsa_nvfp4.py: an E4M3 scale per 16 values, codes rounded to the
+  nearest even), random rows plus all-zero, tiny, huge, infinite and NaN groups;
 - qsa_attention on NVFP4 rows bit for bit against the bf16 kernels on the same rows dequantized (the products of the
   E2M1 values and E4M3 scales are exact in bf16), in the decoding kernel and in the BFMMLA kernel of prompts, also
   with selections far apart in a long context (the BFMMLA kernel packs only the selected groups);
@@ -24,7 +24,7 @@ E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
 
 
 def quantize_ref(x: torch.Tensor) -> torch.Tensor:
-    """[n, 256] float -> [n, 144] uint8 NVFP4 rows, as vLLM's _store_qat_row (../../tests/test_vllm_qsa_nvfp4.py)."""
+    """[n, 256] float -> [n, 144] uint8 NVFP4 rows, as vLLM's _store_qat_row (its test: see above)."""
     groups = x.float().reshape(x.shape[0], D // 16, 16)
     a = groups.abs()
     amax = torch.where(a == a, a, torch.inf).amax(-1)  # noqa: PLR0124 (NaN test)
