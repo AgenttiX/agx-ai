@@ -22,11 +22,15 @@ max-num-seqs: 1
 # expert_cache_gib: the RAM for the routed experts (15.8 GiB in all, with the MTP drafter's). The others are read from
 # the checkpoint with direct I/O when a token needs them (../vllm-intel/expert_cache.cpp), without page cache. Choose it
 # by the RAM that is free: the server needs about the cache plus ~8 GB (with 6 GiB, ~11 GB available; with 4 GiB ~14).
+# 7 with embedding_on_ssd against 6 without, about the same memory (2026-12-22): chat 15.3 / 14.0, 6.4k 16.2 / 14.4, edits
+# 19.8 / 17.6 t/s, and 41 instead of 55 ms per step waiting for the SSD (at least 12.0 and 12.9 GB available).
 # The minimum is 1.2 (three layers). Idle with thinkfan, 4 6 4 6 (2026-12-14): 6 GiB chat 13.6, 13.6 t/s, 6.4k 13.3,
 # 13.2, edits 17.1, 17.0 against 4 GiB 11.5, 11.2 / 11.2, 11.3 / 13.7, 13.7 (+20-25 %; changelog.md#cache-size-2026-12-14).
 # 3 GiB was slower still (chat ~8 t/s). With the xe driver, mem_limit in docker-compose.yml does not count this
 # memory (the GPU's), so a value that is too large is not stopped by it: watch the available RAM.
-additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 6}
+# embedding_on_ssd: the token embedding read by rows from the checkpoint file, 0.95 GiB less memory
+# (config-qwen4-35b-a3b-512k.yaml).
+additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 7, "embedding_on_ssd": true}
 # MTP 2: chat 10.5 t/s; MTP 1 9.3, no MTP 6.9 (4 GiB, 2026-12-11).
 speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
 

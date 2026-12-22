@@ -3,6 +3,33 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The SSD config: the embedding's memory for experts (2026-12-22)
+
+`embedding_on_ssd` ([below](#the-token-embedding-on-the-ssd-2026-12-21)) frees 0.95 GiB, so the SSD config now holds 7
+instead of 6 GiB of experts in about the same memory. One start each, both with the C++ launches and the split sparse
+attention below:
+
+| SSD config | Chat | 6.4k: prompt / generation | Edits | Prompt, 14.8k | Waits for the SSD per step | Least RAM available |
+|---|---|---|---|---|---|---|
+| 6 GiB of experts, the embedding in memory | 14.0 t/s | 251 / 14.4 t/s | 17.6 t/s | 267 t/s | 55 ms | 12.9 GB |
+| **7 GiB, the embedding on the SSD** | 15.3 t/s | 251 / 16.2 t/s | 19.8 t/s | 266 t/s | 41 ms | 12.0 GB |
+
+The 262k config has nothing to gain from more experts: with 14 GiB, a step waits only 0.9 ms for the SSD (15 GiB with
+the embedding on the SSD: 0.4 ms), and the speed is the same within the noise:
+
+| 262k config | Chat | 6.4k: prompt / generation | Edits | Prompt, 14.8k | Least RAM available |
+|---|---|---|---|---|---|
+| 14 GiB of experts, the embedding in memory | 21.5 t/s | 260 / 21.5 t/s | 30.0 t/s | 276 t/s | 4.3 GB |
+| 15 GiB, the embedding on the SSD | 21.2 t/s | 263 / 21.6 t/s | 28.8 t/s | 268 t/s | 4.3 GB |
+
+Two other items of the [`TODO.md`](TODO.md) needed no change:
+
+- **The sampler without the sort in the latest image:** vLLM v0.35.0 has a Triton kernel for top-k and top-p there, which
+  does not sort either. On this iGPU it is as fast as `xpu_sampler.py`: 1.55 / 1.19 ms for one row and 1.68 / 1.47 ms for
+  three of 248320 logits, 1.31 / 1.23 and 1.45 / 1.61 ms of 262144, with the same tokens kept.
+- **Prompt chunks of 2176 tokens for Qwen3.6:** its blocks have 1024 tokens (the log's `kv lcm block sizes 1024`), so its
+  2048-token chunks already are two whole blocks.
+
 ## The sparse attention split over more threads (2026-12-22)
 
 `qsa.cl` ran one work-group per query row and KV head: 2-6 when decoding, which kept 16-48 of the iGPU's 512 threads
@@ -66,7 +93,8 @@ per step):
   | 3: Python | 99.7 | 18.0-18.5 |
   | 4: **C++** | 98.6 | 18.3-18.7 |
 
-  About 2 % faster.
+  About 2 % faster. Qwen3.6-35B-A3B (the latest image, no MTP) keeps its speed: chat 14.4, 6.4k 14.0 and edits 14.1 t/s
+  with both.
 - Not worth it: another Python. uv's build of 3.14 (PGO, LTO, BOLT, tail calls) was only 2-4 % faster than the image's
   3.14.11 in a microbenchmark of such code on the host, its JIT no faster, and it would add 129 MB to the image.
 

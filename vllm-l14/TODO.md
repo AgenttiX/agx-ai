@@ -7,15 +7,16 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
 - Submit the drafted report of Triton kernels and buffers over 4 GiB
   ([`01-triton-4gb-buffers.md`](../vllm-intel/bug-reports/01-triton-4gb-buffers.md), with a standalone reproducer) to
   intel/intel-xpu-backend-for-triton (not submitted yet).
-- `embedding_on_ssd` in the 262k and SSD configs too (0.95 GiB less memory; not measured there).
+- `embedding_on_ssd` in the 262k config with its 14 GiB of experts (0.95 GiB less memory; with 15 GiB the speed was the
+  same, [changelog](changelog.md#the-ssd-config-the-embeddings-memory-for-experts-2026-12-22)).
 - Experts on the SSD ([`config-qwen4-35b-a3b-ssd.yaml`](config-qwen4-35b-a3b-ssd.yaml),
   [changelog](changelog.md#experts-on-the-ssd-2026-12-11)):
-  - Reading ahead while decoding into staging slots, which only a hit commits, for the SSD config: with its 6 GiB a
-    step waits 30 % of its time for the SSD (45.8 of 154 ms, 59 experts missing), against 6.7 % with the 11 GiB of the
-    512k config, where it is not worth it ([changelog](changelog.md#the-token-embedding-on-the-ssd-2026-12-21)). The
+  - Reading ahead while decoding into staging slots, which only a hit commits, for the SSD config: with 7 GiB a
+    step waits 28 % of its time for the SSD (41 of ~150 ms), against 6.7 % with the 11 GiB of the 512k config, where it
+    is not worth it ([changelog](changelog.md#the-token-embedding-on-the-ssd-2026-12-21)). The
     prediction (the next layer's router on this layer's input) used only 29-50 % of its experts in 2026-12-11.
   - Under memory pressure (another program holding 14 GiB), chat fell from 10.5 to 6.4 t/s: why, and whether a 2 GiB
-    cache does better there (the default is now 6 GiB: 20-25 % faster than 4 on the idle laptop). Needs the desktop
+    cache does better there (the default is now 7 GiB; 6 GiB was 20-25 % faster than 4 on the idle laptop). Needs the desktop
     starved of RAM on purpose: run it when the laptop is not in use.
 - The rare crash while decoding (a gather's device assertion or a segfault in the Level Zero adapter: 3 in 13 benchmarks
   with the OpenCL C replacements of Triton's kernels, and once in the chats with them off, without a saved log;
@@ -23,9 +24,6 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
   likely died: run seeded chats unattended for ~10 h with the defaults, and then with `VLLM_XPU_HC_COMBINE_OCL`,
   `VLLM_XPU_QSA_OPS`, `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC` and `VLLM_XPU_OCL_GDN_NORM` (together 3 %, off until then). Also again when a base
   image has `intel-cmplr-lib-ur` 2026.2 or newer (with a newer PyTorch), which fixes a double release of events.
-- The sampler without the sort (`xpu_sampler.py`) in the latest image too (Gemma 4, Qwen3.6): v0.35.0's sampling code
-  differs, so it needs its own hunks in `vllm-intel.patch`.
-- Prompt chunks of two blocks (2176) for Qwen3.6 (2048 now, not tested; check the block size in the log).
 - Report the [miscompiled convolution](changelog.md#a-miscompiled-convolution) to Triton's Intel backend and vLLM, with
   [`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) as the start of a reproducer.
 - Decoding: host and GPU are roughly balanced ([changelog](changelog.md#the-decoding-steps-launches-in-c-2026-12-22)), so
@@ -36,11 +34,10 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
   the two images.
 - 262144 tokens ([`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml), [changelog](changelog.md#262144-tokens-2026-12-20)), next steps:
   - With the NVFP4 cache ([changelog](changelog.md#nvfp4-kv-cache-2026-12-20)): its 1.22 GB saved went to the expert cache
-    (13 -> 14 GiB). A 15 GiB cache with `kv-cache-memory-bytes` trimmed to ~1.05 times the context (~2.25 GB), if the
-    RAM left available allows it (2.2-3.8 GB between starts of the same config), or more context: the model takes
+    (13 -> 14 GiB; 15 GiB gave nothing more). More context instead: the model takes
     1048576 tokens, and the FP8 config's 3.62 GB hold 462119 in NVFP4 (e.g. 393216 with a 13 GiB expert cache).
   - The NVFP4 KV cache and the FP16 state measured apart (only together so far).
-  - The SSD (6 GiB) and vision configs with 262144 tokens too (+1.4 GB of RAM each with NVFP4; not measured).
+  - The SSD (7 GiB) and vision configs with 262144 tokens too (+1.4 GB of RAM each with NVFP4; not measured).
 - Faster images (9.0 s for 1280x960; 8.3 s with i915 and without MTP): about half or more of it is the vision tower
   ([changelog](changelog.md#prompt-chunks-of-two-blocks-2026-12-16)).
 - llama.cpp and OpenVINO on this laptop.
