@@ -8,7 +8,8 @@ With v0.34.0, the thread slept during this wait.
 - **Effect:** one busy core per engine while generating. The output is correct. On a laptop that cools the CPU and the GPU
   with the same heatpipe, the GPU probably also gets slower (see [Measurements](#measurements)).
 - **Affected:** vLLM v0.35.0 and its main branch of 2026-12-11 on CUDA, both with PyTorch 2.14.0.
-- **Already known upstream:** fixed in PyTorch 2.16, which is not released yet (2.16.0-rc4). vLLM has no issue of its own for it, but
+- **Already known upstream:** fixed in PyTorch 2.16 (released on 2026-12-17; vLLM's main branch still requires 2.14.0 on
+  2026-12-22). vLLM has no issue of its own for it, but
   an open pull request describes the same behaviour (see [Upstream](#upstream)).
 - **Here:** fixed by [`v0.35.patch`](v0.35.patch) in all images of this repository with vLLM v0.35.0 for CUDA.
 
@@ -147,8 +148,9 @@ def blocking_event() -> torch.Event:
 | 2026-11-17 | **vLLM replaces the event again**, still with PyTorch 2.14.0 | [vLLM #67724](https://github.com/vllm-project/vllm/pull/67724) |
 | 2026-11-30 | A pull request for the Jetson Thor describes the polling (96 % of a core), open | [vLLM #70886](https://github.com/vllm-project/vllm/pull/70886) |
 | 2026-12-08 | vLLM v0.35.0 is released with the bug | |
+| 2026-12-17 | PyTorch 2.16.0 is released with the fix; vLLM's main branch still requires 2.14.0 (checked on 2026-12-22) | [PyPI](https://pypi.org/project/torch/2.16.0/) |
 
-PyTorch's fix is in the release candidates of 2.16, but not in 2.14.1 or 2.15.0. #70886 changes only the Thor, so all other CUDA GPUs keep
+PyTorch's fix is in 2.16.0, but not in 2.14.1 or 2.15.0. #70886 changes only the Thor, so all other CUDA GPUs keep
 polling until vLLM moves to PyTorch 2.16. A search on 2026-12-11 found no issue about it in vLLM's repository.
 
 **What is left to report:** nothing to PyTorch. For vLLM, a short issue could still help, as the fix is small, and a release with
