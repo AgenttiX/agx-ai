@@ -106,6 +106,8 @@
     { "action": "external_directory", "resource": "~/.zgen/*", "effect": "allow" },
     { "action": "external_directory", "resource": "~/Git/*", "effect": "allow" },
     { "action": "external_directory", "resource": "~/git/*", "effect": "allow" },
+    // Denied commands (both Bash and PowerShell)
+    { "action": "shell", "resource": "gh auth token *", "effect": "deny" },
     // Denied edits
     { "action": "edit", "resource": "V:/*", "effect": "deny" },
     { "action": "edit", "resource": "W:/*", "effect": "deny" },

@@ -14,7 +14,8 @@ The mod is enabled for this repository in [`claude/settings.json`](../../setting
 which is linked to `~/.claude/settings.json`:
 - `CLAUDE_CODE_PLUGIN_DIRS` in the `env` block loads the mod in every session.
   It has the paths of both `~/Git` and `~/git`, and the one that does not exist is skipped.
-  Since the paths are separated with `:`, this does not work on Windows, where the separator is `;`.
+  The mod is not loaded on Windows, where the separator is `;` instead of `:`.
+  To load it there as well, add its path to the end of the variable, after a `;`.
   The variable has no effect in the `.claude/settings.json` of a project.
 - The setting `projects` limits where the mod is active.
 

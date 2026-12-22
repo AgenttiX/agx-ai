@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "github": {
+      "headersHelper": "python3 \"${CLAUDE_PLUGIN_ROOT}/../../../agx_ai/claude/github.py\"",
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp/"
+    }
+  }
+}

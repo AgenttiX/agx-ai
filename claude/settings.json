@@ -37,7 +37,7 @@
     "pyright-lsp@claude-plugins-official": true
   },
   "env": {
-    "CLAUDE_CODE_PLUGIN_DIRS": "~/Git/agx-ai/claude/mods/compact-after-commit:~/git/agx-ai/claude/mods/compact-after-commit"
+    "CLAUDE_CODE_PLUGIN_DIRS": "~/Git/agx-ai/claude/mods/compact-after-commit:~/git/agx-ai/claude/mods/compact-after-commit:~/Git/agx-ai/claude/mods/github:~/git/agx-ai/claude/mods/github:;~/Git/agx-ai/claude/mods/github"
   },
   "extraKnownMarketplaces": {
     "centminmod": {
@@ -184,11 +184,13 @@
       "WebSearch"
     ],
     "deny": [
+      "Bash(gh auth token *)",
       "Edit(//v/**)",
       "Edit(//w/**)",
       "Edit(~/.ssh/authorized_keys)",
       "Edit(~/.ssh/authorized_keys2)",
       "Edit(~/.ssh/id_*)",
+      "PowerShell(gh auth token *)",
       "Read(//etc/letsencrypt/accounts/**/private_key.json)",
       "Read(//etc/letsencrypt/**/privkey*.pem)",
       "Read(//etc/letsencrypt/ssl-dhparams.pem)",
