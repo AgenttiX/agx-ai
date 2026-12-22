@@ -4,37 +4,37 @@ requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "sys_platform == 'win32' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "sys_platform == 'emscripten' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
@@ -55,8 +55,8 @@ dependencies = [
     { name = "psutil" },
     { name = "pyyaml" },
     { name = "safetensors" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/62/dd/14c28a3918ae4d3e40d87e2edcb8737731e52c57f28f0980bb780f50dad6/accelerate-1.16.0.tar.gz", hash = "sha256:43c446b9affb145220946a63fe32e14e968fcfca645d25b5f1f3fdbc375657ae", size = 424969, upload-time = "2026-11-16T21:00:38.494Z" }
 wheels = [
@@ -95,8 +95,8 @@ openvino = [
     { name = "nncf" },
     { name = "openvino" },
     { name = "openvino-tokenizers" },
-    { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "transformers", version = "5.27.1", source = { registry = "https://pypi.org/simple" } },
 ]
 vllm = [
@@ -134,7 +134,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "safetensors", marker = "extra == 'vllm'", specifier = ">=0.8.0" },
     { name = "sentence-transformers", marker = "extra == 'embedding'", specifier = ">=6.3.0" },
-    { name = "torch", marker = "extra == 'openvino'", specifier = ">=2.15.0", index = "https://download.pytorch.org/whl/cpu" },
+    { name = "torch", marker = "extra == 'openvino'", specifier = ">=2.15.0,<2.16", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchvision", marker = "extra == 'embedding'", specifier = ">=0.29.0", index = "https://download.pytorch.org/whl/cpu" },
     { name = "transformers", marker = "extra == 'openvino'", specifier = ">=5.24.1" },
     { name = "triton", marker = "extra == 'vllm'", specifier = ">=3.9.0" },
@@ -297,7 +297,7 @@ wheels = [
 
 [[package]]
 name = "anthropic"
-version = "2.23.0"
+version = "2.24.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -310,9 +310,9 @@ dependencies = [
     { name = "truststore", marker = "sys_platform == 'darwin' or sys_platform == 'win32'" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/75/79/886272fc4da24d48df64ffd6129f7ccddc8cfdfc764c297dd39def47621e/anthropic-2.23.0.tar.gz", hash = "sha256:20ef5763f40b12ac1410716ae5f834c0db7c9b56bbc3308261943cdd7badbac4", size = 2468139, upload-time = "2026-12-18T18:44:00.447Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ae/30/be39cf75fe686e41a9d876737031fa502317339c13b6e0c0163996299453/anthropic-2.24.0.tar.gz", hash = "sha256:bb6f35e449a472d7ae2997c4228e4e6b61b88260e0a4f92ac7b1e0e5f63d2c4b", size = 2475549, upload-time = "2026-12-21T19:32:28.11Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ae/f2/3bf0585becb2fffe1f425383ef8165bd4d5d34d40f67f1c8f6f8e151f8d8/anthropic-2.23.0-py3-none-any.whl", hash = "sha256:1a3dd47a77667a093bf5011a004ec481710389c69e9e34f2cdf5d57a2263dcb8", size = 3218948, upload-time = "2026-12-18T18:43:58.313Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/01/b28eea28d50f296d48c7e93dafc6df221248efc22c5876fd867b623f1888/anthropic-2.24.0-py3-none-any.whl", hash = "sha256:41f9a0a83715a6eb117717a4050ea7f81e20a9699413bc57de7787f68101425e", size = 3238490, upload-time = "2026-12-21T19:32:26.095Z" },
 ]
 
 [[package]]
@@ -381,8 +381,8 @@ dependencies = [
     { name = "py-cpuinfo" },
     { name = "pydantic" },
     { name = "requests" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "tqdm" },
     { name = "transformers", version = "5.21.0", source = { registry = "https://pypi.org/simple" } },
 ]
@@ -702,8 +702,8 @@ dependencies = [
     { name = "loguru" },
     { name = "psutil" },
     { name = "pydantic" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "transformers", version = "5.21.0", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/51/d3/cdbb272f3354aadcb1a9a36128e3097dcd6ef2501a9878a7140b76732755/compressed_tensors-0.20.1.tar.gz", hash = "sha256:d06d475945d27cb1959a53dd9e3005e0d29237897c56ce3335bb220f9f2fa8ae", size = 380198, upload-time = "2026-10-28T16:29:28.831Z" }
@@ -1179,16 +1179,16 @@ standard = [
 
 [[package]]
 name = "fastapi-cli"
-version = "0.0.34"
+version = "0.0.35"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "rich-toolkit" },
     { name = "typer" },
     { name = "uvicorn", extra = ["standard"], marker = "extra == 'extra-6-agx-ai-vllm'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d8/5e/3a9e46c4cd730cfe564a86553772b00e5bcebf773da470941ea862ca0b2b/fastapi_cli-0.0.34.tar.gz", hash = "sha256:7eeb74cf83edd75d22a9289713db03d8a0be3ed7a8daa48a3703a12d4f2a4615", size = 26477, upload-time = "2026-11-13T16:44:56.651Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/dd/54/19adc3d5e35e68fa1c34cd9e3811fb71700dbb822b57904ed66f7a7a0549/fastapi_cli-0.0.35.tar.gz", hash = "sha256:81bf6e05d796e2ba5d8fde405d2f38b335cf302946d69c63a545530d74cbbfeb", size = 26976, upload-time = "2026-12-21T21:42:47.887Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c3/3a/55c60f574ee03db3b11a21ea42f4f784e36163c22b2800eebc725f23f028/fastapi_cli-0.0.34-py3-none-any.whl", hash = "sha256:4a1185b66308c7543e98957426a8ecd205d58853514cb9a68c78066f2e6e467b", size = 14472, upload-time = "2026-11-13T16:44:55.565Z" },
+    { url = "https://files.pythonhosted.org/packages/48/b6/a3991e2a7ca57d23f0652b9d52f5462360e4f88c429d66d4bbee8ad6dbe4/fastapi_cli-0.0.35-py3-none-any.whl", hash = "sha256:612ad1d25e28c427ab6c9e74bc00093a5969c3edb6a0d60839b0ad8713146fae", size = 14663, upload-time = "2026-12-21T21:42:47.132Z" },
 ]
 
 [package.optional-dependencies]
@@ -1340,8 +1340,8 @@ dependencies = [
     { name = "portalocker", extra = ["win32"], marker = "extra == 'extra-6-agx-ai-vllm'" },
     { name = "requests" },
     { name = "tabulate" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "tqdm" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/da/0c/72986fecdeae5f4d447571e921ae80348a2fc9a2726bd393bb2275c1e8b4/flashinfer_python-0.7.6.post1.tar.gz", hash = "sha256:17ba456befb092d4a20a23c2ac52a9b11335ab5c024b15476d69c06c20541f79", size = 106171085, upload-time = "2026-12-04T01:44:23.425Z" }
@@ -1676,8 +1676,8 @@ dependencies = [
     { name = "numpy" },
     { name = "safetensors" },
     { name = "tabulate" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "tqdm" },
     { name = "triton", marker = "sys_platform != 'win32'" },
     { name = "triton-windows", marker = "sys_platform == 'win32'" },
@@ -1697,8 +1697,8 @@ cu13 = [
     { name = "nvidia-cuda-nvcc", marker = "sys_platform == 'win32'" },
     { name = "nvidia-cuda-nvrtc", marker = "sys_platform == 'win32'" },
     { name = "nvidia-cuda-runtime", marker = "sys_platform == 'win32'" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 
 [[package]]
@@ -1792,8 +1792,8 @@ name = "instanttensor"
 version = "0.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/fb/53/0029ed50e26b06f1c228a39c576f0c919d1678eb123db04843d515e3b371/instanttensor-0.2.3.tar.gz", hash = "sha256:cca5479c2ef7763c46fc72e0f1bd8dd71f3206d0d2d49c7c3c5d10f2454abc4c", size = 632763, upload-time = "2026-11-08T15:51:03.732Z" }
 wheels = [
@@ -1971,10 +1971,10 @@ name = "kernels"
 version = "0.19.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "huggingface-hub" },
-    { name = "packaging" },
-    { name = "pyyaml" },
-    { name = "tomlkit" },
+    { name = "huggingface-hub", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "packaging", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "pyyaml", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "tomlkit", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/4c/c4/c9b67aa50f759ff892011f03b5fbf8f277b253fc206b79e212961783a57b/kernels-0.19.3.tar.gz", hash = "sha256:44afa1845a95e9ecd4d85dc755a8b22a5d50fe14f329467686e76d6f64a6c3b5", size = 469113, upload-time = "2026-12-16T09:28:42.672Z" }
 wheels = [
@@ -2162,8 +2162,8 @@ dependencies = [
     { name = "pillow" },
     { name = "pyyaml" },
     { name = "requests" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "tqdm" },
     { name = "transformers", version = "5.21.0", source = { registry = "https://pypi.org/simple" } },
 ]
@@ -2685,9 +2685,9 @@ name = "networkx"
 version = "3.6.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "sys_platform == 'win32'",
     "sys_platform == 'emscripten'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "sys_platform == 'darwin'",
@@ -2704,31 +2704,31 @@ source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
@@ -3553,20 +3553,20 @@ win32 = [
 
 [[package]]
 name = "prek"
-version = "0.6.1"
+version = "0.6.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a9/77/818abe7c16ca9b2b292578905827c7c337785e79e3412988b8510a21cc24/prek-0.6.1.tar.gz", hash = "sha256:cfcd0c882703d3d03d19906db6fa186eaceea70ce52c43c6b62496c96b68035c", size = 660424, upload-time = "2026-12-07T08:22:25.043Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/53/51/efb3cf06ed77ca361be6cc83473d683964172e41db84d38e7316df3c734a/prek-0.6.2.tar.gz", hash = "sha256:52e8630613e396ec0276d830b5d27e336014e98ef9bc25ca4147ba5d4f4534d3", size = 693364, upload-time = "2026-12-21T05:37:44.818Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e1/3e/edb7732d3f9873c6280e7e8bbe9610a9d588593fe48d1368da68df34118f/prek-0.6.1-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:489bed0066de395236e1282575572c192807e94753518f0c71adb286792eccf7", size = 6108371, upload-time = "2026-12-07T08:22:06.621Z" },
-    { url = "https://files.pythonhosted.org/packages/68/c3/8315ad2cadd6db3f6adf00a16a47603fc680e601a3318b2bbf579f1f07bc/prek-0.6.1-py3-none-macosx_11_0_arm64.whl", hash = "sha256:4b5b1704fb84e0ad9a0956dd684b91339ed0961f363fe2174868e2e3e35ea80a", size = 5738244, upload-time = "2026-12-07T08:22:08.621Z" },
-    { url = "https://files.pythonhosted.org/packages/69/97/55c5fecf5480c5b4db97d5c269087566bd0ecef89a3e706db97f959fb309/prek-0.6.1-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.musllinux_1_1_aarch64.whl", hash = "sha256:e03b84d5cff7dfe41a407fe6cdd5be35babc0198e8acc33864a1cc79d4021ff1", size = 5858122, upload-time = "2026-12-07T08:22:10.664Z" },
-    { url = "https://files.pythonhosted.org/packages/88/e0/b4b0323f9f0b8624a59f91a0f188f6c07053aa6c492ab2f8592b1dd5da13/prek-0.6.1-py3-none-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:b1157f942ed1c4c9625524782797c6b2237746c0bd065b5d29c3cccd26386d7d", size = 6377077, upload-time = "2026-12-07T08:22:12.358Z" },
-    { url = "https://files.pythonhosted.org/packages/39/49/8f0973ac4aa6bffa8dd16322c4aad90a752594734d23ce845363985c1465/prek-0.6.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:616db4fe4ba0f2d9e84a8993dde35ea772210e878bf037ee4c7bc4fc447d32bd", size = 6169534, upload-time = "2026-12-07T08:22:14.37Z" },
-    { url = "https://files.pythonhosted.org/packages/f5/a9/8c44e46cf46227565bbf69756d64f13ec1238925600151883fecea326a69/prek-0.6.1-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:5d2d51a07ad520594d72c7d18fb1e9fc1edc231a419e6b7935689dbedda42ac6", size = 5865991, upload-time = "2026-12-07T08:22:15.875Z" },
-    { url = "https://files.pythonhosted.org/packages/29/2b/130370f243371afe942ec3748d10c7e74f9f6adc816aeb11f6d7ec6e3221/prek-0.6.1-py3-none-manylinux_2_31_riscv64.whl", hash = "sha256:541135c56c7a8ecae029ac9c77dd8b7f5a547edbe312fc2a68392e05e5fa9086", size = 5649616, upload-time = "2026-12-07T08:22:17.755Z" },
-    { url = "https://files.pythonhosted.org/packages/d7/2e/add01f008e98be9c558970a194bdea5bd9f91c6a082704d10624d51f5b80/prek-0.6.1-py3-none-musllinux_1_1_x86_64.whl", hash = "sha256:f181c1edc781684d8cb9a3ca68ff1dcec0792fc17eeefb0aa75d18f8d99ac8ae", size = 6314367, upload-time = "2026-12-07T08:22:19.735Z" },
-    { url = "https://files.pythonhosted.org/packages/2f/3d/af7c3807e5adc8db6c3566bdab99bd4dd30f2ac525981186873c0f7eaee1/prek-0.6.1-py3-none-win_amd64.whl", hash = "sha256:cd114886ab9324a6b11bf3b8e30404936672aee0667b98cde5b4c6a2bbff9955", size = 5881385, upload-time = "2026-12-07T08:22:21.811Z" },
-    { url = "https://files.pythonhosted.org/packages/92/50/f89fef8fa5af9d5222a0391a67d86b11ad969e1e4e4163ef5d577be7c4bf/prek-0.6.1-py3-none-win_arm64.whl", hash = "sha256:0eb3d99b768358cd6deb23103817ba7d5131cea1d81ec3e1c2ff7300014cd681", size = 5789498, upload-time = "2026-12-07T08:22:23.399Z" },
+    { url = "https://files.pythonhosted.org/packages/05/03/ab5b9ffb245877f128ac9de9b261d6b5bcc822b949088fb09b1f7d1ea7e3/prek-0.6.2-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:093edc7261c01b54ed70c130a023f177860beb8c4863e0fe0694a4d7e691ad9e", size = 6143292, upload-time = "2026-12-21T05:37:22.059Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/04/bcda92830694747c18af86037cd61f9ad95b0d155bd93c10f9c3337adbe6/prek-0.6.2-py3-none-macosx_11_0_arm64.whl", hash = "sha256:9662f866bde51696d528fb909d8209999db50bd7165dde7bb4f3b0ba7e4a3624", size = 5773589, upload-time = "2026-12-21T05:37:24.722Z" },
+    { url = "https://files.pythonhosted.org/packages/03/c7/5a1c6e43e385c61615d4731935a86ebdd21a367ebc934fd75b9156ed5851/prek-0.6.2-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.musllinux_1_1_aarch64.whl", hash = "sha256:7db1015933e897a3d32f1fb1a3ee792abc0303d56eb07ab3e8f0e060f1e33b8d", size = 5998057, upload-time = "2026-12-21T05:37:27.251Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/49/3c1ddfc9e4ea7164c5ccc528234cc465ef8183b64197e673d746b093ae73/prek-0.6.2-py3-none-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:c15f768e176fd116ebc26f8fdca3e905cf051cfb87d67ea3bf39d9db7e421ef3", size = 6437715, upload-time = "2026-12-21T05:37:29.614Z" },
+    { url = "https://files.pythonhosted.org/packages/02/48/dee976537319ae9d107289f30acec213831c56095610058b323ab579319f/prek-0.6.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:276c888230ee81f661e8e3e0d937064b3877befb0a32c76d47084c2f68d4f9f6", size = 6224604, upload-time = "2026-12-21T05:37:32.061Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/f3/c252d40f901ee7078083abc49420b44167ce0596479af657461a52d2f0a9/prek-0.6.2-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:9d9865fdadceb10bb9e74bd59e363195531267b7bf578b2145b6fe65c53996a0", size = 6014744, upload-time = "2026-12-21T05:37:34.351Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/ea/00421f6595215afcc06965f6f43bea158bd1dd5a9de26c190c7a43b6a588/prek-0.6.2-py3-none-manylinux_2_31_riscv64.whl", hash = "sha256:b102b8947061951cca7df2f2fe4343645bae5c12141291d25197abc68f60b540", size = 5732990, upload-time = "2026-12-21T05:37:36.555Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/25/1f38e8b53410ad9a7f58016293f2b1bd2195644aff2089686ebd2c3298f3/prek-0.6.2-py3-none-musllinux_1_1_x86_64.whl", hash = "sha256:20752c23c17edc8388d61bf05f09be10b87f0e1f8638d3219ffa7f518abf2c32", size = 6393022, upload-time = "2026-12-21T05:37:38.572Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/34/d330ead791b61ebcc304e65f2be91a1d7fb6f6b88e66b97d3c0a483105ad/prek-0.6.2-py3-none-win_amd64.whl", hash = "sha256:432a7ec06c8e4712fb14425399ca1e14db9daf6642cd47e7b179aa9a3b1e313d", size = 5909744, upload-time = "2026-12-21T05:37:40.662Z" },
+    { url = "https://files.pythonhosted.org/packages/59/14/6eb6c02ba0c4493a858f8f109fca95c9fe3843a28d0dcaea92deee6102ec/prek-0.6.2-py3-none-win_arm64.whl", hash = "sha256:11fc0fec56d50c87f60e72ec8f0708e6085248ad9861fae3117aeaba77f29d3f", size = 5839900, upload-time = "2026-12-21T05:37:42.91Z" },
 ]
 
 [[package]]
@@ -3732,134 +3732,134 @@ wheels = [
 
 [[package]]
 name = "pyarrow"
-version = "26.0.1"
+version = "27.0.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/bc/5e/9cb2a56d5e293aab4e2fbecc5b0620d93227d66b8d5a63c554c31e1f80fe/pyarrow-26.0.1.tar.gz", hash = "sha256:93affcbd8a343e98dc19e9ec8fe17271ebf8fe98102d8b7454175074409f8b72", size = 1237985, upload-time = "2026-11-03T10:54:17.563Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/11/9a/a023d0eb0160adc7f84df95a81fc262a22dd59e07baaa2aa5e295dfd158b/pyarrow-27.0.0.tar.gz", hash = "sha256:5566bb16fb1806a440641c263b24cbd1c64fcda29f5f0d4ee625aee3201c27e1", size = 1334643, upload-time = "2026-12-21T10:02:01.991Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/de/48/999f6e30323e2e95a4439180b62f6308023970e4a37d31497080ea2a1a78/pyarrow-26.0.1-cp314-cp314-macosx_12_0_arm64.whl", hash = "sha256:15435b595c14583f6ac8495c3ef89ac3fed6bc94f168467bfd3b6ba53ad3a643", size = 37334639, upload-time = "2026-11-03T10:50:59.462Z" },
-    { url = "https://files.pythonhosted.org/packages/7f/3a/4458972c69ead95af5d3b701c80885133c351075895382499df49ed92d36/pyarrow-26.0.1-cp314-cp314-macosx_12_0_x86_64.whl", hash = "sha256:a44a244867cac106cd326dd0a04be0850d2b8af3b1418ed7aeb8146d13aba360", size = 39802150, upload-time = "2026-11-03T10:51:05.743Z" },
-    { url = "https://files.pythonhosted.org/packages/86/d0/fa4bc5d66f78cbc4ec8482b210c2fc3b8cb59564efe171f3ca9be416f8ee/pyarrow-26.0.1-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:0044cb9303c3ae082cc52a2493312109c955bcfa84e87be768736f7d6d8f6257", size = 51880097, upload-time = "2026-11-03T10:51:12.75Z" },
-    { url = "https://files.pythonhosted.org/packages/f3/57/755a1b54d37c2a9e2c283d8bc648a50aa4ce57f977ce6a4b1d65eba29f51/pyarrow-26.0.1-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:7ae48ab53610b85e004b03bccff593fbdf22186d0ab48ed42c90797915dac814", size = 55063542, upload-time = "2026-11-03T10:51:20.417Z" },
-    { url = "https://files.pythonhosted.org/packages/45/ba/7cd1d78c2ef5a36b1f8d137d1790179875639f197ed90702268084a2470a/pyarrow-26.0.1-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:a97df0c52c966ae8970ac0899ae75d81083c5400eca267de2608ca0f13e6e118", size = 55490507, upload-time = "2026-11-03T10:51:28.295Z" },
-    { url = "https://files.pythonhosted.org/packages/9f/02/39e18c5381ad908d7161cc16a02dce03b3db236d3c3ac99fc020878287fb/pyarrow-26.0.1-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:5f665e73790222779613ae3d23d2a1d72f0f13a4646862277e9784bb46e14fca", size = 58648328, upload-time = "2026-11-03T10:51:36.303Z" },
-    { url = "https://files.pythonhosted.org/packages/1c/18/2cd453cc2e282d465e9c9b60834d6ca17601dc08e2d402751cb40af92356/pyarrow-26.0.1-cp314-cp314-win_amd64.whl", hash = "sha256:492dc499097968e51cac46e03e0054c68dd3c5f39d75098343f5ad05ec79f7df", size = 29757743, upload-time = "2026-11-03T10:52:35.061Z" },
-    { url = "https://files.pythonhosted.org/packages/db/46/b97f117adb46f93620aa94bf13747a81ccc5e099be534cc195c94b281ba7/pyarrow-26.0.1-cp314-cp314t-macosx_12_0_arm64.whl", hash = "sha256:ec196b35270263eda71fc3f43bd31a89b778c6787f19872df5abb9d4264057ff", size = 37452099, upload-time = "2026-11-03T10:51:42.419Z" },
-    { url = "https://files.pythonhosted.org/packages/a6/40/ac1796654fc8591049d200f6bcd646a2319509010784f47c1cf6b09d1000/pyarrow-26.0.1-cp314-cp314t-macosx_12_0_x86_64.whl", hash = "sha256:8af2b4e004dc18da8dc77bce27d97c675d2f71348e3ade2741cecac85c3f0c21", size = 39888805, upload-time = "2026-11-03T10:51:48.766Z" },
-    { url = "https://files.pythonhosted.org/packages/6c/93/bcff79148416896738a707992570c4ae8e3bb087bc9e0dca8df7dbf6e983/pyarrow-26.0.1-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:c2bf4444a7e86f109dc03e28b2c98eb6671e2eb95e6057c25043d25684e337e9", size = 51884587, upload-time = "2026-11-03T10:51:56.701Z" },
-    { url = "https://files.pythonhosted.org/packages/fa/62/cb05e81d31cd1dc97c2e16151425e61fe3a19274ccd1254cafab3a173f96/pyarrow-26.0.1-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:b121de63e2f92704b6b9881fbe69cb3eeca786ea882379b59ce80b8012c1bd8c", size = 55018252, upload-time = "2026-11-03T10:52:05.813Z" },
-    { url = "https://files.pythonhosted.org/packages/f8/f5/e8dbbb803bb28a32411491d502679e272c569af7f590816327e84725c748/pyarrow-26.0.1-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:40b9c1a5841559030ba8d1b8c15d6160bccb702ff2596b4ce296e1efd7665781", size = 55522075, upload-time = "2026-11-03T10:52:14.577Z" },
-    { url = "https://files.pythonhosted.org/packages/9b/7a/5000d6082b116359d3db3ee6073a8f708f41cb4bb7d6414f94cd40a90fe7/pyarrow-26.0.1-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:9519f70bd847f7628a2d16324d1ea8827e2ec1da347ee0bf96cc7c248195e923", size = 58625604, upload-time = "2026-11-03T10:52:23.045Z" },
-    { url = "https://files.pythonhosted.org/packages/41/70/74a5a07eeee1a84cd51e81813b7fd2d5ffc90192a95981a51e97a8ced99e/pyarrow-26.0.1-cp314-cp314t-win_amd64.whl", hash = "sha256:6d9b558e1bce3270f1f422c61fd682615cfb34ffd320a51e765e868e8c155a72", size = 29925653, upload-time = "2026-11-03T10:52:29.188Z" },
-    { url = "https://files.pythonhosted.org/packages/77/09/4e9461479930e3f4367cc0b4f4356d4444a23be9cb350272b159cd0c7fa9/pyarrow-26.0.1-cp315-cp315-macosx_12_0_arm64.whl", hash = "sha256:2c118754a0abe0bf20ef17432f95534ebb0ded37a48b6e8690cdd02625a86d97", size = 37329458, upload-time = "2026-11-03T10:52:41.622Z" },
-    { url = "https://files.pythonhosted.org/packages/40/5a/9e44840924b0939defacc2561e54dc9aba10eff1fc5dadcf41921202d99f/pyarrow-26.0.1-cp315-cp315-macosx_12_0_x86_64.whl", hash = "sha256:99574d8eabad06cc4bb3fed327b298c8a44a3596abd2d575738fa019df7ac59e", size = 39799948, upload-time = "2026-11-03T10:52:47.507Z" },
-    { url = "https://files.pythonhosted.org/packages/70/3a/5fe40369653a082d86fdb6ce2b7c40a4ef435d90a68da60c05dda0c554fc/pyarrow-26.0.1-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:12c5edbdf9b8a0f121a0a222be150c3a711149bc4322736d6a04693fbfd8c723", size = 51875337, upload-time = "2026-11-03T10:52:54.59Z" },
-    { url = "https://files.pythonhosted.org/packages/5e/87/f768a458cf975c17c73912fb25a1e0693ceef8d76d78cf83ffdf1f63ec70/pyarrow-26.0.1-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:8cb5bcfe627ee6b910fbec27871d38cf4f28f331ea6328902ce6a6272851ac70", size = 55060370, upload-time = "2026-11-03T10:53:02.19Z" },
-    { url = "https://files.pythonhosted.org/packages/e0/30/280c24a7da9085b782cd6960ccae6763b0170f51385b9122385c12226ff2/pyarrow-26.0.1-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:e2ee5f01f84996109405759cba8bb92a16455c50deb6526a535ab3b8d5f4e326", size = 55488705, upload-time = "2026-11-03T10:53:09.8Z" },
-    { url = "https://files.pythonhosted.org/packages/42/e7/8e7b7f7bd58c88fd8da93db0d0869c69175c3ddccf365afbcc13fbd691da/pyarrow-26.0.1-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:e25d4a886868c5ce136d194f308bd690e1335aebf6b8bcae3511b0becdb3a65a", size = 58646822, upload-time = "2026-11-03T10:53:17.902Z" },
-    { url = "https://files.pythonhosted.org/packages/3b/c7/6094fa2c0b5602d81b1177ac7f5b2de8a386862d08e57a75931da774f3e0/pyarrow-26.0.1-cp315-cp315-win_amd64.whl", hash = "sha256:6cdad5f67a30bbcea54c3c2a27ea45bd5a170377bf45f80f4d7e3a726e8e3283", size = 29755706, upload-time = "2026-11-03T10:54:14.582Z" },
-    { url = "https://files.pythonhosted.org/packages/41/0f/86747650c8218bcea7443884e7c8ba9d3fe9a13fb5a4be99acdd5c2b9144/pyarrow-26.0.1-cp315-cp315t-macosx_12_0_arm64.whl", hash = "sha256:12dc85cec96aa62d429d7c43749c072e9330c373b67d6ee458edeef444c8941f", size = 37445268, upload-time = "2026-11-03T10:53:25.531Z" },
-    { url = "https://files.pythonhosted.org/packages/b9/ec/4159b2362267009b754a7c2f138f16bdfd6623b308005678eb7cf1b65863/pyarrow-26.0.1-cp315-cp315t-macosx_12_0_x86_64.whl", hash = "sha256:52e4daba8f1b4316b7b9ba7e84903a339cbc52998ebddc9a7c78b5ea37c23bbb", size = 39877540, upload-time = "2026-11-03T10:53:33.046Z" },
-    { url = "https://files.pythonhosted.org/packages/a8/0e/df0501e93eef78402f94f33f948aba996181b3d3c54f97a3f16544916d05/pyarrow-26.0.1-cp315-cp315t-manylinux_2_28_aarch64.whl", hash = "sha256:322f6fc80c6db1ec87c9d905df3ce259cd22e922f47fbad3c58d0dd6f63bc7a9", size = 51874165, upload-time = "2026-11-03T10:53:41.281Z" },
-    { url = "https://files.pythonhosted.org/packages/fb/30/0d43bf6a49fca51142a96c73d693ec34d229c902a46e007c25f3b9798b52/pyarrow-26.0.1-cp315-cp315t-manylinux_2_28_x86_64.whl", hash = "sha256:68b91f34e3424d55564e9d4d4f7491aaebd6db3998039cc33ba795a63167f04e", size = 55012741, upload-time = "2026-11-03T10:53:49.153Z" },
-    { url = "https://files.pythonhosted.org/packages/ae/ff/0e6cd73832d97c3852284eda9bee2428c53a92bcf6f6aa4bda1e15314a59/pyarrow-26.0.1-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:b801300d65859adaf611c9c0a4cb39bd3cb1713b60b974ad20650a8a0f8af2fd", size = 55512474, upload-time = "2026-11-03T10:53:56.512Z" },
-    { url = "https://files.pythonhosted.org/packages/f0/1e/43cdcf9719169f0228b3e516e5004ed0acfc3a4c70ce35e3f2a80a485baf/pyarrow-26.0.1-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:2623b6c20637c0e2c40be96bda3d127dde49d6e6734ad6e71df91a013e40a3c4", size = 58616300, upload-time = "2026-11-03T10:54:04.472Z" },
-    { url = "https://files.pythonhosted.org/packages/df/bf/8e29b47c61fc961e92e96db129d5dc7b716c2091dfe05359e70f20d712b9/pyarrow-26.0.1-cp315-cp315t-win_amd64.whl", hash = "sha256:55b1d871f21c8ed249c93f7375a35c35aa9b7b3af6896405cb8a6b67ad9bc7f9", size = 29909417, upload-time = "2026-11-03T10:54:09.613Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/45/75a5969aa4ec03a8c1da8276e1c2dcf5fa909ee6480e45cb34c10af39543/pyarrow-27.0.0-cp314-cp314-macosx_12_0_arm64.whl", hash = "sha256:912a7721609b30a51d942446219d7c7af3fd1e8b11fe0b0de934c98f1f58430b", size = 38826891, upload-time = "2026-12-21T09:59:40.525Z" },
+    { url = "https://files.pythonhosted.org/packages/32/3f/36d4151ff8607366008ca1147437a5c15082d85ff3b42b31b5e964b2adf2/pyarrow-27.0.0-cp314-cp314-macosx_12_0_x86_64.whl", hash = "sha256:f426fdbf8c058abb490624f5aee9104c3bfdbf3213cac501e3f0a18963db189f", size = 42886749, upload-time = "2026-12-21T09:59:45.368Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/e3/5f75d52b298c8cf278fcae3dcbc1a4c5eb2160b600b72edb2397d2e84d5a/pyarrow-27.0.0-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:68abde8134dd9286469e47d92944d208727ec8a879b0f7542b3d3ff620099d72", size = 59950320, upload-time = "2026-12-21T09:59:50.734Z" },
+    { url = "https://files.pythonhosted.org/packages/56/5a/ea26ac7784a038934329d9e31059a4f427521d1d91a2361328820937a9d6/pyarrow-27.0.0-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:074845e705ba9f56a4ddbdd602a4e94ec55bce4c2c1055ac59112dfd43e76927", size = 62725499, upload-time = "2026-12-21T09:59:56.373Z" },
+    { url = "https://files.pythonhosted.org/packages/93/c7/7bada458a806abd0a51cabb1d442eae6b395b3b1ef08189e5bd87e0b1ee1/pyarrow-27.0.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:516a13a666475014cfd6f6c38e8b06ea5cd8d7aac2ee3065e0629f4ea1d39c40", size = 63623888, upload-time = "2026-12-21T10:00:02.313Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/f7/11abad31d34b6557f402ca0c6c170dd42099ef935f53c1299dea4e2f1a13/pyarrow-27.0.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:8658e570d019e0603326e6d853d5fe8524c30d96f283ea4fe334443ad53278e5", size = 66501823, upload-time = "2026-12-21T10:00:08.047Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/af/a5bbe9680dfdabf5b2db28fc9f51b8b8ae41c23ec913f834b34281376c5f/pyarrow-27.0.0-cp314-cp314-win_amd64.whl", hash = "sha256:8979bbd1290c848e11b34d2f76fec27463d90cab1d91ce69990b1240c5832c9f", size = 30789481, upload-time = "2026-12-21T10:00:48.234Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/f4/d9bd3e99d65c4ef916fd3a21e57d1f42ce58e80b1133dd95374fa83975f9/pyarrow-27.0.0-cp314-cp314t-macosx_12_0_arm64.whl", hash = "sha256:60a032732cec6dea0c898dfb10d780139408ab919680d4fded31ee60e2299107", size = 38961420, upload-time = "2026-12-21T10:00:12.937Z" },
+    { url = "https://files.pythonhosted.org/packages/97/81/9aecb5a546c6ba5d825475a4c94de0e37c23d201596a2b440389936ea7f9/pyarrow-27.0.0-cp314-cp314t-macosx_12_0_x86_64.whl", hash = "sha256:5a75bf3e359a84576d5a0cd7ee86dede0341b7364e72ab43eeb2e55a91bc18ec", size = 42987094, upload-time = "2026-12-21T10:00:17.516Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/94/f22c7a24e5dbb367a69a56aafd5c86148494eef347f11624b89100263e43/pyarrow-27.0.0-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:d0a3c44a2a82184d3bb137673e4843da4ce010088e57809508fbcbeb07add3b5", size = 59952616, upload-time = "2026-12-21T10:00:22.518Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/93/79545af43511557b0588cb4819bbdff00bb1842743ca4b1f6234af004912/pyarrow-27.0.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:b11601f89105e86c6d4374dab465c4ad4d3e1e8472c13dcf4e69727ec037c4ee", size = 62680044, upload-time = "2026-12-21T10:00:28.318Z" },
+    { url = "https://files.pythonhosted.org/packages/58/74/4836994b01c672d3ee5882cbece82d6f0442d778aeb31b061bbdb72dd63b/pyarrow-27.0.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:c6e1b1b1557ab1787b445927f6b6398fb6a9e666c517682e71d6471fc9aa30f4", size = 63652388, upload-time = "2026-12-21T10:00:34.657Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/a4/c5302baf7689f9f09caa941a2d07112d04e9921f5db8763a07d697129a77/pyarrow-27.0.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:41e27b5b8d7678ad04737db455e49d310d937def8f10d6e3fa31607f8011ebea", size = 66475827, upload-time = "2026-12-21T10:00:40.41Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/42/ab7349c7ae281ba16733ce468cf3bc1c37c67ef3b25dd66095fe66b6afcc/pyarrow-27.0.0-cp314-cp314t-win_amd64.whl", hash = "sha256:380015c4b9fe6f47dd44767bd59fd81efdc2f9cb79d66bf7b2069eaa8520419d", size = 30957773, upload-time = "2026-12-21T10:00:44.664Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/96/575123b9201a1e6b796961bb2cf5db3cb1b0ae13b639784a16ad8c1d1f3d/pyarrow-27.0.0-cp315-cp315-macosx_12_0_arm64.whl", hash = "sha256:42fe709153bafee023a4c52e66176383a4fee1468957f7e7f21f8a0dc6fb936e", size = 38820552, upload-time = "2026-12-21T10:00:52.259Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/6a/1353ee9d9ada6466911cecd214b1b6d019460959eefd70f23e1439e5423c/pyarrow-27.0.0-cp315-cp315-macosx_12_0_x86_64.whl", hash = "sha256:117ed7924aa764429a9ed60e4f5b212b8dc18438394eefe6f83cc23504eba66e", size = 42884457, upload-time = "2026-12-21T10:00:57.75Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/38/438df5b8d682ec7d854d23ec23368c539fc97a44b1b57210cf98b3e17a17/pyarrow-27.0.0-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:5a4124fe8c2f7cc357c8c44e3540fa06466f68f8c736cb795d3609c4953d61eb", size = 59950593, upload-time = "2026-12-21T10:01:02.801Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/83/ce6b93d3ec6f5a1d508e4ab8787f5a8294b748bc59c9034c7deb364a3360/pyarrow-27.0.0-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:63478bbb053101737ed5d90e221ebaa3cc427d705d795ed00144e7be7778d2e0", size = 62722516, upload-time = "2026-12-21T10:01:08.294Z" },
+    { url = "https://files.pythonhosted.org/packages/93/3b/3bac15e0cffa8892194f7d9bb66c13b15ced8fb4059a2932cdb1e1999ef8/pyarrow-27.0.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:01b5658433949da84b33d2ad0ef5daf9e03dc010b6daec7065d779fc299e38da", size = 63622559, upload-time = "2026-12-21T10:01:13.697Z" },
+    { url = "https://files.pythonhosted.org/packages/67/3a/3c5612e2e19187230caec5e35d2cd905bec6915781a93277a492a7260d25/pyarrow-27.0.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:4580ab29d6050c14f669fa4e66337fba5eac4c79b35e0afab6f426b9802a727b", size = 66500235, upload-time = "2026-12-21T10:01:19.409Z" },
+    { url = "https://files.pythonhosted.org/packages/98/de/802709e59666bc4e564edad2e8fedc43d4431103b65a73478971c8bf77e7/pyarrow-27.0.0-cp315-cp315-win_amd64.whl", hash = "sha256:ef68c2248145154a8729687519268dfab8f7db60143e47843e1dfc4c525d367d", size = 30789097, upload-time = "2026-12-21T10:01:59.423Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/6f/d581677ed91cece7f54f564d8daa26850f41728e7c009282f40d7e174805/pyarrow-27.0.0-cp315-cp315t-macosx_12_0_arm64.whl", hash = "sha256:1f8a4226419792bdb6a5f16502ccccdd1119ae2da8faf7ae4c5ad80fd4739a6f", size = 38953540, upload-time = "2026-12-21T10:01:23.964Z" },
+    { url = "https://files.pythonhosted.org/packages/de/42/ad6adfe30da7e804ba90f81ca728117c50c5ead1c27512f8f890b3269378/pyarrow-27.0.0-cp315-cp315t-macosx_12_0_x86_64.whl", hash = "sha256:0d06575a684f2cae2376c94948784143ddc1952faae9f675729e20598f3d9f6a", size = 42976394, upload-time = "2026-12-21T10:01:28.307Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/36/3702ae0a37fc9409057a0f18261e87e57bfca57f82702ab90eafa7b4d251/pyarrow-27.0.0-cp315-cp315t-manylinux_2_28_aarch64.whl", hash = "sha256:304686669248661e1ab9e40bf9c5fbf22468683b10f219b2ad9f5b01523e5261", size = 59946094, upload-time = "2026-12-21T10:01:33.608Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/f9/694ba62929bd32b3271f552eccc86256d8f7513684536edb70ec371a1fb5/pyarrow-27.0.0-cp315-cp315t-manylinux_2_28_x86_64.whl", hash = "sha256:c612f37968e1c09d310d75cca08eeb03c39124bddf27cfb84534ca969aaea91e", size = 62674392, upload-time = "2026-12-21T10:01:40.209Z" },
+    { url = "https://files.pythonhosted.org/packages/94/28/ec6b05a314a90c41c1113e1fbd64b4ea35d1dd17f0284ebd1384dbc7aca8/pyarrow-27.0.0-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:d5885b31f436326d7ae6f023d78fd8be08be547d07d56362e530bc3e57059baf", size = 63642338, upload-time = "2026-12-21T10:01:46.074Z" },
+    { url = "https://files.pythonhosted.org/packages/37/90/04260edd988ffbb8bc0a514c62ea272a0a575886922ee2ada06f09a63097/pyarrow-27.0.0-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:4e11bb7f76a321f25322f57f723384a4442ee19ca9bb07636ff722bdff282109", size = 66466896, upload-time = "2026-12-21T10:01:51.402Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/b4/fc538e5589616d1116377ca664b0874cfcef8df4320db552dbe0febf8044/pyarrow-27.0.0-cp315-cp315t-win_amd64.whl", hash = "sha256:0454ecb883d0d86d8c3292c59c10d1db19d6e360851a8fcfb41d96f16a2dbbea", size = 30940915, upload-time = "2026-12-21T10:01:55.535Z" },
 ]
 
 [[package]]
 name = "pybase64"
-version = "1.5.3"
+version = "1.5.4"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/fa/53/f8977a23c5cbabe6e6f7b04a240a9331d57f80b61b57e0c4cc3573725994/pybase64-1.5.3.tar.gz", hash = "sha256:76263bd1d5bacec2bef9bd030fee074132c6725b290686523dfc76065222f9c3", size = 280181, upload-time = "2026-12-13T09:53:07.737Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/05/61/8381fcfc5fe6c7e2f60cdacc10fac81f1c4d6bdd8eabcfb8fc6822150668/pybase64-1.5.4.tar.gz", hash = "sha256:b22859ca3348b4df69b06b0bd058e344a26bc48c105d354b9381e8820ffa6af0", size = 279256, upload-time = "2026-12-20T11:14:05.591Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7f/06/521ee6a41f624a766e55a1a88e07eb16dd1b486d12a76dd0bf26050d2a71/pybase64-1.5.3-cp314-cp314-android_24_arm64_v8a.whl", hash = "sha256:6786ee291a3c7a1703b18ad1b737bb3465a2ac52fc9db42de11e70fd4f433dfa", size = 43452, upload-time = "2026-12-13T09:50:44.663Z" },
-    { url = "https://files.pythonhosted.org/packages/5a/70/f5255bccbc20d531cb7c1aff5483d25b509ecd75e9832efabc7ec973e7ac/pybase64-1.5.3-cp314-cp314-android_24_x86_64.whl", hash = "sha256:a311713aacf0167e605bfe873ee5822f1378f8f555cac6c4804b87dac3d31991", size = 51262, upload-time = "2026-12-13T09:50:45.669Z" },
-    { url = "https://files.pythonhosted.org/packages/4a/31/17b12a0639e44999b1ae151c5db7290d7608042960b275ff1ac00402dcb3/pybase64-1.5.3-cp314-cp314-ios_13_0_arm64_iphoneos.whl", hash = "sha256:49b5379f2d88da040116084fe0f62c4f2a273623ad57a4be1426b1748cea1012", size = 40810, upload-time = "2026-12-13T09:50:46.629Z" },
-    { url = "https://files.pythonhosted.org/packages/30/09/3c598015de33091d59ca993a7030689420820846aa910fc4c6bd1e5700bd/pybase64-1.5.3-cp314-cp314-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:70aa87a1bf396db69d540dafa5a116fb912106160dc8086b85d9798d34a6bdcf", size = 41378, upload-time = "2026-12-13T09:50:47.578Z" },
-    { url = "https://files.pythonhosted.org/packages/8f/a3/29c5ce637bf2a0324a097ad40c673ee02ae9bdfc8233007aead110f05f90/pybase64-1.5.3-cp314-cp314-ios_13_0_x86_64_iphonesimulator.whl", hash = "sha256:ef3450ae597aa81727a7cfc3a05f90c47aed9cfa19a136188a49ce86e77e37b7", size = 49643, upload-time = "2026-12-13T09:50:48.496Z" },
-    { url = "https://files.pythonhosted.org/packages/2d/84/2bd1d728cdf5998db7f8395298842b9332991a0cddcc92bc9d83b8cbe38e/pybase64-1.5.3-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:a482a51506ae4ebf10c9669775d126cc9a744d1c237b1f9010e6150431955b45", size = 50528, upload-time = "2026-12-13T09:50:49.478Z" },
-    { url = "https://files.pythonhosted.org/packages/99/ab/a18ec918e02d56837061b6476e0d9f0706d73e9085d352144337d5195bc4/pybase64-1.5.3-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:857b1de93b5b009f22fa4ac987103a8441390cb4f051719ccd1a1cfdc78c1178", size = 42061, upload-time = "2026-12-13T09:50:50.469Z" },
-    { url = "https://files.pythonhosted.org/packages/74/8d/c381a0399c760ae5709db58116f2da6a4bdd47a7c81b52c336fde60c1ed3/pybase64-1.5.3-cp314-cp314-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:66f2ac4a99a58443e9dce0a6cfe054eb0cb830ca3d6f05ea3b521437614e6757", size = 56104, upload-time = "2026-12-13T09:50:51.393Z" },
-    { url = "https://files.pythonhosted.org/packages/54/6c/95cbe4d48dab21ac4ae11f21d24b30d09aaa0a48c3678061ae67a819b83a/pybase64-1.5.3-cp314-cp314-manylinux1_x86_64.manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:a4f75ec2c18460a7c2c69aa454ba94082519b19b016679204002ce2fd3014c14", size = 55440, upload-time = "2026-12-13T09:50:52.344Z" },
-    { url = "https://files.pythonhosted.org/packages/7d/60/5632b27cc3328ff36e7e2fc24a7e0c2ae15108c1d7b0409a853ec502eb2d/pybase64-1.5.3-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:592a0f7e73e9990c75332b7a99689c79ea79d16625e16d030b9dbadfea454ae3", size = 46652, upload-time = "2026-12-13T09:50:53.321Z" },
-    { url = "https://files.pythonhosted.org/packages/d7/8b/8cb8bc4392b6af41540aa44b465792f1614ad7a07fd0f1dbfe932f1dbf9a/pybase64-1.5.3-cp314-cp314-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:0ee46c28325be3ca57c43966b65e79a3615e6cb34b985287204e9a326f645f7b", size = 41138, upload-time = "2026-12-13T09:50:54.291Z" },
-    { url = "https://files.pythonhosted.org/packages/86/14/3c2719a797ae0720ea68dcd7411708ed6ffbad807b44fc13b61a8f7dc233/pybase64-1.5.3-cp314-cp314-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:f6216b6178f1e8f7e8c54f654cb2c47cfcc88ce980a84027c1c452ae44a741d6", size = 45635, upload-time = "2026-12-13T09:50:55.206Z" },
-    { url = "https://files.pythonhosted.org/packages/cf/c3/4e5ad455376754f8118eea14c2b34eee10ede345703fbb1f1d9b966f3c38/pybase64-1.5.3-cp314-cp314-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:8100a38beef0b9a14c174443518ea3c6cc1dbcedb90de32b70f3f97bdc78c53a", size = 44530, upload-time = "2026-12-13T09:50:56.193Z" },
-    { url = "https://files.pythonhosted.org/packages/b2/1c/0cd6a64db34a42985ecb038bafa1534502b0d89069d84463f14bd0da5d57/pybase64-1.5.3-cp314-cp314-manylinux_2_31_riscv64.whl", hash = "sha256:6459864f1995bdd4a72f297c29c61391e0b6702f2e45b9a2ec8e4ea83b87b50b", size = 44518, upload-time = "2026-12-13T09:50:57.162Z" },
-    { url = "https://files.pythonhosted.org/packages/21/c3/7675b0163ff97a3513cdd00744a22243e97fe6038fa55d65d1446468ecef/pybase64-1.5.3-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:b10ef7ad92df6be344411b60b2648da154d7057f3296460fe7dd7c6148fce9f5", size = 46341, upload-time = "2026-12-13T09:50:58.218Z" },
-    { url = "https://files.pythonhosted.org/packages/2e/51/075bd8952b8cba9b6292207b0cec2f9517dec6f0616be77b953b12e9d5de/pybase64-1.5.3-cp314-cp314-musllinux_1_2_armv7l.whl", hash = "sha256:1a37e9c2a1160be13b9e420bb46ef940407bda7f47f9a1acc5941fbfdbba7d90", size = 40634, upload-time = "2026-12-13T09:50:59.192Z" },
-    { url = "https://files.pythonhosted.org/packages/cf/49/ca468069fc676fa8ba74a790b23973ffccce384dedadf67b628b6eb8fbc3/pybase64-1.5.3-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:b29ef6593fe76fddff69c77768b3ee07cd5c3579a6d80457c0da7b089e395919", size = 56517, upload-time = "2026-12-13T09:51:00.357Z" },
-    { url = "https://files.pythonhosted.org/packages/12/16/d6fdcbaa43169cf38651aae73576266d01386ee98e908fa4ca2c2238bb08/pybase64-1.5.3-cp314-cp314-musllinux_1_2_ppc64le.whl", hash = "sha256:cda34f80146fda82a7343ae2efca07f624c8539606e0227e156452afe8097af0", size = 45166, upload-time = "2026-12-13T09:51:01.43Z" },
-    { url = "https://files.pythonhosted.org/packages/61/61/5a7e2e2b82a9f3a7ced1b79219c7a2d609643f5f3c7455afa4049fb3ec51/pybase64-1.5.3-cp314-cp314-musllinux_1_2_riscv64.whl", hash = "sha256:1254e5829dd6dac1861617028bf1177cda7dafe2333790dae85eec9581516c45", size = 44899, upload-time = "2026-12-13T09:51:02.417Z" },
-    { url = "https://files.pythonhosted.org/packages/2b/04/d1f11c8a9848316fa357e8db3a94e64b1ee94d58427bfef90fcc74b27396/pybase64-1.5.3-cp314-cp314-musllinux_1_2_s390x.whl", hash = "sha256:acaf830c52c21f0c62567b8138042460b6145aaaae3a9414d48f39a704f6f44b", size = 44958, upload-time = "2026-12-13T09:51:03.379Z" },
-    { url = "https://files.pythonhosted.org/packages/78/e4/8051809d6083b0afa937a27d8607c5d00e7c0d2bfe0b6aac38ad369b64da/pybase64-1.5.3-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:71f06edd47359694a4dbe7f807e33b903ec07031f7c0926b117928c285c2232b", size = 55707, upload-time = "2026-12-13T09:51:04.348Z" },
-    { url = "https://files.pythonhosted.org/packages/db/00/64a97c46e80d62a14b6037c97a7e8f9e062fb8d0cfa6c1e7212af608045f/pybase64-1.5.3-cp314-cp314-pyemscripten_2026_0_wasm32.whl", hash = "sha256:d425f5c0588704f5550913842b8dceaa4cdccd7249fe08187cfb6037af83d96a", size = 33550, upload-time = "2026-12-13T09:51:05.33Z" },
-    { url = "https://files.pythonhosted.org/packages/0f/0a/16211c9de0d82a71d8abd807f52b4a763e7139ab6f919d9e32dd1fbd18b1/pybase64-1.5.3-cp314-cp314-win32.whl", hash = "sha256:1e271164b802fe23713aa87af7f68b290830259448c044f17d0f049c674a5ba7", size = 44450, upload-time = "2026-12-13T09:51:06.258Z" },
-    { url = "https://files.pythonhosted.org/packages/93/03/90dddb289b622cc98f02fed8a3124ff1c1ca0061d1e606e510c66b99a73d/pybase64-1.5.3-cp314-cp314-win_amd64.whl", hash = "sha256:ce503653c198688f114d698e4b20eeb64baed4a8cf0b27cad5d82e3ed1902b00", size = 47071, upload-time = "2026-12-13T09:51:07.254Z" },
-    { url = "https://files.pythonhosted.org/packages/c4/5e/eb38b154b4843fbb8294e7a4d0e2dcec660c39eddbe37e5b488c20875971/pybase64-1.5.3-cp314-cp314-win_arm64.whl", hash = "sha256:5e57cf84ab2e8642d49972866a3546308105280b94963113ba463691cbd6fa76", size = 43652, upload-time = "2026-12-13T09:51:08.292Z" },
-    { url = "https://files.pythonhosted.org/packages/8a/b0/7f3399dd4e1ee0ca4258eb90504b877eef17ad7d6ec0d247e18432e90ba7/pybase64-1.5.3-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:e8c95e13a4d078bcc6023f6d57a3abbb197cff81db5e071a1eb48d7476480bb0", size = 50535, upload-time = "2026-12-13T09:51:09.305Z" },
-    { url = "https://files.pythonhosted.org/packages/48/20/1b611026017d98a9ec904f2afcf94b416f3ba1cb95b23f937a119b21d8b3/pybase64-1.5.3-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:2c90d359bea64cdb05c71e15809d27445fe100ff58cfcf9041a9f410bf023f64", size = 42096, upload-time = "2026-12-13T09:51:10.439Z" },
-    { url = "https://files.pythonhosted.org/packages/b0/16/438951ab276c76ed76288ede761020c8bd09502e5f5a2beb2299c850373e/pybase64-1.5.3-cp314-cp314t-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:b547227c4374124487c6801d6127daf01d9833917a803436cac7f6d0efaf86f5", size = 56112, upload-time = "2026-12-13T09:51:11.371Z" },
-    { url = "https://files.pythonhosted.org/packages/70/42/92b7a86e3169a8c56b03fbc243a4ffd7f94c445da1c83e61362f47d74fd0/pybase64-1.5.3-cp314-cp314t-manylinux1_x86_64.manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:e4395030e1f17da4418dd5c39ec29e4ecc3ea0949c985cd50f19e1ce09f8b5ba", size = 55576, upload-time = "2026-12-13T09:51:12.333Z" },
-    { url = "https://files.pythonhosted.org/packages/94/7a/460ef2a19a20717a11fe14187752247fcb61b3045e84abf0e41cd70deea7/pybase64-1.5.3-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:854d427406c06b11156d407dad3bf6e1bf40d7fc623c458c717d058cf7fe025c", size = 46715, upload-time = "2026-12-13T09:51:13.325Z" },
-    { url = "https://files.pythonhosted.org/packages/b6/ee/f52d6e11d57cd20a59d2d174cb2fd8e7a82da113efd7214dcd6ca3ca2783/pybase64-1.5.3-cp314-cp314t-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:10300091c3ebe0947e9ab5ca6cb2207a647cd66d7e800dfa9bd3f0344def1708", size = 41151, upload-time = "2026-12-13T09:51:14.384Z" },
-    { url = "https://files.pythonhosted.org/packages/ae/4a/5f955d359f6e1983bbd3282477ca66d3eb9110d9fc29874f77e3308b0284/pybase64-1.5.3-cp314-cp314t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:82d633cc487a8a611c8704bbd6a93051cd2a036348ff4fab8988cb690246822a", size = 45685, upload-time = "2026-12-13T09:51:15.291Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/84/38bc912ba44a08e5f2358d2aa4ec25b6af7c78462ade888ae550f044a219/pybase64-1.5.3-cp314-cp314t-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:675bb759522fb5b66e9b14b1e5a86ffbe3824938fde2543eb8356413d6a349b5", size = 44652, upload-time = "2026-12-13T09:51:16.285Z" },
-    { url = "https://files.pythonhosted.org/packages/1c/e4/80e78facf0c04e5c61a28cf31b774333ade8ab6d76afb689a500b9a4f20f/pybase64-1.5.3-cp314-cp314t-manylinux_2_31_riscv64.whl", hash = "sha256:124304e0d61d8967749da4c3549e1736be7d28991f07144011c3cd2c0b77e80d", size = 44679, upload-time = "2026-12-13T09:51:17.513Z" },
-    { url = "https://files.pythonhosted.org/packages/80/34/4308d61aae4e7f56fd580260c140b550b3f98dac4b8486810d4f2c9c6b39/pybase64-1.5.3-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:61e28fd5a7f0816407bf0951feba40bd6825dba9043d089337c65dfdc6fdb15b", size = 46447, upload-time = "2026-12-13T09:51:18.47Z" },
-    { url = "https://files.pythonhosted.org/packages/c9/bd/6c44f13efc55998a4d5a452d8be67a3d32fa1057cf9aa7ff6553af5fbd6b/pybase64-1.5.3-cp314-cp314t-musllinux_1_2_armv7l.whl", hash = "sha256:fb1b472982fc8a6527baecbd1490388d8ea75c84b5a27d91b45b89e79b2f3347", size = 40583, upload-time = "2026-12-13T09:51:19.434Z" },
-    { url = "https://files.pythonhosted.org/packages/77/a6/7cbfb80dc74de41c6c871c4f07a47f5e5ef371aa1d6a4fed2a6aed0f8b61/pybase64-1.5.3-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:46ea6a96a3115111ebc38dbdc88e77e1f759461d836a20b9b6aa81d5f55f32b9", size = 56480, upload-time = "2026-12-13T09:51:20.389Z" },
-    { url = "https://files.pythonhosted.org/packages/8c/da/bf90d1d582b63ee1290c46b829b5f03bcf6c89d3495f5ac06fe1f8152cee/pybase64-1.5.3-cp314-cp314t-musllinux_1_2_ppc64le.whl", hash = "sha256:b064bf65602f1f7644b07e065e38ffafd299c383435ae0d0d6d7aa6d3d3c874d", size = 45215, upload-time = "2026-12-13T09:51:21.565Z" },
-    { url = "https://files.pythonhosted.org/packages/3a/fd/e6ab605b8337d80b115a8905a23ae6c6f66f57875aa7617ee2d591f38338/pybase64-1.5.3-cp314-cp314t-musllinux_1_2_riscv64.whl", hash = "sha256:beff955fc2e0642d9abb660810e60b90f7ccce62ddf1928ba9ef6219a367cdb2", size = 44970, upload-time = "2026-12-13T09:51:22.523Z" },
-    { url = "https://files.pythonhosted.org/packages/66/fe/0840e0d3d640d1ffc616b4538ef1fa7a2aae8ff216bef78462e9594a6acf/pybase64-1.5.3-cp314-cp314t-musllinux_1_2_s390x.whl", hash = "sha256:62d40562c6aa7117b244efdf2b4a09a011d9a235aa069aecade98a6e82237633", size = 44781, upload-time = "2026-12-13T09:51:23.47Z" },
-    { url = "https://files.pythonhosted.org/packages/0c/da/580e00422a19cf2afe88418b5e94f687d88e16c1635345403a0ac11bae74/pybase64-1.5.3-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:66193b4e0c3a51f2af391139659248f0bfc84388b1ab2251a1245159fd2f6c43", size = 55715, upload-time = "2026-12-13T09:51:24.649Z" },
-    { url = "https://files.pythonhosted.org/packages/47/d9/53ffb4bbec3937a1c7f072e24c5d24c189ea68373ec2db30114e2839f629/pybase64-1.5.3-cp314-cp314t-win32.whl", hash = "sha256:5bb9ab4de621fb15f1b39fbe81fb9f76f95330a963d52dd43ef715b2c12a448a", size = 44521, upload-time = "2026-12-13T09:51:25.588Z" },
-    { url = "https://files.pythonhosted.org/packages/86/0d/6c385c30a2b2d555285cc7a7142102b0ff433738c4da1b209b3c2faf41c4/pybase64-1.5.3-cp314-cp314t-win_amd64.whl", hash = "sha256:2541d82c696a844b449e803309948b09f869d16d30772d17143a229008235079", size = 47389, upload-time = "2026-12-13T09:51:26.575Z" },
-    { url = "https://files.pythonhosted.org/packages/81/b1/e91cb0d34a590f1b17856d167b2b0e6d758c5fc51b18c95289398668cd25/pybase64-1.5.3-cp314-cp314t-win_arm64.whl", hash = "sha256:8de8209a511318b7ee79c3fb4548c20075874f127ebaca8b564e56c105378bbb", size = 43726, upload-time = "2026-12-13T09:51:27.557Z" },
-    { url = "https://files.pythonhosted.org/packages/e7/cb/b213314f257cbb1e9b48bd8187101ee7988cecfc3d79de820b657f8b41ba/pybase64-1.5.3-cp315-cp315-android_24_arm64_v8a.whl", hash = "sha256:ed384048874d15c27fc9ea86452dd8e5b34f8332766005e31b136ddd2ac60f49", size = 43482, upload-time = "2026-12-13T09:51:28.542Z" },
-    { url = "https://files.pythonhosted.org/packages/19/0b/adf5abe4c05e70b1b30bd743cf3c5a877a82a58af911183e5c86f63a52b9/pybase64-1.5.3-cp315-cp315-android_24_x86_64.whl", hash = "sha256:89ee79d2a6d19f14c36bcf5c00a6b43af4788bb988b1c603a753c98a53b87949", size = 51336, upload-time = "2026-12-13T09:51:30.174Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/c8/f57eef9994754cfd7726a62c8e04b6075d0484c2da5f3861d938171bb3db/pybase64-1.5.3-cp315-cp315-ios_13_0_arm64_iphoneos.whl", hash = "sha256:b291d1197f0edd9c443e96e9af4c8ee2d3df139d16673cbbfd4fcf00bb743a7e", size = 40777, upload-time = "2026-12-13T09:51:31.423Z" },
-    { url = "https://files.pythonhosted.org/packages/ad/a4/d765264d818147b0be934866b66ab5e66159e072a99a0c7dd71c00c90d30/pybase64-1.5.3-cp315-cp315-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:e10807dbe90f1cb0e4c8571b3086813f55e00799e7385bd3c64a565b4d7ee08a", size = 41375, upload-time = "2026-12-13T09:51:32.34Z" },
-    { url = "https://files.pythonhosted.org/packages/32/d1/5ff6a88f895b2042919bd632ac86c8594e3548813b1ce4f84d9a901b5fde/pybase64-1.5.3-cp315-cp315-ios_13_0_x86_64_iphonesimulator.whl", hash = "sha256:92d13d2afe187d6df4df9ae38e2a59acb85a50fa5812873dff5312c284fbbc64", size = 49649, upload-time = "2026-12-13T09:51:33.301Z" },
-    { url = "https://files.pythonhosted.org/packages/30/43/12c5268fb95915412247831fc57caaa876d5a98f5494197fbf208a26a08d/pybase64-1.5.3-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:17e187478315c6dd24ea9ff91ba48a6e32466307bccd76fab2cc91333f9fe084", size = 50537, upload-time = "2026-12-13T09:51:34.373Z" },
-    { url = "https://files.pythonhosted.org/packages/55/2a/53dbca47b2c0dcb077f5775d06dee60d99711d62b5108ba41800304b99c4/pybase64-1.5.3-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:915ac4529a0a46efc0d19c52037035f8cbd1497eb564438dad20a8dc36e5c47e", size = 42073, upload-time = "2026-12-13T09:51:35.335Z" },
-    { url = "https://files.pythonhosted.org/packages/25/d7/8360e8a8091ecafe1a17b066132801d70880d1fb6534765d21792bdf0d46/pybase64-1.5.3-cp315-cp315-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:2781fc20e786586afdcca5c9a7334ed989c34d265c8908c7ce9bbef2cd79c1ba", size = 56085, upload-time = "2026-12-13T09:51:36.493Z" },
-    { url = "https://files.pythonhosted.org/packages/59/4e/98c20e16ee398c1e88cbb699345727e4897b3d29a598ff6b31eb4b0aaa72/pybase64-1.5.3-cp315-cp315-manylinux1_x86_64.manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:4d8955a2f099f2f1557eaa16113fd3a1ce01798cafbb1519b9e856170f2564e9", size = 55422, upload-time = "2026-12-13T09:51:37.495Z" },
-    { url = "https://files.pythonhosted.org/packages/d8/ad/69258ab1ce6c184c04fde1046c0ddfb8f7994763a13ed25fe6aef027f5af/pybase64-1.5.3-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:0e522532c05bed7bc8322e590df798de8567c5925a33f8f707e21d420cfa652d", size = 46637, upload-time = "2026-12-13T09:51:38.494Z" },
-    { url = "https://files.pythonhosted.org/packages/33/5e/8fe8c01699a9ad25cd2c2245eed91baef43e483fb89d463de6cb9b6ce83a/pybase64-1.5.3-cp315-cp315-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:2a51ed1dd5d98f97bbe66ea9104213930bfd0df049542b2b0bd9cb835a2ca12f", size = 41133, upload-time = "2026-12-13T09:51:39.503Z" },
-    { url = "https://files.pythonhosted.org/packages/24/a2/0c1f18e726ec76b593ac373299c174b7b741db032b81fbdbdef79768ca6d/pybase64-1.5.3-cp315-cp315-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:a8430466a09e40899a4ad92e6b50ba33248b77cd9356f3fbd8e09cb7a22c703f", size = 45595, upload-time = "2026-12-13T09:51:40.507Z" },
-    { url = "https://files.pythonhosted.org/packages/ee/69/e630e35b1b60d2ed1c549b7fcac9694fa3ce9f32f9f1780cf77c6012d1f3/pybase64-1.5.3-cp315-cp315-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:ac4abecda090761458b6af0b1090daa99931f832d3fe9dcbb9002df20b77c1b6", size = 44500, upload-time = "2026-12-13T09:51:41.494Z" },
-    { url = "https://files.pythonhosted.org/packages/ff/f1/e3707f74722d6e06d10d63a90be9cdbce45cb61fe75d8372da6e149c2abf/pybase64-1.5.3-cp315-cp315-manylinux_2_31_riscv64.whl", hash = "sha256:69a2a83150ec108a6ccced1a603f17353b13d0c5724599a9c108ee472a5c3266", size = 44530, upload-time = "2026-12-13T09:51:42.505Z" },
-    { url = "https://files.pythonhosted.org/packages/81/a2/cb90a9f7e24bff60dd4ab8f17fa3393ae4123bdf4e27ec9b28ced681698a/pybase64-1.5.3-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:4fa16ae47c835508f3ed9dd2ab5c9c71eafc15c601b995dad2ebfd964bb3727c", size = 46313, upload-time = "2026-12-13T09:51:43.716Z" },
-    { url = "https://files.pythonhosted.org/packages/d2/df/9f0c7426360dca0dc768dd07c5ad232e2340123c021a28f2de374240f818/pybase64-1.5.3-cp315-cp315-musllinux_1_2_armv7l.whl", hash = "sha256:30869c113bb193c626775e2ce2354cfc5554c36bba07a38379dc78672742bba9", size = 40639, upload-time = "2026-12-13T09:51:44.665Z" },
-    { url = "https://files.pythonhosted.org/packages/ca/e1/3ab99b91045ef1d9dc624fa2442c2e2e49c65b8ce1f0537eb3c9395bc4c8/pybase64-1.5.3-cp315-cp315-musllinux_1_2_i686.whl", hash = "sha256:83a351f20715f11adec860c2f1b5923313f275eab3d459da60c1bee3725469f9", size = 56509, upload-time = "2026-12-13T09:51:45.602Z" },
-    { url = "https://files.pythonhosted.org/packages/f3/33/8ae413b9bd28ec9affb0c8c9cb8c8c2d6bf4f3db512b71e2f12984d35764/pybase64-1.5.3-cp315-cp315-musllinux_1_2_ppc64le.whl", hash = "sha256:b631e06cf47cb6a188a7246bf4ec2fa50cef7d400dfab95b940c77b543ed0ed3", size = 45131, upload-time = "2026-12-13T09:51:46.574Z" },
-    { url = "https://files.pythonhosted.org/packages/2c/bc/91c5f0b32b0576b80676114b6c7ea218316dcda0088646efe4bdd10824d3/pybase64-1.5.3-cp315-cp315-musllinux_1_2_riscv64.whl", hash = "sha256:f43ce148f17fa88021a10c6eee740ec6ede740b37fa16b68707df854f846b217", size = 44894, upload-time = "2026-12-13T09:51:47.61Z" },
-    { url = "https://files.pythonhosted.org/packages/0b/fb/5f6a087303425e343ed589991e8c9fc724e75386db1745b09a545551b133/pybase64-1.5.3-cp315-cp315-musllinux_1_2_s390x.whl", hash = "sha256:b4d4defb7dc7a2581ddc642c12b77bb593d01f49bfc4f9389ab29ccd8bfb3cb0", size = 44913, upload-time = "2026-12-13T09:51:48.63Z" },
-    { url = "https://files.pythonhosted.org/packages/46/29/44e4f020b5ebd2fd91f8672c6c450d88d9c6ab3f85b9dffd092d8211a925/pybase64-1.5.3-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:bc1a33579b08a408f53d09e0abcf89d8e48778727d3d370debd40671db10e23e", size = 55697, upload-time = "2026-12-13T09:51:49.645Z" },
-    { url = "https://files.pythonhosted.org/packages/3a/53/1f040b8d1121756c7b931cf21b24143533d364a9b78014bd45e9a858e580/pybase64-1.5.3-cp315-cp315-pyemscripten_2026_5_wasm32.whl", hash = "sha256:b392ceabcd746cc878f246a4f007ed856b5e651e028300263d41374a4be5b659", size = 33533, upload-time = "2026-12-13T09:51:50.657Z" },
-    { url = "https://files.pythonhosted.org/packages/aa/12/a7ef31b5f9e0818b3746a75ffcf78236a6aa1bec75a8eb5b885211b0d0cb/pybase64-1.5.3-cp315-cp315-win32.whl", hash = "sha256:28721c3a944faba1b2a789e4e6601b639851f8deb3aeb8d60fd19b8d591cfa9c", size = 44472, upload-time = "2026-12-13T09:51:51.561Z" },
-    { url = "https://files.pythonhosted.org/packages/45/7d/1a8a96d8e5a8c2d6776534d657b521472b0150d0ae3ee1334ac91f92c1ec/pybase64-1.5.3-cp315-cp315-win_amd64.whl", hash = "sha256:34f65af86e63ca30bfbbf65181101cb4f15c2a8c5c264579f45309c81005dea4", size = 47081, upload-time = "2026-12-13T09:51:52.581Z" },
-    { url = "https://files.pythonhosted.org/packages/e7/04/5799e69637bf02da00ebb304418c801ea5b081c33aa4cfaacf2833075be8/pybase64-1.5.3-cp315-cp315-win_arm64.whl", hash = "sha256:78b1fddce24653bf24e2e5284db3445439df18a1b63625d0a5ffe5e955e7d799", size = 43660, upload-time = "2026-12-13T09:51:53.573Z" },
-    { url = "https://files.pythonhosted.org/packages/d6/aa/c5b857bb8a7fad2cf12b5ae381f28eb7cf7469fc4242a584c97cd8a984ca/pybase64-1.5.3-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:73e4cbc353f5ebb80abba29008b36537d52b66e7968ceb910c2d6766f71b5467", size = 50559, upload-time = "2026-12-13T09:51:54.577Z" },
-    { url = "https://files.pythonhosted.org/packages/7f/6c/cfc95f88d4df965f23951531efe3a311bb8560467110b1a10bd40f36da36/pybase64-1.5.3-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:3db3f2829aa048e9d11b50746575a74e16d6a6e32a9acc14cbe7f75d3ac93fbe", size = 42053, upload-time = "2026-12-13T09:51:55.535Z" },
-    { url = "https://files.pythonhosted.org/packages/a9/ae/51f5fe349683b39b5797251671c5a6d2d34ca7a93187b81a02a310311ec2/pybase64-1.5.3-cp315-cp315t-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:7ea4f973b5b6d35113971be6e2253dc19c9dc3d53fa67b4844b2c6fb84279c5e", size = 56150, upload-time = "2026-12-13T09:51:56.475Z" },
-    { url = "https://files.pythonhosted.org/packages/cb/b3/e1d08a90307022434f0ab53045c6c20ff4cd496494f7cc4b3c5cd63d0a6c/pybase64-1.5.3-cp315-cp315t-manylinux1_x86_64.manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:cc741a1706b7c328a4fbb5376b2bea3f4cea4cc83ff2bbff2972773d97e9a068", size = 55616, upload-time = "2026-12-13T09:51:57.464Z" },
-    { url = "https://files.pythonhosted.org/packages/b3/2e/3e4a62cf20e9e3eedc94e0a6d7083d0bd21909a604e17bf8de30c4280beb/pybase64-1.5.3-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:a972e53bca2f08511dc074f3238427bb8aaf571a97c70c1fb1e73deee42d1c1e", size = 46709, upload-time = "2026-12-13T09:51:58.455Z" },
-    { url = "https://files.pythonhosted.org/packages/cd/94/c4605b1d8c0ee0910d835b22e14b569e1768c307e03695d4a35c2a388f61/pybase64-1.5.3-cp315-cp315t-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:cc8b3079922ff1e12468bd0082b7b551045344e7ae66e33e0eae594e2ae84aea", size = 41208, upload-time = "2026-12-13T09:51:59.906Z" },
-    { url = "https://files.pythonhosted.org/packages/89/a9/74c4eddf8a8efab2a6b0064ee5bec36190cc2feadc90da9c8032efbd21cd/pybase64-1.5.3-cp315-cp315t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:202e67e67b2e27b0d54c0dd8a00bca4c7ec79ab719389bbea32259d60a0a4d10", size = 45586, upload-time = "2026-12-13T09:52:00.999Z" },
-    { url = "https://files.pythonhosted.org/packages/71/cd/b4975813ed12dae45a3bc6137ac052f29f77926ec70d9655f82aa3052f2a/pybase64-1.5.3-cp315-cp315t-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:46dca18817112cc422a0d245e2e9dce369ab30829e35f16e50117bcfa7162a04", size = 44678, upload-time = "2026-12-13T09:52:02.17Z" },
-    { url = "https://files.pythonhosted.org/packages/d8/14/1ead54ac06edbed9240e77194d174496945364862156e37dd45fb10fb8b5/pybase64-1.5.3-cp315-cp315t-manylinux_2_31_riscv64.whl", hash = "sha256:4bd8af20a0550471048a4ff91934e11570ef08be9561c338e567e2ad3865b8c7", size = 44699, upload-time = "2026-12-13T09:52:03.38Z" },
-    { url = "https://files.pythonhosted.org/packages/c6/49/bb128c4ef57a727a33d7c14838c327d5c7ebfb93e2b0712e2d6b9c235b70/pybase64-1.5.3-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:d333fdf2b8811a59ee73d21357580f95d0559f48723c3f5569f8e187af8a35da", size = 46489, upload-time = "2026-12-13T09:52:04.354Z" },
-    { url = "https://files.pythonhosted.org/packages/f7/03/7a67606b6f9971fed484a8d0f8e80f4ae88175ad1d8d5ea3a6909eeba9fb/pybase64-1.5.3-cp315-cp315t-musllinux_1_2_armv7l.whl", hash = "sha256:a2cd04390df59b8d7c9f86890fdabcd2d190587ecf582d7a228382696adb13de", size = 40594, upload-time = "2026-12-13T09:52:05.304Z" },
-    { url = "https://files.pythonhosted.org/packages/a6/05/2999373c0e2793df9e35945998449443dcc9840947dd78cb539d2d03d5aa/pybase64-1.5.3-cp315-cp315t-musllinux_1_2_i686.whl", hash = "sha256:6a1e2ad12657df2e2f8c8670d7b18d8f681edb96114207e061bea16edb346bb9", size = 56515, upload-time = "2026-12-13T09:52:06.265Z" },
-    { url = "https://files.pythonhosted.org/packages/6f/b7/0bacdd0b8c4a13f809dd16200b40b2eb14fc3bb0c4cabf7b37a8c470c8d4/pybase64-1.5.3-cp315-cp315t-musllinux_1_2_ppc64le.whl", hash = "sha256:daba1d7708af43a33504e195a50139ceef5dd8a043ef5428544e8aa13e123751", size = 45207, upload-time = "2026-12-13T09:52:07.486Z" },
-    { url = "https://files.pythonhosted.org/packages/70/20/78a33ffd4c67712d222b10c42dddf01d8367c894b79747a21d545367f919/pybase64-1.5.3-cp315-cp315t-musllinux_1_2_riscv64.whl", hash = "sha256:1aae1fd5e20578c66a28ecb20b5517f17aee9563b206f29b0563fd96a755d444", size = 44997, upload-time = "2026-12-13T09:52:08.848Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/2d/e69182abbf78ca1f7966876d36c41f5f818c1f137b4b36f40d5bf28eef89/pybase64-1.5.3-cp315-cp315t-musllinux_1_2_s390x.whl", hash = "sha256:6757a842ce1bcf6d50dbcf33c0d5271c8cd88a441049b8387a99e51a930dc8b2", size = 44866, upload-time = "2026-12-13T09:52:09.991Z" },
-    { url = "https://files.pythonhosted.org/packages/3c/6d/55f1749de3784c61d77598b31ea8a66d32acf2c2990577cfc78cbb8ee281/pybase64-1.5.3-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:ea0cf390fa9304d408f2e5068986c9c4593480db1c9e6a43356ccc071fa6ff60", size = 55835, upload-time = "2026-12-13T09:52:10.982Z" },
-    { url = "https://files.pythonhosted.org/packages/61/bb/87dcea3ba7d4c21d21720444633c7b2db61edbb7c75eae24dcc0d54d4ec5/pybase64-1.5.3-cp315-cp315t-win32.whl", hash = "sha256:e327dd72e4b3cc19a71f85397c36a69ea7351a63485034858f46f291a2e88346", size = 44511, upload-time = "2026-12-13T09:52:11.946Z" },
-    { url = "https://files.pythonhosted.org/packages/e7/69/d03e5e8903650c41549f149402b064072ef28b7081cff27f0f6f5fa0299b/pybase64-1.5.3-cp315-cp315t-win_amd64.whl", hash = "sha256:bd04064c52cc06c1b39bc13bdee443e7e17e64d97d7eadc9c5ce2e9aa30f3a09", size = 47366, upload-time = "2026-12-13T09:52:12.941Z" },
-    { url = "https://files.pythonhosted.org/packages/c3/ff/d70761dbe551924f1479a7d29e5b9b0a71874b58fce1ccac5b6c43a1ff2d/pybase64-1.5.3-cp315-cp315t-win_arm64.whl", hash = "sha256:b2d5418f90a0ecc16cf92f9d3b3606e71dcb491d0dce0e9884a5a1245260ba7c", size = 43719, upload-time = "2026-12-13T09:52:13.912Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/a3/51e1e91c17ce6d0a62ea78e1f4e8871145a0df3cc8e79f22f6f016d55627/pybase64-1.5.4-cp314-cp314-android_24_arm64_v8a.whl", hash = "sha256:e8c7070f36f1d0e28da9ef2a07c74528149f6cdaa18022a4e88c1547b221f59f", size = 42534, upload-time = "2026-12-20T11:11:47.949Z" },
+    { url = "https://files.pythonhosted.org/packages/08/02/17b2cb955d248b938d960b5868f56d1e0cbfb6cefcaa8d9f0602405c6d4a/pybase64-1.5.4-cp314-cp314-android_24_x86_64.whl", hash = "sha256:f1720467bf20e66be1631c53077485cc46723382bcbde8e80ad6611d83cdb008", size = 48462, upload-time = "2026-12-20T11:11:48.824Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/d8/63a329d1fe274210cdc5873b020d044b326507a0877a054c6faece86984d/pybase64-1.5.4-cp314-cp314-ios_13_0_arm64_iphoneos.whl", hash = "sha256:9c9633f9f5c812789559538315c9730937c81703bd59f3a0dee809849d33f3ad", size = 39765, upload-time = "2026-12-20T11:11:49.776Z" },
+    { url = "https://files.pythonhosted.org/packages/39/9c/5ddfc541949491707b727d92c9860eef8e40354481cef09cede7ffccfd34/pybase64-1.5.4-cp314-cp314-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:81d8318abb98db8b330a92f9ab779b04a17df5b54cee747e0ceaa5fc1fff19ec", size = 40314, upload-time = "2026-12-20T11:11:50.672Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/2a/7fa6fe9358316433292074f448da8420545711b65f8d62428f8a245c827d/pybase64-1.5.4-cp314-cp314-ios_13_0_x86_64_iphonesimulator.whl", hash = "sha256:a8883e875a93f825edbd674ff013e9d02359698546232e5287beafa679ad85fd", size = 46680, upload-time = "2026-12-20T11:11:51.517Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/44/baa6c592d9a5bdde0dc4672bce59833fb8a60dcce886e5cf0b2d633297d3/pybase64-1.5.4-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:303d19eb42a62fde7b10db235e0489ca8514ea1b379139778015ee23dbbeca97", size = 47500, upload-time = "2026-12-20T11:11:52.471Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/86/a1d1a4a58a6de3eb30c25fda78ab62ddb83ed804a00f02f89655c5254c7e/pybase64-1.5.4-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:a02d1d091ed7ff2f3e0f4c51917bf70193b993e70ad8879c5b05ed176bb37d42", size = 40987, upload-time = "2026-12-20T11:11:53.466Z" },
+    { url = "https://files.pythonhosted.org/packages/df/cd/46c63adc632bb4e7b7bb3daa02b4a5a00f1e49b9a23d06087778d32dca02/pybase64-1.5.4-cp314-cp314-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:d2cf82bdd75119a8e7f4c2aa5eb499bc1ab029508f44b657fe1eacced3a73bfd", size = 50997, upload-time = "2026-12-20T11:11:54.485Z" },
+    { url = "https://files.pythonhosted.org/packages/29/d7/b10ee9c022063e8753ab2b3699a2524a1b3aa57ee353b18f50296a29d4df/pybase64-1.5.4-cp314-cp314-manylinux1_x86_64.manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:94ebb248da23cee40b59b3817582d4e6bad5b03e6d762a10a9e1adf004ee39b7", size = 51100, upload-time = "2026-12-20T11:11:55.426Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/b6/ede841ef0e97becc3aa3837bed4bd498896568ab0d87ff5db5f5df5fbc47/pybase64-1.5.4-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:8db03ba16b9ddce4abb3a3ae16458f7e42a454a8c6ce26fe3e298c5f70a1cf2c", size = 45526, upload-time = "2026-12-20T11:11:56.304Z" },
+    { url = "https://files.pythonhosted.org/packages/da/f2/b757032f3ab55075877e4c428dfcad992761e136d6b61dd004c6778f2b29/pybase64-1.5.4-cp314-cp314-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:0dd5317fb13496cf17565c419924bb0f8ab8981c142f111c049e960eca47b8de", size = 40914, upload-time = "2026-12-20T11:11:57.202Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/ca/2ab5e54c6733fd63abd2b49d7185d501138048d7a0c52e280f2e9ccf1fe3/pybase64-1.5.4-cp314-cp314-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:cc84b259fd97fb6a81e8c5e33a997cc158c831020d38f9ea927e6836f0d62129", size = 45266, upload-time = "2026-12-20T11:11:58.065Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/b0/9cb27da43fd11252a7dff1413ead7a84ed8998af0d489381f042a1ef1d3d/pybase64-1.5.4-cp314-cp314-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:15174ce1f84eaa69b61d49b6756813665fc377088ed1a5fa9516e51e38d6be04", size = 44383, upload-time = "2026-12-20T11:11:59.098Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/d6/24bfbb583edfebd1b23a21812a8421d8e7910072c5dd6fd3cb64d4e9f6dc/pybase64-1.5.4-cp314-cp314-manylinux_2_31_riscv64.whl", hash = "sha256:347e4182aaeee6bf2d9009944ec307e3e0490c174cf031699657f67acf589e79", size = 44035, upload-time = "2026-12-20T11:12:00.034Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/00/545af459a05dd57a6781f8e5537a293b287efedf1c4a92e1aba6e922f677/pybase64-1.5.4-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:da5b38b76a6faf2fa034b4ee9fcd848e354aaeab0e8e85e7b68bd2a38e9a5ab4", size = 45206, upload-time = "2026-12-20T11:12:00.989Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/94/162fd14a623f613d635a3a48d5930c51e9fb1053bf764b96ac1784bcb847/pybase64-1.5.4-cp314-cp314-musllinux_1_2_armv7l.whl", hash = "sha256:d3f9fcdbca0ae8bc6660348e4d082369c5a5ccd75840a93aade2c7230cfe96da", size = 40459, upload-time = "2026-12-20T11:12:01.896Z" },
+    { url = "https://files.pythonhosted.org/packages/43/fb/a422a369352e9b781158f531825a14634ca3ddcbabb88a49e5818d99d858/pybase64-1.5.4-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:178ea88da7008fee86b659b5a3dd04c7b4d2f4bbb60488f327ce4fca084cee7a", size = 51278, upload-time = "2026-12-20T11:12:02.792Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/a0/4a3b7e8ad5b34075fa94a986ce4412d40427e3ede7de67f54454a3f529c5/pybase64-1.5.4-cp314-cp314-musllinux_1_2_ppc64le.whl", hash = "sha256:6da40be95d103aff2655755eddf1754940fd16089faefecf0a2b24bb323fedf0", size = 44805, upload-time = "2026-12-20T11:12:03.886Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/09/deea5d187f9aac6223f3afb3b6bb1a64866d5f76daefcee0d16b3b3f11c5/pybase64-1.5.4-cp314-cp314-musllinux_1_2_riscv64.whl", hash = "sha256:9861bf1a1dc0c0219972b737cf45135c65c3b6c3826374ac77f5d480e9ba2f2e", size = 44482, upload-time = "2026-12-20T11:12:04.801Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/47/4bf2a5595efe4f7c8cd9cb4c08a6cf3a576fb2f487f72480a89203a7b9df/pybase64-1.5.4-cp314-cp314-musllinux_1_2_s390x.whl", hash = "sha256:7a8046a123de4b7452f6ebfdfb64576b275ee102e9315fad4559eab6510819b0", size = 44596, upload-time = "2026-12-20T11:12:05.708Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/8b/f44129a37b995fcbc65f5800a92d8fe333a45805e387f860cb41765be765/pybase64-1.5.4-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:c01036cab14af769f1a7243a205266e8340a4e055b8d707c5c18800c430318db", size = 51287, upload-time = "2026-12-20T11:12:06.594Z" },
+    { url = "https://files.pythonhosted.org/packages/20/52/3ffb451c22a98a874f70b59d48991e384cb105ded36495e2c6c9b047746f/pybase64-1.5.4-cp314-cp314-pyemscripten_2026_0_wasm32.whl", hash = "sha256:33e58a3ddcad5f58babb77283f252ff3eea50c5c14e369be2cc034dc348e03bc", size = 33619, upload-time = "2026-12-20T11:12:07.528Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/1d/3183089a54e95c16866b1cc14807400438ebaa5ea030f5dd4016707487ec/pybase64-1.5.4-cp314-cp314-win32.whl", hash = "sha256:9ceada951e471435b386e8a2cbb63d15806cbb0e4f68e46b1f5143c6f516f5e0", size = 42910, upload-time = "2026-12-20T11:12:08.461Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/57/f8e10f0145b0c26e0c26f48d22ecc18baef15c94b25acc797210fc671e95/pybase64-1.5.4-cp314-cp314-win_amd64.whl", hash = "sha256:186c1738c69ee62ac86b423f474c93a68763d7cc8fd220389df28cfa6acaa490", size = 45528, upload-time = "2026-12-20T11:12:09.456Z" },
+    { url = "https://files.pythonhosted.org/packages/82/3e/b2eed9e4665a688b7545514a419096d4ca3c696e2096f950d334bb99cd38/pybase64-1.5.4-cp314-cp314-win_arm64.whl", hash = "sha256:eb8c54209fce6fccb741d8891ddfe3902bf06b2d36d6ad3ae77234cd9e5893a2", size = 42473, upload-time = "2026-12-20T11:12:10.541Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/1c/5bdc47c4ed9706b4d9efb947ad688028be002022394dee049113ef7ec00e/pybase64-1.5.4-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:c397ce4b245a4b4bd016edfd99dba774b8ac387cdd81c20c1b716297f9caf64b", size = 47507, upload-time = "2026-12-20T11:12:11.638Z" },
+    { url = "https://files.pythonhosted.org/packages/40/0b/e942e8b0e29b0348a408737ac927a258088443eae522f8837b37ebd89864/pybase64-1.5.4-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:36966d5f7188ddfe077f772ce59550ab7d69730cc541de4ddeb5e1762379d5d1", size = 41003, upload-time = "2026-12-20T11:12:12.601Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/fa/616cf9f3da215a01d4574723a0e975028b3568bb90f0e711f8d7b22366c5/pybase64-1.5.4-cp314-cp314t-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:7e99306a2b55beaef44e21e34b6e0d577c27168928fc81cb3ba9f3ca6f511d63", size = 50971, upload-time = "2026-12-20T11:12:13.514Z" },
+    { url = "https://files.pythonhosted.org/packages/37/ac/b70057de4efe550ed77d8854917ae86a7ba5895263bc35c07af713b755be/pybase64-1.5.4-cp314-cp314t-manylinux1_x86_64.manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:4105350444cee4f0daa47a66a1eda815cdbc9508e3a8adfd0a10dc588988e9a6", size = 51193, upload-time = "2026-12-20T11:12:14.511Z" },
+    { url = "https://files.pythonhosted.org/packages/05/5f/b0c659997352c7570f02ff5bf6377712da4360e91021a6d2e8f1401b9566/pybase64-1.5.4-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:35f876e3ca7080bdb2d3ae9dbe4c62b03507a445b1a355f03c8f976c79ed130f", size = 45575, upload-time = "2026-12-20T11:12:15.431Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/83/db7657bcf725dec0d8d2d5b54fe545687bccc0b791a7775fbd336c0a4863/pybase64-1.5.4-cp314-cp314t-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:4fd187dddc8b7a5846ce11a17b12e7ae178d0b3eaf49373cfa2ab8edb0374c98", size = 40971, upload-time = "2026-12-20T11:12:16.354Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/d2/a4b7856909ece89b2fdcefaf95216c36cd806298c6678a293610af43345a/pybase64-1.5.4-cp314-cp314t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:8ebc9164214ea78adfd8331818f780448921ee8526e7a061fd9dad0a0bd1a93f", size = 45305, upload-time = "2026-12-20T11:12:17.222Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/9f/0e116cdc4ce2f51c80ce2d5d40d90ee6e84dea4fae0829c7ab0579040031/pybase64-1.5.4-cp314-cp314t-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:3ded98d3d9f11d86eb946d0dabc63f90105ce9f88e409f3c2ae3dc4ccce5162d", size = 44485, upload-time = "2026-12-20T11:12:18.283Z" },
+    { url = "https://files.pythonhosted.org/packages/98/8f/529d0a22cce24b70c6f2f80b8b36083d479f82dd5793366f1d807c8aeeca/pybase64-1.5.4-cp314-cp314t-manylinux_2_31_riscv64.whl", hash = "sha256:d66b8ee6c6d5be6d3f6b04c504c952fe7e52af908f1ad8e84e89d1d095fa8e55", size = 44170, upload-time = "2026-12-20T11:12:19.243Z" },
+    { url = "https://files.pythonhosted.org/packages/43/2b/8cb66a0c878ef85cc1a742f436a2435089aab03f7de842c55a7c252f3d49/pybase64-1.5.4-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:599460180062952ddc05932996b0b7a2adc202cc70e7bf602a4237dbe4764331", size = 45290, upload-time = "2026-12-20T11:12:20.231Z" },
+    { url = "https://files.pythonhosted.org/packages/0f/ad/991876b1c27de039f0f3bc2e30404a117068bc97813b5d9addfbdb49602a/pybase64-1.5.4-cp314-cp314t-musllinux_1_2_armv7l.whl", hash = "sha256:5f400e8573c0a2b0a75c88dc07ec96fe2dabd8702cb98418873edf3f3f1632eb", size = 40394, upload-time = "2026-12-20T11:12:21.219Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/7a/3aa4ccb4c9f33f3667f88f7a3dad4f6963c30aa1f8af31cfbf1f7b9b48bf/pybase64-1.5.4-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:a7ffda7914369919779903d01b1f1425b6417559dbdf73c9159b7aa97703899c", size = 51196, upload-time = "2026-12-20T11:12:22.095Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/62/ed28cab284bb136c9084bc8451180c8027742baea52cf47c7ca1330cf9ab/pybase64-1.5.4-cp314-cp314t-musllinux_1_2_ppc64le.whl", hash = "sha256:83ed6c8ee75d0882a27fb49b02e9b6cbc7d2f91de90162d661a15fa23f2bea6c", size = 44838, upload-time = "2026-12-20T11:12:23.051Z" },
+    { url = "https://files.pythonhosted.org/packages/85/2b/c5df9c6e585c526140aa9172bd289465f4100e69f50d662091a183b34e43/pybase64-1.5.4-cp314-cp314t-musllinux_1_2_riscv64.whl", hash = "sha256:b4235a905b30c88c38513968b0bb1e5bd152ce4dea4dc25f5c2837be78a35ee7", size = 44550, upload-time = "2026-12-20T11:12:24.066Z" },
+    { url = "https://files.pythonhosted.org/packages/09/c0/23d443f39416a740d8c6071fe02f8f3ed07241278f2140169edeaf4b5847/pybase64-1.5.4-cp314-cp314t-musllinux_1_2_s390x.whl", hash = "sha256:b3238eb047ab7d1936b15fc74f9b575756e1d2ca8445c0c625328e80623352f7", size = 44402, upload-time = "2026-12-20T11:12:25.09Z" },
+    { url = "https://files.pythonhosted.org/packages/92/54/2f5635693c2783650156454f10775102dec3b5a95fdcc514cd2f75988f51/pybase64-1.5.4-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:3780a31397fedf3dd847e9331ce7cee45ef0829aad0b93de8a6744cf7c18e5c5", size = 51308, upload-time = "2026-12-20T11:12:26.101Z" },
+    { url = "https://files.pythonhosted.org/packages/75/d9/c86e76b396bb2a82a8d42fcfad02b3756a3a4be4f5b25a8f656d9b597721/pybase64-1.5.4-cp314-cp314t-win32.whl", hash = "sha256:78aecde6bcaf27ed5812c5940655fc840122fa01d8b158f9947905c690f4af17", size = 43001, upload-time = "2026-12-20T11:12:27.029Z" },
+    { url = "https://files.pythonhosted.org/packages/77/70/5a954b14a3c41a0b0c6d0f5b474f265925cde600a0940a4bee7884d4a86a/pybase64-1.5.4-cp314-cp314t-win_amd64.whl", hash = "sha256:10631e7ec07291d8de4320100392f9cc798004d52f318dde1e4d2a3fddb286e3", size = 45856, upload-time = "2026-12-20T11:12:27.966Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/0e/63ada18e504926d011910e18659f1cec6f87ec5f4203c6bb05f8e2e2180f/pybase64-1.5.4-cp314-cp314t-win_arm64.whl", hash = "sha256:0ac944c5616102d8be1f211979e2039589a99250e7afa1be8a4787d79fce9e85", size = 42534, upload-time = "2026-12-20T11:12:28.935Z" },
+    { url = "https://files.pythonhosted.org/packages/25/f9/94529e0065a4a947c13c78fa351291bee4ef166ede3967b74f5decdf9cd9/pybase64-1.5.4-cp315-cp315-android_24_arm64_v8a.whl", hash = "sha256:e2a05e5d508426c09468a389a0394e59b628c29ac9d109777a8312e5c63d5624", size = 42585, upload-time = "2026-12-20T11:12:29.824Z" },
+    { url = "https://files.pythonhosted.org/packages/62/3b/467c65fe4ab1d0efc874d1e5c40d50eef16a6783d0ed18ab0506fc3d7c63/pybase64-1.5.4-cp315-cp315-android_24_x86_64.whl", hash = "sha256:40cd65e3007e57d2e3b84ff793783cb5c84b83699c9e5e9d5f7480481f6467c5", size = 48594, upload-time = "2026-12-20T11:12:30.682Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/2c/cc315d308671fc78c079c2e78928a79865d6a6ad53b8a175fc055702fd40/pybase64-1.5.4-cp315-cp315-ios_13_0_arm64_iphoneos.whl", hash = "sha256:8664bc595541145b75ece89ec990b11499d9c9828602630e331e35ea17793afd", size = 39749, upload-time = "2026-12-20T11:12:31.665Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/12/9ef51d0613c3f29f07f360b085bd9b5effbaed40a8b1b9697d34675c8947/pybase64-1.5.4-cp315-cp315-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:851070934648d804d83d2acaaadac7d2bc4bb23cb3676393f2c2ffd5edaa0068", size = 40286, upload-time = "2026-12-20T11:12:32.546Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/4d/66636cd272171aca4f8a412dcfe71680f7a66bbc8aa2e10c2dd8f2f7b045/pybase64-1.5.4-cp315-cp315-ios_13_0_x86_64_iphonesimulator.whl", hash = "sha256:53c89814b6ae4d0b5ce2701c63917d33ea7308ef49a960d4afb648fb94fdc8df", size = 46658, upload-time = "2026-12-20T11:12:33.425Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/d8/e0b985a61abc3e071e307f0997a8768fd3bf74b849ac76924d9e63423ac5/pybase64-1.5.4-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:64a7d7b3b0823c6b81fc9ea1e1a83e9f745054ba2c0097d5cf6e60853ff6537b", size = 47497, upload-time = "2026-12-20T11:12:34.367Z" },
+    { url = "https://files.pythonhosted.org/packages/76/5a/2bcdf0febdcd8e25968415fe5a548dac893badf0547db32d85d213416fc8/pybase64-1.5.4-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:b36306e0f347da610540ef6cc3a688e8804f768a65b8b82d47b63541fd2b7ead", size = 40984, upload-time = "2026-12-20T11:12:35.352Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/4a/c98f334533b8bd14cad2650aa734e457c2c2017b7d6e452e7560699f31cc/pybase64-1.5.4-cp315-cp315-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:2fc9f1e11dd3ef687beb00e9bd5a02e959b3200d84021ddf960f205392f062f4", size = 50969, upload-time = "2026-12-20T11:12:36.227Z" },
+    { url = "https://files.pythonhosted.org/packages/55/5e/34e7dbd2e1f4b4d0d7f5aa4a861b120c4c1859d652604be09edc59316e13/pybase64-1.5.4-cp315-cp315-manylinux1_x86_64.manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:2539d71d620798ffc1e2f0bc544108738ffba5902720e70db7b0ef8f336465ba", size = 51085, upload-time = "2026-12-20T11:12:37.256Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/2c/8c1d546282c8e5817b786d0d876866f81e55e92c473e671c17d7b9b25ea3/pybase64-1.5.4-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:ff212af0ba2900c32fecf1373bf2636f52cbff58e4950101bd407d3c8d23ca61", size = 45528, upload-time = "2026-12-20T11:12:38.213Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/22/6009ac055f28f996092250fa739662e334b8e08c865ff8c8abd46022d112/pybase64-1.5.4-cp315-cp315-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:8f664f4430f9f3dda68508656929ba3b5328f6a05c9d3177b334f9b532e0cb7b", size = 40933, upload-time = "2026-12-20T11:12:39.125Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/2a/fcde9df94e83adaec353343929a4b6e5d0ae42f7ea46b05f9a9e3d837e41/pybase64-1.5.4-cp315-cp315-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:13120b8192d1c9d258a4b30d208daf09587ed6e900d941ed176572df1ac62250", size = 45241, upload-time = "2026-12-20T11:12:40.063Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/0f/d2ddbc4a52aec78f5e5d3280c341d6fbb74baa29ae8c393a4a5d661790c8/pybase64-1.5.4-cp315-cp315-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:d8b5b9f25a783d5b76128336ccd8c8445621a10ed8c71a0d98f78785608123cb", size = 44350, upload-time = "2026-12-20T11:12:41.01Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/b3/c75eeb8f1e5ce7c72fd77c72ab6a3adf9a7294bafa9b60095b76daa6fbe1/pybase64-1.5.4-cp315-cp315-manylinux_2_31_riscv64.whl", hash = "sha256:278cff1c5debe31ee96f497b31868ce5989cbd79989b503e0a57452f9f29fafd", size = 44026, upload-time = "2026-12-20T11:12:41.924Z" },
+    { url = "https://files.pythonhosted.org/packages/04/55/3a0722132672dbd92a3ffc6e8534e0d100effbe023db3faeb3b69901d9c3/pybase64-1.5.4-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:555d1f8e160b7677413d82ca37536e689f23e499b8d00766a719828b10cc7dfc", size = 45195, upload-time = "2026-12-20T11:12:42.847Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/7b/d8eb392401ae9e9de46399555f842a27bdcf57bdf68152f1c8cd78132f62/pybase64-1.5.4-cp315-cp315-musllinux_1_2_armv7l.whl", hash = "sha256:5a39ef6e294d0e0bae8bfc83aa8cc9f1bd282a91cfa5478964c342970852692c", size = 40452, upload-time = "2026-12-20T11:12:43.835Z" },
+    { url = "https://files.pythonhosted.org/packages/67/05/b5a99a7b064348240124dcea6362a328a06b4b86ff7a3fabf92361414a3c/pybase64-1.5.4-cp315-cp315-musllinux_1_2_i686.whl", hash = "sha256:069c738504a2fc518dc4db1d54cffb245871875381ae2c331db86c50ccb5b27a", size = 51285, upload-time = "2026-12-20T11:12:44.693Z" },
+    { url = "https://files.pythonhosted.org/packages/de/b0/6f00ec7eec2429abfbc92697c813bec98a96b50e345186990ff878f5ef0c/pybase64-1.5.4-cp315-cp315-musllinux_1_2_ppc64le.whl", hash = "sha256:937195fb8ab6b96c48bcb28e57037123559759c433d53781c4978b5470397326", size = 44805, upload-time = "2026-12-20T11:12:45.633Z" },
+    { url = "https://files.pythonhosted.org/packages/26/24/4e780c8231e280727c8360c205b79dea7915b369baa1414afa1b4c5e1770/pybase64-1.5.4-cp315-cp315-musllinux_1_2_riscv64.whl", hash = "sha256:0c092f30388f47e2f325cea0aa91f21e840efbefd99a176ce49acb22d4703b6e", size = 44471, upload-time = "2026-12-20T11:12:46.582Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/26/f0a56feea5a3d5a960e01c74dd8c8010d93cddf859941fbf85c9b1838c07/pybase64-1.5.4-cp315-cp315-musllinux_1_2_s390x.whl", hash = "sha256:6a363d40ee79b8197a1a26bf36f35e036d6f8dd4ffb67ac02e45d8438ca06eb9", size = 44574, upload-time = "2026-12-20T11:12:47.487Z" },
+    { url = "https://files.pythonhosted.org/packages/04/2b/1610549f8415e03d6a95e45a4d4b58bdee48657bff7d242f63c04e4fe6cd/pybase64-1.5.4-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:1888e42d1966044d8d4112cc9f9b0b9090fccc088e0cb6a2e96297b60e2355f4", size = 51297, upload-time = "2026-12-20T11:12:48.805Z" },
+    { url = "https://files.pythonhosted.org/packages/35/0d/12df07fa7cea5b0844d8e4471a0bb75230e1a0eaa4160d5738c3f16fc817/pybase64-1.5.4-cp315-cp315-pyemscripten_2026_5_wasm32.whl", hash = "sha256:af2667b96e7c803a39264cd0d5cbf831285cb84014094bfd839b8642456c9610", size = 33657, upload-time = "2026-12-20T11:12:49.74Z" },
+    { url = "https://files.pythonhosted.org/packages/11/91/dff7768707f397e3ae497a52c557c77b27590614d7345bf9529afe6b52ea/pybase64-1.5.4-cp315-cp315-win32.whl", hash = "sha256:475cb0c12f9226b4caf8817c02779a557e6310f4f217d2b56b95d1bc9d9e6c0a", size = 42946, upload-time = "2026-12-20T11:12:51.097Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/f1/d143a745f97aad24e716cb128da7a595bc17855d5c224ae1af9f8a012895/pybase64-1.5.4-cp315-cp315-win_amd64.whl", hash = "sha256:31769cb98b18a5ddb5c2972187808c850b633efcf6d4614fa65dd6440d3625f1", size = 45522, upload-time = "2026-12-20T11:12:52.671Z" },
+    { url = "https://files.pythonhosted.org/packages/4c/4e/13aeeabf42a4deee396092712fa76563a75422adec3686cebeae57745e31/pybase64-1.5.4-cp315-cp315-win_arm64.whl", hash = "sha256:d3c19c15ba854d3b028215ac3d22fb9548b61aec9ec8c5dbcd08d2bde1da951d", size = 42473, upload-time = "2026-12-20T11:12:53.89Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/a0/47b21897c3859f0383a81d5539a3e406dee7011970f2cd36c0338fc4aa9a/pybase64-1.5.4-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:0a3c15b72fd93c5d35d2a2514114e4144766e8c5c66515801e81587369222678", size = 47508, upload-time = "2026-12-20T11:12:54.818Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/22/c07e737ca363717e2b22bb9ded33ee92ad2279783a2ce5552383fe619086/pybase64-1.5.4-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:b53755916ebe095cea21f732626561ca4bdc86a7d63a4ec71689d1f868983a8f", size = 40962, upload-time = "2026-12-20T11:12:55.704Z" },
+    { url = "https://files.pythonhosted.org/packages/83/e2/02c81e6ead6ebde3b7c5344f92b4c6f672931ae81bb20693b14b0c46a1cd/pybase64-1.5.4-cp315-cp315t-manylinux1_i686.manylinux2014_i686.manylinux_2_17_i686.manylinux_2_5_i686.whl", hash = "sha256:634d53a2c6c306c8bb432b24fb4da10038897fe177114204a0ae45cf2e42e84c", size = 51024, upload-time = "2026-12-20T11:12:56.597Z" },
+    { url = "https://files.pythonhosted.org/packages/56/88/2ebb3374dbb71f053900b8b566274574428ec692318d78b3d21467557ebe/pybase64-1.5.4-cp315-cp315t-manylinux1_x86_64.manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:013f291f681fd7396043078cb32822b2404b459adf5d883de1be50f9317ec946", size = 51241, upload-time = "2026-12-20T11:12:57.563Z" },
+    { url = "https://files.pythonhosted.org/packages/17/f4/1fe85b80eafcac1ccbce6a3fa23299b06034dc202690db8a063a926e8e12/pybase64-1.5.4-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:383b8b4c1c5978558a63dff7a17ea0c1e6d9f721bee95f7128c48f813226241a", size = 45541, upload-time = "2026-12-20T11:12:58.501Z" },
+    { url = "https://files.pythonhosted.org/packages/54/f5/4aea0c4af203220c1e79ccd988d168af2bc0d32214bb804d3566ce72a148/pybase64-1.5.4-cp315-cp315t-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:e22d7554963941ce96ec335eb2a23f33ebc44b850068bd563e56376be6b8744a", size = 40981, upload-time = "2026-12-20T11:12:59.478Z" },
+    { url = "https://files.pythonhosted.org/packages/95/05/dbb2be30409a9f4a650c5f9a79a9e04db760e0f7237e89d885024a09d3d7/pybase64-1.5.4-cp315-cp315t-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:2a31d6bf921d151f358c40c6f38b03683c99e6978737be10f279b83b0909f077", size = 45238, upload-time = "2026-12-20T11:13:00.337Z" },
+    { url = "https://files.pythonhosted.org/packages/47/dc/7e95209e2a91dbfc4fbb9da176a443314350730b964604b3ddf7f81c2493/pybase64-1.5.4-cp315-cp315t-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:d1ab99ea7d9d598af8428df820c8783c989df8d40b044e131e594aeb38aba34b", size = 44522, upload-time = "2026-12-20T11:13:01.302Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/42/8f5e1494d1bffa378450845f9bb1db62719b6204f3cccbaafbda42a8cc9c/pybase64-1.5.4-cp315-cp315t-manylinux_2_31_riscv64.whl", hash = "sha256:d011f3693e5061e2121c1a7db3e3c7456016e057efe8a8c6870bac5b7bc48de4", size = 44175, upload-time = "2026-12-20T11:13:02.243Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/80/9f5d238f26aa22798e1c5a0ad422fb83d254c3d2af18df695bcd05f5e2ac/pybase64-1.5.4-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:06ce4da07a1719ab746cc59da622871e4d7750135b2250ad4bdf396aa005dcf5", size = 45346, upload-time = "2026-12-20T11:13:03.169Z" },
+    { url = "https://files.pythonhosted.org/packages/23/46/c39de639410e525d702ee4ccc56c8a60061489cced9c350600621a79a21b/pybase64-1.5.4-cp315-cp315t-musllinux_1_2_armv7l.whl", hash = "sha256:2093b3ae25a48bdbcf1cb1b15c685a1ea0efb53db5146f09bd795070c1d19628", size = 40408, upload-time = "2026-12-20T11:13:04.059Z" },
+    { url = "https://files.pythonhosted.org/packages/87/29/687d359d696c648da8a2aca0be969d5cfc191c736611ca7d06bebfa5207c/pybase64-1.5.4-cp315-cp315t-musllinux_1_2_i686.whl", hash = "sha256:0c1bdd53add517db3b0e7ab861eaf3767279076f434076c1d2b07271ec30d509", size = 51241, upload-time = "2026-12-20T11:13:05.118Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/f9/cb6012f89185f0a40368be5812a0b459e85758e152d8ac91ca3c28274be7/pybase64-1.5.4-cp315-cp315t-musllinux_1_2_ppc64le.whl", hash = "sha256:f1c87164413f715229ebf19fa226ecca1e4992bd0a484a190f993293af91f75f", size = 44841, upload-time = "2026-12-20T11:13:06.049Z" },
+    { url = "https://files.pythonhosted.org/packages/dc/63/a3d0030492df4c0bc38c7be582ace711a88e1255bc80f8153f288b0983a4/pybase64-1.5.4-cp315-cp315t-musllinux_1_2_riscv64.whl", hash = "sha256:797c137b8da98bd21a94c32f97f1b1225038cae4a93d2e9f94de4970b38c5d9b", size = 44567, upload-time = "2026-12-20T11:13:06.982Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/d4/a75172ca429f4abfec30b8b07c1bef2cd9bac1a4f0c63150f58d92c3ae5c/pybase64-1.5.4-cp315-cp315t-musllinux_1_2_s390x.whl", hash = "sha256:2f1602566f284d4b22ddb8360ed896316936d52ba83d82c03b590f3221ab6155", size = 44497, upload-time = "2026-12-20T11:13:07.931Z" },
+    { url = "https://files.pythonhosted.org/packages/14/70/0eb1ab4350f07890865e96cc27331f6956d315ff20e5e41515c66069d521/pybase64-1.5.4-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:6d8ce7bf73b7b58004f2a8986b1171da41b5af1af95f98436dffbc3180694a6b", size = 51410, upload-time = "2026-12-20T11:13:08.909Z" },
+    { url = "https://files.pythonhosted.org/packages/16/99/10f71304babc26705ad4869322e2fe7ace81589cd502d5463764bfa30538/pybase64-1.5.4-cp315-cp315t-win32.whl", hash = "sha256:935fb96c4001d0ffccf5ef0e04071c30577144bd8da555982c2209035cc0641a", size = 42995, upload-time = "2026-12-20T11:13:11.613Z" },
+    { url = "https://files.pythonhosted.org/packages/91/77/040a6393bc72d47986e964f72f73b397ddbdc2b185c9b3da58116005d196/pybase64-1.5.4-cp315-cp315t-win_amd64.whl", hash = "sha256:3fe968abc0d2bdf10991deda78d8e726b5923a922573c7101558d57243aa68f0", size = 45837, upload-time = "2026-12-20T11:13:12.575Z" },
+    { url = "https://files.pythonhosted.org/packages/03/e4/daaf65640b97a0cbef940362bdac50371617c0886e598a8796e600b75a09/pybase64-1.5.4-cp315-cp315t-win_arm64.whl", hash = "sha256:05cd6d0fa51f72a92f9e50be52e1b2d65757381e442ad2ffa367d6ba3e6e75a6", size = 42536, upload-time = "2026-12-20T11:13:13.492Z" },
 ]
 
 [[package]]
@@ -4295,8 +4295,8 @@ dependencies = [
     { name = "apache-tvm-ffi" },
     { name = "einops" },
     { name = "nvidia-cutlass-dsl" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "torch-c-dlpack-ext" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/5f/18/6c2a20d00dff254f154fb3b951f4e5a0377a60122c17385e5f08d5f5b5e1/quack_kernels-0.6.5.tar.gz", hash = "sha256:dd9405a4a6fa35fc3a5a18fe35b46a14b0bf7e3ad9fe2451903e355047ac471d", size = 846876, upload-time = "2026-09-11T05:08:20.621Z" }
@@ -4766,10 +4766,12 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "tokenizers" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "tqdm" },
     { name = "transformers", version = "5.21.0", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-6-agx-ai-vllm'" },
     { name = "transformers", version = "5.27.1", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
@@ -5028,8 +5030,8 @@ dependencies = [
     { name = "numpy" },
     { name = "psutil" },
     { name = "setuptools", marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "tqdm" },
     { name = "typing-extensions" },
     { name = "z3-solver" },
@@ -5118,17 +5120,16 @@ version = "2.14.0"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'",
-    "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin'",
     "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "fsspec", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "jinja2", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "setuptools", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "sympy", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "typing-extensions", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "filelock", marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "fsspec", marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "jinja2", marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "setuptools", marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "sympy", marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "typing-extensions", marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.0-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:d0f78744000a7863cc3f1eafaf511d4b9944f079f08277de6fefe4b01f4d41b9", upload-time = "2026-09-02T00:26:19Z" },
@@ -5144,34 +5145,35 @@ source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin'",
+    "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'win32'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'win32'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'emscripten'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'emscripten'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "fsspec", marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "jinja2", marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "setuptools", marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "sympy", marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "typing-extensions", marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "filelock", marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "fsspec", marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "jinja2", marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "setuptools", marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "sympy", marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "typing-extensions", marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.14.0%2Bcpu-cp314-cp314-linux_s390x.whl", hash = "sha256:266a253980047f3c037191f45d7e7ecfa838d13102141ca57b86fcc892663004", upload-time = "2026-09-02T18:32:17Z" },
@@ -5192,20 +5194,79 @@ wheels = [
 
 [[package]]
 name = "torch"
+version = "2.15.0"
+source = { registry = "https://download.pytorch.org/whl/cpu" }
+resolution-markers = [
+    "sys_platform == 'darwin'",
+]
+dependencies = [
+    { name = "filelock", marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "fsspec", marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "jinja2", marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "setuptools", marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "sympy", marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "typing-extensions", marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:0d2b2d9674fa0b9b3f50e83231aa6545a0b19e437a52f0af939a224faaa45515", upload-time = "2026-10-28T13:17:13Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp314-cp314t-macosx_14_0_arm64.whl", hash = "sha256:628f54cb55a2363a5f14471a80c1b6efb63724449d2611ad2772fb5d4c42d19d", upload-time = "2026-10-28T13:17:20Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp315-cp315-macosx_14_0_arm64.whl", hash = "sha256:06a686eb717cd3d1662363082820be45497318887c596d691af0af0c7649c8f0", upload-time = "2026-10-28T13:17:25Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp315-cp315t-macosx_14_0_arm64.whl", hash = "sha256:02ac0b22211c1984e5dc002d2e57fdbc13d32116537ea6ae1a0c9d07cafce0c9", upload-time = "2026-10-28T13:17:32Z" },
+]
+
+[[package]]
+name = "torch"
+version = "2.15.0+cpu"
+source = { registry = "https://download.pytorch.org/whl/cpu" }
+resolution-markers = [
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "sys_platform == 'win32'",
+    "sys_platform == 'emscripten'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+]
+dependencies = [
+    { name = "filelock", marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "fsspec", marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "jinja2", marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "setuptools", marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "sympy", marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "typing-extensions", marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp314-cp314-linux_s390x.whl", hash = "sha256:ef810702df4dd70fe1b8ebee9e7394c6491f779841571a71433829e44927eaa5", upload-time = "2026-10-28T13:19:19Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:01bdc7d291e3f6b5c03cf72d8a1718a5012d9fad5f380e67b563b0a76592055a", upload-time = "2026-10-28T13:19:25Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:f089c94912c955269a20e5fee6b6a371209b610849c9ece26e908a748d87a723", upload-time = "2026-10-28T13:19:32Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp314-cp314-win_amd64.whl", hash = "sha256:8c145170f1ad54edd1ef1da3c872a4a8ada202e24894893df4ed2fc75a8322af", upload-time = "2026-10-28T13:19:38Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp314-cp314t-linux_s390x.whl", hash = "sha256:7f8e2d696d12f965a5967bda4bc903decf6aa714b0b5ffb50e189733112a4dfd", upload-time = "2026-10-28T13:19:42Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:68e4595afffb1af18480b6ecb7217688c02a0f2a7b482c7a95b4896a3b38d49a", upload-time = "2026-10-28T13:19:48Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:17d66ae6f8a49d4dfca368b50b7dc15f7129175e80b4ae2832dfa0cce86d3159", upload-time = "2026-10-28T13:19:55Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp314-cp314t-win_amd64.whl", hash = "sha256:c556fb12f69e907386e98136d3be6fbcf4f3962ad018cf74fc6fe43d1c81a240", upload-time = "2026-10-28T13:20:02Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:2cec97b29524b3352bb794321976da7cef2ecee171866499c5630c865396c0a2", upload-time = "2026-10-28T13:20:08Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:3552930ba3d358d3ff0b6fee19cb296e199767443c0c86be2a715471036d9233", upload-time = "2026-10-28T13:20:15Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp315-cp315-win_amd64.whl", hash = "sha256:5c21ee962b6f67821dac0bc882f5ee1539a4edeabe736284d2ff1d652e595ed1", upload-time = "2026-10-28T13:20:21Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp315-cp315t-manylinux_2_28_aarch64.whl", hash = "sha256:3fb23f534fdffdd3a178f8ef3327ab5fff833f291e5955be7edcaa7547a3f1fa", upload-time = "2026-10-28T13:20:26Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp315-cp315t-manylinux_2_28_x86_64.whl", hash = "sha256:92551daf5873fc6db15be48fe9644398f13143291c151ab6769f19e7c5ebd10c", upload-time = "2026-10-28T13:20:33Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp315-cp315t-win_amd64.whl", hash = "sha256:694b58039c3b1df7f5a890e97494728de849adb168a4617dd6024ca19eb8598e", upload-time = "2026-10-28T13:20:39Z" },
+]
+
+[[package]]
+name = "torch"
 version = "2.16.0"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
     "sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "fsspec", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "jinja2", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "filelock", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "fsspec", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "jinja2", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "setuptools", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "sympy", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "typing-extensions", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "setuptools", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "sympy", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "typing-extensions", marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.16.0-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:d2187bb66749b9d65c567b829badbd1188ebff1bbecdca4311c783394e765fc6", upload-time = "2026-12-16T14:39:21Z" },
@@ -5219,21 +5280,20 @@ name = "torch"
 version = "2.16.0+cpu"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "sys_platform == 'win32'",
     "sys_platform == 'emscripten'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "fsspec", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "jinja2", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "filelock", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "fsspec", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "jinja2", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "setuptools", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "sympy", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "typing-extensions", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "setuptools", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "sympy", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "typing-extensions", marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.16.0%2Bcpu-cp314-cp314-linux_s390x.whl", hash = "sha256:b5a278019c253013e554a1b39749e0777c0607684a2734501906b671b4adb5b3", upload-time = "2026-12-16T14:43:16Z" },
@@ -5257,8 +5317,8 @@ name = "torch-c-dlpack-ext"
 version = "0.1.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/37/de/921b6491efce5c389a5ef9bbed3d2d6660005840dae488124173180859ab/torch_c_dlpack_ext-0.1.5.tar.gz", hash = "sha256:d06f0357d575d22a168cc77acb9020fc4bae30968ceb6718a055dcbe92bacabe", size = 12913, upload-time = "2026-01-12T11:25:08.484Z" }
 wheels = [
@@ -5273,8 +5333,8 @@ name = "torchaudio"
 version = "2.11.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/95/2a/c2b0f44906f8a4e8d90facdf68bc76bb14e72a0cbb9cc0457ca1c2fcd101/torchaudio-2.11.1-py3-none-macosx_14_0_arm64.whl", hash = "sha256:917667ab3e357d286b0e2405a33dc538e4344d554b72e1b2b03382a4352ca857", size = 699189, upload-time = "2026-10-28T15:21:42.129Z" },
@@ -5308,8 +5368,10 @@ resolution-markers = [
 dependencies = [
     { name = "numpy", marker = "(platform_machine != 's390x' and sys_platform == 'darwin') or (sys_platform == 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "pillow", marker = "(platform_machine != 's390x' and sys_platform == 'darwin') or (sys_platform == 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.2-py3-none-macosx_14_0_arm64.whl", hash = "sha256:d412494ff011f24c884a3cffd33eba1cb45a0299d4e26c1e175113f9d3b3ebc7", upload-time = "2026-10-28T14:18:50Z" },
@@ -5322,33 +5384,33 @@ source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm'",
     "sys_platform == 'win32' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "sys_platform == 'emscripten' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "sys_platform == 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "sys_platform == 'emscripten' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm'",
 ]
@@ -5356,7 +5418,8 @@ dependencies = [
     { name = "numpy", marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or sys_platform != 'darwin' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "pillow", marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or sys_platform != 'darwin' or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-6-agx-ai-openvino') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra != 'extra-6-agx-ai-openvino' and extra != 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.2%2Bcpu-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:0be2f85933012cb487f844c7483665191653ee8684da89d6d0e34fd63c3a0a88", upload-time = "2026-10-28T14:18:50Z" },
@@ -5383,27 +5446,27 @@ source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'",
     "python_full_version >= '3.15' and platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin'",
-    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'darwin'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'",
     "python_full_version >= '3.15' and platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'win32'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'win32'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'emscripten'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'emscripten'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.15' and platform_machine == 's390x' and sys_platform == 'darwin'",
     "python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin'",
 ]
 dependencies = [
@@ -5427,24 +5490,24 @@ name = "transformers"
 version = "5.27.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "sys_platform == 'win32'",
     "sys_platform == 'emscripten'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "huggingface-hub" },
-    { name = "kernels" },
-    { name = "numpy" },
-    { name = "packaging" },
-    { name = "pyyaml" },
-    { name = "regex" },
-    { name = "safetensors" },
-    { name = "tokenizers" },
-    { name = "tqdm" },
-    { name = "typer" },
+    { name = "huggingface-hub", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "kernels", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "numpy", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "packaging", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "pyyaml", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "regex", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "safetensors", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "tokenizers", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "tqdm", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
+    { name = "typer", marker = "extra == 'extra-6-agx-ai-openvino' or extra != 'extra-6-agx-ai-vllm'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ff/fd/cdf354c9faffe2f2f1b5b3bc083dd489131472918d5c3a9cca695429ef45/transformers-5.27.1.tar.gz", hash = "sha256:856be8089a0902c0f5e4fdeadd1b45ce214d91b1a4ade4fb7ad99d262e4e0c4f", size = 11146646, upload-time = "2026-12-11T15:38:14.535Z" }
 wheels = [
@@ -5685,8 +5748,8 @@ dependencies = [
     { name = "tilelang" },
     { name = "tokenizers" },
     { name = "tokenspeed-mla", marker = "sys_platform == 'linux'" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "torchaudio" },
     { name = "torchcodec" },
     { name = "torchvision", version = "0.29.2", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
@@ -5848,8 +5911,8 @@ dependencies = [
     { name = "apache-tvm-ffi" },
     { name = "numpy" },
     { name = "pydantic" },
-    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
-    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version < '3.15' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
+    { name = "torch", version = "2.14.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and extra == 'extra-6-agx-ai-vllm') or (platform_machine == 's390x' and extra == 'extra-6-agx-ai-vllm') or (sys_platform != 'darwin' and extra == 'extra-6-agx-ai-vllm') or (extra == 'extra-6-agx-ai-openvino' and extra == 'extra-6-agx-ai-vllm')" },
     { name = "transformers", version = "5.21.0", source = { registry = "https://pypi.org/simple" } },
     { name = "triton", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "typing-extensions" },

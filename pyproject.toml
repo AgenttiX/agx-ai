@@ -70,7 +70,9 @@ openvino = [
     "nncf >= 3.4.0",
     "openvino >= 2026.4.1",
     "openvino-tokenizers >= 2026.4.1.0",
-    "torch >= 2.15.0",
+    # PyTorch 2.16 has no torch.jit.trace, which ov.convert_model of OpenVINO 2026.5 needs.
+    # Fixed in the development version of OpenVINO: https://github.com/openvinotoolkit/openvino/pull/40055
+    "torch >= 2.15.0, < 2.16",
     "transformers >= 5.24.1",
 ]
 # The dependencies of the vLLM runtime code in agx_ai/vllm (e.g. the Flash-Next modules that the images copy into
