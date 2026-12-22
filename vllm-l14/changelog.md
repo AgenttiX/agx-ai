@@ -5,24 +5,38 @@ date, and within a section oldest first). The current configuration is in [`READ
 
 ## The v2 Level Zero adapter, and the crash (2026-12-22)
 
-**The rare crash while decoding looks like damaged memory in the engine's process**, by its two crashes of this day (the
-first ones with saved stacks):
+**The two crashes of this day while decoding fit a hardware fault: this laptop sometimes reads a wrong bit from its RAM.**
+Both were general protection faults (the CPU's record of them, from the signal frame in the core dumps), i.e. a use of an
+impossible address:
 
 1. The 262k config with the embedding on the SSD, the v1 Level Zero adapter and the OpenCL C replacements of Triton's
-   kernels off: a segfault in the adapter's `resetCommandLists()`, at a launch of vLLM's own RMSNorm.
-2. The 512k config with the v2 adapter and the replacements on, after ~25 minutes of random seeded chats: a segfault in
-   the expert cache (`Cache::distinct()`). The faulting instruction (from `coredumpctl info`) is the jump of the linker's
-   stub for `operator delete`, which reads its target from a table of the library: so the
-   table's entry must have been damaged between two calls (inferred; the value itself is in the core dump).
+   kernels off: in the adapter's `resetCommandLists()`, with the pointer `0x800000003d12d620`: an ordinary heap address
+   but for its bit 63.
+2. The 512k config with the v2 adapter and the replacements on, after ~25 minutes of random seeded chats: in the expert
+   cache, at a jump through the library's address table. The table in the core dump is intact, so the CPU got another
+   value than the memory holds.
 
-So neither the v1 adapter nor the replacements are needed for a crash. The likely explanation is that something writes to memory that is not
-its own, and the earlier gather assertions (indices out of range) fit that too. The first guess after crash 1, the
-double release of events in the v1 adapter ([intel/llvm#21871](https://github.com/intel/llvm/pull/21871)), does not
-explain crash 2. The RAM itself passed ~1040 passes of a pattern over 10 GiB (with the GPU idle).
-A second run of the same chats (43 minutes, 98 requests) did not crash, and a process next to it that kept filling and
-checking freshly freed pages found no foreign writes, so whether the GPU writes to freed memory is not settled either.
+A test that only fills memory with a pattern and reads it back (no GPU, none of this repository's code) then found wrong
+reads while the model generated next to it (2 x 2.5 GiB, 42 minutes, ~17 TiB read, up to ~89 °C):
 
-**The v2 adapter** (`UR_LOADER_USE_LEVEL_ZERO_V2=1`), which the image has too, does not stop the crash, but is faster.
+| Time | Wrong bits | Read again after a cache flush |
+|---|---|---|
+| 15:22 | 63 | correct |
+| 15:47 | 31 | correct |
+| 15:54 | 63 | correct |
+
+The RAM held the right values; the reads were wrong. Bits 31 and 63 are the same data line of DDR5's 32-bit subchannels,
+and all three were in the first 8 bytes of a cache line, which points to one marginal line between a memory module and the
+CPU (the module, its contact, the board or the memory controller: not known which). Without the GPU's load, ~5 TiB
+gave no error, too little to say that the load matters. The CPU is not undervolted, and the kernel logged no memory
+errors (non-ECC modules).
+
+It is not shown that the crashes of 2026-12-13 to 2026-12-16 (below) had the same cause, but they fit: at different places,
+on the busy and hot laptop, and not reproducible. A second run of crash 2's chats (43 minutes, 98 requests) did not
+crash. The earlier guesses, a double release of events in the v1 adapter and stray writes in the process, do not fit the
+fault records.
+
+**The v2 adapter** (`UR_LOADER_USE_LEVEL_ZERO_V2=1`), which the image has too, is faster.
 Qwen4-35B-A3B, 512k config, the same 12 seeded chats per start:
 
 | ms per step, without the waits for the SSD | First round | Second round |

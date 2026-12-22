@@ -2522,11 +2522,14 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   OpenCL C gated RMSNorm were both within the noise.
 - **The v2 Level Zero adapter is faster than v1 with batched command lists** (`UR_LOADER_USE_LEVEL_ZERO_V2=1`,
   2026-12-22, xe driver): Qwen4-35B-A3B's decoding steps 100.9 / 96.0 -> 91.6 / 89.5 ms, Gemma 4 26B-A4B 16.9 -> 17.9
-  and Qwen3.6 14.4 -> 15.3 t/s in chat, prompts the same. Its batched mode is nearly twice as slow. It did not
-  stop the rare crashes below: their stacks (one in v1's `resetCommandLists()`, one in a jump through a damaged address
-  table with v2) point to damaged memory in the process, cause unknown
-  ([`../vllm-l14`](../vllm-l14/changelog.md#the-v2-level-zero-adapter-and-the-crash-2026-12-22)). Look at the faulting
-  instruction (`coredumpctl info`: library + offset), not only at the function names.
+  and Qwen3.6 14.4 -> 15.3 t/s in chat, prompts the same. Its batched mode is nearly twice as slow. Details:
+  [`../vllm-l14`](../vllm-l14/changelog.md#the-v2-level-zero-adapter-and-the-crash-2026-12-22).
+- **Rare crashes at changing places can be the RAM** (2026-12-22, ThinkPad L14): two segfaults of the engine in unrelated
+  code were general protection faults, one with a pointer with only bit 63 wrong, and a plain pattern test next to the
+  running model found three wrong reads in ~17 TiB (bits 63, 31 and 63, right when read again). Test the RAM, under the
+  GPU's load, before looking for a race. `tvm_ffi` replaces the SIGSEGV handlers and raises the signal again, so
+  `coredumpctl` shows `SI_TKILL`: the trap number and the fault address are in the signal frame on the crashed thread's
+  stack ([`../vllm-l14`](../vllm-l14/changelog.md#the-v2-level-zero-adapter-and-the-crash-2026-12-22)).
 - **Several launches per call of the C++ extension** (2026-12-22): by then, the host waited ~20-30 % of a step for the GPU
   (`py-spy --nonblocking --idle`; the default blocking mode hid it), so the two were roughly balanced. The GEMVs, the
   hyper-connection projections and the MoE step with their allocations and launches in one C++ call each instead of
@@ -2542,8 +2545,8 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   the chats, with the arms in turns, resolved differences below 1 % (quartiles +-1.5 ms of a ~100 ms step), where two starts 20 minutes
   apart differed by up to 5 % either way. And compare the draft acceptance over many texts: a single seeded chat
   lost 5 points from a rounding difference alone.
-- **An OpenCL C `hc_combine_norm` crashed the engine, cause unknown** (2026-12-13, batched command lists; damaged memory,
-  see the v2 adapter above): with the
+- **An OpenCL C `hc_combine_norm` crashed the engine, perhaps because of the laptop's RAM** (2026-12-13,
+  batched command lists; see the wrong reads above, found only on 2026-12-22): with the
   fused hyper-connection projections, it gave a gather assertion or a segfault in `urEnqueueKernelLaunch` in 2 of 2
   benchmarks on a busy, hot laptop, although it was exact in every call; alone, the fused projections alone, or with a
   host wait every 256 launches, no crash in one benchmark each. The same code ran 3 of 3 benchmarks without a crash on

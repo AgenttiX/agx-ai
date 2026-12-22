@@ -18,18 +18,19 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
   - Under memory pressure (another program holding 14 GiB), chat fell from 10.5 to 6.4 t/s: why, and whether a 2 GiB
     cache does better there (the default is now 7 GiB; 6 GiB was 20-25 % faster than 4 on the idle laptop). Needs the desktop
     starved of RAM on purpose: run it when the laptop is not in use.
-- **The rare crash while decoding: something damages the memory of the engine's process**
-  ([changelog](changelog.md#the-v2-level-zero-adapter-and-the-crash-2026-12-22)): two segfaults in a night of benchmarks on
-  2026-12-22, with both Level Zero adapters, and with and without the OpenCL C replacements of Triton's kernels
-  (`VLLM_XPU_HC_COMBINE_OCL`, `VLLM_XPU_QSA_OPS`, `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC`, `VLLM_XPU_OCL_GDN_NORM`: together 3 %
-  shorter steps, off until the cause is known). Next: the damaged values in the core dumps (`coredumpctl`, needs root),
-  the server with an address sanitizer build of the C++ parts, and a memory test of all the RAM (memtest86+).
+- **The laptop reads wrong bits from its RAM, the likely cause of the crashes while decoding**
+  ([changelog](changelog.md#the-v2-level-zero-adapter-and-the-crash-2026-12-22)): reseat the two memory modules, then test
+  each one alone, in both slots (a pattern test for hours, also next to a running model), and replace the bad part.
+  - Then a soak of several hours with the OpenCL C replacements of Triton's kernels (`VLLM_XPU_HC_COMBINE_OCL`,
+    `VLLM_XPU_QSA_OPS`, `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC`, `VLLM_XPU_OCL_GDN_NORM`: together 3 % shorter steps), and
+    turn them on if it does not crash. Until then they stay off, as a crash could not be explained.
+  - Files written on this laptop may have wrong bits: compare the quantized checkpoints made on it with a new run.
 - MTP for Gemma 4 with the v2 adapter (it hung with v1's batched command lists).
 - Report the [miscompiled convolution](changelog.md#a-miscompiled-convolution) to Triton's Intel backend and vLLM, with
   [`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) as the start of a reproducer.
 - Decoding: host and GPU are roughly balanced ([changelog](changelog.md#the-decoding-steps-launches-in-c-2026-12-22)), so
   both need less work. On the host, Triton's remaining launches (16-20 % of its time) are the largest part; the OpenCL C
-  replacements stay off because of the crash above. PyTorch's own launches are cheap (84 fewer per step: within the
+  replacements stay off until the RAM is fixed (above). PyTorch's own launches are cheap (84 fewer per step: within the
   noise).
 - Move the qwen4 tag to a release once one has the model (the first one branched after 2026-12-04), and then merge
   the two images.

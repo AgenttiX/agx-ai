@@ -43,8 +43,8 @@ tg = generation, pp = prompt processing; "chat" = the chat test of [`bench_http.
 Gemma 4, Qwen3.6 and the 16384- and 524288-token Qwen4 configs: measured on 2026-12-22 with the v2 Level Zero adapter
 ([in the changelog](changelog.md#the-v2-level-zero-adapter-and-the-crash-2026-12-22)), except the full-context prompts and
 the RAM. The 262k and SSD rows are still with the v1 adapter; the others have their dates.
-**The engine crashed twice in a night of benchmarks** (the container restarts it); the cause is unknown
-([TODO](TODO.md)). The RAM is the least left available on the system in any of the runs, including a prompt of the full
+**The engine crashed twice in a night of benchmarks** (the container restarts it), most likely as this
+laptop reads wrong bits from its RAM ([in the changelog](changelog.md#the-v2-level-zero-adapter-and-the-crash-2026-12-22)). The RAM is the least left available on the system in any of the runs, including a prompt of the full
 context; it depends on the other programs. The xe driver does not count the GPU's memory in the container.
 
 | Model | Context | RAM left available (min) | tg: chat / at 6.4k / at 32k | pp: 8k / at 32k / full context | Notes |
