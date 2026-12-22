@@ -46,7 +46,7 @@ class ModelIndexError(Exception):
     """The web pages or the file are not as expected."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Result:
     """The results of a model."""
 
@@ -60,7 +60,7 @@ class Result:
     evaluated_as: str | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Results:
     """The results of all models by their slug, and the versions of the indexes."""
 
