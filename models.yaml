@@ -2,84 +2,126 @@
 # The skills optimize-* use this order (.agents/optimize-scope.md), and tests/test_models_yaml.py checks that the list
 # is sorted and has every model that the configurations serve.
 #
+# To add an LLM, add its "model" and "aa_slug" (or "base") anywhere in the list "llms". Then run
+# "uv run -m agx_ai.utils.model_index", which updates the results and the release dates and sorts the LLMs.
+#
+# Source of the indexes of the LLMs: Artificial Analysis (https://artificialanalysis.ai)
+#
 # Fields:
 # - model: the repository of the original model on Hugging Face
 # - served_names: the names that the configurations serve it with, if they differ from "model" (ignoring the case)
-# - progress_index: Artificial Analysis Progress Index v1, by which the LLMs are sorted. It has one scale for old and
-#   new models, whereas the Intelligence Index changes with each version, and v5.1 lacks most of the models here.
-#   https://artificialanalysis.ai/evaluations/artificial-analysis-progress-index
-# - intelligence_index: Artificial Analysis Intelligence Index v5.1, if published. Same order as the Progress Index.
-# - evaluated_as: the reasoning effort of both indexes, the highest that was evaluated
 # - base: the model that this one was fine-tuned from. Without independent results, it is listed right after its base,
 #   which says nothing about which of the two is better.
+# - aa_slug: the model on Artificial Analysis: https://artificialanalysis.ai/models/<aa_slug>
+# - release_date: from Artificial Analysis, or for the models without an "aa_slug" the date on which the repository on
+#   Hugging Face was created, which can be a few days before the release
+# - progress_index: Artificial Analysis Progress Index, by which the LLMs are sorted. It has one scale for old and
+#   new models, whereas the Intelligence Index changes with each version and lacks most of the models here.
+#   https://artificialanalysis.ai/evaluations/artificial-analysis-progress-index
+# - intelligence_index: Artificial Analysis Intelligence Index, if published for the current version
+# - evaluated_as: the reasoning effort of both indexes, the highest that was evaluated
 #
 # The results are for the original weights through an API, not for the quantized checkpoints of the configurations or a
-# lower reasoning effort. To update them: https://artificialanalysis.ai/models/<model>
+# lower reasoning effort.
 updated: 2026-12-22
+progress_index_version: "1"
+intelligence_index_version: "5.1"
 
 llms:
   - model: mistralai/NemoChonk-Nano-95B-A7B-Preview  # Mistral 5 Nano
+    aa_slug: mistral-5-0-nano
+    release_date: 2026-12-17
     progress_index: 323.7
     intelligence_index: 33.3
     evaluated_as: max
   - model: Qwen/Qwen3.8-Flash-Next
+    aa_slug: qwen3-8-flash-next
+    release_date: 2026-08-26
     progress_index: 313.3
     evaluated_as: reasoning
   - model: Qwen/Qwen4-35B-A3B
+    aa_slug: qwen4-35b-a3b
+    release_date: 2026-12-04
     progress_index: 304.7
     intelligence_index: 23.9
     evaluated_as: xhigh
   - model: thinkingmachines/Inkling-2-Mini
+    aa_slug: inkling-2-mini
+    release_date: 2026-11-20
     progress_index: 299.5
     intelligence_index: 19.0
     evaluated_as: reasoning
-  # Practically equal to Inkling 2 Mini
   - model: Qwen/Qwen3.8-27B
+    aa_slug: qwen3-8-27b
+    release_date: 2026-08-14
     progress_index: 298.3
     evaluated_as: xhigh
   # For terminal agents. Its authors report 87 % instead of 52 % on Terminal-Bench 2.1.
   - model: Teriminal-RSI/Terminal-RSI-27B
     base: Qwen/Qwen3.8-27B
+    release_date: 2026-10-21
   - model: HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF
     base: Qwen/Qwen3.8-27B
+    release_date: 2026-08-17
   - model: Qwen/Qwen3.6-35B-A3B
+    aa_slug: qwen3-6-35b-a3b
+    release_date: 2026-04-16
     progress_index: 260.1
     evaluated_as: reasoning
   # For coding and agents
   - model: PhaiModelLab/Phai-A1-35B-1M
     base: Qwen/Qwen3.6-35B-A3B
+    release_date: 2026-11-12
   - model: google/gemma-4-31B-it
     served_names: [google/gemma-4-31b-qat]
+    aa_slug: gemma-4-31b
+    release_date: 2026-04-02
     progress_index: 252.9
     evaluated_as: reasoning
   - model: HauhauCS/Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-MTP
     base: google/gemma-4-31B-it
+    release_date: 2026-06-24
   - model: google/gemma-4-26B-A4B-it
     served_names: [google/gemma-4-26b-a4b-qat]
+    aa_slug: gemma-4-26b-a4b
+    release_date: 2026-04-02
     progress_index: 243.2
     evaluated_as: reasoning
   - model: llmfan46/gemma-4-26B-A4B-it-qat-q4_0-uncensored-heretic-GGUF
     base: google/gemma-4-26B-A4B-it
+    release_date: 2026-06-11
   - model: Qwen/Qwen3.5-9B
+    aa_slug: qwen3-5-9b
+    release_date: 2026-03-02
     progress_index: 239.5
     evaluated_as: reasoning
   - model: google/gemma-4-12B-it
     served_names: [google/gemma-4-12b-qat]
+    aa_slug: gemma-4-12b
+    release_date: 2026-06-03
     progress_index: 232.1
     evaluated_as: reasoning
   - model: Qwen/Qwen3.5-4B
+    aa_slug: qwen3-5-4b
+    release_date: 2026-03-02
     progress_index: 231.1
     evaluated_as: reasoning
   - model: google/diffusiongemma-26B-A4B-it
     served_names: [google/diffusiongemma-26b-a4b]
+    aa_slug: diffusiongemma-26b-a4b
+    release_date: 2026-06-10
     progress_index: 207.2
     evaluated_as: reasoning
   - model: google/gemma-4-E4B-it
     served_names: [google/gemma-4-e4b-qat, google/gemma-4-e4b-qat-long]
+    aa_slug: gemma-4-e4b
+    release_date: 2026-04-03
     progress_index: 187.6
     evaluated_as: reasoning
   - model: google/gemma-4-E2B-it
     served_names: [google/gemma-4-e2b-qat]
+    aa_slug: gemma-4-e2b
+    release_date: 2026-04-02
     progress_index: 165.9
     evaluated_as: reasoning
 
@@ -87,22 +129,30 @@ llms:
 # mmeb_v2: with images and videos, for the models that support them.
 embedding_models:
   - model: Qwen/Qwen3-Embedding-8B
+    release_date: 2025-06-03
     mmteb: 70.58
   - model: Qwen/Qwen3-Embedding-4B
+    release_date: 2025-06-03
     mmteb: 69.45
   - model: Qwen/Qwen3-VL-Embedding-8B
+    release_date: 2026-01-07
     mmteb: 67.88
     mmeb_v2: 77.8
   - model: Qwen/Qwen3-Embedding-0.6B
+    release_date: 2025-06-03
     mmteb: 64.33
   - model: Qwen/Qwen3-VL-Embedding-2B
+    release_date: 2026-01-07
     mmteb: 63.87
     mmeb_v2: 73.2
   # On version 2 of the multilingual benchmark
   - model: google/embeddinggemma-2
+    release_date: 2026-09-14
     mmteb: 61.36
 
 # These two have not been compared on the same benchmark, so their order is only by size.
 rerankers:
   - model: Qwen/Qwen3-Reranker-4B  # text only
+    release_date: 2025-06-03
   - model: Qwen/Qwen3-VL-Reranker-2B  # text, images and videos
+    release_date: 2026-01-07

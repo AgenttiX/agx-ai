@@ -1,5 +1,6 @@
 """Tests of the ranking of the models in ``models.yaml``."""
 
+import datetime
 from pathlib import Path
 import re
 from typing import Any
@@ -44,6 +45,14 @@ def test_sorted(section: str, score: str) -> None:
             previous = m["model"]
         else:
             assert m["base"] == previous, m["model"]
+
+
+def test_fields() -> None:
+    """Every model has a release date, and every LLM can be updated with ``agx_ai.utils.model_index``."""
+    models = [m for section in ("llms", "embedding_models", "rerankers") for m in RANKING[section]]
+    assert [m["model"] for m in models if type(m.get("release_date")) is not datetime.date] == []
+    assert [m["model"] for m in RANKING["llms"] if "aa_slug" not in m and "base" not in m] == []
+    assert [m["model"] for m in RANKING["llms"] if ("aa_slug" in m) != ("progress_index" in m)] == []
 
 
 def test_unique() -> None:
