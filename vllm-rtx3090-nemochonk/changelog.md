@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-22: from the RTX A4000s
+
+The vLLM image; tested only on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/changelog.md`).
+
+- `NEMOCHONK_PUSH=1` (`agx_push.py`, `experts/push.cu`): small all-reduces and all-gathers between two GPUs. It does nothing with
+  one GPU.
+
 ## 2026-12-21 (3): from the RTX A4000s again
 
 The vLLM image (`agx_int8.py`, `agx_offload.py`, `nemochonk.patch`'s `moe.py`); tested only on the RTX A4000s

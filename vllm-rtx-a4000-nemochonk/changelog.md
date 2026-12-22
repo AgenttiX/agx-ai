@@ -1,5 +1,37 @@
 # Changelog
 
+## 2026-12-22: all-reduces in one crossing of the bus
+
+Decode steps 3-4 % shorter, with the same results bit by bit. `NEMOCHONK_PUSH=1` (`agx_push.py`, `experts/push.cu` of
+`../vllm-rtx3090-nemochonk`), items 2 and 3 of the TODO.md of 2026-12-21.
+
+A decode step has ~110 all-reduces of a few KB, an all-gather of the target's logits and one per draft. vLLM's custom all-reduce
+waits until the other GPU has started, reads the other one's input over PCIe, and waits again until its own input has been read:
+three crossings of the bus. Now each GPU writes its input into an inbox in the other one's memory and waits for what arrives in its
+own. An empty word of the inbox has the value of one NaN, which the sender never sends, and the receiver empties each word after
+reading it, so that there are no flags, fences or closing barriers; two slots alternate. Larger tensors (prompt chunks) still take
+vLLM's paths.
+
+In CUDA graphs, on both RTX A4000 (`check_push.py`, 0 different results in 3300 comparisons, also with NaNs):
+
+| | Before | Now |
+|---|---|---|
+| All-reduce of 3 x 768 / 3 x 3072 / 4 x 3072 BF16 (custom all-reduce) | 5.42 / 5.69 / 5.93 µs | 2.63 / 3.11 / 3.33 µs |
+| All-gather of 1 x 16384 FP32, a draft (NCCL) | 13.4 µs | 5.1 µs |
+| All-gather of 3 / 4 x 131072 FP32, the target (NCCL) | 126 / 157 µs | 80 / 111 µs |
+
+Served, 3 + 3 starts in alternating order, the VL servers running and idle, ms per decode step from the server's counters:
+
+| | Chat | Edits | 32k, first / second prompt of the start |
+|---|---|---|---|
+| Before | 14.37-14.44 (median 14.43) | 15.38-15.60 (15.56) | 14.75-15.28 (15.14) / 14.06-14.29 (14.23) |
+| **`NEMOCHONK_PUSH=1`** | 13.83-14.11 (**13.86**, -4.0 %) | 14.93-15.20 (**15.06**, -3.2 %) | 14.35-14.59 (**14.49**, -4.3 %) / 14.00-14.08 (14.05, -1.3 %) |
+
+Prompts are unchanged (32k at 3588 against 3573 t/s), as is the VRAM.
+
+Not adopted: the drafter's rows of the vocabulary in int4 (106-114 instead of 134 µs per draft, i.e. ~0.5 % of a step, with a
+relative error of the logits of 10 instead of 0.6 %).
+
 ## 2026-12-21 (2): the wait for the CPU by block
 
 Decode steps 2-3 % shorter (medians of 3 + 3 starts in alternating order: chat 14.59 instead of 14.76 ms, edits 15.61 instead of

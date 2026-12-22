@@ -163,7 +163,10 @@ LAYERS: dict[int, OffloadedExperts] = {}
 @functools.cache
 def offload() -> Any:
     """The fast kernels, set up for all blocks at the first call (after all models are built)."""
-    from vllm.models.mistral.mistral_large5.nvidia import agx_ampere, agx_int8, agx_offload  # noqa: PLC0415  # pyrefly: ignore[missing-import]
+    from vllm.distributed import get_tp_group  # noqa: PLC0415
+    from vllm.models.mistral.mistral_large5.nvidia import agx_ampere, agx_int8, agx_offload, agx_push  # noqa: PLC0415  # pyrefly: ignore[missing-import]
+    if agx_push.install(get_tp_group().device_communicator) is not None:
+        logging.getLogger("vllm.nemochonk").warning("Decode steps write their all-reduces into the other GPU's memory")
     path = Path(os.environ.get("NEMOCHONK_RANKINGS") or agx_ampere.DIRECTORY / "rankings.json")
     rankings = {int(b): experts for b, experts in json.loads(path.read_text()).items()} if path.exists() else {}
     if EMBEDDING is not None:

@@ -76,6 +76,9 @@ services:
       # The next block's router and latent down-projection, which read the same input, in one launch: ~2 us less per
       # block, the same sums (README.md)
       NEMOCHONK_FUSE: ${NEMOCHONK_FUSE:-1}
+      # The all-reduces of decode steps and the all-gathers of the logits: each GPU writes into the other one's memory,
+      # instead of vLLM's custom all-reduce and NCCL: 3-4 % shorter decode steps, the same results (changelog.md)
+      NEMOCHONK_PUSH: ${NEMOCHONK_PUSH:-1}
       # No PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: vLLM's custom all-reduce cannot share such buffers ('invalid
       # argument' at the capture of the CUDA graphs).
     ipc: host

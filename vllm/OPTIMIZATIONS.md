@@ -674,6 +674,12 @@ What has given the largest gains, roughly in order:
 - **The custom all-reduce** works with P2P (+4 % for HyperQwen, +5-11 % for Gemma 4 26B-A4B), but cannot share the
   buffers of `expandable_segments:True` over CUDA IPC (`custom_all_reduce.cuh:166 'invalid argument'`; HyperQwen's
   launcher turns that setting off), and costs 250-900 MiB per GPU: off on the A4000 for now.
+- **Small all-reduces by writing instead of reading** (Mistral 5 Nano, 2026-12-22, `agx_ai/vllm/nemochonk/agx_push.py`,
+  [changelog](../vllm-rtx-a4000-nemochonk/changelog.md#2026-12-22-all-reduces-in-one-crossing-of-the-bus)): the custom
+  all-reduce crosses the bus three times (start flag, read, end flag), which is all of its time for a few KB. Each GPU writing
+  its input into an inbox of the other one, with a NaN pattern as the mark of an empty word instead of flags, takes 2.6-3.3
+  instead of 5.4-5.9 µs, and an all-gather of a decode step's FP32 logits 80-111 instead of 126-157 µs (NCCL): decode steps
+  with ~110 all-reduces 3-4 % shorter. No CUDA graph shares PyTorch's memory between the processes then.
 - vLLM 0.35 on 2 GPUs uses PyNCCL for the all-reduce: FlashInfer's is not supported for `world_size=2`, the
   symmetric-memory one not on sm_86.
 - Split an embedding server on the same GPUs with TP too, so that the LLM gets an equal KV cache on both GPUs.
