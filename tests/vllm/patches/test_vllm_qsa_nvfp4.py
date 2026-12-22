@@ -270,7 +270,8 @@ def test_prefill_slices(cc: types.ModuleType) -> None:
         return out, torch.cat(selections)
 
     want, want_selection = attend(rows)
-    for size in (64, 100):
+    # At least 16 rows in each slice, as in Qwen4ExpQSAImpl.attend: fewer rows split their keys and round differently.
+    for size in (67, 100):
         got, selection = attend(size)
         assert torch.equal(selection, want_selection)
         assert torch.equal(got, want), size
