@@ -1,4 +1,5 @@
 *.env
+!*template.env
 # The configuration selection of vLLM, which has no secrets
 !vllm-rtx-a4000/.env
 # Test videos (agx_ai/vllm/make_test_video.py)

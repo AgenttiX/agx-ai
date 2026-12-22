@@ -75,12 +75,14 @@ priority = 10
 id = "check-yaml"
 priority = 10
 
-# The .env files with API keys are in .gitignore. This is for those that are not, and for "git add --force".
+# The .env files with keys (*_KEY, also with "export") are in .gitignore. This is for those that are not, and for
+# "git add --force". The templates (*template.env) have only placeholders.
 [[repos.hooks]]
 id = "deny-pattern"
-name = "deny API keys in .env files"
-args = ['^\w*_API_KEY']
+name = "deny keys in .env files"
+args = ['^\s*(export\s+)?\w*_KEY\b']
 files = '\.env$'
+exclude = 'template\.env$'
 priority = 10
 
 [[repos.hooks]]
