@@ -48,6 +48,8 @@ max-num-seqs: 1
 #          available (FP8: 3.8 GB; idle after the start both the same, changelog.md#nvfp4-kv-cache-2026-12-20)
 # Larger caches approach the speed of all experts in RAM (config-qwen4-35b-a3b.yaml: chat 23.6 t/s) but leave
 # ~1 GB less per GiB (all 15.8 GiB: too little next to a desktop, not tried). Lower it if other programs need the RAM.
+# With the v2 Level Zero adapter (2026-12-22): chat 22.9, 6.4k 23.5, edits 31.8 t/s. "embedding_on_ssd": true takes
+# 0.95 GiB less memory, but the steps are ~3 % longer.
 additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 14}
 # MTP 2 (changelog.md#the-xe-driver-and-mtp-2026-12-10: 1 and 3 drafted tokens were slower in chat).
 speculative-config: {"method": "mtp", "num_speculative_tokens": 2}

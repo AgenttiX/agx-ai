@@ -3,6 +3,23 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The 262k config with the token embedding on the SSD (2026-12-22)
+
+`embedding_on_ssd` with the same 14 GiB of experts, both with the v2 adapter, the starts in the order A B, B A:
+
+| 262k config | Step without the waits for the SSD (24, 12 chats) | Chat | 6.4k: prompt / generation | Edits | Prompt, 14.8k |
+|---|---|---|---|---|---|
+| **A: the embedding in memory** | 90.0, 90.3 ms | 22.9, 22.1 t/s | 261 / 23.5 t/s | 31.8 t/s | 278 t/s |
+| B: on the SSD | 93.8, 92.5 ms | 22.1, 21.8 t/s | 262 / 22.8 t/s | 30.6 t/s | 272 t/s |
+
+It takes 0.95 GiB less memory for the model (2.91 -> 1.97 GiB) but makes the steps ~3 % longer, so this config keeps the
+embedding in memory (at least 3.8 GB of RAM stayed available). Set it if other programs need the RAM. The configs that
+cannot do without the memory (512k, 1M, SSD) keep it on the SSD.
+
+The SSD config (7 GiB of experts, the embedding on the SSD) with the v2 adapter: chat 16.9, 6.4k 252 / 17.7, edits 21.8,
+14.8k prompt 267 t/s (v1: 15.3, 251 / 16.2, 19.8 and 266, [below](#the-ssd-config-the-embeddings-memory-for-experts-2026-12-22));
+a step takes 92 ms and 33 ms more waiting for the SSD.
+
 ## The v2 Level Zero adapter, and the crash (2026-12-22)
 
 **The two crashes of this day while decoding fit a hardware fault: this laptop sometimes reads a wrong bit from its RAM.**

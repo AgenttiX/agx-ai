@@ -24,6 +24,7 @@ max-num-seqs: 1
 # by the RAM that is free: the server needs about the cache plus ~8 GB (with 6 GiB, ~11 GB available; with 4 GiB ~14).
 # 7 with embedding_on_ssd against 6 without, about the same memory (2026-12-22): chat 15.3 / 14.0, 6.4k 16.2 / 14.4, edits
 # 19.8 / 17.6 t/s, and 41 instead of 55 ms per step waiting for the SSD (at least 12.0 and 12.9 GB available).
+# With the v2 Level Zero adapter: 16.9, 17.7 and 21.8 t/s, 33 ms per step waiting for the SSD.
 # The minimum is 1.2 (three layers). Idle with thinkfan, 4 6 4 6 (2026-12-14): 6 GiB chat 13.6, 13.6 t/s, 6.4k 13.3,
 # 13.2, edits 17.1, 17.0 against 4 GiB 11.5, 11.2 / 11.2, 11.3 / 13.7, 13.7 (+20-25 %; changelog.md#cache-size-2026-12-14).
 # 3 GiB was slower still (chat ~8 t/s). With the xe driver, mem_limit in docker-compose.yml does not count this
