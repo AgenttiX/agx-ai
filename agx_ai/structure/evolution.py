@@ -7,12 +7,36 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 import datetime
 import html
+import json
+import re
 from typing import Literal
 
 import plotly.graph_objects as go
 
 from agx_ai.structure.draw import FONT, INK, LINE, MUTED, text_width
 from agx_ai.utils.models import Model, Ranking
+
+PAGE = """\
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+body {{ margin: 0; }}
+#{div_id} {{ width: 100%; height: 100vh; }}
+</style>
+{cdn_tag}
+</head>
+<body>
+<div id="{div_id}"></div>
+<script>
+Plotly.newPlot({script});
+</script>
+</body>
+</html>
+"""
 
 type Index = Literal["intelligence_index", "progress_index"]
 type Box = tuple[float, float, float, float]
@@ -206,12 +230,16 @@ def figure(ranking: Ranking, index: Index) -> go.Figure:
 
 
 def render_html(fig: go.Figure, title: str, div_id: str) -> str:
-    """The figure as an HTML page that fills the window and is the same on every run with the same data."""
-    body = fig.to_html(
-        full_html=False, include_plotlyjs="cdn", div_id=div_id, default_height="100vh",
-        config={"displaylogo": False, "responsive": True})
-    return (
-        '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        f"<title>{html.escape(title)}</title>\n<style>body {{ margin: 0; }}</style>\n</head>\n"
-        f"<body>\n{body}\n</body>\n</html>\n")
+    """The figure as an HTML page that fills the window and is the same on every run with the same data.
+
+    Plotly's own HTML has everything on one line. Only the tag that loads its JavaScript from the CDN is used from it,
+    as it has the address of the right version and its hash.
+    """
+    cdn_tag = re.search(r'<script [^>]*\bsrc="https://[^>]*></script>', go.Figure().to_html(include_plotlyjs="cdn"))
+    if cdn_tag is None:
+        raise RuntimeError("The HTML of Plotly does not load its JavaScript from the CDN")
+    content = json.loads(str(fig.to_json()))
+    arguments = (div_id, content["data"], content["layout"], {"displaylogo": False, "responsive": True})
+    # "<" is escaped so that a text cannot end the script, e.g. with "</script>"
+    script = ", ".join(json.dumps(a, indent=2, ensure_ascii=False).replace("<", "\\u003c") for a in arguments)
+    return PAGE.format(title=html.escape(title), div_id=html.escape(div_id), cdn_tag=cdn_tag.group(), script=script)

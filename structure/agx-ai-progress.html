@@ -4,10 +4,1223 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Progress Index of the local models by release date</title>
-<style>body { margin: 0; }</style>
+<style>
+body { margin: 0; }
+#agx-ai-progress { width: 100%; height: 100vh; }
+</style>
+<script charset="utf-8" src="https://cdn.plot.ly/plotly-4.1.1.min.js" integrity="sha256-O24V1F27f8pb0glCkelh3cVHLNiHAJ5gCaVtq2aNch8=" crossorigin="anonymous"></script>
 </head>
 <body>
-<div style="height:100vh; width:100%;">                        <script>window.PlotlyConfig = {MathJaxConfig: 'local'};</script>
-        <script charset="utf-8" src="https://cdn.plot.ly/plotly-4.1.1.min.js" integrity="sha256-O24V1F27f8pb0glCkelh3cVHLNiHAJ5gCaVtq2aNch8=" crossorigin="anonymous"></script>                <div id="agx-ai-progress" class="plotly-graph-div" style="height:100%; width:100%;"></div>            <script>                window.PLOTLYENV=window.PLOTLYENV || {};                                if (document.getElementById("agx-ai-progress")) {                    Plotly.newPlot(                        "agx-ai-progress",                        [{"hoverinfo":"skip","line":{"color":"#52606d","dash":"dot","width":1},"mode":"lines","opacity":0.5,"showlegend":false,"x":["2026-08-14","2026-10-21",null,"2026-08-14","2026-08-17",null,"2026-04-16","2026-11-12",null,"2026-04-02","2026-06-05",null,"2026-04-02","2026-06-24",null,"2026-04-02","2026-06-05",null,"2026-04-02","2026-06-11",null,"2026-06-03","2026-06-05",null,"2026-04-03","2026-06-05",null,"2026-04-02","2026-06-05",null],"y":[298.3,298.3,null,298.3,298.3,null,260.1,260.1,null,252.9,252.9,null,252.9,252.9,null,243.2,243.2,null,243.2,243.2,null,232.1,232.1,null,187.6,187.6,null,165.9,165.9,null],"type":"scatter"},{"cliponaxis":false,"hoverinfo":"text","hovertext":["\u003cb\u003eGemma 4 31B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-04-02\u003cbr\u003eProgress Index v1: 252.9\u003cbr\u003eEvaluated as: reasoning","\u003cb\u003eGemma 4 31B QAT\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-06-05\u003cbr\u003eProgress Index v1: 252.9\u003cbr\u003eEvaluated as: reasoning\u003cbr\u003eValue of its base model Gemma 4 31B","\u003cb\u003eGemma 4 31B QAT Uncensored (HauhauCS)\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-06-24\u003cbr\u003eProgress Index v1: 252.9\u003cbr\u003eEvaluated as: reasoning\u003cbr\u003eValue of its base model Gemma 4 31B","\u003cb\u003eGemma 4 26B A4B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-04-02\u003cbr\u003eProgress Index v1: 243.2\u003cbr\u003eEvaluated as: reasoning","\u003cb\u003eGemma 4 26B A4B QAT\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-06-05\u003cbr\u003eProgress Index v1: 243.2\u003cbr\u003eEvaluated as: reasoning\u003cbr\u003eValue of its base model Gemma 4 26B A4B","\u003cb\u003eGemma 4 26B A4B QAT Uncensored (Heretic)\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-06-11\u003cbr\u003eProgress Index v1: 243.2\u003cbr\u003eEvaluated as: reasoning\u003cbr\u003eValue of its base model Gemma 4 26B A4B","\u003cb\u003eGemma 4 12B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-06-03\u003cbr\u003eProgress Index v1: 232.1\u003cbr\u003eEvaluated as: reasoning","\u003cb\u003eGemma 4 12B QAT\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-06-05\u003cbr\u003eProgress Index v1: 232.1\u003cbr\u003eEvaluated as: reasoning\u003cbr\u003eValue of its base model Gemma 4 12B","\u003cb\u003eDiffusionGemma 26B A4B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-06-10\u003cbr\u003eProgress Index v1: 207.2\u003cbr\u003eEvaluated as: reasoning","\u003cb\u003eGemma 4 E4B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-04-03\u003cbr\u003eProgress Index v1: 187.6\u003cbr\u003eEvaluated as: reasoning","\u003cb\u003eGemma 4 E4B QAT\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-06-05\u003cbr\u003eProgress Index v1: 187.6\u003cbr\u003eEvaluated as: reasoning\u003cbr\u003eValue of its base model Gemma 4 E4B","\u003cb\u003eGemma 4 E2B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-04-02\u003cbr\u003eProgress Index v1: 165.9\u003cbr\u003eEvaluated as: reasoning","\u003cb\u003eGemma 4 E2B QAT\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-06-05\u003cbr\u003eProgress Index v1: 165.9\u003cbr\u003eEvaluated as: reasoning\u003cbr\u003eValue of its base model Gemma 4 E2B"],"marker":{"color":["#2e96ff","#ffffff","#ffffff","#2e96ff","#ffffff","#ffffff","#2e96ff","#ffffff","#2e96ff","#2e96ff","#ffffff","#2e96ff","#ffffff"],"line":{"color":"#2e96ff","width":2},"opacity":1,"size":11,"symbol":"square"},"mode":"markers+text","name":"Gemma","text":["Gemma 4 31B ","Gemma 4 31B QAT"," Gemma 4 31B QAT Uncensored (HauhauCS)","Gemma 4 26B A4B","Gemma 4 26B A4B QAT","Gemma 4 26B A4B QAT Uncensored (Heretic)","Gemma 4 12B "," Gemma 4 12B QAT","DiffusionGemma 26B A4B ","Gemma 4 E4B "," Gemma 4 E4B QAT","Gemma 4 E2B "," Gemma 4 E2B QAT"],"textfont":{"color":"#1f2933","size":12},"textposition":["middle left","top center","middle right","top center","top center","bottom center","middle left","middle right","middle left","middle left","middle right","middle left","middle right"],"x":["2026-04-02","2026-06-05","2026-06-24","2026-04-02","2026-06-05","2026-06-11","2026-06-03","2026-06-05","2026-06-10","2026-04-03","2026-06-05","2026-04-02","2026-06-05"],"y":[252.9,252.9,252.9,243.2,243.2,243.2,232.1,232.1,207.2,187.6,187.6,165.9,165.9],"type":"scatter"},{"cliponaxis":false,"hoverinfo":"text","hovertext":["\u003cb\u003eMistral 5 Nano\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-12-17\u003cbr\u003eProgress Index v1: 323.7\u003cbr\u003eEvaluated as: max"],"marker":{"color":["#fa500f"],"line":{"color":"#fa500f","width":2},"opacity":1,"size":11,"symbol":"triangle-up"},"mode":"markers+text","name":"Mistral","text":["Mistral 5 Nano "],"textfont":{"color":"#1f2933","size":12},"textposition":["middle left"],"x":["2026-12-17"],"y":[323.7],"type":"scatter"},{"cliponaxis":false,"hoverinfo":"text","hovertext":["\u003cb\u003eQwen3.8-Flash-Next\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-08-26\u003cbr\u003eProgress Index v1: 313.3\u003cbr\u003eEvaluated as: reasoning","\u003cb\u003eQwen4-35B-A3B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-12-04\u003cbr\u003eProgress Index v1: 304.7\u003cbr\u003eEvaluated as: xhigh","\u003cb\u003eQwen3.8-27B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-08-14\u003cbr\u003eProgress Index v1: 298.3\u003cbr\u003eEvaluated as: xhigh","\u003cb\u003eTerminal-RSI-27B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-10-21\u003cbr\u003eProgress Index v1: 298.3\u003cbr\u003eEvaluated as: xhigh\u003cbr\u003eValue of its base model Qwen3.8-27B","\u003cb\u003eQwen3.8-27B Uncensored (HauhauCS)\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-08-17\u003cbr\u003eProgress Index v1: 298.3\u003cbr\u003eEvaluated as: xhigh\u003cbr\u003eValue of its base model Qwen3.8-27B","\u003cb\u003eQwen3.6-35B-A3B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-04-16\u003cbr\u003eProgress Index v1: 260.1\u003cbr\u003eEvaluated as: reasoning","\u003cb\u003ePhai-A1-35B-1M\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-11-12\u003cbr\u003eProgress Index v1: 260.1\u003cbr\u003eEvaluated as: reasoning\u003cbr\u003eValue of its base model Qwen3.6-35B-A3B","\u003cb\u003eQwen3.5-9B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-03-02\u003cbr\u003eProgress Index v1: 239.5\u003cbr\u003eEvaluated as: reasoning","\u003cb\u003eQwen3.5-4B\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-03-02\u003cbr\u003eProgress Index v1: 231.1\u003cbr\u003eEvaluated as: reasoning"],"marker":{"color":["#4c45c0","#4c45c0","#4c45c0","#ffffff","#ffffff","#4c45c0","#ffffff","#4c45c0","#4c45c0"],"line":{"color":"#4c45c0","width":2},"opacity":1,"size":11,"symbol":"circle"},"mode":"markers+text","name":"Qwen","text":["Qwen3.8-Flash-Next ","Qwen4-35B-A3B ","Qwen3.8-27B ","Terminal-RSI-27B","","Qwen3.6-35B-A3B "," Phai-A1-35B-1M","Qwen3.5-9B ","Qwen3.5-4B "],"textfont":{"color":"#1f2933","size":12},"textposition":["middle left","middle left","middle left","bottom center","middle right","middle left","middle right","middle left","middle left"],"x":["2026-08-26","2026-12-04","2026-08-14","2026-10-21","2026-08-17","2026-04-16","2026-11-12","2026-03-02","2026-03-02"],"y":[313.3,304.7,298.3,298.3,298.3,260.1,260.1,239.5,231.1],"type":"scatter"},{"cliponaxis":false,"hoverinfo":"text","hovertext":["\u003cb\u003eInkling 2 Mini\u003c\u002fb\u003e\u003cbr\u003eReleased 2026-11-20\u003cbr\u003eProgress Index v1: 299.5\u003cbr\u003eEvaluated as: reasoning"],"marker":{"color":["#676767"],"line":{"color":"#676767","width":2},"opacity":1,"size":11,"symbol":"diamond"},"mode":"markers+text","name":"Other","text":[" Inkling 2 Mini"],"textfont":{"color":"#1f2933","size":12},"textposition":["middle right"],"x":["2026-11-20"],"y":[299.5],"type":"scatter"},{"line":{"color":"#52606d","dash":"dot","width":1},"marker":{"color":"#ffffff","line":{"color":"#52606d","width":2},"size":11},"mode":"lines+markers","name":"Value of the base model","x":[null],"y":[null],"type":"scatter"}],                        {"template":{"data":{"histogram2dcontour":[{"type":"histogram2dcontour","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"choropleth":[{"type":"choropleth","colorbar":{"outlinewidth":0,"ticks":""}}],"histogram2d":[{"type":"histogram2d","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"heatmap":[{"type":"heatmap","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"contourcarpet":[{"type":"contourcarpet","colorbar":{"outlinewidth":0,"ticks":""}}],"contour":[{"type":"contour","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"surface":[{"type":"surface","colorbar":{"outlinewidth":0,"ticks":""},"colorscale":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]]}],"mesh3d":[{"type":"mesh3d","colorbar":{"outlinewidth":0,"ticks":""}}],"scatter":[{"fillpattern":{"fillmode":"overlay","size":10,"solidity":0.2},"type":"scatter"}],"parcoords":[{"type":"parcoords","line":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterpolargl":[{"type":"scatterpolargl","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"bar":[{"error_x":{"color":"#2a3f5f"},"error_y":{"color":"#2a3f5f"},"marker":{"line":{"color":"#E5ECF6","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"bar"}],"scattergeo":[{"type":"scattergeo","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterpolar":[{"type":"scatterpolar","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"histogram":[{"marker":{"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"histogram"}],"scattergl":[{"type":"scattergl","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatter3d":[{"type":"scatter3d","line":{"colorbar":{"outlinewidth":0,"ticks":""}},"marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scattermap":[{"type":"scattermap","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scatterternary":[{"type":"scatterternary","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"scattercarpet":[{"type":"scattercarpet","marker":{"colorbar":{"outlinewidth":0,"ticks":""}}}],"carpet":[{"aaxis":{"endlinecolor":"#2a3f5f","gridcolor":"white","linecolor":"white","minorgridcolor":"white","startlinecolor":"#2a3f5f"},"baxis":{"endlinecolor":"#2a3f5f","gridcolor":"white","linecolor":"white","minorgridcolor":"white","startlinecolor":"#2a3f5f"},"type":"carpet"}],"table":[{"cells":{"fill":{"color":"#EBF0F8"},"line":{"color":"white"}},"header":{"fill":{"color":"#C8D4E3"},"line":{"color":"white"}},"type":"table"}],"barpolar":[{"marker":{"line":{"color":"#E5ECF6","width":0.5},"pattern":{"fillmode":"overlay","size":10,"solidity":0.2}},"type":"barpolar"}],"pie":[{"automargin":true,"type":"pie"}]},"layout":{"autotypenumbers":"strict","colorway":["#636efa","#EF553B","#00cc96","#ab63fa","#FFA15A","#19d3f3","#FF6692","#B6E880","#FF97FF","#FECB52"],"font":{"color":"#2a3f5f"},"hovermode":"closest","hoverlabel":{"align":"left"},"paper_bgcolor":"white","plot_bgcolor":"#E5ECF6","polar":{"bgcolor":"#E5ECF6","angularaxis":{"gridcolor":"white","linecolor":"white","ticks":""},"radialaxis":{"gridcolor":"white","linecolor":"white","ticks":""}},"ternary":{"bgcolor":"#E5ECF6","aaxis":{"gridcolor":"white","linecolor":"white","ticks":""},"baxis":{"gridcolor":"white","linecolor":"white","ticks":""},"caxis":{"gridcolor":"white","linecolor":"white","ticks":""}},"coloraxis":{"colorbar":{"outlinewidth":0,"ticks":""}},"colorscale":{"sequential":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"sequentialminus":[[0.0,"#0d0887"],[0.1111111111111111,"#46039f"],[0.2222222222222222,"#7201a8"],[0.3333333333333333,"#9c179e"],[0.4444444444444444,"#bd3786"],[0.5555555555555556,"#d8576b"],[0.6666666666666666,"#ed7953"],[0.7777777777777778,"#fb9f3a"],[0.8888888888888888,"#fdca26"],[1.0,"#f0f921"]],"diverging":[[0,"#8e0152"],[0.1,"#c51b7d"],[0.2,"#de77ae"],[0.3,"#f1b6da"],[0.4,"#fde0ef"],[0.5,"#f7f7f7"],[0.6,"#e6f5d0"],[0.7,"#b8e186"],[0.8,"#7fbc41"],[0.9,"#4d9221"],[1,"#276419"]]},"xaxis":{"gridcolor":"white","linecolor":"white","ticks":"","title":{"standoff":15},"zerolinecolor":"white","automargin":true,"zerolinewidth":2},"yaxis":{"gridcolor":"white","linecolor":"white","ticks":"","title":{"standoff":15},"zerolinecolor":"white","automargin":true,"zerolinewidth":2},"scene":{"xaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2},"yaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2},"zaxis":{"backgroundcolor":"#E5ECF6","gridcolor":"white","linecolor":"white","showbackground":true,"ticks":"","zerolinecolor":"white","gridwidth":2}},"shapedefaults":{"line":{"color":"#2a3f5f"}},"annotationdefaults":{"arrowcolor":"#2a3f5f","arrowhead":0,"arrowwidth":1},"geo":{"bgcolor":"white","landcolor":"#E5ECF6","subunitcolor":"white","showland":true,"showlakes":true,"lakecolor":"white"},"title":{"x":0.05}}},"title":{"font":{"size":20},"subtitle":{"font":{"size":13,"color":"#52606d"},"text":"Source: \u003ca href=\"https:\u002f\u002fartificialanalysis.ai\"\u003eArtificial Analysis\u003c\u002fa\u003e, 2026-12-22"},"text":"Progress Index of the local models by release date","x":0.01,"xanchor":"left"},"font":{"family":"'Noto Sans', 'Source Sans Pro', 'Source Sans 3', Helvetica, Arial, sans-serif","color":"#1f2933"},"hoverlabel":{"font":{"color":"#1f2933","family":"'Noto Sans', 'Source Sans Pro', 'Source Sans 3', Helvetica, Arial, sans-serif"},"bgcolor":"#ffffff","bordercolor":"#52606d"},"legend":{"orientation":"h","x":1,"xanchor":"right","y":1.01,"yanchor":"bottom"},"margin":{"l":70,"r":30,"t":100,"b":60},"xaxis":{"title":{"text":"Release date"},"type":"date","range":["2026-01-13","2027-01-18"],"gridcolor":"#e8ebee","tickformat":"%b\n%Y","dtick":"M1"},"yaxis":{"title":{"text":"Artificial Analysis Progress Index v1"},"range":[153.276,336.324],"gridcolor":"#e8ebee","zeroline":false},"paper_bgcolor":"#ffffff","plot_bgcolor":"#ffffff","hovermode":"closest","hoverdistance":24},                        {"displaylogo": false, "responsive": true}                    )                };            </script>        </div>
+<div id="agx-ai-progress"></div>
+<script>
+Plotly.newPlot("agx-ai-progress", [
+  {
+    "hoverinfo": "skip",
+    "line": {
+      "color": "#52606d",
+      "dash": "dot",
+      "width": 1
+    },
+    "mode": "lines",
+    "opacity": 0.5,
+    "showlegend": false,
+    "x": [
+      "2026-08-14",
+      "2026-10-21",
+      null,
+      "2026-08-14",
+      "2026-08-17",
+      null,
+      "2026-04-16",
+      "2026-11-12",
+      null,
+      "2026-04-02",
+      "2026-06-05",
+      null,
+      "2026-04-02",
+      "2026-06-24",
+      null,
+      "2026-04-02",
+      "2026-06-05",
+      null,
+      "2026-04-02",
+      "2026-06-11",
+      null,
+      "2026-06-03",
+      "2026-06-05",
+      null,
+      "2026-04-03",
+      "2026-06-05",
+      null,
+      "2026-04-02",
+      "2026-06-05",
+      null
+    ],
+    "y": [
+      298.3,
+      298.3,
+      null,
+      298.3,
+      298.3,
+      null,
+      260.1,
+      260.1,
+      null,
+      252.9,
+      252.9,
+      null,
+      252.9,
+      252.9,
+      null,
+      243.2,
+      243.2,
+      null,
+      243.2,
+      243.2,
+      null,
+      232.1,
+      232.1,
+      null,
+      187.6,
+      187.6,
+      null,
+      165.9,
+      165.9,
+      null
+    ],
+    "type": "scatter"
+  },
+  {
+    "cliponaxis": false,
+    "hoverinfo": "text",
+    "hovertext": [
+      "\u003cb>Gemma 4 31B\u003c/b>\u003cbr>Released 2026-04-02\u003cbr>Progress Index v1: 252.9\u003cbr>Evaluated as: reasoning",
+      "\u003cb>Gemma 4 31B QAT\u003c/b>\u003cbr>Released 2026-06-05\u003cbr>Progress Index v1: 252.9\u003cbr>Evaluated as: reasoning\u003cbr>Value of its base model Gemma 4 31B",
+      "\u003cb>Gemma 4 31B QAT Uncensored (HauhauCS)\u003c/b>\u003cbr>Released 2026-06-24\u003cbr>Progress Index v1: 252.9\u003cbr>Evaluated as: reasoning\u003cbr>Value of its base model Gemma 4 31B",
+      "\u003cb>Gemma 4 26B A4B\u003c/b>\u003cbr>Released 2026-04-02\u003cbr>Progress Index v1: 243.2\u003cbr>Evaluated as: reasoning",
+      "\u003cb>Gemma 4 26B A4B QAT\u003c/b>\u003cbr>Released 2026-06-05\u003cbr>Progress Index v1: 243.2\u003cbr>Evaluated as: reasoning\u003cbr>Value of its base model Gemma 4 26B A4B",
+      "\u003cb>Gemma 4 26B A4B QAT Uncensored (Heretic)\u003c/b>\u003cbr>Released 2026-06-11\u003cbr>Progress Index v1: 243.2\u003cbr>Evaluated as: reasoning\u003cbr>Value of its base model Gemma 4 26B A4B",
+      "\u003cb>Gemma 4 12B\u003c/b>\u003cbr>Released 2026-06-03\u003cbr>Progress Index v1: 232.1\u003cbr>Evaluated as: reasoning",
+      "\u003cb>Gemma 4 12B QAT\u003c/b>\u003cbr>Released 2026-06-05\u003cbr>Progress Index v1: 232.1\u003cbr>Evaluated as: reasoning\u003cbr>Value of its base model Gemma 4 12B",
+      "\u003cb>DiffusionGemma 26B A4B\u003c/b>\u003cbr>Released 2026-06-10\u003cbr>Progress Index v1: 207.2\u003cbr>Evaluated as: reasoning",
+      "\u003cb>Gemma 4 E4B\u003c/b>\u003cbr>Released 2026-04-03\u003cbr>Progress Index v1: 187.6\u003cbr>Evaluated as: reasoning",
+      "\u003cb>Gemma 4 E4B QAT\u003c/b>\u003cbr>Released 2026-06-05\u003cbr>Progress Index v1: 187.6\u003cbr>Evaluated as: reasoning\u003cbr>Value of its base model Gemma 4 E4B",
+      "\u003cb>Gemma 4 E2B\u003c/b>\u003cbr>Released 2026-04-02\u003cbr>Progress Index v1: 165.9\u003cbr>Evaluated as: reasoning",
+      "\u003cb>Gemma 4 E2B QAT\u003c/b>\u003cbr>Released 2026-06-05\u003cbr>Progress Index v1: 165.9\u003cbr>Evaluated as: reasoning\u003cbr>Value of its base model Gemma 4 E2B"
+    ],
+    "marker": {
+      "color": [
+        "#2e96ff",
+        "#ffffff",
+        "#ffffff",
+        "#2e96ff",
+        "#ffffff",
+        "#ffffff",
+        "#2e96ff",
+        "#ffffff",
+        "#2e96ff",
+        "#2e96ff",
+        "#ffffff",
+        "#2e96ff",
+        "#ffffff"
+      ],
+      "line": {
+        "color": "#2e96ff",
+        "width": 2
+      },
+      "opacity": 1,
+      "size": 11,
+      "symbol": "square"
+    },
+    "mode": "markers+text",
+    "name": "Gemma",
+    "text": [
+      "Gemma 4 31B ",
+      "Gemma 4 31B QAT",
+      " Gemma 4 31B QAT Uncensored (HauhauCS)",
+      "Gemma 4 26B A4B",
+      "Gemma 4 26B A4B QAT",
+      "Gemma 4 26B A4B QAT Uncensored (Heretic)",
+      "Gemma 4 12B ",
+      " Gemma 4 12B QAT",
+      "DiffusionGemma 26B A4B ",
+      "Gemma 4 E4B ",
+      " Gemma 4 E4B QAT",
+      "Gemma 4 E2B ",
+      " Gemma 4 E2B QAT"
+    ],
+    "textfont": {
+      "color": "#1f2933",
+      "size": 12
+    },
+    "textposition": [
+      "middle left",
+      "top center",
+      "middle right",
+      "top center",
+      "top center",
+      "bottom center",
+      "middle left",
+      "middle right",
+      "middle left",
+      "middle left",
+      "middle right",
+      "middle left",
+      "middle right"
+    ],
+    "x": [
+      "2026-04-02",
+      "2026-06-05",
+      "2026-06-24",
+      "2026-04-02",
+      "2026-06-05",
+      "2026-06-11",
+      "2026-06-03",
+      "2026-06-05",
+      "2026-06-10",
+      "2026-04-03",
+      "2026-06-05",
+      "2026-04-02",
+      "2026-06-05"
+    ],
+    "y": [
+      252.9,
+      252.9,
+      252.9,
+      243.2,
+      243.2,
+      243.2,
+      232.1,
+      232.1,
+      207.2,
+      187.6,
+      187.6,
+      165.9,
+      165.9
+    ],
+    "type": "scatter"
+  },
+  {
+    "cliponaxis": false,
+    "hoverinfo": "text",
+    "hovertext": [
+      "\u003cb>Mistral 5 Nano\u003c/b>\u003cbr>Released 2026-12-17\u003cbr>Progress Index v1: 323.7\u003cbr>Evaluated as: max"
+    ],
+    "marker": {
+      "color": [
+        "#fa500f"
+      ],
+      "line": {
+        "color": "#fa500f",
+        "width": 2
+      },
+      "opacity": 1,
+      "size": 11,
+      "symbol": "triangle-up"
+    },
+    "mode": "markers+text",
+    "name": "Mistral",
+    "text": [
+      "Mistral 5 Nano "
+    ],
+    "textfont": {
+      "color": "#1f2933",
+      "size": 12
+    },
+    "textposition": [
+      "middle left"
+    ],
+    "x": [
+      "2026-12-17"
+    ],
+    "y": [
+      323.7
+    ],
+    "type": "scatter"
+  },
+  {
+    "cliponaxis": false,
+    "hoverinfo": "text",
+    "hovertext": [
+      "\u003cb>Qwen3.8-Flash-Next\u003c/b>\u003cbr>Released 2026-08-26\u003cbr>Progress Index v1: 313.3\u003cbr>Evaluated as: reasoning",
+      "\u003cb>Qwen4-35B-A3B\u003c/b>\u003cbr>Released 2026-12-04\u003cbr>Progress Index v1: 304.7\u003cbr>Evaluated as: xhigh",
+      "\u003cb>Qwen3.8-27B\u003c/b>\u003cbr>Released 2026-08-14\u003cbr>Progress Index v1: 298.3\u003cbr>Evaluated as: xhigh",
+      "\u003cb>Terminal-RSI-27B\u003c/b>\u003cbr>Released 2026-10-21\u003cbr>Progress Index v1: 298.3\u003cbr>Evaluated as: xhigh\u003cbr>Value of its base model Qwen3.8-27B",
+      "\u003cb>Qwen3.8-27B Uncensored (HauhauCS)\u003c/b>\u003cbr>Released 2026-08-17\u003cbr>Progress Index v1: 298.3\u003cbr>Evaluated as: xhigh\u003cbr>Value of its base model Qwen3.8-27B",
+      "\u003cb>Qwen3.6-35B-A3B\u003c/b>\u003cbr>Released 2026-04-16\u003cbr>Progress Index v1: 260.1\u003cbr>Evaluated as: reasoning",
+      "\u003cb>Phai-A1-35B-1M\u003c/b>\u003cbr>Released 2026-11-12\u003cbr>Progress Index v1: 260.1\u003cbr>Evaluated as: reasoning\u003cbr>Value of its base model Qwen3.6-35B-A3B",
+      "\u003cb>Qwen3.5-9B\u003c/b>\u003cbr>Released 2026-03-02\u003cbr>Progress Index v1: 239.5\u003cbr>Evaluated as: reasoning",
+      "\u003cb>Qwen3.5-4B\u003c/b>\u003cbr>Released 2026-03-02\u003cbr>Progress Index v1: 231.1\u003cbr>Evaluated as: reasoning"
+    ],
+    "marker": {
+      "color": [
+        "#4c45c0",
+        "#4c45c0",
+        "#4c45c0",
+        "#ffffff",
+        "#ffffff",
+        "#4c45c0",
+        "#ffffff",
+        "#4c45c0",
+        "#4c45c0"
+      ],
+      "line": {
+        "color": "#4c45c0",
+        "width": 2
+      },
+      "opacity": 1,
+      "size": 11,
+      "symbol": "circle"
+    },
+    "mode": "markers+text",
+    "name": "Qwen",
+    "text": [
+      "Qwen3.8-Flash-Next ",
+      "Qwen4-35B-A3B ",
+      "Qwen3.8-27B ",
+      "Terminal-RSI-27B",
+      "",
+      "Qwen3.6-35B-A3B ",
+      " Phai-A1-35B-1M",
+      "Qwen3.5-9B ",
+      "Qwen3.5-4B "
+    ],
+    "textfont": {
+      "color": "#1f2933",
+      "size": 12
+    },
+    "textposition": [
+      "middle left",
+      "middle left",
+      "middle left",
+      "bottom center",
+      "middle right",
+      "middle left",
+      "middle right",
+      "middle left",
+      "middle left"
+    ],
+    "x": [
+      "2026-08-26",
+      "2026-12-04",
+      "2026-08-14",
+      "2026-10-21",
+      "2026-08-17",
+      "2026-04-16",
+      "2026-11-12",
+      "2026-03-02",
+      "2026-03-02"
+    ],
+    "y": [
+      313.3,
+      304.7,
+      298.3,
+      298.3,
+      298.3,
+      260.1,
+      260.1,
+      239.5,
+      231.1
+    ],
+    "type": "scatter"
+  },
+  {
+    "cliponaxis": false,
+    "hoverinfo": "text",
+    "hovertext": [
+      "\u003cb>Inkling 2 Mini\u003c/b>\u003cbr>Released 2026-11-20\u003cbr>Progress Index v1: 299.5\u003cbr>Evaluated as: reasoning"
+    ],
+    "marker": {
+      "color": [
+        "#676767"
+      ],
+      "line": {
+        "color": "#676767",
+        "width": 2
+      },
+      "opacity": 1,
+      "size": 11,
+      "symbol": "diamond"
+    },
+    "mode": "markers+text",
+    "name": "Other",
+    "text": [
+      " Inkling 2 Mini"
+    ],
+    "textfont": {
+      "color": "#1f2933",
+      "size": 12
+    },
+    "textposition": [
+      "middle right"
+    ],
+    "x": [
+      "2026-11-20"
+    ],
+    "y": [
+      299.5
+    ],
+    "type": "scatter"
+  },
+  {
+    "line": {
+      "color": "#52606d",
+      "dash": "dot",
+      "width": 1
+    },
+    "marker": {
+      "color": "#ffffff",
+      "line": {
+        "color": "#52606d",
+        "width": 2
+      },
+      "size": 11
+    },
+    "mode": "lines+markers",
+    "name": "Value of the base model",
+    "x": [
+      null
+    ],
+    "y": [
+      null
+    ],
+    "type": "scatter"
+  }
+], {
+  "template": {
+    "data": {
+      "histogram2dcontour": [
+        {
+          "type": "histogram2dcontour",
+          "colorbar": {
+            "outlinewidth": 0,
+            "ticks": ""
+          },
+          "colorscale": [
+            [
+              0.0,
+              "#0d0887"
+            ],
+            [
+              0.1111111111111111,
+              "#46039f"
+            ],
+            [
+              0.2222222222222222,
+              "#7201a8"
+            ],
+            [
+              0.3333333333333333,
+              "#9c179e"
+            ],
+            [
+              0.4444444444444444,
+              "#bd3786"
+            ],
+            [
+              0.5555555555555556,
+              "#d8576b"
+            ],
+            [
+              0.6666666666666666,
+              "#ed7953"
+            ],
+            [
+              0.7777777777777778,
+              "#fb9f3a"
+            ],
+            [
+              0.8888888888888888,
+              "#fdca26"
+            ],
+            [
+              1.0,
+              "#f0f921"
+            ]
+          ]
+        }
+      ],
+      "choropleth": [
+        {
+          "type": "choropleth",
+          "colorbar": {
+            "outlinewidth": 0,
+            "ticks": ""
+          }
+        }
+      ],
+      "histogram2d": [
+        {
+          "type": "histogram2d",
+          "colorbar": {
+            "outlinewidth": 0,
+            "ticks": ""
+          },
+          "colorscale": [
+            [
+              0.0,
+              "#0d0887"
+            ],
+            [
+              0.1111111111111111,
+              "#46039f"
+            ],
+            [
+              0.2222222222222222,
+              "#7201a8"
+            ],
+            [
+              0.3333333333333333,
+              "#9c179e"
+            ],
+            [
+              0.4444444444444444,
+              "#bd3786"
+            ],
+            [
+              0.5555555555555556,
+              "#d8576b"
+            ],
+            [
+              0.6666666666666666,
+              "#ed7953"
+            ],
+            [
+              0.7777777777777778,
+              "#fb9f3a"
+            ],
+            [
+              0.8888888888888888,
+              "#fdca26"
+            ],
+            [
+              1.0,
+              "#f0f921"
+            ]
+          ]
+        }
+      ],
+      "heatmap": [
+        {
+          "type": "heatmap",
+          "colorbar": {
+            "outlinewidth": 0,
+            "ticks": ""
+          },
+          "colorscale": [
+            [
+              0.0,
+              "#0d0887"
+            ],
+            [
+              0.1111111111111111,
+              "#46039f"
+            ],
+            [
+              0.2222222222222222,
+              "#7201a8"
+            ],
+            [
+              0.3333333333333333,
+              "#9c179e"
+            ],
+            [
+              0.4444444444444444,
+              "#bd3786"
+            ],
+            [
+              0.5555555555555556,
+              "#d8576b"
+            ],
+            [
+              0.6666666666666666,
+              "#ed7953"
+            ],
+            [
+              0.7777777777777778,
+              "#fb9f3a"
+            ],
+            [
+              0.8888888888888888,
+              "#fdca26"
+            ],
+            [
+              1.0,
+              "#f0f921"
+            ]
+          ]
+        }
+      ],
+      "contourcarpet": [
+        {
+          "type": "contourcarpet",
+          "colorbar": {
+            "outlinewidth": 0,
+            "ticks": ""
+          }
+        }
+      ],
+      "contour": [
+        {
+          "type": "contour",
+          "colorbar": {
+            "outlinewidth": 0,
+            "ticks": ""
+          },
+          "colorscale": [
+            [
+              0.0,
+              "#0d0887"
+            ],
+            [
+              0.1111111111111111,
+              "#46039f"
+            ],
+            [
+              0.2222222222222222,
+              "#7201a8"
+            ],
+            [
+              0.3333333333333333,
+              "#9c179e"
+            ],
+            [
+              0.4444444444444444,
+              "#bd3786"
+            ],
+            [
+              0.5555555555555556,
+              "#d8576b"
+            ],
+            [
+              0.6666666666666666,
+              "#ed7953"
+            ],
+            [
+              0.7777777777777778,
+              "#fb9f3a"
+            ],
+            [
+              0.8888888888888888,
+              "#fdca26"
+            ],
+            [
+              1.0,
+              "#f0f921"
+            ]
+          ]
+        }
+      ],
+      "surface": [
+        {
+          "type": "surface",
+          "colorbar": {
+            "outlinewidth": 0,
+            "ticks": ""
+          },
+          "colorscale": [
+            [
+              0.0,
+              "#0d0887"
+            ],
+            [
+              0.1111111111111111,
+              "#46039f"
+            ],
+            [
+              0.2222222222222222,
+              "#7201a8"
+            ],
+            [
+              0.3333333333333333,
+              "#9c179e"
+            ],
+            [
+              0.4444444444444444,
+              "#bd3786"
+            ],
+            [
+              0.5555555555555556,
+              "#d8576b"
+            ],
+            [
+              0.6666666666666666,
+              "#ed7953"
+            ],
+            [
+              0.7777777777777778,
+              "#fb9f3a"
+            ],
+            [
+              0.8888888888888888,
+              "#fdca26"
+            ],
+            [
+              1.0,
+              "#f0f921"
+            ]
+          ]
+        }
+      ],
+      "mesh3d": [
+        {
+          "type": "mesh3d",
+          "colorbar": {
+            "outlinewidth": 0,
+            "ticks": ""
+          }
+        }
+      ],
+      "scatter": [
+        {
+          "fillpattern": {
+            "fillmode": "overlay",
+            "size": 10,
+            "solidity": 0.2
+          },
+          "type": "scatter"
+        }
+      ],
+      "parcoords": [
+        {
+          "type": "parcoords",
+          "line": {
+            "colorbar": {
+              "outlinewidth": 0,
+              "ticks": ""
+            }
+          }
+        }
+      ],
+      "scatterpolargl": [
+        {
+          "type": "scatterpolargl",
+          "marker": {
+            "colorbar": {
+              "outlinewidth": 0,
+              "ticks": ""
+            }
+          }
+        }
+      ],
+      "bar": [
+        {
+          "error_x": {
+            "color": "#2a3f5f"
+          },
+          "error_y": {
+            "color": "#2a3f5f"
+          },
+          "marker": {
+            "line": {
+              "color": "#E5ECF6",
+              "width": 0.5
+            },
+            "pattern": {
+              "fillmode": "overlay",
+              "size": 10,
+              "solidity": 0.2
+            }
+          },
+          "type": "bar"
+        }
+      ],
+      "scattergeo": [
+        {
+          "type": "scattergeo",
+          "marker": {
+            "colorbar": {
+              "outlinewidth": 0,
+              "ticks": ""
+            }
+          }
+        }
+      ],
+      "scatterpolar": [
+        {
+          "type": "scatterpolar",
+          "marker": {
+            "colorbar": {
+              "outlinewidth": 0,
+              "ticks": ""
+            }
+          }
+        }
+      ],
+      "histogram": [
+        {
+          "marker": {
+            "pattern": {
+              "fillmode": "overlay",
+              "size": 10,
+              "solidity": 0.2
+            }
+          },
+          "type": "histogram"
+        }
+      ],
+      "scattergl": [
+        {
+          "type": "scattergl",
+          "marker": {
+            "colorbar": {
+              "outlinewidth": 0,
+              "ticks": ""
+            }
+          }
+        }
+      ],
+      "scatter3d": [
+        {
+          "type": "scatter3d",
+          "line": {
+            "colorbar": {
+              "outlinewidth": 0,
+              "ticks": ""
+            }
+          },
+          "marker": {
+            "colorbar": {
+              "outlinewidth": 0,
+              "ticks": ""
+            }
+          }
+        }
+      ],
+      "scattermap": [
+        {
+          "type": "scattermap",
+          "marker": {
+            "colorbar": {
+              "outlinewidth": 0,
+              "ticks": ""
+            }
+          }
+        }
+      ],
+      "scatterternary": [
+        {
+          "type": "scatterternary",
+          "marker": {
+            "colorbar": {
+              "outlinewidth": 0,
+              "ticks": ""
+            }
+          }
+        }
+      ],
+      "scattercarpet": [
+        {
+          "type": "scattercarpet",
+          "marker": {
+            "colorbar": {
+              "outlinewidth": 0,
+              "ticks": ""
+            }
+          }
+        }
+      ],
+      "carpet": [
+        {
+          "aaxis": {
+            "endlinecolor": "#2a3f5f",
+            "gridcolor": "white",
+            "linecolor": "white",
+            "minorgridcolor": "white",
+            "startlinecolor": "#2a3f5f"
+          },
+          "baxis": {
+            "endlinecolor": "#2a3f5f",
+            "gridcolor": "white",
+            "linecolor": "white",
+            "minorgridcolor": "white",
+            "startlinecolor": "#2a3f5f"
+          },
+          "type": "carpet"
+        }
+      ],
+      "table": [
+        {
+          "cells": {
+            "fill": {
+              "color": "#EBF0F8"
+            },
+            "line": {
+              "color": "white"
+            }
+          },
+          "header": {
+            "fill": {
+              "color": "#C8D4E3"
+            },
+            "line": {
+              "color": "white"
+            }
+          },
+          "type": "table"
+        }
+      ],
+      "barpolar": [
+        {
+          "marker": {
+            "line": {
+              "color": "#E5ECF6",
+              "width": 0.5
+            },
+            "pattern": {
+              "fillmode": "overlay",
+              "size": 10,
+              "solidity": 0.2
+            }
+          },
+          "type": "barpolar"
+        }
+      ],
+      "pie": [
+        {
+          "automargin": true,
+          "type": "pie"
+        }
+      ]
+    },
+    "layout": {
+      "autotypenumbers": "strict",
+      "colorway": [
+        "#636efa",
+        "#EF553B",
+        "#00cc96",
+        "#ab63fa",
+        "#FFA15A",
+        "#19d3f3",
+        "#FF6692",
+        "#B6E880",
+        "#FF97FF",
+        "#FECB52"
+      ],
+      "font": {
+        "color": "#2a3f5f"
+      },
+      "hovermode": "closest",
+      "hoverlabel": {
+        "align": "left"
+      },
+      "paper_bgcolor": "white",
+      "plot_bgcolor": "#E5ECF6",
+      "polar": {
+        "bgcolor": "#E5ECF6",
+        "angularaxis": {
+          "gridcolor": "white",
+          "linecolor": "white",
+          "ticks": ""
+        },
+        "radialaxis": {
+          "gridcolor": "white",
+          "linecolor": "white",
+          "ticks": ""
+        }
+      },
+      "ternary": {
+        "bgcolor": "#E5ECF6",
+        "aaxis": {
+          "gridcolor": "white",
+          "linecolor": "white",
+          "ticks": ""
+        },
+        "baxis": {
+          "gridcolor": "white",
+          "linecolor": "white",
+          "ticks": ""
+        },
+        "caxis": {
+          "gridcolor": "white",
+          "linecolor": "white",
+          "ticks": ""
+        }
+      },
+      "coloraxis": {
+        "colorbar": {
+          "outlinewidth": 0,
+          "ticks": ""
+        }
+      },
+      "colorscale": {
+        "sequential": [
+          [
+            0.0,
+            "#0d0887"
+          ],
+          [
+            0.1111111111111111,
+            "#46039f"
+          ],
+          [
+            0.2222222222222222,
+            "#7201a8"
+          ],
+          [
+            0.3333333333333333,
+            "#9c179e"
+          ],
+          [
+            0.4444444444444444,
+            "#bd3786"
+          ],
+          [
+            0.5555555555555556,
+            "#d8576b"
+          ],
+          [
+            0.6666666666666666,
+            "#ed7953"
+          ],
+          [
+            0.7777777777777778,
+            "#fb9f3a"
+          ],
+          [
+            0.8888888888888888,
+            "#fdca26"
+          ],
+          [
+            1.0,
+            "#f0f921"
+          ]
+        ],
+        "sequentialminus": [
+          [
+            0.0,
+            "#0d0887"
+          ],
+          [
+            0.1111111111111111,
+            "#46039f"
+          ],
+          [
+            0.2222222222222222,
+            "#7201a8"
+          ],
+          [
+            0.3333333333333333,
+            "#9c179e"
+          ],
+          [
+            0.4444444444444444,
+            "#bd3786"
+          ],
+          [
+            0.5555555555555556,
+            "#d8576b"
+          ],
+          [
+            0.6666666666666666,
+            "#ed7953"
+          ],
+          [
+            0.7777777777777778,
+            "#fb9f3a"
+          ],
+          [
+            0.8888888888888888,
+            "#fdca26"
+          ],
+          [
+            1.0,
+            "#f0f921"
+          ]
+        ],
+        "diverging": [
+          [
+            0,
+            "#8e0152"
+          ],
+          [
+            0.1,
+            "#c51b7d"
+          ],
+          [
+            0.2,
+            "#de77ae"
+          ],
+          [
+            0.3,
+            "#f1b6da"
+          ],
+          [
+            0.4,
+            "#fde0ef"
+          ],
+          [
+            0.5,
+            "#f7f7f7"
+          ],
+          [
+            0.6,
+            "#e6f5d0"
+          ],
+          [
+            0.7,
+            "#b8e186"
+          ],
+          [
+            0.8,
+            "#7fbc41"
+          ],
+          [
+            0.9,
+            "#4d9221"
+          ],
+          [
+            1,
+            "#276419"
+          ]
+        ]
+      },
+      "xaxis": {
+        "gridcolor": "white",
+        "linecolor": "white",
+        "ticks": "",
+        "title": {
+          "standoff": 15
+        },
+        "zerolinecolor": "white",
+        "automargin": true,
+        "zerolinewidth": 2
+      },
+      "yaxis": {
+        "gridcolor": "white",
+        "linecolor": "white",
+        "ticks": "",
+        "title": {
+          "standoff": 15
+        },
+        "zerolinecolor": "white",
+        "automargin": true,
+        "zerolinewidth": 2
+      },
+      "scene": {
+        "xaxis": {
+          "backgroundcolor": "#E5ECF6",
+          "gridcolor": "white",
+          "linecolor": "white",
+          "showbackground": true,
+          "ticks": "",
+          "zerolinecolor": "white",
+          "gridwidth": 2
+        },
+        "yaxis": {
+          "backgroundcolor": "#E5ECF6",
+          "gridcolor": "white",
+          "linecolor": "white",
+          "showbackground": true,
+          "ticks": "",
+          "zerolinecolor": "white",
+          "gridwidth": 2
+        },
+        "zaxis": {
+          "backgroundcolor": "#E5ECF6",
+          "gridcolor": "white",
+          "linecolor": "white",
+          "showbackground": true,
+          "ticks": "",
+          "zerolinecolor": "white",
+          "gridwidth": 2
+        }
+      },
+      "shapedefaults": {
+        "line": {
+          "color": "#2a3f5f"
+        }
+      },
+      "annotationdefaults": {
+        "arrowcolor": "#2a3f5f",
+        "arrowhead": 0,
+        "arrowwidth": 1
+      },
+      "geo": {
+        "bgcolor": "white",
+        "landcolor": "#E5ECF6",
+        "subunitcolor": "white",
+        "showland": true,
+        "showlakes": true,
+        "lakecolor": "white"
+      },
+      "title": {
+        "x": 0.05
+      }
+    }
+  },
+  "title": {
+    "font": {
+      "size": 20
+    },
+    "subtitle": {
+      "font": {
+        "size": 13,
+        "color": "#52606d"
+      },
+      "text": "Source: \u003ca href=\"https://artificialanalysis.ai\">Artificial Analysis\u003c/a>, 2026-12-22"
+    },
+    "text": "Progress Index of the local models by release date",
+    "x": 0.01,
+    "xanchor": "left"
+  },
+  "font": {
+    "family": "'Noto Sans', 'Source Sans Pro', 'Source Sans 3', Helvetica, Arial, sans-serif",
+    "color": "#1f2933"
+  },
+  "hoverlabel": {
+    "font": {
+      "color": "#1f2933",
+      "family": "'Noto Sans', 'Source Sans Pro', 'Source Sans 3', Helvetica, Arial, sans-serif"
+    },
+    "bgcolor": "#ffffff",
+    "bordercolor": "#52606d"
+  },
+  "legend": {
+    "orientation": "h",
+    "x": 1,
+    "xanchor": "right",
+    "y": 1.01,
+    "yanchor": "bottom"
+  },
+  "margin": {
+    "l": 70,
+    "r": 30,
+    "t": 100,
+    "b": 60
+  },
+  "xaxis": {
+    "title": {
+      "text": "Release date"
+    },
+    "type": "date",
+    "range": [
+      "2026-01-13",
+      "2027-01-18"
+    ],
+    "gridcolor": "#e8ebee",
+    "tickformat": "%b\n%Y",
+    "dtick": "M1"
+  },
+  "yaxis": {
+    "title": {
+      "text": "Artificial Analysis Progress Index v1"
+    },
+    "range": [
+      153.276,
+      336.324
+    ],
+    "gridcolor": "#e8ebee",
+    "zeroline": false
+  },
+  "paper_bgcolor": "#ffffff",
+  "plot_bgcolor": "#ffffff",
+  "hovermode": "closest",
+  "hoverdistance": 24
+}, {
+  "displaylogo": false,
+  "responsive": true
+});
+</script>
 </body>
 </html>

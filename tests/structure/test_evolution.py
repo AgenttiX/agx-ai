@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import re
 
 import pytest
 
@@ -44,6 +45,11 @@ def test_figure() -> None:
     assert "https://cdn.plot.ly/plotly-" in page
     # Plotly's JavaScript is not included
     assert len(page) < 50_000
+    # Each tag is on its own line, except for those that are empty or have only a short text
+    assert [line for line in page.splitlines() if re.search(r"<[^>]+>\s*<(?!/)", line)] == []
+    # The texts of the figure cannot have tags that would end the script
+    script = page.partition("Plotly.newPlot(")[2].partition("</script>")[0]
+    assert "<" not in script
 
 
 def test_figure_without_values() -> None:
