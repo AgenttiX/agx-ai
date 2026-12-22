@@ -33,7 +33,8 @@ The vision and audio encoders are not exported.
 - GPU: Intel Graphics (Meteor Lake iGPU, Xe-LPG architecture, 4 Xe cores), no dedicated VRAM (uses the shared RAM),
   kernel driver i915
 - OVMS 2026.5.0 (weekly build of 2026-11-25, updated from the build of 2026-11-19 on 2026-11-29 without a change in speed; the same as in [../openvino-l14-e4b](../openvino-l14-e4b)),
-  OpenVINO 2026.4.1 and transformers 5.24.1 in the converter
+  OpenVINO 2026.5.0 and transformers 5.27.1 in the converter
+  (since 2026-12-22; the results below are of a model converted with OpenVINO 2026.4.1 and transformers 5.24.1)
 
 ## Usage
 ```sh

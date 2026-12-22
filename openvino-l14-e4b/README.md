@@ -52,7 +52,7 @@ and two NPU settings work around compiler bugs (see below).
 - NPU: Intel AI Boost (Meteor Lake NPU 3720), kernel driver intel_vpu, user-mode driver 1.38.0 in the OVMS image
 - GPU: Intel Graphics (Meteor Lake iGPU, Xe-LPG architecture, 4 Xe cores), no dedicated VRAM (uses the shared RAM),
   kernel driver i915
-- OVMS 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0; updated from the build of 2026-11-19 on 2026-11-29 without a change in speed), NNCF 3.4.0 and OpenVINO 2026.4.1 in the converters
+- OVMS 2026.5.0 (weekly build of 2026-11-25, OpenVINO 2026.5.0; updated from the build of 2026-11-19 on 2026-11-29 without a change in speed), NNCF 3.5.0 and OpenVINO 2026.5.0 in the converters (since 2026-12-22; the results below are of models converted with NNCF 3.4.0 and OpenVINO 2026.4.1)
 
 ## Usage
 ```sh

@@ -23,7 +23,7 @@ It is used by these configurations, whose `docker-compose.yml` runs it as a `con
   ([`../lint.sh`](../lint.sh) type-checks them there).
 - OpenVINO and openvino-tokenizers should match the OpenVINO version of the OVMS images,
   so Dependabot does not update them (see [`../.github/dependabot.yml`](../.github/dependabot.yml)).
-  The OVMS images are currently a 2026.5 weekly build, which is not on PyPI, so the converter uses 2026.4.1.
+  The OVMS images are currently a weekly build of 2026.5.0, and the converter uses the 2026.5.0 release from PyPI.
 
 The image is built by
 [`deploy-docker-openvino-npu-convert.yml`](../.github/workflows/deploy-docker-openvino-npu-convert.yml).
