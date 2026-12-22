@@ -119,11 +119,15 @@ services:
       # layers there): ~0.4 GiB of the RTX 3090 for ~1 % of the prompt speed each. 8 layers fit too (Radeon VII 15374 MiB
       # with the embedding model and the reranker).
       QWEN4_RVII_LAYERS: "0-4"
-      # More arguments for vllm serve, after all the others. CUDA graphs for steps of up to 256 tokens (with experts on the
-      # Radeon VII in slices of 8 tokens, rvii.py): without them, a short prompt starts after 0.12 instead of 0.07 s. The
-      # launcher's list has 5 sizes more, for 0.2 GiB of VRAM.
+      # More arguments for vllm serve, after all the others (the later one wins). CUDA graphs for steps of up to 256
+      # tokens: without them, a short prompt starts after 0.12 instead of 0.07 s. The launcher's list has 5 sizes more, for
+      # 0.2 GiB of VRAM. Prompts in chunks of 3072 tokens, which the Radeon VII's worker gets as two requests (rvii.py, an
+      # image since 2026-12-22): 5-9 % faster than with 2048 for 0.35 GiB of VRAM; 4096 is as fast and takes more.
+      # Chunks end at blocks of 1472 tokens, and a new prompt that does not fit into the rest of the step waits for the end
+      # of the long prompt. So with other requests around, a prompt takes at most one block per step (the threshold).
       SERVE_EXTRA: >-
         --compilation-config {"cudagraph_capture_sizes":[1,2,4,8,16,32,64,128,256]} --prefill-schedule-interval 8
+        --max-num-batched-tokens 3072 --long-prefill-token-threshold 1472
 
       # The attention K/V of the context in 12 GiB of pinned RAM (vLLM's HiSparse tier): 1143744 tokens. The RTX 3090
       # keeps the index of the sparse attention, the pages being written and the rows read last. The launcher stops at
@@ -144,8 +148,8 @@ services:
     entrypoint:
       - /bin/sh
       - -c
-      # Prompts are read in chunks of 2048 tokens instead of the launcher's 4096 for HOST_KV: 506 MiB less VRAM at the
-      # peak (20976 instead of 21482 MiB), prompts 7 % slower; the Radeon VII's expert worker takes up to 2304. vLLM
+      # Prompts are read in chunks of 2048 tokens (the default: 3072, SERVE_EXTRA) instead of the launcher's 4096 for
+      # HOST_KV: 506 MiB less VRAM at the peak (20976 instead of 21482 MiB with 512k), prompts 7 % slower. vLLM
       # checks at the start that 0.85 of the GPU is free (the default of 0.9 would fail next to the desktop); the KV
       # cache has a fixed size. Media as in ../vllm-rtx3090-qwen4 (instead of HyperQwen's one image of up to 2
       # megapixels and no video): up to 64 images of up to 1 megapixel each and one video of up to 64 frames and 12.6

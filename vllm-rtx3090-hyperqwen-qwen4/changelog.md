@@ -3,6 +3,38 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md) and in [Earlier sections of the README](#earlier-sections-of-the-readme).
 
+## 2026-12-22: prompts in chunks of 3072 tokens, new prompts next to a long one
+
+The chunk was 2048 tokens because the Radeon VII's worker takes at most 2304 per request. `rvii.py` now splits a larger chunk over
+the worker's two prefill slots, so that it copies one part while it computes the other. Speeds next to the idle embedding model
+and reranker (`bench_http.py`, prompts at 6.4k / 32k / 120k tokens; `concurrent_agents.py --depth 8000 --max-tokens 384`, two runs):
+
+| Chunk | Layers on the Radeon VII | Index, `KVM` | Prompts | Chat | Edits | 2 / 4 agents in total | Peak VRAM of the server at 120k |
+|---|---|---|---|---|---|---|---|
+| 2048 (before) | 0-4 | BF16, 1.7 GB | 6466 / 6324 / 6483 | 278 | 536 | 321-336 / 475-515 | 19964 MiB |
+| **3072** | **0-4** | **BF16, 1.7 GB** | **6813 / 6905 / 6846** | **268** | **539** | **339-341 / 482-500** | **20358 MiB** |
+| 4096 | 0-4 | BF16, 1.7 GB | 6808 / 7007 / 6998 | 276 | 541 | | 20570 MiB |
+| 4096 | 0-5 | BF16, 1.7 GB | 6940 / 6827 / 6769 | 278 | 533 | 307-340 / 453-483 | 20186 MiB |
+| 4096 | 0-6 | BF16, 1.7 GB | 6820 / 6744 / 6698 | 270 | 528 | 298-308 / 456-457 | 19898 MiB |
+| 4096 | 0-4 | FP8, 1.0 GB | 7047 / 6847 / 6368 | 267 | 544 | 273-291 / 301-321 | 19932 MiB |
+
+- An earlier start with chunks of 2048 tokens: prompts 6229 / 6066 / 6023 t/s, chat 259, edits 519 t/s, so the starts differ by up
+  to 7 %. The row with 3072 is the final configuration, with the threshold below.
+- Chunks end at KV blocks of 1472 tokens, so a prompt gets 1472 of 2048, but 2944 of both 3072 and 4096 tokens per step.
+- More layers on the Radeon VII pay for the VRAM of larger chunks, but every step of several requests gets slower.
+- With the FP8 index and a card cache of 1.0 GB (663 instead of 1127 blocks), the fourth agent waited 3.5 s and returning contexts
+  were partly read again (first token 0.4-0.8 instead of 0.2 s).
+- **New prompts next to a long one:** what does not fit into the rest of the step waited for the end of the long prompt.
+  `--long-prefill-token-threshold 1472` limits a prompt to one block per step while there are other requests. Next to a
+  250044-token prompt, the time to the answer (before / now): 64 tokens 0.54 / 0.87 s, 544 tokens 0.53 / 0.72 s, 844 tokens
+  **40.6 / 1.0 s**; now also 2044 tokens 1.1 s and 4044 tokens 1.6 s; the long prompt 46.0 / 43.1 s. Next to the
+  1028435-token prompt with 64 images and a video, three short requests at once: the longest wait 294 / 3.5 s.
+- The largest request: peak 20766 MiB (before, the same day: 20416), 22879 MiB of the card with the desktop, in 315 s. Its answer
+  was the same before and now (one run each): right about the video, without the number in the last image. With a desktop of
+  3.1 GiB, 0.6 GiB of the card stay free (before: 0.8).
+- Retrieval 85/88 at 8k and 32k tokens, small media right, short requests with a number to repeat 199 of 200 (before: 199 and 199).
+- `512k` and `rvii-1m` keep chunks of 2048 tokens, as they have no VRAM to spare.
+
 ## 2026-12-22: the graph bug of the Radeon VII's experts
 
 - **Cause:** vLLM's router gives the padding rows of a step with a CUDA graph's size the expert -1 (`get_moe_padding_mask`), and

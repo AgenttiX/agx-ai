@@ -62,6 +62,13 @@ What has given the largest gains, roughly in order:
   long prompts (eager chunks) and retrieval looked right. Short prompts and tool calls in the smoke test found it.
   The cause (2026-12-22): vLLM's routers give the padding rows of a graph the expert -1 (`get_moe_padding_mask`,
   `VLLM_MOE_SKIP_PADDING`), so code that takes over the experts has to skip such rows.
+- **A prefill chunk larger than the other device's request:** split it over the device's request slots instead of keeping the
+  chunk small. hyperqwen-qwen4 with 5 layers on the Radeon VII (2304 tokens per request): chunks of 3072 tokens in two
+  requests, prompts +5-9 % for 0.35 GiB of VRAM, without the port of the micro-batches.
+- **Long prompts next to short ones with a hybrid (Mamba, Gated DeltaNet) model:** chunks end at KV blocks (1472 tokens in
+  hyperqwen-qwen4), and a new prompt that does not fit into the rest of the step gets nothing until the long one is read.
+  `long-prefill-token-threshold` of one block, with `max-num-batched-tokens` of at least two, prevents it: an
+  844-token prompt next to a 250k one was answered after 1.0 instead of 40.6 s. Test with prompts of several sizes.
 - **`hf-overrides: {"text_config": {"max_position_embeddings": <max-model-len>}}`**: the RoPE caches are otherwise
   allocated for the trained maximum (262144): +0.1-0.33 GiB (radeon-vii Gemma 34816 -> 47104 tokens). Use whenever
   the context is below the trained maximum. Since 2026-11-30, `v0.34.patch` caps the tables of the plain RoPE types
