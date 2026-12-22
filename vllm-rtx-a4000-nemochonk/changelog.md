@@ -1,5 +1,45 @@
 # Changelog
 
+## 2026-12-22 (2): expandable segments and more hot experts
+
+Decode steps another 3-5 % shorter, 8 % with the all-reduces below; the peak of the VRAM on GPU 1 is ~300 MiB lower. Items 1 and 4
+of the TODO.md of
+2026-12-21.
+
+**`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`** was not possible before: vLLM's custom all-reduce shares PyTorch's memory
+between the processes, which fails for such segments when the CUDA graphs are captured. With `NEMOCHONK_PUSH=1` no captured
+graph does. The holes in the segments from the loading (~600 MiB) and the differences between starts are gone. One start each, 32k and 100k prompts, sampled:
+
+| | Idle | Peak |
+|---|---|---|
+| Before | 13247 / 13182 MiB | 15145 / 15220 MiB |
+| `NEMOCHONK_PUSH=1` | 13247 / 13184 | 15151 / 15466 |
+| ... and expandable segments | 12739 / 12674 | 13889 / 13826 |
+| **... and 1776 instead of 1392 hot experts per GPU** | 13939 / 13878 | 15095 / 15032 |
+
+**`NEMOCHONK_HOT_BLOCKS`** has 384 more experts per GPU (3.07 MiB each), given to the blocks by the model of 2026-12-21 (a block waits
+~900 µs x (cold share - 0.17)): 128 in the first two blocks, 96 in the next four and the drafter's. Predicted waits for the CPU:
+0.31 instead of 1.71 ms per step.
+
+ms per decode step, 3 + 3 starts in alternating order (the same test as below, which has the image before both changes):
+
+| | Chat | Edits | 32k, first / second prompt of the start | Peak VRAM |
+|---|---|---|---|---|
+| Before both | 14.37-14.44 (median 14.43) | 15.38-15.60 (15.56) | 14.75-15.28 (15.14) / 14.06-14.29 (14.23) | 15147-15151 / 15296-15398 MiB |
+| `NEMOCHONK_PUSH=1` | 13.83-14.11 (13.86) | 14.93-15.20 (15.06) | 14.35-14.59 (14.49) / 14.00-14.08 (14.05) | 15019-15149 / 15348-15508 |
+| **... and these** | 13.08-13.48 (**13.23**, -8.3 % in all) | 14.21-14.29 (**14.25**, -8.4 %) | 13.95-14.17 (**14.00**, -7.5 %) / 13.36-13.73 (13.51, -5.1 %) | 15095-15099 / 15034 |
+
+Prompts of 32k: 3619 against 3573 t/s (+1.3 %).
+
+Checks of these and the next change together: retrieval 88/88 at 9k and 33k tokens (87/88 with the image before), mean KLD 0.0010 against it
+(the noise floor); `parallel_check` with 4 clients: 192 answers, all right; four agents with 16k tokens of context each 167 and
+178 t/s in total (158-181 before); with four agents of 60k tokens and images on all three servers 15343 / 15286 MiB, no errors.
+
+Not adopted: **the places in the RAM by the cold usage** (item 6: the fastest places for the experts that recorded conversations
+used most while they were not among the hot ones, instead of the slowest ones for those that start in the VRAM). Offline, the mean
+time to read the cold experts was 11-12 % lower; served, with the changes above, the medians of 3 + 3 starts were 0.5-1.3 % lower, but
+the first of the three rounds was worse in all tests, so that a gain was not shown. Little is left of the waits that it would shorten.
+
 ## 2026-12-22: all-reduces in one crossing of the bus
 
 Decode steps 3-4 % shorter, with the same results bit by bit. `NEMOCHONK_PUSH=1` (`agx_push.py`, `experts/push.cu` of

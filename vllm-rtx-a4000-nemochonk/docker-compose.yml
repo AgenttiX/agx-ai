@@ -35,11 +35,11 @@ services:
       # servers; with 52, 15840 MiB without any (README.md)
       NEMOCHONK_HOT: ${NEMOCHONK_HOT:-48}
       # ... but not the same in each block: the routers of the first six blocks and the drafter's spread the tokens over
-      # more experts, and the GPU waited for the CPU there most. 64 in those (and block 8, 18), fewer in later ones, the
-      # same total as 48 each: decode steps 2-3 % shorter (README.md, "The wait for the CPU by block"). Only 32, 48 and
-      # 64: with 21 different numbers, the first prompts of a start were 3-7 % slower (probably the first use of Humming's
-      # kernels for each number of experts); empty: NEMOCHONK_HOT in all blocks.
-      NEMOCHONK_HOT_BLOCKS: ${NEMOCHONK_HOT_BLOCKS-64,64,64,64,64,64,48,48,64,32,48,48,48,32,48,32,48,32,64,48,48,32,32,32,32,32,48,48,64}
+      # more experts, and the GPU waited for the CPU there most. 1776 experts per GPU in all, 61 per block on average, in the
+      # VRAM that expandable segments (below) save at the peak of a prompt (changelog.md). Only a few different numbers:
+      # with 21, the first prompts of a start were 3-7 % slower (probably the first use of Humming's kernels for each number
+      # of experts); empty: NEMOCHONK_HOT in all blocks.
+      NEMOCHONK_HOT_BLOCKS: ${NEMOCHONK_HOT_BLOCKS-128,128,96,96,96,96,64,48,64,32,48,48,48,48,64,32,64,32,64,64,48,32,32,32,32,32,48,64,96}
       # The sparse attention's K/V in pinned RAM (config.yaml)
       NEMOCHONK_KV_RAM: "1"
       # The experts in the VRAM follow the usage (+9.4 GiB of RAM: all experts are there too): 4.3 instead of 6.0 cold
@@ -79,8 +79,10 @@ services:
       # The all-reduces of decode steps and the all-gathers of the logits: each GPU writes into the other one's memory,
       # instead of vLLM's custom all-reduce and NCCL: 3-4 % shorter decode steps, the same results (changelog.md)
       NEMOCHONK_PUSH: ${NEMOCHONK_PUSH:-1}
-      # No PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: vLLM's custom all-reduce cannot share such buffers ('invalid
-      # argument' at the capture of the CUDA graphs).
+      # ~1.3 GiB less VRAM at the peak of a prompt, which the hot experts above use. Only with NEMOCHONK_PUSH=1 (and an
+      # image that has it): vLLM's custom all-reduce cannot share such buffers in the CUDA graphs ('invalid argument' at
+      # their capture).
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
     ipc: host
     ulimits:
       memlock: -1

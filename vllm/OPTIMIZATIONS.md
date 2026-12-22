@@ -679,7 +679,10 @@ What has given the largest gains, roughly in order:
   all-reduce crosses the bus three times (start flag, read, end flag), which is all of its time for a few KB. Each GPU writing
   its input into an inbox of the other one, with a NaN pattern as the mark of an empty word instead of flags, takes 2.6-3.3
   instead of 5.4-5.9 µs, and an all-gather of a decode step's FP32 logits 80-111 instead of 126-157 µs (NCCL): decode steps
-  with ~110 all-reduces 3-4 % shorter. No CUDA graph shares PyTorch's memory between the processes then.
+  with ~110 all-reduces 3-4 % shorter. No CUDA graph shares PyTorch's memory between the processes then, so that
+  `expandable_segments:True` works with TP 2: 1.3-1.6 GiB less at the peak of a prompt, the same peak in every start, and room for 28 %
+  more hot experts (another 3-5 % per step,
+  [changelog](../vllm-rtx-a4000-nemochonk/changelog.md#2026-12-22-2-expandable-segments-and-more-hot-experts)).
 - vLLM 0.35 on 2 GPUs uses PyNCCL for the all-reduce: FlashInfer's is not supported for `world_size=2`, the
   symmetric-memory one not on sm_86.
 - Split an embedding server on the same GPUs with TP too, so that the LLM gets an equal KV cache on both GPUs.
