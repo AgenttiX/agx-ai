@@ -36,6 +36,9 @@ only one of them runs at a time.
 
 ## 2026-12-22
 
+- The published image of `e083f0f` has all changes of the day and works without mounted files, as fast as with them: chat
+  15.8 t/s, 32k-token prompts 136.3 t/s, an image 17.8 s and a 20-s video 65-66 s to the first token, peak VRAM 1963 MiB
+  ([below](#the-image-of-2026-12-22)).
 - Full benchmark with all changes of the day: chat 15.5 t/s, 14.7 / 14.5 / 14.1 / 13.3 t/s at 6.4k / 32k / 100k / 255k
   tokens, prompts 129-141 t/s up to 32k, 131.5 t/s at 100k and 113.8 t/s at 255k, edits 14.5 t/s, peak VRAM 1941 MiB
   ([below](#the-full-benchmark-of-2026-12-22)). The changes of the day need a new image.
@@ -247,6 +250,27 @@ The prompts look no faster than the day before, although the new chunks gained 3
 
 After the 255k-token context, a new image took 21.1 s and a 20-s video (5307 tokens) 76.3 s to the first token, both
 right, at 1963 MiB. (After a start: 18.5 s and 68-71 s.)
+
+### The image of 2026-12-22
+
+The published image of `e083f0f` has all changes of the day. Its files are those that were mounted for the measurements above
+(except two that `embedding.patch` also changes, for the embedding models). In it, without mounted files:
+
+- The GPU tests ([`test_vllm_qsa_nvfp4.py`](../tests/vllm/patches/test_vllm_qsa_nvfp4.py),
+  [`test_vllm_dp4a_route.py`](../tests/vllm/patches/test_vllm_dp4a_route.py),
+  [`test_vllm_cpu_vision.py`](../tests/test_vllm_cpu_vision.py)): 14 passed, 1 skipped.
+- `agx-ai start`: healthy after 680 s, as the first start with new kernels compiles them.
+- `media_check` after the start and again after the benchmark, all answers right: an image 17.8 and 20.9 s to the first
+  token (cached 9.8 s), 2 images 33.1 s, 20-s videos 64.9-66.4 s (4620-5078 tokens).
+- No out-of-memory errors, peak VRAM 1963 MiB. A 255k-token context was not repeated.
+
+| One request per context | Mounted files | **The published image** |
+|---|---|---|
+| Generation (256 tokens) | 16.7 t/s | 16.4 t/s |
+| Chat | 15.5 t/s (14.8-15.9) | **15.8 t/s** (15.2-16.0) |
+| Prompt / generation after 32k tokens | 133.6 / 14.5 t/s | **136.3 / 14.7 t/s** |
+| After 100k tokens | 131.5 / 14.1 t/s | **134.4** / 13.9 t/s |
+| Edits | 14.5 t/s (prompt 127.3 t/s) | 14.3 t/s (prompt 132.2 t/s) |
 
 ## 2026-12-21 (evening): the image, the streamed vision tower, the CPU attention's row scales
 

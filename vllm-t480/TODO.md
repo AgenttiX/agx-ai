@@ -3,11 +3,6 @@
 Open work for this configuration, as of 2026-12-22. The measurements behind it are in the
 [changelog](changelog.md), and more ideas are [below](#not-tried).
 
-- Rebuild the image with the changes of 2026-12-22 (the vision tower's kernels, the VRAM for 4352-token chunks, the
-  routing kernel; measured with the files mounted into the image of `6adeecd`). **Until then, do not restart the server
-  with this configuration**: the present image runs out of memory with `max-num-batched-tokens: 4352`. If it has to
-  restart, set it to 3264 in `config-qwen4-35b-a3b-nvfp4.yaml`, and `VLLM_ROPE_CACHE_IN_RAM: "0"` in `docker-compose.yml`.
-  With the new image: `agx-ai start`, then `media_check image repeat video`.
 - Decode ([the CPU experts' kernel](changelog.md#the-cpu-experts-kernel-2026-12-13)): the CPU reads the experts at the RAM's
   speed, so the next gain there needs a smaller weight format: a new quantization from the original checkpoint, kernels
   for the CPU and the GPU, and a quality check. The smaller candidates of 2026-12-13 are done or gained nothing
