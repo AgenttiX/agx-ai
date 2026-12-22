@@ -45,5 +45,8 @@ enable-prefix-caching: true
 reasoning-parser: gemma4
 enable-auto-tool-choice: true
 tool-call-parser: gemma4
-# No MTP drafter: with the batched command lists of the image, it hung the engine; with immediate command lists, E2B
-# with MTP generated 17.5 t/s against 22.9 t/s without it with batched command lists (changelog.md#mtp-1).
+
+# MTP with Google's assistant as the drafter (0.15 GiB; README.md#checkpoints), with the v2 Level Zero adapter; with v1 it
+# hung. Chat / 6.4k / edits (2026-12-22): 21.2 t/s / 20.3 / - without it, 32.4 / 29.1 / 45.0 with 2 drafted tokens,
+# 34.0 / 30.8 / 53.4 with 3, 31.4 / 26.7 / 55.6 with 4 (changelog.md#mtp-for-gemma-4-e2b-and-e4b-2026-12-22).
+speculative-config: {"method": "mtp", "model": "google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 3}

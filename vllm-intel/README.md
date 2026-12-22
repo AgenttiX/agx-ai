@@ -103,8 +103,9 @@ docker run --rm --device /dev/dri --group-add $(getent group render | cut -d: -f
   host wait. A host wait after every 64 launches in prefill steps (`VLLM_XPU_OCL_WAIT_EVERY`) fixes it at no measurable
   cost; in decode steps too, it cost 30 % of the generation speed. Making vLLM's copy stream the main stream did not
   help.
-- **MTP hangs with batched command lists** (at the second request), and with immediate ones it was slower than
-  batched without MTP (E2B 17.5 vs. 22.9 t/s): no speculative decoding.
+- **Gemma 4's MTP hung with batched command lists of the v1 adapter** (at the second request), and with immediate ones it
+  was slower than batched without MTP (E2B 17.5 vs. 22.9 t/s). With the v2 adapter it works: chat 34.2 -> 47.9 t/s for
+  E2B and 21.2 -> 34.0 for E4B ([`../vllm-l14`](../vllm-l14/changelog.md#mtp-for-gemma-4-e2b-and-e4b-2026-12-22)).
 - **Relaxed allocation limits** (`UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1`): single allocations over 4 GiB (the KV
   cache, the experts of the MoE models).
 

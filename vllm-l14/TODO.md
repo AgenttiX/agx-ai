@@ -23,7 +23,6 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
     `VLLM_XPU_QSA_OPS`, `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC`, `VLLM_XPU_OCL_GDN_NORM`: together 3 % shorter steps), and
     turn them on if it does not crash. Until then they stay off, as a crash could not be explained.
   - Files written on this laptop may have wrong bits: compare the quantized checkpoints made on it with a new run.
-- MTP for Gemma 4 with the v2 adapter (it hung with v1's batched command lists).
 - Report the [miscompiled convolution](changelog.md#a-miscompiled-convolution) to Triton's Intel backend and vLLM, with
   [`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) as the start of a reproducer.
 - Decoding: host and GPU are roughly balanced ([changelog](changelog.md#the-decoding-steps-launches-in-c-2026-12-22)), so
@@ -44,11 +43,11 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
 
 ## Gemma 4 and Qwen3.6
 
-- Gemma 4's MTP drafters with the result copies on the main queue, which fixed Qwen4's hangs and may fix theirs
-  ([the GPU hangs](changelog.md#the-gpu-hangs-a-second-queue)), and whether the host waits in their prefill steps are
-  still needed with it.
-- Gemma 4 E2B gave the direction of a moving square in 3 of 3 videos the wrong way round (2026-12-22, `media_check`; the
-  colours were right): check the order of its frames, also with the 26B-A4B.
+- MTP for Gemma 4 26B-A4B, as for E2B and E4B ([changelog](changelog.md#mtp-for-gemma-4-e2b-and-e4b-2026-12-22)): its drafter
+  (`google/gemma-4-26B-A4B-it-qat-q4_0-unquantized-assistant`) has to be downloaded first.
+- The drafters of E2B and E4B in int4 and with a part of the vocabulary
+  ([`gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)): faster drafting, perhaps more drafted tokens.
+- Adaptive verification (`enable_adaptive_verification`) for E2B and E4B with 3-4 drafted tokens.
 - Qwen3.6's MTP, and its vision tower (`language-model-only` now; ~5 GB of RAM are left).
 - Gemma 4 12B and 31B (dense; ~2-4 t/s expected from the memory bandwidth).
 

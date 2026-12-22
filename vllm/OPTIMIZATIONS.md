@@ -559,7 +559,8 @@ What has given the largest gains, roughly in order:
 ## Speculative decoding
 
 - **MTP:** `speculative-config: {"method": "mtp", "num_speculative_tokens": 2}` (Gemma 4 needs its assistant drafter
-  as `"model"`). A4000 TP2 Qwen chat 37.5 -> 55.4 t/s; RTX 3070 Gemma +19 %. 3 tokens were faster only for edits.
+  as `"model"`). A4000 TP2 Qwen chat 37.5 -> 55.4 t/s; RTX 3070 Gemma +19 %; Meteor Lake iGPU (v2 Level Zero adapter) Gemma 4 E2B
+  +40 %, E4B +60 % (3 tokens). 3 tokens were faster only for edits.
   Rejected where the drafter costs too much context (Gemma 4 31B on the RTX 3090: 8192 tokens; Qwen on the Radeon
   VII: 9.2k).
 - **The MTP drafter's own embedding and lm_head:** vLLM shares the target's only if the drafter has none of its

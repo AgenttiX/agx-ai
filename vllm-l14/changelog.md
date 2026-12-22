@@ -3,6 +3,34 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## MTP for Gemma 4 E2B and E4B (2026-12-22)
+
+With the v2 Level Zero adapter (and the result copies on the main queue, [below](#the-gpu-hangs-a-second-queue)), Gemma 4's MTP
+drafters no longer hang the engine. Google's assistants in BF16 as they are (0.15 GiB more memory), two runs of each prompt:
+
+| Drafted tokens | Chat (acceptance) | 6.4k: prompt / generation | Edits |
+|---|---|---|---|
+| E2B, none | 34.2 t/s | 535 / 32.7 t/s | 33.3 t/s |
+| E2B, 1 | 44.8 t/s (60 %) | 537 / 41.5 t/s | 53.2 t/s |
+| **E2B, 2** | 47.9 t/s (49 %) | 539 / 42.9 t/s | 67.2 t/s |
+| E2B, 3 | 47.3 t/s (40 %) | 539 / 39.8 t/s | 78.2 t/s |
+| E4B, none | 21.2 t/s | 282 / 20.3 t/s | - |
+| E4B, 2 | 32.4 t/s (52 %) | 280 / 29.1 t/s | 45.0 t/s |
+| **E4B, 3** | 34.0 t/s (45 %) | 280 / 30.8 t/s | 53.4 t/s |
+| E4B, 4 | 31.4 t/s (39 %) | 280 / 26.7 t/s | 55.6 t/s |
+
+After 32k tokens: E2B 32.7 (without: 29.4), E4B 24.1 t/s (17.5). A prompt of 129500 tokens ran in both (136 and 108 t/s, at least
+14.7 and 12.6 GB of RAM available). Images as without MTP. 12 greedy answers of each model were the same in a second round,
+and differ from those without MTP only in the wording (3 of 12 of E4B's are identical), as from rounding.
+
+One greedy answer of E4B ended in the middle of a sentence, right after the client had given up on a 129500-token prompt.
+It did not come back in 180 greedy answers right after
+aborted requests with MTP (120 of them with a KV cache of only 14847 tokens; 60 more without MTP): all as the reference. Unexplained; the laptop's RAM is a possible cause.
+
+**The wrong directions in videos are the small models' fault, not the frames' order:** of the same six videos of a moving
+square, the 26B-A4B gave 6 directions right, E4B 4 (it always answers "right") and E2B none (in all 11 videos of this day the
+opposite one), with and without MTP. The number of beeps in a recording was wrong with both small models, as before.
+
 ## The 262k config with the token embedding on the SSD (2026-12-22)
 
 `embedding_on_ssd` with the same 14 GiB of experts, both with the v2 adapter, the starts in the order A B, B A:
@@ -1284,7 +1312,7 @@ prompts of E2B pass with it at 305, 240 and 135 t/s; decode unchanged: 19.8-20.2
 Gemma 4's MTP drafters hung the engine at the second request with batched command lists. With immediate command
 lists, E2B with MTP 2 generated 17.5 t/s, slower than 22.9 t/s with batched command lists without MTP. The
 configurations do not use MTP. Qwen4's MTP hung for a reason that may apply here too
-([a second queue](#the-gpu-hangs-a-second-queue)); not tested.
+([a second queue](#the-gpu-hangs-a-second-queue)). Since 2026-12-22 they work ([above](#mtp-for-gemma-4-e2b-and-e4b-2026-12-22)).
 
 ### Fast prefill of the KV-shared layers
 
