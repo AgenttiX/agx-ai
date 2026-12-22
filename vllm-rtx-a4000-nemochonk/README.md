@@ -77,6 +77,8 @@ The int8 conversion converts the same 113 layers as on one GPU (1.74 GiB less VR
 
 2026-12-22: retrieval 132/132 at 9k, 33k and 101k tokens; the answers' log-probabilities at 9k and 33k tokens as below, against the image
 of 2026-12-21: mean KLD 0.0010, median 6e-6, 47 of 3487 top tokens changed (1.3 %), which is the noise floor.
+With the image built from the repository: 44/44 at 34k tokens, and at 301k tokens 31/32 lookups and 7/12 two-step questions
+in 135 s. The same questions at that depth gave 29-32/32 and 5-7/12 in 222-235 s on 2026-12-18.
 
 2026-12-19, as served (with drafts): the top 20 log-probabilities of the answers of the retrieval test at 9k and 33k
 tokens (88/88 right and identical in all runs), against the image of 2026-12-18:
