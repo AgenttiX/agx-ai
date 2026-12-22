@@ -41,14 +41,15 @@ per request, as `../vllm-rtx3090-qwen4`).
 **CUDA graphs and the experts on the Radeon VII** (as of 2026-12-15; since 2026-12-17, graphs of up to 256 tokens work,
 [below](#several-requests-at-once-2026-12-17)). `rvii.py` has two paths: a fused one for steps of up to 8 tokens
 (the router and the request in one launch, then one that waits and copies; production's decode path), and a general
-one (vLLM's router, the request, a poll and a copy). The general path gave wrong outputs when HyperQwen captured it in
+one (vLLM's router, the request, a poll and a copy). The general path gave wrong outputs until 2026-12-22 when HyperQwen captured it in
 a CUDA graph, while it is right eagerly (`--enforce-eager`): HyperQwen captures prefill steps of up to 256 tokens,
 verify steps of 9 tokens (8 drafts) and of 25 and 64 tokens (drafting from the request's own text, `KCOPY`), where
 `../vllm-rtx3090-qwen4` captures only its 4-token decode steps. Short prompts were then answered as if unseen ("What is
 the capital of Finland? One word." -> a rambling text; tool arguments `"上海"` and `"Berlin"` instead of `"Oulu"`), while
-long prompts, read in eager chunks of 2048 tokens, gave right retrieval answers. Why the captured general path fails is
-not known yet ([`TODO.md`](TODO.md)). The image now refuses to capture it (an error at the start), and
-`docker-compose.rvii-1m.yml` keeps every captured step on the fused path: graphs of up to 8 tokens, at most 7 drafts,
+long prompts, read in eager chunks of 2048 tokens, gave right retrieval answers. The cause: vLLM's router gives the
+padding rows of a graph the expert -1, and the worker answers a request with an invalid expert with zeros for all of its
+tokens. Fixed on 2026-12-22 ([`changelog.md`](changelog.md#2026-12-22-the-graph-bug-of-the-radeon-viis-experts)).
+`docker-compose.rvii-1m.yml` still keeps every captured step on the fused path: graphs of up to 8 tokens, at most 7 drafts,
 no drafting from the request's own text. The measurements of the other variants with experts on the Radeon VII
 (below) were made before that and are not valid for generation (their results were removed from
 `../benchmark/results/`); their prompt speeds (long prompts, eager) are.
@@ -154,12 +155,10 @@ token:
   divided by the requests, so up to 6 drafts each for 1 or 2 requests, 4 for 3 and 3 for 4, and every step has a CUDA graph. A
   request that is still reading its prompt does not take drafts from the others.
 - **CUDA graphs of up to 256 instead of 8 tokens, with experts on the Radeon VII.** The general path of `rvii.py` gave wrong
-  outputs in graphs ([The Radeon VII](#the-radeon-vii-2026-12-15)). Graphs now always take the fused decode path, a larger step in
-  slices of 8 tokens, one after the other (~0.2 ms per slice and layer). The likely cause of the wrong outputs: a graph's
-  padding rows can hold NaN, which leads to an invalid expert number, and the worker answers such a request with zeros for
-  all tokens (its log had such requests of 14 and 192 tokens from the warm-up). The fused path replaces such values now. Not
-  proven, as the general path was not tried again.
-- **A long prompt next to other requests:** the others got one step per chunk of 2048 tokens, 8-16 t/s. With
+  outputs in graphs, because of the padding rows' experts ([The Radeon VII](#the-radeon-vii-2026-12-15)). Steps of up to 32 tokens
+  take the fused decode path in slices of 8 tokens, one after the other (~0.2 ms per slice and layer), and larger ones the
+  general path since its fix of 2026-12-22, which is faster from graphs of 64 tokens on.
+- **A long prompt next to other requests:** the others got one step per chunk (of 2048 tokens then), 8-16 t/s. With
   `--prefill-schedule-interval 8` and `HQ_PREFILL_DEFER_CHUNKS=1`, prompts are read in every 8th step while others generate:
   77-91 t/s, and a 237k-token prompt takes 48.5 instead of 44.6 s. With an interval of 16: 98-147 t/s and 50.1 s, but a
   short prompt next to 3 requests starts after 0.29 instead of 0.18 s. Next to a 1024687-token prompt (358 s), short requests

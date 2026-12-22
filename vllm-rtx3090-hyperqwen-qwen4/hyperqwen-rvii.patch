@@ -181,26 +181,28 @@ diff -ruN a/vllm/config/vllm.py b/vllm/config/vllm.py
 diff -ruN a/vllm/models/qwen4_exp/nvidia/rvii.py b/vllm/models/qwen4_exp/nvidia/rvii.py
 --- a/vllm/models/qwen4_exp/nvidia/rvii.py
 +++ b/vllm/models/qwen4_exp/nvidia/rvii.py
-@@ -79,6 +79,8 @@
+@@ -79,6 +79,10 @@
  # Decode requests (up to MAXT tokens, no microbatch) in two launches: _route_commit (the router, its top-k and the
  # request) and _wait_copy (the response). QWEN4_RVII_FUSED=0: vLLM's router and the separate copies and kernels.
  FUSED: bool = os.environ.get("QWEN4_RVII_FUSED", "1") != "0"
-+# The most tokens of a CUDA graph, whose requests are sent in slices of MAXT tokens (~0.2 ms each)
-+GRAPH_MAXT = 256
++# Steps of up to so many tokens are sent as decode requests of MAXT tokens, one after the other (~0.2 ms each), and larger
++# ones as a prefill request: a prompt in a graph of 32 tokens starts 5 ms sooner with the former, and one in a graph
++# of 64 / 128 / 256 tokens 2 / 12 / 26 ms sooner with the latter (7 layers).
++SLICE_MAXT = 32
  # _route_commit's split-K of the router GEMV (E / RC_BLOCK_E x RC_SPLIT programs)
  RC_SPLIT, RC_BLOCK_E, RC_BLOCK_K = 8, 32, 256
  _LAYER_RE = re.compile(r"(?<![a-z_])model\.layers\.(\d+)\.mlp$")
-@@ -182,6 +184,9 @@
+@@ -182,6 +186,9 @@
                                cache_modifier=".cg")
          if ROUND_LOGITS:
              logits = logits.to(gw_ptr.dtype.element_ty).to(tl.float32)
-+        # agx-ai (the HyperQwen image): a padding row of a CUDA graph may hold anything. NaN logits gave the invalid
-+        # expert E, for which the worker answers the whole request with zeros.
++        # agx-ai (the HyperQwen image): a padding row of a CUDA graph may hold anything, also NaN. Its experts have to be
++        # valid ones, as the worker answers a request with an invalid expert with zeros for all of its tokens.
 +        logits = tl.where(tl.abs(logits) < 1e30, logits, 0.0)
          mx = tl.max(logits, axis=1)
          p = tl.exp(logits - mx[:, None])
          p = p / tl.sum(p, axis=1)[:, None]
-@@ -390,10 +395,15 @@
+@@ -390,10 +397,15 @@
  
  _client: Client | None = None
  _blocks: dict[str, torch.nn.Module] = {}
@@ -216,25 +218,39 @@ diff -ruN a/vllm/models/qwen4_exp/nvidia/rvii.py b/vllm/models/qwen4_exp/nvidia/
      keep = set()
      for block in _blocks.values():
          for name in ("gate", "shared_expert", "shared_expert_gate"):
-@@ -444,10 +454,22 @@
+@@ -420,6 +432,12 @@
+     )
+ 
+ 
++def part_bounds(T: int, most: int) -> list[tuple[int, int]]:
++    """T tokens in the fewest parts of up to ``most`` tokens each, of equal size but for the last."""
++    size = triton.cdiv(T, triton.cdiv(T, most))
++    return [(a, min(a + size, T)) for a in range(0, T, size)]
++
++
+ def register(name: str, block: torch.nn.Module) -> None:
+     """Registers a MoE block whose experts the Radeon VII computes (see layer_of)."""
+     _blocks[name] = block
+@@ -436,25 +454,46 @@
+     if _client.err_host[0].item() and not torch.cuda.is_current_stream_capturing():
+         raise RuntimeError("qwen4_rvii: the Radeon VII expert worker did not answer (is it running?)")
+     T = x.shape[0]
+-    if T > _client.pf_maxt:
+-        raise ValueError(f"qwen4_rvii: {T} tokens, more than the worker's Q4R_PF_MAXT ({_client.pf_maxt})")
+     # Microbatches (dual batch overlap): each in its own prefill slot, yielding to the other while the worker computes.
+     ubatch = dbo_current_ubatch_id() if dbo_enabled() else None
++    if ubatch is not None and T > _client.pf_maxt:
++        raise ValueError(f"qwen4_rvii: {T} tokens, more than the worker's Q4R_PF_MAXT ({_client.pf_maxt})")
+     if T == 0:
          if ubatch is not None:
              dbo_yield()
          return torch.zeros_like(x)
 -    fused = _fused_route(block, runner, x) if ubatch is None and T <= MAXT else None
--    if fused is not None:
++    # agx-ai (the HyperQwen image): steps of up to SLICE_MAXT tokens in slices of MAXT tokens
++    fused = _fused_route(block, runner, x) if ubatch is None and T <= SLICE_MAXT else None
+     if fused is not None:
 -        _client.route_commit(block.rvii_layer, x, *fused)
 -        y = _client.wait_decode(T, torch.empty_like(x))
-+    # agx-ai (the HyperQwen image): the separate route-and-commit path gave wrong outputs when captured in a CUDA graph,
-+    # while it is right eagerly. So larger graphs (up to GRAPH_MAXT tokens: short prompts and the decode steps of several
-+    # requests) take the fused decode path too, in slices of MAXT tokens, one after the other.
-+    capturing = torch.cuda.is_current_stream_capturing()
-+    fused = _fused_route(block, runner, x) if ubatch is None and T <= GRAPH_MAXT else None
-+    if capturing and fused is None:
-+        raise RuntimeError(
-+            f"qwen4_rvii: a CUDA graph of {T} tokens: the Radeon VII's experts are only safe in graphs of up to "
-+            f"{GRAPH_MAXT} tokens with the fused decode routing (cudagraph_capture_sizes, AGX_SPEC_STEP_TOKENS)"
-+        )
-+    if fused is not None and (capturing or T <= MAXT):
 +        y = torch.empty_like(x)
 +        for t in range(0, T, MAXT):
 +            part = x[t : t + MAXT]
@@ -243,7 +259,35 @@ diff -ruN a/vllm/models/qwen4_exp/nvidia/rvii.py b/vllm/models/qwen4_exp/nvidia/
      else:
          logits, _ = runner.gate(x)
          w, ids = runner.router.select_experts(hidden_states=x, router_logits=logits)
-@@ -521,3 +543,28 @@
+-        slot = _client.commit(block.rvii_layer, x, ids, w, ubatch)
+-        if ubatch is not None:
+-            dbo_yield()
+-        y = _client.wait(slot, T, torch.empty_like(x))
++        # agx-ai (the HyperQwen image): vLLM's router gives the padding rows of a step with a CUDA graph's size the
++        # expert -1 (get_moe_padding_mask), and the worker answers a request with an invalid expert with zeros for all
++        # of its tokens. Expert 0 with the weight 0 instead.
++        w = w.masked_fill(ids < 0, 0.0)
++        ids = ids.clamp_min(0)
++        if T <= _client.pf_maxt:
++            slot = _client.commit(block.rvii_layer, x, ids, w, ubatch)
++            if ubatch is not None:
++                dbo_yield()
++            y = _client.wait(slot, T, torch.empty_like(x))
++        else:
++            # agx-ai (the HyperQwen image): a chunk larger than a request of the worker, in equal parts. Each pair of
++            # parts takes both prefill slots, so the worker copies one part while it computes the other.
++            y = torch.empty_like(x)
++            parts = part_bounds(T, _client.pf_maxt)
++            for i in range(0, len(parts), PF_SLOTS):
++                pair = parts[i : i + PF_SLOTS]
++                slots = [_client.commit(block.rvii_layer, x[a:b], ids[a:b], w[a:b], s)
++                         for s, (a, b) in enumerate(pair)]
++                for slot, (a, b) in zip(slots, pair):
++                    _client.wait(slot, b - a, y[a:b])
+     if CHECK and not torch.cuda.is_current_stream_capturing():
+         n = _client.checked.get(block.rvii_layer, 0)
+         if n < CHECK:
+@@ -521,3 +560,28 @@
  
  
  direct_register_custom_op(op_name="qwen4_rvii_moe", op_func=_moe, fake_impl=_moe_fake)

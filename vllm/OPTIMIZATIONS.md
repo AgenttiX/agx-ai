@@ -60,6 +60,8 @@ What has given the largest gains, roughly in order:
   the decode size. HyperQwen captures prefill steps of up to 256 tokens and verify steps of 9, 25 and 64 tokens, and
   the Radeon VII experts' general path (`rvii.py`, right eagerly) gave wrong answers to short prompts there, while
   long prompts (eager chunks) and retrieval looked right. Short prompts and tool calls in the smoke test found it.
+  The cause (2026-12-22): vLLM's routers give the padding rows of a graph the expert -1 (`get_moe_padding_mask`,
+  `VLLM_MOE_SKIP_PADDING`), so code that takes over the experts has to skip such rows.
 - **`hf-overrides: {"text_config": {"max_position_embeddings": <max-model-len>}}`**: the RoPE caches are otherwise
   allocated for the trained maximum (262144): +0.1-0.33 GiB (radeon-vii Gemma 34816 -> 47104 tokens). Use whenever
   the context is below the trained maximum. Since 2026-11-30, `v0.34.patch` caps the tables of the plain RoPE types

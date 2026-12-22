@@ -3,6 +3,19 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md) and in [Earlier sections of the README](#earlier-sections-of-the-readme).
 
+## 2026-12-22: the graph bug of the Radeon VII's experts
+
+- **Cause:** vLLM's router gives the padding rows of a step with a CUDA graph's size the expert -1 (`get_moe_padding_mask`), and
+  the expert worker answers a request with an invalid expert with zeros for all of its tokens, also the real ones. Not NaN
+  logits, as supposed before: replacing them changed nothing.
+- **Fix** in `rvii.py` (`hyperqwen-rvii.patch`): such rows get expert 0 with the weight 0. Checked with the general path allowed in
+  graphs, short prompts with a number to repeat: without the fix rambling answers (as on 2026-12-15) and 385 invalid requests in the
+  worker's log, with it 100 of 100 right and no invalid request. The 13 invalid requests per layer in the worker's log of every start
+  came from the warm-up and are gone too; no answer of the default was affected, as its graphs avoided the general path.
+- **Graphs of 64 tokens and more now take the general path**, one request to the worker instead of slices of 8 tokens. The first
+  token with 7 layers on the Radeon VII, slices / one request: 39 / 44 ms at 24 prompt tokens (graph of 32), 42 / 40 ms at 63
+  (64), 55 / 43 ms at 123 (128), 84 / 58 ms at 243 (256). With the default's 5 layers: 75 ms before and 56 ms now at 243 tokens.
+
 ## 2026-12-17: the image of GitHub Actions, with the smaller streamed vision tower
 
 - The published image (`7b0055a`) has the `streamed_vision.py` of [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md), which takes
