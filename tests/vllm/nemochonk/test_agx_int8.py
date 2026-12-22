@@ -36,7 +36,8 @@ def test_quantize_error_within_half_a_step() -> None:
     assert q.dtype == torch.int8
     assert scale.shape == (64, 4)
     restored = q.float().view(64, 4, 128) * scale.unsqueeze(-1)
-    assert torch.all((restored.view(64, 512) - weight.float()).abs() <= scale.repeat_interleave(128, 1) / 2 + 1e-9)
+    # The tolerance is for the FP32 rounding of values up to ~0.1 that are halfway between two steps
+    assert torch.all((restored.view(64, 512) - weight.float()).abs() <= scale.repeat_interleave(128, 1) / 2 + 1e-7)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
