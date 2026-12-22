@@ -8,7 +8,7 @@ r"""Checks of Mistral 5 Nano's own kernels for several requests, in the image wi
 Takes a few seconds and ~200 MiB of VRAM, so it also runs next to a server:
 
     docker run --rm --gpus '"device=0"' --memory 8g -e NEMOCHONK_KV_RAM=1 --entrypoint python3 \\
-        ghcr.io/agenttix/agx-ai/vllm-nemochonk -m vllm.models.mistral.mistral_large5.nvidia.check_kernels
+        ghcr.io/agenttix/agx-ai/vllm-mistral5 -m vllm.models.mistral.mistral_large5.nvidia.check_kernels
 """
 
 import ctypes

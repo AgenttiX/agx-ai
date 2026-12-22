@@ -1,17 +1,17 @@
 name: Publish vLLM Mistral 5 Nano (NemoChonk) Docker image
 # Mistral's vLLM fork for Mistral 5 Nano with the Ampere kernels and the offloaded experts,
-# see ../../vllm-rtx3090-nemochonk/README.md.
+# see ../../vllm-mistral5/README.md.
 on:
   push:
     branches: [main]
     paths:
-      - "vllm-rtx3090-nemochonk/Dockerfile"
-      - "vllm-rtx3090-nemochonk/Dockerfile.dockerignore"
-      - "vllm-rtx3090-nemochonk/nemochonk.patch"
-      - "vllm-rtx3090-nemochonk/experts/**"
-      - "vllm-rtx3090-nemochonk/draft_vocab.txt"
+      - "vllm-mistral5/Dockerfile"
+      - "vllm-mistral5/Dockerfile.dockerignore"
+      - "vllm-mistral5/nemochonk.patch"
+      - "vllm-mistral5/experts/**"
+      - "vllm-mistral5/draft_vocab.txt"
       - "agx_ai/vllm/nemochonk/**"
-      - ".github/workflows/deploy-docker-vllm-rtx3090-nemochonk.yml"
+      - ".github/workflows/deploy-docker-vllm-mistral5.yml"
   workflow_dispatch:
 # A new commit cancels the build of an older one on the same branch, to save GitHub Actions minutes.
 concurrency:
@@ -47,7 +47,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository }}/vllm-nemochonk
+          images: ghcr.io/${{ github.repository }}/vllm-mistral5
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=branch
@@ -60,7 +60,7 @@ jobs:
           cache-to: type=gha
           # The build context is the root of the repository, as the modules are in agx_ai/vllm/nemochonk.
           context: "{{defaultContext}}"
-          file: vllm-rtx3090-nemochonk/Dockerfile
+          file: vllm-mistral5/Dockerfile
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
           provenance: mode=max
@@ -71,6 +71,6 @@ jobs:
       - name: Generate artifact attestation
         uses: actions/attest@v4
         with:
-          subject-name: ghcr.io/${{ github.repository }}/vllm-nemochonk
+          subject-name: ghcr.io/${{ github.repository }}/vllm-mistral5
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true

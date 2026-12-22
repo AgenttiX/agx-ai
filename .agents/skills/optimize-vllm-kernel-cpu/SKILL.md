@@ -6,8 +6,8 @@ description: Speed up the CPU kernels of vLLM configurations in this repository 
 # Optimize the CPU kernels of a vLLM configuration
 
 The goal: a shorter decode step (or prompt chunk) with the same output. The worked example is the MXFP4 expert kernel
-of Mistral 5 Nano ([`expert_kernel.h`](../../../vllm-rtx3090-nemochonk/experts/expert_kernel.h),
-[`bench_server.cpp`](../../../vllm-rtx3090-nemochonk/experts/bench_server.cpp);
+of Mistral 5 Nano ([`expert_kernel.h`](../../../vllm-mistral5/experts/expert_kernel.h),
+[`bench_server.cpp`](../../../vllm-mistral5/experts/bench_server.cpp);
 [part 2](../../../vllm-rtx-a4000-nemochonk/changelog.md#the-cpu-kernel-part-2-2026-12-20)): one expert for one token
 210 -> 138 µs on one thread from the L3 cache, bit-identical, but decode steps only 1.5-2.2 % shorter on the RTX A4000
 server and at most ~1 % (edits; chat unchanged) on the RTX 3090's Threadripper 3970X, as the experts mostly come from

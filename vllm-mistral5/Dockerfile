@@ -1,4 +1,5 @@
-# Mistral 5 Nano (NemoChonk 95B-A7B) on one RTX 3090, with the experts that do not fit in its VRAM in RAM, see README.md.
+# Mistral 5 Nano (NemoChonk 95B-A7B) on Ampere GPUs, with the experts that do not fit in the VRAM in RAM, see README.md.
+# Shared by ../vllm-rtx3090-nemochonk (one RTX 3090) and ../vllm-rtx-a4000-nemochonk (two RTX A4000).
 # - Base: vLLM's nightly image of the commit that Mistral's fork is based on (5443de9, 2026-12-15).
 # - Mistral's fork of vLLM (https://github.com/mistral/Mistral5-NemoChonk-Preview), pinned by commit. It differs from its
 #   base only in Python code, mistral_common and the FlashMLA version (whose new kernels are only for Blackwell), so its
@@ -18,12 +19,12 @@ ADD https://github.com/mistral/Mistral5-NemoChonk-Preview.git#${NEMOCHONK_COMMIT
 FROM ${VLLM_IMAGE}
 COPY --from=py-spy /usr/local/bin/py-spy /usr/local/bin/py-spy
 COPY --from=fork /src/vllm /tmp/fork/vllm
-COPY vllm-rtx3090-nemochonk/nemochonk.patch /tmp/
+COPY vllm-mistral5/nemochonk.patch /tmp/
 COPY agx_ai/vllm/nemochonk/ /tmp/nemochonk/
-# The CPU experts and their CUDA bridge (AVX2 for the Zen 2 CPU, sm_86 for the RTX 3090), and the ranking of the experts
-COPY vllm-rtx3090-nemochonk/experts/ /opt/nemochonk/
+# The CPU experts and their CUDA bridge (AVX2 for the Zen 2 CPUs, sm_86 for the Ampere GPUs), and the ranking of the experts
+COPY vllm-mistral5/experts/ /opt/nemochonk/
 # The token ids of the MTP head's drafts, the most frequent first (agx_draft.py)
-COPY vllm-rtx3090-nemochonk/draft_vocab.txt /opt/nemochonk/
+COPY vllm-mistral5/draft_vocab.txt /opt/nemochonk/
 RUN cd /opt/nemochonk && g++ -std=c++20 -O3 -march=znver2 -fPIC -c server.cpp -o /tmp/server.o \
     && nvcc -std=c++20 -O3 -shared -Xcompiler -fPIC -arch=sm_86 bridge.cu indexer.cu hot.cu placement.cu predict.cu push.cu /tmp/server.o -o libexperts.so \
     && rm /tmp/server.o

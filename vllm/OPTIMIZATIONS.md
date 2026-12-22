@@ -1208,7 +1208,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
 - **Splitting work between a CPU and a shared GPU by measured times:** the GPU's latency while a neighbour computes rises
   mostly in its fixed part (50 -> 150-210 µs), less per unit of work. Lines fitted to the
   recent requests (with fixed costs as prior, and a decay back to it when the GPU got no work) gave the CPU ~1 more of
-  ~10 experts and Mistral 5 Nano 6-7 % more under load (`vllm-rtx3090-nemochonk/experts/server.cpp`). The GPU's latency
+  ~10 experts and Mistral 5 Nano 6-7 % more under load (`vllm-mistral5/experts/server.cpp`). The GPU's latency
   has to come from the GPU's side (a completion time stamp): the CPU's wait after its own part only bounds it.
 - **One queue per compute pipe on a shared gfx906** (Mistral 5 Nano's expert worker next to the embedding pair,
   2026-12-20): the GPU has 4 compute pipes, each launching from one queue at a time. Queues on the pipes of a busy

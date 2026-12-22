@@ -1,4 +1,4 @@
-"""The scores that choose the experts in the VRAM for Mistral 5 Nano (vllm-rtx3090-nemochonk/experts/placement.h)."""
+"""The scores that choose the experts in the VRAM for Mistral 5 Nano (vllm-mistral5/experts/placement.h)."""
 
 from pathlib import Path
 import shutil
@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-EXPERTS: Path = Path(__file__).parents[1] / "vllm-rtx3090-nemochonk" / "experts"
+EXPERTS: Path = Path(__file__).parents[1] / "vllm-mistral5" / "experts"
 
 PROGRAM: str = r"""
 #include "placement.h"

@@ -1,14 +1,14 @@
 // The Radeon VII's expert worker of Mistral 5 Nano (see README.md): some experts of each MoE block in its 16 GB of HBM2,
-// computed for the CPU expert server (../experts/server.cpp) over the segment of ../experts/rvii.h.
+// computed for the CPU expert server (../../vllm-mistral5/experts/server.cpp) over the segment of ../../vllm-mistral5/experts/rvii.h.
 //
 //   worker --max-per-block               print how many experts per block fit in the free VRAM
 //   worker INDEX                         load the experts of INDEX (from rvii_prepare.py) and serve
 //
-// An expert is kept in the layout of the RAM (../experts/layout.h): w1 [4096][384] MXFP4 (the even input in the low nibble),
+// An expert is kept in the layout of the RAM (../../vllm-mistral5/experts/layout.h): w1 [4096][384] MXFP4 (the even input in the low nibble),
 // s1 [4096][24] E8M0 scales, and w2 [4096][384], s2 [128][768] transposed.
 //
 // A request of a decode step takes one launch of one kernel (kernels.hip) without the HIP runtime (Launcher below), as the
-// runtime's copies and launches took most of its time before. The blocks of prompt chunks (../experts/rvii_prompt.h) take
+// runtime's copies and launches took most of its time before. The blocks of prompt chunks (../../vllm-mistral5/experts/rvii_prompt.h) take
 // milliseconds: Prompt below, with the kernels of prompt.h.
 #include <hip/hip_runtime.h>
 #include <hsa/hsa.h>

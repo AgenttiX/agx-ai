@@ -1,6 +1,6 @@
 # vllm serve --config of Mistral 5 Nano (NemoChonk 95B-A7B) on the two RTX A4000 of the big machine with tensor
 # parallelism, next to Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B (docker-compose.yml, README.md). The code and
-# the image are those of ../vllm-rtx3090-nemochonk; the measurements behind the settings are in changelog.md.
+# the image are those of ../vllm-mistral5; the measurements behind the settings are in changelog.md.
 # The checkpoint's snapshot in the Hugging Face cache, mounted at the same path (the experts are read from its shards)
 model: /home/makimika/.cache/huggingface/hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots/9cd610c3f4de49ebdaed5ca745acee74757713d6
 served-model-name: mistralai/NemoChonk-Nano-95B-A7B-Preview

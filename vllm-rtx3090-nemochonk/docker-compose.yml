@@ -24,9 +24,9 @@ x-hot: &hot "92"
 services:
   vllm:
     # Mistral's vLLM fork on the nightly vLLM image of its upstream commit, with the Ampere kernels and the experts outside
-    # the VRAM (Dockerfile), built by ../.github/workflows/deploy-docker-vllm-rtx3090-nemochonk.yml. Locally (from the root
-    # of the repository): docker build -f vllm-rtx3090-nemochonk/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-nemochonk .
-    image: ${NEMOCHONK_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-nemochonk:latest}
+    # the VRAM (../vllm-mistral5), built by ../.github/workflows/deploy-docker-vllm-mistral5.yml. Locally (from the
+    # root of the repository): docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5 .
+    image: ${NEMOCHONK_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-mistral5:latest}
     container_name: vllm-rtx3090-nemochonk
     init: true
     deploy:
@@ -50,7 +50,7 @@ services:
       # stay off these cores (agx_offload.py).
       NEMOCHONK_CPUS: "1-2,4-5,8-9,12-13,16-17,20-21,24-25,28-29"
       # The split of a decode step's cold experts between the CPU and the Radeon VII by their measured times (empty:
-      # measured, experts/server.cpp), or by fixed costs (fixed); NEMOCHONK_STATS=n logs the split every n requests.
+      # measured, ../vllm-mistral5/experts/server.cpp), or by fixed costs (fixed); NEMOCHONK_STATS=n logs the split every n requests.
       NEMOCHONK_SPLIT: ${NEMOCHONK_SPLIT-}
       NEMOCHONK_STATS: ${NEMOCHONK_STATS-}
       # 1: while they wait for the next block, the CPU threads read its cold experts (not the Radeon VII's), predicted by

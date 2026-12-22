@@ -105,7 +105,7 @@ the first of the three rounds was worse in all tests, so that a gain was not sho
 ## 2026-12-22: all-reduces in one crossing of the bus
 
 Decode steps 3-4 % shorter, with the same results bit by bit. `NEMOCHONK_PUSH=1` (`agx_push.py`, `experts/push.cu` of
-`../vllm-rtx3090-nemochonk`), items 2 and 3 of the TODO.md of 2026-12-21.
+`../vllm-mistral5`), items 2 and 3 of the TODO.md of 2026-12-21.
 
 A decode step has ~110 all-reduces of a few KB, an all-gather of the target's logits and one per draft. vLLM's custom all-reduce
 waits until the other GPU has started, reads the other one's input over PCIe, and waits again until its own input has been read:
@@ -379,7 +379,7 @@ kernels alternating in one start. Details below: "The CPU kernel, part 2".
 ### The CPU kernel, part 2 (2026-12-20)
 
 Since the next block's experts are read into the L3 caches in advance, a part of them no longer waits for the RAM, and there the
-kernel's arithmetic counts. [`expert_kernel.h`](../vllm-rtx3090-nemochonk/experts/expert_kernel.h) again, with the weights' layout in the
+kernel's arithmetic counts. [`expert_kernel.h`](../vllm-mistral5/experts/expert_kernel.h) again, with the weights' layout in the
 RAM and all results unchanged: bit-identical to the kernel before in 420 comparisons of whole experts (1-12 tokens, random and
 extreme weights and inputs). Only blocks of inputs that are all below 2^-64 now count as zeros, so that the added exponents cannot
 wrap around.
@@ -448,8 +448,8 @@ starts). Details below: "The next block's experts in the L3 caches, and several 
 **The idea** was the first one of TODO.md: the decode steps wait for the CPU, whose speed the RAM's bandwidth limits, but the RAM is
 idle between two blocks. The residual changes slowly from block to block, so the router of block b + 1, applied to the input
 of block b, predicts which experts block b + 1 will use. With `NEMOCHONK_PREDICT=1`, a GPU kernel posts those of
-them that are cold ([`predict.cu`](../vllm-rtx3090-nemochonk/experts/predict.cu)), and the 16 expert threads read their weights into their
-L3 caches (4 x 16 MB) until the next request comes ([`server.cpp`](../vllm-rtx3090-nemochonk/experts/server.cpp), `prefetch`). This needs no VRAM
+them that are cold ([`predict.cu`](../vllm-mistral5/experts/predict.cu)), and the 16 expert threads read their weights into their
+L3 caches (4 x 16 MB) until the next request comes ([`server.cpp`](../vllm-mistral5/experts/server.cpp), `prefetch`). This needs no VRAM
 and no copies over PCIe, and a wrong or late prediction changes nothing in the output. An L3 cache belongs to 4 cores, so each half of an
 expert's neurons now has its own list of jobs, which the cores that have read it take first.
 
@@ -663,7 +663,7 @@ then this expert had no slot yet, and the weights were written in front of the f
 frequent replacements, a build that stops at such a write did so within the first answers. With the default constants it did
 not happen in 54 answers and 9 edits, so it was rare, but possible since `NEMOCHONK_ADAPT` exists (also on the RTX 3090). Now the
 batches are put in place in the order of the copies, and a batch that does not fit stops the server
-([`placement.cu`](../vllm-rtx3090-nemochonk/experts/placement.cu)): no errors in 72 answers of up to 1500 tokens with ~15
+([`placement.cu`](../vllm-mistral5/experts/placement.cu)): no errors in 72 answers of up to 1500 tokens with ~15
 replacements per step.
 
 **Quality:** retrieval 88/88 at 9k and 33k and 42/44 at 101k tokens, the same 132 answers as before, mean KLD 0.0011 and 0.0015
@@ -851,7 +851,7 @@ an earlier start with slower memory they raised the medians from 55 / 64 to 66 /
   (19 µs for 2048 x 3072 to 77 µs for 9216 x 3072). 3 pipeline stages instead of 5 were 1-2 % faster, 16-output tiles and
   split-K not faster (40 variants per shape, 1 and 3 tokens, in CUDA graphs over distinct weights).
 - **A ranking of the experts from more usage.** 96 more conversations, recorded one by one
-  (`agx_ai.benchmark.vllm.expert_usage`, counts in `../vllm-rtx3090-nemochonk/usage`). On conversations that a ranking was
+  (`agx_ai.benchmark.vllm.expert_usage`, counts in `../vllm-mistral5/usage`). On conversations that a ranking was
   not made from, 49.9 % of the uses are cold with the image's ranking, 53.3 % with one from the new conversations only,
   and 48.0-48.3 % with both, the old counts weighted 3-5 times (in-sample 42.3 %). Served, with a weight of 4: chat 75.3 /
   76.7 against 76.3 / 76.3 t/s, edits 89.6 / 90.3 against 89.7 / 91.2 t/s: no gain.
@@ -896,13 +896,13 @@ reclaimed).
   prompt in 15.1 min (1146.5 instead of 1081 t/s), generation there 43.2 instead of 35.1 t/s.
 - A profile of a decode step with TP 2 (below): 25 % waiting for the CPU's experts, 21 % int8 GEMVs at the
   bandwidth, the all-reduce after each MoE block waiting ~41 µs for the slower CPU server.
-- `experts/bench_server.cpp` (the CPU server through the doorbell, both GPUs' servers together) and
+- `../vllm-mistral5/experts/bench_server.cpp` (the CPU server through the doorbell, both GPUs' servers together) and
   `agx_ai.benchmark.vllm.capture_profile`.
 
 ### The indexer
 
 The sparse attention's indexer scores every earlier position for each token and selects the top 2048 (`agx_indexer.py`,
-`experts/indexer.cu` of `../vllm-rtx3090-nemochonk`). Its share grows with the depth:
+`experts/indexer.cu` of `../vllm-mistral5`). Its share grows with the depth:
 
 - **Prompt chunks: a fused Triton kernel** (`NEMOCHONK_FUSED_INDEXER=1`, the default). Before, each chunk and layer
   copied all of the request's keys into BF16 (0.5 GiB at 1M tokens) and computed each head's scores with a matrix
@@ -974,7 +974,7 @@ That first conclusion ("neither more threads nor other CCDs help: the socket's b
 wrong. Its read tests were single samples on the loaded machine, the CPU timings went through the prompt path's
 sleeping wait, and the 4-CCD row above (`4-7,16-19;...`) included cores 16-19, where another user's single-threaded
 job was seen (on cores 16, 17 and 49 at different times; possibly the reason, not verified). Measured again on the idle machine (98 % idle) with the read test of
-[`bench_server.cpp`](../vllm-rtx3090-nemochonk/experts/bench_server.cpp) (64 MiB per thread, best of three):
+[`bench_server.cpp`](../vllm-mistral5/experts/bench_server.cpp) (64 MiB per thread, best of three):
 
 | Cores | 0 | 0-3 (one CCX) | 0-7 (one CCD) | 0-15 (two CCDs) | 0-1,8-9,16-17,24-25 | 0-3,8-11,16-19,24-27 | 0-31 |
 |---|---|---|---|---|---|---|---|
@@ -1112,7 +1112,7 @@ retrieval is 88/88.
 (Both matrices have newer versions: [part 2](#the-cpu-kernel-part-2-2026-12-20).)
 
 In isolation (one thread, random weights with 46 % of the neurons active), an expert for one token took 476 µs: w1
-193 µs, w2 278 µs, i.e. ~5 GB/s, compute-bound. Two changes, in `expert_kernel.h` of `../vllm-rtx3090-nemochonk`:
+193 µs, w2 278 µs, i.e. ~5 GB/s, compute-bound. Two changes, in `experts/expert_kernel.h` of `../vllm-mistral5`:
 
 - **w1: two blocks of 32 inputs per 32-byte load** (the low nibbles are their even inputs, the high ones the odd), with
   x reordered once per token to match, and both blocks' scales in one vector: 193 -> 130 µs per expert and token. The

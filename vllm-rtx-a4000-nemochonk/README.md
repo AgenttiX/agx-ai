@@ -3,8 +3,8 @@
 [Mistral 5 Nano Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) (95.2B parameters, 6.7B
 active, MXFP4 routed experts) on both RTX A4000 with tensor parallelism (TP 2), next to Qwen3-VL-Embedding-2B and
 Qwen3-VL-Reranker-2B as in the default Qwen4 configuration ([`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md)).
-The image, the Ampere port of Mistral's vLLM fork and the experts outside the VRAM are those of
-[`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md); this configuration adds tensor parallelism to them.
+The image, with the Ampere port of Mistral's vLLM fork and the experts outside the VRAM, is that of [`../vllm-mistral5`](../vllm-mistral5/README.md),
+shared with [`../vllm-rtx3090-nemochonk`](../vllm-rtx3090-nemochonk/README.md); this configuration adds tensor parallelism to them.
 The same ports and API key as `../vllm-rtx-a4000-qwen4` (the LLM on 9931, the embedding model on 9933, the reranker on
 9934); the model name is `mistralai/NemoChonk-Nano-95B-A7B-Preview`.
 
@@ -59,7 +59,7 @@ shared code (the RTX 3090's single GPU behaves as before):
   r + 2, ... of each block's ranking, so that both get equally used ones. Its first `NEMOCHONK_HOT` are in its VRAM, the
   rest in its own pinned RAM with its own CPU server (`NEMOCHONK_CPUS=4-7,12-15;20-23,28-31`: one list per GPU). In decode steps, the
   experts of the other GPU are neither computed nor sent to the CPU (the slot -2 of
-  [`bridge.cu`](../vllm-rtx3090-nemochonk/experts/bridge.cu)); in prompt chunks, each GPU streams only its own cold
+  [`bridge.cu`](../vllm-mistral5/experts/bridge.cu)); in prompt chunks, each GPU streams only its own cold
   experts, so the PCIe copies are split between the two links. Each GPU adds its own experts' outputs (prompt chunks in
   FP32), and an all-reduce sums them. Nothing is computed twice, and the RAM holds each cold expert once.
 - **The token embedding in RAM** ([`agx_ampere.py`](../agx_ai/vllm/nemochonk/agx_ampere.py)): each GPU keeps the rows of
@@ -126,7 +126,7 @@ container is 92 GiB (`mem_limit`); it is reached with the page cache of the chec
 
 ```sh
 uv run agx-ai start vllm-rtx-a4000-nemochonk
-docker build -f vllm-rtx3090-nemochonk/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-nemochonk .
+docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5 .
 ```
 
 The weights (59 GiB) are downloaded once into the Hugging Face cache:

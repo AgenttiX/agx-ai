@@ -1,5 +1,5 @@
 # Mistral 5 Nano (NemoChonk 95B-A7B, https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) on the two RTX
-# A4000 of the big machine with tensor parallelism and the image of ../vllm-rtx3090-nemochonk: each GPU owns every second
+# A4000 of the big machine with tensor parallelism and the image of ../vllm-mistral5: each GPU owns every second
 # expert of each block's ranking, the most used of them in its VRAM and the others in pinned RAM, computed by its own CPU
 # threads in decode and streamed to it in prompts. Qwen3-VL-Embedding-2B (GPU 1, port 9933) and Qwen3-VL-Reranker-2B
 # (GPU 0, port 9934) run next to it as in ../vllm-rtx-a4000-qwen4 (profile embedding, .env). See README.md.
@@ -10,9 +10,9 @@
 
 services:
   nemochonk:
-    # Built by ../.github/workflows/deploy-docker-vllm-rtx3090-nemochonk.yml. Locally (from the root of the repository):
-    # docker build -f vllm-rtx3090-nemochonk/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-nemochonk .
-    image: ${NEMOCHONK_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-nemochonk:latest}
+    # Built by ../.github/workflows/deploy-docker-vllm-mistral5.yml. Locally (from the root of the repository):
+    # docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5 .
+    image: ${NEMOCHONK_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-mistral5:latest}
     container_name: vllm-a4000-nemochonk
     init: true
     deploy:

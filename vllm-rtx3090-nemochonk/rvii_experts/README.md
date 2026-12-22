@@ -2,7 +2,7 @@
 
 The worker ([`worker.hip`](worker.hip)) keeps the next experts of each MoE block after the RTX 3090's
 (`RVII_HOT`, the same as `NEMOCHONK_HOT`) in the Radeon VII's VRAM, by the same ranking
-([`../experts/rankings.json`](../experts/rankings.json)), as many as fit (`RVII_PER_BLOCK`, default: the free VRAM minus
+([`../../vllm-mistral5/experts/rankings.json`](../../vllm-mistral5/experts/rankings.json)), as many as fit (`RVII_PER_BLOCK`, default: the free VRAM minus
 500 MiB; 171 per block on the whole card, 15.4 GiB). [`rvii_prepare.py`](../../agx_ai/vllm/nemochonk/rvii_prepare.py)
 writes where they are in the checkpoint, and the worker copies them from the memory-mapped shards (no copy on disk;
 3 s for 3828 experts from the page cache). Later, the vLLM container replaces them by those that the conversation uses
@@ -10,8 +10,8 @@ writes where they are in the checkpoint, and the worker copies them from the mem
 process, which shares the memory of its experts, and a thread copies the new ones from there (16 in ~10 ms) while the worker
 serves.
 
-The CPU expert server of vLLM ([`../experts/server.cpp`](../experts/server.cpp)) sends it, for each decode step, the jobs
-of the experts that it has (up to 4 tokens each) over the segment of [`../experts/rvii.h`](../experts/rvii.h)
+The CPU expert server of vLLM ([`../../vllm-mistral5/experts/server.cpp`](../../vllm-mistral5/experts/server.cpp)) sends it, for each decode step, the jobs
+of the experts that it has (up to 4 tokens each) over the segment of [`../../vllm-mistral5/experts/rvii.h`](../../vllm-mistral5/experts/rvii.h)
 (`/dev/shm/nemochonk-rvii`, `ipc: host`), as many as it computes while the CPU computes the others, and computes them
 itself if the worker does not answer within 50 ms or its heartbeat stops. The worker writes the time of each answer
 (`done_ns`), from which the server measures its latency for the split (protocol version 3: the worker and the vLLM
@@ -80,7 +80,7 @@ The replay needs write access to the worker's segment, so it runs in a container
 ## Prompt chunks (2026-12-20)
 
 In prompts, the worker computes its experts of each block for up to 8192 tokens at once, over a segment of its own
-([`../experts/rvii_prompt.h`](../experts/rvii_prompt.h)): the vLLM process writes the (token, expert) pairs in batches of one
+([`../../vllm-mistral5/experts/rvii_prompt.h`](../../vllm-mistral5/experts/rvii_prompt.h)): the vLLM process writes the (token, expert) pairs in batches of one
 expert and 16 tokens, the RTX 3090 copies the inputs there as FP16, and the worker writes the sums of the outputs. The
 experts are not replaced meanwhile. The kernels are in [`prompt.h`](prompt.h), launched by the HIP runtime, as a block takes
 5-27 ms.

@@ -53,36 +53,9 @@ recurrence), so they can be computed at the same time as the mixer and the share
 
 ## Image
 
-[`Dockerfile`](Dockerfile) (built by [`../.github/workflows/deploy-docker-vllm-rtx3090-nemochonk.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-nemochonk.yml)):
-
-- Base: vLLM's nightly image of the commit that the fork is based on (`5443de9`, 2026-12-15, pinned by digest). The fork
-  (pinned commit `16916ca`, by NickLucche of Mistral; the model card on Hugging Face links to the repository) differs
-  from it only in Python, `mistral_common` (2.0.0rc1) and the FlashMLA version (new kernels for Blackwell only), so its
-  Python package replaces the image's and the compiled extensions stay.
-- [`nemochonk.patch`](nemochonk.patch) (the fork's files):
-  - the MoE blocks' routed experts by `agx_experts.py` instead of vLLM's fused MoE (no expert weights are loaded to the
-    GPU), no side stream for them;
-  - Ampere: sparse MQA on capability 8 (the Triton kernels), the MXFP4 config's minimum capability 80, int8 instead of
-    FP8 in the KV cache writer and reader and in the indexer's key cache (Triton has no E4M3 on Ampere), the indexer of
-    `agx_indexer.py` instead of DeepGEMM's, no DeepGEMM schedule on Ampere;
-  - the token embedding registered for `agx_ampere.py`, which moves it to pinned RAM (1.5 GiB less VRAM);
-  - the vision tower registered for `agx_vision.py`, which keeps the weights of its layers in pinned RAM;
-  - the models registered for `agx_int8.py` (`logits_processor.py`: the int8 lm_head's FP32 logits), the MTP head's
-    logits through `agx_draft.py`, the decode steps' recurrence through `agx_gdp.py`.
-- [`../agx_ai/vllm/nemochonk`](../agx_ai/vllm/nemochonk) (copied next to the fork's model):
-  - `agx_experts.py`: the experts' module, the loading from the checkpoint's shards (memory-mapped), and a reference in
-    PyTorch (`NEMOCHONK_REFERENCE=1`: slow, exact);
-  - `agx_offload.py`: the fast path ([below](#the-experts));
-  - `agx_indexer.py`, `agx_ampere.py`: the indexer and the int8 stand-in for FP8;
-  - `agx_int8.py`, `agx_draft.py`, `agx_gdp.py`: the int8 dense layers, the draft vocabulary and the recurrence of
-    decode steps ([in the changelog](changelog.md#kernels-2026-12-18));
-  - `agx_vision.py`: the vision tower streamed from RAM ([below](#images-2026-12-18)).
-- [`experts/`](experts) (compiled into `/opt/nemochonk/libexperts.so` at the build): the CPU kernel
-  ([`expert_kernel.h`](experts/expert_kernel.h)), the CPU server ([`server.cpp`](experts/server.cpp)), the CUDA bridge
-  ([`bridge.cu`](experts/bridge.cu)), the indexer's kernels ([`indexer.cu`](experts/indexer.cu)), the expert ranking
-  ([`rankings.json`](experts/rankings.json), from [`usage/`](usage)), and a benchmark of the CPU server through the
-  decode steps' doorbell ([`bench_server.cpp`](experts/bench_server.cpp), copied into the image but not compiled: its header has the build
-  command; one server per GPU with `;` as in `NEMOCHONK_CPUS`).
+The Dockerfile, the patch of Mistral's vLLM fork, the CPU expert server with its CUDA kernels and the expert ranking are in
+[`../vllm-mistral5`](../vllm-mistral5/README.md), shared with the RTX A4000s. Only the Radeon VII's worker
+([`rvii_experts/`](rvii_experts/README.md)), an image of its own, is in this directory.
 
 ## The experts
 
@@ -109,7 +82,7 @@ recurrence), so they can be computed at the same time as the mixer and the share
 
 The share of the experts' (token, expert) pairs of decode steps that the n most used experts of each block cover, over 40
 conversations (code in six languages, mathematics, science, stories, Finnish, German, translation, summaries; the
-counts in [`usage/corpus-2026-12-18.npz`](usage)):
+counts in [`usage/corpus-2026-12-18.npz`](../vllm-mistral5/usage)):
 
 | Experts per block | 32 | 64 | 96 | 128 | 160 | 200 | 256 |
 |---|---|---|---|---|---|---|---|
@@ -160,7 +133,7 @@ the whole card: stop the pair and start this one with `NEMOCHONK_RVII_PER_BLOCK=
 
 Two changes for the time when both work:
 
-- **The split between the CPU and the Radeon VII by measured times** (`experts/server.cpp`, `NEMOCHONK_SPLIT`): the
+- **The split between the CPU and the Radeon VII by measured times** (`../vllm-mistral5/experts/server.cpp`, `NEMOCHONK_SPLIT`): the
   CPU expert server gave the Radeon VII as many of its experts in a decode step as it computes in the time that the CPU
   needs for the rest, by fixed costs (50 µs per expert on the CPU, 45 µs + 10 µs per job of up to 4 tokens on the
   Radeon VII). Now it fits both as straight lines to the last ~100 requests: the CPU's time of its part of each request,
@@ -280,8 +253,8 @@ of both GPUs (236) cover, by how they are chosen:
 
 A ranking from more conversations hardly helps: made without the topic in question, it covers about as much as the
 present one. So
-the experts are exchanged while the model generates ([`placement.cu`](experts/placement.cu),
-[`placement.h`](experts/placement.h), `NEMOCHONK_ADAPT=1`). Each expert has a score: the pairs of the decode steps, which
+the experts are exchanged while the model generates ([`placement.cu`](../vllm-mistral5/experts/placement.cu),
+[`placement.h`](../vllm-mistral5/experts/placement.h), `NEMOCHONK_ADAPT=1`). Each expert has a score: the pairs of the decode steps, which
 the GPU counts, halved every 300 steps. A new prompt shrinks the old scores and adds the ranking and the prompt's own
 usage, once its answer starts. A thread of its own chooses the replacements and copies them from the RAM to the RTX 3090 (2 x 12 experts at
 a time) and the Radeon VII (16); between two steps, one kernel converts those that have arrived and changes the slot table.
@@ -297,7 +270,7 @@ Short answers on changing topics (the chat test) gain little.
 
 - All experts are in the RAM now (46.2 GiB instead of 36.8), as the ones in the VRAM can become cold. The vLLM process
   shares this memory with the Radeon VII's worker (a file descriptor passed over a socket in `/dev/shm`,
-  [`layout.h`](experts/layout.h)). With the worker reading its new experts from the disk instead (up to 3.5 GB/s), vLLM's
+  [`layout.h`](../vllm-mistral5/experts/layout.h)). With the worker reading its new experts from the disk instead (up to 3.5 GB/s), vLLM's
   main thread became slower.
 - The first version chose the experts in Python, in vLLM's main thread: the GPU then waited ~3.5 ms per step for the
   next launches.
@@ -316,7 +289,7 @@ total includes the time to the first token):
 
 - **The limit is the RAM's bandwidth.** The requests share few experts: a block needs ~27 cold experts with 4 requests
   and 8-10 with one, of which the CPU computes ~10 and ~4. 16, 24 and 31 threads all take ~43 µs per expert, as they
-  read at the 65 GB/s that the RAM gives (`experts/bench_server.cpp`).
+  read at the 65 GB/s that the RAM gives (`../vllm-mistral5/experts/bench_server.cpp`).
 - **One request is as fast as with `max-num-seqs: 1`** (alternating, two starts each: chat 143.1 and 142.9 against 142.8
   and 141.2 t/s). One start was ~10 % slower than the others with the same settings, with a longer wait for the CPU's experts
   (perhaps from the places of the experts in the RAM), so compare several starts.
@@ -415,7 +388,7 @@ Prompts of the same texts in turn on one server, the medians per block (the 8192
 
 ## The CPU's experts in the L3 caches (2026-12-21)
 
-The CPU kernel of [`experts/expert_kernel.h`](experts/expert_kernel.h) is shared with the RTX A4000s, where it became faster
+The CPU kernel of [`../vllm-mistral5/experts/expert_kernel.h`](../vllm-mistral5/experts/expert_kernel.h) is shared with the RTX A4000s, where it became faster
 on 2026-12-20 ([part 2](../vllm-rtx-a4000-nemochonk/changelog.md#the-cpu-kernel-part-2-2026-12-20), bit-identical), and their
 prediction of the next block's experts ([there](../vllm-rtx-a4000-nemochonk/changelog.md#the-next-blocks-experts-in-the-l3-caches-and-several-requests-2026-12-20))
 ran only with tensor parallelism. Both on the Threadripper 3970X here, the RAM at 68 GB/s for the 16 threads (65 GB/s on
@@ -426,7 +399,7 @@ starts one after another, not alternated; chat 13.48 against 13.42 ms, no gain),
 the prediction works with one GPU too and makes the CPU's part shorter, but costs the GPU about as much, so it is off
 (`NEMOCHONK_PREDICT=0`, [below](#across-starts)).
 
-**The kernel** (`experts/bench_server.cpp`, the experts from the RAM, `POOL_GB=6 PLACE=fast`, two alternating runs each, the same
+**The kernel** (`../vllm-mistral5/experts/bench_server.cpp`, the experts from the RAM, `POOL_GB=6 PLACE=fast`, two alternating runs each, the same
 within 1 %), µs:
 
 | | One thread, 1 token | One thread, 3 tokens | 16 threads: 4 experts x 3 tokens | 4 experts, 2 tokens each | 10 experts x 12 tokens |
@@ -438,7 +411,7 @@ A decode step's request reads its experts at 64-66 of the 68 GB/s that plain loa
 can gain nothing more for experts that come from the RAM. The RAM is idle while the GPU works between two blocks, though.
 
 **The prediction with one GPU** (`NEMOCHONK_PREDICT=1`, not the default): the next block's router, applied to this block's
-input on a second CUDA stream ([`experts/predict.cu`](experts/predict.cu)), names its probable cold experts; while it waits, each of
+input on a second CUDA stream ([`../vllm-mistral5/experts/predict.cu`](../vllm-mistral5/experts/predict.cu)), names its probable cold experts; while it waits, each of
 the CPU server's threads reads its part of them into the L3 cache of its CCX, and the request's jobs of those neurons go to the threads
 of that CCX (the "board" of tensor parallelism, here the server's own, with 8 lists for the 8 CCXs; `BOARD_LISTS` was 4). The
 Radeon VII's experts, which the GPU sends to the CPU server too, are left out. Offline, with the RTX A4000s' hit rates and 400 µs of
@@ -556,13 +529,14 @@ thread in isolation, as fast on the A4000's machine, whose RAM bandwidth limits 
 
 ```sh
 # The embedding pair with its weights in RAM first, then Mistral 5 Nano with 132 experts per block on the Radeon VII.
-# Both images have to be of the same version (2026-12-19 or later, protocol version 3 of experts/rvii.h): until the
-# workflows have published them, build them locally (below) and add --no-pull.
+# Both images have to be of the same version (2026-12-19 or later, protocol version 3 of
+# ../vllm-mistral5/experts/rvii.h): until the workflows have published them, build them locally (below) and add --no-pull.
 uv run agx-ai start vllm-rtx3090-nemochonk
 # The whole Radeon VII instead (no embedding model and reranker; 6-8 % faster with the version of 2026-12-18)
 docker compose -f ../vllm-radeon-vii-embedding/docker-compose.yml stop
 NEMOCHONK_RVII_PER_BLOCK= docker compose up -d --force-recreate
-docker build -f vllm-rtx3090-nemochonk/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-nemochonk .
+# From the root of the repository
+docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5 .
 docker build -f vllm-rtx3090-nemochonk/rvii_experts/Dockerfile -t ghcr.io/agenttix/agx-ai/nemochonk-rvii-experts .
 ```
 

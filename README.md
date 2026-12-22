@@ -58,6 +58,7 @@ These are the configurations that run the local LLMs.
   - [NVIDIA RTX 3090 (24 GB) + AMD Radeon VII: Mistral 5 Nano (NemoChonk 95B-A7B) with Mistral's vLLM fork](vllm-rtx3090-nemochonk/README.md)
   - [NVIDIA RTX A4000 (2x 16 GB): PaperQA2 RAG](vllm-rtx-a4000/README.md)
   - [NVIDIA RTX A4000 (2x 16 GB): Mistral 5 Nano (NemoChonk 95B-A7B) with tensor parallelism](vllm-rtx-a4000-nemochonk/README.md)
+  - [Shared image of the Mistral 5 Nano configurations](vllm-mistral5/README.md)
   - [ThinkPad T480 (NVIDIA GeForce MX150 2 GB, Pascal): custom container, MoE experts in RAM](vllm-t480/README.md)
   - [ThinkPad T480 (NVIDIA GeForce MX150 2 GB, Pascal): embedding models](vllm-t480-embedding/README.md)
 

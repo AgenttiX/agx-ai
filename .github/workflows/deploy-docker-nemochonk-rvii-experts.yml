@@ -6,10 +6,10 @@ on:
     branches: [main]
     paths:
       - "vllm-rtx3090-nemochonk/rvii_experts/**"
-      - "vllm-rtx3090-nemochonk/experts/rvii.h"
-      - "vllm-rtx3090-nemochonk/experts/rvii_prompt.h"
-      - "vllm-rtx3090-nemochonk/experts/layout.h"
-      - "vllm-rtx3090-nemochonk/experts/rankings.json"
+      - "vllm-mistral5/experts/rvii.h"
+      - "vllm-mistral5/experts/rvii_prompt.h"
+      - "vllm-mistral5/experts/layout.h"
+      - "vllm-mistral5/experts/rankings.json"
       - "agx_ai/vllm/nemochonk/rvii_prepare.py"
       - "agx_ai/vllm/nemochonk/rvii_bench.py"
       - ".github/workflows/deploy-docker-nemochonk-rvii-experts.yml"

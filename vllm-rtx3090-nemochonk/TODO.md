@@ -12,7 +12,7 @@
 - The dense layers take 6.6 of ~12.9 ms per step, and the largest run at ~800 GB/s: only fewer bytes would help, but
   int4 was too inaccurate and 6 bits slower than int8 on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/changelog.md`).
 - The wait for the cold experts: still ~1 ms per step, mostly at the start of an answer on a new topic. The scores'
-  constants (half-life 300 steps, the weights of the old scores, the ranking and the prompt: `experts/placement.h`) come
+  constants (half-life 300 steps, the weights of the old scores, the ranking and the prompt: `../vllm-mistral5/experts/placement.h`) come
   from the usage of 37 answers, not from a sweep of the speed.
 - The whole Radeon VII (`NEMOCHONK_RVII_PER_BLOCK=`) and more experts per block on the RTX 3090 with the present code.
 - Humming's w1 of the hot experts (1.1 ms per step, ~41 µs per block for 12 experts against ~24 µs for the bytes): a
@@ -28,12 +28,12 @@
     agents the CPU computes ~10 experts per block instead of ~4, and within one start the prefetch gave 217 and 224 against
     210-211 t/s in total. Compare `concurrent_agents --depth 16000 --agents 4` over 3 + 3 alternating starts.
   - The prefetch (`NEMOCHONK_PREDICT=1`, README.md, "The CPU's experts in the L3 caches") shortens the CPU's part, but the
-    GPU's part (the next block's router and `experts/predict.cu` on a second stream in the CUDA graphs) costs about as
+    GPU's part (the next block's router and `../vllm-mistral5/experts/predict.cu` on a second stream in the CUDA graphs) costs about as
     much: edits 2 % slower across starts. Profile what that part costs in the graph (the kernels, the joins of the
     streams), and make it cheaper, e.g. one kernel for the router's top 10 of the few tokens instead of a GEMM and a
     ranking of 512 experts on one SM. Only then is the rest of this worth it.
   - It finds 47-48 % of the CPU's experts, and 33-34 % of the prefetched ones are used. The prediction takes each token's
-    top 10 (`experts/predict.cu`); try fewer or more, and prefer the experts that several tokens share.
+    top 10 (`../vllm-mistral5/experts/predict.cu`); try fewer or more, and prefer the experts that several tokens share.
   - With several requests, up to 60 experts are predicted, more than a CCX's L3 cache holds of them (16 MB, ~0.4 MB per
     expert): the last ones read can push out the most probable ones. Four agents: 198-224 t/s with the prefetch, 210-211
     without (the first run of each start slower). Limit the prefetch to what the cache holds, and measure more runs.

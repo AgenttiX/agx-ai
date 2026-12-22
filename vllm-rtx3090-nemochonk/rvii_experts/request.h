@@ -8,7 +8,7 @@
 namespace nemo_request {
 
 constexpr int NEURONS = 4096, LATENT = nemo_rvii::LATENT;
-// An expert in the layout of the RAM (../experts/layout.h): w1, s1, w2, s2
+// An expert in the layout of the RAM (../../vllm-mistral5/experts/layout.h): w1, s1, w2, s2
 constexpr size_t W1 = static_cast<size_t>(NEURONS) * LATENT / 2, S1 = static_cast<size_t>(NEURONS) * LATENT / 32;
 constexpr size_t EXPERT_BYTES = 2 * (W1 + S1);
 // (token, expert) pairs: a job of rvii.h with n tokens becomes n of them

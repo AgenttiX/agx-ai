@@ -23,7 +23,7 @@ CACHE_DTYPE: torch.dtype = torch.int8 if INT8 else torch.float8_e4m3fn
 KV_RAM: bool = os.environ.get("NEMOCHONK_KV_RAM", "0") == "1"
 #: Bytes per token that the attention layers keep in the shared VRAM blocks with KV_RAM (unused; the smallest aligned)
 KV_RAM_STUB_BYTES: int = 16
-#: The compiled kernels and the ranking of the experts (vllm-rtx3090-nemochonk/experts)
+#: The compiled kernels and the ranking of the experts (vllm-mistral5/experts)
 DIRECTORY: Path = Path(os.environ.get("NEMOCHONK_DIR", "/opt/nemochonk"))
 
 

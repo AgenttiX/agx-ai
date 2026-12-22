@@ -4,7 +4,7 @@
 
 The vLLM image; tested only on the RTX A4000s (`../vllm-rtx-a4000-nemochonk/changelog.md`).
 
-- `NEMOCHONK_PUSH=1` (`agx_push.py`, `experts/push.cu`): small all-reduces and all-gathers between two GPUs. It does nothing with
+- `NEMOCHONK_PUSH=1` (`agx_push.py`, `../vllm-mistral5/experts/push.cu`): small all-reduces and all-gathers between two GPUs. It does nothing with
   one GPU.
 - The indexer's top-k skips most scores of prompt chunks from 131072 positions on, with the same selections (`NEMOCHONK_TILES=1`, on by
   default here too): a prompt of 1M tokens 8 % faster there.
@@ -56,7 +56,7 @@ the L3 caches".
 Both images. A worker of the version before serves only the decode steps of the new vLLM image, and the other way round.
 
 - The Radeon VII computes its experts of prompt chunks too, with batched kernels of its own (`rvii_experts/prompt.h`,
-  `experts/rvii_prompt.h`): prompts 3298 instead of 2662 t/s at 6.4k tokens, 4575 instead of 3839 t/s at 32k, 4489 instead of
+  `../vllm-mistral5/experts/rvii_prompt.h`): prompts 3298 instead of 2662 t/s at 6.4k tokens, 4575 instead of 3839 t/s at 32k, 4489 instead of
   3947 t/s at 100k; 9-25 % faster next to the working embedding pair.
 - `agx_share.py` splits the experts of a chunk between the CPU, the Radeon VII and the copies to the GPU by the measured
   times of all of them. Also used on the RTX A4000s (without the Radeon VII), where it has not been run yet.
@@ -120,7 +120,7 @@ Not run on this machine until 2026-12-20.
 
 - The cold experts start before the block's mixer (the latent MoE reads the block's input): chat 90.0 -> 121.3 t/s, edits
   101.3 -> 140.8 t/s.
-- The experts on both GPUs follow the conversation (`NEMOCHONK_ADAPT`, `experts/placement.cu`): 13.7 instead of 18.7 ms per
+- The experts on both GPUs follow the conversation (`NEMOCHONK_ADAPT`, `../vllm-mistral5/experts/placement.cu`): 13.7 instead of 18.7 ms per
   step in long answers. All experts in the RAM (+9.4 GiB, `mem_limit` 92g), shared with the Radeon VII's worker (protocol
   version 3: both images have to be updated together).
 - Kernels, part 3 (README.md): the recurrence with the kernels around it 38.6 -> 6.5 µs per layer, split-K for the small
@@ -148,7 +148,7 @@ Developed at the same time as the above and merged with it; not yet measured her
   (up to 32768), so that the second and third passes and the counts read only those: three reads of the scores instead
   of five, identical selections, 1.25-1.6x in prompt chunks and 1.35x per decode layer at 1M positions (RTX A4000). Not
   yet measured here.
-- `experts/bench_server.cpp`: the CPU server through the decode steps' doorbell (the old timing through
+- `../vllm-mistral5/experts/bench_server.cpp`: the CPU server through the decode steps' doorbell (the old timing through
   `nemo_server_wait` included its 20 µs sleeps), one server per GPU with `;`.
 - `agx_draft.py`: with TP, the drafted rows balanced between the GPUs in int8 (one GPU: unchanged).
 
@@ -295,13 +295,13 @@ The changes, in this order:
   (`logits_processor.py` patched). In CUDA graphs over 40 distinct weights (4 rows): 3072 x 12288 1.74x, 4096 x 3072
   1.16x, 3072 x 4096 1.11x, 4608 x 3072 1.19x, 18432 x 3072 1.83x, the lm_head 1.92x as fast as BF16.
 - **MTP drafts from the 32768 most frequent tokens** ([`agx_draft.py`](../agx_ai/vllm/nemochonk/agx_draft.py),
-  [`draft_vocab.txt`](draft_vocab.txt) from the model's own answers with
+  [`draft_vocab.txt`](../vllm-mistral5/draft_vocab.txt) from the model's own answers with
   [`agx_ai.vllm.draft_vocab`](../agx_ai/vllm/draft_vocab.py), `NEMOCHONK_DRAFT_VOCAB=file:n`, empty for the whole
   vocabulary): the drafter needs only the argmax, and the target verifies every token, so the output is the same.
 - **88 experts per block on the RTX 3090** (`NEMOCHONK_HOT`, `RVII_HOT`) in the VRAM that int8 freed.
 - **The Radeon VII's kernels** with FP16 dot products: 20-25 % less time per request
   ([`rvii_experts/README.md`](rvii_experts/README.md)).
-- **The CPU's experts in 2-16 parts** ([`experts/server.cpp`](experts/server.cpp)): an expert was 2 jobs of half its
+- **The CPU's experts in 2-16 parts** ([`../vllm-mistral5/experts/server.cpp`](../vllm-mistral5/experts/server.cpp)): an expert was 2 jobs of half its
   neurons, so a decode step's ~6 CPU experts of a block kept only 12 of the 16 threads busy, each at ~4-5 GB/s. Now a
   step's experts are split until there are at least 2 jobs per thread (6 experts: 8 parts, 48 jobs): 388 -> 324 µs per
   block.
@@ -416,7 +416,7 @@ the cold experts took 4.2 of 7.5 s and hardly overlapped with the 3.4 s of GPU w
 | The fork's fused convolution and gates, also without Cake | ~24 µs per layer | 5.9 µs |
 | A split-K kernel for the small projections ([`agx_int8.py`](../agx_ai/vllm/nemochonk/agx_int8.py)), 3 rows: `o_proj` (int8) / router (BF16, exact) / latent down and up (BF16) / indexer's `wq_b` (int8) | 18 / 19 / 10.4 and 8.6 / 23 µs | 8.6 / 6.0 / 7.8 and 7.2 / 5 µs |
 | The drafted lm_head rows in int8 | 257 µs per draft | 136 µs |
-| The hot experts' activation and w2 ([`hot.cu`](experts/hot.cu)): only the rows of the nonzero neurons | ~47 µs per block | ~27 µs |
+| The hot experts' activation and w2 ([`hot.cu`](../vllm-mistral5/experts/hot.cu)): only the rows of the nonzero neurons | ~47 µs per block | ~27 µs |
 | The indexer's scores of a step: the pages read once for its tokens, and only those in use (200 / 32k / 1M positions) | 32 / 57 / 892 µs per layer | 5 / 14 / 334 µs |
 | The top-k's walks and sums in groups (3000 / 1M positions) | 47 / 111 µs | 33 / 89 µs |
 | The K/V of the latest 64k tokens in the VRAM too (`NEMOCHONK_KV_VRAM`, 306 MB, a write-through copy by blocks), beyond 2048 tokens of context | ~216 µs per layer | 13-24 µs |

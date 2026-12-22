@@ -3,7 +3,7 @@
 ARG BASE_IMAGE=ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
 FROM ${BASE_IMAGE}
 WORKDIR /opt/nemochonk-rvii
-COPY vllm-rtx3090-nemochonk/experts/rvii.h vllm-rtx3090-nemochonk/experts/rvii_prompt.h vllm-rtx3090-nemochonk/experts/layout.h vllm-rtx3090-nemochonk/experts/rankings.json \
+COPY vllm-mistral5/experts/rvii.h vllm-mistral5/experts/rvii_prompt.h vllm-mistral5/experts/layout.h vllm-mistral5/experts/rankings.json \
      vllm-rtx3090-nemochonk/rvii_experts/worker.hip vllm-rtx3090-nemochonk/rvii_experts/kernels.hip \
      vllm-rtx3090-nemochonk/rvii_experts/request.h vllm-rtx3090-nemochonk/rvii_experts/prompt.h vllm-rtx3090-nemochonk/rvii_experts/entrypoint.sh \
      agx_ai/vllm/nemochonk/rvii_prepare.py agx_ai/vllm/nemochonk/rvii_bench.py ./
