@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-22 (3): the hot experts of prompt chunks before the CPU's preparation
+
+Prompts 1-3 % faster (a part of item 5 of the TODO.md of 2026-12-21). In the trace of a 32k prompt, the GPU did nothing for ~2 ms in each block
+after the host had read the number of tokens per expert: the host split the cold experts, copied the pairs and the inputs of the
+CPU's experts, and only then launched the block's mixer. With `NEMOCHONK_HOT_EARLY=1` (`_begin_chunk` in `agx_offload.py`), the first
+52 hot experts are launched right after the counts, and the copies for the CPU run on another stream into pinned memory. The sums are added in
+the same order.
+
+2 + 2 starts in alternating order, with the changes below, two prompts of each length per start (edits: one round):
+
+| | 2.2k (edits) | 6.4k | 32k | 100k |
+|---|---|---|---|---|
+| Before | 1668 / 1668 t/s | 2849 / 2794 | 3656 / 3638 | 3586 / 3612 |
+| **After** | 1722 / 1716 (**+3.1 %**) | 2901 / 2887 (**+2.6 %**) | 3689 / 3705 (**+1.4 %**) | 3645 / 3642 (**+1.2 %**) |
+
+The peaks of the VRAM are the same (15097-15099 / 15034-15036 MiB).
+
 ## 2026-12-22 (2): expandable segments and more hot experts
 
 Decode steps another 3-5 % shorter, 8 % with the all-reduces below; the peak of the VRAM on GPU 1 is ~300 MiB lower. Items 1 and 4

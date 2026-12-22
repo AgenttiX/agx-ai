@@ -131,6 +131,8 @@ class Chunk(NamedTuple):
     pending: tuple[torch.Tensor, torch.Tensor] | None
     #: The experts that the Radeon VII computes
     radeon: np.ndarray | None
+    #: The sum of the first hot experts, computed since begin() (NEMOCHONK_HOT_EARLY), or None
+    part: torch.Tensor | None = None
 
 
 def other_requests_generate() -> bool:
@@ -761,34 +763,50 @@ class Offload:
                                                    None if slots is None else slots[block, cold] >= 0)
             cpu, its, cold = cold[cpu], cold[its], cold[streamed]
         groups = [cold[at:at + GROUP] for at in range(0, len(cold), GROUP)]
+        hot = used[self.host_slots[block, used] >= 0]
+        chunk = Chunk(block, x, flat_weights, order, offsets, hot, groups, None, None)
+        early = self.hot_early and block in self.pools
+        if early:  # the GPU has nothing to do since the counts were read, until the block's mixer is launched
+            part = torch.zeros((x.shape[0], LATENT), dtype=torch.float32, device=x.device)
+            self._run_hot(chunk, 0, part)
+            chunk = chunk._replace(part=part)
         for pool, group in enumerate(groups[:POOLS]):
             self._stream_group(block, group, pool)
         if len(cpu) or len(its):
-            pairs, host_weights = order.cpu().numpy(), flat_weights.float().cpu().numpy()
-            if self.radeon and len(its):
-                self.radeon.send(block, its, x, pairs, host_weights, offsets)
-                radeon = its
-            if len(cpu):
-                pending = self._start_cpu(block, cpu, x, pairs, host_weights, offsets)
+            # Not after the hot experts: all of these were ready when the counts were
+            with torch.cuda.stream(self.hot_stream if early else torch.cuda.current_stream()):
+                pairs, host_weights = order.cpu().numpy(), flat_weights.float().cpu().numpy()
+                if self.radeon and len(its):
+                    self.radeon.send(block, its, x, pairs, host_weights, offsets)
+                    radeon = its
+                if len(cpu):
+                    pending = self._start_cpu(block, cpu, x, pairs, host_weights, offsets)
+            if early and pending is not None:
+                pending[0].record_stream(torch.cuda.current_stream())
         if self.radeon and slots is not None and radeon is None:
             self.radeon.release()
-        hot = used[self.host_slots[block, used] >= 0]
-        return Chunk(block, x, flat_weights, order, offsets, hot, groups, pending, radeon)
+        return chunk._replace(pending=pending, radeon=radeon)
+
+    def _run_hot(self, chunk: Chunk, at: int, out: torch.Tensor) -> None:
+        """Add the outputs of the experts in the slots from at on (HOT_GROUP of them) to out."""
+        hot_slots = self.host_slots[chunk.block, chunk.hot]
+        mine = (hot_slots >= at) & (hot_slots < at + HOT_GROUP)
+        if not mine.any():
+            return
+        pool = self.pools[chunk.block]
+        count = min(HOT_GROUP, pool.second.shape[0] - at)
+        check(self.lib.nemo_convert(pointer(pool.second[at:]), None, None, *self.hot_second.pointers(0),
+                                    pointer(self.table), pointer(self.scale_table), count, stream()))
+        self._run(pool.first, self.hot_second, at, chunk.hot[mine], hot_slots[mine], chunk, out)
 
     def _finish_chunk(self, chunk: Chunk) -> torch.Tensor:
         """The experts of a prompt chunk, the sum in FP32."""
         block, x = chunk.block, chunk.x
-        out = torch.zeros((x.shape[0], LATENT), dtype=torch.float32, device=x.device)
-        hot_slots = self.host_slots[block, chunk.hot]
-        for at in range(0, self.pools[block].second.shape[0] if block in self.pools else 0, HOT_GROUP):
-            mine = (hot_slots >= at) & (hot_slots < at + HOT_GROUP)
-            if not mine.any():
-                continue
-            pool = self.pools[block]
-            count = min(HOT_GROUP, pool.second.shape[0] - at)
-            check(self.lib.nemo_convert(pointer(pool.second[at:]), None, None, *self.hot_second.pointers(0),
-                                        pointer(self.table), pointer(self.scale_table), count, stream()))
-            self._run(pool.first, self.hot_second, at, chunk.hot[mine], hot_slots[mine], chunk, out)
+        out = chunk.part
+        if out is None:
+            out = torch.zeros((x.shape[0], LATENT), dtype=torch.float32, device=x.device)
+        for at in range(0 if chunk.part is None else HOT_GROUP, self.hots[block], HOT_GROUP):
+            self._run_hot(chunk, at, out)
         main = torch.cuda.current_stream()
         self._run_streamed(chunk, chunk.groups, POOLS, out)
         if chunk.pending is None and chunk.radeon is None:
@@ -870,12 +888,14 @@ class Offload:
         # gets, and the least used experts have few of the chunk's.
         used, places = np.unique(index // TOP_K, return_inverse=True)
         rows = torch.from_numpy(used).to(x.device)
+        host_x = torch.empty((len(used), LATENT), dtype=torch.float32, pin_memory=True)  # from PyTorch's cache
+        host_x.copy_(x[rows])
         self._host = (  # kept until the CPU has finished
             self.address[block, experts].copy(),
             np.concatenate(([0], np.cumsum(offsets[experts + 1] - offsets[experts]))).astype(np.int32),
             places.astype(np.int32),
             weights[index],
-            x[rows].float().cpu().numpy(),
+            host_x.numpy(),
         )
         result = torch.empty((len(used), LATENT), dtype=torch.float32, pin_memory=True)
         self.lib.nemo_server_run(self.server, *(a.ctypes.data_as(ctypes.c_void_p) for a in self._host), pointer(result),
