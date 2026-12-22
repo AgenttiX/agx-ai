@@ -45,23 +45,31 @@ FUSED: bool = os.environ.get("NEMOCHONK_FUSED_INDEXER", "1") == "1"
 #: 128k-1M positions)
 BLOCK_M: int = 32
 BLOCK_PAGES: int = 1
+#: Positions per tile (PER_THREAD in indexer.cu) whose largest score the fused kernel writes too, so that the top-k
+#: skips the tiles without selected positions; from TILE_WIDTH positions on (GATHER_WIDTH), unless NEMOCHONK_TILES=0
+TILE: int = 16
+TILE_WIDTH: int = 131072
+TILES: bool = os.environ.get("NEMOCHONK_TILES", "1") == "1"
 
 
 @triton.jit
-def _score_kernel(q_ptr, w_ptr, cache_ptr, page_stride, pages_ptr, lens_ptr, out_ptr, out_stride, width, n_q,
-                  HEADS: tl.constexpr, BM: tl.constexpr, PAGES: tl.constexpr, EXACT: tl.constexpr):
+def _score_kernel(q_ptr, w_ptr, cache_ptr, page_stride, pages_ptr, lens_ptr, out_ptr, out_stride, max_ptr, width,
+                  n_q, HEADS: tl.constexpr, BM: tl.constexpr, PAGES: tl.constexpr, EXACT: tl.constexpr,
+                  TILE: tl.constexpr):
     """out[i, p] = sum_h w[i, h] * relu(q[i, h] . k[p]) for the positions p < width of the pages.
 
     EXACT=False (prompt chunks): the keys are rounded to BF16 (int8 value x BF16 scale) and each head's dot product to
     BF16, as in the matrix products of the unfused path. EXACT=True (decode steps): the int8 values (exact in BF16) are
     multiplied with q in FP32, and the scale applied after, as in the CUDA kernel of indexer.cu. The sums are in FP32.
     Programs past the last query's length store nothing (the top-k reads only the first lens[i] scores of row i).
+    TILE > 0: the largest of the first lens[i] scores in each tile of TILE positions too, in max_ptr.
     """
     BN: tl.constexpr = PAGES * 64
     rows = tl.program_id(0) * BM + tl.arange(0, BM)
     in_rows = rows < n_q
     start = tl.program_id(1) * BN
-    if start >= tl.max(tl.load(lens_ptr + rows, mask=in_rows, other=0)):
+    lens = tl.load(lens_ptr + rows, mask=in_rows, other=0)
+    if start >= tl.max(lens):
         return
     cols = tl.arange(0, BN)
     in_cols = start + cols < width
@@ -84,6 +92,11 @@ def _score_kernel(q_ptr, w_ptr, cache_ptr, page_stride, pages_ptr, lens_ptr, out
         acc += tl.maximum(s, 0.0) * tl.load(w_ptr + rows * HEADS + h, mask=in_rows, other=0.0)[:, None]
     tl.store(out_ptr + rows[:, None].to(tl.int64) * out_stride + start + cols[None, :], acc,
              mask=in_rows[:, None] & in_cols[None, :])
+    if TILE > 0:
+        seen = tl.where(start + cols[None, :] < lens[:, None], acc, float("-inf"))
+        tiles = tl.arange(0, BN // TILE)
+        tl.store(max_ptr + rows[:, None].to(tl.int64) * (out_stride // TILE) + start // TILE + tiles[None, :],
+                 tl.max(tl.reshape(seen, (BM, BN // TILE, TILE)), axis=2), mask=in_rows[:, None])
 
 
 @triton.jit
@@ -158,14 +171,18 @@ def step_scores(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, pag
 
 
 def fused_scores(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, pages: torch.Tensor, lens: torch.Tensor,
-                 out: torch.Tensor, exact: bool = False) -> None:
-    """The scores ``out [queries, width]`` of q ``[queries, heads, 128]`` over the positions of the pages (int32)."""
+                 out: torch.Tensor, exact: bool = False, maxima: torch.Tensor | None = None) -> None:
+    """The scores ``out [queries, width]`` of q ``[queries, heads, 128]`` over the positions of the pages (int32).
+
+    maxima: FP32 ``[queries, width / TILE]`` for the largest score of each tile that the query sees, or None.
+    """
     n, heads, _ = q.shape
     width = out.shape[1]
     block = BLOCK_M if n > 16 else 16  # decode steps: the 16 rows of tl.dot's smallest tile
     grid = (triton.cdiv(n, block), triton.cdiv(width, BLOCK_PAGES * PAGE))
     _SCORE[grid](q, weights, cache, cache.stride(0) * cache.element_size(), pages, lens, out, out.stride(0),
-                 width, n, HEADS=heads, BM=block, PAGES=BLOCK_PAGES, EXACT=exact, num_warps=4, num_stages=2)
+                 out if maxima is None else maxima, width, n, HEADS=heads, BM=block, PAGES=BLOCK_PAGES, EXACT=exact,
+                 TILE=0 if maxima is None else TILE, num_warps=4, num_stages=2)
 
 
 def keys(cache: torch.Tensor, pages: torch.Tensor) -> torch.Tensor:
@@ -177,12 +194,16 @@ def keys(cache: torch.Tensor, pages: torch.Tensor) -> torch.Tensor:
     return values.to(torch.bfloat16) * scales.to(torch.bfloat16)
 
 
-def topk(scores: torch.Tensor, lens: torch.Tensor, out: torch.Tensor) -> None:
-    """The positions of the largest of the first lens scores of each row, in order, and -1 after the last one."""
+def topk(scores: torch.Tensor, lens: torch.Tensor, out: torch.Tensor, maxima: torch.Tensor | None = None) -> None:
+    """The positions of the largest of the first lens scores of each row, in order, and -1 after the last one.
+
+    maxima: those of fused_scores(), which make it faster with many positions.
+    """
     lib = library()
     rows, width = scores.shape
     work = torch.empty(lib.nemo_topk_bytes(rows, width), dtype=torch.uint8, device=scores.device)
-    check(lib.nemo_topk(pointer(scores), rows, width, pointer(lens), out.shape[1], pointer(out),
+    check(lib.nemo_topk(pointer(scores), rows, width, None if maxima is None else pointer(maxima), pointer(lens),
+                        out.shape[1], pointer(out),
                         ctypes.c_size_t(out.stride(0)), pointer(work), stream()))
 
 
@@ -229,11 +250,13 @@ def select_chunk(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, pa
     width = pages.shape[0] * PAGE
     rows = max(1, MAX_SCORES // width)
     scores = torch.empty((min(rows, q.shape[0]), width), dtype=torch.float32, device=q.device)
+    maxima = torch.empty((scores.shape[0], width // TILE), dtype=torch.float32, device=q.device) \
+        if TILES and width >= TILE_WIDTH else None
     for start in range(0, q.shape[0], rows):
         part = slice(start, start + rows)
         block = scores[:q[part].shape[0]]
-        fused_scores(q[part], weights[part], cache, pages, lens[part], block)
-        topk(block, lens[part], out[part])
+        fused_scores(q[part], weights[part], cache, pages, lens[part], block, maxima=maxima)
+        topk(block, lens[part], out[part], maxima)
 
 
 def split_chunk(select: Any, q: torch.Tensor, weights: torch.Tensor, lens: torch.Tensor, out: torch.Tensor) -> None:
