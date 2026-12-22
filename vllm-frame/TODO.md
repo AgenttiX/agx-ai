@@ -144,8 +144,8 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](changelog.md#up-to-7-drafte
    (`replay.py --drafts`, 2026-12-14) showed the quality loss (mean KL 0.085 vs 0.057, NLL 0.233 vs 0.202; 0.07:
    0.058 and 0.209 for no measurable gain): off.
 7. **Long contexts** (since 2026-12-21: 131072 tokens with the NVFP4 K/V cache,
-   [changelog](changelog.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21); prompts 119 t/s, generation
-   7.0 t/s at 129.5k tokens of context). What still grows with the context:
+   [changelog](changelog.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21); prompts 133 t/s, generation
+   7.9 t/s at 129.5k tokens of context since 2026-12-22). What still grows with the context:
    - the prompts' attention: its cost at depth was not the decoding into BF16 (as assumed until 2026-12-22) but the
      attention loop's reads of a packed copy of ~128 MiB per KV head in random order. Contiguous values per group,
      prefetches and huge pages halved it (2026-12-22); decoding the NVFP4 rows inside the loop instead would save at

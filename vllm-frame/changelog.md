@@ -277,6 +277,21 @@ runs per server):
 old kernels 79 right; the new kernels against them 82 right, mean KL 0.0228, 8 top tokens changed; a second server with
 the old kernels 82 right, 0.0223, 7. So the indexer's scores on bf16 queries are at the noise floor.
 
+**The full benchmark** (2026-12-23, the image built from f38e48c without mounts, whose library passes the four tests
+above) against the last one. These are single runs a day apart, so the comparison at the top of this section is the
+better evidence for the kernels:
+
+| Test | 2026-12-22 | 2026-12-23 |
+|---|---|---|
+| Chat (12 requests) | 8.9 t/s | 9.2 t/s (8.8-9.7) |
+| Prompt of 4096 tokens | 174.8 t/s | 178.7 t/s |
+| 6.4k-token code context | prompt 128.3, generation 8.1 t/s | prompt 134.9, generation 8.4 t/s |
+| 16k-token code context | prompt 123.8, generation 7.7 t/s | prompt 131.6, generation 8.3 t/s |
+| 129.5k-token code context (one request) | prompt 119.2, generation 7.0 t/s | prompt 132.6, generation 7.9 t/s |
+| Edit | 13.4 t/s | 14.7 t/s (14.3-15.1) |
+
+At least 1.8 GiB of `MemAvailable` was left, also during the 129.5k-token request.
+
 ## Qwen4-35B-A3B: an NVFP4 KV cache for 131072 tokens (2026-12-21)
 
 The K/V of the 10 QSA layers in Qwen4's QAT NVFP4 format instead of BF16 (`kv-cache-dtype: nvfp4` in
