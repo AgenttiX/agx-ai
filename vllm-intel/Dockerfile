@@ -74,13 +74,16 @@ COPY --chmod=755 agx_ai/vllm/repack/gemma4_qat.py /usr/local/bin/repack_gemma4_q
 COPY agx_ai/vllm/repack/gemma4_qat.py ${VLLM}/../agx_ai/vllm/repack/
 COPY --chmod=755 agx_ai/vllm/quantize/gemma4_ct_embedding.py /usr/local/bin/quantize_gemma4_ct_embedding.py
 # Level Zero settings of the Unified Runtime, measured on the Meteor Lake iGPU (README.md of ../vllm-l14):
-# - Batched command lists (not immediate ones): generation 22.9 vs. 14.5 t/s for Gemma 4 E2B and 13.4 vs. 9.6 t/s for
-#   26B-A4B. With them, the MTP drafter of Gemma 4 hung the engine at the second request (and crashed in
-#   executeOpenCommandList at startup before the read-back of copy_weight_ in vllm-intel.patch), so the
+# - The v2 adapter: 6-9 % shorter decoding steps than the v1 adapter with batched command lists (2026-12-22).
+#   UR_LOADER_USE_LEVEL_ZERO_V2=0 selects v1, for which the next setting is.
+# - Batched command lists (not immediate ones) in the v1 adapter: generation 22.9 vs. 14.5 t/s for Gemma 4 E2B and
+#   13.4 vs. 9.6 t/s for 26B-A4B. With them, the MTP drafter of Gemma 4 hung the engine at the second request (and
+#   crashed in executeOpenCommandList at startup before the read-back of copy_weight_ in vllm-intel.patch), so the
 #   configurations do not use MTP; with immediate command lists (UR_L0_USE_IMMEDIATE_COMMANDLISTS=1), E2B with MTP
 #   generated 17.5 t/s.
 # - Relaxed allocation limits: single allocations over 4 GiB (the KV cache, the 26B and 35B models' expert weights).
-ENV UR_L0_USE_IMMEDIATE_COMMANDLISTS=0 \
+ENV UR_LOADER_USE_LEVEL_ZERO_V2=1 \
+    UR_L0_USE_IMMEDIATE_COMMANDLISTS=0 \
     UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1
 # The image starts in its source checkout /vllm-workspace, whose vllm package shadows the installed (patched) one in
 # Python subprocesses.

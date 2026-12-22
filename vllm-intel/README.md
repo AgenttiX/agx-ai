@@ -83,10 +83,16 @@ docker run --rm --device /dev/dri --group-add $(getent group render | cut -d: -f
 
 ## Level Zero and launch overhead
 
-- **Batched command lists** (`UR_L0_USE_IMMEDIATE_COMMANDLISTS=0`, set in the [`Dockerfile`](Dockerfile)): a kernel
-  launch costs ~40 us of GPU time on this iGPU even without work, and a decoding step of Qwen3.6 launches ~1000
+- **The v2 adapter** (`UR_LOADER_USE_LEVEL_ZERO_V2=1`, set in both Dockerfiles since 2026-12-22): 6-9 % shorter decoding
+  steps than the v1 adapter with batched command lists (Qwen4-35B-A3B 100.9 / 96.0 -> 91.6 / 89.5 ms, Gemma 4 26B-A4B
+  16.9 -> 17.9 and Qwen3.6 14.4 -> 15.3 t/s in chat), prompts as fast
+  ([`../vllm-l14`](../vllm-l14/changelog.md#the-v2-level-zero-adapter-and-the-crash-2026-12-22)). Its batched mode
+  (`UR_L0_V2_FORCE_BATCHED=1`) took 175 ms per step.
+  `UR_LOADER_USE_LEVEL_ZERO_V2=0` selects v1, for which the next item is.
+- **Batched command lists in the v1 adapter** (`UR_L0_USE_IMMEDIATE_COMMANDLISTS=0`, set in the
+  [`Dockerfile`](Dockerfile)): a kernel launch costs ~40 us of GPU time on this iGPU even without work, and a decoding step of Qwen3.6 launches ~1000
   kernels. Generation of Gemma 4 E2B: 22.9 t/s with batched vs. 14.5 t/s with immediate command lists (26B-A4B:
-  13.4 vs. 9.6). The v2 adapter (`UR_LOADER_USE_LEVEL_ZERO_V2=1`) was the same as batched (13.5 t/s).
+  13.4 vs. 9.6; the v2 adapter 13.5, with the i915 driver).
 - **No XPU graphs** on Meteor Lake (`UR_DEVICE_INFO_GRAPH_RECORD_AND_REPLAY_SUPPORT_EXP` is not supported), so the
   configurations run eagerly; `torch.compile` without graphs was slower (E2B: 18.6 vs. 22.9 t/s).
 - **`torch.xpu.synchronize()` does not wait for batched commands:** it returned before the kernels launched by

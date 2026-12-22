@@ -68,7 +68,8 @@ COPY --chmod=755 agx_ai/vllm/quantize/qwen4_mtp_experts.py /usr/local/bin/quanti
 # one in Python subprocesses (vLLM's model inspection ran the unpatched Qwen4 code).
 WORKDIR /
 # Level Zero settings of the Unified Runtime, as in Dockerfile.
-ENV UR_L0_USE_IMMEDIATE_COMMANDLISTS=0 \
+ENV UR_LOADER_USE_LEVEL_ZERO_V2=1 \
+    UR_L0_USE_IMMEDIATE_COMMANDLISTS=0 \
     UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1
 # The cache of the decompressed SYCL images is ~/.cache/sycl-images (in the cache volume of the compose files): 9 GiB
 # with all GPUs' binaries, 0.45 GiB with SYCL_IMAGE_CACHE_DEVICE=generic_ir (Meteor Lake, for which PyTorch has no

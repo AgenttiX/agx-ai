@@ -18,12 +18,13 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
   - Under memory pressure (another program holding 14 GiB), chat fell from 10.5 to 6.4 t/s: why, and whether a 2 GiB
     cache does better there (the default is now 7 GiB; 6 GiB was 20-25 % faster than 4 on the idle laptop). Needs the desktop
     starved of RAM on purpose: run it when the laptop is not in use.
-- The rare crash while decoding (a gather's device assertion or a segfault in the Level Zero adapter: 3 in 13 benchmarks
-  with the OpenCL C replacements of Triton's kernels, and once in the chats with them off, without a saved log;
-  [2026-12-16](changelog.md#the-crash-not-reproduced-2026-12-16)). The sampler no longer sorts the vocabulary, where it most
-  likely died: run seeded chats unattended for ~10 h with the defaults, and then with `VLLM_XPU_HC_COMBINE_OCL`,
-  `VLLM_XPU_QSA_OPS`, `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC` and `VLLM_XPU_OCL_GDN_NORM` (together 3 %, off until then). Also again when a base
-  image has `intel-cmplr-lib-ur` 2026.2 or newer (with a newer PyTorch), which fixes a double release of events.
+- **The rare crash while decoding: something damages the memory of the engine's process**
+  ([changelog](changelog.md#the-v2-level-zero-adapter-and-the-crash-2026-12-22)): two segfaults in a night of benchmarks on
+  2026-12-22, with both Level Zero adapters, and with and without the OpenCL C replacements of Triton's kernels
+  (`VLLM_XPU_HC_COMBINE_OCL`, `VLLM_XPU_QSA_OPS`, `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC`, `VLLM_XPU_OCL_GDN_NORM`: together 3 %
+  shorter steps, off until the cause is known). Next: the damaged values in the core dumps (`coredumpctl`, needs root),
+  the server with an address sanitizer build of the C++ parts, and a memory test of all the RAM (memtest86+).
+- MTP for Gemma 4 with the v2 adapter (it hung with v1's batched command lists).
 - Report the [miscompiled convolution](changelog.md#a-miscompiled-convolution) to Triton's Intel backend and vLLM, with
   [`test_ple_conv.py`](../vllm-intel/kernels/test_ple_conv.py) as the start of a reproducer.
 - Decoding: host and GPU are roughly balanced ([changelog](changelog.md#the-decoding-steps-launches-in-c-2026-12-22)), so
@@ -47,6 +48,8 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
 - Gemma 4's MTP drafters with the result copies on the main queue, which fixed Qwen4's hangs and may fix theirs
   ([the GPU hangs](changelog.md#the-gpu-hangs-a-second-queue)), and whether the host waits in their prefill steps are
   still needed with it.
+- Gemma 4 E2B gave the direction of a moving square in 3 of 3 videos the wrong way round (2026-12-22, `media_check`; the
+  colours were right): check the order of its frames, also with the 26B-A4B.
 - Qwen3.6's MTP, and its vision tower (`language-model-only` now; ~5 GB of RAM are left).
 - Gemma 4 12B and 31B (dense; ~2-4 t/s expected from the memory bandwidth).
 

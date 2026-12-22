@@ -3,6 +3,50 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The v2 Level Zero adapter, and the crash (2026-12-22)
+
+**The rare crash while decoding looks like damaged memory in the engine's process**, by its two crashes of this day (the
+first ones with saved stacks):
+
+1. The 262k config with the embedding on the SSD, the v1 Level Zero adapter and the OpenCL C replacements of Triton's
+   kernels off: a segfault in the adapter's `resetCommandLists()`, at a launch of vLLM's own RMSNorm.
+2. The 512k config with the v2 adapter and the replacements on, after ~25 minutes of random seeded chats: a segfault in
+   the expert cache (`Cache::distinct()`). The faulting instruction (from `coredumpctl info`) is the jump of the linker's
+   stub for `operator delete`, which reads its target from a table of the library: so the table's entry must have been damaged
+   between two calls (inferred; the value itself is in the core dump).
+
+So neither the adapter nor the replacements nor the cache is the cause by itself: something writes to memory that is not
+its own, and the earlier gather assertions (indices out of range) fit that too. The first guess after crash 1, the
+double release of events in the v1 adapter ([intel/llvm#21871](https://github.com/intel/llvm/pull/21871)), does not
+explain crash 2. The RAM itself passed ~1040 passes of a pattern over 10 GiB (with the GPU idle).
+
+**The v2 adapter** (`UR_LOADER_USE_LEVEL_ZERO_V2=1`), which the image has too, does not stop the crash, but is
+faster.
+Qwen4-35B-A3B, 512k config, the same 12 seeded chats per start:
+
+| ms per step, without the waits for the SSD | First round | Second round |
+|---|---|---|
+| v1, batched command lists (before) | 100.9 | 96.0 |
+| **v2** | 91.6 | 89.5 |
+| v2, batched (`UR_L0_V2_FORCE_BATCHED=1`) | 174.6 | 178.1 |
+
+The standard benchmark, one start each, both with the new kernels below:
+
+| | Chat (acceptance) | 6.4k: prompt / generation | Edits | Prompt, 14.8k |
+|---|---|---|---|---|
+| Qwen4-35B-A3B, 512k: v1 | 19.3 t/s (55.9 %) | 256 / 20.0 t/s | 27.6 t/s | 269 t/s |
+| Qwen4-35B-A3B, 512k: **v2** | 20.7 t/s (56.1 %) | 257 / 21.4 t/s | 29.7 t/s | 271 t/s |
+| Gemma 4 26B-A4B: v1 | 16.9 t/s | 299 / 15.9 t/s | 15.8 t/s | 270 t/s |
+| Gemma 4 26B-A4B: **v2** | 17.9 t/s | 316 / 16.8 t/s | 16.7 t/s | 268 t/s |
+| Qwen3.6-35B-A3B: v1 | 14.4 t/s | 387 / 14.0 t/s | 14.1 t/s | 328 t/s |
+| Qwen3.6-35B-A3B: **v2** | 15.3 t/s | 388 / 14.8 t/s | 14.9 t/s | 326 t/s |
+
+Gemma 4 E2B with v2: chat 34.5 t/s, a 14.8k prompt 446 t/s (not measured with v1 on this day). Qwen4 with a
+100038-token prompt: 248 t/s and then 20.2 t/s. Images and a video were read correctly by Qwen4; E2B read the images,
+but gave the direction of the square in 3 of 3 videos the wrong way round, the same answers with both adapters.
+
+v2 is now the default of both images (`UR_LOADER_USE_LEVEL_ZERO_V2=0` in the container's environment selects v1).
+
 ## The SSD config: the embedding's memory for experts (2026-12-22)
 
 `embedding_on_ssd` ([below](#the-token-embedding-on-the-ssd-2026-12-21)) frees 0.95 GiB, so the SSD config now holds 7
