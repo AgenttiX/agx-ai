@@ -16,10 +16,15 @@ from . import ocl
 
 ENABLED = os.environ.get("VLLM_XPU_OCL_QSA", "1") == "1"
 MIN_ROWS = int(os.environ.get("VLLM_XPU_OCL_QSA_MIN_ROWS", "1"))
-# Subgroups of 16 per work-group: keys per tile = 16 * NSG.
-NSG = int(os.environ.get("VLLM_XPU_OCL_QSA_NSG", "8"))
-# Build options: 256 registers per thread (2048 rows: 77 instead of 89 ms per layer with 8 subgroups; 4 subgroups: 101,
-# 16: 125 ms).
+# A work-group: PARTS parts (SP in qsa.cl) of NSG subgroups of 16, which share the selected tokens of a query row
+# (keys per tile: 16 * NSG). ms per layer of Qwen4-35B-A3B with an NVFP4 cache, 4 x 8 against one part of 8
+# subgroups before it: 1 row 0.32 / 1.18, 3 rows 0.30 / 0.97, 32 rows 1.9 / 2.9, 2304 rows 84.5 / 105.7. Other splits
+# were slower: 4 x 4 0.42 (3 rows) and 85.9, 8 x 4 0.35 and 106.3, 8 x 2 0.56 and 112.9. At most 512 lanes with 256
+# registers per thread, and local memory below 32 KiB, so that two work-groups fit on an Xe core.
+NSG = int(os.environ.get("VLLM_XPU_OCL_QSA_NSG", "4"))
+PARTS = int(os.environ.get("VLLM_XPU_OCL_QSA_PARTS", "8"))
+# Build options: 256 registers per thread (with 128: 1 row 0.71 instead of 0.27 ms per layer, 3 rows 1.00 instead of
+# 0.28, 2048 rows 266 instead of 69).
 BUILD_OPTIONS: str = os.environ.get("VLLM_XPU_OCL_QSA_OPTIONS", "-cl-intel-256-GRF-per-thread")
 
 
@@ -121,9 +126,11 @@ def sparse_paged_attention(
             return False
         gate = output_gate.view(rows, heads, hd)
         blocks = [positions, gate, gate.stride(0), gate.stride(1), compress_ratio]
-    options = f"-DNSG={NSG} -DG={group} -DHD={hd}{fp8}{' -DBLOCKS' if blocks else ''} {BUILD_OPTIONS}".strip()
+    parts = PARTS if hd <= PARTS * NSG * 16 else 1
+    options = f"-DNSG={NSG} -DSP={parts} -DG={group} -DHD={hd}{fp8}{' -DBLOCKS' if blocks else ''} {BUILD_OPTIONS}"
+    options = options.strip()
     k_id = ocl.kernel("qsa.cl", "qsa_sparse", options)
-    local = NSG * 16
+    local = parts * NSG * 16
     ocl.launch(
         k_id,
         [rows * local, kv_heads],
@@ -142,6 +149,7 @@ def sparse_paged_attention(
 
 # Query rows per work-group of qsa_index.cl: up to 4 rows (decoding), and for prompts.
 INDEX_ROWS = int(os.environ.get("VLLM_XPU_OCL_QSA_INDEX_ROWS", "8"))
+INDEX_NSG = int(os.environ.get("VLLM_XPU_OCL_QSA_INDEX_NSG", "8"))  # subgroups of 16 per work-group
 
 
 def index_scores(
@@ -177,8 +185,8 @@ def index_scores(
     ):
         return False
     tile = INDEX_ROWS if rows > 4 else rows
-    options = f"-DNSG={NSG} -DR={tile} -DH={q.shape[1]} -DHD={hd} {BUILD_OPTIONS}".strip()
-    local = NSG * 16
+    options = f"-DNSG={INDEX_NSG} -DR={tile} -DH={q.shape[1]} -DHD={hd} {BUILD_OPTIONS}".strip()
+    local = INDEX_NSG * 16
     ocl.launch(
         ocl.kernel("qsa_index.cl", "qsa_scores", options),
         [-(-width // local) * local, -(-min(rows, query_len) // tile), page_table.shape[0]],

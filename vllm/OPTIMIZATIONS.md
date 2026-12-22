@@ -2462,6 +2462,16 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
   hyper-connection projections and the MoE step with their allocations and launches in one C++ call each instead of
   Python: 1.5-3 times less host time per call (e.g. int4 linear 22 -> 7 us), and ~2 % shorter steps (100.3/99.7 ->
   97.7/98.6 ms) ([`../vllm-l14`](../vllm-l14/changelog.md#the-decoding-steps-launches-in-c-2026-12-22)).
+- **A few query rows need a split of the keys within the work-group** (2026-12-22, `qsa.cl`): with a work-group per row
+  and KV head, an MTP step kept 16-48 of 512 threads busy. 8 parts of 4 subgroups per work-group, each with its own
+  online softmax: 1-3 rows over 2048 keys ~1.0-1.2 -> 0.3 ms per layer, and prompt chunks 105.7 -> 84.5 ms too. After a
+  4000-token context a step takes 9 % less time (110.1 -> 99.8 ms), 14.8k prompts 254 -> 269 t/s. Keep a work-group's local
+  memory at or below half of an Xe core's 64 KiB, or only one fits
+  ([`../vllm-l14`](../vllm-l14/changelog.md#the-sparse-attention-split-over-more-threads-2026-12-22)).
+- **Compare kernel variants within one running server** (2026-12-22): a thread that switches the modules' globals between
+  the chats, with the arms in turns, resolved differences below 1 % (quartiles +-1.5 ms of a ~100 ms step), where two starts 20 minutes
+  apart differed by up to 5 % either way. And compare the draft acceptance over many texts: a single seeded chat
+  lost 5 points from a rounding difference alone.
 - **An OpenCL C `hc_combine_norm` crashed the engine, cause unknown** (2026-12-13, batched command lists): with the
   fused hyper-connection projections, it gave a gather assertion or a segfault in `urEnqueueKernelLaunch` in 2 of 2
   benchmarks on a busy, hot laptop, although it was exact in every call; alone, the fused projections alone, or with a

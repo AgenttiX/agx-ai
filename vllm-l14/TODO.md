@@ -21,7 +21,7 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
   with the OpenCL C replacements of Triton's kernels, and once in the chats with them off, without a saved log;
   [2026-12-16](changelog.md#the-crash-not-reproduced-2026-12-16)). The sampler no longer sorts the vocabulary, where it most
   likely died: run seeded chats unattended for ~10 h with the defaults, and then with `VLLM_XPU_HC_COMBINE_OCL`,
-  `VLLM_XPU_QSA_OPS` and `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC` (together 1-3 %, off until then). Also again when a base
+  `VLLM_XPU_QSA_OPS`, `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC` and `VLLM_XPU_OCL_GDN_NORM` (together 3 %, off until then). Also again when a base
   image has `intel-cmplr-lib-ur` 2026.2 or newer (with a newer PyTorch), which fixes a double release of events.
 - The sampler without the sort (`xpu_sampler.py`) in the latest image too (Gemma 4, Qwen3.6): v0.35.0's sampling code
   differs, so it needs its own hunks in `vllm-intel.patch`.
@@ -39,9 +39,6 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
     (13 -> 14 GiB). A 15 GiB cache with `kv-cache-memory-bytes` trimmed to ~1.05 times the context (~2.25 GB), if the
     RAM left available allows it (2.2-3.8 GB between starts of the same config), or more context: the model takes
     1048576 tokens, and the FP8 config's 3.62 GB hold 462119 in NVFP4 (e.g. 393216 with a 13 GiB expert cache).
-  - Decoding in `qsa.cl` runs 2-6 work-groups (one per query row and KV head) over the 2048 selected tokens: a split
-    of the selection over more work-groups (as upstream's split-K) for 1-3 rows, for all cache types (NVFP4 1.10 ms,
-    FP8 1.41 ms per layer for one row).
   - The NVFP4 KV cache and the FP16 state measured apart (only together so far).
   - The SSD (6 GiB) and vision configs with 262144 tokens too (+1.4 GB of RAM each with NVFP4; not measured).
 - Faster images (9.0 s for 1280x960; 8.3 s with i915 and without MTP): about half or more of it is the vision tower

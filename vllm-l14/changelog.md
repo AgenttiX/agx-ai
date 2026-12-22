@@ -3,6 +3,46 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The sparse attention split over more threads (2026-12-22)
+
+`qsa.cl` ran one work-group per query row and KV head: 2-6 when decoding, which kept 16-48 of the iGPU's 512 threads
+busy. Now a work-group has 8 parts of 4 subgroups, which take the selected tokens in turns, each with its own online
+softmax, and add up their results at the end (upstream's split-K, within the work-group). ms per layer with 2048
+selected tokens (medians of 5 interleaved rounds):
+
+| Query rows | 1 | 3 | 8 | 32 | 128 | 512 | 2304 (a prompt chunk) |
+|---|---|---|---|---|---|---|---|
+| NVFP4 cache, before (one part of 8 subgroups) | 1.07-1.18 | 0.95-0.97 | 0.96 | 2.88 | 10.5 | 36.8 | 105.7 |
+| **NVFP4 cache, 8 parts of 4 subgroups** | 0.27-0.32 | 0.29-0.31 | 0.51 | 1.86 | 7.2 | 27.7 | 84.5 |
+
+FP8 1.53 -> 0.32 and BF16 1.22 -> 0.28 ms for one row. With few selected tokens it matters less (3 rows: 300 tokens
+0.19 -> 0.11, 64 tokens 0.08 -> 0.10 ms). The outputs differ by at most 1.8e-4 (relative), and the error against a
+PyTorch reference is the same as before (0.0017; upstream's Triton kernel 0.0025). The parts' sums reuse the scores'
+local memory: with ~36 KB per work-group instead of less than 32, only one fitted on an Xe core, and 3 rows were
+slower.
+
+In the server (512k config), the variants switched between the chats of one running server, since two starts 20 minutes
+apart differ by up to ~5 % for other reasons:
+
+| ms per step, without the waits for the SSD | Before | **Split** | Split, with the OpenCL C replacements of Triton's kernels |
+|---|---|---|---|
+| Short chats (24 per variant, 300 tokens each) | 103.8 | 103.9 | 100.6 |
+| After a ~4000-token context (12 per variant) | 110.1 | **99.8** | 96.9 |
+
+So a decoding step with a longer context takes 9 % less time, and one with a short context the same. The draft
+acceptance is the same within the noise (51.9 and 53.4 % in the short chats, 61.2 and 60.4 % after the context); a
+single seeded text can differ by 5 points, as any rounding changes the text. The standard benchmark, one start each,
+the published image against this change and the C++ launches below:
+
+| | Chat (acceptance) | 6.4k: prompt / generation (acceptance) | Edits | Prompt, 14.8k |
+|---|---|---|---|---|
+| Published image (`80cedea`) | 19.8 t/s (59.0 %) | 244 / 18.3 t/s (58.8 %) | 25.8 t/s | 254 t/s |
+| **C++ launches and the split** | 19.3 t/s (55.9 %) | 256 / 20.0 t/s (62.0 %) | 27.6 t/s | 269 t/s |
+
+The replacements of Triton's kernels (`VLLM_XPU_HC_COMBINE_OCL`, `VLLM_XPU_QSA_OPS`,
+`VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC`, `VLLM_XPU_OCL_GDN_NORM`) take 3 % off a step in both cases, and stay off until the
+unattended test of the [`TODO.md`](TODO.md).
+
 ## The decoding step's launches in C++ (2026-12-22)
 
 The TODO item "Decoding is limited by the host's time per kernel", on the 512k config (Qwen4-35B-A3B, MTP 2, ~100 ms

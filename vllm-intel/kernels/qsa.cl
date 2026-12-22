@@ -3,10 +3,14 @@
 // _qsa_sparse_paged_gqa_splitk_kernel of vLLM's models/qwen4_exp/amd/ops/qsa.py. Its Triton version ran tl.dot as
 // slow loops on Meteor Lake's iGPU: 82 % of a prefill step of Qwen4-35B-A3B.
 //
-// One work-group per (query row, KV head), NSG subgroups of 16. Per tile of NSG * 16 selected keys: each lane scores
-// one key against the G query heads of the KV head (the queries in local memory), the scores go to local memory,
+// One work-group per (query row, KV head), SP parts of NSG subgroups of 16. Per tile of NSG * 16 selected keys: each lane
+// scores one key against the G query heads of the KV head (the queries in local memory), the scores go to local memory,
 // and then each subgroup accumulates P x V for its HD / NSG dimensions of the G heads with an online softmax. Tiles
 // without valid keys (the causal part of a prefill selection that is not yet filled) are skipped.
+//
+// -DSP=n: a work-group of n parts of NSG subgroups, which share the queries and take the tiles in turns, each with its
+// own online softmax; the parts are added up at the end. With one part, the 2-6 work-groups of a decoding step had only
+// 16-48 of the GPU's 512 threads busy (3 rows: 0.97 instead of 0.30 ms per layer), and prompts were slower too.
 //
 // -DBLOCKS: the selection as upstream's XPU path (models/qwen4_exp/xpu) gives it, the IDs of the selected compressed
 // blocks of `ratio` tokens (valid ones first) and the query's position: those blocks' tokens, then the causal tail of
@@ -26,7 +30,13 @@
 #ifndef HD
 #define HD 256  // head dimension
 #endif
+#ifndef SP
+#define SP 1  // parts of a work-group
+#endif
 #define TILE (NSG * SG)
+#if SP > 1 && SP * TILE < HD
+#error "the scores of the parts must have room for a row of the output per head"
+#endif
 #define DPL (HD / NSG / SG)  // V dimensions per lane
 
 inline float bf16(const ushort u) { return as_float((uint)u << 16); }
@@ -99,14 +109,23 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
 #endif
                          ) {
   const int row = get_group_id(0), kvh = get_group_id(1);
-  const int lane = get_sub_group_local_id(), sg = get_sub_group_id(), lid = get_local_id(0);
+  const int lane = get_sub_group_local_id(), sg = get_sub_group_id() % NSG;
+  const int part = get_sub_group_id() / NSG, lid = get_local_id(0) % TILE, wid = get_local_id(0);
   __local float qs[G][HD];      // the queries of the head group
-  __local float S[G][TILE];     // scores, then probabilities
-  __local long vrow[TILE];      // the V row of each key of the tile (-1: invalid)
-  __local int any_valid[NSG];
+  __local float S_[SP][G][TILE];  // scores, then probabilities
+  __local long vrow_[SP][TILE];   // the V row of each key of the tile (-1: invalid)
+  __local int any_valid[SP * NSG];
+  __local float(*S)[TILE] = S_[part];
+  __local long* vrow = vrow_[part];
+#if SP > 1
+  __local float pm[SP][G], pl[SP][G];  // the parts' maxima and sums
+  // The sum of the parts' outputs, in the memory of the scores, which are no longer needed then: below 32 KiB in all,
+  // two work-groups fit into the 64 KiB of an Xe core.
+  __local float(*sum)[HD] = (__local float(*)[HD])S_;
+#endif
 #ifdef FP8
   __local float lut[256];
-  for (int i = get_local_id(0); i < 256; i += TILE) lut[i] = fp8(i);
+  for (int i = wid; i < 256; i += SP * TILE) lut[i] = fp8(i);
 #endif
 
   const int req = token_to_req[row];
@@ -121,7 +140,7 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
 #else
   const int columns = topk;
 #endif
-  for (int i = lid; i < G * HD; i += TILE) {
+  for (int i = wid; i < G * HD; i += SP * TILE) {
     const int h = i / HD, d = i % HD;
     qs[h][d] = bf16(q[(long)row * q_row + (kvh * G + h) * q_head + d])
 #ifdef FP8_HALF
@@ -138,9 +157,9 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
   barrier(CLK_LOCAL_MEM_FENCE);
 
   const int d0 = sg * (HD / NSG) + lane * DPL;  // this lane's V dimensions
-  for (int t0 = 0; t0 < columns; t0 += TILE) {
+  for (int t0 = 0; t0 < columns; t0 += SP * TILE) {
     // 1. Score one key per lane.
-    const int col = t0 + lid;
+    const int col = t0 + wid;
 #ifdef BLOCKS
     int tok = -1;
     if (col < expanded) {
@@ -231,10 +250,10 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
 #endif
     __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) S[h][lid] = valid ? s[h] * k_scale : -1.0e20f;
     const int sg_any = sub_group_any(valid);
-    if (lane == 0) any_valid[sg] = sg_any;
+    if (lane == 0) any_valid[part * NSG + sg] = sg_any;
     barrier(CLK_LOCAL_MEM_FENCE);
     int tile_any = 0;
-    for (int i = 0; i < NSG; i++) tile_any |= any_valid[i];
+    for (int i = 0; i < SP * NSG; i++) tile_any |= any_valid[i];
     if (tile_any) {
       // 2. The tile's maximum per head (every subgroup the same), the rescaling, and this lane's probabilities.
       float mt[G], alpha[G];
@@ -277,6 +296,36 @@ __kernel void qsa_sparse(const __global ushort* q, const __global kv_t* kc, cons
     }
     barrier(CLK_LOCAL_MEM_FENCE);  // the tile's local memory is reused
   }
+#if SP > 1
+  // Add up the parts: each one's sums relative to the largest maximum, one part after another into the same memory.
+  if (lid == 0) {
+    for (int h = 0; h < G; h++) {
+      pm[part][h] = m[h];
+      pl[part][h] = l[h];
+    }
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  float f[G];
+  __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) {
+    float mm = -1.0e20f;
+    for (int p = 0; p < SP; p++) mm = fmax(mm, pm[p][h]);
+    f[h] = exp2(m[h] - mm);
+    l[h] = 0.0f;
+    for (int p = 0; p < SP; p++) l[h] += pl[p][h] * exp2(pm[p][h] - mm);
+  }
+  for (int p = 0; p < SP; p++) {
+    if (part == p) {
+      __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) {
+        __attribute__((opencl_unroll_hint)) for (int j = 0; j < DPL; j++) {
+          acc[h][j] = acc[h][j] * f[h] + (p ? sum[h][d0 + j] : 0.0f);
+          sum[h][d0 + j] = acc[h][j];
+        }
+      }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+  if (part != SP - 1) return;  // the last part has the whole sum
+#endif
   __attribute__((opencl_unroll_hint)) for (int h = 0; h < G; h++) {
     float inv = l[h] > 0.0f ? 1.0f / fmax(l[h], 1.0e-20f) : 0.0f;
 #ifdef NVFP4
