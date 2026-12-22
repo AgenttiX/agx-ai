@@ -1,19 +1,22 @@
-name: Publish vLLM HyperQwen Qwen4 Docker image for the RTX A4000
-# HyperQwen's Qwen4 image (syv-ai/HyperQwen, qwen4/) for Qwen4-35B-A3B with image and video input (the vision tower on
-# the GPUs with its weights in RAM, or on the CPU), see ../../vllm-rtx-a4000-qwen4/README.md.
+name: Publish vLLM HyperQwen Qwen4 Docker image
+# HyperQwen's Qwen4 image (syv-ai/HyperQwen, qwen4/) for Qwen4-35B-A3B on the RTX 3090 (with the Radeon VII) and on the two
+# RTX A4000, see ../../vllm-hyperqwen-qwen4/README.md.
 on:
   push:
     branches: [main]
     paths:
-      - "vllm-rtx-a4000-qwen4/Dockerfile"
-      - "vllm-rtx-a4000-qwen4/Dockerfile.dockerignore"
-      - "vllm-rtx-a4000-qwen4/hyperqwen-qwen4-vision.patch"
-      - "vllm-rtx-a4000-qwen4/hyperqwen-qwen4-ple-rows.patch"
+      - "vllm-hyperqwen-qwen4/Dockerfile"
+      - "vllm-hyperqwen-qwen4/Dockerfile.dockerignore"
+      - "vllm-hyperqwen-qwen4/*.patch"
+      # rvii.py is taken from qwen4.patch.
+      - "vllm-rtx3090-qwen4/qwen4.patch"
+      - "agx_ai/vllm/hyperqwen/cpu_vision.py"
+      - "agx_ai/vllm/hyperqwen/step_budget.py"
+      - "agx_ai/vllm/hyperqwen/streamed_vision.py"
+      - "agx_ai/vllm/hyperqwen/vision_prefetch.py"
       - "agx_ai/vllm/patches/ple_rows.py"
       - "vllm/patches/ple_rows.cpp"
       - "vllm/patches/ple_rows_gpu.cu"
-      - "agx_ai/vllm/hyperqwen/cpu_vision.py"
-      - "agx_ai/vllm/hyperqwen/streamed_vision.py"
       - ".github/workflows/deploy-docker-vllm-hyperqwen-qwen4.yml"
   workflow_dispatch:
 # A new commit cancels the build of an older one on the same branch, to save GitHub Actions minutes.
@@ -51,9 +54,9 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}/vllm-hyperqwen-qwen4
-          # The tag is HyperQwen's commit of the base image (the Dockerfile's HYPERQWEN).
-          flavor: latest=false
+          # 5db33c8 is HyperQwen's commit of the base image (the Dockerfile's HYPERQWEN_QWEN4).
           tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=5db33c8,enable={{is_default_branch}}
             type=ref,event=branch
             type=sha
@@ -63,9 +66,9 @@ jobs:
         with:
           cache-from: type=gha
           cache-to: type=gha
-          # The build context is the root of the repository, as cpu_vision.py is in agx_ai/vllm/hyperqwen.
+          # The build context is the root of the repository, as the modules are in agx_ai/vllm.
           context: "{{defaultContext}}"
-          file: vllm-rtx-a4000-qwen4/Dockerfile
+          file: vllm-hyperqwen-qwen4/Dockerfile
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
           provenance: mode=max

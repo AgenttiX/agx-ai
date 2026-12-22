@@ -6,7 +6,7 @@ See ../../../vllm-rtx3090-hyperqwen-qwen4/README.md.
 vLLM runs the vision encoder inside the engine's step. With the tower on another device (cpu_vision.py,
 QWEN38_VISION_DEVICE=rvii), the RTX 3090 then waits idle for the Radeon VII (1.1 s for an image, 4 s for a video), and
 so does every other request. This module moves that wait to the API server: AsyncLLM.add_request (../../../
-vllm-rtx3090-hyperqwen-qwen4/hyperqwen-rvii.patch) calls encode_prompt, which sends the pixels of the new images and
+vllm-hyperqwen-qwen4/hyperqwen-rvii.patch) calls encode_prompt, which sends the pixels of the new images and
 videos to the vision service (rvii_vision/server.py) in a thread and replaces them with the embeddings (the image_embeds
 and video_embeds that Qwen's vision-language models take in vLLM), and only then gives the request to the engine, which
 goes on with the other requests meanwhile. If the service fails, the pixels are left in place, and the engine encodes

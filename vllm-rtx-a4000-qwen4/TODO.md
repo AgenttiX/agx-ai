@@ -1,5 +1,7 @@
 # TODO
 
+- Check the image shared with the RTX 3090 ([`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md), 2026-12-22) here, as it has only run on one GPU:
+  `tp2-embedding` with images, videos and long prompts (the peak VRAM was 15831 MiB), and its speed.
 - The n-gram table on the SSD with a cold ZFS ARC (the file evicted): each missing row then reads a 128K record; measure
   it, and if it is slow, a copy of `ple-ngram.safetensors` on a dataset with a small `recordsize` (needs sudo).
 - `tp2` with the threaded reader of the n-gram table (measured only with HyperQwen's reader: -13 to -17 %).

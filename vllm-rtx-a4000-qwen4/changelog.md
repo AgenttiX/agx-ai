@@ -3,6 +3,15 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-17 are in
 [`README.md`](README.md).
 
+## 2026-12-22: one image with the RTX 3090
+
+The Dockerfile and the patches are in [`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md) now, shared with
+[`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md). The tag stays `5db33c8`. `hyperqwen-qwen4-vision.patch` is a part of
+`hyperqwen-rvii.patch`. New in the image and off here: the experts and the vision tower on a Radeon VII, and
+`AGX_SPEC_STEP_TOKENS`. All other files of vLLM are the same as in the image before. Not tested on the RTX A4000s yet; on the
+RTX 3090, the settings of this configuration for the n-gram table and the vision tower work
+([results](../vllm-rtx3090-hyperqwen-qwen4/changelog.md#2026-12-22-one-image-with-the-rtx-a4000s)).
+
 ## 2026-12-19: ports
 
 - The LLM on port 9931 instead of 9932, the embedding model on 9933 instead of 9934, the reranker on 9934 instead of

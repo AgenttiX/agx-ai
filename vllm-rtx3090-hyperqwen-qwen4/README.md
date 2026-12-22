@@ -3,7 +3,8 @@
 The Qwen4 track of [HyperQwen](https://github.com/syv-ai/HyperQwen) (a patch series for vLLM 0.35, a re-quantized
 checkpoint with an int8 n-gram table and int4 GDN projections, and its own launcher) for Qwen4-35B-A3B on the RTX 3090,
 for up to 4 requests at once, with images and videos, and with the routed experts of some layers on the Radeon VII. The image
-of this directory is HyperQwen's with the Radeon VII hooks of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md)
+([`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md), shared with the RTX A4000s) is HyperQwen's with the Radeon VII hooks of
+[`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md)
 ([The Radeon VII](#the-radeon-vii-2026-12-15)); the routed experts of the checkpoint are replaced with int4 ones, so
 that it fits next to the desktop. The default of agx-z2e for `uv run agx-ai start` since 2026-12-15 (before:
 `../vllm-rtx3090-qwen4`). The same port (9931), model name (`Qwen/Qwen4-35B-A3B`) and API key as `../vllm-rtx3090-qwen4`.
@@ -16,11 +17,11 @@ that it fits next to the desktop. The default of agx-z2e for `uv run agx-ai star
 
 ## The Radeon VII (2026-12-15)
 
-The image of this directory ([`Dockerfile`](Dockerfile)) adds to HyperQwen's image what
+The image ([`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md)) adds to HyperQwen's image what
 [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md) uses the Radeon VII for:
 
 - **Routed experts:** `rvii.py` of [`../vllm-rtx3090-qwen4/qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) (taken
-  from there at the build) and a hook in HyperQwen's MoE block ([`hyperqwen-rvii.patch`](hyperqwen-rvii.patch)): for the
+  from there at the build) and a hook in HyperQwen's MoE block ([`hyperqwen-rvii.patch`](../vllm-hyperqwen-qwen4/hyperqwen-rvii.patch)): for the
   layers of `QWEN4_RVII_LAYERS`, the RTX 3090 computes the router and the shared expert, and the expert worker of
   [`../vllm-rtx3090-qwen4/rvii_experts`](../vllm-rtx3090-qwen4/rvii_experts/README.md) (its image unchanged) the routed
   experts, over shared memory. The worker's packed experts are those of the same GPTQ checkpoint as the int4 experts
@@ -213,9 +214,8 @@ starts the embedding model and the reranker of `../vllm-radeon-vii-embedding` (a
 before the `rvii-1m` variant: `docker compose -f ../vllm-radeon-vii-embedding/docker-compose.yml stop`.
 
 - **The image** `ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4` is HyperQwen's `ghcr.io/syv-ai/hyperqwen-qwen4` of its
-  commit `5db33c8` (2026-12-14, vLLM 0.35.0rc1.dev241 with HyperQwen's patches, pinned by digest in the
-  [`Dockerfile`](Dockerfile)) with [`hyperqwen-rvii.patch`](hyperqwen-rvii.patch), `rvii.py`, `cpu_vision.py`, `streamed_vision.py`, `vision_prefetch.py` and `step_budget.py`, built by
-  [`../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen-qwen4.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-hyperqwen-qwen4.yml).
+  commit `5db33c8` (2026-12-14, vLLM 0.35.0rc1.dev241 with HyperQwen's patches) with the additions of
+  [`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md), shared with [`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md).
   Without `QWEN4_RVII_LAYERS` and `QWEN38_VISION_DEVICE` it behaves as HyperQwen's. Its launcher (`qwen4/serve.sh`) is
   configured with environment variables, and the arguments after `serve` go to `vllm serve` after its own (the later
   one wins). The services `rvii-vision` and `rvii-experts` use the images of `../vllm-rtx3090-qwen4`.

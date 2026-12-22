@@ -1,9 +1,12 @@
 # The build context is the root of the repository (see Dockerfile), of which only these files are needed.
 *
+!vllm-hyperqwen-qwen4/hyperqwen-rvii.patch
+!vllm-hyperqwen-qwen4/hyperqwen-qwen4-ple-rows.patch
+!vllm-rtx3090-qwen4/qwen4.patch
 !agx_ai/vllm/hyperqwen/cpu_vision.py
+!agx_ai/vllm/hyperqwen/step_budget.py
 !agx_ai/vllm/hyperqwen/streamed_vision.py
-!vllm-rtx-a4000-qwen4/hyperqwen-qwen4-vision.patch
+!agx_ai/vllm/hyperqwen/vision_prefetch.py
 !agx_ai/vllm/patches/ple_rows.py
 !vllm/patches/ple_rows.cpp
 !vllm/patches/ple_rows_gpu.cu
-!vllm-rtx-a4000-qwen4/hyperqwen-qwen4-ple-rows.patch

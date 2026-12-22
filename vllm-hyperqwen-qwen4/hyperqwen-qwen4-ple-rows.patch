@@ -1,10 +1,10 @@
 HyperQwen's Qwen4 track: the PLE n-gram table's disk offload (LOW_RAM=1) reads its rows with ple_rows.py
 (VLLM_PLE_DIRECT_IO=1), on the AsyncStage's thread while the layers before the PLE layer run. The PLE hunks of
-../vllm/v0.35-offload.patch, on top of hyperqwen-qwen4-vision.patch. See README.md.
+../vllm/v0.35-offload.patch, on top of hyperqwen-rvii.patch. See README.md.
 
 --- a/vllm/models/qwen4_exp/nvidia/model.py
 +++ b/vllm/models/qwen4_exp/nvidia/model.py
-@@ -679,6 +679,18 @@
+@@ -689,6 +689,18 @@
          block_output = None
          injection = None
          last_layer = None

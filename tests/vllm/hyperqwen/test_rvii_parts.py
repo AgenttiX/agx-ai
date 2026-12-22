@@ -1,4 +1,4 @@
-"""Test of the parts of large prefill chunks in rvii.py (vllm-rtx3090-hyperqwen-qwen4/hyperqwen-rvii.patch)."""
+"""Test of the parts of large prefill chunks in rvii.py (vllm-hyperqwen-qwen4/hyperqwen-rvii.patch)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-PATCH: Path = Path(__file__).parents[3] / "vllm-rtx3090-hyperqwen-qwen4" / "hyperqwen-rvii.patch"
+PATCH: Path = Path(__file__).parents[3] / "vllm-hyperqwen-qwen4" / "hyperqwen-rvii.patch"
 
 
 @pytest.fixture

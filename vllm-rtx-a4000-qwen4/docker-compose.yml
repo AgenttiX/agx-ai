@@ -16,7 +16,8 @@ services:
   # (qwen4/serve.sh) sets the vLLM arguments from MODE, MML, SEQS and KVM; the arguments after "serve" are added.
   qwen4-hyperqwen:
     # The image of HyperQwen's commit 5db33c8 (2026-12-14, pinned by digest) with the vision tower on the GPUs
-    # and its weights in RAM (Dockerfile; built by ../.github/workflows/deploy-docker-vllm-hyperqwen-qwen4.yml).
+    # and its weights in RAM (../vllm-hyperqwen-qwen4, shared with ../vllm-rtx3090-hyperqwen-qwen4; built by
+    # ../.github/workflows/deploy-docker-vllm-hyperqwen-qwen4.yml).
     image: ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:5db33c8
     container_name: vllm-qwen4-hyperqwen
     profiles: [hyperqwen]
@@ -63,7 +64,7 @@ services:
       # reader below 0-7 % slower, README.md), 0 keeps it in shared memory (32 GiB; then QWEN4_MEM_LIMIT=64g). Set
       # explicitly, as the launcher would otherwise choose by the container's memory limit.
       LOW_RAM: ${QWEN4_LOW_RAM:-1}
-      # The disk offload's rows read by ple_rows.py (Dockerfile): C++ threads read many rows at once, those of a step while
+      # The disk offload's rows read by ple_rows.py (../vllm-hyperqwen-qwen4): C++ threads read many rows at once, those of a step while
       # the GPU computes the layers before the PLE layer (0: HyperQwen's one os.preadv per row from Python). Buffered
       # reads, which ZFS's ARC caches (0: O_DIRECT, which on ZFS reads each row's whole 128 KiB record from the SSD).
       VLLM_PLE_DIRECT_IO: ${QWEN4_PLE_READER:-1}

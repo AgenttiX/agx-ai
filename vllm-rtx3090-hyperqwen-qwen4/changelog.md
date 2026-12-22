@@ -3,6 +3,21 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md) and in [Earlier sections of the README](#earlier-sections-of-the-readme).
 
+## 2026-12-22: one image with the RTX A4000s
+
+The Dockerfile and the patches are in [`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md) now, shared with
+[`../vllm-rtx-a4000-qwen4`](../vllm-rtx-a4000-qwen4/README.md), which had an image of its own on the same build of HyperQwen's. New in the image and not
+used here: the threaded reader of the n-gram table on the SSD and `VLLM_ENCODER_OUTPUTS_CPU`. All other files of vLLM are the same as in the
+image before. One run each on this computer, without the embedding model and the reranker (`bench_http.py --tests chat depth edit
+--depth 6400 32000`; `media_check`: images, a video and both next to texts of 8000 tokens, all answers right):
+
+| Settings | Chat | Generation at 6.4k / 32k | Prompts at 6.4k / 32k | Edits | Peak VRAM of the server |
+|---|---|---|---|---|---|
+| The default | 261 t/s | 257 / 277 t/s | 6776 / 6868 t/s | 537 t/s | 20088 MiB |
+| With the RTX A4000s' `LOW_RAM=1`, `VLLM_PLE_DIRECT_IO=1`, `VLLM_PLE_BUFFERED=1`, `VLLM_ENCODER_OUTPUTS_CPU=1` and `VLLM_ENCODER_EMPTY_CACHE=1` | 248 t/s | 248 / 258 t/s | 6334 / 6566 t/s | 524 t/s | 20256 MiB |
+
+The default is as fast as before (chat 268, edits 539 t/s, the section below). The second row is only a test of the shared code.
+
 ## 2026-12-22: prompts in chunks of 3072 tokens, new prompts next to a long one
 
 The chunk was 2048 tokens because the Radeon VII's worker takes at most 2304 per request. `rvii.py` now splits a larger chunk over

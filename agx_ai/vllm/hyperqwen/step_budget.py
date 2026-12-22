@@ -1,6 +1,6 @@
 """Draft tokens by the number of requests, so that the decode steps stay within the CUDA graphs.
 
-Part of the image of ``vllm-rtx3090-hyperqwen-qwen4`` (as ``vllm/v1/core/sched/step_budget.py``, with the hooks of
+Part of the image of ``vllm-hyperqwen-qwen4`` (as ``vllm/v1/core/sched/step_budget.py``, with the hooks of
 ``hyperqwen-rvii.patch``). With speculative decoding, each request of a decode step takes 1 + k tokens, its last token
 and its k drafts. HyperQwen chooses k for every step by how the drafts of its requests were accepted
 (``hq_spec_adapt.py``), up to the same maximum for any number of requests. The steps of several requests can then be

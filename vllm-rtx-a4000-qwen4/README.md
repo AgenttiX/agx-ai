@@ -39,8 +39,9 @@ Files:
   [`config-qwen3-vl-reranker-2b.yaml`](config-qwen3-vl-reranker-2b.yaml)), and `embedding-text` (profile
   `embedding-text`, with
   [`../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml`](../vllm-rtx-a4000/config-embedding-tp2-qwen-4b.yaml)),
-- [`Dockerfile`](Dockerfile) and [`hyperqwen-qwen4-vision.patch`](hyperqwen-qwen4-vision.patch): HyperQwen's image with
-  the vision tower on the GPUs with its weights in RAM, or on the CPU (`ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:5db33c8`),
+- [`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md): HyperQwen's image with the vision tower on the GPUs with its
+  weights in RAM, or on the CPU, and the threaded reader of the n-gram table
+  (`ghcr.io/agenttix/agx-ai/vllm-hyperqwen-qwen4:5db33c8`), shared with [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md),
 - [`.env`](.env): the variant that `docker compose up -d` and `uv run agx-ai start` start (`tp2-embedding` by default;
   comment it out and uncomment the block of `tp2`, `tp2-1m` or `1gpu`),
 - [`config-qwen4-35b-a3b-1gpu.yaml`](config-qwen4-35b-a3b-1gpu.yaml): the `vllm serve --config` of the `1gpu`
@@ -475,7 +476,8 @@ The slow part was HyperQwen's reader, so the disk offload now uses the reader of
 (`../agx_ai/vllm/patches/ple_rows.py` with `ple_rows.cpp` and `ple_rows_gpu.cu`, `VLLM_PLE_DIRECT_IO=1`): C++ threads (32)
 read the rows of a step, repeated ids once, through a 64 MiB row cache, and a step's rows are read on the extension's
 thread while the GPU computes the layers before the PLE layer (`AsyncStage`: posted and awaited by two kernels in the
-step's stream, so also in CUDA graphs). `hyperqwen-qwen4-ple-rows.patch` has the hunks of `../vllm/v0.35-offload.patch`
+step's stream, so also in CUDA graphs).
+[`hyperqwen-qwen4-ple-rows.patch`](../vllm-hyperqwen-qwen4/hyperqwen-qwen4-ple-rows.patch) has the hunks of `../vllm/v0.35-offload.patch`
 that call it; they applied unchanged to HyperQwen's files. The reader compiles on the first start
 (`TORCH_EXTENSIONS_DIR=/cache/torch_extensions`, in the cache volume). `VLLM_PLE_BUFFERED=1` (new, the default here) reads
 buffered, through ZFS's ARC; `QWEN4_PLE_READER=0` restores HyperQwen's reader.
