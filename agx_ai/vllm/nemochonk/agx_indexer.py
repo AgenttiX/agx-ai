@@ -9,7 +9,9 @@ values instead of FP8 ones (``agx_ampere.py``): pages of 64 tokens, ``[64 x 128 
 are scored by a kernel that reads the pages in place, prompt chunks by a Triton kernel that reads them in place too
 (``NEMOCHONK_FUSED_INDEXER=1``, the default; with 0, BF16 matrix products over a copy of the keys), which also scores
 the decode steps on the tensor cores, and the exact top-k of both is selected by the kernels of
-``experts/indexer.cu``.
+``experts/indexer.cu``: that of the few rows of a decode step in one launch instead of 12, and the LayerNorm of q's
+input by a kernel with a program per token instead of PyTorch's (``NEMOCHONK_STEP_KERNELS=1``, the default), as each
+small kernel costs a few µs.
 
 With tensor parallelism, q, the weights and the keys are the same on all GPUs (the indexer is not split), so each GPU
 selects the positions of every n-th token of a prompt chunk, and an all-gather joins them.
@@ -50,6 +52,10 @@ BLOCK_PAGES: int = 1
 TILE: int = 16
 TILE_WIDTH: int = 131072
 TILES: bool = os.environ.get("NEMOCHONK_TILES", "1") == "1"
+#: The kernels for the small operations of decode steps (NEMOCHONK_STEP_KERNELS=0: PyTorch's LayerNorm, the top-k of the
+#: prompt chunks), up to STEP_TOKENS tokens (STEP_ROWS in indexer.cu)
+STEP_KERNELS: bool = os.environ.get("NEMOCHONK_STEP_KERNELS", "1") == "1"
+STEP_TOKENS: int = 16
 
 
 @triton.jit
@@ -100,14 +106,15 @@ def _score_kernel(q_ptr, w_ptr, cache_ptr, page_stride, pages_ptr, lens_ptr, out
 
 
 @triton.jit
-def _score_step_kernel(q_ptr, w_ptr, cache_ptr, page_stride, pages_ptr, pages_stride, lens_ptr, out_ptr, out_stride,
-                       programs, n_q, HEADS: tl.constexpr, BM: tl.constexpr):
+def _score_step_kernel(q_ptr, w_ptr, w_stride, w_scale, cache_ptr, page_stride, pages_ptr, pages_stride, lens_ptr,
+                       out_ptr, out_stride, programs, n_q, HEADS: tl.constexpr, BM: tl.constexpr):
     """The scores of _score_kernel with EXACT=True for a decode step, each program over every programs-th page.
 
     The grid of a captured decode step covers the whole context. With one program per page, those past the length only
     exit, but starting 16422 programs took ~20 µs; here a short context takes as long as its own pages need.
 
-    Each request has n_q rows of its own, and the pages in the table's row of its first token.
+    Each request has n_q rows of its own, and the pages in the table's row of its first token. The weights are
+    multiplied by w_scale in FP32.
     """
     first = tl.program_id(1) * n_q
     pages_ptr += first * pages_stride
@@ -124,10 +131,26 @@ def _score_step_kernel(q_ptr, w_ptr, cache_ptr, page_stride, pages_ptr, pages_st
         for h in tl.static_range(HEADS):
             qh = tl.load(q_ptr + rows[:, None] * (HEADS * 128) + h * 128 + d[None, :], mask=in_rows[:, None], other=0.0)
             s = tl.dot(qh, tl.trans(kb)) * scale[None, :]
-            acc += tl.maximum(s, 0.0) * tl.load(w_ptr + rows * HEADS + h, mask=in_rows, other=0.0)[:, None]
+            w = tl.load(w_ptr + rows * w_stride + h, mask=in_rows, other=0.0).to(tl.float32) * w_scale
+            acc += tl.maximum(s, 0.0) * w[:, None]
         tl.store(out_ptr + rows[:, None].to(tl.int64) * out_stride + p * 64 + cols[None, :], acc, mask=in_rows[:, None])
 
 
+@triton.jit
+def _layer_norm_kernel(x_ptr, stride_x, w_ptr, b_ptr, out_ptr, eps, N: tl.constexpr, BLOCK: tl.constexpr):
+    """F.layer_norm in FP32 of one row per program, rounded to out's type at the end."""
+    row = tl.program_id(0)
+    cols = tl.arange(0, BLOCK)
+    mask = cols < N
+    x = tl.load(x_ptr + row * stride_x + cols, mask=mask, other=0.0).to(tl.float32)
+    x = tl.where(mask, x - tl.sum(x, axis=0) / N, 0.0)
+    scale = tl.rsqrt(tl.sum(x * x, axis=0) / N + eps)
+    w = tl.load(w_ptr + cols, mask=mask, other=0.0).to(tl.float32)
+    b = tl.load(b_ptr + cols, mask=mask, other=0.0).to(tl.float32)
+    tl.store(out_ptr + row * N + cols, (x * scale * w + b).to(out_ptr.dtype.element_ty), mask=mask)
+
+
+_NORM: Any = _layer_norm_kernel
 _SCORE: Any = _score_kernel  # launched with a grid (untyped)
 _SCORE_STEP: Any = _score_step_kernel
 #: The most programs of a decode step's scores (the RTX 3090 has 82 SMs)
@@ -148,26 +171,40 @@ def tokens_per_request(tokens: int, requests: int, uniform: bool, one_request: b
     return tokens // requests if uniform and requests > 0 and tokens % requests == 0 else 1
 
 
+def layer_norm(norm: Any, x: torch.Tensor) -> torch.Tensor:
+    """norm(x) of a LayerNorm module: in decode steps by a kernel of its own instead of PyTorch's."""
+    if (not STEP_KERNELS or x.dim() != 2 or x.shape[0] > STEP_TOKENS or x.stride(1) != 1 or norm.weight is None
+            or norm.bias is None or norm.weight.dtype != x.dtype):
+        return norm(x)
+    n = x.shape[1]
+    out = torch.empty((x.shape[0], n), dtype=x.dtype, device=x.device)
+    _NORM[(x.shape[0],)](x, x.stride(0), norm.weight, norm.bias, out, float(norm.eps), N=n,
+                         BLOCK=triton.next_power_of_2(n), num_warps=8)
+    return out
+
+
 def step_scores(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, pages: torch.Tensor, lens: torch.Tensor,
-                out: torch.Tensor, shared: int | None = None) -> None:
+                out: torch.Tensor, shared: int | None = None, scale: float = 1.0) -> None:
     """The scores ``out [tokens, width]`` of a decode step, exactly as nemo_score's.
 
     Args:
         q: ``[tokens, heads, 128]``
-        weights: ``[tokens, heads]`` (FP32)
+        weights: ``[tokens, heads]`` (BF16 or FP32)
         cache: the indexer's key cache ``[pages, ...]``
         pages: int32 ``[tokens, pages]``, or ``[pages]`` if all tokens share them
         lens: int32 ``[tokens]``, the positions that each token sees
         out: FP32 ``[tokens, width]``
         shared: the tokens in a row that share their pages (those of a request, default all). The pages are read once
             for them.
+        scale: a factor of the weights
     """
     n, heads, _ = q.shape
     shared = shared or n
     programs = min(PROGRAMS, triton.cdiv(out.shape[1], PAGE))
     _SCORE_STEP[(programs, n // shared)](
-        q, weights, cache, cache.stride(0) * cache.element_size(), pages, pages.stride(0) if pages.dim() == 2 else 0,
-        lens, out, out.stride(0), programs, shared, HEADS=heads, BM=16, num_warps=4)
+        q, weights, weights.stride(0), scale, cache, cache.stride(0) * cache.element_size(), pages,
+        pages.stride(0) if pages.dim() == 2 else 0, lens, out, out.stride(0), programs, shared, HEADS=heads, BM=16,
+        num_warps=4)
 
 
 def fused_scores(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, pages: torch.Tensor, lens: torch.Tensor,
@@ -192,6 +229,26 @@ def keys(cache: torch.Tensor, pages: torch.Tensor) -> torch.Tensor:
     scales = raw[:, PAGE * DIM:].contiguous().view(torch.float32).view(-1, 1)
     # In BF16 (int8 values are exact in it): 0.5 GiB for 1M tokens instead of 1.5 with an FP32 copy on the way
     return values.to(torch.bfloat16) * scales.to(torch.bfloat16)
+
+
+#: The state of the top-k of decode steps by device (nemo_step_topk)
+_STEP_STATE: dict[torch.device, torch.Tensor] = {}
+
+
+def step_topk(scores: torch.Tensor, lens: torch.Tensor, out: torch.Tensor) -> None:
+    """topk() for the rows of a decode step in one launch: 15 instead of 45 µs for 3 rows of 4k-100k positions."""
+    state = _STEP_STATE.get(scores.device)
+    capturing = torch.cuda.is_current_stream_capturing()
+    if not STEP_KERNELS or scores.shape[0] > STEP_TOKENS or (state is None and capturing):
+        topk(scores, lens, out)
+        return
+    lib = library()
+    if state is None:  # not in the memory of a CUDA graph
+        lib.nemo_step_topk_bytes.restype = ctypes.c_size_t
+        state = torch.zeros(lib.nemo_step_topk_bytes(), dtype=torch.uint8, device=scores.device)
+        _STEP_STATE[scores.device] = state
+    check(lib.nemo_step_topk(pointer(scores), *scores.shape, pointer(lens), out.shape[1], pointer(out),
+                             ctypes.c_size_t(out.stride(0)), pointer(state), stream()))
 
 
 def topk(scores: torch.Tensor, lens: torch.Tensor, out: torch.Tensor, maxima: torch.Tensor | None = None) -> None:
@@ -275,8 +332,9 @@ def split_chunk(select: Any, q: torch.Tensor, weights: torch.Tensor, lens: torch
         out[r::ranks] = joined[r * rows:r * rows + len(range(r, q.shape[0], ranks))]
 
 
-def step(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, meta: Any, out: torch.Tensor) -> None:
-    """Select the positions of the tokens of a decode step (in CUDA graphs)."""
+def step(q: torch.Tensor, weights: torch.Tensor, scale: float, cache: torch.Tensor, meta: Any,
+         out: torch.Tensor) -> None:
+    """Select the positions of the tokens of a decode step (in CUDA graphs). The weights are multiplied by scale."""
     decode = meta.decode
     pages = decode.block_table
     requests = 1 if ONE_REQUEST else decode.decode_lens.shape[0]
@@ -292,24 +350,29 @@ def step(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, meta: Any,
     if FUSED and q.shape[0] <= 16 and (ONE_REQUEST or pages.shape[0] == q.shape[0]):
         # The pages of each request are read once for its tokens, on the tensor cores
         step_scores(q, weights, cache, pages, lens, scores,
-                    tokens_per_request(q.shape[0], meta.num_decodes, decode.decode_is_uniform, ONE_REQUEST))
-        topk(scores, lens, out)
+                    tokens_per_request(q.shape[0], meta.num_decodes, decode.decode_is_uniform, ONE_REQUEST), scale)
+        step_topk(scores, lens, out)
         return
+    weights = weights.float() * scale
     check(library().nemo_score(
         pointer(q), pointer(weights), pointer(cache), ctypes.c_size_t(cache.stride(0) * cache.element_size()),
         pointer(pages), ctypes.c_size_t(pages.stride(0)), pointer(lens), requests, n, pointer(scores), width, stream()))
     topk(scores, lens, out)
 
 
-def indexer(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, prefix: str, out: torch.Tensor) -> None:
-    """Fill the rows of the top-k buffer for the tokens of this step."""
-    out[:q.shape[0]] = -1
+def indexer(q: torch.Tensor, weights: torch.Tensor, scale: float, cache: torch.Tensor, prefix: str,
+            out: torch.Tensor) -> None:
+    """Fill the rows of the top-k buffer for the tokens of this step. The weights are multiplied by scale."""
     metadata: Any = get_forward_context().attn_metadata
     if not isinstance(metadata, dict):  # a dummy run
+        out[:q.shape[0]] = -1
         return
     meta: Any = metadata[prefix]
-    q, weights = q.contiguous(), weights.contiguous()
+    q = q.contiguous()
+    if meta.prefill is not None or meta.decode is None or meta.num_decode_tokens != q.shape[0]:
+        out[:q.shape[0]] = -1  # else step() writes all rows
     if meta.prefill is not None:
+        scaled = weights.float() * scale
         for chunk in meta.prefill.chunks:
             rows = slice(chunk.token_start, chunk.token_end)
             # Requests are scored one by one. A request's tokens are those whose context starts where its own does (the
@@ -330,10 +393,10 @@ def indexer(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, prefix:
                                table: torch.Tensor = table, positions: int = positions) -> None:
                         select_chunk(qs, ws, cache, table, positions, ls, o)
 
-                    split_chunk(select, q[rows][mine], weights[rows][mine], ends[mine], picked)
+                    split_chunk(select, q[rows][mine], scaled[rows][mine], ends[mine], picked)
                 else:
-                    score_chunk(q[rows][mine], weights[rows][mine], keys(cache, table), ends[mine], picked)
+                    score_chunk(q[rows][mine], scaled[rows][mine], keys(cache, table), ends[mine], picked)
                 out[rows.start + mine] = picked
     if meta.num_decodes > 0 and meta.decode is not None:
         n = meta.num_decode_tokens
-        step(q[:n], weights[:n], cache, meta, out[:n])
+        step(q[:n], weights[:n], scale, cache, meta, out[:n])

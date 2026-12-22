@@ -29,7 +29,8 @@ balance ([measurements](changelog.md#2026-12-22-5-measurements)). 300k tokens: a
   steps the CPU computes the cold ones during the block's mixer, with 8 threads per GPU on one CCX of two CCDs each
   (`NEMOCHONK_CPUS`), and reads the next block's into the L3 caches in advance (`NEMOCHONK_PREDICT`). In prompts they are streamed to
   the GPUs, and the CPU computes the least used ones.
-- **The GPUs' work:** the hot experts start before the mixer, on another stream in decode steps (`NEMOCHONK_HOT_EARLY`); the dense
+- **The GPUs' work:** the hot experts start before the mixer, on another stream in decode steps (`NEMOCHONK_HOT_EARLY`), which also adds the
+  CPU's experts and projects the sum (`NEMOCHONK_HOT_FINISH`); the indexer's top-k in one launch (`NEMOCHONK_STEP_KERNELS`); the dense
   layers in int8, also the GDP's output projection and the experts' latent projections (`NEMOCHONK_INT8_LATENT`); the next block's
   router and latent down-projection in one launch (`NEMOCHONK_FUSE`).
 - **Between the GPUs:** the all-reduces and all-gathers of decode steps written into the other GPU's memory (`NEMOCHONK_PUSH`), which

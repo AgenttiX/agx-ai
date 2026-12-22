@@ -216,17 +216,19 @@ class OffloadedExperts(nn.Module):
         return out
 
     def begin(self, hidden_states: torch.Tensor, router_logits: torch.Tensor,
-              router_input: torch.Tensor | None = None) -> Any:
+              router_input: torch.Tensor | None = None,
+              epilogue: Callable[[torch.Tensor], torch.Tensor | None] | None = None) -> Any:
         """Route the tokens, and start the cold experts: the CPU's and the Radeon VII's, the copies of a prompt chunk.
 
         The routed experts of a block read the block's input (the latent MoE's shortcut), so they can start before this
         GPU computes the block's mixer and shared experts. finish() returns the sum. The
-        next block's experts are predicted from router_input, the router's input (agx_offload.py).
+        next block's experts are predicted from router_input, the router's input (agx_offload.py). epilogue: what the
+        block does with the sum, for finished().
         """
         weights, ids = self.router(hidden_states, router_logits, self.top_k, True)
         if REFERENCE:
             return hidden_states, weights, ids
-        sent = offload().begin(self.layer, hidden_states, weights, ids)
+        sent = offload().begin(self.layer, hidden_states, weights, ids, epilogue)
         if router_input is not None:
             offload().predict(self.layer, router_input)
         return sent
@@ -234,6 +236,10 @@ class OffloadedExperts(nn.Module):
     def advance(self, sent: Any) -> Any:
         """Compute some of a prompt chunk's experts now (agx_offload.py), instead of all in finish()."""
         return sent if REFERENCE else offload().advance(sent)
+
+    def finished(self, sent: Any) -> torch.Tensor | None:
+        """The epilogue of the sum, if it has been computed next to the mixer (agx_offload.py). Else: finish()."""
+        return None if REFERENCE else offload().finished(sent)
 
     def finish(self, sent: Any) -> torch.Tensor:
         """The weighted sum of the routed experts of each token, from what begin() returned."""

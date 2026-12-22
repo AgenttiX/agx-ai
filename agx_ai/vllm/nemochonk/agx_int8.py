@@ -205,13 +205,15 @@ def tiles(n: int, k: int, int8: bool) -> Tiles:
 #: block's experts, agx_offload.py) need their own: they would add to the counts of the other kernel's blocks.
 _DONE: dict[torch.device, torch.Tensor] = {}
 _SIDE_DONE: dict[torch.device, torch.Tensor] = {}
+_HOT_DONE: dict[torch.device, torch.Tensor] = {}
 
 
 def small_linear(x: torch.Tensor, w: torch.Tensor, scale: torch.Tensor | None = None,
-                 out_dtype: torch.dtype | None = None, side: bool = False) -> torch.Tensor:
+                 out_dtype: torch.dtype | None = None, counters: dict[torch.device, torch.Tensor] = _DONE
+                 ) -> torch.Tensor:
     """``x @ w.T`` for up to 16 rows of BF16 x ``[M, K]``, w in BF16 or in int8 with its scales (contiguous).
 
-    side: on a stream next to the model's, with counters of its own.
+    counters: _DONE, or on a stream next to the model's those of its own.
     """
     if x.stride(-1) != 1:
         x = x.contiguous()
@@ -219,7 +221,7 @@ def small_linear(x: torch.Tensor, w: torch.Tensor, scale: torch.Tensor | None = 
     n = w.shape[0]
     tile = tiles(n, k, scale is not None)
     blocks = triton.cdiv(n, tile.block_n)
-    done = (_SIDE_DONE if side else _DONE)[x.device]
+    done = counters[x.device]
     out = torch.empty((m, n), dtype=out_dtype or x.dtype, device=x.device)
     parts = out if tile.splits == 1 else torch.empty(blocks * tile.splits * 16 * tile.block_n, dtype=torch.float32,
                                                      device=x.device)
@@ -328,7 +330,7 @@ def route(gate: nn.Module, x: torch.Tensor, side: bool = False) -> torch.Tensor:
         return gate(x)[0]
     if x.shape[0] > 16:
         return torch.mm(x, w.t(), out_dtype=torch.float32)
-    return small_linear(x, w, out_dtype=torch.float32, side=side)
+    return small_linear(x, w, out_dtype=torch.float32, counters=_SIDE_DONE if side else _DONE)
 
 
 def fused() -> bool:
@@ -345,6 +347,14 @@ def _weight(layer: nn.Module) -> tuple[torch.Tensor, torch.Tensor | None] | None
     if isinstance(method, SmallMethod) and weight is not None and getattr(layer, "bias", None) is None:
         return weight, None
     return None
+
+
+def hot_linear(layer: nn.Module, x: torch.Tensor) -> torch.Tensor | None:
+    """layer(x) of a small layer in a decode step, on the hot experts' stream (agx_offload.py), or None."""
+    weight = _weight(layer)
+    if weight is None or x.dim() != 2 or x.shape[0] > 16 or x.dtype != torch.bfloat16:
+        return None
+    return small_linear(x, *weight, counters=_HOT_DONE)
 
 
 def route_down(gate: nn.Module, down: nn.Module, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | None:
@@ -395,6 +405,7 @@ def convert(model: nn.Module) -> tuple[int, int]:
     if device not in _DONE:
         _DONE[device] = torch.zeros(4096, dtype=torch.int32, device=device)
         _SIDE_DONE[device] = torch.zeros(4096, dtype=torch.int32, device=device)
+        _HOT_DONE[device] = torch.zeros(4096, dtype=torch.int32, device=device)
     for name, module in model.named_modules():
         method = getattr(module, "quant_method", None)
         if not isinstance(module, LinearBase | ParallelLMHead) or not isinstance(method, UnquantizedLinearMethod):

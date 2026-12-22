@@ -363,9 +363,222 @@ __global__ void emit_kernel(const float* __restrict__ scores, size_t width, cons
   }
 }
 
+// The same selection for the few rows of a decode step, in one launch instead of 12: each launch takes 1-3 us and the gap
+// after it ~1 us, whatever the length. A row's blocks each have a part of its positions and work together: they add up
+// their histograms, wait for each other and find the same threshold.
+//
+// All blocks of the launch have to be on the GPU at the same time. There are at most STEP_BLOCKS of them (some more than the
+// SMs of an RTX A4000, each of which has the shared memory for two or more). Other streams' kernels only delay them.
+constexpr int STEP_THREADS = 512, STEP_BLOCKS = 64, STEP_ROWS = 16, STEP_SPLIT = 16, STEP_CANDIDATES = 4096;
+
+// The state of a row between its blocks, zero before the first launch. The bins are zero again after each launch.
+struct StepRow {
+  unsigned arrived;  // blocks that have come to a barrier, over all launches
+  int bins[3][BINS];
+  int counts[STEP_SPLIT][2];  // per block: scores above the threshold, and equal to it
+};
+
+// Wait for the other blocks of the row. blocks: a power of two, so that the count can wrap around.
+__device__ void meet(unsigned* arrived, unsigned blocks) {
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    __threadfence();
+    const unsigned target = (atomicAdd(arrived, 1u) & ~(blocks - 1)) + blocks;
+    while (static_cast<int>(*const_cast<volatile unsigned*>(arrived) - target) < 0) {}
+    __threadfence();
+  }
+  __syncthreads();
+}
+
+struct StepShared {
+  int bins[BINS];
+  int parts[STEP_THREADS];
+  int groups[STEP_THREADS / 16];
+  int candidates[STEP_CANDIDATES];
+  int found, bin, above;
+  int sum[2];
+};
+
+__device__ void clear_bins(StepShared& sh) {
+  for (int i = threadIdx.x; i < BINS; i += STEP_THREADS) sh.bins[i] = 0;
+  __syncthreads();
+}
+
+// Add this block's bins to the row's, wait for the other blocks, and find the bin with the k-th largest score: in sh.bin,
+// with the scores above it in sh.above (which has those above all n bins before).
+__device__ void share_and_find(StepShared& sh, StepRow* row, int pass, int n, int topk, unsigned blocks) {
+  const int t = threadIdx.x, per = n / STEP_THREADS;
+  __syncthreads();
+  for (int i = t; i < n; i += STEP_THREADS)
+    if (sh.bins[i]) atomicAdd(&row->bins[pass][i], sh.bins[i]);
+  meet(&row->arrived, blocks);
+  if (pass)  // all blocks have read the bins of the pass before
+    for (int i = blockIdx.x * STEP_THREADS + t; i < BINS; i += gridDim.x * STEP_THREADS) row->bins[pass - 1][i] = 0;
+  for (int i = t; i < n; i += STEP_THREADS) sh.bins[i] = const_cast<volatile int*>(row->bins[pass])[i];
+  __syncthreads();
+  int sum = 0;
+  for (int k = 0; k < per; ++k) sum += sh.bins[t * per + k];
+  sh.parts[t] = sum;
+  __syncthreads();
+  if (t < STEP_THREADS / 16) {
+    int group = 0;
+    for (int k = 0; k < 16; ++k) group += sh.parts[t * 16 + k];
+    sh.groups[t] = group;
+  }
+  __syncthreads();
+  if (t == 0) {
+    int above = sh.above, g = STEP_THREADS / 16 - 1;
+    for (; g > 0 && above + sh.groups[g] < topk; --g) above += sh.groups[g];
+    int p = 16 * g + 15;
+    for (; p > 0 && above + sh.parts[p] < topk; --p) above += sh.parts[p];
+    int i = (p + 1) * per - 1;
+    for (; i > 0 && above + sh.bins[i] < topk; --i) above += sh.bins[i];
+    sh.above = above;
+    sh.bin = i;
+  }
+  __syncthreads();
+}
+
+__global__ void step_topk_kernel(const float* __restrict__ scores, size_t width, const int* __restrict__ lens, int topk,
+                                 int* __restrict__ out, size_t out_stride, StepRow* __restrict__ state) {
+  __shared__ StepShared sh;
+  const int r = blockIdx.y, t = threadIdx.x, len = lens[r];
+  const unsigned blocks = gridDim.x;
+  int* o = out + r * out_stride;
+  if (len <= topk) {
+    for (int i = blockIdx.x * STEP_THREADS + t; i < topk; i += gridDim.x * STEP_THREADS) o[i] = i < len ? i : -1;
+    return;
+  }
+  StepRow* row = state + r;
+  const float* s = scores + r * width;
+  // This block's positions: whole vectors of 4 (width is a multiple of 64)
+  const int part = (len + 4 * static_cast<int>(blocks) - 1) / (4 * static_cast<int>(blocks)) * 4;
+  const int from = min(static_cast<int>(blockIdx.x) * part, len), to = min(from + part, len);
+  const unsigned zero = key_of(0.f) >> 21;  // most scores are 0 in some rows: counted per thread
+
+  // 1. The highest 11 bits of the k-th largest key
+  if (t == 0) sh.above = 0;
+  clear_bins(sh);
+  int zeros = 0;
+  for (int i = from + 4 * t; i < to; i += 4 * STEP_THREADS) {
+    const float4 v = *reinterpret_cast<const float4*>(s + i);
+    const float f[4] = {v.x, v.y, v.z, v.w};
+    for (int j = 0; j < 4 && i + j < to; ++j) {
+      const unsigned b = key_of(f[j]) >> 21;
+      if (b == zero) ++zeros;
+      else atomicAdd(&sh.bins[b], 1);
+    }
+  }
+  if (zeros) atomicAdd(&sh.bins[zero], zeros);
+  share_and_find(sh, row, 0, BINS, topk, blocks);
+  const unsigned first = sh.bin;
+
+  // 2. The next 11 bits, and the positions of the scores with these first bits (the candidates)
+  __syncthreads();
+  if (t == 0) sh.found = sh.sum[0] = sh.sum[1] = 0;
+  clear_bins(sh);
+  int above = 0, equal = 0;
+  for (int i = from + 4 * t; i < to; i += 4 * STEP_THREADS) {
+    const float4 v = *reinterpret_cast<const float4*>(s + i);
+    const float f[4] = {v.x, v.y, v.z, v.w};
+    for (int j = 0; j < 4 && i + j < to; ++j) {
+      const unsigned k = key_of(f[j]);
+      above += k >> 21 > first;
+      if (k >> 21 == first) {
+        const int at = atomicAdd(&sh.found, 1);
+        if (at < STEP_CANDIDATES) sh.candidates[at] = i + j;
+        atomicAdd(&sh.bins[(k >> 10) & 2047], 1);
+      }
+    }
+  }
+  share_and_find(sh, row, 1, BINS, topk, blocks);
+  const unsigned second = first << 11 | sh.bin;
+  const bool all = sh.found > STEP_CANDIDATES;  // too many: read all scores again
+  const int begin = all ? from : 0, end = all ? to : sh.found;
+
+  // 3. The last 10 bits
+  __syncthreads();
+  clear_bins(sh);
+  for (int i = begin + t; i < end; i += STEP_THREADS) {
+    const unsigned k = key_of(s[all ? i : sh.candidates[i]]);
+    if (k >> 10 == second) atomicAdd(&sh.bins[k & 1023], 1);
+  }
+  share_and_find(sh, row, 2, 1024, topk, blocks);
+  const unsigned threshold = second << 10 | sh.bin;
+
+  // 4. Where this block's positions go: after those of the blocks before
+  for (int i = begin + t; i < end; i += STEP_THREADS) {
+    const unsigned k = key_of(s[all ? i : sh.candidates[i]]);
+    above += k >> 21 == first && k > threshold;
+    equal += k == threshold;
+  }
+  if (above) atomicAdd(&sh.sum[0], above);
+  if (equal) atomicAdd(&sh.sum[1], equal);
+  __syncthreads();
+  if (t < 2) const_cast<volatile int*>(row->counts[blockIdx.x])[t] = sh.sum[t];
+  meet(&row->arrived, blocks);
+  for (int i = blockIdx.x * STEP_THREADS + t; i < 1024; i += gridDim.x * STEP_THREADS) row->bins[2][i] = 0;
+  if (t < 2) {
+    int before = t ? sh.above : 0;
+    for (int b = 0; b < static_cast<int>(blockIdx.x); ++b) before += const_cast<volatile int*>(row->counts[b])[t];
+    sh.sum[t] = before;
+  }
+  __syncthreads();
+  int a = sh.sum[0], e = sh.sum[1];
+
+  // 5. The positions in order, as in emit_kernel: 8 per thread at a time
+  __syncthreads();
+  for (int base = from; base < to; base += 8 * STEP_THREADS) {
+    unsigned over = 0, same = 0;
+    const int mine = base + 8 * t;
+    for (int j = 0; j < 8 && mine + j < to; j += 4) {
+      const float4 v = *reinterpret_cast<const float4*>(s + mine + j);
+      const float f[4] = {v.x, v.y, v.z, v.w};
+      for (int q = 0; q < 4 && mine + j + q < to; ++q) {
+        const unsigned k = key_of(f[q]);
+        over |= static_cast<unsigned>(k > threshold) << (j + q);
+        same |= static_cast<unsigned>(k == threshold) << (j + q);
+      }
+    }
+    if (!__syncthreads_or(over | same)) continue;
+    const unsigned own = __popc(over) | __popc(same) << 16;
+    sh.parts[t] = own;
+    __syncthreads();
+    for (int step = 1; step < STEP_THREADS; step *= 2) {  // inclusive sums (Hillis-Steele)
+      const unsigned v = t >= step ? sh.parts[t - step] : 0;
+      __syncthreads();
+      sh.parts[t] += v;
+      __syncthreads();
+    }
+    const unsigned before = sh.parts[t] - own, total = sh.parts[STEP_THREADS - 1];
+    int x = a + (before & 0xffff), y = e + (before >> 16);
+    for (; over; over &= over - 1) o[x++] = mine + __ffs(over) - 1;
+    for (; same; same &= same - 1, ++y)
+      if (y < topk) o[y] = mine + __ffs(same) - 1;
+    a += total & 0xffff;
+    e += total >> 16;
+    __syncthreads();
+  }
+}
+
 }  // namespace
 
 extern "C" {
+
+// Bytes of the state of nemo_step_topk, which has to be zero before the first call
+size_t nemo_step_topk_bytes() { return 3 * STEP_ROWS * sizeof(StepRow); }
+
+// nemo_topk for up to STEP_ROWS rows. All calls with the same state must be ordered.
+int nemo_step_topk(const void* scores, int rows, int width, const void* lens, int topk, void* out, size_t out_stride,
+                   void* state, void* stream) {
+  if (rows > STEP_ROWS) return -1;
+  // Blocks per row, each number with a state of its own, as the barriers count in multiples of it
+  const int variant = rows <= STEP_BLOCKS / 16 ? 0 : rows <= STEP_BLOCKS / 8 ? 1 : 2;
+  step_topk_kernel<<<dim3(STEP_SPLIT >> variant, rows), STEP_THREADS, 0, static_cast<cudaStream_t>(stream)>>>(
+      static_cast<const float*>(scores), width, static_cast<const int*>(lens), topk, static_cast<int*>(out), out_stride,
+      static_cast<StepRow*>(state) + variant * STEP_ROWS);
+  return cudaGetLastError();
+}
 
 // Bytes of the workspace of nemo_topk
 size_t nemo_topk_bytes(int rows, int width) {

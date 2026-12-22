@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-22 (2): from the RTX A4000s
+
+The vLLM image; tested only on the RTX A4000s (`../vllm-rtx-a4000-mistral5/changelog.md`, 2026-12-22 (7) and (8)).
+
+- On by default here too: kernels for the small operations of decode steps (`NEMOCHONK_STEP_KERNELS=1`: the indexer's top-k in one launch
+  and its LayerNorm), with the same selections, and the Gated DeltaProduct's norm without a copy.
+- With `NEMOCHONK_HOT_EARLY=1` (off here), decode steps also add the CPU's experts and project the sum next to the mixer
+  (`NEMOCHONK_HOT_FINISH=1`): 2 % shorter steps there. Worth a test here, with `NEMOCHONK_HOT_EARLY=1`.
+- `NEMOCHONK_PUSH=1`: the all-reduces of prompt chunks too. It does nothing with one GPU.
+
 ## 2026-12-22: the directory renamed
 
 From `vllm-rtx3090-nemochonk` to `vllm-rtx3090-mistral5`, as well as the container of vLLM and the Compose project. The kernel caches are

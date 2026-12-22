@@ -1,5 +1,46 @@
 # Changelog
 
+## 2026-12-22 (8): the small kernels of decode steps, and the experts' sum next to the mixer
+
+Decode steps 3-4.5 % shorter (item 1 of the TODO.md of 2026-12-22). Traces of the version of (7) showed that the GPU's chain of kernels
+within the blocks set the pace: the kernel that adds the CPU's experts took ~11 µs, almost without a wait, in 70-85 % of the blocks. In a block
+with sparse attention, 140 of the 285 µs were the indexer's.
+
+**The small kernels** (`NEMOCHONK_STEP_KERNELS=1`, on by default; `agx_indexer.py`, `agx_gdp.py`, `../vllm-mistral5/experts/indexer.cu`), µs
+without a server in CUDA graphs, 3 rows:
+
+| | Before | Now | |
+|---|---|---|---|
+| The indexer's top-k, 500 positions (all selected) | 13.5 | 1.1 | one launch instead of 12: the 16 blocks of a row wait for each other between the passes |
+| ... 4000 / 33000 / 100000 positions | 45 / 33 / 38 | 15 / 15 / 18 | the same positions in the same order in 567 random cases |
+| ... 300000 / 1000000 positions | 44 / 128 | 28 / 110 | with one row at 1M: 47 -> 64 |
+| The LayerNorm of the indexer's input | 5.8 | 2.3 | 24-36 -> 13-17 µs in the trace, next to other streams' kernels; 0.17 % of the outputs differ in the last bits |
+| The Gated DeltaProduct's output norm | 3.5 | 1.6 | without a copy of the gate; the same bits |
+
+The factor of the indexer's weights and the clearing of the selections have no kernels of their own any more.
+
+**The experts' sum next to the mixer** (`NEMOCHONK_HOT_FINISH=1`, on by default with `NEMOCHONK_HOT_EARLY=1`; `_result()` in `agx_offload.py`):
+the wait for the CPU, the sum, its all-reduce, the latent norm and the up-projection (~27 µs) run on the hot experts' stream, instead of
+after the mixer and the shared experts. The all-reduce has an inbox of its own, as the main stream has others at the same time.
+
+ms per decode step, 3 + 3 starts in alternating order for each of the two changes, medians (and the range):
+
+| | Chat | Edits | 32k, first / second prompt of the start |
+|---|---|---|---|
+| The version of (7) | 13.10 (13.05-13.10) | 14.15 (14.12-14.20) | 13.96 (13.81-14.04) / 13.48 (13.33-13.54) |
+| The small kernels | 13.08 (12.98-13.23) | 14.09 (13.82-14.14) | 13.73 (13.66-14.05) / 13.32 (13.21-13.35) |
+| The same in the second comparison | 12.93 (12.86-13.05) | 13.87 (13.85-13.90) | 13.66 (13.52-13.73) / 13.11 (13.11-13.13) |
+| **... and the experts' sum next to the mixer** | **12.69** (12.60-12.70, -1.9 %) | **13.59** (13.54-13.65, -2.0 %) | **13.46** (13.40-13.52, -1.5 %) / **12.86** (12.67-12.91, -1.9 %) |
+
+The small kernels gave less than their time: the blocks with sparse attention became 30 µs shorter, but the CPU finished the experts of the block
+after them 10-20 µs later, as it had less time to read them into its caches in advance (`NEMOCHONK_PREDICT`). The RAM limits
+those blocks. In the first ~25 steps after a prompt, before the hot experts have followed it, the steps are ~0.5 ms *longer*, so that
+the first visible token of the edit test comes ~25 ms (2 %) later: 1688 against 1722 t/s over 10 and 6 starts.
+
+Checks: retrieval 87/88 (88/88 with the published image in the same comparison), mean KLD 0.0012 against it (the noise floor is 0.0010-0.0011),
+1.6 % of the top tokens changed; `parallel_check` with 4 clients: 161 answers, all right; four agents with 16k tokens each 155 and
+197 t/s in total. The peak of the VRAM with four agents of 60k tokens and images on all three servers: 15439 / 15348 MiB.
+
 ## 2026-12-22 (7): the all-reduces of prompt chunks through the copy engines
 
 Prompts 2-4.5 % faster, with the same sums bit by bit (item 6 of the TODO.md of 2026-12-22). In the trace of a 32k prompt, NCCL's

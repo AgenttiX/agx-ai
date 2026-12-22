@@ -48,7 +48,7 @@ def test_side_counters_give_the_same_sums() -> None:
     x = torch.randn(3, 3072, device=device).to(torch.bfloat16)
     w = (torch.randn(512, 3072, device=device) * 0.02).to(torch.bfloat16)  # split into 6 parts (tiles())
     main = agx_int8.small_linear(x, w, out_dtype=torch.float32)
-    side = agx_int8.small_linear(x, w, out_dtype=torch.float32, side=True)
+    side = agx_int8.small_linear(x, w, out_dtype=torch.float32, counters=agx_int8._SIDE_DONE)  # noqa: SLF001
     assert torch.equal(main, side)
     torch.testing.assert_close(main, x.float() @ w.float().t(), rtol=1e-4, atol=1e-4)
     assert not done.any()  # reset by the last part of each block, for the next launch

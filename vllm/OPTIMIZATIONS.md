@@ -394,6 +394,13 @@ What has given the largest gains, roughly in order:
     projections between the blocks another 2 %. A hand-written CUDA-core GEMV (16 B per lane, rows sharing the loads of x) beat the Triton
     tensor-core split kernel only for one token, not for the 3-4 that MTP verifies. Split-K kernels that count their
     finished parts in a shared buffer must not share it with a kernel on another stream.
+  - **The sum on the side stream too, and small kernels** (the same, 2026-12-22,
+    [changelog](../vllm-rtx-a4000-mistral5/changelog.md#2026-12-22-8-the-small-kernels-of-decode-steps-and-the-experts-sum-next-to-the-mixer)):
+    the wait for the CPU, the sum, its all-reduce (with buffers of its own) and the projection after it next to the mixer: 2 %
+    shorter steps. A top-k of 12 launches took 13 µs even when it had nothing to do; one launch whose blocks wait for each other
+    (barriers in persistent GPU memory, at most as many blocks as fit on the GPU at once) 1 µs, and 15 instead of 45 µs for 3 rows of
+    4k-100k positions. When the CPU's side is limited by the RAM, shorter GPU work also takes away the time in
+    which it reads ahead: a third of the gain was lost to later answers of the CPU.
   - **Prompt chunks: launch the GPU's own experts before preparing the CPU's** (2026-12-22): after the host has read which
     experts a chunk needs, the GPU is idle until the next launch, and gathering the CPU's inputs took ~2 ms per layer. With the hot
     experts launched first and the copies for the CPU on another stream, prompts were 1-3 % faster.

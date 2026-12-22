@@ -114,3 +114,15 @@ def decode(x: torch.Tensor, decay: torch.Tensor, beta: torch.Tensor, a_log: torc
         accepted, K ** -0.5, state.stride(0), indices.stride(0),
         H=heads, HV=HV, K=K, V=V, BV_=BV, UPDATES=beta.shape[2], SPEC=accepted is not None, num_warps=WARPS,
         num_stages=3)
+
+
+def gated_norm(norm: Any, x: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:
+    """norm(x, gate) of a RMSNormGated module, without the copy of the gate (4 µs per decode step's layer).
+
+    The module's function makes its inputs contiguous first. The gate is a part of the columns of a projection, which
+    its kernel can read where it is.
+    """
+    from vllm.third_party.flash_linear_attention.ops.layernorm_guard import _layer_norm_fn_impl  # noqa: PLC0415
+
+    return _layer_norm_fn_impl(x, norm.weight, None, gate, norm.eps, norm.group_size, norm.norm_before_gate, True,
+                               norm.activation)

@@ -38,6 +38,8 @@ from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: i
 
 #: Bytes of each of the two slots of an inbox: the FP32 logits of 4 tokens in half of the vocabulary
 SLOT: int = 4 * 131072 * 4
+#: The same of the inbox for the experts' sums of 16 tokens
+SIDE_SLOT: int = 16 * 768 * 2
 #: The most tokens of an all-gather of logits
 STEP_TOKENS: int = 16
 #: Bytes of the pieces of larger all-reduces: 1-8 MB were equally fast
@@ -99,22 +101,46 @@ class Deferred:
         self.started.clear()  # the inputs could be freed only now
 
 
+class Channel:
+    """An inbox of each GPU for small all-reduces. The calls of one channel have to be ordered, on both GPUs alike."""
+
+    def __init__(self, communicator: Any, slot: int) -> None:
+        """Collective: both processes create it together, before the CUDA graphs. slot: the most bytes of a call."""
+        shared = communicator.ca_comm.create_shared_buffer(2 * slot, group=communicator.cpu_group)
+        rank = communicator.rank
+        self.bytes: int = slot
+        self.mine: ctypes.c_void_p = pointer(shared[rank])
+        self.theirs: ctypes.c_void_p = pointer(shared[1 - rank])
+        self.lib: ctypes.CDLL = library()
+        self.lib.nemo_push_state_bytes.restype = ctypes.c_size_t
+        check(self.lib.nemo_push_clear(self.mine, ctypes.c_size_t(2 * slot)))
+        self.state: torch.Tensor = torch.zeros(self.lib.nemo_push_state_bytes(), dtype=torch.uint8, device="cuda")
+        torch.cuda.synchronize()
+        torch.distributed.barrier(communicator.cpu_group)  # nobody sends before both inboxes are empty
+        self.slot: ctypes.c_size_t = ctypes.c_size_t(slot // VECTOR)
+
+    def takes(self, shape: tuple[int, ...], dtype: torch.dtype) -> bool:
+        """Whether all_reduce takes a tensor of this shape."""
+        return reducible(shape, dtype) and shape[0] * shape[1] * 2 <= self.bytes
+
+    def all_reduce(self, x: torch.Tensor) -> torch.Tensor:
+        """The sum of both GPUs' x (contiguous)."""
+        out = torch.empty_like(x)
+        check(self.lib.nemo_push_reduce(pointer(x), pointer(out), x.numel() * 2 // VECTOR, self.theirs, self.mine,
+                                        self.slot, pointer(self.state), stream()))
+        return out
+
+
 class Push:
     """The inboxes of both GPUs, and the all-reduce and all-gather through them."""
 
     def __init__(self, communicator: Any) -> None:
         """Collective: both processes create it together, before the CUDA graphs."""
-        shared = communicator.ca_comm.create_shared_buffer(2 * SLOT, group=communicator.cpu_group)
         self.rank: int = communicator.rank
-        self.mine: ctypes.c_void_p = pointer(shared[self.rank])
-        self.theirs: ctypes.c_void_p = pointer(shared[1 - self.rank])
         self.lib: ctypes.CDLL = library()
-        self.lib.nemo_push_state_bytes.restype = ctypes.c_size_t
-        check(self.lib.nemo_push_clear(self.mine, ctypes.c_size_t(2 * SLOT)))
-        self.state: torch.Tensor = torch.zeros(self.lib.nemo_push_state_bytes(), dtype=torch.uint8, device="cuda")
-        torch.cuda.synchronize()
-        torch.distributed.barrier(communicator.cpu_group)  # nobody sends before both inboxes are empty
-        self.slot: ctypes.c_size_t = ctypes.c_size_t(SLOT // VECTOR)
+        self.main: Channel = Channel(communicator, SLOT)
+        #: For the experts' sums on a stream next to the model's (agx_offload.py)
+        self.side: Channel = Channel(communicator, SIDE_SLOT)
         self.rows: int = int(os.environ.get("NEMOCHONK_PUSH_ROWS", "1024"))
         self.large: ctypes.c_void_p | None = None
         if os.environ.get("NEMOCHONK_PUSH_LARGE", "1") == "1":
@@ -139,13 +165,11 @@ class Push:
         if not reducible(shape, x.dtype) or (is_large(shape) and self.large is None):
             return self.reduce_others(x)
         x = x.contiguous()
-        out = torch.empty_like(x)
         if is_large(shape):
+            out = torch.empty_like(x)
             self._finish(self._start(x, out), x, out)
             return out
-        check(self.lib.nemo_push_reduce(pointer(x), pointer(out), x.numel() * 2 // VECTOR, self.theirs, self.mine,
-                                        self.slot, pointer(self.state), stream()))
-        return out
+        return self.main.all_reduce(x)
 
     def _start(self, x: torch.Tensor, out: torch.Tensor) -> int:
         """Start a large all-reduce after the current stream's work. Returns its number for wait()."""
@@ -187,8 +211,9 @@ class Push:
             return self.gather_others(x, dim)
         x = x.contiguous()
         out = torch.empty((x.shape[0], 2 * x.shape[1]), dtype=x.dtype, device=x.device)
+        to = self.main
         check(self.lib.nemo_push_gather(pointer(x), pointer(out), x.shape[0], x.shape[1] * 4 // VECTOR, self.rank,
-                                        self.theirs, self.mine, self.slot, pointer(self.state), stream()))
+                                        to.theirs, to.mine, to.slot, pointer(to.state), stream()))
         return out
 
 

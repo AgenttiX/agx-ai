@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import contextlib
 import ctypes
 import json
@@ -53,7 +54,7 @@ from vllm.distributed import (
 )
 from vllm.forward_context import get_forward_context
 from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
-from vllm.models.mistral.mistral_large5.nvidia import agx_int8  # pyrefly: ignore[missing-import]
+from vllm.models.mistral.mistral_large5.nvidia import agx_int8, agx_push  # pyrefly: ignore[missing-import]
 from vllm.models.mistral.mistral_large5.nvidia.agx_ampere import (  # pyrefly: ignore[missing-import]
     check,
     huge_pages,
@@ -96,6 +97,9 @@ OTHER: int = -2
 #: agx_experts.make_experts)
 PROMPT_INTERVAL: int = 1
 
+#: What a block does with the sum of its experts, or None if it cannot on the hot experts' stream
+type Epilogue = Callable[[torch.Tensor], torch.Tensor | None]
+
 #: Humming's kernels for the rows of a list of experts
 COMPUTE: str = json.dumps({"gemm_type": "indexed"})
 
@@ -112,6 +116,8 @@ class Submitted(NamedTuple):
     direct: bool
     #: The sums of the hot experts, computed on another stream since begin() (NEMOCHONK_HOT_EARLY), or None
     part: torch.Tensor | None = None
+    #: The epilogue of the sum of all experts, computed on that stream too (NEMOCHONK_HOT_FINISH), or None
+    result: torch.Tensor | None = None
 
 
 class Chunk(NamedTuple):
@@ -524,6 +530,8 @@ class Offload:
         #: The hot experts of a decode step's block start with the CPU's, next to the block's mixer: the mixer's small
         #: kernels and all-reduces leave the memory's bandwidth idle (../../../vllm-rtx-a4000-mistral5/changelog.md)
         self.hot_early: bool = os.environ.get("NEMOCHONK_HOT_EARLY", "0") == "1"
+        #: ... and the sum with the CPU's experts, its all-reduce and the block's epilogue too
+        self.hot_finish: bool = os.environ.get("NEMOCHONK_HOT_FINISH", "1") == "1"
         self.hot_stream: torch.cuda.Stream = torch.cuda.Stream()
         self.memory_every: float = float(os.environ.get("NEMOCHONK_MEMORY", "0"))
         self.memory_at: float = 0.0
@@ -659,9 +667,15 @@ class Offload:
         """The weighted sum ``[tokens, 768]`` of the experts ids ``[tokens, 10]`` for the BF16 inputs x."""
         return self.finish(self.begin(block, x, weights, ids))
 
-    def begin(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor) -> Submitted | Chunk:
-        """Start the cold experts: the CPU's, and the copies of the others. One block at a time, until finish()."""
-        return (self._submit if x.shape[0] <= STEP_TOKENS else self._begin_chunk)(block, x, weights, ids)
+    def begin(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor,
+              epilogue: Epilogue | None = None) -> Submitted | Chunk:
+        """Start the cold experts: the CPU's, and the copies of the others. One block at a time, until finish().
+
+        epilogue: what the block does with the sum of a decode step (finished()).
+        """
+        if x.shape[0] > STEP_TOKENS:
+            return self._begin_chunk(block, x, weights, ids)
+        return self._submit(block, x, weights, ids, epilogue)
 
     def predict(self, block: int, router_input: torch.Tensor) -> None:
         """After begin() of a decode step: tell the CPU server which cold experts the next block probably needs."""
@@ -677,6 +691,13 @@ class Offload:
                                         pointer(self.slots[block + 1]), logits.shape[0], block, block + 1,
                                         pointer(self.counter), pointer(self.shared), stream()))
         self.predicting = True
+
+    def finished(self, sent: Submitted | Chunk) -> torch.Tensor | None:
+        """The result of begin()'s epilogue if it was computed next to the mixer, else None: finish() has the sum."""
+        if isinstance(sent, Chunk) or sent.result is None:
+            return None
+        torch.cuda.current_stream().wait_stream(self.hot_stream)
+        return sent.result
 
     def finish(self, sent: Submitted | Chunk) -> torch.Tensor:
         """The weighted sum ``[tokens, 768]`` of all experts."""
@@ -699,7 +720,8 @@ class Offload:
             self._stream_group(sent.block, sent.groups[POOLS], 0)
         return sent._replace(part=out, done=1)
 
-    def _submit(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor) -> Submitted:
+    def _submit(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor,
+                epilogue: Epilogue | None = None) -> Submitted:
         """Send a decode step's cold experts to the CPU server."""
         tokens = x.shape[0]
         if self.predicting:  # the last block's prediction, finished long ago: CUDA graphs need all streams joined
@@ -718,12 +740,28 @@ class Offload:
             with torch.cuda.stream(self.direct_stream):
                 check(self.lib.nemo_direct(pointer(x), tokens, pointer(self.gpu_address[block]),
                                            pointer(self.direct_work), self.direct, stream()))
-        part = None
+        sent = Submitted(block, x, weights, local, direct)
         if self.hot_early:  # next to the mixer until finish()
             self.hot_stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(self.hot_stream):
-                part = self._hot(block, x, local)
-        return Submitted(block, x, weights, local, direct, part)
+                sent = sent._replace(part=self._hot(block, x, local))
+                if epilogue is not None and self.hot_finish and not direct:
+                    sent = sent._replace(result=self._result(sent, epilogue))
+        return sent
+
+    def _result(self, sent: Submitted, epilogue: Epilogue) -> torch.Tensor | None:
+        """Wait for the CPU's experts, add all, and compute the block's epilogue of the sum, on the hot experts' stream.
+
+        The CPU has often finished before the GPU has computed the block's mixer and shared experts. The GPUs' sums are
+        added up through an inbox of their own, as the main stream has all-reduces meanwhile.
+        """
+        side = agx_push.INSTALLED.side if agx_push.INSTALLED is not None else None
+        if self.ranks > 1 and (side is None or not side.takes(tuple(sent.x.shape), sent.x.dtype)):
+            return None
+        out = self._sum(sent)
+        if side is not None and self.ranks > 1:
+            out = side.all_reduce(out)
+        return epilogue(out)
 
     def _hot(self, block: int, x: torch.Tensor, local: torch.Tensor) -> torch.Tensor:
         """The sums of the hot experts of a decode step's block, per pair and slice of neurons (hot.cu)."""
@@ -737,18 +775,21 @@ class Offload:
 
     def _finish_step(self, sent: Submitted) -> torch.Tensor:
         """Compute the hot experts of a decode step, then wait for the cold ones and add them."""
-        block, x, weights, local, direct, part = sent
-        tokens = x.shape[0]
-        out = torch.empty_like(x)
-        if part is None:
-            part = self._hot(block, x, local)
+        if sent.part is None:
+            sent = sent._replace(part=self._hot(sent.block, sent.x, sent.local))
         else:
             torch.cuda.current_stream().wait_stream(self.hot_stream)
-        if direct:
+        if sent.direct:
             torch.cuda.current_stream().wait_stream(self.direct_stream)
-        check(self.lib.nemo_finish(pointer(part), pointer(local), pointer(weights), pointer(out), tokens, block,
-                                   pointer(self.shared), pointer(self.counter),
-                                   pointer(self.direct_work) if direct else None, stream()))
+        return self._sum(sent)
+
+    def _sum(self, sent: Submitted) -> torch.Tensor:
+        """Wait for the cold experts of a decode step, and add them to the hot ones."""
+        assert sent.part is not None
+        out = torch.empty_like(sent.x)
+        check(self.lib.nemo_finish(pointer(sent.part), pointer(sent.local), pointer(sent.weights), pointer(out),
+                                   sent.x.shape[0], sent.block, pointer(self.shared), pointer(self.counter),
+                                   pointer(self.direct_work) if sent.direct else None, stream()))
         return out
 
     def _begin_chunk(self, block: int, x: torch.Tensor, weights: torch.Tensor, ids: torch.Tensor) -> Chunk:

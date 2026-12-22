@@ -4,6 +4,9 @@ r"""Checks of Mistral 5 Nano's own kernels for several requests, in the image wi
   the same frame.
 - The indexer's decode scores (``agx_indexer.step_scores``): those of the CUDA kernel, and the same positions, for
   steps of 1-5 requests.
+- The one-launch top-k of decode steps (``agx_indexer.step_topk``): the same positions in the same order as the top-k
+  of prompt chunks, for random, mostly zero, equal and nearly equal scores.
+- The LayerNorm of decode steps (``agx_indexer.layer_norm``): PyTorch's, up to its rounding.
 
 Takes a few seconds and ~200 MiB of VRAM, so it also runs next to a server:
 
@@ -102,7 +105,54 @@ def check_indexer() -> bool:
     return right
 
 
+def scores_of(kind: str, rows: int, width: int) -> torch.Tensor:
+    """Scores for the top-k."""
+    x = torch.randn((rows, width), device=DEVICE)
+    return {
+        "random": x,
+        "relu": torch.relu(x - 1.5),
+        "ties": (x * 3).round(),
+        "equal": torch.full_like(x, 2.5),
+        "close": 1 + x.abs() * 1e-3,  # nearly all in one bin of the first pass
+        "negative": -x.abs(),
+    }[kind]
+
+
+def check_topk() -> bool:
+    """Compare the top-k of decode steps with that of prompt chunks."""
+    wrong = cases = 0
+    for width in (4096, 33024, 262144):
+        for kind in ("random", "relu", "ties", "equal", "close", "negative"):
+            for rows in (1, 3, 4, 7, 12, 16):
+                scores = scores_of(kind, rows, width)
+                for spread in (1, width):  # rows of (nearly) the same length, or of any
+                    lens = (width - torch.randint(0, spread + 1, (rows,), device=DEVICE)).int()
+                    expected, ours = (torch.full((rows, 2048), -7, dtype=torch.int32, device=DEVICE) for _ in range(2))
+                    agx_indexer.topk(scores, lens, expected)
+                    agx_indexer.step_topk(scores, lens, ours)
+                    wrong += not torch.equal(expected, ours)
+                    cases += 1
+    print(f"Top-k of decode steps: {wrong} of {cases} selections differ")
+    return wrong == 0
+
+
+def check_norm() -> bool:
+    """Compare the LayerNorm of decode steps with PyTorch's."""
+    norm = torch.nn.LayerNorm(3072, eps=1e-6, device=DEVICE, dtype=torch.bfloat16)
+    torch.nn.init.normal_(norm.weight, 1, 0.1)
+    torch.nn.init.normal_(norm.bias, 0, 0.1)
+    differ, error = 0.0, 0.0
+    with torch.no_grad():
+        for i in range(100):
+            x = (torch.randn((1 + i % 16, 3072), device=DEVICE) * 10 ** (i % 5 - 2) + i % 3).bfloat16()
+            a, b = norm(x), agx_indexer.layer_norm(norm, x)
+            differ += (a != b).float().mean().item() / 100
+            error = max(error, ((a - b).abs().max() / a.abs().max()).item())
+    print(f"LayerNorm of decode steps: {differ:.2%} of the outputs differ, by at most {error:.1e} of the largest")
+    return differ < 0.01 and error < 0.01
+
+
 if __name__ == "__main__":
     torch.manual_seed(0)
-    results = [check_mirror(), check_indexer()]
+    results = [check_mirror(), check_indexer(), check_topk(), check_norm()]
     sys.exit(0 if all(results) else 1)

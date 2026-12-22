@@ -82,6 +82,16 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/gdp.py b/vllm/models/mist
          g, beta = self._gates(decay, beta_logits)
          output.copy_(
              gated_delta_net_decode(
+@@ -1569,7 +1588,8 @@
+         )
+         # In the compiled graph: the norm's custom op still picks its launch
+         # configuration from the batch size at run time.
+-        output, _ = call_row_parallel(self.o_proj, self.o_norm(output, gate))
++        normed = agx_gdp.gated_norm(self.o_norm, output, gate)  # agx-ai
++        output, _ = call_row_parallel(self.o_proj, normed)
+         return output
+ 
+ 
 diff --git a/vllm/models/mistral/mistral_large5/nvidia/indexer.py b/vllm/models/mistral/mistral_large5/nvidia/indexer.py
 --- a/vllm/models/mistral/mistral_large5/nvidia/indexer.py
 +++ b/vllm/models/mistral/mistral_large5/nvidia/indexer.py
@@ -161,7 +171,14 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/indexer.py b/vllm/models/
          eps = getattr(config, "indexer_norm_eps", 1e-6)
  
          self.q_input_norm = LayerNorm(hidden_size, eps=eps)
-@@ -661,6 +677,25 @@
+@@ -655,12 +671,32 @@
+         )
+ 
+     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+-        q_in = self.q_input_norm(hidden_states)
++        q_in = agx_indexer.layer_norm(self.q_input_norm, hidden_states)  # agx-ai
+         q, _ = self.wq_b(q_in)
+         q = q.view(-1, self.n_heads, self.head_dim)
          kw, _ = self.wk_weights_proj(hidden_states)
          k, weights = kw.split([self.head_dim, self.n_heads], dim=-1)
  
@@ -178,7 +195,8 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/indexer.py b/vllm/models/
 +            )
 +            agx_indexer.indexer(
 +                q,
-+                weights.float() * self.weights_scale,
++                weights,
++                self.weights_scale,
 +                self.k_cache.kv_cache,
 +                self.k_cache.prefix,
 +                self.topk_indices_buffer,
@@ -329,7 +347,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/moe.py b/vllm/models/mist
              num_experts=num_experts,
              top_k=config.num_experts_per_tok,
              hidden_size=latent_size,
-@@ -428,21 +435,41 @@
+@@ -428,21 +435,49 @@
          routed_output, _ = self.routed_expert_up_proj(routed_output)
          return routed_output
  
@@ -343,7 +361,13 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/moe.py b/vllm/models/mist
 +            routed_input, _ = self.routed_expert_down_proj(shortcut)
 +        else:
 +            router_logits, routed_input = both
-+        return self.experts.begin(routed_input, router_logits, shortcut)
++        return self.experts.begin(routed_input, router_logits, shortcut, self.agx_epilogue)
++
++    def agx_epilogue(self, routed_output: torch.Tensor) -> torch.Tensor | None:
++        """agx-ai: the rest of the routed experts in a decode step, on the hot experts' stream (agx_offload.py)."""
++        return agx_int8.hot_linear(
++            self.routed_expert_up_proj, self.routed_expert_norm(routed_output)
++        )
 +
      def forward(
          self,
@@ -358,9 +382,11 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/moe.py b/vllm/models/mist
 +        if begun is not None:  # agx-ai: the shared experts before the wait for the cold experts
 +            with agx_push.Deferred() as later:  # a prompt chunk's all-reduce next to the routed experts
 +                shared_output = self.shared_experts(ffn_input)
-+            routed_output = self.routed_expert_norm(self.experts.finish(begun))
++            routed_output = self.experts.finished(begun)
++            if routed_output is None:
++                routed_output = self.routed_expert_norm(self.experts.finish(begun))
++                routed_output, _ = self.routed_expert_up_proj(routed_output)
 +            later.join()
-+            routed_output, _ = self.routed_expert_up_proj(routed_output)
 +            return routed_output, shared_output
          if gather_routed is not None:
              router_logits = local_router_logits(self.gate, router_input)
