@@ -135,16 +135,21 @@ model_list:
       model: hosted_vllm/google/gemma-4-26b-a4b-qat
       litellm_credential_name: agx-l14-vllm
     model_info:
-      <<: *with-vision
-      # max_input_tokens: 50000
+      <<: *with-video
+      # ../vllm-l14/config-gemma-4-26b-a4b-qat.yaml
+      max_input_tokens: 131072
       max_output_tokens: 16384
 
   - model_name: agx-l14/Qwen/Qwen4-35B-A3B/laptop
     litellm_params:
       model: hosted_vllm/Qwen/Qwen4-35B-A3B
       litellm_credential_name: agx-l14-vllm
+      max_tokens: 32768
     model_info:
-      <<: *without-vision
+      <<: *with-video
+      # ../vllm-l14/config-qwen4-35b-a3b-512k.yaml, the default. Remove max_tokens and max_input_tokens when a config with
+      # 16384 tokens runs, as vLLM would reject the requests, and use *without-vision with a text-only one.
+      max_input_tokens: 524288
 
   - model_name: agx-t480/google/gemma-4-26b-a4b-qat/laptop
     litellm_params:
