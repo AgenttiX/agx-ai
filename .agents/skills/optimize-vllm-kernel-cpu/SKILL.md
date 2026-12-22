@@ -1,6 +1,7 @@
 ---
 name: optimize-vllm-kernel-cpu
-description: Speed up the CPU kernels of vLLM configurations in this repository - MoE experts in RAM computed on the CPU next to a GPU (the nemochonk expert server, flash-next's cpu_moe, dp4a_w4a8_cpu on the laptops), CPU attention and indexers, and vLLM's CPU backend on Arm (vllm-frame's KleidiAI and NEON/I8MM ops) - by checking first that the GPU waits for the CPU, telling bandwidth-bound from compute-bound with a read test and the kernel from the cache and from the RAM, benchmarking offline through the server's own request path, keeping the results bit-identical, and comparing served variants within one start and across alternating starts. Use when asked to optimize, profile or write CPU kernels (AVX2, AVX-VNNI, NEON, I8MM), CPU thread placement or prefetching for vLLM. For CUDA and Triton kernels use optimize-vllm-kernel-cuda, for Vulkan shaders optimize-vllm-kernel-vulkan.
+description: Speed up the CPU kernels of vLLM configurations in this repository - MoE experts in RAM computed on the CPU next to a GPU (the nemochonk expert server, flash-next's cpu_moe, dp4a_w4a8_cpu on the laptops), CPU attention and indexers, and vLLM's CPU backend on Arm (vllm-frame's KleidiAI and NEON/I8MM ops) - by checking first that the GPU waits for the CPU, telling bandwidth-bound from compute-bound, benchmarking offline through the server's own request path, keeping the results bit-identical, and comparing served variants within one start and across alternating starts. Use when asked to optimize, profile or write CPU kernels (AVX2, AVX-VNNI, NEON, I8MM), CPU thread placement or prefetching for vLLM. For CUDA and Triton kernels use optimize-vllm-kernel-cuda, for Vulkan shaders optimize-vllm-kernel-vulkan. Optional argument, a model, a configuration or its directory (default, all of this computer that the skill covers, the most intelligent model first). Not for configurations of other computers.
+argument-hint: "[model | configuration | configuration directory]"
 ---
 
 # Optimize the CPU kernels of a vLLM configuration
@@ -18,6 +19,19 @@ the T480's experts at the RAM's speed, chat +5 %
 ([changelog](../../../vllm-t480/changelog.md#the-cpu-experts-kernel-2026-12-13)); the Steam Frame's decoding steps as
 whole-layer C++ ops, chat 7.3 -> 10.2 t/s
 ([README](../../../vllm-frame/README.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)).
+
+## Scope
+
+Arguments: `$ARGUMENTS`
+
+The argument is the name of a model or a configuration, or a configuration directory. Without one, run this skill for
+all configurations of this computer that it covers, starting from the default configuration of the most intelligent
+model. Follow [`optimize-scope.md`](../../../.agents/optimize-scope.md) for finding the configurations, their order, and
+testing the other configurations of the same model. Do not run this skill for configurations that cannot be run on this
+computer.
+
+This skill covers the vLLM configurations in which the CPU computes a part of the model (e.g. MoE experts in RAM), or
+all of it with vLLM's CPU backend. Go through the sections below for one configuration at a time.
 
 ## Before starting
 

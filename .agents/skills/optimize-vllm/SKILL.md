@@ -1,12 +1,26 @@
 ---
 name: optimize-vllm
-description: Optimize a vLLM configuration of this repository for maximum speed and context size while keeping the output quality, by measuring each setting (kv-cache-memory-bytes, int8 KV cache and attention backend, CUDA graph sizes, max-num-seqs and prefill chunk, speculative decoding, CPU KV offloading, quantized embeddings, CPU vision towers, tensor parallelism) with the scripts in ./benchmark. Use when asked to tune, optimize or create a vLLM config YAML or configuration, or to fit a larger context or a model on a GPU with vLLM.
+description: Optimize a vLLM configuration of this repository for maximum speed and context size while keeping the output quality, by measuring each setting (kv-cache-memory-bytes, int8 KV cache and attention backend, CUDA graph sizes, max-num-seqs and prefill chunk, speculative decoding, CPU KV offloading, quantized embeddings, CPU vision towers, tensor parallelism) with the scripts in ./benchmark. Use when asked to tune, optimize or create a vLLM config YAML or configuration, or to fit a larger context or a model on a GPU with vLLM. Optional argument, a model, a configuration or its directory (default, all of this computer that the skill covers, the most intelligent model first). Not for configurations of other computers.
+argument-hint: "[model | configuration | configuration directory]"
 ---
 
 # Optimize a vLLM configuration
 
 The goal: the fastest configuration with the largest context that fits the hardware safely, without a measurable
 loss of output quality. Every change is measured; nothing is set from assumptions alone.
+
+
+## Scope
+
+Arguments: `$ARGUMENTS`
+
+The argument is the name of a model or a configuration, or a configuration directory. Without one, run this skill for
+all configurations of this computer that it covers, starting from the default configuration of the most intelligent
+model. Follow [`optimize-scope.md`](../../../.agents/optimize-scope.md) for finding the configurations, their order, and
+testing the other configurations of the same model. Do not run this skill for configurations that cannot be run on this
+computer.
+
+This skill covers the vLLM configurations (`vllm*`). Go through the sections below for one configuration at a time.
 
 
 ## Before starting

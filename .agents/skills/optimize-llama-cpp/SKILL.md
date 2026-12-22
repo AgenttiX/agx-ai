@@ -1,12 +1,26 @@
 ---
 name: optimize-llama-cpp
-description: Optimize a llama.cpp (llama-server) configuration of this repository for maximum speed and context size while keeping the output quality, by measuring each setting (KV cache type, context, n-cpu-moe, ubatch, flash attention, MTP, vision encoder placement, threads, split mode) with the scripts in ./benchmark. Use when asked to tune, optimize or create a llama.cpp preset or configuration, or to fit a larger context or a model on a GPU.
+description: Optimize a llama.cpp (llama-server) configuration of this repository for maximum speed and context size while keeping the output quality, by measuring each setting (KV cache type, context, n-cpu-moe, ubatch, flash attention, MTP, vision encoder placement, threads, split mode) with the scripts in ./benchmark. Use when asked to tune, optimize or create a llama.cpp preset or configuration, or to fit a larger context or a model on a GPU. Optional argument, a model, a configuration or its directory (default, all of this computer that the skill covers, the most intelligent model first). Not for configurations of other computers.
+argument-hint: "[model | configuration | configuration directory]"
 ---
 
 # Optimize a llama.cpp configuration
 
 The goal: the fastest configuration with the largest context that fits the hardware safely, without a measurable
 loss of output quality. Every change is measured; nothing is set from assumptions alone.
+
+## Scope
+
+Arguments: `$ARGUMENTS`
+
+The argument is the name of a model or a configuration, or a configuration directory. Without one, run this skill for
+all configurations of this computer that it covers, starting from the default configuration of the most intelligent
+model. Follow [`optimize-scope.md`](../../../.agents/optimize-scope.md) for finding the configurations, their order, and
+testing the other configurations of the same model. Do not run this skill for configurations that cannot be run on this
+computer.
+
+This skill covers the llama.cpp configurations (`llama-cpp*`). Go through the sections below for one configuration at a
+time.
 
 ## Before starting
 

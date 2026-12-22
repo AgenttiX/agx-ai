@@ -1,6 +1,7 @@
 ---
 name: optimize-vllm-kernel-cuda
-description: Speed up the compute kernels of a model served with vLLM in this repository (mostly the decode step of small batches) by profiling the served model with the torch profiler, attributing the GPU time per step to kernels by name and grid, and replacing the slow parts with Triton kernels, vLLM settings or algorithmic shortcuts (e.g. drafting from part of the vocabulary), each checked for exactness, speed in CUDA graphs and end-to-end quality. Use when asked to optimize, profile or write the kernels of a vLLM configuration, or when a configuration is already tuned (see optimize-vllm) and more speed has to come from the kernels. For CPU kernels (experts in RAM, vLLM's CPU backend) use optimize-vllm-kernel-cpu, for Vulkan shaders optimize-vllm-kernel-vulkan.
+description: Speed up the compute kernels of a model served with vLLM in this repository (mostly the decode step of small batches) by profiling the served model with the torch profiler, attributing the GPU time per step to kernels by name and grid, and replacing the slow parts with Triton kernels, vLLM settings or algorithmic shortcuts (e.g. drafting from part of the vocabulary), each checked for exactness, speed in CUDA graphs and end-to-end quality. Use when asked to optimize, profile or write the kernels of a vLLM configuration, or when a configuration is already tuned (see optimize-vllm) and more speed has to come from the kernels. For CPU kernels (experts in RAM, vLLM's CPU backend) use optimize-vllm-kernel-cpu, for Vulkan shaders optimize-vllm-kernel-vulkan. Optional argument, a model, a configuration or its directory (default, all of this computer that the skill covers, the most intelligent model first). Not for configurations of other computers.
+argument-hint: "[model | configuration | configuration directory]"
 ---
 
 # Optimize the CUDA kernels of a vLLM configuration
@@ -8,6 +9,19 @@ description: Speed up the compute kernels of a model served with vLLM in this re
 The goal: less GPU time per decode step (or prefill chunk) with the same output, found by measurement rather than
 guesswork. The worked example is `vllm-rtx3090-qwen4` ([changelog](../../../vllm-rtx3090-qwen4/changelog.md#decode-kernels-2026-12-09),
 `qwen4.patch`): Qwen4-35B-A3B on an RTX 3090, generation +23-33 %.
+
+## Scope
+
+Arguments: `$ARGUMENTS`
+
+The argument is the name of a model or a configuration, or a configuration directory. Without one, run this skill for
+all configurations of this computer that it covers, starting from the default configuration of the most intelligent
+model. Follow [`optimize-scope.md`](../../../.agents/optimize-scope.md) for finding the configurations, their order, and
+testing the other configurations of the same model. Do not run this skill for configurations that cannot be run on this
+computer.
+
+This skill covers the vLLM configurations that run on an NVIDIA GPU. Go through the sections below for one configuration
+at a time.
 
 ## Before starting
 

@@ -1,6 +1,7 @@
 ---
 name: optimize-vllm-kernel-vulkan
-description: Speed up the Vulkan compute shaders (GLSL) that vLLM configurations of this repository run on GPUs without a vLLM backend, such as the int4 GEMMs and the int8 attention of prompt chunks on the Adreno 750 (vllm-frame/vulkan_gemm), by timing each dispatch with GPU timestamps, reading the compiled loop in the driver's disassembly (issue cycles, shared-memory loads, register conflicts), measuring the GPU's limits with small probes, and checking each variant for exactness and end-to-end speed. Use when asked to optimize, profile or write Vulkan shaders or kernels for vLLM, or the GPU part of vllm-frame. For CUDA and Triton kernels use optimize-vllm-kernel-cuda, for CPU kernels optimize-vllm-kernel-cpu.
+description: Speed up the Vulkan compute shaders (GLSL) that vLLM configurations of this repository run on GPUs without a vLLM backend, such as the int4 GEMMs and the int8 attention of prompt chunks on the Adreno 750 (vllm-frame/vulkan_gemm), by timing each dispatch with GPU timestamps, reading the compiled loop in the driver's disassembly (issue cycles, shared-memory loads, register conflicts), measuring the GPU's limits with small probes, and checking each variant for exactness and end-to-end speed. Use when asked to optimize, profile or write Vulkan shaders or kernels for vLLM, or the GPU part of vllm-frame. For CUDA and Triton kernels use optimize-vllm-kernel-cuda, for CPU kernels optimize-vllm-kernel-cpu. Optional argument, a model, a configuration or its directory (default, all of this computer that the skill covers, the most intelligent model first). Not for configurations of other computers.
+argument-hint: "[model | configuration | configuration directory]"
 ---
 
 # Optimize the Vulkan kernels of a vLLM configuration
@@ -9,6 +10,20 @@ The goal: less GPU time per prompt chunk with the same output. The worked exampl
 [`vllm-frame/vulkan_gemm`](../../../vllm-frame/vulkan_gemm/README.md#the-gemm-shader-again-2026-12-10) on the Adreno 750
 of the Steam Frame with Turnip: the int4 GEMMs in 30-36 % less GPU time with bit-identical results and prompts
 16-26 % faster in the server, after an earlier round had concluded that there was "no quick fix".
+
+## Scope
+
+Arguments: `$ARGUMENTS`
+
+The argument is the name of a model or a configuration, or a configuration directory. Without one, run this skill for
+all configurations of this computer that it covers, starting from the default configuration of the most intelligent
+model. Follow [`optimize-scope.md`](../../../.agents/optimize-scope.md) for finding the configurations, their order, and
+testing the other configurations of the same model. Do not run this skill for configurations that cannot be run on this
+computer.
+
+This skill covers the vLLM configurations with Vulkan shaders. At the moment these are only those of
+[`vllm-frame`](../../../vllm-frame/README.md), so this skill can be run only on the Steam Frame. Go through the sections
+below for one configuration at a time.
 
 ## Before starting
 
