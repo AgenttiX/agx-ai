@@ -20,7 +20,7 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
     starved of RAM on purpose: run it when the laptop is not in use.
 - **The laptop reads wrong bits from its RAM, the likely cause of the crashes while decoding**
   ([changelog](changelog.md#the-v2-level-zero-adapter-and-the-crash-2026-12-22)): reseat the two memory modules, then test
-  each one alone, in both slots (a pattern test for hours, also next to a running model), and replace the bad part.
+  each one alone, in both slots ([`ramcheck.c`](../agx_ai/benchmark/ramcheck.c) for hours, next to a running model), and replace the bad part.
   - Then a soak of several hours with the OpenCL C replacements of Triton's kernels (`VLLM_XPU_HC_COMBINE_OCL`,
     `VLLM_XPU_QSA_OPS`, `VLLM_XPU_OCL_GDN_FUSE_CONV_SPEC`, `VLLM_XPU_OCL_GDN_NORM`: together 3 % shorter steps), and
     turn them on if it does not crash. Until then they stay off, as a crash could not be explained.

@@ -14,6 +14,7 @@ llama.cpp and vLLM servers.
 | [`media_check`](media_check.py) | any OpenAI-compatible chat server with image or video input |
 | [`llama_cpp.bench_container`](llama_cpp/bench_container.py), [`llama_cpp.kld`](llama_cpp/kld.py), [`llama_cpp.test_server`](llama_cpp/test_server.py) | llama.cpp |
 | [`vllm.test_server`](vllm/test_server.py), [`vllm.prefix_return`](vllm/prefix_return.py), [`vllm.concurrent_agents`](vllm/concurrent_agents.py), [`vllm.parallel_check`](vllm/parallel_check.py), [`vllm.memprobe`](vllm/memprobe.py) | vLLM |
+| [`core_fault`](core_fault.py), [`ramcheck.c`](ramcheck.c) | none: the original fault of a crashed server's core dump (needs sudo), and a test for wrong reads of the RAM |
 
 Run them as modules with `uv run -m agx_ai.benchmark.<module>`, which works in any directory of the repository,
 so that relative paths in the arguments are relative to the current directory. The commands below are run from the
