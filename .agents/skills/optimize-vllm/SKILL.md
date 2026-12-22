@@ -8,12 +8,13 @@ description: Optimize a vLLM configuration of this repository for maximum speed 
 The goal: the fastest configuration with the largest context that fits the hardware safely, without a measurable
 loss of output quality. Every change is measured; nothing is set from assumptions alone.
 
+
 ## Before starting
 
 1. Follow [`AGENTS.md`](../../../AGENTS.md): `git pull --rebase`, `uv run -m agx_ai.hostname` (if it prints "censored", use the
    hardware model instead of the hostname and pass `--hostname` or `LLAMA_BENCH_HOSTNAME` to the benchmarks).
 2. Read [`vllm/OPTIMIZATIONS.md`](../../../vllm/OPTIMIZATIONS.md), the catalog of everything already measured in
-   this repository, and [`vllm/README.md`](../../../vllm/README.md) for what the generic image and `v0.34.patch`
+   this repository, and [`vllm/README.md`](../../../vllm/README.md) for what the generic image and the appropriate `vllm/v*.*.patch`
    provide. Do not re-measure what the catalog already settles for the same model, image and GPU architecture unless
    something relevant has changed.
 3. Read the configuration to optimize (README, `config*.yaml`, compose file, Dockerfile) and the most similar
@@ -26,6 +27,7 @@ loss of output quality. Every change is measured; nothing is set from assumption
 6. Check whether llama.cpp is known to be better for this model and hardware (the catalog's "vLLM or llama.cpp?"
    section and [`llama-cpp/OPTIMIZATIONS.md`](../../../llama-cpp/OPTIMIZATIONS.md)), and say so before investing in
    vLLM.
+
 
 ## Work on test servers
 
@@ -49,12 +51,16 @@ Measure:
 
 A single run varies ±5-10 % (chat ±10 %): repeat close results, alternating the variants.
 
+
 ## Order of the optimization
 
 Go through these in order, since the earlier ones change the memory budget of the later ones. For each one, try the
 candidates from the catalog, measure, and keep the winner.
+If this skill is run for an existing configuration, which already has all the optimizations listed below,
+then start directly from the optimizations in `TODO.md`.
 
 1. **Image.** Prefer the generic image of [`vllm/`](../../../vllm) (stock vLLM + `vX.XX.patch` + pth-flash-attn).
+   However, if the only GPU in this machine is an Intel iGPU, prefer [`vllm-intel/`](../../../vllm-intel).
    If something is missing, extend it there, keeping it compatible with the other configurations (AGENTS.md);
    a separate image (with a workflow in `.github/workflows/`) only for another base image.
 2. **Checkpoint.** Int4 weights (Marlin on Ampere, exllama on gfx906) with a quantized embedding and lm_head (BF16
@@ -84,6 +90,17 @@ candidates from the catalog, measure, and keep the winner.
    catalog first).
 10. **Multiple GPUs or CPU offload** if needed: TP with the P2P workarounds, UVA offload of experts and embeddings,
     or the CPU-expert runtime; measure against llama.cpp on the same hardware.
+11. **Optimizations in TODO.md**: Investigate and implement the optimizations in `TODO.md`,
+    starting from those optimizations that are likely to result in the biggest improvements,
+    or which other optimizations would depend on.
+    Skip those optimizations that require user intervention (e.g. sudo) or system-wide changes,
+    unless requested by the user.
+    Prefer to work on one optimization or a few closely related optimizations at a time.
+    Commit each optimization or set of closely related optimizations
+    when they're ready, and before moving on to the next optimizations.
+    If an optimization is infeasible or doesn't improve the results, then don't enable it, but report it to the user.
+    If the code you have already developed for the optimization would be useful for other setups,
+    then store it in the repository, but disable it by default, e.g. with an environment variable.
 
 Stop when the remaining candidates are within the noise. Leave stable, measured choices over fragile peaks.
 
@@ -93,6 +110,7 @@ replacing slow or fragmented kernels, drafting from part of the vocabulary, othe
 the Vulkan shaders of `vllm-frame`: [`optimize-vllm-kernel-vulkan`](../optimize-vllm-kernel-vulkan/SKILL.md); for
 CPU kernels such as experts in RAM or vLLM's CPU backend:
 [`optimize-vllm-kernel-cpu`](../optimize-vllm-kernel-cpu/SKILL.md)).
+
 
 ## Finish
 
@@ -105,5 +123,10 @@ CPU kernels such as experts in RAM or vLLM's CPU backend:
    that are no longer current there too (whole sections, with a script, so that no number changes; then fix the
    links to them).
 4. Add new findings that apply beyond this configuration to `vllm/OPTIMIZATIONS.md`.
-5. Keep the results in `benchmark/results/`, run `./lint.sh` if Python was changed, restart the production
-   container, and commit (directly to main is fine).
+5. Add the opportunities you have encountered for further optimization in `TODO.md`.
+6. If the model is listed for this host in `litellm/config.yaml`,
+   and if context size or modalities of the model changed (e.g. added vision, video or audio) or are not up to date there,
+   then update `litellm/config.yaml` accordingly, as instructed in `AGENTS.md`.
+7. Keep the results in `benchmark/results/`, run `./lint.sh` if Python was changed, restart the production
+   container if not running on a shared server (on a shared server, stop all your containers when ready),
+   and commit (directly to main is fine).

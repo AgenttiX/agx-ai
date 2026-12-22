@@ -91,6 +91,13 @@ abbreviated as `agx` in the hostnames.
   If it has been fixed, check whether there is a newer tag of the Docker base image (including beta and nightly versions) that includes the fix.
   If yes, then update the base image to it. In the case of vLLM, use the `update-vllm` skill for the update.
   If the bug has not yet been reported upstream, then create a bug report as a Markdown file in this repository.
+- Update the global configuration as needed
+    - When changing the input types of a model (e.g. vision, video, audio), update its entry in `./litellm/config.yaml` accordingly.
+    - When changing the maximum context size of a model, update its `max_input_tokens:` in `./litellm/config.yaml` accordingly.
+      However, if there are configurations with different context sizes for the model on this host,
+      and if none of them is a clear default, then don't add `max_input_tokens:` if it doesn't already exist.
+      (LiteLLM will then fetch it from vLLM automatically.
+      The `max_input_tokens:` is for keeping the information available even when the corresponding vLLM is offline.)
 - Update the documentation as needed
   - Repository-wide files
     - `llama-cpp/OPTIMIZATIONS.md` with llama.cpp optimizations
