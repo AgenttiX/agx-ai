@@ -13,9 +13,7 @@ A commit is a good point for compaction, since the finished work can then be rea
 The mod is enabled for this repository in [`claude/settings.json`](../../settings.json),
 which is linked to `~/.claude/settings.json`:
 - `CLAUDE_CODE_PLUGIN_DIRS` in the `env` block loads the mod in every session.
-  It has the paths of both `~/Git` and `~/git`, and the one that does not exist is skipped.
-  The mod is not loaded on Windows, where the separator is `;` instead of `:`.
-  To load it there as well, add its path to the end of the variable, after a `;`.
+  See [`claude/AGENTS.md`](../../AGENTS.md) for how the paths work on both Linux and Windows.
   The variable has no effect in the `.claude/settings.json` of a project.
 - The setting `projects` limits where the mod is active.
 

@@ -37,7 +37,7 @@
     "pyright-lsp@claude-plugins-official": true
   },
   "env": {
-    "CLAUDE_CODE_PLUGIN_DIRS": "~/Git/agx-ai/claude/mods/compact-after-commit:~/git/agx-ai/claude/mods/compact-after-commit:~/Git/agx-ai/claude/mods/github:~/git/agx-ai/claude/mods/github:;~/Git/agx-ai/claude/mods/github"
+    "CLAUDE_CODE_PLUGIN_DIRS": "~/Git/agx-ai/claude/mods/compact-after-commit:~/git/agx-ai/claude/mods/compact-after-commit:~/Git/agx-ai/claude/mods/github:~/git/agx-ai/claude/mods/github:;~/Git/agx-ai/claude/mods/compact-after-commit;~/Git/agx-ai/claude/mods/github"
   },
   "extraKnownMarketplaces": {
     "centminmod": {

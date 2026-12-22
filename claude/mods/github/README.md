@@ -12,9 +12,7 @@ This plugin uses the token of the GitHub CLI instead: Claude Code runs
 3. Remove `github@claude-plugins-official` from the `enabledPlugins` of the projects.
 
 The plugin is loaded in every session by `CLAUDE_CODE_PLUGIN_DIRS` in [`claude/settings.json`](../../settings.json).
-The paths are separated with `:` on Linux and with `;` on Windows, so the variable has a part for both:
-- On Linux, the paths of both `~/Git` and `~/git` are listed. The part for Windows is skipped as a relative path.
-- On Windows, the path after the `;` is used. The part for Linux is skipped as a path that does not exist.
+See [`claude/AGENTS.md`](../../AGENTS.md) for how the paths work on both Linux and Windows.
 
 Check the connection with `claude mcp list`.
 
