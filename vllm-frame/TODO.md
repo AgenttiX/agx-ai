@@ -133,6 +133,7 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](changelog.md#up-to-7-drafte
 5. **Speculative decoding** (since 2026-12-09: adaptive n-gram drafts; step costs measured on 2026-12-12:
    chat +2-4 %, code context +7 %, measured with skip 0.15 and a 4.3 GB cache by mistake; edits 13.5 t/s at the
    unit's settings; measured again on 2026-12-22, nearly the same;
+   better matches and up to 15 drafts since 2026-12-23: edits 19-20 t/s;
    [changelog](changelog.md#qwen4-35b-a3b-n-gram-step-costs-and-the-full-benchmark-2026-12-12)). A verification step costs
    1.5 / 2.7 / 3.6 times a decoding step for 2 / 5 / 8 tokens, as each token reads its own experts. Qwen's updated MTP drafter (2026-12-07, its shards downloaded) would draft in chats too, but at its
    ~61 % on the RTX 3090 it would gain ~9 % before its own cost (a layer with 256 more experts) and needs memory that

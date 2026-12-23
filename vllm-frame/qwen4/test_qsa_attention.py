@@ -59,6 +59,7 @@ def main() -> None:
         print(f"query {t}: max abs difference {(out[t] - ref).abs().max().item():.2e}")
 
     for name, n, start, topk in (("causal, positions 1000-1063", 64, 1000, False),
+                                 ("verification, 16 tokens from 1200", 16, 1200, True),
                                  ("causal, positions 0-63", 64, 0, False),
                                  ("groups in any order, positions 1200-1231", 32, 1200, True)):
         q = torch.randn(n, hq, d) * 0.5

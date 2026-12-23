@@ -12,7 +12,7 @@
 
 #define KAI_GEMV(f) kai_##f##_matmul_clamp_f32_qai8dxp1x8_qsi4c32p8x8_1x8x32_neon_dotprod
 
-constexpr int64_t kMaxRows = 8;
+constexpr int64_t kMaxRows = 16;
 // The dense projections of at least this many rows with the GEMM kernel (FRAME_QWEN4_GEMM_ROWS, for tests)
 const int64_t kGemmRows = [] {
   const char* e = std::getenv("FRAME_QWEN4_GEMM_ROWS");
@@ -20,11 +20,11 @@ const int64_t kGemmRows = [] {
 }();
 
 // FRAME_QWEN4_DEBUG_TIMING: the time from barrier to barrier, per source line of the stage
-// (per number of tokens of the step, 1-8)
+// (per number of tokens of the step)
 struct StageTimes {
   static constexpr int kLines = 4096;
-  double ticks[9][kLines] = {};
-  int64_t calls[9][kLines] = {};
+  double ticks[kMaxRows + 1][kLines] = {};
+  int64_t calls[kMaxRows + 1][kLines] = {};
   int T = 1;
   int64_t last = 0;
   // The first stage of a parallel region is counted as its line + 2048 (it includes the threads' start)
@@ -92,7 +92,7 @@ class Team {
 template <typename F>
 void run_team(int64_t T, const F& f) {
   const int n = at::get_num_threads();
-  g_stage_times.T = int(std::clamp<int64_t>(T, 1, 8));
+  g_stage_times.T = int(std::clamp<int64_t>(T, 1, kMaxRows));
   Team team(n);
   g_stage_times.last = now_ticks();
   g_stage_times.region_start = true;
@@ -602,7 +602,7 @@ struct DecodeStats {
   int64_t layers = 0, pairs = 0, skipped = 0, late = 0, waited = 0, distinct = 0, shared_rows = 0;
 };
 // Per number of tokens of the step (g_stage_times.T)
-DecodeStats g_decode_stats_by_T[9];
+DecodeStats g_decode_stats_by_T[kMaxRows + 1];
 #define g_decode_stats g_decode_stats_by_T[g_stage_times.T]
 
 // The router's choice for T tokens and the cache: fills m.experts (thread 0). logits [T, E], BF16 values.
@@ -1290,7 +1290,7 @@ at::Tensor decode_ple(at::Tensor& hyper, const at::Tensor& embeddings, const at:
 // the start: ExpertCache::counters)
 std::vector<double> decode_stats() {
   DecodeStats d;
-  for (int b = 1; b <= 8; ++b) {
+  for (int b = 1; b <= kMaxRows; ++b) {
     const DecodeStats& e = g_decode_stats_by_T[b];
     if (stage_timing() && e.layers) {
       int64_t f;

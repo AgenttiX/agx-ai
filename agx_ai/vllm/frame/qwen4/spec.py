@@ -5,7 +5,7 @@ speculative path of `cpu_gdn_attention_core`), but its CPU runner rejects specul
 (`MambaHybridModelState`). Here, with one request at a time: a verification step (one request of 2-MAX_VERIFY tokens
 after a prior state) is computed as a short prompt chunk, and each Gated DeltaNet layer keeps its state and
 convolution history from before the step, and the step's inputs. When drafts are rejected, the runner calls
-`rollback` (vllm-cpu.patch): the states are restored and the accepted tokens computed again, a recurrence over 1-8
+`rollback` (vllm-cpu.patch): the states are restored and the accepted tokens computed again, a recurrence over 1-16
 tokens per layer. The PLE layers' convolution history is rolled back the same way (ple.py). The QSA layers need
 nothing: their caches are indexed by position, and the rejected positions are written again before any query sees
 them (a group of 4 tokens is pooled when its last token is computed, and only later queries select it).
@@ -20,7 +20,7 @@ from typing import Any
 import torch
 
 # The most tokens of a verification step (1 + the drafted tokens)
-MAX_VERIFY = 8
+MAX_VERIFY = 16
 ENABLED = False
 # Per Gated DeltaNet layer of the last verification step: (layer, metadata, slot, conv state, SSM state, mixed_qkv,
 # b, a); the original function of vLLM

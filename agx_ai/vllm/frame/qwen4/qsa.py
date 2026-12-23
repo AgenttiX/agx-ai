@@ -83,7 +83,8 @@ class Qwen4ExpCPUQSABackend(AttentionBackend):
     def get_supported_kernel_block_sizes(kv_cache_spec: KVCacheSpec | None = None) -> list[int | MultipleOf]:  # noqa: ARG004
         # vLLM's hybrid block is then a multiple of 128 tokens (its default block size on the CPU), the smallest that
         # holds a Gated DeltaNet page: 1152 with BF16, 3840 with NVFP4 (customize_spec). The indexer's ring of raw keys
-        # (4 tokens + the drafted ones, rounded up to groups of 4: 12 with up to 7 n-gram drafts) must divide it.
+        # (4 tokens + the drafted ones, rounded up to groups of 4: 20 with up to 15 n-gram drafts) must divide it. (20
+        # does not divide BF16's 1152: with a BF16 cache, use up to 7 drafts, a ring of 12.)
         # (MultipleOf(48) gave blocks of 1056 and 3744 tokens: BF16 prompts in chunks of 2112 instead of 2304.)
         return [MultipleOf(16)]
 

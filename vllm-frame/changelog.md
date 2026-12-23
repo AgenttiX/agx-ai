@@ -205,6 +205,40 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)), the NPU, int8 per-layer
   embeddings (not enough memory), and an int8 lm_head (no Arm kernel).
 
+## Qwen4-35B-A3B: up to 15 n-gram drafts (2026-12-23)
+
+**Edits 6-10 % faster** with up to 15 instead of 7 drafted tokens (`num_speculative_tokens: 15`), chats the same. The
+better drafts below are nearly always right in edits, so the limit of 7 cut most copies short. The whole-layer decoding
+ops now take up to 16 tokens (`kMaxRows` of `decode_step.h`, `MAX_VERIFY` of `spec.py`,
+`FRAME_QWEN4_DECODE_TOKENS`).
+
+The cost of a step (medians of 4315 steps in chats and edits with random draft lengths), now the default of
+`FRAME_NGRAM_STEP_COSTS`:
+
+| Tokens of the step | 1 | 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 |
+|---|---|---|---|---|---|---|---|---|---|
+| ms | 115 | 167 | 261 | 353 | 442 | 521 | 586 | 670 | 708 |
+| Relative | 1 | 1.46 | 2.28 | 3.08 | 3.85 | 4.55 | 5.11 | 5.85 | 6.17 |
+
+In the server (the image of f38e48c with the changed files mounted, alternating, two starts each):
+
+| Test | Up to 7 drafts | Up to 15 drafts |
+|---|---|---|
+| Edit | 18.5 / 18.2 t/s | **19.9 / 19.1 t/s** |
+| Edit after 6400 tokens of code | 17.6 / 17.2 t/s | **19.2 / 18.9 t/s** |
+| Chat | 9.0 / 9.0 t/s | 9.2 / 9.0 t/s |
+
+99 % of the drafts were accepted in the edits in all runs. The simulation had promised 18-22 % for the edits; why the
+server gains only about half of it was not examined.
+
+**Quality:** the replay through verification steps, two runs each with the same library: with 15 drafts mean KL 0.0707 /
+0.0726, NLL 0.2124 / 0.2117; with 7 drafts 0.0701 / 0.0671 and 0.2239 / 0.2027; earlier runs with the NVFP4 cache
+0.067-0.072 and 0.202-0.221. The tests of the QSA ops now cover 16 rows and pass.
+
+**Older images:** they keep the recurrent states of steps of up to 8 tokens only, so with 15 drafts, rejected tokens
+would stay in the states without an error. The model now refuses more drafts than it can roll back. With a BF16 cache,
+the indexer's ring (20 keys with 15 drafts) would not divide the 1152-token blocks: use up to 7 there (not tested).
+
 ## Qwen4-35B-A3B: better n-gram drafts (2026-12-23)
 
 **Edits 14.4 -> 18.4 t/s (+27 %)**, 99 instead of 85 % of the drafts accepted, the same speed in chats. The output does

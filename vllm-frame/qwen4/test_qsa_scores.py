@@ -20,7 +20,7 @@ def reference(q: torch.Tensor, compressed: torch.Tensor, table: torch.Tensor, m:
 
 
 def main() -> None:
-    """Queries of 1-8 tokens against 600-32003 groups in shuffled blocks of 288, 960 or 100 rows.
+    """Queries of 1-16 tokens against 600-32003 groups in shuffled blocks of 288, 960 or 100 rows.
 
     (Blocks of a cache with other requests; with 100 rows, some tiles of 8 keys lie in two blocks.)
     """
@@ -28,7 +28,7 @@ def main() -> None:
     torch.manual_seed(0)
     heads, dim = 4, 128
     for n, m, rows in ((1, 600, 288), (3, 2049, 288), (8, 4097, 288), (1, 8192, 288), (5, 3333, 100), (1, 32003, 960),
-                       (8, 32003, 960)):
+                       (8, 32003, 960), (12, 4099, 100), (15, 8192, 288), (16, 32003, 960)):
         # [blocks, rows, 1, hd] as qsa.py's compressed cache; the op gets the [:, :, 0] view
         cache = torch.randn(64, rows, 1, dim).to(torch.bfloat16)
         table = torch.randperm(64)[: (m + rows - 1) // rows].to(torch.int32)

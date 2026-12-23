@@ -126,6 +126,7 @@ def check_attention() -> None:
     kb, vb = bf.transpose(1, 2).split(D, dim=-1)
     table = torch.randperm(blocks).view(2, -1).to(torch.int32)
     cases = (("decoding, any order", 5, None),
+             ("verification, 16 tokens", 16, (11000, True, 1)),
              ("prompt, causal at 1000", 64, (1000, False, 1)),
              ("prompt, groups at 11000", 32, (11000, True, 1)),
              ("prompt, groups far apart at 11400", 24, (11400, True, 5)))
@@ -164,7 +165,7 @@ def timing() -> None:
     rows, count = _rows(sels)
     qn, zeros = torch.randn(256, HQ, D), torch.zeros(256, dtype=torch.int32)
     for name, (kc, vc) in caches.items():
-        for n in (1, 2, 4, 8):  # decoding and verification steps: n rows of one request, neighbouring selections
+        for n in (1, 2, 4, 8, 16):  # decoding and verification steps: n rows of one request, neighbouring selections
             qv = torch.randn(n, HQ, D)
             groups = torch.randperm(1200)[:512].sort().values
             sel = (groups.unsqueeze(1) * 4 + torch.arange(4)).flatten()

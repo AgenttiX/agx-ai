@@ -319,6 +319,10 @@ class Qwen4ExpCPUForCausalLM(nn.Module, HasInnerState, SupportsMRoPE, IsHybrid):
         use_frame_bf16_linears(self)
         self.decode: DecodePath = DecodePath(self.model)
         if vllm_config.speculative_config is not None:
+            drafts = vllm_config.speculative_config.num_speculative_tokens or 0
+            if drafts >= spec.MAX_VERIFY:
+                # the states of longer steps would not be kept, and rejected drafts would stay in them
+                raise ValueError(f"num_speculative_tokens must be at most {spec.MAX_VERIFY - 1}, not {drafts}")
             spec.enable()
 
     def frame_spec_rollback(self, num_rejected: torch.Tensor) -> None:

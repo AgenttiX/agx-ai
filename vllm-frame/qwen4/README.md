@@ -71,7 +71,7 @@ See [../changelog.md#qwen4-35b-a3b-2026-12-06](../changelog.md#qwen4-35b-a3b-202
   starts them before its first layer). The I/O threads sleep on a futex that a submission wakes for as many threads as
   it has reads (one system call; `notify_all` woke all 16 for every expert, ~30 us of the decoding thread per layer).
 - `decode_register_layer`, `decode_register_qsa`, `decode_layers`, `decode_attn`, `decode_ple`, `decode_mixer`,
-  `decode_rollback` ([decode_step.h](decode_step.h)): decoding and verification steps of up to 8 tokens of one request
+  `decode_rollback` ([decode_step.h](decode_step.h)): decoding and verification steps of up to 16 tokens of one request
   as whole-layer ops, see [../README.md](../changelog.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)
   and the [next section](../changelog.md#qwen4-35b-a3b-hyper-connections-expert-selection-qsa-and-ple-in-the-decoding-ops-2026-12-12).
   `qsa_scores`: the QSA indexer's scores of a few queries (relu(q . key) summed over the heads) for `decode_attn`,

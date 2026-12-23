@@ -16,8 +16,8 @@ from vllm.forward_context import get_forward_context
 from .ops import HAS_OPS
 from .quant import pack_int4
 
-# The most tokens of a step for this path (0: off)
-MAX_TOKENS = int(os.environ.get("FRAME_QWEN4_DECODE_TOKENS", "8")) if HAS_OPS else 0
+# The most tokens of a step for this path (0: off; at most kMaxRows of decode_step.h)
+MAX_TOKENS = int(os.environ.get("FRAME_QWEN4_DECODE_TOKENS", "16")) if HAS_OPS else 0
 
 
 def _int4(layer: Any) -> torch.Tensor:

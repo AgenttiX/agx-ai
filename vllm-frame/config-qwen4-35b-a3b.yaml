@@ -62,7 +62,9 @@ tool-call-parser: qwen3_coder
 distributed-executor-backend: uni
 # Drafts copied from the context (n-gram lookup, CPUNgramProposer of ../agx_ai/vllm/frame/cpu_mtp.py), their recurrent
 # states rolled back by ../agx_ai/vllm/frame/qwen4/spec.py: only as many as pay off by the measured cost of verifying
-# them (FRAME_NGRAM_STEP_COSTS, measured again on 2026-12-22) and each request's acceptance so far. They follow the
+# them (FRAME_NGRAM_STEP_COSTS, measured again on 2026-12-23) and each request's acceptance so far. They follow the
 # longest match of up to 8 tokens, of several the one nearest to the last copy: edits 18.4 t/s, 14.4 with the latest
-# match of up to 4 tokens (changelog.md, 2026-12-23). Requests with logprobs get no drafts.
-speculative-config: {"method": "ngram", "num_speculative_tokens": 7, "prompt_lookup_max": 8, "prompt_lookup_min": 2}
+# match of up to 4 tokens. Up to 15 drafts: edits 6-10 % faster than with 7, chat the same (changelog.md, 2026-12-23).
+# More than 7 need an image with MAX_VERIFY = 16 in qwen4/spec.py (built after 2026-12-23): older ones do not roll
+# back the recurrent states of steps over more than 8 tokens, without an error. Requests with logprobs get no drafts.
+speculative-config: {"method": "ngram", "num_speculative_tokens": 15, "prompt_lookup_max": 8, "prompt_lookup_min": 2}

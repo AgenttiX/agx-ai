@@ -664,7 +664,9 @@ What has given the largest gains, roughly in order:
   from 14.4 to 18.4 t/s (`ngram_match` of `agx_ai/vllm/frame/cpu_mtp.py`). With vLLM's own `ngram`, a larger
   `prompt_lookup_max` alone gives most of it (simulated: 1.82 -> 2.15 times no drafts with 12 instead of 4). Compare
   draft policies offline, on recorded tokens of the server with the measured step costs: seconds instead of a server run
-  each. In chats and questions about code, n-gram drafts gain only 2-4 %.
+  each. In chats and questions about code, n-gram drafts gain only 2-4 %. Up to 15 drafts instead of 7 made edits
+  another 6-10 % faster ([changelog](../vllm-frame/changelog.md#qwen4-35b-a3b-up-to-15-n-gram-drafts-2026-12-23)),
+  about half of what the simulation had promised (18-22 %): use it to rank policies, and the server for the gain.
 - **...unless the drafts are adaptive:** on the Steam Frame (Qwen4-35B-A3B with its experts on the SSD, 2026-12-09,
   [`../vllm-frame`](../vllm-frame/changelog.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)), a step over
   2 / 5 / 8 tokens costs 1.8 / 2.5 / 3.1 decoding steps (1.5 / 2.7 / 3.6 with the whole-layer decoding ops of

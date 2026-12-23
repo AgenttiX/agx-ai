@@ -109,8 +109,9 @@ The variables are in the units, the rest in the configurations, each with commen
   so `prefix-match-unit: 384` keeps the prefix-cache hits fine-grained.
 - **Decoding in C++:** one op per layer instead of ~20 small ones
   ([in the changelog](changelog.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)), and n-gram
-  drafts of up to 7 tokens when they pay off by the measured cost of verifying them
-  ([in the changelog](changelog.md#qwen4-35b-a3b-better-n-gram-drafts-2026-12-23)).
+  drafts of up to 15 tokens when they pay off by the measured cost of verifying them
+  ([in the changelog](changelog.md#qwen4-35b-a3b-up-to-15-n-gram-drafts-2026-12-23)). The configuration needs an image
+  built after 2026-12-23: older ones do not roll back the recurrent states of such long steps.
 - **Prompts in 2304-token chunks**, with about half of the experts' products and the hyper-connections on the GPU
   ([in the changelog](changelog.md#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14)),
   and the Gated DeltaNet and the sparse attention with BF16 matrix instructions.
