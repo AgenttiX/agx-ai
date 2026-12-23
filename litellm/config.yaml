@@ -239,7 +239,19 @@ model_list:
       <<: *with-vision
       max_input_tokens: 1048576
 
-  # ../vllm-radeon-vii-embedding, next to Qwen4 of ../vllm-rtx3090-hyperqwen-qwen4 or Mistral 5 Nano (weights in RAM): text
+  # ../vllm-rtx3090-muse-glimmer: Muse Glimmer 1.5 30B, text, images (up to 16 per request) and a video, 1048576 tokens of
+  # context, up to 4 requests at once (which share 1064584 tokens). The model always reasons: requests take
+  # reasoning_effort (low, medium, high, xhigh); without it, xhigh.
+  - model_name: agx-z2e/meta-models/Muse-Glimmer-1.5-30B
+    litellm_params:
+      model: hosted_vllm/meta-models/Muse-Glimmer-1.5-30B
+      litellm_credential_name: agx-z2e-vllm
+      max_tokens: 32768
+    model_info:
+      <<: *with-video
+      max_input_tokens: 1048576
+
+  # ../vllm-radeon-vii-embedding, next to Qwen4 of ../vllm-rtx3090-hyperqwen-qwen4, Muse Glimmer 1.5 or Mistral 5 Nano (weights in RAM): text
   # and images, 4096 tokens. Their servers are on ports 9933 and 9934, so each has a credential of its own (API base
   # http://<host>:9933/v1 and http://<host>:9934/v1, the API key of the other servers of agx-z2e).
   # The embedding model expects its chat format, which LiteLLM's plain input does not have: clients should use the

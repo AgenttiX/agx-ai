@@ -21,19 +21,33 @@ mm-processor-cache-gb: 1
 
 # The model's maximum
 max-model-len: 1048576
-max-num-seqs: 1
+# Up to 4 requests at once, which share the KV cache. 120 of 120 answers were right with 4 at once.
+max-num-seqs: 4
+# Tokens per prompt chunk. The sliding layers and the drafter reserve cache for a chunk on top of their window.
 max-num-batched-tokens: 2048
+# While other requests generate, a chunk of a prompt (~0.9 s) is computed only in every 8th step.
+prefill-schedule-interval: 8
 
 # The KV cache: 4 bits in the 13 global layers, as the model was trained (kv-cache-dtype auto lets the plugin choose), and bf16
 # in the 39 layers with a sliding window of 2048 tokens and in the drafter. 4.68 GiB are needed for 1048576 tokens.
 # The pages of all layers have 81920 bytes: 256 tokens of a global layer, 80 of a sliding one, 16 of the drafter.
 block-size: 16
 kv-cache-memory-bytes: 5100000000
+# The sliding layers and the drafter keep what a returning prompt needs only at the end of each prompt (vLLM's default, 0) and
+# here also every 20480 tokens. Without that, another question that was 16 tokens or more shorter than the previous one about
+# the same text had no hit at all: 31 min for a prompt of 1M tokens. A smaller interval leaves less room for other
+# conversations: at 20480, these restart points take about as much of the cache as the global layers.
+prefix-cache-retention-interval: 20480
 # Checked only at the start: this much of the VRAM has to be free, next to the desktop.
 gpu-memory-utilization: 0.85
 # The global layers use the attention kernel of the plugin, the others FlashAttention 2.
 attention-config: {"backend_per_kind": {"full_attention": "CUSTOM"}}
 
-# The DFlash2 drafter that was trained for the INT4 checkpoint (1.75 GB)
-speculative-config: {"method": "dflash", "model": "/home/mika/.cache/huggingface/hub/models--meta-models--Muse-Glimmer-1.5-30B-INT4-assistant/snapshots/1966a87abdb368b106ae19d1382667ecf6d0b928", "num_speculative_tokens": 7}
-compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 8]}
+# The DFlash2 drafter that was trained for the INT4 checkpoint (1.75 GB), and drafts from the context (MUSE_LOOKUP in
+# docker-compose.yml). A step takes the same time for up to 16 tokens, so one request gets all 15 drafts that the drafter
+# makes: chat 131 t/s with 7, 147 with 15. With more requests, fewer each: 16 tokens per step with 2 requests, 32 with 4.
+# Sampled (probabilistic) instead of the most likely drafts: chat 124 -> 147 t/s at the model's temperature of 1.0.
+# Block verification accepts at least as many as the standard one. Both leave the distribution of the output unchanged.
+speculative-config: {"method": "dflash", "model": "/home/mika/.cache/huggingface/hub/models--meta-models--Muse-Glimmer-1.5-30B-INT4-assistant/snapshots/1966a87abdb368b106ae19d1382667ecf6d0b928", "num_speculative_tokens": 15, "draft_sample_method": "probabilistic", "rejection_sample_method": "block", "num_speculative_tokens_per_batch_size": [[1, 1, 15], [2, 2, 7], [3, 4, 7]]}
+# CUDA graphs for the steps that occur: 1 to 4 requests with one token, 1 x 16, 2 x 8, 3 x 8 and 4 x 8 tokens
+compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4, 16, 24, 32]}

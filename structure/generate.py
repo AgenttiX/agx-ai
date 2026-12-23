@@ -164,12 +164,16 @@ def machines() -> list[Machine]:
                 # texts of 500 tokens (no generation: an en dash); Qwen3-Embedding-4B with its int8 weights in groups
                 # of 32 (2316-2330 t/s with the HIP attention of 2026-12-14; it retrieves as well as FP16);
                 # EmbeddingGemma 2 with the attention with GEMMs and the tuned rocBLAS solutions of 2026-12-14.
+                # Muse Glimmer 1.5 30B: vllm-rtx3090-muse-glimmer/README.md, Meta's INT4 checkpoint with its DFlash2
+                # drafter and drafts from the context, 1M tokens of context (2026-12-23: chat 158 t/s, 6.4k-token
+                # prompt 2369 t/s).
                 # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): vllm-rtx3090-mistral5/README.md, its experts on
                 # the RTX 3090, the Radeon VII (next to the embedding pair) and the CPU, 1M tokens of context (up
                 # to 4 requests at once and prompt chunks of 8192 tokens, 2026-12-20: chat 138-139 t/s; 6.4k-token
                 # prompt 3298 t/s with the Radeon VII computing its experts in prompts too).
                 [
                     (vllm, "Mistral 5 Nano", "139", "3298"),
+                    (vllm, "Muse Glimmer 1.5", "158", "2369"),
                     (vllm, "Qwen4-35B-A3B", "297", "7014"),
                     (vllm, "Qwen3.8-Flash-Next", "74", "2262"),
                     (vllm, "Qwen3.8-27B", "128", "1713"),

@@ -28,6 +28,45 @@ def _can_pack_output_gate(vllm_config: Any, prefix: str) -> bool:
 
 
 muse_glimmer._can_pack_output_gate = _can_pack_output_gate  # noqa: SLF001
+
+
+
+class _RopeRows:
+    """The rows of the RoPE table (in RAM) for the tokens of a step, read once instead of in each of the 39 layers."""
+
+    def __init__(self) -> None:
+        self.rows: torch.Tensor | None = None
+        self.index: torch.Tensor | None = None
+        self.qk_norm_rope: Any = muse_glimmer.fused_weightless_qk_norm_rope
+        self.forward: Any = muse_glimmer.MuseGlimmerModel.forward
+
+    def patched_forward(self, model: Any, *args: Any, **kwargs: Any) -> Any:
+        """``MuseGlimmerModel.forward``, for a new step."""
+        self.rows = self.index = None
+        try:
+            return self.forward(model, *args, **kwargs)
+        finally:
+            self.rows = self.index = None
+
+    def patched_qk_norm_rope(self, qkv: Any, positions: torch.Tensor, table: torch.Tensor | None, *args: Any) -> Any:
+        """``fused_weightless_qk_norm_rope`` with the rows of the step as the table."""
+        if table is None:
+            return self.qk_norm_rope(qkv, positions, table, *args)
+        if self.rows is None:
+            self.rows = table.index_select(0, positions)
+            self.index = torch.arange(positions.shape[0], device=positions.device, dtype=positions.dtype)
+        return self.qk_norm_rope(qkv, self.index, self.rows, *args)
+
+
+_rope_rows = _RopeRows()
+muse_glimmer.fused_weightless_qk_norm_rope = _rope_rows.patched_qk_norm_rope
+
+
+def _forward(model: Any, *args: Any, **kwargs: Any) -> Any:
+    return _rope_rows.patched_forward(model, *args, **kwargs)
+
+
+muse_glimmer.MuseGlimmerModel.forward = _forward
 # The patches of 14 x 14 pixels that the tower encodes at once (an image or two frames of a video are never split)
 muse_glimmer._VISION_MAX_PATCHES_PER_CHUNK = int(os.environ.get("MUSE_VISION_PATCHES", "8192"))  # noqa: SLF001
 

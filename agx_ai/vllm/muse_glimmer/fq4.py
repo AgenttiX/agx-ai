@@ -44,6 +44,7 @@ from vllm.model_executor.utils import set_weight_attrs  # pyrefly: ignore[missin
 from vllm.utils.torch_utils import direct_register_custom_op  # pyrefly: ignore[missing-import]
 
 from agx_ai.vllm.muse_glimmer import fq4_kernels as kernels
+from agx_ai.vllm.muse_glimmer import gemm_q4
 
 logger: Any = init_logger(__name__)
 
@@ -53,12 +54,14 @@ QUANTIZED = re.compile(r"(?:^|\.)(?:qkv_proj|o_proj|output_gate_proj|gate_up_pro
 LAYER_INDEX = re.compile(r"\blayers\.(\d+)\.")
 
 
-def _linear(x: torch.Tensor, qw: torch.Tensor, ws: torch.Tensor, wo: torch.Tensor, a8: bool) -> torch.Tensor:
-    return kernels.gemm_a8(x, qw, ws, wo) if a8 else kernels.gemm_a16(x, qw, ws, wo)
-
-
-def _linear_fake(x: torch.Tensor, qw: torch.Tensor, ws: torch.Tensor, wo: torch.Tensor, a8: bool) -> torch.Tensor:
+def _linear_a16_fake(x: torch.Tensor, qw: torch.Tensor, ws: torch.Tensor, wo: torch.Tensor) -> torch.Tensor:
     return x.new_empty((x.shape[0], qw.shape[0]), dtype=torch.bfloat16)
+
+
+def _linear_a8_fake(
+    x: torch.Tensor, w: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor
+) -> torch.Tensor:
+    return x.new_empty((x.shape[0], w.shape[0] * gemm_q4.OUT), dtype=torch.bfloat16)
 
 
 def _embedding_fake(
@@ -103,7 +106,8 @@ class FractionalQ4Config(QuantizationConfig):
         if int(config["group_size"]) != kernels.GROUP or int(config["bits"]) != 4:
             raise ValueError(f"{NAME} supports only 4 bits with the group size {kernels.GROUP}")
         model = "vision_encoder" in config
-        return cls(a8=model and os.environ.get("MUSE_ACT", "a8") == "a8", model=model)
+        act = os.environ.get("MUSE_ACT", "a8") if model else os.environ.get("MUSE_DRAFT_ACT", "a8")
+        return cls(a8=act == "a8", model=model)
 
     def get_kv_cache_dtype(self, prefix: str) -> Any:
         """The type of the KV cache of a layer with ``kv-cache-dtype: auto``: 4 bits in the model's global layers."""
@@ -173,11 +177,12 @@ class FractionalQ4LinearMethod(LinearMethodBase):
         """Permute the weights to the layout of the kernels."""
         if not hasattr(layer, "weight_packed"):  # the drafter shares the lm_head of the model
             return
+        parts = (layer.weight_packed.data, layer.weight_scale.data, layer.weight_offset.data)
         with torch.no_grad():
-            weights = kernels.repack(layer.weight_packed.data, layer.weight_scale.data, layer.weight_offset.data)
+            weights: tuple[torch.Tensor, ...] = gemm_q4.pack(*parts) if self.a8 else kernels.repack(*parts)
         for name in ("weight_packed", "weight_scale", "weight_offset"):
             delattr(layer, name)
-        for name, data in zip(("qw", "ws", "wo"), weights, strict=True):
+        for name, data in zip(("w", "scale", "shift") if self.a8 else ("qw", "ws", "wo"), weights, strict=True):
             layer.register_parameter(name, Parameter(data, requires_grad=False))
 
     def apply(self, layer: torch.nn.Module, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
@@ -185,7 +190,10 @@ class FractionalQ4LinearMethod(LinearMethodBase):
         flat = x.reshape(-1, x.shape[-1])
         if flat.stride(-1) != 1:
             flat = flat.contiguous()
-        out = torch.ops.vllm.agx_fq4_linear(flat, layer.qw, layer.ws, layer.wo, self.a8)
+        if self.a8:
+            out = torch.ops.vllm.agx_fq4_linear_a8(flat, layer.w, layer.scale, layer.shift)
+        else:
+            out = torch.ops.vllm.agx_fq4_linear_a16(flat, layer.qw, layer.ws, layer.wo)
         if bias is not None:
             out = out + bias
         return out.reshape(*x.shape[:-1], out.shape[-1])
@@ -230,6 +238,9 @@ class FractionalQ4EmbeddingMethod(QuantizeMethodBase):
 def register() -> None:
     """Register the quantization method and its custom ops in vLLM."""
     register_quantization_config(NAME)(FractionalQ4Config)
-    direct_register_custom_op(op_name="agx_fq4_linear", op_func=_linear, mutates_args=[], fake_impl=_linear_fake)
+    direct_register_custom_op(
+        op_name="agx_fq4_linear_a8", op_func=gemm_q4.linear, mutates_args=[], fake_impl=_linear_a8_fake)
+    direct_register_custom_op(
+        op_name="agx_fq4_linear_a16", op_func=kernels.gemm_a16, mutates_args=[], fake_impl=_linear_a16_fake)
     direct_register_custom_op(
         op_name="agx_fq4_embedding", op_func=kernels.embedding, mutates_args=[], fake_impl=_embedding_fake)

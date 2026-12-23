@@ -30,6 +30,11 @@ constexpr int CELL = 160;    // bytes per token and KV head
 constexpr int PAGE = 256;    // tokens per page
 constexpr float LOG2E = 1.4426950408889634f;
 constexpr float SHIFT = 45.0f;
+// Tiles of keys are skipped if their largest score, as a power of 2, is this much below the largest one of each row.
+#ifndef MUSE_NEGLIGIBLE
+#define MUSE_NEGLIGIBLE 28.0f
+#endif
+constexpr float NEGLIGIBLE = MUSE_NEGLIGIBLE;
 
 __device__ __forceinline__ uint32_t bf16x2(float lo, float hi) {
   uint32_t r;
@@ -207,8 +212,14 @@ __global__ void attention_kernel(const Args a) {
       all[i] = *reinterpret_cast<const float4*>(cell + 128 + 16 * ((item % 8) / 4));
     }
   };
-  if (k_begin < k_end) fetch(k_begin);
-  for (int k0 = k_begin; k0 < k_end; k0 += BK) {
+  // The first tile (the start of the text, which many heads look at), and then from the latest keys to the oldest ones, so
+  // that the largest scores tend to come early and the tiles that do not matter can be skipped.
+  const int tiles = k_begin < k_end ? (k_end - k_begin + BK - 1) / BK : 0;
+  auto tile_start = [&](int i) { return k_begin + (i == 0 ? 0 : tiles - i) * BK; };
+  float most0 = -1e30f, most1 = -1e30f;  // the largest scores so far
+  if (tiles > 0) fetch(tile_start(0));
+  for (int tile = 0; tile < tiles; ++tile) {
+    const int k0 = tile_start(tile);
 #pragma unroll
     for (int i = 0; i < ITEMS; ++i) {
       const int item = threadIdx.x + i * THREADS;
@@ -248,7 +259,7 @@ __global__ void attention_kernel(const Args a) {
     }
     __syncthreads();
     // The next tile arrives while this one is computed.
-    if (k0 + BK < k_end) fetch(k0 + BK);
+    if (tile + 1 < tiles) fetch(tile_start(tile + 1));
     if (active) {
       int d[BK / 8][4];
 #pragma unroll
@@ -286,44 +297,50 @@ __global__ void attention_kernel(const Args a) {
       top0 = fmaxf(top0, __shfl_xor_sync(0xffffffff, top0, 2));
       top1 = fmaxf(top1, __shfl_xor_sync(0xffffffff, top1, 1));
       top1 = fmaxf(top1, __shfl_xor_sync(0xffffffff, top1, 2));
-      const float weight0 = exp2_fast(top0 - SHIFT * LOG2E), weight1 = exp2_fast(top1 - SHIFT * LOG2E);
-      float part0 = 0.0f, part1 = 0.0f;
-      uint32_t p[BK / 16][4];
+      // All 16 rows of the warp: the tile adds less than 64 * 2^-NEGLIGIBLE of what the row has already.
+      const bool skip = __all_sync(0xffffffff, top0 < most0 - NEGLIGIBLE && top1 < most1 - NEGLIGIBLE);
+      most0 = fmaxf(most0, top0);
+      most1 = fmaxf(most1, top1);
+      if (!skip) {
+        const float weight0 = exp2_fast(top0 - SHIFT * LOG2E), weight1 = exp2_fast(top1 - SHIFT * LOG2E);
+        float part0 = 0.0f, part1 = 0.0f;
+        uint32_t p[BK / 16][4];
 #pragma unroll
-      for (int n = 0; n < BK / 8; ++n) {
-        const float e0 = exp2_fast(s[n][0] - top0), e1 = exp2_fast(s[n][1] - top0);
-        const float e2 = exp2_fast(s[n][2] - top1), e3 = exp2_fast(s[n][3] - top1);
-        part0 += e0 + e1;
-        part1 += e2 + e3;
-        half2 h = __floats2half2_rn(e0, e1);
-        p[n / 2][2 * (n % 2)] = *reinterpret_cast<uint32_t*>(&h);
-        h = __floats2half2_rn(e2, e3);
-        p[n / 2][2 * (n % 2) + 1] = *reinterpret_cast<uint32_t*>(&h);
-      }
-      sum0 += part0 * weight0;
-      sum1 += part1 * weight1;
-      // V transposed: the lanes give the rows (keys) of 8 columns; two groups of 8 keys, for two groups of 8 columns.
-      const uint32_t base = shared_address(sv[8 * half_ + row]);
-#pragma unroll
-      for (int n = 0; n < DIM / 8; n += 2) {
-        uint32_t c0[2] = {0, 0}, c1[2] = {0, 0};
-#pragma unroll
-        for (int k = 0; k < BK / 16; ++k) {
-          uint32_t b[4];
-          ldmatrix4_trans(b, base + 16 * ((n + pair) ^ row) + 16 * k * (DIM * 2));
-          mma_f16(c0, p[k], b[0], b[1]);
-          mma_f16(c1, p[k], b[2], b[3]);
+        for (int n = 0; n < BK / 8; ++n) {
+          const float e0 = exp2_fast(s[n][0] - top0), e1 = exp2_fast(s[n][1] - top0);
+          const float e2 = exp2_fast(s[n][2] - top1), e3 = exp2_fast(s[n][3] - top1);
+          part0 += e0 + e1;
+          part1 += e2 + e3;
+          half2 h = __floats2half2_rn(e0, e1);
+          p[n / 2][2 * (n % 2)] = *reinterpret_cast<uint32_t*>(&h);
+          h = __floats2half2_rn(e2, e3);
+          p[n / 2][2 * (n % 2) + 1] = *reinterpret_cast<uint32_t*>(&h);
         }
+        sum0 += part0 * weight0;
+        sum1 += part1 * weight1;
+        // V transposed: the lanes give the rows (keys) of 8 columns; two groups of 8 keys, for two groups of 8 columns.
+        const uint32_t base = shared_address(sv[8 * half_ + row]);
 #pragma unroll
-        for (int i = 0; i < 2; ++i) {
-          const float w = i == 0 ? weight0 : weight1;
-          half2 h;
-          *reinterpret_cast<uint32_t*>(&h) = c0[i];
-          o[n][2 * i] = fmaf(__half2float(h.x), w, o[n][2 * i]);
-          o[n][2 * i + 1] = fmaf(__half2float(h.y), w, o[n][2 * i + 1]);
-          *reinterpret_cast<uint32_t*>(&h) = c1[i];
-          o[n + 1][2 * i] = fmaf(__half2float(h.x), w, o[n + 1][2 * i]);
-          o[n + 1][2 * i + 1] = fmaf(__half2float(h.y), w, o[n + 1][2 * i + 1]);
+        for (int n = 0; n < DIM / 8; n += 2) {
+          uint32_t c0[2] = {0, 0}, c1[2] = {0, 0};
+#pragma unroll
+          for (int k = 0; k < BK / 16; ++k) {
+            uint32_t b[4];
+            ldmatrix4_trans(b, base + 16 * ((n + pair) ^ row) + 16 * k * (DIM * 2));
+            mma_f16(c0, p[k], b[0], b[1]);
+            mma_f16(c1, p[k], b[2], b[3]);
+          }
+#pragma unroll
+          for (int i = 0; i < 2; ++i) {
+            const float w = i == 0 ? weight0 : weight1;
+            half2 h;
+            *reinterpret_cast<uint32_t*>(&h) = c0[i];
+            o[n][2 * i] = fmaf(__half2float(h.x), w, o[n][2 * i]);
+            o[n][2 * i + 1] = fmaf(__half2float(h.y), w, o[n][2 * i + 1]);
+            *reinterpret_cast<uint32_t*>(&h) = c1[i];
+            o[n + 1][2 * i] = fmaf(__half2float(h.x), w, o[n + 1][2 * i]);
+            o[n + 1][2 * i + 1] = fmaf(__half2float(h.y), w, o[n + 1][2 * i + 1]);
+          }
         }
       }
     }

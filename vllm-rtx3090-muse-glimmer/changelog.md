@@ -57,3 +57,101 @@ and 21434 MiB with an image of the largest size (4096 tokens):
 - `ldmatrix` loads 8 rows. If they are 128 bytes apart (or a multiple), they are in the same memory banks and the load takes 8 times
   as long. Nsight Compute showed it as `short_scoreboard` stalls at the matrix products.
 - Error against fp64: 2e-3 to 1e-2 of the output, of which most is the rounding of the output to bf16.
+
+### CUDA kernels for the weights
+
+[`kernels/gemm_q4.cu`](kernels/gemm_q4.cu) replaced the Triton GEMMs. The matrices of all 52 layers, with 8 tokens (a decode step) and 2048
+(a prompt chunk):
+
+| Version | 8 tokens | 2048 tokens |
+|---|---|---|
+| Triton, int8 activations | 25.7 ms | 996 ms |
+| Triton, bf16 activations | 31.5 ms | 1990 ms |
+| CUDA, first version | 23.0 ms | 878 ms |
+| Weights read ahead by chunks instead of groups: 58 instead of 84 registers, so that all blocks of a layer run at once | 20.9 ms | |
+| Prompts: prefetching into the L1 cache, blocks of 64 tokens and 128 outputs | | 728 ms |
+| Centered codes and the offsets in a small matrix product of their own | **20.1 ms** | **710 ms** |
+
+- In a CUDA graph, i.e. without the host's launches between the kernels, the decode step takes 17.0 ms. The memory delivers
+  825-870 GB/s in a plain read, so ~16 ms is the limit.
+- The int8 tensor cores reach 283 TOPS in a loop of matrix products alone, i.e. 364 ms per prompt chunk. Under the real load, the
+  GPU reaches its power limit of 350 W and runs at 1410-1515 MHz instead of 1695-1900. Without the scaling step per group of
+  columns the kernel took 617 instead of 800 ms, which led to the last row of the table.
+- **Tried without success:** larger blocks (128 tokens, or 256 outputs in four passes), which halve the traffic to the L2 cache but
+  need the registers of two blocks (774-1130 ms); prefetching 1 to 4 chunks ahead (within 5 %).
+- **A bug that the timings did not show:** the ring of prefetched weights had 3 places for groups of 4 chunks, so all but the
+  first group used wrong weights, and the server produced garbage. `bench_kernels.py` now checks every shape of the model.
+
+The GPU time of a decode step in the server (7 drafts, before the drafter used the CUDA kernels) was 25.0 ms: 17.8 ms for the
+weights of the model, 3.1 ms for those of the drafter, 1.4 ms for the quantization of the activations (210 launches), 0.5 ms
+for the sliding layers' attention and 0.25 ms for the global one. The GPU waited 0.1 ms. A prompt chunk of 2048 tokens takes 843 ms
+at ~10k tokens of context, of which 703 ms are the weights.
+
+### Speculative decoding
+
+The table is in the [README](README.md#speculative-decoding). In addition: a minimum match of 10 instead of 6 tokens for the drafts from
+the context gave the same (chat 153, edits 532 t/s).
+
+Four requests at once, `concurrent_agents.py --depth 8000 --max-tokens 400`, in total (per agent):
+
+| Drafts with 3-4 requests | 1 agent | 2 agents | 4 agents |
+|---|---|---|---|
+| 3 (16 tokens per step) | 204 (238) t/s | 215 (129) t/s | 274 (91) t/s |
+| **7** (32 tokens per step) | 204 (238) t/s | 211 (122) t/s | 283 (102) t/s |
+
+120 of 120 prompts with a code to repeat were answered correctly with 4 at once.
+
+### Skipping keys that do not matter
+
+In the attention kernel, a tile of 64 keys is skipped after the scores if none of the 16 heads of a token has a score above 2^-28 of
+its largest one so far. The keys are read from the latest to the oldest, after the first tile. In real code, prompts of 100k tokens were
+only 2 % faster (1841 instead of 1802 t/s): one of the 16 heads usually needs the tile.
+
+### 1M tokens of context
+
+`quality_http.py --tests retrieval --depth 1030000` with the final settings (prompts of 1031240 tokens, the lowest reasoning
+effort). The first prompt took 31 min (~550 t/s on average; ~710 t/s at 400k tokens), and the questions
+after it 6-16 s each with their reasoning.
+The server's peak VRAM was 21126 MiB. At the end the GPU was at 88-89 °C and lowered its clock because of the temperature.
+
+| | Single facts | Two facts to combine |
+|---|---|---|
+| Answers of up to 512 tokens | 32/32 | 6/12 (the other 6 were cut off during the reasoning) |
+| The 6 repeated with up to 4096 tokens | | 3 right, 3 wrong: **9/12** |
+
+### Another question about the same text missed the prefix cache
+
+In that test, the second question computed the whole prompt again, for 31 min. vLLM's `prefix-cache-retention-interval` is 0 by
+default: the layers with a sliding window and the drafter keep only what a prompt that continues the previous one needs, i.e.
+the 2048 tokens before its end. A question that was one block of the drafter (16 tokens) shorter needed a block before
+those, and then there was no other place to continue from. Conversations that grow were not affected.
+
+Reproduced with a cache of 940 MB, which prompts of 28k-36k tokens fill as much as 1M tokens fill the normal one: a long
+question about a text, answered with 600 tokens, and then a shorter question about the same text.
+
+| Setting | Second prompt 2 tokens shorter | 37-177 tokens shorter | Tokens from the cache |
+|---|---|---|---|
+| 0 (the default) | 11 of 13 had a hit | 0 of 7 | the last multiple of 1280, or nothing |
+| **20480** | 2 of 2 | 5 of 5 | 20480 of 27.7k-34.7k |
+
+More KV cache (1340 MB) did not help, nor did a longer tail of the drafter in the plugin, as the setting also decides what is
+kept of it. Keeping everything (`None`) was not used: then the sliding layers of one long prompt would push all other
+conversations out of the cache.
+
+### The final configuration
+
+The image `ghcr.io/agenttix/agx-ai/vllm-muse-glimmer` built from this commit, 1M tokens of context and 4 requests:
+
+| | Prompt | Generation |
+|---|---|---|
+| Chat, 12 requests | | 158 t/s |
+| Code context of 6.4k tokens, 3 requests | 2369 t/s | 187 t/s (137-257) |
+| Code context of 32k tokens, 3 requests (one in another run) | 1998 t/s (2225) | 135 t/s, 107-156 (146) |
+| Code context of 100k tokens, one request | 1822 t/s | 109 t/s |
+| Edits, 3 requests (one in another run) | 1522 t/s (1840) | 489 t/s, 431-532 (397) |
+| 1 / 2 / 4 agents with 8k tokens, in total | | 198 / 197 / 268 t/s |
+
+Retrieval 88/88 at 8k and 32k tokens. An image, 4 images, a video, an image of the largest size (4257 tokens, 3.7 s) and a tool
+call were right. VRAM of the server 21130 MiB, and 21710 MiB with the largest image. RAM 17.2 GiB.
+
+The test with 1M tokens above ran before `prefix-cache-retention-interval` was set, which only decides which blocks stay cached.

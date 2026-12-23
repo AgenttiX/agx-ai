@@ -31,6 +31,7 @@ These are the configurations that run the local LLMs.
   - [Optimizations tried in this repository](llama-cpp/OPTIMIZATIONS.md) (Claude Code skill: `/optimize-llama-cpp`)
   - [Native Windows config](llama-cpp-windows/README.md)
   - [AMD Radeon VII (16 GB): custom ROCm container](llama-cpp-radeon-vii/README.md)
+  - [NVIDIA RTX 3090 (24 GB): Muse Glimmer 1.5 30B with Meta's INT4 checkpoint and custom kernels](vllm-rtx3090-muse-glimmer/README.md)
   - [NVIDIA RTX A4000 (2x 16 GB): PaperQA2 RAG](llama-cpp-rtx-a4000/README.md)
   - [NVIDIA RTX 3070 (8 GB)](llama-cpp-rtx3070/README.md)
   - [NVIDIA RTX 3090 (24 GB)](llama-cpp-rtx3090/README.md)

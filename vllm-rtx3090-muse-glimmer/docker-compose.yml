@@ -35,6 +35,11 @@ services:
       VLLM_NO_USAGE_STATS: "1"
       # The activations: int8 per token as the model was trained (a8), or bf16 (a16)
       MUSE_ACT: ${MUSE_ACT-a8}
+      # The drafter's: int8 too, although it was trained with bf16. The acceptance is the same, and chat 9 % faster.
+      MUSE_DRAFT_ACT: ${MUSE_DRAFT_ACT-a8}
+      # If the last 6 tokens or more occurred before in the request, the tokens that followed there are the drafts (0: never).
+      # Code edits 238 -> 550 t/s, chat unchanged.
+      MUSE_LOOKUP: ${MUSE_LOOKUP-6}
       # The token embedding (0.64 GiB) and the weights of the vision tower's layers (3.6 GB) in pinned RAM
       MUSE_EMBED_RAM: ${MUSE_EMBED_RAM-1}
       MUSE_VISION_STREAM: ${MUSE_VISION_STREAM-1}

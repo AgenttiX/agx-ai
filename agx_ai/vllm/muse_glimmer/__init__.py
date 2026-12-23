@@ -7,6 +7,7 @@ A plugin of vLLM (``vllm.general_plugins``), which vLLM loads in each of its pro
 - ``model``: vLLM's model with the vision tower's weights unpacked at load and kept in RAM (``streamed_vision``).
 - ``encoder_ram``: the pixels and embeddings of images and videos in RAM.
 - ``kv_cache``: the 4-bit KV cache of the global attention layers that the checkpoint was trained with.
+- ``lookup``: drafts from the request's own tokens, next to those of the DFlash2 drafter.
 
 See ``vllm-rtx3090-muse-glimmer/README.md``.
 """
@@ -25,11 +26,13 @@ def register() -> None:
         encoder_ram,
         fq4,
         kv_cache,
+        lookup,
     )
 
     fq4.register()
     kv_cache.register()
     encoder_ram.register()
+    lookup.register()
     from vllm import ModelRegistry  # noqa: PLC0415  # pyrefly: ignore[missing-import]
 
     for name in ("MuseGlimmerForConditionalGeneration", "MuseGlimmerForCausalLM"):

@@ -10,7 +10,8 @@ Abbreviations: tg = generation, pp = prompt processing, TTFT = time to the first
 Configurations: [vllm](.) (the generic image and [`v0.34.patch`](v0.34.patch)), [radeon-vii](../vllm-radeon-vii),
 [rtx-a4000](../vllm-rtx-a4000), [rtx3070](../vllm-rtx3070), [rtx3090](../vllm-rtx3090),
 [flash-next](../vllm-rtx3090-flash-next), [hyperqwen](../vllm-rtx3090-hyperqwen),
-[hyperqwen-qwen4](../vllm-rtx3090-hyperqwen-qwen4), [frame](../vllm-frame).
+[hyperqwen-qwen4](../vllm-rtx3090-hyperqwen-qwen4), [muse-glimmer](../vllm-rtx3090-muse-glimmer),
+[frame](../vllm-frame).
 
 ## Order of priority
 
@@ -51,6 +52,15 @@ What has given the largest gains, roughly in order:
 
 ## Freeing VRAM
 
+- **What a step reads only a little of can stay in pinned RAM** (muse-glimmer, 2026-12-23,
+  [`host_tensor.py`](../agx_ai/vllm/muse_glimmer/host_tensor.py)): a tensor over pinned memory made with
+  `__cuda_array_interface__` is a CUDA tensor for PyTorch, Triton and CUDA kernels, which then read it over PCIe. The RoPE
+  table of 1M positions (256 MiB) and the token embedding (int4, 0.64 GiB). Read the rows of a step once and not in every
+  layer: 39 layers took 35 ms of an 860-ms prompt chunk.
+- **Long videos in the VRAM** (muse-glimmer, 2026-12-23, [`encoder_ram.py`](../agx_ai/vllm/muse_glimmer/encoder_ram.py)): vLLM copies the
+  pixels of the whole video to the GPU and sizes the cache of the embeddings by the longest one (76800 tokens of 13 KB each).
+  Both can stay in RAM if the tower encodes in chunks. Also compute the tower's MLPs in chunks of rows: their hidden layer
+  is 4-6 times as wide.
 - **A second GPU for the vision tower before the experts:** with the attention K/V in RAM (hyperqwen-qwen4), every
   layer of routed experts moved to the Radeon VII cost speed (prompts ~7000 t/s with none, ~5200 with 20 layers, ~4000
   with 40; the GPUs wait for each other per layer without micro-batches), while moving only the vision tower there
@@ -171,6 +181,20 @@ What has given the largest gains, roughly in order:
 
 ## KV cache dtype and attention backend
 
+- **A KV cache type of one's own without patching vLLM** (muse-glimmer, vLLM 0.36, 2026-12-23,
+  [`kv_cache.py`](../agx_ai/vllm/muse_glimmer/kv_cache.py)): `register_kv_cache_dtype` with `KVQuantMode.CUSTOM`, a backend registered as
+  `CUSTOM` and selected per kind of layer (`attention-config: {"backend_per_kind": {"full_attention": "CUSTOM"}}`), its
+  `customize_spec` for the bytes per token, and the quantization config's `get_kv_cache_dtype` for the type of each layer. All
+  as a plugin (`vllm.general_plugins`).
+- **Mixed KV types waste memory by their page sizes:** vLLM pads the smaller page unless one size divides the other. With 4 bits
+  in the global and BF16 in the sliding layers (320 and 1024 bytes per token), choose the tokens per page of each type so that
+  the bytes agree (256 and 80 tokens, `block-size: 16`) by replacing `unify_kv_cache_spec_page_size`.
+- **Attention kernels for GeForce Ampere** (muse-glimmer, 2026-12-23, [`attn_q4.cu`](../vllm-rtx3090-muse-glimmer/kernels/attn_q4.cu)): FP16 and
+  BF16 matrix products with FP32 sums run at half rate on GeForce GPUs, int8 ones at full rate. Scores in int8 (K requantized from
+  4 to 8 bits per key) and P V with FP16 sums per tile of 64 keys. **Swizzle shared memory** that `ldmatrix` reads (16-byte
+  column i of row r at i ^ (r % 8)): otherwise its 8 rows are in the same banks, which made the whole kernel 2.1 times slower
+  (`short_scoreboard` stalls at the matrix products in Nsight Compute). If Q and K are normalized, the scores are bounded, and
+  the parts of a row over different keys can be added without a running maximum.
 - **`kv-cache-dtype: int8_per_token_head`** (the format closest to llama.cpp's q8_0) is the default choice: ~2x the
   tokens of BF16. FlashAttention 2 (the Ampere default) supports no quantized cache, so it needs
   `attention-backend: CUSTOM` or `TRITON_ATTN`.
@@ -267,6 +291,12 @@ What has given the largest gains, roughly in order:
 
 ## Quantization formats and checkpoints
 
+- **Fractional zero points** (Meta's `fractional_q4`, Muse Glimmer 1.5 INT4, 2026-12-23,
+  [`gemm_q4.cu`](../vllm-rtx3090-muse-glimmer/kernels/gemm_q4.cu)): W = (q + offset) * scale splits into a product with the centered codes
+  q - 8 and a small one of the sums of the activations per group. The weights stay bit-exact. A CUDA kernel with the weights in
+  the order of the warps' matrix fragments reads them at 95 % of the memory's bandwidth in a decode step (Triton: 60 %).
+- **Check custom kernels in every shape of the model:** a bug in one of several code paths (chosen by the number of outputs) passed a
+  test with two small shapes, and the server's output was garbage at a plausible speed.
 - **Re-using int4 experts across checkpoints:** compressed-tensors `pack-quantized` W4A16 (symmetric, no `g_idx`) has
   the layout of ModelOpt's `INT4_PB_WO` and is the transpose of GPTQ's `qweight`, so the experts of one checkpoint can
   replace the NVFP4 experts of another of the same model without requantizing
@@ -513,6 +543,12 @@ What has given the largest gains, roughly in order:
   contents to the next request with that prefix (Qwen4-35B-A3B with `dbo-schedule: offload-overlap`, 2026-12-06:
   answers like "duct Register Register ..." after a long prompt had left its data in the freed blocks; on a fresh
   server only a zeroed conv state, i.e. slightly worse answers).
+- **Models with a sliding window: set `prefix-cache-retention-interval`** (vLLM 0.36, muse-glimmer, 2026-12-23). At the default of 0,
+  the sliding layers and a DFlash drafter keep only the window before the end of each prompt. Conversations that grow hit it.
+  Another question about the same text that is a few tokens shorter can miss it completely, and then the whole prompt is computed
+  again (31 min for 1M tokens). An interval (a multiple of the common block size, here 20480 tokens) adds places to continue
+  from. The windows kept there take cache from other conversations, so do not make it much smaller. The hit rate of a
+  test that only repeats or extends its prompts does not show this.
 - Test returns with [`../agx_ai/benchmark/vllm/prefix_return.py`](../agx_ai/benchmark/vllm/prefix_return.py) and concurrent agents
   with [`../agx_ai/benchmark/vllm/concurrent_agents.py`](../agx_ai/benchmark/vllm/concurrent_agents.py). Check the
   answers of returning prompts after a long prompt of other content too (it fills the freed blocks with other data):
@@ -558,6 +594,15 @@ What has given the largest gains, roughly in order:
 
 ## Speculative decoding
 
+- **DFlash2 at temperature 1.0: sample the drafts** (muse-glimmer, vLLM 0.36, 2026-12-23): `"draft_sample_method":
+  "probabilistic"` instead of the most likely tokens gave 147 instead of 124 t/s in chats (15 drafts), and
+  `"rejection_sample_method": "block"` accepts at least as many. Neither changes the distribution of the output. For a dense model
+  whose steps are bound by reading the weights, up to 16 tokens cost the same: use all drafts of a block (15 vs. 7: +12 %).
+- **Drafts from the context next to DFlash2** (muse-glimmer, 2026-12-23, [`lookup.py`](../agx_ai/vllm/muse_glimmer/lookup.py)): vLLM's runner has the
+  tokens of all requests on the GPU (`req_states.all_token_ids`, with `prefer_dense_token_history`). If the last 6 occurred
+  before, the tokens after them replace the drafter's: code edits 238 -> 539 t/s, chats unchanged, 26 us per step for 1M
+  tokens. With sampled drafts, the rejection sampler needs a distribution with all probability on the proposed token.
+- **An int8 drafter** that was trained with BF16 activations (DFlash2 of Muse Glimmer 1.5): the same acceptance, chat +9 %.
 - **MTP:** `speculative-config: {"method": "mtp", "num_speculative_tokens": 2}` (Gemma 4 needs its assistant drafter
   as `"model"`). A4000 TP2 Qwen chat 37.5 -> 55.4 t/s; RTX 3070 Gemma +19 %; Meteor Lake iGPU (v2 Level Zero adapter) Gemma 4 E2B
   +40 %, E4B +60 % (3 tokens), Qwen3.6-35B-A3B +47 %. 3 tokens were faster only for edits.
@@ -688,6 +733,9 @@ What has given the largest gains, roughly in order:
   ([details](../vllm-rtx3090-flash-next/changelog.md#routing-bias-toward-the-gpus-and-the-radeon-viis-experts-qwen38_route_bias)).
 - Measure with the `chat`, `depth` and `edit` tests of `bench_http.py`; the raw generation test with
   repeated text gives ~98 % acceptance.
+
+- **Fewer drafts per request with more requests:** `"num_speculative_tokens_per_batch_size": [[1, 1, 15], [2, 2, 7], [3, 4, 7]]`
+  (muse-glimmer) keeps the tokens per step where a CUDA graph and a fast kernel exist.
 
 ## Tensor parallelism (2x RTX A4000)
 
@@ -1756,6 +1804,9 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
 
 ## Power and the host
 
+- **The power limit bounds dense int8 kernels** (RTX 3090 at 350 W, 2026-12-23, muse-glimmer): in prompts the GPU runs at 1410-1515 instead of
+  1695-1900 MHz (`clocks_event_reasons.active` 0x4), so that a kernel that was 3 % faster in a short benchmark made no
+  difference in the server. After several minutes of a 1M-token prompt, the temperature limit (88 °C) came on top.
 - **Laptops whose CPU and GPU share the cooling: limit the CPU's temperature, not only its power** (T480, i7-8550U and
   MX150, Qwen4-35B-A3B with the experts on the CPU, 2026-12-10). The MX150's driver throttles it above 70 °C, down to 139
   of 1911 MHz. With the CPU at 44 W and a trip point of 95 °C, or at 15 W and 85 °C, chat fell from 10.9 to 5.5 t/s and

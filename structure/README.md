@@ -19,7 +19,7 @@ The script also generates the figures of the [models](#models) and renders the s
 with headless Firefox, or with Chrome or Chromium if Firefox is not installed. One of them is required for the PNG output.
 Both native and Flatpak installations work.
 The PNGs are not committed to the repository.
-The logos in [`logos/`](logos) are embedded in the SVGs as data URIs, so each figure is a single self-contained 1892×900
+The logos in [`logos/`](logos) are embedded in the SVGs as data URIs, so each figure is a single self-contained 1892×920
 file that also works in an `<img>` tag, e.g. in a reveal.js slide:
 ```html
 <img src="agx-ai-structure.svg" alt="Structure of the agx-ai local AI server">
