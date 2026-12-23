@@ -35,18 +35,35 @@ PLE table) and one input shard (20 GB); the PLE shard is converted in place. Run
     docker run --rm --gpus all -v ~/.cache/vllm-models:/models -v $PWD:/work -w /work -e PYTHONPATH=/work \
         --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-pascal:latest -m agx_ai.vllm.convert_qwen4_gptq_dp4a \
         processreap/Qwen4-35B-A3B-W4A16 /models/Qwen4-35B-A3B-int4-g32
+
+With ``--ple-table DIR``, the n-gram table is taken from the checkpoint in DIR, which quantize/qwen4_dp4a.py made (FP8,
+20.5 instead of 41 GB), instead of the PLE shard, which then is not downloaded: GPTQ does not change the table. Its
+files are hard-linked if DIR is on the same file system. ``--keep REGEX`` leaves the matching modules in BF16. With
+``HF_HUB_OFFLINE=1``, the shards are read from the Hugging Face cache (and kept there). For the T550 (21 GB):
+
+    uvx --from huggingface_hub hf download processreap/Qwen4-35B-A3B-W4A16 --exclude "model-00001-*" "model_mtp*"
+    docker run --rm --gpus all -m 12g -v vllm-t550-models:/models-vol -v ~/.cache/huggingface:/root/.cache/huggingface \
+        -v $PWD:/work -w /work -e PYTHONPATH=/work -e HF_HUB_OFFLINE=1 --entrypoint python3 \
+        ghcr.io/agenttix/agx-ai/vllm:v0.35 -m agx_ai.vllm.convert_qwen4_gptq_dp4a processreap/Qwen4-35B-A3B-W4A16 \
+        /models-vol/Qwen4-35B-A3B-gptq-int4-g32 --ple-table /models-vol/Qwen4-35B-A3B-int4-g32 \
+        --keep "indexer|\.ple\."
 """
 
 import argparse
 from collections.abc import Iterator
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import struct
 
 # The module runs in a vLLM image; the development environment does not have these packages.
-from huggingface_hub import hf_hub_download, list_repo_files  # pyrefly: ignore[missing-import]
+from huggingface_hub import (  # pyrefly: ignore[missing-import]
+    constants,
+    hf_hub_download,
+    list_repo_files,
+)
 from safetensors import safe_open  # pyrefly: ignore[missing-import]
 from safetensors.torch import save_file  # pyrefly: ignore[missing-import]
 import torch  # pyrefly: ignore[missing-import]
@@ -69,6 +86,7 @@ QUANTIZE_IGNORED: re.Pattern[str] = re.compile(
 PLE_SHARD: str = "model-00001-of-00003.safetensors"
 # The MTP drafter, and its modules kept in FP16: as in the main model, and the drafter's own hyper-connection mixer,
 # which vLLM creates without a quantization config
+NGRAM: str = ".ngram_embedding."  # in the names of the n-gram table's tensors
 MTP_SHARD: str = "model_mtp.safetensors"
 MTP_OUT: str = "converted-mtp.safetensors"
 MTP_KEEP: re.Pattern[str] = re.compile(
@@ -99,8 +117,10 @@ def regroup_scale(s: torch.Tensor) -> tuple[torch.Tensor, int]:
     return s32.to(torch.float16).contiguous(), tiny
 
 
-def convert_shard(path: Path, device: str, stats: dict[str, int]) -> Iterator[dict[str, torch.Tensor]]:
-    """Yield the converted tensors of a shard in groups of at most OUT_SHARD_BYTES."""
+def convert_shard(
+    path: Path, device: str, stats: dict[str, int], keep: re.Pattern[str] | None = None
+) -> Iterator[dict[str, torch.Tensor]]:
+    """Yield the converted tensors of a shard in groups of at most OUT_SHARD_BYTES (keep: modules left in BF16)."""
     out: dict[str, torch.Tensor] = {}
     size = 0
     with safe_open(str(path), framework="pt") as f:
@@ -108,7 +128,7 @@ def convert_shard(path: Path, device: str, stats: dict[str, int]) -> Iterator[di
             if key.startswith("mtp."):
                 continue
             t = f.get_tensor(key)
-            if QUANTIZE.search(key):
+            if QUANTIZE.search(key) and not (keep and keep.search(key.removesuffix(".weight"))):
                 new = quantize(key.removesuffix(".weight"), t, device)
                 stats["quantized"] += 1
             elif key.endswith(".weight_scale"):
@@ -189,10 +209,42 @@ def bf16_to_fp16_in_place(path: Path, chunk: int = 1 << 26) -> dict[str, float]:
     return stats
 
 
-def write_config(out: Path, source: Path, mtp: bool = False) -> None:
+def link_ple_table(source: Path, out: Path) -> list[str]:
+    """The n-gram table of the checkpoint in source as files ple-*.safetensors in out; returns their names.
+
+    Files with nothing else are hard-linked (or copied between file systems), of the others only the table's tensors
+    are written, as vLLM would load the rest too.
+    """
+    index = json.loads((source / "model.safetensors.index.json").read_text())["weight_map"]
+    names = []
+    for i, file in enumerate(sorted({f for k, f in index.items() if NGRAM in k}), start=1):
+        name = f"ple-{i:05d}.safetensors"
+        names.append(name)
+        if (out / name).exists():
+            continue
+        with safe_open(str(source / file), framework="pt") as f:
+            keys = list(f.keys())
+            table = [k for k in keys if NGRAM in k]
+            if len(table) < len(keys):
+                save_file({k: f.get_tensor(k) for k in table}, out / (name + ".part"), metadata={"format": "pt"})
+                (out / (name + ".part")).rename(out / name)
+                continue
+        try:
+            os.link(source / file, out / name)
+        except OSError:
+            shutil.copyfile(source / file, out / (name + ".part"))
+            (out / (name + ".part")).rename(out / name)
+    assert names, f"no n-gram table in {source}"
+    return names
+
+
+def write_config(
+    out: Path, source: Path, mtp: bool = False, keep: re.Pattern[str] | None = None, ple_dtype: str | None = None
+) -> None:
     """The checkpoint's config.json for vLLM v0.34.0's Qwen4Exp with the group-32 quantization config.
 
-    From the GPTQ checkpoint's config.json (source); with mtp, the MTP drafter's unquantized modules stay ignored.
+    From the GPTQ checkpoint's config.json (source); with mtp, the MTP drafter's unquantized modules stay ignored, as
+    those matching keep. ple_dtype: the dtype of the n-gram table, if not the model's.
     """
     config = json.loads(source.read_text())
     config["architectures"] = ["Qwen4ExpForConditionalGeneration"]
@@ -210,8 +262,11 @@ def write_config(out: Path, source: Path, mtp: bool = False) -> None:
     }
     q["ignore"] = [
         name for name in q["ignore"]
-        if not QUANTIZE_IGNORED.search(name) and (not name.startswith("mtp.") or (mtp and MTP_KEEP.search(name)))
+        if (not QUANTIZE_IGNORED.search(name) or (keep and keep.search(name)))
+        and (not name.startswith("mtp.") or (mtp and MTP_KEEP.search(name)))
     ]
+    if ple_dtype is not None:
+        config["text_config"]["ple_embedding_dtype"] = ple_dtype
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
 
 
@@ -256,6 +311,8 @@ def main() -> None:
     parser.add_argument("--mtp", action="store_true", help="add the MTP drafter to an existing output directory")
     parser.add_argument("--update", action="store_true",
                         help="quantize the weights that an existing output directory has in BF16 (repo is not used)")
+    parser.add_argument("--ple-table", type=Path, metavar="DIR", help="take the FP8 n-gram table from this checkpoint")
+    parser.add_argument("--keep", type=re.compile, metavar="REGEX", help="modules to leave in BF16")
     args = parser.parse_args()
     out: Path = args.output
     if args.update:
@@ -281,17 +338,30 @@ def main() -> None:
         print(f"Wrote {MTP_OUT}: {len(tensors)} tensors, {size / 2**20:.0f} MiB", flush=True)
         return
 
-    files = list_repo_files(args.repo, revision=args.revision)
+    cached = bool(constants.HF_HUB_OFFLINE)
+
+    def fetch(name: str) -> Path:
+        """The file of the repository: from the cache with HF_HUB_OFFLINE, else downloaded into tmp."""
+        return Path(hf_hub_download(args.repo, name, revision=args.revision, local_dir=None if cached else tmp))
+
+    if cached:
+        snap = fetch("config.json").parent  # (snapshot_download refuses one without the PLE shard)
+        files = [p.relative_to(snap).as_posix() for p in snap.rglob("*") if p.is_file()]
+    else:
+        files = list_repo_files(args.repo, revision=args.revision)
     for f in files:
         if f.startswith("tokenizer-compat/") or f in (
             "config.json", "generation_config.json", "preprocessor_config.json", "processor_config.json",
             "video_preprocessor_config.json", "LICENSE",
         ):
-            shutil.copyfile(hf_hub_download(args.repo, f, revision=args.revision, local_dir=tmp), out / Path(f).name)
-    write_config(out, out / "config.json")
+            shutil.copyfile(fetch(f), out / Path(f).name)
+    write_config(out, out / "config.json", keep=args.keep, ple_dtype="float8_e4m3fn" if args.ple_table else None)
 
     stats = {"quantized": 0, "regrouped": 0, "tiny_scales": 0}
     shards = sorted(f for f in files if re.fullmatch(r"model-\d+-of-\d+\.safetensors", f) and f != PLE_SHARD)
+    count = int(shards[0].rsplit("-", 1)[1].removesuffix(".safetensors")) - 1 if shards else 1
+    if len(shards) != count:  # e.g. broken links in a copied cache
+        parser.error(f"{len(shards)} of the {count} shards besides {PLE_SHARD} found")
     n = 0
     for shard in shards:
         done = out / f".{shard}.done"
@@ -299,16 +369,19 @@ def main() -> None:
             n = int(done.read_text())
             print(f"{shard}: done", flush=True)
             continue
-        path = Path(hf_hub_download(args.repo, shard, revision=args.revision, local_dir=tmp))
-        for tensors in convert_shard(path, args.device, stats):
+        path = fetch(shard)
+        for tensors in convert_shard(path, args.device, stats, args.keep):
             n += 1
             name = f"converted-{n:05d}.safetensors"
             save_file(tensors, out / (name + ".part"), metadata={"format": "pt"})
             (out / (name + ".part")).rename(out / name)
             print(f"{shard} -> {name}: {len(tensors)} tensors", flush=True)
-        path.unlink()
+        if not cached:
+            path.unlink()
         done.write_text(str(n))
-    if not (out / PLE_SHARD).exists():
+    if args.ple_table:
+        print(f"The n-gram table of {args.ple_table}: {len(link_ple_table(args.ple_table, out))} files", flush=True)
+    elif not (out / PLE_SHARD).exists():
         path = Path(hf_hub_download(args.repo, PLE_SHARD, revision=args.revision, local_dir=tmp))
         print(f"{PLE_SHARD} to FP16: {bf16_to_fp16_in_place(path)}", flush=True)
         path.rename(out / PLE_SHARD)
