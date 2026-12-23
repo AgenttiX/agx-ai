@@ -1,0 +1,74 @@
+name: Publish vLLM Muse Glimmer 1.5 Docker image
+# vLLM with the plugin and the Ampere kernels for Meta's INT4 checkpoint of Muse Glimmer 1.5,
+# see ../../vllm-rtx3090-muse-glimmer/README.md.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "vllm-rtx3090-muse-glimmer/Dockerfile"
+      - "vllm-rtx3090-muse-glimmer/Dockerfile.dockerignore"
+      - "vllm-rtx3090-muse-glimmer/kernels/**"
+      - "agx_ai/vllm/muse_glimmer/**"
+      - ".github/workflows/deploy-docker-vllm-muse-glimmer.yml"
+  workflow_dispatch:
+# A new commit cancels the build of an older one on the same branch, to save GitHub Actions minutes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  push_to_registry:
+    name: Push Docker image to GitHub Container registry
+    runs-on: ubuntu-latest
+    permissions:
+      artifact-metadata: write
+      attestations: write
+      id-token: write
+      contents: read
+      packages: write
+    steps:
+      # The base image is ~25 GB uncompressed.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
+            /usr/local/share/boost /usr/local/.ghcup /usr/share/swift
+          sudo docker image prune --all --force
+          df -h /
+      - name: Log in to GitHub Container registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}/vllm-muse-glimmer
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha
+      - name: Build and push Docker image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          cache-from: type=gha
+          cache-to: type=gha
+          # The build context is the root of the repository, as the modules are in agx_ai/vllm/muse_glimmer.
+          context: "{{defaultContext}}"
+          file: vllm-rtx3090-muse-glimmer/Dockerfile
+          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/amd64
+          provenance: mode=max
+          pull: true
+          push: true
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+      - name: Generate artifact attestation
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/vllm-muse-glimmer
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

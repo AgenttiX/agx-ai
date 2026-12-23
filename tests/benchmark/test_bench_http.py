@@ -304,3 +304,15 @@ def test_gpu_sampler_nvidia_smi_without_driver(monkeypatch: pytest.MonkeyPatch) 
     sampler = bench_http.GpuSampler.__new__(bench_http.GpuSampler)
     assert sampler._query_tool("nvidia-smi") == []  # noqa: SLF001
     assert sampler._names_tool("nvidia-smi") == []  # noqa: SLF001
+
+
+def test_disable_thinking() -> None:
+    """Models that always reason get the lowest effort and tokens for it."""
+    payload = {"model": "Qwen/Qwen4-35B-A3B", "max_tokens": 24}
+    bench_http.disable_thinking(payload)
+    assert payload == {"model": "Qwen/Qwen4-35B-A3B", "max_tokens": 24,
+                       "chat_template_kwargs": {"enable_thinking": False}}
+    payload = {"model": "meta-models/Muse-Glimmer-1.5-30B", "max_tokens": 24}
+    bench_http.disable_thinking(payload)
+    assert payload["reasoning_effort"] == "low"
+    assert payload["max_tokens"] == 24 + bench_http.REASONING_TOKENS

@@ -49,6 +49,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import socket
 import statistics
@@ -117,6 +118,20 @@ EDIT_REQUESTS = [
 #: vLLM's answer to ``chat_template_kwargs`` for a model with Mistral's tokenizer (mistral_common), which has no chat
 #: template (e.g. Mistral 5 Nano)
 MISTRAL_TEMPLATE_ERROR: str = "chat_template is not supported for Mistral tokenizers"
+
+
+#: Models that always reason, whatever ``enable_thinking`` says, and take a ``reasoning_effort`` instead
+ALWAYS_REASONING = re.compile(r"muse-glimmer", re.IGNORECASE)
+#: The tokens that the reasoning of these models gets with the lowest effort, in addition to those of the answer
+REASONING_TOKENS: int = 512
+
+
+def disable_thinking(payload: dict[str, Any]) -> None:
+    """Turn thinking off in a chat request, or for models that always reason, set the lowest effort and allow for it."""
+    payload["chat_template_kwargs"] = {"enable_thinking": False}
+    if ALWAYS_REASONING.search(str(payload.get("model") or "")):
+        payload["reasoning_effort"] = "low"
+        payload["max_tokens"] += REASONING_TOKENS
 
 
 def mistral_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -219,7 +234,7 @@ class Server:
             "cache_prompt": False,
         }
         if not thinking:
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
+            disable_thinking(payload)
         return self.timed("/v1/chat/completions", payload)
 
     def chat_image(self, model: str, png: bytes, text: str, max_tokens: int) -> dict[str, Any]:
@@ -348,7 +363,7 @@ class StreamingServer(Server):
         payload: dict[str, Any] = {"model": model, "messages": [{"role": "user", "content": content}],
                                    "max_tokens": max_tokens, "seed": 42}
         if not thinking:
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
+            disable_thinking(payload)
         return self.stream("/v1/chat/completions", payload)
 
     def chat_image(self, model: str, png: bytes, text: str, max_tokens: int) -> dict[str, Any]:

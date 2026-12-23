@@ -1,0 +1,67 @@
+# Muse Glimmer 1.5 30B (https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4) on the RTX 3090 of agx-z2e: Meta's INT4
+# checkpoint with its DFlash2 drafter, 1M tokens of context, images and video. See README.md for the settings and the
+# measurements behind them.
+#
+#   uv run agx-ai start vllm-rtx3090-muse-glimmer
+#
+# which also starts the embedding model and the reranker of ../vllm-radeon-vii-embedding on the Radeon VII. By hand, after
+# stopping the other configurations of the RTX 3090: docker compose up -d
+# The same port as the other configurations of the RTX 3090 (9931): only one of them runs at a time. The API key is the
+# one of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env).
+
+services:
+  vllm:
+    # vLLM's image for the model with the plugin and the kernels, built by
+    # ../.github/workflows/deploy-docker-vllm-muse-glimmer.yml. Locally (from the root of the repository):
+    # docker build -f vllm-rtx3090-muse-glimmer/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-muse-glimmer .
+    image: ${MUSE_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-muse-glimmer:latest}
+    container_name: vllm-rtx3090-muse-glimmer
+    init: true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - VLLM_API_KEY="$$LLAMA_API_KEY" exec vllm serve --config /etc/vllm/config.yaml
+    env_file:
+      - ../llama-cpp/llama-cpp.env
+    environment:
+      HF_HUB_OFFLINE: "1"
+      VLLM_NO_USAGE_STATS: "1"
+      # The activations: int8 per token as the model was trained (a8), or bf16 (a16)
+      MUSE_ACT: ${MUSE_ACT-a8}
+      # The token embedding (0.64 GiB) and the weights of the vision tower's layers (3.6 GB) in pinned RAM
+      MUSE_EMBED_RAM: ${MUSE_EMBED_RAM-1}
+      MUSE_VISION_STREAM: ${MUSE_VISION_STREAM-1}
+      # The patches that the vision tower encodes at once: 8192 instead of vLLM's 16384 take 0.5 GiB less for a video.
+      MUSE_VISION_PATCHES: ${MUSE_VISION_PATCHES-8192}
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+    ipc: host
+    ulimits:
+      memlock: -1
+    mem_limit: 40g
+    memswap_limit: 40g
+    ports:
+      - "9931:8000"
+    volumes:
+      - ./config.yaml:/etc/vllm/config.yaml:ro
+      - /home/mika/.cache/huggingface/hub:/home/mika/.cache/huggingface/hub:ro
+      # Triton's kernels: the first start compiles them (~1 min more), later starts reuse them.
+      - triton-cache:/root/.triton
+      - cache:/root/.cache
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10m
+
+volumes:
+  triton-cache:
+  cache:

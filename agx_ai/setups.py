@@ -12,7 +12,8 @@ A configuration can also reserve 1 GiB huge pages before the start (needs sudo) 
 runtime to use them, and ``stop`` gives them back after stopping the containers; this is disabled for all
 configurations, so that they start without root (Flash-Next's expert arena uses transparent huge pages instead, see
 ``vllm-rtx3090-flash-next/HOST_TUNING.md``). A configuration can have companions, which are started and stopped with it
-(for ``vllm-rtx3090-hyperqwen-qwen4`` the embedding model and the reranker of ``vllm-radeon-vii-embedding``; for
+(for ``vllm-rtx3090-hyperqwen-qwen4`` and ``vllm-rtx3090-muse-glimmer`` the embedding model and the reranker of
+``vllm-radeon-vii-embedding``; for
 ``vllm-rtx3090-mistral5`` the same pair in its variant with the weights in RAM, started first).
 
 ``stop`` without a directory stops the running containers of all configurations of this repository on this computer,
@@ -106,8 +107,8 @@ class Setup:
 #: of Qwen4 and Flash-Next need the whole Radeon VII.
 _Z2E_GPU_DIRS: tuple[str, ...] = (
     "llama-cpp-rtx3090", "vllm-rtx3090", "vllm-rtx3090-hyperqwen", "vllm-rtx3090-hyperqwen-qwen4",
-    "vllm-rtx3090-flash-next", "vllm-rtx3090-qwen4", "vllm-rtx3090-mistral5", "llama-cpp-radeon-vii",
-    "vllm-radeon-vii", "vllm-radeon-vii-embedding",
+    "vllm-rtx3090-flash-next", "vllm-rtx3090-qwen4", "vllm-rtx3090-mistral5", "vllm-rtx3090-muse-glimmer",
+    "llama-cpp-radeon-vii", "vllm-radeon-vii", "vllm-radeon-vii-embedding",
 )
 
 #: The configurations of the Radeon VII of agx-z2e that run on it alone (the expert workers of the RTX 3090
@@ -145,6 +146,12 @@ SETUPS: dict[str, Setup] = {
         companions=("vllm-radeon-vii-embedding",),
         companion_env={"COMPOSE_FILE": "docker-compose.yml:docker-compose.ram.yml"},
         companions_first=True,
+    ),
+    # Muse Glimmer 1.5 leaves the Radeon VII to the embedding model and the reranker.
+    "vllm-rtx3090-muse-glimmer": Setup(
+        conflicts=tuple(d for d in _Z2E_GPU_DIRS
+                        if d not in ("vllm-rtx3090-muse-glimmer", "vllm-radeon-vii-embedding")),
+        companions=("vllm-radeon-vii-embedding",),
     ),
     "vllm-rtx3090-flash-next": Setup(
         # The 1 GiB huge pages of the arena of the cold experts (55.3 GiB, i.e. 56 pages) need root, so they are

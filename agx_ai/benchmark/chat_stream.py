@@ -28,7 +28,13 @@ import urllib.request
 import uuid
 import zlib
 
-from agx_ai.benchmark.bench_http import MISTRAL_TEMPLATE_ERROR, mistral_payload, pick_models, read_env_key
+from agx_ai.benchmark.bench_http import (
+    MISTRAL_TEMPLATE_ERROR,
+    disable_thinking,
+    mistral_payload,
+    pick_models,
+    read_env_key,
+)
 
 PARAGRAPH = (
     "The quick brown fox jumps over the lazy dog while the river flows quietly past the old mill, "
@@ -89,7 +95,7 @@ class ChatClient:
         if self.model:
             body["model"] = self.model
         if not self.thinking:
-            body["chat_template_kwargs"] = {"enable_thinking": False}
+            disable_thinking(body)
         if self.mistral_template:
             body = mistral_payload(body)
         t_start = time.perf_counter()

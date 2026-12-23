@@ -68,6 +68,7 @@ from agx_ai.benchmark.bench_http import (
     VllmServer,
     build_code_context,
     connect,
+    disable_thinking,
     head_tokens,
     host_name,
     pick_models,
@@ -165,6 +166,8 @@ def chat(server: Server, model: str, content: str, max_tokens: int, thinking: bo
             payload |= {"continue_final_message": True, "add_generation_prompt": False}
     if thinking is not None:
         payload["chat_template_kwargs"] = {"enable_thinking": thinking}
+        if not thinking and not prefill:
+            disable_thinking(payload)
     if logprobs:
         payload |= {"logprobs": True, "top_logprobs": logprobs}
     r = server.request("/v1/chat/completions", payload)

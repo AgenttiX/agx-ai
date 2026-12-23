@@ -1,0 +1,39 @@
+# Muse Glimmer 1.5 30B, Meta's INT4 checkpoint, on the RTX 3090 with 1M tokens of context. See README.md for the
+# measurements behind the settings, and docker-compose.yml for those of the plugin (agx_ai/vllm/muse_glimmer).
+
+# The snapshots of the Hugging Face cache (hf download meta-models/Muse-Glimmer-1.5-30B-INT4, 16.0 GB). The plugin reads the
+# checkpoint as Meta published it (quant_method fractional_q4), without a conversion.
+model: /home/mika/.cache/huggingface/hub/models--meta-models--Muse-Glimmer-1.5-30B-INT4/snapshots/a40eef960bfbb0afd41ced4ba1fc168f46d968bf
+served-model-name: meta-models/Muse-Glimmer-1.5-30B
+dtype: bfloat16
+# The model always reasons; requests choose how much with reasoning_effort (low, medium, high, xhigh; the default is xhigh).
+reasoning-parser: muse_glimmer
+tool-call-parser: muse_glimmer
+enable-auto-tool-choice: true
+
+# Images of up to 4096 tokens (3.2 megapixels), and a video of up to 128 frames (2 per second; 256 tokens or less per two
+# frames). The weights of the vision tower, the pixels and the embeddings are in RAM.
+limit-mm-per-prompt: {"image": 16, "video": 1}
+media-io-kwargs: {"video": {"num_frames": 128}}
+mm-processor-kwargs: {"videos_kwargs": {"num_frames": 128}}
+skip-mm-profiling: true
+mm-processor-cache-gb: 1
+
+# The model's maximum
+max-model-len: 1048576
+max-num-seqs: 1
+max-num-batched-tokens: 2048
+
+# The KV cache: 4 bits in the 13 global layers, as the model was trained (kv-cache-dtype auto lets the plugin choose), and bf16
+# in the 39 layers with a sliding window of 2048 tokens and in the drafter. 4.68 GiB are needed for 1048576 tokens.
+# The pages of all layers have 81920 bytes: 256 tokens of a global layer, 80 of a sliding one, 16 of the drafter.
+block-size: 16
+kv-cache-memory-bytes: 5100000000
+# Checked only at the start: this much of the VRAM has to be free, next to the desktop.
+gpu-memory-utilization: 0.85
+# The global layers use the attention kernel of the plugin, the others FlashAttention 2.
+attention-config: {"backend_per_kind": {"full_attention": "CUSTOM"}}
+
+# The DFlash2 drafter that was trained for the INT4 checkpoint (1.75 GB)
+speculative-config: {"method": "dflash", "model": "/home/mika/.cache/huggingface/hub/models--meta-models--Muse-Glimmer-1.5-30B-INT4-assistant/snapshots/1966a87abdb368b106ae19d1382667ecf6d0b928", "num_speculative_tokens": 7}
+compilation-config: {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 8]}

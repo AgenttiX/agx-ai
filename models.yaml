@@ -26,7 +26,7 @@
 #
 # The results are for the original weights through an API, not for the quantized checkpoints of the configurations or a
 # lower reasoning effort.
-updated: 2026-12-22
+updated: 2026-12-23
 progress_index_version: "1"
 intelligence_index_version: "5.1"
 
@@ -38,6 +38,12 @@ llms:
     progress_index: 323.7
     intelligence_index: 33.3
     evaluated_as: max
+  - model: meta-models/Muse-Glimmer-1.5-30B
+    aa_slug: muse-glimmer-1-5
+    release_date: 2026-12-18
+    progress_index: 323.4
+    intelligence_index: 31.0
+    evaluated_as: xhigh
   - model: Qwen/Qwen3.8-Flash-Next
     aa_slug: qwen3-8-flash-next
     release_date: 2026-08-26

@@ -350,6 +350,10 @@ force-sort-within-sections = true
 "agx_ai/vllm/frame/qwen4/**" = [
     "D102"  # undocumented-public-method
 ]
+# The methods implement vLLM's interfaces, which have more parameters than they need.
+"agx_ai/vllm/muse_glimmer/**" = [
+    "ARG002"  # unused-method-argument
+]
 "tests/**" = [
     # The test functions are documented by their names.
     "D103",    # undocumented-public-function
