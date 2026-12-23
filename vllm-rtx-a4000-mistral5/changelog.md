@@ -1,5 +1,56 @@
 # Changelog
 
+## 2026-12-23: twice the latest K/V rows in the VRAM
+
+Decode steps 6 % shorter at 100k tokens and 5 % at 300k with 129024 rows (the first item of "Measurements" of the TODO.md of 2026-12-22); 96768 are the
+default now, in VRAM from buffers that prompt chunks do not need any more.
+
+**`NEMOCHONK_KV_VRAM=129024`** instead of 64512, ms per decode step in 2 + 2 starts in alternating order, up to 600 generated tokens per prompt (100k: two
+prompts per start):
+
+| Tokens | Chat | 32k | 100k | 300k | Prompt of 300k | Peak VRAM |
+|---|---|---|---|---|---|---|
+| 64512 | 12.64 / 12.65 | 13.26 / 12.95 | 14.60, 14.69 / 14.77, 14.70 | 15.26 / 15.40 | 3225 / 3320 t/s | 15347-15353 / 15284 MiB |
+| **129024** | 12.98 / 12.51 | 12.87 / 13.01 | 14.17, 13.65 / 13.94, 13.54 (**-6 %**) | 14.76 / 14.51 (**-5 %**) | 3344 / 3341 (+2 %) | 15649 / 15585 |
+
+The default is now 96768: with 129024 and the other changes, a prompt of 1M tokens after four agents of 60k tokens and images on all three servers in the
+same start came to 15939 MiB of the ~15986 that a process can get. 96768 rows still have nearly all of a context of 100k tokens. They were
+not compared with the others over several starts.
+
+**Buffers released in prompt chunks** (`release()` in `agx_gdp.py`): the projection of the mixer's input after its convolution (147 MiB; the gate, 11 MiB of it, is
+copied), the old residual streams after each write (136 MiB) and the normalized inputs. Python's callers still refer to them, so their memory is
+given back explicitly. The peak of a prompt is 245 MiB lower (15095 instead of 15340 MiB, 1888 hot experts and 64512 K/V rows), the
+prompts are as fast (3846 and 3801 t/s at 32k and 100k).
+
+**The indexer's scores** (item 7 of the TODO.md): the present tiles are the fastest from 100k positions on (64 queries x 1M positions in 1.8 ms, ~38 TFLOPS), and
+rounding with integer operations instead of conversions was slower. Below 131072 positions, two pages per program instead of one: 3-30 %
+less time for the scores with the same bits, ~0.4 % of a prompt.
+
+### A fault of the large all-reduces, and how it was found
+
+The final test of the version of (9) found 27 of 32 lookups at 300k tokens, where five earlier runs had 29-32, and three of the wrong answers were the same number. Over three
+haystacks (seeds 1-3), the published image had 86 of 96 lookups right and the new one 76. The KLD at 9k and 33k tokens was 0.0012-0.0013, with a noise floor of
+0.0009-0.0010 measured on the same day: too little to see it there, and it had been put down to rounding in (8).
+
+- **The cause:** a large all-reduce ended when the GPU had added all of the other one's pieces, but not when its own copies had left. If a GPU started later than the
+  other one, its last pieces (up to 4 MB) were still being read when the model used their memory again, and the other GPU got wrong values
+  for the last tokens of a chunk. The end now waits for the copies too.
+- **Why the check had missed it:** `check_push.py` kept the inputs. It now overwrites them right after the all-reduce, on GPUs that start apart: 6 wrong results in
+  4000 calls before, none after the fix. (552000 pieces in calls that keep their inputs were all right.)
+- **What found the feature:** the same comparison with fixed experts and without the CPU's share of prompts (`NEMOCHONK_ADAPT=0`, `NEMOCHONK_CPU_PREFILL=0`), in which the KLD at
+  33k tokens was 0.0074 instead of 0.0009, with one feature turned off at a time.
+
+With the fix, against the image published on 2026-12-22 (of commit `8dd6af3`):
+
+| | Published image | With the fault | Fixed |
+|---|---|---|---|
+| KLD as served, 9k / 33k tokens (published: two more starts) | 0.0010-0.0011 / 0.0008 | 0.0011-0.0012 / 0.0014 | 0.0012 / 0.0009 |
+| KLD with fixed experts, 9k / 33k tokens | 0.0010 / 0.0009 | 0.0012 / 0.0074 | 0.0010-0.0012 / 0.0009-0.0011 |
+| 300k tokens, seeds 1 / 2 / 3: lookups of 32 | 32 / 25 / 29 | 25 / 28 / 23 | 32 / 25 / 30 |
+| ... two-step questions of 12 | 9 / 5 / 3 | 6 / 7 / 3 | 5 / 5 / 3 |
+
+The times of the A/B tests of (7) to (9) are not affected.
+
 ## 2026-12-22 (9): 1888 hot experts, in VRAM from the recurrence of prompt chunks
 
 Decode steps another 1.4-2.4 % shorter (item 3 of the TODO.md of 2026-12-22). With the changes below, the GPU waited for the CPU's experts again: in the traces
@@ -30,8 +81,7 @@ means of 2 starts each, with 1888 hot experts:
 | **4096** | 15318 / 15256 | 3850 (-0.7 %) | 3809 (-0.7 %) |
 | 2048 | 15278 / 15216 | 3827 (-1.3 %) | 3795 (-1.1 %) |
 
-The next peak is at the writes of the residual streams (three copies of 136 MiB). The activation of the experts in prompt chunks is computed in place now, which did
-not change the peak.
+The activation of the experts in prompt chunks is computed in place now, which did not change the peak.
 
 ## 2026-12-22 (8): the small kernels of decode steps, and the experts' sum next to the mixer
 
@@ -70,13 +120,14 @@ after them 10-20 µs later, as it had less time to read them into its caches in 
 those blocks. In the first ~25 steps after a prompt, before the hot experts have followed it, the steps are ~0.5 ms *longer*, so that
 the first visible token of the edit test comes ~25 ms (2 %) later: 1688 against 1722 t/s over 10 and 6 starts.
 
-Checks: retrieval 87/88 (88/88 with the published image in the same comparison), mean KLD 0.0012 against it (the noise floor is 0.0010-0.0011),
-1.6 % of the top tokens changed; `parallel_check` with 4 clients: 161 answers, all right; four agents with 16k tokens each 155 and
+Checks: retrieval 87/88 (88/88 with the published image in the same comparison); the KLD measured then (0.0012) had the fault of (7) in it, see
+[2026-12-23](#2026-12-23-twice-the-latest-kv-rows-in-the-vram) for that of the final version; `parallel_check` with 4 clients: 161 answers, all right; four agents with 16k tokens each 155 and
 197 t/s in total. The peak of the VRAM with four agents of 60k tokens and images on all three servers: 15439 / 15348 MiB.
 
 ## 2026-12-22 (7): the all-reduces of prompt chunks through the copy engines
 
-Prompts 2-4.5 % faster, with the same sums bit by bit (item 6 of the TODO.md of 2026-12-22). In the trace of a 32k prompt, NCCL's
+Prompts 2-4.5 % faster, with the same sums bit by bit (item 6 of the TODO.md of 2026-12-22). (The first version, commit `c8fce76`, had a fault,
+fixed on 2026-12-23: see [there](#a-fault-of-the-large-all-reduces-and-how-it-was-found).) In the trace of a 32k prompt, NCCL's
 all-reduces took 1.3 s (GPU 0) and 1.6 s (GPU 1) of ~9 s. A MoE block has two of 48 MB (the outputs of the mixer and of the shared
 experts) and one of 12 MB (the routed experts' latent sum).
 

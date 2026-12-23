@@ -94,7 +94,25 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/gdp.py b/vllm/models/mist
          g, beta = self._gates(decay, beta_logits)
          output.copy_(
              gated_delta_net_decode(
-@@ -1569,7 +1593,8 @@
+@@ -1425,6 +1449,8 @@
+                 query_start_loc=query_start_loc,
+                 metadata=metadata,
+             ).transpose(0, 1)
++            if not self._exports_checkpoints:
++                agx_gdp.release(conv_input)  # agx-ai: forward() has copied the gate
+         else:
+             mixed_qkv = causal_conv1d_update(
+                 mixed_qkv,
+@@ -1540,6 +1566,8 @@
+             ],
+             dim=-1,
+         )
++        if qkv_gate.shape[0] > agx_gdp.STEP_TOKENS:
++            gate = gate.contiguous()  # agx-ai: the rest is released after its use
+         layer_name = _encode_layer_name(self.prefix)
+         decay_beta = (
+             torch.ops.vllm.mistral_large5_gdp_decay_beta(
+@@ -1569,7 +1597,8 @@
          )
          # In the compiled graph: the norm's custom op still picks its launch
          # configuration from the batch size at run time.
@@ -224,11 +242,11 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
      blocks_of_sublayers,
      get_ml5_layer_specs,
  )
-+from vllm.models.mistral.mistral_large5.nvidia import agx_experts, agx_push  # agx-ai
++from vllm.models.mistral.mistral_large5.nvidia import agx_experts, agx_gdp, agx_push  # agx-ai
  from vllm.models.mistral.mistral_large5.nvidia.all_reduce_wide_residual import (
      is_fused_allreduce_wide_residual_enabled,
      warmup_fused_allreduce_wide_residual,
-@@ -521,13 +522,23 @@
+@@ -521,13 +522,27 @@
                  layer_name,
              )
  
@@ -244,6 +262,8 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
 +            # agx-ai: the routed experts read the block's input: start them before the mixer
 +            assert block_input[1][0] is not None
 +            begun = self.mlp.agx_begin(block_input[1][0])
++            if begun is not None:  # nothing else of a prompt chunk reads it
++                agx_gdp.release(block_input[1][0])
 +
 +        with agx_push.Deferred() as later:  # agx-ai: a prompt chunk's all-reduce of the output
 +            if isinstance(self.self_attn, MistralGDPAttention):
@@ -256,10 +276,28 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
 +        if later.started and begun is not None:  # agx-ai: routed experts next to it
 +            begun = self.mlp.experts.advance(begun)
 +        later.join()
++        if normed is not None and gather is None:
++            agx_gdp.release(normed)
  
          connection = self.attention_wide_residual
          update = (
-@@ -656,6 +667,7 @@
+@@ -566,6 +581,7 @@
+                     ffn_w1,
+                     store_normed=False,
+                 )
++            old_streams = residual_streams
+             residual_streams, (ffn_result,) = connection.write_and_read(
+                 residual_streams,
+                 update,
+@@ -573,6 +589,7 @@
+                 (ffn_read,),
+                 reduce_update=reduce_update,
+             )
++            agx_gdp.release(old_streams)  # agx-ai: less VRAM for prompt chunks
+             if overlap is not None and reduce_update and overlap.runs_side_all_reduce:
+                 torch.ops.vllm.mistral_large5_routed_moe_late_fork(
+                     overlap_shortcut, residual_streams, layer_name, 2
+@@ -656,6 +673,7 @@
                          down_proj_input,
                          scatter=scatter,
                          gather_routed=gather if use_local_moe else None,
@@ -267,7 +305,24 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
                      )
                      if scatter is not None:
                          shared_output = maybe_scatter_sublayer(
-@@ -705,6 +717,7 @@
+@@ -676,13 +694,15 @@
+             if extra_update is not None:
+                 update = update + extra_update
+             return connection.write(residual_streams, update), None
+-        return connection.write_and_read(
++        written = connection.write_and_read(
+             residual_streams,
+             update,
+             extra_update,
+             reads_for(self.next_wide_reads()),
+             reduce_update=reduce_update,
+         )
++        agx_gdp.release(residual_streams)
++        return written
+ 
+ 
+ @support_torch_compile
+@@ -705,6 +725,7 @@
                  config.hidden_size,
                  prefix=maybe_prefix(prefix, "embed_tokens"),
              )
@@ -275,7 +330,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
          else:
              self.embed_tokens = PPMissingLayer()
  
-@@ -730,7 +743,11 @@
+@@ -730,7 +751,11 @@
                  num_streams=self.num_residual_streams,
                  has_mxfp8=vllm_config.quant_config is not None,
              )
@@ -288,7 +343,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
  
          self.start_layer, self.end_layer, self.layers = make_layers(
              len(self.layer_specs),
-@@ -931,6 +948,8 @@
+@@ -931,6 +956,8 @@
      pending_bf16_scales: dict[str, torch.Tensor] = {}
  
      for raw_name, tensor in weights:
@@ -297,7 +352,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
          mapped_name = map_name(raw_name)
          if mapped_name is None:
              continue
-@@ -1075,6 +1094,7 @@
+@@ -1075,6 +1102,7 @@
              self.model.make_empty_intermediate_tensors
          )
          self._init_moe_metadata()
@@ -305,7 +360,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
  
      def _init_moe_metadata(self) -> None:
          self.expert_weights = []
-@@ -1083,7 +1103,7 @@
+@@ -1083,7 +1111,7 @@
          for layer in self.model.layers:
              if isinstance(layer, MistralLarge5DecoderLayer) and isinstance(
                  layer.mlp, MistralLatentMoE
@@ -314,7 +369,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
                  example_moe = layer.mlp
                  self.moe_layers.append(layer.mlp.experts)
          self.num_moe_layers = len(self.moe_layers)
-@@ -1160,6 +1180,7 @@
+@@ -1160,6 +1188,7 @@
          return self.model(input_ids, positions, intermediate_tensors, inputs_embeds)
  
      def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
@@ -322,7 +377,7 @@ diff --git a/vllm/models/mistral/mistral_large5/nvidia/model.py b/vllm/models/mi
          return self.logits_processor(self.lm_head, hidden_states)
  
      def _packed_weights_mapper(self) -> WeightsMapper:
-@@ -1251,6 +1272,10 @@
+@@ -1251,6 +1280,10 @@
                  vllm_config.model_config.hf_text_config.rms_norm_eps
              )
          self._sync_moe_metadata_from_language_model()

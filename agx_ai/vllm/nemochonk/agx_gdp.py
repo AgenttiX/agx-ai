@@ -38,6 +38,10 @@ WARPS: int = int(os.environ.get("NEMOCHONK_GDP_WARPS", "1"))
 PART: int = int(os.environ.get("NEMOCHONK_GDP_PART", "4096"))
 
 
+#: The most tokens of a decode step, whose memory belongs to CUDA graphs
+STEP_TOKENS: int = 16
+
+
 def enabled() -> bool:
     """Whether the decode steps use this kernel (NEMOCHONK_GDP, on by default)."""
     return os.environ.get("NEMOCHONK_GDP", "1") == "1"
@@ -125,6 +129,15 @@ def decode(x: torch.Tensor, decay: torch.Tensor, beta: torch.Tensor, a_log: torc
         accepted, K ** -0.5, state.stride(0), indices.stride(0),
         H=heads, HV=HV, K=K, V=V, BV_=BV, UPDATES=beta.shape[2], SPEC=accepted is not None, num_warps=WARPS,
         num_stages=3)
+
+
+def release(x: torch.Tensor) -> None:
+    """Free the memory of a prompt chunk's tensor that nothing reads any more, although callers still refer to it.
+
+    The kernels launched before may still read it: PyTorch gives the memory only to later work of the same stream.
+    """
+    if x.shape[0] > STEP_TOKENS:
+        x.untyped_storage().resize_(0)
 
 
 def gated_norm(norm: Any, x: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:

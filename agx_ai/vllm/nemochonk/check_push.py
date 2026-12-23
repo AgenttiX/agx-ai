@@ -5,8 +5,8 @@ In the image, with no server running (``--gpus all --ipc=private --shm-size 2g``
     python3 -m vllm.models.mistral.mistral_large5.nvidia.check_push
 
 The results have to be the same, bit by bit, for changing shapes (also with the NaN that marks an empty word), also of
-large all-reduces next to other work on the GPUs. The times are those of 100 calls in a CUDA graph, or for the large
-ones those of 10 calls.
+large all-reduces next to other work on the GPUs, and if their input's memory is used again right after them. The times
+are those of 100 calls in a CUDA graph, or for the large ones those of 10 calls.
 """
 
 from collections.abc import Callable
@@ -77,6 +77,25 @@ def run(rank: int) -> None:
         later.join()
         wrong += not (same(first, expected[0]) and same(second, expected[1]) and same(third, expected[1]))
         del z
+
+    overwritten = 0
+    for i in range(4000):  # the memory of the input is used again as soon as the sum is there, on GPUs that start apart
+        x = torch.randn(4096, 3072, device=device).bfloat16()
+        expected = reference(x)
+        if i % 2 == rank:
+            for _ in range(4 + i % 8):
+                busy = busy @ busy / 50
+        if i % 4 < 2:
+            result = push.all_reduce(x)
+        else:
+            source = x.clone()
+            result = push.reduce_parts(lambda rows, out, source=source: out.copy_(source[rows]), (4096, 3072), x)
+            x = torch.empty_like(x)  # the memory of reduce_parts' own input
+        x.fill_(1000)
+        overwritten += not same(result, expected)
+    counts = torch.tensor([overwritten])
+    dist.all_reduce(counts, group=group)  # the other GPU gets the wrong values
+    wrong += int(counts)
 
     def large(f: Callable[[torch.Tensor], torch.Tensor], x: torch.Tensor) -> float:
         times = []

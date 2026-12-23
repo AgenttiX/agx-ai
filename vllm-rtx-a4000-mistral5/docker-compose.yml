@@ -48,8 +48,10 @@ services:
       # The experts in the VRAM follow the usage (+9.4 GiB of RAM: all experts are there too): 4.3 instead of 6.0 cold
       # experts per block and GPU (changelog.md, "The experts follow the conversation")
       NEMOCHONK_ADAPT: ${NEMOCHONK_ADAPT:-1}
-      # The latest n tokens' K/V rows in the VRAM too, 528 bytes for each of 9 layers (306 MB per GPU); 0: none
-      NEMOCHONK_KV_VRAM: ${NEMOCHONK_KV_VRAM:-64512}
+      # The latest n tokens' K/V rows in the VRAM too, 528 bytes for each of 9 layers (460 MB per GPU); 0: none. 129024
+      # instead of 64512 made the decode steps 6 % shorter at 100k and 5 % at 300k tokens, but left only 47 MiB of the VRAM
+      # free in the worst case (changelog.md).
+      NEMOCHONK_KV_VRAM: ${NEMOCHONK_KV_VRAM:-96768}
       # The numbers of drafted tokens: the larger one while the latest drafts were accepted often enough (edits 193 instead
       # of 182 t/s, chat the same); empty: always num_speculative_tokens of config.yaml
       NEMOCHONK_DRAFTS: ${NEMOCHONK_DRAFTS-2,3}

@@ -118,7 +118,7 @@ constexpr size_t FLAG = 128;  // bytes per flag
 
 struct Large {
   cudaStream_t copies, sums;
-  cudaEvent_t ready, summed[SLOTS], done[CALLS];
+  cudaEvent_t ready, sent, summed[SLOTS], done[CALLS];
   uint32_t pieces, calls;
   size_t piece;  // bytes
   char *theirs, *mine;
@@ -180,6 +180,7 @@ void* nemo_large_new(void* theirs, void* mine, size_t piece) {
   error |= cudaStreamCreateWithFlags(&l->copies, cudaStreamNonBlocking);
   error |= cudaStreamCreateWithFlags(&l->sums, cudaStreamNonBlocking);
   error |= cudaEventCreateWithFlags(&l->ready, cudaEventDisableTiming);
+  error |= cudaEventCreateWithFlags(&l->sent, cudaEventDisableTiming);
   for (auto& e : l->summed) error |= cudaEventCreateWithFlags(&e, cudaEventDisableTiming);
   for (auto& e : l->done) error |= cudaEventCreateWithFlags(&e, cudaEventDisableTiming);
   return error || !l->write || !l->wait ? nullptr : l;
@@ -206,6 +207,10 @@ int nemo_large_start(void* state, const void* in, void* out, size_t bytes, cudaS
         reinterpret_cast<uint4*>(static_cast<char*>(out) + at), n);
     error |= cudaEventRecord(l->summed[slot], l->sums);
   }
+  // The call has ended when this GPU has also sent everything: if it started after the other one, all of the other's pieces
+  // are added before its own last ones have left, and the caller would use the memory of in again too early.
+  error |= cudaEventRecord(l->sent, l->copies);
+  error |= cudaStreamWaitEvent(l->sums, l->sent, 0);
   *call = static_cast<int>(l->calls++ % CALLS);
   error |= cudaEventRecord(l->done[*call], l->sums);
   return error ? error : cudaGetLastError();

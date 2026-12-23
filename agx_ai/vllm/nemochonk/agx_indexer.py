@@ -43,10 +43,10 @@ DIM: int = 128
 MAX_SCORES: int = 64 * 1024 * 1024
 #: The prompt chunks' scores by the fused kernel (NEMOCHONK_FUSED_INDEXER=1), else by matrix products over a key copy
 FUSED: bool = os.environ.get("NEMOCHONK_FUSED_INDEXER", "1") == "1"
-#: Tokens x pages of a program of the fused kernel (32 x 1 page and 4 warps were the fastest on the RTX A4000 at
-#: 128k-1M positions)
+#: Tokens x pages of a program of the fused kernel: with 4 warps the fastest on the RTX A4000 at 4k-80k positions, where
+#: it does not compute the tiles' maxima; with them (100k-1M positions), one page was
 BLOCK_M: int = 32
-BLOCK_PAGES: int = 1
+BLOCK_PAGES: int = 2
 #: Positions per tile (PER_THREAD in indexer.cu) whose largest score the fused kernel writes too, so that the top-k
 #: skips the tiles without selected positions; from TILE_WIDTH positions on (GATHER_WIDTH), unless NEMOCHONK_TILES=0
 TILE: int = 16
@@ -216,9 +216,10 @@ def fused_scores(q: torch.Tensor, weights: torch.Tensor, cache: torch.Tensor, pa
     n, heads, _ = q.shape
     width = out.shape[1]
     block = BLOCK_M if n > 16 else 16  # decode steps: the 16 rows of tl.dot's smallest tile
-    grid = (triton.cdiv(n, block), triton.cdiv(width, BLOCK_PAGES * PAGE))
+    pages_each = BLOCK_PAGES if maxima is None else 1
+    grid = (triton.cdiv(n, block), triton.cdiv(width, pages_each * PAGE))
     _SCORE[grid](q, weights, cache, cache.stride(0) * cache.element_size(), pages, lens, out, out.stride(0),
-                 out if maxima is None else maxima, width, n, HEADS=heads, BM=block, PAGES=BLOCK_PAGES, EXACT=exact,
+                 out if maxima is None else maxima, width, n, HEADS=heads, BM=block, PAGES=pages_each, EXACT=exact,
                  TILE=0 if maxima is None else TILE, num_warps=4, num_stages=2)
 
 

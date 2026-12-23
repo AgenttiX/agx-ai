@@ -712,7 +712,11 @@ What has given the largest gains, roughly in order:
   two RTX A4000, a peer copy into a buffer in the other GPU's memory (`cuStreamWriteValue32` after it, `cuStreamWaitValue32` on the other
   side) reaches 23 GB/s, where NCCL, vLLM's custom all-reduce and kernels that read or write over PCIe reach 17-19. It
   needs no SMs, so the model can compute something else meanwhile, and a row-parallel projection can send its first tokens
-  while it computes the others. Prompts 2-4.5 % faster in all.
+  while it computes the others. Prompts 2-4.5 % faster in all. Such a call has ended only when the GPU's own copies have left as well as
+  all of the other's data arrived: without that, the memory of the input was used again too early now and then, which only retrieval at 300k tokens
+  showed clearly
+  ([how it was found](../vllm-rtx-a4000-mistral5/changelog.md#a-fault-of-the-large-all-reduces-and-how-it-was-found)). For a change of the
+  communication or of streams, compare with fixed experts and at depth, and measure the noise floor on the same day.
 - vLLM 0.35 on 2 GPUs uses PyNCCL for the all-reduce: FlashInfer's is not supported for `world_size=2`, the
   symmetric-memory one not on sm_86.
 - Split an embedding server on the same GPUs with TP too, so that the LLM gets an equal KV cache on both GPUs.
