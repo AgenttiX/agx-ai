@@ -125,7 +125,7 @@
 <text x="154" y="565" font-size="18" font-weight="bold" fill="#1f2933" text-anchor="middle">Steam Frame</text>
 <text x="154" y="583" font-size="14" font-weight="normal" fill="#52606d" text-anchor="middle">Snapdragon 8 Gen 3, 16 GB RAM</text>
 <text x="154" y="601" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Qwen4-35B-A3B<tspan font-weight="normal"> (9.4 | 185)</tspan></text>
-<text x="154" y="619" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (19.5 | 557)</tspan></text>
+<text x="154" y="619" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E4B QAT<tspan font-weight="normal"> (19.8 | 557)</tspan></text>
 <text x="154" y="637" font-size="14" font-weight="bold" fill="#30a2ff" text-anchor="middle">Gemma 4 E2B QAT<tspan font-weight="normal"> (29.5 | 1574)</tspan></text>
 <rect x="42.8079" y="819" width="222.384" height="30" rx="15" fill="#ffffff" stroke="#30a2ff" stroke-width="1.5"/>
 <use href="#logo-vllm" x="48.8079" y="823" width="22" height="22"/>

@@ -245,6 +245,20 @@ places between the context lengths; 12 costs nothing in edits, so it is the defa
 
 E2B's 16k-token code context: 22.7 / 22.7 with up to 31, 23.8 with up to 15, 22.2 t/s with MTP only.
 
+**The final configurations** (the image built from f56e211, without mounts; single runs, E2B's long tests with one
+request each):
+
+| Test | E4B | E2B | Qwen4-35B-A3B |
+|---|---|---|---|
+| Chat | 19.8 t/s | 29.3 t/s | 9.1 t/s |
+| Prompt of 2048 tokens | 541.1 t/s | 1463.6 t/s | |
+| 16k-token code context | prompt 480.5, generation 15.2 t/s | prompt 1288.8, generation 20.6 t/s | |
+| Nearly full context (47025 / 129025 tokens) | prompt 397.7, generation 12.6 t/s | prompt 568.1, generation 11.2 t/s | |
+| Edit | 57.9 t/s | 97.4 t/s | 19.6 t/s, after 6400 tokens of code 18.8 t/s |
+
+A copy that runs into the end of the context (E4B with `max-model-len` 8192) stops at exactly 8192 tokens, and all of
+it is right.
+
 ## Qwen4-35B-A3B: up to 15 n-gram drafts (2026-12-23)
 
 **Edits 6-10 % faster** with up to 15 instead of 7 drafted tokens (`num_speculative_tokens: 15`), chats the same. The
