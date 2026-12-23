@@ -657,6 +657,14 @@ What has given the largest gains, roughly in order:
 - **N-gram drafting alone and MTP are bad for MoE models with experts on the CPU or behind PCIe:** verifying more
   tokens reads more experts (flash-next on the RTX 3070: edits 1.7x, everything else 2-4x slower). The same for
   Qwen4-35B-A3B on the MX150 (2026-12-07, 3 drafts): edits 11.7 instead of ~10 t/s, chat 4.2 instead of 10.7.
+- **N-gram drafts: which match to copy from matters more than how many tokens** (2026-12-23, Qwen4-35B-A3B on the CPU,
+  [changelog](../vllm-frame/changelog.md#qwen4-35b-a3b-better-n-gram-drafts-2026-12-23)): the latest earlier occurrence
+  of the last 4 tokens is often the wrong one of several in a file. The longest match of up to 8 tokens, and of equally
+  long ones the one nearest to where the last copy would go on, took the acceptance in edits from 85 to 99 % and edits
+  from 14.4 to 18.4 t/s (`ngram_match` of `agx_ai/vllm/frame/cpu_mtp.py`). With vLLM's own `ngram`, a larger
+  `prompt_lookup_max` alone gives most of it (simulated: 1.82 -> 2.15 times no drafts with 12 instead of 4). Compare
+  draft policies offline, on recorded tokens of the server with the measured step costs: seconds instead of a server run
+  each. In chats and questions about code, n-gram drafts gain only 2-4 %.
 - **...unless the drafts are adaptive:** on the Steam Frame (Qwen4-35B-A3B with its experts on the SSD, 2026-12-09,
   [`../vllm-frame`](../vllm-frame/changelog.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)), a step over
   2 / 5 / 8 tokens costs 1.8 / 2.5 / 3.1 decoding steps (1.5 / 2.7 / 3.6 with the whole-layer decoding ops of

@@ -34,7 +34,7 @@ numbers are from 2026-12-06 to 2026-12-10 with vLLM v0.34.0; v0.35.0 was as fast
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|
-| Qwen4-35B-A3B, int4, experts on the SSD, NVFP4 KV cache, n-gram drafts | **131072** (137029 tokens in 1088 MiB) | ~9.2-9.6 GiB, at least 1.5 GiB left at 120k-130k tokens | chat **9.2 t/s**, edits 14.7 t/s (12.4 after 102k tokens), 8.4 / 8.3 / 7.9 t/s at 6.4k / 16k / 129.5k tokens | **179 t/s** (4k), 135 / 132 t/s at 6.4k / 16k, 133 t/s over 129.5k tokens (16 min) | Text only. Reads the SSD all the time while generating |
+| Qwen4-35B-A3B, int4, experts on the SSD, NVFP4 KV cache, n-gram drafts | **131072** (137029 tokens in 1088 MiB) | ~9.2-9.6 GiB, at least 1.5 GiB left at 120k-130k tokens | chat **9.2 t/s**, edits **18.4 t/s**, 8.4 / 8.3 / 7.9 t/s at 6.4k / 16k / 129.5k tokens | **179 t/s** (4k), 135 / 132 t/s at 6.4k / 16k, 133 t/s over 129.5k tokens (16 min) | Text only. Reads the SSD all the time while generating |
 | Gemma 4 E4B QAT q4_0 (bit-exact from Google's GGUF), int4 embeddings, MTP | 49152 (55610 tokens in 0.5 GiB) | 8.4-8.7 GiB, ~1.05-1.1 GiB left during a 47k-token prompt | chat **18.3-18.4 t/s**, edits 36.6-36.7 t/s, 15.3-15.4 / 14.0 / 12.3 t/s at 16k / 32k / 47k tokens | **556-560 t/s** (2k), 487-498 t/s at 16k, 413-419 t/s at 40k | Image (1280x960) 6.4 s, 30 s of audio ~1.2 s in the tower, 16-frame video ~19 s |
 | Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP | 131072 (137696 tokens in 0.43 GiB) | 8.6 GiB, ~1.3 GiB left during a 129k-token prompt | chat **28.1-28.2 t/s**, edits 54.5 t/s, 23.5-23.9 / 22.7-23.0 / 19.7 t/s at 8k / 16k / 32k tokens | **1574-1617 t/s** (2k), 1285-1349 t/s at 16k | Faster than E4B, but answers fewer retrieval questions. Image 5.2 s |
 
@@ -109,7 +109,8 @@ The variables are in the units, the rest in the configurations, each with commen
   so `prefix-match-unit: 384` keeps the prefix-cache hits fine-grained.
 - **Decoding in C++:** one op per layer instead of ~20 small ones
   ([in the changelog](changelog.md#qwen4-35b-a3b-decoding-steps-without-the-compiled-graph-2026-12-11)), and n-gram
-  drafts of up to 7 tokens when they pay off by the measured cost of verifying them.
+  drafts of up to 7 tokens when they pay off by the measured cost of verifying them
+  ([in the changelog](changelog.md#qwen4-35b-a3b-better-n-gram-drafts-2026-12-23)).
 - **Prompts in 2304-token chunks**, with about half of the experts' products and the hyper-connections on the GPU
   ([in the changelog](changelog.md#qwen4-35b-a3b-a-cache-policy-for-prompts-2304-token-chunks-and-a-gpu-share-of-the-experts-2026-12-14)),
   and the Gated DeltaNet and the sparse attention with BF16 matrix instructions.

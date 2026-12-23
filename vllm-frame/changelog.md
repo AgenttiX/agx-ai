@@ -205,6 +205,39 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)), the NPU, int8 per-layer
   embeddings (not enough memory), and an int8 lm_head (no Arm kernel).
 
+## Qwen4-35B-A3B: better n-gram drafts (2026-12-23)
+
+**Edits 14.4 -> 18.4 t/s (+27 %)**, 99 instead of 85 % of the drafts accepted, the same speed in chats. The output does
+not change, only the guesses that the model verifies. Up to now, the proposer copied from the latest earlier occurrence
+of the last 2-4 tokens, often the wrong one of several places in a file. Now:
+
+- **The longest match of up to 8 tokens** (`prompt_lookup_max` 8 instead of 4), and
+- **of equally long matches, the one nearest to where the last copy would go on**, so that a copy continues in place;
+- the acceptance estimates move more slowly (`FRAME_NGRAM_RATE` 0.1 instead of 0.2);
+- the lookup filters the candidates backwards from the last token instead of comparing windows once per length: 0.1-0.2
+  ms at 130000 tokens for any length (4 tokens 0.2-0.4 ms before, 12 would have taken up to 3.7 ms).
+
+The policies were compared **offline**: the server's tokens of 6 chats, 6 code contexts and 6 edits (1024 to 2239 tokens
+each) recorded once, then each policy replayed on them with the measured step costs in seconds. Generation speed
+relative to no drafts:
+
+| Policy | Chats | Code contexts | Edits | Edits of 12 other files (synthetic) |
+|---|---|---|---|---|
+| Latest match of up to 4 tokens (before) | 1.018 | 1.018 | 1.82 | 1.62 |
+| Latest of up to 12 tokens | 1.018 | 1.026 | 2.15 | 1.94 |
+| Nearest of up to 4 tokens | 1.021 | 1.030 | 2.18 | 2.01 |
+| **Nearest of up to 8 tokens, rate 0.1 (now)** | 1.022 | 1.035 | 2.17 | 2.02 |
+
+So with n-gram drafts, chats and questions about code gain only 2-4 % over no drafts at all. Separate estimates for the
+first and the later drafts, other priors, and minimum matches of 1 or 3 tokens changed less than 1 %.
+
+In the server (the image of f38e48c, the new `cpu_mtp.py` mounted, alternating):
+
+| Test | Before | Now |
+|---|---|---|
+| Edit | 14.4 / 14.5 t/s, 84.8 % accepted | **18.4 / 18.4 t/s**, 99.0 % accepted |
+| Chat | 9.3 / 9.1 t/s | 9.1 / 9.1 t/s |
+
 ## Qwen4-35B-A3B: the attention and the indexer at long contexts (2026-12-22)
 
 Prompts and edits slowed down with the context since it grew to 131072 tokens. The kernels of the QSA layers

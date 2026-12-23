@@ -280,7 +280,7 @@ NGRAM_STEP_COSTS: list[float] = [float(c) for c in os.environ.get(
     "FRAME_NGRAM_STEP_COSTS", "1,1.46,1.81,2.2,2.63,2.95,3.29,3.59").split(",")]
 # The first estimate of the probability that a drafted token is accepted, and the weight of each new observation
 NGRAM_PRIOR: float = float(os.environ.get("FRAME_NGRAM_PRIOR", "0.5"))
-NGRAM_RATE: float = float(os.environ.get("FRAME_NGRAM_RATE", "0.2"))
+NGRAM_RATE: float = float(os.environ.get("FRAME_NGRAM_RATE", "0.1"))
 
 # A test of the verification steps' quality (vllm-frame/qwen4/replay.py --drafts): for requests with
 # trace_decode_token_ids (--enable-trace-replay), the n-gram proposer drafts the trace's next TRACE_DRAFTS tokens, all
@@ -334,6 +334,29 @@ if TRACE_DUMP:
     _cpu_sampler.CPUSampler.__call__ = _sample_and_dump
 
 
+def ngram_match(tokens: np.ndarray, min_n: int, max_n: int, expected: int) -> tuple[int, int]:
+    """Where the longest earlier occurrence of the last n tokens (min_n to max_n) continues, and n; (0, 0) if none.
+
+    Of several equally long ones, the one that continues nearest to the position `expected` (the latest one if it is
+    negative). The candidates are filtered backwards from the last token: ~0.1-0.2 ms for 130000 tokens.
+    """
+    last = len(tokens) - 1
+    # the ends of the matches of n tokens, before the last token, so that a continuation follows
+    ends = np.flatnonzero(tokens[:-1] == tokens[-1])
+    n = 1
+    while ends.size and n < min(max_n, last):
+        longer = ends[ends >= n]
+        longer = longer[tokens[longer - n] == tokens[last - n]]
+        if not longer.size:
+            break
+        ends = longer
+        n += 1
+    if not ends.size or n < min_n:
+        return 0, 0
+    end = ends[-1] if expected < 0 else ends[np.argmin(np.abs(ends + 1 - expected))]
+    return int(end) + 1, n
+
+
 @dataclasses.dataclass(slots=True)
 class _NgramRequest:
     """A request's estimates of the acceptance probability per match length, and its last proposal.
@@ -345,16 +368,22 @@ class _NgramRequest:
     length: int = 0
     n: int = 0
     proposal: np.ndarray | None = None
+    # where the last proposal was copied from (it moves on with the output in the steps without one)
+    source: int = -1
 
 
 class CPUNgramProposer:
     """Drafts by prompt lookup (`"method": "ngram"`), only as many as pay off.
 
-    The proposal is the tokens that followed the latest earlier occurrence of the request's last n tokens
-    (prompt_lookup_max down to prompt_lookup_min), as vLLM's NgramProposer. Each proposal is checked against the
-    tokens that follow, drafted or not, so each request keeps an estimate p of the probability that a proposed token is
-    right if the ones before it were, at no cost, for each length of the match (from NGRAM_PRIOR, each check weighted
-    by NGRAM_RATE). The step drafts the d tokens that maximize the expected tokens per cost,
+    The proposal is the tokens that followed an earlier occurrence of the request's last n tokens, for the largest n
+    that has one (prompt_lookup_max down to prompt_lookup_min), as vLLM's NgramProposer. If there are several, it is
+    the one nearest to where the last proposal's source would have continued, so that a copy goes on in the same place
+    (vLLM: the latest one).
+
+    Each proposal is checked against the tokens that follow, drafted or not, so each request keeps an estimate p of the
+    probability that a proposed token is right if the ones before it were, at no cost, for each length of the match
+    (from NGRAM_PRIOR, each check weighted by NGRAM_RATE). The step drafts the d tokens that maximize the expected
+    tokens per cost,
     (1 + p + ... + p^d) / NGRAM_STEP_COSTS[d] (0 if none beats 1): in chats, the matches of a few tokens are mostly
     coincidences, and a verification step costs as much as 1-2 tokens.
 
@@ -372,7 +401,10 @@ class CPUNgramProposer:
         self.min_n: int = int(spec_config.prompt_lookup_min or self.max_n)
         block = vllm_config.cache_config.mamba_block_size
         self.block_size: int | None = int(block) if block and vllm_config.model_config.is_hybrid else None
-        costs = NGRAM_STEP_COSTS + [NGRAM_STEP_COSTS[-1]] * (self.num_speculative_steps + 1 - len(NGRAM_STEP_COSTS))
+        # beyond the list, each token costs as much more as the last one of the list
+        costs = list(NGRAM_STEP_COSTS)
+        while len(costs) < self.num_speculative_steps + 1:
+            costs.append(2 * costs[-1] - costs[-2] if len(costs) > 1 else costs[-1])
         self.costs: np.ndarray = np.array(costs[: self.num_speculative_steps + 1]) / costs[0]
         self.requests: dict[str, _NgramRequest] = {}
         # The runner's CPURequestState (set by vllm-cpu.patch)
@@ -386,17 +418,6 @@ class CPUNgramProposer:
 
     def dummy_run(self, num_reqs: int, hidden_size: int, dtype: torch.dtype) -> None:
         """Nothing to warm up."""
-
-    def lookup(self, tokens: np.ndarray) -> tuple[np.ndarray, int]:
-        """The proposal after the last n tokens' latest earlier occurrence (the longest such n) and n, or none."""
-        for n in range(min(self.max_n, len(tokens) - 1), self.min_n - 1, -1):
-            # windows that end before the last token, so that a continuation follows
-            windows = np.lib.stride_tricks.sliding_window_view(tokens[:-1], n)
-            hits = np.flatnonzero((windows == tokens[-n:]).all(axis=1))
-            if hits.size:
-                start = int(hits[-1]) + n
-                return tokens[start : start + self.num_speculative_steps], n
-        return tokens[:0], 0
 
     def num_drafts(self, p: float, available: int) -> int:
         """The number of drafts with the most expected tokens per cost."""
@@ -437,8 +458,11 @@ class CPUNgramProposer:
             tokens = self.req_states.all_token_ids[r, :length].numpy()
             state = self.requests.setdefault(req_ids[i], _NgramRequest())
             self.update(state, tokens)
-            proposal, n = self.lookup(tokens)
-            state.length, state.n, state.proposal = length, n, (proposal.copy() if len(proposal) else None)
+            expected = state.source + length - state.length if state.source >= 0 else -1
+            start, n = ngram_match(tokens, self.min_n, self.max_n, expected)
+            proposal = tokens[start : start + self.num_speculative_steps] if n else tokens[:0]
+            state.length, state.n, state.proposal = length, n, (proposal.copy() if n else None)
+            state.source = start if n else expected
             available = len(proposal)
             if self.block_size:
                 # the step computes positions length - 1 .. length - 1 + the drafts
