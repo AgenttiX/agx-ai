@@ -1,6 +1,7 @@
 # vLLM image
 
 The vLLM optimizations tried in this repository are collected in [`OPTIMIZATIONS.md`](OPTIMIZATIONS.md).
+Why vLLM's Rust front-end is not enabled is in [`RUST.md`](RUST.md).
 
 `ghcr.io/agenttix/agx-ai/vllm`: the official vLLM image for NVIDIA GPUs with a few fixes, not specific to any
 machine, for x86-64 and ARM64 (the patch applied to both variants of the v0.31.0 base image, checked on 2026-10-11; for v0.33.0 and

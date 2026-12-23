@@ -1830,6 +1830,10 @@ vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-open
   [Memory](../vllm-frame/changelog.md#memory-of-the-python-processes-2026-12-02)); the GPU servers have RAM to spare,
   but the same changes would apply to `v0.34.patch`.
 
+- **The Rust front-end** (`VLLM_USE_RUST_FRONTEND=1`) is not enabled (2026-12-23): it lacks e.g. embeddings, reranking,
+  `media-io-kwargs`, Mistral's chat format and the images of some models. Generation was as fast as with the Python one
+  (Muse Glimmer 1.5, text only): [`RUST.md`](RUST.md).
+
 ## Power and the host
 
 - **The power limit bounds dense int8 kernels** (RTX 3090 at 350 W, 2026-12-23, muse-glimmer): in prompts the GPU runs at 1410-1515 instead of
