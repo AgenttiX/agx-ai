@@ -3,6 +3,46 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## NVFP4 prompts with FP16 pair products (2026-12-23)
+
+The NVFP4 prefill attention of [`../vllm/patches/qsa_cc.cu`](../vllm/patches/qsa_cc.cu) can now use `half2` products as
+the FP8 one, and does by default here. An E2M1 value times its E4M3 scale has at most 6 significant bits, so the decoded
+values are exact in FP16; from there on it is the FP8 kernel. One layer of a 3264-token chunk over 2048 of 29k keys
+(medians of 22 alternating rounds):
+
+| | FP32 products, 4 heads per warp | `half2`, 4 heads per warp |
+|---|---|---|
+| NVFP4 | 114.4 ms (before) | **97.4 ms** |
+| FP8 | 108.1 ms | 90.7 ms |
+
+The outputs differ from the FP32 products' by at most 1.1e-2 (mean 3.2e-4), as with FP8 (1.1e-2, 3.3e-4).
+
+**In the server, the gain is within the noise.** Four servers in turn (`VLLM_QSA_CC_VARIANT=3` and `=2`), prompts in t/s:
+
+| | `half2` | FP32 |
+|---|---|---|
+| 4096 tokens | 328 / 325 | 316 / 327 |
+| 16k tokens (2 requests each) | 332 / 316 | 301 / 305 |
+| 32k tokens (2 requests each) | 310 / 323 | 308 / 326 |
+
+17 ms in each of the 10 QSA layers are ~2 % of a chunk's ~10 s. So the FP32 products did not explain the up to 10 % by
+which [NVFP4's prompts were slower than FP8's on 2026-12-22](#nvfp4-kv-cache-2026-12-22): with both kinds, they are now
+as fast as FP8's were then (330 at 16k, 278 at 32k). That difference was variation between the servers.
+
+## The kernels compiled before the weights (2026-12-23)
+
+All kernels of a new image are now compiled when the model is created (`compile_kernels_early` in
+[`dp4a_w4a8.py`](../agx_ai/vllm/patches/dp4a_w4a8.py)); before, `cc_gemm`, `gdn_rec`, `qsa_cc` and the reader of the
+n-gram rows (`ple_rows`) followed when Qwen4's experts already filled the RAM, which once
+[thrashed for over an hour](#the-cpu-experts-prefetches-2026-12-22). Qwen4-35B-A3B with an empty kernel cache in a
+container of 23 GiB: five kernels in 6.5 min with 4-6 GiB of RAM in use, then the weights in 128 s (`ple_rows` was still
+late in this run, 55 s without thrashing; it has been moved since). With the kernels compiled, the server is ready
+after ~3 min as before.
+
+The VRAM peaks at 3887-3893 MiB for ~2 s of the warm-up, before the CUDA graph is captured, above the ~3870 MiB where
+Windows has frozen once. It did so in all seven starts with the image of 8dd6af3, also with the old loading order. While
+serving, the peak was 3669 MiB.
+
 ## MTP with Qwen4-35B-A3B (2026-12-22)
 
 One drafted token (`speculative-config: {"method": "mtp", "num_speculative_tokens": 1}`, capture sizes [1, 2], 92160
@@ -71,7 +111,8 @@ per depth, one at 178k; the ranges in parentheses):
   (18.5 vs. 17.4 t/s), both took 1.33-1.36 ms per MoE layer when undisturbed; NVFP4's slower stretches were those in
   which the CPU's experts took 0.66-0.75 instead of 0.59-0.60 ms. No cause in the cache format was found: the indexer's
   selection takes 0.01 ms per layer more with the longer context, the store of a row 0.015 ms more.
-- **Prompts are up to 10 % slower**: the NVFP4 kernel computes with FP32 products, the FP8 one with FP16 pairs.
+- Prompts were up to 10 % slower. The cause was not the NVFP4 kernel's FP32 products, as assumed here at first, but
+  variation between the servers ([above](#nvfp4-prompts-with-fp16-pair-products-2026-12-23)).
 - FP8 gained little from the split keys, as Triton's kernel took only ~1.7 of a token's ~54 ms.
 
 Quality (`quality_http --tests retrieval --depth 6000 60000 --logprobs 20`, against FP8 with the same chunks):

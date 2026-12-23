@@ -22,6 +22,7 @@ from pathlib import Path
 import threading
 
 import torch
+from vllm.config import get_current_vllm_config_or_none
 from vllm.logger import init_logger
 from vllm.model_executor.kernels.linear.mixed_precision.MPLinearKernel import MPLinearKernel, MPLinearLayerConfig
 from vllm.model_executor.parameter import BasevLLMParameter, permute_param_layout_
@@ -118,6 +119,48 @@ def _load_ext():
                 extra_cuda_cflags=["-O3", "--use_fast_math", f"-gencode=arch=compute_{arch},code=sm_{arch}"],
             )
     return _ext
+
+
+_compiled_early = False
+
+
+def compile_kernels_early() -> None:
+    """Compile the JIT kernels that the model will use, before its weights fill the RAM (once per process).
+
+    With the experts in pinned host memory, nvcc can otherwise run out of memory, or thrash for hours (e.g. after an
+    update of the image, whose newer sources invalidate the cache in TORCH_EXTENSIONS_DIR).
+    """
+    global _compiled_early
+    if _compiled_early:
+        return
+    _compiled_early = True
+    _load_ext()
+    if os.environ.get("VLLM_CUDA_CORE_ATTN", "0") == "1":
+        from vllm.v1.attention.ops import attn_i8  # pyrefly: ignore[missing-import]
+
+        attn_i8._load()  # noqa: SLF001
+    config = get_current_vllm_config_or_none()
+    if config is None or config.model_config is None:
+        return
+    text = config.model_config.hf_text_config
+    model_types = tuple(getattr(c, "model_type", "") for c in (text, config.model_config.hf_config))
+    from vllm.model_executor.models import cc_tower  # pyrefly: ignore[missing-import]
+
+    if cc_tower.enabled() or cc_tower.linear_enabled(model_types):
+        cc_tower._load_ext()  # noqa: SLF001
+    if "linear_attention" in (getattr(text, "layer_types", None) or ()):
+        from vllm.model_executor.layers.mamba.ops import gdn_rec  # pyrefly: ignore[missing-import]
+
+        if gdn_rec.ENABLED:
+            gdn_rec._load()  # noqa: SLF001
+    if any(t.startswith("qwen4_exp") for t in model_types):
+        from vllm.models.qwen4_exp.nvidia import ple_rows  # pyrefly: ignore[missing-import]
+        from vllm.v1.attention.ops import qsa_cc  # pyrefly: ignore[missing-import]
+
+        if ple_rows.ENABLED:
+            ple_rows._load()  # noqa: SLF001
+        if (qsa_cc.ENABLED or qsa_cc.INDEX_ENABLED) and qsa_cc.cuda_cores_only(torch.cuda.current_device()):
+            qsa_cc._load()  # noqa: SLF001
 
 
 @torch.library.custom_op("agx::dp4a_w4a8_linear", mutates_args=())
@@ -362,17 +405,9 @@ class Dp4aW4A8LinearKernel(MPLinearKernel):
         return True, None
 
     def __init__(self, *args: object, **kwargs: object) -> None:
-        """Compile the JIT kernels already when the model is created, before its weights fill the RAM.
-
-        With the experts in pinned host memory, nvcc can otherwise run out of memory (e.g. after an update of torch,
-        which invalidates the cache in TORCH_EXTENSIONS_DIR).
-        """
+        """Compile the JIT kernels already when the model is created (compile_kernels_early)."""
         super().__init__(*args, **kwargs)  # pyrefly: ignore[bad-argument-type]
-        _load_ext()
-        if os.environ.get("VLLM_CUDA_CORE_ATTN", "0") == "1":
-            from vllm.v1.attention.ops import attn_i8  # pyrefly: ignore[missing-import]
-
-            attn_i8._load()  # noqa: SLF001
+        compile_kernels_early()
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
         """Repack the weights into q4_0 blocks and the scales to fp16."""

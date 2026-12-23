@@ -78,7 +78,8 @@ run on Pascal.
   `decode_cudagraph_capture_request_sizes` and `prefill_cudagraph_capture_token_sizes`; the weight conversion of the
   int4 MoE backends returns 8 instead of 10 values; and the new torch invalidates the JIT-compiled kernels in
   `TORCH_EXTENSIONS_DIR`, which are therefore now compiled when the model is created, before its weights fill the RAM
-  (with the 26B-A4B experts in pinned RAM on the T550, nvcc ran out of memory afterwards).
+  (with the 26B-A4B experts in pinned RAM on the T550, nvcc ran out of memory afterwards). Since 2026-12-23 this
+  includes all kernels that the model uses (`compile_kernels_early` in `dp4a_w4a8.py`), not only the dp4a and int8 ones.
 - [`v0.34.patch`](v0.34.patch), applied by the [`Dockerfile`](Dockerfile). The new modules are separate files that the
   Dockerfile copies into vLLM (since 2026-11-29): the Python ones in [`../agx_ai/vllm/patches`](../agx_ai/vllm/patches)
   (`dp4a_w4a8.py`, `dp4a_moe.py`, `attn_i8.py`, `cpu_vision.py`, `cpu_vision_gemma4.py`, linted and type-checked with the rest of `agx_ai`)
@@ -534,7 +535,8 @@ run on Pascal.
     heads each, half the registers, twice the warps per SM) and half2 products for Q K^T and P V (FP16 runs at twice
     the FP32 rate on sm_70+; scores, softmax and accumulators in FP32) takes 55 ms (`VLLM_QSA_CC_VARIANT`: bit 0
     half2, bit 1 two warps, bit 2 prefetching the next tile, which spilled; default 3 on sm_70+, 0 below). Outputs
-    within 1e-4 of Triton's. Since 2026-12-22 also in decode (up to 15 rows, also in CUDA graphs), with FP8 on sm_70+
+    within 1e-4 of Triton's. NVFP4 rows have the half2 variants since 2026-12-23 (97 instead of 114 ms per layer for
+    3264 tokens). Since 2026-12-22 also in decode (up to 15 rows, also in CUDA graphs), with FP8 on sm_70+
     and with NVFP4 on all these GPUs: the keys of a row split over 8-32 warps (`VLLM_QSA_CC_SPLITS`), whose sums
     `qsa_merge_kernel` adds. One row over 2048 keys on the T550: 0.044 ms, Triton with FP8 0.167 ms, the unsplit kernel
     with NVFP4 0.66 ms ([`../vllm-t550/changelog.md`](../vllm-t550/changelog.md#nvfp4-kv-cache-2026-12-22)).

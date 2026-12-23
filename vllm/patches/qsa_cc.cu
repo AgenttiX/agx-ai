@@ -109,6 +109,28 @@ __device__ __forceinline__ float scale_nv(uint32_t b) {
   return __half2float(__ushort_as_half(static_cast<unsigned short>((b & 0x7Fu) << 7)));
 }
 
+// The same 8 values times their scale -> 4 half2 x 2^-8, as decode8h's, but in the pairs of dimensions (k, k + 4). The
+// scale x 2^6 is at most 28672, and the products are exact (at most 6 significant bits, multiples of 2^-18).
+__device__ __forceinline__ void decode_nvh(uint2 w, half2 (&h)[DPL / 2]) {
+  const half2 s = __float2half2_rn(scale_nv(w.y) * 16384.f);
+#pragma unroll
+  for (int k = 0; k < 4; ++k) {
+    const uint32_t y = w.x >> (4 * k);
+    const uint32_t v = ((y & 0x00070007u) << 9) | ((y & 0x00080008u) << 12);
+    h[k] = __hmul2(*reinterpret_cast<const half2*>(&v), s);
+  }
+}
+
+// The dimensions of a lane in pair i of the half2 path: those of decode8h, or of decode_nvh with NV.
+template <bool NV>
+__device__ __forceinline__ constexpr int pair_x(int i) {
+  return NV ? i : (i & 1) + (i & 2) * 2;
+}
+template <bool NV>
+__device__ __forceinline__ constexpr int pair_y(int i) {
+  return pair_x<NV>(i) + (NV ? 4 : 2);
+}
+
 // One round of the reduce-scatter: lanes with the bit OFF keep the upper half of their HALF partial sums, the others
 // the lower half, and each adds its partner's copy of the half it keeps.
 template <int OFF, int HALF, int N>
@@ -124,8 +146,8 @@ __device__ __forceinline__ void reduce_scatter_step(float (&p)[N], int lane) {
 // H2: half2 products (see the top). GH: query heads per warp, 8 (the whole group) or 4 (two warps per group, which
 // halves the registers of the queries, accumulators and partial scores: twice the warps per SM). PF: the next tile's
 // keys and values are loaded before the current tile is computed.
-// NV: an NVFP4 cache (FP32 products only, H2 false); its values decode to x 2^-22, which the host folds into
-// score_scale and output_scale.
+// NV: an NVFP4 cache; its values decode to x 2^-22 with FP32 products and to x 2^-8 with half2 ones, which the host folds
+// into score_scale and output_scale.
 // SP: split keys for a few rows (decode): `splits` warps per row and head group, each over every splits-th tile, which
 // write their unnormalized sums to `partial` for qsa_merge_kernel.
 template <bool H2, int GH, bool PF, bool NV = false, bool SP = false>
@@ -140,7 +162,6 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
   constexpr int NP = GH * KT;   // partial scores per lane and tile
   constexpr int SPL = NP / 32;  // complete scores per lane after the reduce-scatter
   constexpr int SPLIT = G / GH;  // warps per (row, KV head)
-  static_assert(!(H2 && NV), "NVFP4 has FP32 products only");
   __shared__ float4 smem[WPB][2][NP / 4];
   const int lane = threadIdx.x & 31;
   const int warp = threadIdx.x >> 5;
@@ -175,10 +196,7 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     }
     if constexpr (H2) {
 #pragma unroll
-      for (int i = 0; i < 2; ++i) {
-        qh[h][2 * i] = __floats2half2_rn(f[4 * i], f[4 * i + 2]);
-        qh[h][2 * i + 1] = __floats2half2_rn(f[4 * i + 1], f[4 * i + 3]);
-      }
+      for (int i = 0; i < DPL / 2; ++i) qh[h][i] = __floats2half2_rn(f[pair_x<NV>(i)], f[pair_y<NV>(i)]);
     } else {
 #pragma unroll
       for (int d = 0; d < DPL; ++d) qr[h][d] = f[d];
@@ -268,7 +286,8 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     for (int t = 0; t < KT; ++t) {
       if constexpr (H2) {
         half2 kh[DPL / 2];
-        decode8h(kcur[t], kh);
+        if constexpr (NV) decode_nvh(kcur[t], kh);
+        else decode8h(kcur[t], kh);
 #pragma unroll
         for (int h = 0; h < GH; ++h) {
           half2 s2 = __hmul2(qh[h][0], kh[0]);
@@ -334,7 +353,10 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     if constexpr (H2) {
       half2 vh[KT][DPL / 2];
 #pragma unroll
-      for (int t = 0; t < KT; ++t) decode8h(vcur[t], vh[t]);
+      for (int t = 0; t < KT; ++t) {
+        if constexpr (NV) decode_nvh(vcur[t], vh[t]);
+        else decode8h(vcur[t], vh[t]);
+      }
 #pragma unroll
       for (int h = 0; h < GH; ++h) {
         // The tile's 8 keys summed in FP16 (probabilities in [0, 1]), then added to the FP32 accumulators.
@@ -350,12 +372,10 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
         }
         l[h] += lsum;
 #pragma unroll
-        for (int i = 0; i < 2; ++i) {
-          const float2 a = __half22float2(s2[2 * i]), b = __half22float2(s2[2 * i + 1]);
-          acc[h][4 * i] += a.x;
-          acc[h][4 * i + 2] += a.y;
-          acc[h][4 * i + 1] += b.x;
-          acc[h][4 * i + 3] += b.y;
+        for (int i = 0; i < DPL / 2; ++i) {
+          const float2 a = __half22float2(s2[i]);
+          acc[h][pair_x<NV>(i)] += a.x;
+          acc[h][pair_y<NV>(i)] += a.y;
         }
       }
     } else {
@@ -476,11 +496,14 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
   TORCH_CHECK(q.dim() == 3 && q.size(2) == D && q.scalar_type() == at::kHalf && q.stride(2) == 1);
   TORCH_CHECK(k_cache.dim() == 4 && (k_cache.size(3) == D || k_cache.size(3) == NVW) &&
               k_cache.scalar_type() == at::kByte);
-  // An NVFP4 cache (rows of NVW bytes): its values decode to x 2^-22 (decode_nv, scale_nv).
+  TORCH_CHECK(variant >= 0 && variant < 8);
+  // An NVFP4 cache (rows of NVW bytes): its values decode to x 2^-22 (decode_nv, scale_nv), or with half2 products
+  // (nv_kernels) to x 2^-8 (decode_nvh).
   const bool nv = k_cache.size(3) == NVW;
   if (nv) {
-    score_scale *= 4194304.0;
-    output_scale *= 4194304.0;
+    const double fold = splits == 1 && (variant & 5) == 1 ? 256.0 : 4194304.0;
+    score_scale *= fold;
+    output_scale *= fold;
   }
   const int align = nv ? 4 : 8;  // 4- or 8-byte loads of the cache rows
   TORCH_CHECK(v_cache.sizes() == k_cache.sizes() && v_cache.strides() == k_cache.strides());
@@ -527,13 +550,12 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
       qsa_cc_kernel<false, G, false>, qsa_cc_kernel<true, G, false>, qsa_cc_kernel<false, 4, false>,
       qsa_cc_kernel<true, 4, false>,  qsa_cc_kernel<false, G, true>, qsa_cc_kernel<true, G, true>,
       qsa_cc_kernel<false, 4, true>,  qsa_cc_kernel<true, 4, true>};
-  // NVFP4: the FP32 products of each variant (bit 0 ignored).
+  // NVFP4: with prefetch only FP32 products (bit 0 ignored).
   static constexpr Kernel nv_kernels[8] = {
-      qsa_cc_kernel<false, G, false, true>, qsa_cc_kernel<false, G, false, true>,
-      qsa_cc_kernel<false, 4, false, true>, qsa_cc_kernel<false, 4, false, true>,
+      qsa_cc_kernel<false, G, false, true>, qsa_cc_kernel<true, G, false, true>,
+      qsa_cc_kernel<false, 4, false, true>, qsa_cc_kernel<true, 4, false, true>,
       qsa_cc_kernel<false, G, true, true>,  qsa_cc_kernel<false, G, true, true>,
       qsa_cc_kernel<false, 4, true, true>,  qsa_cc_kernel<false, 4, true, true>};
-  TORCH_CHECK(variant >= 0 && variant < 8);
   const int split = splits > 1 || (variant & 2) ? G / 4 : 1;
   // Split keys (decode): warps per row and head group, merged by qsa_merge_kernel.
   static constexpr Kernel split_kernels[2] = {qsa_cc_kernel<false, 4, false, false, true>,

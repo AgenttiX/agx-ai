@@ -151,10 +151,13 @@ def test_store(cc: types.ModuleType) -> None:
     print(f"store: {n * HKV} rows bit-exact")
 
 
-def max_excess(got: torch.Tensor, want: torch.Tensor) -> float:
-    """The largest error beyond ~2 FP16 steps (the output is rounded to FP16 before and after the gate): <= 0 passes."""
+def max_excess(got: torch.Tensor, want: torch.Tensor, half2: bool = False) -> float:
+    """The largest error beyond ~2 FP16 steps (the output is rounded to FP16 before and after the gate): <= 0 passes.
+
+    half2: the products and partial sums are FP16 too, with an error of up to ~1e-2 here, for FP8 and NVFP4 alike.
+    """
     got, want = got.float().cpu(), want.float().cpu()
-    return ((got - want).abs() - (1e-3 + 2.0**-9 * want.abs())).max().item()
+    return ((got - want).abs() - ((2e-2 if half2 else 1e-3) + 2.0**-9 * want.abs())).max().item()
 
 
 def reference_attention(
@@ -234,14 +237,14 @@ def test_prefill(cc: types.ModuleType, uva: types.FunctionType) -> None:
                 copies = torch.arange(2 * stage_pages, dtype=torch.int32).view(2, -1)
                 stage_map[:, width - stage_pages :] = copies.cuda()
                 stage = (staged[..., :NVW], staged[..., NVW:], stage_map)
-            for variant in (0, 2, 4, 6):
+            for variant in (0, 1, 2, 3, 4, 6):  # 1 and 3: half2 products
                 out = torch.empty_like(q)
                 setattr(cc, "_VARIANT", variant)  # noqa: B010 (a module's private setting)
                 cc.attention(
                     q, k_cache, v_cache, indices.cuda(), table.cuda(), token_to_req, gate, out, scale, 1.0, stage
                 )
                 err = (out.float().cpu() - want.float()).abs().max().item()
-                excess = max_excess(out, want)
+                excess = max_excess(out, want, half2=variant in (1, 3))
                 assert excess <= 0, f"prefill {name} stage {stage_pages} variant {variant}: max error {err}"
             print(f"prefill ({name}, staged pages {stage_pages}): max abs error {err:.2e}, within 2 FP16 steps")
     setattr(cc, "_VARIANT", -1)  # noqa: B010
