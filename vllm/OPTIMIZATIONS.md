@@ -2366,7 +2366,9 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
     layers instead of spinning was slower and drew no less power. With the bandwidth used up, the next gain is fewer
     bytes: GPTQ checkpoints regrouped from group 128 to 32 repeat each FP16 scale 4 times, and a copy with one scale
     per 128 values (`compact_scales`, automatic, 0.47 GiB of RAM for Qwen4-35B-A3B) reads 8 % fewer bytes with
-    bit-identical results: 0.61-0.63 -> 0.56-0.59 ms per layer in the server, chat 14.8 -> 15.2 t/s (+3 %).
+    bit-identical results: 0.61-0.63 -> 0.56-0.59 ms per layer in the server, chat 14.8 -> 15.2 t/s (+3 %). On the
+    i7-1260P 6 % less time per layer offline, but no measurable gain in the server (2026-12-23,
+    [`../vllm-t550`](../vllm-t550/changelog.md#the-gptq-checkpoint-of-qwen4-35b-a3b-2026-12-23-not-adopted)).
 - **The sampling parameters in GPU memory** (2026-12-13, `v0.35-offload.patch`, all GPUs): vLLM's v1 GPU runner keeps the
   temperature, top-k/top-p/min-p, seeds and penalties in pinned host memory (`UvaBackedTensor`), and every block of
   the sampler's kernels over the vocabulary read them over PCIe. On the MX150 (PCIe 3.0 x4), the Gumbel sampler took

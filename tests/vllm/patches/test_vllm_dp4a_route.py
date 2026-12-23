@@ -5,6 +5,9 @@ dp4a_w4a8_moe_cpu_routed (VLLM_DP4A_CPU_MOE_ROUTE) against the three kernels tha
 by the last bit of FP16, as their FP32 sums are in another order, so the weights in this test are small multiples of a
 power of two, whose sums are exact in both.
 
+dp4a_w4a8_moe_cpu itself against the same computation in PyTorch, with one scale per block and with scales that repeat
+4 times (read as compact scales), and with the largest possible sums, which must not saturate in the AVX2 kernel.
+
 They need PyTorch with CUDA, nvcc, a GPU and vLLM, and are skipped otherwise. In the vllm-pascal image (which has no
 pytest): ``docker run --rm --gpus all -m 8g -v .:/w:ro -w /w --entrypoint sh IMAGE -c "uv pip install -q pytest &&
 python3 -m pytest -p no:cacheprovider -o addopts= tests/vllm/patches/test_vllm_dp4a_route.py"``
@@ -28,6 +31,8 @@ E: int = 60  # experts, not a multiple of the 4 rows per block's 32 lanes
 K: int = 512  # hidden size
 INNER: int = 128  # the experts' intermediate size
 TOP_K: int = 8
+# The kernel caches the compact scales by address, so the experts' memory must not be reused within the process
+_KEEP: list[torch.Tensor] = []
 
 
 @pytest.fixture(scope="module")
@@ -49,13 +54,20 @@ def dp4a(tmp_path_factory: pytest.TempPathFactory) -> types.ModuleType:
     return module
 
 
-def _experts() -> tuple[torch.Tensor, ...]:
-    """Random q4_0 blocks and FP16 scales of the gate/up and down projections in pinned memory, as GPU views."""
+def _experts(inner: int = INNER, repeat: int = 1) -> tuple[torch.Tensor, ...]:
+    """Random q4_0 blocks and FP16 scales of the gate/up and down projections in pinned memory, as GPU views.
+
+    Each scale repeats ``repeat`` times. The rows 0-3 of each projection have only the largest or smallest weights.
+    """
     uva = pytest.importorskip("vllm.utils.torch_utils").get_accelerator_view_from_cpu_tensor
     parts = []
-    for rows, cols in ((2 * INNER, K), (K, INNER)):
-        parts.append(torch.randint(-(2**31), 2**31 - 1, (E, rows, cols // 8), dtype=torch.int32).pin_memory())
-        parts.append((torch.rand(E, rows, cols // 32) * 0.01 + 0.001).half().pin_memory())
+    for rows, cols in ((2 * inner, K), (K, inner)):
+        blocks = torch.randint(-(2**31), 2**31 - 1, (E, rows, cols // 8), dtype=torch.int32)
+        blocks[:, 0:2], blocks[:, 2:4] = -1, 0  # nibbles of 15 (weight 7) and 0 (weight -8)
+        scales = torch.rand(E, rows, cols // 32 // repeat) * 0.01 + 0.001
+        parts.append(blocks.pin_memory())
+        parts.append(scales.repeat_interleave(repeat, dim=2).half().pin_memory())
+    _KEEP.extend(parts)
     views = tuple(uva(p) for p in parts)
     for view, host in zip(views, parts, strict=True):
         view.host = host  # keep the pinned memory alive
@@ -94,3 +106,40 @@ def test_routed_decode(dp4a: types.ModuleType) -> None:
             assert torch.allclose(out[name], out["reference"], rtol=2e-3, atol=1e-5), (step, name)
         assert torch.equal(out["graph"], out["routed"])
     assert out["reference"].abs().max() > 0
+
+
+def _linear(x: torch.Tensor, blocks: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
+    """One activation vector, quantized to int8 per 32 values, times the rows of q4_0 blocks, in FP64."""
+    raw = blocks.contiguous().view(torch.uint8).reshape(blocks.shape[0], -1, 16)
+    weights = torch.cat((raw & 15, raw >> 4), dim=2).double() - 8
+    groups = x.double().reshape(-1, 32)
+    step = groups.abs().amax(dim=1, keepdim=True) / 127
+    quantized = torch.where(step > 0, (groups / step).round(), 0.0)
+    return ((weights * quantized).sum(dim=2) * scales.double() * step.T).sum(dim=1)
+
+
+@pytest.mark.parametrize("repeat", [1, 4])
+def test_cpu_experts(dp4a: types.ModuleType, repeat: int) -> None:
+    torch.manual_seed(1)
+    inner = 256
+    experts = _experts(inner, repeat)
+    w13q, w13d, w2q, w2d = (view.host for view in experts)
+    out = torch.empty(1, K, dtype=torch.float16, device="cuda")
+    errors = []
+    for step in range(10):
+        x = torch.randn(1, K).half()
+        if step in {4, 5}:
+            x.fill_(1.0 if step == 4 else -1.0)  # every quantized activation is 127 or -127
+        ids = torch.randperm(E)[:TOP_K].int()[None]
+        weights = torch.softmax(torch.randn(1, TOP_K), dim=1)
+        dp4a.dp4a_w4a8_moe_cpu(x.cuda(), *experts, ids.cuda(), weights.cuda(), out, 0)
+        torch.cuda.synchronize()
+        reference = torch.zeros(K, dtype=torch.float64)
+        for e, weight in zip(ids[0].tolist(), weights[0].double(), strict=True):
+            gate, up = _linear(x[0], w13q[e], w13d[e]).split(inner)
+            reference += weight * _linear(torch.nn.functional.silu(gate) * up, w2q[e], w2d[e])
+        errors.append(((out[0].cpu().double() - reference).abs().max() / reference.abs().max()).item())
+    # Usually 2-4e-4 (FP16 and FP32). An activation halfway between two int8 values may round to the other one than in
+    # FP64, which changes the output by up to 5e-3.
+    assert sorted(errors)[len(errors) // 2] < 1e-3, errors
+    assert max(errors) < 1e-2, errors

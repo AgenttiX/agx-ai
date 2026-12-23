@@ -80,7 +80,8 @@ the reasons.
 - **Qwen4's n-gram rows** read from the SSD with direct I/O by a thread, while the GPU computes the first layers
   (`VLLM_PLE_DIRECT_IO`; [in the changelog](changelog.md#the-n-gram-rows-2026-12-09)).
 - **MTP** with 3 drafted tokens for E4B and 2 for E2B. Not for 26B-A4B, where it is slower, as the CPU's work grows with
-  each verified token ([in the changelog](changelog.md#speculative-decoding-not-used)), and not tried with Qwen4.
+  each verified token ([in the changelog](changelog.md#speculative-decoding-not-used)), and not for Qwen4, where it gains
+  nothing ([in the changelog](changelog.md#mtp-with-qwen4-35b-a3b-2026-12-22)).
 
 ## Checkpoints
 
@@ -170,8 +171,9 @@ experts, the routers, the QSA indexer and the int4 lm_head.
 
 The T480's checkpoint is processreap's GPTQ (with calibration) regrouped to group 32
 ([`../agx_ai/vllm/convert_qwen4_gptq_dp4a.py`](../agx_ai/vllm/convert_qwen4_gptq_dp4a.py)), with its PLE table in
-FP16 (41 GB). This one keeps the PLE table in FP8 as Qwen ships it, which halves its disk reads and its size; the two
-checkpoints were not compared for quality.
+FP16 (41 GB). This one keeps the PLE table in FP8 as Qwen ships it, which halves its disk reads and its size. With the
+same FP8 table, the GPTQ weights were neither faster nor better here
+([in the changelog](changelog.md#the-gptq-checkpoint-of-qwen4-35b-a3b-2026-12-23-not-adopted)).
 
 ## Context and memory
 

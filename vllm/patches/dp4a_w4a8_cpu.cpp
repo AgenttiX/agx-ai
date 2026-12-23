@@ -330,6 +330,11 @@ inline void multi_row_dot(const uint8_t* const* w, const uint16_t* const* wd, co
   // first scale and 4-7 the second.
   const __m256i order = SG == 1 ? _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7) : _mm256_setr_epi32(0, 0, 1, 1, 0, 0, 1, 1);
   const __m256i m4 = _mm256_set1_epi8(0x0f);
+  const __m256i one = _mm256_set1_epi16(1);
+  // hadd_epi32 for sums that fit in int16, with fewer micro-operations (a pack and a madd instead of two shuffles and an
+  // addition, and hadd is far slower on Intel's efficiency cores). Each value of v is a sum of 8 products of at most
+  // 15 x 128, a pair of them at most 30720.
+  auto hadd = [&](__m256i a, __m256i c) { return _mm256_madd_epi16(_mm256_packs_epi32(a, c), one); };
   __m256 acc[R];
   for (int i = 0; i < R; ++i) acc[i] = _mm256_setzero_ps();
   const int pf = g_prefetch;
@@ -360,15 +365,13 @@ inline void multi_row_dot(const uint8_t* const* w, const uint16_t* const* wd, co
 #if defined(__AVXVNNI__)
         v[i][j] = _mm256_dpbusd_avx_epi32(_mm256_dpbusd_avx_epi32(_mm256_setzero_si256(), lo, x0), hi, x1);
 #else
-        const __m256i one = _mm256_set1_epi16(1);
         v[i][j] = _mm256_add_epi32(_mm256_madd_epi16(_mm256_maddubs_epi16(lo, x0), one),
                                    _mm256_madd_epi16(_mm256_maddubs_epi16(hi, x1), one));
 #endif
       }
     }
     for (int i = 0; i < R; ++i) {
-      __m256i sum = _mm256_hadd_epi32(_mm256_hadd_epi32(v[i][0], v[i][1]), _mm256_hadd_epi32(v[i][2], v[i][3]));
-      sum = _mm256_sub_epi32(sum, sb);
+      const __m256i sum = _mm256_sub_epi32(hadd(hadd(v[i][0], v[i][1]), hadd(v[i][2], v[i][3])), sb);
       __m128i wdv;
       if constexpr (SG == 4) {
         int32_t two;

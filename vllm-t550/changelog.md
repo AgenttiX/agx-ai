@@ -3,6 +3,56 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The CPU experts' prefetches with Gemma 4 26B-A4B (2026-12-23)
+
+`VLLM_DP4A_CPU_MOE_PREFETCH=1024` is set for all models, but [was measured only with
+Qwen4](#the-cpu-experts-prefetches-2026-12-22). Six servers with 26B-A4B in turn, in t/s (chat: 18 requests per server,
+16k tokens: 2 requests):
+
+| | 1024 | 0 (off) |
+|---|---|---|
+| Chat | 16.9 / 16.4 / 16.8 | 16.5 / 16.4 / 16.3 |
+| 16k tokens: prompt | 318 / 313 / 302 | 315 / 302 / 301 |
+| 16k tokens: generation | 14.9 / 15.8 / 16.0 | 15.8 / 15.9 / 16.2 |
+
+No clear difference: chat is 1.8 % faster with them and the generation at 16k tokens 2.5 % slower, both within the
+variation. So they stay on for all models, for Qwen4's 3 %.
+
+## The GPTQ checkpoint of Qwen4-35B-A3B (2026-12-23, not adopted)
+
+processreap's GPTQ checkpoint, which the T480 uses, converted with
+[`convert_qwen4_gptq_dp4a.py`](../agx_ai/vllm/convert_qwen4_gptq_dp4a.py) `--ple-table` (this computer's FP8 n-gram table,
+hard-linked) and `--keep` (the indexer and the PLE projections in BF16, as in the current checkpoint). It is calibrated,
+and its scales repeat, so the CPU experts read the compact scales (8 % fewer bytes; the server's log confirms it).
+Four servers in turn with the FP8 KV cache (106496 tokens), in t/s:
+
+| | GPTQ | Current (round-to-nearest) |
+|---|---|---|
+| Chat (18 requests each) | 17.6 / 17.7 | 13.4 / 17.3 |
+| Prompt of 4096 tokens | 320 / 320 | 314 / 334 |
+| 16k tokens: prompt | 304 / 314 | 297 / 320 |
+| 16k tokens: generation | 17.6 / 17.1 | 15.7 / 17.4 |
+| 32k tokens: prompt | 298 / 327 | 301 / 324 |
+| 32k tokens: generation | 16.0 / 15.8 | 13.9 / 16.1 |
+| RAM of the container | 20.8 / 20.9 GiB | 20.8 / 20.4 GiB |
+| Perplexity of 11 texts of 2000 tokens (geometric mean) | 2.800 | 2.807 |
+| Retrieval at 6k and 60k tokens | 80 of 88 | 80 of 88 (2026-12-22) |
+
+- **No measurable difference in speed.** The first server with the current checkpoint generated slowly in all tests, for
+  an unknown reason (not swapping: the second one swapped more during its tests). Without it, the two are
+  within 2 % in generation and ~4 % in prompts, less than the servers vary.
+  Offline, the compact scales take 6 % less time per layer, but the experts are only a part of a decode step.
+- **No measurable difference in quality**: the GPTQ's perplexity is 0.25 % lower, with a 95 % interval of +-1.4 %,
+  and the retrieval score is the same. The answers differ more than the noise floor (79 of 88 identical instead of 82,
+  mean KLD 0.067 instead of 0.020), as expected of other weights; this does not tell which ones are better.
+
+So the current checkpoint stays, which is built from Qwen's own FP8 release.
+
+**The CPU experts' block sums** are now added with `packs` and `madd` instead of `hadd` (`multi_row_dot` in
+[`dp4a_w4a8_cpu.cpp`](../vllm/patches/dp4a_w4a8_cpu.cpp), bit-identical). Offline, this changes the time per layer by -2.3 %
+(-3.4 to -1.2 %) with compact scales, as on the T480, whose CPU was not measured, and by +0.4 % (-0.6 to +1.4 %) with the
+full ones used here. All servers above had it. Non-temporal prefetches were 4-10 % slower.
+
 ## NVFP4 prompts with FP16 pair products (2026-12-23)
 
 The NVFP4 prefill attention of [`../vllm/patches/qsa_cc.cu`](../vllm/patches/qsa_cc.cu) can now use `half2` products as

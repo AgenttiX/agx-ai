@@ -360,7 +360,10 @@ run on Pascal.
         with one scale per 128 values (`compact_scales`, built on the first call; a quarter of the scales' RAM more,
         0.47 GiB for Qwen4-35B-A3B; `VLLM_DP4A_CPU_MOE_COMPACT_SCALES=0` turns it off): 8 % fewer bytes,
         bit-identical, chat +3 % on the T480
-        ([`../vllm-t480`](../vllm-t480/changelog.md#the-cpu-experts-compact-scales-2026-12-13)).
+        ([`../vllm-t480`](../vllm-t480/changelog.md#the-cpu-experts-compact-scales-2026-12-13)), but no measurable gain in
+        the server on the T550. Since 2026-12-23, `multi_row_dot` adds the products with `packs` and `madd` instead of
+        `hadd` (bit-identical): on the i7-1260P 2.3 % less time per layer with compact scales, none with full ones
+        ([`../vllm-t550`](../vllm-t550/changelog.md#the-gptq-checkpoint-of-qwen4-35b-a3b-2026-12-23-not-adopted)).
       - Gemma 4's dense MLP as the shared experts of its MoE layer (`model_executor/models/gemma4.py`, 2026-11-29),
         so that vLLM's MoE runner computes it on its auxiliary stream while the routed experts run, e.g. on the CPU:
         `VLLM_GEMMA4_SHARED_MLP=1/0`, by default on with `VLLM_DP4A_CPU_MOE=1`, not with tensor parallelism. Its

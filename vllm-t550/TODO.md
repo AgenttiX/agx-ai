@@ -1,10 +1,5 @@
 # TODO
 
-- Qwen4-35B-A3B from processreap's GPTQ, as on the T480
-  ([`../agx_ai/vllm/convert_qwen4_gptq_dp4a.py`](../agx_ai/vllm/convert_qwen4_gptq_dp4a.py)): calibrated, and its scales
-  repeat, so the CPU experts would read the compact scales (8 % fewer bytes, chat +3 % on the T480), which this
-  checkpoint cannot use ([changelog](changelog.md#the-compact-scales-do-not-apply-here-2026-12-22)). Needs a large
-  download, and a quality comparison with the current checkpoint.
 - At the next vLLM release after v0.35.0: compare Qwen4-35B-A3B with upstream's newer Qwen4Exp code (the nightly of
   [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/changelog.md#the-nightly-of-2026-12-11) has work that v0.35.0 lacks), and
   port [`../vllm/v0.35-offload.patch`](../vllm/v0.35-offload.patch) to it.
@@ -24,8 +19,3 @@
 - The CPU experts of Qwen4-35B-A3B: a layer takes ~0.53 ms against a plain 0.40 ms read. Tried without a gain:
   pre-gating and per-item prefetching ([changelog.md](changelog.md#pre-gating-and-the-profilers-2026-12-13)), the gate and
   up rows interleaved in memory ([changelog.md](changelog.md#the-cpu-experts-prefetches-2026-12-22)).
-- `VLLM_DP4A_CPU_MOE_PREFETCH=1024` with Gemma 4 26B-A4B: set for all models, but measured only with Qwen4.
-- Compile the kernels of a new image before the weights are loaded (`cc_gemm`, `gdn_rec` and `qsa_cc` are compiled
-  after it, which thrashes with Qwen4's experts in RAM; [changelog.md](changelog.md#the-cpu-experts-prefetches-2026-12-22)).
-- The NVFP4 prefill kernel of Qwen4 with FP16 pair products (`half2`), as the FP8 one: prompts are up to 10 % slower
-  with NVFP4 ([changelog.md](changelog.md#nvfp4-kv-cache-2026-12-22)).
