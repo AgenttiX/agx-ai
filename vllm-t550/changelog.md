@@ -3,6 +3,40 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The Gemma 4 models with vLLM v0.35.0 (2026-12-23)
+
+The full benchmark, after only a shorter one [with the update](#vllm-v0350-2026-12-12). Two servers per model, 30 W, the
+image of 8dd6af3 with this day's changed files mounted. Chat: 6 prompts twice per server; one request per depth; in t/s:
+
+| | E4B (MTP 3) | E2B (MTP 2) | 26B-A4B |
+|---|---|---|---|
+| Chat | 51.3 / 53.1 | 82.4 / 80.2 | 15.2 / 16.8 |
+| Generation at 16k tokens | 39.4 / 41.1 | 65.9 / 58.8 | 15.0 / 16.1 |
+| Generation at 32k tokens | 33.8 / 35.4 | 57.5 / 57.4 | 15.6 / 15.2 |
+| Generation at 64k tokens | 28.8 / 30.4 | 53.5 / 53.7 | 13.2 / 14.6 |
+| Prompt of 4096 tokens | 680 / 729 | 2844 / 2819 | 403 / 403 |
+| Prompt of 16k tokens | 578 / 618 | 2113 / 2083 | 317 / 320 |
+| Prompt of 32k tokens | 512 / 552 | 1637 / 1639 | 271 / 271 |
+| Prompt of 64k tokens | 417 / 450 | 1132 / 1107 | 210 / 211 |
+| Image 1280x960, to the first token | 1.50 / 1.36 s | 0.94 / 0.96 s | 4.7 / 4.9 s (11.2 s for the first one, compiling) |
+| Retrieval at 33k tokens | 37/44 | 38/44 | 40/44 |
+| Peak VRAM while serving | 3751 / 3765 MiB | 3433 / 3435 MiB | 3309 / 3305 MiB |
+
+- **No regression against v0.34.0**: all speeds are in or above the earlier ranges (below), or at most 6 % under them. E2B's prompts of 32k tokens are 1.6 times as fast as in the last measurement (1041 t/s), which was older than
+  its later prefill kernels; 26B-A4B generates 10-20 % faster, as measured in short since 2026-12-12.
+- E2B answered 42 of the 44 questions as before (36/44 then). E4B's earlier 39/44 are from another version of the test, so
+  they cannot be compared.
+- E2B's first start with an empty compile cache held 3879-3881 MiB for ~15 s, above the ~3870 MiB where Windows has frozen
+  once. The second one peaked at 3451 MiB.
+
+The README's rows until this day (vLLM v0.34.0, 2026-12-02 to 2026-12-06):
+
+| Model | Context | VRAM (peak) | RAM (pinned) | tg: chat / at 16k / at 32k / at 64k | pp: 4096 tokens / at 16k / at 32k / at 64k | Notes |
+|---|---|---|---|---|---|---|
+| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 3 (the default) | 71680 | 3831 MiB | 4.2 GiB | **50.9-52.5 / 41.0-41.1 / - / 29.3-30.1** t/s | **708-717 / 589-609 / - / 442** t/s | Images (1280x960: 1.5 s to the first token), audio (6 s in 1.4-1.9 s) and video (4 s in 5.3-7.1 s), with the towers' weights in RAM. **Faster than llama.cpp** (30 W, 69632 tokens: 39.5 / 32.3 t/s, pp 262 / 210 t/s) |
+| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 131072 (the model's maximum) | 3519 MiB | 2.6 GiB | **76.8 / 64.6 / 52.8 / 49.9** t/s | **2760 / 2064 / 1041 / 1116** t/s | Images (1280x960: 0.93 s to the first token), audio (6 s in 0.9-1.1 s) and video (4 s in 3.7-5.3 s), with the towers on the GPU. The numbers at 32k are older (2026-12-02). **Faster than llama.cpp** (the same context, natively: 67.3 / 51.5 / 41.5 / 30.5 t/s, pp 835 / 606 / 451 / 294 t/s) |
+| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 86016 | 3395 MiB | 12.6 GiB | **13.5-14.3 / 14.1 / 12.7 / 12.9** t/s | **387 / 323 / 265 / 218** t/s | Images (1280x960: 5.4 s to the first token) and video of up to 24 frames (4 s in 17.5-20.5 s), with the tower's weights in RAM; up to 4 requests at once. Chat 15.3-15.9 t/s in a shorter test of 2026-12-12. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 t/s) |
+
 ## The CPU experts' prefetches with Gemma 4 26B-A4B (2026-12-23)
 
 `VLLM_DP4A_CPU_MOE_PREFETCH=1024` is set for all models, but [was measured only with
@@ -79,6 +113,10 @@ The outputs differ from the FP32 products' by at most 1.1e-2 (mean 3.2e-4), as w
 which [NVFP4's prompts were slower than FP8's on 2026-12-22](#nvfp4-kv-cache-2026-12-22): with both kinds, they are now
 as fast as FP8's were then (330 at 16k, 278 at 32k). That difference was variation between the servers.
 
+**The quality stays the same**: the retrieval test of [2026-12-22](#nvfp4-kv-cache-2026-12-22) (6k and 60k tokens, against the
+same FP8 run) gives 79 of 88 (40/44 and 39/44) instead of 77 with the FP32 products, 80 instead of 78 answers identical to
+FP8's, and a mean KLD of 0.036 instead of 0.049 (noise floor 0.020). These differences are within the noise.
+
 ## The kernels compiled before the weights (2026-12-23)
 
 All kernels of a new image are now compiled when the model is created (`compile_kernels_early` in
@@ -88,6 +126,13 @@ n-gram rows (`ple_rows`) followed when Qwen4's experts already filled the RAM, w
 container of 23 GiB: five kernels in 6.5 min with 4-6 GiB of RAM in use, then the weights in 128 s (`ple_rows` was still
 late in this run, 55 s without thrashing; it has been moved since). With the kernels compiled, the server is ready
 after ~3 min as before.
+
+An image without this change needs the kernels compiled before the first start with Qwen4 (~2 min; the other models have
+the RAM for it):
+
+```sh
+docker compose run --rm --entrypoint python3 vllm -c "from vllm.model_executor.models import cc_tower; from vllm.model_executor.layers.mamba.ops import gdn_rec; from vllm.v1.attention.ops import qsa_cc; cc_tower._load_ext(); gdn_rec._load(); qsa_cc._load()"
+```
 
 The VRAM peaks at 3887-3893 MiB for ~2 s of the warm-up, before the CUDA graph is captured, above the ~3870 MiB where
 Windows has frozen once. It did so in all seven starts with the image of 8dd6af3, also with the old loading order. While
