@@ -3,6 +3,61 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## Int4 drafters for Gemma 4 E2B and E4B (2026-12-23)
+
+Google's assistants of E2B and E4B quantized by [`gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py):
+int4 layers with the lm_head rows of 28928 frequent tokens (`v`, 10 MB each instead of 0.16 GB), or int4 layers with the
+original lm_head, of which the drafters multiply only the rows of 32 of 2048 groups of tokens (`c`, `--lm-head-bits 16`).
+Before the [kernel panic](#a-kernel-panic-2026-12-23), one start each (Google's and `v` with 2 drafted tokens: two), two runs
+of each prompt:
+
+| Drafter, drafted tokens | Chat (acceptance) | 6.4k: prompt / generation | Edits |
+|---|---|---|---|
+| E2B: Google's BF16, 2 | 48.0, 47.9 t/s (49 %) | 530, 538 / 42.8, 42.7 t/s | 67.0, 67.0 t/s |
+| E2B: `c`, 2 | 56.5, 56.6 t/s (50 %) | 538, 539 / 49.9, 49.9 t/s | 78.2, 78.4 t/s |
+| E2B: `v`, 2 | 57.4, 57.8 t/s (49 %) | 540, 539 / 51.2, 50.9 t/s | 80.5, 80.6 t/s |
+| **E2B: `v`, 3** | 59.4 t/s (39 %) | 529 / 51.1 t/s | 98.6 t/s |
+| E2B: `v`, 4 | 56.8 t/s (34 %) | 529 / 47.5 t/s | 103.7 t/s |
+| E4B: Google's BF16, 3 | 34.0 t/s (45 %) | 281 / 30.8 t/s | 53.3 t/s |
+| E4B: `v`, 2 | 36.6 t/s (51 %) | 275 / 32.4 t/s | 50.7 t/s |
+| **E4B: `v`, 3** | 38.4 t/s (42 %) | 275 / 34.4 t/s | 61.9 t/s |
+| E4B: `v`, 4 | 37.8 t/s (39 %) | 270 / 30.0 t/s | 65.9 t/s |
+
+The acceptance is the same as with Google's drafters: the steps are shorter. The int4 layers run on the DP4A kernels, the
+BF16 ones on oneDNN's slow product (the fast `dense.cl` one is only in the qwen4 image). The lm_head of 28928 rows is a
+little faster than the original's groups of tokens.
+
+After the reboot (kernel 7.3.0-23), in one boot, the configs before and after:
+
+| | Chat | 6.4k: prompt / generation | Edits | 32k: prompt / generation |
+|---|---|---|---|---|
+| E2B: Google's drafter, 2 | 47.9 t/s | 527 / 42.8 t/s | 67.3 t/s | - (32.7 t/s on 2026-12-22) |
+| **E2B: `v`, 3** | 59.3 t/s | 540 / 51.3 t/s | 99.1 t/s | 339 / 40.0 t/s |
+| E4B: Google's drafter, 3 | 33.8 t/s | 276 / 30.7 t/s | 53.1 t/s | - (24.1 t/s on 2026-12-22) |
+| **E4B: `v`, 3** | 38.5 t/s | 276 / 34.3 t/s | 62.0 t/s | 221 / 29.4 t/s |
+
+A prompt of 129500 tokens ran at 138 (E2B) and 118 t/s (E4B), with at least 11.9 and 11.5 GB of RAM available in all the
+runs. Images were read correctly. In the videos, both gave the direction wrong as before (always "right"), and E2B once the word
+"COLOUR" instead of the colour; the beeps in recordings were counted wrong as before.
+
+The 16 greedy answers of each, scored by the model without MTP: of E2B's, 0.84 % of the tokens are not its most likely one
+(its own answers: 1.12 %), mean gap 0.0009 nats (0.0015), none over 0.36; of E4B's, 0.72 % (0.70 %), 0.0005 nats (0.0006),
+none over 0.28. The same answers after the 129500-token prompt; they differ from those without MTP only in the wording (1 and
+2 of 16 are the same).
+
+## A kernel panic (2026-12-23)
+
+At 13:54, ~4.8 days after the start (kernel 7.3.0-15), the laptop froze with a black screen, a blinking Caps Lock light and
+the fan at full speed, while Qwen3.6 generated with MTP 2 (a fixed number of drafted tokens). The kernel's record, saved by
+pstore and read after the reboot with `journalctl -b -1 -o json SYSLOG_IDENTIFIER=systemd-pstore` (the field `FILE`): a page
+fault in the timer interrupt (`__sysvec_apic_timer_interrupt`) of an idle CPU, which read through the frame pointer
+`0x300000000` instead of an address of its interrupt stack, then "Fatal exception in interrupt". Nothing from the xe driver,
+machine checks or EDAC before it.
+
+The cause is not known. The frame pointer differs from the right one in 36 bits, unlike the single wrong bits that this
+laptop read from its RAM ([below](#the-v2-level-zero-adapter-and-the-crash-2026-12-22)): a bug in the kernel or a stray write
+is as possible as the hardware. The runs of the draft count by acceptance that were in progress were lost.
+
 ## MTP for Gemma 4 26B-A4B (2026-12-23)
 
 Google's assistant as the drafter, as it is and quantized by

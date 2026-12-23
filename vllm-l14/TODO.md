@@ -39,10 +39,12 @@ Open work for this configuration, as of 2026-12-23. The measurements behind it a
 
 ## Gemma 4 and Qwen3.6
 
-- The drafters of E2B and E4B in int4 and with a part of the vocabulary
-  ([`gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)): faster drafting, perhaps more drafted tokens.
-- Adaptive verification (`enable_adaptive_verification`) for E2B and E4B with 3-4 drafted tokens.
-- Adaptive verification for Qwen3.6 with 3 drafted tokens (edits 31.4 instead of 27.9 t/s, but chat slower).
+- The number of drafted tokens by the acceptance of the last steps, as
+  [`agx_draft_count.py`](../agx_ai/vllm/nemochonk/agx_draft_count.py) does for Mistral, with the step cost of each model in its
+  config. vLLM's `enable_adaptive_verification` cannot run here: its cost curve needs CUDA graphs (with `enforce-eager` it
+  fails at the start), and it still drafts every token. Replaying the drafts of runs with 4 drafted tokens predicts edits
+  10-12 % faster than with a fixed 3 for E2B and E4B (4 at most), chat 2-3 %, and 26B-A4B edits 3 %. The runs in servers
+  were lost with the [kernel panic](changelog.md#a-kernel-panic-2026-12-23): to be repeated, also for Qwen3.6 and Qwen4.
 - Gemma 4 12B and 31B (dense; ~2-4 t/s expected from the memory bandwidth).
 
 ## All models

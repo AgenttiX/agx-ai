@@ -46,7 +46,9 @@ reasoning-parser: gemma4
 enable-auto-tool-choice: true
 tool-call-parser: gemma4
 
-# MTP with Google's assistant as the drafter (0.15 GiB; README.md#checkpoints), with the v2 Level Zero adapter; with v1 it
-# hung. Chat / 6.4k / edits (2026-12-22): 21.2 t/s / 20.3 / - without it, 32.4 / 29.1 / 45.0 with 2 drafted tokens,
-# 34.0 / 30.8 / 53.4 with 3, 31.4 / 26.7 / 55.6 with 4 (changelog.md#mtp-for-gemma-4-e2b-and-e4b-2026-12-22).
-speculative-config: {"method": "mtp", "model": "google/gemma-4-E4B-it-qat-q4_0-unquantized-assistant", "num_speculative_tokens": 3}
+# MTP with Google's assistant as the drafter, quantized to int4 and with the lm_head rows of 28928 frequent tokens (10 MB;
+# README.md#checkpoints), with the v2 Level Zero adapter; with v1 it hung. Chat / 6.4k / edits: 21.2 / 20.3 / - t/s
+# without it (2026-12-22); with Google's BF16 drafter 33.8 / 30.7 / 53.1 with 3 drafted tokens; with the int4 one
+# 36.6 / 32.4 / 50.7 with 2, 38.5 / 34.3 / 62.0 with 3, 37.8 / 30.0 / 65.9 with 4
+# (changelog.md#int4-drafters-for-gemma-4-e2b-and-e4b-2026-12-23).
+speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-ct-assistant-v", "num_speculative_tokens": 3}

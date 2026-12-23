@@ -22,7 +22,7 @@ Qwen3.6**, with the models' full contexts (Qwen3.6: 65536 tokens) and images, vi
 and OpenVINO were measured with the i915 driver and not again with xe, which made vLLM's generation 1.3-1.6 times as
 fast ([in the changelog](changelog.md#the-other-models-with-the-xe-driver)) and may speed them up too:
 
-- **E4B:** chat 4.3 times as fast as llama.cpp (Vulkan) and 2.6 times as fast as OpenVINO on the iGPU, both without
+- **E4B:** chat 4.9 times as fast as llama.cpp (Vulkan) and 3.0 times as fast as OpenVINO on the iGPU, both without
   speculative decoding; prompts as fast
   as llama.cpp and 1.9 times as fast as OpenVINO.
 - **26B-A4B:** chat 3.0-3.3 times as fast as llama.cpp and OpenVINO (CPU), both without speculative decoding, prompts 2.4 times as fast as llama.cpp
@@ -50,8 +50,8 @@ The RAM is the least left available on the system in any of the runs, including 
 
 | Model | Context | RAM left available (min) | tg: chat / at 6.4k / at 32k | pp: 8k / at 32k / full context | Notes |
 |---|---|---|---|---|---|
-| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head (the default) | 131072 (the model's maximum) | 11.2 GB | **34.0 / 30.8 / 24.1** t/s (edits 53.4) | **278 / 219 / 108** t/s | MTP with 3 drafted tokens (21.2 / 20.3 / 17.5 t/s without). Images (1280x960: 3.3 s), video and audio. **Generates faster than llama.cpp** (Vulkan, i915, 50000 tokens: chat 7.9, pp 275-288 t/s at 3.5k) and OpenVINO (iGPU, i915: 13.5-14.4 t/s, chat 12.9, pp 149 t/s at 4.1k, 30k tokens tested) |
-| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head | 131072 (the model's maximum) | 14.4 GB | **47.9 / 42.9 / 32.7** t/s (edits 67.2) | **522 / 331 / 136** t/s | MTP with 2 drafted tokens (34.2 / 32.7 / 29.4 t/s without). Images (1280x960: 2.7 s), video and audio; gave the direction of a movement in videos the wrong way round |
+| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head (the default) | 131072 (the model's maximum) | 11.5 GB | **38.5 / 34.3 / 29.4** t/s (edits 62.0) | **278 / 221 / 118** t/s | MTP with 3 drafted tokens and an int4 drafter (2026-12-23, [in the changelog](changelog.md#int4-drafters-for-gemma-4-e2b-and-e4b-2026-12-23); 21.2 / 20.3 / 17.5 t/s without). Images (1280x960: 3.1-3.3 s), video and audio. **Generates faster than llama.cpp** (Vulkan, i915, 50000 tokens: chat 7.9, pp 275-288 t/s at 3.5k) and OpenVINO (iGPU, i915: 13.5-14.4 t/s, chat 12.9, pp 149 t/s at 4.1k, 30k tokens tested) |
+| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head | 131072 (the model's maximum) | 11.9 GB | **59.3 / 51.3 / 40.0** t/s (edits 99.1) | **521 / 339 / 138** t/s | MTP with 3 drafted tokens and an int4 drafter (2026-12-23, [in the changelog](changelog.md#int4-drafters-for-gemma-4-e2b-and-e4b-2026-12-23); 34.2 / 32.7 / 29.4 t/s without). Images (1280x960: 2.4-2.7 s), video and audio; gave the direction of a movement in videos the wrong way round |
 | Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head | 131072 (the model's maximum) | 3.5 GB | **26.5 / 22.9 / 19.9** t/s (edits 30.8) | **308 / 217 / 92** t/s | MTP with 3 drafted tokens and an int4 drafter (2026-12-23, [in the changelog](changelog.md#mtp-for-gemma-4-26b-a4b-2026-12-23); 17.2 / 16.2 t/s without, 17.7 / 16.6 / 15.1 on 2026-12-22). Images (1280x960: 5.8-6.1 s) and video; no audio (the model has no audio tower). Needs ~22 GB: close other large programs. **Faster than llama.cpp** (i915, 50000 tokens: chat 8.1-8.9 t/s, pp 125-129 t/s at 3.5k) and OpenVINO (CPU: 8.3-8.6 t/s, pp 35 t/s at 3.7k) |
 | Qwen3.6-35B-A3B int4 (group size 32), int4 embedding and lm_head, text only | 65536 | 3.9 GB | **22.6 / 22.6 / 19.4** t/s (edits 27.9) | **366** (6.4k) **/ 230 / 160** t/s | MTP with 2 drafted tokens (15.4 / 14.9 / 13.4 t/s without). Needs ~23 GB: close other large programs. **Faster than OpenVINO** (CPU: 9.4-9.8 t/s, pp 28 t/s at 3.7k) |
 | Qwen4-35B-A3B W4A16 (GPTQ int4), int4 lm_head and MTP experts, MTP with 2 drafted tokens, the 39 GiB PLE table read from the SSD with direct I/O, BF16 KV cache, text only (the qwen4 tag) | 16384 | 3.8 GB | **22.1 / 23.4** t/s / - (edits 30.6) | 6.4k: 265, 14.8k: 269 t/s | Needs ~24 GB: close other large programs. Measured on 2026-12-22 ([in the changelog](changelog.md#the-v2-level-zero-adapter-and-the-crash-2026-12-22); 22.0 / 20.8, edits 27.7 on 2026-12-16). Without MTP (the image of 2026-12-10): chat 11.3, at 6.4k 10.0, edits 10.8 t/s. An FP8 KV cache holds 28.9k tokens without MTP but is slower. Not tested with llama.cpp or OpenVINO on this laptop |
@@ -63,7 +63,7 @@ The RAM is the least left available on the system in any of the runs, including 
 
 ## Hardware and software
 
-- Lenovo ThinkPad L14 Gen 5 (Intel), Ubuntu 26.04.1 LTS (Kubuntu), kernel 7.0.0, Docker.
+- Lenovo ThinkPad L14 Gen 5 (Intel), Ubuntu 26.04.1 LTS (Kubuntu), kernel 7.3.0 (7.3.0-23 since 2026-12-23), Docker.
 - CPU: Intel Core Ultra 5 125U (Meteor Lake-U: 2 P-cores, 8 E-cores, 2 LP E-cores, 14 threads).
 - RAM: 32 GB (2 x 16 GB DDR5-5600 SO-DIMM), shared with the iGPU; Level Zero offers 28.56 GiB of it to the GPU.
 - GPU: the integrated Intel Graphics (Meteor Lake, Xe-LPG, PCI ID 8086:7d45), 4 Xe cores (64 vector engines), up to
@@ -76,12 +76,11 @@ The RAM is the least left available on the system in any of the runs, including 
 The Gemma 4 checkpoints are those of [`../vllm-t550`](../vllm-t550/README.md#gemma-4-e2b-and-e4b): the QAT models repacked
 bit-exactly to compressed-tensors int4 (group size 32) with quantized embeddings and lm_head by
 [`quantize/gemma4_ct_embedding.py`](../agx_ai/vllm/quantize/gemma4_ct_embedding.py), and the 26B-A4B from Google's
-q4_0 GGUF. They are in `~/.cache/vllm-models` (mounted at `/models`). The MTP drafters of E2B and E4B
-(`google/gemma-4-E{2,4}B-it-qat-q4_0-unquantized-assistant`, 0.16 GB each) are loaded from the Hugging Face cache, without a
-download at the start (`HF_HUB_OFFLINE`): get them once with `hf download`. The drafter of the 26B-A4B is Google's too
-(`google/gemma-4-26B-A4B-it-qat-q4_0-unquantized-assistant`, 0.84 GB), but in int4 and with the lm_head rows of 28928
-frequent tokens (97 MiB), as the original makes the model slower than without MTP. After its download, from the root of the
-repository:
+q4_0 GGUF. They are in `~/.cache/vllm-models` (mounted at `/models`). The MTP drafters are Google's assistants
+(`google/gemma-4-{E2B,E4B,26B-A4B}-it-qat-q4_0-unquantized-assistant`, 0.16, 0.16 and 0.84 GB), quantized to int4 and with
+the lm_head rows of 28928 frequent tokens (10, 10 and 97 MiB): faster drafting, and the original of the 26B-A4B makes it
+slower than without MTP. After their download with `hf download`, from the root of the repository (E2B and E4B the same,
+with their names):
 
 ```sh
 docker run --rm -m 6g -v "$PWD":/work:ro -w /work -e HF_HUB_OFFLINE=1 \
