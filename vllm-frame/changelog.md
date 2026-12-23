@@ -219,7 +219,7 @@ estimate p of their acceptance. It switches to the copy when at least `FRAME_MTP
 right with a probability of `FRAME_MTP_NGRAM_CONFIDENCE` (0.5 in [vllm.container](vllm.container), 0: off), i.e. at p >=
 0.944. `FRAME_MTP_MAX_DRAFTS=7` keeps the drafter's limit, and `num_speculative_tokens` is now the copy's.
 
-Generation in t/s (one value per start, the image of ed6268c, the new `cpu_mtp.py` mounted for the copies, with a
+Generation in t/s (one value per start, the image of c02015e, the new `cpu_mtp.py` mounted for the copies, with a
 minimum of 4 drafts unless noted):
 
 | Test | MTP only (before) | Copies up to 7 | Up to 15 | Up to 23 | **Up to 31** |
@@ -245,7 +245,7 @@ places between the context lengths; 12 costs nothing in edits, so it is the defa
 
 E2B's 16k-token code context: 22.7 / 22.7 with up to 31, 23.8 with up to 15, 22.2 t/s with MTP only.
 
-**The final configurations** (the image built from f56e211, without mounts; single runs, E2B's long tests with one
+**The final configurations** (the image built from 5b767a7, without mounts; single runs, E2B's long tests with one
 request each):
 
 | Test | E4B | E2B | Qwen4-35B-A3B |
@@ -274,7 +274,7 @@ The cost of a step (medians of 4315 steps in chats and edits with random draft l
 | ms | 115 | 167 | 261 | 353 | 442 | 521 | 586 | 670 | 708 |
 | Relative | 1 | 1.46 | 2.28 | 3.08 | 3.85 | 4.55 | 5.11 | 5.85 | 6.17 |
 
-In the server (the image of f38e48c with the changed files mounted, alternating, two starts each):
+In the server (the image of 6859c3b with the changed files mounted, alternating, two starts each):
 
 | Test | Up to 7 drafts | Up to 15 drafts |
 |---|---|---|
@@ -289,8 +289,8 @@ server gains only about half of it was not examined.
 0.0726, NLL 0.2124 / 0.2117; with 7 drafts 0.0701 / 0.0671 and 0.2239 / 0.2027; earlier runs with the NVFP4 cache
 0.067-0.072 and 0.202-0.221. The tests of the QSA ops now cover 16 rows and pass.
 
-**The full benchmark** (the image built from ed6268c, without mounts; its library passes the four tests of the QSA ops;
-single runs, so differences of ~5 % to the f38e48c image below are within the noise):
+**The full benchmark** (the image built from c02015e, without mounts; its library passes the four tests of the QSA ops;
+single runs, so differences of ~5 % to the 6859c3b image below are within the noise):
 
 | Test | Prompt | Generation |
 |---|---|---|
@@ -334,7 +334,7 @@ relative to no drafts:
 So with n-gram drafts, chats and questions about code gain only 2-4 % over no drafts at all. Separate estimates for the
 first and the later drafts, other priors, and minimum matches of 1 or 3 tokens changed less than 1 %.
 
-In the server (the image of f38e48c, the new `cpu_mtp.py` mounted, alternating):
+In the server (the image of 6859c3b, the new `cpu_mtp.py` mounted, alternating):
 
 | Test | Before | Now |
 |---|---|---|
@@ -413,7 +413,7 @@ runs per server):
 old kernels 79 right; the new kernels against them 82 right, mean KL 0.0228, 8 top tokens changed; a second server with
 the old kernels 82 right, 0.0223, 7. So the indexer's scores on bf16 queries are at the noise floor.
 
-**The full benchmark** (2026-12-23, the image built from f38e48c without mounts, whose library passes the four tests
+**The full benchmark** (2026-12-23, the image built from 6859c3b without mounts, whose library passes the four tests
 above) against the last one. These are single runs a day apart, so the comparison at the top of this section is the
 better evidence for the kernels:
 
