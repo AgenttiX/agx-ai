@@ -1,6 +1,6 @@
 # TODO: vLLM on the ThinkPad L14 Gen 5
 
-Open work for this configuration, as of 2026-12-22. The measurements behind it are in the [changelog](changelog.md).
+Open work for this configuration, as of 2026-12-23. The measurements behind it are in the [changelog](changelog.md).
 
 ## Qwen4-35B-A3B
 
@@ -39,8 +39,6 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
 
 ## Gemma 4 and Qwen3.6
 
-- MTP for Gemma 4 26B-A4B, as for E2B and E4B ([changelog](changelog.md#mtp-for-gemma-4-e2b-and-e4b-2026-12-22)): its drafter
-  (`google/gemma-4-26B-A4B-it-qat-q4_0-unquantized-assistant`) has to be downloaded first.
 - The drafters of E2B and E4B in int4 and with a part of the vocabulary
   ([`gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)): faster drafting, perhaps more drafted tokens.
 - Adaptive verification (`enable_adaptive_verification`) for E2B and E4B with 3-4 drafted tokens.

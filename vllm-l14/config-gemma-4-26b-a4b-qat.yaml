@@ -41,3 +41,10 @@ enable-prefix-caching: true
 reasoning-parser: gemma4
 enable-auto-tool-choice: true
 tool-call-parser: gemma4
+
+# MTP with Google's assistant as the drafter, quantized to int4 and with the lm_head rows of 28928 frequent tokens
+# (97 MiB; README.md#checkpoints), with the v2 Level Zero adapter. Chat / 6.4k / edits (2026-12-23): 17.2 / 16.2 / 16.1 t/s
+# without it, 24.0 / 22.7 / 24.8 with 1 drafted token, 25.5 / 23.4 / 29.0 with 2, 26.9 / 23.2 / 31.2 with 3,
+# 25.2 / 21.1 / 31.7 with 4. Not Google's BF16 drafter: slower than no MTP (~9 t/s in chat), as it reads its 0.5 GB
+# lm_head for each drafted token. With the whole vocabulary in int4 (225 MiB), 2 drafted tokens: 24.5 / 21.6 / 27.5.
+speculative-config: {"method": "mtp", "model": "/models/gemma-4-26B-A4B-it-qat-q4_0-ct-assistant-v", "num_speculative_tokens": 3}

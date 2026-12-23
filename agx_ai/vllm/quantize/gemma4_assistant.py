@@ -12,6 +12,10 @@ untied, in int4 (Q4_0 too) or int8 (--lm-head-bits 8, group size 128).
 first), for the patched Gemma 4 drafter of ../../../vllm/v0.34.patch: less VRAM and faster drafting. The target verifies
 every drafted token, so the output is the same; a token outside the subset is just never drafted.
 
+The drafters of E2B and E4B choose 32 of 2048 groups of tokens (masked_embedding, use_ordered_embeddings) and multiply
+only their ~4096 rows of the lm_head, which must not be packed for that. So a quantized lm_head turns the groups off;
+--lm-head-bits 16 keeps the original lm_head and the groups, and only quantizes the layers.
+
 Included as the command quantize_gemma4_assistant.py in the vLLM image of ../../../vllm. In other images, run it from
 the root of this repository with ``python3 -m agx_ai.vllm.quantize.gemma4_assistant``.
 """
@@ -50,9 +54,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True, type=Path, help="output model directory")
     parser.add_argument("--repo", default=REPO, help="repository or directory (default %(default)s)")
-    parser.add_argument("--lm-head-bits", type=int, default=4, choices=[4, 8])
+    parser.add_argument("--lm-head-bits", type=int, default=4, choices=[4, 8, 16])
     parser.add_argument("--draft-vocab", help="FILE:N: draft from the first N token ids of the file only")
     args = parser.parse_args()
+    if args.draft_vocab and args.lm_head_bits == 16:
+        parser.error("--draft-vocab needs a quantized lm_head")
     ids = None
     if args.draft_vocab:
         path, _, count = args.draft_vocab.rpartition(":")
@@ -66,7 +72,11 @@ def main() -> None:
     with safe_open(src / "model.safetensors", framework="pt") as f:
         for name in f.keys():  # noqa: SIM118 - not a dictionary
             t = f.get_tensor(name)
-            if name == EMBED:
+            if name == EMBED and args.lm_head_bits == 16:
+                tensors[name] = t
+            elif name.startswith("masked_embedding.") and args.lm_head_bits != 16:
+                continue
+            elif name == EMBED:
                 if ids is not None:
                     tensors["draft_token_ids"] = ids
                     t = t[ids]
@@ -85,22 +95,24 @@ def main() -> None:
         if p.suffix in (".json", ".jinja") and p.name != "config.json":
             (args.out / p.name).write_bytes(p.read_bytes())
     config = json.loads((src / "config.json").read_text())
-    config["tie_word_embeddings"] = False
+    config["tie_word_embeddings"] = args.lm_head_bits == 16
+    if args.lm_head_bits != 16 and "use_ordered_embeddings" in config:
+        config["use_ordered_embeddings"] = False
     if ids is not None:
         config["draft_vocab_size"] = len(ids)
     if "text_config" in config:
-        config["text_config"]["tie_word_embeddings"] = False
+        config["text_config"]["tie_word_embeddings"] = args.lm_head_bits == 16
+    groups = {"group_0": repack.group_args(4, GROUP, [r"re:.*layers\..*_proj$", "re:.*(pre|post)_projection$"])}
+    if args.lm_head_bits != 16:
+        groups["group_lm_head"] = repack.group_args(
+            args.lm_head_bits, repack.group_size(args.lm_head_bits), ["re:.*lm_head$"]
+        )
     config["quantization_config"] = {
         "quant_method": "compressed-tensors",
         "format": "pack-quantized",
         "quantization_status": "compressed",
-        "config_groups": {
-            "group_0": repack.group_args(4, GROUP, [r"re:.*layers\..*_proj$", "re:.*(pre|post)_projection$"]),
-            "group_lm_head": repack.group_args(
-                args.lm_head_bits, repack.group_size(args.lm_head_bits), ["re:.*lm_head$"]
-            ),
-        },
-        "ignore": [],
+        "config_groups": groups,
+        "ignore": ["lm_head"] if args.lm_head_bits == 16 else [],
         "kv_cache_scheme": None,
     }
     (args.out / "config.json").write_text(json.dumps(config, indent=2) + "\n")

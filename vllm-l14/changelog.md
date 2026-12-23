@@ -3,6 +3,32 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## MTP for Gemma 4 26B-A4B (2026-12-23)
+
+Google's assistant as the drafter, as it is and quantized by
+[`gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py). One start each with two runs of each prompt:
+
+| Drafter, drafted tokens | Chat (acceptance) | 6.4k: prompt / generation | Edits |
+|---|---|---|---|
+| none | 17.2 t/s | 316 / 16.2 t/s | 16.1 t/s |
+| Google's BF16 (0.84 GB), 2 | ~9 t/s | ~8 t/s | ~11 t/s |
+| int4, all tokens (225 MiB), 2 | 24.5 t/s (70 %) | 314 / 21.6 t/s | 27.5 t/s |
+| int4, 28928 tokens (97 MiB), 1 | 24.0 t/s (77 %) | 317 / 22.7 t/s | 24.8 t/s |
+| int4, 28928 tokens, 2 | 25.5 t/s (67 %) | 312 / 23.4 t/s | 29.0 t/s |
+| **int4, 28928 tokens, 3** | 26.9 t/s (63 %) | 313 / 23.2 t/s | 31.2 t/s |
+| int4, 28928 tokens, 4 | 25.2 t/s (56 %) | 311 / 21.1 t/s | 31.7 t/s |
+
+**Google's drafter makes this model slower than no MTP.** Unlike those of E2B and E4B, it has no groups of tokens to choose
+from, and reads its whole 0.5 GB lm_head for each drafted token with oneDNN's slow product. Its speeds are from the server's
+log, as the benchmark reached its limit of 20 minutes. A step takes ~56 ms and ~18 ms more per drafted token of the small one.
+
+The final config in a new start: chat 26.5, 6.4k 312 / 22.9, 32k 217 / 19.9 (15.1 without MTP on 2026-12-22), edits 30.8 and
+an 8192-token prompt 308 t/s. A prompt of 129500 tokens ran at 92 t/s, with at least 3.5 GB of RAM available in all of these
+runs. Images and videos were read correctly (two rounds of an image, four images and a video).
+
+The 16 greedy answers (5914 tokens), scored by the model without MTP: 0.88 % of the tokens are not its most likely one, against
+0.86 % in its own answers, both with a mean gap of 0.0009 nats and none over 0.27; 14 of the 16 are the same text. The same after the 129500-token prompt.
+
 ## MTP for Qwen3.6, and its vision tower (2026-12-23)
 
 The checkpoint has the drafter in int4 already. With the v2 Level Zero adapter and a KV cache of 1.0 instead of 0.85 GB (the

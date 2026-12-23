@@ -605,7 +605,7 @@ What has given the largest gains, roughly in order:
 - **An int8 drafter** that was trained with BF16 activations (DFlash2 of Muse Glimmer 1.5): the same acceptance, chat +9 %.
 - **MTP:** `speculative-config: {"method": "mtp", "num_speculative_tokens": 2}` (Gemma 4 needs its assistant drafter
   as `"model"`). A4000 TP2 Qwen chat 37.5 -> 55.4 t/s; RTX 3070 Gemma +19 %; Meteor Lake iGPU (v2 Level Zero adapter) Gemma 4 E2B
-  +40 %, E4B +60 % (3 tokens), Qwen3.6-35B-A3B +47 %. 3 tokens were faster only for edits.
+  +40 %, E4B +60 % (3 tokens), 26B-A4B +54 % (3 tokens, int4 drafter), Qwen3.6-35B-A3B +47 %. 3 tokens were faster only for edits.
   Rejected where the drafter costs too much context (Gemma 4 31B on the RTX 3090: 8192 tokens; Qwen on the Radeon
   VII: 9.2k).
 - **The MTP drafter's own embedding and lm_head:** vLLM shares the target's only if the drafter has none of its
@@ -629,6 +629,9 @@ What has given the largest gains, roughly in order:
   instead of 900 MiB; with the lm_head's rows of 28928 frequent tokens
   ([`gemma4_draft_vocab.txt`](gemma4_draft_vocab.txt)) 100-124 MiB. Chat +8 % and +4 %, edits +14 % and +5 %. Then draft
   more: for 31B, 6 tokens instead of 4 gave +25-30 % in code edits at the same chat speed.
+  On the Meteor Lake iGPU it decides whether MTP helps at all (26B-A4B, 2026-12-23): with the BF16 drafter, whose 0.5 GB
+  lm_head is read once per drafted token, chat fell from 17 to ~9 t/s; with the int4 one and 28928 tokens (97 MiB) it is
+  26.5 t/s, and edits 30.8 instead of 16.1 ([details](../vllm-l14/changelog.md#mtp-for-gemma-4-26b-a4b-2026-12-23)).
 - **A drafter that shares the target's KV cache can destroy it** (Gemma 4 with an int8 KV cache, vLLM v0.30, fixed upstream by
   v0.35): the Triton backend filled the cache's scales with 1.0 at the first forward pass of each attention layer, also of the
   drafter's, i.e. after the first prompt. The first answer after a start was garbled, with plausible speed and acceptance.

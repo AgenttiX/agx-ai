@@ -69,16 +69,16 @@ def machines() -> list[Machine]:
                 # vLLM replaces llama.cpp
                 # (llama-cpp-l14: 26B-A4B 8.5-9.2 t/s and 125 t/s, E4B 7.5-7.9 t/s and 288 t/s) and OVMS for 26B A4B
                 # (CPU: 8.0 t/s and 35 t/s), E4B (iGPU: 13.5-14.4 t/s and 149 t/s) and Qwen3.6-35B-A3B (CPU: 9.4-9.8
-                # t/s and 28 t/s), all measured with i915: it generates 1.6-3.0 times as fast.
+                # t/s and 28 t/s), all measured with i915: it generates 2.3-4.5 times as fast.
                 # openvino-l14/README.md: Qwen3.5-9B on the iGPU with OVMS, 3.9k-token prompt;
                 # openvino-l14-embeddinggemma2/README.md: EmbeddingGemma 2 on the NPU (no speeds, as for the other
                 # embedding models); Qwen4-35B-A3B with the qwen4 tag, the xe driver, MTP 2
-                # and the v2 adapter (2026-12-22), and Qwen3.6 and Gemma 4 E2B and E4B with MTP:
+                # and the v2 adapter (2026-12-22), and Qwen3.6 and Gemma 4 with MTP (26B-A4B: 2026-12-23):
                 # chat, as the generation test is not valid with MTP, and the 6.4k-token code context, text only
                 [
                     (vllm, "Qwen4-35B-A3B", "22.1", "265"),
                     (vllm, "Qwen3.6-35B-A3B", "22.6", "366"),
-                    (vllm, gemma_moe, "18.9", "317"),
+                    (vllm, gemma_moe, "26.5", "312"),
                     (vllm, "Gemma 4 E4B QAT", "34.0", "282"),
                     (vllm, "Gemma 4 E2B QAT", "47.9", "541"),
                     ("openvino.svg", "Qwen3.5-9B", "12.2–12.7", "149"),
