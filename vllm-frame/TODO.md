@@ -7,6 +7,10 @@ context (64k tokens and the vision and audio encoder in 6.4 GiB).
 
 ## Optimizations
 
+Since 2026-12-23: Gemma 4 drafts from the text while a request copies
+([n-gram drafts](changelog.md#gemma-4-n-gram-drafts-while-a-request-copies-2026-12-23)): edits 57-77 % faster. Left:
+drafts of more than 31 tokens (E4B gained ~5 % from 15 to 31), and drafting with a cost model as for Qwen4-35B-A3B.
+
 The [profile](changelog.md#profile-of-a-decoding-step-2026-11-30) of 2026-11-30 showed that ~76 % of a decoding step is
 reading the int4 weights at the speed the CPU cluster gets from DRAM. Done since: the int8 KV cache, the GEMMs and
 attention of prompts on the GPU, and speculative decoding with the MTP drafter
@@ -145,8 +149,8 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](changelog.md#up-to-7-drafte
    (`replay.py --drafts`, 2026-12-14) showed the quality loss (mean KL 0.085 vs 0.057, NLL 0.233 vs 0.202; 0.07:
    0.058 and 0.209 for no measurable gain): off.
 7. **Long contexts** (since 2026-12-21: 131072 tokens with the NVFP4 K/V cache,
-   [changelog](changelog.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21); prompts 133 t/s, generation
-   7.9 t/s at 129.5k tokens of context since 2026-12-22). What still grows with the context:
+   [changelog](changelog.md#qwen4-35b-a3b-an-nvfp4-kv-cache-for-131072-tokens-2026-12-21); prompts 133-139 t/s,
+   generation 7.6-7.9 t/s at 129.5k tokens of context since 2026-12-22). What still grows with the context:
    - the prompts' attention: its cost at depth was not the decoding into BF16 (as assumed until 2026-12-22) but the
      attention loop's reads of a packed copy of ~128 MiB per KV head in random order. Contiguous values per group,
      prefetches and huge pages halved it (2026-12-22); decoding the NVFP4 rows inside the loop instead would save at

@@ -49,6 +49,11 @@ Environment=FRAME_MTP_DRAFT_THRESHOLD=0.3
 Environment=FRAME_MTP_LONG_THRESHOLD=0.85
 # No drafts past the 3rd beyond this many tokens of context, where they are slower (E4B: 6 % at 32k; E2B: 8192).
 Environment=FRAME_MTP_LONG_MAX_LEN=24576
+# While a request copies from its context, as in edits, the drafts come from there (n-gram lookup) instead of from the
+# drafter, up to num_speculative_tokens (31) of them, as many as are all right with at least this probability, and the
+# drafter keeps its limit of 7 (changelog.md, 2026-12-23): edits 59 instead of 37.5 t/s (E4B), 98 instead of 55.5 (E2B).
+Environment=FRAME_MTP_NGRAM_CONFIDENCE=0.5
+Environment=FRAME_MTP_MAX_DRAFTS=7
 # The lm_head's products in decoding and speculative steps shared between the GPU and the CPU (off; see
 # changelog.md#the-lm_head-on-the-gpu-2026-12-03). It needs `sudo ./gpu_power.sh` first (a higher minimum clock and a
 # longer autosuspend delay of the GPU; `sudo ./gpu_power.sh --restore` or a reboot undoes it). Even then 1-3 % slower in

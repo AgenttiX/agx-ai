@@ -205,6 +205,46 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)), the NPU, int8 per-layer
   embeddings (not enough memory), and an int8 lm_head (no Arm kernel).
 
+## Gemma 4: n-gram drafts while a request copies (2026-12-23)
+
+**Edits 57 % (E4B) and 77 % (E2B) faster**, about twice as fast after 32k tokens of code, chats the same. In an edit,
+most of the output is a copy of the context, and the MTP drafter ran up to 7 times per step to guess it. Now, while a
+request copies, the drafts are the tokens after the longest match of its last 2-8 tokens
+([ngram_match](#qwen4-35b-a3b-better-n-gram-drafts-2026-12-23), as for Qwen4-35B-A3B): no drafter steps, more of the
+drafts accepted (97 instead of 93 %), and up to 31 of them. Otherwise the drafter drafts up to 7 as before. The drafts
+are verified as before, so they do not change the distribution of the output.
+
+Each request checks what the lookup proposes against the tokens that follow, also in the drafter's steps, and keeps an
+estimate p of their acceptance. It switches to the copy when at least `FRAME_MTP_NGRAM_MIN_DRAFTS` (12) tokens are all
+right with a probability of `FRAME_MTP_NGRAM_CONFIDENCE` (0.5 in [vllm.container](vllm.container), 0: off), i.e. at p >=
+0.944. `FRAME_MTP_MAX_DRAFTS=7` keeps the drafter's limit, and `num_speculative_tokens` is now the copy's.
+
+Generation in t/s (one value per start, the image of ed6268c, the new `cpu_mtp.py` mounted for the copies, with a
+minimum of 4 drafts unless noted):
+
+| Test | MTP only (before) | Copies up to 7 | Up to 15 | Up to 23 | **Up to 31** |
+|---|---|---|---|---|---|
+| E4B edit | 37.9 / 37.6 / 37.6 / 37.4 | 48.3 / 47.8 | 56.4 / 56.0 / 55.2 | 60.1 | **61.4 / 59.1 / 58.6 / 58.4** |
+| E4B edit after 6400 tokens of code | 33.6 / 33.3 | 44.3 / 43.9 | 51.2 / 50.8 | 53.9 | **55.5** |
+| E4B edit after 32000 tokens of code | 22.8 | | 39.3 | | **44.4 / 44.0** |
+| E4B chat | 19.1 / 19.1 | 19.0 / 18.9 | 19.1 / 18.9 | | |
+| E2B edit | 56.0 / 55.6 / 55.5 | | 93.9 / 93.3 / 92.7 | | **98.5 / 98.9 / 97.1** |
+| E2B edit after 6400 tokens of code | 41.3 / 40.5 | | 83.9 / 83.4 | | **91.5** |
+| E2B edit after 32000 tokens of code | 30.5 | | 57.1 | | **64.5 / 64.7** |
+| E2B chat | 28.6 / 28.6 | | 28.5 / 28.2 | | |
+
+**Questions about code** copy little, and there the first runs looked slower in E4B (16k tokens of context: 15.2 vs
+15.8 t/s), so stricter minimums were compared (up to 31 tokens). The differences are noise, as the variants change
+places between the context lengths; 12 costs nothing in edits, so it is the default:
+
+| E4B | MTP only | Minimum 4 | Minimum 8 | **Minimum 12** |
+|---|---|---|---|---|
+| 6.4k-token code context | 15.9 | 17.1 | 16.5 | 16.5 |
+| 16k-token code context | 15.3 / 15.8 | 14.9 / 15.2 / 15.3 | 15.4 | 16.5 |
+| Edit | 37.4 | 58.4 | 59.2 | 58.8 |
+
+E2B's 16k-token code context: 22.7 / 22.7 with up to 31, 23.8 with up to 15, 22.2 t/s with MTP only.
+
 ## Qwen4-35B-A3B: up to 15 n-gram drafts (2026-12-23)
 
 **Edits 6-10 % faster** with up to 15 instead of 7 drafted tokens (`num_speculative_tokens: 15`), chats the same. The
@@ -234,6 +274,21 @@ server gains only about half of it was not examined.
 **Quality:** the replay through verification steps, two runs each with the same library: with 15 drafts mean KL 0.0707 /
 0.0726, NLL 0.2124 / 0.2117; with 7 drafts 0.0701 / 0.0671 and 0.2239 / 0.2027; earlier runs with the NVFP4 cache
 0.067-0.072 and 0.202-0.221. The tests of the QSA ops now cover 16 rows and pass.
+
+**The full benchmark** (the image built from ed6268c, without mounts; its library passes the four tests of the QSA ops;
+single runs, so differences of ~5 % to the f38e48c image below are within the noise):
+
+| Test | Prompt | Generation |
+|---|---|---|
+| Prompt of 4096 tokens | 187.3 t/s | |
+| Chat (6 requests) | | 9.0 t/s (8.8-9.1) |
+| 6.4k-token code context | 133.5 t/s | 8.3 t/s |
+| 16k-token code context | 126.8 t/s | 8.5 t/s |
+| 129.5k-token code context (one request) | 138.9 t/s | 7.6 t/s |
+| Edit | 130.4 t/s | 19.2 t/s (18.8-19.7) |
+| Edit after 6400 tokens of code | 130.3 t/s | 19.0 t/s (18.3-19.5) |
+
+At least 1.4 GiB of `MemAvailable` at 129.5k tokens, 1.7 GiB in the other tests.
 
 **Older images:** they keep the recurrent states of steps of up to 8 tokens only, so with 15 drafts, rejected tokens
 would stay in the states without an error. The model now refuses more drafts than it can roll back. With a BF16 cache,

@@ -667,6 +667,12 @@ What has given the largest gains, roughly in order:
   each. In chats and questions about code, n-gram drafts gain only 2-4 %. Up to 15 drafts instead of 7 made edits
   another 6-10 % faster ([changelog](../vllm-frame/changelog.md#qwen4-35b-a3b-up-to-15-n-gram-drafts-2026-12-23)),
   about half of what the simulation had promised (18-22 %): use it to rank policies, and the server for the gain.
+- **MTP, but n-gram drafts while a request copies:** on the Steam Frame (Gemma 4 E4B / E2B on the CPU, 2026-12-23,
+  [changelog](../vllm-frame/changelog.md#gemma-4-n-gram-drafts-while-a-request-copies-2026-12-23)), the drafts come from
+  the text being copied (up to 31 tokens) once the lookup's own proposals have been right long enough (checked in every
+  step, also in those with MTP drafts, at no cost): edits 57 / 77 % faster than with up to 7 MTP drafts, ~2x after 32k
+  tokens of code, chat the same. Not tried on the GPUs: there, the drafter and each further verified token cost
+  something else, and the CUDA graphs need a size for the longer steps.
 - **...unless the drafts are adaptive:** on the Steam Frame (Qwen4-35B-A3B with its experts on the SSD, 2026-12-09,
   [`../vllm-frame`](../vllm-frame/changelog.md#qwen4-35b-a3b-skipped-experts-and-n-gram-drafts-2026-12-09)), a step over
   2 / 5 / 8 tokens costs 1.8 / 2.5 / 3.1 decoding steps (1.5 / 2.7 / 3.6 with the whole-layer decoding ops of

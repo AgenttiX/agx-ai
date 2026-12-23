@@ -17,7 +17,7 @@ Each step takes the drafter's greedy token (its centroid-masked top token) and i
 step. With FRAME_MTP_DRAFT_THRESHOLD, a request stops drafting (after FRAME_MTP_MIN_DRAFTS tokens) once the product of
 the drafter's probabilities of its tokens, an estimate of the chance that all of them are accepted, falls below the
 threshold (from the FRAME_MTP_LONG_FROM-th token on below FRAME_MTP_LONG_THRESHOLD); num_speculative_tokens is then
-the maximum.
+the maximum. With FRAME_MTP_NGRAM_CONFIDENCE, a request that copies from its context gets n-gram drafts instead.
 
 The drafted tokens are verified by standard rejection sampling for a greedy (one-hot) draft distribution: a drafted
 token d is accepted with the probability p(d) of the target's processed distribution (temperature, top-k, top-p), and
@@ -68,6 +68,14 @@ LONG_FROM: int = int(os.environ.get("FRAME_MTP_LONG_FROM", "4"))
 # of the 5-8 verified rows and of each drafted token costs more with the context. 24576 in vllm.container: E4B with up
 # to 7 drafts was 8 % faster than with up to 3 at 16k, 6 % slower at 32k, 4 % at 47k; E2B the same at 8k (2026-12-06).
 LONG_MAX_LEN: int = int(os.environ.get("FRAME_MTP_LONG_MAX_LEN", "0"))
+# The most tokens that the drafter drafts (0: num_speculative_tokens); n-gram drafts can be longer
+MAX_MTP_DRAFTS: int = int(os.environ.get("FRAME_MTP_MAX_DRAFTS", "0"))
+# N-gram drafts instead of the drafter's while a request copies from its context, as in edits (0: off): as many tokens
+# after the longest match (ngram_match, as CPUNgramProposer) as are all right with at least this estimated
+# probability, if these are at least NGRAM_MIN_DRAFTS (12: p >= 0.944). The drafter does not run in these steps. 0.5 in
+# vllm.container: edits 57 % (E4B) and 77 % (E2B) faster with copies of up to 31 tokens, chat the same (2026-12-23).
+NGRAM_CONFIDENCE: float = float(os.environ.get("FRAME_MTP_NGRAM_CONFIDENCE", "0"))
+NGRAM_MIN_DRAFTS: int = int(os.environ.get("FRAME_MTP_NGRAM_MIN_DRAFTS", "12"))
 
 
 class CPUGemma4MTP:
@@ -91,6 +99,9 @@ class CPUGemma4MTP:
         self.draft_attn_layer_names: set[str] = set()
         self.draft_attn_groups: list[list[Any]] = []
         self.centroids: torch.Tensor | None = None
+        self.ngrams: dict[str, _NgramRequest] = {}
+        # The runner's CPURequestState (set by vllm-cpu.patch)
+        self.req_states: Any = None
 
     def load_model(self, target_model: nn.Module) -> None:
         """Load the drafter, share the target's KV cache and embedding with it."""
@@ -202,6 +213,24 @@ class CPUGemma4MTP:
         ):
             return self.model(input_ids=input_ids, positions=positions, hidden_states=hidden_states)
 
+    def copy_drafts(self, input_batch: Any, active: torch.Tensor, drafts: torch.Tensor) -> torch.Tensor:
+        """Fill in the n-gram drafts of the requests that copy from their context (NGRAM_CONFIDENCE), and which do."""
+        req_ids = list(input_batch.req_ids[: input_batch.num_reqs])
+        for req_id in [r for r in self.ngrams if r not in req_ids]:
+            del self.ngrams[req_id]
+        copies = torch.zeros(len(req_ids), dtype=torch.bool)
+        for i, req_id in enumerate(req_ids):
+            if not bool(active[i]):
+                continue
+            r = int(input_batch.idx_mapping_np[i])
+            tokens = self.req_states.all_token_ids[r, : int(self.req_states.total_len[r])].numpy()
+            proposal, p = self.ngrams.setdefault(req_id, _NgramRequest()).propose(tokens, 2, 8, drafts.shape[1])
+            d = confident_drafts(p, len(proposal), NGRAM_CONFIDENCE)
+            if d >= NGRAM_MIN_DRAFTS:
+                drafts[i, :d] = torch.from_numpy(proposal[:d].astype(np.int64))
+                copies[i] = True
+        return copies
+
     @torch.inference_mode()
     def dummy_run(self, num_reqs: int, hidden_size: int, dtype: torch.dtype) -> None:
         """Run the drafter without attention, for torch.compile's warm-up."""
@@ -224,6 +253,12 @@ class CPUGemma4MTP:
     ) -> torch.Tensor:
         """Draft tokens [num_reqs, num_speculative_steps], -1 for requests without a sampled token."""
         num_reqs = input_batch.num_reqs
+        drafts = torch.full((num_reqs, self.num_speculative_steps), -1, dtype=torch.int64, device=self.device)
+        active = num_sampled != 0
+        if NGRAM_CONFIDENCE > 0:
+            active = active & ~self.copy_drafts(input_batch, active, drafts)
+            if not bool(active.any()):
+                return drafts
         query_end = input_batch.query_start_loc[1 : num_reqs + 1].long()
         last = query_end - 1 - num_rejected.long()
         hidden = hidden_states[last]
@@ -247,13 +282,11 @@ class CPUGemma4MTP:
             is_prefilling=torch.zeros(num_reqs, dtype=torch.bool),
             req_idx=input_batch.idx_mapping_np,
         )
-        drafts = torch.full((num_reqs, self.num_speculative_steps), -1, dtype=torch.int64, device=self.device)
         adaptive = DRAFT_THRESHOLD > 0
         # The estimated probability that all drafts so far are accepted, and which requests still draft
         confidence = torch.ones(num_reqs)
-        active = num_sampled != 0
         long_ok = seq_lens <= LONG_MAX_LEN if LONG_MAX_LEN > 0 else None
-        for step in range(self.num_speculative_steps):
+        for step in range(min(self.num_speculative_steps, MAX_MTP_DRAFTS or self.num_speculative_steps)):
             if long_ok is not None and step + 1 == LONG_FROM:
                 # before the drafter's step, which would be discarded
                 active &= long_ok
@@ -265,7 +298,7 @@ class CPUGemma4MTP:
                 confidence *= probs.float()
                 if step >= MIN_DRAFTS:
                     active &= confidence >= (LONG_THRESHOLD if step + 1 >= LONG_FROM else DRAFT_THRESHOLD)
-            drafts[:, step] = torch.where(active, tokens, -1)
+            drafts[:, step] = torch.where(active, tokens, drafts[:, step])
             if not bool(active.any()):
                 break
             input_ids = tokens.to(torch.int32)
@@ -371,6 +404,35 @@ class _NgramRequest:
     # where the last proposal was copied from (it moves on with the output in the steps without one)
     source: int = -1
 
+    def update(self, tokens: np.ndarray) -> None:
+        """The estimate p after checking the last proposal against the tokens that followed it."""
+        if self.proposal is None:
+            return
+        new = tokens[self.length : self.length + len(self.proposal)]
+        p = self.p.get(self.n, NGRAM_PRIOR)
+        for proposed, actual in zip(self.proposal, new, strict=False):
+            right = proposed == actual
+            p += NGRAM_RATE * (float(right) - p)
+            if not right:
+                break
+        self.p[self.n] = p
+
+    def propose(self, tokens: np.ndarray, min_n: int, max_n: int, max_drafts: int) -> tuple[np.ndarray, float]:
+        """The next proposal (up to max_drafts tokens) after the request's tokens, and its estimate p."""
+        self.update(tokens)
+        length = len(tokens)
+        expected = self.source + length - self.length if self.source >= 0 else -1
+        start, n = ngram_match(tokens, min_n, max_n, expected)
+        proposal = tokens[start : start + max_drafts] if n else tokens[:0]
+        self.length, self.n, self.proposal = length, n, (proposal.copy() if n else None)
+        self.source = start if n else expected
+        return proposal, self.p.get(n, NGRAM_PRIOR)
+
+
+def confident_drafts(p: float, available: int, confidence: float) -> int:
+    """The most drafts (up to `available`) that are all right with at least the probability `confidence`."""
+    return int(np.count_nonzero(p ** np.arange(1, available + 1) >= confidence))
+
 
 class CPUNgramProposer:
     """Drafts by prompt lookup (`"method": "ngram"`), only as many as pay off.
@@ -425,19 +487,6 @@ class CPUNgramProposer:
         gains = np.concatenate([[1.0], expected / self.costs[1 : available + 1]])
         return int(np.argmax(gains))
 
-    def update(self, state: _NgramRequest, tokens: np.ndarray) -> None:
-        """The estimate p after checking the last proposal against the tokens that followed it."""
-        if state.proposal is None:
-            return
-        new = tokens[state.length : state.length + len(state.proposal)]
-        p = state.p.get(state.n, NGRAM_PRIOR)
-        for proposed, actual in zip(state.proposal, new, strict=False):
-            right = proposed == actual
-            p += NGRAM_RATE * (float(right) - p)
-            if not right:
-                break
-        state.p[state.n] = p
-
     @torch.inference_mode()
     def propose(self, input_batch: Any, hidden_states: torch.Tensor, num_sampled: torch.Tensor,
                 num_rejected: torch.Tensor, last_sampled_tokens: torch.Tensor, block_tables: tuple[torch.Tensor, ...],
@@ -457,18 +506,13 @@ class CPUNgramProposer:
             length = int(self.req_states.total_len[r])
             tokens = self.req_states.all_token_ids[r, :length].numpy()
             state = self.requests.setdefault(req_ids[i], _NgramRequest())
-            self.update(state, tokens)
-            expected = state.source + length - state.length if state.source >= 0 else -1
-            start, n = ngram_match(tokens, self.min_n, self.max_n, expected)
-            proposal = tokens[start : start + self.num_speculative_steps] if n else tokens[:0]
-            state.length, state.n, state.proposal = length, n, (proposal.copy() if n else None)
-            state.source = start if n else expected
+            proposal, p = state.propose(tokens, self.min_n, self.max_n, self.num_speculative_steps)
             available = len(proposal)
             if self.block_size:
                 # the step computes positions length - 1 .. length - 1 + the drafts
                 last = length - 1
                 available = min(available, (last // self.block_size + 1) * self.block_size - 1 - last)
-            d = self.num_drafts(state.p.get(n, NGRAM_PRIOR), available) if available > 0 else 0
+            d = self.num_drafts(p, available) if available > 0 else 0
             drafts[i, :d] = torch.from_numpy(proposal[:d].astype(np.int64))
             trace = _trace(r)
             if trace is not None:

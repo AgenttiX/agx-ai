@@ -100,7 +100,11 @@ tool-call-parser: gemma4
 # 34.0-34.1 t/s, chat 18.3-18.4 vs 17.9-18.1 t/s, 16k 15.3-15.4 vs 14.9-15.0 t/s), and FRAME_MTP_LONG_MAX_LEN=24576
 # (vllm.container) keeps longer contexts at 3 drafts: at 32k 7 were 6 % slower (13.2 vs 14.0 t/s), at 47k 4 % (11.8
 # vs 12.3-12.4 t/s), as the attention of the 5-8 verified rows and of each drafted token grows with the context.
-speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-assistant", "num_speculative_tokens": 7}
+# Since 2026-12-23, the limit of 7 is FRAME_MTP_MAX_DRAFTS, and num_speculative_tokens that of the n-gram drafts that
+# replace the drafter's while a request copies from its context (FRAME_MTP_NGRAM_CONFIDENCE, both in vllm.container):
+# edits 58.4-61.4 t/s with up to 31, 60.1 with 23, 55.2-56.4 with 15, 47.8-48.3 with 7, 37.4-37.9 without; after 32k
+# tokens of code 44.0-44.4 instead of 22.8 t/s; chat the same.
+speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-assistant", "num_speculative_tokens": 31}
 # speculative-config: {"method": "mtp", "model": "/models/gemma-4-E4B-it-qat-q4_0-assistant", "num_speculative_tokens": 2}
 # The worker in the engine core process (2026-12-02; needs VLLM_CPU_WORKER_IN_ENGINE_CORE=1 of vllm.container and
 # vllm-cpu.patch, which gives the engine core the worker's OpenMP thread binding): two processes instead of three,
