@@ -73,8 +73,8 @@ field `reasoning` of the message. Tools use the OpenAI format. Give answers enou
 
 - **Returning prompts** continue from the prefix cache in the VRAM: a prompt that extends an earlier one from that one's end, and
   another question about the same text at the latest from the last multiple of 20480 tokens (`prefix-cache-retention-interval`;
-  [why](changelog.md#another-question-about-the-same-text-missed-the-prefix-cache)). A question about 1M tokens in the cache took
-  6-16 s instead of 31 min.
+  [why](changelog.md#another-question-about-the-same-text-missed-the-prefix-cache)). With 1.03M tokens, the
+  first question after the prompt took 27 s (31 min before this setting), and most of the others 6-12 s.
 
 ## Kernels
 
@@ -128,7 +128,7 @@ An image of the largest size takes ~4 s and has the highest VRAM peak.
 uv run -m agx_ai.benchmark.bench_http --url http://127.0.0.1:9931 --env-file llama-cpp/llama-cpp.env --no-embedding \
   --tests chat depth edit image --depth 6400 32000 100000 --long-requests 1 --repeat 2 --chat-n-predict 256 --label "..."
 uv run -m agx_ai.benchmark.quality_http --url http://127.0.0.1:9931 --env-file llama-cpp/llama-cpp.env \
-  --tests retrieval --depth 8000 32000 --label "..."
+  --tests retrieval --depth 8000 32000 --label "..."  # 1M tokens (40 min): --depth 1030000 --answer-tokens 4096 --timeout 4500
 # The kernels against references, and their times (with the server stopped)
 docker run --rm --gpus '"device=0"' --memory 16g --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-muse-glimmer \
   -m agx_ai.vllm.muse_glimmer.bench_kernels

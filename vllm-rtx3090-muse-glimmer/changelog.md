@@ -109,8 +109,8 @@ only 2 % faster (1841 instead of 1802 t/s): one of the 16 heads usually needs th
 
 ### 1M tokens of context
 
-`quality_http.py --tests retrieval --depth 1030000` with the final settings (prompts of 1031240 tokens, the lowest reasoning
-effort). The first prompt took 31 min (~550 t/s on average; ~710 t/s at 400k tokens), and the questions
+`quality_http.py --tests retrieval --depth 1030000` with the default prefix cache settings (prompts of 1031240 tokens, the
+lowest reasoning effort). The first prompt took 31 min (~550 t/s on average; ~710 t/s at 400k tokens), and the questions
 after it 6-16 s each with their reasoning.
 The server's peak VRAM was 21126 MiB. At the end the GPU was at 88-89 °C and lowered its clock because of the temperature.
 
@@ -154,4 +154,7 @@ The image `ghcr.io/agenttix/agx-ai/vllm-muse-glimmer` built from this commit, 1M
 Retrieval 88/88 at 8k and 32k tokens. An image, 4 images, a video, an image of the largest size (4257 tokens, 3.7 s) and a tool
 call were right. VRAM of the server 21130 MiB, and 21710 MiB with the largest image. RAM 17.2 GiB.
 
-The test with 1M tokens above ran before `prefix-cache-retention-interval` was set, which only decides which blocks stay cached.
+Retrieval with 1.03M tokens (`--depth 1030000 --answer-tokens 4096`) in 39 min: **41/44**, i.e. all 32 single facts and 9 of 12
+pairs, with the same 3 wrong answers as before. The first question took 31 min, the second one 27 s, and most of the
+others 6-12 s. In all, 1.07M tokens were computed for the 44 prompts; with the default `prefix-cache-retention-interval`, it
+was 2.08M for the first two.
