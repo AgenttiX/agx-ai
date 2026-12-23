@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-23: twice the latest K/V rows in the VRAM
+## 2026-12-23: more K/V rows in the VRAM, and a fault fixed
 
 Decode steps 6 % shorter at 100k tokens and 5 % at 300k with 129024 rows (the first item of "Measurements" of the TODO.md of 2026-12-22); 96768 are the
 default now, in VRAM from buffers that prompt chunks do not need any more.
@@ -21,6 +21,12 @@ not compared with the others over several starts.
 copied), the old residual streams after each write (136 MiB) and the normalized inputs. Python's callers still refer to them, so their memory is
 given back explicitly. The peak of a prompt is 245 MiB lower (15095 instead of 15340 MiB, 1888 hot experts and 64512 K/V rows), the
 prompts are as fast (3846 and 3801 t/s at 32k and 100k).
+
+**The final configuration** (one start with the image built from the repository, the VL servers running and idle; the experiments of (7) to (9) and these):
+chat 155 t/s (150 on 2026-12-22), long answers 158 (155), edits 253 (240); 149 / 154 / 160 / 132 t/s at 6.4k / 32k / 100k / 300k (146 / 146 / 149 / 120),
+prompts 2894 / 3799 / 3710 / 3329 (2859 / 3654 / 3614 / 3205); 1M tokens at 2304 t/s (2206), generation there 102 t/s (76-83); four agents with 16k tokens each
+201 and 201 t/s in total (167-178). Retrieval 132/132 up to 101k tokens, 31/32 and 6/12 at 300k, 7/8 and 9/12 at 1M; `parallel_check` 157 answers, all right. Peak VRAM
+15275 / 15210 MiB, in the worst case 15739 / 15702.
 
 **The indexer's scores** (item 7 of the TODO.md): the present tiles are the fastest from 100k positions on (64 queries x 1M positions in 1.8 ms, ~38 TFLOPS), and
 rounding with integer operations instead of conversions was slower. Below 131072 positions, two pages per program instead of one: 3-30 %
@@ -121,7 +127,7 @@ those blocks. In the first ~25 steps after a prompt, before the hot experts have
 the first visible token of the edit test comes ~25 ms (2 %) later: 1688 against 1722 t/s over 10 and 6 starts.
 
 Checks: retrieval 87/88 (88/88 with the published image in the same comparison); the KLD measured then (0.0012) had the fault of (7) in it, see
-[2026-12-23](#2026-12-23-twice-the-latest-kv-rows-in-the-vram) for that of the final version; `parallel_check` with 4 clients: 161 answers, all right; four agents with 16k tokens each 155 and
+[2026-12-23](#2026-12-23-more-kv-rows-in-the-vram-and-a-fault-fixed) for that of the final version; `parallel_check` with 4 clients: 161 answers, all right; four agents with 16k tokens each 155 and
 197 t/s in total. The peak of the VRAM with four agents of 60k tokens and images on all three servers: 15439 / 15348 MiB.
 
 ## 2026-12-22 (7): the all-reduces of prompt chunks through the copy engines
@@ -156,6 +162,18 @@ It is less than the all-reduces' time, as the wait for the other GPU is a part o
 the mixer's all-reduce 2.6 ms apart on average (gaps on the host, not an uneven split), and 0.17-0.35 s of a 32k prompt were left without
 other work next to it, 0.25-0.31 s next to the shared experts' and 0.14-0.16 s next to the latent sum's. The blocks without MoE have nothing to
 overlap with.
+
+## 2026-12-22: the results of that day's configuration
+
+From the README.md, the image of 2026-12-22 (one start, the VL servers running and idle):
+
+- VRAM: 13939 / 13876 MiB idle; peak 15063 / 14998 MiB with text up to 100k, 15269 / 15204 MiB at 1M; 15343 / 15286 MiB with four requests of 60k tokens and images on all three servers
+- Generation: chat 150 t/s, long answers 155 t/s; 146 / 146 / 149 t/s at 6.4k / 32k / 100k; edits 240 t/s; 76-83 t/s at 1M; four requests at once 167-178 t/s in total (with 16k tokens each); 300k tokens 120 t/s
+- Prompts: 2859 / 3654 / 3614 t/s at 6.4k / 32k / 100k; 1M tokens in 7.9 min (2206 t/s on average); 300k tokens 3205 t/s
+- Quality: retrieval 132/132 at 9k, 33k and 101k tokens; the answers' log-probabilities at 9k and 33k tokens against the image
+of 2026-12-21: mean KLD 0.0010, median 6e-6, 47 of 3487 top tokens changed (1.3 %), which is the noise floor.
+With the image built from the repository: 44/44 at 34k tokens, and at 301k tokens 31/32 lookups and 7/12 two-step questions
+in 135 s. The same questions at that depth gave 29-32/32 and 5-7/12 in 222-235 s on 2026-12-18.
 
 ## 2026-12-22 (6): the directory renamed
 

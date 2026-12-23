@@ -10,20 +10,20 @@ The same ports and API key as `../vllm-rtx-a4000-hyperqwen-qwen4` (the LLM on 99
 
 | Configuration | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
-| **Default** ([`docker-compose.yml`](docker-compose.yml)), TP 2, text and images, with both VL servers running | 1048576 (KV cache 1084164 tokens); the VL models 4096 | 13939 / 13876 MiB idle; peak 15063 / 14998 MiB with text up to 100k, 15269 / 15204 MiB at 1M; 15343 / 15286 MiB with four requests of 60k tokens and images on all three servers | Mistral 70-75 GiB (2 x 23.1 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower; up to 85 GiB at the start) + 8-11 GiB for each VL server: ~90 GiB in all | chat 150 t/s, long answers 155 t/s; 146 / 146 / 149 t/s at 6.4k / 32k / 100k; edits 240 t/s; 76-83 t/s at 1M; four requests at once 167-178 t/s in total (with 16k tokens each) | 2859 / 3654 / 3614 t/s at 6.4k / 32k / 100k; 1M tokens in 7.9 min (2206 t/s on average) | up to 4 requests at once, which share the context; retrieval 132/132 at 9k, 33k and 101k tokens; at 300k and 1M tokens (2026-12-18) 7/8 lookups and 7/12 two-step ones ([deep retrieval](changelog.md#deep-retrieval)), in the newer 44-question test at 300k (2026-12-18) 29-32/32 lookups and 5-7/12 two-step ones (runs vary by 3-5 answers); KLD against the exact reference at the noise floor ([below](#quality)); the first request after a start compiles kernels for ~1 min |
+| **Default** ([`docker-compose.yml`](docker-compose.yml)), TP 2, text and images, with both VL servers running | 1048576 (KV cache 1084164 tokens); the VL models 4096 | 14481 / 14416 MiB idle; peak 15275 / 15210 MiB with text up to 300k; 15623 / 15530 MiB with four requests of 60k tokens and images on all three servers, 15739 / 15702 MiB with a prompt of 1M tokens after that | Mistral 70-75 GiB (2 x 23.1 GiB of pinned experts, 2 x ~5 GB of K/V, the vision tower; up to 85 GiB at the start) + 8-11 GiB for each VL server: ~90 GiB in all | chat 155 t/s, long answers 158 t/s; 149 / 154 / 160 / 132 t/s at 6.4k / 32k / 100k / 300k; edits 253 t/s; 102 t/s at 1M; four requests at once 201 t/s in total (with 16k tokens each) | 2894 / 3799 / 3710 / 3329 t/s at 6.4k / 32k / 100k / 300k; 1M tokens in 7.5 min (2304 t/s on average) | up to 4 requests at once, which share the context; retrieval 132/132 at 9k, 33k and 101k tokens; at 300k 31/32 lookups and 6/12 two-step ones (over three haystacks 87/96 and 13/36), at 1M 7/8 and 9/12 ([below](#quality)); the first request after a start compiles kernels for ~1 min |
 
-The numbers are from 2026-12-22, with the VL servers running and idle, from one start (the tokens per second vary with the drafts; the
+The numbers are from 2026-12-23, with the VL servers running and idle, from one start (the tokens per second vary with the drafts; the
 time per decode step is compared over several starts in [`changelog.md`](changelog.md)). The experiments behind each setting are
 there too, the newest first.
 
 With both VL servers busy, chat drops to 46 t/s and prompts to ~1500 t/s. Two prompts of 60k tokens next to two answers slow these from
 ~200 to ~53 t/s in all until the first tokens after 25 and 44 s; `prefill-schedule-interval` in [`config.yaml`](config.yaml) shifts the
-balance ([measurements](changelog.md#2026-12-22-5-measurements)). 300k tokens: a prompt at 3205 t/s, generation 120 t/s.
+balance ([measurements of 2026-12-22](changelog.md#2026-12-22-5-measurements), not repeated since).
 
 ## Optimizations in use
 
-- **The experts in the VRAM:** each GPU owns every second expert of each block's ranking. 61 per block on average are in its VRAM
-  (128 in the first two blocks, 96 in the next four and the drafter's, whose routers spread the tokens over more experts; 32-64 in
+- **The experts in the VRAM:** each GPU owns every second expert of each block's ranking. 65 per block on average are in its VRAM
+  (128 in the first three blocks, 96 in the next three and the drafter's, whose routers spread the tokens over more experts; 32-64 in
   the others), and they follow the conversation (`NEMOCHONK_HOT_BLOCKS`, `NEMOCHONK_ADAPT`).
 - **The cold experts:** all experts are in pinned RAM too, the most used ones in its fastest places (`NEMOCHONK_PLACE`). In decode
   steps the CPU computes the cold ones during the block's mixer, with 8 threads per GPU on one CCX of two CCDs each
@@ -36,8 +36,10 @@ balance ([measurements](changelog.md#2026-12-22-5-measurements)). 300k tokens: a
 - **Between the GPUs:** the all-reduces and all-gathers of decode steps written into the other GPU's memory (`NEMOCHONK_PUSH`), which
   also makes expandable segments possible (1.3-1.6 GiB less VRAM at the peak of a prompt); those of prompt chunks by the copy engines,
   next to the experts' work.
-- **The context:** int8 KV cache with the sparse attention's K/V in RAM, those of the latest 64k tokens in the VRAM too
+- **The context:** int8 KV cache with the sparse attention's K/V in RAM, those of the latest 97k tokens in the VRAM too
   (`NEMOCHONK_KV_VRAM`); the indexer's scores on the tensor cores.
+- **The peak of the VRAM in prompts:** the Gated DeltaProduct over 4096 tokens at a time (`NEMOCHONK_GDP_PART`), and buffers released as soon as
+  nothing reads them (`agx_gdp.py`): 550 MiB for the hot experts and the K/V above.
 - **MTP** with 2 drafted tokens, or 3 while nearly all are accepted (`NEMOCHONK_DRAFTS`), from the 32768 most frequent tokens (their
   int8 rows split evenly between the GPUs).
 - **The other models' weights in RAM:** the vision tower, Qwen3-VL-Embedding-2B (GPU 1) and Qwen3-VL-Reranker-2B (GPU 0).
@@ -77,10 +79,17 @@ The int8 conversion converts the same 113 layers as on one GPU (1.74 GiB less VR
 
 ### Quality
 
-2026-12-22: retrieval 132/132 at 9k, 33k and 101k tokens; the answers' log-probabilities at 9k and 33k tokens as below, against the image
-of 2026-12-21: mean KLD 0.0010, median 6e-6, 47 of 3487 top tokens changed (1.3 %), which is the noise floor.
-With the image built from the repository: 44/44 at 34k tokens, and at 301k tokens 31/32 lookups and 7/12 two-step questions
-in 135 s. The same questions at that depth gave 29-32/32 and 5-7/12 in 222-235 s on 2026-12-18.
+2026-12-23, the retrieval test's answers and their top 20 log-probabilities against the image published on 2026-12-22; the noise floor is that image
+against itself, on the same day:
+
+| | Noise floor | **2026-12-23** |
+|---|---|---|
+| Mean KLD as served, 9k and 33k tokens (two comparisons each) | 0.0009-0.0010 | 0.0010 |
+| Top tokens changed | 1.6 % | 1.5-1.6 % |
+| Lookups / two-step questions right at 300k tokens, three haystacks | 86/96, 17/36 | 87/96, 13/36 |
+
+At 300k tokens the results vary with the haystack and between runs (two-step questions of the first haystack: 5-9 of 12 with earlier versions).
+A fault in the communication of 2026-12-22, which was never published, showed clearly only there ([changelog](changelog.md#a-fault-of-the-large-all-reduces-and-how-it-was-found)).
 
 2026-12-19, as served (with drafts): the top 20 log-probabilities of the answers of the retrieval test at 9k and 33k
 tokens (88/88 right and identical in all runs), against the image of 2026-12-18:
