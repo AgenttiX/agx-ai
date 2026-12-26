@@ -19,7 +19,7 @@ dependencies = [
     "openvino-tokenizers==2026.5.0.0",
     # PyTorch 2.16 has no torch.jit.trace, which ov.convert_model of OpenVINO 2026.5 needs (convert_embeddinggemma2).
     # Fixed in the development version of OpenVINO: https://github.com/openvinotoolkit/openvino/pull/40055
-    "torch==2.15.0",
+    "torch==2.16.0",
     "transformers==5.27.1",
 ]
 
