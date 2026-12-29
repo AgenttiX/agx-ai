@@ -15,9 +15,9 @@ The drawing code is in [`agx_ai/structure/`](../agx_ai/structure/).
 ```sh
 uv run structure/generate.py
 ```
-The script also generates the figures of the [models](#models) and renders the structure figures to 3784×1800 PNGs (`agx-ai-structure.png` and `agx-ai-structure-specs.png`)
+The script also generates the figures of the [models](#models) and renders the structure figures to 3784×1840 PNGs (`agx-ai-structure.png` and `agx-ai-structure-specs.png`)
 with headless Firefox, or with Chrome or Chromium if Firefox is not installed. One of them is required for the PNG output.
-Both native and Flatpak installations work.
+Both native and Flatpak installations work. On Windows, Firefox is also looked for in `Program Files`.
 The PNGs are not committed to the repository.
 The logos in [`logos/`](logos) are embedded in the SVGs as data URIs, so each figure is a single self-contained 1892×920
 file that also works in an `<img>` tag, e.g. in a reveal.js slide:

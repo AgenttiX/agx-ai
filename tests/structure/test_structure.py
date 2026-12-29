@@ -107,7 +107,9 @@ def test_crop_png_height(tmp_path: Path) -> None:
     assert png.read_bytes() == data
 
 
-def _render(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, commands: set[str], flatpaks: set[str]) -> list[str]:
+def _render(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, commands: set[str], flatpaks: set[str],
+        program_files: Path | None = None) -> list[str]:
     """Render a figure of 3x5 pixels with fake browsers and return the command that was used."""
     calls = []
 
@@ -124,6 +126,12 @@ def _render(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, commands: set[str],
 
     monkeypatch.setattr("agx_ai.structure.png.shutil.which", lambda name: f"/bin/{name}" if name in commands else None)
     monkeypatch.setattr("agx_ai.structure.png.subprocess.run", run)
+    # Hide the browsers that are installed on this computer.
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    if program_files is None:
+        monkeypatch.delenv("ProgramFiles", raising=False)
+    else:
+        monkeypatch.setenv("ProgramFiles", str(program_files))
     svg = tmp_path / "test.svg"
     svg.write_text("<svg/>", encoding="utf-8")
     render_png(svg, tmp_path / "test.png", 3, 5, scale=2)
@@ -151,6 +159,16 @@ def test_render_png_browser(
     if browser in flatpaks:
         assert cmd[:2] == ["/bin/flatpak", "run"]
         assert any(arg.startswith(f"--filesystem={tmp_path.resolve()}") for arg in cmd[:cmd.index(browser)])
+
+
+def test_render_png_program_files(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Firefox is found in Program Files if it is not on PATH, also when Chromium is."""
+    program_files = tmp_path_factory.mktemp("Program Files")
+    firefox = program_files / "Mozilla Firefox" / "firefox.exe"
+    firefox.parent.mkdir()
+    firefox.touch()
+    assert _render(monkeypatch, tmp_path, {"chromium"}, set(), program_files)[0] == str(firefox)
 
 
 @pytest.mark.parametrize("commands", [set(), {"flatpak"}])

@@ -1,5 +1,6 @@
 """Rendering of the SVG figures to PNG with headless Firefox, Chrome or Chromium."""
 
+import os
 import pathlib
 import shutil
 import struct
@@ -12,6 +13,8 @@ PNG_SCALE = 2  # Pixels of the PNG per pixel of the SVG
 # so the PNG is rendered with a taller window and then cropped to the height of the figure.
 PNG_EXTRA_HEIGHT = 200
 FIREFOX_COMMANDS = ("firefox",)
+# Relative to the Program Files directories, as the installer for Windows does not add Firefox to PATH
+FIREFOX_WINDOWS_PATHS = ("Mozilla Firefox/firefox.exe",)
 FIREFOX_FLATPAKS = ("org.mozilla.firefox",)
 CHROME_COMMANDS = ("google-chrome", "chromium", "chromium-browser")
 CHROME_FLATPAKS = ("com.google.Chrome", "org.chromium.Chromium")
@@ -56,18 +59,28 @@ def crop_png_height(png: pathlib.Path, height: int) -> None:
 
 
 def browser_command(
-        commands: tuple[str, ...], flatpaks: tuple[str, ...], *directories: pathlib.Path) -> list[str] | None:
+        commands: tuple[str, ...], flatpaks: tuple[str, ...], *directories: pathlib.Path,
+        windows_paths: tuple[str, ...] = ()) -> list[str] | None:
     """Get the command that starts a browser, preferring native installations over Flatpak.
 
     :param commands: names of the native executables
     :param flatpaks: application IDs of the Flatpak versions
     :param directories: directories that the browser has to be able to read and write.
         The Flatpak sandbox is given access to them.
+    :param windows_paths: paths of the executables in the Program Files directories of Windows,
+        for browsers that are not on PATH
     :return: None if the browser is not installed
     """
     for name in commands:
         if path := shutil.which(name):
             return [path]
+    # These environment variables exist only on Windows.
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        if program_files := os.environ.get(variable):
+            for windows_path in windows_paths:
+                executable = pathlib.Path(program_files, windows_path)
+                if executable.is_file():
+                    return [str(executable)]
     if flatpak := shutil.which("flatpak"):
         for app in flatpaks:
             if subprocess.run([flatpak, "info", app], check=False, capture_output=True).returncode == 0:
@@ -126,7 +139,7 @@ def render_png(svg: pathlib.Path, png: pathlib.Path, width: int, height: int, sc
     with tempfile.TemporaryDirectory(prefix="render-", dir=png.parent) as tmp_name:
         tmp = pathlib.Path(tmp_name)
         tmp_png = tmp / "figure.png"
-        if command := browser_command(FIREFOX_COMMANDS, FIREFOX_FLATPAKS, tmp):
+        if command := browser_command(FIREFOX_COMMANDS, FIREFOX_FLATPAKS, tmp, windows_paths=FIREFOX_WINDOWS_PATHS):
             _render_firefox(command, tmp, svg, tmp_png, width, height, scale)
         elif command := browser_command(CHROME_COMMANDS, CHROME_FLATPAKS, svg.parent, tmp):
             _render_chrome(command, svg, tmp_png, width, height, scale)
