@@ -1,7 +1,8 @@
 """Tests of vLLM's Triton kernel for top-k and top-p, which vllm/v0.36.patch enables for Turing (sm_75).
 
 They need vLLM v0.36.0 or newer and a GPU, and are skipped otherwise. In a vLLM image:
-``uv run -m agx_ai.vllm.kernel_tests tests/vllm/patches/test_vllm_topk_topp.py``
+``uv run -m agx_ai.vllm.kernel_tests tests/vllm/patches/test_vllm_topk_topp.py`` with
+``--image ghcr.io/agenttix/agx-ai/vllm:v0.36``.
 """
 
 from __future__ import annotations
@@ -12,14 +13,15 @@ from typing import Any
 import pytest
 
 torch: types.ModuleType = pytest.importorskip("torch")
+# Before importing the sampler, which loads the CUDA libraries that the CI does not have
+if not torch.cuda.is_available():
+    pytest.skip("no GPU", allow_module_level=True)
 pytest.importorskip("vllm")
 kernel: types.ModuleType = pytest.importorskip("vllm.v1.sample.ops.topk_topp_triton")
 sampler: types.ModuleType = pytest.importorskip("vllm.v1.sample.ops.topk_topp_sampler")
 
 if not hasattr(kernel, "is_supported"):
     pytest.skip("vLLM v0.35 or older", allow_module_level=True)
-if not torch.cuda.is_available():
-    pytest.skip("no GPU", allow_module_level=True)
 
 VOCAB = 262144
 
