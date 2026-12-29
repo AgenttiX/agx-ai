@@ -1220,14 +1220,17 @@ void cpu_call_post(const void* const* src, void* const* dst, const int* bytes, i
   }
   segs.n = n;
   cpu_call_post_kernel<<<1, 256, 0, st>>>(segs, call, reinterpret_cast<CpuMoeMailbox*>(mb), seq);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+// The launches are checked, as an unchecked error would be reported by the next copy of dp4a_w4a8_cpu.cpp instead.
 void cpu_moe_post(const void* x, const void* ids, const void* tw, void* hx, void* hids, void* htw, int nx_bytes,
                   int nids, unsigned long long call, void* mb, unsigned int* seq, cudaStream_t st) {
   cpu_moe_post_kernel<<<1, 256, 0, st>>>(reinterpret_cast<const int4*>(x), reinterpret_cast<const int*>(ids),
                                          reinterpret_cast<const float*>(tw), reinterpret_cast<int4*>(hx),
                                          reinterpret_cast<int*>(hids), reinterpret_cast<float*>(htw), nx_bytes / 16,
                                          nids, call, reinterpret_cast<CpuMoeMailbox*>(mb), seq);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
 // One decode token routed and posted (dp4a_w4a8_cpu.cpp: w4a8_moe_cpu_routed): x [K], w [N, K] fp16; scratch: a counter
@@ -1240,12 +1243,14 @@ void cpu_moe_route(const void* x, const void* w, int N, int K, int top_k, bool r
       reinterpret_cast<const half*>(x), reinterpret_cast<const half*>(w), reinterpret_cast<half*>(logits), count,
       reinterpret_cast<int4*>(hx), reinterpret_cast<int*>(hids), reinterpret_cast<float*>(htw), N, K, top_k, renorm,
       call, reinterpret_cast<CpuMoeMailbox*>(mb), seq);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
 void cpu_moe_wait(void* out, const void* hout, int nx_bytes, void* mb, const unsigned int* seq, cudaStream_t st,
                   int report) {
   cpu_moe_wait_kernel<<<1, 256, 0, st>>>(reinterpret_cast<int4*>(out), reinterpret_cast<const int4*>(hout),
                                          nx_bytes / 16, reinterpret_cast<CpuMoeMailbox*>(mb), seq, report);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
 // dp4a_w4a8_cpu.cpp

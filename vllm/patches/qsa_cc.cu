@@ -38,7 +38,8 @@
 //
 // Inputs: q [rows, Hq, 256] fp16, k/v cache [blocks, page, Hkv, 256] uint8 (FP8 e4m3 bytes, strides given; or
 // [blocks, page, Hkv, 144] NVFP4 rows), the
-// packed selection [rows, topk + 1] int32 (logical token indices, the last column the count of valid entries),
+// packed selection [rows, topk + 1] int32 (logical token indices, the last column the count of valid entries; or since
+// vLLM v0.36.0 the selected blocks, see qsa_cc),
 // block_table [requests, width] int32, token_to_req [rows] int32, gate [rows, Hq, 256] fp16. Output: out like q.
 
 #include <c10/cuda/CUDAStream.h>
@@ -158,7 +159,7 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     int topk, int page_size, int table_width, int num_blocks, int num_requests, long sq_row, long sq_head, long s_block,
     long s_token, long s_map, long staged_delta, long s_sblock, long s_stoken, long s_shead,
     long s_head, long s_ind, long s_table, long so_row, long so_head, long sg_row, long sg_head, float score_scale,
-    float output_scale, float* __restrict__ partial, int splits) {
+    float output_scale, float* __restrict__ partial, int splits, const long* __restrict__ positions, int ratio_shift) {
   constexpr int NP = GH * KT;   // partial scores per lane and tile
   constexpr int SPL = NP / 32;  // complete scores per lane after the reduce-scatter
   constexpr int SPLIT = G / GH;  // warps per (row, KV head)
@@ -215,7 +216,18 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
   const int request = token_to_req[row];
   const bool request_ok = request >= 0 && request < num_requests;
   const int* row_indices = indices + row * s_ind;
-  const int count = min(row_indices[topk], topk);
+  // The selected tokens: packed (positions null), or as blocks of 1 << ratio_shift tokens followed by the tokens of the
+  // query's own incomplete block up to itself.
+  int count, expanded = 0, tail = 0;
+  if (positions) {
+    const int seq_len = max(static_cast<int>(positions[row]) + 1, 0);
+    const int visible = seq_len >> ratio_shift;
+    expanded = min(visible, topk) << ratio_shift;
+    tail = visible << ratio_shift;
+    count = expanded + seq_len - tail;
+  } else {
+    count = min(row_indices[topk], topk);
+  }
   const long safe_request = max(min(request, num_requests - 1), 0);
   const int* table = block_table + safe_request * s_table;
   const int* map_row = stage_map ? stage_map + safe_request * s_map : nullptr;
@@ -231,7 +243,17 @@ __global__ void __launch_bounds__(WPB * 32) qsa_cc_kernel(
     bool valid = false;
     if (lane < KT) {
       const int j = j0 + lane;
-      const int token = j < count ? row_indices[j] : -1;
+      int token = -1;
+      if (positions) {
+        if (j < expanded) {
+          const int block = row_indices[j >> ratio_shift];
+          if (block >= 0) token = (block << ratio_shift) + (j & ((1 << ratio_shift) - 1));
+        } else if (j < count) {
+          token = tail + j - expanded;
+        }
+      } else if (j < count) {
+        token = row_indices[j];
+      }
       if (token >= 0 && request_ok) {
         const int page = token / page_size;
         if (page < table_width) {
@@ -488,11 +510,13 @@ __global__ void __launch_bounds__(WPB * 32) qsa_merge_kernel(const float* __rest
 // staged_k [n, page, Hkv, 256] (optional): copies of some pages on the GPU, V at the same distance from K as in the
 // cache; stage_map [requests, width] int32: the copy of each logical
 // page, or -1 to read the cache.
+// indices: with positions (int64, one per row), the selected blocks [rows, blocks] of compress_ratio tokens each
+// (valid ones first, then -1), as vLLM v0.36.0 passes them; without, the packed token indices of v0.35.0.
 void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch::Tensor indices,
             torch::Tensor block_table, torch::Tensor token_to_req, torch::Tensor gate, torch::Tensor out,
             double score_scale, double output_scale, std::optional<torch::Tensor> staged_k,
             std::optional<torch::Tensor> staged_v, std::optional<torch::Tensor> stage_map, int64_t variant,
-            int64_t splits) {
+            int64_t splits, std::optional<torch::Tensor> positions, int64_t compress_ratio) {
   TORCH_CHECK(q.dim() == 3 && q.size(2) == D && q.scalar_type() == at::kHalf && q.stride(2) == 1);
   TORCH_CHECK(k_cache.dim() == 4 && (k_cache.size(3) == D || k_cache.size(3) == NVW) &&
               k_cache.scalar_type() == at::kByte);
@@ -520,6 +544,16 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
   const int rows = q.size(0);
   const int kv_heads = k_cache.size(2);
   if (rows == 0) return;
+  const long* positions_ptr = nullptr;
+  int ratio_shift = 0;
+  if (positions.has_value()) {
+    TORCH_CHECK(positions->scalar_type() == at::kLong && positions->dim() == 1 && positions->size(0) == rows &&
+                (rows == 1 || positions->stride(0) == 1));
+    TORCH_CHECK(compress_ratio > 0 && (compress_ratio & (compress_ratio - 1)) == 0,
+                "QSA CUDA-core kernel: the compression ratio must be a power of two");
+    while ((int64_t{1} << ratio_shift) < compress_ratio) ++ratio_shift;
+    positions_ptr = reinterpret_cast<const long*>(positions->data_ptr<int64_t>());
+  }
   const int* map_ptr = nullptr;
   long s_map = 0, staged_delta = 0, s_sblock = 0, s_stoken = 0, s_shead = 0;
   if (stage_map.has_value()) {
@@ -571,12 +605,13 @@ void qsa_cc(torch::Tensor q, torch::Tensor k_cache, torch::Tensor v_cache, torch
       reinterpret_cast<const half*>(q.data_ptr()), k_cache.data_ptr<uint8_t>(), v_cache.data_ptr<uint8_t>(),
       indices.data_ptr<int>(), block_table.data_ptr<int>(), token_to_req.data_ptr<int>(),
       reinterpret_cast<const half*>(gate.data_ptr()), reinterpret_cast<half*>(out.data_ptr()), map_ptr, rows, kv_heads,
-      indices.size(1) - 1, k_cache.size(1), block_table.size(1), k_cache.size(0), block_table.size(0), q.stride(0),
+      positions_ptr ? indices.size(1) : indices.size(1) - 1, k_cache.size(1), block_table.size(1), k_cache.size(0), block_table.size(0), q.stride(0),
       q.stride(1), k_cache.stride(0), k_cache.stride(1), s_map, staged_delta, s_sblock, s_stoken, s_shead,
       k_cache.stride(2),
       indices.stride(0), block_table.stride(0),
       out.stride(0), out.stride(1), gate.stride(0), gate.stride(1), static_cast<float>(score_scale),
-      static_cast<float>(output_scale), splits > 1 ? partial.data_ptr<float>() : nullptr, static_cast<int>(splits));
+      static_cast<float>(output_scale), splits > 1 ? partial.data_ptr<float>() : nullptr, static_cast<int>(splits),
+      positions_ptr, ratio_shift);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   if (splits == 1) return;
   qsa_merge_kernel<<<(rows * heads + WPB - 1) / WPB, WPB * 32, 0, stream>>>(

@@ -5,10 +5,12 @@ Why vLLM's Rust front-end is not enabled is in [`RUST.md`](RUST.md).
 
 `ghcr.io/agenttix/agx-ai/vllm`: the official vLLM image for NVIDIA GPUs with a few fixes, not specific to any
 machine, for x86-64 and ARM64 (the patch applied to both variants of the v0.31.0 base image, checked on 2026-10-11; for v0.33.0 and
-v0.34.0, only x86-64 was checked). Two tags (since 2026-12-11; before, `latest` was the v0.34.0 build):
+v0.34.0, only x86-64 was checked). Three versions (since 2026-12-29; until 2026-12-11, `latest` was the v0.34.0 build):
 
 - `latest` and `v0.35`: vLLM v0.35.0, x86-64 only, with `v0.35.patch`, `v0.35-offload.patch` and `v0.35-streamed-tower.patch`, built by
   [`../.github/workflows/deploy-docker-vllm-v0.35.yml`](../.github/workflows/deploy-docker-vllm-v0.35.yml) (see below),
+- `v0.36`: vLLM v0.36.0, x86-64 only, with `v0.36.patch`, built by
+  [`../.github/workflows/deploy-docker-vllm-v0.36.yml`](../.github/workflows/deploy-docker-vllm-v0.36.yml) (see below),
 - `v0.34`: vLLM v0.34.0, x86-64 and ARM64, the Dockerfile's defaults, built by
   [`../.github/workflows/deploy-docker-vllm-v0.34.yml`](../.github/workflows/deploy-docker-vllm-v0.34.yml).
 
@@ -25,6 +27,34 @@ The tag `v0.34` is used by [`../vllm-rtx3070`](../vllm-rtx3070),
 for v0.35.0 (with `v0.35-offload.patch`, below) to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot
 run on Pascal.
 
+- **The tag `v0.36`** (2026-12-29, x86-64 only): `vllm/vllm-openai:v0.36.0` (Python 3.14, CUDA 13.2, still PyTorch 2.14.0)
+  with [`v0.36.patch`](v0.36.patch), the three patches of v0.35.0 (below) ported with a three-way merge of each file and
+  merged into one, as every image of this directory applied all of them. The other configurations stay on their tags
+  until they have been tested with it. What differs from v0.35.0's patches:
+  - **Qwen4Exp's QSA attention reads the selected blocks.** Upstream no longer expands the selection into token indices
+    (8 KB per row, 25.5 MiB for a chunk of 3264 tokens), but passes the block IDs (2 KB per row) and the query positions. The
+    CUDA-core kernel [`patches/qsa_cc.cu`](patches/qsa_cc.cu) now takes both forms, with bit-identical outputs, so
+    `VLLM_QWEN4_SLICE_ROWS` no longer slices the selection, only the hyper-connections' gates and the PLE's projections.
+  - Upstream has an NVFP4 KV cache for Qwen4 now, for sm_80 and newer. The CUDA-core kernels still write and read it on
+    GPUs without tensor cores, for `Qwen4ExpForConditionalGeneration` too.
+  - Upstream shares the target's embedding and lm_head with Qwen4's MTP drafter by itself, so that part was dropped.
+  - **Without the exllama kernel**, which upstream replaced by Humming: `VLLM_EXLLAMA_MAX_SCRATCH_MB` and
+    `VLLM_EXLLAMA_ROW_CHUNK` have no effect any more. Int4 layers of group size 32 use the dp4a kernels as before; other
+    int4 and int8 layers on GPUs without tensor cores have not been tested.
+  - **The KV cache is allocated after an `empty_cache()`**: the buffers of the profiling's dummy run (two of 514 MiB for
+    the QSA indexer's logits, `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB`) stayed in PyTorch's cache next to it, which was the VRAM
+    peak of Qwen4's start on the T550: 3507 instead of 3849 MiB (measured with v0.35.0).
+  - **An embedding that is also the output head stays on the GPU** with `cpu-offload-params: [embed_tokens]`, unless
+    `lm_head` is listed too. Upstream's new `maybe_offload_embeddings` moved the one of Gemma 4's MTP drafters to the RAM,
+    from where every drafted token would read all of it over PCIe.
+  - **The new top-k/top-p kernel also on Turing** (sm_75). Upstream enables it from sm_80 on, the GPUs that it was tested on,
+    and older ones fell back to PyTorch's sort of the whole vocabulary: 6.5 instead of 0.2-0.6 ms for the 4 rows of a
+    verification step with 262144 logits, about what each step of Gemma 4 E4B's chat with MTP lost on the T550 (47.1-48.5
+    instead of 52.9-54.4 t/s with v0.35.0, whose kernel also ran there, in 0.4-0.9 ms). The same tokens as with the sort, except for ties
+    ([test](../tests/vllm/patches/test_vllm_topk_topp.py)).
+  - Upstream's Triton kernel for the hyper-connections' down projection reads `weight`, which int4 layers do not have:
+    they skip it.
+  - PyTorch is still 2.14.0, so the sleeping wait (below) stays.
 - **The tags `v0.35` and `latest`** (2026-12-10, x86-64 only; `latest` since 2026-12-11): `vllm/vllm-openai:v0.35.0` (Python 3.14, CUDA 13.2) with
   [`v0.35.patch`](v0.35.patch) and, since 2026-12-12, [`v0.35-offload.patch`](v0.35-offload.patch) on top of it (the
   Dockerfile's `PATCH` takes several patches), used by [`../vllm-rtx3090`](../vllm-rtx3090) and [`../vllm-t550`](../vllm-t550)

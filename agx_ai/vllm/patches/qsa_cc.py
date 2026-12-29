@@ -150,11 +150,15 @@ def attention(
     softmax_scale: float,
     output_scale: float,
     stage: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    positions: torch.Tensor | None = None,
+    compress_ratio: int = 0,
 ) -> None:
     """Write sigmoid(gate) * attention to out, like the single-split path of the Triton kernel.
 
     stage: (staged_k, staged_v, stage_map), GPU copies of some pages and, per request and logical page, the copy's
     index or -1 to read the page from the cache (agx_stage_host_kv in models/qwen4_exp/nvidia/ops/qsa.py).
+    indices: with positions (the rows' query positions), the selected blocks of compress_ratio tokens (vLLM v0.36.0),
+    whose tokens and those of the query's own incomplete block are attended; without, the packed tokens of v0.35.0.
     """
     global _logged
     if not _logged:
@@ -163,7 +167,7 @@ def attention(
     staged_k, staged_v, stage_map = stage if stage is not None else (None, None, None)
     _load().qsa_cc(
         q, k_cache, v_cache, indices, block_table, token_to_req, gate, out, softmax_scale * 1.4426950408889634,
-        output_scale, staged_k, staged_v, stage_map, _variant(q), _splits(q.shape[0]),
+        output_scale, staged_k, staged_v, stage_map, _variant(q), _splits(q.shape[0]), positions, compress_ratio,
     )
 
 

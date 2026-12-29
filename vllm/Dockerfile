@@ -26,6 +26,9 @@
 #   docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.35 --build-arg VERSION=v0.35.0-x86_64 \
 #       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 \
 #       --build-arg PATCH="v0.35.patch v0.35-offload.patch v0.35-streamed-tower.patch" .
+# The tag v0.36 (vLLM v0.36.0, PyTorch 2.14, x86-64) has all three in one patch, v0.36.patch. Used by ../vllm-t550.
+#   docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.36 --build-arg VERSION=v0.36.0-x86_64 \
+#       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 --build-arg PATCH=v0.36.patch .
 ARG VERSION=v0.34.0
 
 # py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.

@@ -11,15 +11,14 @@ Qwen4's QAT NVFP4 cache (kv-cache-dtype nvfp4 with v0.35-offload.patch;
 - the CPU decode attention (qsa_decode_cpu) likewise for one query row;
 - FP8 indexer keys (indexer_kv_dtype "fp8"): the prefill scores (qsa_idx_logits) and the CPU decode equal those from
   FP16 keys of the same values, bit for bit;
+- the attention over the selected blocks (vLLM v0.36.0) as over their packed tokens (v0.35.0), bit for bit;
 - a prefill chunk's selection and attention in slices of rows, and the fused norm and RoPE with only the positions' rows
   of the table (VLLM_QWEN4_SLICE_ROWS and VLLM_ROPE_CACHE_IN_RAM of v0.35-offload.patch): as in one piece, bit for bit;
 - (slow) the prefill kernel's time per layer with NVFP4 and FP8 rows.
 
-They need PyTorch with CUDA, nvcc, a GPU and vLLM, and are skipped otherwise. In the vllm-pascal image (which has
-no pytest, and none of the coverage plugins of pyproject.toml's options):
-``docker run --rm --gpus all -m 8g -v .:/w:ro -w /w --entrypoint sh IMAGE -c "uv pip install -q pytest &&
-python3 -m pytest -p no:cacheprovider -o addopts= tests/vllm/patches/test_vllm_qsa_nvfp4.py"``
-(add ``--run-slow -s`` for the timings).
+They need PyTorch with CUDA, nvcc, a GPU and vLLM, and are skipped otherwise. In a vLLM image:
+``uv run -m agx_ai.vllm.kernel_tests tests/vllm/patches/test_vllm_qsa_nvfp4.py`` (``--image`` for another image; the
+timings with ``--run-slow -- -s``).
 """
 
 from __future__ import annotations
@@ -33,10 +32,11 @@ import types
 
 import pytest
 
+from tests.vllm.patches import kernel_dir
+
 torch: types.ModuleType = pytest.importorskip("torch")
 cpp_extension: types.ModuleType = pytest.importorskip("torch.utils.cpp_extension")
 
-REPO = Path(__file__).parents[3]
 D: int = 256  # head size
 G: int = 8  # query heads per KV head
 HKV: int = 2  # KV heads
@@ -57,23 +57,18 @@ def _load_module(name: str, path: Path) -> types.ModuleType:
 
 
 @pytest.fixture(scope="module")
-def workdir(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The patch modules next to their kernel sources, as in the image."""
+def available() -> None:
+    """Skip without a compiler, a GPU or vLLM."""
     if shutil.which("c++") is None or cpp_extension.CUDA_HOME is None or not torch.cuda.is_available():
         pytest.skip("no C++ compiler, CUDA toolkit or GPU")
     pytest.importorskip("vllm")
-    work = tmp_path_factory.mktemp("qsa_nvfp4")
-    for f in ("qsa_cc.py", "dp4a_w4a8.py"):
-        (work / f).write_text((REPO / "agx_ai" / "vllm" / "patches" / f).read_text())
-    for f in ("qsa_cc.cu", "dp4a_w4a8.cu", "dp4a_w4a8_cpu.cpp"):
-        (work / f).write_text((REPO / "vllm" / "patches" / f).read_text())
-    return work
 
 
 @pytest.fixture(scope="module")
-def cc(workdir: Path) -> types.ModuleType:
+def cc(available: None, tmp_path_factory: pytest.TempPathFactory) -> types.ModuleType:
     """qsa_cc.py (compiles qsa_cc.cu on first use)."""
-    module = _load_module("agx_test_qsa_cc", workdir / "qsa_cc.py")
+    work = kernel_dir(["qsa_cc.py"], ["qsa_cc.cu"], tmp_path_factory)
+    module = _load_module("agx_test_qsa_cc", work / "qsa_cc.py")
     if not module.cuda_cores_only(torch.cuda.current_device()):
         pytest.skip("the CUDA-core QSA kernels are for GPUs without tensor cores")
     return module
@@ -86,9 +81,10 @@ def uva() -> types.FunctionType:
 
 
 @pytest.fixture(scope="module")
-def dp4a(workdir: Path) -> types.ModuleType:
+def dp4a(available: None, tmp_path_factory: pytest.TempPathFactory) -> types.ModuleType:
     """dp4a_w4a8.py (compiles dp4a_w4a8.cu and dp4a_w4a8_cpu.cpp on first use)."""
-    return _load_module("agx_test_dp4a", workdir / "dp4a_w4a8.py")
+    work = kernel_dir(["dp4a_w4a8.py"], ["dp4a_w4a8.cu", "dp4a_w4a8_cpu.cpp"], tmp_path_factory)
+    return _load_module("agx_test_dp4a", work / "dp4a_w4a8.py")
 
 
 def quantize_ref(x: torch.Tensor) -> torch.Tensor:
@@ -250,9 +246,42 @@ def test_prefill(cc: types.ModuleType, uva: types.FunctionType) -> None:
     setattr(cc, "_VARIANT", -1)  # noqa: B010
 
 
+@pytest.mark.parametrize(("rows", "nvfp4"), [(200, True), (200, False), (1, True), (3, False)])
+def test_block_selection(cc: types.ModuleType, rows: int, nvfp4: bool) -> None:
+    """The selected blocks with the query positions (vLLM v0.36.0) as their packed tokens (v0.35.0), bitwise."""
+    page, ctx, blocks_max = 512, 2100, TOPK // RATIO
+    q, kv, table, token_to_req, gate, _ = make_case(rows, ctx, page)
+    if not nvfp4:
+        kv = torch.randint(0, 120, (*kv.shape[:3], 2 * D), dtype=torch.uint8)
+    width = NVW if nvfp4 else D
+    # From fewer visible blocks than the selection holds to more, with every size of the incomplete last block.
+    positions = torch.linspace(0, ctx - 1, rows).long() if rows > 3 else torch.arange(ctx - rows, ctx)
+    blocks = torch.full((rows, blocks_max), -1, dtype=torch.int32)
+    packed = torch.full((rows, TOPK + RATIO), -1, dtype=torch.int32)
+    for r, position in enumerate(positions.tolist()):
+        visible = (position + 1) // RATIO
+        selected = torch.randperm(visible)[:blocks_max].sort().values
+        blocks[r, :len(selected)] = selected
+        tokens = torch.cat([(selected[:, None] * RATIO + torch.arange(RATIO)).flatten(),
+                            torch.arange(visible * RATIO, position + 1)])
+        packed[r, :len(tokens)] = tokens
+        packed[r, -1] = len(tokens)
+    kv, table = kv.cuda(), table.cuda()
+    args = (table, token_to_req, gate)
+    want, got = torch.empty_like(q), torch.empty_like(q)
+    cc.attention(q, kv[..., :width], kv[..., width:], packed.cuda(), *args, want, D**-0.5, 1.0)
+    cc.attention(q, kv[..., :width], kv[..., width:], blocks.cuda(), *args, got, D**-0.5, 1.0, None,
+                 positions.cuda(), RATIO)
+    assert torch.equal(got, want)
+    assert want.isfinite().all()
+    assert want.abs().max() > 0
+
+
 def test_prefill_slices(cc: types.ModuleType) -> None:
     """A chunk's selection expanded and attended in slices of rows (VLLM_QWEN4_SLICE_ROWS) as in one call, bitwise."""
     ops = pytest.importorskip("vllm.models.qwen4_exp.nvidia.ops.qsa_indexer")
+    if not hasattr(ops, "expand_qsa_block_indices"):
+        pytest.skip("vLLM v0.36.0 does not expand the selection")
     page, ctx, rows, width = 512, 9000, 200, TOPK + RATIO
     q, kv, table, token_to_req, gate, _ = make_case(rows, ctx, page)
     kv, table = kv.cuda(), table.cuda()
