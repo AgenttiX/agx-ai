@@ -18,7 +18,8 @@ Usage: $0 [-f|--fast] [-h|--help]
 
 Run pyrefly check, pyrefly coverage check and ruff check in .venv with the vllm extra (vLLM and Triton for the code
 of agx_ai/vllm), pyrefly check of agx_ai/openvino in .venv-openvino with the openvino extra (the two extras conflict),
-and the documentation lint (pttools.docs.lint).
+and the documentation lint (pttools.docs.lint). On Windows, .venv has no vllm extra, as Triton has no wheels for it:
+there, the uses of vLLM and Triton are checked only by the CI.
 
 Options:
   -f, --fast  Skip the documentation lint, which is significantly slower than the other checks.
@@ -59,9 +60,14 @@ run() {
 
 # The vllm extra provides vLLM and Triton for the code that runs in the vLLM images (agx_ai/vllm).
 # "uv run" does not remove the packages of other extras, but "uv sync" without --extra vllm does.
-run uv run --extra vllm pyrefly check
-run uv run --extra vllm pyrefly coverage check
-run uv run --extra vllm ruff check
+VLLM_EXTRA=(--extra vllm)
+if [ "${OS:-}" = Windows_NT ]; then
+  echo "Windows: no vllm extra (Triton has no wheels), so the uses of vLLM and Triton are not type-checked here."
+  VLLM_EXTRA=()
+fi
+run uv run "${VLLM_EXTRA[@]}" pyrefly check
+run uv run "${VLLM_EXTRA[@]}" pyrefly coverage check
+run uv run "${VLLM_EXTRA[@]}" ruff check
 # The converters in agx_ai/openvino against OpenVINO and NNCF, in their own environment, as the openvino extra
 # conflicts with the vllm extra (different PyTorch versions).
 run env UV_PROJECT_ENVIRONMENT=.venv-openvino uv run --extra openvino pyrefly check agx_ai/openvino
