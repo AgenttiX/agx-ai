@@ -1,8 +1,7 @@
 """Tests of the PLE row reader of the CUDA vLLM image (vllm/patches/ple_rows*) and of agx_malloc_trim.
 
-They need Linux, PyTorch with CUDA, nvcc and a GPU, and are skipped otherwise. E.g. in the vLLM image:
-``docker run --rm --gpus all -v .:/w -w /w --entrypoint python3 IMAGE -m pytest
-tests/vllm/patches/test_vllm_ple_rows.py``.
+They need Linux, PyTorch with CUDA, nvcc and a GPU, and are skipped otherwise. In a vLLM image:
+``uv run -m agx_ai.vllm.kernel_tests tests/vllm/patches/test_vllm_ple_rows.py``
 """
 
 from __future__ import annotations

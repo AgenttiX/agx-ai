@@ -71,7 +71,7 @@ Before the benchmarks, as downloads and builds disturb them.
      VRAM, seen only as +700 MiB and faster images);
    - buffers that upstream now shares between requests or micro-batches;
    - new warm-ups and other startup work for kernels that the patch replaces.
-5. Run the kernel tests of the image's directory, if there are any.
+5. Run the kernel tests in the new image: `uv run -m agx_ai.vllm.kernel_tests --image <image>`.
 6. **Smoke-test every model** with its configuration before the long comparison: it starts, a short answer, an image if
    it is served, a tool call, the same KV cache size in tokens as before, no errors in the log. For a new or replaced
    implementation of a model, also send prompts of every length from 1 to 200 tokens, and read the answers to the chat

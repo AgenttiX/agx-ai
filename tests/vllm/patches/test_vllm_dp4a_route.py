@@ -8,25 +8,24 @@ power of two, whose sums are exact in both.
 dp4a_w4a8_moe_cpu itself against the same computation in PyTorch, with one scale per block and with scales that repeat
 4 times (read as compact scales), and with the largest possible sums, which must not saturate in the AVX2 kernel.
 
-They need PyTorch with CUDA, nvcc, a GPU and vLLM, and are skipped otherwise. In the vllm-pascal image (which has no
-pytest): ``docker run --rm --gpus all -m 8g -v .:/w:ro -w /w --entrypoint sh IMAGE -c "uv pip install -q pytest &&
-python3 -m pytest -p no:cacheprovider -o addopts= tests/vllm/patches/test_vllm_dp4a_route.py"``
+They need PyTorch with CUDA, nvcc, a GPU and vLLM, and are skipped otherwise. In a vLLM image:
+``uv run -m agx_ai.vllm.kernel_tests tests/vllm/patches/test_vllm_dp4a_route.py`` (``--image`` for another image)
 """
 
 from __future__ import annotations
 
 import importlib.util
-from pathlib import Path
 import shutil
 import sys
 import types
 
 import pytest
 
+from tests.vllm.patches import kernel_dir
+
 torch: types.ModuleType = pytest.importorskip("torch")
 cpp_extension: types.ModuleType = pytest.importorskip("torch.utils.cpp_extension")
 
-REPO = Path(__file__).parents[3]
 E: int = 60  # experts, not a multiple of the 4 rows per block's 32 lanes
 K: int = 512  # hidden size
 INNER: int = 128  # the experts' intermediate size
@@ -41,10 +40,7 @@ def dp4a(tmp_path_factory: pytest.TempPathFactory) -> types.ModuleType:
     if shutil.which("c++") is None or cpp_extension.CUDA_HOME is None or not torch.cuda.is_available():
         pytest.skip("no C++ compiler, CUDA toolkit or GPU")
     pytest.importorskip("vllm")
-    work = tmp_path_factory.mktemp("dp4a_route")
-    shutil.copy(REPO / "agx_ai" / "vllm" / "patches" / "dp4a_w4a8.py", work)
-    for f in ("dp4a_w4a8.cu", "dp4a_w4a8_cpu.cpp"):
-        shutil.copy(REPO / "vllm" / "patches" / f, work)
+    work = kernel_dir(["dp4a_w4a8.py"], ["dp4a_w4a8.cu", "dp4a_w4a8_cpu.cpp"], tmp_path_factory)
     spec = importlib.util.spec_from_file_location("agx_test_dp4a_route", work / "dp4a_w4a8.py")
     assert spec is not None
     assert spec.loader is not None
