@@ -51,6 +51,7 @@ requires-python = ">= 3.14"
 # dynamic = ["version"]
 
 dependencies = [
+    "agx-scripts >= 0.1.0",
     "huggingface-hub >= 2.4.0",
     "matplotlib >= 3.11.2",
     # The lock file is shared by all the extras, some of which limit the version of NumPy.
@@ -133,6 +134,7 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.uv.sources]
+agx-scripts = { git = "https://github.com/AgenttiX/linux-scripts.git", rev = "b3017b092c9631507879beeffafedcde21d84ad0" }
 torch = { index = "pytorch-cpu" }
 torchvision = { index = "pytorch-cpu" }
 
