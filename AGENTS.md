@@ -57,6 +57,8 @@ abbreviated as `agx` in the hostnames.
 
 
 ## Windows
+- If Docker Desktop is not running, start it with `docker desktop start`. You may leave it running after your work.
+  This does not apply to the containers: stop those that you started for testing, as usual.
 - In Git Bash, `docker run -v ~/...:/...` mounts the wrong directory, as Git Bash converts the paths.
   Run it from PowerShell or with `MSYS_NO_PATHCONV=1` (then with Windows paths such as `C:/...` for the host).
 - Containers read Windows folders, such as the Hugging Face cache, slowly (9P, ~100 MB/s, and far slower for programs
