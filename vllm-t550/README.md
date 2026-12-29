@@ -111,8 +111,7 @@ Then copy them into the Docker volume (~2 min):
 
 ```sh
 for m in gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8 gemma-4-E4B-it-qat-w4a16-ct-embed8-head4-ple8; do
-    docker run --rm -v ~/.cache/vllm-models/$m:/src:ro -v vllm-t550-models:/dst alpine \
-        sh -c "mkdir -p /dst/$m && cp -r /src/. /dst/$m/"
+    uv run -m agx_ai.utils.hf_volume ~/.cache/vllm-models/$m vllm-t550-models
 done
 ```
 
@@ -128,8 +127,7 @@ the volume too, from the Hugging Face cache:
 ```sh
 for r in E2B E4B; do
     m=gemma-4-$r-it-qat-q4_0-unquantized-assistant
-    docker run --rm -v ~/.cache/huggingface/hub:/hub:ro -v vllm-t550-models:/dst alpine sh -c \
-        "mkdir -p /dst/$m && cp -rL /hub/models--google--$m/snapshots/*/. /dst/$m/"
+    uv run -m agx_ai.utils.hf_volume google/$m vllm-t550-models --name $m
 done
 ```
 
@@ -151,9 +149,7 @@ docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.c
 Then copy it into the Docker volume (~3 min):
 
 ```sh
-docker run --rm -v ~/.cache/vllm-models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4:/src:ro \
-    -v vllm-t550-models:/dst alpine sh -c "mkdir -p /dst/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4 && \
-    cp -r /src/. /dst/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4/"
+uv run -m agx_ai.utils.hf_volume ~/.cache/vllm-models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4 vllm-t550-models
 ```
 
 On the GPU: attention, the shared MLP, the routers and the lm_head (1.69 GiB). In pinned RAM (UVA): the experts

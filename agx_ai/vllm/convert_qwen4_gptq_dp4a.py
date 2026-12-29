@@ -39,7 +39,8 @@ PLE table) and one input shard (20 GB); the PLE shard is converted in place. Run
 With ``--ple-table DIR``, the n-gram table is taken from the checkpoint in DIR, which quantize/qwen4_dp4a.py made (FP8,
 20.5 instead of 41 GB), instead of the PLE shard, which then is not downloaded: GPTQ does not change the table. Its
 files are hard-linked if DIR is on the same file system. ``--keep REGEX`` leaves the matching modules in BF16. With
-``HF_HUB_OFFLINE=1``, the shards are read from the Hugging Face cache (and kept there). For the T550 (21 GB):
+``HF_HUB_OFFLINE=1``, the shards are read from the Hugging Face cache (and kept there), on Windows better from a copy of
+it in a Docker volume (agx_ai/utils/hf_volume.py). For the T550 (21 GB):
 
     uvx --from huggingface_hub hf download processreap/Qwen4-35B-A3B-W4A16 --exclude "model-00001-*" "model_mtp*"
     docker run --rm --gpus all -m 12g -v vllm-t550-models:/models-vol -v ~/.cache/huggingface:/root/.cache/huggingface \

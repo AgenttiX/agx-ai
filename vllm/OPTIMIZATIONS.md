@@ -2074,6 +2074,7 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
   Details: [`vllm-t550/changelog.md`](../vllm-t550/changelog.md#speculative-decoding-not-used).
 - **Checkpoints in a Docker volume under Docker Desktop:** bind mounts of Windows folders are served over 9P at
   ~100 MB/s; a 14.7 GiB checkpoint took 154 s to load, 22-30 s from a named volume (ext4 in the VM).
+  [`agx_ai/utils/hf_volume.py`](../agx_ai/utils/hf_volume.py) copies a model or a local checkpoint into one.
 - **Check cuBLAS, too, on a GPU without tensor cores** (2026-12-04, `VLLM_CUDA_CORE_TOWER=1`): the TU117's cuBLAS ran
   FP16 GEMMs at 0.37 TFLOPS and FP32 at 0.48, while an FMA loop sustained 3.2 TFLOPS in FP32 and 6.7 in half2. The
   dense linear layers of Gemma 4's vision and audio towers (FP16, not quantized) went through cuBLAS: 26B-A4B's

@@ -45,9 +45,29 @@ abbreviated as `agx` in the hostnames.
     (A plain `uv sync` removes the `vllm` extra from `.venv`; `./lint.sh` installs it again.)
     All checks are run even if some of them fail. The exit code is 0 if all checks pass,
     the exit code of the failed check if exactly one check fails, and 100 if multiple checks fail.
+  - On Windows, it leaves out the `vllm` extra (Triton has no wheels for it),
+    so the uses of vLLM and Triton are type-checked only by the CI.
+- Run the kernel tests of `./tests/vllm/patches/` in a vLLM image with the GPU
+  (~10 min the first time and after a change of the kernels, as they are compiled; `uv run pytest` skips them):
+  `uv run -m agx_ai.vllm.kernel_tests`
+  (`--image`, `--run-slow`, single test files, and arguments of pytest after `--`)
 - `./.github/workflows/main.yml` (the workflow `CI`) runs the build, the lints, the type checks and the unit tests
   on every push. It has no GPU or LLM server, so it skips the tests that need them.
   Keep its type checks in sync with `./lint.sh`.
+
+
+## Windows
+- In Git Bash, `docker run -v ~/...:/...` mounts the wrong directory, as Git Bash converts the paths.
+  Run it from PowerShell or with `MSYS_NO_PATHCONV=1` (then with Windows paths such as `C:/...` for the host).
+- Containers read Windows folders, such as the Hugging Face cache, slowly (9P, ~100 MB/s, and far slower for programs
+  that read many tensors in small pieces, e.g. checkpoint converters).
+  Copy the model to a Docker volume first, and mount that in place of the cache:
+  `uv run -m agx_ai.utils.hf_volume OWNER/MODEL hf-tmp`, then
+  `docker run -v hf-tmp:/root/.cache/huggingface/hub:ro -e HF_HUB_OFFLINE=1 ...`, and finally `docker volume rm hf-tmp`.
+  Do not copy the `models--*` directory by hand: its links point to the shared `hub/blobs` directory.
+  The same command copies local checkpoints to the volume that a server reads.
+- `uv run pytest` needs `--continue-on-collection-errors`, as some of the tests are for Linux-only modules
+  (2 collection errors and 9 failures on 2026-12-23). The CI runs all of them.
 
 
 ## Creating a new LLM backend configuration
