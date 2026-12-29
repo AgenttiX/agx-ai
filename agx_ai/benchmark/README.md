@@ -193,7 +193,8 @@ docker rm -f vllm-test
 Records PyTorch's allocations with the code that made them in the server's engine process (mounted as a `.pth` hook,
 `AGX_MEMPROBE=1`) and writes a snapshot when the allocator runs out of memory, or on request. With PyTorch capped just
 below the peak, the snapshot shows the peak. `python -m agx_ai.benchmark.vllm.memprobe SNAPSHOT` lists the segments
-with their unusable gaps and the live allocations by code. See the module for the commands, and
+with their unusable gaps and the live allocations by code; `--peak` replays the recorded history and lists them at the highest
+reserved memory, e.g. of a server's start. See the module for the commands, and
 [`../../vllm-t480/changelog.md`](../../vllm-t480/changelog.md#vram-for-larger-copies-of-the-kv-pages-2026-12-11) for an example.
 
 ## `vllm/prefix_return.py` and `vllm/concurrent_agents.py`: several coding agents on one vLLM server

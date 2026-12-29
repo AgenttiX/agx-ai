@@ -3,6 +3,71 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## vLLM v0.36.0 and 4352-token prefill chunks (2026-12-29)
+
+The image [`v0.36`](../vllm/README.md) (vLLM v0.36.0, still PyTorch 2.14.0), in turn with v0.35.0, at 30 W. In t/s; Gemma 4: chat with 6
+prompts once or three times per server.
+
+| | E4B v0.36.0 | v0.35.0 | E2B v0.36.0 | v0.35.0 | 26B-A4B v0.36.0 | v0.35.0 |
+|---|---|---|---|---|---|---|
+| Chat | 55.0 / 54.1 | 53.9 | 81.5 / 83.4 | 80.0 | 16.9 | 15.9 |
+| Prompt of 4096 tokens | 743 / 729 | 766 | 2787 / 2846 | 2633 | 388 | 401 |
+| 16k tokens: prompt / generation | 639 / 43.4 | - | 2095 / 67.6 | - | 318 / 16.0 | - |
+| 32k tokens: prompt / generation | 559 / 37.9 | - | 1622 / 57.6 | - | 266 / 15.1 | - |
+| Retrieval at 33k tokens | 37/44 | 37/44 | 38/44 | 38/44 | 39/44 | 40/44 |
+| Mean KLD of its answers against v0.35.0 | 0.00036 | | 0 (identical) | | 0.0006 | |
+| Peak VRAM while serving | 3665-3719 MiB | 3693-3777 MiB | 3397-3473 MiB | 3435-3445 MiB | 3283-3313 MiB | 3297 MiB |
+
+- **As fast as v0.35.0, after two fixes in `v0.36.patch`.** At first, E4B's chat was 46.9 instead of 51-54 t/s and E2B's 65.8
+  instead of 80-83. vLLM's new top-k/top-p kernel left out this GPU, so each verification step sorted the whole vocabulary (6.5 instead of
+  0.3 ms); and a new function moved the drafter's output head to the RAM (47.1-48.5 t/s without that, but still with the sort).
+- **A nearly empty battery looked like a regression, too.** The charger supplied less than the load took, so the battery fell from 54
+  to 11 Wh in 8.5 hours. E2B's chat was then 54-57 t/s with both images. The measurements above are with at least 35 Wh.
+- **Images and video:** the image questions were answered correctly with all models. In 7 videos of a moving square, E4B told the direction
+  of 3 and E2B of none, with the same results in v0.35.0 for all but the wording: not a regression. 26B-A4B answered the one video it
+  was asked about correctly.
+- 200 prompts of 1-200 tokens each on the three models, and 400 on Qwen4: no failure, so the crash at a 107-token prompt did not recur.
+
+### Qwen4-35B-A3B: the start's peak, larger chunks and more context
+
+- **The peak of the start** (3849-3893 MiB for ~2 s): the dummy run of the profiling left two buffers of 514 MiB in PyTorch's
+  cache when the KV cache was allocated. With an `empty_cache()` before it (`v0.36.patch`), the start peaks at 3507 MiB.
+  Found with `memprobe --peak` ([`agx_ai/benchmark`](../agx_ai/benchmark/README.md)).
+- **The same buffers while serving:** the QSA indexer's prefill scores get a buffer of `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB` (512) for
+  every prompt, also for a short one, and PyTorch kept two. The peak depends on the order of the requests: with 4352-token chunks 3753 MiB
+  if the first prompt is short, but 3881 MiB if it is long. The T480 has limited the buffer to 16 MiB since 2026-12-05.
+- One server each with vLLM v0.36.0, `VLLM_QWEN4_SLICE_ROWS=1088` and `VLLM_ROPE_CACHE_IN_RAM=1` (except for the first two columns),
+  in t/s:
+
+| | v0.35.0 | v0.36.0 | 4352-token chunks | and 64 MiB of scores | and 16 MiB | 64 MiB, 1.8 GB of KV cache (**adopted**) | NVFP4, the same (**adopted**) |
+|---|---|---|---|---|---|---|---|
+| Context | 106496 | 106496 | 106496 | 106496 | 106496 | **143360** | **245760** |
+| Prefill chunks | 3264 | 3264 | 4352 | 4352 | 4352 | 4352 | 4352 |
+| Chat | 16.8 / 14.1 | 16.2 / 15.9 | 15.9 / 16.0 | 16.2 | 16.1 | 16.1 | 16.0 |
+| Prompt of 4096 tokens | 325 / 297 | 321 / 315 | 407 / 358 | 320 | 365 | 385 | 379 |
+| 16k tokens: prompt / generation | - | - | - | - | - | 340 / 16.9 | 342 / 16.5 |
+| 32k tokens: prompt / generation | 336 / 17.3, 299 / 15.9 | 323 / 15.7, 322 / 16.5 | 343 / 15.8, 329 / 16.0 | 336 / 16.5 | 317 / 12.8 | 329 / 16.3 | 323 / 16.3 |
+| 64k tokens: prompt / generation | 318 / 16.7 | - | - | - | - | 308 / 15.9 | 310 / 16.4 |
+| Peak VRAM | 3711-3785 MiB | 3789 MiB | 3753-3881 MiB | 3285 MiB | 3323 MiB | 3721 MiB | 3723 MiB |
+
+- **v0.36.0 is as fast as v0.35.0**, within the variation between servers.
+- **4352-token chunks** make a prompt of 4096 tokens faster, as it fits in one chunk, and longer ones hardly.
+- **More context for the freed VRAM:** 1.8 instead of 1.345 GB of KV cache hold 150280 tokens in FP8 and 258800 in NVFP4. Retrieval near the
+  maximum: FP8 38/44 at 135373 tokens (all 32 single lookups, 6 of 12 two-step ones); NVFP4 38/44 at 231377 tokens (the same split).
+- **Quality** at 6k and 60k tokens with 4352-token chunks: FP8 77 of 88, mean KLD 0.0197 against v0.35.0, as the noise floor (0.020); NVFP4 76
+  of 88, 0.026.
+- Prompts of 32k tokens were not slower after chats than on a fresh server (339 and 336 t/s with v0.35.0), unlike with the image of fe11358.
+
+The README's rows until this day (vLLM v0.35.0):
+
+| Model | Context | VRAM (peak) | RAM (pinned) | tg: chat / at 16k / at 32k / at 64k | pp: 4096 tokens / at 16k / at 32k / at 64k | Notes |
+|---|---|---|---|---|---|---|
+| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 3 (the default) | 71680 | 3751-3765 MiB | 4.2 GiB | **51.3-53.1 / 39.4-41.1 / 33.8-35.4 / 28.8-30.4** t/s | **680-729 / 578-618 / 512-552 / 417-450** t/s | Images (1280x960: 1.4-1.5 s to the first token), audio (6 s in 1.4-1.9 s) and video (4 s in 5.3-7.1 s), with the towers' weights in RAM. **Faster than llama.cpp** (30 W, 69632 tokens: 39.5 / 32.3 t/s, pp 262 / 210 t/s) |
+| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 131072 (the model's maximum) | 3433 MiB (3881 MiB in the first start with an empty compile cache) | 2.6 GiB | **80.2-82.4 / 58.8-65.9 / 57.4 / 53.6** t/s | **2819-2844 / 2083-2113 / 1637 / 1107-1132** t/s | Images (1280x960: 0.95 s to the first token), audio (6 s in 0.9-1.1 s) and video (4 s in 3.7-5.3 s), with the towers on the GPU. **Faster than llama.cpp** (the same context, natively: 67.3 / 51.5 / 41.5 / 30.5 t/s, pp 835 / 606 / 451 / 294 t/s) |
+| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 86016 | 3309 MiB | 12.6 GiB | **15.2-16.9 / 14.9-16.2 / 15.2-15.6 / 13.2-14.6** t/s | **403 / 301-320 / 271 / 210** t/s | Images (1280x960: 4.7-5.0 s to the first token) and video of up to 24 frames (4 s in 17.5-20.5 s), with the tower's weights in RAM; up to 4 requests at once. Chat and 16k with the six servers of the prefetch comparison. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 t/s) |
+| Qwen4-35B-A3B, int4 (group 32) from the official FP8 checkpoint, experts in RAM, n-gram (PLE) table on the SSD, FP8 KV cache, no MTP | 106496 | 3625-3789 MiB | 13.5 GiB (+3.8 GiB pageable) | **17.3-18.7 / 17.4-18.7 / 16.1-18.1 / 16.3** t/s | **322-334 / 320-330 / 278-324 / 295** t/s | Text only. Uses ~20.4 GiB of the WSL 2 VM's RAM. One server of 2026-12-23 was slower for an unknown reason (chat 13.4 t/s; [in the changelog](changelog.md#the-gptq-checkpoint-of-qwen4-35b-a3b-2026-12-23-not-adopted)) |
+| The same with an NVFP4 KV cache ([`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml)) | **184320** | 3561-3773 MiB | the same | **18.6 / 16.7-17.8 / 15.7-17.0 / 16.8** t/s, 15.5 at 178k | **321-328 / 316-332 / 256-323 / 277** t/s, 238 at 178k | 73 % more context for a small loss of quality (mean KLD 1.8-2.4 times the noise floor, retrieval 77-79 vs. 80 of 88) |
+
 ## The Gemma 4 models with vLLM v0.35.0 (2026-12-23)
 
 The full benchmark, after only a shorter one [with the update](#vllm-v0350-2026-12-12). Two servers per model, 30 W, the

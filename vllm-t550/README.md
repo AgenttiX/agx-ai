@@ -10,9 +10,8 @@ Turing TU117) under Docker Desktop with WSL 2 on Windows: [`docker-compose.yml`]
 [`config-gemma-4-e2b-qat.yaml`](config-gemma-4-e2b-qat.yaml),
 [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) or
 [`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml) (both with their MoE experts in RAM; Qwen4 also with an NVFP4
-KV cache, [`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml)), selected with its volume line. The image is [`../vllm`](../vllm/README.md)'s (vLLM v0.35.0), whose
-[`v0.35.patch`](../vllm/v0.35.patch) and [`v0.35-offload.patch`](../vllm/v0.35-offload.patch) have the Turing, Gemma 4
-and Qwen4 changes these need. The benchmark results of this computer are saved with the hostname `t550`.
+KV cache, [`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml)), selected with its volume line. The image is [`../vllm`](../vllm/README.md)'s (vLLM v0.36.0), whose
+[`v0.36.patch`](../vllm/v0.36.patch) has the Turing, Gemma 4 and Qwen4 changes these need. The benchmark results of this computer are saved with the hostname `t550`.
 
 The same port as [`../llama-cpp-t550`](../llama-cpp-t550/README.md) (9931): only one of them fits on the GPU at a
 time. **vLLM is faster than llama.cpp for all three Gemma 4 models**, with at least as much context:
@@ -27,25 +26,26 @@ in seconds instead of minutes.
 The measurements behind the settings, with the earlier configurations, are in [`changelog.md`](changelog.md), and the
 next tasks in [`TODO.md`](TODO.md).
 
-## Summary (2026-12-23)
+## Summary (2026-12-29)
 
 GPU power limit 30 W ("best performance" power mode). tg = generation, pp = prompt processing; "chat" = the chat test of
-[`bench_http.py`](../agx_ai/benchmark/README.md), the realistic generation speed with MTP. All numbers are with vLLM v0.35.0: Gemma 4's from two servers per model on
-2026-12-23 ([in the changelog](changelog.md#the-gemma-4-models-with-vllm-v0350-2026-12-23)), Qwen4's from 2026-12-22 and
-2026-12-23. The speeds vary by 10-20 % with the temperature of the laptop.
+[`bench_http.py`](../agx_ai/benchmark/README.md), the realistic generation speed with MTP. The numbers are with vLLM v0.36.0
+([in the changelog](changelog.md#vllm-v0360-and-4352-token-prefill-chunks-2026-12-29)), except for Gemma 4's at 64k and the row
+without async scheduling, which are older. The speeds vary by 10-20 % with the temperature of the laptop, and more with a nearly empty
+battery: use a charger that keeps up with the load.
 
 | Model | Context | VRAM (peak) | RAM (pinned) | tg: chat / at 16k / at 32k / at 64k | pp: 4096 tokens / at 16k / at 32k / at 64k | Notes |
 |---|---|---|---|---|---|---|
-| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 3 (the default) | 71680 | 3751-3765 MiB | 4.2 GiB | **51.3-53.1 / 39.4-41.1 / 33.8-35.4 / 28.8-30.4** t/s | **680-729 / 578-618 / 512-552 / 417-450** t/s | Images (1280x960: 1.4-1.5 s to the first token), audio (6 s in 1.4-1.9 s) and video (4 s in 5.3-7.1 s), with the towers' weights in RAM. **Faster than llama.cpp** (30 W, 69632 tokens: 39.5 / 32.3 t/s, pp 262 / 210 t/s) |
-| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 131072 (the model's maximum) | 3433 MiB (3881 MiB in the first start with an empty compile cache) | 2.6 GiB | **80.2-82.4 / 58.8-65.9 / 57.4 / 53.6** t/s | **2819-2844 / 2083-2113 / 1637 / 1107-1132** t/s | Images (1280x960: 0.95 s to the first token), audio (6 s in 0.9-1.1 s) and video (4 s in 3.7-5.3 s), with the towers on the GPU. **Faster than llama.cpp** (the same context, natively: 67.3 / 51.5 / 41.5 / 30.5 t/s, pp 835 / 606 / 451 / 294 t/s) |
-| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 86016 | 3309 MiB | 12.6 GiB | **15.2-16.9 / 14.9-16.2 / 15.2-15.6 / 13.2-14.6** t/s | **403 / 301-320 / 271 / 210** t/s | Images (1280x960: 4.7-5.0 s to the first token) and video of up to 24 frames (4 s in 17.5-20.5 s), with the tower's weights in RAM; up to 4 requests at once. Chat and 16k with the six servers of the prefetch comparison. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 t/s) |
+| Gemma 4 E4B QAT W4A16, int8 embeddings, int4 lm_head, MTP 3 (the default) | 71680 | 3665-3719 MiB | 4.2 GiB | **54.1-55.0 / 43.4 / 37.9 / 28.8-30.4** t/s | **729-743 / 639 / 559 / 417-450** t/s | Images (1280x960: 1.4-1.5 s to the first token), audio (6 s in 1.4-1.9 s) and video (4 s in 5.3-7.1 s), with the towers' weights in RAM. **Faster than llama.cpp** (30 W, 69632 tokens: 39.5 / 32.3 t/s, pp 262 / 210 t/s) |
+| Gemma 4 E2B QAT W4A16, int8 embeddings, int4 lm_head, MTP 2 | 131072 (the model's maximum) | 3397-3473 MiB (v0.35.0: 3881 MiB in the first start with an empty compile cache) | 2.6 GiB | **81.5-83.4 / 67.6 / 57.6 / 53.6** t/s | **2787-2846 / 2095 / 1622 / 1107-1132** t/s | Images (1280x960: 0.95 s to the first token), audio (6 s in 0.9-1.1 s) and video (4 s in 3.7-5.3 s), with the towers on the GPU. **Faster than llama.cpp** (the same context, natively: 67.3 / 51.5 / 41.5 / 30.5 t/s, pp 835 / 606 / 451 / 294 t/s) |
+| Gemma 4 26B-A4B QAT q4_0 (bit-exact from Google's GGUF), int4 embedding and lm_head, experts in RAM, no MTP | 86016 | 3283-3313 MiB | 12.6 GiB | **16.9 / 16.0 / 15.1 / 13.2-14.6** t/s | **388 / 318 / 266 / 210** t/s | Images (1280x960: 4.7-5.0 s to the first token) and video of up to 24 frames (4 s in 17.5-20.5 s), with the tower's weights in RAM; up to 4 requests at once. **Faster than llama.cpp** (natively, 20 W, 73728 tokens, MTP 2: chat 6.2-7.9 t/s, pp 87-92 / 82 t/s) |
 | The same without async scheduling (commented-out lines in the configuration) | 106496 | 3905 MiB | 11.6 GiB | 15.1 / 14.5 / 14.0 / 13.1 t/s | 361-386 / 277-299 / 229 / 168-182 t/s | 20k tokens more context for ~10 % slower generation than with async scheduling on the same day (2026-11-30, text only) |
-| Qwen4-35B-A3B, int4 (group 32) from the official FP8 checkpoint, experts in RAM, n-gram (PLE) table on the SSD, FP8 KV cache, no MTP | 106496 | 3625-3789 MiB | 13.5 GiB (+3.8 GiB pageable) | **17.3-18.7 / 17.4-18.7 / 16.1-18.1 / 16.3** t/s | **322-334 / 320-330 / 278-324 / 295** t/s | Text only. Uses ~20.4 GiB of the WSL 2 VM's RAM. One server of 2026-12-23 was slower for an unknown reason (chat 13.4 t/s; [in the changelog](changelog.md#the-gptq-checkpoint-of-qwen4-35b-a3b-2026-12-23-not-adopted)) |
-| The same with an NVFP4 KV cache ([`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml)) | **184320** | 3561-3773 MiB | the same | **18.6 / 16.7-17.8 / 15.7-17.0 / 16.8** t/s, 15.5 at 178k | **321-328 / 316-332 / 256-323 / 277** t/s, 238 at 178k | 73 % more context for a small loss of quality (mean KLD 1.8-2.4 times the noise floor, retrieval 77-79 vs. 80 of 88) |
+| Qwen4-35B-A3B, int4 (group 32) from the official FP8 checkpoint, experts in RAM, n-gram (PLE) table on the SSD, FP8 KV cache, no MTP | **143360** | 3721 MiB | 13.5 GiB (+3.8 GiB pageable) | **16.1 / 16.9 / 16.3 / 15.9** t/s | **385 / 340 / 329 / 308** t/s | Text only. Uses ~20.4 GiB of the WSL 2 VM's RAM. Chat 13.4-18.7 t/s in all servers since 2026-12-22, for an unknown reason |
+| The same with an NVFP4 KV cache ([`config-qwen4-35b-a3b-nvfp4.yaml`](config-qwen4-35b-a3b-nvfp4.yaml)) | **245760** | 3723 MiB | the same | **16.0 / 16.5 / 16.3 / 16.4** t/s; 15.5 at 178k (v0.35.0) | **379 / 342 / 323 / 310** t/s; a prompt of 231k tokens takes ~16 min | 71 % more context for a small loss of quality (mean KLD 1.3-2.4 times the noise floor, retrieval 76-79 vs. 77-80 of 88; 38 of 44 at 231k tokens) |
 
 **Quality:** the CUDA-core kernels answered all 88 retrieval questions at 9k and 32k tokens as vLLM's own kernels did
 (E4B, mean KL divergence 0.00026), and 26B-A4B's retrieval scores agree with llama.cpp's within the noise up to 91k
-tokens. At 33k tokens, E4B answered 37, E2B 38 and 26B-A4B 40 of 44 retrieval questions (2026-12-23). Qwen4-35B-A3B's
+tokens. At 33k tokens, E4B answered 37, E2B 38 and 26B-A4B 39 of 44 retrieval questions (2026-12-29; 40 with v0.35.0), and Qwen4-35B-A3B 38 at 135k. Qwen4-35B-A3B's
 int4 hyper-connections cost measurable quality at long contexts (mean KLD 6 times the noise floor
 at 24k tokens, the same retrieval score), but with BF16 ones only 32768 tokens of context fit
 ([in the changelog](changelog.md#quality-of-the-int4-hyper-connections)). Not measured: the quality of E2B against E4B,
@@ -100,7 +100,7 @@ that it fits the RAM of the WSL 2 VM):
 
 ```sh
 docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/models \
-    -e HF_HUB_OFFLINE=1 --entrypoint quantize_gemma4_ct_embedding.py ghcr.io/agenttix/agx-ai/vllm:v0.35 \
+    -e HF_HUB_OFFLINE=1 --entrypoint quantize_gemma4_ct_embedding.py ghcr.io/agenttix/agx-ai/vllm:v0.36 \
     --repo google/gemma-4-E2B-it-qat-w4a16-ct --embed-bits 8 --lm-head-bits 4 --ple-bits 8 \
     --out /models/gemma-4-E2B-it-qat-w4a16-ct-embed8-head4-ple8
 docker run ... --repo google/gemma-4-E4B-it-qat-w4a16-ct --embed-bits 8 --lm-head-bits 4 --ple-bits 8 \
@@ -142,7 +142,7 @@ than int8). It writes shards of 2 GiB (`--shard-gib`), so that it runs in the WS
 
 ```sh
 docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
-    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:v0.35 \
+    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:v0.36 \
     --embed-bits 4 --lm-head-bits 4 --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct-embed4-head4
 ```
 
@@ -182,8 +182,8 @@ The KV cache is set explicitly (`kv-cache-memory-bytes`), as the free VRAM that 
 | E4B | 0.64 GB, int8 | 72036 | The VRAM: 0.65 GB with 512-token chunks peaked at 3867 MiB. Prefill chunks of 256 tokens, as the sliding-window layers reserve two chunks |
 | E2B | 0.52 GB, int8 | 146979 | The model's maximum |
 | 26B-A4B | 1.45 GB, int8 | 86974 (107682 without async scheduling) | The VRAM: with 1.5 GB, prompts fell to 141 t/s |
-| Qwen4-35B-A3B | 1.345 GB, FP8 | 108414 | The VRAM |
-| Qwen4-35B-A3B | 1.345 GB, NVFP4 | 188220 | The VRAM |
+| Qwen4-35B-A3B | 1.8 GB, FP8 | 150280 | The VRAM |
+| Qwen4-35B-A3B | 1.8 GB, NVFP4 | 258800 | The VRAM |
 
 **RAM:** the WSL 2 VM gets 24 GB with [`.wslconfig`](.wslconfig), which Qwen4-35B-A3B needs (~20.4 GiB used, Windows
 keeps ~8 GB); 18 GB is enough for 26B-A4B (16.2 GiB used). Install it with
@@ -214,8 +214,7 @@ CUDA reports only ~3.2 GiB of the 4 GiB as free, both natively and in WSL 2. Thi
 ### After an image update with Qwen4
 
 The first start with a new image compiles its kernels, which takes ~7 min longer, before the weights fill the RAM. An
-image from before 2026-12-23 compiles three of them after the weights, which can thrash for hours: pull the current one,
-or compile them first ([in the changelog](changelog.md#the-kernels-compiled-before-the-weights-2026-12-23)).
+image from before 2026-12-23 compiles three of them after the weights, which can thrash for hours: pull the current one ([in the changelog](changelog.md#the-kernels-compiled-before-the-weights-2026-12-23)).
 
 ## Commands
 

@@ -136,12 +136,13 @@ def machines() -> list[Machine]:
                 # attention and FP16 linear layers of 2026-12-08: 343 t/s, 305 t/s in another run; with the n-gram
                 # rows read with direct I/O, 2026-12-09: chat 15.9 t/s and 346 t/s, 15.2 t/s and 338 t/s in another run;
                 # chat 18.7 t/s with 3264-token chunks and the CPU kernels of 2026-12-13 to 2026-12-22, 322 t/s there);
-                # vLLM v0.35.0 (2026-12-23): E4B's chat, E2B's and 26B-A4B's prompts
+                # vLLM v0.35.0 (2026-12-23): 26B-A4B's prompts; vLLM v0.36.0 (2026-12-29): E4B, E2B's prompts and
+                # Qwen4's prompts with 4352-token chunks
                 [
-                    (vllm, "Qwen4-35B-A3B", "18.7", "346"),
+                    (vllm, "Qwen4-35B-A3B", "18.7", "385"),
                     (vllm, gemma_moe, "18", "403"),
-                    (vllm, "Gemma 4 E4B QAT", "53", "751"),
-                    (vllm, "Gemma 4 E2B QAT", "83", "2844")
+                    (vllm, "Gemma 4 E4B QAT", "55", "789"),
+                    (vllm, "Gemma 4 E2B QAT", "83", "2846")
                 ],
                 ["windows.svg"],
                 [(vllm, "vLLM", "CUDA + CPU, WSL 2")]),

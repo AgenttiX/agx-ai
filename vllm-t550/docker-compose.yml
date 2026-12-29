@@ -7,13 +7,12 @@
 # Start: docker compose -f ../llama-cpp-t550/docker-compose.yml stop && docker compose up -d
 services:
   vllm:
-    # vllm/vllm-openai:v0.35.0 with ../vllm/v0.35.patch, whose Gemma 4 embedding offload and CUDA-core kernels (dp4a
-    # W4A8 linear layers, attention over the int8 KV cache, compiled on the first start) are needed here, and
-    # ../vllm/v0.35-offload.patch (the experts on the CPU, Qwen4Exp on Turing, the recurrent Gated DeltaNet prefill),
-    # see ../vllm/README.md. Their parts for this GPU are active only with the variables below. v0.34.0 (tag v0.34)
-    # until 2026-12-12 (changelog.md#vllm-v0350-2026-12-12).
-    # Built by ../.github/workflows/deploy-docker-vllm-v0.35.yml.
-    image: ghcr.io/agenttix/agx-ai/vllm:v0.35
+    # vllm/vllm-openai:v0.36.0 with ../vllm/v0.36.patch, whose Gemma 4 embedding offload, CUDA-core kernels (dp4a
+    # W4A8 linear layers, attention over the int8 KV cache, compiled on the first start), experts on the CPU, Qwen4Exp on
+    # Turing and recurrent Gated DeltaNet prefill are needed here, see ../vllm/README.md. Its parts for this GPU are active
+    # only with the variables below. v0.35.0 (tag v0.35) until 2026-12-29 (changelog.md#vllm-v0360-and-4352-token-prefill-chunks-2026-12-29).
+    # Built by ../.github/workflows/deploy-docker-vllm-v0.36.yml.
+    image: ghcr.io/agenttix/agx-ai/vllm:v0.36
     container_name: vllm-t550
     entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
     env_file:
@@ -91,17 +90,21 @@ services:
       # with equally correct answers to 7 questions about 4 images (changelog.md#the-half2-gemm-for-all-towers-2026-12-06).
       VLLM_CC_GEMM_HALF2: "1"
       # For the layers that the dp4a kernel does not take (only int8 ones, such as the int8 lm_head of E2B's older
-      # checkpoint; all default checkpoints are int4 since 2026-12-02): Marlin relies on tensor cores, which
-      # the TU117 lacks, so the exllama (GPTQ) kernel, which vLLM selects next, with its dequantization scratch (K x N
-      # FP16, 1.4 GiB for the int8 lm_head) limited to 128 MiB by the column chunking of ../vllm/v0.35.patch, and the
-      # prefill in chunks of 50 rows, as exllama calls cuBLAS above that, whose FP16 GEMM is slow without tensor cores.
+      # checkpoint; all default checkpoints are int4 since 2026-12-02): Marlin relies on tensor cores, which the TU117
+      # lacks. vLLM v0.36.0 has no exllama kernel any more, and what it selects instead has not been tested here.
       VLLM_DISABLED_KERNELS: MarlinLinearKernel
-      VLLM_EXLLAMA_MAX_SCRATCH_MB: "128"
-      VLLM_EXLLAMA_ROW_CHUNK: "50"
       # A cuBLAS workspace of 128 KiB per stream instead of 8 MiB (PyTorch's default below Ampere), each in its own
       # memory segment, as on the T480: Qwen4's peak 3789 instead of 3825 MiB at the same speed, which made room for its
       # 3264-token prefill chunks (changelog.md#3264-token-prefill-chunks-2026-12-12). The FP16 GEMMs left on cuBLAS are small.
       CUBLAS_WORKSPACE_CONFIG: ":16:8"
+      # Qwen4-35B-A3B: the buffer of the QSA indexer's prefill scores, of which PyTorch kept two (default 512 MiB each,
+      # also for short prompts): with 4352-token chunks and a long prompt first, a peak of 3285 instead of 3881 MiB, at the
+      # same speed. 16 MiB, as on the T480, saves no more (changelog.md#vllm-v0360-and-4352-token-prefill-chunks-2026-12-29).
+      VLLM_SPARSE_INDEXER_MAX_LOGITS_MB: "64"
+      # Qwen4-35B-A3B: the hyper-connections' gates and the PLE projections for 1088 rows of a prefill chunk at a time, and
+      # the QSA layers' RoPE table in RAM, as on the T480: VRAM for the chunks of 4352 tokens.
+      VLLM_QWEN4_SLICE_ROWS: "1088"
+      VLLM_ROPE_CACHE_IN_RAM: "1"
       # Keep the Triton and Inductor caches, so that a restart is faster.
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
@@ -121,7 +124,7 @@ services:
       # - ./config-gemma-4-e2b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-gemma-4-26b-a4b-qat.yaml:/etc/vllm/config.yaml:ro
       # - ./config-qwen4-35b-a3b.yaml:/etc/vllm/config.yaml:ro
-      # The same with an NVFP4 KV cache: 184320 instead of 106496 tokens
+      # The same with an NVFP4 KV cache: 245760 instead of 143360 tokens
       # - ./config-qwen4-35b-a3b-nvfp4.yaml:/etc/vllm/config.yaml:ro
       # Nsight Compute and the CUDA sanitizer of the host, for profiling and debugging the kernels: start the server
       # under /opt/ncu/ncu or /opt/compute-sanitizer/compute-sanitizer. The paths are those of the packages

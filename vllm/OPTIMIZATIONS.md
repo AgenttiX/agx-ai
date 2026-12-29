@@ -820,7 +820,8 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   first request, or in the startup profiling. Qwen4-35B-A3B deep into a 1M-token prompt (2026-12-06, torch profiler):
   per 1152-token micro-batch, the indexer's logits grow from 3.6 to 58 ms and its top-k from 2.1 to 55 ms between the
   start and ~900k tokens, while the sparse attention stays at ~22 ms (the micro-batch 143 -> 252 ms). 512 MiB (with
-  one more layer's experts off the RTX 3090) gave the 1M prompt only +3 % (5645 vs 5450-5490 t/s). On sm_86, the
+  one more layer's experts off the RTX 3090) gave the 1M prompt only +3 % (5645 vs 5450-5490 t/s). On the T550 (2026-12-29), PyTorch kept two
+  of these buffers: 64 MiB lowered the peak by 600 MiB at the same speed, which gave a third more context. On sm_86, the
   QSA top-k backends `cooperative` and `flashinfer_gvr2` need sm_90 or sm_100, so `auto` is already `persistent`.
   On the RTX 3090 (2026-12-07, `qwen4.patch` item 14): the indexer's logits kernel with Triton tiles tuned for sm_86
   (`TILE_R` 32, `BLOCK_N` 32, 4 warps; tuned on a GB300 upstream) is 1.3-2.1x as fast with identical logits, and
@@ -2300,6 +2301,13 @@ Gemma 4 E2B, E4B and 26B-A4B QAT on the NVIDIA T550 Laptop GPU (TU117, sm_75) un
     (25 GB/s) with one row, and ~5 GB/s for 2-4 rows; a warp per column with 16-byte loads (`cc_gemv`): 13 and 4.7 us,
     and 9-15 times as fast for 2-4 rows. ~0.3-0.6 ms per decode step of Qwen4-35B-A3B (~1 %).
 
+- **vLLM v0.36.0's new kernels may leave older GPUs out** (2026-12-29): its top-k/top-p kernel runs only from sm_80 on, and
+  the fallback sorts the whole vocabulary: 6.5 instead of 0.3 ms per verification step of Gemma 4 with MTP, 11 % of E4B's chat.
+  Only requests that sample with top-k or top-p show it, not greedy benchmarks. It works on sm_75 too (`v0.36.patch`). To find such a
+  case, compare the chat test (the model's own sampling parameters) with the depth test (greedy).
+- **A new vLLM version may offload more than the old one with the same `cpu-offload-params`** (2026-12-29): v0.36.0's
+  `maybe_offload_embeddings` also took the tied embedding and output head of Gemma 4's drafter ([`README.md`](README.md)).
+
 ## Pascal, 2 GB (MX150)
 
 Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no display) of the ThinkPad T480,
@@ -2738,6 +2746,10 @@ shared RAM) of the ThinkPad L14 Gen 5, [`../vllm-l14`](../vllm-l14/README.md) wi
 - Quality: `quality_http.py --tests retrieval --logprobs N --reference <label>` with speculative decoding
   off, against a noise floor from a lossless change (e.g. `max-num-batched-tokens` 2048 -> 1024: KL 0.0020).
 - A single run varies ±5-10 % (chat ±10 %): repeat, and call smaller differences noise.
+- **On a laptop, log the battery's charge too** (T550, 2026-12-29): under load, it drew more than its charger supplied (shared with another
+  device), so the battery fell from 54 to 11 Wh in 8.5 hours of benchmarks although it was plugged in. In the last runs, Gemma 4
+  E2B's chat was 54-57 instead of 80-83 t/s with the same images, while its prompts were as fast (2820 t/s), which looked
+  like a regression of the new image. In Windows: `(Get-CimInstance -Namespace root/wmi -ClassName BatteryStatus).RemainingCapacity`.
 - **A new image's first runs in an empty compile cache are not comparable** (2026-12-12, vLLM v0.34.0 -> v0.35.0 on the
   T550): Triton compiles kernels during the first requests (the log's `JIT compilation during inference` warnings), which
   made Qwen4-35B-A3B's chat 7.5 instead of 15.0 t/s and a 26B-A4B image 10.4 instead of 6.0 s. Benchmark a second

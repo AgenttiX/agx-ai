@@ -2,7 +2,7 @@
 # RAM and its n-gram (PLE) table on the SSD. Benchmarks: changelog.md#qwen4-35b-a3b-2026-12-06
 #
 # The int4 experts (16.9 GiB) do not fit in the 4 GB of VRAM: they are in RAM, with the dp4a MoE kernels of
-# ../vllm/v0.35-offload.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml). Decode computes the 8 selected experts of each layer on
+# ../vllm/v0.36.patch (VLLM_DP4A_W4A8=1 in docker-compose.yml). Decode computes the 8 selected experts of each layer on
 # the CPU (VLLM_DP4A_CPU_MOE=1); prefill copies the experts to the GPU over PCIe. Windows lets the WSL 2 VM pin only
 # ~15 GiB of RAM, so VLLM_UVA_PIN_MAX_GB=13.5 (docker-compose.yml) leaves the last 9 of the 40 layers' experts in
 # pageable RAM (changelog.md#pinned-ram-under-windows). Needs the WSL 2 VM's 24 GB of ./.wslconfig (install-wslconfig.ps1;
@@ -19,7 +19,7 @@ model: /models-vol/Qwen4-35B-A3B-int4-g32
 # parse a config in this directory; harmless.)
 tokenizer: /models-vol/Qwen4-35B-A3B-int4-g32/tokenizer-compat
 served-model-name: Qwen/Qwen4-35B-A3B
-# Turing has no BF16; the QSA attention, its indexer and the hyper-connections run in FP16 with ../vllm/v0.35-offload.patch.
+# Turing has no BF16; the QSA attention, its indexer and the hyper-connections run in FP16 with ../vllm/v0.36.patch.
 dtype: float16
 # Without the vision tower, which would take VRAM or pinned RAM.
 language-model-only: true
@@ -35,14 +35,14 @@ engram-config: {"disk_offload": true}
 
 # 1.35 GiB of weights on the GPU. The KV cache takes ~12.1 KB per token (FP8 attention cache of the QSA layers and the
 # indexer's keys) plus the Gated DeltaNet states, and with the internal prefill checkpoints of the recurrent Gated
-# DeltaNet prefill (../vllm/README.md, on by default) one more block of states (~31 MiB): 1.345 GB hold 108414 tokens,
-# peak 3591 MiB with a 94k-token prompt, 3781 MiB at 32k with the CUDA-core QSA kernel and linear layers of 2026-12-08
-# (the Windows driver fails at ~3870 MiB). Not in pinned RAM (kv_cache_host, as on the T480): that made generation
+# DeltaNet prefill (../vllm/README.md, on by default) one more block of states (~31 MiB): 1.8 GB hold 150280 tokens,
+# peak 3721 MiB, also with a 135k-token prompt (the Windows driver fails at ~3870 MiB). 1.345 GB (106496 tokens of context)
+# until 2026-12-29, when VLLM_SPARSE_INDEXER_MAX_LOGITS_MB freed ~600 MiB (changelog.md#vllm-v0360-and-4352-token-prefill-chunks-2026-12-29). Not in pinned RAM (kv_cache_host, as on the T480): that made generation
 # 17-20 % slower there (../vllm-t480/changelog.md#context-in-ram-2026-12-06), and it would take from the pinned budget of
 # the experts. (max_position_embeddings in hf-overrides as max-model-len; the model takes 1048576.)
-max-model-len: 106496
-hf-overrides: {"text_config": {"max_position_embeddings": 106496}}
-kv-cache-memory-bytes: 1345000000
+max-model-len: 143360
+hf-overrides: {"text_config": {"max_position_embeddings": 143360}}
+kv-cache-memory-bytes: 1800000000
 # CUDA reports ~3.19 GiB as free at startup under WSL 2, and vLLM refuses a utilization above that.
 gpu-memory-utilization: 0.78
 # FP8 KV cache: NVFP4 holds 1.7 times the tokens (config-qwen4-35b-a3b-nvfp4.yaml).
@@ -56,10 +56,13 @@ mamba-ssm-cache-dtype: float16
 # higher (changelog.md#cuda-core-qsa-attention-and-linear-layers-2026-12-08). 3264 since 2026-12-12, with the T480's
 # decode kernels and fused MoE activation and the 128 KiB cuBLAS workspace (CUBLAS_WORKSPACE_CONFIG of
 # docker-compose.yml): prompts of 16k-32k tokens 294-305 instead of 259-290 t/s (two alternating pairs), pp 4096 the same,
-# and a peak of 3625 instead of 3789 MiB (changelog.md#3264-token-prefill-chunks-2026-12-12). The
-# recurrent kernel's internal checkpoints also save the extra chunk that vLLM would split off at the last block
-# boundary of a prompt (changelog.md#internal-prefill-checkpoints-2026-12-08).
-max-num-batched-tokens: 3264
+# and a peak of 3625 instead of 3789 MiB (changelog.md#3264-token-prefill-chunks-2026-12-12). 4352 (4 blocks) since
+# 2026-12-29, with VLLM_SPARSE_INDEXER_MAX_LOGITS_MB, VLLM_QWEN4_SLICE_ROWS and VLLM_ROPE_CACHE_IN_RAM
+# (docker-compose.yml), which free the VRAM for it: pp 4096 320-407 instead of 315-332 t/s, longer prompts the same
+# (changelog.md#vllm-v0360-and-4352-token-prefill-chunks-2026-12-29). The recurrent kernel's internal checkpoints also save
+# the extra chunk that vLLM would split off at the last block boundary of a prompt
+# (changelog.md#internal-prefill-checkpoints-2026-12-08).
+max-num-batched-tokens: 4352
 max-num-seqs: 1
 enable-prefix-caching: true
 
