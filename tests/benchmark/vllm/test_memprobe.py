@@ -1,6 +1,6 @@
 """Tests of the report of agx_ai.benchmark.vllm.memprobe."""
 
-from agx_ai.benchmark.vllm.memprobe import MIB, site, summary
+from agx_ai.benchmark.vllm.memprobe import MIB, peak, site, summary
 
 
 def _block(size: int, state: str, filename: str = "", line: int = 0) -> dict:
@@ -27,3 +27,23 @@ def test_summary() -> None:
     assert lines[4].split() == ["12.0", "2", "a.py:3:f"]
     assert lines[5].split()[0] == "2.0"
     assert site({"frames": []}) == "?"
+
+
+def _event(action: str, addr: int, mib: int, filename: str) -> dict:
+    return {"action": action, "addr": addr, **_block(mib * MIB, "", filename, 1)}
+
+
+def test_peak() -> None:
+    """The segments and allocations at the highest reserved memory, not those of the end."""
+    trace = [
+        _event("segment_alloc", 1, 20, "a.py"), _event("alloc", 1, 15, "a.py"),
+        _event("segment_alloc", 2, 40, "b.py"), _event("alloc", 2, 30, "b.py"),
+        _event("free_requested", 2, 30, "b.py"), _event("free_completed", 2, 30, "b.py"),
+        _event("segment_free", 2, 40, "b.py"), _event("segment_alloc", 3, 10, "c.py"), _event("alloc", 3, 9, "c.py"),
+    ]
+    lines = peak({"segments": [], "device_traces": [trace]})
+    assert lines[0] == "peak at event 2 of 9: reserved 60.0 MiB in 2 segments, allocated 45.0 MiB"
+    report = "\n".join(lines)
+    assert "b.py:1:f" in lines[3]
+    assert "c.py" not in report
+    assert "30.0     1  b.py:1:f" in report

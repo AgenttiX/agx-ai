@@ -10,7 +10,9 @@ Two parts:
   shows the state at the failing allocation.
 - **On the host**, ``python -m agx_ai.benchmark.vllm.memprobe SNAPSHOT``: the reserved, allocated and inactive memory
   per segment (the inactive part of a segment is what the allocator holds but cannot use), and the live allocations
-  grouped by the code that made them. Needs only Python's standard library.
+  grouped by the code that made them. With ``--peak``, the same at the moment of the highest reserved memory, replayed
+  from the allocation history of the snapshot (e.g. a trigger after the start, to see the peak of the warm-up; it needs
+  the history from the first allocation on, see ``AGX_MEMPROBE_ENTRIES``). Needs only Python's standard library.
 
 Example (the vLLM image of vllm-t480; ``P`` is its site-packages):
 
@@ -119,15 +121,64 @@ def summary(snapshot: dict[str, Any], top: int = 40) -> list[str]:
     return lines
 
 
+def _by_site(blocks: list[dict[str, Any]], top: int) -> list[str]:
+    """The sizes of allocations or segments by the code that made them."""
+    sizes: Counter[str] = Counter()
+    counts: Counter[str] = Counter()
+    for block in blocks:
+        key = site(block)
+        sizes[key] += block["size"]
+        counts[key] += 1
+    return [f"{size / MIB:8.1f} {counts[key]:5d}  {key}" for key, size in sizes.most_common(top)]
+
+
+def peak(snapshot: dict[str, Any], top: int = 40) -> list[str]:
+    """The lines of the report of the highest reserved memory in the allocation history (of the first device)."""
+    events = snapshot["device_traces"][0]
+    reserved = highest = 0
+    end = 0
+    for i, event in enumerate(events):
+        if event["action"] == "segment_alloc":
+            reserved += event["size"]
+        elif event["action"] == "segment_free":
+            reserved -= event["size"]
+        if reserved > highest:
+            highest, end = reserved, i
+    segments: dict[int, dict[str, Any]] = {}
+    blocks: dict[int, dict[str, Any]] = {}
+    # The allocation that needed the last segment follows it.
+    for event in events[:end + 2]:
+        action, addr = event["action"], event.get("addr", 0)
+        if action == "segment_alloc":
+            segments[addr] = event
+        elif action == "segment_free":
+            segments.pop(addr, None)
+        elif action == "alloc":
+            blocks[addr] = event
+        elif action == "free_completed":
+            blocks.pop(addr, None)
+    allocated = sum(b["size"] for b in blocks.values())
+    return [
+        f"peak at event {end} of {len(events)}: reserved {highest / MIB:.1f} MiB in {len(segments)} segments, "
+        f"allocated {allocated / MIB:.1f} MiB",
+        "the last segment was made by:",
+        *(f"          {f['filename']}:{f['line']}:{f['name']}" for f in events[end].get("frames", [])),
+        "segments by code (MiB, count):", *_by_site(list(segments.values()), top),
+        "live allocations by code (MiB, count):", *_by_site(list(blocks.values()), top),
+    ]
+
+
 def main() -> int:
     """Print the report of a snapshot file."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("snapshot", type=Path, help="pickle written by the server part")
     parser.add_argument("--top", type=int, default=40, help="code sites to list (default %(default)s)")
+    parser.add_argument("--peak", action="store_true",
+                        help="report the highest reserved memory of the allocation history instead of the last state")
     args = parser.parse_args()
     with args.snapshot.open("rb") as f:
         snapshot = pickle.load(f)
-    print("\n".join(summary(snapshot, args.top)))
+    print("\n".join((peak if args.peak else summary)(snapshot, args.top)))
     return 0
 
 
