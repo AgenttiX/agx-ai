@@ -3197,7 +3197,7 @@ diff --git a/models/qwen4_exp/nvidia/ops/qsa_prepare.py b/models/qwen4_exp/nvidi
 index 1c4264d..c3ea52f 100644
 --- a/models/qwen4_exp/nvidia/ops/qsa_prepare.py
 +++ b/models/qwen4_exp/nvidia/ops/qsa_prepare.py
-@@ -86,24 +86,50 @@ def _norm_rope_preloaded(x, cos, sin, weight, eps):
+@@ -86,24 +86,50 @@
  
  
  @triton.jit
@@ -3258,7 +3258,7 @@ index 1c4264d..c3ea52f 100644
  
  
  @triton.jit(
-@@ -180,6 +206,8 @@ def _qsa_prepare_kernel(
+@@ -180,6 +206,8 @@
      NATIVE_E4M3: tl.constexpr,
      launch_pdl: tl.constexpr = False,
  ):
@@ -3267,7 +3267,18 @@ index 1c4264d..c3ea52f 100644
      if launch_pdl:
          # Trigger dependent indexer CTAs on idle SMs immediately; their
          # gdc_wait() still waits for all CTAs of this grid to exit.
-@@ -249,7 +277,7 @@ def _qsa_prepare_kernel(
+@@ -226,8 +254,8 @@
+         y = x * inv_rms * w
+         x1 = tl.load(src + rot).to(tl.float32)
+         x2 = tl.load(src + HALF + rot).to(tl.float32)
+-        x1 = (x1 * inv_rms * w1).to(tl.bfloat16).to(tl.float32)
+-        x2 = (x2 * inv_rms * w2).to(tl.bfloat16).to(tl.float32)
++        x1 = (x1 * inv_rms * w1).to(ROUND_TY).to(tl.float32)
++        x2 = (x2 * inv_rms * w2).to(ROUND_TY).to(tl.float32)
+         o1 = x1 * cos - x2 * sin
+         o2 = x2 * cos + x1 * sin
+         if is_k:
+@@ -249,7 +277,7 @@
                      )
                      _store_qat_row(
                          dst,
@@ -3276,7 +3287,7 @@ index 1c4264d..c3ea52f 100644
                          MAIN_D,
                          NATIVE_E4M3,
                      )
-@@ -260,12 +288,12 @@ def _qsa_prepare_kernel(
+@@ -260,12 +288,12 @@
                          NATIVE_E4M3,
                      )
                  else:
@@ -3292,7 +3303,7 @@ index 1c4264d..c3ea52f 100644
              gate = tl.load(src + MAIN_D + dims)
              tl.store(main_gate_out_ptr + out + dims, gate)
          return
-@@ -406,7 +434,7 @@ def _qsa_prepare_kernel(
+@@ -406,7 +434,7 @@
              ).to(tl.float32)
              # Match the unfused path's BF16 pooled tensor before RMSNorm.
              pooled = (
@@ -3301,7 +3312,7 @@ index 1c4264d..c3ea52f 100644
              )
  
              first_position = end_position - (COMPRESS_RATIO - 1)
-@@ -572,19 +600,23 @@ def qsa_prepare(
+@@ -572,19 +600,23 @@
      main_k_scale: float,
      main_v_scale: float,
      main_nvfp4: bool = False,

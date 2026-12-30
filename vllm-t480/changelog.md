@@ -9,9 +9,9 @@ The image went from vLLM v0.35.0 to v0.36.0, still with PyTorch 2.14.0 and CUDA 
 generic patch is now [`../vllm/v0.36.patch`](../vllm/v0.36.patch), which the T550's update had made from the three patches of
 v0.35.0. Compiling vLLM took 20 min on this laptop.
 
-**As fast as v0.35.0, with the same quality and memory use.** Short tests on a warm laptop, whose numbers are not comparable to
-those of the README's table (`bench_http.py --chat-n-predict 256 --long-requests 1`), both images back to back, except for
-EmbeddingGemma 2 (see its repeats):
+**As fast as v0.35.0 (EmbeddingGemma 2 within 3 %), with the same scores and memory use.** Short tests on a warm laptop, whose
+numbers are not comparable to those of the README's table (`bench_http.py --chat-n-predict 256 --long-requests 1`), both images
+back to back, except for EmbeddingGemma 2 (see its repeats):
 
 | | v0.35.0 | v0.36.0 |
 |---|---|---|
@@ -45,6 +45,16 @@ hold as many tokens as before. 200 prompts of 1-200 tokens each and a tool call 
 video, both versions name the wrong direction of a moving square, as on the T550. Qwen3.6-35B-A3B was not tested, as its
 checkpoint is deleted.
 
+Prompts near the maximum context work with all four language models, without errors in the logs (one request each with v0.36.0
+only; the earlier numbers are from the README and from other days):
+
+| | Prompt / generation after it | Earlier | Peak VRAM (the GPU) |
+|---|---|---|---|
+| Qwen4-35B-A3B, NVFP4, 255k tokens (the production server, after images and a video) | 112.7 / 13.1 t/s | 113.8 / 13.3 t/s | 1917 MiB |
+| Qwen4-35B-A3B, FP8, 129.5k tokens | 114.5 / 14.0 t/s | 118.7 t/s | 1945 MiB |
+| Gemma 4 26B-A4B, 14.8k tokens | 75.1 / 9.2 t/s | 65 t/s | 1889 MiB |
+| Gemma 4 E2B, 64k tokens | 215.7 / 14.4 t/s | 164 t/s | 1931 MiB |
+
 **Qwen4's answers differ slightly from v0.35.0's, without a loss that these tests can measure.** The mean KLD between the versions
 was 0.060 and 0.071 in the first comparisons (NVFP4 and FP8), more than between earlier changes, so both were repeated with NVFP4:
 
@@ -73,6 +83,8 @@ tokens differed more between two servers with v0.35.0 (41 of 200) than between t
   stopped the engine. [`cpu_vision.py`](../agx_ai/vllm/patches/cpu_vision.py) takes both names. Its test is now
   [among those](../tests/vllm/patches/test_vllm_cpu_vision.py) that `agx_ai.vllm.kernel_tests` runs in an image.
 - **`streamed_tower.py`** in the image, as the patched Qwen3 models import it.
+- Two roundings to FP16 in Qwen4's fused QSA prepare, which the port had turned back into BF16. No configuration runs that kernel
+  (`VLLM_QSA_FUSED_PREPARE`, off by default), so it does not explain the difference above.
 - `embedding.patch` lost its part for Qwen3's token embedding: vLLM moves it to the RAM itself now (0.82 GiB on the GPU and 8320
   tokens of KV cache, as before).
 - `VLLM_EXLLAMA_MAX_SCRATCH_MB` and `VLLM_EXLLAMA_ROW_CHUNK` are gone from [docker-compose.yml](docker-compose.yml): v0.36.0 has

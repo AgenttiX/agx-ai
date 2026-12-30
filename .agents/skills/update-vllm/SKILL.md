@@ -71,6 +71,8 @@ Before the benchmarks, as downloads and builds disturb them.
      VRAM, seen only as +700 MiB and faster images);
    - buffers that upstream now shares between requests or micro-batches;
    - new warm-ups and other startup work for kernels that the patch replaces;
+   - changed lines that a merge lost: for each line that the old patch added, check whether the new tree has it (v0.36.patch
+     had lost two roundings to FP16);
    - for GPUs older than vLLM supports: new `torch.compile` calls, new checks of the GPU's age, and kernels enabled only
      from a certain GPU on, which fall back to something slow without an error (v0.36.0 on Pascal had all three);
    - the version of transformers, if a tower of ours uses its classes (5.27 renamed an attribute, seen only with the
@@ -83,7 +85,7 @@ Before the benchmarks, as downloads and builds disturb them.
    show it.
 
 If both images share the volume of the kernels that PyTorch compiles (`TORCH_EXTENSIONS_DIR`), give the new one another
-directory for the comparison: they are rebuilt by the date of the source, so the old image could run the new kernels.
+directory for the comparison: ninja rebuilds them by the date of the source, so the old image could run the new kernels.
 
 The first start after an update can take much longer than usual (Triton autotuning, JIT compilation, empty caches).
 Before calling it a hang, see what it does: `py-spy dump --pid <engine core>` in the container
