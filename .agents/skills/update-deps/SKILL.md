@@ -122,7 +122,7 @@ wait
 1. **Lints and unit tests:** these passed in the CI before the update (step 2), so a new failure is usually caused by
    the update. The exception is a test that the CI skips but the host runs, e.g. with a local LLM server.
    Compare the skipped tests with those of the CI: no new test should be skipped because a package can no longer
-   be imported. (`tests/test_vllm_cpu_vision.py` was already skipped in 2026-12, as torchaudio needs the CUDA version
+   be imported. (`tests/vllm/patches/test_vllm_cpu_vision.py` was already skipped in 2026-12, as torchaudio needs the CUDA version
    of PyTorch.)
 2. **The converter's tests** use its own lock file and convert tiny random models, so they find incompatible versions
    that an import does not (e.g. PyTorch 2.16 with OpenVINO 2026.5). None of them should be skipped.

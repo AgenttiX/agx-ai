@@ -1381,8 +1381,8 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   keys and values for every query head (2 x 64 MiB in FP32 for 8000 tokens of Qwen3-Embedding-0.6B: out of memory).
   For causal embedding models (`VLLM_PREFILL_SDPA=1`), the same with the earlier keys of a continued chunk gathered
   from the paged KV cache: 8000-token texts 1.45x as fast as Triton's unified attention (~0.1 TFLOPS on Pascal), short
-  texts 8 % slower. The token embedding of Qwen3 in pinned RAM (`cpu-offload-params: [embed_tokens]`, `embedding.patch`;
-  vLLM's offloader otherwise moves only the decoder layers): 296 MiB, no speed cost, room for an 8192-token context.
+  texts 8 % slower. The token embedding of Qwen3 in pinned RAM (`cpu-offload-params: [embed_tokens]`, `embedding.patch`,
+  and vLLM itself since v0.36.0; before, its offloader moved only the decoder layers): 296 MiB, no speed cost, room for an 8192-token context.
   FP32 weights did not fit for either model, and FP16 matches FP32 (cuBLAS sums FP16 GEMMs in FP32).
 - **Bidirectional attention on gfx906 with GEMMs** (2026-12-14, `vllm-radeon-vii/agx_gfx906/encoder_attn.py`):
   Triton's prefill kernel for `ENCODER_ONLY` layers reached 1.2 TFLOPS with heads of 256 (65 % of EmbeddingGemma 2's
@@ -2315,10 +2315,14 @@ Gemma 4 E2B and 26B-A4B QAT on the NVIDIA GeForce MX150 (GP108, sm_61, 2 GB, no 
 
 - **The official vLLM cannot run on Pascal** (CUDA 13 wheels and PyTorch cu130 without sm_6x kernels). vLLM v0.34.0
   builds from source with CUDA 12.6 and PyTorch 2.14.0+cu126 after adding 6.0/6.1 to its CMake architectures and two
-  small kernel fallbacks (`pascal.patch`); ~1.8 h on a 4-core laptop, most of it FlashAttention 3 for Hopper.
+  small kernel fallbacks (`pascal.patch`); ~1.8 h on a 4-core laptop, most of it FlashAttention 3 for Hopper (v0.36.0 without
+  it: 20 min).
 - **Triton's atomics need a PTX rewrite on sm_6x** (`triton-pascal.patch`): Triton 3.8 puts `acq_rel` on every atomic,
   which needs sm_70 (any vLLM Triton kernel with atomics failed in ptxas, e.g. the sampler's penalties). PyTorch's
-  Inductor refuses sm < 7.0: `compilation-config: {"mode": 0, ...}` with `FULL_DECODE_ONLY` CUDA graphs.
+  Inductor refuses sm < 7.0: `compilation-config: {"mode": 0, ...}` with `FULL_DECODE_ONLY` CUDA graphs. That does not cover
+  functions that vLLM compiles by itself, e.g. the sparse output head of Gemma 4 E2B's drafter in v0.36.0.
+- **vLLM v0.36.0's top-k/top-p kernel runs on Pascal**, although it is enabled only from sm_80 on: 0.2 ms for 3 rows of
+  262144 logits, against 7.4 ms of PyTorch's sort (`v0.36.patch`, 2026-12-30).
 - **Avoid FP16 arithmetic**: the GeForce Pascal GPUs run it at 1/64 of the FP32 rate. The half2 P V of the CUDA-core
   prefill attention was 8-11 times slower than FP32 (`attn_i8.cu` now uses FP32 below sm_70). cuBLAS FP16 GEMMs and
   PyTorch's elementwise kernels compute in FP32, so they are fine; the exllama kernel is not (half2).

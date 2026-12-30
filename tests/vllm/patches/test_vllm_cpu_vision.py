@@ -1,8 +1,7 @@
 """Tests of agx_ai.vllm.patches.cpu_vision: the frame batches, and the streamed tower against transformers' tower.
 
-The streamed tower (QWEN38_VISION_DEVICE=stream) needs a GPU and is skipped otherwise. In the vllm-pascal image
-(which has no pytest): ``docker run --rm --gpus all -m 8g -v .:/w:ro -w /w --entrypoint sh IMAGE -c "uv pip install -q
-pytest && python3 -m pytest -p no:cacheprovider -o addopts= tests/test_vllm_cpu_vision.py"``.
+The streamed tower (QWEN38_VISION_DEVICE=stream) needs a GPU and is skipped otherwise. In a vLLM image:
+``uv run -m agx_ai.vllm.kernel_tests tests/vllm/patches/test_vllm_cpu_vision.py`` with ``--image``.
 """
 
 from __future__ import annotations
@@ -32,7 +31,7 @@ def kernels(tmp_path_factory: pytest.TempPathFactory) -> Any:
     if not torch.cuda.is_available() or shutil.which("nvcc") is None:
         pytest.skip("needs a GPU and nvcc")
     pytest.importorskip("vllm")
-    repo = Path(__file__).parents[1]
+    repo = Path(__file__).parents[3]
     work = tmp_path_factory.mktemp("cc_tower")
     shutil.copy(repo / "agx_ai" / "vllm" / "patches" / "cc_tower.py", work)
     shutil.copy(repo / "vllm" / "patches" / "cc_gemm.cu", work)

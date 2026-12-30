@@ -23,9 +23,8 @@ docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.34 .
 The tag `v0.34` is used by [`../vllm-rtx3070`](../vllm-rtx3070),
 `v0.35` by [`../vllm-rtx3090`](../vllm-rtx3090) and [`../vllm-rtx-a4000`](../vllm-rtx-a4000) (since 2026-12-14), and `v0.36` by
 [`../vllm-t550`](../vllm-t550) (since 2026-12-29). For gfx906 (Radeon VII), see
-[`../vllm-radeon-vii`](../vllm-radeon-vii) instead. [`../vllm-t480`](../vllm-t480) (Pascal) applies the patches
-for v0.35.0 (with `v0.35-offload.patch`, below) to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot
-run on Pascal.
+[`../vllm-radeon-vii`](../vllm-radeon-vii) instead. [`../vllm-t480`](../vllm-t480) (Pascal) applies `v0.36.patch`
+to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run on Pascal.
 
 - **The tag `v0.36`** (2026-12-29, x86-64 only): `vllm/vllm-openai:v0.36.0` (Python 3.14, CUDA 13.2, still PyTorch 2.14.0)
   with [`v0.36.patch`](v0.36.patch), the three patches of v0.35.0 (below) ported with a three-way merge of each file and
@@ -48,11 +47,15 @@ run on Pascal.
   - **An embedding that is also the output head stays on the GPU** with `cpu-offload-params: [embed_tokens]`, unless
     `lm_head` is listed too. Upstream's new `maybe_offload_embeddings` moved the one of Gemma 4's MTP drafters to the RAM,
     from where every drafted token would read all of it over PCIe.
-  - **The new top-k/top-p kernel also on Turing** (sm_75). Upstream enables it from sm_80 on, the GPUs that it was tested on,
+  - **The new top-k/top-p kernel also on Turing and Pascal** (sm_75 and sm_61). Upstream enables it from sm_80 on, the GPUs that it was tested on,
     and older ones fell back to PyTorch's sort of the whole vocabulary: 6.5 instead of 0.2-0.6 ms for the 4 rows of a
     verification step with 262144 logits, about what each step of Gemma 4 E4B's chat with MTP lost on the T550 (47.1-48.5
-    instead of 52.9-54.4 t/s with v0.35.0, whose kernel also ran there, in 0.4-0.9 ms). The same tokens as with the sort, except for ties
+    instead of 52.9-54.4 t/s with v0.35.0, whose kernel also ran there, in 0.4-0.9 ms). On the MX150 (2026-12-30), 0.2 instead of
+    7.4 ms for 3 rows, and 0.15 instead of 1.8 ms for one row of Qwen4's 248320 logits. The same tokens as with the sort, except for ties
     ([test](../tests/vllm/patches/test_vllm_topk_topp.py)).
+  - **For Pascal** (2026-12-30, [`../vllm-t480`](../vllm-t480/changelog.md#vllm-v0360-2026-12-30)): the sparse output head of
+    Gemma 4 E2B's drafter without `torch.compile`, which refuses GPUs below sm_70, and FP8 indexer keys for Qwen4
+    (`indexer_kv_dtype`) also below sm_89, which upstream now refuses; `qsa.py` checks what our kernels need for them.
   - Upstream's Triton kernel for the hyper-connections' down projection reads `weight`, which int4 layers do not have:
     they skip it.
   - PyTorch is still 2.14.0, so the sleeping wait (below) stays.

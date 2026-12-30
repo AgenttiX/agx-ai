@@ -70,13 +70,20 @@ Before the benchmarks, as downloads and builds disturb them.
      that the patch changes. The patch then applies and does nothing (HyperQwen on v0.34: the vision tower was back in the
      VRAM, seen only as +700 MiB and faster images);
    - buffers that upstream now shares between requests or micro-batches;
-   - new warm-ups and other startup work for kernels that the patch replaces.
+   - new warm-ups and other startup work for kernels that the patch replaces;
+   - for GPUs older than vLLM supports: new `torch.compile` calls, new checks of the GPU's age, and kernels enabled only
+     from a certain GPU on, which fall back to something slow without an error (v0.36.0 on Pascal had all three);
+   - the version of transformers, if a tower of ours uses its classes (5.27 renamed an attribute, seen only with the
+     first image).
 5. Run the kernel tests in the new image: `uv run -m agx_ai.vllm.kernel_tests --image <image>`.
 6. **Smoke-test every model** with its configuration before the long comparison: it starts, a short answer, an image if
    it is served, a tool call, the same KV cache size in tokens as before, no errors in the log. For a new or replaced
    implementation of a model, also send prompts of every length from 1 to 200 tokens, and read the answers to the chat
    prompts of `bench_http.py`: a miscompiled kernel gave garbage only for 65-80 tokens, and the retrieval test did not
    show it.
+
+If both images share the volume of the kernels that PyTorch compiles (`TORCH_EXTENSIONS_DIR`), give the new one another
+directory for the comparison: they are rebuilt by the date of the source, so the old image could run the new kernels.
 
 The first start after an update can take much longer than usual (Triton autotuning, JIT compilation, empty caches).
 Before calling it a hang, see what it does: `py-spy dump --pid <engine core>` in the container
@@ -152,6 +159,9 @@ with a script in the background, and make it hard to get wrong numbers unnoticed
 A single run varies by ±5-10 %, more on laptops: repeat a difference near that, alternating the old and the new image
 (A, B, A, B). Judge the quality against the noise floor: with deterministic kernels, a new PyTorch or compiler version
 alone changes the logits slightly (mean KLD 0.0003-0.004), while some models change answers between identical runs.
+The mean KLD depends on a few answers (Qwen4 on the MX150: 0.022-0.037 between runs of the same version, 0.033-0.073 between
+v0.35.0 and v0.36.0). The median KLD of the answers' first tokens separates two versions better (0.011-0.019 against
+0.022-0.057), and the probability of the right answers shows whether a difference is a loss.
 
 Start each model at least once with its final YAML file exactly as it is, without overrides. A prompt of
 `max-model-len - 1500` tokens is needed only if the memory use, the KV cache size in tokens or the prefill chunk

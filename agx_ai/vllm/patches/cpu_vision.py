@@ -305,7 +305,9 @@ class StreamedTower:
                 part = slice(s, s + STREAM_SLICE)
                 x[part] += (table[indices[part]] * interp[part, :, None]).sum(1).to(x.dtype)
             del table, indices, interp
-            cos, sin = m.rotary_pos_emb(x, position_ids.to(device))
+            # (rotary_pos_emb in transformers 5.25.1, i.e. in the images with vLLM v0.35.0)
+            rotary = m.rotary_emb if hasattr(m, "rotary_emb") else m.rotary_pos_emb
+            cos, sin = rotary(x, position_ids.to(device))
             j = 0
             for i, block in enumerate(m.blocks):
                 p = f"blocks.{i}."

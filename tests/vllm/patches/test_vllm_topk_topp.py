@@ -1,4 +1,4 @@
-"""Tests of vLLM's Triton kernel for top-k and top-p, which vllm/v0.36.patch enables for Turing (sm_75).
+"""Tests of vLLM's Triton kernel for top-k and top-p, which vllm/v0.36.patch enables for Turing and Pascal (sm_61+).
 
 They need vLLM v0.36.0 or newer and a GPU, and are skipped otherwise. In a vLLM image:
 ``uv run -m agx_ai.vllm.kernel_tests tests/vllm/patches/test_vllm_topk_topp.py`` with
@@ -38,8 +38,8 @@ def _logits(rows: int, kind: str) -> Any:
 
 
 def test_supported() -> None:
-    """The kernel is used on this GPU from sm_75 on, with the vocabularies of Gemma 4 and Qwen4."""
-    supported = torch.cuda.get_device_capability() >= (7, 5)
+    """The kernel is used on this GPU from sm_61 on, with the vocabularies of Gemma 4 and Qwen4."""
+    supported = torch.cuda.get_device_capability() >= (6, 1)
     assert kernel.is_supported(VOCAB) == supported
     assert kernel.is_supported(248320) == supported
 

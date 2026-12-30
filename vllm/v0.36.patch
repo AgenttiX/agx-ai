@@ -349,6 +349,35 @@ index b0c4ae7..57bc519 100644
          x3, out_shape = self._unpack(pixel_values)
          y = torch.empty(out_shape, dtype=visual_dtype, device=pixel_values.device)
          y3 = y.view(x3.shape)
+diff --git a/model_executor/layers/hierarchical_lm_head.py b/model_executor/layers/hierarchical_lm_head.py
+--- a/model_executor/layers/hierarchical_lm_head.py
++++ b/model_executor/layers/hierarchical_lm_head.py
+@@ -10,7 +10,7 @@
+ 
+ 
+ @torch.compile(dynamic=True, fullgraph=True)
+-def selected_logits(
++def _compiled_selected_logits(
+     lm_head_weights: torch.Tensor, sel: torch.Tensor, hidden: torch.Tensor
+ ) -> torch.Tensor:
+     """Keep the gather inside compilation so Inductor can fuse the reduction."""
+@@ -21,6 +21,16 @@
+     return (lm_head_weights[sel] * hidden[:, None, :]).sum(-1)
+ 
+ 
++def selected_logits(
++    lm_head_weights: torch.Tensor, sel: torch.Tensor, hidden: torch.Tensor
++) -> torch.Tensor:
++    # agx-ai patch: Inductor refuses GPUs below sm_70 (Pascal): eagerly there, as in
++    # vLLM v0.35.0.
++    if hidden.is_cuda and torch.cuda.get_device_capability(hidden.device)[0] < 7:
++        return torch.einsum("td,tsd->ts", hidden, lm_head_weights[sel])
++    return _compiled_selected_logits(lm_head_weights, sel, hidden)
++
++
+ class HierarchicalLMHead(nn.Module):
+     """Route to balanced vocabulary clusters and score selected token rows."""
+ 
 diff --git a/model_executor/layers/linear.py b/model_executor/layers/linear.py
 index cef74de..fab4b68 100644
 --- a/model_executor/layers/linear.py
@@ -3855,7 +3884,7 @@ diff --git a/models/qwen4_exp/nvidia/qsa_indexer.py b/models/qwen4_exp/nvidia/qs
 index be74795..e68f2e9 100644
 --- a/models/qwen4_exp/nvidia/qsa_indexer.py
 +++ b/models/qwen4_exp/nvidia/qsa_indexer.py
-@@ -10,11 +10,11 @@ from transformers import Qwen4ExpTextConfig
+@@ -10,11 +10,11 @@
  
  from vllm.config import VllmConfig
  from vllm.forward_context import get_forward_context
@@ -3868,7 +3897,7 @@ index be74795..e68f2e9 100644
  
  from ..common.qsa_indexer import (
      QSACompressedKeyCache,
-@@ -109,8 +109,9 @@ class QSAIndexer(nn.Module):
+@@ -109,8 +109,9 @@
          super().__init__()
          if vllm_config.cache_config is None:
              raise ValueError("QSA requires a paged KV cache")
@@ -3880,7 +3909,17 @@ index be74795..e68f2e9 100644
  
          self.layer_id = int(layer_id)
          self.index_n_heads = int(config.indexer_n_heads)
-@@ -177,16 +178,24 @@ class QSAIndexer(nn.Module):
+@@ -170,23 +171,33 @@
+         )
+         if self.indexer_kv_dtype == "fp8":
+             # The indexer's Triton kernels use e4m3 (fp8e4nv), which needs SM89+.
+-            if not current_platform.supports_fp8():
++            # agx-ai patch: below it, the CPU decode and qsa_cc.py read the FP8 keys
++            # instead (agx_fp8_keys), whose requirements qsa.py checks.
++            if not current_platform.supports_fp8() and not current_platform.is_cuda():
+                 raise ValueError(
+                     "indexer_kv_dtype='fp8' requires SM89+ for the Qwen4Exp QSA "
+                     "indexer; use indexer_kv_dtype='bf16' or 'auto'."
                  )
              indexer_dtype = torch.float8_e4m3fn
          elif self.indexer_kv_dtype == "bf16":
@@ -3907,7 +3946,7 @@ index be74795..e68f2e9 100644
              cache_rope_positions=vllm_config.model_config.uses_mrope,
              prefix=f"{cache_prefix}raw_key_cache",
              cache_config=cache_config,
-@@ -235,6 +244,7 @@ class QSAIndexer(nn.Module):
+@@ -235,6 +246,7 @@
          attn: "Qwen4ExpQSAAttention",
          qkv: torch.Tensor | None = None,
          slot_mapping: torch.Tensor | None = None,
@@ -3915,7 +3954,7 @@ index be74795..e68f2e9 100644
          main_kv_cache: torch.Tensor | None = None,
      ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
          """Update indexer caches and select compressed blocks from pre-projected Q/K.
-@@ -249,6 +259,9 @@ class QSAIndexer(nn.Module):
+@@ -249,6 +261,9 @@
          its Q and gate from `qkv`, returned as the second element (None
          otherwise). `qkv`, `slot_mapping` and `main_kv_cache` are only
          read in that mode.
@@ -3925,7 +3964,7 @@ index be74795..e68f2e9 100644
          """
          metadata = self._metadata()
          if metadata is None:
-@@ -300,7 +313,8 @@ class QSAIndexer(nn.Module):
+@@ -300,7 +315,8 @@
                  dtype=self.indexer_dtype,
              )
              main_kv_cache = main_kv_cache.transpose(1, 2)
@@ -3935,7 +3974,7 @@ index be74795..e68f2e9 100644
                  main_kv_cache = main_kv_cache.view(torch.float8_e4m3fn)
              main_outputs = qsa_prepare(
                  projected_q,
-@@ -335,13 +349,15 @@ class QSAIndexer(nn.Module):
+@@ -335,13 +351,15 @@
                  main_k_scale=attn._k_scale_float,
                  main_v_scale=attn._v_scale_float,
                  main_nvfp4=attn.kv_cache_dtype == "nvfp4",
@@ -3952,7 +3991,7 @@ index be74795..e68f2e9 100644
  
              raw_key_cache = raw_key_state_cache.key_cache
              rope_position_cache = raw_key_state_cache.rope_position_cache
-@@ -377,11 +393,20 @@ class QSAIndexer(nn.Module):
+@@ -377,11 +395,20 @@
                  first_positions,
                  compressed_keys,
              )
@@ -3978,7 +4017,7 @@ index be74795..e68f2e9 100644
              qsa_store_cache_rows(
                  raw_key_cache,
                  raw_metadata.slot_mapping,
-@@ -394,6 +419,9 @@ class QSAIndexer(nn.Module):
+@@ -394,6 +421,9 @@
                      position_rows,
                  )
  
@@ -4369,9 +4408,9 @@ index 5dbc680..043be43 100644
          return False
      capability = current_platform.get_device_capability()
 -    return capability is not None and capability.major >= 8
-+    # agx-ai patch: also Turing (sm_75, checked on the T550), where PyTorch's fallback
-+    # sorts the whole vocabulary: 6.5 instead of 0.3 ms for 4 rows of 262144 logits.
-+    return capability is not None and (capability.major, capability.minor) >= (7, 5)
++    # agx-ai patch: also Turing and Pascal (sm_75 and sm_61, checked on the T550 and the
++    # MX150), where PyTorch's fallback sorts the whole vocabulary: 6.5-9.7 instead of 0.3 ms.
++    return capability is not None and (capability.major, capability.minor) >= (6, 1)
  
  
  LEVELS_OPTS = dict(num_warps=4)
