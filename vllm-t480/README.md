@@ -13,7 +13,7 @@ vLLM configurations for the NVIDIA GeForce MX150 (2 GB, Pascal GP108, sm_61) of 
   deleted, so it has to be [built](#qwen36-35b-a3b) again first)
 
 The official vLLM release cannot run on Pascal: its CUDA 13 cannot compile for it. So the [Dockerfile](Dockerfile)
-builds vLLM v0.35.0 from source with CUDA 12.6 for sm_61, with [pascal.patch](pascal.patch),
+builds vLLM v0.36.0 from source with CUDA 12.6 for sm_61, with [pascal.patch](pascal.patch),
 [triton-pascal.patch](triton-pascal.patch), the patches of the generic image ([`../vllm`](../vllm/README.md)), and
 [embedding.patch](embedding.patch) for the embedding models of
 [`../vllm-t480-embedding`](../vllm-t480-embedding/README.md), which run in place of the LLM
@@ -33,12 +33,12 @@ The same port as [`../llama-cpp-t480`](../llama-cpp-t480/README.md) (9931): only
 The measurements behind the settings, with the earlier configurations, are in the [changelog](changelog.md), and the
 next tasks in the [TODO](TODO.md).
 
-## Summary (2026-12-22)
+## Summary (2026-12-30)
 
 "Chat" is the chat test of [`bench_http`](../agx_ai/benchmark/README.md). VRAM is the peak of the whole GPU, which has
 1997 MiB. The Gemma 4 and Qwen3.6 numbers are from 2026-11-30 to 2026-12-03 with vLLM v0.34.0 and before the CPU's
-temperature limit; Gemma 4 with v0.35.0 was as fast in a shorter comparison
-([in the changelog](changelog.md#vllm-v0350-2026-12-11-to-2026-12-14)).
+temperature limit, and Qwen4's from vLLM v0.35.0. With v0.36.0, all of them (except for Qwen3.6, which was not tested)
+were as fast in a shorter comparison ([in the changelog](changelog.md#vllm-v0360-2026-12-30)).
 
 | Model | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
@@ -301,7 +301,7 @@ docker run --rm --pid=container:vllm-t480 --cap-add SYS_PTRACE --entrypoint /usr
     ghcr.io/agenttix/agx-ai/vllm-pascal:latest dump --native --pid "$(docker exec vllm-t480 pgrep -f EngineCore | head -1)"
 ```
 
-Building the image locally (from the root of the repository, ~1.8 h):
+Building the image locally (from the root of the repository, ~25 min):
 
 ```sh
 docker build -f vllm-t480/Dockerfile -t agx-ai/vllm-pascal:test .

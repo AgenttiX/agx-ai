@@ -21,7 +21,7 @@ gpu-memory-utilization: 0.9
 kv-cache-memory-bytes: 960000000
 # The token embedding (296 MiB in FP16) in pinned RAM: only the rows of the tokens of a step are read over PCIe, at no
 # measurable cost (533-542 vs. 527-534 t/s for 500-token texts). It freed the VRAM for the 8192-token KV cache
-# (embedding.patch of the image; vLLM itself offloads only the decoder layers). 1 GiB is only an upper limit.
+# (vLLM offloads it itself since v0.36.0, before with embedding.patch). 1 GiB is only an upper limit.
 offload-backend: uva
 cpu-offload-gb: 1
 cpu-offload-params: [embed_tokens]

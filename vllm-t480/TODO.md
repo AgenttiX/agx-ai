@@ -1,6 +1,6 @@
 # TODO: vLLM on the ThinkPad T480
 
-Open work for this configuration, as of 2026-12-22. The measurements behind it are in the
+Open work for this configuration, as of 2026-12-30. The measurements behind it are in the
 [changelog](changelog.md), and more ideas are [below](#not-tried).
 
 - Decode ([the CPU experts' kernel](changelog.md#the-cpu-experts-kernel-2026-12-13)): the CPU reads the experts at the RAM's
@@ -8,9 +8,9 @@ Open work for this configuration, as of 2026-12-22. The measurements behind it a
   for the CPU and the GPU, and a quality check. The smaller candidates of 2026-12-13 are done or gained nothing
   ([measurements](changelog.md#decode-candidates-not-adopted-2026-12-22)).
 - Undervolt the GPU with a clock offset ([instructions](https://github.com/AgenttiX/overclocking/blob/main/t480/gpu-undervolt.md)); needs root, not applied yet.
-- Drop the sleeping event of [`../vllm/v0.35.patch`](../vllm/v0.35.patch) once vLLM uses PyTorch 2.16,
-  which fixes it ([report](../vllm/CUDA_BUSY_WAIT_2026-12-11.md)). PyTorch 2.16.0 was released on 2026-12-17, but vLLM's
-  main branch still requires 2.14.0 (2026-12-22). Optionally open an issue for vLLM, which has none.
+- Drop the sleeping event of [`../vllm/v0.36.patch`](../vllm/v0.36.patch) once vLLM uses PyTorch 2.16,
+  which fixes it ([report](../vllm/CUDA_BUSY_WAIT_2026-12-11.md)). PyTorch 2.16.0 was released on 2026-12-17, but vLLM
+  v0.36.0 still requires 2.14.0. Optionally open an issue for vLLM, which has none.
 
 ## Not tried
 

@@ -91,11 +91,9 @@ services:
       # The two kernels are compiled on the first start and kept in the cache volume.
       TORCH_EXTENSIONS_DIR: /root/.cache/vllm/torch_extensions
       # For layers that the dp4a kernel does not take (none in these configurations, whose lm_heads are int4): Marlin
-      # needs tensor cores, so the exllama (GPTQ) kernel, with its dequantization scratch limited by the column chunking
-      # of ../vllm/v0.35.patch.
+      # needs tensor cores. vLLM v0.36.0 has no exllama kernel any more, and what it selects instead has not been tested
+      # here.
       VLLM_DISABLED_KERNELS: MarlinLinearKernel
-      VLLM_EXLLAMA_MAX_SCRATCH_MB: "128"
-      VLLM_EXLLAMA_ROW_CHUNK: "50"
       # Keep the Triton cache, so that a restart is faster.
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
     # The page cache of the checkpoint counts too and fills the rest of it (changelog.md#the-ram-limit-2026-12-22).

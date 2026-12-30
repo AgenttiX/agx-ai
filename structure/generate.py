@@ -91,7 +91,8 @@ def machines() -> list[Machine]:
                 # fast (llama-cpp-t480/README.md, b12843: 26B-A4B 7.4 t/s and 83 t/s, E2B with MTP 2 chat 27 t/s and
                 # 658 t/s; v1.1.1: Qwen4-35B-A3B chat 5.7-5.9 t/s and 60 t/s, with 41984 tokens of context against
                 # vLLM's 131072; vLLM is the server of the laptop again since 2026-12-06).
-                # vllm-t480/README.md (vLLM built for Pascal, v0.35.0 since 2026-12-11): 26B-A4B with its experts on
+                # vllm-t480/README.md (vLLM built for Pascal, v0.36.0 since 2026-12-30, as fast as v0.35.0, with which
+                # these numbers were measured): 26B-A4B with its experts on
                 # the CPU for decode (2026-12-01), 4096-token prompt; E2B with MTP 2 (chat, as the generation test is
                 # not valid with MTP), 4096-token prompts with the fast prefill of the KV-shared layers and the
                 # drafter's prompt pass on the last token only (the image of 2026-12-03: the mean of 720 and 721 t/s);
@@ -109,7 +110,8 @@ def machines() -> list[Machine]:
                 # Qwen3.6-35B-A3B (chat 13 t/s, 93 t/s), whose checkpoint was deleted on 2026-12-05, is superseded by
                 # Qwen4.
                 # Embedding models in place of the LLM: vllm-t480-embedding/README.md (vLLM v0.35.0 with
-                # embedding.patch, 2026-12-16), bench_http.py --tests embedding --embed-texts 64 --embed-tokens 500 as
+                # embedding.patch, 2026-12-16; v0.36.0 is as fast), bench_http.py --tests embedding --embed-texts 64
+                # --embed-tokens 500 as
                 # on the other GPUs (no generation: an en dash; the faster of two runs): EmbeddingGemma 2 1706-1849 t/s,
                 # Qwen3-Embedding-0.6B with its token embedding in RAM 609-621 t/s.
                 [

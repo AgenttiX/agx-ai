@@ -1,7 +1,7 @@
 # Embedding models on the ThinkPad T480 (GeForce MX150, Pascal) with vLLM
 
 Serves text embeddings on the NVIDIA GeForce MX150 (2 GB, Pascal GP108, sm_61) of the ThinkPad T480 on port 9933,
-with the Pascal image of [`../vllm-t480`](../vllm-t480/README.md) (vLLM v0.35.0 built for sm_61). **It replaces the
+with the Pascal image of [`../vllm-t480`](../vllm-t480/README.md) (vLLM v0.36.0 built for sm_61). **It replaces the
 LLM of `../vllm-t480` (or `../llama-cpp-t480`) on the GPU**: the LLM takes the whole 2 GB, so only one of them runs at
 a time (`uv run agx-ai start vllm-t480-embedding` stops the others, and the other way round). The model is selected with
 the volume lines in [`docker-compose.yml`](docker-compose.yml).
@@ -9,7 +9,7 @@ the volume lines in [`docker-compose.yml`](docker-compose.yml).
 | Config | Model | Context | VRAM | RAM | 500-token texts | 100-token texts | 8000-token texts | Notes |
 |---|---|---|---|---|---|---|---|---|
 | [`config-embeddinggemma2.yaml`](config-embeddinggemma2.yaml) (default) | EmbeddingGemma 2 (BF16 checkpoint in FP16), text only, up to 32 sequences and 8192 tokens per step | 8192 | 643 MiB idle, 1187-1245 MiB peak | 3.0 GiB | **1706-1849 t/s** (0.26 s for one) | 2022-2110 t/s (0.07 s for one) | 763 t/s (10.3 s for one) | Its attention with PyTorch's SDPA ([below](#embeddinggemma-2-the-attention-with-sdpa)): Triton's kernel does not fit its heads of 512 on Pascal |
-| [`config-qwen3-embedding-0.6b.yaml`](config-qwen3-embedding-0.6b.yaml) | Qwen3-Embedding-0.6B (BF16 checkpoint in FP16), its token embedding in pinned RAM, prefill chunks of 1024 tokens | 8192 | 1857 MiB idle (with the KV cache), 1981 MiB peak | 3.0 GiB (0.3 GiB of it the pinned token embedding) | **609-621 t/s** (0.77 s for one) | 668-676 t/s (0.16 s for one) | 153 t/s (51 s for one) | The causal attention with SDPA too ([below](#qwen3-embedding-06b-the-causal-attention-with-sdpa)); the token embedding in RAM makes room for the 8192-token context |
+| [`config-qwen3-embedding-0.6b.yaml`](config-qwen3-embedding-0.6b.yaml) | Qwen3-Embedding-0.6B (BF16 checkpoint in FP16), its token embedding in pinned RAM, prefill chunks of 1024 tokens | 8192 | 1857 MiB idle (with the KV cache), 1981 MiB peak | 3.0 GiB (0.3 GiB of it the pinned token embedding) | **609-621 t/s** (0.77 s for one) | 668-676 t/s (0.16 s for one) | 153 t/s (51 s for one) | The causal attention with SDPA too ([below](#qwen3-embedding-06b-the-context-and-the-causal-attention-with-sdpa)); the token embedding in RAM makes room for the 8192-token context |
 
 Both give the embeddings of sentence-transformers in FP32 on the CPU: cosine similarity 0.999998-1.000000
 (EmbeddingGemma 2) and 0.999997-1.000000 (Qwen3-Embedding-0.6B) for the 10 texts of 5 to ~3000 tokens of
@@ -48,8 +48,9 @@ docker compose up -d
   `title: none | text: `; Qwen3-Embedding's queries
   `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:` and documents none.
 - Inputs of up to 8192 tokens work; longer ones are rejected with HTTP 400.
-- The image needs `embedding.patch` and `encoder_sdpa.py` (2026-12-16). Until the image is rebuilt with them, the
-  measurements below mounted them into the published image (the commands at the end).
+- The image has `embedding.patch` and `encoder_sdpa.py`. The measurements below mounted them into an image from before
+  2026-12-16 (the commands at the end); the image with vLLM v0.36.0 gives the same embeddings, at the same speed
+  ([comparison](../vllm-t480/changelog.md#vllm-v0360-2026-12-30)).
 
 ## EmbeddingGemma 2: the attention with SDPA
 
@@ -92,8 +93,8 @@ Variants (2026-12-16, 64 texts per request, two runs each; the first runs are fa
 ## Qwen3-Embedding-0.6B: the context and the causal attention with SDPA
 
 The checkpoint takes 1.11 GiB in FP16, 296 MiB of it the token embedding, which vLLM's UVA offload did not move
-(`make_layers` offloads only the decoder layers). `embedding.patch` creates it in pinned RAM with
-`cpu-offload-params: [embed_tokens]`, as `v0.35.patch` does for Gemma 4: the model then took 0.82 GiB, and only the rows
+(`make_layers` offloads only the decoder layers). `embedding.patch` created it in pinned RAM with
+`cpu-offload-params: [embed_tokens]` (vLLM v0.36.0 does that itself, with the same memory use): the model then took 0.82 GiB, and only the rows
 of a step's tokens are read over PCIe (533-542 vs. 527-534 t/s for 500-token texts, the same embeddings). That made room
 for a KV cache of 8320 tokens (FP16, 112 KiB per token; with 500 MB, 4352 tokens and a context of 4096).
 

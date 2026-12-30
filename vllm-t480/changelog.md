@@ -3,6 +3,81 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in the [README](README.md).
 
+## vLLM v0.36.0 (2026-12-30)
+
+The image went from vLLM v0.35.0 to v0.36.0, still with PyTorch 2.14.0 and CUDA 12.6, and transformers from 5.25.1 to 5.27.1. The
+generic patch is now [`../vllm/v0.36.patch`](../vllm/v0.36.patch), which the T550's update had made from the three patches of
+v0.35.0. Compiling vLLM took 20 min on this laptop.
+
+**As fast as v0.35.0, with the same quality and memory use.** Short tests on a warm laptop, whose numbers are not comparable to
+those of the README's table (`bench_http.py --chat-n-predict 256 --long-requests 1`), both images back to back, except for
+EmbeddingGemma 2 (see its repeats):
+
+| | v0.35.0 | v0.36.0 |
+|---|---|---|
+| **Qwen4-35B-A3B, NVFP4 (the default):** chat | 14.6 t/s | 15.3 t/s |
+| 32k-token prompt / generation after it | 131.8 / 13.5 t/s | 130.9 / 14.1 t/s |
+| edits | 14.0 t/s | 14.3 t/s |
+| image (1280x960) / 20-s video to the first token | 20.2-21.3 / 72.5 s | 20.1-22.2 / 72.0 s, all answers right |
+| retrieval at 9.4k tokens (3 servers each) / 91k (2 each) | 39, 39, 38 / 33, 33 of 44 | 40, 39, 40 / 33, 37 of 44 |
+| peak VRAM (the GPU), least available RAM | 1967 MiB, 5.2 GiB | 1967 MiB, 5.3 GiB |
+| **Qwen4-35B-A3B, FP8:** chat | 15.1 t/s | 15.5 t/s |
+| 32k-token prompt / generation after it | 125.6 / 14.3 t/s | 128.0 / 14.7 t/s |
+| retrieval at 9.4k tokens | 39/44 | 41/44 |
+| peak VRAM (the GPU) | 1965 MiB | 1945 MiB |
+| **Gemma 4 26B-A4B:** chat | 12.3 t/s | 12.3 t/s |
+| 14k-token prompt / generation after it | 73.9 / 9.2 t/s | 73.6 / 9.2 t/s |
+| retrieval at 9.4k tokens | 35/44 | 35/44 (mean KLD 0.0023) |
+| peak VRAM (the GPU) | 1919 MiB | 1915 MiB |
+| **Gemma 4 E2B:** chat | 37.4 / 36.7 t/s | 37.9 t/s |
+| 6.4k-token prompt / generation after it | 766 / 29.4, 720 / 28.5 t/s | 739 / 30.5 t/s |
+| 32k-token prompt / generation after it | 360 / 17.6, 340 / 17.1 t/s | 352 / 20.0 t/s (draft acceptance 47 instead of 34 %) |
+| edits | 50.7 / 49.9 t/s | 50.2 t/s |
+| image (1280x960), speech of 1.4 s | 7.7 / 8.1 s, 0.6-0.7 s (2026-12-02) | 7.9 s, 0.6 s |
+| retrieval at 9.4k tokens | 38/44 | 38/44, the same answers (mean KLD 0.0003) |
+| peak VRAM (the GPU) | 1931 MiB | 1931 MiB |
+| **EmbeddingGemma 2:** 500-token texts | 1794, 1693, 1728 t/s | 1673, 1704, 1691 t/s |
+| 8000-token texts | 761, 714, 739 t/s | 720, 730, 734 t/s |
+| **Qwen3-Embedding-0.6B:** 500-token / 8000-token texts | 604 / 151 t/s | 603 / 153 t/s |
+
+Both embedding models give the embeddings of sentence-transformers as before (cosine similarity at least 0.999997). The KV caches
+hold as many tokens as before. 200 prompts of 1-200 tokens each and a tool call worked with all four language models. In E2B's
+video, both versions name the wrong direction of a moving square, as on the T550. Qwen3.6-35B-A3B was not tested, as its
+checkpoint is deleted.
+
+**Qwen4's answers differ slightly from v0.35.0's, without a loss that these tests can measure.** The mean KLD between the versions
+was 0.060 and 0.071 in the first comparisons (NVFP4 and FP8), more than between earlier changes, so both were repeated with NVFP4:
+
+| 9.4k tokens, KLD of the answers' distributions | Mean | Median of the first tokens |
+|---|---|---|
+| v0.35.0 against itself (4 runs) | 0.022-0.037 | 0.011-0.019 |
+| v0.36.0 against itself (3 runs) | 0.033-0.056 | 0.011-0.016 |
+| v0.35.0 against v0.36.0 | 0.033-0.073 | 0.022-0.057 |
+
+The mean depends on a few answers, but the median shows a small systematic difference. The first token of the right answer to
+the lookups got a probability of 0.94-0.98 with v0.36.0 and 0.93-0.96 with v0.35.0 at 9.4k tokens, and 0.82 and 0.89 against 0.90 and 0.94 at
+91k tokens, where v0.36.0 answered 7 instead of 2 of 24 two-step questions. The cause was not found: upstream now adds the shared
+expert's output in FP32 together with the hyper-connections (before, rounded to FP16 first), but without that
+(`defer_shared_add = False`) the answers were as far from v0.35.0's as from v0.36.0's. Gemma 4 26B-A4B's answers to the prompts of 1-200
+tokens differed more between two servers with v0.35.0 (41 of 200) than between the versions (32).
+
+**What Pascal needed**, beyond the T550's port (each found by a server that did not start or by a failed request):
+
+- **The new top-k/top-p kernel**, which `v0.36.patch` enabled only from sm_75 on, also here: 0.2 instead of 7.4 ms for the 3 rows
+  of a verification step of E2B and 0.15 instead of 1.8 ms per token of Qwen4, against PyTorch's sort of the whole vocabulary. It
+  keeps the same tokens ([test](../tests/vllm/patches/test_vllm_topk_topp.py)). v0.35.0's kernel had no such limit.
+- **E2B's drafter:** its sparse output head is now compiled with `torch.compile`, which refuses GPUs below sm_70. Below that, it
+  computes as in v0.35.0.
+- **The FP8 indexer keys:** upstream refuses them below sm_89 now, before our kernels for them are asked.
+- **The streamed vision tower:** transformers 5.27 renamed the vision model's `rotary_pos_emb` to `rotary_emb`, so the first image
+  stopped the engine. [`cpu_vision.py`](../agx_ai/vllm/patches/cpu_vision.py) takes both names. Its test is now
+  [among those](../tests/vllm/patches/test_vllm_cpu_vision.py) that `agx_ai.vllm.kernel_tests` runs in an image.
+- **`streamed_tower.py`** in the image, as the patched Qwen3 models import it.
+- `embedding.patch` lost its part for Qwen3's token embedding: vLLM moves it to the RAM itself now (0.82 GiB on the GPU and 8320
+  tokens of KV cache, as before).
+- `VLLM_EXLLAMA_MAX_SCRATCH_MB` and `VLLM_EXLLAMA_ROW_CHUNK` are gone from [docker-compose.yml](docker-compose.yml): v0.36.0 has
+  no exllama kernel. No layer of these configurations used it.
+
 ## The README's summary until 2026-12-22
 
 The overview and the summary table of the README with the earlier results of each model, before they were moved here.
@@ -113,7 +188,7 @@ In the server (`media_check.py image repeat video`, the files mounted into the i
 | **New kernels, BF16 weights** | **18.0 s** | 9.6 s | **69.9 s** (5307 tokens) | **1075 MiB** |
 
 All answers right, peak VRAM 1761 MiB (image) and 1981 MiB (video). Tests:
-[`../tests/test_vllm_cpu_vision.py`](../tests/test_vllm_cpu_vision.py) (both kernels against FP64, the tower with and
+[`../tests/vllm/patches/test_vllm_cpu_vision.py`](../tests/vllm/patches/test_vllm_cpu_vision.py) (both kernels against FP64, the tower with and
 without them, the CPU fallback). Needs the next image; with the present one, the tower runs as on 2026-12-21.
 
 ### VRAM for 4352-token prefill chunks (2026-12-22)
@@ -258,7 +333,7 @@ The published image of `e083f0f` has all changes of the day. Its files are those
 
 - The GPU tests ([`test_vllm_qsa_nvfp4.py`](../tests/vllm/patches/test_vllm_qsa_nvfp4.py),
   [`test_vllm_dp4a_route.py`](../tests/vllm/patches/test_vllm_dp4a_route.py),
-  [`test_vllm_cpu_vision.py`](../tests/test_vllm_cpu_vision.py)): 14 passed, 1 skipped.
+  [`test_vllm_cpu_vision.py`](../tests/vllm/patches/test_vllm_cpu_vision.py)): 14 passed, 1 skipped.
 - `agx-ai start`: healthy after 680 s, as the first start with new kernels compiles them.
 - `media_check` after the start and again after the benchmark, all answers right: an image 17.8 and 20.9 s to the first
   token (cached 9.8 s), 2 images 33.1 s, 20-s videos 64.9-66.4 s (4620-5078 tokens).
@@ -362,7 +437,7 @@ Standalone (the image, the real weights, random pixels; against the CPU tower in
 Of the 13.2 s, the SGEMMs take 7.7 s (cuBLAS, ~440 GFLOPS), the attention 5.5 s (PyTorch's memory-efficient FP32
 kernel), the copies 0.57 s (overlapped). The CUDA-core attention of [`../agx_ai/vllm/patches/cc_tower.py`](../agx_ai/vllm/patches/cc_tower.py)
 (FP16 inputs, FP32 sums; 1.4-1.6 times PyTorch's FP32 SDPA on the T550) took 12.4 s here, with 80 times the error
-(1.3e-3): not used. (Replaced by an FP32 kernel on 2026-12-22, [above](#the-streamed-towers-kernels-2026-12-22).) [`../tests/test_vllm_cpu_vision.py`](../tests/test_vllm_cpu_vision.py) checks the streamed tower
+(1.3e-3): not used. (Replaced by an FP32 kernel on 2026-12-22, [above](#the-streamed-towers-kernels-2026-12-22).) [`../tests/vllm/patches/test_vllm_cpu_vision.py`](../tests/vllm/patches/test_vllm_cpu_vision.py) checks the streamed tower
 against transformers' tower with a small random model (head size 72, several head groups and merger slices, a video
 split into two batches).
 

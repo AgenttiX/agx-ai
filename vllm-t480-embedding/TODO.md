@@ -1,7 +1,5 @@
 # TODO
 
-- Rebuild the Pascal image with `embedding.patch` and `encoder_sdpa.py` (pushed to main), then check both configurations
-  without the mounted files.
 - Qwen3-VL-Embedding-2B: an int4 checkpoint of its text model (~1.1 GB, with an int8 or int4 token embedding, or the
   embedding in pinned RAM) might fit next to a small KV cache. Measure its retrieval against the BF16 model first
   (`agx_ai/benchmark/embedding_retrieval_eval.py`), on another machine.
