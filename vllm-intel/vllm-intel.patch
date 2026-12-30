@@ -324,6 +324,54 @@ diff -ruN a/v1/attention/ops/triton_unified_attention.py b/v1/attention/ops/trit
      use_per_token_head_scales = kv_quant_mode in (
          KVQuantMode.INT8_PER_TOKEN_HEAD,
          KVQuantMode.FP8_PER_TOKEN_HEAD,
+diff -ruN a/v1/core/sched/scheduler.py b/v1/core/sched/scheduler.py
+--- a/v1/core/sched/scheduler.py
++++ b/v1/core/sched/scheduler.py
+@@ -366,6 +366,12 @@
+         # lookahead slots.
+         self.can_skip_drafts = self.num_lookahead_tokens > 0
+         self.dynamic_sd_lookup: list[int] | None = None
++        # agx-ai patch: the number of drafts follows the acceptance (xpu_drafts)
++        from vllm.agx_intel import draft_count
++
++        self.agx_drafts = draft_count.make(
++            self.num_spec_tokens, vllm_config.additional_config
++        )
+         if (
+             speculative_config is not None
+             and speculative_config.num_speculative_tokens_per_batch_size
+@@ -1384,6 +1390,7 @@
+                     # Not for diffusion where draft tokens can't be padded.
+                     if (
+                         (self.num_spec_tokens > 0 and self.dynamic_sd_lookup is None)
++                        and self.agx_drafts is None  # agx-ai patch
+                         and self.num_sampled_tokens_per_step > 0
+                         and num_new_tokens == 1
+                         and not prefill_scheduled
+@@ -1791,6 +1798,12 @@
+             num_spec_tokens_to_schedule = self.dynamic_sd_lookup[
+                 len(num_scheduled_tokens)
+             ]
++        if self.agx_drafts is not None and num_scheduled_tokens:  # agx-ai patch
++            num_spec_tokens_to_schedule = (
++                self.agx_drafts.next(next(iter(num_scheduled_tokens)))
++                if len(self.running) == 1
++                else self.agx_drafts.least
++            )
+ 
+         scheduler_output = SchedulerOutput(
+             scheduled_new_reqs=new_reqs_data,
+@@ -2521,6 +2534,10 @@
+                 num_sampled = self.num_sampled_tokens_per_step
+                 num_accepted = max(len(generated_token_ids) - num_sampled, 0)
+                 num_rejected = len(scheduled_spec_token_ids) - num_accepted
++                if self.agx_drafts is not None:  # agx-ai patch
++                    self.agx_drafts.update(
++                        req_id, len(scheduled_spec_token_ids), num_accepted
++                    )
+                 # Rejections roll back num_computed_tokens (and, under async
+                 # scheduling, num_output_placeholders, which covers the spec
+                 # tokens). A stale rejection count predates the preemption
 diff -ruN a/v1/worker/gpu/async_utils.py b/v1/worker/gpu/async_utils.py
 --- a/v1/worker/gpu/async_utils.py
 +++ b/v1/worker/gpu/async_utils.py

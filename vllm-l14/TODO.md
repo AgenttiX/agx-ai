@@ -1,6 +1,6 @@
 # TODO: vLLM on the ThinkPad L14 Gen 5
 
-Open work for this configuration, as of 2026-12-23. The measurements behind it are in the [changelog](changelog.md).
+Open work for this configuration, as of 2026-12-30. The measurements behind it are in the [changelog](changelog.md).
 
 ## Qwen4-35B-A3B
 
@@ -39,12 +39,16 @@ Open work for this configuration, as of 2026-12-23. The measurements behind it a
 
 ## Gemma 4 and Qwen3.6
 
-- The number of drafted tokens by the acceptance of the last steps, as
-  [`agx_draft_count.py`](../agx_ai/vllm/nemochonk/agx_draft_count.py) does for Mistral, with the step cost of each model in its
-  config. vLLM's `enable_adaptive_verification` cannot run here: its cost curve needs CUDA graphs (with `enforce-eager` it
-  fails at the start), and it still drafts every token. Replaying the drafts of runs with 4 drafted tokens predicts edits
-  10-12 % faster than with a fixed 3 for E2B and E4B (4 at most), chat 2-3 %, and 26B-A4B edits 3 %. The runs in servers
-  were lost with the [kernel panic](changelog.md#a-kernel-panic-2026-12-23): to be repeated, also for Qwen3.6 and Qwen4.
+- Measure and enable the number of drafted tokens by the acceptance of the latest steps
+  ([`draft_count.py`](../agx_ai/vllm/intel/draft_count.py), in both images, off by default): `{"xpu_drafts": "1-7:0.15"}` in
+  `additional-config` for E2B, with `num_speculative_tokens` 7. The estimated step costs are 0.15 for E2B, 0.12 for E4B, 0.32
+  for the 26B-A4B and 0.28 for Qwen3.6 (and Qwen4, a guess). Replaying the drafts of runs with 4 drafted tokens predicts
+  edits 10-12 % faster than with a fixed 3 for E2B and E4B (4 at most), chat 2-3 %, and 26B-A4B edits 3 %. The benchmarks
+  were lost with the [kernel panic](changelog.md#a-kernel-panic-2026-12-23). Short tests on 2026-12-30, one round each next
+  to other programs: E2B edits 92.8 t/s with a fixed 3, 109.9 with 1-7 and 48.9 with 1-8 (9 rows no longer fit the GEMV of
+  `w4a8.cl`), chat 49.5, 53.0 and 51.5; Qwen4 with experts on the SSD (only a 3 GiB cache) slower with 1-4 than with a
+  fixed 2: edits 7.9 instead of 9.5, chat 8.2 instead of 8.6 t/s, and it needs a KV cache of 1.1 instead of 1.0 GB. vLLM's `enable_adaptive_verification` cannot
+  run here: its cost curve needs CUDA graphs (with `enforce-eager` it fails at the start), and it still drafts every token.
 - Gemma 4 12B and 31B (dense; ~2-4 t/s expected from the memory bandwidth).
 
 ## All models

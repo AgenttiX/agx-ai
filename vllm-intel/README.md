@@ -80,6 +80,12 @@ docker run --rm --device /dev/dri --group-add $(getent group render | cut -d: -f
   `gdn.cl` replaces, for over 10 minutes at 100 % CPU on the first start after each Triton update.
 - `renderers/hf.py` (the HF processor not kept in the API server) and `v1/worker/gpu/async_utils.py` (the results
   copied to the host on the main queue), as in [the qwen4 tag](#the-qwen4-tag).
+- `v1/core/sched/scheduler.py`: the number of drafted tokens of each step follows the acceptance of the latest ones
+  ([`draft_count.py`](../agx_ai/vllm/intel/draft_count.py)), with e.g. `{"xpu_drafts": "1-4:0.2"}` in `additional-config`:
+  1 to 4 drafted tokens (`num_speculative_tokens` has to be 4 too), each of which makes a step longer by 0.2 times a step
+  without drafts. At most 7: with 8, a step has more rows than the GEMV of `w4a8.cl` takes. Off by default, and in all
+  configs so far, as only short tests were run ([`../vllm-l14/TODO.md`](../vllm-l14/TODO.md#gemma-4-and-qwen36)). Both
+  tags have it.
 
 ## Level Zero and launch overhead
 
