@@ -1,7 +1,5 @@
 # TODO
 
-- Check the image shared with the RTX 3090 ([`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md), 2026-12-22) here, as it has only run on one GPU:
-  `tp2-embedding` with images, videos and long prompts (the peak VRAM was 15831 MiB), and its speed.
 - The n-gram table on the SSD with a cold ZFS ARC (the file evicted): each missing row then reads a 128K record; measure
   it, and if it is slow, a copy of `ple-ngram.safetensors` on a dataset with a small `recordsize` (needs sudo).
 - `tp2` with the threaded reader of the n-gram table (measured only with HyperQwen's reader: -13 to -17 %).
@@ -39,4 +37,9 @@
 - LiteLLM: add the embedding model and the reranker of this machine to `../litellm/config.yaml` (as those of agx-z2e).
 - `tp2-1m`: a control with `QWEN4_VISION_DEVICE=cpu` of the 1033435-token prompt whose answer left out the number in the last
   image.
-- Update HyperQwen's image (pinned by digest) and the image of `../vllm-rtx3090-qwen4` with the `update-vllm` skill.
+- Update HyperQwen's image when its main branch moves (still `5db33c8` on 2026-12-31), and the image of
+  `../vllm-rtx3090-qwen4` (`1gpu`) together with the RTX 3090's configuration, with the `update-vllm` skill.
+- Prompts of code were 2-7 % slower on 2026-12-31 than on 2026-12-18 (`changelog.md`): compare the shared image with the one
+  before it back to back, if that is still in the registry.
+- `tp2-embedding`: prompts over ~250k tokens with 48-64 images leave out the number in the last image (3 of 3): the model, the NVFP4
+  KV cache (`QWEN4_KV=fp8`), or the streamed vision tower?

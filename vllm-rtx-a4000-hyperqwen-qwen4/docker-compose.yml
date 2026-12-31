@@ -178,7 +178,7 @@ services:
   # layers (vLLM's prefetch offloading), vision towers and token embeddings stay in pinned RAM
   # (../agx_ai/vllm/patches/streamed_tower.py), so that they fit next to Qwen4 (README.md).
   embedding: &vl
-    image: ghcr.io/agenttix/agx-ai/vllm:v0.35
+    image: ghcr.io/agenttix/agx-ai/vllm:v0.36
     container_name: vllm-qwen4-embedding
     profiles: [embedding]
     entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
@@ -236,7 +236,7 @@ services:
   # ../vllm-rtx-a4000, or EmbeddingGemma 2 as one copy per GPU (QWEN4_EMBEDDING_CONFIG=config-embedding-dp2-gemma2.yaml
   # in .env).
   embedding-text:
-    image: ghcr.io/agenttix/agx-ai/vllm:v0.35
+    image: ghcr.io/agenttix/agx-ai/vllm:v0.36
     container_name: vllm-qwen4-embedding-text
     profiles: [embedding-text]
     entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]

@@ -3,6 +3,51 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-17 are in
 [`README.md`](README.md).
 
+## 2026-12-31: the embedding model and the reranker with vLLM v0.36.0, and the shared image tested
+
+- Qwen3-VL-Embedding-2B, Qwen3-VL-Reranker-2B and the text embedding model of the profile `embedding-text` use
+  `ghcr.io/agenttix/agx-ai/vllm:v0.36` instead of `v0.35`. The text embedding model was tested in
+  [`../vllm-rtx-a4000`](../vllm-rtx-a4000/changelog.md), not next to Qwen4.
+- HyperQwen stays at `5db33c8` (2026-12-14), still the newest commit of its main branch. The image of the `1gpu` variant is
+  that of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md) and was not changed.
+
+The two VL servers alone, one start each, back to back:
+
+| | v0.35.0 | v0.36.0 |
+|---|---|---|
+| Embedding, texts | 11544 t/s | 11531 t/s |
+| Embedding, with images | 9550 t/s | 9851 t/s |
+| Embedding, similarity to v0.35.0 | | 1.000000 |
+| Embedding, peak VRAM | 1317 MiB | 1297 MiB |
+| Reranker, per question | 0.88 s | 0.88 s |
+| Reranker, per question with images | 5.16 s | 5.15 s |
+| Reranker, largest difference of a score | | 0.022 |
+| Reranker, peak VRAM | 1374 MiB | 1394 MiB |
+| KV cache of each | 4160 tokens | 4160 tokens |
+
+`tp2-embedding` as a whole, as `docker compose up -d` starts it. This is also the first test of the image shared with the RTX 3090
+(2026-12-22) on this machine. The benchmark is that of 2026-12-18 (`--repeat 2`), run twice within one start; as the earlier
+results are from another day and both the image and the VL servers changed, small differences have no known cause:
+
+| | 2026-12-18 | 2026-12-31 (two runs) |
+|---|---|---|
+| Generation, 256 tokens | 218.5 t/s | 200.2 / 211.9 t/s |
+| Chat | 234.0 t/s | 231.2 / 231.3 t/s |
+| Code context 6.4k / 32k / 100k: generation | 215.2 / 207.0 / 221.7 t/s | 213.6 / 208.0 / 215.5 and 222.2 / 214.3 / 224.6 t/s |
+| Code context 6.4k / 32k / 100k: prompt | 4321 / 4387 / 4285 t/s | 4024 / 4203 / 4127 and 4129 / 4283 / 4117 t/s |
+| Edits: generation / prompt | 490.6 / 4546 t/s | 490.1 / 4362 and 490.8 / 4407 t/s |
+| Prompt of 8192 tokens of repeated text | 5342 t/s | 5250 / 5004 t/s |
+| 4 / 8 concurrent requests | 125.0 / 63.7 t/s | 128.7 / 63.4 and 135.6 / 63.4 t/s |
+
+Prompts of code are 2-7 % slower, chat and edits the same. Retrieval 84/88 as before (9/12 and 11/12 two-step lookups); 1 / 4 / 8
+concurrent agents 218 / 483 / 704 t/s in total.
+
+The stress test: a 302662-token prompt with 48 images, then 5 prompts of 30k tokens with 16 images, a video and an image at once,
+a 325000-token prompt (3708 t/s) and 4 and 8 concurrent prompts of 50k tokens, while both VL servers got texts and images without a
+pause. Peak 15741 MiB (15831 on 2026-12-17), no restarts and no errors in the logs; HyperQwen's container took 12.9 of its 24 GiB,
+the VL servers 11.5-15.3 of 20 GiB. All answers were right except those to the longest prompts with images (302662 tokens with 48
+images, 253435 with 64), which left out the number in the last image, as on 2026-12-17.
+
 ## 2026-12-22: the directory renamed
 
 From `vllm-rtx-a4000-qwen4` to `vllm-rtx-a4000-hyperqwen-qwen4`, and so the name of the Compose project too. The containers of the
@@ -22,7 +67,7 @@ labels of the benchmark results before this have the old name.
 The Dockerfile and the patches are in [`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md) now, shared with
 [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md). The tag stays `5db33c8`. `hyperqwen-qwen4-vision.patch` is a part of
 `hyperqwen-rvii.patch`. New in the image and off here: the experts and the vision tower on a Radeon VII, and
-`AGX_SPEC_STEP_TOKENS`. All other files of vLLM are the same as in the image before. Not tested on the RTX A4000s yet; on the
+`AGX_SPEC_STEP_TOKENS`. All other files of vLLM are the same as in the image before. Tested on the RTX A4000s on 2026-12-31 (above); on the
 RTX 3090, the settings of this configuration for the n-gram table and the vision tower work
 ([results](../vllm-rtx3090-hyperqwen-qwen4/changelog.md#2026-12-22-one-image-with-the-rtx-a4000s)).
 
