@@ -21,8 +21,9 @@ docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.34 .
 ```
 
 The tag `v0.34` is used by [`../vllm-rtx3070`](../vllm-rtx3070),
-`v0.35` by [`../vllm-rtx3090`](../vllm-rtx3090) and [`../vllm-rtx-a4000`](../vllm-rtx-a4000) (since 2026-12-14), and `v0.36` by
-[`../vllm-t550`](../vllm-t550) (since 2026-12-29). For gfx906 (Radeon VII), see
+`v0.35` by [`../vllm-rtx3090`](../vllm-rtx3090), and `v0.36` by [`../vllm-t550`](../vllm-t550) (since 2026-12-29),
+[`../vllm-rtx-a4000`](../vllm-rtx-a4000) and the embedding and reranker servers of
+[`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4) (since 2026-12-31). For gfx906 (Radeon VII), see
 [`../vllm-radeon-vii`](../vllm-radeon-vii) instead. [`../vllm-t480`](../vllm-t480) (Pascal) applies `v0.36.patch`
 to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run on Pascal.
 
@@ -30,7 +31,8 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
   with [`v0.36.patch`](v0.36.patch), the three patches of v0.35.0 (below) ported with a three-way merge of each file and
   merged into one, as every image of this directory applied all of them. The other configurations stay on their tags
   until they have been tested with it; [`../vllm-t550`](../vllm-t550/changelog.md#vllm-v0360-and-4352-token-prefill-chunks-2026-12-29)
-  has been, with all four models as fast as with v0.35.0. What differs from v0.35.0's patches:
+  has been, with all four models as fast as with v0.35.0, and [`../vllm-rtx-a4000`](../vllm-rtx-a4000/changelog.md#vllm-v0360-2026-12-31)
+  with Qwen3.8-27B, Gemma 4 26B-A4B and the embedding models. What differs from v0.35.0's patches:
   - **Qwen4Exp's QSA attention reads the selected blocks.** Upstream no longer expands the selection into token indices
     (8 KB per row, 25.5 MiB for a chunk of 3264 tokens), but passes the block IDs (2 KB per row) and the query positions. The
     CUDA-core kernel [`patches/qsa_cc.cu`](patches/qsa_cc.cu) now takes both forms, with bit-identical outputs, so

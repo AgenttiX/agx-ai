@@ -241,7 +241,7 @@ Quick comparison, back to back, with the vision tower on the Radeon VII:
 
 On 2026-12-15, the base image was updated from HyperQwen's commit `a174374` to `5db33c8` (2026-12-14, the newest, still
 vLLM 0.34.0; 46 commits, for Qwen3.8 only a fix of the tool-call grammar (xgrammar#1004) and `VISION_IMAGES`), the tag
-`5db33c8` that [`../vllm-rtx-a4000`](../vllm-rtx-a4000/README.md#vllm-v035-hyperqwen-5db33c8-and-peer-to-peer-2026-12-14)
+`5db33c8` that [`../vllm-rtx-a4000`](../vllm-rtx-a4000/changelog.md#vllm-v035-hyperqwen-5db33c8-and-peer-to-peer-2026-12-14)
 has used since 2026-12-14. The [`Dockerfile`](Dockerfile) takes the base image as the build argument `HYPERQWEN`, now
 `5db33c8` by default, and the workflow builds only that tag; the tag `v0.34` (`a174374`) stays in the registry as it is.
 Upstream built `5db33c8` twice on 2026-12-14 (the index digests `dce64983...`, pinned here, and `1f9558ac...`, the tag

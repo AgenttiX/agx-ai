@@ -16,9 +16,9 @@ disable-custom-all-reduce: true
 language-model-only: true
 # The model's maximum.
 max-model-len: 262144
-# The KV cache per GPU, set explicitly: 317928 tokens (vLLM 0.35). With gpu-memory-utilization: 0.95 alone, vLLM 0.34
-# and 0.35 left only 2.82 of the 4.83 GiB that they profiled to the full-attention layers (~244k tokens), and ~1.5 GiB
-# of the GPU unused (README.md). Peak 14636 of 16376 MiB with a 260644-token prompt (5.4 GB: 440k tokens,
+# The KV cache per GPU, set explicitly: 317928 tokens (vLLM 0.36). With gpu-memory-utilization: 0.95 alone, vLLM
+# 0.36 leaves only 2.73 GiB to the full-attention layers (2.99 GiB are needed), and ~1.5 GiB of the GPU unused, as 0.34
+# and 0.35 did (changelog.md). Peak 14636 of 16376 MiB with a 260644-token prompt (5.4 GB: 440k tokens,
 # but 15978 MiB, and with 8 sequences out of memory while capturing the CUDA graphs).
 kv-cache-memory-bytes: 3900000000
 gpu-memory-utilization: 0.95

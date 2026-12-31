@@ -12,9 +12,11 @@
     the explicit KV cache sizes). Would need the allocator setting per configuration.
 - Full comparison of configuration 3 with the new image and peer-to-peer copies (`--repeat 2`, depths 6.4k, 32k and
   80k, the concurrency tests, PaperQA2), for new numbers in the summary table. The quick comparison of 2026-12-14 is in
-  [README.md](README.md#vllm-v035-hyperqwen-5db33c8-and-peer-to-peer-2026-12-14).
-- Configurations 1 and 2 have an explicit `kv-cache-memory-bytes` since vLLM 0.35: with `gpu-memory-utilization`
-  alone, vLLM 0.34/0.35 left ~1.5 GiB per GPU unused and too little KV cache for the context. Re-check with the next
-  version whether the profiling path is fixed (then the KV cache could follow the free memory again).
-- vLLM's FlashInfer all-reduce is not supported for 2 GPUs (`world_size=2`), and the symmetric-memory one not on sm_86;
-  re-check with newer versions.
+  [changelog.md](changelog.md#vllm-v035-hyperqwen-5db33c8-and-peer-to-peer-2026-12-14).
+- Configurations 1 and 2 have an explicit `kv-cache-memory-bytes`: with `gpu-memory-utilization` alone, vLLM 0.34-0.36
+  leave ~1.5 GiB per GPU unused and too little KV cache for the context (checked again with 0.36 on 2026-12-31). Re-check with
+  the next version whether the profiling path is fixed (then the KV cache could follow the free memory again).
+- vLLM's FlashInfer all-reduce is not supported for 2 GPUs (`world_size=2`), and the symmetric-memory one not on sm_86, also
+  in vLLM 0.36; re-check with newer versions.
+- HyperQwen (configuration 3) is still on vLLM 0.34.0, as its newest commit is `5db33c8` (checked on 2026-12-31): update it with
+  the `update-vllm` skill once its main branch moves.

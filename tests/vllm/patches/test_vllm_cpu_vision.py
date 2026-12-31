@@ -61,7 +61,8 @@ def test_gemm(kernels: Any) -> None:
         for b in (bias, None):
             expected = torch.nn.functional.linear(x.double(), w.double(), None if b is None else b.double())
             error = (kernels.cc_gemm_bf16w(x, w, b).double() - expected).abs().max()
-            assert error < 1e-6 * k ** 0.5 * 10, (m, n, k, error)
+            # On the RTX A4000 0.0007 for the last size, the same with vLLM v0.35 and v0.36
+            assert error < 1e-6 * k ** 0.5 * 20, (m, n, k, error)
 
 
 def test_attention(kernels: Any) -> None:

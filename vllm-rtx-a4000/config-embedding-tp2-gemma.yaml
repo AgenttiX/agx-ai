@@ -1,4 +1,4 @@
-# Not used since 2026-12-14: with vLLM 0.34 and 0.35, this FP8 server takes 4846 MiB per GPU (3.5 GiB with vLLM 0.31),
+# Not used since 2026-12-14: since vLLM 0.34, this FP8 server takes 4846 MiB per GPU (3.5 GiB with vLLM 0.31),
 # which leaves too little for Gemma 4 next to it; configuration 4 uses config-embedding-tp2-qwen-4b.yaml (README.md).
 # vllm serve --config for Qwen3-Embedding-4B (FP8) on both GPUs next to Gemma 4 26B-A4B: the embedding model of
 # configuration 4. FP8 (weight-only, Marlin) halves the memory of the 4B model and retrieved as well as BF16 in the
@@ -6,7 +6,7 @@
 model: Qwen/Qwen3-Embedding-4B
 served-model-name: Qwen/Qwen3-Embedding-4B
 runner: pooling
-quantization: fp8
+quantization: fp8_per_tensor
 tensor-parallel-size: 2
 disable-custom-all-reduce: true
 # The longest PaperQA2 chunks (5000 characters of reference lists or tables) are ~3500 tokens.
