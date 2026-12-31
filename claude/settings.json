@@ -214,7 +214,8 @@
     "compact-after-commit": {
       "options": {
         "projects": [
-          "AgenttiX/agx-ai"
+          "AgenttiX/agx-ai",
+          "AgenttiX/science-demo"
         ],
         "thresholdTokens": 300000
       }
