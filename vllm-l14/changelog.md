@@ -3,6 +3,59 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in [`README.md`](README.md).
 
+## The number of drafted tokens by the acceptance (2026-12-31)
+
+With `xpu_drafts` in `additional-config` ([`draft_count.py`](../agx_ai/vllm/intel/draft_count.py)), the scheduler chooses the
+number of drafted tokens of each step by the acceptance of the latest ones: many where nearly all are accepted (copied text),
+few in chats. Measured with local builds of both images from the repository, each with two runs of the chat prompts, in the
+night of 2026-12-30 and on 2026-12-31. The table has the means over all starts of the server, and "starts" is their number
+(off / on). The speed of the laptop drifted by up to 10 % over the hours. Where there were several starts, those with and without
+the setting alternated in most cases, but not all of them were next to each other.
+
+| Model (starts) | Drafted tokens: before -> now | Chat | 6.4k | Edits |
+|---|---|---|---|---|
+| **Gemma 4 E2B** (2 / 1) | 3 -> 3-7, cost 0.2 | 57.8 -> 58.0 t/s | 50.1 -> 50.3 t/s | 96.9 -> **116.3** t/s |
+| **Gemma 4 E4B** (2 / 1) | 3 -> 3-7, cost 0.2 | 37.7 -> 37.7 t/s | 33.6 -> 34.5 t/s | 60.7 -> **75.8** t/s |
+| **Qwen3.6-35B-A3B** (6 / 5; edits 4 / 3) | 2 -> 2-4, cost 0.45 | 23.5 -> 23.5 t/s | 23.4 -> 23.2 t/s | 29.2 -> **35.7** t/s |
+| **Qwen4-35B-A3B**, 512k (4 / 2) | 2 -> 2-3, cost 0.45 | 22.0 -> 22.7 t/s | 22.5 -> 23.7 t/s | 31.6 -> **35.9** t/s |
+| **Qwen4**, 262k (1 / 1) | 2 -> 2-3, cost 0.45 | 22.6 -> 23.9 t/s | - | 31.7 -> **36.9** t/s |
+| **Qwen4**, 16k text (1 / 1) | 2 -> 2-3, cost 0.45 | 23.7 -> 23.8 t/s | - | 32.0 -> **35.8** t/s |
+| Qwen4, experts on the SSD (1 / 1) | 2 (2-3 not enabled) | 17.2 -> 17.5 t/s | - | 21.5 -> 22.8 t/s |
+| Qwen4, 1M (2 / 2) | 2 (2-3 not enabled) | 18.6 -> 17.9 t/s | - | 24.0 -> 25.8 t/s |
+| Gemma 4 26B-A4B (2 / 2) | 3 (1-5, cost 0.32, not enabled) | 26.8 -> 26.5 t/s | 23.2 -> 23.3 t/s | 31.2 -> 31.8 t/s |
+
+The vision config of Qwen4 has it as well: chat 23.5 and edits 35.0 t/s, images and video read correctly (not run without it).
+
+**What the limits come from:**
+
+- **The least number is that of the fixed setting.** The first tries with 1 as the least and the costs estimated from earlier
+  steps drafted too few tokens in chats: E2B and E4B lost 1 % there, Qwen3.6 2 % in chat and 6 % at 6.4k (1-4, cost 0.28). The
+  steps do not get longer evenly: for E2B and E4B, a 4th drafted token costs about twice as much as the 3rd.
+- **Gemma 4 E2B and E4B: 7,** as the GEMV of `w4a8.cl` takes 8 rows. With 8, edits of E2B fell to 48.9 t/s.
+- **Qwen4: 3,** as the GEMV of `dense.cl` for its unquantized layers takes 4 rows
+  ([`xpu_dense.py`](../agx_ai/vllm/intel/xpu_dense.py)). With 2-4, the steps with 5 rows took ~260 instead of ~97 ms, and edits
+  fell from 31.2 to 18.5 t/s. This was also the reason for the slow short test on 2026-12-30.
+- **Qwen3.6: 4,** nearly a tie with 7. In the same hour, 2-7 was faster in edits (34.7 instead of 32.8 t/s). In six alternating
+  starts, off / 2-4 / 2-7 gave 22.9 / 22.7 / 22.7 t/s in chat and 22.8 / 22.3 / 22.0 at 6.4k. 2-4 is the cautious choice, with
+  more tokens in the KV cache. Its gain in edits was 27 % in the first night (29.2 -> 37.1 t/s) and 12 % on the next morning
+  (29.4 -> 32.8, three hours apart).
+- **26B-A4B:** each drafted token makes a step longer by a third, so more of them gain nothing.
+- **Experts on the SSD** (the SSD and 1M configs): a smaller gain in edits, probably as more drafted tokens read more experts, and
+  not clear in chats (1M: 19.0 and 18.1 without, 18.1 and 17.7 with it).
+
+**Answers:** the 16 greedy answers of E2B and E4B are the same as with a fixed 3, also after a prompt of 129500 tokens (139.5 and
+111.4 t/s, at least 11.4 and 9.4 GB of RAM available). Qwen4 (512k), 7630 tokens: 4.64 % are not the most likely token of the
+model, against 4.72 % with a fixed 2, both with a mean gap of 0.042 nats and 109 and 108 gaps over 1 nat (after 100000 tokens:
+the same). Qwen3.6, 8000 tokens: 0.96 %, mean gap 0.0019 nats, 1 over 1 nat (with a fixed 2 on 2026-12-23:
+1.0 %, 0.0024 nats, 1), and the same answers after 64000 tokens (150.1 t/s, at least 3.9 GB of RAM available). The engine did
+not crash.
+
+The full benchmarks of these settings (in `benchmark/results`, on 2026-12-31, when the laptop was slower than in the night
+before): E2B chat 53.5, 6.4k 46.8, 32k 37.4, edits 108.5 t/s; E4B 37.0, 33.7, 28.3 and 74.6; Qwen4 (512k) 21.6, 21.3, 21.5 and
+34.2; Qwen3.6 with 2-7 22.4, 21.9, 19.5 and 34.8.
+
+**Images built before 2026-12-30 ignore the setting** and draft `num_speculative_tokens` in each step.
+
 ## Int4 drafters for Gemma 4 E2B and E4B (2026-12-23)
 
 Google's assistants of E2B and E4B quantized by [`gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py):

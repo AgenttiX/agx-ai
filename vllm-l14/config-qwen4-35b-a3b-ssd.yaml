@@ -33,6 +33,8 @@ max-num-seqs: 1
 # (config-qwen4-35b-a3b-512k.yaml).
 additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 7, "embedding_on_ssd": true}
 # MTP 2: chat 10.5 t/s; MTP 1 9.3, no MTP 6.9 (4 GiB, 2026-12-11).
+# Not 2-3 drafted tokens by the acceptance (xpu_drafts, config-qwen4-35b-a3b-512k.yaml): edits 21.5 -> 22.8 t/s, chat
+# 17.2 -> 17.5, a small gain in only one start each (changelog.md#the-number-of-drafted-tokens-by-the-acceptance-2026-12-31).
 speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
 
 reasoning-parser: qwen4

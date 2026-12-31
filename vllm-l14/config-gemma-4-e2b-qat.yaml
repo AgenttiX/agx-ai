@@ -51,4 +51,12 @@ tool-call-parser: gemma4
 # without it (2026-12-22); with Google's BF16 drafter 47.9 / 42.8 / 67.3 with 2 drafted tokens; with the int4 one
 # 57.6 / 51.1 / 80.6 with 2, 59.3 / 51.3 / 99.1 with 3, 56.8 / 47.5 / 103.7 with 4
 # (changelog.md#int4-drafters-for-gemma-4-e2b-and-e4b-2026-12-23).
-speculative-config: {"method": "mtp", "model": "/models/gemma-4-E2B-it-qat-q4_0-ct-assistant-v", "num_speculative_tokens": 3}
+#
+# xpu_drafts: 3 to 7 drafted tokens per step, by the acceptance of the latest steps (../agx_ai/vllm/intel/draft_count.py;
+# each one is taken to make a step longer by 0.2 times a step without drafts). Copied text is accepted nearly always and gets
+# more, chat stays at 3. Chat / 6.4k / edits in the same session (2026-12-30): 57.8 / 50.1 / 96.9 t/s with a fixed 3,
+# 58.0 / 50.3 / 116.3 with 3-7, 57.3 / 49.7 / 116.2 with 1-7 and a cost of 0.15 (a 4th draft costs about twice as much as the
+# 3rd, so fewer than 3 save little). Not over 7: the GEMV of w4a8.cl takes 8 rows. Needs an image built on 2026-12-30 or later:
+# older ones ignore the key and always draft 7 (changelog.md#the-number-of-drafted-tokens-by-the-acceptance-2026-12-31).
+additional-config: {"xpu_drafts": "3-7:0.2"}
+speculative-config: {"method": "mtp", "model": "/models/gemma-4-E2B-it-qat-q4_0-ct-assistant-v", "num_speculative_tokens": 7}

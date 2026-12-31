@@ -37,6 +37,8 @@ max-num-seqs: 1
 # embedding_on_ssd as in config-qwen4-35b-a3b-512k.yaml (0.95 GiB less memory; here 6.4k 16.4 and edits 21.5 t/s with
 # it against 16.0 and 21.5 without, one run each; changelog.md#the-token-embedding-on-the-ssd-2026-12-21).
 additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 8, "embedding_on_ssd": true}
+# Not 2-3 drafted tokens by the acceptance (xpu_drafts, config-qwen4-35b-a3b-512k.yaml): edits 24.0 -> 25.8 t/s, but chat
+# 18.6 -> 17.9 (two starts each; 18.1-19.0 without it) (changelog.md#the-number-of-drafted-tokens-by-the-acceptance-2026-12-31).
 speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
 
 reasoning-parser: qwen4

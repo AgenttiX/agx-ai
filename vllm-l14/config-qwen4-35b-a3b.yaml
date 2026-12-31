@@ -47,12 +47,15 @@ max-num-batched-tokens: 2176
 max-num-seqs: 1
 # The Gated DeltaNet layers' fallback (for the cases gdn.cl does not take): FLA's Triton kernels. The upstream SYCL
 # kernel (the default) needs vllm-xpu-kernels built with it, which this image is not.
-additional-config: {"gdn_prefill_backend": "triton"}
+additional-config: {"xpu_drafts": "2-3:0.45", "gdn_prefill_backend": "triton"}
 # MTP with 2 drafted tokens (chat / at 6.4k tokens / edits; measured on 2026-12-10 with the xe driver, before the
 # faster kernels of 2026-12-11): 16.4 / 14.6 / 20.5 t/s; 1 token 15.4 / 13.5 / 17.0, 3 tokens 15.5 / 14.0 / 23.2, no MTP
 # 11.3 / 10.1 / 10.9. Prompts are ~10 % slower with it. Only tested with the xe driver: i915 had a kernel panic during
 # an MTP benchmark (KERNEL_PANIC_2026-12-09.md).
-speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
+# Now 2 or 3 by the acceptance of the latest steps (xpu_drafts, config-qwen4-35b-a3b-512k.yaml), one start each: chat 23.7 -> 23.8,
+# edits 32.0 -> 35.8 t/s; the KV cache holds 17269 instead of 19362 tokens. Needs an image built on 2026-12-30 or later
+# (changelog.md#the-number-of-drafted-tokens-by-the-acceptance-2026-12-31).
+speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
 
 # Thinking and tool calls in Qwen4's format.
 reasoning-parser: qwen4

@@ -12,10 +12,10 @@ dtype: float16
 # correctly at the same speed, but only 1.5 GB of RAM was left (2026-12-23). For images, use Qwen4-35B-A3B.
 language-model-only: true
 
-# Only the 10 full-attention layers and the drafter's have a KV cache: 1 GB of int8 KV holds 68229 tokens with MTP 2
-# (without MTP, 0.85 GB: 71153). A larger context would take from the 3.9 GB of RAM that is left during a 64k-token prompt.
+# Only the 10 full-attention layers and the drafter's have a KV cache: 1.2 GB of int8 KV holds 76320 tokens with up to 4
+# drafted tokens (1 GB with 2: 68229; without MTP, 0.85 GB: 71153). A larger context would take from the 3.9 GB of RAM that is left during a 64k-token prompt.
 max-model-len: 65536
-kv-cache-memory-bytes: 1000000000
+kv-cache-memory-bytes: 1200000000
 # vLLM only checks at startup that this fraction of the 28.56 GiB that Level Zero offers is free; with the KV cache
 # set explicitly, it does not limit the memory used. The xe driver keeps the freed pages of earlier GPU programs in a
 # pool until something else needs them, so a restarted server sees as little as 6.8 GiB as free: the value is low, and
@@ -34,7 +34,7 @@ max-num-batched-tokens: 2048
 max-num-seqs: 1
 # The Gated DeltaNet layers' fallback (for the cases gdn.cl does not take): FLA's Triton kernels. The upstream SYCL
 # kernel (the default) needs vllm-xpu-kernels built with it, which this image is not.
-additional-config: {"gdn_prefill_backend": "triton"}
+additional-config: {"xpu_drafts": "2-4:0.45", "gdn_prefill_backend": "triton"}
 
 # Thinking and tool calls in Qwen3.6's format.
 reasoning-parser: qwen3
@@ -44,4 +44,11 @@ tool-call-parser: qwen3_coder
 # MTP with the drafter in the checkpoint (int4 too), with the v2 Level Zero adapter. Chat / 6.4k / edits (2026-12-22):
 # 15.4 / 14.9 / 15.0 t/s without it, 20.8 / 20.2 / 22.7 with 1 drafted token, 22.6 / 22.6 / 27.9 with 2, 21.9 / 21.7 / 31.4
 # with 3 (changelog.md#mtp-for-qwen36-and-its-vision-tower-2026-12-23).
-speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
+#
+# xpu_drafts (additional-config): 2 to 4 drafted tokens per step, by the acceptance of the latest steps
+# (../agx_ai/vllm/intel/draft_count.py). Chat / 6.4k / edits (2026-12-30/31, means of 3-6 starts): 23.5 / 23.4 / 29.2 t/s with a
+# fixed 2, 23.5 / 23.2 / 35.7 with 2-4. 2-7 is nearly a tie: in the same hours, chat the same, 6.4k 22.0 instead of 22.3 and
+# edits 34.7 instead of 32.8 t/s. In the first night 23.3 / 22.3 / 34.1 with 1-4 and a cost
+# of 0.28 (fixed 2 then: 23.8 / 23.7 / 29.2). Needs an image built on 2026-12-30 or later: older ones ignore the key and
+# always draft 4 (changelog.md#the-number-of-drafted-tokens-by-the-acceptance-2026-12-31).
+speculative-config: {"method": "mtp", "num_speculative_tokens": 4}

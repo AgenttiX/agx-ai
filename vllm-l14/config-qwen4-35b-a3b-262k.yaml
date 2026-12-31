@@ -50,9 +50,11 @@ max-num-seqs: 1
 # ~1 GB less per GiB (all 15.8 GiB: too little next to a desktop, not tried). Lower it if other programs need the RAM.
 # With the v2 Level Zero adapter (2026-12-22): chat 22.9, 6.4k 23.5, edits 31.8 t/s. "embedding_on_ssd": true takes
 # 0.95 GiB less memory, but the steps are ~3 % longer.
-additional-config: {"gdn_prefill_backend": "triton", "expert_cache_gib": 14}
+additional-config: {"xpu_drafts": "2-3:0.45", "gdn_prefill_backend": "triton", "expert_cache_gib": 14}
 # MTP 2 (changelog.md#the-xe-driver-and-mtp-2026-12-10: 1 and 3 drafted tokens were slower in chat).
-speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
+# 2 or 3 by the acceptance of the latest steps (xpu_drafts, config-qwen4-35b-a3b-512k.yaml), one start each: chat 22.6 -> 23.9,
+# edits 31.7 -> 36.9 t/s. Needs an image built on 2026-12-30 or later (changelog.md#the-number-of-drafted-tokens-by-the-acceptance-2026-12-31).
+speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
 
 reasoning-parser: qwen4
 enable-auto-tool-choice: true

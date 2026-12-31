@@ -39,8 +39,11 @@ enforce-eager: true
 # no less RAM left (changelog.md#prompt-chunks-of-two-blocks-2026-12-16).
 max-num-batched-tokens: 2176
 max-num-seqs: 1
-additional-config: {"gdn_prefill_backend": "triton"}
-speculative-config: {"method": "mtp", "num_speculative_tokens": 2}
+additional-config: {"xpu_drafts": "2-3:0.45", "gdn_prefill_backend": "triton"}
+# 2 or 3 drafted tokens by the acceptance of the latest steps (xpu_drafts, config-qwen4-35b-a3b-512k.yaml): chat 23.5, edits
+# 35.0 t/s, images and video read correctly (2026-12-31). Needs an image built on 2026-12-30 or later
+# (changelog.md#the-number-of-drafted-tokens-by-the-acceptance-2026-12-31).
+speculative-config: {"method": "mtp", "num_speculative_tokens": 3}
 
 reasoning-parser: qwen4
 enable-auto-tool-choice: true

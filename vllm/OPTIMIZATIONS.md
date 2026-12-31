@@ -624,6 +624,11 @@ What has given the largest gains, roughly in order:
   averages of the last ~16 steps ([`agx_draft_count.py`](../agx_ai/vllm/nemochonk/agx_draft_count.py), for one request at
   a time): edits 193 instead of 182 t/s, chat and long answers unchanged.
   On the RTX 3090 (2026-12-20): edits +6 %, with a threshold of 0.21 instead of 0.16 (else chat -3 %).
+  On the Meteor Lake iGPU (2026-12-31, [`draft_count.py`](../agx_ai/vllm/intel/draft_count.py)): edits +20-25 % for Gemma 4 E2B
+  and E4B (3-7 drafts instead of 3), +12-27 % for Qwen3.6-35B-A3B (2-4 instead of 2), +13 % for Qwen4-35B-A3B (2-3 instead of 2), chats
+  unchanged. Take the best fixed number as the least one, and check up to how many rows the kernels keep their fast path: one
+  draft too many made edits 40-50 % slower ([details](../vllm-l14/changelog.md#the-number-of-drafted-tokens-by-the-acceptance-2026-12-31)). No gain for Gemma 4 26B-A4B, where each
+  draft makes a step a third longer.
 - **Quantize the drafter** (Gemma 4, 2026-12-10, [`quantize/gemma4_assistant.py`](../agx_ai/vllm/quantize/gemma4_assistant.py)):
   Google's QAT assistants are trained for Q4_0, so int4 drafts as well as BF16 (31B: acceptance 57 % with both) with 250
   instead of 900 MiB; with the lm_head's rows of 28928 frequent tokens

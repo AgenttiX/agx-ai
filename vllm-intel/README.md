@@ -81,11 +81,13 @@ docker run --rm --device /dev/dri --group-add $(getent group render | cut -d: -f
 - `renderers/hf.py` (the HF processor not kept in the API server) and `v1/worker/gpu/async_utils.py` (the results
   copied to the host on the main queue), as in [the qwen4 tag](#the-qwen4-tag).
 - `v1/core/sched/scheduler.py`: the number of drafted tokens of each step follows the acceptance of the latest ones
-  ([`draft_count.py`](../agx_ai/vllm/intel/draft_count.py)), with e.g. `{"xpu_drafts": "1-4:0.2"}` in `additional-config`:
-  1 to 4 drafted tokens (`num_speculative_tokens` has to be 4 too), each of which makes a step longer by 0.2 times a step
-  without drafts. At most 7: with 8, a step has more rows than the GEMV of `w4a8.cl` takes. Off by default, and in all
-  configs so far, as only short tests were run ([`../vllm-l14/TODO.md`](../vllm-l14/TODO.md#gemma-4-and-qwen36)). Both
-  tags have it.
+  ([`draft_count.py`](../agx_ai/vllm/intel/draft_count.py)), with e.g. `{"xpu_drafts": "3-7:0.2"}` in `additional-config`:
+  3 to 7 drafted tokens (`num_speculative_tokens` has to be 7 too), each of which makes a step longer by 0.2 times a step
+  without drafts. Off by default; both tags have it. Edits 12-25 % faster at the same speed in chats (Gemma 4 E2B and E4B,
+  Qwen3.6, Qwen4; [`../vllm-l14`](../vllm-l14/changelog.md#the-number-of-drafted-tokens-by-the-acceptance-2026-12-31)), if:
+  - the smaller number is the best fixed one for chats (with 1, chats got slower),
+  - a step does not have more rows (drafted tokens + 1) than the GEMVs take: 8 for int4 layers (`w4a8.cl`), but 4 for
+    unquantized ones (`dense.cl`, in Qwen4: at most 3 drafted tokens). Beyond it, edits were 40-50 % slower.
 
 ## Level Zero and launch overhead
 
