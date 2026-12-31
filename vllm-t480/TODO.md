@@ -1,12 +1,8 @@
 # TODO: vLLM on the ThinkPad T480
 
-Open work for this configuration, as of 2026-12-30. The measurements behind it are in the
+Open work for this configuration, as of 2026-12-31. The measurements behind it are in the
 [changelog](changelog.md), and more ideas are [below](#not-tried).
 
-- After the push: check the image that the CI builds with vLLM v0.36.0 (its first build of this version, and with ccache). Until
-  then, `uv run agx-ai start` pulls the published image with v0.35.0 again.
-- Find out why Qwen4's answers differ slightly between vLLM v0.35.0 and v0.36.0
-  ([measurements](changelog.md#vllm-v0360-2026-12-30)): a layer-by-layer comparison of the hidden states of one prompt.
 - Decode ([the CPU experts' kernel](changelog.md#the-cpu-experts-kernel-2026-12-13)): the CPU reads the experts at the RAM's
   speed, so the next gain there needs a smaller weight format: a new quantization from the original checkpoint, kernels
   for the CPU and the GPU, and a quality check. The smaller candidates of 2026-12-13 are done or gained nothing
@@ -18,17 +14,10 @@ Open work for this configuration, as of 2026-12-30. The measurements behind it a
 
 ## Not tried
 
-- Qwen4-35B-A3B:
-  - MTP 2 or 3 (MTP 1 already lost, [measurements](changelog.md#threads-mtp-and-prefill-chunks-2026-12-06)), or MTP with the GPU
-    copy of the Gated DeltaNet states (it would need a copy per draft position; at most ~5 %).
-  - The PLE table in RAM (41 GB in FP16; int8 would be 20 GB, next to 17 GiB of pinned experts in 32 GB).
-  - Calibrated (GPTQ) int4 hyper-connections instead of round-to-nearest.
-  - The indexer's compressed keys in VRAM (decode reads them on the CPU now; in FP8 they would take 84 MB at 262144 tokens,
-    more than the headroom).
-  - For the QSA kernel on CUDA cores: register tiles over several query rows (it reaches ~290 of the MX150's ~1100 GFLOPS).
-  - int4 (dp4a) for the layers that the checkpoint keeps in FP16 (3.7 ms per token on 2026-12-07,
-    [profile](changelog.md#where-the-time-goes-now-2026-12-07); ~1-2 %, with a quality risk for the routers).
-  - The CPU attention with fewer threads (less of the power budget at short contexts).
+- Qwen4-35B-A3B (the ideas looked into on 2026-12-31 are in the
+  [changelog](changelog.md#untried-ideas-looked-into-2026-12-31)):
+  - MTP with the GPU copy of the Gated DeltaNet states and the CPU attention, which both take one token per step now. MTP 1 without
+    them lost ([measurements](changelog.md#threads-mtp-and-prefill-chunks-2026-12-06)), and the gain is small at best.
 - Prefill attention with 8 tokens per block for head size 512 (64 query rows instead of 32; Gemma 4's full-attention
   layers), which would halve the K/V traffic per token. Evaluated on 2026-12-03 and left: each thread's FP32 output
   accumulators would double from 64 to 128 values, more than the 128 registers per thread of the two blocks per SM

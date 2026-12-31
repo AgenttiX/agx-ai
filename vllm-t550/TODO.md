@@ -1,5 +1,10 @@
 # TODO
 
+- Calibrated int4 hyper-connections for Qwen4-35B-A3B, whose uncalibrated ones [cost quality](changelog.md#quality-of-the-int4-hyper-connections)
+  at long contexts here: on the T480, GPTQ removed the measurable loss in the same format
+  ([measurements](../vllm-t480/changelog.md#calibrated-hyper-connections-2026-12-31)). Either copy its result (193 MB) and run the `apply`
+  command of [`qwen4_hc_gptq.py`](../agx_ai/vllm/quantize/qwen4_hc_gptq.py) (the names, dtypes and shapes must match, which it checks), or
+  make it here. Then compare the quality at 24k tokens again.
 - Once vLLM uses PyTorch 2.16 (v0.36.0 still has 2.14): drop the sleeping wait of [`../vllm/v0.36.patch`](../vllm/v0.36.patch)
   ([report](../vllm/CUDA_BUSY_WAIT_2026-12-11.md)); here the engine's thread keeps a core busy with both versions.
 - The direction of motion in videos: E4B took a square that moves to the left for one that moves to the right in 4 of 4 videos, and E2B

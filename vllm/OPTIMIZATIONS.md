@@ -845,6 +845,11 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   matrices with K = 256), quality like the FP8 KV cache; int4 was far beyond the noise (mean KLD 0.71). A merged layer
   matches a compressed-tensors group only if all components of its packing do, including padding components such as
   Qwen4's `_input_mix_padding`.
+- **Qwen4-35B-A3B's hyper-connections in int4 need calibration.** Rounded to the nearest (group 32), they raised the next-token
+  loss by 0.022 +- 0.005 against BF16; with GPTQ on 21760 tokens of their real inputs, by nothing measurable (-0.005 +- 0.004), in
+  the same format. [`qwen4_hc_gptq.py`](../agx_ai/vllm/quantize/qwen4_hc_gptq.py) records the inputs with a hook in the server
+  and takes 15 min on an MX150 ([measurements](../vllm-t480/changelog.md#calibrated-hyper-connections-2026-12-31)). The same
+  recipe (record, GPTQ, compare the final hidden states offline) suits any small set of layers that a checkpoint leaves in BF16.
 - Qwen4-35B-A3B keeps its PLE n-gram table (41.9 GB in BF16) in pinned RAM by default, allocated with
   `pin_memory=True`, which PyTorch's caching host allocator rounded up to 64 GiB (the container took ~67 GiB);
   [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) pins exactly its size (`empty_pinned` of `v0.34.patch`): 45 GB.

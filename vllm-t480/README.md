@@ -54,8 +54,9 @@ were as fast in a shorter comparison ([in the changelog](changelog.md#vllm-v0360
   a little more than two identical runs do (mean KLD 0.032, noise floor 0.013-0.019), as measured on 2026-12-21
   ([in the changelog](changelog.md#fp8-indexer-keys-and-the-cpus-indexer-scores-2026-12-21)). The 4352-token chunks kept
   the score ([in the changelog](changelog.md#vram-for-4352-token-prefill-chunks-2026-12-22)).
-- Qwen4's int4 hyper-connections cost a little (mean KLD 1.4 times the noise floor), but do not fit on the GPU in BF16
-  ([in the changelog](changelog.md#quality)).
+- Qwen4's int4 hyper-connections, calibrated since 2026-12-31, have the next-token loss of the BF16 ones, which do not fit on
+  the GPU (-0.005 +- 0.004; +0.022 without calibration)
+  ([in the changelog](changelog.md#calibrated-hyper-connections-2026-12-31)).
 - E2B's int4 lm_head changes almost nothing against int8 (mean KLD 0.00015) ([in the changelog](changelog.md#lm_head)).
 
 **Known issue:** the server stalled once in a benchmark on 2026-12-20, with the GPU at 100 %, and not since
@@ -157,7 +158,7 @@ symmetric int4 with a scale per 128 values and static activation order) converte
   repeated for the four groups it covers; the integer values stay); the scales in FP16.
 - **The lm_head, the token embedding and the hyper-connection projections quantized to int4** (group 32, the scale of
   least squared error, no calibration), which the GPTQ checkpoint keeps in BF16: the lm_head takes 0.27 instead of 0.95
-  GiB on the GPU, the hyper-connections 0.18 instead of 0.65 GiB (which did not fit; [quality](changelog.md#quality)).
+  GiB on the GPU, the hyper-connections 0.18 instead of 0.65 GiB (which did not fit).
   Since 2026-12-11 also the PLE layer's key and value projections and the QSA indexer's projections, 50 MiB less
   ([why](changelog.md#vram-for-larger-copies-of-the-kv-pages-2026-12-11)).
 - **The PLE table converted to FP16 in place** (41 GB; max |x| 2.3, nothing clamped, 4M of its values below FP16's
@@ -175,6 +176,18 @@ at a time:
 docker run --rm --gpus all -v ~/.cache/vllm-models:/models -v $PWD:/work -w /work -e PYTHONPATH=/work \
     --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-pascal:latest -m agx_ai.vllm.convert_qwen4_gptq_dp4a \
     processreap/Qwen4-35B-A3B-W4A16 /models/Qwen4-35B-A3B-int4-g32
+```
+
+**The hyper-connections are then calibrated** by
+[`../agx_ai/vllm/quantize/qwen4_hc_gptq.py`](../agx_ai/vllm/quantize/qwen4_hc_gptq.py), whose docstring has all the steps (the BF16
+weights, a server that records the inputs, GPTQ, the evaluation). Its result is in
+`~/.cache/vllm-models/Qwen4-35B-A3B-hc/gptq.safetensors` (193 MB), and the last step puts it into the converted checkpoint.
+`rtn-backup.safetensors` next to it has the converter's tensors, to go back with the same command without `--backup`:
+
+```sh
+docker run --rm -m 4g -v ~/.cache/vllm-models:/models -v $PWD:/work:ro -e PYTHONPATH=/work \
+    --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-pascal:latest -m agx_ai.vllm.quantize.qwen4_hc_gptq \
+    apply /models/Qwen4-35B-A3B-int4-g32 /models/Qwen4-35B-A3B-hc/gptq.safetensors --backup /models/old.safetensors
 ```
 
 ### Gemma 4 26B-A4B

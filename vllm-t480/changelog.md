@@ -3,6 +3,76 @@
 The changes of this configuration with their measurements, newest first (sections of several days by their last
 date, and within a section oldest first). The current configuration is in the [README](README.md).
 
+## 2026-12-31: the image of the CI, calibrated hyper-connections, and the TODO's untried ideas
+
+- **The image of the CI with vLLM v0.36.0** (`8318502`, built in 40 min): the same sources and library versions as the local build.
+  `agx-ai start`'s configuration with it: chat 15.7 t/s, a 6.4k-token prompt 134.2 t/s and 14.6 t/s after it, an image 18.8 s and a
+  20-s video 66.8 s to the first token, all answers right, peak VRAM 1917 MiB, no errors in the log.
+- [Why Qwen4's answers differ](#why-qwen4s-answers-differ-2026-12-31) between v0.35.0 and v0.36.0: rounding.
+- **Calibrated hyper-connections in the checkpoint** ([below](#calibrated-hyper-connections-2026-12-31)): GPTQ instead of rounding to the
+  nearest, in the same int4 format. The next-token loss is now that of the BF16 projections, where it was 0.022 higher, at the same
+  speed and memory use
+- Of the TODO's untried ideas, no other was adopted ([below](#untried-ideas-looked-into-2026-12-31)).
+
+### Calibrated hyper-connections (2026-12-31)
+
+The hyper-connection projections (81 modules, in front of each attention and MoE and at the end) mix the four streams of the
+hidden state. Until now, the converter rounded them to int4 without calibration, which cost quality ([2026-12-05](#quality)).
+[`qwen4_hc_gptq.py`](../agx_ai/vllm/quantize/qwen4_hc_gptq.py) chooses the same int4 values and scales with GPTQ: hooks in the
+server recorded the projections' real inputs for 21760 tokens (equal parts of English and Finnish Wikipedia, chats, and Python
+code), and each column's rounding error is compensated in the later columns. The format, size and kernels stay the same.
+On the calibration text, the error of the gates fell from 7.5 to 3.8 % (mean of the modules, lower in all 81). On other text, in
+a pilot of three modules, the error of the mixed streams fell from 6.9 to 4.2, 9.1 to 4.6 and 6.2 to 3.2 %.
+
+**The int4 hyper-connections no longer cost anything measurable.** The next-token loss over 17404 other tokens of the same four
+sources (4 prompts of one prefill chunk each), against the BF16 projections of the original checkpoint, streamed from the RAM for
+this test:
+
+| Hyper-connections | Loss | Change (standard error) | KLD: mean | Median | 99 % |
+|---|---|---|---|---|---|
+| BF16 (reference) | 2.1576 | | | | |
+| int4, rounded to the nearest (until now) | 2.1798 | **+0.0223** (0.0051) | 0.113 | 0.0297 | 1.29 |
+| int4, GPTQ, computed in FP16 | 2.1558 | -0.0018 (0.0040) | 0.072 | 0.0165 | 0.85 |
+| **int4, GPTQ, the server's kernels** (two runs) | 2.1518, 2.1532 | **-0.0058, -0.0044** (0.0042) | 0.073, 0.074 | 0.0169, 0.0168 | 0.86, 0.87 |
+
+(The KLD includes the server's own noise, as Qwen4 amplifies any [change of the rounding](#why-qwen4s-answers-differ-2026-12-31).)
+
+In production: retrieval 40/44 at 9.4k and 40/44 at 61k tokens (39-40 before at 9.4k, and 37 at 61k on 2026-12-22, within the
+noise of the 12 two-step questions), chat 15.7 t/s, a 32k-token prompt 134.2 t/s and 14.5 t/s after it, an image 21.3 s and a
+20-s video 69.5 s to the first token, peak VRAM 1917 MiB. The FP8 configuration uses the same checkpoint and was not tested with it.
+
+GPTQ takes 11 s per module on the MX150 (15 min in all; ~25 s on the CPU), the recording 4 min and 29 GB of disk. The tensors were
+swapped in the existing checkpoint ([commands](README.md#qwen4-35b-a3b)).
+
+### Untried ideas looked into (2026-12-31)
+
+- **Fewer threads for the CPU attention: no.** One server, the threads switched between the requests, 80 tokens each, mean of 3
+  requests per value (from the prefix cache, in alternating order):
+
+  | Threads of the attention | 300 tokens | 16k tokens | Attention per layer at 16k tokens |
+  |---|---|---|---|
+  | **4 (the configuration)** | 16.2 t/s | **14.7 t/s** | 0.39-0.43 ms |
+  | 3 | 16.2 t/s | 14.1 t/s | 0.49-0.58 ms |
+  | 2 | 15.7 t/s | 13.7 t/s | 0.66-0.71 ms |
+
+  The idle threads spin until the next layer anyway, so fewer of them save little power.
+- **The prefill attention's decode of the NVFP4 values without conversions: no.** The magnitude bits of a nibble moved into the
+  exponent of an FP32 (the value x 2^-126, whose factor goes into the query and the scales) replace `F2F` by shifts and masks:
+  110.9 instead of 105.2 ms per layer for 1088 rows over 2048 keys. The kernel is bound by the instructions it issues, not by the
+  conversions. (The variant's outputs also had NaNs, which were not looked into.)
+- **The prefill attention's register tiles over several query rows: no.** A key's load and decode are shared by the 8 (row, head)
+  pairs whose queries and accumulators fill the registers (255). 4 heads of 2 rows share them among 8 pairs too, and only where both
+  rows selected the key.
+- **int4 for the layers in FP16: done, or too little.** Most of the 3.7 ms per token of 2026-12-07 were the PLE's and the
+  indexer's projections, in int4 since [2026-12-11](#vram-for-larger-copies-of-the-kv-pages-2026-12-11), and the routers, which must stay
+  in FP16 ([2026-12-22](#the-decode-routing-in-one-kernel-2026-12-22)). The Gated DeltaNet's `in_proj_a/b` are left: 0.5 ms, under 1 %.
+- **MTP: not tried again, as the estimate got worse.** A draft token to verify doubles the experts' work on the CPU (~0.9 ms per
+  layer, ~36 ms), and its step can use neither the GPU's copy of the Gated DeltaNet states nor the CPU's attention, which take one
+  token. A step takes ~65 ms now (~90 ms when MTP 1 lost), so at 72 % accepted drafts it may cost at most ~47 ms more. MTP 2 and 3
+  accept a smaller share for the same cost each.
+- **What does not fit:** the PLE table in RAM (20 GB in int8 next to the pinned experts), and the indexer's keys in VRAM (84 MB in
+  FP8, ~34 MiB are free).
+
 ## vLLM v0.36.0 (2026-12-30)
 
 The image went from vLLM v0.35.0 to v0.36.0, still with PyTorch 2.14.0 and CUDA 12.6, and transformers from 5.25.1 to 5.27.1. The
@@ -66,9 +136,8 @@ was 0.060 and 0.071 in the first comparisons (NVFP4 and FP8), more than between 
 
 The mean depends on a few answers, but the median shows a small systematic difference. The first token of the right answer to
 the lookups got a probability of 0.94-0.98 with v0.36.0 and 0.93-0.96 with v0.35.0 at 9.4k tokens, and 0.82 and 0.89 against 0.90 and 0.94 at
-91k tokens, where v0.36.0 answered 7 instead of 2 of 24 two-step questions. The cause was not found: upstream now adds the shared
-expert's output in FP32 together with the hyper-connections (before, rounded to FP16 first), but without that
-(`defer_shared_add = False`) the answers were as far from v0.35.0's as from v0.36.0's. Gemma 4 26B-A4B's answers to the prompts of 1-200
+91k tokens, where v0.36.0 answered 7 instead of 2 of 24 two-step questions. [Below](#why-qwen4s-answers-differ-2026-12-31): it is
+rounding. Gemma 4 26B-A4B's answers to the prompts of 1-200
 tokens differed more between two servers with v0.35.0 (41 of 200) than between the versions (32).
 
 **What Pascal needed**, beyond the T550's port (each found by a server that did not start or by a failed request):
@@ -89,6 +158,32 @@ tokens differed more between two servers with v0.35.0 (41 of 200) than between t
   tokens of KV cache, as before).
 - `VLLM_EXLLAMA_MAX_SCRATCH_MB` and `VLLM_EXLLAMA_ROW_CHUNK` are gone from [docker-compose.yml](docker-compose.yml): v0.36.0 has
   no exllama kernel. No layer of these configurations used it.
+
+### Why Qwen4's answers differ (2026-12-31)
+
+**v0.36.0 rounds one sum less, and Qwen4's answers amplify it.** Hooks around each part of the 40 layers recorded the inputs and
+outputs of v0.35.0 for a 300- and a 3000-token prompt (one prefill chunk each, NVFP4), and then gave the same inputs to each part
+of v0.35.0 again and of v0.36.0, so that the errors of the earlier layers do not add up. Relative error of a part's output
+(median of the layers):
+
+| | v0.35.0 again | v0.36.0 |
+|---|---|---|
+| Gated DeltaNet, PLE, QSA with 300 tokens | bit-identical | bit-identical |
+| QSA with 3000 tokens | 1.1e-4 | 1.2e-4 |
+| Hyper-connections: the combined streams / the block's input | bit-identical | bit-identical / 2-4e-5 (0.2 % of the values) |
+| **MoE with 3000 tokens (all on the GPU)** | bit-identical | **2.3e-4 (23 % of the values), unbiased (1e-6)** |
+| MoE with 300 tokens (the CPU computes a part) | 4.4e-4 | 2.7e-4 |
+
+- **The MoE:** upstream adds the shared expert to the routed ones in FP32 now, where it was rounded to FP16 first. The error is
+  below one rounding step of FP16 (up to 9.8e-4), and the new sum is the more exact one.
+- **The hyper-connections:** the norm of the combined streams sums in another order (other tiles and warps).
+- **This is enough for the answers' differences.** Turning only the first change off within v0.36.0 moved the first tokens' median
+  KLD by 0.030-0.041 from v0.36.0's own runs, as much as the change of version (0.022-0.057). The noise floor within a version is
+  smaller only because nearly all of the prefill is bit-identical between two runs. Prompts of 1-200 tokens differ as much within
+  v0.36.0 as between the versions (the median change of the first token's log-probability 0.0030 against 0.0033-0.0038).
+
+Only the prefill was compared, which determines the first tokens. So there is nothing to fix, and a KLD like this is to be expected
+from any change of the rounding.
 
 ## The README's summary until 2026-12-22
 
