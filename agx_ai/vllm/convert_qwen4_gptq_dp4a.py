@@ -14,7 +14,8 @@ quantize/qwen35_moe_dp4a.py), so that the lm_head takes 0.27 instead of 0.95 GiB
 projections without a quantization config; ../../vllm/v0.34.patch passes it to them. Likewise the PLE layer's key and
 value projections (40 MiB in FP16 -> 11 MiB) and the QSA indexer's projections (25 -> 7 MiB; vLLM then fuses each
 with its layer's q/k/v projection), which the GPTQ checkpoint leaves unquantized (since 2026-12-11, for the VRAM of the
-MX150; ``--update`` quantizes them in an output directory converted before).
+MX150; ``--update`` quantizes them in an output directory converted before). The hyper-connections lose a little quality
+this way, which quantize/qwen4_hc_gptq.py regains with calibrated values for the output of this script.
 
 The n-gram (PLE) table of the first shard (41 GB in BF16) is converted to FP16 in place (the same size, so only the
 dtypes in the header change), as vLLM reads its rows from the file (`engram-config: {"disk_offload": true}`) and
