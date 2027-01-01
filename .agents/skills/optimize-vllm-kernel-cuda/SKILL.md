@@ -7,7 +7,7 @@ argument-hint: "[model | configuration | configuration directory]"
 # Optimize the CUDA kernels of a vLLM configuration
 
 The goal: less GPU time per decode step (or prefill chunk) with the same output, found by measurement rather than
-guesswork. The worked example is `vllm-rtx3090-qwen4` ([changelog](../../../vllm-rtx3090-qwen4/changelog.md#decode-kernels-2026-12-09),
+guesswork. The worked example is Qwen4 in `vllm-rtx3090` ([changelog](../../../vllm-rtx3090/changelog.md#decode-kernels-2026-12-09),
 `qwen4.patch`): Qwen4-35B-A3B on an RTX 3090, generation +23-33 %.
 
 ## Scope

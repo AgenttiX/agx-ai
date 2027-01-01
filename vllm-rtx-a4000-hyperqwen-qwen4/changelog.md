@@ -9,7 +9,7 @@ The changes of this configuration with their measurements, newest first. Those b
   `ghcr.io/agenttix/agx-ai/vllm:v0.36` instead of `v0.35`. The text embedding model was tested in
   [`../vllm-rtx-a4000`](../vllm-rtx-a4000/changelog.md), not next to Qwen4.
 - HyperQwen stays at `5db33c8` (2026-12-14), still the newest commit of its main branch. The image of the `1gpu` variant is
-  that of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md) and was not changed.
+  that of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090/qwen4.md) and was not changed.
 
 The two VL servers alone, one start each, back to back:
 

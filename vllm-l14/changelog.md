@@ -661,7 +661,7 @@ QSA layers in BF16 and the FP32 Gated DeltaNet state, and 319815 tokens with `kv
 `mamba-ssm-cache-dtype: float16` (2.06 times as many). So BF16 would need at least ~6.1 GB for 262144 tokens, while
 the in-RAM config ([`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml)) left only 2.6 GB available at 16384
 tokens. With MTP 2, which needs more state blocks, the FP8 cache holds 280333 tokens (1.07 times the context): the FP16 state makes the attention blocks 1152
-instead of 2176 tokens (as on the RTX 3090, [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md)). That is
+instead of 2176 tokens (as on the RTX 3090, [`../vllm-rtx3090-qwen4`](../vllm-rtx3090/qwen4.md)). That is
 still 2.6 GB more than the in-RAM config's 1.0 GB, which leaves nothing next to the desktop, so the experts are on
 the SSD with a cache of them in RAM ([below](#experts-on-the-ssd-2026-12-11)), and the cache takes what is left.
 
@@ -1231,7 +1231,7 @@ A torch profiler trace (GPU time per step): 79 ms without MTP and 153 ms with 2 
   of 0.74 ms per layer in FLA's Triton kernels, with outputs and states bit-identical to `gdn.cl` token by token.
 - **Drafting from the 49152 most frequent tokens**
   ([`qwen4_draft_vocab.py`](../agx_ai/vllm/intel/qwen4_draft_vocab.py), `QWEN4_DRAFT_VOCAB`, with the list of
-  [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md)): a fifth of the lm_head's 248320 rows per drafted token.
+  [`../vllm-rtx3090-qwen4`](../vllm-rtx3090/qwen4.md)): a fifth of the lm_head's 248320 rows per drafted token.
   The output does not change, as the target verifies every token, and the edits' acceptance stayed at 99.5 %.
 
 | xe, text only | Chat (acceptance) | At 6.4k: prompt / generation | Edits: prompt / generation | Prompt, 14.9k | Least RAM available |

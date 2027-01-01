@@ -11,6 +11,7 @@ on:
       - "vllm/v0.36.patch"
       - "vllm/patches/**"
       - "agx_ai/vllm/patches/*.py"
+      - "agx_ai/vllm/patches/qwen4_exp/**"
       - "agx_ai/vllm/repack/gemma4_qat.py"
       - "agx_ai/vllm/quantize/gemma4_ct_embedding.py"
       - ".github/workflows/deploy-docker-vllm-pascal.yml"

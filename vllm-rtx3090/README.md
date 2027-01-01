@@ -1,12 +1,14 @@
 # vLLM on RTX 3090
 
 vLLM on the RTX 3090 of agx-z2e, as an alternative to [`../llama-cpp-rtx3090`](../llama-cpp-rtx3090) on the same GPU
-and port (9931). Only one of them fits on the GPU at a time. There are two Docker Compose configurations:
+and port (9931). Only one of them fits on the GPU at a time. There are three Docker Compose configurations:
 
 - [`docker-compose.yml`](docker-compose.yml) (`docker compose up -d`): Qwen3.8-27B, Gemma 4 26B-A4B or Gemma 4 31B
-  entirely on the GPU, with the tag `v0.35` of the image of [`../vllm`](../vllm) (`vllm/vllm-openai:v0.35.0`, CUDA 13.2,
-  with [`../vllm/v0.35.patch`](../vllm/v0.35.patch); v0.33.0 until 2026-12-10). The model is selected by commenting the config volume lines in or
+  entirely on the GPU, with the tag `v0.36` of the image of [`../vllm`](../vllm) (`vllm/vllm-openai:v0.36.0`, CUDA 13.2,
+  with [`../vllm/v0.36.patch`](../vllm/v0.36.patch); v0.35.0 until [2027-01-01](changelog.md#vllm-v0360-and-the-generic-image-2027-01-01)). The model is selected by commenting the config volume lines in or
   out.
+- [`docker-compose.qwen4.yml`](docker-compose.qwen4.yml) (`COMPOSE_FILE=docker-compose.qwen4.yml uv run agx-ai start vllm-rtx3090` from the
+  root of the repository): Qwen4-35B-A3B with the same image, optionally with the Radeon VII, see [`qwen4.md`](qwen4.md).
 - [`../vllm-rtx3090-flash-next/docker-compose.yml`](../vllm-rtx3090-flash-next/docker-compose.yml) (`docker compose
   stop` here, then `docker compose up -d` there): Qwen3.8-Flash-Next with most of its experts in RAM, with a
   third-party vLLM runtime and its vision tower on the CPU for images and videos (see
@@ -89,24 +91,24 @@ port 9933) with the production containers stopped. The results are in
 ## Setup
 
 ```sh
-# Image: ../vllm (built by ../.github/workflows/deploy-docker-vllm-v0.35.yml)
-docker pull ghcr.io/agenttix/agx-ai/vllm:v0.35
+# Image: ../vllm (built by ../.github/workflows/deploy-docker-vllm-v0.36.yml)
+docker pull ghcr.io/agenttix/agx-ai/vllm:v0.36
 # Qwen3.8-27B into the Hugging Face cache
 uvx --from 'huggingface_hub[hf_xet]' hf download JRamirez-UAB/Qwen3.8-27B-GPTQ-W4A16-embed-int4-24GB --revision mtp-int8
 # Gemma 4 26B-A4B: the bit-exact QAT checkpoint with the embedding in FP16 (~10 min on the CPU), the same as for
 # ../vllm-radeon-vii
 docker run --rm --memory 60g -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
-    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:v0.35 \
+    --entrypoint repack_gemma4_qat.py ghcr.io/agenttix/agx-ai/vllm:v0.36 \
     --out /out/gemma-4-26B-A4B-it-qat-q4_0-ct-embed16-head4 --embed-bits 16 --lm-head-bits 4
 # Gemma 4 31B: Google's compressed-tensors checkpoint (23 GB), then the lm_head in int4 (~2 min)
 uvx --from 'huggingface_hub[hf_xet]' hf download google/gemma-4-31B-it-qat-w4a16-ct
 docker run --rm --memory 60g -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
-    --entrypoint quantize_gemma4_ct_embedding.py ghcr.io/agenttix/agx-ai/vllm:v0.35 \
+    --entrypoint quantize_gemma4_ct_embedding.py ghcr.io/agenttix/agx-ai/vllm:v0.36 \
     --embed-bits 16 --lm-head-bits 4 --out /out/gemma-4-31B-it-qat-w4a16-ct-embed16-head4
 # The MTP drafters of both in int4, with the lm_head's rows of the 28928 most frequent tokens
 for m in 26B-A4B 31B; do
     docker run --rm -v ~/.cache/huggingface/hub:/root/.cache/huggingface/hub -v ~/.cache/vllm-models:/out \
-        -v "$PWD/../vllm":/v:ro --entrypoint quantize_gemma4_assistant.py ghcr.io/agenttix/agx-ai/vllm:v0.35 \
+        -v "$PWD/../vllm":/v:ro --entrypoint quantize_gemma4_assistant.py ghcr.io/agenttix/agx-ai/vllm:v0.36 \
         --repo google/gemma-4-$m-it-qat-q4_0-unquantized-assistant --draft-vocab /v/gemma4_draft_vocab.txt:65536 \
         --out /out/gemma-4-$m-it-qat-q4_0-ct-assistant-v
 done

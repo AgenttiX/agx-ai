@@ -1,6 +1,6 @@
 # Radeon VII expert worker for Qwen4-35B-A3B
 
-vLLM serves Qwen4-35B-A3B on the RTX 3090 ([`../README.md`](../README.md)). This worker keeps the routed experts of
+vLLM serves Qwen4-35B-A3B on the RTX 3090 ([`../README.md`](../qwen4.md)). This worker keeps the routed experts of
 some or all of its 40 layers in the 16 GB of HBM2 of the otherwise idle Radeon VII and computes them for vLLM. The RTX
 3090 then needs no VRAM for those layers' experts (0.39 GiB per layer, 15.5 GiB for all), which goes to the KV cache:
 the configurations with 262144 tokens at nearly the speed of the 129024-token one, and with 1048576 tokens (the model's
@@ -24,7 +24,7 @@ into `/opt/q4rvii`):
   (`processreap/Qwen4-35B-A3B-W4A16` in the HF cache, compressed-tensors int4) into the layout of the kernels, in
   `~/.cache/vllm-models/qwen4-rvii/layers-{layers}/` (7 s for all 40 layers from the page cache).
 - [`bench.py`](../../agx_ai/vllm/qwen4_rvii/bench.py): a test and benchmark client that plays the RTX 3090's side.
-- `rvii.py` of [`../qwen4.patch`](../qwen4.patch): vLLM's side.
+- [`rvii.py`](../../agx_ai/vllm/patches/qwen4_exp/rvii.py), a module of the image: vLLM's side.
 - [`Dockerfile`](Dockerfile), [`entrypoint.sh`](entrypoint.sh): the image `ghcr.io/agenttix/agx-ai/qwen4-rvii-experts`
   (built by [`../../.github/workflows/deploy-docker-qwen4-rvii-experts.yml`](../../.github/workflows/deploy-docker-qwen4-rvii-experts.yml)),
   based on the [vLLM gfx906 image](../../vllm-radeon-vii) for its ROCm and Python with numpy.
@@ -36,8 +36,8 @@ ROCm 7.14), and so are its times: decode 49-50/91/203 µs for 1/3/8 tokens and p
 
 ## Run
 
-The compose file of [`..`](..) runs the worker as the service `rvii-experts`, with the layers of the config's line
-`# rvii-layers: ...` (it idles with the configurations without one; see [`../README.md`](../README.md)). Stop
+The compose file of [`..`](../qwen4.md) runs the worker as the service `rvii-experts`, with the layers of the config's line
+`# rvii-layers: ...` (it idles with the configurations without one; see [`../README.md`](../qwen4.md)). Stop
 [`../../vllm-rtx3090-flash-next`](../../vllm-rtx3090-flash-next)'s `rvii-experts` and
 [`../../llama-cpp-radeon-vii`](../../llama-cpp-radeon-vii) first. vLLM waits for the worker at its startup (up to
 `QWEN4_RVII_WAIT_S`, default 600 s). Test and benchmark the worker (while vLLM does not use it):

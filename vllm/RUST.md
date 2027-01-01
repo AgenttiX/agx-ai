@@ -25,8 +25,11 @@ What `VLLM_USE_RUST_FRONTEND=1` would do in each image, with the configuration t
 | [`vllm-muse-glimmer`](../vllm-rtx3090-muse-glimmer/README.md): Muse Glimmer 1.5 | 0.36.0rc1.dev494 | Images and videos of this model, `media-io-kwargs`, and `mm-processor-cache-gb` as above. As text only, it works. | Dry run in the image, and [measured](#speed) as text only |
 | [`vllm-gfx906`](../vllm-gfx906/README.md): the embedding model and the reranker | 0.33.0 | `/v1/embeddings`, `/rerank`, `/score` and `/pooling`, i.e. everything that these two servers are for | The routes in the source code of v0.33.0 (not run) |
 
+On 2027-01-01, `vllm-gfx906`, the generic image of `vllm-rtx3090` and `vllm-mistral5` moved to vLLM v0.36.0, whose default is
+`VLLM_USE_RUST_FRONTEND=0`. The table has not been checked again with it.
+
 The other images of agx-z2e were not tested. Of their configurations with images and videos, those of `vllm-rtx3090`,
-`vllm-rtx3090-qwen4`, `vllm-rtx3090-hyperqwen` and `vllm-radeon-vii` also set `media-io-kwargs` (Flash-Next was not
+`vllm-rtx3090` (Qwen4), `vllm-rtx3090-hyperqwen` and `vllm-radeon-vii` also set `media-io-kwargs` (Flash-Next was not
 checked), which Rust rejects in every version checked (v0.33.0, the Qwen4 image's commit, 0.36.0rc1.dev494 and
 `main` of 2026-12-23). The text-only configurations of [`vllm-rtx3090`](../vllm-rtx3090) (Gemma 4) might work, but
 they share the generic image [`vllm`](README.md) with configurations that would not, also on other computers.

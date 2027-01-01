@@ -15,7 +15,7 @@ read their weights near the memory bandwidth, but ~25 small launches of 1-3 us e
   down projection in split-K slices with FP32 partial sums, which the last slice of each column block adds up in a
   fixed order (an atomic counter that it resets, so that CUDA graphs replay it), rounded to BF16 as the linear layer
   rounds it; then the up projection, the gate rounded as its output, and the gated mean of the 4 streams. Ported from
-  vllm-rtx3090-qwen4's hc_small_m.py.
+  ../patches/qwen4_exp/ops/hc_small_m.py.
 
 See vllm-rtx3090-flash-next/README.md (Decode kernels).
 """

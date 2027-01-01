@@ -1,17 +1,21 @@
-# Qwen4-35B-A3B with vLLM on the RTX 3090 of agx-z2e. See README.md for the configuration and results.
+# Qwen4-35B-A3B with vLLM on the RTX 3090 of agx-z2e, with the image of docker-compose.yml. See qwen4.md for the configuration and results.
 # The same port and model name as ../llama-cpp-rtx3090 (9931), which serves the same model with a larger context but
 # more slowly: only one of them fits on the GPU at a time.
 # The API key is the one of the llama.cpp servers (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env).
-# Build the checkpoint first (README.md, Checkpoint).
+# Build the checkpoint first (qwen4.md, Checkpoint).
 # The default configuration, config-qwen4-35b-a3b-1m-rvii.yaml, has 1048576 tokens of context with the routed experts
 # of some layers on the Radeon VII (rvii_experts/README.md): its line "# rvii-layers: ..." sets the layers for both
 # services (QWEN4_RVII_LAYERS overrides it). Stop ../vllm-rtx3090-flash-next's rvii-experts and
 # ../llama-cpp-radeon-vii first, as they use the Radeon VII too.
-#   docker compose up -d
+#   COMPOSE_FILE=docker-compose.qwen4.yml uv run agx-ai start vllm-rtx3090   # from the root, stops the others first
+# or here: docker compose -f docker-compose.qwen4.yml up -d
 # The other configurations are selected with QWEN4_CONFIG, e.g. config-qwen4-35b-a3b-262k-rvii.yaml (262144 tokens,
 # faster), or, without the Radeon VII, config-qwen4-35b-a3b.yaml (129024 tokens, the fastest) or
 # config-qwen4-35b-a3b-262k.yaml (its checkpoint needs --hc-bits 8); without rvii-layers, the worker idles:
-#   QWEN4_CONFIG=config-qwen4-35b-a3b.yaml docker compose up -d vllm
+#   QWEN4_CONFIG=config-qwen4-35b-a3b.yaml docker compose -f docker-compose.qwen4.yml up -d vllm
+
+# A Compose project of its own, next to that of docker-compose.yml in the same directory
+name: vllm-rtx3090-qwen4
 
 x-gpu: &gpu
   deploy:
@@ -25,10 +29,9 @@ x-gpu: &gpu
 services:
   vllm:
     <<: *gpu
-    # vLLM's nightly of 2026-12-11 with qwen4.patch, see Dockerfile.
-    # Built by ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml. Locally (from the root of the repository):
-    # docker build -f vllm-rtx3090-qwen4/Dockerfile -t <the image> .
-    image: ghcr.io/agenttix/agx-ai/vllm-qwen4:latest
+    # The generic image (vLLM v0.36.0 with ../vllm/v0.36.patch), as in docker-compose.yml. Until 2027-01-01 an image of
+    # its own, ghcr.io/agenttix/agx-ai/vllm-qwen4.
+    image: ${QWEN4_IMAGE:-ghcr.io/agenttix/agx-ai/vllm:v0.36}
     container_name: vllm-qwen4
     # QWEN4_RVII_LAYERS from the config's line "# rvii-layers: ..." unless set.
     entrypoint:
@@ -55,7 +58,7 @@ services:
       QWEN4_DRAFT_VOCAB: ${QWEN4_DRAFT_VOCAB-/usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/draft_vocab.txt:49152}
       # Images and videos (the configurations without language-model-only): the vision tower on the Radeon VII (the
       # rvii-vision service below), or on the CPU if the service is not running (FP32, 32 threads); no VRAM of the
-      # RTX 3090 either way (cpu_vision.py of ../agx_ai/vllm/hyperqwen, README.md). vLLM's Qwen3-VL video loader
+      # RTX 3090 either way (cpu_vision.py of ../agx_ai/vllm/patches, qwen4.md). vLLM's Qwen3-VL video loader
       # decodes only the sampled frames.
       QWEN38_VISION_DEVICE: rvii
       QWEN38_VISION_SOCKET: /run/qwen-vision/vision.sock
@@ -87,7 +90,7 @@ services:
   # idles if there are none.
   rvii-experts:
     # Built by ../.github/workflows/deploy-docker-qwen4-rvii-experts.yml. Locally (from the root of the repository):
-    # docker build -f vllm-rtx3090-qwen4/rvii_experts/Dockerfile -t <the image> .
+    # docker build -f vllm-rtx3090/rvii_experts/Dockerfile -t <the image> .
     image: ghcr.io/agenttix/agx-ai/qwen4-rvii-experts:latest
     container_name: qwen4-rvii-experts
     devices:
@@ -116,7 +119,7 @@ services:
   # The vision tower of Qwen4-35B-A3B on the Radeon VII (FP16), next to the expert worker, served over a Unix socket in
   # the qwen-vision volume: the ROCm image of ../vllm-radeon-vii with ../agx_ai/vllm/hyperqwen/rvii_vision/server.py
   # mounted (the same tower as Qwen3.8's). It needs ~1.5 GiB of the Radeon VII, which the worker leaves free with up
-  # to 32 layers. See README.md.
+  # to 32 layers. See qwen4.md.
   rvii-vision:
     image: ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
     container_name: qwen4-rvii-vision

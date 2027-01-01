@@ -16,7 +16,7 @@ Protocol (one request at a time per connection, any number of requests per conne
 Environment: QWEN_VISION_MODEL (checkpoint directory with config.json and the safetensors of model.visual.*),
 QWEN_VISION_SOCKET (default /run/qwen-vision/vision.sock), QWEN_VISION_PREFIX (default "model.visual."),
 QWEN_VISION_EMPTY_CACHE=1 to return PyTorch's cached memory to the driver after each request (for a GPU shared with
-another process, e.g. the expert worker of ../../../../vllm-rtx3090-qwen4: ~1 GiB at rest instead of ~4 GiB).
+another process, e.g. the expert worker of ../../../../vllm-rtx3090/qwen4.md: ~1 GiB at rest instead of ~4 GiB).
 """
 
 import json

@@ -8,8 +8,6 @@ on:
       - "vllm-hyperqwen-qwen4/Dockerfile"
       - "vllm-hyperqwen-qwen4/Dockerfile.dockerignore"
       - "vllm-hyperqwen-qwen4/*.patch"
-      # rvii.py is taken from qwen4.patch.
-      - "vllm-rtx3090-qwen4/qwen4.patch"
       - "agx_ai/vllm/hyperqwen/cpu_vision.py"
       - "agx_ai/vllm/hyperqwen/step_budget.py"
       - "agx_ai/vllm/hyperqwen/streamed_vision.py"

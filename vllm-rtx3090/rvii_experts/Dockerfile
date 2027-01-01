@@ -5,7 +5,7 @@
 ARG BASE_IMAGE=ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
 FROM ${BASE_IMAGE}
 WORKDIR /opt/q4rvii
-ARG DIR=vllm-rtx3090-qwen4/rvii_experts
+ARG DIR=vllm-rtx3090/rvii_experts
 ARG SRC=agx_ai/vllm/qwen4_rvii
 COPY ${DIR}/qwen4_rvii_protocol.h ${DIR}/qwen4_rvii_worker.hip ${DIR}/entrypoint.sh ./
 COPY ${SRC}/q4r_prepare.py ${SRC}/bench.py ./

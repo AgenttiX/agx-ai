@@ -14,7 +14,7 @@
 # (agx_ai/vllm/intel/ple_table.py; no page cache, which would count against mem_limit;
 # changelog.md#the-n-gram-table-on-the-ssd).
 model: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh4
-# The same name as ../vllm-rtx3090-qwen4, so that clients work with both.
+# The same name as ../vllm-rtx3090/qwen4.md, so that clients work with both.
 served-model-name: Qwen/Qwen4-35B-A3B
 # The checkpoint's tokenizer is custom code (tokenization_qwen4.py).
 trust-remote-code: true

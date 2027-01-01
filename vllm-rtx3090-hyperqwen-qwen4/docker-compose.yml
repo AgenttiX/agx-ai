@@ -3,10 +3,10 @@
 # with the vision tower on the RTX 3090 (its weights in RAM). The Radeon VII computes the routed experts of 5 layers, next to
 # ../vllm-radeon-vii-embedding (an embedding model and a reranker, which `uv run agx-ai start` starts too). The default
 # of agx-z2e. See README.md for the settings and the measurements behind them. The same port and model name as
-# ../vllm-rtx3090-qwen4 (9931, Qwen/Qwen4-35B-A3B): only one of them runs at a time.
+# ../vllm-rtx3090/qwen4.md (9931, Qwen/Qwen4-35B-A3B): only one of them runs at a time.
 #
 #   docker compose run --rm prepare       # once: fetch HyperQwen's checkpoint (43 GB) and the DFlash2 drafter
-#   docker compose run --rm int4-experts  # once: its routed experts in int4 from ../vllm-rtx3090-qwen4's checkpoint
+#   docker compose run --rm int4-experts  # once: its routed experts in int4 from ../vllm-rtx3090/qwen4.md's checkpoint
 #   docker compose up -d
 #
 # The variant with 524288 tokens of context and nothing on the Radeon VII (the default until 2026-12-16): 6 GiB less RAM,
@@ -42,7 +42,7 @@ services:
     command: prepare
 
   # HyperQwen's checkpoint has NVFP4 routed experts (16.9 GiB), which do not fit next to the desktop. This replaces them
-  # with the int4 (GPTQ, group size 128) experts of ../vllm-rtx3090-qwen4's checkpoint (15.5 GiB) by
+  # with the int4 (GPTQ, group size 128) experts of ../vllm-rtx3090/qwen4.md's checkpoint (15.5 GiB) by
   # ../agx_ai/vllm/hyperqwen/qwen4_int4_experts.py; every other file is a hard link (16 GB of new files). That checkpoint
   # links into the Hugging Face cache, which is mounted at the same path.
   int4-experts:
@@ -151,7 +151,7 @@ services:
       # Prompts are read in chunks of 2048 tokens (the default: 3072, SERVE_EXTRA) instead of the launcher's 4096 for
       # HOST_KV: 506 MiB less VRAM at the peak (20976 instead of 21482 MiB with 512k), prompts 7 % slower. vLLM
       # checks at the start that 0.85 of the GPU is free (the default of 0.9 would fail next to the desktop); the KV
-      # cache has a fixed size. Media as in ../vllm-rtx3090-qwen4 (instead of HyperQwen's one image of up to 2
+      # cache has a fixed size. Media as in ../vllm-rtx3090/qwen4.md (instead of HyperQwen's one image of up to 2
       # megapixels and no video): up to 64 images of up to 1 megapixel each and one video of up to 64 frames and 12.6
       # megapixels in all (~6000 tokens) per request; no encoder profiling, as the tower is not on the RTX 3090.
       - >-
@@ -178,7 +178,7 @@ services:
 
   # With QWEN4_VISION_DEVICE=rvii (it idles without it, and takes nothing of the Radeon VII):
   # the vision tower of Qwen4-35B-A3B on the Radeon VII (FP16), served over a Unix socket in the qwen-vision volume: the
-  # service of ../vllm-rtx3090-qwen4 (the ROCm image of ../vllm-radeon-vii with
+  # service of ../vllm-rtx3090/qwen4.md (the ROCm image of ../vllm-radeon-vii with
   # ../agx_ai/vllm/hyperqwen/rvii_vision/server.py). ~1.4 GiB of the Radeon VII at rest, up to ~4.7 GiB with a video.
   rvii-vision:
     image: ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
@@ -193,7 +193,7 @@ services:
         exec python /opt/rvii-vision/server.py
     environment:
       QWEN4_VISION_DEVICE: ${QWEN4_VISION_DEVICE:-stream}
-      # The tower's BF16 weights of ../vllm-rtx3090-qwen4's checkpoint (the same as HyperQwen's).
+      # The tower's BF16 weights of ../vllm-rtx3090/qwen4.md's checkpoint (the same as HyperQwen's).
       QWEN_VISION_MODEL: /models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
       QWEN_VISION_SOCKET: /run/qwen-vision/vision.sock
       # Return PyTorch's cached memory after each request, for the expert worker or an embedding server next to it.
@@ -211,7 +211,7 @@ services:
       - qwen-vision:/run/qwen-vision
     restart: unless-stopped
 
-  # The Radeon VII expert worker of ../vllm-rtx3090-qwen4 (rvii_experts/README.md there), with the layers of
+  # The Radeon VII expert worker of ../vllm-rtx3090/qwen4.md (rvii_experts/README.md there), with the layers of
   # QWEN4_RVII_LAYERS; it idles without them (docker-compose.512k.yml). The packed experts (~0.39 GiB per layer) are
   # in ~/.cache/vllm-models/qwen4-rvii: the int4 experts of the same GPTQ checkpoint as those of the int4 checkpoint here.
   rvii-experts:

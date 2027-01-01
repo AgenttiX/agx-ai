@@ -1,6 +1,7 @@
 # The build context is the root of the repository (see Dockerfile), of which only these files are needed.
 *
 !agx_ai/vllm/patches/*.py
+!agx_ai/vllm/patches/qwen4_exp/**/*.py
 !agx_ai/vllm/repack/gemma4_qat.py
 !agx_ai/vllm/quantize/gemma4_ct_embedding.py
 !agx_ai/vllm/quantize/gemma4_assistant.py
@@ -10,3 +11,4 @@
 !vllm/v0.35-offload.patch
 !vllm/v0.35-streamed-tower.patch
 !vllm/v0.36.patch
+!vllm/qwen4_draft_vocab.txt

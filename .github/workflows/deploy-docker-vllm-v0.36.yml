@@ -8,6 +8,8 @@ on:
       - "vllm/v0.36.patch"
       - "vllm/patches/**"
       - "agx_ai/vllm/patches/*.py"
+      - "agx_ai/vllm/patches/qwen4_exp/**"
+      - "vllm/qwen4_draft_vocab.txt"
       - "agx_ai/vllm/repack/gemma4_qat.py"
       - "agx_ai/vllm/quantize/gemma4_*.py"
       - ".github/workflows/deploy-docker-vllm-v0.36.yml"

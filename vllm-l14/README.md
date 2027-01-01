@@ -107,7 +107,7 @@ to int4 by [`quantize/qwen4_mtp_experts.py`](../agx_ai/vllm/quantize/qwen4_mtp_e
 the shards in the Hugging Face cache (mounted at the same path in the container) with the PLE table's shard linked as
 `ple-table.safetensors`, which the model reads from the SSD instead of loading. `--mtp-from` takes Qwen's updated MTP
 head of 2026-12-07 (the files to download are in
-[`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md#checkpoint)):
+[`../vllm-rtx3090/qwen4.md`](../vllm-rtx3090/qwen4.md#checkpoint)):
 
 ```sh
 docker run --rm --memory 12g --user 1000:1000 -v ~/.cache:/home/mika/.cache \

@@ -5,7 +5,7 @@
 - `tp2` with the threaded reader of the n-gram table (measured only with HyperQwen's reader: -13 to -17 %).
 - `tp2-1m` with the n-gram table on the SSD (the default since 2026-12-18; not measured: `QWEN4_MEM_LIMIT=32g` is a guess
   from upstream's 15.4 GiB).
-- `1gpu`: the image of `../vllm-rtx3090-qwen4` keeps the 41.9 GB n-gram table pinned; try `engram-config: {"disk_offload":
+- `1gpu`: the image of `../vllm-rtx3090/qwen4.md` keeps the 41.9 GB n-gram table pinned; try `engram-config: {"disk_offload":
   true}` with `VLLM_PLE_DIRECT_IO=1` as in `../vllm-t480`, if the image has them.
 
 - PaperQA2: its keyword search of the papers limits the answers more than the retrieval now (`phd-research`,
@@ -14,9 +14,9 @@
   (`tp2` and `tp2-embedding`), compared with its configuration 3 (Qwen3.8-27B with HyperQwen). Done so far
   (2026-12-15): the client works with `Qwen/Qwen4-35B-A3B` at reasoning effort `low` (`medium` does not exist for
   Qwen4), and question 1 takes ~10 s with `tp2-embedding` (9 s with 8 concurrent requests, 10 s with 4).
-- The image of `../vllm-rtx3090-qwen4` with 8 slots on both GPUs (`concurrent_agents.py`), and with the custom
+- The image of `../vllm-rtx3090/qwen4.md` with 8 slots on both GPUs (`concurrent_agents.py`), and with the custom
   all-reduce (without `expandable_segments`), for a fair comparison with HyperQwen's 8 slots.
-- A logprob comparison of the image of `../vllm-rtx3090-qwen4` with TP 2 against one GPU (MTP off, `quality_http.py
+- A logprob comparison of the image of `../vllm-rtx3090/qwen4.md` with TP 2 against one GPU (MTP off, `quality_http.py
   --reference`): so far only the answers, the retrieval score and the draft acceptance were checked.
 - HyperQwen `MODE=dflash` against `MODE=mtp` on PaperQA2's summaries (upstream: slower on prose, faster on code).
 - `tp2-embedding`: `KCOPY=24` with 8 slots (copied drafts for edits), with a smaller KV cache.
@@ -38,7 +38,7 @@
 - `tp2-1m`: a control with `QWEN4_VISION_DEVICE=cpu` of the 1033435-token prompt whose answer left out the number in the last
   image.
 - Update HyperQwen's image when its main branch moves (still `5db33c8` on 2026-12-31), and the image of
-  `../vllm-rtx3090-qwen4` (`1gpu`) together with the RTX 3090's configuration, with the `update-vllm` skill.
+  `../vllm-rtx3090/qwen4.md` (`1gpu`) together with the RTX 3090's configuration, with the `update-vllm` skill.
 - Prompts of code were 2-7 % slower on 2026-12-31 than on 2026-12-18 (`changelog.md`): compare the shared image with the one
   before it back to back, if that is still in the registry.
 - `tp2-embedding`: prompts over ~250k tokens with 48-64 images leave out the number in the last image (3 of 3): the model, the NVFP4

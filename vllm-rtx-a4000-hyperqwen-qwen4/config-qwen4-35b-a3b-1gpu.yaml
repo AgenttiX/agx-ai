@@ -1,5 +1,5 @@
 # vllm serve --config for Qwen4-35B-A3B on one RTX A4000 (16 GB, GPU 1) of the Big Machine, with the image of
-# ../vllm-rtx3090-qwen4 (vLLM nightly b94097132 + qwen4.patch, ghcr.io/agenttix/agx-ai/vllm-qwen4). HyperQwen does not
+# ../vllm-rtx3090/qwen4.md (vLLM nightly b94097132 + qwen4.patch, ghcr.io/agenttix/agx-ai/vllm-qwen4). HyperQwen does not
 # fit on one 16 GB card (README.md). Measured 2026-12-15: chat 84 t/s, 83-84 t/s at 6.4k-32k tokens of code context,
 # edits 123 t/s, prompts 2290-2760 t/s. Measurements: README.md
 #
@@ -12,7 +12,7 @@ served-model-name: Qwen/Qwen4-35B-A3B
 # The checkpoint's tokenizer is custom code (tokenization_qwen4.py).
 trust-remote-code: true
 # Images and videos: the vision tower runs on the GPU with its weights in RAM (QWEN38_VISION_DEVICE=stream in
-# docker-compose.yml), so it takes VRAM only while it computes (README.md). The limits of ../vllm-rtx3090-qwen4: up to 64 images per request, each
+# docker-compose.yml), so it takes VRAM only while it computes (README.md). The limits of ../vllm-rtx3090/qwen4.md: up to 64 images per request, each
 # scaled down to 1 megapixel (~1000 tokens), and 1 video, sampled at 2 frames per second, at most 64 frames and 12.6
 # megapixels over all frames (~6000 tokens). No encoder profiling, which would run the tower at startup. transformers 5
 # takes the pixel limits as "size".

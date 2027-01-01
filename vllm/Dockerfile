@@ -26,7 +26,8 @@
 #   docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.35 --build-arg VERSION=v0.35.0-x86_64 \
 #       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 \
 #       --build-arg PATCH="v0.35.patch v0.35-offload.patch v0.35-streamed-tower.patch" .
-# The tag v0.36 (vLLM v0.36.0, PyTorch 2.14, x86-64) has all three in one patch, v0.36.patch. Used by ../vllm-t550.
+# The tag v0.36 (vLLM v0.36.0, PyTorch 2.14, x86-64) has all three in one patch, v0.36.patch, and since 2027-01-01 the
+# Qwen4 changes for the RTX 3090 (until then an image of its own). Used by ../vllm-rtx3090, ../vllm-t550 and ../vllm-rtx-a4000.
 #   docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.36 --build-arg VERSION=v0.36.0-x86_64 \
 #       --build-arg PYTHON=3.14 --build-arg CUDA=13-2 --build-arg PATCH=v0.36.patch .
 ARG VERSION=v0.34.0
@@ -90,6 +91,14 @@ COPY ${SRC}/streamed_tower.py ${VLLM}/model_executor/models/
 # The direct-I/O reader of Qwen4's PLE n-gram table on the SSD (VLLM_PLE_DIRECT_IO, compiles ple_rows.cpp and
 # ple_rows_gpu.cu next to it).
 COPY ${SRC}/ple_rows.py vllm/patches/ple_rows.cpp vllm/patches/ple_rows_gpu.cu ${VLLM}/models/qwen4_exp/nvidia/
+# Qwen4Exp on Ampere GPUs: the experts and the vision tower on a Radeon VII (QWEN4_RVII_LAYERS, QWEN38_VISION_DEVICE=rvii),
+# decode kernels, and drafting from the most frequent tokens of draft_vocab.txt (QWEN4_DRAFT_VOCAB), all off or unused on
+# other GPUs (../vllm-rtx3090/qwen4.md).
+COPY ${SRC}/qwen4_exp/draft_vocab.py ${SRC}/qwen4_exp/moe_decode.py ${SRC}/qwen4_exp/rvii.py \
+     ${SRC}/qwen4_exp/rvii_vision.py ${VLLM}/models/qwen4_exp/nvidia/
+COPY ${SRC}/qwen4_exp/ops/hc_small_m.py ${SRC}/qwen4_exp/ops/moe_route.py ${SRC}/qwen4_exp/ops/qsa_prefill_topk.py \
+     ${VLLM}/models/qwen4_exp/nvidia/ops/
+COPY vllm/qwen4_draft_vocab.txt ${VLLM}/models/qwen4_exp/nvidia/draft_vocab.txt
 # malloc_trim in every Python process (VLLM_MALLOC_TRIM_INTERVAL), imported by a .pth file at startup.
 COPY ${SRC}/malloc_trim.py /usr/local/lib/python${PYTHON}/dist-packages/agx_malloc_trim.py
 RUN echo "import agx_malloc_trim" > /usr/local/lib/python${PYTHON}/dist-packages/agx_malloc_trim.pth

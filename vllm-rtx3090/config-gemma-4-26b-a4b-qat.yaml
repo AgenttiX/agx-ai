@@ -1,7 +1,7 @@
 # vllm serve --config for Gemma 4 26B-A4B QAT on the RTX 3090 of agx-z2e. Benchmarks: README.md
 # The checkpoint of ../vllm-radeon-vii, built with ../agx_ai/vllm/repack/gemma4_qat.py (--embed-bits 16 --lm-head-bits 4):
 # all linear weights bit-exact from Google's QAT Q4_0 GGUF (int4, group size 32), the embedding FP16 as it is in RAM, the
-# lm_head int4 (round-to-nearest). Needs the image tag v0.35 (see docker-compose.yml).
+# lm_head int4 (round-to-nearest). Needs the image tag v0.36 (see docker-compose.yml).
 model: /models/gemma-4-26B-A4B-it-qat-q4_0-ct-embed16-head4
 served-model-name: google/gemma-4-26b-a4b-qat
 # FP16 like the scales of the Q4_0 GGUF, which BF16 would round.

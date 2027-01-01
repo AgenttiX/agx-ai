@@ -1,5 +1,31 @@
+diff --git a/config/parallel.py b/config/parallel.py
+index 7d1306c..76935f6 100644
+--- a/config/parallel.py
++++ b/config/parallel.py
+@@ -46,7 +46,8 @@ DistributedExecutorBackend = Literal["ray", "mp", "uni", "external_launcher"]
+ DataParallelBackend = Literal["ray", "mp"]
+ EPLBPolicyOption = Literal["default"]
+ DCPCommBackend = Literal["ag_rs", "a2a"]
+-DBOSchedule = Literal["dispatch-combine-overlap", "all-reduce-overlap"]
++# agx-ai: offload-overlap, see dbo_schedule.
++DBOSchedule = Literal["dispatch-combine-overlap", "all-reduce-overlap", "offload-overlap"]
+ EPLBCommunicatorBackend = Literal[
+     "torch_nccl", "torch_gloo", "torch_xccl", "nixl", "pynccl", "symm_mem"
+ ]
+@@ -454,7 +455,10 @@ class ParallelConfig:
+     `dispatch-combine-overlap` its expert all-to-all, `all-reduce-overlap` its
+     TP all-reduces. `all-reduce-overlap` needs tensor parallelism on one DP rank
+     without expert parallelism and is the default there; everywhere else the
+-    default is `dispatch-combine-overlap`."""
++    default is `dispatch-combine-overlap`. agx-ai: `offload-overlap` overlaps work
++    that a model offloads to another device (it yields with `dbo_yield` while
++    waiting for it) with the other microbatch's compute, on one GPU, one
++    stream and one DP rank; it is never the default."""
+ 
+     disable_nccl_for_dp_synchronization: bool | None = None
+     """Forces the dp synchronization logic in vllm/v1/worker/dp_utils.py 
 diff --git a/config/vllm.py b/config/vllm.py
-index 2106793..7e3253e 100644
+index 2106793..f99d201 100644
 --- a/config/vllm.py
 +++ b/config/vllm.py
 @@ -1523,6 +1523,10 @@ class VllmConfig:
@@ -33,6 +59,53 @@ index 2106793..7e3253e 100644
              ):
                  raise ValueError(
                      "Fast prefill optimization for KV sharing is not "
+@@ -2493,9 +2507,10 @@ class VllmConfig:
+                 f"cudagraph_mode={self.compilation_config.cudagraph_mode}"
+             )
+ 
+-        if (
+-            self.parallel_config.use_ubatching
+-            and self.parallel_config.dbo_schedule != "all-reduce-overlap"
++        if self.parallel_config.use_ubatching and self.parallel_config.dbo_schedule not in (
++            "all-reduce-overlap",
++            # agx-ai: no all-to-all
++            "offload-overlap",
+         ):
+             a2a_backend = self.parallel_config.all2all_backend
+             if current_platform.is_rocm():
+@@ -3855,12 +3870,30 @@ class VllmConfig:
+             unsupported.append("dual batch overlap with pipeline parallelism")
+         if parallel_config.prefill_context_parallel_size > 1:
+             unsupported.append("dual batch overlap with prefill context parallelism")
++        # agx-ai: offload-overlap supports hybrid (Gated DeltaNet) models, whose
++        # state the microbatches of a request update in turn, and multimodal
++        # ones without deepstack features (Qwen4): the encoder runs before the
++        # forward pass, and its embeddings (inputs_embeds) and the M-RoPE
++        # positions are sliced per microbatch (slice_model_inputs), but the
++        # deepstack embeddings are kept in a side buffer of the model.
++        offload = schedule == "offload-overlap"
++        mm_ok = False
++        if offload and model_config is not None and model_config.multimodal_config is not None:
++            vision_config = getattr(model_config.hf_config, "vision_config", None)
++            mm_ok = model_config.multimodal_config.language_model_only or (
++                vision_config is not None
++                and not getattr(vision_config, "deepstack_visual_indexes", None)
++            )
+         if model_config is not None and (
+-            (model_config.is_multimodal_model and schedule != "all-reduce-overlap")
++            (
++                model_config.is_multimodal_model
++                and schedule != "all-reduce-overlap"
++                and not mm_ok
++            )
+             or model_config.is_encoder_decoder
+         ):
+             unsupported.append("dual batch overlap with multimodal models")
+-        if model_config is not None and model_config.is_hybrid:
++        if model_config is not None and model_config.is_hybrid and not offload:
+             unsupported.append("dual batch overlap with hybrid models")
+         if self.compilation_config.cudagraph_mode == CUDAGraphMode.PIECEWISE:
+             # DBO captures FULL graphs only.
 diff --git a/envs.py b/envs.py
 index 1cacd07..69cfb85 100644
 --- a/envs.py
@@ -350,9 +423,10 @@ index b0c4ae7..57bc519 100644
          y = torch.empty(out_shape, dtype=visual_dtype, device=pixel_values.device)
          y3 = y.view(x3.shape)
 diff --git a/model_executor/layers/hierarchical_lm_head.py b/model_executor/layers/hierarchical_lm_head.py
+index 8f9c7f0..87af7ca 100644
 --- a/model_executor/layers/hierarchical_lm_head.py
 +++ b/model_executor/layers/hierarchical_lm_head.py
-@@ -10,7 +10,7 @@
+@@ -10,7 +10,7 @@ from transformers import PreTrainedConfig
  
  
  @torch.compile(dynamic=True, fullgraph=True)
@@ -361,7 +435,7 @@ diff --git a/model_executor/layers/hierarchical_lm_head.py b/model_executor/laye
      lm_head_weights: torch.Tensor, sel: torch.Tensor, hidden: torch.Tensor
  ) -> torch.Tensor:
      """Keep the gather inside compilation so Inductor can fuse the reduction."""
-@@ -21,6 +21,16 @@
+@@ -21,6 +21,16 @@ def selected_logits(
      return (lm_head_weights[sel] * hidden[:, None, :]).sum(-1)
  
  
@@ -1071,6 +1145,24 @@ index f4d8a4f..534b3c9 100644
                  p._vllm_is_uva_offloaded = True
  
  
+diff --git a/model_executor/models/config.py b/model_executor/models/config.py
+index 03ed7bd..8daddbc 100644
+--- a/model_executor/models/config.py
++++ b/model_executor/models/config.py
+@@ -1747,9 +1747,12 @@ class Qwen4ExpForConditionalGenerationConfig(Qwen3_5ForConditionalGenerationConf
+         uses_ple_or_qsa = bool(text_config.ple_layer_ids) or (
+             getattr(text_config, "indexer_n_heads", None) is not None
+         )
++        # agx-ai: offload-overlap splits a chunk into microbatches that run their
++        # layers in turn on one stream, like two consecutive chunks (PLE: see
++        # Qwen4ExpModelState.slice_ubatch_model_inputs).
+         if uses_ple_or_qsa and (
+             parallel_config.enable_dbo or parallel_config.ubatch_size > 1
+-        ):
++        ) and parallel_config.dbo_schedule != "offload-overlap":
+             raise NotImplementedError(
+                 "Qwen4Exp PLE/QSA does not support dual-batch overlap or microbatching"
+             )
 diff --git a/model_executor/models/gemma4.py b/model_executor/models/gemma4.py
 index a662793..067e848 100644
 --- a/model_executor/models/gemma4.py
@@ -2160,7 +2252,7 @@ index a6a5bb3..b35cd85 100644
  
  class GroupedGemmaRMSNorm(nn.Module):
 diff --git a/models/qwen4_exp/common/ngram_embedding.py b/models/qwen4_exp/common/ngram_embedding.py
-index aa790d0..84df503 100644
+index aa790d0..b904cbd 100644
 --- a/models/qwen4_exp/common/ngram_embedding.py
 +++ b/models/qwen4_exp/common/ngram_embedding.py
 @@ -62,6 +62,9 @@ from vllm.models.deepseek_v41.common.engram import DPSharedEngramStorage
@@ -2173,7 +2265,21 @@ index aa790d0..84df503 100644
  
  from .ple import PLEVocabParallelEmbedding
  
-@@ -813,13 +816,7 @@ class Qwen4ExpPLEPinnedHostEmbedding(Qwen4ExpPLEEmbedding):
+@@ -704,6 +707,13 @@ def _lookup_ple_embedding_from_pinned_kernel(
+     )
+ 
+ 
++def _ubatch_token_offset() -> int:
++    """agx-ai: the first token of the current microbatch in the batch (0 without DBO)."""
++    from vllm.v1.worker.ubatching import dbo_current_ubatch_token_offset
++
++    return dbo_current_ubatch_token_offset()
++
++
+ def _unregister_host_table(
+     cudart: CudaRTLibrary, mapping: mmap.mmap, pointer: int
+ ) -> None:
+@@ -813,13 +823,7 @@ class Qwen4ExpPLEPinnedHostEmbedding(Qwen4ExpPLEEmbedding):
          table = _registered_host_table(num_embeddings, embedding_dim, dtype)
          if table is not None:
              return table
@@ -2188,6 +2294,24 @@ index aa790d0..84df503 100644
  
      def _lookup(
          self,
+@@ -897,6 +901,9 @@ class Qwen4ExpPLEPinnedHostEmbedding(Qwen4ExpPLEEmbedding):
+         prefetch_stream = self._prefetch_stream
+         if prefetch_stream is None:
+             raise RuntimeError("pinned PLE prefetch stream was not allocated")
++        # agx-ai: each microbatch (dbo_schedule offload-overlap) in its own rows,
++        # as one starts its prefetch before the other has finalized its own.
++        buffer = buffer[_ubatch_token_offset() :]
+         slot_size, _ = self._get_dp_gather_slot(ngram_ids.shape[0])
+         gathered_ids = self._gather_dp_ids(ngram_ids, slot_size)
+         if gathered_ids.shape[0] > buffer.shape[0]:
+@@ -941,6 +948,7 @@ class Qwen4ExpPLEPinnedHostEmbedding(Qwen4ExpPLEEmbedding):
+         buffer = self._prefetch_buffer
+         if buffer is None:
+             raise RuntimeError("pinned PLE lookup requires a prior start_prefetch")
++        buffer = buffer[_ubatch_token_offset() :]  # agx-ai: see start_prefetch
+         # total_tokens counts this DP rank's tokens before SP sharding.
+         output = buffer.new_empty((total_tokens, self._output_dim))
+         self._finalize_prefetch(buffer, output)
 diff --git a/models/qwen4_exp/common/ops/ple.py b/models/qwen4_exp/common/ops/ple.py
 index bc687fa..b55897d 100644
 --- a/models/qwen4_exp/common/ops/ple.py
@@ -2225,7 +2349,7 @@ index 4154cd2..c0bc5d1 100644
          "fp8_e4m3",
      ]
 diff --git a/models/qwen4_exp/nvidia/hyperconnection.py b/models/qwen4_exp/nvidia/hyperconnection.py
-index 27a6940..2b69780 100644
+index 27a6940..9c751f3 100644
 --- a/models/qwen4_exp/nvidia/hyperconnection.py
 +++ b/models/qwen4_exp/nvidia/hyperconnection.py
 @@ -22,6 +22,8 @@ Typical usage inside a transformer decoder layer::
@@ -2237,33 +2361,63 @@ index 27a6940..2b69780 100644
  import torch
  from torch import nn
  
-@@ -57,6 +59,9 @@ from .ops.hc import (
+@@ -38,6 +40,8 @@ from ..common.hyperconnection import (
+     HyperConnectionConfig,
+ )
+ from .ops.cute_dsl.hc_down_silu import MAX_FUSED_M, hc_down_silu
++from .ops.hc_small_m import MAX_M as HC_SMALL_MAX_M
++from .ops.hc_small_m import hc_mix_small_m, hc_small_m_init
+ from .ops.hc import (
+     SM100_DOWN_MIN_M,
+     BlockOutput,
+@@ -57,6 +61,19 @@ from .ops.hc import (
      hc_up_gate_mix_triton_supported,
  )
  
 +# agx-ai patch: rows per slice of a prefill chunk (_up_gate_mix below, ple_layer.py, model.py)
 +_AGX_SLICE_ROWS = int(os.environ.get("VLLM_QWEN4_SLICE_ROWS", "0"))
 +
++
++def _hc_layer_ignored(quant_config, layer_name: str) -> bool:
++    """agx-ai: whether the checkpoint's quantization config leaves this mixing projection in BF16."""
++    ignore = getattr(quant_config, "ignore", None)
++    if ignore is None:
++        return False
++    from vllm.model_executor.layers.quantization.compressed_tensors.utils import should_ignore_layer
++
++    return should_ignore_layer(layer_name, ignore=ignore)
++
  
  # ---------------------------------------------------------------------------
  # Gated-residual variant
-@@ -106,7 +111,9 @@ class GatedResidual(nn.Module):
+@@ -104,9 +121,20 @@ class GatedResidual(nn.Module):
+         )
+ 
          # -- vLLM Linear weights --------------------------------------------
++        # agx-ai: with the checkpoint's quantization config, so that quantized (e.g. int8) mixing weights load; the
++        # checkpoints list them as ignored otherwise (BF16 as before).
++        # Decided on the down projection itself: vLLM's check of the merged layer fails for BF16 checkpoints, whose
++        # ignore list cannot name the padding component of its packing.
++        quant_config = config.quant_config
++        if quant_config is not None and _hc_layer_ignored(quant_config, maybe_prefix(prefix, "input_mix_weight_down")):
++            quant_config = None
++        quantized_down = use_combine and quant_config is not None
          # The merged skinny-GEMM shape is physically padded to 16 rows to ensure
          # good alignment and performant implementation chosen by CuBLAS heuristics.
 -        self.pad_size = (-(self.hc_lowrank + self.hc_count)) % 16 if use_combine else 0
-+        # agx-ai: a multiple of 64 when quantized (the dp4a int4 kernels need it)
-+        pad_to = 64 if config.quant_config is not None else 16
-+        self.pad_size = (-(self.hc_lowrank + self.hc_count)) % pad_to if use_combine else 0
++        # agx-ai: a multiple of 64 when quantized (Marlin and the dp4a int4 kernels need it)
++        self.pad_size = (
++            (-(self.hc_lowrank + self.hc_count)) % (64 if quantized_down else 16) if use_combine else 0
++        )
          if use_combine:
              self.input_mix_weight_down_block_inject = MergedColumnParallelLinear(
                  self.hyper_hidden_size,
-@@ -114,30 +121,33 @@ class GatedResidual(nn.Module):
+@@ -114,30 +142,33 @@ class GatedResidual(nn.Module):
                  padding_size=self.pad_size,
                  bias=False,
                  params_dtype=config.params_dtype,
 -                quant_config=None,
-+                quant_config=config.quant_config,
++                quant_config=quant_config,
                  prefix=maybe_prefix(prefix, "input_mix_weight_down_block_inject"),
                  return_bias=False,
                  disable_tp=True,
@@ -2298,21 +2452,21 @@ index 27a6940..2b69780 100644
          else:
              self._use_hc_down_silu_sm100 = False
              self.input_mix_weight_down = ReplicatedLinear(
-@@ -145,7 +155,7 @@ class GatedResidual(nn.Module):
+@@ -145,7 +176,7 @@ class GatedResidual(nn.Module):
                  self.hc_lowrank,
                  bias=False,
                  params_dtype=config.params_dtype,
 -                quant_config=None,
-+                quant_config=config.quant_config,
++                quant_config=quant_config,
                  prefix=maybe_prefix(prefix, "input_mix_weight_down"),
                  return_bias=False,
              )
-@@ -154,12 +164,13 @@ class GatedResidual(nn.Module):
+@@ -154,12 +185,13 @@ class GatedResidual(nn.Module):
              self.hyper_hidden_size,
              bias=False,
              params_dtype=config.params_dtype,
 -            quant_config=None,
-+            quant_config=config.quant_config,
++            quant_config=quant_config,
              prefix=maybe_prefix(prefix, "input_mix_weight_up"),
              return_bias=False,
          )
@@ -2324,7 +2478,36 @@ index 27a6940..2b69780 100644
          self._use_hc_up_gate_mix_small_m = not batch_invariant and (
              hc_up_gate_mix_small_m_supported(w_up, self.hc_count)
          )
-@@ -233,10 +244,59 @@ class GatedResidual(nn.Module):
+@@ -172,7 +204,27 @@ class GatedResidual(nn.Module):
+         self._sm100_down_min_m = SM100_DOWN_MIN_M.get(
+             (self.hidden_size, self.hc_lowrank), 9
+         )
+-        if self._use_hc_up_gate_mix_small_m and (
++        # agx-ai: both projections in two Triton launches for decode below sm_90, which has no CuTe DSL kernels
++        # (ops/hc_small_m.py); QWEN4_HC_SMALL_M=0 keeps cuBLAS.
++        w_down = (
++            getattr(self.input_mix_weight_down_block_inject, "weight", None) if use_combine else None
++        )
++        self._use_hc_small_m = (
++            os.environ.get("QWEN4_HC_SMALL_M", "1") != "0"
++            and not envs.VLLM_BATCH_INVARIANT
++            and w_down is not None
++            and w_up is not None
++            and w_down.dtype in (torch.bfloat16, torch.float16)
++            and w_up.dtype == w_down.dtype
++            and self.hc_count == 4
++            and current_platform.is_cuda()
++            # Measured on sm_86; older GPUs keep cuBLAS or their dp4a kernels.
++            and current_platform.has_device_capability(80)
++            and not current_platform.has_device_capability(90)
++        )
++        if self._use_hc_small_m:
++            hc_small_m_init()
++        if w_up is not None and self._use_hc_up_gate_mix_small_m and (
+             current_platform.is_device_capability_family(100)
+             or current_platform.is_device_capability(90)
+             or current_platform.is_device_capability_family(120)
+@@ -233,12 +285,62 @@ class GatedResidual(nn.Module):
          lowrank, injection, _ = down_and_injection.split(split_sizes, dim=-1)
          return hc_silu(lowrank, self.hc_count), injection
  
@@ -2383,9 +2566,13 @@ index 27a6940..2b69780 100644
 -        w_up = self.input_mix_weight_up.weight
 +        w_up = getattr(self.input_mix_weight_up, "weight", None)  # agx-ai: None when quantized
          # LoRA wraps the module after __init__; its delta must not be skipped.
-         lora = not isinstance(self.input_mix_weight_up, ReplicatedLinear)
+-        lora = not isinstance(self.input_mix_weight_up, ReplicatedLinear)
++        # agx-ai: a quantized layer (no BF16 weight) uses its Linear module's GEMM, like LoRA.
++        lora = w_up is None or not isinstance(self.input_mix_weight_up, ReplicatedLinear)
          sm100 = current_platform.is_device_capability_family(100)
-@@ -276,6 +336,14 @@ class GatedResidual(nn.Module):
+         sm90 = current_platform.is_device_capability(90)
+         sm120 = current_platform.is_device_capability_family(120)
+@@ -276,9 +378,35 @@ class GatedResidual(nn.Module):
              if self._use_hc_up_gate_mix_triton and num_tokens >= 32:
                  return hc_up_gate_mix_triton(lowrank, xn, w_up)
  
@@ -2400,9 +2587,34 @@ index 27a6940..2b69780 100644
          gate = self.input_mix_weight_up(lowrank)  # [M, D]
          return hc_gate_mix(xn, gate, self.hc_count)
  
-@@ -289,6 +357,9 @@ class GatedResidual(nn.Module):
++    def _mix_small_m(self, xn: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | None:
++        """agx-ai: (block input, injection) from ops/hc_small_m.py, or None if it does not apply."""
++        if (
++            not self._use_hc_small_m
++            or xn.shape[0] > HC_SMALL_MAX_M
++            # LoRA wraps the modules after __init__; its delta must not be skipped.
++            or not isinstance(self.input_mix_weight_up, ReplicatedLinear)
++            or not isinstance(self.input_mix_weight_down_block_inject, MergedColumnParallelLinear)
++        ):
++            return None
++        return hc_mix_small_m(
++            xn,
++            self.input_mix_weight_down_block_inject.weight,
++            self.input_mix_weight_up.weight,
++            self.hc_lowrank,
++            self.hc_count,
++        )
++
+     def mix(
+         self, hidden_states: torch.Tensor
+     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+@@ -288,7 +416,13 @@ class GatedResidual(nn.Module):
+             self.config.rms_norm_eps,
              self.hc_count,
          )
++        small = self._mix_small_m(xn)
++        if small is not None:
++            return hidden_states, small[0], small[1]
  
 +        fused = self._agx_mix_decode(xn)
 +        if fused is not None:
@@ -2410,9 +2622,13 @@ index 27a6940..2b69780 100644
          lowrank, injection = self._down_and_inject(xn)
          block_input = self._up_gate_mix(lowrank, xn)
  
-@@ -316,6 +387,9 @@ class GatedResidual(nn.Module):
+@@ -315,7 +449,13 @@ class GatedResidual(nn.Module):
+             self.config.rms_norm_eps,
              self.hc_count,
          )
++        small = self._mix_small_m(xn)
++        if small is not None:
++            return hidden_states, small[0], small[1]
  
 +        fused = self._agx_mix_decode(xn)
 +        if fused is not None:
@@ -2420,7 +2636,7 @@ index 27a6940..2b69780 100644
          lowrank, injection = self._down_and_inject(xn)
          block_input = self._up_gate_mix(lowrank, xn)
  
-@@ -326,8 +400,9 @@ class GatedResidual(nn.Module):
+@@ -326,8 +466,9 @@ class GatedResidual(nn.Module):
          hidden_states: torch.Tensor,
          block_output: BlockOutput,
          injection: torch.Tensor | None,
@@ -2432,18 +2648,30 @@ index 27a6940..2b69780 100644
      @property
      def hyper_hidden_size(self) -> int:
 diff --git a/models/qwen4_exp/nvidia/model.py b/models/qwen4_exp/nvidia/model.py
-index 73a75f0..8f65bf3 100644
+index 73a75f0..bca1947 100644
 --- a/models/qwen4_exp/nvidia/model.py
 +++ b/models/qwen4_exp/nvidia/model.py
-@@ -98,6 +98,7 @@ from .mega_moe import Qwen4ExpMegaMoeBlock
+@@ -5,6 +5,8 @@
+ from collections.abc import Iterable
+ from itertools import islice
+ 
++import re
++
+ import torch
+ from torch import nn
+ from transformers import Qwen4ExpConfig, Qwen4ExpTextConfig
+@@ -98,6 +100,10 @@ from .mega_moe import Qwen4ExpMegaMoeBlock
  from .ops.cute_dsl.hc_down_silu import request_hc_down_silu_warmup
  from .ple_layer import Qwen4ExpPLELayer
  from .qsa import Qwen4ExpQSAAttention
++from . import rvii
 +from .cpu_vision import CpuVisionTower, cpu_vision_enabled
++from .moe_decode import MoeDecode, maybe_moe_decode
++from .ops.moe_route import MAX_M as MOE_DECODE_MAX_M
  
  
  def without_modelopt_fp4(
-@@ -174,6 +175,15 @@ _EXTRA_WEIGHTS_MAPPER = WeightsMapper(
+@@ -174,6 +180,15 @@ _EXTRA_WEIGHTS_MAPPER = WeightsMapper(
  )
  
  
@@ -2459,7 +2687,67 @@ index 73a75f0..8f65bf3 100644
  class Qwen4ExpSparseMoeBlock(Qwen3NextSparseMoeBlock):
      """Qwen3Next MoE with Qwen4Exp HC validation."""
  
-@@ -347,10 +357,12 @@ class Qwen4ExpDecoderLayer(nn.Module):
+@@ -202,6 +217,17 @@ class Qwen4ExpSparseMoeBlock(Qwen3NextSparseMoeBlock):
+             self.experts.moe_config.skip_final_all_reduce = False
+         config = vllm_config.model_config.hf_text_config
+         self.n_shared_experts = int(config.shared_expert_intermediate_size > 0)
++        # agx-ai: the routed experts of this layer on the Radeon VII (QWEN4_RVII_LAYERS, see rvii.py).
++        self.rvii_layer = rvii.layer_of(prefix)
++        if self.rvii_layer is not None:
++            if not self.defer_shared_add:
++                raise ValueError("qwen4_rvii: needs TP 1 and a shared expert outside the fused MoE")
++            self._rvii_name = prefix
++            rvii.register(prefix, self)
++        # agx-ai: the decode path of moe_decode.py, set up at the first eager call with few enough tokens.
++        self._moe_prefix = prefix
++        self._moe_decode: MoeDecode | None = None
++        self._moe_decode_tried = False
+ 
+     def _run_shared_expert_outside_moe(self, vllm_config: VllmConfig) -> bool:
+         # TP1 only: at larger TP the MoE runner all-reduces the routed and
+@@ -212,13 +238,25 @@ class Qwen4ExpSparseMoeBlock(Qwen3NextSparseMoeBlock):
+             and not self.is_sequence_parallel
+             and vllm_config.parallel_config.data_parallel_size == 1
+             # One event pair; the MoE runner keeps one per DBO ubatch.
+-            and not vllm_config.parallel_config.use_ubatching
++            # agx-ai: offload-overlap runs both microbatches on one stream, so a
++            # microbatch waits at most for the other's shared expert too.
++            and (
++                not vllm_config.parallel_config.use_ubatching
++                or vllm_config.parallel_config.dbo_schedule == "offload-overlap"
++            )
+             and not is_hc_sequence_parallel_enabled(vllm_config)
+             and vllm_config.model_config.hf_text_config.shared_expert_intermediate_size
+             > 0
+         )
+         return self.defer_shared_add
+ 
++    def _use_moe_decode(self, x: torch.Tensor) -> bool:
++        """agx-ai: whether moe_decode.py computes the routed experts of these few tokens."""
++        if not self._moe_decode_tried and not torch.cuda.is_current_stream_capturing():
++            self._moe_decode_tried = True
++            self._moe_decode = maybe_moe_decode(self.experts, x, self._moe_prefix)
++        return self._moe_decode is not None
++
+     def _ungated_shared_expert(
+         self, x: torch.Tensor
+     ) -> tuple[torch.Tensor, torch.Tensor]:
+@@ -251,7 +289,13 @@ class Qwen4ExpSparseMoeBlock(Qwen3NextSparseMoeBlock):
+                 output_ready.record(stream)
+         else:
+             shared, shared_gate = self._ungated_shared_expert(hidden_states)
+-        routed = self.experts(hidden_states=hidden_states, router_logits=hidden_states)
++        if self.rvii_layer is not None:
++            routed = torch.ops.vllm.qwen4_rvii_moe(hidden_states, self._rvii_name)
++        elif hidden_states.shape[0] <= MOE_DECODE_MAX_M and self._use_moe_decode(hidden_states):
++            assert self._moe_decode is not None
++            routed = self._moe_decode(hidden_states)
++        else:
++            routed = self.experts(hidden_states=hidden_states, router_logits=hidden_states)
+         if stream is not None:
+             output_ready.wait(main)
+         return GatedSharedMoEOutput(routed, shared, shared_gate)
+@@ -347,10 +391,12 @@ class Qwen4ExpDecoderLayer(nn.Module):
          hc_config = HyperConnectionConfig(
              hc_count=config.hc_count,
              hidden_size=config.hidden_size,
@@ -2473,7 +2761,7 @@ index 73a75f0..8f65bf3 100644
          )
          self.attn_hyper_connection = GatedResidual(
              hc_config,
-@@ -379,19 +391,27 @@ class Qwen4ExpDecoderLayer(nn.Module):
+@@ -379,19 +425,27 @@ class Qwen4ExpDecoderLayer(nn.Module):
              # PLE adds directly to the multi-stream state, so pending HC state
              # must be materialized before the addition.
              if prev_block_output is not None:
@@ -2503,7 +2791,7 @@ index 73a75f0..8f65bf3 100644
  
          # Fuse a pending combine with this HC module's mix when possible.
          if prev_block_output is not None:
-@@ -523,8 +543,16 @@ class Qwen4ExpModel(nn.Module):
+@@ -523,8 +577,16 @@ class Qwen4ExpModel(nn.Module):
          self.embed_tokens: VocabParallelEmbedding | PPMissingLayer
          if get_pp_group().is_first_rank:
              self.embed_tokens = VocabParallelEmbedding(
@@ -2521,7 +2809,7 @@ index 73a75f0..8f65bf3 100644
          else:
              self.embed_tokens = PPMissingLayer()
  
-@@ -555,10 +583,11 @@ class Qwen4ExpModel(nn.Module):
+@@ -555,10 +617,11 @@ class Qwen4ExpModel(nn.Module):
              hc_config = HyperConnectionConfig(
                  hc_count=config.hc_count,
                  hidden_size=config.hidden_size,
@@ -2534,7 +2822,7 @@ index 73a75f0..8f65bf3 100644
              )
              self.hyper_connection_mixer = GatedResidual(
                  hc_config,
-@@ -660,6 +689,18 @@ class Qwen4ExpModel(nn.Module):
+@@ -660,6 +723,18 @@ class Qwen4ExpModel(nn.Module):
          block_output = None
          injection = None
          last_layer = None
@@ -2553,7 +2841,30 @@ index 73a75f0..8f65bf3 100644
          if self.start_layer < self.end_layer:
              self._start_layer_ple_prefetch(
                  self.layers[self.start_layer],
-@@ -1116,13 +1157,22 @@ class Qwen4ExpForConditionalGeneration(
+@@ -751,8 +826,13 @@ class Qwen4ExpModel(nn.Module):
+             # Capture the pre-final-mixer multi-stream hidden state
+             # [T, hc_count*H] for the MTP drafter (zero extra compute:
+             # this tensor is needed by the final mixer regardless).
++            # agx-ai: each microbatch (dbo_schedule offload-overlap) in its own
++            # rows, so that the drafter reads the states of the whole batch.
++            from ..common.ngram_embedding import _ubatch_token_offset
++
+             num_tokens = multi_hidden.shape[0]
+-            self._mtp_hidden_buffer[:num_tokens].copy_(multi_hidden)
++            offset = _ubatch_token_offset()
++            self._mtp_hidden_buffer[offset : offset + num_tokens].copy_(multi_hidden)
+         return sample_hidden_states
+ 
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+@@ -848,6 +928,7 @@ class Qwen4ExpForCausalLM(
+         )
+         self.lm_head: ParallelLMHead | PPMissingLayer
+         if get_pp_group().is_last_rank:
++            # agx-ai: with the checkpoint's quantization config, so that a quantized (e.g. int8) lm_head loads.
+             self.lm_head = ParallelLMHead(
+                 config.vocab_size,
+                 config.hidden_size,
+@@ -1116,13 +1197,22 @@ class Qwen4ExpForConditionalGeneration(
              self._tokenizer = cached_tokenizer_from_config(vllm_config.model_config)
  
              with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -2583,8 +2894,22 @@ index 73a75f0..8f65bf3 100644
  
          self.use_deepstack = (
              not self.language_model_only
+@@ -1248,6 +1338,13 @@ class Qwen4ExpForConditionalGeneration(
+         return hidden_states
+ 
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
++        # agx-ai: a checkpoint with quantized mixing projections of the hyper-connections (quantize/qwen4_mtp_experts.py
++        # --hc-bits) still has their BF16 originals in the linked shards: skip them.
++        if any(n.endswith("input_mix_weight_up.weight_packed") for n, _ in self.named_parameters()):
++            superseded = re.compile(
++                r"hyper_connection(_mixer)?\.(input_mix_weight_down|input_mix_weight_up|block_inject_weight)\.weight$"
++            )
++            weights = ((n, w) for n, w in weights if not superseded.search(n))
+         mapper = self.hf_to_vllm_mapper | WeightsMapper(
+             orig_to_new_substr={"mtp.": None},
+             orig_to_new_prefix={"visual.": None} if self.language_model_only else {},
 diff --git a/models/qwen4_exp/nvidia/model_state.py b/models/qwen4_exp/nvidia/model_state.py
-index 7c8dbfa..7dce83a 100644
+index 7c8dbfa..8cb864b 100644
 --- a/models/qwen4_exp/nvidia/model_state.py
 +++ b/models/qwen4_exp/nvidia/model_state.py
 @@ -15,6 +15,7 @@ from vllm.v1.worker.gpu.states import RequestState
@@ -2610,11 +2935,61 @@ index 7c8dbfa..7dce83a 100644
              stage_host_rows(
                  self.host_staged_modules,
                  input_batch.input_ids,
+@@ -155,5 +162,41 @@ class Qwen4ExpModelState(MambaHybridModelState):
+         )
+         return model_inputs
+ 
++    def slice_ubatch_model_inputs(
++        self,
++        inputs: dict[str, Any],
++        full_inputs: dict[str, Any],
++        token_slice: slice,
++        ubatch_idx: int,
++    ) -> dict[str, Any]:
++        """agx-ai: the PLE inputs of a microbatch (dbo_schedule offload-overlap).
++
++        The requests keep their rows: those outside the microbatch get no
++        tokens. A request that started in an earlier microbatch gets the last
++        n-gram context tokens before the microbatch's first token.
++        """
++        del ubatch_idx
++        if not self.uses_ngram_embedding:
++            return inputs
++        start, stop = token_slice.start, token_slice.stop
++        full_qsl = full_inputs["query_start_loc"]
++        context = full_inputs["ngram_context"]
++        query_start_loc = (full_qsl - start).clamp_(0, stop - start)
++        if start > 0:
++            k = self.ngram_context_len
++            begin = full_qsl[:-1].long().unsqueeze(1)
++            end = full_qsl[1:].long().unsqueeze(1)
++            # The token positions before `start`, in the batch, for each request
++            pos = start - k + self.ngram_context_offsets.new_tensor(range(k)).unsqueeze(0)
++            from_ids = full_inputs["input_ids"][pos.clamp(min=0)].to(context.dtype)
++            from_context = torch.gather(
++                context, 1, (k - (begin - pos)).clamp(0, k - 1)
++            )
++            split = (begin < start) & (end > start)
++            context = torch.where(
++                split, torch.where(pos >= begin, from_ids, from_context), context
++            )
++        return {**inputs, "query_start_loc": query_start_loc, "ngram_context": context}
++
+ 
+ __all__ = ["Qwen4ExpModelState"]
 diff --git a/models/qwen4_exp/nvidia/mtp.py b/models/qwen4_exp/nvidia/mtp.py
-index 3c1ac63..38911f4 100644
+index 3c1ac63..6cdbe38 100644
 --- a/models/qwen4_exp/nvidia/mtp.py
 +++ b/models/qwen4_exp/nvidia/mtp.py
-@@ -147,6 +147,14 @@ def _make_draft_vllm_config(
+@@ -55,6 +55,7 @@ from vllm.models.common.ops.sequence_parallel import (
+ from vllm.sequence import IntermediateTensors
+ 
+ from ..common.hyperconnection import is_hc_sequence_parallel_enabled
++from .draft_vocab import load_draft_vocab_head
+ from .hyperconnection import GatedResidual, HyperConnectionConfig
+ from .low_latency_gemm import enable_qwen4_exp_low_latency_gemm
+ from .model import (
+@@ -147,6 +148,14 @@ def _make_draft_vllm_config(
                  "ignored_layers",
                  _remap_ignored_layers(ignored_layers, mtp_start_layer_idx),
              )
@@ -2629,7 +3004,7 @@ index 3c1ac63..38911f4 100644
          exclude_modules = getattr(draft_quant_config, "exclude_modules", None)
          if exclude_modules:
              setattr(  # noqa: B010
-@@ -255,14 +263,21 @@ class Qwen4ExpMultiTokenPredictor(nn.Module):
+@@ -255,14 +264,21 @@ class Qwen4ExpMultiTokenPredictor(nn.Module):
                  quant_config=draft_vllm_config.quant_config,
                  prefix=f"{prefix}.fc_hidden",
              )
@@ -2657,7 +3032,7 @@ index 3c1ac63..38911f4 100644
              )
          for attention in self._iter_qsa_attentions():
              attention.topk_positions_buffer = topk_positions_buffer
-@@ -282,7 +297,9 @@ class Qwen4ExpMultiTokenPredictor(nn.Module):
+@@ -282,7 +298,9 @@ class Qwen4ExpMultiTokenPredictor(nn.Module):
          hc_config = HyperConnectionConfig(
              hc_count=config.hc_count,
              hidden_size=config.hidden_size,
@@ -2668,8 +3043,41 @@ index 3c1ac63..38911f4 100644
              hc_lowrank=config.hc_lowrank,
              rms_norm_eps=config.rms_norm_eps,
              hc_per_branch_norm=True,
+@@ -479,6 +497,8 @@ class Qwen4ExpMTP(
+         self.lm_head: ParallelLMHead | None = None
+ 
+         self.logits_processor = LogitsProcessor(config.vocab_size)
++        # agx-ai: drafting from a subset of the vocabulary (QWEN4_DRAFT_VOCAB, draft_vocab.py), loaded with the weights.
++        self.draft_vocab_head = None
+         self.make_empty_intermediate_tensors = (
+             self.model.make_empty_intermediate_tensors
+         )
+@@ -509,6 +529,8 @@ class Qwen4ExpMTP(
+     def compute_logits(
+         self, hidden_states: torch.Tensor, spec_step_idx: int = 0
+     ) -> torch.Tensor | None:
++        if self.draft_vocab_head is not None:
++            return self.draft_vocab_head.logits(hidden_states)
+         assert self.lm_head is not None, (
+             "lm_head must be shared from the target model before inference"
+         )
+@@ -530,7 +552,13 @@ class Qwen4ExpMTP(
+             self,
+             ignore_unexpected_suffixes=_QWEN4_EXP_IGNORED_MISSING_SUFFIXES.copy(),
+         )
+-        return loader.load_weights(remap_weight_names(), mapper=mapper)
++        loaded = loader.load_weights(remap_weight_names(), mapper=mapper)
++        self.draft_vocab_head = load_draft_vocab_head(
++            self.vllm_config.model_config.model,
++            self.config.vocab_size,
++            torch.device("cuda", torch.cuda.current_device()),
++        )
++        return loaded
+ 
+ 
+ __all__ = ["Qwen4ExpMTP", "Qwen4ExpMultiTokenPredictor"]
 diff --git a/models/qwen4_exp/nvidia/ngram_embedding.py b/models/qwen4_exp/nvidia/ngram_embedding.py
-index 3f8ede8..5f5a1da 100644
+index 3f8ede8..8e8e723 100644
 --- a/models/qwen4_exp/nvidia/ngram_embedding.py
 +++ b/models/qwen4_exp/nvidia/ngram_embedding.py
 @@ -5,6 +5,7 @@
@@ -2766,7 +3174,20 @@ index 3f8ede8..5f5a1da 100644
              embeddings = embedding.staged_rows(input_ids.shape[0])
          else:
              ngram_ids = self.compute_ngram_ids(
-@@ -668,6 +718,22 @@ class Qwen4ExpNGramEmbedding(nn.Module):
+@@ -660,14 +710,34 @@ class Qwen4ExpNGramEmbedding(nn.Module):
+         embedding = self.ngram_embedding
+         if not embedding.supports_prefetch:
+             return
++        # agx-ai: each microbatch (dbo_schedule offload-overlap) in its own rows.
++        from vllm.v1.worker.ubatching import dbo_current_ubatch_token_offset
++
++        offset = dbo_current_ubatch_token_offset()
+         ngram_ids = self.compute_ngram_ids(
+             input_ids,
+             query_start_loc,
+             ngram_context,
+-            output=self._prefetch_ids[: input_ids.numel()],
++            output=self._prefetch_ids[offset : offset + input_ids.numel()],
          )
          embedding.start_prefetch(ngram_ids)
  
@@ -3103,10 +3524,10 @@ index f1ed9a0..2ee9296 100644
      head_stride = head_dim
      row_stride = num_query_heads * head_dim
 diff --git a/models/qwen4_exp/nvidia/ops/qsa_indexer.py b/models/qwen4_exp/nvidia/ops/qsa_indexer.py
-index 4ce1ced..e0dc2b1 100644
+index 4ce1ced..4d47eac 100644
 --- a/models/qwen4_exp/nvidia/ops/qsa_indexer.py
 +++ b/models/qwen4_exp/nvidia/ops/qsa_indexer.py
-@@ -13,6 +13,11 @@ from vllm.triton_utils import tl, triton
+@@ -13,7 +13,14 @@ from vllm.triton_utils import tl, triton
  from vllm.utils.flashinfer import has_flashinfer_topk_varlen_gvr2
  from vllm.utils.math_utils import round_up
  
@@ -3116,9 +3537,12 @@ index 4ce1ced..e0dc2b1 100644
 +    agx_qsa_cc = None
 +
  _TOPK_WORKSPACE_BYTES = 1024 * 1024
++# agx-ai: the logits width from which qsa_prefill_topk replaces persistent_topk.
++_PREFILL_TOPK_MIN_COLUMNS = 65536
  _DECODE_BLOCK_N = 64
  
-@@ -427,6 +432,9 @@ def _prefill_logits(
+ 
+@@ -427,7 +434,18 @@ def _prefill_logits(
      else:
          TILE_R, STAGES, num_warps = 64, 2, 4
      BLOCK_N = 64
@@ -3126,9 +3550,41 @@ index 4ce1ced..e0dc2b1 100644
 +        # agx-ai: up to 160 KiB of shared memory for the tiles above; 48 KiB on Pascal, 64 KiB on Turing
 +        TILE_R, STAGES, num_warps, BLOCK_N = 8, 1, 4, 32
      K_TILES = 16
++    # agx-ai: tuned on the RTX 3090 (sm_86, BF16 cache): 1.3-2.1x as fast at
++    # 2k-262k columns, with the same logits.
++    if (
++        k_cache.dtype == torch.bfloat16
++        and current_platform.has_device_capability(80)
++        and not current_platform.has_device_capability(89)
++    ):
++        TILE_R, STAGES, num_warps, BLOCK_N = 32, 2, 4, 32
      grid = (
          page_table.shape[0],
-@@ -723,7 +731,10 @@ def qsa_select_paged_prefill(
+         triton.cdiv(min(num_queries, max_query_len), TILE_R),
+@@ -584,6 +602,22 @@ def _topk(
+     if use_gvr2_topk(topk_backend, block_topk, logits.shape[1]):
+         _gvr2_topk(logits, visible_blocks, block_topk, block_indices, prefill)
+         return
++    # agx-ai: long prefill rows without sm_90 (whose cooperative top-k is used
++    # below): persistent_topk reads the logits ~4 times, this ~2 times; 1.3-1.6x
++    # as fast from 100k columns, slower below ~50k.
++    if (
++        prefill
++        and topk_backend in ("auto", "persistent")
++        and logits.shape[1] >= _PREFILL_TOPK_MIN_COLUMNS
++        and current_platform.has_device_capability(80)
++        and not current_platform.has_device_capability(90)
++        and block_topk <= 4096
++        and block_topk & (block_topk - 1) == 0
++    ):
++        from vllm.models.qwen4_exp.nvidia.ops.qsa_prefill_topk import qsa_prefill_topk
++
++        qsa_prefill_topk(logits, visible_blocks, block_indices, block_topk)
++        return
+     cooperative_supported = (
+         logits.shape[0] <= 64
+         and logits.stride(0) % 4 == 0
+@@ -723,7 +757,10 @@ def qsa_select_paged_prefill(
      """
      assert token_topk % compress_ratio == 0
      assert block_indices.shape == (q.shape[0], token_topk // compress_ratio)
@@ -3140,7 +3596,7 @@ index 4ce1ced..e0dc2b1 100644
      rows = q.shape[0]
      logits_width = qsa_prefill_logits_width(
          max_seq_len, compress_ratio, page_table.shape[1] * k_cache.shape[1]
-@@ -741,21 +752,40 @@ def qsa_select_paged_prefill(
+@@ -741,21 +778,40 @@ def qsa_select_paged_prefill(
          (_TOPK_WORKSPACE_BYTES,), dtype=torch.uint8, device=q.device
      )
  
@@ -3194,10 +3650,10 @@ index 4ce1ced..e0dc2b1 100644
              logits,
              visible_blocks[query_slice],
 diff --git a/models/qwen4_exp/nvidia/ops/qsa_prepare.py b/models/qwen4_exp/nvidia/ops/qsa_prepare.py
-index 1c4264d..c3ea52f 100644
+index 1c4264d..904d806 100644
 --- a/models/qwen4_exp/nvidia/ops/qsa_prepare.py
 +++ b/models/qwen4_exp/nvidia/ops/qsa_prepare.py
-@@ -86,24 +86,50 @@
+@@ -86,24 +86,50 @@ def _norm_rope_preloaded(x, cos, sin, weight, eps):
  
  
  @triton.jit
@@ -3258,7 +3714,7 @@ index 1c4264d..c3ea52f 100644
  
  
  @triton.jit(
-@@ -180,6 +206,8 @@
+@@ -180,6 +206,8 @@ def _qsa_prepare_kernel(
      NATIVE_E4M3: tl.constexpr,
      launch_pdl: tl.constexpr = False,
  ):
@@ -3267,7 +3723,7 @@ index 1c4264d..c3ea52f 100644
      if launch_pdl:
          # Trigger dependent indexer CTAs on idle SMs immediately; their
          # gdc_wait() still waits for all CTAs of this grid to exit.
-@@ -226,8 +254,8 @@
+@@ -226,8 +254,8 @@ def _qsa_prepare_kernel(
          y = x * inv_rms * w
          x1 = tl.load(src + rot).to(tl.float32)
          x2 = tl.load(src + HALF + rot).to(tl.float32)
@@ -3278,7 +3734,7 @@ index 1c4264d..c3ea52f 100644
          o1 = x1 * cos - x2 * sin
          o2 = x2 * cos + x1 * sin
          if is_k:
-@@ -249,7 +277,7 @@
+@@ -249,7 +277,7 @@ def _qsa_prepare_kernel(
                      )
                      _store_qat_row(
                          dst,
@@ -3287,7 +3743,7 @@ index 1c4264d..c3ea52f 100644
                          MAIN_D,
                          NATIVE_E4M3,
                      )
-@@ -260,12 +288,12 @@
+@@ -260,12 +288,12 @@ def _qsa_prepare_kernel(
                          NATIVE_E4M3,
                      )
                  else:
@@ -3303,7 +3759,7 @@ index 1c4264d..c3ea52f 100644
              gate = tl.load(src + MAIN_D + dims)
              tl.store(main_gate_out_ptr + out + dims, gate)
          return
-@@ -406,7 +434,7 @@
+@@ -406,7 +434,7 @@ def _qsa_prepare_kernel(
              ).to(tl.float32)
              # Match the unfused path's BF16 pooled tensor before RMSNorm.
              pooled = (
@@ -3312,7 +3768,7 @@ index 1c4264d..c3ea52f 100644
              )
  
              first_position = end_position - (COMPRESS_RATIO - 1)
-@@ -572,19 +600,23 @@
+@@ -572,19 +600,23 @@ def qsa_prepare(
      main_k_scale: float,
      main_v_scale: float,
      main_nvfp4: bool = False,
@@ -3892,10 +4348,10 @@ index b5e484c..6496f8b 100644
              # Norm/RoPE/gate and the K/V cache write happen inside _run_qsa.
              query = key = value = gate = None
 diff --git a/models/qwen4_exp/nvidia/qsa_indexer.py b/models/qwen4_exp/nvidia/qsa_indexer.py
-index be74795..e68f2e9 100644
+index be74795..53216af 100644
 --- a/models/qwen4_exp/nvidia/qsa_indexer.py
 +++ b/models/qwen4_exp/nvidia/qsa_indexer.py
-@@ -10,11 +10,11 @@
+@@ -10,11 +10,11 @@ from transformers import Qwen4ExpTextConfig
  
  from vllm.config import VllmConfig
  from vllm.forward_context import get_forward_context
@@ -3908,7 +4364,7 @@ index be74795..e68f2e9 100644
  
  from ..common.qsa_indexer import (
      QSACompressedKeyCache,
-@@ -109,8 +109,9 @@
+@@ -109,8 +109,9 @@ class QSAIndexer(nn.Module):
          super().__init__()
          if vllm_config.cache_config is None:
              raise ValueError("QSA requires a paged KV cache")
@@ -3920,7 +4376,7 @@ index be74795..e68f2e9 100644
  
          self.layer_id = int(layer_id)
          self.index_n_heads = int(config.indexer_n_heads)
-@@ -170,23 +171,33 @@
+@@ -170,23 +171,33 @@ class QSAIndexer(nn.Module):
          )
          if self.indexer_kv_dtype == "fp8":
              # The indexer's Triton kernels use e4m3 (fp8e4nv), which needs SM89+.
@@ -3957,7 +4413,7 @@ index be74795..e68f2e9 100644
              cache_rope_positions=vllm_config.model_config.uses_mrope,
              prefix=f"{cache_prefix}raw_key_cache",
              cache_config=cache_config,
-@@ -235,6 +246,7 @@
+@@ -235,6 +246,7 @@ class QSAIndexer(nn.Module):
          attn: "Qwen4ExpQSAAttention",
          qkv: torch.Tensor | None = None,
          slot_mapping: torch.Tensor | None = None,
@@ -3965,7 +4421,7 @@ index be74795..e68f2e9 100644
          main_kv_cache: torch.Tensor | None = None,
      ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
          """Update indexer caches and select compressed blocks from pre-projected Q/K.
-@@ -249,6 +261,9 @@
+@@ -249,6 +261,9 @@ class QSAIndexer(nn.Module):
          its Q and gate from `qkv`, returned as the second element (None
          otherwise). `qkv`, `slot_mapping` and `main_kv_cache` are only
          read in that mode.
@@ -3975,7 +4431,7 @@ index be74795..e68f2e9 100644
          """
          metadata = self._metadata()
          if metadata is None:
-@@ -300,7 +315,8 @@
+@@ -300,7 +315,8 @@ class QSAIndexer(nn.Module):
                  dtype=self.indexer_dtype,
              )
              main_kv_cache = main_kv_cache.transpose(1, 2)
@@ -3985,7 +4441,7 @@ index be74795..e68f2e9 100644
                  main_kv_cache = main_kv_cache.view(torch.float8_e4m3fn)
              main_outputs = qsa_prepare(
                  projected_q,
-@@ -335,13 +351,15 @@
+@@ -335,13 +351,15 @@ class QSAIndexer(nn.Module):
                  main_k_scale=attn._k_scale_float,
                  main_v_scale=attn._v_scale_float,
                  main_nvfp4=attn.kv_cache_dtype == "nvfp4",
@@ -4002,7 +4458,7 @@ index be74795..e68f2e9 100644
  
              raw_key_cache = raw_key_state_cache.key_cache
              rope_position_cache = raw_key_state_cache.rope_position_cache
-@@ -377,11 +395,20 @@
+@@ -377,11 +395,20 @@ class QSAIndexer(nn.Module):
                  first_positions,
                  compressed_keys,
              )
@@ -4028,7 +4484,7 @@ index be74795..e68f2e9 100644
              qsa_store_cache_rows(
                  raw_key_cache,
                  raw_metadata.slot_mapping,
-@@ -394,6 +421,9 @@
+@@ -394,6 +421,9 @@ class QSAIndexer(nn.Module):
                      position_rows,
                  )
  
@@ -4224,6 +4680,54 @@ index 983fc50..f1efbcc 100644
  def get_accelerator_view_from_cpu_tensor(
      cpu_tensor: torch.Tensor,
  ) -> torch.Tensor:
+diff --git a/v1/attention/backends/short_conv_attn.py b/v1/attention/backends/short_conv_attn.py
+index 41bd7c3..fe3fb3c 100644
+--- a/v1/attention/backends/short_conv_attn.py
++++ b/v1/attention/backends/short_conv_attn.py
+@@ -173,6 +173,18 @@ class PleShortConvAttentionMetadataBuilder(ShortConvAttentionMetadataBuilder):
+         device: torch.device,
+     ) -> None:
+         super().__init__(kv_cache_spec, layer_names, vllm_config, device)
++        parallel_config = vllm_config.parallel_config
++        if (
++            parallel_config.use_ubatching
++            and parallel_config.dbo_schedule == "offload-overlap"
++        ):
++            # agx-ai: the state slots of the whole batch, as for GDN (MRV2's
++            # aligned-index precompute). A microbatch's own sequence lengths
++            # would select the block at the end of its part of a split chunk,
++            # which the step did not allocate (the null block): the first
++            # microbatch would skip its convolution, and the second would start
++            # from a state the first did not write.
++            self.mamba_aligned_state_indices: torch.Tensor | None = None
+         self.num_spec = self.num_spec_tokens
+         self.use_full_cuda_graph = (
+             self.compilation_config.cudagraph_mode.has_full_cudagraphs()
+@@ -327,13 +339,17 @@ class PleShortConvAttentionMetadataBuilder(ShortConvAttentionMetadataBuilder):
+         query_start_loc = m.query_start_loc
+         query_start_loc_cpu = m.query_start_loc_cpu
+         query_lens_cpu = torch.diff(query_start_loc_cpu)
+-        block_table_tensor = mamba_get_block_table_tensor(
+-            m.block_table_tensor,
+-            m.seq_lens,
+-            self.kv_cache_spec,
+-            self.vllm_config.cache_config.enable_prefix_caching,
+-            self.num_speculative_blocks,
+-        )
++        aligned_state_indices = getattr(self, "mamba_aligned_state_indices", None)
++        if aligned_state_indices is not None:  # agx-ai: see __init__
++            block_table_tensor = aligned_state_indices[: m.num_reqs]
++        else:
++            block_table_tensor = mamba_get_block_table_tensor(
++                m.block_table_tensor,
++                m.seq_lens,
++                self.kv_cache_spec,
++                self.vllm_config.cache_config.enable_prefix_caching,
++                self.num_speculative_blocks,
++            )
+ 
+         if query_start_loc.device.type == "cpu":
+             spec_sequence_masks = spec_sequence_masks_cpu
 diff --git a/v1/attention/backends/triton_attn.py b/v1/attention/backends/triton_attn.py
 index 4281ebe..f15e792 100644
 --- a/v1/attention/backends/triton_attn.py
@@ -4411,7 +4915,7 @@ index 6d2aacf..0571507 100644
              layer_page_size = layer_spec.page_size_bytes
              if max_page_size % layer_page_size == 0:
 diff --git a/v1/sample/ops/topk_topp_triton.py b/v1/sample/ops/topk_topp_triton.py
-index 5dbc680..043be43 100644
+index 5dbc680..f93c6f9 100644
 --- a/v1/sample/ops/topk_topp_triton.py
 +++ b/v1/sample/ops/topk_topp_triton.py
 @@ -166,7 +166,9 @@ def _supported_device() -> bool:
@@ -4568,6 +5072,20 @@ index ab028d0..c4f2b1c 100644
          return self.gpu
  
  
+diff --git a/v1/worker/gpu/dp_utils.py b/v1/worker/gpu/dp_utils.py
+index 906e2ee..dcc51e7 100644
+--- a/v1/worker/gpu/dp_utils.py
++++ b/v1/worker/gpu/dp_utils.py
+@@ -319,7 +319,8 @@ def dispatch_cg_and_sync_dp(
+         if (
+             allow_ubatching
+             and parallel_config is not None
+-            and parallel_config.dbo_schedule == "all-reduce-overlap"
++            # agx-ai: and offload-overlap
++            and parallel_config.dbo_schedule in ("all-reduce-overlap", "offload-overlap")
+             and check_ubatch_thresholds(
+                 parallel_config, num_tokens, uniform_decode=uniform_decode
+             )
 diff --git a/v1/worker/gpu/mm/encoder_runner.py b/v1/worker/gpu/mm/encoder_runner.py
 index 0a499cd..ad21d1c 100644
 --- a/v1/worker/gpu/mm/encoder_runner.py
@@ -4644,8 +5162,54 @@ index 0a499cd..ad21d1c 100644
  
                  req_start_pos = int(query_start_loc[i]) + start_pos - cur_query_start
                  # Attach modality and placement for the Omni interleaved merge.
+diff --git a/v1/worker/gpu/model_runner.py b/v1/worker/gpu/model_runner.py
+index 8dc1aaa..95ce7c1 100644
+--- a/v1/worker/gpu/model_runner.py
++++ b/v1/worker/gpu/model_runner.py
+@@ -1749,6 +1749,28 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+             input_batch = self.pcp_manager.partition_batch(input_batch, batch_desc)
+         return input_batch
+ 
++    def _has_last_prefill_chunk(self, scheduler_output: SchedulerOutput) -> bool:
++        """agx-ai: whether a request's prefill ends in this step.
++
++        With Mamba prefix caching, the scheduler may let the backend save the
++        prompt's last cacheable state (the prefill checkpoint) inside the last
++        chunk, at an offset aligned to the chunk's start. A microbatch split at
++        the chunk's midpoint moves the query starts off that alignment, so
++        neither microbatch writes the checkpoint, and the prefix cache would
++        serve the block's stale state to the next request with that prefix.
++        Such steps run as one batch.
++        """
++        states = self.req_states
++        for req_id, num_tokens in scheduler_output.num_scheduled_tokens.items():
++            req_idx = states.req_id_to_index.get(req_id)
++            if req_idx is None:
++                continue
++            computed = int(states.num_computed_prefill_tokens[req_idx])
++            prefill_len = int(states.prefill_len.np[req_idx])
++            if computed < prefill_len <= computed + num_tokens:
++                return True
++        return False
++
+     def prepare_attn(
+         self, input_batch: InputBatch
+     ) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
+@@ -1999,7 +2021,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+             num_active_loras=num_active_loras,
+             parallel_config=self.parallel_config,
+             allow_ubatching=(
+-                self.ubatch_runner is not None and not skip_attn_for_dummy_run
++                self.ubatch_runner is not None
++                and not skip_attn_for_dummy_run
++                # agx-ai: the checkpoints' rows and offsets are those of the whole batch.
++                and not scheduler_output.mamba_prefill_checkpoints
++                and (dummy_run or not self._has_last_prefill_chunk(scheduler_output))
+             ),
+             uniform_decode=uniform_tok_count == self.decode_query_len,
+             allow_skip_drafts=scheduler_output.skip_drafts,
 diff --git a/v1/worker/gpu/model_states/mamba_hybrid.py b/v1/worker/gpu/model_states/mamba_hybrid.py
-index 8ce3432..2d31412 100644
+index 8ce3432..4a03613 100644
 --- a/v1/worker/gpu/model_states/mamba_hybrid.py
 +++ b/v1/worker/gpu/model_states/mamba_hybrid.py
 @@ -133,6 +133,11 @@ class MambaHybridModelState(DefaultModelState):
@@ -4685,6 +5249,73 @@ index 8ce3432..2d31412 100644
  
          ctx.run_fused_precopy(
              num_reqs,
+@@ -252,7 +267,16 @@ class MambaHybridModelState(DefaultModelState):
+         ubatch_idx: int = 0,
+         model_specific_attn_metadata: ModelSpecificAttnMetadata | None = None,
+     ) -> dict[str, Any]:
+-        assert ubatch_idx == 0, "DBO is not supported"
++        # agx-ai: microbatches (dbo_schedule offload-overlap). A request split
++        # between them is one chunk whose Mamba state both update in turn, in the
++        # state slot of the whole batch: the first reads the previous chunk's
++        # state and writes its own, the second continues from it.
++        assert ubatch_idx == 0 or self.vllm_config.parallel_config.dbo_schedule == (
++            "offload-overlap"
++        ), "DBO is not supported"
++        full_batch = getattr(self, "ubatch_full_batch", None)
++        if full_batch is None:
++            full_batch = input_batch
+         assert model_specific_attn_metadata is None
+         if cudagraph_mode == CUDAGraphMode.FULL:
+             num_reqs = input_batch.num_reqs_after_padding
+@@ -287,7 +311,10 @@ class MambaHybridModelState(DefaultModelState):
+         num_decode_draft_tokens_cpu = None
+         if not for_capture and self.num_speculative_tokens > 0:
+             accepted_batch = self._mamba_num_accepted_tokens_batch
+-            if accepted_batch is None:
++            # agx-ai: the buffer holds one batch, so a microbatch gets its own
++            # tensor: the metadata of all microbatches is built before the first
++            # one runs, and the next one would overwrite its counts.
++            if accepted_batch is None or full_batch is not input_batch:
+                 num_accepted_tokens = self.num_accepted_tokens_gpu.new_ones(num_reqs)
+             else:
+                 num_accepted_tokens = accepted_batch[:num_reqs]
+@@ -322,18 +349,24 @@ class MambaHybridModelState(DefaultModelState):
+             aligned_index_builders = []
+             for group_idx, group_id in enumerate(ctx.mamba_group_ids):
+                 for group in attn_groups[group_id]:
+-                    builder = group.get_metadata_builder(0)
++                    builder = group.get_metadata_builder(ubatch_idx)
+                     if hasattr(builder, "mamba_aligned_state_indices"):
+                         aligned_index_builders.append((group_idx, builder))
+             if aligned_index_builders:
++                # agx-ai: the slots of the whole batch (see above), from its
++                # sequence lengths; the microbatch's requests start at its
++                # request slice's start.
++                req_start = 0
++                if full_batch is not input_batch:
++                    req_start = self.ubatch_req_start
+                 all_group_indices = ctx.compute_aligned_state_indices(
+-                    input_batch.seq_lens, num_reqs
+-                )
++                    full_batch.seq_lens, req_start + num_reqs
++                )[:, req_start:]
+                 assert ctx.aligned_state_indices is not None
+                 for group_idx, builder in aligned_index_builders:
+                     aligned = all_group_indices[group_idx]
+                     builder.mamba_aligned_state_indices = aligned
+-                    if isinstance(builder, Mamba2AttentionMetadataBuilder):
++                    if full_batch is input_batch and isinstance(builder, Mamba2AttentionMetadataBuilder):
+                         graph_size = builder.decode_cudagraph_max_bs
+                         accepted = self._mamba_num_accepted_tokens_batch
+                         builder.bind_mrv2_graph_inputs(
+@@ -365,6 +398,7 @@ class MambaHybridModelState(DefaultModelState):
+             model_specific_attn_metadata=mamba_attn_metadata,
+             for_cudagraph_capture=for_capture,
+             rswa_prefix_lens=input_batch.prompt_lens,
++            ubatch_idx=ubatch_idx,
+         )
+         if self._use_replayssm_trackers:
+             self._replayssm_query_start_loc = None
 diff --git a/v1/worker/gpu/sample/penalties.py b/v1/worker/gpu/sample/penalties.py
 index cbe37f7..28e224c 100644
 --- a/v1/worker/gpu/sample/penalties.py
@@ -4897,6 +5528,101 @@ index 60bf3ba..3035d54 100644
          current_stream = torch.accelerator.current_stream(self.device)
          self.copy_stream.wait_stream(current_stream)
          with stream(self.copy_stream, current_stream):
+diff --git a/v1/worker/gpu/ubatch_utils.py b/v1/worker/gpu/ubatch_utils.py
+index 60eda93..5f59883 100644
+--- a/v1/worker/gpu/ubatch_utils.py
++++ b/v1/worker/gpu/ubatch_utils.py
+@@ -202,6 +202,13 @@ def _slice_input_batch(
+             req_start:req_stop
+         ],
+         is_prefilling_np=input_batch.is_prefilling_np[req_start:req_stop],
++        # agx-ai: the microbatch's requests only (a batch of a decode and a
++        # prefill split into microbatches, max_num_seqs > 1).
++        num_draft_tokens_per_req=(
++            None
++            if input_batch.num_draft_tokens_per_req is None
++            else input_batch.num_draft_tokens_per_req[req_start:req_stop]
++        ),
+         prefill_runs_as_decode_np=(
+             None
+             if input_batch.prefill_runs_as_decode_np is None
+@@ -405,6 +412,9 @@ class UBatchRunner:
+         attn_metadata = []
+         slot_mappings_by_layer = []
+         is_padding = []
++        # agx-ai: the whole batch, for model states whose per-microbatch
++        # metadata depends on it (MambaHybridModelState: the state slots).
++        self.model_state.ubatch_full_batch = input_batch
+         for i, ubatch_slice in enumerate(ubatch_slices):
+             ubatch = _slice_input_batch(
+                 input_batch,
+@@ -417,6 +427,7 @@ class UBatchRunner:
+                 cp_interleave=self.cp_interleave,
+             )
+             ubatch_slot_mappings = slot_mappings[:, ubatch_slice.token_slice]
++            self.model_state.ubatch_req_start = ubatch_slice.request_slice.start
+             ubatch_block_tables = tuple(
+                 block_table[ubatch_slice.request_slice] for block_table in block_tables
+             )
+@@ -438,6 +449,7 @@ class UBatchRunner:
+                 build_slot_mappings_by_layer(ubatch_slot_mappings, self.kv_cache_config)
+             )
+             is_padding.append(ubatch.is_padding)
++        self.model_state.ubatch_full_batch = None
+ 
+         return UBatchState(
+             slices=ubatch_slices,
+@@ -564,13 +576,18 @@ class UBatchRunner:
+         stack.enter_context(self.sm_control)
+ 
+         threads = []
+-        for ubatch_context, ubatch_slice in zip(ubatch_contexts, ubatch_slices):
++        # agx-ai: model-specific inputs per microbatch (Qwen4ExpModelState: the
++        # PLE n-gram context).
++        slice_extra = getattr(self.model_state, "slice_ubatch_model_inputs", None)
++        for i, (ubatch_context, ubatch_slice) in enumerate(
++            zip(ubatch_contexts, ubatch_slices)
++        ):
++            inputs = slice_model_inputs(model_inputs, ubatch_slice.token_slice)
++            if slice_extra is not None:
++                inputs = slice_extra(inputs, model_inputs, ubatch_slice.token_slice, i)
+             thread = threading.Thread(
+                 target=run_ubatch,
+-                args=(
+-                    ubatch_context,
+-                    slice_model_inputs(model_inputs, ubatch_slice.token_slice),
+-                ),
++                args=(ubatch_context, inputs),
+             )
+             threads.append(thread)
+             thread.start()
+@@ -620,7 +637,8 @@ def maybe_build_ubatch_runner(
+     """Build the microbatch runner, or None when DBO is not in use.
+ 
+     With more than one DP rank, the DP handshake agrees on each split. With one
+-    DP rank, only `all-reduce-overlap` splits, as a local decision.
++    DP rank, only `all-reduce-overlap` (and agx-ai's `offload-overlap`) splits,
++    as a local decision.
+     """
+     parallel_config = vllm_config.parallel_config
+     if not parallel_config.use_ubatching:
+diff --git a/v1/worker/gpu_worker.py b/v1/worker/gpu_worker.py
+index 7879d22..9d1dfe2 100644
+--- a/v1/worker/gpu_worker.py
++++ b/v1/worker/gpu_worker.py
+@@ -607,7 +607,11 @@ class Worker(WorkerBase):
+         # DSpark target and draft CUDA graphs retain workspace views concurrently.
+         pc = self.vllm_config.parallel_config
+         # all-reduce-overlap runs both microbatches on one stream: one workspace set.
+-        per_ubatch = pc.enable_dbo and pc.dbo_schedule != "all-reduce-overlap"
++        # agx-ai: offload-overlap too.
++        per_ubatch = pc.enable_dbo and pc.dbo_schedule not in (
++            "all-reduce-overlap",
++            "offload-overlap",
++        )
+         num_ubatches = 2 if per_ubatch else 1
+         init_workspace_manager(
+             self.device,
 diff --git a/v1/worker/utils.py b/v1/worker/utils.py
 index 072ddc4..5a74113 100644
 --- a/v1/worker/utils.py

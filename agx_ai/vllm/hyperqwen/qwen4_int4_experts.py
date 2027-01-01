@@ -3,7 +3,7 @@
 HyperQwen's ``qwen4/scripts/int4_experts.py`` (https://github.com/syv-ai/HyperQwen, Apache-2.0) does this from a
 GPTQ checkpoint (``qweight``/``qzeros``/``scales``). This is the same conversion from compressed-tensors'
 ``pack-quantized`` format, e.g. processreap/Qwen4-35B-A3B-W4A16 (4 bits, symmetric, group size 128, no ``g_idx``),
-which ``../../../vllm-rtx3090-qwen4`` serves. Per expert projection:
+which ``../../../vllm-rtx3090/qwen4.md`` serves. Per expert projection:
 
   weight       = weight_packed   int32 [out, in/8]: value k of a row at bits 4*(k%8), stored as q+8 (uint4b8)
   weight_scale = weight_scale    bf16 [out, in/group_size]

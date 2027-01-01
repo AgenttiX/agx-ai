@@ -15,7 +15,7 @@ from agx_ai.utils import docker, misc
 
 FLASH_NEXT = setups.REPO_DIR / "vllm-rtx3090-flash-next"
 HYPERQWEN = setups.REPO_DIR / "vllm-rtx3090-hyperqwen"
-QWEN4 = setups.REPO_DIR / "vllm-rtx3090-qwen4"
+RTX3090 = setups.REPO_DIR / "vllm-rtx3090"
 HYPERQWEN_QWEN4 = setups.REPO_DIR / "vllm-rtx3090-hyperqwen-qwen4"
 
 
@@ -35,7 +35,7 @@ def test_published_ports() -> None:
     assert docker.published_ports(config) == {"9931"}
 
 
-def test_conflicting_containers() -> None:
+def test_conflicting_containers(monkeypatch: pytest.MonkeyPatch) -> None:
     config = {"name": "vllm-rtx3090-flash-next", "services": {"s": {"ports": [{"published": "9931"}]}}}
     containers = [
         docker.Container("vllm-flash-next", "vllm-rtx3090-flash-next", str(FLASH_NEXT), frozenset({"9931"})),
@@ -51,11 +51,19 @@ def test_conflicting_containers() -> None:
     # Only the port for a configuration without listed conflicts
     names = [c.name for c in setups.conflicting_containers(HYPERQWEN, {**config, "name": "x"}, containers)]
     assert names == ["vllm-flash-next", "llama-cpp-rtx3090"]
-    # Qwen4 stops Flash-Next's containers on other ports too (its Radeon VII worker)
+    # Qwen4 (another Compose file of vllm-rtx3090) stops Flash-Next's containers on other ports too (its Radeon VII
+    # worker), and those of the other project in its own directory
+    monkeypatch.setenv("COMPOSE_FILE", "docker-compose.qwen4.yml")
     worker = docker.Container("rvii-experts", "vllm-rtx3090-flash-next", str(FLASH_NEXT), frozenset())
-    names = [c.name for c in setups.conflicting_containers(QWEN4, {**config, "name": "vllm-rtx3090-qwen4"},
+    names = [c.name for c in setups.conflicting_containers(RTX3090, {**config, "name": "vllm-rtx3090-qwen4"},
                                                         [*containers, worker])]
     assert names == ["vllm-flash-next", "llama-cpp-rtx3090", "radeon", "vllm-rtx3090", "rvii-experts"]
+    # The other models of vllm-rtx3090 stop Qwen4's services without a port, and leave the Radeon VII's servers
+    monkeypatch.delenv("COMPOSE_FILE")
+    vision = docker.Container("qwen4-rvii-vision", "vllm-rtx3090-qwen4", str(RTX3090), frozenset())
+    names = [c.name for c in setups.conflicting_containers(RTX3090, {**config, "name": "vllm-rtx3090"}, [
+        *containers, vision])]
+    assert names == ["vllm-flash-next", "llama-cpp-rtx3090", "qwen4-rvii-vision"]
 
 
 def test_big_machine_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -186,7 +194,7 @@ def test_companions(host: FakeHost) -> None:
         for companion in setup.companions:
             assert (setups.REPO_DIR / companion / "docker-compose.yml").is_file(), name
             assert companion not in setup.conflicts
-    assert "vllm-radeon-vii-embedding" in setups.SETUPS["vllm-rtx3090-qwen4"].conflicts
+    assert "vllm-radeon-vii-embedding" in setups.SETUPS["vllm-rtx3090/docker-compose.qwen4.yml"].conflicts
 
 
 def test_companions_first(host: FakeHost) -> None:

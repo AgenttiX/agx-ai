@@ -156,7 +156,7 @@ latest tag for Gemma 4 and Qwen3.5/3.6). The patch has the hooks of `vllm-intel.
     NVIDIA GPUs (`AGX_QWEN4_DEFER_SHARED=0`: off).
   - `mtp.py`: the drafter's logits only for the most frequent tokens
     ([`qwen4_draft_vocab.py`](../agx_ai/vllm/intel/qwen4_draft_vocab.py); `QWEN4_DRAFT_VOCAB=path:N`, default the first
-    49152 of `draft_vocab.txt` of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4/README.md), empty: all tokens).
+    49152 of `draft_vocab.txt` of [`../vllm-rtx3090/qwen4.md`](../vllm-rtx3090/qwen4.md), empty: all tokens).
 - `models/qwen4_exp/common/ops/ple.py`: `ple_conv.cl` for the PLE convolution, whose Triton kernels were miscompiled.
   (From 2026-12-08 to 2026-12-11, a flag of them was a compile-time constant instead, which fixed only the garbage with
   MTP.)

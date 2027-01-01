@@ -215,7 +215,7 @@ model_list:
     model_info:
       <<: *with-vision
       # The model's maximum, in ../vllm-rtx3090-hyperqwen-qwen4 (the default). Its docker-compose.512k.yml,
-      # ../vllm-rtx3090-qwen4 and ../llama-cpp-rtx3090 serve less on the same port: remove this line when they run.
+      # ../vllm-rtx3090/qwen4.md and ../llama-cpp-rtx3090 serve less on the same port: remove this line when they run.
       max_input_tokens: 1048576
 
   - model_name: agx-z2e/PhaiModelLab/Phai-A1-35B-1M

@@ -21,7 +21,7 @@ docker build -f vllm/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm:v0.34 .
 ```
 
 The tag `v0.34` is used by [`../vllm-rtx3070`](../vllm-rtx3070),
-`v0.35` by [`../vllm-rtx3090`](../vllm-rtx3090), and `v0.36` by [`../vllm-t550`](../vllm-t550) (since 2026-12-29),
+and `v0.36` by [`../vllm-t550`](../vllm-t550) (since 2026-12-29), [`../vllm-rtx3090`](../vllm-rtx3090) (since 2027-01-01, also for Qwen4),
 [`../vllm-rtx-a4000`](../vllm-rtx-a4000) and the embedding and reranker servers of
 [`../vllm-rtx-a4000-hyperqwen-qwen4`](../vllm-rtx-a4000-hyperqwen-qwen4) (since 2026-12-31). For gfx906 (Radeon VII), see
 [`../vllm-radeon-vii`](../vllm-radeon-vii) instead. [`../vllm-t480`](../vllm-t480) (Pascal) applies `v0.36.patch`
@@ -61,6 +61,13 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
   - Upstream's Triton kernel for the hyper-connections' down projection reads `weight`, which int4 layers do not have:
     they skip it.
   - PyTorch is still 2.14.0, so the sleeping wait (below) stays.
+  - **Qwen4-35B-A3B on the RTX 3090** (2027-01-01): `qwen4.patch` of the former image `vllm-qwen4` (the nightly of 2026-12-11, whose commits
+    v0.36.0 has) merged into `v0.36.patch`, with its new modules in [`../agx_ai/vllm/patches/qwen4_exp`](../agx_ai/vllm/patches/qwen4_exp)
+    and the draft vocabulary in [`qwen4_draft_vocab.txt`](qwen4_draft_vocab.txt): the experts and the vision tower on a Radeon VII, the
+    micro-batches for it, decode kernels and the indexer's tiles for Ampere ([`../vllm-rtx3090/qwen4.md`](../vllm-rtx3090/qwen4.md)). The
+    kernels are used from sm_80 to below sm_90 only, and the rest needs its environment variables or settings, so that
+    the T550 and the MX150 keep their paths (not run there since). One difference for all GPUs: mixing projections of the hyper-connections that
+    the checkpoint leaves in BF16 are built as unquantized layers.
 - **The tags `v0.35` and `latest`** (2026-12-10, x86-64 only; `latest` since 2026-12-11): `vllm/vllm-openai:v0.35.0` (Python 3.14, CUDA 13.2) with
   [`v0.35.patch`](v0.35.patch) and, since 2026-12-12, [`v0.35-offload.patch`](v0.35-offload.patch) on top of it (the
   Dockerfile's `PATCH` takes several patches), used by [`../vllm-rtx3090`](../vllm-rtx3090) and [`../vllm-t550`](../vllm-t550)
@@ -604,7 +611,7 @@ to vLLM built from source with CUDA 12.6, as the CUDA 13 base image cannot run o
     the GPU.
   - Qwen4-35B-A3B's MTP drafter with experts and embeddings in pinned RAM (2026-12-06, for all GPUs): the drafter
     shares the target's embedding and lm_head instead of creating its own (`models/qwen4_exp/nvidia/mtp.py`, as
-    [`../vllm-rtx3090-qwen4/qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch)), remaps the compressed-tensors `ignore`
+    [`v0.36.patch`](v0.36.patch)), remaps the compressed-tensors `ignore`
     list of its quantization config to vLLM's module names, passes its layers to the offloader, and builds its
     hyper-connection mixer in the model's dtype instead of BF16. Routed experts listed in `cpu-offload-params` are
     created directly in pinned RAM with the UVA backend (`fused_moe/routed_experts.py`, `offloader/uva.py`), and the

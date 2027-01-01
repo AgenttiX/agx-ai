@@ -4,7 +4,7 @@
 The drafter takes the argmax of its logits for each drafted token and shares the target's lm_head: 248320 rows of
 int4, 0.25 GB read per drafted token. The target verifies every drafted token, so drafting only from the most frequent
 tokens does not change the output; the other tokens are just never drafted. The list and the method are those of the
-RTX 3090 (../../../vllm-rtx3090-qwen4/draft_vocab.txt, ../draft_vocab.py).
+RTX 3090 (../../../vllm/qwen4_draft_vocab.txt, ../draft_vocab.py).
 
 ``QWEN4_DRAFT_VOCAB`` is a file of token ids, the most frequent first, one per line; ``path:N`` takes the first N, and
 an empty value drafts from the whole vocabulary. The rows are copied from the target's lm_head at the first use, in

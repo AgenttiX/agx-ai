@@ -8,7 +8,7 @@
 #   Qwen3-VL-Embedding-2B on GPU 1 and Qwen3-VL-Reranker-2B on GPU 0 (profile embedding)
 # - tp2: HyperQwen alone, with more KV cache
 # - tp2-1m: HyperQwen alone with the model's 1M tokens, one request at a time (HOST_KV)
-# - 1gpu: the image of ../vllm-rtx3090-qwen4 on GPU 1, with part of the experts in RAM (profile 1gpu)
+# - 1gpu: the image of ../vllm-rtx3090/qwen4.md on GPU 1, with part of the experts in RAM (profile 1gpu)
 
 services:
   # HyperQwen's Qwen4 track (https://github.com/syv-ai/HyperQwen/tree/main/qwen4): vLLM nightly 3a3294feb with vLLM PR
@@ -88,7 +88,7 @@ services:
       PORT: "8000"
       # Only vLLM's startup check of the free memory (the KV cache is KVM): lower next to the embedding server.
       QWEN4_GPU_UTIL: ${QWEN4_GPU_UTIL:-0.9}
-    # The media limits of ../vllm-rtx3090-qwen4 replace the launcher's (one image, no video): up to 64 images per
+    # The media limits of ../vllm-rtx3090/qwen4.md replace the launcher's (one image, no video): up to 64 images per
     # request (agents collect screenshots), each scaled down to 1 megapixel (~1000 tokens), and 1 video, sampled at 2
     # frames per second, at most 64 frames and 12.6 megapixels over all frames (~6000 tokens); no encoder profiling,
     # which would run the tower at startup. transformers 5 takes the pixel limits as "size".
@@ -120,8 +120,9 @@ services:
       # The first start compiles for ~8 minutes.
       start_period: 20m
 
-  # One GPU: the image of ../vllm-rtx3090-qwen4 (vLLM nightly b94097132 + qwen4.patch; Built by
-  # ../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml).
+  # One GPU: the image of ../vllm-rtx3090/qwen4.md (vLLM nightly b94097132 + qwen4.patch; Built by
+  # a workflow that was removed on 2027-01-01, when the patch became a part of ../vllm/v0.36.patch). The published image
+  # stays; to update, test ghcr.io/agenttix/agx-ai/vllm:v0.36 here (its "stream" vision is ../agx_ai/vllm/patches/cpu_vision.py).
   qwen4-1gpu:
     image: ghcr.io/agenttix/agx-ai/vllm-qwen4:latest
     container_name: vllm-qwen4-1gpu
@@ -145,7 +146,7 @@ services:
       VLLM_SPARSE_INDEXER_MAX_LOGITS_MB: "128"
       TRITON_CACHE_DIR: /root/.cache/vllm/triton
       TORCHINDUCTOR_CACHE_DIR: /root/.cache/vllm/inductor
-      # The MTP drafter drafts from the 49152 most frequent tokens (qwen4.patch, ../vllm-rtx3090-qwen4/README.md).
+      # The MTP drafter drafts from the 49152 most frequent tokens (qwen4.patch, ../vllm-rtx3090/qwen4.md).
       QWEN4_DRAFT_VOCAB: /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/draft_vocab.txt:49152
       # Images and videos with the vision tower on the GPU and its weights in pinned RAM, or on the CPU with
       # QWEN4_VISION_DEVICE=cpu (16 threads, as the machine is shared), as in the service above. vLLM's Qwen3-VL video

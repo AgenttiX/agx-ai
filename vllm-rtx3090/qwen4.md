@@ -1,5 +1,7 @@
 # Qwen4-35B-A3B with vLLM on the RTX 3090 of agx-z2e
 
+The other models of this directory are in [`README.md`](README.md).
+
 | Model | Context | VRAM | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|
 | [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), processreap/Qwen4-35B-A3B-W4A16 (GPTQ int4) with Qwen's updated MTP drafter of 2026-12-07 (its experts in int4) and an int8 lm_head ([Checkpoint](#checkpoint)), FP8 KV cache, FP16 Gated DeltaNet state, MTP 3 | 129024 | 21284 MiB peak with a 127524-token prompt (22792 MiB with the desktop) | ~45 GB (the container: mostly pinned, the PLE n-gram table of 41.9 GB and the token embedding) | chat 267 t/s, 264-278 t/s at 6.4-100k, edits 401 t/s | 7410-7960 t/s at 6.4-128k | Since 2026-12-09 with decode kernels of `qwen4.patch`, drafting from the 49152 most frequent tokens and humming for the dense layers: +23-33 % ([Decode kernels](changelog.md#decode-kernels-2026-12-09)). 2.6 times as fast as [llama.cpp](../llama-cpp-rtx3090/README.md#qwen4-35b-a3b) (chat 103 t/s, prompts 1750-2440 t/s), which gives 262144 tokens of context instead |
@@ -10,26 +12,26 @@
 Files:
 - [`config-qwen4-35b-a3b.yaml`](config-qwen4-35b-a3b.yaml): the `vllm serve --config` with 129024 tokens and no Radeon VII,
   every setting commented with its measured reason
-  (`QWEN4_CONFIG=config-qwen4-35b-a3b.yaml docker compose up -d vllm`),
+  (`QWEN4_CONFIG=config-qwen4-35b-a3b.yaml docker compose -f docker-compose.qwen4.yml up -d vllm`),
 - [`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml): the variant with 262144 tokens of context
-  (`QWEN4_CONFIG=config-qwen4-35b-a3b-262k.yaml docker compose up -d`; its checkpoint needs `--hc-bits 8`, see
+  (`QWEN4_CONFIG=config-qwen4-35b-a3b-262k.yaml docker compose -f docker-compose.qwen4.yml up -d`; its checkpoint needs `--hc-bits 8`, see
   [Checkpoint](#checkpoint)),
 - [`config-qwen4-35b-a3b-262k-rvii.yaml`](config-qwen4-35b-a3b-262k-rvii.yaml) and
   [`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml): the variants with 262144 and 1048576
   tokens and the experts of 4 or 29 layers on the Radeon VII (each config's line `# rvii-layers: ...`), with the
   worker of [`rvii_experts/`](rvii_experts/README.md) (the image `ghcr.io/agenttix/agx-ai/qwen4-rvii-experts`, the
   compose service `rvii-experts`, which idles with the other configs); the 1M one is the default of the compose file,
-- [`docker-compose.yml`](docker-compose.yml): port 9931 and the model name `Qwen/Qwen4-35B-A3B`, the same as
+- [`docker-compose.qwen4.yml`](docker-compose.qwen4.yml): port 9931 and the model name `Qwen/Qwen4-35B-A3B`, the same as
   [`../llama-cpp-rtx3090`](../llama-cpp-rtx3090) (stop that one and the other servers of the RTX 3090 first), and
-  the service `rvii-vision` for images and videos (the vision tower on the Radeon VII),
-- [`Dockerfile`](Dockerfile) and [`qwen4.patch`](qwen4.patch): vLLM's nightly image of 2026-12-11 (commit b94097132,
-  CUDA 13.2, pinned by digest; `vllm/vllm-openai:qwen4` until then, see
-  [The nightly of 2026-12-11](changelog.md#the-nightly-of-2026-12-11)) with the fixes below and [`draft_vocab.txt`](draft_vocab.txt) (the token ids that the
-  MTP drafter drafts from, [Decode kernels](changelog.md#decode-kernels-2026-12-09); the build context is the root of the
-  repository), built by
-  [`../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml`](../.github/workflows/deploy-docker-vllm-rtx3090-qwen4.yml)
-  as `ghcr.io/agenttix/agx-ai/vllm-qwen4`.
-  Not the generic image of [`../vllm`](../vllm): the Qwen4 implementation of v0.35.0 is older than that of both.
+  the service `rvii-vision` for images and videos (the vision tower on the Radeon VII). A Compose project of its own
+  (`vllm-rtx3090-qwen4`) next to the one of [`docker-compose.yml`](docker-compose.yml) for the other models,
+- the image `ghcr.io/agenttix/agx-ai/vllm:v0.36` of [`../vllm`](../vllm/README.md), the same as for the other models (since
+  [2027-01-01](changelog.md#vllm-v0360-and-the-generic-image-2027-01-01)): vLLM v0.36.0 with [`../vllm/v0.36.patch`](../vllm/v0.36.patch), which has
+  the fixes below, the modules of [`../agx_ai/vllm/patches/qwen4_exp`](../agx_ai/vllm/patches/qwen4_exp), and
+  [`../vllm/qwen4_draft_vocab.txt`](../vllm/qwen4_draft_vocab.txt) (the token ids that the MTP drafter drafts from,
+  [Decode kernels](changelog.md#decode-kernels-2026-12-09)). Until then this configuration was the directory `vllm-rtx3090-qwen4`
+  with an image of its own, `ghcr.io/agenttix/agx-ai/vllm-qwen4` (the nightly of 2026-12-11 with `qwen4.patch`), which is no
+  longer built; what this page calls `qwen4.patch` is now a part of `v0.36.patch`.
 
 [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md) serves the same model with HyperQwen's
 image (the default of agx-z2e since 2026-12-15): one request at a time, 524288 tokens (the K/V in RAM), images and
@@ -38,13 +40,13 @@ videos with the vision tower on the Radeon VII, and on 2026-12-15 chat
 (against the 129k configuration: chat +10 %, the same at depth, edits +42 %).
 
 Until 2026-12-15 this was the default configuration of agx-z2e for `uv run agx-ai start` (now
-[`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md)); `uv run agx-ai start vllm-rtx3090-qwen4` (from the root of the repository) pulls
+[`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md)); `COMPOSE_FILE=docker-compose.qwen4.yml uv run agx-ai start vllm-rtx3090` (from the root of the repository) pulls
 the images, stops the other configurations of the RTX 3090 and the Radeon VII and starts this one. By hand:
 
 ```sh
 docker compose -f ../llama-cpp-rtx3090/docker-compose.yml stop
 docker compose -f ../vllm-rtx3090-flash-next/docker-compose.yml stop
-docker compose up -d
+docker compose -f docker-compose.qwen4.yml up -d
 ```
 
 ## Hardware
@@ -61,7 +63,7 @@ docker compose up -d
 | VRAM | 24 GB GDDR6X (24576 MiB) |
 | Second GPU (the `rvii` variants) | AMD Radeon VII: gfx906 (Vega 20), 60 CUs, 16 GB HBM2 (16368 MiB), PCIe 3.0 x16, ROCm 7.14 of the vLLM gfx906 image |
 
-See [`../vllm-rtx3090/README.md`](../vllm-rtx3090/README.md#hardware) for the details.
+See [`README.md`](README.md#hardware) for the details.
 
 ## The model in vLLM
 
@@ -70,7 +72,7 @@ sparse attention with an indexer), 256 experts with 8 active, 4 hyper-connection
 embedding table of 41 GB in BF16, which the model keeps in pinned RAM by default (`cpu_offload` of its engram
 config). Its QSA KV cache is BF16 or FP8 (on sm_86, FP8 is stored as bytes and converted in the kernel).
 
-### qwen4.patch
+### The Qwen4 changes of v0.36.patch (formerly qwen4.patch)
 
 Problems of vLLM on a 24 GB GPU, fixed in `vllm/models/qwen4_exp/` and a few files of vLLM. The nightly of 2026-12-11
 does items 1, 3 and the PLE table of item 5 by itself, so they are no longer in the patch:
@@ -103,7 +105,7 @@ does items 1, 3 and the PLE table of item 5 by itself, so they are no longer in 
 9. vLLM refused CPU KV offloading with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (`config/vllm.py`); the
    native offloading registers no GPU memory, so the patch allows it (as [`../vllm/v0.34.patch`](../vllm/v0.34.patch)).
 10. The vision tower outside the RTX 3090 with `QWEN38_VISION_DEVICE=rvii` (or `cpu`): the model builds the
-    `CpuVisionTower` of [`../agx_ai/vllm/hyperqwen/cpu_vision.py`](../agx_ai/vllm/hyperqwen/cpu_vision.py) (copied
+    `CpuVisionTower` of [`../agx_ai/vllm/patches/cpu_vision.py`](../agx_ai/vllm/patches/cpu_vision.py) (copied
     into the image), which sends the pixels to the Radeon VII's vision service, and the encoder runner leaves the
     encoder's inputs on the CPU (`mm_encoder_inputs_on_cpu`, as in [`../vllm/v0.34.patch`](../vllm/v0.34.patch)).
     See [Images and videos](#images-and-videos-2026-12-06).
@@ -158,12 +160,12 @@ for f in model.safetensors.index.json model-00031-of-00033.safetensors model-000
   uvx --from huggingface_hub hf download Qwen/Qwen4-35B-A3B $f --revision e45bb9529f
 done
 docker run --rm --user 1000:1000 -v ~/.cache:/home/mika/.cache -e HF_HUB_CACHE=/home/mika/.cache/huggingface/hub \
-  -v $PWD/..:/work -w /work --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-qwen4:latest \
+  -v $PWD/..:/work -w /work --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm:v0.36 \
   -m agx_ai.vllm.quantize.qwen4_mtp_experts --lm-head-int8 --mtp-from Qwen/Qwen4-35B-A3B \
   processreap/Qwen4-35B-A3B-W4A16 /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8
 # For config-qwen4-35b-a3b-262k.yaml:
 docker run --rm --user 1000:1000 -v ~/.cache:/home/mika/.cache -e HF_HUB_CACHE=/home/mika/.cache/huggingface/hub \
-  -v $PWD/..:/work -w /work --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm-qwen4:latest \
+  -v $PWD/..:/work -w /work --entrypoint python3 ghcr.io/agenttix/agx-ai/vllm:v0.36 \
   -m agx_ai.vllm.quantize.qwen4_mtp_experts --lm-head-int8 --hc-bits 8 --mtp-from Qwen/Qwen4-35B-A3B \
   processreap/Qwen4-35B-A3B-W4A16 /home/mika/.cache/vllm-models/Qwen4-35B-A3B-W4A16-mtp1207-int4-lmh8-hc8
 ```

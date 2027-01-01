@@ -23,6 +23,9 @@ instead of 1.7 GB of RAM for Qwen4's), and the GEMMs and the attention run on th
 (cc_gemm_bf16w: FP32 activations and sums, BF16 weights; cc_attn_fp32) instead of cuBLAS's and PyTorch's
 (../vllm-t480/changelog.md#the-streamed-towers-kernels-2026-12-22). On the T480, a 1-megapixel image in 8.2 s with at
 most 118 MiB of VRAM, outputs within 2e-5 of the CPU's (29 s).
+
+QWEN38_VISION_DEVICE=rvii: the normalized pixels go to the vision service on the Radeon VII (qwen4_exp/rvii_vision.py,
+../../../vllm-rtx3090/qwen4.md), and the CPU computes only if the service fails or does not run.
 """
 
 from collections.abc import Iterable
@@ -54,8 +57,8 @@ def _device() -> str:
 
 
 def cpu_vision_enabled() -> bool:
-    """Whether this module replaces vLLM's vision tower (QWEN38_VISION_DEVICE=cpu or stream)."""
-    return _device() in ("cpu", "stream")
+    """Whether this module replaces vLLM's vision tower (QWEN38_VISION_DEVICE=cpu, rvii or stream)."""
+    return _device() in ("cpu", "rvii", "stream")
 
 
 def _register_gpu_attention() -> None:
@@ -454,6 +457,14 @@ class CpuVisionTower(nn.Module):
                 if hasattr(self.input_norm, "forward_native"):
                     pixel_values = self.input_norm.forward_native(pixel_values, torch.float32)
                 pixel_values = pixel_values.to(torch.float32)
+                if _device() == "rvii":
+                    # Not in the images that have only this module
+                    from .rvii_vision import remote_embeddings, socket_path  # noqa: PLC0415  # pyrefly: ignore
+
+                    try:
+                        return remote_embeddings(socket_path(), pixel_values, grid).to(device=target)
+                    except Exception as exc:  # noqa: BLE001 - the service is down or failed: use the CPU
+                        logger.warning("Radeon VII vision service failed (%r); computing on the CPU", exc)
                 if self._streamed is not None:
                     embeds = self._run_streamed(self._streamed, pixel_values, grid, target)
                     if embeds is not None:

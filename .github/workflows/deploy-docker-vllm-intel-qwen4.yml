@@ -12,7 +12,7 @@ on:
       - "vllm-intel/kernels/**"
       - "agx_ai/vllm/intel/*.py"
       - "agx_ai/vllm/quantize/qwen4_mtp_experts.py"
-      - "vllm-rtx3090-qwen4/draft_vocab.txt"
+      - "vllm/qwen4_draft_vocab.txt"
       - ".github/workflows/deploy-docker-vllm-intel-qwen4.yml"
   workflow_dispatch:
 # A new commit cancels the build of an older one on the same branch, to save GitHub Actions minutes.

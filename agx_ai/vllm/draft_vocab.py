@@ -3,7 +3,7 @@ r"""Rank the vocabulary of a model by how often its tokens occur, for drafting f
 An MTP drafter picks each drafted token by the argmax of its logits over the whole vocabulary (248320 rows of the
 lm_head for Qwen4-35B-A3B, ~0.6 ms per drafted token on an RTX 3090). The target verifies every drafted token, so
 drafting from the most frequent tokens only does not change the output; a token outside the subset is just never
-drafted. ``QWEN4_DRAFT_VOCAB`` of ``vllm-rtx3090-qwen4`` (``draft_vocab.py`` in its ``qwen4.patch``) reads the file
+drafted. ``QWEN4_DRAFT_VOCAB`` of ``vllm-rtx3090/qwen4.md`` (``patches/qwen4_exp/draft_vocab.py``) reads the file
 that this writes: the token ids, most frequent first, one per line (``path:N`` takes the first N).
 
 The frequencies come from a running OpenAI-compatible vLLM server of the model, in equal parts:
@@ -18,7 +18,7 @@ standard library, which its code-context and edit tests use) out of the corpus, 
 test of the subset.
 
     uv run -m agx_ai.vllm.draft_vocab --url http://localhost:9931 --env-file llama-cpp/llama-cpp.env \
-        --corpus ~/Git/agx-ai /path/to/site-packages/vllm --out vllm-rtx3090-qwen4/draft_vocab.txt
+        --corpus ~/Git/agx-ai /path/to/site-packages/vllm --out vllm/qwen4_draft_vocab.txt
 """
 
 from __future__ import annotations

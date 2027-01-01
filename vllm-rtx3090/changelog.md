@@ -1,7 +1,70 @@
 # Changelog
 
-The results of earlier configurations and experiments, moved from [`README.md`](README.md) on 2026-12-21 so that it
-describes only the current configuration. The sections are in the order in which they were in the README.
+The results of earlier configurations and experiments, of Qwen4, moved from its README (now [`qwen4.md`](qwen4.md)) on 2026-12-21 so that it
+describes only the current configuration. The sections are in the order in which they were in that README, and the new ones,
+also of the other models, are at the top. Older results of the other models are in [`README.md`](README.md).
+
+## vLLM v0.36.0 and the generic image (2027-01-01)
+
+[`docker-compose.yml`](docker-compose.yml) from the image tag `v0.35` to `v0.36` (vLLM v0.36.0), and Qwen4 from an image of its own
+(`vllm-qwen4`, the nightly `0.35.0rc1.dev807` of 2026-12-11) to the same tag. v0.36.0 was branched on 2026-12-15 and has everything that
+the nightly was needed for. All comparisons are quick ones (the `update-vllm` skill: one start per image, back to back, one request per
+test), so do not compare these numbers with those of the README: they show regressions, not records.
+
+### Qwen3.8-27B
+
+[`config-qwen3.8-27b.yaml`](config-qwen3.8-27b.yaml) without changes:
+
+| | v0.35.0 | v0.36.0 |
+|---|---|---|
+| Chat | 86.1 t/s | 87.4 t/s |
+| 32k tokens of context: prompt / generation | 1573 / 85.5 t/s | 1538 / 87.0 t/s |
+| Code edit: prompt / generation | 1814 / 121.5 t/s | 1726 / 121.1 t/s |
+| KV cache | 166382 tokens | 166382 tokens |
+| Peak VRAM of the server | 20674 MiB | 20616 MiB |
+| Retrieval at 8k tokens | 41/44 | 41/44, the same 44 answers, mean KLD 0.0003 |
+
+The prompt of 2.2k tokens in the edit test was 5 % slower in its single run, the one of 32k tokens 2 %.
+
+Not tested here with v0.36.0, as their checkpoints are not on this computer at the moment: Gemma 4 26B-A4B and 31B, DiffusionGemma and
+Phai-A1-35B-1M.
+
+### Qwen4-35B-A3B
+
+`qwen4.patch` is now a part of [`../vllm/v0.36.patch`](../vllm/v0.36.patch), and the image `vllm-qwen4` is no longer built. Compared with that image, with a
+test checkpoint that has the MTP head of the quantized checkpoint instead of Qwen's updated one of 2026-12-07 (so the speeds are not
+those of [`qwen4.md`](qwen4.md)).
+Where there are two numbers for the old image, they are two runs:
+
+| | 129k tokens, `vllm-qwen4` | 129k, v0.36.0 | 262k tokens and the Radeon VII, `vllm-qwen4` | 262k, v0.36.0 |
+|---|---|---|---|---|
+| Chat | 253 / 248 t/s | 251 t/s | 225 / 224 t/s | 231 t/s |
+| 32k tokens of context: prompt | 8048 / 8073 t/s | 7849 t/s | 7777 / 7816 t/s | 7892 t/s |
+| 32k tokens of context: generation (drafts accepted) | 258 / 254 t/s (47 / 46 %) | 247 t/s (44 %) | 262 / 243 t/s (58 / 52 %) | 203 t/s (36 %) |
+| Code edit | 331 / 333 t/s | 329 t/s | 303 / 297 t/s | 301 t/s |
+| Image of 1280x960 | - | - | 193 / 169 ms | 161 ms |
+| KV cache | 132791 tokens | 132791 tokens | 271469 tokens | 271469 tokens |
+| Peak VRAM of the server | 21272 MiB | 21128 MiB | 21264 MiB | 21104 MiB |
+| Retrieval at 8k tokens | 38/44 | 38/44 | 38/44 | 39/44 |
+
+- **The slow generation at 32k tokens with the Radeon VII was chance:** the steps were as fast (~95 per second), and only fewer drafts of
+  that one text were accepted. 48 requests with different seeds and ~28k tokens of code each (129k configuration): 51.8 ± 0.7 % of the drafts
+  accepted with the old image and 51.4 ± 1.0 % with the new one, 260.5 and 257.9 t/s, 102.1 steps per second with both.
+- **Answers:** 40 of 44 were the same with both images (mean KLD 0.031; with the Radeon VII 38 and 0.032). Two runs of the *same* image
+  had 41 (old, 0.018) and 37 (new, 0.037) in common, so this is the noise of this model.
+- Also checked: tool calls, prompts with 0-200 words, and images and a video with the vision tower on the Radeon VII (with the image
+  `vllm-gfx906:v0.36`).
+- The speed does not depend on other load of the CPU: the same with 11 and with 32 busy cores.
+- Not tested with v0.36.0: the default configuration ([`config-qwen4-35b-a3b-1m-rvii.yaml`](config-qwen4-35b-a3b-1m-rvii.yaml): 29 layers on the Radeon VII
+  and CPU KV offloading), and [`config-qwen4-35b-a3b-262k.yaml`](config-qwen4-35b-a3b-262k.yaml).
+
+### Configurations that stay on their versions
+
+- [`../vllm-rtx3090-muse-glimmer`](../vllm-rtx3090-muse-glimmer/README.md): Muse Glimmer 1.5 came to vLLM's main branch on 2026-12-21, after
+  v0.36.0 was branched. The preview image in use is newer than the release.
+- [`../vllm-rtx3090-hyperqwen`](../vllm-rtx3090-hyperqwen/README.md),
+  [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md) and
+  [`../vllm-rtx3090-flash-next`](../vllm-rtx3090-flash-next/README.md): third-party runtimes without a newer version.
 
 ## Optimization (2026-12-05, morning)
 
@@ -458,7 +521,7 @@ Generation slows by only 10 % from 100k to 1M tokens (~12.4 to ~13.8 ms per step
 
 Qwen updated the MTP weights of [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) on 2026-12-07
 (commit `e45bb9529f`, "to improve generation speed; the main model weights remain unchanged"). All configurations
-now use views with the new drafter (`--mtp-from Qwen/Qwen4-35B-A3B`, see [Checkpoint](README.md#checkpoint)): the views
+now use views with the new drafter (`--mtp-from Qwen/Qwen4-35B-A3B`, see [Checkpoint](qwen4.md#checkpoint)): the views
 `...-mtp1207-int4-lmh8` and `...-mtp1207-int4-lmh8-hc8` instead of `...-mtp-int4-lmh8(-hc8)`.
 
 Measured in the 1M configuration on test servers, alternating the variants, **with light desktop use** (a video call
@@ -523,7 +586,7 @@ The target's forward took ~8.0 ms, its lm_head 0.6 ms, and each of the 3 draft s
 lm_head: **15 % of the step went to the drafter's argmax over the whole vocabulary.** `qwen4.patch` now has:
 
 1. **The draft vocabulary** (`draft_vocab.py`, `QWEN4_DRAFT_VOCAB=<file>:N`, set in `docker-compose.yml`): the
-   drafter's logits over the most frequent tokens of [`draft_vocab.txt`](draft_vocab.txt) only, their int8 rows (64
+   drafter's logits over the most frequent tokens of [`draft_vocab.txt`](../vllm/qwen4_draft_vocab.txt) only, their int8 rows (64
    MiB for 32768 tokens) read from the checkpoint at load and computed by a Triton GEMV (83 µs instead of 594 µs for
    32768 tokens), then scattered into full-vocabulary logits of -inf. The drafter picks the argmax (greedy drafting), and the model verifies every drafted token, so
    the output is the same; a token outside the subset is just never drafted. `draft_vocab.txt` is written by

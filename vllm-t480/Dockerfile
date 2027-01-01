@@ -132,6 +132,14 @@ COPY ${SRC}/cc_tower.py vllm/patches/cc_gemm.cu ${VLLM}/model_executor/models/
 # Not used here (VLLM_STREAM_VISION_TOWER, VLLM_EMBED_TOKENS_UVA), but v0.36.patch imports it in the Qwen3 models.
 COPY ${SRC}/streamed_tower.py ${VLLM}/model_executor/models/
 COPY ${SRC}/ple_rows.py vllm/patches/ple_rows.cpp vllm/patches/ple_rows_gpu.cu ${VLLM}/models/qwen4_exp/nvidia/
+# Qwen4Exp on Ampere GPUs: the experts and the vision tower on a Radeon VII (QWEN4_RVII_LAYERS, QWEN38_VISION_DEVICE=rvii),
+# decode kernels, and drafting from the most frequent tokens of draft_vocab.txt (QWEN4_DRAFT_VOCAB), all off or unused on
+# other GPUs (../vllm-rtx3090/qwen4.md): not used here,
+# but v0.36.patch imports them.
+COPY ${SRC}/qwen4_exp/draft_vocab.py ${SRC}/qwen4_exp/moe_decode.py ${SRC}/qwen4_exp/rvii.py \
+     ${SRC}/qwen4_exp/rvii_vision.py ${VLLM}/models/qwen4_exp/nvidia/
+COPY ${SRC}/qwen4_exp/ops/hc_small_m.py ${SRC}/qwen4_exp/ops/moe_route.py ${SRC}/qwen4_exp/ops/qsa_prefill_topk.py \
+     ${VLLM}/models/qwen4_exp/nvidia/ops/
 COPY ${SRC}/malloc_trim.py ${VLLM}/../agx_malloc_trim.py
 RUN echo "import agx_malloc_trim" > ${VLLM}/../agx_malloc_trim.pth
 # v0.36.patch has all patches of the generic image, also those that only the laptops use (Qwen4Exp in FP16 with its KV

@@ -3,6 +3,8 @@
 A configuration is a directory of the repository with a ``docker-compose.yml``, e.g. ``vllm-rtx3090-hyperqwen``; the
 default depends on the computer (agx-z2e: ``vllm-rtx3090-hyperqwen-qwen4``, agx-t480: ``vllm-t480``, the big
 machine: ``vllm-rtx-a4000-hyperqwen-qwen4``, whose ``.env`` selects its ``tp2-embedding`` variant).
+Another Compose file of the directory is selected as with ``docker compose``, with the environment variable
+``COMPOSE_FILE``, e.g. ``COMPOSE_FILE=docker-compose.qwen4.yml`` for Qwen4 in ``vllm-rtx3090``.
 
 ``start`` pulls the latest images, stops the running containers of other configurations that publish the same
 host ports (only one model fits on a GPU at a time) and those that the configuration lists as conflicts (e.g. the
@@ -110,7 +112,7 @@ class Setup:
 #: of Qwen4 and Flash-Next need the whole Radeon VII.
 _Z2E_GPU_DIRS: tuple[str, ...] = (
     "llama-cpp-rtx3090", "vllm-rtx3090", "vllm-rtx3090-hyperqwen", "vllm-rtx3090-hyperqwen-qwen4",
-    "vllm-rtx3090-flash-next", "vllm-rtx3090-qwen4", "vllm-rtx3090-mistral5", "vllm-rtx3090-muse-glimmer",
+    "vllm-rtx3090-flash-next", "vllm-rtx3090-mistral5", "vllm-rtx3090-muse-glimmer",
     "llama-cpp-radeon-vii", "vllm-radeon-vii", "vllm-radeon-vii-embedding",
 )
 
@@ -130,7 +132,10 @@ _T480_GPU_DIRS: tuple[str, ...] = ("llama-cpp-t480", "vllm-t480", "vllm-t480-emb
 SETUPS: dict[str, Setup] = {
     **{d: Setup(conflicts=tuple(o for o in _A4000_GPU_DIRS if o != d)) for d in _A4000_GPU_DIRS},
     **{d: Setup(conflicts=tuple(o for o in _T480_GPU_DIRS if o != d)) for d in _T480_GPU_DIRS},
-    "vllm-rtx3090-qwen4": Setup(conflicts=tuple(d for d in _Z2E_GPU_DIRS if d != "vllm-rtx3090-qwen4")),
+    # Qwen4 in the same directory is a Compose project of its own (docker-compose.qwen4.yml). Each of the two stops all
+    # services of the other, also Qwen4's on the Radeon VII, which publish no port.
+    "vllm-rtx3090": Setup(conflicts=("vllm-rtx3090",)),
+    "vllm-rtx3090/docker-compose.qwen4.yml": Setup(conflicts=_Z2E_GPU_DIRS),
     # ~43 GiB of pinned RAM, so the expert workers of the others on the Radeon VII are stopped too. The
     # Radeon VII has room for the embedding model and the reranker next to the experts of 5 layers.
     "vllm-rtx3090-hyperqwen-qwen4": Setup(
@@ -208,8 +213,9 @@ def resolve_directory(name: str | None, host: str | None = None) -> Path:
 
 
 def setup_of(directory: Path) -> Setup:
-    """The extra settings of a configuration directory."""
-    return SETUPS.get(directory.name, Setup())
+    """The extra settings of a configuration directory, or of its Compose file in ``COMPOSE_FILE`` if it has its own."""
+    variant = SETUPS.get(f"{directory.name}/{os.environ.get('COMPOSE_FILE', '')}")
+    return variant or SETUPS.get(directory.name, Setup())
 
 
 def companions_of(directory: Path) -> list[Path]:

@@ -390,7 +390,7 @@ What has given the largest gains, roughly in order:
   decode GEMVs are 3-15 µs, of the order of a launch. A torch profile of a served model (`--profiler-config`)
   shows the kernels inside the graphs with their grids, which identifies them.
 - **Decode kernels of a small batch** (Qwen4-35B-A3B, RTX 3090, 2026-12-09,
-  [README](../vllm-rtx3090-qwen4/changelog.md#decode-kernels-2026-12-09)): profile a decode step first (the torch
+  [README](../vllm-rtx3090/changelog.md#decode-kernels-2026-12-09)): profile a decode step first (the torch
   profile of a served model, kernels per step by name and grid). Whatever is not a weight read near the bandwidth is a
   candidate:
   - BF16 skinny GEMMs through cuBLAS (split-K and a separate reduction, 5 launches per hyper-connection mix, ~45 % of
@@ -409,7 +409,7 @@ What has given the largest gains, roughly in order:
   - The Marlin MoE GEMMs themselves read the selected experts near the bandwidth (4 verified tokens touch ~30
     experts per layer): nothing to gain there but fewer experts.
   - Requests to another GPU through host memory inside CUDA graphs (the experts of Qwen4-35B-A3B on the Radeon VII,
-    [README](../vllm-rtx3090-qwen4/changelog.md#the-requests-to-the-radeon-vii-2026-12-09)): small `copy_` into
+    [README](../vllm-rtx3090/changelog.md#the-requests-to-the-radeon-vii-2026-12-09)): small `copy_` into
     host-registered memory become `Memcpy DtoH` graph nodes with ~10 µs of gap each; write everything from one
     kernel instead (with the routing that precedes it: ~45 to 12 µs per layer, generation +10 % with 29 such
     layers). One `fence.sc.sys` in the program that publishes the request is enough when it has acquired the other
@@ -610,7 +610,7 @@ What has given the largest gains, roughly in order:
   VII: 9.2k).
 - **The MTP drafter's own embedding and lm_head:** vLLM shares the target's only if the drafter has none of its
   own. Qwen4's drafter in the `qwen4` image allocated both in BF16 (2 x 0.95 GiB; out of memory on 24 GB):
-  [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) creates them on the `meta` device and sets
+  [`qwen4.patch`](../vllm/v0.36.patch) creates them on the `meta` device and sets
   `has_own_embed_tokens`/`has_own_lm_head` to false. Check the startup log for a shared embedding with new models.
 - **Qwen4-35B-A3B (RTX 3090):** MTP 2 chat 205 t/s, MTP 1 199, MTP 3 192 (edits 262 / 220 / 258); MTP 3 also needs
   more KV cache per request.
@@ -650,7 +650,7 @@ What has given the largest gains, roughly in order:
   [`../agx_ai/vllm/draft_vocab.py`](../agx_ai/vllm/draft_vocab.py)) in a Triton GEMV over their int8 rows: 32768
   tokens (~93 % of generated tokens, 64 MiB) in 0.09 ms, 49152 (~96 %, 96 MiB) in ~0.13 ms. Generation +10-17 %,
   edits +14 %; the output is the same, as the target verifies every token (`QWEN4_DRAFT_VOCAB` of
-  [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch)). Copying code is sensitive to rare identifier pieces: 16384
+  [`qwen4.patch`](../vllm/v0.36.patch)). Copying code is sensitive to rare identifier pieces: 16384
   tokens cut the edit test's acceptance to 90 %, and with one list 32768 to 95.6 % (49152: 99.1 %, as with the full
   vocabulary). Worth checking for any MTP model with a large vocabulary: the drafter's lm_head is read once per
   drafted token.
@@ -796,7 +796,7 @@ What has given the largest gains, roughly in order:
   symmetric-memory one not on sm_86.
 - Split an embedding server on the same GPUs with TP too, so that the LLM gets an equal KV cache on both GPUs.
 - **Qwen4-35B-A3B with TP 2** (2026-12-14/15, [README](../vllm-rtx-a4000-hyperqwen-qwen4/README.md)): HyperQwen's Qwen4 track
-  (NVFP4 experts, adaptive MTP, drafts copied from the prompt) against the image of `vllm-rtx3090-qwen4` (GPTQ int4,
+  (NVFP4 experts, adaptive MTP, drafts copied from the prompt) against the image of `vllm-rtx3090/qwen4.md` (GPTQ int4,
   MTP 3): chat 235 vs 196 t/s (~5 % of it HyperQwen's custom all-reduce), edits 1439 vs 295 t/s, prompts 4600-4950 vs
   5740-6130 t/s, 188k vs 388k KV tokens in 1.6 vs 3.0 GB per GPU, the same retrieval score; with 4 slots, 4 and 8
   concurrent agents about equally fast (397-462 vs 407-429 t/s), HyperQwen with 8 slots 675 t/s. `qwen4.patch` ran
@@ -843,7 +843,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   RTX 3090 + Radeon VII: a 3-token step takes 11.4 ms, of which ~1.9 ms waiting for the Radeon VII; a 6-token step
   14.6 ms; two 3-token micro-batches would need ~19 ms of RTX 3090 work.
 - UVA (`cpu-offload-params: [embed_tokens]`) covers only the modules that `make_layers` wraps: in the `qwen4` image,
-  the token embedding stayed on the GPU until [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) wrapped it
+  the token embedding stayed on the GPU until [`qwen4.patch`](../vllm/v0.36.patch) wrapped it
   (`get_offloader().wrap_modules`, -0.95 GiB).
   Its hyper-connections' mixing projections (0.64 GB in BF16, `quant_config=None` in the model) load in int8 with
   `qwen4.patch` and `--hc-bits 8`: -312 MiB, but -4 % generation and -8 % prompts (Marlin is slower than cuBLAS on
@@ -857,7 +857,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   recipe (record, GPTQ, compare the final hidden states offline) suits any small set of layers that a checkpoint leaves in BF16.
 - Qwen4-35B-A3B keeps its PLE n-gram table (41.9 GB in BF16) in pinned RAM by default, allocated with
   `pin_memory=True`, which PyTorch's caching host allocator rounded up to 64 GiB (the container took ~67 GiB);
-  [`qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) pins exactly its size (`empty_pinned` of `v0.34.patch`): 45 GB.
+  [`qwen4.patch`](../vllm/v0.36.patch) pins exactly its size (`empty_pinned` of `v0.34.patch`): 45 GB.
   `engram-config: {"disk_offload": true}` reads the rows of each step from the checkpoint file instead (the T480,
   32 GB, 2026-12-05: works; the page cache keeps the rows in use), but serves them as stored, so the table must be in
   the model's dtype (`convert_qwen4_gptq_dp4a.py` rewrites it to FP16 in place for Pascal).
@@ -872,7 +872,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   still 1.5x llama.cpp. `qwen4.patch` (from `v0.34.patch`) keeps the repacked experts in RAM: vLLM's loader re-offloads
   a replaced parameter only if it lost its UVA marker, which the Marlin repack keeps.
 - **Qwen4-35B-A3B with the experts of whole layers on a second GPU** (Radeon VII, 2026-12-05,
-  `vllm-rtx3090-qwen4/rvii_experts`, `QWEN4_RVII_LAYERS`): a ROCm worker keeps all 256 experts of up to all 40 layers
+  `vllm-rtx3090/rvii_experts`, `QWEN4_RVII_LAYERS`): a ROCm worker keeps all 256 experts of up to all 40 layers
   (15.5 GiB) in the Radeon VII's HBM2; vLLM computes the router, writes x and the routing into a host-registered
   `/dev/shm` segment, and polls the response on the GPU, so the round trip is captured in the decode CUDA graphs
   (a seq counter in GPU memory, a system-scope fence before the seq store, plain stores instead of atomics to host
@@ -1232,7 +1232,7 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
   to a service on the Radeon VII (FP16, `rvii_vision/server.py`, Unix socket), with the CPU as fallback: 1.1 instead
   of 5.9 s for a 1-megapixel image, no VRAM of the main GPU. On gfx906, compute Qwen3-VL's patch embedding (a
   `Conv3d` with kernel = stride) as a GEMM: MIOpen's naive `Conv3d` kernel took 2.0 of 3.1 s.
-- **The same for Qwen4-35B-A3B** (2026-12-06, `vllm-rtx3090-qwen4`): its vision tower is Qwen3-VL's (27 layers,
+- **The same for Qwen4-35B-A3B** (2026-12-06, `vllm-rtx3090/qwen4.md`): its vision tower is Qwen3-VL's (27 layers,
   no deepstack, BF16 weights under `model.visual.`), so the same `cpu_vision.py` and Radeon VII service serve it,
   next to the expert worker on the same GPU (the service rests at ~1.4 GiB with `QWEN_VISION_EMPTY_CACHE=1`; without
   it, PyTorch kept the peak of the largest video). A 1-megapixel image (~1000 tokens) 1.1 s in the tower, a 10-s 720p

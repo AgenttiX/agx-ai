@@ -21,7 +21,7 @@ own.
 | The vision tower on the GPU with its weights in RAM, on the Radeon VII's vision service or on the CPU, with its inputs on the CPU | `QWEN38_VISION_DEVICE=stream`, `rvii` or `cpu` | `stream` | `stream` | [`cpu_vision.py`, `streamed_vision.py`](../agx_ai/vllm/hyperqwen), [`hyperqwen-rvii.patch`](hyperqwen-rvii.patch) |
 | Images and videos encoded before the request reaches the engine | `QWEN38_VISION_DEVICE=rvii` | optional | no | [`vision_prefetch.py`](../agx_ai/vllm/hyperqwen/vision_prefetch.py), `hyperqwen-rvii.patch` |
 | The finished embeddings of images and videos kept in RAM until the prompt is computed | `VLLM_ENCODER_OUTPUTS_CPU=1` | no | yes | `hyperqwen-rvii.patch` |
-| The routed experts of some layers on the Radeon VII (needs one GPU, TP 1) | `QWEN4_RVII_LAYERS` | layers 0-4 | no | `rvii.py` of [`../vllm-rtx3090-qwen4/qwen4.patch`](../vllm-rtx3090-qwen4/qwen4.patch) (taken from there at the build), `hyperqwen-rvii.patch` |
+| The routed experts of some layers on the Radeon VII (needs one GPU, TP 1) | `QWEN4_RVII_LAYERS` | layers 0-4 | no | `rvii.py` ([`rvii.patch`](rvii.patch), the version of 2026-12-11 of [`../agx_ai/vllm/patches/qwen4_exp/rvii.py`](../agx_ai/vllm/patches/qwen4_exp/rvii.py)), `hyperqwen-rvii.patch` |
 | Fewer draft tokens per request with more requests at once | `AGX_SPEC_STEP_TOKENS` | 16 | no | [`step_budget.py`](../agx_ai/vllm/hyperqwen/step_budget.py), `hyperqwen-rvii.patch` |
 | The threaded reader of the n-gram table on the SSD | `LOW_RAM=1` and `VLLM_PLE_DIRECT_IO=1` | no (the table is in RAM) | yes | [`ple_rows.py`](../agx_ai/vllm/patches/ple_rows.py), [`ple_rows.cpp`, `ple_rows_gpu.cu`](../vllm/patches), [`hyperqwen-qwen4-ple-rows.patch`](hyperqwen-qwen4-ple-rows.patch) |
 

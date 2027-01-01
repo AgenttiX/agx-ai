@@ -14,7 +14,7 @@ trust-remote-code: true
 
 # Images and video: up to 2 images and 1 video per request. Images scaled to at most 1 megapixel (a 1280x960 image:
 # ~1000 tokens, 9.2 s), video frames to at most 12.6 megapixels in total and 64 frames (a 4-s 640x360 video: 952
-# tokens, 7.8-10 s), as in ../vllm-rtx3090-qwen4.
+# tokens, 7.8-10 s), as in ../vllm-rtx3090/qwen4.md.
 limit-mm-per-prompt: {"image": 2, "video": 1}
 mm-processor-kwargs: {"images_kwargs": {"size": {"longest_edge": 1048576, "shortest_edge": 65536}}, "videos_kwargs": {"size": {"longest_edge": 12582912, "shortest_edge": 4096}}}
 media-io-kwargs: {"video": {"max_frames": 64}}

@@ -1,11 +1,11 @@
 name: Publish Qwen4 Radeon VII expert worker Docker image
 # The worker that computes the routed experts of some layers of Qwen4-35B-A3B on a Radeon VII for vLLM on the RTX 3090,
-# see ../../vllm-rtx3090-qwen4/rvii_experts/README.md.
+# see ../../vllm-rtx3090/rvii_experts/README.md.
 on:
   push:
     branches: [main]
     paths:
-      - "vllm-rtx3090-qwen4/rvii_experts/**"
+      - "vllm-rtx3090/rvii_experts/**"
       - "agx_ai/vllm/qwen4_rvii/*.py"
       - ".github/workflows/deploy-docker-qwen4-rvii-experts.yml"
   # The worker is built on vllm-gfx906:latest: rebuild it once that has been published. A push that changes both
@@ -66,7 +66,7 @@ jobs:
           # The build context is the root of the repository, as the Python scripts are in
           # agx_ai/vllm/qwen4_rvii.
           context: "{{defaultContext}}"
-          file: vllm-rtx3090-qwen4/rvii_experts/Dockerfile
+          file: vllm-rtx3090/rvii_experts/Dockerfile
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
           provenance: mode=max

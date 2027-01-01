@@ -6,8 +6,8 @@
 #   - The vision tower outside vLLM's memory (QWEN38_VISION_DEVICE): on the GPU with its weights in RAM (stream), on the
 #     Radeon VII's vision service (rvii) or on the CPU (cpu); cpu_vision.py and streamed_vision.py, and vision_prefetch.py
 #     for encoding before the request reaches the engine (rvii). The embeddings stay in RAM with VLLM_ENCODER_OUTPUTS_CPU=1.
-#   - The routed experts of some layers on the Radeon VII (QWEN4_RVII_LAYERS): rvii.py, taken from
-#     ../vllm-rtx3090-qwen4/qwen4.patch.
+#   - The routed experts of some layers on the Radeon VII (QWEN4_RVII_LAYERS): rvii.py (rvii.patch), the
+#     version of 2026-12-11 of ../agx_ai/vllm/patches/qwen4_exp/rvii.py, which hyperqwen-rvii.patch changes.
 #   - Fewer draft tokens per request with more requests at once (AGX_SPEC_STEP_TOKENS): step_budget.py.
 # - hyperqwen-qwen4-ple-rows.patch: the threaded reader of the PLE n-gram table on the SSD (LOW_RAM=1 with
 #   VLLM_PLE_DIRECT_IO=1), ple_rows.py of ../agx_ai/vllm/patches, as in ../vllm.
@@ -33,11 +33,10 @@ COPY agx_ai/vllm/hyperqwen/cpu_vision.py agx_ai/vllm/hyperqwen/streamed_vision.p
     /app/venv/lib/python3.12/site-packages/vllm/models/qwen4_exp/nvidia/
 COPY agx_ai/vllm/hyperqwen/vision_prefetch.py /app/venv/lib/python3.12/site-packages/vllm/multimodal/
 COPY agx_ai/vllm/hyperqwen/step_budget.py /app/venv/lib/python3.12/site-packages/vllm/v1/core/sched/
-COPY vllm-rtx3090-qwen4/qwen4.patch vllm-hyperqwen-qwen4/hyperqwen-rvii.patch \
+COPY vllm-hyperqwen-qwen4/rvii.patch vllm-hyperqwen-qwen4/hyperqwen-rvii.patch \
     vllm-hyperqwen-qwen4/hyperqwen-qwen4-ple-rows.patch /tmp/
-# Only the new file rvii.py of qwen4.patch (the rest of it is for vLLM's nightly), then the hooks.
+# The new file rvii.py, then the hooks.
 RUN cd /app/venv/lib/python3.12/site-packages \
-    && awk '/^diff /{f = ($0 ~ /nvidia\/rvii\.py/)} f' /tmp/qwen4.patch > /tmp/rvii.patch \
     && patch -p1 --fuzz 0 < /tmp/rvii.patch \
     && patch -p1 --fuzz 0 < /tmp/hyperqwen-rvii.patch \
     && patch -p1 --fuzz 0 < /tmp/hyperqwen-qwen4-ple-rows.patch \
