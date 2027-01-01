@@ -16,7 +16,7 @@ services:
     # image: ghcr.io/agenttix/agx-ai/vllm-intel:latest
     image: ghcr.io/agenttix/agx-ai/vllm-intel:qwen4
     container_name: vllm-l14
-    entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    entrypoint: ["/bin/sh", "-c", "VLLM_API_KEY=\"$$LLAMA_API_KEY\" exec vllm serve --config /etc/vllm/config.yaml"]
     env_file:
       - ../llama-cpp/llama-cpp.env
     environment:

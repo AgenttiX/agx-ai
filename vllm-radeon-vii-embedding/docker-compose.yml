@@ -17,7 +17,7 @@ services:
     mem_limit: 20g
     # vllm-serve-warm runs the first start of a configuration twice, so that the memory leaked by the compilation of
     # the kernels is freed (see ../vllm-radeon-vii/README.md).
-    entrypoint: ["/bin/sh", "-c", "exec vllm-serve-warm --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    entrypoint: ["/bin/sh", "-c", "VLLM_API_KEY=\"$$LLAMA_API_KEY\" exec vllm-serve-warm --config /etc/vllm/config.yaml"]
     devices:
       - /dev/dri:/dev/dri
       - /dev/kfd:/dev/kfd
@@ -60,7 +60,7 @@ services:
     depends_on:
       vllm:
         condition: service_healthy
-    entrypoint: ["/bin/sh", "-c", "exec vllm-serve-warm --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    entrypoint: ["/bin/sh", "-c", "VLLM_API_KEY=\"$$LLAMA_API_KEY\" exec vllm-serve-warm --config /etc/vllm/config.yaml"]
     devices:
       - /dev/dri:/dev/dri
       - /dev/kfd:/dev/kfd

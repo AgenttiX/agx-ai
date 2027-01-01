@@ -14,7 +14,7 @@ x-vllm: &vllm
   # 2026-12-31: the tag v0.35 (vLLM 0.35.0), see changelog.md.
   image: ghcr.io/agenttix/agx-ai/vllm:v0.36
   # The API key is that of the llama.cpp server, so that clients work with both.
-  entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+  entrypoint: ["/bin/sh", "-c", "VLLM_API_KEY=\"$$LLAMA_API_KEY\" exec vllm serve --config /etc/vllm/config.yaml"]
   env_file:
     - ../llama-cpp/llama-cpp.env
   ipc: host
@@ -212,7 +212,7 @@ services:
     image: vllm/vllm-openai-cpu:v0.36.0
     container_name: vllm-embedding-cpu
     profiles: [embedding-cpu]
-    entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    entrypoint: ["/bin/sh", "-c", "VLLM_API_KEY=\"$$LLAMA_API_KEY\" exec vllm serve --config /etc/vllm/config.yaml"]
     env_file:
       - ../llama-cpp/llama-cpp.env
     environment:

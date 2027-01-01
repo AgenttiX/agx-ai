@@ -39,7 +39,7 @@ services:
       - -c
       - >-
         export QWEN4_RVII_LAYERS="$${QWEN4_RVII_LAYERS:-$$(sed -n 's/^# rvii-layers: *//p' /etc/vllm/config.yaml)}";
-        exec vllm serve --config /etc/vllm/config.yaml --api-key "$$LLAMA_API_KEY"
+        VLLM_API_KEY="$$LLAMA_API_KEY" exec vllm serve --config /etc/vllm/config.yaml
     env_file:
       - ../llama-cpp/llama-cpp.env
     environment:

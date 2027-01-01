@@ -85,8 +85,8 @@ def docker_run_args(
 ) -> list[str]:
     """The ``docker run`` command line of the test server.
 
-    With an env file, its ``LLAMA_API_KEY`` is the API key. It is expanded by the shell in the container, so that it
-    is not visible in the arguments of the container.
+    With an env file, its ``LLAMA_API_KEY`` is the API key. vLLM gets it in the environment variable ``VLLM_API_KEY``,
+    as its arguments are visible to all users of the computer (``ps``) and in its log.
     """
     home = Path.home()
     args = [
@@ -99,13 +99,13 @@ def docker_run_args(
         "-v", f"{config.resolve()}:/etc/vllm/config.yaml:ro",
         *gpus,
     ]
-    key_arg = ""
+    key_env = ""
     if env_file is not None:
         args += ["--env-file", str(env_file.resolve())]
-        key_arg = '--api-key "$LLAMA_API_KEY" '
+        key_env = 'VLLM_API_KEY="$LLAMA_API_KEY" '
     return [
         *args, *docker_args, "--entrypoint", "/bin/sh", image,
-        "-c", f'exec vllm serve --config /etc/vllm/config.yaml {key_arg}"$@"', "vllm", *serve_args,
+        "-c", f'{key_env}exec vllm serve --config /etc/vllm/config.yaml "$@"', "vllm", *serve_args,
     ]
 
 

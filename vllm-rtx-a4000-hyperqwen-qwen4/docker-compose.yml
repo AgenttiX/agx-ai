@@ -127,7 +127,7 @@ services:
     image: ghcr.io/agenttix/agx-ai/vllm-qwen4:latest
     container_name: vllm-qwen4-1gpu
     profiles: [1gpu]
-    entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    entrypoint: ["/bin/sh", "-c", "VLLM_API_KEY=\"$$LLAMA_API_KEY\" exec vllm serve --config /etc/vllm/config.yaml"]
     env_file:
       - ../llama-cpp/llama-cpp.env
     ipc: host
@@ -182,7 +182,7 @@ services:
     image: ghcr.io/agenttix/agx-ai/vllm:v0.36
     container_name: vllm-qwen4-embedding
     profiles: [embedding]
-    entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    entrypoint: ["/bin/sh", "-c", "VLLM_API_KEY=\"$$LLAMA_API_KEY\" exec vllm serve --config /etc/vllm/config.yaml"]
     env_file:
       - ../llama-cpp/llama-cpp.env
     ipc: host
@@ -240,7 +240,7 @@ services:
     image: ghcr.io/agenttix/agx-ai/vllm:v0.36
     container_name: vllm-qwen4-embedding-text
     profiles: [embedding-text]
-    entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    entrypoint: ["/bin/sh", "-c", "VLLM_API_KEY=\"$$LLAMA_API_KEY\" exec vllm serve --config /etc/vllm/config.yaml"]
     env_file:
       - ../llama-cpp/llama-cpp.env
     ipc: host

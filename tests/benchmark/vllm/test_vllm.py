@@ -37,8 +37,8 @@ def test_docker_run_args(tmp_path: Path) -> None:
     assert f"{config}:/etc/vllm/config.yaml:ro" in cmd
     i = cmd.index("img")
     assert cmd[i - 4:i] == ["-e", "A=1", "--entrypoint", "/bin/sh"]
-    # The API key is expanded by the shell in the container, not given in the arguments.
-    assert cmd[i + 1:] == ["-c", 'exec vllm serve --config /etc/vllm/config.yaml --api-key "$LLAMA_API_KEY" "$@"',
+    # The API key is in the environment, not in the arguments of the container or of vLLM.
+    assert cmd[i + 1:] == ["-c", 'VLLM_API_KEY="$LLAMA_API_KEY" exec vllm serve --config /etc/vllm/config.yaml "$@"',
                            "vllm", "--max-model-len", "8"]
     no_key = test_server.docker_run_args("img", config, None, 9933, "n", "vol", [], [], [])
     assert no_key[-3:] == ["-c", 'exec vllm serve --config /etc/vllm/config.yaml "$@"', "vllm"]

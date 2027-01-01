@@ -15,7 +15,7 @@ services:
     # Built by ../.github/workflows/deploy-docker-vllm-pascal.yml.
     image: ghcr.io/agenttix/agx-ai/vllm-pascal:latest
     container_name: vllm-t480
-    entrypoint: ["/bin/sh", "-c", "exec vllm serve --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]
+    entrypoint: ["/bin/sh", "-c", "VLLM_API_KEY=\"$$LLAMA_API_KEY\" exec vllm serve --config /etc/vllm/config.yaml"]
     env_file:
       - ../llama-cpp/llama-cpp.env
     environment:
