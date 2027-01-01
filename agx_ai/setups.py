@@ -26,7 +26,8 @@ configuration that is named itself is always stopped.
 ``models`` lists the models that a configuration serves through an OpenAI-compatible API, with their host ports, as
 the configuration is set in its ``.env``. They are read from the resolved Compose configuration and the files that it
 mounts: the ``served-model-name`` (else ``model``) of a vLLM YAML configuration mounted at ``/etc/vllm/config.yaml``
-(``runner: pooling`` marks an embedding model), the sections of a llama.cpp preset mounted at
+(``runner: pooling`` marks an embedding model, or a reranker if ``hf-overrides`` sets a ``SequenceClassification``
+architecture), the sections of a llama.cpp preset mounted at
 ``/etc/llama.cpp/preset.ini`` (``embedding = 1`` marks an embedding model), or else the ``--served-model-name`` in the
 entrypoint, the command or the environment of the service (e.g. HyperQwen's ``EXTRA_ARGS``). The most requests that
 a server processes at once are read from the same places: ``max-num-seqs`` of the YAML, ``parallel`` of the preset
@@ -69,12 +70,14 @@ class Model:
     name: str
     #: The host port of the server
     port: int
-    #: Whether this is an embedding model (else a chat model)
+    #: Whether this is an embedding model (else a chat model, or a reranker if :attr:`reranker` is set)
     embedding: bool
     #: The Compose service of the server
     service: str
     #: The most requests that the server processes at once (vLLM's max-num-seqs, llama.cpp's parallel), if configured
     max_num_seqs: int | None = None
+    #: Whether this is a reranker (vLLM's ``/rerank``), which is neither a chat nor an embedding model
+    reranker: bool = False
 
     def url(self, host: str = "localhost") -> str:
         """The OpenAI-compatible base URL of the server on a host."""
@@ -260,8 +263,11 @@ def _int_or_none(value: object) -> int | None:
         return None
 
 
-def _service_models(service: dict) -> list[tuple[str, bool, int | None]]:
-    """The model ids of a resolved Compose service, whether each is an embedding model, and its max_num_seqs."""
+def _service_models(service: dict) -> list[tuple[str, bool, int | None, bool]]:
+    """The models of a resolved Compose service.
+
+    :return: the id of each model, whether it is an embedding model, its max_num_seqs, and whether it is a reranker
+    """
     mounts = {
         v["target"]: Path(v["source"]) for v in service.get("volumes") or () if v.get("type") == "bind"
         and v.get("source") and v.get("target")
@@ -272,10 +278,10 @@ def _service_models(service: dict) -> list[tuple[str, bool, int | None]]:
         if isinstance(name, list):
             name = name[0] if name else None
         overrides = config.get("hf-overrides") or {}
-        if any("SequenceClassification" in str(a) for a in overrides.get("architectures") or ()):
-            return []  # a reranker, neither a chat nor an embedding model
-        embedding = config.get("runner") == "pooling" or "embed" in (config.get("task"), config.get("convert"))
-        return [(str(name), embedding, _int_or_none(config.get("max-num-seqs")))] if name else []
+        reranker = any("SequenceClassification" in str(a) for a in overrides.get("architectures") or ())
+        embedding = not reranker and (
+            config.get("runner") == "pooling" or "embed" in (config.get("task"), config.get("convert")))
+        return [(str(name), embedding, _int_or_none(config.get("max-num-seqs")), reranker)] if name else []
     if (path := mounts.get(LLAMA_CPP_PRESET)) is not None and path.is_file():
         # The global keys before the first section (e.g. "version = 1") need a section of their own.
         parser = configparser.ConfigParser(interpolation=None, strict=False, inline_comment_prefixes=(";", "#"))
@@ -283,7 +289,7 @@ def _service_models(service: dict) -> list[tuple[str, bool, int | None]]:
         default_parallel = parser.get("*", "parallel", fallback=None) if parser.has_section("*") else None
         return [
             (section, parser.getboolean(section, "embedding", fallback=False),
-             _int_or_none(parser.get(section, "parallel", fallback=default_parallel)))
+             _int_or_none(parser.get(section, "parallel", fallback=default_parallel)), False)
             for section in parser.sections() if section not in ("__global__", "*")
         ]
     environment = service.get("environment") or {}
@@ -294,7 +300,7 @@ def _service_models(service: dict) -> list[tuple[str, bool, int | None]]:
     match = _MAX_NUM_SEQS_RE.search(text)
     max_num_seqs = int(match.group(1)) if match else next(
         (n for v in MAX_NUM_SEQS_ENV if (n := _int_or_none(environment.get(v))) is not None), None)
-    return [(name, embedding, max_num_seqs) for name in dict.fromkeys(_SERVED_MODEL_NAME_RE.findall(text))]
+    return [(name, embedding, max_num_seqs, False) for name in dict.fromkeys(_SERVED_MODEL_NAME_RE.findall(text))]
 
 
 def _strings(value: str | list | None) -> list[str]:
@@ -315,8 +321,8 @@ def served_models(config: dict) -> list[Model]:
         if not ports:
             continue
         result.extend(
-            Model(name, int(ports[0]), embedding, service_name, max_num_seqs)
-            for name, embedding, max_num_seqs in _service_models(service)
+            Model(name, int(ports[0]), embedding, service_name, max_num_seqs, reranker)
+            for name, embedding, max_num_seqs, reranker in _service_models(service)
         )
     return result
 

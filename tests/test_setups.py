@@ -378,7 +378,8 @@ def test_served_models(tmp_path: Path) -> None:
     # A reranker is neither a chat nor an embedding model.
     vllm_config.write_text("model: org/Reranker\nrunner: pooling\n"
                            'hf-overrides: {"architectures": ["Qwen3VLForSequenceClassification"]}\n')
-    assert setups.served_models({"services": {"embedding": config["services"]["embedding"]}}) == []
+    assert setups.served_models({"services": {"reranker": config["services"]["embedding"]}}) == [
+        setups.Model("org/Reranker", 9934, False, "reranker", None, reranker=True)]
     assert setups.Model("m", 9932, False, "s").url() == "http://localhost:9932/v1"
     assert setups.Model("m", 9932, False, "s").url("example.org") == "http://example.org:9932/v1"
 
