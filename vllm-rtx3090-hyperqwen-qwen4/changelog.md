@@ -3,6 +3,20 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md) and in [Earlier sections of the README](#earlier-sections-of-the-readme).
 
+## 2027-01-01: The vision service with the gfx906 image of vLLM v0.36.0
+
+`rvii-vision` (used by `rvii-1m` and with `QWEN4_VISION_DEVICE=rvii`) uses `vllm-gfx906:latest`, which is vLLM v0.36.0 now (transformers 5.21.0).
+The service on its own, with the vision tower of `processreap/Qwen4-35B-A3B-W4A16` and synthetic images, against the same tower in FP32 on the CPU:
+
+| Patches (time x height x width) | Tokens | Time | Cosine similarity per token, mean / least |
+|---|---|---|---|
+| 1 x 16 x 16 | 64 | 0.05 s | 0.999995 / 0.99998 |
+| 1 x 64 x 64 (1 megapixel) | 1024 | 1.17 s | 0.99999 / 0.9995 |
+| 1 x 80 x 60 | 1200 | 1.40 s | 0.99999 / 0.9997 |
+| 4 x 32 x 32 (video) | 1024 | 0.57 s | 0.999995 / 0.9999 |
+
+As fast as before (1.1-1.3 s per image), with a peak of 4922 MiB on the Radeon VII. HyperQwen was not running in this test.
+
 ## 2026-12-22: one image with the RTX A4000s
 
 The Dockerfile and the patches are in [`../vllm-hyperqwen-qwen4`](../vllm-hyperqwen-qwen4/README.md) now, shared with
