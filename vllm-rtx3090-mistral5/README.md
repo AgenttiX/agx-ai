@@ -536,7 +536,7 @@ uv run agx-ai start vllm-rtx3090-mistral5
 docker compose -f ../vllm-radeon-vii-embedding/docker-compose.yml stop
 NEMOCHONK_RVII_PER_BLOCK= docker compose up -d --force-recreate
 # From the root of the repository
-docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5 .
+docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5:v0.36 .
 docker build -f vllm-rtx3090-mistral5/rvii_experts/Dockerfile -t ghcr.io/agenttix/agx-ai/nemochonk-rvii-experts .
 ```
 

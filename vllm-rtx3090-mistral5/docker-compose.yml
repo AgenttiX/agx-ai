@@ -23,10 +23,10 @@ x-hot: &hot "92"
 
 services:
   vllm:
-    # Mistral's vLLM fork on the nightly vLLM image of its upstream commit, with the Ampere kernels and the experts outside
-    # the VRAM (../vllm-mistral5), built by ../.github/workflows/deploy-docker-vllm-mistral5.yml. Locally (from the
-    # root of the repository): docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5 .
-    image: ${NEMOCHONK_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-mistral5:latest}
+    # Mistral's vLLM fork on vLLM v0.36.0, with the Ampere kernels and the experts outside the VRAM (../vllm-mistral5),
+    # built by ../.github/workflows/deploy-docker-vllm-mistral5.yml. Locally (from the root of the repository):
+    # docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5:v0.36 .
+    image: ${NEMOCHONK_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-mistral5:v0.36}
     container_name: vllm-rtx3090-mistral5
     init: true
     deploy:

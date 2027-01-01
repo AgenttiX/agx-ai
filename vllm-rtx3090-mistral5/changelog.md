@@ -1,5 +1,24 @@
 # Changelog
 
+## 2027-01-01: vLLM v0.36.0
+
+The image tag `v0.36` instead of `latest`: the same fork and `nemochonk.patch` on vLLM v0.36.0 instead of the nightly `0.35.0rc1.dev1031` of
+2026-12-15, 24 commits later ([`../vllm-mistral5`](../vllm-mistral5/README.md#image)). v0.36.0 itself does not have the model, so the image
+of its own stays. The settings are unchanged. Quick comparison (the `update-vllm` skill), not comparable with the README's numbers:
+
+| | 0.35.0rc1.dev1031 | v0.36.0 |
+|---|---|---|
+| Chat | 135.5 t/s | 140.7 t/s |
+| 32k tokens of context: prompt / generation | 4233 / 162.8 t/s (64.7 % of the drafts accepted) | 4415 / 155.1 t/s (60.3 %) |
+| Code edit: prompt / generation | 1637 / 227.9 t/s | 1713 / 238.8 t/s |
+| Peak VRAM of the server | 19612 MiB after the start, 19654 MiB later | the same |
+| Retrieval at 8k tokens | 44/44 | 44/44, the same answers, mean KLD 0.0010, 12 of 1882 top tokens changed |
+
+The speeds are one run each and not quite under the same conditions: the old image's was the first after its start, with 6 cores
+used by other programs, the new one's the fourth, with 2.7 cores. Nine other runs were discarded, as jobs of
+other programs ran at the same time, in most of them on 19-60 cores: this configuration's CPU experts make it sensitive to that (chat
+40-128 t/s). So there is no sign of a regression, but a difference of a few percent would not have been seen.
+
 ## 2026-12-22 (2): from the RTX A4000s
 
 The vLLM image; tested only on the RTX A4000s (`../vllm-rtx-a4000-mistral5/changelog.md`, 2026-12-22 (7) and (8)).

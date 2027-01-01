@@ -29,10 +29,13 @@ a change of these files builds both.
 
 [`Dockerfile`](Dockerfile) (built by [`../.github/workflows/deploy-docker-vllm-mistral5.yml`](../.github/workflows/deploy-docker-vllm-mistral5.yml)):
 
-- Base: vLLM's nightly image of the commit that the fork is based on (`5443de9`, 2026-12-15, pinned by digest). The fork
-  (pinned commit `16916ca`, by NickLucche of Mistral; the model card on Hugging Face links to the repository) differs
-  from it only in Python, `mistral_common` (2.0.0rc1) and the FlashMLA version (new kernels for Blackwell only), so its
-  Python package replaces the image's and the compiled extensions stay.
+- Base: vLLM v0.36.0 (since 2027-01-01), which is 24 commits after the commit that the fork is based on (`5443de9`, 2026-12-15). v0.36.0
+  itself does not have the model. The fork (pinned commit `16916ca`, by NickLucche of Mistral; the model card on Hugging Face links to
+  the repository) differs from its base only in Python, `mistral_common` (2.0.0rc1) and the FlashMLA version (new kernels for
+  Blackwell only). The build computes the difference of the two Python packages and applies it to the image's as a patch; the
+  compiled extensions stay.
+- Tags: `v0.36` is this Dockerfile. `latest` is the last build on the nightly image of `5443de9`, which the RTX A4000s use until they
+  have been tested with `v0.36`; it is no longer built.
 - [`nemochonk.patch`](nemochonk.patch) (the fork's files):
   - the MoE blocks' routed experts by `agx_experts.py` instead of vLLM's fused MoE (no expert weights are loaded to the
     GPU), no side stream for them;
@@ -63,7 +66,7 @@ a change of these files builds both.
 From the root of the repository:
 
 ```sh
-docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5 .
+docker build -f vllm-mistral5/Dockerfile -t ghcr.io/agenttix/agx-ai/vllm-mistral5:v0.36 .
 ```
 
 The environment variables of the image (`NEMOCHONK_*`) are listed in
