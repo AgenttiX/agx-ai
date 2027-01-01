@@ -31,7 +31,8 @@ next tasks in the [TODO](TODO.md).
 `../benchmark/results/agx-frame-vllm.jsonl`. RAM is the drop of `MemAvailable` when the server is up. The Gemma 4
 numbers are from 2026-12-06 to 2026-12-10 with vLLM v0.34.0, chat and edits from 2026-12-23 with v0.35.0. v0.35.0 and
 v0.36.0 were each as fast as the version before in shorter comparisons ([v0.35.0](changelog.md#vllm-v0350-2026-12-11),
-[v0.36.0](changelog.md#vllm-v0360-2027-01-01)).
+[v0.36.0](changelog.md#vllm-v0360-2027-01-01)). On 2027-01-01, Qwen4's chats reached only 6.8-7.5 t/s with both versions,
+for an unknown reason ([TODO](TODO.md)).
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|

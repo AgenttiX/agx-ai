@@ -234,8 +234,11 @@ quick runs, not comparable with the README's table; Qwen4 in the order old, new,
   sampled answers with the same seed. Tool calls, structured outputs, images and audio work (E4B
   described one image in other words, as correctly), and prefix caching finds as many tokens. The KV caches hold as
   many tokens as before.
-- Qwen4 is not reproducible: compared with the first run of v0.35.0, its second run gave 38 of 44 identical answers (mean
+- Qwen4's continuations differ for 126 of the 200 lengths; all 200 of v0.36.0 were read, and none is garbled. It is not
+  reproducible: compared with the first run of v0.35.0, its second run gave 38 of 44 identical answers (mean
   KL divergence 0.054), and the two of v0.36.0 39 (0.071) and 40 (0.034).
+- vLLM cannot load its compiled models from the cache (`'function' object has no attribute 'finalize_loading'`) and
+  compiles them again at every start, with both versions ([TODO](TODO.md)).
 - A 20-s video of a moving square got its colour right, but its direction wrong, from both Gemma models with both
   versions.
 - The tests of the kernels (`cpu_attn_quant`, `vulkan_gemm`, `qwen4`) give the same errors in both images, at the same
@@ -259,9 +262,14 @@ quick runs, not comparable with the README's table; Qwen4 in the order old, new,
 | Qwen4-35B-A3B, 129.5k tokens | v0.35.0 | 116 t/s | 8.4 t/s (89 %) | 2294 MiB |
 | | v0.36.0 | 120 t/s | 6.9 t/s (56 %) | 2318 MiB |
 
-Qwen4 was slower on this day than in the README (chat 7.0 instead of 9.0-9.2 t/s, 129.5k-token prompts 116-120 instead of
-139 t/s), with both versions alike, so the cause is not the update; it was not investigated. The generation speed of a
-single long request follows the draft acceptance, which differs from run to run.
+Qwen4 was slower on this day than in the README (chat 6.8-7.1 instead of 9.0-9.2 t/s, 129.5k-token prompts 116-120 instead of
+139 t/s), with both versions alike, so the cause is not the update. Chats with up to 512 tokens, as in the README's
+runs, gave 7.3 and 7.5 t/s with v0.36.0. The same as on 2026-12-23: the image (the one of v0.35.0), the server's
+configuration, the kernel, the clock limits and the draft acceptance (53 %). The cause is not known. The SSD is
+suspected: four parallel `O_DIRECT` readers (`dd`, 2 MiB blocks) got 3.0 GB/s from the experts' files, against
+3.8-4.2 GB/s in [a test of 2026-12-14](#qwen4-35b-a3b-the-prompts-expert-reads-and-the-experts-gemms-on-the-gpu-2026-12-14),
+which read in another way. Gemma 4, which does not read the SSD, is as fast as before. SteamVR was running (~10 % of a core).
+The generation speed of a single long request follows the draft acceptance, which differs from run to run.
 
 **The port** of [vllm-cpu.patch](vllm-cpu.patch), the patches of [cpu_attn_quant](cpu_attn_quant/README.md) and the
 modules of `agx_ai/vllm/frame`. What was not only a moved line:

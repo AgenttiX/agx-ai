@@ -5,6 +5,17 @@ measurements behind the estimates are in the [changelog](changelog.md). With MTP
 GPU ([../llama-cpp-frame](../llama-cpp-frame), chat 14.1 t/s), but llama.cpp needs ~2 GiB less memory for a larger
 context (64k tokens and the vision and audio encoder in 6.4 GiB).
 
+## Found with the update to vLLM v0.36.0 (2027-01-01, not caused by it)
+
+The measurements are in the [changelog](changelog.md#vllm-v0360-2027-01-01).
+
+- **Qwen4-35B-A3B was about 20 % slower than on 2026-12-23** in chats (6.8-7.5 instead of 9.0-9.2 t/s), with the same image
+  and settings. Compare the SSD's read speed with that of December by the same test, and repeat without SteamVR.
+- **The compiled models are not loaded from the cache**, but compiled again at every start, which takes 65-80 s of the
+  2.5-3 min of Gemma 4's start and ~50 s of Qwen4's.
+- **The direction of a moving square in a video** (`media_check`'s `video`) was wrong with both Gemma models: check
+  whether the frames reach the model in the right order, or whether the models cannot tell.
+
 ## Optimizations
 
 Since 2026-12-23: Gemma 4 drafts from the text while a request copies
