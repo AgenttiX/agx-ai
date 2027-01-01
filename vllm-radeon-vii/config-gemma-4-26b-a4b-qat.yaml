@@ -36,7 +36,7 @@ speculative-config: {"method": "mtp", "model": "/models/gemma-4-26B-A4B-it-qat-q
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1, 2, 3, 4]}
 enable-prefix-caching: true
 # Prefix cache blocks evicted from the GPU are kept in 8 GiB of pinned RAM, so that a returning conversation needs
-# no new prompt processing (a 30000-token prompt: 0.8 s instead of 25 s). Needs VLLM_USE_V2_MODEL_RUNNER=0.
+# no new prompt processing (a 30000-token prompt: 0.8 s instead of 25 s).
 kv-offloading-size: 8
 kv-offloading-backend: native
 reasoning-parser: gemma4

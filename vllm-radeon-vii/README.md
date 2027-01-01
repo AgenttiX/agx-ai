@@ -8,11 +8,10 @@ GPU at a time. The image is [`aiinfos/vllm-gfx906-mobydick`](https://github.com/
 [our own gfx906 kernels](#gemma-4-kernels-mtp-and-131072-tokens-2026-12-10) ([`agx_gfx906`](agx_gfx906),
 [`kernels.patch`](kernels.patch)), built by
 [`../.github/workflows/deploy-docker-vllm-radeon-vii.yml`](../.github/workflows/deploy-docker-vllm-radeon-vii.yml).
-**Since 2026-12-13, the image is vLLM v0.33.0** (our base image [`../vllm-gfx906`](../vllm-gfx906), of KIntegrated's
-fork), tagged `vllm-gfx906:latest` and `vllm-gfx906:v0.33`, as fast as the v0.30.0 build with the same answers
-([below](#vllm-v0330-2026-12-12-and-2026-12-13)).
-**Since 2027-01-01, `latest` and the new tag `v0.36` are vLLM v0.36.0**, which the embedding servers use. The configurations of this
-directory stay on the published tag `v0.33` ([why](#vllm-v0360-2027-01-01)), which the workflow no longer builds.
+**Since 2027-01-01, the image is vLLM v0.36.0** (our base image [`../vllm-gfx906`](../vllm-gfx906), of KIntegrated's
+fork), tagged `vllm-gfx906:latest` and `vllm-gfx906:v0.36`. Qwen3.8 has the same context and answers as with v0.33.0 and is as fast
+([below](#vllm-v0360-2027-01-01)). **Gemma 4 and Phai-A1 have not been tested with it**, as their checkpoints were not on the
+computer; the tag `v0.33` is the last image that Gemma 4 was tested with.
 The model is selected in [`docker-compose.yml`](docker-compose.yml). There are three configurations, all with an int8 KV
 cache, prefix caching, and images and videos with the vision tower on the CPU, which takes no VRAM and no context
 ([images and videos](#images-and-videos-2026-10-29)); the first two with the language model entirely on the GPU and
@@ -21,8 +20,8 @@ cache, prefix caching, and images and videos with the vision tower on the CPU, w
 | Configuration | Model | Context | VRAM (peak) | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|---|---|
 | [`config-gemma-4-26b-a4b-qat.yaml`](config-gemma-4-26b-a4b-qat.yaml) (default) | Gemma 4 26B-A4B QAT, int4 bit-exact with Google's Q4_0 (built locally, see below), [int4 MTP drafter, 3 drafted tokens](#gemma-4-kernels-mtp-and-131072-tokens-2026-12-10) | 131072 | 15982 MiB of 16368 | 16.7 GiB (8 GiB of it the KV offloading, 1.4 GiB the embedding) | chat 177 t/s; 151/145/128/101 t/s at 6.4k/16k/36.5k/100k tokens of context; code edits 210 t/s | 1435/1329/1136/781 t/s at 6.4k/16k/36.5k/100k, 686 t/s for 129.5k | better than [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) in everything but images (2026-12-10); an image ~9 s, a video 6 frames |
-| [`config-qwen3.8-27b.yaml`](config-qwen3.8-27b.yaml) | Qwen3.8-27B GPTQ int4 with int4 embedding and lm_head | 33792 | 16125 MiB of 16368 (15681 MiB before 2026-12-13) | 11.6 GiB (8 GiB of it the KV offloading, 0.6 GiB the embedding) | 44 t/s, chat 43 t/s; 37/30/25 t/s at 6.4k/16k/28k | 240/179/136 t/s at 6.4k/16k/28k, 125 t/s for 32.3k | faster than llama.cpp up to ~28k tokens of context, which fits more context; an image ~30 s (llama.cpp: ~14 s), a video ~2000 tokens |
-| [`config-phai-a1-35b-1m-262k.yaml`](config-phai-a1-35b-1m-262k.yaml) | [Phai-A1-35B-1M](#phai-a1-35b-1m-2026-11-22) W4A16 (built locally), 7.2 GiB of the experts in RAM, no MTP | 262144 | 15281 MiB | ~20 GiB (7.2 GiB experts) | chat 36 t/s; 35/32/28 t/s at 6.4k/16k/36.5k | 298/265/212 t/s at 6.4k/16k/36.5k; a 260k prompt did not finish in an hour | [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) is better: 50 t/s, 300 t/s for 260k. Measured on v0.30.0; not tested on v0.33.0 (its int8 layers now have their own kernels, [8-bit weights](#vllm-v0330-2026-12-12-and-2026-12-13)) |
+| [`config-qwen3.8-27b.yaml`](config-qwen3.8-27b.yaml) | Qwen3.8-27B GPTQ int4 with int4 embedding and lm_head | 33792 | 16246 MiB of 16368 | 11.6 GiB (8 GiB of it the KV offloading, 0.6 GiB the embedding) | 44 t/s, chat 43 t/s; 37/30/25 t/s at 6.4k/16k/28k | 240/179/136 t/s at 6.4k/16k/28k, 125 t/s for 32.3k | faster than llama.cpp up to ~28k tokens of context, which fits more context; an image ~30 s (llama.cpp: ~14 s), a video ~2000 tokens |
+| [`config-phai-a1-35b-1m-262k.yaml`](config-phai-a1-35b-1m-262k.yaml) | [Phai-A1-35B-1M](#phai-a1-35b-1m-2026-11-22) W4A16 (built locally), 7.2 GiB of the experts in RAM, no MTP | 262144 | 15281 MiB | ~20 GiB (7.2 GiB experts) | chat 36 t/s; 35/32/28 t/s at 6.4k/16k/36.5k | 298/265/212 t/s at 6.4k/16k/36.5k; a 260k prompt did not finish in an hour | [`../llama-cpp-radeon-vii`](../llama-cpp-radeon-vii) is better: 50 t/s, 300 t/s for 260k. Measured on v0.30.0; not tested on v0.33.0 or v0.36.0 (its int8 layers now have their own kernels, [8-bit weights](#vllm-v0330-2026-12-12-and-2026-12-13)) |
 
 **Compared with the llama.cpp presets on this GPU:**
 
@@ -117,17 +116,38 @@ file. What changed in them:
   attention ran without a message: Qwen3-VL-Embedding-2B at 4930 instead of 5510 t/s, the reranker at 4930 instead of 5750 t/s.
 - Qwen3.5/3.8 has a model of its own for AMD GPUs now (`models/qwen3_5/amd`): the quantized embedding and the CPU vision tower moved
   there, and the hook for the encoder's inputs to `v1/worker/gpu/mm/encoder_runner.py` (the V1 model runner is gone).
-- The CPU vision towers normalize the pixels themselves, as the processor now passes raw ones. Not tested with a model.
+- The CPU vision towers normalize the pixels themselves, as the processor now passes raw ones. Qwen3.8 answers images and videos right; Gemma's tower was not tested.
 - Dropped, as vLLM does it itself: the offloading of the embedding (`cpu-offload-params: embed_tokens`) and `score-order.patch`.
 
 **The embedding model and the reranker are as fast as with v0.33.0, with the same results and RAM**
 ([numbers](../vllm-radeon-vii-embedding/changelog.md#2027-01-01-vllm-v0360)), and the kernel tests pass (`test_attn16.py`,
 `test_encoder_attn.py`, `test_gemv8.py`, `test_prefill_tiles.py`).
 
-**The configurations of this directory stay on v0.33.0:** v0.36.0 needs 1.54 GiB of KV cache for Qwen3.8-27B's 33792 tokens instead of
-1.37 GiB, which the card does not have: 28800 tokens would fit. `VLLM_USE_V2_MODEL_RUNNER=0`, which they set because the V2 runner crashed
-with the KV offloading, stops v0.36.0 at the start, and the offloading has not been tested with it. Gemma's and Phai's checkpoints
-were not on the computer.
+**Qwen3.8-27B keeps its 33792 tokens of context**, after two fixes:
+
+- **The switch `VLLM_GDN_PREFILL_CHECKPOINTS=0`** ([`vllm-gfx906.patch`](vllm-gfx906.patch), set in
+  [`docker-compose.yml`](docker-compose.yml)). v0.36.0 saves the recurrent states of the Gated DeltaNet layers inside a prefill chunk also on
+  AMD GPUs (v0.33.0: only with FlashInfer), and reserves a third state per layer for it: 1.54 instead of 1.37 GiB of KV cache for
+  33792 tokens, or 28800 tokens in the same memory. Without it, the last chunk of a prompt is split at the block boundary, as before.
+- **The embedding goes to RAM before the layers are created** ([`kernels.patch`](kernels.patch), for Qwen3.5/3.8 and Gemma 4). v0.36.0 offloads
+  the embedding itself (`cpu-offload-params: embed_tokens`), but after creating the whole model on the GPU. That leaves a hole of 0.6 GiB in
+  the allocator's memory, which `empty_cache()` cannot release as it is off on gfx906, and the capture of the CUDA graphs ran out of memory.
+
+One quick run each, back to back (`bench_http.py --tests chat depth image`, `quality_http.py --tests retrieval --depth 8000`):
+
+| Qwen3.8-27B | v0.33.0 | v0.36.0 |
+|---|---|---|
+| KV cache | 34998 tokens | 34998 tokens |
+| Chat | 42.7 t/s | 43.8 t/s |
+| Depth 6.4k: prompt / generation | 237.9 / 36.6 t/s | 247.9 / 38.2 t/s |
+| Depth 16k: prompt / generation | 178.1 / 30.0 t/s | 191.4 / 32.0 t/s |
+| Image of 1280x960 | 27.3 s | 28.0 s |
+| Retrieval | 41/44 | 41/44, 44/44 answers identical, mean KLD 0.0004 |
+| Peak VRAM | 16122 MiB | 16246 MiB of 16368 |
+
+The peak is the same with a 32300-token prompt (137.9 t/s), an image and a video. **The KV offloading works with the V2 model runner**, the only
+one left, which crashed with it until v0.33.0 (`VLLM_USE_V2_MODEL_RUNNER=0` now stops the start): a conversation of 8030 tokens that
+others had evicted from the GPU continued after 1.6 s instead of 33.8 s, with the same answer.
 
 ## vLLM v0.33.0 (2026-12-12 and 2026-12-13)
 
@@ -728,8 +748,8 @@ next):
 | Qwen (before the chunking fix) | 85 s | (not measured; all misses as with Gemma) | **8.9 s** |
 
 For Qwen, the recurrent states of the Gated DeltaNet layers are only checkpointed at some positions, so part of the
-prompt is processed again. The V2 model runner crashes with offloading (`Memory Fault Error ... kernel:
-_gather_block_tables_kernel`), so the V1 runner is used (`VLLM_USE_V2_MODEL_RUNNER=0`); it is as fast (Gemma: chat 109.1
+prompt is processed again. Until v0.33.0, the V2 model runner crashed with offloading (`Memory Fault Error ... kernel:
+_gather_block_tables_kernel`), so the V1 runner was used (`VLLM_USE_V2_MODEL_RUNNER=0`); it was as fast (Gemma: chat 109.1
 vs 111.5 t/s, the depth tests within 1 %). The offloading takes no GPU memory and no CPU time while idle.
 
 ## DiffusionGemma (2026-11-20)
@@ -801,7 +821,7 @@ uv run -m agx_ai.benchmark.bench_http --url http://localhost:9932 --env-file ../
     --server-config ../vllm-radeon-vii/config-qwen3.8-27b.yaml --label "..."
 # A configuration variant on a test server (stop the production container first)
 docker compose -f ../vllm-radeon-vii/docker-compose.yml stop
-GPUS=amd DOCKER_ARGS="-e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e VLLM_USE_V2_MODEL_RUNNER=0 \
+GPUS=amd DOCKER_ARGS="-e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e VLLM_GDN_PREFILL_CHECKPOINTS=0 \
     -e VLLM_TRITON_ATTN_NUM_PAR_SOFTMAX_SEGMENTS=128" \
     uv run -m agx_ai.benchmark.vllm.test_server ghcr.io/agenttix/agx-ai/vllm-gfx906:latest /tmp/config-variant.yaml \
     ../llama-cpp/llama-cpp.env

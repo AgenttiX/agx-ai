@@ -262,7 +262,9 @@ What has given the largest gains, roughly in order:
   faster in a microbenchmark but slower in the server and lost a request: verify kernel wins in the server.
 - **gfx906:** `VLLM_TRITON_ATTN_NUM_PAR_SOFTMAX_SEGMENTS=128` (default 16) fills the 60 CUs with few KV heads:
   Gemma at 32k 30.9 -> 45 t/s, short chats -4 %. The gfx906 CUSTOM flash attention (fp16 KV only) gave a third of the
-  context and was rejected. `VLLM_USE_V2_MODEL_RUNNER=0` with CPU KV offloading (memory fault otherwise).
+  context and was rejected. CPU KV offloading needed `VLLM_USE_V2_MODEL_RUNNER=0` until v0.33.0 (memory
+  fault otherwise); v0.36.0 works with the V2 runner. v0.36.0 reserves a third recurrent state per Gated DeltaNet layer on AMD
+  (Qwen3.8: 28800 instead of 33792 tokens): `VLLM_GDN_PREFILL_CHECKPOINTS=0` of the gfx906 image turns it off.
 - **FP8 KV:** FlashInfer FP8 allows only piecewise CUDA graphs with MTP (chat 51 vs 81 t/s), rejected. Triton FP8
   needs sm_89+; the Flash-Next QSA kernel reads e4m3 as uint8 on Ampere (`v0.34.patch` until v0.31.0, upstream since
   v0.33.0). For hybrid models FP8

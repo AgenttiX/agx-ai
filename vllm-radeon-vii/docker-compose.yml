@@ -1,12 +1,12 @@
 services:
   vllm-radeon-vii:
-    # vLLM v0.33.0 for gfx906 (ROCm 7.14, ../vllm-gfx906, of https://github.com/KIntegrated/vllm-gfx906-mobydick) with
+    # vLLM v0.36.0 for gfx906 (ROCm 7.14, ../vllm-gfx906, of https://github.com/KIntegrated/vllm-gfx906-mobydick) with
     # the fixes of vllm-gfx906.patch and the kernels of kernels.patch, see Dockerfile.
     # Built by ../.github/workflows/deploy-docker-vllm-radeon-vii.yml. Locally: docker build -t vllm-radeon-vii:local .
-    # v0.33, not latest (v0.36 since 2027-01-01): with v0.36, Qwen3.8-27B's KV cache holds 28800 instead of 33792 tokens, and
-    # V2, the only model runner left, has not been tested with the KV offloading (README.md, vLLM v0.36.0).
-    image: ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33
+    image: ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.36
     container_name: vllm-radeon-vii
+    # Gemma 4 takes 16.7 GiB, Qwen3.8 11.6 GiB and Phai-A1 ~20 GiB, most of it pinned.
+    mem_limit: 40g
     # The API key is the one of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work with both.
     entrypoint: ["/bin/sh", "-c", "VLLM_API_KEY=\"$$LLAMA_API_KEY\" exec vllm-serve-warm --config /etc/vllm/config.yaml"]
     devices:
@@ -18,8 +18,9 @@ services:
       - HF_HUB_OFFLINE=1
       # Frees ~0.8 GiB of fragmented allocator memory for the KV cache (see README.md).
       - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-      # The V2 model runner crashes with KV offloading (memory fault in _gather_block_tables_kernel).
-      - VLLM_USE_V2_MODEL_RUNNER=0
+      # No checkpoints of Qwen3.8's recurrent states inside a prefill chunk: they reserve a third state per layer (0.17 GiB,
+      # 5000 tokens of context). The last chunk of a prompt is split at the block boundary instead (README.md, vLLM v0.36.0).
+      - VLLM_GDN_PREFILL_CHECKPOINTS=0
       # Split the KV cache over 128 programs per KV head in single-token decoding (default 16), so that the few KV
       # heads of a single sequence fill the 60 CUs: 23-46 % faster generation at 16-32k tokens of context. For Qwen3.8;
       # Gemma 4 uses the attention kernels of agx_gfx906 (vLLM then allocates buffers for only 16).

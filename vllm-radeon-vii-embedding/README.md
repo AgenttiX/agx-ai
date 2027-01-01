@@ -423,7 +423,7 @@ left with its weights in VRAM), so the default pair takes as little of it as pos
 | The vision tower, 0.8 GB | only during an image | `VLLM_STREAM_VISION_TOWER=1`: copied module by module while it computes |
 | KV cache | 0.47 / 0.51 GiB | 4352 / 4784 tokens, as before |
 
-The image of [`../vllm-radeon-vii`](../vllm-radeon-vii) has v0.33.0, which had the prefetch offloading but not the rest:
+The image of [`../vllm-radeon-vii`](../vllm-radeon-vii) had v0.33.0 then, which had the prefetch offloading but not the rest:
 `weights-in-ram.patch` adds the hooks of [`streamed_tower.py`](../agx_ai/vllm/patches/streamed_tower.py) to Qwen3-VL, and
 pinned RAM of exactly each weight's size (`empty_pinned` of v0.35, here with `hipHostRegister`): PyTorch's pinned
 allocator rounds every block up to the next power of two, and each server locked 8.9 GB for 4.2 GB of weights (now 4.4 GB).

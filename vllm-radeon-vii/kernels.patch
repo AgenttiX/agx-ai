@@ -240,6 +240,20 @@
          if out is not None:
              return out
          # Skinny-M fp16 GEMM (ported from DodoidOfficial/project-906, MIT):
+--- a/model_executor/models/gemma4.py	2027-01-01 18:29:27.936895875 +0200
++++ b/model_executor/models/gemma4.py	2027-01-01 18:29:28.275033680 +0200
+@@ -1209,6 +1209,11 @@
+             quant_config=quant_config,
+             prefix=f"{prefix}.embed_tokens",
+         )
++        # agx-ai patch: the embedding in RAM (cpu-offload-params: embed_tokens) before the layers are created, as in
++        # models/qwen3_5/amd/model.py
++        from vllm.model_executor.offloader import get_offloader
++
++        get_offloader().wrap_modules(iter([self.embed_tokens]), f"{prefix}.embed_tokens")
+ 
+         # Per-Layer Embedding (PLE) components
+         self.embed_tokens_per_layer: VocabParallelEmbedding | None
 --- a/model_executor/models/gemma4_mtp.py	2027-01-01 11:53:24.260810408 +0200
 +++ b/model_executor/models/gemma4_mtp.py	2027-01-01 11:53:24.482694439 +0200
 @@ -20,6 +20,7 @@
@@ -315,9 +329,9 @@
          if logits is not None and self._suppress_idx is not None:
              logits.index_fill_(1, self._suppress_idx, -float("inf"))
          return logits
---- a/models/qwen3_5/amd/model.py	2027-01-01 11:53:24.343187408 +0200
-+++ b/models/qwen3_5/amd/model.py	2027-01-01 11:53:24.484057215 +0200
-@@ -398,9 +398,12 @@
+--- a/models/qwen3_5/amd/model.py	2027-01-01 18:29:27.933621623 +0200
++++ b/models/qwen3_5/amd/model.py	2027-01-01 18:29:27.935251205 +0200
+@@ -398,10 +398,19 @@
          if get_pp_group().is_first_rank or (
              config.tie_word_embeddings and get_pp_group().is_last_rank
          ):
@@ -328,8 +342,15 @@
 +                quant_config=self.quant_config,
 +                prefix=f"{prefix}.embed_tokens",
              )
++            # agx-ai patch: the embedding in RAM (cpu-offload-params: embed_tokens) before the layers are created, which
++            # then take its VRAM. vLLM moves it after the whole model, which leaves a hole of its size in the allocator's
++            # memory, and empty_cache() is off on gfx906.
++            from vllm.model_executor.offloader import get_offloader
++
++            get_offloader().wrap_modules(iter([self.embed_tokens]), f"{prefix}.embed_tokens")
          else:
              self.embed_tokens = PPMissingLayer()
+ 
 --- a/models/qwen3_5/amd/mtp.py	2027-01-01 11:53:24.303141576 +0200
 +++ b/models/qwen3_5/amd/mtp.py	2027-01-01 11:53:24.485946530 +0200
 @@ -65,9 +65,12 @@

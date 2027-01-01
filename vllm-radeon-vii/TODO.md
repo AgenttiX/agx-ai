@@ -1,11 +1,12 @@
 # TODO
 
-- vLLM v0.36.0 for the configurations of this directory (README.md): find out why Qwen3.8's recurrent states take 12 % more KV cache,
-  test the KV offloading with the V2 runner (a memory fault until v0.33), and images with the CPU vision towers.
+- Test Gemma 4 on vLLM v0.36.0 when its checkpoint is rebuilt: the start, the VRAM peak, the MTP acceptance, the KV offloading with the V2 model
+  runner, and an image with the CPU vision tower, which now normalizes the pixels itself. If it fails: the image `v0.33` with
+  `VLLM_USE_V2_MODEL_RUNNER=0`.
 - Gemma 4's starts on v0.33.0 log one `expandable_segments: memory mapping failed` (the KV offloading's buffers at the
   limit of the GPU), after which PyTorch releases cached memory itself, the operation that corrupted memory in problems
   1 and 3. All 6 such starts were right; lower `kv-cache-memory-bytes` by ~50 MB if a bad start shows up.
-- Qwen3.8 now peaks at 16111-16125 of 16368 MiB, as `empty_cache()` is disabled: release the profile run's memory in a
+- Qwen3.8 now peaks at 16246 of 16368 MiB (16111-16125 with v0.33.0), as `empty_cache()` is disabled: release the profile run's memory in a
   safe way (e.g. a smaller profile batch) if a longer context is wanted.
 - Submit the drafts of [`bug-reports/`](bug-reports) to KIntegrated/vllm-gfx906-mobydick: the corruption of memory by releasing `expandable_segments` memory
   (`max_split_size_mb` and `empty_cache()`), the uninitialized Gated DeltaNet output (`GFX906_GDN_EMPTY_CORE_OUT`), the

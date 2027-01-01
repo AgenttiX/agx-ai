@@ -23,10 +23,11 @@ media-io-kwargs: {"video": {"max_frames": 64}}
 # The rotary embedding cache is allocated for max_position_embeddings (262144 tokens); limiting it to the context frees
 # 0.11 GiB for the KV cache, ~3k tokens.
 hf-overrides: {"text_config": {"max_position_embeddings": 33792}}
-# The maximum with the KV cache below. Peak 15681 MiB of 16368 with a 32292-token prompt.
+# The maximum with the KV cache below. Peak 16246 MiB of 16368 with a 32300-token prompt, images and videos (v0.36.0).
 max-model-len: 33792
 # Set explicitly instead of gpu-memory-utilization, whose profiling leaves ~0.8 GiB unused on this GPU.
-# 0.32 GiB of it is the recurrent state of the 48 Gated DeltaNet layers, the rest ~33 KiB per token.
+# 0.32 GiB of it is the recurrent state of the 48 Gated DeltaNet layers, the rest ~33 KiB per token. With vLLM v0.36.0, this
+# needs VLLM_GDN_PREFILL_CHECKPOINTS=0 (docker-compose.yml): a third state per layer would leave room for 28800 tokens.
 kv-cache-memory-bytes: 1520000000
 # The custom gfx906 flash attention supports only an fp16 KV cache, which allows only ~11k tokens of context.
 # int8 with a scale per token and head (the format closest to llama.cpp's q8_0) needs the Triton attention, which is
@@ -41,7 +42,7 @@ max-num-batched-tokens: 512
 compilation-config: {"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes": [1]}
 enable-prefix-caching: true
 # Prefix cache blocks evicted from the GPU are kept in 8 GiB of pinned RAM, so that a returning conversation needs
-# no new prompt processing. Needs VLLM_USE_V2_MODEL_RUNNER=0.
+# no new prompt processing (an 8000-token prompt: 1.6 s instead of 34 s).
 kv-offloading-size: 8
 kv-offloading-backend: native
 reasoning-parser: qwen3
