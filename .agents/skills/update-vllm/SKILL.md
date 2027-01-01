@@ -108,9 +108,9 @@ Its purpose is to find regressions, not to measure records. For each model, one 
 one with the new image, **back to back with exactly the same tests**:
 
 ```sh
-uv run -m agx_ai.benchmark.bench_http --url ... --no-embedding --tests chat depth --repeat 1 --chat-n-predict 256 \
+uv run -m agx_ai.benchmark.bench_http --url ... --wait-idle 300 --no-embedding --tests chat depth --repeat 1 --chat-n-predict 256 \
   --depth 32000 --long-requests 1 --server-config <yaml> --label "<configuration>, <driver>, <version>, quick"
-uv run -m agx_ai.benchmark.quality_http --url ... --tests retrieval --depth 8000 --logprobs 20 \
+uv run -m agx_ai.benchmark.quality_http --url ... --wait-idle 300 --tests retrieval --depth 8000 --logprobs 20 \
   --label "<configuration>, <driver>, <version>, quick" --reference "<label of the old version's quick run>"
 ```
 
@@ -155,9 +155,9 @@ test. Repeat only the test in question where possible.
 The full comparison of six configurations took 6 hours on a laptop's iGPU (~35 min per model and image). Run the models
 with a script in the background, and make it hard to get wrong numbers unnoticed:
 
-- Only one benchmark at a time: take a lock (`flock -n`) and start the next model from the same script, not from a
+- Only one benchmark at a time (the benchmarks take a lock themselves): start the next model from the same script, not from a
   second waiting script. Two overlapping runs look like a 2-4 times slower new version.
-- Log the CPU use of the other sessions during each run (the difference of `usage_usec` in `/sys/fs/cgroup/user.slice/cpu.stat`, which
+- The benchmarks check the CPU load only at the start. Log the CPU use of the other sessions during each run (the difference of `usage_usec` in `/sys/fs/cgroup/user.slice/cpu.stat`, which
   has the client but not the containers). Models with experts on the CPU slow down by 10-70 % with 20-60 busy cores (Mistral 5 on
   agx-z2e), models on the GPU do not (Qwen4: the same speed with 11 and 32).
 - Before each run, compare the server's `/version` with the image, and check that the container did not change during

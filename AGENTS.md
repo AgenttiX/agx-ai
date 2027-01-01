@@ -169,6 +169,10 @@ abbreviated as `agx` in the hostnames.
     (e.g. videos) before starting the server (`./agx_ai/benchmark/README.md`).
     To check image and video input, use `agx_ai.benchmark.media_check` with `--save` and `--load`.
   - Run only one benchmark at a time on the same hardware, and discard the results of disturbed runs.
+    The benchmarks of `./agx_ai/benchmark/` refuse to start if another one is running or if the CPU is busy.
+    Right after the start of a server or another benchmark, use `--wait-idle 300`.
+    Use `--allow-parallel` and `--allow-busy-cpu` only if the disturbance does not matter for the result.
+    New benchmarks there need the same checks (`guard.add_arguments()` and `guard.start()`).
 - When starting benchmarks, provide a time estimate on how long they will take, if that information is easily available.
 
 

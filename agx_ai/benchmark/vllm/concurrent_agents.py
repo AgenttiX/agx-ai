@@ -23,6 +23,7 @@ import threading
 import time
 from typing import Any
 
+from agx_ai.benchmark import guard
 from agx_ai.benchmark.bench_http import (
     DEPTH_QUESTIONS,
     VllmServer,
@@ -84,7 +85,9 @@ def main() -> int:
                         help="numbers of agents at once (default %(default)s)")
     parser.add_argument("--max-tokens", type=int, default=512, help="tokens per answer (default %(default)s)")
     parser.add_argument("--timeout", type=float, default=1800.0, help="HTTP timeout per request in seconds")
+    guard.add_arguments(parser)
     args = parser.parse_args()
+    guard.start(args)
 
     api_key = args.api_key or (read_env_key(args.env_file) if args.env_file else None) or os.environ.get(
         "LLAMA_API_KEY")

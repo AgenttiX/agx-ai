@@ -26,6 +26,7 @@ import time
 from typing import NamedTuple
 import urllib.error
 
+from agx_ai.benchmark import guard
 from agx_ai.benchmark.bench_http import VllmServer, connect, read_env_key
 
 #: The lengths of the prompts in characters (~3.5 per token)
@@ -97,7 +98,9 @@ def main() -> int:
                         help="tokens per answer, incl. the reasoning; a cut-off answer is wrong (default %(default)s)")
     parser.add_argument("--seed", type=int, default=0, help="of the prompts (default %(default)s)")
     parser.add_argument("--timeout", type=float, default=600.0, help="HTTP timeout per request in seconds")
+    guard.add_arguments(parser)
     args = parser.parse_args()
+    guard.start(args)
     api_key = args.api_key or (read_env_key(args.env_file) if args.env_file else None) or os.environ.get(
         "LLAMA_API_KEY")
     server = connect(args.url, api_key, args.timeout)

@@ -26,6 +26,8 @@ import os
 import pathlib
 import urllib.request
 
+from agx_ai.benchmark import guard
+
 REPO = pathlib.Path(__file__).resolve().parents[2]
 
 
@@ -107,7 +109,9 @@ def main() -> None:
     group.add_argument("--save", help="Save the embeddings to this JSON file (as a reference)")
     group.add_argument("--reference", help="A JSON file saved with --save to compare with")
     group.add_argument("--reference-url", help="A live reference server (with the same API key)")
+    guard.add_arguments(parser)
     args = parser.parse_args()
+    guard.start(args)
 
     api_key = read_api_key(args.env_file)
     inputs = texts()

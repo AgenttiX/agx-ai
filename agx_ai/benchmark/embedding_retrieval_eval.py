@@ -51,7 +51,7 @@ import urllib.request
 
 import numpy as np
 
-from agx_ai.benchmark import RESULTS_DIR
+from agx_ai.benchmark import RESULTS_DIR, guard
 from agx_ai.benchmark.bench_http import host_name, read_env_key
 
 QUESTION_PROMPT = """Below is an excerpt of a document (e.g. a paper, documentation or source code). Write one \
@@ -303,6 +303,7 @@ def main() -> None:
         p.add_argument("--env-file", type=Path, help="read the key from LLAMA_API_KEY=... in this file")
         p.add_argument("--model", help="model id (default: the first model of the server)")
         p.add_argument("--concurrency", type=int, default=4, help="concurrent requests (default %(default)s)")
+        guard.add_arguments(p)
     q = sub.choices["questions"]
     q.add_argument("--out", type=Path, required=True, help="JSON lines file for the questions")
     q.add_argument("--n", type=int, default=200, help="chunks to sample (default %(default)s)")
@@ -339,6 +340,7 @@ def main() -> None:
     if args.command == "compare":
         compare(args)
         return
+    guard.start(args)
     api_key = args.api_key or (read_env_key(args.env_file) if args.env_file else None)
     if args.command == "questions":
         make_questions(args, api_key)

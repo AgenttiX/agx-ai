@@ -32,6 +32,7 @@ import time
 from typing import Any
 import zlib
 
+from agx_ai.benchmark import guard
 from agx_ai.benchmark.bench_http import host_name, read_env_key
 from agx_ai.benchmark.chat_stream import ChatClient, nonce
 
@@ -117,9 +118,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--repeat", type=int, default=3, help="rounds (default %(default)s)")
     parser.add_argument("--label", default="", help="description of the configuration")
     parser.add_argument("--output", type=Path, help="JSON Lines file (default: benchmark/results/<host>-media.jsonl)")
+    guard.add_arguments(parser)
     args = parser.parse_args(argv)
     if args.video and len(args.video) < 3 * args.repeat:
         parser.error("--video needs three files per repeat")
+    guard.start(args)
 
     client = ChatClient(args.url, read_env_key(args.env_file) if args.env_file else None, args.model, thinking=False)
     client.model = client.model or client.default_model()

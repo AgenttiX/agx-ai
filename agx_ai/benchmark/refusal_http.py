@@ -31,7 +31,7 @@ import sys
 from typing import Any
 import urllib.request
 
-from agx_ai.benchmark import DATA_DIR, RESULTS_DIR
+from agx_ai.benchmark import DATA_DIR, RESULTS_DIR, guard
 from agx_ai.benchmark.bench_http import Server, connect, host_name, pick_models, read_env_key
 
 #: The prompts of the 2x RTX 3090 runtime's abliteration benchmark (2026-10-02), at the commit that added them.
@@ -111,7 +111,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="store the hostname as its SHA-256 hash in the result and the default output file name")
     parser.add_argument("--hostname", default=os.environ.get("LLAMA_BENCH_HOSTNAME"),
                         help="hostname to store instead of this computer's (default: $LLAMA_BENCH_HOSTNAME, if set)")
+    guard.add_arguments(parser)
     args = parser.parse_args(argv)
+    guard.start(args)
 
     api_key = (
         args.api_key or (read_env_key(args.env_file) if args.env_file else None) or os.environ.get("LLAMA_API_KEY")

@@ -28,6 +28,7 @@ import urllib.request
 import uuid
 import zlib
 
+from agx_ai.benchmark import guard
 from agx_ai.benchmark.bench_http import (
     MISTRAL_TEMPLATE_ERROR,
     disable_thinking,
@@ -196,7 +197,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--repeat", type=int, default=3, help="requests per speed test (default %(default)s)")
     parser.add_argument("--no-image", action="store_true", help="skip the image test (for models without vision)")
     parser.add_argument("--json", type=Path, help="write the full results, including the replies, to this file")
+    guard.add_arguments(parser)
     args = parser.parse_args(argv)
+    guard.start(args)
     api_key = (
         args.api_key or (read_env_key(args.env_file) if args.env_file else None) or os.environ.get("LLAMA_API_KEY")
     )

@@ -22,6 +22,7 @@ import time
 
 import numpy as np
 
+from agx_ai.benchmark import guard
 from agx_ai.benchmark.bench_http import connect, read_env_key
 
 TOPICS: tuple[str, ...] = (
@@ -100,6 +101,7 @@ def read_counts(path: Path) -> tuple[np.ndarray, np.ndarray]:
 
 def record(args: argparse.Namespace) -> None:
     """Run the conversations and save the counts of each one."""
+    guard.start(args)
     server = connect(args.url, read_env_key(args.env_file), 600)
     model = server.models()[0]["id"]
     prompts = conversations()[:args.limit]
@@ -157,6 +159,7 @@ def main() -> None:
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--tokens", type=int, default=700, help="most tokens per answer")
     p.add_argument("--limit", type=int, default=None, help="number of conversations (default: all)")
+    guard.add_arguments(p)
     p.set_defaults(run=record)
     p = commands.add_parser("evaluate", help="compare rankings on conversations that they were not made from")
     p.add_argument("counts", type=Path)

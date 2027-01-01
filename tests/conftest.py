@@ -21,7 +21,7 @@ import urllib.parse
 
 import pytest
 
-from agx_ai.benchmark import bench_http
+from agx_ai.benchmark import bench_http, guard
 from agx_ai.utils.hostname import REPO_DIR
 from tests.fake_server import FakeServer
 
@@ -40,6 +40,13 @@ requires_symlinks: pytest.MarkDecorator = pytest.mark.skipif(not _can_symlink(),
 
 DEFAULT_URLS: str = ",".join(f"http://localhost:{port}" for port in (9931, 9932, 9935))
 ENV_FILE: Path = REPO_DIR / "llama-cpp" / "llama-cpp.env"
+
+
+@pytest.fixture(autouse=True)
+def _no_benchmark_guard(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests of the benchmarks neither depend on the CPU load nor take the lock of the real benchmarks."""
+    monkeypatch.setattr(guard, "LOCK_PATH", tmp_path_factory.getbasetemp() / "benchmark.lock")
+    monkeypatch.setattr(guard, "cpu_load", lambda: 0.0)
 
 
 @dataclass(frozen=True, slots=True)

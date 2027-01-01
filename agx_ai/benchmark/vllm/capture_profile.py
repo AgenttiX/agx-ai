@@ -18,6 +18,7 @@ from pathlib import Path
 import time
 import urllib.request
 
+from agx_ai.benchmark import guard
 from agx_ai.benchmark.bench_http import connect, read_env_key
 
 PROMPT: str = ("Explain in detail how a hash map handles collisions, with an example in Python and the cost of each "
@@ -41,7 +42,9 @@ def main() -> None:
     parser.add_argument("--tokens", type=int, default=200, help="tokens of the profiled request")
     parser.add_argument("--warmup", type=int, default=2, help="requests before the profiled one")
     parser.add_argument("--timeout", type=float, default=600)
+    guard.add_arguments(parser)
     args = parser.parse_args()
+    guard.start(args)
 
     api_key = read_env_key(Path(args.env_file)) if args.env_file else None
     server = connect(args.url, api_key, args.timeout)

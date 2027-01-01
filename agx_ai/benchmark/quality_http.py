@@ -60,7 +60,7 @@ import sysconfig
 import time
 from typing import Any
 
-from agx_ai.benchmark import RESULTS_DIR
+from agx_ai.benchmark import RESULTS_DIR, guard
 from agx_ai.benchmark.bench_http import (
     CHAT_PROMPTS,
     DEPTH_QUESTIONS,
@@ -430,7 +430,9 @@ def main() -> int:
                         help="store the hostname as its SHA-256 hash in the result and the default output file name")
     parser.add_argument("--hostname", default=os.environ.get("LLAMA_BENCH_HOSTNAME"),
                         help="hostname to store instead of this computer's (default: $LLAMA_BENCH_HOSTNAME, if set)")
+    guard.add_arguments(parser)
     args = parser.parse_args()
+    guard.start(args)
     # The summary contains characters outside of the Windows console encoding (cp1252), e.g. "Δ".
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(errors="replace")

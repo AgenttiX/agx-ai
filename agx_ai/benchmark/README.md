@@ -35,6 +35,23 @@ The unit tests are in [`../../tests`](../../tests) (`uv run pytest`). The tests 
 llama.cpp and vLLM servers running on this computer (see [`../../tests/conftest.py`](../../tests/conftest.py)), and
 are skipped if there are none.
 
+## Checks before the start
+
+All benchmarks of this directory refuse to start ([`guard.py`](guard.py)):
+
+- **if another one of them is running** on this computer, from any checkout of the repository (a lock on `~/.cache/agx-ai/benchmark.lock`, which the
+  operating system releases when the process exits, also after a crash). `--allow-parallel` turns this off, e.g. for servers on different GPUs.
+- **if the CPU is busy:** the load average of the past minute is above 10 % of the logical CPUs (6.4 on agx-z2e), but at least 1.5. On Windows,
+  which has no load average, the CPU use is measured for 10 s instead. `--allow-busy-cpu` turns this off.
+
+The load average also has the start of the server and the previous benchmark in it, and falls within 1-2 minutes after them. So for a benchmark right
+after either, use `--wait-idle 300`, which waits up to 300 s for a low load. The checks are made only at the start: they do not see a program that
+starts later, and not the load of the server's computer if that is another one. The microbenchmarks of kernels elsewhere in the repository,
+most of which run in the containers, do not have them.
+
+Give the API key with `--env-file` or in the environment variable `LLAMA_API_KEY` instead of `--api-key`, as the arguments of a process are visible to all
+users of the computer.
+
 ## `bench_http.py`: the serving configuration over HTTP
 
 Benchmarks a *running* `llama-server` through its API, so the numbers reflect the real serving setup:
@@ -42,7 +59,7 @@ router presets, slot count, KV cache, speculative decoding, tensor split.
 
 ```sh
 uv run -m agx_ai.benchmark.bench_http --env-file llama-cpp/llama-cpp.env --label "what was changed"
-uv run -m agx_ai.benchmark.bench_http --url http://agx-z2e:9932 --api-key ... --no-embedding     # another server
+uv run -m agx_ai.benchmark.bench_http --url http://agx-z2e:9932 --env-file llama-cpp/llama-cpp.env --no-embedding  # another server
 uv run -m agx_ai.benchmark.bench_http --concurrency 1 2 4 8 --n-predict 512 --prompt-tokens 8192  # heavier settings
 uv run -m agx_ai.benchmark.bench_http --mixed   # embedding batches concurrently with the concurrent requests (PaperQA2-like load)
 uv run -m agx_ai.benchmark.bench_http --tests chat depth --depth 6400 16000 36500   # speculative decoding, long contexts

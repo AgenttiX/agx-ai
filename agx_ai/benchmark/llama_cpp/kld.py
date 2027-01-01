@@ -47,7 +47,7 @@ import sys
 import sysconfig
 from typing import Any
 
-from agx_ai.benchmark import RESULTS_DIR
+from agx_ai.benchmark import RESULTS_DIR, guard
 from agx_ai.benchmark.bench_http import host_name
 
 # Statistics printed by llama-perplexity --kl-divergence, "Name : value ± error" (the error is optional).
@@ -137,11 +137,13 @@ def main() -> int:
                         help="store the hostname as its SHA-256 hash in the result and the default output file name")
     parser.add_argument("--hostname", default=os.environ.get("LLAMA_BENCH_HOSTNAME"),
                         help="hostname to store instead of this computer's (default: $LLAMA_BENCH_HOSTNAME, if set)")
+    guard.add_arguments(parser)
     args = parser.parse_args()
 
     variants = [v.split("=", 1) for v in args.variant]
     if not variants or any(len(v) != 2 for v in variants):
         raise SystemExit("Give at least one --variant LABEL=ARGS")
+    guard.start(args)
     args.work_dir = args.work_dir.expanduser().resolve()
     args.work_dir.mkdir(parents=True, exist_ok=True)
     if args.text:

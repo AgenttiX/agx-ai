@@ -51,7 +51,7 @@ import sys
 import time
 from typing import Any
 
-from agx_ai.benchmark import RESULTS_DIR
+from agx_ai.benchmark import RESULTS_DIR, guard
 from agx_ai.benchmark.bench_http import Server, host_name, read_env_key
 
 
@@ -180,7 +180,9 @@ def main() -> int:
                         help="hostname for the default output file name instead of this computer's "
                              "(default: $LLAMA_BENCH_HOSTNAME, if set)")
     parser.add_argument("bench_args", nargs="*", help="arguments for llama bench, after --")
+    guard.add_arguments(parser)
     args = parser.parse_args()
+    guard.start(args)
 
     api_key = (
         args.api_key or (read_env_key(args.env_file) if args.env_file else None) or os.environ.get("LLAMA_API_KEY")

@@ -43,6 +43,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
+from agx_ai.benchmark import guard
 from agx_ai.benchmark.bench_http import GpuSampler, read_env_key
 from agx_ai.benchmark.chat_stream import ChatClient
 from agx_ai.vllm.make_test_video import make_video
@@ -211,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=3600, help="seconds per request (default %(default)s)")
     parser.add_argument("--save", type=Path, help="write the requests to this JSON file instead of sending them")
     parser.add_argument("--load", type=Path, help="send the requests of this file (made with --save)")
+    guard.add_arguments(parser)
     args = parser.parse_args(argv)
     if bool(args.tests) == bool(args.load) or (args.save and args.load):
         parser.error("give either tests or --load")
@@ -225,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Wrote {args.save} with {len(batches)} tests")
         return 0
 
+    guard.start(args)
     client = ChatClient(args.url, read_env_key(args.env_file) if args.env_file else None, args.model, thinking=False,
                         timeout=args.timeout)
     client.model = client.model or client.default_model()

@@ -31,7 +31,7 @@ import time
 from typing import Any
 import uuid
 
-from agx_ai.benchmark import RESULTS_DIR
+from agx_ai.benchmark import RESULTS_DIR, guard
 from agx_ai.benchmark.bench_http import host_name, read_env_key, synthetic_png
 from agx_ai.benchmark.embedding_retrieval_eval import get_model, post
 
@@ -172,7 +172,9 @@ def main() -> None:
     parser.add_argument("--hostname", help="hostname for the results file (default from agx_ai.utils.hostname)")
     parser.add_argument("--output", type=Path,
                         help="JSON lines file to append to (default results/<host>-embedding.jsonl)")
+    guard.add_arguments(parser)
     args = parser.parse_args()
+    guard.start(args)
     api_key = args.api_key or (read_env_key(args.env_file) if args.env_file else None)
     result = run(args, api_key)
     output = args.output or RESULTS_DIR / f"{result['host']}-embedding.jsonl"

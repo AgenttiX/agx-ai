@@ -65,7 +65,7 @@ import urllib.parse
 import urllib.request
 import zlib
 
-from agx_ai.benchmark import RESULTS_DIR
+from agx_ai.benchmark import RESULTS_DIR, guard
 from agx_ai.benchmark.temps import TempSampler, format_summary
 from agx_ai.utils.hostname import repo_hostname
 
@@ -1017,7 +1017,9 @@ def main() -> int:
                         help="store the hostname as its SHA-256 hash in the result and the default output file name")
     parser.add_argument("--hostname", default=os.environ.get("LLAMA_BENCH_HOSTNAME"),
                         help="hostname to store instead of this computer's (default: $LLAMA_BENCH_HOSTNAME, if set)")
+    guard.add_arguments(parser)
     args = parser.parse_args()
+    guard.start(args)
 
     api_key = (
         args.api_key or (read_env_key(args.env_file) if args.env_file else None) or os.environ.get("LLAMA_API_KEY")
