@@ -12,7 +12,7 @@ run in rootless Podman as Quadlet systemd user units:
 vLLM has no backend for the Adreno 750 GPU, so the models run on the CPU, and the matrix products of prompts partly on
 the GPU, through Vulkan shaders of this repository ([vulkan_gemm](vulkan_gemm/README.md)). The image
 `ghcr.io/agenttix/agx-ai/vllm-frame` is built from the [Dockerfile](Dockerfile): vLLM's official arm64 CPU image
-(v0.35.0) with [vllm-cpu.patch](vllm-cpu.patch) and the extensions of this directory.
+(v0.36.0) with [vllm-cpu.patch](vllm-cpu.patch) and the extensions of this directory.
 
 Only one server fits in the memory at a time, also counting [`../llama-cpp-frame`](../llama-cpp-frame/README.md). Do
 not run them next to a VR game. **vLLM or llama.cpp?**
@@ -29,8 +29,9 @@ next tasks in the [TODO](TODO.md).
 
 "Chat" and "edits" are tests of [`bench_http`](../agx_ai/benchmark/README.md), whose results are in
 `../benchmark/results/agx-frame-vllm.jsonl`. RAM is the drop of `MemAvailable` when the server is up. The Gemma 4
-numbers are from 2026-12-06 to 2026-12-10 with vLLM v0.34.0, chat and edits from 2026-12-23; v0.35.0 was as fast in a shorter comparison
-([in the changelog](changelog.md#vllm-v0350-2026-12-11)).
+numbers are from 2026-12-06 to 2026-12-10 with vLLM v0.34.0, chat and edits from 2026-12-23 with v0.35.0. v0.35.0 and
+v0.36.0 were each as fast as the version before in shorter comparisons ([v0.35.0](changelog.md#vllm-v0350-2026-12-11),
+[v0.36.0](changelog.md#vllm-v0360-2027-01-01)).
 
 | Model | Context | RAM | Generation | Prompt processing | Notes |
 |---|---|---|---|---|---|

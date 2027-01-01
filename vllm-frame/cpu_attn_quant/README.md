@@ -1,6 +1,6 @@
 # FP8 and int8 KV caches for vLLM's CPU attention on Arm
 
-vLLM v0.34.0 supports an FP8 KV cache (`--kv-cache-dtype fp8`, `fp8_e4m3`, `fp8_e5m2`) on the CPU only on x86 with
+vLLM v0.36.0 supports an FP8 KV cache (`--kv-cache-dtype fp8`, `fp8_e4m3`, `fp8_e5m2`) on the CPU only on x86 with
 AVX-512 or AMX, and an int8 KV cache with a scale per token and head (`int8_per_token_head`) only in its Triton
 attention backend. This directory adds both for Arm CPUs with BF16 (Armv8.6+, e.g. the Steam Frame's Snapdragon 8
 Gen 3; int8 also needs I8MM), as a separate PyTorch extension, `vllm/_C_cpu_attn_quant.abi3.so`, built in the image
@@ -89,6 +89,7 @@ from 0.7-1.8 % to 0.7-1.7 %, and made prefill 10-30 % slower, so they were not k
 
 ## Upstream
 
-The patches are written against vLLM v0.34.0, apply unchanged to v0.35.0 and could be proposed to vLLM: the FP8 one only
-removes the x86-only restriction of the FP8 KV cache, the int8 one adds a kernel next to the others. The Python side would
-then be the changes of `cpu_attn.py` without the separate extension.
+The patches are written against vLLM v0.36.0 (which moved its NEON files to `csrc/cpu/neon/`; the added kernels are
+the same as with v0.34.0) and could be proposed to vLLM: the FP8 one only removes the x86-only restriction of the FP8
+KV cache, the int8 one adds a kernel next to the others. The Python side would then be the changes of `cpu_attn.py`
+without the separate extension.

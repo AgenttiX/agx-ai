@@ -26,16 +26,38 @@ index afdc0e0..e441457 100644
    }
  
    VLLM_DISPATCH_FLOATING_TYPES(
-diff --git a/csrc/cpu/cpu_attn_neon.hpp b/csrc/cpu/cpu_attn_neon.hpp
-index eed7499..9dd0ea7 100644
---- a/csrc/cpu/cpu_attn_neon.hpp
-+++ b/csrc/cpu/cpu_attn_neon.hpp
+diff --git a/csrc/cpu/generate_cpu_attn_dispatch.py b/csrc/cpu/generate_cpu_attn_dispatch.py
+index 2a16eb6..932b0a7 100644
+--- a/csrc/cpu/generate_cpu_attn_dispatch.py
++++ b/csrc/cpu/generate_cpu_attn_dispatch.py
+@@ -44,7 +44,7 @@ ISA_FOR_32 = ["AMX", "AMX_FP8", "NEON", "VEC", "VEC16", "VXE", "RVV", "VSX"]
+ ISA_FOR_16 = ["VEC16"]
+ 
+ # ISAs that support FP8 KV cache (x86 AVX2/AVX-512 required)
+-ISA_FOR_FP8 = ["AMX_FP8", "AMX", "VEC"]
++ISA_FOR_FP8 = ["AMX_FP8", "AMX", "NEON", "VEC"]
+ 
+ 
+ def encode_params(head_dim: int, isa_type: str, kv_cache: str = "auto") -> int:
+@@ -232,7 +232,7 @@ def generate_header_file() -> str:
+     header += _macro_block(
+         "#elif defined(__aarch64__)",
+         ["NEON", "VEC", "VEC16"],
+-        fp8=False,
++        fp8=True,
+     )
+     header += _macro_block(
+         "#elif defined(__s390x__)",
+diff --git a/csrc/cpu/neon/cpu_attn_neon.hpp b/csrc/cpu/neon/cpu_attn_neon.hpp
+index 7efe51b..ce4d50e 100644
+--- a/csrc/cpu/neon/cpu_attn_neon.hpp
++++ b/csrc/cpu/neon/cpu_attn_neon.hpp
 @@ -1,6 +1,7 @@
  #ifndef CPU_ATTN_NEON_HPP
  #define CPU_ATTN_NEON_HPP
  
-+#include "cpu_attn_fp8.hpp"
- #include "cpu_attn_impl.hpp"
++#include "../cpu_attn_fp8.hpp"
+ #include "../cpu_attn_impl.hpp"
  #include <arm_neon.h>
  #include <type_traits>
 @@ -60,6 +61,31 @@ FORCE_INLINE void load_row8_B_as_f32<c10::BFloat16>(const c10::BFloat16* p,
@@ -193,10 +215,10 @@ index eed7499..9dd0ea7 100644
  #endif
  }  // namespace cpu_attention
  
-diff --git a/csrc/cpu/cpu_attn_neon_bfmmla.hpp b/csrc/cpu/cpu_attn_neon_bfmmla.hpp
-index 33bc0d5..6bf176c 100644
---- a/csrc/cpu/cpu_attn_neon_bfmmla.hpp
-+++ b/csrc/cpu/cpu_attn_neon_bfmmla.hpp
+diff --git a/csrc/cpu/neon/cpu_attn_neon_bfmmla.hpp b/csrc/cpu/neon/cpu_attn_neon_bfmmla.hpp
+index 699e23b..55da7f1 100644
+--- a/csrc/cpu/neon/cpu_attn_neon_bfmmla.hpp
++++ b/csrc/cpu/neon/cpu_attn_neon_bfmmla.hpp
 @@ -8,6 +8,10 @@
  #include <arm_bf16.h>
  #include <arm_neon.h>
@@ -204,7 +226,7 @@ index 33bc0d5..6bf176c 100644
 +#include <c10/util/Float8_e4m3fn.h>
 +#include <c10/util/Float8_e5m2.h>
 +
-+#include "cpu_attn_fp8.hpp"
++#include "../cpu_attn_fp8.hpp"
  
  #include <algorithm>
  #include <cstdint>
@@ -386,7 +408,7 @@ index 33bc0d5..6bf176c 100644
    template <template <typename tile_gemm_t> typename attention>
    FORCE_INLINE void execute_attention(DEFINE_CPU_ATTENTION_PARAMS) {
      attention<
-@@ -395,12 +453,14 @@ class AttentionImplNEONBFMMLA {
+@@ -402,12 +460,14 @@ class AttentionImplNEONBFMMLA {
    }
  
    // Scale Q and write row pairs in BFMMLA reduction order.
@@ -407,7 +429,7 @@ index 33bc0d5..6bf176c 100644
      constexpr int32_t dim = static_cast<int32_t>(head_dim);
      const float32x4_t scale_vec = vdupq_n_f32(scale);
      const bfloat16x4_t zero = vdup_n_bf16(bfloat16_t{});
-@@ -455,8 +515,7 @@ class AttentionImplNEONBFMMLA {
+@@ -462,8 +522,7 @@ class AttentionImplNEONBFMMLA {
    static void reshape_and_cache(
        const c10::BFloat16* __restrict__ key,
        const c10::BFloat16* __restrict__ value,
@@ -417,7 +439,7 @@ index 33bc0d5..6bf176c 100644
        const int64_t* __restrict__ slot_mapping, const int64_t token_num,
        const int64_t key_token_num_stride, const int64_t value_token_num_stride,
        const int64_t head_num, const int64_t key_head_num_stride,
-@@ -465,7 +524,99 @@ class AttentionImplNEONBFMMLA {
+@@ -472,7 +531,99 @@ class AttentionImplNEONBFMMLA {
        const int64_t num_blocks_stride, const int64_t cache_head_num_stride,
        const int64_t block_size,
        [[maybe_unused]] const int64_t block_size_stride,
@@ -518,11 +540,11 @@ index 33bc0d5..6bf176c 100644
      const int64_t k_block_stride = (head_dim / TILE_K) * K_CACHE_K_GROUP_STRIDE;
      const int64_t v_n_group_stride =
          (block_size / V_TOKENS_PER_ROW_BLOCK) * VCacheKGroupStride;
-diff --git a/csrc/cpu/cpu_types_arm.hpp b/csrc/cpu/cpu_types_arm.hpp
-index 46999e3..c7bcb3f 100644
---- a/csrc/cpu/cpu_types_arm.hpp
-+++ b/csrc/cpu/cpu_types_arm.hpp
-@@ -328,8 +328,37 @@ struct BF16Vec32 : public VectorizedRegWrapper<BF16Vec32, 4, c10::BFloat16> {
+diff --git a/csrc/cpu/neon/cpu_types_neon.hpp b/csrc/cpu/neon/cpu_types_neon.hpp
+index cd3b3bf..95f9f4e 100644
+--- a/csrc/cpu/neon/cpu_types_neon.hpp
++++ b/csrc/cpu/neon/cpu_types_neon.hpp
+@@ -80,8 +80,37 @@ struct BF16Vec32 : public VectorizedRegWrapper<BF16Vec32, 4, c10::BFloat16> {
      reg.val[3] = vec8_data.reg.val[0];
    };
  
@@ -562,7 +584,7 @@ index 46999e3..c7bcb3f 100644
  };
  
  struct FP32Vec4 : public VectorizedRegWrapper<FP32Vec4, 1, float> {
-@@ -499,9 +528,19 @@ struct FP32Vec16 : public VectorizedRegWrapper<FP32Vec16, 4, float> {
+@@ -251,9 +280,19 @@ struct FP32Vec16 : public VectorizedRegWrapper<FP32Vec16, 4, float> {
  
    explicit FP32Vec16(const BF16Vec8& v) : FP32Vec16(FP32Vec8(v)) {};
  
@@ -585,25 +607,3 @@ index 46999e3..c7bcb3f 100644
  
    explicit FP32Vec16(const FP16Vec16& v) {
      reg.val[0] = Vectorized<float>(vcvt_f32_f16(vget_low_f16(v.reg.val[0])));
-diff --git a/csrc/cpu/generate_cpu_attn_dispatch.py b/csrc/cpu/generate_cpu_attn_dispatch.py
-index 12a14ef..7efdab1 100644
---- a/csrc/cpu/generate_cpu_attn_dispatch.py
-+++ b/csrc/cpu/generate_cpu_attn_dispatch.py
-@@ -44,7 +44,7 @@ ISA_FOR_32 = ["AMX", "AMX_FP8", "NEON", "VEC", "VEC16", "VXE", "RVV", "VSX"]
- ISA_FOR_16 = ["VEC16"]
- 
- # ISAs that support FP8 KV cache (x86 AVX2/AVX-512 required)
--ISA_FOR_FP8 = ["AMX_FP8", "AMX", "VEC"]
-+ISA_FOR_FP8 = ["AMX_FP8", "AMX", "NEON", "VEC"]
- 
- 
- def encode_params(head_dim: int, isa_type: str, kv_cache: str = "auto") -> int:
-@@ -232,7 +232,7 @@ def generate_header_file() -> str:
-     header += _macro_block(
-         "#elif defined(__aarch64__)",
-         ["NEON", "VEC", "VEC16"],
--        fp8=False,
-+        fp8=True,
-     )
-     header += _macro_block(
-         "#elif defined(__s390x__)",

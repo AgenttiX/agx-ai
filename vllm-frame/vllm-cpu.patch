@@ -1,7 +1,7 @@
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/config/speculative.py b/vllm/config/speculative.py
 --- a/vllm/config/speculative.py
 +++ b/vllm/config/speculative.py
-@@ -2088,6 +2088,14 @@
+@@ -2135,6 +2135,14 @@
          """
          return self.speculator_config.max_num_new_slots_for_drafting
  
@@ -19,7 +19,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/config/speculative.py b/vl
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/config/vllm.py b/vllm/config/vllm.py
 --- a/vllm/config/vllm.py
 +++ b/vllm/config/vllm.py
-@@ -2136,9 +2136,14 @@
+@@ -2307,9 +2307,14 @@
              self.compilation_config.cudagraph_mode = CUDAGraphMode.NONE
  
          if self.cache_config.kv_sharing_fast_prefill:
@@ -34,7 +34,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/config/vllm.py b/vllm/conf
              ):
                  raise ValueError(
                      "Fast prefill optimization for KV sharing is not "
-@@ -3378,8 +3383,13 @@
+@@ -3592,8 +3597,13 @@
          if self.is_mm_encoder_only:
              unsupported.append("multimodal encoder-only instances")
  
@@ -62,7 +62,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/_cpu_ops.py b/vllm/_cpu_op
  
  current_platform.import_kernels()
  
-@@ -927,6 +927,32 @@
+@@ -1008,6 +1008,32 @@
      return output
  
  
@@ -95,7 +95,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/_cpu_ops.py b/vllm/_cpu_op
  def cpu_attn_get_scheduler_metadata(
      num_reqs: int,
      num_heads: int,
-@@ -942,7 +968,7 @@
+@@ -1023,7 +1049,7 @@
      dynamic_causal: torch.Tensor | None = None,
      kv_cache_dtype: str = "auto",
  ) -> torch.Tensor:
@@ -104,7 +104,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/_cpu_ops.py b/vllm/_cpu_op
          num_reqs,
          num_heads,
          num_kv_heads,
-@@ -971,7 +997,7 @@
+@@ -1052,7 +1078,7 @@
      v_scale: float = 1.0,
      kv_cache_dtype: str = "auto",
  ) -> None:
@@ -113,7 +113,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/_cpu_ops.py b/vllm/_cpu_op
          key,
          value,
          key_cache,
-@@ -1004,7 +1030,7 @@
+@@ -1085,7 +1111,7 @@
      v_scale: float = 1.0,
      kv_cache_dtype: str = "auto",
  ) -> None:
@@ -188,7 +188,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/kernels/lin
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/layers/mamba/abstract.py b/vllm/model_executor/layers/mamba/abstract.py
 --- a/vllm/model_executor/layers/mamba/abstract.py
 +++ b/vllm/model_executor/layers/mamba/abstract.py
-@@ -114,6 +114,10 @@
+@@ -163,6 +163,10 @@
      # writes the baseline's per-draft-token state slots.
      if vllm_config.cache_config.use_replayssm:
          return 0
@@ -196,13 +196,13 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/layers/mamb
 +    # tokens itself (qwen4_exp/cpu/spec.py).
 +    if vllm_config.device_config.device_type == "cpu":
 +        return 0
-     return vllm_config.num_speculative_tokens
+     return vllm_config.num_spec_tokens_for_verification
  
  
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/layers/mamba/ops/cpu/gdn_attention.py b/vllm/model_executor/layers/mamba/ops/cpu/gdn_attention.py
 --- a/vllm/model_executor/layers/mamba/ops/cpu/gdn_attention.py
 +++ b/vllm/model_executor/layers/mamba/ops/cpu/gdn_attention.py
-@@ -61,6 +61,9 @@
+@@ -62,6 +62,9 @@
      silu_activation: bool,
      is_weight_packed: bool,
  ) -> torch.Tensor:
@@ -298,7 +298,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/layers/quan
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/layers/utils.py b/vllm/model_executor/layers/utils.py
 --- a/vllm/model_executor/layers/utils.py
 +++ b/vllm/model_executor/layers/utils.py
-@@ -895,8 +895,10 @@
+@@ -904,8 +904,10 @@
          try:
              origin_weight = layer.weight
              handler = cpu_ops.create_onednn_mm(origin_weight.t(), 32)
@@ -313,7 +313,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/layers/util
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/models/gemma4_mm.py b/vllm/model_executor/models/gemma4_mm.py
 --- a/vllm/model_executor/models/gemma4_mm.py
 +++ b/vllm/model_executor/models/gemma4_mm.py
-@@ -57,6 +57,7 @@
+@@ -68,6 +68,7 @@
  from vllm.model_executor.models.module_mapping import MultiModelKeys
  from vllm.model_executor.models.transformers.utils import recursive_replace_linear
  from vllm.multimodal import MULTIMODAL_REGISTRY
@@ -321,7 +321,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/models/gemm
  from vllm.multimodal.inputs import (
      MultiModalFieldConfig,
      MultiModalKwargsItem,
-@@ -140,6 +141,22 @@
+@@ -153,6 +154,22 @@
      return quant_config if quantizable else None
  
  
@@ -344,10 +344,10 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/models/gemm
  # Video constants — match transformers Gemma4VideoProcessor defaults.
  _SUPPORTED_SOFT_TOKENS = (70, 140, 280, 560, 1120)
  _VIDEO_MAX_SOFT_TOKENS = 70  # soft tokens per video frame (vs 280 for images)
-@@ -1273,6 +1290,13 @@
-                 vision_tower_quant,
+@@ -1681,6 +1698,13 @@
                  prefix=maybe_prefix(prefix, "vision_tower"),
              )
+             _optimize_hf_multimodal_tower(self.vision_tower)
 +            if current_platform.is_cpu():
 +                # PyTorch's BF16 scaled_dot_product_attention is very slow on
 +                # Arm CPUs (21.8 vs 0.12 s in FP32 for the 2520 patches of an
@@ -368,9 +368,9 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/models/gemm
 +import functools
 +import os
  from dataclasses import replace
+ from functools import partial
  from itertools import islice
- from typing import ClassVar
-@@ -836,6 +838,16 @@
+@@ -911,6 +913,16 @@
          return hidden_states, None
  
  
@@ -387,11 +387,11 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/models/gemm
  def _run_decoder_layers(
      decoder_layers: list[Gemma4DecoderLayer],
      layer_idx_start: int,
-@@ -1310,13 +1322,28 @@
+@@ -1465,13 +1477,34 @@
  
          batch_size = positions.size(0)
          self.positions[:batch_size].copy_(positions)
--        self_decoder_hidden_states, per_layer_inputs = self.self_decoder(
+-        self_decoder_hidden_states, per_layer_inputs, _ = self.self_decoder(
 -            input_ids=input_ids,
 -            positions=self.positions[:batch_size],
 -            inputs_embeds=inputs_embeds,
@@ -399,7 +399,13 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/models/gemm
 -            **kwargs,
 -        )
 +        frame_prefill = _frame_prefill()
-+        if frame_prefill is not None and frame_prefill.enabled(batch_size):
++        if (
++            frame_prefill is not None
++            # not with a last layer that only writes its K/V (an unquantized KV
++            # cache), which frame_prefill does not know
++            and self.self_decoder.kv_only_layer is None
++            and frame_prefill.enabled(batch_size)
++        ):
 +            # agx-frame: the chunk's two halves pipelined over the CPU and the
 +            # GPU (vllm-frame/vulkan_gemm), in eager mode.
 +            self_decoder_hidden_states, per_layer_inputs = frame_prefill.run(
@@ -410,7 +416,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/model_executor/models/gemm
 +                per_layer_inputs,
 +            )
 +        else:
-+            self_decoder_hidden_states, per_layer_inputs = self.self_decoder(
++            self_decoder_hidden_states, per_layer_inputs, _ = self.self_decoder(
 +                input_ids=input_ids,
 +                positions=self.positions[:batch_size],
 +                inputs_embeds=inputs_embeds,
@@ -442,13 +448,13 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/models/qwen4_exp/__init__.
 +                "Qwen4ExpForCausalLM": Qwen4ExpCPUForCausalLM,
 +                "Qwen4ExpForConditionalGeneration": Qwen4ExpCPUForConditionalGeneration,
 +            }[name]
-         if current_platform.is_xpu() or current_platform.is_tpu():
+         if current_platform.is_tpu():
              raise NotImplementedError("Qwen4Exp currently supports CUDA and ROCm only")
-         if current_platform.is_rocm():
+         if current_platform.is_xpu():
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/platforms/cpu.py b/vllm/platforms/cpu.py
 --- a/vllm/platforms/cpu.py
 +++ b/vllm/platforms/cpu.py
-@@ -368,6 +368,10 @@
+@@ -366,6 +366,10 @@
          if (
              os.environ.get("VLLM_ENABLE_V1_MULTIPROCESSING", "1") == "1"
              and parallel_config.distributed_executor_backend == "uni"
@@ -462,7 +468,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/platforms/cpu.py b/vllm/pl
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/renderers/base.py b/vllm/renderers/base.py
 --- a/vllm/renderers/base.py
 +++ b/vllm/renderers/base.py
-@@ -254,7 +254,9 @@
+@@ -247,7 +247,9 @@
          # Pool last: multimodal processors may add tokens while they are
          # created, and the pooled copies only see tokens added before this.
          if isinstance(self.tokenizer, HfTokenizer):
@@ -471,12 +477,12 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/renderers/base.py b/vllm/r
 +            # event loop needs one at the same time (~50 MiB each for 262k tokens).
 +            maybe_make_thread_pool(self.tokenizer, pool_workers)
  
-     def _prepare_tokenizer(self, tokenizer: HfTokenizer) -> None:
-         """Modify the renderer's copy of an HF tokenizer before it is pooled.
+     def set_chat_template_config(self, config: ChatTemplateConfig | None) -> None:
+         """Replace startup template defaults, or reset them with None."""
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/renderers/hf.py b/vllm/renderers/hf.py
 --- a/vllm/renderers/hf.py
 +++ b/vllm/renderers/hf.py
-@@ -57,7 +57,7 @@
+@@ -58,7 +58,7 @@
      get_chat_template_fallback_path,
      get_chat_template_override_path,
  )
@@ -485,7 +491,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/renderers/hf.py b/vllm/ren
  from vllm.utils.async_utils import make_async
  from vllm.utils.func_utils import supports_kw
  
-@@ -263,10 +263,11 @@
+@@ -265,10 +265,11 @@
  
  _PROCESSOR_CHAT_TEMPLATES = dict[tuple[str, str | None, str | None, bool], str | None]()
  """
@@ -500,7 +506,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/renderers/hf.py b/vllm/ren
  """
  
  
-@@ -289,7 +290,7 @@
+@@ -291,7 +292,7 @@
      from transformers import ProcessorMixin, PythonBackend, TokenizersBackend
  
      try:
@@ -512,7 +518,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/renderers/hf.py b/vllm/ren
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/tokenizers/hf.py b/vllm/tokenizers/hf.py
 --- a/vllm/tokenizers/hf.py
 +++ b/vllm/tokenizers/hf.py
-@@ -119,7 +119,17 @@
+@@ -117,7 +117,17 @@
      return tokenizer
  
  
@@ -531,7 +537,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/tokenizers/hf.py b/vllm/to
      """By default, transformers will recompute multiple tokenizer properties
      each time they are called, leading to a significant slowdown.
      This proxy caches these properties for faster access.
-@@ -128,7 +138,7 @@
+@@ -126,7 +136,7 @@
  
      tokenizer_all_special_ids = tokenizer.all_special_ids
      tokenizer_all_special_tokens = tokenizer.all_special_tokens
@@ -540,7 +546,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/tokenizers/hf.py b/vllm/to
      tokenizer_len = len(tokenizer)
      # The underlying tokenizer class could be a specific backend,
      # which does not always implement is_fast in Transformers
-@@ -174,7 +184,7 @@
+@@ -172,7 +182,7 @@
              return tokenizer_len
  
          def __reduce__(self):
@@ -549,7 +555,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/tokenizers/hf.py b/vllm/to
  
      CachedTokenizer.__name__ = f"Cached{tokenizer.__class__.__name__}"
  
-@@ -237,4 +247,12 @@
+@@ -235,4 +245,12 @@
              }
              tokenizer.add_special_tokens(special_tokens_map)
  
@@ -812,7 +818,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/attention/ops/metadata.
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
-@@ -1382,8 +1382,11 @@
+@@ -1495,8 +1495,11 @@
                      # Pad new decode requests to uniform spec decoding size to
                      # preserve full cudagraph for this step.
                      # Not for diffusion where draft tokens can't be padded.
@@ -827,18 +833,18 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/core/sched/scheduler.py
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/engine/async_llm.py b/vllm/v1/engine/async_llm.py
 --- a/vllm/v1/engine/async_llm.py
 +++ b/vllm/v1/engine/async_llm.py
-@@ -52,6 +52,7 @@
+@@ -54,6 +54,7 @@
  from vllm.tracing import init_tracer, log_tracing_disabled_warning
  from vllm.transformers_utils.config import maybe_register_config_serialize_by_value
  from vllm.usage.usage_lib import UsageContext
 +from vllm.utils import cpu_resource_utils
- from vllm.utils.async_utils import cancel_task_threadsafe
+ from vllm.utils.async_utils import cancel_task_threadsafe, run_in_loop
  from vllm.utils.collection_utils import as_list
  from vllm.v1.engine import (
-@@ -212,6 +213,7 @@
-             client_index=client_index,
+@@ -216,6 +217,7 @@
              renderer=renderer,
          )
+         self._dp_lora_manager = create_dp_lora_manager(vllm_config, self.engine_core)
 +        cpu_resource_utils.pin_frontend_process("API server")
          self._health_probe_tasks: dict[int, asyncio.Task[EngineHealthState]] = {}
  
@@ -846,7 +852,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/engine/async_llm.py b/v
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
 --- a/vllm/v1/engine/core.py
 +++ b/vllm/v1/engine/core.py
-@@ -46,7 +46,7 @@
+@@ -49,7 +49,7 @@
  from vllm.tasks import POOLING_TASKS, SupportedTask
  from vllm.tracing import instrument, maybe_init_worker_tracer
  from vllm.transformers_utils.config import maybe_register_config_serialize_by_value
@@ -855,7 +861,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/engine/core.py b/vllm/v
  from vllm.utils.gc_utils import (
      freeze_gc_heap,
      maybe_attach_gc_debug_callback,
-@@ -1447,6 +1447,9 @@
+@@ -1449,6 +1449,9 @@
                  executor_fail_callback,
                  internal_dp_balancing,
              )
@@ -868,7 +874,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/engine/core.py b/vllm/v
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/engine/utils.py b/vllm/v1/engine/utils.py
 --- a/vllm/v1/engine/utils.py
 +++ b/vllm/v1/engine/utils.py
-@@ -319,6 +319,14 @@
+@@ -322,6 +322,14 @@
          # the config before each proc.start() works because the spawn method
          # pickles process args at start() time, sequentially per rank.
          user_assigned_gpu_ids = vllm_config.parallel_config.assigned_physical_gpu_ids
@@ -883,7 +889,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/engine/utils.py b/vllm/
          try:
              with _configure_uniproc_startup_threads(executor_class, local_engine_count):
                  for proc, local_dp_rank in zip(self.processes, local_dp_ranks):
-@@ -336,7 +344,12 @@
+@@ -339,7 +347,12 @@
                              vllm_config, local_dp_rank, user_assigned_gpu_ids
                          )
  
@@ -900,7 +906,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/engine/utils.py b/vllm/
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/sample/ops/topk_topp_sampler.py b/vllm/v1/sample/ops/topk_topp_sampler.py
 --- a/vllm/v1/sample/ops/topk_topp_sampler.py
 +++ b/vllm/v1/sample/ops/topk_topp_sampler.py
-@@ -219,6 +219,10 @@
+@@ -226,6 +226,10 @@
          CpuArchEnum.POWERPC,
          CpuArchEnum.S390X,
      ):
@@ -911,7 +917,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/sample/ops/topk_topp_sa
          return apply_top_k_top_p_cpu(logits, k, p)
  
      is_cpu = current_platform.is_cpu()
-@@ -269,6 +273,35 @@
+@@ -276,6 +280,35 @@
      return logits.scatter_(dim=-1, index=logits_idx, src=logits_sort)
  
  
@@ -1003,7 +1009,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/model_states
 diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_model_runner.py b/vllm/v1/worker/cpu/standalone_model_runner.py
 --- a/vllm/v1/worker/cpu/standalone_model_runner.py
 +++ b/vllm/v1/worker/cpu/standalone_model_runner.py
-@@ -38,7 +38,7 @@
+@@ -41,7 +41,7 @@
  from vllm.utils.torch_utils import STR_DTYPE_TO_TORCH_DTYPE
  from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
  from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheLayerConfig
@@ -1012,7 +1018,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
  from vllm.v1.watermarking import create_watermarker
  from vllm.v1.worker.cpu.attn_utils import (
      FastPrefillHelper,
-@@ -209,6 +209,18 @@
+@@ -212,6 +212,18 @@
          self.kv_connector: KVConnector = NO_OP_KV_CONNECTOR
          self.execute_model_state: ExecuteModelState | None = None
  
@@ -1031,7 +1037,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
          set_offloader(create_offloader(self.vllm_config.offload_config))
  
      def update_max_model_len(self, max_model_len: int) -> None:
-@@ -249,6 +261,16 @@
+@@ -252,6 +264,16 @@
                  self.model = self.load_lora_model(
                      self.model, self.vllm_config, self.device
                  )
@@ -1048,7 +1054,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
          time_after_load = time.perf_counter()
  
          self.model_memory_usage = m.consumed_memory
-@@ -298,11 +320,13 @@
+@@ -301,11 +323,13 @@
                  self.device,
                  logprobs_mode=self.model_config.logprobs_mode,
              )
@@ -1064,7 +1070,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
              )
  
          if self.is_pooling_model and self.is_last_pp_rank:
-@@ -332,7 +356,11 @@
+@@ -335,7 +359,11 @@
          return self.model
  
      def get_draft_model(self) -> torch.nn.Module | None:
@@ -1077,7 +1083,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
  
      def on_target_weights_replaced(self) -> None:
          """Called by the worker after a weight transfer; nothing derives from them."""
-@@ -396,6 +424,8 @@
+@@ -399,6 +427,8 @@
                  self.vllm_config,
                  self.device,
              )
@@ -1086,7 +1092,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
  
          self.block_tables = CPUBlockTables(
              block_sizes=block_sizes,
-@@ -576,6 +606,10 @@
+@@ -580,6 +610,10 @@
      def warming_up_model(self) -> None:
          logger.info("Warming up model for the compilation...")
          self.profile_run()
@@ -1097,7 +1103,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
          logger.info("Warming up done.")
  
      def reset_mm_cache(self) -> None:
-@@ -675,6 +709,11 @@
+@@ -679,6 +713,11 @@
              if self.is_last_pp_rank and new_req_data.sampling_params is not None:
                  assert self.sampler is not None
                  self.sampler.add_request(req_index, new_req_data.sampling_params)
@@ -1109,7 +1115,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
                  assert self.prompt_logprobs_worker is not None
                  self.prompt_logprobs_worker.add_request(
                      req_id, req_index, new_req_data.sampling_params
-@@ -806,6 +845,28 @@
+@@ -810,6 +849,28 @@
              num_reqs + 1, dtype=torch.int32, device=self.device
          )
          cu_num_logits_np = cu_num_logits.numpy()
@@ -1138,7 +1144,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
  
          query_start_loc = self.input_buffers.query_start_loc[: num_reqs + 1]
          query_start_loc_np = query_start_loc.numpy()
-@@ -838,9 +899,11 @@
+@@ -842,9 +903,11 @@
              query_start_loc,
              seq_lens,
              self.req_states.prefill_len,
@@ -1152,7 +1158,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
              self.model_state.num_new_sampled_tokens_per_step,
          )
  
-@@ -909,6 +972,7 @@
+@@ -916,6 +979,7 @@
              input_batch.positions,
              num_tokens_padded=input_batch.num_tokens_after_padding,
          )
@@ -1160,7 +1166,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
          return block_tables, slot_mappings
  
      def prepare_dummy_attn(
-@@ -948,7 +1012,29 @@
+@@ -955,7 +1019,29 @@
              )
  
          assert self.sampler is not None
@@ -1191,7 +1197,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
          return sampler_output, sampler_output.num_sampled, sampler_output.num_rejected
  
      def postprocess_sampled(
-@@ -1031,6 +1117,7 @@
+@@ -1038,6 +1124,7 @@
          )
          num_active_loras = 0
          if dummy_run:
@@ -1199,7 +1205,7 @@ diff -ruN -x __pycache__ -x '*.so' -x '*.orig' a/vllm/v1/worker/cpu/standalone_m
              input_batch = InputBatch.make_dummy(
                  num_reqs,
                  num_tokens,
-@@ -1262,6 +1349,30 @@
+@@ -1269,6 +1356,30 @@
              input_batch.query_start_loc,
          )
  

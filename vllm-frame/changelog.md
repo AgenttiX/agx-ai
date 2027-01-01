@@ -205,6 +205,78 @@ The memory is the drop of `MemAvailable` (~10.5-12.5 GiB without vLLM, with Stea
   [Offloading](#offloading-to-the-little-cores-or-the-gpu-with-custom-code-2026-11-29)), the NPU, int8 per-layer
   embeddings (not enough memory), and an int8 lm_head (no Arm kernel).
 
+## vLLM v0.36.0 (2027-01-01)
+
+v0.36.0 (2026-12-25) instead of v0.35.0, in the same image tag: the same speed, quality and memory, so no setting
+changed. The official image has Python 3.14.11, transformers 5.27.1, and the same PyTorch (2.14.0) and GCC. The size of
+our image grows from 4.11 to 4.38 GB.
+
+**Comparison** (`bench_http.py` with one request per test and `quality_http.py` at 8k tokens, both images back to back;
+quick runs, not comparable with the README's table; Qwen4 in the order old, new, old, new):
+
+| Model | Test | v0.35.0 | v0.36.0 |
+|---|---|---|---|
+| E4B | Chat / edits | 20.6 / 58.7 t/s | 20.6 / 59.5 t/s |
+| | 32k tokens of context: prompt / generation | 452 / 13.5 t/s | 451 / 13.5 t/s |
+| | Image (1280x960), first token | 4.88 s | 4.91 s |
+| | Retrieval | 42/44 | 42/44 (44/44 identical, mean KL divergence 0) |
+| E2B | Chat / edits | 27.9 / 106.5 t/s | 28.2 / 106.4 t/s |
+| | 32k tokens of context: prompt / generation | 1146 / 20.7 t/s | 1141 / 20.9 t/s |
+| | Image, first token | 4.42 s | 4.40 s |
+| | Retrieval | 39/44 | 39/44 (44/44 identical, 0) |
+| Qwen4-35B-A3B | Chat | 7.0, 7.1 t/s | 7.0, 6.8 t/s |
+| | Edits | 15.9, 17.4 t/s | 17.6, 18.6 t/s |
+| | 30k tokens of context: prompt | 123, 119 t/s | 114, 126 t/s |
+| | 30k tokens of context: generation (draft acceptance) | 6.4 (69 %), 6.8 t/s (42 %) | 7.8 (91 %), 6.4 t/s (54 %) |
+| | Retrieval | 40/44, 40/44 | 40/44, 40/44 |
+
+- Greedy continuations of prompts of 1-200 tokens are identical for all 200 lengths with E4B and E2B, and so are
+  sampled answers with the same seed. Tool calls, structured outputs, images and audio work (E4B
+  described one image in other words, as correctly), and prefix caching finds as many tokens. The KV caches hold as
+  many tokens as before.
+- Qwen4 is not reproducible: compared with the first run of v0.35.0, its second run gave 38 of 44 identical answers (mean
+  KL divergence 0.054), and the two of v0.36.0 39 (0.071) and 40 (0.034).
+- A 20-s video of a moving square got its colour right, but its direction wrong, from both Gemma models with both
+  versions.
+- The tests of the kernels (`cpu_attn_quant`, `vulkan_gemm`, `qwen4`) give the same errors in both images, at the same
+  speed.
+
+**Memory.** Anonymous memory of the API server and the engine when idle, in MiB:
+
+| Model | v0.35.0 | v0.36.0 |
+|---|---|---|
+| E4B | 1024 + 5324 | 1051 + 5349 |
+| E2B | 1026 + 5880 | 1049 + 5873 |
+| Qwen4-35B-A3B | 734 + 1627, 733 + 1616 | 752 + 1619, 752 + 1596 |
+
+**Near the maximum context** (one prompt; the KV cache's pages are managed differently in v0.36.0), with the lowest
+`MemAvailable` during it:
+
+| Model | Version | Prompt | Generation (draft acceptance) | `MemAvailable` |
+|---|---|---|---|---|
+| E4B, 47k tokens | v0.36.0 | 420 t/s | 12.2 t/s | 2999 MiB |
+| E2B, 129k tokens | v0.36.0 | 581 t/s | 9.6 t/s | 3473 MiB |
+| Qwen4-35B-A3B, 129.5k tokens | v0.35.0 | 116 t/s | 8.4 t/s (89 %) | 2294 MiB |
+| | v0.36.0 | 120 t/s | 6.9 t/s (56 %) | 2318 MiB |
+
+Qwen4 was slower on this day than in the README (chat 7.0 instead of 9.0-9.2 t/s, 129.5k-token prompts 116-120 instead of
+139 t/s), with both versions alike, so the cause is not the update; it was not investigated. The generation speed of a
+single long request follows the draft acceptance, which differs from run to run.
+
+**The port** of [vllm-cpu.patch](vllm-cpu.patch), the patches of [cpu_attn_quant](cpu_attn_quant/README.md) and the
+modules of `agx_ai/vllm/frame`. What was not only a moved line:
+
+- vLLM moved its NEON files to `csrc/cpu/neon/`. The image now has a variant of vLLM's C++ extension for SVE2 with
+  128-bit vectors, which vLLM loads on this CPU instead of the NEON one. It replaces all of vLLM's own kernels in use (e.g. the
+  convolutions, and the sampler for requests without a top-k); the extensions of this directory stay NEON.
+- Gemma 4's fast prefill now computes only the keys and values of the last layer that writes the KV cache, but only
+  with an unquantized cache. The pipelined prefill (`frame_prefill.py`) is used only without this split, as with our int8
+  cache ([TODO](TODO.md)).
+- The Gated DeltaNet rule gets two new arguments for checkpoints of its state, which the CPU version refuses. vLLM does
+  not request them for this model.
+- The ring of the QSA indexer's raw keys is now rounded up to a power of two: 32 instead of 20 tokens with 15 drafts. It
+  divides the blocks of both KV cache types, so a BF16 cache no longer limits the drafts to 7.
+
 ## Gemma 4: n-gram drafts while a request copies (2026-12-23)
 
 **Edits 57 % (E4B) and 77 % (E2B) faster**, about twice as fast after 32k tokens of code, chats the same. In an edit,

@@ -90,14 +90,19 @@ def _chunk_one(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.Tenso
 def chunk_gated_delta_rule_torch(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, g: torch.Tensor,
                                  beta: torch.Tensor, initial_state: torch.Tensor, output_final_state: bool,
                                  cu_seqlens: torch.Tensor, head_first: bool, use_qk_l2norm_in_kernel: bool,
-                                 initial_state_indices: torch.Tensor,
-                                 eps: float = 1e-6) -> tuple[torch.Tensor, torch.Tensor]:
+                                 initial_state_indices: torch.Tensor, eps: float = 1e-6,
+                                 checkpoint_offsets: torch.Tensor | None = None,
+                                 checkpoint_slots: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """The equivalent of vLLM's chunk_gated_delta_rule_cpu.
 
     query, key [1, T, Hk, Dk], value [1, T, Hv, Dv], g, beta [1, T, Hv]; the states
-    initial_state[initial_state_indices[i]] [Hv, Dk, Dv] are read and updated in place.
+    initial_state[initial_state_indices[i]] [Hv, Dk, Dv] are read and updated in place. The states inside a chunk that
+    vLLM v0.36 can save for its prefix cache (checkpoint_offsets, checkpoint_slots) are not supported: vLLM asks for
+    them only if all recurrent layers can save them, and the PLE layer (ple.py) cannot.
     """
     assert not head_first
+    if checkpoint_offsets is not None or checkpoint_slots is not None:
+        raise NotImplementedError("gdn_prefill cannot save the states inside a prompt chunk")
     if HAS_OPS and query.dtype == key.dtype == value.dtype == torch.bfloat16:
         slots = initial_state_indices[: cu_seqlens.numel() - 1].long()
         states = initial_state[slots].float()

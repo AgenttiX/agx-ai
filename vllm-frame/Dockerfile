@@ -7,7 +7,7 @@
 # agx_ai/vllm/frame.
 #
 # Local build: podman build -t vllm-frame -f vllm-frame/Dockerfile .
-ARG VLLM_VERSION=v0.35.0
+ARG VLLM_VERSION=v0.36.0
 # Mesa main of 2026-11-25 (27.0.0-devel), the same Turnip as ../llama-cpp-frame.
 ARG MESA_COMMIT=66e82ef1f618d147225a04c773991c404a67f82a
 

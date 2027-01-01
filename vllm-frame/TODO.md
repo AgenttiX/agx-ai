@@ -47,6 +47,10 @@ extension (prompts +3-7 %) ([Up to 7 drafted tokens](changelog.md#up-to-7-drafte
    with more threads, or subgroup operations instead of shared memory ([Headroom](vulkan_gemm/README.md#headroom-of-the-kernels-2026-12-05)). A CPU share of the GEMMs (10 %) was slower
    again with the multithreaded quantization (2026-12-05).
 
+   vLLM v0.36.0 (2027-01-01) computes only the keys and values of the last layer that writes the KV cache in Gemma 4's
+   fast prefill, but not with quantized KV caches, and so not here. `frame_prefill.py` could do the same with the int8
+   cache: it would save the rest of that layer (its output and MLP) for all but the last tokens of a prompt.
+
 ### Qwen4-35B-A3B ([changelog](changelog.md#qwen4-35b-a3b-2026-12-06), 2026-12-06)
 
 3. **Prompts** (2026-12-13, [changelog](changelog.md#qwen4-35b-a3b-verification-steps-prompts-the-ssds-reads-and-the-memory-2026-12-13): 4096-token prompts ~91 -> ~99 t/s with each token quantized once per

@@ -1454,8 +1454,8 @@ The skill `optimize-vllm-kernel-cpu` describes the method for the CPU kernels he
 
 ## Arm CPUs (frame)
 
-vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-openai-cpu` arm64, v0.35.0 since
-2026-12-11), with Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
+vLLM's CPU backend on the Snapdragon 8 Gen 3 of the Steam Frame (`vllm/vllm-openai-cpu` arm64, v0.36.0 since
+2027-01-01), with Gemma 4 E4B and E2B QAT; see [`../vllm-frame`](../vllm-frame/README.md).
 - **int4 weights need W4A8 on Arm:** the arm64 build has no `cpu_gemm_wna16` (W4A16 is x86/RISC-V/POWER only), so
   compressed-tensors W4A16 checkpoints fail at the first forward pass. The only int4 kernel is
   `Dynamic4bitLinearKernel` (PyTorch's `_dyn_quant_matmul_4bit`, KleidiAI i8mm, int8 activations per token), selected

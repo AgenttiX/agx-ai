@@ -83,10 +83,108 @@ index e441457..144eab6 100644
    if (is_fp8) {
      TORCH_CHECK(key_cache.scalar_type() == at::ScalarType::Byte,
                  "key_cache must be uint8 for FP8 path");
-diff --git a/csrc/cpu/cpu_attn_neon.hpp b/csrc/cpu/cpu_attn_neon.hpp
-index 9dd0ea7..747f21e 100644
---- a/csrc/cpu/cpu_attn_neon.hpp
-+++ b/csrc/cpu/cpu_attn_neon.hpp
+diff --git a/csrc/cpu/generate_cpu_attn_dispatch.py b/csrc/cpu/generate_cpu_attn_dispatch.py
+index 932b0a7..f9e99eb 100644
+--- a/csrc/cpu/generate_cpu_attn_dispatch.py
++++ b/csrc/cpu/generate_cpu_attn_dispatch.py
+@@ -23,11 +23,13 @@ ISA_TYPES = {
+     "AMX_FP8": 7,
+ }
+ 
+-# KV cache index: 0 = auto (same as scalar_t), 1 = fp8_e4m3, 2 = fp8_e5m2
++# KV cache index: 0 = auto (same as scalar_t), 1 = fp8_e4m3, 2 = fp8_e5m2,
++# 3 = int8_per_token_head
+ KV_CACHE_IDX = {
+     "auto": 0,
+     "fp8_e4m3": 1,
+     "fp8_e5m2": 2,
++    "int8_per_token_head": 3,
+ }
+ 
+ # C++ type for each kv_cache index
+@@ -35,6 +37,7 @@ KV_CACHE_CPP_TYPES = {
+     "auto": "scalar_t",
+     "fp8_e4m3": "c10::Float8_e4m3fn",
+     "fp8_e5m2": "c10::Float8_e5m2",
++    "int8_per_token_head": "int8_t",
+ }
+ 
+ # ISAs supported for head_dims divisible by 32
+@@ -63,9 +66,12 @@ def _make_case(
+     encoded = encode_params(head_dim, isa, kv_cache)
+     actual_isa = isa_override if isa_override else isa
+     cpp_type = KV_CACHE_CPP_TYPES[kv_cache]
++    # The int8 KV cache has only a BF16 implementation (cpu_attn_neon_int8.hpp),
++    # whose cache writer rejects other dtypes at run time.
++    query_type = "c10::BFloat16" if kv_cache == "int8_per_token_head" else "scalar_t"
+     native_impl = (
+         f"cpu_attention::AttentionImpl<cpu_attention::ISA::{actual_isa}, "
+-        f"scalar_t, head_dim, {cpp_type}>"
++        f"{query_type}, head_dim, {cpp_type}>"
+     )
+     if actual_isa == "AMX_FP8":
+         fallback_impl = (
+@@ -97,7 +103,9 @@ def _make_case(
+     )
+ 
+ 
+-def generate_cases_for_isa_group(isa_list: list[str], include_fp8: bool = False) -> str:
++def generate_cases_for_isa_group(
++    isa_list: list[str], include_fp8: bool = False, include_int8: bool = False
++) -> str:
+     """Generate switch cases for a specific ISA group."""
+     cases = []
+ 
+@@ -124,6 +132,11 @@ def generate_cases_for_isa_group(isa_list: list[str], include_fp8: bool = False)
+                     isa_override = "AMX" if isa == "AMX_FP8" and head_dim % 64 else None
+                     cases.append(_make_case(head_dim, isa, fp8_type, isa_override))
+ 
++    # int8 KV cache with a scale per token and head: NEON with I8MM only
++    if include_int8:
++        for head_dim in HEAD_DIMS_32:
++            cases.append(_make_case(head_dim, "NEON", "int8_per_token_head"))
++
+     return "\n".join(cases)
+ 
+ 
+@@ -188,13 +201,17 @@ def generate_header_file() -> str:
+ // in cpu_types_x86.hpp. Non-x86 platforms (#else fallback) have fp8=False.
+ """
+ 
+-    def _macro_block(guard: str, isa_list: list[str], fp8: bool) -> str:
++    def _macro_block(
++        guard: str, isa_list: list[str], fp8: bool, int8: bool = False
++    ) -> str:
+         """Return one CPU_ATTN_DISPATCH macro block for a given guard."""
+         enc = (
+             "    int64_t encoded_params = encode_cpu_attn_params("
+             "HEAD_DIM, ISA_TYPE, KV_CACHE_IDX); \\"
+         )
+-        cases = generate_cases_for_isa_group(isa_list, include_fp8=fp8)
++        cases = generate_cases_for_isa_group(
++            isa_list, include_fp8=fp8, include_int8=int8
++        )
+         tail = (
+             "\n"
+             "      default: { \\\n"
+@@ -229,6 +246,13 @@ def generate_header_file() -> str:
+         ["AMX", "VEC", "VEC16"],
+         fp8=True,
+     )
++    header += _macro_block(
++        "#elif defined(__aarch64__) && defined(ARM_BF16_SUPPORT) && "
++        "defined(__ARM_FEATURE_MATMUL_INT8)",
++        ["NEON", "VEC", "VEC16"],
++        fp8=True,
++        int8=True,
++    )
+     header += _macro_block(
+         "#elif defined(__aarch64__)",
+         ["NEON", "VEC", "VEC16"],
+diff --git a/csrc/cpu/neon/cpu_attn_neon.hpp b/csrc/cpu/neon/cpu_attn_neon.hpp
+index ce4d50e..f4adf9f 100644
+--- a/csrc/cpu/neon/cpu_attn_neon.hpp
++++ b/csrc/cpu/neon/cpu_attn_neon.hpp
 @@ -8,6 +8,9 @@
  #ifdef ARM_BF16_SUPPORT
    #include "cpu_attn_neon_bfmmla.hpp"
@@ -110,11 +208,11 @@ index 9dd0ea7..747f21e 100644
  }  // namespace cpu_attention
  
  #undef BLOCK_SIZE_ALIGNMENT
-diff --git a/csrc/cpu/cpu_attn_neon_int8.hpp b/csrc/cpu/cpu_attn_neon_int8.hpp
+diff --git a/csrc/cpu/neon/cpu_attn_neon_int8.hpp b/csrc/cpu/neon/cpu_attn_neon_int8.hpp
 new file mode 100644
-index 0000000..52adfb9
+index 0000000..7da1bbb
 --- /dev/null
-+++ b/csrc/cpu/cpu_attn_neon_int8.hpp
++++ b/csrc/cpu/neon/cpu_attn_neon_int8.hpp
 @@ -0,0 +1,452 @@
 +// SPDX-License-Identifier: Apache-2.0
 +// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
@@ -143,7 +241,7 @@ index 0000000..52adfb9
 +#ifndef CPU_ATTN_NEON_INT8_HPP
 +#define CPU_ATTN_NEON_INT8_HPP
 +
-+#include "cpu_attn_impl.hpp"
++#include "../cpu_attn_impl.hpp"
 +
 +#include <arm_neon.h>
 +#include <c10/util/BFloat16.h>
@@ -568,101 +666,3 @@ index 0000000..52adfb9
 +}  // namespace cpu_attention
 +
 +#endif  // CPU_ATTN_NEON_INT8_HPP
-diff --git a/csrc/cpu/generate_cpu_attn_dispatch.py b/csrc/cpu/generate_cpu_attn_dispatch.py
-index 7efdab1..32fe0f1 100644
---- a/csrc/cpu/generate_cpu_attn_dispatch.py
-+++ b/csrc/cpu/generate_cpu_attn_dispatch.py
-@@ -23,11 +23,13 @@ ISA_TYPES = {
-     "AMX_FP8": 7,
- }
- 
--# KV cache index: 0 = auto (same as scalar_t), 1 = fp8_e4m3, 2 = fp8_e5m2
-+# KV cache index: 0 = auto (same as scalar_t), 1 = fp8_e4m3, 2 = fp8_e5m2,
-+# 3 = int8_per_token_head
- KV_CACHE_IDX = {
-     "auto": 0,
-     "fp8_e4m3": 1,
-     "fp8_e5m2": 2,
-+    "int8_per_token_head": 3,
- }
- 
- # C++ type for each kv_cache index
-@@ -35,6 +37,7 @@ KV_CACHE_CPP_TYPES = {
-     "auto": "scalar_t",
-     "fp8_e4m3": "c10::Float8_e4m3fn",
-     "fp8_e5m2": "c10::Float8_e5m2",
-+    "int8_per_token_head": "int8_t",
- }
- 
- # ISAs supported for head_dims divisible by 32
-@@ -63,9 +66,12 @@ def _make_case(
-     encoded = encode_params(head_dim, isa, kv_cache)
-     actual_isa = isa_override if isa_override else isa
-     cpp_type = KV_CACHE_CPP_TYPES[kv_cache]
-+    # The int8 KV cache has only a BF16 implementation (cpu_attn_neon_int8.hpp),
-+    # whose cache writer rejects other dtypes at run time.
-+    query_type = "c10::BFloat16" if kv_cache == "int8_per_token_head" else "scalar_t"
-     native_impl = (
-         f"cpu_attention::AttentionImpl<cpu_attention::ISA::{actual_isa}, "
--        f"scalar_t, head_dim, {cpp_type}>"
-+        f"{query_type}, head_dim, {cpp_type}>"
-     )
-     if actual_isa == "AMX_FP8":
-         fallback_impl = (
-@@ -97,7 +103,9 @@ def _make_case(
-     )
- 
- 
--def generate_cases_for_isa_group(isa_list: list[str], include_fp8: bool = False) -> str:
-+def generate_cases_for_isa_group(
-+    isa_list: list[str], include_fp8: bool = False, include_int8: bool = False
-+) -> str:
-     """Generate switch cases for a specific ISA group."""
-     cases = []
- 
-@@ -124,6 +132,11 @@ def generate_cases_for_isa_group(isa_list: list[str], include_fp8: bool = False)
-                     isa_override = "AMX" if isa == "AMX_FP8" and head_dim % 64 else None
-                     cases.append(_make_case(head_dim, isa, fp8_type, isa_override))
- 
-+    # int8 KV cache with a scale per token and head: NEON with I8MM only
-+    if include_int8:
-+        for head_dim in HEAD_DIMS_32:
-+            cases.append(_make_case(head_dim, "NEON", "int8_per_token_head"))
-+
-     return "\n".join(cases)
- 
- 
-@@ -188,13 +201,17 @@ def generate_header_file() -> str:
- // in cpu_types_x86.hpp. Non-x86 platforms (#else fallback) have fp8=False.
- """
- 
--    def _macro_block(guard: str, isa_list: list[str], fp8: bool) -> str:
-+    def _macro_block(
-+        guard: str, isa_list: list[str], fp8: bool, int8: bool = False
-+    ) -> str:
-         """Return one CPU_ATTN_DISPATCH macro block for a given guard."""
-         enc = (
-             "    int64_t encoded_params = encode_cpu_attn_params("
-             "HEAD_DIM, ISA_TYPE, KV_CACHE_IDX); \\"
-         )
--        cases = generate_cases_for_isa_group(isa_list, include_fp8=fp8)
-+        cases = generate_cases_for_isa_group(
-+            isa_list, include_fp8=fp8, include_int8=int8
-+        )
-         tail = (
-             "\n"
-             "      default: { \\\n"
-@@ -229,6 +246,13 @@ def generate_header_file() -> str:
-         ["AMX", "VEC", "VEC16"],
-         fp8=True,
-     )
-+    header += _macro_block(
-+        "#elif defined(__aarch64__) && defined(ARM_BF16_SUPPORT) && "
-+        "defined(__ARM_FEATURE_MATMUL_INT8)",
-+        ["NEON", "VEC", "VEC16"],
-+        fp8=True,
-+        int8=True,
-+    )
-     header += _macro_block(
-         "#elif defined(__aarch64__)",
-         ["NEON", "VEC", "VEC16"],

@@ -1,5 +1,5 @@
 # vllm serve --config for Gemma 4 E4B QAT on the CPU of the Steam Frame (agx-frame, Snapdragon 8 Gen 3). See README.md.
-# vLLM has no backend for the Adreno 750 GPU, so this runs on the CPU, in the image of ./Dockerfile (vLLM v0.35.0 CPU,
+# vLLM has no backend for the Adreno 750 GPU, so this runs on the CPU, in the image of ./Dockerfile (vLLM v0.36.0 CPU,
 # arm64, with vllm-cpu.patch), except for the int4 GEMMs of prompts and the attention of their layers without a
 # sliding window, which run as Vulkan shaders on the GPU (vulkan_gemm/, VLLM_FRAME_VK=1; the KV cache is then in Vulkan
 # memory). The environment (threads, GPU, allocator) is in vllm.container.
