@@ -4,7 +4,7 @@
 The Radeon VII's 16 GB leave no room for the vision tower (0.86 GiB of weights, ~1 GiB of activations for a large
 image) next to the model and its KV cache. Here it runs with transformers' Qwen3-VL vision model (the same architecture
 and weight names; Qwen3.8 has no deepstack features) in FP32 on the CPU, outside vLLM's memory accounting, CUDA graphs
-and torch.compile. The model sets mm_encoder_inputs_on_cpu, so that the model runner (cpu-vision.patch) leaves the
+and torch.compile. The model sets mm_encoder_inputs_on_cpu, so that the encoder runner (cpu-vision.patch) leaves the
 pixel values on the CPU, and only the embeddings (5120 values per token in the model's dtype, FP16 on gfx906) are
 copied to the GPU. Selected with QWEN38_VISION_DEVICE=cpu, with QWEN38_VISION_THREADS threads (default: PyTorch's).
 The same module as ../agx_ai/vllm/hyperqwen/cpu_vision.py, except for the output dtype and the linear layers and
@@ -37,8 +37,16 @@ def cpu_vision_enabled() -> bool:
 class CpuVisionTower(nn.Module):
     """Drop-in replacement for vLLM's Qwen3_VisionTransformer that computes on the CPU."""
 
-    def __init__(self, vision_config: Any, out_dtype: torch.dtype = torch.bfloat16) -> None:
-        """vision_config: a transformers config or a mapping; out_dtype: that of the language model."""
+    input_norm: nn.Module | None
+
+    def __init__(
+        self, vision_config: Any, out_dtype: torch.dtype = torch.bfloat16, input_norm: nn.Module | None = None
+    ) -> None:
+        """vision_config: a transformers config or a mapping; out_dtype: that of the language model.
+
+        input_norm: vLLM's pixel normalization with its buffers on the CPU (build_mm_input_norm), for the raw uint8
+        pixels that the processor passes with mm_device_do_normalize.
+        """
         super().__init__()
         cfg_dict = vision_config.to_dict() if hasattr(vision_config, "to_dict") else dict(vision_config)
         cfg_dict.pop("model_type", None)
@@ -50,6 +58,7 @@ class CpuVisionTower(nn.Module):
             model = Qwen3VLVisionModel(cfg).to(dtype=torch.float32).eval()
         # Not a registered submodule: vLLM must neither see these parameters nor move them.
         object.__setattr__(self, "_hf", model)
+        object.__setattr__(self, "input_norm", input_norm)
         self.spatial_merge_size: int = cfg.spatial_merge_size
         self.out_hidden_size: int = cfg.out_hidden_size
         self.out_dtype: torch.dtype = out_dtype
@@ -101,7 +110,10 @@ class CpuVisionTower(nn.Module):
             self._onednn = True
         try:
             with torch.inference_mode():
-                out = self._hf(pixel_values.to("cpu", torch.float32), grid_thw=grid)
+                pixel_values = pixel_values.to("cpu")
+                if hasattr(self.input_norm, "forward_native"):
+                    pixel_values = self.input_norm.forward_native(pixel_values, torch.float32)
+                out = self._hf(pixel_values.to(torch.float32), grid_thw=grid)
         finally:
             torch.set_num_threads(previous)
         embeds = out.pooler_output if hasattr(out, "pooler_output") else out

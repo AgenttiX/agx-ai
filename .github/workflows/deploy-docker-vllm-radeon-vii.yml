@@ -19,7 +19,6 @@ on:
       - "vllm-radeon-vii/cpu_onednn.py"
       - "vllm-radeon-vii/cpu_vision_*.py"
       - "vllm-radeon-vii/weights-in-ram.patch"
-      - "vllm-radeon-vii/score-order.patch"
       - "agx_ai/vllm/patches/streamed_tower.py"
       - ".github/workflows/deploy-docker-vllm-radeon-vii.yml"
   workflow_dispatch:
@@ -100,7 +99,7 @@ jobs:
         with:
           sparse-checkout: vllm-gfx906/Dockerfile
           sparse-checkout-cone-mode: false
-      # The tag is the vLLM version of the Dockerfile (ARG VLLM_VERSION=0.33.0+gfx906.<commit> -> v0.33.0), so that a
+      # The tag is the vLLM version of the Dockerfile (ARG VLLM_VERSION=0.36.0+gfx906.<commit> -> v0.36.0), so that a
       # new version of the fork gets a new tag. A rebuild of the same version overwrites its tag, which is why
       # ../../vllm-radeon-vii/Dockerfile pins the digest, and the job below gets the digest of this build.
       - name: Read the vLLM version
@@ -202,9 +201,9 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}/vllm-gfx906
           tags: |
-            # latest, and the vLLM version of ../../vllm-gfx906 (v0.33.0), so that an older version stays available.
+            # latest, and the vLLM version of ../../vllm-gfx906 (v0.36.0), so that an older version stays available.
             type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=v0.33,enable={{is_default_branch}}
+            type=raw,value=v0.36,enable={{is_default_branch}}
             type=ref,event=branch
             type=sha
       - name: Build and push Docker image

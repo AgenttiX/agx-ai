@@ -229,6 +229,11 @@ ignore-missing-imports = ["vllm", "vllm.*"]
 matches = "agx_ai/openvino/**"
 ignore-missing-imports = ["openvino", "openvino.*", "openvino_tokenizers", "openvino_tokenizers.*", "nncf", "nncf.*"]
 
+# Most of these modules are Triton kernels, whose language (tl.constexpr parameters, tl.load()[...]) has no useful types.
+[[tool.pyrefly.sub-config]]
+matches = "agx_ai/vllm/patches/qwen4_exp/**"
+replace-imports-with-any = ["torch", "torch.*", "triton", "triton.*", "vllm.triton_utils"]
+
 [[tool.pyrefly.sub-config]]
 matches = "agx_ai/vllm/**"
 replace-imports-with-any = ["torch", "torch.*", "transformers", "transformers.*"]

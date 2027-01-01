@@ -11,6 +11,8 @@ GPU at a time. The image is [`aiinfos/vllm-gfx906-mobydick`](https://github.com/
 **Since 2026-12-13, the image is vLLM v0.33.0** (our base image [`../vllm-gfx906`](../vllm-gfx906), of KIntegrated's
 fork), tagged `vllm-gfx906:latest` and `vllm-gfx906:v0.33`, as fast as the v0.30.0 build with the same answers
 ([below](#vllm-v0330-2026-12-12-and-2026-12-13)).
+**Since 2027-01-01, `latest` and the new tag `v0.36` are vLLM v0.36.0**, which the embedding servers use. The configurations of this
+directory stay on the published tag `v0.33` ([why](#vllm-v0360-2027-01-01)), which the workflow no longer builds.
 The model is selected in [`docker-compose.yml`](docker-compose.yml). There are three configurations, all with an int8 KV
 cache, prefix caching, and images and videos with the vision tower on the CPU, which takes no VRAM and no context
 ([images and videos](#images-and-videos-2026-10-29)); the first two with the language model entirely on the GPU and
@@ -91,13 +93,13 @@ docker compose up -d
 ```
 
 The image is built from the repository's root context too (`streamed_tower.py`):
-`docker build --build-context patches=agx_ai/vllm/patches -t ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33 vllm-radeon-vii`.
+`docker build --build-context patches=agx_ai/vllm/patches -t ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.36 vllm-radeon-vii`.
 Since 2026-12-18 it has `weights-in-ram.patch` for the variant of
 [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding/README.md#weights-in-ram-next-to-mistral-5-nano-2026-12-18)
 with the weights in RAM: Qwen3-VL's vision tower and token embedding in pinned RAM (`VLLM_STREAM_VISION_TOWER=1`,
 `VLLM_EMBED_TOKENS_UVA=1`, off by default) and pinned RAM of exactly each weight's size for vLLM's prefetch offloading
 (PyTorch's allocator rounds up to the next power of two).
-Since 2026-12-19, `score-order.patch` keeps the order of the images and texts in `/rerank` and `/score`
+From 2026-12-19, `score-order.patch` kept the order of the images and texts in `/rerank` and `/score`, which vLLM does itself since v0.35
 ([details](../vllm-radeon-vii-embedding/README.md#several-images-per-input-2026-12-19)).
 
 The first start of a configuration compiles its kernels in a temporary server and takes 6-9 min
@@ -105,6 +107,27 @@ The first start of a configuration compiles its kernels in a temporary server an
 `vllm-cache` volume). The model ids, the port and the API key (`LLAMA_API_KEY` of
 [`../llama-cpp/llama-cpp.env`](../llama-cpp/README.md)) are the same as for llama.cpp, so clients such as
 LiteLLM work with either server, as long as the prompts fit in the context of the one that runs.
+
+## vLLM v0.36.0 (2027-01-01)
+
+KIntegrated's branch `gfx906/v0.36.0`, still with PyTorch 2.13.0 and ROCm 7.14. The patches were ported with a three-way merge of each
+file. What changed in them:
+
+- **KV blocks of 16 tokens again.** v0.36.0 makes them 64 tokens long, which `agx_gfx906/attn16.py` declined, so that Triton's
+  attention ran without a message: Qwen3-VL-Embedding-2B at 4930 instead of 5510 t/s, the reranker at 4930 instead of 5750 t/s.
+- Qwen3.5/3.8 has a model of its own for AMD GPUs now (`models/qwen3_5/amd`): the quantized embedding and the CPU vision tower moved
+  there, and the hook for the encoder's inputs to `v1/worker/gpu/mm/encoder_runner.py` (the V1 model runner is gone).
+- The CPU vision towers normalize the pixels themselves, as the processor now passes raw ones. Not tested with a model.
+- Dropped, as vLLM does it itself: the offloading of the embedding (`cpu-offload-params: embed_tokens`) and `score-order.patch`.
+
+**The embedding model and the reranker are as fast as with v0.33.0, with the same results and RAM**
+([numbers](../vllm-radeon-vii-embedding/changelog.md#2027-01-01-vllm-v0360)), and the kernel tests pass (`test_attn16.py`,
+`test_encoder_attn.py`, `test_gemv8.py`, `test_prefill_tiles.py`).
+
+**The configurations of this directory stay on v0.33.0:** v0.36.0 needs 1.54 GiB of KV cache for Qwen3.8-27B's 33792 tokens instead of
+1.37 GiB, which the card does not have: 28800 tokens would fit. `VLLM_USE_V2_MODEL_RUNNER=0`, which they set because the V2 runner crashed
+with the KV offloading, stops v0.36.0 at the start, and the offloading has not been tested with it. Gemma's and Phai's checkpoints
+were not on the computer.
 
 ## vLLM v0.33.0 (2026-12-12 and 2026-12-13)
 
@@ -224,7 +247,7 @@ of 16100 MiB; Qwen3.8 processed 32292 tokens at 125 t/s and chatted at 42.8 t/s,
 v0.33.0 log one `expandable_segments: memory mapping failed` when the KV offloading allocates its buffers at the limit
 of the GPU, after which PyTorch frees cached memory itself; all 6 such starts drafted and answered right (TODO.md).
 
-The Qwen4 services of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) (the Radeon VII expert worker, whose binary is
+The Qwen4 services of [`../vllm-rtx3090/qwen4.md`](../vllm-rtx3090/qwen4.md) (the Radeon VII expert worker, whose binary is
 identical as the image has the same hipcc, and the vision service) and Flash-Next's worker also run on it.
 
 The embedding models of [`../vllm-radeon-vii-embedding`](../vllm-radeon-vii-embedding) use the v0.33 image.

@@ -1,7 +1,6 @@
-diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm.py
---- a/model_executor/models/gemma4_mm.py
-+++ b/model_executor/models/gemma4_mm.py
-@@ -71,6 +71,8 @@
+--- a/model_executor/models/gemma4_mm.py	2027-01-01 11:53:24.129075966 +0200
++++ b/model_executor/models/gemma4_mm.py	2027-01-01 11:53:24.338793370 +0200
+@@ -100,6 +100,8 @@
  from vllm.utils.tensor_schema import TensorSchema, TensorShape
  from vllm.utils.torch_utils import async_tensor_h2d
  
@@ -10,20 +9,26 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
  from .interfaces import (
      MultiModalEmbeddings,
      SupportsEagle3,
-@@ -1099,18 +1101,27 @@
+@@ -1667,20 +1669,33 @@
  
          # ---- Vision tower (shared by image and video) ----
          with self._mark_tower_model(vllm_config, {"image", "video"}):
 -            self.vision_tower = AutoModel.from_config(config=config.vision_config)
-+            # agx-ai: no VRAM for the vision tower; its inputs stay on the CPU too (gpu_model_runner.py).
+-            self.vision_input_norm = build_mm_input_norm(vllm_config.model_config)
++            # agx-ai: no VRAM for the vision tower; its inputs stay on the CPU too (encoder_runner.py).
 +            self.vision_on_cpu = gemma4_cpu_vision.cpu_vision_enabled()
 +            if self.vision_on_cpu:
 +                self.vision_tower = gemma4_cpu_vision.build_cpu_vision_tower(
 +                    config.vision_config
 +                )
 +                self.mm_encoder_inputs_on_cpu = True
++                with torch.device("cpu"):
++                    self.vision_input_norm = build_mm_input_norm(
++                        vllm_config.model_config
++                    )
 +            else:
 +                self.vision_tower = AutoModel.from_config(config=config.vision_config)
++                self.vision_input_norm = build_mm_input_norm(vllm_config.model_config)
              self.embed_vision = Gemma4MultimodalEmbedder(
                  config.vision_config,
                  config.text_config,
@@ -35,19 +40,34 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
 -                vision_tower_quant,
 -                prefix=maybe_prefix(prefix, "vision_tower"),
 -            )
+-            _optimize_hf_multimodal_tower(self.vision_tower)
 +            if not self.vision_on_cpu:
 +                recursive_replace_linear(
 +                    self.vision_tower,
 +                    vision_tower_quant,
 +                    prefix=maybe_prefix(prefix, "vision_tower"),
 +                )
++                _optimize_hf_multimodal_tower(self.vision_tower)
  
          # ---- Audio tower (variants with audio_config) ----
          self.embed_audio: Gemma4MultimodalEmbedder | None
-@@ -1316,6 +1327,15 @@
+@@ -2021,6 +2036,28 @@
                  max_soft_tokens = value
          return max_soft_tokens
  
++    def _normalize_on_cpu(
++        self, pixel_values: torch.Tensor | list[torch.Tensor]
++    ) -> list[torch.Tensor]:
++        """agx-ai: vLLM's pixel normalization (raw uint8 patches with mm_device_do_normalize) on the CPU in FP32."""
++        num_channels = getattr(self.config.vision_config, "num_channels", 3)
++        norm = self.vision_input_norm
++        # forward() would dispatch to the GPU's kernel; IdentityInputNorm has only forward().
++        normalize = getattr(norm, "forward_native", norm)
++        return [
++            normalize(item.reshape(-1, num_channels), torch.float32).view(item.shape)
++            for item in pixel_values
++        ]
++
 +    def _project_cpu_vision_states(
 +        self, states: list[torch.Tensor]
 +    ) -> list[torch.Tensor]:
@@ -60,27 +80,31 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
      def _process_image_input(
          self,
          image_input: Gemma4ImageInputs,
-@@ -1330,6 +1350,13 @@
+@@ -2056,6 +2093,15 @@
          pixel_values = image_input["pixel_values"]
          pixel_position_ids = image_input["pixel_position_ids"]
  
 +        if self.vision_on_cpu:
 +            return self._project_cpu_vision_states(
 +                gemma4_cpu_vision.encode(
-+                    self.vision_tower, pixel_values, pixel_position_ids
++                    self.vision_tower,
++                    self._normalize_on_cpu(pixel_values),
++                    pixel_position_ids,
 +                )
 +            )
 +
          vt = self.vision_tower
          vision_cfg = self.config.vision_config
          pooling_k2 = vision_cfg.pooling_kernel_size**2
-@@ -1501,6 +1528,17 @@
+@@ -2273,6 +2319,19 @@
          else:
              fc_list = list(frame_counts)
  
 +        if self.vision_on_cpu:
 +            frames = self._project_cpu_vision_states(
-+                gemma4_cpu_vision.encode(vt, pixel_values, pixel_position_ids)
++                gemma4_cpu_vision.encode(
++                    vt, self._normalize_on_cpu(pixel_values), pixel_position_ids
++                )
 +            )
 +            per_video: list[torch.Tensor] = []
 +            first = 0
@@ -90,13 +114,12 @@ diff -ruN a/model_executor/models/gemma4_mm.py b/model_executor/models/gemma4_mm
 +            return per_video
 +
          total_frames = pixel_values.shape[0]
-         free, total = torch.accelerator.get_memory_info()
-         max_batch_size = min(
-diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
---- a/model_executor/models/qwen3_5.py
-+++ b/model_executor/models/qwen3_5.py
-@@ -108,6 +108,30 @@
- logger = init_logger(__name__)
+         if total_frames == 0 or len(fc_list) == 0:
+             return []
+--- a/model_executor/models/qwen3_5.py	2027-01-01 11:53:24.133978078 +0200
++++ b/model_executor/models/qwen3_5.py	2027-01-01 11:53:24.340390811 +0200
+@@ -105,6 +105,36 @@
+ )
  
  
 +# agx-ai: the vision tower on the CPU (QWEN38_VISION_DEVICE=cpu), see qwen3_vl_cpu_vision.py
@@ -108,12 +131,18 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
 +) -> nn.Module:
 +    """agx-ai: the vision tower of Qwen3.5/3.6/3.8 (dense and MoE) on the CPU with QWEN38_VISION_DEVICE=cpu.
 +
-+    It then takes no VRAM, and its inputs stay on the CPU too (gpu_model_runner.py).
++    It then takes no VRAM, and its inputs stay on the CPU too (encoder_runner.py).
 +    """
 +    config = vllm_config.model_config.hf_config
 +    if cpu_vision_enabled():
 +        model.mm_encoder_inputs_on_cpu = True
-+        return CpuVisionTower(config.vision_config, out_dtype=vllm_config.model_config.dtype)
++        with torch.device("cpu"):
++            input_norm = build_mm_input_norm(vllm_config.model_config)
++        return CpuVisionTower(
++            config.vision_config,
++            out_dtype=vllm_config.model_config.dtype,
++            input_norm=input_norm,
++        )
 +    return Qwen3_VisionTransformer(
 +        config.vision_config,
 +        norm_eps=getattr(config, "rms_norm_eps", 1e-6),
@@ -126,7 +155,9 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
  class Qwen3_5ProcessingInfo(Qwen3VLProcessingInfo):
      def get_hf_config(self):
          return self.ctx.get_hf_config(Qwen3_5Config)
-@@ -513,13 +537,7 @@
+--- a/models/qwen3_5/amd/model.py	2027-01-01 11:53:24.171408697 +0200
++++ b/models/qwen3_5/amd/model.py	2027-01-01 11:53:24.343187408 +0200
+@@ -766,13 +766,10 @@
          self.multiscale_dim = self.visual_dim * self.deepstack_num_level
  
          with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -137,11 +168,14 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
 -                input_norm=build_mm_input_norm(self.model_config),
 -                prefix=maybe_prefix(prefix, "visual"),
 -            )
++            # agx-ai: on the CPU with QWEN38_VISION_DEVICE=cpu (_build_visual of model_executor/models/qwen3_5.py)
++            from vllm.model_executor.models.qwen3_5 import _build_visual
++
 +            self.visual = _build_visual(self, vllm_config, quant_config, prefix)
  
          with self._mark_language_model(vllm_config):
              self.language_model = Qwen3_5ForCausalLM(
-@@ -736,13 +754,7 @@
+@@ -972,13 +969,10 @@
          self.multiscale_dim = self.visual_dim * self.deepstack_num_level
  
          with self._mark_tower_model(vllm_config, {"image", "video"}):
@@ -152,37 +186,26 @@ diff -ruN a/model_executor/models/qwen3_5.py b/model_executor/models/qwen3_5.py
 -                input_norm=build_mm_input_norm(self.model_config),
 -                prefix=maybe_prefix(prefix, "visual"),
 -            )
++            # agx-ai: on the CPU with QWEN38_VISION_DEVICE=cpu (_build_visual of model_executor/models/qwen3_5.py)
++            from vllm.model_executor.models.qwen3_5 import _build_visual
++
 +            self.visual = _build_visual(self, vllm_config, quant_config, prefix)
  
          with self._mark_language_model(vllm_config):
              self.language_model = Qwen3_5MoeForCausalLM(
-diff -ruN a/v1/worker/gpu_model_runner.py b/v1/worker/gpu_model_runner.py
---- a/v1/worker/gpu_model_runner.py
-+++ b/v1/worker/gpu_model_runner.py
-@@ -2869,10 +2869,14 @@
-                 )
- 
+--- a/v1/worker/gpu/mm/encoder_runner.py	2027-01-01 11:53:24.201451477 +0200
++++ b/v1/worker/gpu/mm/encoder_runner.py	2027-01-01 11:53:24.341837056 +0200
+@@ -189,8 +189,12 @@
+         # batches as possible. The returned outputs are restored to input order.
+         order = sorted(range(len(mm_kwargs)), key=lambda i: mm_kwargs[i][0])
          encoder_outputs: list[torch.Tensor] = []
 +        # agx-ai: a model whose encoder runs on the CPU gets its inputs there, so that they never take VRAM.
-+        on_cpu = getattr(model, "mm_encoder_inputs_on_cpu", False)
-+        mm_device = "cpu" if on_cpu else self.device
-+        mm_pin_memory = PIN_MEMORY and not on_cpu
-         # Track the current index in mm_kwargs/mm_lora_refs to map groups to request IDs
-         current_item_idx = 0
++        on_cpu = getattr(self.model, "mm_encoder_inputs_on_cpu", False)
          for modality, num_items, mm_kwargs_batch in group_and_batch_mm_kwargs(
--            mm_kwargs, device=self.device, pin_memory=PIN_MEMORY
-+            mm_kwargs, device=mm_device, pin_memory=mm_pin_memory
+-            [mm_kwargs[i] for i in order], device=self.device, pin_memory=PIN_MEMORY
++            [mm_kwargs[i] for i in order],
++            device="cpu" if on_cpu else self.device,
++            pin_memory=PIN_MEMORY and not on_cpu,
          ):
-             batch_outputs: MultiModalEmbeddings
- 
-@@ -2905,8 +2909,8 @@
-                         _, _, micro_batch_mm_inputs = next(
-                             group_and_batch_mm_kwargs(
-                                 [video_mm_kwargs_item],
--                                device=self.device,
--                                pin_memory=PIN_MEMORY,
-+                                device=mm_device,
-+                                pin_memory=mm_pin_memory,
-                             )
-                         )
- 
+             cg_manager = self.cudagraph_manager
+             cudagraph_output = (

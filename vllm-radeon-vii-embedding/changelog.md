@@ -3,6 +3,23 @@
 The changes of this configuration with their measurements, newest first. Those before 2026-12-16 are in
 [`README.md`](README.md).
 
+## 2027-01-01: vLLM v0.36.0
+
+The image `vllm-gfx906:v0.36` instead of `v0.33` ([what changed in it](../vllm-radeon-vii/README.md#vllm-v0360-2027-01-01)). The default pair with its
+weights in RAM (`docker-compose.ram.yml`), two runs each, Mistral 5 Nano's expert worker idle:
+
+| | v0.33.0 | v0.36.0 |
+|---|---|---|
+| Embeddings, 64 x 500 tokens | 5495 / 5534 t/s | 5548 / 5353 t/s |
+| The same, 256 texts, only this server | 5625 t/s | 5629 t/s |
+| Rerank 20 x ~600 tokens | 5728 / 5781 t/s | 5042 (the first requests) / 5907 t/s |
+| RAM of the embedding server after a start (anonymous + pinned) | 3.87 + 4.50 GB | 3.80 + 4.51 GB |
+| Scores with the caption before, between and after two images | 0.709 / 0.719 / 0.672 | 0.711 / 0.719 / 0.672 |
+
+- The embeddings are the same (cosine similarity of 10 texts at least 0.999998, mean 1.000000).
+- `docker stats` shows up to 13 GiB per server after a start, as it counts the page cache of the checkpoint. It is given back when needed.
+- Only the default pair was tested. The other models of this directory use the same kernels, whose tests pass.
+
 ## 2026-12-20: no busy CPU core while idle
 
 Each server kept a CPU core at 100 %, also while idle: ROCm's profiler, which PyTorch registers at each start. Now off in the

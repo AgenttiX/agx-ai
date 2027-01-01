@@ -8,10 +8,10 @@
 # with both.
 services:
   vllm:
-    # The image of ../vllm-radeon-vii (vLLM v0.33.0 for gfx906 with the fixes of its patches, see its Dockerfile).
+    # The image of ../vllm-radeon-vii (vLLM v0.36.0 for gfx906 with the fixes of its patches, see its Dockerfile).
     # Built by ../.github/workflows/deploy-docker-vllm-radeon-vii.yml; another one, e.g. a local build, with
     # VLLM_GFX906_IMAGE. The Qwen3-VL models need the build with the RoPE fix of 2026-12-15 (README.md).
-    image: ${VLLM_GFX906_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33}
+    image: ${VLLM_GFX906_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.36}
     container_name: vllm-radeon-vii-embedding
     # ~2-3 GiB in use, more while the kernels are compiled at the first start
     mem_limit: 20g
@@ -54,7 +54,7 @@ services:
   # The reranker on port 9934, RERANKER_CONFIG=config-....yaml (README.md). It starts after the embedding server: vLLM
   # checks the free memory against gpu-memory-utilization at its start.
   reranker:
-    image: ${VLLM_GFX906_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33}
+    image: ${VLLM_GFX906_IMAGE:-ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.36}
     container_name: vllm-radeon-vii-reranker
     mem_limit: 20g
     depends_on:

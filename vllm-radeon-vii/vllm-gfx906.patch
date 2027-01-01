@@ -1,7 +1,19 @@
-diff -ruN a/config/vllm.py b/config/vllm.py
---- a/config/vllm.py
-+++ b/config/vllm.py
-@@ -1287,6 +1287,10 @@
+--- a/config/cache.py	2027-01-01 11:53:23.945448953 +0200
++++ b/config/cache.py	2027-01-01 12:46:04.680904755 +0200
+@@ -199,7 +199,9 @@
+ class CacheConfig:
+     """Configuration for the KV cache."""
+ 
+-    DEFAULT_BLOCK_SIZE: ClassVar[int] = 64
++    # agx-ai patch: 16 as until v0.35, not upstream's new 64: the gfx906 kernels (vllm/agx_gfx906/attn16.py) take 16, and
++    # were tuned and tested with it. With 64, Triton's attention ran instead (Qwen3-VL-Embedding-2B: 11 % slower).
++    DEFAULT_BLOCK_SIZE: ClassVar[int] = 16
+     DEFAULT_GPU_MEMORY_UTILIZATION: ClassVar[float] = 0.92
+ 
+     block_size: int = Field(default=None, gt=0)  # type: ignore[assignment]
+--- a/config/vllm.py	2027-01-01 11:53:23.946377615 +0200
++++ b/config/vllm.py	2027-01-01 11:53:24.079646929 +0200
+@@ -1526,6 +1526,10 @@
              return
          if self.model_config is not None and (self.model_config.enable_cumem_allocator):
              return
@@ -12,9 +24,8 @@ diff -ruN a/config/vllm.py b/config/vllm.py
  
          raise ValueError(
              f"KV connector {self.kv_transfer_config.kv_connector} is "
-diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_executor/kernels/linear/mixed_precision/exllama.py
---- a/model_executor/kernels/linear/mixed_precision/exllama.py
-+++ b/model_executor/kernels/linear/mixed_precision/exllama.py
+--- a/model_executor/kernels/linear/mixed_precision/exllama.py	2027-01-01 11:53:23.967979146 +0200
++++ b/model_executor/kernels/linear/mixed_precision/exllama.py	2027-01-01 11:53:24.100981664 +0200
 @@ -1,6 +1,7 @@
  # SPDX-License-Identifier: Apache-2.0
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
@@ -41,7 +52,7 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
  class ExllamaLinearKernel(MPLinearKernel):
      SUPPORTED_QUANT_TYPES = [
          scalar_types.uint4b8,
-@@ -159,10 +171,21 @@
+@@ -167,10 +179,21 @@
              zeros = pack_quantized_values_into_int32(zeros, c.weight_type, packed_dim=1)
              replace_parameter(layer, self.w_zp_name, zeros)
  
@@ -63,7 +74,7 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
              ops.gptq_shuffle(x_cont, c.weight_type.size_bits)
              return x_cont
  
-@@ -180,6 +203,33 @@
+@@ -188,6 +211,33 @@
          # Repack weights and scales for Machete
          self._transform_param(layer, self.w_q_name, transform_w_q)
          self._transform_param(layer, self.w_s_name, transform_w_s)
@@ -97,7 +108,7 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
  
      def apply_weights(
          self,
-@@ -193,6 +243,17 @@
+@@ -201,6 +251,17 @@
          out_shape = x.shape[:-1] + (c.partition_weight_shape[1],)
  
          w_q, w_s, w_zp = self._get_weight_params(layer)
@@ -115,7 +126,7 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
          # gfx906: AWQ (uint4) routing keeps fp16 scales and uses the GPTQv2
          # zero-point format; every other path keeps upstream's GPTQv1.
          use_v2_format = on_gfx906()
-@@ -205,7 +266,18 @@
+@@ -213,7 +274,18 @@
              else x_2d
          )
  
@@ -135,10 +146,9 @@ diff -ruN a/model_executor/kernels/linear/mixed_precision/exllama.py b/model_exe
              # Opaque op: the M-dependent kernel choice must happen at run time,
              # not when torch.compile traces this method.
              output = torch.ops.vllm.gfx906_gptq_gemm_w4(x_2d_fp16, w_q, w_zp, w_s)
-diff -ruN a/v1/sample/ops/topk_topp_sampler.py b/v1/sample/ops/topk_topp_sampler.py
---- a/v1/sample/ops/topk_topp_sampler.py
-+++ b/v1/sample/ops/topk_topp_sampler.py
-@@ -560,6 +560,10 @@
+--- a/v1/sample/ops/topk_topp_sampler.py	2027-01-01 11:53:24.067848830 +0200
++++ b/v1/sample/ops/topk_topp_sampler.py	2027-01-01 11:53:24.199125904 +0200
+@@ -270,6 +270,10 @@
      """
      if k is None or not k.is_cuda:
          return False
@@ -149,11 +159,10 @@ diff -ruN a/v1/sample/ops/topk_topp_sampler.py b/v1/sample/ops/topk_topp_sampler
      if logits.shape[0] >= 8:
          return False
      # One device reduction + sync (the reference path performs the same class
-diff -ruN a/v1/worker/gpu_worker.py b/v1/worker/gpu_worker.py
---- a/v1/worker/gpu_worker.py
-+++ b/v1/worker/gpu_worker.py
-@@ -195,6 +195,30 @@
-         return object.__getattribute__(self, name)
+--- a/v1/worker/gpu_worker.py	2027-01-01 11:53:24.073114693 +0200
++++ b/v1/worker/gpu_worker.py	2027-01-01 11:53:24.204393089 +0200
+@@ -216,6 +216,30 @@
+ _MAX_SPLIT_SIZE_MB = 21
  
  
 +def _keep_cached_memory_on_gfx906() -> None:
@@ -183,7 +192,7 @@ diff -ruN a/v1/worker/gpu_worker.py b/v1/worker/gpu_worker.py
  class Worker(WorkerBase):
      def __init__(
          self,
-@@ -420,9 +444,17 @@
+@@ -454,9 +478,17 @@
      @contextmanager
      def _scoped_allocator_max_split(self, max_split_size_mb: int):
          """Limit CUDA/ROCm allocator splitting, restoring settings on exit."""
@@ -201,7 +210,7 @@ diff -ruN a/v1/worker/gpu_worker.py b/v1/worker/gpu_worker.py
          ):
              yield
              return
-@@ -448,6 +480,7 @@
+@@ -482,6 +514,7 @@
  
      @instrument(span_name="Init device")
      def init_device(self):

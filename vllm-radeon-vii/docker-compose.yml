@@ -3,7 +3,9 @@ services:
     # vLLM v0.33.0 for gfx906 (ROCm 7.14, ../vllm-gfx906, of https://github.com/KIntegrated/vllm-gfx906-mobydick) with
     # the fixes of vllm-gfx906.patch and the kernels of kernels.patch, see Dockerfile.
     # Built by ../.github/workflows/deploy-docker-vllm-radeon-vii.yml. Locally: docker build -t vllm-radeon-vii:local .
-    image: ghcr.io/agenttix/agx-ai/vllm-gfx906:latest
+    # v0.33, not latest (v0.36 since 2027-01-01): with v0.36, Qwen3.8-27B's KV cache holds 28800 instead of 33792 tokens, and
+    # V2, the only model runner left, has not been tested with the KV offloading (README.md, vLLM v0.36.0).
+    image: ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33
     container_name: vllm-radeon-vii
     # The API key is the one of the llama.cpp server (LLAMA_API_KEY in ../llama-cpp/llama-cpp.env), so that clients work with both.
     entrypoint: ["/bin/sh", "-c", "exec vllm-serve-warm --config /etc/vllm/config.yaml --api-key \"$$LLAMA_API_KEY\""]

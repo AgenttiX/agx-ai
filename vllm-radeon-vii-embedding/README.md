@@ -3,13 +3,13 @@
 Serves embeddings on port 9933 and a reranker on port 9934 on the Radeon VII of agx-z2e, by default Qwen3-VL-Embedding-2B and
 Qwen3-VL-Reranker-2B (since 2026-12-16, started and stopped with Qwen4 by `uv run agx-ai start` / `stop`), next to Qwen4-35B-A3B of agx-z2e's default
 [`../vllm-rtx3090-hyperqwen-qwen4`](../vllm-rtx3090-hyperqwen-qwen4/README.md), which also
-uses 2.4 GiB of the Radeon VII for the experts of 5 layers (2.2 GiB stay free; the fit tests below were made with its vision service there, 1.7-4.7 GiB), or of [`../vllm-rtx3090-qwen4`](../vllm-rtx3090-qwen4) in its 262k-rvii configuration
+uses 2.4 GiB of the Radeon VII for the experts of 5 layers (2.2 GiB stay free; the fit tests below were made with its vision service there, 1.7-4.7 GiB), or of [`../vllm-rtx3090/qwen4.md`](../vllm-rtx3090/qwen4.md) in its 262k-rvii configuration
 (`QWEN4_CONFIG=config-qwen4-35b-a3b-262k-rvii.yaml`), whose expert worker and vision service use more of it (only
 EmbeddingGemma 2 and Qwen3-Embedding-4B were tested there). `EMBEDDING_CONFIG` and `RERANKER_CONFIG` select the YAML
-files. The image is `ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.33` (= `latest`) of [`../vllm-radeon-vii`](../vllm-radeon-vii)
-(vLLM v0.33.0 for gfx906, [`../vllm-gfx906`](../vllm-gfx906)); the Qwen3-VL models need its build with the RoPE fix of
+files. The image is `ghcr.io/agenttix/agx-ai/vllm-gfx906:v0.36` (= `latest`) of [`../vllm-radeon-vii`](../vllm-radeon-vii)
+(vLLM v0.36.0 for gfx906 since [2027-01-01](changelog.md#2027-01-01-vllm-v0360), before v0.33.0, [`../vllm-gfx906`](../vllm-gfx906)); the Qwen3-VL models need its build with the RoPE fix of
 2026-12-15. Not next to `../vllm-radeon-vii`, `../llama-cpp-radeon-vii` or the 1M configurations of Qwen4
-(`../vllm-rtx3090-qwen4`'s and `rvii-1m` of `../vllm-rtx3090-hyperqwen-qwen4`), which take the whole GPU; the default
+(`../vllm-rtx3090/qwen4.md`'s and `rvii-1m` of `../vllm-rtx3090-hyperqwen-qwen4`), which take the whole GPU; the default
 of the latter has 1M tokens too and runs next to the default pair here, but the larger models below were tested only
 with its vision service (now its `512k` variant with `QWEN4_VISION_DEVICE=rvii`). The CPU
 servers [`../vllm-zen2-embeddinggemma2`](../vllm-zen2-embeddinggemma2) and
@@ -497,8 +497,8 @@ the query and one document together. More give HTTP 400.
 - **The order of images and texts counts**, for the reranker only since the image of 2026-12-19: vLLM v0.33's `/rerank` and
   `/score` put all images before the texts, so a caption between two images scored the same as one after them (0.456;
   now 0.497 / 0.465 / 0.456 with the caption first, between and last, transformers 0.498 / 0.465 / 0.457).
-  [`score-order.patch`](../vllm-radeon-vii/score-order.patch) keeps the order of the request; vLLM v0.35.0, which
-  big-machine runs, has its own fix ([vllm-project/vllm#67058](https://github.com/vllm-project/vllm/pull/67058)).
+  A patch (`score-order.patch`) kept the order of the request until the update to v0.36.0; vLLM has had its own fix since
+  v0.35.0 ([vllm-project/vllm#67058](https://github.com/vllm-project/vllm/pull/67058)).
 - **The VRAM hardly changes:** a step encodes at most `max-num-batched-tokens` tokens of images, from one input or from
   several. At least 427 MiB of the 16368 stayed free next to Mistral 5 Nano (not tested with images to Mistral at the
   same time).

@@ -1,7 +1,6 @@
-diff -ruN a/model_executor/models/qwen3_vl.py b/model_executor/models/qwen3_vl.py
---- a/model_executor/models/qwen3_vl.py
-+++ b/model_executor/models/qwen3_vl.py
-@@ -151,6 +151,7 @@
+--- a/model_executor/models/qwen3_vl.py	2027-01-01 11:53:24.403899255 +0200
++++ b/model_executor/models/qwen3_vl.py	2027-01-01 11:53:24.622758297 +0200
+@@ -161,6 +161,7 @@
      _create_qwen2vl_field_factory,
  )
  from .qwen3 import Qwen3DecoderLayer, Qwen3ForCausalLM, Qwen3Model
@@ -9,7 +8,7 @@ diff -ruN a/model_executor/models/qwen3_vl.py b/model_executor/models/qwen3_vl.p
  from .utils import (
      AutoWeightsLoader,
      PPMissingLayer,
-@@ -1949,6 +1950,8 @@
+@@ -1943,6 +1944,8 @@
          self.model = Qwen3LLMModel(
              vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model")
          )
@@ -18,7 +17,7 @@ diff -ruN a/model_executor/models/qwen3_vl.py b/model_executor/models/qwen3_vl.p
  
          if get_pp_group().is_last_rank:
              self.lm_head = ParallelLMHead(
-@@ -2055,6 +2058,9 @@
+@@ -2089,6 +2092,9 @@
                  prefix=maybe_prefix(prefix, "visual"),
              )
  
@@ -28,9 +27,8 @@ diff -ruN a/model_executor/models/qwen3_vl.py b/model_executor/models/qwen3_vl.p
          self.use_deepstack = hasattr(
              config.vision_config, "deepstack_visual_indexes"
          ) and not isinstance(self.visual, StageMissingLayer)
-diff -ruN a/model_executor/offloader/prefetch.py b/model_executor/offloader/prefetch.py
---- a/model_executor/offloader/prefetch.py
-+++ b/model_executor/offloader/prefetch.py
+--- a/model_executor/offloader/prefetch.py	2027-01-01 11:53:24.405676348 +0200
++++ b/model_executor/offloader/prefetch.py	2027-01-01 11:53:24.624202548 +0200
 @@ -21,6 +21,7 @@
  import vllm.model_executor.offloader.prefetch_ops  # noqa: F401
  from vllm.logger import init_logger
@@ -39,7 +37,7 @@ diff -ruN a/model_executor/offloader/prefetch.py b/model_executor/offloader/pref
  from vllm.utils.torch_utils import get_dtype_size
  
  logger = init_logger(__name__)
-@@ -658,15 +659,20 @@
+@@ -657,15 +658,20 @@
          pin_memory = should_pin_memory()
  
          # Create pinned CPU storage and copy current GPU data
@@ -69,7 +67,7 @@ diff -ruN a/model_executor/offloader/prefetch.py b/model_executor/offloader/pref
  
          self.offloaded_bytes = (
              self._cpu_storage.numel() * self._cpu_storage.element_size()
-@@ -692,7 +698,14 @@
+@@ -691,7 +697,14 @@
          param = self._param
  
          if param.data.device.type == "cpu":
@@ -85,12 +83,11 @@ diff -ruN a/model_executor/offloader/prefetch.py b/model_executor/offloader/pref
                  pinned = torch.empty_strided(
                      size=param.data.size(),
                      stride=param.data.stride(),
-diff -ruN a/utils/torch_utils.py b/utils/torch_utils.py
---- a/utils/torch_utils.py
-+++ b/utils/torch_utils.py
-@@ -1,10 +1,13 @@
- # SPDX-License-Identifier: Apache-2.0
+--- a/utils/torch_utils.py	2027-01-01 11:53:24.459544049 +0200
++++ b/utils/torch_utils.py	2027-01-01 11:53:24.625512283 +0200
+@@ -2,10 +2,13 @@
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import array
  import contextlib
 +import math
 +import mmap
@@ -99,11 +96,11 @@ diff -ruN a/utils/torch_utils.py b/utils/torch_utils.py
  import sys
  import threading
 +import weakref
- from collections.abc import Callable, Collection
+ from collections.abc import Callable, Collection, Sequence
  from typing import TYPE_CHECKING, Any, TypeVar
  
-@@ -901,6 +904,36 @@
-     raise ValueError("Invalid type for tensors")
+@@ -904,6 +907,36 @@
+     raise ValueError(f"Invalid type for tensors: {type(tensors)}")
  
  
 +def empty_pinned(shape: Collection[int], dtype: torch.dtype) -> torch.Tensor:
@@ -136,6 +133,6 @@ diff -ruN a/utils/torch_utils.py b/utils/torch_utils.py
 +    return out
 +
 +
- def get_accelerator_view_from_cpu_tensor(cpu_tensor: torch.Tensor) -> torch.Tensor:
-     """Get an accelerator view of a CPU tensor via Unified Virtual Addressing."""
-     from vllm.platforms import current_platform
+ def get_accelerator_view_from_cpu_tensor(
+     cpu_tensor: torch.Tensor,
+ ) -> torch.Tensor:

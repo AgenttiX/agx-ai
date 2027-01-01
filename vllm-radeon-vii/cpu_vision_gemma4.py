@@ -6,7 +6,7 @@ model and its KV cache. Here transformers' Gemma 4 vision model, the same module
 the CPU in FP32 and computes there; only its output soft tokens (1152 values per token) are copied to the GPU, where
 vLLM's embedder projects them into the language model's embedding space. The parameters are registered under the same
 names as on the GPU, so that vLLM's weight loader fills them, but they are on the CPU and so outside vLLM's memory
-accounting. The model sets mm_encoder_inputs_on_cpu, so that the model runner (cpu-vision.patch) leaves the pixel
+accounting. The model sets mm_encoder_inputs_on_cpu, so that the encoder runner (cpu-vision.patch) leaves the pixel
 values on the CPU. FP32, as Zen 2 has no fast BF16 or FP16, and the linear layers and the attention with oneDNN
 (cpu_onednn.py).
 Selected with GEMMA4_VISION_DEVICE=cpu, with GEMMA4_VISION_THREADS threads (default: PyTorch's).

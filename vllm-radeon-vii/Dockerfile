@@ -1,8 +1,9 @@
-# vLLM for gfx906 (Radeon VII, MI50, MI60): the base image of ../vllm-gfx906 (vLLM v0.33.0 of
+# vLLM for gfx906 (Radeon VII, MI50, MI60): the base image of ../vllm-gfx906 (vLLM v0.36.0 of
 # KIntegrated/vllm-gfx906-mobydick) with the fixes of vllm-gfx906.patch (see README.md):
 # - exllama GEMM in column chunks for very large matrices (the lm_head), whose scratch buffer would otherwise take
 #   1.4-2.4 GiB of the 16 GB,
 # - native CPU KV offloading with expandable_segments,
+# - KV blocks of 16 tokens as until v0.35 (v0.36.0: 64), which the kernels of agx_gfx906 take,
 # - no max_split_size_mb during the loading and the profile run (v0.33.0 sets it): the cache then filled the GPU, and
 #   PyTorch's release of expandable_segments memory corrupted the weights of Qwen3.8-27B (NaN answers),
 # - no empty_cache() on gfx906 with expandable_segments: vLLM empties the cache during its startup, and the release
@@ -23,9 +24,9 @@
 
 # Built by ../.github/workflows/deploy-docker-vllm-radeon-vii.yml, which overwrites the tag when it rebuilds the same
 # version: pin its digest here once it has been published (the summary of the workflow run shows it, as
-# `:v0.33.0@sha256:...`). The workflow passes the digest of the base image that it has just rebuilt in the same run.
-# This digest is that of run 49048896366 (2026-12-13), from which the published v0.33 images were built.
-ARG BASE_IMAGE=ghcr.io/agenttix/agx-ai/vllm-gfx906-base:v0.33.0@sha256:24d9bf7aae44240cf3117fa41bcbc96871e2afd769da099796df45ffa845bdfb
+# `:v0.36.0@sha256:...`). The workflow passes the digest of the base image that it has just rebuilt in the same run.
+# Not yet published on 2027-01-01, so by its tag. (v0.33.0: sha256:24d9bf7aae44240cf3117fa41bcbc96871e2afd769da099796df45ffa845bdfb)
+ARG BASE_IMAGE=ghcr.io/agenttix/agx-ai/vllm-gfx906-base:v0.36.0
 
 # py-spy for seeing what the Python processes do, e.g. `docker exec --privileged <container> py-spy dump --pid <pid>`.
 # It is a static binary that reads the memory of the Python process from the outside, so the Python version of this
@@ -113,12 +114,6 @@ RUN patch -p1 --fuzz 0 -d /opt/vllm-venv/lib/python3.12/site-packages/vllm < /tm
 COPY cu_switch.c /tmp/cu_switch.c
 RUN gcc -O2 -Wall -shared -fPIC -I/opt/rocm/include -o /usr/local/lib/libcu_switch.so /tmp/cu_switch.c -ldl -lpthread \
     && rm /tmp/cu_switch.c
-
-# /rerank and /score keep the order of the images and texts of a document (score-order.patch): v0.33 put all images before
-# the texts. vLLM v0.35.0 has a fix of its own (vllm-project/vllm#67058), so this patch can go with the update.
-COPY score-order.patch /tmp/score-order.patch
-RUN patch -p1 --fuzz 0 -d /opt/vllm-venv/lib/python3.12/site-packages/vllm < /tmp/score-order.patch \
-    && rm /tmp/score-order.patch
 
 # The first start of a configuration compiles the kernels in a process of its own (README.md), once per image build.
 COPY --chmod=755 vllm_serve_warm.py /usr/local/bin/vllm-serve-warm

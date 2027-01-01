@@ -1,5 +1,5 @@
 # vllm serve --config for EmbeddingGemma 2 (text only) on the Radeon VII, next to Qwen4-35B-A3B in
-# ../vllm-rtx3090-qwen4/config-qwen4-35b-a3b-262k-rvii.yaml. See README.md for the measurements behind these settings.
+# ../vllm-rtx3090/config-qwen4-35b-a3b-262k-rvii.yaml. See README.md for the measurements behind these settings.
 model: google/embeddinggemma-2
 served-model-name: google/embeddinggemma-2
 runner: pooling

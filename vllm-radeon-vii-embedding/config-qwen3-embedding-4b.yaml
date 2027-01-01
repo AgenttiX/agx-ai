@@ -1,5 +1,5 @@
 # vllm serve --config for Qwen3-Embedding-4B in int8 on the Radeon VII, next to Qwen4-35B-A3B
-# (../vllm-rtx3090-qwen4/config-qwen4-35b-a3b-262k-rvii.yaml) with its expert worker and vision service. See README.md.
+# (../vllm-rtx3090/config-qwen4-35b-a3b-262k-rvii.yaml) with its expert worker and vision service. See README.md.
 # The checkpoint: the BF16 weights of the projections rounded to int8 in groups of 32 (symmetric GPTQ format, no
 # calibration), the token embedding unquantized; built locally with ../agx_ai/vllm/quantize/qwen35_dense_w4a16.py
 # (--bits 8 --group-size 32), 4.47 GiB instead of 7.54 GiB in FP16. Cosine similarity with the FP32 CPU server of
