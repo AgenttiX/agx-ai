@@ -75,6 +75,11 @@ Before the benchmarks, as downloads and builds disturb them.
      had lost two roundings to FP16);
    - for GPUs older than vLLM supports: new `torch.compile` calls, new checks of the GPU's age, and kernels enabled only
      from a certain GPU on, which fall back to something slow without an error (v0.36.0 on Pascal had all three);
+   - changed defaults that decide whether a kernel of ours is used: v0.36.0's KV blocks of 64 instead of 16 tokens made the gfx906
+     attention kernel decline without a message (embeddings 11 % slower). Compare the GPU time per kernel of both images
+     (`torch.profiler`) if the speed differs;
+   - environment variables of the compose files that vLLM has removed (`VLLM_USE_V2_MODEL_RUNNER=0` stops v0.36.0 at the start);
+   - other images that take a file or a part of a patch from the one that changes (`git grep` for its name in the Dockerfiles);
    - the version of transformers, if a tower of ours uses its classes (5.27 renamed an attribute, seen only with the
      first image).
 5. Run the kernel tests in the new image: `uv run -m agx_ai.vllm.kernel_tests --image <image>`.
@@ -120,6 +125,8 @@ uv run -m agx_ai.benchmark.quality_http --url ... --tests retrieval --depth 8000
   `..._accepted_tokens_total` of `/metrics`). On agx-z2e, the code context differed by up to 21 % between images whose steps were equally fast.
 - Keep speculative decoding on in the quality test if the server returns log-probabilities with it, instead of
   starting the server again without it.
+- RAM: not with `docker stats`, which counts the page cache of the checkpoint (13 instead of 6 GiB after a start), but `anon` + `shmem` of
+  `/sys/fs/cgroup/memory.stat` in the container, after a fresh start of both images.
 - Memory: the least available RAM or the peak VRAM during the 32k prompt, the memory of the weights and the size of the
   KV cache in the startup log.
 - **Never compare a quick result with a full one, or with a run of another day.** With the same image, the quick test
@@ -150,6 +157,9 @@ with a script in the background, and make it hard to get wrong numbers unnoticed
 
 - Only one benchmark at a time: take a lock (`flock -n`) and start the next model from the same script, not from a
   second waiting script. Two overlapping runs look like a 2-4 times slower new version.
+- Log the CPU use of the other sessions during each run (the difference of `usage_usec` in `/sys/fs/cgroup/user.slice/cpu.stat`, which
+  has the client but not the containers). Models with experts on the CPU slow down by 10-70 % with 20-60 busy cores (Mistral 5 on
+  agx-z2e), models on the GPU do not (Qwen4: the same speed with 11 and 32).
 - Before each run, compare the server's `/version` with the image, and check that the container did not change during
   it.
 - Look at the first results after a few minutes: a server that refused to start (e.g. `gpu-memory-utilization` too high

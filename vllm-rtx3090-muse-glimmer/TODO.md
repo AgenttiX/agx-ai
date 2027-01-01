@@ -16,4 +16,7 @@ In order of priority:
    quantized from BF16 (e.g. guilhermedemelocabral's W4, 1.6 GiB larger, without 1M tokens of context).
 6. **llama.cpp** with Meta's GGUF on this computer, for comparison. Its support for the 4-bit cache only in the global layers was
    not merged on 2026-12-23.
-7. Update vLLM when a release has the model: the image is a preview of 0.36.
+7. Update vLLM when a release has the model. v0.36.0 does not (checked on 2027-01-01): it was branched on 2026-12-15, and version 1.5 came
+   to `main` on 2026-12-21 ([#75696](https://github.com/vllm-project/vllm/pull/75696)), so the preview image in use is newer than the release
+   ([#77942](https://github.com/vllm-project/vllm/issues/77942)). On `main` the model has moved out of `model_executor/models`, which the plugin
+   has to follow.
